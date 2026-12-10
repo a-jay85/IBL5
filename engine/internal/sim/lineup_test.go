@@ -224,3 +224,20 @@ func TestRankedRotation_PerSlotOrdering(t *testing.T) {
 		}
 	}
 }
+
+// A player who comes in hurt never dresses: the next healthy player takes his
+// slot, and he is not on the game roster.
+func TestSelectStarters_HurtPlayerSitsOut(t *testing.T) {
+	players := []bundle.Player{
+		{PID: 1, TeamID: 7, DCSGDepth: 1, DCCanPlayInGame: 1, InjuryGames: 2},
+		{PID: 2, TeamID: 7, DCSGDepth: 2, DCCanPlayInGame: 1},
+	}
+	got := selectStarters(players, 7)
+	if len(got) != 1 || got[0].PID != 2 {
+		t.Fatalf("starters = %+v, want only PID 2", got)
+	}
+	team := newTeamState(players, 7, true)
+	if len(team.roster) != 1 || team.roster[0].PID != 2 {
+		t.Errorf("roster = %+v, want only PID 2", team.roster)
+	}
+}

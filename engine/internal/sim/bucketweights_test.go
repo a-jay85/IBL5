@@ -28,7 +28,7 @@ func pathCounts(in outcomeInputs, n int, seed uint64) map[outcomeCode]int {
 func assembleInputs(foulWeight, hca float64) outcomeInputs {
 	bh := oc(slotPG, mkPlayer(1, 3, slotPG, 48))
 	defenders := fiveStarters(7)
-	mq := matchupQuality(bh, defenders, [6]float64{}, [6]bool{}, [6]bool{})
+	mq := matchupQuality(bh, bh.slot, defenders, [6]float64{}, 0)
 	return outcomeInputs{
 		twoPtWeight:    twoPtBucketWeight(bh) + hca,
 		threePtWeight:  threePtBucketWeight(bh),
@@ -61,7 +61,7 @@ func TestBucketWeights_FoulPathMix(t *testing.T) {
 	// (:97163, increasing in defQ) × scale. Identical for both sides — the bucket has
 	// no home/away term.
 	base := (foulBaseFatigueRef - bh.fatigue) * tovRate(bh)
-	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * leagueSTL48
+	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * stealCapLeagueSTL48
 	factor := 1.0 + (defQuality(def)-baseline)/offQuality(off)
 	meanFoul := base * factor
 	homeIn := assembleInputs(meanFoul, hcaMagnitude)
@@ -117,7 +117,7 @@ func TestBucketWeights_TwoPtComposite(t *testing.T) {
 	off := fiveStarters(3)
 	def := fiveStarters(7)
 	base := (foulBaseFatigueRef - p.fatigue) * tovRate(p)
-	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * leagueSTL48
+	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * stealCapLeagueSTL48
 	factor := 1.0 + (defQuality(def)-baseline)/offQuality(off)
 	wantFoul := base * factor
 	foul := foulBucketWeight(p, off, def, 0, 0, rng.New(1))
@@ -147,7 +147,7 @@ func TestBucketWeights_FoulDivisor(t *testing.T) {
 	// Formula: base·factor·scale. base = (2−fatigue)·tovRate(bh), DETERMINISTIC (no
 	// rng draw at all when factor > 0 — the redraw guard below is never reached).
 	base := (foulBaseFatigueRef - bh.fatigue) * tovRate(bh)
-	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * leagueSTL48
+	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * stealCapLeagueSTL48
 	factor := 1.0 + (defQuality(def)-baseline)/offQuality(off)
 	if factor <= 0 {
 		t.Fatalf("test setup: balanced-matchup factor %.4f should be > 0 (deterministic path, no redraw)", factor)
@@ -157,7 +157,7 @@ func TestBucketWeights_FoulDivisor(t *testing.T) {
 		t.Errorf("foulBucketWeight = %.6f, want base·factor·scale = %.6f (factor=%.4f)", got, want, factor)
 	}
 
-	// Base-symmetry: called with hca=0 (the symmetric/transition case), the weight
+	// Base-symmetry: called with hca=0 (the symmetric case), the weight
 	// depends only on the (bh, offense, defense) inputs — the same seed yields the same
 	// value. (The ±0.2 half-court HCA legs are exercised separately; here hca=0 isolates
 	// the symmetric base. Structural, not a knob.)
@@ -230,7 +230,7 @@ func TestBucketWeights_FoulDivisor(t *testing.T) {
 //     (defQ − baseline) too small for leg C to ever rival leg B.
 //
 // Leg B (a ~6% shift on the ~3.35 base) dominates leg C (a sub-1% shift on the
-// ~1.09 factor) by roughly an order of magnitude (measured ≈9.5× here), so the NET
+// ~0.87 factor) by roughly an order of magnitude (measured ≈6.5× here), so the NET
 // is anti-home REGARDLESS of leg C's sign: the home foul weight is LOWER than the
 // away weight. This is faithful to the decompile; the real .sco pro-home FTA split
 // is an emergent effect this per-possession bucket does not (and is not meant to)
@@ -246,7 +246,7 @@ func TestBucketWeights_FoulBucketHCALegs_DecompilePin(t *testing.T) {
 	//   offQ   = Σ (tovRate − s·hca)                              (:97159 leg C, param_5==1)
 	//   factor = 1 + (defQ − baseline)/offQ                       (:97163)
 	//   w      = base·factor
-	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * leagueSTL48
+	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * stealCapLeagueSTL48
 	defQ := defQuality(def)
 	wantE80 := func(h float64) float64 {
 		base := (foulBaseFatigueRef-bh.fatigue)*tovRate(bh) - h
@@ -671,7 +671,7 @@ func TestFoulBucketWeight_UnscaledReturns(t *testing.T) {
 	off := fiveStarters(3)
 	def := fiveStarters(7)
 	bh := oc(slotPG, mkPlayer(1, 3, slotPG, 48))
-	const want = 4.1074195614560063 // base·factor·shrink at mq = 0.5, pasted from one run
+	const want = 3.9397150936015999 // base·factor·shrink at mq = 0.5, pasted from one run
 	if got := foulBucketWeight(bh, off, def, 0, 0.5, rng.New(1)); math.Abs(got-want) > 1e-12 {
 		t.Errorf("foulBucketWeight = %.17g, want unscaled %.17g", got, want)
 	}
@@ -686,7 +686,7 @@ func TestFoulBucketWeight_UnscaledReturns(t *testing.T) {
 	}
 	r, twin := rng.New(5), rng.New(5)
 	got := foulBucketWeight(loOff[0], loOff, weakDef, 0, 0, r)
-	if w := twin.Float64() * foulFloor; got != w || got < 0 || got >= foulFloor {
+	if w := float64(twin.Raw()) * (1.0 / (rng.RawMax + 1)) * foulFloor; got != w || got < 0 || got >= foulFloor {
 		t.Errorf("w <= 0 redraw = %.17g, want one draw ×0.6 = %.17g in [0, 0.6)", got, w)
 	}
 	if a, b := r.Float64(), twin.Float64(); a != b {

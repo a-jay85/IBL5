@@ -38,12 +38,12 @@ func TestFreeze_SubstitutesAndAccumulates(t *testing.T) {
 	wantFoul := foulBucketWeight(bh, off, def, 0, 0, rng.New(foulSeed))
 	base := &gameState{accum: acc, rng: rng.New(foulSeed)}
 	wantOreb := gate1Probability(100, 100, base.gateBaseline) // live faithful gate-1 (base.gateBaseline is 0)
-	wantMake := shotValue2pt(5, bh, 0, false, leagueBaselineFallback, 0, 0)
+	wantMake := shotValue2pt(bh, twoPtValueInputs{net: 5, baseline: leagueBaselineFallback})
 
 	if got := base.orebProb(100, 100); got != wantOreb {
 		t.Errorf("baseline orebProb = %v, want live %v", got, wantOreb)
 	}
-	if got := base.makeValue2pt(5, bh, 0, result.OriginInitial, 0, 0); got != wantMake {
+	if got := base.makeValue2pt(bh, twoPtValueInputs{net: 5}, result.OriginInitial); got != wantMake {
 		t.Errorf("baseline makeValue2pt = %v, want live %v", got, wantMake)
 	}
 	if got := base.foulWeight(bh, off, def, 0, 0); got != wantFoul {
@@ -72,7 +72,7 @@ func TestFreeze_NoCrossConfound(t *testing.T) {
 	bh := off[0]
 
 	liveOreb := gate1Probability(120, 80, 0) // gs.gateBaseline is 0 in these cases
-	liveMake := shotValue2pt(5, bh, 0, false, leagueBaselineFallback, 0, 0)
+	liveMake := shotValue2pt(bh, twoPtValueInputs{net: 5, baseline: leagueBaselineFallback})
 	// Symmetric bucket: this single-defender/single-offense fixture drives the
 	// coupling factor negative (defQ from one defender sits far below the 5-man-
 	// normalized baseline), so foulBucketWeight redraws — seed each gs the same so
@@ -94,7 +94,7 @@ func TestFreeze_NoCrossConfound(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			gs := &gameState{freeze: c.cfg, rng: rng.New(foulSeed)}
 			gotOreb := gs.orebProb(120, 80)
-			gotMake := gs.makeValue2pt(5, bh, 0, result.OriginInitial, 0, 0)
+			gotMake := gs.makeValue2pt(bh, twoPtValueInputs{net: 5}, result.OriginInitial)
 			gotFoul := gs.foulWeight(bh, off, def, 0, 0)
 
 			// The frozen arm returns the sentinel; every OTHER arm returns live.
@@ -204,9 +204,9 @@ func TestFreeze_SuppressW4RescaleInertWhenNotShotClock(t *testing.T) {
 func TestMakePutback_OriginScoped(t *testing.T) {
 	const fgp = 50
 	net := 5.0
-	bh50 := oc(slotPG, mkPlayer(1, 1, slotPG, fgp))                         // FGP=50, D64=D60=0 → fallback path
-	live := shotValue2pt(net, bh50, 0, false, leagueBaselineFallback, 0, 0) // initial/transition live value
-	putback := putbackValue2pt(bh50)                                        // faithful OriginOffReb live value (ADR-0055)
+	bh50 := oc(slotPG, mkPlayer(1, 1, slotPG, fgp))                                                  // FGP=50, D64=D60=0 → fallback path
+	live := shotValue2pt(bh50, twoPtValueInputs{net: net, baseline: leagueBaselineFallback})         // initial/transition live value
+	putback := shotValue2pt(bh50, twoPtValueInputs{putback: true, baseline: leagueBaselineFallback}) // faithful OriginOffReb live value (ADR-0055)
 	mean := 111.0
 
 	cases := []struct {
@@ -226,7 +226,7 @@ func TestMakePutback_OriginScoped(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			acc := &FreezeAccum{}
 			gs := &gameState{freeze: c.cfg, accum: acc}
-			if got := gs.makeValue2pt(net, bh50, 0, c.origin, 0, 0); got != c.wantMake {
+			if got := gs.makeValue2pt(bh50, twoPtValueInputs{net: net}, c.origin); got != c.wantMake {
 				t.Errorf("makeValue2pt(%s) = %v, want %v", c.origin, got, c.wantMake)
 			}
 			// The harvest captures the LIVE value for this origin (faithful for a putback).
@@ -323,7 +323,7 @@ func TestFreeze_MakeReachesTransitionPath(t *testing.T) {
 		for seed := uint64(1); seed <= 300; seed++ {
 			offense := newTeamState(b.Players, 7, false)
 			defense := newTeamState(b.Players, 3, true)
-			gs := &gameState{rng: rng.New(seed), period: 1, clock: 500, madeFG: map[int]int{}, freeze: cfg}
+			gs := &gameState{rng: rng.New(seed), period: 1, clock: 500, freeze: cfg}
 			gs.runTransitionPossession(offense, defense, 0, offense.players[0])
 			for _, e := range gs.events {
 				if e.Origin != result.OriginTransition || e.ShotType != result.ShotTwoPoint {

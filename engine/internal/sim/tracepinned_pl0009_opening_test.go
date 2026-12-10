@@ -9,8 +9,13 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// pl0009OpeningIn is one rand_int record of pl-0005.jsonl: the return address of
-// the call, the bound, and the raw draws it consumed, in draw order.
+// pl0009OpeningCapture is the older pl-0005 capture, taken at jsb-native commit
+// 06fe31c. Its records carry the caller's return address. The re-capture in
+// pl-0005.jsonl dropped that field, and these tests sort records by it.
+const pl0009OpeningCapture = "pl-0005-06fe31c.jsonl"
+
+// pl0009OpeningIn is one rand_int record of pl0009OpeningCapture: the return
+// address of the call, the bound, and the raw draws it consumed, in draw order.
 type pl0009OpeningIn struct {
 	Caller int   `json:"caller"`
 	Max    int   `json:"max"`
@@ -24,11 +29,11 @@ const (
 	pl0005CallerRoll   = 5080740 // 0x4d86a4
 	pl0005CallerRepick = 5082062 // 0x4d8bce
 
-	pl0005CoinCount = 961 // counted on the committed pl-0005.jsonl
-	pl0005PairCount = 348 // counted on the committed pl-0005.jsonl
+	pl0005CoinCount = 961 // counted on pl0009OpeningCapture
+	pl0005PairCount = 348 // counted on pl0009OpeningCapture
 )
 
-// pl0009OpeningRec is one decoded pl-0005.jsonl record.
+// pl0009OpeningRec is one decoded pl0009OpeningCapture record.
 type pl0009OpeningRec struct {
 	in  pl0009OpeningIn
 	ret int
@@ -36,7 +41,7 @@ type pl0009OpeningRec struct {
 
 func loadPl0009OpeningRecords(t *testing.T) []pl0009OpeningRec {
 	t.Helper()
-	c := jsbtrace.MustLoad(t, "pl-0005.jsonl")
+	c := jsbtrace.MustLoad(t, pl0009OpeningCapture)
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
@@ -59,7 +64,7 @@ func loadPl0009OpeningRecords(t *testing.T) []pl0009OpeningRec {
 // TestTracePinnedPl0009Opening pins the possession opening on the capture: the
 // order and bounds of the coin, slot and roll draws, the values transitionOpening
 // returns from the captured raws, and the draws a game makes up to the first
-// defender pick.
+// pass-target pick.
 func TestTracePinnedPl0009Opening(t *testing.T) {
 	recs := loadPl0009OpeningRecords(t)
 	assertPl0009CaptureStructure(t, recs)
@@ -112,9 +117,10 @@ func assertPl0009OpeningReplay(t *testing.T, recs []pl0009OpeningRec) {
 }
 
 // assertPl0009GameStart drives a whole game over the first captured records:
-// tip, the game-start handler draw (absent from the capture, so 0), then the
+// tip, the game-start handler draw (absent from the capture, so a mid-range raw
+// that lands on a slot at once; a raw of 0 lands on none and rolls again), then the
 // armed opening and the shot-type re-pick and pick. The replay runs out at the
-// defender pick.
+// pass-target pick.
 func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
 	t.Helper()
 	if len(recs) < 6 {
@@ -131,7 +137,7 @@ func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
 		}
 		return recs[i].in.Rand[0]
 	}
-	values := []int{raw(0), 0, raw(1), raw(2), raw(3), raw(4), raw(5)}
+	values := []int{raw(0), (rng.RawMax + 1) / 2, raw(1), raw(2), raw(3), raw(4), raw(5)}
 
 	b := richBundle()
 	for i := range b.Players {
@@ -143,7 +149,7 @@ func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
 	}
 	exhausted := drawsUntilExhausted(t, func() { simGame(b, b.Schedule[0], r) })
 	assertDrawCallers(t, r.Draws(), []string{
-		"sim.randInt", "sim.selectBallHandler",
+		"sim.randInt", "sim.selectBallHandlerJSB",
 		"sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt",
 	})
 	for i, d := range r.Draws() {
@@ -151,8 +157,8 @@ func assertPl0009GameStart(t *testing.T, recs []pl0009OpeningRec) {
 			t.Fatalf("game draw %d = %d, want %d", i, d.Value, values[i])
 		}
 	}
-	if exhausted.Index != len(values) || exhausted.API != "float64" || exhausted.Caller != "sim.selectDefender" {
-		t.Fatalf("exhausted at draw %d (%s) in %s, want draw %d (float64) in sim.selectDefender",
+	if exhausted.Index != len(values) || exhausted.API != "raw" || exhausted.Caller != "sim.selectPassTarget" {
+		t.Fatalf("exhausted at draw %d (%s) in %s, want draw %d (raw) in sim.selectPassTarget",
 			exhausted.Index, exhausted.API, exhausted.Caller, len(values))
 	}
 }

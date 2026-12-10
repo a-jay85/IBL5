@@ -237,11 +237,11 @@ type ThreePtDiagAccum struct {
 	SumFatigue float64 `json:"sum_fatigue"` // Σ fatigueFactor(stamina) at each attempt (proves ≡1.0, or not)
 	// SumSvActual is Σ of the ACTUAL shotValue passed into rollMake.
 	//
-	// SCOPE — read this before treating recon-vs-svActual as evidence. shotValue3pt
-	// (shotdecision.go:160) IS `d80 + net*netToShotValue/b + blockMod(b, …)`, and the diag
-	// call site recomputes those same three terms from the same b. So recon ≡ svActual
-	// *by construction*: the observed gap is float64 associativity noise (~1e-13), and no
-	// value of the inputs can make it anything else. This comparison is an identity check
+	// SCOPE — read this before treating recon-vs-svActual as evidence. The diag
+	// call site recomputes shotValue3pt's d80, net and block terms from the same b,
+	// but shotValue3pt truncates to whole 3P‰ points and adds the home-court
+	// shift. So recon differs from svActual only by that truncation and shift, and
+	// no value of the inputs can make it anything else. This comparison is an identity check
 	// on the diag's OWN arithmetic — it catches a transcription slip (wrong baseline, a
 	// dropped term, a unit error in this file) and nothing more. It canNOT detect a term
 	// missing from the *model*, because the diag mirrors the model rather than deriving
@@ -404,7 +404,7 @@ func (a *ThreePtDiagAccum) MeanSvActualPp() float64 {
 }
 
 // FastClassAccum accumulates per-class possession-step counts across all games
-// in a run. DRBPushClass counts the code-7 {2,3,4}s class — gated fast-break
+// in a run. DRBPushClass counts the code-7 {3,4,5}s class — gated fast-break
 // survivors from BOTH steal-sourced AND DRB-sourced possessions (J24 §1d: the
 // 5.60 binary routes steal and DRB survivors through the SAME code-7 clock step,
 // so they share one counter); HalfCourt counts the half-court jitter class,
@@ -418,7 +418,7 @@ func (a *ThreePtDiagAccum) MeanSvActualPp() float64 {
 // instrument issues NO rng draw and alters no game decision, so attaching it
 // stays byte-identical to a plain run. NOT concurrency-safe.
 type FastClassAccum struct {
-	DRBPushClass     int // code-7 {2,3,4}s gated survivors (steal- AND DRB-sourced)
+	DRBPushClass     int // code-7 {3,4,5}s gated survivors (steal- AND DRB-sourced)
 	HalfCourt        int // half-court jitter class (incl. steal-armed gate failures)
 	TotalPossessions int // DRBPushClass + HalfCourt — exhaustive cross-check
 }
@@ -535,20 +535,14 @@ type Options struct {
 	// zero Options byte-identical to Simulate.
 	RNG *rng.RNG
 
-	// BaseTimeMid overrides the package const baseTimeMid (tempo.go) — the constant
-	// per-game base_time (J24 Phase 0: 5.60's composite ratio is dead code) — for
-	// the J23 mean-pace re-center sweep. nil → use the const (a zero Options stays
+	// BaseTimeMid overrides every game's base time (gameBaseTime, tempo.go) for
+	// the J23 mean-pace re-center sweep. nil → no override (a zero Options stays
 	// byte-identical to Simulate); non-nil → use *BaseTimeMid. Always a valid float
 	// when set, so validate() needs no zero-mean guard (unlike the freeze arms).
 	//
-	// NOT retired at J24 Phase 5 — Phase 5 was a NO-GO (tempo.go const block):
-	// the fast-class arming-share gap (engine ~29% vs real ~11.5%) caused 16.0
-	// to overshoot mean pace. That gap is still open; the J25 walkback installs
-	// 16.0 on faithfulness grounds alone (u=0 ⇒ the [13,16] ceiling per the RE
-	// proof), not because the pace overshoot resolved. Pace is measured higher
-	// at 16.0 than at the provisional 17.7 center, as expected. This seam is
-	// RETAINED as the sweep instrument's re-center knob for future J-series
-	// work. See tempo.go and ADR-0085.
+	// The shipped baseTimeMid is 13.0, the clamp floor the pl-0018 and pl-0019
+	// captures store (tempo.go). An override also replaces the base time that
+	// gameBaseTime computes for a file-built bundle.
 	BaseTimeMid *float64
 
 	// StealTurnoverScale / NonStealTurnoverScale are inert since the
@@ -587,6 +581,18 @@ type Options struct {
 	// (both assembly sites) for the J24 3PA-gap localization instrument. Nil in
 	// every shipped path; a zero-value run is byte-identical to Simulate.
 	OutcomeDiag *OutcomeDiagAccum
+	// EnergyRecords carries league energy records from game to game (energy.go).
+	// nil starts a run with cleared records, which its games then share. A
+	// caller that plays one game per call, like cmd/jsbreplay, passes the same
+	// value each time. NOT concurrency-safe.
+	EnergyRecords *EnergyRecords
+	// ballHandlerTrace, when non-nil, receives every input and output of each
+	// ball-handler pick (gameState.pickBallHandler). Only package tests set it.
+	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)
+	// subSweepTrace, when non-nil, is called at the start of every
+	// substitution sweep with the sweep's period and clock. Only package tests
+	// set it.
+	subSweepTrace func(period, clock int)
 }
 
 // validate rejects a config that freezes an arm with no precomputed (zero) mean — a
@@ -672,7 +678,7 @@ func (gs *gameState) accumulateGateCont(offTeamID int, off, def float64) {
 
 // foulWeight returns the foul-only bucket weight; frozen → the league-mean foul
 // weight. It takes the ball handler, offense, and defense lineups plus the per-team
-// hca delta (raw ±0.2 half-court, 0 transition/ASG): the foul BASE (leg B) and offQ
+// hca delta (raw ±0.2, 0 in an ASG): the foul BASE (leg B) and offQ
 // (leg C) carry the RAW HCA — see foulBucketWeight. hca=0 recovers the symmetric path.
 // mq is the possession's matchupQuality, the :97164 shrink operand (J18 item 6).
 func (gs *gameState) foulWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64) float64 {
@@ -692,9 +698,10 @@ func (gs *gameState) recordFoulWeight(w float64) float64 {
 	return w
 }
 
-// makeValue2pt returns the PRE-clutch 2pt make-value; frozen → the league-mean make-
-// value (clutch is still applied by the caller). Injecting here, at the shot-value
-// assembly, leaves rollMake — and therefore the free-throw make roll that shares it
+// makeValue2pt returns the 2pt make value shotValue2pt assembles, clutch
+// included; frozen → the league-mean make value with the clutch multiplier.
+// The accumulator harvests the value with the clutch left out, so the mean
+// stays pre-clutch. Injecting here, at the shot-value assembly, leaves rollMake — and therefore the free-throw make roll that shares it
 // (freethrow.go) — structurally untouched.
 //
 // origin selects the substitution scope. The Make arm freezes EVERY 2pt make-value;
@@ -704,30 +711,31 @@ func (gs *gameState) recordFoulWeight(w float64) float64 {
 // halfway blend (live + mean)/2 instead of the full mean. The accumulator write is
 // ALWAYS on the live value v (so a baseline harvest sees the real distribution
 // regardless of which arm is on).
-func (gs *gameState) makeValue2pt(net float64, bh onCourt, mq float64, origin result.ShotOrigin, leagueBlk48, defBlkSum float64) float64 {
+func (gs *gameState) makeValue2pt(bh onCourt, in twoPtValueInputs, origin result.ShotOrigin) float64 {
 	// Faithful putback make-value (ADR-0055): a half-court putback (OriginOffReb)
-	// uses the net-free 4/3-boosted putbackValue2pt form (decompile 93880-93883),
-	// computed BEFORE the accum capture so the Make/MakePutback/MakePutbackHalf arms
-	// freeze against the NEW baseline. The UnfaithfulPutback escape hatch restores the
-	// old net-coupled value for the ADR-0055 OFF walk only. OriginInitial and
-	// OriginTransition are unchanged (transition putback faithfulness is OOS — ADR-0055).
-	v := shotValue2pt(net, bh, mq, false, gs.shotBaselineOrFallback(), leagueBlk48, defBlkSum)
-	if origin == result.OriginOffReb && !gs.freeze.UnfaithfulPutback {
-		v = putbackValue2pt(bh)
-	}
+	// takes the net-free 4/3-boosted D60 form, computed BEFORE the accum capture so
+	// the Make/MakePutback/MakePutbackHalf arms freeze against the NEW baseline. The
+	// UnfaithfulPutback escape hatch restores the net-coupled value for the ADR-0055
+	// OFF walk only. OriginInitial and OriginTransition take the normal form.
+	in.baseline = gs.shotBaselineOrFallback()
+	in.putback = origin == result.OriginOffReb && !gs.freeze.UnfaithfulPutback
+	v := shotValue2pt(bh, in)
 	if gs.accum != nil {
-		gs.accum.makeSum += v
+		pre := in
+		pre.period = 0 // applyClutch only fires from period 4 on
+		gs.accum.makeSum += shotValue2pt(bh, pre)
 		gs.accum.makeN++
 	}
+	frozen := applyClutch(gs.freeze.Means.MakeVal2pt, in.clutch, in.period, in.scoreDiff)
 	if gs.freeze.Make {
-		return gs.freeze.Means.MakeVal2pt
+		return frozen
 	}
 	if origin == result.OriginOffReb {
 		if gs.freeze.MakePutback {
-			return gs.freeze.Means.MakeVal2pt
+			return frozen
 		}
 		if gs.freeze.MakePutbackHalf {
-			return (v + gs.freeze.Means.MakeVal2pt) / 2
+			return (v + frozen) / 2
 		}
 	}
 	return v

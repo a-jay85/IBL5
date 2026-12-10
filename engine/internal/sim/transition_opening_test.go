@@ -90,7 +90,7 @@ func TestTransitionOpeningEmptySlotDrawsPairNoFire(t *testing.T) {
 }
 
 func openingState(r *rng.RNG) *gameState {
-	return &gameState{rng: r, gameType: bundle.GameTypeRegular, period: 1, clock: 500, madeFG: map[int]int{}}
+	return &gameState{rng: r, gameType: bundle.GameTypeRegular, period: 1, clock: 500}
 }
 
 func TestPossessionGameStartDrawsOpeningPair(t *testing.T) {
@@ -160,8 +160,8 @@ func TestPossessionOpeningDrawOrder(t *testing.T) {
 			prev:      possDRB,
 			raws:      []int{0, 0, 0, 100, 200},
 			callers:   []string{"sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt", "sim.randInt"},
-			nextAPI:   "float64",
-			nextCall:  "sim.selectDefender",
+			nextAPI:   "raw",
+			nextCall:  "sim.selectPassTarget",
 			nextIndex: 5,
 		},
 		{
@@ -169,7 +169,7 @@ func TestPossessionOpeningDrawOrder(t *testing.T) {
 			teams:     noTransitionTeams,
 			prev:      possDRB,
 			raws:      []int{0, 0, 0, 0},
-			callers:   []string{"sim.randInt", "sim.randInt", "sim.randInt", "sim.selectBallHandler"},
+			callers:   []string{"sim.randInt", "sim.randInt", "sim.randInt", "sim.selectBallHandlerJSB"},
 			nextIndex: 4,
 		},
 		{
@@ -177,7 +177,7 @@ func TestPossessionOpeningDrawOrder(t *testing.T) {
 			teams:     noTransitionTeams,
 			prev:      possNormal,
 			raws:      []int{0, 0},
-			callers:   []string{"sim.randInt", "sim.selectBallHandler"},
+			callers:   []string{"sim.randInt", "sim.selectBallHandlerJSB"},
 			nextIndex: 2,
 		},
 	}

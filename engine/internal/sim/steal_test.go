@@ -46,10 +46,11 @@ func turnoverPathTally(offenseTVR, defenderSTL int, seeds uint64) (steals, offFo
 	for s := uint64(1); s <= seeds; s++ {
 		off, def := stealLineups(offenseTVR, defenderSTL)
 		gs := &gameState{rng: rng.New(s), period: 1, clock: 500}
-		if gs.resolveTurnoverPath(off, def, off.players[0], outcomeTurnover) {
+		bh := off.players[0]
+		if gs.resolveTurnoverPath(off, def, bh, outcomeTurnover) {
 			steals++
 		}
-		if off.teamFouls > 0 {
+		if off.fouls[bh.PID] > 0 {
 			offFouls++
 		}
 	}
@@ -76,23 +77,23 @@ func TestResolveTurnoverPath_StealSplitOrientation(t *testing.T) {
 func TestStealPool_CappedAtDefQualityCeiling(t *testing.T) {
 	_, def := stealLineups(40, 99)
 	for i := range def.players {
-		def.players[i].RealLifeMIN = 1
-		def.players[i].RealLifeSTL = 100 // 4400 per 44: far past the cap
+		setRealSTL(&def.players[i], 1, 100) // 4400 per 44: far past the cap
 		def.players[i].fatigue = 1
 	}
-	want := defQualityCapMultiplier * defQualityCapTeamMult * stealCapLeagueSTL48
+	want := stealCap(stealCapParam)
 	if got := stealPool(def); got != want {
 		t.Errorf("stealPool = %v, want the cap %v", got, want)
 	}
 }
 
 // Over the cap, stealPool returns the cap built from the live league STL/48,
-// 2.043. The literal pins it so a revert to leagueSTL48 (1.834) fails.
+// 2.043037974683544 (the pl-0014 capture's value). The literal pins it so a
+// revert to leagueSTL48 (1.834) or to the rounded 2.043 fails.
 func TestStealPool_CapUsesLiveLeagueSTL48(t *testing.T) {
 	def := realSTLDefense(5000, 5000, 5000, 5000, 5000)
-	want := defQualityCapMultiplier * defQualityCapTeamMult * 2.043
+	want := defQualityCapMultiplier * defQualityCapTeamMult * 2.043037974683544
 	if got := stealPool(def); math.Abs(got-want) > 1e-12 {
-		t.Errorf("stealPool = %v, want the 2.043 cap %v", got, want)
+		t.Errorf("stealPool = %v, want the 2.043037974683544 cap %v", got, want)
 	}
 }
 
@@ -105,16 +106,24 @@ func TestStealPool_BelowCapReturnsSum(t *testing.T) {
 	}
 }
 
-// turnoverPool weights each offensive player's tovRate by (2.0 − fatigue).
+// turnoverPool weights each offensive player's tovRate by (2.0 − fatigue) on
+// live energy, with no 1.0 cap and no floor at 0 energy: 1500 energy weighs
+// 0.5, -300 weighs 1.1, and 3600 weighs -0.2.
 func TestTurnoverPool_FatigueWeighting(t *testing.T) {
-	off, _ := stealLineups(40, 30)
-	var want float64
-	for i := range off.players {
-		off.players[i].fatigue = 0.5
-		want += 1.5 * tovRate(off.players[i])
-	}
-	if got := turnoverPool(off); got != want {
-		t.Errorf("turnoverPool = %v, want %v", got, want)
+	cases := []struct {
+		energy int
+		weight float64
+	}{{1500, 0.5}, {-300, 1.1}, {3600, -0.2}}
+	for _, c := range cases {
+		off, _ := stealLineups(40, 30)
+		var want float64
+		for i := range off.players {
+			off.players[i].energy = c.energy
+			want += c.weight * tovRate(off.players[i])
+		}
+		if got := turnoverPool(off); math.Abs(got-want) > 1e-12 {
+			t.Errorf("energy %d: turnoverPool = %v, want %v", c.energy, got, want)
+		}
 	}
 }
 
@@ -167,22 +176,22 @@ func TestStealTurnover_CreditsDefenderVictimKeepsTOV(t *testing.T) {
 
 // An offensive foul (10% of code-4 turnovers, 0x4da7a0) charges the ball handler
 // a turnover and a personal foul tagged FoulSiteOffensiveTurnover, adds one to the
-// offense's team fouls and the handler's foul tally, shoots no free throws, and
-// never credits a steal.
+// handler's foul tally and none to the offense's team fouls, shoots no free
+// throws, and never credits a steal.
 func TestResolveTurnoverPath_OffensiveFoul(t *testing.T) {
 	for seed := uint64(1); seed < 400; seed++ {
 		offense, defense := stealLineups(40, 30)
 		bh := offense.players[0]
 		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
 		steal := gs.resolveTurnoverPath(offense, defense, bh, outcomeTurnover)
-		if offense.teamFouls == 0 {
+		if offense.fouls[bh.PID] == 0 {
 			continue
 		}
 		if steal {
 			t.Fatal("an offensive foul must not end in a steal")
 		}
-		if offense.teamFouls != 1 || offense.fouls[bh.PID] != 1 || defense.teamFouls != 0 {
-			t.Errorf("team fouls off/def = %d/%d, handler fouls = %d; want 1/0/1",
+		if offense.teamFouls != 0 || offense.fouls[bh.PID] != 1 || defense.teamFouls != 0 {
+			t.Errorf("team fouls off/def = %d/%d, handler fouls = %d; want 0/0/1",
 				offense.teamFouls, defense.teamFouls, offense.fouls[bh.PID])
 		}
 		var tos, fouls, fts, steals int
@@ -212,21 +221,38 @@ func TestResolveTurnoverPath_OffensiveFoul(t *testing.T) {
 
 // --- the stealer pick reuses the steal roll (FUN_004e2fc0) ---
 
+// setRealSTL gives p real career steals over min minutes and the matching DD0
+// the steal roll reads. The fixture has no Confidence projection (f = 1), so
+// DD0 equals stlRate's raw STL/MIN×44.
+func setRealSTL(p *onCourt, min, stl int) {
+	p.RealLifeMIN = min
+	p.RealLifeSTL = stl
+	p.DD0 = stlRate(*p)
+}
+
+// setRealTOV gives p real career turnovers over min minutes and the matching
+// DD8 the steal roll reads, with no Confidence projection.
+func setRealTOV(p *onCourt, min, tov int) {
+	p.RealLifeMIN = min
+	p.RealLifeTVR = tov
+	p.DD8 = tovRate(*p)
+}
+
 // realSTLDefense builds a defense whose players carry real career steals, so each
-// stlRate is exact (steals per minute × 44) and a zero gives a zero-width bin.
+// steal-roll rate is exact (steals per minute × 44) and a zero gives a
+// zero-width bin.
 func realSTLDefense(stls ...int) *teamState {
 	_, def := stealLineups(40, 30)
 	def.players = def.players[:len(stls)]
 	for i, stl := range stls {
-		def.players[i].RealLifeMIN = 1000
-		def.players[i].RealLifeSTL = stl
+		setRealSTL(&def.players[i], 1000, stl)
 		def.players[i].fatigue = 1
 	}
 	return def
 }
 
-// stealTerm is one defender's bin width, stlRate × fatigue.
-func stealTerm(d onCourt) float64 { return stlRate(d) * d.fatigue }
+// stealTerm is one defender's bin width, stealRollSTL × fatigue.
+func stealTerm(d onCourt) float64 { return stealRollSTL(d) * d.fatigue }
 
 // A roll exactly on a bin's upper edge credits that slot; a roll just above it
 // credits the next slot.
@@ -268,16 +294,74 @@ func TestPickStealerFromRoll_ZeroTermNeverCredited(t *testing.T) {
 	}
 }
 
-// A roll beyond every bin falls back to the last defender with false.
-func TestPickStealerFromRoll_BeyondPoolFallsBackToLastSlot(t *testing.T) {
+// A roll no bin holds, above the pool or below zero, falls back to the first
+// defender with false.
+func TestPickStealerFromRoll_NoBinFallsBackToFirstSlot(t *testing.T) {
 	def := realSTLDefense(10, 20)
-	got, ok := pickStealerFromRoll(def, stealTermSum(def)+1)
-	if ok {
-		t.Error("ok should be false when no bin holds the roll")
+	for _, roll := range []float64{stealTermSum(def) + 1, -0.5} {
+		got, ok := pickStealerFromRoll(def, roll)
+		if ok {
+			t.Errorf("roll %v: ok should be false when no bin holds the roll", roll)
+		}
+		if got.PID != def.players[0].PID {
+			t.Errorf("roll %v: fallback returned PID %d, want the first defender %d", roll, got.PID, def.players[0].PID)
+		}
 	}
-	if got.PID != def.players[1].PID {
-		t.Errorf("fallback returned PID %d, want the last defender %d", got.PID, def.players[1].PID)
+}
+
+// A negative turnover pool (an offense past 3000 energy) gives a negative roll.
+// The roll sits under the steal pool, so it is a steal, and no bin holds it, so
+// the first defender gets the steal.
+func TestStealSlot_NegativeRollCreditsFirstDefender(t *testing.T) {
+	def := []stealRollInput{{rate: 1, energy: 0}, {rate: 2, energy: 0}, {rate: 3, energy: 0}}
+	off := []stealRollInput{{rate: 2, energy: 4500}} // (2 − 2.5) × 2 = −1
+	if r := turnoverRange(off); r >= 0 {
+		t.Fatalf("fixture turnover range %v, want negative", r)
 	}
+	if got := stealSlot(def, off, stealCapParam, 16384); got != 1 {
+		t.Errorf("negative roll: steal slot %d, want 1", got)
+	}
+}
+
+// When a negative term makes the edges fall, two bins can hold the same roll,
+// and the later bin gets the steal.
+func TestStealBin_LaterMatchWins(t *testing.T) {
+	// Edges 2, 1, 3: roll 1.5 sits in bin 0 (0, 2] and in bin 2 (1, 3].
+	terms := []float64{2, -1, 2}
+	got, ok := stealBin(terms, 3, 100, 1.5)
+	if !ok || got != 2 {
+		t.Errorf("stealBin = %d, %v; want 2, true", got, ok)
+	}
+}
+
+// The steal check compares the roll with the last steal edge, which over the
+// cap is the total rescaled to the cap and can sit one ulp off the cap itself.
+// The roll lands exactly on the smaller of the two, so the edge rule and a cap
+// rule disagree: a steal when the edge is above the roll, none otherwise.
+func TestStealSlot_ChecksRescaledLastEdge(t *testing.T) {
+	ceiling := stealCap(stealCapParam)
+	for a := 7.0; a < 400; a++ {
+		def := []stealRollInput{{rate: a, energy: 0}, {rate: 9.3, energy: 0}}
+		terms, total := stealTerms(def)
+		edges := stealEdges(terms, total, ceiling)
+		last := edges[len(edges)-1]
+		if total <= ceiling || last == ceiling {
+			continue
+		}
+		// One offensive player at energy 0 has fatigue exactly 1, so the range
+		// equals its rate and raw 16384 rolls exactly half of it.
+		target := min(last, ceiling)
+		off := []stealRollInput{{rate: 2 * target, energy: 0}}
+		want := 0
+		if target < last {
+			want = 2 // the roll sits in the last bin
+		}
+		if got := stealSlot(def, off, stealCapParam, 16384); got != want {
+			t.Fatalf("rate %v: roll %v, last edge %v, cap %v: steal slot %d, want %d", a, target, last, ceiling, got, want)
+		}
+		return
+	}
+	t.Fatal("no fixture put the rescaled last edge off the cap")
 }
 
 // An empty defense returns the zero onCourt with false and never indexes a slot.
@@ -306,15 +390,14 @@ func TestPickStealerFromRoll_ScalesBinsToCap(t *testing.T) {
 	}
 }
 
-// A steal possession and a no-steal possession from the same seed leave the RNG
-// at the same position. Both draw the offensive-foul roll and the steal roll
-// only, so the stealer pick consumes nothing.
+// A steal possession and a no-steal possession from the same seed draw the
+// offensive-foul roll and the steal roll. The steal then adds only the three
+// steal-text draws, so the stealer pick consumes nothing.
 func TestResolveTurnoverPath_StealDrawsOneRoll(t *testing.T) {
 	build := func(stl int) (*teamState, *teamState) {
 		off, _ := stealLineups(40, 30)
 		for i := range off.players {
-			off.players[i].RealLifeMIN = 1000
-			off.players[i].RealLifeTVR = 1 // tiny turnover pool, under the steal cap
+			setRealTOV(&off.players[i], 1000, 1) // tiny turnover pool, under the steal cap
 			off.players[i].fatigue = 1
 		}
 		return off, realSTLDefense(stl, stl, stl, stl, stl)
@@ -342,7 +425,35 @@ func TestResolveTurnoverPath_StealDrawsOneRoll(t *testing.T) {
 	if !gsB.resolveTurnoverPath(offB, defB, offB.players[0], outcomeTurnover) {
 		t.Fatal("a steal pool above the turnover pool must steal")
 	}
+	// The steal adds stealTextDraws' three draws. The plain turnover's sweep
+	// draws nothing here: neither game state has a sub ladder. Take the steal's
+	// draws on the other side, so any further gap would come from the stealer
+	// pick.
+	stealTextDraws(gsA.rng)
 	if a, b := gsA.rng.Float64(), gsB.rng.Float64(); a != b {
 		t.Errorf("next draw after no-steal %v != after steal %v; the stealer pick drew from the RNG", a, b)
+	}
+}
+
+// The steal roll reads the bundle's projected DD0 and DD8, not the raw
+// STL/MIN×44 and TOV/MIN×48 that stlRate and tovRate build. A player with no
+// real-life minutes takes the rating stand-in.
+func TestStealRollRates_ReadProjectedFields(t *testing.T) {
+	var p onCourt
+	p.STL, p.TVR = 50, 50
+	p.RealLifeMIN, p.RealLifeSTL, p.RealLifeTVR = 1850, 78, 134
+	p.DD0, p.DD8 = 1.25, 3.5
+	if got := stealRollSTL(p); got != 1.25 {
+		t.Errorf("stealRollSTL = %v, want DD0 1.25 (stlRate %v)", got, stlRate(p))
+	}
+	if got := stealRollTOV(p); got != 3.5 {
+		t.Errorf("stealRollTOV = %v, want DD8 3.5 (tovRate %v)", got, tovRate(p))
+	}
+	p.RealLifeMIN = 0
+	if got, want := stealRollSTL(p), stlRate(p); got != want {
+		t.Errorf("no minutes: stealRollSTL = %v, want the stand-in %v", got, want)
+	}
+	if got, want := stealRollTOV(p), tovRate(p); got != want {
+		t.Errorf("no minutes: stealRollTOV = %v, want the stand-in %v", got, want)
 	}
 }

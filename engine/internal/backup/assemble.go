@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -50,19 +51,55 @@ func floor1AST(r int) float64 {
 // pin-20260712.md, exact-reproduction pin 19.78050919336985, n=376).
 const leagueShotBaselineMaxRecordIndex = 959
 
-// teamDF0 is the team +0xDF0 defensive-foul aggregate (asm 4d4c19-4d4c32):
-// ΣPF / D × 48, where D is the integer ΣMIN/5 (the 0x66666667 truncating
-// divide at 4d490b-4d4942) over the team's full roster with no MIN filter. The
-// per-player f projection is 1.00 at the default fields, so (2-f) and the
-// __ftol(PF·f) step are identities and drop out. D == 0 (no real-life minutes)
-// is undefined in JSB, so the team gets nil and the sim keeps its rating path.
-func teamDF0(sumPF, sumMIN int) *float64 {
-	d := sumMIN / 5
-	if d > 0 {
-		df0 := float64(sumPF) / float64(d) * 48
-		return &df0
+// teamDF0 is the team +0xDF0 defensive-foul aggregate: the DF0 of the team
+// block teamCompositesFor builds over the game roster (gameRosterLines). That
+// is the projected ΣPF over the integer (ΣMIN + empty slots)/5, × 48. Capture
+// pl-0011 (other_player.df0) pins it bit for bit on all six teams it covers.
+// A roster with no real-life minutes gets nil, and the sim keeps its rating
+// path. DF0 reads no league rate, so the zero compositeLeague is safe here.
+func teamDF0(lines []seasonLine) *float64 {
+	mins := 0
+	for _, l := range lines {
+		mins += l.MIN
 	}
-	return nil
+	if mins <= 0 {
+		return nil
+	}
+	df0 := teamCompositesFor(lines, compositeLeague{}).DF0
+	return &df0
+}
+
+// teamPace is the part of the team block the base-time routine reads, over the
+// same game roster teamDF0 uses. It is nil when the roster has no real-life
+// games or too few minutes for a rate, or the league table is missing.
+func teamPace(lines []seasonLine, lr *bundle.LeagueRate48) *bundle.TeamPace {
+	mins, games := max(rosterSlots-len(lines), 0)*emptySlotMIN, 0
+	for _, l := range lines {
+		mins += l.MIN
+		games += l.GP
+	}
+	if mins < 5 || games <= 0 || lr == nil || lr.FTA <= 0 {
+		return nil
+	}
+	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
+	c := teamCompositesFor(lines, lg)
+	return &bundle.TeamPace{
+		D70: c.D70, D88: c.D88, DA8: c.DA8, DB8: c.DB8, DC0: c.DC0, DD0: c.DD0, DD8: c.DD8,
+		GameMinutes: float64(mins) / float64(games),
+	}
+}
+
+// gameRosterLines groups the season lines of each team's game roster: the
+// .plr players whose CanPlayInGame flag is set and who are not hurt, the same
+// filter sim lineup uses. Keyed by TeamID.
+func gameRosterLines(players []PlrPlayer) map[int][]seasonLine {
+	rosters := make(map[int][]seasonLine, 32)
+	for _, p := range players {
+		if p.CanPlayInGame != 0 && p.InjuryGames == 0 {
+			rosters[p.TeamID] = append(rosters[p.TeamID], plrSeasonLine(p))
+		}
+	}
+	return rosters
 }
 
 // j18Eligible is the J18 league-table population filter shared by every
@@ -75,8 +112,12 @@ func j18Eligible(p PlrPlayer) bool {
 		p.RealLifeMIN > 2*p.RealLifeGP
 }
 
-// computeLeagueRate48 assembles the league PF/TOV/FTA/FGA per-48-player-minute
-// rates over the j18Eligible population (C+0x6668 is total FGA/48, 3GA+2PA).
+// computeLeagueRate48 assembles the league PF/TOV/FTA/FGA/ORB/DRB
+// per-48-player-minute rates over the j18Eligible population (C+0x6668 is
+// total FGA/48, 3GA+2PA; ORB and DRB are C+0x6818 and C+0x6848, the team
+// rebound pick's league terms). The pl-0012 capture pins ORB and DRB bit for
+// bit; on that .plr the ungated computeLeagueNonMatchedParams population gives
+// the same two values, so the capture does not settle which population JSB sums.
 // Sums stay integers; each rate is float64(sumX)/float64(sumMIN)*48 in that
 // order, which reproduces the J18 reader's pins to every digit. Returns nil
 // when no eligible player has minutes.
@@ -88,7 +129,7 @@ func computeLeagueRate48(players []PlrPlayer) *bundle.LeagueRate48 {
 // leagueRate48Stats is computeLeagueRate48 plus the population size and ΣMIN
 // the calibration gate prints.
 func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
-	var n, sumPF, sumTOV, sumFTA, sumFGA, sumMIN int
+	var n, sumPF, sumTOV, sumFTA, sumFGA, sumORB, sumDRB, sumMIN int
 	for _, p := range players {
 		if !j18Eligible(p) {
 			continue
@@ -98,6 +139,8 @@ func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
 		sumTOV += p.RealLifeTVR
 		sumFTA += p.RealLifeFTA
 		sumFGA += p.RealLifeFGA
+		sumORB += p.RealLifeORB
+		sumDRB += p.RealLifeREB - p.RealLifeORB
 		sumMIN += p.RealLifeMIN
 	}
 	if sumMIN == 0 {
@@ -109,6 +152,8 @@ func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
 		TOV: rate(sumTOV),
 		FTA: rate(sumFTA),
 		FGA: rate(sumFGA),
+		ORB: rate(sumORB),
+		DRB: rate(sumDRB),
 	}, n, sumMIN
 }
 
@@ -176,7 +221,7 @@ type nonMatchedLeagueParams struct {
 	TwoPA48 float64 // p2:  league 2PA/48 (Σ(FGA−3PA)/ΣMIN×48)
 	FTA48   float64 // p3:  league FTA/48
 	TPA48   float64 // p4:  league 3PA/48
-	Prod48  float64 // p5:  league production-composite/48 (FUN_0043bef0 mode 2)
+	Prod48  float64 // p5:  production-composite/48 of every team's first eight roster slots
 	ORB48   float64 // p6:  league ORB/48
 	DRB48   float64 // p7:  league DRB/48 (Σ(REB−ORB))
 	AST48   float64 // p8:  league AST/48
@@ -205,27 +250,38 @@ func productionComposite(p PlrPlayer) float64 {
 	return shoot*1.5 + floor*0.75
 }
 
+// prodBankSlots is how many roster slots per team feed p5 (cmp ecx, 8 at
+// 0x4396a7). teamSlots is a team's share of the .plr, and lastRosterSlot the
+// last slot the loop visits.
+const (
+	prodBankSlots  = 8
+	teamSlots      = 30
+	lastRosterSlot = 960
+)
+
 // computeLeagueNonMatchedParams accumulates the ten-param bank over the raw
-// .plr records. Population: RecordIndex ≤ leagueShotBaselineMaxRecordIndex
-// ONLY — deliberately NO name gate and NO MIN>2×GP gate, because the bank's
-// accumulation loop (0x4397d5, outer stride 0xE28 over records 1-960) is
-// ungated; empty records contribute zero to every sum, so the ratio is
-// unchanged by including them. This population differs from
-// computeLeagueShotBaseline's gated one — both are faithful to their own
-// binary loops. Returns the zero value when ΣMIN ≤ 0 (per-player terms then
-// stay 0 via the RealLifeMIN gate in computeNonMatchedTerm).
+// .plr records. Nine params use the j18Eligible population (the name and
+// MIN > 2×GP gate at 0x439773-0x4397cb). p5 is a different cell, bank +0x5d0:
+// it sums before that gate, and only the first eight roster slots of each
+// team. An empty slot's record carries one minute and no name, and the parser
+// drops it, so each missing slot adds a minute back. Returns the zero value when ΣMIN ≤ 0.
 func computeLeagueNonMatchedParams(players []PlrPlayer) nonMatchedLeagueParams {
-	var sumMIN, sum2PA, sumFTA, sum3PA, sumProd float64
+	var sumMIN, sum2PA, sumFTA, sum3PA, sumProd, prodMIN float64
 	var sumORB, sumDRB, sumAST, sumSTL, sumTOV, sumBLK float64
+	emptySlots := lastRosterSlot / teamSlots * prodBankSlots
 	for _, p := range players {
-		if p.RecordIndex > leagueShotBaselineMaxRecordIndex {
+		if s := p.Ordinal - 1; s >= 0 && s < lastRosterSlot && s%teamSlots < prodBankSlots {
+			sumProd += productionComposite(p)
+			prodMIN += float64(p.RealLifeMIN)
+			emptySlots--
+		}
+		if !j18Eligible(p) {
 			continue
 		}
 		sumMIN += float64(p.RealLifeMIN)
 		sum2PA += float64(p.RealLifeFGA - p.RealLife3GA)
 		sumFTA += float64(p.RealLifeFTA)
 		sum3PA += float64(p.RealLife3GA)
-		sumProd += productionComposite(p)
 		sumORB += float64(p.RealLifeORB)
 		sumDRB += float64(p.RealLifeREB - p.RealLifeORB)
 		sumAST += float64(p.RealLifeAST)
@@ -237,11 +293,12 @@ func computeLeagueNonMatchedParams(players []PlrPlayer) nonMatchedLeagueParams {
 		return nonMatchedLeagueParams{}
 	}
 	per48 := func(sum float64) float64 { return sum / sumMIN * 48.0 }
+	prod48 := sumProd / (prodMIN + float64(max(emptySlots, 0))) * 48.0
 	return nonMatchedLeagueParams{
 		TwoPA48: per48(sum2PA),
 		FTA48:   per48(sumFTA),
 		TPA48:   per48(sum3PA),
-		Prod48:  per48(sumProd),
+		Prod48:  prod48,
 		ORB48:   per48(sumORB),
 		DRB48:   per48(sumDRB),
 		AST48:   per48(sumAST),
@@ -251,9 +308,12 @@ func computeLeagueNonMatchedParams(players []PlrPlayer) nonMatchedLeagueParams {
 	}
 }
 
-// computeNonMatchedTerm is the faithful FUN_00561c00 port: the static
-// per-depth-chart +0x350 NON-MATCHED matchupQuality term (store: fstpl
-// 0x350(%ecx) at 0x561e5f). Shape: (A48 − p5) − B + C where A48 is the
+// computeNonMatchedTerm ports the +0x350 NON-MATCHED matchupQuality term as
+// FUN_004cfa50 bakes it before each game (0x4d3559-0x4d3eab): FUN_00561c00's
+// formula, then the Confidence projection factor (see projectionFactor) when
+// the term is above 0, or 2 − f otherwise. The per-game home/away factor that
+// JSB multiplies in last is applied by the sim (teammateTermFactors). All 67
+// players of capture pl-0016 match. Shape: (A48 − p5) − B + C where A48 is the
 // player's own production composite per 48, p5 the league's, B the same
 // composite rebuilt from the player's per-48 rates with shooting replaced by
 // pct × league-volume products, and C the league counting-stat composite that
@@ -311,62 +371,75 @@ func computeNonMatchedTerm(p PlrPlayer, lp nonMatchedLeagueParams) float64 {
 	c := 0.8*lp.AST48 + (2.0/3.0)*lp.ORB48 + (1.0/3.0)*lp.DRB48 +
 		lp.STL48 - lp.TOV48 + lp.BLK48
 
-	return (a48 - lp.Prod48) - b + c
+	v := (a48 - lp.Prod48) - b + c
+	f := projectionFactor(p.Confidence, p.Conditioning)
+	if v > 0 {
+		return v * f
+	}
+	return v * (2.0 - f)
 }
 
-// computeLeagueAST48ByPos assembles the league AST-per-48-min mean per lineup
+// computeLeagueAST48ByPos assembles the league AST-per-48-min rate per lineup
 // position (index 1-5 = PG/SG/SF/PF/C; index 0 unused/self-slot), the Phase 3
-// MATCHED-term baseline leagueAST48[pos] (matchup.go, RE §5 +0xDC8). Same
-// qualifying population as computeLeagueBlk48: RecordIndex ≤ leagueShotBaseline
-// MaxRecordIndex, non-empty Name, RealLifeMIN > 2×RealLifeGP. A bucket with no
-// qualifying players stays 0 (graceful degrade — matched term reduces to
-// DefAST48·0.8·fatigue).
+// MATCHED-term baseline leagueAST48[pos] (matchup.go, RE §5 +0xDC8). It buckets
+// the J18 population (j18Eligible, RealLifeMIN > 0) by the .plr position
+// string, the same buckets computeLeaguePosTwoPtPct uses, and takes the pooled
+// ratio ΣAST / ΣMIN × 48 per bucket. The pl-0016 capture's league_ast48 table
+// matches these string buckets bit for bit; the depth-chart buckets and the
+// per-player mean do not. A bucket with no qualifying players stays 0
+// (graceful degrade — matched term reduces to DefAST48·0.8·fatigue).
 func computeLeagueAST48ByPos(players []PlrPlayer) [6]float64 {
-	var sum [6]float64
-	var n [6]int
+	var ast, min [6]float64
 	for _, p := range players {
-		if j18Eligible(p) && p.RealLifeMIN > 0 {
-			pos := primaryDepthPos(p) // 1..5 from PGDepth==1 → 1, …, CDepth==1 → 5
-			if pos >= 1 && pos <= 5 {
-				sum[pos] += float64(p.RealLifeAST) / float64(p.RealLifeMIN) * 48.0
-				n[pos]++
-			}
+		if !j18Eligible(p) || p.RealLifeMIN <= 0 {
+			continue
+		}
+		if pos := leaguePosIndex[strings.TrimSpace(p.Pos)]; pos >= 1 {
+			ast[pos] += float64(p.RealLifeAST)
+			min[pos] += float64(p.RealLifeMIN)
 		}
 	}
 	var out [6]float64
 	for i := 1; i <= 5; i++ {
-		if n[i] > 0 {
-			out[i] = sum[i] / float64(n[i])
+		if min[i] > 0 {
+			out[i] = ast[i] / min[i] * 48.0
 		}
 	}
 	return out
 }
 
-// primaryDepthPos returns the position slot whose depth-chart rank is the
-// starter (PGDepth==1→1, SGDepth==1→2, SFDepth==1→3, PFDepth==1→4, CDepth==1→5);
-// when none is exactly 1 (bench player), it picks the slot with the lowest
-// depth value (best rank), ties broken by position order PG→C. This buckets
-// each real player into exactly one primary position, matching how the
-// matched term indexes leagueAST48[pos] by the ball-handler's covered slot.
-func primaryDepthPos(p PlrPlayer) int {
-	depths := [6]int{0, p.PGDepth, p.SGDepth, p.SFDepth, p.PFDepth, p.CDepth}
-	for i := 1; i <= 5; i++ {
-		if depths[i] == 1 {
-			return i
-		}
-	}
-	best := 0
-	bestDepth := 0
-	for i := 1; i <= 5; i++ {
-		if depths[i] <= 0 {
+// leaguePosIndex maps a .plr position string to its lineup slot, 1 (PG) to 5
+// (C). Any other string maps to 0.
+var leaguePosIndex = map[string]int{"PG": 1, "SG": 2, "SF": 3, "PF": 4, "C": 5}
+
+// computeLeaguePosTwoPtPct assembles the league two-point FG% (x100) per listed
+// position over the J18 population (j18Eligible): Σ(FGM−3GM) / Σ(FGA−3GA) × 100.
+// Index 1-5 buckets players by their .plr position string, not the depth chart;
+// the pl-0010 capture's table matches the string buckets exactly and the
+// depth-chart buckets do not. Index 0 covers every eligible player with a known
+// position. A bucket with no attempts stays 0.
+func computeLeaguePosTwoPtPct(players []PlrPlayer) [6]float64 {
+	var made, att [6]float64
+	for _, p := range players {
+		if !j18Eligible(p) {
 			continue
 		}
-		if best == 0 || depths[i] < bestDepth {
-			best = i
-			bestDepth = depths[i]
+		k := leaguePosIndex[strings.TrimSpace(p.Pos)]
+		if k == 0 {
+			continue
+		}
+		for _, j := range [2]int{0, k} {
+			made[j] += float64(p.RealLifeFGM - p.RealLife3GM)
+			att[j] += float64(p.RealLifeFGA - p.RealLife3GA)
 		}
 	}
-	return best
+	var out [6]float64
+	for j := range out {
+		if att[j] > 0 {
+			out[j] = made[j] / att[j] * 100
+		}
+	}
+	return out
 }
 
 // AssembleOptions carries the bundle-level metadata the backup files do not
@@ -385,6 +458,10 @@ type AssembleOptions struct {
 	// map is neutral for every team: no .lge was present, or the league uses
 	// "do not use team scouting and coaching".
 	StrategyAdj map[int]int
+	// LeagueGameMinutes is the league's real-life minutes per game, from
+	// ReadLeagueGameMinutes. 0 leaves the teams without a Pace block, and the
+	// sim then runs its constant base time.
+	LeagueGameMinutes float64
 }
 
 // ToBundle assembles a parsed .plr roster and .sch schedule into a
@@ -456,11 +533,16 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	bundlePlayers := make([]bundle.Player, 0, len(players))
 	// Accumulate each team's Σ season GP/DRB/AST over its player rows — the faithful
 	// JSB team-rate inputs (see teamDRBRateBase). Keyed by TeamID.
-	type rateAcc struct{ gp, drb, ast, pf, min int }
+	type rateAcc struct{ gp, drb, ast int }
 	rates := make(map[int]*rateAcc, 32)
+	leagueRate48 := computeLeagueRate48(players)
 	for _, p := range players {
 		rosterTeams[p.TeamID] = true
-		bundlePlayers = append(bundlePlayers, toBundlePlayer(p, opts.Minutes, leagueAST48Standin, nmParams))
+		bp := toBundlePlayer(p, opts.Minutes, leagueAST48Standin, nmParams)
+		if c, ok := firstPass(p, leagueRate48); ok {
+			applyFirstPass(&bp, c)
+		}
+		bundlePlayers = append(bundlePlayers, bp)
 		ra := rates[p.TeamID]
 		if ra == nil {
 			ra = &rateAcc{}
@@ -469,8 +551,10 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		ra.gp += p.SeasonGP
 		ra.drb += p.SeasonDRB
 		ra.ast += p.SeasonAST
-		ra.pf += p.RealLifePF
-		ra.min += p.RealLifeMIN
+	}
+	rosters := gameRosterLines(players)
+	for i, de0 := range usageDE0(players, leagueRate48) {
+		bundlePlayers[i].DE0 = de0
 	}
 
 	scheduleTeams := make(map[int]bool, 32)
@@ -509,8 +593,9 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 			t.DRBRate = float64(ra.drb) / float64(ra.gp) * teamDRBRateBase
 			t.ASTRate = float64(ra.ast) / float64(ra.gp) * teamASTRateBase
 		}
-		if ra := rates[id]; ra != nil {
-			t.DF0 = teamDF0(ra.pf, ra.min)
+		t.DF0 = teamDF0(rosters[id])
+		if opts.LeagueGameMinutes > 0 {
+			t.Pace = teamPace(rosters[id], leagueRate48)
 		}
 		teams = append(teams, t)
 	}
@@ -524,8 +609,94 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		LeagueShotBaseline: computeLeagueShotBaseline(players),
 		LeagueBlk48:        computeLeagueBlk48(players),
 		LeagueAST48ByPos:   leagueAST48ByPos,
-		LeagueRate48:       computeLeagueRate48(players),
+		LeaguePosTwoPtPct:  computeLeaguePosTwoPtPct(players),
+		LeagueRate48:       leagueRate48,
+		LeagueGameMinutes:  opts.LeagueGameMinutes,
 	}, nil
+}
+
+// plrSeasonLine maps a .plr record onto the season line FUN_004cfa50 reads:
+// Confidence, conditioning and the real-life season totals. JSB projects the
+// counts by Confidence before it divides, so DE8 is not the raw BLK/MIN×48.
+func plrSeasonLine(p PlrPlayer) seasonLine {
+	return seasonLine{
+		Confidence: p.Confidence, Conditioning: p.Conditioning,
+		GP: p.RealLifeGP, MIN: p.RealLifeMIN,
+		FGM: p.RealLifeFGM, FGA: p.RealLifeFGA,
+		FTM: p.RealLifeFTM, FTA: p.RealLifeFTA,
+		TGM: p.RealLife3GM, TGA: p.RealLife3GA,
+		ORB: p.RealLifeORB, REB: p.RealLifeREB,
+		AST: p.RealLifeAST, STL: p.RealLifeSTL,
+		TOV: p.RealLifeTVR, BLK: p.RealLifeBLK, PF: p.RealLifePF,
+	}
+}
+
+// jsbSeasonGames is the season length the live engine holds. All 14 pl-0007
+// capture records read 80, with the mode that clamps +0xDF8 to [2, 5].
+const jsbSeasonGames = 80
+
+// firstPass is the player's FUN_004cfa50 first-pass block, built from the
+// Confidence-projected season line and this league's PF/48, TOV/48 and
+// FTA/48 table. Its D64 is the +0xD64 2pt base. ok is false, and the block zero, when the player has no
+// real-life minutes or the league table is missing; the sim then keeps its
+// stand-ins. The block's D90 and D78 are what the play-outcome selector and
+// its code-3 chain read: the second pass leaves both at these values
+// (usageShrink).
+func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
+	if p.RealLifeMIN <= 0 || lr == nil || lr.FTA <= 0 {
+		return seasonComposites{}, false
+	}
+	lg := compositeLeague{
+		Foul:        leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA},
+		SeasonGames: jsbSeasonGames, DF8ClampTwoToFive: true,
+	}
+	return seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg), true
+}
+
+// applyFirstPass copies the first-pass block fields the sim reads onto the
+// bundle player. DB8 and DC0 are the rebound rates both rebound picks weigh.
+// DefAST48 is the block's +0xDC8, the projected AST/MIN×48 that the matched
+// matchupQuality term reads (pl-0016's fdc8 matches it bit for bit); it
+// replaces the raw AST/MIN×48 toBundlePlayer set. D60 and D80 are the 2P‰ and
+// 3P‰ the block holds, built from the Confidence-projected makes; they replace
+// the raw make rates toBundlePlayer set, because the shot values, the block
+// picks and the bucket weights all read the projected ones. D68 is the FT‰ the
+// free-throw roll reads. DF8 is the injury rating the code-5 gate and the injury
+// severity read.
+func applyFirstPass(bp *bundle.Player, c seasonComposites) {
+	bp.D60, bp.D80 = int(c.D60), int(c.D80)
+	bp.D64, bp.D68 = int(c.D64), int(c.D68)
+	bp.Composites = true
+	bp.D70, bp.DB8, bp.DC0, bp.D78, bp.D90 = c.D70, c.DB8, c.DC0, c.D78, c.D90
+	bp.DefAST48 = c.DC8
+	bp.DF8 = int(c.DF8)
+}
+
+// usageDE0 returns each player's +0xDE0 turnover rate after the usage shrink
+// of FUN_004cfa50's second pass, indexed like players. A team's block sums the
+// season lines of its game roster: the .plr players on that team whose
+// CanPlayInGame flag is set, the same filter sim lineup uses. Players off the
+// game roster or with no real-life minutes get 0, and so does everyone when
+// the league table is missing; the sim then keeps its raw TOV/MIN×48 rate.
+func usageDE0(players []PlrPlayer, lr *bundle.LeagueRate48) []float64 {
+	out := make([]float64, len(players))
+	if lr == nil || lr.FTA <= 0 {
+		return out
+	}
+	lg := compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}}
+	rosters := gameRosterLines(players)
+	teams := make(map[int]teamComposites, len(rosters))
+	for id, lines := range rosters {
+		teams[id] = teamCompositesFor(lines, lg)
+	}
+	for i, p := range players {
+		if p.RealLifeMIN <= 0 || p.CanPlayInGame == 0 {
+			continue
+		}
+		first := seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg)
+		out[i] = usageShrink(first, p.RatingTO, teams[p.TeamID]).DE0
+	}
+	return out
 }
 
 // toBundlePlayer maps a .plr record onto bundle.Player. The ODPT pairing
@@ -533,16 +704,18 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 // TO=transition offense -> r_trans_off. minutes maps player ordinal ->
 // dc_minutes from the .plb (nil -> 0).
 func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64, nmParams nonMatchedLeagueParams) bundle.Player {
-	// Per-player derived make-rate composites (D-fields). Faithful to the JSB
-	// +0xD80/+0xD60/+0xD64/+0xDE8 per-player offsets. Zero when real-life data
-	// is absent — shotdecision.go falls back to fgpToPermille for D60==0.
-	// D64 is precomputed here but superseded at shot-time by computeD64Base
-	// (shotdecision.go). The correct D90 is twoPtBucketWeight (the +0xD90 Branch-A
-	// cold composite), not 3GA/MIN×48 — that was a plan-architect misread.
-	var d80, d60, d64 int
-	var de8 float64
+	// Per-player derived make-rate composites (D-fields), named for the JSB
+	// +0xD80/+0xD60/+0xDE8 per-player offsets. Zero when real-life data is
+	// absent — shotdecision.go falls back to fgpToPermille for D60==0. D64 needs
+	// the league foul table, so applyFirstPass sets it.
+	var d80, d60 int
+	var de8, dd0, dd8, df0 float64
 	if p.RealLifeMIN > 0 {
-		de8 = float64(p.RealLifeBLK) / float64(p.RealLifeMIN) * 48.0
+		line := plrSeasonLine(p)
+		de8 = blockRate48(line)
+		dd0 = stealRate44(line)
+		dd8 = turnoverRate48(line)
+		df0 = foulRate48(line)
 	}
 	var defAST48 float64
 	if p.RealLifeMIN > 0 && p.RealLifeAST > 0 {
@@ -559,21 +732,13 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 	twoPA := p.RealLifeFGA - p.RealLife3GA
 	if twoPA > 0 {
 		d60 = int(math.Round(float64(p.RealLifeFGM-p.RealLife3GM) / float64(twoPA) * 1000))
-		if p.RealLifeMIN > 0 {
-			d88 := float64(twoPA) / float64(p.RealLifeMIN) * 48.0
-			d90 := float64(p.RealLife3GA) / float64(p.RealLifeMIN) * 48.0
-			if d90 > 0 {
-				d64 = int(math.Round(float64(d60) * (4*d90 - d88) / (3 * d90)))
-				if d64 < 0 {
-					d64 = 0
-				} // floor: rare high-volume 2PA skew
-			}
-		}
 	}
 	return bundle.Player{
 		PID:    p.PID,
 		Name:   p.Name,
 		TeamID: p.TeamID,
+
+		Ordinal: p.Ordinal,
 
 		OO:       p.RatingOO,
 		OD:       p.RatingOD,
@@ -617,34 +782,39 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		RealLifePF:  p.RealLifePF,
 		D80:         d80,
 		D60:         d60,
-		D64:         d64,
 		DE8:         de8,
+		DD0:         dd0,
+		DD8:         dd8,
+		DF0:         df0,
 		DefAST48:    defAST48,
-		// The +0x350 NON-MATCHED matchupQuality term, live as of J25: the full
-		// FUN_00561c00 port (computeNonMatchedTerm) fed by the ten-param league
-		// bank (computeLeagueNonMatchedParams) — provenance in
-		// re-artifacts/jsb-J25-nonmatched-0x350-20260718.md. Zero for players
-		// with no real-life minutes, matching the binary's MIN gate.
+		// The +0x350 NON-MATCHED matchupQuality term (computeNonMatchedTerm), fed
+		// by the ten-param league bank. Zero for players with no real-life
+		// minutes, matching the binary's MIN gate.
 		NonMatchedTerm: computeNonMatchedTerm(p, nmParams),
 
-		Age:         p.Age,
-		Clutch:      p.Clutch,
-		Consistency: p.Consistency,
-		Talent:      p.Talent,
-		Skill:       p.Skill,
-		Intangibles: p.Intangibles,
-		Peak:        p.Peak,
+		Age:    p.Age,
+		Clutch: p.Clutch,
+		// JSB sets a zero rating to 50 before it reads it (FUN_004e3860).
+		MatchupRating: cmp.Or(p.MatchupRating, 50),
+		Consistency:   p.Consistency,
+		Talent:        p.Talent,
+		Skill:         p.Skill,
+		Intangibles:   p.Intangibles,
+		Exp:           p.Exp,
+		Peak:          p.Peak,
 		// Stamina carries JSB's tip-off energy (+0xDFC). tipoffEnergy ports the
 		// per-game formula from real-life MIN and GP (tipoff.go). Box seeding and
-		// the halftime reset read it. Bench recovery has no ceiling.
+		// the halftime reset read it, and so does the bench-recovery cap.
 		Stamina: tipoffEnergy(p.RealLifeGP, p.RealLifeMIN),
 
+		Pos:             p.Pos,
 		DCPGDepth:       p.PGDepth,
 		DCSGDepth:       p.SGDepth,
 		DCSFDepth:       p.SFDepth,
 		DCPFDepth:       p.PFDepth,
 		DCCDepth:        p.CDepth,
 		DCCanPlayInGame: p.CanPlayInGame,
+		InjuryGames:     p.InjuryGames,
 		// DCMinutes from the .plb (keyed by Ordinal; missing/nil -> 0). DCOf/Df/
 		// Oi/Di/Bh stay 0 — dead fields the engine never reads (see ToBundle doc).
 		DCMinutes: minutes[p.Ordinal],

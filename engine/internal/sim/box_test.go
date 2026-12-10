@@ -47,7 +47,7 @@ func TestTeamState_GameMINIsAccumulatedNotStatic(t *testing.T) {
 // total BLK are now positive and every credit lands on a DEFENDER (the team not
 // on offense for that play), verified through the event stream.
 func TestBoxDerivation_DeferredStats(t *testing.T) {
-	b := richBundle()
+	b := withBlockRates(richBundle())
 	teamByPID := map[int]int{}
 	for _, p := range b.Players {
 		teamByPID[p.PID] = p.TeamID
@@ -57,9 +57,6 @@ func TestBoxDerivation_DeferredStats(t *testing.T) {
 
 	var totalPF, totalFTA, totalSTL, totalBLK int
 	for _, pb := range g.PlayerBoxes {
-		if pb.GameAST != 0 { // assists are commentary-only (L1098), still 0
-			t.Errorf("player %d: GameAST must be 0, got %d", pb.PID, pb.GameAST)
-		}
 		totalPF += pb.GamePF
 		totalFTA += pb.GameFTA
 		totalSTL += pb.GameSTL
@@ -138,5 +135,18 @@ func TestFreeThrows_ChargesDefenderAndShooter(t *testing.T) {
 	// No box row is mutated by the helper.
 	if offense.box(shooter.PID).GameFTA != 0 || defense.box(defender.PID).GamePF != 0 {
 		t.Error("freeThrows must not write box rows (box is event-derived)")
+	}
+}
+
+// JSB drops leftover seconds, and anyone who got on the floor has at least 1
+// minute. The recorded day 1 box scores match on every row under this rule.
+func TestFinalizeMinutesWholeMinutes(t *testing.T) {
+	for secs, want := range map[float64]int{0: 0, 1: 1, 59: 1, 60: 1, 119: 1, 120: 2, 1799: 29} {
+		box := &result.PlayerBox{PID: 1}
+		tm := &teamState{boxes: []*result.PlayerBox{box}, minutes: map[int]float64{1: secs}}
+		tm.finalizeMinutes()
+		if box.GameMIN != want {
+			t.Errorf("%v seconds = %d minutes, want %d", secs, box.GameMIN, want)
+		}
 	}
 }

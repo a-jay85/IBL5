@@ -26,7 +26,13 @@ A missing capture fails the test. No test skips for an absent file.
 
 ## Older copies
 
-Four files end in a jsb-native commit id: `pl-0010-d322a86.jsonl`, `pl-0025-90b5298.jsonl`, `pl-0027-3c70714.jsonl` and `pl-0028-2ba5afc.jsonl`. Each holds the bytes that an older evidence file under `engine/trace-evidence/` pins. The tests load the plain names, such as `pl-0010.jsonl`. `trace_pinned` cannot verify an entry that names an older copy, because the pinned test never loads that file. The copies exist so each recorded sha256 still matches a committed file.
+Five files end in a jsb-native commit id: `pl-0005-06fe31c.jsonl`, `pl-0010-d322a86.jsonl`, `pl-0025-90b5298.jsonl`, `pl-0027-3c70714.jsonl` and `pl-0028-2ba5afc.jsonl`. Each holds the bytes that an older evidence file under `engine/trace-evidence/` pins. The tests load the plain names, such as `pl-0010.jsonl`. One test also loads an older copy: `TestTracePinnedPl0009Opening` reads `pl-0005-06fe31c.jsonl`, because the re-captured `pl-0005.jsonl` dropped the `caller` field that test sorts records by. `trace_pinned` cannot verify an entry that names an older copy, because the pinned test never loads that file. The copies exist so each recorded sha256 still matches a committed file.
+
+One more older copy ends in an IBL5 commit id: `pl-0032-c36b6a1.jsonl`, the four-game pl-0032 capture from IBL5 commit c36b6a1. The re-captured `pl-0032.jsonl` holds seven games. `TestTracePinnedPl0032LiveDraw` loads both files and needs at least two games in each, so the per-game reset of the shot-variety row stays covered.
+
+`pl-0014-3f0e600.jsonl` is the 59-record pl-0014 capture from IBL5 commit 3f0e600. It holds the only steal roll with a negative roll, which the re-captured `pl-0014.jsonl` lacks. `TestTracePinnedPl0014StealRoll` and `TestTracePinnedPl0014LiveCapOperand` load both files, and the steal-roll test needs a negative roll across them.
+
+`pl-0001-part2.jsonl` is the second half of the pl-0001 capture, which is over the 8 MiB cap as one file. `TestTracePinnedPl0001CompositeCopy` loads both halves.
 
 The seven evidence files that moved to in-repo paths under ADR-0286 are records of merged port branches. Each one names a `test_blob` from an earlier version of its test file, so `trace_pinned` holds every one of them at the test-blob step.
 

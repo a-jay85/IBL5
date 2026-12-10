@@ -1,6 +1,10 @@
 package sim
 
-import "github.com/a-jay85/IBL5/engine/internal/rng"
+import (
+	"math"
+
+	"github.com/a-jay85/IBL5/engine/internal/rng"
+)
 
 // ballHandlerRating returns the ODPT rating that drives ball-handling
 // probability for a given lineup slot (00_MASTER_REFERENCE.md "Ball Handler
@@ -144,10 +148,8 @@ type ballHandlerPlayer struct {
 }
 
 // ballHandlerInputs holds every value the ported ball-handler selector reads.
-// Only the pl-0010 trace test fills it today. The engine has a source for
-// TwoPtComposite (twoPtBucketWeight), the slot order (teamState.players) and the
-// ratings. Aux1-Aux4, PosTwoPtPct, the team terms and the possession context
-// have no confirmed engine source yet, so production keeps selectBallHandler.
+// gameState.ballHandlerInputs fills it in a simulated game; the pl-0010 trace
+// test fills it from the capture.
 type ballHandlerInputs struct {
 	Players [5]ballHandlerPlayer
 	// OffTeam is the offensive team, 1 or 2. It sets the sign of the
@@ -191,9 +193,10 @@ type ballHandlerResult struct {
 }
 
 // selectBallHandlerJSB is the faithful JSB ball-handler selector, ported with
-// every read as an explicit input. It is off the production draw path:
-// selectBallHandler still picks the handler in a simulated game, and a later unit
-// wires this port in once the engine has sources for every input.
+// every read as an explicit input. Its draws come from FUN_005c6100 and read
+// r.Raw(), so a replay logs api "raw", the form the JSB draw log matches.
+// gameState.pickBallHandler calls it at game start and at every half-court
+// possession.
 //
 // The draws run in the reference's order. Play type 5 with no prior handler
 // rolls p8 first. Each slot whose two-point share clears 0.3 rolls its flag. Then
@@ -201,6 +204,8 @@ type ballHandlerResult struct {
 // the draw lands on no slot. The prior-handler path is not ported. Headless JSB
 // never takes it: no pl-0010 record does (TestPl0010CapturesHoldNoPriorHandler),
 // and the path reads a player outside the lineup (a-jay85/IBL5-backlog#2005).
+// The caller must pass weights ballHandlerWeightsUsable accepts, or the pick
+// loop never ends.
 func selectBallHandlerJSB(in ballHandlerInputs, r *rng.RNG) ballHandlerResult {
 	if in.PrevHandler != 0 {
 		panic("selectBallHandlerJSB: the prior-handler path is not ported")
@@ -216,7 +221,57 @@ func selectBallHandlerJSB(in ballHandlerInputs, r *rng.RNG) ballHandlerResult {
 		}
 	}
 	flags := usageDominanceFlagsFor(in, r)
+	cum := ballHandlerWeights(in, p8)
 
+	ret, slot := 0, 0
+	for ret == 0 {
+		u := float64(float64(r.Raw()) / float64(rng.RawMax+1) * cum[5])
+		for k := 1; k <= 5; k++ {
+			if u <= cum[k] && cum[k-1] < u && ret == 0 && in.Players[k-1].ID != 0 {
+				slot = k
+				ret = in.Players[k-1].ID
+			}
+		}
+	}
+	// With no prior handler the routine never writes p6, and every captured
+	// caller passes 0.
+	p6 := 0
+
+	return ballHandlerResult{
+		Ret:   ret,
+		Slot:  slot,
+		P6:    p6,
+		P8:    p8,
+		Flags: flags,
+	}
+}
+
+// ballHandlerWeightsUsable reports whether the pick loop in selectBallHandlerJSB
+// can end for these inputs: every cumulative weight is finite, the total is
+// positive, and some slot with a player has a weight band a draw can land in.
+// It draws nothing. Off play type 5 the routine leaves p8 at in.P8In, so a
+// caller off play type 5 checks the weights the pick will use.
+func ballHandlerWeightsUsable(in ballHandlerInputs) bool {
+	cum := ballHandlerWeights(in, in.P8In)
+	for _, c := range cum {
+		if math.IsNaN(c) || math.IsInf(c, 0) {
+			return false
+		}
+	}
+	if !(cum[5] > 0) {
+		return false
+	}
+	for k := 1; k <= 5; k++ {
+		if in.Players[k-1].ID != 0 && cum[k] > cum[k-1] {
+			return true
+		}
+	}
+	return false
+}
+
+// ballHandlerWeights returns the cumulative handling weights the pick roll
+// lands in: cum[k] is the running total through slot k, and cum[0] is 0.
+func ballHandlerWeights(in ballHandlerInputs, p8 int) [6]float64 {
 	var sum float64
 	var totOO, totDO, totPO int
 	for _, p := range in.Players {
@@ -265,40 +320,20 @@ func selectBallHandlerJSB(in ballHandlerInputs, r *rng.RNG) ballHandlerResult {
 		}
 		cum[k] = w + cum[k-1] + p.Aux3
 	}
-
-	ret, slot := 0, 0
-	for ret == 0 {
-		u := float64(float64(r.Raw()) / float64(rng.RawMax+1) * cum[5])
-		for k := 1; k <= 5; k++ {
-			if u <= cum[k] && cum[k-1] < u && ret == 0 && in.Players[k-1].ID != 0 {
-				slot = k
-				ret = in.Players[k-1].ID
-			}
-		}
-	}
-	// With no prior handler the routine never writes p6, and every captured
-	// caller passes 0.
-	p6 := 0
-
-	return ballHandlerResult{
-		Ret:   ret,
-		Slot:  slot,
-		P6:    p6,
-		P8:    p8,
-		Flags: flags,
-	}
+	return cum
 }
 
 // usageDominanceFlagsFor rolls the per-slot usage-dominance flags the ported
 // selector writes. A slot whose share of the lineup's two-point composite clears
-// ballHandlerFlagGate draws once: its flag is set when a uniform draw on
-// [0, 0.5) lands below the share, and cleared otherwise. A share above 0.5
-// always sets it. Slots under the gate keep their FlagsBefore value.
+// ballHandlerFlagGate draws once from FUN_005c6100: its flag is set when a
+// uniform draw on [0, 0.5) lands below the share, and cleared otherwise. A share
+// above 0.5 always sets it. Slots under the gate keep their FlagsBefore value.
 //
 // It does not reuse computeUsageDominanceFlags. That function sets the flag
 // only when the share exceeds 0.5 and draws nothing, so it cannot match a
-// capture in which the routine draws for each share over 0.3. Production still
-// passes no flags at both call sites, so that difference has no effect today.
+// capture in which the routine draws for each share over 0.3. The game keeps
+// the table in gameState.usageFlags, and the half-court usage-dominance shift
+// (gameState.usageAdjustFor) reads it.
 func usageDominanceFlagsFor(in ballHandlerInputs, r *rng.RNG) [ballHandlerFlagCount]int {
 	flags := in.FlagsBefore
 	var sum float64
@@ -321,4 +356,91 @@ func usageDominanceFlagsFor(in ballHandlerInputs, r *rng.RNG) [ballHandlerFlagCo
 		}
 	}
 	return flags
+}
+
+// The play codes a simulated game passes the ball-handler pick. Headless JSB
+// passes 6 at game start and 1 at each half-court possession; only UI code
+// sets another value. The routine branches on play type only for 5, so both
+// callers take the same path and never read TeamRollTerms or TeamRollLimit.
+const (
+	ballHandlerPlayGameStart  = 6
+	ballHandlerPlayPossession = 1
+)
+
+// ballHandlerWeightGate is the handling-multiplier gate a simulated game
+// passes. Every pl-0010 capture record holds 1, and with 0 the port mispicks
+// 24 of the 415 records (TestTracePinnedPl0010WeightGateIsLive).
+const ballHandlerWeightGate = 1
+
+// ballHandlerInputs builds the ball-handler pick's inputs for the offense t.
+// Players sit at their lineup slot; a slot no on-court player holds keeps ID 0,
+// which the pick loop skips. lineup returns the on-court player at each slot.
+// The player terms come from the engine's per-game composites: TwoPtComposite
+// from twoPtBucketWeight, Aux1 from FGP, Aux2 from d78Composite, Aux3 from
+// threePtBucketWeight and Aux4 from tovRate. OffTeam is 2 for the home team.
+// The home-court term applies whenever the engine's home-court guard is on, and
+// its size is 0 in an All-Star game, as hcaDelta does. Every call passes no
+// prior handler and p8 0 (see the game-start comment in simGameWith).
+func (gs *gameState) ballHandlerInputs(t *teamState, playType int) (in ballHandlerInputs, lineup [5]*onCourt) {
+	for i := range t.players {
+		p := &t.players[i]
+		if p.slot < 1 || p.slot > 5 || lineup[p.slot-1] != nil {
+			continue
+		}
+		lineup[p.slot-1] = p
+		in.Players[p.slot-1] = ballHandlerPlayer{
+			ID:             p.PID,
+			OutsideOff:     p.OO,
+			DriveOff:       p.DriveOff,
+			PostOff:        p.PO,
+			TwoPtComposite: twoPtBucketWeight(*p),
+			Aux1:           p.FGP,
+			Aux2:           d78Composite(*p),
+			Aux3:           threePtBucketWeight(*p),
+			Aux4:           tovRate(*p),
+		}
+	}
+	in.OffTeam = 1
+	if t.isHome {
+		in.OffTeam = 2
+	}
+	ei := newEngineInit()
+	if ei.hcaGuard {
+		in.HomeCourt = 1
+	}
+	if !isASG(gs.gameType) {
+		in.HomeCourtAdv = ei.hcaMagnitude
+	}
+	copy(in.PosTwoPtPct[:], gs.posTwoPtPct[1:])
+	in.WeightGate = ballHandlerWeightGate
+	in.PlayType = playType
+	in.FlagsBefore = gs.usageFlags
+	return in, lineup
+}
+
+// pickBallHandler picks the offense's ball handler with selectBallHandlerJSB
+// and carries the usage-dominance flags forward in gs.usageFlags.
+//
+// Two degrades keep the pick loop finite. When the weights are not usable with
+// the multiplier on (a zero position 2P% entry from an unwired bundle, or a
+// zero rating with the gate on, gives 0/0 or x/0), the pick runs with the gate
+// off, so every multiplier is 1.0. When they are still not usable (no lineup
+// player holds an ID, or the weights sum to nothing), selectBallHandler picks
+// instead. It reads one raw draw, the same count the JSB pick takes when no
+// flag rolls and the first pick roll lands. A bundle from backup.ToBundle takes
+// the first path.
+func (gs *gameState) pickBallHandler(t *teamState, playType int) onCourt {
+	in, lineup := gs.ballHandlerInputs(t, playType)
+	if !ballHandlerWeightsUsable(in) {
+		in.WeightGate = 0
+	}
+	if !ballHandlerWeightsUsable(in) {
+		return selectBallHandler(t, gs.rng)
+	}
+	res := selectBallHandlerJSB(in, gs.rng)
+	gs.usageFlags = res.Flags
+	if gs.ballHandlerTrace != nil {
+		gs.ballHandlerTrace(in, res)
+	}
+	return *lineup[res.Slot-1]
 }

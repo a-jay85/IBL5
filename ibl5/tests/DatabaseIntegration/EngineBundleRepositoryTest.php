@@ -62,6 +62,7 @@ class EngineBundleRepositoryTest extends DatabaseTestCase
             'teamid' => 4,
             'dc_teamid' => 4,
             'ordinal' => 50,
+            'pos' => 'SF',
             'oo' => 7,
             'r_drive_off' => 6,
             'r_3ga' => 40,
@@ -80,6 +81,7 @@ class EngineBundleRepositoryTest extends DatabaseTestCase
         self::assertIsInt($player->fields['teamid']);
         self::assertSame(4, $player->fields['teamid']);
         self::assertSame('Bundle Test Player', $player->fields['name']);
+        self::assertSame('SF', $player->fields['pos']);
         self::assertSame(7, $player->fields['oo']);
         self::assertSame(6, $player->fields['r_drive_off']);
         self::assertSame(34, $player->fields['dc_minutes']);

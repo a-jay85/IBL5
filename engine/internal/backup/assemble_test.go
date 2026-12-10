@@ -597,6 +597,60 @@ func TestToBundlePlayer_DFieldZeroGuards(t *testing.T) {
 	if got2.D60 != 0 {
 		t.Errorf("2PA=0: D60=%v, want 0", got2.D60)
 	}
+
+	// DD0=DD8=0 when MIN=0: the steal roll then uses its rating stand-in.
+	p3 := teamRoster(1)[0]
+	p3.PID += 300
+	p3.RealLifeMIN = 0
+	p3.RealLifeSTL, p3.RealLifeTVR = 50, 50
+	if got := assemble(p3); got.DD0 != 0 || got.DD8 != 0 || got.DF0 != 0 {
+		t.Errorf("MIN=0: DD0=%v DD8=%v DF0=%v, want 0", got.DD0, got.DD8, got.DF0)
+	}
+}
+
+// The defender pick's DF0 is the Confidence-projected (PF − TOV/10)/MIN×48,
+// the value seasonCompositesFor writes. The two lines below are lineup players
+// in the pl-0034 capture, which logs each defender's rate. Confidence 9 gives
+// 2 − f = 0.98, so 142 fouls project to 139 and 175 turnovers to 171: 122
+// over 2275 minutes. Confidence 5 gives f = 1, so the counts stay whole.
+func TestToBundlePlayer_DefenderPickFoulRate(t *testing.T) {
+	for _, tc := range []struct {
+		conf, pf, tov, min int
+		want               float64
+	}{
+		{9, 142, 175, 2275, 2.574065934065934},
+		{5, 235, 104, 1800, 6},
+	} {
+		p := teamRoster(1)[0]
+		p.Confidence, p.Conditioning = tc.conf, 100
+		p.RealLifeMIN, p.RealLifePF, p.RealLifeTVR = tc.min, tc.pf, tc.tov
+		got := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
+		c := seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), compositeLeague{})
+		if got.DF0 != tc.want || c.DF0 != tc.want {
+			t.Errorf("%+v: bundle DF0=%v, seasonCompositesFor DF0=%v, capture %v", tc, got.DF0, c.DF0, tc.want)
+		}
+	}
+}
+
+// The steal roll's DD0 and DD8 are the Confidence-projected STL/MIN×44 and
+// TOV/MIN×48, the same values seasonCompositesFor writes (pinned against the
+// pl-0007 capture). Confidence 9 with conditioning 100 gives f = 1.02, so 78
+// steals project to int(79.56) = 79 and 134 turnovers to int(131.32) = 131.
+func TestToBundlePlayer_StealRollRatesProjected(t *testing.T) {
+	p := teamRoster(1)[0]
+	p.Confidence, p.Conditioning = 9, 100
+	p.RealLifeMIN, p.RealLifeSTL, p.RealLifeTVR = 1850, 78, 134
+	got := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
+	c := seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), compositeLeague{})
+	if got.DD0 != c.DD0 || got.DD8 != c.DD8 {
+		t.Errorf("bundle DD0=%v DD8=%v, seasonCompositesFor DD0=%v DD8=%v", got.DD0, got.DD8, c.DD0, c.DD8)
+	}
+	if want := float64(79) / 1850 * 44; got.DD0 != want {
+		t.Errorf("DD0 = %v, want 79/1850×44 = %v", got.DD0, want)
+	}
+	if want := float64(131) / 1850 * 48; got.DD8 != want {
+		t.Errorf("DD8 = %v, want 131/1850×48 = %v", got.DD8, want)
+	}
 }
 
 // Row 12: computeLeagueBlk48 returns 0 on an empty qualifying population.
@@ -643,12 +697,14 @@ func TestNonMatchedTerm_MinGate_Zero(t *testing.T) {
 // league (the player IS the league, so the ten params come from its own
 // totals). Worked by hand from the J25 formula — NOT by re-running the code:
 // M=1000 → p2=31.2 p3=9.6 p4=7.2 p6=4.8 p7=9.6 p8=12 p9=3.84 p10=5.76
-// p11=1.92; Prod=612.5 → p5=29.4; A_num=575 → A48=27.6; B=14.8; C=16.0;
-// term = (27.6−29.4) − 14.8 + 16.0 = −0.6. Locks the +C sign (a −C
-// misread yields −32.6) and the full A/B/C shape.
+// p11=1.92; Prod=612.5 over 1000 MIN + 255 empty first-eight slots →
+// p5=23.426294820717132; A_num=575 → A48=27.6; B=14.8; C=16.0;
+// term = (27.6−p5) − 14.8 + 16.0 = 5.373705179282868. Locks the +C sign (a −C
+// misread flips it negative) and the full A/B/C shape.
 func TestNonMatchedTerm_Computed(t *testing.T) {
 	pl := PlrPlayer{
-		RecordIndex: 1, Name: "NM Fixture",
+		Ordinal: 1, RecordIndex: 1, Name: "NM Fixture",
+		Confidence: 5, Conditioning: 100, // projection factor 1.0
 		RealLifeGP: 50, RealLifeMIN: 1000,
 		RealLifeFGM: 400, RealLifeFGA: 800,
 		RealLifeFTM: 150, RealLifeFTA: 200,
@@ -658,11 +714,19 @@ func TestNonMatchedTerm_Computed(t *testing.T) {
 		RealLifeTVR: 120, RealLifeBLK: 40,
 	}
 	lp := computeLeagueNonMatchedParams([]PlrPlayer{pl})
-	if math.Abs(lp.Prod48-29.4) > 1e-9 || math.Abs(lp.TwoPA48-31.2) > 1e-9 {
-		t.Fatalf("league params: Prod48 = %v (want 29.4), TwoPA48 = %v (want 31.2)", lp.Prod48, lp.TwoPA48)
+	if math.Abs(lp.Prod48-29400.0/1255) > 1e-9 || math.Abs(lp.TwoPA48-31.2) > 1e-9 {
+		t.Fatalf("league params: Prod48 = %v (want 23.4263), TwoPA48 = %v (want 31.2)", lp.Prod48, lp.TwoPA48)
 	}
-	if got, want := computeNonMatchedTerm(pl, lp), -0.6; math.Abs(got-want) > 1e-9 {
+	if got, want := computeNonMatchedTerm(pl, lp), 28.8-29400.0/1255; math.Abs(got-want) > 1e-9 {
 		t.Errorf("NonMatchedTerm = %v, want %v", got, want)
+	}
+
+	// p5 reads only each team's first eight slots; the other nine ignore the slot.
+	bench := pl
+	bench.Ordinal = 9
+	bench.RealLifeFGM = 700
+	if got := computeLeagueNonMatchedParams([]PlrPlayer{pl, bench}).Prod48; math.Abs(got-29400.0/1255) > 1e-9 {
+		t.Errorf("slot 9 leaked into Prod48: %v", got)
 	}
 
 	// Records beyond the 1-960 scan never feed the param bank.
@@ -737,34 +801,37 @@ func TestDefAST48_StandIn_NoRealLife(t *testing.T) {
 	}
 }
 
-// TestComputeLeagueAST48ByPos (P3c): per-bucket mean AST48 over the qualifying
-// population, and an all-zero result for buckets/populations with no
-// qualifying players.
+// TestComputeLeagueAST48ByPos (P3c): each bucket is the pooled ΣAST/ΣMIN×48 of
+// the qualifying players whose .plr position string names it, and a bucket with
+// no qualifying players is 0.
 func TestComputeLeagueAST48ByPos(t *testing.T) {
 	players := []PlrPlayer{
-		// PG bucket (index 1): two qualifying players -> mean (9.6+24.0)/2 = 16.8.
-		{RecordIndex: 1, Name: "A", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 100},
-		{RecordIndex: 2, Name: "B", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 1000, RealLifeAST: 500},
-		// SG bucket (index 2): one qualifying player -> mean 12.0.
-		{RecordIndex: 3, Name: "C", SGDepth: 1, RealLifeGP: 5, RealLifeMIN: 200, RealLifeAST: 50},
+		// PG bucket (index 1): two qualifying players -> (100+500)/(500+1000)×48 = 19.2.
+		{RecordIndex: 1, Name: "A", Pos: "PG", SGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 100},
+		{RecordIndex: 2, Name: "B", Pos: " PG ", RealLifeGP: 10, RealLifeMIN: 1000, RealLifeAST: 500},
+		// SG bucket (index 2): one qualifying player -> 12.0. Its depth chart says PG.
+		{RecordIndex: 3, Name: "C", Pos: "SG", PGDepth: 1, RealLifeGP: 5, RealLifeMIN: 200, RealLifeAST: 50},
 		// Non-qualifying: MIN not > 2×GP (boundary, strict >) — excluded.
-		{RecordIndex: 4, Name: "D", PGDepth: 1, RealLifeGP: 100, RealLifeMIN: 200, RealLifeAST: 999},
+		{RecordIndex: 4, Name: "D", Pos: "PG", RealLifeGP: 100, RealLifeMIN: 200, RealLifeAST: 999},
 		// Empty name: excluded despite otherwise-qualifying stats.
-		{RecordIndex: 5, Name: "", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
+		{RecordIndex: 5, Name: "", Pos: "PG", RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
 		// RecordIndex beyond the scan boundary: excluded.
-		{RecordIndex: 960, Name: "F", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
+		{RecordIndex: 960, Name: "F", Pos: "PG", RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
+		// Unknown position string: no bucket.
+		{RecordIndex: 6, Name: "G", Pos: "G", RealLifeGP: 10, RealLifeMIN: 500, RealLifeAST: 999},
 	}
 	got := computeLeagueAST48ByPos(players)
-	wantPG := (100.0/500.0*48.0 + 500.0/1000.0*48.0) / 2.0
+	astPG, minPG := 600.0, 1500.0 // runtime float64 math, the same rounding as the builder
+	wantPG := astPG / minPG * 48.0
 	wantSG := 50.0 / 200.0 * 48.0
-	if math.Abs(got[1]-wantPG) > 1e-9 {
+	if got[1] != wantPG {
 		t.Errorf("PG bucket = %v, want %v", got[1], wantPG)
 	}
-	if math.Abs(got[2]-wantSG) > 1e-9 {
+	if got[2] != wantSG {
 		t.Errorf("SG bucket = %v, want %v", got[2], wantSG)
 	}
-	// SF/PF/C buckets have no qualifying players -> 0.
-	if got[3] != 0 || got[4] != 0 || got[5] != 0 {
+	// Index 0 and the SF/PF/C buckets have no qualifying players -> 0.
+	if got[0] != 0 || got[3] != 0 || got[4] != 0 || got[5] != 0 {
 		t.Errorf("empty buckets = %+v, want all zero", got)
 	}
 
@@ -843,6 +910,7 @@ func df0Roster(tid int, pf, min []int) []PlrPlayer {
 			Ordinal: tid*100 + i + 1, PID: tid*100 + i + 1, TeamID: tid,
 			Name: fmt.Sprintf("P%d-%d", tid, i), RealLifeGP: 70,
 			RealLifePF: pf[i], RealLifeMIN: min[i],
+			CanPlayInGame: 1, Confidence: 5, Conditioning: 100,
 		}
 	}
 	return out
@@ -859,8 +927,10 @@ func teamByID(t *testing.T, b bundle.Bundle, id int) bundle.Team {
 	return bundle.Team{}
 }
 
-// TestToBundle_TeamDF0: five players carrying team 18's real roster totals
-// (ΣPF 2094, ΣMIN 26154, ΣMIN % 5 == 4) give DF0 = ΣPF / (ΣMIN/5 truncated) × 48.
+// TestToBundle_TeamDF0: five game-roster players carrying team 18's real
+// roster totals (ΣPF 2094, ΣMIN 26154). Confidence 5 with conditioning 100
+// leaves PF unprojected, and the 25 empty roster slots add one minute each, so
+// DF0 = ΣPF / ((26154 + 25)/5 truncated) × 48.
 func TestToBundle_TeamDF0(t *testing.T) {
 	home := df0Roster(18, []int{500, 450, 400, 400, 344}, []int{6000, 5500, 5200, 5000, 4454})
 	away := df0Roster(2, []int{100}, []int{2000})
@@ -869,9 +939,9 @@ func TestToBundle_TeamDF0(t *testing.T) {
 	if tm.DF0 == nil {
 		t.Fatal("team 18 DF0 = nil, want ΣPF/D×48")
 	}
-	const want = 19.21835564053537 // 2094 / (26154 // 5) * 48
+	want := 2094.0 / float64((26154+25)/5) * 48
 	if *tm.DF0 != want {
-		t.Errorf("team 18 DF0 = %.17g, want %.17g (integer D = ΣMIN/5)", *tm.DF0, want)
+		t.Errorf("team 18 DF0 = %.17g, want %.17g (integer D = (ΣMIN+25)/5)", *tm.DF0, want)
 	}
 }
 
@@ -891,5 +961,128 @@ func TestToBundle_TeamDF0_NilWhenNoMinutes(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "df0") {
 		t.Errorf("team JSON carries df0 with no minutes: %s", raw)
+	}
+}
+
+// TestToBundle_TeamPace: with the league's minutes per game, each team carries
+// its base-time inputs, and its own minutes per game count one minute for each
+// of the 30 roster slots left empty.
+func TestToBundle_TeamPace(t *testing.T) {
+	home := df0Roster(18, []int{500, 450}, []int{2000, 1500})
+	for i := range home {
+		home[i].RealLifeFGA, home[i].RealLife3GA = 900, 200
+		home[i].RealLifeFTA, home[i].RealLifeTVR = 250, 150
+		home[i].RealLifeORB, home[i].RealLifeSTL = 90, 80
+	}
+	away := df0Roster(2, []int{0}, []int{0}) // no minutes: no rates to read
+	players := append(append([]PlrPlayer{}, home...), away...)
+	sched := []SchGame{{Month: 11, Day: 1, VisitorTeamID: 2, HomeTeamID: 18}}
+	for i := range players {
+		players[i].RecordIndex = i + 1
+	}
+	players[2].RealLifeGP = 0
+
+	b, err := ToBundle(players, sched, AssembleOptions{LeagueGameMinutes: 24.5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.LeagueGameMinutes != 24.5 {
+		t.Errorf("bundle minutes per game = %v, want 24.5", b.LeagueGameMinutes)
+	}
+	p := teamByID(t, b, 18).Pace
+	if p == nil {
+		t.Fatal("team 18 has no Pace")
+	}
+	if want := (3500.0 + 28) / 140; p.GameMinutes != want {
+		t.Errorf("GameMinutes = %v, want %v", p.GameMinutes, want)
+	}
+	rosters := gameRosterLines(players)
+	lr := b.LeagueRate48
+	c := teamCompositesFor(rosters[18], compositeLeague{Foul: leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA}})
+	got := [7]float64{p.D70, p.D88, p.DA8, p.DB8, p.DC0, p.DD0, p.DD8}
+	if want := [7]float64{c.D70, c.D88, c.DA8, c.DB8, c.DC0, c.DD0, c.DD8}; got != want {
+		t.Errorf("rates = %v, want %v", got, want)
+	}
+	if got[0] == 0 || got[1] == 0 {
+		t.Errorf("rates = %v, want the free-throw and 2PA rates above 0", got)
+	}
+	if p := teamByID(t, b, 2).Pace; p != nil {
+		t.Errorf("team 2 has no games, but Pace = %+v", *p)
+	}
+
+	// Without the league figure no team carries one.
+	b, err = ToBundle(players, sched, AssembleOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := teamByID(t, b, 18).Pace; p != nil {
+		t.Errorf("no league minutes, but Pace = %+v", *p)
+	}
+}
+
+// TestComputeLeaguePosTwoPtPct: per-position two-point FG% (x100) over the J18
+// population, bucketed by the .plr position string (not the depth chart), with
+// index 0 over every eligible player with a known position. Ineligible players,
+// unknown position strings and empty buckets add nothing.
+func TestComputeLeaguePosTwoPtPct(t *testing.T) {
+	players := []PlrPlayer{
+		// PG: (40-10)+(20-0) made of (90-30)+(40-0) tried = 50/100.
+		{RecordIndex: 1, Name: "A", Pos: "PG", SGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 40, RealLife3GM: 10, RealLifeFGA: 90, RealLife3GA: 30},
+		{RecordIndex: 2, Name: "B", Pos: " PG ", RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 20, RealLifeFGA: 40},
+		// C: 30 made of 50 tried.
+		{RecordIndex: 3, Name: "C", Pos: "C", PGDepth: 1, RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 30, RealLifeFGA: 50},
+		// Unknown position string: excluded everywhere.
+		{RecordIndex: 4, Name: "D", Pos: "G", RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 99, RealLifeFGA: 100},
+		// MIN not > 2×GP: excluded.
+		{RecordIndex: 5, Name: "E", Pos: "PG", RealLifeGP: 100, RealLifeMIN: 200, RealLifeFGM: 99, RealLifeFGA: 100},
+		// Beyond the scan boundary: excluded.
+		{RecordIndex: 960, Name: "F", Pos: "C", RealLifeGP: 10, RealLifeMIN: 500, RealLifeFGM: 0, RealLifeFGA: 100},
+	}
+	got := computeLeaguePosTwoPtPct(players)
+	want := [6]float64{80.0 / 150.0 * 100, 50.0 / 100.0 * 100, 0, 0, 0, 30.0 / 50.0 * 100}
+	if got != want {
+		t.Errorf("computeLeaguePosTwoPtPct = %v, want %v", got, want)
+	}
+	if empty := computeLeaguePosTwoPtPct(nil); empty != ([6]float64{}) {
+		t.Errorf("empty population = %v, want all zero", empty)
+	}
+}
+
+// TestNonMatchedTerm_ConfidenceScale: the projection factor f grows a positive
+// term and shrinks a negative one when the player is confident, and the reverse
+// when he is not.
+func TestNonMatchedTerm_ConfidenceScale(t *testing.T) {
+	pl := PlrPlayer{RealLifeMIN: 1000, RealLifeAST: 250}
+	even, hot := pl, pl
+	even.Confidence, even.Conditioning = 5, 100 // f = 1.0
+	hot.Confidence, hot.Conditioning = 9, 100   // f = 1.02
+	for _, prod := range []float64{-5, 50} {
+		lp := nonMatchedLeagueParams{Prod48: prod}
+		base, got := computeNonMatchedTerm(even, lp), computeNonMatchedTerm(hot, lp)
+		f := 1.02
+		if base < 0 {
+			f = 0.98
+		}
+		if math.Abs(got-base*f) > 1e-9 {
+			t.Errorf("Prod48 %v: term = %v, want %v × %v", prod, got, base, f)
+		}
+	}
+}
+
+// TestPracticeRatings checks the between-games injury rating. The 9 is what
+// the pl-0048 capture logged for this line (PID 4160).
+func TestPracticeRatings(t *testing.T) {
+	line := PlrPlayer{
+		PID: 4160, RealLifeGP: 65, RealLifeMIN: 1950,
+		RealLifeTVR: 146, RealLifeFTA: 178, RealLifeFGA: 1472, RealLife3GA: 421,
+	}
+	iron, fragile, idle := line, line, line
+	iron.PID, iron.RealLifeGP = 1, 82
+	fragile.PID, fragile.RealLifeGP = 2, 5
+	fragile.RealLifeFGA = fragile.RealLife3GA
+	idle.PID, idle.RealLifeGP = 3, 0
+	got := PracticeRatings([]PlrPlayer{line, iron, fragile, idle})
+	if want := map[int]int{4160: 9, 1: 1, 2: 14}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ratings = %v, want %v", got, want)
 	}
 }

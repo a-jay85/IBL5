@@ -115,6 +115,10 @@ type Event struct {
 	PlayerID   int `json:"player_id,omitempty"`
 	DefenderID int `json:"defender_id,omitempty"` // opposing player for steals/blocks
 
+	// AssistID is the player credited with the assist on an EventShotMake, 0
+	// when the basket has none.
+	AssistID int `json:"assist_id,omitempty"`
+
 	ShotType ShotType `json:"shot_type,omitempty"`
 
 	// Origin tags the within-possession source of a field-goal attempt

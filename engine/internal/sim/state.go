@@ -58,22 +58,29 @@ type teamState struct {
 	roster      []bundle.Player
 	playerByPID map[int]bundle.Player
 
+	// sweeps counts the substitution sweeps that set this team's lineup.
+	sweeps int
+
 	// energy/minutes are keyed by PID for every eligible player (on court or
 	// bench). energy may go negative (drain is unfloored); minutes accumulates
-	// on-court seconds and is finalized into GameMIN at game end. fouledOut marks
-	// players who hit the 6th foul and can never re-enter. fouls is the live
-	// per-player personal-foul tally read by checkSubstitutions for foul-out /
-	// foul-trouble decisions — decision state kept live (like the score), NOT the
-	// output: the box GamePF is derived from EventFoul by aggregateBoxes. injured
-	// mirrors fouledOut: players hurt mid-game who can never re-enter (set by
-	// maybeInjure, read by checkSubstitutions for permanent removal). No
-	// games-missed is stored — EventInjury carries it and the Injuries slice
-	// derives from the event stream, so the boolean is all removal needs.
-	energy    map[int]float64
-	minutes   map[int]float64
-	fouledOut map[int]bool
-	injured   map[int]bool
-	fouls     map[int]int
+	// on-court seconds and is finalized into GameMIN at game end. fouls is the
+	// live per-player personal-foul tally the substitution sweep and the
+	// defender pick read. It is decision state kept live (like the score), NOT
+	// the output: the box GamePF is derived from EventFoul by aggregateBoxes.
+	// injured marks players hurt mid-game (set by resolveInjury); the sweep
+	// passes over them. No games-missed is stored — EventInjury carries it and
+	// the Injuries slice derives from the event stream.
+	energy map[int]float64
+	// records is the run's league energy records (energy.go), which setEnergy
+	// keeps in step with energy. nil leaves bench recovery without a cap.
+	records *EnergyRecords
+	minutes map[int]float64
+	injured map[int]bool
+	fouls   map[int]int
+	// reboundRates is set when the bundle carries the league rebound rates
+	// (hasLeagueReboundRates); both rebound picks then weigh each player's
+	// per-48 rebound rates instead of the rating stand-in (reboundRating).
+	reboundRates bool
 	// teamFouls is the JSB 5.60 per-period team-foul count of fouls this team
 	// committed (J27). Zero at game start; playPeriod resets it every period.
 	teamFouls int
@@ -123,11 +130,34 @@ type gameState struct {
 	clock    int             // seconds remaining in the current period
 	events   []result.Event
 
-	// madeFG is the live per-shooter made-field-goal tally, keyed by PID. It is
-	// decision state (the block-probability penalty reads it — block.go), kept
-	// live like the score, NOT part of the output contract. The box score's
-	// Game2GM/Game3GM are now derived from the event stream by aggregateBoxes.
-	madeFG map[int]int
+	// ftMissRebound is true when the last free throw of the most recent foul
+	// missed. resolveFoulAt clears it on every foul and freeThrows sets it, so
+	// it never carries over from one foul to the next. A caller reads it once,
+	// through ftRebound, to run the rebound JSB plays after that miss.
+	ftMissRebound bool
+
+	// shotVariety holds each shooter's shot-variety row for this game, keyed
+	// by PID. A row starts at zero when the game starts, and 2-point and
+	// 3-point attempts share it. fieldGoalMade reads and updates it.
+	shotVariety map[int]*shotVarietyRow
+
+	// subLadder is the pre-game substitution ladder that FUN_004cfa50 builds
+	// (buildSubLadder), in JSB's record layout. It is nil until the build
+	// runs. runSubSweep reads it.
+	subLadder *subLadder
+	// sweepTeams holds the visitor and the home team, the sweep's teams 1
+	// and 2. garbage is the blowout flag, which carries from sweep to sweep.
+	sweepTeams [2]*teamState
+	garbage    bool
+	// energyElapsed is the game time, in elapsed seconds, up to which energy
+	// and minutes are settled. JSB settles them lazily: each sweep charges the
+	// seconds since the last settle (updateEnergy).
+	energyElapsed int
+	// subSweepTrace is Options.subSweepTrace.
+	subSweepTrace func(period, clock int)
+	// offense is the team on offense in the current possession. Only the
+	// replay state fingerprint reads it.
+	offense *teamState
 
 	// drbPushFired reports, for the possession about to be stepped, whether the
 	// opening roll (transitionOpening) passed on a DRB-armed possession (prev ==
@@ -139,7 +169,11 @@ type gameState struct {
 	// decision. gameloop.go reads this flag to route the DRB-push clock step
 	// ({2,3,4}s). Reset to false at the top of EVERY possession() call so a stale
 	// true never leaks into a later iteration or an unarmed possession.
+
 	drbPushFired bool
+
+	// assistPID is who gets the assist if the current trip scores, 0 for none.
+	assistPID int
 
 	// stealPushFired reports, for the possession about to be stepped, whether the
 	// opening roll (transitionOpening) passed on a STEAL-armed possession (prev ==
@@ -155,6 +189,11 @@ type gameState struct {
 	// EVERY possession() call so a stale true never leaks into a later iteration
 	// or a non-steal-armed possession.
 	stealPushFired bool
+
+	// lateLeadRedraw is JSB's clock flag +0x30: this possession's offense leads
+	// late (lateLead), so the next clock step is redrawn by lateLeadStep.
+	// Whoever takes that step clears it.
+	lateLeadRedraw bool
 
 	// transitions counts fast-break possessions that actually fired this game
 	// (the opening roll passed). It is internal observability for tests;
@@ -210,10 +249,24 @@ type gameState struct {
 	// leagueBlk48=0, so blockMod returns 0 — a no-op fallback requiring no
 	// separate accessor.
 	leagueBlk48 float64
+	// bucket3League is the league PF/TOV/FTA/FGA per-48 rates the bucket-3
+	// chain reads (bucket3LeagueFor over bundle.Bundle.LeagueRate48), copied
+	// once per game. The zero value falls back to the static pins.
+	bucket3League bucket3League
 	// leagueAST48ByPos is bundle.Bundle.LeagueAST48ByPos, copied once per game;
 	// matchupQuality Phase 3 matched-term baseline. Zero bucket → matched term
 	// reduces to DefAST48·0.8·fatigue.
 	leagueAST48ByPos [6]float64
+	// posTwoPtPct is bundle.Bundle.LeaguePosTwoPtPct, copied once per game. The
+	// ball-handler pick reads index 1-5. A zero entry (unwired bundle) turns
+	// the pick's handling multiplier off (pickBallHandler).
+	posTwoPtPct [6]float64
+	// usageFlags is the ball-handler pick's usage-dominance flag table. It
+	// starts at zero each game and every pick carries it forward; the pl-0010
+	// capture shows the same lifetime.
+	usageFlags [ballHandlerFlagCount]int
+	// ballHandlerTrace is Options.ballHandlerTrace.
+	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)
 }
 
 func (g *gameState) emit(e result.Event) { g.events = append(g.events, e) }

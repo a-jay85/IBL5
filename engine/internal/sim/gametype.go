@@ -28,9 +28,10 @@ const (
 	// constructor FUN_004cee00). It is applied at the three HCA sites as
 	// (team×2−3)×0.2 → +0.2 for the home team, −0.2 for the away team. ASG init
 	// overwrites the magnitude to 0.0 (L669) — HCA is neutralized for all-star
-	// games. The four HCA legs this engine models (leg A: scaled made-shot 2pt;
-	// leg B: raw foul base; leg C: raw offQ divisor; leg D: scaled and-one — all
-	// at decompile :97157-97163) are wired in possession.go / bucketweights.go.
+	// games. The three HCA legs this engine models (leg B: raw foul base; leg C:
+	// raw offQ divisor; leg D: and-one — all at decompile :97157-97163) are wired
+	// in possession.go / bucketweights.go. The 2pt weight takes no HCA term
+	// (playBuckets).
 	hcaMagnitude = 0.2
 
 	// hcaSite2BasisScale converts the raw ±0.2 HCA delta (5.60 native e88 units,
@@ -45,17 +46,91 @@ const (
 	// that paired .sco margin (≈3.32), NOT the pooled-corpus 4.12 — which has no
 	// runnable instrument here; see the J15 program's paired-comparator note.
 	//
-	// It applies ONLY to the SCALED legs — the site-2 made-shot bucket (leg A) and
-	// the and-one channel (leg D, e90 = param_6·0.25 + e88, which inherits e88's
-	// +hca). The FOUL legs use the RAW ±0.2: the foul base (leg B, e80 −= s·hca) and
+	// It applies ONLY to the rating-path and-one stand-in (halfCourtAndOneWeight,
+	// leg D when the bucket-3 chain cannot run; e90 = param_6·0.25 + e88, which
+	// inherits e88's +hca). It once also fed a 2pt made-shot addend (leg A), but
+	// FUN_004e1ba0's HCA block never touches the 2pt weight, so that addend is
+	// gone. The FOUL legs use the RAW ±0.2: the foul base (leg B, e80 −= s·hca) and
 	// the offensive-quality divisor (leg C, offQ −= s·hca per player) are built on
 	// the faithful CEngine per-48 basis (leagueTOV48 = 3.353143 IS the 5.60 value,
 	// teamquality.go), so the decompile's raw 0.2 is already in-basis there — scaling
-	// them by ~2.85× would over-apply HCA and drive the foul ratio absurd. Half-court
-	// only (decompile param_5==1); the transition path (param_5==0) is fully symmetric
-	// and receives 0 for both legs.
+	// them by ~2.85× would over-apply HCA and drive the foul ratio absurd. The
+	// transition path takes the raw legs too, and no scaled stand-in addend.
 	hcaSite2BasisScale = 2.85
 )
+
+// engineInit is the game state the JSB engine constructor (FUN_004cee00) sets
+// before the first possession, field by field as capture pl-0006 records it.
+// The constructor reads no ratings and draws no randoms, so every field is a
+// fixed value.
+//
+// hcaDelta reads hcaGuard and hcaMagnitude, and periodOpeningOutcome reads
+// fastBreakArmed. The other three fields have no Go reader. deadBallFlag (+0x6300)
+// is rewritten at the start of every possession before anything reads it.
+// flag3400 (+0x3400) has no sim reader. scratchRand3 (+0x4C00) is a per-event
+// scratch random that the constructor leaves at zero.
+type engineInit struct {
+	hcaGuard       bool    // +0x4C18: home-court advantage applies
+	hcaMagnitude   float64 // +0x18B58: home-court delta size
+	fastBreakArmed bool    // +0x4BE4: the first possession finds the fast-break flag set
+	deadBallFlag   bool    // +0x6300
+	flag3400       bool    // +0x3400
+	scratchRand3   float64 // +0x4C00
+}
+
+// newEngineInit returns the constructor's game state. ASG init later zeroes
+// the magnitude; hcaDelta applies that through isASG.
+func newEngineInit() engineInit {
+	return engineInit{
+		hcaGuard:       true,
+		hcaMagnitude:   hcaMagnitude,
+		fastBreakArmed: true,
+		deadBallFlag:   true,
+		flag3400:       true,
+		scratchRand3:   0,
+	}
+}
+
+// The teammate-term factor's per-point scale (FUN_004cfa50 at 0x4d1862 and
+// 0x4d1873): 1/6000, or 0.00025 in the playoffs.
+const (
+	teammateTermScale        = 0.00016666666666666666
+	teammateTermScalePlayoff = 0.00025
+)
+
+// teammateTermFactors ports FUN_004cfa50's per-game factor on every player's
+// NonMatchedTerm. Each team sums Exp × Intangibles over its game roster. The
+// gap times the scale, halved, is added to 1 for team a and taken from 1 for
+// team b, so the more seasoned team's good terms grow and bad ones too.
+func teammateTermFactors(a, b []bundle.Player, gt bundle.GameType) (fa, fb float64) {
+	sum := func(ps []bundle.Player) (s float64) {
+		for _, p := range ps {
+			s += float64(p.Exp * p.Intangibles)
+		}
+		return s
+	}
+	scale := teammateTermScale
+	if isPlayoff(gt) {
+		scale = teammateTermScalePlayoff
+	}
+	x := float64((sum(a)-sum(b))*scale) * 0.5
+	return x + 1.0, 1.0 - x
+}
+
+// scaleTeammateTerms multiplies the team's NonMatchedTerm values by f in every
+// copy of its players the game loop reads.
+func (t *teamState) scaleTeammateTerms(f float64) {
+	for i := range t.players {
+		t.players[i].NonMatchedTerm *= f
+	}
+	for i := range t.roster {
+		t.roster[i].NonMatchedTerm *= f
+	}
+	for pid, p := range t.playerByPID {
+		p.NonMatchedTerm *= f
+		t.playerByPID[pid] = p
+	}
+}
 
 // isPlayoff reports whether the game type is a playoff game (the only type that
 // triggers the net×1.25 amplifier and the fast-break special_sub).
@@ -70,11 +145,11 @@ func isASG(gt bundle.GameType) bool {
 
 // hcaDelta is the per-team home-court-advantage delta for the given game type:
 // +hcaMagnitude for the home team, −hcaMagnitude for the away team, and 0 for
-// either team in an ASG (where the magnitude is zeroed). It feeds all four modeled
-// HCA legs at the half-court play-outcome selector (decompile :97157-97164,
+// either team in an ASG (where the magnitude is zeroed). It feeds all three modeled
+// HCA legs at the play-outcome selector (decompile :97157-97164,
 // param_5==1; 00_MASTER_REFERENCE.md L657-712 site table):
-//   - leg A (site-2 e88): the made-shot bucket gains +delta·hcaSite2BasisScale (PRO-home scoring).
-//   - leg D (e90 and-one): inherits e88's +delta·hcaSite2BasisScale.
+//   - leg D (e90 and-one): inherits e88's +delta (raw on the ported chain,
+//     +delta·hcaSite2BasisScale on the rating-path stand-in).
 //   - leg B (site-2 e80): the foul BASE loses raw delta before the factor (ANTI-home).
 //   - leg C (site-3 offQ): each offensive player's offQuality term loses raw delta,
 //     shrinking the foul divisor for the home team so the coupling factor moves off 1
@@ -82,18 +157,42 @@ func isASG(gt bundle.GameType) bool {
 //     baseline), anti-home otherwise.
 //
 // Net foul effect: leg B (±delta on the ~3.35 base, ~6%) DOMINATES leg C (±delta on
-// the ~1.09 factor, sub-1%) by ~an order of magnitude (measured ≈9.5×, the defQ cap
+// the coupling factor, sub-1%) by ~an order of magnitude (measured ≈6.5×, the defQ cap
 // keeps leg C bounded), so the foul bucket nets ANTI-home (home draws slightly FEWER
 // fouls, ratio ~0.91) regardless of leg C's sign. This is NOT a bug — the home MARGIN
 // is a SCORING phenomenon carried by legs A/D, not a foul-drawing one; the real .sco
 // pro-home FTA split is an emergent (home-lead-driven) effect this per-possession
-// bucket does not model. The transition path (param_5==0) is fully symmetric, receives 0.
+// bucket does not model. The transition path takes the same raw delta.
 func hcaDelta(gt bundle.GameType, isHome bool) float64 {
-	if isASG(gt) {
+	ei := newEngineInit()
+	if isASG(gt) || !ei.hcaGuard {
 		return 0
 	}
 	if isHome {
-		return hcaMagnitude
+		return ei.hcaMagnitude
 	}
-	return -hcaMagnitude
+	return -ei.hcaMagnitude
+}
+
+// hcaShotScale turns the home-court magnitude into whole 2P‰ points on D64.
+const hcaShotScale = 26.666666666666664
+
+// hcaShotShift is the home-court shift on the 2pt base D64 for the offense:
+// trunc(magnitude × hcaShotScale), added for the home team and taken away for
+// the away team. The default magnitude 0.2 gives 5. It is 0 in an ASG, where
+// the magnitude is zeroed, and when the home-court guard is off.
+func hcaShotShift(gt bundle.GameType, isHome bool) int {
+	ei := newEngineInit()
+	if !ei.hcaGuard {
+		return 0
+	}
+	mag := ei.hcaMagnitude
+	if isASG(gt) {
+		mag = 0
+	}
+	shift := int(mag * hcaShotScale)
+	if isHome {
+		return shift
+	}
+	return -shift
 }

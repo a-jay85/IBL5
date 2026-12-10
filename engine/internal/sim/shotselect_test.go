@@ -36,6 +36,17 @@ func TestSelectShotType_Proportional(t *testing.T) {
 	check(playPost, 0.1)
 }
 
+// A handler playing out of position keeps his roster position's weights, while
+// the defender reads his lineup slot.
+func TestAdjustedShotWeights_OffenseReadsRosterPosition(t *testing.T) {
+	handler := oc(slotPG, bundle.Player{Pos: "C", OO: 4, DriveOff: 3, PO: 8})
+	defender := oc(slotPG, bundle.Player{Pos: "C"})
+	oo, do, po := adjustedShotWeights(handler, defender)
+	if oo != 9 || do != 8 || po != 1 {
+		t.Fatalf("adjusted weights = %v/%v/%v, want 9/8/1", oo, do, po)
+	}
+}
+
 // --- matrix #8: boundary — floor at 1, all-1s valid distribution -----------
 
 func TestAdjustedShotWeights_FloorAt1(t *testing.T) {

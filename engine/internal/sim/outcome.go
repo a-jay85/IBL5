@@ -1,6 +1,8 @@
 package sim
 
 import (
+	"math"
+
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
@@ -13,7 +15,7 @@ type outcomeCode int
 // live trace ~/claude-plans/_reports/2026-11-16-jsb-tov-trace.md): 1 = 2pt
 // attempt, 2 = 3pt attempt, 3 = foul (every return goes to the foul handler at
 // 0x4d9ea2), 4 = turnover (10% offensive fouls, the rest split by the steal roll).
-// JSB's code 5 is a 0.08% override that makes no turnover; it is not ported.
+// Code 5 (outcomeOverride) is JSB's injury event (resolveInjury).
 // And-ones come only from a fouled made shot: the code-1 made-2 roll
 // (FoulSiteAndOneMadeTwo) or the code-2 made-3 1% roll (FoulSiteAndOne).
 const (
@@ -33,14 +35,19 @@ const (
 // the assembly: site 2 adds +hcaDelta to the 2pt bucket and (inside
 // foulBucketWeight) subtracts it from the foul bucket; site 3 shrinks the home
 // offQuality divisor, growing the home foul bucket — the dominant home-favorable
-// term. weight() clamps any negative bucket to 0; the selector and allowedPaths
-// are HCA-agnostic (the deltas live in the assembly, as in JSB's
+// term. weight() clamps any negative bucket to 0; the selector is HCA-agnostic (the deltas live in the assembly, as in JSB's
 // selector).
 type outcomeInputs struct {
 	twoPtWeight    float64
 	threePtWeight  float64
 	foulWeight     float64
 	turnoverWeight float64
+	// overrideRating and overrideArmed feed the selector's code-5 gate: the
+	// ball handler's injury rating (bundle.Player.DF8, 2 to 5 in the native
+	// capture) and the game-level switch that arms the gate. The switch is on
+	// in every captured game, so both callers set it. A zero rating never fires.
+	overrideRating int
+	overrideArmed  bool
 }
 
 func (in outcomeInputs) weight(c outcomeCode) float64 {
@@ -61,26 +68,35 @@ func (in outcomeInputs) weight(c outcomeCode) float64 {
 	return w
 }
 
-// allowedPaths returns the candidate path codes for the given forced mode.
-// PR3a implements the decompile's reject-retry loop by restricting the bucket
-// set up front — an equivalent, guaranteed-terminating formulation. Per spec:
-// forced_make forces {2pt-attempt(1), foul(3)}; shot_clock forces
-// {3pt-attempt(2), turnover(4)}; stealPlay (no longer used by the transition
-// path, see J24 adjudication) restricts to {2pt, foul, turnover}.
-func allowedPaths(forcedMake, shotClock, stealPlay bool) []outcomeCode {
+// outcomeOverride is the selector's code 5. A late gate roll sets it, and so
+// does the per-pass fallback roll when the path roll lands in no bucket. The
+// callers send code 5 to the injury event (resolveInjury).
+const outcomeOverride outcomeCode = 5
+
+// outcomeFallbackBound is the randInt bound of the fallback code each pass
+// draws right after its path roll.
+const outcomeFallbackBound = 5
+
+// outcomeOverrideBound is the randInt bound of the code-5 gate roll the
+// selector takes once after its loop.
+const outcomeOverrideBound = 1793
+
+// rejectOutcome reports whether the selector loop must roll again. A putback
+// (oreb) rejects 3pt and turnover. noThree rejects 3pt. A shot-clock trip
+// rejects everything but 3pt and turnover. Putback and shot-clock together
+// reject every code from 1 to 4, so the caller never sets both.
+func rejectOutcome(code outcomeCode, oreb, noThree, shotClock bool) bool {
 	switch {
-	case forcedMake:
-		return []outcomeCode{outcome2pt, outcomeFoul}
-	case shotClock:
-		return []outcomeCode{outcome3pt, outcomeTurnover}
-	case stealPlay:
-		return []outcomeCode{outcome2pt, outcomeFoul, outcomeTurnover}
-	default:
-		return []outcomeCode{outcome2pt, outcome3pt, outcomeFoul, outcomeTurnover}
+	case oreb && (code == outcome3pt || code == outcomeTurnover):
+		return true
+	case noThree && code == outcome3pt:
+		return true
+	case shotClock && code != outcome3pt && code != outcomeTurnover:
+		return true
 	}
+	return false
 }
 
-// selectOutcome picks the path by weighted random over the allowed buckets.
 // pathObserver, when non-nil, receives every path the picker returns and
 // whether the trip is a transition trip. Tests set it; production leaves it nil.
 // It must never draw from the RNG.
@@ -95,6 +111,8 @@ const (
 	pathEndSteal                            // code 4 became a steal
 	pathEndTurnover                         // code 4 became a plain turnover
 	pathEndAndOne                           // an and-one foul was charged under this pick
+	pathEndForcedFoul                       // a forced-make trip sent a non-foul pick to the foul handler
+	pathEndInjury                           // code 5 ran the injury event
 )
 
 // pathEndObserver, when non-nil, receives the current pick's code and how it
@@ -108,37 +126,58 @@ func observePathEnd(code outcomeCode, end pathEnd) {
 	}
 }
 
-func selectOutcome(in outcomeInputs, forcedMake, shotClock, stealPlay, suppressW4Rescale bool, r *rng.RNG) outcomeCode {
-	allowed := allowedPaths(forcedMake, shotClock, stealPlay)
+// selectOutcome is the play-outcome selector. Each pass of its loop takes one
+// FUN_005c6100 roll on [0, total), where total sums all four bucket weights,
+// then draws a randInt(5) fallback code. The roll picks the bucket it lands in.
+// A roll that lands in no bucket keeps the fallback. The loop rolls again while
+// rejectOutcome says the code is not allowed. A rejected pass spends its two
+// draws, so the stream holds two draws per pass. After the loop the selector
+// always draws one randInt(1793) gate roll. The result becomes code 5 when that
+// roll is at most √overrideRating, the trip is no putback and overrideArmed
+// holds. oreb marks a putback, noThree bars a 3pt attempt, and shotClock marks
+// a shot-clock trip. weight() clamps a negative weight to 0. JSB's weights are
+// never negative at the roll, so the clamp only guards Go stand-ins such as the
+// BranchB diagnostic.
+func selectOutcome(in outcomeInputs, oreb, shotClock, noThree, suppressW4Rescale bool, r *rng.RNG) outcomeCode {
+	w1, w2, w3, w4 := in.weight(outcome2pt), in.weight(outcome3pt), in.weight(outcomeFoul), in.weight(outcomeTurnover)
 
-	// JSB 5.60 @0x4e1e93–0x4e1ebf: in shot-clock mode the code-4 bucket is
-	// rescaled by the 3pt/2pt weight ratio BEFORE the weighted sum, making the
-	// effective 3pt share w1/(w1+w4) — independent of w2's magnitude.
-	// 5.60 gates only on (param_8 == 1 && w2 > 0); the `in.twoPtWeight > 0` term is a
-	// DELIBERATE Go divergence: twoPtBucketWeight can legitimately return 0
-	// (bucketweights.go, the d88 <= 0 early return), where x87 fdiv yields +Inf and the
-	// subsequent roll becomes NaN. See the plan's Architectural trade-offs.
-	// `in` is a value copy, so this mutation is local to this call.
-	if shotClock && !suppressW4Rescale && in.threePtWeight > 0 && in.twoPtWeight > 0 {
-		in.turnoverWeight *= in.threePtWeight / in.twoPtWeight
+	// In shot-clock mode the code-4 bucket is rescaled by the 3pt/2pt weight
+	// ratio BEFORE the roll, making the effective 3pt share w2/(w2+w4'). JSB
+	// gates only on (shot clock && w2 > 0); the `w1 > 0` term is a DELIBERATE Go
+	// divergence: twoPtBucketWeight can legitimately return 0 (bucketweights.go,
+	// the d88 <= 0 early return), where x87 fdiv yields +Inf and the roll
+	// becomes NaN.
+	if shotClock && !suppressW4Rescale && w2 > 0 && w1 > 0 {
+		w4 = (w2 / w1) * w4
 	}
 
-	var total float64
-	for _, c := range allowed {
-		total += in.weight(c)
-	}
-	path := allowed[0]
-	if total > 0 {
-		roll := r.Float64() * total
-		var acc float64
-		for _, c := range allowed {
-			acc += in.weight(c)
-			if roll <= acc {
-				path = c
-				break
-			}
+	var code outcomeCode
+	for {
+		r.MarkBands([]float64{w1, w2, w3, w4})
+		roll := float64(r.Raw()) / float64(rng.RawMax+1) * (w1 + w2 + w3 + w4)
+		code = outcomeCode(randInt(r, outcomeFallbackBound))
+		edge2 := w1 + w2
+		edge3 := edge2 + w3
+		if roll <= w1 {
+			code = outcome2pt
+		}
+		if roll <= edge2 && w1 < roll {
+			code = outcome3pt
+		}
+		if roll <= edge3 && edge2 < roll {
+			code = outcomeFoul
+		}
+		if roll <= edge3+w4 && edge3 < roll {
+			code = outcomeTurnover
+		}
+		if !rejectOutcome(code, oreb, noThree, shotClock) {
+			break
 		}
 	}
 
-	return path
+	gate := randInt(r, outcomeOverrideBound)
+	if float64(gate) <= math.Sqrt(float64(in.overrideRating)) && !oreb && in.overrideArmed {
+		code = outcomeOverride
+	}
+	return code
 }

@@ -1,12 +1,14 @@
 package sim
 
+import "github.com/a-jay85/IBL5/engine/internal/rng"
+
 // Team-quality lineup aggregators for the faithful JSB 5.60 foul bucket (J6/J16,
 // 2026-07-10; site-3 HCA leg restored 2026-07-11, J15 Phase 5). The 5.60 foul
 // weight e80 is coupled to a defense/offense quality factor — NOT the ADR-0082
 // asymmetric two-arm stand-in it supersedes:
 //
 //	factor = 1 + (defQ − baseline)/offQ                       // :97163
-//	defQ = Σ_{5 defenders}  STL/MIN×44   (player +0xDD0, LIVE, capped 1.5·5·leagueSTL48)
+//	defQ = Σ_{5 defenders}  STL/MIN×44   (player +0xDD0, LIVE, capped 1.5·5·stealCapLeagueSTL48)
 //	offQ = Σ_{5 offense}     TOV/MIN×48   (player +0xDE0, LIVE)
 //
 // BASE-STRUCTURE SYMMETRY vs. the SMALL HCA LEG — these coexist:
@@ -20,10 +22,10 @@ package sim
 //     direction of sign(defQ − baseline): leg C is pro-home only for a strong-steal
 //     defense (defQ > baseline), anti-home otherwise. This is the SECONDARY foul leg;
 //     the defQ cap bounds |leg C| far below leg B (foul base −hca, bucketweights.go),
-//     which dominates it by ~an order of magnitude (measured ≈9.5× on the default
+//     which dominates it by ~an order of magnitude (measured ≈6.5× on the default
 //     fixture, TestBucketWeights_FoulBucketHCALegs_DecompilePin), so the NET foul
 //     bucket is anti-home (ratio ~0.91) regardless of leg C's sign. offQuality (no-hca)
-//     is the transition/symmetric case; offQualityWithHCA is the half-court live path.
+//     is the symmetric case; offQualityWithHCA is the live path.
 //     See bucketweights.go foulBucketWeight for the coupling + faithful redraw.
 //
 // Per-player defQ/offQ now use real career STL/TOV composites sourced from
@@ -41,12 +43,9 @@ const (
 
 	// leagueSTL48 is the real 5.60 league per-48 steal mean. J does not pin it (J16
 	// pins only TOV); it is a documented real-basketball anchor: real STL:TOV ≈ 0.547
-	// (steals-per-48 ≈ 1.83 vs turnovers-per-48 ≈ 3.35). The baseline is subtracted in
-	// the faithful coupling factor (foulBucketWeight, :97163): factor = 1 + (defQ −
-	// (5/6)·5·leagueSTL48)/offQ, which at a balanced matchup ≈ 1.091 (AMPLIFIES, not
-	// shrinks). Its ABSOLUTE value is not load-bearing (the cap below rarely binds; the
-	// RATIO drives the factor offset; the level is foulBucketWeight's unscaled return) — the STL:TOV ratio
-	// is the grounded input.
+	// (steals-per-48 ≈ 1.83 vs turnovers-per-48 ≈ 3.35). It feeds stlRate's rating
+	// fallback and the defQuality cap. The foul coupling baseline reads the live
+	// league STL48 instead (stealCapLeagueSTL48, pinned by pl-0011).
 	leagueSTL48 = 1.834
 
 	// ratingRefScale (50 = 0-99 rating mid-scale) anchors the rating→per-48 stand-in
@@ -93,6 +92,11 @@ func stlRate(p onCourt) float64 {
 // home/away term (J16 §3). floor1 floors the rating at 1, so tovRate > 0 and offQuality > 0.
 // The RealLifeMIN > 0 guard also prevents division by zero.
 func tovRate(p onCourt) float64 {
+	if p.DE0 != 0 {
+		// JSB's +0xDE0: the Confidence-projected TOV/MIN×48 after the usage
+		// shrink, built by the bundle (backup usageDE0).
+		return p.DE0
+	}
 	if p.RealLifeMIN > 0 {
 		// Real career turnovers per-48 composite — the faithful offQ signal (TOV/MIN×48).
 		return float64(p.RealLifeTVR) / float64(p.RealLifeMIN) * tovDivisor48
@@ -117,10 +121,52 @@ func defQuality(defenders []onCourt) float64 {
 	return total
 }
 
+// defMatchupResult is defMatchupQuality's result: the running total over the
+// five defenders before the cap, the five running-sum slots after the cap,
+// the value the routine returns (the last slot), and whether the cap fired.
+type defMatchupResult struct {
+	total  float64
+	slots  [5]float64
+	value  float64
+	capped bool
+}
+
+// defMatchupQuality is the faithful 5.60 defensive lineup sum (parity row
+// pl-0029). It takes one randInt(r, 5) draw first and never reads it. Then it
+// builds a running sum over the five defenders' STL/MIN×44 values in lineup
+// order. The cap is defQualityCapMultiplier·(leagueSTL48·defQualityCapTeamMult).
+// When the total passes the cap, every running-sum slot is scaled by
+// cap/total, so the returned last slot is (cap/total)·total. That product can
+// differ from the cap in the last bit. The leagueSTL48 parameter is the live
+// league value the caller reads, which hides the package const of that name.
+// The live outcome step calls it through liveDefMatchupQuality.
+func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatchupResult {
+	randInt(r, 5)
+	capBase := leagueSTL48 * defQualityCapTeamMult
+	pre, slots, capped := cappedRunningSum(stl, capBase*defQualityCapMultiplier)
+	return defMatchupResult{total: pre[4], slots: slots, value: slots[4], capped: capped}
+}
+
+// liveDefMatchupQuality runs defMatchupQuality on the defending lineup in
+// lineup order. The play-outcome selector calls it once per call, before any
+// other draw it makes, so its randInt(5) lands just ahead of the bucket
+// redraws and the outcome roll. The cap reads stealCapLeagueSTL48, the runtime
+// league STL/48 that the steal cap also reads from the same engine field.
+// Each defender's rate is +0xDD0, the Confidence-projected STL/MIN×44 that
+// stealRollSTL reads (capture pl-0029 logs it as dd0). The raw stlRate form
+// differs whenever the projection factor is not 1.
+func liveDefMatchupQuality(defenders []onCourt, r *rng.RNG) float64 {
+	var stl [5]float64
+	for i := 0; i < len(stl) && i < len(defenders); i++ {
+		stl[i] = stealRollSTL(defenders[i])
+	}
+	return defMatchupQuality(stl, stealCapLeagueSTL48, r).value
+}
+
 // offQuality reimplements the 5.60 offensive composite offQ = Σ_{offense} TOV/MIN×48
 // (rating stand-in). It is the coupling DENOMINATOR: a turnover-prone offense (large
-// offQ) couples its own foul bucket to defQ LESS. This is the hca=0 case — the
-// transition/symmetric path; the half-court live path uses offQualityWithHCA.
+// offQ) couples its own foul bucket to defQ LESS. This is the hca=0 case,
+// the symmetric path; the live path uses offQualityWithHCA.
 func offQuality(offense []onCourt) float64 {
 	return offQualityWithHCA(offense, 0)
 }
@@ -137,9 +183,27 @@ func offQuality(offense []onCourt) float64 {
 // only). floor1 floors TVR at 1, so with the small hca the sum stays > 0 for any
 // realistic lineup; the /offQ divide is additionally guarded in foulBucketWeight.
 func offQualityWithHCA(offense []onCourt, hca float64) float64 {
-	var total float64
+	terms := make([]float64, 0, 5)
 	for _, p := range offense {
-		total += tovRate(p) - hca
+		terms = append(terms, tovRate(p))
+	}
+	return offQualityRunningSum(terms, hca, nil)
+}
+
+// offQualityRunningSum is offQualityWithHCA's arithmetic (parity row pl-0017).
+// It walks terms in lineup order and keeps a running sum: slot i holds
+// (terms[i] − hca) + slot i−1, starting from 0. It returns the last slot and
+// writes each slot into prefix while prefix has room (nil skips the writes).
+// It takes no draws and has no cap. hca is the signed per-team delta
+// (hcaDelta). Capture pl-0017 pins every slot bit
+// for bit.
+func offQualityRunningSum(terms []float64, hca float64, prefix []float64) float64 {
+	var total float64
+	for i, d := range terms {
+		total = (d - hca) + total
+		if i < len(prefix) {
+			prefix[i] = total
+		}
 	}
 	return total
 }

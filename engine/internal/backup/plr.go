@@ -118,6 +118,7 @@ const (
 	// Σ player-GP) is the WRONG divisor and yields a degenerate over-shrink, which is
 	// why the per-player accumulation — not the team-summary row — is the faithful source.
 	offSeasonGP  = 148 // width 4 — season games played (Σ over a team = the rate divisor)
+	offSeasonMIN = 152 // width 4 — season minutes
 	offSeasonDRB = 184 // width 4 — season defensive rebounds
 	offSeasonAST = 188 // width 4 — season assists
 
@@ -130,11 +131,31 @@ const (
 	offPFDepth       = 135 // width 1
 	offCDepth        = 136 // width 1
 	offCanPlayInGame = 137 // width 1
+	offInjuryGames   = 140 // width 4
+	// offMatchupRating is record +0x210, the ball handler's rating in the
+	// matchup quality calculator (FUN_004e3860). JSB reads 0 as 50.
+	offMatchupRating = 138 // width 2
 
 	// Attributes.
 	offTalent      = 268 // width 2
 	offSkill       = 270 // width 2
 	offIntangibles = 272 // width 2
+	// Record +0x5E0, +0x5E8 and +0x5E4. The post-game confidence step reads
+	// all three.
+	offLoyalty     = 276 // width 2
+	offPlayingTime = 278 // width 2
+	offWinner      = 280 // width 2
+
+	// Confidence and conditioning, record +0x14 and +0x18. FUN_004cfa50's
+	// season projection reads both (seasoncomposites.go projectSeasonLine).
+	// Confidence matched the pl-0007 capture's +0x14 on all 167 players. Every
+	// local .plr row reads "1000" at 546-549 and every capture record reads 100
+	// at +0x18, so width 3 fits; no row yet shows where the field ends.
+	// offExp is record +0x700, years of experience. FUN_004cfa50 multiplies it
+	// by intangibles in the per-game teammate-term factor.
+	offExp          = 286 // width 2
+	offConfidence   = 544 // width 2
+	offConditioning = 546 // width 3
 
 	// Height/weight/ratings block.
 	offRating2GA = 555 // width 3 — r_fga
@@ -199,11 +220,14 @@ type PlrPlayer struct {
 	RecordIndex int
 
 	Clutch        int
+	MatchupRating int // +0x210, matchup quality rating
 	Consistency   int
 	Talent        int
 	Skill         int
 	Intangibles   int
+	Exp           int // +0x700, years of experience
 	CanPlayInGame int
+	InjuryGames   int // +0x138, games left to miss
 
 	PGDepth int
 	SGDepth int
@@ -240,8 +264,20 @@ type PlrPlayer struct {
 	// Distinct from the static RealLife* block: these are the cumulative season
 	// tallies (the 144-207 region), the divisor being season GP, not minutes.
 	SeasonGP  int
+	SeasonMIN int
 	SeasonDRB int
 	SeasonAST int
+
+	// Confidence and Conditioning feed the season projection
+	// (projectSeasonLine). toBundlePlayer uses them for DE8.
+	Confidence   int
+	Conditioning int
+
+	// What the player wants from a team, 1 to 5. The post-game confidence step
+	// reads them.
+	Loyalty     int
+	PlayingTime int
+	Winner      int
 
 	// Main ratings (0-99).
 	RatingFGA int
@@ -316,6 +352,9 @@ func ReadPlr(r io.Reader) ([]PlrPlayer, error) {
 			{&p.Clutch, offClutch, 2}, {&p.Consistency, offConsistency, 2},
 			{&p.Talent, offTalent, 2}, {&p.Skill, offSkill, 2}, {&p.Intangibles, offIntangibles, 2},
 			{&p.CanPlayInGame, offCanPlayInGame, 1},
+			{&p.InjuryGames, offInjuryGames, 4},
+			{&p.MatchupRating, offMatchupRating, 2},
+			{&p.Exp, offExp, 2},
 			{&p.PGDepth, offPGDepth, 1}, {&p.SGDepth, offSGDepth, 1}, {&p.SFDepth, offSFDepth, 1},
 			{&p.PFDepth, offPFDepth, 1}, {&p.CDepth, offCDepth, 1},
 			{&p.RealLifeGP, offRealLifeGP, 4},
@@ -329,8 +368,10 @@ func ReadPlr(r io.Reader) ([]PlrPlayer, error) {
 			{&p.RealLifeTVR, offRealLifeTVR, 4},
 			{&p.RealLifeBLK, offRealLifeBLK, 4},
 			{&p.RealLifePF, offRealLifePF, 4},
-			{&p.SeasonGP, offSeasonGP, 4}, {&p.SeasonDRB, offSeasonDRB, 4},
+			{&p.SeasonGP, offSeasonGP, 4}, {&p.SeasonMIN, offSeasonMIN, 4}, {&p.SeasonDRB, offSeasonDRB, 4},
 			{&p.SeasonAST, offSeasonAST, 4},
+			{&p.Loyalty, offLoyalty, 2}, {&p.PlayingTime, offPlayingTime, 2}, {&p.Winner, offWinner, 2},
+			{&p.Confidence, offConfidence, 2}, {&p.Conditioning, offConditioning, 3},
 			{&p.RatingFGA, offRating2GA, 3}, {&p.RatingFGP, offRating2GP, 3},
 			{&p.RatingFTA, offRatingFTA, 3}, {&p.RatingFTP, offRatingFTP, 3},
 			{&p.Rating3GA, offRating3GA, 3}, {&p.Rating3GP, offRating3GP, 3},
@@ -352,6 +393,54 @@ func ReadPlr(r io.Reader) ([]PlrPlayer, error) {
 		players = append(players, p)
 	}
 	return players, nil
+}
+
+// The league minutes-per-game sum reads the first leagueMinutesSlots of each
+// franchise's rosterSlots records, over records 1 to leagueMinutesLast.
+const (
+	leagueMinutesSlots = 12
+	leagueMinutesLast  = 960
+)
+
+// ReadLeagueGameMinutes returns the league's real-life minutes per game,
+// ΣMIN/ΣGP, from a .plr. It is the scale FUN_004cfa50 divides by each team's
+// own minutes per game.
+//
+// JSB sums raw records, so an empty slot counts whatever it holds, 1 minute
+// and 0 or 1 games in an IBL file. ReadPlr drops those rows, so this reads the
+// lines itself. It returns 0 when the records hold no games.
+func ReadLeagueGameMinutes(r io.Reader) (float64, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return 0, fmt.Errorf("backup: read .plr: %w", err)
+	}
+	mins, games := 0, 0
+	for i, line := range strings.Split(string(data), "\r\n") {
+		if len(line) < plrMinRecordLen {
+			continue
+		}
+		ordinal, err := plrInt(line, offOrdinal, 4, i)
+		if err != nil {
+			return 0, err
+		}
+		if ordinal < 1 || ordinal > leagueMinutesLast || (ordinal-1)%rosterSlots >= leagueMinutesSlots {
+			continue
+		}
+		gp, err := plrInt(line, offRealLifeGP, 4, i)
+		if err != nil {
+			return 0, err
+		}
+		m, err := plrInt(line, offRealLifeMIN, 4, i)
+		if err != nil {
+			return 0, err
+		}
+		mins += m
+		games += gp
+	}
+	if games == 0 {
+		return 0, nil
+	}
+	return float64(mins) / float64(games), nil
 }
 
 // plrSlice returns line[off:off+width], clamped to the line length so a short

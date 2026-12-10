@@ -1,0 +1,7 @@
+{"format":"jsb-trace/1","source":"frida","jsb_build":"5.60","function":"FUN_005dc7e0","address":"0x005dc7e0"}
+{"in":{"fn":"005dc7e0","rand":[22553],"draws_before":7718,"caller":5198030,"team":339104500,"base":304,"f18_pre":0,"f1c_pre":0,"f20_pre":0,"f24":60,"f28":121,"f2c":304},"out":{"ret":33343,"written":33343}}
+{"in":{"fn":"005dc810","rand":[15122],"draws_before":7719,"caller":5198045,"team":339104500,"base":60,"f18_pre":0,"f1c_pre":0,"f20_pre":33343,"f24":60,"f28":121,"f2c":304},"out":{"ret":5907,"written":5907}}
+{"in":{"fn":"005dc840","rand":[12974],"draws_before":7720,"caller":5198060,"team":339104500,"base":121,"f18_pre":5907,"f1c_pre":0,"f20_pre":33343,"f24":60,"f28":121,"f2c":304},"out":{"ret":11828,"written":11828}}
+{"in":{"fn":"005dc7e0","rand":[22702],"draws_before":7721,"caller":5213086,"team":338541100,"base":2665,"f18_pre":0,"f1c_pre":0,"f20_pre":0,"f24":533,"f28":1066,"f2c":2665},"out":{"ret":292794,"written":292794}}
+{"in":{"fn":"005dc810","rand":[13534],"draws_before":7722,"caller":5213101,"team":338541100,"base":533,"f18_pre":0,"f1c_pre":0,"f20_pre":292794,"f24":533,"f28":1066,"f2c":2665},"out":{"ret":51445,"written":51445}}
+{"in":{"fn":"005dc840","rand":[6063],"draws_before":7723,"caller":5213116,"team":338541100,"base":1066,"f18_pre":51445,"f1c_pre":0,"f20_pre":292794,"f24":533,"f28":1066,"f2c":2665},"out":{"ret":95032,"written":95032}}

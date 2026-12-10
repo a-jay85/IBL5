@@ -75,7 +75,7 @@ func TestAggregate_EventKindMapping(t *testing.T) {
 	// AST is always 0.
 	for _, b := range boxes {
 		if b.GameAST != 0 {
-			t.Errorf("PID%d AST = %d, want 0 (commentary-only)", b.PID, b.GameAST)
+			t.Errorf("PID%d AST = %d, want 0 (no make names an assister)", b.PID, b.GameAST)
 		}
 	}
 	// Output order is visitor then home, in roster order.

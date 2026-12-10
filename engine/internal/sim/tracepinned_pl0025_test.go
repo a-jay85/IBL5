@@ -2,7 +2,6 @@ package sim
 
 import (
 	"encoding/json"
-	"math"
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/jsbtrace"
@@ -10,17 +9,22 @@ import (
 )
 
 type pl0025In struct {
-	Args  []int64 `json:"args"`
 	Param float64 `json:"param"`
 	Rand  []int   `json:"rand"`
 }
 
 type pl0025Out struct {
-	Ret int `json:"ret"`
+	Value float64 `json:"value"`
+}
+
+// pl0025Scaled returns the scaled draw for a record's single raw draw.
+func pl0025Scaled(in pl0025In) float64 {
+	return scaledDraw(float64(in.Rand[0])*(1.0/(rng.RawMax+1)), in.Param)
 }
 
 // TestTracePinnedPl0025ScaledDraw replays every captured call through
-// scaledDraw and checks the draw count and the raw value used. Records at the
+// scaledDraw and checks the draw count, the raw value used, and that the
+// scaled draw equals the captured out.value. Records at the
 // and-one floor scale also replay through bucket3Weight's floor branch, so the
 // production call site is held to the same one-draw contract.
 func TestTracePinnedPl0025ScaledDraw(t *testing.T) {
@@ -38,19 +42,18 @@ func TestTracePinnedPl0025ScaledDraw(t *testing.T) {
 		if err := json.Unmarshal(rec.Out, &out); err != nil {
 			t.Fatalf("record %d: decode out: %v", i, err)
 		}
-		if len(in.Args) < 4 || len(in.Rand) == 0 {
-			t.Fatalf("record %d: short args or empty rand", i)
+		if len(in.Rand) != 1 {
+			t.Fatalf("record %d: rand count = %d, want 1", i, len(in.Rand))
 		}
-		bits := uint64(uint32(in.Args[3]))<<32 | uint64(uint32(in.Args[2]))
-		if math.Float64frombits(bits) != in.Param {
-			t.Fatalf("record %d: scale words do not match param", i)
+		if got := pl0025Scaled(in); got != out.Value {
+			t.Fatalf("record %d: scaled draw %v, captured value %v (rand %d, param %v)", i, got, out.Value, in.Rand[0], in.Param)
 		}
 		r, err := rng.NewReplay(in.Rand)
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
 		_ = scaledDraw(r.Float64(), in.Param)
-		checkPl0025Draws(t, i, r, in.Rand, out.Ret)
+		checkPl0025Draws(t, i, r, in.Rand)
 		if in.Param == andOneBucketFloor {
 			floorHits++
 			rf, err := rng.NewReplay(in.Rand)
@@ -58,7 +61,7 @@ func TestTracePinnedPl0025ScaledDraw(t *testing.T) {
 				t.Fatalf("record %d: floor replay: %v", i, err)
 			}
 			_ = bucket3Weight(0, -1, 0, false, rf)
-			checkPl0025Draws(t, i, rf, in.Rand, out.Ret)
+			checkPl0025Draws(t, i, rf, in.Rand)
 		}
 	}
 	if floorHits == 0 {
@@ -67,15 +70,15 @@ func TestTracePinnedPl0025ScaledDraw(t *testing.T) {
 }
 
 // checkPl0025Draws fails unless r logged exactly the captured draws and the
-// first one used the captured raw value.
-func checkPl0025Draws(t *testing.T, i int, r *rng.RNG, rand []int, ret int) {
+// first one used the captured raw value in.rand[0].
+func checkPl0025Draws(t *testing.T, i int, r *rng.RNG, rand []int) {
 	t.Helper()
 	draws := r.Draws()
 	if len(draws) != len(rand) {
 		t.Fatalf("record %d: draws = %d, captured %d", i, len(draws), len(rand))
 	}
-	if draws[0].Value != ret {
-		t.Fatalf("record %d: draw value %d, captured %d", i, draws[0].Value, ret)
+	if draws[0].Value != rand[0] {
+		t.Fatalf("record %d: draw value %d, captured %d", i, draws[0].Value, rand[0])
 	}
 }
 

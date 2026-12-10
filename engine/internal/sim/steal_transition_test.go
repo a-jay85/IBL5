@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/result"
-	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 // --- J24 §1d: steal-gating partition (faithful code-7 routing) --------------
@@ -13,10 +12,11 @@ import (
 // possession's possOutcome (possession.go): when the prior possession ended in
 // a steal (possSteal), THIS possession runs the SAME opening roll
 // (transitionOpening) as a DRB-armed possession (captured once as
-// gs.stealPushFired). Gate pass → r.IntN(3)+2 ∈ {2,3,4}s (code-7 class, faithful per §1d RE);
-// gate fail → possessionTime() ∈ [3,24]s (half-court jitter; J25 walkback,
+// gs.stealPushFired). Gate pass → transitionPushStep ∈ {3,4,5}s (code-7 class,
+// rand_int(3)+2 with rand_int's 1-based range);
+// gate fail → possessionTime() ∈ [4,24]s (half-court jitter; J25 walkback,
 // baseTimeMid 17.7 -> 16.0 narrows ceiling 27 -> 24). The union of
-// both outcomes is [2,24]. The old ungated {0,1,2}s steal-class routing was
+// both outcomes is [3,24]. The old ungated {0,1,2}s steal-class routing was
 // the J24 §1d wrong-class stand-in and is removed.
 //
 // These tests drive full games (Simulate) and reconstruct each possession's
@@ -50,6 +50,21 @@ func possessionSegments(events []result.Event) []possessionSegment {
 	return segs
 }
 
+// keptBoardClockAllowance is the most clock a possession's offensive boards
+// can take mid-trip: a kept offensive board runs its own clock step of 1 to
+// retainedBoardClockMax seconds before the trip goes on (parity row pl-0037).
+// The events do not show which boards were kept, so every offensive board
+// counts. The loop's own step is then at most the clock delta minus this.
+func keptBoardClockAllowance(evs []result.Event) int {
+	n := 0
+	for _, e := range evs {
+		if e.Kind == result.EventRebound && e.OffensiveRebound {
+			n++
+		}
+	}
+	return n * retainedBoardClockMax
+}
+
 // segmentOutcome maps a possession segment's terminal event to the possOutcome
 // it must have returned, mirroring classifyEnding (transition_test.go) but
 // resolved to the 3-valued type this phase introduces.
@@ -67,8 +82,8 @@ func segmentOutcome(evs []result.Event) possOutcome {
 
 // TestStealClassStepRange drives many seeded full games and checks every
 // possession immediately following a steal-ending possession (same period)
-// drains the clock by a step in [2,24] — the union of the gate-pass code-7
-// class {2,3,4}s (r.IntN(3)+2) and the gate-fail half-court jitter [3,24].
+// drains the clock by a step in [3,24] — the union of the gate-pass code-7
+// class {3,4,5}s (transitionPushStep) and the gate-fail half-court jitter [4,24].
 //
 // One-iteration offset (matches gameloop.go): segs[i] ending in a steal arms
 // possSteal as the `prev` INPUT to segs[i+1]'s possession() call, and it is
@@ -77,10 +92,10 @@ func segmentOutcome(evs []result.Event) possOutcome {
 // the steal-ending segment.
 //
 // Updated for J24 §1d steal-gating partition (was: step ∈ {0,1,2} for the old
-// ungated steal class). The {0,1} steps are now unreachable for steal-following
-// possessions — step==2 is the LOWEST possible value (r.IntN(3)+2 min when the
+// ungated steal class). Steps below 3 are now unreachable for steal-following
+// possessions — step==3 is the LOWEST possible value (transitionPushStep min when the
 // gate passes). Their absence would not be observable from the range check alone,
-// but the step==2 liveness guard below asserts the gate-pass path fires.
+// but the step==3 liveness guard below asserts the gate-pass path fires.
 func TestStealClassStepRange(t *testing.T) {
 	b := richBundle()
 	var stealFollowSteps int
@@ -101,32 +116,33 @@ func TestStealClassStepRange(t *testing.T) {
 			step := segs[i+1].clock - segs[i+2].clock
 			stealFollowSteps++
 			stepCounts[step]++
-			if step < 2 || step > 24 {
-				t.Fatalf("seed %d: possession following a steal drained %ds, want in [2,24] (union of gate-pass {2,3,4} and gate-fail half-court [3,24])", seed, step)
+			if hi := 24 + keptBoardClockAllowance(segs[i+1].events); step < 3 || step > hi {
+				t.Fatalf("seed %d: possession following a steal drained %ds, want in [3,%d] (union of gate-pass {3,4,5} and gate-fail half-court [4,24], plus kept offensive boards)", seed, step, hi)
 			}
 		}
 	}
 	if stealFollowSteps == 0 {
 		t.Fatal("no steal-followed possessions observed over the seed sweep")
 	}
-	// Unambiguous gate-pass evidence: step==2 can ONLY come from r.IntN(3)+2
-	// (the code-7 gate-pass draw); possessionTime's floor is 3, so step==2
+	// Unambiguous gate-pass evidence: step==3 can ONLY come from
+	// transitionPushStep (the code-7 gate-pass draw); possessionTime's floor is
+	// 4 (rounded jitter >= 8, redraw rand_int(21)+3 >= 4), so step==3
 	// is impossible on the gate-fail path. Its presence confirms the steal
 	// gate-pass class is reachable through gameloop.go's §1d routing.
-	if stepCounts[2] == 0 {
-		t.Error("never observed step==2 following a steal-ended possession — the §1d gate-pass code-7 class ({2,3,4}s) appears unreachable")
+	if stepCounts[3] == 0 {
+		t.Error("never observed step==3 following a steal-ended possession — the §1d gate-pass code-7 class ({3,4,5}s) appears unreachable")
 	}
-	// Gate-fail evidence: steps beyond the code-7 ceiling (>4) can only come
+	// Gate-fail evidence: steps beyond the code-7 ceiling (>5) can only come
 	// from possessionTime, confirming the gate-fail half-court path is also live.
 	var sawBeyondGatePass bool
 	for step := range stepCounts {
-		if step > 4 {
+		if step > 5 {
 			sawBeyondGatePass = true
 			break
 		}
 	}
 	if !sawBeyondGatePass {
-		t.Error("never observed a step >4 following a steal-ended possession — the gate-fail half-court path appears unreachable")
+		t.Error("never observed a step >5 following a steal-ended possession — the gate-fail half-court path appears unreachable")
 	}
 	t.Logf("steal-followed possession step distribution over %d seeds: %v", 60, stepCounts)
 }
@@ -136,13 +152,16 @@ func TestStealClassStepRange(t *testing.T) {
 // A possession following a DRB-ending possession, WHEN the shared opening
 // roll passes (captured into gs.drbPushFired by possession.go's fbPending
 // branch — see transition_test.go's unit-level gate tests for the flag-only
-// assertions), draws r.IntN(3)+2 ∈ {2,3,4}s instead of the half-court
-// jittered step. Step 2 is UNAMBIGUOUS evidence the push class fired — it is
-// below the half-court jitter's redraw floor of 3 (possession_pace_pin_test.go
-// Pin A), so it cannot arise from the gate-fail path. Steps 3-4 are ambiguous
+// assertions), draws transitionPushStep ∈ {3,4,5}s instead of the half-court
+// jittered step. Step 3 is UNAMBIGUOUS evidence the push class fired — it is
+// below the half-court jitter's redraw floor of 4 (rand_int(21)+3), so it
+// cannot arise from the gate-fail path. Steps 4-5 are ambiguous
 // (both supports include them), so this test does not attempt to attribute
-// every {3,4} to one class or the other — see the required unit-level
+// every {4,5} to one class or the other — see the required unit-level
 // flag-only assertions in transition_test.go for that.
+//
+// Lower bound: 3 since the push step moved to rand_int's 1-based range
+// (was 2 under the IntN(3)+2 stand-in).
 //
 // Upper bound history: [2,23] at the original 13.65 center → widened to
 // [2,27] at the provisional 17.7 center (J24 Phase 5 NO-GO re-center,
@@ -172,8 +191,8 @@ func TestDRBPushClassStepRange(t *testing.T) {
 			step := segs[i+1].clock - segs[i+2].clock
 			drbFollowSteps++
 			stepCounts[step]++
-			if step < 2 || step > 24 {
-				t.Fatalf("seed %d: possession following a DRB drained %ds, want in [2,24] (union of push {2,3,4} and half-court [3,24])", seed, step)
+			if hi := 24 + keptBoardClockAllowance(segs[i+1].events); step < 3 || step > hi {
+				t.Fatalf("seed %d: possession following a DRB drained %ds, want in [3,%d] (union of push {3,4,5} and half-court [4,24], plus kept offensive boards)", seed, step, hi)
 			}
 		}
 	}
@@ -181,40 +200,40 @@ func TestDRBPushClassStepRange(t *testing.T) {
 		t.Fatal("no DRB-followed possessions observed over the seed sweep")
 	}
 	t.Logf("DRB-followed possession step distribution over %d seeds: %v", 60, stepCounts)
-	// Unambiguous push evidence: step==2 can ONLY come from the push class
-	// (r.IntN(3)+2), never from the half-court jitter (floor 3). Its presence
+	// Unambiguous push evidence: step==3 can ONLY come from the push class
+	// (transitionPushStep), never from the half-court jitter (floor 4). Its presence
 	// at material mass confirms the push class is actually reachable and
 	// firing through the real gameloop routing, not just in the isolated
 	// unit-level gate tests.
-	if stepCounts[2] == 0 {
-		t.Error("never observed step==2 following a DRB-ended possession — the DRB-push class ({2,3,4}s) appears unreachable through gameloop.go's routing")
+	if stepCounts[3] == 0 {
+		t.Error("never observed step==3 following a DRB-ended possession — the DRB-push class ({3,4,5}s) appears unreachable through gameloop.go's routing")
 	}
-	// Gate-fail evidence: steps beyond the push class's ceiling (>4) can only
+	// Gate-fail evidence: steps beyond the push class's ceiling (>5) can only
 	// come from the half-court jitter, confirming the gate-fail path is also
 	// live (transitionTriggerDenom=18 means the roll fails often even for
 	// reasonably-rated TransOff, so both paths should show real mass).
 	var sawBeyondPush bool
 	for step := range stepCounts {
-		if step > 4 {
+		if step > 5 {
 			sawBeyondPush = true
 			break
 		}
 	}
 	if !sawBeyondPush {
-		t.Error("never observed a step >4 following a DRB-ended possession — the gate-fail half-court path appears unreachable")
+		t.Error("never observed a step >5 following a DRB-ended possession — the gate-fail half-court path appears unreachable")
 	}
 }
 
 // TestPossession_MadeShotReturnsNormal_DRBReturnsNotSteal is the Phase-3
 // negative-path pin: a made-shot ending must return possNormal (no break
-// armed), and a clean defensive-rebound ending must return possDRB — NOT
-// possSteal. This distinguishes the two arming endings the old bool fbNext
-// collapsed together.
+// armed), and a defensive-rebound ending whose rebound-follow roll passes must
+// return possDRB — NOT possSteal. This distinguishes the two arming endings the
+// old bool fbNext collapsed together.
 func TestPossession_MadeShotReturnsNormal_DRBReturnsNotSteal(t *testing.T) {
 	var seenMadeNormal, seenDRBNotSteal bool
 	for seed := uint64(1); seed <= 400; seed++ {
 		offense, defense := twoTeams()
-		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
+		gs := &gameState{rng: seededReplay(t, seed), period: 1, clock: 500}
 		outcome := possession(gs, offense, defense, 0, possNormal)
 		dreb, steal, made := classifyEnding(gs.events)
 		switch {
@@ -224,13 +243,19 @@ func TestPossession_MadeShotReturnsNormal_DRBReturnsNotSteal(t *testing.T) {
 			}
 			seenMadeNormal = true
 		case dreb:
-			if outcome != possDRB {
-				t.Fatalf("seed %d: defensive-rebound ending returned %v, want possDRB", seed, outcome)
+			want, ok := drbEndingOutcome(gs.rng)
+			if !ok {
+				t.Fatalf("seed %d: defensive-rebound ending took no rebound-follow roll", seed)
+			}
+			if outcome != want {
+				t.Fatalf("seed %d: defensive-rebound ending returned %v, want %v", seed, outcome, want)
 			}
 			if outcome == possSteal {
 				t.Fatalf("seed %d: defensive-rebound ending returned possSteal", seed)
 			}
-			seenDRBNotSteal = true
+			if outcome == possDRB {
+				seenDRBNotSteal = true
+			}
 		}
 	}
 	if !seenMadeNormal {

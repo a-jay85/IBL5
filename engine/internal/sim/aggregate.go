@@ -29,8 +29,8 @@ type rosterMeta struct {
 //
 // It emits one PlayerBox per rostered player, visitor team first then home (in
 // bundle order). Players with no events yield an all-zero stat line carrying
-// their Pos and GameMIN (DNP == GameMIN 0). GameAST is always 0 (commentary-only,
-// master-reference L1098).
+// their Pos and GameMIN (DNP == GameMIN 0). GameAST counts the made shots whose
+// AssistID names the player.
 func aggregateBoxes(events []result.Event, visitor, home rosterMeta) ([]result.PlayerBox, []result.TeamBox) {
 	boxes := make([]result.PlayerBox, 0, len(visitor.players)+len(home.players))
 	for _, m := range visitor.players {
@@ -71,6 +71,9 @@ func aggregateBoxes(events []result.Event, visitor, home rosterMeta) ([]result.P
 				} else {
 					b.Game2GM++
 				}
+			}
+			if b := byPID[e.AssistID]; b != nil {
+				b.GameAST++
 			}
 		case result.EventRebound:
 			if b := byPID[e.PlayerID]; b != nil {

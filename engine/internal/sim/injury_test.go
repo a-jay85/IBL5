@@ -188,46 +188,6 @@ func TestMaybeInjure_FiresAndMarks(t *testing.T) {
 	}
 }
 
-// Every EventInjury in a real game is emitted only inside the turnover branch,
-// immediately after the committer's EventTurnover (same player/team).
-func TestSimulate_InjuryOnlyAfterTurnover(t *testing.T) {
-	var events []result.Event
-	for seed := uint64(1); seed <= 50; seed++ {
-		res := Simulate(richBundle(), seed)
-		evs := res.Games[0].Events
-		has := false
-		for _, e := range evs {
-			if e.Kind == result.EventInjury {
-				has = true
-				break
-			}
-		}
-		if has {
-			events = res.Games[0].Events
-			break
-		}
-	}
-	if events == nil {
-		t.Fatal("no seed in [1,50] produced an in-game injury")
-	}
-	injuries := 0
-	for i, e := range events {
-		if e.Kind != result.EventInjury {
-			continue
-		}
-		injuries++
-		if i == 0 || events[i-1].Kind != result.EventTurnover {
-			t.Fatalf("EventInjury at index %d not immediately preceded by a turnover (prev=%+v)", i, events[i-1])
-		}
-		if events[i-1].PlayerID != e.PlayerID || events[i-1].TeamID != e.TeamID {
-			t.Errorf("injury %+v does not match its preceding turnover %+v", e, events[i-1])
-		}
-	}
-	if injuries == 0 {
-		t.Fatal("selected game had no EventInjury")
-	}
-}
-
 // --- matrix #8: fixed-order draw discipline (1 draw no injury, 3 if injured) -
 
 func TestMaybeInjure_DrawCount(t *testing.T) {

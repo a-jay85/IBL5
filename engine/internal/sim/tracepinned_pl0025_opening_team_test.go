@@ -18,8 +18,8 @@ type pl0025TeamIn struct {
 	Rand   []int   `json:"rand"`
 }
 
+// pl0025TeamOut is one capture output: the scaled draw.
 type pl0025TeamOut struct {
-	Ret   int     `json:"ret"`
 	Value float64 `json:"value"`
 }
 
@@ -32,7 +32,6 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 		t.Fatal("capture holds no records")
 	}
 	var picks []pl0025TeamIn
-	var pickOuts []pl0025TeamOut
 	var pickAt []int
 	for i, rec := range c.Records {
 		var in pl0025TeamIn
@@ -47,15 +46,30 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		if got := scaledDraw(r.Float64(), in.Param); got != out.Value {
+		if len(in.Rand) != 1 {
+			t.Fatalf("record %d: want 1 raw draw in the input, got %d", i, len(in.Rand))
+		}
+		if got := r.Raw(); got != in.Rand[0] {
+			t.Fatalf("record %d: raw draw %d, input rand %d", i, got, in.Rand[0])
+		}
+		rv, err := rng.NewReplay(in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: replay: %v", i, err)
+		}
+		if got := scaledDraw(rv.Float64(), in.Param); got != out.Value {
 			t.Fatalf("record %d: scaledDraw = %v, capture value = %v", i, got, out.Value)
 		}
+		if got := pl0025Scaled(pl0025In{Param: in.Param, Rand: in.Rand}); got != out.Value {
+			t.Fatalf("record %d: scaled raw draw = %v, capture value = %v", i, got, out.Value)
+		}
 		if in.Caller == pl0025PickCaller && len(picks) < 2 {
-			picks, pickOuts, pickAt = append(picks, in), append(pickOuts, out), append(pickAt, i)
+			picks, pickAt = append(picks, in), append(pickAt, i)
 		}
 	}
-	if len(picks) != 2 || pickAt[1] != pickAt[0]+1 || picks[0].Param != picks[1].Param {
-		t.Fatalf("capture must open with two adjacent picks of one scale, got records %v", pickAt)
+	// The first two picks belong to the two teams, so their scales differ;
+	// the drive below uses only their raw values.
+	if len(picks) != 2 {
+		t.Fatalf("capture must hold two picks, got records %v", pickAt)
 	}
 
 	const visitorID, homeID = 7, 3
@@ -75,7 +89,7 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 		tipRaw int
 		sixth  string
 	}{
-		{"tip_two_gives_home_the_ball", (rng.RawMax + 1) / 2, "sim.selectBallHandler"},
+		{"tip_two_gives_home_the_ball", (rng.RawMax + 1) / 2, "sim.selectBallHandlerJSB"},
 		{"tip_one_gives_visitor_the_ball", 0, "sim.randInt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,11 +102,11 @@ func TestTracePinnedPl0025OpeningTeam(t *testing.T) {
 			_ = drawsUntilExhausted(t, func() { simGame(b, g, r) })
 			d := r.Draws()
 			assertDrawCallers(t, d, []string{
-				"sim.randInt", "sim.selectBallHandler",
+				"sim.randInt", "sim.selectBallHandlerJSB",
 				"sim.randInt", "sim.randInt", "sim.randInt", tc.sixth,
 			})
-			if d[1].Value != pickOuts[0].Ret || d[5].Value != pickOuts[1].Ret {
-				t.Fatalf("pick draws used %d and %d, capture ret %d and %d", d[1].Value, d[5].Value, pickOuts[0].Ret, pickOuts[1].Ret)
+			if d[1].Value != picks[0].Rand[0] || d[5].Value != picks[1].Rand[0] {
+				t.Fatalf("pick draws used %d and %d, capture rand %d and %d", d[1].Value, d[5].Value, picks[0].Rand[0], picks[1].Rand[0])
 			}
 		})
 	}

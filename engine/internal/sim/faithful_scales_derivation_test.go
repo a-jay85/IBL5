@@ -14,7 +14,7 @@ func TestFaithfulScales_Recompute(t *testing.T) {
 	const eps = 1e-9
 
 	// Coupling factor denominator coefficient: PE 0x66D3A0 = 5/6 ≈ 0.8333 (J6 :97163).
-	// The correct factor is 1 + (defQ − 5/6·5·leagueSTL48)/offQ — increasing in defQ;
+	// The correct factor is 1 + (defQ − 5/6·5·stealCapLeagueSTL48)/offQ — increasing in defQ;
 	// "1 − defQ·(5/6)/offQ" was the C1 mis-transcription, superseded by ADR-0084.
 	if math.Abs(foulDivisorTeamDefCoef-5.0/6.0) > eps {
 		t.Errorf("foulDivisorTeamDefCoef = %.10f, want 5/6 = %.10f", foulDivisorTeamDefCoef, 5.0/6.0)
@@ -48,14 +48,15 @@ func TestFaithfulScales_Recompute(t *testing.T) {
 	}
 
 	// Balanced-matchup coupling factor closed form (C1-corrected, 2026-07-11): at a
-	// rating-ratingRefScale matchup both sums reduce to 5·leagueMean, so
-	//   factor = 1 + (5·leagueSTL48 − foulDivisorTeamDefCoef·5·leagueSTL48)/(5·leagueTOV48)
-	//          = 1 + (leagueSTL48/leagueTOV48)/6
+	// rating-ratingRefScale matchup both sums reduce to 5·leagueMean. The baseline
+	// reads the live league STL48 (stealCapLeagueSTL48, pinned by pl-0011), so
+	//   factor = 1 + (5·leagueSTL48 − foulDivisorTeamDefCoef·5·stealCapLeagueSTL48)/(5·leagueTOV48)
+	//          = 1 + (leagueSTL48 − stealCapLeagueSTL48·5/6)/leagueTOV48
 	// which MUST be > 1 (the coupling is INCREASING in defQ — a steal-gambling
 	// defense fouls MORE, not less; J6 §5's "1 − defQ·(5/6)/offQ" was a
-	// mis-transcription of the verbatim :97163 decompile). ≈1.091 at the committed
+	// mis-transcription of the verbatim :97163 decompile). ≈1.04 at the committed
 	// anchors.
-	balFactor := 1.0 + (leagueSTL48/leagueTOV48)/6.0
+	balFactor := 1.0 + (leagueSTL48-stealCapLeagueSTL48*5.0/6.0)/leagueTOV48
 	if !(balFactor > 1.0) {
 		t.Fatalf("balanced factor %.4f not > 1 — the C1-corrected coupling must be INCREASING in defQ", balFactor)
 	}
@@ -70,7 +71,7 @@ func TestFaithfulScales_Recompute(t *testing.T) {
 	for i := range ol {
 		ol[i].TVR = ref
 	}
-	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * leagueSTL48
+	baseline := foulDivisorTeamDefCoef * defQualityCapTeamMult * stealCapLeagueSTL48
 	viaCode := 1.0 + (defQuality(dl)-baseline)/offQuality(ol)
 	if math.Abs(viaCode-balFactor) > eps {
 		t.Errorf("factor via aggregators = %.6f, closed form = %.6f (ratingRefScale must cancel)", viaCode, balFactor)

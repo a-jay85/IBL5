@@ -13,6 +13,15 @@ const (
 	maxOvertime       = 20 // hard ceiling so a tied game always terminates
 )
 
+// periodStartSeconds is the clock at the start of period: a full quarter in
+// regulation and a full overtime period after it.
+func periodStartSeconds(period int) int {
+	if period > regulationPeriods {
+		return otSeconds
+	}
+	return quarterSeconds
+}
+
 // simGame plays one scheduled game: four regulation quarters plus overtime
 // while tied, alternating possessions within each period (periodOpeningOffense
 // picks each period's opener) and decrementing the clock by a tempo-
@@ -25,9 +34,10 @@ func simGame(b bundle.Bundle, g bundle.Game, r *rng.RNG) (result.GameResult, int
 	return simGameWith(b, g, r, Options{})
 }
 
-// resolveBaseTimeMid returns the constant base-time for this run: the package
-// const baseTimeMid (tempo.go) when opts.BaseTimeMid is nil — byte-identical to the
-// live engine — else the overridden value (the J23 mean-pace re-center sweep seam).
+// resolveBaseTimeMid returns the base time of a game whose bundle lacks the
+// base-time inputs (gameBaseTime): the package const baseTimeMid (tempo.go) when
+// opts.BaseTimeMid is nil, else the overridden value (the J23 mean-pace re-center
+// sweep seam).
 // A pure function so "resolves the const when nil" is a direct unit test, not
 // through-the-sim.
 func resolveBaseTimeMid(opts Options) float64 {
@@ -59,8 +69,21 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	visitor.drbRate, visitor.astRate = teamRates(b, g.VisitorTeamID)
 	home.drbRate, home.astRate = teamRates(b, g.HomeTeamID)
 	visitor.team, home.team = teamOf(b, g.VisitorTeamID), teamOf(b, g.HomeTeamID)
+	visitor.reboundRates = hasLeagueReboundRates(b)
+	home.reboundRates = visitor.reboundRates
 
-	gs := &gameState{rng: r, gameType: g.GameType, madeFG: map[int]int{}, freeze: opts.Freeze, accum: opts.Accum, branchB: opts.BranchBAccum, gateCont: opts.GateCont, fastClass: opts.FastClassAccum, threePtDiag: opts.ThreePtDiag, outcomeDiag: opts.OutcomeDiag}
+	records := opts.EnergyRecords
+	if records == nil {
+		records = &EnergyRecords{}
+	}
+	visitor.startGame(records)
+	home.startGame(records)
+
+	fv, fh := teammateTermFactors(visitor.roster, home.roster, g.GameType)
+	visitor.scaleTeammateTerms(fv)
+	home.scaleTeammateTerms(fh)
+
+	gs := &gameState{rng: r, gameType: g.GameType, freeze: opts.Freeze, accum: opts.Accum, branchB: opts.BranchBAccum, gateCont: opts.GateCont, fastClass: opts.FastClassAccum, threePtDiag: opts.ThreePtDiag, outcomeDiag: opts.OutcomeDiag}
 	// The L1 gate-1 baseline is league-constant, so resolve it ONCE per game. The live
 	// faithful ORB roll (gs.orebProb) reads gs.gateBaseline on EVERY run (ADR-0058), so
 	// this MUST populate unconditionally — a zero baseline biases the sqrt branch and
@@ -79,20 +102,29 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// back to leagueBaselineFallback via shotBaselineOrFallback below.
 	gs.shotBaseline = b.LeagueShotBaseline
 	gs.leagueBlk48 = b.LeagueBlk48
+	gs.bucket3League = bucket3LeagueFor(b.LeagueRate48)
 	gs.leagueAST48ByPos = b.LeagueAST48ByPos
+	gs.posTwoPtPct = b.LeaguePosTwoPtPct
+	gs.ballHandlerTrace = opts.ballHandlerTrace
+	gs.subSweepTrace = opts.subSweepTrace
 
-	// base_time is CONSTANT per game in 5.60 — the composite ratio is dead code
-	// (u = 0; tempo.go const block, J24 Phase 0). This retired the ADR-0042
-	// roster-dependent teamBaseTime stand-in. baseTimeMid is now the faithful
-	// 16.0 (J25 walkback: u=0 ⇒ the [13,16] ceiling; installed on faithfulness
-	// grounds, not pace-match — the fast-class arming-share gap is still open).
+	// JSB builds the substitution ladder once, before the tip. Every sweep
+	// reads it. The visitor is the sweep's team 1.
+	gs.sweepTeams = [2]*teamState{visitor, home}
+	r.SetStateSource(func() map[string]any { return fingerprint(gs, visitor, home) })
+	gs.buildSubLadder(ladderInputFor(gs.sweepTeams))
+	gs.seatLadderStarters()
+
+	// base_time is one value for the whole game: JSB's base-time ratio when the
+	// bundle carries its inputs, else the 13.0 clamp floor (tempo.go).
+	// This retired the ADR-0042 roster-dependent teamBaseTime stand-in.
 	// But base_time being
 	// a per-game constant does NOT mean the possession step is: each possession
 	// draws its OWN jittered length from it (FUN_004e42e0 half-court step class,
 	// J24 Phase 2 — see possessionTime's docblock); the steal (Phase 3) and
 	// DRB-push (Phase 4) fast classes widen the mix further, drawn off the
 	// PRIOR possession's outcome below.
-	baseTime := resolveBaseTimeMid(opts)
+	baseTime := gameBaseTime(b, visitor.team, home.team, opts)
 
 	// The tip-off winner opens period 1. Possessions alternate within a period,
 	// and periodOpeningOffense resets the opener at every period start. The tip
@@ -112,7 +144,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// holds 0, so every later pick also gets prior handler 0.
 	// TestPl0010CapturesHoldNoPriorHandler pins that on the pl-0010 captures.
 	if len(offense.players) > 0 {
-		_ = selectBallHandler(offense, r)
+		_ = gs.pickBallHandler(offense, ballHandlerPlayGameStart)
 	}
 
 	playPeriod := func(period, seconds int) {
@@ -122,16 +154,14 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		prevOutcome := periodOpeningOutcome(period)
 		offense, defense = periodOpeningOffense(period, tipWinner, tipLoser)
 		for gs.clock > 0 {
-			// Dead-ball substitution sweep for both teams before the possession
-			// (foul-out / foul-trouble / fatigue). Zero RNG — see checkSubstitutions.
-			checkSubstitutions(offense, period, gs.clock, gs.emit)
-			checkSubstitutions(defense, period, gs.clock, gs.emit)
-
 			// One-iteration offset: prevOutcome going INTO possession() this
 			// iteration is what armed (or didn't) THIS possession's fast break —
 			// so it's also what governs THIS possession's step class, drawn
 			// below. The value RETURNED by possession() (how THIS one ended)
 			// only takes effect as prevOutcome on the NEXT iteration.
+			// JSB sets its clock-redraw flag at the top of the possession, off
+			// the score and clock before any of it is played.
+			gs.lateLeadRedraw = lateLead(period, gs.clock, offense.score-defense.score)
 			outcome := possession(gs, offense, defense, period-1, prevOutcome)
 
 			// Per-possession step draw, routed by prevOutcome (the outcome that
@@ -144,12 +174,12 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			//     once in possession() as gs.stealPushFired — §1d faithful per
 			//     jsb-J24-arming-share-RE-20260717.md: the 5.60 binary arms
 			//     +0x4be4 unconditionally for steals and runs the SAME gate as
-			//     DRB) → code-7 {2,3,4}s, counted in DRBPushClass alongside
+			//     DRB) → code-7 {3,4,5}s, counted in DRBPushClass alongside
 			//     DRB survivors (steal and DRB survivors share code 7).
 			//   - possSteal AND NOT gs.stealPushFired: the roll failed → half-court
 			//     step (same as a failed-DRB possession).
 			//   - gs.drbPushFired (prevOutcome == possDRB or possGameStart): the
-			//     opening roll passed → transition-push class, {2,3,4}s
+			//     opening roll passed → transition-push class, {3,4,5}s
 			//     (FUN_004e42e0 code 7, J24 Phase 4, strategy_adj from the offense's bundle Team — see
 			//     transition.go's transitionOpening docblock). Steal and DRB
 			//     survivors both count in DRBPushClass.
@@ -165,14 +195,14 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			case prevOutcome == possSteal:
 				// §1d faithful: steal-armed possessions run the SAME opening roll
 				// (transitionOpening) as DRB (captured once in possession() as
-				// gs.stealPushFired). A pass → code-7 {2,3,4}s (FUN_004e42e0),
+				// gs.stealPushFired). A pass → code-7 {3,4,5}s (FUN_004e42e0),
 				// counted in DRBPushClass alongside DRB survivors (steal & DRB
 				// survivors share code 7 in the 5.60 binary). A fail → half-court
 				// step. The old
 				// unconditional r.IntN(3) StealClass routing was the J24 §1d
 				// wrong-class stand-in and is removed.
 				if gs.stealPushFired {
-					step = r.IntN(3) + 2 // code-7 {2,3,4}s (steal-sourced, gated — §1d faithful)
+					step = transitionPushStep(r) // code-7 {3,4,5}s (steal-sourced, gated — §1d faithful)
 					if gs.fastClass != nil {
 						gs.fastClass.DRBPushClass++
 						gs.fastClass.TotalPossessions++
@@ -185,7 +215,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 					}
 				}
 			case gs.drbPushFired:
-				step = r.IntN(3) + 2 // DRB push (code 7): {2,3,4}s
+				step = transitionPushStep(r) // DRB push (code 7): {3,4,5}s
 				if gs.fastClass != nil {
 					gs.fastClass.DRBPushClass++
 					gs.fastClass.TotalPossessions++
@@ -197,16 +227,27 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 					gs.fastClass.TotalPossessions++
 				}
 			}
+			if gs.lateLeadRedraw {
+				step = lateLeadStep(r)
+				gs.lateLeadRedraw = false
+			}
 			prevOutcome = outcome
+			retained := outcome == possRetained
+			if retained {
+				prevOutcome = possNormal // the retained possession starts with no break armed
+			}
 
-			// Both fives were on the floor: drain on-court energy + accrue minutes,
-			// recover the benches.
-			offense.drainAndRecover(step)
-			defense.drainAndRecover(step)
-
-			offense, defense = defense, offense
+			// Energy and minutes for this step settle at the next sweep
+			// (runSubSweep), so the step only moves the clock.
+			if !retained {
+				offense, defense = defense, offense
+			}
 			gs.clock -= step
 		}
+		// JSB runs the substitution sweep when a period ends, right after the
+		// last step draw. The period and clock already read the next period's
+		// start. It runs after period 4 even when the game ends there.
+		gs.runSubSweep(period+1, periodStartSeconds(period+1))
 		gs.emit(result.Event{Kind: result.EventPeriodBoundary, Period: period, Clock: 0})
 	}
 
@@ -220,6 +261,11 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	for ot := 1; ot <= maxOvertime && visitor.score == home.score; ot++ {
 		playPeriod(regulationPeriods+ot, otSeconds)
 	}
+
+	// JSB settles energy once more when the game ends. The last sweep already
+	// settled to this time, so nothing drains, but that sweep may have benched
+	// players, and the bench-recovery cap now runs on them.
+	gs.updateEnergy(gs.period+1, periodStartSeconds(gs.period+1))
 
 	visitor.finalizeMinutes()
 	home.finalizeMinutes()
@@ -284,7 +330,7 @@ func rosterMetaOf(t *teamState) rosterMeta {
 // period, overtime included, opens unarmed. That later-period claim rests on
 // the static read: no capture record carries a period.
 func periodOpeningOutcome(period int) possOutcome {
-	if period == 1 {
+	if period == 1 && newEngineInit().fastBreakArmed {
 		return possGameStart // armed by the constructor
 	}
 	return possNormal // cleared by the period-advance block

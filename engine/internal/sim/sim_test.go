@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -71,6 +72,20 @@ func richBundle() bundle.Bundle {
 			{HomeTeamID: 3, VisitorTeamID: 7, Date: "1988-11-04", GameType: bundle.GameTypeRegular},
 		},
 	}
+}
+
+// withBlockRates gives every player a DE8 block rate and the bundle a league
+// BLK/48. The block pick weighs DE8 under a cap built from the league BLK/48,
+// and richBundle carries neither, so a test that needs blocks wraps it.
+func withBlockRates(b bundle.Bundle) bundle.Bundle {
+	b.LeagueBlk48 = 1.5
+	players := make([]bundle.Player, len(b.Players))
+	copy(players, b.Players)
+	for i := range players {
+		players[i].DE8 = 1.5
+	}
+	b.Players = players
+	return b
 }
 
 // symmetricBundle is a two-team fixture where BOTH teams carry identical ratings,
@@ -153,6 +168,11 @@ func rotationBundle() bundle.Bundle {
 		pid++
 		p := mkPlayer(pid, team, slot, fgp)
 		setDepthAt(&p, slot, depth)
+		// The sub ladder skips unnamed roster lines and ranks candidates by
+		// position and game-plan minutes, so each player carries all three.
+		p.Name = fmt.Sprintf("Player %d", pid)
+		p.Pos = [...]string{slotPG: "PG", slotSG: "SG", slotSF: "SF", slotPF: "PF", slotC: "C"}[slot]
+		p.DCMinutes = 36 - 12*(depth-1)
 		p.Foul = foul
 		p.Stamina = 40
 		// Real-mean shot-volume rates (composite ≈ 161) so the fixture runs at a
@@ -238,8 +258,7 @@ func TestSimulate_SubstitutionsFire(t *testing.T) {
 //
 // An injured player (any EventInjury for its PID) also leaves the court early,
 // so it gets the same split: excluded from the shared value, and held to
-// not-more-than it. Since backlog#2143 (each period opens with the team JSB
-// picks) seed 1988 injures player 109 in period 2.
+// not-more-than it.
 func TestSimulate_MinutesConservation(t *testing.T) {
 	b := richBundle()
 
@@ -288,58 +307,39 @@ func TestSimulate_MinutesConservation(t *testing.T) {
 	}
 }
 
-// --- matrix #17: a fouled-out player stops accruing minutes -----------------
+// --- matrix #17: a fouled-out player leaves the floor ----------------------
 //
-// rotationBundle's lone, foul-prone center (Foul=99, no backup) can never be
-// pulled for foul-trouble — it plays until it fouls out, then is removed for
-// good. Its minutes must stop short of a player who played the whole game. The
-// fixture has no other centers (starters/backups fill PG–PF only), so a box with
-// Pos=="C" IS one of the two lone C's.
-//
-// The seed is scanned deterministically rather than hardcoded: any RNG-shifting
-// engine change re-shuffles which seed forces the deep-tail 6-PF game, so the
-// test targets the invariant, not a particular seed. History of re-tunes: PR6's
-// per-turnover injury draws retired the historical seed 1988; the J23 base-time
-// re-center (step 14s → 13s) pushed the first qualifying seed past 200 and the
-// bound was raised 200 → 1000 (322 at baseTimeMid 13.8). The w4 shot-clock
-// foul-rescale port (jsb-shotclock-w4-foul-rescale) shifted it again: the first
-// center foul-out is now seed 318, a BUZZER foul-out where the C commits its 6th
-// on a near-final possession — its on-court seconds round to the same whole
-// GameMIN as the iron-man max, so it does not exercise the invariant. We
-// therefore require a foul-out that DEMONSTRABLY reduced minutes (GameMIN
-// strictly below the max); the first such seed is 573.
-// The pl-0028 tip-off port (jsb-port-pl-0028) flipped the start side and pushed
-// the first qualifying seed to 1216, so the bound was raised 1000 → 1500.
-// The pl-0025 opening-team fix swapped the start side again. The scan still
-// finds a qualifying seed under the 1500 bound.
-//
-// Guard against a broken removal: if a fouled-out C kept playing it would log
-// GameMIN == max in every foul-out game, so no seed would ever qualify and the
-// scan would exhaust → t.Fatal. The strict reduction — not a mere tie — is the
-// proof that removal fired. (Stub-validated: disabling foul-out removal in
-// substitution.go makes this test fail, confirming the guard is live.)
-func TestSimulate_FoulOutStopsMinutes(t *testing.T) {
-	for seed := uint64(1); seed <= 1500; seed++ {
-		g := Simulate(rotationBundle(), seed).Games[0]
-
-		maxMin := 0
-		for _, pb := range g.PlayerBoxes {
-			if pb.GameMIN > maxMin {
-				maxMin = pb.GameMIN
-			}
-		}
-
-		for _, pb := range g.PlayerBoxes {
-			// Pos=="C" ⇒ a lone, backup-less center; GamePF>=6 ⇒ fouled out;
-			// GameMIN strictly below the iron-man max ⇒ removal reduced its minutes.
-			if pb.Pos == "C" && pb.GamePF >= 6 && pb.GameMIN > 0 && pb.GameMIN < maxMin {
-				return // invariant demonstrated
-			}
+// The live sweep pulls a player in foul trouble long before a sixth foul, so
+// a full game on rotationBundle never reaches one. This drives one sweep
+// directly: the lone center sits on six fouls at the start of the third
+// quarter and must leave the floor. The ladder fills his slot from the
+// forwards behind him.
+func TestRunSubSweep_FouledOutPlayerLeaves(t *testing.T) {
+	b := rotationBundle()
+	vis := newTeamState(b.Players, 7, false)
+	home := newTeamState(b.Players, 3, true)
+	center := 0
+	for _, p := range vis.players {
+		if p.slot == slotC {
+			center = p.PID
 		}
 	}
-	t.Fatal("no seed in [1,1500] produced a lone-C foul-out that reduced minutes below " +
-		"the whole-game max (foul-out removal broken, or the fixture no longer forces a " +
-		"mid-game center foul-out — re-scan and re-tune the bound as prior RNG shifts did)")
+	if center == 0 {
+		t.Fatal("visitor starts no center")
+	}
+	vis.fouls[center] = subSweepFoulOut
+	gs := &gameState{rng: rng.New(1988)}
+	gs.sweepTeams = [2]*teamState{vis, home}
+	gs.buildSubLadder(ladderInputFor(gs.sweepTeams))
+	gs.runSubSweep(3, periodStartSeconds(3))
+	for _, p := range vis.players {
+		if p.PID == center {
+			t.Fatalf("center %d with %d fouls is still on the floor in slot %d", center, subSweepFoulOut, p.slot)
+		}
+	}
+	if len(vis.players) != 5 {
+		t.Fatalf("visitor has %d players on the floor, want 5", len(vis.players))
+	}
 }
 
 // --- matrix #18: bench players who entered have minutes ---------------------
@@ -548,7 +548,7 @@ func TestSimulate_PossessionBalance(t *testing.T) {
 // --- matrix #20/#21: steal & block attribution over a full game -------------
 
 func TestSimulate_StealBlockCreditedToDefenders(t *testing.T) {
-	b := richBundle()
+	b := withBlockRates(richBundle())
 	teamByPID := map[int]int{}
 	for _, p := range b.Players {
 		teamByPID[p.PID] = p.TeamID
@@ -707,41 +707,18 @@ func findBox(boxes []result.PlayerBox, pid int) *result.PlayerBox {
 	return nil
 }
 
-// --- matrix #16: injury rate over a season-sized run ------------------------
+// --- matrix #16: turnovers never injure over a season-sized run --------------
 //
-// Three assertions over a fixed-seed, season-sized schedule:
-//  1. Mechanical invariant (always true): injuries ≤ total turnovers — an injury
-//     can only fire on a turnover possession.
-//  2. Statistical, fixture-INDEPENDENT: the injury count is Binomial(turnovers,
-//     injuryProbability), so |injuries − p·turnovers| ≤ 4σ where σ =
-//     sqrt(p·(1−p)·turnovers). The fixed seed makes this deterministic; 4σ is a
-//     principled bound, not a cuff around the observed value.
-//  3. Calibration, fixture-DEPENDENT: injuries/game lands in the fixture band
-//     [0.15, 0.38]. The band bounds the synthetic richBundle fixture. It is not
-//     the corpus injury rate, which injury.go cites as about 0.2/game.
-//     Upper bound WIDENED for J24 Phase 3 (0.25 -> 0.30): the
-//     steal-transition step class (gameloop.go, possession.go's possOutcome)
-//     drains the clock faster after a steal, so a season-sized run now packs
-//     more possessions/game — and, since turnovers are steal-dominant
-//     (ADR-0045), proportionally more turnovers/game too. Measured directly on
-//     this fixture/seed: turnovers/game rose from the previously-documented
-//     ~34/game to ~35.5/game, pushing the expected injury rate
-//     (injuryProbability · turnovers/game) from ~0.2/game to ~0.25/game — right
-//     at the old upper bound. 0.30 restores headroom around that new center
-//     without loosening assertions 1-2 (the mechanical and statistical gates,
-//     unaffected by the possession-count shift).
-//     Upper bound WIDENED for backlog#1923 (0.30 -> 0.38): after the J27 code-4
-//     port this fixture runs ~44.5 turnovers/game, so the expected rate is
-//     0.007 × 44.55 = 0.312/game, already above 0.30. Master passed at 0.2917
-//     by a low draw. At PR #4134, removing the stealer's RNG draw shifted the
-//     stream and landed 0.3083, inside assertion 2's 4σ. On 2026-11-27 the tree
-//     measured 0.3417 (410 injuries over 1200 games, 44.72 turnovers/game).
-//     That is about 1.8σ above the expected 0.313. 0.38 is the expected value
-//     plus 4σ per game (σ ≈ 0.016 over 1200 games), rounded up. See
-//     engine/docs/j27-live-outcome-map-port.md.
-func TestSimulate_InjuryRateBand(t *testing.T) {
-	const n = 1200
+// JSB makes no injury draw on the code-4 turnover path (pl-0025 capture: the
+// steal roll follows the offensive-foul draw with nothing between), so the
+// path no longer calls maybeInjure. Injuries come only from the selector's code
+// 5. The test sets LeagueBlk48, so the bundle counts as file-built and no
+// player gets a stand-in for the rating (DF8) that code's gate needs. So a
+// season-sized run must turn the ball over and emit no injury.
+func TestSimulate_TurnoversNeverInjure(t *testing.T) {
+	const n = 200
 	base := richBundle()
+	base.LeagueBlk48 = 1.7
 	sched := make([]bundle.Game, 0, n)
 	for i := 0; i < n; i++ {
 		sched = append(sched, base.Schedule[0])
@@ -760,37 +737,11 @@ func TestSimulate_InjuryRateBand(t *testing.T) {
 			}
 		}
 	}
-
-	if injuries > turnovers {
-		t.Fatalf("injuries (%d) exceed turnovers (%d) — impossible", injuries, turnovers)
-	}
 	if turnovers == 0 {
 		t.Fatal("no turnovers over a season-sized run")
 	}
-
-	expected := injuryProbability * float64(turnovers)
-	sigma := math.Sqrt(injuryProbability * (1 - injuryProbability) * float64(turnovers))
-	if math.Abs(float64(injuries)-expected) > 4*sigma {
-		t.Errorf("injuries = %d, expected ≈ %.1f ± %.1f (4σ) over %d turnovers — rate gate off",
-			injuries, expected, 4*sigma, turnovers)
-	}
-
-	perGame := float64(injuries) / float64(n)
-	// J25 faithful 16.0 re-center (baseTimeMid 17.7 -> 16.0, tempo.go) check:
-	// at J25 the result was within that day's Phase-3 band [0.15, 0.30], so J25
-	// needed no re-baseline.
-	// At the retired 17.7 center this fixture/seed measured turnovers/game 27.71
-	// and injuries/game 0.1783 (the previously-documented ~31.9/~0.21 pair was
-	// stale). The J25 walkback to the faithful 16.0 raises them to
-	// turnovers/game 30.40, injuries/game 0.1833 — turnovers rise with possession
-	// count, as expected. Both J25 values sat comfortably inside the [0.15,0.30]
-	// band of that time, with margin on both sides. The current upper bound is
-	// 0.38 (see the header comment). See below for the observed value.
-	t.Logf("injuries/game = %.4f (turnovers/game = %.2f) — J25 faithful 16.0 center, band [0.15, 0.38]",
-		perGame, float64(turnovers)/float64(n))
-	if perGame < 0.15 || perGame > 0.38 {
-		t.Errorf("injuries/game = %.4f (%d over %d games), want corpus band [0.15, 0.38] "+
-			"(turnovers/game = %.2f)", perGame, injuries, n, float64(turnovers)/float64(n))
+	if injuries != 0 {
+		t.Errorf("injuries = %d over %d turnovers, want 0: the turnover path must not injure", injuries, turnovers)
 	}
 }
 
@@ -809,8 +760,12 @@ func TestSimulate_NonDegeneracy(t *testing.T) {
 	// over 200 seeds, mean 3.2 BLK/game — statistically identical to the pre-change
 	// 3.0%/3.0, so the regime is unchanged; a pinned-seed artifact, same class as
 	// the 11b foul-out note below).
-	for _, seed := range []uint64{1, 45, 1988, 1989, 99999} {
-		g := Simulate(richBundle(), seed).Games[0]
+	// Seed 99999 re-pinned to 100000 on 2026-12-02 for the pl-0011 play-outcome
+	// selector port, which adds draws per pick. Seed 99999 now lands a zero-block
+	// game. Over 400 seeds the zero-block rate is 0.75% (was 0%) and the mean is
+	// 4.697 BLK/game (was 4.685), so the regime is unchanged.
+	for _, seed := range []uint64{1, 45, 1988, 1989, 100000} {
+		g := Simulate(withBlockRates(richBundle()), seed).Games[0]
 		var totalBLK int
 		for _, tb := range g.TeamBoxes {
 			fga := tb.Game2GA + tb.Game3GA

@@ -3,7 +3,7 @@
 // J24 fast-class arming-share diagnostic over the REAL ~53 GB JSB backup archive.
 //
 // Measures what fraction of possessions route through each J24 step class
-// (DRBPushClass = merged code-7 {2,3,4}s gated survivors from steal- AND
+// (DRBPushClass = merged code-7 {3,4,5}s gated survivors from steal- AND
 // DRB-sourced fast breaks per §1d; HalfCourt = half-court jitter). No assertion
 // failure — the test logs shares and writes a dated artifact for human
 // interpretation. The artifact records the corpus path and derived era (J26).
@@ -73,7 +73,7 @@ type fastClassShareArtifact struct {
 	DRBPushSharePct   float64 `json:"drb_push_share_pct"`
 	HalfCourtSharePct float64 `json:"half_court_share_pct"`
 	// J24 gate-1 share: DRBPushSharePct is the single band-comparable code-7 share
-	// (gated {2,3,4}s survivors, steal- AND DRB-sourced merged per §1d). Recent-era
+	// (gated {3,4,5}s survivors, steal- AND DRB-sourced merged per §1d). Recent-era
 	// between-season drift band [11.97, 12.54] @216.58 poss/g (per-season chunks
 	// 04-08 = [11.97, 12.47, 12.54, 12.53]). Master 12.4142% (7-seed mean, matched
 	// 98-zip corpus, 77b9be48b) is INSIDE — WITHIN-NOISE, NOT a clean GO (-0.006pp,

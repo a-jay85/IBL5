@@ -52,14 +52,13 @@ func TestRunTransitionPossession_ThreePtReachableAndSuppressable(t *testing.T) {
 	}
 }
 
-// --- matrix #6: the transition foul bucket is SIDE-SYMMETRIC (J6/J16) ----------
+// --- matrix #6: the transition foul stand-in is SIDE-SYMMETRIC (J6/J16) ----------
 //
-// The transition possession path is the SECOND of the two outcomeInputs assembly
-// sites. The faithful foul bucket carries NO home/away term (J16 §3: "no home/away
-// term anywhere in the function or its inputs") — HCA lives at site-2, not here.
-// So with identical-rated teams a HOME offense and an AWAY offense must draw the
-// SAME free throws over many fast breaks: the only difference between the two cases
-// is offense.isHome, and the foul bucket is blind to it. This guards against a
+// The fixture teams carry no DF0, so the foul weight takes the rating path. On a
+// fast break that stand-in gets no scaled home-court addend, so with
+// identical-rated teams a HOME offense and an AWAY offense must draw nearly the
+// same free throws. The raw ±0.2 still moves the ported chain and the turnover
+// weight (capture pl-0011); this test does not read them. It guards against a
 // regression that re-introduces the refuted ADR-0082 home-grows-the-bucket asymmetry.
 func TestRunTransitionPossession_FoulBucketSideSymmetric(t *testing.T) {
 	b := symmetricBundle()
@@ -193,8 +192,42 @@ func noTransitionTeams() (*teamState, *teamState) {
 	return newTeamState(ps, 7, false), newTeamState(ps, 3, true)
 }
 
+// seededReplay returns a draw-logging replay RNG fed raw values from the PCG
+// stream for seed, so a test can read back which draws a possession took.
+func seededReplay(t *testing.T, seed uint64) *rng.RNG {
+	t.Helper()
+	src := rng.New(seed)
+	vals := make([]int, 4096)
+	for i := range vals {
+		vals[i] = src.Raw()
+	}
+	r, err := rng.NewReplay(vals)
+	if err != nil {
+		t.Fatalf("seed %d: replay: %v", seed, err)
+	}
+	return r
+}
+
+// drbEndingOutcome is the outcome a defensive-rebound ending must return: it
+// finds the last rebound-follow roll in r's draw log and arms the fast break
+// (possDRB) only when that roll lies above the cut. The second result reports
+// whether the log holds a rebound-follow roll at all.
+func drbEndingOutcome(r *rng.RNG) (possOutcome, bool) {
+	d := r.Draws()
+	for i := len(d) - 1; i >= 0; i-- {
+		if d[i].Caller == "sim.reboundFollowRoll" {
+			if float64(d[i].Value)*(1.0/(rng.RawMax+1)) > reboundFollowThreshold {
+				return possDRB, true
+			}
+			return possNormal, true
+		}
+	}
+	return possNormal, false
+}
+
 // classifyEnding reports whether a possession's events ended in a defensive
-// rebound or a steal — the two conditions that re-arm the fast-break flag.
+// rebound or a steal. A steal always re-arms the fast-break flag; a defensive
+// rebound re-arms it only when the rebound-follow roll passes.
 func classifyEnding(evs []result.Event) (dreb, steal, made bool) {
 	for _, e := range evs {
 		switch {
@@ -209,26 +242,47 @@ func classifyEnding(evs []result.Event) (dreb, steal, made bool) {
 	return
 }
 
+// endsOnLostRetention reports whether the possession ended on an offensive
+// board that did not keep the trip going: the last event is the offensive
+// rebound and the last draw is either that board's play-by-play text (its
+// retention roll failed) or its failed follow roll. Such a board hands the
+// same offense a new possession (possRetained).
+func endsOnLostRetention(gs *gameState) bool {
+	last := gs.events[len(gs.events)-1]
+	d := gs.rng.Draws()
+	if last.Kind != result.EventRebound || !last.OffensiveRebound || len(d) == 0 {
+		return false
+	}
+	c := d[len(d)-1].Caller
+	return c == "sim.offensiveReboundTextDraws" || c == "sim.reboundFollowRoll"
+}
+
 // --- matrix #15/#16/#17: outcome == possSteal/possDRB/possNormal by ending ----
 //
 // J24 Phase 3: possession() now returns a 3-valued possOutcome instead of a bool,
 // so a steal-ending and a defensive-rebound-ending are distinguishable (Phase 3
 // routes possSteal to the fast steal-transition step class; Phase 4 will route
-// possDRB). This asserts the exact mapping — a clean defensive rebound must
-// return possDRB, NOT possSteal, and vice versa.
+// possDRB). This asserts the exact mapping — a defensive rebound whose
+// rebound-follow roll passes must return possDRB, NOT possSteal, one whose
+// roll fails must return possNormal, and a steal must return possSteal.
 func TestPossession_FastBreakFlagMatchesEnding(t *testing.T) {
-	var seenMade, seenDReb, seenSteal bool
+	var seenMade, seenDReb, seenDRebUnarmed, seenSteal bool
 	for seed := uint64(1); seed <= 400; seed++ {
 		offense, defense := twoTeams()
-		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
+		gs := &gameState{rng: seededReplay(t, seed), period: 1, clock: 500}
 		outcome := possession(gs, offense, defense, 0, possNormal)
 		dreb, steal, made := classifyEnding(gs.events)
 		var want possOutcome
 		switch {
+		case endsOnLostRetention(gs):
+			want = possRetained
 		case steal:
 			want = possSteal
 		case dreb:
-			want = possDRB
+			var ok bool
+			if want, ok = drbEndingOutcome(gs.rng); !ok {
+				t.Fatalf("seed %d: defensive-rebound ending took no rebound-follow roll", seed)
+			}
 		default:
 			want = possNormal
 		}
@@ -238,8 +292,10 @@ func TestPossession_FastBreakFlagMatchesEnding(t *testing.T) {
 		switch {
 		case steal:
 			seenSteal = true // #17
-		case dreb:
+		case dreb && outcome == possDRB:
 			seenDReb = true // #16
+		case dreb:
+			seenDRebUnarmed = true // the rebound-follow roll failed the cut
 		case made && outcome == possNormal:
 			seenMade = true // #15: a made-shot possession clears the flag
 		}
@@ -249,6 +305,9 @@ func TestPossession_FastBreakFlagMatchesEnding(t *testing.T) {
 	}
 	if !seenDReb {
 		t.Error("never observed a defensive-rebound possession returning possDRB")
+	}
+	if !seenDRebUnarmed {
+		t.Error("never observed a defensive-rebound possession whose roll failed the cut")
 	}
 	if !seenSteal {
 		t.Error("never observed a steal possession returning possSteal")
@@ -261,7 +320,7 @@ func TestPossession_PendingConsumedOnStageTwoFail(t *testing.T) {
 	var seenClearedDespitePending bool
 	for seed := uint64(1); seed <= 400; seed++ {
 		offense, defense := noTransitionTeams()
-		gs := &gameState{rng: rng.New(seed), period: 1, clock: 500}
+		gs := &gameState{rng: seededReplay(t, seed), period: 1, clock: 500}
 		// fbPending = true (prev == possSteal), but TransOff=0 means the opening roll always fails.
 		outcome := possession(gs, offense, defense, 0, possSteal)
 		if gs.transitions != 0 {
@@ -271,10 +330,15 @@ func TestPossession_PendingConsumedOnStageTwoFail(t *testing.T) {
 		// The return reflects THIS possession, not the stale input flag.
 		var want possOutcome
 		switch {
+		case endsOnLostRetention(gs):
+			want = possRetained
 		case steal:
 			want = possSteal
 		case dreb:
-			want = possDRB
+			var ok bool
+			if want, ok = drbEndingOutcome(gs.rng); !ok {
+				t.Fatalf("seed %d: defensive-rebound ending took no rebound-follow roll", seed)
+			}
 		default:
 			want = possNormal
 		}

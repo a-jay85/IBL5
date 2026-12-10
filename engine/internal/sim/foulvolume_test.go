@@ -81,7 +81,12 @@ const andOneBucketOnlyCount = 1289
 // above the bucket-only base because the new rolls shift the RNG stream: with
 // the made-2pt roll disabled (draw < 0) the count is 1255, near the base 1289,
 // and with it live the count is 3246.
-const andOneMadeTwoFloor = 2000
+//
+// Re-set 2026-12-03 for the pl-0037 rebound routine port: fewer offensive
+// boards keep the ball, so made 2s over the fixture seeds fell from 47373 to
+// 37191. With the made-2pt roll live the count is 1794 (2403 before the port);
+// with the roll still drawing but never firing it is 0.
+const andOneMadeTwoFloor = 1000
 
 // TestAndOneAfterMadeTwo requires the made-2pt and-one roll to add 1-FT trips
 // on top of the bucket and-ones: the count over the fixture seeds must exceed

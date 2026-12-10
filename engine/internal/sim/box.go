@@ -1,8 +1,6 @@
 package sim
 
 import (
-	"math"
-
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/result"
 )
@@ -63,7 +61,6 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 		playerByPID: make(map[int]bundle.Player),
 		energy:      make(map[int]float64),
 		minutes:     make(map[int]float64),
-		fouledOut:   make(map[int]bool),
 		injured:     make(map[int]bool),
 		fouls:       make(map[int]int),
 		quarters:    make([]int, 0, 4),
@@ -83,7 +80,7 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 
 		// Eligible players (can play) form the substitution candidate pool and
 		// get live energy/minutes tracking seeded at their tip-off energy (Stamina, +0xDFC) / 0.
-		if p.DCCanPlayInGame != 0 {
+		if dressed(p) {
 			t.roster = append(t.roster, p)
 			t.playerByPID[p.PID] = p
 			t.energy[p.PID] = float64(p.Stamina)
@@ -99,11 +96,23 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 	return t
 }
 
+// dressed reports whether a player makes the game roster. JSB's game loader
+// (FUN_004f0560) leaves out anyone the GM sat and anyone who comes in hurt.
+func dressed(p bundle.Player) bool {
+	return p.DCCanPlayInGame != 0 && p.InjuryGames == 0
+}
+
 // finalizeMinutes converts each eligible player's accumulated on-court seconds
-// into GameMIN (rounded minutes). DNP players never accrued, so they stay at 0.
+// into GameMIN: whole minutes, with the leftover seconds dropped as JSB drops
+// them (a rounded value ran one minute over on 40 of 85 rows of the recorded
+// day). DNP players never accrued, so they stay at 0.
 func (t *teamState) finalizeMinutes() {
 	for _, box := range t.boxes {
-		box.GameMIN = int(math.Round(t.minutes[box.PID] / 60.0))
+		secs := int(t.minutes[box.PID])
+		box.GameMIN = secs / 60
+		if secs > 0 && box.GameMIN == 0 {
+			box.GameMIN = 1 // JSB gives anyone who got on the floor at least 1
+		}
 	}
 }
 

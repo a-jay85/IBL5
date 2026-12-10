@@ -43,6 +43,20 @@ func TestTeamQuality_RateStandIns(t *testing.T) {
 	}
 }
 
+// TestTovRate_UsesShrunkDE0 checks that tovRate returns the bundle's shrunk
+// +0xDE0 when it is set, ahead of the raw TOV/MIN×48.
+func TestTovRate_UsesShrunkDE0(t *testing.T) {
+	p := oc(slotPG, mkPlayer(1, 3, slotPG, 48))
+	p.RealLifeMIN, p.RealLifeTVR = 2000, 125
+	if got, want := tovRate(p), 125.0/2000.0*tovDivisor48; math.Abs(got-want) > teamQualityEps {
+		t.Errorf("tovRate without DE0 = %v, want raw %v", got, want)
+	}
+	p.DE0 = 2.869531
+	if got := tovRate(p); got != 2.869531 {
+		t.Errorf("tovRate with DE0 = %v, want 2.869531", got)
+	}
+}
+
 // TestDefQuality_SumAndCap: defQuality = min(Σ_5 stlRate, cap), cap =
 // defQualityCapMultiplier·defQualityCapTeamMult·leagueSTL48 = 1.5·5·1.834 = 13.755.
 func TestDefQuality_SumAndCap(t *testing.T) {

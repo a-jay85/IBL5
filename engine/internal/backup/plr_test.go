@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // plrField writes value v left-justified at literal offset off into buf. The
@@ -40,7 +41,9 @@ func itoaPad(v, w int) string {
 // Row #5: ReadPlr parses fixed-width CRLF records into the expected players and
 // slices identity + ratings at the transcribed offsets.
 func TestReadPlr_ParsesFields(t *testing.T) {
-	r1 := newPlrRecord(1, 2421, 1, 32, "Magic Johnson", "PG", 86, 6, 8)
+	hurt := []byte(newPlrRecord(1, 2421, 1, 32, "Magic Johnson", "PG", 86, 6, 8))
+	plrField(hurt, 140, itoaPad(12, 4)) // injury games left
+	r1 := string(hurt)
 	r2 := newPlrRecord(2, 5259, 2, 38, "Dwyane Wade", "SG", 73, 7, 7)
 	data := r1 + "\r\n" + r2 + "\r\n"
 
@@ -60,6 +63,9 @@ func TestReadPlr_ParsesFields(t *testing.T) {
 	}
 	if p.CanPlayInGame != 1 {
 		t.Errorf("CanPlayInGame = %d, want 1", p.CanPlayInGame)
+	}
+	if p.InjuryGames != 12 || players[1].InjuryGames != 0 {
+		t.Errorf("InjuryGames = %d/%d, want 12/0", p.InjuryGames, players[1].InjuryGames)
 	}
 	if players[1].PID != 5259 || players[1].Name != "Dwyane Wade" {
 		t.Errorf("player1 = %+v", players[1])
@@ -302,5 +308,54 @@ func TestParsePlr_RealLifePF(t *testing.T) {
 	}
 	if p.RealLifeBLK != 19 {
 		t.Errorf("RealLifeBLK = %d, want 19 (bytes 104-107 unaffected by PF)", p.RealLifeBLK)
+	}
+}
+
+// minutesRecord is a .plr record with only the fields the league minutes sum
+// reads.
+func minutesRecord(ordinal, pid, gp, min int) string {
+	buf := []byte(newPlrRecord(ordinal, pid, 1, 0, "", "", 0, 0, 0))
+	plrField(buf, 52, itoaPad(gp, 4))
+	plrField(buf, 56, itoaPad(min, 4))
+	return string(buf)
+}
+
+// TestReadLeagueGameMinutes: the sum takes the first 12 of each franchise's 30
+// records up to record 960, and empty slots (pid 0) count what they hold.
+func TestReadLeagueGameMinutes(t *testing.T) {
+	lines := []string{
+		minutesRecord(0, 9, 900, 9000), // before the first franchise
+		minutesRecord(1, 101, 40, 1000),
+		minutesRecord(12, 0, 1, 1), // empty slot, still counted
+		minutesRecord(13, 102, 900, 9000),
+		minutesRecord(30, 103, 900, 9000),
+		minutesRecord(31, 104, 59, 1499),
+		minutesRecord(942, 105, 10, 250),
+		minutesRecord(960, 106, 900, 9000),
+		minutesRecord(961, 107, 900, 9000), // first slot, past the last franchise
+		"   2 short",
+	}
+	got, err := ReadLeagueGameMinutes(strings.NewReader(strings.Join(lines, "\r\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := 2750.0 / 110.0; got != want {
+		t.Errorf("minutes per game = %v, want %v", got, want)
+	}
+	if got, err := ReadLeagueGameMinutes(strings.NewReader(minutesRecord(1, 0, 0, 1))); err != nil || got != 0 {
+		t.Errorf("no games: %v, %v, want 0", got, err)
+	}
+}
+
+func TestReadLeagueGameMinutes_Errors(t *testing.T) {
+	for _, off := range []int{0, 52, 56} {
+		buf := []byte(minutesRecord(1, 101, 40, 1000))
+		plrField(buf, off, "XXXX")
+		if _, err := ReadLeagueGameMinutes(strings.NewReader(string(buf))); !errors.Is(err, ErrBadField) {
+			t.Errorf("bad field at %d: err = %v, want ErrBadField", off, err)
+		}
+	}
+	if _, err := ReadLeagueGameMinutes(iotest.ErrReader(errors.New("disk gone"))); err == nil {
+		t.Error("a failed read gives no error")
 	}
 }

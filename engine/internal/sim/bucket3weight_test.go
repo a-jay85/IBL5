@@ -19,6 +19,7 @@ func worthyBucket3Inputs() bucket3Inputs {
 		lineupD78:  8.0,
 		lineupSum3: 20.0,
 		defDF0:     19.21835564053537,
+		league:     staticBucket3League,
 	}
 }
 
@@ -76,7 +77,7 @@ func TestBucket3Clamp_OneSided(t *testing.T) {
 func TestBucket3Weight_FloorRedraw(t *testing.T) {
 	r, twin := rng.New(1988), rng.New(1988)
 	got := bucket3Weight(0.1, -0.4, 0, false, r)
-	want := twin.Float64() * andOneBucketFloor
+	want := float64(twin.Raw()) * (1.0 / (rng.RawMax + 1)) * andOneBucketFloor
 	if got != want || got < 0 || got >= andOneBucketFloor {
 		t.Errorf("e90 == 0 redraw = %.17g, want %.17g in [0, 0.03)", got, want)
 	}
@@ -93,14 +94,14 @@ func TestBucket3Weight_FloorRedraw(t *testing.T) {
 	}
 }
 
-// TestBucket3Weight_TransitionSkipsHCA: a transition trip ignores hcaRaw.
-func TestBucket3Weight_TransitionSkipsHCA(t *testing.T) {
+// TestBucket3Weight_NoHalfCourtSkipsHCA: with halfCourt false, hcaRaw is ignored.
+func TestBucket3Weight_NoHalfCourtSkipsHCA(t *testing.T) {
 	const (
 		e88  = 0.3658004332118299
 		want = 0.2658004332118299 // -0.4*0.25 + e88
 	)
 	if got := bucket3Weight(e88, -0.4, 0.2, false, rng.New(1)); got != want {
-		t.Errorf("transition bucket3Weight = %.17g, want %.17g", got, want)
+		t.Errorf("halfCourt=false bucket3Weight = %.17g, want %.17g", got, want)
 	}
 }
 
@@ -164,7 +165,7 @@ func team18VsTeam2(t *testing.T) (off, defenders []onCourt, def *bundle.Team) {
 // the caller's 3pt weight, and an absent DF0 returns false.
 func TestBucket3InputsFor_OffenseFiveFromComposites(t *testing.T) {
 	off, _, def := team18VsTeam2(t)
-	in, ok := bucket3InputsFor(off[0], off, def)
+	in, ok := bucket3InputsFor(off[0], off, def, staticBucket3League)
 	if !ok {
 		t.Fatal("bucket3InputsFor ok = false, want true")
 	}
@@ -184,37 +185,37 @@ func TestBucket3InputsFor_OffenseFiveFromComposites(t *testing.T) {
 
 	noDF0 := *def
 	noDF0.DF0 = nil
-	if _, ok := bucket3InputsFor(off[0], off, &noDF0); ok {
+	if _, ok := bucket3InputsFor(off[0], off, &noDF0, staticBucket3League); ok {
 		t.Error("DF0 == nil: ok = true, want false")
 	}
-	if _, ok := bucket3InputsFor(off[0], off, nil); ok {
+	if _, ok := bucket3InputsFor(off[0], off, nil, staticBucket3League); ok {
 		t.Error("def == nil: ok = true, want false")
 	}
 }
 
 // TestAndOneAndFoulWeights_DrawOrder: with both weights forced to redraw,
-// index 3 (and-one, ×0.03) takes the first draw and index 4 (foul, ×0.6)
-// the second.
+// the defensive lineup sum takes the first draw (raw, discarded), index 3
+// (and-one, ×0.03) the second and index 4 (foul, ×0.6) the third.
 func TestAndOneAndFoulWeights_DrawOrder(t *testing.T) {
 	off, defenders, def := team18VsTeam2(t)
 	// mq = 1000 drives the foul shrink negative (w <= 0); hcaRaw = −1e4 on the
 	// half-court leg drives e90 negative.
 	r, twin := rng.New(1988), rng.New(1988)
-	andOneW, foulW := andOneAndFoulWeights(off[0], off, defenders, def, 0, -1e4, 0, 1000, true, r)
-	if want := twin.Float64() * andOneBucketFloor; andOneW != want {
-		t.Errorf("andOneW = %.17g, want first draw ×0.03 = %.17g", andOneW, want)
+	andOneW, foulW := andOneAndFoulWeights(off[0], off, defenders, def, staticBucket3League, 0, -1e4, 0, 1000, true, r)
+	twin.Raw()
+	if want := float64(twin.Raw()) * (1.0 / (rng.RawMax + 1)) * andOneBucketFloor; andOneW != want {
+		t.Errorf("andOneW = %.17g, want second draw ×0.03 = %.17g", andOneW, want)
 	}
-	if want := twin.Float64() * foulFloor; foulW != want {
-		t.Errorf("foulW = %.17g, want second draw ×0.6 = %.17g", foulW, want)
+	if want := float64(twin.Raw()) * (1.0 / (rng.RawMax + 1)) * foulFloor; foulW != want {
+		t.Errorf("foulW = %.17g, want third draw ×0.6 = %.17g", foulW, want)
 	}
 	if a, b := r.Float64(), twin.Float64(); a != b {
-		t.Error("andOneAndFoulWeights consumed other than exactly two draws")
+		t.Error("andOneAndFoulWeights consumed other than exactly three draws")
 	}
 }
 
 // TestAndOneAndFoulWeights_FallbackMatchesOldPath: with no DF0 the and-one
-// weight is the rating path, and the RNG advances exactly as a bare
-// foulBucketWeight call does.
+// weight is the rating path, and the RNG advances exactly as the live defensive lineup sum followed by a bare foul-bucket call does.
 func TestAndOneAndFoulWeights_FallbackMatchesOldPath(t *testing.T) {
 	off, defenders, def := team18VsTeam2(t)
 	noDF0 := *def
@@ -222,7 +223,7 @@ func TestAndOneAndFoulWeights_FallbackMatchesOldPath(t *testing.T) {
 	const mq, hca, hcaScaled = 0.1, 0.2, 0.5
 	for _, halfCourt := range []bool{true, false} {
 		r, twin := rng.New(42), rng.New(42)
-		andOneW, foulW := andOneAndFoulWeights(off[0], off, defenders, &noDF0, hca, hca, hcaScaled, mq, halfCourt, r)
+		andOneW, foulW := andOneAndFoulWeights(off[0], off, defenders, &noDF0, staticBucket3League, hca, hca, hcaScaled, mq, halfCourt, r)
 		wantAndOne := andOneBucketWeight(mq, off[0])
 		if halfCourt {
 			wantAndOne = halfCourtAndOneWeight(mq, off[0], hcaScaled)
@@ -230,11 +231,12 @@ func TestAndOneAndFoulWeights_FallbackMatchesOldPath(t *testing.T) {
 		if andOneW != wantAndOne {
 			t.Errorf("halfCourt=%v: andOneW = %.17g, want rating path %.17g", halfCourt, andOneW, wantAndOne)
 		}
-		if want := foulBucketWeight(off[0], off, defenders, hca, mq, twin); foulW != want {
+		defQ := liveDefMatchupQuality(defenders, twin)
+		if want := foulBucketWeightDefQ(off[0], off, defQ, hca, mq, leagueTOV48, twin); foulW != want {
 			t.Errorf("halfCourt=%v: foulW = %.17g, want %.17g", halfCourt, foulW, want)
 		}
 		if a, b := r.Float64(), twin.Float64(); a != b {
-			t.Errorf("halfCourt=%v: RNG advanced differently from a bare foulBucketWeight", halfCourt)
+			t.Errorf("halfCourt=%v: RNG advanced differently from the lineup sum plus a bare foul bucket", halfCourt)
 		}
 	}
 }
@@ -244,9 +246,41 @@ func TestAndOneAndFoulWeights_FallbackMatchesOldPath(t *testing.T) {
 func TestAndOneAndFoulWeights_HalfCourtUsesRawHCA(t *testing.T) {
 	off, defenders, def := team18VsTeam2(t)
 	const hcaRaw, hcaScaled = 0.2, 0.5
-	half, _ := andOneAndFoulWeights(off[0], off, defenders, def, 0, hcaRaw, hcaScaled, 0, true, rng.New(3))
-	trans, _ := andOneAndFoulWeights(off[0], off, defenders, def, 0, hcaRaw, hcaScaled, 0, false, rng.New(3))
+	half, _ := andOneAndFoulWeights(off[0], off, defenders, def, staticBucket3League, 0, hcaRaw, hcaScaled, 0, true, rng.New(3))
+	trans, _ := andOneAndFoulWeights(off[0], off, defenders, def, staticBucket3League, 0, hcaRaw, hcaScaled, 0, false, rng.New(3))
 	if d := half - trans; math.Abs(d-hcaRaw) > 1e-12 {
 		t.Errorf("half-court − transition and-one = %.17g, want hcaRaw %.17g", d, hcaRaw)
+	}
+}
+
+// TestBucket3LeagueFor_LiveAndFallback: a bundle's LeagueRate48 rows feed the
+// chain as they are; a missing table, a non-positive TOV, and the zero value
+// fall back to the static pins.
+func TestBucket3LeagueFor_LiveAndFallback(t *testing.T) {
+	lr := &bundle.LeagueRate48{PF: 4.049634858812074, TOV: 3.3155550146056476, FTA: 6.357254138266796, FGA: 25.425438169425512}
+	want := bucket3League{pf: lr.PF, tov: lr.TOV, fta: lr.FTA, fga: lr.FGA}
+	if got := bucket3LeagueFor(lr); got != want {
+		t.Errorf("bucket3LeagueFor(live) = %+v, want %+v", got, want)
+	}
+	if got := bucket3LeagueFor(nil); got != staticBucket3League {
+		t.Errorf("bucket3LeagueFor(nil) = %+v, want the static pins", got)
+	}
+	if got := bucket3LeagueFor(&bundle.LeagueRate48{PF: 4, FTA: 6, FGA: 25}); got != staticBucket3League {
+		t.Errorf("bucket3LeagueFor(TOV 0) = %+v, want the static pins", got)
+	}
+	if got := (bucket3League{}).orStatic(); got != staticBucket3League {
+		t.Errorf("zero orStatic = %+v, want the static pins", got)
+	}
+	if got := want.orStatic(); got != want {
+		t.Errorf("live orStatic = %+v, want %+v", got, want)
+	}
+	// The live rates move e88: the chain divides by FTA+FGA+TOV and anchors
+	// the clamp on PF.
+	in := worthyBucket3Inputs()
+	static, _ := bucket3E88(in)
+	in.league = want
+	live, _ := bucket3E88(in)
+	if live == static {
+		t.Errorf("bucket3E88 ignored the live league rates (%.17g both ways)", live)
 	}
 }

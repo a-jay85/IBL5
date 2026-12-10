@@ -146,13 +146,15 @@ func candidatesForSlot(roster []bundle.Player, slot int, taken map[int]bool) []s
 // +48 band (dc<=0 + posmatch) is ported for fidelity but is unreachable
 // end-to-end, since posmatch implies dc>0 (see posmatch).
 //
+// A player who comes in hurt (InjuryGames > 0, JSB's +0x138) never starts.
+//
 // Starters begin at their tip-off energy (Stamina, +0xDFC); fatigueFactor is
 // 1.0 at every energy. PR4b adds energy drain/recovery, minutes, and
 // substitutions on top of this selection.
 func selectStarters(players []bundle.Player, teamID int) []onCourt {
 	roster := make([]bundle.Player, 0, len(players))
 	for _, p := range players {
-		if p.TeamID == teamID && p.DCCanPlayInGame != 0 {
+		if p.TeamID == teamID && dressed(p) {
 			roster = append(roster, p)
 		}
 	}
@@ -184,7 +186,7 @@ func selectStarters(players []bundle.Player, teamID int) []onCourt {
 func rankedRotation(players []bundle.Player, teamID int, starters []onCourt) [][]onCourt {
 	roster := make([]bundle.Player, 0, len(players))
 	for _, p := range players {
-		if p.TeamID == teamID && p.DCCanPlayInGame != 0 {
+		if p.TeamID == teamID && dressed(p) {
 			roster = append(roster, p)
 		}
 	}

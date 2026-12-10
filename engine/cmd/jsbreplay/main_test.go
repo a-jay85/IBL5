@@ -85,7 +85,7 @@ func TestDayGamesReturnsAppendedRecords(t *testing.T) {
 func TestReplayGameWritesDrawLog(t *testing.T) {
 	b := loadBundle(t)
 	values := withStartPass(rawValues(11, 200000))
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestReplayGameWritesDrawLog(t *testing.T) {
 func TestReplayGameExhaustionIsExtraDraw(t *testing.T) {
 	b := loadBundle(t)
 	values := withStartPass(rawValues(11, 10))
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestReplayGameStartsWithGameStartPass(t *testing.T) {
 	b := loadBundle(t)
 	lead := startPassValues()
 	values := withStartPass(rawValues(11, 200000))
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestReplayGameStartsWithGameStartPass(t *testing.T) {
 func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 	b := loadBundle(t)
 	values := startPassValues()[:sim.GameStartPassDraws-1]
-	out, err := replayGame(b, b.Schedule[0], values)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -211,6 +211,81 @@ func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 	}
 	if len(out.Draws) != 59 {
 		t.Errorf("%d draws, want 59", len(out.Draws))
+	}
+}
+
+// replayFixtureGame replays the fixture's first game on values and returns the
+// outcome, failing when the game runs out of values.
+func replayFixtureGame(t *testing.T, values []int) gameOut {
+	t.Helper()
+	b := loadBundle(t)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
+	if err != nil {
+		t.Fatalf("replayGame: %v", err)
+	}
+	return out
+}
+
+// tailPassDraws is the number of draws the three passes after the final play
+// take.
+const tailPassDraws = sim.PostGamePassDraws + sim.HomeGatePassDraws + sim.ConfidencePassDraws
+
+// tailPassCaller names the function that must take draw i of a game's n draws:
+// the post-game pass takes six, then the home-gate pass four, then the
+// confidence pass the last 128. It is "" for a draw before all three.
+func tailPassCaller(i, n int) string {
+	switch {
+	case i >= n-sim.ConfidencePassDraws:
+		return "sim.randInt"
+	case i >= n-sim.ConfidencePassDraws-sim.HomeGatePassDraws:
+		return "sim.homeGateFactor"
+	case i >= n-tailPassDraws:
+		return "sim.postGameTeamAmount"
+	}
+	return ""
+}
+
+func TestReplayGameEndsWithTheTailPasses(t *testing.T) {
+	values := withStartPass(rawValues(11, 200000))
+	out := replayFixtureGame(t, values)
+	if out.Exhausted != nil {
+		t.Fatalf("game exhausted with %d values", len(values))
+	}
+	for i, d := range out.Draws {
+		want := tailPassCaller(i, len(out.Draws))
+		if want == "" {
+			// The game itself calls sim.randInt too, so only the other two
+			// names prove a pass ran early.
+			if d.Caller == "sim.postGameTeamAmount" || d.Caller == "sim.homeGateFactor" {
+				t.Fatalf("draw %d of %d belongs to a tail pass: %+v", i, len(out.Draws), d)
+			}
+			continue
+		}
+		if d.Caller != want || d.API != "raw" || d.Value != values[i] {
+			t.Fatalf("draw %d = %+v, want a raw draw from %s with value %d", i, d, want, values[i])
+		}
+	}
+}
+
+func TestReplayGameExhaustsInsideTailPasses(t *testing.T) {
+	values := withStartPass(rawValues(11, 200000))
+	n := len(replayFixtureGame(t, values).Draws)
+
+	exact := replayFixtureGame(t, values[:n])
+	if exact.Exhausted != nil || exact.Result == nil {
+		t.Fatalf("a list of exactly the game's %d draws exhausted the game", n)
+	}
+
+	// The first and last draw of each pass, counted from the end.
+	const conf, gate = sim.ConfidencePassDraws, sim.ConfidencePassDraws + sim.HomeGatePassDraws
+	for _, missing := range []int{1, conf, conf + 1, gate, gate + 1, tailPassDraws} {
+		short := replayFixtureGame(t, values[:n-missing])
+		if short.Exhausted == nil || short.Result != nil {
+			t.Fatalf("%d values short: want an exhausted game, got %+v", missing, short.Exhausted)
+		}
+		if want := tailPassCaller(n-missing, n); short.Exhausted.Caller != want {
+			t.Errorf("%d values short: exhaustion caller = %q, want %q", missing, short.Exhausted.Caller, want)
+		}
 	}
 }
 
@@ -325,7 +400,7 @@ func TestWriteDayWritesAllOutputs(t *testing.T) {
 	// entry; matchSchedule must not hand game 0's entry out twice.
 	b.Schedule = append(b.Schedule[:1:1], g0)
 	out := filepath.Join(t.TempDir(), "out")
-	if err := writeDay(b, day, games, out); err != nil {
+	if err := writeDay(b, day, games, &sim.EnergyRecords{}, nil, newPractice(b.Players, nil), out); err != nil {
 		t.Fatalf("writeDay: %v", err)
 	}
 
@@ -372,7 +447,7 @@ func TestWriteDayWritesAllOutputs(t *testing.T) {
 func TestWriteDayRejectsUnscheduledGame(t *testing.T) {
 	b := loadBundle(t)
 	day := []backup.ScoGame{{VisitorTeamID: -1, HomeTeamID: -2}}
-	err := writeDay(b, day, [][]int{{1}}, t.TempDir())
+	err := writeDay(b, day, [][]int{{1}}, &sim.EnergyRecords{}, nil, newPractice(b.Players, nil), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "game 0 not in schedule") {
 		t.Errorf("err = %v, want game 0 not in schedule", err)
 	}
@@ -386,7 +461,7 @@ func TestWriteDayFailsOnUnwritableOutDir(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeDay(b, day, [][]int{rawValues(11, 10)}, filepath.Join(file, "out")); err == nil {
+	if err := writeDay(b, day, [][]int{rawValues(11, 10)}, &sim.EnergyRecords{}, nil, newPractice(b.Players, nil), filepath.Join(file, "out")); err == nil {
 		t.Error("writeDay into a path under a file succeeded")
 	}
 }
@@ -425,9 +500,16 @@ func TestReplayDayInputErrors(t *testing.T) {
 	empty := write("empty.json", `{"format":"jsb-replay/1","games":[]}`)
 	one := write("one.json", `{"format":"jsb-replay/1","games":[[1]]}`)
 	bad := write("bad.json", `{`)
+	badRecords := filepath.Join(dir, "bad-records")
+	if err := os.Mkdir(badRecords, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join("bad-records", energyRecordsFile), `{"format":"jsb-energy-records/1","energy":[1]}`)
+	withBadRecords := write(filepath.Join("bad-records", "replay.json"), `{"format":"jsb-replay/1","games":[]}`)
 	cases := []struct {
 		name, replay, scoPost, want string
 	}{
+		{"bad energy records", withBadRecords, sco, "1 energy records, want 60"},
 		{"missing replay", filepath.Join(dir, "nope.json"), sco, "open"},
 		{"unparsable replay", bad, sco, "parse"},
 		{"missing sco", empty, filepath.Join(dir, "nope.sco"), "open"},
@@ -436,10 +518,386 @@ func TestReplayDayInputErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := replayDay(filepath.Join(dir, "nope.plr"), "", sco, c.scoPost, c.replay, dir)
+			err := replayDay(filepath.Join(dir, "nope.plr"), "", "", sco, c.scoPost, c.replay, dir)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("err = %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// energyRecordsJSON is an energy records file whose record n holds start+n.
+func energyRecordsJSON(t *testing.T, start float64) []byte {
+	t.Helper()
+	energy := make([]float64, 60)
+	for i := range energy {
+		energy[i] = start + float64(i+1)
+	}
+	data, err := json.Marshal(map[string]any{"format": "jsb-energy-records/1", "energy": energy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// TestWriteDayCarriesEnergyRecords plays one day from records the day before
+// left. Team 2 plays and team 1 sits out. So the file the day writes keeps
+// records 1 to 30 exactly and holds team 2's new energies in records 31 to 60.
+func TestWriteDayCarriesEnergyRecords(t *testing.T) {
+	const start = 1e6 + 0.1
+	b := loadBundle(t)
+	g0 := b.Schedule[0]
+	old := g0.HomeTeamID
+	g0.HomeTeamID = 2
+	b.Schedule = []bundle.Game{g0}
+	record := 30
+	for i := range b.Players {
+		if p := &b.Players[i]; p.TeamID == old {
+			record++
+			p.TeamID, p.Ordinal = 2, record
+		}
+	}
+	for i := range b.Teams {
+		if b.Teams[i].TeamID == old {
+			b.Teams[i].TeamID = 2
+		}
+	}
+	day := []backup.ScoGame{{VisitorTeamID: g0.VisitorTeamID, HomeTeamID: g0.HomeTeamID}}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, energyRecordsFile)
+	if err := os.WriteFile(path, energyRecordsJSON(t, start), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	records, err := readEnergyRecords(path)
+	if err != nil {
+		t.Fatalf("readEnergyRecords: %v", err)
+	}
+	out := filepath.Join(dir, "out")
+	if err := writeDay(b, day, [][]int{withStartPass(rawValues(11, 200000))}, records, nil, newPractice(b.Players, nil), out); err != nil {
+		t.Fatalf("writeDay: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, energyRecordsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left struct {
+		Format string    `json:"format"`
+		Energy []float64 `json:"energy"`
+	}
+	if err := json.Unmarshal(data, &left); err != nil {
+		t.Fatal(err)
+	}
+	if left.Format != "jsb-energy-records/1" || len(left.Energy) != 60 {
+		t.Fatalf("energy records file = %s", data)
+	}
+	played := false
+	for i, got := range left.Energy {
+		n := i + 1
+		if want := start + float64(n); n <= 30 && got != want {
+			t.Errorf("record %d = %v, want %v: team 1 sat out", n, got, want)
+		}
+		if n > 30 && got >= start {
+			t.Errorf("record %d = %v: team 2 played, so it must not keep yesterday's energy", n, got)
+		}
+		played = played || (n > 30 && got != 0)
+	}
+	if !played {
+		t.Error("team 2 played but left every record at 0")
+	}
+}
+
+func TestReadEnergyRecords(t *testing.T) {
+	dir := t.TempDir()
+	got, err := readEnergyRecords(filepath.Join(dir, "none.json"))
+	if err != nil || !reflect.DeepEqual(got, &sim.EnergyRecords{}) {
+		t.Errorf("no file: %+v, %v; want cleared records", got, err)
+	}
+	if _, err := readEnergyRecords(dir); err == nil || !strings.Contains(err.Error(), "open") {
+		t.Errorf("a directory: err = %v, want an open error", err)
+	}
+	for body, want := range map[string]string{
+		`{`: "parse",
+		`{"format":"jsb-energy-records/2","energy":[]}`: "energy records format",
+		`{"format":"jsb-energy-records/1"}`:             "0 energy records, want 60",
+		`{"format":"jsb-energy-records/1","energy":4}`:  "parse",
+	} {
+		path := filepath.Join(dir, energyRecordsFile)
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readEnergyRecords(path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", body, err, want)
+		}
+	}
+}
+
+func TestTradeHealsMarksEachDatesLastGame(t *testing.T) {
+	sched := []backup.SchGame{
+		{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 1, Played: true},
+		{VisitorTeamID: 3, HomeTeamID: 4, Month: 11, Day: 2},
+		{VisitorTeamID: 5, HomeTeamID: 6, Month: 11, Day: 2},
+		{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 3},
+		{VisitorTeamID: 7, HomeTeamID: 8, Month: 11, Day: 4},
+		{VisitorTeamID: 5, HomeTeamID: 6, Month: 11, Day: 4},
+	}
+	game := func(visitor, home int) backup.ScoGame {
+		return backup.ScoGame{VisitorTeamID: visitor, HomeTeamID: home}
+	}
+	day := []backup.ScoGame{
+		game(3, 4), game(5, 6), game(1, 2), game(7, 8), game(5, 6), game(9, 10), game(1, 2),
+	}
+	want := []int{0, 1, 2, 0, 3, 0, 0}
+	if got := tradeHeals(sched, day); !reflect.DeepEqual(got, want) {
+		t.Errorf("heals = %v, want %v", got, want)
+	}
+}
+
+// Two teams meet again at the same place, so the date picks the entry.
+func TestRepeatMatchupUsesItsDate(t *testing.T) {
+	sched := []backup.SchGame{
+		{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 2},
+		{VisitorTeamID: 3, HomeTeamID: 4, Month: 11, Day: 3},
+		{VisitorTeamID: 1, HomeTeamID: 2, Month: 1, Day: 24},
+	}
+	b := bundle.Bundle{Schedule: []bundle.Game{
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "11-02"},
+		{VisitorTeamID: 3, HomeTeamID: 4, Date: "11-03"},
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "01-24"},
+	}}
+	for date, want := range map[string]int{"11-02": 0, "01-24": 2, "05-05": 0} {
+		day := []backup.ScoGame{{VisitorTeamID: 1, HomeTeamID: 2, Date: date}}
+		idx, err := matchSchedule(b, day)
+		if err != nil || idx[0] != want {
+			t.Errorf("%s: schedule entry %v (err %v), want %d", date, idx, err, want)
+		}
+		if got := tradeHeals(sched, day); got[0] != want+1 {
+			t.Errorf("%s: heals %d, want %d", date, got[0], want+1)
+		}
+	}
+}
+
+// leagueBundle is the fixture bundle with its players on league records, so
+// the between-games injury rolls see them.
+func leagueBundle(t *testing.T) bundle.Bundle {
+	t.Helper()
+	b := loadBundle(t)
+	for i := range b.Players {
+		b.Players[i].Ordinal = i + 1
+		b.Players[i].Name = "x"
+	}
+	return b
+}
+
+func TestReplayGameEndsADateWithPracticeInjuries(t *testing.T) {
+	b := leagueBundle(t)
+	values := withStartPass(rawValues(11, 200000))
+	replay := func(heal int) gameOut {
+		out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), heal)
+		if err != nil || out.Exhausted != nil {
+			t.Fatalf("heal %d: err %v, exhausted %+v", heal, err, out.Exhausted)
+		}
+		return out
+	}
+
+	for _, d := range replay(0).Draws {
+		if d.Caller == "sim.practiceInjuryRoll" {
+			t.Fatal("a game that does not end a league date rolled for practice injuries")
+		}
+	}
+	out := replay(1)
+	out1 := 0 // players out more than the one game the heal gives back
+	for _, in := range out.Result.Injuries {
+		if in.GamesMissed > 1 {
+			out1++
+		}
+	}
+	rolls := 0
+	for i := len(out.Draws) - 1; i >= 0 && out.Draws[i].Caller == "sim.practiceInjuryRoll"; i-- {
+		rolls++
+	}
+	// No fixture player has an injury rating, so no one gets hurt and each
+	// healthy player takes one roll.
+	if want := len(b.Players) - out1; rolls != want {
+		t.Errorf("the date ends with %d practice rolls, want %d", rolls, want)
+	}
+}
+
+func TestPracticeKeepsRatingsAndInjuries(t *testing.T) {
+	pr := newPractice([]bundle.Player{
+		{PID: 1, TeamID: 1, DCCanPlayInGame: 1, DF8: 2},
+		{PID: 2, TeamID: 1, DF8: 3},
+		{PID: 3, TeamID: 2, DCCanPlayInGame: 1, DF8: 4, InjuryGames: 5},
+		{PID: 4, TeamID: 3, DCCanPlayInGame: 1, DF8: 5},
+	}, map[int]int{1: 20, 2: 20, 3: 20, 4: 20})
+	pr.healed = 2
+	pr.addGame(result.GameResult{
+		VisitorTeamID: 1, HomeTeamID: 2,
+		Injuries: []result.Injury{{PID: 1, GamesMissed: 4}},
+	})
+	// Only PID 1 was on a game roster: 2 sat out, 3 is hurt, 4 did not play.
+	if want := map[int]int{1: 2, 2: 20, 3: 20, 4: 20}; !reflect.DeepEqual(pr.ratings, want) {
+		t.Errorf("ratings = %v, want %v", pr.ratings, want)
+	}
+	// 4 games from now is 6 from the save, 2 healed games back.
+	var games []int
+	for _, p := range pr.players {
+		games = append(games, p.InjuryGames)
+	}
+	if want := []int{6, 0, 5, 0}; !reflect.DeepEqual(games, want) {
+		t.Errorf("games left from the save = %v, want %v", games, want)
+	}
+}
+
+// TestPracticeCarriesToTheNextDay hands one day's practice state to the next
+// through the energy records file, as two runs on the same .plr do.
+func TestPracticeCarriesToTheNextDay(t *testing.T) {
+	plr := []bundle.Player{
+		{PID: 1, Name: "x", Ordinal: 1},
+		{PID: 2, Name: "x", Ordinal: 2, InjuryGames: 9},
+		{PID: 3, Name: "x", Ordinal: 3},
+	}
+	pr := newPractice(plr, map[int]int{1: 20, 2: 20, 3: 20})
+	pr.healed = 2
+	pr.players[2].InjuryGames = 6
+	pr.ratings[1] = 4
+
+	path := filepath.Join(t.TempDir(), energyRecordsFile)
+	if err := writeCarried(path, &sim.EnergyRecords{}, pr.state()); err != nil {
+		t.Fatalf("writeCarried: %v", err)
+	}
+	st, err := readPracticeState(path)
+	if err != nil {
+		t.Fatalf("readPracticeState: %v", err)
+	}
+	next := newPractice(plr, map[int]int{1: 20, 2: 20, 3: 20})
+	next.restore(st)
+	if !reflect.DeepEqual(next, pr) {
+		t.Errorf("next day starts with %+v, want %+v", next, pr)
+	}
+	if _, err := readEnergyRecords(path); err != nil {
+		t.Errorf("readEnergyRecords on the same file: %v", err)
+	}
+
+	// Only the healthy player takes a roll the next day: 2 and 3 are still out.
+	rep, err := rng.NewReplay([]int{rng.RawMax})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.run(3, rep)
+	if n := len(rep.Draws()); n != 1 {
+		t.Errorf("%d rolls the next day, want 1", n)
+	}
+}
+
+func TestReadPracticeState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, energyRecordsFile)
+	read := func(body string) (practiceState, error) {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return readPracticeState(path)
+	}
+	if st, err := readPracticeState(filepath.Join(dir, "none.json")); err != nil || !reflect.DeepEqual(st, practiceState{}) {
+		t.Errorf("no file: %+v, %v; want nothing carried", st, err)
+	}
+	if st, err := read(`{"format":"jsb-energy-records/1"}`); err != nil || !reflect.DeepEqual(st, practiceState{}) {
+		t.Errorf("no practice state: %+v, %v; want nothing carried", st, err)
+	}
+	if _, err := read(`{"practice":4}`); err == nil || !strings.Contains(err.Error(), "parse") {
+		t.Errorf("bad state: err = %v, want a parse error", err)
+	}
+	if _, err := readPracticeState(dir); err == nil || !strings.Contains(err.Error(), "open") {
+		t.Errorf("a directory: err = %v, want an open error", err)
+	}
+}
+
+func TestPracticeRunSitsItsInjuriesOut(t *testing.T) {
+	pr := newPractice([]bundle.Player{{PID: 7, Name: "x", Ordinal: 1}}, map[int]int{7: 20000})
+	r := rng.New(48)
+	pr.run(3, r) // a rating past the die always hurts
+	if pr.healed != 3 || pr.players[0].InjuryGames <= 3 {
+		t.Errorf("healed %d, games left from the save %d: want 3, and more than 3", pr.healed, pr.players[0].InjuryGames)
+	}
+}
+
+func TestPracticeStateSitsHurtPlayersOut(t *testing.T) {
+	players := []backup.PlrPlayer{
+		{PID: 1},                 // hurt since the save, one game healed
+		{PID: 2},                 // hurt since the save, healed up
+		{PID: 3, InjuryGames: 5}, // hurt in the save
+		{PID: 4},
+	}
+	practiceState{Healed: 1, Games: map[int]int{1: 4, 2: 1}}.sitOut(players)
+	for i, want := range []int{3, 0, 4, 0} {
+		if got := players[i].InjuryGames; got != want {
+			t.Errorf("player %d has %d games to miss, want %d", players[i].PID, got, want)
+		}
+	}
+}
+
+// TestReadLeagueGameMinutes reads the .plr's minutes per game, and names the
+// file when a record is bad or the file is missing.
+func TestReadLeagueGameMinutes(t *testing.T) {
+	dir := t.TempDir()
+	rec := []byte(strings.Repeat(" ", 607))
+	copy(rec, "   1")
+	copy(rec[52:], "  40")
+	copy(rec[56:], "1000")
+	good := filepath.Join(dir, "good.plr")
+	if err := os.WriteFile(good, append(rec, "\r\n"...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readLeagueGameMinutes(good); err != nil || got != 25 {
+		t.Errorf("minutes per game = %v, %v, want 25", got, err)
+	}
+	copy(rec[56:], "XXXX")
+	bad := filepath.Join(dir, "bad.plr")
+	if err := os.WriteFile(bad, rec, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{bad, filepath.Join(dir, "nope.plr")} {
+		if _, err := readLeagueGameMinutes(path); err == nil {
+			t.Errorf("%s: no error", path)
+		}
+	}
+}
+
+// A hurt player and one held out of the game take no confidence row, so the
+// next player gets their slot's rolls.
+func TestConfidenceSkipsPlayersOffTheGameRoster(t *testing.T) {
+	row := sim.ConfidenceRow{Confidence: 5, Games: 10, Minutes: 300, BaseGames: 80, BaseMinutes: 800, ResultRating: 5}
+	c := confidence{
+		1: {{pid: 1, row: row}, {pid: 2, row: row}, {pid: 3, row: row}},
+		2: {{pid: 4, row: row}},
+	}
+	// The first slot's result roll is 1, which a rating of 5 covers. Every other
+	// roll is the highest it can be.
+	values := make([]int, sim.ConfidencePassDraws)
+	for i := 1; i < len(values); i++ {
+		values[i] = rng.RawMax
+	}
+	r, err := rng.NewReplay(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.addGame(result.GameResult{
+		VisitorTeamID: 1, HomeTeamID: 2,
+		TeamBoxes:   []result.TeamBox{{Q1: 20}, {IsHome: true, Q1: 10}},
+		PlayerBoxes: []result.PlayerBox{{PID: 3, GameMIN: 30}},
+	}, []bundle.Player{
+		{PID: 1, DCCanPlayInGame: 1, InjuryGames: 4},
+		{PID: 2},
+		{PID: 3, DCCanPlayInGame: 1},
+		{PID: 4, DCCanPlayInGame: 1},
+	}, r)
+	for pid, want := range map[int]int{1: 5, 2: 5, 3: 6, 4: 5} {
+		if got := c.state()[pid].Confidence; got != want {
+			t.Errorf("player %d has confidence %d, want %d", pid, got, want)
+		}
+	}
+	if got := c.state()[3]; got.Games != 11 || got.Minutes != 330 {
+		t.Errorf("player 3's season line is %d games and %d minutes, want 11 and 330", got.Games, got.Minutes)
 	}
 }

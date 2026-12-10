@@ -65,9 +65,9 @@ Full tables live in `.claude/rules/contract-rules.md`. The rules:
 - A team can only waive its own players. A team over the hard cap with 12 or fewer players cannot waive anyone.
 - Signing off waivers or free agency needs an open roster spot. Injured players count toward the 15. A team with 12 or more healthy players cannot sign past the hard cap. A team with fewer than 12 may go over, but only for a veteran-minimum player.
 - The veteran minimum in that exception is the minimum for the player's own experience, the same as in free agency.
-- A player with no contract signs for one year at the veteran minimum. A signing resets the player's Bird years to 0.
+- A player with no contract signs for one year at the veteran minimum. His Bird years reset to 0.
 - In Preseason and Free Agency, the add list shows free agents and waived players. A waived player stays claimable while he still has salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
-- A team that claims a waived player under contract takes over his existing contract.
+- A team that claims a waived player under contract takes over his existing contract. He keeps his Bird years.
 - Signing is first come, first served. There is no claim order and no waiting period.
 
 ## Free agency

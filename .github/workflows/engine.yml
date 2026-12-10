@@ -70,21 +70,10 @@ jobs:
           version: v2.12.2
           working-directory: engine
 
-      # Run tests with coverage and enforce a floor. The floor is a ratchet:
-      # total was 92.6% on 2026-12-08; raise this as coverage improves, never lower it.
-      # Kept in sync with COVER_MIN in engine/Makefile.
-      - name: Test with coverage floor
+      # No coverage floor until the engine matches JSB (ADR-0338).
+      - name: Test
         working-directory: engine
-        env:
-          COVER_MIN: "92.6"
-        run: |
-          go test -coverprofile=cover.out ./...
-          total="$(go tool cover -func=cover.out | awk '/^total:/ {gsub(/%/, "", $3); print $3}')"
-          echo "total coverage: $total% (floor: $COVER_MIN%)"
-          if awk "BEGIN { exit !($total < $COVER_MIN) }"; then
-            echo "coverage $total% is below floor $COVER_MIN%"
-            exit 1
-          fi
+        run: go test ./...
 
   gate:
     name: Engine

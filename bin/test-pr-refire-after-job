@@ -55,7 +55,7 @@ esac
 SHIM
 chmod +x "$TMP/shims/launchctl" "$TMP/shims/claude" "$TMP/shims/gh"
 
-PASS=0; FAIL=0; RC=0; CASE=""
+PASS=0; FAIL=0; RC=0; CASE=""; BADN=0
 ok() { PASS=$((PASS + 1)); echo "  PASS: $CASE $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL: $CASE $1"; }
 # check <label> <command...>: PASS when the command exits 0.
@@ -77,7 +77,7 @@ mkwt() { # fake PR worktree: post-plan-now logs to $FX/fired.log, discord-dm to 
   chmod +x "$FX/wt/bin/post-plan-now" "$FX/wt/bin/discord-dm"
   echo bbbbbbbbbb > "$FX/gh-head"
   printf '%s\n' '---' 'auto_merge: true' '---' > "$FX/plan.md"
-  md_line 'Door: two-way · Blast radius: low · Why: test' > "$FX/gh-body"
+  md_line 'Door: two-way · Blast radius: localized · Why: a test fixture line for this case' > "$FX/gh-body"
 }
 rc_waiter() { # rc_waiter <pid>: foreground waiter on $FX/p.result with pre-sha aaaaaaa (head moved)
   PRRA_FOREGROUND=1 PRRA_SETTLE=0 PRRA_POLL=1 PLAN_OVERRIDE="${PLAN_OVERRIDE-$FX/plan.md}" \
@@ -234,12 +234,36 @@ rc_waiter 999999
 check "blocked does not fire" test ! -e "$FX/fired.log"
 check "logs the old blocked line" has_text 'skip: job reported blocked' "$FX/w.out"
 
-# waiter_fail_prefix_without_colon_fires: only "fail:" is the fail word.
-setup_case waiter_fail_prefix_without_colon_fires
+# waiter_no_status_word_skips: only a "pass:" line fires. A job that ends mid-fix writes free text.
+setup_case waiter_no_status_word_skips
 mkwt
-done_job 'failover test added, all green'
+done_job 'abc1234 pushed; 2 tests still red'
+skips_with 'no pass:, blocked: or fail: on line 1'
+
+# waiter_no_result_skips: a moved head with no result does not fire.
+setup_case waiter_no_result_skips
+mkwt
+echo 1 > "$FX/p.rc"
+skips_with 'left no result (exit code 1)'
+
+# waiter_live_run_skips: a live run on this branch, or a fleet run on this PR, stops the fire with no DM.
+for live in postplan-now-prra-live-20261210-120000-77 post-plan-fleet-101; do
+  setup_case "waiter_live_run_skips_$live"
+  passed_job
+  git init -q -b prra-live "$FX/wt"
+  printf '123\t0\tcom.ibl5.%s\n' "$live" > "$FX/live"
+  rc_waiter 999999
+  check "does not fire" test ! -e "$FX/fired.log"
+  check "no DM" test ! -e "$FX/dm.log"
+done
+
+# waiter_other_branch_run_fires: near-miss. A run on a branch that only starts with this name does not count.
+setup_case waiter_other_branch_run_fires
+passed_job
+git init -q -b prra-live "$FX/wt"
+printf '123\t0\tcom.ibl5.%s\n' postplan-now-prra-live-followup-20261210-120000-77 post-plan-fleet-1012 > "$FX/live"
 rc_waiter 999999
-check "a line 1 that only starts with fail still fires" lines_are 1 "$FX/fired.log"
+check "fires post-plan once" lines_are 1 "$FX/fired.log"
 
 # owner_skip_auto_merge_false
 setup_case owner_skip_auto_merge_false
@@ -250,13 +274,13 @@ skips_with 'plan has auto_merge: false'
 # owner_skip_door_one_way
 setup_case owner_skip_door_one_way
 passed_job
-md_line 'Door: one-way · Blast radius: low · Why: test' > "$FX/gh-body"
+md_line 'Door: one-way · Blast radius: localized · Why: a test fixture line for this case' > "$FX/gh-body"
 skips_with 'Door: one-way'
 
 # owner_skip_self_governing_yes
 setup_case owner_skip_self_governing_yes
 passed_job
-md_line 'Door: two-way · Blast radius: low · Self-governing: yes · Why: test' > "$FX/gh-body"
+md_line 'Door: two-way · Blast radius: localized · Self-governing: yes · Why: a test fixture line for this case' > "$FX/gh-body"
 skips_with 'Self-governing: yes'
 
 # owner_skip_unreadable_body
@@ -268,23 +292,31 @@ skips_with 'could not read the PR body'
 # owner_skip_two_lines: near-miss. The first line alone would fire.
 setup_case owner_skip_two_lines
 passed_job
-{ md_line 'Door: two-way · Blast radius: low · Why: test'
-  md_line 'Door: one-way · Blast radius: low · Why: test'; } > "$FX/gh-body"
+{ md_line 'Door: two-way · Blast radius: localized · Why: a test fixture line for this case'
+  md_line 'Door: one-way · Blast radius: localized · Why: a test fixture line for this case'; } > "$FX/gh-body"
 skips_with 'could not read one Merge danger line'
 
 # owner_skip_hyphen_separators: near-miss. ASCII hyphens are not the grammar's separator.
 setup_case owner_skip_hyphen_separators
 passed_job
-md_line 'Door: two-way - Blast radius: low - Why: test' > "$FX/gh-body"
+md_line 'Door: two-way - Blast radius: localized - Why: a test fixture line for this case' > "$FX/gh-body"
 skips_with 'could not read one Merge danger line'
 
-# owner_fires_self_governing_no: near-miss. An explicit "no" does not hold.
-setup_case owner_fires_self_governing_no
+# owner_skip_self_governing_no: the grammar allows only "yes", so "no" is malformed.
+setup_case owner_skip_self_governing_no
 passed_job
-md_line 'Door: two-way · Blast radius: low · Self-governing: no · Why: test' > "$FX/gh-body"
-rc_waiter 999999
-check "fires post-plan once" lines_are 1 "$FX/fired.log"
-check "no DM" test ! -e "$FX/dm.log"
+md_line 'Door: two-way · Blast radius: localized · Self-governing: no · Why: a test fixture line for this case' > "$FX/gh-body"
+skips_with 'could not read one Merge danger line'
+
+# owner_skip_bad_values: a Blast radius or Door the grammar does not know, or a short Why.
+for bad in 'Door: two-ways · Blast radius: localized · Why: a test fixture line for this case' \
+  'Door: two-way · Blast radius: low · Why: a test fixture line for this case' \
+  'Door: two-way · Blast radius: localized · Why: short'; do
+  setup_case "owner_skip_bad_values_$((++BADN))"
+  passed_job
+  md_line "$bad" > "$FX/gh-body"
+  skips_with 'could not read one Merge danger line'
+done
 
 # owner_skip_missing_plan
 setup_case owner_skip_missing_plan

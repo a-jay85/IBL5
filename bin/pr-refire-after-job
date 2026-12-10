@@ -26,23 +26,22 @@
 #              whole number above 0; any other value exits 2 before any file is touched). A stopped
 #              call writes 142 to <stem>.rc. CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 lets the call
 #              wait on its own background agents until then.
-#   --result   the file the job writes its outcome to.
-#   --pre-sha  the PR head before the job ran. The job pushes only after every
-#              check passes, so a moved head means it passed.
+#   --result   the file the job writes its outcome to. Line 1 must start "pass:", "blocked:" or "fail:".
+#   --pre-sha  the PR head before the job ran.
 #   --wt       the PR worktree (default: bin/pr-wt-resolve N).
 #   --log      log file (default: <dir of --result>/wN.out).
 #
 # Without --launch it submits itself as launchd job com.ibl5.pr-refire-N and returns at once, printing the log path. Then it:
 #   1. waits until <FILE minus .result>.rc is non-empty or the pid is gone, then 30s more. A --launch job
 #      writes .rc once, after its last attempt, so a Sonnet result moved aside for the Opus retry never wakes it;
-#   2. skips and DMs the owner if FILE starts with "blocked" or "fail:", or the head did not move. When FILE is
+#   2. skips and DMs the owner unless FILE starts with "pass:", and when the head did not move. When FILE is
 #      missing or empty, that DM says "prep job exited with no result" and gives the exit code from
 #      <FILE minus .result>.rc ("exit code unknown" when absent);
 #   3. skips with no DM if a post-plan run is already live (that run DMs at its end);
 #   4. skips and DMs the owner when the owner decides the merge: the plan (PLAN_OVERRIDE, else
 #      <plans dir>/<branch>.md) says auto_merge: false or cannot be read, or the PR body lacks exactly one
 #      readable Merge danger line, or that line says Door: one-way or Self-governing: yes;
-#   5. runs (cd WT && env -u CLAUDE_HEADLESS bin/post-plan-now --auto);
+#   5. runs (cd WT && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --allow-test-only);
 #   6. if that exits 10 and the output it added to the log has prefire's "DB unreachable" line for the
 #      worktree DB, runs bin/wt-stack start <slug> --seed --force (slug: the basename of WT), repeats
 #      step 5 once if the start succeeded, then runs bin/wt-stack stop <slug>. Never a second retry.
@@ -221,8 +220,10 @@ JOBLOG_TXT=""; [ -f "$STEM.log" ] && JOBLOG_TXT=" Job log: $STEM.log."
 
 SKIPWHY=""
 case "$(head -n 1 "$RESULT" 2>/dev/null)" in
+  pass:*) ;;
   blocked*) SKIPWHY=blocked ;;
   fail:*) SKIPWHY=fail ;;
+  *) [ "$NORESULT" -eq 1 ] || SKIPWHY="no pass:, blocked: or fail: on line 1" ;;
 esac
 if [ -n "$SKIPWHY" ]; then
   log "skip: job reported $SKIPWHY"
@@ -255,9 +256,19 @@ if [ "${HEAD_LC#"$PRE_LC"}" != "$HEAD_LC" ]; then
   dm "PR #$N: prep job ended, post-plan not fired (head did not move). See $LOG and $RESULT"
   exit 0
 fi
-BRANCH=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null | tr -cs 'A-Za-z0-9._-' '-')
-BRANCH="${BRANCH%-}"
-if launchctl list 2>/dev/null | grep -qE "com\.ibl5\.(postplan-now-${BRANCH}-|post-plan-fleet-${N}\$)"; then
+# A moved head proves only that the job pushed, so a job that says nothing does not fire.
+if [ "$NORESULT" -eq 1 ]; then
+  log "skip: job exited with no result ($JOBRC_TXT); the head moved to $HEAD"
+  dm "PR #$N: prep job pushed but left no result ($JOBRC_TXT), post-plan not fired.$JOBLOG_TXT See $LOG"
+  exit 0
+fi
+# ljob_postplan_now_live matches the whole slug, so a run on branch foo-followup does not count as one on foo.
+# shellcheck source=bin/lib/launchd-job.sh
+. "$(dirname "$SELF")/lib/launchd-job.sh"
+SNAP=$(ljob_snapshot)
+SLUG=$(ljob_safe_slug "$(git -C "$WT" symbolic-ref --short -q HEAD 2>/dev/null)")
+if ljob_postplan_now_live "$SLUG" "$SNAP" >/dev/null \
+  || awk -F'\t' -v l="com.ibl5.post-plan-fleet-$N" '$3 == l {f=1} END {exit !f}' <<< "$SNAP"; then
   log "skip: post-plan run live"
   exit 0
 fi
@@ -270,17 +281,8 @@ fi
 HARNESS_DIR="$(dirname "$SELF")/../tools/postplan-harness"
 MD_PY='import sys
 sys.path.insert(0, sys.argv[1])
-from harness.merge_danger import FIELD_RE, _LINE_RE
-lines = [l for l in sys.stdin.read().splitlines() if _LINE_RE.match(l)]
-m = FIELD_RE.match(lines[0]) if len(lines) == 1 else None
-if m is None:
-    print("unreadable")
-elif m.group("door") == "one-way":
-    print("one-way")
-elif m.group("sg") == "yes":
-    print("self-governing")
-else:
-    print("ok")'
+from harness.merge_danger import classify_body
+print(classify_body(sys.stdin.read()))'
 owner_call() { # prints why the owner must decide, or nothing when post-plan may fire
   local plan branch fm body v
   plan="${PLAN_OVERRIDE:-}"
@@ -298,16 +300,16 @@ owner_call() { # prints why the owner must decide, or nothing when post-plan may
   body=$(gh pr view "$N" -R a-jay85/IBL5 --json body --jq .body 2>/dev/null) || { echo "could not read the PR body"; return; }
   v=$(printf '%s\n' "$body" | python3 -I -c "$MD_PY" "$HARNESS_DIR" 2>/dev/null) || v=""
   case "$v" in
-    ok) ;;
-    one-way) echo "Merge danger says Door: one-way" ;;
-    self-governing) echo "Merge danger says Self-governing: yes" ;;
+    TWO-WAY) ;;
+    ONE-WAY) echo "Merge danger says Door: one-way" ;;
+    SELF-GOVERNING) echo "Merge danger says Self-governing: yes" ;;
     *) echo "could not read one Merge danger line in the PR body" ;;
   esac
 }
 OWNER_WHY=$(owner_call)
 if [ -n "$OWNER_WHY" ]; then
   log "skip: owner decides ($OWNER_WHY)"
-  dm "PR #$N: prep job ended, post-plan not fired (owner decides: $OWNER_WHY). To fire it anyway: cd $WT && bin/post-plan-now --auto. See $LOG"
+  dm "PR #$N: prep job ended, post-plan not fired (owner decides: $OWNER_WHY). To fire it anyway: cd $WT && bin/post-plan-now --auto --allow-test-only. See $LOG"
   exit 0
 fi
 # prefire-verify's line for an unreachable worktree DB. Its "main DB" form needs the main stack, which
@@ -315,7 +317,7 @@ fi
 DB_DOWN_RE='^prefire-verify: FAIL DB unreachable; matrix row [^ ]+ needs it \(worktree DB: '
 
 fire() { # sets rc to post-plan-now's exit code
-  (cd "$WT" && env -u CLAUDE_HEADLESS bin/post-plan-now --auto) >> "$LOG" 2>&1
+  (cd "$WT" && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --allow-test-only) >> "$LOG" 2>&1
   rc=$?
   log "post-plan-now rc=$rc"
 }
@@ -325,7 +327,6 @@ db_down_after() { # <byte offset>: the part of $LOG past the offset has the work
   grep -qE -- "$DB_DOWN_RE" <<< "$added"
 }
 
-[ "$NORESULT" -eq 1 ] && log "job left no result ($JOBRC_TXT) but the head moved; firing"
 log "firing post-plan-now on head $HEAD"
 offset=$(wc -c < "$LOG")
 fire

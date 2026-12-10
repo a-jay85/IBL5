@@ -330,9 +330,10 @@ interactive repair run.
 ### Re-fire post-plan on a NOT READY PR
 
 The fix changes the code, but the old NOT READY comment stays until post-plan runs again.
-Nothing else re-runs it: `bin/pr-cycle-tick` skips a PR whose checks are green. So when the
-`.result` of a NOT READY PR lands with no blocker, this session fires it, after the Step 6
-live-run check:
+`bin/pr-cycle-tick` won't: it skips a PR whose checks are green. The Step 6 waiter fires it
+when the job's result starts with `pass:`. This session fires it by hand only when no waiter
+will: after a waiter's DM says it could not read a plan, or when no job ran. Do the Step 6
+live-run check first:
 
 ```bash
 (cd <abs worktree path> && bin/post-plan-now --auto --allow-test-only)
@@ -340,10 +341,12 @@ live-run check:
 
 `--allow-test-only` keeps the command from refusing a PR that only touches tests.
 
-A finding the latest commits already fixed needs no job. Fire post-plan for it right away.
+A finding the latest commits already fixed needs no job. Fire post-plan for it by hand.
 
-A READY verdict can arm the PR, and post-plan reads no hold the owner wrote. Ask the owner
-before you fire when any of these holds. Set `not_ready_needs_you` on that card.
+A READY verdict can arm the PR, and post-plan reads no hold the owner wrote. The waiter
+reads the plan and the Merge danger line, but no PR comment. So when any of these holds,
+launch the job without a waiter and ask the owner before you fire. Set
+`not_ready_needs_you` on that card.
 
 - The plan says `auto_merge: false`, or the change is a one-way door. Post-plan treats both
   as advisory notes.
@@ -461,7 +464,7 @@ child session:
 ```text
 Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's words.>
 1. Get the PR worktree (bin/pr-wt-resolve N prints its path; bin/wt-new if none). Work only there.
-   First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-|post-plan-fleet-N$)'.
+   First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-N$)'.
    Use the flattened branch slug for <branch>: `printf '%s' "<branch>" | tr -cs 'A-Za-z0-9._-' '-'`. A branch with `/` never matches raw.
    If one is listed, do not touch the worktree. Write "blocked: post-plan run live" to $D/jobs/pN.result and stop.
 2. Rebase onto origin/master: `git fetch origin master && git rebase --onto origin/master "$(git merge-base HEAD origin/master)"`.
@@ -478,7 +481,7 @@ Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's word
    Do not push until every check passes. If a failure is outside this PR's diff and also fails on master,
    write that in the .result and stop.
 5. Commit and push (force-with-lease after a rebase).
-6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict. The parent session re-fires post-plan on a NOT READY PR.
+6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict. The waiter re-fires post-plan when this job passes.
 7. <One of:>
    - Fix and arm: list the PR's open review threads and resolve each one you fixed. File each
      finding the owner deferred to the backlog, reply "Deferred to a-jay85/IBL5-backlog#M",
@@ -489,7 +492,10 @@ Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's word
    - Come back: save before/after screenshots at 1280 and 390 to $D/jobs/pN-*.png,
      and do NOT arm.
    If anything blocks, do not arm. Comment on the PR saying what blocks.
-Write a 5-line outcome to $D/jobs/pN.result: head SHA and CI, what changed, what blocks, live URLs.
+Write a 5-line outcome to $D/jobs/pN.result. Line 1 must start with one status word:
+"pass:" when every step above is done and pushed, "blocked:" when something stops you,
+"fail:" when a check you could not fix still fails. The waiter re-fires post-plan only on
+"pass:". Then give the head SHA and CI, what changed, what blocks, live URLs.
 Then stop.
 ```
 
@@ -497,28 +503,30 @@ Launch it detached from the PR's worktree. Read the head SHA, start the job, the
 its waiter with the pid the job wrote to `pN.pid`:
 
 ```bash
-cd <abs worktree path> && gh pr view N --json headRefOid --jq .headRefOid
+(cd <abs worktree path> && gh pr view N --json headRefOid --jq .headRefOid)
 ```
 
 ```bash
-cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --launch <D>/jobs/pN.txt
+(cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --launch <D>/jobs/pN.txt)
 ```
 
 ```bash
-cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --pid <pid in pN.pid> \
+(cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --pid <pid in pN.pid> \
   --result <D>/jobs/pN.result --pre-sha <head SHA from the first call> \
-  --wt <abs worktree path>
+  --wt <abs worktree path>)
 ```
+
+Skip the third call when Step 4 says to ask the owner before a re-fire.
 
 `<main checkout>` is the first path `git worktree list` prints. Call its copy of the
 script: a PR branch cut before the launcher returned has no copy of its own.
 
 Both run as launchd jobs, so closing this session or leaving it idle does not stop them.
 The job logs to `pN.log` and writes its exit code to `pN.rc`. The waiter prints its own
-log path. When the job ends, the waiter runs `bin/post-plan-now --auto` on the PR for a
-fresh verdict. It DMs the owner and fires nothing when the result starts with `blocked`
-or `fail:`, the head did not move, or the owner decides the
-merge: the plan says `auto_merge: false`, or the PR's Merge danger line says
+log path. When the job ends with a result that starts `pass:`, the waiter runs
+`bin/post-plan-now --auto --allow-test-only` on the PR for a fresh verdict. On any other
+result, or none, it DMs the owner and fires nothing. It does the same when the head did not
+move, or when the owner decides the merge: the plan says `auto_merge: false`, or the PR's Merge danger line says
 `Door: one-way` or `Self-governing: yes`. A plan or PR body it cannot read counts as a
 skip. It fires nothing and sends no DM when a post-plan run is already live, because
 that run DMs at its end. The waiter never arms or labels a PR. Its re-fire replaces a re-fire by hand after
@@ -532,7 +540,7 @@ Then:
 - The finished `.result` file is the completion signal. Never poll on the main thread.
 - Bring up the next card right away.
 - Before any git operation in a PR's worktree, check for a live run:
-  `launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-|post-plan-fleet-<N>$)'`.
+  `launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-<N>$)'`.
   Use the flattened branch slug for `<branch>` as the prompt above shows.
   If one is listed, don't touch the worktree. Wait for it to end.
 
@@ -547,8 +555,7 @@ excerpts, this skill. Inside the one-hour cache window a wake is cheap. After it
 pays full price for everything. So hand each job's follow-up to the cheapest carrier that
 can do it, and stop any watcher this session started (`TaskStop`).
 
-- **A NOT READY PR.** Re-fire post-plan once its `.result` lands (Step 4). It detaches, so
-  nothing waits on it here.
+- **A NOT READY PR.** Its waiter re-fires post-plan when the job passes (Step 4).
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
   itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet needs nothing from
   this session, because its waiter re-fires post-plan when the job ends.

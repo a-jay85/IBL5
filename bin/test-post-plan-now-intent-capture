@@ -56,6 +56,11 @@ else
 fi
 SHIM_EOF
 chmod +x "$SHIMS/security" "$SHIMS/launchctl" "$SHIMS/gh"
+# caffeinate is macOS-only, and a --foreground fire runs its harness through it. fire() sets
+# HOME=$TMP, and the fire's command puts $HOME/.local/bin ahead of the system PATH.
+mkdir -p "$TMP/.local/bin"
+printf '#!/bin/sh\n[ "${1:-}" != "-s" ] || shift\nexec "$@"\n' > "$TMP/.local/bin/caffeinate"
+chmod +x "$TMP/.local/bin/caffeinate"
 unset CLAUDE_HEADLESS CLAUDE_CODE_SESSION_ID IBL5_BURNDOWN_LOOP GH_PR_JSON
 
 git init --bare -b master "$ORIGIN" >/dev/null 2>&1

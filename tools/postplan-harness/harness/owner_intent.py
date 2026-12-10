@@ -18,7 +18,7 @@ import os
 import re
 
 OWNER_REQUEST_CAP = 4_000
-HEADER_RE = re.compile(r"^<!-- capture-intent v1 sha256=([0-9a-f]{64}) -->$")
+HEADER_RE = re.compile(r"^<!-- capture-intent v([12]) sha256=([0-9a-f]{64}) -->$")
 # One or more `/`-separated parts, each starting with a letter or digit, so a
 # branch like `t3/foo` maps to `_intent/t3/foo.md`. No empty part, no leading
 # `/` or `.`, and the `..` check below keeps the path inside `_intent/`.
@@ -47,8 +47,18 @@ def _valid_turn(turn) -> bool:
             and isinstance(stripped, list) and all(isinstance(s, str) for s in stripped))
 
 
+def _valid_sessions(sessions) -> bool:
+    return (isinstance(sessions, list) and bool(sessions)
+            and all(isinstance(s, dict) and isinstance(s.get("session"), str)
+                    and isinstance(s.get("thread"), (str, type(None)))
+                    and s.get("source") in ("pick", "worktree", "firing") for s in sessions))
+
+
 def load(branch: str) -> dict | None:
-    """The verified payload for `branch`, or None on any failure."""
+    """The verified payload for `branch`, or None on any failure.
+
+    A v1 payload comes back with the v2 keys added: `sessions`, and `session` on each turn.
+    """
     if not isinstance(branch, str) or not BRANCH_RE.match(branch) or ".." in branch:
         return None
     try:
@@ -63,20 +73,34 @@ def load(branch: str) -> dict | None:
     if not m:
         return None
     payload = lines[1]
-    if hashlib.sha256(payload.encode()).hexdigest() != m.group(1):
+    if hashlib.sha256(payload.encode()).hexdigest() != m.group(2):
         return None
     try:
         data = json.loads(payload)
     except ValueError:
         return None
-    if not isinstance(data, dict) or data.get("version") != 1:
+    if not isinstance(data, dict):
+        return None
+    if data.get("version") not in (1, 2):
+        return None
+    if data["version"] != int(m.group(1)):
         return None
     if data.get("branch") != branch:
         return None
-    if not isinstance(data.get("session"), str):
+    if data["version"] == 1:
+        if not isinstance(data.get("session"), str):
+            return None
+        data["sessions"] = [{"session": data["session"], "thread": None, "source": "pick"}]
+    elif not _valid_sessions(data.get("sessions")):
         return None
     turns = data.get("turns")
     if not isinstance(turns, list) or not turns or not all(_valid_turn(t) for t in turns):
+        return None
+    if data["version"] == 1:
+        for t in turns:
+            t["session"] = data["session"]
+    sids = {s["session"] for s in data["sessions"]}
+    if not all(t.get("session") in sids for t in turns):
         return None
     total = sum(len(t["text"].encode()) for t in turns)
     if total > OWNER_REQUEST_CAP:
@@ -123,8 +147,15 @@ def pr_section(branch: str) -> str:
     if data is None:
         return ""
     turns = data["turns"]
-    provenance = (f"The harness copied these messages from session `{data['session']}` "
-                  "with `bin/capture-intent`.")
+    v2 = data["version"] == 2
+    if v2:
+        labels = {"worktree": "made the worktree", "firing": "fired post-plan", "pick": "picked by hand"}
+        parts = [f"session `{s['session']}` ({labels[s['source']]})"
+                 + (f" in T3 thread `{s['thread']}`" if s["thread"] else "") for s in data["sessions"]]
+        provenance = "The harness copied these messages with `bin/capture-intent` from " + " and ".join(parts) + "."
+    else:
+        provenance = (f"The harness copied these messages from session `{data['session']}` "
+                      "with `bin/capture-intent`.")
     changes = _changes_sentences(turns)
     if changes:
         provenance += (" The text below is the owner's typed text, byte for byte, "
@@ -133,7 +164,8 @@ def pr_section(branch: str) -> str:
         provenance += " The text below is the owner's typed text, byte for byte."
     quoted = []
     for turn in turns:
-        lines = [f"> **Message at {turn['timestamp']}**", ">"]
+        origin = f" (session `{turn['session'][:8]}`)" if v2 else ""
+        lines = [f"> **Message at {turn['timestamp']}**{origin}", ">"]
         lines += [f"> {ln}" if ln else ">" for ln in turn["text"].split("\n")]
         quoted.append("\n".join(lines))
     return f"{HEADING}\n\n{PR_MARKER}\n\n{provenance}\n\n" + "\n\n".join(quoted) + "\n"

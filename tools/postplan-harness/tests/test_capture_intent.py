@@ -6,6 +6,8 @@ import sqlite3
 import subprocess
 import sys
 
+import pytest
+
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 SCRIPT = os.path.join(REPO, "bin", "capture-intent")
 SID = "0123abcd-4567-89ab-cdef-0123456789ab"
@@ -269,9 +271,11 @@ def test_writes_outside_repo(tmp_path):
     assert lines[2:] == [""]
     header, payload = lines[0], lines[1]
     digest = hashlib.sha256(payload.encode()).hexdigest()
-    assert header == f"<!-- capture-intent v1 sha256={digest} -->"
+    assert header == f"<!-- capture-intent v2 sha256={digest} -->"
     data = json.loads(payload)
-    assert data["version"] == 1 and data["session"] == SID and data["branch"] == BRANCH
+    assert data["version"] == 2 and data["branch"] == BRANCH
+    assert data["sessions"] == [{"session": SID, "thread": None, "source": "pick"}]
+    assert [t["session"] for t in data["turns"]] == [SID]
 
 
 def test_slash_branch_writes_nested_file(tmp_path):
@@ -430,3 +434,225 @@ def test_t3_db_env_unset_and_empty(tmp_path):
     assert _listed(home, cwd) == ["owner text"]
     assert _listed(home, cwd, IBL5_T3_STATE_DB="") == ["owner text"]
     assert _listed(home, cwd, IBL5_T3_STATE_DB=str(tmp_path / "other.sqlite")) == []
+
+
+@pytest.mark.parametrize("env, thread", [
+    ({}, None),
+    ({"T3CODE_THREAD_ID": ""}, None),
+    ({"T3CODE_THREAD_ID": "a b"}, None),
+    ({"T3CODE_THREAD_ID": "x" * 129}, None),
+    ({"T3CODE_THREAD_ID": "thr-1"}, "thr-1"),
+])
+def test_thread_id_env(tmp_path, env, thread):
+    home, cwd = _dirs(tmp_path)
+    _write_session(home, [_user("ship it")])
+    r = _run(home, cwd, "--branch", BRANCH, "1", env_extra=env)
+    assert r.returncode == 0, r.stderr
+    assert _payload(home)[1]["sessions"][0]["thread"] == thread
+
+
+def test_thread_id_comes_from_the_db_or_the_firing_shell_only(tmp_path):
+    home, cwd = _dirs(tmp_path)
+    db = _t3_db(tmp_path / "t3.sqlite", [_msg("owner text")], thread="thread:project:a:b")
+    _write_session(home, [_t3("owner text")])
+    r = _run(home, cwd, "--branch", BRANCH, "1",
+             env_extra={"IBL5_T3_STATE_DB": str(db), "T3CODE_THREAD_ID": "thr-1"})
+    assert r.returncode == 0, r.stderr
+    assert _payload(home)[1]["sessions"][0]["thread"] == "thread:project:a:b"
+    _write_session(home, [_user("typed", sessionId=SID2)], sid=SID2)
+    r = _run(home, cwd, "--branch", BRANCH, "--session", SID2, "1",
+             env_extra={"T3CODE_THREAD_ID": "thr-1"})
+    assert r.returncode == 0, r.stderr
+    assert _payload(home)[1]["sessions"][0]["thread"] is None
+
+
+SID2 = "89abcdef-4567-89ab-cdef-0123456789ab"
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@localhost",
+                    *args], check=True, capture_output=True, text=True)
+
+
+def _repo(tmp_path):
+    """A main checkout on master plus a worktree on BRANCH."""
+    main = tmp_path / "main"
+    main.mkdir()
+    _git(main, "init", "-q", "-b", "master")
+    _git(main, "commit", "-q", "--allow-empty", "-m", "init")
+    return main, _worktree(main, BRANCH)
+
+
+def _worktree(main, branch):
+    """A worktree on `branch`, or a detached one when `branch` is None."""
+    wt = main.parent / f"wt-{branch or 'detached'}"
+    _git(main, "worktree", "add", "-q", *(["-b", branch] if branch else ["--detach"]), str(wt))
+    return wt
+
+
+def _mark(wt, sid):
+    """Save `sid` as the session that made `wt`, where bin/wt-new saves it."""
+    git_dir = subprocess.run(["git", "-C", str(wt), "rev-parse", "--absolute-git-dir"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+    with open(os.path.join(git_dir, "wt-new-session"), "w") as fh:
+        fh.write(sid + "\n")
+
+
+def _auto(home, wt, sid=SID, **kw):
+    return _run(home, wt, "--auto", "--worktree", str(wt), "--branch", BRANCH, sid=sid, **kw)
+
+
+def _texts(home):
+    return [(t["text"], t["session"]) for t in _payload(home)[1]["turns"]]
+
+
+def test_auto_saved_session(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _mark(wt, SID)
+    _write_session(home, [_user("please fix it"), _user("headless", entrypoint="sdk-cli"),
+                          _user("and ship it")])
+    for firing in (None, SID):
+        r = _auto(home, wt, sid=firing)
+        assert r.returncode == 0, r.stderr
+        assert _payload(home)[1]["sessions"] == [
+            {"session": SID, "thread": None, "source": "worktree"}]
+        assert _texts(home) == [("please fix it", SID), ("and ship it", SID)]
+        _out(home).unlink()
+
+
+def test_auto_two_sessions_owner_only(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _mark(wt, SID2)
+    _write_session(home, [_user("run the plan", entrypoint="sdk-cli", sessionId=SID2)], sid=SID2)
+    _write_session(home, [_user("ship that branch", timestamp="2026-11-11T11:00:00Z")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("ship that branch", SID)]
+    assert [x["source"] for x in _payload(home)[1]["sessions"]] == ["firing"]
+    _out(home).unlink()
+    _write_session(home, [
+        _user("build it", sessionId=SID2, timestamp="2026-11-11T10:00:00Z"),
+        _user("one more thing", sessionId=SID2, timestamp="2026-11-11T12:00:00Z")], sid=SID2)
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("build it", SID2), ("ship that branch", SID), ("one more thing", SID2)]
+    assert _payload(home)[1]["sessions"] == [
+        {"session": SID2, "thread": None, "source": "worktree"},
+        {"session": SID, "thread": None, "source": "firing"}]
+
+
+def test_auto_no_saved_session_uses_firing(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("please fix it")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("please fix it", SID)]
+    assert _payload(home)[1]["sessions"][0]["source"] == "firing"
+    _out(home).unlink()
+    _mark(wt, "not-a-session-id")
+    for sid, want in ((SID, True), (None, False), ("", False)):
+        r = _auto(home, wt, sid=sid)
+        assert r.returncode == 0, r.stderr
+        assert _out(home).exists() is want
+        assert want or "wrote nothing" in r.stderr
+        _out(home).unlink(missing_ok=True)
+
+
+def test_auto_existing_file_wins(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("the owner's pick"), _user("a later turn")])
+    r = _run(home, wt, "--branch", BRANCH, "1")
+    assert r.returncode == 0, r.stderr
+    before = hashlib.sha256(_out(home).read_bytes()).hexdigest()
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert "kept the existing intent file" in r.stderr
+    assert hashlib.sha256(_out(home).read_bytes()).hexdigest() == before
+    _out(home).write_text(_out(home).read_text().replace("owner's pick", "forged pick"))
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("the owner's pick", SID), ("a later turn", SID)]
+
+
+@pytest.mark.parametrize("source", ["worktree-marker", "intent-payload"])
+def test_auto_refuses_session_with_other_prs(tmp_path, source):
+    home, cwd = _dirs(tmp_path)
+    main, wt = _repo(tmp_path)
+    _mark(wt, SID)
+    _write_session(home, [_user("please fix it")])
+    if source == "worktree-marker":
+        other = _worktree(main, "t3-other")
+        _mark(other, SID)
+    else:
+        r = _run(home, cwd, "--branch", "t3/other", "1")
+        assert r.returncode == 0, r.stderr
+    r = _auto(home, wt)
+    assert r.returncode == 5, r.stderr
+    assert not _out(home).exists()
+    assert r.stderr.startswith("capture-intent: ")
+    lines = r.stderr.splitlines()
+    base = f"bin/capture-intent --session {SID} --branch {BRANCH}"
+    assert f"{base} --list" in lines
+    assert f"{base} <index> [<index> ...]" in lines
+    assert ("t3-other" if source == "worktree-marker" else "t3/other") in lines[0]
+
+
+def test_auto_stale_pool_marker_ignored(tmp_path):
+    home, _ = _dirs(tmp_path)
+    main, wt = _repo(tmp_path)
+    _mark(wt, SID)
+    _mark(main, SID)
+    _mark(_worktree(main, None), SID)
+    _write_session(home, [_user("please fix it")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("please fix it", SID)]
+    # This branch's own file never counts as another PR, even when a tampered copy is replaced.
+    _out(home).write_text(_out(home).read_text().replace("please", "kindly"))
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("please fix it", SID)]
+
+
+def test_auto_over_cap_refuses(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("x" * 2000), _user("y" * 2001)])
+    r = _auto(home, wt)
+    assert r.returncode == 5, r.stderr
+    assert "4001 bytes" in r.stderr
+    assert f"bin/capture-intent --session {SID} --branch {BRANCH} --list" in r.stderr.splitlines()
+    assert not _out(home).exists()
+    _write_session(home, [_user("x" * 2000), _user("y" * 2000)])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _out(home).exists()
+
+
+def test_auto_rejected_forms(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("one"), _user("two")])
+    for form in (["--auto", "--worktree", str(wt), "--list"],
+                 ["--auto", "--worktree", str(wt), "2"],
+                 ["--auto"],
+                 ["--auto", "--worktree", ""]):
+        r = _run(home, wt, "--branch", BRANCH, *form)
+        assert r.returncode == 2, (form, r.stderr)
+        assert [ln.startswith("capture-intent: ") for ln in r.stderr.splitlines()] == [True], form
+        assert not _out(home).exists()
+
+
+def test_auto_missing_transcript_skips_that_session(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _mark(wt, SID2)
+    _write_session(home, [_user("please fix it")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert f"skipped session {SID2}" in r.stderr
+    assert _texts(home) == [("please fix it", SID)]

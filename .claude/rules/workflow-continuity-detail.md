@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-08
+last_verified: 2026-12-09
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -101,6 +101,11 @@ the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR unless the slim re
 
 An ad-hoc branch with no plan file makes post-plan run **plan-blind**. That is expected,
 not an error. Post-plan arms the PR at Phase 6.5 unless the slim review seat holds it. A UI-touching diff still waits for human-signoff.
+
+A plan-blind `bin/post-plan-now` fire runs `bin/capture-intent --auto` itself, before it
+detaches. It refuses with exit 11 only from a shell that has a session id. In any other shell
+a failed capture prints a warning and the fire goes on. The capture keeps an intent file that
+already exists, so delete the file to capture again (ADR-0339).
 
 The per-branch arming marker is `$(git rev-parse --absolute-git-dir)/postplan-ready`. Only
 `~/.claude/hooks/auto-commit-reminder.sh` reads it, using it to decide which nudge to show

@@ -811,6 +811,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 return
             outcome_run.runner_step(
                 llm=llm, gh=gh, pr=pr, head=head_, body=gh.pr_body() or body,
+                plan_found=plan.found, branch=res.slug,
                 files=git.conformance_files(), worktree=worktree,
                 show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
                 state_dir=_state_dir(out_dir, live, state_dir), log=log)

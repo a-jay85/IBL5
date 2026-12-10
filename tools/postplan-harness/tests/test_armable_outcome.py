@@ -68,6 +68,15 @@ def test_condition_22_passes_on_works():
     assert d.armed
 
 
+@pytest.mark.parametrize("state", ["works", "broken", "could-not-check", "missing", "stale"])
+def test_condition_22_plan_blind_arms_only_on_works(state):
+    """A plan-blind PR (no plan, so no plan token or auto_merge value) gets no looser rule."""
+    d = evaluate(inputs(outcome_state=state, plan_auto_merge_value=None, plan_hold_triggers=()))
+    (c,) = _c22(d)
+    assert c.blocked is (state != "works")
+    assert d.armed is (state == "works")
+
+
 def test_condition_22_skips_docs_only():
     d = evaluate(inputs(files=["ibl5/docs/x.md", "bin/check-plan"], outcome_state="missing"))
     (c,) = _c22(d)

@@ -47,3 +47,7 @@ PR1 runs site outcomes only. A JSB outcome (the line names JSB, jumpshot, sim or
 - `bin/outcome-verdict`
 - `bin/check-plan`
 - `tools/postplan-harness/harness/outcome_verdict.py`
+
+## Addendum: plan-blind PRs (2026-12-09)
+
+The Consequences section says a post-plan rerun posts a verdict for an ad-hoc PR. That held only for plan-driven PRs. A plan-blind PR has no outcome line in its body, so every run posted `Could not check: no outcome line in the PR body`, and a rerun posted the same thing. From ADR-0339 on, a plan-blind run reads the owner's request from the intent file instead, and the bot names the outcome it checked in the verdict comment.

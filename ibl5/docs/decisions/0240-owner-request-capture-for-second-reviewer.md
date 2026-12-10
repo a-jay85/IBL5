@@ -1,6 +1,6 @@
 ---
 description: A script copies the owner's typed turns into a hash-sealed intent file; post-plan quotes it as the PR's Owner request and the second-reviewer seat reads it as evidence of scope, failing closed when it is missing or altered.
-last_verified: 2026-12-06
+last_verified: 2026-12-09
 ---
 
 # ADR-0240: Capture the owner's request for the second reviewer
@@ -40,3 +40,7 @@ The ADR-0231 second-reviewer seat decides whether a held PR may merge without th
 - `.claude/agents/pr-second-reviewer.md` (example)
 - `.claude/rules/workflow-continuity.md`
 - `ibl5/docs/decisions/0231-second-reviewer-clears-holds.md`
+
+## Addendum: auto-capture (2026-12-09)
+
+ADR-0339 makes `bin/post-plan-now` run the capture itself on a plan-blind fire, and limits every capture to turns the owner typed. The session no longer has to remember the hand capture.

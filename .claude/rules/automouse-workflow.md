@@ -98,7 +98,7 @@ scans `skipped/`:
   handoff removed, whatever the skip reason. This catches a plan shipped by hand after automouse
   skipped it. The branch is the handoff's `branch`, else the slug. A `gh` error leaves it in `skipped/`.
 - **Orphan watchers.** Reap rules: `.claude/rules/automouse-workflow-detail.md` § Orphan watcher reaping.
-- **Dead-run files.** A `.heartbeat-<pid>-*` or `.cmdpid-<pid>-*` file whose pid is dead is deleted. A SIGKILLed run leaves these behind, and `bin/fleet-status` counts them as stale heartbeats. A live pid keeps its files.
+- **Dead-run files.** A `.heartbeat-<pid>-*` or `.cmdpid-<pid>-*` file whose pid is dead is deleted. A SIGKILLed run leaves these behind. `bin/fleet-status` counts only the `.heartbeat-*` files as stale heartbeats. A live pid keeps its files.
 
 `--dry-run` previews all five without acting; the summary counts healed / still-stale / reaped / merged, orphan watchers reaped / spared, and dead-run files removed.
 

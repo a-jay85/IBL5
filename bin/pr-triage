@@ -337,8 +337,8 @@ card_failing_tests() {
     if [ -z "$real" ]; then echo "failing-tests: none"; return 0; fi
     local -a entries=()
     local reports="" have_report=0 fetched=0 shown="" st job link rt rn run job_id log line kept total
-    local -a lines=() hits=() strong=() pick=()
-    local exit_at start bot_reports errf
+    local -a lines=() hits=() strong=() pick=() dedup=()
+    local exit_at start bot_reports errf rawf gh_rc seen key
     # The bot's e2e-report comments, oldest first. Only the bot's login counts.
     bot_reports="$(jq -c -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
             | select(.user.login == $author)
@@ -392,20 +392,25 @@ END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')"
             continue
         fi
         fetched=$((fetched + 1))
-        errf="$(mktemp)"
-        log="$("$GH_CMD" run view "$run" --log-failed --job "$job_id" 2>"$errf" \
-            | awk -F'\t' "$CARD_PREAMBLE_AWK" \
+        errf="$(mktemp)"; rawf="$(mktemp)"; gh_rc=0
+        "$GH_CMD" run view "$run" --log-failed --job "$job_id" >"$rawf" 2>"$errf" || gh_rc=$?
+        log="$(awk -F'\t' "$CARD_PREAMBLE_AWK" < "$rawf" \
             | "$SCRIPT_DIR/pr-ci-key" --filter)" || log=""
         if [ -z "$log" ]; then
             if grep -qF "still in progress" "$errf"; then
                 entries+=("$job: log not ready (run still in progress)")
+            elif [ "$gh_rc" -eq 0 ] && ! [ -s "$rawf" ]; then
+                # gh exits 0 with no output for a cancelled job: no failed step to show.
+                # It gives back its fetch slot so a real failure still gets one.
+                entries+=("$job: no failed-step log (job cancelled or skipped)")
+                fetched=$((fetched - 1))
             else
                 entries+=("$job: log unavailable (fetch failed)")
             fi
-            rm -f "$errf"
+            rm -f "$errf" "$rawf"
             continue
         fi
-        rm -f "$errf"
+        rm -f "$errf" "$rawf"
         # Drop the step preamble GitHub echoes before each run step: the script in
         # ANSI cyan, then `shell:` (the awk above already dropped the group's env block). Prefer lines
         # that name a failure. The runner's own `Process completed with exit code`
@@ -455,6 +460,16 @@ END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')"
             pick=("${lines[@]}")
         fi
         if [ "$start" -gt 0 ]; then entries+=("$job: (+$start earlier)"); fi
+        # tests.yml prints each ✘ line again in its FAILURE SUMMARY block. Keep the
+        # first copy of each line, compared without its indent.
+        seen=$'\n'; dedup=()
+        for line in "${pick[@]}"; do
+            key="${line#"${line%%[![:space:]]*}"}"
+            case "$seen" in *$'\n'"$key"$'\n'*) continue ;; esac
+            seen="$seen$key"$'\n'
+            dedup+=("$line")
+        done
+        pick=(${dedup[@]+"${dedup[@]}"})
         total="${#pick[@]}"
         kept=0
         for line in "${pick[@]}"; do
@@ -608,7 +623,8 @@ card_main() {
             fi
         fi
         urls="$({ jq -r -s '.[][]? | .body // ""' <<< "$comments"; printf '%s\n' "$body"; } \
-            | grep -oE 'https://a-jay85\.github\.io/IBL5/[^[:space:])>"]*' | sort -u | tr '\n' ' ' || true)"
+            | grep -oE 'https://a-jay85\.github\.io/IBL5/[^[:space:])>"`]*' \
+            | sed -E 's/[.,;:!?]+$//' | sort -u | tr '\n' ' ' || true)"
         urls="${urls% }"
         echo "visual: ${urls:-none}"
         if [ "$ci_printed" = 1 ]; then card_failing_tests; fi
@@ -1084,13 +1100,18 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         fi
         # A real red check next to a sign-off wait: fix the check first, wait second.
         # Armed or not, the sign-off wait means nothing until the check is green.
+        # Every check counts, required or not, as the pr-burndown skill says.
+        all_states="$(jq -r '.[] | .name + "=" + (if .status != "completed" then "pending"
+                elif .conclusion == "cancelled" then "cancelled"
+                elif (.conclusion | IN("success","skipped","neutral")) then "green"
+                else "failing" end)' <<< "$LATEST" 2>/dev/null)" || all_states="$ctx_states"
         red="" rn="" rc=""
         while IFS='=' read -r rn rc; do
             [ -n "$rn" ] || continue
             case "$rc" in failing|cancelled) ;; *) continue ;; esac
             is_owner_gate_ctx "$rn" && continue
             red="${red:+$red, }$rn"
-        done <<< "$ctx_states"
+        done <<< "$all_states"
         if [ -n "$red" ] && [[ "$reasons" == *human-signoff* ]]; then
             # Its own reason line, so hp_format_line joins it with "; " and the
             # gadget reads it apart from the reason after it.

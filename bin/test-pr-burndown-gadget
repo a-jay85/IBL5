@@ -687,7 +687,10 @@ case_held_row_fix_first_renders() {
     need_main || return 1
     card="$(line_of card 4261)" || return 1
     has 'fix-first (PHPUnit)' "$card" "4261 card" || return 1
-    lacks 'fix-first (PHPUnit), ' "$card" "4261 card"
+    # The reasons arrive joined by "; ". The gadget splits them into one item each,
+    # so the joined text never reaches the card.
+    lacks 'fix-first (PHPUnit); ' "$card" "4261 card" || return 1
+    has 'human-signoff check failing' "$card" "4261 card"
 }
 
 case_judgment_rejects_unknown_key() {

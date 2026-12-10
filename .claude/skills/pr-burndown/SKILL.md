@@ -205,7 +205,7 @@ It prints the live state the card needs:
 - **Review verdict:** the last `<!-- pr-ready-verdict -->` comment. The line reads
   `verdict: <banner> (reviewed tree <7 chars>)`. It informs the card and gates nothing.
 - **Door and blast radius:** the `Merge danger:` line in the PR body.
-- **Visual links:** the `a-jay85.github.io/IBL5/...` URLs from the comments.
+- **Visual links:** the `a-jay85.github.io/IBL5/...` URLs from the comments and the PR body.
 - **Live run and worktree:** any live post-plan label, and the PR's worktree path.
 
 When a field prints `unknown (fetch failed)` or a line is missing, the page leaves that PR
@@ -251,7 +251,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 - A merge conflict that needs the owner's call takes `owner_call: true`, `"conflict_needs_you": true` and an option for it. Leave the field out when the bot will rebase.
 - With `owner_call: true`, every field above is required except `why_next`, `notes` and `risks`. The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`, at most four words each. A note shows only on a red or risky cell.
 - Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
-- With `owner_call: true`, `screenshots` has one entry per visual link on the card. Key each entry by the exact URL and write one line saying what you saw after you opened that image. A card with no visual links takes no `screenshots`. The script refuses a missing description and a URL the card does not hold. It shows a direct `.png` link as an image under its description. A gallery link stays a link.
+- With `owner_call: true`, `screenshots` has one entry per visual link on the card. Key each entry by the exact URL and write one line saying what you saw after you opened that image. A card with no visual links takes no `screenshots`. The script refuses a missing description and a URL the card does not hold. It shows a direct `.png` link as an image with its description below it. A gallery link stays a link.
 - Write no hold codes such as "(7)". The script refuses them and strips any SHA.
 
 Run `bin/pr-burndown-gadget --judgment=FILE --out=FILE` in one block:

@@ -229,6 +229,31 @@ func df8Code(l seasonLine, p projectedLine, lg compositeLeague) int32 {
 	return n
 }
 
+// practiceSeasonGames is the season length in the between-games injury rating.
+const practiceSeasonGames = 82
+
+// PracticeRatings gives each player's injury rating between games, by PID,
+// for a player who has not played a game since JSB loaded the league. It
+// matches every such rating in the pl-0048 capture.
+//
+// It differs from the game rating (bundle.Player.DF8) in three ways: the
+// season is 82 games, three-point tries and the Confidence projection stay out
+// of the workload, and it runs from 1 to 27. A game gives everyone on its game
+// rosters the game rating. A player with no real-life games or minutes gets no
+// entry.
+func PracticeRatings(players []PlrPlayer) map[int]int {
+	ratings := make(map[int]int, len(players))
+	for _, p := range players {
+		if p.RealLifeGP <= 0 || p.RealLifeMIN <= 0 {
+			continue
+		}
+		l := plrSeasonLine(p)
+		l.FGA -= l.TGA
+		ratings[p.PID] = int(df8Code(l, projectedLine{TOV: l.TOV}, compositeLeague{SeasonGames: practiceSeasonGames}))
+	}
+	return ratings
+}
+
 // teamComposites is the team's composite block, which the first pass writes
 // from the summed projected lines of the team's roster, named by record offset.
 // The second pass reads DC0 and DD0.

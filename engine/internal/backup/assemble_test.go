@@ -1012,3 +1012,21 @@ func TestNonMatchedTerm_ConfidenceScale(t *testing.T) {
 		}
 	}
 }
+
+// TestPracticeRatings checks the between-games injury rating. The 9 is what
+// the pl-0048 capture logged for this line (PID 4160).
+func TestPracticeRatings(t *testing.T) {
+	line := PlrPlayer{
+		PID: 4160, RealLifeGP: 65, RealLifeMIN: 1950,
+		RealLifeTVR: 146, RealLifeFTA: 178, RealLifeFGA: 1472, RealLife3GA: 421,
+	}
+	iron, fragile, idle := line, line, line
+	iron.PID, iron.RealLifeGP = 1, 82
+	fragile.PID, fragile.RealLifeGP = 2, 5
+	fragile.RealLifeFGA = fragile.RealLife3GA
+	idle.PID, idle.RealLifeGP = 3, 0
+	got := PracticeRatings([]PlrPlayer{line, iron, fragile, idle})
+	if want := map[int]int{4160: 9, 1: 1, 2: 14}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ratings = %v, want %v", got, want)
+	}
+}

@@ -30,9 +30,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -210,15 +212,16 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	if err != nil {
 		return err
 	}
-	return writeDay(b, day, rf.Games, records, tradeHeals(sched, day), outDir)
+	practice := newPractice(b.Players, backup.PracticeRatings(players))
+	return writeDay(b, day, rf.Games, records, tradeHeals(sched, day), practice, outDir)
 }
 
 // writeDay replays each day game from its recorded values and writes the draw
 // log, both box-score files and the energy records after the last game to
 // outDir. JSB keeps its league energy records across every game of a run, so
 // records starts as the day before left them. heals is tradeHeals' answer; nil
-// means no game of the day ends a league date.
-func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, heals []int, outDir string) error {
+// means no game of the day ends a league date. pr starts as the .plr left it.
+func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, heals []int, pr *practice, outDir string) error {
 	idx, err := matchSchedule(b, day)
 	if err != nil {
 		return err
@@ -236,7 +239,7 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim
 		if k < len(heals) {
 			heal = heals[k]
 		}
-		out, err := replayGame(b, b.Schedule[idx[k]], games[k], records, heal)
+		out, err := replayGame(b, b.Schedule[idx[k]], games[k], records, pr, heal)
 		if err != nil {
 			return fmt.Errorf("game %d: %w", k, err)
 		}
@@ -386,13 +389,66 @@ func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	return heals
 }
 
+// practice is what JSB's between-games injury rolls read, kept current across
+// the games of one day. A later day of the same recording starts again from its
+// .plr, so it misses the injuries and game ratings the days before left.
+type practice struct {
+	// players is a copy. Each InjuryGames counts from the save the .plr holds,
+	// so a player hurt since then carries the games healed before that too.
+	players []bundle.Player
+	ratings map[int]int // injury rating by PID
+	healed  int         // games healed by the last run
+}
+
+func newPractice(players []bundle.Player, ratings map[int]int) *practice {
+	pr := &practice{players: slices.Clone(players), ratings: make(map[int]int, len(ratings))}
+	maps.Copy(pr.ratings, ratings)
+	return pr
+}
+
+// addGame records what one game changed: everyone on its two game rosters now
+// has the game's injury rating, and its hurt players are out.
+func (pr *practice) addGame(gr result.GameResult) {
+	missed := make(map[int]int, len(gr.Injuries))
+	for _, in := range gr.Injuries {
+		missed[in.PID] = in.GamesMissed
+	}
+	for i := range pr.players {
+		p := &pr.players[i]
+		if p.TeamID != gr.VisitorTeamID && p.TeamID != gr.HomeTeamID {
+			continue
+		}
+		if p.DCCanPlayInGame != 0 && p.InjuryGames <= pr.healed {
+			pr.ratings[p.PID] = p.DF8
+		}
+		if games, ok := missed[p.PID]; ok {
+			p.InjuryGames = games + pr.healed
+		}
+	}
+}
+
+// run rolls the practice injuries after a league date's last game. heal is
+// tradeHeals' answer for that game.
+func (pr *practice) run(heal int, r *rng.RNG) {
+	pr.healed = heal
+	hurt := make(map[int]int)
+	for _, in := range sim.PracticeInjuryPass(pr.players, pr.ratings, heal, r) {
+		hurt[in.PID] = in.Games
+	}
+	for i := range pr.players {
+		if games, ok := hurt[pr.players[i].PID]; ok {
+			pr.players[i].InjuryGames = games + heal
+		}
+	}
+}
+
 // replayGame plays one game from the recorded values on a one-game copy of the
 // bundle. Running out of values marks the game exhausted; any other panic
 // propagates. It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game,
 // then sim.PostGamePass, sim.HomeGatePass and sim.ConfidencePass last, matching the first 138 draws JSB takes after
-// the final play. After a league date's last game JSB makes trades too, so heal
-// above 0 runs sim.TradePass (see tradeHeals).
-func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.EnergyRecords, heal int) (out gameOut, err error) {
+// the final play. After a league date's last game JSB makes trades and then rolls practice
+// injuries, so heal above 0 runs sim.TradePass and pr.run (see tradeHeals).
+func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.EnergyRecords, pr *practice, heal int) (out gameOut, err error) {
 	rep, err := rng.NewReplay(values)
 	if err != nil {
 		return gameOut{}, err
@@ -424,11 +480,14 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	sim.HomeGatePass(rep)
 	// Then JSB rolls every player's confidence.
 	sim.ConfidencePass(rep)
-	// The date's last game is followed by JSB's computer trades.
+	gr := res.Games[0]
+	pr.addGame(gr)
+	// The date's last game is followed by JSB's computer trades, and then by
+	// an injury roll for every healthy player.
 	if heal > 0 {
 		sim.TradePass(b.Players, heal, rep)
+		pr.run(heal, rep)
 	}
-	gr := res.Games[0]
 	return gameOut{Draws: rep.Draws(), Result: &gr}, nil
 }
 

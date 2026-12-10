@@ -24,6 +24,7 @@ var DrawSites = map[string]string{
 	"sim.offensiveReboundTextDraws":        "FUN_005c6100",
 	"sim.possessionTime":                   "FUN_005c6100",
 	"sim.postGameTeamAmount":               "FUN_005c6100",
+	"sim.practiceInjuryRoll":               "FUN_0057e510",
 	"sim.randInt":                          "FUN_0047f5a0",
 	"sim.reboundFollowRoll":                "FUN_005c6100",
 	"sim.reboundRetentionRoll":             "FUN_005c6100",

@@ -85,7 +85,7 @@ func TestDayGamesReturnsAppendedRecords(t *testing.T) {
 func TestReplayGameWritesDrawLog(t *testing.T) {
 	b := loadBundle(t)
 	values := withStartPass(rawValues(11, 200000))
-	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestReplayGameWritesDrawLog(t *testing.T) {
 func TestReplayGameExhaustionIsExtraDraw(t *testing.T) {
 	b := loadBundle(t)
 	values := withStartPass(rawValues(11, 10))
-	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestReplayGameStartsWithGameStartPass(t *testing.T) {
 	b := loadBundle(t)
 	lead := startPassValues()
 	values := withStartPass(rawValues(11, 200000))
-	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -199,7 +199,7 @@ func TestReplayGameStartsWithGameStartPass(t *testing.T) {
 func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 	b := loadBundle(t)
 	values := startPassValues()[:sim.GameStartPassDraws-1]
-	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestReplayGameExhaustsInsideGameStartPass(t *testing.T) {
 func replayFixtureGame(t *testing.T, values []int) gameOut {
 	t.Helper()
 	b := loadBundle(t)
-	out, err := replayGame(b, b.Schedule[0], values, nil, 0)
+	out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), 0)
 	if err != nil {
 		t.Fatalf("replayGame: %v", err)
 	}
@@ -400,7 +400,7 @@ func TestWriteDayWritesAllOutputs(t *testing.T) {
 	// entry; matchSchedule must not hand game 0's entry out twice.
 	b.Schedule = append(b.Schedule[:1:1], g0)
 	out := filepath.Join(t.TempDir(), "out")
-	if err := writeDay(b, day, games, &sim.EnergyRecords{}, nil, out); err != nil {
+	if err := writeDay(b, day, games, &sim.EnergyRecords{}, nil, newPractice(b.Players, nil), out); err != nil {
 		t.Fatalf("writeDay: %v", err)
 	}
 
@@ -447,7 +447,7 @@ func TestWriteDayWritesAllOutputs(t *testing.T) {
 func TestWriteDayRejectsUnscheduledGame(t *testing.T) {
 	b := loadBundle(t)
 	day := []backup.ScoGame{{VisitorTeamID: -1, HomeTeamID: -2}}
-	err := writeDay(b, day, [][]int{{1}}, &sim.EnergyRecords{}, nil, t.TempDir())
+	err := writeDay(b, day, [][]int{{1}}, &sim.EnergyRecords{}, nil, newPractice(b.Players, nil), t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "game 0 not in schedule") {
 		t.Errorf("err = %v, want game 0 not in schedule", err)
 	}
@@ -461,7 +461,7 @@ func TestWriteDayFailsOnUnwritableOutDir(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeDay(b, day, [][]int{rawValues(11, 10)}, &sim.EnergyRecords{}, nil, filepath.Join(file, "out")); err == nil {
+	if err := writeDay(b, day, [][]int{rawValues(11, 10)}, &sim.EnergyRecords{}, nil, newPractice(b.Players, nil), filepath.Join(file, "out")); err == nil {
 		t.Error("writeDay into a path under a file succeeded")
 	}
 }
@@ -574,7 +574,7 @@ func TestWriteDayCarriesEnergyRecords(t *testing.T) {
 		t.Fatalf("readEnergyRecords: %v", err)
 	}
 	out := filepath.Join(dir, "out")
-	if err := writeDay(b, day, [][]int{withStartPass(rawValues(11, 200000))}, records, nil, out); err != nil {
+	if err := writeDay(b, day, [][]int{withStartPass(rawValues(11, 200000))}, records, nil, newPractice(b.Players, nil), out); err != nil {
 		t.Fatalf("writeDay: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(out, energyRecordsFile))
@@ -650,5 +650,86 @@ func TestTradeHealsMarksEachDatesLastGame(t *testing.T) {
 	want := []int{0, 1, 2, 0, 3, 0, 0}
 	if got := tradeHeals(sched, day); !reflect.DeepEqual(got, want) {
 		t.Errorf("heals = %v, want %v", got, want)
+	}
+}
+
+// leagueBundle is the fixture bundle with its players on league records, so
+// the between-games injury rolls see them.
+func leagueBundle(t *testing.T) bundle.Bundle {
+	t.Helper()
+	b := loadBundle(t)
+	for i := range b.Players {
+		b.Players[i].Ordinal = i + 1
+		b.Players[i].Name = "x"
+	}
+	return b
+}
+
+func TestReplayGameEndsADateWithPracticeInjuries(t *testing.T) {
+	b := leagueBundle(t)
+	values := withStartPass(rawValues(11, 200000))
+	replay := func(heal int) gameOut {
+		out, err := replayGame(b, b.Schedule[0], values, nil, newPractice(b.Players, nil), heal)
+		if err != nil || out.Exhausted != nil {
+			t.Fatalf("heal %d: err %v, exhausted %+v", heal, err, out.Exhausted)
+		}
+		return out
+	}
+
+	for _, d := range replay(0).Draws {
+		if d.Caller == "sim.practiceInjuryRoll" {
+			t.Fatal("a game that does not end a league date rolled for practice injuries")
+		}
+	}
+	out := replay(1)
+	out1 := 0 // players out more than the one game the heal gives back
+	for _, in := range out.Result.Injuries {
+		if in.GamesMissed > 1 {
+			out1++
+		}
+	}
+	rolls := 0
+	for i := len(out.Draws) - 1; i >= 0 && out.Draws[i].Caller == "sim.practiceInjuryRoll"; i-- {
+		rolls++
+	}
+	// No fixture player has an injury rating, so no one gets hurt and each
+	// healthy player takes one roll.
+	if want := len(b.Players) - out1; rolls != want {
+		t.Errorf("the date ends with %d practice rolls, want %d", rolls, want)
+	}
+}
+
+func TestPracticeKeepsRatingsAndInjuries(t *testing.T) {
+	pr := newPractice([]bundle.Player{
+		{PID: 1, TeamID: 1, DCCanPlayInGame: 1, DF8: 2},
+		{PID: 2, TeamID: 1, DF8: 3},
+		{PID: 3, TeamID: 2, DCCanPlayInGame: 1, DF8: 4, InjuryGames: 5},
+		{PID: 4, TeamID: 3, DCCanPlayInGame: 1, DF8: 5},
+	}, map[int]int{1: 20, 2: 20, 3: 20, 4: 20})
+	pr.healed = 2
+	pr.addGame(result.GameResult{
+		VisitorTeamID: 1, HomeTeamID: 2,
+		Injuries: []result.Injury{{PID: 1, GamesMissed: 4}},
+	})
+	// Only PID 1 was on a game roster: 2 sat out, 3 is hurt, 4 did not play.
+	if want := map[int]int{1: 2, 2: 20, 3: 20, 4: 20}; !reflect.DeepEqual(pr.ratings, want) {
+		t.Errorf("ratings = %v, want %v", pr.ratings, want)
+	}
+	// 4 games from now is 6 from the save, 2 healed games back.
+	var games []int
+	for _, p := range pr.players {
+		games = append(games, p.InjuryGames)
+	}
+	if want := []int{6, 0, 5, 0}; !reflect.DeepEqual(games, want) {
+		t.Errorf("games left from the save = %v, want %v", games, want)
+	}
+}
+
+func TestPracticeRunSitsItsInjuriesOut(t *testing.T) {
+	pr := newPractice([]bundle.Player{{PID: 7, Name: "x", Ordinal: 1}}, map[int]int{7: 20000})
+	r := rng.New(48)
+	pr.run(3, r) // a rating past the die always hurts
+	if pr.healed != 3 || pr.players[0].InjuryGames <= 3 {
+		t.Errorf("healed %d, games left from the save %d: want 3, and more than 3", pr.healed, pr.players[0].InjuryGames)
 	}
 }

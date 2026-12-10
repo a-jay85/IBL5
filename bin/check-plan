@@ -1114,6 +1114,68 @@ if [ "$FM_HOLD" -eq 1 ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Gate [OC]: a behavior plan carries one outcome line, and it is not about looks.
+# ---------------------------------------------------------------------------
+# A Critical Files change target that matches no line of bin/lib/outcome-exempt.txt
+# is a behavior path (bin/outcome-verdict needs; one shared list with the
+# post-plan harness). Such a plan needs exactly one `**Outcome:** ` line under
+# `## Outcome`, outside fences: what a user or the commissioner does and the
+# result they get. Post-plan copies it into the PR body and an Opus bot runs it
+# before arming (condition (22)). Reference-marked entries never change, so they
+# drop out; a (conditional) entry may change, so it stays. Only `needs` exit 3
+# skips the gate; a crash or any other code runs it (fail closed). The PR 4642
+# Decision line ("looks right to you in the PR screenshot") is the shape the
+# looks check rejects; a looks question goes in its own Truly-manual row.
+OC_LOOKS_ERE='looks?|looking|screenshots?|appears?|appearance|visually|feels?|seems?'
+OC_REF_PATTERN='[(]([^)]*[^0-9A-Za-z])?(reference|read-?only|verif(y|ication)|template|no[- ]edit|no[- ]change|unchanged|context)([^0-9A-Za-z][^)]*)?[)]'
+oc_paths=()
+while IFS= read -r _oc_line; do
+    _oc_path=$(grep -oE '`[^`]+`' <<<"$_oc_line" | head -1 | tr -d '`') || _oc_path=''
+    [ -n "$_oc_path" ] || continue
+    _oc_rest=$(sed -E 's/`[^`]*`//g' <<<"$_oc_line")
+    if grep -qiE "$OC_REF_PATTERN" <<<"$_oc_rest"; then
+        continue
+    fi
+    # The exempt list anchors on repo-relative paths: drop a ./, $REPO_ROOT/ or ~/ lead
+    # first, so `./bin/foo` reads as tooling (~/.claude/... is never a site file).
+    _oc_path=$(sed -E 's#^(\./|\$\{?REPO_ROOT\}?/|~/)+##' <<<"$_oc_path")
+    oc_paths+=("$(cf_normalise_path "$_oc_path")")
+done < <(cf_section "$PLAN_FILE" | grep -E "$CF_LINE_PATTERN" || true)
+if [ "${#oc_paths[@]}" -gt 0 ]; then
+    oc_skip=0
+    oc_needs_rc=0
+    "$REPO_ROOT/bin/outcome-verdict" needs "${oc_paths[@]}" >/dev/null 2>&1 || oc_needs_rc=$?
+    if [ "$oc_needs_rc" -eq 3 ]; then oc_skip=1; fi
+    if [ "$oc_skip" -eq 0 ]; then
+        oc_first=""
+        for _oc_p in "${oc_paths[@]}"; do
+            _oc_rc=0
+            "$REPO_ROOT/bin/outcome-verdict" needs "$_oc_p" >/dev/null 2>&1 || _oc_rc=$?
+            if [ "$_oc_rc" -ne 3 ]; then oc_first="$_oc_p"; break; fi
+        done
+        oc_lines=$(awk '
+            /^[[:space:]]*(```|~~~)/ { infence = !infence; next }
+            infence { next }
+            /^##[[:space:]]/ { insec = ($0 ~ /^##[[:space:]]+Outcome[[:space:]]*$/); next }
+            insec && /^\*\*Outcome:\*\* / { print }
+        ' "$PLAN_FILE")
+        if [ -z "$oc_lines" ]; then oc_count=0; else oc_count=$(grep -c '' <<<"$oc_lines"); fi
+        if [ "$oc_count" -ne 1 ]; then
+            viol "[OC] behavior plan (${oc_first:-${oc_paths[0]}}) needs one **Outcome:** line under ## Outcome: what a user or the commissioner does and the result they get (found $oc_count)"
+        else
+            oc_text=$(sed -E 's/^\*\*Outcome:\*\*[[:space:]]*//; s/[[:space:]]+$//' <<<"$oc_lines")
+            oc_looks=$(grep -oiE "(^|[^[:alnum:]_])($OC_LOOKS_ERE)([^[:alnum:]_]|$)" <<<"$oc_text" \
+                | head -1 | sed -E 's/^[^[:alnum:]_]+//; s/[^[:alnum:]_]+$//') || oc_looks=''
+            if [ -n "$oc_looks" ]; then
+                viol "[OC] outcome line asks only about looks: $oc_looks — write what a user or the commissioner does and the result they get; put a looks question in its own Truly-manual row or the Decision line"
+            elif [ "${#oc_text}" -lt 30 ] || grep -qiE '^(TBD|TODO|N/?A|none)([^[:alnum:]_]|$)' <<<"$oc_text"; then
+                viol "[OC] outcome line too short or a placeholder — write what a user or the commissioner does and the result they get"
+            fi
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Gate K: autonomy-contract frontmatter well-formed and paired.
 # ---------------------------------------------------------------------------
 # Delegates to bin/lib/plan-autonomy-contract, which BOTH this gate and the

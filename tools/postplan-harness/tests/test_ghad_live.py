@@ -28,6 +28,7 @@ case "$1 $2" in
     if [ "$3" = "--json" ] || [ "$4" = "--json" ]; then
       case "$*" in
         *"-q .state"*) echo "MERGED" ;;
+        *"--jq .headRefOid"*) echo "0123456789abcdef0123456789abcdef01234567" ;;
         *"--json comments"*) echo '{"comments":[{"body":"<!-- pr-ready-verdict -->"}]}' ;;
         *) echo '{"number":123,"title":"chore: t","body":"b","headRefOid":"abc","labels":[{"name":"x"}],"state":"OPEN"}' ;;
       esac
@@ -97,12 +98,28 @@ def test_every_mutation_is_allowlisted(shim, tmp_path):
     allowed = ("pr create", "pr edit", "pr comment", "pr merge", "pr view",
                "pr list", "pr diff", "repo view", "api repos/o/r/pulls/123/reviews",
                "api repos/{owner}/{repo}/issues/123/comments",
-               "api --method PATCH repos/{owner}/{repo}/issues/comments/")
+               "api --method PATCH repos/{owner}/{repo}/issues/comments/",
+               "api repos/{owner}/{repo}/pulls/123/files")
     for c in calls(shim):
         assert c.startswith(allowed), f"non-allowlisted gh call: {c}"
     assert {a["action"] for a in gh.actions()} == {
         "pr_create", "pr_edit_body", "pr_comment", "pr_review_findings",
         "pr_merge_auto", "label_add", "pr_sticky_verdict"}
+
+
+def test_outcome_verdict_post_records_through_the_live_adapter(shim, tmp_path, monkeypatch):
+    """The live post reaches record(): an unregistered mutation name raised AssertionError
+    after the comment landed, on every real run (ADR-0336)."""
+    from harness import outcome_verdict
+    posted = []
+    monkeypatch.setattr(outcome_verdict, "upsert_comment",
+                        lambda pr, body: posted.append((pr, body)) or 987)
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    assert gh.pr_outcome_verdict(123, "verdict body") == "987"
+    assert posted == [(123, "verdict body")]
+    acts = gh.actions()
+    assert [a["action"] for a in acts] == ["pr_outcome_verdict"]
+    assert acts[0]["executed"] is True and acts[0]["pr"] == 123
 
 
 def test_review_findings_degrade_to_comment_on_api_422(shim, tmp_path, monkeypatch):

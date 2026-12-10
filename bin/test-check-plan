@@ -449,6 +449,85 @@ fi
 [ "$TCP_ONLY" != gateCR ] || h_done
 
 # ---------------------------------------------------------------------------
+# Gate [OC]: a behavior plan carries one **Outcome:** line under ## Outcome,
+# and the line is not about looks. Case oc_pr4642_replay_fails replays the PR
+# 4642 Decision line. Placed ahead of the gate13 guard so
+# `bin/test-check-plan gateOC` runs these cases alone.
+# ---------------------------------------------------------------------------
+if [ -z "$TCP_ONLY" ] || [ "$TCP_ONLY" = gateOC ]; then
+assert_viol "oc_looks_only_fails" 1 "[OC] outcome line asks only about looks" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Standings/StandingsView.php` (edit)
+
+## Outcome
+**Outcome:** The standings page looks right to you after the change ships
+'
+assert_viol "oc_outcome_passes" 0 "[OC]" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Standings/StandingsView.php` (edit)
+
+## Outcome
+**Outcome:** A visitor opens Standings and sees every team with its win-loss record and games back
+'
+assert_viol "oc_docs_only_passes" 0 "[OC]" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/docs/decisions/0001-x.md` (edit)
+- `bin/check-plan` (edit)
+'
+assert_viol "oc_prefixed_tooling_paths_pass" 0 "[OC]" "$FM$CF_MATRIX"'
+## Critical Files
+- `./bin/check-plan` (edit)
+- `$REPO_ROOT/tools/postplan-harness/runner.py` (edit)
+- `${REPO_ROOT}/bin/lib/outcome-exempt.txt` (edit)
+- `~/.claude/hooks/plan-gate-edit.sh` (edit)
+'
+assert_viol "oc_prefixed_behavior_path_still_fails" 1 "[OC] behavior plan (ibl5/classes/Trade/TradeService.php)" "$FM$CF_MATRIX"'
+## Critical Files
+- `./ibl5/classes/Trade/TradeService.php` (edit)
+'
+assert_viol "oc_pr4642_replay_fails" 1 "[OC] outcome line asks only about looks" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Offseason/OffseasonChecklistController.php` (edit)
+
+## Outcome
+**Outcome:** Merge if the offseason checklist page looks right to you in the PR screenshot
+'
+assert_viol "oc_mixed_line_fails" 1 "[OC] outcome line asks only about looks" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Offseason/OffseasonChecklistController.php` (edit)
+
+## Outcome
+**Outcome:** the commissioner clicks Advance and the page looks right
+'
+assert_viol "oc_missing_section_fails" 1 "[OC] behavior plan (ibl5/classes/Trade/TradeService.php) needs one **Outcome:** line" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+'
+assert_viol "oc_reference_only_passes" 0 "[OC]" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (edit)
+- `ibl5/classes/Trade/TradeService.php` (reference)
+'
+assert_viol "oc_fenced_line_does_not_count" 1 "[OC] behavior plan" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+```
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+```
+'
+assert_viol "oc_placeholder_fails" 1 "[OC] outcome line too short or a placeholder" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (conditional)
+
+## Outcome
+**Outcome:** TBD
+'
+fi
+[ "$TCP_ONLY" != gateOC ] || h_done
+
+# ---------------------------------------------------------------------------
 # Gate [HC]: How column after the location column. Placed ahead of the gate13
 # guard so `bin/test-check-plan gateHC` runs these cases alone.
 # ---------------------------------------------------------------------------
@@ -3295,6 +3374,9 @@ assert "[W]-clean-pass" 0 "$FM_OPUS
 
 Rename the setting in config.php.
 
+## Outcome
+**Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+
 ## Critical Files
 
 - \`config.php\`
@@ -3313,6 +3395,9 @@ assert "[W]-sweep-verb-advisory" 0 "$FM_OPUS
 
 Update all call sites of \`legacyHelper()\` to use \`newHelper()\` in all PHP files.
 
+## Outcome
+**Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+
 ## Critical Files
 
 - \`src/Service/OldService.php\`
@@ -3329,6 +3414,9 @@ _body="$FM_OPUS
 **Tier:** self
 
 Update all call sites of \`legacyHelper()\` to use \`newHelper()\` in all PHP files.
+
+## Outcome
+**Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
 
 ## Critical Files
 
@@ -3617,6 +3705,9 @@ assert_viol "cf-absolute-path-worktree-rejected" 1 '[F]' "$FM$CF_MATRIX"'
 '
 
 assert_viol "cf-relative-path-accepted" 0 '[F]' "$FM$CF_MATRIX"'
+## Outcome
+**Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+
 ## Critical Files
 
 - `ibl5/classes/Foo.php`
@@ -5155,6 +5246,9 @@ assert_viol "gateBX-exact-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 
 # An ibl5/-prefixed Critical Files entry still excuses the missing bin/foo.
 assert_viol "gateBX-ibl5-prefixed-path-in-critical-files-ok" 0 '[BX]' "$FM"'
+## Outcome
+**Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+
 ## Critical Files
 
 - `ibl5/bin/foo` (NEW)
@@ -5169,6 +5263,9 @@ assert_viol "gateBX-ibl5-prefixed-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 # A variable prefix and a ./ prefix in Critical Files still excuse bin/foo.
 # (An absolute path would also excuse bin/foo here, but gate [F] flags it separately.)
 assert_viol "gateBX-var-prefix-path-in-critical-files-ok" 0 '[BX]' "$FM"'
+## Outcome
+**Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+
 ## Critical Files
 
 - `$REPO_ROOT/bin/foo` (NEW)
@@ -5181,6 +5278,9 @@ assert_viol "gateBX-var-prefix-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 '
 
 assert_viol "gateBX-dot-slash-path-in-critical-files-ok" 0 '[BX]' "$FM"'
+## Outcome
+**Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+
 ## Critical Files
 
 - `./bin/foo` (NEW)
@@ -5632,11 +5732,12 @@ _corpus_guard_ok() {
     # the plans it flags carry genuine plan-only negated greps (true positives).
     # Gate [CW] is the same: frozen plans shipped before prefire-verify ran their rows.
     # Gate [NC] is the same: frozen plans edit near-cap rules with no budget-cuts: line.
+    # Gate [OC] is the same: frozen plans predate the Outcome section.
     # The [H] missing-hold_trigger line is the same: frozen held plans predate the key.
     _cgo_other="$(printf '%s\n' "$_cgo_out" | awk '
         /^check-plan: violations in /{v=1; next}
         /^check-plan: /{v=0}
-        v && /^\[/ && !/^\[E\]/ && !/^\[AB\]/ && !/^\[CW\]/ && !/^\[NC\]/ && !/^\[V\].*unbalanced backtick after Phase 5\.0 strip/ && !/^\[V\].*does not parse as shell after Phase 5\.0 strip/ && !/^\[V\].*a bare bin\/fixtures\/ file path/ && !/^\[F\] ## Critical Files entry has an absolute path/ && !/^\[H\].*no non-empty hold_trigger:/ {print}')"
+        v && /^\[/ && !/^\[E\]/ && !/^\[AB\]/ && !/^\[CW\]/ && !/^\[NC\]/ && !/^\[OC\]/ && !/^\[V\].*unbalanced backtick after Phase 5\.0 strip/ && !/^\[V\].*does not parse as shell after Phase 5\.0 strip/ && !/^\[V\].*a bare bin\/fixtures\/ file path/ && !/^\[F\] ## Critical Files entry has an absolute path/ && !/^\[H\].*no non-empty hold_trigger:/ {print}')"
     _cgo_dvio="$(printf '%s\n' "$_cgo_out" | awk '
         /^check-plan: violations in /{v=1; next}
         /^check-plan: /{v=0}
@@ -6972,6 +7073,9 @@ assert_viol "AB-fail-timing-case" 1 '[AB]' "$AB_BASE"'
 assert_viol "AB-pass-critical-files" 0 '[AB]' "$AB_BASE"'
 | 1 | '"$AB_WHAT"' | CLI-executable | post-impl | `! grep -rq bgcolor2 ibl5/modules && bin/test-ab-new # (wired in this PR)` |
 '"$AB_NOTE"'
+
+## Outcome
+**Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
 
 ## Critical Files
 

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Usage: bin/outcome-verdict <state|post|needs> [args]
+# Reads, posts and classifies the outcome verdict comment on a PR.
+# ---
+#   state --pr N --head SHA [--json]        exit 0 only for Works on SHA, 1 otherwise
+#   state --comment-file F --head SHA       same, for one local comment body
+#   post  --pr N --file F                   post or update the sticky verdict comment
+#   needs PATH...                           exit 0 when the paths need an outcome line,
+#                                           3 when not; callers treat any code but 3 as needed
+# The parser is tools/postplan-harness/harness/outcome_verdict.py; nothing else reads the format.
+#
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+case "${1:-}" in
+    -h|--help) sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONPATH="$root/tools/postplan-harness${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+exec python3 -m harness.outcome_verdict "$@"

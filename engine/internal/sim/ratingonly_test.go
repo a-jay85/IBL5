@@ -17,6 +17,7 @@ func websiteBundle(t *testing.T) bundle.Bundle {
 	}
 	for i := range b.Players {
 		b.Players[i].Stamina = 30
+		b.Players[i].AST = 40
 	}
 	return b
 }
@@ -27,19 +28,28 @@ func websiteBundle(t *testing.T) bundle.Bundle {
 func TestRatingOnlyBundle_BlocksInjuriesFreeThrows(t *testing.T) {
 	const games = 400
 	b := websiteBundle(t)
-	var blk, inj, ftm, fta int
+	var blk, ast, inj, ftm, fta int
 	for g := uint64(0); g < games; g++ {
 		for _, gr := range Simulate(b, foulRateSeed+g).Games {
 			for _, p := range gr.PlayerBoxes {
 				blk += p.GameBLK
+				ast += p.GameAST
 				ftm += p.GameFTM
 				fta += p.GameFTA
 			}
 			inj += len(gr.Injuries)
+			for _, e := range gr.Events {
+				if e.Clock < 0 {
+					t.Fatalf("seed %d: %s event in period %d at clock %d", foulRateSeed+g, e.Kind, e.Period, e.Clock)
+				}
+			}
 		}
 	}
 	blkPer, injPer := float64(blk)/games, float64(inj)/games
 	ft := float64(ftm) / float64(fta)
+	if a := float64(ast) / games; a < 20 || a > 80 {
+		t.Errorf("assists per game = %.2f, want 20 to 80", a)
+	}
 	t.Logf("blk/game %.2f inj/game %.3f ft %.3f (%d FTA)", blkPer, injPer, ft, fta)
 	if blkPer < 5 || blkPer > 20 {
 		t.Errorf("blocks per game = %.2f, want 5 to 20", blkPer)
@@ -54,8 +64,8 @@ func TestRatingOnlyBundle_BlocksInjuriesFreeThrows(t *testing.T) {
 
 func TestWithRatingStandIns(t *testing.T) {
 	in := bundle.Bundle{Players: []bundle.Player{
-		{PID: 1, BLK: 50, Stamina: 30, DCMinutes: 30, Skill: 3, Talent: 3},
-		{PID: 2, BLK: 0, Stamina: 2},
+		{PID: 1, Foul: 90, AST: 60, DCSFDepth: 1, BLK: 50, Stamina: 30, DCMinutes: 30, Skill: 3, Talent: 3},
+		{PID: 2, Pos: "C", BLK: 0, Stamina: 2},
 	}}
 	before := append([]bundle.Player(nil), in.Players...)
 	out := withRatingStandIns(in)
@@ -74,6 +84,18 @@ func TestWithRatingStandIns(t *testing.T) {
 	}
 	if a, b := out.Players[0].DCMinutes, out.Players[1].DCMinutes; a != 30 || b != 2 {
 		t.Errorf("DCMinutes = %d and %d, want the target 30 and the stamina 2", a, b)
+	}
+	if got := out.LeagueAST48ByPos; got[3] != out.Players[0].DefAST48 || got[5] != out.Players[1].DefAST48 || got[1] != 0 {
+		t.Errorf("LeagueAST48ByPos = %v, want each slot's own player", got)
+	}
+	if a, b := out.Players[0].DF0, out.Players[1].DF0; a >= b || a <= 0 {
+		t.Errorf("DF0 = %v and %v, want the higher foul rating lower", a, b)
+	}
+	if a, b := out.Players[0].DefAST48, out.Players[1].DefAST48; a <= b || b <= 0 {
+		t.Errorf("DefAST48 = %v and %v, want the higher AST rating higher", a, b)
+	}
+	if a, b := out.Players[0].Pos, out.Players[1].Pos; a != "SF" || b != "C" {
+		t.Errorf("Pos = %q and %q, want the depth slot SF and the given C", a, b)
 	}
 	for _, p := range out.Players {
 		if p.DF8 < 2 || p.DF8 > 5 {

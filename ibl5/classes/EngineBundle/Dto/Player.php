@@ -13,19 +13,19 @@ namespace EngineBundle\Dto;
  * and (c) the columns the repository SELECTs. They match 1:1 — no translation —
  * which is the whole point of PR2's contract design.
  *
- * Every field is an int except `name`. Narrowing in {@see Player::fromRow()}
+ * Every field is an int except `name` and `pos`. Narrowing in {@see Player::fromRow()}
  * guarantees ints serialize as JSON numbers (the Go struct expects numbers).
  */
 final class Player
 {
     /**
-     * The 44 contract fields, in Go-struct order. Column name == JSON key.
-     * (3 identity + 8 ODPT + 13 main ratings + 8 attributes + 12 depth.)
+     * The 45 contract fields, in Go-struct order. Column name == JSON key.
+     * (4 identity + 8 ODPT + 13 main ratings + 8 attributes + 12 depth.)
      *
      * @var list<string>
      */
     public const FIELDS = [
-        'pid', 'name', 'teamid',
+        'pid', 'name', 'teamid', 'pos',
         // ODPT ratings (1-9)
         'oo', 'od', 'r_drive_off', 'dd', 'po', 'pd', 'r_trans_off', 'td',
         // Main ratings (0-99)
@@ -38,11 +38,11 @@ final class Player
         'dc_can_play_in_game', 'dc_of', 'dc_df', 'dc_oi', 'dc_di', 'dc_bh',
     ];
 
-    /** The only non-integer field. */
-    private const STRING_FIELDS = ['name'];
+    /** The non-integer fields. */
+    private const STRING_FIELDS = ['name', 'pos'];
 
     /**
-     * @param array<string, int|string> $fields keyed by {@see Player::FIELDS}; ints for all but `name`
+     * @param array<string, int|string> $fields keyed by {@see Player::FIELDS}; ints for all but `name` and `pos`
      */
     public function __construct(public readonly array $fields)
     {

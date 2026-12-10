@@ -69,13 +69,13 @@ class BundleSerializerTest extends TestCase
 
         // Exact contract: same keys, same order, nothing extra, nothing missing.
         self::assertSame(Player::FIELDS, array_keys($players[0]));
-        // 3 identity + 8 ODPT + 13 main ratings + 8 attributes + 12 depth = 44.
-        self::assertCount(44, Player::FIELDS);
+        // 4 identity + 8 ODPT + 13 main ratings + 8 attributes + 12 depth = 45.
+        self::assertCount(45, Player::FIELDS);
     }
 
     public function testPlayerScalarTypesMatchContract(): void
     {
-        $decoded = $this->serializeAndDecode(['pid' => 101, 'teamid' => 3, 'oo' => 7, 'dc_minutes' => 34]);
+        $decoded = $this->serializeAndDecode(['pid' => 101, 'pos' => 'PG', 'teamid' => 3, 'oo' => 7, 'dc_minutes' => 34]);
         /** @var list<array<string, mixed>> $players */
         $players = $decoded['players'];
         $p = $players[0];
@@ -87,6 +87,7 @@ class BundleSerializerTest extends TestCase
         self::assertIsString($p['name']);
         self::assertSame(101, $p['pid']);
         self::assertSame('Test Player', $p['name']);
+        self::assertSame('PG', $p['pos']);
     }
 
     public function testTeamKeysMatchContract(): void
@@ -114,7 +115,7 @@ class BundleSerializerTest extends TestCase
     }
 
     /**
-     * Negative: a player row missing some fields must still emit all 44 contract
+     * Negative: a player row missing some fields must still emit all 45 contract
      * keys (defaulted), never a silently-dropped key that would break the contract.
      */
     public function testMissingPlayerFieldsStillEmitAllContractKeys(): void

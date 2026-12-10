@@ -653,6 +653,30 @@ func TestTradeHealsMarksEachDatesLastGame(t *testing.T) {
 	}
 }
 
+// Two teams meet again at the same place, so the date picks the entry.
+func TestRepeatMatchupUsesItsDate(t *testing.T) {
+	sched := []backup.SchGame{
+		{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 2},
+		{VisitorTeamID: 3, HomeTeamID: 4, Month: 11, Day: 3},
+		{VisitorTeamID: 1, HomeTeamID: 2, Month: 1, Day: 24},
+	}
+	b := bundle.Bundle{Schedule: []bundle.Game{
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "11-02"},
+		{VisitorTeamID: 3, HomeTeamID: 4, Date: "11-03"},
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "01-24"},
+	}}
+	for date, want := range map[string]int{"11-02": 0, "01-24": 2, "05-05": 0} {
+		day := []backup.ScoGame{{VisitorTeamID: 1, HomeTeamID: 2, Date: date}}
+		idx, err := matchSchedule(b, day)
+		if err != nil || idx[0] != want {
+			t.Errorf("%s: schedule entry %v (err %v), want %d", date, idx, err, want)
+		}
+		if got := tradeHeals(sched, day); got[0] != want+1 {
+			t.Errorf("%s: heals %d, want %d", date, got[0], want+1)
+		}
+	}
+}
+
 // leagueBundle is the fixture bundle with its players on league records, so
 // the between-games injury rolls see them.
 func leagueBundle(t *testing.T) bundle.Bundle {

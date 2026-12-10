@@ -64,11 +64,9 @@ func foulDefenderRoll(raw int, total float64) float64 {
 
 // foulDefenderRate is the per-48 foul rate the defender pick weighs: JSB's
 // +0xDF0, the Confidence-projected (PF − TOV/10)/MIN×48 the bundle carries as
-// DF0, or 0 with no real-life minutes.
+// DF0. The bundle builder leaves DF0 at 0 with no real-life minutes, and a
+// rating-only bundle takes it from the foul rating (withRatingStandIns).
 func foulDefenderRate(p bundle.Player) float64 {
-	if p.RealLifeMIN <= 0 {
-		return 0
-	}
 	return p.DF0
 }
 

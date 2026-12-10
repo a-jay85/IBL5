@@ -412,17 +412,24 @@ func writeCarried(path string, records *sim.EnergyRecords, st practiceState) err
 	return writeJSON(path, fields)
 }
 
-// matchSchedule maps each day game to the earliest unused schedule entry with
-// the same visitor and home team ids.
+// matchSchedule maps each day game to the unused schedule entry with the same
+// visitor and home team ids and the same date. A game whose date is in no such
+// entry takes the earliest one.
 func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 	used := make([]bool, len(b.Schedule))
 	idx := make([]int, len(day))
 	for k, sg := range day {
 		found := -1
 		for i, g := range b.Schedule {
-			if !used[i] && g.VisitorTeamID == sg.VisitorTeamID && g.HomeTeamID == sg.HomeTeamID {
+			if used[i] || g.VisitorTeamID != sg.VisitorTeamID || g.HomeTeamID != sg.HomeTeamID {
+				continue
+			}
+			if g.Date == sg.Date {
 				found = i
 				break
+			}
+			if found < 0 {
+				found = i
 			}
 		}
 		if found < 0 {
@@ -440,7 +447,9 @@ func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 // game gets 0, and so does a game that sched lists as played or not at all.
 //
 // sched and the .plr come from the same save, so every date from the first
-// unplayed one up to the game's own has healed one game since that save.
+// unplayed one up to the game's own has healed one game since that save. Two
+// teams can meet again at the same place, so the game's date picks the entry. A
+// game whose date is in no entry takes the earliest one.
 func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	left := make([]backup.SchGame, 0, len(sched))
 	for _, g := range sched {
@@ -453,7 +462,7 @@ func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	heals := make([]int, len(day))
 	used := make([]bool, len(left))
 	for k, sg := range day {
-		dates := 0
+		dates, found, foundDates := 0, -1, 0
 		for i, g := range left {
 			if i == 0 || !sameDate(i-1, i) {
 				dates++
@@ -461,11 +470,20 @@ func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 			if used[i] || g.VisitorTeamID != sg.VisitorTeamID || g.HomeTeamID != sg.HomeTeamID {
 				continue
 			}
-			used[i] = true
-			if i == len(left)-1 || !sameDate(i, i+1) {
-				heals[k] = dates
+			onDate := fmt.Sprintf("%02d-%02d", g.Month, g.Day) == sg.Date
+			if onDate || found < 0 {
+				found, foundDates = i, dates
 			}
-			break
+			if onDate {
+				break
+			}
+		}
+		if found < 0 {
+			continue
+		}
+		used[found] = true
+		if found == len(left)-1 || !sameDate(found, found+1) {
+			heals[k] = foundDates
 		}
 	}
 	return heals

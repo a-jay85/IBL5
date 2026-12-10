@@ -41,12 +41,12 @@ const (
 // errSubSweepBenchScan and errSubSweepSwap mark the two tails that follow a
 // team's five slots. Neither draws, so subSweep finishes every slot's draws
 // before it returns either error. The bench scan, for a slot no candidate could
-// fill, is not ported: it reads player positions. The position swap, which runs
-// after the bench scan or under the blowout flag, is sweepPositionSwap. It
-// reads per-player ratings that capture pl-0035 does not log, so subSweep
-// leaves it to the caller.
+// fill, is teamState.benchScan. It reads the full roster, which subSweep does
+// not take. The position swap, which runs after the bench scan or under the
+// blowout flag, is sweepPositionSwap. It reads per-player ratings that capture
+// pl-0035 does not log. subSweep leaves both to the caller.
 var (
-	errSubSweepBenchScan = errors.New("sim: sweep left a slot empty; the bench scan is not ported")
+	errSubSweepBenchScan = errors.New("sim: sweep left a slot empty; the caller must run the bench scan")
 	errSubSweepSwap      = errors.New("sim: blowout flag set; the caller must run the position swap")
 )
 

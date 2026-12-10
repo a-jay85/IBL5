@@ -167,9 +167,10 @@ func ladderFlagWord(f bool) int {
 // it does nothing before the ladder is built. The blowout flag carries over to
 // the next sweep. Each team's picks go on the floor slot by slot.
 //
-// Under the blowout flag each team's picks go through the position swap first.
-// The bench scan is not ported: a slot it would fill keeps its current player,
-// and that team's picks stand without the swap.
+// A slot the sweep left empty goes to the bench scan. A team's picks then go
+// through the position swap when the blowout flag is set, or when the sweep
+// left slot 5 empty. JSB clears its empty-slot mark before each slot, so only
+// slot 5's reaches the swap test.
 func (gs *gameState) runSubSweep(period, clock int) {
 	if gs.subSweepTrace != nil {
 		gs.subSweepTrace(period, clock)
@@ -184,16 +185,55 @@ func (gs *gameState) runSubSweep(period, clock int) {
 	}
 	gs.garbage = res.Garbage
 	for t, ts := range gs.sweepTeams {
-		if res.Garbage {
+		lastEmpty := res.Picks[t][4] == 0
+		for slot := range res.Picks[t] {
+			if res.Picks[t][slot] == 0 {
+				res.Picks[t][slot] = ts.benchScan(res.Picks[t], gs.subLadder.at(t+1, slot+1))
+			}
+		}
+		if res.Garbage || lastEmpty {
 			res.Picks[t] = ts.swapPicks(res.Picks[t])
 		}
 		ts.applySweepPicks(res.Picks[t], period, clock, gs.emit)
 	}
 }
 
+// benchScan ports the first two passes of the sweep's bench scan (0x4dfcf6 to
+// 0x4dffa5), which fills a slot no ladder candidate could take. It draws
+// nothing. The first pass takes the last player in roster order who is on the
+// slot's ladder, not picked yet, and short of six fouls. The second drops the
+// ladder test. It returns 0 when neither finds anyone; JSB's third pass, which
+// refills all five slots, is not ported.
+//
+// JSB passes over a player hurt for four games or more. The engine's live mark
+// holds no length, so the scan passes over every player hurt this game.
+func (t *teamState) benchScan(picks [5]int, rec *[ladderEntries]ladderEntry) int {
+	onLadder := map[int]bool{}
+	for _, e := range rec {
+		onLadder[e.Cand] = true
+	}
+	taken := map[int]bool{}
+	for _, pid := range picks {
+		taken[pid] = true
+	}
+	ladderPick, anyPick := 0, 0
+	for _, p := range t.roster {
+		if p.Name == "" || taken[p.PID] || t.fouls[p.PID] >= subSweepFoulOut || t.injured[p.PID] {
+			continue
+		}
+		anyPick = p.PID
+		if onLadder[p.PID] {
+			ladderPick = p.PID
+		}
+	}
+	if ladderPick != 0 {
+		return ladderPick
+	}
+	return anyPick
+}
+
 // swapPicks runs the position swap on one team's picks. A team with an empty
-// slot keeps its picks: JSB fills the slot first with the bench scan, which is
-// not ported.
+// slot keeps its picks.
 func (t *teamState) swapPicks(picks [5]int) [5]int {
 	var ps [5]bundle.Player
 	for i, pid := range picks {

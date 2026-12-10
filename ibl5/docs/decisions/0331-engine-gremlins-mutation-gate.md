@@ -85,4 +85,4 @@ Calibrate run, 2026-12-09, after the new tests: 553 killed, 47 lived, 1 not cove
 
 ## Addendum: superseded by ADR-0338 (2026-12-09)
 
-[ADR-0338](0338-engine-tests-replay-first.md) removed this gate, its files and the coverage floor until the Go engine matches JSB, and commit e3cbb468d still holds every deleted file. ADR-0338 lists the restore steps.
+[ADR-0338](0338-engine-tests-replay-first.md) removed this gate, its files and the coverage floor until the Go engine matches JSB, and commits e3cbb468d and 7099a59b4 still hold the deleted files. ADR-0338 lists the restore steps.

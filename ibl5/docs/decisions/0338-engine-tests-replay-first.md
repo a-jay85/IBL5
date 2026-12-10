@@ -38,7 +38,7 @@ last_verified: 2026-12-09
 
 ## Consequences
 
-- Positive: parity fixes edit no synthetic tests.
+- Positive: parity fixes no longer have to edit tests written to kill mutants.
 - Positive: CI drops the per-PR Gremlins job (45-minute timeout) and the weekly run.
 - Negative: a game-code regression that the replay misses can reach master until parity.
 - Negative: coverage of the measuring tools is no longer gated.

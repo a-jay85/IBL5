@@ -537,6 +537,11 @@ MC_NUM=""; MC_TYPE=""; MC_TIME=""; MC_LOC=""; MC_PIPES=0
 # row is screenshot-reviewable on the open PR (ADR-0126), so [Q] demands a vr:
 # cell and [PM] refuses the post-merge: marker.
 _LOOKFEEL_LEX='(look|feel|visual|appearance|layout|spacing|alignment|legible|readable|styl|design|renders?|\bui\b|\bux\b)'
+# Gate [Q] media signals. A motion word asks the vr: cell for motion=; a What cell
+# naming exactly one CSS selector asks for closeup=. "flash" and bare "transition"
+# are left out: a flash message and a season transition are stills.
+_MOTION_LEX='\b(animat(e|es|ed|ion|ions|ing)|fades? (in|out)|fade-(in|out)|fading|hover fade|font-display|font (swap|load)|pops? in|popping in|flicker)'
+_SELECTOR_TOK='(^|[^a-z0-9.])[.#][a-z][a-z0-9_-]*[a-z0-9]'
 # Gate [Q] seed-state check (backlog#1818). A vr: cell whose url= module the CI
 # seed keeps closed never renders its anchor, so the CI capture times out.
 # bin/lib/vr-closed-modules.tsv maps Module<TAB>SettingKey<TAB>ClosedValue; the
@@ -814,7 +819,42 @@ while IFS= read -r row; do
                     if [ -z "$_vrbad" ] && grep -qE '(^|;)[[:space:]]*hover=[[:space:]`]*(;|$)' <<< "$_vr"; then
                         _vrbad="empty hover= (give a CSS selector)"
                     fi
+                    # Mirrors parseVrCell in ibl5/tests/e2e/vr-manual-rows.ts, which rejects these.
+                    for _vrkey in closeup click; do
+                        if [ -z "$_vrbad" ] && grep -qE "(^|;)[[:space:]]*${_vrkey}=[[:space:]\`]*(;|\$)" <<< "$_vr"; then
+                            _vrbad="empty ${_vrkey}= (give a CSS selector)"
+                        fi
+                    done
+                    for _vrkey in hover click; do
+                        if [ -z "$_vrbad" ] && grep -qE "(^|;)[[:space:]]*motion=${_vrkey}[[:space:]\`]*(;|\$)" <<< "$_vr" \
+                            && ! grep -qE "(^|;)[[:space:]]*${_vrkey}=" <<< "$_vr"; then
+                            _vrbad="motion=${_vrkey} needs ${_vrkey}=<selector>"
+                        fi
+                    done
+                    if [ -z "$_vrbad" ] && grep -qE '(^|;)[[:space:]]*click=' <<< "$_vr" \
+                        && ! grep -qE '(^|;)[[:space:]]*motion=click([[:space:];`]|$)' <<< "$_vr"; then
+                        _vrbad="click= needs motion=click"
+                    fi
                     [ -z "$_vrbad" ] || viol "[Q] malformed vr: cell — ${_vrbad}: ${row}"
+                    # Motion: a row about something that moves or loads over time
+                    # needs a recording, not a still.
+                    _motion_hit="$(grep -oE "$_MOTION_LEX" <<< "$what_low")" || _motion_hit=""
+                    if [ -n "$_motion_hit" ] && ! grep -qF 'motion=' <<< "$MC_LOC"; then
+                        viol "[Q] row describes motion (${_motion_hit%%$'\n'*}): add motion=load|hover|click to its vr: cell so CI records it: ${row}"
+                    fi
+                    # Close-up: exactly one named selector means a one-element row.
+                    # Two or more mean a layout row. Pure hex colours do not count.
+                    _sel_toks="$(grep -oE "$_SELECTOR_TOK" <<< "$what_low" \
+                        | sed -E 's/^[^.#]//' | grep -vE '^#[0-9a-f]{3,8}$' | sort -u)" || _sel_toks=""
+                    if [ -n "$_sel_toks" ] && [[ "$_sel_toks" != *$'\n'* ]] \
+                        && ! grep -qF 'closeup=' <<< "$MC_LOC"; then
+                        viol "[Q] row is about one element (${_sel_toks}): add closeup=<selector> to its vr: cell: ${row}"
+                    fi
+                    # Mirrors MOTION_KINDS in ibl5/tests/e2e/vr-manual-rows.ts.
+                    if grep -qF 'motion=' <<< "$MC_LOC" \
+                        && ! grep -qE 'motion=(load|hover|click)([[:space:];`]|$)' <<< "$MC_LOC"; then
+                        viol "[Q] motion= must be load, hover or click: ${row}"
+                    fi
                     # Seed-state check (backlog#1818): no setup= clause can set an
                     # ibl_settings row today, so a closed module never renders,
                     # with or without setup=. Check every well-formed cell.

@@ -6,6 +6,7 @@ import {
   manualShotUrl,
   buildManualSection,
   setupStepsFor,
+  manualRowMarkup,
   type ManualRowResult,
 } from '../e2e/vr-manual-rows';
 import { readFileSync } from 'fs';
@@ -378,5 +379,116 @@ describe('manual-row setup runs on the after pass only', () => {
     const spec = readFileSync(resolve(__dirname, '../e2e/manual-rows.spec.ts'), 'utf-8');
     expect(spec).toContain('setupStepsFor(row, SIDE)');
     expect(spec).not.toMatch(/\brow\.setup\b/);
+  });
+});
+
+describe('vr: media keys', () => {
+  const BASE_CELL = 'vr: label=nav; role=anon; url=index.php';
+
+  it('parses the closeup, click and motion keys', () => {
+    const r = parseVrCell(`${BASE_CELL}; closeup=.ibl-badge; click=#pop; motion=click`);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.row.closeup).toBe('.ibl-badge');
+    expect(r.row.click).toBe('#pop');
+    expect(r.row.motion).toBe('click');
+  });
+
+  it('names the motion and closeup files', () => {
+    expect(manualShotFile('x', 'motion')).toBe('x.motion.mp4');
+    expect(manualShotFile('x', 'closeup')).toBe('x.closeup.png');
+    expect(manualShotFile('x', 'closeup.before')).toBe('x.closeup.before.png');
+    expect(manualShotFile('x', 'closeup.stack')).toBe('x.closeup.stack.png');
+  });
+
+  it('refuses a bad motion value', () => {
+    expect(parseVrCell(`${BASE_CELL}; motion=zoom`)).toEqual({
+      ok: false,
+      error: 'bad motion: zoom (want load|hover|click)',
+    });
+  });
+
+  it('refuses a bad motion case near-miss', () => {
+    expect(parseVrCell(`${BASE_CELL}; motion=Load`)).toEqual({
+      ok: false,
+      error: 'bad motion: Load (want load|hover|click)',
+    });
+  });
+
+  it('refuses an empty value for a media key', () => {
+    expect(parseVrCell(`${BASE_CELL}; closeup=`)).toEqual({
+      ok: false,
+      error: 'empty value for key: closeup',
+    });
+  });
+
+  it('refuses a duplicate media key', () => {
+    expect(parseVrCell(`${BASE_CELL}; motion=load; motion=load`)).toEqual({
+      ok: false,
+      error: 'duplicate key: motion',
+    });
+  });
+
+  it('motion=hover needs hover=', () => {
+    expect(parseVrCell(`${BASE_CELL}; motion=hover`)).toEqual({
+      ok: false,
+      error: 'motion=hover needs hover=<selector>',
+    });
+  });
+
+  it('motion=click needs click=', () => {
+    expect(parseVrCell(`${BASE_CELL}; motion=click`)).toEqual({
+      ok: false,
+      error: 'motion=click needs click=<selector>',
+    });
+  });
+
+  it('click= needs motion=click', () => {
+    expect(parseVrCell(`${BASE_CELL}; click=#pop; motion=load`)).toEqual({
+      ok: false,
+      error: 'click= needs motion=click',
+    });
+  });
+
+  it('adds no new keys to an old cell', () => {
+    const r = parseVrCell(BASE_CELL);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(Object.keys(r.row)).toEqual(['label', 'role', 'url', 'anchor', 'setup']);
+  });
+});
+
+describe('manualRowMarkup media', () => {
+  const ok: ManualRowResult = { label: 'x', row: '1', status: 'ok' };
+
+  it('media: puts the video link and close-up above the full-page markup', () => {
+    const md = manualRowMarkup({ ...ok, motionStatus: 'ok', closeupStatus: 'ok' }, PAGES_URL);
+    const video = md.indexOf(`[x.motion.mp4](${PAGES_URL}manual-rows/x.motion.mp4)`);
+    const crop = md.indexOf(`![x close-up](${PAGES_URL}manual-rows/x.closeup.stack.png)`);
+    const full = md.indexOf(`![x](${PAGES_URL}manual-rows/x.png)`);
+    expect(video).toBeGreaterThanOrEqual(0);
+    expect(crop).toBeGreaterThan(video);
+    expect(full).toBeGreaterThan(crop);
+  });
+
+  it('media: a failed video or close-up renders its reason and no media URL', () => {
+    const md = manualRowMarkup(
+      {
+        ...ok,
+        motionStatus: 'failed',
+        motionError: 'before: boom',
+        closeupStatus: 'failed',
+        closeupError: 'no comparison',
+      },
+      PAGES_URL
+    );
+    expect(md).toContain('motion failed: before: boom');
+    expect(md).toContain('close-up failed: no comparison');
+    expect(md).not.toContain('.mp4');
+    expect(md).not.toContain('closeup.stack.png');
+  });
+
+  it('media: a row with no media fields renders as before', () => {
+    expect(manualRowMarkup(ok, PAGES_URL)).toBe(`![x](${PAGES_URL}manual-rows/x.png)`);
   });
 });

@@ -375,6 +375,21 @@ jobs:
             "$PW_IMAGE" \
             npx playwright test --config=playwright.manual-rows.config.ts
 
+      # Records a delayed-font fixture page twice and composes the side-by-side video
+      # with the apt ffmpeg inside $PW_IMAGE, so an image bump that drops /usr/bin/ffmpeg
+      # or its hstack/overlay/libx264 fails here, loudly, on the amd64 runner.
+      # The job checks out the PR head, so a branch older than the config skips this.
+      - name: VR motion fixture check (ffmpeg in the Playwright image)
+        if: always() && github.event_name == 'pull_request' && hashFiles('ibl5/playwright.vr-motion.config.ts') != ''
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "${{ github.workspace }}/ibl5:/ibl5" \
+            -w /ibl5 \
+            -e "HOME=/tmp" \
+            "$PW_IMAGE" \
+            npx playwright test --config=playwright.vr-motion.config.ts
+
       # Before shots: a second PHP container serves a detached worktree of the PR's
       # base SHA against the same seeded DB, and the PR's own spec shoots it with
       # VR_MANUAL_SIDE=before (writes <label>.before.png, merges `beforeStatus`).
@@ -386,8 +401,10 @@ jobs:
       # read-only for www-data, so the base app's first log write (login_success)
       # threw and every login POST answered 500. A failed run prints an ::error::
       # and the base container's log so an after-only result is never silent.
+      # A refresh run (VR Refresh) does this too: its gallery is a new dir, so skipping
+      # the before pass there would replace every side-by-side and video with "no comparison".
       - name: Capture manual-row before screenshots on the base SHA
-        if: always() && github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
+        if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
         continue-on-error: true
         env:
           IBL_TEST_USER: ${{ secrets.IBL_TEST_USER || 'ci-e2e-user' }}
@@ -404,7 +421,7 @@ jobs:
             git worktree remove --force "$BASE" || true
           }
           trap cleanup EXIT
-          git worktree add --detach "$BASE" "${{ github.event.pull_request.base.sha }}"
+          git worktree add --detach "$BASE" "$VRCTX_BASE_SHA"
           git ls-files -z --others --ignored --exclude-standard --directory -- ibl5 \
             | grep -zvE '^ibl5/((node_modules|vr-[^/]*|test-results|playwright-report)/?$|logs/|themes/IBL/style/style\.css$)' \
             | rsync -a -r --from0 --files-from=- ./ "$BASE/"
@@ -508,6 +525,7 @@ jobs:
         run: |
           mkdir -p ibl5/vr-gallery/manual-rows
           cp -f ibl5/vr-manual-shots/*.png ibl5/vr-gallery/manual-rows/ 2>/dev/null || true
+          cp -f ibl5/vr-manual-shots/*.mp4 ibl5/vr-gallery/manual-rows/ 2>/dev/null || true
           # Side-by-side + stacked composites for rows with a base-SHA before (ADR-0181).
           bin/vr-review-comment \
             --manual-gallery=ibl5/vr-manual-rows.json \

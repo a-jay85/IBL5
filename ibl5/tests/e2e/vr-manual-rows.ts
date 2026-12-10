@@ -20,6 +20,9 @@ export type VrRole = 'anon' | 'regular' | 'admin';
 
 export type VrSetup = { method: string; path: string };
 
+export type MotionKind = 'load' | 'hover' | 'click';
+export const MOTION_KINDS: readonly MotionKind[] = ['load', 'hover', 'click'];
+
 export type ManualVrRow = {
   row: string;
   label: string;
@@ -28,6 +31,11 @@ export type ManualVrRow = {
   anchor: string;
   // CSS selector Playwright hovers after the anchor is visible and before the shot.
   hover?: string;
+  // Selector of the one element to crop into a labeled before/after close-up.
+  closeup?: string;
+  // Selector a motion=click recording clicks.
+  click?: string;
+  motion?: MotionKind;
   setup: VrSetup[];
 };
 
@@ -49,11 +57,16 @@ export type ManualRowResult = {
   beforeError?: string;
   // Set by `--compose-manual` once <label>.side.png / .stack.png are written.
   composed?: boolean;
+  // Final per-media outcome, rendered on its own line; never changes `status`.
+  closeupStatus?: ManualRowStatus;
+  closeupError?: string;
+  motionStatus?: ManualRowStatus;
+  motionError?: string;
 };
 
 const ROLES: readonly string[] = ['anon', 'regular', 'admin'];
 const METHODS: readonly string[] = ['GET', 'POST', 'DELETE'];
-const KNOWN_KEYS: readonly string[] = ['label', 'role', 'url', 'anchor', 'hover', 'setup'];
+const KNOWN_KEYS: readonly string[] = ['label', 'role', 'url', 'anchor', 'hover', 'setup', 'closeup', 'click', 'motion'];
 const LABEL_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SETUP_PREFIX = 'test-state.php?action=';
 
@@ -79,6 +92,9 @@ export function parseVrCell(raw: string): VrCellResult {
   let url: string | undefined;
   let anchor: string | undefined;
   let hover: string | undefined;
+  let closeup: string | undefined;
+  let click: string | undefined;
+  let motion: MotionKind | undefined;
 
   for (const rawPart of body.split(';')) {
     const part = rawPart.trim();
@@ -99,6 +115,18 @@ export function parseVrCell(raw: string): VrCellResult {
         if (value.length > 48) return { ok: false, error: `label longer than 48 chars: ${value}` };
         if (!LABEL_RE.test(value)) return { ok: false, error: `label is not a kebab slug: ${value}` };
         label = value;
+        break;
+      case 'closeup':
+        closeup = value;
+        break;
+      case 'click':
+        click = value;
+        break;
+      case 'motion':
+        if (!(MOTION_KINDS as readonly string[]).includes(value)) {
+          return { ok: false, error: `bad motion: ${value} (want load|hover|click)` };
+        }
+        motion = value as MotionKind;
         break;
       case 'role':
         if (!ROLES.includes(value)) return { ok: false, error: `bad role: ${value}` };
@@ -138,8 +166,15 @@ export function parseVrCell(raw: string): VrCellResult {
   if (role === undefined) return { ok: false, error: 'missing required key: role' };
   if (url === undefined) return { ok: false, error: 'missing required key: url' };
 
+  if (motion === 'hover' && hover === undefined) return { ok: false, error: 'motion=hover needs hover=<selector>' };
+  if (motion === 'click' && click === undefined) return { ok: false, error: 'motion=click needs click=<selector>' };
+  if (click !== undefined && motion !== 'click') return { ok: false, error: 'click= needs motion=click' };
+
   const row: ParsedVrCell = { label, role: role as VrRole, url, anchor: anchor ?? 'body', setup };
   if (hover !== undefined) row.hover = hover;
+  if (closeup !== undefined) row.closeup = closeup;
+  if (click !== undefined) row.click = click;
+  if (motion !== undefined) row.motion = motion;
   return { ok: true, row };
 }
 
@@ -194,7 +229,14 @@ export function parseManualBullets(body: string): { rows: ManualVrRow[]; errors:
 }
 
 export type ManualShotSide = 'before' | 'after';
-export type ManualShotFile = ManualShotSide | 'side' | 'stack';
+export type ManualShotFile =
+  | ManualShotSide
+  | 'side'
+  | 'stack'
+  | 'closeup'
+  | 'closeup.before'
+  | 'closeup.stack'
+  | 'motion';
 
 // The after pass runs first and the before pass reuses the same seeded DB, so
 // `setup` already holds when the before pass starts. Re-sending it would fail
@@ -205,15 +247,38 @@ export function setupStepsFor(row: Pick<ManualVrRow, 'setup'>, side: ManualShotS
 }
 
 // `before` is the base-SHA pass; `after` (the default) keeps today's filename;
-// `side` / `stack` are the composites `--compose-manual` writes.
+// `side` / `stack` are the composites `--compose-manual` writes. `closeup*` are
+// the element crops; `motion` is the one video (both sides, composed together).
 export function manualShotFile(label: string, side: ManualShotFile = 'after'): string {
-  return side === 'after' ? `${label}.png` : `${label}.${side}.png`;
+  if (side === 'after') return `${label}.png`;
+  if (side === 'motion') return `${label}.motion.mp4`;
+  return `${label}.${side}.png`;
 }
 
 // URL under the per-SHA Pages tree; mirrors newScreenUrl's slash-normalization.
 export function manualShotUrl(pagesUrl: string, label: string, side: ManualShotFile = 'after'): string {
   const base = pagesUrl.endsWith('/') ? pagesUrl : pagesUrl + '/';
   return `${base}manual-rows/${encodeURIComponent(manualShotFile(label, side))}`;
+}
+
+// Close-up and video lines, each followed by a blank line. They lead the row's
+// full-page markup. A media failure is its own line, never replaced by a still.
+function mediaLines(r: ManualRowResult, pagesUrl: string): string[] {
+  const lines: string[] = [];
+  if (r.motionStatus === 'ok') {
+    const url = manualShotUrl(pagesUrl, r.label, 'motion');
+    const name = manualShotFile(r.label, 'motion');
+    lines.push(`Video (half speed, Today left, With this change right): [${name}](${url})`, '');
+  } else if (r.motionStatus !== undefined) {
+    lines.push(`motion ${r.motionStatus}: ${r.motionError ?? 'no detail'}`, '');
+  }
+  if (r.closeupStatus === 'ok') {
+    lines.push('**Close-up** (Today above, New below)', '');
+    lines.push(`![${r.label} close-up](${manualShotUrl(pagesUrl, r.label, 'closeup.stack')})`, '');
+  } else if (r.closeupStatus !== undefined) {
+    lines.push(`close-up ${r.closeupStatus}: ${r.closeupError ?? 'no detail'}`, '');
+  }
+  return lines;
 }
 
 // One row's markup lines, each followed by a blank line. An `ok` row yields its
@@ -225,7 +290,7 @@ function manualRowLines(r: ManualRowResult, pagesUrl: string): string[] {
     const why = r.error ? `: ${r.error}` : '';
     return [`${r.status}${why}`, ''];
   }
-  const lines: string[] = [];
+  const lines: string[] = [...mediaLines(r, pagesUrl)];
   if (r.beforeStatus === 'ok' && r.composed === true) {
     const side = manualShotUrl(pagesUrl, r.label, 'side');
     const stack = manualShotUrl(pagesUrl, r.label, 'stack');

@@ -1391,6 +1391,12 @@ PR_TRIAGE_WTL="$FIX/wtl.txt" run_triage "$FIX" --card 310
 assert_match  "K7 visual url"                '^visual: https://a-jay85\.github\.io/IBL5/pr-310/index\.html$' "$OUT"
 assert_match  "K7 worktree path"             '^worktree: /wt/card$' "$OUT"
 
+# K7m: motion recording and close-up stack links both reach the visual line
+k_fixture 311
+jq -n '[{author_association:"NONE",body:"[x.motion.mp4](https://a-jay85.github.io/IBL5/pr-311/visual-review/manual-rows/x.motion.mp4)\n![x close-up](https://a-jay85.github.io/IBL5/pr-311/visual-review/manual-rows/x.closeup.stack.png)"}]' > "$FIX/comments-311.json"
+run_triage "$FIX" --card 311
+assert_match  "K7m visual media urls"        '^visual: https://a-jay85\.github\.io/IBL5/pr-311/visual-review/manual-rows/x\.closeup\.stack\.png https://a-jay85\.github\.io/IBL5/pr-311/visual-review/manual-rows/x\.motion\.mp4$' "$OUT"
+
 # K8: usage errors exit 2
 k_fixture 311
 run_triage "$FIX" --card abc;        assert_status "K8 non-integer N exits 2" 2 "$ST"

@@ -103,7 +103,9 @@ Then put each PR in one pile:
 
 - **Fix pile.** The PR is red, conflicted or has unresolved review threads. No chore needs
   an owner call. It goes to Step 4 now. Its card waits until the fix job lands, and goes
-  out only if the PR then still needs the owner.
+  out only if the PR then still needs the owner. A PR with a real red check goes here even
+  when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
+  `fix-first (<checks>)`. Fix it first, and send its card after.
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
   kinds: UI sign-off, manual-test boxes, design fork, or hold or close. A PR that hit the
   round cap in Step 4 becomes a design-fork card.
@@ -117,8 +119,9 @@ picked a side.
 Each `held.txt` row names why the PR can't merge without a step. Route each reason:
 
 - `human-signoff check failing`. The check holds a UI diff until the owner adds the
-  `human-approved` label, so give the PR a UI sign-off card in Step 3. Leave the check and
-  the branch alone. On a Dependabot PR the failure may predate a rule change, such as the
+  `human-approved` label. When no other check is red, the PR only waits for the owner:
+  give it a UI sign-off card in Step 3, and leave the check and the branch alone. When any
+  other check is red, the PR goes to the fix pile first. On a Dependabot PR the failure may predate a rule change, such as the
   dev-bump exemption. Confirm no post-plan run is live on it, then run
   `gh pr update-branch N`. The new head re-runs the check under the current rules.
 - Post `@dependabot recreate` only when the owner wants a fresh version bump. Do not post
@@ -191,6 +194,11 @@ options to fit more cards in one message. Even the shortest card carries:
 - Each failing test, open comment, hold reason or check that blocks the merge or bears on
   the call, by what it does or checks, in plain words.
 
+Read failing test names from the card's `failing-tests:` line. Never run `gh run view --log`
+yourself, because the card already holds the filtered lines. Open each screenshot before you
+write its `screenshots` description. Recommend no `merges: true` option while the card's
+real failures are not `none`, because the script exits 2 on it.
+
 The card carries only what bears on the call. The gritty detail stays in the PR body.
 Write `does`, `undo`, `risks`, `evidence` and the options as the effect on the call, in
 plain words. Leave out code, SHAs, function names and file paths. For example, write
@@ -212,7 +220,7 @@ It prints the live state the card needs:
 - **Review verdict:** the last `<!-- pr-ready-verdict -->` comment. The line reads
   `verdict: <banner> (reviewed tree <7 chars>)`. It informs the card and gates nothing.
 - **Door and blast radius:** the `Merge danger:` line in the PR body.
-- **Visual links:** the `a-jay85.github.io/IBL5/...` URLs from the comments.
+- **Visual links:** the `a-jay85.github.io/IBL5/...` URLs from the comments and the PR body.
 - **Live run and worktree:** any live post-plan label, and the PR's worktree path.
 
 When a field prints `unknown (fetch failed)` or a line is missing, the page leaves that PR
@@ -245,9 +253,10 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
    "does": ["<GM-visible effect>", "<who notices it>"],
    "undo": "<what a revert does and doesn't undo>",
    "risks": [{"risk": "<risk or open question>", "evidence": "<the live fact behind it>"}],
-   "options": [{"label": "Merge it", "does": "<what you'll do>"},
-               {"label": "Hold", "does": "<what happens then>"}],
-   "recommend": {"option": 1, "why": "<one or two lines>"}},
+   "options": [{"label": "Merge it", "does": "<what you'll do>", "merges": true},
+               {"label": "Hold", "does": "<what happens then>", "merges": false}],
+   "recommend": {"option": 1, "why": "<one or two lines>"},
+   "screenshots": {"<exact visual URL from the card>": "<what you saw in that image>"}},
   {"number": 4250, "owner_call": false}
 ]}
 ```
@@ -256,6 +265,8 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
   the bot is handling the PR, such as a fix job in the fix pile.
 - A merge conflict that needs the owner's call takes `owner_call: true`, `"conflict_needs_you": true` and an option for it. Leave the field out when the bot will rebase.
 - With `owner_call: true`, every field above is required except `why_next`, `notes` and `risks`. The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`, at most four words each. A note shows only on a red or risky cell.
+- Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
+- With `owner_call: true`, `screenshots` has one entry per visual link on the card. Key each entry by the exact URL and write one line saying what you saw after you opened that image. A card with no visual links takes no `screenshots`. The script refuses a missing description and a URL the card does not hold. It shows a direct `.png` link as an image with its description below it. A gallery link stays a link.
 - Write no hold codes such as "(7)". The script refuses them and strips any SHA.
 
 Run `bin/pr-burndown-gadget --judgment=FILE --out=FILE` in one block:
@@ -272,9 +283,9 @@ bin/pr-burndown-gadget \
 
 It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out="$D/scoreboard.md"` and paste the file into your reply. The markdown table has the same columns.
 
-The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
+The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 
-Each row has a "more" link that opens its full card. The card shows why the PR is next, what it does, any screenshot links, what undo means, each risk with its evidence, a "What blocks it" list, the numbered options and your 💡 pick. The blocks list prints only fields that aren't fine: failing checks, open comments with their first lines, a running bot, a fidelity check unless it is current and clean, the merge danger when the door isn't two-way, and the hold reasons in plain words. A green PR's card has no blocks list. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
+Each row has a "more" link that opens its full card. The card shows why the PR is next, what it does, any screenshot links, what undo means, each risk with its evidence, a "What blocks it" list, the numbered options and your 💡 pick. The blocks list prints only fields that aren't fine: failing checks with their failing test names, open comments with their first lines, a running bot, a fidelity check unless it is current and clean, the merge danger when the door isn't two-way, and the hold reasons in plain words. A green PR's card has no blocks list. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
 
 Your reply carries only what the page does not show: the one-line status, any fetch failure the script printed, and the line "Answer with one line per PR, like `4244: 1`." Each answer names its PR, so one message can answer several cards. When the owner writes `N: k`, act on option k for PR N. When N is not on the page or k is not one of its options, ask again about that PR alone. A PR on the page with no answer stays open for the next run.
 

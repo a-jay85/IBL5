@@ -345,7 +345,9 @@ HELD
     has 'The bot review said NOT READY on #83, #84, so the bot fixes it first.' "$doc" output || return 1
     has 'shown=2 hidden=2 fetch_failed=0' "$log" stdout || return 1
     rejects_judgment notreadybool 'not_ready_needs_you: must be true or false' \
-        "$(call_entry 83 'Not ready' 'Merge it' '"not_ready_needs_you": 1')"
+        "$(call_entry 83 'Not ready' 'Merge it' '"not_ready_needs_you": 1')" || return 1
+    rejects_judgment notreadynocall 'not_ready_needs_you: needs owner_call: true' \
+        '{"number": 83, "owner_call": false, "not_ready_needs_you": true}'
 }
 
 # No card without live state: an unread PR (a failed fetch, or a card with a

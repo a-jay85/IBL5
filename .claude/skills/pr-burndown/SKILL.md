@@ -411,7 +411,7 @@ treat each PR in it as a group of 1.
   was red. If it still fails, this PR has its own cause: find and fix it. When the picked
   commit has nothing to do with that cause, drop it with `git revert --no-edit <picked sha>`
   before you push." Two causes can print one key, so this re-run is what proves the shared
-  fix applies. Each sibling job is an ordinary fix job and still arms its own PR.
+  fix applies. Each sibling job is an ordinary fix job and still arms its own PR, unless that PR is NOT READY.
 - **Lead did not fix it.** Its `.result` has no `fix-commit:` line or names a blocker. If it
   says the check also fails on master, hold the siblings and say on the lead's card that
   the fix belongs on master. Otherwise launch each sibling's own fix job.

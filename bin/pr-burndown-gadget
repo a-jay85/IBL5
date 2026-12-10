@@ -244,6 +244,8 @@ def check_entry_fields(entry: dict, where: str) -> None:
     for key in ("conflict_needs_you", "not_ready_needs_you"):
         if key in entry and type(entry[key]) is not bool:
             bad(f"{where}.{key}", "must be true or false")
+    if entry.get("not_ready_needs_you") and not entry.get("owner_call"):
+        bad(f"{where}.not_ready_needs_you", "needs owner_call: true, or the card stays hidden")
     if "does" in entry:
         check_list(entry["does"], f"{where}.does")
         for i, item in enumerate(entry["does"]):
@@ -509,8 +511,7 @@ def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
             bad(f"{where}.recommend.option",
                 f"option {entry['recommend']['option']} merges the PR while real-failures is "
                 f"{real}; send it to the fix pile")
-    # A hidden row shows no card, so it needs no descriptions.
-    if entry.get("owner_call") and not needs_bot_fix(card, entry):
+    if entry.get("owner_call"):  # a hidden row shows no card, so it needs no descriptions
         visual = card.get("visual", "none")
         urls = visual.split() if isinstance(visual, str) and visual != "none" else []
         shots = entry.get("screenshots", {})
@@ -544,7 +545,8 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         or (isinstance(head_value, str) and head is None)
         or any(cell.unknown for cell in cells.values())
     )
-    if not any_unknown:  # a card with an unread field is dropped, so nothing to refuse
+    # A card that is unread or left to the bot never shows, so there is nothing to refuse.
+    if not any_unknown and not needs_bot_fix(values, entry):
         check_entry_against_card(entry, values, f"prs[number={number}]")
     title = entry.get("title") or (head.group("title") if head else "") or (held.title if held else "")
     row = Row(

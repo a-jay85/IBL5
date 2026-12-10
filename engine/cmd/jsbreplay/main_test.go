@@ -839,3 +839,41 @@ func TestReadLeagueGameMinutes(t *testing.T) {
 		}
 	}
 }
+
+// A hurt player and one held out of the game take no confidence row, so the
+// next player gets their slot's rolls.
+func TestConfidenceSkipsPlayersOffTheGameRoster(t *testing.T) {
+	row := sim.ConfidenceRow{Confidence: 5, Games: 10, Minutes: 300, BaseGames: 80, BaseMinutes: 800, ResultRating: 5}
+	c := confidence{
+		1: {{pid: 1, row: row}, {pid: 2, row: row}, {pid: 3, row: row}},
+		2: {{pid: 4, row: row}},
+	}
+	// The first slot's result roll is 1, which a rating of 5 covers. Every other
+	// roll is the highest it can be.
+	values := make([]int, sim.ConfidencePassDraws)
+	for i := 1; i < len(values); i++ {
+		values[i] = rng.RawMax
+	}
+	r, err := rng.NewReplay(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.addGame(result.GameResult{
+		VisitorTeamID: 1, HomeTeamID: 2,
+		TeamBoxes:   []result.TeamBox{{Q1: 20}, {IsHome: true, Q1: 10}},
+		PlayerBoxes: []result.PlayerBox{{PID: 3, GameMIN: 30}},
+	}, []bundle.Player{
+		{PID: 1, DCCanPlayInGame: 1, InjuryGames: 4},
+		{PID: 2},
+		{PID: 3, DCCanPlayInGame: 1},
+		{PID: 4, DCCanPlayInGame: 1},
+	}, r)
+	for pid, want := range map[int]int{1: 5, 2: 5, 3: 6, 4: 5} {
+		if got := c.state()[pid].Confidence; got != want {
+			t.Errorf("player %d has confidence %d, want %d", pid, got, want)
+		}
+	}
+	if got := c.state()[3]; got.Games != 11 || got.Minutes != 330 {
+		t.Errorf("player 3's season line is %d games and %d minutes, want 11 and 330", got.Games, got.Minutes)
+	}
+}

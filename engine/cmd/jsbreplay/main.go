@@ -637,31 +637,42 @@ func (c confidence) apply(players []backup.PlrPlayer) {
 }
 
 // addGame adds one game to both teams' season lines and then runs JSB's
-// confidence step on them.
-func (c confidence) addGame(gr result.GameResult, r *rng.RNG) {
+// confidence step on them. JSB fills the rows from the two game rosters, so a
+// player who is hurt or held out of the game takes no row, and the player after
+// him moves up one.
+func (c confidence) addGame(gr result.GameResult, players []bundle.Player, r *rng.RNG) {
+	onRoster := make(map[int]bool, len(players))
+	for _, p := range players {
+		onRoster[p.PID] = p.DCCanPlayInGame != 0 && p.InjuryGames == 0
+	}
 	box := fromResult(gr, nil)
 	minutes := make(map[int]int, len(box.Players))
 	for _, l := range box.Players {
 		minutes[l.PID] = l.Min
 	}
-	rows := func(team []confidencePlayer) []sim.ConfidenceRow {
-		out := make([]sim.ConfidenceRow, len(team))
+	rows := func(team []confidencePlayer) (idx []int, out []sim.ConfidenceRow) {
 		for i := range team {
+			if !onRoster[team[i].pid] {
+				continue
+			}
 			if m := minutes[team[i].pid]; m > 0 {
 				team[i].row.Games++
 				team[i].row.Minutes += m
 			}
-			out[i] = team[i].row
+			idx = append(idx, i)
+			out = append(out, team[i].row)
 		}
-		return out
+		return idx, out
 	}
 	visitors, home := c[gr.VisitorTeamID], c[gr.HomeTeamID]
-	first, second := sim.ConfidencePass(rows(visitors), rows(home), box.VisitorScore, box.HomeScore, r)
+	firstIdx, firstRows := rows(visitors)
+	secondIdx, secondRows := rows(home)
+	first, second := sim.ConfidencePass(firstRows, secondRows, box.VisitorScore, box.HomeScore, r)
 	for i, v := range first {
-		visitors[i].row.Confidence = v
+		visitors[firstIdx[i]].row.Confidence = v
 	}
 	for i, v := range second {
-		home[i].row.Confidence = v
+		home[secondIdx[i]].row.Confidence = v
 	}
 }
 
@@ -703,7 +714,7 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	sim.HomeGatePass(rep)
 	// Then JSB rolls every player's confidence.
 	gr := res.Games[0]
-	pr.confidence.addGame(gr, rep)
+	pr.confidence.addGame(gr, b.Players, rep)
 	pr.addGame(gr)
 	// The date's last game is followed by a conditioning roll for each player
 	// whose injury just healed, then JSB's computer trades, and then

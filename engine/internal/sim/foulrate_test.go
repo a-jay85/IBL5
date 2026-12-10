@@ -160,9 +160,14 @@ const (
 // the fixture block the low end. The ranges overlap, so its drop is seed
 // noise, and only shooting-two re-centers. The other eight stay inside their
 // bands.
+// Re-captured 2026-12-10: late-game forcing now rolls before the shot type and
+// on fast breaks. Across eight 200-game seed blocks, shooting-two spanned 0.780
+// to 0.907 (mean 0.861) before and 0.760 to 0.910 (mean 0.863) after. The
+// ranges overlap, so the fixture block's 0.838 is seed noise, and only
+// shooting-two re-centers, on the eight-block mean.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:     foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo: foulRateBand(0.748, 0.10),
+	result.FoulSiteShootingTwo: foulRateBand(0.863, 0.10),
 	// Floor 0.213: the period-opening possession rule (#4659) moved this rate just under 0.223.
 	result.FoulSiteShootingThree:     {0.213, 0.323},
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),

@@ -89,7 +89,9 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
                     CAST(COALESCE(fa_signing_flag, 0) AS SIGNED) AS fa_signing_flag,
                     CAST(COALESCE(exp, 0) AS SIGNED) AS exp,
                     CAST(COALESCE(draftround, 0) AS SIGNED) AS draftround,
-                    CAST(COALESCE(draftpickno, 0) AS SIGNED) AS draftpickno
+                    CAST(COALESCE(draftpickno, 0) AS SIGNED) AS draftpickno,
+                    CAST(COALESCE(ordinal, 0) AS SIGNED) AS ordinal,
+                    CAST(COALESCE(droptime, 0) AS SIGNED) AS droptime
              FROM `ibl_plr`
              WHERE ordinal <= 1440 AND pid <> 0
              ORDER BY pid',
@@ -115,10 +117,50 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
                 'exp' => is_int($row['exp']) ? $row['exp'] : 0,
                 'draftround' => is_int($row['draftround']) ? $row['draftround'] : 0,
                 'draftpickno' => is_int($row['draftpickno']) ? $row['draftpickno'] : 0,
+                'ordinal' => is_int($row['ordinal']) ? $row['ordinal'] : 0,
+                'droptime' => is_int($row['droptime']) ? $row['droptime'] : 0,
             ];
         }
 
         return $result;
+    }
+
+    /**
+     * @see \PlrParser\Contracts\PlrExportRepositoryInterface::getPreFaSnapshot()
+     */
+    public function getPreFaSnapshot(): array
+    {
+        $rows = $this->fetchAll(
+            'SELECT pid, teamid, ordinal FROM `ibl_plr_snapshots` WHERE season_year = ? AND snapshot_phase = ?',
+            'is',
+            $this->getSeasonEndingYear(),
+            \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE,
+        );
+
+        $result = [];
+        foreach ($rows as $row) {
+            $result[self::toInt($row['pid'])] = [
+                'teamid' => self::toInt($row['teamid']),
+                'ordinal' => self::toInt($row['ordinal']),
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
+     * Same setting LeagueControlPanelRepository::getSetting reads when it writes the snapshot.
+     */
+    private function getSeasonEndingYear(): int
+    {
+        $row = $this->fetchOne(
+            'SELECT setting_value FROM `ibl_settings` WHERE setting_key = ? AND league = ?',
+            'ss',
+            'Current Season Ending Year',
+            \League\LeagueContext::LEAGUE_IBL,
+        );
+
+        return $row === null ? 0 : self::toInt($row['setting_value']);
     }
 
     /**

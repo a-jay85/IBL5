@@ -120,10 +120,52 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
                     $this->league
                 );
             }
+
+            if ($phase === 'Free Agency' && $this->league === LeagueContext::LEAGUE_IBL) {
+                $this->writePreFreeAgencySnapshot();
+            }
         });
 
         \Season\SharedSeason::reset();
         return true;
+    }
+
+    /**
+     * Copy every player's roster and contract into ibl_plr_snapshots as the pre-FA phase.
+     * The offseason JSB export reads it for previousTeamIndex. The first copy in a season wins.
+     */
+    private function writePreFreeAgencySnapshot(): void
+    {
+        $year = $this->getSetting('Current Season Ending Year');
+        if ($year === null || !is_numeric($year)) {
+            throw new \RuntimeException('Current Season Ending Year setting not found; pre-FA snapshot not written');
+        }
+        $seasonYear = (int) $year;
+        $phase = \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE;
+
+        /** @var array{cnt: int|string}|null $row */
+        $row = $this->fetchOne(
+            "SELECT COUNT(*) AS cnt FROM `ibl_plr_snapshots` WHERE season_year = ? AND snapshot_phase = ?",
+            "is",
+            $seasonYear,
+            $phase
+        );
+        if ($row !== null && (int) $row['cnt'] > 0) {
+            return;
+        }
+
+        $this->execute(
+            "INSERT INTO `ibl_plr_snapshots` (pid, name, season_year, snapshot_phase, source_archive, ordinal, teamid,"
+            . " exp, bird, cy, cyt, salary_yr1, salary_yr2, salary_yr3, salary_yr4, salary_yr5, salary_yr6,"
+            . " draftround, draftpickno, fa_signing_flag)"
+            . " SELECT pid, name, ?, ?, ?, COALESCE(ordinal, 0), COALESCE(teamid, 0), exp, bird, cy, cyt, salary_yr1, salary_yr2,"
+            . " salary_yr3, salary_yr4, salary_yr5, salary_yr6, draftround, draftpickno, fa_signing_flag"
+            . " FROM `ibl_plr` WHERE pid <> 0",
+            "iss",
+            $seasonYear,
+            $phase,
+            $phase
+        );
     }
 
     /**

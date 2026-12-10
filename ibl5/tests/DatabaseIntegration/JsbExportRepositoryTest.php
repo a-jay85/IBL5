@@ -316,4 +316,63 @@ class JsbExportRepositoryTest extends DatabaseTestCase
         self::assertArrayNotHasKey(0, $result);
         self::assertArrayHasKey(200000071, $result);
     }
+
+    // ── ordinal / droptime and the pre-FA snapshot ──────────────
+
+    private function currentSeasonEndingYear(): int
+    {
+        $stmt = $this->db->prepare("SELECT setting_value FROM `ibl_settings` WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+
+        return (int) $row['setting_value'];
+    }
+
+    private function insertSnapshotRow(int $pid, int $year, string $phase, int $teamid, int $ordinal): void
+    {
+        $this->insertRow('ibl_plr_snapshots', [
+            'pid' => $pid,
+            'name' => 'Snapshot Player',
+            'season_year' => $year,
+            'snapshot_phase' => $phase,
+            'source_archive' => $phase,
+            'teamid' => $teamid,
+            'ordinal' => $ordinal,
+        ]);
+    }
+
+    public function testGetAllPlayerChangeableFieldsIncludesOrdinalAndDroptime(): void
+    {
+        $this->insertTestPlayer(200000071, 'DB Test Released Player', ['teamid' => 4, 'ordinal' => 1000, 'droptime' => 12345]);
+
+        $player = $this->repo->getAllPlayerChangeableFields()[200000071];
+
+        self::assertSame(1000, $player['ordinal']);
+        self::assertSame(12345, $player['droptime']);
+    }
+
+    public function testGetPreFaSnapshotReturnsTeamAndOrdinalByPid(): void
+    {
+        $this->insertTestPlayer(200000072, 'DB Test PreFa Player', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000072, $this->currentSeasonEndingYear(), 'offseason-prefa', 5, 130);
+
+        $snapshot = $this->repo->getPreFaSnapshot();
+
+        self::assertSame(['teamid' => 5, 'ordinal' => 130], $snapshot[200000072]);
+    }
+
+    public function testGetPreFaSnapshotIgnoresOtherPhasesAndYears(): void
+    {
+        $year = $this->currentSeasonEndingYear();
+        $this->insertTestPlayer(200000073, 'DB Test Other Snapshot', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000073, $year, 'end-of-season', 5, 130);
+        $this->insertSnapshotRow(200000073, $year - 1, 'offseason-prefa', 6, 160);
+
+        self::assertSame([], $this->repo->getPreFaSnapshot());
+    }
 }

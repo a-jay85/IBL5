@@ -19,7 +19,7 @@ use PlrParser\PlrWriteResult;
  * to team 2. Undrafted rookie 3002 has tid 0.
  *
  * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
- * @phpstan-type DbPlayer array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int}
+ * @phpstan-type DbPlayer array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int}
  * @phpstan-type FilePlayer array{pid: int, teamid: int, name?: string, bytes?: array<int, string>}
  *
  * @covers \PlrParser\PlrExportService
@@ -91,7 +91,7 @@ final class PlrOffseasonExportTest extends TestCase
         $row = [
             'pid' => $pid, 'name' => $name, 'teamid' => $teamid, 'bird' => 0, 'cy' => 0, 'cyt' => 0,
             'salary_yr1' => 0, 'salary_yr2' => 0, 'salary_yr3' => 0, 'salary_yr4' => 0, 'salary_yr5' => 0, 'salary_yr6' => 0,
-            'fa_signing_flag' => 0, 'exp' => 0, 'draftround' => 0, 'draftpickno' => 0,
+            'fa_signing_flag' => 0, 'exp' => 0, 'draftround' => 0, 'draftpickno' => 0, 'ordinal' => 1, 'droptime' => 0,
         ];
         foreach ($overrides as $key => $value) {
             $row[$key] = $value;
@@ -104,21 +104,28 @@ final class PlrOffseasonExportTest extends TestCase
     /**
      * @param list<RookieCandidate> $extraCandidates
      * @param array<int, DbPlayer> $extraDbPlayers
+     * @param array<int, array{teamid: int, ordinal: int}> $preFa
      * @return PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
      */
-    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
+    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = [], array $preFa = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
     {
         return new
         /**
          * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
          */
-        class ($extraCandidates, $extraDbPlayers) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
+        class ($extraCandidates, $extraDbPlayers, $preFa) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
             /**
+             * @param array<int, array{teamid: int, ordinal: int}> $preFa
              * @param list<RookieCandidate> $extraCandidates
-             * @param array<int, array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int}> $extraDbPlayers
+             * @param array<int, array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int}> $extraDbPlayers
              */
-            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers)
+            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers, private readonly array $preFa)
             {
+            }
+
+            public function getPreFaSnapshot(): array
+            {
+                return $this->preFa;
             }
 
             public function getAllPlayerChangeableFields(): array
@@ -156,9 +163,10 @@ final class PlrOffseasonExportTest extends TestCase
      * @param list<RookieCandidate> $extraCandidates
      * @param array<int, FilePlayer> $extraFilePlayers ordinal => player
      * @param array<int, DbPlayer> $extraDbPlayers
-     * @return array{lines: array<int, string>, result: PlrWriteResult}
+     * @param array<int, array{teamid: int, ordinal: int}>|null $preFa null = every file player at its file team and ordinal
+     * @return array{lines: array<int, string>, result: PlrWriteResult, output_exists: bool}
      */
-    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = []): array
+    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = [], ?array $preFa = null): array
     {
         $inputFile = tempnam(sys_get_temp_dir(), 'plr_offseason_');
         self::assertIsString($inputFile);
@@ -166,13 +174,15 @@ final class PlrOffseasonExportTest extends TestCase
         file_put_contents($inputFile, implode("\r\n", self::inputLines($extraFilePlayers)));
 
         try {
-            $repository = self::stubRepository($extraCandidates, $extraDbPlayers);
+            $repository = self::stubRepository($extraCandidates, $extraDbPlayers, $preFa ?? self::preFaFromFile($extraFilePlayers));
             $service = $offseason ? new PlrExportService($repository, $repository) : new PlrExportService($repository);
             $result = $service->exportPlrFile($inputFile, $outputFile);
+            $outputExists = file_exists($outputFile);
 
             return [
-                'lines' => PlrFileWriter::splitIntoLines((string) file_get_contents($outputFile)),
+                'lines' => $outputExists ? PlrFileWriter::splitIntoLines((string) file_get_contents($outputFile)) : [],
                 'result' => $result,
+                'output_exists' => $outputExists,
             ];
         } finally {
             unlink($inputFile);
@@ -180,6 +190,25 @@ final class PlrOffseasonExportTest extends TestCase
                 unlink($outputFile);
             }
         }
+    }
+
+    /**
+     * The pre-FA snapshot as the site would hold it: every file player at its file team and ordinal.
+     *
+     * @param array<int, FilePlayer> $extraFilePlayers ordinal => player
+     * @return array<int, array{teamid: int, ordinal: int}>
+     */
+    private static function preFaFromFile(array $extraFilePlayers): array
+    {
+        $snapshot = [500 => ['teamid' => 0, 'ordinal' => self::FA_ORDINAL]];
+        for ($ordinal = 961; $ordinal <= 969; $ordinal++) {
+            $snapshot[900 + $ordinal] = ['teamid' => 0, 'ordinal' => $ordinal];
+        }
+        foreach ($extraFilePlayers as $ordinal => $player) {
+            $snapshot[$player['pid']] = ['teamid' => $player['teamid'], 'ordinal' => $ordinal];
+        }
+
+        return $snapshot;
     }
 
     /**
@@ -341,5 +370,38 @@ final class PlrOffseasonExportTest extends TestCase
         foreach ($run['result']->messages as $message) {
             self::assertStringNotContainsString('New rookie rows', $message);
         }
+    }
+
+    public function testOffseasonExportFailsClosedWithoutPreFaSnapshot(): void
+    {
+        $run = $this->runExport(true, [], [], [], []);
+
+        self::assertFalse($run['output_exists']);
+        self::assertGreaterThan(0, $run['result']->errors);
+    }
+
+    public function testOffseasonExportWritesPreviousTeamFromSnapshot(): void
+    {
+        [$filePlayers, $dbPlayers] = self::newSigningOnTeamOne();
+        $preFa = self::preFaFromFile($filePlayers);
+        $preFa[600] = ['teamid' => 7, 'ordinal' => 190];
+
+        $run = $this->runExport(true, [], $filePlayers, $dbPlayers, $preFa);
+
+        self::assertSame(0, $run['result']->errors);
+        self::assertSame(6, (int) substr($run['lines'][1], 335, 2));
+    }
+
+    public function testOffseasonExportLeavesPreviousTeamForPidMissingFromSnapshot(): void
+    {
+        [$filePlayers, $dbPlayers] = self::newSigningOnTeamOne();
+        $preFa = self::preFaFromFile($filePlayers);
+        unset($preFa[600]);
+        $input = self::inputLines($filePlayers);
+
+        $run = $this->runExport(true, [], $filePlayers, $dbPlayers, $preFa);
+
+        self::assertSame(substr($input[1], 335, 2), substr($run['lines'][1], 335, 2));
+        self::assertContains('1 players have no pre-FA snapshot row; previousTeamIndex left as written', $run['result']->messages);
     }
 }

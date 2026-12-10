@@ -16,7 +16,7 @@ namespace PlrParser;
  * @phpstan-type ExportPlayer array{
  *     pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int,
  *     salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int,
- *     fa_signing_flag: int, exp: int, draftround: int, draftpickno: int
+ *     fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int
  * }
  */
 final class PlrOffseasonContractPolicy
@@ -64,6 +64,12 @@ final class PlrOffseasonContractPolicy
 
     private const SALARY_KEYS = ['salary_yr1', 'salary_yr2', 'salary_yr3', 'salary_yr4', 'salary_yr5', 'salary_yr6'];
 
+    /** ibl_plr_snapshots.snapshot_phase for the roster copy taken when the phase is set to Free Agency. */
+    public const PRE_FA_SNAPSHOT_PHASE = 'offseason-prefa';
+
+    /** Last team-block ordinal: team t owns (t-1)*30+1 .. t*30, 28 teams. Above it is the FA area. */
+    public const LAST_TEAM_ORDINAL = 960;
+
     /**
      * True when the player still has a paid year after $cy: the same "no contract" rule
      * League uses (next year past 6, or a zero salary next year, means no contract).
@@ -78,6 +84,35 @@ final class PlrOffseasonContractPolicy
         }
 
         return self::salaryForYear($player, $next) !== 0;
+    }
+
+    /**
+     * JSB R1: previousTeamIndex at the offseason export. Evidence: 647/647 rows, s03 -> a04.
+     * -1 when the base contract is in its last year, or the pre-FA row sat in the FA area.
+     */
+    public static function previousTeamIndex(int $baseCy, int $baseCyt, int $snapTeamid, int $snapOrdinal): int
+    {
+        if ($baseCyt > 0 && $baseCy >= $baseCyt) {
+            return -1;
+        }
+        if ($snapOrdinal > self::LAST_TEAM_ORDINAL || $snapTeamid === 0) {
+            return -1;
+        }
+
+        return $snapTeamid - 1;
+    }
+
+    /**
+     * Site release marker (D2): waiver drops write ordinal 1000 and a droptime; claims write
+     * ordinal 800 and FA signings set fa_signing_flag, so neither matches.
+     *
+     * @param ExportPlayer $player
+     */
+    public static function isSiteRelease(array $player): bool
+    {
+        return $player['ordinal'] > self::LAST_TEAM_ORDINAL
+            && $player['droptime'] > 0
+            && $player['fa_signing_flag'] === 0;
     }
 
     /**
@@ -96,17 +131,41 @@ final class PlrOffseasonContractPolicy
                 continue;
             }
 
-            if (self::isUnderContract($player['cy'], $player)) {
-                $player['cy']++;
-                $player['fa_signing_flag'] = 0;
+            $player = self::fillContractTotal($player);
+            $onTeam = $player['teamid'] >= 1 && $player['teamid'] <= PlrTradeRelocator::MAX_TEAM_ID;
+
+            if (self::isSiteRelease($player)) {
+                if (!$onTeam) {
+                    $warnings[] = 'WARNING: pid ' . $pid . ' (' . $player['name'] . ') is marked released but has teamid 0;'
+                        . ' export before Set Waivers To Free Agents';
+                }
+                if (!self::hasAnySalary($player)) {
+                    // JSB R4: a release with no salary in any year ends cy 1, cyt 0 (pids 31, 46, 54, 215, 280, 2055).
+                    $player['cy'] = 1;
+                    $player['cyt'] = 0;
+                    $player['fa_signing_flag'] = 0;
+                } else {
+                    // JSB R5: a release with salary keeps the contract (pids 1766, 156, 131, 1270, 112).
+                    $player = self::advanceContract($player);
+                }
+                if ($onTeam) {
+                    $releasePids[$pid] = true;
+                }
                 $players[$pid] = $player;
                 continue;
             }
 
-            $players[$pid] = self::expire($player);
-            if ($player['teamid'] >= 1 && $player['teamid'] <= PlrTradeRelocator::MAX_TEAM_ID) {
-                $releasePids[$pid] = true;
+            if (self::contractEnds($player)) {
+                $players[$pid] = self::expire($player);
+                if ($onTeam) {
+                    $releasePids[$pid] = true;
+                }
+                continue;
             }
+
+            $player['cy']++;
+            $player['fa_signing_flag'] = 0;
+            $players[$pid] = $player;
         }
 
         return ['players' => $players, 'releasePids' => $releasePids, 'warnings' => $warnings];
@@ -163,6 +222,60 @@ final class PlrOffseasonContractPolicy
 
         $warnings[] = 'WARNING: pid ' . $player['pid'] . ' (' . $player['name'] . ') round ' . $round
             . ' pick ' . $pick . ' has no JSB rookie pay entry; contract left at zero';
+
+        return $player;
+    }
+
+    /**
+     * JSB R2: cyt is the last year with a nonzero salary (16,065/16,065 rows over 44 files).
+     * A player with no salary keeps his cyt.
+     *
+     * @param ExportPlayer $player
+     * @return ExportPlayer
+     */
+    private static function fillContractTotal(array $player): array
+    {
+        if (!self::hasAnySalary($player)) {
+            return $player;
+        }
+        for ($year = self::MAX_CONTRACT_YEAR; $year >= 1; $year--) {
+            if (self::salaryForYear($player, $year) !== 0) {
+                $player['cyt'] = $year;
+                break;
+            }
+        }
+
+        return $player;
+    }
+
+    /**
+     * JSB R3: cy 0 with cyt 0 has no contract; cyt > 0 with cy >= cyt is in its last year.
+     * Both clear. Anything else advances one year (pid 183: cy 6, cyt 0 became 7).
+     *
+     * @param ExportPlayer $player
+     */
+    private static function contractEnds(array $player): bool
+    {
+        if ($player['cy'] === 0 && $player['cyt'] === 0) {
+            return true;
+        }
+
+        return $player['cyt'] > 0 && $player['cy'] >= $player['cyt'];
+    }
+
+    /**
+     * Apply the R3 three-way rule to a contract that stays with the player.
+     *
+     * @param ExportPlayer $player
+     * @return ExportPlayer
+     */
+    private static function advanceContract(array $player): array
+    {
+        if (self::contractEnds($player)) {
+            return self::expire($player);
+        }
+        $player['cy']++;
+        $player['fa_signing_flag'] = 0;
 
         return $player;
     }

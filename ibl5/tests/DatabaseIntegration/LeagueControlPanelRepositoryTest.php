@@ -569,4 +569,105 @@ class LeagueControlPanelRepositoryTest extends DatabaseTestCase
             array_search('AAA LCP Active', $names, true)
         );
     }
+
+    // ── Pre-FA snapshot (offseason-prefa) ───────────────────────
+
+    /**
+     * @return list<array{pid: int, teamid: int, ordinal: int}>
+     */
+    private function preFaRows(int ...$pids): array
+    {
+        $year = (int) $this->repo->getSetting('Current Season Ending Year');
+        $stmt = $this->db->prepare(
+            "SELECT pid, teamid, ordinal FROM `ibl_plr_snapshots` WHERE season_year = ? AND snapshot_phase = 'offseason-prefa' ORDER BY pid"
+        );
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $rows = [];
+        while (($row = $result->fetch_assoc()) !== null) {
+            $pid = (int) $row['pid'];
+            if ($pids === [] || in_array($pid, $pids, true)) {
+                $rows[] = ['pid' => $pid, 'teamid' => (int) $row['teamid'], 'ordinal' => (int) $row['ordinal']];
+            }
+        }
+        $stmt->close();
+
+        return $rows;
+    }
+
+    private function seedPreFaPlayers(): void
+    {
+        $this->repo->updateSetting('Current Season Ending Year', '2027');
+        $this->insertTestPlayer(200100701, 'PreFa Rostered', ['teamid' => 5, 'ordinal' => 130]);
+        $this->insertTestPlayer(200100702, 'PreFa Waived', ['teamid' => 0, 'ordinal' => 1000]);
+    }
+
+    public function testSetSeasonPhaseFreeAgencyWritesPreFaSnapshot(): void
+    {
+        $this->seedPreFaPlayers();
+
+        $this->repo->setSeasonPhase('Free Agency');
+
+        self::assertSame([
+            ['pid' => 200100701, 'teamid' => 5, 'ordinal' => 130],
+            ['pid' => 200100702, 'teamid' => 0, 'ordinal' => 1000],
+        ], $this->preFaRows(200100701, 200100702));
+    }
+
+    public function testSetSeasonPhaseFreeAgencyKeepsFirstSnapshot(): void
+    {
+        $this->seedPreFaPlayers();
+        $this->repo->setSeasonPhase('Free Agency');
+
+        $stmt = $this->db->prepare('UPDATE `ibl_plr` SET teamid = 9 WHERE pid = 200100701');
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $stmt->close();
+        $this->repo->setSeasonPhase('Free Agency');
+
+        self::assertSame([['pid' => 200100701, 'teamid' => 5, 'ordinal' => 130]], $this->preFaRows(200100701));
+    }
+
+    public function testSetSeasonPhaseOtherPhaseWritesNoSnapshot(): void
+    {
+        $this->seedPreFaPlayers();
+
+        $this->repo->setSeasonPhase('Draft');
+
+        self::assertSame([], $this->preFaRows());
+    }
+
+    public function testSetSeasonPhaseFreeAgencyForOlympicsWritesNoSnapshot(): void
+    {
+        $this->seedPreFaPlayers();
+        $olympicsContext = self::createStub(LeagueContext::class);
+        $olympicsContext->method('getCurrentLeague')->willReturn(LeagueContext::LEAGUE_OLYMPICS);
+        $olympicsRepo = new LeagueControlPanelRepository($this->db, $olympicsContext);
+
+        $olympicsRepo->setSeasonPhase('Free Agency');
+
+        self::assertSame([], $this->preFaRows());
+    }
+
+    public function testSetSeasonPhaseFreeAgencyFailsWithoutSeasonYear(): void
+    {
+        $this->seedPreFaPlayers();
+        $this->repo->setSeasonPhase('Draft');
+        $stmt = $this->db->prepare("DELETE FROM `ibl_settings` WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $stmt->close();
+
+        try {
+            $this->repo->setSeasonPhase('Free Agency');
+            self::fail('Expected RuntimeException');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('Current Season Ending Year', $e->getMessage());
+        }
+
+        self::assertSame('Draft', $this->repo->getSetting('Current Season Phase'));
+    }
 }

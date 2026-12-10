@@ -39,6 +39,8 @@ final class PlrOffseasonContractPolicyTest extends TestCase
             'exp' => $overrides['exp'] ?? 4,
             'draftround' => $overrides['draftround'] ?? 0,
             'draftpickno' => $overrides['draftpickno'] ?? 0,
+            'ordinal' => $overrides['ordinal'] ?? 1,
+            'droptime' => $overrides['droptime'] ?? 0,
         ];
     }
 
@@ -216,5 +218,133 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         self::assertSame(0, $result['player']['cy']);
         self::assertSame(0, $result['player']['fa_signing_flag']);
         self::assertSame([], $result['warnings']);
+    }
+
+    public function testPreviousTeamIsMinusOneForExpiringBaseContract(): void
+    {
+        self::assertSame(-1, PlrOffseasonContractPolicy::previousTeamIndex(3, 3, 5, 130));
+        self::assertSame(-1, PlrOffseasonContractPolicy::previousTeamIndex(4, 3, 5, 130));
+    }
+
+    public function testPreviousTeamIsSnapshotTeamIndex(): void
+    {
+        self::assertSame(4, PlrOffseasonContractPolicy::previousTeamIndex(1, 3, 5, 130));
+        self::assertSame(27, PlrOffseasonContractPolicy::previousTeamIndex(1, 3, 28, 960));
+    }
+
+    public function testPreviousTeamIsMinusOneInSnapshotFreeAgentArea(): void
+    {
+        self::assertSame(-1, PlrOffseasonContractPolicy::previousTeamIndex(1, 3, 5, 961));
+        self::assertSame(-1, PlrOffseasonContractPolicy::previousTeamIndex(1, 3, 0, 130));
+    }
+
+    public function testPreviousTeamIgnoresZeroContractTotal(): void
+    {
+        // JSB row: pid 183 shape, cy 6 with cyt 0 never counts as a last contract year.
+        self::assertSame(4, PlrOffseasonContractPolicy::previousTeamIndex(6, 0, 5, 130));
+        self::assertSame(4, PlrOffseasonContractPolicy::previousTeamIndex(0, 0, 5, 130));
+    }
+
+    public function testSetsContractTotalToLastPaidYear(): void
+    {
+        // JSB row: pid 1486, s03 cy 2 cyt 3 salaries 160/172/184 + option 368 -> a04 cy 3 cyt 4
+        $result = self::applyOne(['exp' => 2, 'cy' => 2, 'cyt' => 3, 'salary_yr1' => 160, 'salary_yr2' => 172, 'salary_yr3' => 184, 'salary_yr4' => 368]);
+
+        self::assertSame(3, $result['player']['cy']);
+        self::assertSame(4, $result['player']['cyt']);
+        self::assertSame([160, 172, 184, 368, 0, 0], self::salaries($result['player']));
+        self::assertFalse($result['released']);
+    }
+
+    public function testAdvancesContractYearWhenTotalIsZero(): void
+    {
+        // JSB row: pid 183, s03 cy 6 cyt 0 no salary -> a04 cy 7 cyt 0
+        $result = self::applyOne(['exp' => 10, 'teamid' => 0, 'cy' => 6, 'cyt' => 0]);
+
+        self::assertSame(7, $result['player']['cy']);
+        self::assertSame(0, $result['player']['cyt']);
+        self::assertFalse($result['released']);
+    }
+
+    public function testClearsContractWhenYearReachesTotal(): void
+    {
+        $result = self::applyOne(['cy' => 3, 'cyt' => 3, 'salary_yr1' => 300, 'salary_yr2' => 310, 'salary_yr3' => 320, 'salary_yr4' => 330]);
+
+        // salary_yr4 makes R2 set cyt 4, so the year-4 row advances; a 3-year deal clears.
+        self::assertSame(4, $result['player']['cy']);
+
+        $cleared = self::applyOne(['cy' => 3, 'cyt' => 3, 'salary_yr1' => 300, 'salary_yr2' => 310, 'salary_yr3' => 320]);
+        self::assertSame(0, $cleared['player']['cy']);
+        self::assertSame(0, $cleared['player']['cyt']);
+        self::assertSame([0, 0, 0, 0, 0, 0], self::salaries($cleared['player']));
+        self::assertTrue($cleared['released']);
+    }
+
+    public function testLeavesNoContractRowAtZero(): void
+    {
+        $result = self::applyOne(['cy' => 0, 'cyt' => 0]);
+
+        self::assertSame(0, $result['player']['cy']);
+        self::assertSame(0, $result['player']['cyt']);
+    }
+
+    public function testReleasedPlayerWithoutSalaryGetsYearOneTotalZero(): void
+    {
+        // JSB row: pid 31 Grant Long, released with salaries zeroed -> a04 ordinal 1266, cy 1, cyt 0, owner 28
+        $result = self::applyOne(['exp' => 6, 'teamid' => 28, 'cy' => 3, 'cyt' => 6, 'ordinal' => 1000, 'droptime' => 1700000000]);
+
+        self::assertSame(1, $result['player']['cy']);
+        self::assertSame(0, $result['player']['cyt']);
+        self::assertSame(0, $result['player']['fa_signing_flag']);
+        self::assertSame(28, $result['player']['teamid']);
+        self::assertTrue($result['released']);
+    }
+
+    public function testReleasedPlayerWithSalaryKeepsContract(): void
+    {
+        // pid 1270 shape: a release with salary keeps the contract and moves to the FA area (R5).
+        $result = self::applyOne(['cy' => 1, 'cyt' => 2, 'salary_yr1' => 51, 'salary_yr2' => 60, 'ordinal' => 1000, 'droptime' => 1700000000]);
+
+        self::assertSame(2, $result['player']['cy']);
+        self::assertSame(2, $result['player']['cyt']);
+        self::assertSame([51, 60, 0, 0, 0, 0], self::salaries($result['player']));
+        self::assertTrue($result['released']);
+    }
+
+    public function testClaimedPlayerIsNotReleased(): void
+    {
+        $result = self::applyOne(['cy' => 1, 'cyt' => 2, 'salary_yr1' => 51, 'salary_yr2' => 60, 'ordinal' => 800, 'droptime' => 0]);
+
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 800, 'droptime' => 1700000000])));
+        self::assertFalse($result['released']);
+        self::assertSame(2, $result['player']['cy']);
+    }
+
+    public function testFreeAgentSignedPlayerIsNotReleased(): void
+    {
+        $player = self::player(['ordinal' => 1000, 'droptime' => 1700000000, 'fa_signing_flag' => 1]);
+
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease($player));
+    }
+
+    public function testZeroDroptimeIsNotReleased(): void
+    {
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 1000, 'droptime' => 0])));
+        self::assertTrue(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 1000, 'droptime' => 1])));
+    }
+
+    public function testOrdinal960IsNotReleased(): void
+    {
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 960, 'droptime' => 1700000000])));
+        self::assertTrue(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 961, 'droptime' => 1700000000])));
+    }
+
+    public function testReleasedPlayerWithoutTeamWarns(): void
+    {
+        $result = self::applyOne(['teamid' => 0, 'ordinal' => 1000, 'droptime' => 1700000000]);
+
+        self::assertFalse($result['released']);
+        self::assertCount(1, $result['warnings']);
+        self::assertStringContainsString('is marked released but has teamid 0', $result['warnings'][0]);
     }
 }

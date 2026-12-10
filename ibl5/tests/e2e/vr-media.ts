@@ -1,8 +1,11 @@
 // Media helpers for the truly-manual visual rows: labeled close-ups and the
-// before/after motion video. Everything here is pure or a host binary probe,
-// with no Playwright runtime import, because bin/vr-review-comment imports it
-// on the host.
+// before/after motion video. No Playwright runtime import (types only), because
+// bin/vr-review-comment imports this on the host; the browser exports at the
+// bottom take a live Page or BrowserContext from the shooter.
 import { execFileSync } from 'child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import type { BrowserContext, Page } from '@playwright/test';
 import {
   manualShotFile,
   type ManualRowResult,
@@ -167,4 +170,191 @@ export function finalizeMedia(
   }
 
   return { composeCloseup, patch };
+}
+
+const TILE_BAND = { before: '#b91c1c', after: '#15803d' } as const;
+const UNSAFE_CLICK_TARGET = 'button[type=submit], input[type=submit], a[href]:not([href^="#"])';
+const FIRST_FRAME_TIMEOUT_MS = 2000;
+
+// `text` is always a TILE_TEXT value, never cell text, so it needs no escaping.
+function tileMarkup(text: string, band: string): string {
+  return (
+    `<div id="t" style="font:700 18px/1.4 system-ui;color:#fff;background:${band};padding:4px 10px">` +
+    `${text}</div>`
+  );
+}
+
+export async function renderTile(
+  context: BrowserContext,
+  text: string,
+  band: string,
+  outPath: string,
+): Promise<void> {
+  const page = await context.newPage();
+  try {
+    await page.setContent(tileMarkup(text, band));
+    await page.locator('#t').screenshot({ path: outPath });
+  } finally {
+    await page.close();
+  }
+}
+
+// One element, with its Today / New label stacked above it by the browser.
+export async function closeupShot(
+  page: Page,
+  selector: string,
+  side: ManualShotSide,
+  outPath: string,
+): Promise<void> {
+  const png = await page.locator(selector).first().screenshot({ timeout: 10_000 });
+  const text = side === 'before' ? TILE_TEXT.today : TILE_TEXT.new;
+  const figure = await page.context().newPage();
+  try {
+    await figure.setContent(
+      '<figure id="f" style="margin:0;display:inline-block">' +
+        tileMarkup(text, TILE_BAND[side]) +
+        `<img style="display:block" src="data:image/png;base64,${png.toString('base64')}">` +
+        '</figure>',
+    );
+    await figure.locator('#f').screenshot({ path: outPath });
+  } finally {
+    await figure.close();
+  }
+}
+
+// Screencasts one load, hover or click into framesDir (f-<n>.png + frames.json).
+export async function recordMotion(
+  context: BrowserContext,
+  o: { kind: MotionKind; url: string; anchor: string; target?: string; framesDir: string },
+): Promise<void> {
+  const page = await context.newPage();
+  try {
+    // The shooter config reduces motion, which would kill the fade being recorded.
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const cdp = await context.newCDPSession(page);
+    const target = o.target ?? '';
+
+    if (o.kind === 'load') {
+      // No page.route here: route-fulfilled requests skip CDP throttling.
+      await cdp.send('Network.enable');
+      await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+      await cdp.send('Network.emulateNetworkConditions', SLOW_4G);
+      await page.setContent('<body style="margin:0;background:#fff"></body>');
+    } else {
+      await page.goto(o.url);
+      await page.locator(o.anchor).first().waitFor({ state: 'visible' });
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(500);
+      if (o.kind === 'click') {
+        const unsafe = await page
+          .locator(target)
+          .first()
+          .evaluate((el, selector) => el.matches(selector), UNSAFE_CLICK_TARGET);
+        if (unsafe) throw new Error('click target would submit or navigate');
+        // A popup click must never POST into the shared seeded DB.
+        await page.route('**/*', (route) =>
+          route.request().method() === 'GET' ? route.continue() : route.abort(),
+        );
+      }
+    }
+
+    mkdirSync(o.framesDir, { recursive: true });
+    const frames: Frame[] = [];
+    // A throw inside an event handler would not reject this call, so keep it.
+    let frameError: Error | undefined;
+    let sawFirstFrame: () => void = () => {};
+    const firstFrame = new Promise<void>((resolve) => {
+      sawFirstFrame = resolve;
+    });
+    cdp.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
+      if (metadata.timestamp === undefined) {
+        frameError ??= new Error('screencast frame has no timestamp');
+      } else {
+        const file = join(o.framesDir, `f-${frames.length}.png`);
+        writeFileSync(file, Buffer.from(data, 'base64'));
+        frames.push({ file, ts: metadata.timestamp });
+        sawFirstFrame();
+      }
+      // The ack can lose the race with the page closing; nothing waits on it.
+      cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
+    });
+    await cdp.send('Page.startScreencast', {
+      format: 'png',
+      maxWidth: 1280,
+      maxHeight: 900,
+      everyNthFrame: 1,
+    });
+
+    // A frame older than t0 must exist, so the clip opens on the blank page.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      firstFrame,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(frameError ?? new Error('no initial frame')), FIRST_FRAME_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+
+    const windowMs = MOTION_WINDOW_MS[o.kind];
+    const t0 = Date.now() / 1000;
+    if (o.kind === 'load') await page.goto(o.url, { waitUntil: 'commit' });
+    else if (o.kind === 'hover') await page.locator(target).first().hover();
+    else await page.locator(target).first().click();
+    await page.waitForTimeout(windowMs);
+    await cdp.send('Page.stopScreencast');
+    if (frameError !== undefined) throw frameError;
+
+    writeFileSync(join(o.framesDir, 'frames.json'), JSON.stringify({ t0, windowMs, frames }));
+  } finally {
+    await page.close();
+  }
+}
+
+// Joins both recorded sides into <label>.motion.mp4. Null on success.
+export async function composeMotion(
+  context: BrowserContext,
+  shotsDir: string,
+  label: string,
+): Promise<string | null> {
+  const unavailable = probeFfmpeg();
+  if (unavailable !== null) {
+    console.log(`::error::${unavailable}`);
+    return unavailable;
+  }
+
+  const framesRoot = join(shotsDir, 'frames', label);
+  const lists = {
+    before: join(framesRoot, 'concat-before.txt'),
+    after: join(framesRoot, 'concat-after.txt'),
+  };
+  let windowMs = 0;
+  // After first: the before pass composes, so a missing after side is the news.
+  for (const side of ['after', 'before'] as const) {
+    const json = join(framesRoot, side, 'frames.json');
+    if (!existsSync(json)) return `no comparison: ${side} side recorded no frames`;
+    const recorded = JSON.parse(readFileSync(json, 'utf-8')) as {
+      t0: number;
+      windowMs: number;
+      frames: Frame[];
+    };
+    windowMs = recorded.windowMs;
+    writeFileSync(lists[side], buildConcatList(recorded.frames, recorded.t0, recorded.windowMs));
+  }
+
+  const tiles = join(shotsDir, 'tiles');
+  mkdirSync(tiles, { recursive: true });
+  const tileToday = join(tiles, 'today.png');
+  const tileChange = join(tiles, 'change.png');
+  await renderTile(context, TILE_TEXT.today, TILE_BAND.before, tileToday);
+  await renderTile(context, TILE_TEXT.change, TILE_BAND.after, tileChange);
+
+  const out = join(shotsDir, manualShotFile(label, 'motion'));
+  execFileSync(
+    FFMPEG,
+    motionFfmpegArgs({ beforeList: lists.before, afterList: lists.after, tileToday, tileChange, out, windowMs }),
+    { timeout: 60_000, stdio: ['ignore', 'ignore', 'pipe'] },
+  );
+
+  const tooBig = capError('video', statSync(out).size);
+  if (tooBig !== null) unlinkSync(out);
+  return tooBig;
 }

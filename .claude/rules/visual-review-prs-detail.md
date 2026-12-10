@@ -1,6 +1,6 @@
 ---
 description: Lazy detail companion to visual-review-prs.md. Covers reading the VR comment, manual-row screenshots, self-stability (flake) triage and the strict review-only pass, cropped before/after changed-screen pairs in the PR body, publishing agent shots, how an `update-baselines` label run treats an in-flight E2E run, and the one-time Pages source setting.
-last_verified: 2026-12-09
+last_verified: 2026-12-10
 paths:
   - ".github/workflows/e2e-tests.yml"
   - ".github/workflows/update-baselines.yml"
@@ -101,10 +101,22 @@ vr: label=team-page-header; role=anon; url=modules.php?name=Team&op=view&teamID=
 ```
 
 `label=` is a kebab slug, `role=` is `anon|regular|admin`, `url=` is relative to the app root, and
-`anchor=` is the selector waited on before the shot. An optional `hover=<selector>` clause hovers that element once the anchor is visible, then shoots the viewport (a full-page capture can drop :hover). Zero or more `setup=<GET|POST|DELETE> <path>`
+`anchor=` is the selector waited on before the shot. An optional `hover=<selector>` clause hovers that element once the anchor is visible, then shoots the viewport (a full-page capture can drop :hover). Zero or more `setup=<GET|POST|DELETE> test-state.php?action=…`
 clauses drive `ibl5/test-state.php` into the state the shot needs. An unknown `action=` answers
 **400**, so a typo surfaces in the PR comment as a failed row instead of a wrong screenshot. Clauses are `;`-separated because `|` would break the matrix table. A row that
 cannot be shot (print CSS, an email render) uses `no-vr: <reason ≥ 15 chars>` instead. A hover state is shootable with `hover=`, and gate `[Q]` rejects a `no-vr:` reason that cites hover.
+
+Use `closeup=<selector>` for a row about one element. It posts a crop of that element, with Today above and New below. The file is `<label>.closeup.stack.png`, at most 1500px per side.
+
+Use `motion=load|hover|click` for a change that moves or loads over time. It posts a half-speed side-by-side video, `<label>.motion.mp4`, at most 2 MB.
+
+- `load` records 6 s from navigation start under emulated Slow 4G.
+- `hover` and `click` record 3 s.
+- `motion=hover` needs `hover=`.
+- `motion=click` needs `click=<selector>`. A `click=` without `motion=click` is rejected.
+- A `click` recording aborts non-GET requests. It refuses submit buttons and navigating links.
+
+A failed or one-sided close-up or video shows as a `failed` or `no comparison` line on the row.
 
 Pick a `url=` a passing E2E spec already visits. Gate `[Q]` rejects a `vr:` cell whose module
 `bin/lib/vr-closed-modules.tsv` lists as closed in

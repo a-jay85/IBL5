@@ -1111,6 +1111,56 @@ assert_viol "q_no_vr_hoverboard_near_miss_passes" 0 "[Q]" "$FM_OPUS"'
 |---|---------------|-----------|--------|---------------------|
 | 1 | does the roster grid layout still look right | Truly-manual | post-impl | `no-vr: print stylesheet for the hoverboard promo page` |
 '
+
+# Media signals: a motion word asks for motion=, exactly one named selector asks
+# for closeup=. The near-misses are stills or multi-element rows.
+assert_viol "q_motion_lex_needs_motion_key" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the font swap pop in smoothly and look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php` |
+'
+
+assert_viol "q_motion_lex_with_motion_key_passes" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the font swap pop in smoothly and look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=load` |
+'
+
+assert_viol "q_flash_message_near_miss_passes" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the flash message layout look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php` |
+'
+
+assert_viol "q_one_selector_needs_closeup" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the .ibl-badge look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php` |
+'
+
+assert_viol "q_one_selector_with_closeup_passes" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the .ibl-badge look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; closeup=.ibl-badge` |
+'
+
+assert_viol "q_two_selectors_pass" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the .ibl-table and .ibl-card layout look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php` |
+'
+
+assert_viol "q_eg_hex_near_miss_passes" 0 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | e.g. the #e5e7eb border and spacing look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php` |
+'
+
+assert_viol "q_bad_motion_enum_fails" 1 "[Q]" "$FM_OPUS"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | does the roster grid layout still look right | Truly-manual | post-impl | `vr: label=home; role=anon; url=index.php; motion=zoom` |
+'
 fi
 [ "$TCP_ONLY" != gateQ ] || h_done
 

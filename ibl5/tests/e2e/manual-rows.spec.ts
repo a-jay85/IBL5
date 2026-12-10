@@ -11,6 +11,7 @@ import {
   type ManualVrRow,
   type VrRole,
 } from './vr-manual-rows';
+import { closeupShot, composeMotion, mediaPatch, recordMotion } from './vr-media';
 
 /**
  * Capture spec for the truly-manual visual-row screenshot pipeline (ADR-0126).
@@ -28,6 +29,8 @@ import {
  *         the after pass already applied it to the shared DB (setupStepsFor).
  *         A row with hover=<selector> hovers that element after the anchor is
  *         visible and shoots the viewport instead of the full page.
+ *         closeup= / motion= rows also write <label>.closeup[.before].png,
+ *         recordings under frames/, and (before pass) <label>.motion.mp4.
  *
  * These screenshots are one-shot review aids, never a gate: nothing is compared
  * against a baseline, and the workflow step runs under `continue-on-error`.
@@ -81,6 +84,12 @@ const { file: rowsFile, rows } = loadRows();
 
 // Statuses accumulate across tests; afterAll merges them back into the file.
 const statuses = new Map<string, { status: ManualRowStatus; error?: string }>();
+// Per-media outcomes, merged over the row's fields; they never change `status`.
+const media = new Map<string, Partial<ManualRowResult>>();
+
+function patchMedia(label: string, p: Partial<ManualRowResult>): void {
+  media.set(label, { ...(media.get(label) ?? {}), ...p });
+}
 
 function record(label: string, status: ManualRowStatus, error?: string): void {
   statuses.set(label, error === undefined ? { status } : { status, error });
@@ -97,6 +106,7 @@ if (rows.length > 0) {
           ...prior,
           beforeStatus: s.status,
           ...(s.error ? { beforeError: s.error } : {}),
+          ...(media.get(r.label) ?? {}),
         };
       }
       // Spread the input row so the before pass can re-read url/role/anchor.
@@ -104,6 +114,7 @@ if (rows.length > 0) {
         ...r,
         status: s.status,
         ...(s.error ? { error: s.error } : {}),
+        ...(media.get(r.label) ?? {}),
       };
       return result;
     });
@@ -125,6 +136,7 @@ if (rows.length > 0) {
       test.use({ storageState });
 
       test(`capture ${row.label}`, async ({ page, request }) => {
+        if (row.closeup !== undefined || row.motion !== undefined) test.setTimeout(120_000);
         // A `regular` row is skipped rather than failed when regular.json is
         // absent — auth-regular.setup.ts skips itself when
         // IBL_TEST_USER_REGULAR is unset, which is the documented local default.
@@ -169,6 +181,43 @@ if (rows.length > 0) {
             fullPage: !row.hover,
           });
           record(row.label, 'ok');
+
+          // The before pass reads the after pass's merged fields from the file.
+          const prior = row as ManualVrRow & Partial<ManualRowResult>;
+          if (row.closeup !== undefined && prior.closeupStatus !== 'failed') {
+            try {
+              await closeupShot(
+                page,
+                row.closeup,
+                SIDE,
+                resolve(SHOTS_DIR, manualShotFile(row.label, SIDE === 'after' ? 'closeup' : 'closeup.before')),
+              );
+            } catch (err) {
+              const error = err instanceof Error ? err.message : String(err);
+              patchMedia(row.label, mediaPatch(prior, SIDE, 'closeup', { ok: false, error }));
+            }
+          }
+          if (row.motion !== undefined && prior.motionStatus !== 'failed') {
+            try {
+              await recordMotion(page.context(), {
+                kind: row.motion,
+                url: row.url,
+                anchor: row.anchor,
+                target: row.motion === 'hover' ? row.hover : row.click,
+                framesDir: resolve(SHOTS_DIR, 'frames', row.label, SIDE),
+              });
+              if (SIDE === 'before') {
+                const err = await composeMotion(page.context(), SHOTS_DIR, row.label);
+                patchMedia(
+                  row.label,
+                  mediaPatch(prior, SIDE, 'motion', err ? { ok: false, error: err } : { ok: true }),
+                );
+              }
+            } catch (err) {
+              const error = err instanceof Error ? err.message : String(err);
+              patchMedia(row.label, mediaPatch(prior, SIDE, 'motion', { ok: false, error }));
+            }
+          }
         } catch (err) {
           record(row.label, 'failed', err instanceof Error ? err.message : String(err));
         }

@@ -26,6 +26,7 @@ const UNGATED = [
   'Assert VR gallery deploy succeeded',
   'Re-serve the gh-pages tree (dispatch Pages deploy)',
   'Splice new-screen images into PR body',
+  'Splice manual-row screenshots into PR body',
 ];
 
 const GATED = [
@@ -193,6 +194,23 @@ describe('publishStepViolations', () => {
   it("12b: re-adding !contains(…'update-baselines') to the Splice step is reported", () => {
     const mutant = mutateStep(REAL, SPLICE, (b) => b.replace(/( {8}if: [^\n]*)/, `$1 && ${LABEL_GUARD}`));
     expect(publishStepViolations(mutant)).toEqual([`label-gated: ${SPLICE}`]);
+  });
+
+  it('manual-row body splice runs after deploy and never fails the job', () => {
+    const steps = e2eSteps(REAL);
+    const find = (n: string) => steps.find((s) => s.name === n);
+    const splice = find('Splice manual-row screenshots into PR body');
+    expect(splice).toBeDefined();
+    for (const n of [
+      'Run visual regression tests',
+      'Deploy VR gallery to per-SHA GitHub Pages',
+      'Post sticky manual-row screenshot comment',
+    ]) {
+      const other = find(n);
+      expect(other, n).toBeDefined();
+      expect(splice!.index, n).toBeGreaterThan(other!.index);
+    }
+    expect(splice!.coe).toBe('true');
   });
 
   it('12c: deleting continue-on-error from Build VR gallery is reported', () => {

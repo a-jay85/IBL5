@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand detail for _plan-verification.md — why each forced trigger exists, the incidents behind them, the worked pre-prod exercise-path catalogue, and the non-compliant counter-examples. Read only when editing the verification rules; the plan-architect never reads it.
-last_verified: 2026-10-22
+last_verified: 2026-12-09
 ---
 
 # _plan-verification Detail
@@ -123,7 +123,7 @@ Harness rules (`parse_run_only_test_paths` in `tools/postplan-harness/harness/pl
 
 A row that is physically impossible before the merge used to have two outcomes. Dropping it lost the check. Keeping it held every PR with a nightly or launchd dependency on a human who could not act yet.
 
-The marker `post-merge: <reason>` lives in the Test-file/location cell. That mirrors `no-vr:` and `pre-prod-exception:`, and it leaves the What cell a plain sentence that reads well in the checklist comment.
+The marker `post-merge: <reason>` lives in the Test-file/location cell. That mirrors `no-vr:` and `pre-prod-exception:`, and it leaves the What cell a plain sentence that reads well in the checklist comment. Hover is shootable with the vr: cell's hover=<selector> clause, so a no-vr: reason citing hover fails gate [Q].
 
 The row stays `Truly-manual`. Gate 13 and `bin/lib/plan-model-consistency` keep forcing `impl_model: opus` because a human still performs it, and `/plan` gate 14(a) still sets `auto_merge: false`.
 

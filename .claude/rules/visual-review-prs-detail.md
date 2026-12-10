@@ -1,6 +1,6 @@
 ---
 description: Lazy detail companion to visual-review-prs.md. Covers reading the VR comment, manual-row screenshots, self-stability (flake) triage and the strict review-only pass, cropped before/after changed-screen pairs in the PR body, publishing agent shots, how an `update-baselines` label run treats an in-flight E2E run, and the one-time Pages source setting.
-last_verified: 2026-11-11
+last_verified: 2026-12-09
 paths:
   - ".github/workflows/e2e-tests.yml"
   - ".github/workflows/update-baselines.yml"
@@ -101,10 +101,10 @@ vr: label=team-page-header; role=anon; url=modules.php?name=Team&op=view&teamID=
 ```
 
 `label=` is a kebab slug, `role=` is `anon|regular|admin`, `url=` is relative to the app root, and
-`anchor=` is the selector waited on before the shot. Zero or more `setup=<GET|POST|DELETE> <path>`
+`anchor=` is the selector waited on before the shot. An optional `hover=<selector>` clause hovers that element once the anchor is visible, then shoots the viewport (a full-page capture can drop :hover). Zero or more `setup=<GET|POST|DELETE> <path>`
 clauses drive `ibl5/test-state.php` into the state the shot needs. An unknown `action=` answers
 **400**, so a typo surfaces in the PR comment as a failed row instead of a wrong screenshot. Clauses are `;`-separated because `|` would break the matrix table. A row that
-cannot be shot (print CSS, an email render) uses `no-vr: <reason ≥ 15 chars>` instead.
+cannot be shot (print CSS, an email render) uses `no-vr: <reason ≥ 15 chars>` instead. A hover state is shootable with `hover=`, and gate `[Q]` rejects a `no-vr:` reason that cites hover.
 
 Pick a `url=` a passing E2E spec already visits. Gate `[Q]` rejects a `vr:` cell whose module
 `bin/lib/vr-closed-modules.tsv` lists as closed in
@@ -120,6 +120,7 @@ runs in its own config so a bad `vr:` cell can never turn the baseline-diff step
 | Capture one PNG per row | `ibl5/playwright.manual-rows.config.ts` + `ibl5/tests/e2e/manual-rows.spec.ts` → `ibl5/vr-manual-shots/<label>.png` |
 | Publish | copied into the gallery deploy tree, served at `<pages-url>manual-rows/<label>.png` |
 | Post | `bin/vr-review-comment --manual-gallery=…` under sticky header `manual-row-screenshots` |
+| Body | `bin/vr-review-comment --update-pr-body-manual=N` splices a `vr-manual-shots` block right after `## Manual Testing` |
 
 Capture runs **after** the baseline diff has shot its actuals, so a `setup=` mutation cannot
 invalidate a baseline; the pure grammar/markup helpers live in `ibl5/tests/e2e/vr-manual-rows.ts`

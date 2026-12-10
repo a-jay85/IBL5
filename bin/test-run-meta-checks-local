@@ -82,6 +82,8 @@ jobs:
               - '"'"'ibl5/classes/**'"'"'
             orphancss:
               - '"'"'ibl5/design/**.css'"'"'
+            missingstyle:
+              - '"'"'ibl5/classes/**'"'"'
             prcollisions:
               - '"'"'ibl5/phpstan-baseline.neon'"'"'
             e2ehygiene:
@@ -108,6 +110,8 @@ jobs:
               - '"'"'**'"'"'
             orphancss:
               - '"'"'**'"'"'
+            missingstyle:
+              - '"'"'**'"'"'
             prcollisions:
               - '"'"'**'"'"'
             e2ehygiene:
@@ -130,7 +134,7 @@ make_repo() {
                  install-shfmt \
                  check-registry-trigger-rows check-numbering check-e2e-hygiene \
                  check-e2e-fa-offers-owner check-e2e-mutator-isolation \
-                 check-hot-files check-orphan-css adr-check refactor-flag \
+                 check-hot-files check-orphan-css test-check-missing-style adr-check refactor-flag \
                  check-pr-collisions check-model-pins test-check-model-pins test-text-hold-recheck \
                  check-engine-freeze test-check-engine-freeze \
                  check-pipefail-grep-q test-check-pipefail-grep-q check-exit-code-handling check-adr-append-only \
@@ -749,6 +753,7 @@ PASS  check-e2e-fa-offers-owner
 PASS  check-e2e-mutator-isolation
 PASS  check-hot-files
 PASS  check-orphan-css
+PASS  test-check-missing-style
 DEFER adr-check (deferred to post-pr for PR bypass check)
 DEFER refactor-flag (deferred to post-pr for PR bypass check)
 META-CHECK-DEFERRED: adr-check

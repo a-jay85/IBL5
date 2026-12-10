@@ -894,6 +894,8 @@ def test_confirm_with_live_gh_refetches_after_harness_write(tmp_path, monkeypatc
     monkeypatch.setattr(gh, "_gh", fake_gh)
 
     gh.pr_edit_body(7, BODY_ONE_ROW)          # runner.py:497 write, sets _body_override
+    assert len(views) == 1                    # pr_edit_body reads live to carry CI blocks
+    views.clear()
     github["body"] = BODY_ONE_ROW_TICKED      # tick-rows.sh out of band
     errors: list[str] = []
     confirmed, all_ticked = mt.confirm(gh, ["Row 1"], errors)

@@ -344,6 +344,20 @@ jobs:
       working-directory: ibl5
       run: bun run test:unit
 
+    # missing-style (ADR-0334): a class="..." name a PR adds under ibl5/classes
+    # needs a selector in the BUILT stylesheet, so the build runs here where bun
+    # deps are installed. A failed build fails the job (fail closed).
+    - name: Build stylesheet for the missing-style check
+      if: github.event_name == 'pull_request'
+      working-directory: ibl5
+      run: bunx @tailwindcss/cli -i design/input.css -o themes/IBL/style/style.css
+
+    - name: Check added PHP classes have a style rule
+      if: github.event_name == 'pull_request'
+      run: |
+        git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
+        bin/check-missing-style --base=FETCH_HEAD
+
   iblbot:
     name: IBLbot Type Check & Unit Tests
     needs: [changes, ci-memo-check]
@@ -908,6 +922,10 @@ jobs:
         run: |
           bin/check-orphan-css --self-test
           bin/check-orphan-css --strict
+      # missing-style harness (ADR-0334): fixture repos and a fixture stylesheet, no build.
+      - name: Missing-style check harness
+        if: ${{ !cancelled() }}
+        run: bin/test-check-missing-style
       # css-var-fallback: a var() on a custom property that no ibl5/design CSS
       # declares renders as unset on every page whose PHP never sets it, as
       # --page-bg did on pages that skip themeheader() (backlog#1617). The

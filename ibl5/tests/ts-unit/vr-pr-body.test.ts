@@ -23,9 +23,15 @@ import {
   pairPicture,
   PAIR_CAPTION,
   PAIR_MEDIA,
+  MANUAL_SHOTS_BEGIN,
+  MANUAL_SHOTS_END,
+  manualRowNumbers,
+  buildManualShotsBlock,
+  upsertManualShots,
   type ChangedSpot,
   type LeanCell,
 } from '../e2e/vr-pr-body';
+import type { ManualRowResult } from '../e2e/vr-manual-rows';
 
 const PAGES_URL = 'https://a-jay85.github.io/IBL5/deadbeef/visual-review/';
 
@@ -594,5 +600,83 @@ describe('stripVrBlocks / applyBodyStaleBanner', () => {
     expect(once.startsWith(`${PR_BODY_MARKER_BEGIN}\n> `)).toBe(true);
     expect(applyBodyStaleBanner(once)).toBe(once);
     expect(applyBodyStaleBanner('no block here')).toBe('no block here');
+  });
+});
+
+describe('manual-row shots block', () => {
+  const bullet = (n: number, label: string) =>
+    `- [ ] **Row ${n}** — does it look right? \`vr: label=${label}; role=anon; url=index.php\``;
+  const BODY = [
+    '## Summary',
+    'text',
+    '',
+    '## Manual Testing',
+    '',
+    bullet(1, 'a'),
+    bullet(2, 'b'),
+    '',
+    '## Files changed',
+    'files',
+  ].join('\n');
+  const okRow = (row: string, label: string): ManualRowResult => ({ label, row, status: 'ok' });
+  const blockFor = (rows: ManualRowResult[], body = BODY) =>
+    buildManualShotsBlock(rows, PAGES_URL, manualRowNumbers(body), 'abcdef1234567');
+
+  it('places the block after Manual Testing and before the next H2', () => {
+    const out = upsertManualShots(BODY, blockFor([okRow('2', 'b'), okRow('1', 'a')]));
+    const begin = out.indexOf(MANUAL_SHOTS_BEGIN);
+    expect(begin).toBeGreaterThan(out.indexOf(bullet(2, 'b')));
+    expect(out.indexOf(MANUAL_SHOTS_END)).toBeLessThan(out.indexOf('## Files changed'));
+    const r1 = out.indexOf('### Row 1 · `a`');
+    const r2 = out.indexOf('### Row 2 · `b`');
+    expect(r1).toBeGreaterThan(begin);
+    expect(r2).toBeGreaterThan(r1);
+    expect(out).toContain('Shot at `abcdef1`');
+  });
+
+  it('appends at the end when the body has no Manual Testing section', () => {
+    const body = '## Summary\ntext';
+    const out = upsertManualShots(body, blockFor([okRow('1', 'a')], body));
+    expect(out.startsWith('## Summary\ntext\n\n' + MANUAL_SHOTS_BEGIN)).toBe(true);
+    expect(out.endsWith(MANUAL_SHOTS_END + '\n')).toBe(true);
+    expect(out).toContain('### `a`');
+  });
+
+  it('is idempotent', () => {
+    const block = blockFor([okRow('1', 'a'), okRow('2', 'b')]);
+    const once = upsertManualShots(BODY, block);
+    expect(upsertManualShots(once, block)).toBe(once);
+    const tail = upsertManualShots('## Manual Testing\n\n' + bullet(1, 'a'), block);
+    expect(upsertManualShots(tail, block)).toBe(tail);
+  });
+
+  it('removes the block when rows are empty', () => {
+    const once = upsertManualShots(BODY, blockFor([okRow('1', 'a')]));
+    expect(once).not.toBe(BODY);
+    expect(upsertManualShots(once, '')).toBe(BODY);
+    expect(blockFor([])).toBe('');
+  });
+
+  it('renders a failed row as its status line with no image', () => {
+    const failed: ManualRowResult = { label: 'a', row: '1', status: 'failed', error: 'boom' };
+    const block = blockFor([failed]);
+    const entry = block.slice(block.indexOf('### Row 1'), block.indexOf(MANUAL_SHOTS_END));
+    expect(entry).not.toContain('<img');
+    expect(entry).not.toContain('<picture');
+    expect(entry).not.toContain('![');
+    expect(entry).toContain('boom');
+  });
+
+  it('never carries a checklist bullet or vr: text, so no parser re-reads it as a row', () => {
+    const block = blockFor([okRow('1', 'a')]);
+    expect(block).not.toMatch(/- \[[ xX]\]/);
+    expect(block).not.toContain('vr:');
+    expect(block).not.toMatch(/^## Manual/m);
+  });
+
+  it('numbers rows from the checklist bullets, first occurrence wins', () => {
+    const nums = manualRowNumbers([bullet(3, 'x'), bullet(5, 'x'), bullet(4, 'y')].join('\n'));
+    expect(nums.get('x')).toBe(3);
+    expect(nums.get('y')).toBe(4);
   });
 });

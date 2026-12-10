@@ -17,6 +17,7 @@ var DrawSites = map[string]string{
 	"sim.defensiveReboundTextDraws":        "FUN_005c6100",
 	"sim.foulBucketWeightDefQ":             "FUN_004e3860",
 	"sim.freeThrowTextDraws":               "FUN_005c6100",
+	"sim.homeGateFactor":                   "FUN_005c6100",
 	"sim.madeShotTextDraw":                 "FUN_005c6100",
 	"sim.offensiveReboundTextDraws":        "FUN_005c6100",
 	"sim.possessionTime":                   "FUN_005c6100",

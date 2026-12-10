@@ -226,41 +226,56 @@ func replayFixtureGame(t *testing.T, values []int) gameOut {
 	return out
 }
 
-func TestReplayGameEndsWithPostGamePass(t *testing.T) {
+// tailPassCaller names the function that must take draw i of a game's n draws:
+// the post-game pass takes six and the home-gate pass the last four. It is ""
+// for a draw before both passes.
+func tailPassCaller(i, n int) string {
+	switch {
+	case i >= n-sim.HomeGatePassDraws:
+		return "sim.homeGateFactor"
+	case i >= n-sim.HomeGatePassDraws-sim.PostGamePassDraws:
+		return "sim.postGameTeamAmount"
+	}
+	return ""
+}
+
+func TestReplayGameEndsWithPostGameAndHomeGatePasses(t *testing.T) {
 	values := withStartPass(rawValues(11, 200000))
 	out := replayFixtureGame(t, values)
 	if out.Exhausted != nil {
 		t.Fatalf("game exhausted with %d values", len(values))
 	}
-	first := len(out.Draws) - sim.PostGamePassDraws
 	for i, d := range out.Draws {
-		if i < first {
-			if d.Caller == "sim.postGameTeamAmount" {
-				t.Fatalf("draw %d is a post-game draw, want only the last %d", i, sim.PostGamePassDraws)
+		want := tailPassCaller(i, len(out.Draws))
+		if want == "" {
+			if d.Caller == "sim.postGameTeamAmount" || d.Caller == "sim.homeGateFactor" {
+				t.Fatalf("draw %d of %d belongs to a tail pass: %+v", i, len(out.Draws), d)
 			}
 			continue
 		}
-		if d.Caller != "sim.postGameTeamAmount" || d.API != "raw" || d.Value != values[i] {
-			t.Fatalf("draw %d = %+v, want a raw post-game draw with value %d", i, d, values[i])
+		if d.Caller != want || d.API != "raw" || d.Value != values[i] {
+			t.Fatalf("draw %d = %+v, want a raw draw from %s with value %d", i, d, want, values[i])
 		}
 	}
 }
 
-func TestReplayGameExhaustsInsidePostGamePass(t *testing.T) {
+func TestReplayGameExhaustsInsideTailPasses(t *testing.T) {
 	values := withStartPass(rawValues(11, 200000))
-	full := replayFixtureGame(t, values)
+	n := len(replayFixtureGame(t, values).Draws)
 
-	exact := replayFixtureGame(t, values[:len(full.Draws)])
+	exact := replayFixtureGame(t, values[:n])
 	if exact.Exhausted != nil || exact.Result == nil {
-		t.Fatalf("a list of exactly the game's %d draws exhausted the game", len(full.Draws))
+		t.Fatalf("a list of exactly the game's %d draws exhausted the game", n)
 	}
 
-	short := replayFixtureGame(t, values[:len(full.Draws)-1])
-	if short.Exhausted == nil || short.Result != nil {
-		t.Fatalf("want an exhausted game one value short, got %+v", short.Exhausted)
-	}
-	if short.Exhausted.Caller != "sim.postGameTeamAmount" {
-		t.Errorf("exhaustion caller = %q, want sim.postGameTeamAmount", short.Exhausted.Caller)
+	for missing := 1; missing <= sim.HomeGatePassDraws+sim.PostGamePassDraws; missing++ {
+		short := replayFixtureGame(t, values[:n-missing])
+		if short.Exhausted == nil || short.Result != nil {
+			t.Fatalf("%d values short: want an exhausted game, got %+v", missing, short.Exhausted)
+		}
+		if want := tailPassCaller(n-missing, n); short.Exhausted.Caller != want {
+			t.Errorf("%d values short: exhaustion caller = %q, want %q", missing, short.Exhausted.Caller, want)
+		}
 	}
 }
 

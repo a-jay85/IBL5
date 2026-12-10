@@ -163,6 +163,12 @@ final class PlrOffseasonContractPolicy
                 continue;
             }
 
+            // JSB R6: a player JSB released before the 03 import sits in the FA area with his team
+            // and no droptime. JSB keeps him there with his contract (11/11 such rows s03 -> a04, pid 1529).
+            if ($onTeam && $player['ordinal'] > self::LAST_TEAM_ORDINAL && $player['fa_signing_flag'] === 0) {
+                $releasePids[$pid] = true;
+            }
+
             $player['cy']++;
             $player['fa_signing_flag'] = 0;
             $players[$pid] = $player;

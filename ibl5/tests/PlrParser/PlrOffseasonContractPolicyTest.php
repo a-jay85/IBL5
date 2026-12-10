@@ -311,6 +311,30 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         self::assertTrue($result['released']);
     }
 
+    public function testJsbReleasedPlayerUnderContractStaysInFreeAgentArea(): void
+    {
+        // pid 1529 shape: JSB released him before the 03 import, so the row has no droptime (R6).
+        $result = self::applyOne(['cy' => 2, 'cyt' => 3, 'salary_yr1' => 35, 'salary_yr2' => 51, 'salary_yr3' => 102, 'ordinal' => 1190]);
+
+        self::assertTrue($result['released']);
+        self::assertSame(3, $result['player']['cy']);
+        self::assertSame([35, 51, 102, 0, 0, 0], self::salaries($result['player']));
+    }
+
+    public function testFreeAgentAreaSigningUnderContractIsNotHeld(): void
+    {
+        $result = self::applyOne(['cy' => 0, 'cyt' => 2, 'salary_yr1' => 35, 'salary_yr2' => 51, 'ordinal' => 1190, 'fa_signing_flag' => 1]);
+
+        self::assertFalse($result['released']);
+    }
+
+    public function testTeamSlotPlayerUnderContractIsNotHeld(): void
+    {
+        $result = self::applyOne(['cy' => 1, 'cyt' => 2, 'salary_yr1' => 35, 'salary_yr2' => 51, 'ordinal' => 960]);
+
+        self::assertFalse($result['released']);
+    }
+
     public function testClaimedPlayerIsNotReleased(): void
     {
         $result = self::applyOne(['cy' => 1, 'cyt' => 2, 'salary_yr1' => 51, 'salary_yr2' => 60, 'ordinal' => 800, 'droptime' => 0]);

@@ -107,6 +107,12 @@ func transitionNet(defender onCourt) float64 {
 // the break, bounded by maxOffensiveRebounds.
 func (gs *gameState) runTransitionPossession(offense, defense *teamState, periodIdx int, bh onCourt) (outcome possOutcome) {
 	gs.transitions++
+	// A fast break jumps straight to the same late-game forcing block as the
+	// half-court path (JSB 0x4d875b to 0x4d8794), before the shot type.
+	fm, sc := gs.lateGameForcing(offense.score-defense.score, bh)
+	if fm {
+		gs.lateLeadRedraw = false
+	}
 	for trip := 0; trip <= maxOffensiveRebounds; trip++ {
 		scoreDiff := offense.score - defense.score
 		matched := defenderAtSlot(defense, bh.slot)
@@ -175,9 +181,26 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			gs.outcomeDiag.Add(twoPtW, threePtW, tovW, in.foulWeight, threePtW > 0 && !putback /*eligible3pt*/, true /*transition*/, bh.RealLifeMIN == 0)
 		}
 
-		tpath := selectOutcome(in, putback, false, false, false, gs.rng)
+		tpath := selectOutcome(in, putback, sc && !putback, false, gs.freeze.SuppressW4Rescale, gs.rng)
 		if pathObserver != nil {
 			pathObserver(tpath, true)
+		}
+		if fm {
+			// A forced foul ignores the outcome pick, as in possession.go.
+			if tpath == outcomeFoul {
+				observePathEnd(tpath, pathEndFoul)
+			} else {
+				observePathEnd(tpath, pathEndForcedFoul)
+			}
+			if !gs.resolveFoul(offense, defense, bh, def, 2, false, true, periodIdx) {
+				return possRetained
+			}
+			cont, next, end := gs.ftRebound(offense, defense, periodIdx)
+			if cont {
+				bh = next
+				continue
+			}
+			return end
 		}
 		switch tpath {
 		case outcome2pt:
@@ -214,7 +237,11 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		case outcome3pt:
 			// Faithful fast-break 3pt resolution — mirrors possession.go:311-332.
 			defBlkSum = gs.liveBlockLineupSum(defense.players)
-			sv3 := shotValue3pt(net, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
+			net3 := net
+			if sc && !putback {
+				net3 -= 4 // a rushed three, as on the half-court path (0x4d93c6)
+			}
+			sv3 := shotValue3pt(net3, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv3, result.OriginTransition, periodIdx)
 			if res == threePtFouled {
 				// JSB 94102-94150: fouled missed 3, FTs already shot. A missed

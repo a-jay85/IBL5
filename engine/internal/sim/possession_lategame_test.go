@@ -24,20 +24,19 @@ func handler(driveOff int) onCourt {
 
 // --- matrix #1: the no-draw paths ------------------------------------------
 
-// Mechanism 1 returns before the crunch block. Without that early return the
-// forced-foul window (period 4, clock 3, offense up by the minimum lead) would
-// roll one draw.
-func TestLateGameForcingClockExpiryNoDraw(t *testing.T) {
+// The clock-expiry flag does not skip the crunch block: JSB rolls the forced
+// foul at clock 3 too (recording rec-20261210-0439, day 5).
+func TestLateGameForcingClockExpiryStillRolls(t *testing.T) {
 	gs, r := lateGameState(t, 4, 3, []int{0})
 	forcedMake, shotClock := gs.lateGameForcing(forcedFoulMinLead, handler(0))
 	if !shotClock {
 		t.Errorf("shotClock = false, want true at clock 3")
 	}
-	if forcedMake {
-		t.Errorf("forcedMake = true, want false on clock expiry")
+	if !forcedMake {
+		t.Errorf("forcedMake = false, want true for a roll above DriveOff")
 	}
-	if n := len(r.Draws()); n != 0 {
-		t.Errorf("clock expiry consumed %d draws, want 0", n)
+	if n := len(r.Draws()); n != 1 {
+		t.Errorf("clock expiry consumed %d draws, want 1", n)
 	}
 }
 

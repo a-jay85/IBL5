@@ -128,7 +128,7 @@ func randInt(r *rng.RNG, bound int) int {
 //	caller turns forcedMake into a non-shooting foul (JSB 93458, J27).
 //
 // scoreDiff = offense.score − defense.score (positive = offense leading).
-// Only the half-court possession path calls this; transition.go is unchanged.
+// The half-court and the fast-break path both call this once per possession.
 func (gs *gameState) lateGameForcing(scoreDiff int, bh onCourt) (forcedMake, shotClock bool) {
 	// Mechanism 1: clock expiry (fires regardless of period/margin)
 	if gs.clock < 4 {

@@ -130,7 +130,8 @@ def _is_real_turn(row):
         return False
     if row.get("isCompactSummary"):
         return False
-    if (row.get("origin") or {}).get("kind") == "task-notification" or row.get("promptSource") == "system":
+    origin = row.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") == "task-notification" or row.get("promptSource") == "system":
         return False
     got = _turn_text(row)
     return got is not None and not MACHINE_TEXT_RE.search(WRAPPER_RE.sub("", got[0]))
@@ -327,6 +328,10 @@ def _turn_entry(sid, index, turn, text, stripped, redactions):
     }
 
 
+# A hand pick the owner wrote past. Until a new pick lands, every --auto run refuses.
+REPICK = ".repick"
+
+
 def _intent_path(branch):
     return os.path.join(os.path.expanduser("~"), "claude-plans", "_intent", branch + ".md")
 
@@ -339,17 +344,18 @@ def _epoch(stamp):
         return None
 
 
-def _kept_file(owner_intent, branch, wt):
+def _kept_file(owner_intent, branch, wt, suffix=""):
     """(valid intent data or None, capture time or None) for this use of the branch name.
 
     A file older than the branch belongs to an earlier PR with the same name. A branch made
     again from its own origin copy is still the same PR.
     """
-    data = owner_intent.load(branch)
+    path = _intent_path(branch) + suffix
+    data = owner_intent.load(branch, path)
     if data is None:
         return None, None
     try:
-        captured = os.path.getmtime(_intent_path(branch))
+        captured = os.path.getmtime(path)
     except OSError:
         return None, None
     log = _git(wt, "reflog", "show", "--date=unix", "--format=%gd%x09%gs",
@@ -366,10 +372,10 @@ def _kept_file(owner_intent, branch, wt):
     return data, captured
 
 
-def _set_aside(branch):
+def _set_aside(branch, suffix):
     out = _intent_path(branch)
     try:
-        os.replace(out, out + ".stale")
+        os.replace(out, out + suffix)
     except FileNotFoundError:
         pass
     except OSError as exc:
@@ -383,6 +389,8 @@ def _write_intent(branch, sessions, turns):
     out = _intent_path(branch)
     try:
         _write_atomic(out, header + "\n" + payload + "\n")
+        if os.path.exists(out + REPICK):
+            os.unlink(out + REPICK)
     except OSError as exc:
         raise Fail(3, f"cannot write {out}: {exc}")
     print(out)
@@ -533,6 +541,10 @@ def _auto(args):
     owner_intent = _owner_intent()
     branch = _branch(args)
     old, captured = _kept_file(owner_intent, branch, args.worktree)
+    retired = False
+    if old is None:
+        old, captured = _kept_file(owner_intent, branch, args.worktree, REPICK)
+        retired = old is not None
     old_sources = {src["session"]: src for src in old["sessions"]} if old else {}
     saved = _saved_session(args.worktree)
     env = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
@@ -540,7 +552,8 @@ def _auto(args):
     sids = list(dict.fromkeys(s for s in (saved, *old_sources, firing)
                               if s and SESSION_RE.match(s)))
 
-    sessions, kept, others, newer = [], [], set(), False
+    picked = any(src["source"] == "pick" for src in old_sources.values())
+    sessions, kept, others, newer = [], [], set(), retired
     tied = False  # some source made the worktree, was captured before, or worked on this branch
     for sid in sids:
         got = _read_session(sid)
@@ -569,7 +582,7 @@ def _auto(args):
     if old is not None and not newer:
         print(f"capture-intent: kept the existing intent file for {branch}", file=sys.stderr)
         return 0
-    _set_aside(branch)
+    _set_aside(branch, REPICK if picked and not retired else ".stale")
     if not kept:
         print("capture-intent: no owner-typed turns; wrote nothing", file=sys.stderr)
         return 0
@@ -579,7 +592,7 @@ def _auto(args):
     if all(_size([t]) > CAP for t in kept):
         raise Fail(4, f"every owner turn is over the {CAP}-byte cap, so none can be picked")
     total = _size(kept)
-    if any(src["source"] == "pick" for src in old_sources.values()):
+    if picked:
         why = f"the owner wrote again after the turns for {branch} were picked"
     elif others:
         why = (f"a source session also worked on {', '.join(sorted(others))}, so its turns may "

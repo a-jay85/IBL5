@@ -54,15 +54,16 @@ def _valid_sessions(sessions) -> bool:
                     and s.get("source") in ("pick", "worktree", "firing") for s in sessions))
 
 
-def load(branch: str) -> dict | None:
+def load(branch: str, path: str | None = None) -> dict | None:
     """The verified payload for `branch`, or None on any failure.
 
+    `path` reads a copy kept under another name.
     A v1 payload comes back with the v2 keys added: `sessions`, and `session` on each turn.
     """
     if not isinstance(branch, str) or not BRANCH_RE.match(branch) or ".." in branch:
         return None
     try:
-        with open(intent_path(branch), encoding="utf-8") as fh:
+        with open(path or intent_path(branch), encoding="utf-8") as fh:
             text = fh.read()
     except (OSError, UnicodeDecodeError):
         return None

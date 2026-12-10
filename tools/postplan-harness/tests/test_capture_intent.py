@@ -914,12 +914,33 @@ def test_auto_later_ask_retires_a_hand_pick(tmp_path, firing):
     assert r.returncode == 5, r.stderr
     assert f"bin/capture-intent --session {SID} --branch {BRANCH} --list" in r.stderr.splitlines()
     assert not _out(home).exists()  # an unattended fire goes on, so the gate must find no file
+    for again in (SID, None):  # the refusal holds until a person picks
+        r = _auto(home, wt, sid=again)
+        assert r.returncode == 5, r.stderr
+        assert "were picked" in r.stderr
+        assert not _out(home).exists()
     # A pick made after that ask has seen it.
     assert _run(home, wt, "--branch", BRANCH, "1").returncode == 0
     os.utime(_out(home), (time.time() + 120, time.time() + 120))
     r = _auto(home, wt, sid=firing)
     assert r.returncode == 0, r.stderr
     assert "kept the existing intent file" in r.stderr
+    _out(home).unlink()  # a landed pick ends the hold, even after its file goes
+    assert _auto(home, wt).returncode == 0
+
+
+def test_reused_branch_name_drops_a_retired_pick(tmp_path):
+    home, _ = _dirs(tmp_path)
+    _, wt = _repo(tmp_path)
+    _write_session(home, [_user("the old ask", sessionId=SID2)], sid=SID2)
+    assert _run(home, wt, "--session", SID2, "--branch", BRANCH, "1").returncode == 0
+    retired = _out(home).with_name(_out(home).name + ".repick")
+    _out(home).rename(retired)
+    os.utime(retired, (time.time() - 9000, time.time() - 9000))
+    _write_session(home, [_user("the new ask")])
+    r = _auto(home, wt)
+    assert r.returncode == 0, r.stderr
+    assert _texts(home) == [("the new ask", SID)]
 
 
 def test_reused_branch_name_drops_the_old_request(tmp_path):

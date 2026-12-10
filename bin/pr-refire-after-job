@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+# pr-refire-after-job: wait for a headless prep job on a PR, then re-fire post-plan.
+# It uses no tokens and wakes no Claude session.
+#
+# Use it when the step after a prep job is a post-plan run whose result needs the
+# owner anyway (a sign-off card, a manual check). Waking the parent session for
+# that only builds the card early. The next /pr-burndown run builds it when the
+# owner sits down. Rule: .claude/rules/work-triage-detail.md § Repeat-polling.
+#
+# Usage:
+#   bin/pr-refire-after-job N --pid P --result FILE --pre-sha SHA [--wt PATH] [--log FILE]
+#   bin/pr-refire-after-job N --launch PROMPT.txt [--result FILE]
+#
+#   N          PR number.
+#   --pid      the prep job's process id.
+#   --launch   start the prep job and exit; no waiter starts. claude -p "$(cat PROMPT.txt)" runs
+#              as its own launchd job from the caller's cwd with CLAUDE_HEADLESS=1. --result
+#              defaults to <PROMPT minus .txt>.result. The job writes its pid to <stem>.pid, its
+#              output to <stem>.log and its exit code to <stem>.rc (<stem> = --result minus
+#              .result). Old .result/.rc/.pid files are removed first. Takes only --result.
+#              Start the waiter with a second call that reads <stem>.pid.
+#              Refuses with exit 8 while the PR's cooldown stamp
+#              ($HOME/Library/Caches/com.ibl5.pr-refire/prburndown-N.stamp, touched once the job
+#              writes its pid and again when it exits) is younger than PRRA_COOLDOWN seconds.
+#              perl alarm stops the claude call after PRRA_JOB_TIMEOUT seconds (default 14400, a
+#              whole number above 0; any other value exits 2 before any file is touched). A stopped
+#              call writes 142 to <stem>.rc. CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 lets the call
+#              wait on its own background agents until then.
+#   --result   the file the job writes its outcome to.
+#   --pre-sha  the PR head before the job ran. The job pushes only after every
+#              check passes, so a moved head means it passed.
+#   --wt       the PR worktree (default: bin/pr-wt-resolve N).
+#   --log      log file (default: <dir of --result>/wN.out).
+#   --then-finish  after post-plan-now exits 0, run bin/owner-approve N --finish --detach.
+#
+# Without --launch it submits itself as launchd job com.ibl5.pr-refire-N and returns at once, printing the log path. Then it:
+#   1. waits until FILE is non-empty or the pid is gone, then 30s more;
+#   2. skips and DMs the owner if FILE starts with "blocked" or the head did not move. When FILE is
+#      missing or empty, that DM says "prep job exited with no result" and gives the exit code from
+#      <FILE minus .result>.rc ("exit code unknown" when absent);
+#   3. skips with no DM if a post-plan run is already live (that run DMs at its end);
+#   4. runs (cd WT && env -u CLAUDE_HEADLESS bin/post-plan-now --auto);
+#   5. if that exits 10 and the output it added to the log has prefire's "DB unreachable" line for the
+#      worktree DB, runs bin/wt-stack start <slug> --seed --force (slug: the basename of WT), repeats
+#      step 4 once if the start succeeded, then runs bin/wt-stack stop <slug>. Never a second retry.
+#   6. DMs the owner if the last post-plan-now exit is non-zero (exit 9 and 10 send no DM of their own).
+#   7. with --then-finish and the last post-plan-now exit 0, runs bin/owner-approve N --finish --detach (DM on non-zero).
+#
+# Exit codes (foreground call): 0 detached or prep job started, 2 bad input, launch failure or a prep
+# job that wrote no pid in 30 tries, 3 --then-finish under CLAUDE_HEADLESS, 7 a waiter for N is already
+# live (with --launch: a prep job or a waiter for N is already live), 8 --launch inside the cooldown
+# (a prep job for N started or ended under PRRA_COOLDOWN seconds ago; nothing started). Exit 7 is checked first.
+# Test knobs: PRRA_POLL (default 60) and PRRA_SETTLE (default 30) seconds,
+# PRRA_FOREGROUND=1 runs without detaching. PRRA_POLL also sets the step of --launch's 30-try pid-file wait (default 1 there),
+# and the wait after a rate-limited PR head read when GitHub gives no future reset time (default 60).
+# PRRA_COOLDOWN (default 300; unset or empty means 300; 0 disables; anything but whole seconds exits 2)
+# sets --launch's cooldown. Set PRRA_COOLDOWN=0 to relaunch on purpose inside the window.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"
+  exit 0
+fi
+
+N="${1:-}"; shift || true
+PID=""; RESULT=""; PRE=""; WT=""; LOG=""; THEN_FINISH=0; PROMPT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pid) PID="${2:-}"; shift 2 || exit 2 ;;
+    --launch) PROMPT="${2:-}"; shift 2 || exit 2 ;;
+    --result) RESULT="${2:-}"; shift 2 || exit 2 ;;
+    --pre-sha) PRE="${2:-}"; shift 2 || exit 2 ;;
+    --wt) WT="${2:-}"; shift 2 || exit 2 ;;
+    --log) LOG="${2:-}"; shift 2 || exit 2 ;;
+    --then-finish) THEN_FINISH=1; shift ;;
+    *) echo "pr-refire-after-job: unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+case "$N" in ''|*[!0-9]*) echo "pr-refire-after-job: first arg must be a PR number" >&2; exit 2 ;; esac
+# launch_job: start the prep job as its own launchd job and wait for its pid file.
+# T3 Code SIGKILLs every process a session started when it releases the idle session, 120s
+# after the turn ends. launchd is the parent of a submitted job, so T3 never tracks it.
+launch_job() {
+  local snap jlabel jdir jscript claude_bin jpid i stamp cool smt age
+  snap=$(launchctl list 2>/dev/null) || { echo "pr-refire-after-job: launchctl list failed" >&2; exit 2; }
+  if awk -F'\t' -v p="com.ibl5.prburndown-job-$N-" 'index($3, p) == 1 {f=1} END {exit !f}' <<< "$snap"; then
+    echo "pr-refire-after-job: a prep job for #$N is already live. Nothing started." >&2
+    exit 7
+  fi
+  # A live waiter may not have read the last job's .result/.rc/.pid yet; the rm below would delete them.
+  if awk -F'\t' -v l="com.ibl5.pr-refire-$N" '$3 == l {f=1} END {exit !f}' <<< "$snap"; then
+    echo "pr-refire-after-job: waiter com.ibl5.pr-refire-$N is still live on #$N. Nothing started. Retry after it ends." >&2
+    exit 7
+  fi
+  jdir="$HOME/Library/Caches/com.ibl5.pr-refire"
+  stamp="$jdir/prburndown-$N.stamp"  # PR-keyed: survives the rm below, which only knows $STEM
+  cool="${PRRA_COOLDOWN:-300}"
+  case "$cool" in *[!0-9]*) echo "pr-refire-after-job: PRRA_COOLDOWN must be whole seconds (got '$cool'). Nothing started." >&2; exit 2 ;; esac
+  if [ "$cool" -gt 0 ] && [ -e "$stamp" ]; then
+    smt=$(stat -c %Y "$stamp" 2>/dev/null || stat -f %m "$stamp" 2>/dev/null || echo 0)
+    age=$(( $(date +%s) - smt ))
+    if [ "$age" -lt "$cool" ]; then echo "pr-refire-after-job: a prep job for #$N started or ended ${age}s ago (cooldown ${cool}s). Nothing started. Retry in $((cool - age))s, or set PRRA_COOLDOWN=0 to relaunch now." >&2; exit 8; fi
+  fi
+  claude_bin=$(command -v claude) || { echo "pr-refire-after-job: claude is not on PATH. Nothing started." >&2; exit 2; }
+  case "$claude_bin" in */claude) ;; *) echo "pr-refire-after-job: claude resolves to '$claude_bin', not a file path ending in /claude. Nothing started." >&2; exit 2 ;; esac
+  rm -f "$RESULT" "$STEM.rc" "$STEM.pid"
+  jlabel="com.ibl5.prburndown-job-$N-$(date +%s)"
+  jscript="$jdir/prburndown-job-$N-${jlabel##*-}.sh"
+  mkdir -p "$jdir" || exit 2
+  rm -rf "$jscript.once"
+  { printf '#!/usr/bin/env bash\ncd %s || exit 2\necho "$$" > %s\n' "$(shq "$PWD")" "$(shq "$STEM.pid")" &&
+    # The claude line has its own printf whose format does not start with #. check-claude-cli-invocation
+    # reads a format starting with # as one comment line and finds no call in it.
+    printf 'CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-5 > %s 2>&1\n' \
+      "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
+    printf 'rc=$?\necho "$rc" > %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' "$(shq "$STEM.rc")" "$(shq "$stamp")"
+  } > "$jscript" && chmod +x "$jscript" || exit 2
+  ljob_submit "$jlabel" "$STEM.launchd.log" "$jscript" || { echo "pr-refire-after-job: launchctl submit failed for $jlabel" >&2; exit 2; }
+  i=0
+  while [ "$i" -lt 30 ] && [ ! -s "$STEM.pid" ]; do sleep "${PRRA_POLL:-1}"; i=$((i + 1)); done
+  jpid=$(head -n 1 "$STEM.pid" 2>/dev/null)
+  case "$jpid" in ''|*[!0-9]*)
+    "${LAUNCHCTL_CMD:-launchctl}" remove "$jlabel" >/dev/null 2>&1
+    echo "pr-refire-after-job: prep job $jlabel did not start (no pid in $STEM.pid). Log: $STEM.launchd.log" >&2
+    exit 2 ;;
+  esac
+  touch "$stamp" 2>/dev/null || true
+  echo "pr-refire-after-job: prep job for #$N started (launchd job $jlabel, pid $jpid). Log: $STEM.log"
+}
+if [ -n "$PROMPT" ]; then
+  [ -z "$PID$PRE$WT$LOG" ] && [ "$THEN_FINISH" -eq 0 ] || { echo "pr-refire-after-job: --launch takes only --result; start the waiter with a second call" >&2; exit 2; }
+  [ -s "$PROMPT" ] || { echo "pr-refire-after-job: --launch prompt file is missing or empty: $PROMPT" >&2; exit 2; }
+  jtimeout="${PRRA_JOB_TIMEOUT:-14400}"  # seconds before perl alarm stops the prep job's claude call
+  case "$jtimeout" in ''|*[!0-9]*|0*) echo "pr-refire-after-job: PRRA_JOB_TIMEOUT must be a whole number of seconds above 0 with no leading zero: '$jtimeout'" >&2; exit 2 ;; esac
+  case "$PROMPT" in /*) ;; *) PROMPT="$PWD/$PROMPT" ;; esac
+  [ -n "$RESULT" ] || RESULT="${PROMPT%.txt}.result"
+  case "$RESULT" in /*) ;; *) RESULT="$PWD/$RESULT" ;; esac
+  STEM="${RESULT%.result}"
+  # shellcheck source=bin/lib/launchd-job.sh
+  . "$(dirname "$0")/lib/launchd-job.sh"
+  launch_job; exit 0  # launch only: the caller starts the waiter
+fi
+case "$PID" in ''|*[!0-9]*) echo "pr-refire-after-job: --pid must be a number" >&2; exit 2 ;; esac
+[ -n "$RESULT" ] || { echo "pr-refire-after-job: --result is required" >&2; exit 2; }
+[ -n "$PRE" ] || { echo "pr-refire-after-job: --pre-sha is required" >&2; exit 2; }
+case "$PRE" in *[!0-9a-fA-F]*) echo "pr-refire-after-job: --pre-sha must be hex" >&2; exit 2 ;; esac
+[ "${#PRE}" -ge 7 ] || { echo "pr-refire-after-job: --pre-sha needs at least 7 hex chars" >&2; exit 2; }
+if [ -z "$WT" ]; then
+  WT=$("$(dirname "$0")/pr-wt-resolve" "$N" 2>/dev/null) || WT=""
+fi
+[ -n "$WT" ] && [ -d "$WT" ] || { echo "pr-refire-after-job: no worktree for #$N (pass --wt)" >&2; exit 2; }
+[ -n "$LOG" ] || LOG="$(dirname "$RESULT")/w$N.out"
+case "$RESULT" in /*) ;; *) RESULT="$PWD/$RESULT" ;; esac
+STEM="${RESULT%.result}"  # owns the job's sibling files: $STEM.rc, $STEM.pid, $STEM.log
+case "$LOG" in /*) ;; *) LOG="$PWD/$LOG" ;; esac
+WT=$(cd "$WT" && pwd)
+SELF="$(cd "$(dirname "$0")" && pwd)/${0##*/}"
+
+if [ "${PRRA_FOREGROUND:-}" != 1 ] && [ "${PRRA_CHILD:-}" != 1 ]; then
+  # T3 Code SIGKILLs every process a session started when it releases the idle session; a launchctl submit job has launchd as parent and is never tracked.
+  # launchd drops CLAUDE_HEADLESS, so a detached --then-finish would get past owner-approve's headless guard.
+  if [ "$THEN_FINISH" -eq 1 ] && [ -n "${CLAUDE_HEADLESS:-}" ]; then
+    echo "pr-refire-after-job: CLAUDE_HEADLESS is set. --then-finish needs an interactive session. Nothing started." >&2
+    printf 'RESULT: headless\n'
+    exit 3
+  fi
+  # shellcheck source=bin/lib/launchd-job.sh
+  . "$(dirname "$SELF")/lib/launchd-job.sh"
+  label="com.ibl5.pr-refire-$N"
+  dir="$HOME/Library/Caches/com.ibl5.pr-refire"
+  script="$dir/pr-refire-$N.sh"
+  snap=$(launchctl list 2>/dev/null) || { echo "pr-refire-after-job: launchctl list failed" >&2; exit 2; }
+  if awk -F'\t' -v l="$label" '$3 == l {f=1} END {exit !f}' <<< "$snap"; then
+    echo "pr-refire-after-job: waiter $label is already live on #$N. Nothing started." >&2
+    exit 7
+  fi
+  mkdir -p "$dir" || exit 2
+  rm -rf "$script.once"
+  extra=""; [ "$THEN_FINISH" -eq 1 ] && extra=" --then-finish"
+  printf '#!/usr/bin/env bash\nPRRA_CHILD=1 %s %s --pid %s --result %s --pre-sha %s --wt %s --log %s%s\nrc=$?\nrm -f "$0"\nexit "$rc"\n' \
+    "$(shq "$SELF")" "$N" "$PID" "$(shq "$RESULT")" "$PRE" "$(shq "$WT")" "$(shq "$LOG")" "$extra" > "$script" && chmod +x "$script" || exit 2
+  ljob_submit "$label" "$LOG" "$script" || { echo "pr-refire-after-job: launchctl submit failed for $label" >&2; exit 2; }
+  echo "pr-refire-after-job: waiting on #$N (launchd job $label). Log: $LOG"
+  exit 0
+fi
+
+log() { echo "$(date '+%F %T') $1" >> "$LOG"; }
+dm() { "$WT/bin/discord-dm" "$1" >/dev/null 2>&1 || log "discord-dm failed"; }
+# read_pr_head: sets HEAD. A GitHub rate-limit error waits for the reset (epoch from
+# `gh api rate_limit`, else PRRA_POLL seconds), at most 6 tries and 3900 s in all.
+# Any other failure leaves HEAD empty at once. Local copy of the wait that open PR
+# 4371 adds to bin/lib/gh-retry.sh as gh_retry_rl; switch to it once that merges.
+RL_EXHAUSTED=0; RL_TRIES=0
+read_pr_head() {
+  local errf tries=0 now reset pause_s deadline
+  errf=$(mktemp "${TMPDIR:-/tmp}/prra-head.XXXXXX")
+  deadline=$(( $(date +%s) + 3900 ))
+  while :; do
+    HEAD=$(gh pr view "$N" -R a-jay85/IBL5 --json headRefOid --jq .headRefOid 2>"$errf") || HEAD=""
+    [ -n "$HEAD" ] && break
+    grep -qiE 'API rate limit (already )?exceeded|secondary rate limit|HTTP 429' "$errf" || break
+    tries=$((tries + 1)); now=$(date +%s)
+    if [ "$tries" -ge 6 ] || [ "$now" -ge "$deadline" ]; then RL_EXHAUSTED=1; RL_TRIES=$tries; break; fi
+    reset=$(gh api rate_limit --jq '[.resources.graphql.reset, .resources.core.reset] | max' 2>/dev/null) || reset=""
+    if [[ "$reset" =~ ^[0-9]+$ ]] && [ "$reset" -gt "$now" ]; then
+      pause_s=$((reset - now + 5))
+    else
+      pause_s="${PRRA_POLL:-60}"
+    fi
+    [ "$pause_s" -gt $((deadline - now)) ] && pause_s=$((deadline - now))
+    log "rate-limited reading the PR head (try $tries); waiting ${pause_s}s for the reset"
+    sleep "$pause_s"
+  done
+  rm -f "$errf"
+}
+
+log "waiting for job pid $PID / $RESULT"
+while [ ! -s "$RESULT" ] && kill -0 "$PID" 2>/dev/null; do sleep "${PRRA_POLL:-60}"; done
+sleep "${PRRA_SETTLE:-30}"
+NORESULT=0; [ -s "$RESULT" ] || NORESULT=1
+JOBRC=$(head -n 1 "$STEM.rc" 2>/dev/null)
+case "$JOBRC" in ''|*[!0-9]*) JOBRC="" ;; esac
+JOBRC_TXT="exit code ${JOBRC:-unknown}"
+JOBLOG_TXT=""; [ -f "$STEM.log" ] && JOBLOG_TXT=" Job log: $STEM.log."
+
+if head -c 7 "$RESULT" 2>/dev/null | grep -q '^blocked'; then
+  log "skip: job reported blocked"
+  dm "PR #$N: prep job ended, post-plan not fired (job blocked). See $LOG and $RESULT"
+  exit 0
+fi
+read_pr_head
+HEADWHY="could not read the PR head"
+[ "$RL_EXHAUSTED" -eq 1 ] && HEADWHY="could not read the PR head; GitHub rate limit did not clear after $RL_TRIES tries"
+if [ -z "$HEAD" ]; then
+  if [ "$NORESULT" -eq 1 ]; then
+    log "skip: job exited with no result ($JOBRC_TXT); $HEADWHY"
+    dm "PR #$N: prep job exited with no result ($JOBRC_TXT), post-plan not fired ($HEADWHY).$JOBLOG_TXT See $LOG"
+    exit 0
+  fi
+  log "skip: $HEADWHY"
+  dm "PR #$N: prep job ended, post-plan not fired ($HEADWHY). See $LOG"
+  exit 0
+fi
+# gh returns the full 40-char SHA; --pre-sha may be short, so match by prefix.
+HEAD_LC=$(printf %s "$HEAD" | tr 'A-F' 'a-f')
+PRE_LC=$(printf %s "$PRE" | tr 'A-F' 'a-f')
+if [ "${HEAD_LC#"$PRE_LC"}" != "$HEAD_LC" ]; then
+  if [ "$NORESULT" -eq 1 ]; then
+    log "skip: job exited with no result ($JOBRC_TXT); head did not move ($HEAD)"
+    dm "PR #$N: prep job exited with no result ($JOBRC_TXT), post-plan not fired.$JOBLOG_TXT See $LOG"
+    exit 0
+  fi
+  log "skip: head did not move ($HEAD)"
+  dm "PR #$N: prep job ended, post-plan not fired (head did not move). See $LOG and $RESULT"
+  exit 0
+fi
+BRANCH=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null | tr -cs 'A-Za-z0-9._-' '-')
+BRANCH="${BRANCH%-}"
+if launchctl list 2>/dev/null | grep -qE "com\.ibl5\.(postplan-now-${BRANCH}-|post-plan-fleet-${N}\$)"; then
+  log "skip: post-plan run live"
+  exit 0
+fi
+# prefire-verify's line for an unreachable worktree DB. Its "main DB" form needs the main stack, which
+# a worktree start cannot supply. bin/test-owner-approve checks this against bin/lib/prefire-verify.
+DB_DOWN_RE='^prefire-verify: FAIL DB unreachable; matrix row [^ ]+ needs it \(worktree DB: '
+
+fire() { # sets rc to post-plan-now's exit code
+  (cd "$WT" && env -u CLAUDE_HEADLESS bin/post-plan-now --auto) >> "$LOG" 2>&1
+  rc=$?
+  log "post-plan-now rc=$rc"
+}
+db_down_after() { # <byte offset>: the part of $LOG past the offset has the worktree-DB line
+  local added
+  added=$(tail -c "+$(($1 + 1))" "$LOG")
+  grep -qE -- "$DB_DOWN_RE" <<< "$added"
+}
+
+[ "$NORESULT" -eq 1 ] && log "job left no result ($JOBRC_TXT) but the head moved; firing"
+log "firing post-plan-now on head $HEAD"
+offset=$(wc -c < "$LOG")
+fire
+why=""
+if [ "$rc" -eq 10 ] && db_down_after "$offset"; then
+  slug=${WT##*/}
+  stack="$(dirname "$SELF")/wt-stack"
+  log "worktree DB unreachable; starting stack $slug for one retry"
+  (cd "$WT" && "$stack" start "$slug" --seed --force) >> "$LOG" 2>&1
+  src=$?
+  log "wt-stack start rc=$src"
+  if [ "$src" -eq 0 ]; then
+    why=" (after one retry with the stack started)"
+    fire
+  else
+    why=" (wt-stack start exited $src, no retry)"
+  fi
+  (cd "$WT" && "$stack" stop "$slug") >> "$LOG" 2>&1
+  prc=$?
+  log "wt-stack stop rc=$prc"
+fi
+[ "$rc" -ne 0 ] && dm "PR #$N: post-plan-now exited $rc$why. See $LOG"
+if [ "$rc" -eq 0 ] && [ "$THEN_FINISH" -eq 1 ]; then
+  "$(dirname "$SELF")/owner-approve" "$N" --finish --detach >> "$LOG" 2>&1
+  orc=$?
+  log "owner-approve --finish --detach rc=$orc"
+  [ "$orc" -ne 0 ] && dm "PR #$N: post-plan re-fired, but owner-approve --finish --detach exited $orc. See $LOG"
+fi
+exit 0

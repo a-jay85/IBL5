@@ -723,6 +723,28 @@ case_gh_list_failure_files_nothing() {
     expect_absent "no state written (no strike, no advance)" "$STATE/rotation.state"
 }
 
+case_closed_list_at_cap_still_files() {
+    new_fixture
+    set_review "$(fnd "$(alpha_path)" 4 "Alpha::run" bug code 90 "Cap")"
+    set_scores 0:90
+    jq -n '[range(300) | {number: ., state: "CLOSED", body: ""}]' > "$STUB_DIR/gh.closed.json"
+    csr
+    expect_eq "full closed list (300 by design) does not stop the run" 0 "$RC"
+    expect_lacks "no truncation stop" "$OUT" "may be truncated"
+    expect_eq "finding filed" 1 "$(creates)"
+}
+
+case_open_list_at_cap_files_nothing() {
+    new_fixture
+    set_review "$(fnd "$(alpha_path)" 4 "Alpha::run" bug code 90 "Cap")"
+    set_scores 0:90
+    jq -n '[range(1000) | {number: ., state: "OPEN", body: ""}]' > "$STUB_DIR/gh.open.json"
+    csr
+    expect_eq "full open list exits 1" 1 "$RC"
+    expect_has "truncation named" "$OUT" "may be truncated at --limit 1000"
+    expect_eq "nothing created" 0 "$(creates)"
+}
+
 case_create_failure_stops() {
     new_fixture
     set_review "$(fnd "$(alpha_path)" 1 "Alpha::a" bug code 90 "One")" \

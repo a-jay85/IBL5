@@ -502,7 +502,8 @@ pr_json() {
         cat "$POST_PLAN_FLEET_PR_JSON"
     else
         gh pr list --state open --author "@me" --limit 100 \
-            --json number,title,isDraft,headRefName,author
+            --json number,title,isDraft,headRefName,author \
+            --jq 'if length >= 100 then error("gh list hit --limit 100; results may be truncated") else . end'
     fi
 }
 

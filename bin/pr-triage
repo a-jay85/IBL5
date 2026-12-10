@@ -525,6 +525,9 @@ HELD_BODY_RE='auto_postplan:[[:space:]]*false|human reviewer|human authz|require
 
 PRS_JSON="$("$GH_CMD" pr list --state open --limit 200 \
     --json number,title,body,labels,mergeStateStatus,headRefOid,headRefName,baseRefName,files,author,isDraft,autoMergeRequest,url 2>/dev/null || echo '[]')"
+if [ "$(jq 'length' <<< "$PRS_JSON")" -ge 200 ]; then
+    echo "WARNING: gh pr list hit --limit 200; PRs past it are not triaged" >&2
+fi
 
 PR_COUNT="$(echo "$PRS_JSON" | jq 'length')"
 

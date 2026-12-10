@@ -14,10 +14,11 @@
 // order JSB played them. IBL5 commits none of these inputs; the jsb-native
 // recorder produces them at run time.
 //
-// JSB's energy records (sim.EnergyRecords) outlive a day, and one jsbreplay run
-// plays one day. So each run writes energy_records.json to -out, and reads one
-// from the directory of its -replay file when it is there. Without one the day
-// starts from cleared records, as day 1 of a run does.
+// JSB's energy records (sim.EnergyRecords) and its practice injury state
+// outlive a day, and one jsbreplay run plays one day. So each run writes both to
+// energy_records.json in -out, and reads one from the directory of its -replay
+// file when it is there. Without one the day starts from cleared records and the
+// .plr's injuries, as day 1 of a run does.
 //
 // Exit codes: 0 ok, 2 usage, 3 input error.
 package main
@@ -186,7 +187,12 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 		return fmt.Errorf("replay has %d games, sco day has %d", len(rf.Games), len(day))
 	}
 
-	records, err := readEnergyRecords(filepath.Join(filepath.Dir(replayPath), energyRecordsFile))
+	carried := filepath.Join(filepath.Dir(replayPath), energyRecordsFile)
+	records, err := readEnergyRecords(carried)
+	if err != nil {
+		return err
+	}
+	left, err := readPracticeState(carried)
 	if err != nil {
 		return err
 	}
@@ -213,6 +219,7 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 		return err
 	}
 	practice := newPractice(b.Players, backup.PracticeRatings(players))
+	practice.restore(left)
 	return writeDay(b, day, rf.Games, records, tradeHeals(sched, day), practice, outDir)
 }
 
@@ -220,7 +227,8 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 // log, both box-score files and the energy records after the last game to
 // outDir. JSB keeps its league energy records across every game of a run, so
 // records starts as the day before left them. heals is tradeHeals' answer; nil
-// means no game of the day ends a league date. pr starts as the .plr left it.
+// means no game of the day ends a league date. pr starts as the .plr and the day
+// before left it, and goes into the energy records file too.
 func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, heals []int, pr *practice, outDir string) error {
 	idx, err := matchSchedule(b, day)
 	if err != nil {
@@ -267,7 +275,7 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim
 	if err := writeJSON(filepath.Join(outDir, "engine_box.json"), engBoxes); err != nil {
 		return err
 	}
-	return writeJSON(filepath.Join(outDir, energyRecordsFile), records)
+	return writeCarried(filepath.Join(outDir, energyRecordsFile), records, pr.state())
 }
 
 // readDay reads both .sco files and returns the day's appended games.
@@ -330,6 +338,53 @@ func readEnergyRecords(path string) (*sim.EnergyRecords, error) {
 	return records, nil
 }
 
+// practiceState is the part of practice that outlives a day.
+type practiceState struct {
+	Healed  int         `json:"healed"`
+	Games   map[int]int `json:"games"`   // practice's InjuryGames above 0, by PID
+	Ratings map[int]int `json:"ratings"` // injury rating by PID
+}
+
+// carriedPractice reads the practice state out of an energy records file. The
+// energy records' own keys sit beside it.
+type carriedPractice struct {
+	Practice practiceState `json:"practice"`
+}
+
+// readPracticeState reads the practice state the day before left. No file, or
+// a file without one, means the .plr's state.
+func readPracticeState(path string) (practiceState, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return practiceState{}, nil
+	}
+	if err != nil {
+		return practiceState{}, fmt.Errorf("open %q: %w", path, err)
+	}
+	var in carriedPractice
+	if err := json.Unmarshal(data, &in); err != nil {
+		return practiceState{}, fmt.Errorf("parse %q: %w", path, err)
+	}
+	return in.Practice, nil
+}
+
+// writeCarried writes the energy records with the practice state added under
+// its own key, which sim.EnergyRecords skips when it reads the file.
+func writeCarried(path string, records *sim.EnergyRecords, st practiceState) error {
+	data, err := json.Marshal(records)
+	if err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if fields["practice"], err = json.Marshal(st); err != nil {
+		return err
+	}
+	return writeJSON(path, fields)
+}
+
 // matchSchedule maps each day game to the earliest unused schedule entry with
 // the same visitor and home team ids.
 func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
@@ -390,8 +445,8 @@ func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 }
 
 // practice is what JSB's between-games injury rolls read, kept current across
-// the games of one day. A later day of the same recording starts again from its
-// .plr, so it misses the injuries and game ratings the days before left.
+// the games of a recording. Every day of one starts from the same .plr, so
+// practiceState carries what the days before changed.
 type practice struct {
 	// players is a copy. Each InjuryGames counts from the save the .plr holds,
 	// so a player hurt since then carries the games healed before that too.
@@ -404,6 +459,28 @@ func newPractice(players []bundle.Player, ratings map[int]int) *practice {
 	pr := &practice{players: slices.Clone(players), ratings: make(map[int]int, len(ratings))}
 	maps.Copy(pr.ratings, ratings)
 	return pr
+}
+
+// state is what the next day needs from pr.
+func (pr *practice) state() practiceState {
+	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings}
+	for _, p := range pr.players {
+		if p.InjuryGames > 0 {
+			st.Games[p.PID] = p.InjuryGames
+		}
+	}
+	return st
+}
+
+// restore puts back what the day before left. A zero st changes nothing.
+func (pr *practice) restore(st practiceState) {
+	pr.healed = st.Healed
+	maps.Copy(pr.ratings, st.Ratings)
+	for i := range pr.players {
+		if games, ok := st.Games[pr.players[i].PID]; ok {
+			pr.players[i].InjuryGames = games
+		}
+	}
 }
 
 // addGame records what one game changed: everyone on its two game rosters now

@@ -725,6 +725,70 @@ func TestPracticeKeepsRatingsAndInjuries(t *testing.T) {
 	}
 }
 
+// TestPracticeCarriesToTheNextDay hands one day's practice state to the next
+// through the energy records file, as two runs on the same .plr do.
+func TestPracticeCarriesToTheNextDay(t *testing.T) {
+	plr := []bundle.Player{
+		{PID: 1, Name: "x", Ordinal: 1},
+		{PID: 2, Name: "x", Ordinal: 2, InjuryGames: 9},
+		{PID: 3, Name: "x", Ordinal: 3},
+	}
+	pr := newPractice(plr, map[int]int{1: 20, 2: 20, 3: 20})
+	pr.healed = 2
+	pr.players[2].InjuryGames = 6
+	pr.ratings[1] = 4
+
+	path := filepath.Join(t.TempDir(), energyRecordsFile)
+	if err := writeCarried(path, &sim.EnergyRecords{}, pr.state()); err != nil {
+		t.Fatalf("writeCarried: %v", err)
+	}
+	st, err := readPracticeState(path)
+	if err != nil {
+		t.Fatalf("readPracticeState: %v", err)
+	}
+	next := newPractice(plr, map[int]int{1: 20, 2: 20, 3: 20})
+	next.restore(st)
+	if !reflect.DeepEqual(next, pr) {
+		t.Errorf("next day starts with %+v, want %+v", next, pr)
+	}
+	if _, err := readEnergyRecords(path); err != nil {
+		t.Errorf("readEnergyRecords on the same file: %v", err)
+	}
+
+	// Only the healthy player takes a roll the next day: 2 and 3 are still out.
+	rep, err := rng.NewReplay([]int{rng.RawMax})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.run(3, rep)
+	if n := len(rep.Draws()); n != 1 {
+		t.Errorf("%d rolls the next day, want 1", n)
+	}
+}
+
+func TestReadPracticeState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, energyRecordsFile)
+	read := func(body string) (practiceState, error) {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return readPracticeState(path)
+	}
+	if st, err := readPracticeState(filepath.Join(dir, "none.json")); err != nil || !reflect.DeepEqual(st, practiceState{}) {
+		t.Errorf("no file: %+v, %v; want nothing carried", st, err)
+	}
+	if st, err := read(`{"format":"jsb-energy-records/1"}`); err != nil || !reflect.DeepEqual(st, practiceState{}) {
+		t.Errorf("no practice state: %+v, %v; want nothing carried", st, err)
+	}
+	if _, err := read(`{"practice":4}`); err == nil || !strings.Contains(err.Error(), "parse") {
+		t.Errorf("bad state: err = %v, want a parse error", err)
+	}
+	if _, err := readPracticeState(dir); err == nil || !strings.Contains(err.Error(), "open") {
+		t.Errorf("a directory: err = %v, want an open error", err)
+	}
+}
+
 func TestPracticeRunSitsItsInjuriesOut(t *testing.T) {
 	pr := newPractice([]bundle.Player{{PID: 7, Name: "x", Ordinal: 1}}, map[int]int{7: 20000})
 	r := rng.New(48)

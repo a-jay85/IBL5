@@ -64,9 +64,10 @@ func practiceInjuryText(r *rng.RNG, table []injuryTextRow, severity int) string 
 	}
 }
 
-// PracticeInjuryPass rolls a between-games injury for every healthy player on
-// a team, in league record order, and returns who got hurt. JSB runs it once a
-// league date, right after its computer trades (TradePass).
+// PracticeInjuryPass ports FUN_00443630 (parity row pl-0049), which rolls a
+// between-games injury for every healthy player on a team, in league record
+// order. It returns who got hurt. JSB runs it once a league date, right after
+// its computer trades (TradePass).
 //
 // ratings is each player's injury rating by PID; a player without one is never
 // hurt but still takes a draw. healed is how many games JSB has healed the

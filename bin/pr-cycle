@@ -582,6 +582,9 @@ _ensure_armed_state() {
         touch "$RUNDIR/armed-state.failed"
         rm -f "$RUNDIR/armed-state.json"
     fi
+    if [ "$(jq 'length' "$RUNDIR/armed-state.json" 2>/dev/null || echo 0)" -ge 200 ]; then
+        echo "pr-cycle: WARNING: open PR list hit --limit 200; stacked-parent lookup may miss a parent" >&2
+    fi
 }
 
 # _armed_skip N — return 0 (skip) when PR N is armed for auto-merge, not DIRTY, and not in
@@ -1627,6 +1630,7 @@ _your_turn_lines() {
     [ -s "$RUNDIR/your-turn.txt" ] || return 0
 
     set +e
+    # gh-list-limit-ok: DM link lookup; a PR past the newest 200 renders without a link
     "$PR_CYCLE_GH_CMD" pr list --state open --limit 200 \
         --json number,url,title,state \
         --jq '.[] | [(.number|tostring), .url, .title] | @tsv' \

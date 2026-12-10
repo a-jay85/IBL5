@@ -94,6 +94,7 @@ step_d() {
     else
         note "#$FOLD_PR is $state, skipped"
     fi
+    # gh-list-limit-ok: note-only list of other parity PRs; one past the newest 100 is not reported
     OTHER_PRS="$(gh pr list --repo "$REPO" --state open --limit 100 --json number,headRefName \
         --jq '.[] | select(.headRefName | test("^jsb-(port|capture)-")) | "#\(.number) \(.headRefName)"' 2>/dev/null | tr '\n' ' ')" || true
 }

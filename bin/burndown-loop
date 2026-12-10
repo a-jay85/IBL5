@@ -756,6 +756,10 @@ bl_pr_snapshot() {
         --json number,title,isDraft,headRefName,mergeable,autoMergeRequest,statusCheckRollup); then
         return 1
     fi
+    if [ "$(jq 'length' <<< "$out")" -ge 500 ]; then
+        bl_log "gh pr list hit --limit 500; open PR count may be truncated"
+        return 1
+    fi
     jq -e 'type == "array"' >/dev/null 2>&1 <<< "$out" || return 2
     PR_JSON="$out"
 }

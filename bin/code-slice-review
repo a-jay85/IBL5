@@ -758,10 +758,15 @@ load_known_fps() {
     for st in open closed; do
         local lim=1000
         [ "$st" = "closed" ] && lim=300
+        # gh-list-limit-ok: the closed pass is capped at 300 by design (ADR-0200); only the open pass checks the row count
         if ! json="$("$CODE_SLICE_REVIEW_GH_BIN" issue list --repo "$BACKLOG_REPO" --state "$st" \
                 --limit "$lim" --json number,state,body 2>/dev/null)" \
             || ! jq -e 'type == "array"' <<< "$json" >/dev/null 2>&1; then
             say "backlog lookup failed; nothing filed"
+            exit 1
+        fi
+        if [ "$st" = open ] && [ "$(jq 'length' <<< "$json")" -ge "$lim" ]; then
+            say "backlog lookup may be truncated at --limit $lim; nothing filed"
             exit 1
         fi
         parsed="$(jq -r --arg st "$st" '.[] | . as $i

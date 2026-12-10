@@ -195,6 +195,7 @@ iso_to_epoch() {
 # declined set is the union of the newest closed-unmerged PR of each prefix.
 uncovered_count() {   # $1 = path to a --staleness-report JSON file
     local declined
+    # gh-list-limit-ok: newest declined refresh PR per prefix; older declines age out of the window
     declined="$(gh pr list --state closed --limit 20 --json headRefName,mergedAt,files \
       --jq "[.[] | select(.mergedAt == null)] as \$c
             | [(\"docs-stale-refresh-\", \"$DOCFIX_REVIEW_BRANCH_PREFIX\") as \$p
@@ -425,9 +426,13 @@ health_report() {
         # body, so an unguarded transient gh failure (rate limit, network) would
         # abort before the final printf — the exact silent-skip the guard above
         # exists to prevent. Fail-quiet, same contract as the check-docs guard.
-        pr_json="$(gh pr list --state open --json number,headRefName,url \
-          --jq '[.[] | select(.headRefName | startswith("docs-stale-refresh-"))] | .[0] // empty')" \
+        pr_json="$(gh pr list --state open --limit 200 --json number,headRefName,url \
+          --jq '(if length >= 200 then "TRUNCATED" else empty end), ([.[] | select(.headRefName | startswith("docs-stale-refresh-"))] | .[0] // empty)')" \
           || pr_json=""
+        if grep -qx TRUNCATED <<< "$pr_json"; then
+            echo "docfix-poll: WARNING: gh pr list hit --limit 200; the open refresh PR may be unlisted" >&2
+            pr_json="$(grep -vx TRUNCATED <<< "$pr_json" || true)"
+        fi
         if [ -n "$pr_json" ]; then
             # An open PR is the DESIGNED steady state (the plan seeds
             # auto_merge:docs-only-ready and Phase 6.5 decides on the realized PR). Only a RED check is a failure; green/pending stay silent.
@@ -477,8 +482,12 @@ health_report() {
             # sits in an open review PR, nothing is broken: the owner has to merge
             # it. A gh error leaves held empty, so the alert logic below still runs.
             held="$(gh pr list --state open --limit 200 --json headRefName,files \
-              --jq "[.[] | select(.headRefName | startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")) | .files[].path] | unique")" \
+              --jq "(if length >= 200 then \"TRUNCATED\" else empty end), ([.[] | select(.headRefName | startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")) | .files[].path] | unique)")" \
               || held=""
+            if grep -qx TRUNCATED <<< "$held"; then
+                echo "docfix-poll: WARNING: gh pr list hit --limit 200; review PRs past it hold no docs here" >&2
+                held="$(grep -vx TRUNCATED <<< "$held" || true)"
+            fi
             unheld=""
             if [ -n "$held" ]; then
                 unheld="$(jq -r --argjson h "$held" '[.[].path] - $h | length' "$report" 2>/dev/null)" \
@@ -491,6 +500,7 @@ health_report() {
             # working poll has opened one within the grace window. -L 100 spans
             # several days of PR traffic. Fail-quiet: a gh error keeps the episode.
             # A night that opened only a content-review PR counts as a run too.
+            # gh-list-limit-ok: newest refresh timestamp only; gh lists the newest PRs first
             last_pr="$(gh pr list --state all -L 100 --json headRefName,createdAt \
               --jq "[.[] | select(.headRefName | (startswith(\"docs-stale-refresh-\") or startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\"))) | .createdAt] | max // empty")" \
               || last_pr=""
@@ -518,8 +528,12 @@ health_report() {
         # hides the died, wedged or never-ran alerts above.
         if [ "$alert" = false ]; then
             rev_json="$(gh pr list --state open --limit 200 --json number,headRefName,url \
-              --jq ".[] | select(.headRefName | startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\"))")" \
+              --jq "(if length >= 200 then \"TRUNCATED\" else empty end), (.[] | select(.headRefName | startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")))")" \
               || rev_json=""
+            if grep -qx TRUNCATED <<< "$rev_json"; then
+                echo "docfix-poll: WARNING: gh pr list hit --limit 200; review PRs past it are not health-checked" >&2
+                rev_json="$(grep -vx TRUNCATED <<< "$rev_json" || true)"
+            fi
             rev_list="$(jq -r '"\(.number) \(.url)"' <<<"$rev_json")" || rev_list=""
             reds=""
             while read -r rev_num rev_url; do
@@ -582,10 +596,14 @@ cd "$MAIN"
 # BEFORE the staleness check so it fires even on nights with no new stale docs,
 # which are exactly the nights a lingering PR is most likely the only thing
 # outstanding.  Fail-quiet on gh errors: a missed notification retries tomorrow.
-if ! DM_PRS="$(gh pr list --state open --json number,headRefName,autoMergeRequest \
-     --jq ".[] | select(.headRefName | (startswith(\"docs-stale-refresh-\") or startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")))
-                | select(.autoMergeRequest == null) | .number" 2>/dev/null)"; then
+if ! DM_PRS="$(gh pr list --state open --limit 200 --json number,headRefName,autoMergeRequest \
+     --jq "(if length >= 200 then \"TRUNCATED\" else empty end), (.[] | select(.headRefName | (startswith(\"docs-stale-refresh-\") or startswith(\"$DOCFIX_REVIEW_BRANCH_PREFIX\")))
+                | select(.autoMergeRequest == null) | .number)" 2>/dev/null)"; then
     DM_PRS=""   # fail-quiet, like every guard in this script
+fi
+if grep -qx TRUNCATED <<< "$DM_PRS"; then
+    echo "docfix-poll: WARNING: gh pr list hit --limit 200; PRs past it get no DM" >&2
+    DM_PRS="$(grep -vx TRUNCATED <<< "$DM_PRS" || true)"
 fi
 
 DM_MARKER_DIR="${LOG_DIR%/logs}/dm-sent"
@@ -679,12 +697,14 @@ done < <(git -C "$MAIN" branch --list 'docs-stale-refresh-*' --format='%(refname
 UNCOVERED="$(uncovered_count "$REPORT")"
 if [ "$UNCOVERED" -eq 0 ]; then
     echo "docfix-poll: a human declined a refresh covering all $COUNT stale doc(s) — staying quiet."
+    # gh-list-limit-ok: any-match lookup; the label filter runs server-side
     DECLINED_ISSUE="$(gh issue list --label stale-docs --state open --json number \
                        --jq '.[0].number // empty' 2>/dev/null)" || DECLINED_ISSUE=""
     poll_health_dispatch "$DECLINED_ISSUE"
     exit 0
 fi
 
+# gh-list-limit-ok: any-match lookup; the label filter runs server-side
 ISSUE_NUM="$(gh issue list --label stale-docs --state open --json number \
               --jq '.[0].number // empty')"
 if [ -z "$ISSUE_NUM" ]; then

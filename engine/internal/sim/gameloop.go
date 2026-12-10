@@ -23,7 +23,8 @@ func periodStartSeconds(period int) int {
 }
 
 // simGame plays one scheduled game: four regulation quarters plus overtime
-// while tied, alternating possessions and decrementing the clock by a tempo-
+// while tied, alternating possessions within each period (periodOpeningOffense
+// picks each period's opener) and decrementing the clock by a tempo-
 // derived possession length. It returns the full event stream and box scores
 // (visitor team first), the count of fast-break possessions that fired, and the
 // two live teamStates — the latter two are internal observability for tests (the
@@ -110,12 +111,14 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// PRIOR possession's outcome below.
 	baseTime := resolveBaseTimeMid(opts)
 
-	// Tip-off winner starts on offense; possessions strictly alternate. The tip
+	// The tip-off winner opens period 1. Possessions alternate within a period,
+	// and periodOpeningOffense resets the opener at every period start. The tip
 	// index is 1 for the visitor and 2 for the home team.
 	offense, defense := visitor, home
 	if tipOffWinner(r) == 2 {
 		offense, defense = home, visitor
 	}
+	tipWinner, tipLoser := offense, defense
 
 	// JSB picks a ball handler once per game, after the tip and before the first
 	// possession opening (FUN_004e04e0, called at 94619 with prior handler 0).
@@ -134,6 +137,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		gs.clock = seconds
 		visitor.teamFouls, home.teamFouls = 0, 0 // JSB 5.60 team-foul reset at each period advance (94467-94468)
 		prevOutcome := periodOpeningOutcome(period)
+		offense, defense = periodOpeningOffense(period, tipWinner, tipLoser)
 		for gs.clock > 0 {
 			// One-iteration offset: prevOutcome going INTO possession() this
 			// iteration is what armed (or didn't) THIS possession's fast break —
@@ -303,4 +307,26 @@ func periodOpeningOutcome(period int) possOutcome {
 		return possGameStart // armed by the constructor
 	}
 	return possNormal // cleared by the period-advance block
+}
+
+// periodOpeningOffense returns the team on offense for the first possession of
+// a period, and its opponent. JSB keeps the opening team in +0x48: the tip-off
+// sets it to the winner (94603-94608), and the period-advance block of
+// FUN_004d8570 flips it between 1 and 2 and copies it into the offense slot
+// +0x33e4 whenever the new period exceeds 1 (94386-94397). That copy overwrites
+// the end-of-possession swap (94373). The only other writers of +0x33e4 are the
+// constructor (90231) and the side toggle FUN_004d6ee0 (92121), and every call
+// that reaches the toggle from FUN_004d8570 sits above the period-advance
+// block. +0x4c19, the tip-done flag, is written only at 90279 and 94604, so
+// overtime has no second jump ball. The overtime rewind in FUN_004e42e0
+// (98430-98435) can only cancel a period advance made in that same call, since
+// its elapsed step is at least one second, so every period that starts gets one
+// flip. Odd periods, overtime included, open with the tip winner and even
+// periods with the tip loser. This rests on the static read; no capture record
+// carries a period.
+func periodOpeningOffense(period int, tipWinner, tipLoser *teamState) (offense, defense *teamState) {
+	if period%2 == 1 {
+		return tipWinner, tipLoser
+	}
+	return tipLoser, tipWinner
 }

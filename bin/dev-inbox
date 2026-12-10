@@ -141,6 +141,9 @@ if [ "$MERGED" = 1 ]; then
             --json number,mergedAt,headRefName,title,url \
             --jq 'sort_by(.mergedAt)[] | [.number, (.mergedAt | fromdate), (.mergedAt | fromdate | localtime | strftime("%Y-%m-%dT%H:%M:%S")), .headRefName, .title, .url] | @tsv' \
             2>"$GH_ERR_FILE") || { GH_RC=$?; return 1; }
+        if [ "$FIRST" != 1 ] && [ "$(printf '%s\n' "$rows" | grep -c .)" -ge "$limit" ]; then
+            echo "dev-inbox: WARNING: $limit or more merges since the last poll; older ones may be missing" >&2
+        fi
         while IFS=$'\t' read -r num epoch ts branch title url; do
             case "$num" in ''|*[!0-9]*) continue ;; esac
             case "$epoch" in ''|*[!0-9]*) continue ;; esac

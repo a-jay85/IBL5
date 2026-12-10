@@ -961,6 +961,19 @@ SHIM_GH_PR_LIST_JSON="$RAW26B" SHIM_GH_CALLS="$CALLS26B" SHIM_STALE_JSON='[]' \
   && ok "(26b) DM list includes the open review PR #88 and skips feature-x #89" \
   || bad "(26b) DM list ($(cat "$CALLS26B" 2>/dev/null))"
 
+# (26i) a DM list cut at --limit 200: the poll warns, still sends the DM for listed
+# PR #88, and never sends one for the TRUNCATED sentinel.
+SB="$(build_sandbox)"
+CALLS26I="$SB/gh-calls"
+RAW26I="$(printf '%s' "$RAW26B" | jq -c '.[0] as $p | [$p] + [range(199) | $p + {number: (1000 + .), headRefName: "feature-x"}]')"
+SHIM_GH_PR_LIST_JSON="$RAW26I" SHIM_GH_CALLS="$CALLS26I" SHIM_STALE_JSON='[]' \
+    SHIM_BRANCH_OUT="" SHIM_LAUNCHCTL_OUT="" run_poll_split "$SB"
+{ grep -qF 'pr_number=88' "$CALLS26I" \
+    && ! grep -qF 'pr_number=TRUNCATED' "$CALLS26I" \
+    && grep -qF 'hit --limit 200' "$POLL_ERR_FILE"; } \
+  && ok "(26i) truncated DM list warns, DMs listed PR #88, never DMs the sentinel" \
+  || bad "(26i) truncated DM list ($(cat "$CALLS26I" "$POLL_ERR_FILE" 2>/dev/null))"
+
 # (26c) red CI on an open review PR is reported when nothing else alerted.
 SB="$(build_sandbox)"
 RAW26C="$(_prs "$(_pr 88 docs-content-review-20260803 OPEN '' a.md "$RED_ROLLUP" "$TS_1H")")"
@@ -971,6 +984,14 @@ _if_case "26c" true "ci-red" "open review PR with red CI: alert=true kind=ci-red
 grep -qxF 'detail=Content-review PR https://example.test/pr/88 has 1 failing check(s) — the held doc edits need a fix before you can merge them.' <<< "$OUT" \
   && ok "(26c) ci-red detail names the review PR URL and the failing-check count" \
   || bad "(26c) ci-red detail ($OUT)"
+
+# (26j) open lists cut at --limit 200: the listed red review PR is still reported.
+SB="$(build_sandbox)"
+RAW26J="$(printf '%s' "$RAW26C" | jq -c '.[0] as $p | [$p] + [range(199) | $p + {number: (1000 + .), headRefName: "feature-x", statusCheckRollup: []}]')"
+OUT="$(SHIM_GH_PR_LIST_JSON="$RAW26J" SHIM_STALE_JSON="$STALE_ONE" SHIM_LS_REMOTE="" \
+    SHIM_ISSUE_BODY="<!-- stale-since: $TS_48H -->" SHIM_BRANCH_OUT="" \
+    SHIM_REFLOG_OUT="" SHIM_LAUNCHCTL_OUT="" run_health "$SB" 77)"; RC=$?
+_if_case "26j" true "ci-red" "truncated lists still report the listed red review PR"
 
 # (26d) last_pr anchor: a review PR opened 1h ago counts as a run, so a 48h-old
 # stale episode does not alert never-ran. Control: no review PR -> never-ran.

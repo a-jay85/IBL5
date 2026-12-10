@@ -9,21 +9,15 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/result"
 )
 
-// TestEveryFoulCarriesSite runs the golden fixture at its golden seed and
-// checks the J27 pass-3 foul-site tag: no EventFoul is left at
-// FoulSiteUnknown, and both a 2pt shooting foul and a non-shooting foul
-// appear, so the callers pass distinct sites rather than one constant. The
-// seed is the first offset where one game holds both sites. Re-picked
-// 2026-12-02 after the pl-0013 pass-target draw shifted the stream, and again
-// the same day (offset 2 to offset 0) after the pl-0011 play-outcome selector
-// port did, to offset 1 after the pl-0030 steal-text draws did, and to
-// offset 2 after the pl-0031 block-sum draw did, and to offset 0 after the
-// pl-0009 round read the shooting-foul draw raw, and to offset 1 after the
-// pl-0037 rebound routine port did, and to offset 0 after the pl-0008 block
-// check added text draws to a blocked three, and to offset 3 after the
-// pl-0035 call-site port added sweeps after turnovers and at period ends, and
-// to offset 2 after the pl-0019 base-time port shortened the possession step,
-// and to offset 0 after the pl-0035 live sweep replaced the fixed sweep draws.
+// TestEveryFoulCarriesSite runs the golden fixture from its golden seed
+// upward and checks the J27 pass-3 foul-site tag: no EventFoul in any scanned
+// run is left at FoulSiteUnknown, and one run holds both a 2pt shooting foul
+// and a non-shooting foul, so the callers pass distinct sites rather than one
+// constant. The seed is scanned rather than hardcoded because any RNG-shifting
+// engine change reshuffles which seed holds both sites. Before backlog#2143
+// (each period opens with the team JSB picks) the golden seed held no 2pt
+// shooting foul and the test pinned seed+4; that seed lost its non-shooting
+// foul, and the golden seed now holds both.
 func TestEveryFoulCarriesSite(t *testing.T) {
 	in, err := os.ReadFile(filepath.Join("testdata", "bundle.json"))
 	if err != nil {
@@ -33,30 +27,42 @@ func TestEveryFoulCarriesSite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode fixture: %v", err)
 	}
-	res := Simulate(b, b.Seed)
-
-	counts := map[result.FoulSite]int{}
-	fouls := 0
-	for _, g := range res.Games {
-		for _, e := range g.Events {
-			if e.Kind != result.EventFoul {
-				continue
+	const maxOffset = 50
+	wantSites := []result.FoulSite{result.FoulSiteShootingTwo, result.FoulSiteNonShooting}
+	var lastCounts map[result.FoulSite]int
+	for off := uint64(0); off <= maxOffset; off++ {
+		res := Simulate(b, b.Seed+off)
+		counts := map[result.FoulSite]int{}
+		fouls := 0
+		for _, g := range res.Games {
+			for _, e := range g.Events {
+				if e.Kind != result.EventFoul {
+					continue
+				}
+				fouls++
+				counts[e.FoulSite]++
 			}
-			fouls++
-			counts[e.FoulSite]++
+		}
+		if fouls == 0 {
+			t.Fatalf("golden fixture emitted no fouls at seed+%d", off)
+		}
+		if n := counts[result.FoulSiteUnknown]; n != 0 {
+			t.Errorf("seed+%d: %d of %d fouls carry FoulSiteUnknown", off, n, fouls)
+		}
+		lastCounts = counts
+		all := true
+		for _, want := range wantSites {
+			if counts[want] == 0 {
+				all = false
+			}
+		}
+		if all {
+			t.Logf("seed+%d holds every wanted site (counts %v)", off, counts)
+			return
 		}
 	}
-	if fouls == 0 {
-		t.Fatal("golden fixture emitted no fouls")
-	}
-	if n := counts[result.FoulSiteUnknown]; n != 0 {
-		t.Errorf("%d of %d fouls carry FoulSiteUnknown", n, fouls)
-	}
-	for _, want := range []result.FoulSite{result.FoulSiteShootingTwo, result.FoulSiteNonShooting} {
-		if counts[want] == 0 {
-			t.Errorf("no foul tagged %s on the golden fixture (counts %v)", want, counts)
-		}
-	}
+	t.Errorf("no run in seed+0..seed+%d holds both %s and %s (last counts %v)",
+		maxOffset, wantSites[0], wantSites[1], lastCounts)
 }
 
 // TestFoulSiteFor pins the flag-to-site mapping resolveFoulShot applies.

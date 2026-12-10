@@ -8024,57 +8024,57 @@
         },
         {
           "kind": "substitution",
-          "period": 5,
-          "clock_seconds": 300,
+          "period": 4,
+          "clock_seconds": 0,
           "team_id": 7,
           "player_id": 102
         },
         {
           "kind": "substitution",
-          "period": 5,
-          "clock_seconds": 300,
+          "period": 4,
+          "clock_seconds": 0,
           "team_id": 7,
           "player_id": 101
         },
         {
           "kind": "substitution",
-          "period": 5,
-          "clock_seconds": 300,
+          "period": 4,
+          "clock_seconds": 0,
           "team_id": 7,
           "player_id": 101
         },
         {
           "kind": "substitution",
-          "period": 5,
-          "clock_seconds": 300,
+          "period": 4,
+          "clock_seconds": 0,
           "team_id": 7,
           "player_id": 102
         },
         {
           "kind": "substitution",
-          "period": 5,
-          "clock_seconds": 300,
+          "period": 4,
+          "clock_seconds": 0,
           "team_id": 3,
           "player_id": 202
         },
         {
           "kind": "substitution",
-          "period": 5,
-          "clock_seconds": 300,
+          "period": 4,
+          "clock_seconds": 0,
           "team_id": 3,
           "player_id": 201
         },
         {
           "kind": "substitution",
-          "period": 5,
-          "clock_seconds": 300,
+          "period": 4,
+          "clock_seconds": 0,
           "team_id": 3,
           "player_id": 201
         },
         {
           "kind": "substitution",
-          "period": 5,
-          "clock_seconds": 300,
+          "period": 4,
+          "clock_seconds": 0,
           "team_id": 3,
           "player_id": 202
         },

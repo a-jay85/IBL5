@@ -147,13 +147,19 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		_ = gs.pickBallHandler(offense, ballHandlerPlayGameStart)
 	}
 
-	playPeriod := func(period, seconds int) {
+	// playPeriod plays one period from the clock it is given and returns the
+	// clock the next one starts at. That is a full period, except after a trip
+	// whose offensive rebound already rolled the period: JSB then takes the
+	// trip's closing step off the new period's clock, and the new period
+	// starts that much shorter.
+	playPeriod := func(period, seconds int) int {
 		gs.period = period
 		gs.clock = seconds
+		gs.periodEnded = false
 		visitor.teamFouls, home.teamFouls = 0, 0 // JSB 5.60 team-foul reset at each period advance (94467-94468)
 		prevOutcome := periodOpeningOutcome(period)
 		offense, defense = periodOpeningOffense(period, tipWinner, tipLoser)
-		for gs.clock > 0 {
+		for !gs.periodEnded {
 			// One-iteration offset: prevOutcome going INTO possession() this
 			// iteration is what armed (or didn't) THIS possession's fast break —
 			// so it's also what governs THIS possession's step class, drawn
@@ -242,21 +248,23 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			if !retained {
 				offense, defense = defense, offense
 			}
-			gs.clock -= step
+			gs.spendClock(step, false)
 		}
 		// JSB runs the substitution sweep when a period ends, right after the
-		// last step draw. The period and clock already read the next period's
-		// start. It runs after period 4 even when the game ends there.
-		gs.runSubSweep(period+1, periodStartSeconds(period+1))
+		// last step draw. The period and clock already read the next period,
+		// which the last step rolled to. It runs after period 4 even when the game ends there.
+		gs.runSubSweep(gs.period, gs.clock)
 		gs.emit(result.Event{Kind: result.EventPeriodBoundary, Period: period, Clock: 0})
+		return gs.clock
 	}
 
+	seconds := quarterSeconds
 	for period := 1; period <= regulationPeriods; period++ {
 		if period == 3 { // halftime: full energy restore for both teams
 			visitor.restoreFull()
 			home.restoreFull()
 		}
-		playPeriod(period, quarterSeconds)
+		seconds = playPeriod(period, seconds)
 	}
 	for ot := 1; ot <= maxOvertime && visitor.score == home.score; ot++ {
 		playPeriod(regulationPeriods+ot, otSeconds)
@@ -265,7 +273,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// JSB settles energy once more when the game ends. The last sweep already
 	// settled to this time, so nothing drains, but that sweep may have benched
 	// players, and the bench-recovery cap now runs on them.
-	gs.updateEnergy(gs.period+1, periodStartSeconds(gs.period+1))
+	gs.updateEnergy(gs.period, gs.clock)
 
 	visitor.finalizeMinutes()
 	home.finalizeMinutes()

@@ -369,3 +369,157 @@ def test_degraded_slim_review_writes_no_marker(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "SLIM_DONE_DIR", str(tmp_path / "missing-dir"))
     runner._write_slim_done_marker(7, {"degraded": ""}, logs.append)
     assert any("done marker write FAILED" in ln for ln in logs), logs
+
+
+# --- Merge digest: sticky wiring, delta survival, PR-body upsert ---
+
+def test_post_sticky_passes_slim_digest_rows():
+    import ast
+    with open(runner.__file__, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "compose_sticky"
+             and isinstance(n.func.value, ast.Name) and n.func.value.id == "fidelity"]
+    assert len(calls) == 1
+    fifth = calls[0].args[4]
+    assert isinstance(fifth, ast.Call)
+    assert isinstance(fifth.func, ast.Attribute) and fifth.func.attr == "slim_digest_rows"
+    assert "res.slim_review" in ast.unparse(fifth.args[0])
+
+
+_DIGEST = {"rows": ["**What changed:** x", "**Why:** y", "**Watch:** z"], "degraded": ""}
+
+
+@pytest.mark.parametrize("delta", [
+    {"important": 0, "degraded": False, "findings": []},
+    {"important": 0, "degraded": True, "findings": []},
+])
+def test_slim_state_delta_keeps_digest(monkeypatch, delta):
+    import copy
+    calls = _post_review_env(monkeypatch, delta)
+    rec = {"important": [], "nits": [], "degraded": None, "head": "a" * 40,
+           "digest": copy.deepcopy(_DIGEST), "touches": ["M ibl5/a.php"]}
+    before = (copy.deepcopy(rec["digest"]), copy.deepcopy(rec["touches"]))
+    _state(rec)
+    assert calls == [["ibl5/fix.php"]]
+    assert (rec["digest"], rec["touches"]) == before
+
+
+class _BodyGh:
+    def __init__(self, body="Summary text.\n", raises=None):
+        self.body = body
+        self.edits: list[str] = []
+        self.reads = 0
+        self.raises = raises
+
+    def pr_body_fresh(self):
+        self.reads += 1
+        return self.body
+
+    def pr_edit_body(self, pr, body):
+        if self.raises:
+            raise self.raises
+        self.edits.append(body)
+        self.body = body
+
+
+def _rows(rec):
+    from harness import fidelity
+    return fidelity.slim_digest_rows(rec, {}, {})
+
+
+def _good_rec():
+    return {"verdict": "READY", "important": [], "nits": [], "degraded": "",
+            "digest": dict(_DIGEST), "touches": ["M ibl5/a.php"]}
+
+
+def test_pr_body_digest_inserts_then_is_idempotent():
+    from harness import fidelity
+    gh, logs, rec = _BodyGh(), [], _good_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) == "updated"
+    assert gh.body.count("## Merge digest") == 1
+    for lbl in fidelity.LABELS:
+        assert gh.body.count(lbl) == 1, lbl
+    assert "Summary text." in gh.body
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) == "unchanged"
+    assert len(gh.edits) == 1
+
+
+def test_pr_body_digest_replaces_stale_block():
+    from harness.classify import render_merge_digest
+    stale = render_merge_digest(["**What changed:** OLD-ROW"]) + "\n\nSummary text.\n"
+    gh, rec = _BodyGh(body=stale), _good_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, lambda _m: None) \
+        == "updated"
+    assert "OLD-ROW" not in gh.body
+    assert gh.body.count("## Merge digest") == 1
+    assert "**What changed:** x" in gh.body and "Summary text." in gh.body
+
+
+def test_pr_body_digest_skips_degraded():
+    bad = _good_rec()
+    bad["digest"] = {"rows": [], "degraded": "missing **Watch:**"}
+    missing = _good_rec()
+    del missing["digest"]
+    for rec, rows in ((bad, _rows(bad)), (missing, _rows(missing)), (_good_rec(), [])):
+        gh, logs = _BodyGh(), []
+        assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "skipped"
+        assert gh.reads == 0 and gh.edits == []
+        assert any("PR body digest left as is" in ln for ln in logs), logs
+
+
+def test_pr_body_digest_skips_when_the_body_read_comes_back_empty():
+    # LiveGh._fetch_meta turns a failed read into {}, so pr_body_fresh returns "".
+    # Writing then would replace the Summary and After merge rows with the digest alone.
+    for blank in ("", "  \n"):
+        gh, logs, rec = _BodyGh(body=blank), [], _good_rec()
+        assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) \
+            == "skipped"
+        assert gh.edits == []
+        assert any("read came back empty" in ln for ln in logs), logs
+
+
+def test_pr_body_digest_failure_is_logged():
+    gh, logs, rec = _BodyGh(raises=OSError("boom")), [], _good_rec()
+    assert runner._upsert_pr_body_digest(gh, 5, rec, _rows(rec), {}, logs.append) == "failed"
+    assert any("PR body digest write FAILED (OSError)" in ln for ln in logs), logs
+
+
+_TASK_WATCH = "**Watch:** The new launchd job is not installed by merging."
+
+
+def test_pr_body_digest_skips_rows_that_trip_the_after_merge_prose_gate():
+    # The required Meta checks job runs bin/check-post-merge-recipe on the PR body. A Watch
+    # row that reads as an owner task after merge turns it red when no After merge row exists.
+    rec = _good_rec()
+    rows = _rows(rec)
+    rows[2] = _TASK_WATCH
+    gh, logs = _BodyGh(), []
+    assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, logs.append) == "skipped"
+    assert gh.edits == []
+    assert any("after-merge prose gate" in ln for ln in logs), logs
+
+
+def test_pr_body_digest_prose_gate_passes_with_an_after_merge_row():
+    body = ("Summary text.\n\n## After merge\n\n"
+            "- **Row 1** [manual] — install the launchd job\n")
+    rec = _good_rec()
+    rows = _rows(rec)
+    rows[2] = _TASK_WATCH
+    gh = _BodyGh(body=body)
+    assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, lambda _m: None) == "updated"
+
+
+def test_pr_body_digest_written_when_the_body_already_fails_the_prose_gate():
+    # The digest adds no new failure, so it still lands; skipping would only hide it.
+    gh, rec = _BodyGh(body="The owner runs bin/foo by hand.\n"), _good_rec()
+    rows = _rows(rec)
+    rows[2] = _TASK_WATCH
+    assert runner._upsert_pr_body_digest(gh, 5, rec, rows, {}, lambda _m: None) == "updated"
+
+
+def test_seat_digest_rows_linkify_backlog_refs():
+    rec = _good_rec()
+    rec["digest"] = {"rows": ["**What changed:** fixes backlog#45", "**Why:** y",
+                              "**Watch:** z"], "degraded": ""}
+    assert "/IBL5-backlog/issues/45>)" in _rows(rec)[0]

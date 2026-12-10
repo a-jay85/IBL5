@@ -1,6 +1,6 @@
 ---
 description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the second reviewer, the nit round and the Phase 6.5 fix round. The Phase 5.5 fidelity review and its remediation still run. An important finding or a degraded seat leaves the PR unarmed with one DM.
-last_verified: 2026-12-08
+last_verified: 2026-12-09
 ---
 
 # ADR-0328: One slim read-only PR reviewer
@@ -62,3 +62,7 @@ The hold rule is unchanged. A PR over the ceiling used to get the cut note and c
 ## Addendum 2026-12-08: arm waits for /pr-review
 
 A clean slim seat no longer arms the PR on its own. [ADR-0332](0332-arm-waits-for-pr-review.md) makes `_arm_open_pr` wait until /pr-review writes a trusted `pr-review-done` marker for the PR's current tree. The /pr-review runner then arms the PR. A marker with an unanchored important finding or a degraded review holds it, the same way an important slim finding does.
+
+## Amendment (2026-12-09): the slim seat writes the merge digest
+
+PR #4621 removed the fidelity reviewer, the digest's only producer, and every PR merged after it posted no `### Merge digest`. The slim seat now writes What changed, Why and Watch in its one Opus call, between `MERGE DIGEST:` and `END MERGE DIGEST`. The harness writes Touches from the reviewed diff and Machine-authored fixes from the local-gate and Phase 5.0 fixer records. `harness.slim_review.split_digest` lifts the block out before the unchanged verdict parse, so a missing or malformed digest prints `unavailable` rows and never changes the verdict, the hold or arming. The PR-body `## Merge digest` upsert runs before arming and only logs on failure.

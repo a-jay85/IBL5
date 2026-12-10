@@ -306,8 +306,9 @@ class WaiversRepositoryTest extends DatabaseTestCase
     public function testOffseasonSignRefusesPlayerWithNextSeasonSalary(): void
     {
         $pid = 200000007;
+        // Roster ordinal: a waived player (ordinal > 960) is claimable even under contract.
         $this->insertTestPlayer($pid, 'DB Test Under Contract', [
-            'teamid' => 1, 'ordinal' => 1000, 'cy' => 1, 'salary_yr2' => 500,
+            'teamid' => 1, 'ordinal' => 100, 'cy' => 1, 'salary_yr2' => 500,
         ]);
 
         $result = $this->repo->signPlayerFromWaivers(

@@ -157,7 +157,7 @@ func TestBucketWeights_FoulDivisor(t *testing.T) {
 		t.Errorf("foulBucketWeight = %.6f, want base·factor·scale = %.6f (factor=%.4f)", got, want, factor)
 	}
 
-	// Base-symmetry: called with hca=0 (the symmetric/transition case), the weight
+	// Base-symmetry: called with hca=0 (the symmetric case), the weight
 	// depends only on the (bh, offense, defense) inputs — the same seed yields the same
 	// value. (The ±0.2 half-court HCA legs are exercised separately; here hca=0 isolates
 	// the symmetric base. Structural, not a knob.)

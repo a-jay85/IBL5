@@ -137,14 +137,17 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		// Play-outcome buckets use the same faithful helpers as the half-court path
 		// (bucketweights.go) — the second of the two outcomeInputs assembly sites. sv2
 		// (above) feeds shotAttempt on the 2pt path ONLY; it does not double as the
-		// 2pt bucket weight. HCA is NEUTRAL on the transition path (param_5==0 skips the
-		// four HCA legs); all buckets are side-symmetric on a fast break (J15 Phase 5).
+		// 2pt bucket weight. The raw home-court delta reaches the foul and turnover
+		// weights here as on the half-court path: capture pl-0011 records hca=1 on
+		// every selector call. The rating-path foul stand-in takes no HCA here,
+		// because its scaled addend was fitted on half-court trips.
 		// playBuckets threads this possession's bh through so its deterministic base
 		// (2−fatigue)·tovRate(bh) matches the fast-break ball handler, same as the
 		// half-court path.
 		// allow3pt=true: faithful JSB port — fast break can be a 3pt attempt.
 		// SuppressTransition3pt (FreezeConfig) zeroes threePtW for the A/B suppress arm.
-		twoPtW, threePtW, tovW, foulW := gs.playBuckets(bh, offense, defense, 0, 0, mq, true, false) // param_5==0: transition fully symmetric, no HCA legs (J15 Phase 5); allow3pt=true: faithful JSB port
+		hca := hcaDelta(gs.gameType, offense.isHome)
+		twoPtW, threePtW, tovW, foulW := gs.playBuckets(bh, offense, defense, hca, 0, mq, true, true)
 		if gs.freeze.SuppressTransition3pt {
 			threePtW = 0 // A/B suppress arm: restores pre-port baseline for measurement
 		}

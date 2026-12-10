@@ -106,7 +106,7 @@ func TestTracePinnedPl0011Weights(t *testing.T) {
 			t.Fatalf("record %d: handler side %d, nq side %d", i, side, in.NQ.Side)
 		}
 		if in.HCA != 1 {
-			t.Fatalf("record %d: hca flag %d; every capture record is half-court", i, in.HCA)
+			t.Fatalf("record %d: hca flag %d; every capture record carries 1, half-court and fast break alike", i, in.HCA)
 		}
 		if side == 2 {
 			homeSide++

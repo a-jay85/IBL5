@@ -94,14 +94,14 @@ func TestBucket3Weight_FloorRedraw(t *testing.T) {
 	}
 }
 
-// TestBucket3Weight_TransitionSkipsHCA: a transition trip ignores hcaRaw.
-func TestBucket3Weight_TransitionSkipsHCA(t *testing.T) {
+// TestBucket3Weight_NoHalfCourtSkipsHCA: with halfCourt false, hcaRaw is ignored.
+func TestBucket3Weight_NoHalfCourtSkipsHCA(t *testing.T) {
 	const (
 		e88  = 0.3658004332118299
 		want = 0.2658004332118299 // -0.4*0.25 + e88
 	)
 	if got := bucket3Weight(e88, -0.4, 0.2, false, rng.New(1)); got != want {
-		t.Errorf("transition bucket3Weight = %.17g, want %.17g", got, want)
+		t.Errorf("halfCourt=false bucket3Weight = %.17g, want %.17g", got, want)
 	}
 }
 

@@ -29,22 +29,23 @@ func matchupQuality(bh onCourt, passSlot int, lineup []onCourt, leagueAST48ByPos
 // slot 1..10. Its only values are 0 and ballHandlerFlagValue: no writer sets
 // 1, 2 or 3, so the routine's branches for those values never run and its
 // seventh argument has no effect. They are not ported. terms[0][pos] is the
-// NonMatchedTerm (+0x350) of the slots-1..5 team's player at position pos
-// (1..5), and terms[1][pos] the same for the slots-6..10 team.
+// NonMatchedTerm (+0x350) of the away team's player at position pos (1..5),
+// and terms[1][pos] the same for the home team. The two tables run in opposite
+// orders: the home team holds flag slots 1..5 but the second half of terms. So
+// the routine reads the ball handler's own team in both.
 //
 //   - When the ball handler's own flag is set, oo, do and po each drop by 2
 //     and the accumulator stays 0.
 //   - Otherwise, for each position on the ball handler's team whose flag is
-//     set, the opposing player at the same position adds his term when it is
-//     above 0.
+//     set, the teammate at that position adds his term when it is above 0.
 //   - Then each other flagged slot on the ball handler's team adds 1 to oo, do
 //     and po.
 //
 // Capture pl-0021 pins all four outputs bit for bit.
 func usageDominanceAdjust(bhSlot int, flags [ballHandlerFlagCount]int, terms [2][6]float64, oo, do, po int) (acc float64, ooOut, doOut, poOut int) {
-	first, opp := slotPG, 1
+	first, own := slotPG, 1
 	if bhSlot > slotC {
-		first, opp = slotC+1, 0
+		first, own = slotC+1, 0
 	}
 	if flags[bhSlot] == ballHandlerFlagValue {
 		oo -= 2
@@ -52,7 +53,7 @@ func usageDominanceAdjust(bhSlot int, flags [ballHandlerFlagCount]int, terms [2]
 		po -= 2
 	} else {
 		for pos := slotPG; pos <= slotC; pos++ {
-			v := terms[opp][pos]
+			v := terms[own][pos]
 			if flags[first+pos-1] == ballHandlerFlagValue && v > 0 {
 				acc = v + acc
 			}
@@ -78,9 +79,9 @@ func usageDominanceAdjust(bhSlot int, flags [ballHandlerFlagCount]int, terms [2]
 func (gs *gameState) usageAdjustFor(bh onCourt, offense, defense *teamState) (phase4 float64, shifted onCourt) {
 	var terms [2][6]float64
 	for _, t := range [2]*teamState{offense, defense} {
-		side := 1
+		side := 0
 		if t.isHome {
-			side = 0
+			side = 1
 		}
 		for _, p := range t.players {
 			if p.slot >= slotPG && p.slot <= slotC {

@@ -42,11 +42,10 @@ func threePtPropensity(p onCourt) float64 {
 //   - hcaScaled (= hca·hcaSite2BasisScale) feeds only the rating-path and-one
 //     stand-in (halfCourtAndOneWeight), used when the bucket-3 chain cannot run.
 //
-// Callers pass 0 for both on the transition path (param_5==0, fully symmetric) and
-// for ASG (hcaDelta returns 0). andOneW is JSB index 3, drawn before the index-4
+// Both are 0 in an ASG (hcaDelta returns 0). The transition path passes the raw
+// hca, which capture pl-0011 pins at 1 on every call, and 0 for hcaScaled. andOneW is JSB index 3, drawn before the index-4
 // foul weight (andOneAndFoulWeights). hca doubles as hcaRaw for the bucket-3 leg D:
-// hcaDelta returns the raw ±hcaMagnitude, JSB's (2·team−3)·C+0x18b58. halfCourt is
-// false on transition, so leg D adds nothing there.
+// hcaDelta returns the raw ±hcaMagnitude, JSB's (2·team−3)·C+0x18b58.
 //
 // allow3pt is false on a fast break (3pt path excluded).
 //

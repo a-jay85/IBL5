@@ -679,7 +679,7 @@ func (gs *gameState) accumulateGateCont(offTeamID int, off, def float64) {
 
 // foulWeight returns the foul-only bucket weight; frozen → the league-mean foul
 // weight. It takes the ball handler, offense, and defense lineups plus the per-team
-// hca delta (raw ±0.2 half-court, 0 transition/ASG): the foul BASE (leg B) and offQ
+// hca delta (raw ±0.2, 0 in an ASG): the foul BASE (leg B) and offQ
 // (leg C) carry the RAW HCA — see foulBucketWeight. hca=0 recovers the symmetric path.
 // mq is the possession's matchupQuality, the :97164 shrink operand (J18 item 6).
 func (gs *gameState) foulWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64) float64 {

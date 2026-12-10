@@ -54,9 +54,8 @@ const (
 	// the offensive-quality divisor (leg C, offQ −= s·hca per player) are built on
 	// the faithful CEngine per-48 basis (leagueTOV48 = 3.353143 IS the 5.60 value,
 	// teamquality.go), so the decompile's raw 0.2 is already in-basis there — scaling
-	// them by ~2.85× would over-apply HCA and drive the foul ratio absurd. Half-court
-	// only (decompile param_5==1); the transition path (param_5==0) is fully symmetric
-	// and receives 0 for both legs.
+	// them by ~2.85× would over-apply HCA and drive the foul ratio absurd. The
+	// transition path takes the raw legs too, and no scaled stand-in addend.
 	hcaSite2BasisScale = 2.85
 )
 
@@ -106,7 +105,7 @@ func isASG(gt bundle.GameType) bool {
 // hcaDelta is the per-team home-court-advantage delta for the given game type:
 // +hcaMagnitude for the home team, −hcaMagnitude for the away team, and 0 for
 // either team in an ASG (where the magnitude is zeroed). It feeds all three modeled
-// HCA legs at the half-court play-outcome selector (decompile :97157-97164,
+// HCA legs at the play-outcome selector (decompile :97157-97164,
 // param_5==1; 00_MASTER_REFERENCE.md L657-712 site table):
 //   - leg D (e90 and-one): inherits e88's +delta (raw on the ported chain,
 //     +delta·hcaSite2BasisScale on the rating-path stand-in).
@@ -122,7 +121,7 @@ func isASG(gt bundle.GameType) bool {
 // fouls, ratio ~0.91) regardless of leg C's sign. This is NOT a bug — the home MARGIN
 // is a SCORING phenomenon carried by legs A/D, not a foul-drawing one; the real .sco
 // pro-home FTA split is an emergent (home-lead-driven) effect this per-possession
-// bucket does not model. The transition path (param_5==0) is fully symmetric, receives 0.
+// bucket does not model. The transition path takes the same raw delta.
 func hcaDelta(gt bundle.GameType, isHome bool) float64 {
 	ei := newEngineInit()
 	if isASG(gt) || !ei.hcaGuard {

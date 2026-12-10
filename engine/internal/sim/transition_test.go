@@ -52,14 +52,13 @@ func TestRunTransitionPossession_ThreePtReachableAndSuppressable(t *testing.T) {
 	}
 }
 
-// --- matrix #6: the transition foul bucket is SIDE-SYMMETRIC (J6/J16) ----------
+// --- matrix #6: the transition foul stand-in is SIDE-SYMMETRIC (J6/J16) ----------
 //
-// The transition possession path is the SECOND of the two outcomeInputs assembly
-// sites. The faithful foul bucket carries NO home/away term (J16 §3: "no home/away
-// term anywhere in the function or its inputs") — HCA lives at site-2, not here.
-// So with identical-rated teams a HOME offense and an AWAY offense must draw the
-// SAME free throws over many fast breaks: the only difference between the two cases
-// is offense.isHome, and the foul bucket is blind to it. This guards against a
+// The fixture teams carry no DF0, so the foul weight takes the rating path. On a
+// fast break that stand-in gets no scaled home-court addend, so with
+// identical-rated teams a HOME offense and an AWAY offense must draw nearly the
+// same free throws. The raw ±0.2 still moves the ported chain and the turnover
+// weight (capture pl-0011); this test does not read them. It guards against a
 // regression that re-introduces the refuted ADR-0082 home-grows-the-bucket asymmetry.
 func TestRunTransitionPossession_FoulBucketSideSymmetric(t *testing.T) {
 	b := symmetricBundle()

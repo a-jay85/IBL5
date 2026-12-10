@@ -25,7 +25,7 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 //     which dominates it by ~an order of magnitude (measured ≈6.5× on the default
 //     fixture, TestBucketWeights_FoulBucketHCALegs_DecompilePin), so the NET foul
 //     bucket is anti-home (ratio ~0.91) regardless of leg C's sign. offQuality (no-hca)
-//     is the transition/symmetric case; offQualityWithHCA is the half-court live path.
+//     is the symmetric case; offQualityWithHCA is the live path.
 //     See bucketweights.go foulBucketWeight for the coupling + faithful redraw.
 //
 // Per-player defQ/offQ now use real career STL/TOV composites sourced from
@@ -165,8 +165,8 @@ func liveDefMatchupQuality(defenders []onCourt, r *rng.RNG) float64 {
 
 // offQuality reimplements the 5.60 offensive composite offQ = Σ_{offense} TOV/MIN×48
 // (rating stand-in). It is the coupling DENOMINATOR: a turnover-prone offense (large
-// offQ) couples its own foul bucket to defQ LESS. This is the hca=0 case — the
-// transition/symmetric path; the half-court live path uses offQualityWithHCA.
+// offQ) couples its own foul bucket to defQ LESS. This is the hca=0 case,
+// the symmetric path; the live path uses offQualityWithHCA.
 func offQuality(offense []onCourt) float64 {
 	return offQualityWithHCA(offense, 0)
 }
@@ -195,7 +195,7 @@ func offQualityWithHCA(offense []onCourt, hca float64) float64 {
 // (terms[i] − hca) + slot i−1, starting from 0. It returns the last slot and
 // writes each slot into prefix while prefix has room (nil skips the writes).
 // It takes no draws and has no cap. hca is the signed per-team delta
-// (hcaDelta), 0 on the transition path. Capture pl-0017 pins every slot bit
+// (hcaDelta). Capture pl-0017 pins every slot bit
 // for bit.
 func offQualityRunningSum(terms []float64, hca float64, prefix []float64) float64 {
 	var total float64

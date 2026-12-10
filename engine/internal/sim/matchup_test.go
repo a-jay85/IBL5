@@ -184,8 +184,8 @@ func TestMatchupQualityPhase4_RawAdd(t *testing.T) {
 	}
 }
 
-// phase4Terms gives the slots-1..5 team terms 1..5 by position and the
-// slots-6..10 team terms 10, −20, 30, 40, 50.
+// phase4Terms gives the away team (slots 6..10) terms 1..5 by position and the
+// home team (slots 1..5) terms 10, −20, 30, 40, 50.
 func phase4Terms() [2][6]float64 {
 	return [2][6]float64{
 		{0, 1, 2, 3, 4, 5},
@@ -208,11 +208,11 @@ func TestUsageDominanceAdjust_BHFlagGate(t *testing.T) {
 	}
 }
 
-// TestUsageDominanceAdjust_OpponentTerms: with the ball handler's own flag
-// clear, each flagged position on his team adds the opposing player's term at
-// that position when it is above 0, and adds 1 to oo, do and po.
-// Flagged slots 1, 2, 4 → opposing terms 10, −20 (dropped), 40 → acc 50.
-func TestUsageDominanceAdjust_OpponentTerms(t *testing.T) {
+// TestUsageDominanceAdjust_TeammateTerms: with the ball handler's own flag
+// clear, each flagged position on his team adds that teammate's term
+// when it is above 0, and adds 1 to oo, do and po.
+// Flagged slots 1, 2, 4 → terms 10, −20 (dropped), 40 → acc 50.
+func TestUsageDominanceAdjust_TeammateTerms(t *testing.T) {
 	var flags [ballHandlerFlagCount]int
 	flags[1] = ballHandlerFlagValue
 	flags[2] = ballHandlerFlagValue
@@ -224,7 +224,7 @@ func TestUsageDominanceAdjust_OpponentTerms(t *testing.T) {
 }
 
 // TestUsageDominanceAdjust_SecondTeam: a ball handler in slots 6..10 reads his
-// team's flags at slots 6..10 and the slots-1..5 team's terms.
+// team's flags at slots 6..10 and the away team's terms.
 // Flagged slots 7 and 10 → terms 2 and 5 → acc 7; oo/do/po +2.
 func TestUsageDominanceAdjust_SecondTeam(t *testing.T) {
 	var flags [ballHandlerFlagCount]int

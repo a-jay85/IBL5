@@ -426,7 +426,7 @@ func scaledDraw(u, scale float64) float64 {
 	return u * scale // u in [0, 1), so the result lies in [0, scale) for scale > 0
 }
 
-// bucket3Weight: half-court adds the raw signed hca, then e90 = mq*0.25 + e88,
+// bucket3Weight: halfCourt adds the raw signed hca (both live callers set it), then e90 = mq*0.25 + e88,
 // redrawn U[0, 0.03) when e90 is not positive (asm 4e1e47-4e1e69).
 func bucket3Weight(e88, mq, hcaRaw float64, halfCourt bool, r *rng.RNG) float64 {
 	if halfCourt {
@@ -502,7 +502,7 @@ func halfCourtAndOneWeight(mq float64, bh onCourt, hcaScaled float64) float64 {
 
 // foulBucketWeight is the faithful JSB 5.60 foul bucket (outcome code 4). It
 // takes the ball handler, the offense AND defense lineups, and the per-team hca
-// delta (±0.2 home/away, 0 for ASG/transition). foulBucketWeightDefQ holds the
+// delta (±0.2 home/away, 0 for ASG). foulBucketWeightDefQ holds the
 // body; this wrapper supplies the static defQuality sum and leagueTOV48.
 func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64, r *rng.RNG) float64 {
 	return foulBucketWeightDefQ(bh, offense, defQuality(defenders), hca, mq, leagueTOV48, r)

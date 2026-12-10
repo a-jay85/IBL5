@@ -103,8 +103,8 @@ func TestTracePinnedPl0011LiveTwoPtWeight(t *testing.T) {
 		}
 		checked++
 	}
-	// The first 3 pl-0007 games cover all 782 pl-0011 records.
-	const wantChecked, wantLastGame = 782, 2
+	// The first 6 pl-0007 games cover all 1564 pl-0011 records.
+	const wantChecked, wantLastGame = 1564, 5
 	if checked != wantChecked {
 		t.Fatalf("checked %d records, want %d (the join to pl-0007 changed)", checked, wantChecked)
 	}

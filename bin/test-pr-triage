@@ -65,6 +65,12 @@ case "$1 $2" in
   "pr merge")    rc=0; [ -f "$FIX/merge-rc" ] && rc="$(cat "$FIX/merge-rc")"; exit "$rc" ;;
   "pr view")     if [ -f "$FIX/view-rc-$3" ]; then echo 'gh: HTTP 502' >&2; exit "$(cat "$FIX/view-rc-$3")"; fi
                  if [ -f "$FIX/view-$3.json" ]; then cat "$FIX/view-$3.json"; else echo '{"state":"MERGED"}'; fi ;;
+  "run view")    # gh run view RUN --log-failed --job ID: serves $FIX/runlog-ID.txt; runlog-rc-ID makes it fail
+                 jid="$(printf '%s\n' "$*" | sed -E 's#.*--job ([0-9]+).*#\1#')"
+                 if [ -f "$FIX/runlog-err-$jid" ]; then cat "$FIX/runlog-err-$jid" >&2; fi
+                 if [ -f "$FIX/runlog-rc-$jid" ]; then echo 'gh: HTTP 502' >&2; exit "$(cat "$FIX/runlog-rc-$jid")"; fi
+                 if [ -f "$FIX/runlog-$jid.txt" ]; then cat "$FIX/runlog-$jid.txt"; fi
+                 exit 0 ;;
   "api graphql") if [ -f "$FIX/graphql-rc" ]; then echo 'gh: HTTP 502' >&2; exit "$(cat "$FIX/graphql-rc")"; fi
                  if [ -n "${THREADS_FIXTURE:-}" ]; then cat "$THREADS_FIXTURE"; else echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'; fi ;;
   api*)
@@ -98,6 +104,15 @@ case "$1 $2" in
 esac
 STUB
 chmod +x "$TMP/stubs/gh"
+
+# Stub outcome-verdict (condition 22, ADR-0336): `needs` exits OV_NEEDS_RC (default 0),
+# `state` prints OV_STATE (default works) and exits 0 only on works.
+printf '%s\n' '#!/usr/bin/env bash' \
+    'case "$1" in' \
+    '  needs) exit "${OV_NEEDS_RC:-0}" ;;' \
+    '  state) echo "${OV_STATE:-works}"; [ "${OV_STATE:-works}" = works ] ;;' \
+    'esac' > "$TMP/stubs/outcome-verdict"
+chmod +x "$TMP/stubs/outcome-verdict"
 
 # Stub merge-line pass: logs "merge-line <args>"; exit code from $FIX/merge-line-rc.
 cat > "$TMP/stubs/merge-line" <<'STUB'
@@ -156,7 +171,8 @@ run_triage() {
     local fix="$1"; shift
     ST=0
     OUT="$(cd "$TMP/repo" && FIX="$fix" GH_CMD="$TMP/stubs/gh" GH_API_CMD="$TMP/stubs/gh api" \
-        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" PATH="$TMP/stubs:$PATH" "$TRIAGE" "$@" 2>&1)" || ST=$?
+        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" OUTCOME_VERDICT_BIN="$TMP/stubs/outcome-verdict" \
+        OV_STATE="${OV_STATE:-works}" PATH="$TMP/stubs:$PATH" "$TRIAGE" "$@" 2>&1)" || ST=$?
 }
 
 # row_bucket <output> <pr-number>  — BUCKET column
@@ -233,11 +249,21 @@ pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
 run_triage "$FIX" --arm
 assert_match  "C4 bucket=ARMABLE"         "^ARMABLE$"                        "$(row_bucket "$OUT" 4)"
 assert_match  "C4 action=arm auto-merge"  "^arm auto-merge$"                 "$(row_action "$OUT" 4)"
-assert_match  "C4 merge call logged"      "^pr merge 4 --squash --auto$"     "$(cat "$FIX/calls.log")"
+assert_match  "C4 merge call logged"      "^pr merge 4 --squash --auto --match-head-commit $(printf '%040d' 4)$"     "$(cat "$FIX/calls.log")"
 assert_match  "C4 armed stdout"           "armed auto-merge on #4"           "$OUT"
 assert_absent "C4 no update-branch"       "update-branch"                    "$(cat "$FIX/calls.log")"
 assert_absent "C4 no merge-line pass"     "^merge-line"                      "$(cat "$FIX/calls.log")"
 assert_status "C4 exit 0"                 0                                  "$ST"
+
+# --- C4b: the same armable PR with no Works outcome verdict is OUTCOME-HELD (ADR-0336) ---
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
+pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
+OV_STATE=missing run_triage "$FIX" --arm
+assert_match  "C4b bucket=OUTCOME-HELD"   "^OUTCOME-HELD$"                   "$(row_bucket "$OUT" 4)"
+assert_match  "C4b action names the state" "outcome verdict missing"          "$(row_action "$OUT" 4)"
+assert_absent "C4b never arms"            "pr merge"                         "$(cat "$FIX/calls.log" 2>/dev/null)"
+assert_status "C4b exit 0"                0                                  "$ST"
 
 # --- C5: non-BEHIND report-only (no --arm) ---
 FIX="$(mktemp -d -p "$TMP")"
@@ -256,8 +282,8 @@ checks_json success success success > "$FIX/checks-$(printf '%040d' 7).json"
 run_triage "$FIX" --arm
 assert_match  "C6 bucket=ARMABLE"                 "^ARMABLE$"                                         "$(row_bucket "$OUT" 6)"
 assert_match  "C6 action=arm auto-merge update"   "^arm auto-merge \\(update branch first\\)$"        "$(row_action "$OUT" 6)"
-assert_match  "C6 merge call logged #6"           "^pr merge 6 --squash --auto$"                      "$(cat "$FIX/calls.log")"
-assert_match  "C6 merge call logged #7"           "^pr merge 7 --squash --auto$"                      "$(cat "$FIX/calls.log")"
+assert_match  "C6 merge call logged #6"           "^pr merge 6 --squash --auto --match-head-commit $(printf '%040d' 6)$"                      "$(cat "$FIX/calls.log")"
+assert_match  "C6 merge call logged #7"           "^pr merge 7 --squash --auto --match-head-commit $(printf '%040d' 7)$"                      "$(cat "$FIX/calls.log")"
 assert_absent "C6 no per-PR update-branch"        "update-branch"                                     "$(cat "$FIX/calls.log")"
 assert_match  "C6 merge-line pass logged"         "^merge-line --once --repo a-jay85/IBL5-test$"      "$(cat "$FIX/calls.log")"
 assert_status "C6 exactly one merge-line pass"    1                                                   "$(grep -c '^merge-line' "$FIX/calls.log")"
@@ -343,7 +369,7 @@ echo 1 > "$FIX/merge-line-rc"
 checks_json success success success > "$FIX/checks-$(printf '%040d' 11).json"
 pr_json 11 BEHIND "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
 run_triage "$FIX" --arm
-assert_match  "C11 merge call logged"      "^pr merge 11 --squash --auto$"   "$(cat "$FIX/calls.log")"
+assert_match  "C11 merge call logged"      "^pr merge 11 --squash --auto --match-head-commit $(printf '%040d' 11)$"   "$(cat "$FIX/calls.log")"
 assert_match  "C11 merge-line pass logged" "^merge-line --once"              "$(cat "$FIX/calls.log")"
 assert_match  "C11 MERGE-LINE PASS FAILED" "MERGE-LINE PASS FAILED"          "$OUT"
 assert_status "C11 exit 1"                 1                                 "$ST"
@@ -413,7 +439,7 @@ assert_match  "C16 paused worktree -> PAUSED"       "^PAUSED$"                  
 assert_match  "C16 action names the usage gate"     "none — post-plan paused by usage gate"     "$(row_action "$OUT" 16)"
 assert_absent "C16 --arm never merges the paused PR" "^pr merge 16 "                            "$(cat "$FIX/calls.log")"
 assert_match  "C17 other worktree stays ARMABLE"    "^ARMABLE$"                                 "$(row_bucket "$OUT" 17)"
-assert_match  "C17 the unpaused PR is armed"        "^pr merge 17 --squash --auto$"             "$(cat "$FIX/calls.log")"
+assert_match  "C17 the unpaused PR is armed"        "^pr merge 17 --squash --auto --match-head-commit $(printf '%040d' 17)$"             "$(cat "$FIX/calls.log")"
 assert_status "C16 exit 0"                          0                                           "$ST"
 
 # No marker at all: the PR is ARMABLE again.
@@ -787,6 +813,38 @@ run_triage "$FIX_S" --held
 assert_match  "S-E2 --held still prints its header"       '^PR#  URL  TITLE  REASONS$' "$OUT"
 assert_absent "S-E2 --held drops the armed dependabot PR" '^#80  '                     "$OUT"
 assert_absent "S-E2 --held drops the armed owner PR"      '^#81  '                     "$OUT"
+
+# stuck_fix_first_*: a real red check next to a human-signoff wait is marked fix-first.
+FIX="$(mktemp -d -p "$TMP")"
+checks_json failure success failure > "$FIX/checks-$(printf '%040d' 192).json"
+checks_json success success failure > "$FIX/checks-$(printf '%040d' 193).json"
+checks_json failure success success > "$FIX/checks-$(printf '%040d' 194).json"
+{
+    held_pr 192 BLOCKED fixture-me false false
+    held_pr 193 BLOCKED fixture-me false false
+    held_pr 194 BLOCKED fixture-me false false
+} | jq -s . > "$FIX/prs.json"
+run_triage "$FIX" --stuck
+assert_status "stuck_fix_first exit 0" 0 "$ST"
+# stuck_fix_first_real_red_and_signoff
+assert_match  "stuck_fix_first_real_red_and_signoff full row" \
+    '^#192  https://github.com/a-jay85/IBL5-test/pull/192  chore: fixture #192  fix-first \(Tests and Analysis\); red checks: Tests and Analysis \(failure\); human-signoff check failing; post-plan armed it; auto-merge was turned off after$' "$OUT"
+# stuck_signoff_only_no_fix_first
+assert_match  "stuck_signoff_only_no_fix_first row listed" '^#193  https://.*human-signoff check failing' "$OUT"
+assert_absent "stuck_signoff_only_no_fix_first no token"   '^#193  .*fix-first' "$OUT"
+# stuck_real_red_without_signoff_unchanged
+assert_match  "stuck_real_red_without_signoff_unchanged row" \
+    '^#194  https://github.com/a-jay85/IBL5-test/pull/194  chore: fixture #194  red checks: Tests and Analysis \(failure\); post-plan armed it; auto-merge was turned off after$' "$OUT"
+assert_absent "stuck_real_red_without_signoff_unchanged no token" '^#194  .*fix-first' "$OUT"
+
+# stuck_fix_first_armed: an armed PR with a real red check and a sign-off wait is marked too.
+FIX="$(mktemp -d -p "$TMP")"
+checks_json failure success failure > "$FIX/checks-$(printf '%040d' 195).json"
+held_pr 195 BLOCKED fixture-me false true | jq -s . > "$FIX/prs.json"
+run_triage "$FIX" --stuck
+assert_status "stuck_fix_first_armed exit 0" 0 "$ST"
+assert_match  "stuck_fix_first_armed row" \
+    '^#195  https://.*fix-first \(Tests and Analysis\); .*human-signoff' "$OUT"
 
 # S-E10: an armed PR with an open review thread.
 FIX="$(mktemp -d -p "$TMP")"
@@ -1184,7 +1242,7 @@ held_sticky "$FIX/comments-108.json" "READY" armed
 held_sticky "$FIX/comments-109.json" "READY WITH NOTES" held "(7) plan-auto-merge-hold — plan sets auto_merge: false"
 run_triage "$FIX" --arm
 assert_status "V9 exactly one pr merge call"  1  "$(grep -c '^pr merge' "$FIX/calls.log" || true)"
-assert_match  "V9 the call names A"           '^pr merge 108 --squash --auto$'  "$(cat "$FIX/calls.log")"
+assert_match  "V9 the call names A"           "^pr merge 108 --squash --auto --match-head-commit $(printf '%040d' 108)$"  "$(cat "$FIX/calls.log")"
 assert_match  "V9 B is VERDICT-HELD"          '^VERDICT-HELD$'  "$(row_bucket "$OUT" 109)"
 
 # V10: a held banner with no recorded reason
@@ -1392,5 +1450,332 @@ held_pr 341 BLOCKED fixture-me false false | jq -s . > "$FIX/prs.json"
 run_triage "$FIX" --stuck
 assert_status "K-NOAPP --stuck exit 0"         0  "$ST"
 assert_absent "K-NOAPP --stuck no verdict-hold" 'verdict-hold|verdict:' "$OUT"
+
+# --- KF: `failing-tests:` card line ------------------------------------------------
+JOBURL="https://github.com/a-jay85/IBL5-test/actions/runs/900/job"
+# kf_checks <n> <name>=<conclusion>=<jobid>... — check-runs with a job link (jobid 0 = no link)
+kf_checks() {
+    local n="$1"; shift
+    local spec name concl jid link first=1
+    {
+        printf '{"check_runs":['
+        for spec in "$@"; do
+            IFS='=' read -r name concl jid <<< "$spec"
+            link=""; [ "$jid" = 0 ] || link="$JOBURL/$jid"
+            [ "$first" = 1 ] || printf ','
+            first=0
+            printf '{"name":"%s","status":"completed","conclusion":"%s","completed_at":"2026-11-08T00:00:00Z","details_url":"%s"}' "$name" "$concl" "$link"
+        done
+        printf ']}\n'
+    } > "$FIX/checks-$(printf '%040d' "$n").json"
+}
+# kf_report <n> <login> — a bot-style e2e-report comment with Failed + Flaky sections
+kf_report() {
+    local n="$1" login="$2" body
+    body="$(printf '<!-- e2e-report -->\n## E2E Test Results\n### Visual Regression — 2 failed (151 total)\n#### Failed Tests\n**smoke/vr.spec.ts > a > league-control-panel** — Timeout\n**smoke/vr.spec.ts > b > team-page** — Timeout\n#### Flaky Tests\n**smoke/flaky.spec.ts > flaky-one** — retried\n')"
+    jq -n --arg b "$body" --arg l "$login" '[{author_association: "CONTRIBUTOR", user: {login: $l}, body: $b}]' > "$FIX/comments-$n.json"
+}
+
+# card_failing_tests_e2e_names + card_failing_tests_other_section_ignored
+k_fixture 351
+kf_checks 351 "Visual Regression=failure=0" "human-signoff=failure=0"
+kf_report 351 "github-actions[bot]"
+run_triage "$FIX" --card 351
+assert_status "card_failing_tests_e2e_names exit 0"  0 "$ST"
+assert_match  "card_failing_tests_e2e_names both names" '^failing-tests: Visual Regression: smoke/vr\.spec\.ts > a > league-control-panel ;; Visual Regression: smoke/vr\.spec\.ts > b > team-page$' "$OUT"
+assert_absent "card_failing_tests_other_section_ignored flaky name absent" 'flaky-one' "$OUT"
+
+# card_failing_tests_untrusted_author: same body from a non-bot login is ignored
+k_fixture 352
+kf_checks 352 "Visual Regression=failure=0"
+kf_report 352 "some-human"
+run_triage "$FIX" --card 352
+assert_match  "card_failing_tests_untrusted_author no report" '^failing-tests: Visual Regression: no report$' "$OUT"
+assert_absent "card_failing_tests_untrusted_author names absent" 'league-control-panel' "$OUT"
+
+# card_failing_tests_no_report: red E2E job, no report comment; exit 0, not a fetch failure
+k_fixture 353
+kf_checks 353 "E2E Tests=failure=0"
+run_triage "$FIX" --card 353
+assert_status "card_failing_tests_no_report exit 0" 0 "$ST"
+assert_match  "card_failing_tests_no_report value"  '^failing-tests: E2E Tests: no report$' "$OUT"
+assert_absent "card_failing_tests_no_report not unknown" 'failing-tests: unknown' "$OUT"
+
+# card_failing_tests_functional_e2e_shards: the report titles the section "Functional E2E",
+# and the shard checks plus the gate share it, so the names print once.
+k_fixture 358
+kf_checks 358 "E2E Tests=failure=0" "E2E Tests (1/2)=failure=0" "E2E Tests (2/2)=failure=0"
+fe_body="$(printf '<!-- e2e-report -->\n## E2E Test Results\n### Functional E2E — 1 failed (300 total)\n#### Failed Tests\n**smoke/login.spec.ts > login redirect works** — Timeout\n')"
+jq -n --arg b "$fe_body" '[{author_association: "CONTRIBUTOR", user: {login: "github-actions[bot]"}, body: $b}]' > "$FIX/comments-358.json"
+run_triage "$FIX" --card 358
+assert_status "card_failing_tests_functional_e2e_shards exit 0" 0 "$ST"
+assert_match  "card_failing_tests_functional_e2e_shards name once" '^failing-tests: E2E Tests( \(1/2\))?: smoke/login\.spec\.ts > login redirect works$' "$OUT"
+assert_absent "card_failing_tests_functional_e2e_shards no report absent" 'no report' "$OUT"
+
+# card_failing_tests_phpunit_capped: 8 failure lines -> 5 kept + (+3 more)
+k_fixture 354
+kf_checks 354 "PHPUnit Tests (8.5)=failure=7001"
+{
+    for i in 1 2 3 4 5 6 7 8; do
+        printf 'PHPUnit Tests (8.5)\tRun tests\t2026-11-08T00:00:0%d.0000000Z FAIL: Fixture%d::testBroken\n' "$i" "$i"
+    done
+} > "$FIX/runlog-7001.txt"
+run_triage "$FIX" --card 354
+assert_status "card_failing_tests_phpunit_capped exit 0" 0 "$ST"
+assert_match  "card_failing_tests_phpunit_capped 5 lines + more" '^failing-tests: (PHPUnit Tests \(8\.5\): FAIL: Fixture[1-5]::testBroken ;; ){5}PHPUnit Tests \(8\.5\): \(\+3 more\)$' "$OUT"
+assert_absent "card_failing_tests_phpunit_capped line 6 dropped" 'Fixture6' "$OUT"
+
+# card_failing_tests_log_fetch_failed: run view fails -> entry, card still whole, exit 0
+k_fixture 355
+kf_checks 355 "PHPUnit Tests (8.5)=failure=7002"
+echo 1 > "$FIX/runlog-rc-7002"
+run_triage "$FIX" --card 355
+assert_status "card_failing_tests_log_fetch_failed exit 0" 0 "$ST"
+assert_match  "card_failing_tests_log_fetch_failed entry"  '^failing-tests: PHPUnit Tests \(8\.5\): log unavailable \(fetch failed\)$' "$OUT"
+assert_match  "card_failing_tests_log_fetch_failed keeps ci"     '^ci: pass=0 fail=1 ' "$OUT"
+assert_match  "card_failing_tests_log_fetch_failed keeps visual" '^visual: none$' "$OUT"
+
+# card_failing_tests_job_cap: 4 red non-report jobs -> the 4th is not fetched
+k_fixture 356
+kf_checks 356 "Job A=failure=7011" "Job B=failure=7012" "Job C=failure=7013" "Job D=failure=7014"
+for j in 7011 7012 7013 7014; do printf 'x\ty\t2026-11-08T00:00:00.0000000Z FAIL: boom%s\n' "$j" > "$FIX/runlog-$j.txt"; done
+run_triage "$FIX" --card 356
+assert_match  "card_failing_tests_job_cap 4th not fetched" 'Job D: not fetched \(job cap 3\)' "$OUT"
+assert_match  "card_failing_tests_job_cap 3rd fetched"     'Job C: FAIL: boom7013' "$OUT"
+
+# card_failing_tests_none: a green card prints exactly none
+k_fixture 357
+kf_checks 357 "Tests and Analysis=success=7021"
+run_triage "$FIX" --card 357
+assert_match  "card_failing_tests_none" '^failing-tests: none$' "$OUT"
+
+# card_failing_tests_step_preamble_skipped: a real --log-failed log opens with the
+# step's echoed script (ANSI cyan), shell:, env: and env lines, then apt noise.
+# The card keeps the failure lines and drops the preamble.
+k_fixture 358
+kf_checks 358 "Shell harness=failure=7031"
+{
+    p=$'Shell harness\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s##[group]Run sudo apt-get install -y zsh\n' "$p"
+    printf '%s^[[36;1msudo apt-get install -y zsh^[[0m\n' "$p"   # the text form real gh logs carry
+    printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
+    printf '%senv:\n' "$p"
+    printf '%s  IBL5_TEST_MARIADB_IMAGE: ghcr.io/a-jay85/mirror/mariadb:10.11\n' "$p"
+    printf '%s  HARNESS_SELECTED:  ALL \n' "$p"
+    printf '%s##[endgroup]\n' "$p"
+    for i in 1 2 3 4 5 6; do printf '%sGet:%d https://packages.example/x InRelease\n' "$p" "$i"; done
+    printf "%sE: Package 'zsh' has no installation candidate\n" "$p"
+    printf '%s##[error]Process completed with exit code 100.\n' "$p"
+} > "$FIX/runlog-7031.txt"
+run_triage "$FIX" --card 358
+assert_match  "card_failing_tests_step_preamble_skipped failure lines" "^failing-tests: Shell harness: E: Package 'zsh' has no installation candidate$" "$OUT"
+assert_absent "card_failing_tests_step_preamble_skipped no env line" 'HARNESS_SELECTED' "$OUT"
+assert_absent "card_failing_tests_step_preamble_skipped no shell line" 'shell: /usr/bin/bash' "$OUT"
+
+# card_failing_tests_preamble_no_hits: no failure-named line and no exit line -> the
+# first lines after the preamble. Run once with the cyan code as text, once as the byte.
+k_fixture 359
+kf_checks 359 "Job P=failure=7032"
+for cyan in '^[[36;1m' $'\e[36;1m'; do
+    {
+        p=$'Job P\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+        printf '%s##[group]Run exit 1\n' "$p"
+        printf '%s%sexit 1\n' "$p" "$cyan"
+        printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
+        printf '%senv:\n' "$p"
+        printf '%s  MEMO_WRITE: false\n' "$p"
+        printf '%s##[endgroup]\n' "$p"
+        printf '%sstep said no\n' "$p"
+    } > "$FIX/runlog-7032.txt"
+    run_triage "$FIX" --card 359
+    assert_match  "card_failing_tests_preamble_no_hits first line kept ($(od -An -c <<< "${cyan:0:1}" | tr -d ' \n'))" '^failing-tests: Job P: step said no$' "$OUT"
+done
+
+# card_failing_tests_lines_before_exit: no failure-named line, so the card shows the
+# lines that lead up to the runner's exit line, with a count of the earlier ones.
+k_fixture 364
+kf_checks 364 "Meta checks=failure=7061"
+{
+    p=$'Meta checks\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s##[group]Run bin/check-x\n' "$p"
+    printf '%s^[[36;1mbin/check-x^[[0m\n' "$p"
+    printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
+    printf '%senv:\n' "$p"
+    printf '%s  BASE_SHA: abc\n' "$p"
+    printf '%s##[endgroup]\n' "$p"
+    for i in 1 2 3 4 5 6; do printf '%sline%d\n' "$p" "$i"; done
+    printf '%s##[error]Process completed with exit code 1.\n' "$p"
+    printf '%sPost job cleanup.\n' "$p"
+} > "$FIX/runlog-7061.txt"
+run_triage "$FIX" --card 364
+assert_match  "card_failing_tests_lines_before_exit tail" '^failing-tests: Meta checks: \(\+2 earlier\) ;; Meta checks: line3 ;; Meta checks: line4 ;; Meta checks: line5 ;; Meta checks: line6 ;; Meta checks: ##\[error\]Process completed with exit code 1\.$' "$OUT"
+assert_absent "card_failing_tests_lines_before_exit no cleanup" 'Post job cleanup' "$OUT"
+
+# card_failing_tests_status_check_no_slot: a commit status with no job link takes no
+# fetch slot, so the 3 Actions jobs after it are all fetched.
+k_fixture 360
+kf_checks 360 "All checks settled=failure=0" "Job A=failure=7041" "Job B=failure=7042" "Job C=failure=7043"
+for j in 7041 7042 7043; do printf 'x\ty\t2026-11-08T00:00:00.0000000Z FAIL: boom%s\n' "$j" > "$FIX/runlog-$j.txt"; done
+run_triage "$FIX" --card 360
+assert_match  "card_failing_tests_status_check_no_slot status entry" 'All checks settled: no job log \(status check\)' "$OUT"
+assert_match  "card_failing_tests_status_check_no_slot 3rd fetched" 'Job C: FAIL: boom7043' "$OUT"
+assert_absent "card_failing_tests_status_check_no_slot no cap"      'not fetched' "$OUT"
+
+# card_failing_tests_separator_rules: the real report puts *** rules between failed
+# tests; they are not test names.
+k_fixture 361
+kf_checks 361 "Visual Regression=failure=0"
+sep_body="$(printf '<!-- e2e-report -->\n## E2E Test Results\n### Visual Regression — 2 failed (151 total)\n#### Failed Tests\n**smoke/vr.spec.ts > a** — Timeout\n\n***\n\n**smoke/vr.spec.ts > b** — Timeout\n\n***\n\n***\n')"
+jq -n --arg b "$sep_body" '[{author_association: "CONTRIBUTOR", user: {login: "github-actions[bot]"}, body: $b}]' > "$FIX/comments-361.json"
+run_triage "$FIX" --card 361
+assert_match  "card_failing_tests_separator_rules names only" '^failing-tests: Visual Regression: smoke/vr\.spec\.ts > a ;; Visual Regression: smoke/vr\.spec\.ts > b$' "$OUT"
+
+# card_failing_tests_e2e_section_all_passed: E2E Tests is red only because visual
+# regression failed; the report exists but lists no Functional E2E failures.
+k_fixture 362
+kf_checks 362 "E2E Tests=failure=0" "Visual Regression=failure=0"
+kf_report 362 "github-actions[bot]"
+run_triage "$FIX" --card 362
+assert_match  "card_failing_tests_e2e_section_all_passed entry" 'E2E Tests: no failed tests listed under Functional E2E in the e2e report' "$OUT"
+assert_absent "card_failing_tests_e2e_section_all_passed not no-report" 'E2E Tests: no report' "$OUT"
+
+# card_failing_tests_color_codes_stripped: a red FAIL line counts as a failure, and the
+# card shows it with no color codes in either form.
+k_fixture 365
+kf_checks 365 "Job R=failure=7071"
+{
+    p=$'Job R\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%sstarting\n' "$p"
+    printf '%s\e[31;1mFAIL\e[0m Foo::testBar\n' "$p"
+    printf '%s^[[31;1mFAIL^[[0m Foo::testBaz\n' "$p"
+    printf '%s##[error]Process completed with exit code 1.\n' "$p"
+} > "$FIX/runlog-7071.txt"
+run_triage "$FIX" --card 365
+assert_match  "card_failing_tests_color_codes_stripped" '^failing-tests: Job R: FAIL Foo::testBar ;; Job R: FAIL Foo::testBaz$' "$OUT"
+
+# card_failing_tests_separator_escaped: an entry holding the " ;; " separator cannot
+# split into two entries.
+k_fixture 366
+kf_checks 366 "Job S=failure=7081"
+printf 'x\ty\t2026-11-08T00:00:00.0000000Z E: cmd a ;; cmd b failed\n' > "$FIX/runlog-7081.txt"
+run_triage "$FIX" --card 366
+assert_match  "card_failing_tests_separator_escaped" '^failing-tests: Job S: E: cmd a ; cmd b failed$' "$OUT"
+
+# card_failing_tests_shards_no_names_once: three red E2E shards with no report print
+# one entry.
+k_fixture 367
+kf_checks 367 "E2E Tests=failure=0" "E2E Tests (1/2)=failure=0" "E2E Tests (2/2)=failure=0"
+run_triage "$FIX" --card 367
+assert_match  "card_failing_tests_shards_no_names_once" '^failing-tests: E2E Tests: no report$' "$OUT"
+
+# card_failing_tests_report_not_found: a section the report could not read says so.
+k_fixture 368
+kf_checks 368 "Visual Regression=failure=0"
+nf_body="$(printf '<!-- e2e-report -->\n## E2E Test Results\n### Visual Regression — Report not found\n')"
+jq -n --arg b "$nf_body" '[{author_association: "CONTRIBUTOR", user: {login: "github-actions[bot]"}, body: $b}]' > "$FIX/comments-368.json"
+run_triage "$FIX" --card 368
+assert_match  "card_failing_tests_report_not_found" '^failing-tests: Visual Regression: no report \(report not found\)$' "$OUT"
+
+# card_failing_tests_e2e_memo_check_fetched: E2E Memo Check has no report section,
+# so its job log is fetched like any other job.
+k_fixture 363
+kf_checks 363 "E2E Memo Check=failure=7051"
+printf 'x\ty\t2026-11-08T00:00:00.0000000Z FAIL: memo stale\n' > "$FIX/runlog-7051.txt"
+run_triage "$FIX" --card 363
+assert_match  "card_failing_tests_e2e_memo_check_fetched" '^failing-tests: E2E Memo Check: FAIL: memo stale$' "$OUT"
+
+# card_failing_tests_indented_after_env: an indented line right after the env block
+# is a real log line, not an env line.
+k_fixture 369
+kf_checks 369 "Job E=failure=7091"
+{
+    p=$'Job E\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s##[group]Run bin/run-x\n' "$p"
+    printf '%s^[[36;1mbin/run-x^[[0m\n' "$p"
+    printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
+    printf '%senv:\n' "$p"
+    printf '%s  BASE_SHA: abc\n' "$p"
+    printf '%s##[endgroup]\n' "$p"
+    printf '%s  FAIL: second\n' "$p"
+} > "$FIX/runlog-7091.txt"
+run_triage "$FIX" --card 369
+assert_match  "card_failing_tests_indented_after_env shown" '^failing-tests: Job E: +FAIL: second$' "$OUT"
+assert_absent "card_failing_tests_indented_after_env no env" 'BASE_SHA' "$OUT"
+
+# card_failing_tests_phpunit_pass_lines: caret-colored pass lines are not hits.
+k_fixture 370
+kf_checks 370 "PHPUnit=failure=7092"
+{
+    p=$'PHPUnit\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s^[[32m✔ Handles error case^[[0m\n' "$p"
+    printf '%s^[[31m✘ Breaks thing^[[0m\n' "$p"
+} > "$FIX/runlog-7092.txt"
+run_triage "$FIX" --card 370
+assert_match  "card_failing_tests_phpunit_pass_lines only the failure" '^failing-tests: PHPUnit: ✘ Breaks thing$' "$OUT"
+assert_absent "card_failing_tests_phpunit_pass_lines no pass line" 'Handles error case' "$OUT"
+
+# card_failing_tests_strong_hits: HELD/UNDECIDED row lines beat other error lines.
+k_fixture 371
+kf_checks 371 "Matrix=failure=7093"
+{
+    p=$'Matrix\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%serror: something noisy\n' "$p"
+    printf '%sHELD row 23 needs a decision\n' "$p"
+    printf '%sERROR in setup\n' "$p"
+    printf '%sUNDECIDED row 7 has no verdict\n' "$p"
+} > "$FIX/runlog-7093.txt"
+run_triage "$FIX" --card 371
+assert_match  "card_failing_tests_strong_hits strong shown" '^failing-tests: Matrix: HELD row 23 needs a decision ;; Matrix: UNDECIDED row 7 has no verdict$' "$OUT"
+assert_absent "card_failing_tests_strong_hits no noise" 'noisy|ERROR in setup' "$OUT"
+
+# card_failing_tests_run_in_progress: gh says the run is still going and prints no log.
+k_fixture 372
+kf_checks 372 "Job R=failure=7094"
+echo 'run 123 is still in progress; logs will be available when it is complete' > "$FIX/runlog-err-7094"
+echo 1 > "$FIX/runlog-rc-7094"
+run_triage "$FIX" --card 372
+assert_match  "card_failing_tests_run_in_progress" 'Job R: log not ready \(run still in progress\)' "$OUT"
+assert_absent "card_failing_tests_run_in_progress not fetch failed" 'fetch failed\)' "$(grep '^failing-tests' <<< "$OUT")"
+
+# card_visual_body_url: a visual URL only in the PR body shows on the visual: line.
+k_fixture 373 "$(printf 'Screens: https://a-jay85.github.io/IBL5/visual-review/changed/league-control-panel.side/stack.png\n')"
+run_triage "$FIX" --card 373
+assert_match  "card_visual_body_url" '^visual: https://a-jay85\.github\.io/IBL5/visual-review/changed/league-control-panel\.side/stack\.png$' "$OUT"
+
+# card_visual_url_trailing_chars: a URL in backticks at a sentence end loses the ` and .
+k_fixture 374 "$(printf 'See `https://a-jay85.github.io/IBL5/visual-review/x.png`. Also https://a-jay85.github.io/IBL5/visual-review/y.png.\n')"
+run_triage "$FIX" --card 374
+assert_match  "card_visual_url_trailing_chars" '^visual: https://a-jay85\.github\.io/IBL5/visual-review/x\.png https://a-jay85\.github\.io/IBL5/visual-review/y\.png$' "$OUT"
+
+# card_failing_tests_dedup: tests.yml prints each ✘ line again in its summary block.
+k_fixture 375
+kf_checks 375 "PHPUnit=failure=7095"
+{
+    p=$'PHPUnit\tUNKNOWN STEP\t2026-12-09T20:17:09.9354589Z '
+    printf '%s^[[31m✘ Breaks thing^[[0m\n' "$p"
+    printf '%sFAILURE SUMMARY\n' "$p"
+    printf '%s  ✘ Breaks thing\n' "$p"
+} > "$FIX/runlog-7095.txt"
+run_triage "$FIX" --card 375
+assert_match  "card_failing_tests_dedup one copy" '^failing-tests: PHPUnit: ✘ Breaks thing$' "$OUT"
+
+# card_failing_tests_cancelled_job: gh exits 0 with no log for a cancelled job. It is
+# not a failed fetch, and it gives its slot back so the 3 real failures are all fetched.
+k_fixture 376
+kf_checks 376 "Job 0=cancelled=7096" "Job A=failure=7097" "Job B=failure=7098" "Job C=failure=7099"
+for j in 7097 7098 7099; do printf 'x\ty\t2026-11-08T00:00:00.0000000Z FAIL: boom%s\n' "$j" > "$FIX/runlog-$j.txt"; done
+run_triage "$FIX" --card 376
+assert_match  "card_failing_tests_cancelled_job label" 'Job 0: no failed-step log \(job cancelled or skipped\)' "$OUT"
+assert_match  "card_failing_tests_cancelled_job slot back" 'Job C: FAIL: boom7099' "$OUT"
+assert_absent "card_failing_tests_cancelled_job no cap" 'not fetched' "$OUT"
+
+# stuck_fix_first_non_required_red: a red check outside the required list still marks
+# fix-first next to a human-signoff wait.
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success failure | jq -c '.check_runs += [{"name":"Plan checks","status":"completed","conclusion":"failure","completed_at":"2026-09-25T00:00:00Z","details_url":"https://github.com/a-jay85/IBL5-test/actions/runs/1"}]' \
+    > "$FIX/checks-$(printf '%040d' 195).json"
+held_pr 195 BLOCKED fixture-me false false | jq -s . > "$FIX/prs.json"
+run_triage "$FIX" --stuck
+assert_match  "stuck_fix_first_non_required_red" '^#195  https://.*fix-first \(Plan checks\)' "$OUT"
 
 h_done

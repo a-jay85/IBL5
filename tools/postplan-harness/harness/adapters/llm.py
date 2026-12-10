@@ -198,7 +198,8 @@ def _tooled_argv(model, *, agent, allowed_tools, denied_tools, add_dirs,
                  append_system_prompt, setting_sources, max_turns,
                  max_budget_usd: float | None = None,
                  advisor: bool = True,
-                 minimal_context: bool = False) -> list[str]:
+                 minimal_context: bool = False,
+                 builtin_tools=None) -> list[str]:
     """Pure argv builder so replay can record a live run's exact command line."""
     argv = ["claude", "-p", "--output-format", "json",
             "--max-turns", str(max_turns),
@@ -215,7 +216,9 @@ def _tooled_argv(model, *, agent, allowed_tools, denied_tools, add_dirs,
     # --allowedTools only auto-approves; --tools is what restricts the built-in set.
     # Both are always passed, and --tools is never "" nor "default".
     argv += ["--allowedTools", tools_csv]
-    argv += ["--tools", tools_csv]
+    # --tools takes plain tool names; a caller with pattern rules such as Bash(curl:*)
+    # passes the plain names as builtin_tools (default: the allow list itself).
+    argv += ["--tools", ",".join(builtin_tools) if builtin_tools else tools_csv]
     if denied_tools:
         argv += ["--disallowedTools", ",".join(denied_tools)]
     for d in add_dirs:
@@ -405,7 +408,8 @@ class ClaudeCli:
                     max_budget_usd: float | None = None,
                     advisor: bool = True,
                     minimal_context: bool = False,
-                    extra_env: Mapping[str, str | None] | None = None) -> str:
+                    extra_env: Mapping[str, str | None] | None = None,
+                    builtin_tools=None) -> str:
         """Bounded, tool-enabled call. Returns the envelope's RAW `result` text.
 
         The verdict this exists to fetch is a prose document, so parsing belongs to the
@@ -425,7 +429,7 @@ class ClaudeCli:
                             append_system_prompt=append_system_prompt,
                             setting_sources=setting_sources, max_turns=max_turns,
                             max_budget_usd=max_budget_usd, advisor=advisor,
-                            minimal_context=minimal_context)
+                            minimal_context=minimal_context, builtin_tools=builtin_tools)
         rec = LlmCallRecord(purpose=purpose, model=MODEL_MAP[model])
         # A read-only call cannot edit the worktree, so its pause is never dirty.
         can_write = usage_pause.tools_can_write(allowed_tools, denied_tools)
@@ -585,7 +589,8 @@ class FixtureLlm:
                     max_budget_usd: float | None = None,
                     advisor: bool = True,
                     minimal_context: bool = False,
-                    extra_env: Mapping[str, str | None] | None = None) -> str:
+                    extra_env: Mapping[str, str | None] | None = None,
+                    builtin_tools=None) -> str:
         if not allowed_tools:
             raise HarnessError("llm-tooled-no-tools", purpose)
         self.tooled_argvs.append((purpose, _tooled_argv(
@@ -593,7 +598,7 @@ class FixtureLlm:
             add_dirs=add_dirs, append_system_prompt=append_system_prompt,
             setting_sources=setting_sources, max_turns=max_turns,
             max_budget_usd=max_budget_usd, advisor=advisor,
-            minimal_context=minimal_context)))
+            minimal_context=minimal_context, builtin_tools=builtin_tools)))
         self.tooled_extra_envs.append((purpose, dict(extra_env) if extra_env else None))
         if purpose not in self.canned:
             raise HarnessError("llm-fixture-missing", purpose)

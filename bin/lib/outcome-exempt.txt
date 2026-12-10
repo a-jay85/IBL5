@@ -1,0 +1,21 @@
+# bin/lib/outcome-exempt.txt: ERE patterns for paths that need no outcome line.
+#
+# A changed path that matches NO line here is a behavior path, and a PR that
+# touches one needs an `**Outcome:**` line and a Works verdict before it arms.
+# An unknown path counts as behavior (fail closed). Only reader:
+# tools/postplan-harness/harness/outcome_verdict.py (needs_outcome), reached by
+# bin/check-plan gate [OC], the post-plan harness and bin/outcome-verdict.
+#
+# ^engine/ is the shadow Go engine: no user or commissioner action reaches it.
+# Delete that line when the Go engine drives anything a user sees.
+\.md$
+^ibl5/docs/
+^ibl5/tests/
+^ibl5/phpstan-rules/
+^bin/
+^tools/
+^\.claude/
+^\.github/
+^\.gitignore$
+^\.gitattributes$
+^engine/

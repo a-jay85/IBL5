@@ -309,8 +309,181 @@ is_owner_gate_ctx() {
     esac
 }
 
+# Caps for the `failing-tests:` card line.
+CARD_FAIL_JOBS_MAX=3      # non-report failing jobs whose log --card fetches
+CARD_FAIL_LINES_MAX=5     # filtered log lines kept per job
+# Drops the lines between a `##[group]Run ` line and its `##[endgroup]` (the step
+# preamble GitHub echoes), keeping both marker lines. pr-ci-key --filter removes
+# `##[endgroup]`, so this runs on the raw log. An unclosed group prints at END.
+# shellcheck disable=SC2016  # awk program, not shell
+CARD_PREAMBLE_AWK='
+{ t = $0; if (NF >= 3) { sub(/^[^\t]*\t[^\t]*\t/, "", t); sub(/^[^ ]* /, "", t) } }
+in_g && t ~ /^##\[endgroup\]/ { in_g = 0; n = 0; print; next }
+in_g { buf[++n] = $0; next }
+t ~ /^##\[group\]Run / { in_g = 1; n = 0; print; next }
+{ print }
+END { for (i = 1; i <= n; i++) print buf[i] }'
+CARD_REPORT_NAMES_MAX=10  # failed test names kept per e2e report
+CARD_E2E_REPORT_AUTHOR="github-actions[bot]"
+
 CARD_FAIL=0
 card_unknown() { echo "$1: unknown (fetch failed)"; CARD_FAIL=1; }
+
+# card_failing_tests — prints the `failing-tests:` card line. Reads the caller's
+# (card_main) `real`, `red_jobs` and `comments` through bash dynamic scope. A missing
+# report or a failed log fetch is an entry on the line, never card_unknown: the merge
+# refusal reads the required `ci:` line, so a flaky fetch cannot weaken it.
+card_failing_tests() {
+    if [ -z "$real" ]; then echo "failing-tests: none"; return 0; fi
+    local -a entries=()
+    local reports="" have_report=0 fetched=0 shown="" st job link rt rn run job_id log line kept total
+    local -a lines=() hits=() strong=() pick=() dedup=()
+    local exit_at start bot_reports errf rawf gh_rc seen key
+    # The bot's e2e-report comments, oldest first. Only the bot's login counts.
+    bot_reports="$(jq -c -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
+            | select(.user.login == $author)
+            | select((.body // "") | contains("<!-- e2e-report")) ]' \
+            <<< "$comments" 2>/dev/null)" || bot_reports="[]"
+    [ -n "$bot_reports" ] || bot_reports="[]"
+    if jq -e 'length > 0' >/dev/null 2>&1 <<< "$bot_reports"; then have_report=1; fi
+    # shellcheck disable=SC2016  # awk program, not shell
+    reports="$(jq -r 'reverse | .[].body' <<< "$bot_reports" 2>/dev/null \
+        | awk -v max="$CARD_REPORT_NAMES_MAX" '
+/^### / { t = $0; sub(/^### /, "", t); sub(/ — .*/, "", t); seen_t = (t in done); done[t] = 1; n = 0; inside = 0
+          if (!seen_t && $0 ~ / — Report not found/) print t "\tno report (report not found)"; next }
+/^#### Failed Tests/ { inside = 1; next }
+/^##/ { inside = 0; next }
+inside && !seen_t && /^\*\*[^*]/ { n++; if (n <= max) { s = $0; sub(/^\*\*/, "", s); sub(/\*\*.*/, "", s); print t "\t" s } cnt[t] = n }
+END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')" || reports=""
+    for job in "${red_jobs[@]}"; do
+        link="${job#*$'\t'}"
+        job="${job%%$'\t'*}"
+        if [[ "$job" =~ ^(E2E\ Tests|Visual\ Regression) ]]; then
+            # The report titles its sections "Visual Regression" and "Functional E2E",
+            # while the checks are named "Visual Regression" and "E2E Tests (i/n)".
+            # Shards share one report section, so its names print once.
+            case "$job" in "Visual Regression"*) st="Visual Regression" ;; *) st="Functional E2E" ;; esac
+            case "$shown" in *"|$st|"*) continue ;; esac
+            kept=0
+            while IFS=$'\t' read -r rt rn; do
+                [ "$rt" = "$st" ] || continue
+                entries+=("$job: $rn"); kept=1
+            done <<< "$reports"
+            shown="$shown|$st|"
+            if [ "$kept" = 1 ]; then
+                :
+            elif [ "$have_report" = 1 ]; then
+                entries+=("$job: no failed tests listed under $st in the e2e report")
+            else
+                entries+=("$job: no report")
+            fi
+            continue
+        fi
+        # A commit status (such as "All checks settled") has no Actions job log.
+        # It takes no fetch slot.
+        if ! [[ "$link" =~ /actions/runs/([0-9]+)/job/([0-9]+) ]]; then
+            entries+=("$job: no job log (status check)")
+            continue
+        fi
+        run="${BASH_REMATCH[1]}"
+        job_id="${BASH_REMATCH[2]}"
+        if [ "$fetched" -ge "$CARD_FAIL_JOBS_MAX" ]; then
+            entries+=("$job: not fetched (job cap $CARD_FAIL_JOBS_MAX)")
+            continue
+        fi
+        fetched=$((fetched + 1))
+        errf="$(mktemp)"; rawf="$(mktemp)"; gh_rc=0
+        "$GH_CMD" run view "$run" --log-failed --job "$job_id" >"$rawf" 2>"$errf" || gh_rc=$?
+        log="$(awk -F'\t' "$CARD_PREAMBLE_AWK" < "$rawf" \
+            | "$SCRIPT_DIR/pr-ci-key" --filter)" || log=""
+        if [ -z "$log" ]; then
+            if grep -qF "still in progress" "$errf"; then
+                entries+=("$job: log not ready (run still in progress)")
+            elif [ "$gh_rc" -eq 0 ] && ! [ -s "$rawf" ]; then
+                # gh exits 0 with no output for a cancelled job: no failed step to show.
+                # It gives back its fetch slot so a real failure still gets one.
+                entries+=("$job: no failed-step log (job cancelled or skipped)")
+                fetched=$((fetched - 1))
+            else
+                entries+=("$job: log unavailable (fetch failed)")
+            fi
+            rm -f "$errf" "$rawf"
+            continue
+        fi
+        rm -f "$errf" "$rawf"
+        # Drop the step preamble GitHub echoes before each run step: the script in
+        # ANSI cyan, then `shell:` (the awk above already dropped the group's env block). Prefer lines
+        # that name a failure. The runner's own `Process completed with exit code`
+        # line names none. With no failure line, show the lines that lead up to
+        # that exit line, which is where a step prints its error. With no exit
+        # line either, show the first remaining lines.
+        lines=(); hits=(); strong=(); exit_at=-1
+        while IFS= read -r line; do
+            # Drop the `job<TAB>step<TAB>timestamp` prefix --log-failed puts on each line.
+            if [[ "$line" =~ ^[^$'\t']*$'\t'[^$'\t']*$'\t'([0-9T:.Z-]+\ )?(.*)$ ]]; then line="${BASH_REMATCH[2]}"; fi
+            line="${line//$'\t'/ }"
+            [[ "$line" =~ [^[:space:]] ]] || continue
+            # gh prints the cyan code as the escape byte or as the text `^[[36;1m`.
+            if [[ "$line" == $'\e[36;1m'* ]] || [[ "$line" == '^[[36;1m'* ]] \
+                || [[ "$line" == "shell: "* ]]; then continue; fi
+            # Strip the other color codes, in either form, so `\e[31mFAIL` reads as FAIL.
+            while [[ "$line" =~ (\^\[|$'\e')\[[0-9\;]*m ]]; do
+                line="${line/"${BASH_REMATCH[0]}"/}"
+            done
+            [[ "$line" =~ [^[:space:]] ]] || continue
+            # PHPUnit pass lines name tests that may contain "error".
+            if [[ "$line" =~ ^[[:space:]]*(✔|✓) ]]; then continue; fi
+            lines+=("$line")
+            if [[ "$line" == "##[error]Process completed with exit code"* ]]; then
+                [ "$exit_at" -ge 0 ] || exit_at=$(( ${#lines[@]} - 1 ))
+                continue
+            fi
+            if [[ "$line" =~ ^[[:space:]]*✘ ]] \
+                || [[ "$line" =~ ^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED)\ row\  ]]; then
+                strong+=("$line")
+                continue
+            fi
+            if [[ "$line" =~ (^|[^[:alpha:]])(FAIL|FAILED|ERROR|Error|error)([^[:alpha:]]|$) ]] || [[ "$line" == "E: "* ]]; then
+                hits+=("$line")
+            fi
+        done <<< "$log"
+        start=0
+        if [ "${#strong[@]}" -gt 0 ]; then
+            pick=("${strong[@]}")
+        elif [ "${#hits[@]}" -gt 0 ]; then
+            pick=("${hits[@]}")
+        elif [ "$exit_at" -ge 0 ]; then
+            start=$(( exit_at + 1 - CARD_FAIL_LINES_MAX ))
+            [ "$start" -ge 0 ] || start=0
+            pick=("${lines[@]:start:exit_at + 1 - start}")
+        else
+            pick=("${lines[@]}")
+        fi
+        if [ "$start" -gt 0 ]; then entries+=("$job: (+$start earlier)"); fi
+        # tests.yml prints each ✘ line again in its FAILURE SUMMARY block. Keep the
+        # first copy of each line, compared without its indent.
+        seen=$'\n'; dedup=()
+        for line in "${pick[@]}"; do
+            key="${line#"${line%%[![:space:]]*}"}"
+            case "$seen" in *$'\n'"$key"$'\n'*) continue ;; esac
+            seen="$seen$key"$'\n'
+            dedup+=("$line")
+        done
+        pick=(${dedup[@]+"${dedup[@]}"})
+        total="${#pick[@]}"
+        kept=0
+        for line in "${pick[@]}"; do
+            if [ "$kept" -ge "$CARD_FAIL_LINES_MAX" ]; then break; fi
+            kept=$((kept + 1))
+            entries+=("$job: ${line:0:200}")
+        done
+        if [ "$total" -gt "$kept" ]; then entries+=("$job: (+$((total - kept)) more)"); fi
+    done
+    if [ "${#entries[@]}" -eq 0 ]; then echo "failing-tests: none"; return 0; fi
+    local out="" e
+    for e in "${entries[@]}"; do out="${out:+$out ;; }${e// ;; / ; }"; done
+    echo "failing-tests: $out"
+}
 
 card_main() {
     local n="$1"
@@ -333,7 +506,8 @@ card_main() {
     fi
 
     # --- ci: latest check-run per name + combined statuses, worst state wins per name ---
-    local ci_ok=1 ci=""
+    local ci_ok=1 ci="" real="" ci_printed=0
+    local -a red_jobs=()
     if [ "$view_ok" = 1 ]; then
         cr="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" || ci_ok=0
         st="$($GH_API_CMD "repos/$SLUG/commits/$sha/status?per_page=100" 2>/dev/null)" || ci_ok=0
@@ -350,28 +524,30 @@ card_main() {
             then error("bad ci payload") else . end
             | ($cr.check_runs | group_by(.name)
                | map(sort_by(.completed_at // .started_at // "") | last
-                     | {name, st: (if .status != "completed" then "pending"
+                     | {name, link: (.details_url // ""), st: (if .status != "completed" then "pending"
                                    elif .conclusion == "cancelled" then "cancelled"
                                    elif (.conclusion | IN("success","skipped","neutral")) then "pass"
                                    else "fail" end)})) as $a
-            | ($st.statuses | map({name: .context,
+            | ($st.statuses | map({name: .context, link: "",
                 st: (if .state == "success" then "pass" elif .state == "pending" then "pending" else "fail" end)})) as $b
             | ($a + $b) | group_by(.name) | map(sort_by(rank) | last)' 2>/dev/null)" || ci_ok=0
     fi
     if [ "$ci_ok" = 1 ] && [ -n "$ci" ]; then
-        local np nf npend real="" gates="" cname cst
+        local np nf npend gates="" cname cst clink
         np="$(jq '[.[] | select(.st == "pass")] | length' <<< "$ci")"
         nf="$(jq '[.[] | select(.st == "fail" or .st == "cancelled")] | length' <<< "$ci")"
         npend="$(jq '[.[] | select(.st == "pending")] | length' <<< "$ci")"
-        while IFS=$'\t' read -r cst cname; do
+        while IFS=$'\t' read -r cst cname clink; do
             [ -n "$cname" ] || continue
             if is_owner_gate_ctx "$cname"; then
                 gates="${gates:+$gates, }$cname ($cst)"
             elif [ "$cst" = "fail" ] || [ "$cst" = "cancelled" ]; then
                 real="${real:+$real, }$cname"
+                red_jobs+=("$cname"$'\t'"$clink")
                 if [ "$cst" = "cancelled" ]; then real="$real (cancelled)"; fi
             fi
-        done < <(jq -r '.[] | select(.st != "pass") | [.st, .name] | @tsv' <<< "$ci")
+        done < <(jq -r '.[] | select(.st != "pass") | [.st, .name, (.link // "")] | @tsv' <<< "$ci")
+        ci_printed=1
         echo "ci: pass=$np fail=$nf pending=$npend real-failures: ${real:-none} | owner-gates: ${gates:-none}"
     else
         card_unknown ci
@@ -446,10 +622,12 @@ card_main() {
                 echo "verdict: $banner (reviewed tree ${rv:-unrecorded})"
             fi
         fi
-        urls="$(jq -r -s '.[][]? | .body // ""' <<< "$comments" \
-            | grep -oE 'https://a-jay85\.github\.io/IBL5/[^[:space:])>"]*' | sort -u | tr '\n' ' ' || true)"
+        urls="$({ jq -r -s '.[][]? | .body // ""' <<< "$comments"; printf '%s\n' "$body"; } \
+            | grep -oE 'https://a-jay85\.github\.io/IBL5/[^[:space:])>"`]*' \
+            | sed -E 's/[.,;:!?]+$//' | sort -u | tr '\n' ' ' || true)"
         urls="${urls% }"
         echo "visual: ${urls:-none}"
+        if [ "$ci_printed" = 1 ]; then card_failing_tests; fi
     else
         card_unknown verdict
         card_unknown visual
@@ -751,6 +929,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         | jq -c 'add // []' 2>/dev/null)" || ui_files=""
     golden="$(pr_golden_hold "$ui_files")"
     feat="$(pr_ui_hold "$ui_files" "$labels")"
+    # Condition (22): a behavior diff needs a Works outcome verdict on this head.
+    outcome="$(pr_outcome_hold "$num" "$sha" "$ui_files")"
     # `| tr` like deps/unresolved below: both axes can fire, and the predicate
     # emits one reason per LINE — an untranslated newline splits the report row.
     pipeline="$(pr_pipeline_authored_hold "$labels" "$head_ref" | tr '\n' ' ')"
@@ -863,6 +1043,9 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     elif [ -n "$verdict_holds" ]; then
         # The latest pr-ready-verdict sticky holds (or cannot be read): never arm.
         bucket="VERDICT-HELD"; action="re-run post-plan (sticky verdict holds)"
+    elif [ -n "$outcome" ]; then
+        # Condition (22): no Works outcome verdict on this head (ADR-0336).
+        bucket="OUTCOME-HELD"; action="outcome verdict ${outcome}; run the outcome bot"
     elif [ "$clearance" = "CLEARED" ] && mss_armable "$mss" && [ "$armable_checks_green" = "1" ]; then
         bucket="ARMABLE"
         if [ "$mss" = "BEHIND" ]; then
@@ -916,13 +1099,32 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                 hp_required_reasons "$ctx_states" human-signoff; \
                 hp_sticky_held_reasons "$sticky" "$comments_status"; \
                 printf '%s\n' "$stuck_extra")"
-            hp_format_line "$num" "${url:--}" "$title" "$reasons"
         else
             reasons="$(hp_armed_blockers "$mss" "${open_threads:+${thread_note:-open thread}}" "$ctx_states"; \
                 printf '%s\n' "$stuck_extra")"
-            if [ -n "${reasons//[$'\n']/}" ]; then
-                hp_format_line "$num" "${url:--}" "$title" "$reasons"
-            fi
+        fi
+        # A real red check next to a sign-off wait: fix the check first, wait second.
+        # Armed or not, the sign-off wait means nothing until the check is green.
+        # Every check counts, required or not, as the pr-burndown skill says.
+        all_states="$(jq -r '.[] | .name + "=" + (if .status != "completed" then "pending"
+                elif .conclusion == "cancelled" then "cancelled"
+                elif (.conclusion | IN("success","skipped","neutral")) then "green"
+                else "failing" end)' <<< "$LATEST" 2>/dev/null)" || all_states="$ctx_states"
+        red="" rn="" rc=""
+        while IFS='=' read -r rn rc; do
+            [ -n "$rn" ] || continue
+            case "$rc" in failing|cancelled) ;; *) continue ;; esac
+            is_owner_gate_ctx "$rn" && continue
+            red="${red:+$red, }$rn"
+        done <<< "$all_states"
+        if [ -n "$red" ] && [[ "$reasons" == *human-signoff* ]]; then
+            # Its own reason line, so hp_format_line joins it with "; " and the
+            # gadget reads it apart from the reason after it.
+            reasons="fix-first ($red)"$'\n'"$reasons"
+        fi
+        # Unarmed rows always list; an armed row lists only with a blocker.
+        if [ -z "$am_armed" ] || [ -n "${reasons//[$'\n']/}" ]; then
+            hp_format_line "$num" "${url:--}" "$title" "$reasons"
         fi
         ROWS=$((ROWS + 1))
         continue
@@ -955,7 +1157,14 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     # merge carrying it permanently closes stacked child PRs. Same rationale as
     # tools/postplan-harness/harness/adapters/ghad.py LiveGh.
     if [ "$ARM" = "1" ] && [ "$bucket" = "ARMABLE" ]; then
-        if "$GH_CMD" pr merge "$num" --squash --auto >/dev/null 2>&1; then
+        # Re-read the outcome verdict right before the arm call (ADR-0336).
+        outcome="$(pr_outcome_hold "$num" "$sha" "$ui_files")"
+        if [ -n "$outcome" ]; then
+            echo "  outcome verdict ${outcome} on #$num; not arming"
+            continue
+        fi
+        # A push after the sweep's PR listing must not inherit the old head's verdict.
+        if "$GH_CMD" pr merge "$num" --squash --auto --match-head-commit "$sha" >/dev/null 2>&1; then
             echo "  armed auto-merge on #$num"
             [ "$mss" = "BEHIND" ] && ARMED_BEHIND=1
         else

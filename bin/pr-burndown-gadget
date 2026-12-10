@@ -30,6 +30,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional
+from urllib.parse import urlsplit
 
 ICON_FINE, ICON_RUNNING, ICON_BROKEN, ICON_RISKY = "✅", "⏳", "❌", "🚨"
 UNKNOWN_ICON = ICON_BROKEN
@@ -42,8 +43,10 @@ COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
                 ("easy_undo", "c-undo"))
 CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger",
-               "live-run", "worktree")
-REQUIRED_FIELDS = CARD_FIELDS
+               "live-run", "worktree", "failing-tests")
+# An older card has no failing-tests line, and it still renders.
+OPTIONAL_FIELDS = ("failing-tests",)
+REQUIRED_FIELDS = tuple(f for f in CARD_FIELDS if f not in OPTIONAL_FIELDS)
 UNKNOWN_TEXT = "unknown (fetch failed)"
 UNKNOWN = object()  # a field whose fetch failed
 
@@ -54,7 +57,7 @@ HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
 FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
-                      r"|live-run|worktree): ?(.*)$")
+                      r"|live-run|worktree|failing-tests): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
 CI_RE = re.compile(r"^pass=(?P<passed>\d+) fail=(?P<failed>\d+) pending=(?P<pending>\d+)"
@@ -65,7 +68,7 @@ MD_LINK_TARGET_RE = re.compile(r"\]\(https://(?:github\.com/a-jay85/IBL5/pull/\d
 PR_URL = "https://github.com/a-jay85/IBL5/pull/{}"
 
 ENTRY_KEYS = {"number", "owner_call", "conflict_needs_you", "title", "why_next", "call", "notes",
-              "does", "undo", "risks", "options", "recommend"}
+              "does", "undo", "risks", "options", "recommend", "screenshots"}
 NOTE_KEYS = {"tests", "comments", "bot_review", "easy_undo"}
 REQUIRED_WHEN_CALL = ("title", "call", "does", "undo", "options", "recommend")
 FLAGS = ("--judgment", "--out", "--format")
@@ -132,6 +135,7 @@ class Row:
     cells: Dict[str, Cell]
     any_unknown: bool
     hidden: bool = False
+    ui_diff: bool = False  # the owner still has to look at the page
 
 
 def die(message: str) -> None:
@@ -244,7 +248,9 @@ def check_entry_fields(entry: dict, where: str) -> None:
     if "options" in entry:
         check_list(entry["options"], f"{where}.options")
         for i, option in enumerate(entry["options"]):
-            check_object(option, f"{where}.options[{i}]", ("label", "does"))
+            check_object(option, f"{where}.options[{i}]", ("label", "does", "merges"))
+            if type(option["merges"]) is not bool:
+                bad(f"{where}.options[{i}].merges", "must be true or false")
             check_text(option["label"], f"{where}.options[{i}].label")
             check_text(option["does"], f"{where}.options[{i}].does")
     if "recommend" in entry:
@@ -254,6 +260,12 @@ def check_entry_fields(entry: dict, where: str) -> None:
         if type(pick["option"]) is not int or not 1 <= pick["option"] <= count:
             bad(f"{where}.recommend.option", f"must be a whole number from 1 to {count}")
         check_text(pick["why"], f"{where}.recommend.why")
+    if "screenshots" in entry:
+        shots = entry["screenshots"]
+        if not isinstance(shots, dict):
+            bad(f"{where}.screenshots", "must be an object keyed by screenshot URL")
+        for url, description in shots.items():
+            check_text(description, f"{where}.screenshots[{url}]")
     if "risks" in entry:
         check_list(entry["risks"], f"{where}.risks", allow_empty=True)
         for i, risk in enumerate(entry["risks"]):
@@ -392,13 +404,31 @@ def unknown_cell() -> Cell:
     return Cell(UNKNOWN_ICON, "Could not read", True)
 
 
+def card_real_failures(card: dict) -> str:
+    """The card's real-failures text, or "unknown" when the ci line is missing or unreadable."""
+    value = card.get("ci")
+    match = CI_RE.match(value) if isinstance(value, str) else None
+    return match.group("real").strip() if match else "unknown"
+
+
+def card_is_ui_diff(card: dict) -> bool:
+    """True when human-signoff failed. A pending sign-off is still evaluating, not a UI diff."""
+    value = card.get("ci")
+    match = CI_RE.match(value) if isinstance(value, str) else None
+    return bool(match) and "human-signoff (fail)" in match.group("gates")
+
+
+UI_LOOK_TEXT = "Nobody has looked at the page yet"
+UI_READY_NOTE = f"READY on code only. {UI_LOOK_TEXT}"
+
+
 def map_tests(value: object, note: str) -> Cell:
     match = CI_RE.match(value) if isinstance(value, str) else None
     if match is None:
         return unknown_cell()
     # fail= also counts owner-only checks, so the icon keys on the real-failures list.
-    fail, pending = int(match.group("failed")), int(match.group("pending"))
-    real = match.group("real").strip()
+    pending = int(match.group("pending"))
+    real = card_real_failures({"ci": value})
     if real != "none":
         return Cell(ICON_BROKEN, note or "Tests failing")
     if pending > 0:
@@ -417,7 +447,7 @@ def map_comments(value: object, note: str) -> Cell:
     return Cell(ICON_BROKEN, note or default)
 
 
-def map_bot_review(value: object, live_run_active: bool, note: str) -> Cell:
+def map_bot_review(value: object, live_run_active: bool, note: str, ui_diff: bool = False) -> Cell:
     if not isinstance(value, str):
         return unknown_cell()
     banner = VERDICT_STALE_RE.sub("", value)
@@ -426,6 +456,8 @@ def map_bot_review(value: object, live_run_active: bool, note: str) -> Cell:
     if value == "none":
         return Cell(ICON_BROKEN, note or "No review yet")
     if READY_RE.search(banner):
+        if ui_diff:  # the check passed on code; the owner's look at the page is still pending
+            return Cell(ICON_RUNNING, UI_READY_NOTE)
         return FINE
     return Cell(ICON_BROKEN, note or "Not ready")
 
@@ -454,6 +486,27 @@ def is_hidden(row) -> bool:
     return not row.owner_call
 
 
+def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
+    """Refusals that need the live card: a merge pick on a PR with real failures, and
+    screenshot descriptions that are missing or name a screenshot the card lacks."""
+    if "recommend" in entry:
+        picked = entry["options"][entry["recommend"]["option"] - 1]
+        real = card_real_failures(card)
+        if picked["merges"] and real != "none":
+            bad(f"{where}.recommend.option",
+                f"option {entry['recommend']['option']} merges the PR while real-failures is "
+                f"{real}; send it to the fix pile")
+    if entry.get("owner_call"):  # a hidden row shows no card, so it needs no descriptions
+        visual = card.get("visual", "none")
+        urls = visual.split() if isinstance(visual, str) and visual != "none" else []
+        shots = entry.get("screenshots", {})
+        for url in urls:
+            if url not in shots:
+                bad(f"{where}.screenshots", f"missing a description for {url}")
+        for url in sorted(set(shots) - set(urls)):
+            bad(f"{where}.screenshots", f"no such visual link on the card: {url}")
+
+
 def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_text: str) -> Row:
     held_only = entry is None
     entry = entry or {}
@@ -464,10 +517,12 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     live = values.get("live-run")
     live_run_active = (isinstance(live, str) and live not in ("", "none")) or "post-plan-running" in labels
     notes = entry.get("notes", {})
+    ui_diff = card_is_ui_diff(values) or bool(held and PLAIN_REASONS["ui-awaiting-signoff"] in held.reasons)
     cells = {
         "tests": map_tests(values.get("ci"), notes.get("tests", "")),
         "comments": map_comments(values.get("threads"), notes.get("comments", "")),
-        "bot_review": map_bot_review(values.get("verdict"), live_run_active, notes.get("bot_review", "")),
+        "bot_review": map_bot_review(values.get("verdict"), live_run_active,
+                                     notes.get("bot_review", ""), ui_diff),
         "easy_undo": map_easy_undo(values.get("merge-danger"), notes.get("easy_undo", "")),
     }
     any_unknown = (
@@ -475,6 +530,8 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         or (isinstance(head_value, str) and head is None)
         or any(cell.unknown for cell in cells.values())
     )
+    if not any_unknown:  # a card with an unread field is dropped, so nothing to refuse
+        check_entry_against_card(entry, values, f"prs[number={number}]")
     title = entry.get("title") or (head.group("title") if head else "") or (held.title if held else "")
     row = Row(
         number=number, entry=entry, held_only=held_only,
@@ -482,7 +539,7 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         title=title, mss=head.group("mss") if head else "",
         owner_call=entry.get("owner_call", False),
         conflict_needs_you=entry.get("conflict_needs_you", False),
-        live_run_active=live_run_active, cells=cells, any_unknown=any_unknown,
+        live_run_active=live_run_active, cells=cells, any_unknown=any_unknown, ui_diff=ui_diff,
     )
     row.hidden = is_hidden(row)
     return row
@@ -531,14 +588,28 @@ def verdict_text(value: object) -> str:
     return VERDICT_STALE_RE.sub("", value)
 
 
-def visual_line(value: object) -> list:
+def is_inline_png(url: str) -> bool:
+    """A direct image file. A gallery anchor like .../#panel.png keeps its fragment out of the path."""
+    return urlsplit(url).path.lower().endswith(".png")
+
+
+def visual_line(value: object, shots: Optional[dict] = None) -> list:
     if not isinstance(value, str):
         return text_line("Screenshots: could not read")
     if value in ("", "none"):
         return text_line("Screenshots: none")
+    shots = shots or {}
     line = [("t", "Screenshots:")]
     for index, url in enumerate(value.split(), start=1):
-        line += [("t", " "), ("a", f"Screenshot {index}", url if VISUAL_URL_RE.match(url) else None)]
+        shown = url if VISUAL_URL_RE.match(url) else None
+        # ("shot", number, url, description, show the image inline). The description is
+        # what the bot saw after it opened the image. A shot with no description (a held
+        # PR missing from the judgment) stays a plain link, never an inline image.
+        desc = shots.get(url, "")
+        if isinstance(desc, str) and desc.strip():
+            line.append(("shot", index, shown, desc, bool(shown) and is_inline_png(shown)))
+        else:
+            line.append(("shot", index, shown, "(not described)", False))
     return line
 
 
@@ -555,6 +626,9 @@ def blocker_lines(row: Row) -> List[list]:
         lines.append(text_line("Checks: could not read."))
     elif tests.icon == ICON_BROKEN:
         lines.append(text_line("Failing checks: " + match.group("real")))
+        names = row.values.get("failing-tests")
+        if isinstance(names, str) and names not in ("", "none"):
+            lines += [text_line("❌ " + entry.strip()) for entry in names.split(" ;; ") if entry.strip()]
     elif tests.icon == ICON_RUNNING:
         lines.append(text_line("Checks still running."))
     if row.cells["comments"].icon != ICON_FINE:
@@ -562,6 +636,9 @@ def blocker_lines(row: Row) -> List[list]:
         lines += [text_line(line.strip()) for line in row.extra.get("threads", [])]
     if row.live_run_active:
         lines.append(text_line("The bot is working on it now."))
+    elif row.cells["bot_review"].note == UI_READY_NOTE:
+        lines.append(text_line("Review: " + verdict_text(row.values.get("verdict"))
+                               + f". {UI_LOOK_TEXT}."))
     elif row.cells["bot_review"].icon != ICON_FINE:
         lines.append(text_line("Review: " + verdict_text(row.values.get("verdict"))))
     if row.cells["easy_undo"].icon != ICON_FINE:
@@ -585,7 +662,7 @@ def card_sections(row: Row) -> List[tuple]:
     does = [text_line(item) for item in entry.get("does", [])]
     visual = row.values.get("visual")
     if not isinstance(visual, str) or visual not in ("", "none"):
-        does.append(visual_line(visual))
+        does.append(visual_line(visual, entry.get("screenshots")))
     if does:
         sections.append(("What it does", "ul", does))
     if undo_lines(row):
@@ -635,6 +712,16 @@ def html_line(line: list) -> str:
             parts.append(f'<a href="{html.escape(url, quote=True)}">{label}</a>' if url else label)
         elif token[0] == "t":
             parts.append(esc(token[1]))
+        elif token[0] == "shot":
+            _kind, index, url, desc, inline = token
+            if inline:
+                image = (f'<img src="{html.escape(url, quote=True)}" alt="{esc(desc)}" '
+                         'loading="lazy" style="max-width:100%">')
+                parts.append(f"<ul><li>{image}<br>{esc(desc)}</li></ul>")
+            else:
+                label = f"Screenshot {index}"
+                link = f'<a href="{html.escape(url, quote=True)}">{label}</a>' if url else label
+                parts.append(f"<ul><li>{link}: {esc(desc)}</li></ul>")
         elif token[0] == "sub":
             parts.append(f"<ul><li>{esc(token[1])}</li></ul>")
         else:
@@ -713,6 +800,17 @@ def md_line(line: list) -> str:
             continue
         if token[0] == "sub":
             parts.append("\n  - " + md_cell(token[1]))
+            continue
+        if token[0] == "shot":
+            _kind, index, url, desc, inline = token
+            target = url.replace("(", "%28").replace(")", "%29") if url else ""
+            if inline:
+                alt = md_cell(desc).replace("[", "\\[").replace("]", "\\]")
+                parts.append(f"\n  - ![{alt}]({target})\n    {md_cell(desc)}")
+            elif url:
+                parts.append(f"\n  - [Screenshot {index}]({target}): {md_cell(desc)}")
+            else:
+                parts.append(f"\n  - Screenshot {index}: {md_cell(desc)}")
             continue
         wrap = {"t": "", "code": "`", "b": "**"}[token[0]]
         parts.append(f"{wrap}{md_cell(token[1])}{wrap}")

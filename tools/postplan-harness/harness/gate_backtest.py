@@ -218,6 +218,10 @@ _ARMING_PATHS = (
     # The slim review seat. An important finding leaves the PR unarmed (ADR-0328).
     ".claude/agents/pr-slim-reviewer.md",
     "tools/postplan-harness/harness/slim_review.py",
+    # Condition (22) asks this whether a diff needs an outcome verdict and reads the verdict
+    # state. A looser path classifier or parser lets a behavior PR arm unproven (ADR-0336).
+    "tools/postplan-harness/harness/outcome_verdict.py",
+    "bin/lib/outcome-exempt.txt",
 )
 
 # runner.py builds ArmInputs and calls the seat, but most edits to it are not merge-rule

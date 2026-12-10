@@ -107,6 +107,7 @@ ibl5/.bug-pipeline/
 
 # Compiled post-plan harness — runtime/real-data artifacts, never committed
 tools/postplan-harness/out/
+tools/postplan-harness/out/state/*.outcome.json
 tools/postplan-harness/fixtures/scenarios/
 tools/postplan-harness/**/__pycache__/
 tools/postplan-harness/**/*.pyc

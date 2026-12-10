@@ -11,26 +11,43 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// pl0029In is one capture input: the raw draws, the live league STL/48, the
-// cap base the routine builds from it, and the five defenders' STL/MIN×44
-// values in lineup order with their sum.
-type pl0029In struct {
-	Rand        []int     `json:"rand"`
-	LeagueSTL48 *float64  `json:"league_stl48"`
-	CapParam    *float64  `json:"cap_param"`
-	DD0         []float64 `json:"dd0"`
-	DD0Sum      *float64  `json:"dd0_sum"`
+// pl0029Player is one defender as the capture logs it. The routine reads only
+// dd0, the defender's Confidence-projected STL/MIN×44.
+type pl0029Player struct {
+	DD0 *float64 `json:"dd0"`
 }
 
-// pl0029Out is one capture output. The routine returns its value on the FPU
-// stack, and the hook logged only the integer return register. That register
-// tells the capped and uncapped paths apart and holds nothing else.
+// pl0029In is one capture input: the raw draws, the live league STL/48 the
+// cap reads, and the five defenders in lineup order.
+type pl0029In struct {
+	Rand        []int          `json:"rand"`
+	LeagueSTL48 *float64       `json:"league_stl48"`
+	Players     []pl0029Player `json:"players"`
+}
+
+// pl0029Out is one capture output: the value summed for each defender, the
+// cap base, the running total before the cap, the five running-sum slots
+// after the cap, the returned double, and whether the cap fired.
 type pl0029Out struct {
-	Ret *int `json:"ret"`
+	PerPlayer []float64 `json:"per_player"`
+	CapBase   *float64  `json:"cap_base"`
+	PreTotal  *float64  `json:"pre_total"`
+	Prefix    []float64 `json:"prefix"`
+	Ret       *float64  `json:"ret"`
+	Capped    *bool     `json:"capped"`
+}
+
+// stl returns the five defenders' dd0 values in lineup order.
+func (in pl0029In) stl() [5]float64 {
+	var v [5]float64
+	for i, p := range in.Players {
+		v[i] = *p.DD0
+	}
+	return v
 }
 
 // decodePl0029Record decodes one record and fails loudly when a field the
-// port reads is missing, so a capture too thin to pin the port blocks the test.
+// test reads is missing, so a capture too thin to pin the port blocks the test.
 func decodePl0029Record(inRaw, outRaw json.RawMessage) (pl0029In, pl0029Out, error) {
 	var in pl0029In
 	var out pl0029Out
@@ -45,48 +62,63 @@ func decodePl0029Record(inRaw, outRaw json.RawMessage) (pl0029In, pl0029Out, err
 		return in, out, errors.New("capture in carries no rand draw; port blocked")
 	case in.LeagueSTL48 == nil:
 		return in, out, errors.New("capture in carries no league_stl48; port blocked")
-	case in.CapParam == nil:
-		return in, out, errors.New("capture in carries no cap_param; port blocked")
-	case len(in.DD0) != 5:
-		return in, out, fmt.Errorf("capture in carries %d dd0 values, want 5; port blocked", len(in.DD0))
-	case in.DD0Sum == nil:
-		return in, out, errors.New("capture in carries no dd0_sum; port blocked")
+	case len(in.Players) != 5:
+		return in, out, fmt.Errorf("capture in carries %d players, want 5; port blocked", len(in.Players))
+	case len(out.PerPlayer) != 5:
+		return in, out, fmt.Errorf("capture out carries %d per_player values, want 5; port blocked", len(out.PerPlayer))
+	case out.CapBase == nil:
+		return in, out, errors.New("capture out carries no cap_base; port blocked")
+	case out.PreTotal == nil:
+		return in, out, errors.New("capture out carries no pre_total; port blocked")
+	case len(out.Prefix) != 5:
+		return in, out, fmt.Errorf("capture out carries %d prefix slots, want 5; port blocked", len(out.Prefix))
 	case out.Ret == nil:
 		return in, out, errors.New("capture out carries no ret; port blocked")
+	case out.Capped == nil:
+		return in, out, errors.New("capture out carries no capped; port blocked")
+	}
+	for i, p := range in.Players {
+		if p.DD0 == nil {
+			return in, out, fmt.Errorf("capture in player %d carries no dd0; port blocked", i)
+		}
 	}
 	return in, out, nil
 }
 
 // TestTracePinnedPl0029DefMatchupQuality replays every capture record through
-// defMatchupQuality. Per record it asserts exact equality on the cap base, the
-// one raw draw, and the pre-cap total. Across records it asserts that the
-// port's capped/uncapped call splits the records onto exactly two distinct
-// return-register values, one per path, and that both paths occur.
-//
-// The capture does not hold the routine's floating-point return, so this test
-// cannot pin the returned value itself. engine/docs/jsb-trace-capture.md
-// records the gap.
+// defMatchupQuality and asserts exact equality on the one raw draw, the five
+// summed values, the cap base, the pre-cap total, all five running-sum slots
+// after the cap, the cap flag, and the returned double. It also pins the
+// capture's league STL/48 to stealCapLeagueSTL48, the value the live call
+// reads. The cap base never changes across the capture because the league
+// STL/48 is fixed for the whole run.
 func TestTracePinnedPl0029DefMatchupQuality(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0029.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	retPath := map[int]bool{}
 	pathCount := map[bool]int{}
 	for i, rec := range c.Records {
 		in, out, err := decodePl0029Record(rec.In, rec.Out)
 		if err != nil {
 			t.Fatalf("record %d: %v", i, err)
 		}
-		if got := *in.LeagueSTL48 * defQualityCapTeamMult; got != *in.CapParam {
-			t.Fatalf("record %d: cap base %v, capture %v", i, got, *in.CapParam)
+		if *in.LeagueSTL48 != stealCapLeagueSTL48 {
+			t.Fatalf("record %d: league_stl48 %v, stealCapLeagueSTL48 %v", i, *in.LeagueSTL48, stealCapLeagueSTL48)
+		}
+		if got := *in.LeagueSTL48 * defQualityCapTeamMult; got != *out.CapBase {
+			t.Fatalf("record %d: cap base %v, capture %v", i, got, *out.CapBase)
+		}
+		stl := in.stl()
+		for j := range stl {
+			if stl[j] != out.PerPlayer[j] {
+				t.Fatalf("record %d: summed value %d = %v, capture per_player %v", i, j, stl[j], out.PerPlayer[j])
+			}
 		}
 		r, err := rng.NewReplay(in.Rand)
 		if err != nil {
 			t.Fatalf("record %d: replay: %v", i, err)
 		}
-		var stl [5]float64
-		copy(stl[:], in.DD0)
 		got := defMatchupQuality(stl, *in.LeagueSTL48, r)
 
 		d := r.Draws()
@@ -98,28 +130,21 @@ func TestTracePinnedPl0029DefMatchupQuality(t *testing.T) {
 				t.Fatalf("record %d: draw %d = %+v, want raw %d", i, j, d[j], in.Rand[j])
 			}
 		}
-		if got.total != *in.DD0Sum {
-			t.Fatalf("record %d: total %v, capture dd0_sum %v", i, got.total, *in.DD0Sum)
+		if got.total != *out.PreTotal {
+			t.Fatalf("record %d: total %v, capture pre_total %v", i, got.total, *out.PreTotal)
 		}
-		ceiling := *in.CapParam * defQualityCapMultiplier
-		if got.capped != (got.total > ceiling) {
-			t.Fatalf("record %d: capped = %v with total %v and cap %v", i, got.capped, got.total, ceiling)
-		}
-		if got.capped {
-			if got.value > ceiling*(1+1e-15) {
-				t.Fatalf("record %d: capped value %v is above the cap %v", i, got.value, ceiling)
+		for j := range got.slots {
+			if got.slots[j] != out.Prefix[j] {
+				t.Fatalf("record %d: slot %d = %v, capture prefix %v (capped %v)", i, j, got.slots[j], out.Prefix[j], *out.Capped)
 			}
-		} else if got.value != got.total {
-			t.Fatalf("record %d: uncapped value %v differs from total %v", i, got.value, got.total)
 		}
-		if prev, seen := retPath[*out.Ret]; seen && prev != got.capped {
-			t.Fatalf("record %d: ret %d seen on both the capped and uncapped paths", i, *out.Ret)
+		if got.capped != *out.Capped {
+			t.Fatalf("record %d: capped %v, capture %v", i, got.capped, *out.Capped)
 		}
-		retPath[*out.Ret] = got.capped
+		if got.value != *out.Ret {
+			t.Fatalf("record %d: value %v, capture ret %v", i, got.value, *out.Ret)
+		}
 		pathCount[got.capped]++
-	}
-	if len(retPath) != 2 {
-		t.Fatalf("capture holds %d distinct ret values, want 2 (one per path): %v", len(retPath), retPath)
 	}
 	if pathCount[true] == 0 || pathCount[false] == 0 {
 		t.Fatalf("capture must exercise both paths; counts = %v", pathCount)
@@ -154,17 +179,24 @@ func TestDefMatchupQualityExhaustedStreamPanics(t *testing.T) {
 }
 
 func TestPl0029DecodeRejectsMissingFields(t *testing.T) {
-	const full = `"league_stl48":2,"cap_param":10,"dd0":[1,2,3,4,5],"dd0_sum":15`
+	const players = `"players":[{"dd0":1},{"dd0":2},{"dd0":3},{"dd0":4},{"dd0":5}]`
+	const in = `{"rand":[3],"league_stl48":2,` + players + `}`
+	const five = `[1,3,6,10,15]`
+	const out = `{"per_player":[1,2,3,4,5],"cap_base":10,"pre_total":15,"prefix":` + five + `,"ret":15,"capped":false}`
 	cases := []struct {
 		name, in, out, wantErr string
 	}{
-		{"missing rand", `{` + full + `}`, `{"ret":1}`, "rand"},
-		{"missing league", `{"rand":[3],"cap_param":10,"dd0":[1,2,3,4,5],"dd0_sum":15}`, `{"ret":1}`, "league_stl48"},
-		{"missing cap", `{"rand":[3],"league_stl48":2,"dd0":[1,2,3,4,5],"dd0_sum":15}`, `{"ret":1}`, "cap_param"},
-		{"short dd0", `{"rand":[3],"league_stl48":2,"cap_param":10,"dd0":[1,2],"dd0_sum":15}`, `{"ret":1}`, "dd0"},
-		{"missing sum", `{"rand":[3],"league_stl48":2,"cap_param":10,"dd0":[1,2,3,4,5]}`, `{"ret":1}`, "dd0_sum"},
-		{"near-miss ret key", `{"rand":[3],` + full + `}`, `{"retval":1}`, "ret"},
-		{"well formed", `{"rand":[3],` + full + `}`, `{"ret":0}`, ""},
+		{"missing rand", `{"league_stl48":2,` + players + `}`, out, "rand"},
+		{"missing league", `{"rand":[3],` + players + `}`, out, "league_stl48"},
+		{"short players", `{"rand":[3],"league_stl48":2,"players":[{"dd0":1}]}`, out, "players"},
+		{"player without dd0", `{"rand":[3],"league_stl48":2,"players":[{"dd0":1},{"dd0":2},{"dd0":3},{"dd0":4},{"dd8":5}]}`, out, "dd0"},
+		{"short per_player", in, `{"per_player":[1],"cap_base":10,"pre_total":15,"prefix":` + five + `,"ret":15,"capped":false}`, "per_player"},
+		{"missing cap_base", in, `{"per_player":[1,2,3,4,5],"pre_total":15,"prefix":` + five + `,"ret":15,"capped":false}`, "cap_base"},
+		{"missing pre_total", in, `{"per_player":[1,2,3,4,5],"cap_base":10,"prefix":` + five + `,"ret":15,"capped":false}`, "pre_total"},
+		{"short prefix", in, `{"per_player":[1,2,3,4,5],"cap_base":10,"pre_total":15,"prefix":[1],"ret":15,"capped":false}`, "prefix"},
+		{"near-miss ret key", in, `{"per_player":[1,2,3,4,5],"cap_base":10,"pre_total":15,"prefix":` + five + `,"retval":15,"capped":false}`, "ret"},
+		{"missing capped", in, `{"per_player":[1,2,3,4,5],"cap_base":10,"pre_total":15,"prefix":` + five + `,"ret":15}`, "capped"},
+		{"well formed", in, out, ""},
 	}
 	for _, tc := range cases {
 		_, _, err := decodePl0029Record(json.RawMessage(tc.in), json.RawMessage(tc.out))

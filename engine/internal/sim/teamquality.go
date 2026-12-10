@@ -122,10 +122,11 @@ func defQuality(defenders []onCourt) float64 {
 }
 
 // defMatchupResult is defMatchupQuality's result: the running total over the
-// five defenders before the cap, the value the routine returns, and whether
-// the cap fired.
+// five defenders before the cap, the five running-sum slots after the cap,
+// the value the routine returns (the last slot), and whether the cap fired.
 type defMatchupResult struct {
 	total  float64
+	slots  [5]float64
 	value  float64
 	capped bool
 }
@@ -143,7 +144,7 @@ func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatch
 	randInt(r, 5)
 	capBase := leagueSTL48 * defQualityCapTeamMult
 	pre, slots, capped := cappedRunningSum(stl, capBase*defQualityCapMultiplier)
-	return defMatchupResult{total: pre[4], value: slots[4], capped: capped}
+	return defMatchupResult{total: pre[4], slots: slots, value: slots[4], capped: capped}
 }
 
 // liveDefMatchupQuality runs defMatchupQuality on the defending lineup in

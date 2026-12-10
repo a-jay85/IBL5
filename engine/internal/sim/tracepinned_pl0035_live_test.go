@@ -56,6 +56,7 @@ func TestTracePinnedPl0035LiveSweep(t *testing.T) {
 		for team := range teams {
 			teams[team] = &teamState{
 				energy:      map[int]float64{},
+				minutes:     map[int]float64{},
 				fouls:       map[int]int{},
 				injured:     map[int]bool{},
 				playerByPID: map[int]bundle.Player{},
@@ -104,6 +105,9 @@ func TestTracePinnedPl0035LiveSweep(t *testing.T) {
 			}
 		}
 		gs.sweepTeams = teams
+		// The capture logs the energies the sweep reads, so energy is
+		// already settled up to the sweep's time.
+		gs.energyElapsed = gameElapsedSeconds(in.Period, in.Clock)
 
 		gs.runSubSweep(in.Period, in.Clock)
 

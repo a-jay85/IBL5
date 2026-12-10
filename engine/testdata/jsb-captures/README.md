@@ -30,6 +30,8 @@ Five files end in a jsb-native commit id: `pl-0005-06fe31c.jsonl`, `pl-0010-d322
 
 One more older copy ends in an IBL5 commit id: `pl-0032-c36b6a1.jsonl`, the four-game pl-0032 capture from IBL5 commit c36b6a1. The re-captured `pl-0032.jsonl` holds seven games. `TestTracePinnedPl0032LiveDraw` loads both files and needs at least two games in each, so the per-game reset of the shot-variety row stays covered.
 
+`pl-0014-3f0e600.jsonl` is the 59-record pl-0014 capture from IBL5 commit 3f0e600. It holds the only steal roll with a negative roll, which the re-captured `pl-0014.jsonl` lacks. `TestTracePinnedPl0014StealRoll` and `TestTracePinnedPl0014LiveCapOperand` load both files, and the steal-roll test needs a negative roll across them.
+
 The seven evidence files that moved to in-repo paths under ADR-0286 are records of merged port branches. Each one names a `test_blob` from an earlier version of its test file, so `trace_pinned` holds every one of them at the test-blob step.
 
 ## Review

@@ -153,9 +153,16 @@ const (
 // 0.735 to 0.858 after, and offensive-turnover 1.210 to 1.373 before and
 // 1.212 to 1.403 after. The ranges overlap, so the fixture block's moves are
 // seed noise, and only those two bands re-center on it.
+// Re-captured 2026-12-09: the pl-0014 energy port charges energy and minutes
+// only when a substitution sweep starts, not at every possession step, so the
+// steal roll reads fresher energies. Across six 200-game seed blocks,
+// shooting-two spanned 0.785 to 0.868 before and 0.748 to 0.860 after, with
+// the fixture block the low end. The ranges overlap, so its drop is seed
+// noise, and only shooting-two re-centers. The other eight stay inside their
+// bands.
 var foulRateBands = map[result.FoulSite][2]float64{
 	result.FoulSiteUnknown:           foulRateBand(0, 0.10),
-	result.FoulSiteShootingTwo:       foulRateBand(0.870, 0.10),
+	result.FoulSiteShootingTwo:       foulRateBand(0.748, 0.10),
 	result.FoulSiteShootingThree:     foulRateBand(0.273, 0.10),
 	result.FoulSiteAndOne:            foulRateBand(0, 0.10),
 	result.FoulSiteNonShooting:       foulRateBand(0.805, 0.10),

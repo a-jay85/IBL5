@@ -91,6 +91,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	gs.leagueAST48ByPos = b.LeagueAST48ByPos
 	gs.posTwoPtPct = b.LeaguePosTwoPtPct
 	gs.ballHandlerTrace = opts.ballHandlerTrace
+	gs.subSweepTrace = opts.subSweepTrace
 
 	// JSB builds the substitution ladder once, before the tip. Every sweep
 	// reads it. The visitor is the sweep's team 1.
@@ -210,11 +211,8 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 				prevOutcome = possNormal // the retained possession starts with no break armed
 			}
 
-			// Both fives were on the floor: drain on-court energy + accrue minutes,
-			// recover the benches.
-			offense.drainAndRecover(step)
-			defense.drainAndRecover(step)
-
+			// Energy and minutes for this step settle at the next sweep
+			// (runSubSweep), so the step only moves the clock.
 			if !retained {
 				offense, defense = defense, offense
 			}

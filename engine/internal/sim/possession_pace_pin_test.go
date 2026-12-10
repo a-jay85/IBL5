@@ -127,10 +127,12 @@ func TestPossessionCountLoopPin_Current(t *testing.T) {
 	for seed := uint64(1); seed <= 40; seed++ {
 		g := Simulate(b, seed).Games[0]
 		byTeam := map[int]int{}
+		periods := 0
 		for _, e := range g.Events {
 			if e.Kind == result.EventPossessionStart {
 				byTeam[e.TeamID]++
 			}
+			periods = max(periods, e.Period)
 		}
 		if len(byTeam) != 2 {
 			t.Fatalf("seed %d: expected 2 teams with possessions, got %d: %v", seed, len(byTeam), byTeam)
@@ -171,8 +173,13 @@ func TestPossessionCountLoopPin_Current(t *testing.T) {
 		// walkback — they are a permanent NBA-plausibility gate, not a
 		// characterization, so they were re-confirmed rather than re-baselined.
 		// (At the retired 17.7 center the same sweep measured [178,218].)
-		if total < 160 || total > 300 {
-			t.Errorf("seed %d: total possessions %d outside plausible [160,300]", seed, total)
+		// The band is per 48 minutes, so an overtime game's count is scaled
+		// to regulation length: seed 12 runs three overtimes and 326
+		// possessions, 248 per 48 minutes.
+		gameSeconds := regulationPeriods*quarterSeconds + max(periods-regulationPeriods, 0)*otSeconds
+		per48 := total * regulationPeriods * quarterSeconds / gameSeconds
+		if per48 < 160 || per48 > 300 {
+			t.Errorf("seed %d: %d possessions per 48 minutes (%d over %d periods) outside plausible [160,300]", seed, per48, total, periods)
 		}
 	}
 

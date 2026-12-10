@@ -130,13 +130,18 @@ func ladderFlagWord(f bool) int {
 }
 
 // runSubSweep runs one substitution sweep at the given period and clock. It
-// does nothing before the ladder is built. The blowout flag carries over to
+// first settles energy and minutes up to that time (updateEnergy). Past that
+// it does nothing before the ladder is built. The blowout flag carries over to
 // the next sweep. Each team's picks go on the floor slot by slot.
 //
 // On an unported tail the sweep has still taken all its draws. A slot the
 // bench scan would fill keeps its current player, and the picks stand without
 // the position swap.
 func (gs *gameState) runSubSweep(period, clock int) {
+	if gs.subSweepTrace != nil {
+		gs.subSweepTrace(period, clock)
+	}
+	gs.updateEnergy(period, clock)
 	if gs.subLadder == nil || gs.sweepTeams[0] == nil || gs.sweepTeams[1] == nil {
 		return
 	}

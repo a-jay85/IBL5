@@ -530,9 +530,7 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 		TeamID: board.teamID, PlayerID: reb.PID, OffensiveRebound: offenseWon,
 	})
 	if tail.clockStep > 0 {
-		offense.drainAndRecover(tail.clockStep)
-		defense.drainAndRecover(tail.clockStep)
-		gs.clock -= tail.clockStep
+		gs.clock -= tail.clockStep // energy settles at the next sweep
 	}
 	if tail.retained {
 		return true, reb, possNormal

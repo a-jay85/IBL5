@@ -590,6 +590,10 @@ type Options struct {
 	// ballHandlerTrace, when non-nil, receives every input and output of each
 	// ball-handler pick (gameState.pickBallHandler). Only package tests set it.
 	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)
+	// subSweepTrace, when non-nil, is called at the start of every
+	// substitution sweep with the sweep's period and clock. Only package tests
+	// set it.
+	subSweepTrace func(period, clock int)
 }
 
 // validate rejects a config that freezes an arm with no precomputed (zero) mean — a

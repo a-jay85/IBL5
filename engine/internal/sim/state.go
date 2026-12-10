@@ -142,6 +142,12 @@ type gameState struct {
 	// and 2. garbage is the blowout flag, which carries from sweep to sweep.
 	sweepTeams [2]*teamState
 	garbage    bool
+	// energyElapsed is the game time, in elapsed seconds, up to which energy
+	// and minutes are settled. JSB settles them lazily: each sweep charges the
+	// seconds since the last settle (updateEnergy).
+	energyElapsed int
+	// subSweepTrace is Options.subSweepTrace.
+	subSweepTrace func(period, clock int)
 	// offense is the team on offense in the current possession. Only the
 	// replay state fingerprint reads it.
 	offense *teamState

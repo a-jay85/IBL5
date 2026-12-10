@@ -37,7 +37,8 @@ com.ibl5.wt-sync standard'
 
 # One-shot runner label prefixes (bin/plan-now, bin/pr-review-now,
 # bin/docfix-run, bin/post-plan-now, bin/pr-cycle, bin/post-plan-fail-dm,
-# bin/post-plan-fleet, bin/finding-class-scan --verify-schedule).
+# bin/post-plan-fleet, bin/finding-class-scan --verify-schedule,
+# bin/pr-refire-after-job --launch).
 # Never alerted on; a leftover plist is reported as stale only. All of them but
 # finding-class-scan launch through ljob_submit and write no plist, so a hit
 # under their prefixes is a leak.

@@ -133,3 +133,26 @@ func hcaDelta(gt bundle.GameType, isHome bool) float64 {
 	}
 	return -ei.hcaMagnitude
 }
+
+// hcaShotScale turns the home-court magnitude into whole 2P‰ points on D64.
+const hcaShotScale = 26.666666666666664
+
+// hcaShotShift is the home-court shift on the 2pt base D64 for the offense:
+// trunc(magnitude × hcaShotScale), added for the home team and taken away for
+// the away team. The default magnitude 0.2 gives 5. It is 0 in an ASG, where
+// the magnitude is zeroed, and when the home-court guard is off.
+func hcaShotShift(gt bundle.GameType, isHome bool) int {
+	ei := newEngineInit()
+	if !ei.hcaGuard {
+		return 0
+	}
+	mag := ei.hcaMagnitude
+	if isASG(gt) {
+		mag = 0
+	}
+	shift := int(mag * hcaShotScale)
+	if isHome {
+		return shift
+	}
+	return -shift
+}

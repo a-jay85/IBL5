@@ -11,19 +11,32 @@ import (
 // --- matrix #15: shot_value assembly + clutch + fatigue --------------------
 
 func TestShotValue_Assembly(t *testing.T) {
-	// 2pt normal (fallback path: D60==0 → base2ptFallback): base + net×500/baseline
-	want2 := 50*fgpToPermille + 2.0*netToShotValue/leagueBaselineFallback
-	if got := shotValue2pt(2.0, onCourt{Player: bundle.Player{FGP: 50}}, 0, false, leagueBaselineFallback, 0, 0); math.Abs(got-want2) > 1e-9 {
+	// 2pt normal (fallback path: D60==0 → base2ptFallback): the whole-point
+	// v = int(net×500/baseline + base), then int(v×0.001×1000) with no block or
+	// flow term.
+	net, baseline, base := 2.0, float64(leagueBaselineFallback), base2ptFallback(50)
+	v2 := int(net*0.5/baseline*1000 + base)
+	want2 := float64(int(float64(v2) * 0.001 * 1000))
+	if got := shotValue2pt(onCourt{Player: bundle.Player{FGP: 50}}, twoPtValueInputs{net: 2.0, baseline: leagueBaselineFallback}); got != want2 {
 		t.Errorf("2pt = %v, want %v", got, want2)
 	}
-	// 2pt shot clock (fallback path: D60==0 → base2ptFallback): FGP × 9.4 × 1.3333 (ignores net)
-	wantSC := 50 * fgpToPermille * shotClock2ptMult
-	if got := shotValue2pt(999.0, onCourt{Player: bundle.Player{FGP: 50}}, 0, true, leagueBaselineFallback, 0, 0); math.Abs(got-wantSC) > 1e-6 {
-		t.Errorf("2pt shot-clock = %v, want %v", got, wantSC)
+	// The home shift adds whole points to v before the truncation to 2P‰.
+	wantHome := float64(int(float64(v2+5) * 0.001 * 1000))
+	if got := shotValue2pt(onCourt{Player: bundle.Player{FGP: 50}}, twoPtValueInputs{net: 2.0, homeShift: 5, baseline: leagueBaselineFallback}); got != wantHome {
+		t.Errorf("2pt home = %v, want %v", got, wantHome)
 	}
-	// 3pt: float64(d80) + net×500/(baseline×1.5) + blockMod (with leagueBlk48=defBlkSum=0)
-	want3 := float64(375) + 2.0*netToShotValue/(leagueBaselineFallback*1.5)
-	if got := shotValue3pt(2.0, 375, leagueBaselineFallback, 0, 0); math.Abs(got-want3) > 1e-9 {
+	// 2pt putback (fallback path: D60==0 → base2ptFallback): FGP × fgpToPermille ×
+	// 4/3, truncated; the net and the home shift do not enter.
+	vPB := int(base * shotClock2ptMult)
+	wantPB := float64(int(float64(vPB) * 0.001 * 1000))
+	if got := shotValue2pt(onCourt{Player: bundle.Player{FGP: 50}}, twoPtValueInputs{net: 999.0, homeShift: 5, putback: true, baseline: leagueBaselineFallback}); got != wantPB {
+		t.Errorf("2pt putback = %v, want %v", got, wantPB)
+	}
+	// 3pt: int(net×500/(baseline×1.5) + d80) plus the home shift, truncated to
+	// 3P‰ (leagueBlk48=defBlkSum=0, so no block term).
+	v3 := int(net*0.5/(baseline*threePtBaselineMult)*1000+375) - 5
+	want3 := float64(int(float64(v3) * 0.001 * 1000))
+	if got := shotValue3pt(2.0, 375, -5, leagueBaselineFallback, 0, 0); got != want3 {
 		t.Errorf("3pt = %v, want %v", got, want3)
 	}
 	// FT: FTP × 10
@@ -50,20 +63,20 @@ func TestShotValue2pt_Calibration(t *testing.T) {
 	// make-value for an average shooter (FGP 47, D60==0 → base2ptFallback fallback) with a small positive net
 	// sits in a realistic ~44–56% band — neither degenerate-low (the pre-0045 underfit) nor
 	// absurd-high.
-	if v := shotValue2pt(5, onCourt{Player: bundle.Player{FGP: 47}}, 0, false, leagueBaselineFallback, 0, 0); v < 440 || v > 560 {
+	if v := shotValue2pt(onCourt{Player: bundle.Player{FGP: 47}}, twoPtValueInputs{net: 5, baseline: leagueBaselineFallback}); v < 440 || v > 560 {
 		t.Errorf("avg-FGP 2pt make-value = %.1f‰, want a realistic ~44–56%% band", v)
 	}
 	// Boundary FGP=0 → base2ptFallback 0; a neutral-net value stays ≥ 0 (no underflow).
 	if got := base2ptFallback(0); got != 0 {
 		t.Errorf("base2ptFallback(0) = %v, want 0", got)
 	}
-	if v := shotValue2pt(0, onCourt{}, 0, false, leagueBaselineFallback, 0, 0); v < 0 {
+	if v := shotValue2pt(onCourt{}, twoPtValueInputs{net: 0, baseline: leagueBaselineFallback}); v < 0 {
 		t.Errorf("shotValue2pt(0,0) = %v, want ≥ 0 (no underflow)", v)
 	}
 	// The 3pt make-value does not depend on fgpToPermille (the 2pt recalibration knob).
 	// With d80=375 (= leagueBaselineFallback×1.5), net=0, leagueBlk48=defBlkSum=0:
 	// shotValue3pt = float64(d80) + 0 + 0 = 375 = leagueBaselineFallback×1.5.
-	if got := shotValue3pt(0, 375, leagueBaselineFallback, 0, 0); got != leagueBaselineFallback*1.5 {
+	if got := shotValue3pt(0, 375, 0, leagueBaselineFallback, 0, 0); got != leagueBaselineFallback*1.5 {
 		t.Errorf("3pt value = %v, want %v (independent of fgpToPermille)", got, leagueBaselineFallback*1.5)
 	}
 }
@@ -72,17 +85,25 @@ func TestShotValue2pt_Calibration(t *testing.T) {
 
 func TestShotValue3pt_UsesNetAndD80(t *testing.T) {
 	// 3pt base is float64(d80); d80=0 → base 0; d80=400 → base 400.
-	if got := shotValue3pt(0.0, 0, leagueBaselineFallback, 0, 0); got != 0.0 {
+	if got := shotValue3pt(0.0, 0, 0, leagueBaselineFallback, 0, 0); got != 0.0 {
 		t.Errorf("3pt with d80=0, net=0 = %v, want 0", got)
 	}
-	if got := shotValue3pt(0.0, 400, leagueBaselineFallback, 0, 0); got != 400.0 {
+	if got := shotValue3pt(0.0, 400, 0, leagueBaselineFallback, 0, 0); got != 400.0 {
 		t.Errorf("3pt with d80=400, net=0 = %v, want 400", got)
 	}
-	// Net advantage moves the value: a positive net adds a positive term.
-	netTerm := 2.0 * netToShotValue / (leagueBaselineFallback * 1.5)
-	got := shotValue3pt(2.0, 0, leagueBaselineFallback, 0, 0)
-	if math.Abs(got-netTerm) > 1e-9 {
-		t.Errorf("3pt net term = %v, want %v", got, netTerm)
+	// Net advantage moves the value: a positive net adds whole points.
+	net, baseline := 2.0, float64(leagueBaselineFallback)
+	netTerm := float64(int(net * 0.5 / (baseline * threePtBaselineMult) * 1000))
+	if got := shotValue3pt(2.0, 0, 0, leagueBaselineFallback, 0, 0); got != netTerm || netTerm <= 0 {
+		t.Errorf("3pt net term = %v, want %v (> 0)", got, netTerm)
+	}
+	// A defense that blocks less than five league-average blockers raises the value.
+	if got := shotValue3pt(0.0, 400, 0, leagueBaselineFallback, 2, 0); got <= 400 {
+		t.Errorf("3pt with a weak-blocking defense = %v, want > 400", got)
+	}
+	// A zero baseline skips the net and block terms.
+	if got := shotValue3pt(9.0, 400, 5, 0, 2, 0); got != 405 {
+		t.Errorf("3pt with zero baseline = %v, want 405", got)
 	}
 }
 

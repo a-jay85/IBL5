@@ -499,22 +499,7 @@ func TestTracePinnedPl0007BundleTwoPtBase(t *testing.T) {
 			t.Fatalf("record %d: decode out: %v", ri, err)
 		}
 		lr := &bundle.LeagueRate48{PF: in.League.PF48, TOV: in.League.TOV48, FTA: in.League.FTA48}
-		recs := map[int]PlrPlayer{}
-		for _, tm := range in.Teams {
-			for _, p := range tm.Players {
-				l, err := pl0007Line(p.F)
-				if err != nil {
-					t.Fatalf("record %d pid %d: %v", ri, p.PID, err)
-				}
-				recs[p.PID] = PlrPlayer{
-					PID: p.PID, Confidence: l.Confidence, Conditioning: l.Conditioning,
-					RealLifeGP: l.GP, RealLifeMIN: l.MIN,
-					RealLifeFGM: l.FGM, RealLifeFGA: l.FGA, RealLifeFTM: l.FTM, RealLifeFTA: l.FTA,
-					RealLife3GM: l.TGM, RealLife3GA: l.TGA, RealLifeORB: l.ORB, RealLifeREB: l.REB,
-					RealLifeAST: l.AST, RealLifeSTL: l.STL, RealLifeTVR: l.TOV, RealLifeBLK: l.BLK, RealLifePF: l.PF,
-				}
-			}
-		}
+		recs := pl0007PlrRecords(t, ri, in)
 		for _, op := range append(append([]pl0007OutPlayer{}, out.Players...), out.PlayersT2...) {
 			p, ok := recs[op.PID]
 			if !ok {
@@ -548,4 +533,80 @@ func TestTracePinnedPl0007BundleTwoPtBase(t *testing.T) {
 		t.Fatalf("twoPtBase with no league table = %d, want 0", got)
 	}
 	t.Logf("checked D64 for %d players", n)
+}
+
+// pl0007PlrRecords builds the .plr record of every input player of one capture
+// record, keyed by pid, from the season line the capture carries.
+func pl0007PlrRecords(t *testing.T, ri int, in pl0007In) map[int]PlrPlayer {
+	t.Helper()
+	recs := map[int]PlrPlayer{}
+	for _, tm := range in.Teams {
+		for _, p := range tm.Players {
+			l, err := pl0007Line(p.F)
+			if err != nil {
+				t.Fatalf("record %d pid %d: %v", ri, p.PID, err)
+			}
+			recs[p.PID] = PlrPlayer{
+				PID: p.PID, Confidence: l.Confidence, Conditioning: l.Conditioning,
+				RealLifeGP: l.GP, RealLifeMIN: l.MIN,
+				RealLifeFGM: l.FGM, RealLifeFGA: l.FGA, RealLifeFTM: l.FTM, RealLifeFTA: l.FTA,
+				RealLife3GM: l.TGM, RealLife3GA: l.TGA, RealLifeORB: l.ORB, RealLifeREB: l.REB,
+				RealLifeAST: l.AST, RealLifeSTL: l.STL, RealLifeTVR: l.TOV, RealLifeBLK: l.BLK, RealLifePF: l.PF,
+			}
+		}
+	}
+	return recs
+}
+
+// TestTracePinnedPl0007BundleShotBases pins the make rates the shot values
+// read off the bundle player. toBundlePlayer sets raw D60 and D80 from the
+// season line; applyFirstPass must replace them with the block's projected
+// +0xD60 and +0xD80, and set +0xD64. The test runs that bundle path for every
+// captured player and checks all three against the capture.
+func TestTracePinnedPl0007BundleShotBases(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0007.jsonl")
+	n := 0
+	for ri, rec := range c.Records {
+		var in pl0007In
+		var out pl0007Out
+		if err := json.Unmarshal(rec.In, &in); err != nil {
+			t.Fatalf("record %d: decode in: %v", ri, err)
+		}
+		if err := json.Unmarshal(rec.Out, &out); err != nil {
+			t.Fatalf("record %d: decode out: %v", ri, err)
+		}
+		lr := &bundle.LeagueRate48{PF: in.League.PF48, TOV: in.League.TOV48, FTA: in.League.FTA48}
+		recs := pl0007PlrRecords(t, ri, in)
+		for _, op := range append(append([]pl0007OutPlayer{}, out.Players...), out.PlayersT2...) {
+			p, ok := recs[op.PID]
+			if !ok {
+				t.Fatalf("record %d: out pid %d has no input record", ri, op.PID)
+			}
+			bp := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
+			cp, ok := firstPass(p, lr)
+			if !ok {
+				t.Fatalf("record %d pid %d: firstPass ok = false", ri, op.PID)
+			}
+			applyFirstPass(&bp, cp)
+			d60 := math.Float64bits(op.C["dd60"])
+			d80 := math.Float64bits(op.C["dd80"])
+			for _, f := range []struct {
+				name      string
+				got, want int
+			}{
+				{"D60", bp.D60, int(int32(uint32(d60)))},
+				{"D64", bp.D64, int(int32(d60 >> 32))},
+				{"D80", bp.D80, int(int32(uint32(d80)))},
+			} {
+				if f.got != f.want {
+					t.Fatalf("record %d pid %d: bundle %s %d, capture %d", ri, op.PID, f.name, f.got, f.want)
+				}
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		t.Fatal("capture holds no players")
+	}
+	t.Logf("checked D60, D64 and D80 for %d players", n)
 }

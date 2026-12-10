@@ -611,8 +611,12 @@ func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
 // bundle player. DB8 and DC0 are the rebound rates both rebound picks weigh.
 // DefAST48 is the block's +0xDC8, the projected AST/MIN×48 that the matched
 // matchupQuality term reads (pl-0016's fdc8 matches it bit for bit); it
-// replaces the raw AST/MIN×48 toBundlePlayer set.
+// replaces the raw AST/MIN×48 toBundlePlayer set. D60 and D80 are the 2P‰ and
+// 3P‰ the block holds, built from the Confidence-projected makes; they replace
+// the raw make rates toBundlePlayer set, because the shot values, the block
+// picks and the bucket weights all read the projected ones.
 func applyFirstPass(bp *bundle.Player, c seasonComposites) {
+	bp.D60, bp.D80 = int(c.D60), int(c.D80)
 	bp.D64 = int(c.D64)
 	bp.Composites = true
 	bp.D70, bp.DB8, bp.DC0, bp.D78, bp.D90 = c.D70, c.DB8, c.DC0, c.D78, c.D90

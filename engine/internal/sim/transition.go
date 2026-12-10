@@ -119,8 +119,8 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		def := matched
 
 		net := transitionNet(def)
-		// Phase 4 stays INERT (J-fgpct-re): usage-dominance flag RE-pinned + MEASURED
-		// not to move FG% (0.0005% fire rate → +0.01pp). Pass phase4 = 0 (usageDominanceAdjust is not fed here).
+		// The transition path does not run the usage-dominance shift yet, so it
+		// passes phase4 = 0 (the half-court path feeds it through usageAdjustFor).
 		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, 0)
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go) on the transition path too, so a frozen Make/Foul/TVR arm
@@ -129,7 +129,11 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		// fast-break shot (and any rebound continuation within the break, which the
 		// transition path also tags OriginTransition) keeps its live make-value.
 		defBlkSum := gs.defBlockSum(defense.players)
-		sv2 := applyClutch(gs.makeValue2pt(net, bh, mq, result.OriginTransition, gs.leagueBlk48, defBlkSum), bh.Clutch, gs.period, scoreDiff)
+		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
+			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
+			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
+			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
+		}, result.OriginTransition)
 		// Play-outcome buckets use the same faithful helpers as the half-court path
 		// (bucketweights.go) — the second of the two outcomeInputs assembly sites. sv2
 		// (above) feeds shotAttempt on the 2pt path ONLY; it does not double as the
@@ -196,7 +200,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		case outcome3pt:
 			// Faithful fast-break 3pt resolution — mirrors possession.go:311-332.
 			defBlkSum = gs.liveBlockLineupSum(defense.players)
-			sv3 := shotValue3pt(net, bh.D80, gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
+			sv3 := shotValue3pt(net, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv3, result.OriginTransition, periodIdx)
 			if res == threePtFouled {
 				// JSB 94102-94150: fouled missed 3, FTs already shot. A missed

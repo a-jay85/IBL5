@@ -237,11 +237,11 @@ type ThreePtDiagAccum struct {
 	SumFatigue float64 `json:"sum_fatigue"` // Σ fatigueFactor(stamina) at each attempt (proves ≡1.0, or not)
 	// SumSvActual is Σ of the ACTUAL shotValue passed into rollMake.
 	//
-	// SCOPE — read this before treating recon-vs-svActual as evidence. shotValue3pt
-	// (shotdecision.go:160) IS `d80 + net*netToShotValue/b + blockMod(b, …)`, and the diag
-	// call site recomputes those same three terms from the same b. So recon ≡ svActual
-	// *by construction*: the observed gap is float64 associativity noise (~1e-13), and no
-	// value of the inputs can make it anything else. This comparison is an identity check
+	// SCOPE — read this before treating recon-vs-svActual as evidence. The diag
+	// call site recomputes shotValue3pt's d80, net and block terms from the same b,
+	// but shotValue3pt truncates to whole 3P‰ points and adds the home-court
+	// shift. So recon differs from svActual only by that truncation and shift, and
+	// no value of the inputs can make it anything else. This comparison is an identity check
 	// on the diag's OWN arithmetic — it catches a transcription slip (wrong baseline, a
 	// dropped term, a unit error in this file) and nothing more. It canNOT detect a term
 	// missing from the *model*, because the diag mirrors the model rather than deriving
@@ -699,9 +699,10 @@ func (gs *gameState) recordFoulWeight(w float64) float64 {
 	return w
 }
 
-// makeValue2pt returns the PRE-clutch 2pt make-value; frozen → the league-mean make-
-// value (clutch is still applied by the caller). Injecting here, at the shot-value
-// assembly, leaves rollMake — and therefore the free-throw make roll that shares it
+// makeValue2pt returns the 2pt make value shotValue2pt assembles, clutch
+// included; frozen → the league-mean make value with the clutch multiplier.
+// The accumulator harvests the value with the clutch left out, so the mean
+// stays pre-clutch. Injecting here, at the shot-value assembly, leaves rollMake — and therefore the free-throw make roll that shares it
 // (freethrow.go) — structurally untouched.
 //
 // origin selects the substitution scope. The Make arm freezes EVERY 2pt make-value;
@@ -711,30 +712,31 @@ func (gs *gameState) recordFoulWeight(w float64) float64 {
 // halfway blend (live + mean)/2 instead of the full mean. The accumulator write is
 // ALWAYS on the live value v (so a baseline harvest sees the real distribution
 // regardless of which arm is on).
-func (gs *gameState) makeValue2pt(net float64, bh onCourt, mq float64, origin result.ShotOrigin, leagueBlk48, defBlkSum float64) float64 {
+func (gs *gameState) makeValue2pt(bh onCourt, in twoPtValueInputs, origin result.ShotOrigin) float64 {
 	// Faithful putback make-value (ADR-0055): a half-court putback (OriginOffReb)
-	// uses the net-free 4/3-boosted putbackValue2pt form (decompile 93880-93883),
-	// computed BEFORE the accum capture so the Make/MakePutback/MakePutbackHalf arms
-	// freeze against the NEW baseline. The UnfaithfulPutback escape hatch restores the
-	// old net-coupled value for the ADR-0055 OFF walk only. OriginInitial and
-	// OriginTransition are unchanged (transition putback faithfulness is OOS — ADR-0055).
-	v := shotValue2pt(net, bh, mq, false, gs.shotBaselineOrFallback(), leagueBlk48, defBlkSum)
-	if origin == result.OriginOffReb && !gs.freeze.UnfaithfulPutback {
-		v = putbackValue2pt(bh)
-	}
+	// takes the net-free 4/3-boosted D60 form, computed BEFORE the accum capture so
+	// the Make/MakePutback/MakePutbackHalf arms freeze against the NEW baseline. The
+	// UnfaithfulPutback escape hatch restores the net-coupled value for the ADR-0055
+	// OFF walk only. OriginInitial and OriginTransition take the normal form.
+	in.baseline = gs.shotBaselineOrFallback()
+	in.putback = origin == result.OriginOffReb && !gs.freeze.UnfaithfulPutback
+	v := shotValue2pt(bh, in)
 	if gs.accum != nil {
-		gs.accum.makeSum += v
+		pre := in
+		pre.period = 0 // applyClutch only fires from period 4 on
+		gs.accum.makeSum += shotValue2pt(bh, pre)
 		gs.accum.makeN++
 	}
+	frozen := applyClutch(gs.freeze.Means.MakeVal2pt, in.clutch, in.period, in.scoreDiff)
 	if gs.freeze.Make {
-		return gs.freeze.Means.MakeVal2pt
+		return frozen
 	}
 	if origin == result.OriginOffReb {
 		if gs.freeze.MakePutback {
-			return gs.freeze.Means.MakeVal2pt
+			return frozen
 		}
 		if gs.freeze.MakePutbackHalf {
-			return (v + gs.freeze.Means.MakeVal2pt) / 2
+			return (v + frozen) / 2
 		}
 	}
 	return v

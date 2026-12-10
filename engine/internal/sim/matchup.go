@@ -13,8 +13,8 @@ import "github.com/a-jay85/IBL5/engine/internal/rng"
 // the league rate for that slot.
 //
 // phase4 is the Phase 4 accumulator (CEngine+0x33F0) that usageDominanceAdjust
-// returns. Both live call sites pass 0 because they do not yet feed the
-// usage-dominance flags.
+// returns. The half-court site feeds it from gameState.usageAdjustFor; the
+// transition site still passes 0.
 func matchupQuality(bh onCourt, passSlot int, lineup []onCourt, leagueAST48ByPos [6]float64, phase4 float64) float64 {
 	_, _, result := matchupQualityParts(bh, passSlot, lineup, leagueAST48ByPos, phase4)
 	return result
@@ -66,6 +66,35 @@ func usageDominanceAdjust(bhSlot int, flags [ballHandlerFlagCount]int, terms [2]
 		}
 	}
 	return acc, oo, do, po
+}
+
+// usageAdjustFor runs usageDominanceAdjust for the ball handler bh of offense
+// against defense, with the flag table the ball-handler pick left in
+// gs.usageFlags. The home team holds slots 1..5 of that table and the away team
+// slots 6..10, as usageDominanceFlagsFor writes them. It returns the Phase 4
+// accumulator and a copy of bh whose OO, DriveOff and PO carry the shifted
+// ratings. The play-type pick reads the ratings before this shift; the net
+// advantage reads them after it.
+func (gs *gameState) usageAdjustFor(bh onCourt, offense, defense *teamState) (phase4 float64, shifted onCourt) {
+	var terms [2][6]float64
+	for _, t := range [2]*teamState{offense, defense} {
+		side := 1
+		if t.isHome {
+			side = 0
+		}
+		for _, p := range t.players {
+			if p.slot >= slotPG && p.slot <= slotC {
+				terms[side][p.slot] = p.NonMatchedTerm
+			}
+		}
+	}
+	slot := bh.slot
+	if !offense.isHome {
+		slot += 5
+	}
+	shifted = bh
+	phase4, shifted.OO, shifted.DriveOff, shifted.PO = usageDominanceAdjust(slot, gs.usageFlags, terms, bh.OO, bh.DriveOff, bh.PO)
+	return phase4, shifted
 }
 
 // matchupQualityParts is the routine's arithmetic. It returns the Phase 3 sum

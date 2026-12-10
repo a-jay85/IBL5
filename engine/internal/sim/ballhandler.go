@@ -332,7 +332,8 @@ func ballHandlerWeights(in ballHandlerInputs, p8 int) [6]float64 {
 // It does not reuse computeUsageDominanceFlags. That function sets the flag
 // only when the share exceeds 0.5 and draws nothing, so it cannot match a
 // capture in which the routine draws for each share over 0.3. The game keeps
-// the table in gameState.usageFlags; nothing reads it yet.
+// the table in gameState.usageFlags, and the half-court usage-dominance shift
+// (gameState.usageAdjustFor) reads it.
 func usageDominanceFlagsFor(in ballHandlerInputs, r *rng.RNG) [ballHandlerFlagCount]int {
 	flags := in.FlagsBefore
 	var sum float64

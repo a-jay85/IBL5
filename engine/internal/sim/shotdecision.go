@@ -20,7 +20,7 @@ import (
 // confirm the identity byte-for-byte: 2pt normal shot_value divides by
 // *(double*)(param_1+0x6638) at :93886-93887; the 3pt path multiplies it by 1.5
 // at :94025 to form the net DIVISOR (baseline×1.5), NOT the make value —
-// shotValue3pt() = d80 + net×500/(baseline×1.5) + block_term below, so 3pt DOES
+// shotValue3pt() adds net×500/(baseline×1.5) and a block term to d80, so 3pt DOES
 // take net advantage, ~1.5× weaker than 2pt (corrected 2026-07-17 per
 // jsb-native/re-artifacts/jsb-J24-3pt-consumption-RE-20260717.md §2).
 // (Prior comment here mislabeled +0x6638 "the historical league-wide 2P%";
@@ -51,7 +51,7 @@ const (
 	ftpToPermille          = 10.0  // FT make = FTP × this  (FTP 75 → 750‰)
 
 	netToShotValue   = 500.0 // _DAT_00669ef0 (0.5) × _DAT_0066ac40 (1000.0)
-	shotClock2ptMult = 1.3333333333
+	shotClock2ptMult = 1.3333333333333333
 	clutchScale      = 0.01
 	clutchOffset     = 0.98
 )
@@ -110,49 +110,66 @@ func computeD64Base(bh onCourt) float64 {
 	return d64
 }
 
-// shotValue2pt assembles the faithful 2-point make value using JSB player[+0xD64].
-// D64 comes from computeD64Base (the bundle's JSB value, else the shot-time stand-in).
-// Normal: computeD64Base(bh) + net×500/baseline + blockMod(baseline, leagueBlk48, defBlkSum) + flowTerm.
-// mq is the matchupQuality for the possession; the flow term +mq×250/d88 (JSB 5.60
-// faithful, RE §3: +flow×250/player[+0xD88]) is applied only on the NORMAL path —
-// not shot-clock and not putback (putbackValue2pt is the putback form).
-// Shot-clock (rushed look): float64(bh.D60) × 1.3333, net-free, faithful to the
+// twoPtValueInputs holds what the 2pt make value reads besides the shooter.
 //
-//	+0xD60 form. Falls back to base2ptFallback(fgp) when D60==0 (no real-life data).
+//   - net is the net advantage and mq the matchup quality of the play.
+//   - putback selects the putback form, which reads D60 in place of D64 and net.
+//   - homeShift is the home-court shift on D64 (hcaShotShift).
+//   - clutch, period and scoreDiff feed applyClutch.
+//   - baseline is the per-snapshot league 2PA/48 (gameState.shotBaseline).
+//   - leagueBlk48 and defBlkSum feed the block term.
+type twoPtValueInputs struct {
+	net, mq                          float64
+	putback                          bool
+	homeShift                        int
+	clutch, period, scoreDiff        int
+	baseline, leagueBlk48, defBlkSum float64
+}
+
+// shotValue2pt assembles the 2pt make value the make roll reads, in JSB's
+// order of operations.
 //
-// baseline is the per-snapshot league 2PA/48 (gameState.shotBaseline).
-func shotValue2pt(net float64, bh onCourt, mq float64, shotClock bool, baseline, leagueBlk48, defBlkSum float64) float64 {
-	if shotClock {
-		base := base2ptFallback(bh.FGP)
-		if bh.D60 > 0 {
-			base = float64(bh.D60)
-		}
-		return base * shotClock2ptMult
+//  1. The raw value v. A putback takes D60 × 4/3 (putbackValue2pt). Any other
+//     shot takes ((net × 0.5) / baseline) × 1000 + (D64 + homeShift), with D64
+//     from computeD64Base.
+//  2. applyClutch scales v alone in the clutch window.
+//  3. v is truncated to an integer.
+//  4. The block term ((5 × leagueBlk48 − defBlkSum) × 0.5) / (5 × baseline)
+//     and the flow term (mq × 0.25) / d88 join it on the 0..1 scale:
+//     (block + trunc(v) × 0.001) + flow. d88 is the shooter's per-48 2PA rate,
+//     and the flow term is 0 when that rate is 0.
+//  5. The sum × 1000 is truncated to the integer make value.
+//
+// Both forms take the block and flow terms.
+func shotValue2pt(bh onCourt, in twoPtValueInputs) float64 {
+	var v float64
+	if in.putback {
+		v = putbackValue2pt(bh)
+	} else {
+		v = in.net*0.5/in.baseline*1000 + (computeD64Base(bh) + float64(in.homeShift))
 	}
-	// flow term: +mq*250/d88 (JSB 5.60 faithful, RE §3: +flow×250/player[+0xD88]).
-	// d88 = per-48 2PA rate (same as twoPtBucketWeight's D88). Zero when no real-life
-	// 2PA data or zero minutes. Phase 3/4 of matchupQuality are stubs (zero) until
-	// PR4/PR-coaching lands — the term matures automatically when they're wired.
-	var flowTerm float64
+	v = applyClutch(v, in.clutch, in.period, in.scoreDiff)
+
+	var flow float64
 	if bh.RealLifeMIN > 0 {
 		twoPA := bh.RealLifeFGA - bh.RealLife3GA
-		if twoPA < 0 {
-			twoPA = 0
-		}
 		if twoPA > 0 {
-			d88 := per48Min(twoPA, bh.RealLifeMIN)
-			if d88 > 0 {
-				flowTerm = mq * 250.0 / d88
+			if d88 := per48Min(twoPA, bh.RealLifeMIN); d88 > 0 {
+				flow = in.mq * 0.25 / d88
 			}
 		}
 	}
-	return computeD64Base(bh) + net*netToShotValue/baseline + blockMod(baseline, leagueBlk48, defBlkSum) + flowTerm
+	var block float64
+	if in.baseline > 0 {
+		block = (in.leagueBlk48*5 - in.defBlkSum) * 0.5 / (in.baseline * 5)
+	}
+	return float64(int((block + float64(int(v))*0.001 + flow) * 1000))
 }
 
-// putbackValue2pt is the JSB 5.60 putback (OReb-continuation) 2pt make-value:
-// player[+0xD60] × 1.3333 — net-free and 4/3-boosted (decompile :93880-93883).
-// Uses D60 (the raw 2P‰, not the putback-adjusted D64). Falls back to
-// base2ptFallback(fgp) when bh.D60==0 (no real-life data).
+// putbackValue2pt is the raw value of a putback (OReb-continuation) 2pt shot:
+// player[+0xD60] × 4/3, with no net term. shotValue2pt adds the clutch, block
+// and flow terms to it. Uses D60 (the raw 2P‰, not the putback-adjusted D64).
+// Falls back to base2ptFallback(fgp) when bh.D60==0 (no real-life data).
 func putbackValue2pt(bh onCourt) float64 {
 	base := base2ptFallback(bh.FGP)
 	if bh.D60 > 0 {
@@ -161,14 +178,27 @@ func putbackValue2pt(bh onCourt) float64 {
 	return base * shotClock2ptMult
 }
 
-// shotValue3pt assembles the faithful 3-point make value (JSB player[+0xD80]).
-// = float64(d80) + net×500/(baseline×1.5) + blockMod(baseline×1.5, leagueBlk48, defBlkSum).
-// d80 is the player's real-life 3P‰ (0 if no real-life 3GA — faithful, since
-// a player with no 3pt attempts provides no real base, but a positive net term
-// can still make the value positive). baseline is the per-snapshot league 2PA/48.
-func shotValue3pt(net float64, d80 int, baseline, leagueBlk48, defBlkSum float64) float64 {
-	b := baseline * 1.5
-	return float64(d80) + net*netToShotValue/b + blockMod(b, leagueBlk48, defBlkSum)
+// threePtBaselineMult scales the league 2PA/48 baseline into the 3pt net divisor.
+const threePtBaselineMult = 1.5000000000000002
+
+// shotValue3pt assembles the 3-point make value in whole 3P‰ points:
+//
+//  1. v = int(net×0.5/b×1000 + d80), with b = baseline×1.5.
+//  2. v += homeShift (the same whole-point home-court shift the 2pt value uses).
+//  3. block = (leagueBlk48×5 − defBlkSum)×0.5 / (b×5).
+//  4. sv = int((block + v×0.001)×1000).
+//
+// d80 is the player's projected 3P‰ (0 with no 3pt attempts). A positive net
+// term can still make the value positive. The 3pt value takes no clutch and no
+// flow term.
+func shotValue3pt(net float64, d80, homeShift int, baseline, leagueBlk48, defBlkSum float64) float64 {
+	b := baseline * threePtBaselineMult
+	if b <= 0 {
+		return float64(d80 + homeShift)
+	}
+	v := int(net*0.5/b*1000+float64(d80)) + homeShift
+	block := (leagueBlk48*5 - defBlkSum) * 0.5 / (b * 5)
+	return float64(int((block + float64(v)*0.001) * 1000))
 }
 
 // shotValueFT is the per-attempt free-throw value: the FTP rating, per-mille.
@@ -186,10 +216,10 @@ func clutchMultiplier(clutch int) float64 {
 	return float64(clutch)*clutchScale + clutchOffset
 }
 
-// applyClutch scales a 2pt shot_value by the clutch multiplier, but only in the
-// clutch window: period 4 or later AND score differential within 5 points.
-// The 3pt path applies no clutch multiplier — but its value still takes net:
-// d80 + net×500/(baseline×1.5) + block_term (corrected 2026-07-17).
+// applyClutch scales the raw 2pt value v by the clutch multiplier, but only in
+// the clutch window: period 4 or later AND score differential within 5 points.
+// shotValue2pt calls it before the block and flow terms join. The 3pt path
+// applies no clutch multiplier.
 func applyClutch(shotValue float64, clutch, period, scoreDiff int) float64 {
 	if period >= 4 && absInt(scoreDiff) < 6 {
 		return clutchMultiplier(clutch) * shotValue

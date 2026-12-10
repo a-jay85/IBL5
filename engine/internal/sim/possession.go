@@ -229,16 +229,21 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// JSB, where net enters solely via shot_value (+0xD90 is an independent
 		// offensive-rate composite). The 2pt bucket weight is now net-free (see
 		// bucketweights.go), so the playoff multiplier no longer amplifies it.
-		net := netAdvantage(pt, bh, def, penalty, false, gs.gameType)
-		// Phase 4 stays INERT (J-fgpct-re): the usage-dominance flag is RE-pinned and
-		// MEASURED not to move FG% (fires 0.0005% of slot-evals → +0.01pp, band NOT
-		// closed). Pass phase4 = 0: usageDominanceAdjust is not fed here (matchup.go, a-jay85/IBL5-backlog label jsb-native, J-fgpct-re).
-		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, 0)
+		// The usage-dominance shift runs after the play-type pick: it moves the
+		// ball handler's OO, DO and PO for the net advantage and feeds Phase 4 of
+		// the matchup quality.
+		phase4, shifted := gs.usageAdjustFor(bh, offense, defense)
+		net := netAdvantage(pt, shifted, def, penalty, false, gs.gameType)
+		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, phase4)
 
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go): live values in the normal/baseline path, league-mean
 		// substitutes when an arm is frozen for the ADR-0043 attribution.
-		sv2 := applyClutch(gs.makeValue2pt(net, bh, mq, origin, gs.leagueBlk48, defBlkSum), bh.Clutch, gs.period, scoreDiff)
+		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
+			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
+			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
+			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
+		}, origin)
 		// Home-court advantage (raw delta = +0.2 home / −0.2 away, 0 for ASG),
 		// decompile :97157-97164. The 2pt weight takes none of it (playBuckets).
 		// The foul base (leg B) and offQ (leg C) take the RAW delta inside
@@ -348,7 +353,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			// so post-roll ordering keeps the GameResult byte-identical).
 			// JSB runs the block sum between the outcome roll and the make roll.
 			defBlkSum = gs.liveBlockLineupSum(defense.players)
-			sv := shotValue3pt(net, bh.D80, gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
+			sv := shotValue3pt(net, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv, origin, periodIdx)
 			if res == threePtFouled {
 				// JSB 94102-94150: fouled missed 3, FTs already shot. A missed

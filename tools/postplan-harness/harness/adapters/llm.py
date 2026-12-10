@@ -293,6 +293,10 @@ class ClaudeCli:
 
     def _child_env(self, base: dict, model_label: str) -> dict:
         env = dict(base)
+        # 5-minute prompt cache: a 1-hour cache write costs more, and these calls rarely wait.
+        # Of 5,268 post-plan calls, 66 waited over 5 minutes (2026-11-29 to 2026-12-10). A step
+        # that shares a large prompt across calls over 5 minutes apart costs more this way.
+        env["FORCE_PROMPT_CACHING_5M"] = "1"
         if self.gate is None:
             env.pop("IBL5_USAGE_GATE", None)   # no valid context: children run ungated
             return env

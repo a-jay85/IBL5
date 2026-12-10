@@ -326,6 +326,24 @@ def test_tooled_call_env_carries_gate(shim, gate, tmp_path, monkeypatch):
     assert env["IBL5_USAGE_GATE_MODEL"] == MODEL_MAP["sonnet"]
 
 
+@pytest.mark.parametrize("with_gate", [True, False])
+@pytest.mark.parametrize("tooled", [True, False])
+def test_child_env_forces_five_minute_cache(shim, tmp_path, monkeypatch, request,
+                                            tooled, with_gate):
+    if with_gate:
+        request.getfixturevalue("gate")
+    monkeypatch.delenv("FORCE_PROMPT_CACHING_5M", raising=False)
+    env_log = tmp_path / "env.log"
+    monkeypatch.setenv("CLAUDE_SHIM_ENV_LOG", str(env_log))
+    cli = _cli(tmp_path)
+    assert (cli.gate is not None) == with_gate
+    if tooled:
+        _call_tooled(cli, _git_repo(tmp_path / "wt"))
+    else:
+        _call(cli)
+    assert _env_dump(env_log)["FORCE_PROMPT_CACHING_5M"] == "1"
+
+
 @pytest.mark.parametrize("sid", [None, ""])
 def test_child_env_without_context_drops_gate_flag(shim, tmp_path, monkeypatch, sid):
     monkeypatch.setenv("IBL5_USAGE_GATE", "1")

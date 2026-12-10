@@ -183,6 +183,11 @@ type gameState struct {
 	// or a non-steal-armed possession.
 	stealPushFired bool
 
+	// lateLeadRedraw is JSB's clock flag +0x30: this possession's offense leads
+	// late (lateLead), so the next clock step is redrawn by lateLeadStep.
+	// Whoever takes that step clears it.
+	lateLeadRedraw bool
+
 	// transitions counts fast-break possessions that actually fired this game
 	// (the opening roll passed). It is internal observability for tests;
 	// it is never serialized into the result contract.

@@ -484,8 +484,8 @@ type boardTail struct {
 // trip, but the offense keeps the ball and starts a new possession (newTrip).
 // The parity week replay pins this: after each such board, JSB's next trip
 // belongs to the same offense. The routine's
-// clock helper also redraws on a game-state flag this engine does not port
-// (see possessionTime), so that redraw is left out here too.
+// clock helper also redraws on a game-state flag; the caller takes that redraw
+// (gs.lateLeadRedraw).
 func reboundTail(r *rng.RNG, offenseWon bool, retainP float64) boardTail {
 	pass := reboundFollowRoll(r)
 	if !offenseWon {

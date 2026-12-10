@@ -161,6 +161,28 @@ func transitionPushStep(r *rng.RNG) int {
 	return randInt(r, 3) + 2
 }
 
+// lateLeadClockMax is the last second count at which a leading offense redraws
+// its clock step (FUN_004d8570, 0x4d879a).
+const lateLeadClockMax = 24
+
+// lateLead reports whether the possession starts with JSB's clock-redraw flag
+// set: period 4 or later, 24 seconds or less, and the offense ahead by margin.
+//
+// JSB leaves the flag clear on one branch not ported here. With a lead of 1 to
+// 3 it draws randInt(10) against a handler rating (record +0x1d8), and a higher
+// draw sends the possession to an intentional foul instead. The parity
+// recordings hold no such draw yet.
+func lateLead(period, clock, margin int) bool {
+	return period >= regulationPeriods && clock <= lateLeadClockMax && margin > 0
+}
+
+// lateLeadStep is the step the clock update FUN_004e42e0 takes in place of its
+// own when the flag is set: rand_int(21) plus 3, so 4 to 24 seconds. The step
+// it replaces is still drawn first.
+func lateLeadStep(r *rng.RNG) int {
+	return randInt(r, 21) + 3
+}
+
 // Possession-event codes the clock update reads. Code 7 is a transition push;
 // every other code (6 in practice) takes the half-court step.
 const (
@@ -201,8 +223,8 @@ type gameClock struct {
 // The game loop does not call this yet. It draws the half-court and push steps
 // through the same helpers and runs periods itself. reboundTail draws the
 // quick-putback step with the same bound, but the trip that takes it has no
-// undo for a putback that runs out the clock after period 4. No engine code
-// writes forceRedraw.
+// undo for a putback that runs out the clock after period 4. The game loop sets
+// its own forceRedraw as gs.lateLeadRedraw.
 func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG) int {
 	var step int
 	switch {
@@ -214,7 +236,7 @@ func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG)
 		step = possessionTime(pt, r)
 	}
 	if c.forceRedraw {
-		step = randInt(r, 21) + 3
+		step = lateLeadStep(r)
 		c.forceRedraw = false
 	}
 	c.clock -= step

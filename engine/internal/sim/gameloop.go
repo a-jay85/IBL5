@@ -150,6 +150,9 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			// so it's also what governs THIS possession's step class, drawn
 			// below. The value RETURNED by possession() (how THIS one ended)
 			// only takes effect as prevOutcome on the NEXT iteration.
+			// JSB sets its clock-redraw flag at the top of the possession, off
+			// the score and clock before any of it is played.
+			gs.lateLeadRedraw = lateLead(period, gs.clock, offense.score-defense.score)
 			outcome := possession(gs, offense, defense, period-1, prevOutcome)
 
 			// Per-possession step draw, routed by prevOutcome (the outcome that
@@ -214,6 +217,10 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 					gs.fastClass.HalfCourt++
 					gs.fastClass.TotalPossessions++
 				}
+			}
+			if gs.lateLeadRedraw {
+				step = lateLeadStep(r)
+				gs.lateLeadRedraw = false
 			}
 			prevOutcome = outcome
 			retained := outcome == possRetained

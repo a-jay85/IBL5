@@ -80,14 +80,11 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 
 		// Eligible players (can play) form the substitution candidate pool and
 		// get live energy/minutes tracking seeded at their tip-off energy (Stamina, +0xDFC) / 0.
-		if p.DCCanPlayInGame != 0 {
+		if dressed(p) {
 			t.roster = append(t.roster, p)
 			t.playerByPID[p.PID] = p
 			t.energy[p.PID] = float64(p.Stamina)
 			t.minutes[p.PID] = 0
-			if p.InjuryGames > 0 {
-				t.injured[p.PID] = true
-			}
 		}
 	}
 
@@ -97,6 +94,12 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 		t.refreshOnCourt(&t.players[i])
 	}
 	return t
+}
+
+// dressed reports whether a player makes the game roster. JSB's game loader
+// (FUN_004f0560) leaves out anyone the GM sat and anyone who comes in hurt.
+func dressed(p bundle.Player) bool {
+	return p.DCCanPlayInGame != 0 && p.InjuryGames == 0
 }
 
 // finalizeMinutes converts each eligible player's accumulated on-court seconds

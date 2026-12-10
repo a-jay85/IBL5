@@ -70,12 +70,12 @@ func teamDF0(lines []seasonLine) *float64 {
 }
 
 // gameRosterLines groups the season lines of each team's game roster: the
-// .plr players whose CanPlayInGame flag is set, the same filter sim lineup
-// uses. Keyed by TeamID.
+// .plr players whose CanPlayInGame flag is set and who are not hurt, the same
+// filter sim lineup uses. Keyed by TeamID.
 func gameRosterLines(players []PlrPlayer) map[int][]seasonLine {
 	rosters := make(map[int][]seasonLine, 32)
 	for _, p := range players {
-		if p.CanPlayInGame != 0 {
+		if p.CanPlayInGame != 0 && p.InjuryGames == 0 {
 			rosters[p.TeamID] = append(rosters[p.TeamID], plrSeasonLine(p))
 		}
 	}

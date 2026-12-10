@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Harness for bin/pr-refire-after-job --launch: the per-PR cooldown (exit 8) and its stamp.
-# Runs the script in place against a fake launchctl and a fake claude. No network, no real launchd.
+# Harness for bin/pr-refire-after-job: --launch (the per-PR cooldown, exit 8, and its stamp), the waiter's
+# skip rules and its fire. Fake launchctl, claude, gh and worktree scripts. No network, no real launchd.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-unset CLAUDE_HEADLESS T3CODE_THREAD_ID CLAUDE_CODE_SESSION_ID OA_DETACHED_CHILD LJOB_LOCK_DIR LAUNCHCTL_CMD PRRA_CHILD PRRA_FOREGROUND PRRA_POLL PRRA_SETTLE PRRA_COOLDOWN PRRA_JOB_TIMEOUT CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS
+unset CLAUDE_HEADLESS T3CODE_THREAD_ID CLAUDE_CODE_SESSION_ID OA_DETACHED_CHILD LJOB_LOCK_DIR LAUNCHCTL_CMD PRRA_CHILD PRRA_FOREGROUND PRRA_POLL PRRA_SETTLE PRRA_COOLDOWN PRRA_JOB_TIMEOUT CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS PLAN_OVERRIDE GIT_DIR GIT_WORK_TREE
 mkdir -p "$TMP/shims"
 export PATH="$TMP/shims:$PATH"
 
@@ -33,7 +33,24 @@ cat > "$TMP/shims/claude" <<'SHIM'
 while [ -e "$FX/hold" ]; do sleep 0.1; done
 echo ok
 SHIM
-chmod +x "$TMP/shims/launchctl" "$TMP/shims/claude"
+# Fake gh: `pr view` prints $FX/gh-body when one argument is exactly `body`, else $FX/gh-head. The body arm
+# fails unless -R a-jay85/IBL5 is passed: real gh finds no repo from the launchd working directory.
+cat > "$TMP/shims/gh" <<'SHIM'
+#!/usr/bin/env bash
+has() { grep -qx -- "$1" <<< "$args"; }
+args=$(printf '%s\n' "$@")
+case "${1:-} ${2:-}" in
+  "pr view")
+    if has body; then
+      has -R && has a-jay85/IBL5 || exit 1
+      cat "$FX/gh-body" 2>/dev/null
+    else
+      cat "$FX/gh-head" 2>/dev/null
+    fi ;;
+  *) exit 1 ;;
+esac
+SHIM
+chmod +x "$TMP/shims/launchctl" "$TMP/shims/claude" "$TMP/shims/gh"
 
 PASS=0; FAIL=0; RC=0; CASE=""
 ok() { PASS=$((PASS + 1)); echo "  PASS: $CASE $1"; }
@@ -47,6 +64,30 @@ is_rc() { [ "$RC" -eq "$1" ]; }
 nsub_is() { [ "$(nsub)" -eq "$1" ]; }
 younger_than() { [ "$(age_of "$1")" -lt "$2" ]; }
 has_text() { grep -q "$1" "$2"; }
+not_has_text() { ! grep -qF -- "$1" "$2" 2>/dev/null; }
+lines_are() { [ "$(wc -l < "$2" 2>/dev/null | tr -d ' ')" = "$1" ]; }
+md_line() { printf '**Merge danger:** %s\n' "$1"; } # md_line <rest of the line>
+mkwt() { # fake PR worktree: post-plan-now logs to $FX/fired.log, discord-dm to $FX/dm.log
+  mkdir -p "$FX/wt/bin"
+  printf '#!/usr/bin/env bash\necho fired >> "$FX/fired.log"\nexit "$(cat "$FX/ppn-rc" 2>/dev/null || echo 0)"\n' > "$FX/wt/bin/post-plan-now"
+  printf '#!/usr/bin/env bash\necho "$1" >> "$FX/dm.log"\n' > "$FX/wt/bin/discord-dm"
+  chmod +x "$FX/wt/bin/post-plan-now" "$FX/wt/bin/discord-dm"
+  echo bbbbbbbbbb > "$FX/gh-head"
+  printf '%s\n' '---' 'auto_merge: true' '---' > "$FX/plan.md"
+  md_line 'Door: two-way · Blast radius: low · Why: test' > "$FX/gh-body"
+}
+rc_waiter() { # rc_waiter <pid>: foreground waiter on $FX/p.result with pre-sha aaaaaaa (head moved)
+  PRRA_FOREGROUND=1 PRRA_SETTLE=0 PRRA_POLL=1 PLAN_OVERRIDE="${PLAN_OVERRIDE-$FX/plan.md}" \
+    "$REPO/bin/pr-refire-after-job" 101 --pid "$1" --result "$FX/p.result" \
+    --pre-sha aaaaaaa --wt "$FX/wt" --log "$FX/w.out"
+}
+done_job() { echo "$1" > "$FX/p.result"; echo 0 > "$FX/p.rc"; } # a finished job with result line 1
+passed_job() { mkwt; done_job 'pass: all green'; }
+skips_with() { # skips_with <DM text>: runs the waiter on a dead pid; nothing fired and the DM says why
+  rc_waiter 999999
+  check "does not fire" test ! -e "$FX/fired.log"
+  check "DMs the reason" has_text "$1" "$FX/dm.log"
+}
 
 setup_case() {
   CASE="$1"
@@ -157,6 +198,137 @@ touch "$FX/norun"
 launch 101
 check "no pid exits 2" is_rc 2
 check "no stamp left" test ! -e "$(stamp 101)"
+
+# waiter_waits_for_rc_through_retry: a Sonnet blocked result with the job still live and no .rc wakes nothing.
+setup_case waiter_waits_for_rc_through_retry
+mkwt
+sleep 20 & JP=$!
+echo 'blocked: cherry-pick conflict on abc1234' > "$FX/p.result"
+rc_waiter "$JP" & WP=$!
+sleep 1
+check "no DM while the job still runs" test ! -e "$FX/dm.log"
+check "no skip logged while the job still runs" not_has_text 'skip:' "$FX/w.out"
+done_job 'pass: fixed by the retry'
+wait "$WP"
+kill "$JP" 2>/dev/null
+check "fires post-plan once after .rc" lines_are 1 "$FX/fired.log"
+check "no DM after a passing retry" test ! -e "$FX/dm.log"
+
+# waiter_skips_fail_word: fail: never fires, even with a moved head.
+setup_case waiter_skips_fail_word
+mkwt
+done_job 'fail: phpunit still red'
+rc_waiter 999999
+check "fail: does not fire" test ! -e "$FX/fired.log"
+check "logs the fail skip" has_text 'skip: job reported fail' "$FX/w.out"
+check "DMs the fail skip" has_text '(job fail)' "$FX/dm.log"
+
+# waiter_blocked_wording_kept
+setup_case waiter_blocked_wording_kept
+mkwt
+done_job 'blocked: post-plan run live'
+rc_waiter 999999
+check "blocked does not fire" test ! -e "$FX/fired.log"
+check "logs the old blocked line" has_text 'skip: job reported blocked' "$FX/w.out"
+
+# waiter_fail_prefix_without_colon_fires: only "fail:" is the fail word.
+setup_case waiter_fail_prefix_without_colon_fires
+mkwt
+done_job 'failover test added, all green'
+rc_waiter 999999
+check "a line 1 that only starts with fail still fires" lines_are 1 "$FX/fired.log"
+
+# owner_skip_auto_merge_false
+setup_case owner_skip_auto_merge_false
+passed_job
+printf '%s\n' '---' 'auto_merge: false' '---' > "$FX/plan.md"
+skips_with 'plan has auto_merge: false'
+
+# owner_skip_door_one_way
+setup_case owner_skip_door_one_way
+passed_job
+md_line 'Door: one-way · Blast radius: low · Why: test' > "$FX/gh-body"
+skips_with 'Door: one-way'
+
+# owner_skip_self_governing_yes
+setup_case owner_skip_self_governing_yes
+passed_job
+md_line 'Door: two-way · Blast radius: low · Self-governing: yes · Why: test' > "$FX/gh-body"
+skips_with 'Self-governing: yes'
+
+# owner_skip_unreadable_body
+setup_case owner_skip_unreadable_body
+passed_job
+rm "$FX/gh-body"
+skips_with 'could not read the PR body'
+
+# owner_skip_two_lines: near-miss. The first line alone would fire.
+setup_case owner_skip_two_lines
+passed_job
+{ md_line 'Door: two-way · Blast radius: low · Why: test'
+  md_line 'Door: one-way · Blast radius: low · Why: test'; } > "$FX/gh-body"
+skips_with 'could not read one Merge danger line'
+
+# owner_skip_hyphen_separators: near-miss. ASCII hyphens are not the grammar's separator.
+setup_case owner_skip_hyphen_separators
+passed_job
+md_line 'Door: two-way - Blast radius: low - Why: test' > "$FX/gh-body"
+skips_with 'could not read one Merge danger line'
+
+# owner_fires_self_governing_no: near-miss. An explicit "no" does not hold.
+setup_case owner_fires_self_governing_no
+passed_job
+md_line 'Door: two-way · Blast radius: low · Self-governing: no · Why: test' > "$FX/gh-body"
+rc_waiter 999999
+check "fires post-plan once" lines_are 1 "$FX/fired.log"
+check "no DM" test ! -e "$FX/dm.log"
+
+# owner_skip_missing_plan
+setup_case owner_skip_missing_plan
+passed_job
+PLAN_OVERRIDE="$FX/none.md" skips_with 'could not read the plan at'
+
+# plan_override_unset_and_empty_use_default: both resolve <plans dir>/<branch>.md.
+setup_case plan_override_unset_and_empty_use_default
+passed_job
+git init -q -b prra-case "$FX/wt"
+for how in unset empty; do
+  rm -f "$FX/dm.log" "$FX/fired.log"
+  if [ "$how" = unset ]; then pre=(env -u PLAN_OVERRIDE); else pre=(env PLAN_OVERRIDE=); fi
+  "${pre[@]}" PRRA_FOREGROUND=1 PRRA_SETTLE=0 PRRA_POLL=1 "$REPO/bin/pr-refire-after-job" 101 --pid 999999 \
+    --result "$FX/p.result" --pre-sha aaaaaaa --wt "$FX/wt" --log "$FX/w.out"
+  check "$how PLAN_OVERRIDE does not fire" test ! -e "$FX/fired.log"
+  check "$how PLAN_OVERRIDE names the branch plan" has_text 'prra-case.md' "$FX/dm.log"
+done
+
+# then_finish_is_unknown_arg
+setup_case then_finish_is_unknown_arg
+"$REPO/bin/pr-refire-after-job" 101 --then-finish >"$FX/out" 2>"$FX/err"
+RC=$?
+check "exits 2" is_rc 2
+check "names the unknown arg" has_text 'unknown arg: --then-finish' "$FX/err"
+check "submits nothing" nsub_is 0
+
+# postplan_nonzero_dms
+setup_case postplan_nonzero_dms
+passed_job
+echo 6 > "$FX/ppn-rc"
+rc_waiter 999999
+check "fires once" lines_are 1 "$FX/fired.log"
+check "DMs the exit code" has_text 'post-plan-now exited 6' "$FX/dm.log"
+
+# db_down_re_pins_prefire: the retry regex matches prefire-verify's real message.
+setup_case db_down_re_pins_prefire
+re=$(sed -n "s/^DB_DOWN_RE='\(.*\)'$/\1/p" "$REPO/bin/pr-refire-after-job")
+line='prefire-verify: FAIL DB unreachable; matrix row 3 needs it (worktree DB: ibl5_x)'
+check "regex was read" test -n "$re"
+check "regex accepts the worktree DB line" bash -c '[[ $0 =~ $1 ]]' "$line" "$re"
+check "prefire-verify still prints it" grep -qF 'FAIL DB unreachable; matrix row' "$REPO/bin/lib/prefire-verify"
+
+# never_arms_or_labels
+setup_case never_arms_or_labels
+no_arming_token() { ! grep -qE 'gh pr merge|--add-label|owner-approve|THEN_FINISH' "$REPO/bin/pr-refire-after-job"; }
+check "the script holds no arming token" no_arming_token
 
 sleep 0.3
 echo "== $PASS passed, $FAIL failed =="

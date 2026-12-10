@@ -208,6 +208,9 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 	// JSB rolls the late-game forcing once, right after it picks the ball
 	// handler (0x4d8794), and keeps the flags for the whole trip.
 	fm, sc := gs.lateGameForcing(offense.score-defense.score, bh)
+	if fm {
+		gs.lateLeadRedraw = false // 0x4d889c: a forced trip keeps its normal clock step
+	}
 	for trip := 0; trip <= maxOffensiveRebounds; trip++ {
 		// trip 0 is the initial attempt; trip > 0 is reached via a `continue`
 		// after an offensive rebound, so the attempt is a putback continuation.

@@ -39,7 +39,9 @@ trap 'rm -f "$TMP"/*.md 2>/dev/null; rmdir "$TMP" 2>/dev/null; h_cleanup' EXIT
 # `gateH` runs only the gate [H] hold and hold_trigger cases and exits;
 # `gateVsyntax` runs only the gate [V] parse-arm and bin/fixtures cases and exits.
 # `gatePT` runs only the gate [PT] parser-tool block (the first block) and exits.
-TCP_ONLY="${1:-}"
+# `fencefollowup` runs only the backlog#2194 fence cases and exits. The selector
+# may also come from the TCP_ONLY environment variable.
+TCP_ONLY="${1:-${TCP_ONLY:-}}"
 h_shard_init "${CHECK_PLAN_SHARD:-}"
 
 # Inline checks further below still set FAILED=1 directly; h_done reads it.
@@ -138,6 +140,239 @@ assert_draft() {
         h_pass "$name (exit $got)"
     fi
 }
+
+# fencefollowup: backlog#2194 fence cases. TCP_ONLY=fencefollowup runs only these.
+# ff_count <name> <tag> <want-count> <plan-body>: pins how many output lines carry
+# <tag>, so a case proves the gate under test fired (or stayed silent) by itself.
+ff_count() {
+    local name="$1" tag="$2" want="$3" body="$4" f out n
+    f="$TMP/$name.md"
+    printf '%s\n' "$body" > "$f"
+    h_shard_take || return 0
+    out="$("$GUARD" "$f" 2>&1)"
+    n="$(grep -cF -- "$tag" <<< "$out" || true)"
+    if [ "$n" -eq "$want" ]; then h_pass "$name ($tag x$n)"; else h_fail "$name" "expected $want '$tag' line(s), saw $n"; fi
+}
+# ff_pmc <name> <want-exit> <must-include> <must-exclude> <plan-body>: runs
+# bin/lib/plan-model-consistency on the plan, the way assert_msg runs check-plan.
+ff_pmc() {
+    local name="$1" want="$2" inc="$3" exc="$4" body="$5" f out got ok=1
+    f="$TMP/$name.md"
+    printf '%s\n' "$body" > "$f"
+    h_shard_take || return 0
+    out="$("$(dirname "$GUARD")/lib/plan-model-consistency" "$f" 2>&1)"; got=$?
+    [ "$got" -eq "$want" ] || { h_fail "$name" "expected exit $want, got $got"; ok=0; }
+    if [ -n "$inc" ] && ! grep -qF -- "$inc" <<< "$out"; then h_fail "$name" "'$inc' not in output"; ok=0; fi
+    if [ -n "$exc" ] && grep -qF -- "$exc" <<< "$out"; then h_fail "$name" "'$exc' unexpectedly in output"; ok=0; fi
+    [ "$ok" -eq 0 ] || h_pass "$name (exit $got)"
+}
+if [ -z "${TCP_ONLY:-}" ] || [ "$TCP_ONLY" = fencefollowup ]; then
+    FF_FM='---
+impl_model: opus
+---
+'
+    FF_REAL='| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+| 1 | the gate classifies the declared shape | CLI-executable | post-impl | `bin/test-check-plan` |
+'
+    FF_CLEAR='| # | What to verify | Test type | Timing | Test file / location |
+| 1 | `bin/bug-pipeline-tick --dry-run` runs | CLI-executable | post-impl | worktree |'
+    FF_CF='
+## Critical Files
+
+- `bin/bug-pipeline-tick`'
+    # Gate P (Phase 2). The backtick original is [P]-fenced-matrix-row-does-not-clear,
+    # which prints one [P] line; each variant must print the same one line.
+    ff_count "ff-gatep-tilde-fenced-row-cannot-clear" "[P]" 1 "$FF_FM$FF_REAL
+## Phase 1: Post the ack thread
+
+~~~
+$FF_CLEAR
+~~~
+$FF_CF"
+    ff_count "ff-gatep-mixed-char-no-close" "[P]" 1 "$FF_FM$FF_REAL
+## Phase 1: Post the ack thread
+
+\`\`\`
+~~~
+$FF_CLEAR
+\`\`\`
+$FF_CF"
+    ff_count "ff-gatep-tilde-info-closer-stays-open" "[P]" 1 "$FF_FM$FF_REAL
+## Phase 1: Post the ack thread
+
+~~~
+~~~ text
+$FF_CLEAR
+~~~
+$FF_CF"
+    # The same clear reads for the pre-prod-exception marker and its heading.
+    FF_P_TAG="[P] bin/bug-pipeline-tick is declared as a deliverable"
+    FF_MARKER='<!-- pre-prod-exception: launchd registration on the prod box -->'
+    FF_JUST='## Pre-prod Exception Justification
+
+Scheduling only: launchd firing on the prod box.'
+    ff_count "ff-gatep-unfenced-marker-clears" "[P]" 0 "$FF_FM$FF_REAL
+$FF_MARKER
+
+$FF_JUST
+$FF_CF"
+    ff_count "ff-gatep-tilde-fenced-marker-cannot-clear" "$FF_P_TAG" 1 "$FF_FM$FF_REAL
+~~~
+$FF_MARKER
+~~~
+
+$FF_JUST
+$FF_CF"
+    FF_PJ_TAG="[P] plan carries a pre-prod-exception: marker but has no"
+    ff_count "ff-gatep-tilde-fenced-justification-cannot-clear" "$FF_PJ_TAG" 1 "$FF_FM$FF_REAL
+$FF_MARKER
+
+~~~
+$FF_JUST
+~~~
+$FF_CF"
+    ff_count "ff-gatep-tilde-fenced-marker-still-needs-justification" "$FF_PJ_TAG" 1 "$FF_FM$FF_REAL
+~~~
+$FF_MARKER
+~~~
+$FF_CF"
+    # Gate H: a ~~~-fenced trace-pinned check line is an example, so it clears nothing.
+    FF_TP_TAG="needs a step running harness.trace_pinned check"
+    FF_TP_FM='---
+impl_model: opus
+auto_merge: false
+hold_trigger: trace-pinned
+---
+'
+    FF_TP_LINE='python3 -m harness.trace_pinned check --branch toy'
+    ff_count "ff-gateh-unfenced-trace-check-clears" "$FF_TP_TAG" 0 "$FF_TP_FM$FF_REAL
+$FF_TP_LINE"
+    ff_count "ff-gateh-tilde-fenced-trace-check-cannot-clear" "$FF_TP_TAG" 1 "$FF_TP_FM$FF_REAL
+~~~
+$FF_TP_LINE
+~~~"
+    # Gate ND keeps the backtick-only body: the harness honors a ~~~-fenced
+    # marker, so hiding it would lose this violation.
+    ff_count "ff-gatend-tilde-fenced-marker-still-fires" "[ND] **No diff:** marker outside" 1 "$FF_FM$FF_REAL
+## Context
+
+~~~
+**No diff:** queues the parked plan after merge
+~~~"
+    # Gate X (Phase 2): master does not read ~~~ as a fence, so the misplaced
+    # (no-change) marker below fires once there; gate X must keep firing.
+    ff_count "ff-gatex-tilde-fenced-marker-still-fires" "[X]" 1 "$FF_FM
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | x | E2E | post-impl | \`t.spec.ts\` |
+
+~~~
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | x | E2E | post-impl | \`t.spec.ts\` (no-change) |
+~~~
+"
+    # Gate F (Phase 3): gate T's bare-closer reading must agree with the any-run one.
+    FF_F_TAG="[F] unclosed code fence"
+    ff_count "ff-gatef-info-closer-fails" "$FF_F_TAG" 1 "$FF_FM$FF_REAL
+## Phase 1: Example
+
+\`\`\`python
+x = 1
+\`\`\`bash
+echo y
+\`\`\`text
+z
+\`\`\`
+$FF_CF"
+    ff_count "ff-gatef-unclosed-tilde-fails" "$FF_F_TAG" 1 "$FF_FM$FF_REAL
+## Phase 1: Example
+
+~~~
+z
+$FF_CF"
+    ff_count "ff-gatef-nested-longer-fence-clean" "$FF_F_TAG" 0 "$FF_FM$FF_REAL
+## Phase 1: Example
+
+\`\`\`\`
+\`\`\`bash
+echo y
+\`\`\`\`
+$FF_CF"
+    ff_count "ff-gatef-balanced-tilde-clean" "$FF_F_TAG" 0 "$FF_FM$FF_REAL
+## Phase 1: Example
+
+~~~ text
+z
+~~~
+$FF_CF"
+    # Header-width probe (Phase 4): the [V] structural-pipes sub-check.
+    FF_V_TAG="structural pipes where the matrix header has"
+    FF_WIDE='| # | What to verify | Test type | Timing | Test file / location | PR |'
+    FF_PIPE_ROW='| 1 | a|b split | CLI-executable | post-impl | `bin/test-check-plan` |'
+    ff_count "ff-mhdr-fenced-wide-header-tightens" "$FF_V_TAG" 1 "$FF_FM
+Example:
+
+\`\`\`
+$FF_WIDE
+\`\`\`
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+$FF_PIPE_ROW
+"
+    ff_count "ff-mhdr-tilde-fenced-wide-header-tightens" "$FF_V_TAG" 1 "$FF_FM
+Example:
+
+~~~
+$FF_WIDE
+~~~
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+$FF_PIPE_ROW
+"
+    ff_count "ff-mhdr-fenced-only-matrix-keeps-check" "$FF_V_TAG" 1 "$FF_FM
+\`\`\`
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---|---|---|---|
+$FF_PIPE_ROW
+\`\`\`
+"
+    # plan-model-consistency (Phase 5): only the manual_judge: opus count is fence-aware.
+    FF_JUDGE_FM='---
+impl_model: opus
+manual_judge: opus
+---
+'
+    FF_MANUAL='| 2 | the page looks right | Truly-manual | post-impl | browser |'
+    FF_NEEDS="manual_judge: opus needs at least one Truly-manual row"
+    ff_pmc "ff-pmc-fenced-only-manual-judge-opus-fails" 1 "$FF_NEEDS" "" "$FF_JUDGE_FM$FF_REAL
+\`\`\`
+| # | What to verify | Test type | Timing | Test file / location |
+$FF_MANUAL
+\`\`\`
+"
+    ff_pmc "ff-pmc-tilde-fenced-only-manual-judge-opus-fails" 1 "$FF_NEEDS" "" "$FF_JUDGE_FM$FF_REAL
+~~~
+| # | What to verify | Test type | Timing | Test file / location |
+$FF_MANUAL
+~~~
+"
+    ff_pmc "ff-pmc-unfenced-manual-judge-opus-clean" 0 "" "$FF_NEEDS" "$FF_JUDGE_FM$FF_REAL$FF_MANUAL
+"
+    ff_pmc "ff-pmc-forbid-fires-on-fenced-row" 1 "Truly-manual row forbids impl_model:" "" "---
+impl_model: sonnet
+---
+$FF_REAL
+\`\`\`
+| # | What to verify | Test type | Timing | Test file / location |
+$FF_MANUAL
+\`\`\`
+"
+fi
+[ "${TCP_ONLY:-}" != fencefollowup ] || h_done
 
 # Gate 13 (impl_model <-> matrix consistency, assert block further below)
 # requires a deliberate `impl_model:` marker whenever the matrix has zero
@@ -1115,6 +1350,26 @@ h_shard_take && {
         h_pass "gate-V-fenced-wider-header-first"
     else
         h_fail "gate-V-fenced-wider-header-first" "no [V] structural-pipes violation"
+    fi
+}
+# A fenced 5-column example header (no PR column) before the real 6-column
+# matrix with a trailing PR column must not lower the header width: the legal
+# 7-pipe CLI row stays clean.
+h_shard_take && {
+    f="$TMP/gate-V-fenced-narrower-header-first.md"
+    printf '%s\n' "$FM" "sonnet-recipe: gate-V fenced-header fixture; anchor not under test." "" \
+        "## Verification Matrix" "" \
+        '```text' \
+        "| # | What to verify | Test type | Timing | Test file / location |" \
+        '```' "" \
+        "| # | What to verify | Test type | Timing | Test file / location | PR |" \
+        "|---|---|---|---|---|---|" \
+        "| 1 | cell under test | CLI-executable | post-impl | grep -c a x.txt | #1 |" > "$f"
+    _vout=$("$GUARD" "$f" 2>&1 || true)
+    if grep -q '^\[V\]' <<< "$_vout"; then
+        h_fail "gate-V-fenced-narrower-header-first" "unexpected [V] line: $(grep '^\[V\]' <<< "$_vout")"
+    else
+        h_pass "gate-V-fenced-narrower-header-first"
     fi
 }
 fi

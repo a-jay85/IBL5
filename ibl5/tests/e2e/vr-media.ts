@@ -295,7 +295,9 @@ export async function recordMotion(
     ]).finally(() => clearTimeout(timer));
 
     const windowMs = MOTION_WINDOW_MS[o.kind];
-    const t0 = Date.now() / 1000;
+    // Chrome's frame clock can run a few ms ahead of Node's. Every frame received
+    // so far predates the action, so t0 is never earlier than the newest of them.
+    const t0 = Math.max(Date.now() / 1000, ...frames.map((f) => f.ts));
     if (o.kind === 'load') await page.goto(o.url, { waitUntil: 'commit' });
     else if (o.kind === 'hover') await page.locator(target).first().hover();
     else await page.locator(target).first().click();

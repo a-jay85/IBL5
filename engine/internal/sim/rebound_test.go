@@ -92,6 +92,50 @@ func TestLeagueReboundBaseline_AllZeroRatings(t *testing.T) {
 	}
 }
 
+// TestLeagueReboundRates_Switch covers when the per-48 rebound rates turn on:
+// only with both league ORB/48 and DRB/48 above 0. The baseline then comes
+// from the league rates, and reboundRating weighs DB8 or DC0, with 0 for a
+// player that has no composites. Without them the rating stand-in holds.
+func TestLeagueReboundRates_Switch(t *testing.T) {
+	for _, lr := range []*bundle.LeagueRate48{nil, {ORB: 3.8}, {DRB: 7.7}} {
+		b := richBundle()
+		b.LeagueRate48 = lr
+		if hasLeagueReboundRates(b) {
+			t.Errorf("league rates %+v: hasLeagueReboundRates true, want false", lr)
+		}
+		if got := leagueReboundBaseline(b); math.Abs(got-20.0/55.0*100) > 1e-9 {
+			t.Errorf("league rates %+v: baseline %v, want the rating share %v", lr, got, 20.0/55.0*100)
+		}
+	}
+	b := richBundle()
+	b.LeagueRate48 = &bundle.LeagueRate48{ORB: 4, DRB: 6}
+	if !hasLeagueReboundRates(b) {
+		t.Fatal("hasLeagueReboundRates false with both league rates set")
+	}
+	if got := leagueReboundBaseline(b); got != 40 {
+		t.Errorf("baseline %v, want 4/(6+4)×100 = 40", got)
+	}
+
+	rated := oc(slotPG, bundle.Player{PID: 1, ORB: 6, DRB: 9, Composites: true, DB8: 2.5, DC0: 7.25})
+	bare := oc(slotSG, bundle.Player{PID: 2, ORB: 6, DRB: 9})
+	for _, tc := range []struct {
+		p                  onCourt
+		offensive, perGame bool
+		want               float64
+	}{
+		{rated, true, true, 2.5},
+		{rated, false, true, 7.25},
+		{bare, true, true, 0},
+		{bare, false, true, 0},
+		{rated, true, false, 6},
+		{rated, false, false, 9},
+	} {
+		if got := reboundRating(tc.p, tc.offensive, tc.perGame); got != tc.want {
+			t.Errorf("pid %d offensive %v perGame %v: rating %v, want %v", tc.p.PID, tc.offensive, tc.perGame, got, tc.want)
+		}
+	}
+}
+
 // --- matrix #20: defender weighting, OREB floor/ceil, rebounder weighting --
 
 func TestOrebProbability_FloorCeilEqual(t *testing.T) {

@@ -187,10 +187,15 @@ type Player struct {
 	//
 	// D70 = FTA·S/MIN×48 with S = (PF48·5 − TOV48·0.5)/(FTA48·5) over the league table
 	// DB8 = int(f×ORB)/MIN×48
+	// DC0 = (int(f×REB) − int(f×ORB))/MIN×48
 	// D90 = D88 − D88/(D70+D88)·DB8·(D88/(DB8+D88)·0.5 + 0.25)
+	//
+	// DB8 and DC0 are the offensive and defensive rebound rates the team
+	// rebound pick and the rebounder pick weigh (sim/rebound.go reboundRating).
 	Composites bool    `json:"composites,omitempty"`
 	D70        float64 `json:"d70,omitempty"`
 	DB8        float64 `json:"db8,omitempty"`
+	DC0        float64 `json:"dc0,omitempty"`
 	D78        float64 `json:"d78,omitempty"`
 	D90        float64 `json:"d90,omitempty"`
 	// DefAST48 is the defender's f-projected assists-per-48-min career rate
@@ -290,12 +295,17 @@ type Bundle struct {
 }
 
 // LeagueRate48 is the league per-48-player-minute rate row set: PF/48, TOV/48,
-// FTA/48 and total FGA/48 (3GA+2PA, CEngine+0x6668).
+// FTA/48 and total FGA/48 (3GA+2PA, CEngine+0x6668). ORB and DRB are the
+// league ORB/48 and DRB/48 (Σ(REB−ORB)), CEngine+0x6818 and +0x6848, which the
+// team rebound pick turns into its baseline. A bundle built before they were
+// added leaves them 0, and the sim keeps its rating stand-in.
 type LeagueRate48 struct {
 	PF  float64 `json:"pf48"`
 	TOV float64 `json:"tov48"`
 	FTA float64 `json:"fta48"`
 	FGA float64 `json:"fga48"`
+	ORB float64 `json:"orb48,omitempty"`
+	DRB float64 `json:"drb48,omitempty"`
 }
 
 // Validation errors surfaced at the contract boundary.

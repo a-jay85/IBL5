@@ -49,8 +49,9 @@ type pl0041Out struct {
 // The capture's in carries no per-player rebound rate and none of the player
 // stats behind it. The rates show up only as out.per_player. So the test feeds
 // them in as the weights (the offensive rate on an offensive board, the
-// defensive rate otherwise) and cannot check them. reboundRating, the engine's
-// source for those rates, stays a stand-in.
+// defensive rate otherwise) and cannot check them here. They are the same
+// per-48 rates the team rebound pick weighs, which the pl-0012 tests pin to
+// the bundle's DB8 and DC0 (reboundRating).
 //
 // Coverage asserts hold that the capture has offensive boards, defensive
 // boards, and boards where a negative energy pulls the clamp below 1. No

@@ -68,6 +68,8 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	visitor.drbRate, visitor.astRate = teamRates(b, g.VisitorTeamID)
 	home.drbRate, home.astRate = teamRates(b, g.HomeTeamID)
 	visitor.team, home.team = teamOf(b, g.VisitorTeamID), teamOf(b, g.HomeTeamID)
+	visitor.reboundRates = hasLeagueReboundRates(b)
+	home.reboundRates = visitor.reboundRates
 
 	gs := &gameState{rng: r, gameType: g.GameType, freeze: opts.Freeze, accum: opts.Accum, branchB: opts.BranchBAccum, gateCont: opts.GateCont, fastClass: opts.FastClassAccum, threePtDiag: opts.ThreePtDiag, outcomeDiag: opts.OutcomeDiag}
 	// The L1 gate-1 baseline is league-constant, so resolve it ONCE per game. The live

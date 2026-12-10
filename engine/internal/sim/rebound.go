@@ -131,9 +131,8 @@ func orebProbability(off, def float64) float64 {
 // ADDITIVE-CENTERING, not a multiplicative neutral constant — it sets the sign
 // threshold of adv (which sqrt branch fires) and shifts P by ~0.005 per baseline
 // point — so a wrong baseline biases the discriminator, hence it is computed from the
-// bundle's ratings (not hardcoded) and swept in the archive instrument. The exact
-// runtime value is loader-populated and unpinned in the static decompile; an x32dbg
-// breakpoint on FUN_004e22a0 dumping local_c/local_14/the roll is the fallback.
+// bundle (not hardcoded) and swept in the archive instrument. The pl-0012 capture pins
+// it as the league ORB/48 and DRB/48 share (leagueReboundBaseline).
 func gate1Probability(off, def, baseline float64) float64 {
 	_, value := reboundTeamValue(off, def, baseline)
 	p := value / 100
@@ -226,12 +225,16 @@ func offenseWinsBoard(roll, value float64) bool {
 }
 
 // leagueReboundBaseline is gate-1's baseline term: the league offensive-rebound
-// share × 100, leagueORB/(leagueORB+leagueDRB) × 100, where leagueORB/leagueDRB are
-// the mean floor1(ORB)/floor1(DRB) across EVERY player in the bundle. Because it is a
-// SHARE, the mean-vs-sum scale cancels — faithful to +0x6818/+0x6848 being league
-// baselines. An all-zero-rated bundle (or an empty one) returns the neutral 50.0
-// (a 50% share), with no divide-by-zero.
+// share × 100. A bundle that carries the league ORB/48 and DRB/48 rates
+// (hasLeagueReboundRates) feeds them to reboundBaseline; the pl-0012 capture
+// pins that baseline bit for bit. Otherwise it falls back to the share of the
+// mean floor1(ORB)/floor1(DRB) ratings across every player in the bundle,
+// where the mean-vs-sum scale cancels. An all-zero-rated bundle (or an empty
+// one) returns the neutral 50.0 (a 50% share), with no divide-by-zero.
 func leagueReboundBaseline(b bundle.Bundle) float64 {
+	if hasLeagueReboundRates(b) {
+		return reboundBaseline(b.LeagueRate48.ORB, b.LeagueRate48.DRB)
+	}
 	var sumORB, sumDRB float64
 	for _, p := range b.Players {
 		sumORB += floor1(p.ORB)
@@ -244,33 +247,49 @@ func leagueReboundBaseline(b bundle.Bundle) float64 {
 	return reboundBaseline(sumORB, sumDRB)
 }
 
+// hasLeagueReboundRates reports whether the bundle carries the league ORB/48
+// and DRB/48 rates backup.ToBundle builds from the .plr. When it does, both
+// rebound picks weigh each player's per-48 rebound rates (reboundRating) and
+// the team pick's baseline comes from the league rates. A hand-built bundle,
+// or one assembled before the rates existed, keeps the rating stand-ins.
+func hasLeagueReboundRates(b bundle.Bundle) bool {
+	return b.LeagueRate48 != nil && b.LeagueRate48.ORB > 0 && b.LeagueRate48.DRB > 0
+}
+
 // teamReboundStrength is reboundTeamSum over a team's on-court five, by slot,
-// with each player's live energy. It weighs the offensive-rebound rating on the
-// offensive glass and the defensive one otherwise. The rating is the same
-// stand-in reboundRating documents: JSB weighs a per-game double whose source
-// is still open.
+// with each player's live energy. It weighs the offensive-rebound rate on the
+// offensive glass and the defensive one otherwise (reboundRating).
 func teamReboundStrength(t *teamState, offensive bool) float64 {
 	var ratings, energies [5]float64
 	for _, p := range t.players {
 		if p.slot < slotPG || p.slot > slotC {
 			continue
 		}
-		ratings[p.slot-1] = reboundRating(p, offensive)
+		ratings[p.slot-1] = reboundRating(p, offensive, t.reboundRates)
 		energies[p.slot-1] = float64(p.energy)
 	}
 	sum, _ := reboundTeamSum(ratings, energies)
 	return sum
 }
 
-// reboundRating is the per-slot rebound rate the rebounder pick weighs: the ORB
-// rating on an offensive board and the DRB rating on a defensive one, floored
-// at 1. It is a stand-in. JSB weighs a per-game double copied from the player
-// record, and the pl-0025 capture shows the five-slot totals are not whole
-// numbers (20.847, 42.014, 46.119), so the integer rating is not the true
-// source. Per-48 real-life ORB, DRB and REB rates over every five-man subset
-// of each team in a week-replay day-1 .plr match none of those totals either,
-// so the source stays open.
-func reboundRating(p onCourt, offensive bool) float64 {
+// reboundRating is the per-slot rebound rate both rebound picks weigh. With
+// perGame set (the bundle carries the league rebound rates) it is the
+// player's Confidence-projected season rate: DB8, the ORB/MIN×48, on an
+// offensive board and DC0, the (REB − ORB)/MIN×48, on a defensive one. The
+// pl-0012 capture pins both rates bit for bit for every player in it, and the
+// pl-0041 rebounder capture logs the same values. A player with no real-life
+// minutes has no composites and weighs 0. Without perGame it is the ORB or DRB
+// rating floored at 1, the stand-in hand-built bundles keep.
+func reboundRating(p onCourt, offensive, perGame bool) float64 {
+	if perGame {
+		if !p.Composites {
+			return 0
+		}
+		if offensive {
+			return p.DB8
+		}
+		return p.DC0
+	}
 	if offensive {
 		return floor1(p.ORB)
 	}
@@ -303,7 +322,7 @@ func reboundWeights(t *teamState, offensive bool) [6]float64 {
 		if p.slot < slotPG || p.slot > slotC {
 			continue
 		}
-		rates[p.slot-1] = reboundRating(p, offensive)
+		rates[p.slot-1] = reboundRating(p, offensive, t.reboundRates)
 		energies[p.slot-1] = float64(p.energy)
 	}
 	return rebounderCum(rates, energies)

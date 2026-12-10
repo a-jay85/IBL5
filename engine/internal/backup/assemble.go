@@ -91,8 +91,12 @@ func j18Eligible(p PlrPlayer) bool {
 		p.RealLifeMIN > 2*p.RealLifeGP
 }
 
-// computeLeagueRate48 assembles the league PF/TOV/FTA/FGA per-48-player-minute
-// rates over the j18Eligible population (C+0x6668 is total FGA/48, 3GA+2PA).
+// computeLeagueRate48 assembles the league PF/TOV/FTA/FGA/ORB/DRB
+// per-48-player-minute rates over the j18Eligible population (C+0x6668 is
+// total FGA/48, 3GA+2PA; ORB and DRB are C+0x6818 and C+0x6848, the team
+// rebound pick's league terms). The pl-0012 capture pins ORB and DRB bit for
+// bit; on that .plr the ungated computeLeagueNonMatchedParams population gives
+// the same two values, so the capture does not settle which population JSB sums.
 // Sums stay integers; each rate is float64(sumX)/float64(sumMIN)*48 in that
 // order, which reproduces the J18 reader's pins to every digit. Returns nil
 // when no eligible player has minutes.
@@ -104,7 +108,7 @@ func computeLeagueRate48(players []PlrPlayer) *bundle.LeagueRate48 {
 // leagueRate48Stats is computeLeagueRate48 plus the population size and ΣMIN
 // the calibration gate prints.
 func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
-	var n, sumPF, sumTOV, sumFTA, sumFGA, sumMIN int
+	var n, sumPF, sumTOV, sumFTA, sumFGA, sumORB, sumDRB, sumMIN int
 	for _, p := range players {
 		if !j18Eligible(p) {
 			continue
@@ -114,6 +118,8 @@ func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
 		sumTOV += p.RealLifeTVR
 		sumFTA += p.RealLifeFTA
 		sumFGA += p.RealLifeFGA
+		sumORB += p.RealLifeORB
+		sumDRB += p.RealLifeREB - p.RealLifeORB
 		sumMIN += p.RealLifeMIN
 	}
 	if sumMIN == 0 {
@@ -125,6 +131,8 @@ func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
 		TOV: rate(sumTOV),
 		FTA: rate(sumFTA),
 		FGA: rate(sumFGA),
+		ORB: rate(sumORB),
+		DRB: rate(sumDRB),
 	}, n, sumMIN
 }
 
@@ -600,13 +608,14 @@ func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
 }
 
 // applyFirstPass copies the first-pass block fields the sim reads onto the
-// bundle player. DefAST48 is the block's +0xDC8, the projected AST/MIN×48 that
-// the matched matchupQuality term reads (pl-0016's fdc8 matches it bit for
-// bit); it replaces the raw AST/MIN×48 toBundlePlayer set.
+// bundle player. DB8 and DC0 are the rebound rates both rebound picks weigh.
+// DefAST48 is the block's +0xDC8, the projected AST/MIN×48 that the matched
+// matchupQuality term reads (pl-0016's fdc8 matches it bit for bit); it
+// replaces the raw AST/MIN×48 toBundlePlayer set.
 func applyFirstPass(bp *bundle.Player, c seasonComposites) {
 	bp.D64 = int(c.D64)
 	bp.Composites = true
-	bp.D70, bp.DB8, bp.D78, bp.D90 = c.D70, c.DB8, c.D78, c.D90
+	bp.D70, bp.DB8, bp.DC0, bp.D78, bp.D90 = c.D70, c.DB8, c.DC0, c.D78, c.D90
 	bp.DefAST48 = c.DC8
 }
 

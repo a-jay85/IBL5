@@ -74,6 +74,10 @@ type teamState struct {
 	minutes map[int]float64
 	injured map[int]bool
 	fouls   map[int]int
+	// reboundRates is set when the bundle carries the league rebound rates
+	// (hasLeagueReboundRates); both rebound picks then weigh each player's
+	// per-48 rebound rates instead of the rating stand-in (reboundRating).
+	reboundRates bool
 	// teamFouls is the JSB 5.60 per-period team-foul count of fouls this team
 	// committed (J27). Zero at game start; playPeriod resets it every period.
 	teamFouls int

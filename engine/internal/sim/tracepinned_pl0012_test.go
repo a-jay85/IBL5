@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/jsbtrace"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
@@ -179,6 +180,117 @@ func TestTracePinnedPl0012TeamPick(t *testing.T) {
 	}
 	if posAdv == 0 || nonPosAdv == 0 {
 		t.Fatalf("advantage above 0 in %d records and at or below 0 in %d, want both", posAdv, nonPosAdv)
+	}
+	if sideWins == 0 || otherWins == 0 {
+		t.Fatalf("asking team won %d boards and the other team %d, want both", sideWins, otherWins)
+	}
+}
+
+// pl0012LiveIn is the part of a capture input the live-path test reads: the
+// two lineups by PID, each slot's rating and raw energy, and the league terms.
+type pl0012LiveIn struct {
+	pl0012In
+	OffPids   []int     `json:"off_pids"`
+	DefPids   []int     `json:"def_pids"`
+	OffRating []float64 `json:"off_rating"`
+	DefRating []float64 `json:"def_rating"`
+}
+
+// pl0012Rates collects each player's offensive rate (logged when the player's
+// team holds the offense) and defensive rate (logged when it defends). A
+// player logged with two different values on the same side fails the test.
+func pl0012Rates(t *testing.T, recs []pl0012LiveIn) (orb, drb map[int]float64) {
+	t.Helper()
+	orb, drb = map[int]float64{}, map[int]float64{}
+	put := func(m map[int]float64, rec, pid int, v float64) {
+		if old, ok := m[pid]; ok && old != v {
+			t.Fatalf("record %d pid %d: rate %v, an earlier record logged %v", rec, pid, v, old)
+		}
+		m[pid] = v
+	}
+	for i, in := range recs {
+		for s := 0; s < 5; s++ {
+			put(orb, i, in.OffPids[s], in.OffRating[s])
+			put(drb, i, in.DefPids[s], in.DefRating[s])
+		}
+	}
+	return orb, drb
+}
+
+// pl0012Team builds a team's on-court five by slot from the capture: each
+// player carries its DB8 and DC0 rates and its raw energy, the way the live
+// game hands them to the rebound picks.
+func pl0012Team(pids []int, energies []float64, orb, drb map[int]float64, rates bool) *teamState {
+	tm := &teamState{reboundRates: rates}
+	for s, pid := range pids {
+		p := bundle.Player{PID: pid, Composites: true, DB8: orb[pid], DC0: drb[pid], ORB: 1, DRB: 1}
+		tm.players = append(tm.players, onCourt{Player: p, slot: s + 1, energy: int(energies[s])})
+	}
+	return tm
+}
+
+// TestTracePinnedPl0012LiveStrength replays every capture record through the
+// path the live game takes. Each player's rebound rates are the ones the
+// capture logs for that PID, so every record's ratings must agree with every
+// other record's (TestTracePinnedPl0012ReboundRates in internal/backup pins
+// those rates to the bundle's DB8 and DC0). The bundle carries the captured
+// league ORB/48 and DRB/48, so hasLeagueReboundRates turns the per-48 rates
+// on. Per record the test asserts, with exact equality, both
+// teamReboundStrength sums, the leagueReboundBaseline value and advantage
+// through reboundTeamValue, and the winning team from the raw draw.
+func TestTracePinnedPl0012LiveStrength(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0012.jsonl")
+	if len(c.Records) == 0 {
+		t.Fatal("capture holds no records")
+	}
+	recs := make([]pl0012LiveIn, len(c.Records))
+	outs := make([]pl0012Out, len(c.Records))
+	for i, raw := range c.Records {
+		in, out, err := decodePl0012Record(raw.In, raw.Out)
+		if err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+		recs[i].pl0012In, outs[i] = in, out
+		if err := json.Unmarshal(raw.In, &recs[i]); err != nil {
+			t.Fatalf("record %d: decode in: %v", i, err)
+		}
+		if len(recs[i].OffPids) != 5 || len(recs[i].DefPids) != 5 || len(recs[i].OffRating) != 5 || len(recs[i].DefRating) != 5 {
+			t.Fatalf("record %d: capture in lacks a lineup PID or slot rating; port blocked", i)
+		}
+	}
+	orb, drb := pl0012Rates(t, recs)
+
+	var sideWins, otherWins int
+	for i, in := range recs {
+		out := outs[i]
+		b := bundle.Bundle{LeagueRate48: &bundle.LeagueRate48{ORB: *in.LeagueO, DRB: *in.LeagueD}}
+		rates := hasLeagueReboundRates(b)
+		if !rates {
+			t.Fatalf("record %d: hasLeagueReboundRates false for league terms %v, %v", i, *in.LeagueO, *in.LeagueD)
+		}
+		off := teamReboundStrength(pl0012Team(in.OffPids, in.OffEnergy, orb, drb, rates), true)
+		def := teamReboundStrength(pl0012Team(in.DefPids, in.DefEnergy, orb, drb, rates), false)
+		if off != *out.OffSum || def != *out.DefSum {
+			t.Fatalf("record %d: strengths %v, %v, capture %v, %v", i, off, def, *out.OffSum, *out.DefSum)
+		}
+		adv, value := reboundTeamValue(off, def, leagueReboundBaseline(b))
+		if adv != *out.Adv || value != *out.Value {
+			t.Fatalf("record %d: advantage %v, value %v, capture %v, %v", i, adv, value, *out.Adv, *out.Value)
+		}
+		r, err := rng.NewReplay(in.Rand)
+		if err != nil {
+			t.Fatalf("record %d: replay: %v", i, err)
+		}
+		ret := *in.Other
+		if offenseWinsBoard(reboundTeamRollDraw(r), value) {
+			ret = *in.Side
+			sideWins++
+		} else {
+			otherWins++
+		}
+		if ret != *out.Ret {
+			t.Fatalf("record %d: ret %d, capture %d", i, ret, *out.Ret)
+		}
 	}
 	if sideWins == 0 || otherWins == 0 {
 		t.Fatalf("asking team won %d boards and the other team %d, want both", sideWins, otherWins)

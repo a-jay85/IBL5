@@ -32,11 +32,15 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
     private const SIGN_RULE = "`retired` = 0 AND `ordinal` > " . JsbConstants::WAIVERS_ORDINAL
         . " AND `name` != '(no starter)'";
 
-    /** Offseason add-list rule (League::getFreeAgentsResult()). */
-    private const SIGN_RULE_OFFSEASON = "`retired` = 0 AND CASE COALESCE(`cy`, 0) + 1"
+    /**
+     * Offseason add-list rule (League::getFreeAgentsResult()): free agents, plus
+     * waived players even when they still hold next-season salary.
+     */
+    private const SIGN_RULE_OFFSEASON = "`retired` = 0 AND ((CASE COALESCE(`cy`, 0) + 1"
         . " WHEN 1 THEN `salary_yr1` WHEN 2 THEN `salary_yr2` WHEN 3 THEN `salary_yr3`"
         . " WHEN 4 THEN `salary_yr4` WHEN 5 THEN `salary_yr5` WHEN 6 THEN `salary_yr6`"
-        . " ELSE 0 END = 0";
+        . " ELSE 0 END = 0)"
+        . " OR (`ordinal` > " . JsbConstants::WAIVERS_ORDINAL . " AND `name` != '(no starter)'))";
 
     /**
      * Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('db').

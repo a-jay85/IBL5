@@ -8,7 +8,11 @@ use PHPUnit\Framework\Attributes\Group;
 
 use FreeAgency\Admin\FreeAgencyAdminRepository;
 use FreeAgency\DayAlreadyProcessedException;
+use FreeAgency\FreeAgencyCapCalculator;
 use League\LeagueContext;
+use Season\Season;
+use Team\Team;
+use Team\TeamQueryRepository;
 
 /**
  * Verifies the FA-admin signing orchestration: ibl_plr mutation and
@@ -389,7 +393,105 @@ class FreeAgencyAdminAssignTest extends DatabaseTestCase
         self::assertSame(0, $this->countStories($newsTitle), 'no news story may be written');
     }
 
+    public function testSigningWaivedFreeAgentGivesRosterOrdinal(): void
+    {
+        $this->insertWaivedFreeAgent(200000201);
+
+        $this->signToTeamOne([200000201]);
+
+        self::assertSame(['teamid' => 1, 'ordinal' => 800], $this->fetchTeamAndOrdinal(200000201));
+    }
+
+    public function testSignedFreeAgentAppearsInTeamDropList(): void
+    {
+        $this->insertWaivedFreeAgent(200000202);
+
+        $this->signToTeamOne([200000202]);
+
+        $offseasonSeason = self::createStub(Season::class);
+        $offseasonSeason->method('isOffseasonPhase')->willReturn(true);
+        $dropList = (new TeamQueryRepository($this->db))->getHealthyAndInjuredPlayersOrderedByName(1, $offseasonSeason);
+
+        self::assertContains(200000202, array_column($dropList, 'pid'));
+    }
+
+    public function testSignedFreeAgentCountsInCapCalculatorRoster(): void
+    {
+        $this->insertWaivedFreeAgent(200000203);
+        $spotsBefore = $this->openRosterSpotsForTeamOne();
+
+        $this->signToTeamOne([200000203]);
+
+        self::assertSame($spotsBefore - 1, $this->openRosterSpotsForTeamOne());
+    }
+
+    public function testSigningPlayerAlreadyOnRosterKeepsHisOrdinal(): void
+    {
+        $this->insertTestPlayer(200000204, 'FA Ordinal Mid', ['teamid' => 2, 'ordinal' => 42]);
+        $this->insertTestPlayer(200000205, 'FA Ordinal Edge', ['teamid' => 2, 'ordinal' => 960]);
+
+        $this->signToTeamOne([200000204, 200000205]);
+
+        self::assertSame(['teamid' => 1, 'ordinal' => 42], $this->fetchTeamAndOrdinal(200000204));
+        self::assertSame(['teamid' => 1, 'ordinal' => 960], $this->fetchTeamAndOrdinal(200000205));
+    }
+
     // ---- helpers -------------------------------------------------------------
+
+    private function insertWaivedFreeAgent(int $pid): void
+    {
+        $this->insertTestPlayer($pid, 'FA Ordinal Waived', [
+            'teamid' => 0, 'ordinal' => 1000, 'cy' => 0, 'salary_yr1' => 0, 'salary_yr2' => 0,
+        ]);
+    }
+
+    /**
+     * @param list<int> $pids
+     */
+    private function signToTeamOne(array $pids): void
+    {
+        $signings = [];
+        foreach ($pids as $pid) {
+            $payload = $this->signingPayload($pid, 1, 'Metros');
+            $payload['offerYears'] = 2;
+            $payload['offers']['offer3'] = 0;
+            $signings[] = $payload;
+        }
+
+        $this->repo->executeSigningsTransactionally(2, $signings, 'FA ordinal test', '', '');
+    }
+
+    /**
+     * @return array{teamid: int, ordinal: int}
+     */
+    private function fetchTeamAndOrdinal(int $pid): array
+    {
+        $stmt = $this->db->prepare('SELECT teamid, ordinal FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        self::assertNotNull($row);
+
+        return ['teamid' => (int) $row['teamid'], 'ordinal' => (int) $row['ordinal']];
+    }
+
+    private function openRosterSpotsForTeamOne(): int
+    {
+        $team = self::createStub(Team::class);
+        $team->name = 'Metros';
+        $team->teamid = 1;
+
+        $calculator = new FreeAgencyCapCalculator(
+            $this->db,
+            $team,
+            self::createStub(Season::class),
+            new TeamQueryRepository($this->db)
+        );
+
+        return $calculator->calculateTeamCapMetrics()['rosterSpots'][0];
+    }
 
     /**
      * @return array{playerId: int, teamId: int, teamName: string, offers: array{offer1: int, offer2: int, offer3: int, offer4: int, offer5: int, offer6: int}, offerYears: int, usedMle: bool, usedLle: bool}

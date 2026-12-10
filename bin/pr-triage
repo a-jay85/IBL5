@@ -327,16 +327,16 @@ card_failing_tests() {
     local -a entries=()
     local reports="" have_report=0 fetched=0 shown="" st job link rt rn run job_id log line kept total
     local -a lines=() hits=() pick=()
-    local in_env exit_at start
-    if jq -e -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
+    local in_env exit_at start bot_reports
+    # The bot's e2e-report comments, oldest first. Only the bot's login counts.
+    bot_reports="$(jq -c -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
             | select(.user.login == $author)
-            | select((.body // "") | contains("<!-- e2e-report")) ] | length > 0' \
-            >/dev/null 2>&1 <<< "$comments"; then have_report=1; fi
+            | select((.body // "") | contains("<!-- e2e-report")) ]' \
+            <<< "$comments" 2>/dev/null)" || bot_reports="[]"
+    [ -n "$bot_reports" ] || bot_reports="[]"
+    if jq -e 'length > 0' >/dev/null 2>&1 <<< "$bot_reports"; then have_report=1; fi
     # shellcheck disable=SC2016  # awk program, not shell
-    reports="$(jq -r -s --arg author "$CARD_E2E_REPORT_AUTHOR" '[ .[][]?
-            | select(.user.login == $author)
-            | select((.body // "") | contains("<!-- e2e-report")) ] | reverse
-            | .[].body' <<< "$comments" 2>/dev/null \
+    reports="$(jq -r 'reverse | .[].body' <<< "$bot_reports" 2>/dev/null \
         | awk -v max="$CARD_REPORT_NAMES_MAX" '
 /^### / { t = $0; sub(/^### /, "", t); sub(/ — .*/, "", t); seen_t = (t in done); done[t] = 1; n = 0; inside = 0
           if (!seen_t && $0 ~ / — Report not found/) print t "\tno report (report not found)"; next }

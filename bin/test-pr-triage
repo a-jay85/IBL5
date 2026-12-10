@@ -1538,7 +1538,7 @@ kf_checks 358 "Shell harness=failure=7031"
     printf '%s^[[36;1msudo apt-get install -y zsh^[[0m\n' "$p"   # the text form real gh logs carry
     printf '%sshell: /usr/bin/bash -e {0}\n' "$p"
     printf '%senv:\n' "$p"
-    printf '%s  IBL5_TEST_MARIADB_IMAGE: mariadb:10.11\n' "$p"
+    printf '%s  IBL5_TEST_MARIADB_IMAGE: ghcr.io/a-jay85/mirror/mariadb:10.11\n' "$p"
     printf '%s  HARNESS_SELECTED:  ALL \n' "$p"
     for i in 1 2 3 4 5 6; do printf '%sGet:%d https://packages.example/x InRelease\n' "$p" "$i"; done
     printf "%sE: Package 'zsh' has no installation candidate\n" "$p"

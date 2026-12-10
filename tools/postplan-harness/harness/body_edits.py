@@ -58,6 +58,61 @@ def protected_spans(body: str) -> list[tuple[int, int]] | None:
     return sorted(spans)
 
 
+CI_OWNED_BLOCKS = ("vr-new-screens", "vr-manual-shots")
+
+
+def _ci_block_span(body: str, name: str) -> tuple[int, int] | None | bool:
+    """(start, end) of the one `name` block, None when absent, False when unbalanced."""
+    begins = list(re.finditer(r"<!--\s*" + re.escape(name) + r":begin\s*-->", body))
+    ends = list(re.finditer(r"<!--\s*" + re.escape(name) + r":end\s*-->", body))
+    if not begins and not ends:
+        return None
+    if len(begins) != 1 or len(ends) != 1 or ends[0].start() < begins[0].end():
+        return False
+    return begins[0].start(), ends[0].end()
+
+
+def _strip_span(body: str, span: tuple[int, int]) -> str:
+    prefix, rest = body[:span[0]], body[span[1]:]
+    if rest.strip() == "":
+        return prefix.rstrip()
+    return prefix + re.sub(r"^(?:\r?\n){1,2}", "", rest)
+
+
+def _insert_ci_block(body: str, name: str, block: str) -> str:
+    if name == "vr-new-screens":
+        return block + "\n\n" + body
+    manual = _MANUAL_RE.search(body)
+    if manual is not None:
+        following = _NEXT_H2_RE.search(body, manual.end())
+        if following is not None:
+            return body[:following.start()] + block + "\n\n" + body[following.start():]
+    return body.rstrip() + "\n\n" + block + "\n"
+
+
+def carry_ci_blocks(outgoing: str, live: str) -> str:
+    """Make each CI-owned block in `outgoing` equal the live body's copy."""
+    spans = [(name, _ci_block_span(outgoing, name), _ci_block_span(live, name))
+             for name in CI_OWNED_BLOCKS]
+    if any(o is False or l is False for _, o, l in spans):
+        return outgoing
+    out = outgoing
+    for name, _, _ in spans:
+        o = _ci_block_span(out, name)
+        l = _ci_block_span(live, name)
+        live_text = live[l[0]:l[1]] if l else None
+        out_text = out[o[0]:o[1]] if o else None
+        if live_text == out_text:
+            continue
+        if live_text is None:
+            out = _strip_span(out, o)
+        elif out_text is None:
+            out = _insert_ci_block(out, name, live_text)
+        else:
+            out = out[:o[0]] + live_text + out[o[1]:]
+    return out
+
+
 def mask_machine_blocks(body: str) -> str:
     """The body with every machine-owned span replaced by MASK."""
     out: list[str] = []

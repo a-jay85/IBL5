@@ -655,6 +655,7 @@ if [ "$STAGE" = "pre-push" ]; then
     # Advisory path-gated (rows 12-13)
     run_filtered_step "check-hot-files"  advisory "hotfiles" "$BIN/check-hot-files" --pr
     run_filtered_step "check-orphan-css" advisory "orphancss" "$BIN/check-orphan-css"
+    run_filtered_step "test-check-missing-style" advisory "missingstyle" "$BIN/test-check-missing-style"
 
     # Reviewer eval: corpus blame check (hard) and the score-owed note
     # (advisory, needs a PR body), mirroring the two workflow steps. Each

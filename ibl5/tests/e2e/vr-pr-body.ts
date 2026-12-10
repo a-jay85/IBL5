@@ -9,6 +9,7 @@
 // module-grouping / localeCompare / title-sort pattern (renderModuleSection).
 import type { Viewport } from './vr-manifest';
 import { STALE_BANNER_MARKER, staleBannerLine } from './vr-refresh';
+import { manualRowMarkup, type ManualRowResult } from './vr-manual-rows';
 
 export type LeanCell = { module: string; viewport: Viewport; title: string };
 
@@ -17,6 +18,11 @@ export const PR_BODY_MARKER_END = '<!-- vr-new-screens:end -->';
 
 export const AGENT_SHOTS_BEGIN = '<!-- vr-agent-shots:begin -->';
 export const AGENT_SHOTS_END = '<!-- vr-agent-shots:end -->';
+
+// CI-owned block of manual-row screenshots. It opens with its own H2 and sits right
+// after `## Manual Testing`, so post-plan's rebuilds of that section never touch it.
+export const MANUAL_SHOTS_BEGIN = '<!-- vr-manual-shots:begin -->';
+export const MANUAL_SHOTS_END = '<!-- vr-manual-shots:end -->';
 
 // Leaves ~25K of GitHub's 65,536-char PR-body limit for the human body.
 export const MAX_CHANGED_SPOTS = 40;
@@ -82,6 +88,7 @@ export function extractAgentShots(body: string): string {
   return block.slice(begin, end + AGENT_SHOTS_END.length);
 }
 
+const MANUAL_TESTING_HEADING = '## Manual Testing';
 const AGENT_SHOT_ENTRY_END = '<!-- /vr-agent-shot -->';
 const AGENT_SHOT_ENTRY_RE = /<!-- vr-agent-shot:([a-z0-9-]+) -->/g;
 
@@ -392,4 +399,76 @@ export function spliceBody(currentBody: string, section: string): string {
     if (piece !== '') after.push(piece);
   }
   return [before, section, after.join('\n\n')].filter((p) => p !== '').join('\n\n');
+}
+
+// Maps each manual row's `label=` to its `**Row N**` number, read from the
+// `- [ ] **Row N** — … vr: label=…` checklist bullets. The first occurrence wins.
+export function manualRowNumbers(body: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const line of (body ?? '').split('\n')) {
+    const m = /^\s*-\s*\[[ xX]\]\s*\*\*Row (\d+)\*\*.*?\blabel=([a-z0-9-]+)/.exec(line);
+    if (m !== null && !out.has(m[2])) out.set(m[2], Number(m[1]));
+  }
+  return out;
+}
+
+// The heading must not start with `Manual`, so no post-plan parser keyed on
+// `## Manual` can match it. The block holds no `- [ ]` bullet and no `vr:` text,
+// so parseManualBullets never re-reads it as a row.
+export function buildManualShotsBlock(
+  rows: ManualRowResult[],
+  pagesUrl: string,
+  rowNumbers: Map<string, number>,
+  headSha: string
+): string {
+  if (rows.length === 0) return '';
+  const keyed = rows.map((row, i) => ({ row, i, n: rowNumbers.get(row.label) }));
+  keyed.sort((a, b) => {
+    if (a.n === undefined && b.n === undefined) return a.i - b.i;
+    if (a.n === undefined) return 1;
+    if (b.n === undefined) return -1;
+    return a.n - b.n || a.i - b.i;
+  });
+  const lines = [
+    MANUAL_SHOTS_BEGIN,
+    '## Screenshots for the Manual Testing rows',
+    '',
+    `Shot at \`${headSha.slice(0, 7)}\`. [Full gallery](${pagesUrl})`,
+    '',
+  ];
+  for (const { row, n } of keyed) {
+    lines.push(n === undefined ? `### \`${row.label}\`` : `### Row ${n} · \`${row.label}\``, '');
+    lines.push(manualRowMarkup(row, pagesUrl), '');
+  }
+  lines.push(MANUAL_SHOTS_END);
+  return lines.join('\n');
+}
+
+// Removes the block (begin through end, plus one following blank line). An
+// unterminated begin marker leaves the body unchanged (fail safe).
+function stripManualShots(body: string): string {
+  const start = body.indexOf(MANUAL_SHOTS_BEGIN);
+  if (start === -1) return body;
+  const close = body.indexOf(MANUAL_SHOTS_END, start + MANUAL_SHOTS_BEGIN.length);
+  if (close === -1) return body;
+  const prefix = body.slice(0, start);
+  const rest = body.slice(close + MANUAL_SHOTS_END.length);
+  if (rest.trim() === '') return prefix.replace(/\s+$/, '');
+  return prefix + rest.replace(/^(\r?\n){1,2}/, '');
+}
+
+// Strip-then-insert, like upsertAgentShots. Inserts before the first H2 after
+// `## Manual Testing`; with no later H2, or no such section, appends at the end.
+export function upsertManualShots(body: string, block: string): string {
+  const base = stripManualShots(body);
+  if (block === '') return base;
+  const lines = base.split('\n');
+  const at = lines.findIndex((l) => l.startsWith(MANUAL_TESTING_HEADING));
+  if (at !== -1) {
+    const next = lines.findIndex((l, i) => i > at && l.startsWith('## '));
+    if (next !== -1) {
+      return [...lines.slice(0, next), `${block}\n`, ...lines.slice(next)].join('\n');
+    }
+  }
+  return `${base.replace(/\s+$/, '')}\n\n${block}\n`;
 }

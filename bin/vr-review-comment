@@ -27,6 +27,10 @@
 //   --compose-manual=DIR      with --manual-gallery: write <label>.side/.stack.png
 //                             composites into DIR for rows with an ok before,
 //                             mark them `composed` in the JSON, exit.
+//   --update-pr-body-manual=N with --manual-gallery, --pages-url and --head-sha:
+//                             splice the `vr-manual-shots` block (one picture per
+//                             manual row) into PR #N's body right after
+//                             `## Manual Testing`, then exit.
 //
 // Usage:
 //   bin/vr-review-comment --gallery=ibl5/vr-gallery.json --coverage=coverage.json \
@@ -60,6 +64,9 @@ const {
   agentShotUrl,
   buildAgentShotEntry,
   upsertAgentShots,
+  manualRowNumbers,
+  buildManualShotsBlock,
+  upsertManualShots,
 } = await import(resolve(ibl5Dir, 'tests/e2e/vr-pr-body.ts'));
 const { cropPair, composePair, focusPair } = await import(resolve(ibl5Dir, 'tests/e2e/vr-crop-png.ts'));
 const { regionLabel } = await import(resolve(ibl5Dir, 'tests/e2e/vr-crop.ts'));
@@ -74,7 +81,8 @@ const USAGE =
   '   or: bin/vr-review-comment --publish-agent-shots=N --agent-shots=PATH [--sha=SHA] [--dry-run] [--body-file-in=PATH]\n' +
   '   or: bin/vr-review-comment --manual-rows-from-pr=N [--out-json=PATH] [--body-file-in=PATH]\n' +
   '   or: bin/vr-review-comment --manual-gallery=PATH --pages-url=URL [--out=PATH]\n' +
-  '   or: bin/vr-review-comment --manual-gallery=PATH --compose-manual=DIR';
+  '   or: bin/vr-review-comment --manual-gallery=PATH --compose-manual=DIR\n' +
+  '   or: bin/vr-review-comment --manual-gallery=PATH --pages-url=URL --head-sha=SHA --update-pr-body-manual=N [--dry-run] [--body-file-in=PATH]';
 
 let galleryPath: string | null = null;
 let coveragePath: string | null = null;
@@ -83,6 +91,7 @@ let outPath: string | null = null;
 let copyDest: string | null = null;
 let rendersDir = 'ibl5/vr-gallery';
 let updatePr: string | null = null;
+let updatePrManual: string | null = null;
 let dryRun = false;
 let bodyFileIn: string | null = null;
 let manualRowsFromPr: string | null = null;
@@ -117,6 +126,8 @@ for (const arg of process.argv.slice(2)) {
   else if (arg.startsWith('--sha=')) shotSha = arg.slice('--sha='.length);
   else if (arg.startsWith('--renders-dir=')) rendersDir = arg.slice('--renders-dir='.length);
   else if (arg.startsWith('--update-pr-body=')) updatePr = arg.slice('--update-pr-body='.length);
+  else if (arg.startsWith('--update-pr-body-manual='))
+    updatePrManual = arg.slice('--update-pr-body-manual='.length);
   else if (arg === '--dry-run') dryRun = true;
   else if (arg.startsWith('--body-file-in=')) bodyFileIn = arg.slice('--body-file-in='.length);
   else if (arg.startsWith('--manual-rows-from-pr='))
@@ -453,6 +464,70 @@ if (composeManual !== null) {
   }
   writeFileSync(manualGallery, JSON.stringify(file, null, 2) + '\n');
   process.stdout.write(`vr-review-comment: composed ${n} manual before/after pair(s)\n`);
+  process.exit(0);
+}
+
+// Update-body-manual mode — splice the `vr-manual-shots` block (one picture per
+// manual-row shot) into PR #N's body right after `## Manual Testing`, then exit.
+// A missing or unreadable rows file keeps the block an earlier run published; a
+// rows file with zero rows removes it. Needs no gallery JSON.
+if (updatePrManual !== null) {
+  if (manualGallery === null || pagesUrl === null || headSha === '') {
+    process.stderr.write(`--update-pr-body-manual needs --manual-gallery, --pages-url and --head-sha\n${USAGE}\n`);
+    process.exit(2);
+  }
+  if (!existsSync(manualGallery)) {
+    process.stdout.write('vr-review-comment: no manual rows file; leaving the PR body untouched\n');
+    process.exit(0);
+  }
+  let manualRows: ManualRowResult[];
+  try {
+    const parsed = JSON.parse(readFileSync(manualGallery, 'utf-8'));
+    manualRows = Array.isArray(parsed) ? parsed : (parsed.results ?? parsed.rows ?? []);
+  } catch {
+    process.stderr.write(`vr-review-comment: cannot read ${manualGallery}; leaving the PR body untouched\n`);
+    process.exit(0);
+  }
+  // The extract step writes rows with no `status`; only the capture spec adds one.
+  // When capture died before recording any, keep the block an earlier run published.
+  if (manualRows.length > 0 && manualRows.every((r) => r.status === undefined)) {
+    process.stdout.write('vr-review-comment: no manual row has a capture status; leaving the PR body untouched\n');
+    process.exit(0);
+  }
+  const readManualBody = (): string =>
+    normalizeBody(
+      dryRun
+        ? bodyFileIn !== null && existsSync(bodyFileIn)
+          ? readFileSync(bodyFileIn, 'utf-8')
+          : ''
+        : execFileSync('gh', ['pr', 'view', updatePrManual as string, '--json', 'body', '-q', '.body'], {
+            encoding: 'utf-8',
+          })
+    );
+  const buildManualBody = (body: string): string =>
+    upsertManualShots(
+      body,
+      buildManualShotsBlock(manualRows, pagesUrl as string, manualRowNumbers(body), headSha)
+    );
+  if (dryRun) {
+    process.stdout.write(buildManualBody(readManualBody()) + '\n');
+    process.exit(0);
+  }
+  const firstOkRow = manualRows.find((r) => r.status === 'ok');
+  if (firstOkRow !== undefined) {
+    const live = await waitForFirstScreen(manualShotUrl(pagesUrl, firstOkRow.label));
+    if (!live) process.stderr.write('vr-review-comment: manual shot URL not live yet; editing anyway\n');
+  }
+  // Read the body only after the poll so an edit made during the wait is not overwritten.
+  const curManual = readManualBody();
+  const nextManual = buildManualBody(curManual);
+  if (nextManual === curManual) {
+    process.stdout.write('vr-review-comment: PR body already current; no edit\n');
+    process.exit(0);
+  }
+  const manualTmp = resolve(process.cwd(), 'vr-pr-body-manual.tmp.md');
+  writeFileSync(manualTmp, nextManual + '\n');
+  execFileSync('gh', ['pr', 'edit', updatePrManual, '--body-file', manualTmp], { stdio: 'inherit' });
   process.exit(0);
 }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -111,5 +111,99 @@ describe('vr-review-comment --update-pr-body input guard', () => {
     expect(res.stdout).not.toContain(OLD_PAIR);
     expect(res.stdout).toContain('Human text stays here.');
     expect(res.stderr).not.toContain(SKIP_LINE);
+  });
+});
+
+describe('vr-review-comment --update-pr-body-manual', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'vr-update-body-manual-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function runManual(args: string[]): { stdout: string; stderr: string; status: number | null } {
+    const res = spawnSync('bun', [script, ...args], {
+      cwd: repoRoot,
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { stdout: res.stdout, stderr: res.stderr, status: res.status };
+  }
+
+  it('update-pr-body-manual dry-run splices the block and keeps vr-new-screens', () => {
+    const fixture = readFileSync(
+      join(repoRoot, 'ibl5/tests/ts-unit/fixtures/vr-pr-body/multi-block-human.md'),
+      'utf-8',
+    );
+    const newScreens =
+      `${PR_BODY_MARKER_BEGIN}\n\n### New · standings\n\n![standings](${OLD_PAIR})\n${PR_BODY_MARKER_END}`;
+    const body =
+      `${newScreens}\n\n${fixture}\n\n## Manual Testing\n\n` +
+      '- [ ] **Row 1** (Truly-manual): header looks right. label=team-header; vr: label=team-header\n\n## Notes\n\nTail.\n';
+    const bodyIn = join(dir, 'body-in.md');
+    const rows = join(dir, 'rows.json');
+    writeFileSync(bodyIn, body);
+    writeFileSync(
+      rows,
+      JSON.stringify({ rows: [{ label: 'team-header', row: 'vr: label=team-header', status: 'ok' }] }),
+    );
+    const res = runManual([
+      `--manual-gallery=${rows}`,
+      `--pages-url=${PAGES_URL}`,
+      '--head-sha=0000000000000000000000000000000000000000',
+      '--update-pr-body-manual=1',
+      '--dry-run',
+      `--body-file-in=${bodyIn}`,
+    ]);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('<!-- vr-manual-shots:begin -->');
+    expect(res.stdout).toContain(newScreens);
+    expect(res.stdout.indexOf('<!-- vr-manual-shots:begin -->')).toBeGreaterThan(
+      res.stdout.indexOf('## Manual Testing'),
+    );
+  });
+
+  it('update-pr-body-manual without --manual-gallery exits 2', () => {
+    const res = runManual([
+      `--pages-url=${PAGES_URL}`,
+      '--head-sha=0000000000000000000000000000000000000000',
+      '--update-pr-body-manual=1',
+      '--dry-run',
+    ]);
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain(
+      '--update-pr-body-manual needs --manual-gallery, --pages-url and --head-sha',
+    );
+  });
+
+  it('update-pr-body-manual with a missing rows file leaves the body alone', () => {
+    const res = runManual([
+      `--manual-gallery=${join(dir, 'nope.json')}`,
+      `--pages-url=${PAGES_URL}`,
+      '--head-sha=0000000000000000000000000000000000000000',
+      '--update-pr-body-manual=1',
+      '--dry-run',
+    ]);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('leaving the PR body untouched');
+  });
+
+  it('update-pr-body-manual with rows that carry no capture status leaves the body alone', () => {
+    const rows = join(dir, 'rows.json');
+    writeFileSync(rows, JSON.stringify({ rows: [{ label: 'team-header', row: 'vr: label=team-header' }] }));
+    const res = runManual([
+      `--manual-gallery=${rows}`,
+      `--pages-url=${PAGES_URL}`,
+      '--head-sha=0000000000000000000000000000000000000000',
+      '--update-pr-body-manual=1',
+      '--dry-run',
+    ]);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('no manual row has a capture status');
+    expect(res.stdout).not.toContain('undefined');
   });
 });

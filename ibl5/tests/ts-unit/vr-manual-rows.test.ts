@@ -75,6 +75,37 @@ describe('parseVrCell', () => {
     expect(r).toEqual({ ok: false, error: 'unknown key: labl' });
   });
 
+  it('parses a hover clause', () => {
+    const r = parseVrCell(
+      'vr: label=nav; role=anon; url=index.php; anchor=nav; hover=.nav-dropdown > a'
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.row.hover).toBe('.nav-dropdown > a');
+  });
+
+  it('rejects an empty hover', () => {
+    const r = parseVrCell('vr: label=nav; role=anon; url=index.php; hover=');
+    expect(r).toEqual({ ok: false, error: 'empty value for key: hover' });
+  });
+
+  it('rejects a duplicate hover', () => {
+    const r = parseVrCell('vr: label=nav; role=anon; url=index.php; hover=.a; hover=.b');
+    expect(r).toEqual({ ok: false, error: 'duplicate key: hover' });
+  });
+
+  it('rejects the near-miss key hovers', () => {
+    const r = parseVrCell('vr: label=nav; role=anon; url=index.php; hovers=.x');
+    expect(r).toEqual({ ok: false, error: 'unknown key: hovers' });
+  });
+
+  it('omits hover when the cell has none', () => {
+    const r = parseVrCell(FULL_CELL);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect('hover' in r.row).toBe(false);
+  });
+
   it('rejects a bad role', () => {
     const r = parseVrCell('vr: label=home; role=owner; url=index.php');
     expect(r).toEqual({ ok: false, error: 'bad role: owner' });

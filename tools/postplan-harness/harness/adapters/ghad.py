@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 from .. import body_cap, followcap, netretry
+from ..body_edits import carry_ci_blocks
 from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, neutralize_html_comments,
                       reviewed_head_marker,
                       render_body, visible_right_lines)
@@ -684,6 +685,12 @@ class LiveGh(RecordingGh):
         self.record("pr_reply_thread", pr=pr, comment_id=int(comment_id), body=body[:2000])
 
     def pr_edit_body(self, pr: int, body: str) -> None:
+        try:
+            live = self.pr_body_fresh()
+        except Exception:  # live read failed: write what the caller built
+            live = None
+        if live is not None:
+            body = carry_ci_blocks(body, live)
         sent = self._fit_body(body, "pr_edit_body")
         self._gh("pr", "edit", str(pr), "--body", sent)
         self._body_override = sent

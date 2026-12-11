@@ -971,6 +971,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     # --- compute signals ---
     changed_paths="$(printf '%s' "$files" | jq -r '.[].path')"
     clearance="$(pr_manual_testing_clearance "$body" "$changed_paths")"  # files-json-ok: new-path-only list on purpose; a renamed-away spec is no test evidence (armable.py evaluate condition 1)
+    mt_reason="$(pr_manual_testing_hold_reason "$body" "$changed_paths")"  # files-json-ok: same new-path-only list as the clearance line above
     # The UI floor and the golden hold need the REST file list: only it carries
     # a rename's old path (`gh pr list --json files` drops it and caps at 100).
     # A failed read passes "" and both predicates fail closed.
@@ -1144,7 +1145,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             if [ "$stuck_author" != "$ME" ]; then
                 stuck_extra="opened by ${stuck_author}"$'\n'"$stuck_extra"
             fi
-            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$mt_reason"; \
                 hp_required_reasons "$ctx_states" human-signoff; \
                 hp_sticky_held_reasons "$sticky" "$comments_status"; \
                 printf '%s\n' "$stuck_extra")"
@@ -1184,7 +1185,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         # and the line says the read failed.
         held_extra=""
         if [ "$comments_status" = "failed" ]; then held_extra="could not read PR comments"; fi
-        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$mt_reason"; \
             hp_sticky_held_reasons "$sticky" "$comments_status"; \
             printf '%s\n' "$held_extra")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"

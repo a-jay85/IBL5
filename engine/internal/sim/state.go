@@ -128,7 +128,10 @@ type gameState struct {
 	gameType bundle.GameType // read-only; gates playoff (net×1.25, fast-break special_sub). Never serialized.
 	period   int             // 1-based; 1..4 regulation, 5+ overtime
 	clock    int             // seconds remaining in the current period
-	events   []result.Event
+	// periodEnded is JSB's flag +0x4c79: a clock step ran out the period, so
+	// period and clock already read the next one.
+	periodEnded bool
+	events      []result.Event
 
 	// ftMissRebound is true when the last free throw of the most recent foul
 	// missed. resolveFoulAt clears it on every foul and freeThrows sets it, so
@@ -194,11 +197,6 @@ type gameState struct {
 	// late (lateLead), so the next clock step is redrawn by lateLeadStep.
 	// Whoever takes that step clears it.
 	lateLeadRedraw bool
-
-	// periodRolled reports that the current trip ran the clock out mid-trip and
-	// already reads the next period (putbackClock). The trip ends its period,
-	// and playPeriod clears it.
-	periodRolled bool
 
 	// transitions counts fast-break possessions that actually fired this game
 	// (the opening roll passed). It is internal observability for tests;
@@ -274,32 +272,24 @@ type gameState struct {
 	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)
 }
 
-// emit logs one event. A trip that rolled the period (periodRolled) still
-// belongs to the old one: JSB adds up a quarter's points after the trip ends.
+// emit appends e to the game's event stream.
+//
+// Once the period has rolled (periodEnded), events still belong to the period
+// that just ended and carry it at clock 0. That covers the rest of a trip after
+// a mid-trip roll, since JSB writes a period's points when the trip is over, and
+// the period-end sweep's substitutions after any roll.
 func (g *gameState) emit(e result.Event) {
-	if g.periodRolled && e.Period == g.period {
+	if g.periodEnded {
 		e.Period, e.Clock = g.period-1, 0
 	}
 	g.events = append(g.events, e)
 }
 
-// putbackClock takes a kept offensive board's step off the clock. When the step
-// runs the clock out in periods 1 to 3, JSB starts the next period right there,
-// in the middle of the trip: the trip plays on at 720 seconds of the new
-// period, and its closing step comes off that clock. After period 4 the clock
-// stays at 1 second instead (gameClock.advanceClock).
-func (g *gameState) putbackClock(step int) {
-	g.clock -= step
-	if g.clock > 0 {
-		return
-	}
-	if g.period >= regulationPeriods {
-		g.clock = 1
-		return
-	}
-	g.period++
-	g.clock = quarterSeconds
-	g.periodRolled = true
+// spendClock takes step seconds off the game clock (gameClock.spend).
+func (g *gameState) spendClock(step int, putback bool) {
+	c := gameClock{period: g.period, clock: g.clock, periodEnded: g.periodEnded}
+	c.spend(step, putback)
+	g.period, g.clock, g.periodEnded = c.period, c.clock, c.periodEnded
 }
 
 // shotBaselineOrFallback returns the per-game league 2PA/48 shot baseline, or

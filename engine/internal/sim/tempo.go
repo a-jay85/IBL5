@@ -248,11 +248,9 @@ type gameClock struct {
 // It returns the step it took. The routine never reads or writes the fast-break
 // flag, so the step class depends only on putback and code.
 //
-// The game loop does not call this yet. It draws the half-court and push steps
-// through the same helpers and runs periods itself. reboundTail draws the
-// quick-putback step with the same bound, and gameState.putbackClock runs the
-// period roll and the undo for a trip that keeps the ball. The game loop sets
-// its own forceRedraw as gs.lateLeadRedraw.
+// The game loop does not call this whole routine. It draws its steps through the
+// same helpers, reboundTail draws the quick-putback step with the same bound,
+// and lateLeadStep redraws either one. Both then go through spend.
 func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG) int {
 	var step int
 	switch {
@@ -267,14 +265,18 @@ func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG)
 		step = lateLeadStep(r)
 		c.forceRedraw = false
 	}
+	c.spend(step, putback)
+	return step
+}
+
+// spend takes step seconds off the clock and rolls the period when the clock
+// reaches zero or below. It is the part of the possession-clock update that
+// comes after the step draw, and every step of a game goes through it.
+func (c *gameClock) spend(step int, putback bool) {
 	c.clock -= step
 	if c.clock < 1 {
 		c.period++
-		if c.period <= regulationPeriods {
-			c.clock = quarterSeconds
-		} else {
-			c.clock = otSeconds
-		}
+		c.clock = periodStartSeconds(c.period)
 		c.periodEnded = true
 	}
 	if putback && c.period > regulationPeriods && c.clock == otSeconds {
@@ -282,5 +284,4 @@ func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG)
 		c.period--
 		c.clock = 1
 	}
-	return step
 }

@@ -866,11 +866,11 @@ fi
 # ===========================================================================
 if [ "$PLATFORM" != "Darwin" ]; then
     echo ""
-    echo "SKIP: cases 1, 2, 3, 5, 7, 8, 9, 11, 12, 17, 18b (run loop) need macOS: bin/automouse/run calls caffeinate, BSD mktemp, stat -f and BSD date. macOS coverage for them comes from running bin/test-automouse-single locally on a Mac (there is no macOS CI job). Platform: $PLATFORM."
+    echo "SKIP: cases 1, 2, 3, 5, 7, 8, 9, 11, 12, 17, 18b, L1-L2 and LD1-LD5 (run loop) need macOS: bin/automouse/run calls caffeinate, BSD mktemp, stat -f and BSD date. macOS coverage for them comes from running bin/test-automouse-single locally on a Mac (there is no macOS CI job). Platform: $PLATFORM."
     if [ "$H_FAIL" -ne 0 ]; then
         echo "RESULT: FAILED"
     else
-        echo "RESULT: cases 4, 6, 10, 13, 14, 15, 16 and 18 passed; cases 1, 2, 3, 5, 7, 8, 9, 11, 12, 17, 18b skipped"
+        echo "RESULT: cases 4, 6, 10, 13, 14, 15, 16 and 18 passed; cases 1, 2, 3, 5, 7, 8, 9, 11, 12, 17, 18b, L1-L2 and LD1-LD5 skipped"
     fi
     [ "$H_FAIL" -eq 0 ] || exit 1
     exit 0
@@ -1283,6 +1283,97 @@ want "L2 log skips impl" "$L2_LOG" "Handoff exists — skipping impl, proceeding
 check_absent "L2 impl never ran" "$ROOT/l-claude-calls"
 check "L2 post-plan ran exactly once" test "$(wc -l < "$ROOT/l-pp-calls" 2>/dev/null | tr -d ' ')" = 1
 check_present "L2 plan completed" "$NDIR/done/plan-defer.md"
+
+# Cases LD1-LD4 — a plan with its own impl_minutes above the 1h default defers
+# (no attempt, no claude call, moved to the queue front) when the run has less than
+# its cap left, and never defers on a fresh run, with a handoff, or at the default cap.
+seed_long_plan() {
+    local slug="$1" mins="$2"
+    if [ -n "$mins" ]; then
+        printf -- '---\nimpl_model: sonnet\nimpl_minutes: %s\n---\n\n# %s\n' "$mins" "$slug" > "$PDIR/$slug.md"
+    else
+        printf -- '---\nimpl_model: sonnet\n---\n\n# %s\n' "$slug" > "$PDIR/$slug.md"
+    fi
+    ln -s "$PDIR/$slug.md" "$NDIR/queue/$slug.md"
+}
+
+echo "--- case LD1: long plan with too little run left defers to the queue front ---"
+reset_state; rm -f "$ROOT/l-claude-calls" "$ROOT/l-pp-calls"
+rm -f "$ROOT/dm-calls"
+seed_plan plan-ld-first
+seed_long_plan plan-ld-long 120
+l_runner ld 's/^MAX_ELAPSED=17100/MAX_ELAPSED=5000/'
+check "LD1 runner copy carries MAX_ELAPSED=5000" grep -q '^MAX_ELAPSED=5000 ' "$ROOT/run-ld"
+PLANS_DIR="$PDIR" "$ROOT/run-ld" plan plan-ld-long > "$ROOT/run.out" 2>&1 || true
+LD1_LOG=$(cat "$NDIR"/logs/*.log 2>/dev/null)
+want "LD1 log names the deferral" "$LD1_LOG" "Long plan deferred: plan-ld-long.md needs a 120m impl phase"
+check_absent "LD1 claude never ran" "$ROOT/l-claude-calls"
+assert_queued "LD1 plan still queued" "$NDIR/queue" plan-ld-long
+check_absent "LD1 no attempts file" "$NDIR/queue/plan-ld-long.md.attempts"
+check_absent "LD1 claim lock released" "$NDIR/queue/plan-ld-long.md.lock"
+check_absent "LD1 no handoff" "$NDIR/handoff/plan-ld-long.md.json"
+LD1_FIRST=""
+for e in "$NDIR"/queue/*.md; do LD1_FIRST=$(basename "$e"); break; done
+check "LD1 deferred plan sits first in the queue" test "$LD1_FIRST" = "010-plan-ld-long.md"
+check "LD1 no owner message sent" test ! -s "$ROOT/dm-calls"
+
+echo "--- case LD2: the same plan on a fresh run is never deferred ---"
+reset_state; rm -f "$ROOT/l-claude-calls" "$ROOT/l-pp-calls"
+seed_long_plan plan-ld-long 120
+l_runner ld2
+PLANS_DIR="$PDIR" "$ROOT/run-ld2" plan plan-ld-long > "$ROOT/run.out" 2>&1 || true
+LD2_LOG=$(cat "$NDIR"/logs/*.log 2>/dev/null)
+check "LD2 no deferral line" test -z "$(grep -F 'Long plan deferred' <<<"$LD2_LOG")"
+check "LD2 impl ran" test -e "$ROOT/l-claude-calls"
+check_present "LD2 plan completed" "$NDIR/done/plan-ld-long.md"
+
+echo "--- case LD3: a long plan that already has a handoff is not deferred ---"
+reset_state; rm -f "$ROOT/l-claude-calls" "$ROOT/l-pp-calls"
+seed_long_plan plan-ld-long 120
+printf '{"branch":"x","plan":"plan-ld-long.md","worktree":"%s"}\n' "$ROOT/wt" > "$NDIR/handoff/plan-ld-long.md.json"
+l_runner ld3 's/^MAX_ELAPSED=17100/MAX_ELAPSED=5000/'
+PLANS_DIR="$PDIR" "$ROOT/run-ld3" plan plan-ld-long > "$ROOT/run.out" 2>&1 || true
+LD3_LOG=$(cat "$NDIR"/logs/*.log 2>/dev/null)
+check "LD3 no deferral line" test -z "$(grep -F 'Long plan deferred' <<<"$LD3_LOG")"
+check_absent "LD3 impl never ran" "$ROOT/l-claude-calls"
+check "LD3 post-plan ran" test -e "$ROOT/l-pp-calls"
+
+echo "--- case LD4: a default-cap plan is never deferred, however little is left ---"
+reset_state; rm -f "$ROOT/l-claude-calls" "$ROOT/l-pp-calls"
+seed_long_plan plan-ld-plain ""
+l_runner ld4 's/^MAX_ELAPSED=17100/MAX_ELAPSED=5000/'
+PLANS_DIR="$PDIR" "$ROOT/run-ld4" plan plan-ld-plain > "$ROOT/run.out" 2>&1 || true
+LD4_LOG=$(cat "$NDIR"/logs/*.log 2>/dev/null)
+check "LD4 no deferral line" test -z "$(grep -F 'Long plan deferred' <<<"$LD4_LOG")"
+check "LD4 impl ran" test -e "$ROOT/l-claude-calls"
+
+# Case LD5 — the impl session stops with no handoff while its long job is still
+# running: the attempt is refunded (twice at most, the third counts) and the plan
+# waits for the next run. Control first: no job running counts the attempt.
+echo "--- case LD5: a stop with a long job still running is refunded ---"
+reset_state; rm -f "$ROOT/l-claude-calls" "$ROOT/l-pp-calls"
+export IBL5_LONG_JOB_DIR="$ROOT/ljobs"
+seed_long_plan plan-ld-job 120
+cp "$LSTUB/claude" "$LSTUB/claude.orig"
+sed '/handoff/d' "$LSTUB/claude.orig" > "$LSTUB/claude"
+l_runner ld5 's/^MIN_VIABLE_SECS=[0-9]*/MIN_VIABLE_SECS=0/'
+PLANS_DIR="$PDIR" "$ROOT/run-ld5" plan plan-ld-job > "$ROOT/run.out" 2>&1 || true
+check "LD5 control: no job, attempt counted" test "$(cat "$NDIR/queue/plan-ld-job.md.attempts" 2>/dev/null)" = 1
+rm -f "$NDIR"/queue/plan-ld-job.md.* "$NDIR"/logs/*.log
+"$REPO/bin/long-job" start plan-ld-job-rec -- sleep 300 >/dev/null
+for ld5_n in 1 2; do
+    PLANS_DIR="$PDIR" "$ROOT/run-ld5" plan plan-ld-job > "$ROOT/run.out" 2>&1 || true
+    check_absent "LD5 run $ld5_n: no attempt counted" "$NDIR/queue/plan-ld-job.md.attempts"
+    check_absent "LD5 run $ld5_n: no failure report" "$NDIR/queue/plan-ld-job.md.failure"
+done
+assert_queued "LD5 plan still queued" "$NDIR/queue" plan-ld-job
+want "LD5 log names the running job" "$(cat "$NDIR"/logs/*.log 2>/dev/null)" "with its bin/long-job still running"
+PLANS_DIR="$PDIR" "$ROOT/run-ld5" plan plan-ld-job > "$ROOT/run.out" 2>&1 || true
+check "LD5 run 3: refund budget spent, attempt counted" test "$(cat "$NDIR/queue/plan-ld-job.md.attempts" 2>/dev/null)" = 1
+check "LD5 prompt-impl names the job prefix the runner looks for" grep -qF '`<plan-slug>` is exactly `${PLAN_FILE%.md}`' "$REPO/bin/automouse/prompt-impl"
+kill "$(sed -n 1p "$IBL5_LONG_JOB_DIR/plan-ld-job-rec.pid")" 2>/dev/null
+mv "$LSTUB/claude.orig" "$LSTUB/claude"
+unset IBL5_LONG_JOB_DIR
 
 # ===========================================================================
 echo ""

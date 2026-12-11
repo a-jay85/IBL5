@@ -339,4 +339,38 @@ else
     echo "$s6_bad"
 fi
 
+# --- Long-plan deferral (impl_minutes) --------------------------------------
+# long_plan_must_defer <cap> <remaining> defers only a plan whose own cap exceeds
+# the MAX_IMPL_SECS default AND that has less than that cap left in the run.
+for fn in long_plan_must_defer plan_impl_cap_secs; do
+    FN_SRC="$(extract_fn "$fn")"
+    if [ -z "$FN_SRC" ]; then h_fail "could not extract $fn from $RUNNER"; else eval "$FN_SRC"; fi
+done
+MAX_IMPL_SECS=""; MAX_IMPL_SECS_LONG=""
+eval "$(grep -m1 '^MAX_IMPL_SECS=' "$RUNNER" | sed 's/#.*//')"
+eval "$(grep -m1 '^MAX_IMPL_SECS_LONG=' "$RUNNER" | sed 's/#.*//')"
+assert_defer() {
+    local name="$1" cap="$2" rem="$3" want="$4" got=no-defer
+    if long_plan_must_defer "$cap" "$rem"; then got=defer; fi
+    if [ "$got" = "$want" ]; then h_pass "$name ($got)"; else h_fail "$name" "expected $want, got $got (cap=$cap remaining=$rem)"; fi
+}
+assert_defer "ld1-default-cap-never-defers"      "$MAX_IMPL_SECS" 100 no-defer
+assert_defer "ld2-long-cap-short-remaining"      7200 7199 defer
+assert_defer "ld3-long-cap-exactly-enough"       7200 7200 no-defer
+assert_defer "ld4-fresh-run-max-cap"             "$MAX_IMPL_SECS_LONG" 17100 no-defer
+assert_defer "ld5-max-cap-late-in-run"           "$MAX_IMPL_SECS_LONG" 10799 defer
+assert_defer "ld6-just-over-default-cap"         $(( MAX_IMPL_SECS + 60 )) 3600 defer
+
+LDTMP="$(mktemp -d)"
+printf -- '---\nimpl_model: opus\nimpl_minutes: 120\n---\n' > "$LDTMP/long.md"
+printf -- '---\nimpl_model: opus\n---\n' > "$LDTMP/plain.md"
+printf -- '---\nimpl_minutes: 500\n---\n' > "$LDTMP/bad.md"
+LOG="$LDTMP/log"; : > "$LOG"
+cd "$SCRIPT_DIR/.." || exit 1
+if [ "$(plan_impl_cap_secs "$LDTMP/long.md")" = 7200 ]; then h_pass "ld7-cap-from-impl-minutes"; else h_fail "ld7-cap-from-impl-minutes"; fi
+if [ "$(plan_impl_cap_secs "$LDTMP/plain.md")" = "$MAX_IMPL_SECS" ]; then h_pass "ld8-absent-is-default"; else h_fail "ld8-absent-is-default"; fi
+if ld9=$(plan_impl_cap_secs "$LDTMP/bad.md"); then h_fail "ld9-bad-value-returns-1" "got rc 0: $ld9"; else h_pass "ld9-bad-value-returns-1"; fi
+if [ -z "$ld9" ] && grep -q 'Unusable impl_minutes' "$LOG"; then h_pass "ld9b-bad-value-logged-stdout-empty"; else h_fail "ld9b-bad-value-logged-stdout-empty"; fi
+rm -rf "$LDTMP"
+
 h_done

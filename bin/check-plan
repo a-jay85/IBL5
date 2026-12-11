@@ -58,6 +58,8 @@
 #                              bin/lib/plan-model-consistency so the two call
 #                              sites cannot drift — see that script for the
 #                              full rule table.
+#  IM  impl_minutes — the line-1 `impl_minutes:` value, when present, must be an
+#                     integer 60..180 (bin/lib/plan-impl-minutes); absent means 60.
 #
 # Two parts of /plan's Step 4 are DELIBERATELY left in /plan as Opus judgment,
 # because a sweep over the real plan corpus proved them not false-positive-free:
@@ -1041,6 +1043,18 @@ GATE13_MSG=$("$SCRIPT_DIR/lib/plan-model-consistency" "$PLAN_FILE")
 GATE13_RC=$?
 if [ "$GATE13_RC" -eq 1 ]; then
     viol "[13] ${GATE13_MSG}"
+fi
+
+# ---------------------------------------------------------------------------
+# Gate [IM]: impl_minutes value usable.
+# ---------------------------------------------------------------------------
+# bin/lib/plan-impl-minutes reads the line-1 `impl_minutes:` (absent -> 60) and
+# rejects anything but an integer 60..180 with one stderr line. bin/automouse/run
+# would otherwise fall back to the 1h cap and kill a long job; fail the plan here.
+if IM_MSG=$("$SCRIPT_DIR/lib/plan-impl-minutes" "$PLAN_FILE" 2>&1 >/dev/null); then
+    :
+else
+    viol "[IM] ${IM_MSG} — fix the line-1 frontmatter \`impl_minutes:\`"
 fi
 
 # ---------------------------------------------------------------------------

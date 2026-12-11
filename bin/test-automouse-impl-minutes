@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-automouse-impl-minutes — regression test for bin/lib/plan-impl-minutes.
+#
+# Pins: absent/blank -> 60; 60..180 accepted; out-of-range and non-integer
+# rejected with one stderr line and empty stdout; line-1 anchoring (a body
+# example never selects); CRLF, quotes and trailing comments tolerated.
+#
+# Run: bin/test-automouse-impl-minutes  (exit 0 = all pass, 1 = a case failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+HELPER="$SCRIPT_DIR/lib/plan-impl-minutes"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+# assert <name> <expected> <plan-body>
+assert() {
+    local name=$1 want=$2 body=$3 f="$TMP/$1.md" got err
+    printf '%s\n' "$body" > "$f"
+    got=$("$HELPER" "$f" 2>"$TMP/err"); rc=$?
+    err=$(cat "$TMP/err")
+    if [ "$rc" -ne 0 ] || [ "$got" != "$want" ] || [ -n "$err" ]; then
+        h_fail "$name" "expected '$want' rc 0, got '$got' rc $rc stderr '$err'"
+    else
+        h_pass "$name ($got)"
+    fi
+}
+
+# assert_reject <name> <body>
+assert_reject() {
+    local name=$1 body=$2 f="$TMP/$1.md" out err rc
+    printf '%s\n' "$body" > "$f"
+    out=$("$HELPER" "$f" 2>"$TMP/err"); rc=$?
+    err=$(cat "$TMP/err")
+    if [ "$rc" -ne 1 ]; then h_fail "$name" "expected rc 1, got $rc"; return; fi
+    if [ -n "$out" ]; then h_fail "$name" "stdout must be empty, got: $out"; return; fi
+    if [ "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" != 1 ] || [ -z "$err" ]; then
+        h_fail "$name" "stderr must be exactly one line, got: $err"; return
+    fi
+    h_pass "$name (rejected: $err)"
+}
+
+assert "m1-absent-key"      60  $'---\nimpl_model: opus\n---\n# Plan'
+assert "m2-blank"           60  $'---\nimpl_minutes:\n---\n# Plan'
+assert "m3-no-frontmatter"  60  $'# Plan\nbody'
+assert "m4-min"             60  $'---\nimpl_minutes: 60\n---'
+assert "m5-mid"             120 $'---\nimpl_minutes: 120\n---'
+assert "m6-max"             180 $'---\nimpl_minutes: 180\n---'
+assert "m7-whitespace"      90  $'---\nimpl_minutes:    90   \n---'
+assert "m8-quoted"          75  $'---\nimpl_minutes: "75"\n---'
+assert "m9-single-quoted"   75  $'---\nimpl_minutes: \'75\'\n---'
+assert "m10-comment"        100 $'---\nimpl_minutes: 100 # JSB VM recording\n---'
+assert "m11-comment-only"   60  $'---\nimpl_minutes: # later\n---'
+assert "m12-crlf"           120 $'---\r\nimpl_minutes: 120\r\n---\r\n# Plan'
+assert "m13-footgun-body"   60  $'# Plan\nimpl_minutes: 150\n'
+assert "m14-after-block"    60  $'---\nimpl_model: opus\n---\nimpl_minutes: 150\n'
+
+assert_reject "r1-below"     $'---\nimpl_minutes: 59\n---'
+assert_reject "r2-above"     $'---\nimpl_minutes: 181\n---'
+assert_reject "r3-text"      $'---\nimpl_minutes: long\n---'
+assert_reject "r4-decimal"   $'---\nimpl_minutes: 90.5\n---'
+assert_reject "r5-negative"  $'---\nimpl_minutes: -90\n---'
+assert_reject "r6-zero"      $'---\nimpl_minutes: 0\n---'
+assert_reject "r7-huge"      $'---\nimpl_minutes: 99999999999999999999\n---'
+assert_reject "r8-unit"      $'---\nimpl_minutes: 90m\n---'
+
+h_done

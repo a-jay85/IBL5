@@ -16,6 +16,12 @@ const FILES: Record<string, { body: string; type: string }> = {
   '/v/changed/a.1.after.png': { body: svg(200, 100, '#0a0'), type: 'image/svg+xml' },
   '/v/changed/wide.1.before.png': { body: svg(200, 100, '#c00'), type: 'image/svg+xml' },
   '/v/changed/wide.1.after.png': { body: svg(300, 100, '#0a0'), type: 'image/svg+xml' },
+  '/v/changed/taller.1.before.png': { body: svg(200, 100, '#c00'), type: 'image/svg+xml' },
+  '/v/changed/taller.1.after.png': { body: svg(200, 300, '#0a0'), type: 'image/svg+xml' },
+  '/v/changed/shorter.1.before.png': { body: svg(200, 300, '#c00'), type: 'image/svg+xml' },
+  '/v/changed/shorter.1.after.png': { body: svg(200, 100, '#0a0'), type: 'image/svg+xml' },
+  '/v/changed/huge.1.before.png': { body: svg(1280, 400, '#c00'), type: 'image/svg+xml' },
+  '/v/changed/huge.1.after.png': { body: svg(1280, 600, '#0a0'), type: 'image/svg+xml' },
   '/v/manual-rows/team-page.before.png': { body: svg(200, 100, '#c00'), type: 'image/svg+xml' },
   '/v/manual-rows/team-page.png': { body: svg(200, 100, '#0a0'), type: 'image/svg+xml' },
 };
@@ -123,7 +129,7 @@ test('E6: a manual-row shot maps after to <label>.png', async ({ page }) => {
 
 test('E7: a missing image says the gallery may be pruned', async ({ page }) => {
   await open(page, '?shot=changed%2Fgone.1');
-  await expect(page.locator('#vr-status')).toHaveText('Image missing. Galleries are pruned 7 days after publishing.');
+  await expect(page.locator('#vr-status')).toHaveText('Image missing. The gallery may have been pruned.');
 });
 
 test('E8: a size change between before and after is announced', async ({ page }) => {
@@ -131,4 +137,74 @@ test('E8: a size change between before and after is announced', async ({ page })
   await expect(page.locator('#vr-status')).toHaveText(
     'Before and after differ in size. The after image is scaled to the before width.'
   );
+  // The wider after image must not widen the stage past the before image.
+  await expect(page.locator('#vr-stage')).toHaveJSProperty('offsetWidth', 200);
+  await expect(page.locator('#vr-after')).toHaveJSProperty('offsetWidth', 200);
+});
+
+// Which of the two images a pointer would hit at (xRatio, yPx) inside the stage.
+// Hit testing honors clip-path, so a clipped-away image is absent from the list.
+async function imagesAt(page: Page, xRatio: number, yPx: number): Promise<string[]> {
+  return page.evaluate(
+    ([xr, dy]) => {
+      const r = document.getElementById('vr-stage')!.getBoundingClientRect();
+      return document
+        .elementsFromPoint(r.left + r.width * xr, r.top + dy)
+        .map((el) => el.id)
+        .filter((id) => id === 'vr-before' || id === 'vr-after');
+    },
+    [xRatio, yPx] as const
+  );
+}
+
+for (const { shot, beforeHeight, afterHeight } of [
+  { shot: 'taller', beforeHeight: 100, afterHeight: 300 },
+  { shot: 'shorter', beforeHeight: 300, afterHeight: 100 },
+]) {
+  test(`E9: a ${shot} after image stays on its own side and off the range input`, async ({ page }) => {
+    await open(page, `?shot=changed%2F${shot}.1`);
+    for (const id of ['#vr-before', '#vr-after']) {
+      await expect(page.locator(id)).toHaveJSProperty('naturalWidth', 200);
+    }
+    const before = page.locator('#vr-before');
+    const after = page.locator('#vr-after');
+    await expect(before).toHaveJSProperty('offsetHeight', beforeHeight);
+    await expect(after).toHaveJSProperty('offsetHeight', afterHeight);
+
+    // The stage takes the taller height, so the range input starts below both images.
+    const box = await stageBox(page);
+    expect(box.width).toBe(200);
+    expect(box.height).toBe(300);
+    const range = await page.locator('#vr-pos').boundingBox();
+    expect(range!.y).toBeGreaterThanOrEqual(box.y + 300);
+
+    // Divider at 50: each half shows its own image only, and the strip below the
+    // shorter image shows neither one's counterpart.
+    expect(await imagesAt(page, 0.25, 50)).toEqual(['vr-before']);
+    expect(await imagesAt(page, 0.75, 50)).toEqual(['vr-after']);
+    expect(await imagesAt(page, 0.25, 200)).toEqual(beforeHeight > 200 ? ['vr-before'] : []);
+    expect(await imagesAt(page, 0.75, 200)).toEqual(afterHeight > 200 ? ['vr-after'] : []);
+
+    // A real click near the left end of the input lands on the input.
+    await page.mouse.click(range!.x + range!.width * 0.1, range!.y + range!.height / 2);
+    await expect(page.locator('#vr-pos')).toBeFocused();
+    expect(Number(await page.locator('#vr-pos').inputValue())).toBeLessThan(20);
+
+    // The outer edges hide one side in full.
+    await page.locator('#vr-pos').fill('100');
+    expect(await imagesAt(page, 0.75, 50)).toEqual(['vr-before']);
+    await page.locator('#vr-pos').fill('0');
+    expect(await imagesAt(page, 0.25, 50)).toEqual(['vr-after']);
+  });
+}
+
+test('E10: a shot wider than the viewport shrinks to fit', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  await open(page, '?shot=changed%2Fhuge.1');
+  await expect(page.locator('#vr-before')).toHaveJSProperty('naturalWidth', 1280);
+  await expect(page.locator('#vr-after')).toHaveJSProperty('naturalWidth', 1280);
+  // 375 minus the 12px body margin on each side.
+  for (const id of ['#vr-stage', '#vr-before', '#vr-after']) {
+    await expect(page.locator(id)).toHaveJSProperty('offsetWidth', 351);
+  }
 });

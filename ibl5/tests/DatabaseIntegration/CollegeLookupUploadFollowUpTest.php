@@ -105,8 +105,19 @@ final class CollegeLookupUploadFollowUpTest extends DatabaseTestCase
         $calls = [];
         $followUp = new UploadFollowUp(new CollegeLookupRepository($failingDb), $this->dispatcher($calls));
 
-        $followUp->run(self::YEAR);
+        $logFile = tempnam(sys_get_temp_dir(), 'college-followup-log');
+        self::assertIsString($logFile);
+        ini_set('error_log', $logFile);
+        try {
+            $followUp->run(self::YEAR);
+            $logged = file_get_contents($logFile);
+        } finally {
+            ini_set('error_log', '/dev/null');
+            unlink($logFile);
+        }
 
         self::assertSame([], $calls);
+        self::assertIsString($logged);
+        self::assertStringEndsWith("] college lookup enqueue failed: boom\n", $logged);
     }
 }

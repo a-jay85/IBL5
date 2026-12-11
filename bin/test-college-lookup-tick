@@ -299,12 +299,15 @@ no_claim_past_the_time_budget() {
     # A copy of the tick with a 250 s budget. The first claim starts at ~0 s. The
     # 12 s lookup then leaves 12 + 240 > 250, so no second claim starts. A slow
     # runner that spends up to 9 s before the first claim still claims one row.
+    # Two queued rows are enough: a tick that ignores the budget claims both. A
+    # third row would add another 12 s lookup and push a mutated run past the
+    # Plan checks time bound.
     local copy
     h_tmp COPYDIR
     copy="$COPYDIR/tick"
     sed 's/^TICK_BUDGET_S=1800$/TICK_BUDGET_S=250/' "$TICK" > "$copy"
     chmod +x "$copy"
-    new_fix 3
+    new_fix 2
     printf '12' > "$FIX/claude_sleep"
     TICK="$copy" run_tick
     h_eq "no_claim_past_the_time_budget: exit 0" 0 "$RC"
@@ -634,6 +637,19 @@ college_workflow_hygiene() {
         "$(awk '/^on:/ { p = 1; next } p && /^[^ ]/ { exit } p && /^  [a-z_]+:/ { gsub(/[: ]/, ""); print }' "$WORKFLOW" | paste -sd' ' -)"
 }
 
+local_action_paths_resolve() {
+    # Every `uses: ./<dir>` step names a composite action that exists in the repo.
+    local refs ref missing=""
+    refs="$(sed -nE 's/^[[:space:]]*(- )?uses:[[:space:]]*(\.\/[^[:space:]#]+).*/\2/p' "$WORKFLOW")"
+    h_contains "local_action_paths_resolve: uses setup-ssh" "$refs" "./.github/actions/setup-ssh"
+    while IFS= read -r ref; do
+        [ -n "$ref" ] || continue
+        [ -f "$ROOT/${ref#./}/action.yml" ] || [ -f "$ROOT/${ref#./}/action.yaml" ] \
+            || missing="$missing $ref"
+    done <<< "$refs"
+    h_eq "local_action_paths_resolve: every local action exists" "" "$missing"
+}
+
 success_text_with_limit_words_is_stored() {
     # A successful run (exit 0, is_error false) whose text names a usage limit
     # must store, never park: model output cannot drive the error detectors.
@@ -710,6 +726,7 @@ summary_skipped_when_webhook_empty
 thread_id_param_only_when_set
 workflow_step_has_no_db_secret
 college_workflow_hygiene
+local_action_paths_resolve
 success_text_with_limit_words_is_stored
 success_text_with_auth_words_is_stored
 store_not_generating_moves_on

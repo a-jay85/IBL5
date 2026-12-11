@@ -107,6 +107,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      */
     public function peekNextPending(int $draftYear, int $runToken): ?array
     {
+        /** @infection-ignore-all Equivalent: idx_claim is (status, draft_year, id), so MariaDB reads the claimable rows of one draft year in id order and LIMIT 1 takes the lowest id with or without the ORDER BY. */
         $row = $this->fetchOne(
             "SELECT `id`, `target_kind`, `player_name`, `pos`, `age`, `draft_year`
              FROM `ibl_college_lookups`

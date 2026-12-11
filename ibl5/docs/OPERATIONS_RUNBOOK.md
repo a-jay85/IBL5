@@ -1,6 +1,6 @@
 ---
 description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, the college lookup queue, data retention and account deletion, the admin-only faprep.php report, and running the app without the Claude Code harness.
-last_verified: 2026-12-09
+last_verified: 2026-12-11
 ---
 
 # IBL5 Operations Runbook
@@ -507,8 +507,8 @@ This runs `launchctl bootout` (no-op if not loaded) followed by `launchctl boots
 
 The site looks up blank player colleges on the web and asks an admin to approve each one. The design is in ADR-0341.
 
-1. A draft class upload queues every row with a blank college in `ibl_college_lookups`.
-2. The `College lookup tick` step in the `recap` job of `.github/workflows/sim-recap.yml` runs `bin/college-lookup-tick`. Each tick claims up to 5 rows within a 9-minute budget, asks `claude` with only web tools, and stores each answer as a suggestion. The step has no DB secret and talks to prod only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH key.
+1. A draft class upload queues every row with a blank college in `ibl_college_lookups`, then asks GitHub to start the `College lookup` workflow for that draft year.
+2. The `College lookup` workflow (`.github/workflows/college-lookup.yml`) runs `bin/college-lookup-tick --year=YYYY`. One run works one draft year. It claims rows until the queue is empty, an auth or usage-limit failure stops it, or its 30-minute budget ends. It asks `claude` with only web tools and stores each answer as a suggestion. The job has no DB secret and talks to prod only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH key.
 3. An admin opens `collegeLookupReview.php` from the League Control Panel during the Playoffs or Draft phase. Each row has a text box filled with the suggestion. The admin can change the text, then press Approve to write it to the player. Reject drops the row.
 4. Each `.plr` import runs `FillCollegeStep`. The draft placeholder row is deleted before the import, so this step copies the college onto the drafted player's new row.
 
@@ -520,15 +520,15 @@ php ibl5/scripts/collegeLookupQueue.php enqueue-backfill
 
 A second run adds nothing, because each player can hold only one queue row.
 
-A row that fails parks through the sim-recap `ParkPolicy`. The causes are `flaky`, `usage_limit`, `auth`, `transport`, and `prompt`. A park either retries later, waits for the usage reset, hands the row to the other host, or marks it `unresolved`. A `prompt` failure, a row older than 24 hours, and a row past its retry limit all go straight to `unresolved`. An `unresolved` row still shows on the review page, so the admin can type the college by hand.
+To start a run by hand, open Actions, pick College lookup, press Run workflow, and type the draft year. The site starts the same run after each draft class upload. When the upload cannot reach GitHub, the upload still succeeds and you press Run yourself.
 
-When an Actions auth failure hands rows to the Mac, they wait until the owner drains them on the Mac:
+A row that fails goes back to `pending` and carries that run's token, so the same run skips it and the next run tries it again. The causes are `flaky`, `usage_limit`, `auth`, `transport`, and `prompt`. After 5 tries a row becomes `unresolved`. An `unresolved` row still shows on the review page, so the admin can type the college by hand. An auth or usage-limit failure ends the run, and the rows it did not reach wait for the next run.
 
-```bash
-SIM_RECAP_HOST_MODE=mac bin/college-lookup-tick
-```
+Each run that had failures posts one summary to the sim-recap ops Discord webhook and thread. Rows the run did not reach stay `pending` for the next run.
 
-To see the next row without claiming it or running `claude`, run `bin/college-lookup-tick --dry-run`.
+The `enqueue-backfill` and `approve` verbs run from an owner shell on prod. The SSH gate does not admit them.
+
+To see the next row without claiming it or running `claude`, run `bin/college-lookup-tick --year=YYYY --dry-run`.
 
 ## 9. Data Retention and Account Deletion
 

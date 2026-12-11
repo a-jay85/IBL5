@@ -72,6 +72,11 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 probe GET /approveClicks
 probe POST /discordApproveDM
-remote "rm -f -- $STORE" && remote "test ! -e $STORE" \
-  || { printf 'approve-dm-prod-teardown: could not delete %s\n' "$STORE" >&2; exit 1; }
+# ssh exits 255 when the connection drops. rm -f is safe to repeat, so a drop
+# during the delete or its check is not ready (75) and the runner retries.
+delete_failed() { printf 'approve-dm-prod-teardown: could not delete %s\n' "$STORE" >&2; exit 1; }
+remote "rm -f -- $STORE"; rc=$?
+case "$rc" in 0) ;; 255) not_ready "ssh failed (exit 255) while deleting the store" ;; *) delete_failed ;; esac
+remote "test ! -e $STORE"; rc=$?
+case "$rc" in 0) ;; 255) not_ready "ssh failed (exit 255) while checking the delete" ;; *) delete_failed ;; esac
 printf 'approve-dm-prod-teardown: routes return 404 and %s is gone\n' "$STORE"

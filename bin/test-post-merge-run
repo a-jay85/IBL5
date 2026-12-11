@@ -433,7 +433,7 @@ TD_SRC="$SCRIPT_DIR/post-merge-steps/approve-dm-prod-teardown"
 TD_STORE=/home/iblhoops/public_html/ibl5/IBLbot/data/approve-clicks.jsonl
 td_case() {   # <name>: stub gh and ssh in $T/stub; clears every TD_* knob
     T="$SCRATCH/td_$1"; mkdir -p "$T/stub"
-    unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_GET TD_POST TD_ACK TD_GONE
+    unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_SSH_FAIL_ON TD_GET TD_POST TD_ACK TD_GONE
     cat > "$T/stub/gh" <<'STUB'
 #!/bin/bash
 echo "$*" >> "$TD_DIR/gh.log"
@@ -447,6 +447,7 @@ STUB
 #!/bin/bash
 cmd="${*: -1}"; echo "$cmd" >> "$TD_DIR/ssh.log"
 [ -z "${TD_SSH_FAIL:-}" ] || exit 255
+[ -z "${TD_SSH_FAIL_ON:-}" ] || [[ "$cmd" != "$TD_SSH_FAIL_ON"* ]] || exit 255
 case "$cmd" in
   *approveClicks*|*'GET http://127.0.0.1:50000/planDecisions') printf '%s' "${TD_GET:-404}" ;;
   *discordApproveDM*|*discordPlanReviewDM*) printf '%s' "${TD_POST:-404}" ;;
@@ -498,6 +499,13 @@ td_case post_live; export TD_POST=200; td_run --pr 4562
 h_eq "td_post_live: POST 200 exits 1" 1 "$RC"; h_not_contains "td_post_live: no delete" "$(td_log ssh)" "rm -f"
 td_case rm_fail; export TD_GONE=no; td_run --pr 4562
 h_eq "td_rm_fail: store still present exits 1" 1 "$RC"; h_contains "td_rm_fail: says so" "$OUT" "could not delete"
+for _f in 'rm -f' 'test ! -e'; do
+    td_case "ssh_drop_${_f//[^a-z]/_}"; export TD_SSH_FAIL_ON="$_f"; td_run --pr 4562
+    h_eq "td_ssh_drop [$_f]: ssh drop during the delete is not ready" 75 "$RC"
+    h_contains "td_ssh_drop [$_f]: says ssh failed" "$OUT" "not ready: ssh failed (exit 255)"
+    h_not_contains "td_ssh_drop [$_f]: not reported as a failed delete" "$OUT" "could not delete"
+done
+unset TD_SSH_FAIL_ON
 td_case dry_ready; td_run --dry-run --pr 4562
 h_eq "td_dry_ready: exits 0" 0 "$RC"; h_contains "td_dry_ready: reports the deploy" "$OUT" "deploy: ready"
 h_contains "td_dry_ready: reports the store" "$OUT" "store: absent"
@@ -506,7 +514,7 @@ td_case dry_ssh_fail; export TD_SSH_FAIL=1; td_run --dry-run --pr 4562
 h_eq "td_dry_ssh_fail: ssh failure exits 75" 75 "$RC"; h_not_contains "td_dry_ssh_fail: not read as absent" "$OUT" "store: absent"
 td_case dry_not_ready; export TD_CMP=behind; td_run --dry-run --pr 4562
 h_eq "td_dry_not_ready: exits 75" 75 "$RC"; h_eq "td_dry_not_ready: no ssh" "" "$(td_log ssh)"
-unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_GET TD_POST TD_ACK TD_GONE
+unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_SSH_FAIL_ON TD_GET TD_POST TD_ACK TD_GONE
 
 # --- plan-review-prod-teardown: same deploy gate and probes, same stubs --------------
 # td_pr_cmp_behind fails on a copy without deploy_ready: that copy probes at once and deletes.
@@ -544,6 +552,13 @@ td_case pr_ack_live; export TD_ACK=200; td_run --pr 4644
 h_eq "td_pr_ack_live: ack POST 200 exits 1" 1 "$RC"; h_not_contains "td_pr_ack_live: no delete" "$(td_log ssh)" "rm -f"
 td_case pr_rm_fail; export TD_GONE=no; td_run --pr 4644
 h_eq "td_pr_rm_fail: store still present exits 1" 1 "$RC"; h_contains "td_pr_rm_fail: says so" "$OUT" "could not delete"
+for _f in 'rm -f' 'test ! -e'; do
+    td_case "pr_ssh_drop_${_f//[^a-z]/_}"; export TD_SSH_FAIL_ON="$_f"; td_run --pr 4644
+    h_eq "td_pr_ssh_drop [$_f]: ssh drop during the delete is not ready" 75 "$RC"
+    h_contains "td_pr_ssh_drop [$_f]: says ssh failed" "$OUT" "not ready: ssh failed (exit 255)"
+    h_not_contains "td_pr_ssh_drop [$_f]: not reported as a failed delete" "$OUT" "could not delete"
+done
+unset TD_SSH_FAIL_ON
 td_case pr_dry_ready; td_run --dry-run --pr 4644
 h_eq "td_pr_dry_ready: exits 0" 0 "$RC"; h_contains "td_pr_dry_ready: reports the deploy" "$OUT" "deploy: ready"
 h_contains "td_pr_dry_ready: reports the store" "$OUT" "store: absent"
@@ -552,6 +567,6 @@ td_case pr_dry_ssh_fail; export TD_SSH_FAIL=1; td_run --dry-run --pr 4644
 h_eq "td_pr_dry_ssh_fail: ssh failure exits 75" 75 "$RC"; h_not_contains "td_pr_dry_ssh_fail: not read as absent" "$OUT" "store: absent"
 td_case pr_dry_not_ready; export TD_CMP=behind; td_run --dry-run --pr 4644
 h_eq "td_pr_dry_not_ready: exits 75" 75 "$RC"; h_eq "td_pr_dry_not_ready: no ssh" "" "$(td_log ssh)"
-unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_GET TD_POST TD_ACK TD_GONE
+unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_SSH_FAIL_ON TD_GET TD_POST TD_ACK TD_GONE
 
 h_done

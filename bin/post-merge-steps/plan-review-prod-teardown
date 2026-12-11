@@ -74,6 +74,11 @@ fi
 probe GET /planDecisions
 probe POST /discordPlanReviewDM
 probe POST /planDecisions/ack
-remote "rm -f -- $STORE $STORE.tmp" && remote "test ! -e $STORE && test ! -e $STORE.tmp" \
-  || { printf 'plan-review-prod-teardown: could not delete %s or %s.tmp\n' "$STORE" "$STORE" >&2; exit 1; }
+# ssh exits 255 when the connection drops. rm -f is safe to repeat, so a drop
+# during the delete or its check is not ready (75) and the runner retries.
+delete_failed() { printf 'plan-review-prod-teardown: could not delete %s or %s.tmp\n' "$STORE" "$STORE" >&2; exit 1; }
+remote "rm -f -- $STORE $STORE.tmp"; rc=$?
+case "$rc" in 0) ;; 255) not_ready "ssh failed (exit 255) while deleting the store" ;; *) delete_failed ;; esac
+remote "test ! -e $STORE && test ! -e $STORE.tmp"; rc=$?
+case "$rc" in 0) ;; 255) not_ready "ssh failed (exit 255) while checking the delete" ;; *) delete_failed ;; esac
 printf 'plan-review-prod-teardown: routes return 404 and %s and %s.tmp are gone\n' "$STORE" "$STORE"

@@ -174,3 +174,5 @@
 2 bin/test-check-test-case-conventions
 2 ibl5/bin/test-flake-ledger
 1 bin/test-jsb-parity-watch
+2 bin/test-long-job
+2 bin/test-automouse-impl-minutes

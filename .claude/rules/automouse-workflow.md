@@ -1,6 +1,6 @@
 ---
 description: Automouse autonomous workflow (formerly "nightly") — launchd fires claude -p on a recurring schedule, running two context-isolated agents per plan (implementation + post-plan) with time guards and incremental checkpoints.
-last_verified: 2026-12-09
+last_verified: 2026-12-10
 paths: "bin/automouse/**"
 ---
 
@@ -117,6 +117,10 @@ scans `skipped/`:
 ## Headless Mode
 
 `bin/automouse/run` sets `CLAUDE_HEADLESS=1`. It makes `/post-plan` skip Phase 10 (Preview Environment), since no human is there to look. All other phases run normally.
+
+## Long impl phases: `impl_minutes:` and `bin/long-job`
+
+A plan whose impl work runs a job over 30 minutes (a JSB VM recording) sets line-1 `impl_minutes: 60..180` (default 60; `bin/lib/plan-impl-minutes`, gate `[IM]`). The runner caps that plan's impl at `min(minutes, 180) * 60` s (`MAX_IMPL_SECS_LONG` 10800) and defers it, with no attempt burned, to the next run when less than its cap is left. The impl runs the job with `bin/long-job start <slug> -- <cmd>` and repeated foreground `bin/long-job wait <slug>` (exit 75 = still running). A job still running at 90% ends the attempt with no handoff, and the next attempt re-attaches.
 
 ## Plan frontmatter: the autonomy contract
 

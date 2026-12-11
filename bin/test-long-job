@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-long-job — regression test for bin/long-job (detached long commands with
+# short foreground waits). Covers: start returns fast, wait reports the exit code,
+# exit 75 while running, the job outlives its parent's process group, the refusals
+# (still running -> 2, finished -> 3, bad name), unknown name -> 4, a job that
+# vanished without an exit file -> 5 (including a reused pid), clear.
+#
+# Run: bin/test-long-job  (exit 0 = all pass, 1 = a case failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 3 ] || exit 2
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+LJ="$SCRIPT_DIR/long-job"
+IBL5_LONG_JOB_DIR="$(mktemp -d)"
+export IBL5_LONG_JOB_DIR
+trap 'pkill -f "$IBL5_LONG_JOB_DIR" 2>/dev/null; rm -rf "$IBL5_LONG_JOB_DIR"' EXIT
+
+# expect_rc <name> <want-rc> <cmd...> — run, capture output in $OUT.
+OUT=""
+expect_rc() {
+    local name="$1" want="$2" rc
+    shift 2
+    OUT=$("$@" 2>&1); rc=$?
+    if [ "$rc" -eq "$want" ]; then h_pass "$name (rc $rc)"; else h_fail "$name" "expected rc $want, got $rc: $OUT"; fi
+}
+has() { # has <name> <needle>: $OUT contains the fixed string
+    case "$OUT" in *"$2"*) h_pass "$1" ;; *) h_fail "$1" "missing '$2' in: $OUT" ;; esac
+}
+
+# --- start returns at once, even when captured and with a long job -----------
+t0=$(date +%s)
+OUT=$("$LJ" start slow -- sh -c 'echo started-line; sleep 8; echo done-line; exit 7' 2>&1); rc=$?
+t1=$(date +%s)
+if [ "$rc" -eq 0 ] && [ $(( t1 - t0 )) -le 3 ]; then h_pass "start returns fast (rc 0, $(( t1 - t0 ))s) with stdout captured"; else h_fail "start returns fast" "rc=$rc took $(( t1 - t0 ))s: $OUT"; fi
+
+# --- 75 while running --------------------------------------------------------
+expect_rc "wait on a running job exits 75" 75 "$LJ" wait slow --max 1
+has "running wait says so" "still running"
+has "running wait tails the log" "started-line"
+
+# --- refusals ----------------------------------------------------------------
+expect_rc "start refuses a running name" 2 "$LJ" start slow -- true
+has "refusal says re-attach" "wait slow"
+expect_rc "clear refuses a running job" 2 "$LJ" clear slow
+expect_rc "bad name refused" 64 "$LJ" start Bad_Name -- true
+expect_rc "start without a command refused" 64 "$LJ" start nocmd
+expect_rc "unknown name exits 4" 4 "$LJ" wait nosuchjob
+
+# --- running, by plan slug ----------------------------------------------------
+expect_rc "running finds the exact name" 0 "$LJ" running slow
+expect_rc "running ignores a name that only shares letters" 1 "$LJ" running slo
+"$LJ" start planx-step -- sleep 20 >/dev/null
+expect_rc "running finds <slug>-<step>" 0 "$LJ" running planx
+kill "$(sed -n 1p "$IBL5_LONG_JOB_DIR/planx-step.pid")"
+"$LJ" wait planx-step --max 10 >/dev/null 2>&1
+expect_rc "running is false once the job ended" 1 "$LJ" running planx
+
+# --- wait reports the exit code ----------------------------------------------
+expect_rc "wait returns the job's exit code" 7 "$LJ" wait slow --max 30
+has "finish line" "long-job: slow finished, exit 7"
+has "finish tails the log" "done-line"
+expect_rc "second wait re-reads the result" 7 "$LJ" wait slow
+expect_rc "start refuses a finished name" 3 "$LJ" start slow -- true
+has "finished refusal names wait and clear" "clear slow"
+expect_rc "clear removes a finished job" 0 "$LJ" clear slow
+expect_rc "cleared name is unknown" 4 "$LJ" wait slow
+expect_rc "a cleared name can start again" 0 "$LJ" start slow -- sh -c 'exit 0'
+expect_rc "zero exit passes through" 0 "$LJ" wait slow --max 30
+"$LJ" clear slow >/dev/null
+
+# --- a command that cannot run ----------------------------------------------
+expect_rc "missing binary starts" 0 "$LJ" start nobin -- /nonexistent/binary-xyz
+expect_rc "missing binary reports 127" 127 "$LJ" wait nobin --max 30
+"$LJ" clear nobin >/dev/null
+
+# --- survives its parent's process group being killed ------------------------
+cat > "$IBL5_LONG_JOB_DIR/parent.sh" <<PARENT
+#!/bin/sh
+"$LJ" start survivor -- sh -c 'sleep 4; echo survived; exit 0' >/dev/null
+sleep 60
+PARENT
+chmod +x "$IBL5_LONG_JOB_DIR/parent.sh"
+PGID=$(python3 -c '
+import subprocess, sys
+p = subprocess.Popen([sys.argv[1]], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+print(p.pid)' "$IBL5_LONG_JOB_DIR/parent.sh")
+i=0; while [ ! -f "$IBL5_LONG_JOB_DIR/survivor.pid" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+kill -9 -- "-$PGID" 2>/dev/null
+sleep 0.5
+if kill -0 "$PGID" 2>/dev/null; then h_fail "parent process group killed" "pgid $PGID still alive"; else h_pass "parent process group killed"; fi
+expect_rc "job still running after parent group kill" 75 "$LJ" wait survivor --max 1
+expect_rc "job finishes after parent group kill" 0 "$LJ" wait survivor --max 30
+has "survivor output kept" "survived"
+"$LJ" clear survivor >/dev/null
+
+# --- a job that vanished (killed process, reboot) ----------------------------
+sh -c 'exit 0' & GONE=$!; wait "$GONE"
+printf '%s\nMon Jan  1 00:00:00 2001\n' "$GONE" > "$IBL5_LONG_JOB_DIR/ghost.pid"
+expect_rc "dead pid, no exit file exits 5" 5 "$LJ" wait ghost --max 5
+has "dead job says killed or reboot" "gone with no exit code"
+expect_rc "clear removes a dead job" 0 "$LJ" clear ghost
+
+# A live pid whose start time differs (pid reuse) is not the job.
+printf '%s\nMon Jan  1 00:00:00 2001\n' "$$" > "$IBL5_LONG_JOB_DIR/reused.pid"
+expect_rc "reused pid exits 5" 5 "$LJ" wait reused --max 5
+"$LJ" clear reused >/dev/null
+
+h_done

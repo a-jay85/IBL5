@@ -736,7 +736,7 @@ fi
 # Group t — budget invariant (static, reads constants from runner)
 # ---------------------------------------------------------------------------
 
-t_impl=$(awk -F'[= ]' '/^MAX_IMPL_SECS=/{print $2; exit}' "$RUNNER")
+t_impl=$(awk -F'[= ]' '/^MAX_IMPL_SECS_LONG=/{print $2; exit}' "$RUNNER")   # longest impl cap (a plan's own impl_minutes ceiling)
 t_pp=$(awk -F'[= ]'   '/^MAX_PP_SECS=/{print $2; exit}'   "$RUNNER")
 t_lock=$(awk -F'[= ]' '/^LOCK_TTL_SECS=/{print $2; exit}' "$RUNNER")
 
@@ -751,11 +751,20 @@ else
     FAILED=1
 fi
 
-# t1: lock TTL covers both phase caps plus 30m overhead
+# t1: lock TTL covers the longest impl cap, the post-plan cap and 30m overhead
 if [ "$t_lock" -ge $(( t_impl + t_pp + 1800 )) ]; then
     echo "ok: t1-lock-ttl-covers-both-caps"
 else
     echo "FAIL: t1-lock-ttl-covers-both-caps — lock=$t_lock impl=$t_impl pp=$t_pp needed=$(( t_impl + t_pp + 1800 ))"
+    FAILED=1
+fi
+
+# t4: the long-impl ceiling is 10800 and the lock TTL is 18000 (3h impl + 1.5h post-plan + 30m)
+t_impl_default=$(awk -F'[= ]' '/^MAX_IMPL_SECS=/{print $2; exit}' "$RUNNER")
+if [ "$t_impl" -eq 10800 ] && [ "$t_lock" -eq 18000 ] && [ "$t_impl_default" -eq 3600 ]; then
+    echo "ok: t4-long-impl-ceiling-and-lock-ttl"
+else
+    echo "FAIL: t4-long-impl-ceiling-and-lock-ttl — long=$t_impl lock=$t_lock default=$t_impl_default"
     FAILED=1
 fi
 
@@ -1078,7 +1087,7 @@ run_h_case() {
     (
         set -euo pipefail
         NIGHTLY_DIR="$D"; QUEUE_DIR="$D/queue"; HANDOFF_DIR="$D/handoff"; LOG="$D/run.log"
-        LOCK_TTL_SECS=10800; CAP_DEFERRED=" "
+        LOCK_TTL_SECS=18000; CAP_DEFERRED=" "
         export IBL5_USAGE_GATE_STATE_DIR="$D/gate"
         mkdir -p "$QUEUE_DIR" "$HANDOFF_DIR" "$D/plans" "$D/gate/markers" "$D/gate/cleared"; : > "$LOG"
         : > "$D/plans/p.md"; ln -s "$D/plans/p.md" "$QUEUE_DIR/010-p.md"

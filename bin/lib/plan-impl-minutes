@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/lib/plan-impl-minutes — resolve the automouse impl wall-clock budget (minutes)
+# for a plan file.
+#
+# Reads a positionally-constrained `impl_minutes:` field from the plan's FIRST
+# YAML frontmatter block (anchored to line 1), like bin/lib/plan-impl-model. The
+# body is never scanned. bin/automouse/run turns the answer into the impl cap
+# (minutes * 60, never above MAX_IMPL_SECS_LONG).
+#
+# Absent or blank -> prints 60 (the default impl cap). An integer 60..180 -> prints
+# it. Anything else (text, a decimal, below 60, above 180) is REJECTED.
+# CRLF, one pair of surrounding quotes and a trailing `# comment` are tolerated.
+#
+# Contract: exit 0 -> stdout is one integer, stderr empty;
+#           exit 1 -> stdout empty, stderr is exactly one line.
+#
+# Usage: bin/lib/plan-impl-minutes <plan-file>
+
+set -u
+
+PLAN_FILE="${1:?Usage: plan-impl-minutes <plan-file>}"
+MIN_MINUTES=60
+MAX_MINUTES=180
+
+RAW=$(awk '
+  NR==1 && /^---[[:space:]]*$/ {infm=1; next}
+  infm && /^---[[:space:]]*$/ {infm=0; exit}
+  infm && /^impl_minutes:/ {
+      sub(/^impl_minutes:/,"")
+      sub(/[[:space:]]+#.*$/,"")
+      sub(/^[[:space:]]*#.*$/,"")
+      gsub(/[[:space:]]/,"")
+      gsub(/^["\047]|["\047]$/,"")
+      print; exit
+  }
+' "$PLAN_FILE" 2>/dev/null)
+
+if [ -z "$RAW" ]; then
+    echo "$MIN_MINUTES"
+    exit 0
+fi
+
+case "$RAW" in
+    *[!0-9]*)
+        echo "impl_minutes: $RAW is not a whole number — use an integer from $MIN_MINUTES to $MAX_MINUTES (or drop the line for the $MIN_MINUTES-minute default)" >&2
+        exit 1 ;;
+esac
+
+if [ "${#RAW}" -gt 4 ] || [ "$((10#$RAW))" -lt "$MIN_MINUTES" ] || [ "$((10#$RAW))" -gt "$MAX_MINUTES" ]; then
+    echo "impl_minutes: $RAW is out of range — use an integer from $MIN_MINUTES to $MAX_MINUTES (or drop the line for the $MIN_MINUTES-minute default)" >&2
+    exit 1
+fi
+
+echo "$((10#$RAW))"

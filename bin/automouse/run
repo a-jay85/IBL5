@@ -604,7 +604,8 @@ JUDGE_CAP_SECS=1800           # wall cap for one judge spawn
 # so a multi-hour transcript can never blow the retry's context window.
 FAILURE_TAIL_LINES=200
 FAILURE_TAIL_BYTES=20000
-MAX_IMPL_SECS=3600   # per-phase cap: impl gets at most 1h
+MAX_IMPL_SECS=3600   # per-phase cap: impl gets at most 1h (the default)
+MAX_IMPL_SECS_LONG=10800  # ceiling for a plan's own `impl_minutes:` (bin/lib/plan-impl-minutes, 60..180)
 MAX_PP_SECS=5400     # per-phase cap: post-plan gets at most 1h30m. Post-plan is the
                      # phase that actually exhausts its wall: 2 of the 4 post-plan
                      # phases on 2026-09-16 were hard-killed at the cap (exit 137).
@@ -620,10 +621,10 @@ MIN_PP_SECS=2400     # post-plan floor: Phase 2 starts post-plan only when at le
 CAP_TIMEOUT_TOLERANCE_SECS=30
 CAP_REFUND_LIMIT=2   # max wall-clock refunds per plan; the 3rd cap-timeout burns
                      # a real attempt so MAX_ATTEMPTS still retires a hopeless plan
-LOCK_TTL_SECS=10800  # max a single plan legitimately holds its claim lock
-                     # (impl 1h + postplan 1.5h + 30m overhead); a lock older than
+LOCK_TTL_SECS=18000  # max a single plan legitimately holds its claim lock
+                     # (longest impl 3h + postplan 1.5h + 30m overhead); a lock older than
                      # this whose owner PID is gone is presumed crashed and stolen.
-                     # INVARIANT: LOCK_TTL_SECS >= MAX_IMPL_SECS + MAX_PP_SECS + 1800.
+                     # INVARIANT: LOCK_TTL_SECS >= MAX_IMPL_SECS_LONG + MAX_PP_SECS + 1800.
                      # Locked by bin/test-automouse-postplan-disposition group t.
 STALL_KILL_SECS=1800 # kill phase if no stream events for 30 minutes.
                      # Was 600. The Agent/Task tool is now ASYNCHRONOUS: it returns
@@ -640,9 +641,9 @@ STALL_KILL_SECS=1800 # kill phase if no stream events for 30 minutes.
                      # same instant. A stall-kill classifies as environmental, so an
                      # over-tight threshold costs a refund, not a burned attempt. This
                      # is a fast-fail on top of the real cap, not the only backstop:
-                     # `timeout "$REMAINING_SECS"` (<= MAX_IMPL_SECS/MAX_PP_SECS = 1h)
+                     # `timeout "$REMAINING_SECS"` (<= MAX_IMPL_SECS_LONG/MAX_PP_SECS)
                      # is the hard ceiling, so raising this trades detection latency
-                     # for correctness and can never extend a phase past 1h.
+                     # for correctness and can never extend a phase past its cap.
 KILL_GRACE_SECS=15   # after SIGTERM, wait this long then SIGKILL — a phase wedged
                      # on a dead inference stream traps SIGTERM and ignores it
                      # (the 2026-06-11 run hung 7h on a SIGTERM that never landed)
@@ -739,7 +740,7 @@ fi
 WATCHER_PID=""
 CURRENT_LOCK=""   # claim-lock dir held for the plan this runner is processing
 COST_LOCK_HELD=0  # set to 1 while append_cost_row holds the cost-report mutex
-CAP_DEFERRED=" "  # space-wrapped basenames cap-refunded or wt-new-failed this run; claim_next_plan skips them
+CAP_DEFERRED=" "  # space-wrapped basenames cap-refunded, wt-new-failed, or long-plan-deferred this run; claim_next_plan skips them
 WT_REFUSE_RETRIED=" "  # space-wrapped basenames whose worktree-refused impl resume was already retried this run
 WT_REFUSE_LOCK=""      # claim lock re-armed for a worktree-refusal retry and not yet re-claimed; released after the loop
 WT_REFUSE_RETRY_WT=""  # worktree path the retried resume prompt sends the agent back to; consumed once
@@ -1915,6 +1916,33 @@ postplan_review_marker() {
     ls -t "$dir/post-plan-slim-review-$pr_num.done" 2>/dev/null | head -1 || true
 }
 
+# plan_impl_cap_secs <plan-path> — echo the plan's impl wall-clock cap in seconds
+# (impl_minutes * 60 from bin/lib/plan-impl-minutes; 3600 when the line is absent).
+# Returns 1 with nothing on stdout when the helper rejects the value; the caller
+# logs it and falls back to MAX_IMPL_SECS. Capped at MAX_IMPL_SECS_LONG. Always
+# called as `if X=$(plan_impl_cap_secs …)` so a rejection is set -e safe.
+plan_impl_cap_secs() {
+    local mins
+    if ! mins=$(bin/lib/plan-impl-minutes "$1" 2>&1); then
+        echo "Unusable impl_minutes for $(basename "$1") (${mins}); using the ${MAX_IMPL_SECS}s default." >> "${LOG:-/dev/null}"
+        return 1
+    fi
+    mins=$(( mins * 60 ))
+    [ "$mins" -le "$MAX_IMPL_SECS_LONG" ] || mins="$MAX_IMPL_SECS_LONG"
+    echo "$mins"
+}
+
+# long_plan_must_defer <impl-cap-secs> <remaining-secs> — a plan that asked for a
+# long impl phase (cap above the MAX_IMPL_SECS default) must not start on a night
+# with less than its whole cap left: timeout would kill it mid-job and a two-hour
+# VM job would never finish. Returns 0 (defer to the next run) only when
+# cap > MAX_IMPL_SECS AND remaining < cap. A default-cap plan never defers, and
+# neither does a fresh run (remaining ~ MAX_ELAPSED >= MAX_IMPL_SECS_LONG).
+long_plan_must_defer() {
+    local cap=${1:-0} remaining=${2:-0}
+    [ "$cap" -gt "$MAX_IMPL_SECS" ] && [ "$remaining" -lt "$cap" ]
+}
+
 # Was this phase killed by the per-phase wall clock (the `timeout` cap)?
 #
 # Narrow by construction. The exit status alone proves nothing: 143 is ALSO the
@@ -2995,6 +3023,36 @@ while true; do
             ;;
     esac
 
+    # Long-plan deferral — AFTER the dependency gate and BEFORE the attempt counter
+    # moves, so no attempt burns and no owner message goes out. A plan with its own
+    # `impl_minutes:` above the 1h default needs its whole cap left under MAX_ELAPSED;
+    # when a night has less, it waits for a fresh run (which always has MAX_ELAPSED
+    # left). A plan with a handoff (post-plan only) and a resumed usage-paused plan
+    # (RESUME_PLAN) are never deferred. Release the lock first: front_entry refuses a
+    # locked plan. CAP_DEFERRED keeps claim_next_plan off it for the rest of this run.
+    if IMPL_CAP_SECS=$(plan_impl_cap_secs "$NEXT_PLAN"); then
+        :
+    else
+        IMPL_CAP_SECS="$MAX_IMPL_SECS"
+    fi
+    adopt_misnamed_handoff "$HANDOFF_DIR" "$PLAN_NAME"
+    LP_REMAINING=$(( MAX_ELAPSED - ( $(date +%s) - START ) ))
+    LP_RESUMED=0
+    if [ -n "${RESUME_SID:-}" ] && [ -n "${RESUME_PLAN:-}" ] && [ "$PLAN_NAME" = "$(entry_to_name "$RESUME_PLAN")" ]; then
+        LP_RESUMED=1
+    fi
+    if [ ! -f "$HANDOFF_DIR/${PLAN_NAME}.json" ] && [ "$LP_RESUMED" -eq 0 ] \
+       && long_plan_must_defer "$IMPL_CAP_SECS" "$LP_REMAINING"; then
+        echo "Long plan deferred: $PLAN_NAME needs a $(( IMPL_CAP_SECS / 60 ))m impl phase but only $(( LP_REMAINING / 60 ))m of the run is left; it moves to the front of the queue for the next run. No attempt burned." >> "$LOG"
+        rm -rf "$CURRENT_LOCK" 2>/dev/null || true
+        CURRENT_LOCK=""
+        CAP_DEFERRED="$CAP_DEFERRED$PLAN_NAME "
+        NIGHTLY_DIR="$NIGHTLY_DIR" PLANS_DIR="$PLANS_DIR" \
+            "$REPO/bin/automouse/queue" add "$PLAN_NAME" --front >> "$LOG" 2>&1 \
+            || echo "Long plan deferred: could not move $PLAN_NAME to the front of the queue (it keeps its place)." >> "$LOG"
+        continue
+    fi
+
     # Terminal-disposition guard: the branch already has an OPEN or MERGED PR ⇒ this
     # plan's work has shipped. Dispose to done/ without spending a single claude -p
     # invocation. A handoff means post-plan still has work, so an OPEN PR with a
@@ -3034,9 +3092,10 @@ while true; do
         if [ "$REMAINING_SECS" -lt 300 ]; then
             REMAINING_SECS=300
         fi
-        # Per-phase cap: don't let one impl consume the whole night
-        if [ "$REMAINING_SECS" -gt "$MAX_IMPL_SECS" ]; then
-            REMAINING_SECS="$MAX_IMPL_SECS"
+        # Per-phase cap: don't let one impl consume the whole night. IMPL_CAP_SECS is
+        # the plan's own impl_minutes cap (MAX_IMPL_SECS by default), set at the deferral check.
+        if [ "$REMAINING_SECS" -gt "$IMPL_CAP_SECS" ]; then
+            REMAINING_SECS="$IMPL_CAP_SECS"
         fi
         IMPL_LOG_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
         HEARTBEAT_FILE="$NIGHTLY_DIR/.heartbeat-$$-impl"
@@ -3332,9 +3391,15 @@ while true; do
         IMPL_CAP_TIMEOUT=0
         IMPL_CAP_REFUNDED=0
         impl_cap_timeout "$IMPL_STATUS" "$IMPL_DUR" "$REMAINING_SECS" && IMPL_CAP_TIMEOUT=1
+        CAP_REASON="impl hard-killed at the ${REMAINING_SECS}s wall-clock cap (exit $IMPL_STATUS after ${IMPL_DUR}s)"
+        # prompt-impl tells the agent to stop with no handoff while a bin/long-job is
+        # still running, so that stop is out of time too: same bounded refund.
+        if [ "$IMPL_CAP_TIMEOUT" -eq 0 ] && [ "$IMPL_HANDOFF" -eq 0 ] && bin/long-job running "${PLAN_NAME%.md}"; then
+            IMPL_CAP_TIMEOUT=1
+            CAP_REASON="impl stopped after ${IMPL_DUR}s with its bin/long-job still running"
+        fi
         CAP_REFUNDS=$(cap_refunds_granted "$CAP_REFUND_FILE")
         if should_refund_cap_timeout "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_CAP_TIMEOUT" "$CAP_REFUNDS" "$CAP_REFUND_LIMIT"; then
-            CAP_REASON="impl hard-killed at the ${REMAINING_SECS}s wall-clock cap (exit $IMPL_STATUS after ${IMPL_DUR}s)"
             echo "CAP-TIMEOUT REFUNDED ($(( CAP_REFUNDS + 1 ))/$CAP_REFUND_LIMIT) — $CAP_REASON. Attempt refunded; continuing to the next plan." >> "$LOG"
             record_cap_refund "$CAP_REFUND_FILE" "$CAP_REFUNDS"
             refund_attempt
@@ -3344,7 +3409,7 @@ while true; do
             # would immediately re-claim it and grind the whole night on one plan.
             CAP_DEFERRED="$CAP_DEFERRED$PLAN_NAME "
         elif [ "$IMPL_CAP_TIMEOUT" -eq 1 ] && [ "$IMPL_HANDOFF" -eq 0 ] && [ "$IMPL_IN_QUEUE" -eq 1 ]; then
-            echo "CAP-TIMEOUT BURNED — impl hard-killed at the ${REMAINING_SECS}s wall-clock cap (exit $IMPL_STATUS after ${IMPL_DUR}s); refund budget ${CAP_REFUNDS}/${CAP_REFUND_LIMIT} exhausted, this counts as a genuine attempt." >> "$LOG"
+            echo "CAP-TIMEOUT BURNED — $CAP_REASON; refund budget ${CAP_REFUNDS}/${CAP_REFUND_LIMIT} exhausted, this counts as a genuine attempt." >> "$LOG"
         fi
 
         # Handoff created → impl succeeded. Seed the counter at 1 rather than

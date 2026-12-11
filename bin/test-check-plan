@@ -2690,6 +2690,33 @@ TFM='---
 impl_model: opus
 ---'
 
+# (IM) impl_minutes is validated by bin/lib/plan-impl-minutes (gate [IM]): a bad
+# value fails the plan with one line; a valid or absent value does not.
+IMFM_OK='---
+impl_model: opus
+impl_minutes: 120
+---'
+IMFM_LOW='---
+impl_model: opus
+impl_minutes: 30
+---'
+IMFM_TXT='---
+impl_model: opus
+impl_minutes: two-hours
+---'
+assert "gateIM-valid-minutes-ok" 0 "$IMFM_OK$M"
+assert "gateIM-absent-ok" 0 "$TFM$M"
+assert "gateIM-below-range-flags" 1 "$IMFM_LOW$M"
+assert "gateIM-non-integer-flags" 1 "$IMFM_TXT$M"
+if h_shard_take; then
+    printf '%s\n' "$IMFM_TXT$M" > "$TMP/gateIM-msg.md"
+    if "$GUARD" "$TMP/gateIM-msg.md" 2>&1 | grep -qF '[IM] impl_minutes: two-hours is not a whole number'; then
+        h_pass "gateIM-message-names-the-value"
+    else
+        h_fail "gateIM-message-names-the-value" "no [IM] line naming the bad value"
+    fi
+fi
+
 # (T1) A bare below-run-model `**Tier:** Haiku` with no packet and no (inline —)
 # marker is an un-acted-on tiering intent (exit 1). Under impl_model: opus, Haiku
 # is below the run model.

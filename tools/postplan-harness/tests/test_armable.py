@@ -566,6 +566,20 @@ def test_narrow_row_shape():
     assert cond1.blocked
 
 
+@pytest.mark.parametrize("body,ticked", [
+    ("## Summary\n\n- [x] **Row 1** — x\n", False),
+    ("## Manual Testing\n\nRan it locally.\n", False),
+    ("## Manual Testing\n\n- [x] ran bin/test-foo\n", False),
+    ("## Manual Testing\n\n- [X] **Row 1** — x\n", False),
+    ("## Manual Testing\n\n  - [x] **Row 1** — x\n", False),
+    ("## Manual Testing\n\n- [x] **Row 1 — x\n", False),
+    ("## Manual Testing\n\n- [x] **Row 1** — x\n- [x] **Row 2** — y\n", True),
+], ids=["no-heading", "prose", "bare-bullet", "upper-X", "indented", "unclosed-bold", "all-ticked"])
+def test_all_rows_ticked_characterization(body, ticked):
+    """backlog#2332: shapes whose all_rows_ticked result must not move."""
+    assert all_rows_ticked(body) is ticked
+
+
 def test_feat_pr_with_clean_remediation_loop_still_holds():
     """A Phase 5.5 loop that cleared every machine hold never clears the UI floor.
 

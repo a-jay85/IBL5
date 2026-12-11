@@ -259,6 +259,9 @@ type Player struct {
 	Talent        int `json:"talent"`
 	Skill         int `json:"skill"`
 	Intangibles   int `json:"intangibles"`
+	// Valuation is JSB's player valuation (record +0x540). The sub ladder
+	// breaks a starter tie with it. 0 on a bundle built without a .plr.
+	Valuation float64 `json:"valuation,omitempty"`
 	// Exp is years of experience (JSB record +0x700). The sim's per-game
 	// teammate-term factor weighs it by Intangibles.
 	Exp  int `json:"exp,omitempty"`

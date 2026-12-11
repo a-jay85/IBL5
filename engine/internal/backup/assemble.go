@@ -259,6 +259,24 @@ func productionComposite(p PlrPlayer) float64 {
 	return shoot*1.5 + floor*0.75
 }
 
+// playerValuation is JSB's player valuation (record +0x540). FUN_004659e0
+// builds the per-game base from the production scalar and the four defense
+// ratings; it gives 0 to a player with no real-life games or an injury of 5 or
+// more games. FUN_0048ebc0 then scales the base by the three growth ratings
+// and by age around 28. The constants are .rdata doubles.
+func playerValuation(p PlrPlayer) float64 {
+	if p.RealLifeGP == 0 || p.InjuryGames >= 5 {
+		return 0
+	}
+	def := float64(p.RatingTD) + float64(p.RatingPD) + float64(p.RatingDD) + float64(p.RatingOD)
+	base := ((def-20)*0.25*float64(p.RealLifeMIN)*(1.0/48.0) + productionComposite(p)) / float64(p.RealLifeGP)
+	past := min(1-(float64(p.Age)-28)*0.01, 1)
+	youth := float64(28 - min(p.Age, 28))
+	talent, skill := float64(p.Talent), float64(p.Skill)
+	growth := youth*3*0.01*(skill+1+talent+1)*0.25*0.5 + 1
+	return ((float64(p.Intangibles) + talent + skill + 100) - 9) * 0.01 * growth * past * base
+}
+
 // prodBankSlots is how many roster slots per team feed p5 (cmp ecx, 8 at
 // 0x4396a7). teamSlots is a team's share of the .plr, and lastRosterSlot the
 // last slot the loop visits.
@@ -809,6 +827,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		Talent:        p.Talent,
 		Skill:         p.Skill,
 		Intangibles:   p.Intangibles,
+		Valuation:     playerValuation(p),
 		Exp:           p.Exp,
 		Peak:          p.Peak,
 		// Stamina carries JSB's tip-off energy (+0xDFC). tipoffEnergy ports the

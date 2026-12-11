@@ -53,12 +53,9 @@ func ladderComposite(dcMinutes, rlMIN, rlGP int) float64 {
 // ladderInputFor builds the ladder input from the visitor's and home team's
 // eligible rosters, in roster order.
 //
-// Rating is a stand-in of 0. JSB reads its full player valuation there, and
-// the engine does not port it. The rating moves the slot starter among players
-// tied at the lowest depth, so a tie can seat the wrong player at the tip-off
-// (seatLadderStarters). It also moves that starter's score, which nothing
-// reads. Every pl-0007 record builds the same candidates, minutes and flags
-// with a rating of 0.
+// Rating is JSB's player valuation. It picks the slot starter among players
+// tied at the lowest depth (seatLadderStarters). A bundle built without a .plr
+// carries 0 for everyone, and a tie then goes to the first in roster order.
 func ladderInputFor(teams [2]*teamState) *ladderInput {
 	in := &ladderInput{Mode: ladderModeLive}
 	for t, ts := range teams {
@@ -68,6 +65,7 @@ func ladderInputFor(teams [2]*teamState) *ladderInput {
 				Named:     p.Name != "",
 				Pos:       ladderPosText(p.Pos),
 				Depth:     [5]int{p.DCPGDepth, p.DCSGDepth, p.DCSFDepth, p.DCPFDepth, p.DCCDepth},
+				Rating:    p.Valuation,
 				Composite: ladderComposite(p.DCMinutes, p.RealLifeMIN, p.RealLifeGP),
 			})
 		}

@@ -15,7 +15,7 @@ use SimRecap\GitHubDispatchClient;
 #[Group('database')]
 final class CollegeLookupUploadFollowUpTest extends DatabaseTestCase
 {
-    private const YEAR = 8888;
+    private const YEAR = 2026;
     private const PROSPECT = 'Zz FollowUp Prospect';
 
     private string|false $originalErrorLog = false;
@@ -67,6 +67,10 @@ final class CollegeLookupUploadFollowUpTest extends DatabaseTestCase
         return $n;
     }
 
+    /**
+     * UploadFollowUp::run(2026) enqueues that year's blank-college rows, then
+     * dispatches the workflow with draft year 2026.
+     */
     public function testRunEnqueuesThenDispatchesForDraftYear(): void
     {
         $this->insertDraftClassRow(self::PROSPECT, 'PG', ['college' => '']);

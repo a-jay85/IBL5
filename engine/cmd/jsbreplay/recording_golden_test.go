@@ -304,11 +304,17 @@ func replayRecording(t *testing.T, rec string, g recordingGolden, oneLoad bool) 
 		}
 		counts, sums := engineDraws(t, filepath.Join(out, "engine_draws.jsonl"), len(d.Games))
 		for k, want := range d.Games {
+			goldenOK := true
 			if n, sum := len(jsbFns[k]), drawSum(jsbFns[k]); n != want.Draws || sum != want.FnsSHA256 {
 				t.Errorf("day %d game %d: golden draws (%d, %s), recording (%d, %s)", d.Day, k, want.Draws, want.FnsSHA256, n, sum)
+				goldenOK = false
 			}
 			if !reflect.DeepEqual(jsbBoxes[k], want.Box) {
 				t.Errorf("day %d game %d: golden box differs from the recording\ngolden    %+v\nrecording %+v", d.Day, k, want.Box, jsbBoxes[k])
+				goldenOK = false
+			}
+			if !goldenOK {
+				continue // a wrong golden can't judge the engine
 			}
 			if counts[k] != want.Draws || sums[k] != want.FnsSHA256 {
 				t.Errorf("day %d game %d: engine draws (%d, %s), JSB (%d, %s)", d.Day, k, counts[k], sums[k], want.Draws, want.FnsSHA256)

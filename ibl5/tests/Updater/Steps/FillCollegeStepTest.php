@@ -32,6 +32,7 @@ class FillCollegeStepTest extends TestCase
 
     public function testUpdateScriptRunsTheStepAfterThePlayerFileImport(): void
     {
+        // phpunit-hygiene-allow: step order is the property; updateAllTheThings.php requires mainfile.php at top level, so no seam exists
         $script = file_get_contents(__DIR__ . '/../../../scripts/updateAllTheThings.php');
         self::assertIsString($script);
 

@@ -346,14 +346,15 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 Run `bin/pr-burndown-gadget --judgment=FILE --out=FILE` in one block:
 
 ```bash
-cat > <D>/judgment.json <<'JSON'
+D=<D>
+cat > "$D/judgment.json" <<'JSON'
 <the judgment JSON>
 JSON
 bin/pr-burndown-gadget \
-  --judgment=<D>/judgment.json --out=<D>/scoreboard.html
+  --judgment="$D/judgment.json" --out="$D/scoreboard.html"
 ```
 
-`<D>` is the Step 1 scratch path, written in literally.
+`<D>` is the Step 1 scratch path, written in literally on the first line.
 
 It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out="$D/scoreboard.md"` and paste the file into your reply. The markdown table has the same columns.
 

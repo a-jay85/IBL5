@@ -948,7 +948,7 @@ case_vr_missing_goes_to_fix_pile() {
 
 case_ui_vr_keeps_owner_cell() {
     local doc bot
-    renders_judgment uivr "$(pick_entry 4713 true 1 "$SHOTS")" || return 1
+    renders_judgment uivr "$(pick_entry 4713 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/uivr.html")"
     bot="$(cell c-bot "$(line_of pr 4713 "$doc")")" || return 1
     has 'READY on code only' "$bot" "4713 bot cell" || return 1
@@ -957,13 +957,13 @@ case_ui_vr_keeps_owner_cell() {
 
 case_unread_verdict_owner_note() {
     local doc bot
-    renders_judgment unreadv "$(pick_entry 4714 true 1 "$SHOTS")" || return 1
+    renders_judgment unreadv "$(pick_entry 4714 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/unreadv.html")"
     bot="$(cell c-bot "$(line_of pr 4714 "$doc")")" || return 1
     has 'READY on code only' "$bot" "4714 bot cell" || return 1
     has 'could not be read' "$bot" "4714 bot cell" || return 1
     # 4643 carries no ui-verdict line at all.
-    renders_judgment unreadv2 "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    renders_judgment unreadv2 "$(pick_entry 4643 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/unreadv2.html")"
     bot="$(cell c-bot "$(line_of pr 4643 "$doc")")" || return 1
     has 'could not be read' "$bot" "4643 bot cell"

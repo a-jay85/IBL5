@@ -271,6 +271,40 @@ run_sel "$P1_SNAP" --pr 99
 assert_eq "P1-pr-mode absent exit" "$RC" "1"
 assert_match "P1-pr-mode absent message" 'is not open against master' "$ERR"
 
+# --- R: review wait on All checks settled ---
+
+# rw_ctx <description> — a pending All checks settled status with that description.
+rw_ctx() {
+    jq -cn --arg d "$1" '{__typename:"StatusContext", context:"All checks settled",
+        state:"PENDING", createdAt:"2026-01-01T06:30:00Z", description:$d}'
+}
+
+# rw_sel <description> — PR 1 carries that status, PR 2 is next in line.
+rw_sel() {
+    run_sel "$(snapshot \
+        "$(pr_node 1 false master "$T6" BEHIND MERGEABLE "$(ctxs "$(rw_ctx "$1")")")" \
+        "$(pr_node 2 false master "$T7" BEHIND MERGEABLE "$NOCTX")")"
+}
+
+rw_sel 'REVIEW-WAIT: checks green; /pr-review has not run on this head'
+assert_match "review_wait_head_skipped" '^head=2$' "$OUT"
+assert_match "review_wait_head_skipped reason" '^skipped=1:review-wait$' "$OUT"
+rw_sel 'REVIEW-HOLD: /pr-review degraded'
+assert_match "review_hold_head_skipped" '^head=2$' "$OUT"
+assert_match "review_hold_head_skipped reason" '^skipped=1:review-wait$' "$OUT"
+rw_sel 'WAIT: checks still running: E2E Tests'
+assert_match "running_desc_not_skipped" '^head=1$' "$OUT"
+rw_sel 'REVIEW-WAITING x'
+assert_match "near_miss_prefix_not_skipped" '^head=1$' "$OUT"
+rw_sel 'review-wait: x'
+assert_match "near_miss_prefix_not_skipped lower case" '^head=1$' "$OUT"
+run_sel "$(snapshot "$(pr_node 1 false master "$T6" BEHIND MERGEABLE \
+    "$(ctxs "$(rw_ctx 'REVIEW-WAIT: x')")")")" --pr 1 --summary "$TMP/rw.md"
+RW_SUMMARY=$(cat "$TMP/rw.md")
+assert_match "review_wait_pr_mode action" '^action=none$' "$OUT"
+assert_match "review_wait_pr_mode skipped" '^skipped=1:review-wait$' "$OUT"
+assert_match "review_wait_pr_mode summary" 'Skipped #1: waiting on /pr-review' "$RW_SUMMARY"
+
 # --- L: post-plan-running label ---
 
 # labeled <node-json> <label>... — add a labels selection to a PR node.

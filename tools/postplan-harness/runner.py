@@ -37,6 +37,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HARNESS_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -2108,6 +2109,27 @@ def _keep_reply(replies, attempt, result, reply) -> None:
             reply, _redact, limit=cifix.FIXER_REPLY_LIMIT)))
 
 
+_MAIN_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _start_review_after_fix(gh, pr, log, *, popen=subprocess.Popen) -> None:
+    """Start /pr-review on the head a CI-fix push just made. Never raises.
+
+    The late-push starter skips a PR labeled post-plan-running, so post-plan starts the
+    review its own push owes. Only a wait starts one: a hold means a review already ran
+    and said no, and firing again would not change that.
+    """
+    try:
+        rd = review_done.gate_state(gh, pr, log)
+        if rd.get("state") == "wait":
+            popen([str(_MAIN_ROOT / "bin/pr-review-now"), str(pr)], cwd=_MAIN_ROOT,
+                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, start_new_session=True)
+        log(f"phase7 review start: {rd.get('state')} ({rd.get('why')})")
+    except Exception as exc:  # noqa: BLE001 - starting a review never stops the fix loop
+        log(f"phase7 review start: failed ({type(exc).__name__}: {exc})")
+
+
 def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                  mode, fixture, run_started, md_state_dir=None, slug="",
                  stacked_restarts=0, diff_base=None, before_push=None):
@@ -2314,6 +2336,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         git, log, "phase7", llm=llm, worktree=worktree, out_dir=out_dir,
                         res=res, gh=gh,
                         pr=(pr if isinstance(git, LiveGit) else None)) or git.head()
+                    _start_review_after_fix(gh, pr, log)
                 except HarnessError as e:
                     if e.kind == "remote-head-diverged":
                         raise
@@ -2484,6 +2507,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     # Only a head the push path moved (catch-up rebase, ADR draft)
                     # replaces the fix commit's own sha.
                     sha = pushed if pushed and pushed != head_before else new
+                    if mode != "replay":
+                        _start_review_after_fix(gh, pr, log)
                 except HarnessError as push_err:
                     if push_err.kind == "remote-head-diverged":
                         raise

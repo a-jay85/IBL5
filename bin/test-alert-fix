@@ -20,7 +20,7 @@ set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 SUT="$ROOT/bin/alert-fix"
 
-ALL_CASES="rejected_flags key_near_miss env_empty_defaults recursion_guard decision_zero_spawn claude_blocked_zero_spawn dispatch_crash_delivers parallel_repeats_one_spawn daily_cap_plain backoff_repeat_delivered fix_did_not_hold stale_lock_dead_pid stale_lock_ttl ljob_fail_sends_now fixer_kill9_reaper_delivers reaper_claims_once launchd_job_text_path fixer_success_notice_only fixer_failure_owner_tried fixed_claim_verify_fails needs_owner_alert fixer_timeout_owner marker_near_miss seam_run_argv allowlist_built_value step_refuses_outside_fixer wt_gc_step_refuses_diverged failed_send_is_reported outcome_timed_at_finish missing_wt_root_refused"
+ALL_CASES="rejected_flags key_near_miss env_empty_defaults recursion_guard decision_zero_spawn claude_blocked_zero_spawn dispatch_crash_delivers parallel_repeats_one_spawn daily_cap_plain backoff_repeat_delivered fix_did_not_hold stale_lock_dead_pid stale_lock_ttl unclaimed_lock ljob_fail_sends_now fixer_kill9_reaper_delivers reaper_claims_once launchd_job_text_path fixer_success_notice_only fixer_failure_owner_tried fixed_claim_verify_fails needs_owner_alert fixer_timeout_owner marker_near_miss seam_run_argv allowlist_built_value step_refuses_outside_fixer wt_gc_step_refuses_diverged failed_send_is_reported outcome_timed_at_finish missing_wt_root_refused"
 
 ONLY=""
 case "${1:-}" in
@@ -346,6 +346,24 @@ case_stale_lock_dead_pid() {
     h_eq "stale_lock_dead_pid: handed lock is kept" 0 "$(spawn_count)"
     h_eq "stale_lock_dead_pid: the repeat is counted" 1 "$(wc -l < "$ID_DIR/wt-gc-unpushed__pr-4360/repeats" | tr -d ' ')"
     h_eq "stale_lock_dead_pid: nothing sent" 0 "$(dm_count)"
+}
+
+# A lock dir with no owner line: its taker has run mkdir and not yet claimed it.
+case_unclaimed_lock() {
+    local lock="$ID_DIR/wt-gc-unpushed__pr-4360/lock" shape
+    for shape in missing empty; do
+        reset
+        : > "$TMP/hold"
+        mkdir -p "$lock"
+        [ "$shape" = missing ] || : > "$lock/owner"
+        send pr-4360 "mid-claim"
+        h_eq "unclaimed_lock: fresh lock with $shape owner is kept" 0 "$(spawn_count)"
+        h_eq "unclaimed_lock: the repeat is counted ($shape owner)" 1 "$(wc -l < "$ID_DIR/wt-gc-unpushed__pr-4360/repeats" | tr -d ' ')"
+        h_eq "unclaimed_lock: nothing sent ($shape owner)" 0 "$(dm_count)"
+        touch -t 202001010000 "$lock"
+        send pr-4360 "orphan"
+        h_eq "unclaimed_lock: old lock with $shape owner is reclaimed" 1 "$(spawn_count)"
+    done
 }
 
 case_stale_lock_ttl() {

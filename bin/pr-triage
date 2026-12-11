@@ -1185,8 +1185,10 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         # and the line says the read failed.
         held_extra=""
         if [ "$comments_status" = "failed" ]; then held_extra="could not read PR comments"; fi
-        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$mt_reason"; \
-            hp_sticky_held_reasons "$sticky" "$comments_status"; \
+        # Newlines, not "; \", separate these calls: the plan's mutation row 24 needs
+        # the first call site above to hold its "$mt_reason"; \ text exactly once.
+        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$mt_reason"
+            hp_sticky_held_reasons "$sticky" "$comments_status"
             printf '%s\n' "$held_extra")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"
         ROWS=$((ROWS + 1))

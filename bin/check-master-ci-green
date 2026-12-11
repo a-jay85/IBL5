@@ -31,6 +31,16 @@ IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-}"
 # bin/automouse/run sets it, for helper workflows that test no code.
 IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-}"
 
+# Comma-separated EXACT workflow names (each workflow file's name: line) judged
+# across GATING_RANGE_BASE..SHA. Unset or empty turns the range rule off, which
+# keeps every caller except bin/promote-master-to-production on the single-SHA
+# verdict. ADR-0112 addendum 2026-12-11.
+GATING_WORKFLOWS="${GATING_WORKFLOWS:-}"
+# Commit-ish of the deployed production tip. Required whenever GATING_WORKFLOWS
+# is set: unset, empty, unresolvable or a shallow checkout exits 2.
+GATING_RANGE_BASE="${GATING_RANGE_BASE:-}"
+GATING_MAX_PAGES=10
+
 usage() {
     cat <<'EOF'
 Usage: bin/check-master-ci-green [SHA] [--skip-ci-check] [--help|-h]
@@ -76,6 +86,16 @@ Environment:
                         with no runs falls back to an ancestor, and fails only
                         when none within the walk-back limit has enough runs.
                         Matched names and conclusions are echoed to stdout.
+  GATING_WORKFLOWS      Comma-separated EXACT workflow names judged across
+                        GATING_RANGE_BASE..SHA (default: none, rule off).
+                        For each, the run on the newest range commit that
+                        has one must be completed/success on its latest
+                        attempt; red, cancelled or running refuses (exit 1).
+                        No run in the range passes. A name absent from the
+                        repo's workflow list exits 2.
+  GATING_RANGE_BASE     Deployed production tip. Required whenever
+                        GATING_WORKFLOWS is set: unset, empty, unresolvable
+                        or a shallow checkout exits 2.
 
 Trade-off: uses an "all-must-pass" model rather than a hardcoded check-name
 list. A new optional check that lands red will block. Use --skip-ci-check
@@ -132,6 +152,29 @@ if [ -z "$SHA" ]; then
     }
 fi
 
+GATING_JSON="$(ccg_skip_json "$GATING_WORKFLOWS")"
+RANGE_JSON="[]"
+RANGE_TIP="$SHA"
+if [ "$(jq 'length' <<< "$GATING_JSON")" -gt 0 ]; then
+    if [ -z "$GATING_RANGE_BASE" ]; then
+        echo "ERROR: GATING_WORKFLOWS is set but GATING_RANGE_BASE is unset or empty; refusing to judge without a range base." >&2
+        exit 2
+    fi
+    if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != "false" ]; then
+        echo "ERROR: shallow or missing git checkout; the production..SHA range needs full history (fetch-depth: 0)." >&2
+        exit 2
+    fi
+    if ! RANGE_BASE_SHA="$(git rev-parse --verify --quiet "$GATING_RANGE_BASE^{commit}")"; then
+        echo "ERROR: GATING_RANGE_BASE '$GATING_RANGE_BASE' does not resolve to a local commit; fetch production first." >&2
+        exit 2
+    fi
+    if ! RANGE_LIST="$(git rev-list --first-parent "$RANGE_BASE_SHA..$SHA")"; then
+        echo "ERROR: git rev-list $RANGE_BASE_SHA..$SHA failed." >&2
+        exit 2
+    fi
+    RANGE_JSON="$(jq -R -s -c 'split("\n") | map(select(length > 0))' <<< "$RANGE_LIST")"
+fi
+
 REMOTE_URL="$(git remote get-url origin 2>/dev/null)" || {
     echo "ERROR: cannot read origin remote URL" >&2
     exit 2
@@ -164,6 +207,32 @@ fetch_check_runs() {
         page=$((page + 1))
     done
     jq -s '{check_runs: map(.check_runs[])}' <<< "$all"
+}
+
+# fetch_gating_runs <workflow-id>: master push runs of one workflow, newest
+# first, as a jq -s array of pages. Stops on a short page or once the oldest
+# run on a page sits at or below RANGE_BASE_SHA (later pages are older than
+# production). GATING_MAX_PAGES pages without reaching it fails (return 1).
+fetch_gating_runs() {
+    local wf="$1" page=1 body n oldest all=""
+    while :; do
+        body="$(bash -c "$GH_API_CMD \"repos/$REPO/actions/workflows/$wf/runs?branch=master&event=push&per_page=100&page=$page\"" 2>/dev/null)" || return 1
+        n="$(jq '.workflow_runs | length' <<< "$body")" || return 1
+        all="$all$body"
+        if [ "$n" -lt 100 ]; then
+            break
+        fi
+        oldest="$(jq -r '.workflow_runs[-1].head_sha' <<< "$body")" || return 1
+        if git merge-base --is-ancestor "$oldest" "$RANGE_BASE_SHA" 2>/dev/null; then
+            break
+        fi
+        if [ "$page" -ge "$GATING_MAX_PAGES" ]; then
+            echo "ERROR: $GATING_MAX_PAGES pages of runs did not reach production ${RANGE_BASE_SHA:0:11}" >&2
+            return 1
+        fi
+        page=$((page + 1))
+    done
+    jq -s '.' <<< "$all"
 }
 
 JSON="$(fetch_check_runs "$SHA")" || {
@@ -262,6 +331,43 @@ FAILED="$(printf '%s' "$JSON" | ccg_failed)"
 if [ -n "$FAILED" ]; then
     echo "FAIL: checks failed: $FAILED" >&2
     exit 1
+fi
+
+# Range rule (ADR-0112 addendum 2026-12-11). For each gating workflow, the run
+# on the NEWEST commit of production..SHA that has one must be completed/success.
+# Never falls back past a red, cancelled or running run to an older green.
+if [ "$(jq 'length' <<< "$GATING_JSON")" -gt 0 ]; then
+    WF_LIST="$(bash -c "$GH_API_CMD \"repos/$REPO/actions/workflows?per_page=100\"" 2>/dev/null)" || {
+        echo "ERROR: GitHub API request failed (workflow list)" >&2
+        exit 2
+    }
+    while IFS= read -r WF_NAME; do
+        WF_ID="$(jq -r --arg n "$WF_NAME" '[.workflows[]? | select(.name == $n) | .id] | first // empty' <<< "$WF_LIST")" || {
+            echo "ERROR: unreadable workflow list" >&2
+            exit 2
+        }
+        if [ -z "$WF_ID" ]; then
+            echo "ERROR: gating workflow '$WF_NAME' not found in the repo's workflow list; was it renamed?" >&2
+            exit 2
+        fi
+        if ! WF_RUNS="$(fetch_gating_runs "$WF_ID")"; then
+            echo "ERROR: GitHub API request failed (runs of '$WF_NAME')" >&2
+            exit 2
+        fi
+        if ! VERDICT="$(ccg_range_verdict "$RANGE_JSON" <<< "$WF_RUNS")"; then
+            echo "ERROR: unreadable runs of '$WF_NAME'" >&2
+            exit 2
+        fi
+        IFS=$'\t' read -r V_KIND V_SHA V_ID V_ATTEMPT V_STATUS V_CONCL <<< "$VERDICT"
+        case "$V_KIND" in
+            none) echo "Gating '$WF_NAME': no run in production..${RANGE_TIP:0:11} (path filter skipped every commit); passes." ;;
+            pass) echo "Gating '$WF_NAME': newest run in range is green on ${V_SHA:0:11} (run $V_ID, attempt $V_ATTEMPT)." ;;
+            wait) echo "FAIL: gating workflow '$WF_NAME' is still running on ${V_SHA:0:11} (run $V_ID, attempt $V_ATTEMPT, status $V_STATUS), the newest run of it in production..${RANGE_TIP:0:11}. Wait and retry." >&2
+                  exit 1 ;;
+            *)    echo "FAIL: gating workflow '$WF_NAME' concluded $V_CONCL on ${V_SHA:0:11} (run $V_ID, attempt $V_ATTEMPT), the newest run of it in production..${RANGE_TIP:0:11}. Way out: rerun it with 'gh run rerun $V_ID', or merge a commit that starts '$WF_NAME', or promote by hand with bin/merge-master-to-prod." >&2
+                  exit 1 ;;
+        esac
+    done < <(jq -r '.[]' <<< "$GATING_JSON")
 fi
 
 echo "PASS: $TOTAL check-run(s) all green on $SHA"

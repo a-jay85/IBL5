@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/long-job — run a command that outlives one foreground Bash call (the Bash
+# tool caps at 10 min) and re-attach to it with short foreground waits.
+#
+#   bin/long-job start <name> -- <cmd> [args...]   detach the command; return at once
+#   bin/long-job wait  <name> [--max <secs>]       block until it ends or --max (default 540, ceiling 570)
+#   bin/long-job running <slug>                    is a job named <slug> or <slug>-* running?
+#   bin/long-job clear <name>                      delete the records of a job that is not running
+#
+# State lives in ${IBL5_LONG_JOB_DIR:-$HOME/.cache/ibl5-long-jobs}: <name>.log
+# (stdout+stderr), <name>.pid (pid + start time), <name>.exit (exit code, written
+# atomically when the command ends).
+#
+# Exit codes
+#   start: 0 started; 2 a job of that name is still running (re-attach with wait);
+#          3 a job of that name already finished (wait for its result or clear it);
+#          64 usage error
+#   wait:  N the job's own exit code when it finished; 75 still running at --max;
+#          4 unknown name; 5 the process is gone with no exit file (killed or reboot)
+#   running: 0 yes; 1 no
+#   clear: 0 cleared (or nothing to clear); 2 the job is still running
+#
+# The job runs in its own session (python start_new_session), so killing the
+# caller's shell or process group does not kill it. Needs bash 4+.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+
+DIR="${IBL5_LONG_JOB_DIR:-$HOME/.cache/ibl5-long-jobs}"
+WAIT_DEFAULT=540
+WAIT_CEILING=570
+
+print_usage() {
+    cat <<'USAGE'
+Usage:
+  bin/long-job start <name> -- <cmd> [args...]
+  bin/long-job wait  <name> [--max <secs>]     (default 540, ceiling 570)
+  bin/long-job running <slug>
+  bin/long-job clear <name>
+USAGE
+}
+
+usage() {
+    print_usage >&2
+    exit 64
+}
+
+valid_name() {
+    case "$1" in
+        ""|*[!a-z0-9-]*) return 1 ;;
+    esac
+    return 0
+}
+
+# proc_start <pid> — the process's `ps -o lstart=` stamp, or empty when it is gone.
+proc_start() {
+    ps -o lstart= -p "$1" 2>/dev/null | sed -E 's/^ +//; s/ +$//; s/ +/ /g'
+}
+
+# job_running <name> — 0 when the recorded pid is alive AND is the same process
+# (start-time stamp matches, so a reused pid is not mistaken for the job).
+job_running() {
+    local pidfile="$DIR/$1.pid" pid want have
+    [ -f "$pidfile" ] || return 1
+    pid=$(sed -n '1p' "$pidfile")
+    want=$(sed -n '2p' "$pidfile")
+    case "$pid" in ""|*[!0-9]*) return 1 ;; esac
+    have=$(proc_start "$pid")
+    [ -n "$have" ] || return 1
+    [ -z "$want" ] || [ "$have" = "$want" ]
+}
+
+tail_log() {
+    [ -f "$DIR/$1.log" ] && tail -n 20 "$DIR/$1.log"
+    return 0
+}
+
+cmd_start() {
+    local name="${1:-}"
+    [ "$#" -ge 1 ] || usage
+    shift
+    valid_name "$name" || { echo "long-job: name must match [a-z0-9-]+ (got '$name')" >&2; exit 64; }
+    [ "${1:-}" = "--" ] || usage
+    shift
+    [ "$#" -ge 1 ] || usage
+    mkdir -p "$DIR" || { echo "long-job: cannot create $DIR" >&2; exit 64; }
+    if job_running "$name"; then
+        echo "long-job: $name is still running (pid $(sed -n '1p' "$DIR/$name.pid")). Re-attach with: bin/long-job wait $name" >&2
+        exit 2
+    fi
+    if [ -f "$DIR/$name.exit" ]; then
+        echo "long-job: $name already finished (exit $(cat "$DIR/$name.exit")). Read the result with: bin/long-job wait $name — or discard it with: bin/long-job clear $name" >&2
+        exit 3
+    fi
+    rm -f "$DIR/$name.pid" "$DIR/$name.log"
+    # The supervisor is a python process in its own session. It spawns the command
+    # (stdout+stderr to the log, stdin closed), records the pid, waits, then writes
+    # the exit code via rename. The caller's stdout/stderr are NOT inherited, so
+    # `start` returns at once even inside $(...) or a pipe.
+    local pysrc
+    IFS= read -r -d '' pysrc <<'PY'
+import os, subprocess, sys, time
+d, name, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+if os.fork():
+    os._exit(0)
+os.setsid()
+log = open(os.path.join(d, name + ".log"), "ab", buffering=0)
+try:
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                         start_new_session=True)
+except OSError as e:
+    log.write(("long-job: cannot run %r: %s\n" % (cmd[0], e)).encode())
+    rc = 127
+else:
+    ps = subprocess.run(["ps", "-o", "lstart=", "-p", str(p.pid)],
+                        capture_output=True, text=True).stdout
+    ps = " ".join(ps.split())
+    tmp = os.path.join(d, name + ".pid.tmp")
+    with open(tmp, "w") as f:
+        f.write("%d\n%s\n" % (p.pid, ps))
+    os.rename(tmp, os.path.join(d, name + ".pid"))
+    rc = p.wait()
+    if rc < 0:
+        rc = 128 - rc
+tmp = os.path.join(d, name + ".exit.tmp")
+with open(tmp, "w") as f:
+    f.write("%d\n" % rc)
+os.rename(tmp, os.path.join(d, name + ".exit"))
+PY
+    python3 -c "$pysrc" "$DIR" "$name" "$@" </dev/null >/dev/null 2>&1 &
+    # Wait briefly for the pid record so a following `wait` always finds the job.
+    local i=0
+    while [ ! -f "$DIR/$name.pid" ] && [ ! -f "$DIR/$name.exit" ] && [ "$i" -lt 100 ]; do
+        sleep 0.1; i=$((i + 1))
+    done
+    if [ ! -f "$DIR/$name.pid" ] && [ ! -f "$DIR/$name.exit" ]; then
+        echo "long-job: $name did not register within 10s" >&2
+        exit 1
+    fi
+    echo "long-job: $name started (log $DIR/$name.log). Wait with: bin/long-job wait $name"
+    exit 0
+}
+
+cmd_wait() {
+    local name="${1:-}" max="$WAIT_DEFAULT" began now elapsed code
+    [ "$#" -ge 1 ] || usage
+    shift
+    valid_name "$name" || { echo "long-job: name must match [a-z0-9-]+ (got '$name')" >&2; exit 64; }
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --max)
+                [ "$#" -ge 2 ] || usage
+                max="$2"; shift 2 ;;
+            *) usage ;;
+        esac
+    done
+    case "$max" in ""|*[!0-9]*) echo "long-job: --max must be whole seconds" >&2; exit 64 ;; esac
+    [ "$max" -le "$WAIT_CEILING" ] || max="$WAIT_CEILING"
+    if [ ! -f "$DIR/$name.pid" ] && [ ! -f "$DIR/$name.exit" ]; then
+        echo "long-job: no job named $name" >&2
+        exit 4
+    fi
+    began=$(date +%s)
+    while :; do
+        if [ -f "$DIR/$name.exit" ]; then
+            code=$(sed -n '1p' "$DIR/$name.exit")
+            tail_log "$name"
+            echo "long-job: $name finished, exit $code"
+            exit "$code"
+        fi
+        if ! job_running "$name"; then
+            # The supervisor writes .exit right after the child ends; look once more.
+            sleep 0.3
+            if [ -f "$DIR/$name.exit" ]; then continue; fi
+            tail_log "$name"
+            echo "long-job: $name is gone with no exit code (killed or the machine rebooted). Clear it with: bin/long-job clear $name, then start it again"
+            exit 5
+        fi
+        now=$(date +%s)
+        elapsed=$(( now - began ))
+        if [ "$elapsed" -ge "$max" ]; then
+            tail_log "$name"
+            echo "long-job: $name still running after ${elapsed}s (pid $(sed -n '1p' "$DIR/$name.pid")). Wait again: bin/long-job wait $name"
+            exit 75
+        fi
+        sleep 1
+    done
+}
+
+# The runner asks this after an impl session ends: prompt-impl names every job
+# <plan-slug> or <plan-slug>-<step>.
+cmd_running() {
+    local f
+    [ "$#" -eq 1 ] || usage
+    [ -n "$1" ] || usage
+    for f in "$DIR/$1.pid" "$DIR/$1"-*.pid; do
+        [ -f "$f" ] || continue
+        f=${f##*/}
+        # An exit record means the command ended, whatever its pid is now.
+        [ ! -f "$DIR/${f%.pid}.exit" ] || continue
+        job_running "${f%.pid}" && exit 0
+    done
+    exit 1
+}
+
+cmd_clear() {
+    local name="${1:-}"
+    [ "$#" -eq 1 ] || usage
+    valid_name "$name" || { echo "long-job: name must match [a-z0-9-]+ (got '$name')" >&2; exit 64; }
+    if job_running "$name"; then
+        echo "long-job: $name is still running; not clearing it" >&2
+        exit 2
+    fi
+    rm -f "$DIR/$name.pid" "$DIR/$name.pid.tmp" "$DIR/$name.exit" "$DIR/$name.exit.tmp" "$DIR/$name.log"
+    echo "long-job: cleared $name"
+}
+
+[ "$#" -ge 1 ] || usage
+sub="$1"; shift
+case "$sub" in
+    -h|--help) print_usage ;;
+    start) cmd_start "$@" ;;
+    wait)  cmd_wait "$@" ;;
+    running) cmd_running "$@" ;;
+    clear) cmd_clear "$@" ;;
+    *) usage ;;
+esac

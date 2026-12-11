@@ -774,6 +774,28 @@ def test_review_owed_degraded_marker_for_current_tree_fires(tmp_path, prf):
     assert "REVIEW-DONE-TREE: none" in r.stdout
 
 
+def test_review_owed_newest_degraded_marker_beats_older_clean_one(tmp_path, prf):
+    # Parity with marker_verdict: the newest matching marker decides. An older clean
+    # marker on the same PR diff must not hide a newer degraded one on the current tree.
+    import json
+    args = _owed_inputs(tmp_path, prf, T2)
+    old = review_done.marker_body(T2, 0, 0, False, fp=F1)
+    new = review_done.marker_body(T1, 0, 0, True, fp=F1)
+    comments = [{"author_association": "OWNER", "body": old},
+                {"author_association": "OWNER", "body": new}]
+    (tmp_path / "markers.json").write_text(json.dumps(comments))
+    args += ["--current-fp", F1]
+    r = _review_owed(tmp_path, *args)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[-1].startswith("REVIEW-OWED"), r.stdout
+    verdict = review_done.marker_verdict(T1, review_done.trusted_markers(comments), F1)
+    assert verdict["state"] == "hold"
+    # Reversed order: the newest marker is clean, so the review is current.
+    (tmp_path / "markers.json").write_text(json.dumps(comments[::-1]))
+    r = _review_owed(tmp_path, *args)
+    assert r.stdout.splitlines()[-1] == f"REVIEW-CURRENT {T1}", r.stdout
+
+
 def test_review_owed_ignores_untrusted_marker(tmp_path, prf):
     r = _review_owed(tmp_path, *_owed_inputs(tmp_path, prf, T1, assoc="NONE"))
     assert r.returncode == 0, r.stderr

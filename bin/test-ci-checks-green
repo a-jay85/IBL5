@@ -2291,6 +2291,25 @@ if [ "$(line_dispatched)" = "0" ] \
     ok "S61 wait_to_hold dispatches nothing"
 else fail "S61 wait_to_hold dispatches nothing (n=$(line_dispatched) out=$(cat "$OUT"))"; fi
 
+# S62: a review wait already posted with the same words is not posted again. The sweep
+# re-settles a stale pending head every 15 minutes, and GitHub caps a SHA and context at
+# 1,000 statuses. A changed description still posts (S61).
+s_case s62
+s_comments "$(s_comment OWNER "a plain comment")"
+run_settle --head-sha="$P_SHA"
+s62_desc="$(s_desc)"
+sw_status "$P_SHA" pending "$T0"
+s59_desc "$s62_desc"
+rm -f "$PFIX/posted.json"
+run_settle --head-sha="$P_SHA"
+if [ "$RC" -eq 0 ] && [[ "$s62_desc" == "$WAIT_NONE"* ]] && [ ! -f "$PFIX/posted.json" ] \
+        && grep -qF "unchanged: All checks settled already pending on $P_SHA" "$OUT"; then
+    ok "S62 same_review_wait posts nothing"
+else fail "S62 same_review_wait posts nothing (rc=$RC desc=$s62_desc out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+s59_desc "REVIEW-WAIT: an older wording"
+run_settle --head-sha="$P_SHA"
+s_want "S62 changed_review_wait posts pending" pending "$WAIT_NONE"
+
 # --- DP1-DP6: sweep mode, DEPS pass (Meta checks re-run once dependencies merge) --------------
 # Fixtures: meta-runs.json (latest pr-meta-checks.yml run for the head), meta-jobs.json (that
 # run's jobs), dep-<n>.json (pulls/<n>), rerun.log (one line per rerun-failed-jobs POST).

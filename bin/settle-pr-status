@@ -562,6 +562,24 @@ line_dispatch() {
 }
 if [ "$LINE_SET" -eq 1 ]; then line_dispatch || true; fi
 
+# Repeat guard for a review wait. The 15-minute sweep re-dispatches every stale pending
+# status, and a draft or held PR can wait on review for weeks. GitHub caps one SHA and
+# context at 1,000 statuses, and past the cap the success POST fails. So an identical
+# REVIEW-WAIT or REVIEW-HOLD status is not posted again. A failed read posts as before.
+if [ "$STATE" = pending ]; then
+    case "$DESC" in
+        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*)
+            if same_json="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$SHA/status\"" 2>/dev/null)" \
+                    && jq -e --arg ctx "$CONTEXT" --arg d "$DESC" \
+                        '([.statuses[]? | select(.context == $ctx)] | first) as $s
+                         | $s != null and $s.state == "pending" and ($s.description // "") == $d' \
+                        <<< "$same_json" >/dev/null 2>&1; then
+                echo "unchanged: $CONTEXT already pending on $SHA (PR $N): $DESC; not posting"
+                exit 0
+            fi ;;
+    esac
+fi
+
 if ! printf '%s' "$PAYLOAD" | bash -c "$GH_API_CMD -X POST \"repos/$REPO/statuses/$SHA\" --input -" >/dev/null; then
     echo "POST repos/$REPO/statuses/$SHA failed" >&2
     exit 2

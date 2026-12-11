@@ -353,8 +353,7 @@ slim = {"verdict": "READY", "important": [], "nits": [], "degraded": "",
             "**What changed:** The trade page now lists cap room per team.",
             "**Why:** GMs asked to see cap room before they offer a trade.",
             "**Watch:** Check the trade page renders for a team over the cap."],
-            "degraded": ""},
-        "touches": ["ibl5/classes/Trade/TradeService.php"]}
+            "degraded": ""}}
 rows = fidelity.slim_digest_rows(slim, {}, {})
 tmp = tempfile.mkdtemp()
 inputs = sticky_shapes.pr3267_inputs(tmp, v1="READY", v2=None)

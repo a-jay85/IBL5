@@ -2368,7 +2368,7 @@ fi
 #   28h–k: prose pins for the four edited files (DIGEST contract, labels, last_verified)
 #   28n–28s: continuation-line fold coverage — multi-line digests with wrapped values
 #     now parse; a stray labelled fifth line and an over-cap appendix still degrade;
-#     MAX_PHYSICAL=10 is the cap boundary that arm 28s pins as inclusive (≤, not <).
+#     MAX_PHYSICAL=9 is the cap boundary that arm 28s pins as inclusive (≤, not <).
 # The placeholder uses an em dash (U+2014) — not a hyphen. A hyphen here fails 28b.
 if should_run "pr-ready-merge-digest-shape"; then
 begin_case pr-ready-merge-digest-shape
@@ -2633,11 +2633,11 @@ grep -qF 'unavailable' <<<"$out" && fail "28r: placeholder emitted for a valid d
 grep -qF '**Watch:** first half second half' <<<"$out" || fail "28r: indented continuation not normalized to single space at seam"
 grep -qF 'Reviewer preamble' <<<"$out" && fail "28r: pre-label noise leaked into output"
 
-# --- 28s: boundary — exactly 10 physical lines still tolerates ---
+# --- 28s: boundary — exactly 9 physical lines still tolerates ---
 FIX="$DG/s.md"
 printf '%s\n' '## DIGEST' '**What changed:** alpha' 'one' '**Why:** beta' 'two' \
   '**Watch:** gamma' 'three' \
-  '**Machine-authored fixes:** epsilon' 'four' 'five' 'six' > "$FIX"
+  '**Machine-authored fixes:** epsilon' 'four' 'five' > "$FIX"
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28s: rc=$rc (expected 0)"
 [[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28s: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
@@ -2645,8 +2645,18 @@ for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]}"* ]] || fail "28s: line $((i+1)) does not start with ${LABELS[$i]}"
 done
-grep -qF 'unavailable' <<<"$out" && fail "28s: placeholder emitted at the cap boundary (10 physical lines)"
-grep -qF '**Machine-authored fixes:** epsilon four five six' <<<"$out" || fail "28s: last record fold not present — cap boundary not inclusive"
+grep -qF 'unavailable' <<<"$out" && fail "28s: placeholder emitted at the cap boundary (9 physical lines)"
+grep -qF '**Machine-authored fixes:** epsilon four five' <<<"$out" || fail "28s: last record fold not present — cap boundary not inclusive"
+
+# --- 28t: 4 labels + 6 appendix paragraphs = 10 physical lines degrades (cap is 9) ---
+FIX="$DG/t.md"
+printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
+  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' > "$FIX"
+for i in 1 2 3 4 5 6; do printf 'Appendix paragraph %s.\n' "$i" >> "$FIX"; done
+out=$(bash "$D" "$FIX" 2>&1); rc=$?
+[[ $rc -eq 0 ]] || fail "28t: rc=$rc (expected 0)"
+grep -qF 'physical lines' <<<"$out" || fail "28t: 10 physical lines did not degrade (cap not 9)"
+grep -qF 'Appendix' <<<"$out" && fail "28t: appendix content leaked into output"
 
 end_case pr-ready-merge-digest-shape
 fi

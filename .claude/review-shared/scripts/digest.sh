@@ -5,7 +5,8 @@
 # Contract: four lines, always, in this fixed order, each opening with its bold label —
 #   **What changed:** / **Why:** / **Watch:** / **Machine-authored fixes:**
 # The harness sticky carries a ### Merge digest section again: the slim seat writes What
-# changed, Why and Watch, and fidelity.slim_digest_rows adds Machine-authored fixes. This script stays for the skill-fallback path.
+# changed, Why and Watch, and fidelity.slim_digest_rows adds Machine-authored fixes.
+# This script stays for the skill-fallback path.
 # A sibling parser greps the `### Merge digest` heading and reads the four labels beneath
 # it, so the SHAPE must be stable even when the content is not available. Anything the
 # script cannot extract verbatim degrades to `<label> unavailable — <reason>` — never to
@@ -87,7 +88,7 @@ BODY="$(awk '
 # Fold any line that does not open with one of the four labels into the record above
 # it; cap total physical lines so an appended prose appendix still degrades rather
 # than being published verbatim as digest content.
-MAX_PHYSICAL=10
+MAX_PHYSICAL=9
 
 n=0
 phys=0

@@ -190,14 +190,15 @@ hp_check_reasons() {
     return 0
 }
 
-# hp_live_reasons <mss> <clearance> <holds> <check-runs-json> [brake-description]: live-state reasons.
+# hp_live_reasons <mss> <clearance> <holds> <check-runs-json> [<mt-reason>] [<brake-description>]: live-state reasons.
+# <mt-reason> is pr_manual_testing_hold_reason's line; a caller that omits it gets a generic line.
 # A MASTER-RED: brake description names the brake and drops All checks settled from the pending list.
 # <holds> is pr-triage's space-separated HOLDS string ("-" when nothing fired).
 hp_live_reasons() {
     local tok
     if [ "$1" = "DIRTY" ]; then echo "merge conflict (DIRTY)"; fi
-    if [ "$2" = "HELD" ]; then echo "manual-testing rows unresolved"; fi
-    if [[ "${5:-}" == "MASTER-RED: "* ]]; then
+    if [ "$2" = "HELD" ]; then echo "${5:-manual-testing held}"; fi
+    if [[ "${6:-}" == "MASTER-RED: "* ]]; then
         echo "merge brake: master is red (lifts when master goes green)"
         hp_check_reasons "${PR_ARMABLE_AGGREGATOR_CONTEXT:-All checks settled}" <<< "$4"
     else

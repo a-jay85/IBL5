@@ -89,6 +89,18 @@ pr_manual_testing_clearance() {
     echo "${verdict%% *}"
 }
 
+# pr_manual_testing_hold_reason <body> [changed_files]
+#   Echoes one line naming why pr_manual_testing_clearance says HELD, and
+#   nothing for CLEARED or UNKNOWN. Both read _pr_mt_classify, so they agree.
+pr_manual_testing_hold_reason() {
+    case "$(_pr_mt_classify "$@")" in
+        "HELD unchecked")   echo "manual-testing rows unticked" ;;
+        "HELD no-rows")     echo "manual-testing section has no sentinel and no ticked rows" ;;
+        "HELD tail-clause") echo "manual-testing sentinel names a test type the diff lacks" ;;
+    esac
+    return 0
+}
+
 _pr_mt_classify() {
     local body="$1"
     local changed_files="${2:-}"

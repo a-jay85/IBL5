@@ -53,6 +53,27 @@
     text-transform: none;
   }
 
+  .offseason-step-label {
+    flex: 1 1 14rem;
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .offseason-step-status {
+    font-size: var(--text-sm);
+    color: var(--gray-600);
+  }
+
+  .offseason-step-status[data-status="done"] {
+    color: var(--success-700);
+  }
+
+  .offseason-step-last-run,
+  .offseason-step-note {
+    font-size: var(--text-sm);
+    color: var(--gray-600);
+    overflow-wrap: anywhere;
+  }
+
   .lcp-note {
     font-size: var(--text-sm);
     color: var(--gray-400);

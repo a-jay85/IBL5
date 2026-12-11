@@ -85,6 +85,7 @@ authTest.describe('Offseason checklist — admin', () => {
     await page.goto(OFFSEASON_URL);
     await assertNoPhpErrors(page, 'on offseason checklist page');
 
+    page.once('dialog', (dialog) => dialog.accept());
     await page.locator(`${ROLLOVER_ROW} button[name="offseason_action"]`).click();
     await page.waitForURL(/error=/);
     await assertNoPhpErrors(page, 'on offseason checklist page after rollover refusal');
@@ -96,10 +97,34 @@ authTest.describe('Offseason checklist — admin', () => {
     );
   });
 
+  authTest('dismissing the confirm sends no request', async ({ page }) => {
+    await page.goto(OFFSEASON_URL);
+    await assertNoPhpErrors(page, 'on offseason checklist page');
+
+    const posts: string[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST') posts.push(request.url());
+    });
+    let confirmText = '';
+    page.once('dialog', async (dialog) => {
+      confirmText = dialog.message();
+      await dialog.dismiss();
+    });
+
+    await page.locator(`${ROLLOVER_ROW} button[name="offseason_action"]`).click();
+
+    expect(confirmText).toContain('Run this offseason step?');
+    // The reload gives a submit that slipped through time to show up in posts.
+    await page.reload();
+    expect(posts).toEqual([]);
+    await expect(page.locator('.ibl-alert')).toHaveCount(0);
+  });
+
   authTest('champion award refused without finals result', async ({ page }) => {
     await page.goto(OFFSEASON_URL);
     await assertNoPhpErrors(page, 'on offseason checklist page');
 
+    page.once('dialog', (dialog) => dialog.accept());
     await page.locator(`${CHAMPION_ROW} button[name="offseason_action"]`).click();
     await page.waitForURL(/error=/);
     await assertNoPhpErrors(page, 'on offseason checklist page after champion refusal');

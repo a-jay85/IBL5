@@ -32,7 +32,7 @@ final class OffseasonStepRegistry
                 'ibl_hist refreshed (sim updater)',
                 'automatic',
                 null,
-                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasIblHistRows($year)
+                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasCompletedIblHistRefresh($year)
             ),
             new OffseasonStep(
                 'champion_award',

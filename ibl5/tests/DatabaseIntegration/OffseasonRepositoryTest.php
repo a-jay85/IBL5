@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\DatabaseIntegration;
 
 use OffseasonChecklist\OffseasonRepository;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 
 #[Group('database')]
@@ -204,8 +205,41 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertSame(0, $this->countRows('ibl_awards', self::YEAR - 1));
     }
 
+    /**
+     * @return array<string, array{string, int, int, bool}>
+     */
+    public static function finalsStateProvider(): array
+    {
+        return [
+            'after Game 1' => ['4 of 7', 1, 0, false],
+            'leader one win short' => ['4 of 7', 3, 2, false],
+            'clinched 4-0' => ['4 of 7', 4, 0, true],
+            'clinched 4-3' => ['4 of 7', 4, 3, true],
+            'best of 5 clinched' => ['3 of 5', 3, 1, true],
+            'unreadable format' => ['INVALID', 4, 0, false],
+        ];
+    }
+
+    #[DataProvider('finalsStateProvider')]
+    public function testFinalsCountOnlyOnceTheSeriesIsClinched(string $format, int $winnerGames, int $loserGames, bool $clinched): void
+    {
+        $this->insertFinalsFormat($format);
+        $this->insertFinalsRow($winnerGames, $loserGames);
+
+        self::assertSame($clinched ? $this->teams[0]['teamid'] : null, $this->repo->findFinalsWinner(self::YEAR));
+        self::assertSame($clinched, $this->repo->hasFinalsResult(self::YEAR));
+    }
+
+    public function testFinalsWinnerIsNullWithoutLeagueConfig(): void
+    {
+        $this->insertFinalsRow(4, 0);
+
+        self::assertNull($this->repo->findFinalsWinner(self::YEAR));
+    }
+
     public function testFindFinalsWinnerIgnoresEarlierRounds(): void
     {
+        $this->insertFinalsFormat('4 of 7');
         $first = $this->teams[0];
         $second = $this->teams[1];
         $this->insertPlayoffSeriesResultRow(self::YEAR, 3, $second['teamid'], $first['teamid'], $second['name'], $first['name'], 4, 2);
@@ -220,6 +254,7 @@ class OffseasonRepositoryTest extends DatabaseTestCase
 
     public function testHasFinalsResultFollowsRoundFourRow(): void
     {
+        $this->insertFinalsFormat('4 of 7');
         $first = $this->teams[0];
         $second = $this->teams[1];
         $this->insertPlayoffSeriesResultRow(self::YEAR, 3, $second['teamid'], $first['teamid'], $second['name'], $first['name'], 4, 2);
@@ -231,14 +266,29 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertTrue($this->repo->hasFinalsResult(self::YEAR));
     }
 
-    public function testHasIblHistRowsIsPerYear(): void
+    public function testIblHistRefreshNeedsHistRowsAndEndOfSeasonSnapshot(): void
     {
-        self::assertFalse($this->repo->hasIblHistRows(self::YEAR));
+        $this->insertSnapshotPhase('end-of-season');
+        self::assertFalse($this->repo->hasCompletedIblHistRefresh(self::YEAR), 'no ibl_hist rows yet');
 
         $this->insertHistRow(200000001, 'Hist One', self::YEAR, ['teamid' => $this->teams[0]['teamid']]);
 
-        self::assertTrue($this->repo->hasIblHistRows(self::YEAR));
-        self::assertFalse($this->repo->hasIblHistRows(self::YEAR + 1));
+        self::assertTrue($this->repo->hasCompletedIblHistRefresh(self::YEAR));
+        self::assertFalse($this->repo->hasCompletedIblHistRefresh(self::YEAR + 1));
+    }
+
+    public function testIblHistRefreshIsNotDoneMidSeason(): void
+    {
+        $teamid = $this->teams[0]['teamid'];
+        $this->insertHistRow(200000001, 'Hist One', self::YEAR, ['teamid' => $teamid]);
+        $this->insertSnapshotPhase('mid-season');
+        $this->insertSnapshotPhase('playoffs');
+
+        self::assertFalse($this->repo->hasCompletedIblHistRefresh(self::YEAR));
+
+        $this->insertSnapshotPhase('end-of-season');
+
+        self::assertTrue($this->repo->hasCompletedIblHistRefresh(self::YEAR));
     }
 
     public function testHasChampionAwardsIgnoresPluralTeamAward(): void
@@ -308,6 +358,43 @@ class OffseasonRepositoryTest extends DatabaseTestCase
 
         self::assertArrayHasKey('test_step_long', $runs);
         self::assertSame(255, mb_strlen($runs['test_step_long']['summary']));
+    }
+
+    /**
+     * Store the season's Finals series length. Rounds 1 to 3 differ, so a wrong column shows.
+     */
+    private function insertFinalsFormat(string $format): void
+    {
+        $this->insertRow('ibl_league_config', [
+            'season_ending_year' => self::YEAR,
+            'team_slot' => 1,
+            'team_name' => $this->teams[0]['name'],
+            'conference' => 'Eastern',
+            'division' => 'Atlantic',
+            'playoff_qualifiers_per_conf' => 8,
+            'playoff_round1_format' => '3 of 5',
+            'playoff_round2_format' => '3 of 5',
+            'playoff_round3_format' => '3 of 5',
+            'playoff_round4_format' => $format,
+            'team_count' => 28,
+        ]);
+    }
+
+    private function insertFinalsRow(int $winnerGames, int $loserGames): void
+    {
+        [$first, $second] = $this->teams;
+        $this->insertPlayoffSeriesResultRow(self::YEAR, 4, $first['teamid'], $second['teamid'], $first['name'], $second['name'], $winnerGames, $loserGames);
+    }
+
+    private function insertSnapshotPhase(string $phase): void
+    {
+        $this->insertRow('ibl_plr_snapshots', [
+            'pid' => 200000001,
+            'name' => 'Hist One',
+            'season_year' => self::YEAR,
+            'snapshot_phase' => $phase,
+            'source_archive' => 'test',
+        ]);
     }
 
     /**

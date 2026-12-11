@@ -38,11 +38,23 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * True once ibl_hist holds at least one row for the season.
+     * True once ibl_hist holds the finished season. ibl_hist fills on every sim, so its rows
+     * alone prove nothing. SnapshotPlrStep writes the 'end-of-season' snapshot only after the
+     * season has a champion, and RefreshIblHistStep runs after it in the same update.
      */
-    public function hasIblHistRows(int $year): bool
+    public function hasCompletedIblHistRefresh(int $year): bool
     {
-        return $this->fetchOne("SELECT 1 FROM `ibl_hist` WHERE `year` = ? LIMIT 1", "i", $year) !== null;
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_hist` h
+             WHERE h.`year` = ?
+               AND EXISTS (
+                   SELECT 1 FROM `ibl_plr_snapshots` s
+                   WHERE s.season_year = h.`year` AND s.snapshot_phase = 'end-of-season'
+               )
+             LIMIT 1",
+            "i",
+            $year
+        ) !== null;
     }
 
     /**
@@ -216,13 +228,26 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * Winner of the Finals (round 4) for a season, or null while the bracket is unfinished.
-     * Same round-4 rule migration 055 applied to vw_team_awards.
+     * Winner of the Finals (round 4) for a season, or null while the Finals are unfinished.
+     *
+     * RefreshPlayoffSeriesResultsStep writes the round-4 row after Finals Game 1, with the
+     * series leader as winner_tid. The row counts only once winner_games reaches the win
+     * count in the season's playoff_round4_format ('4 of 7' means 4). A missing or
+     * unreadable format gives null.
      */
     public function findFinalsWinner(int $year): ?int
     {
         $row = $this->fetchOne(
-            "SELECT winner_tid FROM `ibl_playoff_series_results` WHERE `year` = ? AND `round` = 4 LIMIT 1",
+            "SELECT psr.winner_tid
+             FROM `ibl_playoff_series_results` psr
+             WHERE psr.`year` = ?
+               AND psr.`round` = 4
+               AND psr.winner_games >= (
+                   SELECT NULLIF(CAST(SUBSTRING_INDEX(MAX(lc.playoff_round4_format), ' ', 1) AS UNSIGNED), 0)
+                   FROM `ibl_league_config` lc
+                   WHERE lc.season_ending_year = psr.`year`
+               )
+             LIMIT 1",
             "i",
             $year
         );

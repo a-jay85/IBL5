@@ -352,6 +352,18 @@ type bucket3Inputs struct {
 // values, and they equal the bundle's LeagueRate48 rows.
 type bucket3League struct {
 	pf, tov, fta, fga float64
+	// stl is the league STL/48 the steal cap and the foul bucket read. Zero
+	// means the bundle carries none; read it through stealRate.
+	stl float64
+}
+
+// stealRate returns the league STL/48, or stealCapLeagueSTL48 when the bundle
+// carries none.
+func (lg bucket3League) stealRate() float64 {
+	if lg.stl > 0 {
+		return lg.stl
+	}
+	return stealCapLeagueSTL48
 }
 
 // staticBucket3League is the fallback for a bundle with no LeagueRate48 (a
@@ -365,7 +377,7 @@ func bucket3LeagueFor(lr *bundle.LeagueRate48) bucket3League {
 	if lr == nil || !(lr.TOV > 0) || !(lr.FTA+lr.FGA+lr.TOV > 0) {
 		return staticBucket3League
 	}
-	return bucket3League{pf: lr.PF, tov: lr.TOV, fta: lr.FTA, fga: lr.FGA}
+	return bucket3League{pf: lr.PF, tov: lr.TOV, fta: lr.FTA, fga: lr.FGA, stl: lr.STL}
 }
 
 // orStatic returns lg, or the static pins when lg is the zero value (a
@@ -467,7 +479,8 @@ func bucket3InputsFor(bh onCourt, offense []onCourt, def *bundle.Team, lg bucket
 // randInt(5) draw ahead of both indexes; its value is the foul coupling's defQ.
 func andOneAndFoulWeights(bh onCourt, offense, defenders []onCourt, def *bundle.Team, lg bucket3League, hca, hcaRaw, hcaScaled, mq float64, halfCourt bool, r *rng.RNG) (andOneW, foulW float64) {
 	lg = lg.orStatic()
-	defQ := liveDefMatchupQuality(defenders, r)
+	stl48 := lg.stealRate()
+	defQ := liveDefMatchupQualityLeague(defenders, stl48, r)
 	ported := false
 	if in, ok := bucket3InputsFor(bh, offense, def, lg); ok {
 		if e88, ok := bucket3E88(in); ok {
@@ -482,7 +495,7 @@ func andOneAndFoulWeights(bh onCourt, offense, defenders []onCourt, def *bundle.
 	default:
 		andOneW = andOneBucketWeight(mq, bh)
 	}
-	foulW = foulBucketWeightDefQ(bh, offense, defQ, hca, mq, lg.tov, r)
+	foulW = foulBucketWeightLeague(bh, offense, defQ, hca, mq, lg.tov, stl48, r)
 	return andOneW, foulW
 }
 
@@ -510,16 +523,23 @@ func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64,
 	return foulBucketWeightDefQ(bh, offense, defQuality(defenders), hca, mq, leagueTOV48, r)
 }
 
-// foulBucketWeightDefQ is foulBucketWeight with defQ supplied by the caller,
+// foulBucketWeightDefQ is foulBucketWeightLeague at the pinned league STL/48
+// (stealCapLeagueSTL48).
+func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq, tov48 float64, r *rng.RNG) float64 {
+	return foulBucketWeightLeague(bh, offense, defQ, hca, mq, tov48, stealCapLeagueSTL48, r)
+}
+
+// foulBucketWeightLeague is foulBucketWeight with defQ and the league TOV/48
+// and STL/48 supplied by the caller,
 // so it holds the foul-bucket body (asm 4e3860) and its floor redraw (asm
 // 4e1e7e), which comes from FUN_005c6100 and reads r.Raw(). The live
-// outcome step passes liveDefMatchupQuality's value. The steps run in
+// outcome step passes liveDefMatchupQualityLeague's value. The steps run in
 // JSB's order, pinned bit-for-bit to capture pl-0011
 // (TestTracePinnedPl0011Weights):
 //
 //	w = (2.0 − e88)·tovRate(bh)                  // e88 = bucket3E88Initial(energy), unclamped below
 //	w = w − hca                                  // raw ±0.2
-//	w = (w/offQ)·(defQ − 5·STL48·5/6) + w        // offQ = offQualityWithHCA, STL48 = stealCapLeagueSTL48
+//	w = (w/offQ)·(defQ − 5·STL48·5/6) + w        // offQ = offQualityWithHCA, STL48 = the stl48 argument
 //	w = w − (mq·0.25 / (5·tov48·0.2))·w          // net-advantage shrink
 //	if w <= 0 { w = U[0, foulFloor) }            // floor redraw
 //
@@ -527,15 +547,14 @@ func foulBucketWeight(bh onCourt, offense, defenders []onCourt, hca, mq float64,
 // base uses the unclamped fatigue, so a handler below zero energy gets a base
 // above 1·tovRate. offQ > 0 always (floor1 floors TVR at 1 and hca is small),
 // so the divide guard only protects a degenerate lineup.
-func foulBucketWeightDefQ(bh onCourt, offense []onCourt, defQ, hca, mq, tov48 float64, r *rng.RNG) float64 {
+func foulBucketWeightLeague(bh onCourt, offense []onCourt, defQ, hca, mq, tov48, stl48 float64, r *rng.RNG) float64 {
 	// Every product is rounded on its own (float64(...)) so arm64 cannot fuse
 	// it with the add or subtract that follows; pl-0011 pins each bit.
 	w := float64((foulBaseFatigueRef-bucket3E88Initial(float64(bh.energy)))*tovRate(bh)) - hca
 	if offQ := offQualityWithHCA(offense, hca); offQ > 0 {
-		// stl is a float64 variable so the 5·STL48 product rounds at run time, as
+		// stl48 is a float64 variable so the 5·STL48 product rounds at run time, as
 		// in JSB. A constant expression would fold exactly and miss by one ulp.
-		stl := stealCapLeagueSTL48
-		baseline := float64(float64(stl*defQualityCapTeamMult) * foulDivisorTeamDefCoef)
+		baseline := float64(float64(stl48*defQualityCapTeamMult) * foulDivisorTeamDefCoef)
 		w = float64((w/offQ)*(defQ-baseline)) + w
 	}
 	tovScale := float64(tov48*defQualityCapTeamMult) * branchBTeamScale

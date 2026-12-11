@@ -127,7 +127,7 @@ func j18Eligible(p PlrPlayer) bool {
 		p.RealLifeMIN > 2*p.RealLifeGP
 }
 
-// computeLeagueRate48 assembles the league PF/TOV/FTA/FGA/ORB/DRB
+// computeLeagueRate48 assembles the league PF/TOV/FTA/FGA/ORB/DRB/STL
 // per-48-player-minute rates over the j18Eligible population (C+0x6668 is
 // total FGA/48, 3GA+2PA; ORB and DRB are C+0x6818 and C+0x6848, the team
 // rebound pick's league terms). The pl-0012 capture pins ORB and DRB bit for
@@ -144,7 +144,7 @@ func computeLeagueRate48(players []PlrPlayer) *bundle.LeagueRate48 {
 // leagueRate48Stats is computeLeagueRate48 plus the population size and ΣMIN
 // the calibration gate prints.
 func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
-	var n, sumPF, sumTOV, sumFTA, sumFGA, sumORB, sumDRB, sumMIN int
+	var n, sumPF, sumTOV, sumFTA, sumFGA, sumORB, sumDRB, sumSTL, sumMIN int
 	for _, p := range players {
 		if !j18Eligible(p) {
 			continue
@@ -156,6 +156,7 @@ func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
 		sumFGA += p.RealLifeFGA
 		sumORB += p.RealLifeORB
 		sumDRB += p.RealLifeREB - p.RealLifeORB
+		sumSTL += p.RealLifeSTL
 		sumMIN += p.RealLifeMIN
 	}
 	if sumMIN == 0 {
@@ -169,6 +170,7 @@ func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
 		FGA: rate(sumFGA),
 		ORB: rate(sumORB),
 		DRB: rate(sumDRB),
+		STL: rate(sumSTL),
 	}, n, sumMIN
 }
 

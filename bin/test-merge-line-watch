@@ -82,6 +82,7 @@ assert_absent "B: no PUT" 'update-branch' "$GH"
 SEL_OUT=$'action=none\nhead=7' run "$WATCH" --once
 assert_match "C: no-op message" 'no update needed \(action=none head=7\)' "$OUT"
 assert_absent "C: no PUT" 'update-branch' "$GH"
+assert_eq "C: exit 0" 0 "$RC"
 
 # D: --repo flows into the PUT path.
 SEL_OUT=$'action=update\nhead=9' run "$WATCH" --once --repo o/r
@@ -97,6 +98,12 @@ SEL_FAIL=1 run "$WATCH" --once
 assert_match "F: failure reported" 'select failed: graphql error' "$OUT"
 assert_absent "F: no PUT" 'update-branch' "$GH"
 assert_eq "F: exit 1" 1 "$RC"
+
+# IDLE-wait: armed PRs, none BEHIND (the strict-off shape). No write, exit 0.
+SEL_OUT=$'action=wait\nhead=1' run "$WATCH" --once
+assert_match "IDLE-wait: no-op message" 'no update needed \(action=wait head=1\)' "$OUT"
+assert_absent "IDLE-wait: no PUT" 'update-branch' "$GH"
+assert_eq "IDLE-wait: exit 0" 0 "$RC"
 
 # G: update-branch failure is surfaced with the error text.
 MERGE_LINE_WATCH_RETRY_WAIT=0 GH_PUT_FAIL=1 SEL_OUT=$'action=update\nhead=3' run "$WATCH" --once

@@ -164,6 +164,15 @@ run_sel "$(snapshot "$(pr_node 1 false master null BEHIND MERGEABLE "$NOCTX")")"
 assert_match "C6-empty-queue variant unarmed-only queue_len" '^queue_len=0$' "$OUT"
 assert_match "C6-empty-queue variant unarmed-only action" '^action=none$' "$OUT"
 
+# C6b (strict off): armed PRs exist and none is BEHIND, so the line waits and updates nothing.
+run_sel "$(snapshot \
+    "$(pr_node 1 false master "$T6" CLEAN MERGEABLE "$NOCTX")" \
+    "$(pr_node 2 false master "$T7" BLOCKED MERGEABLE "$NOCTX")")"
+assert_match "C6b-armed-none-behind queue_len" '^queue_len=2$' "$OUT"
+assert_match "C6b-armed-none-behind head" '^head=1$' "$OUT"
+assert_match "C6b-armed-none-behind action" '^action=wait$' "$OUT"
+assert_absent "C6b-armed-none-behind never updates" '^action=update$' "$OUT"
+
 run_sel "$(snapshot \
     "$(pr_node 1 false master "$T6" UNKNOWN MERGEABLE "$NOCTX")" \
     "$(pr_node 2 false master "$T7" BEHIND MERGEABLE "$NOCTX")")"

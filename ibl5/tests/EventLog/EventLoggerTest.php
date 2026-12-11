@@ -7,6 +7,7 @@ namespace Tests\EventLog;
 use EventLog\EventLogger;
 use EventLog\EventLogRepository;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\DoesNotPerformAssertions;
 use PHPUnit\Framework\TestCase;
 
 final class EventLoggerTest extends TestCase
@@ -55,6 +56,7 @@ final class EventLoggerTest extends TestCase
         EventLogger::flush($repo);
     }
 
+    #[DoesNotPerformAssertions]
     public function testFlushWithUnavailableConnectionIsSilent(): void
     {
         EventLogger::arm(1, $this->fakeMysqli);
@@ -68,7 +70,6 @@ final class EventLoggerTest extends TestCase
 
         // Must not throw.
         EventLogger::flush($repo);
-        $this->expectNotToPerformAssertions();
     }
 
     public function testFlushSwallowsRepositoryException(): void

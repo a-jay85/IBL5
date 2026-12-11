@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\BulkImport;
 
 use BulkImport\ArchiveExtractor;
+use PHPUnit\Framework\Attributes\DoesNotPerformAssertions;
 use PHPUnit\Framework\TestCase;
 use ZipArchive;
 
@@ -170,9 +171,9 @@ final class ArchiveExtractorTest extends TestCase
         }
     }
 
+    #[DoesNotPerformAssertions]
     public function testCleanupTempNonExistentFileDoesNotError(): void
     {
-        $this->expectNotToPerformAssertions();
 
         $this->extractor->cleanupTemp('/tmp/does_not_exist_' . uniqid());
     }

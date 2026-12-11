@@ -32,11 +32,21 @@ test('rejects a confirm POST with an invalid CSRF token', async ({ appState, pag
 });
 
 test('rejects a confirm POST with no CSRF token', async ({ page }) => {
+  // The preview table lists each player's stored demands in its Current columns, so an
+  // identical table before and after the rejected POST means nothing was written.
+  const previewTable = async (): Promise<string> => {
+    const html = await (await page.request.get('fa-demands.php')).text();
+    const match = /<table class="fa-demands-preview">[\s\S]*?<\/table>/.exec(html);
+    expect(match).not.toBeNull();
+    return match![0];
+  };
+  const before = await previewTable();
   const response = await page.request.post('fa-demands.php', { form: { confirm: '1' } });
   expect(response.status()).toBe(200);
   const body = await response.text();
   expect(body).toContain('Invalid or expired form submission');
   expect(body).not.toContain('player demands to ibl_demands');
+  expect(await previewTable()).toBe(before);
 });
 
 test.describe('fa-demands.php anonymous', () => {

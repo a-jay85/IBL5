@@ -6,6 +6,7 @@ bin/pr-review-now runner tail, and review-owed.sh's marker check.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -150,6 +151,77 @@ def test_untrusted_author_marker_is_ignored():
 def test_verdict_holds_on_degraded():
     markers = review_done.trusted_markers([_comment(T1, deg=True)])
     assert review_done.marker_verdict(T1, markers)["state"] == "hold"
+
+
+def _mk(tree, fp=None, unanch=0, deg=False):
+    return {"tree": tree, "important": unanch, "unanchored": unanch, "degraded": deg, "fp": fp}
+
+
+def test_verdict_passes_on_fp_match_when_tree_differs():
+    v = review_done.marker_verdict(T1, [_mk(T2, F1)], F1)
+    assert v == {"state": "pass", "why": f"/pr-review done on PR diff {F1[:12]}"}
+    v = review_done.marker_verdict(T1, [_mk(T1, F2)], F1)
+    assert v == {"state": "pass", "why": f"/pr-review done on tree {T1[:12]}"}
+
+
+def test_verdict_fp_none_is_tree_only():
+    for fp in (None, "", F1[:39], F1.upper(), F1 + "\n", 7):
+        assert review_done.marker_verdict(T1, [_mk(T2, F1)], fp)["state"] == "wait", fp
+    assert review_done.marker_verdict(T1, [_mk(T2, None)], F1)["state"] == "wait"
+
+
+def test_verdict_newest_match_wins_hold_after_pass():
+    # An older pass on the tree, a newer hold on the same PR diff: the hold decides.
+    v = review_done.marker_verdict(T1, [_mk(T1), _mk(T2, F1, unanch=1)], F1)
+    assert v["state"] == "hold"
+    v = review_done.marker_verdict(T1, [_mk(T2, F1, deg=True), _mk(T1)], F1)
+    assert v["state"] == "pass"
+
+
+def test_settle_status_prefixes():
+    ss = review_done.settle_status
+    assert ss({"state": "pass", "why": "x"}) == {"state": "success", "description": ""}
+    assert ss({"state": "wait", "why": "x"}) == {"state": "pending",
+                                                 "description": "REVIEW-WAIT: x"}
+    assert ss({"state": "hold", "why": "x"}) == {"state": "pending",
+                                                 "description": "REVIEW-HOLD: x"}
+    assert len(ss({"state": "hold", "why": "x" * 400})["description"]) == 140
+
+
+def _settle_cli(stdin, *argv):
+    return subprocess.run([sys.executable, "-I", review_done.__file__, *(argv or ("settle",))],
+                          input=stdin, capture_output=True, text=True, timeout=60)
+
+
+def test_settle_cli_pass_wait_hold():
+    def run(tree, fp, comments):
+        r = _settle_cli(json.dumps({"current_tree": tree, "current_fp": fp,
+                                    "comments": comments}))
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    marker = {"author_association": "OWNER",
+              "body": review_done.marker_body(T1, 0, 0, False, fp=F1)}
+    assert run(T1, None, [marker]) == {"state": "success", "description": ""}
+    assert run(T2, F1, [marker]) == {"state": "success", "description": ""}
+    got = run(T2, None, [marker])
+    assert got["state"] == "pending"
+    assert got["description"].startswith("REVIEW-WAIT: no /pr-review done marker")
+    got = run(T1, None, [_comment(T1, deg=True)])
+    assert got["state"] == "pending"
+    assert got["description"].startswith("REVIEW-HOLD: /pr-review degraded")
+
+
+def test_settle_cli_bad_stdin_exits_2():
+    good = {"current_tree": T1, "current_fp": None, "comments": []}
+    for drop in good:
+        r = _settle_cli(json.dumps({k: v for k, v in good.items() if k != drop}))
+        assert (r.returncode, r.stdout) == (2, ""), drop
+    for text in ("", "not json", "[]", json.dumps(dict(good, comments=7))):
+        r = _settle_cli(text)
+        assert (r.returncode, r.stdout) == (2, ""), text
+    r = _settle_cli(json.dumps(good), "post")
+    assert (r.returncode, r.stdout) == (2, "")
 
 
 # -- shell writer (bin/lib/post-review-findings.sh) -------------------------------

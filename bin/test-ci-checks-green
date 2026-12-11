@@ -21,6 +21,7 @@
 # S28-S39 cover settle-pr-status --line-dispatch (head-of-line restart); the shim records
 #        those dispatches in $PFIX/line-dispatched.jsonl and serves the line from $PFIX/line.json.
 # S40-S45 cover --line-dispatch-force and its rejected forms.
+# S46-S58 cover the review gate: a green head with no /pr-review done marker stays pending.
 #
 # Run: bin/test-ci-checks-green  (exit 0 = all pass, 1 = a case failed)
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -986,9 +987,11 @@ if [ "$RC" -eq 0 ] && [[ "$(head -1 "$OUT")" == "$STUCK_PASS_PREFIX"* ]] && grep
     ok "P50 empty CCG_NOW_EPOCH falls back to the clock (2026-10-22 fixture is past grace)"
 else fail "P50 empty CCG_NOW_EPOCH falls back to the clock (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
-# --- S1-S45: bin/settle-pr-status against a URL-dispatch gh shim ---------------
+# --- S1-S58: bin/settle-pr-status against a URL-dispatch gh shim ---------------
 SETTLE="$SCRIPT_DIR/settle-pr-status"
 S_SHA2="fedcba9876543210fedcba9876543210fedcba98"
+S_TREE="1111111111111111111111111111111111111111"   # the head tree in every S case
+S_TREE2="2222222222222222222222222222222222222222"  # a tree nobody reviewed
 
 # The shim dispatches on the API path. Fixtures live in $PFIX: assoc.json (commits/S/pulls),
 # pull.json (pulls/N), cr.json (check-runs, slurped), wr.json (actions/runs, slurped),
@@ -996,7 +999,9 @@ S_SHA2="fedcba9876543210fedcba9876543210fedcba98"
 # A -X POST to statuses copies stdin to $PFIX/posted.json. $PFIX/cr-fail makes check-runs exit 1.
 # $PFIX/assoc-fail-once makes the first commits/S/pulls read fail with a truncated-body error;
 # $PFIX/assoc-empty-once makes the first one print nothing and exit 0; $PFIX/pull-404 makes
-# pulls/N fail with HTTP 404. Every call is appended to $PFIX/calls.log.
+# pulls/N fail with HTTP 404. The review gate reads gitcommit.json (git/commits/S),
+# comments.json (issues/N/comments, slurped) and compare.json (compare/A...B); an absent
+# file makes that read exit 1. Every call is appended to $PFIX/calls.log.
 SSHIM_DIR="$TMP/sshim"
 mkdir -p "$SSHIM_DIR"
 cat > "$SSHIM_DIR/gh" <<'SHIM'
@@ -1025,6 +1030,9 @@ case "$*" in
     *commits/*/status)    p="$*"; p="${p##*commits/}"
                           [ -f "$PFIX/status-fail-${p%%/*}" ] && exit 1
                           cat "$PFIX/status-${p%%/*}.json" ;;
+    *git/commits/*)       [ -f "$PFIX/gitcommit.json" ] || exit 1; cat "$PFIX/gitcommit.json" ;;
+    *issues/*/comments*)  [ -f "$PFIX/comments.json" ] || exit 1; cat "$PFIX/comments.json" ;;
+    *compare/*)           [ -f "$PFIX/compare.json" ] || exit 1; cat "$PFIX/compare.json" ;;
     *actions/workflows/all-checks-settled.yml/dispatches*)
                           [ -f "$PFIX/dispatch-fail" ] && exit 1
                           jq -c . >> "$PFIX/dispatched.jsonl" ;;
@@ -1054,14 +1062,24 @@ printf '#!/bin/bash\necho "$1" >> "$PFIX/sleeps"\n' > "$TMP/sleepstub/sleep"
 chmod +x "$TMP/sleepstub/sleep"
 
 # s_case <name> [base-ref] [pull-head-sha] — fresh fixtures: one open PR #7 with an all-green
-# check-run set for the anchors A,B.
+# check-run set for the anchors A,B, and an owner's clean review marker on the head's tree.
+s_marker() { # TREE [IMPORTANT UNANCHORED DEGRADED FP] — one pr-review-done marker line
+    printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=%s degraded=%s%s -->' \
+        "$1" "${2:-0}" "${3:-0}" "${4:-0}" "${5:+ fp=$5}"
+}
+s_comment() { # ASSOCIATION BODY — one issue-comment object
+    jq -cn --arg a "$1" --arg b "$2" '{author_association:$a, body:$b}'
+}
+s_comments() { local IFS=,; printf '[[%s]]' "$*" > "$PFIX/comments.json"; }
 s_case() {
     new_case "s-$1"
     local base="${2:-master}" head="${3:-$P_SHA}"
     printf '[{"number":7,"state":"open","base":{"ref":"%s","repo":{"full_name":"a-jay85/IBL5"}}}]' \
         "$base" > "$PFIX/assoc.json"
-    printf '{"number":7,"state":"open","head":{"sha":"%s"},"base":{"ref":"%s"}}' \
+    printf '{"number":7,"state":"open","head":{"sha":"%s"},"base":{"ref":"%s"},"user":{"login":"a-jay85","type":"User"}}' \
         "$head" "$base" > "$PFIX/pull.json"
+    printf '{"tree":{"sha":"%s"}}' "$S_TREE" > "$PFIX/gitcommit.json"
+    s_comments "$(s_comment OWNER "$(s_marker "$S_TREE")")"
     cr 1 "[{\"name\":\"A\",$G},{\"name\":\"B\",$G}]"
     cp "$PFIX/1-checkruns.json" "$PFIX/cr.json"
     wr 1 "$RUNS_DONE"
@@ -1701,7 +1719,7 @@ sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re
 # A copy that matches titles with startswith($t) counts the " (retry)" title, so these
 # fixtures can tell the exact match from a prefix match.
 sg12_dir="$TMP/sg12-mutant"; mkdir -p "$sg12_dir/lib"
-cp "$SCRIPT_DIR/lib/gh-retry.sh" "$sg12_dir/lib/"
+cp "$SCRIPT_DIR/lib/gh-retry.sh" "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" "$sg12_dir/lib/"
 sg12_src="$(cat "$SETTLE")"
 sg12_exact='select(.title == $t)'
 sg12_prefix='select(.title | startswith($t))'
@@ -2119,6 +2137,127 @@ run_sweep --line-dispatch-force
     || { s45_ok=0; echo "  S45 with sweep -> rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR")" >&2; }
 if [ "$s45_ok" -eq 1 ] && [ "$(line_dispatched)" = "0" ]; then ok "S45 rejected --line-dispatch-force forms exit 2"
 else fail "S45 rejected --line-dispatch-force forms exit 2 (rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# --- S46-S58: the review gate (ADR-0332 addendum 2026-12-10) ------------------------------
+# s_want <label> <state> <description prefix> — the posted status and exit 0.
+s_want() {
+    if [ "$RC" -eq 0 ] && [ "$(s_state)" = "$2" ] && [[ "$(s_desc)" == "$3"* ]] \
+            && grep -qF "posted $2 to " "$OUT"; then ok "$1"
+    else fail "$1 (rc=$RC state=$(s_state) desc=$(s_desc) err=$(cat "$ERR"))"; fi
+}
+WAIT_NONE="REVIEW-WAIT: no /pr-review done marker"
+
+# The fixture clone for the diff fingerprint. SG_REVIEWED is what /pr-review read.
+# SG_MERGED merges a newer master into it. SG_CHANGED adds one more edit on top.
+h_git_repo "$TMP/sg"
+sg() { git -C "$TMP/sg" "$@"; }
+sg_commit() { # FILE CONTENT — commit one file, print the sha
+    printf '%s\n' "$2" > "$TMP/sg/$1"; sg add "$1"; sg commit -qm "$1"; sg rev-parse HEAD
+}
+SG_BASE="$(sg_commit base.txt one)"
+sg checkout -qb feature
+SG_REVIEWED="$(sg_commit feature.txt two)"
+SG_CHANGED="$(sg_commit feature.txt three)"
+sg checkout -qb newer "$SG_BASE"
+SG_MASTER2="$(sg_commit other.txt four)"
+sg checkout -qb merged "$SG_REVIEWED"
+sg merge -q --no-edit newer >/dev/null 2>&1
+SG_MERGED="$(sg rev-parse HEAD)"
+SG_FP="$(. "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh"; cd "$TMP/sg" && pdf_diff_fingerprint "$SG_BASE" "$SG_REVIEWED")"
+# sg_settle <args...> — run_settle with the fixture clone as the working directory.
+sg_settle() { pushd "$TMP/sg" >/dev/null || return 1; run_settle "$@"; popd >/dev/null || return 1; }
+
+s_case s46
+run_settle --head-sha="$P_SHA"
+s_want "S46 green_tree_match posts success" success "PASS:"
+
+# S47: PR 4684. A later push moved the head past the reviewed tree and went green.
+# The head's real diff differs from the reviewed one, so neither key matches.
+s47_fixture() {
+    s_case "$1" master "$SG_CHANGED"
+    printf '{"tree":{"sha":"%s"}}' "$S_TREE2" > "$PFIX/gitcommit.json"
+    printf '{"merge_base_commit":{"sha":"%s"}}' "$SG_BASE" > "$PFIX/compare.json"
+    s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 0 0 0 "$SG_FP")")"
+}
+s47_fixture s47
+sg_settle --head-sha="$SG_CHANGED"
+s_want "S47 replay_4684 posts pending" pending "$WAIT_NONE"
+if [ "$(calls_of 'compare/master\.\.\.')" = 1 ] && [ -n "$SG_FP" ]; then ok "S47 the fingerprint read ran"
+else fail "S47 the fingerprint read ran (fp=$SG_FP calls=$(cat "$PFIX/calls.log"))"; fi
+
+s_case s48 master "$SG_MERGED"
+printf '{"tree":{"sha":"%s"}}' "$S_TREE2" > "$PFIX/gitcommit.json"
+printf '{"merge_base_commit":{"sha":"%s"}}' "$SG_MASTER2" > "$PFIX/compare.json"
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 0 0 0 "$SG_FP")")"
+sg_settle --head-sha="$SG_MERGED"
+s_want "S48 green_fp_after_master_merge posts success" success "PASS:"
+
+s_case s49
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 0 0 1)")"
+run_settle --head-sha="$P_SHA"
+s_want "S49 degraded posts pending" pending "REVIEW-HOLD: /pr-review degraded"
+
+s_case s50
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 1 1)")"
+run_settle --head-sha="$P_SHA"
+s_want "S50 unanchored posts pending" pending "REVIEW-HOLD: "
+
+s_case s51
+s_comments "$(s_comment NONE "$(s_marker "$S_TREE")")"
+run_settle --head-sha="$P_SHA"
+s_want "S51 untrusted_author posts pending" pending "$WAIT_NONE"
+
+s_case s52
+rm -f "$PFIX/comments.json"
+IBL5_GH_RETRY_DELAYS=0 run_settle --head-sha="$P_SHA"
+s_want "S52 comments_unreadable posts pending" pending "REVIEW-HOLD: review marker unreadable"
+
+# s_author <login> <type> <head-ref> — rewrite the PR's author and drop every marker.
+s_author() {
+    jq -c --arg l "$1" --arg t "$2" --arg r "$3" '.user={login:$l,type:$t} | .head.ref=$r' \
+        "$PFIX/pull.json" > "$PFIX/pull.new" && mv "$PFIX/pull.new" "$PFIX/pull.json"
+    s_comments "$(s_comment OWNER "a plain comment")"
+}
+s_case s53
+s_author 'dependabot[bot]' Bot dependabot/npm/x
+run_settle --head-sha="$P_SHA"
+s_want "S53 dependabot posts success" success "PASS:"
+s_case s53b
+s_author dependabot User dependabot/npm/x
+run_settle --head-sha="$P_SHA"
+s_want "S53b dependabot_near_miss posts pending" pending "$WAIT_NONE"
+
+s_case s54
+cr 1 "[{\"name\":\"A\",$G},{\"name\":\"B\",$G},{\"name\":\"Lint broke\",\"status\":\"completed\",\"conclusion\":\"failure\",\"completed_at\":\"2026-01-01T00:00:00Z\"}]"
+cp "$PFIX/1-checkruns.json" "$PFIX/cr.json"
+run_settle --head-sha="$P_SHA"
+s_want "S54 checks_red posts failure" failure ""
+if [ "$(calls_of 'issues/')" = 0 ]; then ok "S54 a red head reads no comments"
+else fail "S54 a red head reads no comments ($(cat "$PFIX/calls.log"))"; fi
+
+s_case s55
+printf '[[%s],[%s]]' "$(s_comment OWNER "a plain comment")" \
+    "$(s_comment OWNER "$(s_marker "$S_TREE")")" > "$PFIX/comments.json"
+run_settle --head-sha="$P_SHA"
+s_want "S55 marker_page_2 posts success" success "PASS:"
+
+s_case s56
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE2" 0 0 0 "$SG_FP")")"
+run_settle --head-sha="$P_SHA"
+s_want "S56 fp_unavailable_tree_differs posts pending" pending "$WAIT_NONE"
+
+s_case s57
+rm -f "$PFIX/gitcommit.json"
+IBL5_GH_RETRY_DELAYS=0 run_settle --head-sha="$P_SHA"
+s_want "S57 tree_unreadable posts pending" pending "REVIEW-HOLD: head tree unreadable"
+
+s47_fixture s58
+sg_settle --head-sha="$SG_CHANGED" --dry-run
+if [ "$RC" -eq 0 ] && [ ! -f "$PFIX/posted.json" ] \
+        && [ "$(sed '$d' "$OUT" | jq -r .state)" = pending ] \
+        && [[ "$(sed '$d' "$OUT" | jq -r .description)" == "$WAIT_NONE"* ]]; then
+    ok "S58 dry_run_gate prints pending and posts nothing"
+else fail "S58 dry_run_gate prints pending and posts nothing (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
 # --- DP1-DP6: sweep mode, DEPS pass (Meta checks re-run once dependencies merge) --------------
 # Fixtures: meta-runs.json (latest pr-meta-checks.yml run for the head), meta-jobs.json (that

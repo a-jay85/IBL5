@@ -95,7 +95,7 @@ def entry_links(value, path: str):
     included, because screenshots are keyed by URL."""
     if isinstance(value, str):
         for url in PAGES_URL_IN_TEXT_RE.findall(value):
-            yield path, url
+            yield path, url.rstrip(".,;:!?")
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from entry_links(key, path)

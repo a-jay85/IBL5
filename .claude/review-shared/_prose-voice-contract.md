@@ -9,12 +9,12 @@ last_verified: 2026-12-07
 
 This contract governs **machine-authored prose** in two places:
 
-- The five `### Merge digest` label lines authored by the retired Phase 6 reviewer def.
+- The four `### Merge digest` label lines authored by the retired Phase 6 reviewer def.
 - The PR-body prose the `/post-plan` orchestrator composes per `.claude/skills/post-plan/SKILL.md`: the `## Scope` why-paragraph, `**Scope expansion:**`, and `## Why this PR exists`.
 
 It is **read on demand**, never auto-attached. Both callers carry an explicit `Read` instruction pointing here.
 
-It **adds nothing to the digest's structural contract**. The digest stays exactly five lines, one per label, labels unchanged, no blank lines between them. That structure is owned by the retired Phase 6 reviewer def and `.claude/review-shared/scripts/digest.sh`; this file governs only how the sentence reads, never how many lines there are.
+It **adds nothing to the digest's structural contract**. The digest stays exactly four lines, one per label, labels unchanged, no blank lines between them. That structure is owned by the retired Phase 6 reviewer def and `.claude/review-shared/scripts/digest.sh`; this file governs only how the sentence reads, never how many lines there are.
 
 **Why sentence length matters here.** `bin/digest-dm-build` truncates `**Watch:**` at `WATCH_MAX=650` characters and `**What changed:**` at `WHAT_MAX=1000` characters for the Discord DM. A long sentence's tail can be the part that vanishes. <!-- slop-ok -->
 
@@ -58,7 +58,7 @@ Name the actor that acts. "`bin/post-plan-fleet` pins the main-checkout copy" no
 
 ### Non-goal
 
-These rules govern sentence construction only. They never authorize changing a label name, adding a sixth line, wrapping a label onto a second line, or softening the terminal verdict word.
+These rules govern sentence construction only. They never authorize changing a label name, adding a fifth line, wrapping a label onto a second line, or softening the terminal verdict word.
 
 ## What counts as a sentence
 

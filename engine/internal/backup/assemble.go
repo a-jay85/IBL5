@@ -785,7 +785,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		TD:       p.RatingTD,
 
 		FGA: p.RatingFGA,
-		FGP: p.RatingFGP,
+		FGP: fieldGoalRating(p),
 		FTA: p.RatingFTA,
 		FTP: p.RatingFTP,
 		TGA: p.Rating3GA,

@@ -13,15 +13,18 @@ import "github.com/a-jay85/IBL5/engine/internal/bundle"
 // ×1.0. Net may go negative — that is meaningful (a bad matchup) and must not
 // underflow; the playoff multiplier is applied to the signed net (it amplifies
 // both good and bad matchups, as in the decompile).
+//
+// Neither rating is floored. JSB subtracts the raw values (jumpshot.exe, after
+// FUN_004e45a0 shifts the offense ratings), so a rating docked to 0 counts as 0.
 func netAdvantage(pt playType, handler, defender onCourt, penalty float64, shotClock bool, gt bundle.GameType) float64 {
 	var off, def float64
 	switch pt {
 	case playOutside:
-		off, def = floor1(handler.OO), floor1(defender.OD)
+		off, def = float64(handler.OO), float64(defender.OD)
 	case playDrive:
-		off, def = floor1(handler.DriveOff), floor1(defender.DD)
+		off, def = float64(handler.DriveOff), float64(defender.DD)
 	case playPost:
-		off, def = floor1(handler.PO), floor1(defender.PD)
+		off, def = float64(handler.PO), float64(defender.PD)
 	}
 
 	net := off - penalty - def

@@ -91,12 +91,11 @@ simRecapQueue|notify --sim=12 --host=mac --event=done
 simRecapQueue|find --sim=12
 simRecapContext|--sim=12
 storeSimRecap|--sim=12
-collegeLookupQueue|claim-next --host=mac
-collegeLookupQueue|claim-next --host=actions
-collegeLookupQueue|peek-next --host=actions
-collegeLookupQueue|park --id=7 --host=actions --cause=flaky
-collegeLookupQueue|park --id=7 --host=mac --cause=prompt
-collegeLookupQueue|park --id=7 --host=actions --cause=usage_limit --reset-epoch=1760000000
+collegeLookupQueue|claim-next --year=2026 --run=171234567800042
+collegeLookupQueue|peek-next --year=2026 --run=171234567800042
+collegeLookupQueue|park --id=7 --run=171234567800042 --cause=flaky
+collegeLookupQueue|park --id=7 --run=171234567800042 --cause=prompt
+collegeLookupQueue|park --id=7 --run=171234567800042 --cause=usage_limit
 collegeLookupQueue|store --id=7
 collegeLookupQueue|reclaim-stale
 VERBS
@@ -148,17 +147,36 @@ gate_expect_denied "mysql"
 gate_denied_report "denies other scripts"
 
 # ── 7b. college lookup queue: denies verbs outside the tick's grammar ────────
-gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php enqueue-backfill"
-gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php approve --id=1"
-gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php store --id=1; id"
+# case: college_year_run_forms_admitted
+# The VERBS table above admits claim-next, peek-next and park in their exact forms and
+# checks the rebuilt argv byte for byte; it is the admitted-forms case for the college verbs.
+COLLEGE="php /srv/ibl/ibl5/scripts/collegeLookupQueue.php"
+
+# case: college_near_miss_forms_denied
+gate_expect_denied "$COLLEGE claim-next --host=actions"
+gate_expect_denied "$COLLEGE claim-next --year=26 --run=1"
+gate_expect_denied "$COLLEGE claim-next --year=2026"
+gate_expect_denied "$COLLEGE claim-next --year=2026 --run=1234567890123456789"
+gate_expect_denied "$COLLEGE claim-next --year=2026 --run=1 --skip=1,2"
+gate_expect_denied "$COLLEGE claim-next --year=2026 --run=1; id"
+gate_expect_denied "$COLLEGE claim-next --year 2026 --run 1"
+gate_expect_denied "$COLLEGE claim-next --year=202 --run=1"
+gate_expect_denied "$COLLEGE claim-next --host=mac --extra"
+gate_expect_denied "$COLLEGE park --id=1 --run=1 --cause=flaky --reset-epoch=1700000000"
+gate_expect_denied "$COLLEGE park --id=1 --run=1 --cause=crash"
+gate_expect_denied "$COLLEGE park --id=1 --run=1 --cause=other"
+gate_expect_denied "$COLLEGE park --id=1 --host=mac --cause=flaky"
+gate_expect_denied "$COLLEGE store --id=abc"
+gate_expect_denied "$COLLEGE peek-next"
 gate_expect_denied 'php /srv/ibl/ibl5/scripts/collegeLookupQueue.php store --id=1 $(id)'
-gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php claim-next --host=linux"
-gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php claim-next --host=mac --extra"
-gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php park --id=1 --host=mac --cause=other"
-gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php store --id=abc"
-gate_expect_denied "php /srv/ibl/ibl5/scripts/collegeLookupQueue.php peek-next"
-gate_expect_denied "php /tmp/evil/ibl5/scripts/collegeLookupQueue.php claim-next --host=mac"
-gate_denied_report "denies college lookup verbs outside the grammar"
+gate_expect_denied "php /tmp/evil/ibl5/scripts/collegeLookupQueue.php claim-next --year=2026 --run=1"
+gate_denied_report "college_near_miss_forms_denied: denies college verbs outside the grammar"
+
+# case: college_owner_verbs_stay_outside_gate
+gate_expect_denied "$COLLEGE enqueue-backfill"
+gate_expect_denied "$COLLEGE approve --id=1"
+gate_expect_denied "$COLLEGE store --id=1; id"
+gate_denied_report "college_owner_verbs_stay_outside_gate: owner verbs stay denied"
 
 # ── 8. empty env denied without spawning php ──────────────────────────────────
 rm -f "$STUB/php.argv" "$STUB/err"

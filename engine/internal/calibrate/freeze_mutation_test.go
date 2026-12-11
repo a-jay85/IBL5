@@ -287,7 +287,7 @@ func TestMechRateCorrPinsLogDefinition(t *testing.T) {
 
 func TestLoadSeasonBundleHappyPathReadsPlbMinutes(t *testing.T) {
 	zipPath := filepath.Join(t.TempDir(), "ok_reg-sim.zip")
-	plb := "30" + strings.Repeat(" ", 360-2) + "\r\n"
+	plb := strings.Repeat(strings.Repeat(" ", 360)+"\r\n", 2) + "30" + strings.Repeat(" ", 360-2) + "\r\n"
 	makeZip(t, zipPath, map[string]string{
 		"IBL5.plr": synthPlrBytes(50, 44),
 		"IBL5.sch": synthSchBytes(),
@@ -303,7 +303,7 @@ func TestLoadSeasonBundleHappyPathReadsPlbMinutes(t *testing.T) {
 	}
 	for _, p := range b.Players {
 		want := 0
-		if p.PID == 101 { // ordinal 1 -> plb team line 0 slot 0
+		if p.PID == 101 { // ordinal 61 -> plb team line 2 slot 0
 			want = 30
 		}
 		if p.DCMinutes != want {

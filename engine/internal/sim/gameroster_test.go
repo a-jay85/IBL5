@@ -31,3 +31,17 @@ func TestGameRosterDressesFirstTwelve(t *testing.T) {
 		t.Errorf("team 2 roster is %v, want player 104 alone", got)
 	}
 }
+
+// A player whose .plr record sits outside his team's thirty never dresses:
+// FUN_004f0560 walks only records 30(N-1)+1 to 30N. The rec-20261211-0559 file
+// held team 24's 12th man at record 1257, and JSB left him out on day 11.
+func TestGameRosterSkipsRecordsOutsideTeamSlots(t *testing.T) {
+	var players []bundle.Player
+	for i, ordinal := range []int{691, 720, 721, 1257, 0} {
+		players = append(players, bundle.Player{PID: 1 + i, TeamID: 24, Ordinal: ordinal, DCCanPlayInGame: 1, RealLifeMIN: 500})
+	}
+	roster := GameRoster(players, 24)
+	if len(roster) != 3 || roster[0].PID != 1 || roster[1].PID != 2 || roster[2].PID != 5 {
+		t.Fatalf("got %+v, want PIDs 1, 2 and 5", roster)
+	}
+}

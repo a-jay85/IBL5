@@ -115,6 +115,17 @@ func dressed(p bundle.Player) bool {
 		(p.RealLifeMIN <= 0 || p.RealLifeMIN >= gameRosterMinMIN)
 }
 
+// teamSlots is how many .plr records a franchise owns.
+const teamSlots = 30
+
+// inTeamSlots reports whether a player's .plr record is one of his own team's
+// thirty. FUN_004f0560 walks only records 30(N-1)+1 to 30N for team N, so a
+// player whose record sits past those never dresses. A bundle player with no
+// record number passes.
+func inTeamSlots(p bundle.Player) bool {
+	return p.Ordinal <= 0 || (p.Ordinal-1)/teamSlots+1 == p.TeamID
+}
+
 // GameRoster returns a team's game roster: its first gameRosterMax players who
 // can dress, in the order given. FUN_004f0560 walks the team's records in
 // order and skips everyone after the twelfth, whatever his active flag says.
@@ -124,7 +135,7 @@ func GameRoster(players []bundle.Player, teamID int) []bundle.Player {
 		if len(roster) == gameRosterMax {
 			break
 		}
-		if p.TeamID == teamID && dressed(p) {
+		if p.TeamID == teamID && inTeamSlots(p) && dressed(p) {
 			roster = append(roster, p)
 		}
 	}

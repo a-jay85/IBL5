@@ -28,7 +28,7 @@ func synthPlrBytesTeams(teams []struct{ id, fgp int }) string {
 		for i := range pos {
 			ord++
 			buf := []byte(strings.Repeat(" ", 700))
-			plrSetField(buf, 0, 4, ord)
+			plrSetField(buf, 0, 4, 30*(tm.id-1)+i+1)
 			plrSetField(buf, 36, 2, 25)
 			plrSetField(buf, 38, 6, 100+ord)
 			plrSetField(buf, 44, 2, tm.id)

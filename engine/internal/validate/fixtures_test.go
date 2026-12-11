@@ -103,12 +103,11 @@ func writePlr(t *testing.T, path string, specs []plrSpec) {
 // (visitor) and 3 (home), the home side shooting better so games resolve.
 func starterSpecs() []plrSpec {
 	specs := make([]plrSpec, 0, 10)
-	ord, pid := 0, 100
+	pid := 100
 	for _, tm := range []struct{ id, fgp int }{{7, 46}, {3, 50}} {
 		for slot := 0; slot < 5; slot++ {
-			ord++
 			pid++
-			specs = append(specs, plrSpec{ordinal: ord, pid: pid, teamID: tm.id, slot: slot, fgp: tm.fgp, name: fmt.Sprintf("P%d", pid)})
+			specs = append(specs, plrSpec{ordinal: 30*(tm.id-1) + slot + 1, pid: pid, teamID: tm.id, slot: slot, fgp: tm.fgp, name: fmt.Sprintf("P%d", pid)})
 		}
 	}
 	return specs

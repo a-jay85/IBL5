@@ -96,15 +96,21 @@ const (
 	gameRosterMinMIN = 72
 )
 
+// inTeamSlots reports whether a record sits among its team's thirty .plr slots.
+// FUN_004f0560 walks no others. A record with no number passes.
+func inTeamSlots(p PlrPlayer) bool {
+	return p.Ordinal <= 0 || (p.Ordinal-1)/teamSlots+1 == p.TeamID
+}
+
 // gameRosterLines groups the season lines of each team's game roster: the
 // team's first gameRosterMax .plr players whose CanPlayInGame flag is set, who
-// are not hurt and who have gameRosterMinMIN real-life minutes. sim.GameRoster
-// makes the same cut. Keyed by TeamID.
+// are not hurt, who have gameRosterMinMIN real-life minutes and whose record is
+// one of the team's own thirty. sim.GameRoster makes the same cut. Keyed by TeamID.
 func gameRosterLines(players []PlrPlayer) map[int][]seasonLine {
 	rosters := make(map[int][]seasonLine, 32)
 	for _, p := range players {
 		if len(rosters[p.TeamID]) < gameRosterMax && p.CanPlayInGame != 0 &&
-			p.InjuryGames == 0 && p.RealLifeMIN >= gameRosterMinMIN {
+			p.InjuryGames == 0 && p.RealLifeMIN >= gameRosterMinMIN && inTeamSlots(p) {
 			rosters[p.TeamID] = append(rosters[p.TeamID], plrSeasonLine(p))
 		}
 	}

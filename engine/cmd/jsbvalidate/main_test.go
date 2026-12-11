@@ -73,12 +73,11 @@ func plrRecord(ordinal, pid, teamID, slot, fgp int, name string) []byte {
 func writePlr(t *testing.T, path string) {
 	t.Helper()
 	var recs []string
-	ord, pid := 0, 100
+	pid := 100
 	for _, tm := range []struct{ id, fgp int }{{7, 46}, {3, 50}} {
 		for slot := 0; slot < 5; slot++ {
-			ord++
 			pid++
-			recs = append(recs, string(plrRecord(ord, pid, tm.id, slot, tm.fgp, fmt.Sprintf("P%d", pid))))
+			recs = append(recs, string(plrRecord(30*(tm.id-1)+slot+1, pid, tm.id, slot, tm.fgp, fmt.Sprintf("P%d", pid))))
 		}
 	}
 	if err := os.WriteFile(path, []byte(strings.Join(recs, "\r\n")), 0o644); err != nil {

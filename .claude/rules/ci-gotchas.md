@@ -22,6 +22,8 @@ Only after confirming those three can you treat a failure as infrastructure nois
 
 **Fix:** squash all pending commits into one + force-push. That triggers a single clean run with no predecessor to cancel.
 
+Master pushes run differently. In `tests.yml` the group key on push is the pushed commit SHA and `cancel-in-progress` is false, so every merge to master finishes its own run and a burst of merges queues runs. `bin/check-composite-contracts` rule MP1 pins that shape. `pr-meta-checks.yml` keeps its per-ref group with cancel on push: its `bin/check-numbering --all` step audits the whole tree, so the run for a later commit covers a cancelled earlier one.
+
 ## `gh run rerun` replays the original event payload
 
 `gh run rerun <id>` replays the event snapshot captured at trigger time, so **PR body edits made after that moment are invisible**. A rerun that needs the current PR body (e.g. a gate that parses body fields) will behave as if the old body is still there.

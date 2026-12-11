@@ -228,11 +228,13 @@ lookup_one() {
     if [ "$rc" -ne 0 ] || [ "$is_error" = true ]; then
         if claude_auth_error "$out"; then
             park "$id" auth
+            STOP_TICK=auth
             return 0
         fi
         if claude_env_error "$out"; then
             epoch="$(claude_reset_epoch "$out")"
             park "$id" usage_limit "$epoch"
+            STOP_TICK=usage_limit
             return 0
         fi
         # Any other failed run (an API 500, a dropped connection, a crash) is
@@ -292,6 +294,10 @@ fi
 
 q reclaim-stale >/dev/null || exit 1
 
+# An auth or usage_limit park means the next row fails the same way, and
+# ParkPolicy ends an old row on its first failure. lookup_one sets STOP_TICK
+# on those parks so the loop stops, as bin/sim-recap-tick does.
+STOP_TICK=''
 n=0
 while [ "$n" -lt "$MAX_PER_TICK" ]; do
     if [ "$((SECONDS + CLAUDE_TIMEOUT_S))" -gt "$TICK_BUDGET_S" ]; then
@@ -306,6 +312,10 @@ while [ "$n" -lt "$MAX_PER_TICK" ]; do
         exit 0
     fi
     lookup_one "$id" "$claim"
+    if [ -n "$STOP_TICK" ]; then
+        log "stopping after a park with cause=$STOP_TICK; the next tick takes the rest"
+        exit 0
+    fi
 done
 log "reached $MAX_PER_TICK rows this tick; the next tick takes the rest"
 exit 0

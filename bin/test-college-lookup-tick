@@ -315,6 +315,37 @@ auth_error_parks_auth() {
         "park --id=1 --host=actions --cause=auth"
 }
 
+usage_limit_stops_the_tick() {
+    new_fix 3
+    jq -cn '{type:"result",is_error:true,result:"Claude AI usage limit reached|1760000000"}' \
+        > "$FIX/claude_out"
+    run_tick actions
+    h_eq "usage_limit_stops_the_tick: exit 0" 0 "$RC"
+    h_eq "usage_limit_stops_the_tick: one claude spawn" 1 "$(spawns)"
+    h_eq "usage_limit_stops_the_tick: verbs" "reclaim-stale claim-next park" "$(verbs)"
+    h_contains "usage_limit_stops_the_tick: log names the cause" "$ERR$OUT" \
+        "stopping after a park with cause=usage_limit"
+}
+
+auth_error_stops_the_tick() {
+    new_fix 3
+    jq -cn '{type:"result",is_error:true,result:"Failed to authenticate. API Error: 401 OAuth access token is invalid."}' \
+        > "$FIX/claude_out"
+    run_tick actions
+    h_eq "auth_error_stops_the_tick: exit 0" 0 "$RC"
+    h_eq "auth_error_stops_the_tick: one claude spawn" 1 "$(spawns)"
+    h_eq "auth_error_stops_the_tick: verbs" "reclaim-stale claim-next park" "$(verbs)"
+    h_contains "auth_error_stops_the_tick: log names the cause" "$ERR$OUT" \
+        "stopping after a park with cause=auth"
+}
+
+flaky_park_moves_on() {
+    new_fix 2
+    printf '1' > "$FIX/claude_rc"
+    run_tick actions
+    h_eq "flaky_park_moves_on: two claude spawns" 2 "$(spawns)"
+}
+
 fenced_result_is_unwrapped() {
     new_fix 1
     jq -cn --arg r "$(printf '```json\n%s\n```' "$PAYLOAD")" '{type:"result",result:$r}' \
@@ -456,6 +487,9 @@ timeout_parks_flaky
 store_rejected_parks_prompt
 usage_limit_parks_with_reset_epoch
 auth_error_parks_auth
+usage_limit_stops_the_tick
+auth_error_stops_the_tick
+flaky_park_moves_on
 fenced_result_is_unwrapped
 ssh_failure_exits_1_without_park
 caps_at_five_claims

@@ -10,6 +10,7 @@ use OffseasonChecklist\OffseasonStepRegistry;
 use PageLayout\PageLayout;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Utilities\NukeCompat;
 
 final class OffseasonChecklistViewTest extends TestCase
 {
@@ -120,6 +121,29 @@ final class OffseasonChecklistViewTest extends TestCase
             'title="Last run: 2026-12-11 20:01:53 UTC for 2026 by A-Jay: Moved 6 picks."',
             $output,
         );
+    }
+
+    public function testLastRunTimeComesFromInjectedNukeCompat(): void
+    {
+        $nukeCompat = self::createStub(NukeCompat::class);
+        $nukeCompat->method('formatLocalTime')->willReturn('INJECTED-TIME');
+        $view = new OffseasonChecklistView($nukeCompat);
+
+        $step = new OffseasonStep('draft_pick_rollover', 'Roll draft picks forward', 'action', null, null);
+        $rows = [[
+            'step' => $step,
+            'status' => true,
+            'lastRun' => [
+                'ran_at' => '2026-12-11 20:01:53',
+                'season_year' => 2026,
+                'actor' => 'A-Jay',
+                'summary' => 'Moved 6 picks.',
+            ],
+        ]];
+
+        $output = $view->render($rows, null, true);
+
+        $this->assertStringContainsString('>Last run: INJECTED-TIME for 2026 by A-Jay: Moved 6 picks.</span>', $output);
     }
 
     /**

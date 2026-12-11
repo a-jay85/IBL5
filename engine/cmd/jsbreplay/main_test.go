@@ -848,6 +848,7 @@ func TestHealedPlayerComesBackBelowFullCondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	pr.healed = 3
+	pr.realLifeGames = realLifeGames([]backup.PlrPlayer{{PID: 2981, RealLifeGP: 66}})
 	pr.condition(3, r)
 
 	nextDay := func() (healed, other int) {
@@ -880,6 +881,27 @@ func TestHealedPlayerComesBackBelowFullCondition(t *testing.T) {
 	practiceState{}.comeBack(saved)
 	if saved[0].Conditioning != 90 {
 		t.Errorf("day 1 changed the save's conditioning to %d, want 90", saved[0].Conditioning)
+	}
+}
+
+// TestConditioningRollReadsRealLifeGames checks the two players who heal after
+// day 33 of recording rec-20261210-2324. JSB takes three draws there. Player
+// 6882 has 40 season games and 25 real-life ones, and day 36's rebound pick
+// needs 6882 below full condition.
+func TestConditioningRollReadsRealLifeGames(t *testing.T) {
+	players := []backup.PlrPlayer{{PID: 6882, RealLifeGP: 25, SeasonGP: 40}, {PID: 5269, RealLifeGP: 70, SeasonGP: 27}}
+	pr := newPractice([]bundle.Player{{PID: 6882, InjuryGames: 19}, {PID: 5269, InjuryGames: 19}}, nil)
+	pr.realLifeGames = realLifeGames(players)
+	r, err := rng.NewReplay([]int{16322, 27544, 16617})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr.condition(19, r)
+	if a, b := pr.conditioning[6882], pr.conditioning[5269]; a != 99 || b != 100 {
+		t.Errorf("conditioning %d and %d, want 99 and 100", a, b)
+	}
+	if n := len(r.Draws()); n != 3 {
+		t.Errorf("%d draws, want 3", n)
 	}
 }
 

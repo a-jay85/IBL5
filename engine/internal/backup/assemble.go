@@ -631,9 +631,9 @@ func plrSeasonLine(p PlrPlayer) seasonLine {
 	}
 }
 
-// jsbSeasonGames is the season length the live engine holds. All 14 pl-0007
+// JSBSeasonGames is the season length the live engine holds. All 14 pl-0007
 // capture records read 80, with the mode that clamps +0xDF8 to [2, 5].
-const jsbSeasonGames = 80
+const JSBSeasonGames = 80
 
 // firstPass is the player's FUN_004cfa50 first-pass block, built from the
 // Confidence-projected season line and this league's PF/48, TOV/48 and
@@ -648,7 +648,7 @@ func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
 	}
 	lg := compositeLeague{
 		Foul:        leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA},
-		SeasonGames: jsbSeasonGames, DF8ClampTwoToFive: true,
+		SeasonGames: JSBSeasonGames, DF8ClampTwoToFive: true,
 	}
 	return seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg), true
 }

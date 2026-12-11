@@ -225,6 +225,7 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	}
 	practice := newPractice(saved.Players, backup.PracticeRatings(players))
 	practice.confidence = newConfidence(players)
+	practice.realLifeGames = realLifeGames(players)
 	practice.restore(left)
 	left.sitOut(players)
 	practice.confidence.apply(players)
@@ -520,6 +521,8 @@ type practice struct {
 	ratings map[int]int // injury rating by PID
 	healed  int         // games healed by the last run
 
+	realLifeGames map[int]int // real-life games played by PID
+
 	confidence   confidence  // JSB's post-game confidence rows
 	conditioning map[int]int // the last league date's conditioning rolls, by PID
 }
@@ -528,6 +531,15 @@ func newPractice(players []bundle.Player, ratings map[int]int) *practice {
 	pr := &practice{players: slices.Clone(players), ratings: make(map[int]int, len(ratings))}
 	maps.Copy(pr.ratings, ratings)
 	return pr
+}
+
+// realLifeGames gives each player's real-life games played, by PID.
+func realLifeGames(players []backup.PlrPlayer) map[int]int {
+	games := make(map[int]int, len(players))
+	for _, p := range players {
+		games[p.PID] = p.RealLifeGP
+	}
+	return games
 }
 
 // state is what the next day needs from pr.
@@ -580,10 +592,9 @@ func (pr *practice) addGame(gr result.GameResult) {
 // the date before are dropped.
 func (pr *practice) condition(heal int, r *rng.RNG) {
 	pr.conditioning = map[int]int{}
-	games, most := pr.confidence.games()
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 && p.InjuryGames == heal {
-			pr.conditioning[p.PID] = sim.ConditioningRoll(games[p.PID], most, r)
+			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], backup.JSBSeasonGames, r)
 		}
 	}
 }
@@ -645,18 +656,6 @@ func (c confidence) state() map[int]confidenceLine {
 		}
 	}
 	return st
-}
-
-// games gives each player's season games and the most any player has.
-func (c confidence) games() (byPID map[int]int, most int) {
-	byPID = map[int]int{}
-	for _, team := range c {
-		for _, p := range team {
-			byPID[p.pid] = p.row.Games
-			most = max(most, p.row.Games)
-		}
-	}
-	return byPID, most
 }
 
 func (c confidence) restore(st map[int]confidenceLine) {

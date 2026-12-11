@@ -410,18 +410,32 @@ printf '%s\n' "\$*" >> "$SCRATCH/settle-calls.txt"
 if [[ -e "$SCRATCH/settle-line" ]]; then cat "$SCRATCH/settle-line"; else echo ARMED; fi
 SETTLE_EOF
 chmod +x "$SCRATCH/settle-stub"
+# The runner ends by dispatching the settle workflow through gh. This stub records the
+# argv and exits with the code in resettle-rc. Every runner started here must use it: the
+# real gh would start a live workflow run.
+cat > "$SCRATCH/resettle-gh" <<RESETTLE_EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SCRATCH/resettle-calls.txt"
+[[ -e "$SCRATCH/resettle-rc" ]] && exit "\$(cat "$SCRATCH/resettle-rc")"
+exit 0
+RESETTLE_EOF
+chmod +x "$SCRATCH/resettle-gh"
+RESETTLE_STUB="$SCRATCH/resettle-gh"
+RUNNER_RC=0
 RUNNER_HAS_FN=0
 _run_runner() {  # $1 = gh pr view JSON fixture (@H1@/@H0@ expand to head hashes)
     _fx "$1" > "$SCRATCH/gh-view.json"
     : > "$SCRATCH/dm-sent.txt"
     : > "$SCRATCH/claude-calls.txt"
     : > "$SCRATCH/settle-calls.txt"
+    : > "$SCRATCH/resettle-calls.txt"
     PR_REVIEW_NOW_DRY_RUN=1 PR_REVIEW_NOW_GH="$SCRATCH/gh-review" \
         PR_REVIEW_NOW_SETTLE="$SCRATCH/settle-stub" \
         PR_REVIEW_NOW_DISCORD_DM="$SCRATCH/dm-stub" run_driver 1903 >/dev/null 2>&1
     grep -qF 'prior_review_covers_head ()' /tmp/pr-review-now-runner-1903.sh && RUNNER_HAS_FN=1
-    env HOME="$SCRATCH" PATH="$SCRATCH/.local/bin:$PATH" \
+    env HOME="$SCRATCH" PATH="$SCRATCH/.local/bin:$PATH" RESETTLE_GH_BIN="$RESETTLE_STUB" \
         bash /tmp/pr-review-now-runner-1903.sh >/dev/null 2>&1
+    RUNNER_RC=$?
     rm -f "$SCRATCH/gh-fail-user" "$SCRATCH/gh-fail-view" "$SCRATCH/gh-login"
     clean_slots
 }
@@ -573,6 +587,67 @@ unset PRF_DONE_FAIL_FLAG
 CLAUDE_STUB="$_SAVED_CLAUDE_STUB"
 rm -f /tmp/pr-review-now-runner-1903.sh /tmp/pr-review-now-prompt-1903.md /tmp/pr-review-now-1903.log
 end_case pr-review-now-prior-review-no-dm
+
+# --- case: the runner re-settles All checks settled when the review ends -----------------
+RESETTLE_WANT='workflow run all-checks-settled.yml --repo a-jay85/IBL5 -f pr_number=1903'
+NO_REVIEW='{"headRefOid":"@H1@","comments":[],"reviews":[]}'
+_SAVED_CLAUDE_STUB="$CLAUDE_STUB"
+CLAUDE_STUB="$SCRATCH/.local/bin/claude-recorder"
+begin_case
+_run_runner "$NO_REVIEW"
+RESETTLE_BASE_RC="$RUNNER_RC"
+[[ "$(cat "$SCRATCH/resettle-calls.txt")" == "$RESETTLE_WANT" ]] \
+    || fail "resettle_dispatch_after_review: argv (got: $(cat "$SCRATCH/resettle-calls.txt"))"
+grep -qxF 'resettle: dispatched all-checks-settled.yml for PR 1903' /tmp/pr-review-now-1903.log \
+    || fail "resettle_dispatch_after_review: log line missing"
+end_case resettle_dispatch_after_review
+
+begin_case
+printf '#!/usr/bin/env bash\necho called >> "%s"\nexit 1\n' "$SCRATCH/claude-calls.txt" \
+    > "$SCRATCH/.local/bin/claude-failer"
+chmod +x "$SCRATCH/.local/bin/claude-failer"
+CLAUDE_STUB="$SCRATCH/.local/bin/claude-failer"
+_run_runner "$NO_REVIEW"
+CLAUDE_STUB="$SCRATCH/.local/bin/claude-recorder"
+grep -qF -- '--review-rc 1 ' "$SCRATCH/settle-calls.txt" \
+    || fail "resettle_dispatch_on_failed_review: the review did not fail (got: $(cat "$SCRATCH/settle-calls.txt"))"
+[[ "$(cat "$SCRATCH/resettle-calls.txt")" == "$RESETTLE_WANT" ]] \
+    || fail "resettle_dispatch_on_failed_review: argv (got: $(cat "$SCRATCH/resettle-calls.txt"))"
+end_case resettle_dispatch_on_failed_review
+
+begin_case
+echo 1 > "$SCRATCH/resettle-rc"
+_run_runner "$NO_REVIEW"
+rm -f "$SCRATCH/resettle-rc"
+[[ "$(cat "$SCRATCH/resettle-calls.txt")" == "$RESETTLE_WANT" ]] \
+    || fail "resettle_dispatch_failure_logged: argv (got: $(cat "$SCRATCH/resettle-calls.txt"))"
+grep -qxF 'resettle: dispatch failed for PR 1903; the sweep is the backstop' /tmp/pr-review-now-1903.log \
+    || fail "resettle_dispatch_failure_logged: log line missing"
+[[ "$RUNNER_RC" == "$RESETTLE_BASE_RC" ]] \
+    || fail "resettle_dispatch_failure_logged: exit code changed ($RESETTLE_BASE_RC -> $RUNNER_RC)"
+end_case resettle_dispatch_failure_logged
+
+# The runner puts its own dirs first on PATH, so a PATH shim for gh would lose to the
+# real one. RESETTLE_GH_BIN="" must leave the bare name; gh here is an exported function.
+begin_case
+_run_runner "$NO_REVIEW"   # regenerates the runner; its own dispatch goes to the stub
+: > "$SCRATCH/resettle-calls.txt"
+(
+    gh() { "$RESETTLE_STUB" "$@"; }
+    export -f gh
+    export RESETTLE_STUB
+    PR_REVIEW_NOW_DRY_RUN=1 PR_REVIEW_NOW_GH="$SCRATCH/gh-review" \
+        PR_REVIEW_NOW_SETTLE="$SCRATCH/settle-stub" \
+        PR_REVIEW_NOW_DISCORD_DM="$SCRATCH/dm-stub" run_driver 1903 >/dev/null 2>&1
+    env HOME="$SCRATCH" PATH="$SCRATCH/.local/bin:$PATH" RESETTLE_GH_BIN="" \
+        bash /tmp/pr-review-now-runner-1903.sh >/dev/null 2>&1
+)
+clean_slots
+[[ "$(cat "$SCRATCH/resettle-calls.txt")" == "$RESETTLE_WANT" ]] \
+    || fail "resettle_gh_bin_empty_uses_gh: argv (got: $(cat "$SCRATCH/resettle-calls.txt"))"
+end_case resettle_gh_bin_empty_uses_gh
+CLAUDE_STUB="$_SAVED_CLAUDE_STUB"
+rm -f /tmp/pr-review-now-runner-1903.sh /tmp/pr-review-now-prompt-1903.md /tmp/pr-review-now-1903.log
 
 # --- case 11b: pr-review-now-skill-shares-rule -------------------------------------------
 # The /pr-review skill's Step 1 (d) must call the same function the runner embeds, and its

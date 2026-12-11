@@ -2359,15 +2359,15 @@ fi
 # --- case 28 (pr-ready skill block): merge-digest extraction + body shape ---
 # Tests the digest.sh script (Phase 4) and the prose contracts in the four edited files.
 # Four arms:
-#   28a: a well-formed DIGEST section extracts verbatim (5 lines, correct labels, exact body)
-#   28b: missing DIGEST section degrades to 5 placeholders (all "unavailable —", rc=0)
+#   28a: a well-formed DIGEST section extracts verbatim (4 lines, correct labels, exact body)
+#   28b: missing DIGEST section degrades to 4 placeholders (all "unavailable —", rc=0)
 #   28c: 3-line DIGEST degrades wholly — no partial mix of real and placeholder
 #   28d–f: label drift, absent/empty file, missing argument
 #   28g: assembled-body ordering — ### Merge digest sits between fidelity and remediation,
 #        <!-- pr-ready-verdict --> is the last line
 #   28h–k: prose pins for the four edited files (DIGEST contract, labels, last_verified)
-#   28n–28s: continuation-line fold coverage — six-physical-line digests with wrapped values
-#     now parse; a stray labelled sixth line and an over-cap appendix still degrade;
+#   28n–28s: continuation-line fold coverage — multi-line digests with wrapped values
+#     now parse; a stray labelled fifth line and an over-cap appendix still degrade;
 #     MAX_PHYSICAL=10 is the cap boundary that arm 28s pins as inclusive (≤, not <).
 # The placeholder uses an em dash (U+2014) — not a hyphen. A hyphen here fails 28b.
 if should_run "pr-ready-merge-digest-shape"; then
@@ -2379,7 +2379,7 @@ DG="$SCRATCH/digest"; mkdir -p "$DG"
 [[ -x "$D" ]] || fail "28: $D missing or not executable — Phase 4 chmod +x skipped"
 bash -n "$D" 2>/dev/null || fail "28: digest.sh is not valid bash"
 
-LABELS=( '**What changed:**' '**Why:**' '**Watch:**' '**Touches:**' '**Machine-authored fixes:**' )
+LABELS=( '**What changed:**' '**Why:**' '**Watch:**' '**Machine-authored fixes:**' )
 
 # --- 28a: well-formed digest extracts verbatim ---
 FIX="$DG/a.md"
@@ -2389,24 +2389,23 @@ Plan fidelity: the diff matches the plan.
 PASS
 
 ## DIGEST
-**What changed:** Added a five-line merge digest to the pr-ready sticky comment.
+**What changed:** Added a four-line merge digest to the pr-ready sticky comment.
 **Why:** Prose and one new script; no runtime behavior on the PR itself changes.
 **Watch:** .claude/review-shared/** and bin/test-post-plan-fleet.
-**Touches:** none.
 **Machine-authored fixes:** Digest text is model-authored and unverified against the diff.
 FIX_A
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28a: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28a: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28a: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]}"* ]] || fail "28a: line $((i+1)) does not start with ${LABELS[$i]}"
 done
-grep -qF 'Added a five-line merge digest' <<<"$out" || fail "28a: body text not preserved verbatim"
+grep -qF 'Added a four-line merge digest' <<<"$out" || fail "28a: body text not preserved verbatim"
 grep -qF 'unavailable' <<<"$out" && fail "28a: placeholder emitted for a valid digest"
 grep -qxF 'PASS' <<<"$out" && fail "28a: verdict word leaked into digest output"
 
-# --- 28b: no DIGEST section → 5 unavailable lines ---
+# --- 28b: no DIGEST section → 4 unavailable lines ---
 FIX="$DG/b.md"
 cat > "$FIX" <<'FIX_B'
 Plan fidelity: the diff matches the plan.
@@ -2415,8 +2414,8 @@ PASS
 FIX_B
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28b: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28b: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28b: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28b: line $((i+1)) not a placeholder: $line"
 done
@@ -2435,14 +2434,14 @@ PASS
 FIX_C
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28c: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28c: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28c: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28c: line $((i+1)) not a placeholder: $line"
 done
-grep -qF 'Something.' <<<"$out" && fail "28c: partial digest emitted — first 3 lines kept real text, last 2 placeholdered"
+grep -qF 'Something.' <<<"$out" && fail "28c: partial digest emitted — first 3 lines kept real text, last one placeholdered"
 
-# --- 28d: label drift → all 5 unavailable ---
+# --- 28d: label drift → all 4 unavailable ---
 FIX="$DG/d.md"
 cat > "$FIX" <<'FIX_D'
 PASS
@@ -2451,13 +2450,12 @@ PASS
 **What changed:** Something.
 **Why this is safe:** Drift.
 **Watch:** nothing specific.
-**Touches:** bin/.
 **Machine-authored fixes:** none.
 FIX_D
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28d: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28d: expected 5 lines"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28d: expected 4 lines"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28d: line $((i+1)) not a placeholder: $line"
 done
@@ -2465,16 +2463,16 @@ done
 # --- 28e: absent and empty file ---
 out=$(bash "$D" "$DG/nope.md" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28e: absent file rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28e: absent file expected 5 lines"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28e: absent file expected 4 lines"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28e: absent: line $((i+1)) not a placeholder"
 done
 : > "$DG/empty.md"
 out=$(bash "$D" "$DG/empty.md" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28e: empty file rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28e: empty file expected 5 lines"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28e: empty file expected 4 lines"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28e: empty: line $((i+1)) not a placeholder"
 done
@@ -2511,9 +2509,9 @@ n_prov=$(grep -c '^`covers head ' "$BODY" || true)
 n_prov_line=$(grep -n '^`covers head ' "$BODY" | head -1 | cut -d: -f1)
 n_first_head=$(grep -n '^#' "$BODY" | head -1 | cut -d: -f1)
 [[ $n_prov_line -lt $n_first_head ]] || fail "28m: provenance line must precede the first heading"
-# The digest block must still fold to exactly the five labels with the provenance line present.
+# The digest block must still fold to exactly the four labels with the provenance line present.
 n_lbl=$(sed -n '/^### Merge digest/,/^### /p' "$BODY" | grep -c '^\*\*[^*]*:\*\*' || true)
-[[ $n_lbl -eq 5 ]] || fail "28m: digest block folds to $n_lbl labels, expected 5"
+[[ $n_lbl -eq 4 ]] || fail "28m: digest block folds to $n_lbl labels, expected 4"
 
 # --- 28i: _plan-fidelity-review.md prose pins ---
 f="$PRD/_plan-fidelity-review.md"
@@ -2528,7 +2526,7 @@ n_merge=$(grep -c '### Merge digest' "$f" || true)
 grep -qF '**What changed:**' "$f" || fail "28j: **What changed:** missing from _phase7-verdict.md"
 grep -qF '**Why:**' "$f" || fail "28j: **Why:** missing from _phase7-verdict.md"
 grep -qF '**Watch:**' "$f" || fail "28j: **Watch:** missing from _phase7-verdict.md"
-grep -qF '**Touches:**' "$f" || fail "28j: **Touches:** missing from _phase7-verdict.md"
+grep -qF '**Touches:**' "$f" && fail "28j: dropped **Touches:** row is back in _phase7-verdict.md"
 grep -qF '**Machine-authored fixes:**' "$f" || fail "28j: **Machine-authored fixes:** missing from _phase7-verdict.md"
 grep -qF 'a stable-shaped degraded block is' "$f" || fail "28j: degraded-block clause missing from _phase7-verdict.md"
 grep -qF 'covers head <SHORT_HEAD_SHA>' "$f" || fail "28j: provenance-line template missing from _phase7-verdict.md"
@@ -2545,26 +2543,25 @@ grep -qF '.claude/skills/review-shared/' "$f" \
 
 # --- 28l: trailing space on ## DIGEST heading is normalised, not degraded ---
 FIX="$DG/l.md"
-printf 'READY\n## DIGEST \n**What changed:** trailing-space fix\n**Why:** grep and awk agree\n**Watch:** nothing specific\n**Touches:** digest.sh\n**Machine-authored fixes:** none\n' > "$FIX"
+printf 'READY\n## DIGEST \n**What changed:** trailing-space fix\n**Why:** grep and awk agree\n**Watch:** nothing specific\n**Machine-authored fixes:** none\n' > "$FIX"
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28l: rc=$rc (expected 0) — trailing-space heading degraded"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28l: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28l: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
 grep -qF 'unavailable' <<<"$out" && fail "28l: trailing-space heading produced unavailable placeholder: $out" || true
 
-# --- 28n: #2218 shape — 6 physical lines, one continuation, tolerates ---
+# --- 28n: #2218 shape — 5 physical lines, one continuation, tolerates ---
 FIX="$DG/n.md"
 printf '%s\n' '## DIGEST' \
   '**What changed:** Tolerate wrapped continuation lines in the digest parser.' \
   '**Why:** The Phase 6 reviewer wrapped one label onto a second physical line,' \
   'which the parser counted as a sixth record and degraded the whole digest.' \
   '**Watch:** Nothing user-facing; dev tooling only.' \
-  '**Touches:** .claude/review-shared/scripts/digest.sh, bin/test-post-plan-fleet' \
   '**Machine-authored fixes:** none' \
   > "$FIX"
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28n: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28n: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28n: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]}"* ]] || fail "28n: line $((i+1)) does not start with ${LABELS[$i]}"
 done
@@ -2573,48 +2570,47 @@ grep -qF '**Why:** The Phase 6 reviewer wrapped one label onto a second physical
 line3=$(printf '%s\n' "$out" | sed -n '3p')
 [[ "$line3" == '**Watch:** Nothing user-facing; dev tooling only.' ]] || fail "28n: output line 3 is not the unmodified **Watch:** line — fold cascaded: $line3"
 
-# --- 28o: stray 6th line that is a label still degrades ---
+# --- 28o: stray 5th line that is a label still degrades ---
 FIX="$DG/o.md"
 printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
-  '**Watch:** nothing specific.' '**Touches:** bin/.' '**Machine-authored fixes:** none.' \
+  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' \
   '**What changed:** duplicate line.' > "$FIX"
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28o: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28o: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28o: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28o: line $((i+1)) not a placeholder: $line"
 done
 grep -qF 'malformed' <<<"$out" || fail "28o: degrade reason does not contain 'malformed'"
 grep -qF 'duplicate line' <<<"$out" && fail "28o: stray label content leaked into output"
 
-# --- 28p: 7 physical lines, two continuations, both tolerated ---
+# --- 28p: 6 physical lines, two continuations, both tolerated ---
 FIX="$DG/p.md"
 printf '%s\n' '## DIGEST' \
   '**What changed:** Added a fold step to the digest parser and six new harness' \
   'arms covering wrapped values.' '**Why:** Reasons.' '**Watch:** nothing specific.' \
-  '**Touches:** .claude/review-shared/scripts/digest.sh and' 'bin/test-post-plan-fleet.' \
-  '**Machine-authored fixes:** none.' > "$FIX"
+  '**Machine-authored fixes:** the local-gate fixer and' 'the conformance fixer.' > "$FIX"
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28p: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28p: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28p: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]}"* ]] || fail "28p: line $((i+1)) does not start with ${LABELS[$i]}"
 done
 grep -qF 'unavailable' <<<"$out" && fail "28p: placeholder emitted for a valid two-continuation digest"
 grep -qF '**What changed:** Added a fold step to the digest parser and six new harness arms covering wrapped values.' <<<"$out" || fail "28p: first joined sentence not found"
-grep -qF '**Touches:** .claude/review-shared/scripts/digest.sh and bin/test-post-plan-fleet.' <<<"$out" || fail "28p: second joined sentence not found"
+grep -qF '**Machine-authored fixes:** the local-gate fixer and the conformance fixer.' <<<"$out" || fail "28p: second joined sentence not found"
 
 # --- 28q: over physical-line cap (11 physical) degrades, appendix not published ---
 FIX="$DG/q.md"
 printf '%s\n' '## DIGEST' '**What changed:** Something.' '**Why:** Reasons.' \
-  '**Watch:** nothing specific.' '**Touches:** bin/.' '**Machine-authored fixes:** none.' > "$FIX"
-for i in 1 2 3 4 5 6; do printf 'Appendix paragraph %s.\n' "$i" >> "$FIX"; done
+  '**Watch:** nothing specific.' '**Machine-authored fixes:** none.' > "$FIX"
+for i in 1 2 3 4 5 6 7; do printf 'Appendix paragraph %s.\n' "$i" >> "$FIX"; done
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28q: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28q: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28q: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]} unavailable"* ]] || fail "28q: line $((i+1)) not a placeholder: $line"
 done
@@ -2624,12 +2620,12 @@ grep -qF 'Appendix' <<<"$out" && fail "28q: appendix content leaked into output"
 # --- 28r: indented continuation normalizes; pre-label noise dropped ---
 FIX="$DG/r.md"
 printf '%s\n' '## DIGEST' 'Reviewer preamble.' '**What changed:** Something.' \
-  '**Why:** Reasons.' '**Watch:** first half' '  second half' '**Touches:** bin/.' \
+  '**Why:** Reasons.' '**Watch:** first half' '  second half' \
   '**Machine-authored fixes:** none.' > "$FIX"
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28r: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28r: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28r: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]}"* ]] || fail "28r: line $((i+1)) does not start with ${LABELS[$i]}"
 done
@@ -2640,17 +2636,17 @@ grep -qF 'Reviewer preamble' <<<"$out" && fail "28r: pre-label noise leaked into
 # --- 28s: boundary — exactly 10 physical lines still tolerates ---
 FIX="$DG/s.md"
 printf '%s\n' '## DIGEST' '**What changed:** alpha' 'one' '**Why:** beta' 'two' \
-  '**Watch:** gamma' 'three' '**Touches:** delta' 'four' \
-  '**Machine-authored fixes:** epsilon' 'five' > "$FIX"
+  '**Watch:** gamma' 'three' \
+  '**Machine-authored fixes:** epsilon' 'four' 'five' 'six' > "$FIX"
 out=$(bash "$D" "$FIX" 2>&1); rc=$?
 [[ $rc -eq 0 ]] || fail "28s: rc=$rc (expected 0)"
-[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 5 ]] || fail "28s: expected 5 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
-for i in 0 1 2 3 4; do
+[[ $(printf '%s\n' "$out" | wc -l | tr -d ' ') -eq 4 ]] || fail "28s: expected 4 lines, got $(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+for i in 0 1 2 3; do
   line=$(printf '%s\n' "$out" | sed -n "$((i+1))p")
   [[ "$line" == "${LABELS[$i]}"* ]] || fail "28s: line $((i+1)) does not start with ${LABELS[$i]}"
 done
 grep -qF 'unavailable' <<<"$out" && fail "28s: placeholder emitted at the cap boundary (10 physical lines)"
-grep -qF '**Machine-authored fixes:** epsilon five' <<<"$out" || fail "28s: last record fold not present — cap boundary not inclusive"
+grep -qF '**Machine-authored fixes:** epsilon four five six' <<<"$out" || fail "28s: last record fold not present — cap boundary not inclusive"
 
 end_case pr-ready-merge-digest-shape
 fi
@@ -3077,7 +3073,7 @@ fi
 PRD_SR="$SCRIPT_DIR/../.claude/review-shared"
 if should_run "skip-review-companion-assertions"; then
 begin_case
-# Row 24e: label-list identity — five labels in skip-review.sh match digest.sh.
+# Row 24e: label-list identity — four labels in skip-review.sh match digest.sh.
 SKIP_LABELS="$(grep "'\*\*" "$PRD_SR/scripts/skip-review.sh" | grep -v '^#' | sed "s/.*'\(.*\)'.*/\1/" | sort)"
 DIGEST_LABELS="$(grep "'\*\*" "$PRD_SR/scripts/digest.sh" | grep -v '^#' | sed "s/.*'\(.*\)'.*/\1/" | sort)"
 [ "$SKIP_LABELS" = "$DIGEST_LABELS" ] || fail "LABELS in skip-review.sh and digest.sh diverge"
@@ -3301,7 +3297,7 @@ printf '%s\n' "**Watch:** Phase 6.5 cannot confirm the write-then-read path on t
 # (c) Must-PASS false-positive fixtures — one per tokenizing exclusion.
 # fp-backtick: the 21-token span keeps the sentence at 5 words with the strip;
 # removing the strip pushes the count to 26 (SENTENCE_TOO_LONG) — turns this fixture red.
-printf '%s\n' "**Touches:** Run \`bin/digest-dm-build one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\` to build the DM." > "$SCRATCH/fp-backtick.txt"
+printf '%s\n' "**Watch:** Run \`bin/digest-dm-build one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty\` to build the DM." > "$SCRATCH/fp-backtick.txt"
 [[ -z "$("$CDP" "$SCRATCH/fp-backtick.txt")" ]] || fail "cdp: backtick path with period flagged"
 
 # fp-version: period in version number v2.12.2 is not a boundary.

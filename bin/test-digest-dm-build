@@ -158,7 +158,6 @@ cat > "$SCRATCH/f6" <<'FIX'
 **What changed:** unavailable — no Phase 6 verdict file
 **Why:** unavailable — no Phase 6 verdict file
 **Watch:** unavailable — no Phase 6 verdict file
-**Touches:** unavailable — no Phase 6 verdict file
 **Machine-authored fixes:** unavailable — no Phase 6 verdict file
 FIX
 run "$SCRATCH/f6"
@@ -302,7 +301,7 @@ eq "--help exits 0" "$RC" "0"
 want "help shows usage" "$OUT" 'Usage: bin/digest-dm-build'
 
 # ---------------------------------------------------------------------------
-# 13 — REAL producer round trip. digest.sh emits the five lines; we paste them
+# 13 — REAL producer round trip. digest.sh emits the four lines; we paste them
 #      under the contract heading and re-parse. This is the case that would have
 #      caught the "every live row read `digest: unavailable`" regression.
 # ---------------------------------------------------------------------------
@@ -314,11 +313,10 @@ Phase 6 verdict prose that must not leak into the digest.
 **What changed:** Real producer value.
 **Why:** Real producer why.
 **Watch:** Real producer watch.
-**Touches:** bin/digest-dm-build
 **Machine-authored fixes:** none
 FIX
 LINES="$(bash "$PRODUCER" "$SCRATCH/p6")"
-eq "producer emitted five lines" "$(printf '%s\n' "$LINES" | wc -l | tr -d ' ')" "5"
+eq "producer emitted four lines" "$(printf '%s\n' "$LINES" | wc -l | tr -d ' ')" "4"
 { printf '### Merge digest\n'; printf '%s\n' "$LINES"; } > "$SCRATCH/f13"
 run "$SCRATCH/f13"
 want "round-trip what"  "$OUT" '**What changed:** Real producer value.'
@@ -388,12 +386,11 @@ else
     fail "DM is at most 2000 characters (got ${#OUT})"
 fi
 # The DM prints only What changed and Watch, so a missing `---` would fold the audit trail
-# into the Machine-authored fixes value without touching the DM. Read all five records.
+# into the Machine-authored fixes value without touching the DM. Read all four records.
 eval "$(sed -n '/^_digest_labels() {/,/^}/p' "$DRIVER")"
 HS_LABELS="$(_digest_labels < "$SCRATCH/fsticky")"
-eq "five label/value records" "$(cut -f1 <<< "$HS_LABELS" | tr '\n' '|')" \
-    'What changed|Why|Watch|Touches|Machine-authored fixes|'
-want "Touches holds the reviewed file" "$HS_LABELS" 'ibl5/classes/Trade/TradeService.php'
+eq "four label/value records" "$(cut -f1 <<< "$HS_LABELS" | tr '\n' '|')" \
+    'What changed|Why|Watch|Machine-authored fixes|'
 wantnot "no audit trail in any record" "$HS_LABELS" 'Audit trail'
 wantnot "no reviewed tree in any record" "$HS_LABELS" 'Reviewed tree'
 wantnot "no coverage line in any record" "$HS_LABELS" 'REVIEW-COVERAGE'

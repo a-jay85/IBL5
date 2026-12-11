@@ -39,9 +39,9 @@ Read at runtime via `git show <MASTER_SHA>:.claude/review-shared/_phase7-verdict
 
    `git show <MASTER_SHA>:.claude/review-shared/scripts/digest.sh > /tmp/pr-ready-digest-<N>.sh && test -s /tmp/pr-ready-digest-<N>.sh && bash /tmp/pr-ready-digest-<N>.sh /tmp/pr-ready-phase6-verdict-<N>.md > /tmp/pr-ready-digest-lines-<N>.txt && cat /tmp/pr-ready-digest-lines-<N>.txt`
 
-   The trailing `cat` is load-bearing: without it the five lines sit on disk and never enter context, so there is nothing to paste into the `Write` call below. `digest.sh` exits 0 on every degrade path and emits five `unavailable — <reason>` lines rather than failing, so this chain does not abort the run when Phase 6 was skipped or wrote no `## DIGEST` section. This degrade clause is a **run-path safety net only** — structurally unreachable on the skip path, because successful carry-forward extraction is a precondition of `SKIP-REVIEW`.
+   The trailing `cat` is load-bearing: without it the four lines sit on disk and never enter context, so there is nothing to paste into the `Write` call below. `digest.sh` exits 0 on every degrade path and emits five `unavailable — <reason>` lines rather than failing, so this chain does not abort the run when Phase 6 was skipped or wrote no `## DIGEST` section. This degrade clause is a **run-path safety net only** — structurally unreachable on the skip path, because successful carry-forward extraction is a precondition of `SKIP-REVIEW`.
 
-   **Skip path only — do NOT run the `digest.sh` chain:** `skip-review.sh` already wrote the five verbatim prior digest lines to `/tmp/pr-ready-digest-lines-<N>.txt` and the CRLF-stripped prior comment body to `/tmp/pr-ready-prior-verdict-<N>.md`. Running `digest.sh` here would clobber the carry-forward file before it can be read. Instead:
+   **Skip path only — do NOT run the `digest.sh` chain:** `skip-review.sh` already wrote the four verbatim prior digest lines to `/tmp/pr-ready-digest-lines-<N>.txt` and the CRLF-stripped prior comment body to `/tmp/pr-ready-prior-verdict-<N>.md`. Running `digest.sh` here would clobber the carry-forward file before it can be read. Instead:
 
    `cat /tmp/pr-ready-digest-lines-<N>.txt`
 
@@ -87,13 +87,13 @@ Read at runtime via `git show <MASTER_SHA>:.claude/review-shared/_phase7-verdict
 
    **`### Merge digest` block — fixed shape.** Emit the literal heading `### Merge digest` on
    its own line, immediately after the plan-fidelity verdict section and immediately before the
-   remediation section, followed by **exactly five** lines in this order, each starting with its
-   bold label: `**What changed:**`, `**Why:**`, `**Watch:**`, `**Touches:**`,
-   `**Machine-authored fixes:**`. Paste the five lines from
+   remediation section, followed by **exactly four** lines in this order, each starting with its
+   bold label: `**What changed:**`, `**Why:**`, `**Watch:**`,
+   `**Machine-authored fixes:**`. Paste the four lines from
    `/tmp/pr-ready-digest-lines-<N>.txt` verbatim — do not re-word, re-order, merge, or add a
-   sixth line. A sibling parser reads this block positionally, so the shape is a contract, not a
+   fifth line. A sibling parser reads this block positionally, so the shape is a contract, not a
    style preference. If the file is absent or empty (the materialise chain above did not run, or
-   produced nothing), emit the heading anyway with all five labels carrying the body
+   produced nothing), emit the heading anyway with all four labels carrying the body
    `unavailable — digest script did not produce output`; a stable-shaped degraded block is
    required, an omitted block is not acceptable. `<!-- pr-ready-verdict -->` remains the last
    line of the body, after the READY / NOT READY line — the digest never displaces it.

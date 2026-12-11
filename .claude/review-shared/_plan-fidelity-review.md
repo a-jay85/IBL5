@@ -107,9 +107,9 @@ Place the block after the `## FINDINGS` section and before the terminal verdict 
 No other top-level keys are allowed. The harness rejects contradictory output as invalid.
 
 **6e(b). Merge digest.** Always emit it, after the verdict word. Whatever the verdict, the
-verdict file ends with a `## DIGEST` section: the heading, then exactly five lines, each opening
+verdict file ends with a `## DIGEST` section: the heading, then exactly four lines, each opening
 with its bold label, in this order: `**What changed:**`, `**Why:**`, `**Watch:**`,
-`**Touches:**`, `**Machine-authored fixes:**`. The full shape, the plain-language rule, and the
+`**Machine-authored fixes:**`. The full shape, the plain-language rule, and the
 never-omit-a-label rule are specified in the retired Phase 6 reviewer def § Output contract
 item 3; that item is authoritative and this clause must not restate it differently. Three points
 that belong here, with the verdict criteria:

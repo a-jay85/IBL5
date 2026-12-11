@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>VR before/after slider</title>
+<style>
+[hidden]{display:none!important}
+body{font:14px/1.4 system-ui,sans-serif;margin:12px;color:#1f2328;background:#fff}
+h1{font-size:16px;margin:0 0 8px;word-break:break-all}
+#vr-stage{position:relative;display:inline-grid;grid-template-columns:minmax(0,auto);align-items:start;max-width:100%;background:#eaeef2;touch-action:pan-y;user-select:none;cursor:ew-resize}
+#vr-before,#vr-after{grid-area:1/1;display:block;height:auto}
+#vr-before{max-width:100%}
+#vr-after{width:0;min-width:100%}
+#vr-line{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px #000;pointer-events:none}
+.vr-tag{position:absolute;top:4px;padding:2px 6px;font-size:12px;color:#fff;pointer-events:none}
+#vr-tag-before{left:4px;background:#cf222e}
+#vr-tag-after{right:4px;background:#1a7f37}
+#vr-pos{display:block;width:100%;margin:10px 0}
+</style></head>
+<body>
+<h1 id="vr-title">Before/after slider</h1>
+<p id="vr-status" role="status"></p>
+<div id="vr-view" hidden>
+<div id="vr-stage"><img id="vr-before" alt="Before" draggable="false"><img id="vr-after" alt="After" draggable="false"><div id="vr-line"></div><span class="vr-tag" id="vr-tag-before">Before</span><span class="vr-tag" id="vr-tag-after">After</span></div>
+<input id="vr-pos" type="range" min="0" max="100" value="50" aria-label="Divider position">
+<p><a id="vr-before-link">Before image</a> · <a id="vr-after-link">After image</a></p>
+</div>
+<script>(function () {
+  'use strict';
+  var SHOT_RE = new RegExp("^(changed|manual-rows)\\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\\.[A-Za-z0-9_-]+)*$");
+  var SHOT_MAX = 200;
+  function vrParseShot(search) {
+    var shot = new URLSearchParams(search).get('shot');
+    if (shot === null || shot.length > SHOT_MAX || !SHOT_RE.test(shot)) return null;
+    var kind = shot.slice(0, shot.indexOf('/'));
+    return { shot: shot, before: shot + '.before.png', after: kind === 'changed' ? shot + '.after.png' : shot + '.png' };
+  }
+  globalThis.vrParseShot = vrParseShot;
+  if (typeof document === 'undefined') return;
+  var status = document.getElementById('vr-status');
+  var view = document.getElementById('vr-view');
+  var stage = document.getElementById('vr-stage');
+  var before = document.getElementById('vr-before');
+  var after = document.getElementById('vr-after');
+  var line = document.getElementById('vr-line');
+  var pos = document.getElementById('vr-pos');
+  function say(msg) { status.textContent = msg; }
+  var parsed = vrParseShot(location.search);
+  if (parsed === null) { say('No valid shot in this link. Open this page from a pull request link.'); return; }
+  document.getElementById('vr-title').textContent = parsed.shot;
+  document.getElementById('vr-before-link').href = parsed.before;
+  document.getElementById('vr-after-link').href = parsed.after;
+  var missing = false;
+  var loaded = 0;
+  function onMissing() { missing = true; say('Image missing. The gallery may have been pruned.'); }
+  function onLoad() {
+    loaded += 1;
+    if (loaded === 2 && !missing && (before.naturalWidth !== after.naturalWidth || before.naturalHeight !== after.naturalHeight)) {
+      say('Before and after differ in size. The after image is scaled to the before width.');
+    }
+  }
+  before.addEventListener('error', onMissing);
+  after.addEventListener('error', onMissing);
+  before.addEventListener('load', onLoad);
+  after.addEventListener('load', onLoad);
+  function setPos(v) {
+    pos.value = String(v);
+    before.style.clipPath = 'inset(0 ' + (100 - pos.value) + '% 0 0)';
+    after.style.clipPath = 'inset(0 0 0 ' + pos.value + '%)';
+    line.style.left = pos.value + '%';
+  }
+  pos.addEventListener('input', function () { setPos(pos.value); });
+  var dragging = false;
+  function fromPointer(e) {
+    var r = stage.getBoundingClientRect();
+    setPos(Math.round((e.clientX - r.left) / r.width * 100));
+  }
+  stage.addEventListener('pointerdown', function (e) { dragging = true; stage.setPointerCapture(e.pointerId); fromPointer(e); });
+  stage.addEventListener('pointermove', function (e) { if (dragging) fromPointer(e); });
+  stage.addEventListener('pointerup', function () { dragging = false; });
+  stage.addEventListener('pointercancel', function () { dragging = false; });
+  view.hidden = false;
+  before.src = parsed.before;
+  after.src = parsed.after;
+  setPos(50);
+})();</script>
+</body></html>

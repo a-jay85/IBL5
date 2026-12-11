@@ -254,9 +254,10 @@ try {
     flush();
 
     $updaterService->addStep(new Updater\Steps\ParsePlayerFileStep($plrService, $sourceResolver));
-    // IBL-only: fill draftedby on rows the .plr import just created (the draft placeholder was deleted before the import)
+    // IBL-only: fill draftedby and college on rows the .plr import just created (the draft placeholder was deleted before the import)
     if (!$isOlympics) {
         $updaterService->addStep(new Updater\Steps\FillDraftedByStep($mysqli_db));
+        $updaterService->addStep(new Updater\Steps\FillCollegeStep($mysqli_db));
     }
 
     // IBL-only: clean preseason data on first Regular Season sim

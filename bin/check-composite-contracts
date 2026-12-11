@@ -1159,6 +1159,8 @@ else
   if ! grep -qE '^  statuses:[[:space:]]*write[[:space:]]*$' <<< "$agg_perms" \
      || ! grep -qE '^  contents:[[:space:]]*read[[:space:]]*$' <<< "$agg_perms"; then
     _a4_bad="permissions lack statuses: write or contents: read"
+  elif ! grep -qE '^  issues:[[:space:]]*read[[:space:]]*$' <<< "$agg_perms"; then
+    _a4_bad="A4: all-checks-settled.yml must grant issues: read (review gate reads PR comments)"
   elif [ "$_a4_writes" != "actions statuses " ]; then
     _a4_bad="write scopes are '${_a4_writes}', want only actions and statuses"
   elif grep -qF -- "$_a4_expr" <<< "$agg_run"; then
@@ -1179,6 +1181,18 @@ else
     fail=1
   else
     echo "composite-contracts: all-checks-settled holds only statuses: write and the actions: write dispatch grant, keeps expressions out of run:, and checks out master without credentials (A4)"
+  fi
+
+  # A4b: human-signoff's post-status job runs the same settle script, so it needs the
+  # same grant. The top-level permissions block does not reach a job with its own block.
+  _a4b_file="$WORKFLOWS/human-signoff.yml"
+  _a4b_job=""
+  [ -f "$_a4b_file" ] && _a4b_job="$(awk '/^  post-status:/{f=1;next} f&&/^  [A-Za-z0-9_-]+:/{f=0} f' "$_a4b_file")"
+  if ! grep -qE '^      issues:[[:space:]]*read[[:space:]]*$' <<< "$_a4b_job"; then
+    echo "composite-contracts: all-checks-settled (A4b) — A4b: human-signoff.yml post-status must grant issues: read" >&2
+    fail=1
+  else
+    echo "composite-contracts: human-signoff.yml post-status grants issues: read (A4b)"
   fi
 
   # A5: verdict inputs. The anchors are the four ADR-0149 contexts. The legacy

@@ -49,6 +49,7 @@ permissions:
   contents: read
   statuses: write
   pull-requests: read
+  issues: read
   actions: write        # bin/settle-pr-status --line-dispatch starts update-behind-prs.yml (ADR-0081 addendum 2026-11-03)
   checks: read
 

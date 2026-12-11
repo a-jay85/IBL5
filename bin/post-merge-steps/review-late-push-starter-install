@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# After-merge step (ADR-0332 addendum 2026-12-10): install the launchd job that starts
+# /pr-review on a late push, then settle every open non-draft PR once more. A PR that was
+# green before the review gate landed keeps its old success status until something settles
+# it again, so it could merge with no review. Idempotent.
+set -uo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+REPO=a-jay85/IBL5
+STARTER_BIN="${STARTER_BIN:-$REPO_ROOT/bin/review-late-push-starter}"
+GH_API_CMD="${GH_API_CMD:-gh api}"
+RESETTLE_GH_BIN="${RESETTLE_GH_BIN:-gh}"
+DRY_RUN=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    # bin/post-merge-run always passes --pr <N>. This step does not use the number.
+    --pr)
+      [ "$#" -ge 2 ] || { echo 'review-late-push-starter-install: --pr needs a number' >&2; exit 2; }
+      shift 2 ;;
+    *) printf 'review-late-push-starter-install: unknown argument: %s\n' "$1" >&2; exit 2 ;;
+  esac
+done
+
+rc=0
+if [ "$DRY_RUN" = 1 ]; then
+  "$STARTER_BIN" --print-schedule || rc=1
+else
+  "$STARTER_BIN" --install-schedule || { echo 'FAILED to install the starter job' >&2; rc=1; }
+fi
+
+pulls="$(bash -c "$GH_API_CMD --paginate --slurp \"repos/$REPO/pulls?state=open&per_page=100\"")" \
+  || { echo 'FAILED to read the open PR list; no PR was settled again' >&2; exit 1; }
+numbers="$(jq -r 'add // [] | .[] | select(.draft == false) | .number' <<< "$pulls")" \
+  || { echo 'FAILED to parse the open PR list; no PR was settled again' >&2; exit 1; }
+while read -r n; do
+  [ -n "$n" ] || continue
+  if [ "$DRY_RUN" = 1 ]; then echo "would dispatch settle for PR $n"; continue; fi
+  if "$RESETTLE_GH_BIN" workflow run all-checks-settled.yml --repo "$REPO" -f pr_number="$n" < /dev/null; then
+    echo "dispatched settle for PR $n"
+  else
+    echo "FAILED to dispatch settle for PR $n" >&2; rc=1
+  fi
+done <<< "$numbers"
+exit "$rc"

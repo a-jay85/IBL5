@@ -1708,4 +1708,54 @@ for _c in "post_review_findings 42 $H4637 Code\ review $f4637e" \
     fi
 done
 
+# ── fp= field of the pr-review-done marker ────────────────────────────────────
+FP_T=3333333333333333333333333333333333333333
+FP_H=2222222222222222222222222222222222222222
+FP_NEW=4444444444444444444444444444444444444444
+FP_F=cccccccccccccccccccccccccccccccccccccccc
+h_eq "review_done_line_with_fp: exact line" \
+    "<!-- pr-review-done: v1 tree=$FP_T important=2 unanchored=1 degraded=0 fp=$FP_F -->" \
+    "$(prf_review_done_line "$FP_T" 2 1 0 "$FP_F")"
+h_eq "review_done_line_with_fp: empty fp leaves the field out" \
+    "<!-- pr-review-done: v1 tree=$FP_T important=2 unanchored=1 degraded=0 -->" \
+    "$(prf_review_done_line "$FP_T" 2 1 0 "")"
+for _bad in "${FP_F%c}" CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "$FP_F x=1" nope; do
+    rc_fp=0; out_fp="$(prf_review_done_line "$FP_T" 2 1 0 "$_bad")" || rc_fp=$?
+    h_eq "review_done_line_bad_fp: rc 1, no line ($_bad)" "1/" "$rc_fp/$out_fp"
+done
+
+# The PR moved on to FP_NEW. The marker's fp is computed for the head that was
+# reviewed. A head the caller could not name gets no fp at all.
+cat > "$SHIMD/gh-done" <<'SHIM'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "pr view") [ -n "$FP_VIEW" ] || exit 1; printf '%s\n' "$FP_VIEW" ;;
+    "pr comment") printf '%s\n' "$5" > "$FP_OUT" ;;
+    api\ repos/*/commits/*) printf '%s\n' "$GH_TREE" ;;
+    *) exit 1 ;;
+esac
+SHIM
+chmod +x "$SHIMD/gh-done"
+post_fp() { # VIEW HEAD — the marker line posted, with pdf_pr_fingerprint stubbed
+    rm -f "$BASE_TMP/fp-out" "$BASE_TMP/fp-args"
+    (
+        export FP_VIEW="$1" FP_OUT="$BASE_TMP/fp-out" GH_TREE="$FP_T"
+        GH_CMD="$SHIMD/gh-done"
+        pdf_pr_fingerprint() { printf '%s' "$2 $3" > "$BASE_TMP/fp-args"; printf '%s\n' "${FP_STUB-$FP_F}"; }
+        prf_post_review_done 42 "$2" 0 0 0
+    ) >/dev/null 2>&1
+    sed -n '$p' "$BASE_TMP/fp-out" 2>/dev/null
+}
+FP_PLAIN="<!-- pr-review-done: v1 tree=$FP_T important=0 unanchored=0 degraded=0 -->"
+h_eq "post_review_done_fp_from_reviewed_head: marker carries the fp" \
+    "${FP_PLAIN% -->} fp=$FP_F -->" "$(post_fp "$FP_NEW master" "$FP_H")"
+h_eq "post_review_done_fp_from_reviewed_head: computed for the passed-in head" \
+    "master $FP_H" "$(cat "$BASE_TMP/fp-args")"
+h_eq "post_review_done_fp_from_reviewed_head: unnamed head gets no fp" \
+    "${FP_PLAIN/degraded=0/degraded=1}" "$(post_fp "$FP_NEW master" "")"
+h_eq "post_review_done_fp_from_reviewed_head: failed PR read gets no fp" \
+    "$FP_PLAIN" "$(post_fp "" "$FP_H")"
+h_eq "post_review_done_fp_from_reviewed_head: no fingerprint gets no fp" \
+    "$FP_PLAIN" "$(FP_STUB="" post_fp "$FP_NEW master" "$FP_H")"
+
 h_done

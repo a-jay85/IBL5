@@ -81,8 +81,8 @@ Trade-off: uses an "all-must-pass" model rather than a hardcoded check-name
 list. A new optional check that lands red will block. Use --skip-ci-check
 as the escape hatch, or SKIP_CHECKS for a named, logged exclusion.
 
-Limitation: fetches one page of check-runs (100 results). IBL5's combined
-workflow count is well under 50, so a single page suffices. Results are
+Check-runs are read page by page (100 per page, at most 10 pages; more exits
+2). Results are
 deduplicated by check name (most recent run wins), so re-runs of flaky
 checks are handled correctly.
 Verdict logic is shared with bin/check-pr-checks-green via bin/lib/ci-checks-green.sh.
@@ -143,10 +143,34 @@ if [ -z "$REPO" ]; then
     exit 2
 fi
 
-JSON="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$SHA/check-runs?per_page=100\"" 2>/dev/null)" || {
+CHECK_RUN_MAX_PAGES=10
+# fetch_check_runs <sha>: every check-run on <sha>, pages merged into one
+# {"check_runs":[...]} object. Stops on a short page or once page*100 reaches
+# total_count; more than CHECK_RUN_MAX_PAGES pages fails (return 1).
+fetch_check_runs() {
+    local sha="$1" page=1 body n total all=""
+    while :; do
+        body="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$sha/check-runs?per_page=100&page=$page\"" 2>/dev/null)" || return 1
+        n="$(jq '.check_runs | length' <<< "$body")" || return 1
+        total="$(jq '.total_count // 0' <<< "$body")" || return 1
+        all="$all$body"
+        if [ "$n" -lt 100 ] || [ $((page * 100)) -ge "$total" ]; then
+            break
+        fi
+        if [ "$page" -ge "$CHECK_RUN_MAX_PAGES" ]; then
+            echo "ERROR: more than $CHECK_RUN_MAX_PAGES pages of check-runs on $sha" >&2
+            return 1
+        fi
+        page=$((page + 1))
+    done
+    jq -s '{check_runs: map(.check_runs[])}' <<< "$all"
+}
+
+JSON="$(fetch_check_runs "$SHA")" || {
     echo "ERROR: GitHub API request failed" >&2
     exit 2
 }
+echo "Fetched $(jq '.check_runs | length' <<< "$JSON") check-run(s) on ${SHA:0:11}."
 
 # Exact-name skip list as a JSON array. "" -> [""] -> [] after the length filter,
 # so an unset SKIP_CHECKS is byte-for-byte a no-op.
@@ -199,7 +223,7 @@ if [ "$TOTAL" -eq 0 ]; then
     MAX_WALKBACK="${MAX_WALKBACK:-10}"
     FOUND=0
     for ANCESTOR_SHA in $(git log --format=%H "$SHA" --skip=1 --max-count="$MAX_WALKBACK"); do
-        ANCESTOR_JSON="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$ANCESTOR_SHA/check-runs?per_page=100\"" 2>/dev/null)" || continue
+        ANCESTOR_JSON="$(fetch_check_runs "$ANCESTOR_SHA")" || continue
         if [ "$IGNORE_ACTIVE" = "1" ]; then
             ANCESTOR_JSON="$(echo "$ANCESTOR_JSON" | ccg_drop_pending "$IGNORE_JSON")"
         fi

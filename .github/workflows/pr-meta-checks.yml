@@ -393,6 +393,13 @@ jobs:
       - name: Run bin/check-numbering
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.numbering == 'true' }}
         run: bin/check-numbering --since=${{ github.event.pull_request.base.sha }}
+      # Push: audit the whole tree at the pushed commit. Two PRs can each pass
+      # --since against their own base and still land the same number on master.
+      # The grandfather list applies under --all, so a third copy of a
+      # grandfathered number is caught only by the PR-mode step above.
+      - name: Run bin/check-numbering --all
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        run: bin/check-numbering --all
 
       - name: Run bin/refactor-flag
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.refactor == 'true' }}

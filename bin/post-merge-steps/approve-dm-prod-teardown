@@ -62,7 +62,12 @@ probe() {   # <method> <route>: returns on 404; every other answer exits
 deploy_ready   # every path, dry run included, waits on the deploy
 if [ "$DRY_RUN" -eq 1 ]; then
   printf 'GET /approveClicks -> %s\n' "$(http_status GET /approveClicks)"
-  if remote "test -e $STORE"; then echo 'store: present'; else echo 'store: absent'; fi
+  remote "test -e $STORE"; rc=$?
+  case "$rc" in   # test -e exits 1 for absent; ssh itself exits 255
+    0) echo 'store: present' ;;
+    1) echo 'store: absent' ;;
+    *) not_ready "ssh failed (exit $rc) while checking the store" ;;
+  esac
   exit 0
 fi
 probe GET /approveClicks

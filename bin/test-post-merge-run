@@ -502,6 +502,8 @@ td_case dry_ready; td_run --dry-run --pr 4562
 h_eq "td_dry_ready: exits 0" 0 "$RC"; h_contains "td_dry_ready: reports the deploy" "$OUT" "deploy: ready"
 h_contains "td_dry_ready: reports the store" "$OUT" "store: absent"
 h_not_contains "td_dry_ready: no delete" "$(td_log ssh)" "rm -f"
+td_case dry_ssh_fail; export TD_SSH_FAIL=1; td_run --dry-run --pr 4562
+h_eq "td_dry_ssh_fail: ssh failure exits 75" 75 "$RC"; h_not_contains "td_dry_ssh_fail: not read as absent" "$OUT" "store: absent"
 td_case dry_not_ready; export TD_CMP=behind; td_run --dry-run --pr 4562
 h_eq "td_dry_not_ready: exits 75" 75 "$RC"; h_eq "td_dry_not_ready: no ssh" "" "$(td_log ssh)"
 unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_GET TD_POST TD_ACK TD_GONE
@@ -546,6 +548,8 @@ td_case pr_dry_ready; td_run --dry-run --pr 4644
 h_eq "td_pr_dry_ready: exits 0" 0 "$RC"; h_contains "td_pr_dry_ready: reports the deploy" "$OUT" "deploy: ready"
 h_contains "td_pr_dry_ready: reports the store" "$OUT" "store: absent"
 h_not_contains "td_pr_dry_ready: no delete" "$(td_log ssh)" "rm -f"
+td_case pr_dry_ssh_fail; export TD_SSH_FAIL=1; td_run --dry-run --pr 4644
+h_eq "td_pr_dry_ssh_fail: ssh failure exits 75" 75 "$RC"; h_not_contains "td_pr_dry_ssh_fail: not read as absent" "$OUT" "store: absent"
 td_case pr_dry_not_ready; export TD_CMP=behind; td_run --dry-run --pr 4644
 h_eq "td_pr_dry_not_ready: exits 75" 75 "$RC"; h_eq "td_pr_dry_not_ready: no ssh" "" "$(td_log ssh)"
 unset TD_PR_OUT TD_GH_FAIL TD_RUN_OUT TD_CMP TD_SSH_FAIL TD_GET TD_POST TD_ACK TD_GONE

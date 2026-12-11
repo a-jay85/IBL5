@@ -5,8 +5,8 @@ import { assertNoPhpErrors } from '../helpers/php-errors';
 import { setAward } from '../helpers/test-state';
 
 // Offseason checklist page: modules.php?name=LeagueControlPanel&view=offseason.
-// Selectors mirror OffseasonChecklistView.php (li[data-step-key], .offseason-step-status[data-status],
-// .offseason-step-last-run, button[name=offseason_action], .ibl-alert flash).
+// Selectors mirror OffseasonChecklistView.php (li[data-step-key], .lcp-step-status[data-status],
+// .lcp-step-last-run, button[name=offseason_action], .ibl-alert flash).
 //
 // No test here runs a successful rollover or champion award: a success would move the seed's
 // 2026 picks and insert awards into the shared CI database other specs count. PHPUnit DB tests
@@ -75,7 +75,7 @@ authTest.describe('Offseason checklist — admin', () => {
 
     await page.goto(OFFSEASON_URL);
     await assertNoPhpErrors(page, 'on offseason checklist page after rejected post');
-    await expect(page.locator(`${ROLLOVER_ROW} .offseason-step-status`)).toHaveAttribute(
+    await expect(page.locator(`${ROLLOVER_ROW} .lcp-step-status`)).toHaveAttribute(
       'data-status',
       'pending',
     );
@@ -91,7 +91,7 @@ authTest.describe('Offseason checklist — admin', () => {
     await assertNoPhpErrors(page, 'on offseason checklist page after rollover refusal');
 
     await expect(page.locator('.ibl-alert')).toContainText('2026 draft is not complete');
-    await expect(page.locator(`${ROLLOVER_ROW} .offseason-step-status`)).toHaveAttribute(
+    await expect(page.locator(`${ROLLOVER_ROW} .lcp-step-status`)).toHaveAttribute(
       'data-status',
       'pending',
     );
@@ -135,7 +135,7 @@ authTest.describe('Offseason checklist — admin', () => {
   authTest('champion status flips to done when award exists', async ({ page, request }) => {
     await page.goto(OFFSEASON_URL);
     await assertNoPhpErrors(page, 'on offseason checklist page');
-    const status = page.locator(`${CHAMPION_ROW} .offseason-step-status`);
+    const status = page.locator(`${CHAMPION_ROW} .lcp-step-status`);
     await expect(status).toHaveAttribute('data-status', 'pending');
 
     await setAward(request, SEASON_YEAR, CHAMPION_AWARD, true);
@@ -160,8 +160,8 @@ authTest.describe('Offseason checklist — admin', () => {
     await setStepLog(0);
     await page.goto(OFFSEASON_URL);
     await assertNoPhpErrors(page, 'on offseason checklist page');
-    const lastRun = page.locator(`${CHAMPION_ROW} .offseason-step-last-run`);
-    await expect(lastRun).toHaveText('Never');
+    const lastRun = page.locator(`${CHAMPION_ROW} .lcp-step-last-run`);
+    await expect(lastRun).toHaveText('Last run: never');
 
     await setStepLog(1);
     await page.reload();

@@ -94,7 +94,7 @@ final class LeagueControlPanelFactory implements ModuleFactoryInterface
 
     public function offseasonChecklistView(): \OffseasonChecklist\OffseasonChecklistView
     {
-        return new \OffseasonChecklist\OffseasonChecklistView();
+        return new \OffseasonChecklist\OffseasonChecklistView($this->services->nukeCompat());
     }
 
     /**

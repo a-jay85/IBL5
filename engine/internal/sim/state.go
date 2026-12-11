@@ -274,9 +274,10 @@ type gameState struct {
 
 // emit appends e to the game's event stream.
 //
-// After a mid-trip period roll (periodEnded) the rest of the trip still belongs
-// to the period that just ended: JSB writes a period's points when the trip is
-// over. Its events carry that period at clock 0.
+// Once the period has rolled (periodEnded), events still belong to the period
+// that just ended and carry it at clock 0. That covers the rest of a trip after
+// a mid-trip roll, since JSB writes a period's points when the trip is over, and
+// the period-end sweep's substitutions after any roll.
 func (g *gameState) emit(e result.Event) {
 	if g.periodEnded {
 		e.Period, e.Clock = g.period-1, 0

@@ -149,9 +149,9 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 
 	// playPeriod plays one period from the clock it is given and returns the
 	// clock the next one starts at. That is a full period, except after a trip
-	// whose offensive rebound already rolled the period: JSB then takes the
-	// trip's closing step off the new period's clock, and the new period
-	// starts that much shorter.
+	// whose offensive rebound already rolled the period: JSB then takes
+	// every later step of that trip off the new period's clock, and the new
+	// period starts that much shorter.
 	playPeriod := func(period, seconds int) int {
 		gs.period = period
 		gs.clock = seconds
@@ -251,8 +251,8 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 			gs.spendClock(step, false)
 		}
 		// JSB runs the substitution sweep when a period ends, right after the
-		// last step draw. The period and clock already read the next period,
-		// which the last step rolled to. It runs after period 4 even when the game ends there.
+		// last step draw. The period and clock already read the next period:
+		// the last step rolled to it, or an earlier rebound step did. It runs after period 4 even when the game ends there.
 		gs.runSubSweep(gs.period, gs.clock)
 		gs.emit(result.Event{Kind: result.EventPeriodBoundary, Period: period, Clock: 0})
 		return gs.clock

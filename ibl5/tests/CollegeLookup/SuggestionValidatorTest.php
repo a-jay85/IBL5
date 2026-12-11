@@ -139,6 +139,16 @@ final class SuggestionValidatorTest extends TestCase
         self::assertNull(self::sourceUrlOf('ftp://example.com/x'));
     }
 
+    public function testRejectsNonHttpSourceUrl(): void
+    {
+        // These are well-formed URLs, so only the scheme check can refuse them.
+        // The validator drops the link and keeps the college.
+        self::assertNull(self::sourceUrlOf('javascript://example.com/%0Aalert(1)'));
+        self::assertNull(self::sourceUrlOf('file:///etc/passwd'));
+        self::assertNull(self::sourceUrlOf('ftp://example.com/roster'));
+        self::assertSame('http://example.com/roster', self::sourceUrlOf('http://example.com/roster'));
+    }
+
     private static function sourceUrlOf(mixed $url): ?string
     {
         $ok = SuggestionValidator::validate(['college' => 'Duke', 'confidence' => 'high', 'source_url' => $url]);

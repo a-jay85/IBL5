@@ -61,7 +61,7 @@ The change only adds holds, as ADR-0239 requires. Each new branch returns false,
 - This gate never posts `failure`.
 - The marker has an optional `fp=` field. It is a fingerprint of the PR diff at three context lines (`-U3`), computed by `bin/lib/pr-diff-fingerprint.sh`.
 - A rebase or master merge changes the tree and keeps the fingerprint, so the review still counts.
-- Changed context lines change the fingerprint, so a moved line needs a new review.
+- Changed context lines change the fingerprint, so a line moved between different context lines needs a new review. Line numbers are not part of the fingerprint. A line moved between two places with the same three context lines on each side keeps it, and the old review still counts.
 - Dependabot PRs are exempt. The gate judges them by the PR author the GitHub API reports.
 - Hand-opened, hotfix and docs-stale-refresh PRs follow the same rule as any other PR.
 - The `hotfix` label changes only line order in `bin/merge-line-select`. The starter runs /pr-review on any open non-draft PR once its checks go green.

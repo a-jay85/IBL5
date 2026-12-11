@@ -3112,13 +3112,12 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
                 f"(degraded={1 if degraded else 0})")
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
             log(f"review-done settle: fallback marker FAILED ({type(exc).__name__})")
+    rd = review_done.marker_verdict(current_tree, markers, inputs.get("current_fp"))
     if no_sticky:
-        rd = review_done.marker_verdict(current_tree, markers, inputs.get("current_fp"))
         if rd["state"] == "pass":
             return "SKIP no post-plan sticky; merge path unchanged"
         tag = "HELD" if rd["state"] == "hold" else "WAIT"
         return f"{tag} {rd['why']}; run bin/pr-review-now {pr}"
-    rd = review_done.marker_verdict(current_tree, markers)
     if rd["state"] == "wait":
         _disarm_quietly(gh, pr, log)
         return f"WAIT tree moved during the review; run bin/pr-review-now {pr}"

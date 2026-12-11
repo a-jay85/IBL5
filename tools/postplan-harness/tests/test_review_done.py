@@ -578,6 +578,48 @@ def test_settle_tree_moved_waits(tmp_path, monkeypatch, held):
     assert held == []
 
 
+def _fp_gh(tmp_path, current_fp, *, deg=False, armed=False):
+    """A post-plan sticky PR reviewed at T1/F1 whose head then moved to tree T2."""
+    class FpGh(FakeGh):
+        def pr_diff_fingerprint(self, pr, head):
+            return F1
+
+        def pr_review_done_inputs(self, pr, head=None):
+            return {**super().pr_review_done_inputs(pr, head), "current_fp": current_fp}
+
+    done = {"author_association": "OWNER",
+            "body": review_done.marker_body(T1, 0, 0, deg, fp=F1)}
+    return FpGh(tmp_path, armed=armed, current_tree=T2, head_tree=T1, comments=[done])
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_settle_tree_moved_with_the_same_diff_arms(tmp_path, monkeypatch, held, armed):
+    gh = _fp_gh(tmp_path, F1, armed=armed)
+    line, _ = _settle(gh, monkeypatch)
+    assert line == "ARMED"
+    assert ("pr_merge_auto" in _acts(gh)) is not armed
+    assert "pr_disable_auto_merge" not in _acts(gh)
+    assert _written(gh) == []
+    assert held == []
+
+
+@pytest.mark.parametrize("current_fp", [F2, None])
+def test_settle_tree_moved_with_another_diff_waits(tmp_path, monkeypatch, held, current_fp):
+    gh = _fp_gh(tmp_path, current_fp)
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("WAIT")
+    assert "pr_merge_auto" not in _acts(gh)
+    assert held == []
+
+
+def test_settle_tree_moved_with_the_same_diff_keeps_a_degraded_hold(tmp_path, monkeypatch, held):
+    gh = _fp_gh(tmp_path, F1, deg=True)
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("HELD /pr-review degraded")
+    assert "pr_merge_auto" not in _acts(gh)
+    assert len(held) == 1
+
+
 def test_settle_existing_marker_is_not_duplicated(tmp_path, monkeypatch, held):
     gh = FakeGh(tmp_path, comments=[_comment(T1)])
     line, _ = _settle(gh, monkeypatch)

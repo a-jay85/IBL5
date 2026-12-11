@@ -4,7 +4,9 @@
 # script, and the post-plan harness (review_done.py). CI and the Mac run the same code.
 # It reports through return codes and stdout only.
 #
-# Three context lines stay in the hash, so an added line moved elsewhere changes it.
+# Three context lines stay in the hash, so an added line moved elsewhere changes it only when
+# the lines around it differ. `git patch-id` ignores line numbers: a move between two places
+# with the same three context lines on each side keeps the fingerprint.
 PDF_DIFF_FLAGS=(--no-color --no-ext-diff --no-textconv --binary --no-renames --diff-algorithm=myers -U3)
 : "${GH_API_CMD:=gh api}"
 

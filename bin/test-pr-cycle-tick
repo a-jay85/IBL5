@@ -279,7 +279,7 @@ ML_EOF
 cat > "$SCRATCH/select-stub" <<SL_EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$SCRATCH/select.log"
-printf 'action=none\nhead=7\n'
+if [ -f "$SCRATCH/select-answer" ]; then cat "$SCRATCH/select-answer"; else printf 'action=none\nhead=7\n'; fi
 SL_EOF
 chmod +x "$SCRATCH/merge-line-stub" "$SCRATCH/select-stub"
 
@@ -313,7 +313,7 @@ reset() {
     E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
     E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
     E_ML=stub; E_MLSEL="$UNSET"
-    rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch"
+    rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch" "$SCRATCH/select-answer"
     E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
     E_HOME="set"; E_STUB_RC=0
     E_PATCHID="$SCRATCH/patchid-identity"
@@ -3500,6 +3500,35 @@ run_tick
 out_has 'merge-line: ' || fail "merge-line-cmd-$ml_mode: the pass output was not logged: $OUT"
 rm -f "$REPO/bin/merge-line-watch"
 end_case "merge-line-cmd-$ml_mode"
+fi
+done
+
+# Idle proof: with branch protection's strict off GitHub reports no PR BEHIND, so the real
+# watcher gets action=none (empty queue) or action=wait (armed PRs, none BEHIND). Either
+# way the tick updates nothing, exits 0, and sends no merge-line failure DM.
+for ml_case in merge-line-idle-none merge-line-idle-wait; do
+ml_idle="${ml_case#merge-line-idle-}"
+if should_run "merge-line-idle-$ml_idle"; then
+reset; begin_case
+cp "$SCRIPT_DIR/merge-line-watch" "$REPO/bin/merge-line-watch"
+E_ML=empty; E_MLSEL="$SCRATCH/select-stub"
+ml_head=7
+if [[ "$ml_idle" == wait ]]; then
+    printf 'action=wait\nhead=1\n' > "$SCRATCH/select-answer"
+    ml_head=1
+fi
+run_tick
+[[ $RC -eq 0 ]] || fail "merge-line-idle-$ml_idle: rc $RC, want 0"
+out_has "no update needed (action=$ml_idle head=$ml_head)" \
+    || fail "merge-line-idle-$ml_idle: no idle line from the real watcher: $OUT"
+out_has 'updated PR #' && fail "merge-line-idle-$ml_idle: the idle pass updated a PR: $OUT"
+grep -qF 'update-branch' "$SCRATCH/gh.log" 2>/dev/null \
+    && fail "merge-line-idle-$ml_idle: the idle pass called update-branch"
+out_has 'merge-line pass failed' && fail "merge-line-idle-$ml_idle: the idle pass was logged as failed: $OUT"
+grep -qF 'the merge-line pass failed' "$SCRATCH/dm.log" 2>/dev/null \
+    && fail "merge-line-idle-$ml_idle: the idle pass sent a failure DM"
+rm -f "$REPO/bin/merge-line-watch"
+end_case "merge-line-idle-$ml_idle"
 fi
 done
 

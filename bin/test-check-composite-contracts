@@ -1203,6 +1203,7 @@ if printf '%s' "$out" | grep -qF 'protection-readback: OK — 5 contexts'; then
 else
   h_fail "rb-pass-5" "no 'OK — 5 contexts' line; output: $out"
 fi
+if grep -qF 'strict=true, nothing else changed' <<< "$out"; then h_pass "rb-pass-5-strict-true-visible"; else h_fail "rb-pass-5" "no 'strict=true' in the OK line; output: $out"; fi
 
 # rb-fail-4-unchanged: post == pre (the POST never landed) → exit 1 via R1
 out="$("$CHECK" "--protection-readback=$RB_PRE" "--pre-image=$RB_PRE" 2>&1)"; rc=$?
@@ -1217,14 +1218,41 @@ fi
 expect "rb-fail-swapped" 1 $?
 "$CHECK" "--protection-readback=$TMP/rb-replaceput.json" "--pre-image=$RB_PRE" >/dev/null 2>&1
 expect "rb-fail-replace-put" 1 $?
-"$CHECK" "--protection-readback=$TMP/rb-strictfalse.json" "--pre-image=$RB_PRE" >/dev/null 2>&1
-expect "rb-fail-strict-false" 1 $?
+# rb-fail-strict-flip: pre strict:true, post strict:false. R3 accepts either boolean;
+# R4 fails the flip because strict changed between pre and post.
+out="$("$CHECK" "--protection-readback=$TMP/rb-strictfalse.json" "--pre-image=$RB_PRE" 2>&1)"; rc=$?
+expect "rb-fail-strict-flip" 1 "$rc"
+if grep -qF '(R4)' <<< "$out"; then h_pass "rb-fail-strict-flip-names-R4"; else h_fail "rb-fail-strict-flip" "output lacks (R4): $out"; fi
+if grep -qF '(R3)' <<< "$out"; then h_fail "rb-fail-strict-flip" "R3 fired on a boolean strict: $out"; else h_pass "rb-fail-strict-flip-not-R3"; fi
 "$CHECK" "--protection-readback=$TMP/rb-otherkey.json" "--pre-image=$RB_PRE" >/dev/null 2>&1
 expect "rb-fail-other-key" 1 $?
 "$CHECK" "--protection-readback=$TMP/rb-appid.json" "--pre-image=$RB_PRE" >/dev/null 2>&1
 expect "rb-fail-appid-changed" 1 $?
 "$CHECK" "--protection-readback=$TMP/rb-pass5.json" "--pre-image=$TMP/rb-pass5.json" >/dev/null 2>&1
 expect "rb-fail-pre-has-it" 1 $?
+
+# R3 accepts either strict value and rejects a missing or non-boolean one. Each case
+# uses a pre image with the same strict state, so R4 (pre vs post) stays quiet.
+RB_PRE_SF="$TMP/rb-pre4-strictfalse.json"
+jq '.required_status_checks.strict = false' "$RB_PRE" > "$RB_PRE_SF"
+jq --arg m "$MUT_LITERAL" "$RB_PASS_FILTER" "$RB_PRE_SF" > "$TMP/rb-pass5-strictfalse.json"
+out="$("$CHECK" "--protection-readback=$TMP/rb-pass5-strictfalse.json" "--pre-image=$RB_PRE_SF" 2>&1)"; rc=$?
+expect "rb-pass-strict-false" 0 "$rc"
+if grep -qF 'strict=false, nothing else changed' <<< "$out"; then h_pass "rb-pass-strict-false-prints-live-value"; else h_fail "rb-pass-strict-false" "no 'strict=false' in the OK line; output: $out"; fi
+
+for rb_case in rb-fail-strict-missing rb-fail-strict-string; do
+  rb_bad="${rb_case#rb-fail-strict-}"
+  case "$rb_bad" in
+    missing) rb_edit='del(.required_status_checks.strict)' ;;
+    string)  rb_edit='.required_status_checks.strict = "true"' ;;
+  esac
+  jq "$rb_edit" "$RB_PRE" > "$TMP/rb-pre4-strict-$rb_bad.json"
+  jq --arg m "$MUT_LITERAL" "$RB_PASS_FILTER" "$TMP/rb-pre4-strict-$rb_bad.json" > "$TMP/rb-post-strict-$rb_bad.json"
+  out="$("$CHECK" "--protection-readback=$TMP/rb-post-strict-$rb_bad.json" "--pre-image=$TMP/rb-pre4-strict-$rb_bad.json" 2>&1)"; rc=$?
+  expect "rb-fail-strict-$rb_bad" 1 "$rc"
+  if grep -qF '(R3)' <<< "$out"; then h_pass "rb-fail-strict-$rb_bad-names-R3"; else h_fail "rb-fail-strict-$rb_bad" "output lacks (R3): $out"; fi
+  if grep -qF '(R4)' <<< "$out"; then h_fail "rb-fail-strict-$rb_bad" "R4 fired, so the case does not isolate R3: $out"; else h_pass "rb-fail-strict-$rb_bad-not-R4"; fi
+done
 
 # --context=<name>: the ADR-0149 activation adds `All checks green` to a 5-context
 # pre-image. The default (no --context) stays the mutation context (rb-pass-5 above).

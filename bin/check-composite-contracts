@@ -158,9 +158,10 @@ protection_readback() {
     bad=1
   fi
 
-  # R3: strict stays on.
-  if ! jq -e '.required_status_checks.strict == true' "$post" >/dev/null; then
-    echo "protection-readback: FAIL (R3) — required_status_checks.strict is not true in the post state ($post)" >&2
+  # R3: strict is present and a boolean. Either value is legal, because the tooling
+  # reads the live mode. R4 still fails a strict change between pre and post.
+  if ! jq -e '(.required_status_checks.strict | type) == "boolean"' "$post" >/dev/null; then
+    echo "protection-readback: FAIL (R3) — required_status_checks.strict is missing or not a boolean in the post state ($post)" >&2
     bad=1
   fi
 
@@ -176,9 +177,10 @@ protection_readback() {
   if [ "$bad" -ne 0 ]; then
     return 1
   fi
-  local n
+  local n strict_now
   n="$(jq '.required_status_checks.contexts | length' "$post")"
-  echo "protection-readback: OK — $n contexts (pre $((n - 1)) + \"$ctx\"), strict=true, nothing else changed"
+  strict_now="$(jq -r '.required_status_checks.strict' "$post")"
+  echo "protection-readback: OK — $n contexts (pre $((n - 1)) + \"$ctx\"), strict=$strict_now, nothing else changed"
   return 0
 }
 

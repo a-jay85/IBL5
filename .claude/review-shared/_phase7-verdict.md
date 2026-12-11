@@ -35,11 +35,11 @@ Read at runtime via `git show <MASTER_SHA>:.claude/review-shared/_phase7-verdict
 
    **Before composing, materialise the digest lines — run-path and skip-path differ.**
 
-   **Run path only:** The Phase 6 agent wrote them into `/tmp/pr-ready-phase6-verdict-<N>.md` under a trailing `## DIGEST` section; `digest.sh` extracts them, normalises them, and prints exactly five labelled lines:
+   **Run path only:** The Phase 6 agent wrote them into `/tmp/pr-ready-phase6-verdict-<N>.md` under a trailing `## DIGEST` section; `digest.sh` extracts them, normalises them, and prints exactly four labelled lines:
 
    `git show <MASTER_SHA>:.claude/review-shared/scripts/digest.sh > /tmp/pr-ready-digest-<N>.sh && test -s /tmp/pr-ready-digest-<N>.sh && bash /tmp/pr-ready-digest-<N>.sh /tmp/pr-ready-phase6-verdict-<N>.md > /tmp/pr-ready-digest-lines-<N>.txt && cat /tmp/pr-ready-digest-lines-<N>.txt`
 
-   The trailing `cat` is load-bearing: without it the four lines sit on disk and never enter context, so there is nothing to paste into the `Write` call below. `digest.sh` exits 0 on every degrade path and emits five `unavailable — <reason>` lines rather than failing, so this chain does not abort the run when Phase 6 was skipped or wrote no `## DIGEST` section. This degrade clause is a **run-path safety net only**. It is structurally unreachable on the skip path, because successful carry-forward extraction is a precondition of `SKIP-REVIEW`.
+   The trailing `cat` is load-bearing: without it the four lines sit on disk and never enter context, so there is nothing to paste into the `Write` call below. `digest.sh` exits 0 on every degrade path and emits four `unavailable — <reason>` lines rather than failing, so this chain does not abort the run when Phase 6 was skipped or wrote no `## DIGEST` section. This degrade clause is a **run-path safety net only**. It is structurally unreachable on the skip path, because successful carry-forward extraction is a precondition of `SKIP-REVIEW`.
 
    **Skip path only (do NOT run the `digest.sh` chain):** `skip-review.sh` already wrote the four verbatim prior digest lines to `/tmp/pr-ready-digest-lines-<N>.txt` and the CRLF-stripped prior comment body to `/tmp/pr-ready-prior-verdict-<N>.md`. Running `digest.sh` here would clobber the carry-forward file before it can be read. Instead:
 

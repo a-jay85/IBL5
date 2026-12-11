@@ -58,7 +58,7 @@ Name the actor that acts. "`bin/post-plan-fleet` pins the main-checkout copy" no
 
 ### Non-goal
 
-These rules govern sentence construction only. They never authorize changing a label name, adding a sixth line, wrapping a label onto a second line, or softening the terminal verdict word.
+These rules govern sentence construction only. They never authorize changing a label name, adding a fifth line, wrapping a label onto a second line, or softening the terminal verdict word.
 
 ## What counts as a sentence
 

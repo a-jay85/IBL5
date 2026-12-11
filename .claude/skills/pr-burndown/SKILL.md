@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-10
+last_verified: 2026-12-11
 ---
 
 # /pr-burndown
@@ -70,7 +70,7 @@ shared folder breaks running jobs.
 ```bash
 D=/tmp/pr-burndown/$(date +%Y%m%d-%H%M%S); mkdir -p "$D/pr" "$D/jobs"
 for n in $(gh pr list --state open --limit 100 --json number --jq '.[].number'); do
-  gh pr view "$n" --json number,title,createdAt,additions,deletions,changedFiles,mergeable,mergeStateStatus,isDraft,autoMergeRequest,labels,body,comments,statusCheckRollup,headRefName,headRefOid > "$D/pr/$n.json" &
+  gh pr view "$n" --json number,title,createdAt,additions,deletions,changedFiles,mergeable,mergeStateStatus,isDraft,autoMergeRequest,labels,body,comments,statusCheckRollup,headRefName,headRefOid,baseRefName > "$D/pr/$n.json" &
 done; wait
 bin/pr-triage --stuck > "$D/held.txt"
 bin/pr-triage | awk '$2=="OPEN-THREAD" && $3=="armed,"' > "$D/stalled.txt"
@@ -86,7 +86,31 @@ is still open.
 
 Each Bash call is a fresh shell, so `$D` is gone after this block. Print it
 (`echo "$D"`), note the path, and write that literal path into every later command and
-job prompt.
+job prompt. Every later step writes into this one `$D`, the Step 3 judgment and page too.
+
+Read what earlier runs already did before you rank anything. An earlier run may have
+the owner's pick, a finished fix job, or pictures this run needs. On 2026-12-11 a run
+asked again about four PRs that a run one hour earlier had settled, and it launched a
+second fix job on a PR whose first job had just landed.
+
+```bash
+ls -d /tmp/pr-burndown/2*/ 2>/dev/null | tail -5
+for r in $(ls -d /tmp/pr-burndown/2*/ 2>/dev/null | tail -5); do
+  for f in "$r"jobs/*.result; do [ -f "$f" ] && printf '%s: %s\n' "$f" "$(head -1 "$f")"; done
+done
+for n in $(gh pr list --state open --limit 100 --json number --jq '.[].number'); do
+  gh api "repos/a-jay85/IBL5/issues/$n/comments" --paginate \
+    --jq '.[] | select(.body | startswith("<!-- pr-burndown-pick -->")) | .created_at + " #'"$n"' " + (.body | split("\n")[1])'
+done
+```
+
+Step 6 posts every owner pick as a PR comment that starts `<!-- pr-burndown-pick -->`.
+For each PR with a pick, a `.result`, or pictures in an earlier run's `jobs/` folder:
+
+- A pick that is done, such as an arm that landed: make no card and launch no job.
+- A pick still in progress: carry it out (Step 6). Do not ask the owner again.
+- A `.result` that names the PR's live head SHA: count it as this run's job for that PR.
+  Use its pictures on the card and do not start another job for the same chores.
 
 ## Step 2: Sort and rank
 
@@ -114,6 +138,21 @@ Then put each PR in one pile:
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
   kinds: UI sign-off, manual-test boxes, design fork, or hold or close. A PR that hit the
   round cap in Step 4 becomes a design-fork card.
+
+Find the stacked PRs before you launch any job. A PR whose `baseRefName` in
+`$D/pr/N.json` is not `master` sits on top of another PR's branch:
+
+```bash
+jq -r 'select(.baseRefName != "master") | "\(.number) on \(.baseRefName)"' <D>/pr/*.json
+```
+
+A stacked PR often fixes its base PR's review findings. Before you launch a fix job on
+the base PR, read the stacked PR's body and commits. When the stacked PR already fixes a
+finding, the base PR's job leaves that finding alone, and the base PR's card says which
+PR fixes it. Rank the base first: the stacked PR merges only after its base. On
+2026-12-11 a run nearly sent a job to fix two findings on
+[#4649](https://github.com/a-jay85/IBL5/pull/4649) that the PR stacked on it,
+[#4697](https://github.com/a-jay85/IBL5/pull/4697), already fixed.
 
 Before you put a review finding in a design-fork card, read the commits after the review
 (`git -C <wt> log --oneline --since=<review time>`). A later commit may already have
@@ -183,6 +222,18 @@ fi
 gh pr merge <N> --squash --auto --match-head-commit <head sha>
 ```
 
+Run the two `bin/outcome-verdict` lines of that block (leave out the merge line) before
+you build the card. Offer "arm it" only when `needs` exits 3 or `state` exits 0. On any
+other exit, the card names the outcome state in plain words and offers keep held, close,
+or a fix job that gets the verdict. On 2026-12-11 a card offered "arm it" on
+[#4660](https://github.com/a-jay85/IBL5/pull/4660), the owner picked it, and the outcome
+check then refused, because `state` printed `could-not-check`.
+
+A `manual-testing rows unresolved` reason can show on a PR whose rows are all ticked.
+`pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` holds every Manual Testing
+section that lacks the `No manual testing needed` line. Read the section before the card
+says a row is open.
+
 Tell the owner the count in each pile and name the PRs that need a card.
 
 ## Step 3: Build the card
@@ -202,7 +253,18 @@ options to fit more cards in one message. Even the shortest card carries:
 
 Read failing test names from the card's `failing-tests:` line. Never run `gh run view --log`
 yourself, because the card already holds the filtered lines. Open each screenshot before you
-write its `screenshots` description. Recommend no `merges: true` option while the card's
+write its `screenshots` description.
+
+A picture goes on the card only when it shows the change working. A before and after pair
+that looks the same proves nothing, so leave it off and say so. Look for better pictures in
+this run's and earlier runs' `jobs/` folders (`pN-*.png`) and in the PR comments. When a
+job built a demo page, link the live demo and check it loads (`curl -s -o /dev/null -w
+'%{http_code}'` prints 200). On 2026-12-11 the
+[#4657](https://github.com/a-jay85/IBL5/pull/4657) card showed two identical home-page
+shots, while an earlier job had already built a demo that shows the slider move. Its link
+returned 404, because nobody published the gallery for that head.
+
+Recommend no `merges: true` option while the card's
 real failures are not `none`, because the script exits 2 on it.
 
 The card carries only what bears on the call. The gritty detail stays in the PR body.
@@ -279,18 +341,18 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 Run `bin/pr-burndown-gadget --judgment=FILE --out=FILE` in one block:
 
 ```bash
-D="${TMPDIR:-/tmp}/pr-burndown-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$D"
-cat > "$D/judgment.json" <<'JSON'
+cat > <D>/judgment.json <<'JSON'
 <the judgment JSON>
 JSON
 bin/pr-burndown-gadget \
-  --judgment="$D/judgment.json" --out="$D/scoreboard.html"
+  --judgment=<D>/judgment.json --out=<D>/scoreboard.html
 ```
+
+`<D>` is the Step 1 scratch path, written in literally.
 
 It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out="$D/scoreboard.md"` and paste the file into your reply. The markdown table has the same columns.
 
-The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row, unless its verdict is NOT READY. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
+The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. The script shows that note whenever `human-signoff` fails, even when the check holds a PR with no page change, for a one-way or self-governing reason. On such a card, say in `does` that no page changed, so the owner can ignore the note. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row, unless its verdict is NOT READY. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 
 Each row has a "more" link that opens its full card. The card shows why the PR is next, what it does, any screenshot links, what undo means, each risk with its evidence, a "What blocks it" list, the numbered options and your 💡 pick. The blocks list prints only fields that aren't fine: failing checks with their failing test names, open comments with their first lines, a running bot, a fidelity check unless it is current and clean, the merge danger when the door isn't two-way, and the hold reasons in plain words. A green PR's card has no blocks list. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
 
@@ -477,10 +539,12 @@ Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's word
    defers it: then reply "Deferred to a-jay85/IBL5-backlog#M" and resolve it.
 4. Run the checks for the touched files, in the worktree. Run composer run analyse in the
    worktree's Docker when PHP changed, plus <any extra tests this change needs>. If Docker or the DB is down, run
-   `bin/wt-stack start <slug>`, retry, then run `bin/wt-stack stop <slug>` once the query returns. Fix what broke.
+   `bin/wt-stack start <slug>` and retry. Leave it up for step 5. Fix what broke.
    Do not push until every check passes. If a failure is outside this PR's diff and also fails on master,
    write that in the .result and stop.
-5. Commit and push (force-with-lease after a rebase).
+5. Commit and push (force-with-lease after a rebase). Leave the worktree stack up and its
+   DB as the plan's checks need it. A push can start a post-plan run on its own
+   (`bin/pr-cycle`), and that run's pre-fire checks call the worktree's pages and DB.
 6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict. The waiter re-fires post-plan when this job passes.
 7. <One of:>
    - Fix and arm: list the PR's open review threads and resolve each one you fixed. File each
@@ -537,7 +601,9 @@ started or ended in the last five minutes. Retry neither at once.
 Then:
 
 - Call `link_pull_request` with the PR URL.
-- For a hold, leave a PR comment with the owner's reason so the next run sees it.
+- Post every owner pick as a PR comment so the next run sees it (Step 1 reads them).
+  Line 1 is `<!-- pr-burndown-pick -->`. Line 2 is the date, the pick, and the owner's own
+  words, such as `2026-12-11 arm it: "1"`. For a hold, add the owner's reason.
 - The finished `.result` file is the completion signal. Never poll on the main thread.
 - Bring up the next card right away.
 - Before any git operation in a PR's worktree, check for a live run:

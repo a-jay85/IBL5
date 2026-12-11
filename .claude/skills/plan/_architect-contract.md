@@ -1,6 +1,6 @@
 ---
 description: The plan-architect's full output contract, Read on demand from Step 3 of plan/SKILL.md — the MUST-produce list, the conditional-section catalogue, the agent-tiering labels to inject, and the delegation-packet format.
-last_verified: 2026-12-10
+last_verified: 2026-12-11
 ---
 
 ## Read budget: read this once, read nothing else
@@ -16,9 +16,9 @@ For the codebase, the orchestrator's findings are authoritative, confirmations c
 ## What the plan MUST produce
 
 - Implementation steps with tests woven inline (pre-impl before their step, post-impl after)
-- A full Verification Matrix in the exact format specified by `$VERIFICATION_RULE` and a `## Executable Mutations` section
-- File paths for every test to be written or modified
-- A **Reuse** note in each implementation step that should call existing code: name the exact helper/service/repository method to use (from Step 2 findings) so the impl agent reuses rather than reinvents. Omit only when the step introduces new infrastructure.
+- A full Verification Matrix in the exact `$VERIFICATION_RULE` format and a `## Executable Mutations` section
+- File path of every test written or modified
+- A **Reuse** note in each implementation step that should call existing code: name the exact helper/service/repository method to use (from Step 2 findings). Omit only for new infrastructure.
 - **Name the parser tool.** A phase that parses shell command text, parses CLI argv or flags, or detects or redacts secrets names its off-the-shelf tool on a line opening `**Parser tool:** <tool>`, or says why none fits on a line opening `**No standard tool:** <reason ≥ 15 chars>`. A phase that patches an existing hand-rolled lexer, scanner or detector counts too. Tools that fit: Python `shlex` for shell words, `getopt` or `argparse` for flags, `gitleaks` for secrets, and a real bash parser (`shfmt --tojson`, `bashlex`) for full shell syntax. `shfmt` is installed neither locally nor in CI, so a plan naming it also plans the install. JSB binary parsers such as `PlrParser` sit outside the rule. Gate `[PT]` warns on a phase whose prose matches the trigger and names no tool. `_architect-contract-detail.md` § Parser tool naming.
 - An **exact edit anchor** for every step that modifies an existing file: quote the unique surrounding snippet (the exact line(s) the edit lands on or next to) so the impl agent's first `Edit` matches unambiguously. `_architect-contract-detail.md` § Why edit anchors are quoted, not summarized. <!-- slop-ok -->
 - **DB literals cite a column type.** Each one in a recipe carries `literal-check: <literal-or-range> -> <table>.<column> <sqltype> (per ibl5/docs/schema/current-schema.sql)` on its line. The literal must fit `<sqltype>` from the dump; gate `[L]` checks it. `_architect-contract-detail.md` § Column-bound literal citations. <!-- slop-ok -->
@@ -66,7 +66,7 @@ For the codebase, the orchestrator's findings are authoritative, confirmations c
 - **Outcome line.** When a Critical Files change target matches no pattern in `bin/lib/outcome-exempt.txt`, the plan carries `## Outcome` with one `**Outcome:** <who does what> and <the result they get>` line in the owner's words. A line about looks fails; a looks question goes in its own row. Post-plan copies the line into the PR body, and a bot runs it before arming. Gate `[OC]`.
 - **Must preserve.** A `## Must preserve` section listing the guards and behaviors in touched files that the change must keep (try/catch, `*_exists` checks, locks, early null returns, shell `command -v`/`flock`/`|| true`/`trap`/`set -e`, Python `try`/`hasattr`/`isinstance`/`is None` returns), one backticked path per bullet. Write `- none — <reason>` when nothing qualifies. Name any guard the plan removes on purpose under `### Intended removals` with the shape ``- `<path>` <kind>: `<needle>` — <reason>``. `bin/check-plan` gate `[MP]` lints it; `bin/lib/deleted-guards` reads it, so the implementer can compare its output against the section. <!-- slop-ok -->
 - **Edge-case rows.** For every regex, parser, or grammar a phase adds or changes, at least one matrix row feeds a near-miss input (prose resembling the accepted form, such as `None of these…`; a phrase with several numbers, such as `checks 3 and 4`) and asserts the exact verdict.
-- **UI markup uses the one kit.** A phase that adds markup in a PHP view names the `d-` part for each button, form control, card, alert, badge or tab, per the table in `.claude/rules/css-architecture.md` § One kit. `bin/check-design-kit` fails a PR that adds an old `ibl-` twin or a new class family without a `design-ok: <reason>` comment.
+- **One kit.** New PHP-view markup names its `d-` parts (`css-architecture.md` § One kit).
 
 ## Conditional sections
 

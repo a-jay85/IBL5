@@ -25,7 +25,11 @@ CASES=(
     new_ibl_block_fails
     same_pr_css_family_fails
     tailwind_first_use_passes
+    tailwind_rare_roots_pass
     dynamic_class_skipped
+    glued_static_name_fails
+    glued_dynamic_name_skipped
+    glued_name_on_base_is_known
     near_miss_attrs_ignored
     escaped_quotes_scanned
     twin_switch_fails_tooltip_passes
@@ -38,6 +42,7 @@ CASES=(
     empty_range_passes
     untracked_view_scanned
     out_of_scope_path_ignored
+    ci_diffs_from_merge_commit_parent
     doc_table_lists_every_twin
 )
 
@@ -218,6 +223,61 @@ case_dynamic_class_skipped() {
     want_rc 0
 }
 
+case_tailwind_rare_roots_pass() {
+    fresh
+    view '<table class="caption-bottom">' \
+        '<div class="flow-root filter-none mask-none perspective-near backface-hidden scheme-dark">' \
+        '<div class="absolute contain-layout scrollbar-none zoom-50 placeholder-gray-500 mbs-2 mbe-2 pbs-2 pbe-2">'
+    run_check
+    want_rc 0
+}
+
+# Each line is checked alone, because one name per file is reported once.
+case_glued_static_name_fails() {
+    local row want line
+    while IFS='|' read -r want line; do
+        fresh
+        view "$line"
+        run_check
+        want_rc 1 && want_out "$want" || { WHY="$line: $WHY"; return 1; }
+    done <<'ROWS'
+ibl-tab: old part|return '<a class="ibl-tab' . $activeClass . '" data-display="' . $k . '">';
+ibl-tab: old part|return '<a class="ibl-tab'.$activeClass.'">';
+ibl-btn: old part|<a class="ibl-btn<?= $on ? " active" : "" ?>">
+ibl-btn: old part|echo "<a class=\"ibl-btn{$cls}\">";
+ibl-btn: old part|echo "<a class='ibl-btn" . $cls . "'>";
+ibl-btn: old part|echo "<a class=\"ibl-btn$cls\">";
+ibl-btn: old part|return '<a class="ibl-btn--' . $variant . '">';
+zork-a: new class family|return '<td class="zork-a' . ($on ? ' zork-a' : '') . '">';
+zork-on: new class family|return '<td class="legacy-note' . ($on ? ' zork-on' : '') . '">';
+ROWS
+}
+
+case_glued_dynamic_name_skipped() {
+    fresh
+    put ibl5/classes/New/NewView.php \
+        "echo '<div class=\"' . HtmlSanitizer::e(\$c) . '\">';" \
+        "echo '<div class=\"' . \$row['some key'] . '\">';" \
+        "echo '<div class=\"legacy-note' . (\$m === 'sum' ? ' legacy-note' : '') . '\">';" \
+        "echo '<div class=\"ibl-' . \$part . '\">';" \
+        "echo '<div class=\"ibl-data-table' . \$x . ' d-btn' . \$y . '\">';" \
+        '<div class="md:flex w-1/2 w-[10px] zork-<?= $n ?>">'
+    commit
+    run_check
+    want_rc 0
+}
+
+case_glued_name_on_base_is_known() {
+    fresh
+    put ibl5/classes/Legacy/GluedView.php "echo '<p class=\"glued-row' . \$x . '\">';"
+    commit
+    git -C "$R" update-ref refs/remotes/origin/master HEAD
+    put ibl5/classes/Legacy/GluedView.php "echo '<p class=\"glued-row' . \$y . '\">';"
+    commit
+    run_check
+    want_rc 0
+}
+
 case_near_miss_attrs_ignored() {
     fresh
     view '$class = "zork-a";' '<div data-class="zork-b">'
@@ -312,6 +372,31 @@ case_out_of_scope_path_ignored() {
     commit
     run_check
     want_rc 0
+}
+
+# CI checks out the PR merge commit. The stored base.sha can be older than the master
+# it was built on, and then master's newer lines read as the PR's own.
+case_ci_diffs_from_merge_commit_parent() {
+    local stale run_line
+    fresh
+    stale=$(git -C "$R" rev-parse origin/master)
+    git -C "$R" checkout -q -b newer origin/master
+    put ibl5/classes/Master/MasterView.php '<a class="ibl-btn">'
+    commit
+    git -C "$R" checkout -q -b pr origin/master
+    put ibl5/classes/New/NewView.php '<div class="d-card">'
+    commit
+    git -C "$R" checkout -q newer
+    git -C "$R" merge -q --no-ff -m merge pr
+    run_check "--since=$stale"
+    want_rc 1 || return 1
+    run_check '--since=HEAD^1'
+    want_rc 0 || return 1
+    run_line=$(grep -E '^ *bin/check-design-kit ' "$REPO/.github/workflows/pr-meta-checks.yml")
+    case "$run_line" in
+        *'--since=HEAD^1') ;;
+        *) why "pr-meta-checks.yml does not use --since=HEAD^1: $run_line"; return 1 ;;
+    esac
 }
 
 case_doc_table_lists_every_twin() {

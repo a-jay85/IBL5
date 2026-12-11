@@ -27,7 +27,7 @@ daisyUI `d-` parts are the one kit for new markup. `bin/check-design-kit` is a h
 - Positive: a PR can no longer add a page-specific class family without a written reason.
 - Negative: two open PRs failed the check on 2026-12-09, [#4642](https://github.com/a-jay85/IBL5/pull/4642) and [#3495](https://github.com/a-jay85/IBL5/pull/3495). Each must convert its new lines or add `design-ok: <reason>` before it can merge. The other ten open PRs passed, and the census read all of them.
 - Negative: an invented family whose root matches a `TAILWIND_ROOTS` word passes.
-- Negative: a made-up `d-` name passes here and is left to the missing-style check.
+- Negative: a made-up `d-` name passes here. `bin/check-missing-style` (ADR-0334) fails it under `ibl5/classes/`, and nothing checks it under `ibl5/modules/`, `ibl5/blocks/` or `ibl5/themes/`.
 - Negative: a `class=` attribute split over two lines is not read.
 - Negative: `ibl5/jslib/trading-roster-tabs.js`, `ibl5/jslib/trade-review-preview.js` and `ibl5/jslib/trade-roster-preview.js` select `.ibl-tab` and toggle `ibl-tab--active`. A PR that rewrites a trade tab line must change those scripts too, or keep the class and add `design-ok: <reason>`.
 

@@ -13,8 +13,8 @@ passes.
 Escape: a comment on the same added line, `design-ok: <reason>`. A marker with no
 reason does not count.
 
-Dynamic names (any token with a character outside a plain class name, such as a
-PHP variable) are skipped.
+Names built from a PHP variable are skipped. A fixed name with a dynamic suffix
+glued on, such as `ibl-tab' . $active`, is read as that fixed name.
 
 Exit codes: 0 pass, 1 violation, 2 usage error or unreadable diff.
 """
@@ -39,21 +39,26 @@ TWINS = {
     "form-group": "d-fieldset",
     "field-group": "d-fieldset",
 }
-TAILWIND_ROOTS = frozenset("""accent align animate antialiased appearance aspect auto
-backdrop basis bg block blur border bottom box break brightness capitalize caret clear col
-collapse columns container content contents contrast cursor decoration delay diagonal divide
-drop duration ease end field fill fixed flex float font forced from gap grayscale grid group
+# Every Tailwind v4 utility root except `tab` (tab-size), which would let an invented
+# tab-* family pass.
+TAILWIND_ROOTS = frozenset("""absolute accent align animate antialiased appearance aspect auto
+backdrop backface basis bg block blur border bottom box break brightness capitalize caption caret clear col
+collapse columns contain container content contents contrast cursor decoration delay diagonal divide
+drop duration ease end field fill filter fixed flex float flow font forced from gap grayscale grid group
 grow h hidden hue hyphens indent inline inset invert invisible isolate isolation italic items
-justify leading left line lining list lowercase m max mb me min mix ml mr ms mt mx my no
+justify leading left line lining list lowercase m mask max mb mbe mbs me min mix ml mr ms mt mx my no
 normal not object oldstyle opacity order ordinal origin outline overflow overline overscroll p
-pb pe peer pl place pointer pr proportional ps pt px py relative resize right ring rotate
-rounded row saturate scale scroll select self sepia shadow shrink size skew slashed snap space
+pb pbe pbs pe peer perspective pl place placeholder pointer pr proportional ps pt px py relative resize right ring rotate
+rounded row saturate scale scheme scroll scrollbar select self sepia shadow shrink size skew slashed snap space
 sr stacked start static sticky stroke subpixel table tabular text to top touch tracking
 transform transition translate truncate underline uppercase via visible w whitespace will
-wrap z""".split())
+wrap z zoom""".split())
 SCOPE_RE = re.compile(r"^ibl5/(classes|modules|blocks|themes)/.*\.php$")
 CLASS_ATTR_RE = re.compile(r"""(?<![\w$-])class\s*=\s*(\\?["'])(.*?)\1""")
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+# A fixed name, then glue to a dynamic suffix: a closing quote that ends the token or
+# meets a PHP operator, an interpolated variable, or a PHP tag (`$` once masked).
+GLUED_RE = re.compile(r"""^([A-Za-z][A-Za-z0-9_-]*)(?:['"](?:[.):?].*)?|\{?\$.*|<\?.*)$""")
 ESCAPE_RE = re.compile(r"design-ok:(.*?)(?:-->|\*/|\?>|$)")
 SELECTOR_RE = re.compile(r"\.([A-Za-z][A-Za-z0-9_-]*)")
 JS_STRING_RE = re.compile(r"""(["'`])((?:(?!\1).)*)\1""")
@@ -77,6 +82,20 @@ def family(tok):
 def ibl_block(tok):
     return re.split(r"--|__", tok[4:], maxsplit=1)[0]
 
+def class_name(tok):
+    """Return the fixed class name a class= token holds, or None when it is dynamic."""
+    if NAME_RE.match(tok):
+        return tok
+    glued = GLUED_RE.match(tok)
+    if not glued:
+        return None
+    name = glued.group(1)
+    # `team-` . $id is built from the variable. `ibl-btn--` . $v already names its part.
+    if name.endswith(("-", "_")) and not re.match(r"ibl-\w.*(--|__)$", name):
+        return None
+    return name
+
+
 def check(added, removed, known):          # the per-line rules, in this order
     known_families, known_ibl_blocks = known
     problems, reported = [], set()
@@ -89,9 +108,7 @@ def check(added, removed, known):          # the per-line rules, in this order
         if esc and re.search(r"\w", esc.group(1)):
             continue
         for m in CLASS_ATTR_RE.finditer(PHP_BLOCK_RE.sub(mask_php, line)):
-            for tok in m.group(2).split():
-                if not NAME_RE.match(tok):
-                    continue
+            for tok in filter(None, map(class_name, m.group(2).split())):
                 if tok.startswith("d-"):
                     continue
                 if tok.startswith("ibl-"):
@@ -172,7 +189,7 @@ def untracked_lines(root):
                  "--others",
                  "--exclude-standard", "--", "ibl5/")
     if listed.returncode != 0:
-        fail_closed(f"cannot read the diff: {listed.stderr.strip() or 'git ls-files failed'}")
+        fail_closed(f"cannot read the diff: {listed.stderr.strip() or 'listing untracked files failed'}")
     rows = []
     for path in filter(None, listed.stdout.split("\0")):
         if not SCOPE_RE.match(path):
@@ -200,7 +217,7 @@ def load_known(root, mb):
     php = [f":(glob)ibl5/{d}/**/*.php" for d in ("classes", "modules", "blocks", "themes")]
     for line in grep_base(root, mb, "class[[:space:]]*=", php):
         for m in CLASS_ATTR_RE.finditer(line):
-            tokens.update(t for t in m.group(2).split() if NAME_RE.match(t))
+            tokens.update(filter(None, map(class_name, m.group(2).split())))
     css = [":(glob)ibl5/design/**/*.css", ":(glob)ibl5/themes/**/*.css"]
     for line in grep_base(root, mb, r"\.[A-Za-z]", css):
         tokens.update(SELECTOR_RE.findall(line))

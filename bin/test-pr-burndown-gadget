@@ -70,7 +70,7 @@ write_card() {
     local ci='pass=40 fail=0 pending=0 real-failures: none | owner-gates: none'
     local threads='0'
     local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
-    local visual='visual: none' door='two-way' live='none' failing=''
+    local visual='visual: none' door='two-way' live='none' failing='' uiv=''
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
@@ -83,6 +83,7 @@ merge-danger: Door: $door · Blast radius: dev tooling · Why: fixture row.
 live-run: $live
 worktree: none
 $failing
+$uiv
 CARD
 }
 
@@ -113,6 +114,8 @@ write_card "$FIX" 4255 \
 # 4643 is the same card with only the owner gate failing.
 VIS_GALLERY='https://a-jay85.github.io/IBL5/pr-4642/index.html#smoke/league-control-panel.png'
 VIS_PNG='https://a-jay85.github.io/IBL5/pr-4642/league-control-panel.png'
+VIS_MERGE='https://a-jay85.github.io/IBL5/5f0e9d1c2b3a49586776a5b4c3d2e1f0a9b8c7d6/visual-review/'
+VIS_STALE='https://a-jay85.github.io/IBL5/14787f26c0ffee0000000000000000000000beef/visual-review/'
 SHOTS="\"screenshots\": {\"$VIS_GALLERY\": \"Gallery view of the league control panel\", \"$VIS_PNG\": \"League control panel with the new Pick button\"}"
 write_card "$FIX" 4642 \
     ci='pass=30 fail=4 pending=0 real-failures: All checks settled, E2E Tests, Visual Regression | owner-gates: human-signoff (fail)' \
@@ -121,6 +124,12 @@ write_card "$FIX" 4642 \
 write_card "$FIX" 4643 \
     ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)' \
     visual="visual: $VIS_GALLERY $VIS_PNG"
+write_card "$FIX" 4711 visual="visual: $VIS_MERGE"
+for uiv in vr-missing:4712 ui-vr:4713 unreadable:4714; do
+    write_card "$FIX" "${uiv#*:}" \
+        ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)' \
+        visual="visual: $VIS_GALLERY $VIS_PNG" uiv="ui-verdict: ${uiv%%:*}"
+done
 # Held but left out of the judgment, so its GitHub title is the one rendered.
 write_card "$FIX" 4260 mss=BLOCKED title='chore(held): keep 3f9e2b1 for review'
 write_card "$FIX" 4261 title='fix(held): red check and a sign-off wait'
@@ -847,6 +856,85 @@ PY
     [ "$res" = "False True" ] || { echo "got [$res], want [False True]"; return 1; }
 }
 
+case_stale_sha_link_refused() {
+    rejects_judgment stalesha "was built for commit 14787f2, but the PR head is a9c6f71" \
+        "$(pick_entry 4643 true 1 "\"screenshots\": {\"$VIS_GALLERY\": \"Gallery\", \"$VIS_PNG\": \"Panel\", \"$VIS_STALE\": \"Old gallery\"}")"
+}
+
+case_card_listed_merge_key_passes() {
+    renders_judgment mergekey "$(pick_entry 4711 true 1 "\"screenshots\": {\"$VIS_MERGE\": \"Gallery built for this head\"}")"
+}
+
+# Load the gadget as a module and run the python body given on stdin.
+gadget_py() {
+    python3 -I - "$ROOT/$GADGET" <<PY
+import sys
+import importlib.util
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("gadget", sys.argv[1])
+spec = importlib.util.spec_from_loader("gadget", loader)
+g = importlib.util.module_from_spec(spec)
+sys.modules["gadget"] = g
+loader.exec_module(g)
+$1
+PY
+}
+
+case_link_commit_near_miss() {
+    local res want
+    res="$(gadget_py '
+base = "https://a-jay85.github.io/IBL5/"
+urls = [base + "pr-4642/index.html#smoke/x.png", base + "pr-4642/deadbeefcafe1234",
+        base + "abc12/visual-review/", base + "A9C6F71/visual-review/",
+        base + "a9c6f71/visual-review/", base + "a9c6f71z/visual-review/"]
+print(",".join(g.link_commit(u) or "-" for u in urls))
+print(g.same_commit("a9c6f71", "a9c6f71e00"), g.same_commit("a9c6f7", "a9c6f71"),
+      g.same_commit("14787f2", "a9c6f71"))')" || { echo "python failed: $res"; return 1; }
+    want=$'-,-,-,-,a9c6f71,-\nTrue False False'
+    [ "$res" = "$want" ] || { echo "got [$res], want [$want]"; return 1; }
+}
+
+case_vr_missing_goes_to_fix_pile() {
+    local doc
+    renders_judgment vrmissing "$(pick_entry 4712 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/vrmissing.html")"
+    lacks 'id="pr-4712"' "$doc" output || return 1
+    has 'E2E has not posted a gallery yet for PR 4712, so the fix pile holds it.' "$doc" output || return 1
+    lacks '#4712' "$doc" output
+}
+
+case_ui_vr_keeps_owner_cell() {
+    local doc bot
+    renders_judgment uivr "$(pick_entry 4713 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/uivr.html")"
+    bot="$(cell c-bot "$(line_of pr 4713 "$doc")")" || return 1
+    has 'READY on code only' "$bot" "4713 bot cell" || return 1
+    lacks 'could not be read' "$bot" "4713 bot cell"
+}
+
+case_unread_verdict_owner_note() {
+    local doc bot
+    renders_judgment unreadv "$(pick_entry 4714 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/unreadv.html")"
+    bot="$(cell c-bot "$(line_of pr 4714 "$doc")")" || return 1
+    has 'READY on code only' "$bot" "4714 bot cell" || return 1
+    has 'could not be read' "$bot" "4714 bot cell" || return 1
+    # 4643 carries no ui-verdict line at all.
+    renders_judgment unreadv2 "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/unreadv2.html")"
+    bot="$(cell c-bot "$(line_of pr 4643 "$doc")")" || return 1
+    has 'could not be read' "$bot" "4643 bot cell"
+}
+
+case_ui_verdict_parse() {
+    local res want='vr-missing,ui-vr,unreadable,unreadable,unreadable,unreadable'
+    res="$(gadget_py '
+cards = [{"ui-verdict": "vr-missing"}, {"ui-verdict": "ui-vr"}, {"ui-verdict": "vr-missingx"},
+         {"ui-verdict": "VR-MISSING"}, {"ui-verdict": ""}, {}]
+print(",".join(g.card_ui_verdict(c) for c in cards))')" || { echo "python failed: $res"; return 1; }
+    [ "$res" = "$want" ] || { echo "got [$res], want [$want]"; return 1; }
+}
+
 case_empty_env_runs() {
     local out="$TMP/out/emptyenv.html" log doc row src
     # A read on a branch this render skips would pass the run below, so check the source too.
@@ -902,6 +990,8 @@ CASES=(
     cli_rejects_space_form discord_json_format_rejected out_inside_repo_refused triage_env_unset_uses_sibling
     triage_env_empty_uses_sibling markdown_escapes_pipe zero_rows_message near_miss_sha_kept
     near_miss_hold_code_accepted owner_gates_only_ci_fine pending_signoff_not_ui_diff empty_env_runs
+    stale_sha_link_refused card_listed_merge_key_passes link_commit_near_miss
+    vr_missing_goes_to_fix_pile ui_vr_keeps_owner_cell unread_verdict_owner_note ui_verdict_parse
     skill_doc_matches_gadget
 )
 

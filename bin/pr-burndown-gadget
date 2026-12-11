@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional
@@ -43,9 +44,9 @@ COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
                 ("easy_undo", "c-undo"))
 CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger",
-               "live-run", "worktree", "failing-tests")
-# An older card has no failing-tests line, and it still renders.
-OPTIONAL_FIELDS = ("failing-tests",)
+               "live-run", "worktree", "failing-tests", "ui-verdict")
+# An older card has no failing-tests or ui-verdict line, and it still renders.
+OPTIONAL_FIELDS = ("failing-tests", "ui-verdict")
 REQUIRED_FIELDS = tuple(f for f in CARD_FIELDS if f not in OPTIONAL_FIELDS)
 UNKNOWN_TEXT = "unknown (fetch failed)"
 UNKNOWN = object()  # a field whose fetch failed
@@ -58,12 +59,50 @@ HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
 FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
-                      r"|live-run|worktree|failing-tests): ?(.*)$")
+                      r"|live-run|worktree|failing-tests|ui-verdict): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
 CI_RE = re.compile(r"^pass=(?P<passed>\d+) fail=(?P<failed>\d+) pending=(?P<pending>\d+)"
                    r" real-failures: (?P<real>.*?) \| owner-gates: (?P<gates>.*)$")
 VISUAL_URL_RE = re.compile(r'^https://a-jay85\.github\.io/IBL5/[^\s"<>]*$')
+PAGES_URL_IN_TEXT_RE = re.compile(r'https://a-jay85\.github\.io/IBL5/[^\s"<>)\]]*')
+SHA_KEY_RE = re.compile(r"[0-9a-f]{7,40}")
+
+
+def link_commit(url: str) -> str:
+    """The commit a Pages link was built for: its first path segment when that is a
+    7-40 char lowercase hex SHA (a gallery key), else "" (a link with no commit in it)."""
+    parts = urllib.parse.urlsplit(url).path.split("/")
+    segment = parts[2] if len(parts) > 2 else ""
+    return segment if SHA_KEY_RE.fullmatch(segment) else ""
+
+
+def same_commit(a: str, b: str) -> bool:
+    """True when the shorter SHA is a prefix of the longer one, 7 chars at least."""
+    n = min(len(a), len(b))
+    return n >= 7 and a[:n] == b[:n]
+
+
+def card_head_sha(card: dict) -> str:
+    """The head commit the card was read at: the first token of its head: line."""
+    value = card.get("head")
+    token = value.split()[0].lower() if isinstance(value, str) and value.split() else ""
+    return token if SHA_KEY_RE.fullmatch(token) else ""
+
+
+def entry_links(value, path: str):
+    """Yield (field path, Pages URL) for every Pages link in a judgment entry, dict keys
+    included, because screenshots are keyed by URL."""
+    if isinstance(value, str):
+        for url in PAGES_URL_IN_TEXT_RE.findall(value):
+            yield path, url
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from entry_links(key, path)
+            yield from entry_links(item, f"{path}.{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from entry_links(item, f"{path}[{index}]")
 MD_LINK_TARGET_RE = re.compile(r"\]\(https://(?:github\.com/a-jay85/IBL5/pull/\d+"
                                r"|a-jay85\.github\.io/IBL5/[^\s()]*)\)")
 PR_URL = "https://github.com/a-jay85/IBL5/pull/{}"
@@ -137,7 +176,8 @@ class Row:
     any_unknown: bool
     hidden: bool = False
     ui_diff: bool = False  # the owner still has to look at the page
-    left_to_bot: bool = False  # the bot review said NOT READY, so the bot fixes it first
+    left_to_bot: bool = False  # the bot fixes it first: NOT READY, or E2E has not posted a gallery
+    no_gallery: bool = False  # human-signoff says vr-missing: E2E has not posted a gallery yet
 
 
 def die(message: str) -> None:
@@ -425,6 +465,22 @@ def card_is_ui_diff(card: dict) -> bool:
 
 UI_LOOK_TEXT = "Nobody has looked at the page yet"
 UI_READY_NOTE = f"READY on code only. {UI_LOOK_TEXT}"
+UI_OWNER_VERDICTS = ("ui-paths", "ui-vr")  # the page waits on the owner's eyes
+UI_VERDICTS = UI_OWNER_VERDICTS + ("vr-missing", "ui-unknown")
+UI_NO_GALLERY_TEXT = "E2E has not posted a gallery yet"
+UI_UNREAD_TEXT = "The sign-off check's UI verdict could not be read"
+
+
+def card_ui_verdict(card: dict) -> str:
+    """The human-signoff UI verdict on the card. A missing line or any value outside the
+    known list reads as "unreadable", so the PR keeps the owner's sign-off cell."""
+    value = card.get("ui-verdict")
+    return value if isinstance(value, str) and value in UI_VERDICTS else "unreadable"
+
+
+def card_no_gallery(card: dict) -> bool:
+    """True when human-signoff failed because E2E has not posted a gallery (vr-missing)."""
+    return card_is_ui_diff(card) and card_ui_verdict(card) == "vr-missing"
 
 
 def map_tests(value: object, note: str) -> Cell:
@@ -452,7 +508,8 @@ def map_comments(value: object, note: str) -> Cell:
     return Cell(ICON_BROKEN, note or default)
 
 
-def map_bot_review(value: object, live_run_active: bool, note: str, ui_diff: bool = False) -> Cell:
+def map_bot_review(value: object, live_run_active: bool, note: str, ui_diff: bool = False,
+                   ui_note: str = UI_READY_NOTE) -> Cell:
     if not isinstance(value, str):
         return unknown_cell()
     banner = VERDICT_STALE_RE.sub("", value)
@@ -462,7 +519,7 @@ def map_bot_review(value: object, live_run_active: bool, note: str, ui_diff: boo
         return Cell(ICON_BROKEN, note or "No review yet")
     if READY_RE.search(banner):
         if ui_diff:  # the check passed on code; the owner's look at the page is still pending
-            return Cell(ICON_RUNNING, UI_READY_NOTE)
+            return Cell(ICON_RUNNING, ui_note)
         return FINE
     return Cell(ICON_BROKEN, note or "Not ready")
 
@@ -494,8 +551,11 @@ def is_hidden(row) -> bool:
 
 
 def needs_bot_fix(values: dict, entry: dict) -> bool:
-    """True when the bot review said NOT READY. The bot fixes that PR first, so the
-    owner gets no card unless the judgment says only the owner can unblock it."""
+    """True when the bot review said NOT READY, or E2E has not posted a gallery. The bot
+    fixes that PR first, so the owner gets no card unless the judgment says only the
+    owner can unblock a NOT READY one."""
+    if card_no_gallery(values):
+        return True
     verdict = values.get("verdict")
     not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
     return not_ready and not entry.get("not_ready_needs_you", False)
@@ -504,6 +564,15 @@ def needs_bot_fix(values: dict, entry: dict) -> bool:
 def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
     """Refusals that need the live card: a merge pick on a PR with real failures, and
     screenshot descriptions that are missing or name a screenshot the card lacks."""
+    head_sha = card_head_sha(card)
+    listed = card.get("visual", "none")
+    card_urls = set(listed.split()) if isinstance(listed, str) and listed != "none" else set()
+    for field, url in entry_links(entry, where):
+        commit = link_commit(url)
+        if commit and url not in card_urls and not same_commit(commit, head_sha):
+            bad(field, f"{url} was built for commit {commit[:7]}, but the PR head is "
+                       f"{head_sha[:7] or 'unknown'}; rebuild the card from a fresh "
+                       "pr-triage --card read, or re-fetch the link")
     if "recommend" in entry:
         picked = entry["options"][entry["recommend"]["option"] - 1]
         real = card_real_failures(card)
@@ -533,11 +602,17 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     live_run_active = (isinstance(live, str) and live not in ("", "none")) or "post-plan-running" in labels
     notes = entry.get("notes", {})
     ui_diff = card_is_ui_diff(values) or bool(held and PLAIN_REASONS["ui-awaiting-signoff"] in held.reasons)
+    ui_verdict = card_ui_verdict(values) if card_is_ui_diff(values) else ""
+    # vr-missing: E2E has not posted the gallery, so the bot's fix pile owns the PR.
+    no_gallery = card_no_gallery(values)
+    ui_diff = ui_diff and not no_gallery
+    ui_note = (f"{UI_READY_NOTE}. {UI_UNREAD_TEXT}"
+               if ui_verdict in ("unreadable", "ui-unknown") else UI_READY_NOTE)
     cells = {
         "tests": map_tests(values.get("ci"), notes.get("tests", "")),
         "comments": map_comments(values.get("threads"), notes.get("comments", "")),
         "bot_review": map_bot_review(values.get("verdict"), live_run_active,
-                                     notes.get("bot_review", ""), ui_diff),
+                                     notes.get("bot_review", ""), ui_diff, ui_note),
         "easy_undo": map_easy_undo(values.get("merge-danger"), notes.get("easy_undo", "")),
     }
     any_unknown = (
@@ -558,6 +633,7 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         live_run_active=live_run_active, cells=cells, any_unknown=any_unknown, ui_diff=ui_diff,
     )
     row.left_to_bot = needs_bot_fix(row.values, row.entry)
+    row.no_gallery = no_gallery
     row.hidden = is_hidden(row)
     return row
 
@@ -653,7 +729,7 @@ def blocker_lines(row: Row) -> List[list]:
         lines += [text_line(line.strip()) for line in row.extra.get("threads", [])]
     if row.live_run_active:
         lines.append(text_line("The bot is working on it now."))
-    elif row.cells["bot_review"].note == UI_READY_NOTE:
+    elif row.cells["bot_review"].note.startswith(UI_READY_NOTE):
         lines.append(text_line("Review: " + verdict_text(row.values.get("verdict"))
                                + f". {UI_LOOK_TEXT}."))
     elif row.cells["bot_review"].icon != ICON_FINE:
@@ -710,10 +786,15 @@ def footer_lines(rows: List[Row], held_failed: bool) -> List[tuple]:
     if hidden_count:
         noun = "PR" if hidden_count == 1 else "PRs"
         lines.append(("hidden-count", f"The bot is handling {hidden_count} more {noun}."))
-    not_ready = [f"#{r.number}" for r in rows if r.left_to_bot and not r.any_unknown]
+    not_ready = [f"#{r.number}" for r in rows if r.left_to_bot and not r.no_gallery and not r.any_unknown]
     if not_ready:
         lines.append(("note", f"The bot review said NOT READY on {', '.join(not_ready)}, "
                               "so the bot fixes it first."))
+    no_gallery_prs = [str(r.number) for r in rows if r.no_gallery and not r.any_unknown]
+    if no_gallery_prs:
+        lines.append(("no-gallery", f"{UI_NO_GALLERY_TEXT} for {'PR' if len(no_gallery_prs) == 1 else 'PRs'} "
+                                    f"{', '.join(no_gallery_prs)}, so the fix pile holds "
+                                    f"{'it' if len(no_gallery_prs) == 1 else 'them'}."))
     if unread:
         lines.append(("note", f"Could not read the live state of {', '.join(unread)}, "
                               "so no card was made. The next run tries again."))

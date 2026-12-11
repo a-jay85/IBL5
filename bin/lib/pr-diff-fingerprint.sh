@@ -10,10 +10,12 @@ PDF_DIFF_FLAGS=(--no-color --no-ext-diff --no-textconv --binary --no-renames --d
 
 # pdf_ensure_commit SHA — rc 0 when the commit object is present, fetching it if needed.
 # A depth-1 fetch into a full clone would make that clone shallow, so ask git first.
+# PDF_NO_FETCH=1 (a dry run) never fetches: an absent commit is rc 1.
 pdf_ensure_commit() {
     git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+    [ "${PDF_NO_FETCH:-0}" = 1 ] && return 1
     if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
-        git fetch --quiet --no-tags --depth=1 origin "$1" 2>/dev/null || return 1
+        git fetch --quiet --no-tags --depth=1 origin "$1" 2>/dev/null || return 1  # shallow-ok
     else
         git fetch --quiet --no-tags origin "$1" 2>/dev/null || return 1
     fi

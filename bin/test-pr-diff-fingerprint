@@ -2,7 +2,7 @@
 # test-pr-diff-fingerprint — real git clones against bin/lib/pr-diff-fingerprint.sh.
 #
 # Usage: bin/test-pr-diff-fingerprint
-#   P1-P10: the CI route (a depth-1 clone) and the Mac route (a full clone) must
+#   P1-P11: the CI route (a depth-1 clone) and the Mac route (a full clone) must
 #   print one fingerprint for one PR, and every failure must print nothing.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -189,6 +189,23 @@ set_mb master late
 fp_in "$FULL" master "$LATE"
 h_eq "P9 full_clone_stays_full: rc 0" 0 "$FP_RC"
 h_eq "P9 full_clone_stays_full: not shallow" false "$(git -C "$FULL" rev-parse --is-shallow-repository)"
+
+# --- P11 no_fetch (a dry run) ---------------------------------------------------------
+clone_mac
+NOFETCH="$CLONE"
+git -C "$WORK" checkout -q -b later master
+write_code 30
+commit_push "pushed after the second clone" later
+LATER="$(git -C "$WORK" rev-parse HEAD)"
+set_mb master later
+PDF_NO_FETCH=1 fp_in "$NOFETCH" master "$LATER"
+h_eq "P11 no_fetch: rc 1 on an absent commit" 1 "$FP_RC"
+h_eq "P11 no_fetch: empty stdout" "" "$FP"
+h_absent "P11 no_fetch: no fetch ran" "$NOFETCH/.git/FETCH_HEAD"
+PDF_NO_FETCH=0 fp_in "$NOFETCH" master "$LATER"
+h_eq "P11 no_fetch: PDF_NO_FETCH=0 still fetches" 0 "$FP_RC"
+PDF_NO_FETCH=1 fp_in "$NOFETCH" master "$LATER"
+h_eq "P11 no_fetch: a present commit still hashes" 0 "$FP_RC"
 
 # --- P10 bad_inputs -------------------------------------------------------------------
 : > "$STUB_LOG"

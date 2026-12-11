@@ -12,7 +12,8 @@ declare(strict_types=1);
  *          | reclaim-stale | enqueue-backfill
  *   H is mac|actions; C is flaky|usage_limit|auth|transport|prompt.
  *   One JSON line goes to stdout. A usage error goes to stderr with exit 1;
- *   an invalid store payload exits 3.
+ *   an invalid store payload exits 3; a store whose row is no longer
+ *   generating exits 4.
  *
  * bin/college-lookup-tick reaches this script only through the
  * collegeLookupQueue branch of bin/sim-recap-ssh-gate, which never admits

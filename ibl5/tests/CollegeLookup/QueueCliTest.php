@@ -194,7 +194,7 @@ final class QueueCliTest extends TestCase
         self::assertSame('{"error":"invalid_payload"}', $output);
     }
 
-    public function testStoreOnARowNoLongerGeneratingExitsOne(): void
+    public function testStoreOnARowNoLongerGeneratingExitsFour(): void
     {
         $this->repository->expects(self::once())->method('storeSuggestion')->willReturn(false);
 
@@ -202,7 +202,8 @@ final class QueueCliTest extends TestCase
             ['store', '--id=7'],
             '{"college":"Duke","confidence":"high","source_url":null}'
         );
-        self::assertSame(1, $code);
+        // 4, not 1: bin/college-lookup-tick reads 4 as "skip this row" and 1 as fatal.
+        self::assertSame(4, $code);
         self::assertSame('{"error":"not_generating"}', $output);
     }
 }

@@ -20,11 +20,17 @@
 #   SIM_RECAP_REMOTE_ROOT  repo root on prod (required).
 #   SIM_RECAP_SSH_BIN, SIM_RECAP_CLAUDE_BIN  test seams.
 # ---
-# Exit codes: 0 done (queue drained or cap reached), 1 an ssh queue call
+# Exit codes: 0 done (queue drained, or the row cap or time budget reached), 1 an ssh queue call
 # failed (reclaim-stale recovers a claimed row after 45 minutes), 2 usage.
 #
-# Trust boundary. The agent gets WebSearch and WebFetch only: no shell, no DB
-# credential, no file tools. The tick holds no write credential either. Its one
+# Trust boundary. The agent reads arbitrary web pages, so its tool set is closed.
+# `--tools` is what closes it: WebSearch and WebFetch exist, and no shell or file
+# tool does. (`--allowedTools` alone would not: it only skips the permission
+# prompt.) `--strict-mcp-config` drops every MCP server, and an empty
+# `--setting-sources` keeps the host's user and project settings out, with their
+# allow rules and hooks. Login still works: it comes from CLAUDE_CODE_OAUTH_TOKEN
+# on Actions and the keychain on the Mac, neither of them a settings file.
+# The agent gets no DB credential. The tick holds no write credential. Its one
 # write path is `store`, which prod validates (SuggestionValidator) before it
 # saves a pending suggestion. The ssh forced command (bin/sim-recap-ssh-gate)
 # admits only claim-next, peek-next, park, store and reclaim-stale here.
@@ -36,10 +42,13 @@ SIM_RECAP_CLAUDE_BIN="${SIM_RECAP_CLAUDE_BIN:-claude}"
 SIM_RECAP_SSH_HOST="${SIM_RECAP_SSH_HOST:-}"
 SIM_RECAP_REMOTE_ROOT="${SIM_RECAP_REMOTE_ROOT:-}"
 
-# Rows claimed per tick. The Actions step allows 10 minutes; one lookup is
-# capped at 600s but usually takes well under two.
+# Rows claimed per tick, and the time they may take. The Actions step is killed at
+# 10 minutes, and a killed tick leaves its row `generating` with no failure
+# counted. So one lookup is capped at 240s, and the tick claims no new row that
+# could still be running after TICK_BUDGET_S.
 MAX_PER_TICK=5
-CLAUDE_TIMEOUT_S=600
+CLAUDE_TIMEOUT_S=240
+TICK_BUDGET_S=540
 CLAUDE_MODEL="claude-opus-5-5"
 
 log() {
@@ -197,12 +206,13 @@ park() {
 
 # lookup_one <id> <claim_json>: one claude run, then store or park.
 lookup_one() {
-    local id="$1" claim="$2" prompt rc=0 out result payload epoch is_error reply
+    local id="$1" claim="$2" prompt rc=0 out result payload epoch is_error
     local src="$WORKDIR/claude.json" err="$WORKDIR/claude.err"
     prompt="$(build_prompt "$claim")"
-    timeout "$CLAUDE_TIMEOUT_S" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
+    ( cd "$WORKDIR" && timeout "$CLAUDE_TIMEOUT_S" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
         --model "$CLAUDE_MODEL" --output-format json \
-        --allowedTools "WebSearch,WebFetch" \
+        --tools "WebSearch,WebFetch" --strict-mcp-config --setting-sources "" \
+        --allowedTools "WebSearch,WebFetch" ) \
         > "$src" 2> "$err" || rc=$? # claude-perm-ok: the plan gives this unattended lookup web search and web fetch only, with no shell, no edits and no DB credential
     # The classifiers read stdout and stderr together; the JSON parse reads
     # stdout only, so a stderr warning cannot break it.
@@ -225,6 +235,11 @@ lookup_one() {
             park "$id" usage_limit "$epoch"
             return 0
         fi
+        # Any other failed run (an API 500, a dropped connection, a crash) is
+        # worth a retry. `prompt` would end the row for good.
+        log "row $id: claude failed (rc=$rc, is_error=${is_error:-unknown})"
+        park "$id" flaky
+        return 0
     fi
 
     result="$(jq -r '.result // empty' "$src" 2>/dev/null)" || result=''
@@ -237,20 +252,13 @@ lookup_one() {
     fi
 
     rc=0
-    reply="$(printf '%s' "$payload" | q store "--id=$id")" || rc=$?
+    printf '%s' "$payload" | q store "--id=$id" >/dev/null || rc=$?
     case "$rc" in
         0) log "row $id stored a suggestion" ;;
         3) park "$id" prompt ;;
-        1)
-            # not_generating: the row left 'generating' (reclaimed or parked)
-            # while claude ran. Nothing to store; move to the next row. Any
-            # other exit-1 reply (a usage error) still stops the tick.
-            if grep -qF '"error":"not_generating"' <<< "$reply"; then
-                log "row $id is no longer generating; skipped the store"
-                return 0
-            fi
-            exit 1
-            ;;
+        # The row left 'generating' (reclaimed or parked) while claude ran.
+        # Nothing to store; move to the next row.
+        4) log "row $id is no longer generating; skipped the store" ;;
         *) exit 1 ;;
     esac
 }
@@ -286,6 +294,10 @@ q reclaim-stale >/dev/null || exit 1
 
 n=0
 while [ "$n" -lt "$MAX_PER_TICK" ]; do
+    if [ "$((SECONDS + CLAUDE_TIMEOUT_S))" -gt "$TICK_BUDGET_S" ]; then
+        log "out of time after ${SECONDS}s; the next tick takes the rest"
+        exit 0
+    fi
     n=$((n + 1))
     claim="$(q claim-next "--host=$HOST_ID")" || exit 1
     id="$(claim_id "$claim")"

@@ -34,10 +34,12 @@ final class SuggestionValidator
     }
 
     /**
+     * A source_url that is not a short http(s) URL comes back as null.
+     *
      * @param array<mixed> $payload
      * @return array{college: string, confidence: 'high'|'medium'|'low', source_url: ?string}
      *
-     * @throws \InvalidArgumentException when any field breaks the rule
+     * @throws \InvalidArgumentException when the college, confidence or key set breaks the rule
      */
     public static function validate(array $payload): array
     {
@@ -53,9 +55,6 @@ final class SuggestionValidator
 
         if (!is_string($college) || !is_string($confidence)) {
             throw new \InvalidArgumentException('college and confidence must be strings');
-        }
-        if ($sourceUrl !== null && !is_string($sourceUrl)) {
-            throw new \InvalidArgumentException('source_url must be a string or null');
         }
 
         $confidence = match ($confidence) {
@@ -74,11 +73,9 @@ final class SuggestionValidator
             throw new \InvalidArgumentException('college fails the allowlist');
         }
 
-        if ($sourceUrl === '') {
+        // The link is optional, so a bad one must never cost a good college.
+        if (!is_string($sourceUrl) || !self::isValidSourceUrl($sourceUrl)) {
             $sourceUrl = null;
-        }
-        if ($sourceUrl !== null && !self::isValidSourceUrl($sourceUrl)) {
-            throw new \InvalidArgumentException('source_url must be an http or https URL');
         }
 
         return ['college' => $college, 'confidence' => $confidence, 'source_url' => $sourceUrl];

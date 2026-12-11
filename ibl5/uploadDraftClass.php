@@ -258,7 +258,7 @@ if ($csrfField === '') {
     <link rel="stylesheet" href="design/components/csv-import.css?v=<?= HtmlSanitizer::e((string) (filemtime(__DIR__ . '/design/components/csv-import.css') ?: 0)) ?>">
 </head>
 <body>
-<?php /* Preview drops the 700px prose measure so the 27-column table can use the
+<?php /* Preview drops the 700px prose measure so the 28-column table can use the
          full viewport width; see csv-import.css .csv-import--preview. */ ?>
 <div class="csv-import<?= $view === 'preview' ? ' csv-import--preview' : '' ?>">
     <h1 class="ibl-title">Upload Draft Class</h1>
@@ -292,7 +292,7 @@ if ($csrfField === '') {
     <p><?= HtmlSanitizer::e(sprintf('This will delete %d existing row%s and insert %d new one%s.', $deleteCount, $deleteCount === 1 ? '' : 's', count($rows), count($rows) === 1 ? '' : 's')) ?></p>
     <p>Nothing has been written yet. Check the rows below, then <b>scroll to the bottom of the page</b> to confirm.</p>
 
-    <?php /* 27 columns never fit the page container, so the design system's scroll
+    <?php /* 28 columns never fit the page container, so the design system's scroll
              wrapper pair carries the table (css-architecture.md, table pattern 1). */ ?>
     <div class="table-scroll-wrapper" id="draftClassTableWrapper"><div class="table-scroll-container">
     <table class="ibl-data-table">
@@ -346,7 +346,7 @@ if ($csrfField === '') {
     </form>
 
 <?php else: ?>
-    <p>Upload the draft-class export as a CSV. The importer reads the first 27 columns and replaces the entire draft class.</p>
+    <p>Upload the draft-class export as a CSV. The importer reads the first 28 columns and replaces the entire draft class. Column 28, the college, can be left out.</p>
     <p>Every existing row in <code>ibl_draft_class</code> is deleted and replaced. You will see a preview and a row count before anything is written.</p>
 
     <?php /* The file input wears .sr-only: its native control reads as a text box, not a

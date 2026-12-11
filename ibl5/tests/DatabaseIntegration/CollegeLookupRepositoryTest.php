@@ -144,8 +144,8 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
 
     public function testApproveDraftClassSkipsAmbiguousPlrName(): void
     {
-        $this->insertTestPlayer(self::PID, 'Zz Twin Name', ['college' => '']);
-        $this->insertTestPlayer(self::PID_B, 'Zz Twin Name', ['college' => '']);
+        $this->insertTestPlayer(self::PID, 'Zz Twin Name', ['college' => '', 'draftyear' => 8888]);
+        $this->insertTestPlayer(self::PID_B, 'Zz Twin Name', ['college' => '', 'draftyear' => 8888]);
         $id = $this->insertLookup('draft_class', 0, 'Zz Twin Name', 8888, 'suggested');
 
         self::assertSame('approved', $this->repo->approve($id, 'Gonzaga'));
@@ -155,11 +155,31 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
 
     public function testApproveDraftClassWritesUniquePlrName(): void
     {
-        $this->insertTestPlayer(self::PID, 'Zz Unique Name', ['college' => '']);
+        $this->insertTestPlayer(self::PID, 'Zz Unique Name', ['college' => '', 'draftyear' => 8888]);
         $id = $this->insertLookup('draft_class', 0, 'Zz Unique Name', 8888, 'suggested');
 
         self::assertSame('approved', $this->repo->approve($id, 'Gonzaga'));
         self::assertSame('Gonzaga', $this->plrCollege(self::PID));
+    }
+
+    public function testApproveDraftClassLeavesAnOlderSameNamePlayerBlank(): void
+    {
+        $this->insertTestPlayer(self::PID, 'Zz Old Namesake', ['college' => '', 'draftyear' => 8870]);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Old Namesake', 8888, 'suggested');
+
+        self::assertSame('approved', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('', $this->plrCollege(self::PID));
+    }
+
+    public function testApproveDraftClassFillsTheDraftedPlayerNotHisOlderNamesake(): void
+    {
+        $this->insertTestPlayer(self::PID, 'Zz Both Names', ['college' => '', 'draftyear' => 8870]);
+        $this->insertTestPlayer(self::PID_B, 'Zz Both Names', ['college' => '', 'draftyear' => 8888]);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Both Names', 8888, 'suggested');
+
+        self::assertSame('approved', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('', $this->plrCollege(self::PID));
+        self::assertSame('Gonzaga', $this->plrCollege(self::PID_B));
     }
 
     public function testApproveWritesTrimmedCollegeToDraftClass(): void

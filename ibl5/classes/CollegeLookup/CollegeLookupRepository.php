@@ -314,7 +314,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
 
         return $this->transactional(function () use ($id, $college): string {
             $row = $this->fetchOne(
-                "SELECT `target_kind`, `pid`, `player_name` FROM `ibl_college_lookups`
+                "SELECT `target_kind`, `pid`, `player_name`, `draft_year` FROM `ibl_college_lookups`
                  WHERE `id` = ? AND `status` IN ('suggested', 'unresolved') FOR UPDATE",
                 'i',
                 $id
@@ -338,17 +338,23 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
                     $college,
                     $name
                 );
+                // The draft year keeps an older player with the same name out.
+                $draftYear = self::scalarToInt($row['draft_year']);
                 $match = $this->fetchOne(
-                    "SELECT COUNT(*) AS `n` FROM `ibl_plr` WHERE `name` = ? AND COALESCE(`college`, '') = ''",
-                    's',
-                    $name
+                    "SELECT COUNT(*) AS `n` FROM `ibl_plr`
+                     WHERE `name` = ? AND `draftyear` = ? AND COALESCE(`college`, '') = ''",
+                    'si',
+                    $name,
+                    $draftYear
                 );
                 if ($match !== null && self::scalarToInt($match['n']) === 1) {
                     $this->execute(
-                        "UPDATE `ibl_plr` SET `college` = ? WHERE `name` = ? AND COALESCE(`college`, '') = ''",
-                        'ss',
+                        "UPDATE `ibl_plr` SET `college` = ?
+                         WHERE `name` = ? AND `draftyear` = ? AND COALESCE(`college`, '') = ''",
+                        'ssi',
                         $college,
-                        $name
+                        $name,
+                        $draftYear
                     );
                 }
             }

@@ -508,7 +508,7 @@ This runs `launchctl bootout` (no-op if not loaded) followed by `launchctl boots
 The site looks up blank player colleges on the web and asks an admin to approve each one. The design is in ADR-0333.
 
 1. A draft class upload queues every row with a blank college in `ibl_college_lookups`.
-2. The `College lookup tick` step in the `recap` job of `.github/workflows/sim-recap.yml` runs `bin/college-lookup-tick`. Each tick claims up to 5 rows, asks `claude` with only web tools, and stores each answer as a suggestion. The step has no DB secret and talks to prod only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH key.
+2. The `College lookup tick` step in the `recap` job of `.github/workflows/sim-recap.yml` runs `bin/college-lookup-tick`. Each tick claims up to 5 rows within a 9-minute budget, asks `claude` with only web tools, and stores each answer as a suggestion. The step has no DB secret and talks to prod only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH key.
 3. An admin opens `collegeLookupReview.php` from the League Control Panel during the Playoffs or Draft phase. Each row has a text box filled with the suggestion. The admin can change the text, then press Approve to write it to the player. Reject drops the row.
 4. Each `.plr` import runs `FillCollegeStep`. The draft placeholder row is deleted before the import, so this step copies the college onto the drafted player's new row.
 

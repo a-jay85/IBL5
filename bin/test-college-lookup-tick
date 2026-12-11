@@ -57,7 +57,14 @@ case "$verb" in
     store)
         cat > "$CLT_FIX/store.payload"
         rc="$(cat "$CLT_FIX/store_rc" 2>/dev/null || echo 0)"
-        if [ -f "$CLT_FIX/store_reply" ]; then cat "$CLT_FIX/store_reply"; else printf '{"ok":true}\n'; fi
+        # Like collegeLookupQueue.php: an exit-1 body goes to stderr.
+        if [ "$rc" -eq 1 ]; then
+            printf 'collegeLookupQueue: usage\n' >&2
+        elif [ "$rc" -eq 4 ]; then
+            printf '{"error":"not_generating"}\n'
+        else
+            printf '{"ok":true}\n'
+        fi
         exit "$rc"
         ;;
     *) exit 255 ;;
@@ -76,11 +83,15 @@ else
     jq -cn --arg r '{"college":"Duke","confidence":"high","source_url":"https://example.org/p"}' \
         '{type:"result",is_error:false,result:$r}'
 fi
+pwd > "$CLT_FIX/claude.cwd"
+if [ -f "$CLT_FIX/claude_err" ]; then cat "$CLT_FIX/claude_err" >&2; fi
+exit "$(cat "$CLT_FIX/claude_rc" 2>/dev/null || echo 0)"
 EOF
 cat > "$STUB/timeout" <<'EOF'
 #!/usr/bin/env bash
 # timeout stub: exit 124 without running the command when $CLT_FIX/timeout_124
-# exists; else drop the duration and run the command.
+# exists; else log and drop the duration and run the command.
+printf '%s\n' "$1" >> "$CLT_FIX/timeout.log"
 [ -f "$CLT_FIX/timeout_124" ] && exit 124
 shift
 exec "$@"
@@ -101,6 +112,9 @@ run_tick() {
         SIM_RECAP_SSH_HOST=prod SIM_RECAP_REMOTE_ROOT=/srv/app)
     if [ "$mode" != UNSET ]; then
         envs+=(SIM_RECAP_HOST_MODE="$mode")
+    fi
+    if [ -n "${SECONDS_ENV:-}" ]; then
+        envs+=(SECONDS="$SECONDS_ENV")
     fi
     env -u SIM_RECAP_HOST_MODE -u SIM_RECAP_SSH_BIN -u SIM_RECAP_CLAUDE_BIN \
         "${envs[@]}" "$TICK" "$@" > "$FIX/out" 2> "$FIX/err"
@@ -147,6 +161,31 @@ stores_fixed_payload_only_via_store_verb() {
         "$(ssh_log)" "php /srv/app/ibl5/scripts/collegeLookupQueue.php store --id=1"
 }
 
+# flag_value <flag>: the argv entry after <flag> in the claude log.
+flag_value() {
+    awk -v f="$1" 'p {print; exit} $0 == f {p = 1}' "$FIX/claude.log" 2>/dev/null
+}
+
+flag_count() {
+    grep -c -- "^$1\$" "$FIX/claude.log" 2>/dev/null
+}
+
+agent_tool_set_is_closed() {
+    # --allowedTools only skips a permission prompt. --tools removes the rest.
+    new_fix 1
+    run_tick mac
+    h_eq "agent_tool_set_is_closed: one --tools flag" 1 "$(flag_count --tools)"
+    h_eq "agent_tool_set_is_closed: --tools" "WebSearch,WebFetch" "$(flag_value --tools)"
+    h_eq "agent_tool_set_is_closed: no MCP servers" 1 "$(flag_count --strict-mcp-config)"
+    h_eq "agent_tool_set_is_closed: no MCP config passed" 0 "$(flag_count --mcp-config)"
+    h_eq "agent_tool_set_is_closed: one --setting-sources flag" 1 "$(flag_count --setting-sources)"
+    h_eq "agent_tool_set_is_closed: --setting-sources is empty" "" "$(flag_value --setting-sources)"
+    # --bare never reads the OAuth token or the keychain, so every run would fail.
+    h_eq "agent_tool_set_is_closed: no --bare" 0 "$(flag_count --bare)"
+    h_contains "agent_tool_set_is_closed: runs in the scratch dir" \
+        "$(cat "$FIX/claude.cwd" 2>/dev/null)" "college-lookup."
+}
+
 claude_has_no_bash_tool() {
     new_fix 1
     run_tick mac
@@ -167,6 +206,75 @@ malformed_output_parks_prompt() {
     h_contains "malformed_output_parks_prompt: parked as prompt" "$(ssh_log)" \
         "park --id=1 --host=mac --cause=prompt"
     h_absent "malformed_output_parks_prompt: nothing stored" "$FIX/store.payload"
+}
+
+transient_failure_parks_flaky() {
+    # Each shape once parked as prompt, which ends the row for good.
+    local shape
+    for shape in rc_500 rc_stderr_only is_error rc_with_good_result; do
+        new_fix 1
+        case "$shape" in
+            rc_500)
+                printf '1' > "$FIX/claude_rc"
+                jq -cn '{type:"result",is_error:true,result:"API Error: 500 Internal server error"}' > "$FIX/claude_out"
+                ;;
+            rc_stderr_only)
+                printf '1' > "$FIX/claude_rc"
+                : > "$FIX/claude_out"
+                printf 'Connection error.\n' > "$FIX/claude_err"
+                ;;
+            is_error)
+                jq -cn '{type:"result",is_error:true,result:"API Error: Connection error."}' > "$FIX/claude_out"
+                ;;
+            rc_with_good_result) printf '139' > "$FIX/claude_rc" ;;
+        esac
+        run_tick mac
+        h_eq "transient_failure_parks_flaky: $shape exit 0" 0 "$RC"
+        h_eq "transient_failure_parks_flaky: $shape verbs" \
+            "reclaim-stale claim-next park claim-next" "$(verbs)"
+        h_contains "transient_failure_parks_flaky: $shape cause" "$(ssh_log)" \
+            "park --id=1 --host=mac --cause=flaky"
+    done
+}
+
+# tick_const <name>: an integer constant read from the tick script.
+tick_const() {
+    sed -nE "s/^$1=([0-9]+)\$/\1/p" "$TICK"
+}
+
+timeouts_fit_inside_the_step() {
+    local step_s claude_s budget_s
+    step_s="$(awk '
+        /- name: College lookup tick$/ { p = 1; next }
+        p && /^      - name:/ { exit }
+        p && /timeout-minutes:/ { print $2 * 60; exit }
+    ' "$WORKFLOW")"
+    claude_s="$(tick_const CLAUDE_TIMEOUT_S)"
+    budget_s="$(tick_const TICK_BUDGET_S)"
+    if [ -z "$step_s" ] || [ -z "$claude_s" ] || [ -z "$budget_s" ]; then
+        h_fail "timeouts_fit_inside_the_step: step=[$step_s] claude=[$claude_s] budget=[$budget_s]"
+        return
+    fi
+    h_eq "timeouts_fit_inside_the_step: one lookup takes at most half the step" 1 \
+        "$((claude_s * 2 <= step_s))"
+    h_eq "timeouts_fit_inside_the_step: budget leaves a minute for the park" 1 \
+        "$((budget_s + 60 <= step_s))"
+    new_fix 1
+    run_tick actions
+    h_eq "timeouts_fit_inside_the_step: timeout gets the cap" "$claude_s" \
+        "$(cat "$FIX/timeout.log" 2>/dev/null)"
+}
+
+no_claim_past_the_time_budget() {
+    # bash starts SECONDS at the value the environment gives it.
+    new_fix 2
+    SECONDS_ENV=400 run_tick actions
+    h_eq "no_claim_past_the_time_budget: exit 0" 0 "$RC"
+    h_eq "no_claim_past_the_time_budget: verbs" "reclaim-stale" "$(verbs)"
+    h_contains "no_claim_past_the_time_budget: logged" "$ERR" "out of time"
+    new_fix 1
+    SECONDS_ENV=200 run_tick actions
+    h_eq "no_claim_past_the_time_budget: still claims with time left" 1 "$(spawns)"
 }
 
 timeout_parks_flaky() {
@@ -318,8 +426,7 @@ success_text_with_auth_words_is_stored() {
 
 store_not_generating_moves_on() {
     new_fix 2
-    printf '1' > "$FIX/store_rc"
-    printf '{"error":"not_generating"}\n' > "$FIX/store_reply"
+    printf '4' > "$FIX/store_rc"
     run_tick mac
     h_eq "store_not_generating_moves_on: exit 0" 0 "$RC"
     h_eq "store_not_generating_moves_on: verbs" \
@@ -328,20 +435,23 @@ store_not_generating_moves_on() {
     h_contains "store_not_generating_moves_on: logged" "$ERR" "no longer generating"
 }
 
-store_exit_1_other_reply_exits_1() {
+store_exit_1_stops_the_tick() {
     new_fix 2
     printf '1' > "$FIX/store_rc"
-    printf '{"error":"usage"}\n' > "$FIX/store_reply"
     run_tick mac
-    h_eq "store_exit_1_other_reply_exits_1: exit 1" 1 "$RC"
-    h_eq "store_exit_1_other_reply_exits_1: verbs" \
+    h_eq "store_exit_1_stops_the_tick: exit 1" 1 "$RC"
+    h_eq "store_exit_1_stops_the_tick: verbs" \
         "reclaim-stale claim-next store" "$(verbs)"
 }
 
 empty_queue_spawns_nothing
 stores_fixed_payload_only_via_store_verb
+agent_tool_set_is_closed
 claude_has_no_bash_tool
 malformed_output_parks_prompt
+transient_failure_parks_flaky
+timeouts_fit_inside_the_step
+no_claim_past_the_time_budget
 timeout_parks_flaky
 store_rejected_parks_prompt
 usage_limit_parks_with_reset_epoch
@@ -357,6 +467,6 @@ workflow_step_has_no_db_secret
 success_text_with_limit_words_is_stored
 success_text_with_auth_words_is_stored
 store_not_generating_moves_on
-store_exit_1_other_reply_exits_1
+store_exit_1_stops_the_tick
 
 h_done

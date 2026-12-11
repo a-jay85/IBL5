@@ -11,7 +11,8 @@ namespace CollegeLookup;
  * flag is refused (getopt would silently ignore it). Holds no SQL: every
  * statement stays in CollegeLookupRepository.
  *
- * Exit codes: 0 ok, 1 usage error or lost row, 3 invalid store payload.
+ * Exit codes: 0 ok, 1 usage error, 3 invalid store payload, 4 the store's row
+ * is no longer generating. bin/college-lookup-tick branches on 3 and 4.
  */
 final class QueueCli
 {
@@ -96,7 +97,7 @@ final class QueueCli
         }
 
         if (!$this->repository->storeSuggestion($id, $validated)) {
-            return [1, self::json(['error' => 'not_generating'])];
+            return [4, self::json(['error' => 'not_generating'])];
         }
 
         return [0, self::json(['stored' => $id])];

@@ -29,17 +29,10 @@ final class SuggestionValidatorTest extends TestCase
         SuggestionValidator::validate(['college' => 'Duke<script>', 'confidence' => 'high', 'source_url' => null]);
     }
 
-    public function testRejectsNonHttpSourceUrl(): void
+    public function testDropsNonHttpSourceUrl(): void
     {
-        $ok = SuggestionValidator::validate([
-            'college' => 'Duke',
-            'confidence' => 'high',
-            'source_url' => 'https://example.com/x',
-        ]);
-        self::assertSame('https://example.com/x', $ok['source_url']);
-
-        $this->expectException(\InvalidArgumentException::class);
-        SuggestionValidator::validate(['college' => 'Duke', 'confidence' => 'high', 'source_url' => 'javascript:alert(1)']);
+        self::assertSame('https://example.com/x', self::sourceUrlOf('https://example.com/x'));
+        self::assertNull(self::sourceUrlOf('javascript:alert(1)'));
     }
 
     public function testRejectsUppercaseConfidence(): void
@@ -91,10 +84,10 @@ final class SuggestionValidatorTest extends TestCase
         SuggestionValidator::validate(['college' => 5, 'confidence' => 'high', 'source_url' => null]);
     }
 
-    public function testRejectsNonStringSourceUrl(): void
+    public function testDropsNonStringSourceUrl(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
-        SuggestionValidator::validate(['college' => 'Duke', 'confidence' => 'high', 'source_url' => 5]);
+        self::assertNull(self::sourceUrlOf(5));
+        self::assertNull(self::sourceUrlOf(['https://example.com']));
     }
 
     public function testAcceptsMediumConfidence(): void
@@ -116,14 +109,23 @@ final class SuggestionValidatorTest extends TestCase
         $ok = SuggestionValidator::validate(['college' => 'Duke', 'confidence' => 'high', 'source_url' => $atLimit]);
         self::assertSame($atLimit, $ok['source_url']);
 
-        $this->expectException(\InvalidArgumentException::class);
-        SuggestionValidator::validate(['college' => 'Duke', 'confidence' => 'high', 'source_url' => $atLimit . 'a']);
+        self::assertNull(self::sourceUrlOf($atLimit . 'a'));
     }
 
-    public function testRejectsHttpUrlThatFailsUrlValidation(): void
+    public function testNonAsciiSourceUrlKeepsTheCollege(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
-        SuggestionValidator::validate(['college' => 'Duke', 'confidence' => 'high', 'source_url' => 'http://exa mple.com/']);
+        $ok = SuggestionValidator::validate([
+            'college' => 'Croatia',
+            'confidence' => 'high',
+            'source_url' => 'https://en.wikipedia.org/wiki/Žan_Tabak',
+        ]);
+        self::assertSame(['college' => 'Croatia', 'confidence' => 'high', 'source_url' => null], $ok);
+    }
+
+    public function testDropsHttpUrlThatFailsUrlValidation(): void
+    {
+        self::assertNull(self::sourceUrlOf('http://exa mple.com/'));
+        self::assertNull(self::sourceUrlOf(''));
     }
 
     public function testAcceptsUppercaseScheme(): void
@@ -132,9 +134,16 @@ final class SuggestionValidatorTest extends TestCase
         self::assertSame('HTTPS://example.com/x', $ok['source_url']);
     }
 
-    public function testRejectsFtpUrl(): void
+    public function testDropsFtpUrl(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
-        SuggestionValidator::validate(['college' => 'Duke', 'confidence' => 'high', 'source_url' => 'ftp://example.com/x']);
+        self::assertNull(self::sourceUrlOf('ftp://example.com/x'));
+    }
+
+    private static function sourceUrlOf(mixed $url): ?string
+    {
+        $ok = SuggestionValidator::validate(['college' => 'Duke', 'confidence' => 'high', 'source_url' => $url]);
+        self::assertSame('Duke', $ok['college']);
+
+        return $ok['source_url'];
     }
 }

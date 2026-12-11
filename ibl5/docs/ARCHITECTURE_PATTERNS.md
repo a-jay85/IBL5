@@ -219,10 +219,10 @@ $stmt->close();
 
 ## Current Implementation Status
 
-**Modules with Complete Interface Architecture:**
+**Modules with Complete Interface Architecture** (counts cover the whole module, including nested `Contracts/` directories):
 - ✅ **PlayerSearch** (4 interfaces, 4 implementing files, 56 tests as of 2026-12-10)
-- ✅ **FreeAgency** (16 interfaces, 16 implementing files, 424 tests as of 2026-12-10)
-- ✅ **Player** (10 interfaces, 9 implementing files, 647 tests as of 2026-12-10)
+- ✅ **FreeAgency** (18 interfaces, 18 implementing files, 424 tests as of 2026-12-10)
+- ✅ **Player** (26 interfaces, 25 implementing files, 647 tests as of 2026-12-10)
 
 **Apply the same pattern to new modules.** `ComparePlayers`, `CareerLeaderboards`, `SeasonLeaderboards` and `TeamOffDefStats` already have `Contracts/` directories.
 

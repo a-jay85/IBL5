@@ -185,3 +185,7 @@ inverted-polarity escape-hatch precedent.
   GO/REPLACE verdict.
 - `ibl5/docs/decisions/0055-faithful-putback-shot-resolution.md` — the inverted-polarity
   escape-hatch + faithful-on-by-default precedent.
+
+## Addendum — a second roll was added (2026-12-11) <!-- slop-ok -->
+
+This ADR describes a single continuation roll, and that was true when it shipped. [#4679](https://github.com/a-jay85/IBL5/pull/4679) (`78cb6fdb4`) added a retention roll after the board is won. `reboundTail` in `engine/internal/sim/rebound.go` runs it on an offensive board once the rebound-follow roll passes, and the offense keeps the ball when the roll is below `retentionThreshold`, the rebounder's own `d88/(db8+d88) × 0.5 + 0.25`. Gate-1 still decides which team wins the board. See the addendum in ADR-0057.

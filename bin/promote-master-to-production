@@ -57,7 +57,12 @@ Environment:
   IGNORE_FAILED_CHECKS  Passed to bin/check-master-ci-green (default:
                         "Aggregate check status"). Same reason, for a
                         cancelled or failed run.
+  GATING_WORKFLOWS      Passed to bin/check-master-ci-green (default: "Tests and
+                        Analysis,E2E Tests,PR meta checks"; empty means the
+                        default). Each must be green on its newest run in
+                        production..SHA.
   GH_API_CMD            Override the API command (testing only).
+                        GATING_RANGE_BASE is always the production tip.
 
 Exit codes: 0 = handled (promoted or no-op), 1 = hard failure.
 EOF
@@ -134,12 +139,18 @@ if ! git merge-base --is-ancestor "$PROD_SHA" "$SHA" 2>/dev/null; then
     die diverged "production ($PROD_SHA) has diverged from $SHA — a human must reconcile. NOT forcing."
 fi
 
+# GATING_RANGE_BASE is always the production tip read above and never inherited,
+# and an empty GATING_WORKFLOWS falls back to all three gating workflows, so the
+# environment cannot turn the production..SHA rule off (ADR-0112 addendum
+# 2026-12-11; invariant P12).
 # "recap" (.github/workflows/sim-recap.yml) lands on master HEAD from its 10-minute cron and tests no code; a transient prod SSH timeout leaves it red, so it is ignored like "recheck".
 MIN_REQUIRED_CHECKS="${MIN_REQUIRED_CHECKS:-3}" \
 MAX_WALKBACK="${MAX_WALKBACK:-0}" \
 SKIP_CHECKS="${SKIP_CHECKS:-Promote master to production,Auto-promotion paused}" \
 IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \
 IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \
+GATING_WORKFLOWS="${GATING_WORKFLOWS:-Tests and Analysis,E2E Tests,PR meta checks}" \
+GATING_RANGE_BASE="$PROD_SHA" \
     "$(git rev-parse --show-toplevel)/bin/check-master-ci-green" "$SHA" >/dev/null || {
         emit "outcome=not-green"
         log "master $SHA is not green (or still running) — no promotion this pass."

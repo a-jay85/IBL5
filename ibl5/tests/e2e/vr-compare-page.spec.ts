@@ -3,7 +3,7 @@
 // memory on a fake origin with page.route.
 import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures/base';
-import { buildCompareHtml } from './vr-compare-page';
+import { DEMO_AFTER_SRC, DEMO_BEFORE_SRC, DEMO_TITLE, buildCompareHtml } from './vr-compare-page';
 
 test.use({ storageState: { cookies: [], origins: [] } });
 
@@ -117,6 +117,21 @@ test('E5: a hostile or missing shot renders nothing', async ({ context }) => {
     expect(dialogs, query).toEqual([]);
     await page.close();
   }
+});
+
+test('E13: ?demo=1 loads the built-in red/green pair and fetches nothing', async ({ page }) => {
+  const requests: string[] = [];
+  await open(page, '?demo=1', requests);
+  await expect(page.locator('#vr-title')).toHaveText(DEMO_TITLE);
+  await expect(page.locator('#vr-before')).toHaveAttribute('src', DEMO_BEFORE_SRC);
+  await expect(page.locator('#vr-after')).toHaveAttribute('src', DEMO_AFTER_SRC);
+  await expect(page.locator('#vr-before')).toHaveJSProperty('naturalWidth', 1200);
+  await expect(page.locator('#vr-after')).toHaveJSProperty('naturalWidth', 1200);
+  await expect(page.locator('#vr-status')).toHaveText('Demo pair: before is red, after is green. Drag the divider to swap them.');
+  await expect(page.locator('#vr-links')).toBeHidden();
+  await page.locator('#vr-pos').fill('25');
+  await expect(page.locator('#vr-after')).toHaveCSS('clip-path', clipAt(25));
+  expect(requests).toEqual([`${ORIGIN}/v/compare.html?demo=1`]);
 });
 
 test('E6: a manual-row shot maps after to <label>.png', async ({ page }) => {

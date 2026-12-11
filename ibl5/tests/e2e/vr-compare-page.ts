@@ -12,11 +12,39 @@
 // Both images share one grid cell, so the stage is as tall as the taller one and
 // never overlaps the range input. Each image is clipped to its own side of the
 // divider, so a height difference shows the stage background, never the other image.
+//
+// compare.html?demo=1 loads a built-in pair (red BEFORE, green AFTER) from inline
+// data URIs, so a reviewer can see the divider work when a PR's real pair is
+// identical. It fetches nothing and reads no other parameter.
 
 export const COMPARE_PAGE_FILE = 'compare.html';
 export const SLIDER_LINK_TEXT = 'Open the before/after drag slider';
 export const SHOT_MAX_LEN = 200;
 export const SHOT_PATTERN = /^(changed|manual-rows)\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/;
+
+export const DEMO_HREF = `${COMPARE_PAGE_FILE}?demo=1`;
+export const DEMO_LINK_TEXT = 'Try the before/after drag slider on a demo pair';
+export const DEMO_TITLE = 'Slider demo (built-in pair, not a screenshot)';
+
+// A 1200x600 tile of one word repeated in a 4x3 grid, so any slice of it shows
+// the word. Returned as a data URI; encodeURIComponent leaves no '<' in it.
+function demoImage(word: string, background: string, ink: string): string {
+  const words: string[] = [];
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 4; col += 1) {
+      words.push(`<text x="${150 + col * 300}" y="${110 + row * 190}">${word}</text>`);
+    }
+  }
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600">' +
+    `<rect width="1200" height="600" fill="${background}"/>` +
+    `<g fill="${ink}" font-family="Arial,Helvetica,sans-serif" font-size="64" font-weight="700" text-anchor="middle" dominant-baseline="middle">${words.join('')}</g>` +
+    '</svg>';
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+export const DEMO_BEFORE_SRC = demoImage('BEFORE', '#ffebe9', '#cf222e');
+export const DEMO_AFTER_SRC = demoImage('AFTER', '#dafbe1', '#1a7f37');
 
 export function isCompareShot(shot: string): boolean {
   return shot.length <= SHOT_MAX_LEN && SHOT_PATTERN.test(shot);
@@ -62,11 +90,19 @@ export const COMPARE_SCRIPT = `(function () {
   var line = document.getElementById('vr-line');
   var pos = document.getElementById('vr-pos');
   function say(msg) { status.textContent = msg; }
-  var parsed = vrParseShot(location.search);
+  var demo = new URLSearchParams(location.search).get('demo') === '1';
+  var parsed = demo
+    ? { shot: ${JSON.stringify(DEMO_TITLE)}, before: ${JSON.stringify(DEMO_BEFORE_SRC)}, after: ${JSON.stringify(DEMO_AFTER_SRC)} }
+    : vrParseShot(location.search);
   if (parsed === null) { say('No valid shot in this link. Open this page from a pull request link.'); return; }
   document.getElementById('vr-title').textContent = parsed.shot;
-  document.getElementById('vr-before-link').href = parsed.before;
-  document.getElementById('vr-after-link').href = parsed.after;
+  if (demo) {
+    document.getElementById('vr-links').hidden = true;
+    say('Demo pair: before is red, after is green. Drag the divider to swap them.');
+  } else {
+    document.getElementById('vr-before-link').href = parsed.before;
+    document.getElementById('vr-after-link').href = parsed.after;
+  }
   var missing = false;
   var loaded = 0;
   function onMissing() { missing = true; say('Image missing. The gallery may have been pruned.'); }
@@ -147,7 +183,7 @@ h1{font-size:16px;margin:0 0 8px;word-break:break-all}
 <div id="vr-view" hidden>
 <div id="vr-stage"><img id="vr-before" alt="Before" draggable="false"><img id="vr-after" alt="After" draggable="false"><div id="vr-line"></div><span class="vr-tag" id="vr-tag-before">Before</span><span class="vr-tag" id="vr-tag-after">After</span></div>
 <input id="vr-pos" type="range" min="0" max="100" value="50" aria-label="Divider position">
-<p><a id="vr-before-link">Before image</a> · <a id="vr-after-link">After image</a></p>
+<p id="vr-links"><a id="vr-before-link">Before image</a> · <a id="vr-after-link">After image</a></p>
 </div>
 <script>${COMPARE_SCRIPT}</script>
 </body></html>

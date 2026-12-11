@@ -28,6 +28,10 @@ const (
 	ladderEntryFinal   = 9
 )
 
+// benchScanMaxInjury is the longest injury, in games, a player can carry and
+// still be picked by the bench scan.
+const benchScanMaxInjury = 3
+
 // ladderPosText turns a trimmed roster position into the two-character text
 // the ladder matches. The .plr stores center as " C".
 func ladderPosText(pos string) string {
@@ -53,12 +57,9 @@ func ladderComposite(dcMinutes, rlMIN, rlGP int) float64 {
 // ladderInputFor builds the ladder input from the visitor's and home team's
 // eligible rosters, in roster order.
 //
-// Rating is a stand-in of 0. JSB reads its full player valuation there, and
-// the engine does not port it. The rating moves the slot starter among players
-// tied at the lowest depth, so a tie can seat the wrong player at the tip-off
-// (seatLadderStarters). It also moves that starter's score, which nothing
-// reads. Every pl-0007 record builds the same candidates, minutes and flags
-// with a rating of 0.
+// Rating is JSB's player valuation. It picks the slot starter among players
+// tied at the lowest depth (seatLadderStarters). A bundle built without a .plr
+// carries 0 for everyone, and a tie then goes to the first in roster order.
 func ladderInputFor(teams [2]*teamState) *ladderInput {
 	in := &ladderInput{Mode: ladderModeLive}
 	for t, ts := range teams {
@@ -68,6 +69,7 @@ func ladderInputFor(teams [2]*teamState) *ladderInput {
 				Named:     p.Name != "",
 				Pos:       ladderPosText(p.Pos),
 				Depth:     [5]int{p.DCPGDepth, p.DCSGDepth, p.DCSFDepth, p.DCPFDepth, p.DCCDepth},
+				Rating:    p.Valuation,
 				Composite: ladderComposite(p.DCMinutes, p.RealLifeMIN, p.RealLifeGP),
 			})
 		}
@@ -205,8 +207,9 @@ func (gs *gameState) runSubSweep(period, clock int) {
 // ladder test. It returns 0 when neither finds anyone; JSB's third pass, which
 // refills all five slots, is not ported.
 //
-// JSB passes over a player hurt for four games or more. The engine's live mark
-// holds no length, so the scan passes over every player hurt this game.
+// A player hurt for more than benchScanMaxInjury games is passed over (the
+// +0x138 compare at 0x4dfdf9 and 0x4dff28). A lighter injury leaves him
+// eligible, so a thin bench can send a hurt player back in.
 func (t *teamState) benchScan(picks [5]int, rec *[ladderEntries]ladderEntry) int {
 	onLadder := map[int]bool{}
 	for _, e := range rec {
@@ -218,7 +221,7 @@ func (t *teamState) benchScan(picks [5]int, rec *[ladderEntries]ladderEntry) int
 	}
 	ladderPick, anyPick := 0, 0
 	for _, p := range t.roster {
-		if p.Name == "" || taken[p.PID] || t.fouls[p.PID] >= subSweepFoulOut || t.injured[p.PID] {
+		if p.Name == "" || taken[p.PID] || t.fouls[p.PID] >= subSweepFoulOut || t.injuredGames[p.PID] > benchScanMaxInjury {
 			continue
 		}
 		anyPick = p.PID

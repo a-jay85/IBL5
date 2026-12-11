@@ -68,15 +68,17 @@ type teamState struct {
 	// defender pick read. It is decision state kept live (like the score), NOT
 	// the output: the box GamePF is derived from EventFoul by aggregateBoxes.
 	// injured marks players hurt mid-game (set by resolveInjury); the sweep
-	// passes over them. No games-missed is stored — EventInjury carries it and
-	// the Injuries slice derives from the event stream.
+	// passes over them. The Injuries slice derives from the event stream.
 	energy map[int]float64
 	// records is the run's league energy records (energy.go), which setEnergy
 	// keeps in step with energy. nil leaves bench recovery without a cap.
 	records *EnergyRecords
 	minutes map[int]float64
 	injured map[int]bool
-	fouls   map[int]int
+	// injuredGames is the games missed of each player hurt this game (JSB
+	// player +0x138), written with injured. The bench scan reads it.
+	injuredGames map[int]int
+	fouls        map[int]int
 	// reboundRates is set when the bundle carries the league rebound rates
 	// (hasLeagueReboundRates); both rebound picks then weigh each player's
 	// per-48 rebound rates instead of the rating stand-in (reboundRating).

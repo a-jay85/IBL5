@@ -907,7 +907,7 @@ func df0Roster(tid int, pf, min []int) []PlrPlayer {
 	out := make([]PlrPlayer, len(pf))
 	for i := range pf {
 		out[i] = PlrPlayer{
-			Ordinal: tid*100 + i + 1, PID: tid*100 + i + 1, TeamID: tid,
+			Ordinal: 30*(tid-1) + i + 1, PID: tid*100 + i + 1, TeamID: tid,
 			Name: fmt.Sprintf("P%d-%d", tid, i), RealLifeGP: 70,
 			RealLifePF: pf[i], RealLifeMIN: min[i],
 			CanPlayInGame: 1, Confidence: 5, Conditioning: 100,

@@ -14,7 +14,7 @@ import (
 const injuryProbability = 0.007
 
 // injurySeverityCap is the faithful-but-dead upper severity clamp. The formula's
-// real maximum is ~78 (the ×81 band at E=5, u≈0.4299), so 160 is never reached
+// real maximum is 79 (the ×81 band at E=5, u≈0.4307), so 160 is never reached
 // from a real draw; it is ported for fidelity and as a defensive bound, mirroring
 // the documented-dead fatigueFactor / dc_bh patterns elsewhere in the engine.
 const injurySeverityCap = 160
@@ -56,19 +56,29 @@ func energyParam(p bundle.Player) float64 {
 	return clampFloat(raw, 2, 5)
 }
 
+// JSB's severity band edges. The band widths are the doubles at 0x66d380, 0x66d378,
+// 0x66d370 and 0x66d368, exactly 2/9, 4/27, 4/81 and 8/729; the edges are their
+// running sums. Rounding them to three places moves the top edge by 0.0007, which
+// turns a real career-altering roll (14097 of 32768) into a one-game knock.
+const (
+	injuryBandEdge3  = 2.0 / 9
+	injuryBandEdge9  = injuryBandEdge3 + 4.0/27
+	injuryBandEdge27 = injuryBandEdge9 + 4.0/81
+	injuryBandEdge81 = injuryBandEdge27 + 8.0/729
+)
+
 // severityBandMultiplier returns the JSB severity band multiplier for a draw u.
-// The band edges (_DAT_0066d380/378/370/368 = 0.222/0.148/0.049/0.011) accumulate
-// to 0.222 / 0.370 / 0.419 / 0.430; the rarest, highest band (×81) sits in the
-// narrow 0.419–0.430 slice, producing the corpus's ~1% career-altering injuries.
+// The rarest, highest band (×81) sits in the narrow slice below injuryBandEdge81,
+// producing the corpus's ~1% career-altering injuries.
 func severityBandMultiplier(u float64) int {
 	switch {
-	case u < 0.222:
+	case u < injuryBandEdge3:
 		return 3
-	case u < 0.370:
+	case u < injuryBandEdge9:
 		return 9
-	case u < 0.419:
+	case u < injuryBandEdge27:
 		return 27
-	case u < 0.430:
+	case u < injuryBandEdge81:
 		return 81
 	default:
 		return 1
@@ -77,7 +87,7 @@ func severityBandMultiplier(u float64) int {
 
 // severityFromU derives an injury severity in [1, injurySeverityCap] from a draw
 // u and the player's energy param E: floor(u × sqrt(E) × bandMult) + 1. The upper
-// clamp is unreachable from real draws (max ≈ 78); see injurySeverityCap.
+// clamp is unreachable from real draws (max ≈ 79); see injurySeverityCap.
 func severityFromU(u, E float64) int {
 	raw := u * math.Sqrt(E)
 	sev := int(math.Floor(raw*float64(severityBandMultiplier(u)))) + 1
@@ -108,11 +118,20 @@ func (gs *gameState) maybeInjure(team *teamState, bh onCourt) {
 	E := energyParam(bh.Player)
 	sev := severityFromU(gs.rng.Float64(), E)
 	gm := gamesMissedFromU(sev, gs.rng.Float64())
-	team.injured[bh.PID] = true
+	team.markInjured(bh.PID, gm)
 	gs.emit(result.Event{
 		Kind: result.EventInjury, Period: gs.period, Clock: gs.clock,
 		TeamID: team.teamID, PlayerID: bh.PID, Severity: sev, GamesMissed: gm,
 	})
+}
+
+// markInjured records that pid got hurt in this game and misses games games.
+func (t *teamState) markInjured(pid, games int) {
+	t.injured[pid] = true
+	if t.injuredGames == nil {
+		t.injuredGames = map[int]int{}
+	}
+	t.injuredGames[pid] = games
 }
 
 // resolveInjury runs JSB's in-game injury event for ball handler bh, the code-5
@@ -131,7 +150,7 @@ func (gs *gameState) resolveInjury(offense *teamState, bh onCourt) possOutcome {
 			injuryText(gs.rng, injuryTextTable, sev)
 		}
 	}
-	offense.injured[bh.PID] = true
+	offense.markInjured(bh.PID, gm)
 	gs.emit(result.Event{
 		Kind: result.EventInjury, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: bh.PID, Severity: sev, GamesMissed: gm,

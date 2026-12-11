@@ -147,20 +147,26 @@ func defMatchupQuality(stl [5]float64, leagueSTL48 float64, r *rng.RNG) defMatch
 	return defMatchupResult{total: pre[4], slots: slots, value: slots[4], capped: capped}
 }
 
-// liveDefMatchupQuality runs defMatchupQuality on the defending lineup in
+// liveDefMatchupQuality is liveDefMatchupQualityLeague at the pinned league
+// STL/48 (stealCapLeagueSTL48).
+func liveDefMatchupQuality(defenders []onCourt, r *rng.RNG) float64 {
+	return liveDefMatchupQualityLeague(defenders, stealCapLeagueSTL48, r)
+}
+
+// liveDefMatchupQualityLeague runs defMatchupQuality on the defending lineup in
 // lineup order. The play-outcome selector calls it once per call, before any
 // other draw it makes, so its randInt(5) lands just ahead of the bucket
-// redraws and the outcome roll. The cap reads stealCapLeagueSTL48, the runtime
+// redraws and the outcome roll. The cap reads stl48, the runtime
 // league STL/48 that the steal cap also reads from the same engine field.
 // Each defender's rate is +0xDD0, the Confidence-projected STL/MIN×44 that
 // stealRollSTL reads (capture pl-0029 logs it as dd0). The raw stlRate form
 // differs whenever the projection factor is not 1.
-func liveDefMatchupQuality(defenders []onCourt, r *rng.RNG) float64 {
+func liveDefMatchupQualityLeague(defenders []onCourt, stl48 float64, r *rng.RNG) float64 {
 	var stl [5]float64
 	for i := 0; i < len(stl) && i < len(defenders); i++ {
 		stl[i] = stealRollSTL(defenders[i])
 	}
-	return defMatchupQuality(stl, stealCapLeagueSTL48, r).value
+	return defMatchupQuality(stl, stl48, r).value
 }
 
 // offQuality reimplements the 5.60 offensive composite offQ = Σ_{offense} TOV/MIN×48

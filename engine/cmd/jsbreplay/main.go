@@ -567,8 +567,15 @@ func (pr *practice) restore(st practiceState) {
 }
 
 // addGame records what one game changed: everyone on its two game rosters now
-// has the game's injury rating, and its hurt players are out.
-func (pr *practice) addGame(gr result.GameResult) {
+// has the game's injury rating, and its hurt players are out. players is the
+// list the game was played from. A player too far down his team's records to
+// dress keeps the rating he had.
+func (pr *practice) addGame(gr result.GameResult, players []bundle.Player) {
+	for _, team := range []int{gr.VisitorTeamID, gr.HomeTeamID} {
+		for _, p := range sim.GameRoster(players, team) {
+			pr.ratings[p.PID] = p.DF8
+		}
+	}
 	missed := make(map[int]int, len(gr.Injuries))
 	for _, in := range gr.Injuries {
 		missed[in.PID] = in.GamesMissed
@@ -577,9 +584,6 @@ func (pr *practice) addGame(gr result.GameResult) {
 		p := &pr.players[i]
 		if p.TeamID != gr.VisitorTeamID && p.TeamID != gr.HomeTeamID {
 			continue
-		}
-		if p.DCCanPlayInGame != 0 && p.InjuryGames <= pr.healed {
-			pr.ratings[p.PID] = p.DF8
 		}
 		if games, ok := missed[p.PID]; ok {
 			p.InjuryGames = games + pr.healed
@@ -684,8 +688,10 @@ func (c confidence) apply(players []backup.PlrPlayer) {
 // him moves up one.
 func (c confidence) addGame(gr result.GameResult, players []bundle.Player, r *rng.RNG) {
 	onRoster := make(map[int]bool, len(players))
-	for _, p := range players {
-		onRoster[p.PID] = p.DCCanPlayInGame != 0 && p.InjuryGames == 0
+	for _, team := range []int{gr.VisitorTeamID, gr.HomeTeamID} {
+		for _, p := range sim.GameRoster(players, team) {
+			onRoster[p.PID] = true
+		}
 	}
 	box := fromResult(gr, nil)
 	minutes := make(map[int]int, len(box.Players))
@@ -757,7 +763,7 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	// Then JSB rolls every player's confidence.
 	gr := res.Games[0]
 	pr.confidence.addGame(gr, b.Players, rep)
-	pr.addGame(gr)
+	pr.addGame(gr, b.Players)
 	// The date's last game is followed by a conditioning roll for each player
 	// whose injury just healed, then JSB's computer trades, and then
 	// an injury roll for every healthy player.

@@ -45,11 +45,14 @@ func TestSeverityBandMultiplier(t *testing.T) {
 		u    float64
 		want int
 	}{
-		{0.0, 3}, {0.221, 3}, // u < 0.222 → ×3
-		{0.222, 9}, {0.369, 9}, // [0.222, 0.370) → ×9
-		{0.370, 27}, {0.418, 27}, // [0.370, 0.419) → ×27
-		{0.419, 81}, {0.429, 81}, // [0.419, 0.430) → ×81
-		{0.430, 1}, {0.99, 1}, // u ≥ 0.430 → ×1
+		{0.0, 3}, {0.2222, 3}, // u < 2/9 → ×3
+		{0.2223, 9}, {0.3703, 9}, // [2/9, 10/27) → ×9
+		{0.3704, 27}, {0.4197, 27}, // [10/27, 34/81) → ×27
+		{0.4198, 81}, {0.4307, 81}, // [34/81, 314/729) → ×81
+		{0.4308, 1}, {0.99, 1}, // u ≥ 314/729 → ×1
+		// The roll JSB turned into a career-altering injury on day 43 of
+		// rec-20261211-0559 (game 1, draw 3736); a 0.430 edge calls it ×1.
+		{14097.0 / 32768, 81},
 	}
 	for _, c := range cases {
 		if got := severityBandMultiplier(c.u); got != c.want {
@@ -76,19 +79,19 @@ func TestSeverityFromU(t *testing.T) {
 		}
 	}
 
-	// The corpus max ≈ 78 is the ×81 band at E=5, u≈0.4299.
+	// The corpus max, 78, is the ×81 band at E=5, u≈0.4299.
 	if got := severityFromU(0.4299, 5); got != 78 {
 		t.Errorf("severityFromU(0.4299, 5) = %d, want 78 (corpus max)", got)
 	}
-	// No real draw at the max energy can exceed 78: sweep u ∈ [0, 0.5).
+	// No real draw at the max energy can exceed 79: sweep u ∈ [0, 0.5).
 	maxSev := 0
 	for u := 0.0; u < 0.5; u += 0.0001 {
 		if s := severityFromU(u, 5); s > maxSev {
 			maxSev = s
 		}
 	}
-	if maxSev != 78 {
-		t.Errorf("formula max over u∈[0,0.5) at E=5 = %d, want 78", maxSev)
+	if maxSev != 79 {
+		t.Errorf("formula max over u∈[0,0.5) at E=5 = %d, want 79", maxSev)
 	}
 }
 

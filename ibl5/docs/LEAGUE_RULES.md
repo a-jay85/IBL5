@@ -66,7 +66,7 @@ Full tables live in `.claude/rules/contract-rules.md`. The rules:
 - Signing off waivers or free agency needs an open roster spot. Injured players count toward the 15. A team with 12 or more healthy players cannot sign past the hard cap. A team with fewer than 12 may go over, but only for a veteran-minimum player.
 - The veteran minimum in that exception is the minimum for the player's own experience, the same as in free agency.
 - A player with no contract signs for one year at the veteran minimum. His Bird years reset to 0.
-- In Preseason and Free Agency, the add list shows free agents and waived players. In Free Agency, "free agents" means every unretired player with no salary next season, including players still on a team whose contract is ending. A waived player stays claimable while he still has salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
+- In the Draft and Free Agency phases, the add list shows free agents and waived players. There, "free agents" means every unretired player with no salary next season, including players still on a team whose contract is ending. A waived player stays claimable while he still has salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
 - A team that claims a waived player under contract takes over his existing contract. He keeps his Bird years.
 - Signing is first come, first served. There is no claim order and no waiting period.
 
@@ -114,7 +114,4 @@ Full tables live in `.claude/rules/contract-rules.md`. The rules:
 
 ## Known bugs
 
-The owner's 2026-10-20 rulings are all fixed in code. These gaps are open:
-
-- In Free Agency, the site refuses to let a team claim a waived player who has salary next season. The add list and the signing check only allow players with no salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
-- A free agency signing sets the player's team and leaves his roster ordinal unchanged. A signed player who had an ordinal above 960 keeps it. (`FreeAgency\Admin\FreeAgencyAdminRepository`)
+None open. The owner's 2026-10-20 rulings are all fixed in code.

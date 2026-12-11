@@ -259,7 +259,10 @@ A picture goes on the card only when it shows the change working. A before and a
 that looks the same proves nothing, so leave it off and say so. Look for better pictures in
 this run's and earlier runs' `jobs/` folders (`pN-*.png`) and in the PR comments. When a
 job built a demo page, link the live demo and check it loads (`curl -s -o /dev/null -w
-'%{http_code}'` prints 200). On 2026-12-11 the
+'%{http_code}'` prints 200). Put that link where the owner looks for it: on the card next to
+the pictures, and in the PR body on the Manual Testing row, on the Decision line, and as the
+first line above the demo's pictures. A still shot of a demo never stands in for the link.
+On 2026-12-11 the
 [#4657](https://github.com/a-jay85/IBL5/pull/4657) card showed two identical home-page
 shots, while an earlier job had already built a demo that shows the slider move. Its link
 returned 404, because nobody published the gallery for that head.

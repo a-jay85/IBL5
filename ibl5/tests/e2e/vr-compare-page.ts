@@ -8,6 +8,10 @@
 // manual-rows/ stem made of [A-Za-z0-9_-] runs joined by single dots, so no
 // '..', '/', ':', '%', or space can pass. The page script sets only img.src,
 // a.href and textContent, all from the validated string.
+//
+// Both images share one grid cell, so the stage is as tall as the taller one and
+// never overlaps the range input. Each image is clipped to its own side of the
+// divider, so a height difference shows the stage background, never the other image.
 
 export const COMPARE_PAGE_FILE = 'compare.html';
 export const SLIDER_LINK_TEXT = 'Open the before/after drag slider';
@@ -65,7 +69,7 @@ export const COMPARE_SCRIPT = `(function () {
   document.getElementById('vr-after-link').href = parsed.after;
   var missing = false;
   var loaded = 0;
-  function onMissing() { missing = true; say('Image missing. Galleries are pruned 7 days after publishing.'); }
+  function onMissing() { missing = true; say('Image missing. The gallery may have been pruned.'); }
   function onLoad() {
     loaded += 1;
     if (loaded === 2 && !missing && (before.naturalWidth !== after.naturalWidth || before.naturalHeight !== after.naturalHeight)) {
@@ -78,6 +82,7 @@ export const COMPARE_SCRIPT = `(function () {
   after.addEventListener('load', onLoad);
   function setPos(v) {
     pos.value = String(v);
+    before.style.clipPath = 'inset(0 ' + (100 - pos.value) + '% 0 0)';
     after.style.clipPath = 'inset(0 0 0 ' + pos.value + '%)';
     line.style.left = pos.value + '%';
   }
@@ -107,9 +112,10 @@ export function buildCompareHtml(): string {
 [hidden]{display:none!important}
 body{font:14px/1.4 system-ui,sans-serif;margin:12px;color:#1f2328;background:#fff}
 h1{font-size:16px;margin:0 0 8px;word-break:break-all}
-#vr-stage{position:relative;display:inline-block;max-width:100%;touch-action:pan-y;user-select:none;cursor:ew-resize}
-#vr-before{display:block;max-width:100%;height:auto}
-#vr-after{position:absolute;top:0;left:0;width:100%;height:auto}
+#vr-stage{position:relative;display:inline-grid;grid-template-columns:minmax(0,auto);align-items:start;max-width:100%;background:#eaeef2;touch-action:pan-y;user-select:none;cursor:ew-resize}
+#vr-before,#vr-after{grid-area:1/1;display:block;height:auto}
+#vr-before{max-width:100%}
+#vr-after{width:0;min-width:100%}
 #vr-line{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 0 1px #000;pointer-events:none}
 .vr-tag{position:absolute;top:4px;padding:2px 6px;font-size:12px;color:#fff;pointer-events:none}
 #vr-tag-before{left:4px;background:#cf222e}

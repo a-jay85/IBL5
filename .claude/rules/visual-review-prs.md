@@ -5,6 +5,7 @@ paths:
   - ".github/workflows/update-baselines.yml"
   - ".github/workflows/pages-deploy.yml"
   - "ibl5/tests/e2e/vr-manifest.ts"
+  - "ibl5/tests/e2e/vr-compare-page.ts"
   - "ibl5/tests/e2e/vr-coverage-map.ts"
   - "ibl5/tests/e2e/vr-gallery.ts"
   - "ibl5/tests/e2e/vr-review-comment.ts"
@@ -165,7 +166,7 @@ mechanical-enforcement surface, covered by **ADR-0076**. The crop modules (`ibl5
 
 ## Compare page
 
-Every gallery also carries `compare.html`, a static before/after drag slider that `bin/vr-build-gallery` writes beside `index.html`. Its `?shot=` parameter names one pair, `changed/<title>.<index>` or `manual-rows/<label>`. Tapping a composite pair in the PR body or the manual-row comment opens it. Each separate before/after pair gets an "Open the before/after drag slider" line. A name outside the allowlist in `ibl5/tests/e2e/vr-compare-page.ts` keeps the old link. The page lives as long as its gallery (7 days, `bin/prune-vr-galleries`). ADR-0076 and ADR-0181 cover this surface.
+Every gallery also carries `compare.html`, a static before/after drag slider that `bin/vr-build-gallery` writes beside `index.html`. Its `?shot=` parameter names one pair, `changed/<title>.<index>` or `manual-rows/<label>`. Tapping a changed-cell or manual-row composite opens it. When such a pair shows as separate before and after images, an "Open the before/after drag slider" line follows. Agent-shot composites still open the side-by-side image. A name outside the allowlist in `ibl5/tests/e2e/vr-compare-page.ts` keeps the old link. The page lives as long as its gallery (see Retention under [Refreshing stale galleries](#refreshing-stale-galleries)). The page has no ADR of its own. ADR-0181 covers the pairs it opens.
 
 ## Manual-row screenshots
 

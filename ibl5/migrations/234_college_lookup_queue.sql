@@ -15,15 +15,9 @@ CREATE TABLE IF NOT EXISTS `ibl_college_lookups` (
   `draft_year` smallint(5) unsigned NOT NULL,
   `status` enum('pending','generating','suggested','unresolved','approved','rejected') NOT NULL DEFAULT 'pending',
   `claimed_at` datetime DEFAULT NULL,
-  `attempts` tinyint(3) unsigned NOT NULL DEFAULT 0,
-  `blocked_until` datetime DEFAULT NULL,
-  `route` enum('any','mac','actions') NOT NULL DEFAULT 'any',
-  `routed_at` datetime DEFAULT NULL,
+  `attempts` tinyint(3) unsigned NOT NULL DEFAULT 0 COMMENT 'Lookups claimed. auth and usage_limit parks refund one. A failed lookup at 5 ends as unresolved.',
+  `parked_run` bigint(20) unsigned DEFAULT NULL COMMENT 'Run token of the tick that last parked this row. That run skips it; the next run retries it.',
   `last_cause` enum('flaky','usage_limit','auth','transport','prompt') DEFAULT NULL,
-  `flaky_failures` tinyint(3) unsigned NOT NULL DEFAULT 0,
-  `transport_failures` tinyint(3) unsigned NOT NULL DEFAULT 0,
-  `usage_waits` tinyint(3) unsigned NOT NULL DEFAULT 0,
-  `auth_failed_hosts` set('mac','actions') NOT NULL DEFAULT '',
   `suggested_college` varchar(40) DEFAULT NULL COMMENT 'Validated model output. Never written to a player table until approved.',
   `confidence` enum('high','medium','low') DEFAULT NULL,
   `source_url` varchar(255) DEFAULT NULL,
@@ -32,5 +26,5 @@ CREATE TABLE IF NOT EXISTS `ibl_college_lookups` (
   `created_at` datetime NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   UNIQUE KEY `uniq_target` (`target_kind`,`pid`,`player_name`,`draft_year`),
-  KEY `idx_claim` (`status`,`blocked_until`,`id`)
+  KEY `idx_claim` (`status`,`draft_year`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

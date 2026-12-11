@@ -11,8 +11,8 @@ use SimRecap\ParkPolicy;
  *
  * The queue CLI and the admin review page only construct this class. A model
  * suggestion is stored on the queue row and touches ibl_plr / ibl_draft_class
- * only through approve(). The claim, reclaim and park bodies copy
- * SimRecap\SimSummaryRepository so ParkPolicy stays the single routing owner.
+ * only through approve(). This class owns the try cap (MAX_ATTEMPTS) and the
+ * run-token skip: a row a run parked is not claimed again by that run.
  */
 class CollegeLookupRepository extends \Database\BaseMysqliRepository
 {
@@ -22,14 +22,11 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     /** Last draft year the backfill covers. */
     public const BACKFILL_TO_YEAR = 2008;
 
-    /** True of every claimable row, whichever host asks. */
-    private const CLAIMABLE = "`status` = 'pending' AND (`blocked_until` IS NULL OR `blocked_until` <= NOW())";
+    /** A failed lookup claimed this many times ends as unresolved. */
+    public const MAX_ATTEMPTS = 5;
 
-    private const CLAIMABLE_BY_ACTIONS = self::CLAIMABLE . " AND (`route` IN ('any','actions')"
-        . " OR (`route` = 'mac' AND COALESCE(`routed_at`, `created_at`) <= NOW() - INTERVAL 15 MINUTE))";
-
-    private const CLAIMABLE_BY_MAC = self::CLAIMABLE . " AND (`route` = 'mac'"
-        . " OR (`route` IN ('any','actions') AND COALESCE(`routed_at`, `created_at`) <= NOW() - INTERVAL 45 MINUTE))";
+    /** Claimable: pending, one draft year, and not parked by the asking run. */
+    private const CLAIMABLE = "`status` = 'pending' AND `draft_year` = ? AND (`parked_run` IS NULL OR `parked_run` <> ?)";
 
     /**
      * Re-apply earlier approvals to a freshly uploaded class, then queue every
@@ -77,26 +74,27 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * Claim the oldest pending row this host may take. The SELECT is a hint;
-     * the UPDATE re-asserts every predicate and is the authority.
+     * Claim the oldest pending row of one draft year that this run has not parked.
+     * The SELECT is a hint; the UPDATE re-asserts every predicate and is the authority.
      *
      * @return array{id: int, kind: string, name: string, pos: string, age: ?int, draft_year: int}|null
      */
-    public function claimNextPending(string $host): ?array
+    public function claimNextPending(int $draftYear, int $runToken): ?array
     {
-        $row = $this->peekNextPending($host);
+        $row = $this->peekNextPending($draftYear, $runToken);
         if ($row === null) {
             return null;
         }
 
-        $claimable = self::claimableSql($host);
         $claimed = $this->execute(
             "UPDATE `ibl_college_lookups`
              SET `status` = 'generating', `claimed_at` = NOW(),
-                 `attempts` = `attempts` + 1, `blocked_until` = NULL
-             WHERE `id` = ? AND " . $claimable,
-            'i',
-            $row['id']
+                 `attempts` = `attempts` + 1
+             WHERE `id` = ? AND " . self::CLAIMABLE,
+            'iii',
+            $row['id'],
+            $draftYear,
+            $runToken
         ) === 1;
 
         return $claimed ? $row : null;
@@ -107,13 +105,15 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      *
      * @return array{id: int, kind: string, name: string, pos: string, age: ?int, draft_year: int}|null
      */
-    public function peekNextPending(string $host): ?array
+    public function peekNextPending(int $draftYear, int $runToken): ?array
     {
-        $claimable = self::claimableSql($host);
         $row = $this->fetchOne(
             "SELECT `id`, `target_kind`, `player_name`, `pos`, `age`, `draft_year`
              FROM `ibl_college_lookups`
-             WHERE " . $claimable . " ORDER BY `id` ASC LIMIT 1"
+             WHERE " . self::CLAIMABLE . " ORDER BY `id` ASC LIMIT 1",
+            'ii',
+            $draftYear,
+            $runToken
         );
         if ($row === null) {
             return null;
@@ -161,87 +161,50 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * Park a claimed row after a failed lookup, routed by ParkPolicy.
-     * A ParkPolicy `failed` outcome becomes `unresolved`, so the commissioner
-     * can type the value by hand.
+     * Park a claimed row after a failed lookup. The row goes back to pending and
+     * carries this run's token, so this run skips it and the next run retries it.
+     * An auth or usage_limit park refunds the claim and never counts toward the
+     * cap. Any other failure on the MAX_ATTEMPTS-th claim ends the row as
+     * unresolved, so the commissioner can type the value by hand.
      *
-     * @return array{outcome: string, route: ?string, blocked_until: ?string}
+     * @return array{outcome: 'pending'|'unresolved'|'none'}
      */
-    public function parkByCause(int $id, string $host, string $cause, ?int $resetEpoch): array
+    public function parkByCause(int $id, int $runToken, string $cause): array
     {
-        ParkPolicy::assertHost($host);
         ParkPolicy::assertCause($cause);
-        $none = ['outcome' => 'none', 'route' => null, 'blocked_until' => null];
 
         $row = $this->fetchOne(
-            "SELECT `route`, `attempts`, `flaky_failures`, `transport_failures`, `usage_waits`,
-                    `auth_failed_hosts`,
-                    UNIX_TIMESTAMP(`created_at`) AS `created_epoch`, UNIX_TIMESTAMP(NOW()) AS `now_epoch`
-             FROM `ibl_college_lookups`
-             WHERE `id` = ? AND `status` = 'generating'",
+            "SELECT `attempts` FROM `ibl_college_lookups` WHERE `id` = ? AND `status` = 'generating'",
             'i',
             $id
         );
         if ($row === null) {
-            return $none;
+            return ['outcome' => 'none'];
         }
 
-        $decision = ParkPolicy::decide($cause, $host, [
-            'route' => self::scalarToString($row['route']),
-            'attempts' => self::scalarToInt($row['attempts']),
-            'flaky_failures' => self::scalarToInt($row['flaky_failures']),
-            'transport_failures' => self::scalarToInt($row['transport_failures']),
-            'usage_waits' => self::scalarToInt($row['usage_waits']),
-            'auth_failed_hosts' => self::scalarToString($row['auth_failed_hosts']),
-            'created_epoch' => self::scalarToInt($row['created_epoch']),
-        ], $resetEpoch, self::scalarToInt($row['now_epoch']));
-
-        $status = $decision['outcome'] === 'failed' ? 'unresolved' : 'pending';
-        $blockedEpoch = self::scalarToInt($decision['blockedUntilEpoch']);
-        $counters = $decision['counters'];
+        $attempts = self::scalarToInt($row['attempts']);
+        $refund = in_array($cause, ['auth', 'usage_limit'], true) ? min(1, $attempts) : 0;
+        $status = ($refund > 0 || $attempts < self::MAX_ATTEMPTS) ? 'pending' : 'unresolved';
 
         $updated = $this->execute(
             "UPDATE `ibl_college_lookups`
-             SET `status` = ?, `claimed_at` = NULL, `route` = ?, `last_cause` = ?,
-                 `flaky_failures` = ?, `transport_failures` = ?, `usage_waits` = ?,
-                 `auth_failed_hosts` = ?,
-                 `attempts` = `attempts` - LEAST(`attempts`, ?),
-                 `blocked_until` = IF(? > 0, FROM_UNIXTIME(?), NULL),
-                 `routed_at` = IF(? > 0, FROM_UNIXTIME(?), NOW()),
+             SET `status` = ?, `claimed_at` = NULL, `last_cause` = ?, `parked_run` = ?,
+                 `attempts` = `attempts` - ?,
                  `suggested_college` = IF(? = 'unresolved', NULL, `suggested_college`)
              WHERE `id` = ? AND `status` = 'generating'",
-            'sssiiisiiiiisi',
+            'ssiisi',
             $status,
-            $decision['route'],
             $cause,
-            $counters['flaky_failures'],
-            $counters['transport_failures'],
-            $counters['usage_waits'],
-            $counters['auth_failed_hosts'],
-            $counters['attempts_refund'],
-            $blockedEpoch,
-            $blockedEpoch,
-            $blockedEpoch,
-            $blockedEpoch,
+            $runToken,
+            $refund,
             $status,
             $id
         );
         if ($updated !== 1) {
-            return $none;
+            return ['outcome' => 'none'];
         }
 
-        $after = $this->fetchOne(
-            "SELECT `blocked_until` FROM `ibl_college_lookups` WHERE `id` = ?",
-            'i',
-            $id
-        );
-        $blockedUntil = $after['blocked_until'] ?? null;
-
-        return [
-            'outcome' => $decision['outcome'],
-            'route' => $decision['route'],
-            'blocked_until' => is_string($blockedUntil) ? $blockedUntil : null,
-        ];
+        return ['outcome' => $status];
     }
 
     /**
@@ -384,21 +347,5 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
             'i',
             $id
         ) === 1;
-    }
-
-    /**
-     * The predicates a row must meet before $host may claim it. The SELECT hint
-     * and the claiming UPDATE share it, so the two cannot drift apart.
-     *
-     * @return self::CLAIMABLE_BY_ACTIONS|self::CLAIMABLE_BY_MAC
-     */
-    private static function claimableSql(string $host): string
-    {
-        ParkPolicy::assertHost($host);
-
-        return match ($host) {
-            'actions' => self::CLAIMABLE_BY_ACTIONS,
-            default => self::CLAIMABLE_BY_MAC,
-        };
     }
 }

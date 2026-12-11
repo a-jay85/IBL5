@@ -1,7 +1,8 @@
 /**
  * Self-hosted Barlow and Barlow Condensed. License: themes/IBL/fonts/OFL.txt.
  *
- * Each weight has three files that share no character:
+ * Each weight has three files whose unicode-range lists share no character. The files
+ * themselves overlap, because a latin file also holds the basic letters:
  *   basic      U+0020-007E plus common punctuation; PageLayout preloads seven of these
  *   latin      the rest of Google's latin set, such as the accented letters in names
  *   latin-ext  Google's extended latin set

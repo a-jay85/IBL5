@@ -108,11 +108,20 @@ func (gs *gameState) maybeInjure(team *teamState, bh onCourt) {
 	E := energyParam(bh.Player)
 	sev := severityFromU(gs.rng.Float64(), E)
 	gm := gamesMissedFromU(sev, gs.rng.Float64())
-	team.injured[bh.PID] = true
+	team.markInjured(bh.PID, gm)
 	gs.emit(result.Event{
 		Kind: result.EventInjury, Period: gs.period, Clock: gs.clock,
 		TeamID: team.teamID, PlayerID: bh.PID, Severity: sev, GamesMissed: gm,
 	})
+}
+
+// markInjured records that pid got hurt in this game and misses games games.
+func (t *teamState) markInjured(pid, games int) {
+	t.injured[pid] = true
+	if t.injuredGames == nil {
+		t.injuredGames = map[int]int{}
+	}
+	t.injuredGames[pid] = games
 }
 
 // resolveInjury runs JSB's in-game injury event for ball handler bh, the code-5
@@ -131,7 +140,7 @@ func (gs *gameState) resolveInjury(offense *teamState, bh onCourt) possOutcome {
 			injuryText(gs.rng, injuryTextTable, sev)
 		}
 	}
-	offense.injured[bh.PID] = true
+	offense.markInjured(bh.PID, gm)
 	gs.emit(result.Event{
 		Kind: result.EventInjury, Period: gs.period, Clock: gs.clock,
 		TeamID: offense.teamID, PlayerID: bh.PID, Severity: sev, GamesMissed: gm,

@@ -28,6 +28,10 @@ const (
 	ladderEntryFinal   = 9
 )
 
+// benchScanMaxInjury is the longest injury, in games, a player can carry and
+// still be picked by the bench scan.
+const benchScanMaxInjury = 3
+
 // ladderPosText turns a trimmed roster position into the two-character text
 // the ladder matches. The .plr stores center as " C".
 func ladderPosText(pos string) string {
@@ -203,8 +207,9 @@ func (gs *gameState) runSubSweep(period, clock int) {
 // ladder test. It returns 0 when neither finds anyone; JSB's third pass, which
 // refills all five slots, is not ported.
 //
-// JSB passes over a player hurt for four games or more. The engine's live mark
-// holds no length, so the scan passes over every player hurt this game.
+// A player hurt for more than benchScanMaxInjury games is passed over (the
+// +0x138 compare at 0x4dfdf9 and 0x4dff28). A lighter injury leaves him
+// eligible, so a thin bench can send a hurt player back in.
 func (t *teamState) benchScan(picks [5]int, rec *[ladderEntries]ladderEntry) int {
 	onLadder := map[int]bool{}
 	for _, e := range rec {
@@ -216,7 +221,7 @@ func (t *teamState) benchScan(picks [5]int, rec *[ladderEntries]ladderEntry) int
 	}
 	ladderPick, anyPick := 0, 0
 	for _, p := range t.roster {
-		if p.Name == "" || taken[p.PID] || t.fouls[p.PID] >= subSweepFoulOut || t.injured[p.PID] {
+		if p.Name == "" || taken[p.PID] || t.fouls[p.PID] >= subSweepFoulOut || t.injuredGames[p.PID] > benchScanMaxInjury {
 			continue
 		}
 		anyPick = p.PID

@@ -2,6 +2,8 @@ import vm from 'node:vm';
 import { describe, it, expect } from 'vitest';
 import {
   COMPARE_SCRIPT,
+  DEMO_AFTER_SRC,
+  DEMO_BEFORE_SRC,
   buildCompareHtml,
   changedSpotShot,
   compareShotUrl,
@@ -75,6 +77,16 @@ describe('vr-compare-page', () => {
     const html = buildCompareHtml();
     expect(html).not.toMatch(/(src|href)="(https?:)?\/\//);
     expect(html.match(/<script/g)).toHaveLength(1);
+  });
+
+  it('C6: the demo pair is two different inline images with no markup break-out', () => {
+    for (const src of [DEMO_BEFORE_SRC, DEMO_AFTER_SRC]) {
+      expect(src).toMatch(/^data:image\/svg\+xml;charset=utf-8,[^<>"']+$/);
+    }
+    expect(DEMO_BEFORE_SRC).not.toBe(DEMO_AFTER_SRC);
+    expect(decodeURIComponent(DEMO_BEFORE_SRC)).toContain('>BEFORE<');
+    expect(decodeURIComponent(DEMO_AFTER_SRC)).toContain('>AFTER<');
+    expect(buildCompareHtml()).toContain(JSON.stringify(DEMO_BEFORE_SRC));
   });
 
   it('C5: changedSpotShot needs a matching before/after pair', () => {

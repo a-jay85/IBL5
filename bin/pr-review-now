@@ -298,6 +298,15 @@ ARM_LINE="$(cd "$ROOT/tools/postplan-harness" && "${_settle[@]}" \
     "${_prior_flag[@]}" 2>>"$LOG" | tail -1)" || true
 [ -n "$ARM_LINE" ] || ARM_LINE="FAILED review-done settle printed nothing; PR left unarmed"
 printf 'arm: %s\n' "$ARM_LINE" >> "$LOG"
+# Re-settle All checks settled now that the review has ended (ADR-0332 addendum
+# 2026-12-10). A failed dispatch is logged only; the 15-minute sweep is the backstop.
+_gh=(gh); [ -n "${RESETTLE_GH_BIN:-}" ] && _gh=("$RESETTLE_GH_BIN")
+if "${_gh[@]}" workflow run all-checks-settled.yml --repo a-jay85/IBL5 \
+        -f pr_number="$PR" >>"$LOG" 2>&1; then
+    printf 'resettle: dispatched all-checks-settled.yml for PR %s\n' "$PR" >> "$LOG"
+else
+    printf 'resettle: dispatch failed for PR %s; the sweep is the backstop\n' "$PR" >> "$LOG"
+fi
 
 # The whole reason this job exists in the background: tell the human it finished.
 # `claude -p` does not stream, so $LOG is empty until this point and there is no

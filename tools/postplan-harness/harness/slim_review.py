@@ -286,17 +286,8 @@ def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
         master_context: str = "") -> dict:
     """Run the seat once. Never touches git; returns a degraded record on any failure.
 
-    Every record carries `touches` (the changed-files list). A record parsed from a reply
-    also carries `digest`; an early degraded return has no `digest` key.
+    A record parsed from a reply carries `digest`; an early degraded return does not.
     """
-    rec = _seat(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
-                master_context=master_context)
-    rec["touches"] = changed_files(diff or "")
-    return rec
-
-
-def _seat(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
-          master_context: str = "") -> dict:
     spill_dir = ""
     try:
         intent = owner_intent.seat_section(branch) if branch else ""

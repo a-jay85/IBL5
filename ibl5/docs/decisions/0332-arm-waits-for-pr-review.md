@@ -1,6 +1,6 @@
 ---
 description: Post-plan arms auto-merge only after /pr-review writes a trusted pr-review-done marker for the PR's current tree. The /pr-review runner tail arms the PR once the review ends, and an unanchored important finding or a degraded review holds it.
-last_verified: 2026-12-08
+last_verified: 2026-12-11
 ---
 
 # ADR-0332: Arming waits for /pr-review
@@ -52,3 +52,28 @@ The change only adds holds, as ADR-0239 requires. Each new branch returns false,
 - `.claude/review-shared/scripts/review-owed.sh`
 - `tools/postplan-harness/tests/test_review_done.py`
 - [ADR-0239](0239-reviewer-arming-holds-add-only.md), [ADR-0323](0323-ci-decides-merges.md), [ADR-0328](0328-slim-pr-reviewer.md)
+
+## Addendum 2026-12-10: All checks settled waits for /pr-review
+
+- A green head stays `pending` on the required `All checks settled` status until a trusted `pr-review-done` marker covers the head's tree or its PR diff.
+- The description starts with `REVIEW-WAIT:` when no review has run yet.
+- The description starts with `REVIEW-HOLD:` when a review ran and holds, or when the marker cannot be read.
+- This gate never posts `failure`.
+- The marker has an optional `fp=` field. It is a fingerprint of the PR diff at three context lines (`-U3`), computed by `bin/lib/pr-diff-fingerprint.sh`.
+- A rebase or master merge changes the tree and keeps the fingerprint, so the review still counts.
+- Changed context lines change the fingerprint, so a line moved between different context lines needs a new review. Line numbers are not part of the fingerprint. A line moved between two places with the same three context lines on each side keeps it, and the old review still counts.
+- Dependabot PRs are exempt. The gate judges them by the PR author the GitHub API reports.
+- Hand-opened, hotfix and docs-stale-refresh PRs follow the same rule as any other PR.
+- The `hotfix` label changes only line order in `bin/merge-line-select`. The starter runs /pr-review on any open non-draft PR once its checks go green.
+- When that run ends without a marker on a PR that has no post-plan sticky, the settle call writes a `degraded=1` marker. This covers a run that skipped the PR as trivial, a failed marker post and a timeout. The PR then shows `REVIEW-HOLD:`, because no review read it. An unknown start head also writes `degraded=1`, on any PR.
+- The Decision says settle returns `SKIP` for a PR with no post-plan sticky, so Dependabot, hand PRs and the ADR-0223 hotfix lane merge as before. Settle still never arms or disarms such a PR, so it keeps the arm state the owner set. Settle may now write the marker described above, and only Dependabot PRs merge without one.
+- `bin/pr-review-now` re-dispatches the settle workflow when a review ends. The 15-minute sweep is the backstop.
+- The post-plan arm gate and `.claude/review-shared/scripts/review-owed.sh` accept the fingerprint too.
+- `bin/review-late-push-starter` runs from launchd every 300 seconds (label `com.ibl5.review-late-push-starter`). It starts `bin/pr-review-now` on a PR waiting at `REVIEW-WAIT:`, once per head.
+- The starter skips drafts, Dependabot, fork PRs, PRs labeled `post-plan-running`, and `REVIEW-HOLD:`.
+- The after-merge step `bin/post-merge-steps/review-late-push-starter-install` installs the job. It also re-settles every open non-draft PR once.
+- A crashed review run whose tail never ran leaves a stamped PR at `REVIEW-WAIT:`. So does a run whose marker write or GitHub read failed. This is a known stall. Run `bin/pr-review-now <PR>`. Its settle call tries the write again, so the PR ends at a pass or at `REVIEW-HOLD:`.
+- `REVIEW-HOLD:` clears only when a new review writes a passing marker. Run `bin/pr-review-now <PR>`. Push a new commit first if the run says the head was already reviewed.
+- `gh pr merge --squash --auto` no longer merges a held PR.
+- `bin/merge-line-select` passes over a PR waiting on review with reason `review-wait`. The post-plan CI watch ends as green on it.
+- This adds these `bin/` files: `bin/lib/pr-diff-fingerprint.sh`, `bin/test-pr-diff-fingerprint`, `bin/review-late-push-starter`, `bin/test-review-late-push-starter`, `bin/post-merge-steps/review-late-push-starter-install`. No existing script owned these jobs.

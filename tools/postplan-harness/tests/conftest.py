@@ -46,6 +46,15 @@ def no_real_pr_review_now(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_review_start(monkeypatch):
+    """A CI-fix push starts bin/pr-review-now from _MAIN_ROOT. Point it at no directory,
+    so a loop test whose gh stand-in says "wait" never starts a real review."""
+    import runner
+    from pathlib import Path
+    monkeypatch.setattr(runner, "_MAIN_ROOT", Path("/nonexistent/main-checkout"))
+
+
+@pytest.fixture(autouse=True)
 def no_ambient_usage_gate(monkeypatch):
     """Keep a live run's usage-gate context out of the tests.
 

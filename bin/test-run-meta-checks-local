@@ -140,7 +140,8 @@ make_repo() {
                  check-pipefail-grep-q test-check-pipefail-grep-q check-exit-code-handling check-adr-append-only \
                  check-pipefail-assignment-guard test-check-pipefail-assignment-guard check-git-name-only-quoting \
                  check-shell-portability test-check-shell-portability \
-                 check-design-system test-check-design-system; do
+                 check-design-system test-check-design-system \
+                 check-design-kit test-check-design-kit; do
         base="$(printf '%s' "$sname" | tr '-' '_')"
         # Write stub using printf to avoid heredoc nesting issues.
         # STUB_SLEEP_<name> (seconds, default 0) stalls the stub before it
@@ -744,6 +745,8 @@ PASS  test-check-shell-portability
 PASS  check-shell-portability
 PASS  test-check-design-system
 PASS  check-design-system
+PASS  test-check-design-kit
+PASS  check-design-kit
 PASS  test-text-hold-recheck
 SKIP  check-pr-manual-testing (no --body-file)
 SKIP  check-post-merge-recipe (no --body-file)
@@ -758,12 +761,12 @@ DEFER adr-check (deferred to post-pr for PR bypass check)
 DEFER refactor-flag (deferred to post-pr for PR bypass check)
 META-CHECK-DEFERRED: adr-check
 META-CHECK-DEFERRED: refactor-flag
-META-CHECKS: OK stage=pre-push hard=27 failed=0 warn=0 skip=2 defer=2'
+META-CHECKS: OK stage=pre-push hard=29 failed=0 warn=0 skip=2 defer=2'
 CONTRACT_FAIL_GOLDEN='FAIL  test-check-engine-freeze
 META-CHECK-FAILED: test-check-engine-freeze
 META-CHECK-DEFERRED: adr-check
 META-CHECK-DEFERRED: refactor-flag
-META-CHECKS: FAILED stage=pre-push hard=27 failed=1 warn=0 skip=2 defer=2'
+META-CHECKS: FAILED stage=pre-push hard=29 failed=1 warn=0 skip=2 defer=2'
 
 # contract_run <env-assignments...>: all-rc-0 stubs unless overridden; sets
 # _LAST_OUT and _LAST_RC from the pre-push stage on a throwaway fixture.

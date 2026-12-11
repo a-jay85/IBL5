@@ -363,6 +363,17 @@ jobs:
           bin/test-check-design-system
           bin/check-design-system
 
+      # --- One-kit check: added PHP markup uses daisyUI d- parts, with no old
+      # ibl- twin and no new class family (.claude/rules/css-architecture.md
+      # § One kit). Fails closed. Hard gate. HEAD^1 is the master the PR merge commit
+      # was built on; the stored base.sha can be older and would read master's newer
+      # lines as the PR's. ---
+      - name: Run bin/check-design-kit (harness + added lines)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          bin/test-check-design-kit
+          bin/check-design-kit --since=HEAD^1
+
       # --- Hard gates (path-gated): a non-zero exit fails the job, same as the
       # former standalone workflows. `!cancelled()` makes each report
       # independently of an earlier step's failure (no sequential masking). ---

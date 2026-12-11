@@ -25,7 +25,7 @@ Purpose: the criteria and verdict shape for the semantic judgment this skill exi
 
 **Terse form.** When the coverage marker is `REVIEW-COVERAGE: CURRENT`, statement (a) is that marker line alone, with no date, link, or head bound. When 6b's conflict list is empty, omit statement (b), because check 6 already reports it. Write the full form of (a) for `NONE`, `STALE`, and `UNKNOWN`, and write (b) whenever the conflict list names a path.
 
-**Writing style.** These rules apply to all prose in this review. They cover finding bodies, numbered check lines, `## FINDINGS` bullets, and the five `## DIGEST` label values. They do not apply to machine-parsed tokens: the terminal verdict word (`READY` / `READY WITH NOTES` / `NOT READY`), `REVIEWED_TREE=` and `Mode:` lines, the `## DIGEST` heading and label names, and the `[BLOCKING]` / `[NOTE]` finding marker. Finding titles, without the marker, are copied verbatim into backlog issue titles and the terminal line; keep them short imperative lines under 70 characters.
+**Writing style.** These rules apply to all prose in this review. They cover finding bodies, numbered check lines, `## FINDINGS` bullets, and the four `## DIGEST` label values. They do not apply to machine-parsed tokens: the terminal verdict word (`READY` / `READY WITH NOTES` / `NOT READY`), `REVIEWED_TREE=` and `Mode:` lines, the `## DIGEST` heading and label names, and the `[BLOCKING]` / `[NOTE]` finding marker. Finding titles, without the marker, are copied verbatim into backlog issue titles and the terminal line; keep them short imperative lines under 70 characters.
 
 For DIGEST label values, `.claude/review-shared/_prose-voice-contract.md` adds five further rules. Those rules apply alongside this list.
 
@@ -107,9 +107,9 @@ Place the block after the `## FINDINGS` section and before the terminal verdict 
 No other top-level keys are allowed. The harness rejects contradictory output as invalid.
 
 **6e(b). Merge digest.** Always emit it, after the verdict word. Whatever the verdict, the
-verdict file ends with a `## DIGEST` section: the heading, then exactly five lines, each opening
+verdict file ends with a `## DIGEST` section: the heading, then exactly four lines, each opening
 with its bold label, in this order: `**What changed:**`, `**Why:**`, `**Watch:**`,
-`**Touches:**`, `**Machine-authored fixes:**`. The full shape, the plain-language rule, and the
+`**Machine-authored fixes:**`. The full shape, the plain-language rule, and the
 never-omit-a-label rule are specified in the retired Phase 6 reviewer def § Output contract
 item 3; that item is authoritative and this clause must not restate it differently. Three points
 that belong here, with the verdict criteria:

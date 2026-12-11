@@ -243,7 +243,7 @@ lead_verdict() {
 }
 
 # (b) Every golden output plus the print-mode output of the two heredoc writers.
-PRINT_CHECKED="bin/docfix-poll bin/db-backups-pull"
+PRINT_CHECKED="bin/docfix-poll bin/db-backups-pull bin/review-late-push-starter"
 LEAD_FILES=""
 while IFS='|' read -r name _; do
   [ -n "$name" ] || continue

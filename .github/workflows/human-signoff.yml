@@ -475,12 +475,14 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # A job-level block zeroes every scope it omits. The settle steps below read
-    # checks, runs and the PR, and --line-dispatch needs actions: write, the same
-    # grants all-checks-settled.yml holds.
+    # checks, runs, the PR and its issue comments (the review gate), and
+    # --line-dispatch needs actions: write, the same grants all-checks-settled.yml
+    # holds.
     permissions:
       contents: read
       statuses: write
       pull-requests: read
+      issues: read
       actions: write
       checks: read
     steps:

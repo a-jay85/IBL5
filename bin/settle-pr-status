@@ -6,6 +6,10 @@
 # sibling workflow completion (ADR-0149 addendum). The verdict logic (V1-V5) lives in
 # bin/check-pr-checks-green and is never re-implemented here.
 #
+# A green verdict posts `success` only when a trusted /pr-review done marker covers the head's
+# tree or PR diff (ADR-0332 addendum 2026-12-10). Otherwise it posts `pending` with a
+# description that opens REVIEW-WAIT: or REVIEW-HOLD:. Dependabot PRs are exempt.
+#
 # With --line-dispatch it also restarts the armed merge line after a settled verdict on the
 # PR the line holds on (ADR-0081 addendum 2026-11-03). That step never changes the exit code.
 #
@@ -136,6 +140,8 @@ GH_API_CMD="${GH_API_CMD:-gh api}"
 export GH_API_CMD
 # shellcheck source=bin/lib/gh-retry.sh
 . "$(dirname "$0")/lib/gh-retry.sh"
+# shellcheck source=bin/lib/pr-diff-fingerprint.sh
+. "$(dirname "$0")/lib/pr-diff-fingerprint.sh"
 # Read budget for the settle job: 3 attempts, 2s then 5s (ADR-0149 addendum 2026-10-22).
 # Exported so bin/check-pr-checks-green, run below, inherits the same budget.
 : "${IBL5_GH_RETRY_DELAYS:=2 5}"
@@ -467,6 +473,44 @@ while IFS= read -r l; do
 done <<< "$OUT"
 DESC="${line:0:140}"
 
+# Review gate (ADR-0332 addendum 2026-12-10). Green checks also need a trusted
+# pr-review-done marker for this head's tree or PR diff fingerprint. A failed read
+# posts pending. Nothing here can turn a non-success into success.
+review_hold() { STATE=pending; DESC="REVIEW-HOLD: $1"; }
+review_gate() {
+    local pr_json commit_json tree raw comments fp verdict st
+    if ! [[ "$N" =~ ^[0-9]{1,7}$ ]]; then review_hold "PR number unknown"; return 0; fi
+    if ! pr_json="$(api_get "repos/$REPO/pulls/$N")"; then review_hold "PR unreadable"; return 0; fi
+    if jq -e '.user.login == "dependabot[bot]" and .user.type == "Bot"' <<< "$pr_json" >/dev/null 2>&1; then
+        echo "REVIEW: exempt, Dependabot author" >&2; return 0
+    fi
+    if ! commit_json="$(api_get "repos/$REPO/git/commits/$SHA")" \
+            || ! tree="$(jq -er '.tree.sha' <<< "$commit_json" 2>/dev/null)" \
+            || ! [[ "$tree" =~ ^[0-9a-f]{40}$ ]]; then
+        review_hold "head tree unreadable"; return 0
+    fi
+    if ! raw="$(api_get_paged "repos/$REPO/issues/$N/comments?per_page=100")" \
+            || ! comments="$(jq -c 'add // []' <<< "$raw" 2>/dev/null)"; then
+        review_hold "review marker unreadable"; return 0
+    fi
+    export PDF_NO_FETCH="$DRY_RUN"
+    # dry-run-ok: PDF_NO_FETCH=1 in a dry run, so the helper never fetches
+    fp="$(pdf_pr_fingerprint "$REPO" "$BASE" "$SHA" 2>/dev/null)" || fp=""
+    # The comments go in on stdin: Linux caps one argument at 128 KB.
+    if ! verdict="$(jq -c --arg t "$tree" --arg f "$fp" \
+            '{current_tree: $t, current_fp: (if $f == "" then null else $f end), comments: .}' <<< "$comments" \
+            | python3 -I "$(dirname "$0")/../tools/postplan-harness/harness/review_done.py" settle)" \
+            || ! st="$(jq -er '.state | select(. == "success" or . == "pending")' <<< "$verdict" 2>/dev/null)"; then
+        review_hold "review verdict unreadable"; return 0
+    fi
+    if [ "$st" = pending ]; then
+        STATE=pending
+        DESC="$(jq -r '.description' <<< "$verdict")"
+    fi
+}
+if [ "$STATE" = success ]; then review_gate; fi
+DESC="${DESC:0:140}"
+
 PAYLOAD="$(jq -n --arg state "$STATE" --arg context "$CONTEXT" --arg description "$DESC" \
     --arg target_url "$TARGET_URL" \
     '{state: $state, context: $context, description: $description, target_url: $target_url}')"
@@ -481,13 +525,20 @@ fi
 # cancelled settle errs toward one extra pass. Every miss or error logs a LINE: line and
 # returns 0: the posted status and this job's exit code never depend on it.
 line_dispatch() {
-    local sel list out head idx hidx prior_json prior payload
+    local sel list out head idx hidx prior_json prior prior_desc payload review=0
     sel="$(dirname "$0")/merge-line-select"
-    case "$STATE" in success|failure) ;; *) echo "LINE: skip: state $STATE"; return 0 ;; esac
+    # A review wait is a settled verdict: the selector passes over the PR from here on.
+    if [ "$STATE" = pending ]; then case "$DESC" in "REVIEW-WAIT: "*|"REVIEW-HOLD: "*) review=1 ;; esac; fi
+    case "$STATE$review" in success0|failure0|pending1) ;; *) echo "LINE: skip: state $STATE"; return 0 ;; esac
     if ! prior_json="$(api_get "repos/$REPO/commits/$SHA/status")"; then echo "::warning::LINE: skip: prior status read failed" >&2; return 0; fi
     prior="$(jq -r --arg ctx "$CONTEXT" '([.statuses[]? | select(.context == $ctx)] | first | .state) // "none"' <<< "$prior_json" 2>/dev/null)" || prior=""
     if [ -z "$prior" ]; then echo "::warning::LINE: skip: prior status unparseable" >&2; return 0; fi
-    if [ "$prior" = "$STATE" ]; then
+    if [ "$review" -eq 1 ]; then
+        # The head was pending while its checks ran, so only the description shows a repeat.
+        prior_desc="$(jq -r --arg ctx "$CONTEXT" '[.statuses[]? | select(.context == $ctx)] | first | .description // ""' <<< "$prior_json" 2>/dev/null)" || prior_desc=""
+        case "$prior:$prior_desc" in "pending:REVIEW-WAIT: "*|"pending:REVIEW-HOLD: "*)
+            echo "LINE: skip: already waiting on review on $SHA"; return 0 ;; esac
+    elif [ "$prior" = "$STATE" ]; then
         if [ "$LINE_FORCE" -ne 1 ]; then echo "LINE: skip: already $STATE on $SHA"; return 0; fi
         echo "LINE: forced: $CONTEXT already $STATE on $SHA (a later human-signoff verdict)"
     fi
@@ -510,6 +561,24 @@ line_dispatch() {
     return 0
 }
 if [ "$LINE_SET" -eq 1 ]; then line_dispatch || true; fi
+
+# Repeat guard for a review wait. The 15-minute sweep re-dispatches every stale pending
+# status, and a draft or held PR can wait on review for weeks. GitHub caps one SHA and
+# context at 1,000 statuses, and past the cap the success POST fails. So an identical
+# REVIEW-WAIT or REVIEW-HOLD status is not posted again. A failed read posts as before.
+if [ "$STATE" = pending ]; then
+    case "$DESC" in
+        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*)
+            if same_json="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$SHA/status\"" 2>/dev/null)" \
+                    && jq -e --arg ctx "$CONTEXT" --arg d "$DESC" \
+                        '([.statuses[]? | select(.context == $ctx)] | first) as $s
+                         | $s != null and $s.state == "pending" and ($s.description // "") == $d' \
+                        <<< "$same_json" >/dev/null 2>&1; then
+                echo "unchanged: $CONTEXT already pending on $SHA (PR $N): $DESC; not posting"
+                exit 0
+            fi ;;
+    esac
+fi
 
 if ! printf '%s' "$PAYLOAD" | bash -c "$GH_API_CMD -X POST \"repos/$REPO/statuses/$SHA\" --input -" >/dev/null; then
     echo "POST repos/$REPO/statuses/$SHA failed" >&2

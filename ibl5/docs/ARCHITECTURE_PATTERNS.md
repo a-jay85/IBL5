@@ -1,6 +1,6 @@
 ---
 description: Canonical interface-driven Repository/Service/View patterns for new modules.
-last_verified: 2026-10-10
+last_verified: 2026-12-10
 ---
 
 # IBL5 Architecture Patterns
@@ -106,7 +106,7 @@ interface PlayerSearchValidatorInterface
 2. **Add `@see InterfaceNamespace\InterfaceName` docblock** - Point to contract
 3. **Replace redundant method docblocks with `@see` references** - Avoid duplication
 4. **Maintain type hints** - Match interface signatures exactly
-5. **Support both legacy and modern database implementations** - Use `method_exists()` to detect capability
+5. **Use `mysqli` prepared statements** for every query
 
 ### Example Implementation
 
@@ -187,8 +187,8 @@ return $this->fetchOne(
 
 ```php
 // ✅ Inline mysqli prepared statement (legacy procedural modules)
-$stmt = $mysqli_db->prepare("SELECT * FROM ibl_plr WHERE tid = ? AND status = ?");
-$stmt->bind_param('is', $teamId, $status);
+$stmt = $mysqli_db->prepare("SELECT * FROM ibl_plr WHERE teamid = ? AND retired = ?");
+$stmt->bind_param('ii', $teamId, $retired);
 $stmt->execute();
 $result = $stmt->get_result();
 while ($row = $result->fetch_assoc()) {
@@ -219,14 +219,12 @@ $stmt->close();
 
 ## Current Implementation Status
 
-**Modules with Complete Interface Architecture:**
-- ✅ **PlayerSearch** (4 interfaces, 4 implementations, 69 tests)
-- ✅ **FreeAgency** (17 interfaces, 17 implementations, 271 tests)
-- ✅ **Player** (11 interfaces, 25 implementations, 412 tests)
+**Modules with Complete Interface Architecture** (counts cover the whole module, including nested `Contracts/` directories):
+- ✅ **PlayerSearch** (4 interfaces, 4 implementing files, 56 tests as of 2026-12-10)
+- ✅ **FreeAgency** (18 interfaces, 18 implementing files, 424 tests as of 2026-12-10)
+- ✅ **Player** (26 interfaces, 25 implementing files, 647 tests as of 2026-12-10)
 
-**Pattern to Apply to Remaining Modules:**
-- Compare_Players, Leaderboards, Stats modules (Searchable_Stats, League_Stats, Chunk_Stats)
-- All new modules going forward
+**Apply the same pattern to new modules.** `ComparePlayers`, `CareerLeaderboards`, `SeasonLeaderboards` and `TeamOffDefStats` already have `Contracts/` directories.
 
 ---
 

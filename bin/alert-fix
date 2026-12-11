@@ -247,6 +247,8 @@ af_lock_stale() {
     { read -r pid ep < "$d/owner"; } 2>/dev/null || true
     if [ -z "$pid" ]; then
         age=$(stat -c %Y "$d" 2>/dev/null || stat -f %m "$d" 2>/dev/null || date +%s)
+        # Linux "stat -f" prints text when the dir returns between the calls; treat as new.
+        case "$age" in ''|*[!0-9]*) return 1 ;; esac
         [ $(( $(date +%s) - age )) -gt "$_CLAIM_RECLAIM_GRACE" ]
         return
     fi

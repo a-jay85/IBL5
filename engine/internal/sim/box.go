@@ -78,14 +78,15 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 		t.boxes = append(t.boxes, box)
 		t.byPID[p.PID] = box
 
-		// Eligible players (can play) form the substitution candidate pool and
-		// get live energy/minutes tracking seeded at their tip-off energy (Stamina, +0xDFC) / 0.
-		if dressed(p) {
-			t.roster = append(t.roster, p)
-			t.playerByPID[p.PID] = p
-			t.energy[p.PID] = float64(p.Stamina)
-			t.minutes[p.PID] = 0
-		}
+	}
+
+	// Eligible players (can play) form the substitution candidate pool and
+	// get live energy/minutes tracking seeded at their tip-off energy (Stamina, +0xDFC) / 0.
+	t.roster = GameRoster(allPlayers, teamID)
+	for _, p := range t.roster {
+		t.playerByPID[p.PID] = p
+		t.energy[p.PID] = float64(p.Stamina)
+		t.minutes[p.PID] = 0
 	}
 
 	// Starters' live energy/fatigue come from the seeded map (energy = Stamina at
@@ -96,10 +97,49 @@ func newTeamState(allPlayers []bundle.Player, teamID int, isHome bool) *teamStat
 	return t
 }
 
-// dressed reports whether a player makes the game roster. JSB's game loader
-// (FUN_004f0560) leaves out anyone the GM sat and anyone who comes in hurt.
+const (
+	// gameRosterMax is the most players a team dresses (FUN_004f0560's counters
+	// stop at 0xd and 0x2b).
+	gameRosterMax = 12
+	// gameRosterMinMIN is the fewest real-life minutes a dressed player has
+	// (FUN_004f0560 wants more than 0x47).
+	gameRosterMinMIN = 72
+)
+
+// dressed reports whether a player can make the game roster. JSB's game loader
+// (FUN_004f0560) leaves out anyone the GM sat, anyone who comes in hurt and
+// anyone short of gameRosterMinMIN real-life minutes. A bundle player with no
+// real-life line at all still dresses, since a bundle may not carry the line.
 func dressed(p bundle.Player) bool {
-	return p.DCCanPlayInGame != 0 && p.InjuryGames == 0
+	return p.DCCanPlayInGame != 0 && p.InjuryGames == 0 &&
+		(p.RealLifeMIN <= 0 || p.RealLifeMIN >= gameRosterMinMIN)
+}
+
+// teamSlots is how many .plr records a franchise owns.
+const teamSlots = 30
+
+// inTeamSlots reports whether a player's .plr record is one of his own team's
+// thirty. FUN_004f0560 walks only records 30(N-1)+1 to 30N for team N, so a
+// player whose record sits past those never dresses. A bundle player with no
+// record number passes.
+func inTeamSlots(p bundle.Player) bool {
+	return p.Ordinal <= 0 || (p.Ordinal-1)/teamSlots+1 == p.TeamID
+}
+
+// GameRoster returns a team's game roster: its first gameRosterMax players who
+// can dress, in the order given. FUN_004f0560 walks the team's records in
+// order and skips everyone after the twelfth, whatever his active flag says.
+func GameRoster(players []bundle.Player, teamID int) []bundle.Player {
+	roster := make([]bundle.Player, 0, gameRosterMax)
+	for _, p := range players {
+		if len(roster) == gameRosterMax {
+			break
+		}
+		if p.TeamID == teamID && inTeamSlots(p) && dressed(p) {
+			roster = append(roster, p)
+		}
+	}
+	return roster
 }
 
 // finalizeMinutes converts each eligible player's accumulated on-court seconds

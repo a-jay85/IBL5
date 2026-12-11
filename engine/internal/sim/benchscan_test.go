@@ -31,7 +31,8 @@ func TestBenchScan(t *testing.T) {
 		{"last ladder player in roster order, not ladder order", [5]int{1, 2, 3, 4, 0}, ladder(7, 5, 4), nil, 7},
 		{"picked players are passed over", [5]int{1, 2, 3, 7, 0}, ladder(7, 5), nil, 5},
 		{"a fouled-out player is passed over", [5]int{1, 2, 3, 4, 0}, ladder(7, 5), func(ts *teamState) { ts.fouls[7] = 6 }, 5},
-		{"a hurt player is passed over", [5]int{1, 2, 3, 4, 0}, ladder(7, 5), func(ts *teamState) { ts.injured[7] = true }, 5},
+		{"a player hurt four games is passed over", [5]int{1, 2, 3, 4, 0}, ladder(7, 5), func(ts *teamState) { ts.markInjured(7, 4) }, 5},
+		{"a player hurt three games still fits", [5]int{1, 2, 3, 4, 0}, ladder(7, 5), func(ts *teamState) { ts.markInjured(7, 3) }, 7},
 		{"ladder used up: last free player on the roster", [5]int{1, 2, 3, 4, 0}, ladder(1, 2), nil, 8},
 		{"nobody left", [5]int{1, 2, 3, 4, 0}, ladder(1), func(ts *teamState) {
 			for pid := 5; pid <= 8; pid++ {

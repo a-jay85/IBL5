@@ -41,4 +41,13 @@ interface PlrParserRepositoryInterface
      * @return array<int, array<string, mixed>> Rows keyed by pid; empty when none exist
      */
     public function getSnapshotsByPhase(int $seasonYear, string $phase): array;
+
+    /**
+     * Prior-season stat lines keyed by pid, one entry per snapshot row of that season
+     * (a pid holds one line per phase). Each line carries the seven columns of
+     * SnapshotPriorSeasonCopyGuard::COMPARED_COLUMNS as ints.
+     *
+     * @return array<int, list<array<string, int>>>
+     */
+    public function getPriorSeasonStatLines(int $priorYear): array;
 }

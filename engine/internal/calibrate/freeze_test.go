@@ -47,7 +47,7 @@ func synthBundle(t *testing.T) bundle.Bundle {
 	for _, tm := range []struct{ id, fgp int }{{3, 50}, {7, 44}} {
 		for i, ps := range pos {
 			ord++
-			players = append(players, synthPlr(ord, 100+ord, tm.id, ps, tm.fgp-i))
+			players = append(players, synthPlr(30*(tm.id-1)+i+1, 100+ord, tm.id, ps, tm.fgp-i))
 		}
 	}
 	var sched []backup.SchGame

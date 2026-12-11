@@ -259,6 +259,9 @@ type Player struct {
 	Talent        int `json:"talent"`
 	Skill         int `json:"skill"`
 	Intangibles   int `json:"intangibles"`
+	// Valuation is JSB's player valuation (record +0x540). The sub ladder
+	// breaks a starter tie with it. 0 on a bundle built without a .plr.
+	Valuation float64 `json:"valuation,omitempty"`
 	// Exp is years of experience (JSB record +0x700). The sim's per-game
 	// teammate-term factor weighs it by Intangibles.
 	Exp  int `json:"exp,omitempty"`
@@ -345,8 +348,9 @@ type Bundle struct {
 // LeagueRate48 is the league per-48-player-minute rate row set: PF/48, TOV/48,
 // FTA/48 and total FGA/48 (3GA+2PA, CEngine+0x6668). ORB and DRB are the
 // league ORB/48 and DRB/48 (Σ(REB−ORB)), CEngine+0x6818 and +0x6848, which the
-// team rebound pick turns into its baseline. A bundle built before they were
-// added leaves them 0, and the sim keeps its rating stand-in.
+// team rebound pick turns into its baseline. STL is the league STL/48 the steal
+// cap and the foul bucket read. A bundle built before these were added leaves
+// them 0, and the sim keeps its fallbacks.
 type LeagueRate48 struct {
 	PF  float64 `json:"pf48"`
 	TOV float64 `json:"tov48"`
@@ -354,6 +358,7 @@ type LeagueRate48 struct {
 	FGA float64 `json:"fga48"`
 	ORB float64 `json:"orb48,omitempty"`
 	DRB float64 `json:"drb48,omitempty"`
+	STL float64 `json:"stl48,omitempty"`
 }
 
 // Validation errors surfaced at the contract boundary.

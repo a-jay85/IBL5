@@ -627,6 +627,8 @@ if [ "$STAGE" = "pre-push" ]; then
     queue_step "check-shell-portability"       hard "$BIN/check-shell-portability"
     queue_step "test-check-design-system"      hard "$BIN/test-check-design-system"
     queue_step "check-design-system"           hard "$BIN/check-design-system"
+    queue_step "test-check-design-kit"         hard "$BIN/test-check-design-kit"
+    queue_step "check-design-kit"              hard "$BIN/check-design-kit" "--since=$BASE"
     run_group_end
     run_step "test-text-hold-recheck"        hard "$BIN/test-text-hold-recheck"
 

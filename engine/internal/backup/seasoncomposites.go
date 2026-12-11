@@ -106,6 +106,19 @@ func roundPastHalf(x float64) int32 {
 	return r
 }
 
+// fieldGoalRating is the player's r_fgp rating (+0x54C): his real-life two-point
+// percentage through roundPastHalf. JSB works it out again from the makes and
+// attempts (FUN_0043bc50 for one player, FUN_004cb7a0 for all of them), so an
+// injury that cut his line (FUN_0057e1f0) moves it. The .plr keeps the rating
+// from before the injury. A player with no two-point attempts keeps the .plr's.
+func fieldGoalRating(p PlrPlayer) int {
+	attempts := p.RealLifeFGA - p.RealLife3GA
+	if attempts <= 0 {
+		return p.RatingFGP
+	}
+	return int(roundPastHalf(float64(p.RealLifeFGM-p.RealLife3GM) / float64(attempts) * 100.0))
+}
+
 // leagueFoulTable holds the three league per-48 doubles the first pass reads
 // from the engine object for the +0xD70 foul-drawing rate: league PF/48,
 // TOV/48 and FTA/48.

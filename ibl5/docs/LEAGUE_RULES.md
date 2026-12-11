@@ -1,6 +1,6 @@
 ---
 description: The league rules the site must enforce, owned by the league owner. Claude checks changes against this list; the weekly digest flags PRs that seem to change a rule.
-last_verified: 2026-10-28
+last_verified: 2026-12-09
 ---
 
 # League Rules
@@ -25,6 +25,7 @@ The weekly comprehension digest (`bin/automouse/comprehension-digest`) reads thi
 - There are 28 teams in 2 conferences and 4 divisions. The map lives in `ibl_league_config`.
 - A roster holds at most 15 players. Injured players count toward the 15. JSB forces a waiver when a 16th player is signed. (`Team\Team::ROSTER_SPOTS_MAX`)
 - A player on waivers has an ordinal above 960. Waived players do not take a roster spot.
+- When a team signs or claims a player, the site must give him a roster ordinal of 960 or less. The same holds when JSB moves a claimed player into a team's block in the `.plr` file. A signed player who keeps an ordinal above 960 still looks waived, so the site would let another team claim him.
 - Outside the playoffs, a depth chart has exactly 12 active players, with at least 3 healthy players at each position. In the playoffs it has 10 to 12 active, with at least 2 per position. (`DepthChart\DepthChartValidator`)
 - A depth chart must list every rostered player once and nobody else.
 
@@ -64,7 +65,9 @@ Full tables live in `.claude/rules/contract-rules.md`. The rules:
 - A team can only waive its own players. A team over the hard cap with 12 or fewer players cannot waive anyone.
 - Signing off waivers or free agency needs an open roster spot. Injured players count toward the 15. A team with 12 or more healthy players cannot sign past the hard cap. A team with fewer than 12 may go over, but only for a veteran-minimum player.
 - The veteran minimum in that exception is the minimum for the player's own experience, the same as in free agency.
-- A player with no contract signs for one year at the veteran minimum. A signing resets the player's Bird years to 0.
+- A player with no contract signs for one year at the veteran minimum. His Bird years reset to 0.
+- In the Draft and Free Agency phases, the add list shows free agents and waived players. There, "free agents" means every unretired player with no salary next season, including players still on a team whose contract is ending. A waived player stays claimable while he still has salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
+- A team that claims a waived player under contract takes over his existing contract. He keeps his Bird years.
 - Signing is first come, first served. There is no claim order and no waiting period.
 
 ## Free agency

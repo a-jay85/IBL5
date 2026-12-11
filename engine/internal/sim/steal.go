@@ -22,6 +22,10 @@ const offensiveFoulOnTurnover = 0.1 // const 0.1 at 0x4da7a0, live trace 2026-11
 // record equals it × 5 bit for bit. The foul-bucket baseline reads it too
 // (foulBucketWeight). leagueSTL48 (1.834) only scales stlRate's rating fallback
 // and caps defQuality.
+//
+// JSB loads the rate from the season's .plr, so it moves from league to league.
+// This constant is the pl-0014 capture league's value; a live sim reads
+// bucket3League.stealRate, which falls back to it.
 const stealCapLeagueSTL48 = 2.043037974683544
 
 // stealCapParam is the steal routine's cap operand: league STL/48 × 5. The
@@ -254,7 +258,8 @@ func (gs *gameState) resolveTurnoverPath(offense, defense *teamState, bh onCourt
 		observePathEnd(code, pathEndOffensiveFoul)
 		return false
 	}
-	slot := stealSlot(rollInputs(defense, stealRollSTL), rollInputs(offense, stealRollTOV), stealCapParam, gs.rng.Raw())
+	capParam := stealCapProduct(defQualityCapTeamMult, gs.bucket3League.stealRate())
+	slot := stealSlot(rollInputs(defense, stealRollSTL), rollInputs(offense, stealRollTOV), capParam, gs.rng.Raw())
 	if slot == 0 {
 		gs.runSubSweep(gs.period, gs.clock) // a plain turnover runs one sweep right after the steal roll
 		observePathEnd(code, pathEndTurnover)

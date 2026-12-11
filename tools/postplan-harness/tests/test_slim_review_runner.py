@@ -398,11 +398,11 @@ def test_slim_state_delta_keeps_digest(monkeypatch, delta):
     import copy
     calls = _post_review_env(monkeypatch, delta)
     rec = {"important": [], "nits": [], "degraded": None, "head": "a" * 40,
-           "digest": copy.deepcopy(_DIGEST), "touches": ["M ibl5/a.php"]}
-    before = (copy.deepcopy(rec["digest"]), copy.deepcopy(rec["touches"]))
+           "digest": copy.deepcopy(_DIGEST)}
+    before = copy.deepcopy(rec["digest"])
     _state(rec)
     assert calls == [["ibl5/fix.php"]]
-    assert (rec["digest"], rec["touches"]) == before
+    assert rec["digest"] == before
 
 
 class _BodyGh:
@@ -430,7 +430,7 @@ def _rows(rec):
 
 def _good_rec():
     return {"verdict": "READY", "important": [], "nits": [], "degraded": "",
-            "digest": dict(_DIGEST), "touches": ["M ibl5/a.php"]}
+            "digest": dict(_DIGEST)}
 
 
 def test_pr_body_digest_inserts_then_is_idempotent():

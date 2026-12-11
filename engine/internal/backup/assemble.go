@@ -89,13 +89,28 @@ func teamPace(lines []seasonLine, lr *bundle.LeagueRate48) *bundle.TeamPace {
 	}
 }
 
+// gameRosterMax is the most players a team dresses, and gameRosterMinMIN the
+// fewest real-life minutes a dressed player has (FUN_004f0560).
+const (
+	gameRosterMax    = 12
+	gameRosterMinMIN = 72
+)
+
+// inTeamSlots reports whether a record sits among its team's thirty .plr slots.
+// FUN_004f0560 walks no others. A record with no number passes.
+func inTeamSlots(p PlrPlayer) bool {
+	return p.Ordinal <= 0 || (p.Ordinal-1)/teamSlots+1 == p.TeamID
+}
+
 // gameRosterLines groups the season lines of each team's game roster: the
-// .plr players whose CanPlayInGame flag is set and who are not hurt, the same
-// filter sim lineup uses. Keyed by TeamID.
+// team's first gameRosterMax .plr players whose CanPlayInGame flag is set, who
+// are not hurt, who have gameRosterMinMIN real-life minutes and whose record is
+// one of the team's own thirty. sim.GameRoster makes the same cut. Keyed by TeamID.
 func gameRosterLines(players []PlrPlayer) map[int][]seasonLine {
 	rosters := make(map[int][]seasonLine, 32)
 	for _, p := range players {
-		if p.CanPlayInGame != 0 && p.InjuryGames == 0 {
+		if len(rosters[p.TeamID]) < gameRosterMax && p.CanPlayInGame != 0 &&
+			p.InjuryGames == 0 && p.RealLifeMIN >= gameRosterMinMIN && inTeamSlots(p) {
 			rosters[p.TeamID] = append(rosters[p.TeamID], plrSeasonLine(p))
 		}
 	}
@@ -112,7 +127,7 @@ func j18Eligible(p PlrPlayer) bool {
 		p.RealLifeMIN > 2*p.RealLifeGP
 }
 
-// computeLeagueRate48 assembles the league PF/TOV/FTA/FGA/ORB/DRB
+// computeLeagueRate48 assembles the league PF/TOV/FTA/FGA/ORB/DRB/STL
 // per-48-player-minute rates over the j18Eligible population (C+0x6668 is
 // total FGA/48, 3GA+2PA; ORB and DRB are C+0x6818 and C+0x6848, the team
 // rebound pick's league terms). The pl-0012 capture pins ORB and DRB bit for
@@ -129,7 +144,7 @@ func computeLeagueRate48(players []PlrPlayer) *bundle.LeagueRate48 {
 // leagueRate48Stats is computeLeagueRate48 plus the population size and ΣMIN
 // the calibration gate prints.
 func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
-	var n, sumPF, sumTOV, sumFTA, sumFGA, sumORB, sumDRB, sumMIN int
+	var n, sumPF, sumTOV, sumFTA, sumFGA, sumORB, sumDRB, sumSTL, sumMIN int
 	for _, p := range players {
 		if !j18Eligible(p) {
 			continue
@@ -141,6 +156,7 @@ func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
 		sumFGA += p.RealLifeFGA
 		sumORB += p.RealLifeORB
 		sumDRB += p.RealLifeREB - p.RealLifeORB
+		sumSTL += p.RealLifeSTL
 		sumMIN += p.RealLifeMIN
 	}
 	if sumMIN == 0 {
@@ -154,6 +170,7 @@ func leagueRate48Stats(players []PlrPlayer) (*bundle.LeagueRate48, int, int) {
 		FGA: rate(sumFGA),
 		ORB: rate(sumORB),
 		DRB: rate(sumDRB),
+		STL: rate(sumSTL),
 	}, n, sumMIN
 }
 
@@ -248,6 +265,24 @@ func productionComposite(p PlrPlayer) float64 {
 		(orb*(2.0/3.0) + drb*(1.0/3.0) + float64(p.RealLifeSTL)) -
 		float64(p.RealLifeTVR) + float64(p.RealLifeBLK)
 	return shoot*1.5 + floor*0.75
+}
+
+// playerValuation is JSB's player valuation (record +0x540). FUN_004659e0
+// builds the per-game base from the production scalar and the four defense
+// ratings; it gives 0 to a player with no real-life games or an injury of 5 or
+// more games. FUN_0048ebc0 then scales the base by the three growth ratings
+// and by age around 28. The constants are .rdata doubles.
+func playerValuation(p PlrPlayer) float64 {
+	if p.RealLifeGP == 0 || p.InjuryGames >= 5 {
+		return 0
+	}
+	def := float64(p.RatingTD) + float64(p.RatingPD) + float64(p.RatingDD) + float64(p.RatingOD)
+	base := ((def-20)*0.25*float64(p.RealLifeMIN)*(1.0/48.0) + productionComposite(p)) / float64(p.RealLifeGP)
+	past := min(1-(float64(p.Age)-28)*0.01, 1)
+	youth := float64(28 - min(p.Age, 28))
+	talent, skill := float64(p.Talent), float64(p.Skill)
+	growth := youth*3*0.01*(skill+1+talent+1)*0.25*0.5 + 1
+	return ((float64(p.Intangibles) + talent + skill + 100) - 9) * 0.01 * growth * past * base
 }
 
 // prodBankSlots is how many roster slots per team feed p5 (cmp ecx, 8 at
@@ -750,7 +785,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		TD:       p.RatingTD,
 
 		FGA: p.RatingFGA,
-		FGP: p.RatingFGP,
+		FGP: fieldGoalRating(p),
 		FTA: p.RatingFTA,
 		FTP: p.RatingFTP,
 		TGA: p.Rating3GA,
@@ -800,6 +835,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		Talent:        p.Talent,
 		Skill:         p.Skill,
 		Intangibles:   p.Intangibles,
+		Valuation:     playerValuation(p),
 		Exp:           p.Exp,
 		Peak:          p.Peak,
 		// Stamina carries JSB's tip-off energy (+0xDFC). tipoffEnergy ports the

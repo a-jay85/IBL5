@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
 # digest.sh — extract the `## DIGEST` section from a /pr-ready Phase 6 verdict file and
-# emit exactly five labelled lines on stdout, for the Phase 7 sticky-comment composer.
+# emit exactly four labelled lines on stdout, for the Phase 7 sticky-comment composer.
 #
-# Contract: five lines, always, in this fixed order, each opening with its bold label —
-#   **What changed:** / **Why:** / **Watch:** / **Touches:** / **Machine-authored fixes:**
+# Contract: four lines, always, in this fixed order, each opening with its bold label —
+#   **What changed:** / **Why:** / **Watch:** / **Machine-authored fixes:**
 # The harness sticky carries a ### Merge digest section again: the slim seat writes What
-# changed, Why and Watch, and fidelity.slim_digest_rows adds Touches and Machine-authored
-# fixes. This script stays for the skill-fallback path.
-# A sibling parser greps the `### Merge digest` heading and reads the five labels beneath
+# changed, Why and Watch, and fidelity.slim_digest_rows adds Machine-authored fixes.
+# This script stays for the skill-fallback path.
+# A sibling parser greps the `### Merge digest` heading and reads the four labels beneath
 # it, so the SHAPE must be stable even when the content is not available. Anything the
 # script cannot extract verbatim degrades to `<label> unavailable — <reason>` — never to
-# a partial digest, never to fewer than five lines, never to a silent empty output.
+# a partial digest, never to fewer than four lines, never to a silent empty output.
 #
 # Usage: bash digest.sh /tmp/pr-ready-phase6-verdict-<N>.md
 #
-# Run-path only. On the skip path, skip-review.sh extracts the five digest lines from the
+# Run-path only. On the skip path, skip-review.sh extracts the four digest lines from the
 # prior sticky comment and writes them to /tmp/pr-ready-digest-lines-<N>.txt; the Phase 7
 # composer cats that file directly. The unavailable-degrade below is therefore the run-path
 # safety net — it is structurally unreachable on the skip path. Invoking this script on the
-# skip path would overwrite the carried-forward lines with five "unavailable" placeholders,
+# skip path would overwrite the carried-forward lines with four "unavailable" placeholders,
 # defeating the purpose of the skip.
 #
-# Label list note: skip-review.sh carries a duplicate of the five LABELS below. The two
+# Label list note: skip-review.sh carries a duplicate of the four LABELS below. The two
 # must remain byte-identical; bin/test-post-plan-fleet row 24e asserts both carry the
 # same label set. A label change here requires the same change in skip-review.sh.
 
@@ -31,16 +31,15 @@ LABELS=(
   '**What changed:**'
   '**Why:**'
   '**Watch:**'
-  '**Touches:**'
   '**Machine-authored fixes:**'
 )
 
-# Five labelled placeholder lines, then exit 0. A missing or malformed digest is a
+# Four labelled placeholder lines, then exit 0. A missing or malformed digest is a
 # legitimate runtime state (Phase 6 skipped, reviewer degraded), not a script failure:
 # exiting non-zero here would make the caller's `&&` chain look like a broken materialise.
 degrade() {
   local i
-  for i in 0 1 2 3 4; do
+  for i in 0 1 2 3; do
     printf '%s unavailable — %s\n' "${LABELS[$i]}" "$1"
   done
   exit 0
@@ -69,7 +68,7 @@ fi
 # awk exits 0 whether or not it matched, so this assignment can never trip `pipefail`.
 # Do NOT rewrite it as `grep -A5` or a `grep -c` pipeline: a zero-match `grep -c` exits 1
 # and, under `set -euo pipefail`, would kill the script BEFORE degrade() prints anything —
-# the caller would then see an empty file rather than five placeholder lines.
+# the caller would then see an empty file rather than four placeholder lines.
 #
 # Both strips (CR and trailing spaces) must match what grep allows above. The grep accepts
 # `## DIGEST ` (trailing space); without the trailing-space strip the awk `== "## DIGEST"`
@@ -81,15 +80,15 @@ BODY="$(awk '
   END               { printf "%s", out }
 ' "$VERDICT")"
 
-[ -n "$BODY" ] || degrade "DIGEST section is empty (expected 5 labelled lines, found 0)"
+[ -n "$BODY" ] || degrade "DIGEST section is empty (expected 4 labelled lines, found 0)"
 
 # A Phase 6 reviewer sometimes wraps one label's value onto a second physical line.
 # awk hands us every non-blank line as its own record, so a wrap used to read as a
-# sixth line and degrade a digest whose five labels were all present and in order.
-# Fold any line that does not open with one of the five labels into the record above
+# extra line and degrade a digest whose four labels were all present and in order.
+# Fold any line that does not open with one of the four labels into the record above
 # it; cap total physical lines so an appended prose appendix still degrades rather
 # than being published verbatim as digest content.
-MAX_PHYSICAL=10
+MAX_PHYSICAL=9
 
 n=0
 phys=0
@@ -108,7 +107,7 @@ while IFS= read -r line; do
     n=$((n + 1))
   elif [ "${line:0:2}" = "**" ]; then
     # Bold-prefixed but not a known label: treat as a distinct record so that a
-    # sixth bold line (e.g. **Reviewed tree:**) still degrades the digest.
+    # fifth bold line (e.g. **Reviewed tree:**) still degrades the digest.
     LINES[$n]="$line"
     n=$((n + 1))
   elif [ "$n" -gt 0 ]; then
@@ -121,11 +120,11 @@ while IFS= read -r line; do
   # is_label=0, not bold, n=0: pre-label noise — dropped.
 done <<< "$BODY"
 
-[ "$phys" -le "$MAX_PHYSICAL" ] || degrade "DIGEST section malformed (expected 5 labelled lines, found $phys physical lines)"
-[ "$n" -eq 5 ] || degrade "DIGEST section malformed (expected 5 labelled lines, found $n)"
+[ "$phys" -le "$MAX_PHYSICAL" ] || degrade "DIGEST section malformed (expected 4 labelled lines, found $phys physical lines)"
+[ "$n" -eq 4 ] || degrade "DIGEST section malformed (expected 4 labelled lines, found $n)"
 
 i=0
-while [ "$i" -lt 5 ]; do
+while [ "$i" -lt 4 ]; do
   if [ "${LINES[$i]:0:${#LABELS[$i]}}" != "${LABELS[$i]}" ]; then
     degrade "DIGEST line $((i + 1)) does not open with ${LABELS[$i]}"
   fi

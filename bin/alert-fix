@@ -241,9 +241,16 @@ af_claude_blocked() {
 # ---- spam guard ------------------------------------------------------------
 # af_lock_stale <lockdir>: 0 when the lock holder is gone and a new owner may take it.
 af_lock_stale() {
-    local d="$1" pid ep
-    read -r pid ep < "$d/owner" 2>/dev/null || return 0
-    case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+    local d="$1" pid="" ep="" age
+    # No owner line yet: its taker is between the mkdir and the claim, so the lock is live
+    # until the grace passes. The age reads the real clock, because file mtimes ignore NOW.
+    { read -r pid ep < "$d/owner"; } 2>/dev/null || true
+    if [ -z "$pid" ]; then
+        age=$(stat -c %Y "$d" 2>/dev/null || stat -f %m "$d" 2>/dev/null || date +%s)
+        [ $(( $(date +%s) - age )) -gt "$_CLAIM_RECLAIM_GRACE" ]
+        return
+    fi
+    case "$pid" in *[!0-9]*) return 0 ;; esac
     case "$ep" in ''|*[!0-9]*) return 0 ;; esac
     if [ $(( NOW - ep )) -ge "$AF_LOCK_TTL" ]; then return 0; fi
     # Once the lock is handed to the runner only the TTL frees it: the dispatcher pid exits on purpose.

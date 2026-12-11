@@ -3515,6 +3515,143 @@ else
 fi
 rm -rf "$LV_TMP"
 
+# ---- moved-head replay (ADR-0062 Update 2026-12-11) ----
+# PR #4689: the owner labels head A, an update-branch merge moves the head to B
+# before the approving run evaluates. Today the approving run exits superseded
+# with no record, so B's run drops `missing`. The fix records A's diff from the
+# approving run (hs_stale_head_verdict) and B keeps the label.
+h_tmp MH
+R_MH="$MH/r"
+h_git_repo "$R_MH"
+# fp_mh <base> <head> — real hs_diff_fingerprint inside $R_MH (a copy of fp30).
+fp_mh() { LAST_OUT=$(cd "$R_MH" && bash -c "set -euo pipefail; source '$LIB'; hs_diff_fingerprint \"\$1\" \"\$2\"" _ "$1" "$2" 2>&1); }
+# stale_v <hs_verdict> <fp> — the real hs_stale_head_verdict in a child bash.
+stale_v() {
+    # shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_stale_head_verdict "$@"' "$LIB" "$@" 2>&1)
+}
+# mh_a <l2> <l8> — write the ten-line a.txt in $R_MH.
+mh_a() {
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        case "$i" in
+            2) printf '%s\n' "$1" ;;
+            8) printf '%s\n' "$2" ;;
+            *) printf 'l%s\n' "$i" ;;
+        esac
+    done > "$R_MH/a.txt"
+}
+mh_commit() { git -C "$R_MH" add -A && git -C "$R_MH" commit -q -m "$1"; }
+# M0 on master and parent.
+mh_a l2 l8
+printf 'c0\n' > "$R_MH/c.txt"
+mh_commit M0
+git -C "$R_MH" branch -M master
+git -C "$R_MH" branch parent
+# Head A: the diff the owner approved.
+git -C "$R_MH" checkout -q -b feat master
+mh_a "l2 changed" l8
+mh_commit A
+SHA_A=$(git -C "$R_MH" rev-parse HEAD)
+# Master and parent advance with non-overlapping c.txt edits.
+git -C "$R_MH" checkout -q master
+printf 'c1 master\n' > "$R_MH/c.txt"
+mh_commit M1
+git -C "$R_MH" checkout -q parent
+printf 'c1 parent\n' > "$R_MH/c.txt"
+mh_commit P1
+# Head B: update-branch merge of master into A.
+git -C "$R_MH" checkout -q feat
+git -C "$R_MH" merge -q --no-edit master
+SHA_B=$(git -C "$R_MH" rev-parse HEAD)
+# Head B2: B plus an extra change the owner never saw.
+git -C "$R_MH" checkout -q -b feat2 "$SHA_B"
+mh_a "l2 changed" "l8 changed"
+mh_commit B2
+SHA_B2=$(git -C "$R_MH" rev-parse HEAD)
+fp_mh master "$SHA_A";  FP_A="$LAST_OUT"
+fp_mh master "$SHA_B";  FP_B="$LAST_OUT"
+fp_mh master "$SHA_B2"; FP_B2="$LAST_OUT"
+printf '[]' > "$MH/empty.json"
+MH_REC_AT="2026-11-02T22:59:55Z"
+
+same "moved-head replay: A and B share one fingerprint" "$FP_A" "$FP_B"
+
+run_approval synchronize "" ui-paths human-approved "$FP_B" "$MH/empty.json"
+want "moved-head replay: today a stale head records nothing, so B drops missing" "$LAST_OUT" "VERDICT=drop REASON=missing"
+
+run_approval labeled human-approved ui-paths human-approved "$FP_A" "$MH/empty.json"
+MH_APPROVE_OUT="$LAST_OUT"
+stale_v record "$FP_A"
+if [[ "$MH_APPROVE_OUT" == *"VERDICT=record"* ]] && [ "$LAST_OUT" = record ]; then
+    h_pass "moved-head replay: the approving run on stale head A yields a record"
+    MH_RECORD_OK=1
+else
+    h_fail "moved-head replay: the approving run on stale head A yields a record" "eval: $MH_APPROVE_OUT; stale: $LAST_OUT"
+    MH_RECORD_OK=0
+fi
+
+event_json labeled human-approved "$LBL_AT" | jq -s . > "$MH/events.json"
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_record_write_ok "$@"' "$LIB" "$LBL_AT" human-approved "$MH/events.json" "$MH/empty.json" 2>&1)
+rc=$?
+if [ "$MH_RECORD_OK" = 1 ] && [ "$rc" -eq 0 ]; then
+    h_pass "moved-head replay: the stale-head record passes the write guard"
+    MH_WRITE_OK=1
+else
+    h_fail "moved-head replay: the stale-head record passes the write guard" "record_ok=$MH_RECORD_OK rc=$rc out: $LAST_OUT"
+    MH_WRITE_OK=0
+fi
+
+comment_json "github-actions[bot]" Bot "$MH_REC_AT" "$(record_body "$FP_A")" | jq -s . > "$MH/record.json"
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+MH_RECORDED=$(bash -c 'set -euo pipefail; source "$0"; hs_recorded_fingerprint "$1"' "$LIB" "$MH/record.json" 2>&1)
+run_approval synchronize "" ui-paths human-approved "$FP_B" "$MH/record.json"
+if [ "$MH_WRITE_OK" = 1 ] && [ "$MH_RECORDED" = "$FP_A" ] && [[ "$LAST_OUT" == *"VERDICT=keep"* ]]; then
+    h_pass "moved-head replay: B keeps the label with A's record"
+else
+    h_fail "moved-head replay: B keeps the label with A's record" "write_ok=$MH_WRITE_OK recorded=[$MH_RECORDED] want [$FP_A]; eval: $LAST_OUT"
+fi
+
+differ "moved-head replay: B2's fingerprint differs from A's" "$FP_A" "$FP_B2"
+run_approval synchronize "" ui-paths human-approved "$FP_B2" "$MH/record.json"
+want "moved-head replay: a changed diff B2 drops mismatch with A's record" "$LAST_OUT" "VERDICT=drop REASON=mismatch"
+
+# Stacked base: a PR on `parent`, whose head merges the advanced parent.
+git -C "$R_MH" checkout -q -b feat-stack "$SHA_A"
+git -C "$R_MH" merge -q --no-edit parent
+SHA_STACK=$(git -C "$R_MH" rev-parse HEAD)
+fp_mh parent "$SHA_A"; MH_FP_PA="$LAST_OUT"
+fp_mh parent "$SHA_STACK"; MH_FP_PS="$LAST_OUT"
+same "moved-head replay: a stacked base keeps the label" "$MH_FP_PA" "$MH_FP_PS"
+
+# ---- stale-head verdict unit cases (ADR-0062 Update 2026-12-11) ----
+MH_HEX40=$(printf '%040d' 0 | tr 0 a)
+for mh_v in drop keep hold pass; do
+    stale_v "$mh_v" "$MH_HEX40"
+    hs_t_same "stale-head verdict: $mh_v -> superseded" "$LAST_OUT" superseded
+done
+stale_v "" "$MH_HEX40"
+hs_t_same "stale-head verdict: empty verdict -> superseded" "$LAST_OUT" superseded
+stale_v record ""
+hs_t_same "stale-head verdict: record with an empty fingerprint -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40:1}"
+hs_t_same "stale-head verdict: record with 39 hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40}a"
+hs_t_same "stale-head verdict: record with 41 hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "$(printf '%040d' 0 | tr 0 A)"
+hs_t_same "stale-head verdict: record with 40 uppercase hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40:1}g"
+hs_t_same "stale-head verdict: record with a non-hex g -> superseded" "$LAST_OUT" superseded
+stale_v record "$MH_HEX40"
+hs_t_same "stale-head verdict: record with 40 lowercase hex -> record" "$LAST_OUT" record
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_eval_approval "$@" || true; hs_stale_head_verdict "$HS_VERDICT" "$5"' "$LIB" synchronize "" ui-paths human-approved "$FP_A" "$MH/empty.json" 2>&1)
+hs_t_same "stale-head verdict: no label event writes nothing (synchronize)" "${LAST_OUT##*$'\n'}" superseded
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_eval_approval "$@" || true; hs_stale_head_verdict "$HS_VERDICT" "$5"' "$LIB" labeled needs-a-human ui-paths human-approved "$FP_A" "$MH/empty.json" 2>&1)
+hs_t_same "stale-head verdict: no label event writes nothing (needs-a-human label)" "${LAST_OUT##*$'\n'}" superseded
+
 
 # ---- trusted-trigger helpers (ADR-0062 Update: the gate runs from workflow_run) ----
 # tt <lib function> <args...>: run one helper under production strict mode.

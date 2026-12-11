@@ -194,6 +194,19 @@ hs_eval_approval() {
     _hs_drop_rc "$verdict"
 }
 
+# hs_stale_head_verdict <hs_verdict> <fp> — the verdict for a run whose PR
+# head moved during the wait. Prints `record` only when the run's own verdict
+# is record (the approving label event) and FP is a 40-hex fingerprint of the
+# diff at the label-time head. Everything else prints `superseded`: no status,
+# no label change, no drop for the old head (ADR-0062 Update 2026-12-11).
+hs_stale_head_verdict() {
+    if [ "${1:-}" = record ] && hs_is_fingerprint "${2:-}"; then
+        echo record
+    else
+        echo superseded
+    fi
+}
+
 # hs_approval_state <base_ref> <head_ref> <comments_json_file> <labels_csv>
 # The post-plan view of an owner approval, for arming condition (7). Prints
 # one token and returns 0 only for `match`:

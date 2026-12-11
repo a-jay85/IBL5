@@ -239,8 +239,9 @@ run_one() {
     rc=0
     env "${argv[@]}" >"$log" 2>&1 </dev/null || rc=$?
     dur=$((SECONDS - start))
-    # mkdir is an atomic lock; keeps each group block contiguous across workers.
-    until mkdir "$HARNESS_RUN_DIR/lock" 2>/dev/null; do sleep 0.05; done
+    # A noclobber create is an atomic lock; keeps each group block contiguous across
+    # workers. Not mkdir: uutils mkdir (Ubuntu 26.04) lets two racing callers both win.
+    until (set -o noclobber; : >"$HARNESS_RUN_DIR/lock") 2>/dev/null; do sleep 0.05; done
     echo "::group::$script ($( [ "$rc" -eq 0 ] && echo PASS || echo "FAIL rc=$rc" ), ${dur}s)"
     # A passing script's log stays in its file; its group shows only the header.
     if [ "$rc" -ne 0 ]; then
@@ -248,7 +249,7 @@ run_one() {
         [ -z "$(tail -c1 "$log")" ] || echo
     fi
     echo "::endgroup::"
-    rmdir "$HARNESS_RUN_DIR/lock"
+    rm -f "$HARNESS_RUN_DIR/lock"
     printf '%s\t%s\t%s\n' "$script" "$rc" "$dur" >>"$HARNESS_RUN_DIR/results.tsv"
 }
 export -f run_one

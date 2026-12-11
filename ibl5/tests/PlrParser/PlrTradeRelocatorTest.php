@@ -379,6 +379,45 @@ class PlrTradeRelocatorTest extends TestCase
         for ($ordinal = 181; $ordinal <= 210; $ordinal++) {
             self::assertNotSame(700, self::pidAt($result->lines[$ordinal]), 'team 7 slot ' . $ordinal);
         }
+        self::assertSame(
+            ['pid' => 700, 'name' => 'Player 700', 'oldOrdinal' => 121, 'newOrdinal' => 961, 'oldTid' => 7, 'newTid' => 7],
+            $result->moves[0],
+        );
+    }
+
+    public function testReleaseFromLastTeamSlotMovesToFreeAgentArea(): void
+    {
+        $lines = JsbExportFixtures::lines(33, [960 => ['pid' => 700, 'teamid' => 32]]);
+
+        $result = (new PlrTradeRelocator(true))->relocate($lines, [700 => 32], [700 => true]);
+
+        self::assertSame(0, self::pidAt($result->lines[960]));
+        self::assertSame(700, self::pidAt($result->lines[961]));
+        self::assertCount(1, $result->moves);
+    }
+
+    public function testFixesEveryReleasedRowInFreeAgentArea(): void
+    {
+        $lines = JsbExportFixtures::lines(48, [
+            1106 => ['pid' => 112, 'teamid' => 0],
+            1107 => ['pid' => 113, 'teamid' => 0],
+        ]);
+
+        $result = (new PlrTradeRelocator(true))->relocate($lines, [112 => 13, 113 => 14], [112 => true, 113 => true]);
+
+        self::assertSame(13, PlrFileWriter::readField($result->lines[1106], 'teamid'));
+        self::assertSame(14, PlrFileWriter::readField($result->lines[1107], 'teamid'));
+    }
+
+    public function testReleaseWritesContractOwnerWhenTeamidIsUnchanged(): void
+    {
+        $lines = JsbExportFixtures::lines(33, [121 => ['pid' => 700, 'teamid' => 5]]);
+        // A stale contract owner (9) on a row whose teamid stays 5.
+        $lines[121] = substr_replace($lines[121], ' 9', 331, 2);
+
+        $result = (new PlrTradeRelocator(true))->relocate($lines, [700 => 5], [700 => true]);
+
+        self::assertSame(' 5-1-1', substr($result->lines[961], 331, 6));
     }
 
     public function testStandardModeIgnoresReleasePids(): void

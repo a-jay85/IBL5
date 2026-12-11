@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\PlrParser;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PlrParser\PlrOffseasonContractPolicy;
 
@@ -54,7 +55,7 @@ final class PlrOffseasonContractPolicyTest extends TestCase
 
         return [
             'player' => $result['players'][self::PID],
-            'released' => isset($result['releasePids'][self::PID]),
+            'released' => ($result['releasePids'][self::PID] ?? false) === true,
             'warnings' => $result['warnings'],
         ];
     }
@@ -142,6 +143,86 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         ]);
 
         self::assertSame([self::PID => true], $result['releasePids']);
+        self::assertSame(2, $result['players'][self::PID + 1]['cy']);
+    }
+
+    public function testKeepsGoingAfterASiteRelease(): void
+    {
+        $result = PlrOffseasonContractPolicy::apply([
+            self::PID => self::player(['teamid' => 5, 'ordinal' => 1000, 'droptime' => 1700000000]),
+            self::PID + 1 => self::player(['pid' => self::PID + 1, 'cy' => 1, 'cyt' => 2, 'salary_yr1' => 300, 'salary_yr2' => 310]),
+        ]);
+
+        self::assertSame([self::PID => true], $result['releasePids']);
+        self::assertSame(2, $result['players'][self::PID + 1]['cy']);
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public static function teamEdgeProvider(): array
+    {
+        return ['first team' => [1], 'last team' => [32]];
+    }
+
+    #[DataProvider('teamEdgeProvider')]
+    public function testReleasesExpiredVeteranOnEdgeTeams(int $teamid): void
+    {
+        $result = self::applyOne(['teamid' => $teamid, 'cy' => 1, 'cyt' => 1, 'salary_yr1' => 300]);
+
+        self::assertTrue($result['released']);
+    }
+
+    #[DataProvider('teamEdgeProvider')]
+    public function testSiteReleaseOnEdgeTeamsHasNoWarning(int $teamid): void
+    {
+        $result = self::applyOne(['teamid' => $teamid, 'ordinal' => 1000, 'droptime' => 1700000000]);
+
+        self::assertTrue($result['released']);
+        self::assertSame([], $result['warnings']);
+    }
+
+    public function testSetsContractTotalToYearOneWhenOnlyYearOneIsPaid(): void
+    {
+        $result = self::applyOne(['cy' => 0, 'cyt' => 3, 'salary_yr1' => 500]);
+
+        self::assertSame(1, $result['player']['cyt']);
+        self::assertSame(1, $result['player']['cy']);
+    }
+
+    public function testSetsContractTotalToYearFive(): void
+    {
+        $result = self::applyOne([
+            'cy' => 4, 'cyt' => 0,
+            'salary_yr1' => 100, 'salary_yr2' => 110, 'salary_yr3' => 120,
+            'salary_yr4' => 130, 'salary_yr5' => 140,
+        ]);
+
+        self::assertSame(5, $result['player']['cyt']);
+        self::assertSame(5, $result['player']['cy']);
+        self::assertFalse($result['released']);
+    }
+
+    public function testPaidRookieInYearSixStaysInYearSix(): void
+    {
+        $result = self::applyOne([
+            'exp' => 0, 'draftround' => 1, 'draftpickno' => 4, 'cy' => 6, 'cyt' => 6,
+            'salary_yr1' => 100, 'salary_yr2' => 110, 'salary_yr3' => 120,
+            'salary_yr4' => 130, 'salary_yr5' => 140, 'salary_yr6' => 150,
+        ]);
+
+        self::assertSame(6, $result['player']['cy']);
+    }
+
+    public function testPaidRookieAdvancesIntoYearSix(): void
+    {
+        $result = self::applyOne([
+            'exp' => 0, 'draftround' => 1, 'draftpickno' => 4, 'cy' => 5, 'cyt' => 6,
+            'salary_yr1' => 100, 'salary_yr2' => 110, 'salary_yr3' => 120,
+            'salary_yr4' => 130, 'salary_yr5' => 140, 'salary_yr6' => 150,
+        ]);
+
+        self::assertSame(6, $result['player']['cy']);
     }
 
     public function testDoesNotReleaseRookieWithZeroSalary(): void
@@ -173,6 +254,8 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         self::assertSame(1, $first['player']['fa_signing_flag']);
         self::assertSame(0, $first['player']['bird']);
         self::assertFalse($first['released']);
+        self::assertSame([], $first['warnings']);
+        self::assertSame([], $last['warnings']);
     }
 
     public function testFillsRoundTwoRookieScale(): void
@@ -183,6 +266,44 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         self::assertSame(1, $result['player']['cy']);
         self::assertSame(2, $result['player']['cyt']);
         self::assertSame(1, $result['player']['fa_signing_flag']);
+        self::assertSame([], $result['warnings']);
+    }
+
+    /**
+     * @return array<string, array{int}>
+     */
+    public static function roundTwoEdgePickProvider(): array
+    {
+        return ['first pick' => [1], 'last pick' => [28]];
+    }
+
+    #[DataProvider('roundTwoEdgePickProvider')]
+    public function testFillsRoundTwoRookieScaleAtEdgePicks(int $pick): void
+    {
+        $result = self::applyOne(['exp' => 0, 'draftround' => 2, 'draftpickno' => $pick]);
+
+        self::assertSame([35, 51, 0, 0, 0, 0], self::salaries($result['player']));
+        self::assertSame([], $result['warnings']);
+    }
+
+    /**
+     * @return array<string, array{int, int}>
+     */
+    public static function noPayEntryProvider(): array
+    {
+        return ['round two pick 29' => [2, 29], 'round three pick 5' => [3, 5]];
+    }
+
+    #[DataProvider('noPayEntryProvider')]
+    public function testPickWithNoPayEntryGetsZerosAndWarning(int $round, int $pick): void
+    {
+        $result = self::applyOne(['exp' => 0, 'draftround' => $round, 'draftpickno' => $pick]);
+
+        self::assertSame([0, 0, 0, 0, 0, 0], self::salaries($result['player']));
+        self::assertSame(
+            ['WARNING: pid ' . self::PID . ' (Test Player) round ' . $round . ' pick ' . $pick . ' has no JSB rookie pay entry; contract left at zero'],
+            $result['warnings'],
+        );
     }
 
     public function testKeepsNonZeroRookieSalary(): void
@@ -193,6 +314,7 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         self::assertSame([400, 0, 0, 0, 0, 0], self::salaries($drafted['player']));
         self::assertSame(1, $drafted['player']['cy']);
         self::assertSame(1, $drafted['player']['fa_signing_flag']);
+        self::assertSame(0, $drafted['player']['bird']);
         self::assertSame([300, 0, 0, 0, 0, 0], self::salaries($undrafted['player']));
         self::assertSame(1, $undrafted['player']['cy']);
         self::assertSame(0, $undrafted['player']['fa_signing_flag']);
@@ -381,7 +503,9 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         $result = self::applyOne(['teamid' => 0, 'ordinal' => 1000, 'droptime' => 1700000000]);
 
         self::assertFalse($result['released']);
-        self::assertCount(1, $result['warnings']);
-        self::assertStringContainsString('is marked released but has teamid 0', $result['warnings'][0]);
+        self::assertSame(
+            ['WARNING: pid ' . self::PID . ' (Test Player) is marked released but has teamid 0; export before Set Waivers To Free Agents'],
+            $result['warnings'],
+        );
     }
 }

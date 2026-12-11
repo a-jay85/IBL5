@@ -50,7 +50,8 @@ final class PlrTradeRelocator
             foreach ($lineByOrdinal as $sourceOrdinal => $sourceIndex) {
                 $record = $lines[$sourceIndex];
                 $pid = self::readPid($record);
-                if ($pid === 0 || !isset($releasePids[$pid])) {
+                // An empty row reads as pid 0, which is never in $releasePids.
+                if (!isset($releasePids[$pid])) {
                     continue;
                 }
 

@@ -73,29 +73,26 @@ final class PlrOffseasonContractPolicy
     /**
      * True when the player still has a paid year after $cy: the same "no contract" rule
      * League uses (next year past 6, or a zero salary next year, means no contract).
+     * salaryForYear returns 0 past year 6, so that covers the year-7 case.
      *
      * @param ExportPlayer $player
      */
-    public static function isUnderContract(int $cy, array $player): bool
+    private static function isUnderContract(int $cy, array $player): bool
     {
-        $next = $cy + 1;
-        if ($next > self::MAX_CONTRACT_YEAR) {
-            return false;
-        }
-
-        return self::salaryForYear($player, $next) !== 0;
+        return self::salaryForYear($player, $cy + 1) !== 0;
     }
 
     /**
      * JSB R1: previousTeamIndex at the offseason export. Evidence: 647/647 rows, s03 -> a04.
      * -1 when the base contract is in its last year, or the pre-FA row sat in the FA area.
+     * A pre-FA teamid of 0 also gives -1, from the teamid - 1 at the end.
      */
     public static function previousTeamIndex(int $baseCy, int $baseCyt, int $snapTeamid, int $snapOrdinal): int
     {
         if ($baseCyt > 0 && $baseCy >= $baseCyt) {
             return -1;
         }
-        if ($snapOrdinal > self::LAST_TEAM_ORDINAL || $snapTeamid === 0) {
+        if ($snapOrdinal > self::LAST_TEAM_ORDINAL) {
             return -1;
         }
 
@@ -236,16 +233,13 @@ final class PlrOffseasonContractPolicy
 
     /**
      * JSB R2: cyt is the last year with a nonzero salary (16,065/16,065 rows over 44 files).
-     * A player with no salary keeps his cyt.
+     * A player with no salary keeps his cyt, since no year matches.
      *
      * @param ExportPlayer $player
      * @return ExportPlayer
      */
     private static function fillContractTotal(array $player): array
     {
-        if (!self::hasAnySalary($player)) {
-            return $player;
-        }
         for ($year = self::MAX_CONTRACT_YEAR; $year >= 1; $year--) {
             if (self::salaryForYear($player, $year) !== 0) {
                 $player['cyt'] = $year;
@@ -273,6 +267,7 @@ final class PlrOffseasonContractPolicy
 
     /**
      * Apply the R3 three-way rule to a contract that stays with the player.
+     * Only site releases reach here, and isSiteRelease already needs fa_signing_flag 0.
      *
      * @param ExportPlayer $player
      * @return ExportPlayer
@@ -283,7 +278,6 @@ final class PlrOffseasonContractPolicy
             return self::expire($player);
         }
         $player['cy']++;
-        $player['fa_signing_flag'] = 0;
 
         return $player;
     }

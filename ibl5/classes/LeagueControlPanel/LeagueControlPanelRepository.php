@@ -136,21 +136,19 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
      */
     private function writePreFreeAgencySnapshot(): void
     {
-        $year = $this->getSetting('Current Season Ending Year');
-        if ($year === null || !is_numeric($year)) {
+        $seasonYear = filter_var($this->getSetting('Current Season Ending Year'), FILTER_VALIDATE_INT);
+        if ($seasonYear === false) {
             throw new \RuntimeException('Current Season Ending Year setting not found; pre-FA snapshot not written');
         }
-        $seasonYear = (int) $year;
         $phase = \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE;
 
-        /** @var array{cnt: int|string}|null $row */
-        $row = $this->fetchOne(
-            "SELECT COUNT(*) AS cnt FROM `ibl_plr_snapshots` WHERE season_year = ? AND snapshot_phase = ?",
+        $existing = $this->fetchOne(
+            "SELECT 1 FROM `ibl_plr_snapshots` WHERE season_year = ? AND snapshot_phase = ? LIMIT 1",
             "is",
             $seasonYear,
             $phase
         );
-        if ($row !== null && (int) $row['cnt'] > 0) {
+        if ($existing !== null) {
             return;
         }
 

@@ -399,7 +399,86 @@ final class PlrOffseasonExportTest extends TestCase
         $run = $this->runExport(true, [], [], [], []);
 
         self::assertFalse($run['output_exists']);
-        self::assertGreaterThan(0, $run['result']->errors);
+        self::assertSame(1, $run['result']->errors);
+        self::assertSame(
+            ['ERROR: Offseason export stopped: no offseason-prefa snapshot for this season.'
+                . ' JSB previousTeamIndex needs the rosters from the Free Agency phase change.'],
+            $run['result']->messages,
+        );
+    }
+
+    public function testOffseasonExportReportsContractPolicyWarnings(): void
+    {
+        $dropped = [800 => self::dbRow(800, 'Dropped Player', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => 1700000000])];
+
+        $run = $this->runExport(true, [], [], $dropped);
+
+        self::assertContains(
+            'WARNING: pid 800 (Dropped Player) is marked released but has teamid 0; export before Set Waivers To Free Agents',
+            $run['result']->messages,
+        );
+    }
+
+    /**
+     * pid 600 sits at ordinal 1, new rookie 3001 at ordinal 31, and pid 610 at ordinal 121.
+     * The pre-FA snapshot moves pid 610 to team 7, so his previousTeamIndex becomes 6.
+     *
+     * @return array{0: array<int, FilePlayer>, 1: array<int, DbPlayer>, 2: array<int, array{teamid: int, ordinal: int}>}
+     */
+    private static function laterPlayerOnTeamFive(): array
+    {
+        [$filePlayers, $dbPlayers] = self::newSigningOnTeamOne();
+        $filePlayers[self::TEAM_5_FIRST_SLOT] = ['pid' => 610, 'teamid' => 5, 'name' => 'Team Five Vet'];
+        $dbPlayers[610] = self::dbRow(610, 'Team Five Vet', 5, ['exp' => 3, 'cy' => 1, 'cyt' => 2, 'salary_yr1' => 100, 'salary_yr2' => 110]);
+        $preFa = self::preFaFromFile($filePlayers);
+        $preFa[610] = ['teamid' => 7, 'ordinal' => 190];
+
+        return [$filePlayers, $dbPlayers, $preFa];
+    }
+
+    /**
+     * @return list<array{field: string, old: int, new: int}>
+     */
+    private static function previousTeamChanges(PlrWriteResult $result, int $pid): array
+    {
+        $found = [];
+        foreach ($result->changeLog as $entry) {
+            foreach ($entry['changes'] as $change) {
+                if ($entry['pid'] === $pid && $change['field'] === 'previousTeamIndex') {
+                    $found[] = $change;
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    public function testOffseasonExportWritesPreviousTeamAfterUnchangedAndNewRows(): void
+    {
+        [$filePlayers, $dbPlayers, $preFa] = self::laterPlayerOnTeamFive();
+        $input = self::inputLines($filePlayers);
+        // pid 600's snapshot team 1 gives index 0, which the file already holds.
+        self::assertSame(' 0', substr($input[1], 335, 2));
+
+        $run = $this->runExport(true, [], $filePlayers, $dbPlayers, $preFa);
+
+        self::assertSame(' 6', substr($run['lines'][self::TEAM_5_FIRST_SLOT], 335, 2));
+        self::assertSame([['field' => 'previousTeamIndex', 'old' => 4, 'new' => 6]], self::previousTeamChanges($run['result'], 610));
+        self::assertSame([], self::previousTeamChanges($run['result'], 600));
+        foreach ($run['result']->messages as $message) {
+            self::assertStringNotContainsString('no pre-FA snapshot row', $message);
+        }
+    }
+
+    public function testOffseasonExportWritesPreviousTeamAfterASnapshotMiss(): void
+    {
+        [$filePlayers, $dbPlayers, $preFa] = self::laterPlayerOnTeamFive();
+        unset($preFa[600]);
+
+        $run = $this->runExport(true, [], $filePlayers, $dbPlayers, $preFa);
+
+        self::assertSame(' 6', substr($run['lines'][self::TEAM_5_FIRST_SLOT], 335, 2));
+        self::assertContains('1 players have no pre-FA snapshot row; previousTeamIndex left as written', $run['result']->messages);
     }
 
     public function testOffseasonExportWritesPreviousTeamFromSnapshot(): void

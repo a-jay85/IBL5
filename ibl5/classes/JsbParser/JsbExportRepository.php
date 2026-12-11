@@ -114,11 +114,11 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
                 'salary_yr5' => is_int($row['salary_yr5']) ? $row['salary_yr5'] : 0,
                 'salary_yr6' => is_int($row['salary_yr6']) ? $row['salary_yr6'] : 0,
                 'fa_signing_flag' => is_int($row['fa_signing_flag']) ? $row['fa_signing_flag'] : 0,
-                'exp' => is_int($row['exp']) ? $row['exp'] : 0,
-                'draftround' => is_int($row['draftround']) ? $row['draftround'] : 0,
-                'draftpickno' => is_int($row['draftpickno']) ? $row['draftpickno'] : 0,
-                'ordinal' => is_int($row['ordinal']) ? $row['ordinal'] : 0,
-                'droptime' => is_int($row['droptime']) ? $row['droptime'] : 0,
+                'exp' => self::toInt($row['exp']),
+                'draftround' => self::toInt($row['draftround']),
+                'draftpickno' => self::toInt($row['draftpickno']),
+                'ordinal' => self::toInt($row['ordinal']),
+                'droptime' => self::toInt($row['droptime']),
             ];
         }
 

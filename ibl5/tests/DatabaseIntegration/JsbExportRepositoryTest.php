@@ -375,4 +375,30 @@ class JsbExportRepositoryTest extends DatabaseTestCase
 
         self::assertSame([], $this->repo->getPreFaSnapshot());
     }
+
+    public function testGetPreFaSnapshotReturnsEveryRowForTheSeason(): void
+    {
+        $year = $this->currentSeasonEndingYear();
+        $this->insertTestPlayer(200000074, 'DB Test PreFa First', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertTestPlayer(200000075, 'DB Test PreFa Second', ['teamid' => 9, 'ordinal' => 401]);
+        $this->insertSnapshotRow(200000074, $year, 'offseason-prefa', 5, 130);
+        $this->insertSnapshotRow(200000075, $year, 'offseason-prefa', 7, 190);
+
+        $snapshot = $this->repo->getPreFaSnapshot();
+
+        self::assertSame(['teamid' => 5, 'ordinal' => 130], $snapshot[200000074]);
+        self::assertSame(['teamid' => 7, 'ordinal' => 190], $snapshot[200000075]);
+    }
+
+    public function testGetPreFaSnapshotUsesSeasonZeroWhenSettingIsMissing(): void
+    {
+        $stmt = $this->db->prepare("DELETE FROM `ibl_settings` WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $stmt->close();
+        $this->insertTestPlayer(200000076, 'DB Test PreFa No Setting', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000076, 0, 'offseason-prefa', 5, 130);
+
+        self::assertSame([200000076 => ['teamid' => 5, 'ordinal' => 130]], $this->repo->getPreFaSnapshot());
+    }
 }

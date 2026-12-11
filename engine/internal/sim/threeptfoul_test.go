@@ -121,8 +121,7 @@ func TestThreePtFourPointPlay(t *testing.T) {
 }
 
 // TestThreePtMissFoulShootsThree checks the missed-3 roll (94102-94150) over
-// the fixture seeds: fouled 3s shoot 3-FT trips, book no FGA, and never
-// follow a block, since a fouled miss credits no block.
+// the fixture seeds: fouled 3s shoot 3-FT trips and book no FGA.
 func TestThreePtMissFoulShootsThree(t *testing.T) {
 	trips := 0
 	forEachFixtureGame(t, andOneSplitSeeds, func(events []result.Event) {
@@ -135,9 +134,6 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 			if ok && prev.PlayerID == e.PlayerID && prev.ShotType == result.ShotThree &&
 				(prev.Kind == result.EventShotAttempt || prev.Kind == result.EventShotMiss) {
 				t.Errorf("3-FT trip by %d follows its own 3pt %v event: the fouled miss booked an FGA", e.PlayerID, prev.Kind)
-			}
-			if i > 1 && events[i-1].Kind == result.EventFoul && events[i-2].Kind == result.EventBlock {
-				t.Errorf("3-FT trip by %d follows a block: a fouled miss credited a block", e.PlayerID)
 			}
 		}
 	})
@@ -152,8 +148,7 @@ func TestThreePtMissFoulShootsThree(t *testing.T) {
 // the block roll forced to zero, which always blocks against the rated
 // defenders. A first pass finds the block roll's draw position; the second pass
 // forces that draw. It returns the result, the events, the draw log, and
-// whether the shot was blocked (a zero roll picks a blocker; a blocked three
-// that rolls a foul credits no EventBlock, so the event cannot say).
+// whether the block pick chose a blocker, worked out apart from the events.
 func blockedThreeReplay(t *testing.T, s uint64) (threePtResult, []result.Event, []rng.Draw, bool) {
 	t.Helper()
 	src := rng.New(s)
@@ -229,9 +224,10 @@ func TestThreePtBlockedMissRollsFoul(t *testing.T) {
 }
 
 // TestThreePtBlockedMissFoulVerdict pins what a firing roll does on a blocked
-// miss: the miss becomes a fouled three, shoots a 3-FT trip, and credits no
-// block. The pl-0009 capture holds no blocked record whose roll fires, so this
-// keeps the unblocked path's outcome on both paths.
+// miss: the miss becomes a fouled three, shoots a 3-FT trip, books no FGA, and
+// keeps its block. JSB credits the block before it rolls for the foul. In
+// recording rec-20261210-2324, day 1, game 2, player 2978 blocks a three that
+// is then fouled, and JSB's box score gives that player the block.
 func TestThreePtBlockedMissFoulVerdict(t *testing.T) {
 	for s := uint64(1); s <= 200000; s++ {
 		res, events, draws, blocked := blockedThreeReplay(t, s)
@@ -241,14 +237,19 @@ func TestThreePtBlockedMissFoulVerdict(t *testing.T) {
 		if !foulDrawAfterBlock(draws) {
 			t.Fatalf("fouled blocked miss (seed %d) drew no foul roll after the block", s)
 		}
-		trips := 0
+		trips, blocks := 0, 0
 		for _, e := range events {
 			switch {
 			case e.Kind == result.EventBlock:
-				t.Errorf("fouled blocked miss (seed %d) credited a block", s)
+				blocks++
+			case e.Kind == result.EventShotAttempt:
+				t.Errorf("fouled blocked miss (seed %d) booked an FGA", s)
 			case e.Kind == result.EventFreeThrow && e.FTAttempts == 3:
 				trips++
 			}
+		}
+		if blocks != 1 {
+			t.Errorf("fouled blocked miss (seed %d) credited %d blocks, want 1", s, blocks)
 		}
 		if trips != 1 {
 			t.Errorf("fouled blocked miss (seed %d) shot %d 3-FT trips, want 1", s, trips)

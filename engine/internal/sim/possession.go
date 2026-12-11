@@ -503,8 +503,16 @@ func (gs *gameState) emitFoul(defense *teamState, defender onCourt, site result.
 // free-throw attempts for the shooter, scoring each make. It emits the foul and
 // free-throw events (the latter carrying FTAttempts/FTMade so aggregateBoxes can
 // reconstruct GamePF/GameFTA/GameFTM); only the live score is mutated here.
+//
+// JSB reads the shooter's player record at each attempt, after the foul's
+// substitution sweep has settled energy (parity row pl-0019). The shooter
+// argument was copied before that sweep, so its energy is refreshed here. This
+// also covers a shooter the sweep just benched, who still shoots.
 func (gs *gameState) freeThrows(offense, defense *teamState, shooter, defender onCourt, n, periodIdx int, site result.FoulSite) {
 	gs.emitFoul(defense, defender, site) // resolveFoulAt tallied the foul before the sweep
+	if live, ok := offense.energy[shooter.PID]; ok {
+		shooter.energy = int(live)
+	}
 	made, lastMissed := shootFreeThrowsLast(shooter, n, gs.rng)
 	gs.ftMissRebound = lastMissed
 	offense.addPeriodPoints(periodIdx, made)

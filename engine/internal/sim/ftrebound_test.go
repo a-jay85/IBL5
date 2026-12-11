@@ -107,3 +107,32 @@ func TestFTReboundDrawOrder(t *testing.T) {
 		t.Errorf("second ftRebound for the same foul drew or moved the trip")
 	}
 }
+
+// TestFreeThrowsUseEnergyAfterSweep checks that free throws use the shooter's
+// energy as the foul's substitution sweep left it, not the copy taken before
+// the sweep. It repeats the recorded miss: a value of 876 and a roll of 873,
+// which goes in at 310 energy and misses at -74, with the shooter already on
+// the bench.
+func TestFreeThrowsUseEnergyAfterSweep(t *testing.T) {
+	b := richBundle()
+	for _, c := range []struct {
+		live float64
+		made int
+	}{{310, 1}, {-74, 0}} {
+		offense := newTeamState(b.Players, 7, false)
+		defense := newTeamState(b.Players, 3, true)
+		shooter := offense.players[0]
+		shooter.Composites, shooter.D68, shooter.energy = true, 876, 310
+		offense.energy[shooter.PID] = c.live
+		offense.players = offense.players[1:]
+		r, err := rng.NewReplay([]int{28606, 100, 200})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gs := &gameState{rng: r, period: 1, clock: 116}
+		gs.freeThrows(offense, defense, shooter, defense.players[0], 1, 0, 0)
+		if got := gs.events[len(gs.events)-1].FTMade; got != c.made {
+			t.Errorf("energy %v: made %d, want %d", c.live, got, c.made)
+		}
+	}
+}

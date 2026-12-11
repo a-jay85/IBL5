@@ -225,9 +225,11 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	}
 	practice := newPractice(saved.Players, backup.PracticeRatings(players))
 	practice.confidence = newConfidence(players)
+	practice.realLifeGames = realLifeGames(players)
 	practice.restore(left)
 	left.sitOut(players)
 	practice.confidence.apply(players)
+	left.comeBack(players)
 	b, err := backup.ToBundle(players, sched, opts)
 	if err != nil {
 		return err
@@ -357,6 +359,10 @@ type practiceState struct {
 	Ratings map[int]int `json:"ratings"` // injury rating by PID
 
 	Confidence map[int]confidenceLine `json:"confidence,omitempty"` // by PID
+
+	// Conditioning is the roll of each player who healed on the last league
+	// date, by PID.
+	Conditioning map[int]int `json:"conditioning,omitempty"`
 }
 
 // sitOut gives each player the games he still has to miss, so a player hurt on
@@ -369,6 +375,22 @@ func (st practiceState) sitOut(players []backup.PlrPlayer) {
 			games = players[i].InjuryGames
 		}
 		players[i].InjuryGames = max(games-st.Healed, 0)
+	}
+}
+
+// comeBack gives each player the conditioning the last league date left:
+// 100, or the roll of a player who healed on that date (FUN_00443d20). The
+// player's projected rates use it until the next league date ends. A st with
+// no league date behind it changes nothing.
+func (st practiceState) comeBack(players []backup.PlrPlayer) {
+	if st.Healed == 0 {
+		return
+	}
+	for i := range players {
+		players[i].Conditioning = 100
+		if c, ok := st.Conditioning[players[i].PID]; ok {
+			players[i].Conditioning = c
+		}
 	}
 }
 
@@ -499,7 +521,10 @@ type practice struct {
 	ratings map[int]int // injury rating by PID
 	healed  int         // games healed by the last run
 
-	confidence confidence // JSB's post-game confidence rows
+	realLifeGames map[int]int // real-life games played by PID
+
+	confidence   confidence  // JSB's post-game confidence rows
+	conditioning map[int]int // the last league date's conditioning rolls, by PID
 }
 
 func newPractice(players []bundle.Player, ratings map[int]int) *practice {
@@ -508,9 +533,18 @@ func newPractice(players []bundle.Player, ratings map[int]int) *practice {
 	return pr
 }
 
+// realLifeGames gives each player's real-life games played, by PID.
+func realLifeGames(players []backup.PlrPlayer) map[int]int {
+	games := make(map[int]int, len(players))
+	for _, p := range players {
+		games[p.PID] = p.RealLifeGP
+	}
+	return games
+}
+
 // state is what the next day needs from pr.
 func (pr *practice) state() practiceState {
-	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings, Confidence: pr.confidence.state()}
+	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings, Confidence: pr.confidence.state(), Conditioning: pr.conditioning}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 {
 			st.Games[p.PID] = p.InjuryGames
@@ -522,6 +556,7 @@ func (pr *practice) state() practiceState {
 // restore puts back what the day before left. A zero st changes nothing.
 func (pr *practice) restore(st practiceState) {
 	pr.healed = st.Healed
+	pr.conditioning = st.Conditioning
 	maps.Copy(pr.ratings, st.Ratings)
 	pr.confidence.restore(st.Confidence)
 	for i := range pr.players {
@@ -553,12 +588,13 @@ func (pr *practice) addGame(gr result.GameResult) {
 }
 
 // condition rolls the conditioning of each player whose injury heals on this
-// date. Only the draws matter here: the replay does not model the condition.
+// date. JSB puts everyone else back to 100 on the same date, so the rolls of
+// the date before are dropped.
 func (pr *practice) condition(heal int, r *rng.RNG) {
-	games, most := pr.confidence.games()
+	pr.conditioning = map[int]int{}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 && p.InjuryGames == heal {
-			sim.ConditioningRoll(games[p.PID], most, r)
+			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], backup.JSBSeasonGames, r)
 		}
 	}
 }
@@ -620,18 +656,6 @@ func (c confidence) state() map[int]confidenceLine {
 		}
 	}
 	return st
-}
-
-// games gives each player's season games and the most any player has.
-func (c confidence) games() (byPID map[int]int, most int) {
-	byPID = map[int]int{}
-	for _, team := range c {
-		for _, p := range team {
-			byPID[p.pid] = p.row.Games
-			most = max(most, p.row.Games)
-		}
-	}
-	return byPID, most
 }
 
 func (c confidence) restore(st map[int]confidenceLine) {

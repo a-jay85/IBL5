@@ -135,7 +135,7 @@ if grep -qiE '^[[:space:]]*No manual testing needed' <<< "$content"; then
 fi
 
 # Well-formed case 2: structured checkbox rows (real manual testing, correctly HELD).
-# These rows are already the right shape; the predicate returns HELD as intended.
+# These rows are already the right shape. The predicate holds on any unchecked box and clears when every harness-shaped row is ticked (backlog#2332).
 if grep -qE '^[[:space:]]*- \[[ x]\]' <<< "$content"; then
     echo "check-pr-manual-testing: checkbox rows present — section is well-formed ($LABEL)"
     exit 0

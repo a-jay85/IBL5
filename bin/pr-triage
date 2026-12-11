@@ -329,6 +329,50 @@ CARD_E2E_REPORT_AUTHOR="github-actions[bot]"
 CARD_FAIL=0
 card_unknown() { echo "$1: unknown (fetch failed)"; CARD_FAIL=1; }
 
+# card_fresh_visual <head-sha> <url>...: print the Pages links built for this head, one
+# space apart. A gallery URL's first path segment is its key: the PR head on a refresh or
+# agent-shots run, the test-merge commit (parents: base, head) on a pull_request run
+# (ADR-0182). A link with no SHA key passes. A key that resolves to another head, or that
+# will not resolve, is dropped, so the card never offers a link to an older commit.
+card_fresh_visual() {
+    local head="$1" url key kept=""
+    local -A ok=()
+    shift
+    for url in "$@"; do
+        key="${url#https://a-jay85.github.io/IBL5/}"; key="${key%%[/#?]*}"
+        if [[ "$key" =~ ^[0-9a-f]{7,40}$ ]] && [[ "$head" != "$key"* ]]; then
+            if [ -z "${ok[$key]+x}" ]; then
+                ok[$key]=0
+                if [ "${#key}" -eq 40 ] && $GH_API_CMD "repos/$SLUG/git/commits/$key" 2>/dev/null \
+                    | jq -e --arg h "$head" '(.parents | length) == 2 and .parents[1].sha == $h' >/dev/null 2>&1; then
+                    ok[$key]=1
+                fi
+            fi
+            [ "${ok[$key]}" = 1 ] || continue
+        fi
+        kept="${kept:+$kept }$url"
+    done
+    printf '%s\n' "$kept"
+}
+
+# card_ui_verdict <check-runs-json>: print "ui-verdict: <v>". <v> is the human-signoff UI
+# verdict from the annotation the evaluate job writes ("This PR changes the UI (<v>)").
+# "none" when the newest human-signoff run is not a finished failure. "unreadable" when
+# the run failed but no single known verdict can be read; the gadget then keeps the
+# owner's sign-off cell (fail closed).
+card_ui_verdict() {
+    local runs="$1" id st concl ann v
+    read -r id st concl <<< "$(jq -r '[.check_runs[]? | select(.name == "human-signoff")] | sort_by(.started_at // "") | (last // {}) | [((.id // 0) | tostring), (.status // "-"), (.conclusion // "-")] | join(" ")' <<< "$runs" 2>/dev/null)"
+    if [ "$st" != completed ] || [ "$concl" != failure ]; then echo "ui-verdict: none"; return 0; fi
+    if [ "${id:-0}" = 0 ]; then echo "ui-verdict: unreadable"; return 0; fi
+    ann="$($GH_API_CMD "repos/$SLUG/check-runs/$id/annotations" 2>/dev/null)" || { echo "ui-verdict: unreadable"; return 0; }
+    v="$(jq -r '[.[]? | .message // "" | capture("This PR changes the UI \\((?<v>[a-z-]+)\\)").v] | unique | if length == 1 then .[0] else "" end' <<< "$ann" 2>/dev/null)" || v=""
+    case "$v" in
+        ui-paths|ui-vr|vr-missing|ui-unknown) echo "ui-verdict: $v" ;;
+        *) echo "ui-verdict: unreadable" ;;
+    esac
+}
+
 # card_failing_tests — prints the `failing-tests:` card line. Reads the caller's
 # (card_main) `real`, `red_jobs` and `comments` through bash dynamic scope. A missing
 # report or a failed log fetch is an entry on the line, never card_unknown: the merge
@@ -489,6 +533,7 @@ card_main() {
     local n="$1"
     local owner="${SLUG%%/*}" repo="${SLUG##*/}"
     local view="" sha="" branch="" body="" cr="" st="" comments="" raw="" trusted=""
+    local -a vurls=()
     local view_ok=1 line
 
     view="$("$GH_CMD" pr view "$n" --json number,title,body,labels,mergeStateStatus,mergeable,headRefOid,headRefName,files,additions,deletions,autoMergeRequest 2>/dev/null)" || view_ok=0
@@ -549,8 +594,10 @@ card_main() {
         done < <(jq -r '.[] | select(.st != "pass") | [.st, .name, (.link // "")] | @tsv' <<< "$ci")
         ci_printed=1
         echo "ci: pass=$np fail=$nf pending=$npend real-failures: ${real:-none} | owner-gates: ${gates:-none}"
+        card_ui_verdict "$cr"
     else
         card_unknown ci
+        echo "ui-verdict: unreadable"
     fi
 
     # --- threads: unresolved AND not outdated ---
@@ -626,6 +673,8 @@ card_main() {
             | grep -oE 'https://a-jay85\.github\.io/IBL5/[^[:space:])>"`]*' \
             | sed -E 's/[.,;:!?]+$//' | sort -u | tr '\n' ' ' || true)"
         urls="${urls% }"
+        read -r -a vurls <<< "$urls"
+        urls="$(card_fresh_visual "$sha" ${vurls[@]+"${vurls[@]}"})"
         echo "visual: ${urls:-none}"
         if [ "$ci_printed" = 1 ]; then card_failing_tests; fi
     else

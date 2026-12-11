@@ -8,7 +8,6 @@ use PHPUnit\Framework\TestCase;
 
 final class FaDemandsPageGuardTest extends TestCase
 {
-    // Docs gate note: adding a dead ibl5/no-such-file.php path to the runbook subsection makes bin/check-docs fail.
     private string $src;
 
     protected function setUp(): void

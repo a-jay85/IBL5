@@ -1,6 +1,6 @@
 ---
 description: ADR-0191. CI pulls Docker Hub images only through a GHCR mirror (ghcr.io/a-jay85/mirror), kept fresh by mirror-ci-images.yml and enforced by bin/check-ci-image-registry.
-last_verified: 2026-10-10
+last_verified: 2026-12-10
 ---
 
 # ADR-0191: Mirror CI's Docker Hub images to GHCR
@@ -15,6 +15,10 @@ On 2026-10-09 around 14:35 PDT a wave of CI runs failed in "Initialize container
 ## Decision
 
 `.github/ci-image-mirror.txt` lists every Docker Hub ref CI uses. `bin/ci-image-mirror` copies each one to `ghcr.io/a-jay85/mirror/<name>:<tag>` with `docker buildx imagetools create`, which keeps every platform. `.github/workflows/mirror-ci-images.yml` runs it weekly, on manual dispatch, and on master pushes that change the manifest or the tool. It is also a reusable workflow. Each consumer workflow calls it with `only-missing` from a `mirror-ready` job, and its service jobs `need` that job, so a missing or deleted mirror is recreated before the first pull. Only the mirror job holds `packages: write`. Consumers log in with a `packages: read` token, so the design works whether the packages are public or private. `Dockerfile` takes its base images from `ARG`s whose defaults stay on Docker Hub, and CI passes the mirror refs as build-args. `bin/check-ci-image-registry` runs in `tests.yml` and fails a PR that adds a Docker Hub ref to the CI surface, a mirror service job without `mirror-ready` or `credentials:`, or a caller of a mirror-dependent reusable workflow without `packages: write`.
+
+## Addendum — PHP base image pinned (2026-12-10) <!-- slop-ok -->
+
+The Context above names `php:8.5-apache` as a Dockerfile base image. Today the tag is `php:8.5.12-apache`, pinned for reproducible builds by #3392.
 
 ## Alternatives Considered
 

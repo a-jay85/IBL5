@@ -30,7 +30,6 @@ LABELS=(
   '**What changed:**'
   '**Why:**'
   '**Watch:**'
-  '**Touches:**'
   '**Machine-authored fixes:**'
 )
 
@@ -315,11 +314,13 @@ fi
 # Step 11: carry-forward extraction — precondition of SKIP.
 # Mirrors bin/digest-dm-build's _digest_labels: start after `### Merge digest`, stop at the
 # next heading OR at a horizontal rule (`---`, the terminator both sticky writers emit).
+# Stickies posted before the Touches row was dropped still carry it; skip that row.
 DIGEST_BLOCK="$(printf '%s\n' "$BODY" | awk '
   { sub(/[[:space:]]*$/, "") }
   /^### Merge digest[[:space:]]*$/ { in_digest=1; next }
   in_digest && /^#+ /              { exit }
   in_digest && /^---$/             { exit }
+  in_digest && /^\*\*Touches:\*\*/ { next }
   in_digest && $0 != ""            { print }
 ' 2>/dev/null)" || run "prior-digest-unparseable"
 
@@ -335,10 +336,10 @@ if [ "$n" -eq 1 ] && [ -z "${DIGEST_ARRAY[0]:-}" ]; then
   run "prior-digest-unparseable"
 fi
 
-[ "$n" -eq 5 ] || run "prior-digest-unparseable"
+[ "$n" -eq 4 ] || run "prior-digest-unparseable"
 
 i=0
-while [ "$i" -lt 5 ]; do
+while [ "$i" -lt 4 ]; do
   label="${LABELS[$i]}"
   if [ "${DIGEST_ARRAY[$i]:0:${#label}}" != "$label" ]; then
     run "prior-digest-unparseable"

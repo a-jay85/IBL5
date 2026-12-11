@@ -255,6 +255,7 @@ jobs:
       fingerprint: ${{ steps.eval.outputs.fingerprint }}
       comment_body: ${{ steps.eval.outputs.comment_body }}
       approved_at: ${{ steps.eval.outputs.approved_at }}
+      stale_record: ${{ steps.eval.outputs.stale_record }}
     steps:
       # Check out the PR HEAD (not the default refs/pull/N/merge), shallow. The
       # eval step deepens history only for a UI PR holding the label, so the
@@ -351,16 +352,17 @@ jobs:
 
           # The gallery wait can run for many minutes, so the payload's LABELS
           # and HEAD_SHA may be stale by now. Re-read the live PR once. A moved
-          # head posts no verdict for the old head (superseded is red and
-          # writes nothing). A failed read holds with no labels.
+          # head posts no status for the old head (superseded is red). Only
+          # the approving run still records the diff at its label-time head.
+          # A failed read holds with no labels.
           LIVE_RC=0
+          STALE_HEAD=0
           LIVE_LABELS=$(ui_live_pr_state "$HEAD_SHA" ui_fetch_pr_gh) || LIVE_RC=$?
           case "$LIVE_RC" in
             0) LABELS="$LIVE_LABELS" ;;
             3)
-              echo "Head moved off $HEAD_SHA during the wait; no verdict for the old head"
-              echo "verdict=superseded" >> "$GITHUB_OUTPUT"
-              exit 0 ;;
+              echo "Head moved off $HEAD_SHA during the wait; no status for the old head"
+              STALE_HEAD=1 ;;
             *)
               echo "::warning::could not re-read the live PR; holding with no labels"
               UI_VERDICT=ui-unknown
@@ -396,6 +398,19 @@ jobs:
           fi
 
           hs_eval_approval "$ACTION" "$EVENT_LABEL" "$UI_VERDICT" "$LABELS" "$FP" "$COMMENTS" || true
+
+          # A head that moved during the wait gets no status, no label change
+          # and no drop. The approving run still records the diff it approved,
+          # so an update-branch merge keeps the label (ADR-0062 Update 2026-12-11).
+          STALE_RECORD=false
+          if [ "$STALE_HEAD" = 1 ]; then
+            HS_VERDICT=$(hs_stale_head_verdict "$HS_VERDICT" "$FP")
+            if [ "$HS_VERDICT" != record ]; then
+              echo "verdict=superseded" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            STALE_RECORD=true
+          fi
 
           # A push seconds after the label (an update-branch merge) can read
           # comments before the approving run posts its record. When the newest
@@ -437,9 +452,12 @@ jobs:
             record) BODY=$(hs_record_comment_body "$FP" "$HEAD_SHA") ;;
             drop) BODY=$(hs_drop_comment_body "$HS_DROP_REASON" "$HEAD_SHA") ;;
           esac
+          OUT_VERDICT="$HS_VERDICT"
+          if [ "$STALE_RECORD" = true ]; then OUT_VERDICT=superseded; fi
           delim="HS_BODY_$(openssl rand -hex 12)"
           {
-            echo "verdict=$HS_VERDICT"
+            echo "verdict=$OUT_VERDICT"
+            echo "stale_record=$STALE_RECORD"
             echo "gate_red=${HS_GATE_RED:-}"
             echo "reason=$HS_DROP_REASON"
             echo "fingerprint=$FP"
@@ -604,10 +622,10 @@ jobs:
   human-approved-fingerprint:
     name: human-approved fingerprint
     needs: human-signoff
-    # Runs only when the gate asked for a write: record on approval, or drop.
+    # Runs only when the gate asked for a write: record on approval (also from a stale head), or drop.
     # A cancelled gate was superseded by a newer run, which owns the write.
     # !cancelled() so a cancelled run skips this job even if its gate finished.
-    if: ${{ !cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+    if: ${{ !cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -639,7 +657,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ needs.human-signoff.outputs.pr }}
-          VERDICT: ${{ needs.human-signoff.outputs.verdict }}
+          VERDICT: ${{ (needs.human-signoff.outputs.verdict == 'superseded' && needs.human-signoff.outputs.stale_record == 'true') && 'record' || needs.human-signoff.outputs.verdict }}
           BODY: ${{ needs.human-signoff.outputs.comment_body }}
           APPROVED_AT: ${{ needs.human-signoff.outputs.approved_at }}
           REASON: ${{ needs.human-signoff.outputs.reason }}

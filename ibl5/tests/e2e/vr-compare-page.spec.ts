@@ -208,3 +208,41 @@ test('E10: a shot wider than the viewport shrinks to fit', async ({ page }) => {
     await expect(page.locator(id)).toHaveJSProperty('offsetWidth', 351);
   }
 });
+
+// Touch goes through CDP so Chromium runs its real gesture detection: a vertical
+// swipe becomes a page scroll and the page gets pointercancel.
+type TouchStep = { x: number; y: number };
+async function touchSwipe(page: Page, from: TouchStep, to: TouchStep, steps = 10): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type: 'touchStart' | 'touchMove' | 'touchEnd', p?: TouchStep) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: p === undefined ? [] : [{ x: p.x, y: p.y }] });
+  await send('touchStart', from);
+  for (let i = 1; i <= steps; i++) {
+    await send('touchMove', { x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps });
+  }
+  await send('touchEnd');
+  await cdp.detach();
+}
+
+test.describe('touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 200 } });
+
+  test('E11: a vertical touch swipe scrolls the page and leaves the divider alone', async ({ page }) => {
+    await open(page, '?shot=changed%2Ftaller.1');
+    const box = await stageBox(page);
+    const x = box.x + 60;
+    await touchSwipe(page, { x, y: 180 }, { x, y: 40 });
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    await expect(page.locator('#vr-pos')).toHaveValue('50');
+    await expect(page.locator('#vr-after')).toHaveCSS('clip-path', clipAt(50));
+  });
+
+  test('E12: a sideways touch drag still moves the divider', async ({ page }) => {
+    await open(page, '?shot=changed%2Ftaller.1');
+    const box = await stageBox(page);
+    const y = box.y + 50;
+    await touchSwipe(page, { x: box.x + box.width * 0.25, y }, { x: box.x + box.width * 0.75, y });
+    await expect(page.locator('#vr-pos')).toHaveValue('75');
+    await expect(page.locator('#vr-after')).toHaveCSS('clip-path', clipAt(75));
+  });
+});

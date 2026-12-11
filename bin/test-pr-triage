@@ -1753,6 +1753,13 @@ k_fixture 374 "$(printf 'See `https://a-jay85.github.io/IBL5/visual-review/x.png
 run_triage "$FIX" --card 374
 assert_match  "card_visual_url_trailing_chars" '^visual: https://a-jay85\.github\.io/IBL5/visual-review/x\.png https://a-jay85\.github\.io/IBL5/visual-review/y\.png$' "$OUT"
 
+# card_visual_skips_compare_page: the drag-slider page is no screenshot, so it never
+# reaches the visual: line (the gadget would ask for a description of it).
+k_fixture 377 "$(printf '[x](https://a-jay85.github.io/IBL5/abc/visual-review/changed/x.1.side.png)\n[Open the before/after drag slider](https://a-jay85.github.io/IBL5/abc/visual-review/compare.html?shot=changed%%2Fx.1)\n')"
+jq -n '[{author_association:"NONE",body:"<a href=\"https://a-jay85.github.io/IBL5/abc/visual-review/compare.html?shot=manual-rows%2Fy\"><picture>"}]' > "$FIX/comments-377.json"
+run_triage "$FIX" --card 377
+assert_match  "card_visual_skips_compare_page" '^visual: https://a-jay85\.github\.io/IBL5/abc/visual-review/changed/x\.1\.side\.png$' "$OUT"
+
 # card_failing_tests_dedup: tests.yml prints each ✘ line again in its summary block.
 k_fixture 375
 kf_checks 375 "PHPUnit=failure=7095"

@@ -1,6 +1,6 @@
 ---
 description: Alerts once per new dirty state of the main checkout from the wt-sync tick and captures a forensic snapshot, because the writer behind the 2026-10-05 drift left too little evidence to name.
-last_verified: 2026-10-10
+last_verified: 2026-12-10
 ---
 
 # ADR-0193: Alert on a dirty main checkout and capture forensics before fixing a writer

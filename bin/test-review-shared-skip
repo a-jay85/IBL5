@@ -220,7 +220,7 @@ end_case no-verdict-comment
 begin_case
 fixture2="$SCRATCH/fix2.json"
 cat > "$fixture2" << 'JSON'
-{"comments": [{"body": "<!-- pr-ready-verdict -->\nSome body without tree line\n### Merge digest\n**What changed:** x\n**Why:** y\n**Watch:** z\n**Touches:** a\n**Machine-authored fixes:** b"}], "headRefName": "pr-branch"}
+{"comments": [{"body": "<!-- pr-ready-verdict -->\nSome body without tree line\n### Merge digest\n**What changed:** x\n**Why:** y\n**Watch:** z\n**Machine-authored fixes:** b"}], "headRefName": "pr-branch"}
 JSON
 OUT2="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture2" bash "$SKIP_SCRIPT" 9999 "")"
 STATUS2=$?
@@ -243,7 +243,6 @@ BODY3="$(printf '%s\n' \
     "**What changed:** desc" \
     "**Why:** reason" \
     "**Watch:** nothing" \
-    "**Touches:** test.txt" \
     "**Machine-authored fixes:** none" \
     "### Verdict" \
     "READY" \
@@ -262,7 +261,7 @@ want "SKIP-REVIEW contains tree sha" "$LAST3" "$TREE"
 # Carry-forward files must exist after SKIP.
 [ -f "/tmp/pr-ready-digest-lines-9999.txt" ] || fail "case 3: digest-lines file not written"
 DLINE_COUNT="$(wc -l < /tmp/pr-ready-digest-lines-9999.txt | tr -d ' ')"
-[ "$DLINE_COUNT" -eq 5 ] || fail "case 3: digest-lines file has $DLINE_COUNT lines, want 5"
+[ "$DLINE_COUNT" -eq 4 ] || fail "case 3: digest-lines file has $DLINE_COUNT lines, want 4"
 [ -s "/tmp/pr-ready-prior-verdict-9999.md" ] || fail "case 3: prior-verdict file missing or empty"
 end_case tree-equal-no-conflicts
 
@@ -277,7 +276,6 @@ BODY4="$(printf '%s\n' \
     "**What changed:** desc" \
     "**Why:** reason" \
     "**Watch:** nothing" \
-    "**Touches:** test.txt" \
     "**Machine-authored fixes:** none" \
     "### Verdict" \
     "READY" \
@@ -431,7 +429,6 @@ BODY10b="$(printf '%s\n' \
     "**What changed:** desc" \
     "**Why:** reason" \
     "**Watch:** nothing" \
-    "**Touches:** test.txt" \
     "READY" \
     "<!-- pr-ready-verdict -->")"
 BODY10b_JSON="$(printf '%s' "$BODY10b" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
@@ -608,8 +605,10 @@ _real_case real-sticky-skip "$TREE" "SKIP-REVIEW $TREE"
 begin_case
 DL_FILE="/tmp/pr-ready-digest-lines-9999.txt"
 PV_FILE="/tmp/pr-ready-prior-verdict-9999.md"
-[ "$(wc -l < "$DL_FILE" | tr -d ' ')" -eq 5 ] || fail "real-sticky-skip: digest file is not 5 lines"
+[ "$(wc -l < "$DL_FILE" | tr -d ' ')" -eq 4 ] || fail "real-sticky-skip: digest file is not 4 lines"
 grep -qF '**What changed:**' "$DL_FILE" || fail "real-sticky-skip: digest file lacks **What changed:**"
+# The fixture predates the removal of the Touches row; the carried lines leave it out.
+grep -qF '**Touches:**' "$DL_FILE" && fail "real-sticky-skip: digest file kept the dropped Touches row"
 grep -qE 'REVIEW-COVERAGE|Reviewed tree' "$DL_FILE" \
     && fail "real-sticky-skip: digest file collected audit-trail lines"
 REAL_SKIP_BODY="$(jq -r '[.comments[] | select(.body|contains("<!-- pr-ready-verdict -->"))][0].body' \
@@ -672,12 +671,12 @@ _real_case real-sticky-two-markers "$TREE" "RUN-REVIEW multiple-sticky-comments"
 [ "$(jq '.comments | length' "$SCRATCH/real-sticky-two-markers.json")" -eq 2 ] \
     || fail "real-sticky-two-markers: fixture no longer has two comments"  # case-ok: fixture sanity guard between _real_case calls
 
-# Step 11 admits exactly five labels then a rule.
+# Step 11 admits exactly four labels then a rule.
 _real_case real-sticky-digest-rule-missing "$TREE" "RUN-REVIEW prior-digest-unparseable" \
     "body.replace('\n---\n', '\n')"
-_real_case real-sticky-digest-four-labels "$TREE" "RUN-REVIEW prior-digest-unparseable" \
+_real_case real-sticky-digest-three-labels "$TREE" "RUN-REVIEW prior-digest-unparseable" \
     "'\n'.join(l for l in body.split('\n') if not l.startswith('**Watch:**'))"
-_real_case real-sticky-digest-sixth-label "$TREE" "RUN-REVIEW prior-digest-unparseable" \
+_real_case real-sticky-digest-fifth-label "$TREE" "RUN-REVIEW prior-digest-unparseable" \
     "body.replace('\n---\n', '\n**Extra:** x\n---\n')"
 
 # line1-not-ready-still-skips: the /pr-ready line-1 path never reads the verdict word.
@@ -688,7 +687,6 @@ BODY_L1NR="$(printf '%s\n' \
     "**What changed:** desc" \
     "**Why:** reason" \
     "**Watch:** nothing" \
-    "**Touches:** test.txt" \
     "**Machine-authored fixes:** none" \
     "### Verdict" \
     "NOT READY" \
@@ -776,10 +774,10 @@ grep -qF 'head -1 <<< "$BODY" | grep -m1 -oE' "$RO_SCRIPT" \
 end_case review-owed-unwidened-pin
 
 # --- post-plan Step 6 layout: audit trail below a horizontal rule -----------------------
-# The post-plan sticky closes the five digest labels with a blank line and `---`, then the
+# The post-plan sticky closes the four digest labels with a blank line and `---`, then the
 # Audit trail block. The digest extraction must stop at the `---`, or the rule and the
 # `<details>` lines would count as digest lines and the carry-forward would never fire.
-# _mk_postplan_body <sixth-label-line-or-empty>  -> body on stdout.
+# _mk_postplan_body <fifth-label-line-or-empty>  -> body on stdout.
 _mk_postplan_body() {
     printf '%s\n' \
         "**READY** — 2026-10-01 00:00:00 UTC" \
@@ -790,7 +788,6 @@ _mk_postplan_body() {
         "**What changed:** desc" \
         "**Why:** reason" \
         "**Watch:** nothing" \
-        "**Touches:** test.txt" \
         "**Machine-authored fixes:** none"
     [ -n "${1:-}" ] && printf '%s\n' "$1"
     printf '%s\n' \
@@ -808,7 +805,7 @@ _mk_postplan_body() {
         "READY" \
         "<!-- pr-ready-verdict -->"
 }
-_mk_postplan_fixture() {  # $1 = out path, $2 = optional sixth-label line
+_mk_postplan_fixture() {  # $1 = out path, $2 = optional fifth-label line
     local bj
     bj="$(_mk_postplan_body "${2:-}" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
     printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$bj" > "$1"
@@ -824,7 +821,7 @@ want "postplan-layout SKIP-REVIEW" "$RS_LAST" "SKIP-REVIEW"
 want "postplan-layout SKIP-REVIEW tree" "$RS_LAST" "$TREE"
 [ -f "/tmp/pr-ready-digest-lines-9999.txt" ] || fail "postplan-layout-skip: digest-lines file not written"
 PP_DLINES="$(wc -l < /tmp/pr-ready-digest-lines-9999.txt | tr -d ' ')"
-[ "$PP_DLINES" -eq 5 ] || fail "postplan-layout-skip: digest-lines file has $PP_DLINES lines, want 5"
+[ "$PP_DLINES" -eq 4 ] || fail "postplan-layout-skip: digest-lines file has $PP_DLINES lines, want 4"
 end_case postplan-layout-skip
 
 begin_case
@@ -832,9 +829,9 @@ rm -f "/tmp/pr-ready-digest-lines-9999.txt" "/tmp/pr-ready-prior-verdict-9999.md
 PP_FIX6="$SCRATCH/fix-postplan-6.json"
 _mk_postplan_fixture "$PP_FIX6" "**Extra:** x"
 _run_skip "$PP_FIX6"
-[ "$RS_STATUS" -eq 0 ] || fail "postplan-layout-sixth-label: exit status was $RS_STATUS, want 0"
-want "postplan-layout sixth label" "$RS_LAST" "RUN-REVIEW prior-digest-unparseable"
-end_case postplan-layout-sixth-label
+[ "$RS_STATUS" -eq 0 ] || fail "postplan-layout-fifth-label: exit status was $RS_STATUS, want 0"
+want "postplan-layout fifth label" "$RS_LAST" "RUN-REVIEW prior-digest-unparseable"
+end_case postplan-layout-fifth-label
 
 # Mutation: delete the horizontal-rule stop. The post-plan fixture that SKIPs above must now
 # fail closed, proving the postplan-layout-skip case depends on that line.

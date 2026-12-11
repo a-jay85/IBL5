@@ -14,6 +14,14 @@ class PlrParseResult
     /** @var list<string> */
     public array $messages = [];
 
+    /** @var list<string> */
+    public array $errors = [];
+
+    public function addError(string $message): void
+    {
+        $this->errors[] = $message;
+    }
+
     public function addMessage(string $message): void
     {
         $this->messages[] = $message;

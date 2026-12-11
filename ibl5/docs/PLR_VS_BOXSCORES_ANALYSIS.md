@@ -1,6 +1,6 @@
 ---
 description: Analysis comparing PLR snapshots against boxscore tables.
-last_verified: 2026-10-10
+last_verified: 2026-12-10
 ---
 
 # PLR Snapshots vs Box Scores: Data Accuracy Analysis
@@ -23,23 +23,23 @@ The PLR `stats_*` fields in the `finals` phase represent **complete regular seas
 
 | PLR Column | Box Score Aggregate | Notes |
 |-----------|-------------------|-------|
-| `stats_gm` | `SUM(CASE WHEN gameMIN > 0 THEN 1 ELSE 0 END)` | PLR counts only games with minutes played |
-| `stats_fgm` | `SUM(game2GM + game3GM)` | PLR FGM = total FG (2PT + 3PT combined) |
-| `stats_fga` | `SUM(game2GA + game3GA)` | PLR FGA = total FGA (2PT + 3PT combined) |
-| `stats_3gm` | `SUM(game3GM)` | Direct match |
-| `stats_ftm` | `SUM(gameFTM)` | Direct match |
+| `stats_gm` | `SUM(CASE WHEN game_min > 0 THEN 1 ELSE 0 END)` | PLR counts only games with minutes played |
+| `stats_fgm` | `SUM(game_2gm + game_3gm)` | PLR FGM = total FG (2PT + 3PT combined) |
+| `stats_fga` | `SUM(game_2ga + game_3ga)` | PLR FGA = total FGA (2PT + 3PT combined) |
+| `stats_3gm` | `SUM(game_3gm)` | Direct match |
+| `stats_ftm` | `SUM(game_ftm)` | Direct match |
 | `stats_pts` | `SUM(calc_points)` | Direct match |
-| `stats_reb` | `SUM(gameORB + gameDRB)` | Direct match |
-| `stats_min` | `SUM(gameMIN)` | Direct match |
+| `stats_reb` | `SUM(game_orb + game_drb)` | Direct match |
+| `stats_min` | `SUM(game_min)` | Direct match |
 | All others | Direct SUM of corresponding column | Direct match |
 
 ### Box Score Filters Required
 
 ```sql
 WHERE game_type = 1                          -- Regular season only
-  AND teamID NOT IN (40, 41, 50, 51)         -- Exclude All-Star & Rookie/Sophomore
-  AND visitorTID NOT IN (40, 41, 50, 51)
-  AND homeTID NOT IN (40, 41, 50, 51)
+  AND teamid NOT IN (40, 41, 50, 51)         -- Exclude All-Star & Rookie/Sophomore
+  AND visitor_teamid NOT IN (40, 41, 50, 51)
+  AND home_teamid NOT IN (40, 41, 50, 51)
 ```
 
 **Why these filters matter:**
@@ -51,7 +51,7 @@ WHERE game_type = 1                          -- Regular season only
 
 ### Zero-Minute Entries
 
-Box scores contain ~3,400 zero-minute entries per season (players on the roster who didn't play). PLR `stats_gm` does **not** count these. Use `SUM(CASE WHEN gameMIN > 0 THEN 1 ELSE 0 END)` instead of `COUNT(*)` for game counts.
+Box scores contain ~3,400 zero-minute entries per season (players on the roster who didn't play). PLR `stats_gm` does **not** count these. Use `SUM(CASE WHEN game_min > 0 THEN 1 ELSE 0 END)` instead of `COUNT(*)` for game counts.
 
 ## Per-Season Results
 
@@ -203,6 +203,6 @@ This is unrecoverable — the original per-game box score data was overwritten.
 
 ## Implications
 
-- The `ibl_hist` VIEW (migration 094) sources from PLR snapshots and is therefore accurate to the PLR data, which includes these phantom extra games for 90 player-seasons.
-- Box score aggregations will produce values 1 game lower for these players in those seasons.
-- The discrepancy is a JSB engine artifact, not a data import issue. No corrective action is possible or necessary.
+- `ibl_hist` is a table (since migration 109) that `RefreshIblHistStep` rebuilds from `ibl_plr_snapshots`. Its games count subtracts `phantom_games` (migration 105), and its stat totals still include the phantom production for the 90 player-seasons.
+- Box score aggregations produce 1 game fewer than the raw PLR `stats_gm` for these players in those seasons.
+- The discrepancy is a JSB engine artifact. The overwritten box scores cannot be recovered. Migration 105 corrects games played and leaves stat totals as the PLR recorded them.

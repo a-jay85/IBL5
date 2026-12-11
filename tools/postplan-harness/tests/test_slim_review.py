@@ -627,8 +627,6 @@ def test_run_attaches_digest(tmp_path):
     rec = slim_review.run(llm, str(tmp_path), _DIGEST_DIFF, "", 1, "T", "B", "", None)
     assert rec["verdict"] == "READY"
     assert rec["digest"] == {"rows": _ROWS, "degraded": ""}
-    assert rec["touches"] == slim_review.changed_files(_DIGEST_DIFF)
-    assert rec["touches"] == ["M x.py", "A n.py"]
 
 
 def test_digest_envelope_variations(tmp_path):
@@ -647,19 +645,19 @@ def test_digest_envelope_variations(tmp_path):
                           "T", "B", "", None)
     assert rec["degraded"] == "JSON envelope"
     rows = fidelity.slim_digest_rows(rec, {}, {})
-    assert len(rows) == 5
+    assert len(rows) == 4
     for row, lbl in zip(rows[:3], fidelity.LABELS[:3]):
         assert row.startswith(f"{lbl} unavailable — "), row
     assert "Nothing beyond the required checks." not in "\n".join(rows)
 
     # An early degraded return from the seat carries no digest key at all. It still
-    # prints five rows, with the seat rows naming the seat's own degraded reason.
+    # prints four rows, with the seat rows naming the seat's own degraded reason.
     over = slim_review.run(_SpyLlm(), str(tmp_path),
                            _diff_of_size(slim_review.DIFF_FILE_CAP + 1), "", 1,
                            "T", "B", "", None)
     assert "digest" not in over
     rows = fidelity.slim_digest_rows(over, {}, {})
-    assert len(rows) == 5
+    assert len(rows) == 4
     for row, lbl in zip(rows[:3], fidelity.LABELS[:3]):
         assert row == f"{lbl} unavailable — {over['degraded']}", row
 
@@ -670,5 +668,3 @@ def test_run_degraded_has_no_digest(tmp_path, made):
     rec = slim_review.run(llm, str(tmp_path), diff, "", 1, "T", "B", "", None)
     assert rec["degraded"] == "diff over 250000 bytes"
     assert "digest" not in rec
-    assert rec["touches"] == slim_review.changed_files(diff)
-    assert rec["touches"]

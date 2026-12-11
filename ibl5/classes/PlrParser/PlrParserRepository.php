@@ -165,6 +165,31 @@ class PlrParserRepository extends \Database\BaseMysqliRepository implements PlrP
     }
 
     /**
+     * @see PlrParserRepositoryInterface::getPriorSeasonStatLines()
+     *
+     * @return array<int, list<array<string, int>>>
+     */
+    public function getPriorSeasonStatLines(int $priorYear): array
+    {
+        $rows = $this->fetchAll(self::PRIOR_SEASON_STAT_LINES_SQL, 'i', $priorYear);
+
+        $byPid = [];
+        foreach ($rows as $row) {
+            if (!is_numeric($row['pid'] ?? null)) {
+                continue;
+            }
+            $line = [];
+            foreach (SnapshotPriorSeasonCopyGuard::COMPARED_COLUMNS as $column) {
+                $value = $row[$column] ?? null;
+                $line[$column] = is_numeric($value) ? (int) $value : 0;
+            }
+            $byPid[(int) $row['pid']][] = $line;
+        }
+
+        return $byPid;
+    }
+
+    /**
      * `ibl_plr` columns written by upsertPlayer(), mapped to their key in the parsed
      * PLR data array. `name` and `pos` bind as strings; every other column binds as an int.
      *
@@ -228,6 +253,9 @@ class PlrParserRepository extends \Database\BaseMysqliRepository implements PlrP
         'htft' => 'heightFT', 'htin' => 'heightIN', 'wt' => 'weight', 'draftyear' => 'draftYear',
         'r_foul' => 'ratingFOUL',
     ];
+
+    /** Fixed text, one int bind. Column list mirrors SnapshotPriorSeasonCopyGuard::COMPARED_COLUMNS (pinned by testPriorSeasonSqlSelectsTheComparedColumns). */
+    private const string PRIOR_SEASON_STAT_LINES_SQL = 'SELECT `pid`, `stats_gm`, `stats_min`, `stats_pts`, `stats_fgm`, `stats_fga`, `stats_reb`, `stats_ast` FROM `ibl_plr_snapshots` WHERE `season_year` = ?';
 
     /**
      * Upsert statement for ibl_plr_snapshots, generated from SNAPSHOT_COLUMNS

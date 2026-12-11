@@ -29,6 +29,8 @@ var recordingGoldens = []struct {
 	{name: "rec-20261210-0439", file: "rec-20261210-0439.golden.json", presses: 7, games: 19},
 	// 28 league dates, Jan 4 to Jan 31.
 	{name: "rec-20261210-2324", file: "rec-20261210-2324.golden.json.gz", presses: 52, games: 194, oneLoad: true},
+	// 29 league dates, Nov 2 to Nov 30, from opening day.
+	{name: "rec-20261211-0559", file: "rec-20261211-0559.golden.json.gz", presses: 58, games: 196, oneLoad: true},
 }
 
 // recordingDirEnv names the directory of one recording in the private jsb-native

@@ -866,11 +866,11 @@ fi
 # ===========================================================================
 if [ "$PLATFORM" != "Darwin" ]; then
     echo ""
-    echo "SKIP: cases 1, 2, 3, 5, 7, 8, 9, 11, 12, 17, 18b (run loop) need macOS: bin/automouse/run calls caffeinate, BSD mktemp, stat -f and BSD date. macOS coverage for them comes from running bin/test-automouse-single locally on a Mac (there is no macOS CI job). Platform: $PLATFORM."
+    echo "SKIP: cases 1, 2, 3, 5, 7, 8, 9, 11, 12, 17, 18b, L1-L2 and LD1-LD5 (run loop) need macOS: bin/automouse/run calls caffeinate, BSD mktemp, stat -f and BSD date. macOS coverage for them comes from running bin/test-automouse-single locally on a Mac (there is no macOS CI job). Platform: $PLATFORM."
     if [ "$H_FAIL" -ne 0 ]; then
         echo "RESULT: FAILED"
     else
-        echo "RESULT: cases 4, 6, 10, 13, 14, 15, 16 and 18 passed; cases 1, 2, 3, 5, 7, 8, 9, 11, 12, 17, 18b skipped"
+        echo "RESULT: cases 4, 6, 10, 13, 14, 15, 16 and 18 passed; cases 1, 2, 3, 5, 7, 8, 9, 11, 12, 17, 18b, L1-L2 and LD1-LD5 skipped"
     fi
     [ "$H_FAIL" -eq 0 ] || exit 1
     exit 0

@@ -7,8 +7,9 @@ namespace SimRecap;
 use Psr\Log\LoggerInterface;
 
 /**
- * Starts the sim-recap workflow right after a sim: workflow_dispatch first (its 200 carries
- * the Actions run id), repository_dispatch as the fallback.
+ * Starts the sim-recap workflow right after a sim (workflow_dispatch first, its 200 carries
+ * the Actions run id, repository_dispatch as the fallback), and the college lookup workflow
+ * after a draft-class upload.
  *
  * Holds no DB handle and no actor identity: it only carries a token, a repo slug, and an
  * event type. Every failure is logged and swallowed; dispatch() never throws.
@@ -17,6 +18,7 @@ final class GitHubDispatchClient
 {
     private const WORKFLOW_FILE = 'sim-recap.yml';
     private const WORKFLOW_REF = 'master';
+    private const COLLEGE_LOOKUP_EVENT = 'college-lookup';
 
     /** @var \Closure(string, list<string>, string): array{status: int, body: string} */
     private \Closure $transport;
@@ -123,14 +125,37 @@ final class GitHubDispatchClient
         return null;
     }
 
+    /**
+     * Starts the college lookup workflow for one draft year (repository_dispatch only;
+     * no run id needed). Never throws: a failure logs a warning and returns false.
+     */
+    public function dispatchCollegeLookup(int $draftYear): bool
+    {
+        return $this->postRepositoryDispatch(
+            self::COLLEGE_LOOKUP_EVENT,
+            ['draft_year' => (string) $draftYear],
+            'college lookup dispatch failed',
+            ['draft_year' => $draftYear],
+        );
+    }
+
     private function repositoryDispatch(int $sim): bool
     {
+        return $this->postRepositoryDispatch($this->eventType, ['sim' => (string) $sim], 'sim recap dispatch failed', ['sim' => $sim]);
+    }
+
+    /**
+     * @param array<string, string> $payload
+     * @param array<string, int> $context
+     */
+    private function postRepositoryDispatch(string $eventType, array $payload, string $failMessage, array $context): bool
+    {
         $body = json_encode([
-            'event_type' => $this->eventType,
-            'client_payload' => ['sim' => (string) $sim],
+            'event_type' => $eventType,
+            'client_payload' => $payload,
         ]);
         if ($body === false) {
-            $this->logger?->warning('sim recap dispatch failed', ['sim' => $sim, 'status' => 0]);
+            $this->logger?->warning($failMessage, $context + ['status' => 0]);
             return false;
         }
 
@@ -143,7 +168,7 @@ final class GitHubDispatchClient
         }
 
         if ($status !== 204) {
-            $this->logger?->warning('sim recap dispatch failed', ['sim' => $sim, 'status' => $status]);
+            $this->logger?->warning($failMessage, $context + ['status' => $status]);
             return false;
         }
 

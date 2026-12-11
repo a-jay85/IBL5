@@ -184,14 +184,16 @@ if ($method === 'POST' && $action === 'upload') {
             $stmt->close();
 
             $mysqli_db->commit();
-            // Queue blank-college prospects for the off-site lookup. A queue
-            // failure must never report the committed import as failed.
+            // Queue blank-college prospects and start the off-site lookup. A
+            // failure here must never report the committed import as failed.
             try {
                 $season = new \Season\Season($mysqli_db);
-                (new \CollegeLookup\CollegeLookupRepository($mysqli_db))
-                    ->enqueueDraftClassMissingCollege($season->endingYear);
+                (new \CollegeLookup\UploadFollowUp(
+                    new \CollegeLookup\CollegeLookupRepository($mysqli_db),
+                    \SimRecap\GitHubDispatchClient::fromConfig()
+                ))->run($season->endingYear);
             } catch (\Throwable $e) {
-                error_log('college lookup enqueue failed: ' . $e->getMessage());
+                error_log('college lookup follow-up failed: ' . $e->getMessage());
             }
             $importedCount = count($rows);
         } catch (Throwable $e) {

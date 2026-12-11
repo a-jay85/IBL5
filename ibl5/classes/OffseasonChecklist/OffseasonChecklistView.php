@@ -6,6 +6,7 @@ namespace OffseasonChecklist;
 
 use PageLayout\PageLayout;
 use Security\HtmlSanitizer;
+use Utilities\NukeCompat;
 
 /**
  * Renders the run-book page at modules.php?name=LeagueControlPanel&view=offseason.
@@ -16,6 +17,13 @@ use Security\HtmlSanitizer;
 class OffseasonChecklistView
 {
     public const CSRF_FORM_NAME = 'lcp_offseason';
+
+    private NukeCompat $nukeCompat;
+
+    public function __construct(?NukeCompat $nukeCompat = null)
+    {
+        $this->nukeCompat = $nukeCompat ?? new NukeCompat();
+    }
 
     /**
      * @param list<array{step: OffseasonStep, status: ?bool, lastRun: ?array{ran_at: string, season_year: int, actor: ?string, summary: string}}> $rows
@@ -36,8 +44,8 @@ class OffseasonChecklistView
     <form action="modules.php?name=LeagueControlPanel&amp;view=offseason" method="POST" data-ibl-confirm="Run this offseason step? It changes league data and this page cannot undo it.">
         <?= \Security\CsrfGuard::generateToken(self::CSRF_FORM_NAME) ?>
         <ol id="offseason-checklist">
-<?php foreach ($rows as $row): ?>
-            <?= HtmlSanitizer::trusted($this->renderRow($row)) ?>
+<?php foreach ($rows as $index => $row): ?>
+            <?= HtmlSanitizer::trusted($this->renderRow($row, $index + 1)) ?>
 <?php endforeach; ?>
         </ol>
     </form>
@@ -53,31 +61,58 @@ class OffseasonChecklistView
     /**
      * @param array{step: OffseasonStep, status: ?bool, lastRun: ?array{ran_at: string, season_year: int, actor: ?string, summary: string}} $row
      */
-    private function renderRow(array $row): string
+    private function renderRow(array $row, int $number): string
     {
         $step = $row['step'];
         $statusKey = $row['status'] === null ? 'untracked' : ($row['status'] ? 'done' : 'pending');
         $statusText = $row['status'] === null ? 'Not tracked' : ($row['status'] ? 'Done' : 'Not done');
 
-        $lastRun = $row['lastRun'];
-        $summary = $lastRun['summary'] ?? '';
-
         ob_start();
         ?>
-<li class="lcp-control-row" data-step-key="<?= HtmlSanitizer::e($step->key) ?>">
-                <span class="offseason-step-label"><?= HtmlSanitizer::e($step->label) ?></span>
-                <span class="offseason-step-status" data-status="<?= HtmlSanitizer::e($statusKey) ?>"><?= HtmlSanitizer::e($statusText) ?></span>
-                <span class="offseason-step-last-run"><?php if ($lastRun === null): ?>Never<?php else: ?>Last run <?= HtmlSanitizer::e($lastRun['ran_at']) ?> for <?= HtmlSanitizer::e((string) $lastRun['season_year']) ?> by <?= HtmlSanitizer::e($lastRun['actor'] ?? 'unknown') ?>: <?= HtmlSanitizer::e($summary) ?><?php endif; ?></span>
+<li class="lcp-step" data-step-key="<?= HtmlSanitizer::e($step->key) ?>">
+                <span class="lcp-step-number"><?= HtmlSanitizer::e((string) $number) ?>.</span>
+                <div class="lcp-control-row">
+                <span class="lcp-step-label"><?= HtmlSanitizer::e($step->label) ?></span>
+                <span class="lcp-step-status" data-status="<?= HtmlSanitizer::e($statusKey) ?>"><?= HtmlSanitizer::e($statusText) ?></span>
 <?php if ($step->kind === 'action'): ?>
-                <button type="submit" name="offseason_action" value="<?= HtmlSanitizer::e($step->key) ?>" class="ibl-btn ibl-btn--secondary ibl-btn--sm" disabled data-ibl-confirm-submit>Run</button>
+                <button type="submit" name="offseason_action" value="<?= HtmlSanitizer::e($step->key) ?>" class="d-btn d-btn-sm" disabled data-ibl-confirm-submit>Run</button>
+                <?= HtmlSanitizer::trusted($this->renderLastRun($row['lastRun'])) ?>
 <?php elseif ($step->kind === 'link' && $step->target !== null): ?>
                 <a href="<?= HtmlSanitizer::e($step->target) ?>">Open</a>
 <?php else: ?>
-                <span class="offseason-step-note">Runs in the sim updater</span>
+                <span class="lcp-step-note">Runs in the sim updater</span>
 <?php endif; ?>
+                </div>
             </li>
         <?php
         return (string) ob_get_clean();
+    }
+
+    /**
+     * The "Last run" line. Only action rows get one, because only a Run button on
+     * this page writes the step log; a link or sim-updater step would always read
+     * "never" even when its status says Done.
+     *
+     * The time is a <time class="local-time"> element that jslib/local-time.js
+     * rewrites into the viewer's own timezone; without JS the UTC fallback shows.
+     *
+     * @param ?array{ran_at: string, season_year: int, actor: ?string, summary: string} $lastRun
+     */
+    private function renderLastRun(?array $lastRun): string
+    {
+        if ($lastRun === null) {
+            return '<span class="lcp-step-last-run">Last run: never</span>';
+        }
+
+        $plainText = 'Last run: ' . $lastRun['ran_at'] . ' UTC for ' . $lastRun['season_year']
+            . ' by ' . ($lastRun['actor'] ?? 'unknown') . ': ' . $lastRun['summary'];
+
+        return '<span class="lcp-step-last-run" title="' . HtmlSanitizer::e($plainText) . '">Last run: '
+            . $this->nukeCompat->formatLocalTime($lastRun['ran_at'])
+            . ' for ' . HtmlSanitizer::e((string) $lastRun['season_year'])
+            . ' by ' . HtmlSanitizer::e($lastRun['actor'] ?? 'unknown')
+            . ': ' . HtmlSanitizer::e($lastRun['summary'])
+            . '</span>';
     }
 
     private function renderHead(): string
@@ -90,6 +125,9 @@ class OffseasonChecklistView
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . '    <script src="/ibl5/jslib/ui-actions.js?v='
             . HtmlSanitizer::e(filemtime(__DIR__ . '/../../jslib/ui-actions.js'))
+            . "\" defer></script>\n"
+            . '    <script src="/ibl5/jslib/local-time.js?v='
+            . HtmlSanitizer::e(filemtime(__DIR__ . '/../../jslib/local-time.js'))
             . "\" defer></script>\n"
             . "</head>\n";
     }

@@ -82,17 +82,97 @@ final class OffseasonChecklistViewTest extends TestCase
         );
         $this->assertSame(
             substr_count($output, 'name="offseason_action"'),
-            substr_count($output, 'class="ibl-btn ibl-btn--secondary ibl-btn--sm" disabled data-ibl-confirm-submit>Run</button>'),
+            substr_count($output, 'class="d-btn d-btn-sm" disabled data-ibl-confirm-submit>Run</button>'),
         );
     }
 
-    public function testShowsNeverWhenStepHasNoLog(): void
+    public function testActionStepWithNoLogSaysLastRunNever(): void
     {
         $step = new OffseasonStep('champion_award', 'Award IBL Champion', 'action', null, null);
 
         $output = $this->view->render([['step' => $step, 'status' => false, 'lastRun' => null]], null, true);
 
-        $this->assertStringContainsString('<span class="offseason-step-last-run">Never</span>', $output);
+        $this->assertStringContainsString('<span class="lcp-step-last-run">Last run: never</span>', $output);
+    }
+
+    public function testActionStepLastRunShowsLocalTimeElementWithUtcFallback(): void
+    {
+        $step = new OffseasonStep('draft_pick_rollover', 'Roll draft picks forward', 'action', null, null);
+        $rows = [[
+            'step' => $step,
+            'status' => true,
+            'lastRun' => [
+                'ran_at' => '2026-12-11 20:01:53',
+                'season_year' => 2026,
+                'actor' => 'A-Jay',
+                'summary' => 'Moved 6 picks.',
+            ],
+        ]];
+
+        $output = $this->view->render($rows, null, true);
+
+        $this->assertStringContainsString(
+            '>Last run: <time datetime="2026-12-11T20:01:53+00:00" class="local-time">Friday, December 11 @ 20:01 GMT</time>'
+            . ' for 2026 by A-Jay: Moved 6 picks.</span>',
+            $output,
+        );
+        $this->assertStringContainsString(
+            'title="Last run: 2026-12-11 20:01:53 UTC for 2026 by A-Jay: Moved 6 picks."',
+            $output,
+        );
+    }
+
+    /**
+     * Only a Run button on this page writes the step log, so a link or sim-updater
+     * row has no "Last run" line that would read "never" beside a Done status.
+     *
+     * @return array<string, array{string, ?string}>
+     */
+    public static function nonActionKindProvider(): array
+    {
+        return [
+            'link' => ['link', '/ibl5/import-demands.php'],
+            'automatic' => ['automatic', null],
+        ];
+    }
+
+    #[DataProvider('nonActionKindProvider')]
+    public function testNonActionStepHasNoLastRunLine(string $kind, ?string $target): void
+    {
+        $step = new OffseasonStep('fa_demands', 'Generate FA demands', $kind, $target, null);
+        $rows = [[
+            'step' => $step,
+            'status' => true,
+            'lastRun' => ['ran_at' => '2026-12-11 20:01:53', 'season_year' => 2026, 'actor' => 'A-Jay', 'summary' => 'x'],
+        ]];
+
+        $output = $this->view->render($rows, null, true);
+
+        $this->assertStringNotContainsString('lcp-step-last-run', $output);
+        $this->assertStringNotContainsString('Last run', $output);
+    }
+
+    public function testNumbersEveryStepInOrder(): void
+    {
+        $rows = [];
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $rows[] = ['step' => $step, 'status' => null, 'lastRun' => null];
+        }
+
+        $output = $this->view->render($rows, null, true);
+
+        $this->assertStringContainsString('<ol id="offseason-checklist">', $output);
+        $count = count($rows);
+        for ($n = 1; $n <= $count; $n++) {
+            $this->assertSame(1, substr_count($output, '<span class="lcp-step-number">' . $n . '.</span>'), "step number $n");
+        }
+        $this->assertStringNotContainsString('<span class="lcp-step-number">' . ($count + 1) . '.</span>', $output);
+        $first = strpos($output, 'data-step-key="' . $rows[0]['step']->key . '"');
+        $second = strpos($output, 'data-step-key="' . $rows[1]['step']->key . '"');
+        $this->assertIsInt($first);
+        $this->assertIsInt($second);
+        $this->assertLessThan($second, $first);
+        $this->assertLessThan(strpos($output, '<span class="lcp-step-number">2.</span>'), strpos($output, '<span class="lcp-step-number">1.</span>'));
     }
 
     /**
@@ -114,7 +194,7 @@ final class OffseasonChecklistViewTest extends TestCase
 
         $output = $this->view->render([['step' => $step, 'status' => $status, 'lastRun' => null]], null, true);
 
-        $this->assertStringContainsString('<span class="offseason-step-status" data-status="' . $key . '">' . $text . '</span>', $output);
+        $this->assertStringContainsString('<span class="lcp-step-status" data-status="' . $key . '">' . $text . '</span>', $output);
     }
 
     public function testLinkStepWithTargetRendersOpenLink(): void
@@ -124,7 +204,7 @@ final class OffseasonChecklistViewTest extends TestCase
         $output = $this->view->render([['step' => $step, 'status' => null, 'lastRun' => null]], null, true);
 
         $this->assertStringContainsString('<a href="modules.php?name=Draft">Open</a>', $output);
-        $this->assertStringNotContainsString('offseason-step-note', $output);
+        $this->assertStringNotContainsString('lcp-step-note', $output);
     }
 
     public function testLinkStepWithoutTargetRendersNote(): void
@@ -133,7 +213,7 @@ final class OffseasonChecklistViewTest extends TestCase
 
         $output = $this->view->render([['step' => $step, 'status' => null, 'lastRun' => null]], null, true);
 
-        $this->assertStringContainsString('<span class="offseason-step-note">Runs in the sim updater</span>', $output);
+        $this->assertStringContainsString('<span class="lcp-step-note">Runs in the sim updater</span>', $output);
         $this->assertStringNotContainsString('>Open</a>', $output);
     }
 
@@ -143,25 +223,33 @@ final class OffseasonChecklistViewTest extends TestCase
 
         $output = $this->view->render([['step' => $step, 'status' => null, 'lastRun' => null]], null, true);
 
-        $this->assertStringContainsString('<span class="offseason-step-note">Runs in the sim updater</span>', $output);
+        $this->assertStringContainsString('<span class="lcp-step-note">Runs in the sim updater</span>', $output);
         $this->assertStringNotContainsString('>Open</a>', $output);
     }
 
     public function testRendersFullHead(): void
     {
-        // Pin the script mtime to a fixed value. On a fresh CI checkout the
-        // jslib/ directory and ui-actions.js share one mtime, so reading the
-        // live value cannot tell the file apart from its directory.
-        $script = dirname(__DIR__, 2) . '/jslib/ui-actions.js';
-        clearstatcache(true, $script);
-        $originalMtime = (int) filemtime($script);
-        touch($script, 1234567890);
-        clearstatcache(true, $script);
+        // Pin the script mtimes to fixed values. On a fresh CI checkout the
+        // jslib/ directory and its scripts share one mtime, so reading the
+        // live value cannot tell a file apart from its directory.
+        $scripts = [
+            dirname(__DIR__, 2) . '/jslib/ui-actions.js' => 1234567890,
+            dirname(__DIR__, 2) . '/jslib/local-time.js' => 1234567891,
+        ];
+        $originalMtimes = [];
+        foreach ($scripts as $script => $pinned) {
+            clearstatcache(true, $script);
+            $originalMtimes[$script] = (int) filemtime($script);
+            touch($script, $pinned);
+            clearstatcache(true, $script);
+        }
         try {
             $output = $this->view->render([], null, true);
         } finally {
-            touch($script, $originalMtime);
-            clearstatcache(true, $script);
+            foreach ($originalMtimes as $script => $mtime) {
+                touch($script, $mtime);
+                clearstatcache(true, $script);
+            }
         }
 
         $expected = "<head>\n"
@@ -171,6 +259,7 @@ final class OffseasonChecklistViewTest extends TestCase
             . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . "    <script src=\"/ibl5/jslib/ui-actions.js?v=1234567890\" defer></script>\n"
+            . "    <script src=\"/ibl5/jslib/local-time.js?v=1234567891\" defer></script>\n"
             . "</head>\n";
 
         $this->assertStringContainsString($expected, $output);

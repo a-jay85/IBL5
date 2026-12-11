@@ -688,3 +688,27 @@ def test_review_owed_markers_file_requires_value(tmp_path):
     r = _review_owed(tmp_path, "7", "--markers-file")
     assert r.returncode == 2
     assert "DRY-RUN:" not in r.stdout and "FIRED:" not in r.stdout
+
+
+class _InputsGh:
+    """gh stand-in whose only method hands gate_state a fixed inputs dict."""
+    def __init__(self, **inputs):
+        self._inputs = inputs
+
+    def pr_review_done_inputs(self, pr, head=None):
+        return self._inputs
+
+
+def _owner_marker(tree, fp):
+    return [{"author_association": "OWNER", "user": {"login": "me"},
+             "body": review_done.marker_body(tree, 0, 0, False, fp=fp)}]
+
+
+def test_gate_state_passes_current_fp():
+    gh = _InputsGh(current_tree="a" * 40, comments=_owner_marker("b" * 40, F1), current_fp=F1)
+    assert review_done.gate_state(gh, 7, lambda m: None)["state"] == "pass"
+
+
+def test_gate_state_missing_fp_is_tree_only():
+    gh = _InputsGh(current_tree="a" * 40, comments=_owner_marker("b" * 40, F1))
+    assert review_done.gate_state(gh, 7, lambda m: None)["state"] == "wait"

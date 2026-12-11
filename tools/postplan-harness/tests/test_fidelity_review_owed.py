@@ -49,6 +49,38 @@ def test_fp_marker_for_current_tree_is_current(tmp_path, monkeypatch):
     assert not fired.exists()
 
 
+def test_fp_match_other_tree_is_current(tmp_path, monkeypatch):
+    fired = _stub_pr_review_now(tmp_path, monkeypatch)
+    r = _run_owed(tmp_path, T2, FP1, "--current-tree", T1, "--current-fp", FP1)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[-1] == f"REVIEW-CURRENT {T1}"
+    assert not fired.exists()
+
+
+def test_fp_override_non_hex_is_tree_only(tmp_path, monkeypatch):
+    fired = _stub_pr_review_now(tmp_path, monkeypatch)
+    r = _run_owed(tmp_path, T2, FP1, "--current-tree", T1, "--current-fp", "XYZ")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[-1].startswith("REVIEW-OWED ")
+    assert fired.read_text().strip() == "123"
+
+
+def test_fp_mismatch_owes(tmp_path, monkeypatch):
+    fired = _stub_pr_review_now(tmp_path, monkeypatch)
+    r = _run_owed(tmp_path, T2, FP1, "--current-tree", T1, "--current-fp", FP2)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[-1].startswith("REVIEW-OWED ")
+    assert fired.read_text().strip() == "123"
+
+
+def test_marker_without_fp_never_matches_an_empty_fp(tmp_path, monkeypatch):
+    """No fingerprint on either side is not a match."""
+    fired = _stub_pr_review_now(tmp_path, monkeypatch)
+    r = _run_owed(tmp_path, T2, "", "--current-tree", T1)
+    assert r.stdout.splitlines()[-1].startswith("REVIEW-OWED ")
+    assert fired.read_text().strip() == "123"
+
+
 def _serve(monkeypatch, serve: dict):
     """The conftest pattern: `_git_show` answers from `serve`, None otherwise."""
     monkeypatch.setattr(fidelity, "_git_show",

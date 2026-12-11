@@ -76,6 +76,7 @@ export default defineConfig({
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
+        /draft-class-upload\.spec\.ts$/,
       ],
     },
     {
@@ -138,6 +139,8 @@ export default defineConfig({
       // user's ibl_google_sheet_connections row and assert which card state renders.
       // csp-inline-handlers writes a 2026 draft pick note (projected-draft-order.spec
       // counts those), sets the season phase row, and runs the updater.
+      // draft-class-upload presses Import once, which replaces every
+      // ibl_draft_class row that draft.spec and draft-history.spec read.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -159,6 +162,7 @@ export default defineConfig({
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
+        /draft-class-upload\.spec\.ts$/,
       ],
     },
   ],

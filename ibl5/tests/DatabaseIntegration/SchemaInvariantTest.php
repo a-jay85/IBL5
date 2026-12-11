@@ -179,6 +179,7 @@ class SchemaInvariantTest extends DatabaseTestCase
         'ibl_plr_snapshots_backup_stale_copies.pid' => 'migration-224 repair undo record; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_plr can never erase the rows the down file restores from',
         'ibl_plr_snapshots_backup_stale_copies.teamid' => 'migration-224 repair undo record; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_team_info can never erase the rows the down file restores from',
         'ibl_cash_considerations.counterparty_teamid' => 'secondary team reference; the primary teamid column is FK-constrained',
+        'ibl_college_lookups.pid' => 'draft_class rows store the sentinel 0 because a prospect has no ibl_plr row yet; an FK would reject every one of them',
         'ibl_hist.pid' => 'append-only transaction log; retains rows for deleted players (no cascade)',
         'ibl_hist.teamid' => 'append-only transaction log; team marker retained across franchise changes',
         'ibl_jsb_allstar_rosters.pid' => 'JSB sub-game archive; pid space populated by the JSB importer',

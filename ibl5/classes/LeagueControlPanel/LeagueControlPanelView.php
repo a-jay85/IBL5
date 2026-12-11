@@ -551,7 +551,8 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
      */
     private function renderDraftClassUploadLink(): string
     {
-        return '<div class="lcp-control-row"><a href="/ibl5/uploadDraftClass.php">Draft Class CSV Uploader</a></div>';
+        return '<div class="lcp-control-row"><a href="/ibl5/uploadDraftClass.php">Draft Class CSV Uploader</a></div>'
+            . '<div class="lcp-control-row"><a href="/ibl5/collegeLookupReview.php">Review College Lookups</a></div>';
     }
 
     private function renderTriviaControls(): string

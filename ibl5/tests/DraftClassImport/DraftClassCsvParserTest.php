@@ -657,6 +657,7 @@ class DraftClassCsvParserTest extends TestCase
             'oo' => 5, 'r_drive_off' => 5, 'po' => 5, 'r_trans_off' => 5,
             'od' => 5, 'dd' => 5, 'pd' => 5, 'td' => 5,
             'talent' => 9, 'skill' => 5, 'intangibles' => 5,
+            'college' => '',
         ];
 
         $this->assertSame([], $result['errors']);
@@ -787,5 +788,98 @@ class DraftClassCsvParserTest extends TestCase
             ["The name 'Dup' appears on lines 2 and 3. Each player must appear once."],
             $this->parser->validateRows($rows)
         );
+    }
+
+    // -------------------------------------------------------------------------
+    // Optional 28th field: college
+    // -------------------------------------------------------------------------
+
+    /**
+     * @return list<string> 27 quoted fields of a valid row.
+     */
+    private function twentySevenFields(): array
+    {
+        return array_slice(explode(';', $this->buildSemiRow()), 0, 27);
+    }
+
+    public function testTwentySevenFieldRowStillParses(): void
+    {
+        $result = $this->parser->parse(implode(';', $this->twentySevenFields()));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertCount(1, $result['rows']);
+        $this->assertSame('', $result['rows'][0]['college']);
+    }
+
+    public function testTwentyEightFieldRowCarriesCollege(): void
+    {
+        $fields   = $this->twentySevenFields();
+        $fields[] = '"Duke"';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertCount(1, $result['rows']);
+        $this->assertSame('Duke', $result['rows'][0]['college']);
+    }
+
+    public function testRejectsTwentyNineFieldRow(): void
+    {
+        $fields   = $this->twentySevenFields();
+        $fields[] = '"Duke"';
+        $fields[] = '"x"';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertSame(
+            ["Line 1, field 29 contains 'x'. This importer reads only the first 28 columns — your export "
+                . 'format may have changed. Send the file to A-Jay before retrying.'],
+            $result['errors']
+        );
+    }
+
+    public function testCollegeIsTrimmed(): void
+    {
+        $fields   = $this->twentySevenFields();
+        $fields[] = '"  Duke  "';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame('Duke', $result['rows'][0]['college']);
+    }
+
+    public function testValidateRowsTreatsWhitespaceCollegeAsBlank(): void
+    {
+        $result = $this->parser->parse(implode(';', $this->twentySevenFields()));
+        $rows   = $result['rows'];
+        $rows[0]['college'] = '   ';
+
+        $this->assertSame([], $this->parser->validateRows($rows));
+    }
+
+    public function testRejectsOverlongCollege(): void
+    {
+        $fields   = $this->twentySevenFields();
+        $fields[] = '"' . str_repeat('a', 41) . '"';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertSame(
+            ["Row 1: college must be 40 characters or fewer using letters, digits, spaces and . , ' & ( ) -"],
+            $result['errors']
+        );
+    }
+
+    public function testAcceptsFortyCharCollege(): void
+    {
+        $fields   = $this->twentySevenFields();
+        $fields[] = '"' . str_repeat('a', 40) . '"';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame(str_repeat('a', 40), $result['rows'][0]['college']);
+        $this->assertSame([], $this->parser->validateRows($result['rows']));
     }
 }

@@ -14,7 +14,9 @@ Escape: a comment on the same added line, `design-ok: <reason>`. A marker with n
 reason does not count.
 
 Names built from a PHP variable are skipped. A fixed name with a dynamic suffix
-glued on, such as `ibl-tab' . $active`, is read as that fixed name.
+glued on, such as `ibl-tab' . $active`, is read as that fixed name. A quoted name
+that a PHP expression inside the attribute yields, such as either side of
+`$on ? 'ibl-btn' : 'd-btn'`, is read too.
 
 Exit codes: 0 pass, 1 violation, 2 usage error or unreadable diff.
 """
@@ -54,21 +56,31 @@ sr stacked start static sticky stroke subpixel table tabular text to top touch t
 transform transition translate truncate underline uppercase via visible w whitespace will
 wrap z zoom""".split())
 SCOPE_RE = re.compile(r"^ibl5/(classes|modules|blocks|themes)/.*\.php$")
-CLASS_ATTR_RE = re.compile(r"""(?<![\w$-])class\s*=\s*(\\?["'])(.*?)\1""")
+CLASS_ATTR_RE = re.compile(r"""(?<![\w$-])class\s*=\s*(\\?["'])""")
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-# A fixed name, then glue to a dynamic suffix: a closing quote that ends the token or
-# meets a PHP operator, an interpolated variable, or a PHP tag (`$` once masked).
-GLUED_RE = re.compile(r"""^([A-Za-z][A-Za-z0-9_-]*)(?:['"](?:[.):?].*)?|\{?\$.*|<\?.*)$""")
+# A fixed name, then glue to a dynamic suffix, which the attribute reader writes as `$`.
+GLUED_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\$.*$")
 ESCAPE_RE = re.compile(r"design-ok:(.*?)(?:-->|\*/|\?>|$)")
 SELECTOR_RE = re.compile(r"\.([A-Za-z][A-Za-z0-9_-]*)")
 JS_STRING_RE = re.compile(r"""(["'`])((?:(?!\1).)*)\1""")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
-PHP_BLOCK_RE = re.compile(r"<\?(?:php|=).*?\?>")
-
-
-def mask_php(m):
-    # Keep a PHP block that prints its own class attribute. Mask the rest.
-    return m.group(0) if CLASS_ATTR_RE.search(m.group(0)) else "$"
+# A variable inside a PHP string.
+INTERPOLATED_RE = re.compile(r"\{\$[^}]*\}|\$\{[^}]*\}|\$[A-Za-z_]\w*(?:->\w+|\[[^\]]*\])?")
+PHP_OPEN_RE = re.compile(r"<\?(?:php\b|=)?")
+PHP_TOKEN_RE = re.compile(r"""\s*(?:
+    (?P<close>\?>)
+  | (?P<str>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")
+  | (?P<cast>\(\s*(?:string|int|bool|float)\s*\))
+  | (?P<link>\?->|->|::)
+  | (?P<op>=>|\?\?|\?:|[.+?:;,(){}\[\]])
+  | (?P<test>[!=]==?|<=>|[<>]=?|&&|\|\|)
+  | (?P<word>\$?[\w\\]+)
+  | (?P<other>\S)
+)""", re.X)
+# A quoted string right after one of these is a value the expression yields.
+YIELDS_AFTER = frozenset(("", "(", ".", "+", "?", ":", "??", "?:", "echo", "print", "return"))
+# Calls that hand their first argument back, so a name inside them is still the class.
+PASS_THROUGH = frozenset(("e", "safeHtmlOutput", "htmlspecialchars", "trim"))
 
 LIB = Path(__file__).resolve().parent / "lib" / "branch-base.sh"
 
@@ -83,7 +95,7 @@ def ibl_block(tok):
     return re.split(r"--|__", tok[4:], maxsplit=1)[0]
 
 def class_name(tok):
-    """Return the fixed class name a class= token holds, or None when it is dynamic."""
+    """Return the fixed class name a class= token holds, or None when it is dynamic (`$`)."""
     if NAME_RE.match(tok):
         return tok
     glued = GLUED_RE.match(tok)
@@ -94,6 +106,130 @@ def class_name(tok):
     if name.endswith(("-", "_")) and not re.match(r"ibl-\w.*(--|__)$", name):
         return None
     return name
+
+
+class Level:
+    """One bracket depth of a PHP expression."""
+
+    def __init__(self, base, dead=False, brace=False, mark=0):
+        self.base = base    # the text before this level ends in part of a class name
+        self.glue = base    # the same, for the operand being read
+        self.tail = base    # the last operand ends in part of a class name
+        self.dead = dead    # strings here are call arguments, indexes or array parts
+        self.brace = brace
+        self.mark = mark    # where this level's current operand run starts in `found`
+
+    def restart(self, found):
+        self.glue = self.tail = self.base
+        self.mark = len(found)
+
+
+def unglue(found, start):
+    """Drop a last name that the text after it continues, such as `ibl` before `-btn`."""
+    found[start:] = [re.sub(r"\S+$", "", lit) for lit in found[start:]]
+
+
+def read_expr(line, i, glue, in_block, found):
+    """Read PHP code from i. Append each string it yields as class text to found.
+
+    In a <? ?> block, stop after `?>`. In a concatenation, stop at the next string
+    joined to the attribute, or where the expression ends. Return (position, reopened):
+    reopened is True when the position is the opening quote of such a joined string.
+    """
+    levels, prev = [Level(glue, mark=len(found))], ""
+    while True:
+        m = PHP_TOKEN_RE.match(line, i)
+        if not m:
+            return len(line), False
+        kind, tok, start, i = m.lastgroup, m.group(m.lastgroup), m.start(m.lastgroup), m.end()
+        here, joined = levels[-1], not in_block and len(levels) == 1
+        if kind == "close" and in_block:
+            return i, False
+        if joined:
+            if kind == "str" and prev in (".", "+"):
+                return start, True
+            if kind not in ("word", "link", "cast") and tok not in (".", "+", "(", "["):
+                return start, False
+        if kind == "str":
+            lit = INTERPOLATED_RE.sub("$", tok[1:-1]) if tok[0] == '"' else tok[1:-1]
+            if prev == "." and re.match(r"[\w-]", lit):
+                unglue(found, here.mark)
+            if not here.dead and (prev in YIELDS_AFTER or (prev == "=>" and here.brace)):
+                found.append(("$" if here.glue and lit else "") + lit + ("$" if lit else ""))
+            if lit:
+                here.tail = not lit[-1].isspace()
+        elif kind == "test" or tok in ("and", "or", "xor"):
+            del found[here.mark:]       # the strings so far were a condition
+            here.restart(found)
+        elif kind == "word":
+            here.tail = True
+        elif tok in ("(", "[", "{"):
+            call = bool(re.match(r"[\w$\\)\]]", prev)) and prev not in YIELDS_AFTER
+            dead = tok == "[" or (tok == "(" and call and prev not in PASS_THROUGH)
+            base = here.base if tok == "{" else here.glue
+            levels.append(Level(base, here.dead or dead, tok == "{", len(found)))
+        elif tok in (")", "]", "}"):
+            if len(levels) > 1:
+                levels.pop()
+            levels[-1].tail = True
+        elif tok in (".", "+"):
+            here.glue = here.tail
+        elif tok == "?":
+            del found[here.mark:]
+            here.restart(found)
+        elif tok in (":", "?:", "=>", ";", "??"):
+            mark = here.mark
+            here.restart(found)
+            if tok == "??":
+                here.mark = mark
+        elif tok == "," and levels[1:] and not here.brace:
+            here.dead = True            # only a first argument is handed back
+        if kind != "cast":
+            prev = '"' if kind == "str" else tok
+
+
+def read_class_value(line, i, quote):
+    """Read the class= value that starts at i. Return (its class names, end position).
+
+    The value runs across <? ?> blocks and PHP concatenation. The names are the fixed
+    ones in the markup plus those in the strings the PHP code yields.
+    """
+    text, found, q = "", [], quote[-1]
+    # The quote that ends the PHP string the attribute sits in.
+    outer = q if len(quote) == 2 else {'"': "'", "'": '"'}[q]
+    ends = (quote,)
+    while i < len(line):
+        block = PHP_OPEN_RE.match(line, i)
+        if block or line[i] == outer and not line.startswith(ends, i):
+            start, glue = len(found), bool(text) and not text[-1].isspace()
+            i, reopened = read_expr(line, block.end() if block else i + 1, glue, bool(block), found)
+            text += "$"
+            if not block and not reopened:
+                break
+            if reopened:
+                outer = line[i]
+                ends = ("\\" + q,) if outer == q else (q, "\\" + q)
+                i += 1
+            if re.match(r"[\w-]", line[i:]):
+                unglue(found, start)
+            continue
+        if line.startswith(ends, i):
+            break
+        dynamic = INTERPOLATED_RE.match(line, i)
+        text += "$" if dynamic else line[i]
+        i = dynamic.end() if dynamic else i + 1
+    tokens = text.split()
+    for lit in found:
+        tokens += lit.split()
+    return [name for name in map(class_name, tokens) if name], i
+
+
+def class_names(line):
+    """Yield every fixed class name the line's class= attributes hold."""
+    i = 0
+    while m := CLASS_ATTR_RE.search(line, i):
+        names, i = read_class_value(line, m.end(), m.group(1))
+        yield from names
 
 
 def check(added, removed, known):          # the per-line rules, in this order
@@ -107,29 +243,28 @@ def check(added, removed, known):          # the per-line rules, in this order
         esc = ESCAPE_RE.search(line)
         if esc and re.search(r"\w", esc.group(1)):
             continue
-        for m in CLASS_ATTR_RE.finditer(PHP_BLOCK_RE.sub(mask_php, line)):
-            for tok in filter(None, map(class_name, m.group(2).split())):
-                if tok.startswith("d-"):
-                    continue
-                if tok.startswith("ibl-"):
-                    block = ibl_block(tok)
-                    if block in TWINS:
-                        label, why = "ibl-" + block, f"old part; use {TWINS[block]}"
-                    elif block not in known_ibl_blocks:
-                        label, why = tok, f"new ibl- part 'ibl-{block}'"
-                    else:
-                        continue
+        for tok in class_names(line):
+            if tok.startswith("d-"):
+                continue
+            if tok.startswith("ibl-"):
+                block = ibl_block(tok)
+                if block in TWINS:
+                    label, why = "ibl-" + block, f"old part; use {TWINS[block]}"
+                elif block not in known_ibl_blocks:
+                    label, why = tok, f"new ibl- part 'ibl-{block}'"
                 else:
-                    fam = family(tok)
-                    if fam not in known_families and fam not in TAILWIND_ROOTS:
-                        label, why = tok, f"new class family '{fam}'"
-                    else:
-                        continue
-                key = (path, label)
-                if key in reported:
                     continue
-                reported.add(key)
-                problems.append(f"{path}:{lineno}: {label}: {why}")
+            else:
+                fam = family(tok)
+                if fam not in known_families and fam not in TAILWIND_ROOTS:
+                    label, why = tok, f"new class family '{fam}'"
+                else:
+                    continue
+            key = (path, label)
+            if key in reported:
+                continue
+            reported.add(key)
+            problems.append(f"{path}:{lineno}: {label}: {why}")
     return problems
 
 
@@ -216,8 +351,7 @@ def load_known(root, mb):
     tokens = set()
     php = [f":(glob)ibl5/{d}/**/*.php" for d in ("classes", "modules", "blocks", "themes")]
     for line in grep_base(root, mb, "class[[:space:]]*=", php):
-        for m in CLASS_ATTR_RE.finditer(line):
-            tokens.update(filter(None, map(class_name, m.group(2).split())))
+        tokens.update(class_names(line))
     css = [":(glob)ibl5/design/**/*.css", ":(glob)ibl5/themes/**/*.css"]
     for line in grep_base(root, mb, r"\.[A-Za-z]", css):
         tokens.update(SELECTOR_RE.findall(line))

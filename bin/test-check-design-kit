@@ -27,6 +27,8 @@ CASES=(
     tailwind_first_use_passes
     tailwind_rare_roots_pass
     dynamic_class_skipped
+    fixed_name_in_expression_fails
+    expression_non_class_strings_skipped
     glued_static_name_fails
     glued_dynamic_name_skipped
     glued_name_on_base_is_known
@@ -217,7 +219,8 @@ case_dynamic_class_skipped() {
         "echo '<div class=\"team-' . \$tid . '\">';" \
         'echo "<span class=\"{$cls}\">";' \
         '<div class="<?php echo $x; ?>">' \
-        '<div class="<?= $on ? "on" : "off" ?>">'
+        '<div class="<?= $on ? $a : $b ?>">' \
+        "echo '<div class=\"' . (\$on ? \$a : \$b) . '\">';"
     commit
     run_check
     want_rc 0
@@ -228,6 +231,59 @@ case_tailwind_rare_roots_pass() {
     view '<table class="caption-bottom">' \
         '<div class="flow-root filter-none mask-none perspective-near backface-hidden scheme-dark">' \
         '<div class="absolute contain-layout scrollbar-none zoom-50 placeholder-gray-500 mbs-2 mbe-2 pbs-2 pbe-2">'
+    run_check
+    want_rc 0
+}
+
+# A quoted name that PHP code inside the attribute yields is fixed, so it is judged.
+case_fixed_name_in_expression_fails() {
+    local want line
+    while IFS='|' read -r want line; do
+        fresh
+        view "$line"
+        run_check
+        want_rc 1 && want_out "$want" || { WHY="$line: $WHY"; return 1; }
+    done <<'ROWS'
+ibl-btn: old part|return '<a class="' . ($primary ? 'ibl-btn' : 'd-btn') . '">';
+zork-new: new class family|return '<a class="d-card ' . ($on ? 'zork-new' : '') . '">';
+ibl-btn: old part|<a class="<?= $p ? "ibl-btn" : "" ?>">
+zork-on: new class family|<div class="d-card<?= $on ? " zork-on" : "" ?>">
+zork-no: new class family|<div class="<?= $on ? 'd-card' : 'zork-no' ?>">
+zork-dq: new class family|return '<a class="' . ($p ? "d-btn" : "zork-dq") . '">';
+zork-sq: new class family|return "<a class='" . ($p ? 'd-btn' : 'zork-sq') . "'>";
+zork-es: new class family|return "<a class=\"" . ($p ? "d-btn" : "zork-es") . "\">";
+zork-nest: new class family|<p class="<?= $a === 'x' ? 'd-card' : ($b ? 'zork-nest' : '') ?>">
+zork-nul: new class family|<p class="<?= $map[$k] ?? 'zork-nul' ?>">
+zork-elv: new class family|<p class="<?= $c ?: 'zork-elv' ?>">
+zork-cat: new class family|<p class="<?= 'zork-cat ' . $x ?>">
+zork-esc: new class family|<p class="<?= HtmlSanitizer::e($on ? 'zork-esc' : '') ?>">
+zork-mat: new class family|<p class="<?= match ($k) { 'a' => 'zork-mat', default => '' } ?>">
+zork-ech: new class family|<p class="<?php if ($on) { echo 'zork-ech'; } ?>">
+zork-aft: new class family|return '<p class="' . ($on ? "d-card" : '') . ' zork-aft">';
+zork-two: new class family|<p class="<?= $a ? "d-card" : "" ?>"><b class="zork-two">
+ibl-btn: old part|<a class="ibl-btn--<?= $p ? 'primary' : 'sm' ?>">
+ROWS
+}
+
+case_expression_non_class_strings_skipped() {
+    fresh
+    put ibl5/classes/New/NewView.php \
+        "echo '<p class=\"' . (\$m === 'zork-a' ? 'legacy-note' : '') . '\">';" \
+        "<p class=\"<?= 'zork-b' === \$m ? 'legacy-note' : '' ?>\">" \
+        "<p class=\"<?= \$a && \$m !== 'zork-c' ? 'legacy-note' : '' ?>\">" \
+        "<p class=\"<?= \$map['zork-d'] ?>\">" \
+        "<p class=\"<?= ['zork-e' => 'x'][\$k] ?>\">" \
+        "<p class=\"<?= cls(\$on ? 'zork-f' : 'zork-g') ?>\">" \
+        "<p class=\"<?= match (\$k) { 'zork-h' => 'legacy-note', default => '' } ?>\">" \
+        "echo '<p class=\"legacy-note\"' . (\$on ? 'zork-i' : '') . '>';" \
+        "<p class=\"legacy-note\" data-x=\"<?= \$on ? 'zork-j' : '' ?>\">" \
+        "<p class=\"legacy-<?= \$on ? 'note' : 'zorknote' ?>\">" \
+        "echo '<p class=\"legacy-' . (\$on ? 'note' : 'zorknote') . '\">';" \
+        "<p class=\"<?= \$on ? 'zork' : 'zark' ?>-row\">" \
+        "<p class=\"<?= \$x . 'zork' ?>\">" \
+        "return has(\$h, 'class=\"legacy-note') ? 'zork-k' : 'zork-l';" \
+        "<p class=\"ibl-data-table--<?= \$on ? 'compact' : '' ?>\">"
+    commit
     run_check
     want_rc 0
 }

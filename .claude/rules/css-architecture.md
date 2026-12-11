@@ -48,7 +48,7 @@ daisyUI is the one design kit for new markup. A PHP view line that a PR adds or 
 | Stat table | `.ibl-data-table` and its variants |
 | Layout, spacing, type size | Tailwind utilities |
 
-When no row fits, reuse an existing page class family. A new family needs a same-line comment with a reason: `<?php /* design-ok: <reason> */ ?>` in template HTML, or `/* design-ok: <reason> */` inside PHP code. A marker with no reason does not count. Class names built from a PHP variable are skipped. A fixed name with a dynamic suffix, such as `ibl-tab' . $active`, is still checked.
+When no row fits, reuse an existing page class family. A new family needs a same-line comment with a reason: `<?php /* design-ok: <reason> */ ?>` in template HTML, or `/* design-ok: <reason> */` inside PHP code. A marker with no reason does not count. Class names built from a PHP variable are skipped. A fixed name with a dynamic suffix, such as `ibl-tab' . $active`, is still checked. So is a quoted name that PHP picks inside the attribute, such as `$on ? 'ibl-btn' : 'd-btn'`.
 
 The trade page scripts in `ibl5/jslib` select `.ibl-tab` and toggle `ibl-tab--active`. When you rewrite one of those tab lines, change the scripts in the same PR, or keep the class and mark the line `design-ok: trade tab script selects .ibl-tab`.
 

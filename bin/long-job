@@ -23,8 +23,9 @@
 #   clear: 0 cleared (or nothing to clear); 2 the job is still running
 #
 # The job runs in its own session (python start_new_session), so killing the
-# caller's shell or process group does not kill it. Works on macOS bash 3.2.
+# caller's shell or process group does not kill it. Needs bash 4+.
 
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 
 DIR="${IBL5_LONG_JOB_DIR:-$HOME/.cache/ibl5-long-jobs}"

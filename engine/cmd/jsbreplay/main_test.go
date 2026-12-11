@@ -734,7 +734,7 @@ func TestPracticeKeepsRatingsAndInjuries(t *testing.T) {
 	pr.addGame(result.GameResult{
 		VisitorTeamID: 1, HomeTeamID: 2,
 		Injuries: []result.Injury{{PID: 1, GamesMissed: 4}},
-	})
+	}, pr.players)
 	// Only PID 1 was on a game roster: 2 sat out, 3 is hurt, 4 did not play.
 	if want := map[int]int{1: 2, 2: 20, 3: 20, 4: 20}; !reflect.DeepEqual(pr.ratings, want) {
 		t.Errorf("ratings = %v, want %v", pr.ratings, want)
@@ -746,6 +746,24 @@ func TestPracticeKeepsRatingsAndInjuries(t *testing.T) {
 	}
 	if want := []int{6, 0, 5, 0}; !reflect.DeepEqual(games, want) {
 		t.Errorf("games left from the save = %v, want %v", games, want)
+	}
+}
+
+// TestPracticeKeepsTheRatingOfAnUndressedPlayer fills one team with a man more
+// than JSB dresses. He sits, so he keeps the rating he had.
+func TestPracticeKeepsTheRatingOfAnUndressedPlayer(t *testing.T) {
+	const dressed = 12
+	var players []bundle.Player
+	ratings, want := map[int]int{}, map[int]int{}
+	for pid := 1; pid <= dressed+1; pid++ {
+		players = append(players, bundle.Player{PID: pid, TeamID: 1, Ordinal: pid, DCCanPlayInGame: 1, DF8: 5})
+		ratings[pid], want[pid] = 8, 5
+	}
+	want[dressed+1] = 8
+	pr := newPractice(players, ratings)
+	pr.addGame(result.GameResult{VisitorTeamID: 2, HomeTeamID: 1}, players)
+	if !reflect.DeepEqual(pr.ratings, want) {
+		t.Errorf("ratings = %v, want %v", pr.ratings, want)
 	}
 }
 

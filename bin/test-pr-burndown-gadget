@@ -695,6 +695,92 @@ case_gallery_anchor_png_stays_link() {
     lacks "<img src=\"$VIS_GALLERY" "$doc" "gallery anchor"
 }
 
+# --- owner memory (bin/lib/burndown-memory.sh, shown by pr-triage --card) ----------------
+
+# mem_card <pr> [memory-line ...]: the 4643 card (sign-off wait only) plus a memory field.
+# The card's head token is a9c6f71; SAME_SHA is that token padded with 0 to 40 hex.
+HEAD_TOK="$(sed -n 's/^head: \([^ ]*\).*/\1/p' "$FIX/card-4643.txt")"
+SAME_SHA="$(printf '%s%040d' "$HEAD_TOK" 0 | cut -c1-40)"
+OLD_SHA="$(printf '1%.0s' $(seq 1 40))"
+OTHER_SHA="$(printf '2%.0s' $(seq 1 40))"
+mem_card() {
+    local n="$1" mem="" line
+    shift
+    if [ "$#" -gt 0 ]; then
+        mem="memory: $#"
+        for line in "$@"; do mem+=$'\n'"$line"; done
+    fi
+    write_card "$FIX" "$n" \
+        ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)' \
+        visual="visual: $VIS_GALLERY $VIS_PNG" failing="$mem"
+}
+
+case_same_head_pick_refused() {
+    mem_card 4701 "  pick $SAME_SHA Merge it"
+    rejects_judgment samepick 'already picked on this commit' "$(pick_entry 4701 true 1 "$SHOTS")"
+}
+
+case_short_head_matches_full_sha() {
+    mem_card 4702 "  pick $SAME_SHA Merge it"
+    [ "${#HEAD_TOK}" = 7 ] || { echo "card head token is ${#HEAD_TOK} chars, want 7"; return 1; }
+    rejects_judgment shortpick 'already picked on this commit' "$(pick_entry 4702 true 1 "$SHOTS")"
+}
+
+case_newer_head_pick_shown() {
+    local doc
+    mem_card 4703 "  pick $OLD_SHA Merge it"
+    renders_judgment oldpick "$(pick_entry 4703 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/oldpick.html")"
+    has 'You picked &quot;Merge it&quot; on an older commit' "$doc" "older pick line" || return 1
+    lacks "$OLD_SHA" "$doc" "older sha" || return 1
+    lacks "${OLD_SHA:0:7}" "$doc" "older sha prefix"
+}
+
+case_same_head_complaint_refused() {
+    mem_card 4704 "  complaint $SAME_SHA no difference in the demo"
+    rejects_judgment samecomplaint 'already complained on this commit' "$(pick_entry 4704 true 1 "$SHOTS")"
+}
+
+case_complaint_cleared_by_pick_on_other_commit() {
+    local doc
+    mem_card 4705 "  complaint $OLD_SHA no difference in the demo" "  pick $OTHER_SHA Merge it"
+    renders_judgment clearedcomplaint "$(pick_entry 4705 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/clearedcomplaint.html")"
+    lacks 'It stays open' "$doc" "closed complaint"
+}
+
+case_pick_on_same_commit_keeps_complaint() {
+    local doc
+    mem_card 4706 "  complaint $OLD_SHA no difference in the demo" "  pick $OLD_SHA Merge it"
+    renders_judgment keptcomplaint "$(pick_entry 4706 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/keptcomplaint.html")"
+    has 'It stays open' "$doc" "open complaint"
+}
+
+case_bot_row_same_head_pick_passes() {
+    mem_card 4707 "  pick $SAME_SHA Merge it"
+    renders_judgment botsamepick "$(bot_entry 4707)"
+}
+
+case_memory_near_miss_ignored() {
+    mem_card 4708 "  picks $SAME_SHA x" "  pick ${SAME_SHA:0:39} x" "pick $SAME_SHA x"
+    renders_judgment nearmemory "$(pick_entry 4708 true 1 "$SHOTS")"
+}
+
+case_memory_text_html_escaped() {
+    local doc
+    mem_card 4709 "  pick $OLD_SHA <b>x</b>"
+    renders_judgment escmemory "$(pick_entry 4709 true 1 "$SHOTS")" || return 1
+    doc="$(cat "$TMP/out/escmemory.html")"
+    has '&lt;b&gt;x&lt;/b&gt;' "$doc" "escaped text" || return 1
+    lacks '<b>x</b>' "$doc" "raw text"
+}
+
+case_card_without_memory_line_renders() {
+    mem_card 4710
+    renders_judgment nomemory "$(pick_entry 4710 true 1 "$SHOTS")"
+}
+
 case_ui_ready_not_bare_check() {
     local doc bot
     renders_judgment uiready "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
@@ -992,6 +1078,9 @@ CASES=(
     near_miss_hold_code_accepted owner_gates_only_ci_fine pending_signoff_not_ui_diff empty_env_runs
     stale_sha_link_refused card_listed_merge_key_passes link_commit_near_miss
     vr_missing_goes_to_fix_pile ui_vr_keeps_owner_cell unread_verdict_owner_note ui_verdict_parse
+    same_head_pick_refused short_head_matches_full_sha newer_head_pick_shown same_head_complaint_refused
+    complaint_cleared_by_pick_on_other_commit pick_on_same_commit_keeps_complaint bot_row_same_head_pick_passes
+    memory_near_miss_ignored memory_text_html_escaped card_without_memory_line_renders
     skill_doc_matches_gadget
 )
 

@@ -43,10 +43,12 @@ COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
 # (note key, css class), in the order the four status columns appear.
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
                 ("easy_undo", "c-undo"))
-CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger",
-               "live-run", "worktree", "failing-tests", "ui-verdict")
-# An older card has no failing-tests or ui-verdict line, and it still renders.
-OPTIONAL_FIELDS = ("failing-tests", "ui-verdict")
+CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger", "ui-verdict",
+               "live-run", "worktree", "failing-tests", "memory")
+# An older card has no failing-tests or memory line, and it still renders.
+OPTIONAL_FIELDS = ("failing-tests", "memory")
+# An older card has no ui-verdict line either.
+OPTIONAL_FIELDS += ("ui-verdict",)
 REQUIRED_FIELDS = tuple(f for f in CARD_FIELDS if f not in OPTIONAL_FIELDS)
 UNKNOWN_TEXT = "unknown (fetch failed)"
 UNKNOWN = object()  # a field whose fetch failed
@@ -58,8 +60,8 @@ VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
-FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
-                      r"|live-run|worktree|failing-tests|ui-verdict): ?(.*)$")
+FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger|ui-verdict"
+                      r"|live-run|worktree|failing-tests|memory): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
 CI_RE = re.compile(r"^pass=(?P<passed>\d+) fail=(?P<failed>\d+) pending=(?P<pending>\d+)"
@@ -142,6 +144,45 @@ SCRIPT = (
 )
 MERGE_DANGER_SPLIT_RE = re.compile(r"\s+·\s+(?=[A-Z][A-Za-z ]{0,24}:)")
 LABEL_RE = re.compile(r"^([A-Z][A-Za-z ]{0,24}:)\s*(.*)$")
+
+
+MEMORY_RE = re.compile(r"^  (pick|complaint) ([0-9a-f]{40}) (\S.*)$")
+HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+class Memory(NamedTuple):
+    kind: str
+    sha: str
+    text: str
+
+
+def card_memory(extra: Dict[str, List[str]]) -> List[Memory]:
+    """The owner's earlier picks and complaints, oldest first. A line off the grammar is dropped."""
+    return [Memory(*m.groups()) for m in map(MEMORY_RE.match, extra.get("memory", [])) if m]
+
+
+def same_commit(a: str, b: str) -> bool:
+    """Two shas name one commit when both are 7 to 40 hex and one starts with the other."""
+    return bool(HEX_RE.match(a) and HEX_RE.match(b)) and (a.startswith(b) or b.startswith(a))
+
+
+def card_head_sha(values: dict) -> str:
+    head = values.get("head")
+    return head.split(" ", 1)[0] if isinstance(head, str) else ""
+
+
+def open_memory(memory: List[Memory]) -> tuple:
+    """The last pick, and each complaint still open. A pick on another commit means the
+    owner saw a later card, so it answers every earlier complaint made on a different commit."""
+    last_pick: Optional[Memory] = None
+    complaints: List[Memory] = []
+    for item in memory:
+        if item.kind == "pick":
+            last_pick = item
+            complaints = [c for c in complaints if same_commit(c.sha, item.sha)]
+        else:
+            complaints.append(item)
+    return last_pick, complaints
 
 
 class Cell(NamedTuple):
@@ -561,9 +602,19 @@ def needs_bot_fix(values: dict, entry: dict) -> bool:
     return not_ready and not entry.get("not_ready_needs_you", False)
 
 
-def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
-    """Refusals that need the live card: a merge pick on a PR with real failures, and
-    screenshot descriptions that are missing or name a screenshot the card lacks."""
+def check_entry_against_card(entry: dict, card: dict, where: str,
+                             memory: Optional[List[Memory]] = None) -> None:
+    """Refusals that need the live card: a merge pick on a PR with real failures,
+    screenshot descriptions that are missing or name a screenshot the card lacks,
+    and a question the owner already answered on this commit."""
+    asked = bool(entry.get("owner_call"))
+    last_pick, complaints = open_memory(memory or [])
+    if asked:
+        for item in ([last_pick] if last_pick else []) + complaints:
+            if same_commit(item.sha, card_head_sha(card)):
+                said = "picked" if item.kind == "pick" else "complained"
+                bad(f"{where}.owner_call", f"the owner already {said} on this commit: "
+                    f"\"{item.text}\". Carry that out, or push a fix, before you ask again")
     head_sha = card_head_sha(card)
     listed = card.get("visual", "none")
     card_urls = set(listed.split()) if isinstance(listed, str) and listed != "none" else set()
@@ -622,7 +673,7 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     )
     # A card that is unread or left to the bot never shows, so there is nothing to refuse.
     if not any_unknown and not needs_bot_fix(values, entry):
-        check_entry_against_card(entry, values, f"prs[number={number}]")
+        check_entry_against_card(entry, values, f"prs[number={number}]", card_memory(extra))
     title = entry.get("title") or (head.group("title") if head else "") or (held.title if held else "")
     row = Row(
         number=number, entry=entry, held_only=held_only,
@@ -657,6 +708,17 @@ def call_notes(row: Row) -> List[str]:
 
 def readable(value: object) -> str:
     return value if isinstance(value, str) else "could not read"
+
+
+def memory_lines(row: Row) -> List[list]:
+    """What the owner said in an earlier run. The page shows no sha."""
+    last_pick, complaints = open_memory(card_memory(row.extra))
+    lines = []
+    if last_pick and not same_commit(last_pick.sha, card_head_sha(row.values)):
+        lines.append(text_line(f"You picked \"{last_pick.text}\" on an older commit of this PR."))
+    for item in complaints:
+        lines.append(text_line(f"You said \"{item.text}\". It stays open until you pick on a card that shows the fix."))
+    return lines
 
 
 def undo_lines(row: Row) -> List[list]:
@@ -760,6 +822,9 @@ def card_sections(row: Row) -> List[tuple]:
         sections.append(("What it does", "ul", does))
     if undo_lines(row):
         sections.append(("What undo means", "p", undo_lines(row)))
+    said_before = memory_lines(row)
+    if said_before:
+        sections.append(("What you said before", "p", said_before))
     if entry.get("risks"):
         sections.append(("Risks", "ul", [
             [("t", r["risk"]), ("sub", f"Evidence: {r['evidence']}")] for r in entry["risks"]]))

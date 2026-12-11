@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-10
+last_verified: 2026-12-11
 ---
 
 # /pr-burndown
@@ -47,6 +47,11 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 - No card for a PR whose live state you can't read. When a `--card` field prints
   `unknown (fetch failed)` or a line is missing, make no card for that PR and ask nothing
   about it. Name it in the reply as unread, and the next run tries again.
+- An answer the owner already gave stays given. Each card's `memory:` lines are the owner's earlier picks and complaints, read from marked PR comments, each with the commit it was given on. Also read this run's chat for an earlier pick.
+  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer.
+  - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer.
+  - A complaint stays open until the owner picks on a card from a later commit. Check that the new commits fix it before you show the card.
+  - A held PR stays off the page until its head moves. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat.
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
 - When the owner says "merge it" on a non-UI PR, run `gh pr merge <N> --squash --auto`. On a
   UI PR, run that command and also `gh pr edit <N> --add-label human-approved`.
@@ -350,8 +355,8 @@ launch the job without a waiter and ask the owner before you fire. Set
 
 - The plan says `auto_merge: false`, or the change is a one-way door. Post-plan treats both
   as advisory notes.
-- A PR comment or the PR body asks to hold the merge. Step 6 records an owner's hold as a
-  PR comment, so read the comments first.
+- A PR comment or the PR body asks to hold the merge. Step 6 records each owner answer as a
+  marked PR comment, and the card's memory: lines carry it, so read them first.
 
 ### Rebase only what the merge line can't fix
 
@@ -510,6 +515,8 @@ its waiter with the pid the job wrote to `pN.pid`:
 (cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --launch <D>/jobs/pN.txt)
 ```
 
+Exit 7 means a job or another run's launch lock already holds #N. Start nothing, skip #N this run, and copy the holder line from stderr into the status line.
+
 ```bash
 (cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --pid <pid in pN.pid> \
   --result <D>/jobs/pN.result --pre-sha <head SHA from the first call> \
@@ -537,7 +544,29 @@ started or ended in the last five minutes. Retry neither at once.
 Then:
 
 - Call `link_pull_request` with the PR URL.
-- For a hold, leave a PR comment with the owner's reason so the next run sees it.
+- Record every answer before you act on it, so the next run sees it. For a pick, set `PR`, `K` (the option number) and `D` (this run's dir), with `MAIN` as the main checkout:
+
+```bash
+n="${PR:?set PR to the PR number}"; k="${K:?set K to the option number}"; d="${D:?set D to this run's dir}"
+. "${MAIN:?set MAIN to the main checkout}/bin/lib/burndown-memory.sh"
+sha=$(gh pr view "$n" -R a-jay85/IBL5 --json headRefOid --jq .headRefOid)
+text=$(jq -r --argjson n "$n" --argjson k "$k" '.prs[] | select(.number == $n) | .options[$k - 1] // empty | "\(.label): \(.does)"' "$d/judgment.json")
+if [ -z "$text" ]; then echo "no option $k for #$n in $d/judgment.json; nothing recorded" >&2; else bm_post "$n" pick "$sha" "$text"; fi
+```
+
+- For a complaint or a hold reason, record the owner's own words:
+
+```bash
+n="${PR:?set PR to the PR number}"
+. "${MAIN:?set MAIN to the main checkout}/bin/lib/burndown-memory.sh"
+sha=$(gh pr view "$n" -R a-jay85/IBL5 --json headRefOid --jq .headRefOid)
+text=$(cat <<'OWNER'
+the owner's words, as typed
+OWNER
+)
+bm_post "$n" complaint "$sha" "$text"
+```
+
 - The finished `.result` file is the completion signal. Never poll on the main thread.
 - Bring up the next card right away.
 - Before any git operation in a PR's worktree, check for a live run:

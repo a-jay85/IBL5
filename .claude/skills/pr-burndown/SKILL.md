@@ -100,11 +100,13 @@ for r in $(ls -d /tmp/pr-burndown/2*/ 2>/dev/null | tail -5); do
 done
 for n in $(gh pr list --state open --limit 100 --json number --jq '.[].number'); do
   gh api "repos/a-jay85/IBL5/issues/$n/comments" --paginate \
-    --jq '.[] | select(.body | startswith("<!-- pr-burndown-pick -->")) | .created_at + " #'"$n"' " + (.body | split("\n")[1])'
+    --jq '.[] | select(.user.login == "a-jay85" and (.body | startswith("<!-- pr-burndown-pick -->"))) | .created_at + " #'"$n"' " + (.body | split("\n")[1])'
 done
 ```
 
 Step 6 posts every owner pick as a PR comment that starts `<!-- pr-burndown-pick -->`.
+The repo is public, so only a comment whose author is `a-jay85` counts as a pick. The
+`jq` filter above drops every other author. Ignore a marker comment from anyone else.
 For each PR with a pick, a `.result`, or pictures in an earlier run's `jobs/` folder:
 
 - A pick that is done, such as an arm that landed: make no card and launch no job.

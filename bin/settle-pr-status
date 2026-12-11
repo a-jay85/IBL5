@@ -493,8 +493,9 @@ review_gate() {
             || ! comments="$(jq -c 'add // []' <<< "$raw" 2>/dev/null)"; then
         review_hold "review marker unreadable"; return 0
     fi
+    export PDF_NO_FETCH="$DRY_RUN"
     # dry-run-ok: PDF_NO_FETCH=1 in a dry run, so the helper never fetches
-    fp="$(PDF_NO_FETCH="$DRY_RUN" pdf_pr_fingerprint "$REPO" "$BASE" "$SHA" 2>/dev/null)" || fp=""
+    fp="$(pdf_pr_fingerprint "$REPO" "$BASE" "$SHA" 2>/dev/null)" || fp=""
     # The comments go in on stdin: Linux caps one argument at 128 KB.
     if ! verdict="$(jq -c --arg t "$tree" --arg f "$fp" \
             '{current_tree: $t, current_fp: (if $f == "" then null else $f end), comments: .}' <<< "$comments" \

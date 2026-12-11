@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# test-pr-diff-fingerprint — real git clones against bin/lib/pr-diff-fingerprint.sh.
+#
+# Usage: bin/test-pr-diff-fingerprint
+#   P1-P10: the CI route (a depth-1 clone) and the Mac route (a full clone) must
+#   print one fingerprint for one PR, and every failure must print nothing.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+LIB="$SCRIPT_DIR/lib/pr-diff-fingerprint.sh"
+[ -s "$LIB" ] || { echo "FAIL: $LIB not found"; exit 1; }
+
+# The tests' own git calls must not read the caller's config: a diff.* setting there
+# would change the raw diff the Mac route is compared with.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+h_tmp T
+WORK="$T/work"
+h_git_repo "$WORK" --bare-origin
+BARE="$H_ORIGIN"
+git -C "$BARE" config uploadpack.allowAnySHA1InWant true
+
+STUB="$T/gh-stub"
+STUB_LOG="$T/gh-stub.log"
+MB_JSON="$T/mb.json"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n[ -s "%s" ] || exit 1\ncat "%s"\n' \
+    "$STUB_LOG" "$MB_JSON" "$MB_JSON" > "$STUB"
+chmod +x "$STUB"
+export GH_API_CMD="$STUB"
+: > "$STUB_LOG"
+
+# shellcheck source=bin/lib/pr-diff-fingerprint.sh
+. "$LIB"
+
+ZERO40=0000000000000000000000000000000000000000
+
+# set_mb <base> <head> — the compare stub answers with their merge base.
+set_mb() {
+    printf '{"merge_base_commit":{"sha":"%s"}}\n' "$(git -C "$WORK" merge-base "$1" "$2")" > "$MB_JSON"
+}
+
+# write_code <line-after-which-NEW-goes|0> — 60 numbered lines, plus one added line.
+write_code() {
+    awk -v at="$1" 'BEGIN{for (i = 1; i <= 60; i++) {print "line " i; if (i == at) print "NEW LINE"}}' > "$WORK/code.txt"
+}
+
+commit_push() { # <message> <branch>
+    git -C "$WORK" add -A
+    git -C "$WORK" commit -q -m "$1"
+    git -C "$WORK" push -q -f origin "$2"
+}
+
+CLONE_N=0
+# clone_ci / clone_mac — a fresh clone of the bare origin; its path lands in $CLONE.
+clone_ci() {
+    CLONE_N=$((CLONE_N + 1)); CLONE="$T/ci-$CLONE_N"
+    git clone -q --depth 1 "file://$BARE" "$CLONE"
+}
+clone_mac() {
+    CLONE_N=$((CLONE_N + 1)); CLONE="$T/mac-$CLONE_N"
+    git clone -q "file://$BARE" "$CLONE"
+}
+
+# fp_in <clone> <base> <head> — pdf_pr_fingerprint run in that clone; sets FP and FP_RC.
+fp_in() {
+    FP="$(cd "$1" && pdf_pr_fingerprint owner/repo "$2" "$3")"
+    FP_RC=$?
+}
+
+# want_both <label> <head> <expected> — both routes print the expected value.
+want_both() {
+    clone_ci; fp_in "$CLONE" master "$2"
+    h_eq "$1: CI route" "$3" "$FP"
+    clone_mac; fp_in "$CLONE" master "$2"
+    h_eq "$1: Mac route" "$3" "$FP"
+}
+
+# --- fixture: master has 60 lines, the PR adds one line after line 10 ----------------
+write_code 0
+commit_push "base" master
+BASE_SHA="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" checkout -q -b pr
+write_code 10
+commit_push "add a line" pr
+PR1="$(git -C "$WORK" rev-parse HEAD)"
+
+# --- P1 parity -----------------------------------------------------------------------
+set_mb master pr
+RAW="$(cd "$WORK" && git diff "${PDF_DIFF_FLAGS[@]}" master...pr | git patch-id --verbatim | awk 'NR==1{print $1}')"
+case "$RAW" in
+    '') h_fail "P1 parity: the three-dot diff has a patch-id" "empty" ;;
+    *) h_pass "P1 parity: the three-dot diff has a patch-id" ;;
+esac
+want_both "P1 parity" "$PR1" "$RAW"
+clone_ci
+h_eq "P1 parity: the CI clone really is shallow" true "$(git -C "$CLONE" rev-parse --is-shallow-repository)"
+
+# --- P4 moved_line (before the rebase cases, so it shares P1's base) ------------------
+git -C "$WORK" checkout -q -b moved "$BASE_SHA"
+write_code 40
+commit_push "add the same line elsewhere" moved
+MOVED="$(git -C "$WORK" rev-parse HEAD)"
+set_mb master moved
+clone_mac; fp_in "$CLONE" master "$MOVED"
+h_eq "P4 moved_line: the moved diff has a fingerprint" 0 "$FP_RC"
+if [ "$FP" != "$RAW" ]; then
+    h_pass "P4 moved_line: the fingerprint changed"
+else
+    h_fail "P4 moved_line: the fingerprint changed" "still $FP"
+fi
+
+# --- P2 rebase -----------------------------------------------------------------------
+git -C "$WORK" checkout -q master
+printf 'unrelated\n' > "$WORK/other.txt"
+commit_push "unrelated master work" master
+git -C "$WORK" checkout -q -b pr-rebased pr
+git -C "$WORK" rebase -q master
+git -C "$WORK" push -q -f origin pr-rebased
+PR2="$(git -C "$WORK" rev-parse HEAD)"
+set_mb master pr-rebased
+want_both "P2 rebase" "$PR2" "$RAW"
+
+# --- P3 master_merge ------------------------------------------------------------------
+git -C "$WORK" checkout -q -b pr-merged pr
+git -C "$WORK" merge -q --no-edit master
+git -C "$WORK" push -q -f origin pr-merged
+PR3="$(git -C "$WORK" rev-parse HEAD)"
+set_mb master pr-merged
+want_both "P3 master_merge" "$PR3" "$RAW"
+
+# --- P5 empty_diff --------------------------------------------------------------------
+git -C "$WORK" checkout -q -b empty master
+git -C "$WORK" commit -q --allow-empty -m "nothing"
+git -C "$WORK" push -q -f origin empty
+EMPTY="$(git -C "$WORK" rev-parse HEAD)"
+set_mb master empty
+clone_mac; fp_in "$CLONE" master "$EMPTY"
+h_eq "P5 empty_diff: rc 1" 1 "$FP_RC"
+h_eq "P5 empty_diff: empty stdout" "" "$FP"
+
+# --- P6 compare_fails -----------------------------------------------------------------
+clone_mac
+: > "$MB_JSON"
+fp_in "$CLONE" master "$PR1"
+h_eq "P6 compare_fails: rc 1" 1 "$FP_RC"
+h_eq "P6 compare_fails: empty stdout" "" "$FP"
+printf '{"merge_base_commit":{"sha":"abc"}}\n' > "$MB_JSON"
+fp_in "$CLONE" master "$PR1"
+h_eq "P6b short merge base: rc 1" 1 "$FP_RC"
+h_eq "P6b short merge base: empty stdout" "" "$FP"
+
+# --- P7 fetch_fails -------------------------------------------------------------------
+set_mb master pr
+clone_mac; fp_in "$CLONE" master "$ZERO40"
+h_eq "P7 fetch_fails: rc 1" 1 "$FP_RC"
+h_eq "P7 fetch_fails: empty stdout" "" "$FP"
+
+# --- P8 attr_driver_inert -------------------------------------------------------------
+SENTINEL="$T/evil-ran"
+EVIL="$T/evil.sh"
+printf '#!/usr/bin/env bash\ntouch "%s"\n' "$SENTINEL" > "$EVIL"
+chmod +x "$EVIL"
+git -C "$WORK" checkout -q -b evil pr
+printf '* diff=evil\n' > "$WORK/.gitattributes"
+commit_push "evil attributes" evil
+EVIL_SHA="$(git -C "$WORK" rev-parse HEAD)"
+set_mb master evil
+clone_mac
+git -C "$CLONE" config diff.evil.command "$EVIL"
+# git reads attributes from the checkout, so the clone stands on the PR head.
+git -C "$CLONE" checkout -q "$EVIL_SHA"
+fp_in "$CLONE" master "$EVIL_SHA"
+h_eq "P8 attr_driver_inert: rc 0" 0 "$FP_RC"
+h_absent "P8 attr_driver_inert: the driver never ran" "$SENTINEL"
+
+# --- P9 full_clone_stays_full ---------------------------------------------------------
+clone_mac
+FULL="$CLONE"
+git -C "$WORK" checkout -q -b late master
+write_code 20
+commit_push "pushed after the clone" late
+LATE="$(git -C "$WORK" rev-parse HEAD)"
+set_mb master late
+fp_in "$FULL" master "$LATE"
+h_eq "P9 full_clone_stays_full: rc 0" 0 "$FP_RC"
+h_eq "P9 full_clone_stays_full: not shallow" false "$(git -C "$FULL" rev-parse --is-shallow-repository)"
+
+# --- P10 bad_inputs -------------------------------------------------------------------
+: > "$STUB_LOG"
+for bad in "owner/repo|master;id|$PR1" "owner/repo|master|HEAD" "a b|master|$PR1"; do
+    IFS='|' read -r b_repo b_base b_head <<< "$bad"
+    FP="$(cd "$FULL" && pdf_pr_fingerprint "$b_repo" "$b_base" "$b_head")"
+    FP_RC=$?
+    h_eq "P10 bad_inputs [$bad]: rc 1" 1 "$FP_RC"
+    h_eq "P10 bad_inputs [$bad]: empty stdout" "" "$FP"
+done
+h_eq "P10 bad_inputs: no stub call" "" "$(cat "$STUB_LOG")"
+
+h_done

@@ -60,7 +60,9 @@ $csrfField = $canWrite ? \Security\CsrfGuard::generateToken('fa_demands_generate
     <link rel="stylesheet" href="design/components/csv-import.css">
 </head>
 <body>
-<div class="csv-import">
+<div class="csv-import csv-import--preview">
+<?php /* The preview drops the 700px measure so the table can widen; this box keeps the prose at it. */ ?>
+<div class="max-w-[700px] mx-auto">
     <h1>Generate Free Agent Demands</h1>
     <p>Demands are computed from each active player's ratings, stamina and experience. Confirming replaces every <code>ibl_demands</code> row with the values below. <code>import-demands.php</code> remains available for a manual CSV override.</p>
     <p>Current phase: <strong><?= HtmlSanitizer::e($phase) ?></strong></p>
@@ -84,12 +86,29 @@ $csrfField = $canWrite ? \Security\CsrfGuard::generateToken('fa_demands_generate
     </form>
 <?php endif; ?>
 
-    <table class="fa-demands-preview">
-        <tr>
-            <th>Name</th><th>Team</th><th>Exp</th><th>Sta</th><th>Raw</th><th>Sta factor</th>
-            <th>Dem1</th><th>Dem2</th><th>Dem3</th><th>Dem4</th><th>Dem5</th><th>Dem6</th>
-            <th>Current Dem1</th><th>Current Dem2</th><th>Current Dem3</th><th>Current Dem4</th><th>Current Dem5</th><th>Current Dem6</th>
-        </tr>
+</div>
+
+<?php /* 18 columns overflow the 700px prose measure, so the table rides the design
+         system's scroll wrapper pair, as uploadDraftClass.php's preview does. Year
+         headers stay short (Yr1..Yr6) under a group header; the title says which. */ ?>
+    <div class="table-scroll-wrapper" id="faDemandsTableWrapper"><div class="table-scroll-container" tabindex="0" role="region" aria-label="Free agent demands preview">
+    <table class="ibl-data-table fa-demands-preview">
+        <thead>
+            <tr>
+                <th rowspan="2">Name</th><th rowspan="2">Team</th><th rowspan="2">Exp</th><th rowspan="2">Sta</th><th rowspan="2">Raw</th><th rowspan="2" class="sep-r-team" title="Stamina factor">Sta factor</th>
+                <th colspan="6" class="sep-r-team">New demands</th>
+                <th colspan="6">Current demands</th>
+            </tr>
+            <tr>
+<?php for ($year = 1; $year <= 6; $year++): ?>
+                <th<?= $year === 6 ? ' class="sep-r-team"' : '' ?> title="New demand, year <?= $year ?>">Yr<?= $year ?></th>
+<?php endfor; ?>
+<?php for ($year = 1; $year <= 6; $year++): ?>
+                <th title="Current demand, year <?= $year ?>">Yr<?= $year ?></th>
+<?php endfor; ?>
+            </tr>
+        </thead>
+        <tbody>
 <?php foreach ($previewRows as $row): ?>
         <tr>
             <td><?= HtmlSanitizer::e($row['name']) ?></td>
@@ -97,9 +116,9 @@ $csrfField = $canWrite ? \Security\CsrfGuard::generateToken('fa_demands_generate
             <td><?= HtmlSanitizer::e((string) $row['exp']) ?></td>
             <td><?= HtmlSanitizer::e((string) $row['stamina']) ?></td>
             <td><?= HtmlSanitizer::e((string) $row['raw']) ?></td>
-            <td><?= HtmlSanitizer::e(\BasketballStats\StatsFormatter::formatWithDecimals($row['staminaFactor'], 3)) ?></td>
-    <?php foreach ($row['demands'] as $demand): ?>
-            <td><?= HtmlSanitizer::e((string) $demand) ?></td>
+            <td class="sep-r-team"><?= HtmlSanitizer::e(\BasketballStats\StatsFormatter::formatWithDecimals($row['staminaFactor'], 3)) ?></td>
+    <?php foreach ($row['demands'] as $index => $demand): ?>
+            <td<?= $index === array_key_last($row['demands']) ? ' class="sep-r-team"' : '' ?>><?= HtmlSanitizer::e((string) $demand) ?></td>
     <?php endforeach; ?>
     <?php if ($row['current'] === null): ?>
             <td>-</td><td>-</td><td>-</td><td>-</td><td>-</td><td>-</td>
@@ -110,7 +129,27 @@ $csrfField = $canWrite ? \Security\CsrfGuard::generateToken('fa_demands_generate
     <?php endif; ?>
         </tr>
 <?php endforeach; ?>
+        </tbody>
     </table>
+    </div></div>
+
+    <?php /* This standalone page does not load jslib/responsive-tables.js, so it toggles
+             the wrapper's right-edge scroll shadow itself, as uploadDraftClass.php does. */ ?>
+    <script>
+    (function () {
+        var wrapper = document.getElementById('faDemandsTableWrapper');
+        var container = wrapper.querySelector('.table-scroll-container');
+
+        function updateScrollIndicator() {
+            var isAtEnd = container.scrollLeft + container.clientWidth >= container.scrollWidth - 5;
+            wrapper.classList.toggle('scrolled-end', isAtEnd);
+        }
+
+        container.addEventListener('scroll', updateScrollIndicator);
+        window.addEventListener('resize', updateScrollIndicator);
+        updateScrollIndicator();
+    })();
+    </script>
 </div>
 </body>
 </html>

@@ -36,7 +36,7 @@ test('rejects a confirm POST with no CSRF token', async ({ page }) => {
   // identical table before and after the rejected POST means nothing was written.
   const previewTable = async (): Promise<string> => {
     const html = await (await page.request.get('fa-demands.php')).text();
-    const match = /<table class="fa-demands-preview">[\s\S]*?<\/table>/.exec(html);
+    const match = /<table class="ibl-data-table fa-demands-preview">[\s\S]*?<\/table>/.exec(html);
     expect(match).not.toBeNull();
     return match![0];
   };

@@ -124,8 +124,10 @@ func (t *teamState) refreshOnCourt(oc *onCourt) {
 // start of each substitution sweep and once more when the game ends, so
 // between sweeps every player's energy holds still: the pl-0014 capture shows
 // identical energies on consecutive steal rolls across a change of possession.
-// The period-end sweep passes the next period's start, so a last step that
-// runs the clock below 0 charges no extra seconds.
+// The period-end sweep passes the next period's clock. After an ordinary last
+// step that is the period's start, so a step that runs the clock below 0 charges
+// no extra seconds. After a mid-trip roll it is lower, and the sweep charges the
+// seconds the trip spent in the new period.
 //
 // The visitor settles first: JSB walks its 60-player list in order, and a cap
 // check can read a record the same settle already changed.

@@ -28,7 +28,7 @@ func sweepDrawsAt(el int) int {
 // call site capture pl-0035 shows. It counts the sweeps each event implies and
 // asserts both teams ran exactly that many: one sweep per defensive foul, one
 // per plain turnover, two per offensive foul on a turnover, none per steal,
-// and one per period end at the next period's start. The sweep draws come
+// and one per period end at the next period's clock. The sweep draws come
 // from subSweep and number at least the fewest each sweep can take.
 func TestSweepCallSitesInGame(t *testing.T) {
 	b := richBundle()

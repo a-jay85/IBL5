@@ -123,7 +123,7 @@ func TestPossessionTime_JitterRedrawEvidence(t *testing.T) {
 }
 
 // TestPossessionTime_ProgressBoundary locks that possessionTime always
-// terminates the gameloop's `for gs.clock > 0` loop: step is always >= 1
+// runs the clock down, so the gameloop's `for !gs.periodEnded` loop ends: step is always >= 1
 // across a spread of base_time values including both in-range and
 // out-of-range (fallback-triggering) inputs.
 func TestPossessionTime_ProgressBoundary(t *testing.T) {

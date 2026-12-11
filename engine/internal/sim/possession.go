@@ -569,10 +569,10 @@ func (gs *gameState) rebound(offense, defense *teamState, periodIdx int) (bool, 
 		TeamID: board.teamID, PlayerID: credited, OffensiveRebound: offenseWon,
 	})
 	if tail.clockStep > 0 {
-		// Energy settles at the next sweep. The trip goes on, so the clock keeps
-		// at least 1 second: that is what JSB leaves after period 4 (gameClock).
-		// In periods 1 to 3 JSB rolls to the next period mid-trip instead.
-		gs.clock = max(1, gs.clock-tail.clockStep)
+		// Energy settles at the next sweep. In periods 1 to 3 a step that runs
+		// out the clock rolls to the next period while the trip goes on. Later
+		// on the clock keeps 1 second instead (gameClock.spend).
+		gs.spendClock(tail.clockStep, true)
 	}
 	if tail.retained {
 		return true, reb, possNormal

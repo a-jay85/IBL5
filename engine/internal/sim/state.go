@@ -128,7 +128,10 @@ type gameState struct {
 	gameType bundle.GameType // read-only; gates playoff (net×1.25, fast-break special_sub). Never serialized.
 	period   int             // 1-based; 1..4 regulation, 5+ overtime
 	clock    int             // seconds remaining in the current period
-	events   []result.Event
+	// periodEnded is JSB's flag +0x4c79: a clock step ran out the period, so
+	// period and clock already read the next one.
+	periodEnded bool
+	events      []result.Event
 
 	// ftMissRebound is true when the last free throw of the most recent foul
 	// missed. resolveFoulAt clears it on every foul and freeThrows sets it, so
@@ -269,7 +272,25 @@ type gameState struct {
 	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)
 }
 
-func (g *gameState) emit(e result.Event) { g.events = append(g.events, e) }
+// emit appends e to the game's event stream.
+//
+// Once the period has rolled (periodEnded), events still belong to the period
+// that just ended and carry it at clock 0. That covers the rest of a trip after
+// a mid-trip roll, since JSB writes a period's points when the trip is over, and
+// the period-end sweep's substitutions after any roll.
+func (g *gameState) emit(e result.Event) {
+	if g.periodEnded {
+		e.Period, e.Clock = g.period-1, 0
+	}
+	g.events = append(g.events, e)
+}
+
+// spendClock takes step seconds off the game clock (gameClock.spend).
+func (g *gameState) spendClock(step int, putback bool) {
+	c := gameClock{period: g.period, clock: g.clock, periodEnded: g.periodEnded}
+	c.spend(step, putback)
+	g.period, g.clock, g.periodEnded = c.period, c.clock, c.periodEnded
+}
 
 // shotBaselineOrFallback returns the per-game league 2PA/48 shot baseline, or
 // leagueBaselineFallback when unset — a zero-value gameState constructed

@@ -5,8 +5,9 @@
 #
 # Stubs ssh, claude and timeout by putting a temp dir first on PATH. The ssh
 # stub logs each remote command and answers per verb from fixture files; the
-# claude stub logs its argv and prints a fixed JSON envelope. The last case
-# reads the "College lookup tick" step of .github/workflows/sim-recap.yml.
+# claude stub logs its argv and prints a fixed JSON envelope, and the curl stub
+# logs the Discord post. The workflow cases read the "College lookup tick" step
+# of .github/workflows/college-lookup.yml.
 #
 # COLLEGE_TICK_BIN and COLLEGE_TICK_WORKFLOW point the harness at a copy of
 # either file (for a mutation run).
@@ -18,7 +19,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TICK="${COLLEGE_TICK_BIN:-$ROOT/bin/college-lookup-tick}"
-WORKFLOW="${COLLEGE_TICK_WORKFLOW:-$ROOT/.github/workflows/sim-recap.yml}"
+WORKFLOW="${COLLEGE_TICK_WORKFLOW:-$ROOT/.github/workflows/college-lookup.yml}"
 
 if ! command -v jq >/dev/null 2>&1; then
     printf 'HARNESS-SETUP: jq is required\n' >&2
@@ -37,7 +38,9 @@ verb="$(awk '{print $3}' <<< "$cmd")"
 queue_n="$(cat "$CLT_FIX/queue_n" 2>/dev/null || echo 0)"
 claimed="$(cat "$CLT_FIX/claimed" 2>/dev/null || echo 0)"
 row() {
-    printf '{"id":%s,"name":"Joe Smith","pos":"PG","age":21,"draft_year":2026}\n' "$1"
+    local nm="Joe Smith"
+    [ -f "$CLT_FIX/names" ] && nm="$(sed -n "${1}p" "$CLT_FIX/names")"
+    printf '{"id":%s,"name":"%s","pos":"PG","age":21,"draft_year":2026}\n' "$1" "$nm"
 }
 case "$verb" in
     reclaim-stale) printf '{"id":null}\n' ;;
@@ -53,7 +56,9 @@ case "$verb" in
             printf '{"id":null}\n'
         fi
         ;;
-    park) printf '{"ok":true}\n' ;;
+    park)
+        if [ -f "$CLT_FIX/park_reply" ]; then cat "$CLT_FIX/park_reply"; else printf '{"outcome":"pending"}\n'; fi
+        ;;
     store)
         cat > "$CLT_FIX/store.payload"
         rc="$(cat "$CLT_FIX/store_rc" 2>/dev/null || echo 0)"
@@ -83,6 +88,7 @@ else
     jq -cn --arg r '{"college":"Duke","confidence":"high","source_url":"https://example.org/p"}' \
         '{type:"result",is_error:false,result:$r}'
 fi
+[ -f "$CLT_FIX/claude_sleep" ] && sleep "$(cat "$CLT_FIX/claude_sleep")"
 pwd > "$CLT_FIX/claude.cwd"
 if [ -f "$CLT_FIX/claude_err" ]; then cat "$CLT_FIX/claude_err" >&2; fi
 exit "$(cat "$CLT_FIX/claude_rc" 2>/dev/null || echo 0)"
@@ -96,31 +102,54 @@ printf '%s\n' "$1" >> "$CLT_FIX/timeout.log"
 shift
 exec "$@"
 EOF
-chmod +x "$STUB/ssh" "$STUB/claude" "$STUB/timeout"
+cat > "$STUB/curl" <<'EOF'
+#!/usr/bin/env bash
+# curl stub: logs argv and stdin (the tick sends the URL on stdin) per call, and
+# keeps the -d body of the last call in $CLT_FIX/curl.body.
+{
+    printf 'ARGV:'
+    printf ' %s' "$@"
+    printf '\nSTDIN: '
+    cat
+    printf '\n--END--\n'
+} >> "$CLT_FIX/curl.log"
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-d" ]; then printf '%s' "$2" > "$CLT_FIX/curl.body"; fi
+    shift
+done
+exit 0
+EOF
+chmod +x "$STUB/ssh" "$STUB/claude" "$STUB/timeout" "$STUB/curl"
 
-# new_fix: fresh fixture dir in FIX; queue_n defaults to 0.
+# new_fix: fresh fixture dir in FIX; queue_n defaults to 0. TICK_ENV holds extra
+# NAME=value pairs for the next runs.
 new_fix() {
     h_tmp FIX
     printf '%s' "${1:-0}" > "$FIX/queue_n"
+    TICK_ENV=()
 }
 
-# run_tick <host_mode|UNSET> [args...] — sets RC, OUT, ERR.
-run_tick() {
-    local mode="$1"
-    shift
-    local -a envs=(PATH="$STUB:$PATH" CLT_FIX="$FIX"
-        SIM_RECAP_SSH_HOST=prod SIM_RECAP_REMOTE_ROOT=/srv/app)
-    if [ "$mode" != UNSET ]; then
-        envs+=(SIM_RECAP_HOST_MODE="$mode")
-    fi
-    if [ -n "${SECONDS_ENV:-}" ]; then
-        envs+=(SECONDS="$SECONDS_ENV")
-    fi
-    env -u SIM_RECAP_HOST_MODE -u SIM_RECAP_SSH_BIN -u SIM_RECAP_CLAUDE_BIN \
-        "${envs[@]}" "$TICK" "$@" > "$FIX/out" 2> "$FIX/err"
+# run_tick_raw [args...] — passes the args as given. Sets RC, OUT, ERR.
+run_tick_raw() {
+    env -u SIM_RECAP_SSH_BIN -u SIM_RECAP_CLAUDE_BIN -u SIM_RECAP_CURL_BIN \
+        -u SIM_RECAP_OPS_WEBHOOK_URL -u SIM_RECAP_OPS_ALERT_THREAD_ID \
+        PATH="$STUB:$PATH" CLT_FIX="$FIX" \
+        SIM_RECAP_SSH_HOST=prod SIM_RECAP_REMOTE_ROOT=/srv/app \
+        ${TICK_ENV[@]+"${TICK_ENV[@]}"} \
+        "$TICK" "$@" > "$FIX/out" 2> "$FIX/err"
     RC=$?
     OUT="$(cat "$FIX/out")"
     ERR="$(cat "$FIX/err")"
+}
+
+# run_tick [args...] — run_tick_raw with --year=2026 in front.
+run_tick() {
+    run_tick_raw --year=2026 "$@"
+}
+
+# run_token: the --run value of the first claim-next the tick sent.
+run_token() {
+    grep -m1 ' claim-next ' "$FIX/ssh.log" | sed -E 's/.*--run=([0-9]+).*/\1/'
 }
 
 # verbs: the queue verbs the tick sent, space-separated, in order.
@@ -143,7 +172,7 @@ ssh_log() {
 
 empty_queue_spawns_nothing() {
     new_fix 0
-    run_tick mac
+    run_tick
     h_eq "empty_queue_spawns_nothing: exit 0" 0 "$RC"
     h_eq "empty_queue_spawns_nothing: zero claude spawns" 0 "$(spawns)"
     h_eq "empty_queue_spawns_nothing: verbs" "reclaim-stale claim-next" "$(verbs)"
@@ -151,7 +180,7 @@ empty_queue_spawns_nothing() {
 
 stores_fixed_payload_only_via_store_verb() {
     new_fix 1
-    run_tick mac
+    run_tick
     h_eq "stores_fixed_payload_only_via_store_verb: exit 0" 0 "$RC"
     h_eq "stores_fixed_payload_only_via_store_verb: payload" "$PAYLOAD" \
         "$(cat "$FIX/store.payload" 2>/dev/null)"
@@ -173,7 +202,7 @@ flag_count() {
 agent_tool_set_is_closed() {
     # --allowedTools only skips a permission prompt. --tools removes the rest.
     new_fix 1
-    run_tick mac
+    run_tick
     h_eq "agent_tool_set_is_closed: one --tools flag" 1 "$(flag_count --tools)"
     h_eq "agent_tool_set_is_closed: --tools" "WebSearch,WebFetch" "$(flag_value --tools)"
     h_eq "agent_tool_set_is_closed: no MCP servers" 1 "$(flag_count --strict-mcp-config)"
@@ -188,7 +217,7 @@ agent_tool_set_is_closed() {
 
 claude_has_no_bash_tool() {
     new_fix 1
-    run_tick mac
+    run_tick
     local tools
     tools="$(awk 'p {print; exit} $0 == "--allowedTools" {p = 1}' "$FIX/claude.log" 2>/dev/null)"
     h_eq "claude_has_no_bash_tool: allowedTools" "WebSearch,WebFetch" "$tools"
@@ -201,10 +230,10 @@ claude_has_no_bash_tool() {
 malformed_output_parks_prompt() {
     new_fix 1
     jq -cn '{type:"result",result:"I could not find this player."}' > "$FIX/claude_out"
-    run_tick mac
+    run_tick
     h_eq "malformed_output_parks_prompt: exit 0" 0 "$RC"
     h_contains "malformed_output_parks_prompt: parked as prompt" "$(ssh_log)" \
-        "park --id=1 --host=mac --cause=prompt"
+        "park --id=1 --run=$(run_token) --cause=prompt"
     h_absent "malformed_output_parks_prompt: nothing stored" "$FIX/store.payload"
 }
 
@@ -228,12 +257,12 @@ transient_failure_parks_flaky() {
                 ;;
             rc_with_good_result) printf '139' > "$FIX/claude_rc" ;;
         esac
-        run_tick mac
+        run_tick
         h_eq "transient_failure_parks_flaky: $shape exit 0" 0 "$RC"
         h_eq "transient_failure_parks_flaky: $shape verbs" \
             "reclaim-stale claim-next park claim-next" "$(verbs)"
         h_contains "transient_failure_parks_flaky: $shape cause" "$(ssh_log)" \
-            "park --id=1 --host=mac --cause=flaky"
+            "park --id=1 --run=$(run_token) --cause=flaky"
     done
 }
 
@@ -243,83 +272,94 @@ tick_const() {
 }
 
 timeouts_fit_inside_the_step() {
-    local step_s claude_s budget_s
+    local step_s job_s claude_s budget_s
     step_s="$(awk '
         /- name: College lookup tick$/ { p = 1; next }
         p && /^      - name:/ { exit }
         p && /timeout-minutes:/ { print $2 * 60; exit }
     ' "$WORKFLOW")"
+    job_s="$(awk '/^    timeout-minutes:/ { print $2 * 60; exit }' "$WORKFLOW")"
     claude_s="$(tick_const CLAUDE_TIMEOUT_S)"
     budget_s="$(tick_const TICK_BUDGET_S)"
-    if [ -z "$step_s" ] || [ -z "$claude_s" ] || [ -z "$budget_s" ]; then
-        h_fail "timeouts_fit_inside_the_step: step=[$step_s] claude=[$claude_s] budget=[$budget_s]"
+    if [ -z "$step_s" ] || [ -z "$job_s" ] || [ -z "$claude_s" ] || [ -z "$budget_s" ]; then
+        h_fail "timeouts_fit_inside_the_step: step=[$step_s] job=[$job_s] claude=[$claude_s] budget=[$budget_s]"
         return
     fi
-    h_eq "timeouts_fit_inside_the_step: one lookup takes at most half the step" 1 \
-        "$((claude_s * 2 <= step_s))"
-    h_eq "timeouts_fit_inside_the_step: budget leaves a minute for the park" 1 \
-        "$((budget_s + 60 <= step_s))"
+    h_eq "timeouts_fit_inside_the_step: budget is 30 minutes" 1800 "$budget_s"
+    h_eq "timeouts_fit_inside_the_step: step holds budget, one lookup and 2 minutes" 1 \
+        "$((budget_s + claude_s + 120 <= step_s))"
+    h_eq "timeouts_fit_inside_the_step: job outlasts the step" 1 "$((job_s > step_s))"
     new_fix 1
-    run_tick actions
+    run_tick
     h_eq "timeouts_fit_inside_the_step: timeout gets the cap" "$claude_s" \
         "$(cat "$FIX/timeout.log" 2>/dev/null)"
 }
 
 no_claim_past_the_time_budget() {
-    # bash starts SECONDS at the value the environment gives it.
-    new_fix 2
-    SECONDS_ENV=400 run_tick actions
+    # A copy of the tick with a 250 s budget. The first claim starts at ~0 s. The
+    # 12 s lookup then leaves 12 + 240 > 250, so no second claim starts. A slow
+    # runner that spends up to 9 s before the first claim still claims one row.
+    local copy
+    h_tmp COPYDIR
+    copy="$COPYDIR/tick"
+    sed 's/^TICK_BUDGET_S=1800$/TICK_BUDGET_S=250/' "$TICK" > "$copy"
+    chmod +x "$copy"
+    new_fix 3
+    printf '12' > "$FIX/claude_sleep"
+    TICK="$copy" run_tick
     h_eq "no_claim_past_the_time_budget: exit 0" 0 "$RC"
-    h_eq "no_claim_past_the_time_budget: verbs" "reclaim-stale" "$(verbs)"
+    h_eq "no_claim_past_the_time_budget: one claude spawn" 1 "$(spawns)"
+    h_eq "no_claim_past_the_time_budget: one claim" 1 "$(grep -c ' claim-next ' "$FIX/ssh.log")"
     h_contains "no_claim_past_the_time_budget: logged" "$ERR" "out of time"
-    new_fix 1
-    SECONDS_ENV=200 run_tick actions
-    h_eq "no_claim_past_the_time_budget: still claims with time left" 1 "$(spawns)"
+    h_contains "no_claim_past_the_time_budget: rows stay pending" "$ERR" \
+        "unclaimed rows stay pending"
+    h_eq "no_claim_past_the_time_budget: real tick budget" 1800 "$(tick_const TICK_BUDGET_S)"
 }
 
 timeout_parks_flaky() {
     new_fix 1
     : > "$FIX/timeout_124"
-    run_tick mac
+    run_tick
     h_eq "timeout_parks_flaky: exit 0" 0 "$RC"
     h_contains "timeout_parks_flaky: parked as flaky" "$(ssh_log)" \
-        "park --id=1 --host=mac --cause=flaky"
+        "park --id=1 --run=$(run_token) --cause=flaky"
     h_absent "timeout_parks_flaky: nothing stored" "$FIX/store.payload"
 }
 
 store_rejected_parks_prompt() {
     new_fix 1
     printf '3' > "$FIX/store_rc"
-    run_tick mac
+    run_tick
     h_eq "store_rejected_parks_prompt: exit 0" 0 "$RC"
     h_eq "store_rejected_parks_prompt: verbs" \
         "reclaim-stale claim-next store park claim-next" "$(verbs)"
     h_contains "store_rejected_parks_prompt: cause" "$(ssh_log)" "--cause=prompt"
 }
 
-usage_limit_parks_with_reset_epoch() {
+usage_limit_parks_without_reset_epoch() {
     new_fix 1
     jq -cn '{type:"result",is_error:true,result:"Claude AI usage limit reached|1760000000"}' \
         > "$FIX/claude_out"
-    run_tick actions
-    h_contains "usage_limit_parks_with_reset_epoch: cause and epoch" "$(ssh_log)" \
-        "park --id=1 --host=actions --cause=usage_limit --reset-epoch=1760000000"
+    run_tick
+    h_contains "usage_limit_parks_without_reset_epoch: cause" "$(ssh_log)" \
+        "park --id=1 --run=$(run_token) --cause=usage_limit"
+    h_not_contains "usage_limit_parks_without_reset_epoch: no epoch sent" "$(ssh_log)" "reset-epoch"
 }
 
 auth_error_parks_auth() {
     new_fix 1
     jq -cn '{type:"result",is_error:true,result:"Failed to authenticate. API Error: 401 OAuth access token is invalid."}' \
         > "$FIX/claude_out"
-    run_tick actions
+    run_tick
     h_contains "auth_error_parks_auth: cause" "$(ssh_log)" \
-        "park --id=1 --host=actions --cause=auth"
+        "park --id=1 --run=$(run_token) --cause=auth"
 }
 
 usage_limit_stops_the_tick() {
     new_fix 3
     jq -cn '{type:"result",is_error:true,result:"Claude AI usage limit reached|1760000000"}' \
         > "$FIX/claude_out"
-    run_tick actions
+    run_tick
     h_eq "usage_limit_stops_the_tick: exit 0" 0 "$RC"
     h_eq "usage_limit_stops_the_tick: one claude spawn" 1 "$(spawns)"
     h_eq "usage_limit_stops_the_tick: verbs" "reclaim-stale claim-next park" "$(verbs)"
@@ -331,7 +371,7 @@ auth_error_stops_the_tick() {
     new_fix 3
     jq -cn '{type:"result",is_error:true,result:"Failed to authenticate. API Error: 401 OAuth access token is invalid."}' \
         > "$FIX/claude_out"
-    run_tick actions
+    run_tick
     h_eq "auth_error_stops_the_tick: exit 0" 0 "$RC"
     h_eq "auth_error_stops_the_tick: one claude spawn" 1 "$(spawns)"
     h_eq "auth_error_stops_the_tick: verbs" "reclaim-stale claim-next park" "$(verbs)"
@@ -342,7 +382,7 @@ auth_error_stops_the_tick() {
 flaky_park_moves_on() {
     new_fix 2
     printf '1' > "$FIX/claude_rc"
-    run_tick actions
+    run_tick
     h_eq "flaky_park_moves_on: two claude spawns" 2 "$(spawns)"
 }
 
@@ -350,7 +390,7 @@ fenced_result_is_unwrapped() {
     new_fix 1
     jq -cn --arg r "$(printf '```json\n%s\n```' "$PAYLOAD")" '{type:"result",result:$r}' \
         > "$FIX/claude_out"
-    run_tick mac
+    run_tick
     h_eq "fenced_result_is_unwrapped: payload" "$PAYLOAD" \
         "$(cat "$FIX/store.payload" 2>/dev/null)"
 }
@@ -358,25 +398,177 @@ fenced_result_is_unwrapped() {
 ssh_failure_exits_1_without_park() {
     new_fix 1
     printf '7' > "$FIX/store_rc"
-    run_tick mac
+    run_tick
     h_eq "ssh_failure_exits_1_without_park: exit 1" 1 "$RC"
     h_eq "ssh_failure_exits_1_without_park: verbs" \
         "reclaim-stale claim-next store" "$(verbs)"
 }
 
-caps_at_five_claims() {
-    new_fix 7
-    run_tick mac
-    h_eq "caps_at_five_claims: exit 0" 0 "$RC"
-    h_eq "caps_at_five_claims: five claude spawns" 5 "$(spawns)"
-    h_eq "caps_at_five_claims: five claims" 5 "$(grep -c ' claim-next ' "$FIX/ssh.log")"
+drains_whole_class_without_row_cap() {
+    new_fix 8
+    run_tick
+    h_eq "drains_whole_class_without_row_cap: exit 0" 0 "$RC"
+    h_eq "drains_whole_class_without_row_cap: eight claude spawns" 8 "$(spawns)"
+    h_eq "drains_whole_class_without_row_cap: eight stores" 8 "$(grep -c ' store ' "$FIX/ssh.log")"
+    h_eq "drains_whole_class_without_row_cap: nine claims, the last empty" 9 \
+        "$(grep -c ' claim-next ' "$FIX/ssh.log")"
+    h_contains "drains_whole_class_without_row_cap: logs the empty queue" "$ERR" \
+        "queue is empty for draft year 2026"
+}
+
+model_flag_is_sonnet() {
+    new_fix 2
+    run_tick
+    h_eq "model_flag_is_sonnet: one --model per call" 2 "$(flag_count --model)"
+    h_eq "model_flag_is_sonnet: model" "claude-sonnet-5-5" "$(flag_value --model)"
+    h_eq "model_flag_is_sonnet: no other model" 0 "$(grep -c 'opus' "$FIX/claude.log")"
+}
+
+run_token_same_on_claim_and_park() {
+    new_fix 2
+    printf '1' > "$FIX/claude_rc"
+    run_tick
+    local toks
+    toks="$(grep -oE -- '--run=[0-9]+' "$FIX/ssh.log" | sort -u)"
+    h_eq "run_token_same_on_claim_and_park: one token across claims and parks" 1 \
+        "$(grep -c . <<< "$toks")"
+    h_eq "run_token_same_on_claim_and_park: 15 digits" 1 \
+        "$(grep -cE '^--run=[0-9]{15}$' <<< "$toks")"
+    h_eq "run_token_same_on_claim_and_park: two parks carry it" 2 \
+        "$(grep -c " park --id=[0-9]* --run=$(run_token) " "$FIX/ssh.log")"
+}
+
+year_flag_rejected_forms() {
+    local -a forms=("" "--year=25" "--year=20255" "--year=abcd" "--year 2025" "--year=2026 --extra")
+    local form
+    for form in "${forms[@]}"; do
+        new_fix 1
+        # shellcheck disable=SC2086
+        run_tick_raw $form
+        h_eq "year_flag_rejected_forms: [$form] exits 2" 2 "$RC"
+        h_absent "year_flag_rejected_forms: [$form] sends no ssh" "$FIX/ssh.log"
+    done
+    new_fix 1
+    run_tick_raw --year=2026 --dry-run
+    h_eq "year_flag_rejected_forms: a good year passes" 0 "$RC"
+}
+
+# summary_post_count: how many Discord posts the curl stub saw.
+summary_post_count() {
+    if [ -f "$FIX/curl.log" ]; then grep -c '^--END--$' "$FIX/curl.log"; else echo 0; fi
+}
+
+one_failure_summary_lists_failures() {
+    new_fix 2
+    printf 'Alice Alpha\nBob Beta\n' > "$FIX/names"
+    printf '1' > "$FIX/claude_rc"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+    run_tick
+    h_eq "one_failure_summary_lists_failures: exit 0" 0 "$RC"
+    h_eq "one_failure_summary_lists_failures: one post" 1 "$(summary_post_count)"
+    h_contains "one_failure_summary_lists_failures: names the first" \
+        "$(jq -r .content "$FIX/curl.body")" "- Alice Alpha (flaky)"
+    h_contains "one_failure_summary_lists_failures: names the second" \
+        "$(jq -r .content "$FIX/curl.body")" "- Bob Beta (flaky)"
+    h_eq "one_failure_summary_lists_failures: no mentions" '{"parse":[]}' \
+        "$(jq -c .allowed_mentions "$FIX/curl.body")"
+    h_contains "one_failure_summary_lists_failures: url on stdin" "$(cat "$FIX/curl.log")" \
+        'STDIN: url = "https://hook.example/w"'
+}
+
+unresolved_row_names_the_review_page() {
+    new_fix 1
+    printf '1' > "$FIX/claude_rc"
+    printf '{"outcome":"unresolved"}\n' > "$FIX/park_reply"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+    run_tick
+    h_contains "unresolved_row_names_the_review_page: says to type it" \
+        "$(jq -r .content "$FIX/curl.body")" "5 tries used; type it on the review page"
+}
+
+failure_summary_fits_discord_limit() {
+    local i
+    new_fix 45
+    for i in $(seq 1 45); do
+        printf 'Player Number %02d with a deliberately long name for the summary limit test\n' "$i"
+    done > "$FIX/names"
+    printf '1' > "$FIX/claude_rc"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+    run_tick
+    h_eq "failure_summary_fits_discord_limit: exit 0" 0 "$RC"
+    h_eq "failure_summary_fits_discord_limit: one post" 1 "$(summary_post_count)"
+    h_eq "failure_summary_fits_discord_limit: under 2000 characters" 1 \
+        "$(( $(jq -r '.content | length' "$FIX/curl.body") < 2000 ))"
+    h_eq "failure_summary_fits_discord_limit: last line names the rest" 1 \
+        "$(jq -r .content "$FIX/curl.body" | tail -n 1 | grep -cE '^\.\.\.and [0-9]+ more$')"
+}
+
+no_summary_when_nothing_failed() {
+    new_fix 2
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+    run_tick
+    h_eq "no_summary_when_nothing_failed: exit 0" 0 "$RC"
+    h_eq "no_summary_when_nothing_failed: no post" 0 "$(summary_post_count)"
+}
+
+summary_skipped_when_webhook_unset() {
+    new_fix 1
+    printf '1' > "$FIX/claude_rc"
+    run_tick
+    h_eq "summary_skipped_when_webhook_unset: exit 0" 0 "$RC"
+    h_eq "summary_skipped_when_webhook_unset: no post" 0 "$(summary_post_count)"
+    h_contains "summary_skipped_when_webhook_unset: stderr note" "$ERR" \
+        "SIM_RECAP_OPS_WEBHOOK_URL is unset"
+}
+
+summary_skipped_when_webhook_empty() {
+    new_fix 1
+    printf '1' > "$FIX/claude_rc"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=)
+    run_tick
+    h_eq "summary_skipped_when_webhook_empty: exit 0" 0 "$RC"
+    h_eq "summary_skipped_when_webhook_empty: no post" 0 "$(summary_post_count)"
+    h_contains "summary_skipped_when_webhook_empty: stderr note" "$ERR" \
+        "SIM_RECAP_OPS_WEBHOOK_URL is unset"
+}
+
+thread_id_param_only_when_set() {
+    new_fix 1
+    printf '1' > "$FIX/claude_rc"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w SIM_RECAP_OPS_ALERT_THREAD_ID=123)
+    run_tick
+    h_contains "thread_id_param_only_when_set: set adds it" "$(cat "$FIX/curl.log")" \
+        'url = "https://hook.example/w?thread_id=123"'
+    new_fix 1
+    printf '1' > "$FIX/claude_rc"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w?wait=true SIM_RECAP_OPS_ALERT_THREAD_ID=123)
+    run_tick
+    h_contains "thread_id_param_only_when_set: url with a query joins with &" "$(cat "$FIX/curl.log")" \
+        'url = "https://hook.example/w?wait=true&thread_id=123"'
+    new_fix 1
+    printf '1' > "$FIX/claude_rc"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w SIM_RECAP_OPS_ALERT_THREAD_ID=)
+    run_tick
+    h_not_contains "thread_id_param_only_when_set: empty omits it" "$(cat "$FIX/curl.log")" "thread_id"
+    new_fix 1
+    printf '1' > "$FIX/claude_rc"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+    run_tick
+    h_not_contains "thread_id_param_only_when_set: unset omits it" "$(cat "$FIX/curl.log")" "thread_id"
+    new_fix 1
+    printf '1' > "$FIX/claude_rc"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w SIM_RECAP_CURL_BIN=)
+    run_tick
+    h_eq "thread_id_param_only_when_set: empty curl bin falls back to curl" 1 "$(summary_post_count)"
 }
 
 dry_run_peeks_without_claim_or_spawn() {
     new_fix 1
-    run_tick mac --dry-run
+    run_tick --dry-run
     h_eq "dry_run_peeks_without_claim_or_spawn: exit 0" 0 "$RC"
     h_eq "dry_run_peeks_without_claim_or_spawn: verbs" "peek-next" "$(verbs)"
+    h_contains "dry_run_peeks_without_claim_or_spawn: peek names year and run" "$(ssh_log)" \
+        "peek-next --year=2026 --run="
     h_eq "dry_run_peeks_without_claim_or_spawn: zero spawns" 0 "$(spawns)"
     h_contains "dry_run_peeks_without_claim_or_spawn: prints the prompt" "$OUT" \
         "Player: Joe Smith"
@@ -388,28 +580,10 @@ unknown_flag_exits_2() {
     local arg
     for arg in --dryrun --dry-run=1; do
         new_fix 1
-        run_tick mac "$arg"
+        run_tick "$arg"
         h_eq "unknown_flag_exits_2: $arg exits 2" 2 "$RC"
         h_contains "unknown_flag_exits_2: $arg named" "$ERR" "unknown argument: $arg"
         h_absent "unknown_flag_exits_2: $arg sends no ssh" "$FIX/ssh.log"
-    done
-}
-
-host_mode_unset_defaults_mac() {
-    new_fix 0
-    run_tick UNSET
-    h_eq "host_mode_unset_defaults_mac: exit 0" 0 "$RC"
-    h_contains "host_mode_unset_defaults_mac: claims as mac" "$(ssh_log)" \
-        "claim-next --host=mac"
-}
-
-host_mode_empty_exits_2_before_ssh() {
-    local mode
-    for mode in "" linux; do
-        new_fix 1
-        run_tick "$mode"
-        h_eq "host_mode_empty_exits_2_before_ssh: [$mode] exits 2" 2 "$RC"
-        h_absent "host_mode_empty_exits_2_before_ssh: [$mode] sends no ssh" "$FIX/ssh.log"
     done
 }
 
@@ -423,12 +597,41 @@ workflow_step_has_no_db_secret() {
         p { print }
     ' "$WORKFLOW")"
     h_contains "workflow_step_has_no_db_secret: runs the tick" "$block" \
-        "bin/college-lookup-tick"
-    h_contains "workflow_step_has_no_db_secret: continue-on-error" "$block" \
-        "continue-on-error: true"
-    h_contains "workflow_step_has_no_db_secret: skips pull_request" "$block" \
-        "!= 'pull_request'"
+        'bin/college-lookup-tick "--year=$YEAR"'
     h_not_contains "workflow_step_has_no_db_secret: no DB secret" "$block" "SIM_RECAP_DB_"
+    h_not_contains "workflow_step_has_no_db_secret: none in the file" "$(cat "$WORKFLOW")" "SIM_RECAP_DB_"
+}
+
+college_workflow_hygiene() {
+    local text tok bad
+    text="$(cat "$WORKFLOW")"
+    for tok in 'group: college-lookup' 'cancel-in-progress: false' 'types: [college-lookup]' \
+        'bin/college-lookup-tick "--year=$YEAR"' 'runs-on: ubuntu-26.04' 'workflow_dispatch:'; do
+        h_contains "college_workflow_hygiene: has $tok" "$text" "$tok"
+    done
+    for tok in 'schedule:' 'pull_request:' 'SIM_RECAP_DB_' 'group: sim-recap'; do
+        h_not_contains "college_workflow_hygiene: lacks $tok" "$text" "$tok"
+    done
+    bad="$(grep -E '^[[:space:]]*(- )?uses:' "$WORKFLOW" | grep -vE 'uses: \./' \
+        | grep -vE 'uses: [^ ]+@[0-9a-f]{40}( |$)')"
+    h_eq "college_workflow_hygiene: every remote action is SHA-pinned" "" "$bad"
+    # No ${{ }} expression inside a run: body. User input reaches the shell only
+    # through env:.
+    bad="$(awk '
+        function indent(l) { match(l, /^ */); return RLENGTH }
+        in_run && NF && indent($0) <= run_ind { in_run = 0 }
+        in_run && /\$\{\{/ { print }
+        /^[[:space:]]*(- )?run:/ {
+            line = $0
+            sub(/^[[:space:]]*- /, "  ", line)
+            run_ind = indent(line)
+            if (line ~ /run:[[:space:]]*[|>]/) { in_run = 1 }
+            else if (line ~ /\$\{\{/) { print }
+        }
+    ' "$WORKFLOW")"
+    h_eq "college_workflow_hygiene: no expression inside a run body" "" "$bad"
+    h_eq "college_workflow_hygiene: exactly two triggers" "repository_dispatch workflow_dispatch" \
+        "$(awk '/^on:/ { p = 1; next } p && /^[^ ]/ { exit } p && /^  [a-z_]+:/ { gsub(/[: ]/, ""); print }' "$WORKFLOW" | paste -sd' ' -)"
 }
 
 success_text_with_limit_words_is_stored() {
@@ -437,7 +640,7 @@ success_text_with_limit_words_is_stored() {
     local r='{"college":"usage limit reached U","confidence":"low","source_url":"https://example.org/p"}'
     new_fix 1
     jq -cn --arg r "$r" '{type:"result",is_error:false,result:$r}' > "$FIX/claude_out"
-    run_tick mac
+    run_tick
     h_eq "success_text_with_limit_words_is_stored: exit 0" 0 "$RC"
     h_eq "success_text_with_limit_words_is_stored: verbs" \
         "reclaim-stale claim-next store claim-next" "$(verbs)"
@@ -450,7 +653,7 @@ success_text_with_auth_words_is_stored() {
     local r='{"college":"Failed to authenticate","confidence":"low","source_url":"https://example.org/p"}'
     new_fix 1
     jq -cn --arg r "$r" '{type:"result",is_error:false,result:$r}' > "$FIX/claude_out"
-    run_tick mac
+    run_tick
     h_eq "success_text_with_auth_words_is_stored: exit 0" 0 "$RC"
     h_not_contains "success_text_with_auth_words_is_stored: no park" "$(ssh_log)" " park "
 }
@@ -458,7 +661,7 @@ success_text_with_auth_words_is_stored() {
 store_not_generating_moves_on() {
     new_fix 2
     printf '4' > "$FIX/store_rc"
-    run_tick mac
+    run_tick
     h_eq "store_not_generating_moves_on: exit 0" 0 "$RC"
     h_eq "store_not_generating_moves_on: verbs" \
         "reclaim-stale claim-next store claim-next store claim-next" "$(verbs)"
@@ -469,7 +672,7 @@ store_not_generating_moves_on() {
 store_exit_1_stops_the_tick() {
     new_fix 2
     printf '1' > "$FIX/store_rc"
-    run_tick mac
+    run_tick
     h_eq "store_exit_1_stops_the_tick: exit 1" 1 "$RC"
     h_eq "store_exit_1_stops_the_tick: verbs" \
         "reclaim-stale claim-next store" "$(verbs)"
@@ -485,19 +688,28 @@ timeouts_fit_inside_the_step
 no_claim_past_the_time_budget
 timeout_parks_flaky
 store_rejected_parks_prompt
-usage_limit_parks_with_reset_epoch
+usage_limit_parks_without_reset_epoch
 auth_error_parks_auth
 usage_limit_stops_the_tick
 auth_error_stops_the_tick
 flaky_park_moves_on
 fenced_result_is_unwrapped
 ssh_failure_exits_1_without_park
-caps_at_five_claims
+drains_whole_class_without_row_cap
+model_flag_is_sonnet
+run_token_same_on_claim_and_park
+year_flag_rejected_forms
 dry_run_peeks_without_claim_or_spawn
 unknown_flag_exits_2
-host_mode_unset_defaults_mac
-host_mode_empty_exits_2_before_ssh
+one_failure_summary_lists_failures
+unresolved_row_names_the_review_page
+failure_summary_fits_discord_limit
+no_summary_when_nothing_failed
+summary_skipped_when_webhook_unset
+summary_skipped_when_webhook_empty
+thread_id_param_only_when_set
 workflow_step_has_no_db_secret
+college_workflow_hygiene
 success_text_with_limit_words_is_stored
 success_text_with_auth_words_is_stored
 store_not_generating_moves_on

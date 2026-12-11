@@ -3,25 +3,28 @@
 #
 # bin/college-lookup-tick — drain the draft-class college lookup queue.
 #
-# Usage: bin/college-lookup-tick [--dry-run | -h]
-#   Claims up to five queued players from prod (ibl_college_lookups), asks a
-#   headless `claude -p` to find each player's last college, and stores the
-#   answer as a suggestion that a commissioner approves on
-#   collegeLookupReview.php. An empty queue exits 0 with no `claude` spawn.
+# Usage: bin/college-lookup-tick --year=YYYY [--dry-run | -h]
+#   Drains every pending row for one draft year from prod (ibl_college_lookups).
+#   It asks a headless `claude -p` to find each player's last college and stores
+#   the answer as a suggestion that a commissioner approves on
+#   collegeLookupReview.php. The run ends when the queue is empty, an auth or
+#   usage-limit failure stops it, or the 30-minute budget ends. An empty queue
+#   exits 0 with no `claude` spawn.
 # ---
-#   --dry-run  peek at the next row, print the prompt it would send, exit 0.
-#              Claims nothing, spawns no claude, stores nothing.
-#   -h         print this help.
+#   --year=YYYY  the draft year to drain (four digits, required).
+#   --dry-run    peek at the next row, print the prompt it would send, exit 0.
+#                Claims nothing, spawns no claude, stores nothing.
+#   -h           print this help.
 # ---
 # Environment:
-#   SIM_RECAP_HOST_MODE    mac (default when unset) or actions. Any other
-#                          value, empty included, exits 2 before any ssh call.
 #   SIM_RECAP_SSH_HOST     ssh host alias for prod (required).
 #   SIM_RECAP_REMOTE_ROOT  repo root on prod (required).
-#   SIM_RECAP_SSH_BIN, SIM_RECAP_CLAUDE_BIN  test seams.
+#   SIM_RECAP_OPS_WEBHOOK_URL, SIM_RECAP_OPS_ALERT_THREAD_ID  where the one
+#                          failure summary goes (optional; unset posts nothing).
+#   SIM_RECAP_SSH_BIN, SIM_RECAP_CLAUDE_BIN, SIM_RECAP_CURL_BIN  test seams.
 # ---
-# Exit codes: 0 done (queue drained, or the row cap or time budget reached), 1 an ssh queue call
-# failed (reclaim-stale recovers a claimed row after 45 minutes), 2 usage.
+# Exit codes: 0 done, 1 an ssh queue call failed (reclaim-stale recovers a
+# claimed row after 45 minutes), 2 usage.
 #
 # Trust boundary. The agent reads arbitrary web pages, so its tool set is closed.
 # `--tools` is what closes it: WebSearch and WebFetch exist, and no shell or file
@@ -42,14 +45,14 @@ SIM_RECAP_CLAUDE_BIN="${SIM_RECAP_CLAUDE_BIN:-claude}"
 SIM_RECAP_SSH_HOST="${SIM_RECAP_SSH_HOST:-}"
 SIM_RECAP_REMOTE_ROOT="${SIM_RECAP_REMOTE_ROOT:-}"
 
-# Rows claimed per tick, and the time they may take. The Actions step is killed at
-# 10 minutes, and a killed tick leaves its row `generating` with no failure
-# counted. So one lookup is capped at 240s, and the tick claims no new row that
-# could still be running after TICK_BUDGET_S.
-MAX_PER_TICK=5
+# One lookup may take CLAUDE_TIMEOUT_S. The run claims no row that could still
+# be running after TICK_BUDGET_S, so every started lookup ends inside 30 minutes.
 CLAUDE_TIMEOUT_S=240
-TICK_BUDGET_S=540
-CLAUDE_MODEL="claude-opus-5-5"
+TICK_BUDGET_S=1800
+CLAUDE_MODEL="claude-sonnet-5-5"
+SIM_RECAP_CURL_BIN="${SIM_RECAP_CURL_BIN:-curl}"
+SIM_RECAP_OPS_WEBHOOK_URL="${SIM_RECAP_OPS_WEBHOOK_URL:-}"
+SIM_RECAP_OPS_ALERT_THREAD_ID="${SIM_RECAP_OPS_ALERT_THREAD_ID:-}"
 
 log() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >&2
@@ -60,9 +63,11 @@ usage() {
 }
 
 DRY_RUN=0
+YEAR=''
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=1 ;;
+        --year=*) YEAR="${arg#--year=}" ;;
         -h | --help)
             usage
             exit 0
@@ -74,14 +79,10 @@ for arg in "$@"; do
     esac
 done
 
-# HOST_ID is the queue's name for this host (the --host= flag). Unset means the
-# Mac. Empty or any other value is refused here, before any ssh call: a typo
-# must never claim a row under the wrong host.
-HOST_ID="${SIM_RECAP_HOST_MODE-mac}"
-case "$HOST_ID" in
-    mac | actions) ;;
+case "$YEAR" in
+    [0-9][0-9][0-9][0-9]) ;;
     *)
-        log "ERROR: SIM_RECAP_HOST_MODE must be mac or actions (got '$HOST_ID') — aborting tick (no row claimed)"
+        printf 'usage: --year=YYYY (four digits) is required\n' >&2
         exit 2
         ;;
 esac
@@ -92,7 +93,12 @@ if [ -z "$SIM_RECAP_SSH_HOST" ] || [ -z "$SIM_RECAP_REMOTE_ROOT" ]; then
 fi
 
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/college-lookup.XXXXXX")"
-trap 'rm -rf "$WORKDIR"' EXIT
+FAILED=()
+STOP_TICK=''
+trap 'send_failure_summary; rm -rf "$WORKDIR"' EXIT
+# A fresh token per invocation: a rerun of the same Actions job still retries the
+# rows its first attempt parked. 15 digits, inside the 18-digit gate group.
+RUN_TOKEN="$(date +%s)$(printf '%05d' "$(( $$ % 100000 ))")"
 
 # ── One seam for every prod-side queue call ───────────────────────────────────
 # q <verb> [flags...] -> one JSON object on stdout; exit status of the call.
@@ -120,42 +126,39 @@ claude_auth_error() {
         <<< "$1"
 }
 
-# ── Usage-limit reset time → epoch (prints an epoch or nothing; never fails) ──
-# Copied from bin/sim-recap-tick. Form A: "usage limit reached|<10-digit
-# epoch>". Form B: "resets <h>[:<mm>] am|pm" with an optional "(<Area/City>)"
-# zone. No match prints nothing, and the queue applies its default.
-claude_reset_epoch() { # agent_output
-    local text="$1" m h mm ap zone hhmmss epoch now
-    m="$(grep -oiE 'usage limit reached\|[0-9]{10}' <<< "$text" | sed -n '1p')" || m=''
-    if [ -n "$m" ]; then
-        printf '%s\n' "${m##*|}"
+# ── Failure summary: one Discord post per run ────────────────────────────────
+# Copied from bin/sim-recap-tick ops_post (webhook branch only; no Mac bot
+# fallback). allowed_mentions stops a player name from pinging anyone.
+ops_post() {
+    if [ -z "$SIM_RECAP_OPS_WEBHOOK_URL" ]; then
+        log "SIM_RECAP_OPS_WEBHOOK_URL is unset; failure summary not posted"
         return 0
     fi
-    local re='resets[[:space:]]+([0-9]{1,2})(:([0-9]{2}))?[[:space:]]*([AaPp][Mm])([[:space:]]*\(([^)]*)\))?'
-    [[ $text =~ $re ]] || return 0
-    h="${BASH_REMATCH[1]}"; mm="${BASH_REMATCH[3]:-00}"; ap="${BASH_REMATCH[4]}"; zone="${BASH_REMATCH[6]:-}"
-    h=$((10#$h))
-    if [ "$h" -lt 1 ] || [ "$h" -gt 12 ] || [ "$((10#$mm))" -gt 59 ]; then
-        return 0
+    local url="$SIM_RECAP_OPS_WEBHOOK_URL" sep='?'
+    if [ -n "$SIM_RECAP_OPS_ALERT_THREAD_ID" ]; then
+        case "$url" in *\?*) sep='&' ;; esac
+        url="${url}${sep}thread_id=${SIM_RECAP_OPS_ALERT_THREAD_ID}"
     fi
-    case "$ap" in
-        [Aa][Mm]) if [ "$h" -eq 12 ]; then h=0; fi ;;
-        *)        if [ "$h" -ne 12 ]; then h=$((h + 12)); fi ;;
-    esac
-    hhmmss="$(printf '%02d:%s:00' "$h" "$mm")"
-    grep -qE '^[A-Za-z_]+/[A-Za-z_]+$' <<< "$zone" || zone=""
-    if [ -n "$zone" ]; then
-        epoch="$(TZ="$zone" date -j -f '%H:%M:%S' "$hhmmss" +%s 2>/dev/null \
-            || TZ="$zone" date -d "$hhmmss" +%s 2>/dev/null)" || epoch=''
-    else
-        epoch="$(date -j -f '%H:%M:%S' "$hhmmss" +%s 2>/dev/null \
-            || date -d "$hhmmss" +%s 2>/dev/null)" || epoch=''
-    fi
-    case "$epoch" in ''|*[!0-9]*) return 0 ;; esac
-    now="$(date +%s)"
-    if [ "$epoch" -le "$now" ]; then epoch=$((epoch + 86400)); fi
-    printf '%s\n' "$epoch"
+    printf 'url = "%s"\n' "$url" | "$SIM_RECAP_CURL_BIN" -s -K - -X POST \
+        -H 'Content-Type: application/json' \
+        -d "$(jq -nc --arg m "$1" '{content:$m, allowed_mentions:{parse:[]}}')" \
+        2>/dev/null >/dev/null || true
     return 0
+}
+# One Discord post. Discord rejects content over 2000 characters, so the
+# list stops at 1860 and the tail names how many were left out.
+send_failure_summary() {
+    [ "${#FAILED[@]}" -gt 0 ] || return 0
+    local msg line shown=0
+    msg="College lookup $YEAR: ${#FAILED[@]} player(s) still blank after this run. The next run retries them."
+    [ -z "$STOP_TICK" ] || msg+=$'\n'"The run stopped early (cause=$STOP_TICK)."
+    for line in "${FAILED[@]}"; do
+        [ $(( ${#msg} + ${#line} + 3 )) -le 1860 ] || break
+        msg+=$'\n'"- $line"
+        shown=$((shown + 1))
+    done
+    [ "$shown" -eq "${#FAILED[@]}" ] || msg+=$'\n'"...and $(( ${#FAILED[@]} - shown )) more"
+    ops_post "$msg"
 }
 
 # ── The one prompt builder. Input: the claim JSON from claim-next/peek-next. ──
@@ -193,22 +196,26 @@ Reply with exactly one JSON object and nothing else:
 EOF
 }
 
-# park <id> <cause> [reset_epoch]. A failed park call exits the tick with 1.
+# park <id> <cause> <name>. A failed park call exits the run with 1. The reply's
+# outcome says whether the row will be retried or has used its tries.
 park() {
-    local id="$1" cause="$2" epoch="${3:-}"
-    if [ -n "$epoch" ]; then
-        q park "--id=$id" "--host=$HOST_ID" "--cause=$cause" "--reset-epoch=$epoch" >/dev/null || exit 1
+    local id="$1" cause="$2" name="$3" reply outcome
+    reply="$(q park "--id=$id" "--run=$RUN_TOKEN" "--cause=$cause")" || exit 1
+    outcome="$(jq -r '.outcome // ""' <<< "$reply" 2>/dev/null)" || outcome=''
+    if [ "$outcome" = unresolved ]; then
+        FAILED+=("$name ($cause, 5 tries used; type it on the review page)")
     else
-        q park "--id=$id" "--host=$HOST_ID" "--cause=$cause" >/dev/null || exit 1
+        FAILED+=("$name ($cause)")
     fi
-    log "row $id parked (cause=$cause)"
+    log "row $id parked (cause=$cause, outcome=${outcome:-unknown})"
 }
 
 # lookup_one <id> <claim_json>: one claude run, then store or park.
 lookup_one() {
-    local id="$1" claim="$2" prompt rc=0 out result payload epoch is_error
+    local id="$1" claim="$2" prompt rc=0 out result payload is_error name
     local src="$WORKDIR/claude.json" err="$WORKDIR/claude.err"
     prompt="$(build_prompt "$claim")"
+    name="$(jq -r '.name // ""' <<< "$claim")"
     ( cd "$WORKDIR" && timeout "$CLAUDE_TIMEOUT_S" "$SIM_RECAP_CLAUDE_BIN" -p "$prompt" \
         --model "$CLAUDE_MODEL" --output-format json \
         --tools "WebSearch,WebFetch" --strict-mcp-config --setting-sources "" \
@@ -219,7 +226,7 @@ lookup_one() {
     out="$(cat "$src" "$err")"
 
     if [ "$rc" -eq 124 ]; then
-        park "$id" flaky
+        park "$id" flaky "$name"
         return 0
     fi
     # Run the error detectors only on a failed run. A successful run's text is
@@ -227,20 +234,19 @@ lookup_one() {
     is_error="$(jq -r '.is_error // false' "$src" 2>/dev/null)" || is_error=''
     if [ "$rc" -ne 0 ] || [ "$is_error" = true ]; then
         if claude_auth_error "$out"; then
-            park "$id" auth
+            park "$id" auth "$name"
             STOP_TICK=auth
             return 0
         fi
         if claude_env_error "$out"; then
-            epoch="$(claude_reset_epoch "$out")"
-            park "$id" usage_limit "$epoch"
+            park "$id" usage_limit "$name"
             STOP_TICK=usage_limit
             return 0
         fi
         # Any other failed run (an API 500, a dropped connection, a crash) is
         # worth a retry. `prompt` would end the row for good.
         log "row $id: claude failed (rc=$rc, is_error=${is_error:-unknown})"
-        park "$id" flaky
+        park "$id" flaky "$name"
         return 0
     fi
 
@@ -249,7 +255,7 @@ lookup_one() {
     result="$(sed -E '/^[[:space:]]*```[a-zA-Z]*[[:space:]]*$/d' <<< "$result")"
     payload="$(jq -c 'select(type=="object") | {college, confidence, source_url}' <<< "$result" 2>/dev/null)" || payload=''
     if [ -z "$payload" ]; then
-        park "$id" prompt
+        park "$id" prompt "$name"
         return 0
     fi
 
@@ -257,7 +263,7 @@ lookup_one() {
     printf '%s' "$payload" | q store "--id=$id" >/dev/null || rc=$?
     case "$rc" in
         0) log "row $id stored a suggestion" ;;
-        3) park "$id" prompt ;;
+        3) park "$id" prompt "$name" ;;
         # The row left 'generating' (reclaimed or parked) while claude ran.
         # Nothing to store; move to the next row.
         4) log "row $id is no longer generating; skipped the store" ;;
@@ -282,10 +288,10 @@ claim_id() { # claim_json -> digits, or empty for {"id":null}; exits 1 on junk
 }
 
 if [ "$DRY_RUN" -eq 1 ]; then
-    claim="$(q peek-next "--host=$HOST_ID")" || exit 1
+    claim="$(q peek-next "--year=$YEAR" "--run=$RUN_TOKEN")" || exit 1
     id="$(claim_id "$claim")"
     if [ -z "$id" ]; then
-        log "dry run: queue is empty for host $HOST_ID"
+        log "dry run: queue is empty for draft year $YEAR"
         exit 0
     fi
     printf 'dry run: row %s would be claimed. Prompt:\n%s\n' "$id" "$(build_prompt "$claim")"
@@ -294,28 +300,20 @@ fi
 
 q reclaim-stale >/dev/null || exit 1
 
-# An auth or usage_limit park means the next row fails the same way, and
-# ParkPolicy ends an old row on its first failure. lookup_one sets STOP_TICK
-# on those parks so the loop stops, as bin/sim-recap-tick does.
-STOP_TICK=''
-n=0
-while [ "$n" -lt "$MAX_PER_TICK" ]; do
+# An auth or usage_limit park means the next row fails the same way. lookup_one
+# sets STOP_TICK on those parks so the loop stops, as bin/sim-recap-tick does.
+while :; do
     if [ "$((SECONDS + CLAUDE_TIMEOUT_S))" -gt "$TICK_BUDGET_S" ]; then
-        log "out of time after ${SECONDS}s; the next tick takes the rest"
-        exit 0
+        log "out of time after ${SECONDS}s; unclaimed rows stay pending for the next run"
+        break
     fi
-    n=$((n + 1))
-    claim="$(q claim-next "--host=$HOST_ID")" || exit 1
+    claim="$(q claim-next "--year=$YEAR" "--run=$RUN_TOKEN")" || exit 1
     id="$(claim_id "$claim")"
-    if [ -z "$id" ]; then
-        log "queue is empty for host $HOST_ID"
-        exit 0
-    fi
+    [ -n "$id" ] || { log "queue is empty for draft year $YEAR"; break; }
     lookup_one "$id" "$claim"
     if [ -n "$STOP_TICK" ]; then
-        log "stopping after a park with cause=$STOP_TICK; the next tick takes the rest"
-        exit 0
+        log "stopping after a park with cause=$STOP_TICK; the next run takes the rest"
+        break
     fi
 done
-log "reached $MAX_PER_TICK rows this tick; the next tick takes the rest"
 exit 0

@@ -283,9 +283,9 @@ function mediaLines(r: ManualRowResult, pagesUrl: string): string[] {
 }
 
 // One row's markup lines, each followed by a blank line. An `ok` row yields its
-// image markup (the composite `<picture>` linked to the drag slider, the separate
-// before/after images plus a slider link line, or the after-only image); any other row yields one
-// status line. No heading: the caller (sticky comment or PR-body block) owns how the row is titled.
+// image markup (the composite `<picture>` linked to its own side-by-side, or the
+// separate before/after images, each with a slider link line after it; or the
+// after-only image); any other row yields one status line. No heading: the caller (sticky comment or PR-body block) owns how the row is titled.
 function manualRowLines(r: ManualRowResult, pagesUrl: string): string[] {
   if (r.status !== 'ok') {
     const why = r.error ? `: ${r.error}` : '';
@@ -297,7 +297,10 @@ function manualRowLines(r: ManualRowResult, pagesUrl: string): string[] {
     const side = manualShotUrl(pagesUrl, r.label, 'side');
     const stack = manualShotUrl(pagesUrl, r.label, 'stack');
     lines.push('_Before (base): left or top, red band · After (PR): right or bottom, green band_', '');
-    lines.push(pairPicture(side, stack, `${r.label} before and after`, compare ?? side), '');
+    // The composite is cropped to the change and boxed red (focusPair); the slider
+    // shows the full uncropped pair, so it gets its own labeled link.
+    lines.push(pairPicture(side, stack, `${r.label} before and after`), '');
+    lines.push(...sliderLine(compare));
     return lines;
   }
   if (r.beforeStatus === 'ok') {

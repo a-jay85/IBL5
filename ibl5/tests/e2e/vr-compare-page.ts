@@ -87,15 +87,34 @@ export const COMPARE_SCRIPT = `(function () {
     line.style.left = pos.value + '%';
   }
   pos.addEventListener('input', function () { setPos(pos.value); });
+  // A mouse or pen moves the divider on press. A touch waits: the browser may
+  // still claim it as a vertical scroll (pointercancel), so the divider moves only
+  // once the finger travels sideways past TOUCH_SLOP, or on a tap that ends in place.
+  var TOUCH_SLOP = 8;
   var dragging = false;
+  var touch = null;
   function fromPointer(e) {
     var r = stage.getBoundingClientRect();
     setPos(Math.round((e.clientX - r.left) / r.width * 100));
   }
-  stage.addEventListener('pointerdown', function (e) { dragging = true; stage.setPointerCapture(e.pointerId); fromPointer(e); });
-  stage.addEventListener('pointermove', function (e) { if (dragging) fromPointer(e); });
-  stage.addEventListener('pointerup', function () { dragging = false; });
-  stage.addEventListener('pointercancel', function () { dragging = false; });
+  function startDrag(e) { dragging = true; stage.setPointerCapture(e.pointerId); fromPointer(e); }
+  stage.addEventListener('pointerdown', function (e) {
+    if (e.pointerType === 'touch') { touch = { id: e.pointerId, x: e.clientX, y: e.clientY }; return; }
+    startDrag(e);
+  });
+  stage.addEventListener('pointermove', function (e) {
+    if (dragging) { fromPointer(e); return; }
+    if (touch === null || e.pointerId !== touch.id) return;
+    var dx = Math.abs(e.clientX - touch.x);
+    var dy = Math.abs(e.clientY - touch.y);
+    if (dx > TOUCH_SLOP && dx > dy) { touch = null; startDrag(e); }
+  });
+  stage.addEventListener('pointerup', function (e) {
+    if (touch !== null && e.pointerId === touch.id) fromPointer(e);
+    touch = null;
+    dragging = false;
+  });
+  stage.addEventListener('pointercancel', function () { touch = null; dragging = false; });
   view.hidden = false;
   before.src = parsed.before;
   after.src = parsed.after;

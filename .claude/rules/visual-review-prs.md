@@ -19,7 +19,7 @@ paths:
   - "ibl5/tests/e2e/vr-manual-rows.ts"
   - "ibl5/tests/e2e/manual-rows.spec.ts"
   - "ibl5/playwright.manual-rows.config.ts"
-last_verified: 2026-12-03
+last_verified: 2026-12-11
 ---
 
 # Visual-review PRs
@@ -166,7 +166,7 @@ mechanical-enforcement surface, covered by **ADR-0076**. The crop modules (`ibl5
 
 ## Compare page
 
-Every gallery also carries `compare.html`, a static before/after drag slider that `bin/vr-build-gallery` writes beside `index.html`. Its `?shot=` parameter names one pair, `changed/<title>.<index>` or `manual-rows/<label>`. Tapping a changed-cell or manual-row composite opens it. When such a pair shows as separate before and after images, an "Open the before/after drag slider" line follows. Agent-shot composites still open the side-by-side image. A name outside the allowlist in `ibl5/tests/e2e/vr-compare-page.ts` keeps the old link. The page lives as long as its gallery (see Retention under [Refreshing stale galleries](#refreshing-stale-galleries)). The page has no ADR of its own. ADR-0181 covers the pairs it opens.
+Every gallery also carries `compare.html`, a static before/after drag slider that `bin/vr-build-gallery` writes beside `index.html`. Its `?shot=` parameter names one pair, `changed/<title>.<index>` or `manual-rows/<label>`. Tapping a changed-cell composite opens it. A manual-row composite is cropped and boxed, so tapping it opens the side-by-side image, and an "Open the before/after drag slider" line follows it. The same line follows any pair shown as separate before and after images. `bin/pr-triage` leaves `compare.html` links off a card's `visual:` list, since the page is no screenshot. On touch, the divider moves only on a sideways drag or a tap, so a vertical swipe scrolls the page. Agent-shot composites still open the side-by-side image. A name outside the allowlist in `ibl5/tests/e2e/vr-compare-page.ts` keeps the old link. The page lives as long as its gallery (see Retention under [Refreshing stale galleries](#refreshing-stale-galleries)). The page has no ADR of its own. ADR-0181 covers the pairs it opens.
 
 ## Manual-row screenshots
 

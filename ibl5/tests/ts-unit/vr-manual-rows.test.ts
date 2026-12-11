@@ -334,13 +334,18 @@ describe('manual-row before/after', () => {
     expect(manualShotUrl(PAGES_URL, 'x', 'stack')).toBe(`${PAGES_URL}manual-rows/x.stack.png`);
   });
 
-  it('11e composed renders one side/stack <picture> instead of two images', () => {
+  it('11e composed renders one side/stack <picture> linked to itself, then one slider link', () => {
     const md = buildManualSection(
       [{ label: 'team-page', row: '23', status: 'ok', beforeStatus: 'ok', composed: true }],
       PAGES_URL
     );
+    // The composite is cropped and boxed, the slider is not, so tapping the picture
+    // opens the same picture and the slider gets its own labeled line.
+    const link = `[Open the before/after drag slider](${PAGES_URL}compare.html?shot=manual-rows%2Fteam-page)`;
+    expect(md.split(link)).toHaveLength(2);
+    expect(md.indexOf(link)).toBeGreaterThan(md.indexOf('</picture></a>'));
     expect(md).toContain(
-      `<a href="${PAGES_URL}compare.html?shot=manual-rows%2Fteam-page">` +
+      `<a href="${PAGES_URL}manual-rows/team-page.side.png">` +
         '<picture><source media="(min-width: 768px)" ' +
         `srcset="${PAGES_URL}manual-rows/team-page.side.png">` +
         `<img src="${PAGES_URL}manual-rows/team-page.stack.png" alt="team-page before and after"></picture></a>`

@@ -662,10 +662,12 @@ describe('manual-row shots block', () => {
     expect(out).toContain('Shot at `abcdef1`');
   });
 
-  it('links a composite pair to the drag slider', () => {
+  it('links a cropped composite pair to itself and adds one slider link line', () => {
+    const link = `[${SLIDER_LINK_TEXT}](${PAGES_URL}compare.html?shot=manual-rows%2Fa)`;
     const block = blockFor([{ ...okRow('1', 'a'), beforeStatus: 'ok', composed: true }]);
-    expect(block).toContain(`<a href="${PAGES_URL}compare.html?shot=manual-rows%2Fa"><picture>`);
-    expect(block).not.toContain(SLIDER_LINK_TEXT);
+    expect(block).toContain(`<a href="${PAGES_URL}manual-rows/a.side.png"><picture>`);
+    expect(block.split(link)).toHaveLength(2);
+    expect(block.split('compare.html')).toHaveLength(2);
   });
 
   it('gives a separate before/after pair one slider link line, and an after-only row none', () => {

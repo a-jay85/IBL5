@@ -250,8 +250,8 @@ type gameClock struct {
 //
 // The game loop does not call this yet. It draws the half-court and push steps
 // through the same helpers and runs periods itself. reboundTail draws the
-// quick-putback step with the same bound, but the trip that takes it has no
-// undo for a putback that runs out the clock after period 4. The game loop sets
+// quick-putback step with the same bound, and gameState.putbackClock runs the
+// period roll and the undo for a trip that keeps the ball. The game loop sets
 // its own forceRedraw as gs.lateLeadRedraw.
 func (c *gameClock) advanceClock(putback bool, code int, pt float64, r *rng.RNG) int {
 	var step int

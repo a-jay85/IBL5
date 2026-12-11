@@ -147,9 +147,13 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 		_ = gs.pickBallHandler(offense, ballHandlerPlayGameStart)
 	}
 
+	// carried is the seconds the last trip of a period took off the next one
+	// (putbackClock).
+	carried := 0
 	playPeriod := func(period, seconds int) {
 		gs.period = period
-		gs.clock = seconds
+		gs.clock = seconds - carried
+		carried = 0
 		visitor.teamFouls, home.teamFouls = 0, 0 // JSB 5.60 team-foul reset at each period advance (94467-94468)
 		prevOutcome := periodOpeningOutcome(period)
 		offense, defense = periodOpeningOffense(period, tipWinner, tipLoser)
@@ -243,11 +247,20 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 				offense, defense = defense, offense
 			}
 			gs.clock -= step
+			if gs.periodRolled {
+				break
+			}
 		}
 		// JSB runs the substitution sweep when a period ends, right after the
 		// last step draw. The period and clock already read the next period's
 		// start. It runs after period 4 even when the game ends there.
-		gs.runSubSweep(period+1, periodStartSeconds(period+1))
+		// When the last trip rolled the period early, its closing step already
+		// came off the next period's clock.
+		if gs.periodRolled {
+			gs.periodRolled = false
+			carried = quarterSeconds - gs.clock
+		}
+		gs.runSubSweep(period+1, periodStartSeconds(period+1)-carried)
 		gs.emit(result.Event{Kind: result.EventPeriodBoundary, Period: period, Clock: 0})
 	}
 

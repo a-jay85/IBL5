@@ -195,6 +195,11 @@ type gameState struct {
 	// Whoever takes that step clears it.
 	lateLeadRedraw bool
 
+	// periodRolled reports that the current trip ran the clock out mid-trip and
+	// already reads the next period (putbackClock). The trip ends its period,
+	// and playPeriod clears it.
+	periodRolled bool
+
 	// transitions counts fast-break possessions that actually fired this game
 	// (the opening roll passed). It is internal observability for tests;
 	// it is never serialized into the result contract.
@@ -269,7 +274,33 @@ type gameState struct {
 	ballHandlerTrace func(ballHandlerInputs, ballHandlerResult)
 }
 
-func (g *gameState) emit(e result.Event) { g.events = append(g.events, e) }
+// emit logs one event. A trip that rolled the period (periodRolled) still
+// belongs to the old one: JSB adds up a quarter's points after the trip ends.
+func (g *gameState) emit(e result.Event) {
+	if g.periodRolled && e.Period == g.period {
+		e.Period, e.Clock = g.period-1, 0
+	}
+	g.events = append(g.events, e)
+}
+
+// putbackClock takes a kept offensive board's step off the clock. When the step
+// runs the clock out in periods 1 to 3, JSB starts the next period right there,
+// in the middle of the trip: the trip plays on at 720 seconds of the new
+// period, and its closing step comes off that clock. After period 4 the clock
+// stays at 1 second instead (gameClock.advanceClock).
+func (g *gameState) putbackClock(step int) {
+	g.clock -= step
+	if g.clock > 0 {
+		return
+	}
+	if g.period >= regulationPeriods {
+		g.clock = 1
+		return
+	}
+	g.period++
+	g.clock = quarterSeconds
+	g.periodRolled = true
+}
 
 // shotBaselineOrFallback returns the per-game league 2PA/48 shot baseline, or
 // leagueBaselineFallback when unset — a zero-value gameState constructed

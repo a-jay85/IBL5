@@ -16,14 +16,26 @@ import (
 	"testing"
 )
 
-// goldenRecording is the JSB recording whose 7 Sim Day presses the engine
-// replays draw for draw.
-const goldenRecording = "rec-20261210-0439"
+// recordingGoldens lists the JSB recordings the engine replays draw for draw, with
+// the Sim Day presses and games each one holds.
+var recordingGoldens = []struct {
+	name           string
+	file           string // under testdata; a .gz file is unpacked on load
+	presses, games int
+	// oneLoad: JSB read the league files once, before press 1, and simmed every
+	// press from memory, so every press replays from day 1's .plr, .sch and .plb.
+	oneLoad bool
+}{
+	{name: "rec-20261210-0439", file: "rec-20261210-0439.golden.json", presses: 7, games: 19},
+	// 28 league dates, Jan 4 to Jan 31.
+	{name: "rec-20261210-2324", file: "rec-20261210-2324.golden.json.gz", presses: 52, games: 194, oneLoad: true},
+}
 
-// recordingDirEnv names the directory of that recording in the private
-// jsb-native repo: <jsb-native>/parity/recordings/rec-20261210-0439. Whole-day
-// recordings stay there (ADR-0286), so IBL5 commits only what JSB produced: the
-// box scores from its .sco, and the count and wrapper order of its draws.
+// recordingDirEnv names the directory of one recording in the private jsb-native
+// repo: <jsb-native>/parity/recordings/<recording>. A path list names several.
+// Whole-day recordings stay there (ADR-0286), so IBL5 commits only what JSB
+// produced: the box scores from its .sco, and the count and wrapper order of its
+// draws.
 //
 //	JSB_RECORDING_DIR=... go test ./cmd/jsbreplay -run RecordingGolden
 const recordingDirEnv = "JSB_RECORDING_DIR"
@@ -42,11 +54,17 @@ type recordingGolden struct {
 	} `json:"days"`
 }
 
-func loadRecordingGolden(t *testing.T) recordingGolden {
+func loadRecordingGolden(t *testing.T, file string) recordingGolden {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", goldenRecording+".golden.json"))
-	if err != nil {
-		t.Fatal(err)
+	path := filepath.Join("testdata", file)
+	var data []byte
+	if strings.HasSuffix(file, ".gz") {
+		data = gunzip(t, path)
+	} else {
+		var err error
+		if data, err = os.ReadFile(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var g recordingGolden
 	if err := json.Unmarshal(data, &g); err != nil {
@@ -56,35 +74,44 @@ func loadRecordingGolden(t *testing.T) recordingGolden {
 }
 
 // TestRecordingGoldenAddsUp checks the committed JSB values without the
-// recording: every press is there, and each team's player lines sum to the score
-// JSB wrote.
+// recordings: every press and game is there, and each team's player lines sum to
+// the score JSB wrote.
 func TestRecordingGoldenAddsUp(t *testing.T) {
-	g := loadRecordingGolden(t)
-	if g.Recording != goldenRecording || len(g.Days) != 7 {
-		t.Fatalf("recording %q with %d days, want %q with 7", g.Recording, len(g.Days), goldenRecording)
-	}
-	for i, d := range g.Days {
-		if d.Day != i+1 || len(d.Games) == 0 {
-			t.Errorf("entry %d: day %d with %d games", i, d.Day, len(d.Games))
-		}
-		for k, game := range d.Games {
-			points := map[int]int{}
-			for _, p := range game.Box.Players {
-				points[p.Team] += 2*p.TwoM + 3*p.Thr + p.FTM
+	for _, rec := range recordingGoldens {
+		t.Run(rec.name, func(t *testing.T) {
+			g := loadRecordingGolden(t, rec.file)
+			if g.Recording != rec.name || len(g.Days) != rec.presses {
+				t.Fatalf("recording %q with %d days, want %q with %d", g.Recording, len(g.Days), rec.name, rec.presses)
 			}
-			if v, h := points[game.Box.Visitor], points[game.Box.Home]; v != game.Box.VisitorScore || h != game.Box.HomeScore {
-				t.Errorf("day %d game %d: players score %d-%d, box says %d-%d",
-					d.Day, k, v, h, game.Box.VisitorScore, game.Box.HomeScore)
+			games := 0
+			for i, d := range g.Days {
+				games += len(d.Games)
+				if d.Day != i+1 || len(d.Games) == 0 {
+					t.Errorf("entry %d: day %d with %d games", i, d.Day, len(d.Games))
+				}
+				for k, game := range d.Games {
+					points := map[int]int{}
+					for _, p := range game.Box.Players {
+						points[p.Team] += 2*p.TwoM + 3*p.Thr + p.FTM
+					}
+					if v, h := points[game.Box.Visitor], points[game.Box.Home]; v != game.Box.VisitorScore || h != game.Box.HomeScore {
+						t.Errorf("day %d game %d: players score %d-%d, box says %d-%d",
+							d.Day, k, v, h, game.Box.VisitorScore, game.Box.HomeScore)
+					}
+					if game.Draws == 0 || len(game.FnsSHA256) != 2*sha256.Size {
+						t.Errorf("day %d game %d: draws %d, fns_sha256 %q", d.Day, k, game.Draws, game.FnsSHA256)
+					}
+				}
 			}
-			if game.Draws == 0 || len(game.FnsSHA256) != 2*sha256.Size {
-				t.Errorf("day %d game %d: draws %d, fns_sha256 %q", d.Day, k, game.Draws, game.FnsSHA256)
+			if games != rec.games {
+				t.Errorf("%d games, want %d", games, rec.games)
 			}
-		}
+		})
 	}
 }
 
-// gunzipInto unpacks src into dir/name and returns the new path.
-func gunzipInto(t *testing.T, src, dir, name string) string {
+// gunzip returns the unpacked bytes of src.
+func gunzip(t *testing.T, src string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -98,11 +125,78 @@ func gunzipInto(t *testing.T, src, dir, name string) string {
 	if err != nil {
 		t.Fatalf("%s: %v", src, err)
 	}
+	return raw
+}
+
+// writeInput writes raw to dir/name and returns the new path.
+func writeInput(t *testing.T, dir, name string, raw []byte) string {
+	t.Helper()
 	dst := filepath.Join(dir, name)
 	if err := os.WriteFile(dst, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dst
+}
+
+// snapshotSco returns the .sco of one snapshot. A snapshot after day 1 can hold
+// it as an XOR delta against prev, the .sco of the snapshot before.
+func snapshotSco(t *testing.T, snap string, prev []byte) []byte {
+	t.Helper()
+	whole := filepath.Join(snap, "IBL5.sco.gz")
+	if _, err := os.Stat(whole); err == nil {
+		return gunzip(t, whole)
+	}
+	raw := gunzip(t, filepath.Join(snap, "IBL5.sco.xor.gz"))
+	if len(raw) != len(prev) {
+		t.Fatalf("%s: delta of %d bytes against a .sco of %d", snap, len(raw), len(prev))
+	}
+	for i := range raw {
+		raw[i] ^= prev[i]
+	}
+	return raw
+}
+
+// drawSum returns the fns_sha256 of one game's draw wrapper names.
+func drawSum(fns []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(fns, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// jsbDraws returns the draw wrapper names of each game JSB played in one press.
+func jsbDraws(t *testing.T, path string) [][]string {
+	t.Helper()
+	var games [][][]any // game, draw, [wrapper name, caller address]
+	if err := json.Unmarshal(gunzip(t, path), &games); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	fns := make([][]string, len(games))
+	for k, draws := range games {
+		for i, d := range draws {
+			var fn string
+			if len(d) > 0 {
+				fn, _ = d[0].(string)
+			}
+			if fn == "" {
+				t.Fatalf("%s: game %d draw %d names no wrapper", path, k, i)
+			}
+			fns[k] = append(fns[k], fn)
+		}
+	}
+	return fns
+}
+
+// readBoxes reads a box file replayDay wrote.
+func readBoxes(t *testing.T, path string) []gameBox {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boxes []gameBox
+	if err := json.Unmarshal(data, &boxes); err != nil {
+		t.Fatal(err)
+	}
+	return boxes
 }
 
 // engineDraws returns the draw count and the fns_sha256 of each game in an
@@ -140,61 +234,82 @@ func engineDraws(t *testing.T, path string, games int) (counts []int, sums []str
 		t.Fatal(err)
 	}
 	for _, f := range fns {
-		sum := sha256.Sum256([]byte(strings.Join(f, "\n")))
 		counts = append(counts, len(f))
-		sums = append(sums, hex.EncodeToString(sum[:]))
+		sums = append(sums, drawSum(f))
 	}
 	return counts, sums
 }
 
-// TestRecordingGoldenReplay replays all 7 presses of the JSB recording and
-// requires JSB's exact box scores and draw sequence for every game.
+// TestRecordingGoldenReplay replays every press of each recording that
+// JSB_RECORDING_DIR names, and requires JSB's exact box scores and draw sequence
+// for every game. It also checks the golden against the recording's own files, so
+// a wrong golden value never reads as an engine miss.
 func TestRecordingGoldenReplay(t *testing.T) {
-	rec := os.Getenv(recordingDirEnv)
-	if rec == "" {
-		t.Skipf("set %s to jsb-native's parity/recordings/%s to run", recordingDirEnv, goldenRecording)
+	dirs := filepath.SplitList(os.Getenv(recordingDirEnv))
+	if len(dirs) == 0 {
+		t.Skipf("set %s to a recording under jsb-native's parity/recordings to run", recordingDirEnv)
 	}
-	if base := filepath.Base(filepath.Clean(rec)); base != goldenRecording {
-		t.Fatalf("%s names %q, want the %s directory", recordingDirEnv, base, goldenRecording)
+	for _, dir := range dirs {
+		base := filepath.Base(filepath.Clean(dir))
+		t.Run(base, func(t *testing.T) {
+			for _, rec := range recordingGoldens {
+				if rec.name == base {
+					replayRecording(t, dir, loadRecordingGolden(t, rec.file), rec.oneLoad)
+					return
+				}
+			}
+			t.Fatalf("%s names %q, which has no golden", recordingDirEnv, base)
+		})
 	}
+}
+
+func replayRecording(t *testing.T, rec string, g recordingGolden, oneLoad bool) {
+	t.Helper()
+	snapDir := func(day int) string { return filepath.Join(rec, "snap", fmt.Sprintf("day%d", day)) }
 	carried := "" // the energy records the press before left
-	for _, d := range loadRecordingGolden(t).Days {
-		snap := filepath.Join(rec, "snap", fmt.Sprintf("day%d", d.Day))
-		next := filepath.Join(rec, "snap", fmt.Sprintf("day%d", d.Day+1))
+	preSco := snapshotSco(t, snapDir(1), nil)
+	for _, d := range g.Days {
+		load := snapDir(d.Day)
+		if oneLoad {
+			load = snapDir(1)
+		}
+		dayDir := filepath.Join(rec, fmt.Sprintf("day%d", d.Day))
+		postSco := snapshotSco(t, snapDir(d.Day+1), preSco)
 		in, out := t.TempDir(), t.TempDir()
-		plr := gunzipInto(t, filepath.Join(snap, "IBL5.plr.gz"), in, "league.plr")
-		sch := gunzipInto(t, filepath.Join(snap, "IBL5.sch.gz"), in, "league.sch")
-		plb := gunzipInto(t, filepath.Join(snap, "IBL5.plb.gz"), in, "league.plb")
-		pre := gunzipInto(t, filepath.Join(snap, "IBL5.sco.gz"), in, "pre.sco")
-		post := gunzipInto(t, filepath.Join(next, "IBL5.sco.gz"), in, "post.sco")
-		replay := gunzipInto(t, filepath.Join(rec, fmt.Sprintf("day%d", d.Day), "replay.json.gz"), in, "replay.json")
+		plr := writeInput(t, in, "league.plr", gunzip(t, filepath.Join(load, "IBL5.plr.gz")))
+		sch := writeInput(t, in, "league.sch", gunzip(t, filepath.Join(load, "IBL5.sch.gz")))
+		plb := writeInput(t, in, "league.plb", gunzip(t, filepath.Join(load, "IBL5.plb.gz")))
+		pre := writeInput(t, in, "pre.sco", preSco)
+		post := writeInput(t, in, "post.sco", postSco)
+		replay := writeInput(t, in, "replay.json", gunzip(t, filepath.Join(dayDir, "replay.json.gz")))
+		preSco = postSco
 		if carried != "" {
 			data, err := os.ReadFile(carried)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(in, energyRecordsFile), data, 0o644); err != nil {
-				t.Fatal(err)
-			}
+			writeInput(t, in, energyRecordsFile, data)
 		}
 		if err := replayDay(plr, sch, plb, pre, post, replay, out); err != nil {
 			t.Fatalf("day %d: %v", d.Day, err)
 		}
 		carried = filepath.Join(out, energyRecordsFile)
 
-		data, err := os.ReadFile(filepath.Join(out, "engine_box.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var boxes []gameBox
-		if err := json.Unmarshal(data, &boxes); err != nil {
-			t.Fatal(err)
-		}
-		if len(boxes) != len(d.Games) {
-			t.Fatalf("day %d: engine played %d games, JSB played %d", d.Day, len(boxes), len(d.Games))
+		jsbBoxes := readBoxes(t, filepath.Join(out, "jsb_box.json"))
+		jsbFns := jsbDraws(t, filepath.Join(dayDir, "jsb_draws.json.gz"))
+		boxes := readBoxes(t, filepath.Join(out, "engine_box.json"))
+		if n := len(d.Games); len(jsbBoxes) != n || len(jsbFns) != n || len(boxes) != n {
+			t.Fatalf("day %d: golden holds %d games, the recording %d boxes and %d draw lists, the engine %d",
+				d.Day, n, len(jsbBoxes), len(jsbFns), len(boxes))
 		}
 		counts, sums := engineDraws(t, filepath.Join(out, "engine_draws.jsonl"), len(d.Games))
 		for k, want := range d.Games {
+			if n, sum := len(jsbFns[k]), drawSum(jsbFns[k]); n != want.Draws || sum != want.FnsSHA256 {
+				t.Errorf("day %d game %d: golden draws (%d, %s), recording (%d, %s)", d.Day, k, want.Draws, want.FnsSHA256, n, sum)
+			}
+			if !reflect.DeepEqual(jsbBoxes[k], want.Box) {
+				t.Errorf("day %d game %d: golden box differs from the recording\ngolden    %+v\nrecording %+v", d.Day, k, want.Box, jsbBoxes[k])
+			}
 			if counts[k] != want.Draws || sums[k] != want.FnsSHA256 {
 				t.Errorf("day %d game %d: engine draws (%d, %s), JSB (%d, %s)", d.Day, k, counts[k], sums[k], want.Draws, want.FnsSHA256)
 			}

@@ -1,0 +1,28 @@
+[
+  {
+    "module": "one-on-one-game",
+    "viewport": "mobile",
+    "title": "one-on-one-game-mobile",
+    "index": 1,
+    "count": 2,
+    "kind": "spot",
+    "region": "top, y 0-111 px",
+    "beforeFile": "changed/one-on-one-game-mobile.1.before.png",
+    "afterFile": "changed/one-on-one-game-mobile.1.after.png",
+    "sideFile": "changed/one-on-one-game-mobile.1.side.png",
+    "stackFile": "changed/one-on-one-game-mobile.1.stack.png"
+  },
+  {
+    "module": "one-on-one-game",
+    "viewport": "mobile",
+    "title": "one-on-one-game-mobile",
+    "index": 2,
+    "count": 2,
+    "kind": "spot",
+    "region": "top, y 0-108 px",
+    "beforeFile": "changed/one-on-one-game-mobile.2.before.png",
+    "afterFile": "changed/one-on-one-game-mobile.2.after.png",
+    "sideFile": "changed/one-on-one-game-mobile.2.side.png",
+    "stackFile": "changed/one-on-one-game-mobile.2.stack.png"
+  }
+]

@@ -183,6 +183,41 @@ class SnapshotPlrStepTest extends TestCase
         $this->assertTrue($result->success);
     }
 
+    public function testGuardRefusalFailsStep(): void
+    {
+        $this->stubResolver->method('getContents')->willReturn('plr-bytes');
+        $this->stubJsbRepo->method('hasChampionForSeason')->willReturn(false);
+
+        $refused = new PlrParseResult();
+        $refused->addError('stale archive');
+        $this->stubPlrService->method('processPlrDataForYear')->willReturn($refused);
+
+        $result = $this->createStep()->execute();
+
+        $this->assertFalse($result->success);
+        $this->assertSame('stale archive', $result->errorMessage);
+    }
+
+    public function testGuardRefusalStopsBeforeLaterPhases(): void
+    {
+        $this->stubResolver->method('getContents')->willReturn('plr-bytes');
+        $this->stubJsbRepo->method('hasChampionForSeason')->willReturn(false);
+
+        $refused = new PlrParseResult();
+        $refused->addError('stale archive');
+
+        /** @var PlrParserServiceInterface&\PHPUnit\Framework\MockObject\MockObject */
+        $mockPlrService = $this->createMock(PlrParserServiceInterface::class);
+        $mockPlrService->expects($this->once())
+            ->method('processPlrDataForYear')
+            ->willReturn($refused);
+
+        $step = new SnapshotPlrStep($mockPlrService, $this->stubJsbRepo, 2026, $this->stubResolver, 'Playoffs');
+        $result = $step->execute();
+
+        $this->assertFalse($result->success);
+    }
+
     public function testReturnsSuccessWithResultSummary(): void
     {
         $this->stubResolver->method('getContents')->willReturn('plr-bytes');

@@ -315,14 +315,16 @@ fi
 # Mirrors bin/digest-dm-build's _digest_labels: start after `### Merge digest`, stop at the
 # next heading OR at a horizontal rule (`---`, the terminator both sticky writers emit).
 # Stickies posted before the Touches row was dropped still carry it; skip that row.
-DIGEST_BLOCK="$(printf '%s\n' "$BODY" | awk '
+# A here-string feeds awk: with a pipe, awk's early exit can SIGPIPE printf, and pipefail then
+# turns a good digest into prior-digest-unparseable.
+DIGEST_BLOCK="$(awk '
   { sub(/[[:space:]]*$/, "") }
   /^### Merge digest[[:space:]]*$/ { in_digest=1; next }
   in_digest && /^#+ /              { exit }
   in_digest && /^---$/             { exit }
   in_digest && /^\*\*Touches:\*\*/ { next }
   in_digest && $0 != ""            { print }
-' 2>/dev/null)" || run "prior-digest-unparseable"
+' <<< "$BODY" 2>/dev/null)" || run "prior-digest-unparseable"
 
 DIGEST_ARRAY=()
 n=0

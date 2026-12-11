@@ -761,7 +761,7 @@ fi
 
 # put_required_wf <dir> <file> <variant>
 # Writes a minimal workflow under <dir>/<file>. Variants:
-#   push-paths           push.paths before pull_request (tests.yml shape)
+#   push-paths           push.paths before pull_request (legal outside tests.yml; MP1 bans it there)
 #   pr-first-push-paths  pull_request first, push.paths after (e2e-tests.yml shape)
 #   pr-paths             paths: under pull_request
 #   pr-ignore            paths-ignore: under pull_request
@@ -788,7 +788,7 @@ put_required_wf() {
 }
 
 # r1-push-paths-passes: push.paths ahead of pull_request is legal → exit 0
-d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_required_wf "$d_wf" tests.yml push-paths
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_required_wf "$d_wf" e2e-tests.yml push-paths
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
 expect "r1-push-paths-passes" 0 $?
 
@@ -846,6 +846,83 @@ if cmp -s "$d_wf/tests.yml" "$REAL_WF/tests.yml"; then
 fi
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
 expect "r1-real-tests-yml-mutant-fails" 1 $?
+
+# MP1 invariants: master pushes test the whole tree, one run per commit.
+# put_mp1_tests <dir> <variant> writes <dir>/tests.yml. Variants: good,
+# push-paths, push-paths-ignore, push-comment-paths, no-push, group-per-ref,
+# group-sha-only, cancel-true.
+put_mp1_tests() {
+  local f="$1/tests.yml" v="$2"
+  local group="  group: \${{ github.workflow }}-\${{ github.event_name == 'push' && github.sha || github.ref }}"
+  local cancel="  cancel-in-progress: \${{ github.event_name == 'pull_request' }}"
+  case "$v" in
+    group-per-ref)  group="  group: \${{ github.workflow }}-\${{ github.ref }}" ;;
+    group-sha-only) group="  group: \${{ github.workflow }}-\${{ github.sha }}" ;;
+    cancel-true)    cancel="  cancel-in-progress: true" ;;
+  esac
+  {
+    echo "name: fixture"
+    echo "on:"
+    case "$v" in
+      push-paths)         printf "  push:\n    branches: [master]\n    paths:\n      - '**.php'\n" ;;
+      push-paths-ignore)  printf "  push:\n    branches: [master]\n    paths-ignore:\n      - '**.md'\n" ;;
+      push-comment-paths) printf "  push:\n    branches: [master]\n    # paths: none on purpose\n" ;;
+      no-push)            : ;;
+      *)                  printf "  push:\n    branches: [master]\n" ;;
+    esac
+    printf "  pull_request:\n    types: [opened, synchronize]\n"
+    echo "concurrency:"
+    printf '%s\n%s\n' "$group" "$cancel"
+    printf "jobs:\n  noop:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: true\n"
+  } > "$f"
+}
+
+# put_mp1_meta <dir> <variant> writes <dir>/pr-meta-checks.yml. Variants: both
+# (PR-mode --since step plus the push --all step), pr-only, all-pr-if.
+put_mp1_meta() {
+  local f="$1/pr-meta-checks.yml" v="$2"
+  {
+    printf "name: fixture\non:\n  pull_request:\n    types: [opened]\n  push:\n    branches: [master]\n"
+    printf "jobs:\n  meta:\n    runs-on: ubuntu-26.04\n    steps:\n"
+    printf "      - name: Run bin/check-numbering\n"
+    printf "        if: \${{ !cancelled() && github.event_name == 'pull_request' }}\n"
+    printf "        run: bin/check-numbering --since=abc\n"
+    case "$v" in
+      both)
+        printf "      - name: Run bin/check-numbering --all\n"
+        printf "        if: \${{ !cancelled() && github.event_name == 'push' }}\n"
+        printf "        run: bin/check-numbering --all\n" ;;
+      all-pr-if)
+        printf "      - name: Run bin/check-numbering --all\n"
+        printf "        if: \${{ !cancelled() && github.event_name == 'pull_request' }}\n"
+        printf "        run: bin/check-numbering --all\n" ;;
+    esac
+  } > "$f"
+}
+
+mp1_run() { # name want-rc tests-variant [meta-variant]
+  d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"
+  put_mp1_tests "$d_wf" "$3"
+  [ -n "${4:-}" ] && put_mp1_meta "$d_wf" "$4"
+  out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+  expect "$1" "$2" "$rc"
+}
+
+mp1_run "mp1-good-passes" 0 good both
+mp1_run "mp1-push-paths-fails" 1 push-paths
+if printf '%s' "$out" | grep -q 'tests.yml (MP1)'; then
+  h_pass "mp1-push-paths-fails-names-file"
+else
+  h_fail "mp1-push-paths-fails" "no 'tests.yml (MP1)' line; output: $out"
+fi
+mp1_run "mp1-push-paths-ignore-fails" 1 push-paths-ignore
+mp1_run "mp1-push-comment-paths-passes" 0 push-comment-paths
+mp1_run "mp1-no-push-fails" 1 no-push
+mp1_run "mp1-group-per-ref-fails" 1 group-per-ref
+mp1_run "mp1-group-sha-only-fails" 1 group-sha-only
+mp1_run "mp1-cancel-true-fails" 1 cancel-true
+mp1_run "mp1-numbering-pr-only-fails" 1 good pr-only
+mp1_run "mp1-numbering-pr-if-fails" 1 good all-pr-if
 fi  # unfiltered
 
 # ---------------------------------------------------------------------------
@@ -1416,7 +1493,14 @@ put_db_wf() {
     db_env_step "$3" "$4" "$5" "$6" "$q" >> "$f"
   else
     {
-      printf 'name: fixture\non:\n  pull_request:\n    branches: [master]\n'
+      if [ "$2" = tests.yml ]; then
+        # tests.yml also carries the push and concurrency shape MP1 pins.
+        printf 'name: fixture\non:\n  push:\n    branches: [master]\n  pull_request:\n    branches: [master]\n'
+        printf "concurrency:\n  group: \${{ github.workflow }}-\${{ github.event_name == 'push' && github.sha || github.ref }}\n"
+        printf "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}\n"
+      else
+        printf 'name: fixture\non:\n  pull_request:\n    branches: [master]\n'
+      fi
       printf 'jobs:\n  db:\n    runs-on: ubuntu-26.04\n'
       if [ "$mode" = joblevel ]; then
         printf '    env:\n      DB_NAME: ibl5_override\n      DB_PASS: other\n'

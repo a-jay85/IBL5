@@ -522,8 +522,9 @@ fi  # end pp_file present
 # "human-signoff" and "Meta checks" (strict=true, no rulesets). A workflow that
 # on.pull_request.paths skips never reports its check, so the PR sits on
 # "Expected" forever. mutation.yml is listed because the sibling plan
-# mutation-required-check makes its check required. push.paths is legal:
-# tests.yml and e2e-tests.yml scope master pushes that way. A file with no
+# mutation-required-check makes its check required. push.paths is legal here:
+# e2e-tests.yml scopes master pushes that way. tests.yml carries no push
+# filter, and MP1 below pins that. A file with no
 # block-style pull_request key also fails, so a flow-style rewrite cannot turn
 # this check into a vacuous pass.
 for wf_name in tests.yml e2e-tests.yml human-signoff-trigger.yml pr-meta-checks.yml mutation.yml; do
@@ -555,6 +556,72 @@ for wf_name in tests.yml e2e-tests.yml human-signoff-trigger.yml pr-meta-checks.
       ;;
   esac
 done
+
+# MP1: master pushes test the whole tree and finish one run per commit.
+# (a) tests.yml on.push carries no paths/paths-ignore filter: static-guards
+#     gates read tracked docs, so no path is safe to skip on master.
+# (b) tests.yml's workflow-level group is per-SHA on push and per-ref on
+#     pull_request, and only pull_request cancels in progress. Two push SHAs
+#     get different groups; two commits on one PR share a group.
+# (c) When pr-meta-checks.yml runs bin/check-numbering, it also runs
+#     `bin/check-numbering --all` from a step gated on push.
+mp1_tests="$WORKFLOWS/tests.yml"
+mp1_want_group="github.event_name == 'push' && github.sha || github.ref"
+mp1_want_cancel="  cancel-in-progress: \${{ github.event_name == 'pull_request' }}"
+mp1_push_if="github.event_name == 'push'"
+if [ ! -f "$mp1_tests" ]; then
+  echo "composite-contracts: tests.yml absent — MP1 skipped"
+else
+  mp1_rc=0
+  mp1_hits="$(awk '
+    { sub(/\r$/, "") }
+    /^on:[[:space:]]*(#.*)?$/ { inon=1; next }
+    inon && /^[^[:space:]#]/ { inon=0; inpush=0 }
+    inon && /^  push:[[:space:]]*(#.*)?$/ { inpush=1; pfound=1; next }
+    inpush && /^  [^[:space:]#]/ { inpush=0 }
+    inpush && /^[[:space:]]+(paths|paths-ignore)[[:space:]]*:/ { print NR; bad=1 }
+    END { if (bad) exit 1; if (!pfound) exit 2 }
+  ' "$mp1_tests")" || mp1_rc=$?
+  case "$mp1_rc" in
+    0) echo "composite-contracts: tests.yml on.push has no path filter (MP1)" ;;
+    1) echo "composite-contracts: tests.yml (MP1) — on.push carries paths/paths-ignore at line(s) $(printf '%s' "$mp1_hits" | tr '\n' ','); a master merge the filter skips never runs the suite ($mp1_tests)" >&2
+       fail=1 ;;
+    *) echo "composite-contracts: tests.yml (MP1) — no block-style on.push key found ($mp1_tests)" >&2
+       fail=1 ;;
+  esac
+  mp1_conc="$(awk '
+    { sub(/\r$/, "") }
+    /^concurrency:/ { inblk=1; print; next }
+    inblk && /^[A-Za-z]/ { exit }
+    inblk { print }
+  ' "$mp1_tests")"
+  if ! grep -E '^  group:' <<< "$mp1_conc" | grep -qF -- "$mp1_want_group"; then
+    echo "composite-contracts: tests.yml (MP1) — concurrency group must hold '$mp1_want_group' (per-SHA on push, per-ref on pull_request) ($mp1_tests)" >&2
+    fail=1
+  elif ! grep -qxF -- "$mp1_want_cancel" <<< "$mp1_conc"; then
+    echo "composite-contracts: tests.yml (MP1) — want the line '$mp1_want_cancel' so a master push run is never cancelled ($mp1_tests)" >&2
+    fail=1
+  else
+    echo "composite-contracts: tests.yml concurrency is per-SHA on push and cancels only pull_request (MP1)"
+  fi
+fi
+mp1_meta="$WORKFLOWS/pr-meta-checks.yml"
+if [ -f "$mp1_meta" ] && grep -qE '^[[:space:]]+run: bin/check-numbering([[:space:]]|$)' "$mp1_meta"; then
+  mp1_step_if="$(awk '
+    /^[[:space:]]+- name:/ { stepif="" }
+    /^[[:space:]]+if:/ { stepif=$0 }
+    /^[[:space:]]+run: bin\/check-numbering --all[[:space:]]*$/ { print stepif; found=1 }
+    END { if (!found) exit 1 }
+  ' "$mp1_meta")" || mp1_step_if=""
+  if [ -n "$mp1_step_if" ] && grep -qF -- "$mp1_push_if" <<< "$mp1_step_if"; then
+    echo "composite-contracts: pr-meta-checks.yml runs bin/check-numbering --all on push (MP1)"
+  else
+    echo "composite-contracts: pr-meta-checks.yml (MP1) — runs bin/check-numbering but has no 'run: bin/check-numbering --all' step whose if: holds \"$mp1_push_if\"; master never audits the whole tree ($mp1_meta)" >&2
+    fail=1
+  fi
+else
+  echo "composite-contracts: pr-meta-checks.yml absent or runs no bin/check-numbering — MP1 (c) skipped"
+fi
 
 # e2e-label invariants (L1-L2, backlog#1707). `E2E Tests` is a required check
 # whose `gate` job passes when every need is `skipped`, so a label-only run that

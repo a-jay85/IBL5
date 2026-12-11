@@ -85,7 +85,7 @@ class OffseasonChecklistServiceTest extends TestCase
         $repository = $this->createMock(OffseasonRepository::class);
         $repository->method('lastStepRuns')->willReturn(['champion_award' => $lastRun]);
         $repository->expects($this->once())->method('hasFinalsResult')->with(2026)->willReturn(true);
-        $repository->expects($this->once())->method('hasIblHistRows')->with(2026)->willReturn(true);
+        $repository->expects($this->once())->method('hasCompletedIblHistRefresh')->with(2026)->willReturn(true);
         $repository->expects($this->once())->method('hasChampionAwards')->with(2026)->willReturn(false);
         $repository->expects($this->once())->method('isPickRolloverDone')->with(2026)->willReturn(false);
         $repository->expects($this->once())->method('hasDemands')->willReturn(true);

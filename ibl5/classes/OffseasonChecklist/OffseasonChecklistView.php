@@ -33,7 +33,7 @@ class OffseasonChecklistView
 
     <?= HtmlSanitizer::trusted($this->renderFlash($flash, $flashSuccess)) ?>
 
-    <form action="modules.php?name=LeagueControlPanel&amp;view=offseason" method="POST">
+    <form action="modules.php?name=LeagueControlPanel&amp;view=offseason" method="POST" data-ibl-confirm="Run this offseason step? It changes league data and this page cannot undo it.">
         <?= \Security\CsrfGuard::generateToken(self::CSRF_FORM_NAME) ?>
         <ol id="offseason-checklist">
 <?php foreach ($rows as $row): ?>
@@ -69,7 +69,7 @@ class OffseasonChecklistView
                 <span class="offseason-step-status" data-status="<?= HtmlSanitizer::e($statusKey) ?>"><?= HtmlSanitizer::e($statusText) ?></span>
                 <span class="offseason-step-last-run"><?php if ($lastRun === null): ?>Never<?php else: ?>Last run <?= HtmlSanitizer::e($lastRun['ran_at']) ?> for <?= HtmlSanitizer::e((string) $lastRun['season_year']) ?> by <?= HtmlSanitizer::e($lastRun['actor'] ?? 'unknown') ?>: <?= HtmlSanitizer::e($summary) ?><?php endif; ?></span>
 <?php if ($step->kind === 'action'): ?>
-                <button type="submit" name="offseason_action" value="<?= HtmlSanitizer::e($step->key) ?>" class="ibl-btn ibl-btn--secondary ibl-btn--sm">Run</button>
+                <button type="submit" name="offseason_action" value="<?= HtmlSanitizer::e($step->key) ?>" class="ibl-btn ibl-btn--secondary ibl-btn--sm" disabled data-ibl-confirm-submit>Run</button>
 <?php elseif ($step->kind === 'link' && $step->target !== null): ?>
                 <a href="<?= HtmlSanitizer::e($step->target) ?>">Open</a>
 <?php else: ?>

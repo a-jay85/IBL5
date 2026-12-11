@@ -67,6 +67,25 @@ final class OffseasonChecklistViewTest extends TestCase
         $this->assertSame(2, substr_count($output, 'name="offseason_action"'));
     }
 
+    public function testEveryRunButtonAsksBeforeSubmitting(): void
+    {
+        $rows = [];
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $rows[] = ['step' => $step, 'status' => false, 'lastRun' => null];
+        }
+
+        $output = $this->view->render($rows, null, true);
+
+        $this->assertStringContainsString(
+            'method="POST" data-ibl-confirm="Run this offseason step? It changes league data and this page cannot undo it.">',
+            $output,
+        );
+        $this->assertSame(
+            substr_count($output, 'name="offseason_action"'),
+            substr_count($output, 'class="ibl-btn ibl-btn--secondary ibl-btn--sm" disabled data-ibl-confirm-submit>Run</button>'),
+        );
+    }
+
     public function testShowsNeverWhenStepHasNoLog(): void
     {
         $step = new OffseasonStep('champion_award', 'Award IBL Champion', 'action', null, null);

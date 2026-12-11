@@ -1,6 +1,6 @@
 ---
 description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed only when the slim review seat is clean, required checks decide, UI diffs wait for human-approved).
-last_verified: 2026-12-08
+last_verified: 2026-12-11
 ---
 
 # Auto-Commit
@@ -23,6 +23,6 @@ Docs, PR bodies, and chat replies pass `bin/check-prose` (`.claude/rules/prose-s
 
 ## Merging
 
-Post-plan arms auto-merge only when the slim review seat ran on the head and does not hold the PR (ADR-0328). It also waits for /pr-review's done marker on the current tree, and it holds on an important finding that no diff line carries (ADR-0332). The other hold conditions on the sticky are advisory and do not stop the arm. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge. List the required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
+Post-plan arms auto-merge only when the slim review seat ran on the head and does not hold the PR (ADR-0328). It also waits for /pr-review's done marker on the current tree or the same PR diff, and it holds on an important finding that no diff line carries (ADR-0332). Until that marker exists, the required `All checks settled` status stays pending with a `REVIEW-WAIT:` description (ADR-0332 addendum 2026-12-10). The other hold conditions on the sticky are advisory and do not stop the arm. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge. List the required checks with `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
 
 When the owner approves a non-UI PR, run `gh pr merge <N> --squash --auto`. For a UI PR, add the `human-approved` label as well.

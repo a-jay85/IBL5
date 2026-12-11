@@ -68,6 +68,7 @@
 1 bin/test-pr-ci-key
 1 bin/test-launchd-health-check
 1 bin/test-ci-checks-green
+1 bin/test-pr-diff-fingerprint
 1 bin/test-bug-pipeline-hunt
 1 bin/test-phase-snapshot-detect
 1 bin/test-code-slice-review
@@ -113,6 +114,7 @@
 2 bin/test-check-composite-contracts
 2 bin/test-mutation-weekly-dispatch
 2 bin/test-pr-review-now
+2 bin/test-review-late-push-starter
 2 bin/test-finding-class-scan
 2 bin/test-automouse-queue
 2 bin/test-backlog-freeze

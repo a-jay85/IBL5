@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Long-form CSS sections: daisyUI components, table patterns and sticky-header gotchas, nowrap locations, cell/row modifiers, extraction gotchas, and the orphan-CSS audit. css-architecture.md links here at each moved heading.
-last_verified: 2026-12-06
+last_verified: 2026-12-11
 paths: "~/.claude/hooks/plan-gate-edit.sh"
 ---
 
@@ -10,7 +10,7 @@ Long-form sections moved verbatim from `.claude/rules/css-architecture.md`. The 
 
 ## daisyUI Components
 
-daisyUI 5 is the base layer for shared UI pieces (buttons, form controls, cards, alerts) on converted pages. The Player Search form and the Free Agency offer page are the first two. Every other page keeps its `ibl-*` classes until it is converted.
+daisyUI 5 is the one design kit for new markup: buttons, form controls, cards, alerts, badges and tabs. The Player Search form and the Free Agency offer page were the first two converted pages. Old pages convert on touch. Each markup line a PR adds or rewrites uses `d-` parts, and the rest of the page keeps its `ibl-*` classes.
 
 - **Prefix.** Every daisyUI class carries `d-`: `d-btn`, `d-card`, `d-label`. The prefix keeps it clear of `ibl-*` and Tailwind classes, so adoption is additive. Never unprefix it.
 - **Config.** The `@plugin "daisyui"` block sits right after `@import 'tailwindcss';` in `design/input.css`. It excludes `rootcolor`, `rootscrollgutter`, `scrollbar`, and `properties`, which would otherwise restyle every page. The `@plugin "daisyui/theme"` block defines the light `ibl` theme and points each color at the `@theme` palette with `var(--color-*)`. It is the one block outside `@theme` that may name `--color-*`, because Tailwind keeps every theme variable that emitted CSS references.
@@ -19,6 +19,9 @@ daisyUI 5 is the base layer for shared UI pieces (buttons, form controls, cards,
 - **The `:where()` trick.** Wrap an override in `:where()` when a Tailwind utility on the same element must still win. `:where(.d-label)` has zero specificity, so `text-sm` keeps its size while the layer still beats daisyUI. A plain `.d-label` rule sits later in source order than `.text-sm` and would beat it.
 - **Theme colors make utilities.** Each theme color makes Tailwind emit matching utilities. `--color-error` produces `.text-error`, which beats the Updater's `components` rule of the same name, so a guard rule in the override block keeps the Updater red. Before adding a theme color, grep the views for bare `text-<name>`, `bg-<name>`, and `border-<name>` classes.
 - **Scope.** `ibl-*` classes stay for unconverted pages, and their CSS stays untouched while any page uses it. Stat tables keep `.ibl-data-table` permanently.
+- **Convert-on-touch cost.** Of 783 PRs merged in the 30 days to 2026-12-09, 7 added or rewrote a `class=` line in an unconverted view. One of the 7 (PR 4214) was itself a conversion.
+- **Twins.** `bin/check-design-kit` holds the twin list in `TWINS`: `ibl-btn`, `ibl-card`, `ibl-alert`, `ibl-badge`, `ibl-input`, `ibl-select`, `ibl-label`, `ibl-switch`, `ibl-tabs`, `ibl-tab`, `ibl-form-group` and `ibl-field-group`. Old parts with no twin stay allowed, among them `ibl-data-table`, `ibl-grid`, `ibl-empty-state`, `ibl-player-cell`, `ibl-tooltip`, `ibl-segmented`, `ibl-chip`, `ibl-tab-card`, `ibl-tab-panel`, `ibl-form-error` and `ibl-form-help`. `ibl-tooltip` stays because the owner's list leaves tooltips out and the daisyUI tooltip reads a `data-tip` attribute.
+- **New family test.** A family is the class name up to its first `-` or `__`. The check counts it as known when the merge base has it in a PHP `class=` attribute, a CSS selector under `ibl5/design/` or `ibl5/themes/`, a JS string, or the script's `TAILWIND_ROOTS` list. From a JS string the check reads only two shapes: a `.name` selector, and a bare word on a line that also names `classList` or `className`. A name inside HTML markup in a JS string, such as `'<span class="zzqa-item">'`, does not count. A family that the same PR adds to CSS still fails. The check passes every `d-` name unread, so an undefined `d-` name is left to `bin/check-missing-style` (ADR-0334), which reads `ibl5/classes/` only.
 
 ## Table Patterns
 

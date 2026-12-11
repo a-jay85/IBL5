@@ -1,6 +1,6 @@
 ---
 description: The harness attempts auto-resolution of ordinary rebase conflicts behind a class gate, a bounded per-file resolver, and a conjunctive TREE-EQUIVALENT proof; condition (14) holds auto-merge until a reviewer issues a CONFLICT-REVIEW=CLEAN verdict.
-last_verified: 2026-10-10
+last_verified: 2026-12-10
 ---
 
 # ADR-0134: Harness conflict auto-resolution behind a proof gate
@@ -51,6 +51,10 @@ The one clearing path: a verdict file whose first line is exactly `CONFLICT-REVI
 ## Residual risk and backstop
 
 A CLEAN verdict is a model judgment. The backstop is three properties: the reviewer is read-only and cannot write its own verdict file; the harness parses one exact literal (`CONFLICT-REVIEW=CLEAN`) and fails closed on everything else; and the tree proof it sits behind is deterministic.
+
+## Addendum — resolver tool list widened (2026-12-10) <!-- slop-ok -->
+
+The Decision above gives the resolver `allowed_tools=("Read","Write")` and calls it read/write-only. Today it is `("Read","Write","Edit")`, changed by commit `422ce34ae` (#4409) so the resolver can handle large conflicted files. `Bash` and `Agent` stay denied.
 
 ## Alternatives Considered
 

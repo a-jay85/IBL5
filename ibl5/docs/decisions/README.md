@@ -163,6 +163,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0351](0351-retire-outcome-bot.md) | Retire the outcome bot; a named proof test replaces it | Accepted | Gate [OC] in `bin/check-plan` requires a `**Proof:**` line naming the proving test, or a no-test line with `auto_merge: false`; the slim reviewer checks the named test. |
 | [0352](0352-prefire-phases-advisory.md) | Prefire phases stage is advisory | Accepted | A `MISSING-PHASE:` item prints a `WARN phases` line and returns 0, so `bin/post-plan-now` no longer refuses the fire on it; a conformance crash still exits 3. |
 | [0354](0354-jsb-parity-m2-segments.md) | JSB parity milestone 2 segments | Accepted | The parity loop runs milestone 2 with its own staged 07-08 start and a second playoff recording, and counts it done only when both segments replay clean on one engine HEAD. |
+| [0341](0341-college-lookup-offsite-queue.md) | College lookup runs as an off-site queue with admin approval | Accepted | `.github/workflows/college-lookup.yml` runs `bin/college-lookup-tick` for one draft year. It runs `claude` with only web tools and no DB credential, and writes back only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH gate. A college reaches a player table only when an admin approves it on `ibl5/collegeLookupReview.php`. |
 
 ## When an ADR is Required
 

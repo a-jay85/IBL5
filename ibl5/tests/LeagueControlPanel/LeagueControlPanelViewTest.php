@@ -344,6 +344,20 @@ class LeagueControlPanelViewTest extends TestCase
         $this->assertStringContainsString('Draft Class CSV Uploader', $html);
     }
 
+    public function testDraftShowsCollegeLookupReviewLink(): void
+    {
+        $html = $this->renderWithDefaults([
+            'panelData' => self::createPanelData(['phase' => 'Draft']),
+        ]);
+
+        $this->assertStringContainsString('href="/ibl5/collegeLookupReview.php">Review College Lookups</a>', $html);
+        $upload = strpos($html, '/ibl5/uploadDraftClass.php');
+        $review = strpos($html, '/ibl5/collegeLookupReview.php');
+        $this->assertNotFalse($upload);
+        $this->assertNotFalse($review);
+        $this->assertLessThan($review, $upload, 'the uploader link comes before the review link');
+    }
+
     public function testOtherPhasesDoNotShowDraftClassUploadLink(): void
     {
         foreach (['Preseason', 'HEAT', 'Regular Season', 'Free Agency'] as $phase) {

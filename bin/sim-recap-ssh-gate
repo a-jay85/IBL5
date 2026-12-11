@@ -43,7 +43,7 @@ fi
 cmd="${SSH_ORIGINAL_COMMAND:-}"
 [ -n "$cmd" ] || { echo "sim-recap-ssh-gate: denied: no command" >&2; exit 2; }
 
-re='^php (.+)/ibl5/scripts/(simRecapQueue|simRecapContext|storeSimRecap)\.php (.*)$'
+re='^php (.+)/ibl5/scripts/(simRecapQueue|simRecapContext|storeSimRecap|collegeLookupQueue)\.php (.*)$'
 [[ $cmd =~ $re ]] || deny "$cmd"
 req_root="${BASH_REMATCH[1]}"
 script="${BASH_REMATCH[2]}"
@@ -62,8 +62,26 @@ claim_re="^claim --sim=([0-9]{1,9}) --host=${host_grp}\$"
 find_re='^find --sim=([0-9]{1,9})$'
 park_re="^park --sim=([0-9]{1,9}) --host=${host_grp} --cause=${cause_grp}( --reset=([0-9]{1,10}))?\$"
 notify_re="^notify --sim=([0-9]{1,9}) --host=${host_grp} --event=done\$"
+# collegeLookupQueue: bin/college-lookup-tick verbs only. enqueue-backfill and
+# every other verb stay outside the gate; an owner shell on prod runs them.
+college_claim_re='^(claim-next|peek-next) --year=([0-9]{4}) --run=([0-9]{1,18})$'
+college_park_re="^park --id=([0-9]{1,9}) --run=([0-9]{1,18}) --cause=${cause_grp}\$"
+college_store_re='^store --id=([0-9]{1,9})$'
 argv=()
 case "$script" in
+    collegeLookupQueue)
+        if [[ $args =~ ^reclaim-stale$ ]]; then
+            argv=(reclaim-stale)
+        elif [[ $args =~ $college_claim_re ]]; then
+            argv=("${BASH_REMATCH[1]}" "--year=${BASH_REMATCH[2]}" "--run=${BASH_REMATCH[3]}")
+        elif [[ $args =~ $college_park_re ]]; then
+            argv=(park "--id=${BASH_REMATCH[1]}" "--run=${BASH_REMATCH[2]}" "--cause=${BASH_REMATCH[3]}")
+        elif [[ $args =~ $college_store_re ]]; then
+            argv=(store "--id=${BASH_REMATCH[1]}")
+        else
+            deny "$cmd"
+        fi
+        ;;
     simRecapQueue)
         if [[ $args =~ ^(reclaim-stale|recent-themes|mention-map)$ ]]; then
             argv=("${BASH_REMATCH[1]}")

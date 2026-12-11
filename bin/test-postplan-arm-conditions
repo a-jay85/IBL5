@@ -748,7 +748,7 @@ expect_clearance "(1) unchecked box + sentinel in one window → HELD" "HELD" \
 # and not bin/check-pr-manual-testing's shape regex `- \[[ x]\]`.
 expect_clearance "(1) checked evidence box + sentinel → still CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\nNo manual testing needed - all changes are covered by automated tests.\n\n- [x] bin/test-foo - all cases PASS\n')"
-expect_clearance "shell twin stays sentinel-only: all-ticked body is HELD (harness-only widening)" "HELD" \
+expect_clearance "(1) all-ticked body, no sentinel → CLEARED (backlog#2332)" "CLEARED" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1** - executed\n')"
 
 # --- (1) post-plan tick shape (backlog#691) ---------------------------------
@@ -760,20 +760,19 @@ expect_clearance "(1) tick shape: sentinel + all **Row N** ticked → CLEARED" "
     "$(printf '## Manual Testing\n\nNo manual testing needed — remaining steps are covered by automated checks run in Phase 6; verification is automated: bin/test-foo\n\n- [x] **Row 1** — run bin/test-foo\n- [x] **Row 2** — check the log line\n\n<!-- files-changed:begin -->\n- a.sh\n<!-- files-changed:end -->\n')"
 expect_clearance "(1) tick shape: sentinel + one Truly-manual row unticked → HELD" "HELD" \
     "$(printf '## Manual Testing\n\nNo manual testing needed — remaining steps are covered by automated checks run in Phase 6; verification is automated: bin/test-foo\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] **Row 2** — does the new page look right?\n')"
-expect_clearance "(1) tick shape: all ticked, no sentinel → HELD" "HELD" \
+expect_clearance "(1) tick shape: all ticked, no sentinel → CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [x] **Row 2** — check the log line\n\n<!-- files-changed:begin -->\n- a.sh\n<!-- files-changed:end -->\n')"
 # (1) harness Phase 6.7 writes MANUAL_TESTING_SENTINEL_TICKED (harness/classify.py) above
 # the rows it ticked (backlog#1360). The wording here must match that constant byte for
 # byte; tests/test_manual_testing.py::test_ticked_sentinel_pinned_in_shell_twin_test
-# fails on drift. The all-ticked/no-sentinel HELD case above (pinned at :1863-1876 when
-# this was written) stays HELD: the shell twin is sentinel-only and is not widened.
+# fails on drift. The all-ticked/no-sentinel case now clears too (backlog#2332).
 expect_clearance "(1) tick shape: Phase 6.7 ticked sentinel + all ticked → CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\nNo manual testing needed — every row below was ticked by the harness in Phase 6.7; each is covered by an automated check that passed.\n\n- [x] **Row 1** — run bin/test-foo\n- [x] **Row 2** — check the log line\n\n<!-- files-changed:begin -->\n- a.sh\n<!-- files-changed:end -->\n')"
 expect_clearance "(1) tick shape: Phase 6.7 ticked sentinel + one row unticked → HELD" "HELD" \
     "$(printf '## Manual Testing\n\nNo manual testing needed — every row below was ticked by the harness in Phase 6.7; each is covered by an automated check that passed.\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] **Row 2** — does the new page look right?\n')"
 expect_clearance "(1) counterfeit: quoted > sentinel and > - [x] before heading, real window unticked → HELD" "HELD" \
     "$(printf '<!-- manual-confirmation:begin -->\n## Manual confirmation needed\n\n> No manual testing needed — quoted from the plan\n> - [x] **Row 1** — quoted from the plan\n<!-- manual-confirmation:end -->\n\n## Manual Testing\n\n- [ ] **Row 1** — run bin/test-foo\n')"
-expect_clearance "(1) counterfeit: quoted > sentinel before heading, real window all ticked → HELD" "HELD" \
+expect_clearance "(1) counterfeit: quoted > sentinel before heading, real window all ticked → CLEARED" "CLEARED" \
     "$(printf '<!-- manual-confirmation:begin -->\n## Manual confirmation needed\n\n> No manual testing needed — quoted from the plan\n<!-- manual-confirmation:end -->\n\n## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n')"
 
 # --- (1) backlog#2332 characterization: verdicts the all-ticked clear must not move ---
@@ -808,12 +807,19 @@ expect_clearance "(1) char: ### subheading keeps the window open → HELD" "HELD
 expect_clearance "(1) char: ticked row in a later section only → HELD" "HELD" \
     "$(printf '## Manual Testing\n\nRan it.\n\n## Notes\n\n- [x] **Row 1** — run bin/test-foo\n')"
 
-# backlog#691 relies on the predicate staying sentinel-driven. The tick path
-# must never widen bash condition (1) the way armable.py's all_rows_ticked does.
-if grep -q 'all_rows_ticked\|ticked_clear' "$REPO_ROOT/bin/lib/pr-armable.sh"; then
-    echo "FAIL: bin/lib/pr-armable.sh grew a ticked-only clear (gate weakening)"; FAILED=1
+expect_clearance "(1) ticked row + fenced ticked example → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [x] **Row 9** — example\n```\n')"
+expect_clearance "(1) ticked row after an unclosed fence → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n```\n- [x] **Row 1** — run bin/test-foo\n')"
+
+# backlog#2332: the shell ticked-row shape must stay the harness's ROW_CHECKBOX_RE
+# restricted to `x`. A wider shape (any `- [x]`) would clear unrelated bullets.
+if grep -qF '/^- \[x\] \*\*[^*]+\*\*/' "$REPO_ROOT/bin/lib/pr-armable.sh" \
+   && grep -qF 'ROW_CHECKBOX_RE = re.compile(r"^- \[([ x])\] \*\*[^*]+\*\*")' \
+        "$REPO_ROOT/tools/postplan-harness/harness/armable.py"; then
+    echo "ok: shell ticked-row shape mirrors armable.py ROW_CHECKBOX_RE"
 else
-    echo "ok: bin/lib/pr-armable.sh has no ticked-only clear"
+    echo "FAIL: ticked-row shape drifted between pr-armable.sh and armable.py"; FAILED=1
 fi
 
 # --- (1) clearance tail clause: callers must pass the PR's changed files ------
@@ -883,6 +889,8 @@ expect_clearance_2arg "(1) static wording + appended unit-test tail, non-test fi
     "$(printf '## Manual Testing\n\n%s covered by unit tests\n' "$STATIC_SENTINEL")" "ibl5/classes/Foo.php"
 expect_clearance_2arg "(1) char: e2e sentinel, no spec in diff, no rows → HELD" "HELD" \
     "$(printf '## Manual Testing\n\nNo manual testing needed - covered by e2e tests.\n')" "bin/foo.sh"
+expect_clearance_2arg "(1) e2e sentinel, no spec in diff, all rows ticked → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\nNo manual testing needed - covered by e2e tests.\n\n- [x] **Row 1** — run bin/test-foo\n')" "bin/foo.sh"
 
 # Wiring: both callers must pass a changed-file list as the second argument.
 # Negative half: the exact one-arg call shipped on master must be gone.

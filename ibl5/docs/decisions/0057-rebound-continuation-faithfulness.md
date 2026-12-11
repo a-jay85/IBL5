@@ -49,7 +49,7 @@ coupling mechanisms (below). This ADR is read-only — **no engine code changed*
 
 The Decision above says the engine models only gate-2. Since ADR-0060, `orebProb` in `engine/internal/sim/freeze.go` uses the gate-1 probability by default. ADR-0060 replaced gate-2 with gate-1, so the engine rolled once.
 
-The second roll arrived later, in [#4679](https://github.com/a-jay85/IBL5/pull/4679) (`78cb6fdb4`). `reboundTail` in `engine/internal/sim/rebound.go` now takes the rebound-follow roll and then, on an offensive board, a retention roll against `retentionThreshold`. That bar is the rebounder's own `d88/(db8+d88) × 0.5 + 0.25`, from the rebounder's two-point-attempt rate (`+0xD88`) and offensive-rebound rate (`+0xDB8`). It is not the `off/(off+def) × 0.5 + 0.25` team formula this ADR describes for gate-2. The team rebound strengths only pick which team wins the board.
+The second roll arrived later, in [#4679](https://github.com/a-jay85/IBL5/pull/4679) (`78cb6fdb4`). `reboundTail` in `engine/internal/sim/rebound.go` now takes the rebound-follow roll and then, on an offensive board, a retention roll against `retentionThreshold`. That bar is the rebounder's own `d88/(db8+d88) × 0.5 + 0.25`, from the rebounder's two-point-attempt rate and offensive-rebound rate. It is not the `off/(off+def) × 0.5 + 0.25` team formula this ADR describes for gate-2. The team rebound strengths only pick which team wins the board.
 
 ## Alternatives Considered
 

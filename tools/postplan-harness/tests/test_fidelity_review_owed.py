@@ -1,4 +1,4 @@
-import os, stat, sys
+import json, os, stat, subprocess, sys
 import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from harness import fidelity
@@ -19,6 +19,34 @@ def _stub_pr_review_now(tmp_path, monkeypatch, rc=0):
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("REVIEW_OWED_PR_REVIEW_NOW", str(stub))
     return log
+
+
+FP1, FP2 = "c" * 40, "d" * 40
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))))
+
+
+def _run_owed(tmp_path, marker_tree, marker_fp, *extra):
+    """review-owed.sh on a sticky that owes on its own, so only a marker can be current."""
+    sticky = tmp_path / "sticky.md"
+    sticky.write_text(HARNESS_STICKY)
+    fp = f" fp={marker_fp}" if marker_fp else ""
+    markers = tmp_path / "markers.json"
+    markers.write_text(json.dumps([{"author_association": "OWNER", "body": (
+        f"done\n\n<!-- pr-review-done: v1 tree={marker_tree} important=0 unanchored=0 "
+        f"degraded=0{fp} -->")}]))
+    return subprocess.run(
+        ["bash", os.path.join(_REPO, fidelity.REVIEW_OWED_SCRIPT_PATHS[0]), "123",
+         "--sticky-file", str(sticky), "--markers-file", str(markers), *extra],
+        capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+
+
+def test_fp_marker_for_current_tree_is_current(tmp_path, monkeypatch):
+    fired = _stub_pr_review_now(tmp_path, monkeypatch)
+    r = _run_owed(tmp_path, T1, FP1, "--current-tree", T1)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[-1] == f"REVIEW-CURRENT {T1}"
+    assert not fired.exists()
 
 
 def _serve(monkeypatch, serve: dict):

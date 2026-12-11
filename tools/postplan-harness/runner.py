@@ -3028,6 +3028,19 @@ def _review_wait_dm(pr, ro, rd, live) -> str | None:
     return None
 
 
+def _reviewed_head_fp(gh, pr, head, log) -> str | None:
+    """The PR diff fingerprint at the head the review started on. None on any failure,
+    and for a missing head: a marker never claims a diff nobody reviewed."""
+    reader = getattr(gh, "pr_diff_fingerprint", None)
+    if reader is None or not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+        return None
+    try:
+        return reader(pr, head)
+    except Exception as exc:  # noqa: BLE001 - no fp leaves the tree-only match
+        log(f"review-done settle: no diff fingerprint ({type(exc).__name__})")
+        return None
+
+
 def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     """The /pr-review runner tail: write the fallback done marker, then arm, keep
     waiting, or disarm the PR through `_arm_open_pr`. Returns one line. Never raises.
@@ -3058,9 +3071,11 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         target = current_tree
     if target and not any(m["tree"] == target for m in markers):
         try:
-            gh.post_review_done_marker(pr, review_done.marker_body(target, 0, 0, degraded))
+            fp = _reviewed_head_fp(gh, pr, head, log)
+            gh.post_review_done_marker(
+                pr, review_done.marker_body(target, 0, 0, degraded, fp=fp))
             markers.append({"tree": target, "important": 0, "unanchored": 0,
-                            "degraded": bool(degraded)})
+                            "degraded": bool(degraded), "fp": fp})
             log(f"review-done settle: fallback marker written for tree {target[:12]} "
                 f"(degraded={1 if degraded else 0})")
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds

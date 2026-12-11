@@ -28,6 +28,8 @@ RUNNER_PY = os.path.join(HARNESS_ROOT, "runner.py")
 
 T1 = "1" * 40
 T2 = "2" * 40
+F1 = "c" * 40
+F2 = "d" * 40
 H1 = "a" * 40
 SLIM_CLEAR = {"held": False, "important": 0, "degraded": False, "why": ""}
 
@@ -44,7 +46,7 @@ def test_marker_line_round_trips_through_marker_re():
     line = review_done.marker_line(T1, 3, 1, True)
     m = review_done.MARKER_RE.fullmatch(line)
     assert m is not None, line
-    assert m.groups() == (T1, "3", "1", "1")
+    assert m.groups() == (T1, "3", "1", "1", None)
     body = review_done.marker_body(T1, 0, 0, False)
     assert body.splitlines()[-1] == review_done.marker_line(T1, 0, 0, False)
 
@@ -61,6 +63,60 @@ def test_marker_regex_rejects_near_misses():
     for text in near:
         assert not review_done.MARKER_RE.search(text), text
     assert review_done.trusted_markers([{"author_association": "OWNER", "body": near[0]}]) == []
+
+
+def test_marker_parses_optional_fp():
+    line = review_done.marker_line(T1, 3, 1, True, F1)
+    assert review_done.MARKER_RE.fullmatch(line).groups() == (T1, "3", "1", "1", F1)
+    body = review_done.marker_body(T1, 0, 0, False, fp=F1)
+    assert review_done.trusted_markers([{"author_association": "OWNER", "body": body}]) == [
+        {"tree": T1, "important": 0, "unanchored": 0, "degraded": False, "fp": F1}]
+
+
+def test_marker_without_fp_still_parses():
+    got = review_done.trusted_markers([_comment(T1)])
+    assert got == [{"tree": T1, "important": 0, "unanchored": 0, "degraded": False, "fp": None}]
+
+
+def test_marker_near_miss_fp_rejected():
+    good = review_done.marker_line(T1, 0, 0, False, F1)
+    near = [
+        good.replace(F1, F1[:39]),
+        good.replace(F1, F1.upper()),
+        good.replace(f" degraded=0 fp={F1}", f" fp={F1} degraded=0"),
+        good.replace(f" fp={F1}", f" fp={F1} fp={F2}"),
+        good.replace(f" fp={F1}", f" fp={F1} x=1"),
+    ]
+    for text in near:
+        assert text != good
+        assert review_done.trusted_markers(
+            [{"author_association": "OWNER", "body": text}]) == [], text
+
+
+def test_marker_line_rejects_bad_fp():
+    for bad in (F1[:39], F1.upper(), "", F1 + "\n", 7):
+        with pytest.raises(ValueError):
+            review_done.marker_line(T1, 0, 0, False, bad)
+
+
+def test_marker_line_emits_fp():
+    assert review_done.marker_line(T1, 0, 0, False, F1) == (
+        f"<!-- pr-review-done: v1 tree={T1} important=0 unanchored=0 degraded=0 fp={F1} -->")
+    assert "fp=" not in review_done.marker_line(T1, 0, 0, False)
+
+
+def test_diff_fingerprint_is_none_on_any_failure(tmp_path):
+    lib = tmp_path / "bin" / "lib"
+    lib.mkdir(parents=True)
+    call = lambda: review_done.diff_fingerprint("o/r", "master", H1, root=str(tmp_path))
+    assert call() is None  # no lib file
+    for body, want in ((f"echo {F1}", F1), ("echo nope", None),
+                       (f"echo {F1}; return 1", None)):
+        (lib / "pr-diff-fingerprint.sh").write_text("pdf_pr_fingerprint() { %s; }\n" % body)
+        assert call() == want, body
+    (lib / "pr-diff-fingerprint.sh").write_text(
+        'pdf_pr_fingerprint() { [ "$*" = "o/r master %s" ] && echo %s; }\n' % (H1, F1))
+    assert call() == F1
 
 
 def test_verdict_waits_when_marker_absent():
@@ -161,7 +217,7 @@ def test_shell_writer_line_parses_with_python_regex(prf):
     line = _shell_line(prf, T1, 2, 1, 1)
     m = review_done.MARKER_RE.fullmatch(line)
     assert m is not None, line
-    assert m.groups() == (T1, "2", "1", "1")
+    assert m.groups() == (T1, "2", "1", "1", None)
     assert line == review_done.marker_line(T1, 2, 1, True)
 
 
@@ -401,6 +457,24 @@ def test_settle_existing_marker_is_not_duplicated(tmp_path, monkeypatch, held):
     line, _ = _settle(gh, monkeypatch)
     assert line == "ARMED"
     assert _written(gh) == []
+
+
+def test_settle_marker_carries_reviewed_heads_fp(tmp_path, monkeypatch, held):
+    asked = []
+
+    class FpGh(FakeGh):
+        def pr_diff_fingerprint(self, pr, head):
+            asked.append((pr, head))
+            return F1
+
+    gh = FpGh(tmp_path, head_tree=T1)
+    _settle(gh, monkeypatch, rc=0)
+    assert asked == [(7, H1)]
+    assert f" fp={F1} -->" in _written(gh)[0]
+    # No review head: the marker never claims a diff nobody reviewed.
+    gh2 = FpGh(tmp_path, head_tree=T1)
+    _settle(gh2, monkeypatch, rc=0, head="")
+    assert len(asked) == 1
 
 
 def test_settle_flags_reject_bad_input():

@@ -111,7 +111,7 @@ if [ "$CUR" != "unavailable" ] && [ -n "$MJSON" ] \
   && jq -e --arg t "$CUR" '[.[]? | select(.author_association == "OWNER" or
     .author_association == "MEMBER" or .author_association == "COLLABORATOR")
     | (.body // "") | gsub("\r"; "") | split("\n")[]
-    | capture("^<!-- pr-review-done: v1 tree=(?<t>[0-9a-f]{40}) important=[0-9]+ unanchored=[0-9]+ degraded=(?<d>[01]) -->$")?
+    | capture("^<!-- pr-review-done: v1 tree=(?<t>[0-9a-f]{40}) important=[0-9]+ unanchored=[0-9]+ degraded=(?<d>[01])( fp=(?<f>[0-9a-f]{40}))? -->$")?
     | select(.d == "0") | .t] | any(.[]; . == $t)' <<< "$MJSON" >/dev/null 2>&1; then
   DONE_TREE="$CUR"
 fi

@@ -22,7 +22,7 @@ import time
 
 from pathlib import Path
 
-from .. import body_cap, followcap, netretry
+from .. import body_cap, followcap, netretry, review_done
 from ..body_edits import carry_ci_blocks
 from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, neutralize_html_comments,
                       reviewed_head_marker,
@@ -1136,7 +1136,18 @@ class LiveGh(RecordingGh):
         if head:
             head_tree = current_tree if head == cur_head else (tree_of(head) or None)
         return {"current_tree": current_tree, "head_tree": head_tree,
+                "current_fp": self.pr_diff_fingerprint(pr, cur_head),
                 "comments": self.pr_comments_json(pr)}
+
+    def pr_diff_fingerprint(self, pr: int, head: str) -> str | None:
+        """The PR diff fingerprint at `head`, or None on any failure."""
+        try:
+            base = self._gh("pr", "view", str(pr), "--json", "baseRefName",
+                            "--jq", ".baseRefName").strip()
+            return review_done.diff_fingerprint(self._repo(), base, head,
+                                                root=review_done.REPO_ROOT)
+        except Exception:  # noqa: BLE001 - the tree-only match applies
+            return None
 
     def post_review_done_marker(self, pr: int, body: str) -> None:
         self._gh("pr", "comment", str(pr), "--body", body)

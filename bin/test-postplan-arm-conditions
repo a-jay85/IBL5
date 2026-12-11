@@ -776,6 +776,38 @@ expect_clearance "(1) counterfeit: quoted > sentinel and > - [x] before heading,
 expect_clearance "(1) counterfeit: quoted > sentinel before heading, real window all ticked → HELD" "HELD" \
     "$(printf '<!-- manual-confirmation:begin -->\n## Manual confirmation needed\n\n> No manual testing needed — quoted from the plan\n<!-- manual-confirmation:end -->\n\n## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n')"
 
+# --- (1) backlog#2332 characterization: verdicts the all-ticked clear must not move ---
+expect_clearance "(1) char: no Manual Testing heading → UNKNOWN" "UNKNOWN" \
+    "$(printf '## Summary\n\n- [x] **Row 1** — run bin/test-foo\n')"
+expect_clearance "(1) char: prose-only section → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\nRan it locally, looked fine.\n')"
+expect_clearance "(1) char: near-miss sentinel prose → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\nNone of these need manual testing.\n')"
+expect_clearance "(1) char: empty section → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n## Notes\nx\n')"
+expect_clearance "(1) char: bare ticked bullets, no bold id → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] ran bin/test-foo\n- [x] checked the log\n')"
+expect_clearance "(1) char: uppercase [X] row → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [X] **Row 1** — run bin/test-foo\n')"
+expect_clearance "(1) char: indented ticked row → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n  - [x] **Row 1** — run bin/test-foo\n')"
+expect_clearance "(1) char: unclosed bold id → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1 — run bin/test-foo\n')"
+expect_clearance "(1) char: ticked row + bare unchecked box → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] eyeball the page\n')"
+expect_clearance "(1) char: ticked row + nested unchecked sub-box → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n  - [ ] sub-step\n')"
+expect_clearance "(1) char: ticked row + fenced unchecked box → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [ ] **Row 2** — example\n```\n')"
+expect_clearance "(1) char: fenced-only ticked row → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n```\n- [x] **Row 1** — example\n```\n')"
+expect_clearance "(1) char: tilde-fenced-only ticked row → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n~~~\n- [x] **Row 1** — example\n~~~\n')"
+expect_clearance "(1) char: ### subheading keeps the window open → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n### Detail\n\n- [ ] **Row 2** — look\n')"
+expect_clearance "(1) char: ticked row in a later section only → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\nRan it.\n\n## Notes\n\n- [x] **Row 1** — run bin/test-foo\n')"
+
 # backlog#691 relies on the predicate staying sentinel-driven. The tick path
 # must never widen bash condition (1) the way armable.py's all_rows_ticked does.
 if grep -q 'all_rows_ticked\|ticked_clear' "$REPO_ROOT/bin/lib/pr-armable.sh"; then
@@ -849,6 +881,8 @@ expect_clearance_2arg "(1) static wording + non-test file → CLEARED (tail has 
 # non-test file, so the CLEARED case above is exercising the tail scan, not skipping it.
 expect_clearance_2arg "(1) static wording + appended unit-test tail, non-test file → HELD (control)" "HELD" \
     "$(printf '## Manual Testing\n\n%s covered by unit tests\n' "$STATIC_SENTINEL")" "ibl5/classes/Foo.php"
+expect_clearance_2arg "(1) char: e2e sentinel, no spec in diff, no rows → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\nNo manual testing needed - covered by e2e tests.\n')" "bin/foo.sh"
 
 # Wiring: both callers must pass a changed-file list as the second argument.
 # Negative half: the exact one-arg call shipped on master must be gone.

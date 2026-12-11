@@ -11,13 +11,21 @@ use BulkImport\JsbFileType;
 use JsbParser\Contracts\JsbImportServiceInterface;
 use JsbParser\JsbImportResult;
 use LeagueConfig\LeagueConfigService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PlrParser\Contracts\PlrParserRepositoryInterface;
 use PlrParser\Contracts\PlrParserServiceInterface;
+use PlrParser\PlrImportMode;
 use PlrParser\PlrOrdinalMap;
 use PlrParser\PlrParseResult;
+use PlrParser\PlrParserService;
+use PlrParser\SnapshotPriorSeasonCopyGuard;
+use Season\Season;
+use Tests\PlrParser\SyntheticPlrCorpus;
 
 /**
  * @covers \BulkImport\FileTypeHandler
+ * @covers \BulkImport\KnownStaleSnapshotArchives
  */
 class FileTypeHandlerTest extends TestCase
 {
@@ -301,6 +309,170 @@ class FileTypeHandlerTest extends TestCase
         $result = $this->handler->process(JsbFileType::Plr, '/tmp/IBL5.plr', $this->makeEntry());
 
         $this->assertSame(450, $result->inserted);
+    }
+
+    public function testPlrPassesYearSnapshotModePhaseAndSourceLabelToService(): void
+    {
+        $plrResult = new PlrParseResult();
+        $plrResult->playersUpserted = 12;
+        $mockPlr = $this->createMock(PlrParserServiceInterface::class);
+        $mockPlr->expects($this->once())
+            ->method('processPlrFileForYear')
+            ->with('/tmp/IBL5.plr', 1998, PlrImportMode::Snapshot, 'playoffs-rd1-gm1-3', '97-98_29_playoffs-rd1-gm1-3')
+            ->willReturn($plrResult);
+        $handler = new FileTypeHandler($this->stubJsb, $this->stubBoxscore, $mockPlr, $this->stubLge);
+
+        $result = $handler->process(
+            JsbFileType::Plr,
+            '/tmp/IBL5.plr',
+            $this->makeEntry(1998, 'playoffs-rd1-gm1-3', '97-98_29_playoffs-rd1-gm1-3'),
+        );
+
+        $this->assertSame(12, $result->inserted);
+    }
+
+    /**
+     * @return array<string, array{int, string, string, string}>
+     */
+    public static function knownStaleArchiveProvider(): array
+    {
+        return [
+            '1997-98' => [1998, 'playoffs-rd1-gm4-7', '97-98_30_playoffs-rd1-gm4-7', '1996-97 player lines'],
+            '2007-08' => [2008, 'playoffs', '07-08_36_playoffs', '2006-07 player lines'],
+        ];
+    }
+
+    #[DataProvider('knownStaleArchiveProvider')]
+    public function testPlrSkipsKnownStaleArchiveWithoutCallingService(
+        int $year,
+        string $phase,
+        string $sourceLabel,
+        string $reason,
+    ): void {
+        $mockPlr = $this->createMock(PlrParserServiceInterface::class);
+        $mockPlr->expects($this->never())->method('processPlrFileForYear');
+        $handler = new FileTypeHandler($this->stubJsb, $this->stubBoxscore, $mockPlr, $this->stubLge);
+
+        $result = $handler->process(
+            JsbFileType::Plr,
+            '/tmp/IBL5.plr',
+            $this->makeEntry($year, $phase, $sourceLabel),
+        );
+
+        $this->assertSame(0, $result->inserted);
+        $this->assertSame(0, $result->errors);
+        $this->assertCount(1, $result->messages);
+        $this->assertStringContainsString($sourceLabel, $result->messages[0]);
+        $this->assertStringContainsString($reason, $result->messages[0]);
+    }
+
+    /**
+     * @return array<string, array{int, string, string}>
+     */
+    public static function nearMissStaleLabelProvider(): array
+    {
+        return [
+            'other game range' => [1998, 'playoffs-rd1-gm1-3', '97-98_29_playoffs-rd1-gm1-3'],
+            'other round' => [1998, 'playoffs-rd2-gm1-3', '97-98_31_playoffs-rd2-gm1-3'],
+            'other season' => [1999, 'playoffs-rd1-gm4-7', '98-99_30_playoffs-rd1-gm4-7'],
+            'same season, archive before' => [2008, 'playoffs', '07-08_35_playoffs'],
+            'same season, archive after' => [2008, 'playoffs', '07-08_37_playoffs'],
+            'suffix' => [1998, 'playoffs-rd1-gm4-7', '97-98_30_playoffs-rd1-gm4-7.zip'],
+            'upper case' => [1998, 'playoffs-rd1-gm4-7', '97-98_30_PLAYOFFS-RD1-GM4-7'],
+        ];
+    }
+
+    #[DataProvider('nearMissStaleLabelProvider')]
+    public function testPlrDoesNotSkipNearMissLabels(int $year, string $phase, string $sourceLabel): void
+    {
+        $plrResult = new PlrParseResult();
+        $plrResult->playersUpserted = 450;
+        $mockPlr = $this->createMock(PlrParserServiceInterface::class);
+        $mockPlr->expects($this->once())->method('processPlrFileForYear')->willReturn($plrResult);
+        $handler = new FileTypeHandler($this->stubJsb, $this->stubBoxscore, $mockPlr, $this->stubLge);
+
+        $result = $handler->process(JsbFileType::Plr, '/tmp/IBL5.plr', $this->makeEntry($year, $phase, $sourceLabel));
+
+        $this->assertSame(450, $result->inserted);
+    }
+
+    public function testPlrRefusalBecomesImportError(): void
+    {
+        $plrResult = new PlrParseResult();
+        $plrResult->addError('stale');
+        $plrResult->addMessage('ordinary');
+        $this->stubPlr->method('processPlrFileForYear')->willReturn($plrResult);
+
+        $result = $this->handler->process(JsbFileType::Plr, '/tmp/IBL5.plr', $this->makeEntry());
+
+        $this->assertSame(1, $result->errors);
+        $this->assertSame(0, $result->inserted);
+        $this->assertContains('ordinary', $result->messages);
+    }
+
+    public function testUnlistedStaleCopyFailsThroughRealService(): void
+    {
+        $data = '';
+        for ($pid = 201; $pid <= 206; $pid++) {
+            $line = SyntheticPlrCorpus::line($pid, 5, 3, 2, 0, 0, 500, 5);
+            $line = substr_replace($line, sprintf('%4d', 10), 148, 4);
+            $line = substr_replace($line, sprintf('%4d', 300), 152, 4);
+            $line = substr_replace($line, sprintf('%4d', 20), 188, 4);
+            $data .= rtrim($line, "\r\n") . "\r\n";
+        }
+
+        $capturedRows = [];
+        $captureRepo = self::createStub(PlrParserRepositoryInterface::class);
+        $captureRepo->method('upsertSnapshot')->willReturnCallback(
+            static function (array $row) use (&$capturedRows): int {
+                $capturedRows[] = $row;
+
+                return 1;
+            },
+        );
+        $stubSeason = self::createStub(Season::class);
+        $stubSeason->endingYear = 1998;
+        (new PlrParserService($captureRepo, $stubSeason))
+            ->processPlrDataForYear($data, 1998, PlrImportMode::Snapshot, 'playoffs-rd1-gm4-7', '97-98_29_playoffs-rd1-gm1-3');
+        $this->assertCount(6, $capturedRows);
+
+        $prior = [];
+        foreach ($capturedRows as $row) {
+            $line = [];
+            foreach (SnapshotPriorSeasonCopyGuard::COMPARED_COLUMNS as $column) {
+                $value = $row[$column] ?? 0;
+                $line[$column] = is_numeric($value) ? (int) $value : 0;
+            }
+            $pid = $row['pid'];
+            $this->assertIsInt($pid);
+            $prior[$pid] = [$line];
+        }
+
+        $mockRepo = $this->createMock(PlrParserRepositoryInterface::class);
+        $mockRepo->method('getPriorSeasonStatLines')->willReturn($prior);
+        $mockRepo->expects($this->never())->method('upsertSnapshot');
+        $handler = new FileTypeHandler(
+            $this->stubJsb,
+            $this->stubBoxscore,
+            new PlrParserService($mockRepo, $stubSeason),
+            $this->stubLge,
+        );
+
+        $file = tempnam(sys_get_temp_dir(), 'plr_stale_');
+        $this->assertIsString($file);
+        try {
+            file_put_contents($file, $data);
+            $result = $handler->process(
+                JsbFileType::Plr,
+                $file,
+                $this->makeEntry(1998, 'playoffs-rd1-gm4-7', '97-98_29_playoffs-rd1-gm1-3'),
+            );
+        } finally {
+            unlink($file);
+        }
+
+        $this->assertSame(1, $result->errors);
+        $this->assertSame(0, $result->inserted);
     }
 
     // --- .plb special case ---

@@ -216,6 +216,19 @@ else
     fail reclaim_lying_mkdir_live_mutex_refused "rc=$rc pid=[$(cat "$L/pid" 2>/dev/null)]"
 fi
 
+# reclaim_junk_stat_refused: the mutex returns between "stat -c" and "stat -f", so Linux
+# stat prints filesystem text. Under set -u that text must not abort the caller.
+mkdir "$T/junkstat"
+printf '%s\n' '#!/usr/bin/env bash' '[ "$1" = -c ] && exit 1' \
+    'printf "  File: \"x\"\n    ID: 0 Namelen: 255\n"' 'exit 1' > "$T/junkstat/stat"
+chmod +x "$T/junkstat/stat"
+js_err=$( set -u; PATH="$T/junkstat:$PATH"; _claim_reclaim_orphaned "$T/no-such-mutex" 2>&1; echo "rc=$?" )
+if [ "$js_err" = "rc=1" ]; then
+    ok reclaim_junk_stat_refused
+else
+    fail reclaim_junk_stat_refused "got [$js_err]"
+fi
+
 # claim_reclaim_sites_adopted
 ad_missing=""
 while IFS='|' read -r ad_file ad_needle; do

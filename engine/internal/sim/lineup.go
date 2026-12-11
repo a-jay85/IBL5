@@ -152,12 +152,7 @@ func candidatesForSlot(roster []bundle.Player, slot int, taken map[int]bool) []s
 // 1.0 at every energy. PR4b adds energy drain/recovery, minutes, and
 // substitutions on top of this selection.
 func selectStarters(players []bundle.Player, teamID int) []onCourt {
-	roster := make([]bundle.Player, 0, len(players))
-	for _, p := range players {
-		if p.TeamID == teamID && dressed(p) {
-			roster = append(roster, p)
-		}
-	}
+	roster := GameRoster(players, teamID)
 
 	chosen := make(map[int]bool, 5)
 	starters := make([]onCourt, 0, 5)
@@ -184,12 +179,7 @@ func selectStarters(players []bundle.Player, teamID int) []onCourt {
 // "self-backup when no position-matching non-starter exists" fallback is left to
 // PR4b's consuming caller, which decides what to do with an empty list.
 func rankedRotation(players []bundle.Player, teamID int, starters []onCourt) [][]onCourt {
-	roster := make([]bundle.Player, 0, len(players))
-	for _, p := range players {
-		if p.TeamID == teamID && dressed(p) {
-			roster = append(roster, p)
-		}
-	}
+	roster := GameRoster(players, teamID)
 
 	starterPID := make(map[int]bool, len(starters))
 	for _, s := range starters {

@@ -955,10 +955,10 @@ func TestConfidenceSkipsPlayersOffTheGameRoster(t *testing.T) {
 		TeamBoxes:   []result.TeamBox{{Q1: 20}, {IsHome: true, Q1: 10}},
 		PlayerBoxes: []result.PlayerBox{{PID: 3, GameMIN: 30}},
 	}, []bundle.Player{
-		{PID: 1, DCCanPlayInGame: 1, InjuryGames: 4},
-		{PID: 2},
-		{PID: 3, DCCanPlayInGame: 1},
-		{PID: 4, DCCanPlayInGame: 1},
+		{PID: 1, TeamID: 1, DCCanPlayInGame: 1, InjuryGames: 4},
+		{PID: 2, TeamID: 1},
+		{PID: 3, TeamID: 1, DCCanPlayInGame: 1},
+		{PID: 4, TeamID: 2, DCCanPlayInGame: 1},
 	}, r)
 	for pid, want := range map[int]int{1: 5, 2: 5, 3: 6, 4: 5} {
 		if got := c.state()[pid].Confidence; got != want {

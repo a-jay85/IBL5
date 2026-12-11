@@ -89,13 +89,22 @@ func teamPace(lines []seasonLine, lr *bundle.LeagueRate48) *bundle.TeamPace {
 	}
 }
 
+// gameRosterMax is the most players a team dresses, and gameRosterMinMIN the
+// fewest real-life minutes a dressed player has (FUN_004f0560).
+const (
+	gameRosterMax    = 12
+	gameRosterMinMIN = 72
+)
+
 // gameRosterLines groups the season lines of each team's game roster: the
-// .plr players whose CanPlayInGame flag is set and who are not hurt, the same
-// filter sim lineup uses. Keyed by TeamID.
+// team's first gameRosterMax .plr players whose CanPlayInGame flag is set, who
+// are not hurt and who have gameRosterMinMIN real-life minutes. sim.GameRoster
+// makes the same cut. Keyed by TeamID.
 func gameRosterLines(players []PlrPlayer) map[int][]seasonLine {
 	rosters := make(map[int][]seasonLine, 32)
 	for _, p := range players {
-		if p.CanPlayInGame != 0 && p.InjuryGames == 0 {
+		if len(rosters[p.TeamID]) < gameRosterMax && p.CanPlayInGame != 0 &&
+			p.InjuryGames == 0 && p.RealLifeMIN >= gameRosterMinMIN {
 			rosters[p.TeamID] = append(rosters[p.TeamID], plrSeasonLine(p))
 		}
 	}

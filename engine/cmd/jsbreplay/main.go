@@ -684,8 +684,10 @@ func (c confidence) apply(players []backup.PlrPlayer) {
 // him moves up one.
 func (c confidence) addGame(gr result.GameResult, players []bundle.Player, r *rng.RNG) {
 	onRoster := make(map[int]bool, len(players))
-	for _, p := range players {
-		onRoster[p.PID] = p.DCCanPlayInGame != 0 && p.InjuryGames == 0
+	for _, team := range []int{gr.VisitorTeamID, gr.HomeTeamID} {
+		for _, p := range sim.GameRoster(players, team) {
+			onRoster[p.PID] = true
+		}
 	}
 	box := fromResult(gr, nil)
 	minutes := make(map[int]int, len(box.Players))

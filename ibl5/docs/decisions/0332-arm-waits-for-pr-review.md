@@ -20,7 +20,7 @@ Two writers post it. `bin/lib/post-review-findings.sh` writes it when /pr-review
 
 `_arm_open_pr`, the one gate every arm site shares, checks the marker after the slim hold and the verdict check. With no marker for the current tree, it disarms quietly and waits. It sets no held mark and sends no DM. A marker with `unanchored` above 0 or `degraded=1` holds the PR through `_decline_arm`. A clean marker lets the arm go ahead. An adapter that cannot read markers, such as the replay adapter, arms as before.
 
-The tail of `bin/pr-review-now`'s runner calls `runner.py --review-done-settle` on every exit path, including the skip and timeout paths. Settle writes the fallback marker when one is needed, then arms, keeps waiting, or disarms through `_arm_open_pr`. It returns `SKIP` for a PR with no post-plan sticky, so Dependabot, hand PRs and the ADR-0223 hotfix lane merge as before. The runner's existing DM carries the result as an `arm:` line, so each PR gets one DM. `.claude/review-shared/scripts/review-owed.sh` reads the marker first, so a head move that keeps the tree reports `REVIEW-CURRENT`, and a tree change fires a fresh review. It counts only a `degraded=0` marker. A `degraded=1` marker still holds the PR, but the next post-plan or pr-cycle run fires the review again, since a timeout or usage limit is transient.
+The tail of `bin/pr-review-now`'s runner calls `runner.py --review-done-settle` on every exit path, including the skip and timeout paths. Settle writes the fallback marker when one is needed, then arms, keeps waiting, or disarms through `_arm_open_pr`. It never arms or disarms a PR with no post-plan sticky, so hand PRs and the ADR-0223 hotfix lane keep the arm state the owner set. The 2026-12-10 addendum says which marker such a PR gets. The runner's existing DM carries the result as an `arm:` line, so each PR gets one DM. `.claude/review-shared/scripts/review-owed.sh` reads the marker first, so a head move that keeps the tree reports `REVIEW-CURRENT`, and a tree change fires a fresh review. It counts only a `degraded=0` marker. A `degraded=1` marker still holds the PR, but the next post-plan or pr-cycle run fires the review again, since a timeout or usage limit is transient.
 
 A failed marker post inside the /pr-review session returns 1 from the posting helper and touches `/tmp/pr-review-now-<PR>.done-failed`. The runner reads that file after claude exits and settles the run as degraded, because a helper's return code never reaches the `claude -p` exit code. A missing record therefore holds the PR. It never yields a clean fallback marker.
 
@@ -64,13 +64,14 @@ The change only adds holds, as ADR-0239 requires. Each new branch returns false,
 - Changed context lines change the fingerprint, so a moved line needs a new review.
 - Dependabot PRs are exempt. The gate judges them by the PR author the GitHub API reports.
 - Hand-opened, hotfix and docs-stale-refresh PRs follow the same rule as any other PR.
-- The `hotfix` label changes only line order in `bin/merge-line-select`. The starter reviews any open non-draft PR once its checks go green, so no path leaves such a PR without a review.
+- The `hotfix` label changes only line order in `bin/merge-line-select`. The starter runs /pr-review on any open non-draft PR once its checks go green.
+- When that run ends without a marker on a PR that has no post-plan sticky, the settle call writes a `degraded=1` marker. This covers a run that skipped the PR as trivial, a failed marker post and a timeout. The PR then shows `REVIEW-HOLD:`, because no review read it. An unknown start head also writes `degraded=1`, on any PR.
 - `bin/pr-review-now` re-dispatches the settle workflow when a review ends. The 15-minute sweep is the backstop.
 - The post-plan arm gate and `.claude/review-shared/scripts/review-owed.sh` accept the fingerprint too.
 - `bin/review-late-push-starter` runs from launchd every 300 seconds (label `com.ibl5.review-late-push-starter`). It starts `bin/pr-review-now` on a PR waiting at `REVIEW-WAIT:`, once per head.
 - The starter skips drafts, Dependabot, fork PRs, PRs labeled `post-plan-running`, and `REVIEW-HOLD:`.
 - The after-merge step `bin/post-merge-steps/review-late-push-starter-install` installs the job. It also re-settles every open non-draft PR once.
-- A crashed review run whose tail never ran leaves a stamped PR at `REVIEW-WAIT:`. This is a known stall. Run `bin/pr-review-now <PR>` to clear it.
+- A crashed review run whose tail never ran leaves a stamped PR at `REVIEW-WAIT:`. So does a run whose marker write or GitHub read failed. This is a known stall. Run `bin/pr-review-now <PR>`. Its settle call tries the write again, so the PR ends at a pass or at `REVIEW-HOLD:`.
 - `REVIEW-HOLD:` clears only when a new review writes a passing marker. Run `bin/pr-review-now <PR>`. Push a new commit first if the run says the head was already reviewed.
 - `gh pr merge --squash --auto` no longer merges a held PR.
 - `bin/merge-line-select` passes over a PR waiting on review with reason `review-wait`. The post-plan CI watch ends as green on it.

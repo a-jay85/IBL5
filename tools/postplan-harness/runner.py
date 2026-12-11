@@ -3070,14 +3070,16 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     """The /pr-review runner tail: write the fallback done marker, then arm, keep
     waiting, or disarm the PR through `_arm_open_pr`. Returns one line. Never raises.
 
-    A PR with no post-plan sticky (Dependabot, hand PRs, the ADR-0223 hotfix lane)
-    returns SKIP and is left alone. With no trusted marker for the head the review
-    started on, the fallback marker reads `0 0 0` on rc 0 (the skip-trivial paths) and
-    `degraded=1` on any nonzero rc or a head-keyed prior-review skip.
+    With no trusted marker for the head the review started on, the fallback marker reads
+    `0 0 0` on rc 0 (the skip-trivial paths). It reads `degraded=1` on any nonzero rc, on
+    a head-keyed prior-review skip, and when the start head is unknown.
+
+    A PR with no post-plan sticky (hand PRs, the ADR-0223 hotfix lane) is never armed,
+    disarmed or marked held here. No slim review read it either, so its fallback marker is
+    always `degraded=1`: the status gate then reads REVIEW-HOLD, not a lasting REVIEW-WAIT.
     """
     try:
-        if gh.pr_arm_sticky_body(pr) is None:
-            return "SKIP no post-plan sticky; merge path unchanged"
+        no_sticky = gh.pr_arm_sticky_body(pr) is None
     except Exception as exc:  # noqa: BLE001 - an unreadable sticky holds
         _decline_arm(gh, pr, log, f"sticky unreadable ({type(exc).__name__})")
         return "HELD sticky unreadable"
@@ -3088,15 +3090,20 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         head_tree = inputs.get("head_tree")
     except Exception as exc:  # noqa: BLE001 - fail-closed
         log(f"review-done settle: inputs unreadable ({type(exc).__name__})")
-        _decline_arm(gh, pr, log, "review-done inputs unreadable")
+        if not no_sticky:
+            _decline_arm(gh, pr, log, "review-done inputs unreadable")
         return "HELD review-done inputs unreadable"
-    degraded = rc != 0 or prior
-    target = head_tree
-    if not target and rc != 0:
-        target = current_tree
-    if target and not any(m["tree"] == target for m in markers):
+    target = head_tree or current_tree
+    # An unknown start head means nobody can say which tree the review read.
+    degraded = rc != 0 or prior or no_sticky or not head_tree
+    fp = None
+    covered = any(m["tree"] == target for m in markers)
+    if target and not covered:
+        fp = _reviewed_head_fp(gh, pr, head, log)
+        # A newer degraded marker would undo a review that already covers the same diff.
+        covered = no_sticky and fp is not None and any(m["fp"] == fp for m in markers)
+    if target and not covered:
         try:
-            fp = _reviewed_head_fp(gh, pr, head, log)
             gh.post_review_done_marker(
                 pr, review_done.marker_body(target, 0, 0, degraded, fp=fp))
             markers.append({"tree": target, "important": 0, "unanchored": 0,
@@ -3105,6 +3112,12 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
                 f"(degraded={1 if degraded else 0})")
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
             log(f"review-done settle: fallback marker FAILED ({type(exc).__name__})")
+    if no_sticky:
+        rd = review_done.marker_verdict(current_tree, markers, inputs.get("current_fp"))
+        if rd["state"] == "pass":
+            return "SKIP no post-plan sticky; merge path unchanged"
+        tag = "HELD" if rd["state"] == "hold" else "WAIT"
+        return f"{tag} {rd['why']}; run bin/pr-review-now {pr}"
     rd = review_done.marker_verdict(current_tree, markers)
     if rd["state"] == "wait":
         _disarm_quietly(gh, pr, log)

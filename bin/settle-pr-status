@@ -525,13 +525,20 @@ fi
 # cancelled settle errs toward one extra pass. Every miss or error logs a LINE: line and
 # returns 0: the posted status and this job's exit code never depend on it.
 line_dispatch() {
-    local sel list out head idx hidx prior_json prior payload
+    local sel list out head idx hidx prior_json prior prior_desc payload review=0
     sel="$(dirname "$0")/merge-line-select"
-    case "$STATE" in success|failure) ;; *) echo "LINE: skip: state $STATE"; return 0 ;; esac
+    # A review wait is a settled verdict: the selector passes over the PR from here on.
+    if [ "$STATE" = pending ]; then case "$DESC" in "REVIEW-WAIT: "*|"REVIEW-HOLD: "*) review=1 ;; esac; fi
+    case "$STATE$review" in success0|failure0|pending1) ;; *) echo "LINE: skip: state $STATE"; return 0 ;; esac
     if ! prior_json="$(api_get "repos/$REPO/commits/$SHA/status")"; then echo "::warning::LINE: skip: prior status read failed" >&2; return 0; fi
     prior="$(jq -r --arg ctx "$CONTEXT" '([.statuses[]? | select(.context == $ctx)] | first | .state) // "none"' <<< "$prior_json" 2>/dev/null)" || prior=""
     if [ -z "$prior" ]; then echo "::warning::LINE: skip: prior status unparseable" >&2; return 0; fi
-    if [ "$prior" = "$STATE" ]; then
+    if [ "$review" -eq 1 ]; then
+        # The head was pending while its checks ran, so only the description shows a repeat.
+        prior_desc="$(jq -r --arg ctx "$CONTEXT" '[.statuses[]? | select(.context == $ctx)] | first | .description // ""' <<< "$prior_json" 2>/dev/null)" || prior_desc=""
+        case "$prior:$prior_desc" in "pending:REVIEW-WAIT: "*|"pending:REVIEW-HOLD: "*)
+            echo "LINE: skip: already waiting on review on $SHA"; return 0 ;; esac
+    elif [ "$prior" = "$STATE" ]; then
         if [ "$LINE_FORCE" -ne 1 ]; then echo "LINE: skip: already $STATE on $SHA"; return 0; fi
         echo "LINE: forced: $CONTEXT already $STATE on $SHA (a later human-signoff verdict)"
     fi

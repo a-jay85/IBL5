@@ -473,12 +473,66 @@ def _written(gh):
     return [a["body"] for a in gh.actions() if a.get("action") == "review_done_marker"]
 
 
-def test_settle_skips_pr_without_post_plan_sticky(tmp_path, monkeypatch, held):
+@pytest.mark.parametrize("rc,prior", [(0, False), (0, True), (124, False)])
+def test_settle_no_sticky_without_marker_ends_held(tmp_path, monkeypatch, held, rc, prior):
+    # No marker at all would leave the PR at REVIEW-WAIT, and a clean one would pass a PR
+    # that nothing reviewed. The arm state stays as the owner left it.
     gh = FakeGh(tmp_path, armed=True, sticky=None)
+    line, _ = _settle(gh, monkeypatch, rc=rc, prior=prior)
+    assert line.startswith("HELD /pr-review degraded")
+    assert _written(gh)[0].splitlines()[-1] == review_done.marker_line(T1, 0, 0, True)
+    assert _acts(gh) == ["review_done_marker"]
+    assert held == []
+    # A second skip adds no second marker. A later real review passes the PR.
+    _settle(gh, monkeypatch, rc=rc, prior=prior)
+    assert len(_written(gh)) == 1
+    gh._comments.append(_comment(T1))
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("SKIP")
+
+
+def test_settle_no_sticky_reviewed_pr_is_left_alone(tmp_path, monkeypatch, held):
+    gh = FakeGh(tmp_path, armed=True, sticky=None, comments=[_comment(T1)])
     line, _ = _settle(gh, monkeypatch)
     assert line.startswith("SKIP")
     assert gh.actions() == []
     assert held == []
+
+
+def test_settle_no_sticky_keeps_a_marker_that_matches_the_diff(tmp_path, monkeypatch, held):
+    class FpGh(FakeGh):
+        def pr_diff_fingerprint(self, pr, head):
+            return F1
+
+        def pr_review_done_inputs(self, pr, head=None):
+            return {**super().pr_review_done_inputs(pr, head), "current_fp": F1}
+
+    done = {"author_association": "OWNER",
+            "body": review_done.marker_body(T2, 0, 0, False, fp=F1)}
+    gh = FpGh(tmp_path, sticky=None, comments=[done])
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("SKIP")
+    assert gh.actions() == []
+
+
+def test_settle_no_sticky_unreadable_inputs_leaves_the_arm_alone(tmp_path, monkeypatch, held):
+    gh = FakeGh(tmp_path, armed=True, sticky=None, raises=RuntimeError("x"))
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("HELD review-done inputs unreadable")
+    assert gh.actions() == []
+    assert held == []
+
+
+def test_settle_unknown_start_head_ends_held(tmp_path, monkeypatch, held):
+    class NoHead(FakeGh):
+        def pr_review_done_inputs(self, pr, head=None):
+            return {**super().pr_review_done_inputs(pr, head), "head_tree": None}
+
+    gh = NoHead(tmp_path)
+    line, _ = _settle(gh, monkeypatch, rc=0, head="")
+    assert line.startswith("HELD /pr-review degraded")
+    assert _written(gh)[0].splitlines()[-1] == review_done.marker_line(T1, 0, 0, True)
+    assert "pr_merge_auto" not in _acts(gh)
 
 
 def test_settle_skip_trivial_writes_clean_marker_and_arms(tmp_path, monkeypatch, held):

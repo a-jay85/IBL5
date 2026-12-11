@@ -22,6 +22,7 @@
 #        those dispatches in $PFIX/line-dispatched.jsonl and serves the line from $PFIX/line.json.
 # S40-S45 cover --line-dispatch-force and its rejected forms.
 # S46-S58 cover the review gate: a green head with no /pr-review done marker stays pending.
+# S59-S61 cover the merge-line restart when a head starts to wait on review.
 #
 # Run: bin/test-ci-checks-green  (exit 0 = all pass, 1 = a case failed)
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -987,7 +988,7 @@ if [ "$RC" -eq 0 ] && [[ "$(head -1 "$OUT")" == "$STUCK_PASS_PREFIX"* ]] && grep
     ok "P50 empty CCG_NOW_EPOCH falls back to the clock (2026-10-22 fixture is past grace)"
 else fail "P50 empty CCG_NOW_EPOCH falls back to the clock (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
-# --- S1-S58: bin/settle-pr-status against a URL-dispatch gh shim ---------------
+# --- S1-S61: bin/settle-pr-status against a URL-dispatch gh shim ---------------
 SETTLE="$SCRIPT_DIR/settle-pr-status"
 S_SHA2="fedcba9876543210fedcba9876543210fedcba98"
 S_TREE="1111111111111111111111111111111111111111"   # the head tree in every S case
@@ -2258,6 +2259,37 @@ if [ "$RC" -eq 0 ] && [ ! -f "$PFIX/posted.json" ] \
         && [[ "$(sed '$d' "$OUT" | jq -r .description)" == "$WAIT_NONE"* ]]; then
     ok "S58 dry_run_gate prints pending and posts nothing"
 else fail "S58 dry_run_gate prints pending and posts nothing (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S59-S61: a green head that starts to wait on review restarts the merge line once, since
+# the selector passes over it. Fixture: PR 7 at the line head, its checks still pending.
+s59_desc() { # DESCRIPTION — set the prior status to pending with it
+    jq -c --arg d "$1" '.statuses[0].description=$d' "$PFIX/status-$P_SHA.json" > "$PFIX/st.new" \
+        && mv "$PFIX/st.new" "$PFIX/status-$P_SHA.json"
+}
+s59_fixture() { # NAME PRIOR-DESCRIPTION COMMENT
+    s_case "$1"
+    s_comments "$(s_comment OWNER "$3")"
+    sw_status "$P_SHA" pending "$T0"
+    s59_desc "$2"
+    ll_line_only7
+    rm -f "$PFIX/calls.log"
+    run_line_settle --head-sha="$P_SHA"
+}
+s59_fixture s59 "checks still running: phpunit" "a plain comment"
+s_want "S59 new_review_wait posts pending" pending "$WAIT_NONE"
+if [ "$(line_dispatched)" = "1" ] \
+        && grep -qF 'LINE: dispatched update-behind-prs.yml (PR 7 settled pending; head 7)' "$OUT"; then
+    ok "S59 new_review_wait dispatches one line pass"
+else fail "S59 new_review_wait dispatches one line pass (n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+s59_fixture s60 "checks still running: phpunit" "$(s_marker "$S_TREE" 0 0 1)"
+if [ "$(line_dispatched)" = "1" ]; then ok "S60 new_review_hold dispatches one line pass"
+else fail "S60 new_review_hold dispatches one line pass (out=$(cat "$OUT"))"; fi
+s59_fixture s61 "REVIEW-WAIT: no marker yet" "$(s_marker "$S_TREE" 0 0 1)"
+s_want "S61 wait_to_hold posts pending" pending "REVIEW-HOLD: "
+if [ "$(line_dispatched)" = "0" ] \
+        && grep -qF "LINE: skip: already waiting on review on $P_SHA" "$OUT"; then
+    ok "S61 wait_to_hold dispatches nothing"
+else fail "S61 wait_to_hold dispatches nothing (n=$(line_dispatched) out=$(cat "$OUT"))"; fi
 
 # --- DP1-DP6: sweep mode, DEPS pass (Meta checks re-run once dependencies merge) --------------
 # Fixtures: meta-runs.json (latest pr-meta-checks.yml run for the head), meta-jobs.json (that

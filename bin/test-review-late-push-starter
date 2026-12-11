@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# test-review-late-push-starter: tests for bin/review-late-push-starter and its
+# after-merge install step. Every case runs on stubs: no GitHub call, no launchd job and
+# no review session.
+#
+# Usage: bin/test-review-late-push-starter
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+STARTER="$ROOT/bin/review-late-push-starter"
+INSTALL="$ROOT/bin/post-merge-steps/review-late-push-starter-install"
+h_tmp TMP
+trap h_cleanup EXIT
+
+FX="$TMP/fx"
+LOG="$TMP/fired.log"
+STAMPS="$TMP/stamps"
+mkdir -p "$FX" "$TMP/home"
+
+# gh api shim: the last repos/... argument picks the fixture file.
+cat > "$TMP/gh-api" <<SHIM
+#!/usr/bin/env bash
+url=""
+for a in "\$@"; do case "\$a" in repos/*) url="\$a" ;; esac; done
+case "\$url" in
+    repos/a-jay85/IBL5/pulls*) f="$FX/pulls.json" ;;
+    repos/a-jay85/IBL5/commits/*/status*)
+        sha="\${url#repos/a-jay85/IBL5/commits/}"; f="$FX/status-\${sha%%/*}.json" ;;
+    *) f="" ;;
+esac
+[ -n "\$f" ] && [ -f "\$f" ] && exec cat "\$f"
+echo "gh: Not Found (HTTP 404)" >&2
+exit 1
+SHIM
+cat > "$TMP/prn" <<SHIM
+#!/usr/bin/env bash
+cat > /dev/null
+printf '%s\n' "\$1" >> "$LOG"
+[ -z "\${STUB_OUT:-}" ] || printf '%s\n' "\$STUB_OUT" >&2
+exit "\${STUB_RC:-0}"
+SHIM
+chmod +x "$TMP/gh-api" "$TMP/prn"
+
+SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+SHA_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+SHA_C=cccccccccccccccccccccccccccccccccccccccc
+WAIT='REVIEW-WAIT: checks green; /pr-review has not run on this head'
+
+# pull <number> <sha> [jq filter]: one open PR object, edited by the filter.
+pull() {
+    jq -cn --argjson n "$1" --arg sha "$2" '{number:$n, draft:false, labels:[],
+        user:{login:"me", type:"User"},
+        head:{sha:$sha, repo:{full_name:"a-jay85/IBL5"}}}' | jq -c "${3:-.}"
+}
+# pulls <pr-json>...: the --paginate --slurp shape, an array of pages.
+pulls() { printf '%s\n' "$@" | jq -cs '[.]' > "$FX/pulls.json"; }
+# status <sha> <state> <description>
+status() {
+    jq -cn --arg s "$2" --arg d "$3" '{state:$s, statuses:[
+        {context:"human-signoff", state:"success", description:"REVIEW-WAIT: decoy"},
+        {context:"All checks settled", state:$s, description:$d}]}' > "$FX/status-$1.json"
+}
+# fresh: forget every fixture, stamp and recorded fire.
+fresh() { rm -rf "$FX" "$STAMPS"; mkdir -p "$FX"; : > "$LOG"; }
+run_starter() {
+    OUT="$(HOME="$TMP/home" GH_API_CMD="$TMP/gh-api" IBL5_GH_RETRY_DELAYS=0 \
+        STARTER_PR_REVIEW_NOW="$TMP/prn" STARTER_STAMP_DIR="$STAMPS" \
+        "$STARTER" "$@" 2>&1)"
+    RC=$?
+}
+fired() { paste -sd' ' "$LOG"; }
+# one_pr <case> <state> <description> [pr filter]: PR 7 alone must fire nothing.
+no_fire() {
+    fresh
+    pulls "$(pull 7 "$SHA_A" "${4:-.}")"
+    status "$SHA_A" "$2" "$3"
+    run_starter
+    h_eq "$1: rc" 0 "$RC"
+    h_eq "$1" "" "$(fired)"
+}
+
+# T1: the status text comes from the settle gate itself, so a reworded prefix shows here.
+fresh
+settled="$(jq -cn --arg t "$SHA_B" '{current_tree:$t, current_fp:"", comments:[]}' \
+    | python3 -I "$ROOT/tools/postplan-harness/harness/review_done.py" settle)"
+pulls "$(pull 7 "$SHA_A")"
+status "$SHA_A" "$(jq -r .state <<< "$settled")" "$(jq -r .description <<< "$settled")"
+run_starter
+h_eq "T1 late_push_fires_once: rc" 0 "$RC"
+h_eq "T1 late_push_fires_once" "7" "$(fired)"
+h_exists "T1 stamp written" "$STAMPS/7-$SHA_A"
+
+# T2: same head again. Then a new head of the same PR fires.
+run_starter
+h_eq "T2 second_tick_no_fire" "7" "$(fired)"
+pulls "$(pull 7 "$SHA_B")"
+status "$SHA_B" pending "$WAIT"
+run_starter
+h_eq "T2 a new head fires" "7 7" "$(fired)"
+
+no_fire "T3 draft_no_fire" pending "$WAIT" '.draft = true'
+no_fire "T4 dependabot_no_fire" pending "$WAIT" '.user = {login:"dependabot[bot]", type:"Bot"}'
+no_fire "T5 already_reviewed_no_fire" success ""
+no_fire "T5 success with a stale description" success "$WAIT"
+no_fire "T6 hold_no_fire" pending "REVIEW-HOLD: /pr-review degraded"
+no_fire "T7 postplan_owned_no_fire" pending "$WAIT" '.labels = [{name:"post-plan-running"}]'
+no_fire "T8 checks_running_no_fire" pending "WAIT: checks still running: E2E Tests"
+no_fire "T8b near_miss_prefix_no_fire" pending "REVIEW-WAITING x"
+no_fire "T16 fork_no_fire" pending "$WAIT" '.head.repo.full_name = "someone/IBL5"'
+no_fire "T16b null repo no_fire" pending "$WAIT" '.head.repo = null'
+
+# A user who only names themselves dependabot[bot] is not the bot.
+fresh
+pulls "$(pull 7 "$SHA_A" '.user = {login:"dependabot[bot]", type:"User"}')"
+status "$SHA_A" pending "$WAIT"
+run_starter
+h_eq "T4b a non-bot of that name still fires" "7" "$(fired)"
+
+# T9
+fresh
+run_starter
+h_eq "T9 pulls_unreadable_exit_0: rc" 0 "$RC"
+h_eq "T9 pulls_unreadable_exit_0" "" "$(fired)"
+h_contains "T9 says why" "$OUT" "PR list unreadable"
+pulls
+run_starter
+h_eq "T9b no open PR: rc" 0 "$RC"
+h_eq "T9b no open PR" "" "$(fired)"
+# An unreadable status skips that PR only.
+pulls "$(pull 7 "$SHA_A")" "$(pull 8 "$SHA_B")"
+status "$SHA_B" pending "$WAIT"
+run_starter
+h_eq "T9c unreadable status skips one PR" "8" "$(fired)"
+
+# T10
+fresh
+pulls "$(pull 7 "$SHA_A")" "$(pull 8 "$SHA_B")"
+status "$SHA_A" pending "$WAIT"
+status "$SHA_B" pending "$WAIT"
+STUB_RC=1 run_starter
+h_eq "T10 slot_refusal: rc" 0 "$RC"
+h_eq "T10 slot_refusal ends the tick" "7" "$(fired)"
+h_absent "T10 slot_refusal writes no stamp" "$STAMPS/7-$SHA_A"
+run_starter
+h_eq "T10 slot_refusal_retries" "7 7 8" "$(fired)"
+
+# T11
+fresh
+pulls "$(pull 7 "$SHA_A")" "$(pull 8 "$SHA_B")" "$(pull 9 "$SHA_C")"
+status "$SHA_A" pending "$WAIT"
+status "$SHA_B" pending "$WAIT"
+status "$SHA_C" pending "$WAIT"
+run_starter
+h_eq "T11 cap_two_per_tick" "7 8" "$(fired)"
+run_starter
+h_eq "T11 the next tick takes the third" "7 8 9" "$(fired)"
+
+# T12
+run_starter --bogus
+h_eq "T12 unknown_flag_exit_2" 2 "$RC"
+run_starter 42
+h_eq "T12 positional_exit_2" 2 "$RC"
+run_starter --help
+h_eq "T12 help exits 0" 0 "$RC"
+h_contains "T12 help text" "$OUT" "--install-schedule"
+h_eq "T12 none of these fired" "7 8 9" "$(fired)"
+
+# T13
+run_starter --print-schedule
+h_eq "T13 print_schedule: rc" 0 "$RC"
+plist_path="$(sed -n 's/.*<key>PATH<\/key><string>\(.*\)<\/string>.*/\1/p' <<< "$OUT")"
+case "$plist_path" in
+    *"/opt/homebrew/bin"*":/usr/bin"*) h_pass "T13 print_schedule_env: brew before /usr/bin" ;;
+    *) h_fail "T13 print_schedule_env: brew before /usr/bin" "PATH is [$plist_path]" ;;
+esac
+h_not_contains "T13 print_schedule_env: no literal HOME" "$OUT" '$HOME'
+h_not_contains "T13 print_schedule_env: no empty string" "$OUT" '<string></string>'
+h_contains "T13 print_schedule_env: label" "$OUT" '<string>com.ibl5.review-late-push-starter</string>'
+h_contains "T13 print_schedule_env: interval" "$OUT" '<integer>300</integer>'
+h_absent "T13 print_schedule writes no plist" "$TMP/home/Library"
+
+# T14: an empty seam means the default script, which a dry run only names.
+fresh
+pulls "$(pull 7 "$SHA_A")"
+status "$SHA_A" pending "$WAIT"
+dry() {
+    OUT="$(HOME="$TMP/home" GH_API_CMD="$TMP/gh-api" IBL5_GH_RETRY_DELAYS=0 \
+        STARTER_STAMP_DIR="$STAMPS" "$@" "$STARTER" --dry-run 2>&1)"
+    RC=$?
+}
+dry env STARTER_PR_REVIEW_NOW=""
+h_contains "T14 pr_review_now_env_empty" "$OUT" "$ROOT/bin/pr-review-now"
+h_contains "T14 dry run names the PR" "$OUT" "would fire PR 7 at $SHA_A"
+dry env -u STARTER_PR_REVIEW_NOW
+h_contains "T14b pr_review_now_env_unset" "$OUT" "$ROOT/bin/pr-review-now"
+h_absent "T14 dry run writes no stamp" "$STAMPS"
+h_eq "T14 dry run fires nothing" "" "$(fired)"
+
+# T15: rc 0 with "already running" means an older head's review still holds the PR.
+fresh
+pulls "$(pull 7 "$SHA_A")"
+status "$SHA_A" pending "$WAIT"
+STUB_OUT='PR #7 is already running — skipping. Use --stop 7 to abort it.' run_starter
+h_absent "T15 already_running_no_stamp" "$STAMPS/7-$SHA_A"
+run_starter
+h_eq "T15 already_running: the next tick calls again" "7 7" "$(fired)"
+if grep -qF 'is already running — skipping' "$ROOT/bin/pr-review-now"; then
+    h_pass "T15 bin/pr-review-now still prints that message"
+else
+    h_fail "T15 bin/pr-review-now still prints that message" "message not found"
+fi
+
+# T17: the install step settles each open non-draft PR once more.
+fresh
+pulls "$(pull 7 "$SHA_A")" "$(pull 8 "$SHA_B" '.draft = true')"
+cat > "$TMP/resettle" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$LOG"
+exit "\${STUB_RC:-0}"
+SHIM
+chmod +x "$TMP/resettle"
+run_install() {
+    OUT="$(STARTER_BIN="${BIN_OVERRIDE:-/usr/bin/true}" GH_API_CMD="$TMP/gh-api" \
+        RESETTLE_GH_BIN="$TMP/resettle" "$INSTALL" "$@" 2>&1)"
+    RC=$?
+}
+DISPATCH_7='workflow run all-checks-settled.yml --repo a-jay85/IBL5 -f pr_number=7'
+run_install --pr 4242
+h_eq "T17 install_backfill: rc" 0 "$RC"
+h_eq "T17 install_backfill" "$DISPATCH_7" "$(cat "$LOG")"
+: > "$LOG"
+run_install --dry-run --pr 4242
+h_eq "T17 dry run: rc" 0 "$RC"
+h_eq "T17 dry run dispatches nothing" "" "$(cat "$LOG")"
+h_contains "T17 dry run names the PR" "$OUT" "would dispatch settle for PR 7"
+pulls "$(pull 7 "$SHA_A")" "$(pull 9 "$SHA_C")"
+STUB_RC=1 run_install
+h_eq "T17 failed dispatch: rc" 1 "$RC"
+h_eq "T17 failed dispatch still tries every PR" 2 "$(grep -c . "$LOG")"
+: > "$LOG"
+BIN_OVERRIDE=/usr/bin/false run_install
+h_eq "T17 failed install: rc" 1 "$RC"
+h_eq "T17 failed install still settles" 2 "$(grep -c . "$LOG")"
+rm -f "$FX/pulls.json"
+run_install
+h_eq "T17 unreadable list: rc" 1 "$RC"
+run_install --bogus
+h_eq "T17 unknown flag: rc" 2 "$RC"
+
+h_done

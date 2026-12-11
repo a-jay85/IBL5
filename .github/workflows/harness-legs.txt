@@ -114,6 +114,7 @@
 2 bin/test-check-composite-contracts
 2 bin/test-mutation-weekly-dispatch
 2 bin/test-pr-review-now
+2 bin/test-review-late-push-starter
 2 bin/test-finding-class-scan
 2 bin/test-automouse-queue
 2 bin/test-backlog-freeze

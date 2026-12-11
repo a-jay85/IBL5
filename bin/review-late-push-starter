@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+#
+# bin/review-late-push-starter: start /pr-review on each open PR whose checks are green
+# and whose `All checks settled` status only waits on a review (ADR-0332 addendum
+# 2026-12-10). launchd runs one tick every 300 seconds. No tick calls an LLM.
+#
+# A tick passes over a draft, a Dependabot PR, a PR from a fork, a PR that post-plan owns
+# (the label it sets while it runs), and a held review, which needs a person. It starts
+# each PR head once, recorded by a stamp file, and at most two reviews per tick. A GitHub
+# read that fails is logged and the tick still exits 0.
+#
+# Install AFTER the PR lands on master: the launchd job runs the MAIN checkout's copy.
+#
+# Usage:
+#   bin/review-late-push-starter                     # one tick (run by launchd)
+#   bin/review-late-push-starter --dry-run           # print what a tick would start
+#   bin/review-late-push-starter --print-schedule    # print the launchd plist
+#   bin/review-late-push-starter --install-schedule  # install the launchd job
+#   bin/review-late-push-starter --help              # this help
+# Env (tests):
+#   GH_API_CMD             replaces `gh api`
+#   STARTER_PR_REVIEW_NOW  replaces bin/pr-review-now
+#   STARTER_STAMP_DIR      replaces ~/.local/state/ibl5/review-starter
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ACTION=tick
+
+usage() { awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "${BASH_SOURCE[0]}"; }
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --dry-run)          ACTION=dry-run; shift ;;
+        --print-schedule)   ACTION=print;   shift ;;
+        --install-schedule) ACTION=install; shift ;;
+        -h|--help)          usage; exit 0 ;;
+        *) printf 'review-late-push-starter: unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+: "${HOME:?review-late-push-starter: HOME is unset}"
+
+# --- launchd job ------------------------------------------------------------------------
+if [ "$ACTION" = print ] || [ "$ACTION" = install ]; then
+    # shellcheck source=bin/lib/launchd-sched.sh
+    . "$ROOT/bin/lib/launchd-sched.sh"
+    MAIN_WT="$(lsched_main_wt "$ROOT")"
+    PLIST_LABEL="com.ibl5.review-late-push-starter"
+    PLIST_PATH="$HOME/Library/LaunchAgents/${PLIST_LABEL}.plist"
+    LOG_DIR="$HOME/.local/state/ibl5/review-late-push-starter"
+    PROGRAM="$MAIN_WT/bin/review-late-push-starter"
+    plist_body() {
+        lsched_key_string Label "$PLIST_LABEL"
+        lsched_wrapped_program_arguments "$PROGRAM"
+        lsched_key_integer StartInterval 300
+        lsched_key_bool RunAtLoad false
+        lsched_key_string WorkingDirectory "$MAIN_WT"
+        lsched_env_path "$LSCHED_JOB_PATH"
+        lsched_key_string StandardOutPath "$LOG_DIR/tick.log"
+        lsched_key_string StandardErrorPath "$LOG_DIR/tick.log"
+    }
+    if [ "$ACTION" = print ]; then
+        lsched_plist plist_body
+        exit $?
+    fi
+    # launchd accepts a plist whose program is missing and then never runs it.
+    if [ ! -x "$PROGRAM" ]; then
+        echo "FAILED: $PROGRAM is not an executable file. Merge the PR first, then pull." >&2
+        exit 1
+    fi
+    lsched_install "$PLIST_LABEL" "$PLIST_PATH" plist_body "$LOG_DIR"
+    rc=$?
+    [ "$rc" -eq 0 ] || { echo "FAILED: $PLIST_LABEL did not load (rc $rc)." >&2; exit 1; }
+    echo "Installed $PLIST_LABEL (every 300 seconds). Program: $PROGRAM"
+    exit 0
+fi
+
+# --- one tick ---------------------------------------------------------------------------
+# shellcheck source=bin/lib/gh-retry.sh
+. "$ROOT/bin/lib/gh-retry.sh"
+# shellcheck source=bin/lib/claim-file.sh
+. "$ROOT/bin/lib/claim-file.sh"
+REPO=a-jay85/IBL5
+GH_API_CMD="${GH_API_CMD:-gh api}"
+PRN="${STARTER_PR_REVIEW_NOW:-$ROOT/bin/pr-review-now}"
+STAMP_DIR="${STARTER_STAMP_DIR:-$HOME/.local/state/ibl5/review-starter}"
+MAX_FIRES=2
+
+if [ "$ACTION" = dry-run ]; then
+    echo "starter: dry run; a tick would call $PRN"
+else
+    mkdir -p "$STAMP_DIR" || { echo "starter: cannot create $STAMP_DIR; idle"; exit 0; }
+    find "$STAMP_DIR" -type f -mtime +14 -delete
+fi
+
+pulls="$(gh_retry_json bash -c "$GH_API_CMD --paginate --slurp \"repos/$REPO/pulls?state=open&per_page=100\"")" \
+    || { echo "starter: PR list unreadable; idle"; exit 0; }
+eligible="$(jq -r --arg repo "$REPO" 'add // [] | .[] | select(.draft == false)
+    | select(.head.repo.full_name == $repo)
+    | select((.user.login == "dependabot[bot]" and .user.type == "Bot") | not)
+    | select(([.labels[]?.name] | index("post-plan-running")) | not)
+    | "\(.number) \(.head.sha)"' <<< "$pulls")" \
+    || { echo "starter: PR list not understood; idle"; exit 0; }
+
+fires=0
+while read -r pr sha; do
+    [ -n "$sha" ] || continue
+    [ -e "$STAMP_DIR/$pr-$sha" ] && continue
+    st="$(gh_retry_json bash -c "$GH_API_CMD \"repos/$REPO/commits/$sha/status?per_page=100\"")" \
+        || { echo "starter: status of PR $pr unreadable; skipped"; continue; }
+    desc="$(jq -r '[.statuses[]? | select(.context == "All checks settled")] | first
+        | select(.state == "pending") | .description // ""' <<< "$st")" || continue
+    # This prefix copies REVIEW_WAIT_PREFIX in tools/postplan-harness/harness/review_done.py.
+    case "$desc" in "REVIEW-WAIT: "*) ;; *) continue ;; esac
+
+    if [ "$ACTION" = dry-run ]; then
+        echo "would fire PR $pr at $sha"
+    else
+        out="$("$PRN" "$pr" < /dev/null 2>&1)"; rc=$?
+        [ -z "$out" ] || printf '%s\n' "$out"
+        # A review of an older head is still running. No stamp: a later tick starts this head.
+        case "$out" in *"is already running — skipping"*) continue ;; esac
+        if [ "$rc" -ne 0 ]; then
+            echo "starter: pr-review-now $pr exited $rc; the next tick retries"
+            break
+        fi
+        claim_file "$STAMP_DIR/$pr-$sha" date +%s || echo "starter: stamp for PR $pr not written"
+        echo "starter: started /pr-review on PR $pr at $sha"
+    fi
+    fires=$((fires + 1))
+    [ "$fires" -lt "$MAX_FIRES" ] || break
+done <<< "$eligible"
+exit 0

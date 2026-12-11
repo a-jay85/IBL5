@@ -105,4 +105,22 @@ final class FaDemandsPageGuardTest extends TestCase
             $html
         );
     }
+
+    public function testRunbookSubsectionNamesOnlyExistingFiles(): void
+    {
+        $ibl5Root = __DIR__ . '/../../..';
+        $runbook = file_get_contents($ibl5Root . '/docs/OPERATIONS_RUNBOOK.md');
+        self::assertIsString($runbook);
+
+        $found = preg_match('/^### FA demands generator\b.*?(?=^#{1,3} |\z)/ms', $runbook, $section);
+        self::assertSame(1, $found, 'runbook must keep the FA demands generator subsection');
+
+        preg_match_all('/`([^`\s]+\.(?:php|md|ts|sh|json))`/', $section[0], $matches);
+        self::assertContains('/ibl5/fa-demands.php', $matches[1]);
+
+        foreach ($matches[1] as $reference) {
+            $relative = preg_replace('#^/?(?:ibl5/)?#', '', $reference);
+            self::assertFileExists($ibl5Root . '/' . $relative, "dead reference in runbook: {$reference}");
+        }
+    }
 }

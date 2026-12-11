@@ -225,7 +225,6 @@ $stmt->close();
 - ✅ **Player** (10 interfaces, 9 implementing files, 647 tests as of 2026-12-10)
 
 **Apply the same pattern to new modules.** `ComparePlayers`, `CareerLeaderboards`, `SeasonLeaderboards` and `TeamOffDefStats` already have `Contracts/` directories.
-- All new modules going forward
 
 ---
 

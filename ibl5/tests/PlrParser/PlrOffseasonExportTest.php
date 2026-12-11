@@ -9,6 +9,7 @@ use PlrParser\Contracts\PlrExportRepositoryInterface;
 use PlrParser\Contracts\PlrNewRowRepositoryInterface;
 use PlrParser\PlrExportService;
 use PlrParser\PlrFileWriter;
+use PlrParser\PlrTradeRelocator;
 use PlrParser\PlrWriteResult;
 
 /**
@@ -337,6 +338,27 @@ final class PlrOffseasonExportTest extends TestCase
         self::assertSame('0', substr($found, 330, 1));
         self::assertSame(' 5-1-1', substr($found, 331, 6));
         self::assertSame(0, $run['result']->errors);
+    }
+
+    public function testOffseasonExportWritesReleasedNewRookieInFreeAgentArea(): void
+    {
+        // JSB row: pid 2055 Kevin Pritchard, a04 ordinal 1265, tid 27, owner 27, team indexes -1.
+        $run = $this->runExport(
+            true,
+            [self::candidate(3003, 4, 'Released Rookie')],
+            [],
+            [3003 => self::dbRow(3003, 'Released Rookie', 4, ['ordinal' => 1000, 'droptime' => 1700000000])],
+        );
+
+        $rows = array_filter($run['lines'], static fn (string $line): bool => trim(substr($line, 38, 6)) === '3003');
+        self::assertCount(1, $rows);
+        $row = (string) reset($rows);
+        self::assertGreaterThanOrEqual(961, PlrTradeRelocator::readOrdinal($row));
+        self::assertSame(4, PlrFileWriter::readField($row, 'teamid'));
+        self::assertSame(1, PlrFileWriter::readField($row, 'cy'));
+        self::assertSame(4, PlrFileWriter::readField($row, 'contractOwnedBy'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'currentTeamIndex'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'previousTeamIndex'));
     }
 
     public function testOffseasonExportFillsRookieScaleOnNewRookieRow(): void

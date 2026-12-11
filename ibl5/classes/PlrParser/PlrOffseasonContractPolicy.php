@@ -126,7 +126,8 @@ final class PlrOffseasonContractPolicy
         $warnings = [];
 
         foreach ($dbPlayers as $pid => $player) {
-            if ($player['exp'] === 0) {
+            // A rookie released on the site follows R4/R5 like a veteran (pid 2055: a04 cy 1, cyt 0, FA area).
+            if ($player['exp'] === 0 && !self::isSiteRelease($player)) {
                 $players[$pid] = self::applyRookie($player, $warnings);
                 continue;
             }
@@ -140,12 +141,13 @@ final class PlrOffseasonContractPolicy
                         . ' export before Set Waivers To Free Agents';
                 }
                 if (!self::hasAnySalary($player)) {
-                    // JSB R4: a release with no salary in any year ends cy 1, cyt 0 (pids 31, 46, 54, 215, 280, 2055).
+                    // JSB R4: a release with no salary in any year ends cy 1, cyt 0, bird 0 (pids 31, 46, 54, 215, 280, 2055).
+                    $player['bird'] = 0;
                     $player['cy'] = 1;
                     $player['cyt'] = 0;
                     $player['fa_signing_flag'] = 0;
                 } else {
-                    // JSB R5: a release with salary keeps the contract (pids 1766, 156, 131, 1270, 112).
+                    // JSB R5: a release with salary keeps the contract and the Bird years (pids 1766, 156, 131, 1270, 112).
                     $player = self::advanceContract($player);
                 }
                 if ($onTeam) {

@@ -314,6 +314,42 @@ class PlrTradeRelocatorTest extends TestCase
         self::assertSame(901, self::pidAt($result->lines[961]));
     }
 
+    public function testReleasedPlayerAlreadyInFreeAgentAreaIsFixedInPlace(): void
+    {
+        // File row sits at ordinal 1106 with teamid 0; the DB says team 13 (signed, then released).
+        $lines = JsbExportFixtures::lines(48, [1106 => ['pid' => 112, 'teamid' => 0]]);
+
+        $result = (new PlrTradeRelocator(true))->relocate($lines, [112 => 13], [112 => true]);
+
+        self::assertSame(112, self::pidAt($result->lines[1106]));
+        self::assertSame(1106, self::ordinalAt($result->lines[1106]));
+        self::assertSame(13, PlrFileWriter::readField($result->lines[1106], 'teamid'));
+        // contractOwnedBy 13, currentTeamIndex -1, previousTeamIndex -1.
+        self::assertSame('13-1-1', substr($result->lines[1106], 331, 6));
+        self::assertSame([], $result->moves);
+        self::assertSame([], $result->warnings);
+    }
+
+    public function testReleasedPlayerInFreeAgentAreaIgnoredByDefault(): void
+    {
+        $lines = JsbExportFixtures::lines(48, [1106 => ['pid' => 112, 'teamid' => 0]]);
+
+        $result = (new PlrTradeRelocator())->relocate($lines, [112 => 13], [112 => true]);
+
+        self::assertSame($lines, $result->lines);
+        self::assertSame([], $result->moves);
+    }
+
+    public function testReleasedFreeAgentAreaRowWithMatchingTeamidIsByteIdentical(): void
+    {
+        $lines = JsbExportFixtures::lines(48, [1106 => ['pid' => 1529, 'teamid' => 13]]);
+
+        $result = (new PlrTradeRelocator(true))->relocate($lines, [1529 => 13], [1529 => true]);
+
+        self::assertSame($lines, $result->lines);
+        self::assertSame([], $result->moves);
+    }
+
     public function testReleaseThrowsWhenNoFreeAgentSlotIsEmpty(): void
     {
         $players = [121 => ['pid' => 700, 'teamid' => 5]];

@@ -114,6 +114,7 @@ final class PlrNewRowWriter
     /**
      * Writes each input into the first empty slot of its tid's range (team block for
      * tid 1-32, ordinals 961-1440 for tid 0). A full range adds a warning and skips the row.
+     * A released rookie goes to 961-1440 and keeps his teamid, like any released player (pid 2055).
      *
      * @param array<int, string> $lines .plr lines from PlrFileWriter::splitIntoLines()
      * @param list<array{
@@ -125,8 +126,9 @@ final class PlrNewRowWriter
      *     salary_yr1?: int, salary_yr2?: int, salary_yr3?: int, salary_yr4?: int, salary_yr5?: int, salary_yr6?: int,
      *     freeAgentSigningFlag?: int
      * }> $inputs
+     * @param array<int, true> $releasePids
      */
-    public static function placeNewRows(array $lines, array $inputs): PlrRelocationResult
+    public static function placeNewRows(array $lines, array $inputs, array $releasePids = []): PlrRelocationResult
     {
         $lineByOrdinal = PlrTradeRelocator::mapOrdinals($lines);
         $moves = [];
@@ -134,13 +136,18 @@ final class PlrNewRowWriter
 
         foreach ($inputs as $input) {
             $tid = $input['teamid'];
-            $ordinal = PlrTradeRelocator::findEmptySlot($lines, $lineByOrdinal, $tid);
+            $released = isset($releasePids[$input['pid']]);
+            $ordinal = PlrTradeRelocator::findEmptySlot($lines, $lineByOrdinal, $released ? 0 : $tid);
             if ($ordinal === null) {
-                $warnings[] = 'WARNING: no empty slot in team ' . $tid . ' block for new pid ' . $input['pid'] . '; row not written';
+                $warnings[] = 'WARNING: no empty slot in ' . ($released ? 'free-agent area' : 'team ' . $tid . ' block') . ' for new pid ' . $input['pid'] . '; row not written';
                 continue;
             }
 
-            $lines[$lineByOrdinal[$ordinal]] = self::buildRecord($input, $ordinal);
+            $record = self::buildRecord($input, $ordinal);
+            if ($released) {
+                $record = PlrTradeRelocator::releaseRecord($record, $ordinal, $tid, $tid);
+            }
+            $lines[$lineByOrdinal[$ordinal]] = $record;
             $moves[] = [
                 'pid' => $input['pid'],
                 'name' => $input['name'],

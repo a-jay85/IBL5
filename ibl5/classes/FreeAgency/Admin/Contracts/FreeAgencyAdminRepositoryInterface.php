@@ -50,6 +50,7 @@ interface FreeAgencyAdminRepositoryInterface
      * Update a player's contract after signing
      *
      * Sets cy=0, assigns contract year salaries, contract years total, and team ID.
+     * A player who joins a new team starts at bird=0. One who re-signs with his own team keeps his Bird years.
      *
      * @param int $pid Player ID
      * @param int $teamid Team ID to assign

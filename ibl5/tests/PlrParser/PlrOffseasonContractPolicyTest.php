@@ -291,8 +291,9 @@ final class PlrOffseasonContractPolicyTest extends TestCase
     public function testReleasedPlayerWithoutSalaryGetsYearOneTotalZero(): void
     {
         // JSB row: pid 31 Grant Long, released with salaries zeroed -> a04 ordinal 1266, cy 1, cyt 0, owner 28
-        $result = self::applyOne(['exp' => 6, 'teamid' => 28, 'cy' => 3, 'cyt' => 6, 'ordinal' => 1000, 'droptime' => 1700000000]);
+        $result = self::applyOne(['exp' => 6, 'teamid' => 28, 'bird' => 3, 'cy' => 3, 'cyt' => 6, 'ordinal' => 1000, 'droptime' => 1700000000]);
 
+        self::assertSame(0, $result['player']['bird']);
         self::assertSame(1, $result['player']['cy']);
         self::assertSame(0, $result['player']['cyt']);
         self::assertSame(0, $result['player']['fa_signing_flag']);
@@ -300,11 +301,23 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         self::assertTrue($result['released']);
     }
 
+    public function testReleasedRookieWithoutSalaryGetsYearOneTotalZero(): void
+    {
+        // JSB row: pid 2055 Kevin Pritchard, signed and released before his first season (R4).
+        $result = self::applyOne(['exp' => 0, 'teamid' => 27, 'ordinal' => 1000, 'droptime' => 1700000000]);
+
+        self::assertTrue($result['released']);
+        self::assertSame(1, $result['player']['cy']);
+        self::assertSame(0, $result['player']['cyt']);
+    }
+
     public function testReleasedPlayerWithSalaryKeepsContract(): void
     {
         // pid 1270 shape: a release with salary keeps the contract and moves to the FA area (R5).
-        $result = self::applyOne(['cy' => 1, 'cyt' => 2, 'salary_yr1' => 51, 'salary_yr2' => 60, 'ordinal' => 1000, 'droptime' => 1700000000]);
+        $result = self::applyOne(['bird' => 6, 'cy' => 1, 'cyt' => 2, 'salary_yr1' => 51, 'salary_yr2' => 60, 'ordinal' => 1000, 'droptime' => 1700000000]);
 
+        // pid 156: a04 keeps bird 6 after a release with salary.
+        self::assertSame(6, $result['player']['bird']);
         self::assertSame(2, $result['player']['cy']);
         self::assertSame(2, $result['player']['cyt']);
         self::assertSame([51, 60, 0, 0, 0, 0], self::salaries($result['player']));

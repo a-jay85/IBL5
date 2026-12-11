@@ -34,7 +34,9 @@ final class PlrTradeRelocator
      * @param array<int, string> $lines .plr lines from PlrFileWriter::splitIntoLines()
      * @param array<int, int> $dbTeamByPid pid => current database teamid
      * @param array<int, true> $releasePids pids whose contract ran out; in offseason mode each one
-     *        in a team block moves to the first empty free-agent slot (961-1440) before any trade
+     *        in a team block moves to the first empty free-agent slot (961-1440) before any trade;
+     *        one already in 961-1440 stays put and gets the release fields only when its file
+     *        teamid differs from the database teamid
      * @throws \RuntimeException when a released player finds no empty free-agent slot
      */
     public function relocate(array $lines, array $dbTeamByPid, array $releasePids = []): PlrRelocationResult
@@ -46,12 +48,19 @@ final class PlrTradeRelocator
 
         if ($this->includeFreeAgentMoves) {
             foreach ($lineByOrdinal as $sourceOrdinal => $sourceIndex) {
-                if ($sourceOrdinal > self::MAX_TEAM_ID * self::SLOTS_PER_TEAM) {
-                    break;
-                }
                 $record = $lines[$sourceIndex];
                 $pid = self::readPid($record);
                 if ($pid === 0 || !isset($releasePids[$pid])) {
+                    continue;
+                }
+
+                if ($sourceOrdinal > self::MAX_TEAM_ID * self::SLOTS_PER_TEAM) {
+                    // Already in the free-agent area: no move, only fix a stale file teamid in place.
+                    $fileTid = PlrFileWriter::readField($record, 'teamid');
+                    $tid = $dbTeamByPid[$pid] ?? $fileTid;
+                    if ($tid !== $fileTid) {
+                        $lines[$sourceIndex] = self::releaseRecord($record, $sourceOrdinal, $fileTid, $tid);
+                    }
                     continue;
                 }
 
@@ -233,7 +242,7 @@ final class PlrTradeRelocator
      * A released player keeps his teamid (JSB does), owns his rights, and has no current
      * or previous team index.
      */
-    private static function releaseRecord(string $record, int $targetOrdinal, int $fileTid, int $tid): string
+    public static function releaseRecord(string $record, int $targetOrdinal, int $fileTid, int $tid): string
     {
         $released = self::writeOrdinal($record, $targetOrdinal);
         if ($tid !== $fileTid) {

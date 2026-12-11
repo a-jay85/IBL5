@@ -289,4 +289,35 @@ final class PlrNewRowWriterTest extends TestCase
         self::assertSame([], $result->moves);
         self::assertSame(['WARNING: no empty slot in team 2 block for new pid 7; row not written'], $result->warnings);
     }
+
+    public function testPlaceNewRowsPutsReleasedRookieInFreeAgentAreaWithRights(): void
+    {
+        // JSB row: pid 2055 Kevin Pritchard, a04 ordinal 1265, tid 27, owner 27, team indexes -1/-1.
+        $lines = JsbExportFixtures::lines(33, [961 => ['pid' => 901, 'teamid' => 0]]);
+        $input = self::tonyInput();
+        $input['teamid'] = 27;
+
+        $result = PlrNewRowWriter::placeNewRows($lines, [$input], [1999 => true]);
+
+        self::assertSame([962], array_column($result->moves, 'newOrdinal'));
+        $row = $result->lines[962];
+        self::assertSame(962, (int) substr($row, 0, 4));
+        self::assertSame(27, PlrFileWriter::readField($row, 'teamid'));
+        self::assertSame(27, PlrFileWriter::readField($row, 'contractOwnedBy'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'currentTeamIndex'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'previousTeamIndex'));
+        self::assertSame(0, (int) substr($result->lines[781], 38, 6));
+    }
+
+    public function testPlaceNewRowsWarnsWhenFreeAgentAreaFullForReleasedRookie(): void
+    {
+        $lines = JsbExportFixtures::lines(32, []);
+        $input = self::tonyInput();
+        $input['teamid'] = 27;
+
+        $result = PlrNewRowWriter::placeNewRows($lines, [$input], [1999 => true]);
+
+        self::assertSame([], $result->moves);
+        self::assertSame(['WARNING: no empty slot in free-agent area for new pid 1999; row not written'], $result->warnings);
+    }
 }

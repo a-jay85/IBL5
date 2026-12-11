@@ -119,7 +119,7 @@ class PlrExportService implements PlrExportServiceInterface
 
         // Step 3c: Offseason only: write new rookie rows into empty slots
         if ($this->newRowRepository !== null) {
-            $lines = $this->writeNewRookieRows($lines, $this->newRowRepository, $result);
+            $lines = $this->writeNewRookieRows($lines, $this->newRowRepository, $releasePids, $result);
         }
 
         // Step 2: Index player records (line index → pid), after relocation moved lines
@@ -202,9 +202,10 @@ class PlrExportService implements PlrExportServiceInterface
      * contract, bird years and the signing flag from the database, like any other row.
      *
      * @param array<int, string> $lines
+     * @param array<int, true> $releasePids
      * @return array<int, string>
      */
-    private function writeNewRookieRows(array $lines, PlrNewRowRepositoryInterface $newRowRepository, PlrWriteResult $result): array
+    private function writeNewRookieRows(array $lines, PlrNewRowRepositoryInterface $newRowRepository, array $releasePids, PlrWriteResult $result): array
     {
         $assembled = PlrRookieRowAssembler::assemble(
             $newRowRepository->getRookieCandidates(),
@@ -215,7 +216,7 @@ class PlrExportService implements PlrExportServiceInterface
             $result->addMessage($warning);
         }
 
-        $placement = PlrNewRowWriter::placeNewRows($lines, $assembled['inputs']);
+        $placement = PlrNewRowWriter::placeNewRows($lines, $assembled['inputs'], $releasePids);
         foreach ($placement->warnings as $warning) {
             $result->addMessage($warning);
         }

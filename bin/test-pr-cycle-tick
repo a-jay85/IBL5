@@ -3506,7 +3506,8 @@ done
 # Idle proof: with branch protection's strict off GitHub reports no PR BEHIND, so the real
 # watcher gets action=none (empty queue) or action=wait (armed PRs, none BEHIND). Either
 # way the tick updates nothing, exits 0, and sends no merge-line failure DM.
-for ml_idle in none wait; do
+for ml_case in merge-line-idle-none merge-line-idle-wait; do
+ml_idle="${ml_case#merge-line-idle-}"
 if should_run "merge-line-idle-$ml_idle"; then
 reset; begin_case
 cp "$SCRIPT_DIR/merge-line-watch" "$REPO/bin/merge-line-watch"

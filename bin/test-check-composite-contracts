@@ -1240,7 +1240,8 @@ out="$("$CHECK" "--protection-readback=$TMP/rb-pass5-strictfalse.json" "--pre-im
 expect "rb-pass-strict-false" 0 "$rc"
 if grep -qF 'strict=false, nothing else changed' <<< "$out"; then h_pass "rb-pass-strict-false-prints-live-value"; else h_fail "rb-pass-strict-false" "no 'strict=false' in the OK line; output: $out"; fi
 
-for rb_bad in missing string; do
+for rb_case in rb-fail-strict-missing rb-fail-strict-string; do
+  rb_bad="${rb_case#rb-fail-strict-}"
   case "$rb_bad" in
     missing) rb_edit='del(.required_status_checks.strict)' ;;
     string)  rb_edit='.required_status_checks.strict = "true"' ;;

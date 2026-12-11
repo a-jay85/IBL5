@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-10
+last_verified: 2026-12-11
 ---
 
 # /pr-burndown
@@ -26,10 +26,16 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   holds a UI diff until the owner adds the `human-approved` label.
 - Fix without asking. Rebasing, fixing review findings and CI failures, regenerating
   snapshots and golden fixtures, writing tests the plan promised, and re-firing post-plan on a
-  NOT READY PR need no owner call.
+  PR that is NOT READY or has commits the review never saw need no owner call. Neither does a
+  page defect you can see in a screenshot, such as an unstyled page, cut-off text or columns
+  that don't line up. Fix it before the owner sees the page.
   Step 4 runs them.
 - Ask the owner for everything else: a UI sign-off, a manual-test box, a design fork (the
-  fix could go two ways), and a hold or a close. Never guess one of these.
+  fix could go two ways), a one-way door (the `Merge danger:` line says so, and nothing holds
+  it automatically), and a hold or a close. Never guess one of these.
+- An answer the owner already gave stays given. Before you make a card, read the PR's comments
+  and this run's chat for an earlier pick. Carry that pick out. Don't send an unchanged card
+  again in a follow-up. Say in one line that it still waits.
 - Each owner decision gets its own card, and the owner's answer names its PR. Several
   cards may share one message. Never fold them into a ranked list with one answer for all.
 - Every card stands alone. The owner may read it hours later, cold, without the earlier
@@ -47,6 +53,9 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 - No card for a PR whose live state you can't read. When a `--card` field prints
   `unknown (fetch failed)` or a line is missing, make no card for that PR and ask nothing
   about it. Name it in the reply as unread, and the next run tries again.
+- Ask about a PR only through a card on the page. Never list a PR in the reply as "still
+  waiting on you" without one. A NOT READY PR, or one whose review is older than its code, never
+  gets a card. The bot fixes it and reviews it again first, always.
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
 - When the owner says "merge it" on a non-UI PR, run `gh pr merge <N> --squash --auto`. On a
   UI PR, run that command and also `gh pr edit <N> --add-label human-approved`.
@@ -108,12 +117,11 @@ Then put each PR in one pile:
   out only if the PR then still needs the owner. A PR with a real red check goes here even
   when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
   `fix-first (<checks>)`. Fix it first, and send its card after.
-  A NOT READY PR gets no card unless only the owner can unblock it (Step 3 lists the
-  cases under `not_ready_needs_you`). Fix what the verdict names, then re-fire post-plan
-  for a new verdict (Step 4 § Re-fire post-plan on a NOT READY PR).
+  A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a
+  new verdict (Step 4 § Re-fire post-plan on a NOT READY or out-of-date verdict).
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
   kinds: UI sign-off, manual-test boxes, design fork, or hold or close. A PR that hit the
-  round cap in Step 4 becomes a design-fork card.
+  round cap in Step 4 gets no card while its review says NOT READY. Name it in the reply as stuck.
 
 Before you put a review finding in a design-fork card, read the commits after the review
 (`git -C <wt> log --oneline --since=<review time>`). A later commit may already have
@@ -262,6 +270,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
    "options": [{"label": "Merge it", "does": "<what you'll do>", "merges": true},
                {"label": "Hold", "does": "<what happens then>", "merges": false}],
    "recommend": {"option": 1, "why": "<one or two lines>"},
+   "media": [{"path": "<absolute path>.png or .mp4", "caption": "<what to look at>"}],
    "screenshots": {"<exact visual URL from the card>": "<what you saw in that image>"}},
   {"number": 4250, "owner_call": false}
 ]}
@@ -269,11 +278,16 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 
 - Set `owner_call` to true when the owner has a decision on the PR. Set it to false when
   the bot is handling the PR, such as a fix job in the fix pile.
-- The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. Set `"not_ready_needs_you": true` to show its card anyway. Use it when only the owner can move the PR: it hit the Step 4 round cap, Step 4 says to ask before the re-fire, a finding asks for the owner's pick, a conflict needs the owner's call, or the fix job reported `blocked:` on something the owner must decide.
+- The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. No field turns this off.
 - A merge conflict that needs the owner's call takes `owner_call: true`, `"conflict_needs_you": true` and an option for it. Leave the field out when the bot will rebase.
 - With `owner_call: true`, every field above is required except `why_next`, `notes` and `risks`. The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`, at most four words each. A note shows only on a red or risky cell.
 - Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
-- With `owner_call: true`, `screenshots` has one entry per visual link on the card. Key each entry by the exact URL and write one line saying what you saw after you opened that image. A card with no visual links takes no `screenshots`. The script refuses a missing description and a URL the card does not hold. It shows a direct `.png` link as an image with its description below it. A gallery link stays a link.
+- With `owner_call: true`, `screenshots` has one entry per visual link on the card. Key each entry by the exact URL and write one line saying what you saw after you opened that image. A card with no visual links takes no `screenshots`. The script refuses a missing description and a URL the card does not hold. It shows a direct `.png` link as an image with its description below it. A gallery link stays a link. When the card has `media`, every CI screenshot stays a link.
+- A PR that waits on `human-signoff` needs `media`, or the script exits 2. The owner can't judge a visual change from words. Start the PR's site with `bin/wt-stack start <slug>`, take the shots with Playwright, and stop the site after. When the change shows on no page, such as a Discord bot change, give `no_picture` in place of `media`: one line saying why there is nothing to see. The script refuses it when the card has visual links.
+  - Show today and the new version in one picture, one above the other, with each labeled. Crop it to the part that changed, because the page is about 700 pixels wide. The script refuses a picture over 1500 pixels on a side.
+  - For a hover, put the mouse on the element before the shot.
+  - For anything that moves, such as loading, an animation or a popup, make a side-by-side video. Use the same slow network for both sides. Playwright's own recording skips the blank start, so save the `Page.startScreencast` frames with their times and join them with `ffmpeg`.
+  - Look at each file before you write its caption. When the numbers you measure disagree with the PR body, put the measured ones on the card.
 - Write no hold codes such as "(7)". The script refuses them and strips any SHA.
 
 Run `bin/pr-burndown-gadget --judgment=FILE --out=FILE` in one block:
@@ -327,7 +341,12 @@ order:
 The job never fires post-plan, never waits on a post-plan verdict and never opens an
 interactive repair run.
 
-### Re-fire post-plan on a NOT READY PR
+### Re-fire post-plan on a NOT READY or out-of-date verdict
+
+The card's `verdict:` line ends in `N newer commits` when the PR gained its own commits after
+the review. A fix job you ran tonight does that too. The page hides that PR until the review
+covers the new code, so re-fire post-plan the same way as for NOT READY. A rebase alone adds
+no newer commits.
 
 The fix changes the code, but the old NOT READY comment stays until post-plan runs again.
 `bin/pr-cycle-tick` won't: it skips a PR whose checks are green. The Step 6 waiter fires it
@@ -343,15 +362,20 @@ live-run check first:
 
 A finding the latest commits already fixed needs no job. Fire post-plan for it by hand.
 
-A READY verdict can arm the PR, and post-plan reads no hold the owner wrote. The waiter
-reads the plan and the Merge danger line, but no PR comment. So when any of these holds,
-launch the job without a waiter and ask the owner before you fire. Set
-`not_ready_needs_you` on that card.
+A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
+door as advisory notes, so neither stops the arm. The waiter reads the plan and the Merge
+danger line, but no PR comment.
 
-- The plan says `auto_merge: false`, or the change is a one-way door. Post-plan treats both
-  as advisory notes.
-- A PR comment or the PR body asks to hold the merge. Step 6 records an owner's hold as a
-  PR comment, so read the comments first.
+- When a PR comment or the PR body asks to hold the merge, don't fire. Name the PR in the
+  reply as held by the owner. Step 6 records an owner's hold as a PR comment, so read the
+  comments first.
+- When the PR has `auto_merge: false` or a one-way door, or its `Merge danger:` line says
+  `Self-governing: yes`, launch the job without a waiter. Once its `.result` lands, run
+  `gh pr ready <N> --undo`, then fire post-plan. GitHub can't merge a draft, so the review
+  runs with no risk and no owner question. When the verdict is READY, run
+  `gh pr merge <N> --disable-auto` (ignore an error that it was not on), then
+  `gh pr ready <N>`, and build the owner's card. Never leave the PR a draft without naming
+  it in the reply, because `--stuck` skips drafts.
 
 ### Rebase only what the merge line can't fix
 
@@ -370,10 +394,12 @@ check, and updates only that one (ADR-0081).
 - **Arm order.** The merge line goes by the time each PR was armed, oldest first, with
   `hotfix` PRs ahead. Arm in the Step 2 rank order, so they merge in that order.
 
-Count rounds per PR in this run. A round is one fix job with its re-fire. Stop after 2 rounds that still
-leave a red check, a new review finding or a NOT READY verdict. Don't start a third. Move the PR to a
-design-fork card that offers: close it, redesign the approach, or arm it with the open
-findings filed to the backlog. Count rounds by job. The reviewer gives each new edge case
+Count rounds per PR across runs. A round is one fix job with its re-fire. Each fix job leaves a
+`pr-burndown fix round` comment, so start from
+`gh pr view N --json comments --jq '[.comments[].body | select(startswith("pr-burndown fix round"))] | length'`. Stop after 2 rounds that still
+leave a red check, a new review finding or a NOT READY verdict. Don't start a third. A card
+shows only when the review says READY, and then offers: close it, redesign the approach,
+or arm it with the open findings filed to the backlog. Otherwise name the PR in the reply as stuck. Count rounds by job. The reviewer gives each new edge case
 its own class name, so a count of bug classes never repeats.
 
 ### Fix a shared CI failure once
@@ -480,13 +506,16 @@ Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's word
    `bin/wt-stack start <slug>`, retry, then run `bin/wt-stack stop <slug>` once the query returns. Fix what broke.
    Do not push until every check passes. If a failure is outside this PR's diff and also fails on master,
    write that in the .result and stop.
-5. Commit and push (force-with-lease after a rebase).
+5. Run `bin/lib/prefire-verify --stage matrix` when the PR has a plan, and fix what it reports.
+   Then commit and push (force-with-lease after a rebase). Comment
+   "pr-burndown fix round: <what you fixed in plain words>" on the PR.
 6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict. The waiter re-fires post-plan when this job passes.
 7. <One of:>
    - Fix and arm: list the PR's open review threads and resolve each one you fixed. File each
      finding the owner deferred to the backlog, reply "Deferred to a-jay85/IBL5-backlog#M",
      and resolve the thread. Master refuses any merge while a review thread is open
-     (ci-gotchas.md § Conversation resolution). Then run `gh pr merge N --squash --auto`.
+     (ci-gotchas.md § Conversation resolution). Then run the outcome check block from
+     .claude/skills/pr-burndown/SKILL.md § Unarmed PRs. Arm only when it lets you.
      Name any thread still open in the .result.
    - NOT READY verdict: resolve each thread you fixed and do NOT arm.
    - Come back: save before/after screenshots at 1280 and 390 to $D/jobs/pN-*.png,
@@ -516,7 +545,7 @@ its waiter with the pid the job wrote to `pN.pid`:
   --wt <abs worktree path>)
 ```
 
-Skip the third call when Step 4 says to ask the owner before a re-fire, and on a "Come back"
+Skip the third call when Step 4 says to launch without a waiter, and on a "Come back"
 job: the waiter's re-fire could arm a PR the owner asked to see again first.
 
 `<main checkout>` is the first path `git worktree list` prints. Call its copy of the
@@ -556,7 +585,7 @@ excerpts, this skill. Inside the one-hour cache window a wake is cheap. After it
 pays full price for everything. So hand each job's follow-up to the cheapest carrier that
 can do it, and stop any watcher this session started (`TaskStop`).
 
-- **A NOT READY PR.** Its waiter re-fires post-plan when the job passes (Step 4).
+- A NOT READY PR, or a READY one this run pushed to: its waiter re-fires post-plan when the job passes (Step 4). A job launched without a waiter needs you to fire post-plan once its `.result` lands.
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
   itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet needs nothing from
   this session when its waiter runs and `~/claude-plans/<branch>.md` exists: the waiter re-fires

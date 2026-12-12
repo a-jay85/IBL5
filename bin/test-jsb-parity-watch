@@ -1238,6 +1238,14 @@ case_loop_hold_own_port_branch() {
     fires "own port branch"
 }
 
+case_loop_hold_own_route_branch() {
+    hold_sandbox hold_own_route
+    # No route record: the loop dropped it while the route PR stayed open.
+    loop_pr jsb-parity-route-pl-0009-202612091602 9 "Route pl-0009" "engine/sim/x.go" 1
+    run_watch
+    fires "own route branch, record gone"
+}
+
 case_loop_hold_day_pr_own() {
     hold_sandbox hold_own_day
     loop_pr jsb-parity-integration 7 "Day PR" "engine/sim/x.go" 1

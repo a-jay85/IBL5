@@ -759,7 +759,7 @@ foreign_inflight() {
 
 # loop_is_own <own-names> <name>: 0 when <name> is the loop's own work on any row.
 loop_is_own() {
-    case "$2" in jsb-port-*|jsb-capture-*) return 0 ;; esac
+    case "$2" in jsb-port-*|jsb-capture-*|jsb-parity-route-*) return 0 ;; esac
     foreign_is_own "$1" "$2"
 }
 

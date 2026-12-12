@@ -3,7 +3,7 @@
 # After-merge step (ADR-0262 Addendum, 2026-12-03). The merge deploys IBLbot
 # without the approve-button routes. Once prod has deployed the merge and the live bot
 # answers 404 on those routes, delete the bot's approve click store. It deletes that one
-# file and never the data directory, which the plan-review decisions share. Idempotent.
+# file and never the data directory itself. Idempotent.
 # Readiness: the newest successful main.yml run on `production` must contain the PR's
 # merge commit (GitHub compare API, so nothing is fetched). Until then, or while the bot
 # gives no answer, the step exits 75 and bin/post-merge-run retries it on a later tick
@@ -62,11 +62,21 @@ probe() {   # <method> <route>: returns on 404; every other answer exits
 deploy_ready   # every path, dry run included, waits on the deploy
 if [ "$DRY_RUN" -eq 1 ]; then
   printf 'GET /approveClicks -> %s\n' "$(http_status GET /approveClicks)"
-  if remote "test -e $STORE"; then echo 'store: present'; else echo 'store: absent'; fi
+  remote "test -e $STORE"; rc=$?
+  case "$rc" in   # test -e exits 1 for absent; ssh itself exits 255
+    0) echo 'store: present' ;;
+    1) echo 'store: absent' ;;
+    *) not_ready "ssh failed (exit $rc) while checking the store" ;;
+  esac
   exit 0
 fi
 probe GET /approveClicks
 probe POST /discordApproveDM
-remote "rm -f -- $STORE" && remote "test ! -e $STORE" \
-  || { printf 'approve-dm-prod-teardown: could not delete %s\n' "$STORE" >&2; exit 1; }
+# ssh exits 255 when the connection drops. rm -f is safe to repeat, so a drop
+# during the delete or its check is not ready (75) and the runner retries.
+delete_failed() { printf 'approve-dm-prod-teardown: could not delete %s\n' "$STORE" >&2; exit 1; }
+remote "rm -f -- $STORE"; rc=$?
+case "$rc" in 0) ;; 255) not_ready "ssh failed (exit 255) while deleting the store" ;; *) delete_failed ;; esac
+remote "test ! -e $STORE"; rc=$?
+case "$rc" in 0) ;; 255) not_ready "ssh failed (exit 255) while checking the delete" ;; *) delete_failed ;; esac
 printf 'approve-dm-prod-teardown: routes return 404 and %s is gone\n' "$STORE"

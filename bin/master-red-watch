@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # bin/master-red-watch — rerun or alert on a red master gating run.
+# Usage: bin/master-red-watch (--on-run --run-id=N | --sweep --markers=DIR) [flags]
 #
 # "Master is red" means the newest run of a gating workflow on master concluded
 # failure on run attempt 2 or later. A cancelled or in-progress run is unknown,
@@ -46,6 +47,7 @@ for arg in "$@"; do
     --msg-file=*) msg_file="${arg#*=}" ;;
     --now=*) now="${arg#*=}" ;;
     --dry-run) dry_run=1 ;;
+    --help | -h) awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"; exit 0 ;;
     *) usage "unknown argument: $arg" ;;
   esac
 done

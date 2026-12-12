@@ -117,4 +117,17 @@ expect_tree "T1 tree mode scans bin/lib" 1 "bin/lib/reap.sh:1: ignores-untracked
 rm "$TMP/root/bin/lib/reap.sh"
 expect_tree "T2 tree mode skips bin/test-* and the gate itself" 0 "clean ("
 
+# T1 and T2 run outside git (find fallback). T3 and T4 cover the git ls-files branch.
+# Drop inherited git env first so init and add cannot touch the caller's repo.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+printf '%s\n' 'dirt=$(git status --porcelain -uno)' > "$TMP/root/bin/lib/reap.sh"
+printf '%s\n' 'dirt=$(git status --porcelain -uno)' > "$TMP/root/bin/reap-top"
+git -C "$TMP/root" init -q
+git -C "$TMP/root" add bin
+printf '%s\n' 'dirt=$(git status --porcelain -uno)' > "$TMP/root/bin/untracked.sh"
+expect_tree "T3 git tree mode scans tracked bin/lib" 1 "bin/lib/reap.sh:1: ignores-untracked -uno"
+expect_tree "T4 git tree mode scans tracked top-level bin" 1 "bin/reap-top:1: ignores-untracked -uno"
+rm "$TMP/root/bin/lib/reap.sh" "$TMP/root/bin/reap-top"
+expect_tree "T5 git tree mode skips untracked files, bin/test-* and the gate" 0 "clean ("
+
 h_done

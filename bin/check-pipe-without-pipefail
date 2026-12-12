@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+# A GitHub Actions `run:` step with no `shell:` key runs under `bash -e {0}`,
+# which has no pipefail. A pipeline whose last stage is tail or head then
+# returns tail's status, so a failed build upstream leaves the step green
+# (backlog#1720; the three sites PR #3438 fixed).
+#
+# Flags a pipeline in a workflow run block whose last stage is tail or head
+# when no pipefail is in effect. Pipefail is in effect when the step sets
+# `shell: bash` (GitHub runs it as `bash --noprofile --norc -eo pipefail {0}`)
+# or a `set ... -o pipefail` form ran earlier in the same scope and no later
+# `set +o pipefail` undid it. A heredoc body is its own scope and starts off.
+# Whole-tree over the workflow directory, never diff-scoped: all live sites sat
+# in files their fixing PR did not touch. A statement may end its last line
+# with `# pipefail-ok: <reason>` (15+ chars), or carry that comment alone on the
+# line directly above its first line.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: .github/*
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error or unreadable input.
+from __future__ import annotations
+
+import os
+import re
+import sys
+
+MARKER = "pipefail-ok:"
+MARKER_MIN_LEN = 15
+LAST_STAGE_CMDS = ("tail", "head")
+NEXT_STAGE_OPS = ("|", "|&")
+IGNORED_TAILS = ("|| true", "|| :")
+SHELL_PIPEFAIL_VALUES = ("bash",)
+QUOTE_CHARS = ("'", '"')
+EXIT_USAGE = 2
+PIPEFAIL_ON_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:(?:[-+][A-Za-z]*o\s+[A-Za-z]+|[-+][A-Za-z]+)\s+)*-[A-Za-z]*o\s+pipefail\b")
+PIPEFAIL_OFF_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:(?:[-+][A-Za-z]*o\s+[A-Za-z]+|[-+][A-Za-z]+)\s+)*\+[A-Za-z]*o\s+pipefail\b")
+HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+RUN_KEY_RE = re.compile(r"^(\s*(?:-\s+)?)run:\s*(.*?)\s*$")
+SHELL_KEY_RE = re.compile(r"^shell:\s*(.+?)\s*$")
+WORD_RE = re.compile(r"[ \t]*([^\s;&|()<>`]*)")
+
+# Lexer frames that hide shell operators. "$'" is ANSI-C quoting.
+QUOTE_FRAMES = ("'", '"', "$'")
+
+PROG = "check-pipe-without-pipefail"
+USAGE = "usage: bin/check-pipe-without-pipefail [--root DIR] [--explain]"
+FIX = (
+    "Fix: add 'set -o pipefail' before it, set 'shell: bash' on the step, "
+    "or end the line with '# pipefail-ok: <reason, 15+ chars>'."
+)
+
+
+def lex_line(text, stack):
+    """Mask one physical line, updating the open quote and group frames.
+
+    Returns (masked, comment, continued). `masked` is as long as the line up to
+    its comment, with quoted and escaped characters replaced by `_`. A `$(` or
+    backtick inside double quotes is code again.
+    """
+    out = []
+    i = 0
+    while i < len(text):
+        char = text[i]
+        top = stack[-1] if stack else ""
+        if char == "\\" and top != "'":
+            if i == len(text) - 1:
+                out.append(" ")
+                return "".join(out), "", True
+            out.append("__")
+            i += 2
+            continue
+        if top in QUOTE_FRAMES:
+            if top == '"' and text.startswith("$(", i):
+                stack.append("(")
+                out.append("$(")
+                i += 2
+                continue
+            if top == '"' and char == "`":
+                stack.append("`")
+                out.append(char)
+            else:
+                if char == top[-1]:
+                    stack.pop()
+                out.append("_")
+            i += 1
+            continue
+        if char == "#" and (i == 0 or text[i - 1] in " \t"):
+            return "".join(out), text[i:], False
+        if char in QUOTE_CHARS:
+            stack.append("$'" if char == "'" and i > 0 and text[i - 1] == "$" else char)
+            out.append("_")
+            i += 1
+            continue
+        if char == "(":
+            stack.append("(")
+        elif char == ")" and top == "(":
+            stack.pop()
+        elif char == "`":
+            if top == "`":
+                stack.pop()
+            else:
+                stack.append("`")
+        out.append(char)
+        i += 1
+    return "".join(out), "", False
+
+
+def find_sites(code):
+    """Return (pipe_at, word_at, cmd, word_end) for each pipe into tail/head."""
+    sites = []
+    groups = []  # True for a process substitution
+    i = 0
+    while i < len(code):
+        char = code[i]
+        if char == "(":
+            groups.append(i > 0 and code[i - 1] in "<>")
+        elif char == ")" and groups:
+            groups.pop()
+        elif char == "|":
+            if code.startswith("||", i):
+                i += 2
+                continue
+            if i > 0 and code[i - 1] == ">":  # `>|` is a redirect
+                i += 1
+                continue
+            width = 2 if code.startswith("|&", i) else 1
+            word = WORD_RE.match(code, i + width)
+            if word.group(1) in LAST_STAGE_CMDS and not any(groups):
+                sites.append((i, word.start(1), word.group(1), word.end(1)))
+            i += width
+            continue
+        i += 1
+    return sites
+
+
+def after_last_stage(code, i):
+    """Text following the stage that ends at or after `i`; None if piped on."""
+    depth = 0
+    while i < len(code):
+        char = code[i]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0:
+            if char in ";`":
+                break
+            if char == "&":
+                redirect = (i > 0 and code[i - 1] in "<>") or code.startswith("&>", i)
+                if not redirect:
+                    break
+            if char == "|" and not (i > 0 and code[i - 1] == ">"):
+                if code.startswith("||", i):
+                    op = "||"
+                elif code.startswith("|&", i):
+                    op = "|&"
+                else:
+                    op = "|"
+                if op in NEXT_STAGE_OPS:
+                    return None
+                break
+        i += 1
+    return code[i:]
+
+
+def marker_verdict(comments):
+    """Judge the marker comments that apply to a statement with no pipefail."""
+    reasons = [c.split(MARKER, 1)[1].strip() for c in comments if MARKER in c]
+    if not reasons:
+        return "FLAG", "no-pipefail"
+    if any(len(reason) >= MARKER_MIN_LEN for reason in reasons):
+        return "OK", "marker"
+    return "FLAG", "short-marker"
+
+
+def scan_block(lines, on, path, from_shell=False):
+    """Scan one shell scope. `lines` holds (line number, text) pairs.
+
+    Returns (path, line, status, reason, cmd, statement) for each pipe site.
+    """
+    results = []
+    idx = 0
+    while idx < len(lines):
+        first = idx
+        stack = []
+        pending = []
+        code = ""
+        nums = []
+        raws = []
+        while True:
+            num, text = lines[idx]
+            masked, comment, continued = lex_line(text, stack)
+            for opener in HEREDOC_RE.finditer(text[: len(masked)]):
+                if masked[opener.start()] == "<":
+                    pending.append(opener.group(2))
+            code += masked
+            nums += [num] * len(masked)
+            raw = text[: len(masked)]
+            raws.append(raw[:-1] if continued else raw)
+            if pending and not continued:
+                for delimiter in pending:
+                    body = []
+                    idx += 1
+                    while idx < len(lines) and lines[idx][1].strip() != delimiter:
+                        body.append(lines[idx])
+                        idx += 1
+                    body_on = False  # a heredoc body is its own shell scope
+                    results.extend(scan_block(body, body_on, path))
+                pending = []
+            quote_open = any(frame in QUOTE_FRAMES for frame in stack)
+            joins = continued or code.rstrip().endswith(("|", "&&"))
+            if idx + 1 >= len(lines) or not (joins or quote_open):
+                break
+            if joins:
+                code += " "
+            else:
+                # A newline ends a command, except inside a quoted string.
+                code += "_" if stack[-1] in QUOTE_FRAMES else ";"
+            nums.append(num)
+            idx += 1
+        idx += 1
+
+        comments = [comment]
+        above = lines[first - 1][1].strip() if first > 0 else ""
+        if above.startswith("#"):
+            comments.append(above)
+        events = sorted(
+            [(m.start(), True) for m in PIPEFAIL_ON_RE.finditer(code)]
+            + [(m.start(), False) for m in PIPEFAIL_OFF_RE.finditer(code)]
+        )
+        statement = " ".join(" ".join(raws).split())[:120]
+        for pipe_at, word_at, cmd, word_end in find_sites(code):
+            state, by_shell = on, from_shell
+            for at, value in events:
+                if at < pipe_at:
+                    state, by_shell = value, False
+            rest = after_last_stage(code, word_end)
+            if rest is None:
+                status, reason = "OK", "not-last-stage"
+            # `v=$(x | head -1) || true` ignores the status from outside the `)`.
+            elif " ".join(rest.split()).lstrip(")`_ ").startswith(IGNORED_TAILS):
+                status, reason = "OK", "failure-ignored"
+            elif state:
+                status, reason = "OK", "shell-bash" if by_shell else "pipefail-set"
+            else:
+                status, reason = marker_verdict(comments)
+            results.append((path, nums[word_at], status, reason, cmd, statement))
+        if events:
+            on, from_shell = events[-1][1], False
+    return results
+
+
+def indent_of(line):
+    return len(line) - len(line.lstrip(" "))
+
+
+def unquote(value):
+    """Strip one layer of matching YAML quotes."""
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def run_blocks(lines):
+    """Yield (run_line_index, key_column, end_index, body) for each run step."""
+    i = 0
+    while i < len(lines):
+        match = RUN_KEY_RE.match(lines[i])
+        if not match or not match.group(2):  # an empty value is a mapping
+            i += 1
+            continue
+        col, value = len(match.group(1)), match.group(2)
+        end = i + 1
+        if value.startswith(("|", ">")):
+            while end < len(lines) and (not lines[end].strip() or indent_of(lines[end]) > col):
+                end += 1
+            body = [(n + 1, lines[n]) for n in range(i + 1, end)]
+        else:
+            body = [(i + 1, unquote(value))]
+        yield i, col, end, body
+        i = end
+
+
+def step_shell(lines, run_at, col, end):
+    """The `shell:` value of the step that owns the run key, or None."""
+    start = run_at
+    if not lines[run_at][:col].strip().startswith("-"):
+        for j in range(run_at - 1, -1, -1):
+            text = lines[j].strip()
+            if text and not text.startswith("#") and indent_of(lines[j]) < col:
+                if text.startswith("-") and indent_of(lines[j]) == col - 2:
+                    start = j
+                break
+    stop = end
+    while stop < len(lines):
+        text = lines[stop].strip()
+        if text and not text.startswith("#") and indent_of(lines[stop]) < col:
+            break
+        stop += 1
+    for j in list(range(start, run_at)) + list(range(end, stop)):
+        match = SHELL_KEY_RE.match(lines[j][col:])
+        if match and lines[j][:col].strip() in ("", "-"):
+            return unquote(re.sub(r"\s+#.*$", "", match.group(1)))
+    return None
+
+
+def scan_workflow(text, path):
+    lines = text.splitlines()
+    results = []
+    for run_at, col, end, body in run_blocks(lines):
+        shell = step_shell(lines, run_at, col, end)
+        on = shell is not None and (shell in SHELL_PIPEFAIL_VALUES or "pipefail" in shell)
+        found = scan_block(body, on, path, from_shell=on)
+        program = os.path.basename((shell or "").split(" ")[0])
+        if shell is not None and not on and program != "bash":
+            found = [(p, n, "OK", "non-bash-shell", c, s) for p, n, _, _, c, s in found]
+        results.extend(found)
+    return results
+
+
+def fail_usage(why):
+    print(f"{PROG}: {why}", file=sys.stderr)
+    return EXIT_USAGE
+
+
+def main(argv):
+    root = "."
+    explain = False
+    args = list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg in ("-h", "--help"):
+            print(USAGE)
+            return 0
+        if arg == "--explain":
+            explain = True
+        elif arg == "--root" and args:
+            root = args.pop(0)
+        else:
+            print(USAGE, file=sys.stderr)
+            return EXIT_USAGE
+
+    workflows = os.path.join(root, ".github", "workflows")
+    try:
+        names = sorted(n for n in os.listdir(workflows) if n.endswith((".yml", ".yaml")))
+    except OSError as error:
+        return fail_usage(f"cannot list {workflows}: {error.strerror}")
+    if not names:
+        return fail_usage(f"no workflow files in {workflows}")
+
+    results = []
+    for name in names:
+        try:
+            with open(os.path.join(workflows, name), encoding="utf-8") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError) as error:
+            return fail_usage(f"cannot read {name}: {error}")
+        results.extend(scan_workflow(text, f".github/workflows/{name}"))
+
+    results.sort(key=lambda r: (r[0], r[1]))
+    flagged = [r for r in results if r[2] == "FLAG"]
+    if explain:
+        for path, line, status, reason, _, _ in results:
+            print(f"{status} {path}:{line} {reason}")
+    elif flagged:
+        for path, line, _, _, cmd, statement in flagged:
+            print(f"{path}:{line}: pipeline ends in {cmd} with no pipefail in effect: {statement}")
+        print(FIX)
+    return 1 if flagged else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

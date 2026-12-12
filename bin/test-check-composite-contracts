@@ -1686,5 +1686,55 @@ jobs:
       - run: echo ${{ github.event.pull_request.number }}'
 
 
+# ── deploy-auto-retry (AR1-AR5) and the sweep's master-red step (A8) ─────────
+# Each fixture is a copy of the real workflow with one edit, so the harness tracks
+# the file it guards. A --case run reaches these; the sections above are skipped.
+AR_ROOT="$SCRIPT_DIR/.."
+
+# put_deploy_auto_retry <workflows-dir>
+put_deploy_auto_retry() {
+  cp "$AR_ROOT/.github/workflows/deploy-auto-retry.yml" "$1/deploy-auto-retry.yml"
+}
+
+# ar_case <name> <want-exit> <tag|-> <perl-expr|->
+ar_case() {
+  local name="$1" want="$2" tag="$3" edit="$4" d_act d_wf out rc
+  should_run "$name" || return 0
+  d_act="$(fresh_actions)"
+  d_wf="$(fresh_workflows)"
+  put_deploy_auto_retry "$d_wf"
+  if [ "$edit" != - ]; then
+    cp "$d_wf/deploy-auto-retry.yml" "$d_wf/before"
+    perl -0pi -e "$edit" "$d_wf/deploy-auto-retry.yml"
+    cmp -s "$d_wf/before" "$d_wf/deploy-auto-retry.yml" && h_fail "$name fixture edit" "the edit matched nothing"
+    rm -f "$d_wf/before"
+  fi
+  out="$("$CHECK" "$d_act" "$d_wf" 2>&1)"; rc=$?
+  expect "$name" "$want" "$rc"
+  if [ "$tag" = - ]; then
+    h_contains "$name ran AR1-AR5" "$out" '(AR1-AR5)'
+  else
+    h_contains "$name names $tag" "$out" "deploy-auto-retry ($tag)"
+  fi
+}
+
+ar_case ar_clean_fixture_passes 0 - -
+ar_case ar1_missing_gating_workflow_rejected 1 AR1 's/^(    workflows: \[.*)"Tests and Analysis"/$1"Tests & Analysis"/m'
+ar_case ar1_missing_branches_filter_rejected 1 AR1 's/^    branches: \[master, production\]\n//m'
+ar_case ar2_contents_write_rejected 1 AR2 's/(\n  master-gate:.*?)      contents: read\n/$1      contents: write\n/s'
+ar_case ar2_ci_pat_rejected 1 AR2 's/(\n  master-gate:.*?)GH_TOKEN: \$\{\{ github\.token \}\}/$1GH_TOKEN: \${{ secrets.CI_PAT }}/s'
+ar_case ar3_expression_in_run_rejected 1 AR3 's/--run-id="\$RUN_ID"/--run-id="\${{ github.event.workflow_run.id }}"/'
+ar_case ar4_shared_concurrency_rejected 1 AR4 's/^  group: deploy-auto-retry-.*$/  group: promote-to-production/m'
+ar_case ar5_missing_fork_guard_rejected 1 AR5 's/^      github\.event\.workflow_run\.head_repository\.full_name == github\.repository &&\n//m'
+
+if should_run a8_missing_master_red_step_rejected; then
+  d_wf="$(fresh_workflows)"
+  cp "$AR_ROOT/.github/workflows"/*.yml "$d_wf/"
+  perl -0pi -e 's/^        run: bin\/master-red-watch --sweep.*\n/        run: "true"\n/m' "$d_wf/all-checks-settled-sweep.yml"
+  out="$("$CHECK" "$AR_ROOT/.github/actions" "$d_wf" 2>&1)"; rc=$?
+  expect "a8_missing_master_red_step_rejected" 1 "$rc"
+  h_contains "a8_missing_master_red_step_rejected names A8" "$out" 'all-checks-settled-sweep (A8)'
+fi
+
 check_only_cases
 h_done

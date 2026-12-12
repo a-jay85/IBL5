@@ -23,6 +23,8 @@
 # S40-S45 cover --line-dispatch-force and its rejected forms.
 # S46-S58 cover the review gate: a green head with no /pr-review done marker stays pending.
 # S59-S61 cover the merge-line restart when a head starts to wait on review.
+# S63-S87 (plan S62-S86) cover the master-red brake (MASTER_RED_BRAKE=1); the shim serves
+#        master push runs from $PFIX/mruns/<workflow>.json (.err = HTTP 500).
 #
 # Run: bin/test-ci-checks-green  (exit 0 = all pass, 1 = a case failed)
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -44,6 +46,8 @@ LIB="$SCRIPT_DIR/lib/ci-checks-green.sh"
 TMP="$(mktemp -d)"
 # Retries re-invoke the gh shims: retry at once, never really sleep.
 export IBL5_GH_RETRY_DELAYS="0 0"
+# A CI runner that exports the brake switch must not change the cases below.
+unset MASTER_RED_BRAKE
 trap 'rm -rf "$TMP"; h_cleanup' EXIT
 
 ok()   { h_pass "$1"; }
@@ -1048,6 +1052,11 @@ case "$*" in
                           cat "$PFIX/meta-runs.json" ;;
     *actions/runs/[0-9]*/jobs)
                           cat "$PFIX/meta-jobs.json" ;;
+    *actions/workflows/*/runs\?branch=master*)
+                          f="$*"; f="${f##*actions/workflows/}"; f="${f%%/*}"
+                          [ -f "$PFIX/mruns/$f.err" ] && { echo 'HTTP 500' >&2; exit 1; }
+                          if [ -f "$PFIX/mruns/$f.json" ]; then cat "$PFIX/mruns/$f.json"
+                          else echo '{"total_count":0,"workflow_runs":[]}'; fi ;;
     */pulls/[0-9]*)       [ -f "$PFIX/pull-404" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
                           d="$*"; d="${d##*/pulls/}"
                           if [ -f "$PFIX/dep-$d.json" ]; then cat "$PFIX/dep-$d.json"; else cat "$PFIX/pull.json"; fi ;;
@@ -2399,5 +2408,43 @@ if [ "$dp6_ok" -eq 1 ] && [ "$RC" -eq 0 ] && [ "$(reruns)" = "0" ] \
         && grep -qF 'DEPS: PR 7: skip: Meta checks run 555 is success' "$OUT"; then
     ok "DP6 no Depends-on line and a green run both skip with no POST"
 else fail "DP6 no Depends-on line and a green run both skip with no POST ($(dp_diag))"; fi
+
+# --- S63-S87 (plan S62-S86): the master-red brake (ADR-0149 addendum 2026-12-11) --------------
+MR_SHA=abcdef0123456789abcdef0123456789abcdef01
+# runs_fixture <workflow-file> <status> <conclusion|null> <attempt> <sha>: newest master push run.
+runs_fixture() {
+    mkdir -p "$PFIX/mruns"
+    jq -cn --arg s "$2" --arg c "$3" --argjson a "$4" --arg sha "$5" \
+        '{total_count:1, workflow_runs:[{status:$s, conclusion:(if $c == "null" then null else $c end), run_attempt:$a, head_sha:$sha}]}' \
+        > "$PFIX/mruns/$1.json"
+}
+mr_red() { runs_fixture tests.yml completed failure 2 "$MR_SHA"; }
+mr_reads() { calls_of 'runs\?branch=master'; }
+
+# S63 (plan S62): brake unset, red master. The dry-run output is what it was before the brake.
+s_case s63
+mr_red
+run_settle --head-sha="$P_SHA" --dry-run
+S63_WANT='{
+  "state": "success",
+  "context": "All checks settled",
+  "description": "PASS: 2 check-run(s) settled green on 0123456789abcdef0123456789abcdef01234567 (anchors settled: A, B) (ignored: <none>)",
+  "target_url": ""
+}
+would POST repos/a-jay85/IBL5/statuses/0123456789abcdef0123456789abcdef01234567'
+if [ "$RC" -eq 0 ] && [ "$(cat "$OUT")" = "$S63_WANT" ] && [ "$(calls_of 'actions/workflows/')" = "0" ]; then
+    ok "S63 (plan S62) brake unset leaves the settle output and reads unchanged"
+else fail "S63 (plan S62) brake unset leaves the settle output and reads unchanged (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S64 (plan S63): sweep, brake unset, red master: a success PR is left alone.
+new_case s64
+rm -f "$PFIX/calls.log"
+mr_red
+sw_open "$(sw_pr 7 "$P_SHA")"
+sw_status "$P_SHA" success "$T0"
+CCG_NOW_EPOCH=$((G_UPD + 60)) run_sweep
+if [ "$RC" -eq 0 ] && grep -qF "SWEEP: PR 7 head $P_SHA: skip: state success" "$OUT" && [ "$(dispatched)" = "0" ]; then
+    ok "S64 (plan S63) brake unset: the sweep leaves a success PR alone"
+else fail "S64 (plan S63) brake unset: the sweep leaves a success PR alone (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
 h_done

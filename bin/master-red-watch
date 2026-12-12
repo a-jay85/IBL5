@@ -30,6 +30,12 @@ usage() {
   exit 2
 }
 
+# A failed gh api call must stop the run loudly, never read as an empty answer.
+api_fail() {
+  echo "master-red-watch: gh api failed: $1" >&2
+  exit 1
+}
+
 mode=""
 run_id=""
 markers=""
@@ -70,14 +76,14 @@ mark() {
 
 on_run() {
   local line name head_branch event status conclusion attempt sha head_repo url file newest
-  line=$(gh api "repos/$repo/actions/runs/$run_id" | jq -r '[.name, .head_branch, .event, .status, (.conclusion // "none"), .run_attempt, .head_sha, .head_repository.full_name, .html_url] | @tsv')
+  line=$(gh api "repos/$repo/actions/runs/$run_id" | jq -r '[.name, .head_branch, .event, .status, (.conclusion // "none"), .run_attempt, .head_sha, .head_repository.full_name, .html_url] | @tsv') || api_fail "run $run_id"
   IFS=$'\t' read -r name head_branch event status conclusion attempt sha head_repo url <<<"$line"
   file=$(gating_file "$name")
   if [ -z "$file" ] || [ "$head_branch" != master ] || [ "$event" != push ] || [ "$head_repo" != "$repo" ] || [ "$conclusion" != failure ]; then
     emit action none
     return 0
   fi
-  newest=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=1" | jq -r '.workflow_runs[0].id')
+  newest=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=1" | jq -r '.workflow_runs[0].id') || api_fail "newest $file run"
   if [ "$newest" != "$run_id" ]; then
     emit action skip-stale
     return 0
@@ -97,12 +103,12 @@ sweep() {
   local name file line id status conclusion attempt sha url since age
   local lines=()
   while IFS=$'\t' read -r name file <&3; do
-    line=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=1" | jq -r '.workflow_runs[0] | [.id, .status, (.conclusion // "none"), .run_attempt, .head_sha, .html_url] | @tsv')
+    line=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=1" | jq -r '.workflow_runs[0] | [.id, .status, (.conclusion // "none"), .run_attempt, .head_sha, .html_url] | @tsv') || api_fail "latest $file run"
     IFS=$'\t' read -r id status conclusion attempt sha url <<<"$line"
     # No runs at all: every field is null and the line has no numeric id.
     case "$id" in '' | *[!0-9]*) continue ;; esac
     [ "$status" = completed ] && [ "$conclusion" = failure ] && [ "$attempt" -ge 2 ] || continue
-    since=$(gh api "repos/$repo/actions/runs/$id/attempts/2" | jq -r '.updated_at | fromdateiso8601')
+    since=$(gh api "repos/$repo/actions/runs/$id/attempts/2" | jq -r '.updated_at | fromdateiso8601') || api_fail "run $id attempt 2"
     age=$(( now - since ))
     if [ "$age" -ge "$BACKSTOP_SECONDS" ] && [ ! -e "$markers/red-$id-a$attempt" ]; then
       lines+=("IBL5 master red: $name failed on attempt $attempt for ${sha:0:7} (sweep backstop). Run: $url")

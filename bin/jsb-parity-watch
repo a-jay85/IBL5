@@ -77,7 +77,7 @@
 # work the loop did not start changes its own code (LOOP_PATH_RE): a queued or
 # running automouse plan, a live plan-now or post-plan-now job, or an open IBL5 PR
 # whose files match LOOP_PR_PATH_RE. It logs each held run, sends one inbox note per
-# item, DMs once after 24 h on one item, and resumes by itself.
+# item, DMs once after the loop has been held 24 h by any items, and resumes by itself.
 #
 # Usage:
 #   bin/jsb-parity-watch             # act
@@ -199,7 +199,7 @@ LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(t
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 # Critical Files entries the plan marks as not edited.
 LOOP_REF_RE='\((reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change)([^)]*)\)'
-LOOP_HOLD_FILE="$CACHE_DIR/jsb-parity-loop-hold"   # "<kind>:<name> <since>" of the item holding the loop
+LOOP_HOLD_FILE="$CACHE_DIR/jsb-parity-loop-hold"   # line 1: when the hold started; then each noted <kind>:<name>
 PLANS_DIR="$HOME/claude-plans"
 ROUTE_GH_ERR_MAX=3         # gh errors in a row before a timed-out run counts as exhausted
 BEGIN_LOCK="$CACHE_DIR/jsb-parity-begin.lock"   # one watcher pass at a time from begin to POST
@@ -811,7 +811,7 @@ LOOP_HOLD_DONE=0
 # unchanged-state cache so the first run after release fires. Later calls reuse the
 # answer. It runs in the main shell, so it never resets the ERR trap.
 loop_held() {
-    local rc=0 kind name path key hkey="" since="" now
+    local rc=0 kind name path key since="" now
     if [ "$LOOP_HOLD_DONE" = 1 ]; then if [ -n "$LOOP_HOLD" ]; then return 0; fi; return 1; fi
     LOOP_HOLD_DONE=1
     if [ "$FOREIGN_PRS_LOADED" != 1 ]; then
@@ -827,21 +827,29 @@ loop_held() {
     read -r kind name path <<< "$LOOP_HOLD"
     key="$kind:$name"
     log "loop fix in flight: $kind $name ($path); no fire this run"
-    wait_note "loop-hold:$key" "Parity loop paused: $kind $name changes the loop's own code ($path). It resumes by itself once that lands."
     now="${JSB_WATCH_NOW:-$(date +%s)}"
-    if [ -f "$LOOP_HOLD_FILE" ]; then { read -r hkey since < "$LOOP_HOLD_FILE"; } || true; fi
-    case "$since" in ''|*[!0-9]*) hkey="" ;; esac
-    if [ "$hkey" != "$key" ]; then
-        since="$now"
-        if dry_guard "start loop-hold clock"; then
+    # The clock times the whole hold. A change of holder keeps the start time.
+    if [ -f "$LOOP_HOLD_FILE" ]; then { read -r since < "$LOOP_HOLD_FILE"; } || true; fi
+    case "$since" in
+        ''|*[!0-9]*)
+            since="$now"
+            if dry_guard "start loop-hold clock"; then
+                # dry-run-ok: inside if dry_guard, which is false in a dry run
+                mkdir -p "$CACHE_DIR"
+                # dry-run-ok: inside if dry_guard, which is false in a dry run
+                printf '%s\n' "$since" > "$LOOP_HOLD_FILE"
+            fi ;;
+    esac
+    # One note per item per hold, also when an item takes the hold back.
+    if ! grep -qxF -- "$key" "$LOOP_HOLD_FILE" 2>/dev/null; then
+        wait_note "loop-hold:$key" "Parity loop paused: $kind $name changes the loop's own code ($path). It resumes by itself once that lands."
+        if grep -qxF -- "loop-hold:$key" "$WAIT_NOTE" 2>/dev/null && dry_guard "record loop-hold note"; then
             # dry-run-ok: inside if dry_guard, which is false in a dry run
-            mkdir -p "$CACHE_DIR"
-            # dry-run-ok: inside if dry_guard, which is false in a dry run
-            printf '%s %s\n' "$key" "$since" > "$LOOP_HOLD_FILE"
+            printf '%s\n' "$key" >> "$LOOP_HOLD_FILE"
         fi
     fi
     if [ $((now - since)) -ge "$ROUTE_OVERDUE_S" ]; then
-        route_dm "loop-hold:$key" "Parity loop held 24 h by $kind $name ($path). It resumes once that merges, closes, or leaves the queue."
+        route_dm "loop-hold:$since" "Parity loop held 24 h, now by $kind $name ($path). It resumes once nothing changes the loop's own code."
     fi
     if [ -f "$LAST" ] && dry_guard "clear unchanged-state cache (loop hold)"; then rm -f "$LAST"; fi
     return 0

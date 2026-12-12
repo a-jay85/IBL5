@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-11
+last_verified: 2026-12-12
 ---
 
 # /pr-burndown
@@ -94,15 +94,19 @@ asked again about four PRs that a run one hour earlier had settled, and it launc
 second fix job on a PR whose first job had just landed.
 
 ```bash
+D=<D>
 ls -d /tmp/pr-burndown/2*/ 2>/dev/null | tail -5
 for r in $(ls -d /tmp/pr-burndown/2*/ 2>/dev/null | tail -5); do
   for f in "$r"jobs/*.result; do [ -f "$f" ] && printf '%s: %s\n' "$f" "$(head -1 "$f")"; done
 done
-for n in $(gh pr list --state open --limit 100 --json number --jq '.[].number'); do
-  gh api "repos/a-jay85/IBL5/issues/$n/comments" --paginate \
-    --jq '.[] | select(.user.login == "a-jay85" and (.body | startswith("<!-- pr-burndown-pick -->"))) | .created_at + " #'"$n"' " + (.body | split("\n")[1])'
-done
+jq -r '.number as $n | .comments[]
+  | select(.author.login == "a-jay85" and (.body | startswith("<!-- pr-burndown-pick -->")))
+  | .createdAt + " #" + ($n | tostring) + " " + (.body | split("\n")[1])' "$D"/pr/*.json
 ```
+
+`<D>` is the Step 1 scratch path, written in literally on the first line. The `jq` pass
+reads the comments the first block already saved in `$D/pr/N.json`, so it makes no API
+calls.
 
 Step 6 posts every owner pick as a PR comment that starts `<!-- pr-burndown-pick -->`.
 The repo is public, so only a comment whose author is `a-jay85` counts as a pick. The
@@ -356,7 +360,7 @@ bin/pr-burndown-gadget \
 
 `<D>` is the Step 1 scratch path, written in literally on the first line.
 
-It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out="$D/scoreboard.md"` and paste the file into your reply. The markdown table has the same columns.
+It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgment broke a rule, and the message names the field. Fix that field and run it again. Show the file with the `html_render` tool (load it with ToolSearch). When `html_render` is not available, run the same command with `--format=markdown --out=<D>/scoreboard.md` and paste the file into your reply. The markdown table has the same columns.
 
 The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. The script shows that note whenever `human-signoff` fails. The check fails only on a UI verdict, and the human-signoff run log names it on its `UI verdict:` line. A `vr-missing` verdict means E2E has not posted screenshots for the head yet. Treat that as a fix: wait for E2E or re-run it, then read the verdict again. Do not ask the owner to sign off on it. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row, unless its verdict is NOT READY. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 

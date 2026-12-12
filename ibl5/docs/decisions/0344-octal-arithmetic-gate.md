@@ -49,27 +49,29 @@ False negatives the gate accepts:
 - A value read from a file counts as computed by the script.
 - A check in one file and a use in another.
 - A normalization placed after the use.
+- A normalizing line for a name clears that name for the whole file, including other functions.
 - Arithmetic spread over several lines, array subscripts `${a[V]}`, substring offsets `${s:V}`, and `declare -i`.
 - A function chain deeper than one call, and calls through wrappers such as `timeout 5 f`.
 - `run:` blocks in `.github/workflows/*.yml`, which are not scanned.
 
 ## Corpus
 
-The list below is the gate's output on the tree before any fix. Every line was fixed. No line got an `octal-ok` marker and no file is skipped.
+The list below is the gate's output on the tree before any fix. No line got an `octal-ok` marker and no file is skipped.
 
 - **A** means a `V=$((10#$V))` line after the digit check.
 - **B** means `10#` written at the use, with the stored value left as it was. A positional parameter needs this form.
+- **C** means no edit at that line. The script computes the value itself, or the reader function already normalized it. The gate flagged it because another part of the file checks the same name, and the normalizing line there cleared both.
 
 ```text
 bin/alert-fix:511: AF_ARG reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
-bin/bug-pipeline-tick:1330: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
-bin/bug-pipeline-tick:1431: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
-bin/bug-pipeline-tick:1434: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/bug-pipeline-tick:1330: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
+bin/bug-pipeline-tick:1431: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
+bin/bug-pipeline-tick:1434: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
 bin/burndown-loop:342: 1 reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
 bin/burndown-loop:368: 1 reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
 bin/dev-inbox:158: 1 reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
 bin/dm-volume:40: DAYS reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
-bin/fleet-status:414: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/fleet-status:414: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
 bin/fleet-status:1083: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
 bin/fleet-status:1524: cols reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
 bin/fleet-status:1526: cols reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
@@ -77,8 +79,8 @@ bin/fleet-status:1671: epoch reaches bash arithmetic without 10# (validated as d
 bin/fleet-status:1721: resets reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
 bin/fleet-status:1728: paused_at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
 bin/fleet-status:1783: paused_at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
-bin/fleet-status:1881: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
-bin/fleet-status:1882: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/fleet-status:1881: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
+bin/fleet-status:1882: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
 bin/jsb-parity-watch:231: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
 bin/jsb-parity-watch:323: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
 bin/jsb-parity-watch:327: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
@@ -101,11 +103,11 @@ bin/lib/usage-fetch.sh:202: at reaches bash arithmetic without 10# (validated as
 bin/lib/usage-fetch.sh:218: at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
 bin/lib/usage-fetch.sh:239: at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
 bin/lib/usage-fetch.sh:302: s reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
-bin/lib/usage-fetch.sh:331: a reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/usage-fetch.sh:331: a reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
 bin/lib/usage-fetch.sh:386: at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
-bin/lib/usage-gate.sh:312: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
-bin/lib/usage-gate.sh:433: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
-bin/lib/usage-gate.sh:586: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/usage-gate.sh:312: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
+bin/lib/usage-gate.sh:433: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
+bin/lib/usage-gate.sh:586: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => C
 bin/pr-refire-after-job:104: cool reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
 bin/run-shell-harnesses:55: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
 bin/sim-recap-tick:1011: timeout_s reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A

@@ -65,7 +65,7 @@ The session's last non-empty line must be `ERRORS_VERDICT: FIXED`, `ALREADY_HAND
 
 - 1 session at a time and 8 per day.
 - A post waits 60 s after the newest post of its key, and at most 300 s in total.
-- A run stops 5400 s after it starts. At that point the handler stops `claude` and every process under it, tool shells in their own process groups included, and waits for them to exit before it frees the slot. A process that detached from the tree before the limit is out of its reach. 600 s after that, the reaper job or the next tick reports a run that never finished. Neither closes a run whose handler process is still alive.
+- A run stops 5400 s after it starts. At that point the handler stops `claude` and every process under it, tool shells in their own process groups included, and waits up to about 5 s for them to exit before it frees the slot. A process still alive after that wait can overlap the next run. A process that detached from the tree before the limit is out of its reach. 600 s after that, the reaper job or the next tick reports a run that never finished. Neither closes a run whose handler process is still alive.
 - Each finished run starts a cooldown for its key: 6 h, doubled for each earlier run in the last 24 h, up to 24 h. Posts that arrive during the cooldown go to the owner in one summary when it ends.
 - The watcher starts nothing while another automation works on the same key, or while usage is in the stop zone.
 

@@ -36,7 +36,8 @@ EW_SENT_SID=""
 # Claude Code runs each tool shell in its own process group, so a group kill misses them.
 # The script walks the ppid tree before cmd dies, because orphans move to pid 1 after.
 # It freezes the tree with SIGSTOP first, so a process cannot fork past the walk.
-# It returns only once every process it found is gone, so the next run never overlaps.
+# It then waits up to about 5 s (50 polls of 0.1 s) for every process it found to exit.
+# A process that outlives that wait can overlap the next run.
 # shellcheck disable=SC2016
 readonly EW_RUN_LIMITED='
 use strict; use warnings; use POSIX ();
@@ -773,7 +774,7 @@ ew_handle() { # <key>
     ew_rc=0
     perl -e "$EW_RUN_LIMITED" "$EW_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \
       --session-id "$sid" --name "errors-watch: $key" --dangerously-skip-permissions \
-      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" || ew_rc=$? # claude-perm-ok: same-as-paste handler, ADR in Phase 8
+      >"$EW_STATE/runs/$sid/out.txt" 2>"$EW_STATE/runs/$sid/err.txt" || ew_rc=$? # claude-perm-ok: same-as-paste handler, see ibl5/docs/decisions/0337-errors-auto-handler.md
     unset IBL5_ERRORS_HANDLER_RUN
     last=$(ew_plain "$run/out.txt" | awk 'NF {l = $0} END {print l}') || last=""
     verdict="NO_VERDICT"

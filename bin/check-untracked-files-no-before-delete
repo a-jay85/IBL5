@@ -52,13 +52,19 @@ done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$FILES_MODE" -eq 0 ]; then
-    if list=$(git -C "$ROOT" ls-files -- bin 2>/dev/null) && [ -n "$list" ]; then :; else list=$(cd "$ROOT" && find bin -type f); fi
-    while IFS= read -r f; do
-        case "$f" in
-            bin/test-*|bin/check-untracked-files-no-before-delete) continue ;;
-        esac
-        if [ -f "$ROOT/$f" ]; then files+=("$f"); fi
-    done <<< "$list"
+    listed=()
+    while IFS= read -r -d '' f; do listed+=("$f"); done < <(git -C "$ROOT" ls-files -z -- bin 2>/dev/null || true)
+    if [ "${#listed[@]}" -eq 0 ]; then
+        while IFS= read -r -d '' f; do listed+=("$f"); done < <(cd "$ROOT" && find bin -type f -print0)
+    fi
+    if [ "${#listed[@]}" -gt 0 ]; then
+        for f in "${listed[@]}"; do
+            case "$f" in
+                bin/test-*|bin/check-untracked-files-no-before-delete) continue ;;
+            esac
+            if [ -f "$ROOT/$f" ]; then files+=("$f"); fi
+        done
+    fi
 fi
 
 if [ "${#files[@]}" -eq 0 ]; then echo "check-untracked-files-no-before-delete: clean (0 files)"; exit 0; fi

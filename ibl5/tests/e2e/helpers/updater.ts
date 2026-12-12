@@ -18,8 +18,9 @@ import type { Page, APIRequestContext } from '@playwright/test';
  */
 export async function runUpdater(
   page: Page,
-  options: { league?: 'ibl' | 'olympics' } = {},
+  options: { league?: 'ibl' | 'olympics'; scriptName?: string } = {},
 ): Promise<void> {
+  const scriptName = options.scriptName ?? 'updateAllTheThings.php';
   const path =
     options.league === 'olympics'
       ? 'modules.php?name=LeagueControlPanel&league=olympics'
@@ -27,7 +28,7 @@ export async function runUpdater(
   await page.goto(path);
   const [response] = await Promise.all([
     page.waitForResponse(
-      (r) => r.url().includes('updateAllTheThings.php') && r.request().method() === 'POST',
+      (r) => r.url().includes(scriptName) && r.request().method() === 'POST',
     ),
     page.getByRole('button', { name: 'Update All The Things' }).click(),
   ]);

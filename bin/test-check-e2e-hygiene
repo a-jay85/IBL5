@@ -518,7 +518,7 @@ run_case wait-near-miss-waitforevent-load 0 'PASS: 0 blocking hits' \
     ibl5/tests/e2e/wait-near-miss-waitforevent-load.spec.ts "$FX"
 
 read -r -d '' FX <<'TS' || true
-const r = page.waitForResponse((r) => r.url().includes('name=DraftInfo') && r.url().includes('op=api'));
+const r = page.waitForResponse((r) => r.url().includes('name=DraftInfo&op=api') && r.status() === 200);
 TS
 run_case wait-near-miss-op-api-with-module 0 'PASS: 0 blocking hits' \
     ibl5/tests/e2e/wait-near-miss-op-api-with-module.spec.ts "$FX"
@@ -555,6 +555,30 @@ async function swap(page, select) {
 TS
 run_case wait-multi-hit-count 1 'FAIL: 2 blocking hits across 1 files' \
     ibl5/tests/e2e/multi.spec.ts "$FX"
+
+# Mutation self-check: the goto near-miss pins shape B to `.click(`. Run a copy
+# of the gate with that widened to goto and the same body must be flagged.
+MUT="$TMP/mutant"
+mkdir -p "$MUT/lib"
+cp "$SCRIPT_DIR/lib/scan-scope.sh" "$MUT/lib/"
+needle='/\.click\([^;]*;'
+widened='/\.(?:click|goto)\([^;]*;'
+gate_src="$(cat "$GATE")"
+printf '%s\n' "${gate_src/"$needle"/"$widened"}" > "$MUT/check-e2e-hygiene"
+chmod +x "$MUT/check-e2e-hygiene"
+if grep -qF -- "$widened" "$MUT/check-e2e-hygiene"; then
+    REAL_GATE="$GATE"
+    GATE="$MUT/check-e2e-hygiene"
+    read -r -d '' FX <<'TS' || true
+await page.goto('index.php');
+await page.waitForLoadState('load');
+TS
+    run_case wait-mutant-goto-widened-flags-near-miss 1 '\[load-after-click\]' \
+        ibl5/tests/e2e/mutant.spec.ts "$FX"
+    GATE="$REAL_GATE"
+else
+    failcase "wait-mutant-goto-widened-flags-near-miss — mutation did not apply"
+fi
 
 # Real-repo smoke: --pr against a deep base resolves and scans without a usage
 # error. Skipped on a shallow clone where origin/master~200 does not exist.

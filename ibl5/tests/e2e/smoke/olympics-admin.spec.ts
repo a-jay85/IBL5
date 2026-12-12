@@ -14,6 +14,21 @@ test.describe('Olympics admin smoke tests', () => {
     await assertNoPhpErrors(page, 'on Olympics pipeline');
   });
 
+  test('runUpdater times out when no POST reaches the named script', async ({ page }) => {
+    const realPost = page
+      .waitForResponse(
+        (r) => r.url().includes('updateAllTheThings.php') && r.request().method() === 'POST',
+      )
+      .then((r) => r.finished());
+
+    await expect(
+      runUpdater(page, { league: 'olympics', scriptName: 'updateAllTheThing.php' }),
+    ).rejects.toThrow(/waitForResponse/);
+
+    // Let the real updater run end before the next test starts.
+    await realPost;
+  });
+
   test('Olympics LCP loads with sim length visible', async ({ page }) => {
     await page.goto('modules.php?name=LeagueControlPanel&league=olympics');
     await expect(page.locator('input[name="SimLengthInDays"]')).toBeVisible();

@@ -9,8 +9,8 @@ namespace CollegeLookup;
  *
  * The draft class CSV, the queue CLI store path and the review page approve
  * action all call this class. Model output is untrusted, so the allowlist
- * refuses markup, quotes, semicolons, newlines and control bytes. No I/O and
- * no DB handle.
+ * refuses markup, double quotes, semicolons, newlines and control bytes. It
+ * admits the apostrophe, as in "St. John's". No I/O and no DB handle.
  */
 final class SuggestionValidator
 {

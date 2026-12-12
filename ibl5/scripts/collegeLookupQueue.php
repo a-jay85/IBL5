@@ -6,11 +6,12 @@ declare(strict_types=1);
  * CLI-only queue driver for the college lookup pipeline.
  *
  * Usage: php ibl5/scripts/collegeLookupQueue.php <verb>
- *   Verbs: claim-next --host=H | peek-next --host=H
- *          | park --id=N --host=H --cause=C [--reset-epoch=EPOCH]
+ *   Verbs: claim-next --year=YYYY --run=N | peek-next --year=YYYY --run=N
+ *          | park --id=N --run=N --cause=C
  *          | store --id=N   (validated JSON payload on stdin, 4096 bytes max)
  *          | reclaim-stale | enqueue-backfill
- *   H is mac|actions; C is flaky|usage_limit|auth|transport|prompt.
+ *   N for --run is the tick's run token (up to 18 digits);
+ *   C is flaky|usage_limit|auth|transport|prompt.
  *   One JSON line goes to stdout. A usage error goes to stderr with exit 1;
  *   an invalid store payload exits 3; a store whose row is no longer
  *   generating exits 4.

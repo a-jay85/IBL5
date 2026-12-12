@@ -363,7 +363,7 @@ usage_limit_stops_the_tick() {
     jq -cn '{type:"result",is_error:true,result:"Claude AI usage limit reached|1760000000"}' \
         > "$FIX/claude_out"
     run_tick
-    h_eq "usage_limit_stops_the_tick: exit 0" 0 "$RC"
+    h_eq "usage_limit_stops_the_tick: exit 3 so the job shows red" 3 "$RC"
     h_eq "usage_limit_stops_the_tick: one claude spawn" 1 "$(spawns)"
     h_eq "usage_limit_stops_the_tick: verbs" "reclaim-stale claim-next park" "$(verbs)"
     h_contains "usage_limit_stops_the_tick: log names the cause" "$ERR$OUT" \
@@ -375,7 +375,7 @@ auth_error_stops_the_tick() {
     jq -cn '{type:"result",is_error:true,result:"Failed to authenticate. API Error: 401 OAuth access token is invalid."}' \
         > "$FIX/claude_out"
     run_tick
-    h_eq "auth_error_stops_the_tick: exit 0" 0 "$RC"
+    h_eq "auth_error_stops_the_tick: exit 3 so the job shows red" 3 "$RC"
     h_eq "auth_error_stops_the_tick: one claude spawn" 1 "$(spawns)"
     h_eq "auth_error_stops_the_tick: verbs" "reclaim-stale claim-next park" "$(verbs)"
     h_contains "auth_error_stops_the_tick: log names the cause" "$ERR$OUT" \
@@ -608,7 +608,7 @@ workflow_step_has_no_db_secret() {
 college_workflow_hygiene() {
     local text tok bad
     text="$(cat "$WORKFLOW")"
-    for tok in 'group: college-lookup' 'cancel-in-progress: false' 'types: [college-lookup]' \
+    for tok in 'group: college-lookup-${{ github.event.inputs.draft_year || github.event.client_payload.draft_year }}' 'cancel-in-progress: false' 'types: [college-lookup]' \
         'bin/college-lookup-tick "--year=$YEAR"' 'runs-on: ubuntu-26.04' 'workflow_dispatch:'; do
         h_contains "college_workflow_hygiene: has $tok" "$text" "$tok"
     done

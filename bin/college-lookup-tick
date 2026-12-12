@@ -24,7 +24,8 @@
 #   SIM_RECAP_SSH_BIN, SIM_RECAP_CLAUDE_BIN, SIM_RECAP_CURL_BIN  test seams.
 # ---
 # Exit codes: 0 done, 1 an ssh queue call failed (reclaim-stale recovers a
-# claimed row after 45 minutes), 2 usage.
+# claimed row after 45 minutes), 2 usage, 3 an auth or usage-limit failure
+# stopped the run (the rows wait for the next run; the job shows red).
 #
 # Trust boundary. The agent reads arbitrary web pages, so its tool set is closed.
 # `--tools` is what closes it: WebSearch and WebFetch exist, and no shell or file
@@ -313,7 +314,7 @@ while :; do
     lookup_one "$id" "$claim"
     if [ -n "$STOP_TICK" ]; then
         log "stopping after a park with cause=$STOP_TICK; the next run takes the rest"
-        break
+        exit 3
     fi
 done
 exit 0

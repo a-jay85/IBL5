@@ -284,6 +284,68 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         self::assertNull($this->repo->claimNextPending(8888, self::RUN));
     }
 
+    /**
+     * A repository whose every peek lets a rival run claim the peeked row
+     * before this run's UPDATE, as a manual tick beside an Actions tick would.
+     *
+     * @param \ArrayObject<int, int> $peeks one entry per peek
+     */
+    private function racedRepo(bool $everyPeek, \ArrayObject $peeks): CollegeLookupRepository
+    {
+        $rival = new CollegeLookupRepository($this->db);
+
+        return new class ($this->db, $rival, $everyPeek, $peeks) extends CollegeLookupRepository {
+            /**
+             * @param \ArrayObject<int, int> $peeks
+             */
+            public function __construct(\mysqli $db, private readonly CollegeLookupRepository $rival, private readonly bool $everyPeek, private readonly \ArrayObject $peeks)
+            {
+                parent::__construct($db);
+            }
+
+            public function peekNextPending(int $draftYear, int $runToken): ?array
+            {
+                $this->peeks->append($runToken);
+                $row = parent::peekNextPending($draftYear, $runToken);
+                if ($row !== null && ($this->everyPeek || count($this->peeks) === 1)) {
+                    $this->rival->claimNextPending($draftYear, 999999999999998);
+                }
+
+                return $row;
+            }
+        };
+    }
+
+    public function testClaimNextPeeksAgainAfterLosingTheRace(): void
+    {
+        $this->emptyQueue();
+        $lost = $this->insertLookup('plr', self::PID, 'Zz Lost Race', 8888, 'pending');
+        $next = $this->insertLookup('plr', self::PID_B, 'Zz Next Row', 8888, 'pending');
+        $peeks = new \ArrayObject();
+        $repo = $this->racedRepo(false, $peeks);
+
+        $claimed = $repo->claimNextPending(8888, self::RUN);
+
+        self::assertNotNull($claimed);
+        self::assertSame($next, $claimed['id']);
+        self::assertCount(2, $peeks);
+        self::assertSame(1, $this->lookup($lost)['attempts']);
+        self::assertSame('generating', $this->lookup($next)['status']);
+    }
+
+    public function testClaimNextPeeksAtMostTwice(): void
+    {
+        $this->emptyQueue();
+        for ($i = 0; $i < 4; $i++) {
+            $this->insertLookup('plr', self::PID + $i, 'Zz Race ' . $i, 8888, 'pending');
+        }
+        $peeks = new \ArrayObject();
+        $repo = $this->racedRepo(true, $peeks);
+
+        self::assertNull($repo->claimNextPending(8888, self::RUN));
+        self::assertCount(2, $peeks);
+    }
+
     public function testClaimNextSkipsRowParkedByThisRun(): void
     {
         $this->emptyQueue();

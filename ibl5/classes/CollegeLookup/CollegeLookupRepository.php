@@ -76,28 +76,35 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     /**
      * Claim the oldest pending row of one draft year that this run has not parked.
      * The SELECT is a hint; the UPDATE re-asserts every predicate and is the authority.
+     * When another run claims the peeked row first, this peeks once more, so a
+     * lost race does not read as an empty queue.
      *
      * @return array{id: int, kind: string, name: string, pos: string, age: ?int, draft_year: int}|null
      */
     public function claimNextPending(int $draftYear, int $runToken): ?array
     {
-        $row = $this->peekNextPending($draftYear, $runToken);
-        if ($row === null) {
-            return null;
+        for ($try = 0; $try < 2; $try++) {
+            $row = $this->peekNextPending($draftYear, $runToken);
+            if ($row === null) {
+                return null;
+            }
+
+            $claimed = $this->execute(
+                "UPDATE `ibl_college_lookups`
+                 SET `status` = 'generating', `claimed_at` = NOW(),
+                     `attempts` = `attempts` + 1
+                 WHERE `id` = ? AND " . self::CLAIMABLE,
+                'iii',
+                $row['id'],
+                $draftYear,
+                $runToken
+            ) === 1;
+            if ($claimed) {
+                return $row;
+            }
         }
 
-        $claimed = $this->execute(
-            "UPDATE `ibl_college_lookups`
-             SET `status` = 'generating', `claimed_at` = NOW(),
-                 `attempts` = `attempts` + 1
-             WHERE `id` = ? AND " . self::CLAIMABLE,
-            'iii',
-            $row['id'],
-            $draftYear,
-            $runToken
-        ) === 1;
-
-        return $claimed ? $row : null;
+        return null;
     }
 
     /**

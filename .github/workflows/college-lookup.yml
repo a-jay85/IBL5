@@ -7,8 +7,10 @@ on:
       draft_year: { description: 'Draft year to look up (four digits)', required: true, type: string }
 permissions:
   contents: read
+# One group per draft year. GitHub keeps one pending run per group, so a
+# shared group would drop a queued run for another year.
 concurrency:
-  group: college-lookup
+  group: college-lookup-${{ github.event.inputs.draft_year || github.event.client_payload.draft_year }}
   cancel-in-progress: false
 jobs:
   lookup:

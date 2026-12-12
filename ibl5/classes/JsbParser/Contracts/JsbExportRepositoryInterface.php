@@ -29,7 +29,7 @@ interface JsbExportRepositoryInterface extends PlrExportRepositoryInterface
      *     pick_year: int|null,
      *     pick_round: int|null,
      *     pick_teamid: int|null
-     * }> The pick_* fields come from `ibl_draft_picks` for a draft pick item and are null otherwise
+     * }> The pick_* fields come from `ibl_draft_picks` for a draft pick item (a pick the offseason rollover moved falls back to `ibl_draft_picks_history` by pickid) and are null otherwise
      */
     public function getCompletedTradeItems(string $seasonStartDate): array;
 }

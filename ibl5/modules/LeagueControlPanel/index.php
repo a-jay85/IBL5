@@ -37,6 +37,39 @@ $processor  = $factory->processor();
 $view       = $factory->view();
 $csvExporter = $factory->csvExporter();
 
+// Offseason checklist: modules.php?name=LeagueControlPanel&view=offseason
+if (($_GET['view'] ?? null) === 'offseason') {
+    $offseasonUrl = 'modules.php?name=LeagueControlPanel&view=offseason';
+    if ($currentLeague !== 'ibl') {
+        echo 'The offseason checklist is available only in the IBL.';
+        return;
+    }
+    $offseasonService = $factory->offseasonChecklistService();
+    $seasonYearSetting = $repository->getSetting('Current Season Ending Year');
+    $seasonYear = is_string($seasonYearSetting) ? (int) $seasonYearSetting : 0;
+    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if (!\Security\CsrfGuard::validateSubmittedToken('lcp_offseason')) {
+            \Utilities\HtmxHelper::redirect($offseasonUrl . '&error=' . rawurlencode('Invalid or expired form submission. Please reload and try again.'));
+        }
+        $stepKey = is_string($_POST['offseason_action'] ?? null) ? $_POST['offseason_action'] : '';
+        $phaseSetting = $repository->getSetting('Current Season Phase');
+        $result = $offseasonService->runAction($stepKey, $seasonYear, is_string($phaseSetting) ? $phaseSetting : '', $authService->getUsername());
+        \Utilities\HtmxHelper::redirect($offseasonUrl . '&' . ($result['success'] ? 'success' : 'error') . '=' . rawurlencode($result['message']));
+    }
+
+    // GET: read the success/error flash the same way the main panel does below, then render.
+    $offseasonFlash = null;
+    $offseasonFlashSuccess = false;
+    if (is_string($_GET['success'] ?? null) && $_GET['success'] !== '') {
+        $offseasonFlash = $_GET['success'];
+        $offseasonFlashSuccess = true;
+    } elseif (is_string($_GET['error'] ?? null) && $_GET['error'] !== '') {
+        $offseasonFlash = $_GET['error'];
+    }
+    echo $factory->offseasonChecklistView()->render($offseasonService->rows($seasonYear), $offseasonFlash, $offseasonFlashSuccess);
+    return;
+}
+
 // POST export=active_players → write CSV to temp dir, reply with its download URL (JSON).
 // Writes a file, so it is POST + CSRF like every other LCP action; the reply carries a
 // fresh token on every JSON reply (success, 500, and CSRF 403) because tokens are

@@ -1,6 +1,6 @@
 ---
 description: Admin control panel for managing season phases, league toggles, and system-wide settings via the `modules/LeagueControlPanel/index.php` entry point.
-last_verified: 2026-10-13
+last_verified: 2026-12-09
 ---
 
 # LeagueControlPanel Module
@@ -32,14 +32,30 @@ Admin control panel for managing league settings, season phases, and system-wide
 | `set_allow_waivers` | Toggle waiver moves (Yes/No) |
 | `set_show_draft_link` | Toggle draft link visibility and module (On/Off) |
 | `toggle_fa_notifications` | Toggle free agency Discord notifications (On/Off) |
+| `set_sim_recap_posting` | Toggle sim recap Discord posting (On/Off) |
 | `activate_trivia` | Hide Player and Season Leaders modules for trivia |
 | `deactivate_trivia` | Restore Player and Season Leaders modules |
+| `delete_draft_placeholders` | Delete draft placeholder rows (pid 90000 and up) from `ibl_plr` |
+| `delete_outdated_buyouts_cash` | Delete expired buyout and cash-consideration rows |
 | `reset_contract_extensions` | Reset all teams' extension flags |
 | `reset_mles_lles` | Reset all teams' MLE and LLE flags |
 | `reset_asg_voting` | Clear All-Star voting and re-enable |
 | `reset_eoy_voting` | Clear End of Year voting and re-enable |
 | `set_waivers_to_free_agents` | Move waived players to Free Agents, reset Bird years |
 | `set_fa_factors_pfw` | Update Play For Winner demand factors from standings |
+| `update_tradition` | Recompute each team's tradition factors from the last 5 complete seasons |
+| `generate_awards` | Generate end-of-season awards |
+| `set_finals_mvp` | Record the Finals MVP award |
+
+## Offseason checklist
+
+`modules.php?name=LeagueControlPanel&view=offseason` lists the offseason steps in order. It sits behind the module's admin guards, and its POST form uses the CSRF form name `lcp_offseason`. The page works only in the IBL.
+
+- `OffseasonStepRegistry::steps()` is the one list of steps. A new step is one entry there, and an action step also needs a case in `OffseasonChecklistService::runAction()`.
+- Each step shows a status. Where a cheap DB query exists the status reads Done or Not done. Otherwise it reads Not tracked.
+- `ibl_offseason_step_log` stores the last run of each action step. Only successful runs write a row. A refusal goes to the `admin` log channel.
+- **Pick rollover.** It moves every year Y row of `ibl_draft_picks` into `ibl_draft_picks_history` with its pickid, then adds year Y+6 picks for all 28 teams in rounds 1 and 2. It runs in one transaction. It refuses until the draft is complete. The JSB trade export falls back to the history table for a pick that moved.
+- **Champion award.** It writes one `IBL Champion` award row for each `ibl_hist` player on the round-4 winner. It refuses until the Finals result and the `ibl_hist` refresh exist. A repeat run adds nothing.
 
 ## Tests
 

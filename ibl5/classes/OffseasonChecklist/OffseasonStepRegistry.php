@@ -1,0 +1,68 @@
+<?php
+
+declare(strict_types=1);
+
+namespace OffseasonChecklist;
+
+final class OffseasonStepRegistry
+{
+    private const LCP = 'modules.php?name=LeagueControlPanel';
+
+    /**
+     * The offseason run-book, in order.
+     *
+     * A new offseason step is one entry here. Action steps also need a case in
+     * OffseasonChecklistService::runAction().
+     *
+     * @return list<OffseasonStep>
+     */
+    public static function steps(): array
+    {
+        return [
+            new OffseasonStep('division_champions', 'Division champions set (sim updater)', 'automatic', null, null),
+            new OffseasonStep(
+                'playoff_series_results',
+                'Playoff series results imported (sim updater)',
+                'automatic',
+                null,
+                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasFinalsResult($year)
+            ),
+            new OffseasonStep(
+                'ibl_hist_refresh',
+                'ibl_hist refreshed (sim updater)',
+                'automatic',
+                null,
+                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasCompletedIblHistRefresh($year)
+            ),
+            new OffseasonStep(
+                'champion_award',
+                'Award IBL Champion to the champion roster',
+                'action',
+                null,
+                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasChampionAwards($year)
+            ),
+            new OffseasonStep('season_awards', 'Generate season awards', 'link', self::LCP, null),
+            new OffseasonStep('finals_mvp', 'Set Finals MVP', 'link', self::LCP, null),
+            new OffseasonStep('end_of_season_import', 'End-of-season import: retirements (sim updater)', 'automatic', null, null),
+            new OffseasonStep('update_tradition', 'Update tradition', 'link', self::LCP, null),
+            new OffseasonStep('draft_class_upload', 'Upload draft class CSV', 'link', '/ibl5/uploadDraftClass.php', null),
+            new OffseasonStep('college_lookup_review', 'College lookup review', 'link', '/ibl5/uploadDraftClass.php', null),
+            new OffseasonStep(
+                'draft_pick_rollover',
+                'Roll draft picks forward',
+                'action',
+                null,
+                static fn (OffseasonRepository $repo, int $year): bool => $repo->isPickRolloverDone($year)
+            ),
+            new OffseasonStep(
+                'fa_demands',
+                'Generate FA demands',
+                'link',
+                '/ibl5/import-demands.php',
+                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasDemands()
+            ),
+            new OffseasonStep('fa_factors_pfw', 'Set FA factors (PFW)', 'link', self::LCP, null),
+            new OffseasonStep('season_phase', 'Set season phase', 'link', self::LCP, null),
+        ];
+    }
+}

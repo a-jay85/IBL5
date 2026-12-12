@@ -53,6 +53,63 @@
     text-transform: none;
   }
 
+  /* Offseason checklist (OffseasonChecklistView). Line 1: number, label, status,
+     action. Line 2, action rows only: the "Last run" text, kept to one line on
+     wide screens so a row never grows past two lines. */
+  .lcp-step {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+  }
+
+  .lcp-step > .lcp-control-row {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-bottom: 0;
+  }
+
+  .lcp-step-number {
+    flex: 0 0 1.75rem;
+    font-weight: var(--font-weight-semibold);
+    font-variant-numeric: tabular-nums;
+    color: var(--gray-600);
+  }
+
+  .lcp-step-label {
+    flex: 1 1 14rem;
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .lcp-step-status {
+    font-size: var(--text-sm);
+    color: var(--gray-600);
+  }
+
+  .lcp-step-status[data-status="done"] {
+    color: var(--success-700);
+  }
+
+  .lcp-step-last-run,
+  .lcp-step-note {
+    font-size: var(--text-sm);
+    color: var(--gray-600);
+    overflow-wrap: anywhere;
+  }
+
+  .lcp-step-last-run {
+    flex: 1 0 100%;
+    margin-top: calc(-1 * var(--space-2));
+  }
+
+  @media (min-width: 768px) {
+    .lcp-step-last-run {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
   .lcp-note {
     font-size: var(--text-sm);
     color: var(--gray-400);

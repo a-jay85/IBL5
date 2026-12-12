@@ -37,6 +37,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HARNESS_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -2108,6 +2109,27 @@ def _keep_reply(replies, attempt, result, reply) -> None:
             reply, _redact, limit=cifix.FIXER_REPLY_LIMIT)))
 
 
+_MAIN_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _start_review_after_fix(gh, pr, log, *, popen=subprocess.Popen) -> None:
+    """Start /pr-review on the head a CI-fix push just made. Never raises.
+
+    The late-push starter skips a PR labeled post-plan-running, so post-plan starts the
+    review its own push owes. Only a wait starts one: a hold means a review already ran
+    and said no, and firing again would not change that.
+    """
+    try:
+        rd = review_done.gate_state(gh, pr, log)
+        if rd.get("state") == "wait":
+            popen([str(_MAIN_ROOT / "bin/pr-review-now"), str(pr)], cwd=_MAIN_ROOT,
+                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, start_new_session=True)
+        log(f"phase7 review start: {rd.get('state')} ({rd.get('why')})")
+    except Exception as exc:  # noqa: BLE001 - starting a review never stops the fix loop
+        log(f"phase7 review start: failed ({type(exc).__name__}: {exc})")
+
+
 def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                  mode, fixture, run_started, md_state_dir=None, slug="",
                  stacked_restarts=0, diff_base=None, before_push=None):
@@ -2314,6 +2336,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         git, log, "phase7", llm=llm, worktree=worktree, out_dir=out_dir,
                         res=res, gh=gh,
                         pr=(pr if isinstance(git, LiveGit) else None)) or git.head()
+                    _start_review_after_fix(gh, pr, log)
                 except HarnessError as e:
                     if e.kind == "remote-head-diverged":
                         raise
@@ -2484,6 +2507,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     # Only a head the push path moved (catch-up rebase, ADR draft)
                     # replaces the fix commit's own sha.
                     sha = pushed if pushed and pushed != head_before else new
+                    if mode != "replay":
+                        _start_review_after_fix(gh, pr, log)
                 except HarnessError as push_err:
                     if push_err.kind == "remote-head-diverged":
                         raise
@@ -3028,18 +3053,33 @@ def _review_wait_dm(pr, ro, rd, live) -> str | None:
     return None
 
 
+def _reviewed_head_fp(gh, pr, head, log) -> str | None:
+    """The PR diff fingerprint at the head the review started on. None on any failure,
+    and for a missing head: a marker never claims a diff nobody reviewed."""
+    reader = getattr(gh, "pr_diff_fingerprint", None)
+    if reader is None or not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+        return None
+    try:
+        return reader(pr, head)
+    except Exception as exc:  # noqa: BLE001 - no fp leaves the tree-only match
+        log(f"review-done settle: no diff fingerprint ({type(exc).__name__})")
+        return None
+
+
 def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     """The /pr-review runner tail: write the fallback done marker, then arm, keep
     waiting, or disarm the PR through `_arm_open_pr`. Returns one line. Never raises.
 
-    A PR with no post-plan sticky (Dependabot, hand PRs, the ADR-0223 hotfix lane)
-    returns SKIP and is left alone. With no trusted marker for the head the review
-    started on, the fallback marker reads `0 0 0` on rc 0 (the skip-trivial paths) and
-    `degraded=1` on any nonzero rc or a head-keyed prior-review skip.
+    With no trusted marker for the head the review started on, the fallback marker reads
+    `0 0 0` on rc 0 (the skip-trivial paths). It reads `degraded=1` on any nonzero rc, on
+    a head-keyed prior-review skip, and when the start head is unknown.
+
+    A PR with no post-plan sticky (hand PRs, the ADR-0223 hotfix lane) is never armed,
+    disarmed or marked held here. No slim review read it either, so its fallback marker is
+    always `degraded=1`: the status gate then reads REVIEW-HOLD, not a lasting REVIEW-WAIT.
     """
     try:
-        if gh.pr_arm_sticky_body(pr) is None:
-            return "SKIP no post-plan sticky; merge path unchanged"
+        no_sticky = gh.pr_arm_sticky_body(pr) is None
     except Exception as exc:  # noqa: BLE001 - an unreadable sticky holds
         _decline_arm(gh, pr, log, f"sticky unreadable ({type(exc).__name__})")
         return "HELD sticky unreadable"
@@ -3050,22 +3090,34 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         head_tree = inputs.get("head_tree")
     except Exception as exc:  # noqa: BLE001 - fail-closed
         log(f"review-done settle: inputs unreadable ({type(exc).__name__})")
-        _decline_arm(gh, pr, log, "review-done inputs unreadable")
+        if not no_sticky:
+            _decline_arm(gh, pr, log, "review-done inputs unreadable")
         return "HELD review-done inputs unreadable"
-    degraded = rc != 0 or prior
-    target = head_tree
-    if not target and rc != 0:
-        target = current_tree
-    if target and not any(m["tree"] == target for m in markers):
+    target = head_tree or current_tree
+    # An unknown start head means nobody can say which tree the review read.
+    degraded = rc != 0 or prior or no_sticky or not head_tree
+    fp = None
+    covered = any(m["tree"] == target for m in markers)
+    if target and not covered:
+        fp = _reviewed_head_fp(gh, pr, head, log)
+        # A newer degraded marker would undo a review that already covers the same diff.
+        covered = no_sticky and fp is not None and any(m["fp"] == fp for m in markers)
+    if target and not covered:
         try:
-            gh.post_review_done_marker(pr, review_done.marker_body(target, 0, 0, degraded))
+            gh.post_review_done_marker(
+                pr, review_done.marker_body(target, 0, 0, degraded, fp=fp))
             markers.append({"tree": target, "important": 0, "unanchored": 0,
-                            "degraded": bool(degraded)})
+                            "degraded": bool(degraded), "fp": fp})
             log(f"review-done settle: fallback marker written for tree {target[:12]} "
                 f"(degraded={1 if degraded else 0})")
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
             log(f"review-done settle: fallback marker FAILED ({type(exc).__name__})")
-    rd = review_done.marker_verdict(current_tree, markers)
+    rd = review_done.marker_verdict(current_tree, markers, inputs.get("current_fp"))
+    if no_sticky:
+        if rd["state"] == "pass":
+            return "SKIP no post-plan sticky; merge path unchanged"
+        tag = "HELD" if rd["state"] == "hold" else "WAIT"
+        return f"{tag} {rd['why']}; run bin/pr-review-now {pr}"
     if rd["state"] == "wait":
         _disarm_quietly(gh, pr, log)
         return f"WAIT tree moved during the review; run bin/pr-review-now {pr}"

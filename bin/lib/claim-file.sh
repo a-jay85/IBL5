@@ -46,6 +46,9 @@ _claim_reclaim_orphaned() {
     esac
     now=$(date +%s)
     age=$(stat -c %Y "$m" 2>/dev/null || stat -f %m "$m" 2>/dev/null || echo "$now")
+    # A dir that vanishes and returns between the two stat calls makes Linux "stat -f" print
+    # filesystem text. Unreadable age = just made, so never orphaned.
+    case "$age" in ''|*[!0-9]*) age="$now" ;; esac
     [ $(( now - age )) -gt "$_CLAIM_RECLAIM_GRACE" ]
 }
 

@@ -27,6 +27,9 @@
 # This file is SOURCED, not executed: no `set -euo pipefail` at file scope.
 
 GH_CMD="${GH_CMD:-gh}"
+# This file's own directory. A zsh session sources the lib too: there BASH_SOURCE is
+# unset and $0 names the sourced file.
+_PRF_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 REPO_SLUG="${REPO_SLUG:-a-jay85/IBL5}"
 
 # Two-line footer appended by the helper envelope (callers must NOT add it).
@@ -300,34 +303,56 @@ post_review_summary() {
     return 0
 }
 
-# prf_review_done_line TREE IMPORTANT UNANCHORED DEGRADED
-#   Prints the pr-review-done marker line. The grammar is owned by
+# prf_review_done_line TREE IMPORTANT UNANCHORED DEGRADED [FP]
+#   Prints the pr-review-done marker line. FP is the reviewed head's PR diff
+#   fingerprint, left out when empty. The grammar is owned by
 #   tools/postplan-harness/harness/review_done.py MARKER_RE. Returns 1 on bad input.
 prf_review_done_line() {
-    local tree="$1" imp="$2" unanch="$3" deg="$4"
+    local tree="$1" imp="$2" unanch="$3" deg="$4" fp="${5:-}"
     [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || return 1
     [[ "$imp" =~ ^[0-9]+$ ]] || return 1
     [[ "$unanch" =~ ^[0-9]+$ ]] || return 1
     case "$deg" in 0|1) ;; *) return 1 ;; esac
-    printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=%s degraded=%s -->\n' \
-        "$tree" "$imp" "$unanch" "$deg"
+    [ -z "$fp" ] || [[ "$fp" =~ ^[0-9a-f]{40}$ ]] || return 1
+    printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=%s degraded=%s%s -->\n' \
+        "$tree" "$imp" "$unanch" "$deg" "${fp:+ fp=$fp}"
 }
+
+# _prf_fingerprint BASE_REF HEAD — the PR diff fingerprint; rc 1 and no output on failure.
+# Runs in a subshell, so nothing from the fingerprint lib leaks into the caller.
+_prf_fingerprint() (
+    GH_API_CMD="$GH_CMD api"
+    command -v pdf_pr_fingerprint >/dev/null 2>&1 || . "$_PRF_LIB_DIR/pr-diff-fingerprint.sh" || exit 1
+    pdf_pr_fingerprint "$REPO_SLUG" "$1" "$2"
+)
 
 # prf_post_review_done PR HEAD IMPORTANT UNANCHORED DEGRADED
 #   Posts the pr-review-done marker comment for HEAD's tree. A HEAD that is not
-#   40-hex reads the PR's current head and forces DEGRADED=1. Never exits; returns 1
+#   40-hex reads the PR's current head and forces DEGRADED=1. A 40-hex HEAD also adds
+#   the fp= field, computed for that HEAD; no fp when it can't be computed. Never
+#   exits; returns 1
 #   with a WARN on stderr when the marker could not be posted, and touches the
 #   PRF_DONE_FAIL_FLAG file so the bin/pr-review-now runner settles the PR as a
 #   degraded review instead of a clean one (fail closed on a missing record).
 prf_post_review_done() {
     local pr="$1" head="$2" imp="$3" unanch="$4" deg="$5" tree line visible
+    local view base="" fp="" reviewed=1
+    view=$("$GH_CMD" pr view "$pr" --json headRefOid,baseRefName \
+        --jq '"\(.headRefOid) \(.baseRefName)"' 2>/dev/null) || view=""
+    case "$view" in *" "*) base="${view#* }" ;; esac
     if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
-        head=$("$GH_CMD" pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null) || head=""
+        head="${view%% *}"
         deg=1
+        reviewed=0
     fi
     if [[ "$head" =~ ^[0-9a-f]{40}$ ]] \
-        && tree=$("$GH_CMD" api "repos/${REPO_SLUG}/commits/$head" --jq .commit.tree.sha 2>/dev/null) \
-        && line=$(prf_review_done_line "$tree" "$imp" "$unanch" "$deg"); then
+        && tree=$("$GH_CMD" api "repos/${REPO_SLUG}/commits/$head" --jq .commit.tree.sha 2>/dev/null); then
+        # A head read from the PR was never reviewed, so it gets no fingerprint.
+        if [ "$reviewed" = 1 ] && [ -n "$base" ]; then
+            fp="$(_prf_fingerprint "$base" "$head" 2>/dev/null)" || fp=""
+        fi
+    fi
+    if line=$(prf_review_done_line "${tree:-}" "$imp" "$unanch" "$deg" "$fp"); then
         visible="/pr-review finished on tree \`${tree:0:12}\`: ${imp} important, ${unanch} not on a diff line"
         [ "$deg" = 1 ] && visible="${visible}, review degraded"
         if "$GH_CMD" pr comment "$pr" --body "$(printf '%s\n\n%s' "$visible" "$line")" >/dev/null; then

@@ -1,6 +1,6 @@
 ---
 description: master fast-forwards to production automatically on all-green CI, gated by the AUTO_PROMOTE_PAUSED repo variable; the push is FF-only and uses CI_PAT.
-last_verified: 2026-11-16
+last_verified: 2026-12-11
 ---
 
 # ADR-0112: Auto-promote master to production on green CI
@@ -87,3 +87,17 @@ The 2026-11-06 addendum counted 14 workflows that run on a master push and 12 na
 - The list now names all 14 master-push workflows: 2 unfiltered and 12 path-filtered. This count supersedes the figure of thirteen in the Trigger breadth bullet under Decision.
 - Both workflows also run on a schedule, Doc Freshness Audit nightly and Mirror CI images weekly. Each scheduled completion starts a promote run that the `workflow_run.event == 'push'` job guard skips. Update BEHIND PRs and Cache Dependencies already start skipped runs the same way, and the cost is one short skipped job per completion.
 - Invariant P11 in `bin/check-composite-contracts` now fails CI when the list differs from the set of workflows whose push trigger fires on master, in either direction. An unlisted workflow fails it, and so does a listed name that matches no workflow, which is how the Auto-Rebase rename drifted. `bin/test-check-composite-contracts` covers each trigger form the corpus uses.
+
+## Addendum: 2026-12-11, promotion judges production..SHA
+
+The docs-only reasoning above no longer holds by itself. Commit 43c9b4fda changed only the database backup workflow. Its 106 check-runs were green, so the gate promoted it, and the promotion carried earlier master commits whose Tests and Analysis runs had failed. Commit e99aa4f52 carried 126 check-runs. The gate read the first 100 and missed the red PHP Dependency Audit run.
+
+`bin/check-master-ci-green` now reads every page of check-runs and takes two new inputs. `GATING_WORKFLOWS` lists workflows by the exact `name:` line of each workflow file. `GATING_RANGE_BASE` names the deployed production tip. For each gating workflow, the gate finds the newest commit in `git rev-list --first-parent production..SHA` that has a master push run of it. That run's latest attempt must be completed with conclusion success. A failed, cancelled or running run refuses promotion, and the gate never falls back past it to an older green run. A workflow with no run in the range passes.
+
+`bin/promote-master-to-production` always sets `GATING_RANGE_BASE` to the production tip it read. When `GATING_WORKFLOWS` is empty it falls back to all three gating workflows: Tests and Analysis, E2E Tests and PR meta checks. Invariant P12 in `bin/check-composite-contracts` pins both lines and fails if the workflow sets either input.
+
+A refusal names the red run and three ways forward. Rerun it with `gh run rerun <id>`, merge a commit that starts the workflow, or promote by hand with `bin/merge-master-to-prod`. Rollback is unchanged: set `AUTO_PROMOTE_PAUSED=1`, promote by hand, or revert this change.
+
+The gate cannot tell a workflow that never started from one a path filter skipped. Both read as no run.
+
+The promoter judges the `origin/master` tip on every event, whatever SHA the event names. Each `workflow_run` event names the commit its run was on. When an older commit's slow run finishes last, its event is the final one for that push. Judging that commit stranded every newer commit until the next push, and a rerun of the older run re-judged only the older commit. The event SHA must still be on master. `PR meta checks` runs on every master push, so the promoter also sets `GATING_TIP_WORKFLOWS="PR meta checks"`. That workflow must have a run on the tip itself. Without one, the tip's own push runs have not started, and the gate waits instead of letting the tip ride an older commit's green runs. P12 also requires each gating name to match exactly one workflow `name:` line, so a rename fails CI instead of turning every promotion into a silent exit 2.

@@ -162,6 +162,10 @@ def is_dirty: (.mergeStateStatus == "DIRTY" or .mergeable == "CONFLICTING");
 # the run reconcile a moved remote head, so the line passes over it. A snapshot
 # without a labels selection (older fixtures) reads as unlabeled.
 def is_running: any((.labels.nodes // [])[]; (.name // "") == "post-plan-running");
+# The checks are green and the status waits on /pr-review (bin/settle-pr-status). Updating
+# the branch would not let it merge, so the line passes over it. The prefixes copy
+# tools/postplan-harness/harness/review_done.py.
+def is_review_wait: any(latest_ctxs[]; .__typename == "StatusContext" and ctx_name == "All checks settled" and (.state // "") == "PENDING" and ((.description // "") | test("^REVIEW-(WAIT|HOLD): ")));
 # A PR labeled hotfix sorts ahead of every non-hotfix PR in the line (ADR-0081
 # addendum "hotfix lane"). Order only: the red, dirty, and running skips still
 # apply, and the armed filter in line() still decides membership.
@@ -179,6 +183,7 @@ def reason:
   if is_running then "running"
   elif is_red then "red"
   elif is_dirty then "dirty"
+  elif is_review_wait then "review-wait"
   elif has_open_threads then "threads"
   else null end;
 def line:
@@ -198,12 +203,13 @@ def result($mode; $n):
      then (.data.repository.pullRequests.nodes
            | map(select(.baseRefName == "master" and .number == $n))[0])
      else $ok[0] end) as $h
-  | (if $mode == "pr" and $h != null and (($h | is_running) or ($h | is_dirty)) then "none"
+  | (if $mode == "pr" and $h != null and (($h | is_running) or ($h | is_dirty) or ($h | is_review_wait)) then "none"
      else ($h | action_of) end) as $action
   | (if $mode == "pr"
      then (if $h == null then []
            elif ($h | is_running) then [{number: $h.number, reason: "running"}]
            elif ($h | is_dirty) then [{number: $h.number, reason: "dirty"}]
+           elif ($h | is_review_wait) then [{number: $h.number, reason: "review-wait"}]
            else [] end)
      else ($l | map(select(.reason != null) | {number, reason})) end) as $sk
   | { queue_len: ($l | length),
@@ -236,6 +242,7 @@ SUMMARY_JQ='
   (.skipped[] | "- Skipped #\(.number): "
      + (if .reason == "red" then "required check failing on current head"
         elif .reason == "running" then "post-plan run in progress (post-plan-running label)"
+        elif .reason == "review-wait" then "waiting on /pr-review"
         elif .reason == "threads" then "unresolved review conversation"
         else "merge conflict with master" end))
 '
@@ -254,7 +261,7 @@ query($owner:String!, $name:String!, $first:Int!, $after:String) {
         commits(last:1) { nodes { commit { oid statusCheckRollup { state
           contexts(first:100) { pageInfo { hasNextPage endCursor } nodes { __typename
             ... on CheckRun { name status conclusion startedAt completedAt }
-            ... on StatusContext { context state createdAt } } } } } } }
+            ... on StatusContext { context state createdAt description } } } } } } }
       }
     }
   }
@@ -270,7 +277,7 @@ query($id:ID!, $cafter:String) {
       commits(last:1) { nodes { commit { statusCheckRollup {
         contexts(first:100, after:$cafter) { pageInfo { hasNextPage endCursor } nodes { __typename
           ... on CheckRun { name status conclusion startedAt completedAt }
-          ... on StatusContext { context state createdAt } } } } } } }
+          ... on StatusContext { context state createdAt description } } } } } } }
     }
   }
 }'

@@ -19,11 +19,14 @@
 # failure, so ambiguity resolves toward firing.
 #
 # Usage: bash review-owed.sh <PR-number> [--sticky-file <path>] [--current-tree <40-hex>]
-#                             [--markers-file <path>] [--dry-run]
+#                             [--current-fp <40-hex>] [--markers-file <path>] [--dry-run]
 #   --sticky-file    read the sticky body from a file instead of `gh pr view`.
 #   --current-tree   use this SHA instead of `git rev-parse HEAD^{tree}` in cwd.
+#   --current-fp     use this PR-diff fingerprint instead of computing it. A value that is
+#                    not 40-hex means no fingerprint, so only the tree can match.
 #   --markers-file   read the PR's issue comments (REST JSON array) from a file instead of
-#                    `gh api`. A dry run without it reads no markers.
+#                    `gh api`. A dry run without it reads no markers. Offline seam: the
+#                    fingerprint then comes only from --current-fp.
 #   --dry-run        print the decision and the command; do not execute it.
 # Env: REVIEW_OWED_PR_REVIEW_NOW  path to the pr-review-now binary
 #      (default: <git toplevel of cwd>/bin/pr-review-now).
@@ -40,11 +43,12 @@
 
 set -o pipefail
 
-PR=""; STICKY_FILE=""; CUR_OVERRIDE=""; DRY_RUN=false; MARKERS_FILE=""
+PR=""; STICKY_FILE=""; CUR_OVERRIDE=""; FP_OVERRIDE=""; DRY_RUN=false; MARKERS_FILE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --sticky-file)  STICKY_FILE="${2:-}"; shift 2 ;;
     --current-tree) CUR_OVERRIDE="${2:-}"; shift 2 ;;
+    --current-fp) FP_OVERRIDE="${2:-}"; shift 2 ;;
     --markers-file) [ -n "${2:-}" ] || { echo "review-owed.sh: --markers-file requires a path" >&2; exit 2; }
                     MARKERS_FILE="$2"; shift 2 ;;
     --dry-run)      DRY_RUN=true; shift ;;
@@ -96,10 +100,32 @@ else
 fi
 [[ "$CUR" =~ ^[0-9a-f]{40}$ ]] || CUR="unavailable"
 
-# pr-review-done marker for the current tree (trusted authors only). The regex mirrors
+# current_pr_fp: the PR-diff fingerprint of HEAD, from the shared lib. The harness runs
+# a copy of this script from its run dir, so the lib comes from the cwd worktree.
+current_pr_fp() (
+  root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 1
+  # shellcheck source=/dev/null
+  . "$root/bin/lib/pr-diff-fingerprint.sh" 2>/dev/null || exit 1
+  base="$(gh api "repos/{owner}/{repo}/pulls/$PR" \
+    --jq '.base.repo.full_name + " " + .base.ref' 2>/dev/null)" || exit 1
+  pdf_pr_fingerprint "${base%% *}" "${base#* }" "$(git rev-parse HEAD)" 2>/dev/null
+)
+
+# Current PR-diff fingerprint: override wins; empty means only the tree can match.
+CUR_FP=""
+if [ -n "$FP_OVERRIDE" ]; then
+  CUR_FP="$FP_OVERRIDE"
+elif [ "$DRY_RUN" = false ] && [ -z "$MARKERS_FILE" ]; then
+  CUR_FP="$(current_pr_fp)" || CUR_FP=""
+fi
+[[ "$CUR_FP" =~ ^[0-9a-f]{40}$ ]] || CUR_FP=""
+
+# pr-review-done marker for the current tree or PR diff (trusted authors only). The regex mirrors
 # review_done.MARKER_RE in tools/postplan-harness. Any failure leaves DONE_TREE=none.
-# Only a degraded=0 marker counts. A degraded=1 marker comes from a timeout, a usage
-# limit or a failed post, so the review is still owed and the next run retries it.
+# Like review_done.marker_verdict, the newest matching marker decides (the last marker per
+# comment, in comment order). It counts only when degraded=0. A degraded=1 marker comes from
+# a timeout, a usage limit or a failed post, so the review is still owed and the next run
+# retries it, even when an older clean marker matches too.
 MJSON=""
 if [ -n "$MARKERS_FILE" ]; then
   MJSON="$(cat "$MARKERS_FILE" 2>/dev/null)" || MJSON=""
@@ -108,11 +134,12 @@ elif [ "$DRY_RUN" = false ]; then
     | jq -c 'add // []' 2>/dev/null)" || MJSON=""
 fi
 if [ "$CUR" != "unavailable" ] && [ -n "$MJSON" ] \
-  && jq -e --arg t "$CUR" '[.[]? | select(.author_association == "OWNER" or
+  && jq -e --arg cur "$CUR" --arg fp "$CUR_FP" '[.[]? | select(.author_association == "OWNER" or
     .author_association == "MEMBER" or .author_association == "COLLABORATOR")
-    | (.body // "") | gsub("\r"; "") | split("\n")[]
-    | capture("^<!-- pr-review-done: v1 tree=(?<t>[0-9a-f]{40}) important=[0-9]+ unanchored=[0-9]+ degraded=(?<d>[01]) -->$")?
-    | select(.d == "0") | .t] | any(.[]; . == $t)' <<< "$MJSON" >/dev/null 2>&1; then
+    | [(.body // "") | gsub("\r"; "") | split("\n")[]
+       | capture("^<!-- pr-review-done: v1 tree=(?<t>[0-9a-f]{40}) important=[0-9]+ unanchored=[0-9]+ degraded=(?<d>[01])( fp=(?<f>[0-9a-f]{40}))? -->$")?]
+    | last | select(. != null) | select((.t == $cur) or ($fp != "" and .f == $fp))]
+    | (length > 0) and (last.d == "0")' <<< "$MJSON" >/dev/null 2>&1; then
   DONE_TREE="$CUR"
 fi
 if [ "$DONE_TREE" != "none" ]; then

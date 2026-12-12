@@ -913,8 +913,8 @@ def test_snapshot_checks_maps_gh_exits(monkeypatch):
     assert run_with(OSError("gh missing")) is None
     got = run_with(P(0, '[{"name":"build","state":"SUCCESS","bucket":"pass"},'
                         '{"name":"lint","bucket":"fail"}]', ""))
-    assert got == [{"name": "build", "state": "SUCCESS", "bucket": "pass"},
-                   {"name": "lint", "state": "", "bucket": "fail"}]
+    assert got == [{"name": "build", "state": "SUCCESS", "bucket": "pass", "description": ""},
+                   {"name": "lint", "state": "", "bucket": "fail", "description": ""}]
 
 
 # --- exit-1 classification in the watchers ---

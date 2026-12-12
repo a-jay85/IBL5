@@ -78,6 +78,9 @@ case "$1 $2" in
       *update-branch*) rc=0; [ -f "$FIX/update-branch-rc" ] && rc="$(cat "$FIX/update-branch-rc")"
                        [ "$rc" = 0 ] && echo '{"message":"Updating pull request branch."}'; exit "$rc" ;;
       *protection*)    if [ -f "$FIX/protection.json" ]; then cat "$FIX/protection.json"; else echo '{"required_status_checks":{"contexts":["Tests and Analysis","E2E Tests","human-signoff"]}}'; fi ;;
+      *check-runs/*/annotations*) id="$(printf '%s' "$*" | sed -E 's#.*/check-runs/([0-9]+)/annotations.*#\1#')"
+                       if [ -f "$FIX/annotations-$id.rc" ]; then exit "$(cat "$FIX/annotations-$id.rc")"; fi
+                       if [ -f "$FIX/annotations-$id.json" ]; then cat "$FIX/annotations-$id.json"; else echo '[]'; fi ;;
       *check-runs*)    sha="$(printf '%s' "$*" | sed -E 's#.*/commits/([0-9a-f]+)/check-runs.*#\1#')"
                        if [ -f "$FIX/checks-$sha.json" ]; then cat "$FIX/checks-$sha.json"; else echo '{"check_runs":[]}'; fi ;;
       *git/commits/*)  sha="$(printf '%s' "$*" | sed -E 's#.*/git/commits/([0-9a-f]+).*#\1#')"
@@ -1308,6 +1311,65 @@ assert_match  "K1 visual none"               '^visual: none$' "$OUT"
 assert_match  "K1 live-run none"             '^live-run: none$' "$OUT"
 assert_match  "K1 worktree none"             '^worktree: none$' "$OUT"
 assert_match  "K1 threads zero"              '^threads: 0$' "$OUT"
+
+# KV: --card keeps only Pages links built for the current head
+k_fixture 361
+H40="$(printf '%040d' 361)"; A40="$(printf 'a%.0s' $(seq 1 40))"; B40="$(printf 'b%.0s' $(seq 1 40))"
+C40="$(printf 'c%.0s' $(seq 1 40))"; D40="$(printf 'd%.0s' $(seq 1 40))"; E40="$(printf 'e%.0s' $(seq 1 40))"
+PAGES='https://a-jay85.github.io/IBL5'
+jq -n --arg b "gallery $PAGES/$A40/visual-review/ stale $PAGES/$B40/visual-review/ gone $PAGES/$C40/visual-review/ shots $PAGES/$H40/visual-review/agent-shots/a.png path $PAGES/pr-361/index.html" \
+    '[{author_association: "NONE", body: $b}]' > "$FIX/comments-361.json"
+printf '{"sha":"%s","parents":[{"sha":"%s"},{"sha":"%s"}]}\n' "$A40" "$D40" "$H40" > "$FIX/gitcommit-$A40.json"
+printf '{"sha":"%s","parents":[{"sha":"%s"},{"sha":"%s"}]}\n' "$B40" "$D40" "$E40" > "$FIX/gitcommit-$B40.json"
+run_triage "$FIX" --card 361
+KV_VISUAL="$(grep '^visual:' <<< "$OUT")"
+assert_absent "KV1 stale merge key dropped"          'bbbbbbbbbb' "$KV_VISUAL"
+assert_absent "KV2 unresolvable key dropped"         'cccccccccc' "$KV_VISUAL"
+assert_match  "KV3 fresh merge key kept"             "^visual: .*IBL5/a{40}/visual-review/" "$KV_VISUAL"
+assert_match  "KV4 head key kept"                    "IBL5/${H40}/visual-review/agent-shots/a.png" "$KV_VISUAL"
+assert_match  "KV4 SHA-free link kept"               'IBL5/pr-361/index.html' "$KV_VISUAL"
+
+# KU: --card prints the human-signoff UI verdict from the check-run annotation
+# ku_fixture <n> <status> <conclusion> [message] — human-signoff run id 9<n> with one annotation
+ku_fixture() {
+    local n="$1" status="$2" concl="$3" msg="${4-}" id="9$1"
+    k_fixture "$n"
+    jq -n --argjson id "$id" --arg st "$status" --arg c "$concl" \
+        '{check_runs: [{id: $id, name: "human-signoff", status: $st, conclusion: (if $c == "null" then null else $c end),
+          started_at: "2026-12-11T00:00:00Z", completed_at: "2026-12-11T00:01:00Z"}], total_count: 1}' \
+        > "$FIX/checks-$(printf '%040d' "$n").json"
+    if [ -n "$msg" ]; then
+        jq -n --arg m "$msg" '[{title: "Human sign-off required", message: $m}]' > "$FIX/annotations-$id.json"
+    fi
+}
+ku_fixture 371 completed failure 'This PR changes the UI (vr-missing) and must be manually inspected'
+run_triage "$FIX" --card 371
+assert_match  "KU1 vr-missing read from annotation"  '^ui-verdict: vr-missing$' "$OUT"
+ku_fixture 372 completed failure 'This PR changes the UI (ui-vr) and must be manually inspected'
+run_triage "$FIX" --card 372
+assert_match  "KU2 ui-vr read from annotation"       '^ui-verdict: ui-vr$' "$OUT"
+ku_fixture 373 completed failure "This PR's base ref lacks the classifier, so human-signoff cannot judge this PR"
+run_triage "$FIX" --card 373
+assert_match  "KU3 verdict-free annotation is unreadable" '^ui-verdict: unreadable$' "$OUT"
+ku_fixture 374 completed failure 'This PR changes the UI (vr-missingx) and must be manually inspected'
+run_triage "$FIX" --card 374
+assert_match  "KU4 near-miss verdict is unreadable"  '^ui-verdict: unreadable$' "$OUT"
+ku_fixture 375 completed failure 'This PR changes the UI (ui-vr) and must be manually inspected'
+echo 1 > "$FIX/annotations-9375.rc"
+run_triage "$FIX" --card 375
+assert_match  "KU5 annotation fetch failure is unreadable" '^ui-verdict: unreadable$' "$OUT"
+assert_status "KU5 exit 0" 0 "$ST"
+ku_fixture 376 completed success
+run_triage "$FIX" --card 376
+assert_match  "KU6 passing sign-off prints none"     '^ui-verdict: none$' "$OUT"
+assert_absent "KU6 no annotations fetch"             'check-runs/[0-9]+/annotations' "$(cat "$FIX/calls.log")"
+ku_fixture 377 in_progress null
+jq -n '{check_runs: [{id: 9901, name: "human-signoff", status: "completed", conclusion: "failure", started_at: "2026-12-10T00:00:00Z"},
+       {id: 9902, name: "human-signoff", status: "in_progress", conclusion: null, started_at: "2026-12-11T00:00:00Z"}], total_count: 2}' \
+    > "$FIX/checks-$(printf '%040d' 377).json"
+printf '%s\n' '[{"message":"This PR changes the UI (ui-vr) and must be manually inspected"}]' > "$FIX/annotations-9901.json"
+run_triage "$FIX" --card 377
+assert_match  "KU7 newest run still running prints none" '^ui-verdict: none$' "$OUT"
 
 # K2: sticky banner prints with the reviewed tree
 k_fixture 302

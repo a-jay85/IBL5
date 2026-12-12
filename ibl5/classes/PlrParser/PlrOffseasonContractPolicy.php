@@ -67,7 +67,7 @@ final class PlrOffseasonContractPolicy
     /** ibl_plr_snapshots.snapshot_phase for the roster copy taken when the phase is set to Free Agency. */
     public const PRE_FA_SNAPSHOT_PHASE = 'offseason-prefa';
 
-    /** Last team-block ordinal: team t owns (t-1)*30+1 .. t*30, 28 teams. Above it is the FA area. */
+    /** Last team-block ordinal: team t owns (t-1)*30+1 .. t*30, 32 teams. Above it is the FA area. */
     public const LAST_TEAM_ORDINAL = 960;
 
     /**

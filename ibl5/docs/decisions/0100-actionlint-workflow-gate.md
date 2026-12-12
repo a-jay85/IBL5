@@ -33,6 +33,10 @@ Every workflow and local composite action is validated by **actionlint**, run th
 - Negative: Local runs need `actionlint` and `shellcheck` installed; the script prints the install command for macOS and Ubuntu rather than failing opaquely.
 - Negative: A handful of correct `${{ }}`-in-`[ ]` comparisons carry an inline `# shellcheck disable=SC2170`, which is noise at those sites — accepted to keep SC2170 live everywhere else.
 
+## Addendum (2026-12-11): job folded into Static guards
+
+ADR-0186 dropped the `workflows` path filter, so actionlint now runs on every pull request. `bin/lint-workflows` now runs as the `Lint workflows` step of the `static-guards` job in `.github/workflows/tests.yml`, and that job sits in the `gate` `needs:` list. The pin, the mandatory shellcheck pass and the single-sourced shell policy are unchanged.
+
 ## Lineage
 
 Follows the **ADR-0079** pattern: install a pinned upstream checker, wrap the invocation so local and CI cannot drift, and wire the `--check`-style guard into the `gate` aggregator rather than adding a new branch-protection context.

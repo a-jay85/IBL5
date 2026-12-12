@@ -50,18 +50,30 @@ REPO_SLUG="${REPO_SLUG:-a-jay85/IBL5}"
 # contexts, never check-runs.
 PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 
-# pr_manual_testing_clearance <body>
+# _pr_mt_ticked_rows <content>: count of harness-shaped ticked rows
+# (`- [x] **<id>** ...`, column 0) outside ``` / ~~~ fences.
+_pr_mt_ticked_rows() {
+    printf '%s\n' "$1" | awk '
+        /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
+        fence { next }
+        /^- \[x\] \*\*[^*]+\*\*/ { n++ }
+        END { print n + 0 }'
+}
+
+# pr_manual_testing_clearance <body> [changed_files]
 #   The fail-closed positive-clearance axis (Phase 6.5 condition (1), mechanized).
 #   Echoes exactly one of:
-#     CLEARED  — a `## Manual Testing` section exists AND its body matches
-#                `No manual testing needed` (case-insensitive). This is the
-#                positive "post-plan evaluated and cleared this" signal.
-#     HELD     — a `## Manual Testing` section exists but is NOT the sentinel
-#                (it carries real manual rows) -> a human must review. Also HELD
-#                when the section carries an UNCHECKED `- [ ]` row even if the
-#                sentinel is also present (the row outranks it); and when the
-#                sentinel names an explicit type whose matching file is absent
-#                from <changed_files> (AND semantics, see tail-clause).
+#     CLEARED  — a `## Manual Testing` section exists, carries no unchecked box,
+#                and holds either at least one unfenced `- [x] **<id>**` row or
+#                the sentinel `No manual testing needed` (case-insensitive; the
+#                tail clause must permit it). This is the positive "post-plan
+#                evaluated and cleared this" signal.
+#     HELD     — any unchecked `- [ ]` box anywhere in the section (it outranks
+#                both the ticked rows and the sentinel); a section with neither
+#                a ticked row nor the sentinel; and a sentinel whose tail names
+#                an explicit type whose matching file is absent from
+#                <changed_files> (AND semantics, see tail-clause) when no row
+#                is ticked.
 #     UNKNOWN  — there is NO `## Manual Testing` section at all (a hand-made PR,
 #                or one post-plan never processed) -> NOT auto-armable.
 #   The sentinel prefix `No manual testing needed` covers both the template-
@@ -69,7 +81,27 @@ PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 #   old wording ("...unit and E2E tests"); the tail-clause check (second param)
 #   uses AND semantics: each named type must have a matching file; any absent
 #   type holds. Type-agnostic wording ("automated tests") always clears.
+#   Only the first word is printed; `_pr_mt_classify` also carries the cause
+#   (`HELD unchecked|no-rows|tail-clause`) for pr_manual_testing_hold_reason.
 pr_manual_testing_clearance() {
+    local verdict
+    verdict="$(_pr_mt_classify "$@")"
+    echo "${verdict%% *}"
+}
+
+# pr_manual_testing_hold_reason <body> [changed_files]
+#   Echoes one line naming why pr_manual_testing_clearance says HELD, and
+#   nothing for CLEARED or UNKNOWN. Both read _pr_mt_classify, so they agree.
+pr_manual_testing_hold_reason() {
+    case "$(_pr_mt_classify "$@")" in
+        "HELD unchecked")   echo "manual-testing rows unticked" ;;
+        "HELD no-rows")     echo "manual-testing section has no sentinel and no ticked rows" ;;
+        "HELD tail-clause") echo "manual-testing sentinel names a test type the diff lacks" ;;
+    esac
+    return 0
+}
+
+_pr_mt_classify() {
     local body="$1"
     local changed_files="${2:-}"
     local section content sentinel_line tail
@@ -95,11 +127,20 @@ pr_manual_testing_clearance() {
     # PRs. bin/check-pr-manual-testing's shape regex conflates the two on
     # purpose (both shapes are well-formed); this clearance axis must not.
     if grep -qE '^[[:space:]]*- \[ \]' <<< "$content"; then
-        echo "HELD"
+        echo "HELD unchecked"
+        return
+    fi
+    # All-ticked clear (backlog#2332; parity with armable.py all_rows_ticked).
+    # The guard above already returned on any unchecked box, fenced or not, so
+    # one unfenced harness-shaped ticked row clears with or without the
+    # sentinel. Bare `- [x] foo` bullets never count (unrelated ticked bullets
+    # appear in real bodies), and neither does a row inside a ``` or ~~~ fence.
+    if [ "$(_pr_mt_ticked_rows "$content")" -gt 0 ]; then
+        echo "CLEARED"
         return
     fi
     if ! grep -qiE '^[[:space:]]*No manual testing needed' <<< "$content"; then
-        echo "HELD"
+        echo "HELD no-rows"
         return
     fi
     # Sentinel found. Skip tail-clause check when no changed-file list provided.
@@ -131,7 +172,7 @@ pr_manual_testing_clearance() {
         fi
     fi
     if [ "$held" -eq 1 ]; then
-        echo "HELD"
+        echo "HELD tail-clause"
     else
         echo "CLEARED"
     fi

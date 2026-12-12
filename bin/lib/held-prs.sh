@@ -173,12 +173,13 @@ hp_check_reasons() {
     return 0
 }
 
-# hp_live_reasons <mss> <clearance> <holds> <check-runs-json>: live-state reasons.
+# hp_live_reasons <mss> <clearance> <holds> <check-runs-json> [<mt-reason>]: live-state reasons.
+# <mt-reason> is pr_manual_testing_hold_reason's line; a caller that omits it gets a generic line.
 # <holds> is pr-triage's space-separated HOLDS string ("-" when nothing fired).
 hp_live_reasons() {
     local tok
     if [ "$1" = "DIRTY" ]; then echo "merge conflict (DIRTY)"; fi
-    if [ "$2" = "HELD" ]; then echo "manual-testing rows unresolved"; fi
+    if [ "$2" = "HELD" ]; then echo "${5:-manual-testing held}"; fi
     hp_check_reasons <<< "$4"
     # shellcheck disable=SC2086  # deliberate word split of the HOLDS tokens
     for tok in $3; do

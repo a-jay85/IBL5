@@ -1,6 +1,6 @@
 ---
-description: PR body ## Manual Testing must match the plan's Verification Matrix — lazy-loaded on rule doc edits; governs PR authorship.
-last_verified: 2026-11-05
+description: PR body ## Manual Testing must match the plan's Verification Matrix, and how the clearance rule and tick audit read it — lazy-loaded on rule doc edits; governs PR authorship.
+last_verified: 2026-12-12
 paths: ".claude/rules/*.md"
 ---
 
@@ -23,6 +23,20 @@ Do NOT write "I clicked through the UI", "I checked the page loaded", or any oth
 first-person testing claim for a change that has no corresponding Matrix row. A fabricated
 claim in the PR body obscures the real coverage level from reviewers and from the post-plan
 audit trail.
+
+## Clearance and the tick audit
+
+`pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` and `manual_testing_verdict` in `tools/postplan-harness/harness/armable.py` return the same verdict, and both read every `## Manual Testing` window in the body. Any unchecked `- [ ]` box in the section holds the PR, even beside the sentinel. Otherwise the section clears when it carries the sentinel or at least one ticked `- [x] **<id>**` row outside a code fence. Bare `- [x]` bullets do not count. A section with neither stays held, and `bin/pr-triage --held` names which cause applies.
+
+The clearance reads only the body. A bot tick counts the same as an owner tick. To see when each row was ticked, read the PR body's edit history:
+
+```bash
+gh api graphql -F owner=a-jay85 -F repo=IBL5 -F pr=<number> -f query='
+query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){
+pullRequest(number:$pr){userContentEdits(first:100){nodes{editedAt editor{login} diff}}}}}'
+```
+
+Each node's `diff` shows the body change and `editedAt` shows when. The `editor.login` field cannot tell a bot tick from an owner tick: the harness edits the body under the owner's account, so every edit shows `a-jay85`. To find the harness's ticks, match `editedAt` against the `phase6.7: rows=N ticked=N` line in that run's log, `/tmp/post-plan-now-<slug>-<timestamp>.log`. An edit with no matching run is an owner tick.
 
 ## What triggered this rule
 

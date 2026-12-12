@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +10,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.adapters.gitad import LiveGit
 from harness.armable import (ArmInputs, SENTINEL_RE, dep_numbers, evaluate, ui_hold,
-                             manual_testing_clearance, all_rows_ticked)
+                             manual_testing_clearance, all_rows_ticked,
+                             manual_testing_verdict)
 from harness.classify import _neutralize_checkboxes
 from harness.classify import classify, GOLDEN_PATH as CLS_GOLDEN_PATH, JSB_CAPTURE_PREFIX
 from harness.manual_rows import ManualRow, _assert_no_sentinel, render_rows
@@ -105,8 +107,7 @@ def test_ui_paths_absent_falls_back_to_classification_files():
 
 
 BODY_E2E_CLAIM = ("## Summary\nx\n\n## Manual Testing\n\n"
-                  "No manual testing needed — covered by e2e tests\n"
-                  "- [ ] eyeball the trade page\n")
+                  "No manual testing needed — covered by e2e tests\n")
 SPEC_OLD = "ibl5/tests/e2e/trades/submit-trade.spec.ts"
 SPEC_NEW = "ibl5/docs/submit-trade-notes.md"
 
@@ -493,7 +494,7 @@ _BODY_BARE_BULLET = "## Manual Testing\n\n- [x] bin/test-foo - all cases PASS\n"
 
 def test_all_ticked_characterization():
     """manual_testing_clearance returns HELD for an all-ticked harness body (no sentinel),
-    but evaluate() does NOT block condition (1) — the ticked_clear path clears it."""
+    but evaluate() does NOT block condition (1) — manual_testing_verdict clears it."""
     assert manual_testing_clearance(_BODY_ALL_TICKED) == "HELD"
     result = evaluate(inputs(pr_body=_BODY_ALL_TICKED))
     cond1 = next(c for c in result.conditions if c.number == 1)
@@ -564,6 +565,96 @@ def test_narrow_row_shape():
     cond1 = next(c for c in evaluate(inputs(pr_body=neutralized)).conditions
                  if c.number == 1)
     assert cond1.blocked
+
+
+@pytest.mark.parametrize("body,ticked", [
+    ("## Summary\n\n- [x] **Row 1** — x\n", False),
+    ("## Manual Testing\n\nRan it locally.\n", False),
+    ("## Manual Testing\n\n- [x] ran bin/test-foo\n", False),
+    ("## Manual Testing\n\n- [X] **Row 1** — x\n", False),
+    ("## Manual Testing\n\n  - [x] **Row 1** — x\n", False),
+    ("## Manual Testing\n\n- [x] **Row 1 — x\n", False),
+    ("## Manual Testing\n\n- [x] **Row 1** — x\n- [x] **Row 2** — y\n", True),
+], ids=["no-heading", "prose", "bare-bullet", "upper-X", "indented", "unclosed-bold", "all-ticked"])
+def test_all_rows_ticked_characterization(body, ticked):
+    """backlog#2332: shapes whose all_rows_ticked result must not move."""
+    assert all_rows_ticked(body) is ticked
+
+
+def test_unchecked_row_outranks_sentinel_py():
+    """backlog#2332: a sentinel plus an unchecked row holds, as in the shell twin."""
+    body = ("## Manual Testing\n\nNo manual testing needed - covered by automated tests.\n\n"
+            "- [x] **Row 1** — a\n- [ ] **Row 2** — b\n")
+    assert manual_testing_clearance(body) == "HELD"
+    assert manual_testing_verdict(body) == "HELD"
+
+
+def test_bare_unchecked_blocks_all_ticked():
+    body = "## Manual Testing\n\n- [x] **Row 1** — x\n- [ ] eyeball the page\n"
+    assert all_rows_ticked(body) is False
+
+
+def test_fenced_rows_do_not_count():
+    fenced = "## Manual Testing\n\n```\n- [x] **Row 1** — example\n```\n"
+    assert all_rows_ticked(fenced) is False
+    with_real = fenced + "\n- [x] **Row 2** — real\n"
+    assert all_rows_ticked(with_real) is True
+
+
+def test_tail_clause_all_ticked_clears():
+    sentinel = "No manual testing needed - covered by e2e tests.\n"
+    with_row = f"## Manual Testing\n\n{sentinel}\n- [x] **Row 1** — x\n"
+    without_row = f"## Manual Testing\n\n{sentinel}"
+    assert manual_testing_verdict(with_row, ["bin/foo.sh"]) == "CLEARED"
+    assert manual_testing_verdict(without_row, ["bin/foo.sh"]) == "HELD"
+
+
+_E2E_SENTINEL = "No manual testing needed - covered by e2e tests.\n"
+# Every body from bin/test-postplan-arm-conditions' backlog#2332 block, as (body, files).
+_PARITY_CORPUS = [
+    ("## Summary\n\n- [x] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\nRan it locally, looked fine.\n", ""),
+    ("## Manual Testing\n\nNone of these need manual testing.\n", ""),
+    ("## Manual Testing\n\n## Notes\nx\n", ""),
+    ("## Manual Testing\n\n- [x] ran bin/test-foo\n- [x] checked the log\n", ""),
+    ("## Manual Testing\n\n- [X] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n  - [x] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1 — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] eyeball the page\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n  - [ ] sub-step\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [ ] **Row 2** — example\n```\n", ""),
+    ("## Manual Testing\n\n```\n- [x] **Row 1** — example\n```\n", ""),
+    ("## Manual Testing\n\n~~~\n- [x] **Row 1** — example\n~~~\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n### Detail\n\n- [ ] **Row 2** — look\n", ""),
+    ("## Manual Testing\n\nRan it.\n\n## Notes\n\n- [x] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [x] **Row 9** — example\n```\n", ""),
+    ("## Manual Testing\n\n```\n- [x] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — executed\n", ""),
+    ("## Manual Testing\n\nNo manual testing needed - covered by automated tests.\n\n"
+     "- [x] **Row 1** — a\n- [ ] **Row 2** — b\n", ""),
+    ("## Manual Testing\n\n" + _E2E_SENTINEL, "bin/foo.sh"),
+    ("## Manual Testing\n\n" + _E2E_SENTINEL + "\n- [x] **Row 1** — run bin/test-foo\n", "bin/foo.sh"),
+    # Two `## Manual Testing` headings: the shell sed range reads both windows.
+    ("## Manual Testing\n\nRan it.\n\n## Notes\n\nx\n\n"
+     "## Manual Testing\n\n- [x] **Row 2** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n## Notes\n\nx\n\n"
+     "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
+    # Second heading right after the first: it closes the first window, so its
+    # own content sits outside every window.
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
+     "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
+]
+
+
+@pytest.mark.parametrize("body,files", _PARITY_CORPUS, ids=range(len(_PARITY_CORPUS)))
+def test_manual_testing_verdict_shell_parity(body, files):
+    """The Python condition (1) verdict equals the shell twin on every edge body."""
+    pr_armable = Path(__file__).resolve().parents[3] / "bin" / "lib" / "pr-armable.sh"
+    out = subprocess.run(
+        ["bash", "-c", 'source "$0"; pr_manual_testing_clearance "$1" "$2"',
+         str(pr_armable), body, files],
+        capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == manual_testing_verdict(body, files.split() if files else ())
 
 
 def test_feat_pr_with_clean_remediation_loop_still_holds():

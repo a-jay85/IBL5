@@ -13,7 +13,8 @@ import type { Page, APIRequestContext } from '@playwright/test';
  * NOT affect button rendering — use DB-level setState.
  *
  * The script streams progressive HTML (flush() after each step), so we wait for the
- * full `load` event before returning.
+ * script's POST response and then for its body to finish streaming. A load wait
+ * raced with the click resolves against the already-loaded LCP page.
  */
 export async function runUpdater(
   page: Page,
@@ -24,10 +25,14 @@ export async function runUpdater(
       ? 'modules.php?name=LeagueControlPanel&league=olympics'
       : 'modules.php?name=LeagueControlPanel';
   await page.goto(path);
-  await Promise.all([
-    page.waitForLoadState('load'),
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (r) => r.url().includes('updateAllTheThings.php') && r.request().method() === 'POST',
+    ),
     page.getByRole('button', { name: 'Update All The Things' }).click(),
   ]);
+  const streamError = await response.finished();
+  if (streamError) throw streamError;
 }
 
 /**

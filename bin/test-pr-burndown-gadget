@@ -760,19 +760,19 @@ mem_card() {
 
 case_same_head_pick_refused() {
     mem_card 4701 "  pick $SAME_SHA Merge it"
-    rejects_judgment samepick 'already picked on this commit' "$(pick_entry 4701 true 1 "$SHOTS")"
+    rejects_judgment samepick 'already picked on this commit' "$(pick_entry 4701 true 1 "$SHOTS, $MEDIA")"
 }
 
 case_short_head_matches_full_sha() {
     mem_card 4702 "  pick $SAME_SHA Merge it"
     [ "${#HEAD_TOK}" = 7 ] || { echo "card head token is ${#HEAD_TOK} chars, want 7"; return 1; }
-    rejects_judgment shortpick 'already picked on this commit' "$(pick_entry 4702 true 1 "$SHOTS")"
+    rejects_judgment shortpick 'already picked on this commit' "$(pick_entry 4702 true 1 "$SHOTS, $MEDIA")"
 }
 
 case_newer_head_pick_shown() {
     local doc
     mem_card 4703 "  pick $OLD_SHA Merge it"
-    renders_judgment oldpick "$(pick_entry 4703 true 1 "$SHOTS")" || return 1
+    renders_judgment oldpick "$(pick_entry 4703 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/oldpick.html")"
     has 'You picked &quot;Merge it&quot; on an older commit' "$doc" "older pick line" || return 1
     lacks "$OLD_SHA" "$doc" "older sha" || return 1
@@ -781,13 +781,13 @@ case_newer_head_pick_shown() {
 
 case_same_head_complaint_refused() {
     mem_card 4704 "  complaint $SAME_SHA no difference in the demo"
-    rejects_judgment samecomplaint 'already complained on this commit' "$(pick_entry 4704 true 1 "$SHOTS")"
+    rejects_judgment samecomplaint 'already complained on this commit' "$(pick_entry 4704 true 1 "$SHOTS, $MEDIA")"
 }
 
 case_complaint_cleared_by_pick_on_other_commit() {
     local doc
     mem_card 4705 "  complaint $OLD_SHA no difference in the demo" "  pick $OTHER_SHA Merge it"
-    renders_judgment clearedcomplaint "$(pick_entry 4705 true 1 "$SHOTS")" || return 1
+    renders_judgment clearedcomplaint "$(pick_entry 4705 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/clearedcomplaint.html")"
     lacks 'It stays open' "$doc" "closed complaint"
 }
@@ -795,7 +795,7 @@ case_complaint_cleared_by_pick_on_other_commit() {
 case_pick_on_same_commit_keeps_complaint() {
     local doc
     mem_card 4706 "  complaint $OLD_SHA no difference in the demo" "  pick $OLD_SHA Merge it"
-    renders_judgment keptcomplaint "$(pick_entry 4706 true 1 "$SHOTS")" || return 1
+    renders_judgment keptcomplaint "$(pick_entry 4706 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/keptcomplaint.html")"
     has 'It stays open' "$doc" "open complaint"
 }
@@ -807,13 +807,13 @@ case_bot_row_same_head_pick_passes() {
 
 case_memory_near_miss_ignored() {
     mem_card 4708 "  picks $SAME_SHA x" "  pick ${SAME_SHA:0:39} x" "pick $SAME_SHA x"
-    renders_judgment nearmemory "$(pick_entry 4708 true 1 "$SHOTS")"
+    renders_judgment nearmemory "$(pick_entry 4708 true 1 "$SHOTS, $MEDIA")"
 }
 
 case_memory_text_html_escaped() {
     local doc
     mem_card 4709 "  pick $OLD_SHA <b>x</b>"
-    renders_judgment escmemory "$(pick_entry 4709 true 1 "$SHOTS")" || return 1
+    renders_judgment escmemory "$(pick_entry 4709 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/escmemory.html")"
     has '&lt;b&gt;x&lt;/b&gt;' "$doc" "escaped text" || return 1
     lacks '<b>x</b>' "$doc" "raw text"
@@ -821,12 +821,12 @@ case_memory_text_html_escaped() {
 
 case_card_without_memory_line_renders() {
     mem_card 4710
-    renders_judgment nomemory "$(pick_entry 4710 true 1 "$SHOTS")"
+    renders_judgment nomemory "$(pick_entry 4710 true 1 "$SHOTS, $MEDIA")"
 }
 
 case_ask_again_same_head_pick_passes() {
     mem_card 4711 "  pick $SAME_SHA Merge it" "  complaint $SAME_SHA card wording is wrong"
-    renders_judgment askagain "$(pick_entry 4711 true 1 "$SHOTS, \"ask_again\": true")"
+    renders_judgment askagain "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true")"
 }
 
 case_ask_again_needs_owner_call() {
@@ -844,7 +844,7 @@ case_ask_again_must_be_bool() {
 case_heads_file_names_card_head() {
     local dir="$TMP/heads" got
     mkdir -p "$dir"
-    write_judgment "$TMP/heads.json.in" "$(pick_entry 4643 true 1 "$SHOTS")"
+    write_judgment "$TMP/heads.json.in" "$(pick_entry 4643 true 1 "$SHOTS, $MEDIA")"
     run_gadget "$FIX" "$TMP/heads.json.in" "$dir/page.html" >/dev/null 2>&1 || { echo "render failed"; return 1; }
     got="$(jq -r '."4643" // empty' "$dir/heads.json")" || return 1
     [ "$got" = "$HEAD_TOK" ] || { echo "heads.json 4643 = '$got', want '$HEAD_TOK'"; return 1; }

@@ -812,6 +812,20 @@ expect_clearance "(1) ticked row + fenced ticked example → CLEARED" "CLEARED" 
 expect_clearance "(1) ticked row after an unclosed fence → HELD" "HELD" \
     "$(printf '## Manual Testing\n\n```\n- [x] **Row 1** — run bin/test-foo\n')"
 
+# PR #4701 review: window edges that used to hide an unchecked box behind a ticked row.
+expect_clearance "(1) second Manual Testing heading right after the first → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n## Manual Testing\n\n- [ ] **Row 2** - look\n')"
+expect_clearance "(1) fenced Manual Testing example in Summary above the real section → HELD" "HELD" \
+    "$(printf '## Summary\n\n```\n## Manual Testing\n- [x] **Row 9** — example\n```\n\n## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] **Row 2** - look\n')"
+expect_clearance "(1) fenced ## line inside the section does not close it → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```bash\n## rerun by hand\nbin/test-foo\n```\n\n- [ ] **Row 2** - eyeball\n')"
+expect_clearance "(1) unfenced ## Notes after a closed fence still closes the window → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n## Notes\n\n- [ ] later idea\n')"
+for _marker in '* [ ]' '+ [ ]' '1. [ ]' '1) [ ]' '-  [ ]'; do
+    expect_clearance "(1) ticked row + '$_marker' open box → HELD" "HELD" \
+        "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n%s look\n' "$_marker")"
+done
+
 # backlog#2332: the shell ticked-row shape must stay the harness's ROW_CHECKBOX_RE
 # restricted to `x`. A wider shape (any `- [x]`) would clear unrelated bullets.
 if grep -qF '/^- \[x\] \*\*[^*]+\*\*/' "$REPO_ROOT/bin/lib/pr-armable.sh" \

@@ -609,6 +609,23 @@ def test_tail_clause_all_ticked_clears():
     assert manual_testing_verdict(without_row, ["bin/foo.sh"]) == "HELD"
 
 
+# PR #4701 review: window edges that used to hide an open box behind a ticked row.
+_WINDOW_EDGE_HELD = [
+    # PR #4701 review: a second heading right after the first opens its own window.
+    "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
+    "## Manual Testing\n\n- [ ] **Row 2** - look\n",
+    # A fenced `## Manual Testing` example in Summary opens no window.
+    "## Summary\n\n```\n## Manual Testing\n- [x] **Row 9** — example\n```\n\n"
+    "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] **Row 2** - look\n",
+    # A fenced `## ` line does not close the section.
+    "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n"
+    "```bash\n## rerun by hand\nbin/test-foo\n```\n\n- [ ] **Row 2** - eyeball\n",
+] + [
+    # Every list marker GitHub renders as an open task box.
+    f"## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n{m} look\n"
+    for m in ("* [ ]", "+ [ ]", "1. [ ]", "1) [ ]", "-  [ ]")
+]
+
 _E2E_SENTINEL = "No manual testing needed - covered by e2e tests.\n"
 # Every body from bin/test-postplan-arm-conditions' backlog#2332 block, as (body, files).
 _PARITY_CORPUS = [
@@ -639,11 +656,28 @@ _PARITY_CORPUS = [
      "## Manual Testing\n\n- [x] **Row 2** — run bin/test-foo\n", ""),
     ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n## Notes\n\nx\n\n"
      "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
-    # Second heading right after the first: it closes the first window, so its
-    # own content sits outside every window.
+    # Second heading right after the first: it opens its own window, so its
+    # unchecked row holds (PR #4701 review).
     ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
      "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
+] + [(b, "") for b in _WINDOW_EDGE_HELD] + [
+    # An unfenced `## Notes` after a closed fence still closes the window.
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n"
+     "## Notes\n\n- [ ] later idea\n", ""),
 ]
+
+
+@pytest.mark.parametrize("body", _WINDOW_EDGE_HELD, ids=range(len(_WINDOW_EDGE_HELD)))
+def test_window_edges_hold(body):
+    """PR #4701 review: none of these hides an open box behind a ticked row."""
+    assert manual_testing_verdict(body) == "HELD"
+    assert all_rows_ticked(body) is False
+
+
+def test_unfenced_heading_after_fence_still_closes_window():
+    body = ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n"
+            "## Notes\n\n- [ ] later idea\n")
+    assert manual_testing_verdict(body) == "CLEARED"
 
 
 @pytest.mark.parametrize("body,files", _PARITY_CORPUS, ids=range(len(_PARITY_CORPUS)))

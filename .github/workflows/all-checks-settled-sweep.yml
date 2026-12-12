@@ -44,6 +44,7 @@ jobs:
       - name: Sweep stale pending statuses
         env:
           GH_TOKEN: ${{ github.token }}
+          MASTER_RED_BRAKE: ${{ vars.MASTER_RED_BRAKE }}
         run: bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --sweep-stale-minutes=15
       # Master-red 4-hour alert (bin/master-red-watch --sweep). Markers in the
       # Actions cache keep each alert to one post; no new permission scope.

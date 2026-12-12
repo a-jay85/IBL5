@@ -93,7 +93,7 @@ write_card "$FIX" 4242 \
     threads=$'2 (100-thread page cap hit; list may be incomplete)\n  bin/alpha:3 claude: First open comment\n  bin/beta:9 claude: Second open comment' \
     live='com.ibl5.post-plan-fleet-4242'
 write_card "$FIX" 4243 door='one-way' \
-    verdict='NOT READY — 2026-11-27 10:00 UTC · auto-merge held (reviewed tree a9c6f71)'
+    verdict='READY — 2026-11-27 10:00 UTC · auto-merge held (reviewed tree a9c6f71)'
 : > "$FIX/card-4244.txt"
 echo 1 > "$FIX/card-4244.rc"
 write_card "$FIX" 4245 ci='unknown (fetch failed)' live='com.ibl5.post-plan-fleet-4245'
@@ -116,11 +116,20 @@ VIS_GALLERY='https://a-jay85.github.io/IBL5/pr-4642/index.html#smoke/league-cont
 VIS_PNG='https://a-jay85.github.io/IBL5/pr-4642/league-control-panel.png'
 VIS_MERGE='https://a-jay85.github.io/IBL5/5f0e9d1c2b3a49586776a5b4c3d2e1f0a9b8c7d6/visual-review/'
 VIS_STALE='https://a-jay85.github.io/IBL5/14787f26c0ffee0000000000000000000000beef/visual-review/'
+# fake_png <file> <width> <height>: a PNG header, all the size check reads.
+fake_png() {
+    python3 -I -c 'import sys,struct; open(sys.argv[1],"wb").write(b"\x89PNG\r\n\x1a\n"+b"\0\0\0\rIHDR"+struct.pack(">II",int(sys.argv[2]),int(sys.argv[3])))' "$@"
+}
+fake_png "$TMP/close.png" 1400 700
+fake_png "$TMP/huge.png" 2560 1600
+printf 'x' > "$TMP/load.mp4"
+MEDIA="\"media\": [{\"path\": \"$TMP/close.png\", \"caption\": \"Today on top, new below\"}]"
 SHOTS="\"screenshots\": {\"$VIS_GALLERY\": \"Gallery view of the league control panel\", \"$VIS_PNG\": \"League control panel with the new Pick button\"}"
 write_card "$FIX" 4642 \
     ci='pass=30 fail=4 pending=0 real-failures: All checks settled, E2E Tests, Visual Regression | owner-gates: human-signoff (fail)' \
     verdict='none' visual="visual: $VIS_GALLERY $VIS_PNG" \
     failing='failing-tests: E2E Tests: login redirect works ;; Visual Regression: no report'
+write_card "$FIX" 4639 visual="visual: $VIS_GALLERY $VIS_PNG"  # no sign-off wait, so no close-up is needed
 write_card "$FIX" 4643 \
     ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)' \
     visual="visual: $VIS_GALLERY $VIS_PNG"
@@ -171,7 +180,7 @@ JUDGMENT="$TMP/judgment.json"
 write_judgment "$JUDGMENT" \
     "$(call_entry 4241 'Green fix' 'Merge it')" \
     "$(bot_entry 4242)" \
-    "$(call_entry 4243 'Column drop' 'Merge or hold' '"not_ready_needs_you": true, "notes": {"easy_undo": "Drops a column"}')" \
+    "$(call_entry 4243 'Column drop' 'Merge or hold' '"notes": {"easy_undo": "Drops a column"}')" \
     "$(bot_entry 4244)" \
     "$(bot_entry 4245)" \
     "$(bot_entry 4246)" \
@@ -179,7 +188,7 @@ write_judgment "$JUDGMENT" \
     "$(call_entry 4248 'Behind flagged' 'Merge it' '"conflict_needs_you": true')" \
     "$(call_entry 4249 'Stale evidence' 'Rerun review' '"risks": [{"risk": "Old review", "evidence": "Reviewed at a9c6f71"}]')" \
     "$(call_entry 4250 '<script>alert(1)</script> a | b' 'Merge it')" \
-    "$(call_entry 4251 'Owner gate only' 'Sign off')" \
+    "$(call_entry 4251 'Owner gate only' 'Sign off' "${MEDIA/close.png/load.mp4}")" \
     "$(call_entry 4252 'Stale review' 'Wait for review')" \
     "$(call_entry 4253 'Near misses' 'checks 3 and 4, option (a)' '"why_next": "Cap fix 20261127 deadbeef a9c6f71"')" \
     "$(call_entry 4254 'Dirty unflagged' 'Merge it')" \
@@ -313,21 +322,13 @@ case_one_way_door_risky_note() {
     has 'Drops a column' "$undo" c-undo
 }
 
-case_not_ready_current_broken() {
-    local row bot
-    need_main || return 1
-    row="$(line_of pr 4243)" || return 1
-    bot="$(cell c-bot "$row")" || return 1
-    has '❌' "$bot" c-bot
-}
-
 # A NOT READY PR gets no card: the bot fixes it first, and the footer names it. It
-# holds for an owner_call entry (83) and for a held PR with no entry (84). The
-# not_ready_needs_you flag (85) shows the card, and a "none" verdict (86) still shows.
+# holds for an owner_call entry (83) and for a held PR with no entry (84). No field turns
+# it off (85, rejected). A "none" verdict (86) still shows.
 case_not_ready_left_to_bot() {
     local dir="$TMP/fix-notready" out="$TMP/out/notready.html" log doc n
     mkdir -p "$dir"
-    for n in 83 84 85; do
+    for n in 83 84; do
         write_card "$dir" "$n" title="Not ready $n" verdict='NOT READY — 1 finding (reviewed tree abc1234)'
     done
     # 83 also has a screenshot link. Its entry describes no screenshot, and a hidden row
@@ -335,28 +336,27 @@ case_not_ready_left_to_bot() {
     write_card "$dir" 83 title='Not ready 83' visual="visual: $VIS_PNG" \
         verdict='NOT READY — 1 finding (reviewed tree abc1234)'
     write_card "$dir" 86 title='No verdict' verdict='none'
+    write_card "$dir" 87 title="Old review 87" \
+        verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree abc1234; 2 newer commits)'
     cat > "$dir/held.txt" <<'HELD'
 PR#  URL  TITLE  REASONS
 #84  https://github.com/a-jay85/IBL5/pull/84  Not ready 84  post-plan held: bad
 HELD
     write_judgment "$TMP/notready.json" \
         "$(call_entry 83 'Not ready' 'Merge it')" \
-        "$(call_entry 85 'Not ready' 'Redesign it' '"not_ready_needs_you": true')" \
-        "$(call_entry 86 'No verdict' 'Merge it')"
+        "$(call_entry 86 'No verdict' 'Merge it')" \
+        "$(call_entry 87 'Old review' 'Merge it')"
     log="$(run_gadget "$dir" "$TMP/notready.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1
-    for n in 83 84; do
+    for n in 83 84 87; do
         lacks "id=\"pr-$n\"" "$doc" output || return 1
     done
-    for n in 85 86; do
-        has "id=\"pr-$n\"" "$doc" output || return 1
-    done
+    has 'id="pr-86"' "$doc" output || return 1
     has 'The bot review said NOT READY on #83, #84, so the bot fixes it first.' "$doc" output || return 1
-    has 'shown=2 hidden=2 fetch_failed=0' "$log" stdout || return 1
-    rejects_judgment notreadybool 'not_ready_needs_you: must be true or false' \
-        "$(call_entry 83 'Not ready' 'Merge it' '"not_ready_needs_you": 1')" || return 1
-    rejects_judgment notreadynocall 'not_ready_needs_you: needs owner_call: true' \
-        '{"number": 83, "owner_call": false, "not_ready_needs_you": true}'
+    has 'The bot review is older than the code on #87, so the bot reviews it again first.' "$doc" output || return 1
+    has 'shown=1 hidden=3 fetch_failed=0' "$log" stdout || return 1
+    rejects_judgment notreadyflag 'not_ready_needs_you' \
+        "$(call_entry 83 'Not ready' 'Merge it' '"not_ready_needs_you": true')"
 }
 
 # No card without live state: an unread PR (a failed fetch, or a card with a
@@ -591,7 +591,7 @@ HELD
     log="$(run_gadget "$dir" "$TMP/stuck.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1
     card="$(line_of card 77 "$doc")" || return 1
-    has 'human-signoff check failing' "$card" "77 card"
+    has 'It waits for your OK on how it looks' "$card" "77 card"
 }
 
 # G-S2: slim:held is a token, so the card shows the sticky's slim reason, or plain
@@ -652,11 +652,11 @@ case_replay_4642_merge_refused() {
 }
 
 case_merge_pick_passes_signoff_only() {
-    renders_judgment signoffonly "$(pick_entry 4643 true 1 "$SHOTS")"
+    renders_judgment signoffonly "$(pick_entry 4643 true 1 "$SHOTS, $MEDIA")"
 }
 
 case_non_merge_pick_passes_on_red() {
-    renders_judgment nonmerge "$(pick_entry 4642 true 2 "$SHOTS")"
+    renders_judgment nonmerge "$(pick_entry 4642 true 2 "$SHOTS, $MEDIA")"
 }
 
 case_options_require_merges() {
@@ -669,9 +669,52 @@ case_merges_must_be_bool() {
         '{"number": 4641, "owner_call": true, "title": "Replay", "call": "Pick one", "does": ["Changes one script"], "undo": "A revert restores it", "options": [{"label": "Merge", "does": "The bot merges it", "merges": "yes"}], "recommend": {"option": 1, "why": "Checks pass"}}'
 }
 
+case_visual_change_needs_media() {
+    rejects_judgment nomedia 'media: a visual change needs a close-up picture or video' \
+        "$(pick_entry 4643 true 1 "$SHOTS")"
+}
+
+case_no_picture_reason_shown() {
+    local doc
+    renders_judgment nopic "$(pick_entry 4251 true 1 '"no_picture": "It only changes the Discord bot"')" || return 1
+    doc="$(cat "$TMP/out/nopic.html")"
+    has 'No picture: It only changes the Discord bot' "$doc" "4251 card"
+}
+
+case_no_picture_refused_with_visuals() {
+    rejects_judgment nopicvis 'no_picture: the PR has pictures' \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"no_picture\": \"Nothing to see\"")"
+}
+
+case_media_too_big_refused() {
+    rejects_judgment hugemedia '2560x1600 is too big to compare' \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/huge.png\", \"caption\": \"Whole page\"}]")"
+}
+
+case_media_missing_file_refused() {
+    rejects_judgment gonemedia 'no file at that absolute path' \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/gone.png\", \"caption\": \"Gone\"}]")"
+}
+
+case_media_wrong_type_refused() {
+    rejects_judgment jpgmedia 'must end in .mp4, .png, .webm' \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/a.txt\", \"caption\": \"Text\"}]")"
+}
+
+case_media_shown_in_open_card() {
+    local doc
+    renders_judgment media "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/close.png\", \"caption\": \"Today on top\"}, {\"path\": \"$TMP/load.mp4\", \"caption\": \"Slow load\"}]")" || return 1
+    doc="$(cat "$TMP/out/media.html")"
+    has '<details open>' "$doc" "open card" || return 1
+    has '<img src="data:image/png;base64,' "$doc" "inline picture" || return 1
+    has '<video src="data:video/mp4;base64,' "$doc" "inline video" || return 1
+    # The full-page CI shot drops to a link once a close-up exists.
+    lacks "<img src=\"$VIS_PNG" "$doc" "CI screenshot"
+}
+
 case_screenshot_description_missing() {
     rejects_judgment shotmissing "screenshots: missing a description for $VIS_GALLERY" \
-        "$(pick_entry 4643 true 1 "\"screenshots\": {\"$VIS_PNG\": \"Control panel with the new button\"}")"
+        "$(pick_entry 4643 true 1 "\"screenshots\": {\"$VIS_PNG\": \"Control panel with the new button\"}, $MEDIA")"
 }
 
 case_screenshot_description_stale_key() {
@@ -681,7 +724,7 @@ case_screenshot_description_stale_key() {
 
 case_png_renders_inline_image() {
     local doc
-    renders_judgment shotpng "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    renders_judgment shotpng "$(pick_entry 4639 true 1 "$SHOTS")" || return 1
     doc="$(cat "$TMP/out/shotpng.html")"
     has "<img src=\"$VIS_PNG\" alt=\"League control panel with the new Pick button\"" "$doc" "png image" || return 1
     has 'loading="lazy"' "$doc" "lazy image"
@@ -689,7 +732,7 @@ case_png_renders_inline_image() {
 
 case_gallery_anchor_png_stays_link() {
     local doc
-    renders_judgment shotgallery "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    renders_judgment shotgallery "$(pick_entry 4643 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/shotgallery.html")"
     has "<a href=\"$VIS_GALLERY\">Screenshot 1</a>: Gallery view of the league control panel" "$doc" "gallery link" || return 1
     lacks "<img src=\"$VIS_GALLERY" "$doc" "gallery anchor"
@@ -697,7 +740,7 @@ case_gallery_anchor_png_stays_link() {
 
 case_ui_ready_not_bare_check() {
     local doc bot
-    renders_judgment uiready "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    renders_judgment uiready "$(pick_entry 4643 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/uiready.html")"
     bot="$(cell c-bot "$(line_of pr 4643 "$doc")")" || return 1
     has 'READY on code only' "$bot" "4643 bot cell" || return 1
@@ -714,7 +757,7 @@ case_non_ui_ready_stays_fine() {
 
 case_failing_tests_under_blockers() {
     local doc card
-    renders_judgment failtests "$(pick_entry 4642 true 2 "$SHOTS")" || return 1
+    renders_judgment failtests "$(pick_entry 4642 true 2 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/failtests.html")"
     card="$(line_of card 4642 "$doc")" || return 1
     has '❌ E2E Tests: login redirect works' "$card" "4642 card" || return 1
@@ -737,7 +780,7 @@ case_held_row_fix_first_renders() {
     # The reasons arrive joined by "; ". The gadget splits them into one item each,
     # so the joined text never reaches the card.
     lacks 'fix-first (PHPUnit); ' "$card" "4261 card" || return 1
-    has 'human-signoff check failing' "$card" "4261 card"
+    has 'It waits for your OK on how it looks' "$card" "4261 card"
 }
 
 case_judgment_rejects_unknown_key() {
@@ -900,12 +943,14 @@ case_vr_missing_goes_to_fix_pile() {
     doc="$(cat "$TMP/out/vrmissing.html")"
     lacks 'id="pr-4712"' "$doc" output || return 1
     has 'E2E has not posted a gallery yet for PR 4712, so the fix pile holds it.' "$doc" output || return 1
-    lacks '#4712' "$doc" output
+    lacks '#4712' "$doc" output || return 1
+    # The card is hidden, so an entry with no screenshot descriptions still renders.
+    renders_judgment vrmissing_noshots "$(pick_entry 4712 true 1)"
 }
 
 case_ui_vr_keeps_owner_cell() {
     local doc bot
-    renders_judgment uivr "$(pick_entry 4713 true 1 "$SHOTS")" || return 1
+    renders_judgment uivr "$(pick_entry 4713 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/uivr.html")"
     bot="$(cell c-bot "$(line_of pr 4713 "$doc")")" || return 1
     has 'READY on code only' "$bot" "4713 bot cell" || return 1
@@ -914,13 +959,13 @@ case_ui_vr_keeps_owner_cell() {
 
 case_unread_verdict_owner_note() {
     local doc bot
-    renders_judgment unreadv "$(pick_entry 4714 true 1 "$SHOTS")" || return 1
+    renders_judgment unreadv "$(pick_entry 4714 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/unreadv.html")"
     bot="$(cell c-bot "$(line_of pr 4714 "$doc")")" || return 1
     has 'READY on code only' "$bot" "4714 bot cell" || return 1
     has 'could not be read' "$bot" "4714 bot cell" || return 1
     # 4643 carries no ui-verdict line at all.
-    renders_judgment unreadv2 "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
+    renders_judgment unreadv2 "$(pick_entry 4643 true 1 "$SHOTS, $MEDIA")" || return 1
     doc="$(cat "$TMP/out/unreadv2.html")"
     bot="$(cell c-bot "$(line_of pr 4643 "$doc")")" || return 1
     has 'could not be read' "$bot" "4643 bot cell"
@@ -971,7 +1016,7 @@ case_skill_doc_matches_gadget() {
 CASES=(
     not_ready_left_to_bot
     green_row_all_fine bot_handled_row_hidden hidden_count_line one_way_door_risky_note
-    not_ready_current_broken fetch_failed_no_card fetch_failed_named_in_footer
+    fetch_failed_no_card fetch_failed_named_in_footer
     dirty_shows_conflict_behind_silent call_cell_has_no_reply_hint
     no_sha_in_visible_text
     stale_paren_stripped risk_evidence_own_line html_escapes_model_and_github_text word_headers_fixed_order
@@ -983,6 +1028,8 @@ CASES=(
     replay_4642_merge_refused merge_pick_passes_signoff_only non_merge_pick_passes_on_red
     options_require_merges merges_must_be_bool
     screenshot_description_missing screenshot_description_stale_key
+    visual_change_needs_media no_picture_reason_shown no_picture_refused_with_visuals media_too_big_refused media_missing_file_refused
+    media_wrong_type_refused media_shown_in_open_card
     png_renders_inline_image gallery_anchor_png_stays_link
     ui_ready_not_bare_check non_ui_ready_stays_fine failing_tests_under_blockers
     card_without_failing_tests_renders held_row_fix_first_renders

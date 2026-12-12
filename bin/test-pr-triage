@@ -81,6 +81,8 @@ case "$1 $2" in
       *check-runs/*/annotations*) id="$(printf '%s' "$*" | sed -E 's#.*/check-runs/([0-9]+)/annotations.*#\1#')"
                        if [ -f "$FIX/annotations-$id.rc" ]; then exit "$(cat "$FIX/annotations-$id.rc")"; fi
                        if [ -f "$FIX/annotations-$id.json" ]; then cat "$FIX/annotations-$id.json"; else echo '[]'; fi ;;
+      *check-runs*page=2*) sha="$(printf '%s' "$*" | sed -E 's#.*/commits/([0-9a-f]+)/check-runs.*#\1#')"
+                       if [ -f "$FIX/checks2-$sha.json" ]; then cat "$FIX/checks2-$sha.json"; else echo '{"check_runs":[]}'; fi ;;
       *check-runs*)    sha="$(printf '%s' "$*" | sed -E 's#.*/commits/([0-9a-f]+)/check-runs.*#\1#')"
                        if [ -f "$FIX/checks-$sha.json" ]; then cat "$FIX/checks-$sha.json"; else echo '{"check_runs":[]}'; fi ;;
       *git/commits/*)  sha="$(printf '%s' "$*" | sed -E 's#.*/git/commits/([0-9a-f]+).*#\1#')"
@@ -94,6 +96,8 @@ case "$1 $2" in
                        # --paginate --slurp shape: an array of REST pages.
                        if [ -f "$FIX/rest-files-$n.json" ]; then cat "$FIX/rest-files-$n.json"
                        else echo '[[{"filename":"ibl5/classes/Trade/TradeService.php","status":"modified"}]]'; fi ;;
+      *pulls/*/commits*) n="$(printf '%s' "$*" | sed -E 's#.*/pulls/([0-9]+)/commits.*#\1#')"
+                       if [ -f "$FIX/pr-commits-$n.json" ]; then cat "$FIX/pr-commits-$n.json"; else echo 'gh: HTTP 502' >&2; exit 1; fi ;;
       "api user")      if [ -f "$FIX/viewer.json" ]; then cat "$FIX/viewer.json"; else echo '{"login":"fixture-me"}'; fi ;;
       *issues/*/comments*) n="$(printf '%s' "$*" | sed -E 's#.*/issues/([0-9]+)/comments.*#\1#')"
                        if [ -f "$FIX/comments-rc-$n" ]; then echo 'gh: HTTP 502' >&2; exit "$(cat "$FIX/comments-rc-$n")"; fi
@@ -1371,6 +1375,19 @@ printf '%s\n' '[{"message":"This PR changes the UI (ui-vr) and must be manually 
 run_triage "$FIX" --card 377
 assert_match  "KU7 newest run still running prints none" '^ui-verdict: none$' "$OUT"
 
+# K1b: GitHub pages check runs by 100; a failure on page 2 still counts
+k_fixture 317
+jq -nc '{total_count: 2, check_runs: [{id: 1, name: "Tests and Analysis", status: "completed", conclusion: "success"}]}' \
+    > "$FIX/checks-$(printf '%040d' 317).json"
+jq -nc '{total_count: 2, check_runs: [{id: 2, name: "E2E Tests", status: "completed", conclusion: "failure"}]}' \
+    > "$FIX/checks2-$(printf '%040d' 317).json"
+run_triage "$FIX" --card 317
+assert_match  "K1b page 2 counted"           '^ci: pass=1 fail=1 pending=0 real-failures: E2E Tests \|' "$OUT"
+# A page 2 that adds nothing leaves the read short, so the card says unknown.
+rm "$FIX/checks2-$(printf '%040d' 317).json"
+run_triage "$FIX" --card 317
+assert_match  "K1b short read is unknown"    '^ci: unknown \(fetch failed\)$' "$OUT"
+
 # K2: sticky banner prints with the reviewed tree
 k_fixture 302
 k_sticky 302 "**Reviewed tree:** $KTREE_HEAD"
@@ -1408,6 +1425,23 @@ jq -n --arg o "**READY** — old · auto-merge armed
     > "$FIX/comments-306.json"
 run_triage "$FIX" --card 306
 assert_match  "K3d last trusted sticky wins" '^verdict: NOT READY — new · auto-merge held \(reviewed tree aaaaaaa\)$' "$OUT"
+
+# K3e: commits written after the verdict are counted. A rebased commit keeps its author
+# date, and a merge of master has two parents, so neither counts.
+k_fixture 341
+k_sticky 341 "**Reviewed tree:** $KTREE_OLD"
+jq '.[0].updated_at = "2026-11-03T01:00:00Z"' "$FIX/comments-341.json" > "$FIX/c.tmp" && mv "$FIX/c.tmp" "$FIX/comments-341.json"
+printf '%s' '[{"parents":[{}],"commit":{"author":{"date":"2026-11-02T00:00:00Z"},"committer":{"date":"2026-11-04T00:00:00Z"}}},
+ {"parents":[{},{}],"commit":{"author":{"date":"2026-11-05T00:00:00Z"}}}]' > "$FIX/pr-commits-341.json"
+run_triage "$FIX" --card 341
+assert_match  "K3e rebase and master merge are not newer" '\(reviewed tree bbbbbbb\)$' "$OUT"
+printf '%s' '[{"parents":[{}],"commit":{"author":{"date":"2026-11-04T00:00:00Z"}}}]' >> "$FIX/pr-commits-341.json"
+run_triage "$FIX" --card 341
+assert_match  "K3e newer commit is counted"  '\(reviewed tree bbbbbbb; 1 newer commits\)$' "$OUT"
+rm "$FIX/pr-commits-341.json"
+run_triage "$FIX" --card 341
+assert_match  "K3e unread commits print unknown" '^verdict: unknown' "$OUT"
+assert_status "K3e unread commits exit 1"    1 "$ST"
 
 # K4: threads — resolved and outdated excluded; the open one is listed as path:line author: text
 k_fixture 307

@@ -25,6 +25,14 @@ hp_pick_sticky() {
         2>/dev/null || true
 }
 
+# hp_sticky_updated_at: same stdin and same pick as hp_pick_sticky. Prints that
+# comment's updated_at, or nothing when it has none.
+hp_sticky_updated_at() {
+    jq -rs --arg m "$HP_STICKY_MARKER" \
+        '[ .[][]? | select((.body // "") | contains($m)) ] | last | .updated_at // empty' \
+        2>/dev/null || true
+}
+
 # hp_verdict_banner <sticky-body>: the sticky's banner, the first line carrying
 # `· auto-merge armed` or `· auto-merge held`. Prints nothing when no line matches.
 hp_verdict_banner() {

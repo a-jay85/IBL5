@@ -73,6 +73,7 @@ if [ "$1 $2" = "pr diff" ]; then
     [ -f "$JSB_STUB_DIR/fix/gh-pr-diff" ] && cat "$JSB_STUB_DIR/fix/gh-pr-diff"
     exit 0
 fi
+if [ "$1 $2" = "api --paginate" ] && [ -f "$JSB_STUB_DIR/fix/gh-pr-files" ]; then cat "$JSB_STUB_DIR/fix/gh-pr-files"; exit 0; fi
 exit 1
 STUB
     write_stub curl <<'STUB'
@@ -1366,6 +1367,12 @@ case_loop_hold_pr_file_cap() {
     h_contains "diff fails: says so" "$(slurp "$S/err")" \
         "gh pr diff failed for #900; its files past gh's first 100 count as none"
     fires "diff fails"
+    hold_sandbox hold_cap_paged
+    loop_pr big 900 Refactor ibl5/a.php 100
+    touch "$S/fix/gh-pr-diff-fail"
+    printf 'engine/sim/x.go\n' > "$S/fix/gh-pr-files"
+    run_watch
+    held "diff refused, paged list" "pr #900:big engine/"
 }
 
 case_loop_hold_failed_plan_no_hold() {

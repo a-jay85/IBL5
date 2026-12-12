@@ -1,0 +1,119 @@
+---
+description: ADR-0344. A CI lint gate, bin/check-octal-arithmetic, fails a shell script that checks an outside value as digits and then does bash arithmetic on it without forcing base 10, because bash reads 010 as octal 8 and fails on 08.
+last_verified: 2026-12-12
+---
+
+# ADR-0344: CI gate for digit-checked values that reach bash arithmetic as octal
+
+**Status:** Accepted
+**Date:** 2026-12-12
+**Deciders:** automouse implementation run
+
+## Context
+
+Bash arithmetic reads a number with a leading zero as octal. `010` becomes 8 and `08` is an error. A digit check such as `case "$v" in ''|*[!0-9]*)` accepts both. `$(( ))`, `(( ))`, `let`, and `[[ -gt ]]` all read the value this way. `[ -gt ]` reads it as decimal.
+
+The repo had fixed this twice by hand: PR [#3455](https://github.com/a-jay85/IBL5/pull/3455) in `bin/lib/wt-gc-reap.sh` and PR [#4248](https://github.com/a-jay85/IBL5/pull/4248) in `bin/dev-inbox`. Backlog issue [backlog#2043](https://github.com/a-jay85/IBL5-backlog/issues/2043) asked for a check. The issue's own search printed 1129 lines. A first prototype that reported every validated variable printed 89, almost all epochs and counters.
+
+## Decision
+
+`bin/check-octal-arithmetic` reports a name in a file only when all three hold:
+
+1. **Validated.** The file checks the value as digits. A `[[ =~ ]]` regex that starts with `^[1-9]` also counts.
+2. **Seam.** The value comes from outside the script: an argument, an option, or the environment.
+3. **Not normalized.** Nothing in the file forces the value to base 10.
+
+The gate reports a use in `$(( ))`, `(( ))`, `let`, or a `[[ ]]` number comparison. It also follows a value one call deep into a function that does arithmetic on its argument. A line that ends with `# octal-ok: <reason>` is exempt.
+
+The fix is to normalize once at the digit check with `V=$((10#$V))`. A positional parameter cannot be assigned, so write `10#$1` at the use.
+
+The gate reads each file as a whole and ignores statement order. It is one POSIX awk program, so it runs on macOS awk and CI mawk. It exits 0 when clean, 1 on a hit, and 2 on a usage error. `bin/test-check-octal-arithmetic` runs first in `tests.yml`, so a broken matcher fails CI before the gate can pass by mistake.
+
+## Alternatives Considered
+
+- **Report every validated variable.** Rejected: nearly all of its 89 lines held values that cannot carry a leading zero, and the markers to silence them would teach readers to ignore the gate.
+- **Report every outside value, checked or not.** Rejected: an unchecked value in arithmetic is a different bug, its count was never measured, and it would make this an open-ended sweep.
+- **Track data flow in statement order.** Rejected: it needs a real shell parser, which POSIX awk cannot hold at a reasonable size.
+- **Write `10#` at every use.** Rejected: the next new use would be unguarded. One normalizing line also covers non-arithmetic uses such as `jq --argjson`.
+- **Extend `bin/check-shell-portability`.** Rejected: that gate covers BSD and GNU differences, and this bug happens on every platform.
+
+## Consequences
+
+False positives the gate accepts:
+
+- An outside value that is in practice an epoch is reported. The fix is one `10#` line that changes nothing for a value with no leading zero.
+- A positional digit checked in one function marks `$1` as checked in the whole file. Use `10#$1` or the marker.
+
+False negatives the gate accepts:
+
+- A value read from a file counts as computed by the script.
+- A check in one file and a use in another.
+- A normalization placed after the use.
+- Arithmetic spread over several lines, array subscripts `${a[V]}`, substring offsets `${s:V}`, and `declare -i`.
+- A function chain deeper than one call, and calls through wrappers such as `timeout 5 f`.
+- `run:` blocks in `.github/workflows/*.yml`, which are not scanned.
+
+## Corpus
+
+The list below is the gate's output on the tree before any fix. Every line was fixed. No line got an `octal-ok` marker and no file is skipped.
+
+- **A** means a `V=$((10#$V))` line after the digit check.
+- **B** means `10#` written at the use, with the stored value left as it was. A positional parameter needs this form.
+
+```text
+bin/alert-fix:511: AF_ARG reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/bug-pipeline-tick:1330: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/bug-pipeline-tick:1431: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/bug-pipeline-tick:1434: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/burndown-loop:342: 1 reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/burndown-loop:368: 1 reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/dev-inbox:158: 1 reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/dm-volume:40: DAYS reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/fleet-status:414: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/fleet-status:1083: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/fleet-status:1524: cols reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/fleet-status:1526: cols reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/fleet-status:1671: epoch reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/fleet-status:1721: resets reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/fleet-status:1728: paused_at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/fleet-status:1783: paused_at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/fleet-status:1881: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/fleet-status:1882: max reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:231: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:323: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:327: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:708: fired reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/jsb-parity-watch:708: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:768: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:769: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:822: attempt reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:1214: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:1224: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/jsb-parity-watch:1225: NOW reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/burndown.sh:1889: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/gh-retry.sh:172: IBL5_GH_RL_DEADLINE reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/lib/headless-elapsed-hook.sh:37: START reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/headless-elapsed-hook.sh:44: BUDGET reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/human-signoff-classifier.sh:500: tries reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/pr-cycle-watch.sh:473: 2 reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/lib/usage-fetch.sh:153: a reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/usage-fetch.sh:202: at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/lib/usage-fetch.sh:218: at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/lib/usage-fetch.sh:239: at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/lib/usage-fetch.sh:302: s reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/usage-fetch.sh:331: a reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/usage-fetch.sh:386: at reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => B
+bin/lib/usage-gate.sh:312: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/usage-gate.sh:433: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/lib/usage-gate.sh:586: now reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/pr-refire-after-job:104: cool reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/run-shell-harnesses:55: n reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+bin/sim-recap-tick:1011: timeout_s reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+ibl5/bin/flake-ledger-report:79: THRESHOLD reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8) => A
+```
+
+## References
+
+- `bin/check-octal-arithmetic`
+- `bin/test-check-octal-arithmetic`
+- `.github/workflows/tests.yml`

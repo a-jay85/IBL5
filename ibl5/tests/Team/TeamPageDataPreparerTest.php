@@ -522,6 +522,27 @@ class TeamPageDataPreparerTest extends TestCase
         $this->assertSame(3, $result['divisionPosition']);
     }
 
+    public function testCurrentSeasonPositionDefaultsToOneWhenTeamMissingFromUnknownRegion(): void
+    {
+        $repo = self::createStub(TeamRepositoryInterface::class);
+        $repo->method('getTeamPowerData')->willReturn(self::powerRow(['division' => 'Group A', 'conference' => 'Olympic']));
+        $repo->method('getDivisionStandings')->willReturn([
+            self::standingRow('Nets', 2),
+            self::standingRow('Celtics', 3),
+        ]);
+        $repo->method('getConferenceStandings')->willReturn([
+            self::standingRow('Knicks', 4),
+        ]);
+        $repo->method('getFranchiseSeasons')->willReturn([]);
+
+        $result = $this->buildPreparer($repo, standingsRepo: self::createStub(StandingsRepositoryInterface::class))
+            ->prepareCurrentSeasonData(self::bullsTeam());
+
+        $this->assertNotNull($result);
+        $this->assertSame(1, $result['divisionPosition']);
+        $this->assertSame(1, $result['conferencePosition']);
+    }
+
     public function testCurrentSeasonPositionDefaultsToOneWhenTeamMissingFromRegion(): void
     {
         $rows = [self::standingRow('Nets', 2), self::standingRow('Celtics', 3)];

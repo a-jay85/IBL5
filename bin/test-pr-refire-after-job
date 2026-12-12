@@ -384,6 +384,109 @@ check "regex was read" test -n "$re"
 check "regex accepts the worktree DB line" bash -c '[[ $0 =~ $1 ]]' "$line" "$re"
 check "prefire-verify still prints it" grep -qF 'FAIL DB unreachable; matrix row' "$REPO/bin/lib/prefire-verify"
 
+lockdir() { echo "$FX/home/Library/Caches/com.ibl5.pr-refire/launch-$1.lock.d"; }
+write_holder() { # write_holder <pr> <pid>: a lock dir whose holder file names <pid>
+  mkdir -p "$(lockdir "$1")"
+  printf '%s %s /tmp/other-p%s.txt\n' "$2" "$(date +%s)" "$1" > "$(lockdir "$1")/holder"
+}
+lock_gone() { [ ! -d "$(lockdir "$1")" ]; }
+
+# launch_lock_race_one_owner: two racers behind a barrier, on a host whose mkdir lies. The O_EXCL
+# holder claim is the mutex, so one racer submits (and exits 2 under norun) and the other exits 7.
+setup_case launch_lock_race_one_owner
+# shellcheck source=bin/lib/claim-file.sh
+. "$REPO/bin/lib/claim-file.sh"
+claim_file_lying_mkdir_stub "$FX/lying"
+touch "$FX/norun"
+racer() { # racer <i>
+  until [ -e "$FX/go" ]; do sleep 0.01; done
+  (cd "$FX" && PATH="$FX/lying:$PATH" PRRA_COOLDOWN=0 PRRA_POLL=0.05 \
+    "$REPO/bin/pr-refire-after-job" 101 --launch "$FX/p.txt") >"$FX/out$1" 2>"$FX/err$1"
+  echo $? > "$FX/rc$1"
+}
+racer 1 & racer 2 &
+touch "$FX/go"
+wait
+check "race submits once" nsub_is 1
+check "race exit codes are 2 and 7" test "$(sort "$FX/rc1" "$FX/rc2" | tr '\n' ' ')" = "2 7 "
+check "race loser names the launch lock" grep -qh 'launch lock for #101' "$FX/err1" "$FX/err2"
+check "race leaves no lock" lock_gone 101
+
+# launch_lock_held_names_holder: a live holder gives exit 7 and is left alone.
+setup_case launch_lock_held_names_holder
+write_holder 101 $$
+cp "$(lockdir 101)/holder" "$FX/holder.before"
+launch 101
+check "held lock exits 7" is_rc 7
+check "held lock submits nothing" nsub_is 0
+check "held lock names the pid" has_text "pid $$" "$FX/err"
+check "held lock names the prompt" has_text '/tmp/other-p101.txt' "$FX/err"
+check "held lock leaves the holder alone" cmp -s "$FX/holder.before" "$(lockdir 101)/holder"
+
+# launch_lock_stale_dead_pid_reclaimed
+setup_case launch_lock_stale_dead_pid_reclaimed
+check "pid 999999 is dead" bash -c '! kill -0 999999 2>/dev/null'
+write_holder 101 999999
+launch 101
+check "dead holder exits 0" is_rc 0
+check "dead holder submits once" nsub_is 1
+wait_for "$FX/p.rc"
+check "dead holder lock released" lock_gone 101
+
+# launch_lock_stale_age_reclaimed: a live pid but a lock 11 minutes old.
+setup_case launch_lock_stale_age_reclaimed
+write_holder 101 $$
+touch -t "$(ago 660)" "$(lockdir 101)"
+launch 101
+check "old lock exits 0" is_rc 0
+check "old lock submits once" nsub_is 1
+wait_for "$FX/p.rc"
+
+# launch_lock_young_empty_holder_held: the winner may not have written its holder yet.
+setup_case launch_lock_young_empty_holder_held
+mkdir -p "$(lockdir 101)"
+: > "$(lockdir 101)/holder"
+launch 101
+check "young empty holder exits 7" is_rc 7
+check "young empty holder says not written yet" has_text 'holder not written yet' "$FX/err"
+check "young empty holder submits nothing" nsub_is 0
+
+# launch_lock_old_empty_holder_reclaimed
+setup_case launch_lock_old_empty_holder_reclaimed
+mkdir -p "$(lockdir 101)"
+: > "$(lockdir 101)/holder"
+touch -t "$(ago 90)" "$(lockdir 101)"
+launch 101
+check "old empty holder exits 0" is_rc 0
+check "old empty holder submits once" nsub_is 1
+wait_for "$FX/p.rc"
+
+# launch_lock_released_on_exit_paths: the lock is gone after exit 0, 7, 8 and TERM.
+setup_case launch_lock_released_on_exit_paths
+launch 101
+check "exit 0 path" is_rc 0
+check "exit 0 releases the lock" lock_gone 101
+wait_for "$FX/p.rc"
+printf '123\t0\tcom.ibl5.prburndown-job-101-1700000000\n' > "$FX/live"
+launch 101
+check "exit 7 path" is_rc 7
+check "exit 7 releases the lock" lock_gone 101
+rm -f "$FX/live"
+fresh_stamp 101
+launch 101
+check "exit 8 path" is_rc 8
+check "exit 8 releases the lock" lock_gone 101
+rm -f "$(stamp 101)"
+touch "$FX/norun"
+(cd "$FX" && exec "$REPO/bin/pr-refire-after-job" 101 --launch "$FX/p.txt") >"$FX/out" 2>"$FX/err" &
+lpid=$!
+wait_for "$(lockdir 101)/holder"
+kill -TERM "$lpid"
+wait "$lpid"
+RC=$?
+check "TERM exits 143" is_rc 143
+check "TERM releases the lock" lock_gone 101
+
 # never_arms_or_labels
 setup_case never_arms_or_labels
 no_arming_token() { ! grep -qE 'gh pr merge|--add-label|owner-approve|THEN_FINISH' "$REPO/bin/pr-refire-after-job"; }

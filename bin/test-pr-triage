@@ -1846,4 +1846,77 @@ held_pr 195 BLOCKED fixture-me false false | jq -s . > "$FIX/prs.json"
 run_triage "$FIX" --stuck
 assert_match  "stuck_fix_first_non_required_red" '^#195  https://.*fix-first \(Plan checks\)' "$OUT"
 
+# --- M-L1..M-L5: bin/lib/burndown-memory.sh writes and reads one marker ---
+. "$(dirname "$0")/lib/burndown-memory.sh"
+MS=0123456789abcdef0123456789abcdef01234567
+ml_read() { jq -Rs '[{body: ., author_association: "OWNER"}]' | bm_card_lines; }
+OUT="$(bm_body pick "$MS" "Merge it: arms auto-merge" | ml_read)"
+assert_match "M-L1 round trip" "^  pick $MS Merge it: arms auto-merge\$" "$OUT"
+OUT="$(bm_body hold "$MS" x 2>/dev/null)" && ST=0 || ST=$?
+assert_status "M-L2 kind hold refused" 2 "$ST"
+if [ -z "$OUT" ]; then pass "M-L2 no body for kind hold"; else failcase "M-L2 no body for kind hold"; fi
+OUT="$(bm_body pick "${MS:0:39}" x 2>/dev/null)" && ST=0 || ST=$?
+assert_status "M-L3 39-hex sha refused" 2 "$ST"
+OUT="$(bm_body complaint "$MS" $'no difference\nin the demo' | ml_read)"
+assert_match "M-L4 newline flattened" "^  complaint $MS no difference in the demo\$" "$OUT"
+OUT="$(bm_body complaint "$MS" $' \n\t' 2>/dev/null)" && ST=0 || ST=$?
+assert_status "M-L4 blank text refused" 2 "$ST"
+mkdir -p "$TMP/bmgh"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$@" > "$(dirname "$0")/argv"' > "$TMP/bmgh/gh"
+chmod +x "$TMP/bmgh/gh"
+PATH="$TMP/bmgh:$PATH" bm_post 4657 pick "$MS" "Merge it" >/dev/null
+assert_match "M-L5 posts on the right repo" '^pr comment 4657 -R a-jay85/IBL5 --body $' "$(head -n 6 "$TMP/bmgh/argv" | tr '\n' ' ')"
+rm -f "$TMP/bmgh/argv"
+PATH="$TMP/bmgh:$PATH" bm_post abc pick "$MS" "Merge it" 2>/dev/null && ST=0 || ST=$?
+assert_status "M-L5 non-numeric PR refused" 2 "$ST"
+if [ ! -e "$TMP/bmgh/argv" ]; then pass "M-L5 refused post never calls gh"; else failcase "M-L5 refused post never calls gh"; fi
+
+# --- M-C1..M-C7: bin/pr-triage --card prints the memory: field ---
+# mc_card <n> <assoc> <body>... — fresh card fixture whose comments are the given bodies.
+mc_card() {
+    local n="$1" assoc="$2"; shift 2
+    k_fixture "$n"
+    printf '%s\0' "$@" | jq -Rs --arg a "$assoc" '[split("\u0000")[:-1][] | {author_association: $a, body: .}]' \
+        > "$FIX/comments-$n.json"
+}
+MC_PICK="$(bm_body pick "$MS" "Merge it: arms auto-merge")"
+mc_card 4601 OWNER "$MC_PICK"
+run_triage "$FIX" --card 4601
+assert_match  "M-C1 memory count"      '^memory: 1$' "$OUT"
+assert_match  "M-C1 memory pick line"  "^  pick $MS Merge it: arms auto-merge\$" "$OUT"
+mc_card 4602 NONE "$MC_PICK"
+run_triage "$FIX" --card 4602
+assert_match  "M-C2 untrusted author ignored" '^memory: none$' "$OUT"
+mc_card 4603 OWNER "see below"$'\n'"$MC_PICK"
+run_triage "$FIX" --card 4603
+assert_match  "M-C3 marker on line 2 ignored" '^memory: none$' "$OUT"
+assert_match  "M-C3 line 2 keeps visual"      '^visual: ' "$OUT"
+mc_card 4604 OWNER "${MC_PICK/pr-burndown-memory:v1/pr-burndown-memory:v2}"
+run_triage "$FIX" --card 4604
+assert_match  "M-C3 v2 ignored" '^memory: none$' "$OUT"
+MC_BAD="$(jq -rn --arg s "$MS" '{kind:"picks",sha:$s,text:"x"} | tojson | @base64')"
+mc_card 4605 OWNER "<!-- pr-burndown-memory:v1 $MC_BAD -->"
+run_triage "$FIX" --card 4605
+assert_match  "M-C3 kind picks ignored" '^memory: none$' "$OUT"
+MC_BAD="$(jq -rn --arg s "${MS:0:39}" '{kind:"pick",sha:$s,text:"x"} | tojson | @base64')"
+mc_card 4606 OWNER "<!-- pr-burndown-memory:v1 $MC_BAD -->"
+run_triage "$FIX" --card 4606
+assert_match  "M-C3 39-hex sha ignored" '^memory: none$' "$OUT"
+assert_match  "M-C3 39-hex keeps visual" '^visual: ' "$OUT"
+mc_card 4607 OWNER '<!-- pr-burndown-memory:v1 QUJD -->' "$MC_PICK"
+run_triage "$FIX" --card 4607
+assert_match  "M-C4 bad payload skipped, valid one counts" '^memory: 1$' "$OUT"
+MC_TXT='no difference in the demo --> <!-- pr-burndown-memory:v1 AAAA -->'
+mc_card 4608 OWNER "$(bm_body complaint "$MS" "$MC_TXT")"
+run_triage "$FIX" --card 4608
+assert_match  "M-C5 hostile text stays one complaint" '^memory: 1$' "$OUT"
+assert_match  "M-C5 complaint keeps exact text" "^  complaint $MS no difference in the demo --> <!-- pr-burndown-memory:v1 AAAA -->\$" "$OUT"
+k_fixture 4609
+echo 1 > "$FIX/comments-rc-4609"
+run_triage "$FIX" --card 4609
+assert_match  "M-C6 comments fetch failure" '^memory: unknown \(fetch failed\)$' "$OUT"
+mc_card 4610 OWNER "$(bm_body complaint "$MS" "first: no difference")" "$(bm_body pick "$MS" "second: merge it")"
+run_triage "$FIX" --card 4610
+assert_match  "M-C7 oldest first" 'complaint .*first: no difference' "$(awk '/^  (pick|complaint) / && !f {print; f=1}' <<< "$OUT")"
+
 h_done

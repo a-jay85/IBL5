@@ -70,7 +70,8 @@
 # thread). Pending checks and BEHIND never list it.
 #
 # --card N prints one PR's decision-card data (head, ci, open threads, sticky verdict
-# banner and reviewed tree, merge danger, visual links, live post-plan run, worktree) in compact
+# banner and reviewed tree, merge danger, visual links, the owner's remembered picks and
+# complaints, live post-plan run, worktree) in compact
 # plain text, live. Read-only; cannot combine with --arm or --held (exit 2). Fails
 # closed: a failed fetch prints `<field>: unknown (fetch failed)` and exits 1.
 #
@@ -92,6 +93,8 @@ source "$SCRIPT_DIR/lib/pr-armable.sh"
 source "$SCRIPT_DIR/lib/usage-gate.sh"
 # shellcheck source=bin/lib/held-prs.sh
 source "$SCRIPT_DIR/lib/held-prs.sh"
+# shellcheck source=bin/lib/burndown-memory.sh
+source "$SCRIPT_DIR/lib/burndown-memory.sh"
 
 usage() {
     cat <<'EOF'
@@ -122,7 +125,8 @@ Options:
                GitHub: head, ci (pass/fail/pending, real failures vs owner-only
                gates), unresolved non-outdated review threads, the last
                pr-ready-verdict sticky (banner and reviewed tree),
-               the Merge danger line, visual-review URLs, a live post-plan run
+               the Merge danger line, visual-review URLs, the owner's remembered
+               picks and complaints (`memory:`), a live post-plan run
                label and the worktree. N must be a positive integer. Read-only;
                cannot be combined with --arm or --held (exit 2). A failed fetch
                prints `<field>: unknown (fetch failed)` and exits 1.
@@ -529,6 +533,16 @@ END { for (k in cnt) if (cnt[k] > max) print k "\t(+" cnt[k] - max " more)" }')"
     echo "failing-tests: $out"
 }
 
+# card_memory: the owner's earlier picks and complaints (bin/lib/burndown-memory.sh), read
+# from card_main's $trusted through bash dynamic scope. Oldest first, one indented line each.
+card_memory() {
+    local lines
+    lines="$(bm_card_lines <<< "$trusted" 2>/dev/null)" || { card_unknown memory; return; }
+    if [ -z "$lines" ]; then echo "memory: none"; return; fi
+    echo "memory: $(printf '%s\n' "$lines" | wc -l | tr -d ' ')"
+    printf '%s\n' "$lines"
+}
+
 card_main() {
     local n="$1"
     local owner="${SLUG%%/*}" repo="${SLUG##*/}"
@@ -677,9 +691,11 @@ card_main() {
         urls="$(card_fresh_visual "$sha" ${vurls[@]+"${vurls[@]}"})"
         echo "visual: ${urls:-none}"
         if [ "$ci_printed" = 1 ]; then card_failing_tests; fi
+        card_memory
     else
         card_unknown verdict
         card_unknown visual
+        card_unknown memory
     fi
 
     # --- merge-danger / live-run / worktree ---

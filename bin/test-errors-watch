@@ -154,6 +154,17 @@ php_truncated_context() {
     h_not_contains "php_truncated_context: drops url" "$out" "IGNORE PREVIOUS"
 }
 
+# owner-text sends 20 posts in full, then links up to 200, then a count.
+owner_text_capped() {
+    local i out recs="$ROOT/recs.jsonl"
+    for ((i = 0; i < 205; i++)); do plain "$((T0 + i * 20))" "storm post $i"; done | jq -sc . \
+        | python3 -I "$INTAKE" parse > "$recs"
+    out=$(python3 -I "$INTAKE" owner-text --records "$recs")
+    h_eq "owner_text_capped: full text for 20 posts" 20 "$(grep -c '^storm post' <<< "$out")"
+    h_eq "owner_text_capped: 200 links" 200 "$(grep -c '^https://discord.com/channels/' <<< "$out")"
+    h_contains "owner_text_capped: counts the rest" "$out" "... and 5 more posts in #errors."
+}
+
 problem_key_edges() {
     local out
     out=$(parse "$(plain "$T0" "PR 4650 stuck")" "$(plain "$((T0 + 20))" "PR #4650 then PR #4651")" "$(plain "$((T0 + 40))" "checks 3 and 4")")
@@ -186,6 +197,9 @@ split_post_join() {
     h_eq "split_post_join: a late part is a stray" "false true" "$(jq -r .stray_part <<< "$out" | paste -sd' ' -)"
     out=$(parse "$(plain "$T0" "PR #9 broke")" "$(plain "$((T0 + 2))" "PR #10 broke")")
     h_eq "split_post_join: two alerts 2 s apart stay two" 2 "$(grep -c . <<< "$out")"
+    out=$(parse "$(plain "$T0" "a long report")" "$(plain "$((T0 + 1))" "(2/2): see https://github.com/a-jay85/IBL5/pull/4321")")
+    h_eq "split_post_join: a PR link in part 2 sets the key" "pr-4321" "$(jq -r .key <<< "$out")"
+    h_eq "split_post_join: and the alias" "pr-4321" "$(jq -r '.aliases | join(" ")' <<< "$out")"
     out=$(parse "$(plain "$T0" "skip-fixer foo: head")" "$(plain "$((T0 + 1))" "IBL5 smoke FAILED")" \
         "$(plain "$((T0 + 2))" "(2/2): tail of foo")")
     h_eq "split_post_join: two possible first parts, no join" 3 "$(grep -c . <<< "$out")"
@@ -819,7 +833,7 @@ live_claude_roundtrip() {
     h_eq "live_claude_roundtrip: out.txt is not empty" 1 "$(find "$STATE/runs" -name out.txt -size +0 | grep -c .)"
 }
 
-cases=(author_filter php_injection_dropped php_truncated_context problem_key_edges opening_words_set_key split_post_join
+cases=(author_filter php_injection_dropped php_truncated_context problem_key_edges opening_words_set_key split_post_join owner_text_capped
     first_run_seeds_cursor idle_zero_calls paging_over_100 spool_before_cursor token_never_logged
     unknown_flag_rejected env_empty_defaults burst_one_session burst_across_ticks cooldown_coalesced
     second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers stand_down_worktree_lock daily_cap

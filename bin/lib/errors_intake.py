@@ -40,6 +40,8 @@ CONTENT_CAP = 4000
 DESCRIPTION_CAP = 500
 VALUE_CAP = 400
 OWNER_CAP = 1500
+OWNER_FULL_POSTS = 20
+OWNER_MAX_POSTS = 200
 
 
 def first_embed(msg):
@@ -210,6 +212,11 @@ def join_split(records):
     for record in joined:
         for name in ("_part", "_total", "_last"):
             del record[name]
+        if record.get("ids"):
+            # A PR link can sit in a later part, so key the whole joined post.
+            text = record["fields"]["content"]
+            record["key"] = slugify(raw_key("plain", text, ""))
+            record["aliases"] = aliases_of("plain", text, record["key"])
     return joined
 
 
@@ -236,8 +243,18 @@ def cmd_prompt(args):
 
 
 def cmd_owner_text(args):
-    for record in load_records(args.records):
-        lines = ["https://discord.com/channels/%s/%s/%s" % (GUILD_ID, CHANNEL_ID, record["id"])]
+    # An error storm can hold hundreds of posts. Past OWNER_FULL_POSTS only the link goes out,
+    # and past OWNER_MAX_POSTS only a count, so the message stays far below ARG_MAX.
+    records = load_records(args.records)
+    for index, record in enumerate(records):
+        link = "https://discord.com/channels/%s/%s/%s" % (GUILD_ID, CHANNEL_ID, record["id"])
+        if index >= OWNER_MAX_POSTS:
+            print("... and %d more posts in #errors." % (len(records) - index))
+            return
+        if index >= OWNER_FULL_POSTS:
+            print(link)
+            continue
+        lines = [link]
         for name, value in record["fields"].items():
             if name == "context":
                 lines.extend("%s: %s" % (k, v) for k, v in value.items())

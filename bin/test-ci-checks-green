@@ -2495,6 +2495,17 @@ mr_off() { # LABEL VALUE — any value but exactly 1 posts success with no maste
     else fail "$1 (state=$(s_state) calls=$(cat "$PFIX/calls.log"))"; fi
 }
 mr_off "S73 (plan S72) an empty switch is off" ""
+# Control for S73 (plan S72): a copy whose guard defaults to on must hold the empty switch,
+# so the case above can tell the two apart.
+mkdir -p "$TMP/mr-mut/bin"
+ln -sfn "$SCRIPT_DIR/../tools" "$TMP/mr-mut/tools"
+ln -sf "$SCRIPT_DIR"/check-pr-checks-green "$SCRIPT_DIR"/lib "$SCRIPT_DIR"/merge-line-select "$TMP/mr-mut/bin/"
+sed 's/success \] \&\& \[ "${MASTER_RED_BRAKE-}" = 1 \]/success ] \&\& [ "${MASTER_RED_BRAKE:-1}" = 1 ]/' \
+    "$SETTLE" > "$TMP/mr-mut/bin/settle-pr-status"
+chmod +x "$TMP/mr-mut/bin/settle-pr-status"
+mr_case off-mutant; mr_red; export MASTER_RED_BRAKE=""
+SETTLE="$TMP/mr-mut/bin/settle-pr-status" mr_settle
+mr_held "S73 (plan S72) control: a default-on guard would hold the empty switch"
 mr_off "S74 (plan S73) switch 0 is off" 0
 mr_off "S75 (plan S74) switch 01 is off" 01
 mr_off "S75 (plan S74) switch true is off" true

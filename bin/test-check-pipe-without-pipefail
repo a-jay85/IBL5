@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-pipe-without-pipefail. Every fixture is inline, because
+# CI's checkout is shallow. The three issue shapes are stand-ins for the sites
+# in backlog#1720: a bare suite run, a run after other commands, and a pipe
+# inside a command substitution. Bad lines are built from $P, $TL and $HD, so no
+# line in this file is itself a pipe into tail or head.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GATE="$REPO_ROOT/bin/check-pipe-without-pipefail"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO_ROOT/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+
+fail=0
+cases=0
+P='|'
+TL='ta''il'
+HD='he''ad'
+W='.github/workflows/w.yml'
+
+# wf <case> <line>...: write a one-workflow fixture tree, one argument per line.
+wf() {
+    local dir="$T/$1/.github/workflows"
+    shift
+    mkdir -p "$dir"
+    printf '%s\n' "$@" > "$dir/w.yml"
+}
+
+# step <case> <shell-or-empty> <body line>...: a one-step `run: |` workflow.
+# Without a shell the first body line is line 6; with one it is line 7.
+step() {
+    local name="$1" shell="$2" line
+    shift 2
+    local out=('jobs:' '  build:' '    steps:' '      - name: build')
+    [ -z "$shell" ] || out+=("        shell: $shell")
+    out+=('        run: |')
+    for line in "$@"; do out+=("          $line"); done
+    wf "$name" "${out[@]}"
+}
+
+# expect <case> <exit> <needle>: --explain exits <exit> and prints <needle>.
+expect() {
+    local name="$1" want="$2" needle="$3" out rc=0
+    cases=$((cases + 1))
+    out="$("$GATE" --root "$T/$name" --explain 2>&1)" || rc=$?
+    if [ "$rc" -ne "$want" ]; then
+        echo "FAIL $name: exit $rc want $want"
+        fail=1
+    elif [[ "$out" != *"$needle"* ]]; then
+        echo "FAIL $name: missing $needle"
+        fail=1
+    fi
+}
+
+# expect_silent <case>: no pipe site at all.
+expect_silent() {
+    local name="$1" out rc=0
+    cases=$((cases + 1))
+    out="$("$GATE" --root "$T/$name" --explain 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ -n "$out" ]; then
+        echo "FAIL $name: exit $rc, output: $out"
+        fail=1
+    fi
+}
+
+# expect_usage <case> <gate args>...: the gate exits 2.
+expect_usage() {
+    local name="$1" rc=0
+    shift
+    cases=$((cases + 1))
+    "$GATE" "$@" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -ne 2 ]; then
+        echo "FAIL $name: exit $rc want 2"
+        fail=1
+    fi
+}
+
+step issue_shape_a '' "vendor/bin/phpunit --testsuite unit 2>&1 $P $TL -40"
+expect issue_shape_a 1 "FLAG $W:6 no-pipefail"
+
+step issue_shape_b '' 'npm ci' 'npx playwright install' \
+    "npx playwright test --update-snapshots 2>&1 $P $TL -n 100"
+expect issue_shape_b 1 "FLAG $W:8 no-pipefail"
+
+step issue_shape_c '' "COUNT=\$(git diff --name-only $P wc -l $P $TL -1)"
+expect issue_shape_c 1 "FLAG $W:6 no-pipefail"
+
+wf inline_run 'jobs:' '  build:' '    steps:' "      - run: npm test $P $TL -5"
+expect inline_run 1 "FLAG $W:4 no-pipefail"
+
+step pipefail_after '' "make build $P $TL -5" 'set -o pipefail'
+expect pipefail_after 1 "FLAG $W:6 no-pipefail"
+
+step set_plus_o bash 'set +o pipefail' "make build $P $TL -5"
+expect set_plus_o 1 "FLAG $W:8 no-pipefail"
+
+step bash_e_shell 'bash -e {0}' "make build $P $TL -5"
+expect bash_e_shell 1 "FLAG $W:7 no-pipefail"
+
+step heredoc_no_pipefail bash "ssh host bash -s <<'EOF'" "make build $P $TL -5" 'EOF'
+expect heredoc_no_pipefail 1 "FLAG $W:8 no-pipefail"
+
+step heredoc_no_leak '' "ssh host bash -s <<'EOF'" 'set -euo pipefail' 'true' 'EOF' \
+    "make build $P $TL -5"
+expect heredoc_no_leak 1 "FLAG $W:10 no-pipefail"
+
+step newline_after_pipe '' "make build 2>&1 $P" "  $TL -20"
+expect newline_after_pipe 1 "FLAG $W:7 no-pipefail"
+
+step short_marker '' "make build $P $TL -5 # pipefail-ok: too short"
+expect short_marker 1 "FLAG $W:6 short-marker"
+
+step ok_pipefail_set '' 'set -euo pipefail' "make build $P $TL -5"
+expect ok_pipefail_set 0 "OK $W:7 pipefail-set"
+
+step ok_shell_bash bash "make build $P $TL -5"
+expect ok_shell_bash 0 "OK $W:7 shell-bash"
+
+step ok_ssh_heredoc '' 'ssh -p 22 host \' "  bash -s <<'REMOTE'" '  set -euo pipefail' \
+    "  ls -1t x $P $HD -n 14" 'REMOTE'
+expect ok_ssh_heredoc 0 "OK $W:9 pipefail-set"
+
+step ok_marker_same_line '' \
+    "make build $P $TL -5 # pipefail-ok: tail exit status is the signal here"
+expect ok_marker_same_line 0 "OK $W:6 marker"
+
+step ok_marker_above '' '# pipefail-ok: tail exit status is the signal here' \
+    'make build \' "  $P $TL -5"
+expect ok_marker_above 0 "OK $W:8 marker"
+
+step ok_mid_pipeline '' 'X=$(echo "$D" \' "  $P grep -v x \\" "  $P $HD -3 \\" "  $P sed 's/a/b/')"
+expect ok_mid_pipeline 0 "OK $W:8 not-last-stage"
+
+step ok_failure_ignored '' "cmd $P $TL -5 $P$P true"
+expect ok_failure_ignored 0 "OK $W:6 failure-ignored"
+
+step ok_non_bash python "make build $P $TL -5"
+expect ok_non_bash 0 "OK $W:7 non-bash-shell"
+
+step near_miss_or '' "test -f x $P$P $HD -1 y"
+expect_silent near_miss_or
+
+step near_miss_quoted '' "echo \"a $P $TL -5\""
+expect_silent near_miss_quoted
+
+step near_miss_comment '' "# old: make $P $TL -5"
+expect_silent near_miss_comment
+
+step near_miss_tailwind '' "npm run css $P ${TL}wind build"
+expect_silent near_miss_tailwind
+
+step near_miss_procsub '' "while read l; do :; done < <(ls $P $TL -3)"
+expect_silent near_miss_procsub
+
+wf defaults_mapping 'defaults:' '  run:' '    shell: bash' 'jobs:' '  build:' '    steps:' \
+    '      - run: echo hi'
+expect_silent defaults_mapping
+
+# A command substitution inside double quotes is code, so its pipe still counts.
+step quoted_substitution '' "V=\"\$(make build $P $TL -1)\""
+expect quoted_substitution 1 "FLAG $W:6 no-pipefail"
+
+step set_same_line '' "set -o pipefail; make build $P $TL -5"
+expect set_same_line 0 "OK $W:6 pipefail-set"
+
+wf shell_after_run 'jobs:' '  build:' '    steps:' '      - run: |' \
+    "          make build $P $TL -5" '        shell: bash'
+expect shell_after_run 0 "OK $W:5 shell-bash"
+
+# Default mode names the line, the command, and the statement.
+cases=$((cases + 1))
+rc=0
+out="$("$GATE" --root "$T/issue_shape_a" 2>&1)" || rc=$?
+if [ "$rc" -ne 1 ] || [[ "$out" != "$W:6: pipeline ends in $TL with no pipefail in effect: vendor/bin/phpunit"* ]]; then
+    echo "FAIL default_output: exit $rc, output: $out"
+    fail=1
+fi
+
+expect_usage usage_bad_flag --bogus
+mkdir -p "$T/usage_no_dir" "$T/usage_no_files/.github/workflows"
+expect_usage usage_no_dir --root "$T/usage_no_dir"
+expect_usage usage_no_files --root "$T/usage_no_files"
+
+if [ "$fail" -eq 0 ]; then
+    echo "OK: $cases cases"
+else
+    echo "FAILED: see the lines above ($cases cases)"
+fi
+exit "$fail"

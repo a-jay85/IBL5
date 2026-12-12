@@ -1,6 +1,6 @@
 ---
-description: Avoid printf-pipe-grep-q under set -o pipefail (herestring, no SIGPIPE), and keep pipeline-status traps out of errexit+pipefail bin/ scripts (two diff gates).
-last_verified: 2026-12-06
+description: Avoid printf-pipe-grep-q under set -o pipefail (herestring, no SIGPIPE), and keep pipeline-status traps out of errexit+pipefail bin/ scripts (two diff gates), and flag workflow pipelines ending in tail or head without pipefail (one whole-tree gate).
+last_verified: 2026-12-12
 paths: "bin/**"
 ---
 
@@ -60,3 +60,7 @@ To fix a hit, put the fallback on the statement (`v=$(cmd | filter) || v=''`), o
 The gate reads only added lines, plus the whole file when the PR newly arms errexit and pipefail. It skips `local v=$(...)`, `if` or `while` conditions, and pipes inside a `<(...)` or `>(...)` process substitution, because the shell ignores their status. In a `bin/test-<name>` harness at the top of `bin/` it skips pipeline-status, because an abort there fails the test run, which is what a missing anchor should do. It still flags early-exit and default-form in a harness, since a SIGPIPE abort there is a flake. The matcher does not parse quotes or join continued lines or read backtick substitutions, so a gate pass does not prove a line is safe. `bin/test-check-pipefail-assignment-guard` holds a fixture for each review finding behind backlog issue 1645.
 
 **Replay result.** A replay of 400 commits that touch `bin/`, ending at `3d0fb4e720`, gave 45 hits before the backlog#1910 tuning and 14 after, with none added. The 31 dropped hits are 30 pipeline-status lines in test harnesses and one guarded `head` line in `bin/digest-dm-build`. Three likely real bugs stay flagged: two `_hr_` lines in `bin/post-plan-fleet` and one `grep -cE` continuation line in `bin/plan-now`.
+
+## Workflow pipelines ending in tail or head
+
+A `run:` step with no `shell:` key runs under `bash -e {0}`, which has no pipefail. A pipeline such as `make 2>&1 | tail -40` then returns tail's status and hides a failed build. `bin/check-pipe-without-pipefail` scans every run block under `.github/workflows/` and flags a pipeline whose last stage is `tail` or `head` unless the step sets `shell: bash`, a `set -o pipefail` form runs earlier in the same scope, or the statement carries `# pipefail-ok: <reason, 15+ chars>`. A heredoc body is its own scope. The `static-guards` job in `.github/workflows/tests.yml` runs it on every pull request. Decision: `ibl5/docs/decisions/0342-pipe-without-pipefail-gate.md`.

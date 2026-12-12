@@ -625,8 +625,23 @@ jobs:
           echo "No baseline changes detected"
         else
           git commit -m "ci: update coverage & PHPStan baseline snapshots [auto]"
-          git pull --rebase origin master
-          git push
+          # Master push runs are never cancelled, so two runs can reach this
+          # step at once. A rebase conflict means another run already rewrote
+          # these files; the next master push re-syncs them, so exit 0. A push
+          # rejected because master moved gets a fresh rebase and another try.
+          for attempt in 1 2 3; do
+            if ! git pull --rebase origin master; then
+              git rebase --abort || true
+              echo "Another master run already rewrote the baselines; skipping this run's commit."
+              exit 0
+            fi
+            if git push; then
+              exit 0
+            fi
+            echo "Baseline push rejected (attempt ${attempt}/3); rebasing onto the new master."
+          done
+          echo "::error::Baseline push failed after 3 attempts."
+          exit 1
         fi
 
   regen-codebase-map:
@@ -662,8 +677,22 @@ jobs:
           echo "No codebase-map changes"
         else
           git commit -m "ci: regenerate codebase-map [auto]"
-          git pull --rebase origin master
-          git push
+          # Same race as `Commit updated baselines`: on a rebase conflict
+          # another master run already rewrote the map, so exit 0; retry a
+          # push rejected because master moved.
+          for attempt in 1 2 3; do
+            if ! git pull --rebase origin master; then
+              git rebase --abort || true
+              echo "Another master run already rewrote the codebase map; skipping this run's commit."
+              exit 0
+            fi
+            if git push; then
+              exit 0
+            fi
+            echo "Codebase-map push rejected (attempt ${attempt}/3); rebasing onto the new master."
+          done
+          echo "::error::Codebase-map push failed after 3 attempts."
+          exit 1
         fi
 
   static-guards:

@@ -641,6 +641,14 @@ out="$(cd "$WORK" && GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
 after="$(prod_ref "$ORIGIN")"
 expect     "behind-tip-still-running"          0 "$rc"
 expect_out "behind-tip-still-running-outcome"  "outcome=not-green" "$out"
+TIP_RUN="$(git -C "$WORK" rev-parse HEAD)"
+expect_out "behind-tip-still-running-judges-tip" "judging the tip $TIP_RUN" "$out"
+if grep -qF -- "$TIP_RUN/check-runs" "$ROUTE_DIR/calls" 2>/dev/null \
+   && ! grep -qF -- "$SHA_OLD/check-runs" "$ROUTE_DIR/calls"; then
+  h_pass "behind-tip-still-running-queries-tip"
+else
+  h_fail "behind-tip-still-running-queries-tip" "calls: $(cat "$ROUTE_DIR/calls" 2>/dev/null)"
+fi
 if [ "$before" = "$after" ]; then h_pass "behind-tip-still-running-ref-unchanged"
 else h_fail "behind-tip-still-running-ref-unchanged"; fi
 

@@ -27,8 +27,8 @@
 #                   P12: the promoter passes GATING_RANGE_BASE="$PROD_SHA" and the full
 #                   three-workflow gating list, and the workflow sets neither. Each
 #                   gating name must be the top-level name: of exactly one workflow
-#                   file (zero means a rename, two make check-master-ci-green pick
-#                   one arbitrarily).
+#                   file (zero means a rename; two make check-master-ci-green exit 2
+#                   if both are active, so promotion stalls).
 #   required PR workflows (R1): tests.yml, e2e-tests.yml, human-signoff-trigger.yml,
 #                   pr-meta-checks.yml and mutation.yml must keep a block-style
 #                   `on: pull_request:` trigger with no `paths:` or
@@ -358,7 +358,7 @@ else
         _p12_bad="gating workflow '$_p12_n' named in the promoter matches no workflow name: line in $WORKFLOWS (renamed?)"
         break
       elif [ "$_p12_cnt" -gt 1 ]; then
-        _p12_bad="gating workflow '$_p12_n' is the name: of $_p12_cnt workflow files in $WORKFLOWS; check-master-ci-green would judge an arbitrary one"
+        _p12_bad="gating workflow '$_p12_n' is the name: of $_p12_cnt workflow files in $WORKFLOWS; check-master-ci-green exits 2 when more than one is active, so promotion stalls"
         break
       fi
     done

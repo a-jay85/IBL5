@@ -55,11 +55,11 @@ Environment:
   SKIP_CHECKS           Passed to bin/check-master-ci-green (default:
                         "Promote master to production,Auto-promotion paused").
   IGNORE_PENDING_CHECKS Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status"). The settle workflow leaves
+                        "Aggregate check status,recheck,recap"). The settle workflow leaves
                         this check-run on master HEAD; pending says nothing
                         about master's health.
   IGNORE_FAILED_CHECKS  Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status"). Same reason, for a
+                        "Aggregate check status,recheck,recap"). Same reason, for a
                         cancelled or failed run.
   GATING_WORKFLOWS      Passed to bin/check-master-ci-green (default: "Tests and
                         Analysis,E2E Tests,PR meta checks"; empty means the

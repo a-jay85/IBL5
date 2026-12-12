@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+#
+# bin/check-prompt-hardcoded-main-checkout: catch a prompt or skill that tells the agent
+# to cd into the main checkout root.
+#
+# From a worktree, bash-guard Check 15 denies a persisting cd or pushd into the main
+# checkout, so a prompt line such as "cd /Users/<u>/GitHub/IBL5 && bin/x" fails at run
+# time. The gate flags a cd or pushd whose target is the main checkout root, spelled
+# /Users/<u>/GitHub/IBL5, ~/GitHub/IBL5, $HOME/GitHub/IBL5 or ${HOME}/GitHub/IBL5, with an
+# optional trailing slash and optional double quotes, at a command start: line start, or
+# after ; && || | or a backtick. An open paren is not a command start, so the subshell
+# forms ( cd X && cmd ) and $(cd X) stay clean. The worktrees parent (IBL5-worktrees) and
+# any sub-path of the checkout stay clean.
+#
+# Corpus (tree mode): bin/automouse/prompt-*, .claude/agents/*.md, .claude/skills/**/*.md
+# (minus the vendored modern-web-guidance skill), .claude/review-shared/*.md.
+#
+# Allow marker: put main-checkout-cd-ok: <reason> on the hit line, as a trailing
+# "# main-checkout-cd-ok: <reason>" or an HTML comment. A marker with no reason does not
+# count.
+#
+# Modes: no argument scans the corpus and prints repo-relative paths. --files <path>...
+# scans exactly those files.
+#
+# Exit codes: 0 = clean, 1 = hit found, 2 = usage error or missing file.
+#
+# gate-backtest-argv:
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+usage() { echo "usage: bin/check-prompt-hardcoded-main-checkout [--files <path>...]"; }
+die() { echo "check-prompt-hardcoded-main-checkout: $*" >&2; exit 2; }
+
+START_RE='(^[[:space:]]*|(;|&&|\|\|?|`)[[:space:]]*)'
+TARGET_RE='"?(/Users/[^/[:space:]"]+|~|\$HOME|\$\{HOME\})/GitHub/IBL5/?"?'
+END_RE='([[:space:];&|`)]|$)'
+HIT_RE="${START_RE}(cd|pushd)[[:space:]]+${TARGET_RE}${END_RE}"
+MARK_RE='main-checkout-cd-ok:[[:space:]]*[[:alnum:]]'
+
+FILES_MODE=0
+files=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --files)
+            shift
+            [ "$#" -gt 0 ] || { echo "check-prompt-hardcoded-main-checkout: --files needs at least one path" >&2; exit 2; }
+            for f in "$@"; do
+                [ -f "$f" ] || die "no such file: $f"
+                files+=("$f")
+            done
+            FILES_MODE=1
+            break ;;
+        *) echo "check-prompt-hardcoded-main-checkout: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "$FILES_MODE" -eq 0 ]; then
+    list=$(git -C "$ROOT" ls-files --cached --others --exclude-standard -- \
+        'bin/automouse/prompt-*' '.claude/agents/*.md' \
+        '.claude/skills/*.md' '.claude/review-shared/*.md') \
+        || die "git ls-files failed under $ROOT"
+    while IFS= read -r f; do
+        case "$f" in .claude/skills/modern-web-guidance/*) continue ;; esac
+        if [ -n "$f" ] && [ -f "$ROOT/$f" ]; then files+=("$f"); fi
+    done <<< "$list"
+fi
+
+if [ "${#files[@]}" -eq 0 ]; then echo "check-prompt-hardcoded-main-checkout: clean (0 files)"; exit 0; fi
+
+hits=0
+for f in "${files[@]}"; do
+    scan="$f"
+    if [ "$FILES_MODE" -eq 0 ]; then scan="$ROOT/$f"; fi
+    while IFS= read -r hit; do
+        n="${hit%%:*}"
+        text="${hit#*:}"
+        if [[ "$text" =~ $MARK_RE ]]; then continue; fi
+        printf '%s:%s: hardcoded main-checkout cd: %s\n' "$f" "$n" "$text"
+        hits=$((hits + 1))
+    done < <(grep -nE -- "$HIT_RE" "$scan" || true)
+done
+
+if [ "$hits" -gt 0 ]; then
+    {
+        echo "check-prompt-hardcoded-main-checkout: $hits hit(s). bash-guard Check 15 denies a persisting cd from a worktree into the main checkout."
+        echo "Fix: wrap it in a subshell ( cd <main checkout> && cmd ), or cd to the worktrees parent and call the binary by its absolute path."
+        echo "Keep a deliberate line by adding: main-checkout-cd-ok: <reason>"
+    } >&2
+    exit 1
+fi
+echo "check-prompt-hardcoded-main-checkout: clean (${#files[@]} files)"

@@ -1,6 +1,6 @@
 ---
 description: CI gotchas for GitHub Actions workflows: frozen PR descriptions, pending-check cascades, mutation gates, runner image pins, and recovery commands.
-last_verified: 2026-12-11
+last_verified: 2026-12-12
 paths: ".github/workflows/**"
 ---
 
@@ -21,6 +21,8 @@ Only after confirming those three can you treat a failure as infrastructure nois
 `cancel-in-progress: true` + rapid push sequence = every check run cancels before it exits, leaving GitHub with zero status checks on the PR. The check just stays "pending". The merge button stays gray forever.
 
 **Fix:** squash all pending commits into one + force-push. That triggers a single clean run with no predecessor to cancel.
+
+On push, `tests.yml` groups by commit SHA with no cancel, so every master merge finishes its own run (MP1 in `bin/check-composite-contracts`). The bot commit steps in `update-baselines` and `regen-codebase-map` exit 0 on a rebase conflict and retry a rejected push. Each bot commit starts its own run. `pr-meta-checks.yml` keeps its per-ref group with cancel on push: its `bin/check-numbering --all` step audits the whole tree, so the run for a later commit covers a cancelled earlier one.
 
 ## `gh run rerun` replays the original event payload
 

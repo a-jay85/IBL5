@@ -3,25 +3,12 @@ name: Tests and Analysis
 on:
   push:
     branches: [ master, develop ]
-    paths:
-      - '**.php'
-      - 'ibl5/migrations/**.sql'
-      - 'bin/**'
-      - 'ibl5/bin/**'
-      # IBLbot (Discord bot + bug-bot HTTP server) has no other CI host — without
-      # this line an IBLbot-only push to master never triggers this workflow, so
-      # the iblbot job would gate PRs but not master. Every `changes` output is
-      # blanket-true on push, and the memo is bypassed on push, so such a push
-      # also runs every test job. `bin/**` does the same.
-      - 'ibl5/IBLbot/**'
-      # audit-js has no other CI host either, and a dependency bump lands on
-      # master as a manifest/lockfile-only commit — so without these lines the
-      # merge of such a commit never triggers this workflow and master's JS audit
-      # simply never runs. Verified on d0d87473d (#1853, a three-lockfile merge):
-      # `gh run list --commit d0d87473d` returned nothing. Same blanket-true
-      # fan-out caveat as the sibling entries above applies.
-      - 'ibl5/package.json'
-      - 'ibl5/bun.lock'
+    # No path filter on push: every merge to master runs the whole suite.
+    # static-guards gates read tracked docs, rules, skills and ADRs, and
+    # composer.lock, workflow files and config break tests too, so no path is
+    # safe to skip. IBLbot and audit-js have no other CI host and run here on
+    # every push. A path filter can join pull_request only through a job-level
+    # changes filter (bin/check-composite-contracts R1); MP1 pins this push shape.
   pull_request:
     # No branches filter: stacked PRs run the full suite too, so prefire-verify
     # can skip a bare bin/db-test-up matrix row (bin/test-plan-checks-block pins it).
@@ -32,8 +19,11 @@ permissions:
   packages: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Push: one group per commit with no cancel, so every master merge finishes
+  # its own run and a burst of merges queues runs. Pull request: one group per
+  # PR ref, and the newest push cancels the older run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   mirror-ready:
@@ -635,8 +625,23 @@ jobs:
           echo "No baseline changes detected"
         else
           git commit -m "ci: update coverage & PHPStan baseline snapshots [auto]"
-          git pull --rebase origin master
-          git push
+          # Master push runs are never cancelled, so two runs can reach this
+          # step at once. A rebase conflict means another run already rewrote
+          # these files; the next master push re-syncs them, so exit 0. A push
+          # rejected because master moved gets a fresh rebase and another try.
+          for attempt in 1 2 3; do
+            if ! git pull --rebase origin master; then
+              git rebase --abort || true
+              echo "Another master run already rewrote the baselines; skipping this run's commit."
+              exit 0
+            fi
+            if git push; then
+              exit 0
+            fi
+            echo "Baseline push rejected (attempt ${attempt}/3); rebasing onto the new master."
+          done
+          echo "::error::Baseline push failed after 3 attempts."
+          exit 1
         fi
 
   regen-codebase-map:
@@ -672,8 +677,22 @@ jobs:
           echo "No codebase-map changes"
         else
           git commit -m "ci: regenerate codebase-map [auto]"
-          git pull --rebase origin master
-          git push
+          # Same race as `Commit updated baselines`: on a rebase conflict
+          # another master run already rewrote the map, so exit 0; retry a
+          # push rejected because master moved.
+          for attempt in 1 2 3; do
+            if ! git pull --rebase origin master; then
+              git rebase --abort || true
+              echo "Another master run already rewrote the codebase map; skipping this run's commit."
+              exit 0
+            fi
+            if git push; then
+              exit 0
+            fi
+            echo "Codebase-map push rejected (attempt ${attempt}/3); rebasing onto the new master."
+          done
+          echo "::error::Codebase-map push failed after 3 attempts."
+          exit 1
         fi
 
   static-guards:

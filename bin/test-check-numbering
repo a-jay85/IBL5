@@ -226,6 +226,29 @@ gadd ibl5/docs/decisions/0400-a.md ibl5/docs/decisions/0401-b.md ibl5/docs/decis
 gcommit clean-rows
 run_gate --all; expect "clean-index-rows" 0 $?
 
+# 9b. Whole-tree mode (--all) over committed files: the push-time audit pr-meta-checks.yml runs on master.
+new_repo
+index 0001
+seed ibl5/migrations/400_a.sql ibl5/migrations/400_b.sql
+gadd ibl5/docs/decisions/README.md ibl5/migrations/400_a.sql ibl5/migrations/400_b.sql
+gcommit all-dup-migration
+run_gate --all; expect "all-dup-migration" 1 $?
+
+new_repo
+index 0400
+seed ibl5/docs/decisions/0400-alpha.md ibl5/docs/decisions/0400-beta.md
+gadd ibl5/docs/decisions/README.md ibl5/docs/decisions/0400-alpha.md ibl5/docs/decisions/0400-beta.md
+gcommit all-dup-adr
+run_gate --all; expect "all-dup-adr" 1 $?
+expect_out "all-dup-adr names both files" '0400-alpha\.md.*0400-beta\.md|0400-beta\.md.*0400-alpha\.md'
+
+new_repo
+index 0062 0401
+seed ibl5/docs/decisions/0062-a.md ibl5/docs/decisions/0062-b.md ibl5/docs/decisions/0401-c.md ibl5/migrations/401_a.sql
+gadd ibl5/docs/decisions/README.md ibl5/docs/decisions/0062-a.md ibl5/docs/decisions/0062-b.md ibl5/docs/decisions/0401-c.md ibl5/migrations/401_a.sql
+gcommit all-grandfathered-pair
+run_gate --all; expect "all-grandfathered-pair-passes" 0 $?
+
 echo "== merge=union on the ADR index =="
 
 # 11. Two branches appending different index rows rebase without a conflict.

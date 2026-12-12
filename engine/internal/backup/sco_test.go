@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 )
 
 // Slot/record builders restate the .sco offsets independently of sco.go's
@@ -160,6 +162,57 @@ func TestReadSco_ParsesGames(t *testing.T) {
 
 	if games[1].VisitorTeamID != 5 || games[1].HomeTeamID != 7 || games[1].VisitorScore != 10 {
 		t.Errorf("game1 = %+v", games[1])
+	}
+}
+
+// scoOneRecord builds a corpus of one non-padding record with the given raw
+// month, raw day 4, raw visitor 2 and raw home 5, and decodes it.
+func scoOneRecord(t *testing.T, monthRaw int) ScoGame {
+	t.Helper()
+	slots := [][]byte{buildSlot(scoSlotData{name: "One Player", pos: "PG", pid: 1, min: 30})}
+	gi := buildGameInfo(2, 5, monthRaw, 4, [5]int{}, [5]int{})
+	games, err := ReadSco(strings.NewReader(scoHeader() + buildRecord(gi, slots)))
+	if err != nil {
+		t.Fatalf("ReadSco: %v", err)
+	}
+	if len(games) != 1 {
+		t.Fatalf("game count = %d, want 1", len(games))
+	}
+	return games[0]
+}
+
+func TestReadSco_RawMonth12IsPlayoff(t *testing.T) {
+	g := scoOneRecord(t, 12)
+	if g.GameType != int(bundle.GameTypePlayoff) {
+		t.Errorf("GameType = %d, want %d", g.GameType, int(bundle.GameTypePlayoff))
+	}
+	if g.Date != "10-05" {
+		t.Errorf("date = %q, want 10-05", g.Date)
+	}
+	if g.VisitorTeamID != 3 || g.HomeTeamID != 6 {
+		t.Errorf("teams = %d/%d, want 3/6", g.VisitorTeamID, g.HomeTeamID)
+	}
+}
+
+// Raw month 11 is the near miss one below the playoff marker.
+func TestReadSco_RawMonth11StaysRegular(t *testing.T) {
+	g := scoOneRecord(t, 11)
+	if g.GameType != 0 {
+		t.Errorf("GameType = %d, want 0", g.GameType)
+	}
+	if g.Date != "09-05" {
+		t.Errorf("date = %q, want 09-05", g.Date)
+	}
+}
+
+// Raw month 0 carries the same Date label as a playoff record.
+func TestReadSco_RawMonth0SharesDateButStaysRegular(t *testing.T) {
+	g := scoOneRecord(t, 0)
+	if g.Date != "10-05" {
+		t.Errorf("date = %q, want 10-05", g.Date)
+	}
+	if g.GameType != 0 {
+		t.Errorf("GameType = %d, want 0", g.GameType)
 	}
 }
 

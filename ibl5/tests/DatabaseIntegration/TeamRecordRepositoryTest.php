@@ -354,6 +354,115 @@ final class TeamRecordRepositoryTest extends DatabaseTestCase
         );
     }
 
+    public function testGetLargestMarginOfVictoryCreditsVisitorInNullQuarterGame(): void
+    {
+        // calc_points: visitor 60 * 2 + 18 = 138, home 30 * 2 + 18 = 78.
+        $this->insertNullQuarterGamePair('2098-02-10', 1, 1, 2, 60, 30);
+
+        self::assertSame(
+            [$this->marginRow(1, 2, '2098-02-10', 0, 60)],
+            $this->repo->getLargestMarginOfVictory("bs.game_date BETWEEN '2098-02-01' AND '2098-02-28'"),
+        );
+    }
+
+    public function testGetLargestMarginOfVictoryPrefersQuarterScoresOverCalcPoints(): void
+    {
+        // Quarters: home 104 beats visitor 85. calc_points would say visitor 138 beats home 78.
+        $this->insertRealQuarterGameWithMisleadingCalcPoints('2098-02-12', 1, 1, 2);
+
+        self::assertSame(
+            [$this->marginRow(2, 1, '2098-02-12', 0, 19)],
+            $this->repo->getLargestMarginOfVictory("bs.game_date BETWEEN '2098-02-01' AND '2098-02-28'"),
+        );
+    }
+
+    public function testGetLongestStreakCreditsVisitorInNullQuarterGames(): void
+    {
+        $this->seedNullQuarterVisitorRun();
+
+        self::assertSame(
+            [$this->streakRow(1, 12, '2098-01-01', '2098-01-12')],
+            $this->repo->getLongestStreak('winning'),
+        );
+    }
+
+    public function testGetBestWorstSeasonStartCreditsVisitorInNullQuarterGames(): void
+    {
+        $this->seedNullQuarterVisitorRun();
+
+        self::assertSame(
+            [['team_name' => $this->names[1], 'year' => 2098, 'wins' => 12, 'losses' => 0]],
+            $this->repo->getBestWorstSeasonStart('best'),
+        );
+    }
+
+    public function testTeamTotalScoreViewUnpairedNullQuarterRowKeepsHomeScoreNull(): void
+    {
+        // One row, no partner: game_2gm 45 gives calc_points 108.
+        $this->insertRow(
+            'ibl_box_scores_teams',
+            $this->nullQuarterGameCommonColumns('2098-03-20', 1, 1, 2) + ['name' => 'NQ-V', 'game_2gm' => 45],
+        );
+
+        $result = $this->db->query(
+            "SELECT visitorScore, homeScore IS NULL AS home_is_null FROM vw_team_total_score WHERE game_date = '2098-03-20'"
+        );
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $rows = $result->fetch_all(MYSQLI_ASSOC);
+
+        self::assertCount(1, $rows);
+        self::assertSame(108, (int) $rows[0]['visitorScore']);
+        self::assertSame(1, (int) $rows[0]['home_is_null']);
+    }
+
+    public function testTeamTotalScoreViewMergesIntoCallerQueries(): void
+    {
+        $this->assertNoDerivedStep(
+            'EXPLAIN SELECT game_date, visitor_teamid, home_teamid, visitorScore, homeScore FROM vw_team_total_score WHERE game_type = 1 GROUP BY game_date, visitor_teamid, home_teamid ORDER BY game_date ASC'
+        );
+        $this->assertNoDerivedStep(
+            'EXPLAIN SELECT bs.game_date, bs.visitor_teamid, bs.home_teamid, ABS(bs.visitorScore - bs.homeScore) AS margin FROM vw_team_total_score bs WHERE 1=1 GROUP BY bs.game_date, bs.visitor_teamid, bs.home_teamid'
+        );
+    }
+
+    public function testTeamTotalScoreViewScoreColumnsAreSignedBigint(): void
+    {
+        $result = $this->db->query(
+            "SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vw_team_total_score' AND COLUMN_NAME IN ('visitorScore', 'homeScore') ORDER BY COLUMN_NAME"
+        );
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $rows = $result->fetch_all(MYSQLI_ASSOC);
+
+        self::assertCount(2, $rows);
+        foreach ($rows as $row) {
+            self::assertSame('bigint', (string) $row['DATA_TYPE'], (string) $row['COLUMN_NAME']);
+            self::assertStringNotContainsString('unsigned', (string) $row['COLUMN_TYPE'], (string) $row['COLUMN_NAME']);
+        }
+    }
+
+    /**
+     * Twelve January NULL-quarter games: team 1 wins every one as the visitor, 138-78.
+     */
+    private function seedNullQuarterVisitorRun(): void
+    {
+        for ($day = 1; $day <= 12; $day++) {
+            $this->insertNullQuarterGamePair(sprintf('2098-01-%02d', $day), 1, 1, 2, 60, 30);
+        }
+    }
+
+    /**
+     * A view read that MariaDB cannot merge shows up in EXPLAIN as a DERIVED step on a <derivedN> table.
+     */
+    private function assertNoDerivedStep(string $explainSql): void
+    {
+        $result = $this->db->query($explainSql);
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        while ($row = $result->fetch_assoc()) {
+            self::assertNotSame('DERIVED', $row['select_type'], $explainSql);
+            self::assertStringNotContainsString('<derived', (string) $row['table'], $explainSql);
+        }
+    }
+
     public function testRegularSeasonGamesAreMemoizedPerInstance(): void
     {
         $this->seedStreakScenario();

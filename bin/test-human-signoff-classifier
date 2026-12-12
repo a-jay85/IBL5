@@ -3781,6 +3781,68 @@ rp_run "an empty list" 1 "" "[]"
 rp_run "a failing fetcher" 1 "" FAIL
 rp_run "one open PR among others" 0 43 "$( { rp_pr 41 closed "$RP_SHA" master; rp_pr 43 open "$RP_SHA" master; rp_pr 44 open "$RP_SHA" develop; } | jq -s .)"
 
+# hs_resolve_moved_pr (ADR-0062 Update 2026-12-11): the approving run's PR after
+# its head moved. Same canned commits/<sha>/pulls bodies as rp_run.
+mp_run() { # name expected_rc expected_out json-or-FAIL
+    local out rc
+    out=$(RP_J="$4" bash -c 'set -euo pipefail; source "$1"; rp_fetch() { if [ "$RP_J" = FAIL ]; then return 1; fi; printf "%s" "$RP_J"; }; hs_resolve_moved_pr "$2" rp_fetch' _ "$LIB" "$RP_SHA" 2>/dev/null); rc=$?
+    expect "resolve-moved-pr: $1 rc" "$2" "$rc"
+    if [ "$out" = "$3" ]; then h_pass "resolve-moved-pr: $1 output"; else h_fail "resolve-moved-pr: $1 output" "[$out] != [$3]"; fi
+}
+mp_run "one open master PR whose head moved" 0 41 "$(rp_pr 41 open def456 master | jq -s .)"
+mp_run "the head did not move" 1 "" "$(rp_pr 41 open "$RP_SHA" master | jq -s .)"
+mp_run "two open master PRs" 1 "" "$( { rp_pr 41 open def456 master; rp_pr 42 open fed654 master; } | jq -s .)"
+mp_run "a closed PR" 1 "" "$(rp_pr 41 closed def456 master | jq -s .)"
+mp_run "a PR into another base" 1 "" "$(rp_pr 41 open def456 develop | jq -s .)"
+mp_run "an empty list" 1 "" "[]"
+mp_run "a body that is not a list" 1 "" '{"message":"Not Found"}'
+mp_run "a failing fetcher" 1 "" FAIL
+mp_run "one open master PR among others" 0 43 "$( { rp_pr 41 closed "$RP_SHA" master; rp_pr 43 open def456 master; rp_pr 44 open def456 develop; } | jq -s .)"
+
+# The eval step's PR lookup, run from the workflow text with a canned
+# commits/<sha>/pulls body: PR 4689's approving run saw head 1a3447b42 while
+# the PR head was already the update-branch merge 4cef51912. hs_resolve_pr
+# alone finds nothing (the bug: the run held with "No open PR into master").
+MV_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+MV_BLOCK=$(awk '/^ *else PR=\$\(hs_resolve_pr "\$HEAD_SHA" hs_fetch_commit_pulls\)/ { p = 1 } p && /echo "pr=\$PR" >> "\$GITHUB_OUTPUT"/ { exit } p { print }' "$MV_WF")
+MV_BLOCK="if false; then :; ${MV_BLOCK#"${MV_BLOCK%%[![:space:]]*}"}"
+# mv_lookup <block> <mode> <action> <label>: prints the PR the block resolves.
+mv_lookup() {
+    # shellcheck disable=SC2016  # $1..$5 expand inside the child bash
+    MV_J="$(rp_pr 4689 open 4cef51912 master | jq -s .)" bash -c 'set -euo pipefail; source "$1"; hs_fetch_commit_pulls() { printf "%s" "$MV_J"; }; MODE="$3"; HS_ACTION="$4"; HS_EVENT_LABEL="$5"; HEAD_SHA=1a3447b42; PR=""; eval "$2"; printf "%s" "$PR"' _ "$LIB" "$1" "$2" "$3" "$4"
+}
+hs_t_same "moved-head lookup: the old head alone resolves no PR" "$(MV_J="$(rp_pr 4689 open 4cef51912 master | jq -s .)" bash -c 'source "$1"; f() { printf "%s" "$MV_J"; }; hs_resolve_pr 1a3447b42 f || true' _ "$LIB")" ""
+hs_t_same "moved-head lookup: the approving run finds PR 4689 after the head moved" "$(mv_lookup "$MV_BLOCK" run labeled human-approved)" 4689
+hs_t_same "moved-head lookup: a sync run on a moved head still finds no PR" "$(mv_lookup "$MV_BLOCK" run synchronize '')" ""
+hs_t_same "moved-head lookup: another label's run finds no PR" "$(mv_lookup "$MV_BLOCK" run labeled other)" ""
+hs_t_same "moved-head lookup: an unlabel of human-approved finds no PR" "$(mv_lookup "$MV_BLOCK" run unlabeled human-approved)" ""
+hs_t_same "moved-head lookup: dispatch mode skips the fallback" "$(mv_lookup "$MV_BLOCK" dispatch labeled human-approved)" ""
+# Mutants on the workflow text: each must stop the approving run finding 4689,
+# or let a non-approving run find it.
+mv_mut() { # name sed-expr mode action label want
+    local blk
+    blk=$(sed "$2" <<< "$MV_BLOCK")
+    if [ "$blk" = "$MV_BLOCK" ]; then h_fail "mutant identical: moved-lookup $1"; return; fi
+    if [ "$(mv_lookup "$blk" "$3" "$4" "$5")" = "$6" ]; then
+        h_fail "mutant moved-lookup $1: caught" "lookup still gave [$6]"
+    else
+        h_pass "mutant moved-lookup $1: caught"
+    fi
+}
+mv_mut no-fallback '/hs_resolve_moved_pr/d' run labeled human-approved 4689
+mv_mut any-action 's/\[ "\${HS_ACTION:-}" = labeled \] && //' run unlabeled human-approved ""
+mv_mut any-label 's/ && \[ "\${HS_EVENT_LABEL:-}" = human-approved \]//' run labeled other ""
+mv_mut dispatch-too 's/ && \[ "\$MODE" = run \]//' dispatch labeled human-approved ""
+# The fallback sits after the first lookup and before the pr output and the hold exit.
+MV_R=$(command grep -n -F -m1 'else PR=$(hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""; fi' "$MV_WF" | cut -d: -f1)
+MV_F=$(command grep -n -F -m1 'PR=$(hs_resolve_moved_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""' "$MV_WF" | cut -d: -f1)
+MV_O=$(command grep -n -F -m1 'echo "pr=$PR" >> "$GITHUB_OUTPUT"' "$MV_WF" | cut -d: -f1)
+if [ -n "$MV_R" ] && [ -n "$MV_F" ] && [ -n "$MV_O" ] && [ "$MV_R" -lt "$MV_F" ] && [ "$MV_F" -lt "$MV_O" ]; then
+    h_pass "moved-head lookup: the fallback runs before the pr output"
+else
+    h_fail "moved-head lookup: the fallback runs before the pr output" "resolve=$MV_R fallback=$MV_F output=$MV_O"
+fi
+
 for v in pass keep record; do
     tt hs_status_state "$v" ""; same "status-state: $v is success" "$LAST_OUT" success
 done

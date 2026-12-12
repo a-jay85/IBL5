@@ -548,6 +548,19 @@ hs_resolve_pr() {
   printf '%s\n' "$n"
 }
 
+# hs_resolve_moved_pr <old_head_sha> <fetch_fn>: the PR whose head moved off
+# <old_head_sha>, for the approving label run only (ADR-0062 Update 2026-12-11).
+# fetch_fn <sha> prints GET repos/<repo>/commits/<sha>/pulls, which lists an open
+# PR whose branch still holds the commit. Prints the number only for exactly
+# one open master PR whose head is now another SHA; rc 1 otherwise.
+hs_resolve_moved_pr() {
+  local sha="$1" fetch="$2" json n
+  json=$("$fetch" "$sha") || return 1
+  n=$(printf '%s' "$json" | jq -r --arg s "$sha" 'if type != "array" then error("not a PR list") else [.[] | select(.state == "open" and .base.ref == "master")] | if length == 1 and .[0].head.sha != $s then .[0].number else empty end end') || return 1
+  hs_pr_number_ok "$n" || return 1
+  printf '%s\n' "$n"
+}
+
 # hs_pr_closed <head_sha> <fetch_fn>: fetch_fn <sha> prints GET repos/<repo>/commits/<sha>/pulls.
 # Returns 0 only when the read succeeds, no open master PR has this head, and a closed
 # (merged or not) master PR does. A failed fetch or a body that is not a JSON array returns 1.

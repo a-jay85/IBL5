@@ -313,6 +313,12 @@ jobs:
           hs_fetch_commit_pulls() { gh api "repos/$GH_REPO/commits/$1/pulls"; }
           if [ "$MODE" = dispatch ]; then PR="$PR_INPUT"; hs_pr_number_ok "$PR" || PR=""
           else PR=$(hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""; fi
+          # The approving label run whose head moved before this lookup finds
+          # its PR through the commit, then takes the stale-head record path
+          # below (ADR-0062 Update 2026-12-11). Every other run still holds.
+          if [ -z "$PR" ] && [ "$MODE" = run ] && [ "${HS_ACTION:-}" = labeled ] && [ "${HS_EVENT_LABEL:-}" = human-approved ]; then
+            PR=$(hs_resolve_moved_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""
+          fi
           echo "pr=$PR" >> "$GITHUB_OUTPUT"
           if [ -z "$PR" ] || [ "$TRUST_RC" != 0 ] || ! gh api "repos/$GH_REPO/pulls/$PR" > "$RUNNER_TEMP/hs-pr.json"; then
             echo "::error title=Human sign-off required::No open PR into master for $HEAD_SHA, or the PR changed the trigger stub (rc $TRUST_RC). Merge needs gh pr merge --admin."

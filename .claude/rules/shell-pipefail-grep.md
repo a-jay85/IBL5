@@ -1,7 +1,9 @@
 ---
 description: Avoid printf-pipe-grep-q under set -o pipefail (herestring, no SIGPIPE), and keep pipeline-status traps out of errexit+pipefail bin/ scripts (two diff gates), and flag workflow pipelines ending in tail or head without pipefail (one whole-tree gate).
 last_verified: 2026-12-12
-paths: "bin/**"
+paths:
+  - "bin/**"
+  - ".github/workflows/**"
 ---
 
 # Shell Pipefail + grep -q Portability

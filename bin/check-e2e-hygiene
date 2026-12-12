@@ -22,7 +22,7 @@ Usage: bin/check-e2e-hygiene [--pr] [--base <ref>] [--help|-h]
 
 Scans E2E specs for anti-patterns (silent passes, body.toBeVisible,
 test.skip, weak assertions, comma-fallback locators, count() reads that
-never retry). Every hit blocks.
+never retry, response-less HTMX/redirect waits). Every hit blocks.
 
 Modes:
   (no args)  Scan all ibl5/tests/e2e/**/*.ts
@@ -243,6 +243,58 @@ check_count_no_retry() {
   done
 }
 
+# Response-less waits (playwright-gotchas.md § Sync & navigation). These
+# shapes span lines, so perl slurps each file whole; grep is line-based.
+# Perl ships on macOS and on the ubuntu CI runner, so BSD and GNU hosts run
+# the same code. Labels:
+#   click-then-visible-wait  .click(); then .waitFor({ state: 'visible' })
+#   load-after-click         .click(...); then waitForLoadState('load')
+#   load-raced-with-click    Promise.all([waitForLoadState('load'), x.click()])
+#   unscoped-op-api-wait     waitForResponse matcher tests op=api and no module
+read -r -d '' WAIT_SCAN_PL <<'PERL' || true
+sub line_at { return 1 + (substr($_[0], 0, $_[1]) =~ tr/\n//); }
+my $src = $_;
+while ($src =~ /\.click\([^;()]*\)\s*;[ \t]*\n(?:[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*await\s[^;]*?(\.waitFor\(\s*\{\s*state:\s*['"]visible['"]\s*\}\s*\))/g) {
+  print "click-then-visible-wait\t", line_at($src, $-[1]), "\n";
+}
+while ($src =~ /\.click\([^;]*;[ \t]*\n(?:[ \t]*(?:\/\/[^\n]*)?\n)*[ \t]*await\s+page\.(waitForLoadState\(\s*(?:['"]load['"]\s*)?\))/g) {
+  print "load-after-click\t", line_at($src, $-[1]), "\n";
+}
+while ($src =~ /Promise\.all\(\s*\[((?:(?!\]\s*\)).)*?)\]\s*\)/gs) {
+  my ($arr, $at) = ($1, $-[1]);
+  if ($arr =~ /\.click\(/ && $arr =~ /waitForLoadState\(\s*(?:['"]load['"]\s*)?\)/) {
+    print "load-raced-with-click\t", line_at($src, $at + $-[0]), "\n";
+  }
+}
+while ($src =~ /waitForResponse(\((?:[^()]++|(?1))*\))/g) {
+  my ($body, $at) = ($1, $-[0]);
+  my $urls = () = $body =~ /\burl\(\)/g;
+  if ($body =~ /op=api/ && $body !~ /name=/ && $urls < 2) {
+    print "unscoped-op-api-wait\t", line_at($src, $at), "\n";
+  }
+}
+PERL
+
+# Runs WAIT_SCAN_PL on every scanned file. The perl call sits in a plain
+# command substitution, so under set -e a missing perl (127) or a perl
+# compile error aborts the gate non-zero instead of passing silently.
+check_multiline_waits() {
+  local f hits label line_num matched_line rel
+  for f in "${SCAN_FILES[@]}"; do
+    hits=$(perl -0777 -ne "$WAIT_SCAN_PL" "$f")
+    [ -n "$hits" ] || continue
+    while IFS=$'\t' read -r label line_num; do
+      matched_line=$(sed -n "${line_num}p" "$f")
+      if has_inline_allow "$matched_line" "$f" "$line_num"; then
+        continue
+      fi
+      rel="${f#"$ROOT/"}"
+      BLOCKING_HITS+=("[$label] $rel:$line_num: $matched_line")
+      BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
+    done <<< "$hits"
+  done
+}
+
 # === BLOCKING patterns (exit 1 if any found) ===
 
 run_pattern blocking "body.length" 'body\.length'
@@ -268,6 +320,7 @@ run_pattern blocking "weak-gt-neg1" \
 check_count_no_else
 check_visible_no_else
 check_count_no_retry
+check_multiline_waits
 
 # Comma-fallback locator: a selector list inside locator('...') hides which
 # element the page actually renders. The pattern walks the quoted selector

@@ -113,6 +113,8 @@ describe('isWebsiteAffecting', () => {
     'tools/jsb-re/trace.py',
     'engine/sim/game.go',
     '.gitignore',
+    'ibl5/.gitignore',
+    'ibl5/IBLbot/.gitignore',
     '.gitleaks.toml',
     'ibl5/tests/PHPStanRules/FooRuleTest.php',
     'ibl5/tests/ts-unit/vr-gallery.test.ts',
@@ -129,6 +131,19 @@ describe('isWebsiteAffecting', () => {
     'ibl5/infection.json5',
     'ibl5/playwright.vr-motion.config.ts',
     'ibl5/vitest.unit.config.ts',
+    'ibl5/tsconfig.json',
+    'ibl5/parse_lge.py',
+    '.env.example',
+    'ibl5/bin/analyse-diff',
+    'ibl5/bin/e2e-local',
+    'ibl5/bin/visual-regression',
+    'ibl5/bin/check-coverage',
+    'ibl5/bin/check-th-aria-label',
+    'ibl5/bin/infection-shards',
+    'ibl5/bin/flake-ledger-report',
+    'ibl5/bin/parse-playwright-flakes',
+    'ibl5/bin/test-db-sync-now',
+    'ibl5/bin/test-flake-ledger',
   ])('%s is not website-affecting', (path) => {
     expect(isWebsiteAffecting(path)).toBe(false);
   });
@@ -142,6 +157,12 @@ describe('isWebsiteAffecting', () => {
     'ibl5/migrations/228_purge_spam_auth_users.sql',
     'ibl5/api.php',
     'ibl5/bin/run-migrations-ci',
+    // Production / container scripts stay website.
+    'ibl5/bin/migrate',
+    'ibl5/bin/validate-schema',
+    'ibl5/bin/warm-cache',
+    // A new check-* script is not excluded until it is named.
+    'ibl5/bin/check-something-new',
     'Dockerfile',
     'docker/php/php.ini',
     // Anchoring: a nested tests/ or .github/ dir inside the app stays website.

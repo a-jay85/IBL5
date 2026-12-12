@@ -93,7 +93,9 @@ const NON_WEBSITE_PATTERNS: RegExp[] = [
   /^tools\//,
   /^engine\//,
   /^\.archive\//,
-  /^\.(gitignore|gitattributes|gitleaks\.toml|e2e-hygiene-skip-allowlist|phpunit-source-read-allowlist)$/,
+  // A .gitignore at any depth (root, ibl5/, ibl5/IBLbot/).
+  /(^|\/)\.gitignore$/,
+  /^\.(gitattributes|gitleaks\.toml|e2e-hygiene-skip-allowlist|phpunit-source-read-allowlist)$/,
   /^skills-lock\.json$/,
   // Every test tree: unit, integration, E2E specs, VR harness, snapshot baselines, fixtures.
   /^ibl5\/tests\//,
@@ -109,6 +111,15 @@ const NON_WEBSITE_PATTERNS: RegExp[] = [
   /^ibl5\/eslint\.config\.js$/,
   /^ibl5\/\.lighthouserc\.json$/,
   /^ibl5\/\.env\.test\.example$/,
+  /^ibl5\/tsconfig\.json$/,
+  /^\.env\.example$/,
+  // One-off JSB .lge parser, run by hand; no page loads it.
+  /^ibl5\/parse_lge\.py$/,
+  // Dev and CI scripts in ibl5/bin/, named one by one. Scripts like
+  // `migrate`, `validate-schema` and `warm-cache` run in production or the
+  // container, so they stay website.
+  /^ibl5\/bin\/(analyse-diff|e2e-local|visual-regression|infection-shards|flake-ledger-report|parse-playwright-flakes|test-db-sync-now|test-flake-ledger)$/,
+  /^ibl5\/bin\/check-(baseline-drift|boxscore-schedule-run|config-example|coverage|coverage-regression|csrf-field-name|infection-excludes|infection-ran|new-class-coverage|phpstan-bin-coverage|seed-id-uniqueness|th-aria-label|xml-class-refs)$/,
 ];
 
 export function isWebsiteAffecting(path: string): boolean {

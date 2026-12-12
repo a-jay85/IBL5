@@ -11,9 +11,37 @@ namespace Standings;
  * group by aggregate head-to-head win percentage.
  *
  * @phpstan-import-type StandingsRow from \Standings\Contracts\StandingsRepositoryInterface
+ * @phpstan-import-type SeriesRecordRow from \Standings\Contracts\StandingsRepositoryInterface
  */
 final class StandingsTiebreakerResolver
 {
+    /**
+     * Build an H2H series matrix from raw series record rows.
+     *
+     * @param list<SeriesRecordRow> $records
+     * @return array<int, array<int, array{wins: int, losses: int}>>
+     */
+    public function buildSeriesMatrix(array $records): array
+    {
+        $matrix = [];
+
+        foreach ($records as $record) {
+            $self = $record['self'];
+            $opponent = $record['opponent'];
+
+            if (!isset($matrix[$self])) {
+                $matrix[$self] = [];
+            }
+
+            $matrix[$self][$opponent] = [
+                'wins' => $record['wins'],
+                'losses' => $record['losses'],
+            ];
+        }
+
+        return $matrix;
+    }
+
     /**
      * Resolve H2H tie-breaking for groups of teams tied on GB, win%, clinch tier, and wins
      *

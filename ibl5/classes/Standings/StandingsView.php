@@ -18,7 +18,6 @@ use Standings\Contracts\StandingsViewInterface;
  * @phpstan-import-type BulkStandingsRow from StandingsRepositoryInterface
  * @phpstan-import-type StreakRow from StandingsRepositoryInterface
  * @phpstan-import-type PythagoreanStats from StandingsRepositoryInterface
- * @phpstan-import-type SeriesRecordRow from StandingsRepositoryInterface
  *
  * @see StandingsViewInterface For the interface contract
  * @see StandingsRepository For data access
@@ -107,7 +106,7 @@ class StandingsView implements StandingsViewInterface
             $this->allPythagoreanStats = $this->repository->getAllPythagoreanStats($this->seasonYear);
         }
         if ($this->seriesMatrix === null) {
-            $this->seriesMatrix = $this->buildSeriesMatrix(
+            $this->seriesMatrix = $this->tiebreakerResolver->buildSeriesMatrix(
                 $this->repository->getSeriesRecords()
             );
         }
@@ -321,33 +320,5 @@ class StandingsView implements StandingsViewInterface
 
         return $html;
     }
-
-    /**
-     * Build an H2H series matrix from raw series record rows.
-     *
-     * @param list<SeriesRecordRow> $records
-     * @return array<int, array<int, array{wins: int, losses: int}>>
-     */
-    private function buildSeriesMatrix(array $records): array
-    {
-        $matrix = [];
-
-        foreach ($records as $record) {
-            $self = $record['self'];
-            $opponent = $record['opponent'];
-
-            if (!isset($matrix[$self])) {
-                $matrix[$self] = [];
-            }
-
-            $matrix[$self][$opponent] = [
-                'wins' => $record['wins'],
-                'losses' => $record['losses'],
-            ];
-        }
-
-        return $matrix;
-    }
-
 }
 

@@ -287,8 +287,10 @@ h_eq "case 15b: reap_empty_worktree within 3 lines of the skipped/ check" "reaps
 
 echo "== case 16: burndown's failed-item block names the reap"
 BD="$REAL_ROOT/.claude/skills/burndown/SKILL.md"
-h_eq "case 16: reap command present" 1 \
-    "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5 && bin/wt-remove <slug> --if-empty' "$BD")"
+h_eq "case 16: reap cds to the worktrees parent" 1 \
+    "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5-worktrees && /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove <slug> --if-empty' "$BD")"
+h_eq "case 16: no cd into the main checkout" 0 \
+    "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5 &&' "$BD")"
 h_eq "case 16: stays-dirty sentence gone" 0 \
     "$(grep -cF 'Its worktree stays dirty and keeps the issue in flight' "$BD")"
 
@@ -310,8 +312,8 @@ echo "== case 17a: prompt-impl Step 6.5 leaves the worktree by a cd bash-guard a
 PI="$REAL_ROOT/bin/automouse/prompt-impl"
 h_eq "case 17a: reap cds to the worktrees parent" 1 \
     "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5-worktrees && /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove <slug> --if-empty' "$PI")"
-h_eq "case 17a: no cd into the main checkout" 0 \
-    "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5 &&' "$PI")"
+h_eq "case 17a: no cd into the main checkout on the reap line" 0 \
+    "$(grep -F 'wt-remove <slug> --if-empty' "$PI" | grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5 &&' || true)"
 
 echo "== case 18: an absolute path resolves by directory, not by branch name"
 mkwt swap-a swap-b

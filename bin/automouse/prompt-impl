@@ -248,10 +248,7 @@ fi
 ### Fresh start (no existing worktree)
 
 ```bash
-cd /Users/ajaynicolas/GitHub/IBL5
-git checkout master
-git pull origin master
-bin/wt-new <slug>
+( cd /Users/ajaynicolas/GitHub/IBL5 && git checkout master && git pull origin master && bin/wt-new <slug> )
 ```
 
 If bin/wt-new fails, do NOT move the plan out of queue/. A wt-new failure is often

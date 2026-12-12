@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-master-red-watch — stubbed-gh harness for bin/master-red-watch. A fake
+# `gh` first on PATH logs every call and answers from JSON fixtures.
+#
+# Run: bin/test-master-red-watch [--case NAME]...  (exit 0 = all pass, 1 = a case failed)
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+WATCH="$SCRIPT_DIR/master-red-watch"
+h_tmp TMP
+
+ONLY_CASES=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --case)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "usage: $0 [--case NAME]..." >&2; exit 2; }
+      ONLY_CASES+=("$2"); shift 2 ;;
+    *) echo "usage: $0 [--case NAME]... (unknown argument: $1)" >&2; exit 2 ;;
+  esac
+done
+RAN_CASES=$'\n'
+unfiltered() { [[ ${#ONLY_CASES[@]} -eq 0 ]]; }
+should_run() {  # $1 = case name; true when no --case was given or $1 was named
+  unfiltered && return 0
+  local c
+  for c in "${ONLY_CASES[@]}"; do
+    if [[ "$c" == "$1" ]]; then RAN_CASES+="$1"$'\n'; return 0; fi
+  done
+  return 1
+}
+check_only_cases() {  # fail every --case name that matched no case
+  local c
+  for c in ${ONLY_CASES[@]+"${ONLY_CASES[@]}"}; do
+    [[ "$RAN_CASES" == *$'\n'"$c"$'\n'* ]] || h_fail "unknown --case name: $c" "no case ran"
+  done
+}
+
+REPO='a-jay85/IBL5'
+NOW=1765000000
+RUN=111
+
+# new_case: a fresh dir holding the gh stub, fixtures, markers and message file.
+new_case() {
+  D=$(mktemp -d "$TMP/case.XXXXXX")
+  export STUB_DIR="$D" STUB_LOG="$D/gh.log"
+  export STUB_POST_FAIL=0
+  : >"$STUB_LOG"
+  mkdir -p "$D/bin" "$D/markers"
+  cat >"$D/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+all="$*"
+printf '%s\n' "$all" >>"$STUB_LOG"
+case "$all" in
+  *"-X POST"*rerun-failed-jobs*)
+    [ "${STUB_POST_FAIL:-0}" = 1 ] && exit 1
+    printf '{}\n' ;;
+  */attempts/2*)
+    id="${all##*/runs/}"; id="${id%%/*}"
+    cat "$STUB_DIR/attempt2-$id.json" ;;
+  */actions/workflows/*)
+    f="${all##*/workflows/}"; f="${f%%/*}"
+    cat "$STUB_DIR/newest-$f.json" ;;
+  */actions/runs/*) cat "$STUB_DIR/run.json" ;;
+  *) echo "gh stub: unexpected call: $*" >&2; exit 1 ;;
+esac
+STUB
+  chmod +x "$D/bin/gh"
+}
+
+iso() { jq -rn --argjson t "$1" '$t | todateiso8601'; }
+
+# run_json <id> <name> <branch> <status> <conclusion|null> <attempt> <head_repo>
+run_json() {
+  jq -n --argjson id "$1" --arg name "$2" --arg branch "$3" --arg status "$4" \
+    --arg conclusion "$5" --argjson attempt "$6" --arg head_repo "$7" '{
+      id: $id, name: $name, head_branch: $branch, event: "push", status: $status,
+      conclusion: (if $conclusion == "null" then null else $conclusion end),
+      run_attempt: $attempt, head_sha: "abcdef0123456789",
+      head_repository: {full_name: $head_repo},
+      html_url: ("https://example.invalid/runs/" + ($id | tostring))}'
+}
+put_run() { run_json "$@" >"$D/run.json"; }
+# put_newest <file> <run-json>...  (newest first)
+put_newest() {
+  local file="$1"; shift
+  printf '%s\n' "$@" | jq -s '{workflow_runs: .}' >"$D/newest-$file.json"
+}
+put_attempt2() { # <id> <completed-epoch>
+  jq -n --arg t "$(iso "$2")" '{updated_at: $t}' >"$D/attempt2-$1.json"
+}
+
+rerun_count() { grep -c rerun-failed-jobs "$STUB_LOG" || true; }
+msg() { cat "$D/msg.txt" 2>/dev/null || true; }
+
+# watch <args...>: sets OUT and RC.
+watch() {
+  RC=0
+  OUT=$(env -u GITHUB_OUTPUT PATH="$D/bin:$PATH" GITHUB_REPOSITORY="$REPO" \
+    "$WATCH" "$@" --markers="$D/markers" --msg-file="$D/msg.txt" 2>&1) || RC=$?
+}
+
+# ev <label> <name> <branch> <conclusion> <attempt> <head_repo> [newest-id]
+# Writes run.json and its workflow's newest run for the on-run cases.
+ev() {
+  local label="$1" name="$2" branch="$3" conclusion="$4" attempt="$5" head_repo="$6" newest="${7:-$RUN}"
+  new_case
+  put_run "$RUN" "$name" "$branch" completed "$conclusion" "$attempt" "$head_repo"
+  put_newest tests.yml "$(run_json "$newest" "$name" "$branch" completed "$conclusion" "$attempt" "$head_repo")"
+}
+
+expect_quiet() { # <label> <action>
+  h_eq "$1: exit" 0 "$RC"
+  h_eq "$1: output" "action=$2" "$OUT"
+  h_eq "$1: no rerun" 0 "$(rerun_count)"
+  h_eq "$1: empty message" "" "$(msg)"
+}
+
+if should_run a1_failure_reruns_once; then
+  ev a1 'Tests and Analysis' master failure 1 "$REPO"
+  watch --on-run --run-id="$RUN"
+  h_eq "a1: exit" 0 "$RC"
+  h_eq "a1: output" "action=rerun" "$OUT"
+  h_eq "a1: one rerun" 1 "$(rerun_count)"
+  h_contains "a1: rerun targets the run" "$(cat "$STUB_LOG")" "-X POST repos/$REPO/actions/runs/$RUN/rerun-failed-jobs"
+  h_eq "a1: empty message" "" "$(msg)"
+fi
+
+if should_run a2_failure_alerts_no_rerun; then
+  ev a2 'Tests and Analysis' master failure 2 "$REPO"
+  watch --on-run --run-id="$RUN"
+  h_eq "a2: exit" 0 "$RC"
+  h_eq "a2: output" "action=alert" "$OUT"
+  h_eq "a2: no rerun" 0 "$(rerun_count)"
+  case "$(msg)" in
+    'IBL5 master red:'*) h_pass "a2: message prefix" ;;
+    *) h_fail "a2: message prefix" "got [$(msg)]" ;;
+  esac
+  h_exists "a2: marker written" "$D/markers/red-$RUN-a2"
+fi
+
+if should_run success_does_nothing; then
+  ev ok 'Tests and Analysis' master success 1 "$REPO"
+  watch --on-run --run-id="$RUN"
+  expect_quiet success none
+fi
+
+if should_run non_gating_does_nothing; then
+  # The last two are prefixes of real gating names, so a prefix match would take them.
+  for n in 'Build and Deploy' 'Tests and Analysis (manual)' 'E2E' 'PR meta'; do
+    ev non-gating "$n" master failure 1 "$REPO"
+    watch --on-run --run-id="$RUN"
+    expect_quiet "non-gating '$n'" none
+  done
+fi
+
+if should_run non_master_does_nothing; then
+  ev branch 'Tests and Analysis' feature-x failure 1 "$REPO"
+  watch --on-run --run-id="$RUN"
+  expect_quiet non-master none
+fi
+
+if should_run fork_does_nothing; then
+  ev fork 'Tests and Analysis' master failure 1 someone/IBL5
+  watch --on-run --run-id="$RUN"
+  expect_quiet fork none
+fi
+
+if should_run stale_run_skips; then
+  for a in 1 2; do
+    ev stale 'Tests and Analysis' master failure "$a" "$REPO" 222
+    watch --on-run --run-id="$RUN"
+    expect_quiet "stale attempt $a" skip-stale
+  done
+fi
+
+if should_run cancelled_does_nothing; then
+  ev cancelled 'Tests and Analysis' master cancelled 1 "$REPO"
+  watch --on-run --run-id="$RUN"
+  expect_quiet cancelled none
+fi
+
+if should_run rerun_post_failure_exits_1; then
+  ev post-fail 'Tests and Analysis' master failure 1 "$REPO"
+  export STUB_POST_FAIL=1
+  watch --on-run --run-id="$RUN"
+  h_eq "post failure: exit" 1 "$RC"
+  h_eq "post failure: the POST was tried" 1 "$(rerun_count)"
+  export STUB_POST_FAIL=0
+fi
+
+if should_run repo_unset_or_empty_exits_2; then
+  ev no-repo 'Tests and Analysis' master failure 1 "$REPO"
+  RC=0
+  env -u GITHUB_REPOSITORY -u GITHUB_OUTPUT PATH="$D/bin:$PATH" "$WATCH" --on-run --run-id="$RUN" >/dev/null 2>&1 || RC=$?
+  h_eq "repo unset: exit" 2 "$RC"
+  RC=0
+  env -u GITHUB_OUTPUT PATH="$D/bin:$PATH" GITHUB_REPOSITORY= "$WATCH" --on-run --run-id="$RUN" >/dev/null 2>&1 || RC=$?
+  h_eq "repo empty: exit" 2 "$RC"
+  h_eq "repo unset or empty: no gh call" "" "$(cat "$STUB_LOG")"
+fi
+
+if should_run dry_run_makes_no_post; then
+  ev dry 'Tests and Analysis' master failure 1 "$REPO"
+  watch --on-run --run-id="$RUN" --dry-run
+  h_eq "dry run: exit" 0 "$RC"
+  h_eq "dry run: output" "action=rerun" "$OUT"
+  h_eq "dry run: no POST" 0 "$(rerun_count)"
+fi
+
+# ── sweep cases ──────────────────────────────────────────────────────────────
+
+# sweep_case <status> <conclusion> <attempt> <age-seconds>: Tests and Analysis has
+# that newest run; the other two gating workflows are newest-green.
+sweep_case() {
+  new_case
+  put_newest tests.yml "$(run_json "$RUN" 'Tests and Analysis' master "$1" "$2" "$3" "$REPO")"
+  put_attempt2 "$RUN" "$((NOW - $4))"
+  put_newest e2e-tests.yml "$(run_json 333 'E2E Tests' master completed success 1 "$REPO")"
+  put_newest pr-meta-checks.yml "$(run_json 444 'PR meta checks' master completed success 1 "$REPO")"
+}
+do_sweep() { rm -f "$D/msg.txt"; watch --sweep --now="$NOW"; }
+onrun_marker() { : >"$D/markers/red-$RUN-a2"; }
+lines_with() { msg | grep -cF -- "$1" || true; }
+expect_silent() { # <label>
+  h_eq "$1: exit" 0 "$RC"
+  h_eq "$1: output" "alert=0" "$OUT"
+  h_eq "$1: empty message" "" "$(msg)"
+}
+
+if should_run sweep_3h59m_silent; then
+  sweep_case completed failure 2 14340
+  onrun_marker
+  do_sweep
+  expect_silent "3h59m"
+fi
+
+if should_run sweep_4h_alerts_once; then
+  sweep_case completed failure 2 14400
+  onrun_marker
+  do_sweep
+  h_eq "4h: exit" 0 "$RC"
+  h_eq "4h: output" "alert=1" "$OUT"
+  h_eq "4h: one 4h line" 1 "$(lines_with 'IBL5 master red 4h:')"
+  h_eq "4h: one line in all" 1 "$(lines_with 'IBL5 master red')"
+  h_exists "4h: marker written" "$D/markers/red4h-$RUN"
+fi
+
+if should_run sweep_second_run_silent; then
+  sweep_case completed failure 2 14400
+  onrun_marker
+  do_sweep
+  h_eq "second run: first sweep alerts" "alert=1" "$OUT"
+  do_sweep
+  expect_silent "second run"
+fi
+
+if should_run sweep_newest_green_silent; then
+  sweep_case completed success 1 14400
+  put_newest tests.yml \
+    "$(run_json 222 'Tests and Analysis' master completed success 1 "$REPO")" \
+    "$(run_json "$RUN" 'Tests and Analysis' master completed failure 2 "$REPO")"
+  do_sweep
+  expect_silent "newest green"
+fi
+
+if should_run sweep_newest_in_progress_silent; then
+  # GitHub reports a null conclusion while running; the status check must hold
+  # on its own too, so also feed it a leftover failure conclusion.
+  for c in null failure; do
+    sweep_case in_progress "$c" 2 14400
+    do_sweep
+    expect_silent "newest in progress ($c)"
+  done
+fi
+
+if should_run sweep_newest_cancelled_silent; then
+  sweep_case completed cancelled 2 14400
+  do_sweep
+  expect_silent "newest cancelled"
+fi
+
+if should_run sweep_attempt1_not_red; then
+  sweep_case completed failure 1 864000
+  do_sweep
+  expect_silent "attempt 1"
+fi
+
+if should_run sweep_backstop_alerts_at_30m; then
+  sweep_case completed failure 2 1800
+  do_sweep
+  h_eq "backstop 30m: output" "alert=1" "$OUT"
+  h_eq "backstop 30m: one backstop line" 1 "$(lines_with '(sweep backstop)')"
+  h_eq "backstop 30m: one line in all" 1 "$(lines_with 'IBL5 master red')"
+  h_exists "backstop 30m: marker written" "$D/markers/red-$RUN-a2"
+fi
+
+if should_run sweep_backstop_silent_at_29m; then
+  sweep_case completed failure 2 1740
+  do_sweep
+  expect_silent "backstop 29m"
+fi
+
+check_only_cases
+h_done

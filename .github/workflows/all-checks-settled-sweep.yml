@@ -45,3 +45,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bin/settle-pr-status --repo="$GITHUB_REPOSITORY" --sweep-stale-minutes=15
+      # Master-red 4-hour alert (bin/master-red-watch --sweep). Markers in the
+      # Actions cache keep each alert to one post; no new permission scope.
+      - name: Restore master-red alert markers
+        if: ${{ !cancelled() }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/master-red-markers
+          key: master-red-markers-${{ github.run_id }}
+          restore-keys: master-red-markers-
+      - name: Alert when master stays red
+        id: masterred
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKERS: ${{ runner.temp }}/master-red-markers
+        run: bin/master-red-watch --sweep --repo="$GITHUB_REPOSITORY" --markers="$MARKERS" --msg-file=/tmp/discord-msg.txt
+      # !cancelled() keeps the alert alive when the settle step above failed.
+      # Markers save only after a sent DM, so a failed send is retried next sweep.
+      - name: Send master-red Discord DM
+        id: masterreddm
+        if: ${{ !cancelled() && steps.masterred.outputs.alert == '1' }}
+        uses: ./.github/actions/notify-discord
+        with:
+          webhook-url: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL || secrets.DISCORD_DEV_WEBHOOK_URL }}
+      - name: Save master-red alert markers
+        if: ${{ !cancelled() && steps.masterreddm.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/master-red-markers
+          key: master-red-markers-${{ github.run_id }}

@@ -64,6 +64,10 @@ final class TeamPagePositionParityTest extends DatabaseTestCase
         self::assertSame(['division' => 2, 'conference' => 2], $this->positions($preparer, $highId));
     }
 
+    /**
+     * Drift guard. Renders through StandingsView::renderRegion(), so it also fails when
+     * StandingsView::renderStandingsTable() stops applying the head-to-head tiebreaker.
+     */
     public function testTeamPagePositionMatchesStandingsRenderOrderForEveryRegion(): void
     {
         [$lowId, $highId] = $this->seedEasternHeadToHeadTie(2, 1);

@@ -45,15 +45,26 @@ class ProjectedDraftOrderRepository extends \Database\BaseMysqliRepository imple
         );
     }
 
-    /** @return list<array{ownerofpick: string, teampick: string, round: int, notes: string|null}> */
+    /**
+     * Pick owners for one draft year. The offseason pick rollover moves a finished
+     * draft's rows into ibl_draft_picks_history, so the history rows count too.
+     * A pickid never sits in both tables at once.
+     *
+     * @return list<array{ownerofpick: string, teampick: string, round: int, notes: string|null}>
+     */
     public function getPickOwnership(int $draftYear): array
     {
         /** @var list<array{ownerofpick: string, teampick: string, round: int, notes: string|null}> */
         return $this->fetchAll(
             "SELECT ownerofpick, teampick, round, notes
              FROM `ibl_draft_picks`
+             WHERE year = ? AND round IN (1, 2)
+             UNION ALL
+             SELECT ownerofpick, teampick, round, notes
+             FROM `ibl_draft_picks_history`
              WHERE year = ? AND round IN (1, 2)",
-            "i",
+            "ii",
+            $draftYear,
             $draftYear
         );
     }

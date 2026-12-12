@@ -132,6 +132,56 @@ class TradeProcessorTest extends TestCase
     }
 
     /**
+     * A pick the offseason rollover already archived cannot move. The trade must stop
+     * and roll back, not complete with the players and cash alone.
+     */
+    public function testProcessTradeRollsBackWhenDraftPickNoLongerExists(): void
+    {
+        $auditSpy = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $auditSpy->expects($this->never())->method('info');
+
+        $offerRepo = $this->createMock(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferIdForUpdate')->willReturn([
+            ['itemid' => 1, 'itemtype' => 'unknown', 'trade_from' => 'Team A', 'trade_to' => 'Team B'],
+            ['itemid' => 555, 'itemtype' => \Trading\TradeItemType::DraftPick->value, 'trade_from' => 'Team A', 'trade_to' => 'Team B'],
+        ]);
+        $offerRepo->expects($this->never())->method('markTradeInfoCompleted');
+
+        $assetStub = self::createStub(TradeAssetRepositoryInterface::class);
+        $assetStub->method('getDraftPickById')->willReturn(null);
+        $cashStub = self::createStub(TradeCashRepositoryInterface::class);
+        $buyoutStub = self::createStub(BuyoutLedgerRepositoryInterface::class);
+        $seasonStub = self::createStub(Season::class);
+
+        $processor = new class(
+            $this->mockDb,
+            $this->mockCommonRepo,
+            '',
+            $offerRepo,
+            $assetStub,
+            $cashStub,
+            $buyoutStub,
+            $seasonStub,
+            auditLogger: $auditSpy,
+        ) extends TradeProcessor {
+            public bool $newsCreated = false;
+            protected function createNewsStory(string $storytitle, string $storytext): void
+            {
+                $this->newsCreated = true;
+            }
+            protected function sendNotifications(array $parties, string $offeringTeamName, string $listeningTeamName, string $storytext): void {}
+        };
+
+        $result = $processor->processTrade(42);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(TradeProcessor::DRAFT_PICK_UNAVAILABLE_ERROR, $result['error'] ?? null);
+        $this->assertFalse($processor->newsCreated);
+        $this->assertContains('ROLLBACK', $this->mockDb->getOperationLog());
+        $this->assertNotContains('COMMIT', $this->mockDb->getOperationLog());
+    }
+
+    /**
      * Seam wiring: the trade channel logger is the injected spy, proven via reflection.
      * (The natural trade-channel log paths fire inside Discord's isPhpUnit() guard
      * and cannot be triggered in unit tests without network calls — reflection is the

@@ -131,6 +131,37 @@ class ProjectedDraftOrderRepositoryTest extends DatabaseTestCase
         self::assertCount(2, $result);
     }
 
+    public function testGetPickOwnershipReadsRolledOverPicksFromHistory(): void
+    {
+        // After the offseason rollover, the finished draft's traded pick lives only in history.
+        $this->insertRow('ibl_draft_picks_history', [
+            'pickid' => 990000101,
+            'ownerofpick' => 'Stars',
+            'owner_teamid' => 2,
+            'teampick' => 'Metros',
+            'teampick_teamid' => 1,
+            'year' => 2099,
+            'round' => 1,
+            'notes' => 'Traded R1',
+        ]);
+        $this->insertRow('ibl_draft_picks_history', [
+            'pickid' => 990000102,
+            'ownerofpick' => 'Metros',
+            'owner_teamid' => 1,
+            'teampick' => 'Metros',
+            'teampick_teamid' => 1,
+            'year' => 2098,
+            'round' => 1,
+            'notes' => 'Other year',
+        ]);
+
+        $result = $this->repo->getPickOwnership(2099);
+
+        self::assertSame([
+            ['ownerofpick' => 'Stars', 'teampick' => 'Metros', 'round' => 1, 'notes' => 'Traded R1'],
+        ], $result);
+    }
+
     public function testGetPointDifferentialsAggregates(): void
     {
         // Insert two played games for year 2099

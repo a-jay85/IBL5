@@ -116,6 +116,17 @@ class TradeProcessor implements TradeProcessorInterface
                 }
 
                 $result = $this->processTradeItem($itemId, $itemType, $offeringTeamName, $listeningTeamName, $offerId);
+
+                // A pick that cannot move (the offseason rollover drafted and archived it)
+                // must stop the whole trade, or the players and cash move without it.
+                if ($itemType === TradeItemType::DraftPick->value && !$result['success']) {
+                    $this->db->rollback();
+                    return [
+                        'success' => false,
+                        'error' => self::DRAFT_PICK_UNAVAILABLE_ERROR
+                    ];
+                }
+
                 $storytext .= $result['tradeLine'];
             }
 

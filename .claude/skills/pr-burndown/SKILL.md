@@ -544,7 +544,7 @@ started or ended in the last five minutes. Retry neither at once.
 Then:
 
 - Call `link_pull_request` with the PR URL.
-- Record every answer before you act on it, so the next run sees it. Take the SHA from this run's dump (`$D/pr/N.json`, the head the owner's card was built from), never a live read: a fix job may have pushed since, and a live SHA would hide the new commit from the next run. For a pick, set `PR`, `K` (the option number) and `D` (this run's dir), with `MAIN` as the main checkout:
+- Record every answer before you act on it, so the next run sees it. Take the SHA from this run's dump (`$D/pr/N.json`, the head the owner's card was built from). A fix job may have pushed since. A live read of the SHA would hide the new commit from the next run. For a pick, set `PR`, `K` (the option number) and `D` (this run's dir), with `MAIN` as the main checkout:
 
 ```bash
 n="${PR:?set PR to the PR number}"; k="${K:?set K to the option number}"; d="${D:?set D to this run's dir}"

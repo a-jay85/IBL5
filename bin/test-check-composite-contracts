@@ -104,7 +104,7 @@ put_nd() {
 
 # put_promote <dir> <variant>
 # Writes a minimal but structurally faithful promote-to-production.yml to <dir>.
-# The base ("good") satisfies all P1-P11 invariants; each variant mutates exactly
+# The base ("good") satisfies all P1-P12 invariants; each variant mutates exactly
 # one invariant so a failure names its own cause.
 # ${{ secrets.CI_PAT }} and "$SHA:..." are intentionally literal YAML, not expanded.
 put_promote() {
@@ -150,6 +150,10 @@ PPEOF
   # P11: one push-to-master workflow whose name matches the stub's single listed
   # name. Inline multi-branch form (engine.yml / tests.yml shape).
   printf 'name: Tests and Analysis\non:\n  push:\n    branches: [ master, develop ]\n    paths:\n      - %s\n' "'**.php'" > "$1/p11-tests-stub.yml"
+  # P12: the other two gating workflows must exist by name. Non-push triggers keep
+  # them out of P11's push-to-master set.
+  printf 'name: E2E Tests\non: pull_request\n' > "$1/p12-e2e-stub.yml"
+  printf 'name: PR meta checks\non: pull_request\n' > "$1/p12-meta-stub.yml"
   case "${2:-good}" in
     good) ;;
     p1-force-flag-workflow)
@@ -472,12 +476,12 @@ d="$(fresh_actions)"; put_nd "$d" false lead
 fi  # unfiltered
 
 # ---------------------------------------------------------------------------
-# promote-to-production invariants (P1-P11) — 36 cases
+# promote-to-production invariants (P1-P12) — 42 cases
 # ---------------------------------------------------------------------------
 
 # Permanent fixtures reused across promote-to-production cases
 CLEAN_PROMOTE="$TMP/promote-clean"
-printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
+printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \\\nGATING_WORKFLOWS="${GATING_WORKFLOWS:-Tests and Analysis,E2E Tests,PR meta checks}" \\\nGATING_RANGE_BASE="$PROD_SHA" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
 chmod +x "$CLEAN_PROMOTE"
 FORCE_PROMOTE="$TMP/promote-force"
 printf '#!/bin/bash\ngit push --force origin production\n' > "$FORCE_PROMOTE"
@@ -491,6 +495,63 @@ if unfiltered; then  # --case skips this section (closes before the e2e-label se
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
 expect "pp-good" 0 $?
+
+# pp-good also reports P12 as satisfied and prints no P12 failure line
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"
+if grep -qF '(P12)' <<< "$out" && ! grep -qF 'promote-to-production (P12) —' <<< "$out"; then
+  h_pass "pp-good reports P12 satisfied"
+else
+  h_fail "pp-good reports P12 satisfied" "output: $out"
+fi
+
+# pp-p12-no-range-base: promoter without GATING_RANGE_BASE="$PROD_SHA" → exit 1 (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+P12_PROMOTE="$TMP/promote-p12-no-base"
+grep -vF 'GATING_RANGE_BASE="$PROD_SHA"' "$CLEAN_PROMOTE" > "$P12_PROMOTE.new" && mv "$P12_PROMOTE.new" "$P12_PROMOTE"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$P12_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-no-range-base" 1 $?
+
+# pp-p12-short-gating-list: promoter default missing E2E Tests → exit 1 (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+P12_PROMOTE="$TMP/promote-p12-short"
+sed -E 's/Tests and Analysis,E2E Tests,PR meta checks/Tests and Analysis,PR meta checks/' "$CLEAN_PROMOTE" > "$P12_PROMOTE.new" && mv "$P12_PROMOTE.new" "$P12_PROMOTE"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$P12_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-short-gating-list" 1 $?
+
+# pp-p12-workflow-override: workflow env sets GATING_WORKFLOWS → exit 1 (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+printf '          GATING_WORKFLOWS: Tests and Analysis\n' >> "$d_wf/promote-to-production.yml"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-workflow-override" 1 $?
+
+# pp-p12-gating-name-renamed: E2E Tests stub renamed → exit 1, stderr names the workflow (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+printf 'name: E2E Test Suite\non: pull_request\n' > "$d_wf/p12-e2e-stub.yml"
+out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+expect "pp-p12-gating-name-renamed" 1 "$rc"
+if grep -qF "gating workflow 'E2E Tests'" <<< "$out"; then
+  h_pass "pp-p12-gating-name-renamed names E2E Tests"
+else
+  h_fail "pp-p12-gating-name-renamed names E2E Tests" "output: $out"
+fi
+
+# pp-p12-gating-name-duplicate: two files named E2E Tests → exit 1, stderr names it (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+printf 'name: E2E Tests\non: pull_request\n' > "$d_wf/p12-e2e-copy.yml"
+out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+expect "pp-p12-gating-name-duplicate" 1 "$rc"
+if grep -qF "gating workflow 'E2E Tests' is the name: of 2" <<< "$out"; then
+  h_pass "pp-p12-gating-name-duplicate names E2E Tests and the count"
+else
+  h_fail "pp-p12-gating-name-duplicate names E2E Tests and the count" "output: $out"
+fi
+
+# pp-p12-gating-name-quoted: quoted name: still matches (P11 reader strips quotes) → exit 0
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+printf 'name: "PR meta checks"\non: pull_request\n' > "$d_wf/p12-meta-stub.yml"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-gating-name-quoted" 0 $?
 
 # pp-p1-force-flag-promote-script: --force in promote script, good workflow → exit 1 (P1)
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good

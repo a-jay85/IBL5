@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
-# Fast-forwards origin/production to an already-verified master SHA.
+# Fast-forwards origin/production to the master tip once it is verified green.
+# The SHA argument must be on master; the script always judges and pushes the
+# tip of origin/master, which may be newer than the SHA given.
 #
 # Runner-side counterpart to bin/merge-master-to-prod (the human/emergency path).
 # Unlike that script it NEVER checks out, pulls, unshallows, prunes, or cleans:
@@ -34,10 +36,12 @@ usage() {
     cat <<'EOF'
 Usage: bin/promote-master-to-production <SHA> [--dry-run] [--help|-h]
 
-Fast-forwards origin/production to an already-verified master SHA.
+Fast-forwards origin/production to the origin/master tip once it is green.
 
 Arguments:
-  SHA         Exact 40-character lowercase hex commit SHA to promote.
+  SHA         Exact 40-character lowercase hex commit SHA on master. The
+              script judges and promotes the origin/master tip, which may
+              be newer than SHA.
 
 Options:
   --dry-run   Simulate the push without writing anything. Reports
@@ -51,13 +55,22 @@ Environment:
   SKIP_CHECKS           Passed to bin/check-master-ci-green (default:
                         "Promote master to production,Auto-promotion paused").
   IGNORE_PENDING_CHECKS Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status"). The settle workflow leaves
+                        "Aggregate check status,recheck,recap"). The settle workflow leaves
                         this check-run on master HEAD; pending says nothing
                         about master's health.
   IGNORE_FAILED_CHECKS  Passed to bin/check-master-ci-green (default:
-                        "Aggregate check status"). Same reason, for a
+                        "Aggregate check status,recheck,recap"). Same reason, for a
                         cancelled or failed run.
+  GATING_WORKFLOWS      Passed to bin/check-master-ci-green (default: "Tests and
+                        Analysis,E2E Tests,PR meta checks"; empty means the
+                        default). Each must be green on its newest run in
+                        production..SHA.
   GH_API_CMD            Override the API command (testing only).
+
+Fixed inputs (never read from the environment):
+  GATING_RANGE_BASE     Always the production tip.
+  GATING_TIP_WORKFLOWS  Always "PR meta checks": it must have a run on the
+                        master tip itself.
 
 Exit codes: 0 = handled (promoted or no-op), 1 = hard failure.
 EOF
@@ -116,6 +129,18 @@ git rev-parse --verify --quiet "$SHA^{commit}" >/dev/null \
 git merge-base --is-ancestor "$SHA" "$REMOTE/master" \
     || die not-ancestor "$SHA is not an ancestor of $REMOTE/master — refusing to promote"
 
+# Judge the master tip, never the triggering SHA. Each workflow_run event names
+# the commit its own run was on. When an older commit's slow run finishes last,
+# its event is the final one, and judging that commit would strand every newer
+# commit until the next push. A rerun of an older run must likewise re-judge the
+# tip (ADR-0112 addendum 2026-12-11).
+MASTER_TIP="$(git rev-parse --verify --quiet "$REMOTE/master^{commit}")" \
+    || die invalid-sha "cannot resolve $REMOTE/master after fetch"
+if [ "$MASTER_TIP" != "$SHA" ]; then
+    log "event SHA $SHA is behind $REMOTE/master; judging the tip $MASTER_TIP instead."
+    SHA="$MASTER_TIP"
+fi
+
 PROD_SHA="$(git ls-remote --exit-code "$REMOTE" "$PROD_REF" | cut -f1)" \
     || die diverged "cannot read $REMOTE $PROD_REF"
 
@@ -134,12 +159,22 @@ if ! git merge-base --is-ancestor "$PROD_SHA" "$SHA" 2>/dev/null; then
     die diverged "production ($PROD_SHA) has diverged from $SHA — a human must reconcile. NOT forcing."
 fi
 
+# GATING_RANGE_BASE is always the production tip read above and never inherited,
+# and an empty GATING_WORKFLOWS falls back to all three gating workflows, so the
+# environment cannot turn the production..SHA rule off (ADR-0112 addendum
+# 2026-12-11; invariant P12).
+# GATING_TIP_WORKFLOWS is fixed too: PR meta checks runs on every master push, so
+# no run of it on the tip means the tip's own push runs have not started, and
+# the tip must not ride an older commit's green runs.
 # "recap" (.github/workflows/sim-recap.yml) lands on master HEAD from its 10-minute cron and tests no code; a transient prod SSH timeout leaves it red, so it is ignored like "recheck".
 MIN_REQUIRED_CHECKS="${MIN_REQUIRED_CHECKS:-3}" \
 MAX_WALKBACK="${MAX_WALKBACK:-0}" \
 SKIP_CHECKS="${SKIP_CHECKS:-Promote master to production,Auto-promotion paused}" \
 IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \
 IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \
+GATING_WORKFLOWS="${GATING_WORKFLOWS:-Tests and Analysis,E2E Tests,PR meta checks}" \
+GATING_RANGE_BASE="$PROD_SHA" \
+GATING_TIP_WORKFLOWS="PR meta checks" \
     "$(git rev-parse --show-toplevel)/bin/check-master-ci-green" "$SHA" >/dev/null || {
         emit "outcome=not-green"
         log "master $SHA is not green (or still running) — no promotion this pass."

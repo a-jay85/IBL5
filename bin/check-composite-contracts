@@ -14,7 +14,7 @@
 #                   pins the default only; it does NOT verify that no caller passes
 #                   fail-on-delivery: false on an alert path — that intent is not
 #                   mechanizable from the composite alone.)
-#   promote-to-production: eleven invariants (P1-P11) that guard the unattended
+#   promote-to-production: twelve invariants (P1-P12) that guard the unattended
 #                   fast-forward push path — force-push flags, permissions, PAT
 #                   credential, kill-switch count, walkback setting, fork guard,
 #                   SKIP_CHECKS/job-name sync, merge-script parity, the workflow_run
@@ -24,6 +24,11 @@
 #                   P11: workflow_run.workflows equals the name of every workflow
 #                   whose push trigger fires on master, so no master SHA waits on a
 #                   workflow the promoter never hears finish.
+#                   P12: the promoter passes GATING_RANGE_BASE="$PROD_SHA" and the full
+#                   three-workflow gating list, and the workflow sets neither. Each
+#                   gating name must be the top-level name: of exactly one workflow
+#                   file (zero means a rename; two make check-master-ci-green exit 2
+#                   if both are active, so promotion stalls).
 #   required PR workflows (R1): tests.yml, e2e-tests.yml, human-signoff-trigger.yml,
 #                   pr-meta-checks.yml and mutation.yml must keep a block-style
 #                   `on: pull_request:` trigger with no `paths:` or
@@ -320,6 +325,49 @@ else
   else
     echo "composite-contracts: promote-to-production (P5) — MAX_WALKBACK: '0' absent; a nonzero value falls back to an ancestor's checks and promotes a SHA nobody verified ($pp_file)" >&2
     fail=1
+  fi
+
+  # P12: the promoter always passes the production range base and the full gating
+  # list, and the workflow never sets either input (ADR-0112 addendum 2026-12-11).
+  _p12_bad=""
+  if [ ! -f "$PROMOTE_SCRIPT" ]; then
+    _p12_bad="promoter $PROMOTE_SCRIPT missing"
+  elif ! grep -qF 'GATING_RANGE_BASE="$PROD_SHA"' "$PROMOTE_SCRIPT"; then
+    _p12_bad='GATING_RANGE_BASE="$PROD_SHA" absent from the promoter'
+  elif ! grep -qF 'GATING_WORKFLOWS="${GATING_WORKFLOWS:-Tests and Analysis,E2E Tests,PR meta checks}"' "$PROMOTE_SCRIPT"; then
+    _p12_bad='GATING_WORKFLOWS default naming all three gating workflows absent from the promoter'
+  elif grep -qE '^[[:space:]]*GATING_(WORKFLOWS|RANGE_BASE):' "$pp_file"; then
+    _p12_bad="$pp_file sets GATING_WORKFLOWS or GATING_RANGE_BASE"
+  else
+    # Each name in the promoter's default must be some workflow's top-level name:
+    # (same reader as P11). A renamed workflow makes check-master-ci-green exit 2
+    # on every promotion, which the promoter swallows as not-green.
+    _p12_names="$(sed -nE 's/.*GATING_WORKFLOWS="\$\{GATING_WORKFLOWS:-([^}]*)\}".*/\1/p' "$PROMOTE_SCRIPT" | head -n 1)"
+    _p12_have="$(for _wf in "$WORKFLOWS"/*.yml "$WORKFLOWS"/*.yaml; do
+      [ -f "$_wf" ] || continue
+      awk '
+        { sub(/\r$/, "") }
+        /^name:/ { v=$0; sub(/^name:[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v); gsub(/["'"'"']/, "", v); sub(/[[:space:]]+$/, "", v); print v; exit }
+      ' "$_wf"
+    done)"
+    IFS=',' read -ra _p12_arr <<< "$_p12_names"
+    for _p12_n in "${_p12_arr[@]}"; do
+      [ -n "$_p12_n" ] || continue
+      _p12_cnt="$(grep -cxF -- "$_p12_n" <<< "$_p12_have" || true)"
+      if [ "$_p12_cnt" -eq 0 ]; then
+        _p12_bad="gating workflow '$_p12_n' named in the promoter matches no workflow name: line in $WORKFLOWS (renamed?)"
+        break
+      elif [ "$_p12_cnt" -gt 1 ]; then
+        _p12_bad="gating workflow '$_p12_n' is the name: of $_p12_cnt workflow files in $WORKFLOWS; check-master-ci-green exits 2 when more than one is active, so promotion stalls"
+        break
+      fi
+    done
+  fi
+  if [ -n "$_p12_bad" ]; then
+    echo "composite-contracts: promote-to-production (P12) — $_p12_bad; promotion must judge production..SHA on all three gating workflows" >&2
+    fail=1
+  else
+    echo "composite-contracts: promote-to-production promoter passes the production range base and all three gating workflows (P12)"
   fi
 
   # P6: fork-PR guard. Both head_repository.full_name == github.repository and

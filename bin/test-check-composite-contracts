@@ -1117,6 +1117,21 @@ grep -qE '^  issues: read' "$d_wf/human-signoff.yml" \
   || h_fail "A4b fixture keeps the top-level grant" "no top-level issues: read left"
 run_agg_mut "A4b rejects a post-status job without issues read" "(A4b)" "$d_wf"
 
+# a4c_real_tree_passes: every real settle caller has the brake switch and an actions grant.
+out="$("$CHECK" "$REAL_ACT" "$REAL_WF" "$REAL_MERGE" "$REAL_PROMOTE" "$REAL_DEC" 2>&1)"; rc=$?
+expect "a4c_real_tree_passes" 0 "$rc"
+if grep -qF '(A4c)' <<< "$out"; then h_pass "a4c_real_tree_passes ran A4c"
+else h_fail "a4c_real_tree_passes ran A4c" "output: $out"; fi
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^ +MASTER_RED_BRAKE: [^\n]*\n//m'
+run_agg_mut "a4c_env_missing_fails" "(A4c)" "$d_wf"
+
+# Only the post-status job's grant goes; the other actions grant in the file stays.
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/human-signoff.yml" 's/(\n  post-status:.*?)\n      actions: write[^\n]*\n/$1\n/s'
+run_agg_mut "a4c_actions_grant_missing_fails" "(A4c)" "$d_wf"
+
 d_wf="$(agg_copy)"
 printf 'name: All checks green\non:\n  pull_request:\njobs:\n  gate:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: "true"\n' > "$d_wf/all-checks-green.yml"
 run_agg_mut "A5 rejects a missing All checks green ignore while a legacy file exists" "(A5)" "$d_wf"

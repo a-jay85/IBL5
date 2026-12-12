@@ -66,11 +66,18 @@
 # Before a retry wake or a row's port fire, foreign_inflight looks for fix work on
 # that row that the loop did not register: a queued automouse plan, a loaded
 # plan-now job whose brief names the row first on line 1, a running automouse plan
-# run, or (retry wakes only) an open IBL5 PR. A hit skips that wake or fire, logs
-# one line and writes one inbox note. On a retry wake, a plan-now or queued-plan
-# hit is adopted: parity_loop.py route-register points the record at it. Otherwise
-# the loop alone writes and closes the route record. The unscoped
+# run, or an open IBL5 PR (retry wakes, and port fires once the list is loaded).
+# A hit skips that wake or fire, logs one line and writes one inbox note. On a
+# retry wake, a plan-now or queued-plan hit is adopted: parity_loop.py
+# route-register points the record at it. Otherwise the loop alone writes and
+# closes the route record. The unscoped
 # no-row-in-flight fire is checked after begin names the row it hands off.
+#
+# Before any webhook, wake or `parity begin`, loop_held holds the whole loop while
+# work the loop did not start changes its own code (LOOP_PATH_RE): a queued or
+# running automouse plan, a live plan-now or post-plan-now job, or an open IBL5 PR
+# whose files match LOOP_PR_PATH_RE. It logs each held run, sends one inbox note per
+# item, DMs once after 24 h on one item, and resumes by itself.
 #
 # Usage:
 #   bin/jsb-parity-watch             # act
@@ -88,7 +95,8 @@
 # port and end it also moves the parity ledger, the integration worktree and the VM.
 # It also runs parity_loop.py route-register when it adopts a run. It only reads from
 # GitHub: `gh pr view` (the day PR and a route plan's PR), one `gh pr list` of
-# open IBL5 PRs per run, and one `gh api` commit read on jsb-native.
+# open IBL5 PRs and their files per run, one `gh pr diff` per open PR at gh's
+# 100-file cap, and one `gh api` commit read on jsb-native.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -Eeuo pipefail
 export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/opt/mariadb/bin:$HOME/.bun/bin:$HOME/.local/bin:/usr/bin:/bin"
@@ -98,11 +106,13 @@ trap 'log "error at line $LINENO; no action taken"; exit 0' ERR
 
 # Parse arguments before any side effect, so --help touches nothing (bin/test-bin-help).
 DRY_RUN=0
+LOOP_TARGETS_FILE=""
 
 usage() {
     cat <<'USAGE'
-Usage: bin/jsb-parity-watch [--dry-run]
+Usage: bin/jsb-parity-watch [--dry-run | --loop-targets FILE]
   --dry-run   print config, row and decision lines; take no action
+  --loop-targets FILE  print the loop path FILE targets; exit 1 when none
   -h, --help  show this help
 USAGE
 }
@@ -110,6 +120,9 @@ USAGE
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) DRY_RUN=1; shift ;;
+        --loop-targets)
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "jsb-parity-watch: --loop-targets needs a file" >&2; usage >&2; exit 2; }
+            LOOP_TARGETS_FILE="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "jsb-parity-watch: unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -174,9 +187,19 @@ if [ -n "${JSB_WATCH_ROUTE_REGISTER:-}" ]; then
 else
     REGISTER_CMD=(python3 "$JSBN_DIR/tools/parity_loop/parity_loop.py")
 fi
-FOREIGN_PRS=""            # open IBL5 PRs: "<branch>\t<number>\t<title>" per line
+FOREIGN_PRS=""            # open IBL5 PRs: "<branch>\t<number>\t<title>\t<paths>\t<file count>"
 FOREIGN_PRS_LOADED=0
 FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
+# The loop's own code. A plan or brief that names one of these targets the loop:
+# jsb-native tools/parity_loop, tools/vm, tools/jsb-parity; IBL5 engine/, bin/jsb-*,
+# bin/test-jsb-* and bin/lib/jsb*. LOOP_PR_PATH_RE is the IBL5 part as repo-relative
+# paths, for an open PR's file list.
+LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
+LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
+# Critical Files entries the plan marks as not edited.
+LOOP_REF_RE='\((reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change)([^)]*)\)'
+LOOP_HOLD_FILE="$CACHE_DIR/jsb-parity-loop-hold"   # "<kind>:<name> <since>" of the item holding the loop
+PLANS_DIR="$HOME/claude-plans"
 ROUTE_GH_ERR_MAX=3         # gh errors in a row before a timed-out run counts as exhausted
 BEGIN_LOCK="$CACHE_DIR/jsb-parity-begin.lock"   # one watcher pass at a time from begin to POST
 BEGIN_TSV="$CACHE_DIR/jsb-parity-begin.tsv"     # every begin, port and end status, one row each
@@ -598,11 +621,12 @@ route_chain_labels() {
 
 # foreign_own_names <row>: the row's own work, one name per line: its ledger
 # plan_slug, its port, capture and day-PR branches, and the route record's run.
+# An empty <row> means every row.
 foreign_own_names() {
     local row="$1"
-    jq -r --arg id "$row" '.rows[] | select(.id == $id) | .plan_slug // empty' "$PARITY_DIR/ledger.json" 2>/dev/null || true
+    jq -r --arg id "$row" '.rows[] | select($id == "" or .id == $id) | .plan_slug // empty' "$PARITY_DIR/ledger.json" 2>/dev/null || true
     printf '%s\n' "jsb-port-$row" "jsb-capture-$row" jsb-parity-integration
-    if [ -f "$ROUTE_FILE" ] && [ "$(route_field row)" = "$row" ]; then
+    if [ -f "$ROUTE_FILE" ] && { [ -z "$row" ] || [ "$(route_field row)" = "$row" ]; }; then
         printf '%s\n' "$(route_slug)" "$(route_field label)"
         route_chain_labels "$(route_field log)"
     fi
@@ -612,17 +636,57 @@ foreign_own_names() {
 # foreign_is_own <own-names> <name>: 0 when <name> is one of the row's own runs.
 foreign_is_own() { [ -n "$2" ] && grep -qixF -- "$2" <<< "$1"; }
 
+# loop_target_hit <file>: print the first loop path <file> targets; 1 when none.
+# A plan's ## Critical Files section decides when the file has one, minus entries
+# LOOP_REF_RE marks as not edited. A file with no such section (a plan-now brief)
+# is read whole.
+loop_target_hit() {
+    trap - ERR
+    local f="$1" line hit scope=all
+    [ -f "$f" ] || return 1
+    if grep -q '^## Critical [Ff]iles' "$f" 2>/dev/null; then scope=none; fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            '## Critical '[Ff]'iles'*) scope=cf; continue ;;
+            '## '*) if [ "$scope" = cf ]; then scope=none; fi; continue ;;
+        esac
+        [ "$scope" != none ] || continue
+        if [ "$scope" = cf ] && [[ $line =~ $LOOP_REF_RE ]]; then continue; fi
+        if [[ $line =~ $LOOP_PATH_RE ]]; then
+            hit="${BASH_REMATCH[0]}"
+            printf '%s\n' "${hit#[!A-Za-z]}"
+            return 0
+        fi
+    done < "$f"
+    return 1
+}
+
 # foreign_prs_load: one gh pr list per run, in the main shell. A gh failure counts as no PR.
 foreign_prs_load() {
     [ "$FOREIGN_PRS_LOADED" = 0 ] || return 0
     FOREIGN_PRS_LOADED=1
     # gh-list-limit-ok: foreign-PR lookup; a PR past the newest 200 counts as none and the run proceeds
-    if ! FOREIGN_PRS=$(gh pr list --repo a-jay85/IBL5 --state open --limit 200 --json number,headRefName,title \
-        -q '.[] | "\(.headRefName)\t\(.number)\t\(.title)"' 2>/dev/null); then
+    if ! FOREIGN_PRS=$(gh pr list --repo a-jay85/IBL5 --state open --limit 200 --json number,headRefName,title,files \
+        -q '.[] | "\(.headRefName)\t\(.number)\t\(.title | gsub("\t"; " "))\t\([.files[]?.path] | join(" "))\t\(.files | length)"' 2>/dev/null); then
         FOREIGN_PRS=""
         log "gh pr list failed; open PRs count as none this run"
     fi
     return 0
+}
+
+# plannow_ident <label>: "<identity slug or ->\t<log>\t<brief>" for a live plan-now
+# label; 1 when its log or brief is missing. plan-now may print a warning above its
+# identity line, and a resumed run says brief=- with its prompt copy beside the log.
+plannow_ident() {
+    local label="$1" lf line islug brief
+    lf="$PLANNOW_DIR/${label#com.ibl5.}.log"
+    [ -f "$lf" ] || return 1
+    line=$(grep -m 1 '^plan-now: identity ' "$lf" 2>/dev/null) || line=""
+    islug=$(sed -n 's/^plan-now: identity slug=\([^ ]*\) .*$/\1/p' <<< "$line")
+    brief=$(sed -n 's/^plan-now: identity .* brief=\([^ ]*\)$/\1/p' <<< "$line")
+    [ -f "$brief" ] || brief="${lf%.log}.prompt"
+    [ -f "$brief" ] || return 1
+    printf '%s\t%s\t%s\n' "${islug:--}" "$lf" "$brief"
 }
 
 # foreign_inflight <row> [prs]: 0 and one line "<kind> <name> <log> [<brief>]" when
@@ -631,22 +695,15 @@ foreign_prs_load() {
 # prs adds open IBL5 PRs. 1: nothing found. 2: launchctl failed and nothing found.
 foreign_inflight() {
     trap - ERR
-    local row="$1" own out label lf brief islug f slug cand line num title err=""
+    local row="$1" own out label ident lf brief islug f slug cand line num title err=""
     own=$(foreign_own_names "$row")
     if out=$(launchctl list 2>/dev/null); then
         while IFS=$'\t' read -r _ _ label; do
             case "$label" in com.ibl5.plan-now-*) ;; *) continue ;; esac
             foreign_is_own "$own" "$label" && continue
-            lf="$PLANNOW_DIR/${label#com.ibl5.}.log"
-            [ -f "$lf" ] || continue
-            # plan-now may print a warning above its identity line.
-            line=$(grep -m 1 '^plan-now: identity ' "$lf" 2>/dev/null) || line=""
-            islug=$(sed -n 's/^plan-now: identity slug=\([^ ]*\) .*$/\1/p' <<< "$line")
+            ident=$(plannow_ident "$label") || continue
+            IFS=$'\t' read -r islug lf brief <<< "$ident"
             foreign_is_own "$own" "$islug" && continue
-            brief=$(sed -n 's/^plan-now: identity .* brief=\([^ ]*\)$/\1/p' <<< "$line")
-            # A resumed run says brief=-. Its own prompt copy sits beside the log.
-            [ -f "$brief" ] || brief="${lf%.log}.prompt"
-            [ -f "$brief" ] || continue
             if row_matches "$row" "$(head -n 1 "$brief" 2>/dev/null)"; then echo "plan-now $label $lf $brief"; return 0; fi
         done <<< "$out"
     else
@@ -668,7 +725,7 @@ foreign_inflight() {
         done <<< "$out"
     fi
     if [ "${2:-}" = prs ]; then
-        while IFS=$'\t' read -r slug num title; do
+        while IFS=$'\t' read -r slug num title _; do
             [ -n "$slug" ] || continue
             foreign_is_own "$own" "$slug" && continue
             cand="$slug"
@@ -678,6 +735,113 @@ foreign_inflight() {
     fi
     if [ -n "$err" ]; then return 2; fi
     return 1
+}
+
+# loop_is_own <own-names> <name>: 0 when <name> is the loop's own work on any row.
+loop_is_own() {
+    case "$2" in jsb-port-*|jsb-capture-*) return 0 ;; esac
+    foreign_is_own "$1" "$2"
+}
+
+# loop_hold_scan: 0 and one line "<kind> <name> <path>" when work the loop did not
+# start changes the loop's own code: a live plan-now or post-plan-now job, a queued
+# or running automouse plan, or an open IBL5 PR. 1: none. 2: launchctl failed, none.
+loop_hold_scan() {
+    trap - ERR
+    local own out label ident islug lf brief f slug hit line num files nfiles err=""
+    own=$(foreign_own_names "")
+    if out=$(launchctl list 2>/dev/null); then
+        while IFS=$'\t' read -r _ _ label; do
+            case "$label" in
+                com.ibl5.plan-now-*)
+                    loop_is_own "$own" "$label" && continue
+                    ident=$(plannow_ident "$label") || continue
+                    IFS=$'\t' read -r islug lf brief <<< "$ident"
+                    loop_is_own "$own" "$islug" && continue
+                    if hit=$(loop_target_hit "$brief"); then echo "plan-now $label $hit"; return 0; fi ;;
+                com.ibl5.postplan-now-*)
+                    slug=$(sed -En 's/^com\.ibl5\.postplan-now-(.+)-[0-9]{8}-[0-9]{6}-[0-9].*$/\1/p' <<< "$label")
+                    [ -n "$slug" ] || continue
+                    loop_is_own "$own" "$slug" && continue
+                    if hit=$(loop_target_hit "$PLANS_DIR/$slug.md"); then echo "post-plan $slug $hit"; return 0; fi ;;
+            esac
+        done <<< "$out"
+    else
+        err="launchctl list"
+    fi
+    for f in "$AUTOMOUSE_DIR"/queue/*.md; do
+        [ -f "$f" ] || continue
+        slug="${f##*/}"; slug=$(sed -E 's/^[0-9]+-//' <<< "${slug%.md}")
+        loop_is_own "$own" "$slug" && continue
+        if hit=$(loop_target_hit "$f"); then echo "queue $slug $hit"; return 0; fi
+    done
+    if out=$(pgrep -lf 'automouse/run plan ' 2>/dev/null); then
+        while read -r line; do
+            slug=$(sed -n 's/.*automouse\/run plan \([^ ]*\).*/\1/p' <<< "$line")
+            [ -n "$slug" ] || continue
+            loop_is_own "$own" "$slug" && continue
+            if hit=$(loop_target_hit "$PLANS_DIR/$slug.md"); then echo "automouse $slug $hit"; return 0; fi
+        done <<< "$out"
+    fi
+    while IFS=$'\t' read -r slug num _ files nfiles; do
+        [ -n "$slug" ] || continue
+        loop_is_own "$own" "$slug" && continue
+        files=$(tr ' ' '\n' <<< "$files")
+        case "$nfiles" in ''|*[!0-9]*) nfiles=0 ;; esac
+        # gh lists at most 100 files per PR. A PR at the cap with no loop path in the
+        # list gets one full read; a failed read counts its other files as none.
+        if [ "$nfiles" -ge 100 ] && ! grep -qE "$LOOP_PR_PATH_RE" <<< "$files"; then
+            if ! files=$(gh pr diff "$num" --repo a-jay85/IBL5 --name-only 2>/dev/null); then
+                log "gh pr diff failed for #$num; its files past gh's first 100 count as none" >&2
+            fi
+        fi
+        if hit=$(grep -m 1 -oE "$LOOP_PR_PATH_RE" <<< "$files"); then echo "pr #$num:$slug $hit"; return 0; fi
+    done <<< "$FOREIGN_PRS"
+    if [ -n "$err" ]; then return 2; fi
+    return 1
+}
+
+LOOP_HOLD=""      # "<kind> <name> <path>" of the work holding the loop this run
+LOOP_HOLD_DONE=0
+# loop_held: 0 when work the loop did not start changes the loop's own code. The first
+# call in a run scans, logs, sends the keyed note, runs the 24 h clock and clears the
+# unchanged-state cache so the first run after release fires. Later calls reuse the
+# answer. It runs in the main shell, so it never resets the ERR trap.
+loop_held() {
+    local rc=0 kind name path key hkey="" since="" now
+    if [ "$LOOP_HOLD_DONE" = 1 ]; then if [ -n "$LOOP_HOLD" ]; then return 0; fi; return 1; fi
+    LOOP_HOLD_DONE=1
+    if [ "$FOREIGN_PRS_LOADED" != 1 ]; then
+        if [ "$DRY_RUN" = 1 ]; then echo "dry-run: would check open PRs for loop paths"; else foreign_prs_load; fi
+    fi
+    LOOP_HOLD=$(loop_hold_scan) || rc=$?
+    if [ "$rc" = 2 ]; then log "loop-hold check: launchctl failed; plan-now and post-plan jobs unread"; fi
+    if [ "$rc" != 0 ]; then   # nothing holds the loop
+        LOOP_HOLD=""
+        if [ -f "$LOOP_HOLD_FILE" ] && dry_guard "clear loop-hold clock"; then rm -f "$LOOP_HOLD_FILE"; fi
+        return 1
+    fi
+    read -r kind name path <<< "$LOOP_HOLD"
+    key="$kind:$name"
+    log "loop fix in flight: $kind $name ($path); no fire this run"
+    wait_note "loop-hold:$key" "Parity loop paused: $kind $name changes the loop's own code ($path). It resumes by itself once that lands."
+    now="${JSB_WATCH_NOW:-$(date +%s)}"
+    if [ -f "$LOOP_HOLD_FILE" ]; then { read -r hkey since < "$LOOP_HOLD_FILE"; } || true; fi
+    case "$since" in ''|*[!0-9]*) hkey="" ;; esac
+    if [ "$hkey" != "$key" ]; then
+        since="$now"
+        if dry_guard "start loop-hold clock"; then
+            # dry-run-ok: inside if dry_guard, which is false in a dry run
+            mkdir -p "$CACHE_DIR"
+            # dry-run-ok: inside if dry_guard, which is false in a dry run
+            printf '%s %s\n' "$key" "$since" > "$LOOP_HOLD_FILE"
+        fi
+    fi
+    if [ $((now - since)) -ge "$ROUTE_OVERDUE_S" ]; then
+        route_dm "loop-hold:$key" "Parity loop held 24 h by $kind $name ($path). It resumes once that merges, closes, or leaves the queue."
+    fi
+    if [ -f "$LAST" ] && dry_guard "clear unchanged-state cache (loop hold)"; then rm -f "$LAST"; fi
+    return 0
 }
 
 # route_verdict: one line "<verdict> <action> <reason>" for the route record.
@@ -755,6 +919,7 @@ route_wake() {
     local verdict="$1" action="$2" reason="$3" row fired key prev_key="" prev_at=0
     row=$(route_field row)
     fired=$(route_field fired_at)
+    if loop_held; then echo "decision: hold route wake (loop fix in flight: $LOOP_HOLD)"; return 0; fi
     dry_guard "write route verdict and wake ($verdict $row)" || return 0
     mkdir -p "$CACHE_DIR" "$(dirname "$ROUTE_VERDICT_FILE")"
     jq -n --arg row "$row" --argjson fired "$fired" --arg v "$verdict" --arg a "$action" \
@@ -906,6 +1071,7 @@ day_pr_failures() {
     names=$(printf '%s' "$view" | jq -r --argjson failed "$FAILED_CONCLUSIONS" '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select(((.conclusion // .state // "") | ascii_upcase) as $c | any($failed[]; . == $c)) | (.name // .context // "check")] | unique | join(",")' 2>/dev/null) || return 0
     [ -n "$names" ] || return 0
     if grep -qxF -- "day-pr:$sha" "$FIRED_SHAS" 2>/dev/null; then return 0; fi
+    if loop_held; then echo "decision: hold day-PR check report (loop fix in flight: $LOOP_HOLD)"; return 0; fi
     names=$(printf '%s' "$names" | tr -c 'A-Za-z0-9._,-' '_')
     fire_webhook "day-pr-checks-failed:$names" nolast
     if [ "$WEBHOOK_OK" = 1 ] && [ "$DRY_RUN" != 1 ]; then
@@ -931,6 +1097,8 @@ stall_message() {
 # wait_note <key> <text>: one dev-inbox note per wait reason. The same key stays quiet.
 wait_note() {
     local key="$1" text="$2" prev=""
+    # While the loop is held, the hold note is the only note.
+    if [ -n "${LOOP_HOLD:-}" ]; then case "$key" in loop-hold:*) ;; *) return 0 ;; esac; fi
     [ -f "$WAIT_NOTE" ] && prev=$(head -n 1 "$WAIT_NOTE" 2>/dev/null)
     [ "$key" != "$prev" ] || return 0
     dry_guard "write inbox note ($key)" || return 0
@@ -947,10 +1115,11 @@ wait_note() {
 # port_foreign_filter: drop each row whose fix work is already in flight from
 # FIRE_REASONS and list it in FOREIGN_SUPPRESSED. A failed check keeps the row.
 port_foreign_filter() {
-    local tok id ident rc kind name kept=""
+    local tok id ident rc kind name pmode="" kept=""
+    if [ "$FOREIGN_PRS_LOADED" = 1 ]; then pmode="prs"; fi
     for tok in $FIRE_REASONS; do
         id="${tok%%:*}"
-        if ident=$(foreign_inflight "$id"); then
+        if ident=$(foreign_inflight "$id" "$pmode"); then
             read -r kind name _ <<< "$ident"
             echo "foreign: $id $ident; fire skipped"
             log "foreign work in flight for $id: $kind $name; no fire for this row"
@@ -991,6 +1160,7 @@ t3_branch_prune() {
 fire_webhook() {
     local reasons="$1" nolast="${2:-}" url body code
     WEBHOOK_OK=0
+    if loop_held; then return 0; fi   # loop hold: any webhook
     dry_guard "fire webhook ($reasons)" || return 0
     t3_branch_prune
     url=$(head -n 1 "$WEBHOOK_FILE" 2>/dev/null || true)
@@ -1036,8 +1206,9 @@ begin_stash_write() {
 # the pass must POST and BEGIN_FIRE=0 when begin settled it with no model run.
 # Called as a plain command, so set -e and the ERR trap stay live inside it.
 begin_gate() {
-    local id ident kind name reason
+    local id ident kind name reason bmode=""
     BEGIN_FIRE=1
+    if loop_held; then echo "decision: hold before parity begin (loop fix in flight: $LOOP_HOLD)"; BEGIN_FIRE=0; PL_STATUS="held, loop fix in flight"; return 0; fi
     if [ "$DRY_RUN" = 1 ]; then echo "dry-run: would run parity begin, then fire on a model status"; return 0; fi
     if ! begin_lock_take; then
         log "begin: busy (another watcher pass holds $BEGIN_LOCK); no action taken"
@@ -1067,7 +1238,8 @@ begin_gate() {
             id=$(jq -r '.row.id // empty' <<< "$PL_LINE" 2>/dev/null) || id=""
             if [ -z "$id" ]; then return 0; fi
             # Fix work on this row that the loop did not register: no port on top of it.
-            if ident=$(foreign_inflight "$id"); then
+            if [ "$FOREIGN_PRS_LOADED" = 1 ]; then bmode="prs"; fi
+            if ident=$(foreign_inflight "$id" "$bmode"); then
                 read -r kind name _ <<< "$ident"
                 echo "foreign: $id $ident; port skipped"
                 log "foreign work in flight for $id: $kind $name; begin's port skipped"
@@ -1184,6 +1356,10 @@ main() {
         route_act "$verdict" "$action" "$reason"
         return 0
     fi
+    if [ -n "$FIRE_REASONS" ] && loop_held; then
+        echo "decision: hold (loop fix in flight: $LOOP_HOLD)"
+        return 0
+    fi
     if [ -n "$FIRE_REASONS" ] && [ "$FIRE_REASONS" != no-row-in-flight ]; then
         port_foreign_filter
     fi
@@ -1237,4 +1413,10 @@ main() {
     if [ "$DRY_RUN" != 1 ] && [ "${WEBHOOK_OK:-0}" != 1 ]; then rm -f "$BEGIN_STASH"; fi
 }
 
+if [ -n "$LOOP_TARGETS_FILE" ]; then
+    [ -f "$LOOP_TARGETS_FILE" ] || { echo "jsb-parity-watch: cannot read $LOOP_TARGETS_FILE" >&2; exit 2; }
+    if hit=$(loop_target_hit "$LOOP_TARGETS_FILE"); then echo "loop target: $hit"; exit 0; fi
+    echo "loop target: none"
+    exit 1
+fi
 main

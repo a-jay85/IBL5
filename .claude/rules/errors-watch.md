@@ -38,7 +38,7 @@ The first match wins. A post that opens with a known phrase keeps that key even 
 | Post | Key |
 |------|-----|
 | PHP error embed | `php-<channel>` |
-| `skip-fixer <slug>:` or `<slug> did not ship.` | `slug-<slug>` |
+| `skip-fixer <slug>:`, `<slug> did not ship.` or `post-plan-now: run FAILED on branch <slug> (exit`, each also after a `Nobody re-ran it within N min, ...` prefix | `slug-<slug>` |
 | `Automouse run N skipped plans` | `automouse-run-N` |
 | `Production deploy FAILED at step: S` | `ci-deploy-S` |
 | `IBL5 smoke ` | `ci-smoke` |

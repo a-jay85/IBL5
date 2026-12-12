@@ -22,7 +22,13 @@ ALLOWED_CONTEXT_KEYS = ("error", "message", "exception", "file", "line", "sql", 
 PAIR_RE = re.compile(r'"(' + "|".join(ALLOWED_CONTEXT_KEYS) + r')"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+)')
 PR_RE = re.compile(r"(?:PR #|/pull/)(\d+)")
 PL_RE = re.compile(r"jsb-port-pl-(\d+)")
-SLUG_RE = re.compile(r"\A(?:skip-fixer ([a-z0-9-]+):|([A-Za-z0-9][A-Za-z0-9._/-]{2,80}) did not ship\.)")
+# bin/post-plan-fail-dm prefixes "Nobody re-ran it within N min, ..." to a held failure message.
+SLUG_RE = re.compile(
+    r"\A(?:Nobody re-ran it within \d+ min, so this one needs you\. )?"
+    r"(?:skip-fixer ([a-z0-9-]+):"
+    r"|post-plan-now: run FAILED on branch ([A-Za-z0-9][A-Za-z0-9._/-]{2,80}) \(exit "
+    r"|([A-Za-z0-9][A-Za-z0-9._/-]{2,80}) did not ship\.)"
+)
 OWNER_DIRECT_RE = re.compile(r"\Ausage-gate: ")
 OWN_PREFIX = "errors-watch: "
 JOIN_WINDOW_S = 5
@@ -114,7 +120,7 @@ def raw_key(shape, text, channel):
     # The opening words name the problem. A PR number later in the text only describes it.
     match = SLUG_RE.search(text)
     if match:
-        return "slug-" + (match.group(1) or match.group(2))
+        return "slug-" + next(g for g in match.groups() if g)
     match = re.search(r"\AAutomouse run (\d+) skipped plans", text)
     if match:
         return "automouse-run-" + match.group(1)

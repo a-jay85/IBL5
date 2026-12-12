@@ -169,6 +169,11 @@ opening_words_set_key() {
         "$(plain "$((T0 + 60))" "Automouse run 5 skipped plans: see PR #4700")")
     h_eq "opening_words_set_key: keys" $'slug-foo-bar\nslug-foo-bar\nslug-dependabot-npm-x\nautomouse-run-5' "$(jq -r .key <<< "$out")"
     h_eq "opening_words_set_key: the PR stays an alias" "slug-foo-bar pr-4700" "$(head -n 1 <<< "$out" | jq -r '.aliases | join(" ")')"
+    # bin/post-plan-now's crash message, bare and held by bin/post-plan-fail-dm.
+    out=$(parse "$(plain "$T0" "post-plan-now: run FAILED on branch fix-a (exit 1). Last log lines: PR #4700. Re-run: x")" \
+        "$(plain "$((T0 + 20))" "Nobody re-ran it within 15 min, so this one needs you. post-plan-now: run FAILED on branch t3/fix-b (exit 2). Last log lines: none.")" \
+        "$(plain "$((T0 + 40))" "Nobody re-ran it within 15 min, so this one needs you. fix-c did not ship. No PR opened.")")
+    h_eq "opening_words_set_key: post-plan failure keys" $'slug-fix-a\nslug-t3-fix-b\nslug-fix-c' "$(jq -r .key <<< "$out")"
 }
 
 split_post_join() {

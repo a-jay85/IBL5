@@ -96,7 +96,8 @@
 # It also runs parity_loop.py route-register when it adopts a run. It only reads from
 # GitHub: `gh pr view` (the day PR and a route plan's PR), one `gh pr list` of
 # open IBL5 PRs and their files per run, one `gh pr diff` per open PR at gh's
-# 100-file cap, and one `gh api` commit read on jsb-native.
+# 100-file cap (plus a paged `gh api` file list when that fails), and one `gh api`
+# commit read on jsb-native.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -Eeuo pipefail
 export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/opt/mariadb/bin:$HOME/.bun/bin:$HOME/.local/bin:/usr/bin:/bin"
@@ -791,7 +792,9 @@ loop_hold_scan() {
         # gh lists at most 100 files per PR. A PR at the cap with no loop path in the
         # list gets one full read; a failed read counts its other files as none.
         if [ "$nfiles" -ge 100 ] && ! grep -qE "$LOOP_PR_PATH_RE" <<< "$files"; then
-            if ! files=$(gh pr diff "$num" --repo a-jay85/IBL5 --name-only 2>/dev/null); then
+            # gh pr diff refuses a PR over 300 files, so the paged files list backs it up.
+            if ! files=$(gh pr diff "$num" --repo a-jay85/IBL5 --name-only 2>/dev/null) \
+                && ! files=$(gh api --paginate "repos/a-jay85/IBL5/pulls/$num/files?per_page=100" -q '.[].filename' 2>/dev/null); then
                 log "gh pr diff failed for #$num; its files past gh's first 100 count as none" >&2
             fi
         fi

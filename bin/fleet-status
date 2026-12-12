@@ -1650,6 +1650,7 @@ render_scheduled() {
             automouse-oneshot-*)
                 epoch="${suffix#automouse-oneshot-}"
                 case "$epoch" in ''|*[!0-9]*) continue ;; esac
+                epoch=$((10#$epoch))
                 [ "$epoch" -gt "$now" ] || continue
                 rows="$rows$epoch	automouse one-shot	bin/automouse/run
 "

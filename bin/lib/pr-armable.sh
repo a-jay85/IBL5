@@ -50,6 +50,21 @@ REPO_SLUG="${REPO_SLUG:-a-jay85/IBL5}"
 # contexts, never check-runs.
 PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 
+# _pr_mt_window <body>: every `## Manual Testing` window, heading lines kept.
+# Fence state (``` / ~~~) is tracked across the whole body, and `## ` lines
+# inside a fence are ignored. Outside a fence, `## Manual Testing` opens a
+# window even while one is open, and any other `## ` line closes it. So a
+# fenced `## Manual Testing` example opens nothing, a fenced `## rerun` line
+# does not hide the rows after it, and a second heading cannot hide its rows.
+# bin/check-pr-manual-testing carries the same awk program; keep them equal.
+_pr_mt_window() {
+    printf '%s\n' "$1" | awk '
+        /^[[:space:]]*(```|~~~)/ { fence = !fence; if (win) print; next }
+        !fence && /^## Manual Testing/ { win = 1; print; next }
+        !fence && /^## / { win = 0; next }
+        win'
+}
+
 # _pr_mt_ticked_rows <content>: count of harness-shaped ticked rows
 # (`- [x] **<id>** ...`, column 0) outside ``` / ~~~ fences.
 _pr_mt_ticked_rows() {
@@ -68,7 +83,8 @@ _pr_mt_ticked_rows() {
 #                the sentinel `No manual testing needed` (case-insensitive; the
 #                tail clause must permit it). This is the positive "post-plan
 #                evaluated and cleared this" signal.
-#     HELD     — any unchecked `- [ ]` box anywhere in the section (it outranks
+#     HELD     — any unchecked box (`- [ ]`, `* [ ]`, `+ [ ]`, `1. [ ]`, `1) [ ]`)
+#                anywhere in the section (it outranks
 #                both the ticked rows and the sentinel); a section with neither
 #                a ticked row nor the sentinel; and a sentinel whose tail names
 #                an explicit type whose matching file is absent from
@@ -105,7 +121,7 @@ _pr_mt_classify() {
     local body="$1"
     local changed_files="${2:-}"
     local section content sentinel_line tail
-    section=$(printf '%s\n' "$body" | sed -n '/^## Manual Testing/,/^## /p')
+    section=$(_pr_mt_window "$body")
     if [ -z "$section" ]; then
         echo "UNKNOWN"
         return
@@ -126,7 +142,7 @@ _pr_mt_classify() {
     # "- [x] bin/test-check-pr-manual-testing — 19/19 PASS"). Holding on those would block correct
     # PRs. bin/check-pr-manual-testing's shape regex conflates the two on
     # purpose (both shapes are well-formed); this clearance axis must not.
-    if grep -qE '^[[:space:]]*- \[ \]' <<< "$content"; then
+    if grep -qE '^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]' <<< "$content"; then
         echo "HELD unchecked"
         return
     fi

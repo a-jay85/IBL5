@@ -64,9 +64,11 @@ DEP_LINE = re.compile(r"^\s*depends-on:", re.IGNORECASE)
 # tick-rows.sh's `- [ ] **<id>**` substitution. Deliberately NOT "any - [x]":
 # unrelated ticked bullets appear in real bodies and must not clear the gate.
 ROW_CHECKBOX_RE = re.compile(r"^- \[([ x])\] \*\*[^*]+\*\*")
-# Any unchecked box anywhere in the window, fenced or not (shell twin's
-# `^[[:space:]]*- \[ \]` grep). It outranks both the sentinel and ticked rows.
-UNCHECKED_BOX_RE = re.compile(r"^\s*- \[ \]")
+# Any unchecked box anywhere in the window, fenced or not, under any list marker
+# GitHub renders as a task box: `-`, `*`, `+`, `1.`, `1)` (shell twin's
+# `^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]` grep). It outranks both
+# the sentinel and ticked rows.
+UNCHECKED_BOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]")
 # Fence toggle for ticked-row counting (shell twin's awk `/^[[:space:]]*(```|~~~)/`).
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
 
@@ -89,28 +91,34 @@ _UP_SQL_MIGRATION_RE = re.compile(r"^ibl5/migrations/(?!.*\.down\.sql$).*\.sql$"
 def _manual_section(body: str) -> list[str] | None:
     """Extract every `## Manual Testing` window. Returns None when the heading is absent.
 
-    Uses the same windows as the shell twin's
-    `sed -n '/^## Manual Testing/,/^## /p'`: a window opens on each
-    `## Manual Testing` heading and closes on the next `## ` line, and a later
-    `## Manual Testing` heading opens a new window. A heading that closes a
-    window cannot open one, as in sed. A body with two `## Manual Testing`
-    headings therefore gets one verdict over both windows. The `## ` heading
-    lines themselves are left out; the shell keeps them, but no box, row, fence
-    or sentinel pattern can match a `## ` line, so the verdict is the same.
+    Same windows as the shell twin's `_pr_mt_window` awk in bin/lib/pr-armable.sh.
+    Fence state (``` / ~~~) is tracked across the whole body, and `## ` lines
+    inside a fence are ignored. Outside a fence, `## Manual Testing` opens a
+    window even while one is open, and any other `## ` line closes it. A fenced
+    `## Manual Testing` example opens nothing, a fenced `## rerun` line does not
+    hide the rows after it, and a second heading cannot hide its rows. Fence
+    lines inside a window are kept so the ticked-row count can see them. The
+    `## ` heading lines themselves are left out; the shell keeps them, but no
+    box, row, fence or sentinel pattern can match a `## ` line.
     """
-    lines = (body or "").splitlines()
     section: list[str] = []
     seen = False
     in_range = False
-    for l in lines:
-        if not in_range:
-            if re.match(r"^## Manual Testing", l):
-                in_range = seen = True
+    fence = False
+    for l in (body or "").splitlines():
+        if FENCE_RE.match(l):
+            fence = not fence
+            if in_range:
+                section.append(l)
             continue
-        if re.match(r"^## ", l):
+        if not fence and re.match(r"^## Manual Testing", l):
+            in_range = seen = True
+            continue
+        if not fence and re.match(r"^## ", l):
             in_range = False
             continue
-        section.append(l)
+        if in_range:
+            section.append(l)
     if not seen:
         return None
     return section
@@ -120,7 +128,7 @@ def manual_testing_clearance(body: str, changed_files: Sequence[str] = ()) -> st
     """pr_manual_testing_clearance port: CLEARED / HELD / UNKNOWN.
 
     Scan window: from each `^## Manual Testing` to the next `^## ` line
-    (`_manual_section` joins every window, as the shell sed range does). Any body
+    (`_manual_section` joins every window, as the shell `_pr_mt_window` awk does). Any body
     section the runner appends must therefore either sit BEFORE this heading or
     emit no `^#`-anchored line; classify.upsert_manual_confirmation does the
     former and classify._neutralize_headings the latter. Pinned by

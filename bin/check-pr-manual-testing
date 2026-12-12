@@ -113,11 +113,15 @@ else
 fi
 
 # Extract the ## Manual Testing section.
-# IMPORTANT: The idiom below is byte-identical to bin/lib/pr-armable.sh function
-# pr_manual_testing_clearance (the section-window extraction at the top of that
-# function). They must stay in sync so this gate and the predicate can never
-# disagree about where the section starts or ends.
-section=$(printf '%s\n' "$body" | sed -n '/^## Manual Testing/,/^## /p')
+# IMPORTANT: The awk program below is the same as bin/lib/pr-armable.sh
+# _pr_mt_window (fence-aware; a `## Manual Testing` heading always opens a
+# window, any other unfenced `## ` line closes it). They must stay in sync so
+# this gate and the predicate can never disagree about where the section starts or ends.
+section=$(printf '%s\n' "$body" | awk '
+    /^[[:space:]]*(```|~~~)/ { fence = !fence; if (win) print; next }
+    !fence && /^## Manual Testing/ { win = 1; print; next }
+    !fence && /^## / { win = 0; next }
+    win')
 
 if [[ -z "$section" ]]; then
     echo "check-pr-manual-testing: no ## Manual Testing section — nothing to check ($LABEL)"

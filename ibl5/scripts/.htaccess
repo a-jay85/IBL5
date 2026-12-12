@@ -25,6 +25,14 @@
     Require all denied
 </Files>
 
+# collegeLookupQueue.php drives the college lookup queue with production
+# credentials and is invoked only as `php ibl5/scripts/collegeLookupQueue.php
+# <verb>`. Same file-scoped deny; the PHP_SAPI guard in the script is the real
+# control.
+<Files "collegeLookupQueue.php">
+    Require all denied
+</Files>
+
 # The three plr* offseason scripts rewrite IBL5.plr in place with production
 # credentials and are invoked only as `php ibl5/scripts/<name>.php`. Same
 # file-scoped deny; the PHP_SAPI guard in each script is the real control

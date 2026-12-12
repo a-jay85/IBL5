@@ -1172,6 +1172,33 @@ CREATE TABLE `ibl_cash_considerations` (
   CONSTRAINT `fk_cash_considerations_team` FOREIGN KEY (`teamid`) REFERENCES `ibl_team_info` (`teamid`) ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `ibl_college_lookups`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `ibl_college_lookups` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `target_kind` enum('draft_class','plr') NOT NULL COMMENT 'draft_class = current class row matched by name; plr = ibl_plr row matched by pid.',
+  `pid` int(11) NOT NULL DEFAULT 0 COMMENT 'ibl_plr.pid for target_kind plr; 0 for draft_class (0, never NULL, so uniq_target dedups).',
+  `player_name` varchar(64) NOT NULL,
+  `pos` varchar(8) NOT NULL DEFAULT '',
+  `age` tinyint(3) unsigned DEFAULT NULL COMMENT 'Age at upload for draft_class rows; NULL for plr backfill rows.',
+  `draft_year` smallint(5) unsigned NOT NULL,
+  `status` enum('pending','generating','suggested','unresolved','approved','rejected') NOT NULL DEFAULT 'pending',
+  `claimed_at` datetime DEFAULT NULL,
+  `attempts` tinyint(3) unsigned NOT NULL DEFAULT 0 COMMENT 'Lookups claimed. auth and usage_limit parks refund one. A failed lookup at 5 ends as unresolved.',
+  `parked_run` bigint(20) unsigned DEFAULT NULL COMMENT 'Run token of the tick that last parked this row. That run skips it; the next run retries it.',
+  `last_cause` enum('flaky','usage_limit','auth','transport','prompt') DEFAULT NULL,
+  `suggested_college` varchar(40) DEFAULT NULL COMMENT 'Validated model output. Never written to a player table until approved.',
+  `confidence` enum('high','medium','low') DEFAULT NULL,
+  `source_url` varchar(255) DEFAULT NULL,
+  `approved_college` varchar(40) DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_target` (`target_kind`,`pid`,`player_name`,`draft_year`),
+  KEY `idx_claim` (`status`,`draft_year`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ibl_demands`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1254,6 +1281,7 @@ CREATE TABLE `ibl_draft_class` (
   `drafted` int(11) DEFAULT 0 COMMENT '0=undrafted, 1=drafted',
   `stamina` int(11) DEFAULT 0 COMMENT 'Stamina rating',
   `id` int(11) NOT NULL AUTO_INCREMENT,
+  `college` varchar(40) DEFAULT '' COMMENT 'Last college or club before the draft. CSV field 28 or an approved lookup writes it.',
   PRIMARY KEY (`id`),
   KEY `idx_drafted` (`drafted`),
   KEY `idx_pos` (`pos`)

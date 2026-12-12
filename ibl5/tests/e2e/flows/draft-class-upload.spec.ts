@@ -9,11 +9,14 @@ import { fetchToken } from '../helpers/csrf';
  * uploadDraftClass.php — CSRF rejection, preview flow, output escaping, and the
  * empty-session commit guard.
  *
- * NOTHING HERE EVER PRESSES COMMIT. The commit path wipes ibl_draft_class and
+ * ONLY THE LAST TEST PRESSES COMMIT. The commit path wipes ibl_draft_class and
  * replaces it wholesale; draft.spec.ts, draft-history.spec.ts and
  * projected-draft-order*.spec.ts all read that table under fullyParallel
- * sharding, so a commit from here would corrupt them. Rollback safety is
- * covered by the DB integration test
+ * sharding. This file therefore runs in the `mutators` project
+ * (playwright.config.ts), which CI runs with one worker against its own DB, and
+ * chromium's testIgnore keeps it out of the sharded run. The commit test proves
+ * the import queues blank colleges for lookup. Rollback safety is covered by the
+ * DB integration test
  * (tests/DatabaseIntegration/DraftClassImport/DraftClassImportIntegrationTest.php),
  * which owns its own transaction.
  *
@@ -158,7 +161,7 @@ test.describe('uploadDraftClass.php', () => {
       '2ga', '2g%', 'fta', 'ft%', '3ga', '3g%',
       'orb', 'drb', 'ast', 'stl', 'tvr', 'blk',
       'oo', 'do', 'po', 'to', 'od', 'dd', 'pd', 'td',
-      'Tal', 'Skl', 'Int',
+      'Tal', 'Skl', 'Int', 'College',
     ]);
 
     // Column-group separators (csv-import.css) mirror the ratings table's
@@ -183,6 +186,24 @@ test.describe('uploadDraftClass.php', () => {
     await expect(weakBorder).toHaveCSS('border-right-color', 'rgb(229, 231, 235)'); // --gray-200
 
     await assertNoPhpErrors(page, 'on the draft class preview');
+  });
+
+  test('uploads a 28-field CSV and previews the College column', async ({
+    page,
+  }) => {
+    await page.goto(PAGE);
+    await page.locator('#draftClassFile').setInputFiles({
+      name: 'with-college.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from(`${csvRow('College Prospect')},Duke\n`),
+    });
+
+    await expect(page.locator('.ibl-data-table thead th').last()).toHaveText('College');
+    await expect(
+      page.locator('.ibl-data-table tbody tr').first().locator('td').last(),
+    ).toHaveText('Duke');
+
+    await assertNoPhpErrors(page, 'on the 28-field preview');
   });
 
   test('choosing a non-.csv file is refused in the browser and never uploaded', async ({
@@ -276,5 +297,42 @@ test.describe('uploadDraftClass.php', () => {
     await expect(page.locator('.ibl-data-table')).toHaveCount(0);
 
     await assertNoPhpErrors(page, 'on the escaped-error page');
+  });
+
+  // ── Import queues blank colleges for lookup (plan matrix row 21) ──────────
+
+  test('importing a class queues each blank-college row on the review page', async ({
+    page,
+  }) => {
+    // Fresh names each run, so the delta stays 3 on a re-run against the same DB.
+    const suffix = randomBytes(4).toString('hex');
+    const blankNames = [`Queue A ${suffix}`, `Queue B ${suffix}`, `Queue C ${suffix}`];
+    const queued = page.getByTestId('count-queued');
+
+    await page.goto('collegeLookupReview.php');
+    const before = Number(await queued.textContent());
+    expect(Number.isInteger(before), 'Queued count is not a number').toBe(true);
+
+    await page.goto(PAGE);
+    await page.locator('#draftClassFile').setInputFiles({
+      name: 'queue.csv',
+      mimeType: 'text/csv',
+      // Three rows with no college field, and one row that names its college.
+      // Only the three blank rows may reach the queue.
+      buffer: Buffer.from(
+        `${blankNames.map((name) => csvRow(name)).join('\n')}\n${csvRow(`Queue D ${suffix}`)},Duke\n`,
+      ),
+    });
+    await expect(page.locator('.ibl-data-table tbody tr')).toHaveCount(4);
+
+    await Promise.all([
+      page.waitForEvent('load'),
+      page.getByRole('button', { name: 'Import' }).click(),
+    ]);
+    await expect(page.getByText('Imported 4 players.')).toBeVisible();
+
+    await page.goto('collegeLookupReview.php');
+    await expect(queued).toHaveText(String(before + 3));
+    await assertNoPhpErrors(page, 'on the review page after an import');
   });
 });

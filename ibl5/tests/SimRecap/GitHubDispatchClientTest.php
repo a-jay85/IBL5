@@ -166,6 +166,88 @@ class GitHubDispatchClientTest extends TestCase
         );
     }
 
+    public function testRepositoryDispatchRequestIsPinnedForSimRecap(): void
+    {
+        $calls = [];
+        $client = $this->clientWith([['status' => 500, 'body' => ''], ['status' => 204, 'body' => '']], $calls);
+
+        $client->dispatch(7);
+
+        self::assertCount(2, $calls);
+        self::assertSame('https://api.github.com/repos/a-jay85/IBL5/dispatches', $calls[1]['url']);
+        self::assertSame('{"event_type":"sim-recap","client_payload":{"sim":"7"}}', $calls[1]['body']);
+        self::assertSame(
+            [
+                'Accept: application/vnd.github+json',
+                'Authorization: Bearer t0k',
+                'X-GitHub-Api-Version: 2022-11-28',
+                'User-Agent: IBL5-sim-recap-dispatch',
+                'Content-Type: application/json',
+            ],
+            $calls[1]['headers'],
+        );
+
+        $failCalls = [];
+        $logger = $this->recordingLogger();
+        $failing = $this->clientWith([['status' => 500, 'body' => ''], ['status' => 500, 'body' => '']], $failCalls, $logger);
+        $failing->dispatch(7);
+
+        $failed = array_values(array_filter(
+            $logger->records,
+            static fn (array $r): bool => $r['message'] === 'sim recap dispatch failed',
+        ));
+        self::assertCount(1, $failed);
+        self::assertSame(['sim' => 7, 'status' => 500], $failed[0]['context']);
+    }
+
+    public function testDispatchCollegeLookupPostsRepositoryDispatch(): void
+    {
+        $calls = [];
+        $logger = $this->recordingLogger();
+        $client = $this->clientWith([['status' => 204, 'body' => '']], $calls, $logger);
+
+        $dispatched = $client->dispatchCollegeLookup(2026);
+
+        self::assertTrue($dispatched);
+        self::assertCount(1, $calls);
+        self::assertSame('https://api.github.com/repos/a-jay85/IBL5/dispatches', $calls[0]['url']);
+        self::assertSame('{"event_type":"college-lookup","client_payload":{"draft_year":"2026"}}', $calls[0]['body']);
+        self::assertSame(
+            [
+                'Accept: application/vnd.github+json',
+                'Authorization: Bearer t0k',
+                'X-GitHub-Api-Version: 2022-11-28',
+                'User-Agent: IBL5-sim-recap-dispatch',
+                'Content-Type: application/json',
+            ],
+            $calls[0]['headers'],
+        );
+        self::assertSame([], $logger->records);
+    }
+
+    public function testDispatchCollegeLookupFailureLogsAndReturnsFalse(): void
+    {
+        $failures = [
+            'http 500' => [['status' => 500, 'body' => ''], 500],
+            'transport throws' => [new \RuntimeException('boom'), 0],
+        ];
+        foreach ($failures as $label => [$response, $expectedStatus]) {
+            $calls = [];
+            $logger = $this->recordingLogger();
+            $client = $this->clientWith([$response], $calls, $logger);
+
+            $dispatched = $client->dispatchCollegeLookup(2026);
+
+            self::assertFalse($dispatched, $label);
+            self::assertCount(1, $calls, $label);
+            self::assertSame(
+                [['level' => 'warning', 'message' => 'college lookup dispatch failed', 'context' => ['draft_year' => 2026, 'status' => $expectedStatus]]],
+                $logger->records,
+                $label,
+            );
+        }
+    }
+
     public function testFallsBackToRepositoryDispatchWhenTransportThrows(): void
     {
         $calls = [];

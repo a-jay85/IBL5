@@ -198,6 +198,27 @@ class DraftRepositoryTest extends TestCase
         $this->assertTrue($hasInsertQuery);
     }
 
+    public function testCreatePlayerFromDraftClassInsertsTheCollege(): void
+    {
+        $this->mockDb->setMockData([[
+            'name' => 'Jane Roe', 'pos' => 'SF', 'age' => 21, 'stamina' => 80,
+            'oo' => 70, 'r_drive_off' => 70, 'po' => 70, 'r_trans_off' => 70,
+            'od' => 70, 'dd' => 70, 'pd' => 70, 'td' => 70,
+            'talent' => 70, 'skill' => 70, 'intangibles' => 70,
+            'college' => 'Gonzaga',
+        ]]);
+        $this->mockDb->setReturnTrue(true);
+
+        $this->assertTrue($this->repository->createPlayerFromDraftClass('Jane Roe', 'Chicago Bulls', 2008, 1, 5));
+
+        $inserts = array_values(array_filter(
+            $this->mockDb->getExecutedQueries(),
+            static fn (string $query): bool => stripos($query, 'INSERT INTO ibl_plr') !== false
+        ));
+        $this->assertCount(1, $inserts);
+        $this->assertStringContainsString("'Gonzaga'", $inserts[0]);
+    }
+
     public function testCreatePlayerFromDraftClassReturnsFalseWhenTeamNotFound(): void
     {
         $stubNoTeam = self::createStub(TeamIdentityRepositoryInterface::class);

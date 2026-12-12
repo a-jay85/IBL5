@@ -32,14 +32,14 @@ const DRAFT_CLASS_MAX_UPLOAD_BYTES = 1048576;
 const DRAFT_CLASS_PAGE_URL = '/ibl5/uploadDraftClass.php';
 
 /**
- * The 27 columns this importer writes, in CSV field order (shared-context decision #1).
+ * The 28 columns this importer writes, in CSV field order (shared-context decision #1).
  * `drafted` and `stamina` are deliberately absent — they take their DB defaults.
  */
 const DRAFT_CLASS_COLUMNS = [
     'name', 'pos', 'age', 'team',
     'fga', 'fgp', 'fta', 'ftp', 'r_3ga', 'r_3gp', 'orb', 'drb', 'ast', 'stl',
     'tvr', 'blk', 'oo', 'r_drive_off', 'po', 'r_trans_off', 'od', 'dd', 'pd', 'td',
-    'talent', 'skill', 'intangibles',
+    'talent', 'skill', 'intangibles', 'college',
 ];
 
 /**
@@ -59,7 +59,7 @@ const DRAFT_CLASS_COLUMN_SEPARATORS = [
 ];
 
 /** Columns bound as strings; every other column is bound as an integer. */
-const DRAFT_CLASS_STRING_COLUMNS = ['name', 'pos', 'team'];
+const DRAFT_CLASS_STRING_COLUMNS = ['name', 'pos', 'team', 'college'];
 
 /** @var 'form'|'preview'|'imported' $view */
 $view = 'form';
@@ -166,8 +166,9 @@ if ($method === 'POST' && $action === 'upload') {
             foreach (array_keys($bound) as $slot) {
                 $refs[] = &$bound[$slot];
             }
-            // 's' name, 's' pos, 'i' age, 's' team, then 'i' for fga…intangibles.
-            $stmt->bind_param('ssis' . str_repeat('i', count(DRAFT_CLASS_COLUMNS) - 4), ...$refs);
+            // Type per column comes from DRAFT_CLASS_STRING_COLUMNS.
+            $types = implode('', array_map(static fn (string $c): string => in_array($c, DRAFT_CLASS_STRING_COLUMNS, true) ? 's' : 'i', DRAFT_CLASS_COLUMNS));
+            $stmt->bind_param($types, ...$refs);
 
             foreach ($rows as $row) {
                 foreach (DRAFT_CLASS_COLUMNS as $slot => $column) {
@@ -183,6 +184,17 @@ if ($method === 'POST' && $action === 'upload') {
             $stmt->close();
 
             $mysqli_db->commit();
+            // Queue blank-college prospects and start the off-site lookup. A
+            // failure here must never report the committed import as failed.
+            try {
+                $season = new \Season\Season($mysqli_db);
+                (new \CollegeLookup\UploadFollowUp(
+                    new \CollegeLookup\CollegeLookupRepository($mysqli_db),
+                    \SimRecap\GitHubDispatchClient::fromConfig()
+                ))->run($season->endingYear);
+            } catch (\Throwable $e) {
+                error_log('college lookup follow-up failed: ' . $e->getMessage());
+            }
             $importedCount = count($rows);
         } catch (Throwable $e) {
             $mysqli_db->rollback();
@@ -248,7 +260,7 @@ if ($csrfField === '') {
     <link rel="stylesheet" href="design/components/csv-import.css?v=<?= HtmlSanitizer::e((string) (filemtime(__DIR__ . '/design/components/csv-import.css') ?: 0)) ?>">
 </head>
 <body>
-<?php /* Preview drops the 700px prose measure so the 27-column table can use the
+<?php /* Preview drops the 700px prose measure so the 28-column table can use the
          full viewport width; see csv-import.css .csv-import--preview. */ ?>
 <div class="csv-import<?= $view === 'preview' ? ' csv-import--preview' : '' ?>">
     <h1 class="ibl-title">Upload Draft Class</h1>
@@ -282,7 +294,7 @@ if ($csrfField === '') {
     <p><?= HtmlSanitizer::e(sprintf('This will delete %d existing row%s and insert %d new one%s.', $deleteCount, $deleteCount === 1 ? '' : 's', count($rows), count($rows) === 1 ? '' : 's')) ?></p>
     <p>Nothing has been written yet. Check the rows below, then <b>scroll to the bottom of the page</b> to confirm.</p>
 
-    <?php /* 27 columns never fit the page container, so the design system's scroll
+    <?php /* 28 columns never fit the page container, so the design system's scroll
              wrapper pair carries the table (css-architecture.md, table pattern 1). */ ?>
     <div class="table-scroll-wrapper" id="draftClassTableWrapper"><div class="table-scroll-container">
     <table class="ibl-data-table">
@@ -336,7 +348,7 @@ if ($csrfField === '') {
     </form>
 
 <?php else: ?>
-    <p>Upload the draft-class export as a CSV. The importer reads the first 27 columns and replaces the entire draft class.</p>
+    <p>Upload the draft-class export as a CSV. The importer reads the first 28 columns and replaces the entire draft class. Column 28, the college, can be left out.</p>
     <p>Every existing row in <code>ibl_draft_class</code> is deleted and replaced. You will see a preview and a row count before anything is written.</p>
 
     <?php /* The file input wears .sr-only: its native control reads as a text box, not a

@@ -43,6 +43,18 @@ flag P7 "after a semicolon" 'git fetch; cd /Users/someone/GitHub/IBL5'
 flag P8 "inline code in prose" 'Run `cd /Users/someone/GitHub/IBL5 && bin/x` first.'
 flag P9 "after ||" 'true || cd /Users/someone/GitHub/IBL5'
 flag P10 "indented line" '    cd /Users/someone/GitHub/IBL5'
+# Row 3 mutant: a gate copy whose line-start branch is ^#NOMATCH must miss P1. This
+# proves the line-start branch, and nothing else in START_RE, is what flags a bare line.
+gate_src=$(<"$GATE")
+line_start='START_RE='\''(^[[:space:]]*|'
+no_match='START_RE='\''(^#NOMATCH|'
+printf '%s\n' "${gate_src/"$line_start"/$no_match}" > "$TMP/gate-mutant"
+h_eq "P1 mutant was applied" 1 "$(grep -cF "$no_match" "$TMP/gate-mutant")"
+set +e
+bash "$TMP/gate-mutant" --files "$TMP/P1.md" >/dev/null 2>&1
+mutant_rc=$?
+set -e
+h_eq "P1 is missed without the line-start branch" 0 "$mutant_rc"
 pass N1 "worktrees parent" 'cd /Users/someone/GitHub/IBL5-worktrees && /Users/someone/GitHub/IBL5/bin/wt-remove x --if-empty'
 pass N2 "subshell" '( cd /Users/someone/GitHub/IBL5 && bin/wt-new x )'
 pass N3 "command substitution" 'ROOT=$(cd /Users/someone/GitHub/IBL5 && pwd)'

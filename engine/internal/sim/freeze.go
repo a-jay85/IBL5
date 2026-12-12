@@ -534,6 +534,10 @@ type Options struct {
 	// call. cmd/jsbreplay passes a replay source (rng.NewReplay). nil keeps the
 	// zero Options byte-identical to Simulate.
 	RNG *rng.RNG
+	// CutInPlace makes an injury stat cut (injuryStatLossDraws) change the
+	// bundle's own Players, so the caller can read the cut back. cmd/jsbreplay
+	// sets it. False cuts a copy private to the run.
+	CutInPlace bool
 
 	// BaseTimeMid overrides every game's base time (gameBaseTime, tempo.go) for
 	// the J23 mean-pace re-center sweep. nil → no override (a zero Options stays

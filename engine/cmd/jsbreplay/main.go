@@ -217,6 +217,11 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 			return err
 		}
 	}
+	// JSB works out r_fgp and the league tables only when it loads the
+	// league, so they keep the .plr's values. The cut lines the days before
+	// left go on next.
+	opts.Loaded = slices.Clone(players)
+	left.cutLines(players)
 	// The trade and practice passes count injuries from the save, so practice
 	// takes the .plr's counts before sitOut lowers them for this day's games.
 	saved, err := backup.ToBundle(players, sched, opts)
@@ -363,6 +368,10 @@ type practiceState struct {
 	// Conditioning is the roll of each player who healed on the last league
 	// date, by PID.
 	Conditioning map[int]int `json:"conditioning,omitempty"`
+
+	// Lines is the record of each player an injury stat cut has changed, by
+	// PID (statcut.go).
+	Lines map[int]statLine `json:"lines,omitempty"`
 }
 
 // sitOut gives each player the games he still has to miss, so a player hurt on
@@ -525,6 +534,8 @@ type practice struct {
 
 	confidence   confidence  // JSB's post-game confidence rows
 	conditioning map[int]int // the last league date's conditioning rolls, by PID
+
+	lines map[int]statLine // cut records, by PID
 }
 
 func newPractice(players []bundle.Player, ratings map[int]int) *practice {
@@ -544,7 +555,7 @@ func realLifeGames(players []backup.PlrPlayer) map[int]int {
 
 // state is what the next day needs from pr.
 func (pr *practice) state() practiceState {
-	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings, Confidence: pr.confidence.state(), Conditioning: pr.conditioning}
+	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings, Confidence: pr.confidence.state(), Conditioning: pr.conditioning, Lines: pr.lines}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 {
 			st.Games[p.PID] = p.InjuryGames
@@ -557,6 +568,9 @@ func (pr *practice) state() practiceState {
 func (pr *practice) restore(st practiceState) {
 	pr.healed = st.Healed
 	pr.conditioning = st.Conditioning
+	if len(st.Lines) > 0 {
+		pr.lines = maps.Clone(st.Lines)
+	}
 	maps.Copy(pr.ratings, st.Ratings)
 	pr.confidence.restore(st.Confidence)
 	for i := range pr.players {
@@ -604,8 +618,8 @@ func (pr *practice) condition(heal int, r *rng.RNG) {
 }
 
 // run rolls the practice injuries after a league date's last game. heal is
-// tradeHeals' answer for that game.
-func (pr *practice) run(heal int, r *rng.RNG) {
+// tradeHeals' answer for that game. It returns the games each hurt player misses, by PID.
+func (pr *practice) run(heal int, r *rng.RNG) map[int]int {
 	pr.healed = heal
 	hurt := make(map[int]int)
 	for _, in := range sim.PracticeInjuryPass(pr.players, pr.ratings, heal, r) {
@@ -616,6 +630,7 @@ func (pr *practice) run(heal int, r *rng.RNG) {
 			pr.players[i].InjuryGames = games + heal
 		}
 	}
+	return hurt
 }
 
 // confidenceLine is one player's confidence and season line.
@@ -752,7 +767,7 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	if err = sim.GameStartPass(rep); err != nil {
 		return gameOut{}, err
 	}
-	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep, EnergyRecords: records})
+	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep, EnergyRecords: records, CutInPlace: true})
 	if err != nil {
 		return gameOut{}, err
 	}
@@ -764,13 +779,19 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	gr := res.Games[0]
 	pr.confidence.addGame(gr, b.Players, rep)
 	pr.addGame(gr, b.Players)
+	// An injury may have cut the hurt player's record in b.Players.
+	for _, in := range gr.Injuries {
+		pr.keepLine(in.PID, b.Players, pr.players)
+	}
 	// The date's last game is followed by a conditioning roll for each player
 	// whose injury just healed, then JSB's computer trades, and then
 	// an injury roll for every healthy player.
 	if heal > 0 {
 		pr.condition(heal, rep)
 		sim.TradePass(pr.players, heal, rep)
-		pr.run(heal, rep)
+		for pid := range pr.run(heal, rep) {
+			pr.keepLine(pid, pr.players, b.Players)
+		}
 	}
 	return gameOut{Draws: rep.Draws(), Result: &gr}, nil
 }

@@ -1006,7 +1006,9 @@ route_dm() {
     if grep -qxF -- "$key" "$STALLS" 2>/dev/null; then return 0; fi
     dry_guard "send route DM $key" || return 0
     if printf '%s' "$msg" | "$JSB_BIN/discord-dm" --quiet --error - >/dev/null 2>&1; then
+        # dry-run-ok: the dry_guard line above returns in a dry run
         mkdir -p "$CACHE_DIR"
+        # dry-run-ok: the dry_guard line above returns in a dry run
         printf '%s\n' "$key" >> "$STALLS"
     else
         log "discord-dm failed for $key; will retry next run"

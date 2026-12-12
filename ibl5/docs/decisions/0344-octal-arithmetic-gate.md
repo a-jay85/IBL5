@@ -27,7 +27,7 @@ The gate reports a use in `$(( ))`, `(( ))`, `let`, or a `[[ ]]` number comparis
 
 The fix is to normalize once at the digit check with `V=$((10#$V))`. A positional parameter cannot be assigned, so write `10#$1` at the use.
 
-The gate reads each file as a whole and ignores statement order. It is one POSIX awk program, so it runs on macOS awk and CI mawk. It exits 0 when clean, 1 on a hit, and 2 on a usage error. `bin/test-check-octal-arithmetic` runs first in `tests.yml`, so a broken matcher fails CI before the gate can pass by mistake.
+The gate reads each file as a whole and ignores statement order. It is one POSIX awk program, so it runs on macOS awk and CI mawk. It runs awk under `LC_ALL=C`, because macOS awk under a UTF-8 locale can crash on non-ASCII text such as an em-dash. It exits 0 when clean, 1 on a hit, and 2 on a usage error. `bin/test-check-octal-arithmetic` runs first in `tests.yml`, so a broken matcher fails CI before the gate can pass by mistake.
 
 ## Alternatives Considered
 

@@ -23,7 +23,9 @@
 # Fix: normalize once after the digit check with V=$((10#$V)).
 # Escape marker: end the use line with `# octal-ok: <reason>`. A reason is required.
 #
-# The awk program is POSIX only, so BSD awk and mawk (Ubuntu) agree.
+# The awk program is POSIX only, so BSD awk and mawk (Ubuntu) agree. It runs
+# under LC_ALL=C. Under a UTF-8 locale, macOS awk can die with "multibyte
+# conversion failure" on non-ASCII text such as an em-dash.
 #
 # Usage: bin/check-octal-arithmetic [--stats] [file ...]
 #
@@ -541,7 +543,8 @@ AWK
 flagged=0
 for f in "${files[@]}"; do
     rc=0
-    out=$(awk -v path="$f" "$prog" "$f") || rc=$?
+    # LC_ALL=C: see the header. A crash here would stop the scan of later files.
+    out=$(LC_ALL=C awk -v path="$f" "$prog" "$f") || rc=$?
     case "$rc" in
         0) ;;
         1)

@@ -669,7 +669,7 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     review_is_old = isinstance(verdict, str) and bool(NEWER_COMMITS_RE.search(verdict))
     not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
     # A card that is unread or left to the bot never shows, so there is nothing to refuse.
-    if not any_unknown and not (not_ready or review_is_old):
+    if not any_unknown and not (not_ready or review_is_old or no_gallery):
         check_entry_against_card(entry, values, f"prs[number={number}]", ui_diff)
     title = entry.get("title") or (head.group("title") if head else "") or (held.title if held else "")
     row = Row(

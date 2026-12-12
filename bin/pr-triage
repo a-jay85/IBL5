@@ -686,6 +686,11 @@ card_main() {
                 # A rebase changes the tree but keeps each commit's author date, so comparing
                 # trees would flag every rebase. Count the PR's own commits written after the
                 # verdict instead. A commit with two parents is a merge of master.
+                # Known gap: an amend or squash also keeps the old author date, so a fix
+                # amended in after the review counts 0. The sticky's **Reviewed diff:**
+                # patch-id cannot close it: on 2026-12-12 it did not reproduce through
+                # pdf_pr_fingerprint on 2 of 7 open PRs whose head tree equalled the
+                # reviewed tree, so a mismatch rule would hide good cards.
                 newer=0
                 reviewed_at="$(hp_sticky_updated_at <<< "$trusted" || true)"
                 if [ -n "$reviewed_at" ] && [ "$reviewed" != "$head_tree" ]; then

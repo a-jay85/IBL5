@@ -943,7 +943,9 @@ case_vr_missing_goes_to_fix_pile() {
     doc="$(cat "$TMP/out/vrmissing.html")"
     lacks 'id="pr-4712"' "$doc" output || return 1
     has 'E2E has not posted a gallery yet for PR 4712, so the fix pile holds it.' "$doc" output || return 1
-    lacks '#4712' "$doc" output
+    lacks '#4712' "$doc" output || return 1
+    # The card is hidden, so an entry with no screenshot descriptions still renders.
+    renders_judgment vrmissing_noshots "$(pick_entry 4712 true 1)"
 }
 
 case_ui_vr_keeps_owner_cell() {

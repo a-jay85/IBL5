@@ -1,6 +1,6 @@
 ---
 description: Schema reference and query patterns for IBL5 database work.
-last_verified: 2026-10-28
+last_verified: 2026-12-09
 ---
 
 # IBL5 Database Guide
@@ -246,7 +246,7 @@ Every web request caps each SQL statement at 10 seconds. `ibl5/db/db.php` and `D
 The cap exists because one slow homepage query, added by the On This Day feature in [PR 3351](https://github.com/a-jay85/IBL5/pull/3351), held 28 of 30 `max_user_connections` for up to two hours. Normal pages finish in under 0.5 seconds.
 
 - CLI runs keep no cap. That covers cron jobs, migrations, PHPUnit and `bin/` scripts (`PHP_SAPI === 'cli'`). `php -S` reports `cli-server` and is capped like LiteSpeed.
-- The sim updater (`ibl5/scripts/updateAllTheThings.php`) and the admin pages `uploadDraftClass.php`, `import-demands.php`, `faprep.php` and `simSummaries.php` lift the cap with `StatementTimeout::disable()` after their admin check. `StatementTimeoutExemptionsTest` fails if any other file calls it.
+- The sim updater (`ibl5/scripts/updateAllTheThings.php`) and the admin pages `uploadDraftClass.php`, `import-demands.php`, `faprep.php`, `simSummaries.php` and `fa-demands.php` lift the cap with `StatementTimeout::disable()` after their admin check. `StatementTimeoutExemptionsTest` fails if any other file calls it.
 - To change the cap, set `$dbStatementTimeoutSeconds` (an int from 0 to 3600) in `config.local.php`. A value of `0` turns the cap off. An unset, out-of-range or non-int value falls back to 10.
 
 ## Need Help?

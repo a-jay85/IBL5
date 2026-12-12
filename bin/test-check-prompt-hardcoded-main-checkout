@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Tests bin/check-prompt-hardcoded-main-checkout: each persisting cd or pushd into the
+# main checkout root must be flagged, near-misses and subshell forms must pass, the allow
+# marker needs a reason, and bad arguments must exit 2. Fixtures live under a temp dir.
+# Exit 0 iff all cases pass.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-prompt-hardcoded-main-checkout"
+h_tmp TMP
+
+# expect <label> <want_rc> <want_substring> <gate-arg>...
+expect() {
+    local label="$1" want_rc="$2" want_sub="$3" out rc
+    shift 3
+    set +e
+    out="$("$GATE" "$@" </dev/null 2>&1)"
+    rc=$?
+    set -e
+    case "$rc:$out" in
+        "$want_rc":*"$want_sub"*) h_pass "$label" ;;
+        *) h_fail "$label: rc=$rc (want $want_rc), want substring '$want_sub': $out" ;;
+    esac
+}
+
+# fx <name> <line>: write a one-line fixture file.
+fx() { printf '%s\n' "$2" > "$TMP/$1.md"; }
+# flag <name> <label> <line>: the fixture must exit 1 and name its line 1.
+flag() { fx "$1" "$3"; expect "$1 $2 flags" 1 "$TMP/$1.md:1: hardcoded main-checkout cd" --files "$TMP/$1.md"; }
+# pass <name> <label> <line>: the fixture must exit 0.
+pass() { fx "$1" "$3"; expect "$1 $2 is clean" 0 "clean" --files "$TMP/$1.md"; }
+
+flag P1 "bare cd line" 'cd /Users/someone/GitHub/IBL5'
+flag P2 "cd then bin" 'cd /Users/someone/GitHub/IBL5 && bin/wt-remove <slug> --if-empty'
+flag P3 "pushd" 'pushd /Users/someone/GitHub/IBL5'
+flag P4 "tilde spelling" 'cd ~/GitHub/IBL5 && bin/wt-new x'
+flag P5 "HOME spelling" 'cd $HOME/GitHub/IBL5'
+flag P6 "quoted HOME brace with trailing slash" 'cd "${HOME}/GitHub/IBL5/"'
+flag P7 "after a semicolon" 'git fetch; cd /Users/someone/GitHub/IBL5'
+flag P8 "inline code in prose" 'Run `cd /Users/someone/GitHub/IBL5 && bin/x` first.'
+flag P9 "after ||" 'true || cd /Users/someone/GitHub/IBL5'
+flag P10 "indented line" '    cd /Users/someone/GitHub/IBL5'
+pass N1 "worktrees parent" 'cd /Users/someone/GitHub/IBL5-worktrees && /Users/someone/GitHub/IBL5/bin/wt-remove x --if-empty'
+pass N2 "subshell" '( cd /Users/someone/GitHub/IBL5 && bin/wt-new x )'
+pass N3 "command substitution" 'ROOT=$(cd /Users/someone/GitHub/IBL5 && pwd)'
+pass N4 "prose mention" 'Never `cd` from a worktree into /Users/someone/GitHub/IBL5.'
+pass N5 "sub-path" 'cd /Users/someone/GitHub/IBL5/ibl5/IBLbot && npm run build'
+pass N6 "near-miss suffix" 'cd /Users/someone/GitHub/IBL5x'
+pass N7 "worktree sub-path" 'cd /Users/someone/GitHub/IBL5-worktrees/foo/ibl5'
+pass E1 "marker with a reason" 'cd /Users/someone/GitHub/IBL5 # main-checkout-cd-ok: the shell starts in the main checkout'
+flag E2 "marker without a reason" 'cd /Users/someone/GitHub/IBL5 # main-checkout-cd-ok:'
+fx M1 'cd /Users/someone/GitHub/IBL5-worktrees'
+fx M2 'cd ~/GitHub/IBL5'
+expect "E3 multi-file run names the hit file" 1 "$TMP/M2.md:1: hardcoded main-checkout cd" --files "$TMP/M1.md" "$TMP/M2.md"
+expect "U1 unknown argument exits 2" 2 "unknown argument" --bogus
+expect "U2 --files= form exits 2" 2 "unknown argument" --files="$TMP/P1.md"
+expect "U3 --files with no path exits 2" 2 "needs at least one path" --files
+expect "U4 missing file exits 2" 2 "no such file" --files "$TMP/absent.md"
+
+h_done

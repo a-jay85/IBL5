@@ -1,0 +1,76 @@
+---
+description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, limits, and how to turn it on or off.
+last_verified: 2026-12-11
+paths:
+  - "bin/errors-watch"
+  - "bin/errors-watch-setup"
+  - "bin/lib/errors_intake.py"
+---
+
+# Errors-watch
+
+`bin/errors-watch` runs from launchd every 180 s. It reads new #errors posts, gives each post a problem key, and starts a headless `claude -p` session for one key. The session runs with `--dangerously-skip-permissions`. Decision: `ibl5/docs/decisions/0337-errors-auto-handler.md`.
+
+`bin/lib/errors_intake.py` reads only posts from the known webhook. It owns the keys and passes only allowlisted context keys. The prompt (`bin/lib/errors-handler-prompt.txt`) fences post text between random-nonce markers.
+
+## State
+
+State lives in `~/.claude/errors-watch` (`EW_STATE_DIR` overrides it).
+
+| Path | Holds |
+|------|-------|
+| `cursor` | newest post id read |
+| `spool/`, `done/` | one JSON record per waiting or handled post |
+| `keys/<key>/` | `pending.json`, `posts`, `after`, `cooldown_until`, `runs`, `last_run` |
+| `runs/<sid>/` | `out.txt`, `err.txt`, `labels.before`, `caused` |
+| `daily/<date>` | one line per session started |
+| `outbox/` | owner messages that failed to send. A `.sending` file is one being sent; after 15 min the next tick sends it again, so the owner may see it twice |
+| `owned/<key>` | keys a run touched, kept 24 h |
+| `handler-sends.tsv` | messages a handler run sent through `bin/discord-dm` |
+| `jobs/`, `logs/`, `tick.lock` | submitted job scripts, their logs, the tick lock |
+
+The first run only saves the cursor and starts nothing.
+
+## Problem keys
+
+The first match wins. A post that opens with a known phrase keeps that key even when it names a PR later. The record also lists every `pr-N` and `pl-N` in the text as `aliases`, so a post about a job a run launched counts as that run's under any of its keys.
+
+| Post | Key |
+|------|-----|
+| PHP error embed | `php-<channel>` |
+| `skip-fixer <slug>:`, `<slug> did not ship.` or `post-plan-now: run FAILED on branch <slug> (exit`, each also after a `Nobody re-ran it within N min, ...` prefix | `slug-<slug>` |
+| `Automouse run N skipped plans` | `automouse-run-N` |
+| `Production deploy FAILED at step: S` | `ci-deploy-S` |
+| `IBL5 smoke ` | `ci-smoke` |
+| `Weekly mutation testing` | `ci-mutation-weekly` |
+| `PR #N` or `/pull/N` anywhere | `pr-N` |
+| `jsb-port-pl-N` anywhere | `pl-N` |
+| anything else | `h-<12 hex of the first line, digits replaced by 0>` |
+
+## Verdict
+
+The session's last non-empty line must be `ERRORS_VERDICT: FIXED`, `ALREADY_HANDLED`, `NOT_FIXED` or `NEEDS_OWNER`. Anything else, or a nonzero exit, counts as `NO_VERDICT`. The report also reads `ERRORS_SUMMARY`, `ERRORS_NEXT` and `ERRORS_TOUCHED`.
+
+## Owner path
+
+- `FIXED` and `ALREADY_HANDLED` send one line to #notices. When the run caused posts, a "Posts this run caused:" block follows that line.
+- Every other verdict sends #dev the summary, the next step, the resume command and the posts.
+- Every message to the owner cuts each post at 1500 characters and links to the original.
+- `usage-gate: ` posts go straight to the owner. No session starts.
+- Posts a handler run caused go into that run's report, or to the owner after it ends. The watcher spots them by `handler-sends.tsv` and `owned/<key>`.
+- A post that arrives after a run's prompt is built was never read by Claude. The owner gets its link and text in #dev when the run ends, whatever the verdict.
+- The owner also hears about a failed job start, a run that never finished, the daily cap, a post waiting over 24 h, a blocked Claude CLI or login, and a failing tick.
+
+## Limits
+
+- 1 session at a time and 8 per day.
+- A post waits 60 s after the newest post of its key, and at most 300 s in total.
+- A run stops 5400 s after it starts. At that point the handler stops `claude` and every process under it, tool shells in their own process groups included, and waits up to about 5 s for them to exit before it frees the slot. A process still alive after that wait can overlap the next run. A process that detached from the tree before the limit is out of its reach. 600 s after that, the reaper job or the next tick reports a run that never finished. Neither closes a run whose handler process is still alive.
+- Each finished run starts a cooldown for its key: 6 h, doubled for each earlier run in the last 24 h, up to 24 h. Posts that arrive during the cooldown go to the owner in one summary when it ends.
+- The watcher starts nothing while another automation works on the same key, or while usage is in the stop zone.
+
+## Turn on and pause
+
+From the main checkout, run `bin/errors-watch-setup --install` to turn it on and `bin/errors-watch-setup --uninstall` to pause it. The launchd health check expects the job only while its plist is installed. `bin/errors-watch --dry-run` lists new posts and their keys without writing state.
+
+Harness: `bin/test-errors-watch`.

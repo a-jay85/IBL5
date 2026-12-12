@@ -455,6 +455,11 @@ log_sent() {
     kind="$KIND"
     caller="$CALLER"
     preview=$(printf '%s' "$FULL_MSG" | head -n 1 | tr '\t\r' '  ' | cut -c1-60)
+    if [[ -n "${IBL5_ERRORS_HANDLER_RUN:-}" ]]; then
+        { mkdir -p "${EW_STATE_DIR:-$HOME/.claude/errors-watch}" &&
+          printf '%s\t%s\t%s\n' "$(date +%s)" "$IBL5_ERRORS_HANDLER_RUN" "$preview" \
+            >> "${EW_STATE_DIR:-$HOME/.claude/errors-watch}/handler-sends.tsv"; } 2>/dev/null || true
+    fi
     mkdir -p "$(dirname "$log")"
     printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$kind" "$caller" \
         "$(printf '%s' "$FULL_MSG" | wc -c | tr -d ' ')" "$preview" >> "$log"

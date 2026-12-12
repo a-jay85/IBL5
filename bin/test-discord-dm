@@ -1194,6 +1194,29 @@ out=$(DM_CAPTURE="$CAP" DISCORD_DM_SSH_BIN="$SSH_OK" DISCORD_DM_SPOOL="$SPOOL" D
 [ -z "$out" ] && ok "S1n --quiet stays quiet when logging fails" || fail "S1n out=[$out]"
 "$DM" --help | tail -1 | grep -q '^Exit:' && ok "S1o --help ends at the Exit line" || fail "S1o help tail: $("$DM" --help | tail -1)"
 
+# ── S1p: errors-handler send record (IBL5_ERRORS_HANDLER_RUN) ─────────────────
+printf '\n── S1p: errors-handler send record ──\n'
+EWD="$TMP/ew-state"
+EWS="$EWD/handler-sends.tsv"
+# ew_case_send [VAR=value]: one delivered DM with a fresh state dir and sent log.
+ew_case_send() {
+    rm -rf "$EWD"; rm -f "$SENT" "$SPOOL"; : > "$CAP"
+    env -u IBL5_ERRORS_HANDLER_RUN "$@" EW_STATE_DIR="$EWD" DM_CAPTURE="$CAP" DISCORD_DM_SSH_BIN="$SSH_OK" \
+        DISCORD_DM_SPOOL="$SPOOL" DISCORD_DM_SENT_LOG="$SENT" "$DM" --to "$FAKE_TO" --attempts 1 --quiet "handler msg"
+}
+ew_case_send IBL5_ERRORS_HANDLER_RUN=run-123
+ew_rows=0; [ -f "$EWS" ] && ew_rows=$(wc -l < "$EWS" | tr -d ' ')
+[ "$ew_rows" = 1 ] && ok "S1p run id set: one row" || fail "S1p rows=$ew_rows"
+ew_ts="" ew_sid="" ew_prev="" ew_extra=""
+[ -f "$EWS" ] && IFS="$TAB" read -r ew_ts ew_sid ew_prev ew_extra < "$EWS"
+{ [[ "$ew_ts" =~ ^[0-9]+$ ]] && [ "$ew_sid" = run-123 ] && [ "$ew_prev" = "handler msg" ] && [ -z "$ew_extra" ]; } \
+    && ok "S1q row is epoch, run id, preview" || fail "S1q row: $ew_ts|$ew_sid|$ew_prev|$ew_extra"
+[ "$(awk -F'\t' '{print NF}' "$SENT")" = 5 ] && ok "S1r sent log stays five columns" || fail "S1r sent: $(cat "$SENT")"
+ew_case_send
+{ [ -s "$SENT" ] && [ ! -e "$EWS" ]; } && ok "S1s run id unset: no record file" || fail "S1s unset wrote a record or sent nothing"
+ew_case_send IBL5_ERRORS_HANDLER_RUN=
+{ [ -s "$SENT" ] && [ ! -e "$EWS" ]; } && ok "S1t run id empty: no record file" || fail "S1t empty wrote a record or sent nothing"
+
 # ── S2: dev inbox (full message for bin/dev-inbox) ────────────────────────────
 printf '\n── S2: dev inbox ──\n'
 INB="$TMP/inbox.log"

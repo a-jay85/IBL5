@@ -211,6 +211,8 @@ check_launchd() {
                     add_problem "missing:$label" \
                         "$label plist missing — re-run its *-cron-setup script${phase_msg}"
                 fi
+            elif [ "$mode" = "opt-in" ] && [ ! -f "$plist_path" ]; then
+                add_info "exempt:$label (opt-in job; not installed)"
             elif rearm="$(pending_rearm "$label")"; then
                 add_info "exempt:$label (disarmed on purpose; $rearm loads it again at $(_lhc_epoch_fmt "${rearm##*-}"))"
             else

@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-11
+last_verified: 2026-12-12
 ---
 
 # IBL5 Architecture Decision Records
@@ -154,6 +154,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0331](0331-engine-gremlins-mutation-gate.md) | Gremlins mutation gate for the Go engine measuring packages | Accepted | `bin/check-gremlins` fails any unlisted LIVED or NOT COVERED Gremlins mutant in engine validate, rng and calibrate, per PR in `mutation-pr.yml` and weekly in `mutation.yml`. |
 | [0337](0337-errors-auto-handler.md) | Hand #errors posts to a headless session | Accepted | launchd runs `bin/errors-watch`, which starts one full-power `claude -p` handler per problem behind a nonce data fence and a context-key allowlist; `usage-gate:` posts go to the owner with no session. |
 | [0339](0339-owner-request-auto-capture.md) | Capture the owner's request on a plan-blind fire | Accepted | `bin/post-plan-now` runs `bin/capture-intent --auto` when the branch has no plan; only turns the owner typed count, and the outcome bot judges a plan-blind PR against those words. |
+| [0344](0344-octal-arithmetic-gate.md) | CI gate for octal bash arithmetic | Accepted | `bin/check-octal-arithmetic` fails a script that checks an outside value as digits and uses it in bash arithmetic without forcing base 10; fix with `V=$((10#$V))` or mark the line `# octal-ok: <reason>`. |
 
 ## When an ADR is Required
 

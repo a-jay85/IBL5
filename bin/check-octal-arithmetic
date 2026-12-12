@@ -1,0 +1,562 @@
+#!/usr/bin/env bash
+# bin/check-octal-arithmetic: keep digit-validated outside values out of bash
+# arithmetic unless they are read as base 10.
+#
+# gate-backtest-argv: --stats
+# gate-backtest-reads: bin/* ibl5/bin/* tools/* .claude/*
+#
+# Class (backlog#2043): `case *[!0-9]*` and `=~ ^[0-9]+$` accept 010. $(( )),
+# (( )), let and the [[ -gt ]] family then read it as octal 8, and 08 is an error.
+# The single-bracket [ -gt ] test is decimal and safe.
+#
+# Rule. A name is reported on a use line when all three hold:
+#   1. validated  the file checks it as digits (case, [[ =~ ]], or a validator
+#                 function called with its name);
+#   2. seam       its value comes from outside the script (a positional, OPTARG,
+#                 a "$@" loop variable, an env name the file only self-defaults,
+#                 or a plain copy of one of those);
+#   3. unfixed    nothing in the file reads it as base 10, strips its leading
+#                 zeros, or rejects a leading zero.
+# The check is flow-insensitive. It reads one line at a time, so arithmetic that
+# spans lines is missed. Comment lines and quoted-heredoc bodies are skipped.
+#
+# Fix: normalize once after the digit check with V=$((10#$V)).
+# Escape marker: end the use line with `# octal-ok: <reason>`. A reason is required.
+#
+# The awk program is POSIX only, so BSD awk and mawk (Ubuntu) agree.
+#
+# Usage: bin/check-octal-arithmetic [--stats] [file ...]
+#
+# Exit codes: 0 = clean, 1 = violation found, 2 = usage error.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+
+die() { echo "check-octal-arithmetic: $*" >&2; exit 2; }
+
+usage() {
+    cat <<'EOF'
+Usage: bin/check-octal-arithmetic [--stats] [file ...]
+
+Flags a value that is validated as digits, comes from outside the script, and
+reaches bash arithmetic without 10#. Bash reads 010 as octal 8 there.
+
+Fix: normalize once after the digit check with V=$((10#$V)), or end the line with
+# octal-ok: <reason>
+
+Arguments:
+  [file ...]   files to scan (default: shell scripts under bin/, ibl5/bin/,
+               tools/ and .claude/)
+  --stats      print a one-line scan summary to stderr
+
+Exit codes: 0 = clean, 1 = violation found, 2 = usage error
+EOF
+}
+
+stats=0
+files=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h | --help) usage; exit 0 ;;
+        --stats) stats=1 ;;
+        -*) die "unknown option $1" ;;
+        *) files+=("$1") ;;
+    esac
+    shift
+done
+
+if [ "${#files[@]}" -gt 0 ]; then
+    for f in "${files[@]}"; do
+        [ -f "$f" ] || die "no such file: $f"
+    done
+else
+    cd "$(git rev-parse --show-toplevel)"
+    list=$(git ls-files -- bin ibl5/bin tools .claude | "$here/lib/shell-scripts.sh" --filter)
+    while IFS= read -r f; do
+        if [ -f "$f" ]; then files+=("$f"); fi
+    done <<< "$list"
+fi
+
+if [ "${#files[@]}" -eq 0 ]; then
+    echo "check-octal-arithmetic: no files to scan" >&2
+    exit 0
+fi
+
+read -r -d '' prog <<'AWK' || true
+function unquote(s) {
+    if (length(s) >= 2 && substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"")
+        return substr(s, 2, length(s) - 2)
+    return s
+}
+
+# heredoc_word: the terminator of a quoted heredoc opened on this line, or "".
+function heredoc_word(s,    w) {
+    if (!match(s, /<<-?[ \t]*(\047[A-Za-z_][A-Za-z0-9_]*\047|"[A-Za-z_][A-Za-z0-9_]*"|\\[A-Za-z_][A-Za-z0-9_]*)/)) return ""
+    if (RSTART > 1 && substr(s, RSTART - 1, 1) == "<") return ""
+    w = substr(s, RSTART, RLENGTH)
+    hd_dash = (substr(w, 3, 1) == "-")
+    sub(/^<<-?[ \t]*/, "", w)
+    gsub(/[\047"\\]/, "", w)
+    return w
+}
+
+function heredoc_closes(from, w,    j, t) {
+    for (j = from; j <= n; j++) {
+        t = L[j]
+        if (hd_dash) sub(/^\t+/, "", t)
+        if (t == w) return 1
+    }
+    return 0
+}
+
+# word_end: the offset just past the shell word that starts at p.
+function word_end(s, p,    len, i, c, stack, top) {
+    len = length(s); stack = ""
+    for (i = p; i <= len; i++) {
+        c = substr(s, i, 1)
+        top = substr(stack, length(stack), 1)
+        if (top == "\047") { if (c == "\047") stack = substr(stack, 1, length(stack) - 1); continue }
+        if (c == "\\") { i++; continue }
+        if (c == "$" && (substr(s, i + 1, 1) == "(" || substr(s, i + 1, 1) == "{")) {
+            stack = stack substr(s, i + 1, 1); i++; continue
+        }
+        if (c == "\"") {
+            if (top == "\"") stack = substr(stack, 1, length(stack) - 1)
+            else stack = stack c
+            continue
+        }
+        if (top == "\"") continue
+        if (c == "\047") { stack = stack c; continue }
+        if (c == "(") { stack = stack c; continue }
+        if (c == ")") {
+            if (top == "(") { stack = substr(stack, 1, length(stack) - 1); continue }
+            if (stack == "") return i
+            continue
+        }
+        if (c == "}" && top == "{") { stack = substr(stack, 1, length(stack) - 1); continue }
+        if (stack == "" && c ~ /[ \t;&|<>]/) return i
+    }
+    return len + 1
+}
+
+# brace_end: the offset of the } that closes the { at p, or the line length.
+function brace_end(s, p,    len, i, c, d) {
+    len = length(s); d = 0
+    for (i = p; i <= len; i++) {
+        c = substr(s, i, 1)
+        if (c == "{") d++
+        else if (c == "}") { d--; if (d == 0) return i }
+    }
+    return len
+}
+
+# command_position: the text before an assignment leaves it in command position.
+function command_position(pre,    seg) {
+    sub(/[ \t]+$/, "", pre)
+    if (pre == "" || pre ~ /(;|\)|\{|&&|\|\|)$/) return 1
+    if (pre ~ /(^|[ \t;])(then|do|else)$/) return 1
+    seg = pre
+    sub(/^.*(;|\)|\{|\(|&&|\|\|)/, "", seg)
+    sub(/^[ \t]+/, "", seg)
+    sub(/^(then|do|else)[ \t]+/, "", seg)
+    return seg ~ /^(local|declare|readonly|export|typeset)([ \t]|$)/
+}
+
+# copy_source: the X in a RHS that is exactly one $X or ${X...} expansion, or "".
+function copy_source(r,    name, tail) {
+    r = unquote(r)
+    if (r ~ /^\$([A-Za-z_][A-Za-z0-9_]*|[0-9])$/) return substr(r, 2)
+    if (substr(r, 1, 2) != "${" || brace_end(r, 2) != length(r) || substr(r, length(r), 1) != "}") return ""
+    r = substr(r, 3, length(r) - 3)
+    if (!match(r, /^([A-Za-z_][A-Za-z0-9_]*|[0-9]+)/)) return ""
+    name = substr(r, 1, RLENGTH)
+    tail = substr(r, RLENGTH + 1)
+    if (tail == "" || tail ~ /^(:-|-|:=|=|#|%)/) return name
+    return ""
+}
+
+# reads_base10: r holds safe_prefix directly followed by $v or ${v}.
+function reads_base10(r, v,    p, k) {
+    k = safe_prefix "$" v
+    p = index(r, k)
+    if (p && substr(r, p + length(k), 1) !~ /[A-Za-z0-9_]/) return 1
+    k = safe_prefix "${" v
+    p = index(r, k)
+    return p && substr(r, p + length(k), 1) ~ /[}:-]/
+}
+
+function note_assignment(v, r,    x) {
+    if (reads_base10(r, v) || index(r, strip_tok)) fixed[v] = 1
+    x = copy_source(r)
+    if (x == v) return
+    assigned[v] = 1
+    if (x != "") { ncopy++; copy_to[ncopy] = v; copy_from[ncopy] = x }
+}
+
+function scan_assignments(s,    p, st, len, last_end, pre, v, e, gap) {
+    p = 1; last_end = 0
+    while (match(substr(s, p), /[A-Za-z_][A-Za-z0-9_]*\+?=/)) {
+        st = p + RSTART - 1; len = RLENGTH
+        p = st + len
+        if (st > 1 && substr(s, st - 1, 1) !~ /[ \t;(){}&|]/) continue
+        pre = substr(s, 1, st - 1)
+        gap = last_end ? substr(s, last_end, st - last_end) : "x"
+        if (gap !~ /^[ \t]*$/ && !command_position(pre)) continue
+        v = substr(s, st, len - 1)
+        sub(/\+$/, "", v)
+        e = word_end(s, st + len)
+        note_assignment(v, substr(s, st + len, e - st - len))
+        last_end = e
+    }
+}
+
+# scan_builtins: names set by for, read, getopts and printf -v.
+function scan_builtins(s,    t, k, i, w, v) {
+    if (match(s, /(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in[ \t]+"\$@"/)) {
+        t = substr(s, RSTART, RLENGTH)
+        sub(/^.*for[ \t]+/, "", t); sub(/[ \t].*$/, "", t)
+        seam[t] = 1
+    } else if (match(s, /(^|[ \t;])for[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+in([ \t]|$)/)) {
+        t = substr(s, RSTART, RLENGTH)
+        sub(/^.*for[ \t]+/, "", t); sub(/[ \t].*$/, "", t)
+        assigned[t] = 1
+    }
+    if (match(s, /(^|[ \t;])read[ \t]+/)) {
+        t = substr(s, RSTART + RLENGTH)
+        sub(/(;|<|>|&|\||\)).*$/, "", t)
+        k = split(t, w, /[ \t]+/)
+        for (i = 1; i <= k; i++) if (w[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/) assigned[w[i]] = 1
+    }
+    if (match(s, /(^|[ \t;])(printf[ \t]+-v|getopts[ \t]+[^ \t]+)[ \t]+"?[A-Za-z_][A-Za-z0-9_]*/)) {
+        v = substr(s, RSTART, RLENGTH)
+        sub(/^.*[ \t"]/, "", v)
+        assigned[v] = 1
+    }
+}
+
+# command_words: split s into commands; cmd_name[k] and cmd_args[k] per command.
+function command_words(s,    k, i, seg, c, nc) {
+    k = split(s, seg, /;|&&|\|\||\||\(|\)/)
+    nc = 0
+    for (i = 1; i <= k; i++) {
+        c = seg[i]
+        sub(/^[ \t]+/, "", c)
+        while (sub(/^(if|elif|while|until|then|do|else|!|\{)[ \t]+/, "", c)) { }
+        if (!match(c, /^[A-Za-z_][A-Za-z0-9_:-]*/)) continue
+        nc++
+        cmd_name[nc] = substr(c, 1, RLENGTH)
+        cmd_args[nc] = substr(c, RLENGTH + 1)
+        if (cmd_args[nc] !~ /^([ \t]|$)/) nc--
+    }
+    return nc
+}
+
+function case_checks(i,    s, v, win, j, t) {
+    s = code[i]
+    while (match(s, /(^|[ \t;&|(){}])case[ \t]+"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?-[^}]*)?\}?"?[ \t]+in([ \t;]|$)/)) {
+        v = substr(s, RSTART, RLENGTH)
+        win = substr(s, RSTART)
+        s = substr(s, RSTART + RLENGTH)
+        sub(/^.*\$\{?/, "", v)
+        match(v, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)
+        v = substr(v, 1, RLENGTH)
+        t = win
+        for (j = i + 1; j <= n && t !~ /(^|[ \t;])esac([ \t;)]|$)/; j++) { t = code[j]; win = win "\n" t }
+        sub(/[ \t;]esac([ \t;)].*)?$/, "", win)
+        if (index(win, "[!0-9]")) validated[v] = 1
+        if (index(win, "0[0-9]") || index(win, "0?*")) fixed[v] = 1
+    }
+}
+
+function test_checks(s,    v, op, rhs) {
+    while (match(s, /\[\[[ \t]+(![ \t]+)?"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])(:?-[^}]*)?\}?"?[ \t]+(=~|!=|==)[ \t]+/)) {
+        v = substr(s, RSTART, RLENGTH)
+        s = substr(s, RSTART + RLENGTH)
+        op = v
+        sub(/[ \t]+$/, "", op); sub(/^.*[ \t]/, "", op)
+        sub(/^[^$]*\$\{?/, "", v)
+        match(v, /^([A-Za-z_][A-Za-z0-9_]*|[0-9])/)
+        v = substr(v, 1, RLENGTH)
+        rhs = s
+        sub(/[ \t].*$/, "", rhs)
+        gsub(/["\047]/, "", rhs)
+        if (op == "=~") {
+            if (index(rhs, digits_tok) == 1 || index(rhs, nz_valid) == 1) validated[v] = 1
+            if (index(rhs, nz_tok) == 1) fixed[v] = 1
+        } else if (index(rhs, "*[!0-9]*") == 1) validated[v] = 1
+    }
+}
+
+# strip_subs: drop command substitutions, whose words are not arithmetic operands.
+function strip_subs(s,    p, st, i, c, d, len) {
+    gsub(/`[^`]*`/, " ", s)
+    p = 1
+    while ((st = index(substr(s, p), "$(")) > 0) {
+        st = p + st - 1
+        if (substr(s, st + 2, 1) == "(") { p = st + 3; continue }
+        len = length(s); d = 0
+        for (i = st + 1; i <= len; i++) {
+            c = substr(s, i, 1)
+            if (c == "(") d++
+            else if (c == ")") { d--; if (d == 0) break }
+        }
+        s = substr(s, 1, st - 1) " " substr(s, i + 1)
+        p = st
+    }
+    return s
+}
+
+function add_operand(v, pre) {
+    sub(/"$/, "", pre)
+    if (length(pre) >= length(safe_prefix) && substr(pre, length(pre) - length(safe_prefix) + 1) == safe_prefix) return
+    ops[v] = 1
+}
+
+# scan_arith: record in ops[] every operand of an arithmetic expression.
+function scan_arith(s,    len, i, c, rest, e, inner, v, tail) {
+    s = strip_subs(s)
+    len = length(s); i = 1
+    while (i <= len) {
+        c = substr(s, i, 1)
+        if (c == "$") {
+            rest = substr(s, i + 1)
+            if (substr(rest, 1, 1) == "{") {
+                e = brace_end(s, i + 1)
+                inner = substr(s, i + 2, e - i - 2)
+                if (match(inner, /^([A-Za-z_][A-Za-z0-9_]*|[0-9]+)/)) {
+                    v = substr(inner, 1, RLENGTH); tail = substr(inner, RLENGTH + 1)
+                    if (tail == "" || tail ~ /^:?-/) add_operand(v, substr(s, 1, i - 1))
+                }
+                i = e + 1
+            } else if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)) {
+                e = RLENGTH
+                add_operand(substr(rest, 1, e), substr(s, 1, i - 1))
+                i += e + 1
+            } else if (rest ~ /^[0-9]/) {
+                add_operand(substr(rest, 1, 1), substr(s, 1, i - 1))
+                i += 2
+            } else i++
+        } else if (c ~ /[A-Za-z0-9_]/) {
+            match(substr(s, i), /^[A-Za-z0-9_]+/)
+            e = RLENGTH
+            v = substr(s, i, e)
+            if (v !~ /^[0-9]/ && (i == 1 || substr(s, i - 1, 1) != "#")) add_operand(v, substr(s, 1, i - 1))
+            i += e
+        } else i++
+    }
+}
+
+# paren_spans: scan the body of every (( )) closed on this line.
+function paren_spans(s,    len, p, st, j, c, d) {
+    len = length(s); p = 1
+    while ((st = index(substr(s, p), "((")) > 0) {
+        st = p + st - 1
+        d = 0
+        for (j = st + 2; j <= len; j++) {
+            c = substr(s, j, 1)
+            if (c == "(") d++
+            else if (c == ")") {
+                if (d > 0) { d--; continue }
+                if (substr(s, j + 1, 1) == ")") scan_arith(substr(s, st + 2, j - st - 2))
+                break
+            }
+        }
+        p = st + 1
+    }
+}
+
+function let_words(s,    k, i, seg, c) {
+    k = split(s, seg, /;|&&|\|\|/)
+    for (i = 1; i <= k; i++) {
+        c = seg[i]
+        sub(/^[ \t]+/, "", c)
+        while (sub(/^(if|elif|while|until|then|do|else|!|\{|\()[ \t]+/, "", c)) { }
+        if (match(c, /^[A-Za-z]+[ \t]+/) && substr(c, 1, length(let_kw)) == let_kw && substr(c, length(let_kw) + 1, 1) ~ /[ \t]/)
+            scan_arith(substr(c, RLENGTH + 1))
+    }
+}
+
+function test_operands(s,    p, st, e, body, k, i, w) {
+    p = 1
+    while ((st = index(substr(s, p), "[[ ")) > 0) {
+        st = p + st - 1
+        body = strip_subs(substr(s, st + 3))
+        e = index(body, " ]]")
+        if (e > 0) body = substr(body, 1, e - 1)
+        sub(/^[ \t]+/, "", body)
+        k = split(body, w, /[ \t]+/)
+        for (i = 2; i < k; i++)
+            if (w[i] ~ dbl_cmp_re) { scan_arith(w[i - 1]); scan_arith(w[i + 1]) }
+        p = st + 3
+    }
+}
+
+function is_seam(v) {
+    if (v in seam) return 1
+    if (v ~ pos_re || v == "OPTARG") return 1
+    return v ~ env_name_re && !(v in assigned)
+}
+
+function reportable(v) { return (v in validated) && !(v in fixed) && is_seam(v) }
+
+function hit(i, msg) {
+    printf "%s:%d: %s\n", path, i, msg
+    hits++
+}
+
+{ L[NR] = $0 }
+
+END {
+    safe_prefix = "10#"
+    strip_tok = "%%[!0]*"
+    nz_tok = "^[1-9]"
+    nz_valid = "^[1-9]"
+    digits_tok = "^[0-9]"
+    env_name_re = "^[A-Z_][A-Z0-9_]*$"
+    pos_re = "^[1-9]$"
+    copy_passes = 3
+    callsite_enabled = 1
+    dbl_cmp_re = "^-(eq|ne|lt|le|gt|ge)$"
+    let_kw = "let"
+    ok_tag = "# octal-ok:"
+    reason_re = "[^ \t]"
+    n = NR
+
+    # Pass 0: blank comment lines and quoted-heredoc bodies.
+    hd = ""
+    for (i = 1; i <= n; i++) {
+        line = L[i]
+        if (hd != "") {
+            t = line
+            if (hd_dash) sub(/^\t+/, "", t)
+            if (t == hd) hd = ""
+            continue
+        }
+        if (line ~ /^[ \t]*#/) continue
+        code[i] = line
+        w = heredoc_word(line)
+        if (w != "" && heredoc_closes(i + 1, w)) hd = w
+    }
+
+    # Pass 1a: function bodies.
+    for (i = 1; i <= n; i++) {
+        line = code[i]
+        if (!match(line, /^[ \t]*(function[ \t]+[A-Za-z_][A-Za-z0-9_:-]*|[A-Za-z_][A-Za-z0-9_:-]*[ \t]*\(\))/)) continue
+        f = substr(line, RSTART, RLENGTH)
+        sub(/^[ \t]*(function[ \t]+)?/, "", f)
+        sub(/[ \t]*\(\)$/, "", f)
+        match(line, /^[ \t]*/)
+        indent = substr(line, 1, RLENGTH)
+        end = i
+        if (line !~ /\}[ \t]*(#.*)?$/) {
+            for (end = i + 1; end < n; end++)
+                if (index(code[end], indent "}") == 1) break
+            if (end > n) end = n
+        }
+        nfn++
+        fn_name[nfn] = f; fn_from[nfn] = i; fn_to[nfn] = end
+        for (j = i; j <= end; j++) {
+            if (index(code[j], "[!0-9]") || index(code[j], digits_tok)) fn_digits[f] = 1
+            if (index(code[j], strip_tok) || index(code[j], safe_prefix)) fn_fixes[f] = 1
+        }
+    }
+
+    # Pass 1b: validations, assignments, and validator calls.
+    for (i = 1; i <= n; i++) {
+        if (code[i] == "") continue
+        case_checks(i)
+        test_checks(code[i])
+        scan_assignments(code[i])
+        scan_builtins(code[i])
+        nc = command_words(code[i])
+        for (k = 1; k <= nc; k++) {
+            f = cmd_name[k]
+            a = cmd_args[k]
+            sub(/^[ \t]+/, "", a)
+            sub(/[ \t].*$/, "", a)
+            if (a !~ /^[A-Za-z_][A-Za-z0-9_]*$/) continue
+            if (f in fn_digits) validated[a] = 1
+            if (f in fn_fixes) fixed[a] = 1
+        }
+    }
+
+    # Copies of seams, including copies of copies.
+    for (p = 1; p <= copy_passes; p++)
+        for (c = 1; c <= ncopy; c++)
+            if (is_seam(copy_from[c])) seam[copy_to[c]] = 1
+
+    # Functions whose arithmetic reads a positional.
+    for (m = 1; m <= nfn; m++) {
+        for (j = fn_from[m]; j <= fn_to[m]; j++) {
+            split("", ops)
+            paren_spans(code[j])
+            for (v in ops)
+                if (v ~ /^[1-9]$/ && !((fn_name[m], v) in fn_arg)) fn_arg[fn_name[m], v] = j
+        }
+    }
+
+    # Pass 2: use sites.
+    for (i = 1; i <= n; i++) {
+        line = code[i]
+        if (line == "") continue
+        q = index(line, ok_tag)
+        if (q && substr(line, q + length(ok_tag)) ~ reason_re) continue
+        split("", ops)
+        split("", said)
+        paren_spans(line)
+        let_words(line)
+        test_operands(line)
+        for (v in ops)
+            if (reportable(v)) {
+                said[v] = 1
+                hit(i, v " reaches bash arithmetic without 10# (validated as digits, so 010 reads as octal 8)")
+            }
+        if (!callsite_enabled) continue
+        nc = command_words(line)
+        for (k = 1; k <= nc; k++) {
+            f = cmd_name[k]
+            argc = split(cmd_args[k], argv, /[ \t]+/)
+            pos = 0
+            for (j = 1; j <= argc; j++) {
+                a = argv[j]
+                if (a == "") continue
+                if (a ~ /^[0-9]*[<>&]/) break
+                pos++
+                if (!((f, pos "") in fn_arg)) continue
+                if (a !~ /^"?\$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9])\}?"?$/) continue
+                gsub(/["${}]/, "", a)
+                if (reportable(a) && !(a in said)) {
+                    said[a] = 1
+                    hit(i, a " passed as $" pos " to " f ", which uses $" pos " in arithmetic at line " fn_arg[f, pos ""])
+                }
+            }
+        }
+    }
+    if (hits) exit 1
+}
+AWK
+
+flagged=0
+for f in "${files[@]}"; do
+    rc=0
+    out=$(awk -v path="$f" "$prog" "$f") || rc=$?
+    case "$rc" in
+        0) ;;
+        1)
+            printf '%s\n' "$out"
+            while IFS= read -r _; do flagged=$((flagged + 1)); done <<< "$out"
+            ;;
+        *) die "awk failed on $f (exit $rc)" ;;
+    esac
+done
+
+if [ "$stats" -eq 1 ]; then
+    echo "check-octal-arithmetic: ${#files[@]} files scanned, $flagged flagged" >&2
+fi
+if [ "$flagged" -gt 0 ]; then
+    echo 'fix: normalize once after the digit check with V=$((10#$V)), or end the line with # octal-ok: <reason>' >&2
+    exit 1
+fi
+exit 0

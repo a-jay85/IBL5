@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# Test harness for bin/check-octal-arithmetic (digit-validated values in arithmetic).
+# Follows bin/test-check-loop-stdin-consumed-by-child style.
+#
+# Every fixture lives in a mktemp dir; nothing is written inside the IBL5 tree.
+# Fixtures are written with quoted heredocs. The gate skips heredoc bodies, so it
+# passes over this file. Line numbers passed to expect are pinned to the fixtures.
+
+PASS=0
+FAIL=0
+
+pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+SCRIPT="$(cd "$(dirname "$0")" && pwd)/check-octal-arithmetic"
+
+OUT=""
+RC=0
+run_gate() { set +e; OUT=$("$SCRIPT" "$@" 2>&1); RC=$?; set -e; }
+
+# expect NAME FILE WANT_RC [LINE]  -- scan FILE; a positive case also names FILE:LINE:
+expect() {
+    local name="$1" file="$2" want="$3" line="${4:-}"
+    run_gate "$file"
+    if [ "$RC" -ne "$want" ]; then
+        fail "$name (rc=$RC, want $want; output: $OUT)"
+        return 0
+    fi
+    if [ -n "$line" ]; then
+        case "$OUT" in
+            *"$(basename "$file"):$line:"*) ;;
+            *) fail "$name (output lacks $(basename "$file"):$line: ; output: $OUT)"; return 0 ;;
+        esac
+    fi
+    pass "$name"
+}
+
+# bin/dev-inbox pre-fix shape.
+cat > "$T/dev_prefix.sh" <<'SH'
+#!/usr/bin/env bash
+case "$2" in ''|*[!0-9]*) exit 2 ;; esac
+LAST=$(($2))
+SH
+expect dev_inbox_prefix_flagged "$T/dev_prefix.sh" 1 3
+
+cat > "$T/dev_fixed.sh" <<'SH'
+#!/usr/bin/env bash
+case "$2" in ''|*[!0-9]*) exit 2 ;; esac
+LAST=$((10#$2))
+echo $(( 10#${2} * 2 ))
+SH
+expect dev_inbox_fixed_passes "$T/dev_fixed.sh" 0
+
+# bin/lib/wt-gc-reap.sh pre-fix shape: a validator function with no zero strip.
+cat > "$T/gc_prefix.sh" <<'SH'
+#!/usr/bin/env bash
+_gc_valid_days() {
+    local name="$1" val
+    eval "val=\"\${$name-}\""
+    case "$val" in ''|*[!0-9]*) return 1 ;; esac
+}
+_gc_epoch_days_ago() {
+    printf '%s\n' "$(( $(date +%s) - $1 * 86400 ))"
+}
+_gc_valid_days WT_GC_STASH_DAYS || exit 1
+_gc_valid_days WT_GC_REF_DAYS || exit 1
+now=$(date +%s); ct=$(date +%s)
+if [ $(( now - ct )) -lt $(( WT_GC_STASH_DAYS * 86400 )) ]; then :; fi
+cutoff=$(_gc_epoch_days_ago "$WT_GC_REF_DAYS")
+SH
+expect wt_gc_prefix_flagged "$T/gc_prefix.sh" 1 13
+expect wt_gc_prefix_callsite_flagged "$T/gc_prefix.sh" 1 14
+
+# The shipped form, which strips leading zeros and rewrites the named var.
+cat > "$T/gc_fixed.sh" <<'SH'
+#!/usr/bin/env bash
+_gc_valid_days() {
+    local name="$1" val
+    eval "val=\"\${$name-}\""
+    case "$val" in ''|*[!0-9]*) return 1 ;; esac
+    val="${val#"${val%%[!0]*}"}"
+    eval "$name=\"\${val:-0}\""
+}
+_gc_epoch_days_ago() {
+    printf '%s\n' "$(( $(date +%s) - $1 * 86400 ))"
+}
+_gc_valid_days WT_GC_STASH_DAYS || exit 1
+_gc_valid_days WT_GC_REF_DAYS || exit 1
+now=$(date +%s); ct=$(date +%s)
+if [ $(( now - ct )) -lt $(( WT_GC_STASH_DAYS * 86400 )) ]; then :; fi
+cutoff=$(_gc_epoch_days_ago "$WT_GC_REF_DAYS")
+SH
+expect wt_gc_fixed_passes "$T/gc_fixed.sh" 0
+
+# bin/lib/headless-elapsed-hook.sh shape.
+cat > "$T/env_default.sh" <<'SH'
+#!/usr/bin/env bash
+BUDGET="${IBL5_BUDGET_SECS:-}"
+case "$BUDGET" in ''|*[!0-9]*) exit 0 ;; esac
+ELAPSED=5
+if [ $(( ELAPSED * 10 )) -ge $(( BUDGET * 9 )) ]; then :; fi
+SH
+expect env_default_seam_flagged "$T/env_default.sh" 1 5
+
+cat > "$T/env_normalized.sh" <<'SH'
+#!/usr/bin/env bash
+BUDGET="${IBL5_BUDGET_SECS:-}"
+case "$BUDGET" in ''|*[!0-9]*) exit 0 ;; esac
+BUDGET=$((10#$BUDGET))
+ELAPSED=5
+if [ $(( ELAPSED * 10 )) -ge $(( BUDGET * 9 )) ]; then :; fi
+SH
+expect normalized_assignment_passes "$T/env_normalized.sh" 0
+
+# ibl5/bin/flake-ledger-report shape.
+cat > "$T/pos_default.sh" <<'SH'
+#!/usr/bin/env bash
+THRESHOLD=3
+case "$1" in --threshold) THRESHOLD="${2:-}" ;; esac
+case "$THRESHOLD" in ''|*[!0-9]*) exit 2 ;; esac
+[ "$THRESHOLD" -ge 1 ] || exit 2
+echo "Watchlist ($((THRESHOLD - 1)) runs):"
+SH
+expect positional_default_seam_flagged "$T/pos_default.sh" 1 6
+
+cat > "$T/single_bracket.sh" <<'SH'
+#!/usr/bin/env bash
+THRESHOLD=3
+case "$1" in --threshold) THRESHOLD="${2:-}" ;; esac
+case "$THRESHOLD" in ''|*[!0-9]*) exit 2 ;; esac
+[ "$THRESHOLD" -ge 1 ] || exit 2
+SH
+expect single_bracket_passes "$T/single_bracket.sh" 0
+
+cat > "$T/opt_equals.sh" <<'SH'
+#!/usr/bin/env bash
+case "$1" in --days=*) DAYS="${1#*=}" ;; esac
+[[ $DAYS =~ ^[0-9]+$ ]] || exit 2
+(( DAYS > 3 )) && echo old
+SH
+expect opt_equals_seam_flagged "$T/opt_equals.sh" 1 4
+
+# bin/sim-recap-tick shape.
+cat > "$T/env_copy.sh" <<'SH'
+#!/usr/bin/env bash
+T_OUT="${T_OUT:-1800}"
+tick() {
+    local timeout_s="$T_OUT"
+    case "$timeout_s" in ''|*[!0-9]*) timeout_s=1800 ;; esac
+    now=$(date +%s)
+    if [ $((now + timeout_s + 120)) -gt 5000 ]; then :; fi
+}
+SH
+expect env_copy_seam_flagged "$T/env_copy.sh" 1 7
+
+cat > "$T/dbl.sh" <<'SH'
+#!/usr/bin/env bash
+V="${1:-}"
+[[ $V != *[!0-9]* ]] || exit 2
+[[ "$V" -gt 5 ]] && echo big
+SH
+expect double_bracket_flagged "$T/dbl.sh" 1 4
+
+cat > "$T/let.sh" <<'SH'
+#!/usr/bin/env bash
+N="${N_ENV:-}"
+case "$N" in ''|*[!0-9]*) exit 2 ;; esac
+let M=N+1
+SH
+expect let_flagged "$T/let.sh" 1 4
+
+cat > "$T/marker_noreason.sh" <<'SH'
+#!/usr/bin/env bash
+BUDGET="${IBL5_BUDGET_SECS:-}"
+case "$BUDGET" in ''|*[!0-9]*) exit 0 ;; esac
+ELAPSED=5
+if [ $(( ELAPSED * 10 )) -ge $(( BUDGET * 9 )) ]; then :; fi # octal-ok:
+SH
+expect marker_without_reason_flagged "$T/marker_noreason.sh" 1 5
+
+cat > "$T/marker_reason.sh" <<'SH'
+#!/usr/bin/env bash
+BUDGET="${IBL5_BUDGET_SECS:-}"
+case "$BUDGET" in ''|*[!0-9]*) exit 0 ;; esac
+ELAPSED=5
+if [ $(( ELAPSED * 10 )) -ge $(( BUDGET * 9 )) ]; then :; fi # octal-ok: the caller writes plain seconds
+SH
+expect marker_with_reason_passes "$T/marker_reason.sh" 0
+
+cat > "$T/derived.sh" <<'SH'
+#!/usr/bin/env bash
+at=$(date +%s)
+case "$at" in ''|*[!0-9]*) exit 0 ;; esac
+now=$(date +%s)
+echo $(( now - at ))
+SH
+expect derived_epoch_passes "$T/derived.sh" 0
+
+cat > "$T/nz.sh" <<'SH'
+#!/usr/bin/env bash
+V="${1:-}"
+[[ $V =~ ^[1-9][0-9]*$ ]] || exit 2
+echo $(( V * 2 ))
+SH
+expect no_leading_zero_validator_passes "$T/nz.sh" 0
+
+cat > "$T/comment.sh" <<'SH'
+#!/usr/bin/env bash
+BUDGET="${IBL5_BUDGET_SECS:-}"
+case "$BUDGET" in ''|*[!0-9]*) exit 0 ;; esac
+# $(( BUDGET * 9 ))
+SH
+expect comment_line_ignored "$T/comment.sh" 0
+
+cat > "$T/heredoc.sh" <<'SH'
+#!/usr/bin/env bash
+BUDGET="${IBL5_BUDGET_SECS:-}"
+case "$BUDGET" in ''|*[!0-9]*) exit 0 ;; esac
+cat <<'TXT'
+$(( BUDGET * 9 ))
+TXT
+SH
+expect heredoc_body_ignored "$T/heredoc.sh" 0
+
+# Scope pin: no digit check, no flag.
+cat > "$T/unvalidated.sh" <<'SH'
+#!/usr/bin/env bash
+X="${1:-}"
+echo $(( X + 1 ))
+SH
+expect unvalidated_seam_not_flagged "$T/unvalidated.sh" 0
+
+run_gate --bogus
+if [ "$RC" -eq 2 ]; then
+    pass bogus_flag_exits_2
+else
+    fail "bogus_flag_exits_2 (rc=$RC, want 2; output: $OUT)"
+fi
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

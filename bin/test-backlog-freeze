@@ -66,22 +66,22 @@ plan() {
 }
 
 # F1: the three tooling labels freeze the day before the end date.
-BACKLOG_FREEZE_TODAY=2026-12-16
+BACKLOG_FREEZE_TODAY=2026-12-11
 for l in maintenance loop-engineering dev-efficiency; do
     out="$(freeze_labels_frozen "$l")"; rc=$?
-    eq "F1: $l frozen on 2026-12-16 (rc)" "$rc" 0
-    eq "F1: $l frozen on 2026-12-16 (label)" "$out" "$l"
+    eq "F1: $l frozen on 2026-12-11 (rc)" "$rc" 0
+    eq "F1: $l frozen on 2026-12-11 (label)" "$out" "$l"
 done
 
 # F2: the freeze ends on the end date.
-for d in 2026-12-17 2027-01-05; do
+for d in 2026-12-12 2027-01-05; do
     BACKLOG_FREEZE_TODAY="$d"
     out="$(freeze_labels_frozen maintenance)"; rc=$?
     eq "F2: maintenance not frozen on $d" "$rc" 1
 done
 
 # F3-F6: never-frozen labels, the override, and no labels.
-BACKLOG_FREEZE_TODAY=2026-12-16
+BACKLOG_FREEZE_TODAY=2026-12-11
 freeze_labels_frozen bug maintenance >/dev/null; eq "F3: bug + maintenance not frozen" "$?" 1
 freeze_labels_frozen security maintenance >/dev/null; eq "F4: security + maintenance not frozen" "$?" 1
 freeze_labels_frozen maintenance blocks-league-pr >/dev/null; eq "F5: override label lets maintenance through" "$?" 1
@@ -96,7 +96,7 @@ echo fail > "$T/gh.mode"
 freeze_issue_check 2144 >/dev/null; eq "F7: lookup failure returns 2" "$?" 2
 out="$(freeze_plan_check "$T/plans/001-x-2144.md")"; rc=$?
 eq "F7: plan check not parked on lookup failure" "$rc" 1
-eq "F7: fail-open line" "$out" "FREEZE-CHECK-FAILED backlog#2144: labels unreadable, treated as not frozen (fail-open; freeze ends 2026-12-17)"
+eq "F7: fail-open line" "$out" "FREEZE-CHECK-FAILED backlog#2144: labels unreadable, treated as not frozen (fail-open; freeze ends 2026-12-12)"
 rm -f "$T/gh.mode"
 
 # F8-F9: unset and empty both mean the clock.
@@ -110,7 +110,7 @@ BACKLOG_FREEZE_TODAY=12/03/2026
 freeze_labels_frozen maintenance >/dev/null; eq "F10: malformed date is fail-open" "$?" 1
 
 # F11: after the end date nothing calls gh.
-BACKLOG_FREEZE_TODAY=2026-12-17
+BACKLOG_FREEZE_TODAY=2026-12-12
 : > "$T/gh.log"
 freeze_issue_check 2144 >/dev/null; eq "F11: issue check not frozen after end date" "$?" 1
 freeze_plan_check "$T/plans/001-x-2144.md" >/dev/null; eq "F11: plan check not parked after end date" "$?" 1
@@ -156,7 +156,7 @@ freeze_plan_check "$T/plans/allfrozen.md" >/dev/null; eq "F14: two frozen issues
 
 # F15: the exact plan skip line.
 out="$(freeze_plan_check "$T/plans/001-x-2144.md")"
-eq "F15: plan skip line" "$out" "FROZEN 001-x-2144.md: backlog#2144(maintenance) frozen until 2026-12-17; label blocks-league-pr on the issue lets it through"
+eq "F15: plan skip line" "$out" "FROZEN 001-x-2144.md: backlog#2144(maintenance) frozen until 2026-12-12; label blocks-league-pr on the issue lets it through"
 
 # F16: the issue-listing filter.
 cat > "$T/issues.json" <<'JSON'

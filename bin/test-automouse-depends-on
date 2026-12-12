@@ -911,10 +911,10 @@ assert_absent "FZ1: frozen plan not in done/" "$E2_NDIR/done/frz-park.md"
 FZ1_LINES="$(grep -E '\[freeze\] FROZEN ([0-9]{3}-)?frz-park\.md' <<< "$LOGTXT_FZ1" || true)"
 assert_eq "FZ1: exactly one [freeze] FROZEN line across two claim calls" \
     "$(grep -c . <<< "$FZ1_LINES")" "1"
-want "FZ1: the freeze line names the end date" "$FZ1_LINES" "frozen until 2026-12-17"
+want "FZ1: the freeze line names the end date" "$FZ1_LINES" "frozen until 2026-12-12"
 
 # FZ2 — nothing touched since FZ1: on the end date the parked plan is claimed
-run_e2_frz 2026-12-17 > /dev/null 2>&1
+run_e2_frz 2026-12-12 > /dev/null 2>&1
 want "FZ2: parked plan claimed on the end date" "$(cat "$E2_TRACE" 2>/dev/null)" "frz-park.md impl"
 
 # FZ3 — unreadable labels: fail-open, the plan is claimed and the failure is logged
@@ -933,7 +933,7 @@ echo print > "$E2_ROOT/gh-labels.mode"
 write_frz_plan "frz-only-2144" 2144
 run_e2_frz 2026-12-03 > /dev/null 2>&1
 LOGTXT_FZ4="$(e2_logtxt)"
-want "FZ4: stop message names the freeze" "$LOGTXT_FZ4" "No claimable plan left. Frozen until 2026-12-17"
+want "FZ4: stop message names the freeze" "$LOGTXT_FZ4" "No claimable plan left. Frozen until 2026-12-12"
 if grep -qF 'claimed by a concurrent runner' <<< "$LOGTXT_FZ4"; then
     fail "FZ4: all-frozen queue must not blame a concurrent runner"
 else
@@ -984,7 +984,7 @@ AUTOMOUSE_SKIP_CANARY=1 GH="$E2_GH" NIGHTLY_DIR="$E2_NDIR" PLANS_DIR="$E2_PLANS"
 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
 timeout 30 "$E2_RUNNER" plan frz-single-2144 > /dev/null 2>&1 || true
 LOGTXT_FZ7="$(e2_logtxt)"
-want "FZ7: single-plan stop names the freeze" "$LOGTXT_FZ7" "Plan frz-single-2144 is frozen until 2026-12-17"
+want "FZ7: single-plan stop names the freeze" "$LOGTXT_FZ7" "Plan frz-single-2144 is frozen until 2026-12-12"
 if grep -qF 'is being processed by another runner' <<< "$LOGTXT_FZ7"; then
     fail "FZ7: single-plan freeze must not blame another runner"
 else
@@ -1000,7 +1000,7 @@ OUT_FZ6="$(run_e2_frz 2026-12-03)"
 LOGTXT_FZ6="$(e2_logtxt)"
 FZ6_STOP="$(grep -F 'No claimable plan left.' <<< "$LOGTXT_FZ6" || true)"
 want "FZ6: stop line names the dependency-held plan" "$FZ6_STOP" "frz-dep.md"
-want "FZ6: stop line names the freeze" "$FZ6_STOP" "Also frozen until 2026-12-17"
+want "FZ6: stop line names the freeze" "$FZ6_STOP" "Also frozen until 2026-12-12"
 want "FZ6: stop line names the frozen plan" "$FZ6_STOP" "frz-beside-2144.md"
 if grep -qF 'every queued plan is waiting' <<< "$OUT_FZ6$LOGTXT_FZ6"; then
     fail "FZ6: must not claim the whole queue waits on a dependency"

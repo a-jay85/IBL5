@@ -339,7 +339,7 @@ bl_local_sod() {
 # bl_in_window <sod>: rc 0 when local time sits in [WIN_START_HOUR, WIN_END_HOUR).
 # A start hour above the end hour wraps past midnight (22 and 6 mean 22:00-06:00).
 bl_in_window() {
-    local h=$(( $1 / 3600 ))
+    local h=$(( 10#$1 / 3600 ))
     if [ "$WIN_START_HOUR" -lt "$WIN_END_HOUR" ]; then
         [ "$h" -ge "$WIN_START_HOUR" ] && [ "$h" -lt "$WIN_END_HOUR" ]
     else
@@ -365,7 +365,7 @@ bl_endgame_left() {
 # [60, BL_SLEEP_CAP]. The window term is wall-clock arithmetic, so on a DST change
 # day it can be off by up to 3600s; the clamp and the re-check on every wake absorb it.
 bl_window_sleep() {
-    local s=$(( (WIN_START_HOUR * 3600 - $1 + 86400) % 86400 ))
+    local s=$(( (WIN_START_HOUR * 3600 - 10#$1 + 86400) % 86400 ))
     case "$2" in
         none|in) ;;
         *) if [ "$2" -lt "$s" ]; then s=$2; fi ;;

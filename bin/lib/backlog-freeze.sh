@@ -15,7 +15,7 @@
 #
 # Bash 3.2 safe: reset-ready sources it from whatever bash is first on PATH.
 
-BACKLOG_FREEZE_UNTIL="2026-12-17"   # the only copy of the end date
+BACKLOG_FREEZE_UNTIL="2026-12-12"   # the only copy of the end date
 BACKLOG_FREEZE_LABELS="maintenance loop-engineering dev-efficiency"
 BACKLOG_FREEZE_NEVER="bug security"
 BACKLOG_FREEZE_OVERRIDE="blocks-league-pr"

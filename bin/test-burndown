@@ -9,7 +9,7 @@ set -uo pipefail
 # shellcheck source=bin/lib/harness.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
 # Pin the gate-work freeze past its end date so older cases ignore the wall clock.
-export BACKLOG_FREEZE_TODAY=2026-12-17
+export BACKLOG_FREEZE_TODAY=2026-12-12
 
 ok()   { h_pass "$1"; }
 fail() { h_fail "$1"; }
@@ -4274,11 +4274,11 @@ JSON
 # ── FZ-B1: during the freeze, tooling-only issues are skipped, the rest picked ─
 OUT="$(BACKLOG_FREEZE_TODAY=2026-12-03 bdf burndown 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && ok "FZ-B1: frozen run exits 0" || fail "FZ-B1: frozen run exits 0 (got $RC: $OUT)"
-FZ_ROWS="$(grep -E '^SKIP +#.*frozen until 2026-12-17' <<< "$OUT")"
+FZ_ROWS="$(grep -E '^SKIP +#.*frozen until 2026-12-12' <<< "$OUT")"
 [ "$(grep -c . <<< "$FZ_ROWS")" -eq 2 ] && ok "FZ-B1: exactly two frozen SKIP rows" \
     || fail "FZ-B1: exactly two frozen SKIP rows (got: $OUT)"
 for n in 60 61; do
-    grep -qE "^SKIP +#$n .*frozen until 2026-12-17" <<< "$FZ_ROWS" && ok "FZ-B1: #$n frozen SKIP row" \
+    grep -qE "^SKIP +#$n .*frozen until 2026-12-12" <<< "$FZ_ROWS" && ok "FZ-B1: #$n frozen SKIP row" \
         || fail "FZ-B1: #$n frozen SKIP row (got: $OUT)"
 done
 for n in 62 63 64; do
@@ -4287,7 +4287,7 @@ for n in 62 63 64; do
 done
 
 # ── FZ-B2: on the end date the same list has no frozen rows ───────────────────
-OUT="$(FRZ_HOME="$T/frz/home-post" BACKLOG_FREEZE_TODAY=2026-12-17 bdf burndown 2>&1)"; RC=$?
+OUT="$(FRZ_HOME="$T/frz/home-post" BACKLOG_FREEZE_TODAY=2026-12-12 bdf burndown 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && ok "FZ-B2: post-freeze run exits 0" || fail "FZ-B2: post-freeze run exits 0 (got $RC: $OUT)"
 if grep -qF "frozen until" <<< "$OUT"; then fail "FZ-B2: no frozen rows (got: $OUT)"; else ok "FZ-B2: no frozen rows"; fi
 for n in 60 61; do

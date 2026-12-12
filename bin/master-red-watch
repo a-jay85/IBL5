@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# bin/master-red-watch — rerun or alert on a red master gating run.
+#
+# "Master is red" means the newest run of a gating workflow on master concluded
+# failure on run attempt 2 or later. A cancelled or in-progress run is unknown,
+# and nothing falls back past the newest run.
+#
+#   --on-run --run-id=N  one finished run (deploy-auto-retry.yml job master-gate):
+#                        rerun its failed jobs on attempt 1, alert after that.
+#   --sweep              the 4-hour check (all-checks-settled-sweep.yml): alert
+#                        once when red for 4 hours, and post a missed attempt-2
+#                        alert after 30 minutes. Needs --markers.
+#
+# Flags: --repo=OWNER/NAME --markers=DIR --msg-file=PATH --now=EPOCH --dry-run
+# Output: action=none|skip-stale|rerun|alert (on-run), alert=0|1 (sweep).
+# bin/check-composite-contracts AR1 reads GATING_WORKFLOWS from this file.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+RED_ALERT_SECONDS=14400
+BACKSTOP_SECONDS=1800
+GATING_WORKFLOWS=$'Tests and Analysis\ttests.yml\nE2E Tests\te2e-tests.yml\nPR meta checks\tpr-meta-checks.yml'
+gating_file() { awk -F'\t' -v n="$1" '$1 == n {print $2}' <<<"$GATING_WORKFLOWS"; }
+repo=${GITHUB_REPOSITORY:-}
+
+usage() {
+  echo "master-red-watch: $1" >&2
+  echo 'usage: master-red-watch (--on-run --run-id=N | --sweep --markers=DIR) [--repo=OWNER/NAME] [--msg-file=PATH] [--now=EPOCH] [--dry-run]' >&2
+  exit 2
+}
+
+mode=""
+run_id=""
+markers=""
+msg_file=/dev/stdout
+now=""
+dry_run=0
+for arg in "$@"; do
+  case "$arg" in
+    --on-run | --sweep)
+      [ -z "$mode" ] || usage 'give exactly one of --on-run or --sweep'
+      mode="${arg#--}" ;;
+    --run-id=*) run_id="${arg#*=}" ;;
+    --repo=*) repo="${arg#*=}" ;;
+    --markers=*) markers="${arg#*=}" ;;
+    --msg-file=*) msg_file="${arg#*=}" ;;
+    --now=*) now="${arg#*=}" ;;
+    --dry-run) dry_run=1 ;;
+    *) usage "unknown argument: $arg" ;;
+  esac
+done
+[ -n "$repo" ] || { echo 'master-red-watch: no repo (set GITHUB_REPOSITORY or --repo)' >&2; exit 2; }
+[ -n "$mode" ] || usage 'give exactly one of --on-run or --sweep'
+[ -n "$now" ] || now=$(date +%s)
+
+emit() {
+  printf '%s=%s\n' "$1" "$2"
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"
+  fi
+}
+
+mark() {
+  if [ "$dry_run" -eq 0 ] && [ -n "$markers" ]; then
+    mkdir -p "$markers" && : >"$markers/$1"
+  fi
+}
+
+on_run() {
+  local line name head_branch event status conclusion attempt sha head_repo url file newest
+  line=$(gh api "repos/$repo/actions/runs/$run_id" | jq -r '[.name, .head_branch, .event, .status, (.conclusion // "none"), .run_attempt, .head_sha, .head_repository.full_name, .html_url] | @tsv')
+  IFS=$'\t' read -r name head_branch event status conclusion attempt sha head_repo url <<<"$line"
+  file=$(gating_file "$name")
+  if [ -z "$file" ] || [ "$head_branch" != master ] || [ "$event" != push ] || [ "$head_repo" != "$repo" ] || [ "$conclusion" != failure ]; then
+    emit action none
+    return 0
+  fi
+  newest=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=1" | jq -r '.workflow_runs[0].id')
+  if [ "$newest" != "$run_id" ]; then
+    emit action skip-stale
+    return 0
+  fi
+  if [ "$attempt" -eq 1 ]; then
+    [ "$dry_run" = 1 ] || gh api -X POST "repos/$repo/actions/runs/$run_id/rerun-failed-jobs" >/dev/null
+    emit action rerun
+    return 0
+  fi
+  printf 'IBL5 master red: %s failed again on attempt %s for %s after one automatic rerun.\n\nRun: %s\n' \
+    "$name" "$attempt" "${sha:0:7}" "$url" >"$msg_file"
+  mark "red-$run_id-a$attempt"
+  emit action alert
+}
+
+sweep() {
+  local name file line id status conclusion attempt sha url since age
+  local lines=()
+  while IFS=$'\t' read -r name file <&3; do
+    line=$(gh api "repos/$repo/actions/workflows/$file/runs?branch=master&event=push&per_page=1" | jq -r '.workflow_runs[0] | [.id, .status, (.conclusion // "none"), .run_attempt, .head_sha, .html_url] | @tsv')
+    IFS=$'\t' read -r id status conclusion attempt sha url <<<"$line"
+    # No runs at all: every field is null and the line has no numeric id.
+    case "$id" in '' | *[!0-9]*) continue ;; esac
+    [ "$status" = completed ] && [ "$conclusion" = failure ] && [ "$attempt" -ge 2 ] || continue
+    since=$(gh api "repos/$repo/actions/runs/$id/attempts/2" | jq -r '.updated_at | fromdateiso8601')
+    age=$(( now - since ))
+    if [ "$age" -ge "$BACKSTOP_SECONDS" ] && [ ! -e "$markers/red-$id-a$attempt" ]; then
+      lines+=("IBL5 master red: $name failed on attempt $attempt for ${sha:0:7} (sweep backstop). Run: $url")
+      mark "red-$id-a$attempt"
+    fi
+    if [ "$age" -ge "$RED_ALERT_SECONDS" ] && [ ! -e "$markers/red4h-$id" ]; then
+      lines+=("IBL5 master red 4h: $name has been red since $(jq -rn --argjson t "$since" '$t | todateiso8601') on ${sha:0:7}. Run: $url")
+      mark "red4h-$id"
+    fi
+  done 3<<<"$GATING_WORKFLOWS"
+  if [ "${#lines[@]}" -gt 0 ]; then
+    printf '%s\n' "${lines[@]}" >"$msg_file"
+    emit alert 1
+  else
+    emit alert 0
+  fi
+}
+
+case "$mode" in
+  on-run)
+    case "$run_id" in '' | *[!0-9]*) usage '--on-run needs a numeric --run-id' ;; esac
+    on_run ;;
+  sweep)
+    [ -n "$markers" ] || usage '--sweep needs --markers'
+    sweep ;;
+esac

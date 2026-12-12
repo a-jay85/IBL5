@@ -161,6 +161,10 @@ final class PlrTradeRelocator
 
             $fileTid = PlrFileWriter::readField($line, 'teamid');
             $dbTid = $dbTeamByPid[$pid];
+            if ($this->isResignedFromFreeAgentArea($ordinal, $fileTid, $dbTid)) {
+                $candidates[] = ['ordinal' => $ordinal, 'pid' => $pid, 'oldTid' => $fileTid, 'newTid' => $dbTid];
+                continue;
+            }
             if ($fileTid === $dbTid || !$this->isMovableTeam($fileTid) || !$this->isMovableTeam($dbTid)) {
                 continue;
             }
@@ -279,6 +283,19 @@ final class PlrTradeRelocator
     private static function readPid(string $line): int
     {
         return (int) substr($line, PlrFileWriter::OFFSET_PID, PlrFileWriter::WIDTH_PID);
+    }
+
+    /**
+     * Offseason only. A released row keeps its teamid in the free-agent area (961-1440).
+     * When the same team signs or claims him back, file and database teamid match, so the
+     * teamid test alone never moves him. Callers skip release pids before this check.
+     */
+    private function isResignedFromFreeAgentArea(int $ordinal, int $fileTid, int $dbTid): bool
+    {
+        return $this->includeFreeAgentMoves
+            && $ordinal > self::MAX_TEAM_ID * self::SLOTS_PER_TEAM
+            && $fileTid === $dbTid
+            && self::isRealTeam($dbTid);
     }
 
     private function isMovableTeam(int $teamid): bool

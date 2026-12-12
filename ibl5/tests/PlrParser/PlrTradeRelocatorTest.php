@@ -340,6 +340,33 @@ class PlrTradeRelocatorTest extends TestCase
         self::assertSame([], $result->moves);
     }
 
+    public function testSameTeamResigningMovesFreeAgentAreaRowIntoTeamBlock(): void
+    {
+        // Released by team 13 (file row 1106 keeps teamid 13), then signed back by team 13.
+        $lines = JsbExportFixtures::lines(48, [1106 => ['pid' => 1529, 'teamid' => 13]]);
+
+        $result = (new PlrTradeRelocator(true))->relocate($lines, [1529 => 13]);
+
+        // Team 13 block = ordinals 361..390; 361 is the first empty slot.
+        self::assertSame(1529, self::pidAt($result->lines[361]));
+        self::assertSame(361, self::ordinalAt($result->lines[361]));
+        self::assertSame(13, PlrFileWriter::readField($result->lines[361], 'teamid'));
+        self::assertSame(12, PlrFileWriter::readField($result->lines[361], 'currentTeamIndex'));
+        self::assertSame(0, self::pidAt($result->lines[1106]));
+        self::assertSame(1106, self::ordinalAt($result->lines[1106]));
+        self::assertCount(1, $result->moves);
+    }
+
+    public function testSameTeamFreeAgentAreaRowStaysPutByDefault(): void
+    {
+        $lines = JsbExportFixtures::lines(48, [1106 => ['pid' => 1529, 'teamid' => 13]]);
+
+        $result = (new PlrTradeRelocator())->relocate($lines, [1529 => 13]);
+
+        self::assertSame($lines, $result->lines);
+        self::assertSame([], $result->moves);
+    }
+
     public function testReleasedFreeAgentAreaRowWithMatchingTeamidIsByteIdentical(): void
     {
         $lines = JsbExportFixtures::lines(48, [1106 => ['pid' => 1529, 'teamid' => 13]]);

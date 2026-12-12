@@ -4,7 +4,7 @@
 # to cd into the main checkout root.
 #
 # From a worktree, bash-guard Check 15 denies a persisting cd or pushd into the main
-# checkout, so a prompt line such as "cd /Users/<u>/GitHub/IBL5 && bin/x" fails at run
+# checkout, so a prompt line such as "cd /Users/<u>/GitHub/IBL5 && ./cmd" fails at run
 # time. The gate flags a cd or pushd whose target is the main checkout root, spelled
 # /Users/<u>/GitHub/IBL5, ~/GitHub/IBL5, $HOME/GitHub/IBL5 or ${HOME}/GitHub/IBL5, with an
 # optional trailing slash and optional double quotes, at a command start: line start, or

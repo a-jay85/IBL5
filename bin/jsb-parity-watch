@@ -198,7 +198,9 @@ FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 # paths, for an open PR's file list.
 LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
-# Critical Files entries the plan marks as not edited.
+# Critical Files entries the plan marks as not edited. A tag whose note says the file
+# is edited outside the IBL5 diff (a jsb-native edit) still counts: see LOOP_EDIT_NOTE_RE.
+LOOP_EDIT_NOTE_RE='outside the IBL5 diff|IBL5 diff stays empty|(^|[^a-z-])(edited|created) in '
 LOOP_REF_RE='\((reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change)([^)]*)\)'
 # One tagged entry: the last path word before the tag, the words between, and the tag.
 LOOP_REF_ENTRY_RE="[^[:space:]]*/[^[:space:]]*([[:space:]]+[^/[:space:]]+)*[[:space:]]*\`?$LOOP_REF_RE"
@@ -643,11 +645,12 @@ foreign_is_own() { [ -n "$2" ] && grep -qixF -- "$2" <<< "$1"; }
 # loop_target_hit <file>: print the first loop path <file> targets; 1 when none.
 # A plan's ## Critical Files section decides when the file has one, minus entries
 # LOOP_REF_RE marks as not edited. A tag drops only the path just before it, so
-# other paths on the same line still count. A file with no such section (a plan-now
+# other paths on the same line still count. A tag whose note matches LOOP_EDIT_NOTE_RE
+# keeps its path. A file with no such section (a plan-now
 # brief) is read whole.
 loop_target_hit() {
     trap - ERR
-    local f="$1" line hit scope=all
+    local f="$1" line hit entry tag scope=all
     [ -f "$f" ] || return 1
     if grep -q '^## Critical [Ff]iles' "$f" 2>/dev/null; then scope=none; fi
     while IFS= read -r line || [ -n "$line" ]; do
@@ -657,7 +660,16 @@ loop_target_hit() {
         esac
         [ "$scope" != none ] || continue
         if [ "$scope" = cf ]; then
-            while [[ $line =~ $LOOP_REF_ENTRY_RE ]]; do line=${line/"${BASH_REMATCH[0]}"/ }; done
+            while [[ $line =~ $LOOP_REF_ENTRY_RE ]]; do
+                entry="${BASH_REMATCH[0]}"
+                tag="(${BASH_REMATCH[2]}${BASH_REMATCH[3]})"
+                if [[ $tag =~ $LOOP_EDIT_NOTE_RE ]]; then
+                    # Edited outside the IBL5 diff: drop the tag, keep the path.
+                    line=${line/"$entry"/"${entry%"$tag"} "}
+                else
+                    line=${line/"$entry"/ }
+                fi
+            done
         fi
         if [[ $line =~ $LOOP_PATH_RE ]]; then
             hit="${BASH_REMATCH[0]}"
@@ -820,11 +832,11 @@ LOOP_HOLD_DONE=0
 # unchanged-state cache so the first run after release fires. Later calls reuse the
 # answer. It runs in the main shell, so it never resets the ERR trap.
 loop_held() {
-    local rc=0 kind name path key since="" now
+    local rc=0 kind name path key since="" now prs_unread=0
     if [ "$LOOP_HOLD_DONE" = 1 ]; then if [ -n "$LOOP_HOLD" ]; then return 0; fi; return 1; fi
     LOOP_HOLD_DONE=1
     if [ "$FOREIGN_PRS_LOADED" != 1 ]; then
-        if [ "$DRY_RUN" = 1 ]; then echo "dry-run: would check open PRs for loop paths"; else foreign_prs_load; fi
+        if [ "$DRY_RUN" = 1 ]; then echo "dry-run: would check open PRs for loop paths"; prs_unread=1; else foreign_prs_load; fi
     fi
     LOOP_HOLD=$(loop_hold_scan) || rc=$?
     if [ "$rc" = 2 ]; then log "loop-hold check: launchctl failed; plan-now and post-plan jobs unread"; fi
@@ -832,7 +844,10 @@ loop_held() {
         LOOP_HOLD=""
         # A failed read may have missed a live holder, so the run fires but the hold
         # record stays: the clock and the noted items survive until a clean read.
-        if [ "$rc" != 1 ] || [ "$FOREIGN_PRS_ERR" = 1 ]; then
+        if [ "$prs_unread" = 1 ]; then
+            # A dry run never reads open PRs, so it cannot say the hold ended.
+            if [ -f "$LOOP_HOLD_FILE" ]; then echo "dry-run: open PRs unread; an open PR may still hold the loop (hold record kept)"; fi
+        elif [ "$rc" != 1 ] || [ "$FOREIGN_PRS_ERR" = 1 ]; then
             if [ -f "$LOOP_HOLD_FILE" ]; then log "loop-hold check: a read failed; hold record kept"; fi
         elif [ -f "$LOOP_HOLD_FILE" ] && dry_guard "clear loop-hold clock"; then
             rm -f "$LOOP_HOLD_FILE"
@@ -1086,6 +1101,8 @@ route_act() {
             route_wake "$verdict" "$action" "$reason" ;;
         exhausted)
             route_wake "$verdict" "$action" "$reason"
+            # A held wake sends no DM, so the one-time key stays for the released run.
+            if loop_held; then return 0; fi
             msg="JSB parity: route plan ${slug:-?} for $row failed after ${attempt:-?} attempts ($reason). Log: $lf. The loop parks $row as route-failed, keeps tracing other rows, and routes $row again tomorrow."
             if [ "$reason" = claude-login ]; then msg="$msg To fix the login, run claude auth login on the Mac."; fi
             route_dm "route-exhausted:$row:$fired" "$msg" ;;
@@ -1132,8 +1149,12 @@ stall_message() {
 # wait_note <key> <text>: one dev-inbox note per wait reason. The same key stays quiet.
 wait_note() {
     local key="$1" text="$2" prev=""
-    # While the loop is held, the hold note is the only note.
-    if [ -n "${LOOP_HOLD:-}" ]; then case "$key" in loop-hold:*) ;; *) return 0 ;; esac; fi
+    # While the loop is held, the hold note is the only note. A hold record on disk
+    # is settled first, so a run that never asked loop_held still sees the hold.
+    case "$key" in
+        loop-hold:*) ;;
+        *) loop_hold_settle; if [ -n "${LOOP_HOLD:-}" ]; then return 0; fi ;;
+    esac
     [ -f "$WAIT_NOTE" ] && prev=$(head -n 1 "$WAIT_NOTE" 2>/dev/null)
     [ "$key" != "$prev" ] || return 0
     dry_guard "write inbox note ($key)" || return 0

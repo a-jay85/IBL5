@@ -14,6 +14,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/a-jay85/IBL5/engine/internal/backup"
 )
 
 // recordingGoldens lists the JSB recordings the engine replays draw for draw, with
@@ -246,7 +248,15 @@ func engineDraws(t *testing.T, path string, games int) (counts []int, sums []str
 // JSB_RECORDING_DIR names, and requires JSB's exact box scores and draw sequence
 // for every game. It also checks the golden against the recording's own files, so
 // a wrong golden value never reads as an engine miss.
+//
+// The first check needs no recording, so it runs in CI too: a regular-season game
+// replays its own .sch entry, without which no recording can match JSB.
 func TestRecordingGoldenReplay(t *testing.T) {
+	b := onePairBundle()
+	got, err := replayGames(b, []backup.ScoGame{{VisitorTeamID: 1, HomeTeamID: 2, Date: "11-02"}})
+	if err != nil || !reflect.DeepEqual(got, b.Schedule) {
+		t.Fatalf("replayGames = %+v, %v, want the .sch entry %+v", got, err, b.Schedule)
+	}
 	dirs := filepath.SplitList(os.Getenv(recordingDirEnv))
 	if len(dirs) == 0 {
 		t.Skipf("set %s to a recording under jsb-native's parity/recordings to run", recordingDirEnv)

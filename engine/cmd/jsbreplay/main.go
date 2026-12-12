@@ -249,7 +249,7 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 // means no game of the day ends a league date. pr starts as the .plr and the day
 // before left it, and goes into the energy records file too.
 func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, heals []int, pr *practice, outDir string) error {
-	idx, err := matchSchedule(b, day)
+	sched, err := replayGames(b, day)
 	if err != nil {
 		return err
 	}
@@ -266,7 +266,7 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim
 		if k < len(heals) {
 			heal = heals[k]
 		}
-		out, err := replayGame(b, b.Schedule[idx[k]], games[k], records, pr, heal)
+		out, err := replayGame(b, sched[k], games[k], records, pr, heal)
 		if err != nil {
 			return fmt.Errorf("game %d: %w", k, err)
 		}
@@ -443,13 +443,45 @@ func writeCarried(path string, records *sim.EnergyRecords, st practiceState) err
 	return writeJSON(path, fields)
 }
 
+// isPlayoff reports whether a day game is a playoff game. The .sch lists none.
+func isPlayoff(sg backup.ScoGame) bool { return sg.GameType == int(bundle.GameTypePlayoff) }
+
+// playoffGame is the bundle game a playoff day game replays: the .sco
+// record's own matchup and date, marked playoff.
+func playoffGame(sg backup.ScoGame) bundle.Game {
+	return bundle.Game{VisitorTeamID: sg.VisitorTeamID, HomeTeamID: sg.HomeTeamID, Date: sg.Date, GameType: bundle.GameTypePlayoff}
+}
+
+// replayGames gives the bundle game each day game replays. A regular-season
+// game takes its .sch entry from matchSchedule; a playoff game has none and
+// takes playoffGame.
+func replayGames(b bundle.Bundle, day []backup.ScoGame) ([]bundle.Game, error) {
+	idx, err := matchSchedule(b, day)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bundle.Game, len(day))
+	for k, sg := range day {
+		if idx[k] < 0 {
+			out[k] = playoffGame(sg)
+			continue
+		}
+		out[k] = b.Schedule[idx[k]]
+	}
+	return out, nil
+}
+
 // matchSchedule maps each day game to the unused schedule entry with the same
 // visitor and home team ids and the same date. A game whose date is in no such
-// entry takes the earliest one.
+// entry takes the earliest one. A playoff game gets -1 and uses no entry.
 func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 	used := make([]bool, len(b.Schedule))
 	idx := make([]int, len(day))
 	for k, sg := range day {
+		if isPlayoff(sg) { // playoff: no .sch entry
+			idx[k] = -1
+			continue
+		}
 		found := -1
 		for i, g := range b.Schedule {
 			if used[i] || g.VisitorTeamID != sg.VisitorTeamID || g.HomeTeamID != sg.HomeTeamID {
@@ -480,7 +512,8 @@ func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 // sched and the .plr come from the same save, so every date from the first
 // unplayed one up to the game's own has healed one game since that save. Two
 // teams can meet again at the same place, so the game's date picks the entry. A
-// game whose date is in no entry takes the earliest one.
+// game whose date is in no entry takes the earliest one. A playoff game gets 0
+// and uses no entry.
 func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	left := make([]backup.SchGame, 0, len(sched))
 	for _, g := range sched {
@@ -493,6 +526,9 @@ func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	heals := make([]int, len(day))
 	used := make([]bool, len(left))
 	for k, sg := range day {
+		if isPlayoff(sg) { // playoff: heals 0
+			continue
+		}
 		dates, found, foundDates := 0, -1, 0
 		for i, g := range left {
 			if i == 0 || !sameDate(i-1, i) {

@@ -32,8 +32,8 @@ IGNORED_TAILS = ("|| true", "|| :")
 SHELL_PIPEFAIL_VALUES = ("bash",)
 QUOTE_CHARS = ("'", '"')
 EXIT_USAGE = 2
-PIPEFAIL_ON_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:[-+][A-Za-z]+\s+)*-[A-Za-z]*o\s+pipefail\b")
-PIPEFAIL_OFF_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:[-+][A-Za-z]+\s+)*\+[A-Za-z]*o\s+pipefail\b")
+PIPEFAIL_ON_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:(?:[-+][A-Za-z]*o\s+[A-Za-z]+|[-+][A-Za-z]+)\s+)*-[A-Za-z]*o\s+pipefail\b")
+PIPEFAIL_OFF_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:(?:[-+][A-Za-z]*o\s+[A-Za-z]+|[-+][A-Za-z]+)\s+)*\+[A-Za-z]*o\s+pipefail\b")
 HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 RUN_KEY_RE = re.compile(r"^(\s*(?:-\s+)?)run:\s*(.*?)\s*$")
 SHELL_KEY_RE = re.compile(r"^shell:\s*(.+?)\s*$")
@@ -239,7 +239,8 @@ def scan_block(lines, on, path, from_shell=False):
             rest = after_last_stage(code, word_end)
             if rest is None:
                 status, reason = "OK", "not-last-stage"
-            elif " ".join(rest.split()).startswith(IGNORED_TAILS):
+            # `v=$(x | head -1) || true` ignores the status from outside the `)`.
+            elif " ".join(rest.split()).lstrip(")`_ ").startswith(IGNORED_TAILS):
                 status, reason = "OK", "failure-ignored"
             elif state:
                 status, reason = "OK", "shell-bash" if by_shell else "pipefail-set"
@@ -312,7 +313,8 @@ def scan_workflow(text, path):
         shell = step_shell(lines, run_at, col, end)
         on = shell is not None and (shell in SHELL_PIPEFAIL_VALUES or "pipefail" in shell)
         found = scan_block(body, on, path, from_shell=on)
-        if shell is not None and not on and shell.split()[:1] != ["bash"]:
+        program = os.path.basename((shell or "").split(" ")[0])
+        if shell is not None and not on and program != "bash":
             found = [(p, n, "OK", "non-bash-shell", c, s) for p, n, _, _, c, s in found]
         results.extend(found)
     return results

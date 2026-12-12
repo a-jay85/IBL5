@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-11
+last_verified: 2026-12-12
 ---
 
 # /pr-burndown
@@ -544,22 +544,23 @@ started or ended in the last five minutes. Retry neither at once.
 Then:
 
 - Call `link_pull_request` with the PR URL.
-- Record every answer before you act on it, so the next run sees it. Take the SHA from this run's dump (`$D/pr/N.json`, the head the owner's card was built from). A fix job may have pushed since. A live read of the SHA would hide the new commit from the next run. For a pick, set `PR`, `K` (the option number) and `D` (this run's dir), with `MAIN` as the main checkout:
+- Record every answer before you act on it, so the next run sees it. Take the SHA from this run's dump (`$D/pr/N.json`, the head the owner's card was built from). A fix job may have pushed since. A live read of the SHA would hide the new commit from the next run. The run has two scratch dirs. Step 1's `D` holds `pr/N.json`, and the gadget block's `D` holds `judgment.json`. For a pick, set `PR`, `K` (the option number), `D` (the Step 1 dir) and `J` (the gadget block's dir), with `MAIN` as the main checkout:
 
 ```bash
-n="${PR:?set PR to the PR number}"; k="${K:?set K to the option number}"; d="${D:?set D to this run's dir}"
+n="${PR:?set PR to the PR number}"; k="${K:?set K to the option number}"
+d="${D:?set D to the Step 1 dir}"; j="${J:?set J to the gadget block dir}"
 . "${MAIN:?set MAIN to the main checkout}/bin/lib/burndown-memory.sh"
-sha=$(jq -r '.headRefOid' "${D:?set D to this run's dir}/pr/$n.json")
-text=$(jq -r --argjson n "$n" --argjson k "$k" '.prs[] | select(.number == $n) | .options[$k - 1] // empty | "\(.label): \(.does)"' "$d/judgment.json")
-if [ -z "$text" ]; then echo "no option $k for #$n in $d/judgment.json; nothing recorded" >&2; else bm_post "$n" pick "$sha" "$text"; fi
+sha=$(jq -r '.headRefOid' "$d/pr/$n.json")
+text=$(jq -r --argjson n "$n" --argjson k "$k" '.prs[] | select(.number == $n) | .options[$k - 1] // empty | "\(.label): \(.does)"' "$j/judgment.json")
+if [ -z "$text" ]; then echo "no option $k for #$n in $j/judgment.json; nothing recorded" >&2; else bm_post "$n" pick "$sha" "$text"; fi
 ```
 
-- For a complaint or a hold reason, record the owner's own words:
+- For a complaint or a hold reason, record the owner's own words. Set `D` to the Step 1 dir:
 
 ```bash
 n="${PR:?set PR to the PR number}"
 . "${MAIN:?set MAIN to the main checkout}/bin/lib/burndown-memory.sh"
-sha=$(jq -r '.headRefOid' "${D:?set D to this run's dir}/pr/$n.json")
+sha=$(jq -r '.headRefOid' "${D:?set D to the Step 1 dir}/pr/$n.json")
 text=$(cat <<'OWNER'
 the owner's words, as typed
 OWNER

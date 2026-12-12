@@ -43,12 +43,10 @@ COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
 # (note key, css class), in the order the four status columns appear.
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
                 ("easy_undo", "c-undo"))
-CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger", "ui-verdict",
-               "live-run", "worktree", "failing-tests", "memory")
-# An older card has no failing-tests or memory line, and it still renders.
-OPTIONAL_FIELDS = ("failing-tests", "memory")
-# An older card has no ui-verdict line either.
-OPTIONAL_FIELDS += ("ui-verdict",)
+CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger",
+               "live-run", "worktree", "failing-tests", "ui-verdict", "memory")
+# An older card has no failing-tests, ui-verdict or memory line, and it still renders.
+OPTIONAL_FIELDS = ("failing-tests", "ui-verdict", "memory")
 REQUIRED_FIELDS = tuple(f for f in CARD_FIELDS if f not in OPTIONAL_FIELDS)
 UNKNOWN_TEXT = "unknown (fetch failed)"
 UNKNOWN = object()  # a field whose fetch failed
@@ -60,8 +58,8 @@ VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
-FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger|ui-verdict"
-                      r"|live-run|worktree|failing-tests|memory): ?(.*)$")
+FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
+                      r"|live-run|worktree|failing-tests|ui-verdict|memory): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
 CI_RE = re.compile(r"^pass=(?P<passed>\d+) fail=(?P<failed>\d+) pending=(?P<pending>\d+)"
@@ -147,7 +145,6 @@ LABEL_RE = re.compile(r"^([A-Z][A-Za-z ]{0,24}:)\s*(.*)$")
 
 
 MEMORY_RE = re.compile(r"^  (pick|complaint) ([0-9a-f]{40}) (\S.*)$")
-HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 class Memory(NamedTuple):
@@ -159,16 +156,6 @@ class Memory(NamedTuple):
 def card_memory(extra: Dict[str, List[str]]) -> List[Memory]:
     """The owner's earlier picks and complaints, oldest first. A line off the grammar is dropped."""
     return [Memory(*m.groups()) for m in map(MEMORY_RE.match, extra.get("memory", [])) if m]
-
-
-def same_commit(a: str, b: str) -> bool:
-    """Two shas name one commit when both are 7 to 40 hex and one starts with the other."""
-    return bool(HEX_RE.match(a) and HEX_RE.match(b)) and (a.startswith(b) or b.startswith(a))
-
-
-def card_head_sha(values: dict) -> str:
-    head = values.get("head")
-    return head.split(" ", 1)[0] if isinstance(head, str) else ""
 
 
 def open_memory(memory: List[Memory]) -> tuple:

@@ -68,6 +68,12 @@ echo "$*" >> "$JSB_STUB_DIR/log/gh.argv"
 [ -e "$JSB_STUB_DIR/fix/gh-fail" ] && exit 1
 if [ "$1 $2" = "pr view" ] && [ -f "$JSB_STUB_DIR/fix/gh-view.json" ]; then cat "$JSB_STUB_DIR/fix/gh-view.json"; exit 0; fi
 if [ "$1 $2" = "pr list" ]; then [ -f "$JSB_STUB_DIR/fix/gh-pr-list.txt" ] && cat "$JSB_STUB_DIR/fix/gh-pr-list.txt"; exit 0; fi
+if [ "$1 $2" = "pr diff" ]; then
+    [ -e "$JSB_STUB_DIR/fix/gh-pr-diff-fail" ] && exit 1
+    [ -f "$JSB_STUB_DIR/fix/gh-pr-diff" ] && cat "$JSB_STUB_DIR/fix/gh-pr-diff"
+    exit 0
+fi
+if [ "$1 $2" = "api --paginate" ] && [ -f "$JSB_STUB_DIR/fix/gh-pr-files" ]; then cat "$JSB_STUB_DIR/fix/gh-pr-files"; exit 0; fi
 exit 1
 STUB
     write_stub curl <<'STUB'
@@ -962,6 +968,521 @@ case_integration_branch_reaper_protected() {
         "$(grep -A3 '# Never touch protected branches' "$REPO/bin/cleanup")" "jsb-parity-integration"
     h_contains "bin/cleanup skips the integration branch in the branch sweep" \
         "$(grep -A3 '# Skip protected branches' "$REPO/bin/cleanup")" "jsb-parity-integration"
+}
+
+# --- Loop-wide hold cases ------------------------------------------------------------
+
+# targets <label> <want rc> <want stdout> <fixture line>...: one --loop-targets run.
+targets() {
+    local label="$1" want_rc="$2" want="$3"
+    shift 3
+    printf '%s\n' "$@" > "$S/fixture.md"
+    run_watch --loop-targets "$S/fixture.md"
+    rc_is "$label: exit $want_rc" "$want_rc"
+    h_eq "$label: line" "$want" "$(out)"
+}
+
+case_loop_targets_near_miss() {
+    sandbox targets_near
+    targets "near misses" 1 "loop target: none" 'myengine/sim.go' 'tools/vm_tools/x.py' 'the engine runs'
+    targets "watcher path" 0 "loop target: bin/jsb-" '- `bin/jsb-parity-watch`'
+}
+
+case_loop_targets_reference_entries() {
+    local entries
+    sandbox targets_ref
+    entries=('## Critical Files' '- `engine/sim/a.go` (reference)' '- `bin/jsb-port-local` (unchanged)'
+        '- `tools/vm/ssh.py` (context, read only)')
+    targets "reference entries" 1 "loop target: none" "${entries[@]}"
+    targets "conditional entry" 0 "loop target: engine/" "${entries[@]}" '- `engine/sim/foul.go` (conditional)'
+    # A tag drops only the path just before it; another path on the same line still counts.
+    targets "mixed line" 0 "loop target: engine/" '## Critical Files' \
+        '- edit `engine/sim/foul.go` and cite `ibl5/x.php` `(reference)`'
+    targets "tag after words" 1 "loop target: none" '## Critical Files' \
+        '- `ibl5/x.php` edit; `engine/sim/a.go` only read (reference)'
+}
+
+case_loop_targets_brief_fallback() {
+    sandbox targets_brief
+    targets "brief" 0 "loop target: tools/parity_loop/" '## Exploration pointers' '- `$JW/tools/parity_loop/route.py`'
+}
+
+case_loop_targets_outside_critical_files() {
+    sandbox targets_outside
+    targets "outside Critical Files" 1 "loop target: none" \
+        '## Critical Files' '- `ibl5/classes/Foo.php`' '## Out of Scope' '- `engine/`'
+}
+
+case_loop_targets_rejects_bad_forms() {
+    sandbox targets_bad
+    run_watch --loop-targets
+    rc_is "no file argument: exit 2" 2
+    h_contains "no file argument: says so" "$(slurp "$S/err")" "--loop-targets needs a file"
+    run_watch --loop-targets=x
+    rc_is "equals form: exit 2" 2
+    h_contains "equals form: says so" "$(slurp "$S/err")" "unknown argument"
+    run_watch --loop-targets "$S/no-such-file.md"
+    rc_is "missing file: exit 2" 2
+    h_contains "missing file: says so" "$(slurp "$S/err")" "cannot read"
+}
+
+# Verbatim Critical Files sections of four real loop plans.
+case_loop_targets_example_plans() {
+    local p
+    sandbox targets_examples
+    cat > "$S/parity-record-crash-retry.md" <<'PLAN'
+## Critical Files
+
+- `$JSBW/tools/vm/simdays.py` (conditional; jsb-native commit, outside the IBL5 diff) Phase 2.
+- `$JSBW/tools/parity_loop/loop.py` (conditional; jsb-native commit, outside the IBL5 diff) Phases 3-4.
+- `$JSBW/tools/parity_loop/fixer.py` (conditional; jsb-native commit, outside the IBL5 diff) Phase 5.
+- `$JSBW/tools/parity_loop/tests/test_record.py` (conditional; jsb-native commit, outside the IBL5 diff) Phases 2-4.
+- `$JSBW/tools/parity_loop/tests/test_fixer.py` (conditional; jsb-native commit, outside the IBL5 diff) Phase 5.
+- `$JSBW/tools/parity_loop/tests/test_loop.py` (conditional; fake-GUI fixture edit only if a record test needs END and EXIT 0).
+- `$JSBW/tools/parity_loop/tests/test_local_mode.py` (conditional; same fixture-only rule).
+- `$JSBW/tools/parity_loop/tests/test_blocker_dm.py` (unchanged) run by the full suite.
+- `$JSBW/tools/parity_loop/blockers.py` (reference) `notify` and `is_parked` decide what each bucket does.
+- `$JSBW/tools/vm/tracehost.py` (reference) `clean_out_dir` already removes old `day-*.flag`.
+PLAN
+    cat > "$S/jsb-record-survives-vm-death.md" <<'PLAN'
+## Critical Files
+
+- `$JW/tools/vm/simdays.py` (writes `press-state.json` after each save; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/loop.py` (poller wiring, detection, push-back, fetch from the Mac copy, partial clear; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/partial.py` (Create: manifest, identity, resume block, detection; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/copyout.py` (Create: copy-out poller thread; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/tests/test_partial.py` (Create; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/tests/test_copyout.py` (Create; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/tests/test_saveset.py` (one new test; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/tests/test_simdays.py` (two new tests; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/tests/test_record.py` (characterization, record and end-to-end tests; jsb-native file outside the IBL5 diff)
+- `$JW/tools/vm/saveset.py` (`retry_locked` for Windows file locks, plus a shared verify function only when `restore` inlines its sha check; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/tests/fakes/` (conditional: VM-stops-answering switch for Phase 7; jsb-native file outside the IBL5 diff)
+- `$JW/.gitignore` (conditional: only when row 26 shows the partial dir is tracked; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/recording.py` (reference: `trim_records`, `drop_preamble`, `mark_numbers`; jsb-native file outside the IBL5 diff)
+- `$JW/tools/parity_loop/vm.py` (reference: `run_scp`, `run_scp_from`, keepalive; jsb-native file outside the IBL5 diff)
+PLAN
+    cat > "$S/jsb-parity-month-milestone.md" <<'PLAN'
+## Critical Files
+
+- `$JW/tools/vm/simdays.py` (conditional; edited in the jsb-native repo, outside the IBL5 diff)
+- `$JW/tools/parity_loop/loop.py` (conditional; jsb-native; recorder, replay, texts, self-advance, trace target)
+- `$JW/tools/parity_loop/recording.py` (conditional; jsb-native; `presses`, `local_dir`, `taps_path`, `write_snapshot`)
+- `$JW/tools/parity_loop/diverge.py` (conditional; jsb-native; `_sco_file` delta rebuild)
+- `$JW/tools/parity_loop/fingerprint_run.py` (conditional; jsb-native; press-count constant only)
+- `$JW/tools/parity_loop/ledger.py` (conditional; jsb-native; taps path in the prompt template)
+- `$JW/parity/vm.json` (conditional; jsb-native; `record_max_s` 5400)
+- `$JW/tools/parity_loop/prompt-steps/record-and-done.md` (conditional; jsb-native; done turn-off and two-hour background record)
+- `$JW/tools/vm/vmgui` (conditional; jsb-native; task time limit follows the timeout)
+- `$JW/tools/parity_loop/tests/test_fingerprint_run.py` (conditional; jsb-native; edited only if it pins `RECORD_DAYS`)
+- `$JW/tools/parity_loop/tests/test_diverge.py` (conditional; jsb-native; edited only if it pins the `.sco` reader)
+- `$JW/tools/parity_loop/tests/test_month.py` (conditional; Create in the jsb-native repo)
+- `$JW/tools/parity_loop/tests/test_simdays.py` (conditional; Create in the jsb-native repo)
+- `$JW/tools/parity_loop/tests/test_storage.py` (conditional; Create in the jsb-native repo)
+- `$JW/tools/parity_loop/tests/test_no_hardcoded_presses.py` (conditional; Create in the jsb-native repo)
+- `$JW/tools/parity_loop/tests/test_loop.py` (conditional; jsb-native; edited where a test pins 7 presses, the old score text, or `done` for a short recording)
+- `$JW/tools/parity_loop/tests/test_record.py` (conditional; jsb-native; edited where a test pins the records.jsonl.gz or taps location or the whole-file `.sco`)
+- `$JW/tools/parity_loop/tests/test_first_miss_ratchet.py` (conditional; jsb-native; edited where a test pins `(8, 0, 0)` for a clean week)
+- `$JW/tools/parity_loop/tests/__init__.py` (conditional; jsb-native; edited only if it registers test modules)
+- `~/claude-plans/_scripts/jsb-parity-loop/steps/record-and-done.md` (conditional; live step file outside both repos, copied from the repo copy)
+- `$JW/tools/parity_loop/PROMPT.local.md` (conditional; jsb-native; line 13 trace timeout)
+- `~/claude-plans/_scripts/jsb-parity-loop/PROMPT.md` (conditional; live prompt outside both repos, line 13 trace timeout)
+- `ibl5/classes/JsbParser/SchFileParser.php` (read-only reference)
+- `$JW/tools/parity_loop/tap_join.py` (read-only reference)
+- `$JW/.gitignore` (read-only reference)
+PLAN
+    cat > "$S/jsb-parity-local-mode.md" <<'PLAN'
+## Critical Files
+- `bin/jsb-port-local` — NEW, the commit-and-stop runner and engine-check owner (Phase 4)
+- `bin/post-merge-steps/jsb-parity-switch` — NEW, the switch step (Phase 10)
+- `bin/jsb-parity-watch` (Phase 9)
+- `bin/test-jsb-parity-watch` (Phases 4, 9, 10)
+- `bin/lib/wt-gc-reap.sh` (Phase 9)
+- `bin/cleanup` (Phase 9)
+- `ibl5/docs/decisions/NNNN-jsb-parity-local-mode.md` (example) — NEW (conditional — number from bin/next-adr)
+- `ibl5/docs/decisions/0292-jsb-parity-lane.md` (Phase 10 supersession note)
+- `ibl5/docs/decisions/0266-trace-pinned-golden-clearance.md` (Phase 10 supersession note)
+- `jsb-native/tools/parity_loop/loop.py` (context — edited in the separate jsb-native repo, outside this diff)
+- `jsb-native/tools/parity_loop/ledger.py` (context — jsb-native repo)
+- `jsb-native/tools/parity_loop/fixer.py` (context — jsb-native repo)
+- `jsb-native/tools/parity_loop/parity_loop.py` (context — jsb-native repo)
+- `jsb-native/tools/parity_loop/guard.py` (context — jsb-native repo, conditional)
+- `jsb-native/tools/parity_loop/tests/test_loop.py` (context — jsb-native repo)
+- `jsb-native/tools/parity_loop/tests/test_fixer.py` (context — jsb-native repo)
+- `jsb-native/tools/parity_loop/tests/test_local_mode.py` (context — NEW in the jsb-native repo)
+- `jsb-native/tools/parity_loop/tests/dry_run_local.sh` (context — NEW in the jsb-native repo)
+- `jsb-native/tools/parity_loop/tests/fixtures/port_brief_round1.txt` (context — jsb-native repo)
+- `jsb-native/tools/parity_loop/PROMPT.local.md` (context — NEW in the jsb-native repo)
+- `tools/jsb-parity/shipped.json` (context — created at runtime on the integration branch; never in this PR)
+- `bin/pr-refire-after-job` (reference)
+- `bin/post-plan-now` (reference)
+- `bin/post-merge-run` (reference)
+- `bin/lib/claim-file.sh` (reference)
+- `bin/lib/launchd-job.sh` (reference)
+- `bin/check-claude-cli-invocation` (reference)
+- `bin/check-engine-freeze` (reference)
+- `bin/jsb-parity-watch-setup` (reference)
+- `engine/Makefile` (reference)
+- `.github/workflows/engine.yml` (reference)
+- `tools/postplan-harness/harness/armable.py` (read-only)
+- `tools/postplan-harness/harness/trace_pinned.py` (read-only)
+- `tools/postplan-harness/harness/replay_progress.py` (read-only)
+- `.github/workflows/harness-legs.txt` (reference)
+PLAN
+    for p in parity-record-crash-retry jsb-record-survives-vm-death jsb-parity-month-milestone jsb-parity-local-mode; do
+        run_watch --loop-targets "$S/$p.md"
+        rc_is "$p: exit 0" 0
+        h_contains "$p: has a target" "$(out)" "loop target: "
+        h_not_contains "$p: not none" "$(out)" "loop target: none"
+    done
+}
+
+# hold_sandbox <name>: two rows that would fire, and nothing holding the loop.
+hold_sandbox() {
+    sandbox "$1"
+    port_lock dead
+    ledger "pl-0005:captured:" "pl-0006:captured:"
+    mkdir -p "$S/automouse/queue" "$S/home/claude-plans"
+}
+# loop_plan <file> <path>: a plan whose Critical Files lists <path>.
+loop_plan() {
+    mkdir -p "$(dirname "$1")"
+    printf '# Route fix\n\n## Critical Files\n\n- `%s`\n' "$2" > "$1"
+}
+loop_queued() { loop_plan "$S/automouse/queue/001-route-fix.md" jsb-native/tools/parity_loop/route.py; }
+# loop_pr <branch> <number> <title> <paths> <file count>: one open PR with its files.
+loop_pr() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$S/fix/gh-pr-list.txt"; }
+QUEUE_HOLD="decision: hold (loop fix in flight: queue route-fix tools/parity_loop/)"
+# fires <label> / held <label> <kind name path>: the last run's decision.
+fires() {
+    h_eq "$1: one webhook" 1 "$(cnt curl)"
+    h_not_contains "$1: no hold" "$(out)" "loop fix in flight"
+}
+held() {
+    h_eq "$1: no webhook" 0 "$(cnt curl)"
+    h_contains "$1: decision" "$(out)" "decision: hold (loop fix in flight: $2)"
+}
+
+case_loop_hold_queued_plan() {
+    hold_sandbox hold_queued
+    loop_queued
+    run_watch
+    rc_is "queued plan: exit 0" 0
+    h_eq "queued plan: no webhook" 0 "$(cnt curl)"
+    h_contains "queued plan: decision" "$(out)" "$QUEUE_HOLD"
+    h_contains "queued plan: log line" "$(out)" \
+        "loop fix in flight: queue route-fix (tools/parity_loop/); no fire this run"
+    h_eq "queued plan: one note" 1 "$(cnt inbox-note)"
+    h_contains "queued plan: note names the item" "$(slurp "$S/log/inbox-note.argv")" "queue route-fix"
+}
+
+case_loop_hold_automouse_run() {
+    hold_sandbox hold_automouse
+    printf '4242 bash bin/automouse/run plan foul-fix\n' > "$S/fix/pgrep-lf"
+    loop_plan "$S/home/claude-plans/foul-fix.md" engine/sim/foul.go
+    run_watch
+    held "automouse run" "automouse foul-fix engine/"
+}
+
+case_loop_hold_postplan_job() {
+    hold_sandbox hold_postplan
+    printf -- '-\t0\tcom.ibl5.postplan-now-vm-retry-20261211-101500-1\n' > "$S/fix/launchctl-list"
+    loop_plan "$S/home/claude-plans/vm-retry.md" tools/vm/ssh.py
+    run_watch
+    held "post-plan job" "post-plan vm-retry tools/vm/"
+}
+
+case_loop_hold_open_pr() {
+    hold_sandbox hold_pr
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go ibl5/a.php" 2
+    run_watch
+    held "open PR" "pr #812:fix-foul engine/"
+}
+
+case_loop_hold_pr_released() {
+    hold_sandbox hold_released
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    run_watch
+    held "before release" "pr #812:fix-foul engine/"
+    h_exists "before release: hold record" "$S/home/.cache/jsb-parity-loop-hold"
+    rm "$S/fix/gh-pr-list.txt"
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    fires "PR gone"
+    h_absent "PR gone: hold record removed" "$S/home/.cache/jsb-parity-loop-hold"
+}
+
+case_loop_hold_run_finished_releases() {
+    hold_sandbox hold_run_done
+    printf '4242 bash bin/automouse/run plan foul-fix\n' > "$S/fix/pgrep-lf"
+    loop_plan "$S/home/claude-plans/foul-fix.md" engine/sim/foul.go
+    run_watch
+    held "run live" "automouse foul-fix engine/"
+    rm "$S/fix/pgrep-lf"
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    fires "run finished, no PR"
+}
+
+case_loop_hold_own_port_branch() {
+    hold_sandbox hold_own_port
+    loop_pr jsb-port-r-77 77 "Port r-77" "engine/sim/x.go" 1
+    run_watch
+    fires "own port branch"
+}
+
+case_loop_hold_day_pr_own() {
+    hold_sandbox hold_own_day
+    loop_pr jsb-parity-integration 7 "Day PR" "engine/sim/x.go" 1
+    run_watch
+    fires "own day PR"
+}
+
+case_loop_hold_ibl5_pr_no_hold() {
+    hold_sandbox hold_ibl5
+    loop_pr fix-page 55 "Fix page" "ibl5/classes/Foo.php" 1
+    run_watch
+    fires "IBL5-only PR"
+}
+
+case_loop_hold_24h_dm_once() {
+    hold_sandbox hold_24h
+    loop_queued
+    run_watch
+    h_contains "start: held" "$(out)" "$QUEUE_HOLD"
+    h_eq "start: no DM" 0 "$(cnt discord-dm)"
+    NOW=$((BASE + 86400)) run_watch
+    h_contains "24 h: still held" "$(out)" "$QUEUE_HOLD"
+    h_eq "24 h: one DM" 1 "$(cnt discord-dm)"
+    h_contains "24 h: an error DM" "$(slurp "$S/log/discord-dm.argv")" "--error"
+    h_contains "24 h: DM names the item" "$(slurp "$S/log/discord-dm.stdin")" "queue route-fix"
+    NOW=$((BASE + 90000)) run_watch
+    h_contains "later: still held" "$(out)" "$QUEUE_HOLD"
+    h_eq "later: no second DM" 1 "$(cnt discord-dm)"
+    h_eq "three held runs: one note" 1 "$(cnt inbox-note)"
+    h_eq "three held runs: no webhook" 0 "$(cnt curl)"
+}
+
+case_loop_hold_holder_change_keeps_clock() {
+    hold_sandbox hold_switch
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    run_watch
+    held "PR first" "pr #812:fix-foul engine/"
+    loop_queued
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    held "queued plan takes over" "queue route-fix tools/parity_loop/"
+    h_eq "new holder: one note" 1 "$(cnt inbox-note)"
+    rm "$S/automouse/queue/001-route-fix.md"
+    reset_logs
+    NOW=$((BASE + 1200)) run_watch
+    held "PR again" "pr #812:fix-foul engine/"
+    h_eq "PR again: no second note" 0 "$(cnt inbox-note)"
+    reset_logs
+    NOW=$((BASE + 86400)) run_watch
+    h_eq "24 h from first hold: one DM" 1 "$(cnt discord-dm)"
+    h_contains "24 h: DM names the holder" "$(slurp "$S/log/discord-dm.stdin")" "pr #812"
+    loop_queued
+    reset_logs
+    NOW=$((BASE + 87000)) run_watch
+    h_eq "holder change after DM: no second DM" 0 "$(cnt discord-dm)"
+}
+
+case_loop_hold_dry_run_no_gh() {
+    hold_sandbox hold_dry
+    loop_queued
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    run_watch --dry-run
+    rc_is "dry-run: exit 0" 0
+    h_contains "dry-run: says it would check PRs" "$(out)" "dry-run: would check open PRs for loop paths"
+    h_contains "dry-run: hold decision" "$(out)" "$QUEUE_HOLD"
+    h_not_contains "dry-run: no PR list call" "$(slurp "$S/log/gh.argv")" "pr list"
+    h_eq "dry-run: no DM" 0 "$(cnt discord-dm)"
+    h_eq "dry-run: no note" 0 "$(cnt inbox-note)"
+    h_absent "dry-run: no hold record" "$S/home/.cache/jsb-parity-loop-hold"
+}
+
+case_loop_hold_route_wake() {
+    route_sandbox hold_route_wake
+    std_route "$FIRED" 1
+    report "done" "$BASE"
+    gh_pr MERGED
+    mkdir -p "$S/home/claude-plans"
+    loop_queued
+    run_watch
+    h_contains "route wake: held" "$(out)" "decision: hold route wake"
+    h_eq "route wake: no webhook" 0 "$(cnt curl)"
+    h_absent "route wake: no verdict file" "$(vfile)"
+    h_absent "route wake: no wake key" "$S/home/.cache/jsb-parity-route-woke"
+    rm "$S/automouse/queue/001-route-fix.md"
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    h_eq "plan gone: wakes" 1 "$(cnt curl)"
+    h_contains "plan gone: the landed wake" "$(slurp "$S/log/curl.argv")" "route-landed:pl-0007"
+}
+
+case_loop_hold_before_begin() {
+    hold_sandbox hold_begin
+    ledger "pl-0004:pinned:"
+    loop_queued
+    run_watch
+    held "no row in flight" "queue route-fix tools/parity_loop/"
+    h_not_contains "no row in flight: begin never ran" "$(slurp "$S/log/pl.argv")" "begin"
+}
+
+case_loop_hold_release_fires_unchanged() {
+    hold_sandbox hold_unchanged
+    run_watch
+    fires "first run"
+    h_exists "first run: last-fire cache" "$S/home/.cache/jsb-parity-watch.last"
+    loop_queued
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    held "held run" "queue route-fix tools/parity_loop/"
+    h_absent "held run: last-fire cache removed" "$S/home/.cache/jsb-parity-watch.last"
+    rm "$S/automouse/queue/001-route-fix.md"
+    reset_logs
+    NOW=$((BASE + 1200)) run_watch
+    fires "released, state unchanged"
+}
+
+case_loop_hold_day_pr_report_one_note() {
+    hold_sandbox hold_day_report
+    ledger "pl-0004:ported:"
+    day_pr_open
+    gh_day_pr sha-one "$ROLL_FAILED"
+    loop_queued
+    run_watch
+    h_contains "day-PR report: held" "$(out)" "decision: hold day-PR check report"
+    h_eq "day-PR report: no webhook" 0 "$(cnt curl)"
+    h_not_contains "day-PR report: no report key" "$(slurp "$S/home/.cache/jsb-parity-watch.fired-shas")" "day-pr:"
+    NOW=$((BASE + 600)) run_watch
+    h_eq "two held runs: one note" 1 "$(cnt inbox-note)"
+}
+
+# A hold that ends while no fire is due still clears its record, so a later hold
+# starts a fresh clock and notes its item again.
+case_loop_hold_release_on_no_fire_run() {
+    hold_sandbox hold_quiet_release
+    loop_queued
+    run_watch
+    held "start" "queue route-fix tools/parity_loop/"
+    h_exists "start: hold record" "$S/home/.cache/jsb-parity-loop-hold"
+    rm "$S/automouse/queue/001-route-fix.md"
+    port_lock live
+    ledger "pl-0025:captured:"
+    reset_logs
+    NOW=$((BASE + 3600)) run_watch
+    h_contains "no fire due: decision" "$(out)" "decision: no fire"
+    h_absent "no fire due: hold record removed" "$S/home/.cache/jsb-parity-loop-hold"
+    port_lock dead
+    ledger "pl-0005:captured:" "pl-0006:captured:"
+    loop_queued
+    reset_logs
+    NOW=$((BASE + 5 * 86400)) run_watch
+    held "new hold days later" "queue route-fix tools/parity_loop/"
+    h_eq "new hold: no DM" 0 "$(cnt discord-dm)"
+    h_eq "new hold: one note" 1 "$(cnt inbox-note)"
+}
+
+# A failed read fires the run but keeps the hold record and its clock.
+case_loop_hold_read_fail_keeps_record() {
+    hold_sandbox hold_read_fail
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    run_watch
+    held "start" "pr #812:fix-foul engine/"
+    touch "$S/fix/gh-fail"
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    fires "gh fails"
+    h_contains "gh fails: record kept" "$(out)" "loop-hold check: a read failed; hold record kept"
+    h_exists "gh fails: hold record" "$S/home/.cache/jsb-parity-loop-hold"
+    rm "$S/fix/gh-fail"
+    mv "$S/fix/gh-pr-list.txt" "$S/fix/gh-pr-list.keep"
+    touch "$S/fix/launchctl-fail"
+    reset_logs
+    NOW=$((BASE + 1200)) run_watch
+    h_not_contains "launchctl fails, no holder seen: not held" "$(out)" "decision: hold"
+    h_contains "launchctl fails: record kept" "$(out)" "loop-hold check: a read failed; hold record kept"
+    h_exists "launchctl fails: hold record" "$S/home/.cache/jsb-parity-loop-hold"
+    rm "$S/fix/launchctl-fail"
+    mv "$S/fix/gh-pr-list.keep" "$S/fix/gh-pr-list.txt"
+    reset_logs
+    NOW=$((BASE + 86400)) run_watch
+    held "good read again" "pr #812:fix-foul engine/"
+    h_eq "good read: no second note" 0 "$(cnt inbox-note)"
+    h_eq "good read: clock kept, 24 h DM" 1 "$(cnt discord-dm)"
+}
+
+case_loop_hold_gh_fail_open() {
+    hold_sandbox hold_gh_fail
+    touch "$S/fix/gh-fail"
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    run_watch
+    h_contains "gh fails: says so" "$(out)" "gh pr list failed; open PRs count as none this run"
+    fires "gh fails"
+}
+
+case_loop_hold_launchctl_fail_open() {
+    local said="loop-hold check: launchctl failed; plan-now and post-plan jobs unread"
+    hold_sandbox hold_lc_fail
+    touch "$S/fix/launchctl-fail"
+    run_watch
+    h_contains "launchctl fails: says so" "$(out)" "$said"
+    fires "launchctl fails"
+    hold_sandbox hold_lc_fail_queued
+    touch "$S/fix/launchctl-fail"
+    loop_queued
+    run_watch
+    held "launchctl fails, queued plan" "queue route-fix tools/parity_loop/"
+}
+
+case_loop_hold_pr_file_cap() {
+    hold_sandbox hold_cap
+    loop_pr big 900 Refactor ibl5/a.php 100
+    printf 'engine/sim/x.go\n' > "$S/fix/gh-pr-diff"
+    run_watch
+    held "capped PR" "pr #900:big engine/"
+    h_eq "capped PR: one diff read" 1 "$(grep -c '^pr diff 900 ' "$S/log/gh.argv")"
+    hold_sandbox hold_cap_fail
+    loop_pr big 900 Refactor ibl5/a.php 100
+    touch "$S/fix/gh-pr-diff-fail"
+    run_watch
+    h_contains "diff fails: says so" "$(slurp "$S/err")" \
+        "gh pr diff failed for #900; its files past gh's first 100 count as none"
+    fires "diff fails"
+    hold_sandbox hold_cap_paged
+    loop_pr big 900 Refactor ibl5/a.php 100
+    touch "$S/fix/gh-pr-diff-fail"
+    printf 'engine/sim/x.go\n' > "$S/fix/gh-pr-files"
+    run_watch
+    held "diff refused, paged list" "pr #900:big engine/"
+}
+
+case_loop_hold_failed_plan_no_hold() {
+    hold_sandbox hold_failed
+    loop_plan "$S/automouse/failed/001-route-fix.md" engine/sim/foul.go
+    loop_plan "$S/automouse/skipped/route-fix.md" engine/sim/foul.go
+    run_watch
+    fires "plan in failed/ and skipped/"
+    hold_sandbox hold_queued_sidecars
+    loop_queued
+    printf '3\n' > "$S/automouse/queue/route-fix.md.attempts"
+    printf 'other\n' > "$S/automouse/queue/route-fix.md.depends"
+    run_watch
+    held "stuck queued plan" "queue route-fix tools/parity_loop/"
+}
+
+case_foreign_pr_holds_port_row() {
+    sandbox pr_holds_row
+    port_lock dead
+    ledger "r-1:captured:" "r-12:captured:"
+    loop_pr fix-r-12-rebound 41 "Rebound fix" "ibl5/classes/Foo.php" 1
+    run_watch
+    h_contains "PR for r-12: says so" "$(out)" "foreign: r-12 pr fix-r-12-rebound"
+    h_eq "PR for r-12: one webhook" 1 "$(cnt curl)"
+    h_contains "PR for r-12: r-1 fires" "$(slurp "$S/log/curl.argv")" "r-1:"
+    h_not_contains "PR for r-12: r-12 held" "$(slurp "$S/log/curl.argv")" "r-12:"
 }
 
 # --- Installer cases (rows 40-49) ---------------------------------------------------
@@ -2133,13 +2654,15 @@ case_foreign_port_fire_all_suppressed_then_clears() {
     h_eq "foreign work gone: fires" 1 "$(cnt curl)"
 }
 
-case_foreign_pr_does_not_suppress_port_fire() {
+case_foreign_pr_suppresses_port_fire() {
     sandbox foreign_port_pr
     port_lock dead
     ledger "pl-0005:captured:"
+    # A three-field line, with no paths or file count, still parses.
     foreign_pr jsb-parity-route-pl-0005-a 41 x
     run_watch
-    h_eq "open PR: port still fires" 1 "$(cnt curl)"
+    h_eq "open PR for the row: port held" 0 "$(cnt curl)"
+    h_contains "open PR for the row: names the PR" "$(out)" "foreign: pl-0005 pr jsb-parity-route-pl-0005-a"
 }
 
 case_foreign_dry_run_prints_and_writes_nothing() {

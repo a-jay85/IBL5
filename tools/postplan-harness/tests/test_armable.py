@@ -634,6 +634,15 @@ _PARITY_CORPUS = [
      "- [x] **Row 1** — a\n- [ ] **Row 2** — b\n", ""),
     ("## Manual Testing\n\n" + _E2E_SENTINEL, "bin/foo.sh"),
     ("## Manual Testing\n\n" + _E2E_SENTINEL + "\n- [x] **Row 1** — run bin/test-foo\n", "bin/foo.sh"),
+    # Two `## Manual Testing` headings: the shell sed range reads both windows.
+    ("## Manual Testing\n\nRan it.\n\n## Notes\n\nx\n\n"
+     "## Manual Testing\n\n- [x] **Row 2** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n## Notes\n\nx\n\n"
+     "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
+    # Second heading right after the first: it closes the first window, so its
+    # own content sits outside every window.
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
+     "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
 ]
 
 

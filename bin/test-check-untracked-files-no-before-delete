@@ -105,6 +105,33 @@ dirt=$(git status --porcelain -uno) # untracked-ok:
 FIX
 expect "M2 marker with an empty reason still flags" 1 "$TMP/M2.sh:1: ignores-untracked -uno" --files "$TMP/M2.sh"
 
+# W cases: other spellings git accepts that also hide untracked files (PR 4718 review).
+w_case() {
+    local label="$1" want="$2" body="$3" f="$TMP/$1.sh"
+    printf '%s\n' "$body" > "$f"
+    expect "$label flags" 1 "$f:1: ignores-untracked $want" --files "$f"
+}
+w_case W1 -uno 'git status -suno'
+w_case W2 -uno 'git status --porcelain -zuno'
+w_case W3 -uno 'git status --porcelain -ufalse'
+w_case W4 -uno 'subprocess.run(["git", "status", "-uno"])'
+w_case W5 --untracked-files=no 'git status --porcelain --untracked=no'
+w_case W6 --untracked-files=no 'git status --porcelain --untracked-files=false'
+w_case W7 --untracked-files=no 'git status --porcelain --untracked-files="no"'
+w_case W8 status.showUntrackedFiles=no 'git -c status.showUntrackedFiles=false status'
+w_case W9 status.showUntrackedFiles=no 'git -c status.showuntrackedfiles=no status'
+w_case W10 status.showUntrackedFiles=no 'git config status.showUntrackedFiles no'
+
+cat > "$TMP/N6.sh" <<'FIX'
+git -c status.showUntrackedFiles=true status
+git -c status.showUntrackedFiles=all status
+git status --porcelain --untracked=all
+git status -sunormal
+FIX
+expect "N6 true, all and normal values in the new spellings are clean" 0 "clean (" --files "$TMP/N6.sh"
+
+expect "H1 hit hint names the fail-closed removal guard" 1 "worktree_keep_reason" --files "$TMP/S1.sh"
+
 expect "U1 unknown argument exits 2" 2 "unknown argument: --bogus" --bogus
 expect "U2 --files with no path exits 2" 2 "--files needs at least one path" --files
 expect "U3 missing file exits 2" 2 "no such file" --files "$TMP/missing.sh"
@@ -129,5 +156,10 @@ expect_tree "T3 git tree mode scans tracked bin/lib" 1 "bin/lib/reap.sh:1: ignor
 expect_tree "T4 git tree mode scans tracked top-level bin" 1 "bin/reap-top:1: ignores-untracked -uno"
 rm "$TMP/root/bin/lib/reap.sh" "$TMP/root/bin/reap-top"
 expect_tree "T5 git tree mode skips untracked files, bin/test-* and the gate" 0 "clean ("
+
+# T6: a failing git ls-files inside a work tree must fail closed (exit 2), never fall
+# back to an empty or find-built list. A garbage index makes ls-files fail.
+printf 'garbage' > "$TMP/root/.git/index"
+expect_tree "T6 git ls-files failure exits 2" 2 "git ls-files failed"
 
 h_done

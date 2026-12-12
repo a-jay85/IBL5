@@ -7,11 +7,13 @@
 # that hides untracked files calls the worktree clean and the removal deletes that work.
 # PR #3455 shipped this shape in bin/lib/wt-gc-reap.sh until review caught it.
 #
-# Flagged forms on a non-comment line:
-#   --untracked-files=no               anywhere on the line
-#   -c status.showUntrackedFiles=no    anywhere on the line
-#   -uno                               when the line, or a line it continues, names status
-# The values normal and all count untracked files and pass.
+# Flagged forms on a non-comment line, where VALUE is no, false, off or 0, bare or quoted:
+#   --untracked-files=VALUE              anywhere on the line, any long prefix (--untracked=no)
+#   status.showUntrackedFiles=VALUE      anywhere on the line, any key case; also the
+#                                        space form of git config (... showUntrackedFiles no)
+#   -uVALUE                              bundled after other short flags too (-suno), when
+#                                        the line, or a line it continues, names status
+# The values normal, all and true count untracked files and pass.
 #
 # Scope: every git-tracked file under bin/, except bin/test-* harnesses and this script.
 #
@@ -53,10 +55,16 @@ done
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$FILES_MODE" -eq 0 ]; then
     listed=()
-    while IFS= read -r -d '' f; do listed+=("$f"); done < <(git -C "$ROOT" ls-files -z -- bin 2>/dev/null || true)
-    if [ "${#listed[@]}" -eq 0 ]; then
-        while IFS= read -r -d '' f; do listed+=("$f"); done < <(cd "$ROOT" && find bin -type f -print0)
+    list_file="$(mktemp)" || die "mktemp failed"
+    trap 'rm -f "$list_file"' EXIT
+    # Inside a git work tree a failed ls-files is an error, so the scan never runs on
+    # an empty list and reports clean. Outside git (a copied tree) find lists bin/.
+    if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git -C "$ROOT" ls-files -z -- bin > "$list_file" || die "git ls-files failed in $ROOT"
+    else
+        (cd "$ROOT" && find bin -type f -print0) > "$list_file" || die "find failed in $ROOT"
     fi
+    while IFS= read -r -d '' f; do listed+=("$f"); done < "$list_file"
     if [ "${#listed[@]}" -gt 0 ]; then
         for f in "${listed[@]}"; do
             case "$f" in
@@ -71,23 +79,26 @@ if [ "${#files[@]}" -eq 0 ]; then echo "check-untracked-files-no-before-delete: 
 
 read -r -d '' AWK_PROG <<'AWK' || true
 BEGIN {
-    RE_LONG = "--untracked-files=no([^A-Za-z0-9_]|$)"
-    RE_SHORT = "(^|[^A-Za-z0-9_-])-uno([^A-Za-z0-9_]|$)"
-    RE_CFG = "status[.]showUntrackedFiles=no([^A-Za-z0-9_]|$)"
-    RE_STATUS = "(^|[^A-Za-z0-9_])status([^A-Za-z0-9_]|$)"
+    # Patterns run on the lowercased line: git config keys ignore case.
+    VAL = "[\"']?(no|false|off|0)[\"']?([^a-z0-9_]|$)"
+    RE_LONG = "--unt[a-z-]*=" VAL
+    RE_SHORT = "(^|[^a-z0-9_-])-[a-z]*u" VAL
+    RE_CFG = "status[.]showuntrackedfiles([[:space:]]*=[[:space:]]*|[[:space:]]+)" VAL
+    RE_STATUS = "(^|[^a-z0-9_])status([^a-z0-9_]|$)"
     RE_OK = "#[[:space:]]*untracked-ok:[[:space:]]*[^[:space:]]"
 }
 FNR == 1 { cont = 0 }
 {
     line = $0
     if (line ~ /^[[:space:]]*#/) next
-    st = (cont || line ~ RE_STATUS)
+    lc = tolower(line)
+    st = (cont || lc ~ RE_STATUS)
     cont = (line ~ /\\$/) ? st : 0
     ok = (line ~ RE_OK)
     form = ""
-    if (line ~ RE_CFG) form = "status.showUntrackedFiles=no"
-    else if (line ~ RE_LONG) form = "--untracked-files=no"
-    else if (line ~ RE_SHORT && st) form = "-uno"
+    if (lc ~ RE_CFG) form = "status.showUntrackedFiles=no"
+    else if (lc ~ RE_LONG) form = "--untracked-files=no"
+    else if (lc ~ RE_SHORT && st) form = "-uno"
     if (form != "" && !ok) {
         printf "%s:%d: ignores-untracked %s: this git status probe hides untracked files\n", FILENAME, FNR, form
         hits++
@@ -107,7 +118,7 @@ case "$rc" in
         printf '%s\n' "$out"
         echo "fix: use --untracked-files=all (or normal) so a new uncommitted file counts as dirt"
         echo "fix: or end the line with # untracked-ok: <reason> when the probe never gates a removal"
-        echo "see has_untracked_files in bin/lib/wt-guards.sh for a removal guard that counts them"
+        echo "see worktree_keep_reason in bin/lib/wt-guards.sh for a fail-closed removal guard that counts them"
         exit 1
         ;;
     *) echo "check-untracked-files-no-before-delete: awk failed (exit $rc)" >&2; exit 2 ;;

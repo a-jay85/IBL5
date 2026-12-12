@@ -16,11 +16,11 @@ PR #3455 added `bin/lib/wt-gc-reap.sh` with a `--untracked-files=no` probe befor
 
 ## Decision
 
-Every `git status` probe under `bin/` counts untracked files. `bin/check-untracked-files-no-before-delete` enforces this. It flags three forms on a non-comment line:
+Every `git status` probe under `bin/` counts untracked files. `bin/check-untracked-files-no-before-delete` enforces this. It flags three forms on a non-comment line. The value can be `no`, `false`, `off` or `0`, bare or quoted:
 
-- `--untracked-files=no`
-- `status.showUntrackedFiles=no`
-- `-uno`, when the line or the line it continues names `status`
+- `--untracked-files=no`, and any long prefix git accepts, such as `--untracked=no`
+- `status.showUntrackedFiles=no` in any key case, plus the space form `git config status.showUntrackedFiles no`
+- `-uno`, also bundled after other short flags such as `-suno`, when the line or the line it continues names `status`
 
 The gate scans every tracked file under `bin/` except the `bin/test-*` harnesses and itself. A line that is correct on purpose ends with `# untracked-ok: <reason>`. An empty reason does not count. The script carries an empty `# gate-backtest-argv:` header, so `bin/gate-backtest` can replay the whole-tree form.
 

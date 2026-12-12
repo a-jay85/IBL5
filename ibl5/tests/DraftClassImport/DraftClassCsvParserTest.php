@@ -222,32 +222,33 @@ class DraftClassCsvParserTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // Matrix row 5: field 30 = '1' rejected, error names field 30 and value '1'
+    // Matrix row 5: field 40 = '1' rejected, error names field 40 and value '1'
+    // (fields 28-35 are the optional offseason columns, 35 is the last one read)
     // -------------------------------------------------------------------------
 
-    public function testNonBlankFieldThirtyIsRejectedNamingFieldAndValue(): void
+    public function testNonBlankFieldFortyIsRejectedNamingFieldAndValue(): void
     {
-        // Build 32 fields; field 30 (1-based) = '1', rest blank.
-        $fields = array_fill(0, 32, '""');
+        // Build 40 fields; field 40 (1-based) = '1', rest blank.
+        $fields = array_fill(0, 40, '""');
         // First 27 must be valid.
         $validRow = $this->buildSemiRow();
         $validFields = explode(';', $validRow);
         for ($i = 0; $i < 27; $i++) {
             $fields[$i] = $validFields[$i];
         }
-        $fields[29] = '"1"'; // field 30 (0-indexed: 29)
+        $fields[39] = '"1"'; // field 40 (0-indexed: 39)
         $raw = implode(';', $fields);
 
         $result = $this->parser->parse($raw);
 
         $hasFieldError = false;
         foreach ($result['errors'] as $error) {
-            if (str_contains($error, 'field 30') && str_contains($error, "'1'")) {
+            if (str_contains($error, 'field 40') && str_contains($error, "'1'")) {
                 $hasFieldError = true;
                 break;
             }
         }
-        $this->assertTrue($hasFieldError, 'Expected error naming field 30 and value 1');
+        $this->assertTrue($hasFieldError, 'Expected error naming field 40 and value 1');
     }
 
     // -------------------------------------------------------------------------
@@ -572,19 +573,19 @@ class DraftClassCsvParserTest extends TestCase
 
     public function testExtraColumnErrorNamesOnlyTheFirstNonBlankFieldAndStillCollectsTheRow(): void
     {
-        $fields     = explode(';', $this->buildSemiRow(['pos' => 'QB']));
-        $fields[28] = '"x"'; // field 29
-        $fields[30] = '"y"'; // field 31
+        $fields     = array_pad(explode(';', $this->buildSemiRow(['pos' => 'QB'])), 40, '""');
+        $fields[36] = '"x"'; // field 37
+        $fields[38] = '"y"'; // field 39
 
         $result = $this->parser->parse(implode(';', $fields));
 
         $this->assertCount(2, $result['errors']);
-        $this->assertStringStartsWith("Line 1, field 29 contains 'x'.", $result['errors'][0]);
+        $this->assertStringStartsWith("Line 1, field 37 contains 'x'.", $result['errors'][0]);
         $this->assertSame(
             "Line 1: 'QB' is not a valid position. Use one of: PG, SG, SF, PF, C, G, F, GF.",
             $result['errors'][1]
         );
-        $this->assertStringNotContainsString('field 31', implode("\n", $result['errors']));
+        $this->assertStringNotContainsString('field 39', implode("\n", $result['errors']));
         $this->assertCount(1, $result['rows']);
         $this->assertSame('QB', $result['rows'][0]['pos']);
     }
@@ -657,6 +658,8 @@ class DraftClassCsvParserTest extends TestCase
             'oo' => 5, 'r_drive_off' => 5, 'po' => 5, 'r_trans_off' => 5,
             'od' => 5, 'dd' => 5, 'pd' => 5, 'td' => 5,
             'talent' => 9, 'skill' => 5, 'intangibles' => 5,
+            'height_in' => null, 'weight_lb' => null, 'peak_age' => null, 'clutch' => null,
+            'consistency' => null, 'games' => null, 'avg_min' => null, 'pf' => null,
         ];
 
         $this->assertSame([], $result['errors']);
@@ -685,15 +688,15 @@ class DraftClassCsvParserTest extends TestCase
 
     public function testErrorsAreOrderedRowByRowWithDuplicateErrorsLast(): void
     {
-        $fields     = explode(';', $this->buildSemiRow(['name' => 'Twin', 'pos' => 'QB']));
-        $fields[29] = '"z"'; // field 30
+        $fields     = array_pad(explode(';', $this->buildSemiRow(['name' => 'Twin', 'pos' => 'QB'])), 38, '""');
+        $fields[37] = '"z"'; // field 38
         $raw        = implode(';', $fields) . "\n"
             . $this->buildSemiRow(['name' => 'Twin', 'fga' => 'abc']);
 
         $result = $this->parser->parse($raw);
 
         $this->assertCount(4, $result['errors']);
-        $this->assertStringStartsWith("Line 1, field 30 contains 'z'.", $result['errors'][0]);
+        $this->assertStringStartsWith("Line 1, field 38 contains 'z'.", $result['errors'][0]);
         $this->assertSame(
             "Line 1: 'QB' is not a valid position. Use one of: PG, SG, SF, PF, C, G, F, GF.",
             $result['errors'][1]
@@ -787,5 +790,260 @@ class DraftClassCsvParserTest extends TestCase
             ["The name 'Dup' appears on lines 2 and 3. Each player must appear once."],
             $this->parser->validateRows($rows)
         );
+    }
+
+    // -------------------------------------------------------------------------
+    // Optional offseason columns (fields 28-35)
+    // -------------------------------------------------------------------------
+
+    /**
+     * One row of exactly $width fields: the 27 required ones from buildSemiRow, then
+     * the given optional cells, padded with blanks.
+     *
+     * @param list<string> $optional values for fields 28.. in order
+     */
+    private function buildOptionalRow(array $optional, int $width = 35): string
+    {
+        $fields = array_slice(explode(';', $this->buildSemiRow()), 0, 27);
+        foreach ($optional as $cell) {
+            $fields[] = '"' . $cell . '"';
+        }
+
+        return implode(';', array_pad($fields, $width, '""'));
+    }
+
+    public function testParsesOptionalColumnsWhenPresent(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120']));
+
+        $this->assertSame([], $result['errors']);
+        $row = $result['rows'][0];
+        $this->assertSame(75, $row['height_in']);
+        $this->assertSame(210, $row['weight_lb']);
+        $this->assertSame(29, $row['peak_age']);
+        $this->assertSame(3, $row['clutch']);
+        $this->assertSame(4, $row['consistency']);
+        $this->assertSame(70, $row['games']);
+        $this->assertSame(30, $row['avg_min']);
+        $this->assertSame(120, $row['pf']);
+    }
+
+    public function testBlankOptionalColumnsParseAsNull(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '', '', '', '', '', '', '']));
+
+        $this->assertSame([], $result['errors']);
+        $row = $result['rows'][0];
+        $this->assertSame(75, $row['height_in']);
+        $this->assertNull($row['weight_lb']);
+        $this->assertNull($row['pf']);
+    }
+
+    public function testLegacyTwentySevenColumnFileStillParses(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow([], 27));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertNull($result['rows'][0]['height_in']);
+        $this->assertNull($result['rows'][0]['avg_min']);
+    }
+
+    public function testRejectsAvgMinBelow24(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['', '', '', '', '', '', '23', '']));
+
+        $this->assertSame(
+            ['Line 1: avg min is 23. JSB needs at least 24 minutes per game, '
+                . 'or Calculate Ratings gives back lower ratings than the ones typed.'],
+            $result['errors']
+        );
+    }
+
+    public function testAcceptsAvgMinOf24(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['', '', '', '', '', '', '24', '']));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame(24, $result['rows'][0]['avg_min']);
+    }
+
+    public function testParsesExactlyThirtyFiveColumnRowWithAllOptionalValues(): void
+    {
+        $row = $this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120'], 35);
+        $this->assertSame(35, substr_count($row, ';') + 1);
+
+        $result = $this->parser->parse($row);
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame(120, $result['rows'][0]['pf']);
+    }
+
+    public function testAcceptsTrailingBlankColumnsAfterTheOptionalOnes(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120'], 38));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame(75, $result['rows'][0]['height_in']);
+    }
+
+    public function testRejectsValueInFieldThirtySix(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120', '9'], 36));
+
+        $this->assertNotSame([], $result['errors']);
+        $this->assertStringContainsString("field 36 contains '9'", $result['errors'][0]);
+    }
+
+    public function testRejectsRowWithThirtyColumnsThatFillsAnOptionalCell(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29'], 30));
+
+        // The damaged row is dropped, so the zero-data-rows error follows it.
+        $this->assertCount(2, $result['errors']);
+        $this->assertStringContainsString('this row has 30 columns', $result['errors'][0]);
+        $this->assertStringContainsString('35 columns in total', $result['errors'][0]);
+        $this->assertSame([], $result['rows']);
+    }
+
+    public function testRejectsOptionalValueOutsideItsRange(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['59', '', '', '', '', '', '', '']));
+
+        $this->assertSame(
+            ['Line 1: column Height is 59, which is outside the allowed range 60-96.'],
+            $result['errors']
+        );
+    }
+
+    public function testValidateRowsAcceptsNullOptionalColumns(): void
+    {
+        $row = $this->parser->parse($this->buildSemiRow())['rows'][0];
+
+        $this->assertSame([], $this->parser->validateRows([$row]));
+    }
+
+    public function testLegacyTwentyEightColumnFileStillParses(): void
+    {
+        $row = $this->buildOptionalRow([], 28);
+        $this->assertSame(28, substr_count($row, ';') + 1);
+
+        $result = $this->parser->parse($row);
+
+        $this->assertSame([], $result['errors']);
+        $this->assertCount(1, $result['rows']);
+        $this->assertSame('Test Player', $result['rows'][0]['name']);
+        $this->assertNull($result['rows'][0]['height_in']);
+        $this->assertNull($result['rows'][0]['pf']);
+    }
+
+    public function testRejectsRowWithTwentyEightColumnsThatFillsFieldTwentyEight(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75'], 28));
+
+        $this->assertSame(
+            'Line 1: this row has 28 columns. The optional offseason columns need all of them '
+                . '(35 columns in total) or none (27 columns). Send the file to A-Jay before retrying.',
+            $result['errors'][0]
+        );
+        $this->assertSame([], $result['rows']);
+    }
+
+    public function testWhitespaceOnlyOptionalCellsInAShortRowCountAsBlank(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow([' ', ' ', ' '], 30));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertNull($result['rows'][0]['height_in']);
+    }
+
+    public function testWhitespaceOnlyOptionalCellsParseAsNull(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow([' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ']));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertNull($result['rows'][0]['height_in']);
+        $this->assertNull($result['rows'][0]['pf']);
+    }
+
+    public function testExtraColumnErrorMessageIsExact(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120', '9'], 36));
+
+        $this->assertSame(
+            "Line 1, field 36 contains '9'. This importer reads only the first 35 columns — "
+                . 'your export format may have changed. Send the file to A-Jay before retrying.',
+            $result['errors'][0]
+        );
+    }
+
+    public function testRejectsPfOutsideItsRange(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['', '', '', '', '', '', '', '501']));
+
+        $this->assertSame(
+            ['Line 1: column PF is 501, which is outside the allowed range 0-500.'],
+            $result['errors']
+        );
+    }
+
+    public function testOptionalColumnErrorsAccumulateAroundAvgMin(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['59', '', '', '', '', '', '23', '501']));
+
+        $this->assertSame(
+            [
+                'Line 1: column Height is 59, which is outside the allowed range 60-96.',
+                'Line 1: avg min is 23. JSB needs at least 24 minutes per game, '
+                    . 'or Calculate Ratings gives back lower ratings than the ones typed.',
+                'Line 1: column PF is 501, which is outside the allowed range 0-500.',
+            ],
+            $result['errors']
+        );
+    }
+
+    public function testOptionalColumnErrorFollowsARequiredColumnError(): void
+    {
+        $fields = explode(';', $this->buildOptionalRow(['59', '', '', '', '', '', '', '']));
+        $fields[1] = '"QB"';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertCount(2, $result['errors']);
+        $this->assertStringContainsString("'QB' is not a valid position", $result['errors'][0]);
+        $this->assertSame('Line 1: column Height is 59, which is outside the allowed range 60-96.', $result['errors'][1]);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function nonWholeAvgMin(): array
+    {
+        return [
+            'letter prefix' => ['x23'],
+            'letter suffix' => ['23x'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('nonWholeAvgMin')]
+    public function testRejectsNonWholeAvgMinAsNotAWholeNumber(string $avgMin): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['', '', '', '', '', '', $avgMin, '']));
+
+        $this->assertSame(
+            ["Line 1: column Avg Min should be a whole number but contains '{$avgMin}'."],
+            $result['errors']
+        );
+    }
+
+    public function testRejectsRowWithThirtyColumns(): void
+    {
+        $row = $this->buildOptionalRow(['', '', '29'], 30);
+        $this->assertSame(30, substr_count($row, ';') + 1);
+
+        $result = $this->parser->parse($row);
+
+        $this->assertNotSame([], $result['errors']);
+        $this->assertStringContainsString('this row has 30 columns', $result['errors'][0]);
+        $this->assertSame([], $result['rows']);
     }
 }

@@ -51,7 +51,7 @@ final class ScriptsBaselineArgvExitPinTest extends TestCase
             ],
             'jsbExport' => [
                 'jsbExport.php',
-                ['', "'Accessdenied.Thisscriptrequiresadministratorprivileges.'", '', "'InvalidCSRFtoken.'"],
+                ['', "'Accessdenied.Thisscriptrequiresadministratorprivileges.'", '', "'InvalidCSRFtoken.'", "'Invalidexportmode.'"],
                 [],
             ],
             'reconstructPlr' => [

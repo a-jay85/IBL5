@@ -1,8 +1,12 @@
 package backup
 
 import (
+	"archive/zip"
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -213,6 +217,56 @@ func TestReadSco_RawMonth0SharesDateButStaysRegular(t *testing.T) {
 	}
 	if g.GameType != 0 {
 		t.Errorf("GameType = %d, want 0", g.GameType)
+	}
+}
+
+// Env-gated: CI and other machines have no copy of the real playoff save, so an
+// unset or empty JSBREPLAY_PLAYOFF_ZIP skips.
+func TestReadSco_RealPlayoffSave(t *testing.T) {
+	path := os.Getenv("JSBREPLAY_PLAYOFF_ZIP")
+	if path == "" {
+		t.Skip("JSBREPLAY_PLAYOFF_ZIP not set; point it at 07-08_40_playoffs.zip")
+	}
+	zr, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer func() { _ = zr.Close() }()
+
+	var sco *zip.File
+	for _, f := range zr.File {
+		if strings.HasSuffix(strings.ToLower(f.Name), ".sco") && (sco == nil || f.UncompressedSize64 > sco.UncompressedSize64) {
+			sco = f
+		}
+	}
+	if sco == nil {
+		t.Fatalf("no .sco entry in %s", path)
+	}
+	rc, err := sco.Open()
+	if err != nil {
+		t.Fatalf("open %s: %v", sco.Name, err)
+	}
+	defer func() { _ = rc.Close() }()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read %s: %v", sco.Name, err)
+	}
+	games, err := ReadSco(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("ReadSco: %v", err)
+	}
+
+	playoff, regular := 0, 0
+	for _, g := range games {
+		if g.GameType == int(bundle.GameTypePlayoff) {
+			playoff++
+		} else {
+			regular++
+		}
+	}
+	t.Logf("playoff=%d regular=%d", playoff, regular)
+	if playoff != 87 || regular != 1148 {
+		t.Errorf("playoff=%d regular=%d, want 87 and 1148", playoff, regular)
 	}
 }
 

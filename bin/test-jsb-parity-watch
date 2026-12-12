@@ -995,6 +995,11 @@ case_loop_targets_reference_entries() {
         '- `tools/vm/ssh.py` (context, read only)')
     targets "reference entries" 1 "loop target: none" "${entries[@]}"
     targets "conditional entry" 0 "loop target: engine/" "${entries[@]}" '- `engine/sim/foul.go` (conditional)'
+    # A tag drops only the path just before it; another path on the same line still counts.
+    targets "mixed line" 0 "loop target: engine/" '## Critical Files' \
+        '- edit `engine/sim/foul.go` and cite `ibl5/x.php` `(reference)`'
+    targets "tag after words" 1 "loop target: none" '## Critical Files' \
+        '- `ibl5/x.php` edit; `engine/sim/a.go` only read (reference)'
 }
 
 case_loop_targets_brief_fallback() {
@@ -1353,6 +1358,60 @@ case_loop_hold_day_pr_report_one_note() {
     h_not_contains "day-PR report: no report key" "$(slurp "$S/home/.cache/jsb-parity-watch.fired-shas")" "day-pr:"
     NOW=$((BASE + 600)) run_watch
     h_eq "two held runs: one note" 1 "$(cnt inbox-note)"
+}
+
+# A hold that ends while no fire is due still clears its record, so a later hold
+# starts a fresh clock and notes its item again.
+case_loop_hold_release_on_no_fire_run() {
+    hold_sandbox hold_quiet_release
+    loop_queued
+    run_watch
+    held "start" "queue route-fix tools/parity_loop/"
+    h_exists "start: hold record" "$S/home/.cache/jsb-parity-loop-hold"
+    rm "$S/automouse/queue/001-route-fix.md"
+    port_lock live
+    ledger "pl-0025:captured:"
+    reset_logs
+    NOW=$((BASE + 3600)) run_watch
+    h_contains "no fire due: decision" "$(out)" "decision: no fire"
+    h_absent "no fire due: hold record removed" "$S/home/.cache/jsb-parity-loop-hold"
+    port_lock dead
+    ledger "pl-0005:captured:" "pl-0006:captured:"
+    loop_queued
+    reset_logs
+    NOW=$((BASE + 5 * 86400)) run_watch
+    held "new hold days later" "queue route-fix tools/parity_loop/"
+    h_eq "new hold: no DM" 0 "$(cnt discord-dm)"
+    h_eq "new hold: one note" 1 "$(cnt inbox-note)"
+}
+
+# A failed read fires the run but keeps the hold record and its clock.
+case_loop_hold_read_fail_keeps_record() {
+    hold_sandbox hold_read_fail
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    run_watch
+    held "start" "pr #812:fix-foul engine/"
+    touch "$S/fix/gh-fail"
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    fires "gh fails"
+    h_contains "gh fails: record kept" "$(out)" "loop-hold check: a read failed; hold record kept"
+    h_exists "gh fails: hold record" "$S/home/.cache/jsb-parity-loop-hold"
+    rm "$S/fix/gh-fail"
+    mv "$S/fix/gh-pr-list.txt" "$S/fix/gh-pr-list.keep"
+    touch "$S/fix/launchctl-fail"
+    reset_logs
+    NOW=$((BASE + 1200)) run_watch
+    h_not_contains "launchctl fails, no holder seen: not held" "$(out)" "decision: hold"
+    h_contains "launchctl fails: record kept" "$(out)" "loop-hold check: a read failed; hold record kept"
+    h_exists "launchctl fails: hold record" "$S/home/.cache/jsb-parity-loop-hold"
+    rm "$S/fix/launchctl-fail"
+    mv "$S/fix/gh-pr-list.keep" "$S/fix/gh-pr-list.txt"
+    reset_logs
+    NOW=$((BASE + 86400)) run_watch
+    held "good read again" "pr #812:fix-foul engine/"
+    h_eq "good read: no second note" 0 "$(cnt inbox-note)"
+    h_eq "good read: clock kept, 24 h DM" 1 "$(cnt discord-dm)"
 }
 
 case_loop_hold_gh_fail_open() {

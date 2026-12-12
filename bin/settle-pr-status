@@ -571,7 +571,8 @@ fi
 line_dispatch() {
     local sel list out head idx hidx prior_json prior prior_desc payload review=0
     sel="$(dirname "$0")/merge-line-select"
-    # A review wait or a master-red hold is a settled verdict: the selector passes over the PR.
+    # A review wait or a master-red hold is a settled verdict, so the line restarts once.
+    # bin/merge-line-select passes over review waits only (ADR-0149 addendum 2026-12-11).
     if [ "$STATE" = pending ]; then case "$DESC" in "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*) review=1 ;; esac; fi
     case "$STATE$review" in success0|failure0|pending1) ;; *) echo "LINE: skip: state $STATE"; return 0 ;; esac
     if ! prior_json="$(api_get "repos/$REPO/commits/$SHA/status")"; then echo "::warning::LINE: skip: prior status read failed" >&2; return 0; fi

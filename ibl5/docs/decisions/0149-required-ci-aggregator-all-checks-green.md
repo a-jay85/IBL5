@@ -278,6 +278,8 @@ The job stays fail-closed. An exhausted read still exits 2 and writes no status.
 
 **Contract.** `bin/check-composite-contracts` A4c requires every workflow step that runs `bin/settle-pr-status` to pass `MASTER_RED_BRAKE` from `vars`, in a job with an `actions` grant.
 
+**Known limit.** `bin/merge-line-select` passes over `REVIEW-WAIT:` and `REVIEW-HOLD:` heads and does not know `MASTER-RED:`. A held PR can stay at the head of the merge line while master is red. Armed `hotfix` PRs still sort ahead of it. This change leaves the selector as it was.
+
 **Before switching on.** Two handoffs stay open.
 
 - `tools/postplan-harness/harness/ciwatch.py` knows only the review wait prefixes, so a post-plan watch on a `MASTER-RED:` PR runs to its timeout. Add the `MASTER-RED: ` prefix beside `REVIEW_WAIT_PREFIX` in `tools/postplan-harness/harness/review_done.py`. Sibling plan `strict-agnostic-tooling` owns this, along with the untraced question of whether `bin/pr-cycle-tick` relaunches after that timeout.

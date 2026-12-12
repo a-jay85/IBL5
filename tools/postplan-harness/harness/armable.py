@@ -87,19 +87,31 @@ _UP_SQL_MIGRATION_RE = re.compile(r"^ibl5/migrations/(?!.*\.down\.sql$).*\.sql$"
 
 
 def _manual_section(body: str) -> list[str] | None:
-    """Extract lines in the `## Manual Testing` window. Returns None when the heading is absent."""
+    """Extract every `## Manual Testing` window. Returns None when the heading is absent.
+
+    Uses the same windows as the shell twin's
+    `sed -n '/^## Manual Testing/,/^## /p'`: a window opens on each
+    `## Manual Testing` heading and closes on the next `## ` line, and a later
+    `## Manual Testing` heading opens a new window. A heading that closes a
+    window cannot open one, as in sed. A body with two `## Manual Testing`
+    headings therefore gets one verdict over both windows. The `## ` heading
+    lines themselves are left out; the shell keeps them, but no box, row, fence
+    or sentinel pattern can match a `## ` line, so the verdict is the same.
+    """
     lines = (body or "").splitlines()
     section: list[str] = []
-    in_sec = False
+    seen = False
+    in_range = False
     for l in lines:
-        if re.match(r"^## Manual Testing", l):
-            in_sec = True
+        if not in_range:
+            if re.match(r"^## Manual Testing", l):
+                in_range = seen = True
             continue
-        if in_sec and re.match(r"^## ", l):
-            break
-        if in_sec:
-            section.append(l)
-    if not in_sec:
+        if re.match(r"^## ", l):
+            in_range = False
+            continue
+        section.append(l)
+    if not seen:
         return None
     return section
 
@@ -107,7 +119,8 @@ def _manual_section(body: str) -> list[str] | None:
 def manual_testing_clearance(body: str, changed_files: Sequence[str] = ()) -> str:
     """pr_manual_testing_clearance port: CLEARED / HELD / UNKNOWN.
 
-    Scan window: from `^## Manual Testing` to the next `^## ` line. Any body
+    Scan window: from each `^## Manual Testing` to the next `^## ` line
+    (`_manual_section` joins every window, as the shell sed range does). Any body
     section the runner appends must therefore either sit BEFORE this heading or
     emit no `^#`-anchored line; classify.upsert_manual_confirmation does the
     former and classify._neutralize_headings the latter. Pinned by

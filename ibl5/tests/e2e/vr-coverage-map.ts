@@ -67,13 +67,52 @@ export function isGlobalChange(changedPaths: string[], globalGlobs: string[]): b
 
 /**
  * A changed path is "website-affecting" (so an uncovered one must be reported,
- * never silently un-reviewed) unless it is docs / rules / host bin / markdown.
- * Mirrors the deny-set of `bin/website-affecting`.
+ * never silently un-reviewed) unless it cannot change a production page.
+ *
+ * This list answers "could this file change what a visitor sees?", so it is
+ * wider than the deny-set of `bin/website-affecting`. That script answers
+ * "should E2E run?" and keeps test specs and CI workflows as website. This
+ * list only decides what the "Changed but NOT covered" section of the sticky
+ * comment shows. It does not change the human-signoff hold, which
+ * `bin/lib/ui-change-classifier.sh` decides on its own.
+ *
+ * Still flagged on purpose: runtime dependencies (`ibl5/composer.*`,
+ * `ibl5/package.json` and `ibl5/bun.lock` for the Tailwind build), migrations,
+ * `Dockerfile` and `docker/`.
  */
-const NON_WEBSITE = /(\.md$|^docs\/|^ibl5\/docs\/|^\.claude\/|^bin\/)/;
+const NON_WEBSITE_PATTERNS: RegExp[] = [
+  /\.md$/,
+  /^docs\//,
+  /^ibl5\/docs\//,
+  /^\.claude\//,
+  /^bin\//,
+  // CI config: workflows, local actions, CI-only compose file.
+  /^\.github\//,
+  /^docker-compose\.ci\.yml$/,
+  // Repo tooling and the Go sim engine (own CI; E2E runs the prebaked binary).
+  /^tools\//,
+  /^engine\//,
+  /^\.archive\//,
+  /^\.(gitignore|gitattributes|gitleaks\.toml|e2e-hygiene-skip-allowlist|phpunit-source-read-allowlist)$/,
+  /^skills-lock\.json$/,
+  // Every test tree: unit, integration, E2E specs, VR harness, snapshot baselines, fixtures.
+  /^ibl5\/tests\//,
+  // The Discord bot is a separate Node service; it renders no website page.
+  /^ibl5\/IBLbot\//,
+  // Static analysis, test runner and lint config.
+  /^ibl5\/phpstan[^/]*\.(neon|json)$/,
+  /^ibl5\/phpstan-(rules|stubs)\//,
+  /^ibl5\/phpunit[^/]*\.xml$/,
+  /^ibl5\/infection[^/]*\.json5?$/,
+  /^ibl5\/coverage-baseline\.json$/,
+  /^ibl5\/(playwright|vitest)[^/]*\.config\.ts$/,
+  /^ibl5\/eslint\.config\.js$/,
+  /^ibl5\/\.lighthouserc\.json$/,
+  /^ibl5\/\.env\.test\.example$/,
+];
 
-function isWebsiteAffecting(path: string): boolean {
-  return !NON_WEBSITE.test(path);
+export function isWebsiteAffecting(path: string): boolean {
+  return !NON_WEBSITE_PATTERNS.some((re) => re.test(path));
 }
 
 export type CoverageResult = {

@@ -3,6 +3,7 @@ import type { VrRow } from '../e2e/vr-manifest';
 import {
   classifyChangedFiles,
   deriveModuleGlob,
+  isWebsiteAffecting,
 } from '../e2e/vr-coverage-map';
 
 // Small inline fixture manifest — deliberately NOT the live 49-row manifest, so
@@ -98,5 +99,54 @@ describe('classifyChangedFiles', () => {
     expect(r.coveredRows).toEqual([]);
     expect(r.uncoveredChangedPaths).toEqual([]);
     expect(r.globalChange).toBe(false);
+  });
+});
+
+describe('isWebsiteAffecting', () => {
+  // Paths that were flagged on real PRs (e.g. #4707, #4644, #4654) but cannot change a page.
+  it.each([
+    '.github/workflows/promote-to-production.yml',
+    '.github/workflows/e2e-tests.yml',
+    '.github/workflows/harness-legs.txt',
+    '.github/actions/setup-docker-e2e/action.yml',
+    'docker-compose.ci.yml',
+    'tools/jsb-re/trace.py',
+    'engine/sim/game.go',
+    '.gitignore',
+    '.gitleaks.toml',
+    'ibl5/tests/PHPStanRules/FooRuleTest.php',
+    'ibl5/tests/ts-unit/vr-gallery.test.ts',
+    'ibl5/tests/e2e/vr-manual-rows.ts',
+    'ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/team.png',
+    'ibl5/tests/e2e/fixtures/shared-fixture-manifest.txt',
+    'ibl5/IBLbot/src/server/express.ts',
+    'ibl5/IBLbot/package.json',
+    'ibl5/phpstan.neon',
+    'ibl5/phpstan-tests.neon',
+    'ibl5/phpstan-rules/RequireMockSignatureMatchesRule.php',
+    'ibl5/phpstan-stubs/phpstan-rules-bootstrap.php',
+    'ibl5/phpunit.xml',
+    'ibl5/infection.json5',
+    'ibl5/playwright.vr-motion.config.ts',
+    'ibl5/vitest.unit.config.ts',
+  ])('%s is not website-affecting', (path) => {
+    expect(isWebsiteAffecting(path)).toBe(false);
+  });
+
+  it.each([
+    'ibl5/modules/Ghost/Ghost.php',
+    'ibl5/composer.lock',
+    'ibl5/composer.json',
+    'ibl5/package.json',
+    'ibl5/bun.lock',
+    'ibl5/migrations/228_purge_spam_auth_users.sql',
+    'ibl5/api.php',
+    'ibl5/bin/run-migrations-ci',
+    'Dockerfile',
+    'docker/php/php.ini',
+    // Anchoring: a nested tests/ or .github/ dir inside the app stays website.
+    'ibl5/modules/Foo/tests/view.php',
+  ])('%s is website-affecting', (path) => {
+    expect(isWebsiteAffecting(path)).toBe(true);
   });
 });

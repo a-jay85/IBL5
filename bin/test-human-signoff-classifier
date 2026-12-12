@@ -2049,7 +2049,7 @@ hs_if_expect() {
         human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true'" ;;
         post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
-        human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         *) return 1 ;;
     esac
 }
@@ -3459,23 +3459,59 @@ same "live re-read: unparseable JSON is rc 1" "$LV_OUT" "RC=1"
 
 # hs_live_reread_ok <workflow-file> — 0 when the eval step re-reads the live PR
 # after ui_workflow_verdict and before the first hs_pr_cleared, takes the live
-# labels, posts superseded on a moved head, and the label job skips superseded.
+# labels, sets STALE_HEAD on a moved head before the first hs_pr_cleared, and
+# the label job skips superseded.
 hs_live_reread_ok() {
     local v l a s c
     v=$(command grep -n -F -m1 'UI_VERDICT=$(ui_workflow_verdict' "$1" | cut -d: -f1)
     l=$(command grep -n -F -m1 'LIVE_LABELS=$(ui_live_pr_state "$HEAD_SHA" ui_fetch_pr_gh) || LIVE_RC=$?' "$1" | cut -d: -f1)
     a=$(command grep -n -F -m1 '0) LABELS="$LIVE_LABELS" ;;' "$1" | cut -d: -f1)
-    s=$(command grep -n -F -m1 'echo "verdict=superseded" >> "$GITHUB_OUTPUT"' "$1" | cut -d: -f1)
+    s=$(command grep -n -F -m1 'STALE_HEAD=1 ;;' "$1" | cut -d: -f1)
     c=$(command grep -n -F -m1 'hs_pr_cleared "$UI_VERDICT" "$LABELS"' "$1" | cut -d: -f1)
     [ -n "$v" ] && [ -n "$l" ] && [ -n "$a" ] && [ -n "$s" ] && [ -n "$c" ] || return 1
     [ "$v" -lt "$l" ] && [ "$l" -lt "$a" ] && [ "$a" -lt "$c" ] && [ "$s" -lt "$c" ] || return 1
-    [ "$(sed -n "$((s + 1))p" "$1" | tr -d ' ')" = "exit0;;" ] || return 1
+    [ "$a" -lt "$s" ] || return 1
     wf_job_block "$1" needs-a-human-label | command grep -qF 'if [ "$VERDICT" = "superseded" ]; then' || return 1
 }
 if hs_live_reread_ok "$HS_YML"; then
     h_pass "live re-read: human-signoff.yml re-reads the PR between the wait and the verdict"
 else
     h_fail "live re-read: human-signoff.yml re-reads the PR between the wait and the verdict" "wiring not found or out of order"
+fi
+# hs_stale_record_ok <workflow-file> — 0 when a moved head (ADR-0062 Update
+# 2026-12-11) maps the run's verdict through hs_stale_head_verdict after
+# hs_eval_approval, exits superseded on every non-record verdict before the
+# await, keeps verdict=superseded for a stale record, and the write job runs
+# and records only on stale_record == 'true' with verdict superseded.
+hs_stale_record_ok() {
+    local e d x w g t blk lbl
+    e=$(command grep -n -F -m1 'hs_eval_approval "$ACTION" "$EVENT_LABEL" "$UI_VERDICT" "$LABELS" "$FP" "$COMMENTS" || true' "$1" | cut -d: -f1)
+    d=$(command grep -n -F -m1 'HS_VERDICT=$(hs_stale_head_verdict "$HS_VERDICT" "$FP")' "$1" | cut -d: -f1)
+    x=$(command grep -n -F -m1 'echo "verdict=superseded" >> "$GITHUB_OUTPUT"' "$1" | cut -d: -f1)
+    w=$(command grep -n -F -m1 'hs_await_record "$HS_AWAIT_ATTEMPTS"' "$1" | cut -d: -f1)
+    g=$(command grep -n -F -m1 'if [ "$HS_VERDICT" != record ]; then' "$1" | cut -d: -f1)
+    t=$(command grep -n -F 'STALE_RECORD=true' "$1" | cut -d: -f1)
+    [ -n "$e" ] && [ -n "$d" ] && [ -n "$x" ] && [ -n "$w" ] && [ -n "$g" ] || return 1
+    [ "$e" -lt "$d" ] && [ "$d" -lt "$x" ] && [ "$x" -lt "$w" ] || return 1
+    [ "$(sed -n "$((x + 1))p" "$1" | tr -d ' ')" = "exit0" ] || return 1
+    [ "$d" -lt "$g" ] && [ "$g" -lt "$x" ] || return 1
+    [ "$(command grep -cF 'STALE_RECORD=true' "$1")" = 1 ] || return 1
+    [ "$x" -lt "$t" ] && [ "$t" -lt "$w" ] || return 1
+    command grep -qF 'echo "verdict=$OUT_VERDICT"' "$1" || return 1
+    command grep -qF 'echo "stale_record=$STALE_RECORD"' "$1" || return 1
+    [ "$(command grep -cF 'echo "verdict=$HS_VERDICT"' "$1")" = 0 ] || return 1
+    command grep -qF 'if [ "$STALE_RECORD" = true ]; then OUT_VERDICT=superseded; fi' "$1" || return 1
+    command grep -qF 'stale_record: ${{ steps.eval.outputs.stale_record }}' "$1" || return 1
+    blk=$(wf_job_block "$1" human-approved-fingerprint)
+    command grep -qF "|| (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded'))" <<< "$blk" || return 1
+    command grep -qF "VERDICT: \${{ (needs.human-signoff.outputs.verdict == 'superseded' && needs.human-signoff.outputs.stale_record == 'true') && 'record' || needs.human-signoff.outputs.verdict }}" <<< "$blk" || return 1
+    lbl=$(wf_job_block "$1" needs-a-human-label)
+    command grep -qF 'if [ "$VERDICT" = "superseded" ]; then' <<< "$lbl" || return 1
+}
+if hs_stale_record_ok "$HS_YML"; then
+    h_pass "stale record: human-signoff.yml records a moved head's approval and posts nothing for it"
+else
+    h_fail "stale record: human-signoff.yml records a moved head's approval and posts nothing for it" "wiring not found or out of order"
 fi
 LV_M1="$LV_TMP/m-no-reread.yml"
 sed '/LIVE_LABELS=$(ui_live_pr_state/d' "$HS_YML" > "$LV_M1"
@@ -3496,10 +3532,10 @@ else
     h_pass "mutant stale-labels: guard catches the payload labels kept"
 fi
 LV_M3="$LV_TMP/m-superseded-falls-through.yml"
-awk 'p && /exit 0 ;;/ { sub(/exit 0 ;;/, ";;") } { p = index($0, "verdict=superseded") > 0; print }' "$HS_YML" > "$LV_M3"
+awk 'p && /^ *exit 0$/ { p = 0; next } { p = index($0, "verdict=superseded") > 0; print }' "$HS_YML" > "$LV_M3"
 if cmp -s "$HS_YML" "$LV_M3"; then
     h_fail "mutant identical: superseded-falls-through"
-elif hs_live_reread_ok "$LV_M3"; then
+elif hs_stale_record_ok "$LV_M3"; then
     h_fail "mutant superseded-falls-through: guard catches a moved head reaching the verdict" "guard still passed"
 else
     h_pass "mutant superseded-falls-through: guard catches a moved head reaching the verdict"
@@ -3513,7 +3549,171 @@ elif hs_live_reread_ok "$LV_M4"; then
 else
     h_pass "mutant label-job-writes: guard catches a label write on superseded"
 fi
+# lv_stale_mutant <name> <file> <what>: the mutant must differ and fail hs_stale_record_ok.
+lv_stale_mutant() {
+    if cmp -s "$HS_YML" "$2"; then
+        h_fail "mutant identical: $1"
+    elif hs_stale_record_ok "$2"; then
+        h_fail "mutant $1: guard catches $3" "guard still passed"
+    else
+        h_pass "mutant $1: guard catches $3"
+    fi
+}
+LV_S1="$LV_TMP/m-stale-if-any-superseded.yml"
+sed "s/(needs.human-signoff.outputs.stale_record == 'true' \&\& /(/" "$HS_YML" > "$LV_S1"
+lv_stale_mutant stale-if-any-superseded "$LV_S1" "a write job that runs on every superseded verdict"
+LV_S2="$LV_TMP/m-stale-verdict-env-unset-true.yml"
+sed "s/(needs.human-signoff.outputs.verdict == 'superseded' \&\& needs.human-signoff.outputs.stale_record == 'true')/needs.human-signoff.outputs.stale_record != 'false'/" "$HS_YML" > "$LV_S2"
+lv_stale_mutant stale-verdict-env-unset-true "$LV_S2" "an unset stale_record mapped to record"
+LV_S3="$LV_TMP/m-stale-status-posts.yml"
+# shellcheck disable=SC2016  # literal workflow text
+sed 's/echo "verdict=\$OUT_VERDICT"/echo "verdict=$HS_VERDICT"/' "$HS_YML" > "$LV_S3"
+lv_stale_mutant stale-status-posts "$LV_S3" "a stale record emitted as verdict=record"
+LV_S4="$LV_TMP/m-stale-record-always.yml"
+# shellcheck disable=SC2016  # literal workflow text
+sed 's/if \[ "\$HS_VERDICT" != record \]; then/if false; then/' "$HS_YML" > "$LV_S4"
+lv_stale_mutant stale-record-always "$LV_S4" "a stale drop falling through to the write"
+LV_S5="$LV_TMP/m-stale-label-job-writes.yml"
+sed '/if \[ "\$VERDICT" = "superseded" \]; then/d' "$HS_YML" > "$LV_S5"
+lv_stale_mutant stale-label-job-writes "$LV_S5" "a label write on a stale head"
 rm -rf "$LV_TMP"
+
+# ---- moved-head replay (ADR-0062 Update 2026-12-11) ----
+# PR #4689: the owner labels head A, an update-branch merge moves the head to B
+# before the approving run evaluates. Today the approving run exits superseded
+# with no record, so B's run drops `missing`. The fix records A's diff from the
+# approving run (hs_stale_head_verdict) and B keeps the label.
+h_tmp MH
+R_MH="$MH/r"
+h_git_repo "$R_MH"
+# fp_mh <base> <head> — real hs_diff_fingerprint inside $R_MH (a copy of fp30).
+fp_mh() { LAST_OUT=$(cd "$R_MH" && bash -c "set -euo pipefail; source '$LIB'; hs_diff_fingerprint \"\$1\" \"\$2\"" _ "$1" "$2" 2>&1); }
+# stale_v <hs_verdict> <fp> — the real hs_stale_head_verdict in a child bash.
+stale_v() {
+    # shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_stale_head_verdict "$@"' "$LIB" "$@" 2>&1)
+}
+# mh_a <l2> <l8> — write the ten-line a.txt in $R_MH.
+mh_a() {
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        case "$i" in
+            2) printf '%s\n' "$1" ;;
+            8) printf '%s\n' "$2" ;;
+            *) printf 'l%s\n' "$i" ;;
+        esac
+    done > "$R_MH/a.txt"
+}
+mh_commit() { git -C "$R_MH" add -A && git -C "$R_MH" commit -q -m "$1"; }
+# M0 on master and parent.
+mh_a l2 l8
+printf 'c0\n' > "$R_MH/c.txt"
+mh_commit M0
+git -C "$R_MH" branch -M master
+git -C "$R_MH" branch parent
+# Head A: the diff the owner approved.
+git -C "$R_MH" checkout -q -b feat master
+mh_a "l2 changed" l8
+mh_commit A
+SHA_A=$(git -C "$R_MH" rev-parse HEAD)
+# Master and parent advance with non-overlapping c.txt edits.
+git -C "$R_MH" checkout -q master
+printf 'c1 master\n' > "$R_MH/c.txt"
+mh_commit M1
+git -C "$R_MH" checkout -q parent
+printf 'c1 parent\n' > "$R_MH/c.txt"
+mh_commit P1
+# Head B: update-branch merge of master into A.
+git -C "$R_MH" checkout -q feat
+git -C "$R_MH" merge -q --no-edit master
+SHA_B=$(git -C "$R_MH" rev-parse HEAD)
+# Head B2: B plus an extra change the owner never saw.
+git -C "$R_MH" checkout -q -b feat2 "$SHA_B"
+mh_a "l2 changed" "l8 changed"
+mh_commit B2
+SHA_B2=$(git -C "$R_MH" rev-parse HEAD)
+fp_mh master "$SHA_A";  FP_A="$LAST_OUT"
+fp_mh master "$SHA_B";  FP_B="$LAST_OUT"
+fp_mh master "$SHA_B2"; FP_B2="$LAST_OUT"
+printf '[]' > "$MH/empty.json"
+MH_REC_AT="2026-11-02T22:59:55Z"
+
+same "moved-head replay: A and B share one fingerprint" "$FP_A" "$FP_B"
+
+run_approval synchronize "" ui-paths human-approved "$FP_B" "$MH/empty.json"
+want "moved-head replay: today a stale head records nothing, so B drops missing" "$LAST_OUT" "VERDICT=drop REASON=missing"
+
+run_approval labeled human-approved ui-paths human-approved "$FP_A" "$MH/empty.json"
+MH_APPROVE_OUT="$LAST_OUT"
+stale_v record "$FP_A"
+if [[ "$MH_APPROVE_OUT" == *"VERDICT=record"* ]] && [ "$LAST_OUT" = record ]; then
+    h_pass "moved-head replay: the approving run on stale head A yields a record"
+    MH_RECORD_OK=1
+else
+    h_fail "moved-head replay: the approving run on stale head A yields a record" "eval: $MH_APPROVE_OUT; stale: $LAST_OUT"
+    MH_RECORD_OK=0
+fi
+
+event_json labeled human-approved "$LBL_AT" | jq -s . > "$MH/events.json"
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_record_write_ok "$@"' "$LIB" "$LBL_AT" human-approved "$MH/events.json" "$MH/empty.json" 2>&1)
+rc=$?
+if [ "$MH_RECORD_OK" = 1 ] && [ "$rc" -eq 0 ]; then
+    h_pass "moved-head replay: the stale-head record passes the write guard"
+    MH_WRITE_OK=1
+else
+    h_fail "moved-head replay: the stale-head record passes the write guard" "record_ok=$MH_RECORD_OK rc=$rc out: $LAST_OUT"
+    MH_WRITE_OK=0
+fi
+
+comment_json "github-actions[bot]" Bot "$MH_REC_AT" "$(record_body "$FP_A")" | jq -s . > "$MH/record.json"
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+MH_RECORDED=$(bash -c 'set -euo pipefail; source "$0"; hs_recorded_fingerprint "$1"' "$LIB" "$MH/record.json" 2>&1)
+run_approval synchronize "" ui-paths human-approved "$FP_B" "$MH/record.json"
+if [ "$MH_WRITE_OK" = 1 ] && [ "$MH_RECORDED" = "$FP_A" ] && [[ "$LAST_OUT" == *"VERDICT=keep"* ]]; then
+    h_pass "moved-head replay: B keeps the label with A's record"
+else
+    h_fail "moved-head replay: B keeps the label with A's record" "write_ok=$MH_WRITE_OK recorded=[$MH_RECORDED] want [$FP_A]; eval: $LAST_OUT"
+fi
+
+differ "moved-head replay: B2's fingerprint differs from A's" "$FP_A" "$FP_B2"
+run_approval synchronize "" ui-paths human-approved "$FP_B2" "$MH/record.json"
+want "moved-head replay: a changed diff B2 drops mismatch with A's record" "$LAST_OUT" "VERDICT=drop REASON=mismatch"
+
+# Stacked base: a PR on `parent`, whose head merges the advanced parent.
+git -C "$R_MH" checkout -q -b feat-stack "$SHA_A"
+git -C "$R_MH" merge -q --no-edit parent
+SHA_STACK=$(git -C "$R_MH" rev-parse HEAD)
+fp_mh parent "$SHA_A"; MH_FP_PA="$LAST_OUT"
+fp_mh parent "$SHA_STACK"; MH_FP_PS="$LAST_OUT"
+same "moved-head replay: a stacked base keeps the label" "$MH_FP_PA" "$MH_FP_PS"
+
+# ---- stale-head verdict unit cases (ADR-0062 Update 2026-12-11) ----
+MH_HEX40=$(printf '%040d' 0 | tr 0 a)
+for mh_v in drop keep hold pass; do
+    stale_v "$mh_v" "$MH_HEX40"
+    hs_t_same "stale-head verdict: $mh_v -> superseded" "$LAST_OUT" superseded
+done
+stale_v "" "$MH_HEX40"
+hs_t_same "stale-head verdict: empty verdict -> superseded" "$LAST_OUT" superseded
+stale_v record ""
+hs_t_same "stale-head verdict: record with an empty fingerprint -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40:1}"
+hs_t_same "stale-head verdict: record with 39 hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40}a"
+hs_t_same "stale-head verdict: record with 41 hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "$(printf '%040d' 0 | tr 0 A)"
+hs_t_same "stale-head verdict: record with 40 uppercase hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40:1}g"
+hs_t_same "stale-head verdict: record with a non-hex g -> superseded" "$LAST_OUT" superseded
+stale_v record "$MH_HEX40"
+hs_t_same "stale-head verdict: record with 40 lowercase hex -> record" "$LAST_OUT" record
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_eval_approval "$@" || true; hs_stale_head_verdict "$HS_VERDICT" "$5"' "$LIB" synchronize "" ui-paths human-approved "$FP_A" "$MH/empty.json" 2>&1)
+hs_t_same "stale-head verdict: no label event writes nothing (synchronize)" "${LAST_OUT##*$'\n'}" superseded
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_eval_approval "$@" || true; hs_stale_head_verdict "$HS_VERDICT" "$5"' "$LIB" labeled needs-a-human ui-paths human-approved "$FP_A" "$MH/empty.json" 2>&1)
+hs_t_same "stale-head verdict: no label event writes nothing (needs-a-human label)" "${LAST_OUT##*$'\n'}" superseded
 
 
 # ---- trusted-trigger helpers (ADR-0062 Update: the gate runs from workflow_run) ----

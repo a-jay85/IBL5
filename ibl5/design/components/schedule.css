@@ -231,6 +231,19 @@
     color: var(--gray-600);
 }
 
+/* Hovered-row text. These rules stay at (0,3,0) and sit above every link-hover rule, so a hovered link keeps its own color */
+.user-team-game:hover .schedule-game__team--win {
+    color: var(--accent-800); /* win text on hovered user-team rows (warning-200) */
+}
+
+.schedule-game--upcoming:hover .schedule-game__record {
+    color: var(--gray-700); /* record on hovered upcoming rows (accent-300) */
+}
+
+.schedule-game--upcoming:hover .schedule-game__score-link {
+    color: var(--navy-700); /* unplayed score on hovered upcoming rows (accent-300) */
+}
+
 /* Team logo */
 .schedule-game__logo {
     width: 25px;

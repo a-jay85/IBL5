@@ -17,7 +17,7 @@ use PlrParser\Contracts\PlrNewRowRepositoryInterface;
  *     name: string, age: int, pid: int, teamid: int, peak: int, pos: string,
  *     stats: array<string, int>, digits: array<string, int>,
  *     clutch: int, consistency: int, talent: int, skill: int, intangibles: int,
- *     height: int, weight: int
+ *     height: int, weight: int, draftRound: int, draftPick: int
  * }
  */
 final class PlrRookieRowAssembler
@@ -102,6 +102,8 @@ final class PlrRookieRowAssembler
                 'intangibles' => $candidate['intangibles'],
                 'height' => $candidate['height_in'] ?? $body['height_in'] ?? PlrRookieDefaults::FALLBACK_HEIGHT_IN,
                 'weight' => $candidate['weight_lb'] ?? $body['weight_lb'] ?? PlrRookieDefaults::FALLBACK_WEIGHT_LB,
+                'draftRound' => $candidate['draftround'],
+                'draftPick' => $candidate['draftpickno'],
             ];
         }
 

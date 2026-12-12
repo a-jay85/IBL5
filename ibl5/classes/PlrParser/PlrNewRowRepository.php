@@ -29,7 +29,7 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
         $rows = $this->fetchAll(
             'SELECT p.pid, p.teamid, p.name, p.age, p.pos,
                     p.oo, p.od, p.r_drive_off, p.dd, p.po, p.pd, p.r_trans_off, p.td,
-                    p.talent, p.skill, p.intangibles,
+                    p.talent, p.skill, p.intangibles, p.draftround, p.draftpickno,
                     dc.name AS dc_name,
                     dc.fga, dc.fgp, dc.fta, dc.ftp, dc.r_3ga, dc.r_3gp,
                     dc.orb, dc.drb, dc.ast, dc.stl, dc.tvr, dc.blk,
@@ -60,6 +60,8 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
                 'talent' => self::scalarToInt($row['talent']),
                 'skill' => self::scalarToInt($row['skill']),
                 'intangibles' => self::scalarToInt($row['intangibles']),
+                'draftround' => self::scalarToInt($row['draftround']),
+                'draftpickno' => self::scalarToInt($row['draftpickno']),
                 'dc_name' => $row['dc_name'] === null ? null : self::scalarToString($row['dc_name']),
             ];
             foreach (self::DRAFT_CLASS_RATING_COLUMNS as $column) {

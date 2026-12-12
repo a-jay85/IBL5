@@ -120,10 +120,43 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
                     $this->league
                 );
             }
+
+            if ($phase === 'Free Agency' && $this->league === LeagueContext::LEAGUE_IBL) {
+                $this->writePreFreeAgencySnapshot();
+            }
         });
 
         \Season\SharedSeason::reset();
         return true;
+    }
+
+    /**
+     * Copy every player's roster and contract into ibl_plr_snapshots as the pre-FA phase.
+     * The offseason JSB export reads it for previousTeamIndex. The first copy of each player in a
+     * season wins. The copy is one statement: a row that already exists for (pid, season_year,
+     * snapshot_phase) stays as it is, so two admin submits at once cannot fail on the unique key.
+     */
+    private function writePreFreeAgencySnapshot(): void
+    {
+        $seasonYear = filter_var($this->getSetting('Current Season Ending Year'), FILTER_VALIDATE_INT);
+        if ($seasonYear === false) {
+            throw new \RuntimeException('Current Season Ending Year setting not found; pre-FA snapshot not written');
+        }
+        $phase = \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE;
+
+        $this->execute(
+            "INSERT INTO `ibl_plr_snapshots` (pid, name, season_year, snapshot_phase, source_archive, ordinal, teamid,"
+            . " exp, bird, cy, cyt, salary_yr1, salary_yr2, salary_yr3, salary_yr4, salary_yr5, salary_yr6,"
+            . " draftround, draftpickno, fa_signing_flag)"
+            . " SELECT pid, name, ?, ?, ?, COALESCE(ordinal, 0), COALESCE(teamid, 0), exp, bird, cy, cyt, salary_yr1, salary_yr2,"
+            . " salary_yr3, salary_yr4, salary_yr5, salary_yr6, draftround, draftpickno, fa_signing_flag"
+            . " FROM `ibl_plr` WHERE pid <> 0"
+            . " ON DUPLICATE KEY UPDATE `ibl_plr_snapshots`.pid = `ibl_plr_snapshots`.pid",
+            "iss",
+            $seasonYear,
+            $phase,
+            $phase
+        );
     }
 
     /**

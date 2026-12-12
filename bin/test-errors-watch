@@ -362,6 +362,22 @@ stand_down_defers() {
     h_eq "stand_down_defers: no session, post kept" "0 1" "$(handles) $(spooled)"
 }
 
+# The key lowercases the branch and turns "/" and "." into "-". The live worktree lock on
+# T3/Fix.B still holds the post for key slug-t3-fix-b.
+stand_down_worktree_lock() {
+    local wt="$ROOT/wt-fix-b" gd
+    git -C "$ROOT/main" init -q -b master && git -C "$ROOT/main" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init \
+        && git -C "$ROOT/main" worktree add -q -b T3/Fix.B "$wt" || { h_fail "stand_down_worktree_lock: git setup"; return; }
+    gd=$(git -C "$wt" rev-parse --absolute-git-dir)
+    mkdir -p "$gd/post-plan-now.lock" && printf '%s\n' "$$" > "$gd/post-plan-now.lock/pid"
+    posts "$(plain "$((T0 - 100))" "T3/Fix.B did not ship. No PR opened.")"
+    tick
+    h_eq "stand_down_worktree_lock: no session, post kept" "0 1" "$(handles) $(spooled)"
+    rm -rf "$gd/post-plan-now.lock"
+    tick
+    h_eq "stand_down_worktree_lock: lock gone, session starts" 1 "$(handles)"
+}
+
 daily_cap() {
     local i day
     posts "$(plain "$((T0 - 100))" "PR #7 broke")"
@@ -573,10 +589,16 @@ owner_send_outbox() {
     export FAKE_DM_EXIT=1
     tick
     h_eq "owner_send_outbox: queued and spool kept" "1 1" "$(files "$STATE"/outbox/*.msg) $(spooled)"
+    h_eq "owner_send_outbox: the first try keeps the fallback" 0 "$(count '^CALL .*--no-fallback' "$ROOT/calls.dm")"
+    : > "$ROOT/calls.dm"
+    tick
+    h_eq "owner_send_outbox: a failed retry stays queued" 1 "$(files "$STATE"/outbox/*.msg)"
+    h_eq "owner_send_outbox: a retry skips the fallback once" 1 "$(grep -o -- '--no-fallback' "$ROOT/calls.dm" | grep -c .)"
     export FAKE_DM_EXIT=0
     : > "$ROOT/calls.dm"
     tick
     h_eq "owner_send_outbox: resent once" 1 "$(dm_calls)"
+    h_eq "owner_send_outbox: the resend skips the fallback" 1 "$(count '^CALL .*--no-fallback' "$ROOT/calls.dm")"
     h_eq "owner_send_outbox: outbox and spool empty" "0 0" "$(files "$STATE"/outbox/*.msg) $(spooled)"
 }
 
@@ -800,7 +822,7 @@ live_claude_roundtrip() {
 cases=(author_filter php_injection_dropped php_truncated_context problem_key_edges opening_words_set_key split_post_join
     first_run_seeds_cursor idle_zero_calls paging_over_100 spool_before_cursor token_never_logged
     unknown_flag_rejected env_empty_defaults burst_one_session burst_across_ticks cooldown_coalesced
-    second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers daily_cap
+    second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers stand_down_worktree_lock daily_cap
     new_post_one_session stray_part_to_owner hung_claude_killed prompt_fence cooldown_from_finish fixed_notice_only verdict_routing crash_reaches_owner crash_reports_caused_posts
     late_start_not_reaped lock_wait_moves_deadline live_handler_not_reaped dead_handler_reaped
     owner_send_outbox killed_send_recovered never_posts_errors own_post_ignored handler_launched_key_owned launched_run_failure_owned

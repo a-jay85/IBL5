@@ -164,7 +164,10 @@ ew_outbox_put() {
 # ew_dm [--notice] <message>: no flag reaches #dev, --notice reaches #notices.
 ew_dm() {
     [[ "$1" == --attempts ]] || set -- --attempts 2 --chunk "$@"
-    "$DISCORD_DM" "$@" || ew_outbox_put "$@"
+    "$DISCORD_DM" "$@" && return 0
+    # The outbox retries every tick. Only the first try keeps discord-dm's macOS
+    # notification and spool line, so a long outage alerts the owner once.
+    if [[ "$3" == --no-fallback ]]; then ew_outbox_put "$@"; else ew_outbox_put "$1" "$2" --no-fallback "${@:3}"; fi
 }
 
 # ew_send <covered ids> [--notice] <message>: EW_SEND_FAILED says whether it was spooled.
@@ -379,9 +382,16 @@ ew_pid_file_live() { # <file>
     [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null
 }
 
+# ew_slug_key <branch>: the slug-* key bin/lib/errors_intake.py slugify() gives that branch.
+ew_slug_key() {
+    local k="slug-${1,,}"
+    k="${k//[^a-z0-9-]/-}"
+    printf '%s' "${k:0:60}"
+}
+
 # ew_other_automation <key>: 0 while another automation is working on the same problem.
 ew_other_automation() {
-    local key="$1" snap slug wt lk main _pid _status label common fixer parity
+    local key="$1" snap slug wt="" lk main listing line branch _pid _status label common fixer parity
     case "$key" in
         pr-*)
             snap=$(ljob_snapshot)
@@ -395,11 +405,21 @@ ew_other_automation() {
             ljob_postplan_now_live "$(ljob_safe_slug "$slug")" "$snap" >/dev/null && return 0
             fixer="$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse/skip-fixer/run.lock/owner"
             ew_pid_file_live "$fixer" && return 0
+            # The key is lowercased with every other character turned into "-", so match
+            # each worktree branch by the key it would get instead of by name.
             main=$(ew_main_dir)
-            if wt=$(wtlock_wt_for_branch "$slug" "$main") && [[ -d "$wt" ]]; then
-                lk=$(wtlock_path "$wt") || return 1
-                wtlock_live "$lk" >/dev/null && return 0
-            fi
+            listing=$(git -C "$main" worktree list --porcelain 2>/dev/null) || return 1
+            while IFS= read -r line; do
+                case "$line" in
+                    "worktree "*) wt="${line#worktree }" ;;
+                    "branch refs/heads/"*)
+                        branch="${line#branch refs/heads/}"
+                        [[ "$(ew_slug_key "$branch")" == "$key" ]] || continue
+                        ljob_postplan_now_live "$(ljob_safe_slug "$branch")" "$snap" >/dev/null && return 0
+                        [[ -d "$wt" ]] && lk=$(wtlock_path "$wt") && wtlock_live "$lk" >/dev/null && return 0
+                        ;;
+                esac
+            done <<< "$listing"
             ;;
         pl-*)
             common=$(git -C "$SELF_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1

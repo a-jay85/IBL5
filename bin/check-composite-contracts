@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gate-backtest-argv:
-# gate-backtest-reads: .github/actions/* .github/workflows/* ibl5/docs/decisions/* bin/merge-master-to-prod bin/promote-master-to-production bin/lib/pr-armable.sh tools/postplan-harness/harness/armable.py bin/check-pr-checks-green
+# gate-backtest-reads: .github/actions/* .github/workflows/* ibl5/docs/decisions/* bin/merge-master-to-prod bin/promote-master-to-production bin/lib/pr-armable.sh tools/postplan-harness/harness/armable.py bin/check-pr-checks-green bin/master-red-watch
 # bin/check-composite-contracts — pins behavior contracts of the shared CI
 # composites and the promotion workflow that CI itself cannot exercise: the prod
 # SSH + IBLbot Discord path is unreachable from CI (actionlint proves wiring but
@@ -73,6 +73,16 @@
 #                   <= 10, and a --sweep-stale-minutes window of at least GHOST_GRACE
 #                   in bin/check-pr-checks-green. P9 (promote) pins the
 #                   workflow_run `branches: [master]` filter.
+#   deploy-auto-retry (AR1-AR5) and A8: the master-red rerun and alert wiring.
+#                   AR1: workflows: is Build and Deploy plus GATING_WORKFLOWS from
+#                   bin/master-red-watch (the master-gate if: list matches too), and
+#                   branches: is [master, production].
+#                   AR2: no contents: write and no secrets.CI_PAT anywhere.
+#                   AR3: no expression inside any run: script.
+#                   AR4: the concurrency group is keyed on the workflow_run id and
+#                   never cancels, so no failure event is dropped.
+#                   AR5: the master-gate if: keeps the fork, push and master guards.
+#                   A8: the sweep runs bin/master-red-watch --sweep exactly once.
 #   step DB env (D1): every step-scoped DB_HOST/DB_USER/DB_PASS/DB_NAME value
 #                   in any workflow must equal the ${DB_*:-default} that
 #                   setup-php-env writes into config.local.php, so DatabaseIntegration
@@ -1350,6 +1360,15 @@ else
     echo "composite-contracts: all-checks-settled-sweep is schedule-only, holds only actions: write, and its window ($_a7_min min) covers GHOST_GRACE ($_a7_grace s) (A7)"
   fi
 
+  # A8: the sweep is the only 4-hour master-red alert and the backstop for a lost event.
+  if [ -f "$swp_file" ]; then
+    if [ "$(grep -cE '^[[:space:]]+run:[[:space:]]+bin/master-red-watch --sweep([[:space:]]|$)' "$swp_file" || true)" != 1 ]; then
+      echo "composite-contracts: all-checks-settled-sweep (A8) - sweep does not run bin/master-red-watch --sweep exactly once" >&2; fail=1
+    else
+      echo "composite-contracts: all-checks-settled-sweep runs the master-red sweep once (A8)"
+    fi
+  fi
+
 fi  # end agg_file present
 
 # W1: the weekly mutation dispatcher. bin/mutation-weekly-dispatch owns the checks so its
@@ -1362,6 +1381,74 @@ elif w1_err="$(python3 "$(dirname "$0")/mutation-weekly-dispatch" --check-workfl
 else
   echo "composite-contracts: mutation-weekly-dispatch (W1): $w1_err ($w1_file)" >&2
   fail=1
+fi
+
+# AR1-AR5: deploy-auto-retry.yml's master-gate job reruns a failed master gating run
+# with actions: write. It must hear exactly the gating workflows and hold nothing more.
+ar_file="$WORKFLOWS/deploy-auto-retry.yml"
+ar_watch="${0%/*}/master-red-watch"
+ar_bad=0
+ar_fail() { echo "composite-contracts: deploy-auto-retry ($1) - $2" >&2; fail=1; ar_bad=1; }
+if [ ! -f "$ar_file" ]; then
+  echo "composite-contracts: deploy-auto-retry.yml absent — AR1-AR5 SKIPPED"
+elif [ ! -f "$ar_watch" ]; then
+  echo "composite-contracts: bin/master-red-watch absent — AR1-AR5 SKIPPED"
+else
+  _ar_code="$(tr -d '\r' < "$ar_file" | grep -vE '^[[:space:]]*#' || true)"
+  _ar_on="$(awk '/^on:/{f=1; print; next} f && /^[^ ]/{f=0} f' <<< "$_ar_code")"
+  _ar_conc="$(awk '/^concurrency:/{f=1; print; next} f && /^[^ ]/{f=0} f' <<< "$_ar_code")"
+  _ar_gate="$(awk '/^  master-gate:/{f=1; print; next} f && /^  [^ ]/{f=0} f' <<< "$_ar_code")"
+
+  _ar_line="$(grep -E "^GATING_WORKFLOWS=\\\$'.*'\$" "$ar_watch" || true)"
+  _ar_line="${_ar_line#*\'}"
+  _ar_line="${_ar_line%\'}"
+  _ar_gating=""
+  while IFS= read -r _ar_row; do
+    [ -n "$_ar_row" ] && _ar_gating+="${_ar_row%%'\t'*}"$'\n'
+  done <<< "${_ar_line//'\n'/$'\n'}"
+  _ar_gating="$(sort <<< "${_ar_gating%$'\n'}")"
+
+  _ar_listed="$(sed -nE 's/^    workflows:[[:space:]]*\[(.*)\][[:space:]]*$/\1/p' <<< "$_ar_on" | grep -oE '"[^"]*"' | tr -d '"' | sort || true)"
+  _ar_iflist="$(sed -nE "s/.*fromJSON\('\[([^]]*)\]'\).*/\1/p" <<< "$_ar_gate" | grep -oE '"[^"]*"' | tr -d '"' | sort || true)"
+  if [ -z "$_ar_gating" ] || [ "$_ar_listed" != "$(printf '%s\nBuild and Deploy\n' "$_ar_gating" | sort)" ] || [ "$_ar_iflist" != "$_ar_gating" ]; then
+    ar_fail AR1 "workflows list differs from Build and Deploy plus GATING_WORKFLOWS"
+  fi
+  if ! grep -qE '^    branches: \[master, production\][[:space:]]*$' <<< "$_ar_on"; then
+    ar_fail AR1 "branches filter is not [master, production]"
+  fi
+  if grep -qE "contents:[[:space:]]*[\"']?write" <<< "$_ar_code"; then
+    ar_fail AR2 "contents: write is present"
+  fi
+  if grep -qF 'secrets.CI_PAT' <<< "$_ar_code"; then
+    ar_fail AR2 "secrets.CI_PAT is present"
+  fi
+  # Same run:-script walk as P5: one-line values and block scalars.
+  _ar_expr="$(awk '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    inrun && ind($0) <= runind && $0 !~ /^[[:space:]]*$/ { inrun = 0 }
+    /^[[:space:]]*(- )?run:/ {
+      runind = ind($0); line = $0; sub(/^[[:space:]]*(- )?run:[[:space:]]*/, "", line)
+      if (line ~ /^[|>]/) { inrun = 1; next }
+      if (index(line, "${{")) print NR
+      next
+    }
+    inrun && index($0, "${{") { print NR }
+  ' "$ar_file")"
+  if [ -n "$_ar_expr" ]; then
+    ar_fail AR3 "expression inside run:"
+  fi
+  if ! grep -qxF '  group: deploy-auto-retry-${{ github.event.workflow_run.id }}' <<< "$_ar_conc" \
+     || ! grep -qE '^  cancel-in-progress:[[:space:]]*false[[:space:]]*$' <<< "$_ar_conc"; then
+    ar_fail AR4 "concurrency group is not keyed on the workflow_run id"
+  fi
+  if ! grep -qF 'github.event.workflow_run.head_repository.full_name == github.repository' <<< "$_ar_gate" \
+     || ! grep -qF "github.event.workflow_run.event == 'push'" <<< "$_ar_gate" \
+     || ! grep -qF "github.event.workflow_run.head_branch == 'master'" <<< "$_ar_gate"; then
+    ar_fail AR5 "master-gate if: lacks the fork guard"
+  fi
+  if [ "$ar_bad" -eq 0 ]; then
+    echo "composite-contracts: deploy-auto-retry hears the gating workflows and holds no push credential (AR1-AR5)"
+  fi
 fi
 
 # D1: step-scoped DB_* env must equal the setup-php-env config.local.php

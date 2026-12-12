@@ -618,6 +618,22 @@ else
   else
     echo "composite-contracts: tests.yml concurrency is per-SHA on push and cancels only pull_request (MP1)"
   fi
+  # (d) Each `git rebase --abort` sits right under a test for a stopped
+  #     rebase (rebase-merge or rebase-apply). A bare abort after a failed
+  #     `git pull --rebase` turns a network or auth failure into exit 0.
+  mp1_abort="$(awk '
+    { sub(/\r$/, "") }
+    /git rebase --abort/ {
+      if (!(prev ~ /rebase-merge/ && prev ~ /rebase-apply/)) print NR
+    }
+    /[^[:space:]]/ && !/^[[:space:]]*#/ { prev=$0 }
+  ' "$mp1_tests")"
+  if [ -n "$mp1_abort" ]; then
+    echo "composite-contracts: tests.yml (MP1) — 'git rebase --abort' at line(s) $(printf '%s' "$mp1_abort" | tr '\n' ',') has no rebase-merge/rebase-apply test on the line above; a failed pull that started no rebase would exit 0 ($mp1_tests)" >&2
+    fail=1
+  else
+    echo "composite-contracts: tests.yml aborts a rebase only when one is in progress (MP1)"
+  fi
 fi
 mp1_meta="$WORKFLOWS/pr-meta-checks.yml"
 if [ -f "$mp1_meta" ] && grep -qE '^[[:space:]]+run: bin/check-numbering([[:space:]]|$)' "$mp1_meta"; then

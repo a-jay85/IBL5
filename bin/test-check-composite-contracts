@@ -850,7 +850,7 @@ expect "r1-real-tests-yml-mutant-fails" 1 $?
 # MP1 invariants: master pushes test the whole tree, one run per commit.
 # put_mp1_tests <dir> <variant> writes <dir>/tests.yml. Variants: good,
 # push-paths, push-paths-ignore, push-comment-paths, no-push, group-per-ref,
-# group-sha-only, cancel-true.
+# group-sha-only, cancel-true, abort-bare.
 put_mp1_tests() {
   local f="$1/tests.yml" v="$2"
   local group="  group: \${{ github.workflow }}-\${{ github.event_name == 'push' && github.sha || github.ref }}"
@@ -873,7 +873,17 @@ put_mp1_tests() {
     printf "  pull_request:\n    types: [opened, synchronize]\n"
     echo "concurrency:"
     printf '%s\n%s\n' "$group" "$cancel"
-    printf "jobs:\n  noop:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: true\n"
+    printf "jobs:\n  noop:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: |\n"
+    printf "          if ! git pull --rebase origin master; then\n"
+    case "$v" in
+      abort-bare) printf "            git rebase --abort || true\n" ;;
+      *)
+        # shellcheck disable=SC2016  # fixture text: $ is for the workflow shell
+        printf '            if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then\n'
+        printf "              git rebase --abort\n"
+        printf "            fi\n" ;;
+    esac
+    printf "          fi\n"
   } > "$f"
 }
 
@@ -921,6 +931,12 @@ mp1_run "mp1-no-push-fails" 1 no-push
 mp1_run "mp1-group-per-ref-fails" 1 group-per-ref
 mp1_run "mp1-group-sha-only-fails" 1 group-sha-only
 mp1_run "mp1-cancel-true-fails" 1 cancel-true
+mp1_run "mp1-abort-bare-fails" 1 abort-bare
+if grep -q "rebase --abort' at line" <<< "$out"; then
+  h_pass "mp1-abort-bare-fails-names-line"
+else
+  h_fail "mp1-abort-bare-fails-names-line" "no abort line in output: $out"
+fi
 mp1_run "mp1-numbering-pr-only-fails" 1 good pr-only
 mp1_run "mp1-numbering-pr-if-fails" 1 good all-pr-if
 fi  # unfiltered

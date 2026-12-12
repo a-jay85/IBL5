@@ -631,9 +631,16 @@ jobs:
           # rejected because master moved gets a fresh rebase and another try.
           for attempt in 1 2 3; do
             if ! git pull --rebase origin master; then
-              git rebase --abort || true
-              echo "Another master run already rewrote the baselines; skipping this run's commit."
-              exit 0
+              # Only a stopped rebase means another run won the race. A
+              # network, auth or dirty-tree failure starts no rebase and
+              # stays red.
+              if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
+                git rebase --abort
+                echo "Another master run already rewrote the baselines; skipping this run's commit."
+                exit 0
+              fi
+              echo "::error::git pull --rebase failed before any rebase started."
+              exit 1
             fi
             if git push; then
               exit 0
@@ -682,9 +689,16 @@ jobs:
           # push rejected because master moved.
           for attempt in 1 2 3; do
             if ! git pull --rebase origin master; then
-              git rebase --abort || true
-              echo "Another master run already rewrote the codebase map; skipping this run's commit."
-              exit 0
+              # Only a stopped rebase means another run won the race. A
+              # network, auth or dirty-tree failure starts no rebase and
+              # stays red.
+              if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
+                git rebase --abort
+                echo "Another master run already rewrote the codebase map; skipping this run's commit."
+                exit 0
+              fi
+              echo "::error::git pull --rebase failed before any rebase started."
+              exit 1
             fi
             if git push; then
               exit 0

@@ -145,4 +145,17 @@ else
     fi
 fi
 
+# ── C7: a leading-zero budget is decimal (0100 is 100s, never octal 64) ──────
+echo ""
+echo "# C7: budget=0100 at 70s → 100s budget, no 90% warning"
+NOW=$(date +%s)
+C7_OUT=$(env -i IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" IBL5_USAGE_CLAUDE_PROJECTS="$IBL5_USAGE_CLAUDE_PROJECTS" IBL5_USAGE_GATE_TEST_MODE="$IBL5_USAGE_GATE_TEST_MODE" HOME="$HOME" PATH="$PATH" \
+    IBL5_BUDGET_START_EPOCH="$(( NOW - 70 ))" \
+    IBL5_BUDGET_SECS="0100" \
+    bash "$HOOK" < /dev/null 2>/dev/null)
+C7_CTX=$(echo "$C7_OUT" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
+want "C7: budget printed as 100s" "$C7_CTX" "/ 100s"
+want_absent "C7: raw 0100s not printed" "$C7_CTX" "0100s"
+want_absent "C7: no 90% warning" "$C7_CTX" "past 90%"
+
 h_done

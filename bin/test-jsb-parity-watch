@@ -1258,6 +1258,31 @@ case_loop_hold_24h_dm_once() {
     h_eq "three held runs: no webhook" 0 "$(cnt curl)"
 }
 
+case_loop_hold_holder_change_keeps_clock() {
+    hold_sandbox hold_switch
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    run_watch
+    held "PR first" "pr #812:fix-foul engine/"
+    loop_queued
+    reset_logs
+    NOW=$((BASE + 600)) run_watch
+    held "queued plan takes over" "queue route-fix tools/parity_loop/"
+    h_eq "new holder: one note" 1 "$(cnt inbox-note)"
+    rm "$S/automouse/queue/001-route-fix.md"
+    reset_logs
+    NOW=$((BASE + 1200)) run_watch
+    held "PR again" "pr #812:fix-foul engine/"
+    h_eq "PR again: no second note" 0 "$(cnt inbox-note)"
+    reset_logs
+    NOW=$((BASE + 86400)) run_watch
+    h_eq "24 h from first hold: one DM" 1 "$(cnt discord-dm)"
+    h_contains "24 h: DM names the holder" "$(slurp "$S/log/discord-dm.stdin")" "pr #812"
+    loop_queued
+    reset_logs
+    NOW=$((BASE + 87000)) run_watch
+    h_eq "holder change after DM: no second DM" 0 "$(cnt discord-dm)"
+}
+
 case_loop_hold_dry_run_no_gh() {
     hold_sandbox hold_dry
     loop_queued

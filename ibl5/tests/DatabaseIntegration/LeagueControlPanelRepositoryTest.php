@@ -631,6 +631,32 @@ class LeagueControlPanelRepositoryTest extends DatabaseTestCase
         self::assertSame([['pid' => 200100701, 'teamid' => 5, 'ordinal' => 130]], $this->preFaRows(200100701));
     }
 
+    /**
+     * A row another admin submit already wrote for the same (pid, season, phase) stays, and the
+     * copy still writes every other player without a duplicate-key failure.
+     */
+    public function testSetSeasonPhaseFreeAgencyCopyToleratesRowWrittenByConcurrentSubmit(): void
+    {
+        $this->seedPreFaPlayers();
+        $this->insertRow('ibl_plr_snapshots', [
+            'pid' => 200100701,
+            'name' => 'PreFa Rostered',
+            'season_year' => 2027,
+            'snapshot_phase' => 'offseason-prefa',
+            'source_archive' => 'offseason-prefa',
+            'teamid' => 9,
+            'ordinal' => 250,
+        ]);
+
+        $this->repo->setSeasonPhase('Free Agency');
+
+        self::assertSame([
+            ['pid' => 200100701, 'teamid' => 9, 'ordinal' => 250],
+            ['pid' => 200100702, 'teamid' => 0, 'ordinal' => 1000],
+        ], $this->preFaRows(200100701, 200100702));
+        self::assertSame('Free Agency', $this->repo->getSetting('Current Season Phase'));
+    }
+
     public function testSetSeasonPhaseOtherPhaseWritesNoSnapshot(): void
     {
         $this->seedPreFaPlayers();

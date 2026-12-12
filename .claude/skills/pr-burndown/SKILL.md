@@ -48,10 +48,10 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   `unknown (fetch failed)` or a line is missing, make no card for that PR and ask nothing
   about it. Name it in the reply as unread, and the next run tries again.
 - An answer the owner already gave stays given. Each card's `memory:` lines are the owner's earlier picks and complaints, read from marked PR comments, each with the commit it was given on. Also read this run's chat for an earlier pick.
-  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer.
+  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer. When the owner asks in chat to see the PR again, set `"ask_again": true` on its entry, and the gadget lets the question through.
   - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer.
   - A complaint stays open until the owner picks on a card from a later commit. Check that the new commits fix it before you show the card.
-  - A held PR stays off the page until its head moves. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat.
+  - A held PR stays off the page until its head moves. Hide it with `{"number": N, "owner_call": false}` in `judgment.json`. Leaving it out of the judgment does not hide it, because the page still shows a row for every held PR. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat. Then give it `owner_call: true` and `"ask_again": true`.
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
 - When the owner says "merge it" on a non-UI PR, run `gh pr merge <N> --squash --auto`. On a
   UI PR, run that command and also `gh pr edit <N> --add-label human-approved`.
@@ -272,6 +272,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 ]}
 ```
 
+- Set `"ask_again": true`, with `owner_call: true`, only when the owner asked in chat to see a PR they already answered on this commit.
 - Set `owner_call` to true when the owner has a decision on the PR. Set it to false when
   the bot is handling the PR, such as a fix job in the fix pile.
 - The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. Set `"not_ready_needs_you": true` to show its card anyway. Use it when only the owner can move the PR: it hit the Step 4 round cap, Step 4 says to ask before the re-fire, a finding asks for the owner's pick, a conflict needs the owner's call, or the fix job reported `blocked:` on something the owner must decide.
@@ -544,28 +545,35 @@ started or ended in the last five minutes. Retry neither at once.
 Then:
 
 - Call `link_pull_request` with the PR URL.
-- Record every answer before you act on it, so the next run sees it. Take the SHA from this run's dump (`$D/pr/N.json`, the head the owner's card was built from). A fix job may have pushed since. A live read of the SHA would hide the new commit from the next run. The run has two scratch dirs. Step 1's `D` holds `pr/N.json`, and the gadget block's `D` holds `judgment.json`. For a pick, set `PR`, `K` (the option number), `D` (the Step 1 dir) and `J` (the gadget block's dir), with `MAIN` as the main checkout:
+- Record every answer before you act on it, so the next run sees it. Take the SHA of the card the owner answered on. `bin/pr-burndown-gadget` writes it to `heads.json` beside the page, in the gadget block's dir. The Step 1 dump can be older, because the gadget fetches each card again, and a fix-pile PR gets its card only after its fix job pushed. A live read can be newer, because a fix job may push after the page was built. Either one would record a commit the owner never saw. For a pick, set `PR`, `K` (the option number) and `J` (the gadget block's dir), with `MAIN` as the main checkout:
 
 ```bash
 n="${PR:?set PR to the PR number}"; k="${K:?set K to the option number}"
-d="${D:?set D to the Step 1 dir}"; j="${J:?set J to the gadget block dir}"
+j="${J:?set J to the gadget block dir}"
 . "${MAIN:?set MAIN to the main checkout}/bin/lib/burndown-memory.sh"
-sha=$(jq -r '.headRefOid' "$d/pr/$n.json")
+short=$(jq -r --arg n "$n" '.[$n] // empty' "$j/heads.json")
+sha=""
+if [ -n "$short" ]; then sha=$(gh api "repos/a-jay85/IBL5/commits/$short" --jq .sha) || sha=""; fi
 text=$(jq -r --argjson n "$n" --argjson k "$k" '.prs[] | select(.number == $n) | .options[$k - 1] // empty | "\(.label): \(.does)"' "$j/judgment.json")
-if [ -z "$text" ]; then echo "no option $k for #$n in $j/judgment.json; nothing recorded" >&2; else bm_post "$n" pick "$sha" "$text"; fi
+if [ -z "$sha" ] || [ "${sha:0:${#short}}" != "$short" ]; then echo "no card head for #$n in $j/heads.json; nothing recorded" >&2
+elif [ -z "$text" ]; then echo "no option $k for #$n in $j/judgment.json; nothing recorded" >&2
+else bm_post "$n" pick "$sha" "$text"; fi
 ```
 
-- For a complaint or a hold reason, record the owner's own words. Set `D` to the Step 1 dir:
+- For a complaint or a hold reason, record the owner's own words. Set `J` the same way:
 
 ```bash
-n="${PR:?set PR to the PR number}"
+n="${PR:?set PR to the PR number}"; j="${J:?set J to the gadget block dir}"
 . "${MAIN:?set MAIN to the main checkout}/bin/lib/burndown-memory.sh"
-sha=$(jq -r '.headRefOid' "${D:?set D to the Step 1 dir}/pr/$n.json")
+short=$(jq -r --arg n "$n" '.[$n] // empty' "$j/heads.json")
+sha=""
+if [ -n "$short" ]; then sha=$(gh api "repos/a-jay85/IBL5/commits/$short" --jq .sha) || sha=""; fi
 text=$(cat <<'OWNER'
 the owner's words, as typed
 OWNER
 )
-bm_post "$n" complaint "$sha" "$text"
+if [ -z "$sha" ] || [ "${sha:0:${#short}}" != "$short" ]; then echo "no card head for #$n in $j/heads.json; nothing recorded" >&2
+else bm_post "$n" complaint "$sha" "$text"; fi
 ```
 
 - The finished `.result` file is the completion signal. Never poll on the main thread.

@@ -781,6 +781,51 @@ case_card_without_memory_line_renders() {
     renders_judgment nomemory "$(pick_entry 4710 true 1 "$SHOTS")"
 }
 
+case_ask_again_same_head_pick_passes() {
+    mem_card 4711 "  pick $SAME_SHA Merge it" "  complaint $SAME_SHA card wording is wrong"
+    renders_judgment askagain "$(pick_entry 4711 true 1 "$SHOTS, \"ask_again\": true")"
+}
+
+case_ask_again_needs_owner_call() {
+    rejects_judgment askagainbot 'ask_again: needs owner_call: true' \
+        '{"number": 4712, "owner_call": false, "ask_again": true}'
+}
+
+case_ask_again_must_be_bool() {
+    rejects_judgment askagainstr 'ask_again: must be true or false' \
+        "$(pick_entry 4643 true 1 "$SHOTS, \"ask_again\": \"yes\"")"
+}
+
+# heads.json beside --out names the head each card was read at, so a recorded pick
+# carries the commit the owner saw.
+case_heads_file_names_card_head() {
+    local dir="$TMP/heads" got
+    mkdir -p "$dir"
+    write_judgment "$TMP/heads.json.in" "$(pick_entry 4643 true 1 "$SHOTS")"
+    run_gadget "$FIX" "$TMP/heads.json.in" "$dir/page.html" >/dev/null 2>&1 || { echo "render failed"; return 1; }
+    got="$(jq -r '."4643" // empty' "$dir/heads.json")" || return 1
+    [ "$got" = "$HEAD_TOK" ] || { echo "heads.json 4643 = '$got', want '$HEAD_TOK'"; return 1; }
+}
+
+# SKILL.md hides a PR held on an earlier pick with an owner_call false entry. With no
+# entry, the held list still gives it a row.
+case_held_pr_hidden_by_false_entry() {
+    local dir="$TMP/fix-heldhide" out="$TMP/out/heldhide.html" log doc
+    mkdir -p "$dir"
+    write_card "$dir" 91 title='Held 91'
+    write_card "$dir" 92 title='Held 92'
+    cat > "$dir/held.txt" <<'HELD'
+PR#  URL  TITLE  REASONS
+#91  https://github.com/a-jay85/IBL5/pull/91  Held 91  post-plan held: owner pick
+#92  https://github.com/a-jay85/IBL5/pull/92  Held 92  post-plan held: owner pick
+HELD
+    write_judgment "$TMP/heldhide.json" "$(bot_entry 91)"
+    log="$(run_gadget "$dir" "$TMP/heldhide.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    lacks 'id="pr-91"' "$doc" output || return 1
+    has 'id="pr-92"' "$doc" output
+}
+
 case_ui_ready_not_bare_check() {
     local doc bot
     renders_judgment uiready "$(pick_entry 4643 true 1 "$SHOTS")" || return 1
@@ -1081,6 +1126,8 @@ CASES=(
     same_head_pick_refused short_head_matches_full_sha newer_head_pick_shown same_head_complaint_refused
     complaint_cleared_by_pick_on_other_commit pick_on_same_commit_keeps_complaint bot_row_same_head_pick_passes
     memory_near_miss_ignored memory_text_html_escaped card_without_memory_line_renders
+    ask_again_same_head_pick_passes ask_again_needs_owner_call ask_again_must_be_bool
+    heads_file_names_card_head held_pr_hidden_by_false_entry
     skill_doc_matches_gadget
 )
 

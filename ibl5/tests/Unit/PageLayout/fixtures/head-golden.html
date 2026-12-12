@@ -22,39 +22,7 @@
 <meta property="og:image:height" content="630">
 <meta property="og:site_name" content="IBL — Internet Basketball League">
 <link rel="icon" href="/ibl5/favicon.ico" type="image/x-icon">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600;700&display=block" rel="stylesheet"><script>
-// Add fonts-loading class immediately
-document.documentElement.classList.add("fonts-loading");
-
-// Check if fonts are already cached
-if (document.fonts && document.fonts.check("1em Barlow")) {
-    document.documentElement.classList.remove("fonts-loading");
-    document.documentElement.classList.add("fonts-loaded");
-} else if (document.fonts) {
-    // Wait for fonts to load
-    Promise.all([
-        document.fonts.load("400 1em Barlow"),
-        document.fonts.load("600 1em Barlow Condensed")
-    ]).then(function() {
-        document.documentElement.classList.remove("fonts-loading");
-        document.documentElement.classList.add("fonts-loaded");
-    }).catch(function() {
-        // Fallback: show content anyway if fonts fail
-        document.documentElement.classList.remove("fonts-loading");
-        document.documentElement.classList.add("fonts-loaded");
-    });
-
-    // Safety timeout - show content after 1 second max
-    setTimeout(function() {
-        document.documentElement.classList.remove("fonts-loading");
-        document.documentElement.classList.add("fonts-loaded");
-    }, 1000);
-} else {
-    // Fallback for browsers without Font Loading API
-    document.documentElement.classList.remove("fonts-loading");
-    document.documentElement.classList.add("fonts-loaded");
-}
-</script><LINK REL="StyleSheet" HREF="themes/IBL/style/style.css?v=V" TYPE="text/css">
+<link rel="preload" href="/ibl5/themes/IBL/fonts/barlow-400-basic.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/ibl5/themes/IBL/fonts/barlow-500-basic.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/ibl5/themes/IBL/fonts/barlow-600-basic.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/ibl5/themes/IBL/fonts/barlow-700-basic.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/ibl5/themes/IBL/fonts/barlow-condensed-500-basic.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/ibl5/themes/IBL/fonts/barlow-condensed-600-basic.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/ibl5/themes/IBL/fonts/barlow-condensed-700-basic.woff2" as="font" type="font/woff2" crossorigin><LINK REL="StyleSheet" HREF="themes/IBL/style/style.css?v=V" TYPE="text/css">
 
 
 

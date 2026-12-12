@@ -497,6 +497,14 @@ type AssembleOptions struct {
 	// ReadLeagueGameMinutes. 0 leaves the teams without a Pace block, and the
 	// sim then runs its constant base time.
 	LeagueGameMinutes float64
+	// Loaded is the player list as JSB read it when it loaded the league. JSB
+	// works out the league tables (shot baseline, per-48 rates, assist and
+	// block rates, two-point rates) and each player's r_fgp only at load, so
+	// they come from Loaded. players may hold a season line an injury cut since
+	// then (sim.injuryStatLossDraws), and the per-player rates read that. On
+	// rec-20261212-1303, league tables built from PID 3278's cut line break
+	// day 97 game 0. nil means players is the load.
+	Loaded []PlrPlayer
 }
 
 // ToBundle assembles a parsed .plr roster and .sch schedule into a
@@ -546,7 +554,11 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	// DefAST48 rating stand-in's leagueAST48Standin scalar (per-player loop,
 	// toBundlePlayer) — computed here once and reused in both places rather
 	// than calling the pure function twice.
-	leagueAST48ByPos := computeLeagueAST48ByPos(players)
+	loaded := players
+	if opts.Loaded != nil {
+		loaded = opts.Loaded
+	}
+	leagueAST48ByPos := computeLeagueAST48ByPos(loaded)
 	var ast48Sum float64
 	var ast48N int
 	for i := 1; i <= 5; i++ {
@@ -562,7 +574,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	// Ten-param bank for the per-player +0x350 NON-MATCHED term — computed
 	// once over the raw records (its own ungated population, see
 	// computeLeagueNonMatchedParams), consumed per player in toBundlePlayer.
-	nmParams := computeLeagueNonMatchedParams(players)
+	nmParams := computeLeagueNonMatchedParams(loaded)
 
 	rosterTeams := make(map[int]bool, 32)
 	bundlePlayers := make([]bundle.Player, 0, len(players))
@@ -570,10 +582,19 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	// JSB team-rate inputs (see teamDRBRateBase). Keyed by TeamID.
 	type rateAcc struct{ gp, drb, ast int }
 	rates := make(map[int]*rateAcc, 32)
-	leagueRate48 := computeLeagueRate48(players)
+	leagueRate48 := computeLeagueRate48(loaded)
+	fieldGoal := make(map[int]int, len(loaded))
+	if opts.Loaded != nil {
+		for _, p := range loaded {
+			fieldGoal[p.PID] = fieldGoalRating(p)
+		}
+	}
 	for _, p := range players {
 		rosterTeams[p.TeamID] = true
 		bp := toBundlePlayer(p, opts.Minutes, leagueAST48Standin, nmParams)
+		if fgp, ok := fieldGoal[p.PID]; ok {
+			bp.FGP = fgp
+		}
 		if c, ok := firstPass(p, leagueRate48); ok {
 			applyFirstPass(&bp, c)
 		}
@@ -641,10 +662,10 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		Teams:              teams,
 		Players:            bundlePlayers,
 		Schedule:           games,
-		LeagueShotBaseline: computeLeagueShotBaseline(players),
-		LeagueBlk48:        computeLeagueBlk48(players),
+		LeagueShotBaseline: computeLeagueShotBaseline(loaded),
+		LeagueBlk48:        computeLeagueBlk48(loaded),
 		LeagueAST48ByPos:   leagueAST48ByPos,
-		LeaguePosTwoPtPct:  computeLeaguePosTwoPtPct(players),
+		LeaguePosTwoPtPct:  computeLeaguePosTwoPtPct(loaded),
 		LeagueRate48:       leagueRate48,
 		LeagueGameMinutes:  opts.LeagueGameMinutes,
 	}, nil
@@ -808,6 +829,8 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		RealLifeFTA: p.RealLifeFTA,
 		RealLife3GA: p.RealLife3GA,
 		RealLifeORB: p.RealLifeORB,
+		RealLifeFTM: p.RealLifeFTM,
+		RealLifeREB: p.RealLifeREB,
 		RealLifeAST: p.RealLifeAST,
 		RealLifeSTL: p.RealLifeSTL,
 		RealLifeTVR: p.RealLifeTVR,

@@ -211,7 +211,7 @@ func TestTracePinnedPl0049Injuries(t *testing.T) {
 			if size != *s.Out.LossArg {
 				t.Errorf("pass %d slot %d: the stat loss gets severity %d, want %d", n, k, size, *s.Out.LossArg)
 			}
-			lost := injuryStatLossDraws(r, size) > 1
+			lost := injuryStatLossDraws(r, size, nil) > 1
 			if !slices.Equal(s.In.Stats, s.Out.StatsBefore) {
 				t.Fatalf("pass %d slot %d: the capture's two copies of the stats differ", n, k)
 			}

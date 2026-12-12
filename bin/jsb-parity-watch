@@ -190,6 +190,7 @@ else
 fi
 FOREIGN_PRS=""            # open IBL5 PRs: "<branch>\t<number>\t<title>\t<paths>\t<file count>"
 FOREIGN_PRS_LOADED=0
+FOREIGN_PRS_ERR=0         # 1 when this run's gh pr list failed
 FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 # The loop's own code. A plan or brief that names one of these targets the loop:
 # jsb-native tools/parity_loop, tools/vm, tools/jsb-parity; IBL5 engine/, bin/jsb-*,
@@ -199,6 +200,8 @@ LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(t
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 # Critical Files entries the plan marks as not edited.
 LOOP_REF_RE='\((reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change)([^)]*)\)'
+# One tagged entry: the last path word before the tag, the words between, and the tag.
+LOOP_REF_ENTRY_RE="[^[:space:]]*/[^[:space:]]*([[:space:]]+[^/[:space:]]+)*[[:space:]]*\`?$LOOP_REF_RE"
 LOOP_HOLD_FILE="$CACHE_DIR/jsb-parity-loop-hold"   # line 1: when the hold started; then each noted <kind>:<name>
 PLANS_DIR="$HOME/claude-plans"
 ROUTE_GH_ERR_MAX=3         # gh errors in a row before a timed-out run counts as exhausted
@@ -639,8 +642,9 @@ foreign_is_own() { [ -n "$2" ] && grep -qixF -- "$2" <<< "$1"; }
 
 # loop_target_hit <file>: print the first loop path <file> targets; 1 when none.
 # A plan's ## Critical Files section decides when the file has one, minus entries
-# LOOP_REF_RE marks as not edited. A file with no such section (a plan-now brief)
-# is read whole.
+# LOOP_REF_RE marks as not edited. A tag drops only the path just before it, so
+# other paths on the same line still count. A file with no such section (a plan-now
+# brief) is read whole.
 loop_target_hit() {
     trap - ERR
     local f="$1" line hit scope=all
@@ -652,7 +656,9 @@ loop_target_hit() {
             '## '*) if [ "$scope" = cf ]; then scope=none; fi; continue ;;
         esac
         [ "$scope" != none ] || continue
-        if [ "$scope" = cf ] && [[ $line =~ $LOOP_REF_RE ]]; then continue; fi
+        if [ "$scope" = cf ]; then
+            while [[ $line =~ $LOOP_REF_ENTRY_RE ]]; do line=${line/"${BASH_REMATCH[0]}"/ }; done
+        fi
         if [[ $line =~ $LOOP_PATH_RE ]]; then
             hit="${BASH_REMATCH[0]}"
             printf '%s\n' "${hit#[!A-Za-z]}"
@@ -670,6 +676,7 @@ foreign_prs_load() {
     if ! FOREIGN_PRS=$(gh pr list --repo a-jay85/IBL5 --state open --limit 200 --json number,headRefName,title,files \
         -q '.[] | "\(.headRefName)\t\(.number)\t\(.title | gsub("\t"; " "))\t\([.files[]?.path] | join(" "))\t\(.files | length)"' 2>/dev/null); then
         FOREIGN_PRS=""
+        FOREIGN_PRS_ERR=1
         log "gh pr list failed; open PRs count as none this run"
     fi
     return 0
@@ -747,6 +754,7 @@ loop_is_own() {
 # loop_hold_scan: 0 and one line "<kind> <name> <path>" when work the loop did not
 # start changes the loop's own code: a live plan-now or post-plan-now job, a queued
 # or running automouse plan, or an open IBL5 PR. 1: none. 2: launchctl failed, none.
+# 3: a capped PR's file list could not be read, none.
 loop_hold_scan() {
     trap - ERR
     local own out label ident islug lf brief f slug hit line num files nfiles err=""
@@ -796,11 +804,12 @@ loop_hold_scan() {
             if ! files=$(gh pr diff "$num" --repo a-jay85/IBL5 --name-only 2>/dev/null) \
                 && ! files=$(gh api --paginate "repos/a-jay85/IBL5/pulls/$num/files?per_page=100" -q '.[].filename' 2>/dev/null); then
                 log "gh pr diff failed for #$num; its files past gh's first 100 count as none" >&2
+                [ -n "$err" ] || err="gh pr diff"
             fi
         fi
         if hit=$(grep -m 1 -oE "$LOOP_PR_PATH_RE" <<< "$files"); then echo "pr #$num:$slug $hit"; return 0; fi
     done <<< "$FOREIGN_PRS"
-    if [ -n "$err" ]; then return 2; fi
+    case "$err" in "launchctl list") return 2 ;; "gh pr diff") return 3 ;; esac
     return 1
 }
 
@@ -821,7 +830,13 @@ loop_held() {
     if [ "$rc" = 2 ]; then log "loop-hold check: launchctl failed; plan-now and post-plan jobs unread"; fi
     if [ "$rc" != 0 ]; then   # nothing holds the loop
         LOOP_HOLD=""
-        if [ -f "$LOOP_HOLD_FILE" ] && dry_guard "clear loop-hold clock"; then rm -f "$LOOP_HOLD_FILE"; fi
+        # A failed read may have missed a live holder, so the run fires but the hold
+        # record stays: the clock and the noted items survive until a clean read.
+        if [ "$rc" != 1 ] || [ "$FOREIGN_PRS_ERR" = 1 ]; then
+            if [ -f "$LOOP_HOLD_FILE" ]; then log "loop-hold check: a read failed; hold record kept"; fi
+        elif [ -f "$LOOP_HOLD_FILE" ] && dry_guard "clear loop-hold clock"; then
+            rm -f "$LOOP_HOLD_FILE"
+        fi
         return 1
     fi
     read -r kind name path <<< "$LOOP_HOLD"
@@ -852,6 +867,13 @@ loop_held() {
         route_dm "loop-hold:$since" "Parity loop held 24 h, now by $kind $name ($path). It resumes once nothing changes the loop's own code."
     fi
     if [ -f "$LAST" ] && dry_guard "clear unchanged-state cache (loop hold)"; then rm -f "$LAST"; fi
+    return 0
+}
+
+# loop_hold_settle: a run that never called loop_held still checks a hold record left
+# on disk, so a hold that ended while no fire was due does not keep its clock and notes.
+loop_hold_settle() {
+    if [ "$LOOP_HOLD_DONE" = 0 ] && [ -f "$LOOP_HOLD_FILE" ]; then loop_held || true; fi
     return 0
 }
 
@@ -1433,3 +1455,4 @@ if [ -n "$LOOP_TARGETS_FILE" ]; then
     exit 1
 fi
 main
+loop_hold_settle

@@ -6,6 +6,7 @@ namespace Tests\Team;
 
 use League\League;
 use PHPUnit\Framework\TestCase;
+use Standings\Contracts\StandingsRepositoryInterface;
 use Team\Team;
 use Team\TeamService;
 use Team\TeamPageDataPreparer;
@@ -133,8 +134,41 @@ class TeamServiceTest extends TestCase
         TeamRepositoryInterface $repo,
         TeamQueryRepositoryInterface $queryRepo,
         League $league,
+        ?StandingsRepositoryInterface $standingsRepo = null,
     ): TeamPageDataPreparer {
-        return new TeamPageDataPreparer(new MockDatabase(), $repo, $queryRepo, $league);
+        return new TeamPageDataPreparer(
+            new MockDatabase(),
+            $repo,
+            $queryRepo,
+            $league,
+            standingsRepository: $standingsRepo ?? self::createStub(StandingsRepositoryInterface::class),
+        );
+    }
+
+    /**
+     * @param list<array<string, mixed>> $divisionStandings rows for the 'Atlantic' division
+     * @param list<array<string, mixed>> $conferenceStandings rows for the 'Eastern' conference
+     */
+    private function standingsRepo(array $divisionStandings, array $conferenceStandings): StandingsRepositoryInterface
+    {
+        $standingsRepo = self::createStub(StandingsRepositoryInterface::class);
+        $standingsRepo->method('getStandingsByRegion')->willReturnMap([
+            ['Atlantic', $divisionStandings],
+            ['Eastern', $conferenceStandings],
+        ]);
+        $standingsRepo->method('getSeriesRecords')->willReturn([]);
+        return $standingsRepo;
+    }
+
+    /** @return array<string, mixed> the StandingsRow keys the preparer and tiebreaker read */
+    private static function standingRow(string $teamName, int $teamid, string $gamesBack, string $pct, int $wins): array
+    {
+        return [
+            'teamid' => $teamid, 'team_name' => $teamName,
+            'gamesBack' => $gamesBack, 'pct' => $pct, 'wins' => $wins,
+            'clinched_conference' => 0, 'clinched_division' => 0,
+            'clinched_playoffs' => 0, 'clinched_league' => 0,
+        ];
     }
 
     public function testPrepareBannerDataClassifiesIntoBannerGroups(): void
@@ -249,17 +283,20 @@ class TeamServiceTest extends TestCase
             'streak_type' => 'W', 'streak' => 2,
             'sos' => 0.5, 'remaining_sos' => 0.5,
         ]);
-        $repo->method('getDivisionStandings')->willReturn([
-            ['team_name' => 'Bulls', 'wins' => 30, 'losses' => 20, 'div_gb' => 0.0, 'conference' => 'Eastern', 'division' => 'Atlantic', 'teamid' => 1, 'league_record' => '30-20', 'pct' => 0.6, 'conf_record' => '18-12', 'div_record' => '8-4', 'home_record' => '18-8', 'away_record' => '12-12', 'games_unplayed' => 12, 'ranking' => 1.0, 'last_win' => 5, 'last_loss' => 3, 'streak_type' => 'W', 'streak' => 2, 'sos' => 0.5, 'remaining_sos' => 0.5],
-            ['team_name' => 'Nets', 'wins' => 25, 'losses' => 25, 'div_gb' => 5.0, 'conference' => 'Eastern', 'division' => 'Atlantic', 'teamid' => 2, 'league_record' => '25-25', 'pct' => 0.5, 'conf_record' => '15-15', 'div_record' => '6-6', 'home_record' => '15-11', 'away_record' => '10-14', 'games_unplayed' => 12, 'ranking' => 2.0, 'last_win' => 3, 'last_loss' => 5, 'streak_type' => 'L', 'streak' => 2, 'sos' => 0.5, 'remaining_sos' => 0.5],
-        ]);
-        $repo->method('getConferenceStandings')->willReturn([
-            ['team_name' => 'Celtics', 'wins' => 35, 'losses' => 15, 'div_gb' => 0.0, 'conference' => 'Eastern', 'division' => 'Atlantic', 'teamid' => 3, 'league_record' => '35-15', 'pct' => 0.7, 'conf_record' => '22-8', 'div_record' => '10-2', 'home_record' => '20-6', 'away_record' => '15-9', 'games_unplayed' => 12, 'ranking' => 0.5, 'last_win' => 7, 'last_loss' => 2, 'streak_type' => 'W', 'streak' => 3, 'sos' => 0.5, 'remaining_sos' => 0.5],
-            ['team_name' => 'Bulls', 'wins' => 30, 'losses' => 20, 'div_gb' => 5.0, 'conference' => 'Eastern', 'division' => 'Atlantic', 'teamid' => 1, 'league_record' => '30-20', 'pct' => 0.6, 'conf_record' => '18-12', 'div_record' => '8-4', 'home_record' => '18-8', 'away_record' => '12-12', 'games_unplayed' => 12, 'ranking' => 1.0, 'last_win' => 5, 'last_loss' => 3, 'streak_type' => 'W', 'streak' => 2, 'sos' => 0.5, 'remaining_sos' => 0.5],
-        ]);
         $repo->method('getFranchiseSeasons')->willReturn([]);
 
-        $preparer = $this->buildPreparer($repo, self::createStub(TeamQueryRepositoryInterface::class), self::createStub(League::class));
+        $standingsRepo = $this->standingsRepo(
+            [
+                self::standingRow('Bulls', 1, '0.0', '0.600', 30),
+                self::standingRow('Nets', 2, '5.0', '0.500', 25),
+            ],
+            [
+                self::standingRow('Celtics', 3, '0.0', '0.700', 35),
+                self::standingRow('Bulls', 1, '5.0', '0.600', 30),
+            ],
+        );
+
+        $preparer = $this->buildPreparer($repo, self::createStub(TeamQueryRepositoryInterface::class), self::createStub(League::class), $standingsRepo);
         $result = $preparer->prepareCurrentSeasonData(self::bullsTeam());
 
         $this->assertNotNull($result);
@@ -286,19 +323,16 @@ class TeamServiceTest extends TestCase
             'streak_type' => 'W', 'streak' => 2,
             'sos' => 0.5, 'remaining_sos' => 0.5,
         ]);
-        $repo->method('getDivisionStandings')->willReturn([
-            ['team_name' => 'Bulls', 'wins' => 30, 'losses' => 20, 'div_gb' => 0.0, 'conference' => 'Eastern', 'division' => 'Atlantic', 'teamid' => 1, 'league_record' => '30-20', 'pct' => 0.6, 'conf_record' => '18-12', 'div_record' => '8-4', 'home_record' => '18-8', 'away_record' => '12-12', 'games_unplayed' => 12, 'ranking' => 1.0, 'last_win' => 5, 'last_loss' => 3, 'streak_type' => 'W', 'streak' => 2, 'sos' => 0.5, 'remaining_sos' => 0.5],
-        ]);
-        $repo->method('getConferenceStandings')->willReturn([
-            ['team_name' => 'Bulls', 'wins' => 30, 'losses' => 20, 'div_gb' => 0.0, 'conference' => 'Eastern', 'division' => 'Atlantic', 'teamid' => 1, 'league_record' => '30-20', 'pct' => 0.6, 'conf_record' => '18-12', 'div_record' => '8-4', 'home_record' => '18-8', 'away_record' => '12-12', 'games_unplayed' => 12, 'ranking' => 1.0, 'last_win' => 5, 'last_loss' => 3, 'streak_type' => 'W', 'streak' => 2, 'sos' => 0.5, 'remaining_sos' => 0.5],
-        ]);
         $repo->method('getFranchiseSeasons')->willReturn([
             ['id' => 1, 'franchise_id' => 1, 'season_year' => 2010, 'season_ending_year' => 2011, 'team_city' => 'Chicago', 'team_name' => 'Stags'],
             ['id' => 2, 'franchise_id' => 1, 'season_year' => 2011, 'season_ending_year' => 2012, 'team_city' => 'Chicago', 'team_name' => 'Stags'],
             ['id' => 3, 'franchise_id' => 1, 'season_year' => 2012, 'season_ending_year' => 2013, 'team_city' => 'Chicago', 'team_name' => 'Bulls'],
         ]);
 
-        $preparer = $this->buildPreparer($repo, self::createStub(TeamQueryRepositoryInterface::class), self::createStub(League::class));
+        $bullsOnly = [self::standingRow('Bulls', 1, '0.0', '0.600', 30)];
+        $standingsRepo = $this->standingsRepo($bullsOnly, $bullsOnly);
+
+        $preparer = $this->buildPreparer($repo, self::createStub(TeamQueryRepositoryInterface::class), self::createStub(League::class), $standingsRepo);
         $result = $preparer->prepareCurrentSeasonData(self::bullsTeam());
 
         $this->assertNotNull($result);

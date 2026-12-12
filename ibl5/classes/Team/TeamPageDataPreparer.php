@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Team;
 
 use League\League;
+use Standings\Contracts\StandingsRepositoryInterface;
+use Standings\StandingsRepository;
+use Standings\StandingsTiebreakerResolver;
 use Team\Contracts\TeamRepositoryInterface;
 use Team\Contracts\TeamQueryRepositoryInterface;
 
@@ -30,6 +33,7 @@ use Team\Contracts\TeamQueryRepositoryInterface;
  * @phpstan-import-type GMAwardRow from Contracts\TeamRepositoryInterface
  * @phpstan-import-type TeamAwardRow from Contracts\TeamRepositoryInterface
  * @phpstan-import-type TeamInfoRow from \Repositories\Contracts\TeamIdentityRepositoryInterface
+ * @phpstan-import-type StandingsRow from \Standings\Contracts\StandingsRepositoryInterface
  *
  * @phpstan-type AwardsData array{tenures: list<GMTenureRow>, gmAwards: list<GMAwardRow>, teamAccomplishments: list<TeamAwardRow>}
  */
@@ -40,6 +44,11 @@ class TeamPageDataPreparer
     private TeamQueryRepositoryInterface $teamQueryRepository;
     private League $league;
     private ?TeamAccomplishmentsCache $accomplishmentsCache;
+    private StandingsRepositoryInterface $standingsRepository;
+    private StandingsTiebreakerResolver $tiebreakerResolver;
+
+    /** @var array<int, array<int, array{wins: int, losses: int}>>|null */
+    private ?array $seriesMatrix = null;
 
     public function __construct(
         \mysqli $db,
@@ -47,8 +56,11 @@ class TeamPageDataPreparer
         TeamQueryRepositoryInterface $teamQueryRepository,
         League $league,
         ?TeamAccomplishmentsCache $accomplishmentsCache = null,
+        ?StandingsRepositoryInterface $standingsRepository = null,
     ) {
         $this->accomplishmentsCache = $accomplishmentsCache;
+        $this->standingsRepository = $standingsRepository ?? new StandingsRepository($db);
+        $this->tiebreakerResolver = new StandingsTiebreakerResolver();
         $this->db = $db;
         $this->repository = $repository;
         $this->teamQueryRepository = $teamQueryRepository;
@@ -136,23 +148,8 @@ class TeamPageDataPreparer
             return null;
         }
 
-        $divisionStandings = $this->repository->getDivisionStandings($powerData['division']);
-        $divPos = 1;
-        foreach ($divisionStandings as $index => $standing) {
-            if ($standing['team_name'] === $team->name) {
-                $divPos = $index + 1;
-                break;
-            }
-        }
-
-        $conferenceStandings = $this->repository->getConferenceStandings($powerData['conference']);
-        $confPos = 1;
-        foreach ($conferenceStandings as $index => $standing) {
-            if ($standing['team_name'] === $team->name) {
-                $confPos = $index + 1;
-                break;
-            }
-        }
+        $divPos = $this->resolveRegionPosition($powerData['division'], false, $team);
+        $confPos = $this->resolveRegionPosition($powerData['conference'], true, $team);
 
         $franchiseSeasons = $this->repository->getFranchiseSeasons($team->teamid);
         $fka = $this->buildFormerlyKnownAs($franchiseSeasons, $team->city, $team->name);
@@ -174,6 +171,43 @@ class TeamPageDataPreparer
             'lastWin' => $powerData['last_win'],
             'lastLoss' => $powerData['last_loss'],
         ];
+    }
+
+    /**
+     * 1-based position of $team in $region, in the order the Standings page renders it.
+     * Regions the Standings repository rejects (anything outside League::DIVISION_NAMES /
+     * League::CONFERENCE_NAMES) keep the TeamRepository order they had before #2144.
+     */
+    private function resolveRegionPosition(string $region, bool $isConference, Team $team): int
+    {
+        $knownRegions = $isConference ? League::CONFERENCE_NAMES : League::DIVISION_NAMES;
+        if (!in_array($region, $knownRegions, true)) {
+            $rows = $isConference
+                ? $this->repository->getConferenceStandings($region)
+                : $this->repository->getDivisionStandings($region);
+            foreach ($rows as $index => $row) {
+                if ($row['team_name'] === $team->name) {
+                    return $index + 1;
+                }
+            }
+            return 1;
+        }
+
+        if ($this->seriesMatrix === null) {
+            $this->seriesMatrix = $this->tiebreakerResolver->buildSeriesMatrix(
+                $this->standingsRepository->getSeriesRecords()
+            );
+        }
+        $rows = $this->tiebreakerResolver->resolveH2HTiedGroups(
+            $this->standingsRepository->getStandingsByRegion($region),
+            $this->seriesMatrix,
+        );
+        foreach ($rows as $index => $row) {
+            if ($row['teamid'] === $team->teamid) {
+                return $index + 1;
+            }
+        }
+        return 1;
     }
 
     /**

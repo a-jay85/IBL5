@@ -28,8 +28,9 @@
 #              wait on its own background agents until then.
 #              --launch takes a per-PR lock first (~/Library/Caches/com.ibl5.pr-refire/
 #              launch-N.lock.d), so two runs never launch two jobs on one PR. The loser
-#              exits 7 and names the holder. A lock whose holder pid died, or that is
-#              older than 10 minutes, is reclaimed.
+#              exits 7 and names the holder. A lock whose holder pid died, that is
+#              older than 10 minutes, or whose holder file is still empty after 60
+#              seconds, is reclaimed.
 #   --result   the file the job writes its outcome to. Line 1 must start "pass:", "blocked:" or "fail:".
 #   --pre-sha  the PR head before the job ran.
 #   --wt       the PR worktree (default: bin/pr-wt-resolve N).

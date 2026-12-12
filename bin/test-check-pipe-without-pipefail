@@ -172,6 +172,20 @@ wf shell_after_run 'jobs:' '  build:' '    steps:' '      - run: |' \
     "          make build $P $TL -5" '        shell: bash'
 expect shell_after_run 0 "OK $W:5 shell-bash"
 
+# Named options may come before pipefail on the same `set` line.
+step set_long_on '' 'set -o errexit -o nounset -o pipefail' "make build $P $TL -5"
+expect set_long_on 0 "OK $W:7 pipefail-set"
+
+step set_long_off bash 'set +o errexit +o pipefail' "make build $P $TL -5"
+expect set_long_off 1 "FLAG $W:8 no-pipefail"
+
+step ignored_after_substitution '' "V=\"\$(make build $P $TL -1)\" $P$P true" \
+    "v=\$(make build $P $HD -1) $P$P true"
+expect ignored_after_substitution 0 "OK $W:7 failure-ignored"
+
+step bash_path_shell '/usr/bin/bash -e {0}' "make build $P $TL -5"
+expect bash_path_shell 1 "FLAG $W:7 no-pipefail"
+
 # Default mode names the line, the command, and the statement.
 cases=$((cases + 1))
 rc=0

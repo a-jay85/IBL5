@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+#
+# bin/check-untracked-files-no-before-delete: catch a git status probe that hides untracked files.
+#
+# A script that asks git status whether a worktree is clean before removing it must count
+# untracked files. A file the agent created and never committed is untracked, so a probe
+# that hides untracked files calls the worktree clean and the removal deletes that work.
+# PR #3455 shipped this shape in bin/lib/wt-gc-reap.sh until review caught it.
+#
+# Flagged forms on a non-comment line:
+#   --untracked-files=no               anywhere on the line
+#   -c status.showUntrackedFiles=no    anywhere on the line
+#   -uno                               when the line, or a line it continues, names status
+# The values normal and all count untracked files and pass.
+#
+# Scope: every git-tracked file under bin/, except bin/test-* harnesses and this script.
+#
+# Allow marker: end the hit line with a trailing comment of the form
+#   # untracked-ok: <reason>
+# A marker with no reason does not count.
+#
+# Modes: no argument scans the tree and prints repo-relative paths.
+# --files <path>... scans exactly those files from the caller's cwd.
+#
+# Exit codes: 0 = clean, 1 = hit found, 2 = usage error or missing file.
+#
+# gate-backtest-argv:
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+usage() { echo "usage: bin/check-untracked-files-no-before-delete [--files <path>...]"; }
+die() { echo "check-untracked-files-no-before-delete: $*" >&2; exit 2; }
+
+FILES_MODE=0
+files=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --files)
+            shift
+            [ "$#" -gt 0 ] || die "--files needs at least one path"
+            for f in "$@"; do
+                [ -f "$f" ] || die "no such file: $f"
+                files+=("$f")
+            done
+            FILES_MODE=1
+            break ;;
+        *) echo "check-untracked-files-no-before-delete: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "$FILES_MODE" -eq 0 ]; then
+    listed=()
+    while IFS= read -r -d '' f; do listed+=("$f"); done < <(git -C "$ROOT" ls-files -z -- bin 2>/dev/null || true)
+    if [ "${#listed[@]}" -eq 0 ]; then
+        while IFS= read -r -d '' f; do listed+=("$f"); done < <(cd "$ROOT" && find bin -type f -print0)
+    fi
+    if [ "${#listed[@]}" -gt 0 ]; then
+        for f in "${listed[@]}"; do
+            case "$f" in
+                bin/test-*|bin/check-untracked-files-no-before-delete) continue ;;
+            esac
+            if [ -f "$ROOT/$f" ]; then files+=("$f"); fi
+        done
+    fi
+fi
+
+if [ "${#files[@]}" -eq 0 ]; then echo "check-untracked-files-no-before-delete: clean (0 files)"; exit 0; fi
+
+read -r -d '' AWK_PROG <<'AWK' || true
+BEGIN {
+    RE_LONG = "--untracked-files=no([^A-Za-z0-9_]|$)"
+    RE_SHORT = "(^|[^A-Za-z0-9_-])-uno([^A-Za-z0-9_]|$)"
+    RE_CFG = "status[.]showUntrackedFiles=no([^A-Za-z0-9_]|$)"
+    RE_STATUS = "(^|[^A-Za-z0-9_])status([^A-Za-z0-9_]|$)"
+    RE_OK = "#[[:space:]]*untracked-ok:[[:space:]]*[^[:space:]]"
+}
+FNR == 1 { cont = 0 }
+{
+    line = $0
+    if (line ~ /^[[:space:]]*#/) next
+    st = (cont || line ~ RE_STATUS)
+    cont = (line ~ /\\$/) ? st : 0
+    ok = (line ~ RE_OK)
+    form = ""
+    if (line ~ RE_CFG) form = "status.showUntrackedFiles=no"
+    else if (line ~ RE_LONG) form = "--untracked-files=no"
+    else if (line ~ RE_SHORT && st) form = "-uno"
+    if (form != "" && !ok) {
+        printf "%s:%d: ignores-untracked %s: this git status probe hides untracked files\n", FILENAME, FNR, form
+        hits++
+    }
+}
+END { exit (hits > 0 ? 1 : 0) }
+AWK
+
+if [ "$FILES_MODE" -eq 1 ]; then
+    if out=$(awk "$AWK_PROG" "${files[@]}"); then rc=0; else rc=$?; fi
+else
+    if out=$(cd "$ROOT" && awk "$AWK_PROG" "${files[@]}"); then rc=0; else rc=$?; fi
+fi
+case "$rc" in
+    0) echo "check-untracked-files-no-before-delete: clean (${#files[@]} files)"; exit 0 ;;
+    1)
+        printf '%s\n' "$out"
+        echo "fix: use --untracked-files=all (or normal) so a new uncommitted file counts as dirt"
+        echo "fix: or end the line with # untracked-ok: <reason> when the probe never gates a removal"
+        echo "see has_untracked_files in bin/lib/wt-guards.sh for a removal guard that counts them"
+        exit 1
+        ;;
+    *) echo "check-untracked-files-no-before-delete: awk failed (exit $rc)" >&2; exit 2 ;;
+esac

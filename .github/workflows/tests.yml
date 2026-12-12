@@ -781,6 +781,15 @@ jobs:
         run: |
           bin/test-check-relative-path-used-after-cd
           bin/check-relative-path-used-after-cd
+      # untracked-files-no-before-delete: a worktree cleanliness probe that hides
+      # untracked files calls a worktree clean and lets its removal delete new,
+      # uncommitted work (PR #3455 review). Whole-tree, no path filter.
+      # The harness runs first in the same step, so it never goes unwired.
+      - name: Check cleanliness probes count untracked files
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-untracked-files-no-before-delete
+          bin/check-untracked-files-no-before-delete
       # lsof-usage: lsof table output prints a COMMAND PID header line, so an
       # inverted filter (grep -v, grep -qv, awk '!/re/') always sees a line and a
       # port guard fires on any listener (backlog#1631, PR 1950). The harness

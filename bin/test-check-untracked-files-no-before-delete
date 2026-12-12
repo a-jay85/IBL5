@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Tests bin/check-untracked-files-no-before-delete: each hidden-untracked probe form must be
+# flagged, near-misses and marked lines must pass, and bad arguments must exit 2.
+#
+# The gate skips bin/test-* files, so the buggy fixtures here never trip the tree-mode
+# scan. Exit 0 iff all cases pass.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-untracked-files-no-before-delete"
+h_tmp TMP
+
+# expect <label> <want_rc> <want_substring> <gate-arg>...
+expect() {
+    local label="$1" want_rc="$2" want_sub="$3" out rc
+    shift 3
+    set +e
+    out="$("$GATE" "$@" </dev/null 2>&1)"
+    rc=$?
+    set -e
+    case "$rc:$out" in
+        "$want_rc":*"$want_sub"*) h_pass "$label" ;;
+        *) h_fail "$label: rc=$rc (want $want_rc), want substring '$want_sub': $out" ;;
+    esac
+}
+
+# expect_tree <label> <want_rc> <want_substring>: tree mode on the copied gate.
+expect_tree() {
+    local label="$1" want_rc="$2" want_sub="$3" out rc
+    set +e
+    out="$("$TMP/root/bin/check-untracked-files-no-before-delete" </dev/null 2>&1)"
+    rc=$?
+    set -e
+    case "$rc:$out" in
+        "$want_rc":*"$want_sub"*) h_pass "$label" ;;
+        *) h_fail "$label: rc=$rc (want $want_rc), want substring '$want_sub': $out" ;;
+    esac
+}
+
+cat > "$TMP/R1.sh" <<'FIX'
+# Minimal copy of PR #3455 pre-fix bin/lib/wt-gc-reap.sh (commit 0f13f94f17).
+# Line 228 logged the refusal. Line 263 held the probe that hid untracked files.
+log "wt-remove refused: $wt"
+    if ! dirt="$(git -C "$wt" status --porcelain --untracked-files=no 2>/dev/null)"; then
+FIX
+expect "R1 PR 3455 pre-fix probe flags" 1 "$TMP/R1.sh:4: ignores-untracked --untracked-files=no" --files "$TMP/R1.sh"
+
+cat > "$TMP/C1.sh" <<'FIX'
+dirt=$(git -C "$wt" status --porcelain \
+    -uno)
+FIX
+expect "C1 -uno on a continuation line flags" 1 "$TMP/C1.sh:2: ignores-untracked -uno" --files "$TMP/C1.sh"
+
+cat > "$TMP/S1.sh" <<'FIX'
+out=$(git status --porcelain -uno)
+FIX
+expect "S1 -uno flags" 1 "$TMP/S1.sh:1: ignores-untracked -uno" --files "$TMP/S1.sh"
+
+cat > "$TMP/G1.sh" <<'FIX'
+git -c status.showUntrackedFiles=no -C "$wt" status --porcelain
+FIX
+expect "G1 config form flags" 1 "$TMP/G1.sh:1: ignores-untracked status.showUntrackedFiles=no" --files "$TMP/G1.sh"
+
+cat > "$TMP/P1.py" <<'FIX'
+subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], check=True)
+FIX
+expect "P1 python argv list flags" 1 "$TMP/P1.py:1: ignores-untracked --untracked-files=no" --files "$TMP/P1.py"
+
+cat > "$TMP/N1.sh" <<'FIX'
+git status --porcelain --untracked-files=all
+git status --porcelain -uall
+FIX
+expect "N1 all values are clean" 0 "clean (" --files "$TMP/N1.sh"
+
+cat > "$TMP/N2.sh" <<'FIX'
+git status --porcelain --untracked-files=normal
+FIX
+expect "N2 --untracked-files=normal is clean" 0 "clean (" --files "$TMP/N2.sh"
+
+cat > "$TMP/N3.sh" <<'FIX'
+git status --porcelain -unormal
+FIX
+expect "N3 -unormal is clean" 0 "clean (" --files "$TMP/N3.sh"
+
+cat > "$TMP/N4.sh" <<'FIX'
+sort -uno sorted.txt input.txt
+FIX
+expect "N4 sort -uno with no status word is clean" 0 "clean (" --files "$TMP/N4.sh"
+
+cat > "$TMP/N5.sh" <<'FIX'
+    # never pass --untracked-files=no to status here
+FIX
+expect "N5 comment line is clean" 0 "clean (" --files "$TMP/N5.sh"
+
+cat > "$TMP/M1.sh" <<'FIX'
+dirt=$(git status --porcelain -uno) # untracked-ok: counts tracked edits only, never gates a removal
+FIX
+expect "M1 marker with a reason exempts the line" 0 "clean (" --files "$TMP/M1.sh"
+
+cat > "$TMP/M2.sh" <<'FIX'
+dirt=$(git status --porcelain -uno) # untracked-ok:
+FIX
+expect "M2 marker with an empty reason still flags" 1 "$TMP/M2.sh:1: ignores-untracked -uno" --files "$TMP/M2.sh"
+
+expect "U1 unknown argument exits 2" 2 "unknown argument: --bogus" --bogus
+expect "U2 --files with no path exits 2" 2 "--files needs at least one path" --files
+expect "U3 missing file exits 2" 2 "no such file" --files "$TMP/missing.sh"
+
+mkdir -p "$TMP/root/bin/lib"
+cp "$GATE" "$TMP/root/bin/check-untracked-files-no-before-delete"
+printf '%s\n' 'dirt=$(git status --porcelain -uno)' > "$TMP/root/bin/lib/reap.sh"
+printf '%s\n' 'dirt=$(git status --porcelain -uno)' > "$TMP/root/bin/test-x"
+expect_tree "T1 tree mode scans bin/lib" 1 "bin/lib/reap.sh:1: ignores-untracked -uno"
+rm "$TMP/root/bin/lib/reap.sh"
+expect_tree "T2 tree mode skips bin/test-* and the gate itself" 0 "clean ("
+
+# T1 and T2 run outside git (find fallback). T3 and T4 cover the git ls-files branch.
+# Drop inherited git env first so init and add cannot touch the caller's repo.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+printf '%s\n' 'dirt=$(git status --porcelain -uno)' > "$TMP/root/bin/lib/reap.sh"
+printf '%s\n' 'dirt=$(git status --porcelain -uno)' > "$TMP/root/bin/reap-top"
+git -C "$TMP/root" init -q
+git -C "$TMP/root" add bin
+printf '%s\n' 'dirt=$(git status --porcelain -uno)' > "$TMP/root/bin/untracked.sh"
+expect_tree "T3 git tree mode scans tracked bin/lib" 1 "bin/lib/reap.sh:1: ignores-untracked -uno"
+expect_tree "T4 git tree mode scans tracked top-level bin" 1 "bin/reap-top:1: ignores-untracked -uno"
+rm "$TMP/root/bin/lib/reap.sh" "$TMP/root/bin/reap-top"
+expect_tree "T5 git tree mode skips untracked files, bin/test-* and the gate" 0 "clean ("
+
+h_done

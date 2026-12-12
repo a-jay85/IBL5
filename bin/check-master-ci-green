@@ -350,10 +350,17 @@ if [ "$(jq 'length' <<< "$GATING_JSON")" -gt 0 ]; then
         exit 2
     }
     while IFS= read -r WF_NAME; do
-        WF_ID="$(jq -r --arg n "$WF_NAME" '[.workflows[]? | select(.name == $n) | .id] | first // empty' <<< "$WF_LIST")" || {
+        # Active workflows only, and exactly one: a disabled or duplicate entry
+        # with this name has no runs in the range and would read as "none".
+        WF_IDS="$(jq -r --arg n "$WF_NAME" '.workflows[]? | select(.name == $n and (.state // "active") == "active") | .id' <<< "$WF_LIST")" || {
             echo "ERROR: unreadable workflow list" >&2
             exit 2
         }
+        if [ "$(grep -c . <<< "$WF_IDS" || true)" -gt 1 ]; then
+            echo "ERROR: gating workflow '$WF_NAME' matches more than one active workflow; refusing to guess which one to judge" >&2
+            exit 2
+        fi
+        WF_ID="$WF_IDS"
         if [ -z "$WF_ID" ]; then
             echo "ERROR: gating workflow '$WF_NAME' not found in the repo's workflow list; was it renamed?" >&2
             exit 2

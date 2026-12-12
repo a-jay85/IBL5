@@ -924,6 +924,21 @@ set_runs 103 "$(wrun "$R_C" 9302 completed success)"
 c_run GATING_TIP_WORKFLOWS="PR meta checks"
 expect     "range-tip-workflow-on-tip-passes"              0 "$c_rc"
 
+# range-duplicate-active-workflow-exits-2: two active workflows named E2E Tests
+route_case range-dup-wf
+printf '%s\n' '{"workflows":[{"id":101,"name":"Tests and Analysis","state":"active"},{"id":102,"name":"E2E Tests","state":"active"},{"id":104,"name":"E2E Tests","state":"active"},{"id":103,"name":"PR meta checks","state":"active"}]}' > "$ROUTE_DIR/workflows.json"
+c_run
+expect     "range-duplicate-active-workflow-exits-2"       2 "$c_rc"
+expect_out "range-duplicate-active-workflow-names"         "'E2E Tests' matches more than one active workflow" "$c_err"
+
+# range-disabled-duplicate-ignored: a disabled twin with a red run is skipped
+route_case range-disabled-dup
+printf '%s\n' '{"workflows":[{"id":104,"name":"Tests and Analysis","state":"disabled_manually"},{"id":101,"name":"Tests and Analysis","state":"active"},{"id":102,"name":"E2E Tests","state":"active"},{"id":103,"name":"PR meta checks","state":"active"}]}' > "$ROUTE_DIR/workflows.json"
+set_runs 101 "$(wrun "$R_A" 9401 completed failure)"
+c_run
+expect     "range-disabled-dup-judges-active-one"          1 "$c_rc"
+expect_out "range-disabled-dup-names-red-run"              "run 9401" "$c_err"
+
 # range-newest-running-waits
 route_case range-newest-running
 set_runs 101 "$(wrun "$R_B" 9005 in_progress null)" "$(wrun "$R_A" 9004 completed success)"

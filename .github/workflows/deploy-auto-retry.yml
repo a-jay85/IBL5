@@ -128,6 +128,10 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository &&
       contains(fromJSON('["Tests and Analysis","E2E Tests","PR meta checks"]'), github.event.workflow_run.name)
     timeout-minutes: 5
+    # workflow_run gets a read-only default-branch cache unless the job opts in,
+    # and a blocked save only warns. Without this, the sweep re-posts every alert.
+    # The job checks out master only, so no PR code runs before the save.
+    cache-mode: write
     permissions:
       contents: read
       actions: write   # POST rerun-failed-jobs on the master run

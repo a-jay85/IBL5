@@ -1686,7 +1686,7 @@ jobs:
       - run: echo ${{ github.event.pull_request.number }}'
 
 
-# ── deploy-auto-retry (AR1-AR5) and the sweep's master-red step (A8) ─────────
+# ── deploy-auto-retry (AR1-AR6) and the sweep's master-red step (A8) ─────────
 # Each fixture is a copy of the real workflow with one edit, so the harness tracks
 # the file it guards. A --case run reaches these; the sections above are skipped.
 AR_ROOT="$SCRIPT_DIR/.."
@@ -1712,7 +1712,7 @@ ar_case() {
   out="$("$CHECK" "$d_act" "$d_wf" 2>&1)"; rc=$?
   expect "$name" "$want" "$rc"
   if [ "$tag" = - ]; then
-    h_contains "$name ran AR1-AR5" "$out" '(AR1-AR5)'
+    h_contains "$name ran AR1-AR6" "$out" '(AR1-AR6)'
   else
     h_contains "$name names $tag" "$out" "deploy-auto-retry ($tag)"
   fi
@@ -1726,6 +1726,8 @@ ar_case ar2_ci_pat_rejected 1 AR2 's/(\n  master-gate:.*?)GH_TOKEN: \$\{\{ githu
 ar_case ar3_expression_in_run_rejected 1 AR3 's/--run-id="\$RUN_ID"/--run-id="\${{ github.event.workflow_run.id }}"/'
 ar_case ar4_shared_concurrency_rejected 1 AR4 's/^  group: deploy-auto-retry-.*$/  group: promote-to-production/m'
 ar_case ar5_missing_fork_guard_rejected 1 AR5 's/^      github\.event\.workflow_run\.head_repository\.full_name == github\.repository &&\n//m'
+ar_case ar6_missing_cache_mode_write_rejected 1 AR6 's/^    cache-mode: write\n//m'
+ar_case ar6_cache_mode_read_rejected 1 AR6 's/^    cache-mode: write$/    cache-mode: read/m'
 
 if should_run a8_missing_master_red_step_rejected; then
   d_wf="$(fresh_workflows)"

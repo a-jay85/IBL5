@@ -32,6 +32,7 @@ import {
   type LeanCell,
 } from '../e2e/vr-pr-body';
 import type { ManualRowResult } from '../e2e/vr-manual-rows';
+import { SLIDER_LINK_TEXT } from '../e2e/vr-compare-page';
 
 const PAGES_URL = 'https://a-jay85.github.io/IBL5/deadbeef/visual-review/';
 
@@ -343,7 +344,14 @@ describe('buildPrBodyBlock', () => {
     const out = block({ spots: [spot] });
     const lines = out.split('\n');
     const pic = lines.findIndex((l) => l.includes('<picture>'));
-    expect(lines[pic]).toBe(pairPicture(`${PAGES_URL}changed/a.1.side.png`, `${PAGES_URL}changed/a.1.stack.png`, 'a before and after'));
+    expect(lines[pic]).toBe(
+      pairPicture(
+        `${PAGES_URL}changed/a.1.side.png`,
+        `${PAGES_URL}changed/a.1.stack.png`,
+        'a before and after',
+        `${PAGES_URL}compare.html?shot=changed%2Fa.1`
+      )
+    );
     // Its own paragraph: blank lines on both sides.
     expect([lines[pic - 1], lines[pic + 1]]).toEqual(['', '']);
     expect(out).toContain(PAIR_CAPTION);
@@ -363,6 +371,20 @@ describe('buildPrBodyBlock', () => {
     expect(open).toBeGreaterThan(-1);
     expect(out.indexOf('<picture>')).toBeGreaterThan(open);
     expect(out.indexOf('<picture>')).toBeLessThan(out.indexOf('</details>'));
+  });
+
+  it('6n: a spot without composites gets one slider link line after the After image', () => {
+    const lines = block({ spots: [makeSpot({ title: 'a' })] }).split('\n');
+    const link = `[${SLIDER_LINK_TEXT}](${PAGES_URL}compare.html?shot=changed%2Fa.1)`;
+    expect(lines.filter((l) => l === link)).toHaveLength(1);
+    expect(lines[lines.indexOf(link) - 2]).toBe(`![a after](${PAGES_URL}changed/a.1.after.png)`);
+  });
+
+  it('6o: a spot whose stem fails the allowlist keeps the side-by-side link', () => {
+    const spot = makeSpot({ title: 'a b', sideFile: 'changed/a b.1.side.png', stackFile: 'changed/a b.1.stack.png' });
+    const out = block({ spots: [spot] });
+    expect(out).toContain(`<a href="${PAGES_URL}changed/a%20b.1.side.png">`);
+    expect(out).not.toContain('compare.html');
   });
 
   it('6c: mobile spots sit inside <details>, desktop spots do not', () => {
@@ -575,6 +597,12 @@ describe('pairPicture', () => {
     );
     expect(PAIR_MEDIA).toBe('(min-width: 768px)');
   });
+
+  it('14b: the optional href replaces only the link target', () => {
+    expect(pairPicture('S.png', 'T.png', 'x', 'C.html')).toBe(
+      '<a href="C.html"><picture><source media="(min-width: 768px)" srcset="S.png"><img src="T.png" alt="x"></picture></a>'
+    );
+  });
 });
 
 describe('stripVrBlocks / applyBodyStaleBanner', () => {
@@ -632,6 +660,21 @@ describe('manual-row shots block', () => {
     expect(r1).toBeGreaterThan(begin);
     expect(r2).toBeGreaterThan(r1);
     expect(out).toContain('Shot at `abcdef1`');
+  });
+
+  it('links a cropped composite pair to itself and adds one slider link line', () => {
+    const link = `[${SLIDER_LINK_TEXT}](${PAGES_URL}compare.html?shot=manual-rows%2Fa)`;
+    const block = blockFor([{ ...okRow('1', 'a'), beforeStatus: 'ok', composed: true }]);
+    expect(block).toContain(`<a href="${PAGES_URL}manual-rows/a.side.png"><picture>`);
+    expect(block.split(link)).toHaveLength(2);
+    expect(block.split('compare.html')).toHaveLength(2);
+  });
+
+  it('gives a separate before/after pair one slider link line, and an after-only row none', () => {
+    const link = `[${SLIDER_LINK_TEXT}](${PAGES_URL}compare.html?shot=manual-rows%2Fa)`;
+    const block = blockFor([{ ...okRow('1', 'a'), beforeStatus: 'ok', composed: false }, okRow('2', 'b')]);
+    expect(block.split(link)).toHaveLength(2);
+    expect(block.split('compare.html')).toHaveLength(2);
   });
 
   it('appends at the end when the body has no Manual Testing section', () => {

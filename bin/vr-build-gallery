@@ -47,6 +47,7 @@ const ibl5Dir = resolve(repoRoot, 'ibl5');
 const { VR_MANIFEST } = await import(resolve(ibl5Dir, 'tests/e2e/vr-manifest.ts'));
 const { titleToModule } = await import(resolve(ibl5Dir, 'tests/e2e/vr-review-comment.ts'));
 const { triageCell, buildGalleryHtml, GATE_PIXEL_THRESHOLD, STRICT_PIXEL_THRESHOLD } = await import(resolve(ibl5Dir, 'tests/e2e/vr-gallery.ts'));
+const { buildCompareHtml, COMPARE_PAGE_FILE } = await import(resolve(ibl5Dir, 'tests/e2e/vr-compare-page.ts'));
 
 type Viewport = 'desktop' | 'mobile';
 type GalleryCell = { module: string; viewport: Viewport; title: string; verdict: string; isNew?: boolean; strict?: true };
@@ -285,6 +286,7 @@ for (const t of triaged) {
 // ── Write index.html (changed + new cells, anchored per cell) ────────────────
 const galleryHtml = buildGalleryHtml([...changedCells, ...newCells]);
 writeFileSync(join(outAbs, 'index.html'), galleryHtml);
+writeFileSync(join(outAbs, COMPARE_PAGE_FILE), buildCompareHtml());
 
 // ── Copy the Playwright HTML report verbatim (kept for the trace viewer) ─────
 const reportSrc = resolve(ibl5Dir, 'playwright-report');

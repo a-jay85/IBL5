@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { buildCompareHtml } from '../e2e/vr-compare-page';
 
 // Drives the real bin/vr-build-gallery as a subprocess (it runs top-level code
 // on import), so the gallery.json bytes and the stderr summary line are pinned
@@ -110,6 +111,15 @@ describe('bin/vr-build-gallery', () => {
     const res = run('');
     expect(res.status).toBe(0);
     expect(JSON.parse(readFileSync(json, 'utf-8')).comparerSelfTest).toBe('pass');
+  });
+
+  it('G5: writes compare.html beside index.html even for an empty gallery', () => {
+    writeCell('a', baseline);
+    writeCell('b', baseline);
+    const res = run();
+    expect(res.status).toBe(0);
+    expect(existsSync(join(out, 'compare.html'))).toBe(true);
+    expect(readFileSync(join(out, 'compare.html'), 'utf-8')).toBe(buildCompareHtml());
   });
 
   it('G1b: no actuals records zero rendered cells', () => {

@@ -334,11 +334,16 @@ describe('manual-row before/after', () => {
     expect(manualShotUrl(PAGES_URL, 'x', 'stack')).toBe(`${PAGES_URL}manual-rows/x.stack.png`);
   });
 
-  it('11e composed renders one side/stack <picture> instead of two images', () => {
+  it('11e composed renders one side/stack <picture> linked to itself, then one slider link', () => {
     const md = buildManualSection(
       [{ label: 'team-page', row: '23', status: 'ok', beforeStatus: 'ok', composed: true }],
       PAGES_URL
     );
+    // The composite is cropped and boxed, the slider is not, so tapping the picture
+    // opens the same picture and the slider gets its own labeled line.
+    const link = `[Open the before/after drag slider](${PAGES_URL}compare.html?shot=manual-rows%2Fteam-page)`;
+    expect(md.split(link)).toHaveLength(2);
+    expect(md.indexOf(link)).toBeGreaterThan(md.indexOf('</picture></a>'));
     expect(md).toContain(
       `<a href="${PAGES_URL}manual-rows/team-page.side.png">` +
         '<picture><source media="(min-width: 768px)" ' +
@@ -356,6 +361,23 @@ describe('manual-row before/after', () => {
       PAGES_URL
     );
     expect(md).toBe(PINNED_AFTER_ONLY);
+  });
+
+  it('11g an ok before without composites adds one slider link', () => {
+    const md = buildManualSection(
+      [{ label: 'team-page', row: '23', status: 'ok', beforeStatus: 'ok', composed: false }],
+      PAGES_URL
+    );
+    const link = `[Open the before/after drag slider](${PAGES_URL}compare.html?shot=manual-rows%2Fteam-page)`;
+    expect(md.split(link)).toHaveLength(2);
+  });
+
+  it('11h a failed before pass gets no slider link', () => {
+    const md = buildManualSection(
+      [{ label: 'team-page', row: '23', status: 'ok', beforeStatus: 'failed', composed: false }],
+      PAGES_URL
+    );
+    expect(md).not.toContain('compare.html');
   });
 });
 

@@ -1007,6 +1007,7 @@ main() {
         if [ "$SIM_RECAP_HOST_MODE" = actions ]; then
             local timeout_s="$SIM_RECAP_CLAUDE_TIMEOUT"
             case "$timeout_s" in ''|*[!0-9]*) timeout_s=1800 ;; esac
+            timeout_s=$((10#$timeout_s))
             now="$(date +%s)"
             if [ $((now - TICK_START + timeout_s + 120)) -gt "$ACTIONS_STEP_BUDGET" ]; then
                 if [ -n "${GITHUB_OUTPUT:-}" ]; then

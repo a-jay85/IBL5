@@ -98,6 +98,7 @@ launch_job() {
   stamp="$jdir/prburndown-$N.stamp"  # PR-keyed: survives the rm below, which only knows $STEM
   cool="${PRRA_COOLDOWN:-300}"
   case "$cool" in *[!0-9]*) echo "pr-refire-after-job: PRRA_COOLDOWN must be whole seconds (got '$cool'). Nothing started." >&2; exit 2 ;; esac
+  cool=$((10#$cool))
   if [ "$cool" -gt 0 ] && [ -e "$stamp" ]; then
     smt=$(stat -c %Y "$stamp" 2>/dev/null || stat -f %m "$stamp" 2>/dev/null || echo 0)
     age=$(( $(date +%s) - smt ))

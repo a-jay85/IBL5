@@ -144,6 +144,7 @@ JSB_BIN="${JSB_WATCH_BIN:-$SCRIPT_DIR}"
 PLANNOW_DIR="${JSB_WATCH_PLANNOW_DIR:-/tmp}"
 NOW="${JSB_WATCH_NOW:-$(date +%s)}"
 case "$NOW" in ''|*[!0-9]*) echo "jsb-parity-watch: JSB_WATCH_NOW must be epoch seconds" >&2; exit 2 ;; esac
+NOW=$((10#$NOW))
 CACHE_DIR="$HOME/.cache"
 FIRED_SHAS="$CACHE_DIR/jsb-parity-watch.fired-shas"
 STALLS="$CACHE_DIR/jsb-parity-stalls.txt"
@@ -705,7 +706,7 @@ route_verdict() {
         lf="$latest"
         label="${latest##*/}"; label="com.ibl5.${label%.log}"
     fi
-    age=$((NOW - fired))
+    age=$((NOW - 10#${fired:-0}))
     if [ -n "$slug" ] && route_fresh "$fired" "$AUTOMOUSE_DIR"/reports/*-done-"$slug".md; then
         done_fresh=1
         out=$(route_landing "$slug" "$fired" "$age")
@@ -819,6 +820,7 @@ route_foreign_hold() {
 route_adopt() {
     local row="$1" attempt="$2" slug="$3" lf="$4" label="$5" brief="$6" next
     case "$attempt" in ''|*[!0-9]*) attempt=0 ;; esac
+    attempt=$((10#$attempt))
     next=$((attempt + 1))
     [ "$next" -le "$ROUTE_MAX_ATTEMPTS" ] || next="$ROUTE_MAX_ATTEMPTS"
     if [ ! -f "$brief" ]; then log "adopt skipped for $row: brief ${brief:--} missing"; return 0; fi

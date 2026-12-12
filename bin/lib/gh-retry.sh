@@ -169,7 +169,7 @@ gh_retry_rl_sleep() {
   kind=$(gh_retry_rl_kind "$2") || return 1
   _gh_retry_rl_deadline || return 1
   now=$(date +%s)
-  left=$((IBL5_GH_RL_DEADLINE - now))
+  left=$((10#$IBL5_GH_RL_DEADLINE - now))
   if [ "$left" -le 0 ]; then
     _gh_retry_rl_note "$(printf 'gh-retry: rate limited (%s); no wait time left before the deadline' "$kind")"
     return 1

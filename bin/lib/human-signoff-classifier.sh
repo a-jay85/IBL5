@@ -497,6 +497,7 @@ hs_fetch_trigger_event() {
   local json title i
   case "$run_id" in ''|*[!0-9]*) printf 'unknown\t\n'; return 1 ;; esac
   case "$tries" in ''|*[!0-9]*) printf 'unknown\t\n'; return 1 ;; esac
+  tries=$((10#$tries))
   for ((i = 1; i <= tries; i++)); do
     if json=$("$fetch_run" "$run_id"); then
       printf '%s' "$json" | jq -e --arg p "$HS_TRIGGER_PATH" --arg s "$sha" '.path == $p and .event == "pull_request" and .head_sha == $s' > /dev/null || { printf 'unknown\t\n'; return 1; }

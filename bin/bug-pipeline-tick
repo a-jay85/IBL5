@@ -1721,6 +1721,7 @@ reconcile_pr_open_rows() {
 close_notice_text() {
     local n="$1" reason="${2:-}" url
     [[ "$n" =~ ^[0-9]+$ ]] || return 1
+    n=$((10#$n))
     url="https://github.com/${BUG_PIPELINE_ISSUE_REPO}/issues/$n"
     case "$reason" in
         COMPLETED)   printf 'completed\tThis bug report was closed as fixed. Thanks for reporting it! %s\n' "$url" ;;

@@ -857,6 +857,14 @@ jobs:
         run: |
           bin/test-check-loop-stdin-consumed-by-child
           bin/check-loop-stdin-consumed-by-child --stats
+      # octal-arithmetic: a value checked as digits only can still carry a leading
+      # zero, and bash arithmetic reads 010 as octal 8 and fails on 08
+      # (backlog#2043). The harness runs first so a broken matcher fails loudly.
+      - name: Check digit-validated values reach arithmetic as base 10
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-octal-arithmetic
+          bin/check-octal-arithmetic --stats
       # failure-path-send-dm: a script that defines send_dm sets a nonzero status
       # it later exits with, but sends no DM on that path (backlog#1642). Whole-tree
       # scan of bin/; the harness runs first so a broken parser fails loudly.

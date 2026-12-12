@@ -150,6 +150,7 @@ usage_episode_end() {
     rm -f "$f.end.$$"
     now=$(date +%s)
     case "$a" in ''|*[!0-9]*) a=$now ;; esac
+    a=$((10#$a))
     usage_log "$2 duration=$((now - a))"
     return 0
 }
@@ -199,7 +200,7 @@ usage_switch_active() {
     now="${1:-$(date +%s)}"
     read -r at rest < "$f" 2>/dev/null
     case "$at" in ''|*[!0-9]*) return 0 ;; esac
-    if [ "$now" -ge "$at" ] && [ $((now - at)) -lt "$USAGE_SWITCH_WINDOW" ]; then
+    if [ "$now" -ge "$at" ] && [ $((now - 10#$at)) -lt "$USAGE_SWITCH_WINDOW" ]; then
         printf '%s\n' "$at"
     fi
     return 0
@@ -215,7 +216,7 @@ _usage_switch_short_retry() {
     case "$at" in ''|*[!0-9]*) return 1 ;; esac
     case "$n" in ''|*[!0-9]*) n=0 ;; esac
     now=$(date +%s)
-    [ "$now" -ge "$at" ] && [ $((now - at)) -lt "$USAGE_SWITCH_WINDOW" ] || return 1
+    [ "$now" -ge "$at" ] && [ $((now - 10#$at)) -lt "$USAGE_SWITCH_WINDOW" ] || return 1
     [ "$sfp" = "-" ] || [ "$sfp" = "$fp" ] || return 1
     [ "$n" -lt "$USAGE_SWITCH_RETRY_MAX" ] || return 1
     case "$ra" in ''|*[!0-9]*) ra=0 ;; esac
@@ -236,7 +237,7 @@ usage_auth_dead() {
     read -r at reason < "$f" 2>/dev/null
     case "$at" in ''|*[!0-9]*) return 1 ;; esac
     now="${1:-$(date +%s)}"
-    [ $((now - at)) -lt "$USAGE_AUTH_DEAD_TTL" ] || return 1
+    [ $((now - 10#$at)) -lt "$USAGE_AUTH_DEAD_TTL" ] || return 1
     printf '%s\n' "${reason:-unknown}"
 }
 
@@ -286,6 +287,7 @@ _usage_fetch_backoff_arm() {
     local f="$1/fetch-backoff" ra="$2" bo s delay i now
     bo=$(_usage_fetch_backoff_read "$f"); s=${bo#* }
     case "${3:-}" in ''|*[!0-9]*) ;; *) [ "$3" -gt "$s" ] && s=$3 ;; esac
+    s=$((10#$s))
     case "$ra" in ''|*[!0-9]*) ra="" ;; esac
     [ -n "$ra" ] && [ "$ra" -eq 0 ] && ra=""
     if [ -n "$ra" ]; then
@@ -383,7 +385,7 @@ _usage_fetch_lock_acquire() {
     _usage_lock_hook fetch-busy
     { read -r at pid < "$lock/at"; } 2>/dev/null
     case "$at" in ''|*[!0-9]*) at=$now ;; esac
-    [ $((now - at)) -gt "$USAGE_FETCH_LOCK_STALE" ] || return 1
+    [ $((now - 10#$at)) -gt "$USAGE_FETCH_LOCK_STALE" ] || return 1
     _usage_lock_hook fetch-reclaim-stale
     # One reclaimer at a time. Without this, a peer's mv can take the lock this reclaim just made.
     if ! { mkdir "$mutex" 2>/dev/null && claim_file "$mutex/owner" printf '%s\n' "$$"; }; then

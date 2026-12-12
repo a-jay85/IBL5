@@ -338,9 +338,15 @@ route_case() {
 }
 
 # route_b <check-runs fixture> — route_case whose check-runs are a Part B fixture.
+# The promoter requires a PR meta checks run (workflow 103) on the master tip, so
+# route_b gives the origin master tip a green one.
 route_b() {
   route_case "b-$(basename "$1" .json)"
   cp "$1" "$ROUTE_DIR/checkruns.json"
+  local tip
+  if tip="$(git -C "$ORIGIN" rev-parse --verify -q refs/heads/master)"; then
+    set_runs 103 "$(wrun "$tip" 7103 completed success)"
+  fi
 }
 
 # wrun <sha> <id> <status> <conclusion|null> [attempt] — one workflow-run object.
@@ -561,10 +567,105 @@ route_b "$TMP/B-green.json"
 out="$(cd "$WORK" && GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
   "$PROMOTE" "$SHA_OLD" 2>&1)"; rc=$?
 after="$(prod_ref "$ORIGIN")"
+# The promoter judges the master tip (v3), which production already holds, so an
+# old event SHA now reads as already-current rather than superseded.
 expect     "superseded-no-push"             0 "$rc"
-expect_out "superseded-no-push-outcome"     "outcome=superseded" "$out"
+expect_out "superseded-no-push-outcome"     "outcome=already-current" "$out"
 if [ "$before" = "$after" ]; then h_pass "superseded-no-push-ref-unchanged"
 else h_fail "superseded-no-push-ref-unchanged"; fi
+
+# ---- superseded-prod-ahead-of-master ---- (production was hand-pushed to v3, a
+# child of the master tip v2 that master does not contain)
+mkrepo
+git -C "$WORK" commit -q --allow-empty -m "base" >/dev/null 2>&1
+git -C "$WORK" branch -M master >/dev/null 2>&1
+git -C "$WORK" push -q origin master:refs/heads/production >/dev/null 2>&1
+git -C "$WORK" commit -q --allow-empty -m "v2" >/dev/null 2>&1
+git -C "$WORK" push -q origin master:refs/heads/master >/dev/null 2>&1
+SHA="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" commit -q --allow-empty -m "v3 hand-pushed" >/dev/null 2>&1
+git -C "$WORK" push -q origin HEAD:refs/heads/production >/dev/null 2>&1
+git -C "$WORK" reset -q --hard "$SHA" >/dev/null 2>&1
+before="$(prod_ref "$ORIGIN")"
+route_b "$TMP/B-green.json"
+out="$(cd "$WORK" && GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
+  "$PROMOTE" "$SHA" 2>&1)"; rc=$?
+after="$(prod_ref "$ORIGIN")"
+expect     "superseded-prod-ahead-of-master"          0 "$rc"
+expect_out "superseded-prod-ahead-of-master-outcome"  "outcome=superseded" "$out"
+if [ "$before" = "$after" ]; then h_pass "superseded-prod-ahead-of-master-ref-unchanged"
+else h_fail "superseded-prod-ahead-of-master-ref-unchanged"; fi
+
+# ---- behind-tip-promotes-tip ---- (event SHA v2 is older than master tip v3)
+mkrepo
+git -C "$WORK" commit -q --allow-empty -m "base" >/dev/null 2>&1
+git -C "$WORK" branch -M master >/dev/null 2>&1
+git -C "$WORK" push -q origin master:refs/heads/master >/dev/null 2>&1
+git -C "$WORK" push -q origin master:refs/heads/production >/dev/null 2>&1
+git -C "$WORK" commit -q --allow-empty -m "v2" >/dev/null 2>&1
+SHA_OLD="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" commit -q --allow-empty -m "v3" >/dev/null 2>&1
+git -C "$WORK" push -q origin master >/dev/null 2>&1
+TIP="$(git -C "$WORK" rev-parse HEAD)"
+route_b "$TMP/B-green.json"
+out="$(cd "$WORK" && GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
+  "$PROMOTE" "$SHA_OLD" 2>&1)"; rc=$?
+expect     "behind-tip-promotes-tip"          0 "$rc"
+expect_out "behind-tip-promotes-tip-outcome"  "outcome=promoted" "$out"
+expect_out "behind-tip-emits-tip-sha"         "sha=$TIP" "$out"
+expect_out "behind-tip-logs-the-switch"       "judging the tip $TIP" "$out"
+prod_sha="$(prod_ref "$ORIGIN")"
+if [ "$prod_sha" = "$TIP" ]; then h_pass "behind-tip-promotes-tip-ref"
+else h_fail "behind-tip-promotes-tip-ref (got $prod_sha, want $TIP)"; fi
+if grep -qF -- "check-runs" "$ROUTE_DIR/calls" 2>/dev/null \
+   && ! grep -qF -- "$SHA_OLD/check-runs" "$ROUTE_DIR/calls"; then
+  h_pass "behind-tip-judges-tip-not-event-sha"
+else
+  h_fail "behind-tip-judges-tip-not-event-sha" "calls: $(cat "$ROUTE_DIR/calls" 2>/dev/null)"
+fi
+
+# ---- behind-tip-still-running ---- (tip v3 has a run in progress: no push)
+mkrepo
+git -C "$WORK" commit -q --allow-empty -m "base" >/dev/null 2>&1
+git -C "$WORK" branch -M master >/dev/null 2>&1
+git -C "$WORK" push -q origin master:refs/heads/master >/dev/null 2>&1
+git -C "$WORK" push -q origin master:refs/heads/production >/dev/null 2>&1
+git -C "$WORK" commit -q --allow-empty -m "v2" >/dev/null 2>&1
+SHA_OLD="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" commit -q --allow-empty -m "v3" >/dev/null 2>&1
+git -C "$WORK" push -q origin master >/dev/null 2>&1
+before="$(prod_ref "$ORIGIN")"
+route_b "$TMP/B-inprog.json"
+out="$(cd "$WORK" && GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
+  "$PROMOTE" "$SHA_OLD" 2>&1)"; rc=$?
+after="$(prod_ref "$ORIGIN")"
+expect     "behind-tip-still-running"          0 "$rc"
+expect_out "behind-tip-still-running-outcome"  "outcome=not-green" "$out"
+if [ "$before" = "$after" ]; then h_pass "behind-tip-still-running-ref-unchanged"
+else h_fail "behind-tip-still-running-ref-unchanged"; fi
+
+# ---- behind-tip-push-runs-not-started ---- (tip v3 has only foreign check-runs;
+# PR meta checks' newest run is on v2, so v3's own push runs have not started)
+mkrepo
+git -C "$WORK" commit -q --allow-empty -m "base" >/dev/null 2>&1
+git -C "$WORK" branch -M master >/dev/null 2>&1
+git -C "$WORK" push -q origin master:refs/heads/master >/dev/null 2>&1
+git -C "$WORK" push -q origin master:refs/heads/production >/dev/null 2>&1
+git -C "$WORK" commit -q --allow-empty -m "v2" >/dev/null 2>&1
+SHA_OLD="$(git -C "$WORK" rev-parse HEAD)"
+git -C "$WORK" commit -q --allow-empty -m "v3" >/dev/null 2>&1
+git -C "$WORK" push -q origin master >/dev/null 2>&1
+before="$(prod_ref "$ORIGIN")"
+route_b "$TMP/B-green.json"
+set_runs 103 "$(wrun "$SHA_OLD" 7104 completed success)"
+out="$(cd "$WORK" && GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
+  "$PROMOTE" "$SHA_OLD" 2>&1)"; rc=$?
+after="$(prod_ref "$ORIGIN")"
+expect     "behind-tip-push-runs-not-started"          0 "$rc"
+expect_out "behind-tip-push-runs-not-started-outcome"  "outcome=not-green" "$out"
+expect_out "behind-tip-push-runs-not-started-reason"   "has no run on" "$out"
+if [ "$before" = "$after" ]; then h_pass "behind-tip-push-runs-not-started-ref-unchanged"
+else h_fail "behind-tip-push-runs-not-started-ref-unchanged"; fi
 
 # ---- dry-run-writes-nothing ----
 mkrepo
@@ -632,12 +733,14 @@ mk_abc() {
 mk_abc
 route_case promote-range-red
 set_runs 101 "$(wrun "$PA" 9001 completed failure)"
+set_runs 103 "$(wrun "$PC" 9003 completed success)"
 before="$(prod_ref "$ORIGIN")"
 out="$(cd "$WORK" && GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
   "$PROMOTE" "$PC" 2>&1)"; rc=$?
 after="$(prod_ref "$ORIGIN")"
 expect     "promote-range-red-not-green"         0 "$rc"
 expect_out "promote-range-red-not-green-outcome" "outcome=not-green" "$out"
+expect_out "promote-range-red-not-green-reason"  "'Tests and Analysis' concluded failure" "$out"
 if [ "$before" = "$after" ]; then h_pass "promote-range-red-not-green-ref-unchanged"
 else h_fail "promote-range-red-not-green-ref-unchanged"; fi
 
@@ -646,6 +749,7 @@ else h_fail "promote-range-red-not-green-ref-unchanged"; fi
 mk_abc
 route_case promote-base-is-prod
 set_runs 101 "$(wrun "$PA" 9001 completed failure)"
+set_runs 103 "$(wrun "$PC" 9003 completed success)"
 git -C "$WORK" push -q -f origin "$PA:refs/heads/production" >/dev/null 2>&1
 out="$(cd "$WORK" && GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
   "$PROMOTE" "$PC" 2>&1)"; rc=$?
@@ -660,10 +764,12 @@ else h_fail "promote-base-is-production-ref (got $prod_sha, want $PC)"; fi
 mk_abc
 route_case promote-gating-empty
 set_runs 101 "$(wrun "$PA" 9001 completed failure)"
+set_runs 103 "$(wrun "$PC" 9003 completed success)"
 out="$(cd "$WORK" && GATING_WORKFLOWS='' GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
   "$PROMOTE" "$PC" 2>&1)"; rc=$?
 expect     "promote-gating-empty-env-still-judged"         0 "$rc"
 expect_out "promote-gating-empty-env-still-judged-outcome" "outcome=not-green" "$out"
+expect_out "promote-gating-empty-env-still-judged-reason"  "'Tests and Analysis' concluded failure" "$out"
 
 # ============================================================
 # Part R — promote callers ignore recheck by exact name
@@ -799,6 +905,24 @@ set_runs 101 "$(wrun "$R_B" 9003 completed cancelled)" "$(wrun "$R_A" 9002 compl
 c_run
 expect     "range-newest-cancelled-refuses"       1 "$c_rc"
 expect_out "range-newest-cancelled-refuses-names" "concluded cancelled on ${R_B:0:11}" "$c_err"
+
+# range-tip-workflow-missing-on-tip-waits: PR meta checks' newest run is on B, not C
+route_case range-tip-missing
+set_runs 103 "$(wrun "$R_B" 9301 completed success)"
+c_run GATING_TIP_WORKFLOWS="PR meta checks"
+expect     "range-tip-workflow-missing-on-tip-waits"       1 "$c_rc"
+expect_out "range-tip-workflow-missing-on-tip-names"       "gating workflow 'PR meta checks' runs on every master push but has no run on ${R_C:0:11} yet" "$c_err"
+
+# range-tip-workflow-no-run-waits: no PR meta checks run anywhere in the range
+route_case range-tip-none
+c_run GATING_TIP_WORKFLOWS="PR meta checks"
+expect     "range-tip-workflow-no-run-waits"               1 "$c_rc"
+
+# range-tip-workflow-on-tip-passes
+route_case range-tip-present
+set_runs 103 "$(wrun "$R_C" 9302 completed success)"
+c_run GATING_TIP_WORKFLOWS="PR meta checks"
+expect     "range-tip-workflow-on-tip-passes"              0 "$c_rc"
 
 # range-newest-running-waits
 route_case range-newest-running

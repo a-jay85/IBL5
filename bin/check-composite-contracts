@@ -25,7 +25,10 @@
 #                   whose push trigger fires on master, so no master SHA waits on a
 #                   workflow the promoter never hears finish.
 #                   P12: the promoter passes GATING_RANGE_BASE="$PROD_SHA" and the full
-#                   three-workflow gating list, and the workflow sets neither.
+#                   three-workflow gating list, and the workflow sets neither. Each
+#                   gating name must be the top-level name: of exactly one workflow
+#                   file (zero means a rename, two make check-master-ci-green pick
+#                   one arbitrarily).
 #   required PR workflows (R1): tests.yml, e2e-tests.yml, human-signoff-trigger.yml,
 #                   pr-meta-checks.yml and mutation.yml must keep a block-style
 #                   `on: pull_request:` trigger with no `paths:` or
@@ -335,6 +338,30 @@ else
     _p12_bad='GATING_WORKFLOWS default naming all three gating workflows absent from the promoter'
   elif grep -qE '^[[:space:]]*GATING_(WORKFLOWS|RANGE_BASE):' "$pp_file"; then
     _p12_bad="$pp_file sets GATING_WORKFLOWS or GATING_RANGE_BASE"
+  else
+    # Each name in the promoter's default must be some workflow's top-level name:
+    # (same reader as P11). A renamed workflow makes check-master-ci-green exit 2
+    # on every promotion, which the promoter swallows as not-green.
+    _p12_names="$(sed -nE 's/.*GATING_WORKFLOWS="\$\{GATING_WORKFLOWS:-([^}]*)\}".*/\1/p' "$PROMOTE_SCRIPT" | head -n 1)"
+    _p12_have="$(for _wf in "$WORKFLOWS"/*.yml "$WORKFLOWS"/*.yaml; do
+      [ -f "$_wf" ] || continue
+      awk '
+        { sub(/\r$/, "") }
+        /^name:/ { v=$0; sub(/^name:[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v); gsub(/["'"'"']/, "", v); sub(/[[:space:]]+$/, "", v); print v; exit }
+      ' "$_wf"
+    done)"
+    IFS=',' read -ra _p12_arr <<< "$_p12_names"
+    for _p12_n in "${_p12_arr[@]}"; do
+      [ -n "$_p12_n" ] || continue
+      _p12_cnt="$(grep -cxF -- "$_p12_n" <<< "$_p12_have" || true)"
+      if [ "$_p12_cnt" -eq 0 ]; then
+        _p12_bad="gating workflow '$_p12_n' named in the promoter matches no workflow name: line in $WORKFLOWS (renamed?)"
+        break
+      elif [ "$_p12_cnt" -gt 1 ]; then
+        _p12_bad="gating workflow '$_p12_n' is the name: of $_p12_cnt workflow files in $WORKFLOWS; check-master-ci-green would judge an arbitrary one"
+        break
+      fi
+    done
   fi
   if [ -n "$_p12_bad" ]; then
     echo "composite-contracts: promote-to-production (P12) — $_p12_bad; promotion must judge production..SHA on all three gating workflows" >&2

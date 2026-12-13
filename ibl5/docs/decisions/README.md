@@ -1,6 +1,8 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
 last_verified: 2026-12-14
+last_verified: 2026-12-12
+last_verified: 2026-12-13
 ---
 
 # IBL5 Architecture Decision Records

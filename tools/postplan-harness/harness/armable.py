@@ -126,19 +126,26 @@ DESTRUCTIVE_SQL = re.compile(
 _UP_SQL_MIGRATION_RE = re.compile(r"^ibl5/migrations/(?!.*\.down\.sql$).*\.sql$")
 
 
-def manual_testing_clearance(body: str, changed_files: Sequence[str] = ()) -> str:
-    """CLEARED / HELD / UNKNOWN from the rendered Manual Testing section, ticked rows ignored.
+def manual_testing_state(body: str, changed_files: Sequence[str] = ()) -> tuple[str, bool]:
+    """(clearance, render_failed) from one render of the body.
 
-    `manual_html` renders the body with GitHub and reads every Manual Testing window
-    in the HTML. Any open box holds; the `No manual testing needed` sentinel clears,
-    subject to the tail clause when `changed_files` is non-empty. A failed render is
-    HELD, never UNKNOWN, so runner Phase 6 never writes a sentinel over a body it
-    could not read. `manual_testing_verdict` adds the ticked-row clear.
+    The clearance is CLEARED / HELD / UNKNOWN from the rendered Manual Testing section,
+    ticked rows ignored. `manual_html` renders the body with GitHub and reads every
+    Manual Testing window in the HTML. Any open box holds; the `No manual testing
+    needed` sentinel clears, subject to the tail clause when `changed_files` is
+    non-empty. A failed render is HELD, never UNKNOWN. Runner Phase 6 reads
+    `render_failed` so it can still write the plan's rows into a body that has no
+    Manual Testing heading. `manual_testing_verdict` adds the ticked-row clear.
     """
     inp = manual_html.inputs_for(body)
     no_ticks = dataclasses.replace(inp, ticked_rows=0,
                                    sections=tuple((0, sentinel) for _, sentinel in inp.sections))
-    return manual_html.verdict(no_ticks, changed_files)[0]
+    return manual_html.verdict(no_ticks, changed_files)[0], not inp.render_ok
+
+
+def manual_testing_clearance(body: str, changed_files: Sequence[str] = ()) -> str:
+    """CLEARED / HELD / UNKNOWN; see `manual_testing_state`."""
+    return manual_testing_state(body, changed_files)[0]
 
 
 def meta_checks_flag_path(branch: str, tmp_dir: str = "/tmp") -> str:

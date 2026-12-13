@@ -107,10 +107,16 @@ func roundPastHalf(x float64) int32 {
 }
 
 // fieldGoalRating is the player's r_fgp rating (+0x54C): his real-life two-point
-// percentage through roundPastHalf. JSB works it out again from the makes and
-// attempts (FUN_0043bc50 for one player, FUN_004cb7a0 for all of them), so an
-// injury that cut his line (FUN_0057e1f0) moves it. The .plr keeps the rating
-// from before the injury. A player with no two-point attempts keeps the .plr's.
+// percentage through roundPastHalf. JSB works it out from the makes and attempts
+// (FUN_0043bc50 for one player, FUN_004cb7a0 for all of them). Their callers are
+// the league load (FUN_004385f0), the engine object's setup (FUN_004cdb20 runs
+// FUN_004cb7a0), the off-season age step (FUN_00594ba0), development
+// (FUN_005a1e10) and a few screens. None of them is on the per-day sim path, so
+// r_fgp is not worked out again mid-session. An injury stat cut (FUN_0057e1f0)
+// leaves it at its load-time value until the league is loaded again: on
+// rec-20261212-1303 day 118, PID 3278 plays at 57 from his pre-cut line 429/752,
+// and 56 from the cut line 418/748 breaks game 2. A player with no two-point
+// attempts keeps the .plr's.
 func fieldGoalRating(p PlrPlayer) int {
 	attempts := p.RealLifeFGA - p.RealLife3GA
 	if attempts <= 0 {

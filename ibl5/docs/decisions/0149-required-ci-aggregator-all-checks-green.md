@@ -1,6 +1,6 @@
 ---
 description: A required aggregator blocks auto-merge on any red check on the PR head; the 2026-10-21 addendum replaces the polling All checks green job with the All checks settled commit status. Condition (15) demotes to a warning only while protection lists the aggregator. A 2026-10-22 addendum retries the settle job's API reads and closes an empty-body fail-open. A second 2026-10-22 addendum lets a frozen run whose latest-attempt jobs all finished green settle after a 600 s grace, and a 15-minute cron sweep re-dispatches stale pending statuses.
-last_verified: 2026-11-02
+last_verified: 2026-12-12
 owner: ajaynicolas
 ---
 
@@ -263,3 +263,24 @@ The job stays fail-closed. An exhausted read still exits 2 and writes no status.
 **Evidence.** A scan on 2026-11-02 of the 30 most recently updated PR heads found zero check-runs with `status != completed` and a non-null conclusion, so the shape is rare and transient; the old and new verdict pipelines agree on every real head and differ only on the synthetic stuck fixtures. Cases K1-K12 and P42-P50 in `bin/test-ci-checks-green` pin the rule.
 
 **Rejected.** Changing `ccg_pending` itself (it would silently widen four callers, two of them deploy gates). A new grace flag (the stuck window and the ghost window describe the same frozen-API condition, and `bin/check-composite-contracts` A7 already pins the sweep interval against `GHOST_GRACE`). Settling on conclusion alone without the age test (a check-run can legitimately carry a conclusion for a few seconds before the status flips).
+
+## Addendum 2026-12-11: master-red brake
+
+**Decision.** `bin/settle-pr-status` holds a would-be `success` as `pending` with `MASTER-RED: master is red at <sha7>` while master is red. The switch is the repo variable `MASTER_RED_BRAKE`, passed to each caller in env. Only the exact value `1` turns it on. It ships off.
+
+**Red rule.** The settle reads the newest master push run of `tests.yml`, `e2e-tests.yml` and `pr-meta-checks.yml`. Master is red when one of them is `completed`, `failure`, and on run attempt 2 or later. A cancelled or in-progress run is unknown and does not count. The read never falls back to older runs.
+
+**Fail open.** When a read fails or does not parse, the settle logs `::warning::MASTER-RED: master state unreadable (<file>)` and posts as if the switch were off. A GitHub API fault must not freeze every merge.
+
+**Exemption.** A PR with the `hotfix` label skips this hold and nothing else. The owner, or the interactive session that opens the fix-forward PR, adds the label with `gh pr edit <N> --add-label hotfix`. The headless alert-fix fixer cannot add it. Only collaborators can add labels. Labeling re-settles the PR at once (`.github/workflows/hotfix-dispatch.yml`).
+
+**Flip event.** The 15-minute sweep (`all-checks-settled-sweep.yml`) reads master once per pass. It re-dispatches unlabeled `success` PRs when master turns red, and `MASTER-RED:` holds when master clears or the switch goes off.
+
+**Contract.** `bin/check-composite-contracts` A4c requires every workflow step that runs `bin/settle-pr-status` to pass `MASTER_RED_BRAKE` from `vars`, in a job with an `actions` grant.
+
+**Known limit.** `bin/merge-line-select` passes over `REVIEW-WAIT:` and `REVIEW-HOLD:` heads and does not know `MASTER-RED:`. A held PR can stay at the head of the merge line while master is red. Armed `hotfix` PRs still sort ahead of it. This change leaves the selector as it was.
+
+**Before switching on.** Two handoffs stay open.
+
+- `tools/postplan-harness/harness/ciwatch.py` knows only the review wait prefixes, so a post-plan watch on a `MASTER-RED:` PR runs to its timeout. Add the `MASTER-RED: ` prefix beside `REVIEW_WAIT_PREFIX` in `tools/postplan-harness/harness/review_done.py`. Sibling plan `strict-agnostic-tooling` owns this, along with the untraced question of whether `bin/pr-cycle-tick` relaunches after that timeout.
+- The master-red alert text should name the brake and the `hotfix` label. Sibling plan `master-red-rerun-then-alert` owns that text.

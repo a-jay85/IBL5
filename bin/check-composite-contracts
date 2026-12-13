@@ -54,7 +54,7 @@
 #                   E2E Tests check: L1 e2e-tests.yml on: lists no labeled or
 #                   unlabeled type; L2 update-baselines.yml names no job or workflow
 #                   E2E Tests or Visual Regression.
-#   all-checks-settled: seven invariants (A1-A7) that keep the event-driven
+#   all-checks-settled: eight invariants (A1-A7 and A4c) that keep the event-driven
 #                   aggregator `All checks settled` (ADR-0149 addendum) safe and
 #                   complete: A1 only workflow_run (completed) and workflow_dispatch
 #                   (pr_number) start it, no pull_request trigger, no head-branch
@@ -63,7 +63,9 @@
 #                   no job named after it; A3 never waits (no --wait, timeout <= 10,
 #                   cancel-in-progress keyed on the PR, exact job if:); A4 only
 #                   statuses: write plus the actions: write dispatch grant, no ${{ }} inside run:, a master checkout
-#                   without persisted credentials, event fields only via env; A5 the
+#                   without persisted credentials, event fields only via env; A4c every
+#                   settle-pr-status caller gets MASTER_RED_BRAKE from vars and an
+#                   actions grant (ADR-0149 addendum 2026-12-11); A5 the
 #                   four ADR-0149 anchors, and no leftover `All checks green`
 #                   ignore token now that all-checks-green.yml is retired; A6 workflow_run.workflows
 #                   equals every PR-triggered workflow name; A7 the schedule-only
@@ -1255,6 +1257,40 @@ else
     fail=1
   else
     echo "composite-contracts: human-signoff.yml post-status grants issues: read (A4b)"
+  fi
+
+  # A4c: every workflow step that runs the settle script passes it the brake switch from
+  # the repo variable, and its job can read workflow runs. One writer without the switch
+  # would post success over a MASTER-RED hold.
+  _a4c_bad=""
+  for wf in "$WORKFLOWS"/*.yml; do
+    _a4c_calls="$(grep -cE '^[[:space:]]*(run:[[:space:]]*)?(if[[:space:]]+![[:space:]]+)?bin/settle-pr-status[[:space:]]' "$wf" || true)"
+    [ "$_a4c_calls" != 0 ] || continue
+    _a4c_envs="$(grep -cE '^[[:space:]]+MASTER_RED_BRAKE:[[:space:]]*\$\{\{ vars\.MASTER_RED_BRAKE \}\}[[:space:]]*$' "$wf" || true)"
+    # The grant comes from the calling job's own permissions block, else the top-level one.
+    _a4c_grant=ok
+    awk '
+      function flush() { if (call && !(own ? jobgrant : topgrant)) bad = 1; call = 0; own = 0; jobgrant = 0; inperm = 0 }
+      /^jobs:/ { injobs = 1; next }
+      !injobs && /^permissions:/ { top = 1; next }
+      !injobs && top && /^[^ #]/ { top = 0 }
+      !injobs && top && /^  actions:[[:space:]]*(read|write)/ { topgrant = 1 }
+      injobs && /^  [A-Za-z0-9_-]+:/ { flush(); next }
+      injobs && /^    permissions:/ { own = 1; inperm = 1; next }
+      injobs && inperm && /^    [^ #]/ { inperm = 0 }
+      injobs && inperm && /^      actions:[[:space:]]*(read|write)/ { jobgrant = 1 }
+      injobs && /^[[:space:]]*(run:[[:space:]]*)?(if[[:space:]]+![[:space:]]+)?bin\/settle-pr-status[[:space:]]/ { call = 1 }
+      END { flush(); exit bad }
+    ' "$wf" || _a4c_grant=missing
+    if [ "$_a4c_envs" != "$_a4c_calls" ] || [ "$_a4c_grant" != ok ]; then
+      _a4c_bad="A4c: $wf runs bin/settle-pr-status without MASTER_RED_BRAKE from vars or an actions grant"
+    fi
+  done
+  if [ -n "$_a4c_bad" ]; then
+    echo "composite-contracts: all-checks-settled (A4c) — $_a4c_bad" >&2
+    fail=1
+  else
+    echo "composite-contracts: every settle-pr-status caller passes MASTER_RED_BRAKE and can read workflow runs (A4c)"
   fi
 
   # A5: verdict inputs. The anchors are the four ADR-0149 contexts. The legacy

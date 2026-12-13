@@ -180,8 +180,9 @@ expect_silent near_miss_tailwind
 step near_miss_procsub '' "while read l; do :; done < <(ls $P $TL -3)"
 expect_silent near_miss_procsub
 
-wf defaults_mapping 'defaults:' '  run:' '    shell: bash' 'jobs:' '  build:' '    steps:' \
-    '      - run: echo hi'
+# A defaults.run mapping holds keys, not a script, so a pipe in a value is not scanned.
+wf defaults_mapping 'defaults:' '  run:' "    working-directory: make $P $TL -5" 'jobs:' '  build:' \
+    '    steps:' '      - run: echo hi'
 expect_silent defaults_mapping
 
 # A command substitution inside double quotes is code, so its pipe still counts.

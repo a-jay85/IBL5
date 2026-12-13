@@ -102,7 +102,7 @@ def main() -> int:
         ("3. Faithful functional contract reconstructed before compiling",
          "PASS — 11-phase contract rebuilt from the skill sources + 323 traces; ports are line-level (regexes, thresholds, condition semantics)."),
         ("4. Judgment/procedure boundary is defensible",
-         "PASS — code owns sequencing/classification/arming/gating; 8 named bounded calls own judgment; LLM safety verdict is add-only."),
+         "PASS — code owns sequencing/classification/arming/gating; 8 named bounded calls own judgment; the safety verdict was removed from the harness on 2026-12-13, and results.json keeps its rows from the recorded run."),
         ("5. Isolated implementation runs end-to-end",
          f"PASS — ./run demo ($0, offline), ./run replay (live), 27/27 tests."),
         ("6. Replayed against real historical scenarios",
@@ -214,7 +214,7 @@ edits are irreducible); interactive local-command sessions (heterogeneous, not o
 <h2>5. What was compiled away (and what was kept)</h2>
 <p>Kept as LLM calls because they are irreducible judgment: what the change <i>means</i> (PR copy),
 whether code is <i>wrong</i> (review/security), how much to <i>trust</i> a finding (scoring), whether a
-change needs <i>human eyes</i> (safety verdict, add-only), what a run <i>taught</i> (retrospective).
+change needs <i>human eyes</i> (the safety verdict, removed from the harness on 2026-12-13; results.json keeps its rows from the recorded run), what a run <i>taught</i> (retrospective).
 Everything with a checkable answer became code. The riskiest translation — the twelve ported arming conditions (numbered 1–12; the skill's condition (11), unresolved review-thread findings, stays skill-only — the harness's 11 is master's plan-slug-drift hold) —
 is property-tested per condition and fail-closed on indeterminate inputs.</p>
 

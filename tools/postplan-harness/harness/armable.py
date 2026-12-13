@@ -381,8 +381,7 @@ def parity_fallback_detail(inp) -> str:
 
 def deterministic_safety_holds(cls: Classification, title: str, *,
                                merge_danger_state: str = "MISSING") -> list[str]:
-    """Condition (9)'s enumerable hold-triggers. The bounded LLM verdict (when
-    enabled) can only APPEND to this list.
+    """Condition (9)'s enumerable hold-triggers. These are the only condition (9) holds; no LLM call adds to them.
 
     Scans the comment-stripped added lines of up .sql migrations only, so schema-dump, doc and
     code text, SQL comments and down files never hold here. When merge_danger_state is TWO-WAY,

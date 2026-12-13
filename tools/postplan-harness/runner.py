@@ -7,8 +7,7 @@ findings via bin/lib/pr-armable.sh, (12) retired with the Phase 5.5 review, (13)
 plan-slug-drift hold, (14) the conflict-resolved flag, (15) already-red CI checks), the Phase 5.5 sticky verdict comment, the review-owed decision that follows it,
 CI-watch interpretation, terminal states,
 side-effect gating, and the audit log. Bounded LLM calls own: PR copy, review/security
-judgment, finding scoring, plan-blind manual-step classification, and the add-only
-safety verdict.
+judgment, finding scoring, and plan-blind manual-step classification.
 
 Modes:
   replay           — point-in-time fixture from a historical trace; gh mutations

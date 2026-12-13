@@ -23,7 +23,7 @@ Without `--live`, every would-be side effect remains a typed intent record.
 | Phase 3 diff classification (all flags) | `review-agent-a/b/d`: code review judgment (sonnet) |
 | Phase 5 verify aggregation | `security-audit` (sonnet) for security judgment |
 | Phase 5.0 plan→test/file conformance | `score-findings`: rubric confidence scoring (haiku) |
-| All twenty arming conditions (numbered 1-22 with 12 and 21 retired, matching the `# condition (N)` comments in armable.py): 1 manual-testing clearance, 2 review finding >= 80, 3 unresolved MISSING items, 4 Phase 5 verify, 5 golden-snapshot headless, 6 depends-on merge order, 7 plan auto-merge hold, 8 feat commit-type floor, 9 PR-time safety verdict, 10 pipeline-authored floor, 11 unresolved review threads, 13 plan-slug drift, 14 conflict auto-resolved, 15 red CI check, 16 meta-checks, 17 gate backtest, 18 merge danger, 19 executable mutations, 20 removed guards, 22 outcome verdict. The harness is the only arming authority; no other engine exists (ADR-0284). | `safety-verdict`: condition (9), **add-only** holds (haiku) |
+| All twenty arming conditions (numbered 1-22 with 12 and 21 retired, matching the `# condition (N)` comments in armable.py): 1 manual-testing clearance, 2 review finding >= 80, 3 unresolved MISSING items, 4 Phase 5 verify, 5 golden-snapshot headless, 6 depends-on merge order, 7 plan auto-merge hold, 8 feat commit-type floor, 9 PR-time safety holds (deterministic), 10 pipeline-authored floor, 11 unresolved review threads, 13 plan-slug drift, 14 conflict auto-resolved, 15 red CI check, 16 meta-checks, 17 gate backtest, 18 merge danger, 19 executable mutations, 20 removed guards, 22 outcome verdict. The harness is the only arming authority; no other engine exists (ADR-0284). | none: condition (9) runs no LLM call (`deterministic_safety_holds` in `harness/armable.py`) |
 | CI-watch interpretation | `manual-classify`: plan-blind manual-step triage (haiku) |
 | Side-effect gating + audit log | (code only, no LLM call) |
 
@@ -118,8 +118,7 @@ intent log, without touching GitHub.
   explicit remote is injected. `LiveGh` (live mode) can only reach the seven
   fixed mutation commands its methods construct, and audits each execution.
 - **Fail-closed arming.** Indeterminate inputs (UNKNOWN dep state, missing
-  clearance section, degraded fixtures) block arming; the LLM safety verdict
-  can only ADD holds, never release one.
+  clearance section, degraded fixtures) block arming.
 - **Human gates preserved.** `feat:` floor, `auto_merge: false`, golden-file
   and manual-testing holds all land in `SHIPPED_HELD`. Those are exactly the PRs a
   human had to merge before.
@@ -287,8 +286,7 @@ loop per tree. The next cycle on that tree runs the full path, review included.
 parseable JSON or fails its schema. The re-ask sends the original prompt, which
 already holds the JSON schema text, plus the parse error. A second failure raises
 `llm-invalid-output`; the run ends FAILED with exit 1 and `bin/post-plan-now`
-posts the failure comment, sends the crash DM and stops. The re-ask never substitutes a default value, so an
-invalid safety verdict can never pass as `{"holds": []}`.
+posts the failure comment, sends the crash DM and stops. Every bounded LLM call follows one rule: a reply that fails its purpose's validator twice raises `llm-invalid-output`, and no purpose ever falls back to a default value.
 
 When the last reply is a short message (under 400 characters) that says
 `Failed to authenticate` or `OAuth session expired`, the call raises

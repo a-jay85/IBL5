@@ -253,10 +253,11 @@ test_snap_dir_inside_git_worktree_rejected() {
     out="$(SNAP_DIR="$git_snaps" PHASE_OVERRIDE="Playoffs" SEASON_OVERRIDE="2025" \
         DUMPER="$GOOD_STUB" "$CAPTURE" 2>&1)" || rc="$?"
 
-    if [ "$rc" -ne 0 ]; then
-        ok "test_snap_dir_inside_git_worktree_rejected — exits 1"
+    # Matrix row 2: the refusal's exit (bin/phase-snapshot-capture:51 at plan time) is 1.
+    if [ "$rc" -eq 1 ]; then
+        ok "test_snap_dir_inside_git_worktree_rejected — exits 1 (bin/phase-snapshot-capture:51)"
     else
-        fail "test_snap_dir_inside_git_worktree_rejected" "expected non-zero exit, got 0"
+        fail "test_snap_dir_inside_git_worktree_rejected" "expected exit 1 (bin/phase-snapshot-capture:51), got $rc"
     fi
     if grep -qF 'inside a git work tree' <<< "$out"; then
         ok "test_snap_dir_inside_git_worktree_rejected — informative error message"

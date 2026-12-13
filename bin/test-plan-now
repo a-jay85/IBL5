@@ -2414,9 +2414,12 @@ want    "G-5 not first: names the rule"     "$RES_OUT" "--resume-paused must be 
 c=case_dry_run_fresh_defers_argv_save
 gate_reset
 plans_reset
+DFA_RC=0
 DFA_DRY=$(PLAN_NOW_DRY_RUN=1 PLAN_NOW_CLAUDE="$STUB" PLAN_NOW_PLANS_DIR="$PLANS" \
     PLAN_NOW_DISCORD_DM="$DM_STUB" PLAN_NOW_AUTOMOUSE_QUEUE="$QUEUE_STUB" \
-    "$PLAN_NOW" --no-dm "$PROMPT" 2>&1)
+    "$PLAN_NOW" --no-dm "$PROMPT" 2>&1) || DFA_RC=$?
+# Matrix row 1: the dry-run exit block (bin/plan-now:1328 at plan time) exits 0.
+[ "$DFA_RC" = 0 ] && ok "$c: the dry run exits 0 (bin/plan-now:1328)" || fail "$c: dry run rc $DFA_RC, want 0 (bin/plan-now:1328)"
 DFA_RUNNER=$(printf '%s\n' "$DFA_DRY" | sed -n 's/^  runner: //p')
 DFA_SID=$(sed -n 's/^SESSION_ID=//p' "$DFA_RUNNER")
 DFA_TS=$(sed -n 's/^TS=//p' "$DFA_RUNNER")

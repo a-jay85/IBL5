@@ -788,9 +788,11 @@ expect_clearance "(1) char: empty section → HELD" "HELD" \
     "$(printf '## Manual Testing\n\n## Notes\nx\n')"
 expect_clearance "(1) char: bare ticked bullets, no bold id → HELD" "HELD" \
     "$(printf '## Manual Testing\n\n- [x] ran bin/test-foo\n- [x] checked the log\n')"
-expect_clearance "(1) char: uppercase [X] row → HELD" "HELD" \
+# Accepted flips (tests/test_manual_html.py _ACCEPTED_FLIPS): GitHub renders an upper-X
+# box and an indented row as ticked list items, and a fenced "- [ ]" as code, not a box.
+expect_clearance "(1) char: uppercase [X] row → CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\n- [X] **Row 1** — run bin/test-foo\n')"
-expect_clearance "(1) char: indented ticked row → HELD" "HELD" \
+expect_clearance "(1) char: indented ticked row → CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\n  - [x] **Row 1** — run bin/test-foo\n')"
 expect_clearance "(1) char: unclosed bold id → HELD" "HELD" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1 — run bin/test-foo\n')"
@@ -798,7 +800,8 @@ expect_clearance "(1) char: ticked row + bare unchecked box → HELD" "HELD" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] eyeball the page\n')"
 expect_clearance "(1) char: ticked row + nested unchecked sub-box → HELD" "HELD" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n  - [ ] sub-step\n')"
-expect_clearance "(1) char: ticked row + fenced unchecked box → HELD" "HELD" \
+# Accepted flip: GitHub renders the fenced "- [ ]" as code, so no open box exists.
+expect_clearance "(1) char: ticked row + fenced unchecked box → CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [ ] **Row 2** — example\n```\n')"
 expect_clearance "(1) char: fenced-only ticked row → HELD" "HELD" \
     "$(printf '## Manual Testing\n\n```\n- [x] **Row 1** — example\n```\n')"

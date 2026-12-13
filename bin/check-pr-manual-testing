@@ -137,7 +137,7 @@ fi
 # Well-formed case 2: checkbox rows, ticked or open (real manual testing).
 # The predicate holds on any open box and clears when a harness-shaped row is
 # ticked (backlog#2332).
-if [[ "${mt_boxes:-0}" -gt 0 ]]; then
+if (( ${mt_boxes:-0} + ${mt_open:-0} > 0 )); then
     echo "check-pr-manual-testing: checkbox rows present — section is well-formed ($LABEL)"
     exit 0
 fi

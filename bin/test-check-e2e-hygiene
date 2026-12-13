@@ -5,7 +5,7 @@
 #
 # Pins every verdict the gate emits: each blocking pattern, the with-else and
 # inline-allow suppressions, the file-level allowlist, the comma-fallback
-# locator ban and its [attr,...] and (...) exclusions, the count-no-retry matcher (single-line, multi-line, .soft, CRLF, allow, poll and comment exclusions), the full vs --pr file set, and the
+# locator ban and its [attr,...] and (...) exclusions, the response-less wait bans (shapes A, B, C) with their near-miss passes, the count-no-retry matcher (single-line, multi-line, .soft, CRLF, allow, poll and comment exclusions), the full vs --pr file set, and the
 # argument handling (unknown arg,
 # --help, --help outside git). The --pr base-ref seam (unset / empty / base /
 # head / bogus) is covered by bin/test-check-phpunit-hygiene and not repeated.
@@ -419,6 +419,165 @@ if [ "$rc" -eq 1 ] && ! grep -qE -- 'does not resolve' <<< "$out"; then
 else
     failcase "base-flag-ignored-in-full-mode — exit $rc"
     printf '%s\n' "$out" | sed 's/^/    /'
+fi
+
+# --- Response-less waits: failing shapes, then near-miss passes ---
+# Shapes reconstructed from the PR #3494 intermediate commits.
+read -r -d '' FX <<'TS' || true
+test('tabs', async ({ page }) => {
+  for (const tab of tabs) {
+    await page.locator(tab.trigger).first().click();
+    await page.locator(tab.swapTarget).first().waitFor({ state: 'visible' });
+  }
+});
+TS
+run_case wait-shape-a-click-then-visible 1 '\[click-then-visible-wait\] ibl5/tests/e2e/a\.spec\.ts:4:' \
+    ibl5/tests/e2e/a.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+async function toggle(page) {
+  await toggleBtn.click();
+  await page.waitForLoadState('load');
+}
+TS
+run_case wait-shape-b-load-after-click 1 '\[load-after-click\] ibl5/tests/e2e/b1\.spec\.ts:3:' \
+    ibl5/tests/e2e/b1.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+test('submit', async ({ page }) => {
+  await Promise.all([
+    page.waitForURL(/DepthChartEntry/),
+    page.getByRole('button', { name: 'Submit' }).click(),
+  ]);
+  await page.waitForLoadState('load');
+});
+TS
+run_case wait-shape-b-prg-waitforurl-then-load 1 '\[load-after-click\] ibl5/tests/e2e/b2\.spec\.ts:6:' \
+    ibl5/tests/e2e/b2.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+export async function run(page) {
+  await Promise.all([
+    page.waitForLoadState('load'),
+    page.getByRole('button', { name: 'Go' }).click(),
+  ]);
+}
+TS
+run_case wait-shape-b-load-raced-with-click 1 '\[load-raced-with-click\] ibl5/tests/e2e/helpers/u\.ts:3:' \
+    ibl5/tests/e2e/helpers/u.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+async function swap(page, select) {
+  await Promise.all([page.waitForResponse((r) => r.url().includes('op=api') && r.status() === 200), select.selectOption('x')]);
+}
+TS
+run_case wait-shape-c-single-line 1 '\[unscoped-op-api-wait\] ibl5/tests/e2e/c1\.spec\.ts:2:' \
+    ibl5/tests/e2e/c1.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+test('tab', async ({ page }) => {
+  const resp = page.waitForResponse(
+    (r) =>
+      r.url().includes('op=api') &&
+      r.request().method() === 'GET' &&
+      r.status() === 200,
+  );
+  await tab.click();
+  await resp;
+});
+TS
+run_case wait-shape-c-multi-line 1 '\[unscoped-op-api-wait\] ibl5/tests/e2e/c2\.spec\.ts:2:' \
+    ibl5/tests/e2e/c2.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+await tab.click();
+await expect(page.locator('#x')).toBeVisible();
+TS
+run_case wait-near-miss-click-then-expect-visible 0 'PASS: 0 blocking hits' \
+    ibl5/tests/e2e/wait-near-miss-click-then-expect-visible.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+await Promise.all([page.waitForResponse((r) => r.url().includes('name=Team') && r.url().includes('op=api')), tab.click()]);
+await page.locator('#x').waitFor({ state: 'visible' });
+TS
+run_case wait-near-miss-click-in-promise-all-then-waitfor 0 'PASS: 0 blocking hits' \
+    ibl5/tests/e2e/wait-near-miss-click-in-promise-all-then-waitfor.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+await page.goto('index.php');
+await page.waitForLoadState('load');
+TS
+run_case wait-near-miss-goto-then-load 0 'PASS: 0 blocking hits' \
+    ibl5/tests/e2e/wait-near-miss-goto-then-load.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+await Promise.all([page.waitForEvent('load'), btn.click()]);
+await expect(page).toHaveURL(/x/);
+TS
+run_case wait-near-miss-waitforevent-load 0 'PASS: 0 blocking hits' \
+    ibl5/tests/e2e/wait-near-miss-waitforevent-load.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+const r = page.waitForResponse((r) => r.url().includes('name=DraftInfo&op=api') && r.status() === 200);
+TS
+run_case wait-near-miss-op-api-with-module 0 'PASS: 0 blocking hits' \
+    ibl5/tests/e2e/wait-near-miss-op-api-with-module.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+await page.waitForResponse((r) => matchesApiUrl(r.url(), p) && r.url().includes('op=api') && r.status() === 200);
+TS
+run_case wait-near-miss-op-api-caller-predicate 0 'PASS: 0 blocking hits' \
+    ibl5/tests/e2e/wait-near-miss-op-api-caller-predicate.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+const u = 'modules.php?op=api';
+await page.goto(u);
+TS
+run_case wait-near-miss-op-api-outside-matcher 0 'PASS: 0 blocking hits' \
+    ibl5/tests/e2e/wait-near-miss-op-api-outside-matcher.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+async function swap(page, select) {
+  await Promise.all([page.waitForResponse((r) => r.url().includes('op=api') && r.status() === 200), select.selectOption('x')]); // e2e-hygiene-allow: helper scoped by a caller predicate
+}
+TS
+run_case wait-shape-c-inline-allow 0 'PASS: 0 blocking hits' \
+    ibl5/tests/e2e/c3.spec.ts "$FX"
+
+read -r -d '' FX <<'TS' || true
+async function toggle(page) {
+  await toggleBtn.click();
+  await page.waitForLoadState('load');
+}
+async function swap(page, select) {
+  await Promise.all([page.waitForResponse((r) => r.url().includes('op=api') && r.status() === 200), select.selectOption('x')]);
+}
+TS
+run_case wait-multi-hit-count 1 'FAIL: 2 blocking hits across 1 files' \
+    ibl5/tests/e2e/multi.spec.ts "$FX"
+
+# Mutation self-check: the goto near-miss pins shape B to `.click(`. Run a copy
+# of the gate with that widened to goto and the same body must be flagged.
+MUT="$TMP/mutant"
+mkdir -p "$MUT/lib"
+cp "$SCRIPT_DIR/lib/scan-scope.sh" "$MUT/lib/"
+needle='/\.click\([^;]*;'
+widened='/\.(?:click|goto)\([^;]*;'
+gate_src="$(cat "$GATE")"
+printf '%s\n' "${gate_src/"$needle"/"$widened"}" > "$MUT/check-e2e-hygiene"
+chmod +x "$MUT/check-e2e-hygiene"
+if grep -qF -- "$widened" "$MUT/check-e2e-hygiene"; then
+    REAL_GATE="$GATE"
+    GATE="$MUT/check-e2e-hygiene"
+    read -r -d '' FX <<'TS' || true
+await page.goto('index.php');
+await page.waitForLoadState('load');
+TS
+    run_case wait-mutant-goto-widened-flags-near-miss 1 '\[load-after-click\]' \
+        ibl5/tests/e2e/mutant.spec.ts "$FX"
+    GATE="$REAL_GATE"
+else
+    failcase "wait-mutant-goto-widened-flags-near-miss — mutation did not apply"
 fi
 
 # Real-repo smoke: --pr against a deep base resolves and scans without a usage

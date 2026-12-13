@@ -22,7 +22,7 @@ GATE_CALL_RE = re.compile(
     r"|outcome_verdict\.state_for_pr\("
     r"|bin/outcome-verdict state --pr")
 
-# reason: gated | owner-approval | prose-mention | dependabot
+# reason: gated | owner-approval | prose-mention | dependabot | bot-pr
 ALLOWED = {
     "bin/pr-triage": "gated",
     "bin/text-hold-recheck": "gated",
@@ -38,8 +38,10 @@ ALLOWED = {
     "bin/website-affecting": "prose-mention",
     # Dependabot bumps carry no plan and no outcome line; out of scope.
     ".github/workflows/dependabot-auto-merge.yml": "dependabot",
+    # The weekly bot PR only adds corpus cases and a baseline; it carries no plan and no outcome line.
+    ".github/workflows/reviewer-eval-grow.yml": "bot-pr",
 }
-REASONS = {"gated", "owner-approval", "prose-mention", "dependabot"}
+REASONS = {"gated", "owner-approval", "prose-mention", "dependabot", "bot-pr"}
 
 
 def _is_test_path(path: str) -> bool:

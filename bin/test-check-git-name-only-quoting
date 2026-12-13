@@ -36,7 +36,8 @@ CASES=(
     since_empty_range
     since_stacked_base
     since_quoted_filename
-    since_rename_reports_old_sites
+    since_rename_skips_old_sites
+    since_rename_quoted_filename
     since_rename_with_new_unsafe_line
     since_move_out_of_excluded_path
     python_shebang_no_ext
@@ -451,6 +452,7 @@ case_since_rename_with_new_unsafe_line() {
     in_dir "$d" --stats --since=base
     want_rc 1
     want_out "bin/new.sh:7:" "bin/z.sh:3:"
+    want_err "hits=2"
 }
 
 case_since_move_out_of_excluded_path() {
@@ -469,13 +471,11 @@ case_since_move_out_of_excluded_path() {
     want_err "hits=1"
 }
 
-# Known gap: the wrapper diffs a renamed file by its new path only, so git
-# cannot pair it with the old path. The whole file reads as added, and an
-# old site in it is a hit. This case pins that behavior until the wrapper
-# passes both paths to git diff -M.
-case_since_rename_reports_old_sites() {
+# A pure rename leaves every line unchanged, so an old unsafe site never blocks.
+# The second run turns diff.renames off to prove both git calls pass -M themselves.
+case_since_rename_skips_old_sites() {
     local d
-    d="$(casedir since_rename_reports_old_sites)"
+    d="$(casedir since_rename_skips_old_sites)"
     mkrepo "$d"
     mkdir -p "$d/bin"
     printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'echo b' 'echo c' 'echo d' 'git ls-files | sort' >"$d/bin/old.sh"
@@ -484,8 +484,33 @@ case_since_rename_reports_old_sites() {
     git -C "$d" mv bin/old.sh bin/new.sh
     commit_all "$d" rename
     in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.renames GIT_CONFIG_VALUE_0=false
+    in_dir "$d" --stats --since=base
+    unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+    want_rc 0
+    want_err "hits=0"
+}
+
+case_since_rename_quoted_filename() {
+    local d
+    d="$(casedir since_rename_quoted_filename)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' 'echo a' 'echo b' 'echo c' >"$d/bin/old é.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv "bin/old é.sh" "bin/caf é.sh"
+    commit_all "$d" rename
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/caf é.sh"
+    commit_all "$d" rename-edit
+    in_dir "$d" --stats --since=base
     want_rc 1
-    want_out "bin/new.sh:6:"
+    want_out "bin/caf é.sh:6:"
     want_err "hits=1"
 }
 

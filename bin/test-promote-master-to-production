@@ -313,6 +313,11 @@ case "$1" in
     id="$(sed -E 's#.*/actions/workflows/([^/]*)/runs.*#\1#' <<< "$1")"
     f="$ROUTE_DIR/runs-$id-${page:-1}.json"; [ -f "$f" ] || f="$ROUTE_DIR/runs-$id.json" ;;
   */actions/workflows*) f="$ROUTE_DIR/workflows.json" ;;
+  */check-suites/*/check-runs*)
+    id="$(sed -nE 's#.*/check-suites/([0-9]+)/check-runs.*#\1#p' <<< "$1")"
+    f="$ROUTE_DIR/suiteruns-$id.json"; [ -f "$f" ] || { echo '{"total_count":0,"check_runs":[]}'; exit 0; } ;;
+  */check-suites*)
+    f="$ROUTE_DIR/suites-${page:-1}.json"; [ -f "$f" ] || { echo '{"total_count":0,"check_suites":[]}'; exit 0; } ;;
   */check-runs*)
     f="$ROUTE_DIR/checkruns-${page:-1}.json"; [ -f "$f" ] || f="$ROUTE_DIR/checkruns.json" ;;
   *) exit 1 ;;
@@ -355,6 +360,24 @@ wrun() {
   if [ "$4" = "null" ]; then concl="null"; fi
   printf '{"name":"Tests and Analysis","id":%s,"head_sha":"%s","status":"%s","conclusion":%s,"run_attempt":%s}' \
     "$2" "$1" "$3" "$concl" "${5:-1}"
+}
+
+mk_checkrun_pages() { # <runs> <suites>: green runs "Check i", run i in suite (i % suites)+1
+  local t="$1" s="$2" p=1
+  while [ $(( (p - 1) * 100 )) -lt "$t" ]; do
+    jq -n --argjson p "$p" --argjson t "$t" --argjson s "$s" '{total_count: $t, check_runs: [range(($p-1)*100; ([$p*100, $t] | min)) | {name: "Check \(.)", status: "completed", conclusion: "success", started_at: "2026-12-01T00:00:00Z", completed_at: "2026-12-01T00:10:00Z", check_suite: {id: ((. % $s) + 1)}}]}' > "$ROUTE_DIR/checkruns-$p.json"
+    p=$((p + 1))
+  done
+}
+mk_suite_pages() { # <total_count> <listed>: suites 1..listed, total_count as given
+  local t="$1" l="$2" p=1
+  while [ $(( (p - 1) * 100 )) -lt "$t" ]; do
+    jq -n --argjson p "$p" --argjson t "$t" --argjson l "$l" '{total_count: $t, check_suites: [range(($p-1)*100 + 1; ([$p*100, $l] | min) + 1) | {id: ., latest_check_runs_count: 1}]}' > "$ROUTE_DIR/suites-$p.json"
+    p=$((p + 1))
+  done
+}
+mk_suite_runs() { # <suite-id> <name> <conclusion> <completed_at>
+  jq -n --arg n "$2" --arg c "$3" --arg t "$4" --argjson id "$1" '{total_count: 1, check_runs: [{name: $n, status: "completed", conclusion: $c, started_at: $t, completed_at: $t, check_suite: {id: $id}}]}' > "$ROUTE_DIR/suiteruns-$1.json"
 }
 
 # set_runs <workflow-id> <run-object>... — write runs-<id>.json, newest first as given.
@@ -936,6 +959,57 @@ c_run -u GATING_WORKFLOWS -u GATING_RANGE_BASE
 expect     "checkruns-page2-red-refuses"        1 "$c_rc"
 expect_out "checkruns-page2-red-refuses-name"   "PHP Dependency Audit" "$c_err"
 expect_out "checkruns-page2-red-refuses-count"  "Fetched 126 check-run(s)" "$c_out"
+
+# checkruns-1448-green-passes: 15 pages of green runs pass (the old 10-page cap exited 2)
+route_case checkruns-1448
+mk_checkrun_pages 1448 900
+c_run -u GATING_WORKFLOWS -u GATING_RANGE_BASE
+expect     "checkruns-1448-green-passes"        0 "$c_rc"
+expect_out "checkruns-1448-green-passes-count"  "Fetched 1448 check-run(s)" "$c_out"
+
+# checkruns-31-pages-exit2: 3050 runs need 31 pages, one past the cap → exit 2
+route_case checkruns-31-pages
+mk_checkrun_pages 3050 900
+c_run -u GATING_WORKFLOWS -u GATING_RANGE_BASE
+expect     "checkruns-31-pages-exit2"           2 "$c_rc"
+expect_out "checkruns-31-pages-exit2-msg"       "more than 30 pages" "$c_err"
+
+# suite-window-hidden-red-refuses: a red run only in a suite past the 1000-suite
+# window is fetched suite by suite and fails the gate
+route_case suite-window-hidden-red
+mk_checkrun_pages 1000 1000
+mk_suite_pages 1003 1003
+mk_suite_runs 1003 "Old Red Check" failure 2026-11-30T00:00:00Z
+c_run -u GATING_WORKFLOWS -u GATING_RANGE_BASE
+expect     "suite-window-hidden-red-refuses"        1 "$c_rc"
+expect_out "suite-window-hidden-red-refuses-name"   "Old Red Check" "$c_err"
+expect_out "suite-window-hidden-red-refuses-warn"   "past GitHub's 1000-suite window" "$c_err"
+
+# suite-window-rerun-green-passes: the hidden red run's name has a newer green run
+# on a visible page, so the newest run wins
+route_case suite-window-rerun-green
+mk_checkrun_pages 1000 1000
+mk_suite_pages 1003 1003
+mk_suite_runs 1003 "Check 7" failure 2026-11-30T00:00:00Z
+c_run -u GATING_WORKFLOWS -u GATING_RANGE_BASE
+expect     "suite-window-rerun-green-passes"        0 "$c_rc"
+expect_out "suite-window-rerun-green-passes-warn"   "past GitHub's 1000-suite window" "$c_err"
+
+# suite-list-short-exit2: GitHub lists fewer suites than its total_count → exit 2
+route_case suite-list-short
+mk_checkrun_pages 1000 1000
+mk_suite_pages 1003 1000
+c_run -u GATING_WORKFLOWS -u GATING_RANGE_BASE
+expect     "suite-list-short-exit2"                 2 "$c_rc"
+expect_out "suite-list-short-exit2-msg"             "listed 1000 of 1003" "$c_err"
+
+# suite-hidden-over-cap-exit2: 501 hidden suites is one past HIDDEN_SUITE_MAX → exit 2
+route_case suite-hidden-over-cap
+mk_checkrun_pages 1000 1000
+mk_suite_pages 1501 1501
+c_run -u GATING_WORKFLOWS -u GATING_RANGE_BASE
+expect     "suite-hidden-over-cap-exit2"            2 "$c_rc"
+expect_out "suite-hidden-over-cap-exit2-msg"        "501 check suites" "$c_err"
 
 # range-newest-cancelled-refuses: the newest run is judged even with an older green run
 route_case range-newest-cancelled

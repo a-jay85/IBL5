@@ -1,0 +1,290 @@
+"""grow, compare and weekly: how the reviewer-eval corpus grows and how a drop is judged."""
+import json
+
+import pytest
+
+from harness import reviewer_eval as re_
+from harness import reviewer_eval_grow as grow
+from tests.test_reviewer_eval import DAY, NOW, _bug, _clean, _commit, _mk_repo, _vcorpus
+
+
+@pytest.fixture(autouse=True)
+def _no_floor(monkeypatch):
+    monkeypatch.setattr(re_, "CATEGORY_FLOOR", {})
+
+
+def _candidate(intro_pr, commit, fix_pr, fix_commit, path, start=1, end=3, **kw):
+    c = {"id": f"bug-pr{intro_pr}-x", "kind": "bug", "status": "unconfirmed", "pr": intro_pr,
+         "commit": commit, "fix_pr": fix_pr, "fix_commit": fix_commit,
+         "expected": [{"path": path, "start": start, "end": end}], "description": "",
+         "_gap_days": 1, "_fix_subject": f"fix: repair (#{fix_pr})"}
+    c.update(kw)
+    return c
+
+
+def _pair(r, i, **kw):
+    """An intro commit that adds a file and a later fix that removes one of its lines."""
+    path = f"ibl5/classes/New{i}.php"
+    intro = _commit(r["root"], f"feat: add {i} (#{100 + i})", NOW - (30 - i) * DAY,
+                    {path: "a\nb\nc\n"})
+    fix = _commit(r["root"], f"fix: repair {i} (#{200 + i})", NOW - (20 - i) * DAY,
+                  {path: "a\nfixed\nc\n"})
+    return _candidate(100 + i, intro, 200 + i, fix, path, **kw)
+
+
+def _grow(r, corpus, candidates, max_new=5, window_days=30):
+    return grow.grow_corpus(corpus, candidates, max_new, window_days, r["root"])
+
+
+def test_grow_skips_existing_pair(tmp_path):
+    r = _mk_repo(tmp_path)
+    corpus = _vcorpus([_bug(r)])
+    dup = _candidate(10, r["intro"], 11, r["fix"], "ibl5/classes/Foo.php", 10, 14)
+    new, report = _grow(r, corpus, [dup])
+    assert new["cases"] == corpus["cases"]
+    assert report["added"] == []
+    assert report["skipped"][0]["reason"] == "duplicate of b1"
+
+
+def test_grow_rerun_is_noop(tmp_path):
+    r = _mk_repo(tmp_path)
+    candidates = [_pair(r, 1)]
+    once, first = _grow(r, _vcorpus([_bug(r)]), candidates)
+    twice, second = _grow(r, once, candidates)
+    assert len(first["added"]) == 1
+    assert second["added"] == []
+    assert twice == once
+
+
+def test_grow_drops_blame_failure(tmp_path):
+    r = _mk_repo(tmp_path)
+    bad = _candidate(10, r["intro"], 13, r["fix2"], "ibl5/classes/Foo.php", 15, 19)
+    corpus = _vcorpus([_bug(r)])
+    new, report = _grow(r, corpus, [bad])
+    assert new["cases"] == corpus["cases"]
+    assert report["skipped"][0]["reason"].startswith("blame: ")
+
+
+def test_grow_suffixes_colliding_id(tmp_path):
+    r = _mk_repo(tmp_path)
+    new, report = _grow(r, _vcorpus([_bug(r)]), [_pair(r, 1, id="b1")])
+    assert [a["id"] for a in report["added"]] == ["b1-2"]
+    assert [c["id"] for c in new["cases"]] == ["b1", "b1-2"]
+
+
+def test_grow_caps_new_cases(tmp_path):
+    r = _mk_repo(tmp_path)
+    candidates = [_pair(r, i) for i in range(7)]
+    _, report = _grow(r, _vcorpus([_bug(r)]), list(reversed(candidates)), max_new=5)
+    assert [a["pr"] for a in report["added"]] == [100, 101, 102, 103, 104]
+    assert [s["reason"] for s in report["skipped"]] == ["weekly cap of 5 reached"] * 2
+
+
+def test_grow_output_passes_schema(tmp_path):
+    r = _mk_repo(tmp_path)
+    candidate = _pair(r, 1, _fix_subject="fix: bump @types/node " + "x" * 400)
+    new, report = _grow(r, _vcorpus([_bug(r)]), [candidate])
+    assert len(report["added"]) == 1
+    assert re_.validate_schema(new) == []
+    assert re_.validate_git(r["root"], new, now=NOW) == []
+    added = new["cases"][-1]
+    assert added["status"] == "confirmed"
+    assert added["description"].startswith("Fixed by: fix: bump (at)types/node")
+    assert not [k for k in added if k.startswith("_")]
+    assert json.loads(grow.dump_corpus(new)) == new
+
+
+def test_grow_skips_intro_outside_window(tmp_path):
+    r = _mk_repo(tmp_path)
+    late = _pair(r, 1, _gap_days=61)
+    edge = _pair(r, 2, _gap_days=60)
+    _, report = _grow(r, _vcorpus([_bug(r)]), [late, edge], window_days=60)
+    assert [a["pr"] for a in report["added"]] == [102]
+    assert report["skipped"][0]["reason"] == "introducing PR older than window (61 days)"
+
+
+def test_grow_refuses_corpus_that_fails_validate(tmp_path):
+    r = _mk_repo(tmp_path)
+    broken = _bug(r, id="b2", expected=[{"path": "ibl5/classes/Foo.php", "start": 20, "end": 21}])
+    with pytest.raises(grow.GrowError):
+        _grow(r, _vcorpus([_bug(r), broken]), [_pair(r, 1)])
+
+
+def test_grow_skips_clean_case_commit(tmp_path):
+    r = _mk_repo(tmp_path)
+    candidate = _pair(r, 1)
+    corpus = _vcorpus([_bug(r)], [_clean("c1", 101, candidate["commit"])])
+    _, report = _grow(r, corpus, [candidate])
+    assert report["added"] == []
+    assert report["skipped"][0]["reason"] == "commit is a clean case"
+
+
+def test_mined_candidates_parses_lines(tmp_path, monkeypatch):
+    seen = {}
+
+    def fake(root, *, ref, since, limit, out):
+        seen["limit"] = limit
+        out.write('{"id": "a"}\n{"id": "b"}\n')
+        return 0
+
+    monkeypatch.setattr(grow, "mine_bugs", fake)
+    assert grow.mined_candidates(tmp_path, "HEAD", "2026-01-01") == [{"id": "a"}, {"id": "b"}]
+    assert seen["limit"] == 500
+
+
+# --- compare ----------------------------------------------------------------
+
+def _doc(hits):
+    return re_.baseline_doc("line", hits)
+
+
+def _compare(tmp_path, baseline_text, current_hits, *extra):
+    base = tmp_path / "baseline.json"
+    cur = tmp_path / "current.json"
+    base.write_text(baseline_text)
+    cur.write_text(re_.dump_baseline(_doc(current_hits)))
+    rc = re_.main(["compare", "--baseline", str(base), "--current", str(cur), *extra])
+    return rc, base.read_text(), cur.read_text()
+
+
+def test_compare_flags_drop_on_shared_ids(tmp_path, capsys):
+    baseline = re_.dump_baseline(_doc({"a": True, "b": True}))
+    rc, _, _ = _compare(tmp_path, baseline, {"a": True, "b": False})
+    assert rc == 1
+    assert "shared=2 hits 2->1 lost=1 new=0" in capsys.readouterr().out
+
+
+def test_compare_ignores_new_case_misses(tmp_path, capsys):
+    baseline = re_.dump_baseline(_doc({"a": True}))
+    rc, _, _ = _compare(tmp_path, baseline, {"a": True, "z": False})
+    assert rc == 0
+    assert "shared=1 hits 1->1 lost=0 new=1" in capsys.readouterr().out
+
+
+def test_compare_empty_baseline_seeds(tmp_path):
+    baseline = re_.dump_baseline(re_.baseline_doc(None, {}))
+    rc, written, current = _compare(tmp_path, baseline, {"a": False}, "--write")
+    assert rc == 0
+    assert written == current
+
+
+def test_compare_rejects_malformed_baseline(tmp_path, capsys):
+    rc, written, _ = _compare(tmp_path, '{"cases": []}', {"a": True}, "--write")
+    assert rc == 2
+    assert written == '{"cases": []}'
+    assert "baseline.json" in capsys.readouterr().err
+
+
+# --- weekly -----------------------------------------------------------------
+
+SCORE = re_.Score(v="0" * 12, c="1" * 12, hits=1, scored=2, false_alarms=0,
+                  clean_flagged=0, clean_total=0, degraded=0)
+
+
+class _Run:
+    def __init__(self, rc=0):
+        self.rc = rc
+        self.calls = []
+
+    def __call__(self, corpus_path, json_out):
+        self.calls.append(json.loads(corpus_path.read_text()))
+        if self.rc == 0:
+            ids = [c["id"] for c in self.calls[-1]["cases"]]
+            doc = re_.baseline_doc(re_.format_score_line(SCORE), {i: True for i in ids})
+            json_out.write_text(re_.dump_baseline(doc))
+        return self.rc
+
+
+def _weekly_repo(tmp_path, monkeypatch, candidates):
+    r = _mk_repo(tmp_path)
+    found = [candidate(r) for candidate in candidates]
+    r["mined"] = []
+
+    def mined(root, ref, since, limit=500):
+        r["mined"].append(since)
+        return found
+
+    monkeypatch.setattr(grow, "mined_candidates", mined)
+    r["corpus"] = r["root"] / re_.DEFAULT_CORPUS
+    r["baseline"] = r["root"] / re_.BASELINE_PATH
+    r["corpus"].parent.mkdir(parents=True)
+    r["corpus"].write_text(grow.dump_corpus(_vcorpus([_bug(r)])))
+    r["baseline"].write_text(re_.dump_baseline(re_.baseline_doc(None, {})))
+    r["found"] = found
+    return r
+
+
+def _week(r, tmp_path, run_fn, **kw):
+    out = tmp_path / "out"
+    rc = grow.run_weekly(out, False, 5, run_fn, repo=str(r["root"]), **kw)
+    return rc, out, json.loads((out / "outcome.json").read_text())
+
+
+def _valid(r):
+    return _pair(r, 1)
+
+
+def _duplicate(r):
+    return _candidate(10, r["intro"], 11, r["fix"], "ibl5/classes/Foo.php", 10, 14)
+
+
+def _blame_fail(r):
+    return _candidate(10, r["intro"], 13, r["fix2"], "ibl5/classes/Foo.php", 15, 19)
+
+
+def test_weekly_skips_when_bot_pr_open(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    before = r["corpus"].read_bytes()
+    run_fn = _Run()
+    rc, _, outcome = _week(r, tmp_path, run_fn, bot_pr_open=True)
+    assert rc == 0
+    assert (len(run_fn.calls), len(r["mined"])) == (0, 0)
+    assert outcome["skipped_week"] == "bot-pr-open"
+    assert r["corpus"].read_bytes() == before
+
+
+def test_weekly_skips_paid_run_when_none_added(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_duplicate])
+    run_fn = _Run()
+    rc, _, outcome = _week(r, tmp_path, run_fn)
+    assert rc == 0
+    assert run_fn.calls == []
+    assert outcome["ran"] is False
+
+
+def test_weekly_runs_and_renders_body(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid, _blame_fail])
+    run_fn = _Run()
+    rc, out, outcome = _week(r, tmp_path, run_fn)
+    assert rc == 0
+    assert len(run_fn.calls) == 1
+    assert (outcome["added"], outcome["ran"], outcome["drop"]) == (1, True, False)
+    body = (out / "pr-body.md").read_text()
+    valid, bad = r["found"]
+    assert f"| bug-pr101-x | #101 | {valid['fix_commit'][:12]} | ibl5/classes/New1.php:1-3 |" \
+        in body
+    assert f"- #10 fixed by {bad['fix_commit'][:12]}: blame: " in body
+    assert [c["id"] for c in json.loads(r["corpus"].read_text())["cases"]] == ["b1", "bug-pr101-x"]
+    assert sorted(json.loads(r["baseline"].read_text())["cases"]) == ["b1", "bug-pr101-x"]
+
+
+def test_weekly_body_score_lines_parse(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    _, out, _ = _week(r, tmp_path, _Run())
+    body = (out / "pr-body.md").read_text()
+    befores, afters = re_._BEFORE_RE.findall(body), re_._AFTER_RE.findall(body)
+    assert (len(befores), len(afters)) == (1, 1)
+    assert re_.parse_score_line(befores[0]) == SCORE
+    assert re_.parse_score_line(afters[0]) == SCORE
+
+
+def test_weekly_run_failure_restores_corpus(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    corpus, baseline = r["corpus"].read_bytes(), r["baseline"].read_bytes()
+    run_fn = _Run(rc=3)
+    rc, _, outcome = _week(r, tmp_path, run_fn)
+    assert rc == 3
+    assert len(run_fn.calls[0]["cases"]) == 2
+    assert r["corpus"].read_bytes() == corpus
+    assert r["baseline"].read_bytes() == baseline
+    assert outcome["run_exit"] == 3

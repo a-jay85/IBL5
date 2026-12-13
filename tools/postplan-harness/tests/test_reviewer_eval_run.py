@@ -1,5 +1,6 @@
 """bin/reviewer-eval run: score the live slim seat offline over the corpus."""
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -176,3 +177,17 @@ def test_run_never_wired_into_ci():
     wf = Path(__file__).resolve().parents[3] / ".github" / "workflows"
     hits = [p.name for p in sorted(wf.glob("*.yml")) if "reviewer-eval run" in p.read_text()]
     assert hits == []
+
+
+def test_run_json_out_shape(tmp_path, monkeypatch):
+    r = _repo(tmp_path)
+    corpus = tmp_path / "corpus.json"
+    corpus.write_text(json.dumps(_vcorpus([_bug(r)])))
+    llm = _Llm(_reply("`ibl5/classes/Foo.php:12` off by one"))
+    monkeypatch.setattr(re_, "ClaudeCli", lambda ledger: llm)
+    out = tmp_path / "run.json"
+    assert re_.run_corpus(corpus, json_out=out, repo=str(r["root"])) == 0
+    doc = json.loads(out.read_text())
+    assert doc["schema_version"] == 1
+    assert doc["cases"] == {"b1": {"hit": True}}
+    assert re_.parse_score_line(doc["score_line"]).hits == 1

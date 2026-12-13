@@ -129,6 +129,7 @@ $knownActions = [
     'get-allstar-name',
     'get-google-sheet-connection',
     'get-votes',
+    'render-allstar-rename',
     'reset-allstar-names',
     'reset-demands',
     'reset-draft-order',
@@ -852,6 +853,59 @@ if ($method === 'GET' && $action === 'get-allstar-ids') {
     }
     echo json_encode(['rows' => $ids]);
     $db->close();
+    exit;
+}
+
+// GET ?action=render-allstar-rename&away=N&home=M — render BoxscoreView's real
+// All-Star rename card for two box-score team rows (any current name) as an HTML
+// page. The view mints per-record CSRF tokens into the caller's app session, so
+// E2E can read data-csrf-token and click the real Rename button.
+if ($method === 'GET' && $action === 'render-allstar-rename') {
+    $awayId = (int) ($_GET['away'] ?? 0);
+    $homeId = (int) ($_GET['home'] ?? 0);
+    if ($awayId <= 0 || $homeId <= 0) {
+        http_response_code(400);
+        echo json_encode(['error' => 'render-allstar-rename requires positive away and home ids']);
+        $db->close();
+        exit;
+    }
+    $pendingRenames = [];
+    foreach ([[$awayId, 'Away (Visitor)'], [$homeId, 'Home']] as [$recordId, $teamLabel]) {
+        $stmt = $db->prepare('SELECT game_date, name FROM ibl_box_scores_teams WHERE id = ?');
+        $stmt->bind_param('i', $recordId);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!is_array($row)) {
+            continue;
+        }
+        $gameDate = (string) $row['game_date'];
+        $pendingRenames[] = [
+            'id' => $recordId,
+            'date' => $gameDate,
+            'name' => (string) $row['name'],
+            'seasonYear' => (int) substr($gameDate, 0, 4),
+            'teamLabel' => $teamLabel,
+            'players' => [],
+        ];
+    }
+    $db->close();
+    if (session_status() === PHP_SESSION_NONE) {
+        // Same cookie params as Bootstrap\SessionBootstrap::boot(); http-only test stack.
+        session_set_cookie_params([
+            'lifetime' => 15552000,
+            'path' => '/',
+            'domain' => '',
+            'secure' => false,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+        session_start();
+    }
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>All-Star rename (E2E)</title></head><body>'
+        . (new \Boxscore\BoxscoreView())->renderAllStarRenameUI($pendingRenames)
+        . '</body></html>';
     exit;
 }
 

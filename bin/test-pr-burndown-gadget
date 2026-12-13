@@ -1263,6 +1263,7 @@ case_skill_doc_matches_gadget() {
     has '--judgment="$D/judgment.json" --out="$D/scoreboard.html"' "$doc" SKILL.md || rc=1
     # SKILL.md no longer lists the columns; pin the status-cell sentence and the four notes keys.
     has 'Each status cell holds one of four icons' "$doc" SKILL.md || rc=1
+    has 'a one-line `"ask_again_why"`' "$doc" SKILL.md || rc=1
     has 'The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`' "$doc" SKILL.md || rc=1
     lacks 'your_ok' "$doc" SKILL.md || rc=1
     for gone in '🔙' '2️⃣' '1️⃣' '✅📝'; do

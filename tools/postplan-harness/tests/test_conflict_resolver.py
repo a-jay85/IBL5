@@ -18,6 +18,8 @@ from harness.conflict import (
     MAX_RESOLVE_ROUNDS,
     ConflictInventory,
     ConflictResolutionResult,
+    _nul_paths,
+    _unmerged_paths,
     abort_and_restore,
     inventory_conflicts,
     parse_verdict,
@@ -192,7 +194,7 @@ def test_decline_reason_is_capped_and_cannot_mimic_tree_proof(tmp_path):
 
 
 def test_blast_radius(tmp_path):
-    """Stub dirtying a second path fails the blast-radius check."""
+    """Stub dirtying a second path is refused on the first round."""
     worktree = str(tmp_path)
     path = "app/foo.py"
     other = "app/other.py"
@@ -202,6 +204,19 @@ def test_blast_radius(tmp_path):
     llm = _StubLlm(["RESOLVED"] * MAX_RESOLVE_ROUNDS)
     success, reason = resolve_one(llm, run, worktree=worktree, key="test-key", path=path)
     assert success is False
+    assert reason.startswith("resolver edited other paths: app/foo.py: app/other.py")
+    assert len(llm.calls) == 1
+
+
+def test_nul_paths_keeps_spaced_arrow_and_quote_names():
+    out = 'a b.txt\0x -> y.txt\0q"t.txt\0'
+    assert _nul_paths(out) == ["a b.txt", "x -> y.txt", 'q"t.txt']
+    assert _nul_paths("") == []
+
+
+def test_unmerged_paths_reads_name_after_first_tab():
+    out = "100644 aaa 1\tsp ace.txt\x00100644 bbb 3\ttab\there.txt\x00junk-no-tab\x00"
+    assert _unmerged_paths(out) == ["sp ace.txt", "tab\there.txt"]
 
 
 def test_resolver_tool_allowlist(tmp_path):

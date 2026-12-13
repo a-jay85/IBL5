@@ -420,6 +420,7 @@ def test_decline_retry_refused_when_index_stages_changed(two_block):
 
 
 def test_decline_retry_refused_when_other_path_touched(two_block):
+    """The resolver refuses before any retry."""
     d, pre_sha, key = two_block
 
     def touch_other(cwd):
@@ -428,8 +429,10 @@ def test_decline_retry_refused_when_other_path_touched(two_block):
 
     llm = _ScriptedLlm([(touch_other, "FAILED")])
     result = _run_all(llm, d, pre_sha, key)
-    _assert_refused(result, llm)
-    assert "first attempt touched other paths" in result.reason
+    assert not result.success
+    assert result.reason.startswith("resolver edited other paths: f.txt: other.txt")
+    assert result.decline_retries == 0
+    assert llm.models == ["sonnet"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
@@ -502,3 +505,84 @@ def test_resolve_one_keeps_untouched_conflicted_sibling(two_file):
     assert _resolve_in(llm, d, pre_sha, key) == (True, "")
     assert (_read_bytes(sibling), _read_bytes(untracked)) == before
     assert _stages_of(d, "b.txt") == frozenset({1, 2, 3})
+
+
+def _writer(*writes):
+    def edit(cwd):
+        for name, text in writes:
+            _write(cwd, name, text)
+    return edit
+
+
+def test_failed_reply_after_editing_other_conflicted_file_is_refused(two_file):
+    d, pre_sha, key = two_file
+    merged = _writer(("a.txt", "merged a\n"), ("b.txt", "merged b\n"))
+    llm = _ScriptedLlm([
+        (_writer(("b.txt", "branch b\n")), "FAILED"),
+        (merged, "RESOLVED"),
+        (merged, "RESOLVED"),
+    ])
+    run = _live_run(d)
+    inventory = inventory_conflicts(run)
+    assert inventory.files[0] == "a.txt"
+    result = resolve_all(
+        llm, run, worktree=d, key=key, inventory=inventory, branch_stage=3,
+        master_sha="master", pre_sha=pre_sha, decline_retry_model="m2",
+        max_decline_retries=1,
+    )
+    assert result.success is False
+    assert result.reason.startswith("resolver edited other paths: a.txt: b.txt"), result.reason
+    assert result.decline_retries == 0
+    assert len(llm.calls) == 1
+
+
+def test_deleted_reply_after_editing_other_file_is_refused_before_git_rm(two_file):
+    d, pre_sha, key = two_file
+    llm = _ScriptedLlm([(_writer(("b.txt", "branch b\n")), "DELETED")])
+    ok, reason = _resolve_in(llm, d, pre_sha, key, path="c.txt", stages=frozenset({1, 3}))
+    assert ok is False
+    assert reason.startswith("resolver edited other paths: c.txt: b.txt"), reason
+    assert _stages_of(d, "c.txt") == frozenset({1, 3})
+    assert os.path.exists(os.path.join(d, "c.txt"))
+
+
+def test_exception_round_after_other_edit_refuses_without_second_call(two_file):
+    d, pre_sha, key = two_file
+
+    def edit_then_raise(cwd):
+        _write(cwd, "b.txt", "branch b\n")
+        raise RuntimeError("boom")
+
+    llm = _ScriptedLlm([
+        (edit_then_raise, "RESOLVED"),
+        (_writer(("a.txt", "merged a\n")), "RESOLVED"),
+    ])
+    ok, reason = _resolve_in(llm, d, pre_sha, key)
+    assert ok is False
+    assert reason.startswith("resolver edited other paths: a.txt: b.txt"), reason
+    assert len(llm.calls) == 1
+
+
+def test_resolved_reply_that_creates_untracked_file_is_refused(two_file):
+    d, pre_sha, key = two_file
+    llm = _ScriptedLlm([
+        (_writer(("a.txt", "merged a\n"), ("stray.txt", "stray\n")), "RESOLVED"),
+    ])
+    ok, reason = _resolve_in(llm, d, pre_sha, key)
+    assert ok is False
+    assert reason.startswith("resolver edited other paths: a.txt: stray.txt"), reason
+    assert _stages_of(d, "a.txt") == frozenset({1, 2, 3})
+
+
+def test_edit_inside_preexisting_untracked_dir_is_refused(two_file):
+    d, pre_sha, key = two_file
+
+    def edit(cwd):
+        _write(cwd, "a.txt", "merged a\n")
+        with open(os.path.join(cwd, "scratch/keep.txt"), "a") as fh:
+            fh.write("more\n")
+
+    llm = _ScriptedLlm([(edit, "RESOLVED")])
+    ok, reason = _resolve_in(llm, d, pre_sha, key)
+    assert ok is False
+    assert reason.startswith("resolver edited other paths: a.txt: scratch/keep.txt"), reason

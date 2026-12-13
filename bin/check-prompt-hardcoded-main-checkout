@@ -58,14 +58,18 @@ done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$FILES_MODE" -eq 0 ]; then
-    list=$(git -C "$ROOT" ls-files --cached --others --exclude-standard -- \
+    # -z into a temp file: command substitution drops NULs, and a process
+    # substitution would lose the ls-files exit status.
+    list_tmp="$(mktemp)"
+    trap 'rm -f "$list_tmp"' EXIT
+    git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- \
         'bin/automouse/prompt-*' '.claude/agents/*.md' \
-        '.claude/skills/*.md' '.claude/review-shared/*.md') \
+        '.claude/skills/*.md' '.claude/review-shared/*.md' > "$list_tmp" \
         || die "git ls-files failed under $ROOT"
-    while IFS= read -r f; do
+    while IFS= read -r -d '' f; do
         case "$f" in .claude/skills/modern-web-guidance/*) continue ;; esac
         if [ -n "$f" ] && [ -f "$ROOT/$f" ]; then files+=("$f"); fi
-    done <<< "$list"
+    done < "$list_tmp"
 fi
 
 if [ "${#files[@]}" -eq 0 ]; then echo "check-prompt-hardcoded-main-checkout: clean (0 files)"; exit 0; fi

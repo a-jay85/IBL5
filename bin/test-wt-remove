@@ -294,6 +294,18 @@ h_eq "case 16: no cd into the main checkout" 0 \
 h_eq "case 16: stays-dirty sentence gone" 0 \
     "$(grep -cF 'Its worktree stays dirty and keeps the issue in flight' "$BD")"
 
+echo "== case 16a: the reap command works from the worktrees parent (not a git repo)"
+# The burndown, fix-and-prevent and prompt-impl reap lines cd to the worktrees
+# parent and call wt-remove by absolute path. A bare git call there dies with
+# "not a git repository" (128) and leaves the worktree and branch behind.
+mkwt parent-reap parent-reap
+OUT="$(cd "$WTS" && "$MAIN/bin/wt-remove" parent-reap --if-empty 2>&1)" && RC=0 || RC=$?
+h_eq "case 16a: rc 0 from the worktrees parent" 0 "$RC"
+h_not_contains "case 16a: no git repo error" "$OUT" "not a git repository"
+h_absent "case 16a: worktree removed" "$WTS/parent-reap"
+ref_exists parent-reap && R16A=present || R16A=gone
+h_eq "case 16a: empty branch deleted" gone "$R16A"
+
 echo "== case 17: fix-and-prevent Step 0 names the reap on the /plan hand-off line"
 FP="$REAL_ROOT/.claude/skills/fix-and-prevent/SKILL.md"
 h_eq "case 17: reap command present once" 1 \

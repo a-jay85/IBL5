@@ -880,6 +880,7 @@ loop_held() {
                 printf '%s\n' "$since" > "$LOOP_HOLD_FILE"
             fi ;;
     esac
+    since=$((10#$since))
     # One note per item per hold, also when an item takes the hold back.
     if ! grep -qxF -- "$key" "$LOOP_HOLD_FILE" 2>/dev/null; then
         wait_note "loop-hold:$key" "Parity loop paused: $kind $name changes the loop's own code ($path). It resumes by itself once that lands."

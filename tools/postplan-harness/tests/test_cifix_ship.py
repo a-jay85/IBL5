@@ -482,6 +482,29 @@ def test_judge_refuses_manual_testing_heading_removal():
     assert v.reason == "## Manual Testing change"
 
 
+_FENCED_BODY = ("## Summary\n\nOld summary paragraph.\n\n"
+                "## Manual Testing\n\n- [x] **Row 1** — first\n\n"
+                "```text\n## rerun\n```\n\n- [ ] **Row 2** — second\n")
+
+
+def test_judge_refuses_tick_after_fenced_heading():
+    # A fenced `## rerun` line must not end the protected span: ticking Row 2
+    # would turn the gate verdict from HELD to CLEARED.
+    proposed = _FENCED_BODY.replace("- [ ] **Row 2**", "- [x] **Row 2**")
+    v = cifix_ship.judge_proposal(_FENCED_BODY, proposed)
+    assert v.action == "refuse"
+    assert v.reason == "## Manual Testing change"
+
+
+def test_judge_refuses_tick_in_second_manual_testing_section():
+    current = (_BODY + "\n## Notes\n\nText.\n\n"
+               "## Manual Testing\n\n- [ ] **Row 9** — later\n")
+    proposed = current.replace("- [ ] **Row 9**", "- [x] **Row 9**")
+    v = cifix_ship.judge_proposal(current, proposed)
+    assert v.action == "refuse"
+    assert v.reason == "## Manual Testing change"
+
+
 def test_judge_applies_benign_summary_edit():
     proposed = _BODY.replace("Old summary paragraph.", "New, clearer summary paragraph.")
     v = cifix_ship.judge_proposal(_BODY, proposed)

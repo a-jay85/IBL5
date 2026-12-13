@@ -269,7 +269,7 @@ check_worktree() {
             local fork_point
             fork_point=$(git -C "$REPO_ROOT" merge-base --fork-point origin/master "$branch" 2>/dev/null || true)
             if [ -n "$fork_point" ] \
-               && git -C "$REPO_ROOT" rev-list "$fork_point..$branch" 2>/dev/null | grep -q .; then
+               && git -C "$REPO_ROOT" rev-list "$fork_point..$branch" 2>/dev/null | grep -c . >/dev/null; then
                 is_merged=true
             fi
         fi
@@ -303,7 +303,7 @@ check_worktree() {
         # anyway, so the only safe action is to leave it.
         if has_untracked_files "$wt_path"; then
             local untracked non_agent
-            untracked=$(git -C "$wt_path" ls-files --others --exclude-standard 2>/dev/null)
+            untracked=$(set -o pipefail; git -C "$wt_path" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n')
             non_agent=$(printf '%s\n' "$untracked" | grep -v '^$' \
                         | grep -vE '(^|/)AGENT_OUTPUT\..*\.md$' || true)
             if [ -n "$non_agent" ]; then
@@ -326,8 +326,8 @@ check_worktree() {
             # merged-detection is ever wrong, so it defaults OFF; that keeps
             # merge-master-to-prod's `cleanup --all` (no flag) non-destructive.
             local dirty_files
-            dirty_files=$(git -C "$wt_path" diff --name-only 2>/dev/null; \
-                          git -C "$wt_path" diff --cached --name-only 2>/dev/null)
+            dirty_files=$( { git -C "$wt_path" diff -z --name-only 2>/dev/null; \
+                          git -C "$wt_path" diff -z --cached --name-only 2>/dev/null; } | tr '\0' '\n')
             dirty_files=$(echo "$dirty_files" | sort -u | grep -v '^$' || true)
             local non_discardable
             non_discardable=$(echo "$dirty_files" \
@@ -547,7 +547,7 @@ if [ "$ALL" = true ]; then
                && git -C "$REPO_ROOT" merge-base --is-ancestor "$bare_branch" origin/master 2>/dev/null; then
                 bare_fork_point=$(git -C "$REPO_ROOT" merge-base --fork-point origin/master "$bare_branch" 2>/dev/null || true)
                 if [ -n "$bare_fork_point" ] \
-                   && git -C "$REPO_ROOT" rev-list "$bare_fork_point..$bare_branch" 2>/dev/null | grep -q .; then
+                   && git -C "$REPO_ROOT" rev-list "$bare_fork_point..$bare_branch" 2>/dev/null | grep -c . >/dev/null; then
                     should_delete=true
                     delete_reason="local-only, merged into master"
                 fi

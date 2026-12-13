@@ -264,8 +264,8 @@ pool_try_claim() {
         _pool_discard "$slot" "fast-forward failed"
         return 1
     fi
-    if ! changed="$(git -C "$slot" diff --name-only "$old"..HEAD -- ibl5 \
-            ':!ibl5/tests' ':!ibl5/docs' ':!ibl5/migrations')" || [ -n "$changed" ]; then
+    if ! changed="$(set -o pipefail; git -C "$slot" diff -z --name-only "$old"..HEAD -- ibl5 \
+            ':!ibl5/tests' ':!ibl5/docs' ':!ibl5/migrations' | tr '\0' '\n')" || [ -n "$changed" ]; then
         POOL_CSS_STALE=1
     else
         POOL_CSS_STALE=0

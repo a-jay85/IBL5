@@ -44,6 +44,12 @@ CASES=(
     python_shebang_no_ext
     since_test_paths_excluded
     usage_errors
+    all_mode_scans_tracked_tree
+    all_mode_honors_excludes
+    all_mode_rejects_since
+    all_mode_rejects_value_form
+    all_mode_flags_wt_up_without_z
+    gate_common_reads_quoted_name
 )
 
 RC=0
@@ -605,6 +611,97 @@ case_usage_errors() {
     in_dir "$d" missing.sh
     want_rc 2
     want_err "no such file: missing.sh"
+}
+
+# ---------------------------------------------------------------- all-mode cases
+
+case_all_mode_scans_tracked_tree() {
+    local d
+    d="$(casedir all_mode_scans_tracked_tree)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo ok' >"$d/bin/foo"
+    commit_all "$d" clean
+    in_dir "$d" --all --stats
+    want_rc 0
+    want_err "hits=0"
+    printf '%s\n' '#!/usr/bin/env bash' 'x=$(git diff --name-only HEAD)' >"$d/bin/foo"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d" bad
+    in_dir "$d" --all
+    want_rc 1
+    # The plan's matrix names bin/foo:1:, but --all scans only files with a shell shebang,
+    # so line 1 is always the shebang and the first possible hit is line 2.
+    want_out "bin/foo:2:"
+}
+
+# Mutation case for the whole-tree run: drop -z from the bin/wt-up:107 listing and
+# --all must name that line.
+case_all_mode_flags_wt_up_without_z() {
+    local d
+    d="$(casedir all_mode_flags_wt_up_without_z)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    sed 's/diff -z --name-only master\.\.\.HEAD/diff --name-only master...HEAD/' \
+        "$ROOT/bin/wt-up" >"$d/bin/wt-up"
+    commit_all "$d" mutant
+    in_dir "$d" --all
+    want_rc 1
+    want_out "bin/wt-up:107:"
+}
+
+# gate-common.php gateDiffNames reads a name git would quote (core.quotePath) whole.
+case_gate_common_reads_quoted_name() {
+    local d out
+    d="$(casedir gate_common_reads_quoted_name)"
+    mkrepo "$d"
+    git -C "$d" config core.quotePath true
+    echo x >"$d/é.txt"
+    git -C "$d" add -A
+    out="$(cd "$d" && php -r 'require $argv[1]; echo implode("\n", gateDiffNames("--cached", "A")), "\n";' \
+        "$ROOT/bin/lib/gate-common.php")"
+    [ "$out" = "é.txt" ] || bad "gateDiffNames gave '$out', want 'é.txt'"
+}
+
+case_all_mode_honors_excludes() {
+    local d
+    d="$(casedir all_mode_honors_excludes)"
+    mkrepo "$d"
+    mkdir -p "$d/bin" "$d/tools/x/tests"
+    printf '%s\n' 'echo ok' >"$d/bin/ok.sh"
+    printf '%s\n' 'x=$(git diff --name-only HEAD)' >"$d/tools/x/tests/t.sh"  # exit-ok: fixture text for the gate under test, not a live call
+    printf '%s\n' '#!/usr/bin/env bash' 'x=$(git diff --name-only HEAD)' >"$d/bin/test-foo"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d" excluded
+    in_dir "$d" --all --stats
+    want_rc 0
+    want_err "hits=0"
+    grep -qF 'tools/x/tests/t.sh' <<<"$OUT" && bad "excluded tests/ path reported"
+    grep -qF 'bin/test-foo' <<<"$OUT" && bad "excluded bin/test-* path reported"
+    return 0
+}
+
+case_all_mode_rejects_since() {
+    local d
+    d="$(casedir all_mode_rejects_since)"
+    mkrepo "$d"
+    printf '%s\n' 'echo ok' >"$d/x.sh"
+    commit_all "$d" base
+    in_dir "$d" --all --since=HEAD
+    want_rc 2
+    want_err "exclusive"
+    in_dir "$d" --all x.sh
+    want_rc 2
+    want_err "exclusive"
+}
+
+case_all_mode_rejects_value_form() {
+    local d
+    d="$(casedir all_mode_rejects_value_form)"
+    mkrepo "$d"
+    printf '%s\n' 'echo ok' >"$d/x.sh"
+    commit_all "$d" base
+    in_dir "$d" --all=1
+    want_rc 2
+    want_err "unknown flag"
 }
 
 # ---------------------------------------------------------------- driver

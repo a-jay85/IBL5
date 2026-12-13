@@ -115,10 +115,11 @@ jobs:
           # The LAST comment carrying the sticky marker is the freshest verdict. /pr-ready
           # edits its comment in place, but a re-opened or re-run PR can leave an older one
           # above it, so `last` is the contract, not `first`.
+          # A sticky is a comment whose last line is the marker, so a quoted copy is never picked.
           # `// ""` makes "no sticky comment at all" an empty body rather than a jq error --
           # the builder turns an empty body into the fallback message and still exits 0.
-          jq -r --arg marker '<!-- pr-ready-verdict -->' \
-             '[.comments[] | select(.body | contains($marker))] | last | .body // ""' \
+          jq -r \
+             '[.comments[] | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | last | .body // ""' \
              /tmp/pr-comments.json > /tmp/verdict-body.md
 
           # The Merge danger line (post-plan _pr-body-claims.md § Merge danger rule) lives in

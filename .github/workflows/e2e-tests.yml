@@ -113,7 +113,7 @@ jobs:
         if: github.event_name == 'pull_request' && github.event.action != 'labeled'
         run: |
           BASE="$(git rev-parse HEAD^1)"
-          CHANGED=$(git diff --name-only "$BASE"...HEAD)
+          CHANGED=$(set -o pipefail; git diff -z --name-only "$BASE"...HEAD | tr '\0' '\n')
           if [ -z "$CHANGED" ]; then
             echo "src=true" >> "$GITHUB_OUTPUT"
           elif printf '%s\n' "$CHANGED" | bin/website-affecting; then
@@ -468,7 +468,7 @@ jobs:
         id: vr-coverage
         if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
         run: |
-          git diff --name-only "$VRCTX_BASE_SHA"...HEAD \
+          git diff -z --name-only "$VRCTX_BASE_SHA"...HEAD | tr '\0' '\n' \
             | bin/vr-changed-coverage > coverage.json
           cat coverage.json
 

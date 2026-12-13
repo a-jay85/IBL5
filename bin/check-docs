@@ -1025,10 +1025,11 @@ function changedDocPaths(string $base, string $escapedRoot, string $escapedBase)
     $union = [];
     foreach ($views as $view) {
         $cmd = sprintf(
-            "git -C %s diff --name-only --diff-filter=AM %s -- '*.md' 2>/dev/null",
+            "git -C %s diff -z --name-only --diff-filter=AM %s -- '*.md' 2>/dev/null",
             $escapedRoot,
             $view
         );
+        // -z output: the loop below splits it with explode("\0", ...).
         $out = [];
         $code = 0;
         exec($cmd, $out, $code);
@@ -1036,8 +1037,7 @@ function changedDocPaths(string $base, string $escapedRoot, string $escapedBase)
             fwrite(STDERR, sprintf("check-docs: unable to diff '%s' against base ref '%s' (git exit %d). Is it a valid commit? In CI, ensure fetch-depth: 0.\n", $view, $base, $code));
             exit(2);
         }
-        foreach ($out as $rel) {
-            $rel = trim($rel);
+        foreach (explode("\0", implode("\n", $out)) as $rel) {
             if ($rel !== '') {
                 $union[] = $rel;
             }

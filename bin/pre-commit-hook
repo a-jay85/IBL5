@@ -42,9 +42,9 @@ fi
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 
 # Enforce gofmt on staged Go files.
-staged_go=$(git diff --cached --name-only | grep '\.go$')
+staged_go=$(git diff -z --cached --name-only | tr '\0' '\n' | grep '\.go$')
 if [ -n "$staged_go" ]; then
-    unformatted=$(echo "$staged_go" | xargs gofmt -l 2>/dev/null)
+    unformatted=$(printf '%s\n' "$staged_go" | tr '\n' '\0' | xargs -0 gofmt -l 2>/dev/null)
     if [ -n "$unformatted" ]; then
         echo "gofmt: unformatted Go files (run gofmt -w):"
         echo "$unformatted"
@@ -72,7 +72,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
         *) merge_exclude="$PWD/$merge_exclude" ;;
     esac
     : > "$merge_exclude"
-    git diff --cached --name-only --diff-filter=AM | while IFS= read -r p; do
+    git diff -z --cached --name-only --diff-filter=AM | while IFS= read -r -d '' p; do
         if git diff --cached --quiet origin/master -- "$p"; then  # two-dot-ok: compares one staged path with master's current copy
             printf '%s\n' "$p" >> "$merge_exclude"
         fi
@@ -81,7 +81,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
 fi
 
 # Validate doc frontmatter and references when .md files are staged.
-if git diff --cached --name-only | grep -qE '\.md$'; then
+if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '\.md$'; then
     if ! "$REPO_ROOT/bin/check-docs" --no-staleness 2>&1; then
         echo ""
         echo "Fix the above doc issues before committing."
@@ -112,7 +112,7 @@ fi
 # Cap the always-loaded rules byte budget when a path-unscoped .claude/rules/*.md
 # file is staged. Mirrors the check-docs gate above so a byte-budget overflow is
 # caught at commit time instead of surfacing only in CI (Static guards job).
-if git diff --cached --name-only | grep -qE '^\.claude/rules/.*\.md$'; then
+if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^\.claude/rules/.*\.md$'; then
     if ! "$REPO_ROOT/bin/check-rules-byte-budget" 2>&1; then
         echo ""
         echo "Trim the rule(s) above (or move detail into a path-scoped *-detail.md"
@@ -125,7 +125,7 @@ fi
 # CI enforces this check across the full corpus; the pre-commit hook covers only staged files.
 # Skip silently if shellcheck is not installed locally.
 if command -v shellcheck >/dev/null 2>&1; then
-    staged_shell=$(git diff --cached --name-only | "$REPO_ROOT/bin/lib/shell-scripts.sh" --filter \
+    staged_shell=$(git diff -z --cached --name-only | tr '\0' '\n' | "$REPO_ROOT/bin/lib/shell-scripts.sh" --filter \
         | while IFS= read -r f; do [ -e "$f" ] && printf '%s\n' "$f"; done)
     if [ -n "$staged_shell" ]; then
         # shellcheck source=bin/lib/shell-lint-opts.sh
@@ -146,7 +146,7 @@ fi
 # destructive-migration-scan job in .github/workflows/migration-safety.yml, which
 # fails closed (exit 2) when python3 is missing. Locally a box without python3
 # must still be able to commit, so this block skips LOUDLY instead.
-if git diff --cached --name-only | grep -qE '^ibl5/migrations/.*\.(sql|php)$'; then
+if git diff -z --cached --name-only | tr '\0' '\n' | grep -qE '^ibl5/migrations/.*\.(sql|php)$'; then
     if command -v python3 >/dev/null 2>&1; then
         if ! "$REPO_ROOT/bin/check-destructive-migrations" --staged ${EXCLUDE_FLAG:+"$EXCLUDE_FLAG"} 2>&1; then
             echo ""

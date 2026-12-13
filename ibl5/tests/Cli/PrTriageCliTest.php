@@ -388,7 +388,7 @@ if [ "\$1" = "api" ]; then
       cat "\$CRDIR/\$sha.json" 2>/dev/null || echo '{"check_runs":[]}'
       exit 0 ;;
     *"/issues/"*"/comments"*)
-      echo '[{"author_association":"OWNER","body":"<!-- pr-ready-verdict -->\\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\\n"}]'
+      echo '[{"author_association":"OWNER","body":"**READY** — 2026-11-03 01:00 UTC · auto-merge armed\\n<!-- pr-ready-verdict -->\\n"}]'
       exit 0 ;;
     *"/pulls/"*"/files"*)
       # REST pulls/N/files in --paginate --slurp shape, built from the fixture's gh pr list files.

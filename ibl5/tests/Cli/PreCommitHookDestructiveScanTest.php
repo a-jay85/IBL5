@@ -108,7 +108,7 @@ final class PreCommitHookDestructiveScanTest extends TestCase
 
         $binDir = $this->tmpDir . '/path-bin';
         mkdir($binDir, 0755, true);
-        foreach (['bash', 'git', 'grep', 'sed', 'cat', 'dirname', 'mktemp', 'rm', 'awk', 'xargs'] as $tool) {
+        foreach (['bash', 'git', 'grep', 'sed', 'cat', 'dirname', 'mktemp', 'rm', 'awk', 'xargs', 'tr'] as $tool) {
             $target = $this->findOnPath($tool);
             self::assertNotNull($target, "{$tool} must be on PATH to build the restricted PATH");
             symlink($target, $binDir . '/' . $tool);

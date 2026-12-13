@@ -2,11 +2,12 @@
 # shellcheck shell=bash
 # Held-PR and sticky-banner logic for `bin/pr-triage`. Pure functions: no gh calls.
 # bin/pr-triage fetches the PR list, check-runs and comments and passes them in.
-# Fixture-tested by bin/test-pr-triage (cases H1-H13).
+# Fixture-tested by bin/test-pr-triage (cases H1-H13, H25).
 
 # shellcheck source=bin/lib/ci-checks-green.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ci-checks-green.sh"
 
+# Read by tools/postplan-harness (test_cifix_ship) as the verdict marker text.
 HP_STICKY_MARKER='<!-- pr-ready-verdict -->'
 
 # hp_is_held <pr-json> <viewer-login>: 0 when the PR is the viewer's, not a draft,
@@ -18,10 +19,10 @@ hp_is_held() {
 }
 
 # hp_pick_sticky: stdin = comments JSON, one or more arrays (gh api --paginate
-# concatenates pages). Prints the body of the LAST comment carrying the marker.
+# concatenates pages). Prints the body of the LAST sticky: a comment whose last line is
+# the verdict marker, so a comment quoting the marker is never picked.
 hp_pick_sticky() {
-    jq -rs --arg m "$HP_STICKY_MARKER" \
-        '[ .[][]? | select((.body // "") | contains($m)) ] | last | .body // empty' \
+    jq -rs '[ .[][]? | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z")) ] | last | .body // empty' \
         2>/dev/null || true
 }
 

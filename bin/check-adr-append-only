@@ -65,6 +65,8 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
+# shellcheck source=bin/lib/git-helpers.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/lib/git-helpers.sh"
 
 MIN_REASON_LEN=15
 # The reason runs to the first "-->", so it may hold ">" (as in "->" or "=>").
@@ -113,7 +115,7 @@ set -- "$MB" ${HEAD_REV:+"$HEAD_REV"}
 
 RAW="$WORK/raw"
 NAMES="$WORK/names"
-git -C "$TOP" diff --name-status -M "$@" -- ibl5/docs/decisions/ >"$RAW" || die_usage "git diff --name-status failed"
+( set -o pipefail; git -C "$TOP" diff -z --name-status -M "$@" -- ibl5/docs/decisions/ | git_name_status_z_to_tsv ) >"$RAW" || die_usage "git diff --name-status failed"
 # Keep rows that touch a top-level NNNN-*.md file on either side (README.md and nested
 # dirs are skipped). For a rename, $2 is the old path, so a rename out of the set stays.
 awk -F'\t' -v re="$ADR_FILE_RE" '$2 ~ re || $NF ~ re { print }' "$RAW" >"$NAMES"

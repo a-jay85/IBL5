@@ -6,11 +6,14 @@
 # concatenates it at the call site).
 #
 # Honours $GH_CMD so test harnesses can substitute a stub gh.
+#
+# The marker must be the whole first or last line of the comment, so a comment that
+# quotes the marker mid-body is never found (and never edited or deleted).
 
 pr_sticky_find() {   # <pr-number> <marker>  -> prints the comment id, or nothing
     local n="$1" marker="$2"
-    "${GH_CMD:-gh}" api "repos/{owner}/{repo}/issues/$n/comments" --paginate \
-        --jq ".[] | select(.body | contains(\"$marker\")) | .id" | head -1 || true
+    PR_STICKY_MARKER="$marker" "${GH_CMD:-gh}" api "repos/{owner}/{repo}/issues/$n/comments" --paginate \
+        --jq '.[] | select((.body // "") | sub("\\s+\\z"; "") | split("\n") | map(sub("\\r\\z"; "")) | (.[0] == env.PR_STICKY_MARKER or .[-1] == env.PR_STICKY_MARKER)) | .id' | head -1 || true
 }
 
 pr_sticky_upsert() { # <pr-number> <marker> <body>

@@ -207,7 +207,7 @@ materialize_worktree_config_local() {
 scan_origin_refs() {
     local dir_path="${1%/}" repo="${2:-.}" ref
     while IFS= read -r ref; do
-        git -C "$repo" ls-tree --name-only "$ref" "$dir_path/" 2>/dev/null
+        ( set -o pipefail; git -C "$repo" ls-tree -z --name-only "$ref" "$dir_path/" 2>/dev/null | tr '\0' '\n' )
     done < <(git -C "$repo" for-each-ref --format='%(refname)' refs/remotes/origin/ 2>/dev/null) \
         | sed 's|.*/||'
     return 0
@@ -375,4 +375,17 @@ wt_resolve_target() {
     esac
     path="$(get_worktree_path "$target" "$root")"
     printf '%s\n' "${path:-$parent/$target}"
+}
+
+# Read `git <sub> -z --name-status` on stdin; print STATUS<TAB>PATH, or
+# STATUS<TAB>OLD<TAB>NEW for R*/C*. Returns 1 on a truncated record.
+git_name_status_z_to_tsv() {
+    local st a b
+    while IFS= read -r -d '' st; do
+        IFS= read -r -d '' a || return 1
+        case "$st" in
+            R*|C*) IFS= read -r -d '' b || return 1; printf '%s\t%s\t%s\n' "$st" "$a" "$b" ;;
+            *) printf '%s\t%s\n' "$st" "$a" ;;
+        esac
+    done
 }

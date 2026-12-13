@@ -52,10 +52,10 @@ def pr_number(subj: str) -> int | None:
 
 
 def _changed_in_scope(root: Path, sha: str) -> list[str]:
-    r = _gitt(root, "diff", "--name-only", f"{sha}^", sha)
+    r = _gitt(root, "diff", "-z", "--name-only", f"{sha}^", sha)
     if r.returncode != 0:
         return []
-    return [p for p in r.stdout.splitlines() if p and in_scope(p)]
+    return [p for p in r.stdout.split("\0") if p and in_scope(p)]
 
 
 def _runs(lines: Iterable[int]) -> list[tuple[int, int]]:

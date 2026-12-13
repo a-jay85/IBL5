@@ -89,7 +89,7 @@ specs=()
 for ext in $JSB_EXTS; do
   specs+=(":(glob,icase)ibl5/*.$ext")
 done
-tracked=$(git -C "$ROOT" ls-files -- "${specs[@]}") \
+tracked=$(set -o pipefail; git -C "$ROOT" ls-files -z -- "${specs[@]}" | tr '\0' '\n') \
   || die "git ls-files failed in $ROOT"
 
 violations=0

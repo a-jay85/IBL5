@@ -220,8 +220,8 @@ def validate_git(repo: Path, corpus: dict) -> list[str]:
             continue
         if parent.stdout.strip() != case["base_sha"]:
             errors.append(f"{cid}: base_sha is not the first parent of merge_sha")
-        diff = _git(repo, "diff", "--name-only", case["base_sha"], case["merge_sha"])
-        touched = set(diff.stdout.splitlines())
+        diff = _git(repo, "diff", "-z", "--name-only", case["base_sha"], case["merge_sha"])
+        touched = {p for p in diff.stdout.split("\0") if p}
         for f in case["expected_files"]:
             if f not in touched:
                 errors.append(f"{cid}: expected file {f} not changed by the PR")
@@ -251,17 +251,17 @@ def plan_surface_hash(paths: list[str], reader: Callable[[str], Optional[bytes]]
 
 def worktree_lister(root: Path) -> Callable[[str], list[str]]:
     def lister(d: str) -> list[str]:
-        r = _git(root, "ls-files", "--cached", "--others", "--exclude-standard", "--", d)
-        return r.stdout.splitlines()
+        r = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", d)
+        return [p for p in r.stdout.split("\0") if p]
     return lister
 
 
 def ref_lister(root: Path, ref: str) -> Callable[[str], list[str]]:
     def lister(d: str) -> list[str]:
-        r = _git(root, "ls-tree", "-r", "--name-only", ref, "--", d)
+        r = _git(root, "ls-tree", "-z", "-r", "--name-only", ref, "--", d)
         if r.returncode != 0:
             raise SurfaceError(f"bad ref: {ref}")
-        return r.stdout.splitlines()
+        return [p for p in r.stdout.split("\0") if p]
     return lister
 
 
@@ -342,7 +342,7 @@ def parse_tier(first_line: str) -> str:
 
 
 def expected_files_for(repo: Path, base_sha: str, merge_sha: str) -> list[str]:
-    names = _git(repo, "diff", "--name-only", base_sha, merge_sha).stdout.splitlines()
+    names = [p for p in _git(repo, "diff", "-z", "--name-only", base_sha, merge_sha).stdout.split("\0") if p]
     out: list[str] = []
     for name in names:
         diff = _git(repo, "diff", "-U0", base_sha, merge_sha, "--", name).stdout

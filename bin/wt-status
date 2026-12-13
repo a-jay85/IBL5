@@ -94,20 +94,20 @@ newest_dirty_mtime() {
     local mtime
 
     # Tracked-modified files
-    while IFS= read -r f; do
+    while IFS= read -r -d '' f; do
         [ -z "$f" ] && continue
         [ -f "$wt_path/$f" ] || continue
         mtime="$(file_mtime "$wt_path/$f")"
         [ -n "$mtime" ] && [ "$mtime" -gt "$newest" ] && newest="$mtime"
-    done < <(git -C "$wt_path" diff --name-only 2>/dev/null; git -C "$wt_path" diff --cached --name-only 2>/dev/null)
+    done < <(git -C "$wt_path" diff -z --name-only 2>/dev/null; git -C "$wt_path" diff -z --cached --name-only 2>/dev/null)
 
     # Untracked files
-    while IFS= read -r f; do
+    while IFS= read -r -d '' f; do
         [ -z "$f" ] && continue
         [ -f "$wt_path/$f" ] || continue
         mtime="$(file_mtime "$wt_path/$f")"
         [ -n "$mtime" ] && [ "$mtime" -gt "$newest" ] && newest="$mtime"
-    done < <(git -C "$wt_path" ls-files --others --exclude-standard 2>/dev/null)
+    done < <(git -C "$wt_path" ls-files -z --others --exclude-standard 2>/dev/null)  # read with -d ''
 
     echo "$newest"
 }
@@ -166,7 +166,7 @@ classify_worktree() {
     # ≥1 own-commit? (only meaningful when fork_point resolves)
     local has_own_commits=false
     if [ -n "$fork_point" ]; then
-        if git -C "$REPO_ROOT" rev-list "$fork_point..$branch" 2>/dev/null | grep -q .; then
+        if git -C "$REPO_ROOT" rev-list "$fork_point..$branch" 2>/dev/null | grep -c . >/dev/null; then
             has_own_commits=true
         fi
     fi
@@ -242,7 +242,7 @@ classify_worktree() {
         local plain_base=""
         plain_base="$(git -C "$REPO_ROOT" merge-base origin/master "$branch" 2>/dev/null || true)"
         if [ -n "$plain_base" ] \
-           && git -C "$REPO_ROOT" rev-list "$plain_base..$branch" 2>/dev/null | grep -q .; then
+           && git -C "$REPO_ROOT" rev-list "$plain_base..$branch" 2>/dev/null | grep -c . >/dev/null; then
             echo "UNPUSHED $wt_name (committed work, no PR, fork-point fallback)"
             return
         fi

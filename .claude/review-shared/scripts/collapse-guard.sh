@@ -87,7 +87,7 @@ while IFS= read -r CAND; do
     - $P"
     fi
   done <<INNER
-$(git diff --name-only "$BASE" "$CAND" 2>/dev/null)
+$(git diff -z --name-only "$BASE" "$CAND" 2>/dev/null | tr '\0' '\n')
 INNER
   [ "$NLOST" -gt 0 ] || continue
   if [ "$SURV" -eq 0 ]; then

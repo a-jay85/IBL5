@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
+# shellcheck source=bin/lib/git-helpers.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/lib/git-helpers.sh"
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<'EOF'
@@ -258,7 +260,7 @@ fi
 # --- Step 2.3: Untracked files — unconditional hold -------------------------
 # git diff cannot see untracked files, but post-plan Phase 2's commit step
 # picks them up — so they must block here before the diff inspection.
-UNTRACKED="$(git ls-files --others --exclude-standard)"
+UNTRACKED="$(set -o pipefail; git ls-files -z --others --exclude-standard | tr '\0' '\n')"
 if [ -n "$UNTRACKED" ]; then
     FIRST_UNTRACKED="${UNTRACKED%%$'\n'*}"
     echo "docfix-check-veronly: HOLD — untracked file(s) present (post-plan would commit them): $FIRST_UNTRACKED"
@@ -284,7 +286,7 @@ while IFS=$'\t' read -r status path; do
         NAME_STATUS_HOLD="path outside docfix allowlist: '$path'"
         break
     fi
-done < <(git diff "$BASE" --name-status)
+done < <(git diff -z "$BASE" --name-status | git_name_status_z_to_tsv)
 
 if [ -n "$NAME_STATUS_HOLD" ]; then
     echo "docfix-check-veronly: HOLD — $NAME_STATUS_HOLD"
@@ -372,7 +374,7 @@ while IFS=$'\t' read -r _status path; do
         exit 1
     fi
 
-done < <(git diff "$BASE" --name-status)
+done < <(git diff -z "$BASE" --name-status | git_name_status_z_to_tsv)
 
 # --- Step 2.6: Arm the plan (PASS branch only) --------------------------------
 # Predicate passed.  Mutate the plan file atomically via a mktemp sibling + mv.

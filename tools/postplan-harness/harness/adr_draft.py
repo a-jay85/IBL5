@@ -245,8 +245,8 @@ Reply with the single line: ADR-WRITTEN: {rel}
 def _taken_numbers(worktree: str, seed: set[str]) -> set[str]:
     taken = set(seed)
     for ref in ("HEAD", "origin/master"):
-        _, listing = _git(worktree, "ls-tree", "--name-only", ref, f"{ADR_DIR}/")
-        for path in listing.splitlines():
+        _, listing = _git(worktree, "ls-tree", "-z", "--name-only", ref, f"{ADR_DIR}/")
+        for path in listing.split("\0"):
             m = _FOUR_DIGITS.match(os.path.basename(path.strip()))
             if m:
                 taken.add(m.group(1))

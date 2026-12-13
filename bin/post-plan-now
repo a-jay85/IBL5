@@ -744,11 +744,11 @@ if [ "${FORCE:-0}" -eq 0 ]; then
     OPEN_PR_NUM=$(gh pr list --head "$(git rev-parse --abbrev-ref HEAD)" --state open \
                  --json number --jq '.[0].number // empty' 2>/dev/null || true)
     if [ -n "$OPEN_PR_NUM" ]; then
-        CHANGED=$( { git diff --name-only origin/master...HEAD 2>/dev/null || true
-                     git diff --name-only HEAD 2>/dev/null || true
-                     git diff --name-only --cached 2>/dev/null || true
-                     git ls-files --others --exclude-standard 2>/dev/null || true
-                   } | sort -u )
+        CHANGED=$( { git diff -z --name-only origin/master...HEAD 2>/dev/null || true
+                     git diff -z --name-only HEAD 2>/dev/null || true
+                     git diff -z --name-only --cached 2>/dev/null || true
+                     git ls-files -z --others --exclude-standard 2>/dev/null || true
+                   } | tr '\0' '\n' | sort -u )
         PROD_FILES=$(printf '%s\n' "$CHANGED" \
             | grep -vE '^ibl5/tests/|\.test\.(ts|js|php)$|\.spec\.(ts|js)$' \
             | grep -v '^$' || true)

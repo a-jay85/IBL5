@@ -81,12 +81,14 @@ class ConflictResolutionResult:
 def parse_unmerged(text: str) -> dict[str, set[int]]:
     """Parse `git ls-files --unmerged` output. Returns {path: {stages}}."""
     result: dict[str, set[int]] = {}
-    for line in text.splitlines():
+    # `-z` records are `META<TAB>PATH NUL`; newline text (older fixtures) still parses.
+    records = text.split("\0") if "\0" in text else text.splitlines()
+    for line in records:
         if not line.strip():
             continue
         if "\t" not in line:
             raise ValueError(f"malformed ls-files --unmerged line: {line!r}")
-        left, path = line.split("\t", 1)
+        left, _, path = line.partition("\t")
         parts = left.split()
         if len(parts) < 3:
             raise ValueError(f"malformed ls-files --unmerged line: {line!r}")
@@ -121,7 +123,7 @@ def inventory_conflicts(
 ) -> ConflictInventory:
     """Build a ConflictInventory from `git ls-files --unmerged`. With `regen_lockfiles`,
     a registered lockfile both sides modified goes to `lockfiles` instead of bailing."""
-    text = run("ls-files", "--unmerged")
+    text = run("ls-files", "-z", "--unmerged")
     stages = parse_unmerged(text)
     if not stages:
         return ConflictInventory(unresolvable_reason=UNRESOLVABLE_EMPTY)
@@ -309,7 +311,7 @@ def build_hunk_context(
 
 def master_references(run, *, path, master_sha, merge_base) -> tuple[str, ...]:
     """Files master changed since the fork that newly mention `path` verbatim."""
-    changed = [p for p in run("diff", "--name-only", merge_base, master_sha).splitlines()
+    changed = [p for p in run("diff", "-z", "--name-only", merge_base, master_sha).split("\0")
                if p and p != path]
     if not changed:
         return ()

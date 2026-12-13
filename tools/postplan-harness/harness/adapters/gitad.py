@@ -391,8 +391,8 @@ class LiveGit:
         rebase failure it is describing.
         """
         try:
-            out = self._run("diff", "--name-only", "--diff-filter=U", check=False)
-            files = tuple(sorted(p for p in out.splitlines() if p.strip()))
+            out = self._run("diff", "-z", "--name-only", "--diff-filter=U", check=False)
+            files = tuple(sorted(p for p in out.split("\0") if p))
         except Exception:
             files = ()
         self.last_conflict_files = files
@@ -526,7 +526,7 @@ class LiveGit:
     def has_changes_to_commit(self) -> bool:
         """True when the index differs from HEAD. Call after stage_all(); this is the
         exact question commit_all() asks before it decides to return ""."""
-        return bool(self._run("diff", "--cached", "--name-only").strip())
+        return bool(self._run("diff", "-z", "--cached", "--name-only").strip())
 
     def branch_head_subject(self, base: str = "origin/master") -> str:
         """Subject of the newest commit this branch owns, or "" when HEAD is still the
@@ -558,12 +558,12 @@ class LiveGit:
         because an old path showing up there would look like an unplanned file and
         create a new hold. Same two git calls as `changed_files`: no third call.
         """
-        vs_base = self._run("diff", "--no-renames", "--name-only",
+        vs_base = self._run("diff", "-z", "--no-renames", "--name-only",
                             self._merge_base(base)).strip()
-        untracked = self._run("ls-files", "--others", "--exclude-standard").strip()
+        untracked = self._run("ls-files", "-z", "--others", "--exclude-standard").strip()
         out: list[str] = []
         for chunk in (vs_base, untracked):
-            for f in chunk.splitlines():
+            for f in chunk.split("\0"):
                 if f and f not in out:
                     out.append(f)
         return out
@@ -597,7 +597,7 @@ class LiveGit:
     def commit_all(self, message: str) -> str:
         self._refuse_if_journal_pending()
         self._run("add", "-A")
-        if not self._run("diff", "--cached", "--name-only").strip():
+        if not self._run("diff", "-z", "--cached", "--name-only").strip():
             return ""
         # A rejected `git commit` is a GATE, not a transient git error. _run's
         # _LOCAL_GATE_MARKERS sniff catches the gates whose wording it enumerates, but
@@ -970,7 +970,7 @@ class LiveGit:
         failure calls abort_and_restore, which raises HarnessError."""
         from .. import conflict_ladder
         from ..conflict import abort_and_restore
-        untracked_before = set(self._run("ls-files", "--others", "--exclude-standard").split())
+        untracked_before = {p for p in self._run("ls-files", "-z", "--others", "--exclude-standard").split("\0") if p}
         try:
             conflict_ladder.regenerate(
                 self._run, self._run_out, worktree=self.worktree,
@@ -982,8 +982,9 @@ class LiveGit:
                                      f"(regen failed: {str(exc)[:300]})")
         # Every auto-merged and LLM-resolved file is staged, so the worktree-vs-index
         # diff holds only generator writes.
-        changed = (set(self._run("diff", "--name-only").split())
-                   | (set(self._run("ls-files", "--others", "--exclude-standard").split())
+        changed = ({p for p in self._run("diff", "-z", "--name-only").split("\0") if p}
+                   | ({p for p in self._run("ls-files", "-z", "--others",
+                                            "--exclude-standard").split("\0") if p}
                       - untracked_before))
         allowed = conflict_ladder.command_outputs(targets)
         stray = sorted(changed - allowed)
@@ -1088,7 +1089,9 @@ class LiveGit:
         from ..armable import record_conflict_resolution
         from ..conflict import review_resolution, verdict_ok_path
 
-        manifest_content = self._run("diff", "--name-only", f"{master_sha}...HEAD")
+        manifest_names = [p for p in self._run("diff", "-z", "--name-only",
+                                               f"{master_sha}...HEAD").split("\0") if p]
+        manifest_content = "\n".join(manifest_names) + "\n" if manifest_names else ""
         if not manifest_content.strip():
             raise HarnessError("rebase-conflict",
                                "post-resolution diff is empty; nothing to ship")
@@ -1373,7 +1376,7 @@ class LiveGit:
         if self._is_ancestor(tip, "origin/master"):
             return True
         fork = self._run("merge-base", tip, "origin/master").strip()
-        paths = [p for p in self._run("diff", "--name-only", fork, tip).splitlines() if p]
+        paths = [p for p in self._run("diff", "-z", "--name-only", fork, tip).split("\0") if p]
         if not paths:
             return True
         rc, _ = self._run_out("diff", "--quiet", "origin/master", tip, "--", *paths)

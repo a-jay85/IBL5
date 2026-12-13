@@ -281,7 +281,7 @@ def _side_paths(repo: str, record: dict, path: str) -> tuple[str, str, str] | No
 def _maybe_unseen_rename(repo: str, base_sha: str, adder_sha: str) -> bool:
     """A path one side added may be a rename too heavily edited for git to detect. A side
     that also deleted a file could have done that, so its copy cannot be compared."""
-    rc, out = _git(repo, "diff", "--name-only", "--diff-filter=D", base_sha, adder_sha)
+    rc, out = _git(repo, "diff", "-z", "--name-only", "--diff-filter=D", base_sha, adder_sha)
     return rc != 0 or bool(out.strip())
 
 
@@ -290,12 +290,12 @@ def _other_lines(repo: str, base_sha: str, onto_sha: str, branch_sha: str, head:
     branch each gave them, mapped to one path per gained copy. A copy either side already
     had (at the merge base or added since) is not a place a line moved to, so it cannot
     hide a real loss. None when a read fails: lost and moved cannot be told apart then."""
-    rc, out = _git(repo, "diff", "--name-only", base_sha, head)
+    rc, out = _git(repo, "diff", "-z", "--name-only", base_sha, head)
     if rc != 0:
         return None
     mapping: dict[str, list[str]] = {}
     budget = _MAX_BYTES_READ
-    for other in [p for p in out.splitlines() if p.strip()][:_MAX_FILES_COMPARED]:
+    for other in [p for p in out.split("\0") if p][:_MAX_FILES_COMPARED]:
         if other == skip or budget <= 0:
             continue
         text, at_onto, at_branch = (_show(repo, sha, other) for sha in (head, onto_sha, branch_sha))

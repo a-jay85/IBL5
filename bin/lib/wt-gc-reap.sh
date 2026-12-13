@@ -686,7 +686,7 @@ _gc_dirt_identical() {
         case "$xy" in *R*|*C*|*U*|*T*) GC_DIRT_REASON="path $p rename/copy/conflict/type"; return 2 ;; esac
         case "$p" in '"'*) GC_DIRT_REASON="quoted path"; return 2 ;; esac
         if [ -L "$wt/$p" ]; then GC_DIRT_REASON="path $p is a symlink"; return 2; fi
-        case "$(git -C "$wt" ls-files -s -- "$p" 2>/dev/null)" in
+        case "$(git -C "$wt" ls-files -s -- "$p" 2>/dev/null)" in  # git-names-ok: reads the mode prefix and emptiness of one known path
             160000*) GC_DIRT_REASON="path $p is a submodule"; return 2 ;;
         esac
         case "$xy" in

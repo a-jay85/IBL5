@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The greps below read small fixed strings, so a pipefail race on grep -q cannot flip a case.
+# shellcheck disable=SC2337
 # test-pr-cycle — behaviour tests for bin/pr-cycle.
 #
 # Covers selection, readying, arming, merge confirmation, ledgering, the caps and stops,
@@ -2263,7 +2265,7 @@ triage_report "101 ARMABLE armed" > "$SCRATCH/triage-out"
 # here because this is the last case that needs such a body; the shared digest fixture it
 # used to borrow now lives in bin/test-digest-dm-build.
 printf '{"comments":[{"body":%s}],"headRefOid":"%s"}' \
-    "$(printf '%s\n' '<!-- pr-ready-verdict -->' 'Verdict: green.' | jq -Rs .)" \
+    "$(printf '%s\n' 'Verdict: green.' '<!-- pr-ready-verdict -->' | jq -Rs .)" \
     "deadbeefcafe$(printf '%028d' 101)" \
     > "$SCRATCH/verdictview-101.json"
 printf '%s\n' "$TREE_A" > "$SCRATCH/tree-deadbeefcafe$(printf '%028d' 101)"

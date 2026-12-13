@@ -71,7 +71,7 @@ def regen_lockfile(
     # Master's resolution is the starting point. This also clears the path's unmerged
     # stages, so bun and composer never see a file full of conflict markers.
     run("checkout", master_sha, "--", entry.lock)
-    untracked_before = set(run("ls-files", "--others", "--exclude-standard").split())
+    untracked_before = {p for p in run("ls-files", "-z", "--others", "--exclude-standard").split("\0") if p}
 
     try:
         proc = runner(
@@ -94,8 +94,9 @@ def regen_lockfile(
     if _CONFLICT_MARKER_PAT.search(text):
         raise LockfileRegenError(f"{prefix}regen failed: {cmd} left conflict markers)")
 
-    changed = (set(run("diff", "--name-only").split())
-               | (set(run("ls-files", "--others", "--exclude-standard").split())
+    changed = ({p for p in run("diff", "-z", "--name-only").split("\0") if p}
+               | ({p for p in run("ls-files", "-z", "--others",
+                                  "--exclude-standard").split("\0") if p}
                   - untracked_before))
     stray = sorted(changed - {entry.lock, *other_locks})
     if stray:

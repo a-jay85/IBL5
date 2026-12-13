@@ -350,6 +350,28 @@ docker_guard() {
     fi
 }
 
+# Fork-free stand-ins for the three commands log() starts on every line. run_tick
+# hands this file to the tick through BASH_ENV. Each function answers one call shape
+# itself and passes every other call to the command on PATH, so a case that stubs a
+# command on PATH still reaches its stub.
+FASTCMDS="$ROOT/.fastcmds.sh"
+cat > "$FASTCMDS" <<'SH'
+# unset keeps this file out of every child bash of the tick.
+unset BASH_ENV
+date() {
+    if [ $# -eq 1 ] && [ "$1" = '+%Y-%m-%dT%H:%M:%S' ]; then printf '%(%Y-%m-%dT%H:%M:%S)T\n' -1; return; fi
+    command date "$@"
+}
+dirname() {
+    if [ $# -eq 1 ] && [[ $1 == ?*/*[!/] && $1 != *//* && $1 != -* ]]; then printf '%s\n' "${1%/*}"; return; fi
+    command dirname "$@"
+}
+mkdir() {
+    if [ $# -eq 2 ] && [ "$1" = -p ] && [ -d "$2" ]; then return 0; fi
+    command mkdir "$@"
+}
+SH
+
 # run_tick [VAR=val ...] [-VAR ...] -- [tick args...]
 # Runs the tick under `env -i` with the stub seams; overrides apply after the
 # base set, and -VAR drops VAR from the env entirely. NOSTATE=1 (set as a
@@ -399,6 +421,7 @@ run_tick() {
         WT_GC_LAUNCHCTL="$STUBBIN/launchctl-stub"
         WT_GC_DISCORD_DM="$STUBBIN/discord-dm-stub"
         WT_GC_ALERT_FIX=
+        BASH_ENV="$FASTCMDS"
         IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR"
         WT_GC_LSOF="$STUBBIN/lsof"
         WT_GC_GH="$STUBBIN/gh-stub"

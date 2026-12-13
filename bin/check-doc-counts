@@ -23,7 +23,8 @@ Claims it reads (narrow shapes on purpose; a wider shape blocks plain prose):
   test count   "FooTest (12)", "FooTest.php - 12 tests"; "2 new tests" and
                "2 failing tests" count part of a file and are skipped
   suite total  "781 tests", "Test Count: 1425" (never verified, see below)
-  percent      "85% code reduction", "(-85%)"
+  percent      "85% code reduction", "(-85%)". Each is checked against the
+               last `A → B` pair before it, or the first pair when none precedes
   byte size    "(30151 of 30208 B)": the first number is checked, the cap is not
 
 History vs current state. Three rules let true history pass:
@@ -402,16 +403,20 @@ def check_line(
             # percent only when it says "code reduction", the line gives an `A → B`
             # pair, or it says "lines". A file name alone does not make a perf
             # figure such as "(-12%)" a line-count claim.
-            if not (m.group("code") or PAIR_RE.search(line) or LINES_WORD_RE.search(line)):
+            pairs = list(PAIR_RE.finditer(line))
+            if not (m.group("code") or pairs or LINES_WORD_RE.search(line)):
                 continue
             checked += 1
-            pair = PAIR_RE.search(line)
-            if pair is None:
+            if not pairs:
                 add(
                     "reduction-percent-unbound", span, "n/a",
                     "Give the before and after counts as `A → B` on the same line, or drop the percent.",
                 )
                 continue
+            # Each percent reads the closest pair that ends before it. A percent
+            # that comes before every pair reads the first one.
+            preceding = [p for p in pairs if p.end() <= m.start()]
+            pair = preceding[-1] if preceding else pairs[0]
             a, b = _to_int(pair.group("a")), _to_int(pair.group("b"))
             n = float(m.group("n") or m.group("m"))
             expected = round((a - b) / a * 100) if a else 0
@@ -831,6 +836,13 @@ def _cases() -> List[Tuple[str, str, str, List[str]]]:
         ("fenced_php_skipped_passes", _STRATEGIC, "```php\n// 462 → 69 lines\n```", []),
         ("percent_mismatch_fails", _STRATEGIC,
          _PS_INDEX + ": 462 → 73 lines (-90%)", ["reduction-percent-mismatch"]),
+        ("percent_second_pair_correct_passes", _STRATEGIC,
+         "`ibl5/modules/Trade/index.php`: 20 → 10 lines (-50%), then 8 → 2 (-75%)", []),
+        ("percent_second_pair_wrong_fails", _STRATEGIC,
+         "`ibl5/modules/Trade/index.php`: 20 → 10 lines (-50%), then 8 → 2 (-50%)",
+         ["reduction-percent-mismatch"]),
+        ("percent_before_pairs_uses_first_passes", _STRATEGIC,
+         "Cut (-50%) in `ibl5/modules/Trade/index.php`: 20 → 10 lines, then 8 → 2", []),
         ("arrow_current_passes", _STRATEGIC, _PS_INDEX + ": 462 → 73 lines", []),
         ("leading_slash_path_passes", _STRATEGIC,
          f"**Tests**: `/{_PS_VALIDATOR}` (19 test cases)", []),

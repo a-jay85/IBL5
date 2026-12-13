@@ -88,6 +88,7 @@ pr_manual_testing_hold_reason() {
         "HELD unchecked")   echo "manual-testing rows unticked" ;;
         "HELD no-rows")     echo "manual-testing section has no sentinel and no ticked rows" ;;
         "HELD tail-clause") echo "manual-testing sentinel names a test type the diff lacks" ;;
+        "HELD render-failed") echo "manual-testing body could not be rendered, or GitHub lost a Manual Testing heading" ;;
     esac
     return 0
 }

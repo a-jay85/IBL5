@@ -304,6 +304,37 @@ def test_heading_swallowed_by_html_block_holds(block):
     assert v(body)[0] == "HELD"
 
 
+def test_second_heading_swallowed_by_html_block_holds():
+    body = ("## Manual Testing\n\n- [x] **R1** a\n\n## Notes\n\n<br>\n## Manual Testing\n\n"
+            "- [ ] eyeball the page\n")
+    assert v(body) == ("HELD", "render-failed")
+
+
+def test_code_span_elsewhere_does_not_excuse_a_swallowed_heading():
+    body = ("Fixes the `## Manual Testing` reader.\n\n<br>\n## Manual Testing\n\n"
+            "- [ ] eyeball the page\n")
+    assert v(body) == ("HELD", "render-failed")
+
+
+def test_h1_manual_testing_is_not_a_render_failure():
+    body = "# Manual Testing\n\nSome words.\n"
+    assert inputs_for(body).render_ok
+
+
+@pytest.mark.parametrize("line", [
+    pytest.param("`ibl5/bin/tool` no manual testing needed, but please eyeball the standings page.",
+                 id="code-first"),
+    pytest.param("~~Old:~~ No manual testing needed", id="struck-first"),
+])
+def test_sentinel_after_leading_code_or_struck_text_holds(line):
+    assert v(f"## Manual Testing\n\n{line}\n") == ("HELD", "no-rows")
+
+
+def test_sentinel_keeps_code_text_in_its_tail():
+    inp = inputs_for("## Manual Testing\n\nNo manual testing needed — `phpunit` covers it.\n")
+    assert inp.sentinel is not None and "phpunit" in inp.sentinel
+
+
 def test_open_step_on_continuation_line_holds():
     body = "## Manual Testing\n\n- [x] **Row 1** ran it\n  2. [ ] check prod by hand\n"
     assert v(body) == ("HELD", "unchecked")

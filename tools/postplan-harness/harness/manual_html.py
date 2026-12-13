@@ -48,6 +48,9 @@ _STRUCK = {"del", "s", "strike"}
 # where GitHub drew it as text (a continuation line after a <br>, a nested marker).
 _OPEN_TEXT_RE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\[[ \t]\]")
 _COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+# Rendered plain text that still shows heading marks means GitHub drew the heading as text
+# (it followed an HTML block with no blank line), so the reader lost it.
+_SHOWN_HEADING_RE = re.compile(r"(?m)^[ \t>]*#{1,6}[ \t]+Manual Testing|^[ \t>]*Manual Testing[^\n]*\n[ \t>]*(?:=+|-+)[ \t]*$")
 RAW_HEADING_RE = re.compile(r"(?m)^ {0,3}#{1,2}[ \t]+Manual Testing|^Manual Testing[^\n]*\n {0,3}(?:=+|-+)[ \t]*$")
 
 SENTINEL_RE = re.compile(r"^\s*No manual testing needed", re.IGNORECASE)
@@ -90,6 +93,7 @@ class _Reader(HTMLParser):
         self._struck = 0
         self._line_start = False
         self.mt_seen = False
+        self.heading_shown_as_text = False
         self.key: list[str] = []
         self.section_found = False
         self.open_boxes = 0
@@ -165,16 +169,23 @@ class _Reader(HTMLParser):
                 pass
 
     def handle_data(self, data):
-        if "Manual Testing" in data and self._literal:
+        if "Manual Testing" in data:
             self.mt_seen = True
+            if not self._literal and not self._heading_tag and _SHOWN_HEADING_RE.search(data):
+                self.heading_shown_as_text = True
         if self._heading_tag:
             self._heading_text += data
         if not self._window:
             return
         self.text.append(data)
         self.key.append(data)
-        if self._p_text is not None and not self._struck and not self._literal:
-            self._p_text += data
+        if self._p_text is not None:
+            # Code or struck text that opens a line taints it, so the sentinel cannot start
+            # after it. Struck text is dropped; code text stays for the tail-clause check.
+            if (self._struck or self._literal) and data.strip() and not self._p_text.rsplit("\n", 1)[-1].strip():
+                self._p_text += "\x00"
+            if not self._struck:
+                self._p_text += data
         if self._literal:
             if data.strip():
                 self._li_pending = self._line_start = self._await_strong = False
@@ -320,11 +331,11 @@ def inputs_for(body: str, html: Optional[str] = None) -> ManualInputs:
     r = _Reader()
     r.feed(html)
     r.close()
-    # A raw heading GitHub drew nowhere means the render lost it: fail closed. A heading
-    # quoted in a fence shows as code, and one inside a comment is not a heading. Heading
-    # text shown as a plain paragraph (after an HTML block) still counts as lost.
-    lost = (RAW_HEADING_RE.search(_COMMENT_RE.sub("", body)) and not r.section_found
-            and not r.mt_seen)
+    # Fail closed when the render lost a heading. Either GitHub printed its marks as plain
+    # text (any Manual Testing heading, even with another section found), or a raw heading
+    # outside a comment left no "Manual Testing" text anywhere in the HTML.
+    lost = r.heading_shown_as_text or (
+        RAW_HEADING_RE.search(_COMMENT_RE.sub("", body)) and not r.section_found and not r.mt_seen)
     sentinel = next((p for p in r.paragraphs if SENTINEL_RE.match(p)), None)
     return ManualInputs(render_ok=not lost, section_found=r.section_found, open_boxes=r.open_boxes,
                         ticked_rows=r.ticked_rows, sentinel=sentinel,

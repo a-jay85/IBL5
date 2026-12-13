@@ -183,7 +183,7 @@ fail_run() {
     exit 1
 }
 
-SUFFIX='Write a short plan first. Implement the port in this worktree, run the pinned test named above until it passes, then git commit your work. Every test whose name starts with the pinned test name above must pass, including older ones the new capture broke. You may update a stale hardcoded record count from the new capture. Never delete, skip or loosen a pinned test; fix a real value mismatch in the engine. Never run bin/post-plan-now, never push, never open a PR. Stop after the commit.'
+SUFFIX='Write a short plan first. Implement the port in this worktree, run the pinned test named above until it passes, then git commit your work. Every test whose name starts with the pinned test name above must pass, including older ones the new capture broke. Pinned tests derive record counts from the loaded capture. Never hardcode a record count; when an older test pins one, replace it with a count the test derives from the capture. Never delete, skip or loosen a pinned test; fix a real value mismatch in the engine. Never run bin/post-plan-now, never push, never open a PR. Stop after the commit.'
 SUFFIX="$SUFFIX If the capture lacks an input field the port needs, write each missing field to the file named on the last line, one per line, whether or not you commit. Write each path the way the capture nests it: dict keys joined with dots, no in. or out. prefix, and no segment for a list level, for example league.pf48 or court.home_pids. Write that file only at that path and nowhere inside this worktree.
 Missing capture fields file: $MISSING_FILE"
 PROMPT="$(cat "$BRIEF")

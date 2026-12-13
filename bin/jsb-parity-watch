@@ -200,7 +200,8 @@ LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(t
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 # Critical Files entries the plan marks as not edited. A tag whose note says the file
 # is edited outside the IBL5 diff (a jsb-native edit) still counts: see LOOP_EDIT_NOTE_RE.
-LOOP_EDIT_NOTE_RE='outside the IBL5 diff|IBL5 diff stays empty|(^|[^a-z-])(edited|created) in '
+# It errs toward a match: a wrong match only holds the loop longer.
+LOOP_EDIT_NOTE_RE='outside (the IBL5|this) diff|not this diff|IBL5 diff stays empty|committed to |(^|[^A-Za-z-])([Ee]dit(ed)?|[Cc]reated?|[Mm]odif(y|ied)) in '
 LOOP_REF_RE='\((reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change)([^)]*)\)'
 # One tagged entry: the last path word before the tag, the words between, and the tag.
 LOOP_REF_ENTRY_RE="[^[:space:]]*/[^[:space:]]*([[:space:]]+[^/[:space:]]+)*[[:space:]]*\`?$LOOP_REF_RE"

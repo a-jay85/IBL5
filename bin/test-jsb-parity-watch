@@ -1005,6 +1005,14 @@ case_loop_targets_reference_entries() {
         '- `jsb-native/tools/parity_loop/loop.py` (context: jsb-native file → Phase 2, outside the IBL5 diff)'
     targets "edited in jsb-native" 0 "loop target: tools/vm/" "${entries[@]}" \
         '- `$JSBN/tools/vm/simdays.py` (context — edited in the private jsb-native repo; the IBL5 diff stays empty)'
+    targets "outside this diff" 0 "loop target: tools/parity_loop/" "${entries[@]}" \
+        '- `jsb-native/tools/parity_loop/loop.py` (reference — gitignored nested repo, committed to jsb-native main, outside this diff)'
+    targets "committed to" 0 "loop target: tools/parity_loop/" "${entries[@]}" \
+        '- `jsb-native/tools/parity_loop/loop.py` (reference: committed to jsb-native main)'
+    targets "modified in" 0 "loop target: tools/vm/" "${entries[@]}" \
+        '- `jsb-native/tools/vm/ssh.py` (reference — modified in jsb-native main, not this diff)'
+    targets "Create in" 0 "loop target: tools/vm/" "${entries[@]}" \
+        '- `jsb-native/tools/vm/press.py` (reference — Create in jsb-native main)'
     targets "not edited note" 1 "loop target: none" "${entries[@]}" \
         '- `jsb-native/tools/parity_loop/route.py` (reference: not edited)'
 }

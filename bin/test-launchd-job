@@ -837,6 +837,8 @@ fi
 # Inside an errors-watch handler run (IBL5_ERRORS_HANDLER_RUN set), a successful
 # submit appends the label to runs/<sid>/launched. Every other variant writes
 # nothing and keeps ljob_submit's exit status.
+# Mutation: a {0,64} sid quantifier lets the empty sid write runs/launched.
+# Mutation: widening the sid regex to ^[A-Za-z0-9./-]{1,64}$ lets ../x through.
 # ---------------------------------------------------------------------------
 HL_STATE="$T/ews"
 HL_SID="5f0c2a9e-0000-4000-8000-000000000001"

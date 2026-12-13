@@ -835,6 +835,7 @@ reaped_unstarted_run_owns_nothing() {
 
 # A job the run submitted can finish, and lose its launchd label, before the run ends.
 # The side effect calls the real ljob_submit, so the record comes from the real writer.
+# Mutation: a reader that checks "$run/launched.off" loses the record on the verdict and timeout paths.
 handler_finished_job_owned() {
     local name sub saved_state="$STATE" job="$ROOT/job.sh"
     for name in fixed timeout home; do

@@ -1,6 +1,6 @@
 ---
 description: The plan-architect's full output contract, Read on demand from Step 3 of plan/SKILL.md — the MUST-produce list, the conditional-section catalogue, the agent-tiering labels to inject, and the delegation-packet format.
-last_verified: 2026-12-11
+last_verified: 2026-12-13
 ---
 
 ## Read budget: read this once, read nothing else
@@ -38,7 +38,7 @@ For the codebase, the orchestrator's findings are authoritative, confirmations c
 - **Size budget** — target **< 500 lines and < 12 numbered Step/Phase headings**: `bin/check-plan` gate `[C]` rejects a plan at or over either proxy. Signal a split back to the orchestrator; never compress correctness out of the plan. Reach for a `context-budget: <one-line justification>` marker only when the size is illusory, dominated by fenced recipe/reference material while the actual phase count stays small. <!-- slop-ok -->
 - **Phase count is binding after turn 1.** Title each phase in the turn-1 outline `Phase <N>: <title>` (or `Step <N>: <title>`, one form throughout) and repeat it **verbatim** as the `## ` heading in the body. The orchestrator persists the outline as an HTML comment whose numbered items **fix the plan's phase count**; never add a `## Phase <N>` past it. New work goes in the last phase's body as `**Scope note:** Phase <N> also covers <X>`. Enforced via `bin/check-plan --draft` (gate `[C]`). The self-check, run in the **same Bash call as every append** (one append may hold several whole sections):
   ```bash
-  cat >> "$DRAFT" <<'EOF_SECTION'
+  cat >> "${DRAFT?}" <<'EOF_SECTION'
   ## <the exact title>
   <body>
   EOF_SECTION

@@ -1,6 +1,6 @@
 ---
-description: Commissioner runbook for replacing IBL5.plr, IBL5.plb, and IBL5.trn with the site export, plus the JSB format findings behind it.
-last_verified: 2026-11-30
+description: Commissioner runbook for replacing IBL5.plr, IBL5.plb, and IBL5.trn with the site export, the offseason export (.plr and .lge), and the JSB format findings behind it.
+last_verified: 2026-12-13
 ---
 
 # JSB Export Runbook
@@ -26,6 +26,49 @@ Run the export after the site has processed the trades and the GMs have submitte
 ## What changes
 
 The commissioner no longer enters trades in JSB. Game Plan > Import All is not needed when the export is used, because the depth and minutes are already in the files. The export writes `IBL5.plr`, `IBL5.plb`, and `IBL5.trn`. Every other league file stays JSB's own. The .trn export starts from JSB's own `IBL5.trn` and keeps every record in it byte-identical. It appends the site's trades for the season that the file does not hold yet, and raises the header count. Each new record carries the day after the last sim as its date. The export matches trades on season and items, in any order. It skips a site trade only when the file holds at least as many matching records as the site has matching trades. So running it twice adds nothing the second time, and a player traded to the same team twice in one season gets both trades. The 2026-11-16 VM acceptance run passed. A 2026-11-17 VM run settled F7 and F8 below.
+
+## Offseason export
+
+Run this after free agency closes. It is separate from the in-season export above.
+
+1. Log in as an admin, open `/ibl5/scripts/jsbExport.php`, and click Run Offseason Export.
+2. Copy `IBL5_export.plr` and `IBL5_export.lge` over the league's `IBL5.plr` and `IBL5.lge` in JSB. Try the test VM first (A-Jay@192.168.64.3). Never use .2.
+3. In JSB run Progress, then Camp, then Finalize Team Rosters, then Hall of Fame Selections, then End Training Camp. Then Cancel the Auto Scheduler.
+4. Do not run `ibl5/scripts/plrAdvanceYearsOfExperience.php`, `ibl5/scripts/plrAdvanceBirdYears.php`, or `ibl5/scripts/plrDropUnsignedFreeAgentsToWaivers.php`. Camp already adds the experience year, adds the Bird year, and drops unsigned players to tid 0. Running a script as well counts the step twice.
+
+The offseason export writes:
+
+- New rows for rookies, each with a Calculate Stats line.
+- The free agent moves.
+- The 5 `.lge` bytes that gate Camp.
+
+Known approximations:
+
+- The personality digits and the Phase 1 `varying_offsets.txt` bytes are copied from Tony Jackson's template row.
+- PLB is skipped.
+- The offseason checklist step is documented here only. No page or script tracks it.
+
+## Pre-FA snapshot
+
+When an admin sets the phase to Free Agency on the League Control Panel, the site copies every player's team, ordinal and contract into `ibl_plr_snapshots` as phase `offseason-prefa`. The site keeps the first copy of each season. A later click on Free Agency leaves it as it is.
+
+The offseason export reads that copy to write each player's previous team the way JSB does. When the season has no copy, the export stops with an error and writes no file. No site page rebuilds the copy after FA signings start, so set the phase before any signing.
+
+Run the JSB export before Set Waivers To Free Agents. That action sets a waived player's teamid to 0, and the export needs the team to keep JSB's contract owner. The export prints one warning for each player it finds in that state.
+
+The export copies these JSB rules. Byte offsets: cy 290-291, cyt 292-293, salaries 298-321, prev 335-336. Evidence files: s03 is the pre-FA save and a04 is the JSB result.
+
+| Rule | JSB behavior | Evidence |
+|------|--------------|----------|
+| R1 | prev = -1 when the 03 contract is in its last year (cyt > 0, cy >= cyt), else the 03 team index (team - 1, or -1 at ordinal > 960) | 647/647 rows |
+| R2 | cyt = last year with a nonzero salary | 16,065/16,065 non-blank rows over 44 files |
+| R3 | cy 0 and cyt 0 stay; cyt > 0 and cy >= cyt clear; else cy + 1 | 477/477 rows; pid 183 went from cy 6, cyt 0 to cy 7 |
+| R4 | a released player with no salary in any year ends at cy 1, cyt 0 | pids 31, 46, 54, 215, 280, 2055 (6/6) |
+| R5 | a released player keeps his team as contract owner and sits at ordinal >= 961; a release with salary keeps the contract | 83 rows exact both ways |
+
+The export treats a player as released by the site when his ordinal is above 960, his droptime is above 0 and his FA signing flag is 0. A waiver claim writes ordinal 800 and an FA signing writes no ordinal, so neither counts.
+
+Only drops from this season count. Only a waiver claim clears droptime, so a player dropped in an earlier season still carries his old droptime. The export compares droptime with the season's start, which is the time of the first player snapshot the updater wrote for this season (the pre-FA snapshot does not count). Both are real clock times. If the season has no snapshot yet, the export counts every drop on record and prints a warning.
 
 ## Teams without a site chart
 

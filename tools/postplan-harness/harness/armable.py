@@ -418,7 +418,6 @@ class ArmInputs:
     plan_checks_holding: Optional[tuple[str, ...]] = None
     ui_paths: Optional[list[str]] = None  # git.conformance_files(): lists a rename's source too; None = classification.files
     docs_refresh_rules_diffs: Optional[dict[str, str]] = None  # split_docs_refresh_rules_diffs(); None = never captured -> rules paths hold
-    llm_safety_holds: list[str] = field(default_factory=list)  # bounded-LLM ADDed holds
     plan_slug_drift: str = ""                 # plan adopted by slug drift -> hold
     unresolved_findings: Optional[list[str]] = None   # None = never consulted -> BLOCKS
     review_terminal: Optional[str] = None             # slim seat terminal word (READY / NOT READY); None or "" = seat did not run

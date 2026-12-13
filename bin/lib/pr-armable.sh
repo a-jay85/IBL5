@@ -50,16 +50,35 @@ REPO_SLUG="${REPO_SLUG:-a-jay85/IBL5}"
 # contexts, never check-runs.
 PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 
+# _PR_MT_FENCE_AWK: awk function mt_fence(line) shared by the two awk programs
+# below. A run of 3+ backticks or tildes opens a fence; only the same character
+# with a run at least as long, followed by nothing but whitespace, closes it. So
+# a ```bash line inside a ~~~ fence is fence content, not a closer. It returns 1
+# on an opening or closing fence line and keeps the state in `fence`. Parity:
+# armable.py _fence_step. bin/check-pr-manual-testing carries a copy.
+_PR_MT_FENCE_AWK='
+function mt_fence(line,   s, c, n) {
+    if (!match(line, /^[[:space:]]*(```+|~~~+)/)) return 0
+    s = substr(line, RSTART, RLENGTH)
+    sub(/^[[:space:]]+/, "", s)
+    c = substr(s, 1, 1)
+    n = length(s)
+    if (!fence) { fence = 1; fch = c; flen = n; return 1 }
+    if (c == fch && n >= flen && substr(line, RSTART + RLENGTH) ~ /^[[:space:]]*$/) { fence = 0; return 1 }
+    return 0
+}
+'
+
 # _pr_mt_window <body>: every `## Manual Testing` window, heading lines kept.
-# Fence state (``` / ~~~) is tracked across the whole body, and `## ` lines
+# Fence state (``` / ~~~, see mt_fence) is tracked across the whole body, and `## ` lines
 # inside a fence are ignored. Outside a fence, `## Manual Testing` opens a
 # window even while one is open, and any other `## ` line closes it. So a
 # fenced `## Manual Testing` example opens nothing, a fenced `## rerun` line
 # does not hide the rows after it, and a second heading cannot hide its rows.
 # bin/check-pr-manual-testing carries the same awk program; keep them equal.
 _pr_mt_window() {
-    printf '%s\n' "$1" | awk '
-        /^[[:space:]]*(```|~~~)/ { fence = !fence; if (win) print; next }
+    printf '%s\n' "$1" | awk "$_PR_MT_FENCE_AWK"'
+        mt_fence($0) { if (win) print; next }
         !fence && /^## Manual Testing/ { win = 1; print; next }
         !fence && /^## / { win = 0; next }
         win'
@@ -68,8 +87,8 @@ _pr_mt_window() {
 # _pr_mt_ticked_rows <content>: count of harness-shaped ticked rows
 # (`- [x] **<id>** ...`, column 0) outside ``` / ~~~ fences.
 _pr_mt_ticked_rows() {
-    printf '%s\n' "$1" | awk '
-        /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
+    printf '%s\n' "$1" | awk "$_PR_MT_FENCE_AWK"'
+        mt_fence($0) { next }
         fence { next }
         /^- \[x\] \*\*[^*]+\*\*/ { n++ }
         END { print n + 0 }'
@@ -83,8 +102,8 @@ _pr_mt_ticked_rows() {
 #                the sentinel `No manual testing needed` (case-insensitive; the
 #                tail clause must permit it). This is the positive "post-plan
 #                evaluated and cleared this" signal.
-#     HELD     — any unchecked box (`- [ ]`, `* [ ]`, `+ [ ]`, `1. [ ]`, `1) [ ]`)
-#                anywhere in the section (it outranks
+#     HELD     — any unchecked box (`- [ ]`, `* [ ]`, `+ [ ]`, `1. [ ]`, `1) [ ]`,
+#                also behind `>` quote markers) anywhere in the section (it outranks
 #                both the ticked rows and the sentinel); a section with neither
 #                a ticked row nor the sentinel; and a sentinel whose tail names
 #                an explicit type whose matching file is absent from
@@ -142,7 +161,7 @@ _pr_mt_classify() {
     # "- [x] bin/test-check-pr-manual-testing — 19/19 PASS"). Holding on those would block correct
     # PRs. bin/check-pr-manual-testing's shape regex conflates the two on
     # purpose (both shapes are well-formed); this clearance axis must not.
-    if grep -qE '^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]' <<< "$content"; then
+    if grep -qE '^[[:space:]]*(>[[:space:]]*)*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]' <<< "$content"; then
         echo "HELD unchecked"
         return
     fi

@@ -821,6 +821,16 @@ expect_clearance "(1) fenced ## line inside the section does not close it → HE
     "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```bash\n## rerun by hand\nbin/test-foo\n```\n\n- [ ] **Row 2** - eyeball\n')"
 expect_clearance "(1) unfenced ## Notes after a closed fence still closes the window → CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n## Notes\n\n- [ ] later idea\n')"
+# PR #4701 review: a ```bash line inside a ~~~ fence is content, not a closer,
+# so the fenced `## rerun` line cannot close the window.
+expect_clearance "(1) mixed fences: fenced ## inside ~~~ with a nested \`\`\`bash line → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n~~~\n```bash\n## rerun\n~~~\n- [ ] **Row 2** - look\n')"
+expect_clearance "(1) a longer closer still closes a shorter fence → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n```\nx\n````\n\n## Notes\n\n- [ ] later idea\n')"
+for _marker in '> - [ ]' '> > * [ ]' '>- [ ]'; do
+    expect_clearance "(1) ticked row + quoted '$_marker' open box → HELD" "HELD" \
+        "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n%s look\n' "$_marker")"
+done
 for _marker in '* [ ]' '+ [ ]' '1. [ ]' '1) [ ]' '-  [ ]'; do
     expect_clearance "(1) ticked row + '$_marker' open box → HELD" "HELD" \
         "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n%s look\n' "$_marker")"

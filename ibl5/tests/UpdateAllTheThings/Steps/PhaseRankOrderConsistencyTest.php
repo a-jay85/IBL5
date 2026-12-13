@@ -32,6 +32,9 @@ final class PhaseRankOrderConsistencyTest extends TestCase
         'playoffs-rd1-gm4-7', 'playoffs-rd1-gm1-3',
     ];
 
+    /** The preseason/camp demotion key, which must sit directly before the HEAT key. */
+    private const string PRESEASON_KEY_PATTERN = "/\(s\.snapshot_phase IN \(([^)]*)\) OR s\.snapshot_phase LIKE '([^']*)'\) ASC,\s*\(s\.snapshot_phase IN \('heat'/s";
+
     public function testLiveCaseRanksAreStrictlyIncreasingInTextOrder(): void
     {
         $ranks = self::extractCaseRanks(self::liveSelectSql());
@@ -186,6 +189,54 @@ SQL;
     }
 
     /**
+     * Pins the preseason/camp demotion key across the same three copies.
+     * Mutation: delete 'pre-preseason' from the ci-seed.sql copy and this fails.
+     */
+    public function testPreseasonDemotionKeyMatchesAcrossCopies(): void
+    {
+        $live = self::extractPreseasonDemotionKey(self::liveSelectSql(), 'live SELECT_SQL');
+
+        self::assertSame(
+            "'post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp'",
+            $live['in'],
+            'The live preseason demotion IN-list changed.',
+        );
+        self::assertSame('preseason-%', $live['like'], 'The live preseason demotion key must LIKE-match preseason-%.');
+
+        $seed = file_get_contents(dirname(__DIR__, 2) . '/e2e/fixtures/ci-seed.sql');
+        self::assertNotFalse($seed, 'ci-seed.sql must be readable');
+        $promote = file_get_contents(
+            dirname(__DIR__, 2) . '/DatabaseIntegration/UpdateAllTheThings/PromotePriorSeasonSnapshotTest.php',
+        );
+        self::assertNotFalse($promote, 'PromotePriorSeasonSnapshotTest.php must be readable');
+
+        $copies = [
+            'ci-seed.sql' => $seed,
+            'PromotePriorSeasonSnapshotTest.php' => $promote,
+        ];
+        foreach ($copies as $name => $source) {
+            $copy = self::extractPreseasonDemotionKey($source, $name);
+            self::assertSame($live['in'], $copy['in'], "{$name} preseason demotion IN-list drifted from SELECT_SQL.");
+            self::assertSame($live['like'], $copy['like'], "{$name} preseason demotion LIKE pattern drifted from SELECT_SQL.");
+        }
+    }
+
+    /**
+     * The right key text in the wrong order must not match.
+     * Mutation: drop the trailing HEAT-key anchor from PRESEASON_KEY_PATTERN and the swapped order matches.
+     */
+    public function testPreseasonKeyAfterHeatKeyIsDetectedAsDrift(): void
+    {
+        $swapped = <<<'SQL'
+(s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
+(s.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR s.snapshot_phase LIKE 'preseason-%') ASC,
+s.stats_gm DESC
+SQL;
+
+        self::assertSame(0, preg_match(self::PRESEASON_KEY_PATTERN, $swapped));
+    }
+
+    /**
      * @return array{in: string, like: string} whitespace-collapsed IN-list and LIKE pattern
      */
     private static function extractHeatDemotionKey(string $source, string $name): array
@@ -198,6 +249,23 @@ SQL;
                 $m,
             ),
             "HEAT demotion key not found in {$name}",
+        );
+
+        return [
+            'in' => preg_replace('/\s+/', ' ', $m[1]) ?? '',
+            'like' => preg_replace('/\s+/', ' ', $m[2]) ?? '',
+        ];
+    }
+
+    /**
+     * @return array{in: string, like: string} whitespace-collapsed IN-list and LIKE pattern
+     */
+    private static function extractPreseasonDemotionKey(string $source, string $name): array
+    {
+        self::assertSame(
+            1,
+            preg_match(self::PRESEASON_KEY_PATTERN, $source, $m),
+            "Preseason demotion key not found directly before the HEAT key in {$name}",
         );
 
         return [

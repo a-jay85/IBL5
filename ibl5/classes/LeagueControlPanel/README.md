@@ -32,7 +32,7 @@ Admin control panel for managing league settings, season phases, and system-wide
 | `set_allow_waivers` | Toggle waiver moves (Yes/No) |
 | `set_show_draft_link` | Toggle draft link visibility and module (On/Off) |
 | `toggle_fa_notifications` | Toggle free agency Discord notifications (On/Off) |
-| `set_sim_recap_posting` | Toggle sim recap Discord posting |
+| `set_sim_recap_posting` | Toggle sim recap Discord posting (On/Off) |
 | `activate_trivia` | Hide Player and Season Leaders modules for trivia |
 | `deactivate_trivia` | Restore Player and Season Leaders modules |
 | `delete_draft_placeholders` | Delete draft placeholder rows from `ibl_plr` |

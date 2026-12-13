@@ -410,6 +410,14 @@ FIXER_REPLY_LIMIT = 6_000  # chars per quoted fixer reply; the #4202 reply was 1
 FIXER_REPLY_KEEP = 3       # newest replies quoted; 3 x 6,000 stays far below GitHub's 65,536
 
 
+def defang_markers(text: str) -> str:
+    """Break every HTML comment opener in text a PR comment quotes. Scripts trust
+    `<!-- pr-ready-verdict -->` in comments that the owner's gh login posts, and this
+    harness posts as that login. One pass of str.replace cannot rebuild an opener,
+    because the inserted space splits it, so a second pass changes nothing."""
+    return text.replace("<!--", "< !--")
+
+
 def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
                      refused: list[tuple[int, str, str]] = (),
                      replies: list[tuple[int, str, str]] = ()) -> str:
@@ -417,7 +425,8 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
 
     No heading — post_review_summary(pr, title, body) prepends '## <title>'.
     `refused` holds (attempt, reason, quoted_block) for each PR-body proposal the
-    harness refused; the caller redacts and fences the block.
+    harness refused; the caller redacts and fences the block. Every text field is
+    passed through defang_markers, so SURVIVOR_MARKER is the body's only `<!--` opener.
     `replies` holds (attempt, outcome, quoted_block) for attempts that shipped no fix.
     The last line is SURVIVOR_MARKER, which keeps one survivor comment per PR.
     Raises ValueError when survivors is empty.
@@ -427,20 +436,24 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
 
     lines = []
     for name in survivors:
-        lines.append(f"- {name}")
+        lines.append(f"- {defang_markers(name)}")
     for audit in attempts:
-        lines.append(f"- {audit}")
+        lines.append(f"- {defang_markers(audit)}")
     lines.append("A human needs to look at these before merging.")
     if refused:
         lines += ["", "### Proposed PR body (refused, needs a human)"]
         for attempt, reason, block in refused:
+            reason = defang_markers(reason)
+            block = defang_markers(block)
             lines += ["", f"Attempt {attempt}, refused: {reason}. A human may apply it "
                           "with gh pr edit after review.", block]
     if replies:
         lines += ["", "### Fixer reply (no fix shipped)"]
-        for attempt, result, block in list(replies)[-FIXER_REPLY_KEEP:]:
+        for attempt, result, reply in list(replies)[-FIXER_REPLY_KEEP:]:
+            result = defang_markers(result)
+            reply = defang_markers(reply)
             lines += ["", f"Attempt {attempt} ended {result}. The fixer's diagnosis and any "
-                          "patch it proposed follow.", block]
+                          "patch it proposed follow.", reply]
     return "\n".join(lines) + "\n\n" + SURVIVOR_MARKER
 
 
@@ -451,7 +464,7 @@ def flaky_comment(names: list[str]) -> str:
     One bullet per name, and the line about no code change.
     """
     lines = []
-    for name in names:
-        lines.append(f"- {name}")
+    for check in names:
+        lines.append(f"- {defang_markers(check)}")
     lines.append(r"No code change was made. The failed jobs passed on a single `gh run rerun --failed`.")
     return "\n".join(lines) + "\n"

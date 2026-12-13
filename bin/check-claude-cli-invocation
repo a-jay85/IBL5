@@ -193,6 +193,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
         if (nfiles > 0) finish_file()
         nfiles++; cur = val
         split("", cmt)
+        split("", calias); split("", pvar); nhb = 0
         reset_tokens()
         return
     }
@@ -201,6 +202,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
     if (kind == "comment") { if (!inpf) cmt[ln] = val; return }
     if (pend != "") {
         if (kind == "word" && pend_val && csp == pend_csp) {
+            note_assign(pend, val)
             emit_word(pend raw, pend val, fl, pend_ln)
             pend = ""
             return
@@ -208,6 +210,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
         if (!pend_val) {
             if (kind == "arr_open") {
                 nm = pend; sub(/\+?=$/, "", nm)
+                cur_arr = nm
                 emit("AO", nm, pend_ln, nm, 0)
                 push_frame("a", cs[csp])
                 pend = ""
@@ -220,6 +223,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
     if (kind == "assign") { pend = val; pend_val = (raw == "1"); pend_csp = csp; pend_ln = ln; return }
     if (kind == "word") {
         if (lastr == ntk && tx[ntk] ~ /&$/ && fl == "-" && raw ~ /^([0-9]+-?|-)$/) { tx[ntk] = tx[ntk] raw; tv[ntk] = tx[ntk]; return }
+        if (fk[csp] == "a" && (val == "-p" || val == "--print")) pvar[cur_arr] = 1
         emit_word(raw, val, fl, ln)
     } else if (kind == "op") {
         if (val == "!") emit("W", "!", ln, "!", 0)
@@ -277,13 +281,15 @@ function skip_nested(j,    d) {
 }
 function ptok_ok(k,    t) {
     t = tx[k]
-    if (tt[k] == "X") return 1
+    if (tt[k] == "X" || tt[k] == "R") return 1
     if (tt[k] != "W") return 0
-    if (k > 1 && tt[k - 1] == "W" && tx[k - 1] == "-u" && t ~ /^[A-Za-z_][A-Za-z0-9_]*$/) return 1   # env -u NAME
-    if (t ~ /^[A-Za-z_][A-Za-z0-9_]*=/) return 1
+    if (k > 1 && tt[k - 1] == "R") return 1   # a redirect target
+    if (k > 1 && tt[k - 1] == "W" && tx[k - 1] ~ /^-[A-Za-z]$/ && t ~ /^[A-Za-z0-9_.:\/@%+=-]+$/) return 1   # an option value: -s KILL, -u root, env -u NAME
+    if (t ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=/) return 1
     if (bname(t) in WRAP) return 1
+    if (t in fn_def) return 1
     if (t ~ /^-/) return 1
-    if (t ~ /^[0-9]+[smhd]?$/) return 1
+    if (t ~ /^[0-9]+(\.[0-9]+)?[smhd]?$/) return 1
     if (t ~ /^%[sd]$/) return 1
     return 0
 }
@@ -303,12 +309,36 @@ function is_timeout_tok(k,    b, v) {
     return 0
 }
 # is_claude_word: the claude binary, by name or through a CLAUDE-named variable such as "$CLAUDE_BIN".
-function is_claude_word(k,    v) {
-    if (tt[k] == "W") return (bname(tx[k]) == "claude")
+function is_claude_word(k,    lv) {
+    if (tt[k] == "W") return (bname(tx[k]) ~ CLAUDE_BASE_RE || glob_claude(tx[k]))
     if (tt[k] != "X") return 0
-    v = tx[k]
-    if (bname(tv[k]) == "claude") return 1
-    return (v ~ /^"?\$\{?[A-Za-z0-9_]*CLAUDE[A-Za-z0-9_]*\}?"?$/)
+    if (bname(tv[k]) ~ CLAUDE_BASE_RE) return 1
+    lv = tolower(tx[k])
+    if (lv ~ /^"?\$\{?[a-z0-9_]*claude[a-z0-9_]*(\}|:?[-=?+][^}]*\})?"?$/) return 1
+    return claude_alias_word(tx[k])
+}
+function glob_claude(t,    r, lit) {
+    t = bname(t)
+    if (t !~ /[?*[]/ || t ~ /[+(){}|^$\\]/ || (index(t, "[") > 0 && index(t, "]") == 0)) return 0
+    lit = t; gsub(/\[[^]]*\]|[?*]/, "", lit)
+    if (length(lit) < 3) return 0
+    r = t; gsub(/\./, "\\.", r); gsub(/\*/, ".*", r); gsub(/\?/, ".", r)
+    return ("claude" ~ ("^" r "$"))
+}
+function exp_name(t,    v) {
+    if (!match(t, /^"?\$\{?[A-Za-z_][A-Za-z0-9_]*/)) return ""
+    v = substr(t, 1, RLENGTH); sub(/^"?\$\{?/, "", v); return v
+}
+function claude_alias_word(t,    v) { v = exp_name(t); return (v != "" && (v in calias) && substr(t, length(t)) ~ /["}a-zA-Z0-9_]/ && t !~ /[:\/]/) }
+function print_exp(k,    v) {
+    if (tt[k] != "X") return 0
+    v = exp_name(tx[k])
+    return (v != "" && (index(tolower(v), "print") > 0 || (v in pvar)))
+}
+function note_assign(p, v,    nm, lv) {
+    nm = p; sub(/\+?=$/, "", nm); sub(/\[.*$/, "", nm); lv = tolower(v)
+    if (lv ~ /(^|[\/ ({:=-])claude[)}]*$/ || lv ~ /^\$\{?[a-z0-9_]*claude[a-z0-9_]*\}?$/) calias[nm] = 1
+    if (v == "-p" || v == "--print" || v ~ /^--print=/) pvar[nm] = 1
 }
 # redir_owns: 1 when the redirect token at k takes the next word as its target (>, 2>, <<,
 # <<<, >|, >&); 2>&1, >&2 and >&- carry their target inside the token.
@@ -322,7 +352,7 @@ function has_print(k,    w) {
         if (tt[k] != "W" && tt[k] != "X") return 0
         w = tv[k]
         if (w == "--") return 0
-        if (w == "--print" || w ~ /^-[A-Za-z]*p[A-Za-z]*$/) return 1
+        if (w == "--print" || w ~ /^--print=/ || w ~ /^-[A-Za-z]*p/ || print_exp(k)) return 1
         k++
     }
     return 0
@@ -645,6 +675,7 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         prefix_ok = 1; hast = 0; j = i - 1
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }
+            if (is_claude_word(j) && !is_timeout_tok(j)) { prefix_ok = 0; break }   # an earlier claude word owns the site
             if (is_timeout_tok(j)) hast = 1
             j--
         }
@@ -668,12 +699,14 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
                 if (!inner) mk_range(tl[ks], range_hi(ke), perm_range_hi(ke))
             }
             if (!hasexec) hast = hast
+            if (!inner) sited[i] = 1
             site_finish(f, tl[i], hast, mrg)
         } else {
             s = stmt_start(i); e = stmt_end(i)
             gather(i + 1)
             if (!inner) mk_range(tl[s], range_hi(e), perm_range_hi(e))
             mrg = (tc[i] && merge_scan(s, e)) ? 1 : 0
+            if (!inner) sited[i] = 1
             site_finish(f, tl[i], hast, mrg)
         }
     }
@@ -741,6 +774,7 @@ function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
 function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
     tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
+    split("", sited)
     analyze(cur, 0)
     for (p = 1; p <= npf; p++) {
         txt = pf_decode(pf_text[p], pf_q[p])
@@ -790,7 +824,8 @@ BEGIN {
     _n = split(PERM_READONLY_TOOLS, _pr, " "); for (_i = 1; _i <= _n; _i++) rotool[_pr[_i]] = 1
     _n = split(PERM_NEUTRAL, _pn, " "); for (_i = 1; _i <= _n; _i++) neutral[_pn[_i]] = 1
     _n = split(PERM_BYNAME, _pb, " "); for (_i = 1; _i <= _n; _i++) byname[_pb[_i]] = 1
-    n = split("timeout gtimeout caffeinate env exec nohup command nice perl", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
+    n = split("timeout gtimeout caffeinate env exec nohup command nice perl time sudo doas stdbuf setsid flock ionice chrt taskset xargs npx bunx pnpx coproc", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
+    CLAUDE_BASE_RE = "^claude(-code)?(@[^/]*)?$"
     n = split("! if then do else elif while until {", la, " "); for (i = 1; i <= n; i++) STOPW[la[i]] = 1
     PF_ESC["\\"] = "\\"; PF_ESC["a"] = sprintf("%c", 7); PF_ESC["b"] = sprintf("%c", 8)
     PF_ESC["e"] = sprintf("%c", 27); PF_ESC["E"] = PF_ESC["e"]; PF_ESC["f"] = sprintf("%c", 12)

@@ -70,6 +70,18 @@ expect_class() {
     fi
 }
 
+# fx NAME: write stdin to the fixture $T/NAME.sh
+fx() { cat > "$T/$1.sh"; }
+
+# expect_stats NAME FILE SUBSTR: the --stats output for FILE holds SUBSTR
+expect_stats() {
+    run_gate --stats "$2"
+    case "$OUT" in
+        *"$3"*) pass "$1" ;;
+        *) fail "$1 (no '$3' in: $OUT)" ;;
+    esac
+}
+
 # expect_no_class NAME FILE CLASS: the gate prints no line of CLASS for FILE
 expect_no_class() {
     run_gate "$2"
@@ -1065,6 +1077,112 @@ for fl in $ALLOWED_LIST; do
 done
 if [ "$n" -gt 0 ] && [ -z "$bad" ]; then pass perm_nonneutral_flags_fire
 else fail "perm_nonneutral_flags_fire (n=$n, silent:$bad)"; fi
+
+
+# ---- backlog#2312: prefixes and spellings the strict pass must claim ------------
+fx b_time_hit <<'FIX'
+#!/bin/bash
+time timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_time_hit]" "$T/b_time_hit.sh" permission 2
+fx b_sudo_hit <<'FIX'
+#!/bin/bash
+sudo -u root timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_sudo_hit]" "$T/b_sudo_hit.sh" permission 2
+fx b_timeout_signal_hit <<'FIX'
+#!/bin/bash
+timeout -s KILL 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_timeout_signal_hit]" "$T/b_timeout_signal_hit.sh" permission 2
+fx b_timeout_decimal_hit <<'FIX'
+#!/bin/bash
+timeout 1.5 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_timeout_decimal_hit]" "$T/b_timeout_decimal_hit.sh" permission 2
+fx b_npx_hit <<'FIX'
+#!/bin/bash
+timeout 600 npx -y @anthropic-ai/claude-code -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_npx_hit]" "$T/b_npx_hit.sh" permission 2
+fx b_flock_hit <<'FIX'
+#!/bin/bash
+flock "$L" timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_flock_hit]" "$T/b_flock_hit.sh" permission 2
+fx b_redirect_first_hit <<'FIX'
+#!/bin/bash
+2>/dev/null timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_redirect_first_hit]" "$T/b_redirect_first_hit.sh" permission 2
+fx b_append_assign_hit <<'FIX'
+#!/bin/bash
+X+=1 timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_append_assign_hit]" "$T/b_append_assign_hit.sh" permission 2
+fx b_default_exp_hit <<'FIX'
+#!/bin/bash
+timeout 600 "${CLAUDE_BIN:-claude}" -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_default_exp_hit]" "$T/b_default_exp_hit.sh" permission 2
+fx b_lower_var_hit <<'FIX'
+#!/bin/bash
+timeout 600 "$claude_bin" -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_lower_var_hit]" "$T/b_lower_var_hit.sh" permission 2
+fx b_mixed_case_hit <<'FIX'
+#!/bin/bash
+timeout 600 "${Claude_Bin:-claude}" -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_mixed_case_hit]" "$T/b_mixed_case_hit.sh" permission 2
+fx b_glob_hit <<'FIX'
+#!/bin/bash
+timeout 600 claud? -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_glob_hit]" "$T/b_glob_hit.sh" permission 2
+fx b_alias_hit <<'FIX'
+#!/bin/bash
+CB=$(command -v claude)
+timeout 600 "$CB" -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_alias_hit]" "$T/b_alias_hit.sh" permission 3
+fx b_print_glued_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p"$X" --dangerously-skip-permissions
+FIX
+expect_class "[b_print_glued_hit]" "$T/b_print_glued_hit.sh" permission 2
+fx b_print_eq_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude --print=1 x --dangerously-skip-permissions
+FIX
+expect_class "[b_print_eq_hit]" "$T/b_print_eq_hit.sh" permission 2
+fx b_print_var_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude "$PRINT_FLAG" x --dangerously-skip-permissions
+FIX
+expect_class "[b_print_var_hit]" "$T/b_print_var_hit.sh" permission 2
+fx b_print_array_hit <<'FIX'
+#!/bin/bash
+P=(-p)
+timeout 600 claude "${P[@]}" x --dangerously-skip-permissions
+FIX
+expect_class "[b_print_array_hit]" "$T/b_print_array_hit.sh" permission 3
+fx n_model_var_one_site <<'FIX'
+#!/bin/bash
+timeout 600 "$CLAUDE_BIN" --model "$CLAUDE_MODEL" -p x
+FIX
+expect_stats "[n_model_var_one_site_count]" "$T/n_model_var_one_site.sh" ' 1 call sites'
+expect "[n_model_var_one_site]" "$T/n_model_var_one_site.sh" 0
+fx n_claude_timeout_var <<'FIX'
+#!/bin/bash
+timeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p x
+FIX
+expect "[n_claude_timeout_var]" "$T/n_claude_timeout_var.sh" 0
+fx n_glob_short <<'FIX'
+#!/bin/bash
+timeout 600 cl* -p x
+FIX
+expect "[n_glob_short]" "$T/n_glob_short.sh" 0
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

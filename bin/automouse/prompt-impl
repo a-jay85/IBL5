@@ -735,6 +735,8 @@ Write a problem report instead of retrying when you cannot go on for a reason yo
 - `kind: task`: the plan cannot be built as written (a file or function it names does not exist, two phases contradict each other, a required input is missing).
 
 ```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
 {
   printf 'automouse-problem-report: v1\n'
   printf 'kind: env\n'   # or: kind: task

@@ -362,6 +362,11 @@ want "contract-kind-task: prompt-judge" "$JUDGE_PROMPT_SRC" 'kind: task'
 want "contract-path: prompt-impl writes .problem" "$IMPL_PROMPT_SRC" '"$NIGHTLY_DIR/queue/$PLAN_FILE.problem"'
 want "contract-path: runner reads .problem" "$RUNNER_SRC" 'IMPL_REPORT_FILE="$QUEUE_DIR/${PLAN_NAME}.problem"'
 want_absent "contract-path: prompt-impl has no .report redirect" "$IMPL_PROMPT_SRC" '.report"'
+# Each bash call is a new shell, so the report block must set both path variables.
+REPORT_BLOCK="$(awk '/^### Problem report / { c = 1 } /^## Hard Rules/ { c = 0 } c { print }' \
+    "$SCRIPT_DIR/automouse/prompt-impl")"
+want "contract-path: report block sets NIGHTLY_DIR" "$REPORT_BLOCK" 'NIGHTLY_DIR="${NIGHTLY_DIR:-'
+want "contract-path: report block sets PLAN_FILE" "$REPORT_BLOCK" 'PLAN_FILE="<the PLAN_FILE value'
 want "contract-judge: placeholder"      "$JUDGE_PROMPT_SRC" '{{PROBLEM_FILE}}'
 want "contract-judge: blocked verdict"  "$JUDGE_PROMPT_SRC" 'JUDGE_VERDICT: blocked'
 want "contract-judge: runner fills placeholder" "$RUNNER_SRC" '\{\{PROBLEM_FILE\}\}'

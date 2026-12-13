@@ -345,9 +345,18 @@ _ljob_submit_argv() {
 
 # ljob_submit <label> <log> <script>: launch <script> once, detached, under <label>.
 # Returns 2 on a usage error (launchctl never called), else launchctl's status.
+# Inside an errors-watch handler run, a successful submit also appends <label> to
+# runs/<sid>/launched, so the run still owns the job after launchd drops the label.
+# The record never changes the return status.
 ljob_submit() {
+    local rc=0 sid="${IBL5_ERRORS_HANDLER_RUN:-}" run
     _ljob_submit_argv "$@" || return 2
-    "${LAUNCHCTL_CMD:-launchctl}" "${LJOB_SUBMIT_ARGV[@]}"
+    "${LAUNCHCTL_CMD:-launchctl}" "${LJOB_SUBMIT_ARGV[@]}" || rc=$?
+    if [[ $rc -eq 0 && "$sid" =~ ^[A-Za-z0-9-]{1,64}$ ]]; then
+        run="${EW_STATE_DIR:-$HOME/.claude/errors-watch}/runs/$sid"
+        [[ -d "$run" ]] && { printf '%s\n' "$1" >> "$run/launched"; } 2>/dev/null || true
+    fi
+    return "$rc"
 }
 
 # ljob_submit_print <label> <log> <script>: the exact argv ljob_submit would run,

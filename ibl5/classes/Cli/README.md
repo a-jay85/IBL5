@@ -1,8 +1,16 @@
 ---
-description: Utility classes for formatting Lighthouse performance audit results into CI/PR reports.
-last_verified: 2026-12-06
+description: Utility classes for command-line scripts, covering unknown-flag rejection and Lighthouse audit URLs, thresholds, reports and baseline commits.
+last_verified: 2026-12-12
 ---
 
 # Cli
 
-Provides utilities for formatting Lighthouse performance audit results in CI. `LighthouseThresholds` defines pass/warn/error score thresholds per category (performance, accessibility, best-practices). `LighthouseAuditReportFormatter` formats results into GitHub PR comment titles and bodies. `LighthouseUrls` supports URL selection. These classes have no module entry point and are used by CI scripts only.
+Provides utility classes for command-line scripts. These classes have no module entry point.
+
+## Flag guard
+
+`CliFlagGuard` rejects unknown CLI flags. Its `assertKnown()` method takes `$argv` and an allow-list. An allow-list entry ending in `=` accepts any value for that flag. Scanning stops at `--`. Positional arguments and a lone `-` are ignored. An unknown flag raises an `InvalidArgumentException` that lists the unknown and accepted options. Scripts in `ibl5/bin/` and `ibl5/scripts/` call the guard. The calling script catches the exception, writes the message to STDERR and exits 2.
+
+## Lighthouse audit
+
+These classes support the Lighthouse audit scripts that CI runs. `LighthouseUrls` builds the audit URL lists. `LighthouseThresholds` defines a minimum score and a warn or error level for performance, accessibility and best-practices. `LighthouseAuditReportFormatter` turns an audit manifest into a report title and a Markdown body. `LighthouseBaselineCommitResolver` names the commit that a downloaded baseline was audited at. It reads a JSON list of GitHub artifacts and picks the newest non-expired `master` artifact. It returns that artifact's `head_sha`. It returns null when the input is invalid, no artifact qualifies or the value is not a 40-character lowercase hex SHA.

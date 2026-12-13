@@ -29,7 +29,7 @@ untagged_row_runs delete_row_e2e argv_pins
 cwd_is_main_checkout prompt_names_noop_trap prompt_forbids_ssh_writes prompt_marks_row_as_data
 repo_write_fails denial_fails refused_after_denial prompt_names_plain_ship no_verdict_keeps_words
 rc_fails is_error_fails text_after_done null_head_repo_no_session prompt_carries_row checklist_author row_mismatch row70 repo_ff repo_rewind decorated trailing_space
-timeout"
+timeout default_timeout"
 
 h_tmp SCRATCH
 trap 'h_cleanup' EXIT
@@ -356,7 +356,7 @@ case_argv_pins() {
     h_eq "argv_pins: exit 0" 0 "$RC"
     local argv want got e
     argv=$'\n'"$(cat "$T/claude.argv" 2>/dev/null)"$'\n'
-    for e in claude-opus-5-5 bypassPermissions --safe-mode --strict-mcp-config 5.00; do
+    for e in claude-opus-5-5 bypassPermissions --safe-mode --strict-mcp-config 15.00; do
         h_contains "argv_pins: has $e" "$argv" $'\n'"$e"$'\n'
     done
     h_eq "argv_pins: --add-dir is the scratch HOME" "$T/home" "$(argv_after --add-dir)"
@@ -460,6 +460,14 @@ case_trailing_space() { done_case trailing_space; }
 case_timeout() {
     mk_case timeout timeout; XENV+=(AGENT_ROW_TIMEOUT=1); run_step --pr 7
     expect_rejected timeout 4 "session failed: claude exited"
+}
+
+# The step runs main only when executed, so sourcing it reads the timeout and starts no session.
+sourced_timeout() { "$BASH" -c '. "$1" && printf %s "$SESSION_TIMEOUT"' _ "$STEP_SRC"; }
+case_default_timeout() {
+    h_eq "default_timeout: unset AGENT_ROW_TIMEOUT gives 1800" 1800 "$(sourced_timeout)"
+    h_eq "default_timeout: empty AGENT_ROW_TIMEOUT gives 1800" 1800 "$(AGENT_ROW_TIMEOUT='' sourced_timeout)"
+    h_eq "default_timeout: a set AGENT_ROW_TIMEOUT wins" 7 "$(AGENT_ROW_TIMEOUT=7 sourced_timeout)"
 }
 
 # --- dispatch -----------------------------------------------------------------------

@@ -286,10 +286,11 @@ _usage_fetch_backoff_arm() {
     local f="$1/fetch-backoff" ra="$2" bo s delay i now
     bo=$(_usage_fetch_backoff_read "$f"); s=${bo#* }
     case "${3:-}" in ''|*[!0-9]*) ;; *) [ "$3" -gt "$s" ] && s=$3 ;; esac
+    s=$((10#$s))
     case "$ra" in ''|*[!0-9]*) ra="" ;; esac
     [ -n "$ra" ] && [ "$ra" -eq 0 ] && ra=""
     if [ -n "$ra" ]; then
-        delay=$ra
+        delay=$((10#$ra))
         [ "$delay" -gt "$USAGE_FETCH_RETRY_AFTER_CAP" ] && delay=$USAGE_FETCH_RETRY_AFTER_CAP
     else
         delay=$USAGE_FETCH_BACKOFF_BASE; i=0

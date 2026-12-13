@@ -20,8 +20,8 @@ class HeadersBootstrap implements BootstrapStepInterface
      */
     public const CONTENT_SECURITY_POLICY = "default-src 'self'; "
         . "script-src 'self' 'unsafe-inline' https://www.google.com https://www.gstatic.com; "
-        . "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        . "font-src 'self' https://fonts.gstatic.com; "
+        . "style-src 'self' 'unsafe-inline'; "
+        . "font-src 'self'; "
         . "img-src 'self' data: https:; "
         . "frame-src https://www.google.com; "
         . "connect-src 'self'";

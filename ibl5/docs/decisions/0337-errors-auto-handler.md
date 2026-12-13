@@ -1,6 +1,6 @@
 ---
 description: A launchd job reads Discord #errors and hands each problem to a full-power headless claude -p session, behind data fencing and a context-key allowlist.
-last_verified: 2026-12-09
+last_verified: 2026-12-12
 ---
 
 # ADR-0337: Hand #errors posts to a headless session
@@ -29,6 +29,18 @@ launchd runs `bin/errors-watch` every 180 s, and the watcher starts `claude -p` 
 - Negative: anyone who can post through the known webhook reaches a full-power session. The fence is an instruction to the model, so it can fail.
 - Negative: the prompt alone forbids merging, approving and posting to Discord. No permission rule in the session enforces it.
 - Negative: sessions spend Claude usage. The watcher caps them at 1 at a time and 8 per day.
+
+## Addendum: what counts toward the daily cap (2026-12-12)
+
+The cap of 8 per day first counted every session the watcher started. On 2026-12-12 it filled with 8 runs: 3 `FIXED`, 2 `NEEDS_OWNER` and 3 `ALREADY_HANDLED`. It then sent 3 later posts to the owner with no session. Under the new count, that day used 3 of the 8.
+
+Now only false runs and repeats count toward the 8:
+
+- A run that ends `ALREADY_HANDLED` or with no verdict (a crash or a timeout) counts.
+- A run on a key that had a run finish in the last 24 h counts, whatever its verdict.
+- A first run that ends `FIXED`, `NOT_FIXED` or `NEEDS_OWNER` does not count.
+
+The 1-session limit, the key cooldown and the usage stop-zone check still bound how much the watcher spends.
 
 ## References
 

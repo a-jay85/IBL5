@@ -173,7 +173,7 @@ final class BoxScoreTeamNameBackfillMigrationTest extends DatabaseTestCase
         self::assertSame($backupAfterFirst, $this->backupCount());
     }
 
-    public function testAbortsWhenTargetNameExceedsColumn(): void
+    public function testAbortsWhenTargetNameExceedsSixteenCharGuard(): void
     {
         $this->franchise(self::VISITOR_TID, 'SeventeenCharName');
         $this->franchise(self::HOME_TID, self::HOME_NAME);

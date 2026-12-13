@@ -14,7 +14,7 @@ use Updater\StepResult;
  * error. Uses DELETE (not TRUNCATE) because TRUNCATE is DDL and causes an
  * implicit commit in MariaDB, breaking rollback safety.
  *
- * Preseason snapshots never feed ibl_hist: their stats_gm holds games that are
+ * Snapshots whose snapshot_phase is exactly 'preseason' never feed ibl_hist: their stats_gm holds games that are
  * not regular-season games, so a preseason-only player gets no row for that season.
  *
  * Offseason snapshots (snapshot_phase 'offseason-*') never feed ibl_hist either. They
@@ -25,6 +25,12 @@ use Updater\StepResult;
  * every other phase. HEAT is a tournament played before the regular season and the stat
  * counters reset when the season starts, so a HEAT row can carry more games than the
  * season's real line. A HEAT row feeds ibl_hist only when the player-season has no other row.
+ *
+ * Games-bearing preseason and training-camp snapshots (snapshot_phase 'post-preseason',
+ * 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp' or 'preseason-*')
+ * rank below every other phase, HEAT included. Their games are not regular-season games, so
+ * such a row feeds ibl_hist only when the player-season has no other row. 'mid-season' and
+ * 'all-star' are regular-season rows and keep their normal rank.
  *
  * IBL-only — Olympics league does not use this step.
  */
@@ -93,8 +99,9 @@ final class RefreshIblHistStep implements PipelineStepInterface
      * TrainingCampRatingsDiffRepository::getBaselinePhase() and the CASE copies in
      * ci-seed.sql and PromotePriorSeasonSnapshotTest.
      *
-     * The leading HEAT key is copied verbatim into the same two files, and
-     * PhaseRankOrderConsistencyTest::testHeatDemotionKeyMatchesAcrossCopies pins it.
+     * The two leading demotion keys (preseason/camp first, then HEAT) are copied verbatim
+     * into the same two files. PhaseRankOrderConsistencyTest pins them with
+     * testPreseasonDemotionKeyMatchesAcrossCopies and testHeatDemotionKeyMatchesAcrossCopies.
      */
     private const string SELECT_SQL = <<<'SQL'
 SELECT
@@ -165,6 +172,7 @@ FROM (
     ROW_NUMBER() OVER (
       PARTITION BY s.pid, s.season_year
       ORDER BY
+        (s.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR s.snapshot_phase LIKE 'preseason-%') ASC,
         (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
         s.stats_gm DESC,
         CASE s.snapshot_phase

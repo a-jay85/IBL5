@@ -517,7 +517,7 @@ load_known_classes() {
     : > "$WORK/backlog-keys.jsonl"
     for st in open closed; do
         if ! json="$("$GH_CMD" issue list --repo "$BACKLOG_SLUG" --state "$st" --limit 5000 \
-                --json number,state,title,body 2>"$WORK/gh.err")" \
+                --json number,state,stateReason,title,body 2>"$WORK/gh.err")" \
             || ! jq -e 'type == "array"' <<< "$json" >/dev/null 2>&1; then
             die "backlog lookup failed; nothing filed"
         fi
@@ -527,7 +527,8 @@ load_known_classes() {
         # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         jq -c --arg st "$st" '.[] | . as $i
             | [($i.body // "") | match("finding-class-scan:key=([a-z0-9][a-z0-9-]{2,59})"; "g") | .captures[0].string] | last // empty
-            | {key: ., number: $i.number, state: (($i.state // $st) | ascii_downcase), title: ($i.title // "")}' \
+            | {key: ., number: $i.number, state: (($i.state // $st) | ascii_downcase),
+               reason: (($i.stateReason // "") | ascii_downcase), title: ($i.title // "")}' \
             <<< "$json" >> "$WORK/backlog-keys.jsonl"
     done
     local reg="$STATE_DIR/registry.json"
@@ -767,7 +768,7 @@ count_classes() {
 
 # plan_actions: file / comment / unchanged per candidate. No gh write here.
 plan_actions() {
-    local cand key known num state view reported me
+    local cand key known num state reason view reported me
     : > "$WORK/actions.jsonl"
     # Evidence comments come from whichever gh login filed them, or the backlog owner.
     me="$("$GH_CMD" api user --jq .login 2>/dev/null | head -n 1 || true)"
@@ -787,6 +788,7 @@ plan_actions() {
             continue
         fi
         num="$(jq -r .number <<< "$known")"; state="$(jq -r .state <<< "$known")"
+        reason="$(jq -r '.reason // ""' <<< "$known")"
         if ! view="$("$GH_CMD" issue view "$num" --repo "$BACKLOG_SLUG" --json body,comments 2>"$WORK/gh.err")" \
             || ! jq -e 'type == "object"' <<< "$view" >/dev/null 2>&1; then
             die "backlog lookup failed; nothing filed"
@@ -794,10 +796,10 @@ plan_actions() {
         reported="$(jq -c --arg owner "${BACKLOG_SLUG%%/*}" --arg me "$me" '[ ([.body // ""] + [(.comments // [])[] | select(.author.login == $owner or (.author.login == $me and $me != "")) | .body // ""])
             | .[] | match("finding-class-scan:threads=([A-Za-z0-9_,-]+)"; "g") | .captures[0].string | split(",")[] ] | unique' <<< "$view")"
         # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
-        jq -c --argjson rep "$reported" --argjson n "$num" --arg st "$state" '
+        jq -c --argjson rep "$reported" --argjson n "$num" --arg st "$state" --arg rs "$reason" '
             (.threads | map(select((.thread_id | IN($rep[])) | not))) as $new
             | if ($new | length) > 0
-              then . + {action: "comment", number: $n, state: $st, new_threads: $new}
+              then . + {action: "comment", number: $n, state: $st, reason: $rs, new_threads: $new}
               else . + {action: "unchanged", number: $n, state: $st} end' <<< "$cand" >> "$WORK/actions.jsonl"
     done < "$WORK/candidates.jsonl"
 }
@@ -1026,8 +1028,14 @@ apply_actions() {
                     FAILED_N=$((FAILED_N + 1))
                     continue
                 fi
+                # A class that comes back after its issue closed as done means the
+                # shipped check missed cases, so the issue reopens to show up in the
+                # open list. One closed as not planned or duplicate stays closed.
+                reopen=0
+                [ "$(jq -r '"\(.state)/\(.reason // "")"' <<< "$a")" = "closed/completed" ] && reopen=1
                 if [ "$DRY_RUN" -eq 1 ]; then
                     printf -- '--- would comment #%s\n' "$num"
+                    [ "$reopen" -eq 1 ] && printf -- '--- would reopen #%s\n' "$num"
                     cat "$bodyfile"
                     COMMENTED=$((COMMENTED + 1))
                     continue
@@ -1038,6 +1046,14 @@ apply_actions() {
                 fi
                 writes=$((writes + 1))
                 say "commented on #$num"
+                if [ "$reopen" -eq 1 ]; then
+                    if ! "$GH_CMD" issue reopen "$num" --repo "$BACKLOG_SLUG" >/dev/null 2>"$WORK/gh.err"; then
+                        head -n 5 "$WORK/gh.err" >&2 || true
+                        die "reopen failed after $writes writes"
+                    fi
+                    writes=$((writes + 1))
+                    say "reopened #$num"
+                fi
                 dm_item growing "$num" "$a"
                 COMMENTED=$((COMMENTED + 1)) ;;
         esac

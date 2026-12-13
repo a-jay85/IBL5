@@ -97,6 +97,9 @@ case "$1 $2" in
             [ "$prev" = --body-file ] && cp "$a" "$d/gh.comment.$3.body"
             prev="$a"
         done ;;
+    "issue reopen")
+        [ -f "$d/gh.reopen.fail" ] && exit 1
+        : ;;
 esac
 SH
 # claude: logs argv, env marker and stdin, then answers per STUB_CLAUDE_MODE.
@@ -630,7 +633,7 @@ case_known_open_key_gets_a_comment() {
     expect_lacks "row 28: comment leaves out the reported id" "$body" "threads=T1"
 }
 
-case_known_closed_key_gets_a_comment_only() {
+case_known_closed_key_gets_a_comment_and_reopens() {
     new_fixture
     set_payload "$EMPTY_PAYLOAD"
     use_backlog
@@ -638,8 +641,17 @@ case_known_closed_key_gets_a_comment_only() {
     fcs
     expect_eq "closed key with new evidence: one comment on 902" 1 "$(count_lines gh.calls 'issue comment 902')"
     expect_eq "row 29: zero issue create" 0 "$(count_lines gh.calls 'issue create')"
-    expect_eq "row 29: no issue reopen" 0 "$(count_lines gh.calls 'issue reopen')"
+    expect_eq "row 29: closed as done, so it reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
+    expect_has "row 29: the run says it reopened 902" "$OUT" "reopened #902"
     expect_eq "row 29: no issue edit" 0 "$(count_lines gh.calls 'issue edit')"
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    use_backlog
+    seed_class closed-class phpstan 50 C1 C2 C3
+    touch "$STUB_DIR/gh.reopen.fail"
+    fcs
+    expect_eq "row 29: a failed reopen stops the run" 1 "$([ "$RC" -ne 0 ] && echo 1 || echo 0)"
+    expect_has "row 29: the failure names the reopen" "$ALL" "reopen failed"
     new_fixture
     set_payload "$EMPTY_PAYLOAD"
     use_backlog
@@ -647,6 +659,7 @@ case_known_closed_key_gets_a_comment_only() {
     fcs
     expect_eq "row 29: no new evidence means no comment" 0 "$(count_lines gh.calls 'issue comment')"
     expect_eq "row 29: no new evidence means no create" 0 "$(count_lines gh.calls 'issue create')"
+    expect_eq "row 29: no new evidence means no reopen" 0 "$(count_lines gh.calls 'issue reopen')"
     expect_has "row 29: the class counts as unchanged" "$OUT" "unchanged=1"
 }
 
@@ -660,6 +673,7 @@ case_last_marker_wins() {
     expect_eq "row 30: real-class resolves to 903 (comment)" 1 "$(count_lines gh.calls 'issue comment 903')"
     expect_eq "row 30: evil-forged is unknown, so it gets one create" 1 "$(count_lines gh.calls 'issue create')"
     expect_has "row 30: the create is for evil-forged" "$(cat "$STUB_DIR/gh.title.1")" "evil-forged"
+    expect_eq "row 30: closed as not planned, so 903 stays closed" 0 "$(count_lines gh.calls 'issue reopen')"
     expect_has "row 30: a stranger's evidence marker is ignored" "$(cat "$STUB_DIR/gh.comment.903.body")" "threads=R1,R2 -->"
 }
 

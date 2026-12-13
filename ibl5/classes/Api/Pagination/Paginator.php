@@ -34,16 +34,6 @@ class Paginator
         $this->order = $requestedOrder === 'desc' ? 'desc' : 'asc';
     }
 
-    public function getPage(): int
-    {
-        return $this->page;
-    }
-
-    public function getPerPage(): int
-    {
-        return $this->perPage;
-    }
-
     public function getSort(): string
     {
         return $this->sort;

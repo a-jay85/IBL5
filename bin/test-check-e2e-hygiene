@@ -250,7 +250,7 @@ run_case count-no-retry-multiline-1806-blocks 1 '\[count-no-retry\] ibl5/tests/e
     $'expect(\n  await remainingAcceptCards.count(),\n  \'accepted offer card should leave the list\',\n).toBe(0);'
 
 # --- count-stored-no-retry ---
-stored_hit_re() { printf '%s' "\\[count-stored-no-retry\\] ibl5/tests/e2e/x\\.spec\\.ts:$1:"; }
+stored_hit_re() { printf '%s' "\\[count-stored-no-retry] ibl5/tests/e2e/x\\.spec\\.ts:$1:"; }
 run_case count-stored-single-line-blocks 1 "$(stored_hit_re 1)" "$SPEC" \
     $'const count = await rows.count();\nexpect(count).toBe(3);'
 run_case count-stored-footer 1 "$HIT_FOOTER" "$SPEC" \

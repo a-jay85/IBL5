@@ -12,16 +12,19 @@ Stdlib only, and no import from `harness`: shell callers run this file by path
 The window runs from each `<h2>` whose text starts with "Manual Testing" (not inside a
 blockquote or list item) to the next top-level `<h1>`/`<h2>`. A heading nested in
 `<details>` or a quote stays inside the section. Fail closed: a failed render, or a raw
-`## Manual Testing` line whose HTML has no such `<h2>`, is `HELD render-failed`.
+`## Manual Testing` line outside an HTML comment whose text the HTML never shows, is
+`HELD render-failed`. A heading quoted in a fence shows as code, so it reads as no section.
 
-Offline seam: `IBL5_MANUAL_HTML_FIXTURES=<dir>` reads `<dir>/<sha256(body)>.html` and
-never calls the network. `IBL5_MANUAL_HTML_RECORD=<dir>` renders live and writes each
+Offline seam: `IBL5_MANUAL_HTML_FIXTURES=<dir>` reads `<dir>/<sha256(body)>.html`, then
+the packed `<dir>/bundle.json.gz`, and never calls the network. `IBL5_MANUAL_HTML_RECORD=<dir>` renders live and writes each
 result there (record_manual_html_fixtures.py), using `IBL5_MANUAL_HTML_RECORD_GH` (the
 real gh) so a test's `GH_CMD` stub cannot spoil a recording. Empty values mean "not set".
 """
 from __future__ import annotations
 
 import argparse
+import functools
+import gzip
 import hashlib
 import json
 import os
@@ -37,6 +40,14 @@ from typing import Callable, Optional, Sequence
 REPO = "a-jay85/IBL5"
 _CLOSING_HEADINGS = ("h1", "h2")
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+# Tags whose text a reader does not take as a step or as the sentinel: code, and
+# struck-through text. `pre` holds `code`, so it is covered too.
+_LITERAL = {"pre", "code"}
+_STRUCK = {"del", "s", "strike"}
+# A rendered line that opens with list markers and then `[ ]` reads as an open step, even
+# where GitHub drew it as text (a continuation line after a <br>, a nested marker).
+_OPEN_TEXT_RE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\[[ \t]\]")
+_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 RAW_HEADING_RE = re.compile(r"(?m)^ {0,3}#{1,2}[ \t]+Manual Testing|^Manual Testing[^\n]*\n {0,3}(?:=+|-+)[ \t]*$")
 
 SENTINEL_RE = re.compile(r"^\s*No manual testing needed", re.IGNORECASE)
@@ -75,6 +86,11 @@ class _Reader(HTMLParser):
         self._await_strong = False
         self._li_pending = False
         self._p_text: Optional[str] = None
+        self._literal = 0
+        self._struck = 0
+        self._line_start = False
+        self.mt_seen = False
+        self.key: list[str] = []
         self.section_found = False
         self.open_boxes = 0
         self.ticked_rows = 0
@@ -98,7 +114,9 @@ class _Reader(HTMLParser):
             self._heading_tag, self._heading_text = tag, ""
         if self._window and tag == "input" and attr.get("type") == "checkbox":
             self._li_pending = False
+            self._line_start = False
             self.boxes += 1
+            self.key.append("[x]" if "checked" in attr else "[ ]")
             if "checked" in attr:
                 self._await_strong = self._top_level_item()
             else:
@@ -107,9 +125,20 @@ class _Reader(HTMLParser):
             if tag == "strong":
                 self.ticked_rows += 1
             self._await_strong = False
+        if self._window:
+            for name in ("href", "src"):
+                if attr.get(name):
+                    self.key.append(f"<{name}={attr[name]}>")
+        if tag in _LITERAL:
+            self._literal += 1
+        if tag in _STRUCK:
+            self._struck += 1
+        if tag in ("li", "br", "p", "div", "blockquote", "td", "th", "dd", "dt", "summary"):
+            self._line_start = True
         if tag == "li":
             self._li_pending = True
-        if tag == "p" and self._window:
+        # The sentinel counts only from a plain top-level paragraph.
+        if tag == "p" and self._window and self._depth() == 0:
             self._p_text = ""
         if tag == "div" and "markdown-heading" in (attr.get("class") or ""):
             self._stack.append("div.mh")
@@ -123,6 +152,10 @@ class _Reader(HTMLParser):
                 self._window = True
                 self.section_found = True
             self._heading_tag = None
+        if tag in _LITERAL and self._literal:
+            self._literal -= 1
+        if tag in _STRUCK and self._struck:
+            self._struck -= 1
         if tag == "p" and self._p_text is not None:
             self.paragraphs.extend(" ".join(line.split()) for line in self._p_text.split("\n"))
             self._p_text = None
@@ -132,16 +165,29 @@ class _Reader(HTMLParser):
                 pass
 
     def handle_data(self, data):
+        if "Manual Testing" in data:
+            self.mt_seen = True
         if self._heading_tag:
             self._heading_text += data
         if not self._window:
             return
         self.text.append(data)
-        if self._p_text is not None:
+        self.key.append(data)
+        if self._p_text is not None and not self._struck and not self._literal:
             self._p_text += data
-        if data.strip():
-            if self._li_pending and data.lstrip().startswith("[ ]"):
+        if self._literal:
+            if data.strip():
+                self._li_pending = self._line_start = self._await_strong = False
+            return
+        for i, line in enumerate(data.split("\n")):
+            if i:
+                self._line_start = True
+            if not line.strip():
+                continue
+            if (self._line_start or self._li_pending) and _OPEN_TEXT_RE.match(line):
                 self.open_boxes += 1
+            self._line_start = False
+        if data.strip():
             self._li_pending = False
             self._await_strong = False
 
@@ -155,10 +201,14 @@ class ManualInputs:
     sentinel: Optional[str]
     section_text: str
     boxes: int
+    # Section text with each box's state and each link target in place, so a moved tick
+    # or a changed link changes the key.
+    key_text: str = ""
 
     @property
     def section_key(self) -> tuple:
-        return (self.section_found, self.open_boxes, self.ticked_rows, self.sentinel, self.section_text)
+        return (self.section_found, self.open_boxes, self.ticked_rows, self.sentinel, self.section_text,
+                self.key_text)
 
 
 def _gh_argv() -> list[str]:
@@ -171,11 +221,7 @@ def render_markdown(body: str) -> Optional[str]:
     record = os.environ.get("IBL5_MANUAL_HTML_RECORD")
     fixtures = os.environ.get("IBL5_MANUAL_HTML_FIXTURES")
     if fixtures and not record:
-        path = Path(fixtures) / f"{key}.html"
-        try:
-            return path.read_text(encoding="utf-8")
-        except OSError:
-            return None
+        return fixture_html(fixtures, key)
     payload = json.dumps({"text": body, "mode": "gfm", "context": REPO})
     # A recording run renders with the real gh even where a test stubs GH_CMD or PATH.
     gh = shlex.split(os.environ.get("IBL5_MANUAL_HTML_RECORD_GH") or "gh") if record else _gh_argv()
@@ -191,6 +237,46 @@ def render_markdown(body: str) -> Optional[str]:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(proc.stdout, encoding="utf-8")
     return proc.stdout
+
+
+BUNDLE_NAME = "bundle.json.gz"
+
+
+@functools.lru_cache(maxsize=4)
+def _bundle(directory: str) -> dict:
+    try:
+        with gzip.open(Path(directory) / BUNDLE_NAME, "rt", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def fixture_html(directory: str, key: str) -> Optional[str]:
+    """A recorded render: a loose `<key>.html` first, then the packed bundle, else None."""
+    try:
+        return (Path(directory) / f"{key}.html").read_text(encoding="utf-8")
+    except OSError:
+        pass
+    html = _bundle(str(directory)).get(key)
+    return html if isinstance(html, str) else None
+
+
+def pack_fixtures(directory: Path) -> int:
+    """Fold every loose `<key>.html` into the bundle, delete them, and return the count.
+
+    One gzip file keeps the PR diff small: the reviewer seat degrades on a large diff.
+    """
+    data = dict(_bundle(str(directory)))
+    loose = sorted(directory.glob("*.html"))
+    for f in loose:
+        data[f.stem] = f.read_text(encoding="utf-8")
+    blob = json.dumps(data, sort_keys=True, ensure_ascii=False, indent=0).encode("utf-8")
+    (directory / BUNDLE_NAME).write_bytes(gzip.compress(blob, compresslevel=9, mtime=0))
+    for f in loose:
+        f.unlink()
+    _bundle.cache_clear()
+    return len(data)
 
 
 _PR_QUERY = ('query($number:Int!){repository(owner:"a-jay85",name:"IBL5")'
@@ -234,11 +320,15 @@ def inputs_for(body: str, html: Optional[str] = None) -> ManualInputs:
     r = _Reader()
     r.feed(html)
     r.close()
-    ok = not (RAW_HEADING_RE.search(body) and not r.section_found)
+    # A raw heading GitHub drew nowhere means the render lost it: fail closed. A heading
+    # quoted in a fence still shows its text, and one inside a comment is not a heading.
+    lost = (RAW_HEADING_RE.search(_COMMENT_RE.sub("", body)) and not r.section_found
+            and not r.mt_seen)
     sentinel = next((p for p in r.paragraphs if SENTINEL_RE.match(p)), None)
-    return ManualInputs(render_ok=ok, section_found=r.section_found, open_boxes=r.open_boxes,
+    return ManualInputs(render_ok=not lost, section_found=r.section_found, open_boxes=r.open_boxes,
                         ticked_rows=r.ticked_rows, sentinel=sentinel,
-                        section_text=" ".join("".join(r.text).split()), boxes=r.boxes)
+                        section_text=" ".join("".join(r.text).split()), boxes=r.boxes,
+                        key_text=" ".join("".join(r.key).split()))
 
 
 def verdict(inp: ManualInputs, changed_files: Optional[Sequence[str]] = None) -> tuple[str, str]:

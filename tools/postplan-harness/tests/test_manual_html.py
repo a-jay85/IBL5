@@ -1,7 +1,7 @@
 """harness/manual_html.py: the Manual Testing reader over GitHub's rendered HTML.
 
-Bodies render from recorded fixtures (tests/fixtures/manual_html/<sha256>.html, set by
-conftest.py). Re-record with `python3 tools/postplan-harness/record_manual_html_fixtures.py`.
+Bodies render from recorded fixtures (tests/fixtures/manual_html/bundle.json.gz, keyed by
+sha256 and set by conftest.py). Re-record with `python3 tools/postplan-harness/record_manual_html_fixtures.py`.
 """
 from __future__ import annotations
 
@@ -266,5 +266,54 @@ def _corpus_bodies() -> list[str]:
 
 def test_every_corpus_body_has_fixture():
     missing = [b for b in _corpus_bodies()
-               if not (FIXTURES / (hashlib.sha256(b.encode("utf-8")).hexdigest() + ".html")).is_file()]
+               if manual_html.fixture_html(str(FIXTURES), hashlib.sha256(b.encode("utf-8")).hexdigest()) is None]
     assert missing == []
+
+
+# --- PR 4766 review repros ------------------------------------------------------------
+
+_FENCED_HEADING_ONLY = "## Summary\n\nText.\n\n```md\n## Manual Testing\n\n- [ ] step\n```\n"
+_COMMENTED_HEADING_ONLY = "## Summary\n\nText.\n\n<!--\n## Manual Testing\n- [ ] step\n-->\n"
+
+
+@pytest.mark.parametrize("body", [_FENCED_HEADING_ONLY, _COMMENTED_HEADING_ONLY], ids=["fence", "comment"])
+def test_quoted_heading_alone_is_no_section_not_render_failure(body):
+    inp = inputs_for(body)
+    assert inp.render_ok and not inp.section_found
+    assert v(body) == ("UNKNOWN", "")
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param("## Manual Testing\n\n> No manual testing needed\n\n"
+                 "Please eyeball the standings page by hand.\n", id="quoted"),
+    pytest.param("## Manual Testing\n\n~~No manual testing needed~~\n"
+                 "Please eyeball the standings page by hand.\n", id="struck"),
+    pytest.param("## Manual Testing\n\n`No manual testing needed`\n"
+                 "Please eyeball the standings page by hand.\n", id="code"),
+])
+def test_sentinel_counts_only_as_plain_top_level_text(body):
+    assert v(body) == ("HELD", "no-rows")
+
+
+def test_open_step_on_continuation_line_holds():
+    body = "## Manual Testing\n\n- [x] **Row 1** ran it\n  2. [ ] check prod by hand\n"
+    assert v(body) == ("HELD", "unchecked")
+
+
+def test_bracket_inside_code_is_not_an_open_step():
+    body = "## Manual Testing\n\n- [x] **Row 1** ran `[ ]` parsing\n"
+    assert v(body) == ("CLEARED", "")
+
+
+_ROW1_TICKED = "## Manual Testing\n\n- [x] **Row 1** a\n- [ ] **Row 2** b\n"
+_ROW2_TICKED = "## Manual Testing\n\n- [ ] **Row 1** a\n- [x] **Row 2** b\n"
+
+
+def test_guard_refuses_a_moved_tick():
+    assert guard_section(_ROW1_TICKED, _ROW2_TICKED, lambda p, c: p) == _ROW1_TICKED
+
+
+def test_guard_refuses_a_changed_link():
+    cur = "## Manual Testing\n\n- [x] **Row 1** see [page](https://a.example/1)\n"
+    prop = "## Manual Testing\n\n- [x] **Row 1** see [page](https://a.example/2)\n"
+    assert guard_section(cur, prop, lambda p, c: p) == cur

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Re-record the Manual Testing render fixtures.
 
-Deletes tests/fixtures/manual_html/*.html, then runs the harness suite and the
+Deletes the recorded fixtures, then runs the harness suite and the
 shell harnesses and PrArmableLibCliTest with IBL5_MANUAL_HTML_RECORD set, so every body they
 classify is rendered once through `gh api markdown` and saved under its
-sha256. Prints the fixture count. Exits non-zero when any suite fails.
+sha256, then packs them into tests/fixtures/manual_html/bundle.json.gz. Prints the
+fixture count. Exits non-zero when any suite fails.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ def main() -> int:
     FIXTURES.mkdir(parents=True, exist_ok=True)
     for f in FIXTURES.glob("*.html"):
         f.unlink()
+    (FIXTURES / "bundle.json.gz").unlink(missing_ok=True)
     env = dict(os.environ)
     env["IBL5_MANUAL_HTML_RECORD"] = str(FIXTURES)
     # Record through the real gh even when a test stubs GH_CMD. Some shell
@@ -56,7 +58,9 @@ def main() -> int:
         rc = subprocess.run(argv, cwd=cwd, env=env, check=False).returncode
         if rc != 0:
             failed.append((argv[-1], rc))
-    count = len(list(FIXTURES.glob("*.html")))
+    sys.path.insert(0, str(HERE))
+    from harness.manual_html import pack_fixtures  # noqa: E402
+    count = pack_fixtures(FIXTURES)
     print(f"record: fixtures={count}")
     for name, rc in failed:
         print(f"record: FAILED {name} rc={rc}", file=sys.stderr)

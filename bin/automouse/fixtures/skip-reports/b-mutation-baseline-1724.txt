@@ -1,0 +1,48 @@
+# Pre-fire check failed: gate worktree cleanliness probes that hide untracked files (backlog#1724)
+
+The code is done, committed and pushed. It did not ship, because one check command written in the plan cannot run on the Mac.
+
+- Worktree: `$HOME/GitHub/IBL5-worktrees/untracked-files-no-gate-1724`
+- Branch: `untracked-files-no-gate-1724` at `8fcaa4530f` (1 commit ahead of master, clean)
+- No handoff file, no PR.
+- plan-defect sentinel: not written (the matrix realisation verdict is `clean`, and the sentinel needs `unrealised`)
+
+## What failed
+
+Matrix row 15 and the row 15 mutation `check:` both use `bin[/]` inside an awk regex. The macOS `/usr/bin/awk` reads that `/` as the end of the regex:
+
+```
+awk: nonterminated character class bin[
+prefire-verify: FAIL matrix row 15 exited 2
+BASELINE-FAILED row 15 (exited 2 before mutation)
+```
+
+## What I checked
+
+- Stages `phases`, `phpunit`, `pytest` and `shell` pass. `pytest` and part of `shell` defer to CI.
+- Exec-mutation rows 2 to 14 all TRIPPED. Row 15 is the only one that does not.
+- The same awk with `\/` in place of `[/]` passes on the real `tests.yml`, and fails when the harness line is replaced with `true`.
+- The `review` stage did not run, because it runs only after all six stages pass.
+- A Sonnet self-review of the diff found nothing. The deleted-guard check is clean. Conformance is clean.
+
+I did not edit the plan, and I did not install GNU awk to get a pass that the normal Mac setup would not give.
+
+## Fix
+
+Change `bin[/]` to `bin\/` in the plan (lines 303 and 421), then ship from the worktree:
+
+```bash
+sed -i '' 's#bin\[/\]#bin\\/#g' $HOME/claude-plans/untracked-files-no-gate-1724.md
+cd $HOME/GitHub/IBL5-worktrees/untracked-files-no-gate-1724 && bin/post-plan-now --auto
+```
+
+## Differences from the plan
+
+- The branch and worktree use the plan's stated slug, `untracked-files-no-gate-1724`.
+- The new `tests.yml` step sits right after the relative-path step. A newer `lsof` step now sits between it and the `seed-id-uniqueness` comment. Both older blocks are unchanged.
+- Harness case R1 holds line 263 of the old PR 3455 file exactly as `git show` prints it (`if ! dirt=...`).
+- The ADR is `ibl5/docs/decisions/0343-untracked-files-no-gate.md`.
+
+## Possible follow-up
+
+`bin/check-plan` could reject `[/]` inside an awk regex, so a plan like this fails when it is written.

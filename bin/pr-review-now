@@ -80,6 +80,8 @@ JOBS=5
 # Single ceiling for the bounded poll loop (wait_for_slot).
 # One constant cannot drift.
 CEILING_SECS=7200
+# The PR label that shows a fired review is in flight (see the runner and stop_one_pr).
+RUNNING_LABEL="pr-review-running"
 MODE=fire          # fire | stop | stop-all
 STOP_PRS=()
 TARGET_PR=""
@@ -153,6 +155,9 @@ stop_one_pr() {
         return 1
     fi
     ljob_release_slot "$LOG" "/tmp/pr-review-*-${PR}.*"
+    # A SIGKILLed runner never reaches its EXIT trap, so take the running label off here.
+    "${PR_REVIEW_NOW_GH:-gh}" api --method DELETE \
+        "repos/a-jay85/IBL5/issues/${PR}/labels/${RUNNING_LABEL}" >/dev/null 2>&1 || true
     echo "stopped PR #${PR}: process killed, slot released, scratch cleared"
     return 0
 }
@@ -238,6 +243,7 @@ fire_pr() {
         printf 'CLAUDE_BIN=%q\n' "$CLAUDE_BIN"
         printf 'DISCORD_DM=%q\n' "$(dm_bin "$ROOT/bin" PR_REVIEW_NOW_DISCORD_DM)"
         printf 'GH_BIN=%q\n'   "${PR_REVIEW_NOW_GH:-gh}"
+        printf 'RUNNING_LABEL=%q\n' "$RUNNING_LABEL"
         printf 'SETTLE_BIN=%q\n' "${PR_REVIEW_NOW_SETTLE:-}"
         printf 'DONE_FAIL_FLAG=%q\n' "${PRF_DONE_FAIL_FLAG:-/tmp/pr-review-now-${PR}.done-failed}"
         printf 'NOTIFY=1\n'
@@ -271,6 +277,19 @@ if [ "$PRIOR_REVIEW" = 1 ]; then
     printf '%s\n' "pr-review-now: PR #${PR} already had a code review — skipped without starting claude." > "$LOG"
     rc=0
 else
+    # Show the review is in flight with a PR label, the way post-plan shows its run with
+    # post-plan-running. Best effort: a gh failure never stops the review. It comes off
+    # when claude returns. The EXIT trap is the backstop for any other exit; --stop removes
+    # it too, since a KILL skips the trap.
+    "$GH_BIN" label create "$RUNNING_LABEL" --repo a-jay85/IBL5 --color 1D76DB \
+        --description "/pr-review is running on this PR; removed when the run ends" \
+        >/dev/null 2>&1 || true
+    "$GH_BIN" api --method POST "repos/a-jay85/IBL5/issues/$PR/labels" \
+        -f "labels[]=$RUNNING_LABEL" >/dev/null 2>&1 || true
+    _label_off() { "$GH_BIN" api --method DELETE "repos/a-jay85/IBL5/issues/$PR/labels/$RUNNING_LABEL" >/dev/null 2>&1 || true; }
+    # A signal turns into an exit, so the EXIT trap also covers TERM, HUP and INT.
+    trap _label_off EXIT
+    trap 'exit 143' TERM; trap 'exit 129' HUP; trap 'exit 130' INT
     CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 \
         PRF_DONE_FAIL_FLAG="$DONE_FAIL_FLAG" \
         caffeinate -s timeout 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
@@ -278,6 +297,8 @@ else
         --model "$MODEL" --effort "$EFFORT" \
         --name "$LABEL" > "$LOG" 2>&1
     rc=$?
+    # The review is over once claude returns; the settle and the DM below can take minutes.
+    _label_off
 fi
 
 # Settle the arm on every exit path: write the fallback pr-review-done marker when the

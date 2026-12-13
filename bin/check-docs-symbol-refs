@@ -32,10 +32,12 @@
 # Exit codes: 0 = pass, 1 = findings, 2 = usage error or root is not a git top level.
 
 import argparse
+import ast
 import os
 import re
 import subprocess
 import sys
+import warnings
 
 MARKER_MIN_LEN = 15
 GHIDRA_RE = re.compile(r'^FUN_[0-9A-Fa-f]+$')
@@ -57,6 +59,8 @@ HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.S)
 # MySQL/MariaDB open a `--` comment only when whitespace follows it, so `1--1` stays code.
 SQL_DASH_END = ' \t\r\n'
 SQL_QUOTES = '\'"`'
+PY_TRIPLE_RE = re.compile(rb'[rRbBuU]{0,2}(?:\'\'\'|""")')
+PY_KEPT_NOTE = 'check-docs-symbol-refs: note: %s: python docstrings kept, ast cannot parse it (%s)\n'
 EXT_STYLE = {
     '.php': 'php', '.phtml': 'php',
     '.js': 'c', '.mjs': 'c', '.cjs': 'c', '.ts': 'c', '.tsx': 'c', '.go': 'c', '.css': 'c', '.scss': 'c',
@@ -65,7 +69,7 @@ EXT_STYLE = {
     '.sh': 'hash', '.bash': 'hash', '.zsh': 'hash', '.yml': 'hash', '.yaml': 'hash', '.toml': 'hash', '.rb': 'hash',
 }
 SHEBANG_STYLE = (
-    ('python', 'hash'), ('bash', 'hash'), ('zsh', 'hash'), ('sh', 'hash'),
+    ('python', 'python'), ('bash', 'hash'), ('zsh', 'hash'), ('sh', 'hash'),
     ('php', 'php'), ('node', 'c'),
 )
 MAX_BYTES = 2000000
@@ -124,7 +128,38 @@ def line_comment_end(text, i, style):
     return end
 
 
-def strip_comments(text, style, php_open=False):
+def blank_docstrings(text, path):
+    """Blank each triple-quoted string that stands alone as a Python statement.
+
+    A string that is assigned, passed or returned is code and stays. A file
+    ast cannot parse keeps its docstrings, and the gate prints a note naming it.
+    """
+    # ast column offsets skip a byte-order mark, so drop it before slicing by offset.
+    data = text.lstrip('﻿').encode('utf-8', 'replace')
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            tree = ast.parse(data)
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        sys.stderr.write(PY_KEPT_NOTE % (path, type(exc).__name__))
+        return text
+    starts = [0]
+    for line in data.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    buf = bytearray(data)
+    for node in ast.walk(tree):
+        value = node.value if isinstance(node, ast.Expr) else None
+        if not (isinstance(value, ast.Constant) and isinstance(value.value, (str, bytes))):
+            continue
+        lo = starts[value.lineno - 1] + value.col_offset
+        hi = starts[value.end_lineno - 1] + value.end_col_offset
+        if not PY_TRIPLE_RE.match(data, lo):
+            continue
+        buf[lo:hi] = re.sub(rb'[^\r\n]', b' ', bytes(buf[lo:hi]))
+    return buf.decode('utf-8', 'replace')
+
+
+def strip_comments(text, style, php_open=False, path='-'):
     """Turn comment characters into spaces, keeping newlines and string text.
 
     A PHP file starts as inline HTML, which is copied as is up to the first
@@ -136,6 +171,9 @@ def strip_comments(text, style, php_open=False):
         return text
     if style == 'html':
         return HTML_COMMENT_RE.sub(lambda m: blank(m.group(0)), text)
+    if style == 'python':
+        text = blank_docstrings(text, path)
+        style = 'hash'
     in_php = php_open
     if style == 'c':
         quote_chars = '\'"`'
@@ -351,7 +389,7 @@ def main():
             continue
         text = data.decode('utf-8', errors='replace')
         style = comment_style(path)
-        stripped = strip_comments(text, style)
+        stripped = strip_comments(text, style, path=path)
         known.update(w.lower() for w in WORD_RE.findall(stripped))
 
     findings = []

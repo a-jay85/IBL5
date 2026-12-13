@@ -59,7 +59,9 @@ BLOCK_OPENERS = ("if", "case", "do", "{")
 BLOCK_CLOSERS = ("fi", "esac", "done", "}")
 # Words after which the next word is still in command position.
 KEEPS_COMMAND_POS = ("if", "then", "else", "elif", "do", "while", "until", "!", "{", "time")
-SCOPE_WORD_RE = re.compile(r"[^\s;&|()<>`]+")
+# Bash splits words only on space, tab and newline, so any other character
+# (a non-breaking space, say) is part of a word, and every character matches.
+SCOPE_WORD_RE = re.compile(r"[^ \t\n;&|()<>`]+")
 
 PROG = "check-pipe-without-pipefail"
 USAGE = "usage: bin/check-pipe-without-pipefail [--root DIR] [--explain]"
@@ -212,7 +214,7 @@ def scope_walk(code, depth):
     i = 0
     while i < len(code):
         char = code[i]
-        if char in " \t":
+        if char in " \t\n":
             i += 1
             continue
         if char in "<>" or code.startswith("&>", i):

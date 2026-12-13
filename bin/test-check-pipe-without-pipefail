@@ -299,6 +299,12 @@ if [ "$rc" -ne 1 ] || [[ "$out" != *"Fix for head:"*"sed -n"* ]] || [[ "$out" ==
     fail=1
 fi
 
+# A non-breaking space is part of a word to bash, so it must not crash the scan.
+step nbsp_word '' $'echo hi\xc2\xa0there' "make build $P $TL -5"
+expect nbsp_word 1 "FLAG $W:7 no-pipefail"
+step ok_nbsp_then_set '' $'echo hi\xc2\xa0there; set -o pipefail' "make build $P $TL -5"
+expect ok_nbsp_then_set 0 "OK $W:7 pipefail-set"
+
 # Default mode names the line, the command, and the statement.
 cases=$((cases + 1))
 rc=0

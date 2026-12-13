@@ -1,0 +1,50 @@
+# Prefire gate failed: master-red-rerun-then-alert
+
+Date: 2026-12-11. No handoff file was written, so no PR exists.
+
+## What blocks it
+
+`bin/lib/prefire-verify --stage exec-mutations` says `HELD row 26`.
+
+Row 26 plants `${{ github.event.workflow_run.head_branch }}` into the `run:` line of
+`.github/workflows/deploy-auto-retry.yml` and expects `actionlint` to fail. actionlint 1.7.12
+does not treat that field as untrusted, so it exits 0.
+
+Checked on a scratch copy in `/tmp/r26`:
+
+| Planted value | actionlint exit |
+|---|---|
+| `github.event.workflow_run.head_branch` | 0 |
+| `github.event.workflow_run.head_commit.message` | 0 |
+| `github.head_ref` | 1 (`"github.head_ref" is potentially untrusted`) |
+
+A retry of the same plan will hit the same result. The code is not at fault: rule AR3 in
+`bin/check-composite-contracts` rejects any expression in that `run:` line, and rows 27 and 33 trip.
+
+## Fix (owner edits the plan)
+
+In `~/claude-plans/master-red-rerun-then-alert.md`, mutation block `row: 26` (line 573), change
+`replace:` to `--run-id="${{ github.head_ref }}"`. Change the field named in matrix row 26 (line 372)
+to match.
+
+## State
+
+- Branch `master-red-rerun-then-alert` is committed and pushed at `1b5cc36d4`.
+- Worktree: `$HOME/GitHub/IBL5-worktrees/master-red-rerun-then-alert`.
+- All 7 plan phases are done.
+- Passed: conformance, matrix verdict `clean`, deleted-guards, and prefire stages phases, matrix,
+  phpunit, pytest and shell.
+- exec-mutations: every row that ran tripped except row 26.
+- The pre-fire code review did not run, because it needs all six stages green.
+
+plan-defect sentinel: not written (matrix verdict is `clean`; the failure is exec-mutations row 26 HELD)
+
+## Notes for the next run
+
+- Self-review found that a failed settle step would skip the new Discord send. The two `if:` lines
+  in `.github/workflows/all-checks-settled-sweep.yml` now use `!cancelled()`, and markers save only
+  after a sent message. This differs from the Phase 5 text in the plan.
+- Added `--help` to `bin/master-red-watch`, which the shell stage requires.
+- Cases `non_gating_does_nothing` and `sweep_newest_in_progress_silent` are stronger than the plan
+  asked, so that rows 6 and 18 can trip.
+- Phase 1 count for the PR body: 6 cancelled master runs of `pr-meta-checks.yml`.

@@ -253,10 +253,11 @@ test_snap_dir_inside_git_worktree_rejected() {
     out="$(SNAP_DIR="$git_snaps" PHASE_OVERRIDE="Playoffs" SEASON_OVERRIDE="2025" \
         DUMPER="$GOOD_STUB" "$CAPTURE" 2>&1)" || rc="$?"
 
-    if [ "$rc" -ne 0 ]; then
-        ok "test_snap_dir_inside_git_worktree_rejected — exits 1"
+    # Matrix row 2: the refusal's exit (bin/phase-snapshot-capture:51 at plan time) is 1.
+    if [ "$rc" -eq 1 ]; then
+        ok "test_snap_dir_inside_git_worktree_rejected — exits 1 (bin/phase-snapshot-capture:51)"
     else
-        fail "test_snap_dir_inside_git_worktree_rejected" "expected non-zero exit, got 0"
+        fail "test_snap_dir_inside_git_worktree_rejected" "expected exit 1 (bin/phase-snapshot-capture:51), got $rc"
     fi
     if grep -qF 'inside a git work tree' <<< "$out"; then
         ok "test_snap_dir_inside_git_worktree_rejected — informative error message"
@@ -294,6 +295,52 @@ test_dry_run_touches_nothing() {
     else
         fail "test_dry_run_touches_nothing" ".last-phase unexpectedly created in dry-run"
     fi
+}
+
+case_dry_run_missing_snap_dir_not_created() {
+    local c=case_dry_run_missing_snap_dir_not_created
+    local base snaps
+    base="$(mktemp -d)"
+    snaps="$base/never/made"
+
+    local rc=0 out
+    out="$(SNAP_DIR="$snaps" PHASE_OVERRIDE="Regular Season" SEASON_OVERRIDE="2025" \
+        DRY_RUN=1 DUMPER="$GOOD_STUB" "$CAPTURE" 2>&1)" || rc="$?"
+
+    if [ "$rc" -eq 0 ] && grep -qF 'would capture: ' <<< "$out"; then
+        ok "$c — exits 0 and prints 'would capture:'"
+    else
+        fail "$c" "rc=$rc out=$out"
+    fi
+    if [ ! -e "$snaps" ]; then
+        ok "$c — SNAP_DIR not created"
+    else
+        fail "$c" "SNAP_DIR was created in dry-run"
+    fi
+    rm -rf "$base"
+}
+
+case_dry_run_missing_in_repo_snap_dir_refused() {
+    local c=case_dry_run_missing_in_repo_snap_dir_refused
+    local r
+    r="$(mktemp -d)"
+    git -C "$r" init -q
+
+    local rc=0 out
+    out="$(SNAP_DIR="$r/not/yet/there" PHASE_OVERRIDE="Regular Season" SEASON_OVERRIDE="2025" \
+        DRY_RUN=1 DUMPER="$GOOD_STUB" "$CAPTURE" 2>&1)" || rc="$?"
+
+    if [ "$rc" -eq 1 ] && grep -qF 'is inside a git work tree' <<< "$out"; then
+        ok "$c — refused with exit 1"
+    else
+        fail "$c" "rc=$rc out=$out"
+    fi
+    if [ ! -e "$r/not" ]; then
+        ok "$c — nothing created"
+    else
+        fail "$c" "directory created under the repo"
+    fi
+    rm -rf "$r"
 }
 
 # ---------------------------------------------------------------------------
@@ -358,7 +405,7 @@ STUB
     else
         fail "test_pull_dry_run_exits_zero" "expected exit 0, got $rc; output: $out"
     fi
-    if grep -F 'STUB-RSYNC-ARGS:' <<< "$out" | grep -qF -- '--dry-run'; then
+    if grep -qF -- '--dry-run' < <(grep -F 'STUB-RSYNC-ARGS:' <<< "$out"); then
         ok "test_pull_dry_run_exits_zero — rsync invoked with --dry-run"
     else
         fail "test_pull_dry_run_exits_zero" "--dry-run not passed to rsync: $out"
@@ -555,7 +602,7 @@ test_wt_up_passthrough_single_call_site() {
     fi
 
     # That invocation carries --snapshot in its context (the arg array or conditional)
-    if grep -A5 '"$REPO_ROOT/bin/db-sync-prod"' "$wt_up" | grep -qF -- '--snapshot'; then
+    if grep -qF -- '--snapshot' < <(grep -A5 '"$REPO_ROOT/bin/db-sync-prod"' "$wt_up"); then
         ok "test_wt_up_passthrough_single_call_site — --snapshot in passthrough context"
     else
         fail "test_wt_up_passthrough_single_call_site" \
@@ -713,6 +760,8 @@ test_retention_keeps_newest_two_seasons_per_slug
 test_hyphenated_phase_slug_parses
 test_snap_dir_inside_git_worktree_rejected
 test_dry_run_touches_nothing
+case_dry_run_missing_snap_dir_not_created
+case_dry_run_missing_in_repo_snap_dir_refused
 test_wt_up_parser_anchor_is_unique
 test_pull_dry_run_exits_zero
 test_pull_push_delete_rejected

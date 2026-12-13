@@ -141,11 +141,33 @@ mkdir -p "$RESULT_DIR"
 # run as finished. This run writes its own on exit.
 rm -f "$RESULT_DIR/$SLUG.json"
 
+# The session writes the capture fields it lacked to MISSING_FILE, one key path per line.
+# A fresh temp dir per run keeps it outside the worktree (git clean would delete it) and
+# outside RESULT_DIR (the watcher globs $SLUG*.json there). The explicit template is needed:
+# macOS mktemp ignores TMPDIR without one.
+MISSING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/jsb-port-missing.XXXXXX")"
+MISSING_FILE="$MISSING_DIR/missing_capture_fields.txt"
+trap 'rm -rf "$LOCK" "$MISSING_DIR"' EXIT
+
+# missing_fields_json: the session's list as a JSON array of strings. Trims each line,
+# drops one leading in. or out., keeps dotted key paths only, dedupes in first-seen
+# order. A missing or garbled file gives [].
+missing_fields_json() {
+    [ -f "$MISSING_FILE" ] || { printf '[]'; return 0; }
+    jq -R -n -c '[inputs | gsub("^\\s+|\\s+$"; "") | sub("^(in|out)\\."; "")
+            | select(. != "in" and . != "out")
+            | select(test("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$"))]
+        | reduce .[] as $p ({seen: {}, out: []};
+            if .seen[$p] then . else .seen[$p] = true | .out += [$p] end) | .out' \
+        < "$MISSING_FILE" 2> /dev/null || printf '[]'
+}
+
 # write_result <ok|failed> <reason>
 write_result() {
     jq -n --arg slug "$SLUG" --arg status "$1" --arg pre "$PRE" \
         --arg head "$(git rev-parse HEAD)" --arg test "$TEST" --arg reason "$2" \
-        '{slug: $slug, status: $status, pre: $pre, head: $head, test: $test, reason: $reason}' \
+        --argjson missing "$(missing_fields_json)" \
+        '{slug: $slug, status: $status, pre: $pre, head: $head, test: $test, reason: $reason, missing_capture_fields: $missing}' \
         > "$RESULT_DIR/$SLUG.json"
 }
 
@@ -162,6 +184,8 @@ fail_run() {
 }
 
 SUFFIX='Write a short plan first. Implement the port in this worktree, run the pinned test named above until it passes, then git commit your work. Every test whose name starts with the pinned test name above must pass, including older ones the new capture broke. You may update a stale hardcoded record count from the new capture. Never delete, skip or loosen a pinned test; fix a real value mismatch in the engine. Never run bin/post-plan-now, never push, never open a PR. Stop after the commit.'
+SUFFIX="$SUFFIX If the capture lacks an input field the port needs, write each missing field to the file named on the last line, one per line, whether or not you commit. Write each path the way the capture nests it: dict keys joined with dots, no in. or out. prefix, and no segment for a list level, for example league.pf48 or court.home_pids. Write that file only at that path and nowhere inside this worktree.
+Missing capture fields file: $MISSING_FILE"
 PROMPT="$(cat "$BRIEF")
 
 $SUFFIX"
@@ -180,7 +204,7 @@ FORCE_PROMPT_CACHING_5M=1 CLAUDE_HEADLESS=1 timeout 21600 \
 [ -z "$(git status --porcelain)" ] || fail_run "tree not clean after session"
 
 GOJSON="$(mktemp)"
-trap 'rm -rf "$LOCK" "$GOJSON"' EXIT
+trap 'rm -rf "$LOCK" "$MISSING_DIR" "$GOJSON"' EXIT
 go_rc=0
 (cd engine && go test -count=1 -json -run "^$TEST" ./...) > "$GOJSON" || go_rc=$?
 # At least one pass event with a Test field, and no fail or skip event.

@@ -245,6 +245,42 @@ class StandingsRepositoryTest extends DatabaseTestCase
         );
     }
 
+    public function testGetSeriesRecordsMatchesSeriesViewWithoutPlayoffGames(): void
+    {
+        // With no playoff rows, the direct query must equal vw_series_records row for row.
+        $this->db->query('DELETE FROM `ibl_schedule` WHERE MONTH(game_date) = 6');
+        // A pair with only an unplayed game must be absent from both sides.
+        $this->db->query(
+            'DELETE FROM `ibl_schedule` WHERE visitor_teamid IN (3, 4) AND home_teamid IN (3, 4)'
+        );
+        $this->insertScheduleRow(2025, '2025-03-07', 3, 0, 4, 0);
+        $this->insertScheduleRow(2025, '2025-03-08', 2, 88, 1, 99);
+        $this->insertScheduleRow(2025, '2025-03-09', 2, 101, 1, 97);
+
+        $juneResult = $this->db->query(
+            'SELECT COUNT(*) AS june_rows FROM `ibl_schedule` WHERE MONTH(game_date) = 6'
+        );
+        self::assertInstanceOf(\mysqli_result::class, $juneResult);
+        $june = $juneResult->fetch_assoc();
+        self::assertSame(0, (int) ($june['june_rows'] ?? -1), 'june_rows');
+
+        $viewResult = $this->db->query('SELECT self, opponent, wins, losses FROM vw_series_records');
+        self::assertInstanceOf(\mysqli_result::class, $viewResult);
+        $view = [];
+        foreach ($viewResult->fetch_all(MYSQLI_ASSOC) as $row) {
+            $view[(int) $row['self'] . '-' . (int) $row['opponent']] = [
+                'wins' => (int) $row['wins'],
+                'losses' => (int) $row['losses'],
+            ];
+        }
+        $direct = $this->seriesIndex();
+        ksort($view);
+        ksort($direct);
+
+        self::assertArrayNotHasKey('3-4', $direct);
+        self::assertSame($view, $direct, 'diff_rows must be 0');
+    }
+
     /**
      * Index getSeriesRecords() rows by "self-opponent" with int-cast counts.
      *

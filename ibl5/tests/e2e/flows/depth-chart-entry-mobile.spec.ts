@@ -117,8 +117,8 @@ test.describe('Depth Chart Entry: mobile card view', () => {
     await expect(hiddenSelect).toBeAttached();
     await expect(hiddenSelect).toBeHidden();
 
+    await expect.poll(() => hiddenSelect.locator('option').count()).toBeGreaterThanOrEqual(6);
     const optionCount = await hiddenSelect.locator('option').count();
-    expect(optionCount).toBeGreaterThanOrEqual(6);
 
     // Mirror the PHP label convention: 0 → "No", 1 → "1st", 2 → "2nd",
     // 3 → "3rd", 4 → "4th", 5 → "ok".
@@ -321,8 +321,8 @@ test.describe('Depth Chart Entry: mobile card view', () => {
     await expect(mobileTable).toBeVisible();
 
     const cellLinks = mobileTable.locator('td.ibl-player-cell a[href]');
+    await expect.poll(() => cellLinks.count()).toBeGreaterThan(0);
     const count = await cellLinks.count();
-    expect(count).toBeGreaterThan(0);
 
     let lastNameOnly = 0;
     for (let i = 0; i < count; i++) {
@@ -357,8 +357,7 @@ test.describe('DCE mobile: saved depth chart loading', () => {
     const dropdown = page.locator('#saved-dc-select');
     await expect(dropdown).toBeVisible();
     const options = dropdown.locator('option');
-    const optCount = await options.count();
-    expect(optCount, 'Saved DC dropdown should have at least 2 options').toBeGreaterThanOrEqual(2);
+    await expect.poll(() => options.count(), { message: 'Saved DC dropdown should have at least 2 options' }).toBeGreaterThanOrEqual(2);
 
     // Ensure mobile cards are ready before loading a saved config
     await expect(page.locator('.dc-mobile-cards select[name^="pg"]').first()).toBeEnabled();

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests bin/check-prompt-hardcoded-main-checkout: each persisting cd or pushd into the
-# main checkout root must be flagged, near-misses and subshell forms must pass, the allow
-# marker needs a reason, and bad arguments must exit 2. Fixtures live under a temp dir.
+# main checkout or a sub-folder of it must be flagged, near-misses and subshell forms must
+# pass, the allow marker needs a reason, tree mode must scan .claude/rules/, and bad
+# arguments must exit 2. Fixtures live under a temp dir.
 # Exit 0 iff all cases pass.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -43,6 +44,10 @@ flag P7 "after a semicolon" 'git fetch; cd /Users/someone/GitHub/IBL5'
 flag P8 "inline code in prose" 'Run `cd /Users/someone/GitHub/IBL5 && bin/x` first.'
 flag P9 "after ||" 'true || cd /Users/someone/GitHub/IBL5'
 flag P10 "indented line" '    cd /Users/someone/GitHub/IBL5'
+flag P11 "sub-path" 'cd /Users/someone/GitHub/IBL5/ibl5/IBLbot && npm run build'
+flag P12 "tilde sub-path" 'pushd ~/GitHub/IBL5/ibl5'
+flag P13 "HOME sub-path" 'cd $HOME/GitHub/IBL5/ibl5'
+flag P14 "quoted HOME brace sub-path" 'cd "${HOME}/GitHub/IBL5/ibl5"'
 # Row 3 mutant: a gate copy whose line-start branch is ^#NOMATCH must miss P1. This
 # proves the line-start branch, and nothing else in START_RE, is what flags a bare line.
 gate_src=$(<"$GATE")
@@ -59,7 +64,7 @@ pass N1 "worktrees parent" 'cd /Users/someone/GitHub/IBL5-worktrees && /Users/so
 pass N2 "subshell" '( cd /Users/someone/GitHub/IBL5 && bin/wt-new x )'
 pass N3 "command substitution" 'ROOT=$(cd /Users/someone/GitHub/IBL5 && pwd)'
 pass N4 "prose mention" 'Never `cd` from a worktree into /Users/someone/GitHub/IBL5.'
-pass N5 "sub-path" 'cd /Users/someone/GitHub/IBL5/ibl5/IBLbot && npm run build'
+pass N5 "subshell sub-path" '(cd /Users/someone/GitHub/IBL5/ibl5/IBLbot && npm run build)'
 pass N6 "near-miss suffix" 'cd /Users/someone/GitHub/IBL5x'
 pass N7 "worktree sub-path" 'cd /Users/someone/GitHub/IBL5-worktrees/foo/ibl5'
 pass E1 "marker with a reason" 'cd /Users/someone/GitHub/IBL5 # main-checkout-cd-ok: the shell starts in the main checkout'
@@ -67,6 +72,12 @@ flag E2 "marker without a reason" 'cd /Users/someone/GitHub/IBL5 # main-checkout
 fx M1 'cd /Users/someone/GitHub/IBL5-worktrees'
 fx M2 'cd ~/GitHub/IBL5'
 expect "E3 multi-file run names the hit file" 1 "$TMP/M2.md:1: hardcoded main-checkout cd" --files "$TMP/M1.md" "$TMP/M2.md"
+# Tree mode takes its root from the gate's own location, so run a copy in a temp repo.
+mkdir -p "$TMP/repo/bin" "$TMP/repo/.claude/rules"
+cp "$GATE" "$TMP/repo/bin/gate"
+git init -q "$TMP/repo"
+printf '%s\n' 'cd /Users/someone/GitHub/IBL5/ibl5' > "$TMP/repo/.claude/rules/x.md"
+GATE="$TMP/repo/bin/gate" expect "T1 tree mode scans .claude/rules" 1 ".claude/rules/x.md:1: hardcoded main-checkout cd"
 expect "U1 unknown argument exits 2" 2 "unknown argument" --bogus
 expect "U2 --files= form exits 2" 2 "unknown argument" --files="$TMP/P1.md"
 expect "U3 --files with no path exits 2" 2 "needs at least one path" --files

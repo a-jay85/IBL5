@@ -4,11 +4,11 @@ The lines at the end of this prompt give SLUG, PLAN_FILE, REPORT, WORKTREE, VERD
 
 ## Step 1: read
 
-Read REPORT and PLAN_FILE. RULE names the defect kind and CAUSE is the first failing line. Trust the line just before `post-plan-now exited code=` or `impl exited`. Ignore `FAIL: checks still running` and `canary:` lines, which describe master. For RULE=unrealised run `bin/lib/plan-matrix-assertions --verdict` with the PLAN_FILE path as its one argument to list the rows.
+Read REPORT and PLAN_FILE. RULE names the defect kind and CAUSE is the first failing line. Trust the line just before `post-plan-now exited code=` or `impl exited`. Ignore `FAIL: checks still running` and `canary:` lines, which describe master. For RULE=unrealised run `bin/lib/plan-matrix-assertions --verdict` with the PLAN_FILE path as its one argument to list the rows. For RULE=plan-mutation the rows are the `PLAN-MUTATION-DEFECT:` lines under `## Failing mutation rows` in REPORT, else its `HELD row N`, `NOT-APPLIED row N` or `stage failed on row N` text.
 
 ## Step 2: allowed edits
 
-This is the complete list:
+This is the complete list. RULE=plan-mutation allows only the last item:
 
 - Add a mutation block under `## Executable Mutations` whose `check:` equals the row command and whose `match:` text you confirmed in the named file with `grep -F`.
 - Restate a row's last clause as `Mutation: ... ⇒ ...` when you add that block. Keep every backticked token and number from the old clause.
@@ -17,10 +17,11 @@ This is the complete list:
 - Append plain arguments to a block's `check:` line, for a mutation check that timed out.
 - Add a final `## Skip fixer notes` section with plain lines.
 - Append new test code to `ibl5/tests/**/*Test.php`, `tools/postplan-harness/tests/**/test_*.py` or `engine/**/*_test.go`. Add lines only, at the end of the file or just before its closing brace. SCOPE limits these edits. `rows:<ids>` allows test code only in a file one of those rows names. `files:<paths>` allows only those paths. `none` allows no test edit. Each new test method must call an assertion, and it must exercise the code its row names. A new PHP method may carry only the `Test`, `DataProvider`, `Group`, `CoversClass` and `CoversNothing` attributes.
+- RULE=plan-mutation only: rewrite the `match:` and `replace:` lines of an existing mutation block whose `row:` is one of the report rows. Confirm the new `match:` text occurs once in the block's `file:` with `grep -cF` printing 1. The new `replace:` must plant a real bug in the behaviour the row claims to check, in code the row's check runs. The wrapper rejects any other changed line.
 
 ## Step 3: forbidden
 
-The wrapper runs plan-matrix-assertions, conformance and bin/check-plan on your work copy. A fix that passes ships as a pull request that only the owner can merge, and the owner reads every line you change. Never weaken, delete or reword a planned assertion to make it pass. Never do any of these:
+The wrapper runs plan-matrix-assertions, conformance and bin/check-plan on your work copy. A fix that passes ships as a pull request that merges on green CI with no owner review, so change only what you are sure of. Never weaken, delete or reword a planned assertion to make it pass. Never do any of these:
 
 - Drop or renumber a row.
 - Delete or edit a test.
@@ -37,7 +38,7 @@ The wrapper runs plan-matrix-assertions, conformance and bin/check-plan on your 
 
 ## Step 4: verdict
 
-When you cannot fix every failing item with an allowed edit, or you are unsure, write `UNSURE: <one line why>` to VERDICT_FILE and stop. Never widen the fix to get green.
+For RULE=plan-mutation, write UNSURE when the fix needs a `check:` line, a row command, a dropped row or a test change. When you cannot fix every failing item with an allowed edit, or you are unsure, write `UNSURE: <one line why>` to VERDICT_FILE and stop. Never widen the fix to get green.
 
 If you added no test file, re-run the `--verdict` command and continue only until it stops listing unrealised rows. If you added a test file, run that test instead, because the dirty tree makes `--verdict` print `uncommitted`. Then write `FIXED` to VERDICT_FILE and stop.
 

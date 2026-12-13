@@ -136,8 +136,10 @@ if [ -f "$WT_PATH/.wt-slug" ]; then
     DOWN_FLAGS=""
     [ "$VOLUMES" = true ] && DOWN_FLAGS="$DOWN_FLAGS --volumes"
     [ "$FORCE" = true ] && DOWN_FLAGS="$DOWN_FLAGS --force"
+    # Pass the directory this script removes below. A bare name could resolve
+    # to a different worktree inside wt-down (backlog#2366).
     # shellcheck disable=SC2086
-    "$REPO_ROOT/bin/wt-down" "$NAME" $DOWN_FLAGS || true
+    "$REPO_ROOT/bin/wt-down" "$WT_PATH" $DOWN_FLAGS || true
 fi
 
 echo "Removing worktree '$NAME'..."

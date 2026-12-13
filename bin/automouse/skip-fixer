@@ -394,9 +394,11 @@ if [ "$zone" = drain ] || [ "$zone" = stop ]; then
 fi
 
 # The fix scope: the rows the report names, the test files it lists, or nothing.
+source "$SELF_DIR/../lib/plan-mutation-defect.sh"
 ids=$(report_rows | paste -sd, -) || ids=""
 case "$rule" in
     unrealised) scope="rows:${ids:-0}" ;;
+    plan-mutation) ids=$(pmd_report_rows "$REPORT"); scope=none ;;
     test-gap)
         files=$(sed -nE 's/^MISSING(-FILE)?: ([^ ]+).*/\2/p' "$REPORT" | paste -sd, -) || files=""
         if [ -n "$files" ]; then scope="files:$files"; else scope=none; fi ;;
@@ -411,6 +413,16 @@ if [ "$rule" = unrealised ]; then
     [ -n "$ids" ] || needs_owner "report names no failing row"
     for id in ${ids//,/ }; do
         grep -qE "^UNREALISED-ASSERTION: row $id( |$)" <<< "$pre" || needs_owner "report row $id is no longer unrealised"
+    done
+fi
+
+# A plan-mutation fix may only rewrite the match:/replace: lines of mutation blocks the report
+# names. A BASELINE-FAILED row needs a check or test change, which that scope forbids.
+if [ "$rule" = plan-mutation ]; then
+    [ -n "$ids" ] || needs_owner "report names no mutation row"
+    ! grep -qE 'BASELINE-FAILED row [0-9]+' "$REPORT" || needs_owner "a BASELINE-FAILED row needs a check or test change"
+    for id in ${ids//,/ }; do
+        grep -qE "^row: $id( |$)" "$PLAN" || needs_owner "row $id has no mutation block"
     done
 fi
 
@@ -487,6 +499,10 @@ COMMITTED=$(git -C "$WT" rev-parse HEAD)
 # Every gate runs from MAIN, so the worktree cannot supply its own checker.
 # $RUN_DIR/plan.before.md is the record of the plan the session started from.
 printf '%s' "$PLAN_ORIG" > "$RUN_DIR/plan.before.md"
+if [ "$rule" = plan-mutation ]; then
+    [ "$(pmd_mask_plan "$ids" "$RUN_DIR/plan.before.md")" = "$(pmd_mask_plan "$ids" "$WORK")" ] \
+        || fail_fix "mutation scope" "the session changed plan lines other than match:/replace: of rows $ids"
+fi
 last=$( (cd "$WT" && "$MAIN/bin/lib/plan-matrix-assertions" --verdict "$PLAN") | tail -n 1) || last="MATRIX_VERDICT=error"
 [ "$last" = "MATRIX_VERDICT=clean" ] || fail_fix "matrix still unrealised" "$last"
 (cd "$MAIN/tools/postplan-harness" && python3 -m harness.conformance "$PLAN" "$WT") || fail_fix "conformance" "planned files or tests are missing"

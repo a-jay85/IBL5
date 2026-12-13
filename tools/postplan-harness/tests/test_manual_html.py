@@ -368,6 +368,18 @@ def test_open_step_on_continuation_line_holds():
     assert v(body) == ("HELD", "unchecked")
 
 
+@pytest.mark.parametrize("row", ["- [  ] **Row 2** look", "- [] **Row 2** look", "- **Row 2** [ ] check by hand"],
+                         ids=["two-spaces", "empty", "mid-line"])
+def test_open_looking_box_text_holds(row):
+    body = f"## Manual Testing\n\n- [x] **Row 1** ran it\n{row}\n"
+    assert v(body) == ("HELD", "unchecked")
+
+
+def test_empty_brackets_in_prose_are_not_a_box():
+    body = "## Manual Testing\n\n- [x] **Row 1** the list returns [] when empty\n"
+    assert v(body)[0] == "CLEARED"
+
+
 def test_bracket_inside_code_is_not_an_open_step():
     body = "## Manual Testing\n\n- [x] **Row 1** ran `[ ]` parsing\n"
     assert v(body) == ("CLEARED", "")

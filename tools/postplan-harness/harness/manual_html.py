@@ -46,7 +46,10 @@ _LITERAL = {"pre", "code"}
 _STRUCK = {"del", "s", "strike"}
 # A rendered line that opens with list markers and then `[ ]` reads as an open step, even
 # where GitHub drew it as text (a continuation line after a <br>, a nested marker).
-_OPEN_TEXT_RE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\[[ \t]\]")
+_OPEN_TEXT_RE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)*\[\s*\]")
+# Mid-line, a `[ ]` with blank space inside still reads as an open box to a person
+# (`- **Row 2** [ ] check by hand`). A bare `[]` there is too common in prose to count.
+_OPEN_MIDLINE_RE = re.compile(r"\[[ \t]+\]")
 _COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
 # Rendered plain text that still shows heading marks means GitHub drew the heading as text
 # (it followed an HTML block with no blank line), so the reader lost it.
@@ -205,7 +208,8 @@ class _Reader(HTMLParser):
                 self._line_start = True
             if not line.strip():
                 continue
-            if (self._line_start or self._li_pending) and _OPEN_TEXT_RE.match(line):
+            if ((self._line_start or self._li_pending) and _OPEN_TEXT_RE.match(line)) \
+                    or _OPEN_MIDLINE_RE.search(line):
                 self.open_boxes += 1
             self._line_start = False
         if data.strip():

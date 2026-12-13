@@ -354,6 +354,7 @@ ljob_submit() {
     "${LAUNCHCTL_CMD:-launchctl}" "${LJOB_SUBMIT_ARGV[@]}" || rc=$?
     if [[ $rc -eq 0 && "$sid" =~ ^[A-Za-z0-9-]{1,64}$ ]]; then
         run="${EW_STATE_DIR:-$HOME/.claude/errors-watch}/runs/$sid"
+        # dry-run-ok: runs only after a real launchctl submit; dry-run callers use ljob_submit_print
         [[ -d "$run" ]] && { printf '%s\n' "$1" >> "$run/launched"; } 2>/dev/null || true
     fi
     return "$rc"

@@ -804,12 +804,47 @@ function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
     return out
 }
 
+# The fail-closed pass: a claude call the strict pass did not turn into a site.
+function brace_claude(k,    t) { if (tt[k] != "W" || tx[k] !~ /\{[^}]*,[^}]*\}/) return 0; t = tx[k]; gsub(/[{},]/, "", t); return (index(t, "claude") > 0) }
+function brace_print(k) { return (tt[k] == "W" && tx[k] ~ /[{,](-p|--print)[,}=]/) }
+function shell_string_call(k,    p, v) {
+    if (k < 2) return 0
+    p = tx[k - 1]
+    if (!(p == "eval" || (p ~ /^-[a-z]*c$/ && k > 2 && bname(tx[k - 2]) ~ /^(bash|sh|zsh|dash)$/))) return 0
+    v = " " tv[k] " "
+    return ((v ~ /[ ;&|(\/]claude(-code)?[ ;]/ || tolower(v) ~ /\$\{?[a-z_]*claude/) && v ~ / (-[A-Za-z]*p[A-Za-z]*|--print)[ =;]/)
+}
+# cmd_end stops at && and ||, unlike stmt_end, so a later strict site cannot hide an earlier call.
+function cmd_end(k) { while (k < ntk && !is_stop(k + 1)) k++; return k }
+function fallback_scan(f,    k, s, e, j, c, pr, l) {
+    split("", fb_done)
+    for (k = 1; k <= ntk; k++) {
+        if (tt[k] != "W" && tt[k] != "X") continue
+        c = 0
+        if ((is_claude_word(k) && tv[k] !~ /[ \t]/) || brace_claude(k)) c = 1
+        else if (shell_string_call(k)) c = 2
+        if (!c) continue
+        s = stmt_start(k); e = cmd_end(k)
+        if (s in fb_done) continue
+        for (j = s; j <= e; j++) if (j in sited) c = 0
+        if (!c) continue
+        if (tc[k] == tc[s] && (bname(tx[s]) in NONEXEC)) continue
+        pr = (c == 2)
+        for (j = k; j <= e && !pr && tv[j] != "--"; j++) if (has_print(j) || brace_print(j)) pr = 1   # nothing after -- is a flag
+        if (!pr) continue
+        fb_done[s] = 1
+        for (l = tl[s]; l <= tl[e]; l++) if (cli_ok_line(l)) c = 0
+        if (c) report(f, tl[k], "unrecognized-call", "claude runs in a form the gate cannot check (" tx[k] "); call it as a plain timed command, or end its statement with " MARKER " <reason>")
+    }
+}
+
 function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
     tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
     split("", sited)
     fn_scan()
     analyze(cur, 0)
+    fallback_scan(cur)
     for (p = 1; p <= nhb; p++) if (!cli_ok_line(hdoc_bad[p])) report(cur, hdoc_bad[p], "runner-unparsed", "a runner heredoc that names claude is not parseable shell; fix its syntax or write the runner as a file")
     for (p = 1; p <= npf; p++) {
         txt = pf_decode(pf_text[p], pf_q[p])
@@ -862,6 +897,7 @@ BEGIN {
     n = split("timeout gtimeout caffeinate env exec nohup command nice perl time sudo doas stdbuf setsid flock ionice chrt taskset xargs npx bunx pnpx coproc", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
     CLAUDE_BASE_RE = "^claude(-code)?(@[^/]*)?$"
     n = split("! if then do else elif while until {", la, " "); for (i = 1; i <= n; i++) STOPW[la[i]] = 1
+    n = split("echo printf : true test [ [[ grep egrep fgrep rg sed awk jq read case", la, " "); for (i = 1; i <= n; i++) NONEXEC[la[i]] = 1
     PF_ESC["\\"] = "\\"; PF_ESC["a"] = sprintf("%c", 7); PF_ESC["b"] = sprintf("%c", 8)
     PF_ESC["e"] = sprintf("%c", 27); PF_ESC["E"] = PF_ESC["e"]; PF_ESC["f"] = sprintf("%c", 12)
     PF_ESC["n"] = "\n"; PF_ESC["r"] = "\r"; PF_ESC["t"] = "\t"; PF_ESC["v"] = sprintf("%c", 11)

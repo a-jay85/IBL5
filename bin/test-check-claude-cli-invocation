@@ -1263,5 +1263,73 @@ RUNNER_EOF
 FIX
 expect_class "[h_runner_unparsed_hit]" "$T/h_runner_unparsed_hit.sh" runner-unparsed 3
 
+
+# ---- backlog#2312: the fail-closed unrecognized-call pass ------------------------
+fx u_find_exec_hit <<'FIX'
+#!/bin/bash
+find . -name '*.md' -exec claude -p {} \;
+FIX
+expect_class "[u_find_exec_hit]" "$T/u_find_exec_hit.sh" unrecognized-call 2
+fx u_brace_hit <<'FIX'
+#!/bin/bash
+timeout 600 {claude,-p} x
+FIX
+expect_class "[u_brace_hit]" "$T/u_brace_hit.sh" unrecognized-call 2
+fx u_bash_c_hit <<'FIX'
+#!/bin/bash
+bash -c "timeout 5 claude -p x"
+FIX
+expect_class "[u_bash_c_hit]" "$T/u_bash_c_hit.sh" unrecognized-call 2
+fx u_eval_hit <<'FIX'
+#!/bin/bash
+eval "claude -p \"\$q\""
+FIX
+expect_class "[u_eval_hit]" "$T/u_eval_hit.sh" unrecognized-call 2
+fx u_sourced_fn_hit <<'FIX'
+#!/bin/bash
+run_sourced 60 claude -p x
+FIX
+expect_class "[u_sourced_fn_hit]" "$T/u_sourced_fn_hit.sh" unrecognized-call 2
+fx u_marker_pass <<'FIX'
+#!/bin/bash
+find . -name '*.md' -exec claude -p {} \;  # claude-cli-ok: fixture reason
+FIX
+expect "[u_marker_pass]" "$T/u_marker_pass.sh" 0
+fx u_marker_empty_hit <<'FIX'
+#!/bin/bash
+find . -name '*.md' -exec claude -p {} \;  # claude-cli-ok:
+FIX
+expect "[u_marker_empty_hit]" "$T/u_marker_empty_hit.sh" 1
+fx n_echo_prose <<'FIX'
+#!/bin/bash
+echo claude -p is the headless form
+FIX
+expect "[n_echo_prose]" "$T/n_echo_prose.sh" 0
+fx n_usage <<'FIX'
+#!/bin/bash
+echo "usage: claude -p <prompt>"
+FIX
+expect "[n_usage]" "$T/n_usage.sh" 0
+fx n_comment <<'FIX'
+#!/bin/bash
+# then run claude -p x
+FIX
+expect "[n_comment]" "$T/n_comment.sh" 0
+fx n_grep_pattern <<'FIX'
+#!/bin/bash
+grep -c 'claude -p' "$f"
+FIX
+expect "[n_grep_pattern]" "$T/n_grep_pattern.sh" 0
+fx n_capital_p <<'FIX'
+#!/bin/bash
+find . -exec claude -P x \;
+FIX
+expect "[n_capital_p]" "$T/n_capital_p.sh" 0
+fx n_no_print <<'FIX'
+#!/bin/bash
+find . -exec claude --version \;
+FIX
+expect "[n_no_print]" "$T/n_no_print.sh" 0
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

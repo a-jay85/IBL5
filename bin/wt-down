@@ -170,7 +170,8 @@ if [ -z "$WORKTREE_NAME" ]; then
     exit 1
 fi
 
-WORKTREE_PATH=$(get_worktree_path "$WORKTREE_NAME")
+# -C repo: wt-remove runs this from the worktrees parent, which is not a repo.
+WORKTREE_PATH=$(get_worktree_path "$WORKTREE_NAME" "$REPO_ROOT")
 
 # Fall back to the conventional location if git doesn't know the branch.
 if [ -z "$WORKTREE_PATH" ]; then

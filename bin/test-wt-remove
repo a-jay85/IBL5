@@ -299,9 +299,18 @@ echo "== case 16a: the reap command works from the worktrees parent (not a git r
 # parent and call wt-remove by absolute path. A bare git call there dies with
 # "not a git repository" (128) and leaves the worktree and branch behind.
 mkwt parent-reap parent-reap
-OUT="$(cd "$WTS" && "$MAIN/bin/wt-remove" parent-reap --if-empty 2>&1)" && RC=0 || RC=$?
+# .wt-slug makes wt-remove call bin/wt-down, which must find the worktree from
+# here too. A stub docker logs each call so the case can see the teardown run.
+echo parent-reap > "$WTS/parent-reap/.wt-slug"
+STUB16A="$TMP/stub16a"
+mkdir -p "$STUB16A"
+printf '#!/bin/sh\necho "$*" >> "%s/docker.log"\n' "$STUB16A" > "$STUB16A/docker"
+chmod +x "$STUB16A/docker"
+OUT="$(cd "$WTS" && PATH="$STUB16A:$PATH" "$MAIN/bin/wt-remove" parent-reap --if-empty 2>&1)" && RC=0 || RC=$?
 h_eq "case 16a: rc 0 from the worktrees parent" 0 "$RC"
 h_not_contains "case 16a: no git repo error" "$OUT" "not a git repository"
+h_contains "case 16a: wt-down tore down the slug" "$OUT" "Stopping environment: parent-reap"
+h_contains "case 16a: docker compose down ran" "$(cat "$STUB16A/docker.log" 2>/dev/null)" "down -v --rmi local"
 h_absent "case 16a: worktree removed" "$WTS/parent-reap"
 ref_exists parent-reap && R16A=present || R16A=gone
 h_eq "case 16a: empty branch deleted" gone "$R16A"

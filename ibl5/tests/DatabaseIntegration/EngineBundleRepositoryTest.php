@@ -263,6 +263,28 @@ class EngineBundleRepositoryTest extends DatabaseTestCase
         }
     }
 
+    public function testRetiredRowInsideBundleRangeReadsStaleValues(): void
+    {
+        // Own team, so the ordinal term alone makes the row stale. The bundle has no
+        // retired guard, unlike StaleDepthChartSql::MASKED_CAN_PLAY.
+        $this->insertTestPlayer(200000001, 'Retired Bundle Player', [
+            'teamid' => 4,
+            'dc_teamid' => 4,
+            'retired' => 1,
+            'ordinal' => \League\JsbConstants::WAIVERS_ORDINAL + 41,
+            'dc_can_play_in_game' => 0,
+            'dc_minutes' => 30,
+            'dc_pg_depth' => 1,
+        ]);
+
+        $player = $this->findPlayer(200000001);
+        self::assertNotNull($player);
+
+        self::assertSame(1, $player->fields['dc_can_play_in_game']);
+        self::assertSame(0, $player->fields['dc_minutes']);
+        self::assertSame(0, $player->fields['dc_pg_depth']);
+    }
+
     public function testGetPlayersExcludesHighOrdinals(): void
     {
         $this->insertTestPlayer(200000101, 'High Ordinal', ['ordinal' => 1500]);

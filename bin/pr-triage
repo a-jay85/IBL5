@@ -26,7 +26,9 @@
 #                             branch first)"; --arm then arms it, and one
 #                             merge-line pass updates only the head of the line,
 #                             so the green checks are re-run on the updated head
-#                             before auto-merge can fire
+#                             before auto-merge can fire. GitHub reports BEHIND
+#                             only while master's protection is strict; with
+#                             strict off no PR shows it and none of this runs
 #   3. OPEN-THREAD (armed)    auto-merge is armed and any review thread is unresolved
 #                             (any label, author, or outdated state, or the thread
 #                             check failed): GitHub's conversation-resolution rule
@@ -854,9 +856,9 @@ mss_blocks_merge() {
 }
 
 # mss_armable <mergeStateStatus> -> 0 (true) when auto-merge may be ARMED on this
-# head: the four states mss_blocks_merge allows, plus BEHIND. A BEHIND head still
-# cannot merge as-is (master's protection is strict), so arming it is safe ONLY
-# because the merge line updates armed PRs one at a time (--arm runs one pass;
+# head: the four states mss_blocks_merge allows, plus BEHIND. GitHub reports
+# BEHIND only while master's protection is strict, and a BEHIND head cannot merge
+# as-is, so arming it is safe ONLY because the merge line updates armed PRs one at a time (--arm runs one pass;
 # update-behind-prs.yml runs the rest) and GitHub re-runs the required checks on the updated head before the
 # armed auto-merge fires. DRAFT, UNKNOWN and every unrecognised value stay
 # blocked: those are not "green but stale", they are "not a mergeable PR".
@@ -1200,7 +1202,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             if [ "$stuck_author" != "$ME" ]; then
                 stuck_extra="opened by ${stuck_author}"$'\n'"$stuck_extra"
             fi
-            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$brake_desc"; \
                 hp_required_reasons "$ctx_states" human-signoff; \
                 hp_sticky_held_reasons "$sticky" "$comments_status"; \
                 printf '%s\n' "$stuck_extra")"
@@ -1240,7 +1242,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         # and the line says the read failed.
         held_extra=""
         if [ "$comments_status" = "failed" ]; then held_extra="could not read PR comments"; fi
-        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$brake_desc"; \
             hp_sticky_held_reasons "$sticky" "$comments_status"; \
             printf '%s\n' "$held_extra")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"

@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger) — when Fable is justified over Opus, and how to use it, effort per surface, how the /plan architect tier is judged. Ask the owner before any Fable spawn; state the justification in one line. Parent agent-tiering.md carries the resident one-line summary. Also holds the Haiku 5.5 measurement and price cliff.
-last_verified: 2026-12-07
+last_verified: 2026-12-13
 paths: ".claude/rules/agent-tiering-fable.md"
 ---
 
@@ -29,7 +29,8 @@ When the test fails, stay on Opus (or a lower tier). Most tasks fail it.
 - `bin/plan-now`: `--effort high` on the orchestrator.
 - `bin/post-plan-now`: no `--effort`. [PR #4241](https://github.com/a-jay85/IBL5/pull/4241) retired the Sonnet 5.5 skill engine, so there is nothing left to compare.
 - The three architect defs: `effort: high` frontmatter.
-- Post-plan harness review seats: no flag. They inherit `effortLevel: medium` from `~/.claude/settings.json`. The 2026-11-04 run found no loss from `medium` on agent A (§ Medium vs high below).
+- The post-plan slim review seat: `effort: high` frontmatter in `.claude/agents/pr-slim-reviewer.md`, which the harness spawns with `--agent`. No measurement backs `high` on this seat.
+- Other post-plan harness model calls: no flag. They inherit `effortLevel: medium` from `~/.claude/settings.json`. The 2026-11-04 run found no loss from `medium` on agent A (§ Medium vs high below).
 
 The measurement covers one toolless code-review seat. Planning surfaces (`bin/plan-now`, the architect defs) stay at `high` by judgment, because no planning corpus exists.
 
@@ -37,7 +38,7 @@ Re-tune trigger: a new measurement in which `opus-max` beats `opus-high` under t
 
 ## Review-seat measurement table
 
-These cells measure one toolless review seat (agent A) on the 8-case code-review subset, at explicit `--effort`. The `fable-high` cell ran Fable 5.1. Fable 5.2 has not been measured here. Production review seats pass no `--effort` and inherit `effortLevel: medium`, so no cell in this 2026-10 table equals current production behavior. § Medium vs high below has those cells. Agents B and D, the security seat and the verifier seats were not measured.
+These cells measure one toolless review seat (agent A) on the 8-case code-review subset, at explicit `--effort`. The `fable-high` cell ran Fable 5.1. Fable 5.2 has not been measured here. The production slim seat is a different seat, with tools, at `high`, so no cell in this 2026-10 table equals current production behavior. § Medium vs high below has the `medium` cells. Agents B and D, the security seat and the verifier seats were not measured.
 
 - **R1.** Sonnet high tied Opus high on review (H 0.42 vs 0.33, S 2/6 each) at 2.1× lower cost per call.
 - **R6.** Opus 5.5 is 2.0× Sonnet 5.5 per token (claude-api skill); `bin/measure-delegate-cost` measures about 1.63 to 1.7× effective; agent A measured 2.1× per call.
@@ -55,7 +56,7 @@ The `harness.tier_measure` module that ran this measurement was deleted by ADR-0
 
 ## Medium vs high
 
-The 2026-11-04 run measured what production runs: `sonnet-medium` is the default depth and `opus-medium` is deep depth. Both `high` cells were re-run the same day as controls. Same seat and corpus as the table above.
+The 2026-11-04 run measured what production ran then: `sonnet-medium` is the default depth and `opus-medium` is deep depth. Both `high` cells were re-run the same day as controls. Same seat and corpus as the table above.
 
 | cell | model | effort | bug runs | H | S | spread | FP | C (USD/call) | T (s/call) | verdict |
 |---|---|---|---|---|---|---|---|---|---|---|

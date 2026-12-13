@@ -482,6 +482,21 @@ def test_judge_refuses_manual_testing_heading_removal():
     assert v.reason == "## Manual Testing change"
 
 
+_GATE_STATE_BODY = (_BODY + "\n<!-- gate-backtest:begin -->\n<!-- gate-backtest-state: HELD -->\n"
+                    "<!-- gate-backtest:end -->\n")
+
+
+@pytest.mark.parametrize("edit", [
+    pytest.param(("gate-backtest-state: HELD", "gate-backtest-state: CLEARED"), id="flip-state"),
+    pytest.param(("<!-- gate-backtest:begin -->\n", ""), id="drop-begin"),
+])
+def test_judge_refuses_hidden_comment_change_in_manual_testing(edit):
+    proposed = _GATE_STATE_BODY.replace(*edit)
+    v = cifix_ship.judge_proposal(_GATE_STATE_BODY, proposed)
+    assert v.action == "refuse"
+    assert v.reason == "HTML comment change"
+
+
 _FENCED_BODY = ("## Summary\n\nOld summary paragraph.\n\n"
                 "## Manual Testing\n\n- [x] **Row 1** — first\n\n"
                 "```text\n## rerun\n```\n\n- [ ] **Row 2** — second\n")

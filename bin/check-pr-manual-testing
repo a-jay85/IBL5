@@ -9,18 +9,24 @@
 # This gate catches the drift at PR time so the predicate and the body can never disagree.
 #
 # Modes:
-#   --pr <n>          Fetch the body via gh and check it (live gate use).
-#   --body-file <p>   Read the body from a file path (test seam).
+#   --pr <n>          Read the posted body and its bodyHTML in one gh GraphQL call
+#                     (live gate use).
+#   --body-file <p>   Read the body from a file and render it with `gh api markdown`
+#                     (test seam).
+# Both modes classify GitHub's rendered HTML through
+# tools/postplan-harness/harness/manual_html.py, the same reader
+# pr_manual_testing_clearance uses.
 #
 # Exit codes:
 #   0  Section absent, or section is well-formed (sentinel line or checkbox rows).
 #   1  Section is present but contains only freeform prose (drifted — blocks CI).
-#   2  Usage error.
+#   2  Usage error, or the body could not be fetched or rendered (fails closed).
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 
 GH_CMD="${GH_CMD:-gh}"
+HELPER="$(cd "$(dirname "$0")/.." && pwd)/tools/postplan-harness/harness/manual_html.py"
 
 usage() {
     cat <<'EOF'
@@ -40,7 +46,8 @@ Environment (test seams):
 Exit codes:
   0  Section absent or well-formed (sentinel present, or structured checkbox rows).
   1  Drifted prose section — see stderr for fix instructions.
-  2  Usage error (both or neither of --pr / --body-file given; file not found).
+  2  Usage error (both or neither of --pr / --body-file given; file not found),
+     or the body could not be fetched or rendered.
 EOF
 }
 
@@ -94,89 +101,43 @@ if [[ "$MODE" == "pr" && -n "$BODY_FILE" ]] || [[ "$MODE" == "file" && -n "$PR_N
     exit 2
 fi
 
+fail_render() { echo "check-pr-manual-testing: could not render the PR body; failing closed" >&2; exit 2; }
+
 # Resolve body source.
 if [[ "$MODE" == "file" ]]; then
     if [[ ! -f "$BODY_FILE" ]]; then
         echo "Error: --body-file not found: $BODY_FILE" >&2
         exit 2
     fi
-    body=$(cat "$BODY_FILE")
     LABEL="file $BODY_FILE"
+    ARGS=(--body-file "$BODY_FILE")
 else
-    # A gh failure must NOT fall through to the shape check — an outage would
-    # otherwise surface as a "drifted section" (exit 1) and red the PR falsely.
-    body=$("$GH_CMD" pr view "$PR_NUM" --json body --jq '.body') || {
-        echo "Error: $GH_CMD pr view failed for PR #$PR_NUM" >&2
-        exit 2
-    }
     LABEL="PR #$PR_NUM"
+    ARGS=(--pr "$PR_NUM")
 fi
 
-# Extract the ## Manual Testing section.
-# IMPORTANT: The awk program below is the same as bin/lib/pr-armable.sh
-# _pr_mt_window plus its _PR_MT_FENCE_AWK mt_fence function (fence-aware; a
-# fence closes only on the same character and a run at least as long; a `## Manual Testing` heading always opens a
-# window, any other unfenced `## ` line closes it). They must stay in sync so
-# this gate and the predicate can never disagree about where the section starts or ends.
-# The first awk program is _pr_mt_uncomment: it blanks HTML comment blocks outside
-# fences, since GitHub hides them. A block opens only on a line that starts with
-# `<!--`; a mid-line `<!--` hides nothing.
-_mt_fence_fn='
-    function mt_fence(line,   s, c, n) {
-        if (!match(line, /^[[:space:]]*(```+|~~~+)/)) return 0
-        s = substr(line, RSTART, RLENGTH)
-        sub(/^[[:space:]]+/, "", s)
-        c = substr(s, 1, 1)
-        n = length(s)
-        if (!fence) { fence = 1; fch = c; flen = n; return 1 }
-        if (c == fch && n >= flen && substr(line, RSTART + RLENGTH) ~ /^[[:space:]]*$/) { fence = 0; return 1 }
-        return 0
-    }
-'
-body=$(printf '%s\n' "$body" | awk "$_mt_fence_fn"'
-    {
-        if (incom) { if (index($0, "-->")) incom = 0; print ""; next }
-        if (mt_fence($0) || fence) { print; next }
-        if ($0 ~ /^ ? ? ?<!--/) {
-            if (!index(substr($0, index($0, "<!--") + 4), "-->")) incom = 1
-            print ""; next
-        }
-        print
-    }')
-section=$(printf '%s\n' "$body" | awk '
-    function mt_fence(line,   s, c, n) {
-        if (!match(line, /^[[:space:]]*(```+|~~~+)/)) return 0
-        s = substr(line, RSTART, RLENGTH)
-        sub(/^[[:space:]]+/, "", s)
-        c = substr(s, 1, 1)
-        n = length(s)
-        if (!fence) { fence = 1; fch = c; flen = n; return 1 }
-        if (c == fch && n >= flen && substr(line, RSTART + RLENGTH) ~ /^[[:space:]]*$/) { fence = 0; return 1 }
-        return 0
-    }
-    mt_fence($0) { if (win) print; next }
-    !fence && /^## Manual Testing/ { win = 1; print; next }
-    !fence && /^## / { win = 0; next }
-    win')
+# A gh or render failure must NOT fall through to the shape check: an outage
+# would otherwise surface as a "drifted section" (exit 1) and red the PR falsely.
+out="$(GH_CMD="${GH_CMD:-gh}" python3 "$HELPER" classify "${ARGS[@]}" --fields 2>/dev/null)" || out=""
+read -r mt_ok mt_found mt_open mt_ticked mt_sentinel mt_verdict mt_reason mt_boxes <<<"$out" || true
+[ "${mt_ok:-0}" = 1 ] || fail_render
+section_text="$(sed -n 2p <<<"$out")"
 
-if [[ -z "$section" ]]; then
+if [[ "${mt_found:-0}" != 1 ]]; then
     echo "check-pr-manual-testing: no ## Manual Testing section — nothing to check ($LABEL)"
     exit 0
 fi
 
-# Drop the heading line; inspect the remaining content.
-content=$(printf '%s\n' "$section" | sed '1d')
-
-# Well-formed case 1: sentinel line present (case-insensitive).
-# Mirrors the grep in pr_manual_testing_clearance exactly.
-if grep -qiE '^[[:space:]]*No manual testing needed' <<< "$content"; then
+# Well-formed case 1: sentinel paragraph present (case-insensitive).
+if [[ "${mt_sentinel:-0}" = 1 ]]; then
     echo "check-pr-manual-testing: sentinel present — section is well-formed ($LABEL)"
     exit 0
 fi
 
-# Well-formed case 2: structured checkbox rows (real manual testing, correctly HELD).
-# These rows are already the right shape. The predicate holds on any unchecked box and clears when every harness-shaped row is ticked (backlog#2332).
-if grep -qE '^[[:space:]]*- \[[ x]\]' <<< "$content"; then
+# Well-formed case 2: checkbox rows, ticked or open (real manual testing).
+# The predicate holds on any open box and clears when a harness-shaped row is
+# ticked (backlog#2332).
+if (( ${mt_boxes:-0} + ${mt_open:-0} > 0 )); then
     echo "check-pr-manual-testing: checkbox rows present — section is well-formed ($LABEL)"
     exit 0
 fi
@@ -195,7 +156,7 @@ cat >&2 <<EOF
 check-pr-manual-testing: DRIFTED ## Manual Testing section in $LABEL
 
 Offending section content:
-$(printf '%s\n' "$content" | sed 's/^/    /')
+    $section_text
 
 This prose section is invisible to pr_manual_testing_clearance in
 bin/lib/pr-armable.sh: the predicate returns HELD, and bin/pr-cycle will

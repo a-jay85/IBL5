@@ -1,6 +1,6 @@
 ---
 description: PR body ## Manual Testing must match the plan's Verification Matrix, and how the clearance rule and tick audit read it — lazy-loaded on rule doc edits; governs PR authorship.
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 paths: ".claude/rules/*.md"
 ---
 
@@ -26,7 +26,7 @@ audit trail.
 
 ## Clearance and the tick audit
 
-`pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` and `manual_testing_verdict` in `tools/postplan-harness/harness/armable.py` return the same verdict, and both read every `## Manual Testing` window in the body. Any unchecked `- [ ]` box in the section holds the PR, even beside the sentinel. Otherwise the section clears when it carries the sentinel or at least one ticked `- [x] **<id>**` row outside a code fence. Bare `- [x]` bullets do not count. A section with neither stays held, and `bin/pr-triage --held` names which cause applies.
+`pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` and `manual_testing_verdict` in `tools/postplan-harness/harness/armable.py` return the same verdict. Both read GitHub's rendered HTML of the body through `tools/postplan-harness/harness/manual_html.py`. The section runs from a Manual Testing `<h2>` to the next top-level `<h1>` or `<h2>`, so a heading inside `<details>` or a code fence does not end it. Any open checkbox in the section holds the PR, even beside the sentinel. Otherwise the section clears when it carries the sentinel paragraph or at least one ticked bold-led item in a top-level bullet list. A ticked bullet with no bold lead does not count. A section with neither stays held, and `bin/pr-triage --held` names which cause applies. A body GitHub cannot render also stays held.
 
 The clearance reads only the body. A bot tick counts the same as an owner tick. To see when each row was ticked, read the PR body's edit history:
 

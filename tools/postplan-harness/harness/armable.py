@@ -18,6 +18,7 @@ merge; a false ARM ships unreviewed code).
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from . import outcome_verdict
+from . import manual_html, outcome_verdict
 from .classify import GOLDEN_PATHS, JSB_CAPTURE_PREFIX
 from .sql_comments import migration_sections, strip_added_sql_comments
 from .state import ArmDecision, Classification, ConditionResult
@@ -47,28 +48,10 @@ _DOCS_REFRESH_CLASS_README = re.compile(r"ibl5/classes/.*/README\.md")
 AGGREGATOR_CONTEXT = "All checks settled"
 
 GOLDEN_PATH = "engine/internal/sim/testdata/golden.json"
-SENTINEL_RE = re.compile(r"^\s*No manual testing needed", re.IGNORECASE)
-# Tail-clause AND gate (pr_manual_testing_clearance parity, bin/lib/pr-armable.sh).
-# Strips the sentinel prefix plus any hyphen / en-dash / em-dash run to isolate the tail.
-SENTINEL_PREFIX_RE = re.compile(r"^\s*No manual testing needed\s*[—–-]*\s*", re.IGNORECASE)
-# (tail keyword, required changed-file pattern). Each named type needs one matching file.
-TAIL_TYPE_RULES = (
-    (re.compile(r"\b(e2e|playwright)\b", re.IGNORECASE), re.compile(r"^ibl5/tests/e2e/.*\.spec\.ts$")),
-    (re.compile(r"\b(unit|phpunit)\b", re.IGNORECASE), re.compile(r"^ibl5/tests/.*Test\.php$")),
-    (re.compile(r"\bintegration\b", re.IGNORECASE), re.compile(r"^ibl5/tests/DatabaseIntegration/")),
-)
+# The verdict policy lives in manual_html; re-exported for existing importers.
+from .manual_html import SENTINEL_RE, TAIL_TYPE_RULES  # noqa: E402,F401  (re-export)
 DEP_LINE = re.compile(r"^\s*depends-on:", re.IGNORECASE)
 
-# The harness's own row shape, shared with manual_rows.render_rows
-# (`- [ ] **Row {n}** — …`), manual-rows.sh's `^\- \[[ x]\] \*\*` filter, and
-# tick-rows.sh's `- [ ] **<id>**` substitution. Deliberately NOT "any - [x]":
-# unrelated ticked bullets appear in real bodies and must not clear the gate.
-ROW_CHECKBOX_RE = re.compile(r"^- \[([ x])\] \*\*[^*]+\*\*")
-# Any unchecked box anywhere in the window, fenced or not, under any list marker
-# GitHub renders as a task box: `-`, `*`, `+`, `1.`, `1)`, also inside a `>`
-# quote (shell twin's `^[[:space:]]*(>[[:space:]]*)*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]`
-# grep). It outranks both the sentinel and ticked rows.
-UNCHECKED_BOX_RE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[ \]")
 # A fence line: a run of 3+ backticks or tildes (shell twin's awk `mt_fence`).
 # `_fence_step` opens on any such line and closes only on the same character
 # with a run at least as long and nothing after it but whitespace, so a
@@ -104,7 +87,7 @@ def _uncomment_lines(body: str) -> list[str]:
     block opens only on a line that starts with `<!--` (up to 3 spaces first)
     and hides every line through the one holding `-->`; an unclosed one hides
     the rest of the body. A `<!--` later in a line, such as one in backticks,
-    hides nothing. Same as the shell twin's `_pr_mt_uncomment` awk.
+    hides nothing.
     """
     out: list[str] = []
     opener: str | None = None
@@ -143,74 +126,17 @@ DESTRUCTIVE_SQL = re.compile(
 _UP_SQL_MIGRATION_RE = re.compile(r"^ibl5/migrations/(?!.*\.down\.sql$).*\.sql$")
 
 
-def _manual_section(body: str) -> list[str] | None:
-    """Extract every `## Manual Testing` window. Returns None when the heading is absent.
-
-    Same windows as the shell twin's `_pr_mt_window` awk in bin/lib/pr-armable.sh.
-    Fence state (``` / ~~~) is tracked across the whole body, and `## ` lines
-    inside a fence are ignored. Outside a fence, `## Manual Testing` opens a
-    window even while one is open, and any other `## ` line closes it. A fenced
-    `## Manual Testing` example opens nothing, a fenced `## rerun` line does not
-    hide the rows after it, and a second heading cannot hide its rows. HTML
-    comment blocks outside fences are blanked first (`_uncomment_lines`). Fence
-    lines inside a window are kept so the ticked-row count can see them. The
-    `## ` heading lines themselves are left out; the shell keeps them, but no
-    box, row, fence or sentinel pattern can match a `## ` line.
-    """
-    section: list[str] = []
-    seen = False
-    in_range = False
-    opener: str | None = None
-    for l in _uncomment_lines(body):
-        is_fence, opener = _fence_step(l, opener)
-        fence = opener is not None
-        if is_fence:
-            if in_range:
-                section.append(l)
-            continue
-        if not fence and re.match(r"^## Manual Testing", l):
-            in_range = seen = True
-            continue
-        if not fence and re.match(r"^## ", l):
-            in_range = False
-            continue
-        if in_range:
-            section.append(l)
-    if not seen:
-        return None
-    return section
-
-
 def manual_testing_clearance(body: str, changed_files: Sequence[str] = ()) -> str:
-    """pr_manual_testing_clearance port: CLEARED / HELD / UNKNOWN.
+    """CLEARED / HELD / UNKNOWN from the rendered Manual Testing section, ticked rows ignored.
 
-    Scan window: from each `^## Manual Testing` to the next `^## ` line
-    (`_manual_section` joins every window, as the shell `_pr_mt_window` awk does). Any body
-    section the runner appends must therefore either sit BEFORE this heading or
-    emit no `^#`-anchored line; classify.upsert_manual_confirmation does the
-    former and classify._neutralize_headings the latter. Pinned by
-    tests/test_hold_justification.py.
-
-    Tail clause: when `changed_files` is non-empty, the FIRST sentinel line's
-    tail is scanned for e2e/playwright, unit/phpunit, integration keywords;
-    every named type needs a matching changed file or the result is HELD.
-    Empty `changed_files` skips the check (callers that cannot supply a list).
+    `manual_html` renders the body with GitHub and reads every Manual Testing window
+    in the HTML. Any open box holds; the `No manual testing needed` sentinel clears,
+    subject to the tail clause when `changed_files` is non-empty. A failed render is
+    HELD, never UNKNOWN, so runner Phase 6 never writes a sentinel over a body it
+    could not read. `manual_testing_verdict` adds the ticked-row clear.
     """
-    section = _manual_section(body)
-    if section is None:
-        return "UNKNOWN"
-    if any(UNCHECKED_BOX_RE.match(l) for l in section):
-        return "HELD"
-    sentinel = next((l for l in section if SENTINEL_RE.match(l)), None)
-    if sentinel is None:
-        return "HELD"
-    if not changed_files:
-        return "CLEARED"
-    tail = SENTINEL_PREFIX_RE.sub("", sentinel, count=1)
-    for keyword_re, file_re in TAIL_TYPE_RULES:
-        if keyword_re.search(tail) and not any(file_re.search(f) for f in changed_files):
-            return "HELD"
-    return "CLEARED"
+    inp = manual_html.inputs_for(body)
+    return manual_html.verdict(dataclasses.replace(inp, ticked_rows=0), changed_files)[0]
 
 
 def meta_checks_flag_path(branch: str, tmp_dir: str = "/tmp") -> str:
@@ -238,37 +164,16 @@ def meta_checks_clearance(flag_path: str, post_pr_rc: int) -> str:
     return "UNKNOWN"
 
 
-def _unfenced(lines: list[str]) -> list[str]:
-    """Drop lines inside ``` / ~~~ fences, and the fence lines themselves."""
-    out: list[str] = []
-    opener: str | None = None
-    for l in lines:
-        is_fence, opener = _fence_step(l, opener)
-        if is_fence:
-            continue
-        if opener is None:
-            out.append(l)
-    return out
-
-
 def all_rows_ticked(body: str) -> bool:
-    """True only when the Manual Testing window holds no unchecked box anywhere
-    and at least one unfenced harness-shaped row, every one of them ticked."""
-    section = _manual_section(body)
-    if section is None:
-        return False
-    if any(UNCHECKED_BOX_RE.match(l) for l in section):
-        return False
-    marks = [m.group(1) for m in (ROW_CHECKBOX_RE.match(l) for l in _unfenced(section)) if m]
-    return bool(marks) and all(c == "x" for c in marks)
+    """True only when the rendered section holds no open box and at least one
+    ticked bold-led item of a top-level bullet list."""
+    inp = manual_html.inputs_for(body)
+    return inp.render_ok and inp.section_found and inp.open_boxes == 0 and inp.ticked_rows > 0
 
 
 def manual_testing_verdict(body: str, changed_files: Sequence[str] = ()) -> str:
     """Condition (1) state, identical to shell pr_manual_testing_clearance."""
-    clearance = manual_testing_clearance(body, changed_files)
-    if clearance == "HELD" and all_rows_ticked(body):
-        return "CLEARED"
-    return clearance
+    return manual_html.verdict(manual_html.inputs_for(body), changed_files)[0]
 
 
 def dep_numbers(body: str) -> list[int]:

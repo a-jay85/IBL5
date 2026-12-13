@@ -11,7 +11,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness.armable import (SENTINEL_RE, _manual_section, all_rows_ticked,
+from md_window import _manual_section
+from harness.armable import (SENTINEL_RE, all_rows_ticked,
                              manual_testing_clearance)
 from harness.classify import (_manual_testing_span, classify, files_from_diff, filter_diff,
                                is_gm_visible_path,
@@ -609,7 +610,7 @@ def test_no_harness_code_compares_sentinel_by_equality():
 # ---------------------------------------------------------------------------
 # restore_manual_testing_section when ## Manual Testing is the LAST section
 # (backlog#1188). Invariant for every case: the arming gate's window
-# (armable._manual_section) and verdict after restore equal the snapshot's.
+# (tests/md_window._manual_section) and verdict after restore equal the snapshot's.
 # ---------------------------------------------------------------------------
 
 _MT_LAST = ("## Summary\n\nOld bullet.\n\n## Manual Testing\n\n"
@@ -672,7 +673,7 @@ def test_restore_snapshot_without_trailing_newline_never_glues_next_heading():
 
 
 def test_restore_counterfeit_level3_heading_with_sentinel_stays_held():
-    # `### ` does not break the gate window (armable._manual_section breaks on
+    # `### ` does not break the gate window (tests/md_window._manual_section breaks on
     # `^## ` only), so the appended sentinel would be gate input if it survived.
     after = _MT_LAST_HELD + f"\n### Manual Testing\n\n{MANUAL_TESTING_SENTINEL}\n"
     assert manual_testing_clearance(_MT_LAST_HELD) == "HELD"

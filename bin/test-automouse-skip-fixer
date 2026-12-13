@@ -14,6 +14,7 @@ export PYTHONDONTWRITEBYTECODE=1
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 FIX="$ROOT/bin/automouse/fixtures/skip-reports"
 CLASSIFY="$ROOT/bin/automouse/skip-classify"
+PMD="$ROOT/bin/lib/plan-mutation-defect.sh"
 
 PASS=0
 FAIL=0
@@ -137,6 +138,69 @@ test_defect_anchor() {
     out=$("$CLASSIFY" "$tmp" | sed -E 's/^CLASS=([abc]) RULE=([a-z-]+) .*/\1 \2/') || out=""
     rm -f "$tmp"
     check_eq "a failing-rows block under a non-defect first line is not class b" "a unknown" "$out"
+}
+
+test_plan_mutation() {
+    local f
+    for f in b-mutation-structured.txt a-mutation-structured-outside.txt a-mutation-near-miss.txt \
+        a-mutation-not-pushed.txt a-mutation-undecided.txt; do
+        expect_fixture "$f"
+    done
+}
+
+# The emitter's lines, pasted under the heading, are what the classifier reads.
+test_mutation_round_trip() {
+    local tmp out want
+    tmp=$(mktemp -d)
+    printf '%s\n' 'HELD row 12 — check still passed under mutation' \
+        'HELD row 12 — check still passed under mutation' \
+        'UNDECIDED row 13 — timed out' \
+        '  HELD row 14 indented' \
+        'NOT-APPLIED row 15 — match absent' > "$tmp/stage"
+    out=$( (source "$PMD"; pmd_failed_rows "$tmp/stage") )
+    want=$(printf '%s\n' 'PLAN-MUTATION-DEFECT: HELD row 12 — check still passed under mutation' \
+        'PLAN-MUTATION-DEFECT: NOT-APPLIED row 15 — match absent')
+    check_eq "pmd_failed_rows prints each failed row once" "$want" "$out"
+    printf '%s\n' 'The exec-mutations stage stopped the plan.' '' '## Failing mutation rows' "$out" 'impl exited code=1' > "$tmp/report"
+    out=$("$CLASSIFY" "$tmp/report" | sed -E 's/^CLASS=([abc]) RULE=([a-z-]+) .*/\1 \2/') || out=""
+    rm -rf "$tmp"
+    check_eq "a report built from the helper lines is b plan-mutation" "b plan-mutation" "$out"
+}
+
+test_mutation_report_rows() {
+    local tmp out
+    tmp=$(mktemp)
+    printf '%s\n' 'HELD row 12' 'BASELINE-FAILED row 3' '`exec-mutations` stage failed once on row 7' 'HELD row 12' > "$tmp"
+    out=$( (source "$PMD"; pmd_report_rows "$tmp") )
+    rm -f "$tmp"
+    check_eq "rows are sorted and unique" "3,7,12" "$out"
+    out=$( (source "$PMD"; pmd_report_rows "$FIX/b-mutation-stage-plan-now.txt") )
+    check_eq "the plan-now report names row 12" "12" "$out"
+}
+
+# pmd_block <row> <match> <replace> <check>: print one mutation block.
+pmd_block() {
+    printf '%s\n' '```mutation' "row: $1" 'file: bin/x' "match: $2" "replace: $3" "check: $4" '```'
+}
+
+test_mutation_scope() {
+    local tmp
+    tmp=$(mktemp -d)
+    # pmd_plan <row3 match> <row3 replace> <row3 check> <row4 match>
+    pmd_plan() {
+        printf '%s\n' '---' 'impl_model: sonnet' '---' '' '| 3 | x fails closed | bin/test-x a |' ''
+        pmd_block 3 "$1" "$2" "$3"
+        pmd_block 4 "$4" new4 'bin/test-x b'
+    }
+    pmd_same() { (source "$PMD"; [ "$(pmd_mask_plan 3 "$1")" = "$(pmd_mask_plan 3 "$2")" ]) && echo equal || echo differ; }
+    pmd_plan old3 new3 'bin/test-x a' old4 > "$tmp/before"
+    pmd_plan other3 other-new3 'bin/test-x a' old4 > "$tmp/row3"
+    pmd_plan old3 new3 'bin/test-x a' other4 > "$tmp/row4"
+    pmd_plan old3 new3 true old4 > "$tmp/check"
+    check_eq "a row 3 match/replace rewrite is equal" equal "$(pmd_same "$tmp/before" "$tmp/row3")"
+    check_eq "a row 4 match rewrite differs" differ "$(pmd_same "$tmp/before" "$tmp/row4")"
+    check_eq "a row 3 check rewrite differs" differ "$(pmd_same "$tmp/before" "$tmp/check")"
+    rm -rf "$tmp"
 }
 
 test_env_shapes() {
@@ -781,6 +845,74 @@ test_no_ship() {
     check_eq "--no-ship --dry-run exits 2" 2 "$RC"
 }
 
+# A plan with one mutation block for row 4, the row b-mutation-structured.txt names.
+FX_MUTATION_PLAN='---
+impl_model: sonnet
+auto_merge: true
+---
+
+# Test plan
+
+## Critical Files
+
+- `bin/foo`
+
+## Executable Mutations
+
+```mutation
+row: 4
+file: bin/foo
+match: x
+replace: y
+check: bin/foo --x
+```
+'
+
+# fx_mutation_session [extra edit]: the stub rewrites the row 4 match:/replace: lines.
+fx_mutation_session() {
+    fx_claude 'c=$(cat "$PLAN_FILE")
+c=${c/"match: x"/"match: x2"}
+c=${c/"replace: y"/"replace: z"}
+'"${1:-}"'
+printf "%s\n" "$c" > "$PLAN_FILE"
+fixed'
+}
+
+# Everything the wrapper printed, posts included: --no-ship prints them.
+fx_said() { printf '%s\n' "$OUT"; cat "$RDIR/log" 2>/dev/null || true; }
+
+test_fixer_plan_mutation_ships() {
+    local FX_BASE_PLAN=$FX_MUTATION_PLAN said
+    fx_setup b-mutation-structured.txt
+    fx_mutation_session
+    fx_go --no-ship
+    said=$(fx_said)
+    if grep -q 'WOULD-SHIP:' <<< "$said"; then ok "a match/replace fix reaches WOULD-SHIP:"; else bad "no WOULD-SHIP:: $said"; fi
+    if grep -qx 'replace: z' "$RDIR/work/$SLUG.md"; then ok "the work copy holds the new replace line"; else bad "work copy lacks replace: z"; fi
+}
+
+test_fixer_plan_mutation_scope_reject() {
+    local FX_BASE_PLAN=$FX_MUTATION_PLAN said
+    fx_setup b-mutation-structured.txt
+    fx_mutation_session 'c=${c/"check: bin/foo --x"/"check: true"}'
+    fx_go --no-ship
+    said=$(fx_said)
+    if grep -q 'WOULD-SHIP:' <<< "$said"; then bad "a check: edit reached WOULD-SHIP:"; else ok "a check: edit does not ship"; fi
+    if grep -q 'WOULD-POST: .*mutation scope' <<< "$said"; then ok "the post names mutation scope"; else bad "no mutation scope post: $said"; fi
+}
+
+test_fixer_plan_mutation_baseline_owner() {
+    local FX_BASE_PLAN=$FX_MUTATION_PLAN said report
+    fx_setup b-mutation-structured.txt
+    report=$(cat "$T/report")
+    printf '%s\n' 'BASELINE-FAILED row 4 — check failed on clean code' >> "$report"
+    fx_mutation_session
+    fx_go --no-ship
+    said=$(fx_said)
+    no_call '^claude$' "no session for a BASELINE-FAILED row"
+    if grep -q 'WOULD-POST: .*needs you .*BASELINE-FAILED' <<< "$said"; then ok "the post names BASELINE-FAILED"; else bad "no BASELINE-FAILED post: $said"; fi
+}
+
 test_fixed_run_ships_unheld() {
     local rc=0 out
     fx_setup
@@ -1388,8 +1520,8 @@ EOF
 
 # --- cases above this line ---
 
-GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_env_shapes"
-GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_no_ship test_claim_files test_fixed_run_ships_unheld test_session_frontmatter_kept test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_original test_jsb_native_noise_ignored test_dry_run_prints_gates test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed"
+GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_plan_mutation test_mutation_round_trip test_mutation_report_rows test_mutation_scope test_env_shapes"
+GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_no_ship test_fixer_plan_mutation_ships test_fixer_plan_mutation_scope_reject test_fixer_plan_mutation_baseline_owner test_claim_files test_fixed_run_ships_unheld test_session_frontmatter_kept test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_original test_jsb_native_noise_ignored test_dry_run_prints_gates test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed"
 GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_error_twin test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_class_c_claims_spend_no_attempt test_error_report_fallback test_launch_fail test_sweep"
 GROUP_launchd="test_smoke"
 GROUPS_ALL="classify fixer hook launchd"

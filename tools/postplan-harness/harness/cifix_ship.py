@@ -28,12 +28,9 @@ _GREEN_STATES = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 _RED_STATES = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 
 
-def _defang_markers(text: str) -> str:
-    """Break every HTML comment opener in quoted agent text. Scripts trust
-    `<!-- pr-ready-verdict -->` in comments that the owner's gh login posts, and this
-    harness posts as that login. One pass of
-    str.replace cannot rebuild an opener, because the inserted space splits it."""
-    return text.replace("<!--", "< !--")
+# The helper lives in cifix.defang_markers so survivor_comment can use it without an
+# import cycle. The private name stays because tests/test_cifix_ship.py calls it.
+_defang_markers = cifix.defang_markers
 
 
 # ---------------------------------------------------------------------------

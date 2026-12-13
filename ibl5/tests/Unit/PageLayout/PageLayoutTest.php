@@ -125,7 +125,8 @@ class PageLayoutTest extends TestCase
 
         self::assertStringContainsString('<title>', $output);
         self::assertStringContainsString('StyleSheet', $output);
-        self::assertStringContainsString('fonts.googleapis.com/css2', $output);
+        self::assertStringContainsString('<link rel="preload" href="/ibl5/themes/IBL/fonts/barlow-400-basic.woff2"', $output);
+        self::assertStringNotContainsString('fonts.googleapis.com', $output);
     }
 
     public function testHeaderNonBoostedEmitsFaviconLink(): void
@@ -370,18 +371,70 @@ class PageLayoutTest extends TestCase
         self::assertStringContainsString('</html>', $output);
     }
 
-    public function testRenderFontPreconnectLinksReturnsBarlowTriple(): void
+    public function testRenderFontPreloadLinksReturnsSevenBasicFiles(): void
     {
-        $result = PageLayout::renderFontPreconnectLinks();
+        $expected = '';
+        foreach (['barlow-400', 'barlow-500', 'barlow-600', 'barlow-700', 'barlow-condensed-500', 'barlow-condensed-600', 'barlow-condensed-700'] as $name) {
+            $expected .= '<link rel="preload" href="/ibl5/themes/IBL/fonts/' . $name . '-basic.woff2" as="font" type="font/woff2" crossorigin>';
+        }
 
-        self::assertStringContainsString('<link rel="preconnect" href="https://fonts.googleapis.com">', $result);
-        self::assertStringContainsString('<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>', $result);
-        self::assertStringContainsString('family=Barlow+Condensed:wght@500;600;700;800', $result);
-        self::assertStringContainsString('family=Barlow:wght@400;500;600;700', $result);
-        self::assertStringContainsString('display=block', $result);
-        self::assertStringContainsString('rel="stylesheet"', $result);
-        // Exactly three link tags — no more, no less
-        self::assertSame(3, substr_count($result, '<link'));
+        $result = PageLayout::renderFontPreloadLinks();
+
+        self::assertSame($expected, $result);
+        self::assertStringNotContainsString('googleapis', $result);
+        self::assertStringNotContainsString('gstatic', $result);
+    }
+
+    public function testEveryPreloadHrefMatchesAFontFaceUrl(): void
+    {
+        $result = PageLayout::renderFontPreloadLinks();
+        self::assertSame(7, preg_match_all('/href="([^"]+)"/', $result, $hrefs));
+
+        $designDir = dirname(__DIR__, 3) . '/design';
+        // phpunit-hygiene-allow: preload hrefs must stay byte-identical to the @font-face urls (cross-file parity)
+        $css = file_get_contents($designDir . '/fonts.css');
+        self::assertIsString($css);
+        preg_match_all('/url\([\'"]([^\'"]+)[\'"]\)/', $css, $urls);
+
+        foreach ($hrefs[1] as $href) {
+            self::assertContains($href, $urls[1], "preload $href has no matching @font-face url");
+        }
+
+        $root = dirname(__DIR__, 3);
+        foreach ($urls[1] as $url) {
+            self::assertStringStartsWith('/ibl5/', $url);
+            $path = $root . substr($url, strlen('/ibl5'));
+            self::assertFileExists($path);
+            self::assertGreaterThan(0, filesize($path), "$url is empty");
+        }
+
+        // phpunit-hygiene-allow: design/input.css must wire fonts.css and drop the Google import
+        $input = file_get_contents($designDir . '/input.css');
+        self::assertIsString($input);
+        self::assertStringContainsString("@import './fonts.css';", $input);
+        self::assertStringNotContainsString('fonts.googleapis.com', $input);
+    }
+
+    public function testHeadOmitsFontLoadingHideScript(): void
+    {
+        $_SERVER['SCRIPT_FILENAME'] = \Bootstrap\AppPaths::root() . '/index.php';
+
+        $html = $this->renderNormalisedHead();
+
+        self::assertStringNotContainsString('fonts-loading', $html);
+        self::assertStringNotContainsString('fonts-loaded', $html);
+        self::assertStringNotContainsString('document.fonts', $html);
+    }
+
+    public function testBaseCssDropsFontLoadingHideRule(): void
+    {
+        // phpunit-hygiene-allow: guards the CSS file itself stays free of the font-loading hide rule (no runtime seam)
+        $css = file_get_contents(dirname(__DIR__, 3) . '/design/base.css');
+        self::assertIsString($css);
+        // Guards against a wrong path or empty read passing the negative checks vacuously.
+        self::assertStringContainsString('@layer', $css);
+        self::assertStringNotContainsString('.fonts-loading', $css);
+        self::assertStringNotContainsString('.fonts-loaded', $css);
     }
 
     public function testRenderPageGenerationTimeOutputsComment(): void

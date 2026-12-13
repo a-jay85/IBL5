@@ -101,6 +101,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # another run for this PR title that started after the label is unfinished.
 # A held drop posts no status: post-status waits for the write job and posts
 # nothing, so the approving run's status stands (backlog#2157).
+# The approving run posts only on its own head. When its record lands after
+# the head moved, post-status re-reads the live head and dispatches this gate
+# for the newer head, which then reads the record and gets a status (backlog#2250).
 
 on:
   workflow_run:
@@ -545,7 +548,7 @@ jobs:
       # Re-settle the PR head here. The script comes from master's tip (the
       # default ref), never the PR head, because this job holds write grants.
       - name: Checkout master (for bin/settle-pr-status and bin/check-pr-checks-green)
-        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' }}
+        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' || needs.human-approved-fingerprint.outputs.recorded == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
@@ -581,6 +584,37 @@ jobs:
             --ignore='human-signoff,needs-a-human label,human-approved fingerprint,auto-mergeable label,Enable auto-merge,notify-merge-digest,notify-fixed,Dispatch hotfix pass,Infection PHP,Plan mutation shards,Mutation coverage,Aggregate MSI,Infection PHP s01,Infection PHP s02,Infection PHP s03,Infection PHP s04,Infection PHP s05,Infection PHP s06,Infection PHP s07,Infection PHP s08,Infection PHP s09,Infection PHP s10,Notify Mutation Failure'
           then
             echo "::warning::Could not re-settle All checks settled on $HEAD_SHA (a Dependabot-triggered run has a read-only token). Run: gh workflow run all-checks-settled.yml -f pr_number=${PR:-N}"
+          fi
+      # A drop on a newer head can hold its revoke and post no status, while this
+      # run posts only on its own head (backlog#2250). With the record on the PR,
+      # re-read the live head; when it moved, dispatch the gate for it. That run
+      # reads this record and posts the newer head's status. Only a workflow_run
+      # run with a posted record dispatches: a dispatch never runs before the
+      # record exists (a dispatch run never defers its drop), and a dispatched
+      # run never dispatches again. head_sha lets the settle sweep count it.
+      - name: Dispatch the gate for a newer head after a record
+        if: ${{ !cancelled() && github.event_name == 'workflow_run' && needs.human-approved-fingerprint.outputs.recorded == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
+          PR: ${{ needs.human-signoff.outputs.pr }}
+        run: |
+          # Every failure warns and exits 0. The head then stays pending and the
+          # all-checks-settled sweep re-runs the gate after 120 minutes, as before.
+          if ! source bin/lib/human-signoff-classifier.sh 2>/dev/null || ! declare -F hs_moved_head >/dev/null; then
+            echo "::warning::base lib has no hs_moved_head; no newer-head dispatch"; exit 0
+          fi
+          if ! hs_pr_number_ok "$PR"; then echo "::warning::no usable PR number; no newer-head dispatch"; exit 0; fi
+          # Newer-head dispatch point (backlog#2250).
+          LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha') || { echo "::warning::could not re-read PR #$PR; no newer-head dispatch. Run: gh workflow run human-signoff.yml -f pr_number=$PR"; exit 0; }
+          if ! NEW_HEAD=$(hs_moved_head "$HEAD_SHA" "$LIVE"); then
+            echo "PR #$PR head is still $HEAD_SHA (live read: '$LIVE'); no dispatch"; exit 0
+          fi
+          if gh workflow run human-signoff.yml --repo "$GH_REPO" --ref master -f pr_number="$PR" -f head_sha="$NEW_HEAD"; then
+            echo "Head moved from $HEAD_SHA to $NEW_HEAD after the record; dispatched the gate for it"
+          else
+            echo "::warning::Could not dispatch human-signoff for $NEW_HEAD (a Dependabot-triggered run has a read-only token). The all-checks-settled sweep re-runs it after 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=$PR"
           fi
 
   needs-a-human-label:
@@ -643,6 +677,7 @@ jobs:
       actions: read
     outputs:
       held: ${{ steps.write.outputs.held }}
+      recorded: ${{ steps.write.outputs.recorded }}
     steps:
       # The record guard and the drop-hold check read the lib. A failed checkout
       # makes the record guard skip and the drop revoke as before. The lib comes
@@ -730,6 +765,8 @@ jobs:
             fi
           fi
           gh api --method POST "repos/$GH_REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
+          # The record is on the PR now, so post-status may dispatch the gate for a newer head (backlog#2250).
+          if [ "$VERDICT" = "record" ]; then echo "recorded=true" >> "$GITHUB_OUTPUT"; fi
           if [ "$VERDICT" = "drop" ]; then
             gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved" >/dev/null
           fi

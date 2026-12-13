@@ -771,7 +771,7 @@ run_hunter_agent() { # wt_appdir model prompt_file run_name run_log
                 --effort high \
                 --output-format stream-json --verbose \
                 --name "$4" \
-        > "$5" 2>&1
+        > "$5" 2>&1  # claude-perm-ok(--dangerously-skip-permissions,argv): run_under_starved_env strips GH_TOKEN and push credentials, so the skip grants no push or gh authority
 }
 
 # Render the hunter prompt with the claimed row's data. Untrusted report/transcript

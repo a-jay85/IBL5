@@ -585,10 +585,10 @@ init_workdir() {
     fi
 }
 
-# with_timeout <secs> <cmd...>: runs without a limit when no timeout(1) exists.
+# with_timeout <secs> <cmd...>: falls back to a perl alarm when no timeout(1) exists.
 with_timeout() {
     local secs="$1"; shift
-    if [ -n "$TIMEOUT_BIN" ]; then "$TIMEOUT_BIN" "$secs" "$@"; else "$@"; fi
+    if [ -n "$TIMEOUT_BIN" ]; then "$TIMEOUT_BIN" "$secs" "$@"; else perl -e 'alarm shift; exec @ARGV or exit 127' "$secs" "$@"; fi
 }
 
 cents_to_usd() { printf '%d.%02d' $(( $1 / 100 )) $(( $1 % 100 )); }
@@ -626,10 +626,10 @@ review_slice() {
         --model claude-sonnet-5-5 --output-format json \
         --json-schema "$(jq -c . <<< "$FINDINGS_SCHEMA")" \
         --tools Read,Grep,Glob --strict-mcp-config \
-        --allowedTools Read Grep Glob \
-        --disallowedTools Bash Edit Write NotebookEdit WebFetch WebSearch \
+        --allowedTools "Read Grep Glob" \
+        --disallowedTools "Bash Edit Write NotebookEdit WebFetch WebSearch" \
         --add-dir "$REPO_ROOT/ibl5" \
-        --max-budget-usd "$(cents_to_usd "$share_cents")" < "$prompt_file" ) > "$out" 2> "$err" || rc=$?
+        --max-budget-usd "$(cents_to_usd "$share_cents")" < "$prompt_file" ) > "$out" 2> "$err" || rc=$?  # claude-perm-ok(--add-dir,argv): read-only tools on this repo's own ibl5 tree; argv words are a jq-printed schema and a computed dollar cap
     if [ "$rc" -ne 0 ]; then
         head -n 10 "$err" >&2 || true
         fail_run "claude exited $rc" "$out"
@@ -707,7 +707,7 @@ EOF
         --model haiku --output-format json \
         --json-schema "$(jq -c . <<< "$SCORES_SCHEMA")" \
         --tools "" --strict-mcp-config \
-        --max-budget-usd 0.25 < "$WORKDIR/score.prompt" ) > "$out" 2> "$err" || rc=$?
+        --max-budget-usd 0.25 < "$WORKDIR/score.prompt" ) > "$out" 2> "$err" || rc=$?  # claude-perm-ok(argv): the argv word is a jq-printed schema defined in this file
     if [ "$rc" -ne 0 ]; then
         head -n 10 "$err" >&2 || true
         SCORE_FAIL_REASON="scorer exited $rc"; return 1

@@ -883,7 +883,7 @@ claude_call() {
         --model "$MODEL" \
         "$@" \
         --effort high \
-        --name "$LABEL" > "$OUT" 2>&1
+        --name "$LABEL" > "$OUT" 2>&1  # claude-perm-ok(--dangerously-skip-permissions,argv): owner-armed plan runner; "$@" carries only bin/plan-now's own flags
 }
 # Dry-run runner (KICK_DRY_RUN=1): plan-now skipped its usage-gate writes so the dry
 # run left no state (backlog#2278). This runner runs only when a test or a person

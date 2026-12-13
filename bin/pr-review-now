@@ -295,7 +295,7 @@ else
         caffeinate -s timeout 3600 "$CLAUDE_BIN" -p "$(cat "$PROMPT")" \
         --dangerously-skip-permissions \
         --model "$MODEL" --effort "$EFFORT" \
-        --name "$LABEL" > "$LOG" 2>&1
+        --name "$LABEL" > "$LOG" 2>&1  # claude-perm-ok(--dangerously-skip-permissions,argv): owner-armed review runner; the argv word is the prompt file text
     rc=$?
     # The review is over once claude returns; the settle and the DM below can take minutes.
     _label_off

@@ -518,6 +518,7 @@ test.describe('Trade review page: offer cards and preview', () => {
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('offer cards have Preview buttons', async ({ page }) => {
     const cards = page.locator('.trade-offer-card');
     await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);

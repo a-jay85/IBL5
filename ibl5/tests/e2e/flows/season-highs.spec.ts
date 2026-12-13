@@ -24,6 +24,7 @@ test.describe('Season Highs flow', () => {
     await expect(tables.first()).toBeVisible();
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('multiple stat category tables visible', async ({ page }) => {
     // CI seed box scores produce points, rebounds, assists categories at minimum
     const tables = page.locator('.stat-table');

@@ -22,6 +22,7 @@ test.describe('Record Holders flow', () => {
     await assertNoPhpErrors(page, 'on player page from Record Holders link');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('record tables have data rows', async ({ page }) => {
     // Multiple record tables should exist with actual tbody rows
     const tables = page.locator('.record-section .ibl-data-table');

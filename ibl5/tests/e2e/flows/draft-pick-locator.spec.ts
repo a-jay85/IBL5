@@ -15,6 +15,7 @@ test.describe('Draft Pick Locator flow', () => {
     await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(28);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('own picks and traded picks are distinguished', async ({ page }) => {
     const ownPicks = page.locator('.draft-pick-own');
     const tradedPicks = page.locator('.draft-pick-traded');

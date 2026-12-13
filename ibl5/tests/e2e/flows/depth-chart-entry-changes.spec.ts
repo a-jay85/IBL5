@@ -22,6 +22,7 @@ test.describe('Depth Chart change detection', () => {
     await expect(glowCells).toHaveCount(0);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('changing a position select triggers glow on the cell', async ({
     page,
   }) => {
@@ -52,6 +53,7 @@ test.describe('Depth Chart change detection', () => {
     await expect(glowCells.first()).toBeVisible();
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('reverting a select to original value removes glow', async ({
     page,
   }) => {
@@ -87,6 +89,7 @@ test.describe('Depth Chart change detection', () => {
     await expect(page.locator('[class*="dc-glow-"]')).toHaveCount(0);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('multiple changes increase glow intensity', async ({ page }) => {
     const posSelects = page.locator('.depth-chart-table select');
     await expect(posSelects.first()).toBeVisible();

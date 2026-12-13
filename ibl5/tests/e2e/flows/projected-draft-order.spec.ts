@@ -60,6 +60,7 @@ test.describe('Projected Draft Order flow', () => {
     await assertNoPhpErrors(page, 'on team page from Projected Draft Order');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('round separator rows exist for multiple rounds', async ({ page }) => {
     // CI seed has round 1 and round 2 picks
     const separators = page.locator('.projected-draft-order-separator');

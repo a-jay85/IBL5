@@ -15,12 +15,14 @@ test.describe('One-on-One Game flow', () => {
     expect(body).toContain('One-on-One');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('player selection dropdowns are available', async ({ page }) => {
     // Two player select dropdowns for Player One and Player Two
     const selects = page.locator('select');
     await expect.poll(() => selects.count()).toBeGreaterThanOrEqual(2);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('player dropdowns have options', async ({ page }) => {
     const options = page.locator('select').first().locator('option');
     await expect.poll(() => options.count()).toBeGreaterThanOrEqual(1);

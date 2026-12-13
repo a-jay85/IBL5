@@ -73,7 +73,7 @@ test.describe('Player Database flow', () => {
     // Submit with no filters to get the unfiltered count
     await page.getByRole('button', { name: 'Search for Player' }).click();
     await expect(page.locator('table.sortable').first()).toBeVisible();
-    await expect(page.locator('table.sortable tbody tr').first()).toBeVisible();
+    await expect(page.locator('table.sortable tbody tr td:nth-child(5)').first()).toBeVisible();
     const unfilteredCount = await page.locator('table.sortable tbody tr td:nth-child(5)').count();
 
     // Navigate back, apply exp_max=2, resubmit

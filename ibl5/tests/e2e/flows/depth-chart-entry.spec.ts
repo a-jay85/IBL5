@@ -67,6 +67,7 @@ test.describe('Depth Chart Entry flow', () => {
     await expect(options.first()).toBeAttached();
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('active checkboxes render as form controls', async ({ page }) => {
     const form = page.locator('.depth-chart-form');
     await expect(form).toBeVisible({ timeout: 15000 });

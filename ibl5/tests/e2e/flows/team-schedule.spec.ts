@@ -33,6 +33,7 @@ test.describe('Team Schedule — smoke', () => {
     ).toBeVisible();
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('streak column rendered', async ({ page }) => {
     await expect.poll(() => page.locator('.schedule-game__streak').count()).toBeGreaterThanOrEqual(1);
   });

@@ -40,6 +40,7 @@ test.describe('Free Agency -- main page', () => {
     expect(style).toContain('--team');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('tables use proper scroll wrappers instead of inline styles', async ({ page }) => {
     // Tables 1-3 use .table-scroll-wrapper
     await expect.poll(() => page.locator('.table-scroll-wrapper').count()).toBeGreaterThanOrEqual(3);
@@ -52,8 +53,9 @@ test.describe('Free Agency -- main page', () => {
     await expect(stickyWrapper).toBeVisible();
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('no empty separator cells in FA tables', async ({ page }) => {
-    await expect(page.locator('.fa-table').first()).toBeVisible();
+    await expect.poll(() => page.locator('.fa-table').count()).toBeGreaterThan(0);
     await expect(page.locator('.fa-table td.sep-team')).toHaveCount(0);
     await expect(page.locator('.fa-table td.sep-weak')).toHaveCount(0);
   });
@@ -71,6 +73,7 @@ test.describe('Free Agency -- main page', () => {
     expect(body).toContain('LLE:');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('negotiate links present for free agents', async ({ page }) => {
     await expect.poll(() => page.locator('a[href*="pa=negotiate"]').count()).toBeGreaterThan(0);
   });

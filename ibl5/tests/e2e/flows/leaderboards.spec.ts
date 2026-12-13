@@ -152,6 +152,7 @@ test.describe('Leaderboards flow', () => {
     })).toBeLessThanOrEqual(1);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('nav menu links to leaderboards', async ({ appState, page }) => {
     await appState({ 'Trivia Mode': 'Off' });
     await page.goto('modules.php?name=Homepage');

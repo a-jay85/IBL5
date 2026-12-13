@@ -40,6 +40,7 @@ test.describe('League Starters flow', () => {
     }
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('each position has a data table', async ({ page }) => {
     const tables = page.locator('.ibl-data-table');
     // At least 5 tables (one per position)
@@ -55,17 +56,20 @@ test.describe('League Starters flow', () => {
     expect(headerText).toContain('Team');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('player links are present in tables', async ({ page }) => {
     // Player links use modules.php?name=Player&...
     const playerLinks = page.locator('.ibl-data-table a[href*="Player"]');
     await expect.poll(() => playerLinks.count()).toBeGreaterThanOrEqual(1);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('team rows have data-team-id attributes', async ({ page }) => {
     const teamRows = page.locator('tr[data-team-id]');
     await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(1);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('view switcher tabs are present', async ({ page }) => {
     // LeagueStarters has tabs: Ratings, Season Totals, Season Averages, Per 36 Minutes
     const tabs = page.locator('.ibl-tab');

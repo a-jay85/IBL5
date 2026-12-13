@@ -70,7 +70,7 @@ final class DraftClassCsvParser
         'peak_age' => [18, 45],
         'clutch' => [0, 9],
         'consistency' => [0, 9],
-        'games' => [1, 82],
+        'games' => [1, 99],
         'pf' => [0, 500],
     ];
 

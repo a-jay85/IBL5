@@ -93,9 +93,12 @@ class FreeAgencyAdminRepository extends BaseMysqliRepository implements FreeAgen
         int $offer6
     ): int {
         // 800 matches the roster ordinal WaiversRepository::signPlayerFromWaivers() gives a claimed player.
+        // `bird` must be set before `teamid`: MariaDB runs SET left to right, so a later
+        // assignment would compare the new team with itself and never reset.
         return $this->execute(
             "UPDATE `ibl_plr`
-             SET cy = 0,
+             SET bird = CASE WHEN teamid = ? THEN bird ELSE 0 END,
+                 cy = 0,
                  salary_yr1 = ?,
                  salary_yr2 = ?,
                  salary_yr3 = ?,
@@ -109,7 +112,8 @@ class FreeAgencyAdminRepository extends BaseMysqliRepository implements FreeAgen
                  fa_signing_flag = 1
              WHERE pid = ?
              LIMIT 1",
-            "iiiiiiiii",
+            "iiiiiiiiii",
+            $teamid,
             $offer1,
             $offer2,
             $offer3,

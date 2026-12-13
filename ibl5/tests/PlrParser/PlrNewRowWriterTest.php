@@ -17,7 +17,7 @@ use PlrParser\PlrNewRowWriter;
      *     name: string, age: int, pid: int, teamid: int, peak: int, pos: string,
      *     stats: array<string, int>, digits: array<string, int>,
      *     clutch: int, consistency: int, talent: int, skill: int, intangibles: int,
-     *     height: int, weight: int,
+     *     height: int, weight: int, draftRound: int, draftPick: int,
      *     bird?: int, cy?: int, cyt?: int,
      *     salary_yr1?: int, salary_yr2?: int, salary_yr3?: int, salary_yr4?: int, salary_yr5?: int, salary_yr6?: int,
      *     freeAgentSigningFlag?: int
@@ -32,9 +32,9 @@ final class PlrNewRowWriterTest extends TestCase
 
     /**
      * Offsets where Tyrone's A row differs from the template and no site field feeds them:
-     * personality digits 275-285, and the draft pick number at 328-329 (template value kept).
+     * the personality digits 275-285.
      */
-    private const TYRONE_UNFED_DIFF_OFFSETS = [275, 277, 281, 283, 285, 328, 329];
+    private const TYRONE_UNFED_DIFF_OFFSETS = [275, 277, 281, 283, 285];
 
     /** @return NewRowInput */
     private static function tonyInput(): array
@@ -44,7 +44,7 @@ final class PlrNewRowWriterTest extends TestCase
             'stats' => self::statsFrom([67, 2345, 128, 391, 19, 62, 12, 68, 66, 372, 647, 249, 136, 9, 58]),
             'digits' => self::digitsFrom([5, 9, 4, 9, 3, 1, 1, 9]),
             'clutch' => 2, 'consistency' => 2, 'talent' => 3, 'skill' => 5, 'intangibles' => 5,
-            'height' => 72, 'weight' => 188,
+            'height' => 72, 'weight' => 188, 'draftRound' => 1, 'draftPick' => 3,
             'bird' => 0, 'cy' => 1, 'cyt' => 3, 'salary_yr1' => 258, 'salary_yr2' => 277, 'salary_yr3' => 297,
             'freeAgentSigningFlag' => 1,
         ];
@@ -58,7 +58,7 @@ final class PlrNewRowWriterTest extends TestCase
             'stats' => self::statsFrom([76, 2660, 385, 707, 300, 448, 0, 7, 326, 795, 84, 93, 141, 61, 193]),
             'digits' => self::digitsFrom([2, 5, 4, 6, 7, 8, 2, 6]),
             'clutch' => 2, 'consistency' => 3, 'talent' => 2, 'skill' => 4, 'intangibles' => 5,
-            'height' => 81, 'weight' => 240,
+            'height' => 81, 'weight' => 240, 'draftRound' => 1, 'draftPick' => 20,
             'bird' => 0, 'cy' => 1, 'cyt' => 3, 'salary_yr1' => 85, 'salary_yr2' => 91, 'salary_yr3' => 97,
             'freeAgentSigningFlag' => 1,
         ];
@@ -100,6 +100,22 @@ final class PlrNewRowWriterTest extends TestCase
             substr_replace(self::TONY_A_ROW, '', 132, 6),
             substr_replace($built, '', 132, 6),
         );
+    }
+
+    public function testWritesDraftRoundAndPick(): void
+    {
+        $built = self::build(['draftRound' => 2, 'draftPick' => 28] + self::tonyInput(), 1);
+
+        self::assertSame(' 2', substr($built, 326, 2));
+        self::assertSame('28', substr($built, 328, 2));
+    }
+
+    public function testWritesUndraftedAsZeroRoundZeroPick(): void
+    {
+        $built = self::build(['draftRound' => 0, 'draftPick' => 0] + self::tonyInput(), 1);
+
+        self::assertSame(' 0', substr($built, 326, 2));
+        self::assertSame(' 0', substr($built, 328, 2));
     }
 
     public function testTyroneHillDiffersFromTemplateOnlyAtPinnedOffsets(): void
@@ -272,5 +288,36 @@ final class PlrNewRowWriterTest extends TestCase
         self::assertSame($lines, $result->lines);
         self::assertSame([], $result->moves);
         self::assertSame(['WARNING: no empty slot in team 2 block for new pid 7; row not written'], $result->warnings);
+    }
+
+    public function testPlaceNewRowsPutsReleasedRookieInFreeAgentAreaWithRights(): void
+    {
+        // JSB row: pid 2055 Kevin Pritchard, a04 ordinal 1265, tid 27, owner 27, team indexes -1/-1.
+        $lines = JsbExportFixtures::lines(33, [961 => ['pid' => 901, 'teamid' => 0]]);
+        $input = self::tonyInput();
+        $input['teamid'] = 27;
+
+        $result = PlrNewRowWriter::placeNewRows($lines, [$input], [1999 => true]);
+
+        self::assertSame([962], array_column($result->moves, 'newOrdinal'));
+        $row = $result->lines[962];
+        self::assertSame(962, (int) substr($row, 0, 4));
+        self::assertSame(27, PlrFileWriter::readField($row, 'teamid'));
+        self::assertSame(27, PlrFileWriter::readField($row, 'contractOwnedBy'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'currentTeamIndex'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'previousTeamIndex'));
+        self::assertSame(0, (int) substr($result->lines[781], 38, 6));
+    }
+
+    public function testPlaceNewRowsWarnsWhenFreeAgentAreaFullForReleasedRookie(): void
+    {
+        $lines = JsbExportFixtures::lines(32, []);
+        $input = self::tonyInput();
+        $input['teamid'] = 27;
+
+        $result = PlrNewRowWriter::placeNewRows($lines, [$input], [1999 => true]);
+
+        self::assertSame([], $result->moves);
+        self::assertSame(['WARNING: no empty slot in free-agent area for new pid 1999; row not written'], $result->warnings);
     }
 }

@@ -828,6 +828,30 @@ class DraftClassCsvParserTest extends TestCase
         $this->assertSame(120, $row['pf']);
     }
 
+    public function testAcceptsGamesUpTo99(): void
+    {
+        foreach (['83', '98', '99'] as $games) {
+            $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', $games, '30', '120']));
+
+            $this->assertSame([], $result['errors'], "games {$games} must parse");
+            $this->assertSame((int) $games, $result['rows'][0]['games']);
+            $this->assertSame([], $this->parser->validateRows($result['rows']), "games {$games} must validate");
+        }
+    }
+
+    public function testRejectsGamesOutsideOneTo99(): void
+    {
+        foreach (['100', '0'] as $games) {
+            $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', $games, '30', '120']));
+
+            $gamesErrors = array_filter(
+                $result['errors'],
+                static fn(string $e): bool => str_contains($e, 'column Games is ' . $games . ',')
+            );
+            $this->assertNotSame([], $gamesErrors, "games {$games} must be rejected naming Games");
+        }
+    }
+
     public function testBlankOptionalColumnsParseAsNull(): void
     {
         $result = $this->parser->parse($this->buildOptionalRow(['75', '', '', '', '', '', '', '']));

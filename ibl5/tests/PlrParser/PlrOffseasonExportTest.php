@@ -9,6 +9,7 @@ use PlrParser\Contracts\PlrExportRepositoryInterface;
 use PlrParser\Contracts\PlrNewRowRepositoryInterface;
 use PlrParser\PlrExportService;
 use PlrParser\PlrFileWriter;
+use PlrParser\PlrTradeRelocator;
 use PlrParser\PlrWriteResult;
 
 /**
@@ -19,6 +20,8 @@ use PlrParser\PlrWriteResult;
  * to team 2. Undrafted rookie 3002 has tid 0.
  *
  * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
+ * @phpstan-type DbPlayer array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int}
+ * @phpstan-type FilePlayer array{pid: int, teamid: int, name?: string, bytes?: array<int, string>}
  *
  * @covers \PlrParser\PlrExportService
  */
@@ -27,18 +30,31 @@ final class PlrOffseasonExportTest extends TestCase
     private const FA_ORDINAL = 970;
     private const TEAM_2_FIRST_SLOT = 31;
     private const TEAM_4_FIRST_SLOT = 91;
+    private const TEAM_5_FIRST_SLOT = 121;
 
     /**
+     * @param array<int, FilePlayer> $extraFilePlayers ordinal => player
      * @return list<string>
      */
-    private static function inputLines(): array
+    private static function inputLines(array $extraFilePlayers = []): array
     {
         $players = [self::FA_ORDINAL => ['pid' => 500, 'teamid' => 0, 'name' => 'Signed Free Agent']];
         for ($ordinal = 961; $ordinal <= 969; $ordinal++) {
             $players[$ordinal] = ['pid' => 900 + $ordinal, 'teamid' => 0];
         }
 
-        return JsbExportFixtures::lines(33, $players);
+        foreach ($extraFilePlayers as $ordinal => $player) {
+            $players[$ordinal] = ['pid' => $player['pid'], 'teamid' => $player['teamid'], 'name' => $player['name'] ?? 'Test Player'];
+        }
+        $lines = JsbExportFixtures::lines(33, $players);
+        // A player's "bytes" (offset => text) stand in for the contract a real file already holds.
+        foreach ($extraFilePlayers as $ordinal => $player) {
+            foreach ($player['bytes'] ?? [] as $offset => $text) {
+                $lines[$ordinal] = substr_replace($lines[$ordinal], $text, $offset, strlen($text));
+            }
+        }
+
+        return $lines;
     }
 
     /**
@@ -50,7 +66,7 @@ final class PlrOffseasonExportTest extends TestCase
         $row = [
             'pid' => $pid, 'teamid' => $teamid, 'name' => $name, 'age' => 21, 'pos' => 'SG',
             'oo' => 5, 'od' => 9, 'r_drive_off' => 4, 'dd' => 9, 'po' => 3, 'pd' => 1, 'r_trans_off' => 1, 'td' => 9,
-            'talent' => 3, 'skill' => 5, 'intangibles' => 5,
+            'talent' => 3, 'skill' => 5, 'intangibles' => 5, 'draftround' => 0, 'draftpickno' => 0,
             'dc_name' => $name,
             'fga' => 50, 'fgp' => 45, 'fta' => 40, 'ftp' => 70, 'r_3ga' => 30, 'r_3gp' => 35,
             'orb' => 20, 'drb' => 30, 'ast' => 40, 'stl' => 25, 'tvr' => 30, 'blk' => 10,
@@ -66,32 +82,61 @@ final class PlrOffseasonExportTest extends TestCase
     }
 
     /**
+     * A database row for the stub repository. It has no contract unless an override sets one.
+     *
+     * @param array<string, int> $overrides
+     * @return DbPlayer
+     */
+    public static function dbRow(int $pid, string $name, int $teamid, array $overrides = []): array
+    {
+        $row = [
+            'pid' => $pid, 'name' => $name, 'teamid' => $teamid, 'bird' => 0, 'cy' => 0, 'cyt' => 0,
+            'salary_yr1' => 0, 'salary_yr2' => 0, 'salary_yr3' => 0, 'salary_yr4' => 0, 'salary_yr5' => 0, 'salary_yr6' => 0,
+            'fa_signing_flag' => 0, 'exp' => 0, 'draftround' => 0, 'draftpickno' => 0, 'ordinal' => 1, 'droptime' => 0,
+        ];
+        foreach ($overrides as $key => $value) {
+            $row[$key] = $value;
+        }
+
+        /** @var DbPlayer $row */
+        return $row;
+    }
+
+    /**
      * @param list<RookieCandidate> $extraCandidates
+     * @param array<int, DbPlayer> $extraDbPlayers
+     * @param array<int, array{teamid: int, ordinal: int}> $preFa
      * @return PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
      */
-    private static function stubRepository(array $extraCandidates = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
+    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = [], array $preFa = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
     {
         return new
         /**
          * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
          */
-        class ($extraCandidates) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
+        class ($extraCandidates, $extraDbPlayers, $preFa) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
             /**
+             * @param array<int, array{teamid: int, ordinal: int}> $preFa
              * @param list<RookieCandidate> $extraCandidates
+             * @param array<int, array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int}> $extraDbPlayers
              */
-            public function __construct(private readonly array $extraCandidates)
+            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers, private readonly array $preFa)
             {
+            }
+
+            public function getPreFaSnapshot(): array
+            {
+                return $this->preFa;
             }
 
             public function getAllPlayerChangeableFields(): array
             {
-                $salaries = ['salary_yr1' => 0, 'salary_yr2' => 0, 'salary_yr3' => 0, 'salary_yr4' => 0, 'salary_yr5' => 0, 'salary_yr6' => 0];
-
+                // The site stores a new signing at cy 0. The offseason export advances it to 1.
                 return [
-                    500 => ['pid' => 500, 'name' => 'Signed Free Agent', 'teamid' => 4, 'bird' => 0, 'cy' => 1, 'cyt' => 2, 'fa_signing_flag' => 1, ...$salaries, 'salary_yr1' => 100],
-                    3001 => ['pid' => 3001, 'name' => 'Drafted Rookie', 'teamid' => 2, 'bird' => 0, 'cy' => 1, 'cyt' => 3, 'fa_signing_flag' => 1, ...$salaries, 'salary_yr1' => 85],
-                    3002 => ['pid' => 3002, 'name' => 'Undrafted Rookie', 'teamid' => 0, 'bird' => 0, 'cy' => 0, 'cyt' => 0, 'fa_signing_flag' => 0, ...$salaries],
-                ];
+                    500 => PlrOffseasonExportTest::dbRow(500, 'Signed Free Agent', 4, ['exp' => 3, 'cyt' => 2, 'fa_signing_flag' => 1, 'salary_yr1' => 100, 'salary_yr2' => 110]),
+                    3001 => PlrOffseasonExportTest::dbRow(3001, 'Drafted Rookie', 2, ['cy' => 1, 'cyt' => 3, 'fa_signing_flag' => 1, 'salary_yr1' => 85, 'draftround' => 1, 'draftpickno' => 20]),
+                    3002 => PlrOffseasonExportTest::dbRow(3002, 'Undrafted Rookie', 0),
+                ] + $this->extraDbPlayers;
             }
 
             public function getAllPlayerDepthCharts(): array
@@ -117,23 +162,28 @@ final class PlrOffseasonExportTest extends TestCase
 
     /**
      * @param list<RookieCandidate> $extraCandidates
-     * @return array{lines: array<int, string>, result: PlrWriteResult}
+     * @param array<int, FilePlayer> $extraFilePlayers ordinal => player
+     * @param array<int, DbPlayer> $extraDbPlayers
+     * @param array<int, array{teamid: int, ordinal: int}>|null $preFa null = every file player at its file team and ordinal
+     * @return array{lines: array<int, string>, result: PlrWriteResult, output_exists: bool}
      */
-    private function runExport(bool $offseason, array $extraCandidates = []): array
+    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = [], ?array $preFa = null): array
     {
         $inputFile = tempnam(sys_get_temp_dir(), 'plr_offseason_');
         self::assertIsString($inputFile);
         $outputFile = $inputFile . '.out';
-        file_put_contents($inputFile, implode("\r\n", self::inputLines()));
+        file_put_contents($inputFile, implode("\r\n", self::inputLines($extraFilePlayers)));
 
         try {
-            $repository = self::stubRepository($extraCandidates);
+            $repository = self::stubRepository($extraCandidates, $extraDbPlayers, $preFa ?? self::preFaFromFile($extraFilePlayers));
             $service = $offseason ? new PlrExportService($repository, $repository) : new PlrExportService($repository);
             $result = $service->exportPlrFile($inputFile, $outputFile);
+            $outputExists = file_exists($outputFile);
 
             return [
-                'lines' => PlrFileWriter::splitIntoLines((string) file_get_contents($outputFile)),
+                'lines' => $outputExists ? PlrFileWriter::splitIntoLines((string) file_get_contents($outputFile)) : [],
                 'result' => $result,
+                'output_exists' => $outputExists,
             ];
         } finally {
             unlink($inputFile);
@@ -141,6 +191,38 @@ final class PlrOffseasonExportTest extends TestCase
                 unlink($outputFile);
             }
         }
+    }
+
+    /**
+     * The pre-FA snapshot as the site would hold it: every file player at its file team and ordinal.
+     *
+     * @param array<int, FilePlayer> $extraFilePlayers ordinal => player
+     * @return array<int, array{teamid: int, ordinal: int}>
+     */
+    private static function preFaFromFile(array $extraFilePlayers): array
+    {
+        $snapshot = [500 => ['teamid' => 0, 'ordinal' => self::FA_ORDINAL]];
+        for ($ordinal = 961; $ordinal <= 969; $ordinal++) {
+            $snapshot[900 + $ordinal] = ['teamid' => 0, 'ordinal' => $ordinal];
+        }
+        foreach ($extraFilePlayers as $ordinal => $player) {
+            $snapshot[$player['pid']] = ['teamid' => $player['teamid'], 'ordinal' => $ordinal];
+        }
+
+        return $snapshot;
+    }
+
+    /**
+     * A new signing on team 1 that the site stores at cy 0.
+     *
+     * @return array{0: array<int, FilePlayer>, 1: array<int, DbPlayer>}
+     */
+    private static function newSigningOnTeamOne(): array
+    {
+        return [
+            [1 => ['pid' => 600, 'teamid' => 1, 'name' => 'New Signing', 'bytes' => [290 => ' 0 1', 298 => ' 700', 330 => '1']]],
+            [600 => self::dbRow(600, 'New Signing', 1, ['exp' => 3, 'cyt' => 1, 'salary_yr1' => 700, 'fa_signing_flag' => 1])],
+        ];
     }
 
     public function testOffseasonExportByteDiff(): void
@@ -197,7 +279,7 @@ final class PlrOffseasonExportTest extends TestCase
 
         $signing = $output[self::TEAM_4_FIRST_SLOT];
         self::assertSame(' 1 2', substr($signing, 290, 4));
-        self::assertSame(' 100', substr($signing, 298, 4));
+        self::assertSame(' 100 110', substr($signing, 298, 8));
         self::assertSame(' 4 3-1', substr($signing, 331, 6));
         self::assertSame(' 4', substr($signing, 44, 2));
 
@@ -205,6 +287,95 @@ final class PlrOffseasonExportTest extends TestCase
         self::assertSame(' 1 3', substr($rookie, 290, 4));
         self::assertSame(' 85', substr($rookie, 299, 3));
         self::assertSame('1', substr($rookie, 330, 1));
+    }
+
+    public function testOffseasonExportWritesAdvancedContractYear(): void
+    {
+        [$filePlayers, $dbPlayers] = self::newSigningOnTeamOne();
+
+        $row = $this->runExport(true, [], $filePlayers, $dbPlayers)['lines'][1];
+
+        self::assertSame(600, (int) substr($row, 38, 6));
+        self::assertSame(' 1', substr($row, 290, 2));
+        self::assertSame(' 700', substr($row, 298, 4));
+        self::assertSame('0', substr($row, 330, 1));
+    }
+
+    public function testStandardExportKeepsDatabaseContractYear(): void
+    {
+        [$filePlayers, $dbPlayers] = self::newSigningOnTeamOne();
+
+        $row = $this->runExport(false, [], $filePlayers, $dbPlayers)['lines'][1];
+
+        self::assertSame(600, (int) substr($row, 38, 6));
+        self::assertSame(' 0', substr($row, 290, 2));
+        self::assertSame('1', substr($row, 330, 1));
+    }
+
+    public function testOffseasonExportMovesExpiredVeteranToFreeAgentSlot(): void
+    {
+        $run = $this->runExport(
+            true,
+            [],
+            [self::TEAM_5_FIRST_SLOT => ['pid' => 700, 'teamid' => 5, 'name' => 'Expired Veteran', 'bytes' => [288 => ' 3 2 2', 298 => ' 300 320   0   0   0   0', 330 => '1']]],
+            [700 => self::dbRow(700, 'Expired Veteran', 5, ['exp' => 6, 'bird' => 3, 'cy' => 2, 'cyt' => 2, 'salary_yr1' => 300, 'salary_yr2' => 320])],
+        );
+        $output = $run['lines'];
+
+        self::assertSame(0, (int) substr($output[self::TEAM_5_FIRST_SLOT], 38, 6));
+        $found = null;
+        foreach ($output as $index => $line) {
+            if ($index >= 961 && (int) substr($line, 38, 6) === 700) {
+                $found = $line;
+            }
+        }
+        self::assertNotNull($found, 'The expired veteran must land in a free-agent slot');
+        self::assertGreaterThanOrEqual(961, (int) substr($found, 0, 4));
+        self::assertSame(' 5', substr($found, 44, 2));
+        self::assertSame(' 3', substr($found, 288, 2));
+        self::assertSame(' 0 0', substr($found, 290, 4));
+        self::assertSame(str_repeat('   0', 6), substr($found, 298, 24));
+        self::assertSame('0', substr($found, 330, 1));
+        self::assertSame(' 5-1-1', substr($found, 331, 6));
+        self::assertSame(0, $run['result']->errors);
+    }
+
+    public function testOffseasonExportWritesReleasedNewRookieInFreeAgentArea(): void
+    {
+        // JSB row: pid 2055 Kevin Pritchard, a04 ordinal 1265, tid 27, owner 27, team indexes -1.
+        $run = $this->runExport(
+            true,
+            [self::candidate(3003, 4, 'Released Rookie')],
+            [],
+            [3003 => self::dbRow(3003, 'Released Rookie', 4, ['ordinal' => 1000, 'droptime' => 1700000000])],
+        );
+
+        $rows = array_filter($run['lines'], static fn (string $line): bool => trim(substr($line, 38, 6)) === '3003');
+        self::assertCount(1, $rows);
+        $row = (string) reset($rows);
+        self::assertGreaterThanOrEqual(961, PlrTradeRelocator::readOrdinal($row));
+        self::assertSame(4, PlrFileWriter::readField($row, 'teamid'));
+        self::assertSame(1, PlrFileWriter::readField($row, 'cy'));
+        self::assertSame(4, PlrFileWriter::readField($row, 'contractOwnedBy'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'currentTeamIndex'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'previousTeamIndex'));
+    }
+
+    public function testOffseasonExportFillsRookieScaleOnNewRookieRow(): void
+    {
+        $output = $this->runExport(
+            true,
+            [self::candidate(3005, 2, 'First Round Rookie', ['draftround' => 1, 'draftpickno' => 20])],
+            [],
+            [3005 => self::dbRow(3005, 'First Round Rookie', 2, ['draftround' => 1, 'draftpickno' => 20])],
+        )['lines'];
+
+        $row = $output[self::TEAM_2_FIRST_SLOT + 1];
+        self::assertSame(3005, (int) substr($row, 38, 6));
+        self::assertSame('  85  91  97   0   0   0', substr($row, 298, 24));
+        self::assertSame(' 1 3', substr($row, 290, 4));
+        self::assertSame('1', substr($row, 330, 1));
+        self::assertSame(' 120', substr($row, 326, 4));
     }
 
     public function testStandardModeAppendsNoRows(): void
@@ -221,5 +392,117 @@ final class PlrOffseasonExportTest extends TestCase
         foreach ($run['result']->messages as $message) {
             self::assertStringNotContainsString('New rookie rows', $message);
         }
+    }
+
+    public function testOffseasonExportFailsClosedWithoutPreFaSnapshot(): void
+    {
+        $run = $this->runExport(true, [], [], [], []);
+
+        self::assertFalse($run['output_exists']);
+        self::assertSame(1, $run['result']->errors);
+        self::assertSame(
+            ['ERROR: Offseason export stopped: no offseason-prefa snapshot for this season.'
+                . ' JSB previousTeamIndex needs the rosters from the Free Agency phase change.'],
+            $run['result']->messages,
+        );
+    }
+
+    public function testOffseasonExportReportsContractPolicyWarnings(): void
+    {
+        $dropped = [800 => self::dbRow(800, 'Dropped Player', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => 1700000000])];
+
+        $run = $this->runExport(true, [], [], $dropped);
+
+        self::assertContains(
+            'WARNING: pid 800 (Dropped Player) is marked released but has teamid 0; export before Set Waivers To Free Agents',
+            $run['result']->messages,
+        );
+    }
+
+    /**
+     * pid 600 sits at ordinal 1, new rookie 3001 at ordinal 31, and pid 610 at ordinal 121.
+     * The pre-FA snapshot moves pid 610 to team 7, so his previousTeamIndex becomes 6.
+     *
+     * @return array{0: array<int, FilePlayer>, 1: array<int, DbPlayer>, 2: array<int, array{teamid: int, ordinal: int}>}
+     */
+    private static function laterPlayerOnTeamFive(): array
+    {
+        [$filePlayers, $dbPlayers] = self::newSigningOnTeamOne();
+        $filePlayers[self::TEAM_5_FIRST_SLOT] = ['pid' => 610, 'teamid' => 5, 'name' => 'Team Five Vet'];
+        $dbPlayers[610] = self::dbRow(610, 'Team Five Vet', 5, ['exp' => 3, 'cy' => 1, 'cyt' => 2, 'salary_yr1' => 100, 'salary_yr2' => 110]);
+        $preFa = self::preFaFromFile($filePlayers);
+        $preFa[610] = ['teamid' => 7, 'ordinal' => 190];
+
+        return [$filePlayers, $dbPlayers, $preFa];
+    }
+
+    /**
+     * @return list<array{field: string, old: int, new: int}>
+     */
+    private static function previousTeamChanges(PlrWriteResult $result, int $pid): array
+    {
+        $found = [];
+        foreach ($result->changeLog as $entry) {
+            foreach ($entry['changes'] as $change) {
+                if ($entry['pid'] === $pid && $change['field'] === 'previousTeamIndex') {
+                    $found[] = $change;
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    public function testOffseasonExportWritesPreviousTeamAfterUnchangedAndNewRows(): void
+    {
+        [$filePlayers, $dbPlayers, $preFa] = self::laterPlayerOnTeamFive();
+        $input = self::inputLines($filePlayers);
+        // pid 600's snapshot team 1 gives index 0, which the file already holds.
+        self::assertSame(' 0', substr($input[1], 335, 2));
+
+        $run = $this->runExport(true, [], $filePlayers, $dbPlayers, $preFa);
+
+        self::assertSame(' 6', substr($run['lines'][self::TEAM_5_FIRST_SLOT], 335, 2));
+        self::assertSame([['field' => 'previousTeamIndex', 'old' => 4, 'new' => 6]], self::previousTeamChanges($run['result'], 610));
+        self::assertSame([], self::previousTeamChanges($run['result'], 600));
+        foreach ($run['result']->messages as $message) {
+            self::assertStringNotContainsString('no pre-FA snapshot row', $message);
+        }
+    }
+
+    public function testOffseasonExportWritesPreviousTeamAfterASnapshotMiss(): void
+    {
+        [$filePlayers, $dbPlayers, $preFa] = self::laterPlayerOnTeamFive();
+        unset($preFa[600]);
+
+        $run = $this->runExport(true, [], $filePlayers, $dbPlayers, $preFa);
+
+        self::assertSame(' 6', substr($run['lines'][self::TEAM_5_FIRST_SLOT], 335, 2));
+        self::assertContains('1 players have no pre-FA snapshot row; previousTeamIndex left as written', $run['result']->messages);
+    }
+
+    public function testOffseasonExportWritesPreviousTeamFromSnapshot(): void
+    {
+        [$filePlayers, $dbPlayers] = self::newSigningOnTeamOne();
+        $preFa = self::preFaFromFile($filePlayers);
+        $preFa[600] = ['teamid' => 7, 'ordinal' => 190];
+
+        $run = $this->runExport(true, [], $filePlayers, $dbPlayers, $preFa);
+
+        self::assertSame(0, $run['result']->errors);
+        self::assertSame(6, (int) substr($run['lines'][1], 335, 2));
+    }
+
+    public function testOffseasonExportLeavesPreviousTeamForPidMissingFromSnapshot(): void
+    {
+        [$filePlayers, $dbPlayers] = self::newSigningOnTeamOne();
+        $preFa = self::preFaFromFile($filePlayers);
+        unset($preFa[600]);
+        $input = self::inputLines($filePlayers);
+
+        $run = $this->runExport(true, [], $filePlayers, $dbPlayers, $preFa);
+
+        self::assertSame(substr($input[1], 335, 2), substr($run['lines'][1], 335, 2));
+        self::assertContains('1 players have no pre-FA snapshot row; previousTeamIndex left as written', $run['result']->messages);
     }
 }

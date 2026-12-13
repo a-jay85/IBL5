@@ -64,6 +64,18 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         self::assertSame(150, $candidate['pf']);
     }
 
+    public function testRookieCandidatesCarryDraftRoundAndPick(): void
+    {
+        $this->insertTestPlayer(self::ROOKIE_PID, 'Integration Rookie Kappa', ['exp' => 0, 'draftround' => 1, 'draftpickno' => 20]);
+        $this->insertDraftClassRow('Integration Rookie Kappa', 'SG');
+
+        $candidate = $this->candidateByPid(self::ROOKIE_PID);
+
+        self::assertNotNull($candidate);
+        self::assertSame(1, $candidate['draftround']);
+        self::assertSame(20, $candidate['draftpickno']);
+    }
+
     public function testNullOptionalColumnsRoundTripAsNull(): void
     {
         $this->insertTestPlayer(self::ROOKIE_PID, 'Integration Rookie Beta', ['exp' => 0]);

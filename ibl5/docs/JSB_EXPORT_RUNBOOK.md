@@ -48,6 +48,26 @@ Known approximations:
 - PLB is skipped.
 - The offseason checklist step is documented here only. No page or script tracks it.
 
+## Pre-FA snapshot
+
+When an admin sets the phase to Free Agency on the League Control Panel, the site copies every player's team, ordinal and contract into `ibl_plr_snapshots` as phase `offseason-prefa`. The site keeps the first copy of each season. A later click on Free Agency leaves it as it is.
+
+The offseason export reads that copy to write each player's previous team the way JSB does. When the season has no copy, the export stops with an error and writes no file. No site page rebuilds the copy after FA signings start, so set the phase before any signing.
+
+Run the JSB export before Set Waivers To Free Agents. That action sets a waived player's teamid to 0, and the export needs the team to keep JSB's contract owner. The export prints one warning for each player it finds in that state.
+
+The export copies these JSB rules. Byte offsets: cy 290-291, cyt 292-293, salaries 298-321, prev 335-336. Evidence files: s03 is the pre-FA save and a04 is the JSB result.
+
+| Rule | JSB behavior | Evidence |
+|------|--------------|----------|
+| R1 | prev = -1 when the 03 contract is in its last year (cyt > 0, cy >= cyt), else the 03 team index (team - 1, or -1 at ordinal > 960) | 647/647 rows |
+| R2 | cyt = last year with a nonzero salary | 16,065/16,065 non-blank rows over 44 files |
+| R3 | cy 0 and cyt 0 stay; cyt > 0 and cy >= cyt clear; else cy + 1 | 477/477 rows; pid 183 went from cy 6, cyt 0 to cy 7 |
+| R4 | a released player with no salary in any year ends at cy 1, cyt 0 | pids 31, 46, 54, 215, 280, 2055 (6/6) |
+| R5 | a released player keeps his team as contract owner and sits at ordinal >= 961; a release with salary keeps the contract | 83 rows exact both ways |
+
+The export treats a player as released by the site when his ordinal is above 960, his droptime is above 0 and his FA signing flag is 0. A waiver claim writes ordinal 800 and an FA signing writes no ordinal, so neither counts.
+
 ## Teams without a site chart
 
 A team counts as charted when any of its players has minutes or a depth slot set on the site. Only values the current team's GM wrote count. A traded or signed player keeps the old team's values until the new GM submits a chart, and until then that player cannot make the new team charted. A player on waivers (ordinal above 960) never counts toward charting, even for the team that waived him. Waiving a player clears his chart author, so a player the same team signs back stays unsubmitted until that GM submits again. When the new team is charted anyway, the export writes the player with depth 0, 0 minutes and able to play. On a team that never charted, the player's relocated JSB bytes pass through unchanged. For a team with no chart, the export leaves its depth, active flag, and .plb bytes exactly as JSB last wrote them.

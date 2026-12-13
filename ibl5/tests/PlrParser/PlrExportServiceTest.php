@@ -404,4 +404,26 @@ class PlrExportServiceTest extends TestCase
             }
         }
     }
+
+    public function testStandardExportNeverReadsPreFaSnapshot(): void
+    {
+        $record = $this->buildSyntheticRecord(1, 12345, 5, 3);
+        $inputFile = $this->writeTmpFile($this->buildPlrContent([$record]));
+        $outputFile = $inputFile . '.out';
+
+        $mockRepo = $this->createMock(PlrExportRepositoryInterface::class);
+        $mockRepo->method('getAllPlayerChangeableFields')->willReturn([]);
+        $mockRepo->method('getAllPlayerDepthCharts')->willReturn([]);
+        $mockRepo->expects($this->never())->method('getPreFaSnapshot');
+
+        try {
+            $result = (new PlrExportService($mockRepo))->exportPlrFile($inputFile, $outputFile);
+            $this->assertSame(0, $result->errors);
+        } finally {
+            unlink($inputFile);
+            if (file_exists($outputFile)) {
+                unlink($outputFile);
+            }
+        }
+    }
 }

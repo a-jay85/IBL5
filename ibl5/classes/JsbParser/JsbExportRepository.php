@@ -77,16 +77,21 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
     {
         $rows = $this->fetchAll(
             'SELECT pid, name, teamid,
-                    COALESCE(bird, 0) AS bird,
-                    COALESCE(cy, 0) AS cy,
-                    COALESCE(cyt, 0) AS cyt,
-                    COALESCE(salary_yr1, 0) AS salary_yr1,
-                    COALESCE(salary_yr2, 0) AS salary_yr2,
-                    COALESCE(salary_yr3, 0) AS salary_yr3,
-                    COALESCE(salary_yr4, 0) AS salary_yr4,
-                    COALESCE(salary_yr5, 0) AS salary_yr5,
-                    COALESCE(salary_yr6, 0) AS salary_yr6,
-                    COALESCE(fa_signing_flag, 0) AS fa_signing_flag
+                    CAST(COALESCE(bird, 0) AS SIGNED) AS bird,
+                    CAST(COALESCE(cy, 0) AS SIGNED) AS cy,
+                    CAST(COALESCE(cyt, 0) AS SIGNED) AS cyt,
+                    CAST(COALESCE(salary_yr1, 0) AS SIGNED) AS salary_yr1,
+                    CAST(COALESCE(salary_yr2, 0) AS SIGNED) AS salary_yr2,
+                    CAST(COALESCE(salary_yr3, 0) AS SIGNED) AS salary_yr3,
+                    CAST(COALESCE(salary_yr4, 0) AS SIGNED) AS salary_yr4,
+                    CAST(COALESCE(salary_yr5, 0) AS SIGNED) AS salary_yr5,
+                    CAST(COALESCE(salary_yr6, 0) AS SIGNED) AS salary_yr6,
+                    CAST(COALESCE(fa_signing_flag, 0) AS SIGNED) AS fa_signing_flag,
+                    CAST(COALESCE(exp, 0) AS SIGNED) AS exp,
+                    CAST(COALESCE(draftround, 0) AS SIGNED) AS draftround,
+                    CAST(COALESCE(draftpickno, 0) AS SIGNED) AS draftpickno,
+                    CAST(COALESCE(ordinal, 0) AS SIGNED) AS ordinal,
+                    CAST(COALESCE(droptime, 0) AS SIGNED) AS droptime
              FROM `ibl_plr`
              WHERE ordinal <= 1440 AND pid <> 0
              ORDER BY pid',
@@ -109,10 +114,53 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
                 'salary_yr5' => is_int($row['salary_yr5']) ? $row['salary_yr5'] : 0,
                 'salary_yr6' => is_int($row['salary_yr6']) ? $row['salary_yr6'] : 0,
                 'fa_signing_flag' => is_int($row['fa_signing_flag']) ? $row['fa_signing_flag'] : 0,
+                'exp' => self::toInt($row['exp']),
+                'draftround' => self::toInt($row['draftround']),
+                'draftpickno' => self::toInt($row['draftpickno']),
+                'ordinal' => self::toInt($row['ordinal']),
+                'droptime' => self::toInt($row['droptime']),
             ];
         }
 
         return $result;
+    }
+
+    /**
+     * @see \PlrParser\Contracts\PlrExportRepositoryInterface::getPreFaSnapshot()
+     */
+    public function getPreFaSnapshot(): array
+    {
+        $rows = $this->fetchAll(
+            'SELECT pid, teamid, ordinal FROM `ibl_plr_snapshots` WHERE season_year = ? AND snapshot_phase = ?',
+            'is',
+            $this->getSeasonEndingYear(),
+            \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE,
+        );
+
+        $result = [];
+        foreach ($rows as $row) {
+            $result[self::toInt($row['pid'])] = [
+                'teamid' => self::toInt($row['teamid']),
+                'ordinal' => self::toInt($row['ordinal']),
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
+     * Same setting LeagueControlPanelRepository::getSetting reads when it writes the snapshot.
+     */
+    private function getSeasonEndingYear(): int
+    {
+        $row = $this->fetchOne(
+            'SELECT setting_value FROM `ibl_settings` WHERE setting_key = ? AND league = ?',
+            'ss',
+            'Current Season Ending Year',
+            \League\LeagueContext::LEAGUE_IBL,
+        );
+
+        return $row === null ? 0 : self::toInt($row['setting_value']);
     }
 
     /**

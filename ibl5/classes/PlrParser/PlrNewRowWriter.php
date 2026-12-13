@@ -9,8 +9,8 @@ namespace PlrParser;
  *
  * The row starts from TEMPLATE_RECORD, a real JSB-written pre-camp rookie row
  * (Tony Jackson, pid 1999). Every field the site knows is overwritten. Bytes with
- * no site source, such as the personality digits at 274-285 and the draft round
- * and pick at 326-329, keep the template value. Depth and active bytes 132-137
+ * no site source, such as the personality digits at 274-285, keep the template
+ * value. Depth and active bytes 132-137
  * belong to the export's depth pass.
  */
 final class PlrNewRowWriter
@@ -44,6 +44,9 @@ final class PlrNewRowWriter
     private const WIDTH_HEIGHT = 2;
     private const OFFSET_WEIGHT = 552;
     private const WIDTH_WEIGHT = 3;
+    private const OFFSET_DRAFT_ROUND = 326;
+    private const OFFSET_DRAFT_PICK = 328;
+    private const WIDTH_DRAFT = 2;
 
     private const CONTRACT_KEYS = [
         'bird', 'cy', 'cyt', 'salary_yr1', 'salary_yr2', 'salary_yr3', 'salary_yr4', 'salary_yr5', 'salary_yr6',
@@ -55,7 +58,7 @@ final class PlrNewRowWriter
      *     name: string, age: int, pid: int, teamid: int, peak: int, pos: string,
      *     stats: array<string, int>, digits: array<string, int>,
      *     clutch: int, consistency: int, talent: int, skill: int, intangibles: int,
-     *     height: int, weight: int,
+     *     height: int, weight: int, draftRound: int, draftPick: int,
      *     bird?: int, cy?: int, cyt?: int,
      *     salary_yr1?: int, salary_yr2?: int, salary_yr3?: int, salary_yr4?: int, salary_yr5?: int, salary_yr6?: int,
      *     freeAgentSigningFlag?: int
@@ -87,6 +90,8 @@ final class PlrNewRowWriter
         $record = self::put($record, self::OFFSET_INTANGIBLES, 2, (string) $input['intangibles'], 'intangibles');
         $record = self::put($record, self::OFFSET_HEIGHT, self::WIDTH_HEIGHT, (string) $input['height'], 'height');
         $record = self::put($record, self::OFFSET_WEIGHT, self::WIDTH_WEIGHT, (string) $input['weight'], 'weight');
+        $record = self::put($record, self::OFFSET_DRAFT_ROUND, self::WIDTH_DRAFT, (string) $input['draftRound'], 'draft round');
+        $record = self::put($record, self::OFFSET_DRAFT_PICK, self::WIDTH_DRAFT, (string) $input['draftPick'], 'draft pick');
 
         $changes = ['teamid' => $input['teamid']];
         foreach (self::CONTRACT_KEYS as $key) {
@@ -109,19 +114,21 @@ final class PlrNewRowWriter
     /**
      * Writes each input into the first empty slot of its tid's range (team block for
      * tid 1-32, ordinals 961-1440 for tid 0). A full range adds a warning and skips the row.
+     * A released rookie goes to 961-1440 and keeps his teamid, like any released player (pid 2055).
      *
      * @param array<int, string> $lines .plr lines from PlrFileWriter::splitIntoLines()
      * @param list<array{
      *     name: string, age: int, pid: int, teamid: int, peak: int, pos: string,
      *     stats: array<string, int>, digits: array<string, int>,
      *     clutch: int, consistency: int, talent: int, skill: int, intangibles: int,
-     *     height: int, weight: int,
+     *     height: int, weight: int, draftRound: int, draftPick: int,
      *     bird?: int, cy?: int, cyt?: int,
      *     salary_yr1?: int, salary_yr2?: int, salary_yr3?: int, salary_yr4?: int, salary_yr5?: int, salary_yr6?: int,
      *     freeAgentSigningFlag?: int
      * }> $inputs
+     * @param array<int, true> $releasePids
      */
-    public static function placeNewRows(array $lines, array $inputs): PlrRelocationResult
+    public static function placeNewRows(array $lines, array $inputs, array $releasePids = []): PlrRelocationResult
     {
         $lineByOrdinal = PlrTradeRelocator::mapOrdinals($lines);
         $moves = [];
@@ -129,13 +136,18 @@ final class PlrNewRowWriter
 
         foreach ($inputs as $input) {
             $tid = $input['teamid'];
-            $ordinal = PlrTradeRelocator::findEmptySlot($lines, $lineByOrdinal, $tid);
+            $released = isset($releasePids[$input['pid']]);
+            $ordinal = PlrTradeRelocator::findEmptySlot($lines, $lineByOrdinal, $released ? 0 : $tid);
             if ($ordinal === null) {
-                $warnings[] = 'WARNING: no empty slot in team ' . $tid . ' block for new pid ' . $input['pid'] . '; row not written';
+                $warnings[] = 'WARNING: no empty slot in ' . ($released ? 'free-agent area' : 'team ' . $tid . ' block') . ' for new pid ' . $input['pid'] . '; row not written';
                 continue;
             }
 
-            $lines[$lineByOrdinal[$ordinal]] = self::buildRecord($input, $ordinal);
+            $record = self::buildRecord($input, $ordinal);
+            if ($released) {
+                $record = PlrTradeRelocator::releaseRecord($record, $ordinal, $tid, $tid);
+            }
+            $lines[$lineByOrdinal[$ordinal]] = $record;
             $moves[] = [
                 'pid' => $input['pid'],
                 'name' => $input['name'],

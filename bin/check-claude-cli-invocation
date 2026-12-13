@@ -229,7 +229,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
         }
     }
     if (kind == "assign") { pend = val; pend_val = (raw == "1"); pend_csp = csp; pend_ln = ln; return }
-    if (kind == "hdoc_open" || kind == "hdoc_close") { close_stmt(); emit("S", ";", ln, ";", 0); return }
+    if (kind == "hdoc_open" || kind == "hdoc_close") { if (!(ntk > 0 && tt[ntk] == "S")) emit("S", ";", ln, ";", 0); return }
     if (kind == "hdoc_unparsed") { if (fl ~ /c/) hdoc_bad[++nhb] = ln; return }
     if (kind == "word") {
         if (lastr == ntk && tx[ntk] ~ /&$/ && fl == "-" && raw ~ /^([0-9]+-?|-)$/) { tx[ntk] = tx[ntk] raw; tv[ntk] = tx[ntk]; return }
@@ -431,12 +431,16 @@ function mk_range(lo, hi, phi,    l, r) {
             if (length(r) > reason_len) reason_len = length(r)
         }
         if ((l in cmt) && index(cmt[l], PERM_MARKER) == 1) {
-            perm_marker = 1; perm_bare = 1; perm_narrow = 0
+            perm_marker = 1; perm_bare = 1
             r = trim(substr(cmt[l], length(PERM_MARKER) + 1))
-            if (length(r) > perm_rl) perm_rl = length(r)
+            if (length(r) > perm_brl) perm_brl = length(r)
         }
         if ((l in cmt) && cmt[l] ~ /^# claude-perm-ok\([^)]*\):/) perm_narrow_scan(cmt[l])
     }
+    # A bare marker with a reason wins. An empty one never borrows a keyed marker's reason.
+    if (perm_bare && perm_brl > 0) { perm_narrow = 0; perm_rl = perm_brl }
+    else if (perm_keyed) { perm_narrow = 1; perm_rl = perm_nrl }
+    else { perm_narrow = 0; perm_rl = 0 }
 }
 # perm_narrow_scan: a "# claude-perm-ok(<key>,...): reason" comment. One bad or missing key
 # makes the marker count as absent. A bare marker on the same statement wins.
@@ -448,13 +452,12 @@ function perm_narrow_scan(c,    list, parts, n, i, key, r) {
         key = trim(parts[i])
         if (key !~ /^(--[a-z][a-z0-9-]*|argv|brace)$/) return
     }
-    perm_marker = 1
-    if (!perm_bare) perm_narrow = 1
+    perm_marker = 1; perm_keyed = 1
     for (i = 1; i <= n; i++) { key = trim(parts[i]); pkeys[key] = 1; perm_keys = perm_keys " " key }
     r = trim(substr(c, index(c, "):") + 2))
-    if (length(r) > perm_rl) perm_rl = length(r)
+    if (length(r) > perm_nrl) perm_nrl = length(r)
 }
-function perm_reset() { perm_marker = 0; perm_bare = 0; perm_narrow = 0; perm_rl = 0; perm_keys = ""; split("", pkeys) }
+function perm_reset() { perm_marker = 0; perm_bare = 0; perm_keyed = 0; perm_brl = 0; perm_nrl = 0; perm_narrow = 0; perm_rl = 0; perm_keys = ""; split("", pkeys) }
 function perm_report(f, ln, key, d) { if (perm_narrow && perm_rl > 0 && (key in pkeys)) return; report(f, ln, "permission", d " [perm-key: " key "]") }
 function cli_ok_line(l) { return ((l in cmt) && index(cmt[l], MARKER) == 1 && trim(substr(cmt[l], length(MARKER) + 1)) != "") }
 function range_hi(e) { return (e + 1 <= ntk) ? tl[e + 1] : tl[e] }
@@ -789,7 +792,7 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         site_marker = 0; reason_len = 0; perm_reset()
         mk_range(tl[s], range_hi(stmt_end(i)), perm_range_hi(stmt_end(i)))
         pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pmark[npf] = perm_marker; pf_prl[npf] = perm_rl
-        pf_pbare[npf] = perm_bare; pf_pnar[npf] = perm_narrow; pf_pkeys[npf] = perm_keys
+        pf_pnar[npf] = perm_narrow; pf_pkeys[npf] = perm_keys
     }
 }
 
@@ -904,7 +907,7 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
             continue
         }
         site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
-        perm_bare = pf_pbare[p]; perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
+        perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
         nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
         force_ln = pf_line[p]
         analyze(cur, 1)

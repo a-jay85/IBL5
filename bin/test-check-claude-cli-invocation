@@ -1380,5 +1380,32 @@ claude -p x --add-dir /  # claude-perm-ok(--add-dir): x
 FIX
 expect_class "[m_narrow_keeps_timeout_hit]" "$T/m_narrow_keeps_timeout_hit.sh" no-timeout 2
 
+
+# ---- backlog#2312: review findings ----------------------------------------------
+fx m_empty_bare_keyed_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --dangerously-skip-permissions --add-dir / "$(  # claude-perm-ok:
+  echo q)"  # claude-perm-ok(--add-dir): x
+FIX
+expect_class "[m_empty_bare_keyed_hit]" "$T/m_empty_bare_keyed_hit.sh" permission 2
+fx m_marker_after_runner_pass <<'FIX'
+#!/bin/bash
+bash <<'EOF'
+echo hi
+EOF
+timeout 600 claude -p x --add-dir / \
+  --model haiku  # claude-perm-ok: fixture
+FIX
+expect "[m_marker_after_runner_pass]" "$T/m_marker_after_runner_pass.sh" 0
+fx m_cli_ok_after_runner_pass <<'FIX'
+#!/bin/bash
+bash <<'EOF'
+echo hi
+EOF
+claude -p x \
+  --model haiku  # claude-cli-ok: fixture
+FIX
+expect "[m_cli_ok_after_runner_pass]" "$T/m_cli_ok_after_runner_pass.sh" 0
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

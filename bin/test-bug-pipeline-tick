@@ -617,7 +617,7 @@ bpt_named_fail() { printf 'FAIL %s%s\n' "$1" "${2:+ ($2)}"; H_FAIL=$((H_FAIL + 1
 # ── --help names live overrides only (CI-autofix retired) ──
 HELP="$("$(git rev-parse --show-toplevel)/bin/bug-pipeline-tick" --help 2>&1)"; HELP_RC=$?
 bpt_expect_eq       "--help exits 0" 0 "$HELP_RC"
-bpt_expect_contains "--help lists the hunt cap" "BUG_PIPELINE_HUNT_ATTEMPT_CAP" "$HELP"
+bpt_log_has_str     "--help lists the hunt cap" "$HELP" "BUG_PIPELINE_HUNT_ATTEMPT_CAP"
 if grep -qi 'autofix' <<<"$HELP"; then bpt_fail "--help still names autofix"; fi
 
 # ── Close notices (Phase 4): poll the public repo, claim in the DB, post once ──────────

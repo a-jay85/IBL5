@@ -816,7 +816,7 @@ refuse_out "promote-gate-api-error-dies-no-green" "outcome=not-green" "$out"
 if [ "$(prod_ref "$ORIGIN")" = "$before" ]; then h_pass "promote-gate-api-error-dies-prod-unmoved"
 else h_fail "promote-gate-api-error-dies-prod-unmoved"; fi
 
-# promote-gating-env-ignored: blank, comma-only and narrowed GATING_WORKFLOWS
+# promote-gating-env-ignored-1..3: blank, comma-only and narrowed GATING_WORKFLOWS
 # values in the job env are ignored; Tests and Analysis is still judged.
 i=0
 for gw in ' ' ',' 'PR meta checks'; do

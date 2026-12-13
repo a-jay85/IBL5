@@ -637,21 +637,35 @@ jobs:
         else
           git commit -m "ci: update coverage & PHPStan baseline snapshots [auto]"
           # Master push runs are never cancelled, so two runs can reach this
-          # step at once. A rebase conflict means another run already rewrote
-          # these files; the next master push re-syncs them, so exit 0. A push
-          # rejected because master moved gets a fresh rebase and another try.
+          # step at once, in either order. A rebase conflict means another run
+          # already rewrote these files. The run for the newest human commit
+          # wins: if master holds a human commit after this run's, that run
+          # writes the numbers and this one exits 0. Otherwise this run keeps
+          # its own files. A push rejected because master moved gets a fresh
+          # rebase and another try.
+          stopped() { [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; }
           for attempt in 1 2 3; do
             if ! git pull --rebase origin master; then
               # Only a stopped rebase means another run won the race. A
               # network, auth or dirty-tree failure starts no rebase and
               # stays red.
-              if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
+              newer=$(git log --format='%an' "$GITHUB_SHA..FETCH_HEAD" | grep -cvx 'github-actions\[bot\]' || true)
+              if [ "$newer" -gt 0 ] && { [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; }; then
                 git rebase --abort
-                echo "Another master run already rewrote the baselines; skipping this run's commit."
+                echo "A newer master commit's run owns the baselines; skipping this run's commit."
                 exit 0
               fi
-              echo "::error::git pull --rebase failed before any rebase started."
-              exit 1
+              if ! stopped; then
+                echo "::error::git pull --rebase failed before any rebase started."
+                exit 1
+              fi
+              # In a rebase, --theirs is the commit being replayed: this run's.
+              git checkout --theirs -- coverage-baseline.json phpstan-baseline-counts.json
+              git add coverage-baseline.json phpstan-baseline-counts.json
+              if ! GIT_EDITOR=true git rebase --continue || stopped; then
+                echo "::error::Baseline rebase still stopped after keeping this run's files."
+                exit 1
+              fi
             fi
             if git push; then
               exit 0

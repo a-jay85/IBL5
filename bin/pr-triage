@@ -135,7 +135,8 @@ Options:
                gates), unresolved non-outdated review threads, the last
                pr-ready-verdict sticky (banner, reviewed tree and any newer commits),
                the Merge danger line, visual-review URLs, the owner's remembered
-               picks and complaints (`memory:`), a live post-plan run
+               picks and complaints (`memory:`), the outcome verdict
+               (`outcome:`, exempt or the bin/outcome-verdict state), a live post-plan run
                label and the worktree. N must be a positive integer. Read-only;
                cannot be combined with --arm or --held (exit 2). A failed fetch
                prints `<field>: unknown (fetch failed)` and exits 1.
@@ -403,6 +404,36 @@ card_ui_verdict() {
     esac
 }
 
+# card_outcome <pr> <full-head-sha>: print "outcome: <state>". exempt when no file in the
+# PR needs an outcome verdict (bin/outcome-verdict needs exits 3). Otherwise the state that
+# `bin/outcome-verdict state --pr N --head SHA --json` reports: works, broken,
+# could-not-check, stale, missing or garbled. Fail closed: an unreadable file list, a
+# failed needs call or any other state prints "outcome: unreadable", and the gadget
+# refuses a merge pick on anything but works or exempt. It never calls card_unknown, so a
+# failed outcome read keeps the rest of the card readable.
+card_outcome() {
+    local n="$1" head="$2" bin files paths rc=0 json state
+    bin="${OUTCOME_VERDICT_BIN:-$(dirname "${BASH_SOURCE[0]}")/outcome-verdict}"
+    files="$($GH_API_CMD "repos/$SLUG/pulls/$n/files?per_page=100" --paginate --slurp 2>/dev/null \
+        | jq -c 'add // []' 2>/dev/null)" || files=""
+    # A rename lists its old path too, as pr_outcome_hold does.
+    if ! paths="$(jq -r '.[] | .filename, (.previous_filename // empty)' <<< "$files" 2>/dev/null)" \
+        || [ -z "$paths" ]; then
+        echo "outcome: unreadable"; return 0
+    fi
+    # shellcheck disable=SC2086
+    "$bin" needs $paths >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 3 ]; then echo "outcome: exempt"; return 0; fi
+    if [ "$rc" -ne 0 ]; then echo "outcome: unreadable"; return 0; fi
+    json="$("$bin" state --pr "$n" --head "$head" --json 2>/dev/null)" || true
+    state="$(jq -r '.state // empty' <<< "$json" 2>/dev/null)" || state=""
+    case "$state" in
+        works|broken|could-not-check|stale|missing|garbled) ;;
+        *) state="unreadable" ;;
+    esac
+    echo "outcome: $state"
+}
+
 # card_failing_tests — prints the `failing-tests:` card line. Reads the caller's
 # (card_main) `real`, `red_jobs` and `comments` through bash dynamic scope. A missing
 # report or a failed log fetch is an entry on the line, never card_unknown: the merge
@@ -589,6 +620,7 @@ card_main() {
     else
         card_unknown head
     fi
+    if [ "$view_ok" = 1 ]; then card_outcome "$n" "$sha"; else card_unknown outcome; fi
 
     # --- ci: latest check-run per name + combined statuses, worst state wins per name ---
     local ci_ok=1 ci="" real="" ci_printed=0

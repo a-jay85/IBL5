@@ -118,7 +118,7 @@ chmod +x "$TMP/stubs/gh"
 printf '%s\n' '#!/usr/bin/env bash' \
     'case "$1" in' \
     '  needs) exit "${OV_NEEDS_RC:-0}" ;;' \
-    '  state) echo "${OV_STATE:-works}"; [ "${OV_STATE:-works}" = works ] ;;' \
+    '  state) printf "%s\n" "$*" >> "${OV_ARGS_LOG:-/dev/null}"; if printf "%s\n" "$@" | grep -qx -- --json; then printf "{\"state\": \"%s\", \"verdict\": null, \"head\": null, \"saw\": null}\n" "${OV_STATE:-works}"; else echo "${OV_STATE:-works}"; fi; [ "${OV_STATE:-works}" = works ] ;;' \
     'esac' > "$TMP/stubs/outcome-verdict"
 chmod +x "$TMP/stubs/outcome-verdict"
 
@@ -180,7 +180,8 @@ run_triage() {
     local fix="$1"; shift
     ST=0
     OUT="$(cd "$TMP/repo" && FIX="$fix" GH_CMD="$TMP/stubs/gh" GH_API_CMD="$TMP/stubs/gh api" \
-        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" OUTCOME_VERDICT_BIN="$TMP/stubs/outcome-verdict" \
+        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" OUTCOME_VERDICT_BIN="${OV_BIN-$TMP/stubs/outcome-verdict}" \
+        OV_NEEDS_RC="${OV_NEEDS_RC:-0}" OV_ARGS_LOG="${OV_ARGS_LOG:-}" \
         OV_STATE="${OV_STATE:-works}" PATH="$TMP/stubs:$PATH" "$TRIAGE" "$@" 2>&1)" || ST=$?
 }
 
@@ -1560,6 +1561,31 @@ run_triage "$FIX" --card 311 --held; assert_status "K8 --card + --held exits 2" 
 assert_match  "K8 mutual-exclusion message"  'cannot be combined' "$OUT"
 run_triage "$FIX" --arm --card 311;  assert_status "K8 --card + --arm exits 2"  2 "$ST"
 assert_absent "K8 never calls pr merge"      '^pr merge' "$(cat "$FIX/calls.log" 2>/dev/null)"
+
+# KO: --card prints the outcome verdict line (bin/outcome-verdict needs, then state --json)
+k_fixture 381
+OV_NEEDS_RC=3 run_triage "$FIX" --card 381
+assert_match  "card_outcome_exempt" '^outcome: exempt$' "$OUT"
+k_fixture 382
+OV_STATE=stale OV_ARGS_LOG="$FIX/ov-args.log" run_triage "$FIX" --card 382
+assert_match  "card_outcome_stale_full_head prints stale" '^outcome: stale$' "$OUT"
+assert_match  "card_outcome_stale_full_head passes the full SHA and --json" \
+    "^state --pr 382 --head $(printf '%040d' 382) --json\$" "$(cat "$FIX/ov-args.log" 2>/dev/null)"
+k_fixture 383
+OV_STATE=bogus run_triage "$FIX" --card 383
+assert_match  "card_outcome_garbled_json_unreadable" '^outcome: unreadable$' "$OUT"
+k_fixture 384
+OV_NEEDS_RC=1 run_triage "$FIX" --card 384
+assert_match  "card_outcome_needs_failed_unreadable" '^outcome: unreadable$' "$OUT"
+# An empty OUTCOME_VERDICT_BIN falls back to the real bin/outcome-verdict.
+k_fixture 385
+echo '[[{"filename":"bin/test-pr-triage"}]]' > "$FIX/rest-files-385.json"
+OV_BIN='' run_triage "$FIX" --card 385
+assert_match  "card_outcome_empty_bin_falls_back" '^outcome: exempt$' "$OUT"
+k_fixture 386
+echo 1 > "$FIX/rest-files-rc-386"
+run_triage "$FIX" --card 386
+assert_match  "card_outcome_files_fetch_fails_unreadable" '^outcome: unreadable$' "$OUT"
 
 # K9: fail closed — each failed fetch says unknown for its field and the run exits 1
 k_fixture 312

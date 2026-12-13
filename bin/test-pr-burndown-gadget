@@ -63,18 +63,20 @@ chmod +x "$STUB"
 # --- fixtures -------------------------------------------------------------------
 
 # write_card <fix-dir> <pr> [name=value ...]: one `--card` fixture in the live shape.
-# The defaults describe a green PR. An empty `visual` drops that line.
+# The defaults describe a green PR whose outcome is exempt. An empty `visual` or
+# `outcome` drops that line.
 write_card() {
     local dir="$1" n="$2" pair
     local mss=CLEAN title="fix(harness): fixture card $2"
     local ci='pass=40 fail=0 pending=0 real-failures: none | owner-gates: none'
     local threads='0'
     local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
-    local visual='visual: none' door='two-way' live='none' failing='' uiv=''
+    local visual='visual: none' door='two-way' live='none' failing='' uiv='' outcome='outcome: exempt'
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
 head: a9c6f71 mss=$mss mergeable=MERGEABLE auto-merge=off labels=none title="$title" files=3 +241 -34 branch=fixture-$n
+$outcome
 ci: $ci
 threads: $threads
 verdict: $verdict
@@ -638,6 +640,67 @@ pick_entry() {
 JSON
 }
 
+# merge_entry <pr>: call_entry whose one option merges.
+merge_entry() {
+    cat <<JSON
+{"number": $1, "owner_call": true, "title": "Outcome", "call": "Merge it",
+ "does": ["Changes one script"], "undo": "A revert restores the old script",
+ "options": [{"label": "Merge", "does": "The bot merges it", "merges": true}],
+ "recommend": {"option": 1, "why": "Checks pass"}}
+JSON
+}
+
+# outcome_card <pr> <outcome-line>: a fresh card fixture in "$FIX" carrying that line.
+outcome_card() { write_card "$FIX" "$1" outcome="$2"; }
+
+case_outcome_refuses_could_not_check() {
+    outcome_card 4720 'outcome: could-not-check'
+    rejects_judgment ovcnc 'outcome verdict is could-not-check' "$(merge_entry 4720)"
+}
+
+case_outcome_refuses_stale() {
+    outcome_card 4721 'outcome: stale'
+    rejects_judgment ovstale 'outcome verdict is stale' "$(merge_entry 4721)"
+}
+
+case_outcome_refuses_absent_line() {
+    outcome_card 4722 ''
+    rejects_judgment ovabsent 'outcome verdict is absent' "$(merge_entry 4722)"
+}
+
+case_outcome_allows_works() {
+    outcome_card 4723 'outcome: works'
+    renders_judgment ovworks "$(merge_entry 4723)"
+}
+
+case_outcome_allows_nonmerge_pick_on_broken() {
+    outcome_card 4724 'outcome: broken'
+    renders_judgment ovbrokennomerge "$(call_entry 4724 'Broken' 'Fix it')"
+}
+
+case_outcome_near_miss_tokens() {
+    outcome_card 4725 'outcome: work'
+    rejects_judgment ovwork 'outcome verdict is work;' "$(merge_entry 4725)" || return 1
+    outcome_card 4726 'outcome: worksbroken'
+    rejects_judgment ovworksbroken 'outcome verdict is worksbroken;' "$(merge_entry 4726)" || return 1
+    outcome_card 4727 'outcome: works (head a9c6f71)'
+    renders_judgment ovworkshead "$(merge_entry 4727)"
+}
+
+case_outcome_line_renders_first() {
+    local doc before_outcome before_checks
+    write_card "$FIX" 4728 outcome='outcome: broken' \
+        ci='pass=38 fail=2 pending=0 real-failures: Meta checks, ShellCheck | owner-gates: none'
+    renders_judgment ovfirst "$(call_entry 4728 'Broken and red' 'Fix it')" || return 1
+    doc="$(cat "$TMP/out/ovfirst.html")"
+    has 'Outcome: Broken.' "$doc" "outcome line" || return 1
+    has 'Failing checks' "$doc" "failing checks line" || return 1
+    before_outcome="${doc%%Outcome: Broken.*}"
+    before_checks="${doc%%Failing checks*}"
+    [ "${#before_outcome}" -lt "${#before_checks}" ] \
+        || { echo "outcome line at ${#before_outcome}, Failing checks at ${#before_checks}"; return 1; }
+}
+
 # renders_judgment <tag> <entry-json>: the gadget exits 0 and writes the page.
 renders_judgment() {
     local out="$TMP/out/$1.html" log
@@ -1175,6 +1238,9 @@ CASES=(
     memory_near_miss_ignored memory_text_html_escaped card_without_memory_line_renders
     ask_again_same_head_pick_passes ask_again_needs_owner_call ask_again_must_be_bool
     heads_file_names_card_head held_pr_hidden_by_false_entry
+    outcome_refuses_could_not_check outcome_refuses_stale outcome_refuses_absent_line
+    outcome_allows_works outcome_allows_nonmerge_pick_on_broken outcome_near_miss_tokens
+    outcome_line_renders_first
     skill_doc_matches_gadget
 )
 

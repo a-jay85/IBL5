@@ -1,6 +1,6 @@
 ---
 description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, limits, and how to turn it on or off.
-last_verified: 2026-12-11
+last_verified: 2026-12-12
 paths:
   - "bin/errors-watch"
   - "bin/errors-watch-setup"
@@ -24,6 +24,8 @@ State lives in `~/.claude/errors-watch` (`EW_STATE_DIR` overrides it).
 | `keys/<key>/` | `pending.json`, `posts`, `after`, `cooldown_until`, `runs`, `last_run` |
 | `runs/<sid>/` | `out.txt`, `err.txt`, `labels.before`, `caused` |
 | `daily/<date>` | one line per session started |
+| `daily/<date>.counted` | one line per session that counts toward the daily cap |
+| `keys/<key>/counted` | marks a running repeat that already counted, so its end does not count it again |
 | `outbox/` | owner messages that failed to send. A `.sending` file is one being sent; after 15 min the next tick sends it again, so the owner may see it twice |
 | `owned/<key>` | keys a run touched, kept 24 h |
 | `handler-sends.tsv` | messages a handler run sent through `bin/discord-dm` |
@@ -63,7 +65,8 @@ The session's last non-empty line must be `ERRORS_VERDICT: FIXED`, `ALREADY_HAND
 
 ## Limits
 
-- 1 session at a time and 8 per day.
+- 1 session at a time.
+- 8 false or repeat sessions per day. A run counts when it ends `ALREADY_HANDLED` or with no verdict, or when its key had a run finish in the last 24 h. A repeat counts when it starts. A first run that ends `FIXED`, `NOT_FIXED` or `NEEDS_OWNER` is a real error and does not count.
 - A post waits 60 s after the newest post of its key, and at most 300 s in total.
 - A run stops 5400 s after it starts. At that point the handler stops `claude` and every process under it, tool shells in their own process groups included, and waits up to about 5 s for them to exit before it frees the slot. A process still alive after that wait can overlap the next run. A process that detached from the tree before the limit is out of its reach. 600 s after that, the reaper job or the next tick reports a run that never finished. Neither closes a run whose handler process is still alive.
 - Each finished run starts a cooldown for its key: 6 h, doubled for each earlier run in the last 24 h, up to 24 h. Posts that arrive during the cooldown go to the owner in one summary when it ends.

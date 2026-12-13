@@ -594,6 +594,13 @@ HTML, $html);
         self::assertStringNotContainsString('>Streak<', $noStreak);
     }
 
+    public function testExactPairLinkNormalizesBothTeamIds(): void
+    {
+        $html = $this->view->renderTeam('Metros', [self::rivalry('03', '07')], [], null, [], [], null, null);
+
+        self::assertStringContainsString('&amp;op=teams&amp;a=3&amp;b=7"', $html);
+    }
+
     public function testExactTextColorsAcrossGradientPairs(): void
     {
         $pairs = [
@@ -604,6 +611,8 @@ HTML, $html);
             ['0000ff', '00cc00', '000000'],
             ['0000ff', 'ff66ff', '000000'],
             ['006699', 'ff00ff', '000000'],
+            // Black to white ties both text colors at 1:1, and the tie goes to white.
+            ['000000', 'ffffff', 'ffffff'],
         ];
 
         foreach ($pairs as [$a, $b, $text]) {

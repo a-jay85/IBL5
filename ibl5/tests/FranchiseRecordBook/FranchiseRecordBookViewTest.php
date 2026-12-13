@@ -326,4 +326,17 @@ HTML, $html);
 <h1 class="ibl-title">League-Wide Record Book</h1><h3 class="ibl-title record-book-section-title" aria-level="2">Single-Season Records</h3><div class="ibl-grid ibl-grid--3col"><div class="stat-table-wrapper"><table class="ibl-data-table stat-table"><thead><tr><th colspan="5">Free Throw %</th></tr></thead><tbody><tr><td class="rank-cell">1</td><td class="name-cell"><a href="modules.php?name=Player&amp;pa=showpage&amp;pid=42">{thumb-42}Test Player</a></td><td class="ibl-stat-highlight">0.900</td><td><a href="{team-url-1-2005}">2005</a></td>{team-1}</tr></tbody></table></div></div><h3 class="ibl-title record-book-section-title" aria-level="2">Career Records</h3><div class="ibl-grid ibl-grid--3col"><div class="stat-table-wrapper"><table class="ibl-data-table stat-table"><thead><tr><th colspan="4">Field Goal %</th></tr></thead><tbody><tr><td class="rank-cell">1</td><td class="name-cell"><a href="modules.php?name=Player&amp;pa=showpage&amp;pid=42">{thumb-42}Test Player</a></td><td class="ibl-stat-highlight">0.523</td>{team-1}</tr></tbody></table></div></div>
 HTML, $html);
     }
+
+    public function testExactRetiredCellForZeroAndUnknownTeamIds(): void
+    {
+        $html = $this->view->renderContent([
+            'singleSeason' => [],
+            'career' => ['trb' => [self::makeRecord('career', 0, null), self::makeRecord('career', 99, null)]],
+            'team' => null,
+            'teams' => [self::makeTeam(0), self::makeTeam(1)],
+            'scope' => 'league',
+        ]);
+
+        self::assertSame(2, substr_count($html, '<td class="record-book-retired-cell">Retired</td>'));
+    }
 }

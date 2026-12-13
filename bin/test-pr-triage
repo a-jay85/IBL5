@@ -1578,6 +1578,7 @@ k_fixture 384
 OV_NEEDS_RC=1 run_triage "$FIX" --card 384
 assert_match  "card_outcome_needs_failed_unreadable" '^outcome: unreadable$' "$OUT"
 # An empty OUTCOME_VERDICT_BIN falls back to the real bin/outcome-verdict.
+# Goes red if pr-triage reads ${OUTCOME_VERDICT_BIN-...} (no colon), which keeps the empty value.
 k_fixture 385
 echo '[[{"filename":"bin/test-pr-triage"}]]' > "$FIX/rest-files-385.json"
 OV_BIN='' run_triage "$FIX" --card 385

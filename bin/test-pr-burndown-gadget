@@ -668,6 +668,7 @@ case_outcome_refuses_absent_line() {
     rejects_judgment ovabsent 'outcome verdict is absent' "$(merge_entry 4722)"
 }
 
+# Goes red if OUTCOME_MERGEABLE shrinks to ("exempt",).
 case_outcome_allows_works() {
     outcome_card 4723 'outcome: works'
     renders_judgment ovworks "$(merge_entry 4723)"
@@ -917,6 +918,7 @@ case_memory_unknown_row_unread() {
     lacks 'id="card-4729"' "$doc" "unread row"
 }
 
+# Goes red if the parser treats raw.startswith("unknown") as a failed fetch.
 case_memory_near_unknown_text_renders() {
     local log doc
     memory_line_card 4730 'memory: unknown'

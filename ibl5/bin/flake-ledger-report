@@ -31,6 +31,7 @@ done
 
 [ -n "$LEDGER" ] || { echo "--ledger is required" >&2; exit 2; }
 case "$THRESHOLD" in ''|*[!0-9]*) echo "--threshold must be a positive integer" >&2; exit 2 ;; esac
+THRESHOLD=$((10#$THRESHOLD))
 [ "$THRESHOLD" -ge 1 ] || { echo "--threshold must be a positive integer" >&2; exit 2 ; }
 case "$FORMAT" in text|count) ;; *) echo "Unknown --format: $FORMAT (expected text or count)" >&2; exit 2 ;; esac
 

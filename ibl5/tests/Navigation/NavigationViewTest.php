@@ -178,4 +178,14 @@ class NavigationViewTest extends TestCase
         // And no logout footer
         $this->assertStringNotContainsString('modules.php?name=YourAccount&amp;op=logout', $html);
     }
+
+    public function testNavigationScriptIsDeferredSoItDoesNotBlockParsing(): void
+    {
+        $html = $this->renderNav('Regular Season', 'Off');
+
+        // A plain <script> here stops the parser before the page body; Lighthouse
+        // measured it as ~300 ms of render blocking on the home page.
+        $this->assertStringContainsString('<script src="jslib/navigation.js" defer></script>', $html);
+        $this->assertStringNotContainsString('<script src="jslib/navigation.js"></script>', $html);
+    }
 }

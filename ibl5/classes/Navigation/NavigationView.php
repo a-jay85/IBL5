@@ -111,7 +111,7 @@ class NavigationView implements NavigationViewInterface
         </nav>
 
         <?= HtmlSanitizer::trusted($this->mobileNavView->render($menus, $myTeamMenu, $accountMenu)) ?>
-        <script src="jslib/navigation.js"></script>
+        <script src="jslib/navigation.js" defer></script>
         <?php
         return (string) ob_get_clean();
     }

@@ -203,6 +203,20 @@ def test_shell_classify_render_failure_held(tmp_path):
          "## Manual Testing\n\n- [x] **Row 1** — shell render failure body\n"],
         capture_output=True, text=True, env=env, check=True)
     assert out.stdout.strip() == "HELD render-failed"
+    # The helper itself crashing or printing an unknown verdict must reach the
+    # fallback arm and still hold. A python3 stub on PATH stands in for both.
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, script in (("crash", "exit 1"), ("garbage", "echo BOGUS")):
+        py = bindir / "python3"
+        py.write_text("#!/bin/sh\n" + script + "\n")
+        py.chmod(0o755)
+        env2 = dict(env, PATH=f"{bindir}{os.pathsep}{env.get('PATH', '')}")
+        out = subprocess.run(
+            ["bash", "-c", 'source "$0"; _pr_mt_classify "$1" ""', str(PR_ARMABLE),
+             "## Manual Testing\n\n- [x] **Row 1** — shell helper " + name + "\n"],
+            capture_output=True, text=True, env=env2, check=True)
+        assert out.stdout.strip() == "HELD render-failed", name
 
 
 # --- guard_section --------------------------------------------------------------------

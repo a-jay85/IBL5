@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-06
+last_verified: 2026-12-12
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -239,3 +239,13 @@ The owner asked for this on 2026-12-06 after [PR #4572](https://github.com/a-jay
 The carve-out names one exact package. Any other name containing `playwright` still holds, and so does a `playwright-core` entry nested under `@axe-core/playwright` in `bun.lock`. Case `dp_vr_graph_has_no_axe` in `bin/test-human-signoff-classifier` walks the relative imports from the VR config, the VR spec and the auth setup files. It fails when any file it reaches imports `@axe-core/playwright` or `axe-core`, so a later import into the VR path breaks CI before the exemption can go wrong.
 
 The first 2026-12-06 Update removed `_ui_toolchain` and the `playwright` name match. So the carve-out above no longer has a function to live in. Every package it named now clears a patch or minor bump, a nested `playwright-core` entry and a lookalike name included. A major bump still holds. Case `dp_vr_graph_has_no_axe` stays as the check that the VR run never loads the package.
+
+## Update 2026-12-11: the approving run records its diff when the head moves first
+
+Before this change, the approving run for the `human-approved` label wrote no record once the PR head had moved. The eval step found its PR with `hs_resolve_pr`, which matches only an open PR whose current head is the run's SHA. On a moved head that lookup came back empty, and the run exited `hold` with `No open PR into master` before the fingerprint step. A head that moved later, during the gallery wait, posted `superseded` and also wrote no record.
+
+That dropped real approvals. An update-branch merge moved the head before the approving run read the PR, as on [PR #4689](https://github.com/a-jay85/IBL5/pull/4689) and [PR #4590](https://github.com/a-jay85/IBL5/pull/4590). On PR #4689 the label landed at 19:57:58Z and the merge commit at 20:01:25Z, about 3.5 minutes later. All three approving runs behind these PRs (48863771289, 47692984329, 47696261204) exited `hold` at the PR lookup. The new head's run waited five minutes for a record that never came, then removed the label.
+
+Now the approving run finds its PR through the old head when `hs_resolve_pr` comes back empty. `hs_resolve_moved_pr` reads `commits/<sha>/pulls`, which still lists an open PR whose branch holds the commit, and returns the one open master PR whose head is now another SHA. Only a run whose trigger is a `labeled` event for `human-approved` uses it. Every other run on a moved head still holds. The approving run then records the fingerprint of the three-dot diff at its label-time head. It posts no status for the old head and never drops. The new head keeps the label only when its own fingerprint equals that record. `hs_stale_head_verdict` in `bin/lib/human-signoff-classifier.sh` makes the call: it returns `record` only for the approving run with a valid fingerprint, and `superseded` for every other verdict on a moved head. The eval step keeps `verdict=superseded` and sets a separate `stale_record` output, which opens the write job.
+
+The record only says what the owner approved. Any other diff still drops, as the 2026-10-19 Update requires. `hs_record_write_ok` still refuses the record after a newer label, a revoke, or a removed label. `bin/test-human-signoff-classifier` replays the PR #4689 sequence in a real git repo, runs the eval step's PR lookup from the workflow text against a canned PR #4689 body, and pins the workflow wiring with mutants.

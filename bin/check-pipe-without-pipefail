@@ -12,6 +12,10 @@
 # ( ), $( ), backticks, an if/case/loop body or a { } group or function, and
 # not after && or ||. A `set +o pipefail` counts anywhere. A heredoc body is
 # its own scope and starts off.
+# A custom `shell:` counts as pipefail only when its own arguments turn it on
+# (`bash -eo pipefail {0}`); `sh` and `bash {0}` have none. A shell whose program
+# is not a POSIX shell (python, pwsh, node) is skipped, since its body is not
+# shell code. `env` and its options or assignments are looked through.
 # Whole-tree over the workflow directory, never diff-scoped: all live sites sat
 # in files their fixing PR did not touch. A statement may end its last line
 # with `# pipefail-ok: <reason>` (15+ chars), or carry that comment alone on the
@@ -33,6 +37,8 @@ LAST_STAGE_CMDS = ("tail", "head")
 NEXT_STAGE_OPS = ("|", "|&")
 IGNORED_TAILS = ("|| true", "|| :")
 SHELL_PIPEFAIL_VALUES = ("bash",)
+POSIX_SHELLS = ("sh", "bash", "dash", "ash", "ksh", "zsh")
+ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*")
 QUOTE_CHARS = ("'", '"')
 EXIT_USAGE = 2
 PIPEFAIL_ON_RE = re.compile(r"(?:^|[\s;&|({])set\s+(?:(?:[-+][A-Za-z]*o\s+[A-Za-z]+|[-+][A-Za-z]+)\s+)*-[A-Za-z]*o\s+pipefail\b")
@@ -138,8 +144,11 @@ def find_sites(code):
                 continue
             width = 2 if code.startswith("|&", i) else 1
             word = WORD_RE.match(code, i + width)
-            if word.group(1) in LAST_STAGE_CMDS and not any(groups):
-                sites.append((i, word.start(1), word.group(1), word.end(1)))
+            while ASSIGNMENT_RE.fullmatch(word.group(1)):  # `LC_ALL=C tail`
+                word = WORD_RE.match(code, word.end(1))
+            cmd = os.path.basename(word.group(1))  # `/usr/bin/tail`
+            if cmd in LAST_STAGE_CMDS and not any(groups):
+                sites.append((i, word.start(1), cmd, word.end(1)))
             i += width
             continue
         i += 1
@@ -345,6 +354,46 @@ def unquote(value):
     return value
 
 
+def flow_scalar(value):
+    """The text of a plain or quoted YAML scalar, minus any trailing comment.
+
+    A quoted scalar ends at its closing quote (`\\"` escapes inside double
+    quotes, `''` inside single), so `"make | tail -5" # note` keeps the command.
+    """
+    if not value or value[0] not in "\"'":
+        return value
+    quote, i = value[0], 1
+    while i < len(value):
+        if quote == '"' and value[i] == "\\":
+            i += 2
+            continue
+        if value[i] == quote:
+            if quote == "'" and value.startswith("''", i):
+                i += 2
+                continue
+            return value[1:i]
+        i += 1
+    return value[1:]
+
+
+def shell_pipefail(shell):
+    """'on', 'off' or 'skip' (not a POSIX shell) for a step's `shell:` value."""
+    if shell in SHELL_PIPEFAIL_VALUES:
+        return "on"
+    words = shell.split()
+    if words and os.path.basename(words[0]) == "env":
+        words = words[1:]
+        while words and (words[0].startswith("-") or ASSIGNMENT_RE.fullmatch(words[0])):
+            words = words[1:]
+    if not words or os.path.basename(words[0]) not in POSIX_SHELLS:
+        return "skip"
+    state = "off"
+    for flag, value in zip(words[1:], words[2:]):
+        if value == "pipefail" and re.fullmatch(r"[-+][A-Za-z]*o", flag):
+            state = "on" if flag[0] == "-" else "off"
+    return state
+
+
 def run_blocks(lines):
     """Yield (run_line_index, key_column, end_index, body) for each run step.
 
@@ -382,7 +431,7 @@ def run_blocks(lines):
             body = [(n + 1, lines[n]) for n in range(start + 1, end)]
         else:
             parts = [value] + [lines[n].strip() for n in nested]
-            body = [(start + 1, unquote(" ".join(p for p in parts if p)))]
+            body = [(start + 1, flow_scalar(" ".join(p for p in parts if p)))]
         yield i, col, end, body
         i = end
 
@@ -415,11 +464,11 @@ def scan_workflow(text, path):
     results = []
     for run_at, col, end, body in run_blocks(lines):
         shell = step_shell(lines, run_at, col, end)
-        on = shell is not None and (shell in SHELL_PIPEFAIL_VALUES or "pipefail" in shell)
+        verdict = "off" if shell is None else shell_pipefail(shell)
+        on = verdict == "on"
         found = scan_block(body, on, path, from_shell=on)
-        program = os.path.basename((shell or "").split(" ")[0])
-        if shell is not None and not on and program != "bash":
-            found = [(p, n, "OK", "non-bash-shell", c, s) for p, n, _, _, c, s in found]
+        if verdict == "skip":
+            found = [(p, n, "OK", "non-posix-shell", c, s) for p, n, _, _, c, s in found]
         results.extend(found)
     return results
 

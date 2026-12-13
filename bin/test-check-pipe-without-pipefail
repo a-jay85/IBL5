@@ -140,7 +140,30 @@ step ok_failure_ignored '' "cmd $P $TL -5 $P$P true"
 expect ok_failure_ignored 0 "OK $W:6 failure-ignored"
 
 step ok_non_bash python "make build $P $TL -5"
-expect ok_non_bash 0 "OK $W:7 non-bash-shell"
+expect ok_non_bash 0 "OK $W:7 non-posix-shell"
+
+# A custom shell has pipefail only when its own arguments turn it on.
+step shell_sh sh "make build $P $TL -5"
+expect shell_sh 1 "FLAG $W:7 no-pipefail"
+
+step shell_env_bash '/usr/bin/env bash {0}' "make build $P $TL -5"
+expect shell_env_bash 1 "FLAG $W:7 no-pipefail"
+
+step shell_plus_o 'bash +o pipefail {0}' "make build $P $TL -5"
+expect shell_plus_o 1 "FLAG $W:7 no-pipefail"
+
+step ok_shell_custom_pipefail 'bash -eo pipefail {0}' "make build $P $TL -5"
+expect ok_shell_custom_pipefail 0 "OK $W:7 shell-bash"
+
+step ok_shell_env_pipefail '/usr/bin/env -S bash -o pipefail {0}' "make build $P $TL -5"
+expect ok_shell_env_pipefail 0 "OK $W:7 shell-bash"
+
+# The last stage may carry a path or leading assignments.
+step tail_path '' "make build $P /usr/bin/$TL -5"
+expect tail_path 1 "FLAG $W:6 no-pipefail"
+
+step head_assign '' "make build $P LC_ALL=C $HD -5"
+expect head_assign 1 "FLAG $W:6 no-pipefail"
 
 step near_miss_or '' "test -f x $P$P $HD -1 y"
 expect_silent near_miss_or
@@ -233,7 +256,7 @@ expect run_next_line 1 "FLAG $W:6 no-pipefail"
 
 wf run_plain_multiline 'jobs:' '  build:' '    steps:' '      - run: make build 2>&1' \
     "          $P $TL -5" '        shell: sh'
-expect run_plain_multiline 0 "OK $W:4 non-bash-shell"
+expect run_plain_multiline 1 "FLAG $W:4 no-pipefail"
 
 wf run_plain_multiline_flag 'jobs:' '  build:' '    steps:' '      - run: make build 2>&1' \
     "          $P $TL -5"
@@ -242,6 +265,13 @@ expect run_plain_multiline_flag 1 "FLAG $W:4 no-pipefail"
 wf run_quoted_multiline 'jobs:' '  build:' '    steps:' '      - run: "make build 2>&1' \
     "          $P $TL -5\""
 expect run_quoted_multiline 1 "FLAG $W:4 no-pipefail"
+
+# A quoted inline value followed by a YAML comment still reads the command.
+wf run_quoted_comment 'jobs:' '  build:' '    steps:' "      - run: \"make build $P $TL -5\" # build"
+expect run_quoted_comment 1 "FLAG $W:4 no-pipefail"
+
+wf run_single_quoted_comment 'jobs:' '  build:' '    steps:' "      - run: 'make build $P $TL -5' # build"
+expect run_single_quoted_comment 1 "FLAG $W:4 no-pipefail"
 
 # Default mode names the line, the command, and the statement.
 cases=$((cases + 1))

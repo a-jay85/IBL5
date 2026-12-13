@@ -727,6 +727,26 @@ If ANY step fails after worktree creation (Step 5):
 5. Do NOT write a handoff file — this signals failure to the bash loop
 6. STOP
 
+### Problem report (broken environment or broken task)
+
+Write a problem report instead of retrying when you cannot go on for a reason your diff did not cause:
+
+- `kind: env`: something outside the repo and the plan is broken (Docker daemon down, database unreachable, network or auth failure, disk full). Test failures your own change caused are never env.
+- `kind: task`: the plan cannot be built as written (a file or function it names does not exist, two phases contradict each other, a required input is missing).
+
+```bash
+{
+  printf 'automouse-problem-report: v1\n'
+  printf 'kind: env\n'   # or: kind: task
+  printf 'reason: %s\n' '<one line: what is broken>'
+  printf 'evidence-command: %s\n' '<the command that shows it>'
+  printf -- '--- evidence ---\n'
+  <the command that shows it> 2>&1 | tail -n 40
+} > "$NIGHTLY_DIR/queue/$PLAN_FILE.problem"
+```
+
+Then STOP. Leave the plan in queue/ (skip Error Handling item 3; the runner disposes it), and write no handoff file. A report next to a handoff counts as a failed attempt. The runner refunds a few env reports per plan and holds a task report for the owner; a malformed report is ignored.
+
 ## Hard Rules
 
 - Process exactly 1 plan per invocation (the outer loop handles queue iteration)

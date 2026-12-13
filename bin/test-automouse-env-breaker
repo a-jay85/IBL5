@@ -348,6 +348,25 @@ TASK_HOLD_SRC="$(awk 'index($0, "# Problem report: task hold.") { capture = 1 }
     capture { print }' "$RUNNER")"
 want "contract-task-hold-notes-skip" "$TASK_HOLD_SRC" 'note_skip "'
 
+# The runner and both prompts agree on the report format and the report paths.
+IMPL_PROMPT_SRC="$(cat "$SCRIPT_DIR/automouse/prompt-impl")"
+JUDGE_PROMPT_SRC="$(cat "$SCRIPT_DIR/automouse/prompt-judge")"
+RUNNER_SRC="$(cat "$RUNNER")"
+want "contract-format: runner"       "$RUNNER_SRC"       'automouse-problem-report: v1'
+want "contract-format: prompt-impl"  "$IMPL_PROMPT_SRC"  'automouse-problem-report: v1'
+want "contract-format: prompt-judge" "$JUDGE_PROMPT_SRC" 'automouse-problem-report: v1'
+want "contract-kind-env: prompt-impl"   "$IMPL_PROMPT_SRC"  'kind: env'
+want "contract-kind-task: prompt-impl"  "$IMPL_PROMPT_SRC"  'kind: task'
+want "contract-kind-env: prompt-judge"  "$JUDGE_PROMPT_SRC" 'kind: env'
+want "contract-kind-task: prompt-judge" "$JUDGE_PROMPT_SRC" 'kind: task'
+want "contract-path: prompt-impl writes .problem" "$IMPL_PROMPT_SRC" '"$NIGHTLY_DIR/queue/$PLAN_FILE.problem"'
+want "contract-path: runner reads .problem" "$RUNNER_SRC" 'IMPL_REPORT_FILE="$QUEUE_DIR/${PLAN_NAME}.problem"'
+want "contract-judge: placeholder"      "$JUDGE_PROMPT_SRC" '{{PROBLEM_FILE}}'
+want "contract-judge: blocked verdict"  "$JUDGE_PROMPT_SRC" 'JUDGE_VERDICT: blocked'
+want "contract-judge: runner fills placeholder" "$RUNNER_SRC" '\{\{PROBLEM_FILE\}\}'
+assert_eq "contract-judge: line 1 unchanged" \
+    "$(sed -n 1p "$SCRIPT_DIR/automouse/prompt-judge")" "AUTOMOUSE_JUDGE_PROMPT v1"
+
 if [ "$EB_ONLY" = pure ]; then h_done; fi
 
 # ── Section 2: run-loop wt-fail cases (macOS-only — requires caffeinate) ─────

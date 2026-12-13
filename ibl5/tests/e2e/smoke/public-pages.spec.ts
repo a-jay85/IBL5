@@ -83,8 +83,7 @@ test.describe('Public page smoke tests', () => {
         if (rowCount.minimum === 1) {
           await expect(rows.first()).toBeVisible();
         } else {
-          const count = await rows.count();
-          expect(count, `${name}: expected >= ${rowCount.minimum} rows`).toBeGreaterThanOrEqual(rowCount.minimum);
+          await expect.poll(() => rows.count(), { message: `${name}: expected >= ${rowCount.minimum} rows` }).toBeGreaterThanOrEqual(rowCount.minimum);
         }
       }
     });

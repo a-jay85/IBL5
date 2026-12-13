@@ -520,9 +520,8 @@ test.describe('Trade review page: offer cards and preview', () => {
 
   test('offer cards have Preview buttons', async ({ page }) => {
     const cards = page.locator('.trade-offer-card');
+    await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
     const cardCount = await cards.count();
-
-    expect(cardCount, 'CI seed must provide trade offers').toBeGreaterThan(0);
 
     for (let i = 0; i < cardCount; i++) {
       const card = cards.nth(i);

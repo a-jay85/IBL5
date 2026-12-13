@@ -77,8 +77,7 @@ test.describe('Depth Chart Entry flow', () => {
     const activeCheckboxes = page.locator('input[type="checkbox"].dc-active-cb[name^="canPlayInGame"]');
     await expect(activeCheckboxes.first()).toBeAttached();
     // At least one player in the seed should have `checked` pre-set.
-    const count = await activeCheckboxes.count();
-    expect(count).toBeGreaterThan(0);
+    await expect.poll(() => activeCheckboxes.count()).toBeGreaterThan(0);
   });
 
   test('minutes renders as number input 0-40', async ({ page }) => {

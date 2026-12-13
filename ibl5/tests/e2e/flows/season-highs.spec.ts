@@ -27,8 +27,7 @@ test.describe('Season Highs flow', () => {
   test('multiple stat category tables visible', async ({ page }) => {
     // CI seed box scores produce points, rebounds, assists categories at minimum
     const tables = page.locator('.stat-table');
-    const count = await tables.count();
-    expect(count).toBeGreaterThanOrEqual(3);
+    await expect.poll(() => tables.count()).toBeGreaterThanOrEqual(3);
 
     const firstTableRows = tables.first().locator('tbody tr');
     await expect(firstTableRows.first()).toBeVisible();

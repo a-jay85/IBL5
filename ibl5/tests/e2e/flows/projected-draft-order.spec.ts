@@ -50,8 +50,7 @@ test.describe('Projected Draft Order flow', () => {
 
   test('team cells link to team pages', async ({ page }) => {
     const teamLinks = page.locator(TEAM_LINK_SEL);
-    const count = await teamLinks.count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => teamLinks.count()).toBeGreaterThanOrEqual(1);
 
     const href = await teamLinks.first().getAttribute('href');
     expect(href).toContain('name=Team');
@@ -64,8 +63,7 @@ test.describe('Projected Draft Order flow', () => {
   test('round separator rows exist for multiple rounds', async ({ page }) => {
     // CI seed has round 1 and round 2 picks
     const separators = page.locator('.projected-draft-order-separator');
-    const count = await separators.count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => separators.count()).toBeGreaterThanOrEqual(1);
     await expect(separators.first()).toBeVisible();
   });
 

@@ -21,8 +21,7 @@ test.describe('Cap Space flow', () => {
 
   test('team rows have data-team-id attributes', async ({ page }) => {
     const teamRows = page.locator('tr[data-team-id]');
-    const count = await teamRows.count();
-    expect(count).toBeGreaterThanOrEqual(28);
+    await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(28);
   });
 
   test('sticky scroll wrapper exists for wide table', async ({ page }) => {

@@ -42,9 +42,8 @@ test.describe('League Starters flow', () => {
 
   test('each position has a data table', async ({ page }) => {
     const tables = page.locator('.ibl-data-table');
-    const count = await tables.count();
     // At least 5 tables (one per position)
-    expect(count).toBeGreaterThanOrEqual(5);
+    await expect.poll(() => tables.count()).toBeGreaterThanOrEqual(5);
   });
 
   test('tables have expected stat columns for ratings view', async ({ page }) => {
@@ -59,21 +58,18 @@ test.describe('League Starters flow', () => {
   test('player links are present in tables', async ({ page }) => {
     // Player links use modules.php?name=Player&...
     const playerLinks = page.locator('.ibl-data-table a[href*="Player"]');
-    const count = await playerLinks.count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => playerLinks.count()).toBeGreaterThanOrEqual(1);
   });
 
   test('team rows have data-team-id attributes', async ({ page }) => {
     const teamRows = page.locator('tr[data-team-id]');
-    const count = await teamRows.count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(1);
   });
 
   test('view switcher tabs are present', async ({ page }) => {
     // LeagueStarters has tabs: Ratings, Season Totals, Season Averages, Per 36 Minutes
     const tabs = page.locator('.ibl-tab');
-    const count = await tabs.count();
-    expect(count).toBeGreaterThanOrEqual(4);
+    await expect.poll(() => tabs.count()).toBeGreaterThanOrEqual(4);
   });
 
 

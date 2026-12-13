@@ -25,8 +25,7 @@ test.describe('Record Holders flow', () => {
   test('record tables have data rows', async ({ page }) => {
     // Multiple record tables should exist with actual tbody rows
     const tables = page.locator('.record-section .ibl-data-table');
-    const tableCount = await tables.count();
-    expect(tableCount).toBeGreaterThan(0);
+    await expect.poll(() => tables.count()).toBeGreaterThan(0);
 
     const firstTableRows = tables.first().locator('tbody tr');
     await expect.poll(() => firstTableRows.count()).toBeGreaterThan(0);

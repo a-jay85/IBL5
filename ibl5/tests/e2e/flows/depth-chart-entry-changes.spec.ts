@@ -28,16 +28,15 @@ test.describe('Depth Chart change detection', () => {
     // Find the first position select
     const posSelects = page.locator('.depth-chart-table select');
     await expect(posSelects.first()).toBeVisible();
-    const selectCount = await posSelects.count();
-    expect(selectCount, 'Depth chart form should have position selects').toBeGreaterThan(0);
+    await expect.poll(() => posSelects.count(), { message: 'Depth chart form should have position selects' }).toBeGreaterThan(0);
 
     const firstSelect = posSelects.first();
     const originalValue = await firstSelect.inputValue();
 
     // Get available options
     const options = firstSelect.locator('option');
+    await expect.poll(() => options.count(), { message: 'Position select should have at least 2 options' }).toBeGreaterThanOrEqual(2);
     const optionCount = await options.count();
-    expect(optionCount, 'Position select should have at least 2 options').toBeGreaterThanOrEqual(2);
 
     // Select a different option
     for (let i = 0; i < optionCount; i++) {
@@ -58,16 +57,15 @@ test.describe('Depth Chart change detection', () => {
   }) => {
     const posSelects = page.locator('.depth-chart-table select');
     await expect(posSelects.first()).toBeVisible();
-    const selectCount = await posSelects.count();
-    expect(selectCount, 'Depth chart form should have position selects').toBeGreaterThan(0);
+    await expect.poll(() => posSelects.count(), { message: 'Depth chart form should have position selects' }).toBeGreaterThan(0);
 
     const firstSelect = posSelects.first();
     const originalValue = await firstSelect.inputValue();
 
     // Get a different option value
     const options = firstSelect.locator('option');
+    await expect.poll(() => options.count(), { message: 'Position select should have at least 2 options' }).toBeGreaterThanOrEqual(2);
     const optionCount = await options.count();
-    expect(optionCount, 'Position select should have at least 2 options').toBeGreaterThanOrEqual(2);
 
     let differentValue = originalValue;
     for (let i = 0; i < optionCount; i++) {
@@ -92,8 +90,8 @@ test.describe('Depth Chart change detection', () => {
   test('multiple changes increase glow intensity', async ({ page }) => {
     const posSelects = page.locator('.depth-chart-table select');
     await expect(posSelects.first()).toBeVisible();
+    await expect.poll(() => posSelects.count(), { message: 'Depth chart form needs at least 3 selects for glow test' }).toBeGreaterThanOrEqual(3);
     const selectCount = await posSelects.count();
-    expect(selectCount, 'Depth chart form needs at least 3 selects for glow test').toBeGreaterThanOrEqual(3);
 
     // Change multiple selects to trigger higher glow levels
     for (let i = 0; i < Math.min(selectCount, 3); i++) {

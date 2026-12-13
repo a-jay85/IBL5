@@ -18,14 +18,12 @@ test.describe('One-on-One Game flow', () => {
   test('player selection dropdowns are available', async ({ page }) => {
     // Two player select dropdowns for Player One and Player Two
     const selects = page.locator('select');
-    const count = await selects.count();
-    expect(count).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => selects.count()).toBeGreaterThanOrEqual(2);
   });
 
   test('player dropdowns have options', async ({ page }) => {
     const options = page.locator('select').first().locator('option');
-    const count = await options.count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => options.count()).toBeGreaterThanOrEqual(1);
   });
 
   test('begin match button is present', async ({ page }) => {
@@ -45,16 +43,15 @@ test.describe('One-on-One Game flow', () => {
     // The page has a form with two visible select dropdowns and a submit button
     const form = page.locator('form').filter({ has: page.getByRole('button', { name: /begin/i }) });
     const selects = form.locator('select');
-    const selectCount = await selects.count();
-    expect(selectCount).toBeGreaterThanOrEqual(2);
+    await expect.poll(() => selects.count()).toBeGreaterThanOrEqual(2);
 
     const firstSelect = selects.nth(0);
     const secondSelect = selects.nth(1);
 
     // Get options from first select (skip any blank/placeholder)
     const options = firstSelect.locator('option');
+    await expect.poll(() => options.count()).toBeGreaterThanOrEqual(2);
     const optionCount = await options.count();
-    expect(optionCount).toBeGreaterThanOrEqual(2);
 
     // Select different players in each dropdown using index
     await firstSelect.selectOption({ index: 1 });

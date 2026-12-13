@@ -157,8 +157,7 @@ test.describe('Leaderboards flow', () => {
     await page.goto('modules.php?name=Homepage');
 
     const leaderboardLinks = page.locator('a[href="modules.php?name=Leaderboards"]');
-    const count = await leaderboardLinks.count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => leaderboardLinks.count()).toBeGreaterThanOrEqual(1);
 
     await expect(page.locator('a[href*="name=SeasonLeaderboards"]')).toHaveCount(0);
     await expect(page.locator('a[href*="name=CareerLeaderboards"]')).toHaveCount(0);

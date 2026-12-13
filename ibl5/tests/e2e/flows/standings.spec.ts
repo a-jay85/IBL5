@@ -49,16 +49,14 @@ test.describe('Standings page flow', () => {
 
   test('each table is sortable', async ({ page }) => {
     const tables = page.locator('.sortable.ibl-data-table');
-    const count = await tables.count();
     // 2 conference + 4 division = 6 tables
-    expect(count).toBe(6);
+    await expect(tables).toHaveCount(6);
   });
 
   test('team rows have data-team-id', async ({ page }) => {
     const teamRows = page.locator('tr[data-team-id]');
-    const count = await teamRows.count();
     // 28 teams appear in conferences + again in divisions = at least 56
-    expect(count).toBeGreaterThanOrEqual(28);
+    await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(28);
   });
 
   test('clinch indicators are valid', async ({ page }) => {

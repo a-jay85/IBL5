@@ -545,8 +545,7 @@ test.describe('Free Agency -- validation errors', () => {
     // Use FA Center pid=11 for validation tests
     await page.goto('modules.php?name=FreeAgency&pa=negotiate&pid=11');
     // CI seed provides pid=11 as an unsigned free agent — form must be present
-    const formCount = await page.locator('form[name="FAOffer"] input[type="number"]').count();
-    expect(formCount, 'CI seed must provide negotiate form for pid=11').toBeGreaterThan(0);
+    await expect.poll(() => page.locator('form[name="FAOffer"] input[type="number"]').count(), { message: 'CI seed must provide negotiate form for pid=11' }).toBeGreaterThan(0);
   });
 
   test('zero first year shows error', async ({ page }) => {

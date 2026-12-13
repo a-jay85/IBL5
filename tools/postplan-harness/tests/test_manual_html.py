@@ -335,6 +335,34 @@ def test_sentinel_keeps_code_text_in_its_tail():
     assert inp.sentinel is not None and "phpunit" in inp.sentinel
 
 
+@pytest.mark.parametrize("lead", ["![](x)", "<br>", "[](x)", "<span></span>", "<b></b>"],
+                         ids=["empty-image", "br", "empty-link", "empty-span", "empty-b"])
+def test_sentinel_after_markup_that_draws_nothing_holds(lead):
+    inp = inputs_for(f"## Manual Testing\n\n{lead}No manual testing needed\n")
+    assert inp.sentinel is None
+
+
+def test_lone_mid_line_comment_opener_hides_no_sentinel():
+    body = "## Manual Testing\n\nStrip `<!--` markers.\n\nNo manual testing needed — tests cover it.\n"
+    assert inputs_for(body).sentinel is not None
+
+
+def test_sentinel_inside_a_comment_does_not_count():
+    body = "## Manual Testing\n\n<!--\nNo manual testing needed\n-->\n<br>No manual testing needed\n"
+    assert inputs_for(body).sentinel is None
+
+
+@pytest.mark.parametrize("closer", ["##", "#", "<h2></h2>"], ids=["empty-h2", "empty-h1", "raw-h2"])
+def test_empty_heading_does_not_end_the_section(closer):
+    body = f"## Manual Testing\n\nNo manual testing needed\n\n{closer}\n\n- [ ] **Row 2** - open\n"
+    assert v(body) == ("HELD", "unchecked")
+
+
+def test_comment_only_body_is_no_section():
+    inp = inputs_for("<!-- template only -->\n")
+    assert inp.render_ok and not inp.section_found
+
+
 def test_open_step_on_continuation_line_holds():
     body = "## Manual Testing\n\n- [x] **Row 1** ran it\n  2. [ ] check prod by hand\n"
     assert v(body) == ("HELD", "unchecked")

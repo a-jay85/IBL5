@@ -54,6 +54,10 @@ _SHOWN_HEADING_RE = re.compile(r"(?m)^[ \t>]*#{1,6}[ \t]+Manual Testing|^[ \t>]*
 RAW_HEADING_RE = re.compile(r"(?m)^ {0,3}#{1,2}[ \t]+Manual Testing|^Manual Testing[^\n]*\n {0,3}(?:=+|-+)[ \t]*$")
 
 SENTINEL_RE = re.compile(r"^\s*No manual testing needed", re.IGNORECASE)
+_RAW_SENTINEL_RE = re.compile(r"(?mi)^[ \t]*No manual testing needed")
+# Comments as GitHub hides them: one that opens a line runs to its close (or the end), and a
+# mid-line one hides text only when it closes. A lone mid-line `<!--` hides nothing.
+_HIDDEN_COMMENT_RE = re.compile(r"(?m)^ {0,3}<!--(?s:.*?)(?:-->|\Z)|<!--(?s:.*?)-->")
 # Tail-clause AND gate. Strips the sentinel prefix plus any hyphen / en-dash / em-dash
 # run to isolate the tail.
 SENTINEL_PREFIX_RE = re.compile(r"^\s*No manual testing needed\s*[—–-]*\s*", re.IGNORECASE)
@@ -86,6 +90,7 @@ class _Reader(HTMLParser):
         self._window = False
         self._heading_tag: Optional[str] = None
         self._heading_text = ""
+        self._window_before: Optional[bool] = None
         self._await_strong = False
         self._li_pending = False
         self._p_text: Optional[str] = None
@@ -112,9 +117,12 @@ class _Reader(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attr = dict(attrs)
-        if tag in _CLOSING_HEADINGS and self._depth() == 0:
-            self._window = False
-        if tag in ("h1", "h2"):
+        if tag in _CLOSING_HEADINGS:
+            # A top-level h1/h2 closes the window only once its text is known: a heading
+            # with no text shows nothing, so the boxes after it still read as this section.
+            self._window_before = self._window if self._depth() == 0 else None
+            if self._depth() == 0:
+                self._window = False
             self._heading_tag, self._heading_text = tag, ""
         if self._window and tag == "input" and attr.get("type") == "checkbox":
             self._li_pending = False
@@ -151,6 +159,8 @@ class _Reader(HTMLParser):
 
     def handle_endtag(self, tag):
         if tag == self._heading_tag:
+            if self._window_before and not self._heading_text.strip():
+                self._window = True
             quoted = bool({"blockquote", "li"} & set(self._stack))
             if tag == "h2" and not quoted and self._heading_text.strip().startswith("Manual Testing"):
                 self._window = True
@@ -241,8 +251,9 @@ def render_markdown(body: str) -> Optional[str]:
                               input=payload, capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if proc.returncode != 0 or not proc.stdout.strip():
+    if proc.returncode != 0:
         return None
+    # An empty render comes back as "": inputs_for decides whether the body warranted it.
     if record:
         out = Path(record) / f"{key}.html"
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -326,6 +337,10 @@ def inputs_for(body: str, html: Optional[str] = None) -> ManualInputs:
                             sentinel=None, section_text="", boxes=0)
     if html is None:
         html = render_markdown(body)
+    if html is not None and not html.strip() and not _COMMENT_RE.sub("", body).strip():
+        # A body of only HTML comments renders to nothing: no section, not a failure.
+        return ManualInputs(render_ok=True, section_found=False, open_boxes=0, ticked_rows=0,
+                            sentinel=None, section_text="", boxes=0)
     if html is None or not html.strip():
         return _failed()
     r = _Reader()
@@ -337,6 +352,10 @@ def inputs_for(body: str, html: Optional[str] = None) -> ManualInputs:
     lost = r.heading_shown_as_text or (
         RAW_HEADING_RE.search(_COMMENT_RE.sub("", body)) and not r.section_found and not r.mt_seen)
     sentinel = next((p for p in r.paragraphs if SENTINEL_RE.match(p)), None)
+    # The sentinel also needs a raw line that opens with it. Markup that draws nothing
+    # (an empty image or link, a <br>, an empty tag) cannot make a later word the start.
+    if sentinel is not None and not _RAW_SENTINEL_RE.search(_HIDDEN_COMMENT_RE.sub("", body)):
+        sentinel = None
     return ManualInputs(render_ok=not lost, section_found=r.section_found, open_boxes=r.open_boxes,
                         ticked_rows=r.ticked_rows, sentinel=sentinel,
                         section_text=" ".join("".join(r.text).split()), boxes=r.boxes,

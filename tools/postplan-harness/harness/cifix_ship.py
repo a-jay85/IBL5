@@ -111,6 +111,11 @@ def _plan_checks_view(body: str) -> tuple[int, int, str] | None:
     return begins, ends, text[hits[0].start():stop]
 
 
+def _comment_lines(text: str) -> list[str]:
+    """Every HTML comment in text, terminated or not."""
+    return re.findall(r"<!--.*?(?:-->|\Z)", text or "", re.S)
+
+
 def judge_proposal(current: str, proposed: str | None, *,
                    signature=str.strip) -> BodyVerdict:
     """Decide whether the harness may apply an agent-proposed PR body. A proposal that
@@ -134,6 +139,11 @@ def judge_proposal(current: str, proposed: str | None, *,
     manual = "## Manual Testing change"
     if len(_MANUAL_HEADING.findall(proposed)) != len(_MANUAL_HEADING.findall(current)):
         return BodyVerdict("refuse", manual)
+    if _comment_lines(proposed) != _comment_lines(current):
+        # Rendering drops HTML comments, so the section check below cannot see them.
+        # Markers such as gate-backtest-state live in comments, and bin/pr-triage reads
+        # them from the body; a model never edits one.
+        return BodyVerdict("refuse", "HTML comment change")
     # The rendered section the arming gate reads (manual_html) must stay identical.
     # guard_section returns `current` when neither the proposal nor its Markdown restore
     # renders the same section: that is a refusal ("Manual Testing section changed on

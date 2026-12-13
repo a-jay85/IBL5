@@ -423,12 +423,31 @@ function mk_range(lo, hi, phi,    l, r) {
             if (length(r) > reason_len) reason_len = length(r)
         }
         if ((l in cmt) && index(cmt[l], PERM_MARKER) == 1) {
-            perm_marker = 1
+            perm_marker = 1; perm_bare = 1; perm_narrow = 0
             r = trim(substr(cmt[l], length(PERM_MARKER) + 1))
             if (length(r) > perm_rl) perm_rl = length(r)
         }
+        if ((l in cmt) && cmt[l] ~ /^# claude-perm-ok\([^)]*\):/) perm_narrow_scan(cmt[l])
     }
 }
+# perm_narrow_scan: a "# claude-perm-ok(<key>,...): reason" comment. One bad or missing key
+# makes the marker count as absent. A bare marker on the same statement wins.
+function perm_narrow_scan(c,    list, parts, n, i, key, r) {
+    list = substr(c, index(c, "(") + 1, index(c, ")") - index(c, "(") - 1)
+    n = split(list, parts, ",")
+    if (n == 0) return
+    for (i = 1; i <= n; i++) {
+        key = trim(parts[i])
+        if (key !~ /^(--[a-z][a-z0-9-]*|argv|brace)$/) return
+    }
+    perm_marker = 1
+    if (!perm_bare) perm_narrow = 1
+    for (i = 1; i <= n; i++) { key = trim(parts[i]); pkeys[key] = 1; perm_keys = perm_keys " " key }
+    r = trim(substr(c, index(c, "):") + 2))
+    if (length(r) > perm_rl) perm_rl = length(r)
+}
+function perm_reset() { perm_marker = 0; perm_bare = 0; perm_narrow = 0; perm_rl = 0; perm_keys = ""; split("", pkeys) }
+function perm_report(f, ln, key, d) { if (perm_narrow && perm_rl > 0 && (key in pkeys)) return; report(f, ln, "permission", d " [perm-key: " key "]") }
 function cli_ok_line(l) { return ((l in cmt) && index(cmt[l], MARKER) == 1 && trim(substr(cmt[l], length(MARKER) + 1)) != "") }
 function range_hi(e) { return (e + 1 <= ntk) ? tl[e + 1] : tl[e] }
 # perm_range_hi: last line a claude-perm-ok marker may sit on. Redirects after a closing ")"
@@ -518,18 +537,18 @@ function perm_bin_ok(b) {
 }
 function perm_rule(f, ln, rule, sfx,    inner, b) {
     if (rule == "") return
-    if (rule == "Bash" || rule == "Bash()" || rule == "Bash(*)") { report(f, ln, "permission", "bare Bash rule grants every shell command" sfx); return }
-    if (rule == "default") { report(f, ln, "permission", "tool value default turns on every built-in tool, Bash included" sfx); return }
+    if (rule == "Bash" || rule == "Bash()" || rule == "Bash(*)") { perm_report(f, ln, perm_key, "bare Bash rule grants every shell command" sfx); return }
+    if (rule == "default") { perm_report(f, ln, perm_key, "tool value default turns on every built-in tool, Bash included" sfx); return }
     if (substr(rule, 1, 5) != "Bash(") {
         b = rule; sub(/\(.*$/, "", b)
-        if (b != "" && !(b in rotool)) report(f, ln, "permission", "tool " rule " is off the read-only tool list (" PERM_READONLY_TOOLS ")" sfx)
+        if (b != "" && !(b in rotool)) perm_report(f, ln, perm_key, "tool " rule " is off the read-only tool list (" PERM_READONLY_TOOLS ")" sfx)
         return
     }
-    if (substr(rule, length(rule), 1) != ")") { report(f, ln, "permission", "malformed Bash rule: " rule sfx); return }
+    if (substr(rule, length(rule), 1) != ")") { perm_report(f, ln, perm_key, "malformed Bash rule: " rule sfx); return }
     inner = trim(substr(rule, 6, length(rule) - 6))
     b = inner; sub(/[ :].*$/, "", b)
-    if (b == "" || b == "*") { report(f, ln, "permission", "bare Bash rule grants every shell command" sfx); return }
-    if (!perm_bin_ok(b)) report(f, ln, "permission", "Bash rule binary is off the safe list: " b sfx)
+    if (b == "" || b == "*") { perm_report(f, ln, perm_key, "bare Bash rule grants every shell command" sfx); return }
+    if (!perm_bin_ok(b)) perm_report(f, ln, perm_key, "Bash rule binary is off the safe list: " b sfx)
 }
 function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     d = 0; cur = ""
@@ -543,40 +562,41 @@ function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     perm_rule(f, ln, cur, sfx)
 }
 function perm_value(f, ln, fl, v, dv, sfx) {
-    if (!perm_static(v)) { report(f, ln, "permission", fl " value is not a static literal: " v sfx); return }
+    perm_key = fl   # perm_rule reports under the flag that carried the tool value
+    if (!perm_static(v)) { perm_report(f, ln, fl, fl " value is not a static literal: " v sfx); return }
     perm_rules(f, ln, dv, sfx)
 }
 function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
-    if (perm_marker) {
-        if (perm_rl > 0) return
+    if (perm_marker && !perm_narrow) { if (perm_rl > 0) return
         sfx = sfx " (claude-perm-ok marker needs a non-empty reason)"
     }
+    if (perm_narrow && perm_rl == 0) sfx = sfx " (claude-perm-ok marker needs a non-empty reason)"
     for (a = 1; a <= nav; a++) {
         v = avx[a]
         if (!(v ~ /^-/ && (avt[a] == "W" || v ~ /^--[A-Za-z-]+=/))) {
-            if (perm_splits(v) || perm_inner_at(v)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
+            if (perm_splits(v) || perm_inner_at(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
             continue
         }
         nf = v; sub(/=.*$/, "", nf)
         if (v == "--setting-sources" && a < nav && (avx[a + 1] == "\"\"" || avx[a + 1] == sprintf("%c%c", 39, 39))) { a++; continue }
-        if ((nf in allowed) && !(nf in neutral) && !(nf in byname)) report(f, ln, "permission", nf " can widen tool or permission access; it is off the permission-neutral flag list" sfx)
+        if ((nf in allowed) && !(nf in neutral) && !(nf in byname)) perm_report(f, ln, nf, nf " can widen tool or permission access; it is off the permission-neutral flag list" sfx)
         fl = v; hasv = (index(fl, "=") > 0); val = ""; dval = ""
         if (hasv) { val = substr(fl, index(fl, "=") + 1); sub(/=.*/, "", fl); dval = substr(avv[a], index(avv[a], "=") + 1) }
-        if (hasv && !perm_pass2 && perm_unq_exp(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
-        if (hasv && !perm_pass2 && !perm_unq_exp(val) && perm_inner_at(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
-        if (fl == "--dangerously-skip-permissions") { report(f, ln, "permission", "--dangerously-skip-permissions skips every permission check" sfx); continue }
-        if (fl == "--allow-dangerously-skip-permissions") { report(f, ln, "permission", "--allow-dangerously-skip-permissions lets the session turn permission checks off" sfx); continue }
-        if (fl == "--settings") { report(f, ln, "permission", "--settings loads a file that can grant permissions" sfx); continue }
-        if (fl == "--mcp-config") { report(f, ln, "permission", "--mcp-config adds tools from a config file" sfx); continue }
-        if (fl == "--add-dir") { report(f, ln, "permission", "--add-dir widens file access past the working directory" sfx); continue }
+        if (hasv && !perm_pass2 && perm_unq_exp(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        if (hasv && !perm_pass2 && !perm_unq_exp(val) && perm_inner_at(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        if (fl == "--dangerously-skip-permissions") { perm_report(f, ln, "--dangerously-skip-permissions", "--dangerously-skip-permissions skips every permission check" sfx); continue }
+        if (fl == "--allow-dangerously-skip-permissions") { perm_report(f, ln, "--allow-dangerously-skip-permissions", "--allow-dangerously-skip-permissions lets the session turn permission checks off" sfx); continue }
+        if (fl == "--settings") { perm_report(f, ln, "--settings", "--settings loads a file that can grant permissions" sfx); continue }
+        if (fl == "--mcp-config") { perm_report(f, ln, "--mcp-config", "--mcp-config adds tools from a config file" sfx); continue }
+        if (fl == "--add-dir") { perm_report(f, ln, "--add-dir", "--add-dir widens file access past the working directory" sfx); continue }
         if (fl == "--permission-mode") {
             if (!hasv) {
-                if (a + 1 > nav) { report(f, ln, "permission", "--permission-mode has no value" sfx); continue }
+                if (a + 1 > nav) { perm_report(f, ln, "--permission-mode", "--permission-mode has no value" sfx); continue }
                 a++; val = avx[a]; dval = avv[a]
             }
-            if (!perm_static(val)) { report(f, ln, "permission", "--permission-mode value is not a static literal: " val sfx); continue }
+            if (!perm_static(val)) { perm_report(f, ln, "--permission-mode", "--permission-mode value is not a static literal: " val sfx); continue }
             mode = dval
-            if (!(mode in okmode)) report(f, ln, "permission", "--permission-mode " mode " is off the safe mode list (default plan dontAsk)" sfx)
+            if (!(mode in okmode)) perm_report(f, ln, "--permission-mode", "--permission-mode " mode " is off the safe mode list (default plan dontAsk)" sfx)
             continue
         }
         if (fl == "--disallowedTools" || fl == "--disallowed-tools") {
@@ -585,7 +605,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             # any permission flag.
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
                 a++
-                if (perm_splits(avx[a]) || perm_inner_at(avx[a])) report(f, ln, "permission", "argv expansion " avx[a] " can carry permission flags" sfx)
+                if (perm_splits(avx[a]) || perm_inner_at(avx[a])) perm_report(f, ln, "argv", "argv expansion " avx[a] " can carry permission flags" sfx)
             }
             continue
         }
@@ -638,20 +658,20 @@ function perm_brace(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
 # flag is rewritten to its unquoted form, perm_check runs again, and the argv is restored.
 # Pass 1 (perm_check over the argv as written) is unchanged, so pass 2 only adds findings.
 function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox, ov) {
-    if (perm_marker && perm_rl > 0) return
-    psfx = perm_marker ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
+    if (perm_marker && !perm_narrow && perm_rl > 0) return
+    psfx = (perm_marker && perm_rl == 0) ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
     n = 0
     for (a = 1; a <= nav; a++) {
         ot[a] = avt[a]; ox[a] = avx[a]; ov[a] = avv[a]
-        if (perm_brace(avx[a])) { report(f, ln, "permission", "brace expansion makes this argv word not a static literal: " avx[a] psfx); continue }
+        if (perm_brace(avx[a])) { perm_report(f, ln, "brace", "brace expansion makes this argv word not a static literal: " avx[a] psfx); continue }
         if (avt[a] != "X") continue
         # A word that opens with a literal --name= keeps a static name; only its value is escaped.
-        if (ava[a] && index(avx[a], "\\") > 0 && avv[a] ~ /^--?[A-Za-z]/ && avx[a] !~ /^--?[A-Za-z][A-Za-z0-9-]*=/) { report(f, ln, "permission", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
+        if (ava[a] && index(avx[a], "\\") > 0 && avv[a] ~ /^--?[A-Za-z]/ && avx[a] !~ /^--?[A-Za-z][A-Za-z0-9-]*=/) { perm_report(f, ln, "argv", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
         u = avv[a]
         if (u !~ /^-/) continue
         if (u ~ /^-+([ \t\n]|$)/) continue   # dashes then a space: a prompt such as "- fix $x"
         nm = u; sub(/=.*/, "", nm)
-        if (!perm_static(nm)) { report(f, ln, "permission", "flag name is not a static literal: " avx[a] psfx); continue }
+        if (!perm_static(nm)) { perm_report(f, ln, "argv", "flag name is not a static literal: " avx[a] psfx); continue }
         if (nm !~ /^--?[A-Za-z][A-Za-z0-9-]*$/) continue
         avt[a] = "W"; avx[a] = u; avv[a] = u; n++
     }
@@ -714,7 +734,7 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         }
         if (!prefix_ok) continue
         nav = 0
-        if (!inner) { site_marker = 0; reason_len = 0; perm_marker = 0; perm_rl = 0 }
+        if (!inner) { site_marker = 0; reason_len = 0; perm_reset() }
         if (j >= 1 && tt[j] == "AO") {
             aopen = j; name = tx[j]
             for (ac = i; ac <= ntk && tt[ac] != "AC"; ac++) ;
@@ -758,9 +778,10 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         if (substr(t, length(t), 1) != substr(t, 1, 1)) continue
         npf++
         pf_text[npf] = substr(t, 2, length(t) - 2); pf_line[npf] = tl[k]; pf_q[npf] = substr(t, 1, 1)
-        site_marker = 0; reason_len = 0; perm_marker = 0; perm_rl = 0
+        site_marker = 0; reason_len = 0; perm_reset()
         mk_range(tl[s], range_hi(stmt_end(i)), perm_range_hi(stmt_end(i)))
         pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pmark[npf] = perm_marker; pf_prl[npf] = perm_rl
+        pf_pbare[npf] = perm_bare; pf_pnar[npf] = perm_narrow; pf_pkeys[npf] = perm_keys
     }
 }
 
@@ -838,7 +859,7 @@ function fallback_scan(f,    k, s, e, j, c, pr, l) {
     }
 }
 
-function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
+function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
     tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
     split("", sited)
@@ -874,7 +895,9 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
             if (tolower(txt) ~ PF_CALL_RE && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
             continue
         }
-        site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
+        site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
+        perm_bare = pf_pbare[p]; perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
+        nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
         force_ln = pf_line[p]
         analyze(cur, 1)
         force_ln = 0
@@ -988,7 +1011,7 @@ main() {
         1)
             echo "check-claude-cli-invocation: a claude -p call site has a flaw (see the lines above)." >&2
             echo "fix: correct the call, or end its statement with # claude-cli-ok: <reason>" >&2
-            echo "fix (permission only): end the statement with # claude-perm-ok: <reason>" >&2
+            echo "fix (permission only): end the statement with # claude-perm-ok(<perm-key>): <reason>" >&2
             exit 1
             ;;
         *) die "awk failed (exit $rc)" ;;

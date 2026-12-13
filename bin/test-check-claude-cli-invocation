@@ -1331,5 +1331,54 @@ find . -exec claude --version \;
 FIX
 expect "[n_no_print]" "$T/n_no_print.sh" 0
 
+
+# ---- backlog#2312: claude-perm-ok narrowed to named keys ------------------------
+fx m_narrow_named_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --setting-sources project  # claude-perm-ok(--setting-sources): fixture
+FIX
+expect "[m_narrow_named_pass]" "$T/m_narrow_named_pass.sh" 0
+fx m_narrow_argv_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@"  # claude-perm-ok(argv): fixture
+FIX
+expect "[m_narrow_argv_pass]" "$T/m_narrow_argv_pass.sh" 0
+fx m_bare_whole_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --dangerously-skip-permissions --add-dir /  # claude-perm-ok: fixture
+FIX
+expect "[m_bare_whole_pass]" "$T/m_bare_whole_pass.sh" 0
+fx m_narrow_empty_reason_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --add-dir /  # claude-perm-ok(--add-dir):
+FIX
+expect "[m_narrow_empty_reason_hit]" "$T/m_narrow_empty_reason_hit.sh" 1
+fx m_narrow_bad_key_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --add-dir /  # claude-perm-ok(add-dir): x
+FIX
+expect "[m_narrow_bad_key_hit]" "$T/m_narrow_bad_key_hit.sh" 1
+fx m_narrow_rule_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --tools default  # claude-perm-ok(--tools): fixture
+FIX
+expect "[m_narrow_rule_pass]" "$T/m_narrow_rule_pass.sh" 0
+fx m_narrow_unnamed_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --setting-sources project --add-dir /  # claude-perm-ok(--setting-sources): fixture
+FIX
+expect_class "[m_narrow_unnamed_hit]" "$T/m_narrow_unnamed_hit.sh" permission 2
+M_OUT=$("$SCRIPT" "$T/m_narrow_unnamed_hit.sh" 2>&1) || true
+if grep -qF -- '[perm-key: --add-dir]' <<< "$M_OUT" && ! grep -qF -- '[perm-key: --setting-sources]' <<< "$M_OUT"; then
+    PASS=$((PASS + 1)); echo "PASS: [m_narrow_unnamed_hit] names only the unlisted key"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL: [m_narrow_unnamed_hit] names only the unlisted key (output: $M_OUT)"
+fi
+fx m_narrow_keeps_timeout_hit <<'FIX'
+#!/bin/bash
+claude -p x --add-dir /  # claude-perm-ok(--add-dir): x
+FIX
+expect_class "[m_narrow_keeps_timeout_hit]" "$T/m_narrow_keeps_timeout_hit.sh" no-timeout 2
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

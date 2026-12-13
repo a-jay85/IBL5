@@ -1013,6 +1013,10 @@ case_loop_targets_reference_entries() {
         '- `jsb-native/tools/vm/ssh.py` (reference — modified in jsb-native main, not this diff)'
     targets "Create in" 0 "loop target: tools/vm/" "${entries[@]}" \
         '- `jsb-native/tools/vm/press.py` (reference — Create in jsb-native main)'
+    targets "verify instruction" 0 "loop target: engine/" '## Critical Files' \
+        '- `engine/sim/foul.go` - clamp the rate (verify with make test)'
+    targets "verify tag" 1 "loop target: none" '## Critical Files' \
+        '- `engine/sim/foul.go` (verify: unchanged)'
     targets "not edited note" 1 "loop target: none" "${entries[@]}" \
         '- `jsb-native/tools/parity_loop/route.py` (reference: not edited)'
 }
@@ -1241,9 +1245,17 @@ case_loop_hold_run_finished_releases() {
 
 case_loop_hold_own_port_branch() {
     hold_sandbox hold_own_port
-    loop_pr jsb-port-r-77 77 "Port r-77" "engine/sim/x.go" 1
+    loop_pr jsb-port-pl-0077 77 "Port pl-0077" "engine/sim/x.go" 1
     run_watch
     fires "own port branch"
+}
+
+case_loop_hold_port_runner_pr_holds() {
+    hold_sandbox hold_port_runner
+    # Outside work on the port runner has no row id, so it is not the loop's own.
+    loop_pr jsb-port-local-missing-capture-fields 78 "Port runner fix" "bin/jsb-port-local" 1
+    run_watch
+    held "port runner PR" "pr #78:jsb-port-local-missing-capture-fields bin/jsb-"
 }
 
 case_loop_hold_own_route_branch() {

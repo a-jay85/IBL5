@@ -202,7 +202,9 @@ LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 # is edited outside the IBL5 diff (a jsb-native edit) still counts: see LOOP_EDIT_NOTE_RE.
 # It errs toward a match: a wrong match only holds the loop longer.
 LOOP_EDIT_NOTE_RE='outside (the IBL5|this) diff|not this diff|IBL5 diff stays empty|committed to |(^|[^A-Za-z-])([Ee]dit(ed)?|[Cc]reated?|[Mm]odif(y|ied)) in '
-LOOP_REF_RE='\((reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change)([^)]*)\)'
+# The tag word must end the note or be followed by punctuation: "(verify with make test)"
+# is an instruction, not a tag.
+LOOP_REF_RE='\((reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change)([[:space:]]*[^[:alnum:][:space:])][^)]*)?\)'
 # One tagged entry: the last path word before the tag, the words between, and the tag.
 LOOP_REF_ENTRY_RE="[^[:space:]]*/[^[:space:]]*([[:space:]]+[^/[:space:]]+)*[[:space:]]*\`?$LOOP_REF_RE"
 LOOP_HOLD_FILE="$CACHE_DIR/jsb-parity-loop-hold"   # line 1: when the hold started; then each noted <kind>:<name>
@@ -759,8 +761,11 @@ foreign_inflight() {
 }
 
 # loop_is_own <own-names> <name>: 0 when <name> is the loop's own work on any row.
+# Port and capture names carry a row id (bin/jsb-port-local enforces the port shape),
+# so outside work named jsb-port-local-... still holds the loop.
 loop_is_own() {
-    case "$2" in jsb-port-*|jsb-capture-*|jsb-parity-route-*) return 0 ;; esac
+    [[ $2 =~ ^jsb-(port|capture)-pl-[0-9]{4}(-r[0-9]+)?$ ]] && return 0
+    case "$2" in jsb-parity-route-*) return 0 ;; esac
     foreign_is_own "$1" "$2"
 }
 

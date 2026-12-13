@@ -60,7 +60,9 @@ trap '_cleanup' EXIT
 JQ_PATH="$(command -v jq || true)"
 if [ -z "$JQ_PATH" ]; then echo "FAIL: jq not on PATH (both targets need it)" >&2; exit 1; fi
 JQ_DIR="$(dirname "$JQ_PATH")"
-BASE_PATH="$JQ_DIR:/usr/bin:/bin"
+# Expose only this bash (4+) in its own dir: when jq lives in /usr/bin, /bin/bash 3.2 would win.
+mkdir -p "$T/bashbin" && ln -s "$(command -v bash)" "$T/bashbin/bash"
+BASE_PATH="$T/bashbin:$JQ_DIR:/usr/bin:/bin"
 
 # Fixed-string, exactly-once replace. Values travel through ENVIRON, never awk -v,
 # because -v interprets backslash escapes and several strings contain them.

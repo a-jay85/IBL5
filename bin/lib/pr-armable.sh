@@ -69,27 +69,24 @@ function mt_fence(line,   s, c, n) {
 }
 '
 
-# _pr_mt_uncomment <body>: the body with every HTML comment span outside a
+# _pr_mt_uncomment <body>: the body with every HTML comment block outside a
 # ``` / ~~~ fence blanked, one output line per input line. GitHub hides a
-# comment, so a `## ` line or a box inside one must not open, close or clear a
-# window. An unclosed `<!--` hides the rest of the body, as GitHub does. Parity:
-# armable.py _uncomment_lines. bin/check-pr-manual-testing carries a copy.
+# comment block, so a `## ` line or a box inside one must not open, close or
+# clear a window. As in GitHub's Markdown, a block opens only on a line that
+# starts with `<!--` (up to 3 spaces first) and hides every line through the
+# one holding `-->`; an unclosed one hides the rest of the body. A `<!--` later
+# in a line, such as one in backticks, hides nothing. Parity: armable.py
+# _uncomment_lines. bin/check-pr-manual-testing carries a copy.
 _pr_mt_uncomment() {
     printf '%s\n' "$1" | awk "$_PR_MT_FENCE_AWK"'
     {
-        if (!incom && (mt_fence($0) || fence)) { print; next }
-        text = ""; rest = $0
-        while (1) {
-            if (incom) {
-                p = index(rest, "-->")
-                if (!p) { rest = ""; break }
-                rest = substr(rest, p + 3); incom = 0
-            }
-            p = index(rest, "<!--")
-            if (!p) { text = text rest; break }
-            text = text substr(rest, 1, p - 1); rest = substr(rest, p + 4); incom = 1
+        if (incom) { if (index($0, "-->")) incom = 0; print ""; next }
+        if (mt_fence($0) || fence) { print; next }
+        if ($0 ~ /^ ? ? ?<!--/) {
+            if (!index(substr($0, index($0, "<!--") + 4), "-->")) incom = 1
+            print ""; next
         }
-        print text
+        print
     }'
 }
 

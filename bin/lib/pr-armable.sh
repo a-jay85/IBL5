@@ -69,6 +69,30 @@ function mt_fence(line,   s, c, n) {
 }
 '
 
+# _pr_mt_uncomment <body>: the body with every HTML comment span outside a
+# ``` / ~~~ fence blanked, one output line per input line. GitHub hides a
+# comment, so a `## ` line or a box inside one must not open, close or clear a
+# window. An unclosed `<!--` hides the rest of the body, as GitHub does. Parity:
+# armable.py _uncomment_lines. bin/check-pr-manual-testing carries a copy.
+_pr_mt_uncomment() {
+    printf '%s\n' "$1" | awk "$_PR_MT_FENCE_AWK"'
+    {
+        if (!incom && (mt_fence($0) || fence)) { print; next }
+        text = ""; rest = $0
+        while (1) {
+            if (incom) {
+                p = index(rest, "-->")
+                if (!p) { rest = ""; break }
+                rest = substr(rest, p + 3); incom = 0
+            }
+            p = index(rest, "<!--")
+            if (!p) { text = text rest; break }
+            text = text substr(rest, 1, p - 1); rest = substr(rest, p + 4); incom = 1
+        }
+        print text
+    }'
+}
+
 # _pr_mt_window <body>: every `## Manual Testing` window, heading lines kept.
 # Fence state (``` / ~~~, see mt_fence) is tracked across the whole body, and `## ` lines
 # inside a fence are ignored. Outside a fence, `## Manual Testing` opens a
@@ -77,7 +101,7 @@ function mt_fence(line,   s, c, n) {
 # does not hide the rows after it, and a second heading cannot hide its rows.
 # bin/check-pr-manual-testing carries the same awk program; keep them equal.
 _pr_mt_window() {
-    printf '%s\n' "$1" | awk "$_PR_MT_FENCE_AWK"'
+    _pr_mt_uncomment "$1" | awk "$_PR_MT_FENCE_AWK"'
         mt_fence($0) { if (win) print; next }
         !fence && /^## Manual Testing/ { win = 1; print; next }
         !fence && /^## / { win = 0; next }

@@ -700,6 +700,14 @@ def test_span_skips_fenced_level2_lines():
     assert restore_manual_testing_section(edited, body) == (body, True)
 
 
+def test_span_skips_level2_lines_in_html_comments():
+    body = ("## Manual Testing\n\n- [x] **R1** — a\n<!--\n## note\n-->\n"
+            "- [ ] **R2** — b\n\n## Files changed\n\nx\n")
+    assert _manual_testing_span(body) == (0, body.index("## Files changed"))
+    edited = body.replace("- [ ] **R2**", "- [x] **R2**")
+    assert restore_manual_testing_section(edited, body) == (body, True)
+
+
 # --- characterization: green before and after Phase 2 ------------------------
 
 def test_restore_drops_edit_plus_append_in_last_section():

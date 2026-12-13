@@ -49,6 +49,8 @@ Companion to `.claude/rules/visual-review-prs.md`, which points here.
   `N views compared: X changed, Y new, Z failed or unstable`, counted from the gallery JSON
   (`renderedCells`, `changedCells`, `newCells`, `flakeCells`). A banner over `0 changed`, `0 new`
   and `0 failed or unstable` means no screenshot moved. When the gallery recorded no rendered views, the line says the result is unknown.
+  A view that failed before writing any screenshot is in none of these counts, so also read the
+  visual-regression check result.
 
 ## Self-stability (flake) vs real change
 

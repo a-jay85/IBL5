@@ -129,7 +129,7 @@ final class PreseasonContinuityCheckStep implements PipelineStepInterface
         }
         $messages = array_slice($errors, 0, self::MAX_LISTED);
         if ($total > self::MAX_LISTED) {
-            $messages[] = sprintf('...and %d more', $total - self::MAX_LISTED);
+            $messages[] = sprintf('ERROR: ...and %d more', $total - self::MAX_LISTED);
         }
 
         return StepResult::success(

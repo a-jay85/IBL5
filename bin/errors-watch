@@ -536,6 +536,13 @@ ew_start_session() { # <key> <id>
         '{sid: $sid, key: $key, started_at: null, deadline: $d}')
     ew_write "$kd/pending.json" "$pending"
     printf '%s\n' "$key" >> "$EW_STATE/daily/$(ew_day)"
+    # A repeat counts toward the cap now, whatever its verdict. ew_finalize counts false runs.
+    if ew_key_repeat "$key"; then
+        printf '%s\n' "$key" >> "$EW_STATE/daily/$(ew_day).counted"
+        printf '%s\n' 1 > "$kd/counted"
+    else
+        rm -f "$kd/counted"
+    fi
     if ew_submit "com.ibl5.errors-reap-$key-$EW_NOW" \
             "sleep $((EW_TIMEOUT + EW_REAP_GRACE_S)); cd $(shq "$main") && exec bin/errors-watch --reap $key $sid" \
         && ew_submit "com.ibl5.errors-handle-$key-$EW_NOW" \
@@ -632,10 +639,10 @@ ew_dispatch() {
         if ew_other_automation "$key"; then
             continue
         fi
-        n=$(grep -c . "$EW_STATE/daily/$(ew_day)" 2>/dev/null) || n=0
+        n=$(grep -c . "$EW_STATE/daily/$(ew_day).counted" 2>/dev/null) || n=0
         if (( n >= EW_DAILY_CAP )); then
             mapfile -t ids < <(ew_key_ids "$key")
-            ew_owner_posts "$key: daily cap of $EW_DAILY_CAP sessions reached" "${ids[@]}"
+            ew_owner_posts "$key: daily cap of $EW_DAILY_CAP false or repeat sessions reached" "${ids[@]}"
             continue
         fi
         # At the cap the post stays spooled; later posts of the running key still fold.
@@ -676,6 +683,16 @@ ew_expire_after() {
 }
 
 # ---- finish a session -------------------------------------------------------
+# ew_key_repeat <key>: the key had a run that finished in the last 24 h, the cooldown's window.
+ew_key_repeat() {
+    local at
+    [[ -s "$EW_STATE/keys/$1/runs" ]] || return 1
+    while read -r at; do
+        (( at > EW_NOW - 86400 )) && return 0
+    done < "$EW_STATE/keys/$1/runs"
+    return 1
+}
+
 ew_cooldown() { # <key>
     local kd="$EW_STATE/keys/$1" w=21600 at n=0
     if [[ -s "$kd/runs" ]]; then
@@ -695,6 +712,12 @@ ew_finalize() {
     local key="$1" sid="$2" verdict="$3" kd="$EW_STATE/keys/$1"
     shift 3
     ew_record_owned "$key" "$sid"
+    # The daily cap counts only false runs and repeats. A real error that needed a fix
+    # (FIXED, NOT_FIXED, NEEDS_OWNER) does not use it up. A crash or a timeout counts.
+    if [[ ! -e "$kd/counted" ]] && [[ "$verdict" == ALREADY_HANDLED || "$verdict" == NO_VERDICT ]]; then
+        printf '%s\n' "$key" >> "$EW_STATE/daily/$(ew_day).counted"
+    fi
+    rm -f "$kd/counted"
     ew_cooldown "$key"
     printf '%s %s\n' "$sid" "$verdict" > "$kd/last_run"
     # A failed owner send keeps the posts spooled until the outbox delivers.

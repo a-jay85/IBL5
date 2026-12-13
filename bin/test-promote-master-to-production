@@ -779,6 +779,36 @@ expect     "promote-gating-empty-env-still-judged"         0 "$rc"
 expect_out "promote-gating-empty-env-still-judged-outcome" "outcome=not-green" "$out"
 expect_out "promote-gating-empty-env-still-judged-reason"  "'Tests and Analysis' concluded failure" "$out"
 
+# promote-gate-api-error-dies: a GitHub API failure (gate exit 2) fails the run
+# with outcome=gate-error so the workflow alerts; production does not move.
+mk_abc
+route_case promote-gate-api-error
+before="$(prod_ref "$ORIGIN")"
+out="$(cd "$WORK" && GH_API_CMD="false" MIN_REQUIRED_CHECKS=1 \
+  "$PROMOTE" "$PC" 2>&1)"; rc=$?
+expect     "promote-gate-api-error-dies"          1 "$rc"
+expect_out "promote-gate-api-error-dies-outcome"  "outcome=gate-error" "$out"
+expect_out "promote-gate-api-error-dies-rc"       "exited 2" "$out"
+refuse_out "promote-gate-api-error-dies-no-green" "outcome=not-green" "$out"
+if [ "$(prod_ref "$ORIGIN")" = "$before" ]; then h_pass "promote-gate-api-error-dies-prod-unmoved"
+else h_fail "promote-gate-api-error-dies-prod-unmoved"; fi
+
+# promote-gating-env-ignored: blank, comma-only and narrowed GATING_WORKFLOWS
+# values in the job env are ignored; Tests and Analysis is still judged.
+i=0
+for gw in ' ' ',' 'PR meta checks'; do
+  i=$((i + 1))
+  mk_abc
+  route_case "promote-gating-env-$i"
+  set_runs 101 "$(wrun "$PA" 9001 completed failure)"
+  set_runs 103 "$(wrun "$PC" 9003 completed success)"
+  out="$(cd "$WORK" && GATING_WORKFLOWS="$gw" GH_API_CMD="$TMP/api-route" MIN_REQUIRED_CHECKS=1 \
+    "$PROMOTE" "$PC" 2>&1)"; rc=$?
+  expect     "promote-gating-env-ignored-$i"         0 "$rc"
+  expect_out "promote-gating-env-ignored-$i-outcome" "outcome=not-green" "$out"
+  expect_out "promote-gating-env-ignored-$i-reason"  "'Tests and Analysis' concluded failure" "$out"
+done
+
 # ============================================================
 # Part R — promote callers ignore recheck by exact name
 # Reads the caller's own defaults, so an edit to them changes the verdict.

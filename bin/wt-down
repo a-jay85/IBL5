@@ -193,7 +193,7 @@ if [ ! -d "$WORKTREE_PATH" ]; then
     # Build list of slugs to check: the worktree name itself, plus its
     # PR-based slug (pr-NNN) if the branch has an open PR.
     slugs=("$WORKTREE_NAME")
-    pr_info "$WORKTREE_NAME" || true
+    pr_info "$WORKTREE_NAME" "$REPO_ROOT" || true
     pr_slug="$PR_NUM"
     if [ -n "$pr_slug" ]; then
         slugs+=("pr-$pr_slug")

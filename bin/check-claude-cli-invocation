@@ -293,6 +293,36 @@ function ptok_ok(k,    t) {
     if (t ~ /^%[sd]$/) return 1
     return 0
 }
+# fn_scan: functions defined in this file. fn_def[NAME] lets NAME stand in a call-site prefix;
+# fn_tmo[NAME] gives NAME timeout credit when every body statement holding "$@" has a timeout
+# token ahead of it. A wrapper with any bare "$@" path gets no credit.
+function fn_scan(    k, nm, b, e, j, s, runs, safe, hasx) {
+    split("", fn_def); split("", fn_tmo)
+    for (k = 1; k <= ntk; k++) {
+        nm = ""
+        if (tt[k] == "W" && tx[k] == "function" && tt[k + 1] == "W") { nm = tx[k + 1]; b = k + 2; if (tt[b] == "(" && tt[b + 1] == ")") b += 2 }
+        else if (tt[k] == "W" && tt[k + 1] == "(" && tt[k + 2] == ")" && tx[k] ~ /^[A-Za-z_][A-Za-z0-9_:-]*$/) { nm = tx[k]; b = k + 3 }
+        if (nm == "") continue
+        fn_def[nm] = 1; e = fn_body_end(b); runs = 0; safe = 1
+        for (j = b + 1; j < e; j++) {
+            if (!(tt[j] == "X" && tx[j] ~ /^"?\$(@|\{@[^}]*\})"?$/)) continue
+            runs++; hasx = 0
+            for (s = stmt_start(j); s < j; s++) if (is_timeout_tok(s)) hasx = 1
+            if (!hasx) safe = 0
+        }
+        if (runs > 0 && safe) fn_tmo[nm] = 1
+    }
+}
+function fn_body_end(b,    d, j) {
+    if (tt[b] == "(") return skip_nested(b)
+    if (!(tt[b] == "W" && tx[b] == "{")) return b
+    d = 0
+    for (j = b; j <= ntk; j++) {
+        if (tt[j] == "W" && tx[j] == "{") d++
+        else if (tt[j] == "W" && tx[j] == "}" && --d == 0) return j
+    }
+    return ntk
+}
 function is_timeout_tok(k,    b, v) {
     if (tt[k] == "W") {
         b = bname(tx[k])
@@ -676,7 +706,7 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }
             if (is_claude_word(j) && !is_timeout_tok(j)) { prefix_ok = 0; break }   # an earlier claude word owns the site
-            if (is_timeout_tok(j)) hast = 1
+            if (is_timeout_tok(j) || (tt[j] == "W" && (tx[j] in fn_tmo))) hast = 1
             j--
         }
         if (!prefix_ok) continue
@@ -775,6 +805,7 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
     tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
     split("", sited)
+    fn_scan()
     analyze(cur, 0)
     for (p = 1; p <= npf; p++) {
         txt = pf_decode(pf_text[p], pf_q[p])

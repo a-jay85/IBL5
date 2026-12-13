@@ -1184,5 +1184,42 @@ timeout 600 cl* -p x
 FIX
 expect "[n_glob_short]" "$T/n_glob_short.sh" 0
 
+
+# ---- backlog#2312: same-file function wrappers ------------------------------
+fx f_unsafe_wrapper_hit <<'FIX'
+#!/bin/bash
+with_timeout() { local s="$1"; shift; if [ -n "$T" ]; then "$TIMEOUT_BIN" "$s" "$@"; else "$@"; fi; }
+with_timeout 60 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[f_unsafe_wrapper_hit_timeout]" "$T/f_unsafe_wrapper_hit.sh" no-timeout 3
+expect_class "[f_unsafe_wrapper_hit_perm]" "$T/f_unsafe_wrapper_hit.sh" permission 3
+fx f_safe_wrapper_pass <<'FIX'
+#!/bin/bash
+with_timeout() { local s="$1"; shift; "$TIMEOUT_BIN" "$s" "$@"; }
+with_timeout 60 claude -p x
+FIX
+expect "[f_safe_wrapper_pass]" "$T/f_safe_wrapper_pass.sh" 0
+expect_stats "[f_safe_wrapper_is_a_site]" "$T/f_safe_wrapper_pass.sh" ' 1 call sites'
+fx f_safe_wrapper_after_use_pass <<'FIX'
+#!/bin/bash
+w 60 claude -p x
+function w { "$TIMEOUT_BIN" "$1" "${@:2}"; }
+FIX
+expect "[f_safe_wrapper_after_use_pass]" "$T/f_safe_wrapper_after_use_pass.sh" 0
+expect_stats "[f_safe_wrapper_after_use_is_a_site]" "$T/f_safe_wrapper_after_use_pass.sh" ' 1 call sites'
+fx f_echo_args_unsafe_hit <<'FIX'
+#!/bin/bash
+w() { echo "$@"; timeout 5 "$@"; }
+w claude -p x
+FIX
+expect_class "[f_echo_args_unsafe_hit]" "$T/f_echo_args_unsafe_hit.sh" no-timeout 3
+fx f_starved_env_hit <<'FIX'
+#!/bin/bash
+run_env() { ( cd "$1" && shift && env A= "$@" ); }
+run_env "$d" timeout 60 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[f_starved_env_hit]" "$T/f_starved_env_hit.sh" permission 3
+expect_no_class "[f_starved_env_no_timeout_quiet]" "$T/f_starved_env_hit.sh" no-timeout
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

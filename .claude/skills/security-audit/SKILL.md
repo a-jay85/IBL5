@@ -5,7 +5,7 @@ name: security-audit
 description: Token-efficient security audit for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-5
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 ---
 
 Perform a security audit on the given pull request. This command optimizes token usage by fetching the diff once and passing it to a single merged security agent.
@@ -74,15 +74,11 @@ Classify per `_review-rubric.md` § Pre-existing defects and labels (Important a
 
 ## Step 6: Re-check eligibility
 
-**Read** `.claude/review-shared/_posting-procedure.md` — it carries this step's eligibility re-check plus the dispositioning and link-format rules cited below. Bind `$PR_NUMBER` from Step 2a before running anything from it. Follow its **Re-check eligibility** section now.
+**Read** `.claude/review-shared/_posting-procedure.md` — it carries this step's eligibility re-check plus the dispositioning and link-format rules cited below. Use the PR number from Step 2a wherever it says `<PR_NUMBER>`. Follow its **Re-check eligibility** section now.
 
 ## Step 7: Post findings
 
-Source the shared posting helper (same idiom as `bin/lib/pr-armable.sh`):
-
-```bash
-source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
-```
+Each call block below sources the shared posting helper `bin/lib/post-review-findings.sh` on its first line, because every bash block runs in its own shell. Run the blocks from the repo root and write the real PR number in place of `<PR_NUMBER>`.
 
 **If findings survived Step 5,** build a findings JSON array (write to a temp file — not a shell arg). Each element:
 ```json
@@ -99,14 +95,17 @@ source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 
 Then call:
 ```bash
-post_review_findings "$PR_NUMBER" "$HEAD_SHA" "Security audit" "$findings_file"
+source bin/lib/post-review-findings.sh
+HEAD_SHA="<headRefOid of the PR head>"
+post_review_findings "<PR_NUMBER>" "$HEAD_SHA" "Security audit" "<findings file>"
 ```
 
 An `important` finding on a diff line becomes an inline review thread. Every other finding goes in one plain PR comment: `important` findings off the diff, and every `nit` or `pre-existing` finding wherever it sits. That comment ends with the reviewed-head marker unless the reviews POST failed.
 
 **If no findings survived Step 5,** call:
 ```bash
-post_review_summary "$PR_NUMBER" "Security audit" \
+source bin/lib/post-review-findings.sh
+post_review_summary "<PR_NUMBER>" "Security audit" \
     "No security issues found. <brief evidence per category> (XSS and input validation are enforced by PHPStan custom rules.)"
 ```
 

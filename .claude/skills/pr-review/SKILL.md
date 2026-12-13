@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-5
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -91,15 +91,11 @@ Classify per `_review-rubric.md` § Pre-existing defects and labels (Important a
 
 ## Step 6: Re-check eligibility
 
-**Read** `.claude/review-shared/_posting-procedure.md` with `limit: 200`. It carries this step's eligibility re-check plus the dispositioning and link-format rules cited below. Bind `$PR_NUMBER` from Step 2a before running anything from it. Follow its **Re-check eligibility** section now.
+**Read** `.claude/review-shared/_posting-procedure.md` with `limit: 200`. It carries this step's eligibility re-check plus the dispositioning and link-format rules cited below. Use the PR number from Step 2a wherever it says `<PR_NUMBER>`. Follow its **Re-check eligibility** section now.
 
 ## Step 7: Post findings
 
-Source the shared posting helper (same idiom as `bin/lib/pr-armable.sh`):
-
-```bash
-source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
-```
+Each call block below sources the shared posting helper `bin/lib/post-review-findings.sh` on its first line, because every bash block runs in its own shell. Run the blocks from the repo root and write the real PR number in place of `<PR_NUMBER>`.
 
 **If issues survived Step 5,** build a findings JSON array (write to a temp file — not a shell arg — to avoid quoting limits). Each element:
 ```json
@@ -116,8 +112,9 @@ source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 
 Then call:
 ```bash
+source bin/lib/post-review-findings.sh
 HEAD_SHA="<headRefOid from Step 2a>"
-post_review_findings "$PR_NUMBER" "$HEAD_SHA" "Code review" "$findings_file"
+post_review_findings "<PR_NUMBER>" "$HEAD_SHA" "Code review" "<findings file>"
 ```
 
 Both helpers post the `pr-review-done` marker comment for the head's tree, so never post it by hand.
@@ -126,8 +123,9 @@ An `important` finding on a diff line becomes an inline review thread. Every oth
 
 **If no issues survived Step 5,** call:
 ```bash
+source bin/lib/post-review-findings.sh
 HEAD_SHA="<headRefOid from Step 2a>"
-post_review_summary "$PR_NUMBER" "Code review" \
+post_review_summary "<PR_NUMBER>" "Code review" \
     "No issues found. <1-2 sentence evidence summary>" "$HEAD_SHA"
 ```
 

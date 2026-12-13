@@ -1400,7 +1400,7 @@ test_coord_limit_hit_backoff() {
 test_coord_runaway_stuck() {
     coord_setup 50
     coord_marker $SID_A plan-now
-    patch_marker $SID_A ".resume_count = 5 | .resets_at = $(( $(date +%s) + 3600 ))"
+    patch_marker $SID_A ".resume_count = 5 | .resets_at = $(( $(date +%s) + 3600 )) | .zone = \"normal\""
     run_coord --once >/dev/null 2>&1
     sleep 0.3
     assert_no_file coord_runaway:not-launched "$T/launched.$SID_A"
@@ -1472,7 +1472,7 @@ test_coord_runaway_account_switch() {
     assert_eq coord_acct_switch:reset-acct "$(acct_hash uuid-B)" "$(jq -r .reset_acct "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
     # The resumed run exits without pausing; after 5 more tries it stays stuck.
     rm -f "$T/launched.$SID_A"
-    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\""
+    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\" | .zone = \"normal\""
     run_coord --once >/dev/null 2>&1
     sleep 0.3
     assert_no_file coord_acct_switch:no-second-reset "$T/launched.$SID_A"
@@ -1484,7 +1484,7 @@ test_coord_runaway_same_account_stays_stuck() {
     coord_setup 50
     seed_home uuid-A
     coord_marker $SID_A plan-now
-    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\" | .resets_at = $(( $(date +%s) + 86400 ))"
+    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\" | .resets_at = $(( $(date +%s) + 86400 )) | .zone = \"normal\""
     run_coord --once >/dev/null 2>&1
     sleep 0.3
     assert_no_file coord_same_acct:not-launched "$T/launched.$SID_A"
@@ -1495,7 +1495,7 @@ test_coord_runaway_same_account_stays_stuck() {
 test_coord_runaway_no_resets_stays_stuck() {
     coord_setup 50
     coord_marker $SID_A plan-now
-    patch_marker $SID_A '.resume_count = 5 | .stuck = true | .stuck_reason = "paused-5-times" | .resets_at = null'
+    patch_marker $SID_A '.resume_count = 5 | .stuck = true | .stuck_reason = "paused-5-times" | .resets_at = null | .zone = "normal"'
     run_coord --once >/dev/null 2>&1
     sleep 0.3
     assert_no_file coord_no_resets:not-launched "$T/launched.$SID_A"

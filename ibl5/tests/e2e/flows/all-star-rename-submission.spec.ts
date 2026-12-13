@@ -67,6 +67,37 @@ test.describe('allStarRename.php — admin success + error paths', () => {
     expect(nameBody.name).toBe('Team LeBron');
   });
 
+  test('renaming away to the home row name (any case) returns the duplicate error', async ({
+    request,
+  }) => {
+    const idsResponse = await request.get(
+      'test-state.php?action=get-allstar-ids',
+    );
+    const idsBody = (await idsResponse.json()) as {
+      rows: Array<{ id: number; name: string }>;
+    };
+    expect(idsBody.rows.find((r) => r.name === 'Team Home')).toBeTruthy();
+
+    const response = await request.post('scripts/allStarRename.php', {
+      form: {
+        renameTeamId: String(awayRecordId),
+        renameTeamName: 'team home',
+      },
+    });
+    expect(response.status()).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toEqual({
+      success: false,
+      error: 'The other team in this All-Star game already has that name.',
+    });
+
+    const nameResponse = await request.get(
+      `test-state.php?action=get-allstar-name&id=${awayRecordId}`,
+    );
+    const nameBody = (await nameResponse.json()) as Record<string, unknown>;
+    expect(nameBody.name).toBe('Team LeBron');
+  });
+
   test.afterAll(async ({ request }) => {
     await request.delete('test-state.php?action=reset-allstar-names');
   });

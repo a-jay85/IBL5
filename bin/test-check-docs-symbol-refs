@@ -32,7 +32,9 @@ fence_marker_blank_gap_fails fence_declared_name_passes ghidra_label_skipped ghi
 excluded_doc_paths_pass near_miss_doc_path_fails non_php_fence_skipped inline_triple_backtick_span_not_fence
 self_script_excluded_from_corpus php_inline_html_apostrophe_keeps_code php_heredoc_apostrophe_keeps_code
 long_fence_inner_short_fence_scanned long_text_fence_keeps_prose_in_step prose_marker_does_not_exempt_fence
-security_audit_skill_scanned dated_audit_doc_excluded usage_unknown_flag usage_root_missing_value usage_root_not_toplevel"
+security_audit_skill_scanned dated_audit_doc_excluded usage_unknown_flag usage_root_missing_value usage_root_not_toplevel
+sql_dash_comment_fails sql_hash_comment_fails sql_block_comment_fails sql_string_comment_opener_keeps_code sql_quoted_identifier_keeps_code sql_multiline_string_keeps_code
+sql_double_dash_no_space_keeps_code sql_versioned_comment_keeps_code c_header_comment_fails html_comment_fails html_between_comments_keeps_code py_docstring_fails shebang_python_docstring_fails py_assigned_triple_string_keeps_code py_argument_triple_string_keeps_code py_single_quoted_statement_keeps_code py_syntax_error_notes_file"
 
 repo=""
 CASE=""
@@ -116,6 +118,138 @@ case_comment_only_definition_fails() {
     new_repo "$CASE"
     write_doc docs/a.md '`ghostPyName()` and `ghostJsName()`'
     gate_case 1 ghostPyName ghostJsName
+}
+
+case_sql_dash_comment_fails() {
+    new_repo "$CASE"
+    write_doc db/a.sql 'SELECT 1; -- sqlDashGone()'
+    write_doc docs/a.md '`sqlDashGone()`'
+    gate_case 1 sqlDashGone
+}
+
+case_sql_hash_comment_fails() {
+    new_repo "$CASE"
+    write_doc db/a.sql 'SELECT 1; # sqlHashGone()'
+    write_doc docs/a.md '`sqlHashGone()`'
+    gate_case 1 sqlHashGone
+}
+
+case_sql_block_comment_fails() {
+    new_repo "$CASE"
+    write_doc db/a.sql 'SELECT 1; /* sqlBlockGone() */'
+    write_doc docs/a.md '`sqlBlockGone()`'
+    gate_case 1 sqlBlockGone
+}
+
+case_sql_string_comment_opener_keeps_code() {
+    new_repo "$CASE"
+    write_doc db/a.sql "INSERT INTO t VALUES ('-- a # b /* c', \"-- d\"); SELECT sqlStringKept();"
+    write_doc docs/a.md '`sqlStringKept()`'
+    gate_case 0
+}
+
+case_sql_quoted_identifier_keeps_code() {
+    new_repo "$CASE"
+    write_doc db/a.sql 'SELECT `col -- x`, sqlTickKept() FROM t;'
+    write_doc docs/a.md '`sqlTickKept()`'
+    gate_case 0
+}
+
+case_sql_multiline_string_keeps_code() {
+    new_repo "$CASE"
+    write_doc db/a.sql $'INSERT INTO t VALUES (\'one\n-- two\'), sqlMultiKept();'
+    write_doc docs/a.md '`sqlMultiKept()`'
+    gate_case 0
+}
+
+case_sql_double_dash_no_space_keeps_code() {
+    # MySQL/MariaDB open a comment only at `--` plus whitespace; `1--1` is arithmetic.
+    new_repo "$CASE"
+    write_doc db/a.sql 'SELECT 1--1, sqlNoSpaceKept() FROM t;'
+    write_doc docs/a.md '`sqlNoSpaceKept()`'
+    gate_case 0
+}
+
+case_sql_versioned_comment_keeps_code() {
+    # MariaDB runs a /*!NNNNN ... */ body, so it is code.
+    new_repo "$CASE"
+    write_doc db/a.sql '/*!50001 CREATE VIEW v AS SELECT sqlVersionedKept() */;'
+    write_doc docs/a.md '`sqlVersionedKept()`'
+    gate_case 0
+}
+
+case_c_header_comment_fails() {
+    new_repo "$CASE"
+    write_doc src/a.c 'int main(void) { return 0; } /* cOnlyGone() */'
+    write_doc src/a.h '// hOnlyGone()'
+    write_doc docs/a.md '`cOnlyGone()` and `hOnlyGone()`'
+    gate_case 1 cOnlyGone hOnlyGone
+}
+
+case_html_comment_fails() {
+    new_repo "$CASE"
+    write_doc web/page.html '<p>hi</p> <!-- htmlOnlyGone() -->'
+    write_doc docs/a.md '`htmlOnlyGone()`'
+    gate_case 1 htmlOnlyGone
+}
+
+case_html_between_comments_keeps_code() {
+    new_repo "$CASE"
+    write_doc web/page.html '<!-- a --> <b>htmlKeptName()</b> <!-- b -->'
+    write_doc docs/a.md '`htmlKeptName()`'
+    gate_case 0
+}
+
+case_py_docstring_fails() {
+    new_repo "$CASE"
+    write_doc lib/doc_only.py "r'''pyRawDocGone()'''
+def doc_only():
+    \"\"\"pyDocGone()\"\"\"
+    return 1"
+    write_doc docs/a.md '`pyDocGone()` and `pyRawDocGone()`'
+    gate_case 1 pyDocGone pyRawDocGone
+}
+
+case_shebang_python_docstring_fails() {
+    new_repo "$CASE"
+    write_doc tools/runner "#!/usr/bin/env python3
+def run():
+    \"\"\"shebangDocGone()\"\"\"
+    return 0"
+    write_doc docs/a.md '`shebangDocGone()`'
+    gate_case 1 shebangDocGone
+}
+
+case_py_assigned_triple_string_keeps_code() {
+    new_repo "$CASE"
+    write_doc lib/assigned.py 'X = """pyAssignedKept()"""'
+    write_doc docs/a.md '`pyAssignedKept()`'
+    gate_case 0
+}
+
+case_py_argument_triple_string_keeps_code() {
+    new_repo "$CASE"
+    write_doc lib/argument.py 'print("""pyArgKept()""")'
+    write_doc docs/a.md '`pyArgKept()`'
+    gate_case 0
+}
+
+case_py_single_quoted_statement_keeps_code() {
+    # Only a triple-quoted statement string counts as a docstring here.
+    new_repo "$CASE"
+    write_doc lib/single.py "def f():
+    'pySingleKept()'
+    return 1"
+    write_doc docs/a.md '`pySingleKept()`'
+    gate_case 0
+}
+
+case_py_syntax_error_notes_file() {
+    new_repo "$CASE"
+    write_doc lib/broken.py 'def broken(:
+    """pyBrokenKept()"""'
+    write_doc docs/a.md '`pyBrokenKept()`'
+    gate_case 0 'python docstrings kept' lib/broken.py
 }
 
 case_occ1_prose_names_pass() {

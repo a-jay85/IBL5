@@ -65,12 +65,32 @@ DEP_LINE = re.compile(r"^\s*depends-on:", re.IGNORECASE)
 # unrelated ticked bullets appear in real bodies and must not clear the gate.
 ROW_CHECKBOX_RE = re.compile(r"^- \[([ x])\] \*\*[^*]+\*\*")
 # Any unchecked box anywhere in the window, fenced or not, under any list marker
-# GitHub renders as a task box: `-`, `*`, `+`, `1.`, `1)` (shell twin's
-# `^[[:space:]]*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]` grep). It outranks both
-# the sentinel and ticked rows.
-UNCHECKED_BOX_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+\[ \]")
-# Fence toggle for ticked-row counting (shell twin's awk `/^[[:space:]]*(```|~~~)/`).
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
+# GitHub renders as a task box: `-`, `*`, `+`, `1.`, `1)`, also inside a `>`
+# quote (shell twin's `^[[:space:]]*(>[[:space:]]*)*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]`
+# grep). It outranks both the sentinel and ticked rows.
+UNCHECKED_BOX_RE = re.compile(r"^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[ \]")
+# A fence line: a run of 3+ backticks or tildes (shell twin's awk `mt_fence`).
+# `_fence_step` opens on any such line and closes only on the same character
+# with a run at least as long and nothing after it but whitespace, so a
+# ```` ```bash ```` line inside a `~~~` fence is fence content, not a closer.
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def _fence_step(line: str, opener: str | None) -> tuple[bool, str | None]:
+    """Advance fence state by one line. `opener` is the open fence's run, or None.
+
+    Returns (line is an opening or closing fence, new opener).
+    """
+    m = FENCE_RE.match(line)
+    if not m:
+        return False, opener
+    run = m.group(1)
+    if opener is None:
+        return True, run
+    if run[0] == opener[0] and len(run) >= len(opener) and not m.group(2).strip():
+        return True, None
+    return False, opener
+
 
 # Condition (9) deterministic hold-trigger surface (the enumerable subset; the
 # bounded LLM verdict may ADD holds on top — never release one).
@@ -104,10 +124,11 @@ def _manual_section(body: str) -> list[str] | None:
     section: list[str] = []
     seen = False
     in_range = False
-    fence = False
+    opener: str | None = None
     for l in (body or "").splitlines():
-        if FENCE_RE.match(l):
-            fence = not fence
+        is_fence, opener = _fence_step(l, opener)
+        fence = opener is not None
+        if is_fence:
             if in_range:
                 section.append(l)
             continue
@@ -184,12 +205,12 @@ def meta_checks_clearance(flag_path: str, post_pr_rc: int) -> str:
 def _unfenced(lines: list[str]) -> list[str]:
     """Drop lines inside ``` / ~~~ fences, and the fence lines themselves."""
     out: list[str] = []
-    fence = False
+    opener: str | None = None
     for l in lines:
-        if FENCE_RE.match(l):
-            fence = not fence
+        is_fence, opener = _fence_step(l, opener)
+        if is_fence:
             continue
-        if not fence:
+        if opener is None:
             out.append(l)
     return out
 

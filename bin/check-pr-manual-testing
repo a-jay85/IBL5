@@ -114,11 +114,22 @@ fi
 
 # Extract the ## Manual Testing section.
 # IMPORTANT: The awk program below is the same as bin/lib/pr-armable.sh
-# _pr_mt_window (fence-aware; a `## Manual Testing` heading always opens a
+# _pr_mt_window plus its _PR_MT_FENCE_AWK mt_fence function (fence-aware; a
+# fence closes only on the same character and a run at least as long; a `## Manual Testing` heading always opens a
 # window, any other unfenced `## ` line closes it). They must stay in sync so
 # this gate and the predicate can never disagree about where the section starts or ends.
 section=$(printf '%s\n' "$body" | awk '
-    /^[[:space:]]*(```|~~~)/ { fence = !fence; if (win) print; next }
+    function mt_fence(line,   s, c, n) {
+        if (!match(line, /^[[:space:]]*(```+|~~~+)/)) return 0
+        s = substr(line, RSTART, RLENGTH)
+        sub(/^[[:space:]]+/, "", s)
+        c = substr(s, 1, 1)
+        n = length(s)
+        if (!fence) { fence = 1; fch = c; flen = n; return 1 }
+        if (c == fch && n >= flen && substr(line, RSTART + RLENGTH) ~ /^[[:space:]]*$/) { fence = 0; return 1 }
+        return 0
+    }
+    mt_fence($0) { if (win) print; next }
     !fence && /^## Manual Testing/ { win = 1; print; next }
     !fence && /^## / { win = 0; next }
     win')

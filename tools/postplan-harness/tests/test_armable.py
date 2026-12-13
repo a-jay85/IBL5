@@ -620,6 +620,14 @@ _WINDOW_EDGE_HELD = [
     # A fenced `## ` line does not close the section.
     "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n"
     "```bash\n## rerun by hand\nbin/test-foo\n```\n\n- [ ] **Row 2** - eyeball\n",
+    # PR #4701 review: a ```bash line inside a ~~~ fence is content, not a
+    # closer, so the fenced `## rerun` line cannot close the window.
+    "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
+    "~~~\n```bash\n## rerun\n~~~\n- [ ] **Row 2** - look\n",
+] + [
+    # PR #4701 review: a quoted task box is still an open box.
+    f"## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n{m} look\n"
+    for m in ("> - [ ]", "> > * [ ]", ">- [ ]")
 ] + [
     # Every list marker GitHub renders as an open task box.
     f"## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n{m} look\n"
@@ -661,6 +669,9 @@ _PARITY_CORPUS = [
     ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
      "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
 ] + [(b, "") for b in _WINDOW_EDGE_HELD] + [
+    # A longer closing run still closes a shorter fence.
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n```\nx\n````\n\n"
+     "## Notes\n\n- [ ] later idea\n", ""),
     # An unfenced `## Notes` after a closed fence still closes the window.
     ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n"
      "## Notes\n\n- [ ] later idea\n", ""),

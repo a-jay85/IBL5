@@ -749,6 +749,8 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     any_unknown = (
         any(values.get(name) is None or values.get(name) is UNKNOWN for name in REQUIRED_FIELDS)
         or (isinstance(head_value, str) and head is None)
+        # A memory line fetched as unknown hides the owner's earlier answers, so the row is unread.
+        or values.get("memory") is UNKNOWN
         or any(cell.unknown for cell in cells.values())
     )
     verdict = values.get("verdict")

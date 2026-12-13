@@ -883,8 +883,50 @@ case_memory_text_html_escaped() {
 }
 
 case_card_without_memory_line_renders() {
+    local doc
     mem_card 4710
-    renders_judgment nomemory "$(pick_entry 4710 true 1 "$SHOTS, $MEDIA")"
+    renders_judgment nomemory "$(pick_entry 4710 true 1 "$SHOTS, $MEDIA")" || return 1
+    doc="$(cat "$TMP/out/nomemory.html")"
+    # An unread row also exits 0 and writes a page, so look for the card itself.
+    has 'id="card-4710"' "$doc" "shown card"
+}
+
+# memory_line_card <pr> <memory-line>: the mem_card card with that exact memory line.
+memory_line_card() {
+    write_card "$FIX" "$1" \
+        ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)' \
+        visual="visual: $VIS_GALLERY $VIS_PNG" failing="$2"
+}
+
+# memory_entry <pr>: pick_entry whose second option label appears nowhere else on a page.
+memory_entry() {
+    local entry
+    entry="$(pick_entry "$1" true 1 "$SHOTS, $MEDIA")"
+    printf '%s\n' "${entry//Fix first/Zebra option}"
+}
+
+case_memory_unknown_row_unread() {
+    local log doc
+    memory_line_card 4729 'memory: unknown (fetch failed)'
+    write_judgment "$TMP/memunknown.json" "$(memory_entry 4729)"
+    log="$(run_gadget "$FIX" "$TMP/memunknown.json" "$TMP/out/memunknown.html" 2>&1)" \
+        || { echo "render failed: $log"; return 1; }
+    has 'fetch_failed=1' "$log" stdout || return 1
+    doc="$(cat "$TMP/out/memunknown.html")" || return 1
+    lacks 'Zebra option' "$doc" "unread row" || return 1
+    lacks 'id="card-4729"' "$doc" "unread row"
+}
+
+case_memory_near_unknown_text_renders() {
+    local log doc
+    memory_line_card 4730 'memory: unknown'
+    write_judgment "$TMP/memnear.json" "$(memory_entry 4730)"
+    log="$(run_gadget "$FIX" "$TMP/memnear.json" "$TMP/out/memnear.html" 2>&1)" \
+        || { echo "render failed: $log"; return 1; }
+    has 'fetch_failed=0' "$log" stdout || return 1
+    doc="$(cat "$TMP/out/memnear.html")" || return 1
+    has 'Zebra option' "$doc" "shown card" || return 1
+    has 'id="card-4730"' "$doc" "shown card"
 }
 
 case_ask_again_same_head_pick_passes() {
@@ -1236,6 +1278,7 @@ CASES=(
     same_head_pick_refused short_head_matches_full_sha newer_head_pick_shown same_head_complaint_refused
     complaint_cleared_by_pick_on_other_commit pick_on_same_commit_keeps_complaint bot_row_same_head_pick_passes
     memory_near_miss_ignored memory_text_html_escaped card_without_memory_line_renders
+    memory_unknown_row_unread memory_near_unknown_text_renders
     ask_again_same_head_pick_passes ask_again_needs_owner_call ask_again_must_be_bool
     heads_file_names_card_head held_pr_hidden_by_false_entry
     outcome_refuses_could_not_check outcome_refuses_stale outcome_refuses_absent_line

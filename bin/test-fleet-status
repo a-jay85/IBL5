@@ -1588,8 +1588,8 @@ write_session_sidecar "$TMP/ws-test.log" 'not-a-uuid' \
 # literal bracket sequences that appear inside the \033[H\033[2J\033[3J bytes.
 # macOS ships no `timeout`; use gtimeout (GNU coreutils via Homebrew) when present.
 TIMEOUT_BIN=""
-if command -v gtimeout >/dev/null 2>&1; then TIMEOUT_BIN=gtimeout
-elif command -v timeout >/dev/null 2>&1; then TIMEOUT_BIN=timeout
+if command -v gtimeout >/dev/null 2>&1; then TIMEOUT_BIN="gtimeout"
+elif command -v timeout >/dev/null 2>&1; then TIMEOUT_BIN="timeout"
 fi
 if [ -n "$TIMEOUT_BIN" ]; then
     OUTPUT_WATCH="$("$TIMEOUT_BIN" 5 env PATH="$STUBBIN:$PATH" \

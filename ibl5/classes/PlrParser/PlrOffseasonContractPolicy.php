@@ -101,22 +101,25 @@ final class PlrOffseasonContractPolicy
 
     /**
      * Site release marker (D2): waiver drops write ordinal 1000 and a droptime; claims write
-     * ordinal 800 and FA signings set fa_signing_flag, so neither matches.
+     * ordinal 800 and FA signings set fa_signing_flag, so neither matches. Only a waiver claim
+     * clears droptime, so a drop from before $releasedSince (the season start) is an old one.
      *
      * @param ExportPlayer $player
      */
-    public static function isSiteRelease(array $player): bool
+    public static function isSiteRelease(array $player, int $releasedSince): bool
     {
         return $player['ordinal'] > self::LAST_TEAM_ORDINAL
             && $player['droptime'] > 0
+            && $player['droptime'] >= $releasedSince
             && $player['fa_signing_flag'] === 0;
     }
 
     /**
      * @param array<int, ExportPlayer> $dbPlayers keyed by pid
+     * @param int $releasedSince unix time the season started; older waiver drops are not releases
      * @return array{players: array<int, ExportPlayer>, releasePids: array<int, true>, warnings: list<string>}
      */
-    public static function apply(array $dbPlayers): array
+    public static function apply(array $dbPlayers, int $releasedSince): array
     {
         $players = [];
         $releasePids = [];
@@ -124,7 +127,7 @@ final class PlrOffseasonContractPolicy
 
         foreach ($dbPlayers as $pid => $player) {
             // A rookie released on the site follows R4/R5 like a veteran (pid 2055: a04 cy 1, cyt 0, FA area).
-            if ($player['exp'] === 0 && !self::isSiteRelease($player)) {
+            if ($player['exp'] === 0 && !self::isSiteRelease($player, $releasedSince)) {
                 $players[$pid] = self::applyRookie($player, $warnings);
                 continue;
             }
@@ -132,7 +135,7 @@ final class PlrOffseasonContractPolicy
             $player = self::fillContractTotal($player);
             $onTeam = $player['teamid'] >= 1 && $player['teamid'] <= PlrTradeRelocator::MAX_TEAM_ID;
 
-            if (self::isSiteRelease($player)) {
+            if (self::isSiteRelease($player, $releasedSince)) {
                 if (!$onTeam) {
                     $warnings[] = 'WARNING: pid ' . $pid . ' (' . $player['name'] . ') is marked released but has teamid 0;'
                         . ' export before Set Waivers To Free Agents';

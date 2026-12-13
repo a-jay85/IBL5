@@ -51,4 +51,9 @@ interface PlrExportRepositoryInterface
      * @return array<int, array{teamid: int, ordinal: int}>
      */
     public function getPreFaSnapshot(): array;
+
+    /**
+     * The Current Season Ending Year setting; 0 when it is missing.
+     */
+    public function getSeasonEndingYear(): int;
 }

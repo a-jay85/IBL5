@@ -129,6 +129,12 @@ final class PlrOffseasonExportTest extends TestCase
                 return $this->preFa;
             }
 
+            /** Season 2023-24: it starts 2023-07-01, before the 1700000000 drops (2023-11-14). */
+            public function getSeasonEndingYear(): int
+            {
+                return 2024;
+            }
+
             public function getAllPlayerChangeableFields(): array
             {
                 // The site stores a new signing at cy 0. The offseason export advances it to 1.
@@ -417,6 +423,20 @@ final class PlrOffseasonExportTest extends TestCase
             'WARNING: pid 800 (Dropped Player) is marked released but has teamid 0; export before Set Waivers To Free Agents',
             $run['result']->messages,
         );
+    }
+
+    public function testOffseasonExportSkipsWaiverDropsFromPastSeasons(): void
+    {
+        $seasonStart = (new \DateTimeImmutable())->setDate(2023, 7, 1)->setTime(0, 0)->getTimestamp();
+        $dropped = [
+            801 => self::dbRow(801, 'Old Drop', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => $seasonStart - 1]),
+            802 => self::dbRow(802, 'New Drop', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => $seasonStart]),
+        ];
+
+        $messages = implode("\n", $this->runExport(true, [], [], $dropped)['result']->messages);
+
+        self::assertStringNotContainsString('pid 801', $messages);
+        self::assertStringContainsString('WARNING: pid 802 (New Drop) is marked released', $messages);
     }
 
     /**

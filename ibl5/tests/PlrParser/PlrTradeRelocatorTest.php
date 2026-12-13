@@ -357,6 +357,31 @@ class PlrTradeRelocatorTest extends TestCase
         self::assertCount(1, $result->moves);
     }
 
+    public function testSameTeamResigningKeepsCheckingLaterRows(): void
+    {
+        $lines = JsbExportFixtures::lines(48, [
+            1106 => ['pid' => 1529, 'teamid' => 13],
+            1110 => ['pid' => 1530, 'teamid' => 14],
+        ]);
+
+        $result = (new PlrTradeRelocator(true))->relocate($lines, [1529 => 13, 1530 => 14]);
+
+        self::assertSame(1529, self::pidAt($result->lines[361]));
+        self::assertSame(1530, self::pidAt($result->lines[391]));
+        self::assertCount(2, $result->moves);
+    }
+
+    public function testSameTeamRowAtLastTeamOrdinalStaysPut(): void
+    {
+        // Ordinal 960 is team 32's last slot, inside the team blocks.
+        $lines = JsbExportFixtures::lines(48, [960 => ['pid' => 1529, 'teamid' => 32]]);
+
+        $result = (new PlrTradeRelocator(true))->relocate($lines, [1529 => 32]);
+
+        self::assertSame($lines, $result->lines);
+        self::assertSame([], $result->moves);
+    }
+
     public function testSameTeamFreeAgentAreaRowStaysPutByDefault(): void
     {
         $lines = JsbExportFixtures::lines(48, [1106 => ['pid' => 1529, 'teamid' => 13]]);

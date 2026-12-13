@@ -149,9 +149,10 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
     }
 
     /**
+     * @see \PlrParser\Contracts\PlrExportRepositoryInterface::getSeasonEndingYear()
      * Same setting LeagueControlPanelRepository::getSetting reads when it writes the snapshot.
      */
-    private function getSeasonEndingYear(): int
+    public function getSeasonEndingYear(): int
     {
         $row = $this->fetchOne(
             'SELECT setting_value FROM `ibl_settings` WHERE setting_key = ? AND league = ?',

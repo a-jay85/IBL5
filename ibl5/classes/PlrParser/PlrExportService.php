@@ -101,7 +101,9 @@ class PlrExportService implements PlrExportServiceInterface
                     . ' snapshot for this season. JSB previousTeamIndex needs the rosters from the Free Agency phase change.');
                 return $result;
             }
-            $offseason = PlrOffseasonContractPolicy::apply($dbPlayers);
+            // The season starts July 1 of its first year, the same date the TRN export uses.
+            $seasonStart = (new \DateTimeImmutable())->setDate($this->repository->getSeasonEndingYear() - 1, 7, 1)->setTime(0, 0);
+            $offseason = PlrOffseasonContractPolicy::apply($dbPlayers, $seasonStart->getTimestamp());
             $dbPlayers = $offseason['players'];
             $releasePids = $offseason['releasePids'];
             foreach ($offseason['warnings'] as $warning) {

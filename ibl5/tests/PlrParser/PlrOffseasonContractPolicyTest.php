@@ -51,7 +51,7 @@ final class PlrOffseasonContractPolicyTest extends TestCase
      */
     private static function applyOne(array $overrides): array
     {
-        $result = PlrOffseasonContractPolicy::apply([self::PID => self::player($overrides)]);
+        $result = PlrOffseasonContractPolicy::apply([self::PID => self::player($overrides)], 0);
 
         return [
             'player' => $result['players'][self::PID],
@@ -140,7 +140,7 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         $result = PlrOffseasonContractPolicy::apply([
             self::PID => self::player(['teamid' => 5, 'cy' => 1, 'cyt' => 1, 'salary_yr1' => 300]),
             self::PID + 1 => self::player(['pid' => self::PID + 1, 'teamid' => 5, 'cy' => 1, 'cyt' => 2, 'salary_yr1' => 300, 'salary_yr2' => 310]),
-        ]);
+        ], 0);
 
         self::assertSame([self::PID => true], $result['releasePids']);
         self::assertSame(2, $result['players'][self::PID + 1]['cy']);
@@ -151,7 +151,7 @@ final class PlrOffseasonContractPolicyTest extends TestCase
         $result = PlrOffseasonContractPolicy::apply([
             self::PID => self::player(['teamid' => 5, 'ordinal' => 1000, 'droptime' => 1700000000]),
             self::PID + 1 => self::player(['pid' => self::PID + 1, 'cy' => 1, 'cyt' => 2, 'salary_yr1' => 300, 'salary_yr2' => 310]),
-        ]);
+        ], 0);
 
         self::assertSame([self::PID => true], $result['releasePids']);
         self::assertSame(2, $result['players'][self::PID + 1]['cy']);
@@ -474,7 +474,7 @@ final class PlrOffseasonContractPolicyTest extends TestCase
     {
         $result = self::applyOne(['cy' => 1, 'cyt' => 2, 'salary_yr1' => 51, 'salary_yr2' => 60, 'ordinal' => 800, 'droptime' => 0]);
 
-        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 800, 'droptime' => 1700000000])));
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 800, 'droptime' => 1700000000]), 0));
         self::assertFalse($result['released']);
         self::assertSame(2, $result['player']['cy']);
     }
@@ -483,19 +483,19 @@ final class PlrOffseasonContractPolicyTest extends TestCase
     {
         $player = self::player(['ordinal' => 1000, 'droptime' => 1700000000, 'fa_signing_flag' => 1]);
 
-        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease($player));
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease($player, 0));
     }
 
     public function testZeroDroptimeIsNotReleased(): void
     {
-        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 1000, 'droptime' => 0])));
-        self::assertTrue(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 1000, 'droptime' => 1])));
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 1000, 'droptime' => 0]), 0));
+        self::assertTrue(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 1000, 'droptime' => 1]), 0));
     }
 
     public function testOrdinal960IsNotReleased(): void
     {
-        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 960, 'droptime' => 1700000000])));
-        self::assertTrue(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 961, 'droptime' => 1700000000])));
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 960, 'droptime' => 1700000000]), 0));
+        self::assertTrue(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 961, 'droptime' => 1700000000]), 0));
     }
 
     public function testReleasedPlayerWithoutTeamWarns(): void
@@ -507,5 +507,18 @@ final class PlrOffseasonContractPolicyTest extends TestCase
             ['WARNING: pid ' . self::PID . ' (Test Player) is marked released but has teamid 0; export before Set Waivers To Free Agents'],
             $result['warnings'],
         );
+    }
+
+    public function testDropBeforeTheSeasonIsNotARelease(): void
+    {
+        $since = 1_782_864_000;
+        $player = self::player(['teamid' => 0, 'ordinal' => 1000, 'droptime' => $since - 1, 'bird' => 3]);
+
+        self::assertFalse(PlrOffseasonContractPolicy::isSiteRelease($player, $since));
+        self::assertTrue(PlrOffseasonContractPolicy::isSiteRelease(self::player(['ordinal' => 1000, 'droptime' => $since]), $since));
+
+        $result = PlrOffseasonContractPolicy::apply([self::PID => $player], $since);
+        self::assertSame([], $result['warnings']);
+        self::assertSame(3, $result['players'][self::PID]['bird']);
     }
 }

@@ -8,8 +8,11 @@ use FreeAgency\FreeAgencyTableRendererView;
 use PHPUnit\Framework\TestCase;
 use Player\Player;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
+use Season\Season;
+use Team\Team;
 use Tests\WideUnit\Mocks\MockDatabase;
 use Tests\WideUnit\Mocks\TestDataFactory;
+use UI\TeamCellHelper;
 
 /**
  * @covers \FreeAgency\FreeAgencyTableRendererView
@@ -131,5 +134,305 @@ class FreeAgencyTableRendererViewTest extends TestCase
     {
         $html = $this->makeRenderer()->renderColgroups(false, false);
         $this->assertStringContainsString('<colgroup', $html);
+    }
+
+    // ── exact markup ──────────────────────────────────────────────────────────
+
+    public function testExactMarkupForHeaderWithDefaultColumns(): void
+    {
+        $team = Team::initialize($this->mockDb, TestDataFactory::createTeam());
+
+        $html = $this->makeRenderer()->renderTableHeader('Free <Agents>', true, $team);
+        self::assertSame(<<<'HTML'
+    <thead>
+        <tr>
+            <th colspan="40">
+                <span class="fa-table__title">Free &lt;Agents&gt;                                    <br><small>(Note: * and <em>italicized</em> indicates player has Bird Rights)</small>
+                                </span>
+            </th>
+        </tr>
+        <tr>
+                        <th><span class="sr-only">Actions</span></th>
+                        <th>Pos</th>
+            <th class="sticky-col sticky-corner">Player</th>
+                        <th class="sep-r-team">Team</th>
+                        <th>Age</th>
+            <th>2ga</th>
+            <th>2g%</th>
+            <th>fta</th>
+            <th>ft%</th>
+            <th>3ga</th>
+            <th class="sep-r-team">3g%</th>
+            <th>orb</th>
+            <th>drb</th>
+            <th>ast</th>
+            <th>stl</th>
+            <th>tvr</th>
+            <th>blk</th>
+            <th class="sep-r-team">foul</th>
+            <th>oo</th>
+            <th>do</th>
+            <th>po</th>
+            <th>to</th>
+            <th>od</th>
+            <th>dd</th>
+            <th>pd</th>
+            <th class="sep-r-team">td</th>
+            <th>T</th>
+            <th>S</th>
+            <th class="sep-r-team">I</th>
+            <th class="col-salary">Yr1</th>
+            <th class="col-salary">Yr2</th>
+            <th class="col-salary">Yr3</th>
+            <th class="col-salary">Yr4</th>
+            <th class="col-salary">Yr5</th>
+            <th class="col-salary sep-r-team">Yr6</th>
+            <th>Loy</th>
+            <th>PFW</th>
+            <th>PT</th>
+            <th>Sec</th>
+            <th>Trd</th>
+        </tr>
+    </thead>
+        
+HTML, $html);
+    }
+
+    public function testExactSeasonYearHeadersInOffseason(): void
+    {
+        $team = Team::initialize($this->mockDb, TestDataFactory::createTeam());
+        $season = self::createStub(Season::class);
+        $season->endingYear = 2025;
+        $season->method('isOffseasonPhase')->willReturn(true);
+
+        $html = $this->makeRenderer()->renderTableHeader('T', false, $team, true, true, $season);
+        self::assertSame(<<<'HTML'
+    <thead>
+        <tr>
+            <th colspan="40">
+                <span class="fa-table__title">T                                </span>
+            </th>
+        </tr>
+        <tr>
+                        <th><span class="sr-only">Actions</span></th>
+                        <th>Pos</th>
+            <th class="sticky-col sticky-corner">Player</th>
+                        <th class="sep-r-team">Team</th>
+                        <th>Age</th>
+            <th>2ga</th>
+            <th>2g%</th>
+            <th>fta</th>
+            <th>ft%</th>
+            <th>3ga</th>
+            <th class="sep-r-team">3g%</th>
+            <th>orb</th>
+            <th>drb</th>
+            <th>ast</th>
+            <th>stl</th>
+            <th>tvr</th>
+            <th>blk</th>
+            <th class="sep-r-team">foul</th>
+            <th>oo</th>
+            <th>do</th>
+            <th>po</th>
+            <th>to</th>
+            <th>od</th>
+            <th>dd</th>
+            <th>pd</th>
+            <th class="sep-r-team">td</th>
+            <th>T</th>
+            <th>S</th>
+            <th class="sep-r-team">I</th>
+            <th class="col-salary">25-26</th>
+            <th class="col-salary">26-27</th>
+            <th class="col-salary">27-28</th>
+            <th class="col-salary">28-29</th>
+            <th class="col-salary">29-30</th>
+            <th class="col-salary sep-r-team">30-31</th>
+            <th>Loy</th>
+            <th>PFW</th>
+            <th>PT</th>
+            <th>Sec</th>
+            <th>Trd</th>
+        </tr>
+    </thead>
+        
+HTML, $html);
+    }
+
+    public function testExactTeamCellColorsAndDefaults(): void
+    {
+        $player = $this->makePlayer(['pid' => 1, 'teamid' => 5, 'teamname' => 'Fives']);
+
+        self::assertSame(
+            TeamCellHelper::renderTeamCellOrFreeAgent(5, 'Fives', 'D4AF37', '1e3a5f'),
+            $this->makeRenderer()->renderTeamCell($player),
+        );
+        self::assertSame(
+            TeamCellHelper::renderTeamCellOrFreeAgent(5, 'Fives', '111111', '222222'),
+            $this->makeRenderer()->renderTeamCell($player, ['color1' => '111111', 'color2' => '222222']),
+        );
+        self::assertSame('<td>FA</td>', $this->makeRenderer()->renderTeamCell(self::createStub(Player::class)));
+    }
+
+    public function testExactRatingAndPreferenceCellsForNullValues(): void
+    {
+        $player = self::createStub(Player::class);
+
+        $html = $this->makeRenderer()->renderPlayerRatings($player);
+        self::assertSame(<<<'HTML'
+<td>0</td>
+<td class="sep-r-weak">0</td>
+<td>0</td>
+<td class="sep-r-weak">0</td>
+<td>0</td>
+<td class="sep-r-team">0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td class="sep-r-team">0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td class="sep-r-weak">0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td class="sep-r-team">0</td>
+<td>0</td>
+<td>0</td>
+<td class="sep-r-team">0</td>
+        
+HTML, $html);
+
+        $html = $this->makeRenderer()->renderPlayerPreferences($player);
+        self::assertSame(<<<'HTML'
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+        
+HTML, $html);
+    }
+
+    public function testExactDemandCellsForMissingAndPresentValues(): void
+    {
+        $html = $this->makeRenderer()->renderPlayerDemands([]);
+        self::assertSame(<<<'HTML'
+<td class="col-salary"></td><td class="col-salary"></td><td class="col-salary"></td><td class="col-salary"></td><td class="col-salary"></td><td class="col-salary"></td>
+HTML, $html);
+
+        $html = $this->makeRenderer()->renderPlayerDemands(['dem1' => 11, 'dem2' => 22, 'dem3' => 33, 'dem4' => 44, 'dem5' => 55, 'dem6' => 66]);
+        self::assertSame(<<<'HTML'
+<td class="col-salary">11</td><td class="col-salary">22</td><td class="col-salary">33</td><td class="col-salary">44</td><td class="col-salary">55</td><td class="col-salary">66</td>
+HTML, $html);
+    }
+
+    public function testExactCapSpaceFooterForBothExceptionFlags(): void
+    {
+        $team = Team::initialize($this->mockDb, TestDataFactory::createTeam());
+        $capMetrics = [
+            'totalSalaries' => [101, 102, 103, 104, 105, 106],
+            'softCapSpace' => [201, 202, 203, 204, 205, 206],
+            'hardCapSpace' => [301, 302, 303, 304, 305, 306],
+            'rosterSpots' => [11, 12, 13, 14, 15, 16],
+        ];
+        $team->has_mle = 1;
+        $team->has_lle = 0;
+
+        $html = $this->makeRenderer()->renderCapSpaceFooter($team, $capMetrics);
+        self::assertSame(<<<'HTML'
+<tr class="cap-footer-row">
+    <td colspan="18" class="cap-footer-spacer"></td>
+    <td colspan="10" class="cap-footer-label">Soft Cap Space</td>
+            <td class="col-salary">201</td>
+            <td class="col-salary">202</td>
+            <td class="col-salary">203</td>
+            <td class="col-salary">204</td>
+            <td class="col-salary">205</td>
+            <td class="col-salary">206</td>
+        <td class="cap-footer-spacer"></td>
+    <td colspan="2" class="cap-footer-label"><strong>MLE:</strong></td>
+    <td>✅</td>
+    <td class="cap-footer-spacer"></td>
+</tr>
+<tr class="cap-footer-row">
+    <td colspan="18" class="cap-footer-spacer"></td>
+    <td colspan="10" class="cap-footer-label">Hard Cap Space</td>
+            <td class="col-salary">301</td>
+            <td class="col-salary">302</td>
+            <td class="col-salary">303</td>
+            <td class="col-salary">304</td>
+            <td class="col-salary">305</td>
+            <td class="col-salary">306</td>
+        <td class="cap-footer-spacer"></td>
+    <td colspan="2" class="cap-footer-label"><strong>LLE:</strong></td>
+    <td>❌</td>
+    <td class="cap-footer-spacer"></td>
+</tr>
+<tr class="cap-footer-row">
+    <td colspan="18" class="cap-footer-spacer"></td>
+    <td colspan="10" class="cap-footer-label">Empty Roster Slots</td>
+            <td class="col-salary">11</td>
+            <td class="col-salary">12</td>
+            <td class="col-salary">13</td>
+            <td class="col-salary">14</td>
+            <td class="col-salary">15</td>
+            <td class="col-salary">16</td>
+        <td colspan="5" class="cap-footer-spacer"></td>
+</tr>
+        
+HTML, $html);
+
+        $team->has_mle = 0;
+        $team->has_lle = 1;
+
+        $html = $this->makeRenderer()->renderCapSpaceFooter($team, $capMetrics);
+        self::assertSame(<<<'HTML'
+<tr class="cap-footer-row">
+    <td colspan="18" class="cap-footer-spacer"></td>
+    <td colspan="10" class="cap-footer-label">Soft Cap Space</td>
+            <td class="col-salary">201</td>
+            <td class="col-salary">202</td>
+            <td class="col-salary">203</td>
+            <td class="col-salary">204</td>
+            <td class="col-salary">205</td>
+            <td class="col-salary">206</td>
+        <td class="cap-footer-spacer"></td>
+    <td colspan="2" class="cap-footer-label"><strong>MLE:</strong></td>
+    <td>❌</td>
+    <td class="cap-footer-spacer"></td>
+</tr>
+<tr class="cap-footer-row">
+    <td colspan="18" class="cap-footer-spacer"></td>
+    <td colspan="10" class="cap-footer-label">Hard Cap Space</td>
+            <td class="col-salary">301</td>
+            <td class="col-salary">302</td>
+            <td class="col-salary">303</td>
+            <td class="col-salary">304</td>
+            <td class="col-salary">305</td>
+            <td class="col-salary">306</td>
+        <td class="cap-footer-spacer"></td>
+    <td colspan="2" class="cap-footer-label"><strong>LLE:</strong></td>
+    <td>✅</td>
+    <td class="cap-footer-spacer"></td>
+</tr>
+<tr class="cap-footer-row">
+    <td colspan="18" class="cap-footer-spacer"></td>
+    <td colspan="10" class="cap-footer-label">Empty Roster Slots</td>
+            <td class="col-salary">11</td>
+            <td class="col-salary">12</td>
+            <td class="col-salary">13</td>
+            <td class="col-salary">14</td>
+            <td class="col-salary">15</td>
+            <td class="col-salary">16</td>
+        <td colspan="5" class="cap-footer-spacer"></td>
+</tr>
+        
+HTML, $html);
     }
 }

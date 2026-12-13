@@ -295,6 +295,15 @@ def test_sentinel_counts_only_as_plain_top_level_text(body):
     assert v(body) == ("HELD", "no-rows")
 
 
+@pytest.mark.parametrize("block", ["<br>", "<details><summary>x</summary>y</details>"])
+def test_heading_swallowed_by_html_block_holds(block):
+    # GitHub prints the heading as plain text after an HTML block with no blank line,
+    # while the box below still renders. The heading is lost, so the gate fails closed.
+    body = f"## Summary\n\n{block}\n## Manual Testing\n\n- [ ] eyeball the page\n"
+    assert not inputs_for(body).render_ok
+    assert v(body)[0] == "HELD"
+
+
 def test_open_step_on_continuation_line_holds():
     body = "## Manual Testing\n\n- [x] **Row 1** ran it\n  2. [ ] check prod by hand\n"
     assert v(body) == ("HELD", "unchecked")

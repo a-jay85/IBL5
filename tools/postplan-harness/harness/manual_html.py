@@ -165,7 +165,7 @@ class _Reader(HTMLParser):
                 pass
 
     def handle_data(self, data):
-        if "Manual Testing" in data:
+        if "Manual Testing" in data and self._literal:
             self.mt_seen = True
         if self._heading_tag:
             self._heading_text += data
@@ -321,7 +321,8 @@ def inputs_for(body: str, html: Optional[str] = None) -> ManualInputs:
     r.feed(html)
     r.close()
     # A raw heading GitHub drew nowhere means the render lost it: fail closed. A heading
-    # quoted in a fence still shows its text, and one inside a comment is not a heading.
+    # quoted in a fence shows as code, and one inside a comment is not a heading. Heading
+    # text shown as a plain paragraph (after an HTML block) still counts as lost.
     lost = (RAW_HEADING_RE.search(_COMMENT_RE.sub("", body)) and not r.section_found
             and not r.mt_seen)
     sentinel = next((p for p in r.paragraphs if SENTINEL_RE.match(p)), None)

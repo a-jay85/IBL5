@@ -92,8 +92,9 @@ func strategyAdjust(value, coin int) int {
 // transitionNet is the Stage-4 net advantage for a fast break (L916-920):
 // a fixed 5.0 minus only the defender's transition-defense rating. No position
 // penalty and no OO/DO/PO term apply; TransOff does not affect this formula.
+// TD is not floored, so a 0 counts as 0.
 func transitionNet(defender onCourt) float64 {
-	return 5.0 - floor1(defender.TD)
+	return 5.0 - float64(defender.TD)
 }
 
 // runTransitionPossession resolves a fired fast break (Stage 4).

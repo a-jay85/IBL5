@@ -1254,7 +1254,6 @@ wtd_fx="$TMP/wtd-fixture"
 # wtd_run <fixture> [extra env assignment]: run wt-down for the missing worktree.
 wtd_run() {
     : > "$wtd_log"
-    # cwd must be inside a git repo: get_worktree_path runs `git worktree list`.
     ( cd "$SCRIPT_DIR" && env GH_FIXTURE="$1" WTD_LOG="$wtd_log" ${2:+"$2"} \
         PATH="$wtd_bin:$STUBBIN:$PATH" "$SCRIPT_DIR/wt-down" "$wtd_name" ) \
         >/dev/null 2>&1 || true
@@ -1285,6 +1284,30 @@ if grep -qxF "inspect ibl5-php-$wtd_name" "$wtd_log" \
     pass "wt-down-orphan-gh-missing"
 else
     failcase "wt-down-orphan-gh-missing (log: $(cat "$wtd_log"))"
+fi
+
+# Caller outside any repo (the IBL5-worktrees parent): real gh fails there, so
+# wt-down must run its PR lookup in the repo root. This gh shim fails anywhere
+# else and otherwise defers to the table-driven stub.
+wtd_outside="$TMP/wtd-outside"
+mkdir -p "$wtd_outside"
+cat > "$wtd_bin/gh-in-repo" <<'GHSHIM'
+#!/usr/bin/env bash
+[ "$PWD" = "${WTD_REPO_ROOT:?}" ] || exit 1
+exec "${WTD_GH:?}" "$@"
+GHSHIM
+chmod +x "$wtd_bin/gh-in-repo"
+printf 'view\t%s\tOPEN\toidx\t7\n' "$wtd_name" > "$wtd_fx"
+: > "$wtd_log"
+( cd "$wtd_outside" && env GH_FIXTURE="$wtd_fx" WTD_LOG="$wtd_log" \
+    GH_CMD="$wtd_bin/gh-in-repo" WTD_GH="$STUBBIN/gh" \
+    WTD_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)" \
+    PATH="$wtd_bin:$STUBBIN:$PATH" "$SCRIPT_DIR/wt-down" "$wtd_name" ) \
+    >/dev/null 2>&1 || true
+if grep -qxF "inspect ibl5-php-pr-7" "$wtd_log"; then
+    pass "wt-down-orphan-pr-slug-outside-repo"
+else
+    failcase "wt-down-orphan-pr-slug-outside-repo (log: $(cat "$wtd_log"))"
 fi
 
 # ----------------------------------------------------------------------------

@@ -539,6 +539,8 @@ deny_forms=(
   github.event.workflow_run.head_branch github.event.workflow_run.display_title
   github.event.workflow_run.head_commit.message "github.event.workflow_run.pull_requests[0].head.ref"
   github.event.check_suite.head_branch github.event.check_run.check_suite.head_branch
+  github.event.check_suite.head_commit.message github.event.check_run.check_suite.head_commit.author.name
+  "github.event.check_suite['head_commit'].committer.email"
   github.event.workflow_job.head_branch github.event.client_payload.sim github.event.inputs.x
   github.ref github.ref_name github.event.ref github.event.label.name
   github.event.release.name github.event.release.body github.event.release.tag_name

@@ -1,0 +1,4 @@
+The code is built, committed and pushed.
+HELD row 2 — check still passed under mutation
+UNDECIDED row 3 — check timed out after 30 s
+impl exited code=1

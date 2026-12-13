@@ -57,6 +57,7 @@ test.describe('Player Database flow', () => {
     await page.locator('select[name="active"]').selectOption('1');
     await page.getByRole('button', { name: 'Search for Player' }).click();
     await expect(page.locator('table.sortable').first()).toBeVisible();
+    await expect(page.locator('table.sortable tbody tr').first()).toBeVisible();
     const allCount = await page.locator('table.sortable tbody tr').count();
 
     // Now navigate back and submit with active=0 (exclude retirees)
@@ -64,15 +65,15 @@ test.describe('Player Database flow', () => {
     await page.locator('select[name="active"]').selectOption('0');
     await page.getByRole('button', { name: 'Search for Player' }).click();
     await expect(page.locator('table.sortable').first()).toBeVisible();
-    const activeOnlyCount = await page.locator('table.sortable tbody tr').count();
 
-    expect(activeOnlyCount).toBeLessThan(allCount);
+    await expect.poll(() => page.locator('table.sortable tbody tr').count()).toBeLessThan(allCount);
   });
 
   test('experience range filter narrows results', async ({ page }) => {
     // Submit with no filters to get the unfiltered count
     await page.getByRole('button', { name: 'Search for Player' }).click();
     await expect(page.locator('table.sortable').first()).toBeVisible();
+    await expect(page.locator('table.sortable tbody tr td:nth-child(5)').first()).toBeVisible();
     const unfilteredCount = await page.locator('table.sortable tbody tr td:nth-child(5)').count();
 
     // Navigate back, apply exp_max=2, resubmit
@@ -82,9 +83,8 @@ test.describe('Player Database flow', () => {
     await expect(page.locator('table.sortable').first()).toBeVisible();
 
     const expCells = page.locator('table.sortable tbody tr td:nth-child(5)');
+    await expect.poll(() => expCells.count()).toBeLessThan(unfilteredCount);
     const filteredCount = await expCells.count();
-
-    expect(filteredCount).toBeLessThan(unfilteredCount);
 
     // Every row must have Exp <= 2
     for (let i = 0; i < filteredCount; i++) {
@@ -102,8 +102,8 @@ test.describe('Player Database flow', () => {
     await expect(table).toHaveAttribute('data-sorttable', 'true');
 
     const expCells = table.locator('tbody tr td:nth-child(5)');
+    await expect.poll(() => expCells.count(), { message: 'Need at least 2 rows to verify sort order is meaningful' }).toBeGreaterThanOrEqual(2);
     const rowCount = await expCells.count();
-    expect(rowCount, 'Need at least 2 rows to verify sort order is meaningful').toBeGreaterThanOrEqual(2);
 
     // jslib/sorttable.js sorts DESCENDING (highest first) on the initial click,
     // tagging the header with sorttable_sorted_reverse.

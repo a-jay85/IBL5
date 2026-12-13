@@ -59,4 +59,38 @@ final class LighthouseThresholdsTest extends TestCase
         self::assertContains('accessibility', LighthouseThresholds::CATEGORIES);
         self::assertContains('best-practices', LighthouseThresholds::CATEGORIES);
     }
+
+    /**
+     * The weekly audit report reads THRESHOLDS; a local `lhci autorun` reads
+     * .lighthouserc.json. Both must hold the same floors (ADR-0345).
+     */
+    public function testLighthouseRcAssertionsMatchThresholds(): void
+    {
+        $raw = file_get_contents(__DIR__ . '/../../.lighthouserc.json');
+        self::assertIsString($raw, '.lighthouserc.json must be readable');
+
+        $decoded = json_decode($raw, true);
+        self::assertIsArray($decoded);
+        self::assertIsArray($decoded['ci'] ?? null);
+        self::assertIsArray($decoded['ci']['assert'] ?? null);
+        $assertions = $decoded['ci']['assert']['assertions'] ?? null;
+        self::assertIsArray($assertions);
+
+        $fromRc = [];
+        foreach ($assertions as $key => $rule) {
+            self::assertIsString($key);
+            self::assertIsArray($rule);
+            self::assertIsArray($rule[1] ?? null);
+            $fromRc[substr($key, strlen('categories:'))] = [
+                'level' => $rule[0],
+                'minScore' => (float) $rule[1]['minScore'],
+            ];
+        }
+
+        self::assertSame(
+            LighthouseThresholds::THRESHOLDS,
+            $fromRc,
+            '.lighthouserc.json assert.assertions must stay equal to LighthouseThresholds::THRESHOLDS'
+        );
+    }
 }

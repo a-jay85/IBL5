@@ -83,7 +83,7 @@ case "$NAME" in
         WT_PATH="$NAME"
         NAME="$(basename "$NAME")"
         ;;
-    *) WT_PATH=$(get_worktree_path "$NAME") ;;
+    *) WT_PATH=$(get_worktree_path "$NAME" "$REPO_ROOT") ;;
 esac
 
 # Fall back to the conventional location if git doesn't know the branch
@@ -143,7 +143,8 @@ fi
 echo "Removing worktree '$NAME'..."
 # Docker on macOS sets deny-delete ACLs on bind-mount dirs (e.g. ibl5/backups)
 chmod -R -N "$WT_PATH" 2>/dev/null || true
-if ! git worktree remove --force "$WT_PATH"; then
+# -C: callers run this from the worktrees parent, which is not a repo.
+if ! git -C "$REPO_ROOT" worktree remove --force "$WT_PATH"; then
     # An untracked directory (e.g. a half-finished wt-new abort) fails here;
     # --if-empty callers must still get a kept line and exit 0.
     [ "$IF_EMPTY" = true ] && keep "git could not remove it (not a tracked worktree?)"

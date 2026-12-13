@@ -965,7 +965,8 @@ Queue drained after 2 plan(s).	Queue drained after $PLANS_RUN plan(s).
 Time guard: 14402s elapsed (max 14400s), stopping.	Time guard: ${ELAPSED}s elapsed (max ${MAX_ELAPSED}s), stopping.
 Login preflight: login expired, parking; queue left intact.
 Plan solo-plan is being processed by another runner — nothing to do.	is being processed by another runner — nothing to do.
-No claimable plan left. Deferred to the next run (cap-refunded or wt-new failure): a.md — stopping.	No claimable plan left. Deferred to the next run (cap-refunded or wt-new failure):
+No claimable plan left. Deferred to the next run (cap-refunded, wt-new failure, or long plan): a.md — stopping.	No claimable plan left. Deferred to the next run (cap-refunded, wt-new failure, or long plan):
+No claimable plan left. Plan solo-plan deferred to the next run (long plan, not enough run time left) — stopping.	deferred to the next run (long plan, not enough run time left) — stopping.
 No claimable plan left. Dependency-held this run: c.md — stopping.	No claimable plan left. Dependency-held this run:
 All queued plans are claimed by a concurrent runner — nothing to do.
 Impl paused (usage gate) — session abc123; coordinator resumes it. Refunding attempt, stopping loop.	Impl paused (usage gate) — session $IMPL_SID; coordinator resumes it. Refunding attempt, stopping loop.

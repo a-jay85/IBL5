@@ -351,8 +351,7 @@ test.describe('Depth Chart submission', () => {
 
     const dropdown = page.locator('#saved-dc-select');
     const options = dropdown.locator('option');
-    const optCount = await options.count();
-    expect(optCount, 'Saved DC dropdown should have at least 2 options').toBeGreaterThanOrEqual(2);
+    await expect.poll(() => options.count(), { message: 'Saved DC dropdown should have at least 2 options' }).toBeGreaterThanOrEqual(2);
 
     // Ensure first pg select is ready before loading a saved config
     await expect(page.locator('select[name^="pg"]').first()).toBeEnabled();

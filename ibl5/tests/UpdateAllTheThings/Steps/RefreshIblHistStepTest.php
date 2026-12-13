@@ -33,7 +33,7 @@ class RefreshIblHistStepTest extends TestCase
 
         $this->assertTrue($result->success);
         $this->assertSame(1, $result->messageErrorCount);
-        $this->assertSame(['ibl_hist prior-season copy check did not run: boom'], $result->messages);
+        $this->assertSame(['ERROR: ibl_hist prior-season copy check did not run: boom'], $result->messages);
     }
 
     public function testGetLabelReturnsExpectedLabel(): void

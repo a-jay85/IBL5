@@ -32,7 +32,9 @@
 #      case, for plan mutation checks; judge-pass also covers e2-judge-prompt)
 #      <judge-case>: judge-pass | judge-fail | judge-crash | judge-forged | judge-deferred | judge-stall | judge-limit | no-judge
 #      <report-case>: pure (Section 1 and the contract checks only) | report-malformed | report-env |
-#      report-env-cap | report-task | report-contradiction | report-stale | judge-blocked-nofile
+#      report-env-cap | report-task | report-contradiction | report-stale |
+#      judge-blocked-env | judge-blocked-env-cap | judge-blocked-task |
+#      judge-pass-task | judge-stale | judge-blocked-nofile
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -43,8 +45,8 @@ set -u
 EB_ONLY="${1:-${EB_ONLY:-}}"
 case "$EB_ONLY" in
     ''|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge) ;;
-    pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-nofile) ;;
-    *) echo "usage: bin/test-automouse-env-breaker [pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-nofile|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge]" >&2; exit 2 ;;
+    pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile) ;;
+    *) echo "usage: bin/test-automouse-env-breaker [pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge]" >&2; exit 2 ;;
 esac
 eb_want() { [ -z "$EB_ONLY" ] || [ "$EB_ONLY" = "$1" ]; }
 
@@ -497,6 +499,16 @@ if [ "\$kind" = judge ]; then
         judge-blocked)
             printf '{"type":"system","subtype":"init"}\n'
             jq -nc --arg r \$'ROW 1: FAIL - cannot check\nJUDGE_VERDICT: blocked' '{type:"result",result:\$r}'
+            exit 0 ;;
+        judge-blocked-env|judge-blocked-task|judge-pass-task)
+            # A valid judge problem report, then the named verdict.
+            jkind=task; [ "\$JUDGE_STUB" = judge-blocked-env ] && jkind=env
+            jverdict=blocked; [ "\$JUDGE_STUB" = judge-pass-task ] && jverdict=pass
+            printf 'automouse-problem-report: v1\nkind: %s\nreason: docker down\nevidence-command: docker ps\n--- evidence ---\nCannot connect to the Docker daemon\n' \
+                "\$jkind" > "$E2_NDIR/queue/judge-plan.md.judge-problem"
+            printf '{"type":"system","subtype":"init"}\n'
+            jq -nc --arg r "ROW 1: checked
+JUDGE_VERDICT: \$jverdict" '{type:"result",result:\$r}'
             exit 0 ;;
         stall)
             # Simulate the heartbeat watcher: STALL-KILL lands in the runner log after JUDGE_LOG_BEFORE.
@@ -1336,6 +1348,72 @@ STUB_MODE=judgeimpl run_e2 > /dev/null 2>&1
 assert_present "report-stale: post-plan was called" "$E2_ROOT/postplan.marker"
 assert_absent  "report-stale: orphan env-reports swept" "$E2_NDIR/queue/ghost.md.env-reports"
 assert_absent  "report-stale: orphan problem file swept" "$E2_NDIR/queue/ghost.md.problem"
+fi
+
+# judge_rep_case <judge-stub> <seed-stale-report 0|1>:
+# like judge_case judge-plan judgeimpl, with sidecars seeded after the reset.
+judge_rep_case() {
+    rep_reset
+    write_judge_plans
+    ln -sf "$E2_PLANS/judge-plan.md" "$E2_NDIR/queue/judge-plan.md"
+    [ "$2" -eq 0 ] || printf 'automouse-problem-report: v1\nkind: env\nreason: old run\n' \
+        > "$E2_NDIR/queue/judge-plan.md.judge-problem"
+    JUDGE_STUB="$1" STUB_MODE=judgeimpl run_e2 > /dev/null 2>&1
+}
+judge_skip_report() { cat "$E2_NDIR"/reports/*-skipped-judge-plan.md 2>/dev/null || true; }
+
+if eb_want judge-blocked-env; then
+echo ""
+echo "# judge-blocked-env: an env report from the judge refunds, keeps the handoff, stops"
+judge_rep_case judge-blocked-env 0
+assert_absent  "judge-blocked-env: plan not skipped" "$E2_NDIR/skipped/judge-plan.md"
+assert_present "judge-blocked-env: handoff kept" "$E2_NDIR/handoff/judge-plan.md.json"
+assert_eq      "judge-blocked-env: env-report counter is 1" \
+    "$(cat "$E2_NDIR/queue/judge-plan.md.env-reports" 2>/dev/null)" "1"
+assert_absent  "judge-blocked-env: post-plan not called" "$E2_ROOT/postplan.marker"
+assert_absent  "judge-blocked-env: report consumed" "$E2_NDIR/queue/judge-plan.md.judge-problem"
+assert_absent  "judge-blocked-env: attempt refunded" "$E2_NDIR/queue/judge-plan.md.attempts"
+fi
+
+if eb_want judge-blocked-env-cap; then
+echo ""
+echo "# judge-blocked-env-cap: at the cap the judge env report holds the plan"
+# Three real runs. The kept handoff skips the impl on runs 2 and 3, so the
+# counter is the one runs 1 and 2 wrote (a successful impl resets it).
+judge_rep_case judge-blocked-env 0
+JUDGE_STUB=judge-blocked-env STUB_MODE=judgeimpl run_e2 > /dev/null 2>&1
+assert_eq      "judge-blocked-env-cap: counter is 2 after two runs" \
+    "$(cat "$E2_NDIR/queue/judge-plan.md.env-reports" 2>/dev/null)" "2"
+assert_absent  "judge-blocked-env-cap: still not skipped after two runs" "$E2_NDIR/skipped/judge-plan.md"
+JUDGE_STUB=judge-blocked-env STUB_MODE=judgeimpl run_e2 > /dev/null 2>&1
+assert_eq      "judge-blocked-env-cap: the impl ran once across three runs" \
+    "$(grep -c ' impl$' "$E2_ROOT/claude-calls.log" 2>/dev/null || true)" "1"
+assert_present "judge-blocked-env-cap: plan moved to skipped/" "$E2_NDIR/skipped/judge-plan.md"
+want           "judge-blocked-env-cap: report carries the reason" "$(judge_skip_report)" "reason: docker down"
+fi
+
+if eb_want judge-blocked-task; then
+echo ""
+echo "# judge-blocked-task: a task report holds the plan and marks it for the owner"
+judge_rep_case judge-blocked-task 0
+assert_present "judge-blocked-task: plan moved to skipped/" "$E2_NDIR/skipped/judge-plan.md"
+assert_eq      "judge-blocked-task: exact marker line" \
+    "$(grep -cxF 'automouse-hold: task-report' <<< "$(judge_skip_report)" || true)" "1"
+fi
+
+if eb_want judge-pass-task; then
+echo ""
+echo "# judge-pass-task: a pass verdict beside a report never passes"
+judge_rep_case judge-pass-task 0
+assert_present "judge-pass-task: plan moved to skipped/" "$E2_NDIR/skipped/judge-plan.md"
+assert_absent  "judge-pass-task: post-plan not called" "$E2_ROOT/postplan.marker"
+fi
+
+if eb_want judge-stale; then
+echo ""
+echo "# judge-stale: an old judge report cannot classify this judge run"
+judge_rep_case pass 1
+assert_present "judge-stale: post-plan was called" "$E2_ROOT/postplan.marker"
 fi
 
 if eb_want judge-blocked-nofile; then

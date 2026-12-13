@@ -2561,6 +2561,7 @@ run_manual_judge() {
     judge_prompt=${judge_prompt//\{\{BASE\}\}/$base}
     judge_prompt=${judge_prompt//\{\{HEAD_SHA\}\}/$head_sha}
     judge_prompt=${judge_prompt//\{\{JUDGE_ROWS\}\}/$rows}
+    judge_prompt=${judge_prompt//\{\{PROBLEM_FILE\}\}/$JUDGE_PROBLEM_FILE}
     remaining=$(( MAX_ELAPSED - $(( $(date +%s) - START )) ))
     cap=$JUDGE_CAP_SECS
     if [ "$remaining" -lt "$cap" ]; then cap=$remaining; fi
@@ -3648,7 +3649,7 @@ while true; do
         # End login re-probe before the judge spawn
         JUDGE_WT=$(automouse_worktree_for_plan "$PLAN_NAME" "$PLAN_SLUG") || JUDGE_WT=""
         JUDGE_OUT="$NIGHTLY_DIR/logs/$(date +%Y-%m-%d)-judge-${PLAN_NAME%.md}.jsonl"
-        rm -f "$JUDGE_OUT"
+        rm -f "$JUDGE_OUT" "$JUDGE_PROBLEM_FILE"
         JUDGE_VERDICT=missing
         JUDGE_LOG_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
         if [ -n "$JUDGE_WT" ] && [ -d "$JUDGE_WT" ]; then
@@ -3668,10 +3669,29 @@ while true; do
             write_env_stop_report "$PLAN_NAME" judge "$JUDGE_REASON" "$JUDGE_LOG_BEFORE"
             break
         fi
-        if [ "$JUDGE_VERDICT" != pass ]; then
+        JUDGE_REPORT_KIND=$(classify_problem_report "$JUDGE_PROBLEM_FILE")
+        JUDGE_ENV_GRANTED=$(cap_refunds_granted "$ENV_REPORT_FILE")
+        JUDGE_ROUTE=$(judge_problem_route "$JUDGE_VERDICT" "$JUDGE_REPORT_KIND" "$JUDGE_ENV_GRANTED" "$ENV_REPORT_LIMIT")
+        if [ "$JUDGE_ROUTE" = env-refund ]; then
+            # Judge problem report, env, under the cap: same handling as the judge env
+            # branch above (refund, keep the handoff, stop the night), plus the counter.
+            echo "PROBLEM REPORT (env, judge) REFUNDED ($(( JUDGE_ENV_GRANTED + 1 ))/$ENV_REPORT_LIMIT) — $PLAN_NAME: handoff kept, run stops." >> "$LOG"
+            record_cap_refund "$ENV_REPORT_FILE" "$JUDGE_ENV_GRANTED"
+            refund_attempt   # judge problem report: env refund
+            save_problem_report "$JUDGE_PROBLEM_FILE" "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
+            rm -f "$JUDGE_PROBLEM_FILE"
+            note_failure "The judge for ${PLAN_NAME%.md} reported a broken environment. The try was not counted, and the run stopped. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
+            break
+        fi
+        if [ "$JUDGE_ROUTE" != pass ]; then
             hold_plan_judge "$PLAN_NAME" "$NEXT_PLAN" "$JUDGE_OUT" "$JUDGE_VERDICT"
+            JUDGE_HOLD_REPORT="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${PLAN_NAME%.md}.md"
+            if [ "$JUDGE_REPORT_KIND" = task ]; then problem_hold_marker >> "$JUDGE_HOLD_REPORT"; fi
+            save_problem_report "$JUDGE_PROBLEM_FILE" "$JUDGE_HOLD_REPORT"
         fi
     fi
+
+    rm -f "$JUDGE_PROBLEM_FILE"   # consumed; any evidence copy lives in reports/
 
     # --- Phase 2: Post-Plan (only if handoff file exists) ---
     if [ -f "$HANDOFF_FILE" ]; then

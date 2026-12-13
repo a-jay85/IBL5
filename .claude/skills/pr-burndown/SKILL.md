@@ -113,18 +113,22 @@ for r in $(ls -d /tmp/pr-burndown/2*/ 2>/dev/null | tail -5); do
     printf '%s: %s\n' "$f" "$(head -2 "$f" | tr '\n' ' ')"
   done
 done
-jq -r '.number as $n | .comments[]
-  | select(.author.login == "a-jay85" and (.body | startswith("<!-- pr-burndown-pick -->")))
-  | .createdAt + " #" + ($n | tostring) + " " + (.body | split("\n")[1])' "$D"/pr/*.json
+. bin/lib/burndown-memory.sh
+for f in "$D"/pr/*.json; do
+  lines=$(jq '[.comments[] | select(.author.login == "a-jay85")]' "$f" | bm_card_lines)
+  [ -z "$lines" ] || printf '#%s\n%s\n' "$(jq -r .number "$f")" "$lines"
+done
 ```
 
-`<D>` is the Step 1 scratch path, written in literally on the first line. The `jq` pass
+`<D>` is the Step 1 scratch path, written in literally on the first line. The last loop
 reads the comments the first block already saved in `$D/pr/N.json`, so it makes no API
 calls.
 
-Step 6 posts every owner pick as a PR comment that starts `<!-- pr-burndown-pick -->`.
-The repo is public, so only a comment whose author is `a-jay85` counts as a pick. The
-`jq` filter above drops every other author. Ignore a marker comment from anyone else.
+Step 6 records every owner pick and complaint with `bm_post`, as a PR comment that starts
+`<!-- pr-burndown-memory:v1`. The loop prints each one as `pick <sha> <text>` or
+`complaint <sha> <text>`, the same lines a card's `memory:` field shows. The repo is
+public, so only a comment whose author is `a-jay85` counts. The loop drops every other
+author.
 For each PR with a pick, a `.result`, or pictures in an earlier run's `jobs/` folder:
 
 - A pick that is done, such as an arm that landed: make no card and launch no job.
@@ -285,9 +289,13 @@ A picture goes on the card only when it shows the change working. A before and a
 that looks the same proves nothing, so leave it off and say so. Look for better pictures in
 this run's and earlier runs' `jobs/` folders (`pN-*.png`) and in the PR comments. When a
 job built a demo page, link the live demo and check it loads (`curl -s -o /dev/null -w
-'%{http_code}'` prints 200). Put that link where the owner looks for it: on the card next to
-the pictures, and in the PR body on the Manual Testing row, on the Decision line, and as the
-first line above the demo's pictures. A still shot of a demo never stands in for the link.
+'%{http_code}'` prints 200). Put that link where the owner looks for it: in the PR body on the Manual Testing row, on
+the Decision line, and as the first line above the demo's pictures. The card then lists it
+as a clickable link on its `Screenshots:` line, because the card's `visual:` field picks up
+every `a-jay85.github.io/IBL5/` link in the PR body and comments. Describe it in
+`screenshots` under its URL, starting `Live demo:`. Never write the link in card text: the
+page shows card text unlinked and refuses a commit hash there. A still shot of a demo never
+stands in for the link.
 On 2026-12-11 the
 [#4657](https://github.com/a-jay85/IBL5/pull/4657) card showed two identical home-page
 shots, while an earlier job had already built a demo that shows the slider move. Its link
@@ -665,9 +673,6 @@ if [ -z "$sha" ] || [ "${sha:0:${#short}}" != "$short" ]; then echo "no card hea
 else bm_post "$n" complaint "$sha" "$text"; fi
 ```
 
-- Post every owner pick as a PR comment so the next run sees it (Step 1 reads them).
-  Line 1 is `<!-- pr-burndown-pick -->`. Line 2 is the date, the pick, and the owner's own
-  words, such as `2026-12-11 arm it: "1"`. For a hold, add the owner's reason.
 - The finished `.result` file is the completion signal. Never poll on the main thread.
 - Bring up the next card right away.
 - Before any git operation in a PR's worktree, check for a live run:

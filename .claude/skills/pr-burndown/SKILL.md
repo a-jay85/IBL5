@@ -471,12 +471,11 @@ danger line, but no PR comment.
   reply as held by the owner. Step 6 records an owner's hold as a PR comment, so read the
   comments first.
 - When the PR has `auto_merge: false` or a one-way door, or its `Merge danger:` line says
-  `Self-governing: yes`, launch the job without a waiter. Once its `.result` lands, run
-  `gh pr ready <N> --undo`, then fire post-plan. GitHub can't merge a draft, so the review
-  runs with no risk and no owner question. When the verdict is READY, run
-  `gh pr merge <N> --disable-auto` (ignore an error that it was not on), then
-  `gh pr ready <N>`, and build the owner's card. Never leave the PR a draft without naming
-  it in the reply, because `--stuck` skips drafts.
+  `Self-governing: yes`, launch the job without a waiter, and don't fire post-plan until
+  the owner says yes in chat. A READY verdict arms the PR, and a late /pr-review can arm it
+  too. Don't make the PR a draft to hold it: /pr-review skips a draft, and its tail then
+  writes a clean done marker, so the review never runs. The reply may name this PR without a
+  card: say the fix landed, that a re-review may merge it, and ask whether to fire.
 
 ### Rebase only what the merge line can't fix
 
@@ -609,7 +608,9 @@ Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's word
    `bin/wt-stack start <slug>` and retry. Leave it up for step 5. Fix what broke.
    Do not push until every check passes. If a failure is outside this PR's diff and also fails on master,
    write that in the .result and stop.
-5. Run `bin/lib/prefire-verify --stage matrix` when the PR has a plan, and fix what it reports.
+5. When ~/claude-plans/<branch>.md exists, run
+   `bin/lib/prefire-verify --stage matrix --plan ~/claude-plans/<branch>.md`, and fix what it reports.
+   Without `--plan` it prints `SKIP matrix: no plan` and checks nothing.
    Then commit and push (force-with-lease after a rebase). Leave the worktree stack up and its
    DB as the plan's checks need it. A push can start a post-plan run on its own
    (`bin/pr-cycle`), and that run's pre-fire checks call the worktree's pages and DB.

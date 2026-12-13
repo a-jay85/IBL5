@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 ---
 
 # /burndown
@@ -56,6 +56,7 @@ When the issue is already closed, the sweep retires the row to skipped and print
 in place of `STALE-PLAN`. A failed issue lookup keeps the `STALE-PLAN` line.
 
 ```bash
+W="${TMPDIR:-/tmp}/burndown-run"
 bin/backlog burndown-delta > "$W/delta.json"
 ```
 
@@ -72,6 +73,7 @@ into a ranks file at `$W/ranks.md` using `## P<N>` headings and lines shaped lik
 report's own (e.g. `- [#42](url) Title — reason`).
 
 ```bash
+W="${TMPDIR:-/tmp}/burndown-run"
 bin/backlog burndown-refresh "$W/ranks.md"
 ```
 
@@ -279,5 +281,6 @@ ledger, run by step 1) and `burndown-close-merged` (one ledger) are the only com
 that close issues after merge.
 
 ```bash
+W="${TMPDIR:-/tmp}/burndown-run"
 rm -rf "$W"
 ```

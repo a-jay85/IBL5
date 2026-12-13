@@ -833,6 +833,43 @@ reaped_unstarted_run_owns_nothing() {
     h_absent "reaped_unstarted_run_owns_nothing: someone else's job" "$STATE/owned/slug-my-slug"
 }
 
+# A job the run submitted can finish, and lose its launchd label, before the run ends.
+# The side effect calls the real ljob_submit, so the record comes from the real writer.
+# Mutation: a reader that checks "$run/launched.off" loses the record on the verdict and timeout paths.
+handler_finished_job_owned() {
+    local name sub saved_state="$STATE" job="$ROOT/job.sh"
+    for name in fixed timeout home; do
+        new_case
+        if [[ "$name" == home ]]; then
+            unset EW_STATE_DIR
+            export HOME="$ROOT/home"
+            STATE="$HOME/.claude/errors-watch"
+        fi
+        printf '#!/bin/bash\nexit 0\n' > "$job"
+        chmod +x "$job"
+        posts "$(plain "$((T0 - 200))" "Automouse run 5 skipped plans: x")"
+        tick
+        sub="LAUNCHCTL_CMD=true; . $BIN/lib/launchd-job.sh; ljob_submit com.ibl5.postplan-now-my-slug-20261209-101010-42 $ROOT/job.log $job"
+        export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED none)
+        case "$name" in
+            fixed)   export FAKE_CLAUDE_SIDE_EFFECT="$sub" ;;
+            timeout) export EW_TIMEOUT=1 FAKE_CLAUDE_OUT="" FAKE_CLAUDE_SIDE_EFFECT="$sub; sleep 3" ;;
+            home)    export FAKE_CLAUDE_SIDE_EFFECT="HOME=$ROOT/elsewhere; $sub" ;;
+        esac
+        handle automouse-run-5
+        unset EW_TIMEOUT
+        export FAKE_CLAUDE_SIDE_EFFECT=""
+        h_exists "handler_finished_job_owned $name: finished job owned" "$STATE/owned/slug-my-slug"
+        : > "$ROOT/calls.dm"
+        more "$(plain "$((T0 - 100))" "my-slug did not ship. PR #4700 was not updated.")"
+        tick
+        h_eq "handler_finished_job_owned $name: owner, no session" "1 0 1" "$(dm_calls) $(pendings) $(handles)"
+        assert_common
+        STATE="$saved_state"
+        export EW_STATE_DIR="$STATE" HOME="$REAL_HOME"
+    done
+}
+
 # A post that lands while Claude runs is not in the prompt, so it must reach the owner.
 mid_run_post_reaches_owner() {
     local end sid
@@ -935,7 +972,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     new_post_one_session stray_part_to_owner hung_claude_killed prompt_fence cooldown_from_finish fixed_notice_only verdict_routing crash_reaches_owner crash_reports_caused_posts
     late_start_not_reaped lock_wait_moves_deadline live_handler_not_reaped dead_handler_reaped
     owner_send_outbox killed_send_recovered never_posts_errors own_post_ignored handler_launched_key_owned launched_run_failure_owned
-    reaped_run_records_owned reaped_unstarted_run_owns_nothing mid_run_post_reaches_owner
+    reaped_run_records_owned reaped_unstarted_run_owns_nothing handler_finished_job_owned mid_run_post_reaches_owner
     php_key_ignores_post_text launchd_empty_env plist_supervisor_env live_claude_roundtrip)
 
 [[ $# -gt 0 ]] && cases=("$@")

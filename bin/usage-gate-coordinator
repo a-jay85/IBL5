@@ -117,6 +117,21 @@ retire_missing_bin() {
     send_dm "usage-gate: session $1 resume binary missing ($2); marker cleared, its plan is released."
 }
 
+# stale_dm_429_due <episode_start> <waiting>: returns 0 when the 429-backoff stale
+# DM should go out. It goes out for a new episode (start 0 means backoff is armed
+# with no episode file), 6 h after the last one, or when more sessions wait than
+# the last one named. $STATE/dm-stale-429 holds "<episode_start> <sent_at> <waiting>".
+stale_dm_429_due() {
+    local key="$1" waiting="$2" f="$STATE/dm-stale-429" k="" at="" w=""
+    if [ -f "$f" ]; then read -r k at w < "$f" 2>/dev/null || true; fi
+    case "$at" in ''|*[!0-9]*) return 0 ;; esac
+    case "$w" in ''|*[!0-9]*) w=0 ;; esac
+    if [ "$k" != "$key" ]; then return 0; fi
+    if [ $(( NOW - at )) -ge 21600 ]; then return 0; fi
+    if [ "$waiting" -gt "$w" ]; then return 0; fi
+    return 1
+}
+
 # check_runaway <sid>: a marker paused 5+ times is marked stuck with one DM.
 # A marker whose resume binary is gone is retired instead (retire_missing_bin).
 # Returns 0 when the marker is stuck or retired and must be skipped.
@@ -434,15 +449,25 @@ if [ "$stale" -eq 1 ]; then
             sw_note=""
             [ -n "$SWITCH_AT" ] && sw_note="login switch detected at $(fmt_epoch "$SWITCH_AT"); "
             bo=$(_usage_fetch_backoff_read "$STATE/fetch-backoff"); bo_until=${bo% *}
+            send_it=1
+            ep_key=""
             if [ "$HELD" -gt 0 ]; then
                 advice="The Claude login is missing or rejected ($AUTH_DEAD), so $HELD login-switch resume(s) wait until a usage check succeeds. Run claude and sign in."
             elif [ "$NOW" -lt "$bo_until" ]; then
                 advice="Usage fetch is backing off after a 429 until $(fmt_epoch "$bo_until"); the cache refreshes on the first fetch after that."
+                ep_key=$(_usage_fetch_episode_read "$STATE/fetch-429-episode")
+                ep_key=${ep_key%% *}
+                stale_dm_429_due "$ep_key" "$waiting" || send_it=0
             else
                 advice="Run any interactive claude prompt to refresh the cache."
             fi
-            send_dm "usage-gate: ${sw_note}${reading}; $waiting session(s) waiting. $advice"
-            if [ "$DRY" -ne 1 ]; then printf '%s\n' "$NOW" > "$stale_at_f"; fi
+            if [ "$send_it" -eq 1 ]; then
+                send_dm "usage-gate: ${sw_note}${reading}; $waiting session(s) waiting. $advice"
+                if [ "$DRY" -ne 1 ]; then
+                    printf '%s\n' "$NOW" > "$stale_at_f"
+                    if [ -n "$ep_key" ]; then printf '%s %s %s\n' "$ep_key" "$NOW" "$waiting" > "$STATE/dm-stale-429"; fi
+                fi
+            fi
         fi
     fi
     exit 0

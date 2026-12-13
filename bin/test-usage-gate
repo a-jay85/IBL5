@@ -2944,6 +2944,88 @@ test_coord_stale_dm_dry_run() {
     out=$(run_coord --once --dry-run 2>&1)
     assert_contains stale_dm_dry:action "$out" "ACTION dm usage-gate: no usage reading;"
     assert_no_file stale_dm_dry:no-throttle-write "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-at"
+    assert_no_file stale_dm_dry:no-429-write "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429"
+}
+
+# stale429_setup: stale tick (no cache) with one marker and the fetch backoff armed.
+stale429_setup() {
+    coord_setup 97
+    rm -f "$IBL5_USAGE_GATE_STATE_DIR/cache.json"
+    seed_home ""
+    sw_marker "$SID_A" ""
+    printf '%s 1\n' "$(( $(date +%s) + 600 ))" > "$IBL5_USAGE_GATE_STATE_DIR/fetch-backoff"
+}
+
+# age_stale_at: stands in for 30 min passing since the last stale DM.
+age_stale_at() { printf '%s\n' "$(( $(date +%s) - 1801 ))" > "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-at"; }
+
+bo_dm_count() { grep -o 'backing off after a 429' "$T/dm.txt" 2>/dev/null | wc -l | tr -d ' '; }
+
+test_coord_stale_dm_429_once_per_episode() {
+    stale429_setup
+    seed_episode 600 60 3
+    run_coord --once >/dev/null 2>&1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_once:one-dm 1 "$(bo_dm_count)"
+    assert_eq stale429_once:key \
+        "$(awk '{print $1}' "$IBL5_USAGE_GATE_STATE_DIR/fetch-429-episode")" \
+        "$(awk '{print $1}' "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429")"
+}
+
+test_coord_stale_dm_429_waiting_rises() {
+    stale429_setup
+    seed_episode 600 60 3
+    run_coord --once >/dev/null 2>&1
+    sw_marker "$SID_B" ""
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_rises:second-dm 2 "$(bo_dm_count)"
+    assert_contains stale429_rises:count "$(dm_text)" "2 session(s) waiting"
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_rises:no-third-dm 2 "$(bo_dm_count)"
+}
+
+test_coord_stale_dm_429_new_episode() {
+    stale429_setup
+    seed_episode 600 60 3
+    run_coord --once >/dev/null 2>&1
+    seed_episode 300 30 1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_new_episode:two-dms 2 "$(bo_dm_count)"
+}
+
+test_coord_stale_dm_429_six_hour_reminder() {
+    stale429_setup
+    seed_episode 600 60 3
+    run_coord --once >/dev/null 2>&1
+    local f="$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429" k at w
+    read -r k at w < "$f"
+    printf '%s %s %s\n' "$k" "$(( $(date +%s) - 21000 ))" "$w" > "$f"
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_reminder:too-soon 1 "$(bo_dm_count)"
+    printf '%s %s %s\n' "$k" "$(( $(date +%s) - 21601 ))" "$w" > "$f"
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_reminder:sent 2 "$(bo_dm_count)"
+}
+
+test_coord_stale_dm_429_no_episode_file() {
+    stale429_setup
+    run_coord --once >/dev/null 2>&1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_no_episode:one-dm 1 "$(bo_dm_count)"
+    assert_eq stale429_no_episode:key 0 "$(awk '{print $1}' "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429")"
+}
+
+test_coord_stale_dm_cache_advice_keeps_1800() {
+    coord_setup 99
+    seed_home ""
+    seed_cache "$(( $(date +%s) - 400 ))" "$(usage_json 99)"
+    sw_marker "$SID_A" ""
+    run_coord --once >/dev/null 2>&1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale_dm_cache:two-dms 2 \
+        "$(grep -o 'Run any interactive claude prompt' "$T/dm.txt" | wc -l | tr -d ' ')"
+    assert_no_file stale_dm_cache:no-429-file "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429"
 }
 
 # ---------------------------------------------------------------- marker fingerprints

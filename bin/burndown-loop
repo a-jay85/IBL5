@@ -270,11 +270,17 @@ bl_lock_live_pid() {
     return 0
 }
 
-# bl_lock_stale <lockdir>: rc 0 when no live process holds $LOCK (bl_lock_live_pid empty). A
-# lock with no pid yet stays live until the claim grace passes.
+# bl_lock_stale <lockdir>: rc 0 when no live process holds the lock. A lock with no pid yet
+# stays live until the claim grace passes. Reads the pid once: a second read can see a pid
+# that a new starter wrote in between.
 bl_lock_stale() {
-    [ -z "$(bl_lock_live_pid)" ] || return 1
-    [ -n "$(cat "$1/pid" 2>/dev/null)" ] || ! claim_dir_fresh "$1"
+    local pid
+    pid=$(cat "$1/pid" 2>/dev/null || true)
+    case "$pid" in
+        '') ! claim_dir_fresh "$1" ;;
+        *[!0-9]*) return 0 ;;
+        *) ! kill -0 "$pid" 2>/dev/null ;;
+    esac
 }
 
 bl_lock_acquire() {

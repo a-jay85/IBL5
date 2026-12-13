@@ -639,6 +639,26 @@ test_lock_ownerless_aged_reclaimed() {
     done
 }
 
+# A new starter writes its pid right after the stale check reads the file. The check must judge
+# the value it read, not read again and call the live lock stale.
+test_lock_stale_pid_written_mid_check() {
+    new_env
+    mkdir -p "$STATE/lock"
+    local rc=0
+    (
+        LOCK="$STATE/lock"
+        eval "$(sed -n -e '/^bl_lock_live_pid()/,/^}/p' -e '/^bl_lock_stale()/,/^}/p' "$LOOP")"
+        cat() {
+            command cat "$@"
+            local r=$?
+            echo "$$" > "$LOCK/pid"
+            return "$r"
+        }
+        bl_lock_stale "$LOCK"
+    ) || rc=$?
+    assert_eq lock_stale_mid_check:live 1 "$rc"
+}
+
 # ---------------------------------------------------------------- batches
 
 test_batch_ran_then_exhausted() {

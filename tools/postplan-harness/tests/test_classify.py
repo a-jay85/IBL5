@@ -690,6 +690,16 @@ def test_span_ends_at_next_level2_heading_only():
     assert restore_manual_testing_section(edited, body) == (body, True)
 
 
+def test_span_skips_fenced_level2_lines():
+    body = ("```md\n## Manual Testing\n```\n\n## Manual Testing\n\n"
+            "- [x] **R1** — a\n\n~~~\n## rerun\n~~~\n\n- [ ] **R2** — b\n\n"
+            "## Files changed\n\nx\n")
+    start = body.index("## Manual Testing", body.index("```\n\n"))
+    assert _manual_testing_span(body) == (start, body.index("## Files changed"))
+    edited = body.replace("- [ ] **R2**", "- [x] **R2**")
+    assert restore_manual_testing_section(edited, body) == (body, True)
+
+
 # --- characterization: green before and after Phase 2 ------------------------
 
 def test_restore_drops_edit_plus_append_in_last_section():

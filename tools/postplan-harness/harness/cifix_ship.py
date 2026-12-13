@@ -12,7 +12,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from . import cifix, classify, gitutil, secret_scan
+from . import armable, cifix, classify, gitutil, secret_scan
 
 BUN_AUDIT_CHECK = "JS Dependency Audit (bun)"     # job name in .github/workflows/tests.yml
 META_CHECK_NAME = cifix.META_CHECK_NAME                   # job name in .github/workflows/pr-meta-checks.yml
@@ -130,6 +130,10 @@ def judge_proposal(current: str, proposed: str | None, *,
         return BodyVerdict("refuse", "plan-checks block change")
     manual = "## Manual Testing change"
     if len(_MANUAL_HEADING.findall(proposed)) != len(_MANUAL_HEADING.findall(current)):
+        return BodyVerdict("refuse", manual)
+    if armable._manual_section(proposed) != armable._manual_section(current):
+        # Every window the arming gate reads, fenced lines and later
+        # `## Manual Testing` sections included, must stay byte-identical.
         return BodyVerdict("refuse", manual)
     restored, _ = classify.restore_manual_testing_section(proposed, current)
     if restored != proposed:

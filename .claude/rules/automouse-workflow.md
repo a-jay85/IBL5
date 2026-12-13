@@ -128,7 +128,7 @@ Two optional line-1 fields, `stop_condition:` and `evidence:`, let a plan declar
 
 ## UI PRs cannot auto-merge
 
-PRs with a UI diff are gated by the required `human-signoff` check and **never** auto-merge unattended. They wait for a human to apply the `human-approved` label after inspection (ADR-0062). The label covers one diff: a changing push removes it, a clean rebase that leaves the diff unchanged keeps it (the fingerprint covers changed lines only). The `human-signoff` check keys on the changed paths (`bin/lib/ui-change-classifier.sh`). The title plays no part. A `feat:` PR with no UI path can merge without the label, and a UI diff under any title waits for it. `/post-plan` Phase 6.5 condition (8), `ui-review-floor`, reads the same classifier. Other PRs auto-merge, subject to the slim review seat and the required CI checks. Check `gh pr list` for UI PRs awaiting your label.
+A UI PR is gated by the required `human-signoff` check and never auto-merges unattended. It waits for a human to apply the `human-approved` label after inspection (ADR-0062). The check holds on a UI path, a gating VR gallery cell or a diff the classifier cannot judge, and never reads the title (`bin/lib/ui-change-classifier.sh`). A `feat:` PR with no UI path can merge without the label. The label covers one diff: a changing push removes it, a clean rebase that leaves the diff unchanged keeps it (the fingerprint covers changed lines only). Post-plan arms other PRs once the slim review seat, the /pr-review done marker and the outcome verdict allow it (ADR-0328, ADR-0332, ADR-0336). Check `gh pr list` for UI PRs awaiting your label.
 
 ## `depends_on:` hold gate
 

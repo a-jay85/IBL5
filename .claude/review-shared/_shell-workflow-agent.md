@@ -1,6 +1,6 @@
 ---
-description: Shared shell / GitHub Actions / agent-prose reviewer (Agent E) used by /post-plan Phase 4B and /pr-review Step 3.
-last_verified: 2026-11-16
+description: Shared shell / GitHub Actions / agent-prose reviewer (Agent E) used by /pr-review Step 3.
+last_verified: 2026-12-13
 ---
 
 # Agent E: Shell / Workflow / Agent-Prose Reviewer (Sonnet 5.5, `subagent_type: "sonnet-5-5"`, omit `model`)
@@ -40,7 +40,7 @@ severity: important|nit · pre-existing: yes|no · bug class: <kebab-case> · ot
 
 The field rules live in `_review-agents.md` § Per-finding fields. This file does not restate them.
 
-Findings are consumed unchanged by the Phase 4D scoring/filtering/posting pipeline. Therefore:
+Findings are consumed unchanged by the `/pr-review` scoring, filtering and posting steps. Therefore:
 
 - **No summary prose**, no preamble, no closing paragraph.
 - **No praise** and no "looks good" lines. An empty finding list is the correct output for a clean diff.
@@ -84,7 +84,7 @@ Findings are consumed unchanged by the Phase 4D scoring/filtering/posting pipeli
 
 **Flag pattern:** a **trailing `/` on the source directory** combined with a destination that names an existing remote directory. `scp -r dist/ host:/app/dist/` copies the *contents* of `dist` into the existing `/app/dist`, so files land one level shallower or deeper than intended; `scp -r dist host:/app/` creates `/app/dist` as intended. The failure is silent. scp exits 0 either way, and the only symptom is a wrong remote layout. Cross-reference `.claude/rules/scp-trailing-slash.md` for the full rule and the production incident it records.
 
-Live correct form to compare against: `.github/workflows/main.yml`, the "Deploy IBLbot dist to server" step (currently line 133). Its source is `ibl5/IBLbot/dist` (example) with **no** trailing slash, and its destination is `…:www/ibl5/IBLbot/`.
+Live correct form to compare against: `.github/workflows/main.yml`, the "Deploy IBLbot dist to server" step. Its source is `ibl5/IBLbot/dist` (example) with **no** trailing slash, and its destination is `…:www/ibl5/IBLbot/`.
 
 **Do not flag:**
 - `rsync` with an intentional trailing slash on the source **and** a destination that does not already contain a directory of that name. That is rsync's normal "sync contents into" idiom.
@@ -184,7 +184,7 @@ When flagging, **name what the assertion fails to exercise**, for example "asser
 
 ### Topic 10: GitHub Actions security
 
-**Trigger:** any added or modified file under `.github/workflows/`. This topic lives in Agent E, **not** Phase 4C: 4C skips on `! $HAS_PHP` and would never fire on a workflow-only PR.
+**Trigger:** any added or modified file under `.github/workflows/`. This topic lives in Agent E, **not** in the security agent, which is built around the PHP diff.
 
 **Flag pattern:**
 - `pull_request_target` combined with a checkout of the **PR head** (`ref: ${{ github.event.pull_request.head.sha }}` or `head.ref`). That runs untrusted fork code in a context that holds the base repo's secrets and a write token.

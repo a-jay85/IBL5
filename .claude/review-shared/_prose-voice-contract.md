@@ -1,6 +1,6 @@
 ---
 description: The written-voice contract for machine-authored merge-digest lines and PR-body prose — five rules, the sentence-tokenizing definition bin/check-digest-prose implements, and two annotated failure samples.
-last_verified: 2026-12-07
+last_verified: 2026-12-13
 ---
 
 # Prose Voice Contract
@@ -9,12 +9,12 @@ last_verified: 2026-12-07
 
 This contract governs **machine-authored prose** in two places:
 
-- The four `### Merge digest` label lines authored by the retired Phase 6 reviewer def.
-- The PR-body prose the `/post-plan` orchestrator composes per `.claude/skills/post-plan/SKILL.md`: the `## Scope` why-paragraph, `**Scope expansion:**`, and `## Why this PR exists`.
+- The `### Merge digest` label lines written by the slim review seat (`.claude/agents/pr-slim-reviewer.md`). The harness writes the Machine-authored fixes row itself.
+- PR-body prose a model writes, such as `## Why this PR exists`.
 
-It is **read on demand**, never auto-attached. Both callers carry an explicit `Read` instruction pointing here.
+It is **read on demand**. Nothing attaches it automatically. `.claude/agents/pr-slim-reviewer.md` and `.claude/review-shared/_plan-fidelity-review.md` point here. The harness prompt that writes PR-body prose does not load it.
 
-It **adds nothing to the digest's structural contract**. The digest stays exactly four lines, one per label, labels unchanged, no blank lines between them. That structure is owned by the retired Phase 6 reviewer def and `.claude/review-shared/scripts/digest.sh`; this file governs only how the sentence reads, never how many lines there are.
+It **adds nothing to the digest's structural contract**. The digest keeps one line per label, labels unchanged, no blank lines between them. `.claude/agents/pr-slim-reviewer.md` and the harness own that structure; this file governs only how the sentence reads, never how many lines there are.
 
 **Why sentence length matters here.** `bin/digest-dm-build` truncates `**Watch:**` at `WATCH_MAX=650` characters and `**What changed:**` at `WHAT_MAX=1000` characters for the Discord DM. A long sentence's tail can be the part that vanishes. <!-- slop-ok -->
 
@@ -24,7 +24,7 @@ It **adds nothing to the digest's structural contract**. The digest stays exactl
 
 **Max 25 words per sentence. Break at the clause boundary.** <!-- slop-ok -->
 
-The break is at a clause boundary, so two short sentences replace one long one. Two unrelated things to watch get one sentence each. This restates, and must not contradict, the existing agent-def clause "never join them with a semicolon". <!-- slop-ok -->
+The break is at a clause boundary, so two short sentences replace one long one. Two unrelated things to watch get one sentence each. <!-- slop-ok -->
 
 Rule 1 is the primary constraint. Rules 2–5 are the most reliable ways to satisfy it. <!-- slop-ok -->
 

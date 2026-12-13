@@ -254,10 +254,9 @@ step 3.
    pass**. A degraded run lands on disk, and the finish DM prints the
    `bin/automouse/queue <path>` command to queue it after a fix.
 
-   Queuing is safe because `/post-plan` always opens the PR, Phase 6.5's arming
-   conditions only ever *hold*, and a UI diff stays held by the `human-signoff`
-   required check regardless. A wrong queue call costs a PR you
-   read at review time.
+   Post-plan always opens the PR for a queued plan. It holds the PR on an important review
+   finding or a behavior diff with no `works` outcome verdict (ADR-0328, ADR-0336), and the
+   required `human-signoff` check holds a UI diff. A wrong queue call can end in a merged PR.
 
    Because the plan will be *executed*, not skimmed: Step 4.5's fork pre-resolution and
    the Step-3 tier directive are what stand between this block and a wrong PR.

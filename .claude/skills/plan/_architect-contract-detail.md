@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand detail for _architect-contract.md — incident callbacks, counter-examples, procedure elaboration, and taxonomy rationale moved from the rules spine. The plan-architect never reads it; load only when editing the contract.
-last_verified: 2026-12-07
+last_verified: 2026-12-13
 ---
 
 Read-on-demand companion to `_architect-contract.md` (the plan-architect's output contract). This file holds the incident callbacks, counter-examples, procedure elaboration, and extended rationale for each operative rule in the spine. The plan-architect never reads it — the spine's pointer lines name the specific section to open when editing the contract.
@@ -145,7 +145,7 @@ Findings live as GitHub Issues in `a-jay85/IBL5-backlog` (ADR-0121). A plan reco
 
 The earlier contract asked for an impl-time close step. It closed the issue when implementation finished, before review or merge, so an abandoned or reverted PR left a closed issue for unshipped work. A `Closes a-jay85/IBL5-backlog#N` line in the PR body closes the issue only when the PR merges into `master`. A stacked PR keeps its lines as written: GitHub retargets it to `master` when its parent merges, and the keywords fire on its own merge.
 
-Both post-plan engines read the section. The harness parses it with `parse_backlog_issues` in `tools/postplan-harness/harness/planfile.py` and rewrites the body with `normalize_backlog_closes` in `tools/postplan-harness/harness/classify.py`. The skill fallback runs the same two functions through the snippet in `.claude/skills/post-plan/_pr-body-claims.md`. The normalizer strips any closing keyword the PR-copy model writes in front of a `refs` issue, so `refs` is safe for partial work.
+The harness reads the section. It parses it with `parse_backlog_issues` in `tools/postplan-harness/harness/planfile.py` and rewrites the body with `normalize_backlog_closes` in `tools/postplan-harness/harness/classify.py`. The normalizer strips any closing keyword the PR-copy model writes in front of a `refs` issue, so `refs` is safe for partial work.
 
 Resolve the Issue number while authoring (`bin/backlog search "<term>"`) and write the full repo path. A bare `#N` points at IBL5's own issue N, and gate `[U]` rejects it.
 

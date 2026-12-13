@@ -1,6 +1,6 @@
 ---
 description: A PR whose diff touches production module code must justify that scope expansion in the PR body — lazy-loaded on rule-doc edits; governs PR authorship.
-last_verified: 2026-12-08
+last_verified: 2026-12-13
 paths: ".claude/rules/*.md"
 ---
 
@@ -44,6 +44,5 @@ This rule governs the **claim in the PR body**, not whether the module change is
 that is `/pr-review`'s job. A deliberate, justified production change in a `chore:` PR is
 fine; an unjustified one is the violation.
 
-The `/post-plan` Phase 2 check added in Phase 3 is a **prompt**, not a blocker — it surfaces
-the requirement without failing the run. Enforcement is the reviewer's gate: a PR body
+No automated check asks for this. Enforcement is the reviewer's gate: a PR body
 without justification for a visible `ibl5/modules/` diff is a request-for-change.

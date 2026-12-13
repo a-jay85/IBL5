@@ -218,7 +218,7 @@ The plan must have:
 - A clear title (first # heading)
 - Actionable implementation steps — not just analysis questions or vague goals
 
-Scope, and a job that runs for hours, are NEVER grounds to skip. Large file counts, multi-module cascades, migrations, ADRs, doc updates, and visual verification are all in-bounds — attempt the full plan. If you run out of session budget, commit and push what you have; the post-plan agent will open a draft PR. (A `bin/long-job` still running is different: stop with no handoff, as Your Time Budget says.)
+Scope, and a job that runs for hours, are NEVER grounds to skip. Large file counts, multi-module cascades, migrations, ADRs, doc updates, and visual verification are all in-bounds — attempt the full plan. If you run short of session budget, commit and push what you have and write the handoff file. (A `bin/long-job` still running is different: stop with no handoff, as Your Time Budget says.)
 
 Skip ONLY when the plan is genuinely ambiguous: unclear requirements, missing external context, or you cannot determine what specific code changes to make. In that case:
 1. Dispose the plan with `bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (no `--staleness`: an ambiguity skip must not be auto-requeued). Never `mv` the queue entry yourself; the queue filename carries run-order state.

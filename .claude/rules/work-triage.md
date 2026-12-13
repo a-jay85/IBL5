@@ -1,6 +1,6 @@
 ---
 description: Ad-hoc vs. /plan triage, the safety mirror, and edit routing.
-last_verified: 2026-12-06
+last_verified: 2026-12-13
 ---
 
 # Work Triage Rule
@@ -39,9 +39,9 @@ then prefer `/plan` to design the defense and its check up front. What counts, a
 - **Design resolved.** You could write the full recipe now (files, exact changes, order). No edit re-opens a judgment call.
 - **Machine-verifiable.** A test/linter/script exists (or ships with the chunk) that fails on a wrong edit.
 
-**Inline-edit trial until 2026-11-23.** When both hold and the chunk touches **under 5 distinct files**, Opus edits inline and runs its check. At 5+ files, hand off by default to **one** Sonnet sub-agent without asking. State the routing call in one line. Packet format, review command, and limits: `work-triage-inline-trial.md`.
+When both hold, **hand off by default**, without pausing for permission. State the routing call in one line, then spawn **one** Sonnet sub-agent with the full recipe. Design, the routing call, and the final diff review stay on Opus.
 
-One sweep, one agent. Independent chunks get one agent each, in one message. A chunk of 5+ files stays inline only when **entangled** with the design or **trivial** (`work-triage-detail.md` § Inline vs. delegated).
+One sweep, one agent. Independent chunks get one agent each, in one message. Opus stays inline only when the edits are **entangled** with the design or the chunk is **trivial**, at any file count (`work-triage-detail.md` § Inline vs. delegated).
 
 ### Hook-enforced routing
 

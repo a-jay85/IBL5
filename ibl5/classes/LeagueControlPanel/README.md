@@ -32,20 +32,20 @@ Admin control panel for managing league settings, season phases, and system-wide
 | `set_allow_waivers` | Toggle waiver moves (Yes/No) |
 | `set_show_draft_link` | Toggle draft link visibility and module (On/Off) |
 | `toggle_fa_notifications` | Toggle free agency Discord notifications (On/Off) |
-| `set_sim_recap_posting` | Toggle sim recap Discord posting (On/Off) |
+| `set_sim_recap_posting` | Toggle sim recap Discord posting |
 | `activate_trivia` | Hide Player and Season Leaders modules for trivia |
 | `deactivate_trivia` | Restore Player and Season Leaders modules |
-| `delete_draft_placeholders` | Delete draft placeholder players from `ibl_plr` |
-| `delete_outdated_buyouts_cash` | Delete outdated buyout and cash considerations |
+| `delete_draft_placeholders` | Delete draft placeholder rows from `ibl_plr` |
+| `delete_outdated_buyouts_cash` | Delete outdated buyout and cash consideration rows from `ibl_cash_considerations` |
 | `reset_contract_extensions` | Reset all teams' extension flags |
 | `reset_mles_lles` | Reset all teams' MLE and LLE flags |
 | `reset_asg_voting` | Clear All-Star voting and re-enable |
 | `reset_eoy_voting` | Clear End of Year voting and re-enable |
 | `set_waivers_to_free_agents` | Move waived players to Free Agents, reset Bird years |
 | `set_fa_factors_pfw` | Update Play For Winner demand factors from standings |
-| `update_tradition` | Recompute free agency tradition factors from the last 5 complete seasons |
-| `generate_awards` | Generate season awards (Playoffs or Draft phase only) |
-| `set_finals_mvp` | Record the IBL Finals MVP for the current season |
+| `update_tradition` | Recompute each team's free agency tradition factors from the last 5 complete seasons |
+| `generate_awards` | Generate season awards from `Leaders.htm` (Playoffs or Draft phase only) |
+| `set_finals_mvp` | Set the IBL Finals MVP for the current season |
 
 ## Tests
 

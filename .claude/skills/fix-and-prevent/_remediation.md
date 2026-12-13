@@ -79,7 +79,7 @@ Pick exactly one layer from this table. Every layer exists today, and the last c
 |---|---|---|
 | `pre-commit` | the local commit hook | `bin/pre-commit-hook` |
 | `plan-gates` | the plan-time gates `/plan` Step 4 runs | `bin/check-plan` |
-| `phase-4-review` | the post-plan harness review: Agent A, Agent D, and the security agent | `tools/postplan-harness/harness/review.py`, `.claude/review-shared/_review-agents.md`, `.claude/review-shared/_security-agents.md` |
+| `phase-4-review` | the review agent prompts: the harness slim seat, `/pr-review` and `/security-audit` | `.claude/agents/pr-slim-reviewer.md`, `.claude/review-shared/_review-agents.md`, `.claude/review-shared/_security-agents.md` |
 | `ci-tests` | the `Tests and Analysis` CI job and the jobs it rolls up | `.github/workflows/tests.yml` |
 | `ci-e2e` | the `E2E Tests` and `Visual Regression` CI jobs | `.github/workflows/e2e-tests.yml` |
 | `ci-mutation` | the `Infection PHP (per-PR diff)` CI job | `.github/workflows/mutation-pr.yml` |

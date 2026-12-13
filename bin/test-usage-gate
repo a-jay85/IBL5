@@ -2853,6 +2853,63 @@ test_coord_stale_dm_dry_run() {
 
 # ---------------------------------------------------------------- marker fingerprints
 
+test_marker_zone_reset_window_carried_by_write() {
+    new_env
+    seed_home uuid-A
+    local rbin="$T/resume.sh" f
+    printf '#!/bin/sh\n' > "$rbin"; chmod +x "$rbin"
+    f="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572799"
+    elig_run tokA "usage_marker_reset_runaway $SID_A '' '' 1796572800"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572801"
+    assert_eq marker_zrw_write:kept 1796572800 "$(jq -r '.zone_reset_window' "$f")"
+    assert_eq marker_zrw_write:count 0 "$(jq -r '.resume_count' "$f")"
+}
+
+test_marker_zone_reset_window_carried_by_clear() {
+    new_env
+    seed_home uuid-A
+    local rbin="$T/resume.sh" f
+    printf '#!/bin/sh\n' > "$rbin"; chmod +x "$rbin"
+    f="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572799"
+    elig_run tokA "usage_marker_reset_runaway $SID_A '' '' 1796572800"
+    elig_run tokA "usage_marker_clear $SID_A"
+    assert_eq marker_zrw_clear:saved 1796572800 "$(cat "$IBL5_USAGE_GATE_STATE_DIR/cleared/$SID_A.zrw" 2>/dev/null)"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572801"
+    assert_eq marker_zrw_clear:restored 1796572800 "$(jq -r '.zone_reset_window' "$f")"
+}
+
+test_marker_zone_reset_window_absent_stays_absent() {
+    new_env
+    seed_home uuid-A
+    local rbin="$T/resume.sh" f z
+    printf '#!/bin/sh\n' > "$rbin"; chmod +x "$rbin"
+    f="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    z="$IBL5_USAGE_GATE_STATE_DIR/cleared/$SID_A.zrw"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572799"
+    assert_eq marker_zrw_absent:no-key false "$(jq 'has("zone_reset_window")' "$f")"
+    mkdir -p "$IBL5_USAGE_GATE_STATE_DIR/cleared"
+    printf '1796572800\n' > "$z"
+    elig_run tokA "usage_marker_clear $SID_A"
+    assert_no_file marker_zrw_absent:stale-dropped "$z"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572801"
+    assert_eq marker_zrw_absent:still-no-key false "$(jq 'has("zone_reset_window")' "$f")"
+}
+
+# Near-miss input: the last two characters are the letter O.
+test_marker_zone_reset_window_garbled_ignored() {
+    new_env
+    seed_home uuid-A
+    local rbin="$T/resume.sh" f
+    printf '#!/bin/sh\n' > "$rbin"; chmod +x "$rbin"
+    f="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    mkdir -p "$IBL5_USAGE_GATE_STATE_DIR/cleared"
+    printf '17965728OO\n' > "$IBL5_USAGE_GATE_STATE_DIR/cleared/$SID_A.zrw"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572799"
+    assert_eq marker_zrw_garbled:no-key false "$(jq 'has("zone_reset_window")' "$f")"
+}
+
 test_marker_records_cred_fp() {
     new_env
     seed_home uuid-A

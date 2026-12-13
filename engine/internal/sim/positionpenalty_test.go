@@ -30,7 +30,7 @@ func TestPositionPenalty_WorkedExamples(t *testing.T) {
 	}
 }
 
-// --- matrix #10: boundary — base at minutes 0 & 48, floor at 1 -------------
+// --- matrix #10: boundary — base at minutes 0 & 48, raw zero ratings -------
 
 func TestPenaltyBase_Bounds(t *testing.T) {
 	if got := penaltyBase(0); got != 1.0 {
@@ -44,12 +44,24 @@ func TestPenaltyBase_Bounds(t *testing.T) {
 	}
 }
 
-func TestPositionPenalty_FloorAt1(t *testing.T) {
-	// Zero ratings are floored to 1 before the penalty math (no NaN/zero-div).
-	p := oc(slotPG, bundle.Player{OO: 0, DriveOff: 0, PO: 0, DCMinutes: 24})
-	got := positionPenalty(p)
-	if math.IsNaN(got) || math.IsInf(got, 0) {
-		t.Fatalf("penalty = %v, want finite", got)
+func TestPositionPenalty_RawZeroRatings(t *testing.T) {
+	// Zero ratings enter the penalty as 0. PG at 24 minutes expects
+	// OO 1.25, DO 5, PO 5.
+	cases := []struct {
+		name       string
+		oo, do, po int
+		want       float64
+	}{
+		{"all zero takes the zero-sum guard", 0, 0, 0, 0},
+		{"OO zero", 0, 7, 9, 50.0 / 16.0},
+		{"DriveOff zero", 3, 0, 9, 41.25 / 12.0},
+		{"PO zero", 3, 9, 0, 41.25 / 12.0},
+	}
+	for _, c := range cases {
+		p := oc(slotPG, bundle.Player{OO: c.oo, DriveOff: c.do, PO: c.po, DCMinutes: 24})
+		if got := positionPenalty(p); !(math.Abs(got-c.want) <= 1e-9) {
+			t.Errorf("%s: penalty = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

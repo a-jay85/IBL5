@@ -1907,6 +1907,14 @@ case_port_local_missing_fields_absent_or_garbled_is_empty() {
     printf '%s\n' '!!!' 'not a path' 'in.' > "$S/fix/missing-fields"
     run_port_full
     h_eq "garbled file gives []" '[]' "$(jq -c .missing_capture_fields "$R")"
+    # Control: widen the key-path filter in the scratch copy to select(test(".")). The same
+    # garbled lines then get through, so the [] above comes from that filter.
+    port_sandbox port_mf_widened
+    R="$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json"
+    sed 's/select(test("^[^"]*"))/select(test("."))/' "$REPO/bin/jsb-port-local" > "$S/root/bin/jsb-port-local"
+    printf '%s\n' '!!!' 'not a path' 'in.' > "$S/fix/missing-fields"
+    run_port_full
+    h_eq "widened filter lets the garbled lines through" '["!!!","not a path"]' "$(jq -c .missing_capture_fields "$R")"
 }
 
 case_port_local_prompt_names_missing_fields_file() {

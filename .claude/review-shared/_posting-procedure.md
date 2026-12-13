@@ -1,6 +1,6 @@
 ---
 description: Shared posting procedure — re-check eligibility, the never-hand-write rule, dispositioning open threads, remediating trusted threads, and link format rules — used by /pr-review and /security-audit.
-last_verified: 2026-12-03
+last_verified: 2026-12-12
 ---
 
 # Review Posting Procedure (shared)
@@ -46,7 +46,7 @@ resolve_review_finding "$PR_NUMBER" <COMMENT_ID> "Fixed in <sha> — <what chang
 
 The same call applies when declining a finding — the body says why, and the thread still closes. A finding is dispositioned when it is fixed *or* explicitly declined; silence is not a disposition.
 
-Threads whose first comment carries `<!-- label: nit -->` or `<!-- label: pre-existing -->` never hold condition (11) and are left open; do not resolve them to clear a hold, since there is none.
+`post_review_findings` opens an inline thread only for an `important` finding on a diff line. It posts every `nit` and `pre-existing` finding in the one plain PR comment with its `path:line`, so those findings leave no thread for conversation resolution to block on. Threads from older runs still carry their label, and condition (11) still skips them. Post-plan Phase 4.5/4.5b and `bin/finding-class-scan` read review threads only, so neither one picks up a `/pr-review` nit posted in the plain comment.
 
 ## Remediating trusted threads
 

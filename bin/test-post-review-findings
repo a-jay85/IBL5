@@ -926,7 +926,8 @@ assert_jq "case36b: one inline thread" '.comments | length == 1' "$REVIEW_OUT"
 assert_contains "case36b: context-line pre-existing keeps label in comment" "$COMMENT_OUT" "<!-- label: pre-existing -->"
 assert_contains "case36b: context-line anchor" "$COMMENT_OUT" "classes/Foo.php:10"
 
-# case 37: nit cap keeps the five highest-scored nits, never an important
+# case 37: nit cap keeps the five highest-scored nits, never an important.
+# A cap slice widened to .[:99] would keep 61 and 62.
 reset_outputs
 f37="$BASE_TMP/f37.json"
 jq -n '[range(61;68) | {path:"classes/Foo.php",line:12,body:("nit " + tostring),score:.,label:"nit"}]
@@ -1013,7 +1014,8 @@ assert_jq "NP2: envelope counts inline only" '.body | contains("Found 1 issue(s)
 assert_contains "NP2: nit in plain comment" "$COMMENT_OUT" "<!-- label: nit -->"
 assert_not_contains "NP2: important not repeated in comment" "$COMMENT_OUT" "<!-- label: important -->"
 
-# NP5: a 40-char uppercase head is not a head
+# NP5: a 40-char uppercase head is not a head. A guard loosened to
+# ^[0-9a-fA-F]+$ would write the line here.
 reset_outputs
 fnp5="$BASE_TMP/fnp5.json"
 printf '[{"path":"classes/Foo.php","line":12,"body":"n","score":70,"label":"nit"}]' > "$fnp5"

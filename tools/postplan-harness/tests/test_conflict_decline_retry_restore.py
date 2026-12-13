@@ -121,6 +121,37 @@ def _make_two_block_repo():
     return d, pre_sha
 
 
+def _make_two_file_conflict_repo(tmp_path):
+    """Temp repo stopped mid-rebase: a.txt and b.txt both-modified, c.txt modify/delete.
+
+    Also leaves an untracked scratch/keep.txt behind. Returns (d, pre_sha)."""
+    d = _init_repo()
+    for name in ("a", "b", "c"):
+        _write(d, f"{name}.txt", f"base {name}\n")
+    _commit_all(d, "base")
+
+    _sh(d, "checkout", "-b", "feature")
+    for name in ("a", "b", "c"):
+        _write(d, f"{name}.txt", f"branch {name}\n")
+    _commit_all(d, "feature: change all three")
+
+    _sh(d, "checkout", "master")
+    _write(d, "a.txt", "master a\n")
+    _write(d, "b.txt", "master b\n")
+    _sh(d, "rm", "-q", "c.txt")
+    _commit_all(d, "master change")
+
+    _sh(d, "checkout", "feature")
+    pre_sha = _sh(d, "rev-parse", "HEAD").stdout.strip()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    subprocess.run(["git", "-C", d, "rebase", "master"],
+                   capture_output=True, text=True, env=env)  # expected rc!=0
+    os.makedirs(os.path.join(d, "scratch"))
+    _write(d, "scratch/keep.txt", "keep\n")
+    return d, pre_sha
+
+
 def _make_modify_delete_repo():
     """Branch modifies f.txt, master deletes it. Returns (d, pre_sha) mid-rebase."""
     d = _init_repo()
@@ -437,3 +468,37 @@ def test_no_decline_retry_when_retries_exhausted(two_block):
     assert not result.success
     assert result.reason.startswith("resolver declined: f.txt")
     assert llm.models == ["sonnet"]
+
+
+# ── Edits to other paths are refused ─────────────────────────────────────────
+
+@pytest.fixture
+def two_file(tmp_path):
+    d, pre_sha = _make_two_file_conflict_repo(tmp_path)
+    key = "t2244-" + os.path.basename(d)
+    try:
+        yield d, pre_sha, key
+    finally:
+        _cleanup(d, key)
+
+
+def _resolve_in(llm, d, pre_sha, key, *, path="a.txt", stages=frozenset({1, 2, 3})):
+    return resolve_one(
+        llm, _live_run(d), worktree=d, key=key, path=path, stages=stages,
+        branch_stage=3, master_sha="master", pre_sha=pre_sha,
+    )
+
+
+def _stages_of(d, path):
+    return _unmerged_stages(_sh(d, "ls-files", "-u", "-z", "--", path).stdout, path)
+
+
+def test_resolve_one_keeps_untouched_conflicted_sibling(two_file):
+    d, pre_sha, key = two_file
+    sibling = os.path.join(d, "b.txt")
+    untracked = os.path.join(d, "scratch/keep.txt")
+    before = (_read_bytes(sibling), _read_bytes(untracked))
+    llm = _ScriptedLlm([(lambda cwd: _write(cwd, "a.txt", "merged a\n"), "RESOLVED")])
+    assert _resolve_in(llm, d, pre_sha, key) == (True, "")
+    assert (_read_bytes(sibling), _read_bytes(untracked)) == before
+    assert _stages_of(d, "b.txt") == frozenset({1, 2, 3})

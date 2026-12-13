@@ -497,6 +497,10 @@ def _stages_of(d, path):
 
 
 def test_resolve_one_keeps_untouched_conflicted_sibling(two_file):
+    """Conflicted siblings and untracked files left alone cause no refusal.
+
+    `paths.discard(path)` drops the target from the other-path snapshot. With
+    `paths.discard(None)` the target's own edit is refused and this test fails."""
     d, pre_sha, key = two_file
     sibling = os.path.join(d, "b.txt")
     untracked = os.path.join(d, "scratch/keep.txt")

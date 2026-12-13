@@ -110,6 +110,30 @@ def test_grow_refuses_corpus_that_fails_validate(tmp_path):
         _grow(r, _vcorpus([_bug(r), broken]), [_pair(r, 1)])
 
 
+def test_grow_skips_date_only_fix(tmp_path):
+    r = _mk_repo(tmp_path)
+    path = "ibl5/docs/N.md"
+    intro = _commit(r["root"], "docs: add note (#101)", NOW - 20 * DAY,
+                    {path: "---\nlast_verified: 2026-01-01\n---\nbody\n"})
+    fix = _commit(r["root"], "fix: bump date (#201)", NOW - 10 * DAY,
+                  {path: "---\nlast_verified: 2026-02-02\n---\nbody\n"})
+    corpus = _vcorpus([_bug(r)])
+    new, report = _grow(r, corpus, [_candidate(101, intro, 201, fix, path, 2, 2)])
+    assert new["cases"] == corpus["cases"]
+    assert report["skipped"][0]["reason"] == "only a last_verified date line"
+
+
+def test_grow_trims_date_line_from_a_wider_range(tmp_path):
+    r = _mk_repo(tmp_path)
+    path = "ibl5/docs/N.md"
+    intro = _commit(r["root"], "docs: add note (#101)", NOW - 20 * DAY,
+                    {path: "---\nlast_verified: 2026-01-01\n---\nwrong\n"})
+    fix = _commit(r["root"], "fix: correct note (#201)", NOW - 10 * DAY,
+                  {path: "---\nlast_verified: 2026-02-02\n---\nright\n"})
+    _, report = _grow(r, _vcorpus([_bug(r)]), [_candidate(101, intro, 201, fix, path, 2, 4)])
+    assert report["added"][0]["expected"] == [{"path": path, "start": 3, "end": 4}]
+
+
 def test_grow_skips_clean_case_commit(tmp_path):
     r = _mk_repo(tmp_path)
     candidate = _pair(r, 1)

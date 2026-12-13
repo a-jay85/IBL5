@@ -270,11 +270,15 @@ bl_lock_live_pid() {
     return 0
 }
 
-# bl_lock_stale <lockdir>: rc 0 when no live process holds $LOCK (bl_lock_live_pid empty).
-bl_lock_stale() { [ -z "$(bl_lock_live_pid)" ]; }
+# bl_lock_stale <lockdir>: rc 0 when no live process holds $LOCK (bl_lock_live_pid empty). A
+# lock with no pid yet stays live until the claim grace passes.
+bl_lock_stale() {
+    [ -z "$(bl_lock_live_pid)" ] || return 1
+    [ -n "$(cat "$1/pid" 2>/dev/null)" ] || ! claim_dir_fresh "$1"
+}
 
 bl_lock_acquire() {
-    local pid
+    local pid old
     mkdir -p "$STATE"
     if ! { mkdir "$LOCK" 2>/dev/null && claim_file "$LOCK/pid" printf '%s\n' "$$"; }; then
         pid=$(bl_lock_live_pid)
@@ -282,9 +286,10 @@ bl_lock_acquire() {
             echo "burndown-loop: already running (pid $pid)" >&2
             exit 4
         fi
-        bl_log "reclaimed stale lock pid=$(cat "$LOCK/pid" 2>/dev/null || echo none)"
+        old=$(cat "$LOCK/pid" 2>/dev/null || true)
         claim_reclaim "$LOCK" pid bl_lock_stale printf '%s\n' "$$" \
             || { echo "burndown-loop: already running" >&2; exit 4; }
+        bl_log "reclaimed stale lock pid=${old:-none}"
     fi
     trap bl_cleanup EXIT
 }

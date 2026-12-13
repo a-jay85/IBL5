@@ -781,6 +781,14 @@ jobs:
         run: |
           bin/test-check-relative-path-used-after-cd
           bin/check-relative-path-used-after-cd
+      # prompt-hardcoded-main-checkout: a prompt or skill that tells the agent to cd into
+      # the main checkout root fails from a worktree, because bash-guard Check 15 denies a
+      # persisting cd there (backlog#1722). The harness runs first in the same step.
+      - name: Check prompts never cd into the main checkout
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-prompt-hardcoded-main-checkout
+          bin/check-prompt-hardcoded-main-checkout
       # lsof-usage: lsof table output prints a COMMAND PID header line, so an
       # inverted filter (grep -v, grep -qv, awk '!/re/') always sees a line and a
       # port guard fires on any listener (backlog#1631, PR 1950). The harness

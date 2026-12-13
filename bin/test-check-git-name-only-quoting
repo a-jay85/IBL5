@@ -37,6 +37,8 @@ CASES=(
     since_stacked_base
     since_quoted_filename
     since_rename_reports_old_sites
+    since_rename_with_new_unsafe_line
+    since_move_out_of_excluded_path
     python_shebang_no_ext
     since_test_paths_excluded
     usage_errors
@@ -431,6 +433,40 @@ case_since_stacked_base() {
     in_dir "$d" --stats --since=parent
     want_rc 1
     want_out "bin/k.sh:4:"
+}
+
+case_since_rename_with_new_unsafe_line() {
+    local d
+    d="$(casedir since_rename_with_new_unsafe_line)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'echo b' 'echo c' 'echo d' 'git ls-files | sort' >"$d/bin/old.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo z' >"$d/bin/z.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/old.sh bin/new.sh
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/new.sh"
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/z.sh"
+    commit_all "$d" rename-edit
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/new.sh:7:" "bin/z.sh:3:"
+}
+
+case_since_move_out_of_excluded_path() {
+    local d
+    d="$(casedir since_move_out_of_excluded_path)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' 'echo a' 'echo b' >"$d/bin/test-x.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/test-x.sh bin/x.sh
+    commit_all "$d" move
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/x.sh:2:"
+    want_err "hits=1"
 }
 
 # Known gap: the wrapper diffs a renamed file by its new path only, so git

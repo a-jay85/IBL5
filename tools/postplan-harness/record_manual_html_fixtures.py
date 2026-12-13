@@ -2,7 +2,7 @@
 """Re-record the Manual Testing render fixtures.
 
 Deletes tests/fixtures/manual_html/*.html, then runs the harness suite and the
-three shell harnesses with IBL5_MANUAL_HTML_RECORD set, so every body they
+shell harnesses and PrArmableLibCliTest with IBL5_MANUAL_HTML_RECORD set, so every body they
 classify is rendered once through `gh api markdown` and saved under its
 sha256. Prints the fixture count. Exits non-zero when any suite fails.
 """
@@ -25,6 +25,8 @@ SUITES = [
     ([str(REPO / "bin" / "test-check-pr-manual-testing")], REPO),
     ([str(REPO / "bin" / "test-postplan-arm-conditions")], REPO),
     ([str(REPO / "bin" / "test-pr-triage")], REPO),
+    ([str(REPO / "bin" / "test-gate-backtest")], REPO),
+    (["vendor/bin/phpunit", "tests/Cli/PrArmableLibCliTest.php"], REPO / "ibl5"),
 ]
 
 

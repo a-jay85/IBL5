@@ -668,6 +668,113 @@ help_out="$("$CHECK" --help)"
 grep -qF -- "untrusted github.* event fields" <<< "$help_out" \
   || h_fail "--help names the deny-list" "got: $help_out"
 
+# --- 2212 helpers
+# Escaped ${{ openers (backlog#2212). c2212 writes a workflow and checks the exit.
+c2212() { run_case "2212 $1" "$2" "$(write_wf "$H2212$3")"; }
+# said2212 <name> <text>  -> the last run must have printed <text>.
+said2212() {
+  case "$out" in
+    *"$2"*) h_pass "$1" ;;
+    *) h_fail "$1" "output lacks: $2" ;;
+  esac
+}
+# --- 2212 cases
+CR=$'\r'
+H2212='name: t
+on: [workflow_call]
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:'
+c2212 b-x24 1 '
+      - run: "echo \x24{{ github.head_ref }}"'
+said2212 "2212 escape message" 'YAML escape for $ or {'
+c2212 b-u0024 1 '
+      - run: "echo \u0024{{ github.head_ref }}"'
+c2212 b-U00000024 1 '
+      - run: "echo \U00000024{{ github.head_ref }}"'
+c2212 b-x7b 1 '
+      - run: "echo $\x7B{ github.head_ref }}"'
+c2212 b-u007b 1 '
+      - run: "echo $\u007b{ github.head_ref }}"'
+c2212 b-U0000007b 1 '
+      - run: "echo $\U0000007B{ github.head_ref }}"'
+c2212 b-linebreak 1 '
+      - run: "echo $\
+          {{ github.head_ref }}"'
+said2212 "2212 line-break message" 'joins the next line with no space'
+c2212 b-linebreak-brace 1 '
+      - run: "echo ${\
+          { github.head_ref }}"'
+c2212 b-linebreak-crlf 1 '
+      - run: "echo $\'"$CR"'
+          {{ github.head_ref }}"'
+c2212 b-linebreak-lonecr 1 '
+      - run: "echo $\'"$CR"'          {{ github.head_ref }}"'
+c2212 b-contline 1 '
+      - run: "echo
+          \x24{{ github.head_ref }}"'
+c2212 b-nextline 1 '
+      - run:
+          "echo \x24{{ github.head_ref }}"'
+c2212 b-flow-x24 1 ' [{run: "echo \x24{{ github.head_ref }}"}]'
+# Decoys: text that looks like an open run: quote must not switch the rule off.
+c2212 b-decoy-block-scalar 1 '
+      - env:
+          X: |
+            run: "
+      - run: "echo $\
+          {{ github.head_ref }}"'
+c2212 b-decoy-comment 1 '
+      # {run: "
+      - run: "echo $\
+          {{ github.head_ref }}"'
+c2212 b-decoy-sq-comment 1 '
+      # {run: '\''
+      - run: "echo $\
+          {{ github.head_ref }}"'
+c2212 b-decoy-trailing-comment 1 '
+      - uses: a/b # {run: "
+      - run: "echo $\
+          {{ github.head_ref }}"'
+c2212 b-decoy-name 1 '
+      - name: '\''a, run: "'\''
+        run: "echo $\
+          {{ github.head_ref }}"'
+c2212 c-escaped-closer 1 '
+      - run: "echo ${{ github.sha \x7d\x7d"'
+c2212 s-block-printf 1 '
+      - run: |
+          printf "\x7b\x24"'
+c2212 n-dq-double-backslash 0 '
+      - run: "echo \\x24{{ github.head_ref }}"'
+c2212 n-dq-other-escape 0 '
+      - run: "printf \x25s\t\x41"'
+c2212 n-dq-even-backslash 0 '
+      - run: "echo a\\
+          b"'
+c2212 n-dq-dollar-even-backslash 0 '
+      - run: "echo $\\
+          b"'
+c2212 n-dq-plain 0 '
+      - run: "echo hi"'
+c2212 n-block-continuation 0 '
+      - run: |
+          echo a \
+            b'
+c2212 n-block-octal 0 '
+      - run: |
+          printf "\044\173"'
+c2212 n-plain-continuation 0 '
+      - run: echo a \
+          b'
+c2212 n-sq-continuation 0 '
+      - run: '\''echo a \
+          b'\'''
+out="$("$CHECK" "$(write_wf "$H2212"'
+      - run: echo ${{ github.head_ref }}')" 2>&1)"
+said2212 "2212 stderr cites the 2026-12-02 addendum" 'client_payload) fail in every run: and script: body (ADR-0188 addendum 2026-12-02).'
+
 # --- usage errors ---------------------------------------------------------------
 "$CHECK" --bogus >/dev/null 2>"$TMP/err"; rc=$?
 expect "rejects unknown option" 2 "$rc"

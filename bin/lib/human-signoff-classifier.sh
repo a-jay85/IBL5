@@ -460,15 +460,6 @@ hs_drop_hold() {
     return 1
 }
 
-# hs_automerge_label_stale <labels_csv> — 0 iff the comma list holds the exact
-# label auto-mergeable and the PR no longer meets the label half of the
-# auto-mergeable-label.yml rule (hs_pr_cleared "" <labels>). 1 otherwise.
-hs_automerge_label_stale() {
-    case ",${1:-}," in *,auto-mergeable,*) ;; *) return 1 ;; esac
-    if hs_pr_cleared "" "${1:-}"; then return 1; fi
-    return 0
-}
-
 # _hs_drop <reason> — set the drop verdict and emit the annotation that reds
 # the required check.
 # shellcheck disable=SC2034  # HS_VERDICT and HS_DROP_REASON are read by the sourcing caller

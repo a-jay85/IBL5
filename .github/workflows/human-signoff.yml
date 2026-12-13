@@ -732,14 +732,4 @@ jobs:
           gh api --method POST "repos/$GH_REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
           if [ "$VERDICT" = "drop" ]; then
             gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved" >/dev/null
-            # A GITHUB_TOKEN label change starts no auto-mergeable-label.yml run,
-            # so re-apply its rule here (backlog#2157). Any failure leaves
-            # auto-mergeable and never undoes the drop above.
-            if declare -F hs_automerge_label_stale >/dev/null \
-              && gh api --paginate --slurp "repos/$GH_REPO/issues/$PR/labels" > "$RUNNER_TEMP/am-pages.json" \
-              && AM_LABELS=$(jq -r 'add // [] | map(.name) | join(",")' "$RUNNER_TEMP/am-pages.json") \
-              && hs_automerge_label_stale "$AM_LABELS"; then
-              gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/auto-mergeable" >/dev/null \
-                || echo "::warning::Could not remove auto-mergeable from PR #$PR; the drop above stands"
-            fi
           fi

@@ -497,6 +497,16 @@ else
     bpt_ok "15c: no non-epoch heartbeat comparison in checker (epoch-only invariant)"
 fi
 
+# ── Case 15d: Query 3 still watches the retired statuses (backlog#2288) ──────
+# Stubbed, so it also runs in harness-tests leg 0, which has no database.
+reset_case
+run_check
+if grep -qF "status IN ('awaiting_info','gathering','awaiting_ajay','planned')" "$STUB/sql.log"; then
+    bpt_ok "15d: staleness SQL watches gathering, awaiting_ajay and planned"
+else
+    bpt_fail "15d: staleness SQL no longer watches gathering, awaiting_ajay and planned"
+fi
+
 # ── Case 16: Argument handling ────────────────────────────────────────────────
 reset_case
 run_check "--help"
@@ -1036,12 +1046,16 @@ seed_row() {
     msg_id=$(( $$ * 10000 + _SEED_CTR ))
     local sql
     sql="INSERT INTO ibl_bug_reports (discord_author_id, channel_id, original_message_id, original_text, status, blocked_until, lease_expires, updated_at) VALUES (1, 2, $msg_id, 'test text', '$status', $blocked_until, $lease_expires, $updated_at)"
-    DB_NAME="$SCRATCH_DB" "$SCRIPT_DIR/db-query" "$sql" >/dev/null 2>&1
+    if ! DB_NAME="$SCRATCH_DB" "$SCRIPT_DIR/db-query" "$sql" >/dev/null 2>&1; then
+        bpt_fail "seed_row: INSERT rejected for status '$status' (absent from the scratch enum, or a bad SQL expression)"
+    fi
 }
 
 truncate_table() {
-    DB_NAME="$SCRATCH_DB" "$SCRIPT_DIR/db-query" \
-        "DELETE FROM ibl_bug_reports" >/dev/null 2>&1
+    if ! DB_NAME="$SCRATCH_DB" "$SCRIPT_DIR/db-query" \
+            "DELETE FROM ibl_bug_reports" >/dev/null 2>&1; then
+        bpt_fail "truncate_table: DELETE FROM ibl_bug_reports failed on the scratch DB"
+    fi
 }
 
 # run_real_check — invoke checker with scratch DB wrapper + healthy liveness stubs
@@ -1168,6 +1182,9 @@ seed_row 'queued'        'NULL'                       'NULL'                    
 seed_row 'hunting'       'NULL'                       'NOW() + INTERVAL 5 MINUTE'  'NOW()'
 seed_row 'blocked'       'NOW() + INTERVAL 1 HOUR'   'NULL'                        'NOW()'
 seed_row 'awaiting_info' 'NULL'                       'NULL'                        'NOW()'
+seed_row 'gathering'     'NULL'                       'NULL'                        'NOW()'
+seed_row 'awaiting_ajay' 'NULL'                       'NULL'                        'NOW()'
+seed_row 'planned'       'NULL'                       'NULL'                        'NOW()'
 seed_row 'pr_open'       'NULL'                       'NULL'                        'NOW()'
 run_real_check
 if grep -q 'SIGNAL: stale:' "$STUB/out.txt"; then
@@ -1177,6 +1194,48 @@ else
 fi
 bpt_expect_eq "R10: verdict healthy" "VERDICT: healthy" "$(tail -n 1 "$STUB/out.txt")"
 bpt_expect_eq "R10: rc=0" "0" "$CHECK_RC"
+
+# ── Case R2288a: gathering/awaiting_ajay/planned stuck 73h → stale:rows-stuck ──
+# PR #4611 dropped these statuses from Query 3. No tick writer creates them,
+# but a leftover or hand-set row must still surface (backlog#2288).
+for _st in gathering awaiting_ajay planned; do
+    truncate_table
+    seed_row "$_st" 'NULL' 'NULL' 'NOW() - INTERVAL 73 HOUR'
+    run_real_check
+    if grep -q 'SIGNAL: stale:rows-stuck' "$STUB/out.txt"; then
+        bpt_ok "R2288a: stale:rows-stuck present ($_st 73h old, threshold 72h)"
+    else
+        bpt_fail "R2288a: expected SIGNAL stale:rows-stuck for $_st 73h old — got $(cat "$STUB/out.txt")"
+    fi
+    bpt_expect_eq "R2288a: rc=1 ($_st)" "1" "$CHECK_RC"
+done
+
+# ── Case R2288b: same statuses only 71h old → healthy (boundary) ──────────────
+for _st in gathering awaiting_ajay planned; do
+    truncate_table
+    seed_row "$_st" 'NULL' 'NULL' 'NOW() - INTERVAL 71 HOUR'
+    run_real_check
+    if grep -q 'SIGNAL: stale:rows-stuck' "$STUB/out.txt"; then
+        bpt_fail "R2288b: stale:rows-stuck must be absent for $_st within the 72-hour threshold"
+    else
+        bpt_ok "R2288b: stale:rows-stuck absent ($_st 71h old, threshold 72h)"
+    fi
+    bpt_expect_eq "R2288b: rc=0 ($_st)" "0" "$CHECK_RC"
+done
+
+# ── Case R2288c: dropped row 30 days old → healthy (status outside Query 3) ───
+# The scratch enum comes from migration 153 and has no 'dormant' or 'filed', so
+# this near-miss uses 'dropped', which that enum holds. seed_row fails loudly
+# if the INSERT is rejected, so this case cannot pass on an empty table.
+truncate_table
+seed_row 'dropped' 'NULL' 'NULL' 'NOW() - INTERVAL 30 DAY'
+run_real_check
+if grep -q 'SIGNAL: stale:' "$STUB/out.txt"; then
+    bpt_fail "R2288c: no stale signal expected for dropped — got $(grep 'SIGNAL: stale:' "$STUB/out.txt")"
+else
+    bpt_ok "R2288c: no stale signal for a 30-day-old dropped row"
+fi
+bpt_expect_eq "R2288c: rc=0" "0" "$CHECK_RC"
 
 # ── Case R11: checker performs no writes to the scratch DB ────────────────────
 truncate_table

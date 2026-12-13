@@ -1,6 +1,6 @@
 ---
 description: A human-signoff drop re-reads the PR in its write job and holds the revoke while a matching record exists or an approving run is still in flight.
-last_verified: 2026-12-03
+last_verified: 2026-12-13
 ---
 
 # ADR-0311: Hold a human-signoff drop while the approval is still recording
@@ -69,3 +69,7 @@ The workflow runs from master's copy (#4165), and the write job sources master's
 - `bin/settle-pr-status`: the sweep that re-dispatches a stuck head.
 - `bin/test-human-signoff-classifier`: the `drop-hold:`, `am-stale:`, `drop-step:` and `wf:` cases (`HS_ONLY=drophold`).
 - [ADR-0062](0062-human-signoff-gate-for-feature-prs.md), [ADR-0293](0293-human-signoff-automatic-rerun.md).
+
+## Addendum (2026-12-13): auto-mergeable label <!-- slop-ok -->
+
+The `auto-mergeable` label now means only that auto-merge is armed. Its workflow no longer reads `human-approved` or skips any event, and the human-signoff write job no longer removes the label after a revoke. See the 2026-12-13 addendum in [ADR-0147](0147-auto-mergeable-label.md).

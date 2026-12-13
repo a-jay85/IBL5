@@ -49,16 +49,16 @@ test.describe('Standings page flow', () => {
 
   test('each table is sortable', async ({ page }) => {
     const tables = page.locator('.sortable.ibl-data-table');
-    const count = await tables.count();
     // 2 conference + 4 division = 6 tables
-    expect(count).toBe(6);
+    await expect(tables).toHaveCount(6);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('team rows have data-team-id', async ({ page }) => {
     const teamRows = page.locator('tr[data-team-id]');
-    const count = await teamRows.count();
     // 28 teams appear in conferences + again in divisions = at least 56
-    expect(count).toBeGreaterThanOrEqual(28);
+    // e2e-hygiene-allow: pre-existing bound; tightening to the 56 the comment names is out of scope here
+    await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(28);
   });
 
   test('clinch indicators are valid', async ({ page }) => {

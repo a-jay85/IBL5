@@ -1,6 +1,6 @@
 ---
 description: The league rules the site must enforce, owned by the league owner. Claude checks changes against this list; the weekly digest flags PRs that seem to change a rule.
-last_verified: 2026-12-09
+last_verified: 2026-12-11
 ---
 
 # League Rules
@@ -69,11 +69,13 @@ Full tables live in `.claude/rules/contract-rules.md`. The rules:
 - In the Draft and Free Agency phases, the add list shows free agents and waived players. There, "free agents" means every unretired player with no salary next season, including players still on a team whose contract is ending. A waived player stays claimable while he still has salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
 - A team that claims a waived player under contract takes over his existing contract. He keeps his Bird years.
 - Signing is first come, first served. There is no claim order and no waiting period.
+- A player released with no salary left loses his Bird years in the offseason export to JSB. A player released with salary left keeps them. (`PlrParser\PlrOffseasonContractPolicy`)
 
 ## Free agency
 
 - Only a logged-in GM of a real team can bid. A player who already signed this period cannot get new bids.
 - Bird Rights apply only when the bidding team is the player's current team.
+- A free agent who signs with a new team starts at 0 Bird years. One who re-signs with his own team keeps his Bird years.
 - A custom offer from a team without Bird Rights must fit under the soft cap in year 1. MLE, LLE and veteran-minimum offers skip that check. Every offer must fit within soft-cap space plus 2000.
 - A team can hold only one pending MLE offer and one pending LLE offer at a time.
 - An admin runs one batch per day to decide winners. Each offer gets a perceived value: the yearly average, times a mood factor (winning, tradition, loyalty, security, playing time), times a random 95% to 105%.

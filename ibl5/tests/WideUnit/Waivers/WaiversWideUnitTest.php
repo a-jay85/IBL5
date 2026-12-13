@@ -9,6 +9,7 @@ use Tests\WideUnit\Mocks\TestDataFactory;
 use Waivers\WaiversRepository;
 use Waivers\WaiversProcessor;
 use Waivers\WaiversValidator;
+use Waivers\WaiverSignOutcome;
 use Season\Season;
 
 /**
@@ -197,7 +198,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         $result = $this->repository->signPlayerFromWaivers($playerID, $team, $contractData, $this->seasonStub());
 
         // Assert
-        $this->assertTrue($result);
+        $this->assertSame(WaiverSignOutcome::Signed, $result);
         $this->assertQueryExecuted('UPDATE ibl_plr');
         $this->assertQueryExecuted("ordinal = '800'");
         // Existing contract keeps its Bird years
@@ -229,7 +230,7 @@ class WaiversWideUnitTest extends WideUnitTestCase
         $result = $this->repository->signPlayerFromWaivers($playerID, $team, $contractData, $this->seasonStub());
 
         // Assert
-        $this->assertTrue($result);
+        $this->assertSame(WaiverSignOutcome::Signed, $result);
         $this->assertQueryExecuted('UPDATE ibl_plr');
         $this->assertQueryExecuted("ordinal = '800'");
         $this->assertQueryExecuted('bird = 0');

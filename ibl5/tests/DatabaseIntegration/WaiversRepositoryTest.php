@@ -7,6 +7,7 @@ namespace Tests\DatabaseIntegration;
 use PHPUnit\Framework\Attributes\Group;
 
 use Waivers\WaiversRepository;
+use Waivers\WaiverSignOutcome;
 
 /**
  * Tests WaiversRepository write methods against real MariaDB.
@@ -82,7 +83,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub()
         );
 
-        self::assertTrue($result);
+        self::assertSame(WaiverSignOutcome::Signed, $result);
 
         // Verify DB state
         $stmt = $this->db->prepare("SELECT teamid, ordinal, droptime, salary_yr1, cyt FROM ibl_plr WHERE pid = ?");
@@ -131,7 +132,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub()
         );
 
-        self::assertTrue($result);
+        self::assertSame(WaiverSignOutcome::Signed, $result);
 
         // Verify DB state: contract fields preserved, roster fields updated
         $stmt = $this->db->prepare(
@@ -184,7 +185,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub()
         );
 
-        self::assertTrue($result);
+        self::assertSame(WaiverSignOutcome::Signed, $result);
         $row = $this->fetchRosterStamp($pid);
         self::assertSame(2, $row['teamid']);
         self::assertSame(800, $row['ordinal']);
@@ -203,7 +204,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub()
         );
 
-        self::assertTrue($result);
+        self::assertSame(WaiverSignOutcome::Signed, $result);
         $row = $this->fetchRosterStamp($pid);
         self::assertSame(2, $row['teamid']);
         self::assertSame(800, $row['ordinal']);
@@ -283,7 +284,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub()
         );
 
-        self::assertFalse($result);
+        self::assertSame(WaiverSignOutcome::NotEligible, $result);
         $row = $this->fetchGuardedRow($pid);
         self::assertSame(1, $row['teamid']);
         self::assertSame(500, $row['salary_yr1']);
@@ -308,8 +309,8 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub()
         );
 
-        self::assertTrue($first);
-        self::assertFalse($second);
+        self::assertSame(WaiverSignOutcome::Signed, $first);
+        self::assertSame(WaiverSignOutcome::NotEligible, $second);
         self::assertSame(1, $this->fetchGuardedRow($pid)['teamid']);
     }
 
@@ -325,7 +326,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub()
         );
 
-        self::assertFalse($result);
+        self::assertSame(WaiverSignOutcome::NotEligible, $result);
         $row = $this->fetchGuardedRow($pid);
         self::assertSame(1, $row['teamid']);
         self::assertSame(100, $row['ordinal']);
@@ -346,7 +347,7 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub(true)
         );
 
-        self::assertFalse($result);
+        self::assertSame(WaiverSignOutcome::NotEligible, $result);
         self::assertSame(1, $this->fetchGuardedRow($pid)['teamid']);
     }
 
@@ -372,8 +373,8 @@ class WaiversRepositoryTest extends DatabaseTestCase
             $this->seasonStub(true)
         );
 
-        self::assertTrue($first);
-        self::assertFalse($second);
+        self::assertSame(WaiverSignOutcome::Signed, $first);
+        self::assertSame(WaiverSignOutcome::NotEligible, $second);
         self::assertSame(1, $this->fetchGuardedRow($pid)['teamid']);
     }
 

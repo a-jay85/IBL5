@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Season\Season;
 use Team\TeamQueryRepository;
 use Waivers\WaiversRepository;
+use Waivers\WaiverSignOutcome;
 
 /**
  * Corpus differential: for every ibl_plr row, the verdict the waiver POST enforces
@@ -66,7 +67,7 @@ class WaiversListParityTest extends DatabaseTestCase
         self::assertFalse($this->repo->isPlayerSignable(200000102, $season));
 
         [$team, $contract] = $this->claimArgs(4, 500);
-        self::assertFalse($this->repo->signPlayerFromWaivers(200000101, $team, $contract, $season));
+        self::assertSame(WaiverSignOutcome::NotEligible, $this->repo->signPlayerFromWaivers(200000101, $team, $contract, $season));
 
         $row = $this->fetchPlayerRow(200000101);
         self::assertSame(1, $row['teamid']);
@@ -86,7 +87,7 @@ class WaiversListParityTest extends DatabaseTestCase
         $season = $this->seasonStub(true);
 
         [$team, $contract] = $this->claimArgs(4, 450);
-        self::assertTrue($this->repo->signPlayerFromWaivers(200000108, $team, $contract, $season));
+        self::assertSame(WaiverSignOutcome::Signed, $this->repo->signPlayerFromWaivers(200000108, $team, $contract, $season));
 
         self::assertSame(
             ['teamid' => 4, 'ordinal' => 800, 'cy' => 1, 'salary_yr1' => 400, 'salary_yr2' => 450],

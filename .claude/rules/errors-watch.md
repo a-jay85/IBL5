@@ -1,6 +1,6 @@
 ---
 description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, limits, and how to turn it on or off.
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 paths:
   - "bin/errors-watch"
   - "bin/errors-watch-setup"
@@ -22,7 +22,7 @@ State lives in `~/.claude/errors-watch` (`EW_STATE_DIR` overrides it).
 | `cursor` | newest post id read |
 | `spool/`, `done/` | one JSON record per waiting or handled post |
 | `keys/<key>/` | `pending.json`, `posts`, `after`, `cooldown_until`, `runs`, `last_run` |
-| `runs/<sid>/` | `out.txt`, `err.txt`, `labels.before`, `caused` |
+| `runs/<sid>/` | `out.txt`, `err.txt`, `labels.before`, `caused`, `launched` (labels of jobs the run submitted through `ljob_submit` in `bin/lib/launchd-job.sh`, kept after launchd drops them) |
 | `daily/<date>` | one line per session started |
 | `daily/<date>.counted` | one line per session that counts toward the daily cap |
 | `keys/<key>/counted` | marks a running repeat that already counted, so its end does not count it again |

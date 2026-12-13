@@ -126,6 +126,34 @@ class FreeAgencyAdminRepositoryTest extends DatabaseTestCase
         self::assertSame(1, $row['fa_signing_flag']);
     }
 
+    /**
+     * @return array<string, array{int, int}>
+     */
+    public static function birdAfterSigningProvider(): array
+    {
+        return [
+            'same team keeps Bird years' => [1, 4],
+            'other team resets to 0' => [2, 0],
+            'no team resets to 0' => [0, 0],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('birdAfterSigningProvider')]
+    public function testUpdatePlayerContractSetsBirdYearsByTeam(int $oldTeamid, int $expectedBird): void
+    {
+        $this->insertTestPlayer(200060060, 'FA Bird Plyr', ['teamid' => $oldTeamid, 'bird' => 4]);
+
+        $this->repo->updatePlayerContract(200060060, 1, 2, 1500, 1600, 0, 0, 0, 0);
+
+        $result = $this->db->query('SELECT bird, teamid FROM ibl_plr WHERE pid = 200060060');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $row = $result->fetch_assoc();
+
+        self::assertNotNull($row);
+        self::assertSame($expectedBird, (int) $row['bird']);
+        self::assertSame(1, (int) $row['teamid']);
+    }
+
     public function testUpdatePlayerContractClearsDcTeamid(): void
     {
         $this->insertTestPlayer(200060050, 'FA Resign Plyr', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);

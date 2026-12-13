@@ -55,6 +55,7 @@ usage_burn_deadline() {
     local f d rs now="${2:-}"
     [ "${IBL5_USAGE_BURN_DEADLINE_OFF:-}" = 1 ] && return 0
     case "$now" in ''|*[!0-9]*) now=$(date +%s) ;; esac
+    now=$((10#$now))
     f="$(usage_state_dir)/burn-deadline"
     [ -r "$f" ] || return 0
     d=$(tr -d ' \t\r\n' < "$f" 2>/dev/null) || return 0
@@ -137,6 +138,7 @@ usage_pace_reserve() {
 usage_pace_verdict() {
     local body="${1:-}" now="${2:-}" r zone pct resets out
     case "$now" in ''|*[!0-9]*) echo "blind - - 0"; return 0 ;; esac
+    now=$((10#$now))
     r=$(usage_pace_reserve)
     zone=$(usage_zone "$body" 2>/dev/null)
     pct=$(printf '%s' "$body" | jq -r '.seven_day.utilization // empty | numbers' 2>/dev/null)

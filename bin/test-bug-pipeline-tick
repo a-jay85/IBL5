@@ -578,7 +578,7 @@ bpt_set_claude_result '{"class":"bug","bug_has_enough_info":true,"issue_title":"
 BUG_PIPELINE_FILE_ISSUES_ONLY=1 bpt_run
 bpt_expect_eq "flag-on tick exits 0" 0 "$BPT_RC"
 bpt_log_has   "$STUB" transition.log "filed"   "flag-on queued bug → filed via classify"
-bpt_log_lacks "$STUB" calls.log     "CLAIM_NEXT" "flag-on skips maybe_hunt (no claim-next)"
+bpt_log_lacks "$STUB" claim-next.log "claim-next" "flag-on skips maybe_hunt (no claim-next)"
 
 # drain: blocked row → filed (not resume_blocked_hunt)
 bpt_reset
@@ -586,7 +586,7 @@ bpt_set_actionable '[{"id":53,"status":"blocked","class":"bug","original_text":"
 BUG_PIPELINE_FILE_ISSUES_ONLY=1 bpt_run
 bpt_expect_eq "flag-on blocked exits 0" 0 "$BPT_RC"
 bpt_log_has   "$STUB" transition.log "filed"    "flag-on blocked → filed"
-bpt_log_lacks "$STUB" calls.log     "CLAIM_NEXT" "flag-on blocked skips resume_blocked_hunt"
+bpt_log_lacks "$STUB" claim-next.log "claim-next" "flag-on blocked skips resume_blocked_hunt"
 
 # flag-on: files the row and claims no hunt
 bpt_reset
@@ -595,7 +595,7 @@ bpt_set_claude_result '{"class":"bug","bug_has_enough_info":true,"issue_title":"
 BUG_PIPELINE_FILE_ISSUES_ONLY=1 bpt_run
 bpt_expect_eq "flag-on files-only tick exits 0" 0 "$BPT_RC"
 bpt_log_has   "$STUB" transition.log "filed"      "flag-on still files the row"
-bpt_log_lacks "$STUB" calls.log      "CLAIM_NEXT" "flag-on: no hunt spawn"
+bpt_log_lacks "$STUB" claim-next.log "claim-next" "flag-on: no hunt spawn"
 
 # default env: the tick makes no red-PR scan and writes no CI log (ADR-0099 retired).
 # An empty queue plus an empty claim-next reaches the spot where the CI pass used to run.
@@ -605,6 +605,7 @@ bpt_set_actionable '[]'
 HOME="$STUB/home" bpt_run
 bpt_expect_eq "no-ci-scan tick exits 0" 0 "$BPT_RC"
 bpt_log_has   "$STUB" tick.out "no actionable rows" "no-ci-scan tick reaches the empty-queue exit"
+bpt_log_has   "$STUB" claim-next.log "claim-next" "default env claims a hunt (positive control for the flag-on cases)"
 bpt_log_lacks "$STUB" gh.log   "pr list"            "no-ci-scan: no gh pr list"
 bpt_log_lacks "$STUB" gh.log   "api graphql"        "no-ci-scan: no red-PR scan call"
 if [ -e "$STUB/home/.claude/logs/ci-autofix.log" ]; then

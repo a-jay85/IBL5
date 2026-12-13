@@ -609,6 +609,47 @@ def test_tail_clause_all_ticked_clears():
     assert manual_testing_verdict(without_row, ["bin/foo.sh"]) == "HELD"
 
 
+# PR #4701 review threads 34, 39, 4B and 4C: bodies the Markdown parser wrongly
+# CLEARED. GitHub shows each one with an open box, or with no ticked row, under
+# Manual Testing, so each must hold.
+_FENCE = "`" * 3
+_REVIEW_REPROS = [
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n" + _FENCE + "make test" + _FENCE + " passed.\n\n"
+        + _FENCE + "\n## expected output\n" + _FENCE + "\n\n- [ ] **R2** look\n",
+        id="fence_inline"),
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n\n    " + _FENCE + "\nnot a fence\n\n"
+        + _FENCE + "\n## expected output\n" + _FENCE + "\n\n- [ ] **R2** look\n",
+        id="fence_indented"),
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n- " + _FENCE + "\n  text\n  " + _FENCE + "\n\n"
+        + _FENCE + "\n## expected output\n" + _FENCE + "\n\n- [ ] **R2** look\n",
+        id="fence_list_item"),
+    pytest.param("## Manual Testing\n\n- [x] **R1** a\n- - [ ] nested\n", id="box_double_dash"),
+    pytest.param("## Manual Testing\n\n- [x] **R1** a\n1. - [ ] look\n", id="box_ordered_dash"),
+    pytest.param("## Manual Testing\n\n- [x] **R1** a\n- [\t] look\n", id="box_tab"),
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n<details>\n## hidden\n</details>\n\n- [ ] **R2** look\n",
+        id="details_heading"),
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n<pre>\n## hidden\n</pre>\n\n- [ ] **R2** look\n",
+        id="pre_heading"),
+    pytest.param("## Manual Testing\n\nNeeds a look by hand.\n\n# Notes\n\n- [x] **R1** a\n",
+                 id="h1_closes"),
+    pytest.param("## Manual Testing\n\nNeeds a look by hand.\n\n  ## Notes\n\n- [x] **R1** a\n",
+                 id="indented_h2_closes"),
+    pytest.param("## Manual Testing\n\nNeeds a look by hand.\n\nNotes\n---\n\n- [x] **R1** a\n",
+                 id="setext_closes"),
+]
+
+
+@pytest.mark.parametrize("body", _REVIEW_REPROS)
+def test_review_repros_held(body):
+    """PR #4701 review: each repro shows an open box or no ticked row on GitHub."""
+    assert manual_testing_verdict(body) == "HELD"
+
+
 # PR #4701 review: window edges that used to hide an open box behind a ticked row.
 _WINDOW_EDGE_HELD = [
     # PR #4701 review: a second heading right after the first opens its own window.

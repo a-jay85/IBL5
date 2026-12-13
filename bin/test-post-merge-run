@@ -398,6 +398,41 @@ done
 h_eq "watchdog: step's child process is gone too (group kill)" 0 "$ALIVE"
 h_exists "watchdog: step recorded its child pid" "$T/home/slow.pid"
 
+# --- 21b: which limit the watchdog gets, per step ------------------------------------
+# A stub sleep logs each duration the runner asks for, then runs the real sleep. The step
+# waits for that log line, so the runner cannot stop its watchdog before the watchdog sleeps.
+mk_limit_case() {   # <name> <step>
+    mk_case "$1"; set_since 0
+    mkdir -p "$T/stub"
+    printf '#!/bin/bash\necho "$1" >> "$HOME/sleeps"\nexec /bin/sleep "$@"\n' > "$T/stub/sleep"
+    chmod +x "$T/stub/sleep"
+    printf '#!/bin/bash\nfor _i in $(seq 1 50); do [ -s "$HOME/sleeps" ] && break; /bin/sleep 0.1; done\n' > "$T/bin/post-merge-steps/$2"
+    mk_prs 14 "$HEAD_OID" "$NOW" "$(body_rows "- **Row 1** [auto:mac $2] — x")"
+}
+limits() { cat "$T/home/sleeps" 2>/dev/null || true; }
+INNER="$(env -u AGENT_ROW_TIMEOUT "$BASH" -c '. "$1" && printf %s "$SESSION_TIMEOUT"' _ "$SCRIPT_DIR/post-merge-steps/agent-row")"
+export PMR_USAGE_ZONE=normal
+
+mk_limit_case cap_agent_row agent-row
+PATH="$T/stub:$PATH" run_exec
+h_eq "cap_agent_row: watchdog limit is 2100" 2100 "$(limits)"
+h_eq "cap_agent_row: limit is above the inner default" 1 "$([ "$(limits)" -gt "$INNER" ] && echo 1 || echo 0)"
+
+mk_limit_case cap_other_step ok-step
+PATH="$T/stub:$PATH" run_exec
+h_eq "cap_other_step: watchdog limit stays 900" 900 "$(limits)"
+
+mk_limit_case cap_explicit agent-row
+PATH="$T/stub:$PATH" run_exec --step-timeout 900
+h_eq "cap_explicit: a passed value wins for agent-row, even one equal to the default" 900 "$(limits)"
+
+mk_case cap_hung; set_since 0
+printf '#!/bin/bash\nsleep 5 &\nwait\n' > "$T/bin/post-merge-steps/agent-row"
+mk_prs 15 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac agent-row] — x')"
+run_exec --step-timeout 1
+h_contains "cap_hung: a hung agent-row step still times out" "$(dms)" "Row 1 [auto:mac agent-row]: timeout"
+unset PMR_USAGE_ZONE
+
 mk_case lock_live; set_since 0
 mk_prs 7 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac ok-step] — x')"
 sleep 30 & HOLDER=$!

@@ -632,6 +632,16 @@ _WINDOW_EDGE_HELD = [
     # Every list marker GitHub renders as an open task box.
     f"## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n{m} look\n"
     for m in ("* [ ]", "+ [ ]", "1. [ ]", "1) [ ]", "-  [ ]")
+] + [
+    # PR #4701 review: a `## ` line inside an HTML comment closes nothing, so
+    # the open box GitHub shows under Manual Testing still holds.
+    "## Manual Testing\n- [x] **R1** a\n<!--\n## note\n-->\n- [ ] **R2** look\n",
+    # A ticked row inside a comment is hidden, so it clears nothing.
+    "## Manual Testing\n\nNeeds a look by hand.\n<!--\n- [x] **R1** a\n-->\n",
+    # So is a sentinel inside a comment.
+    "## Manual Testing\n\n<!--\nNo manual testing needed - covered by automated tests.\n-->\n",
+    # A `<!--` inside a fence is code, so it hides nothing after the fence.
+    "## Manual Testing\n- [x] **R1** a\n```\n<!--\n```\n- [ ] **R2** look\n",
 ]
 
 _E2E_SENTINEL = "No manual testing needed - covered by e2e tests.\n"
@@ -675,6 +685,8 @@ _PARITY_CORPUS = [
     # An unfenced `## Notes` after a closed fence still closes the window.
     ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n"
      "## Notes\n\n- [ ] later idea\n", ""),
+    # Inline and closed comments around a ticked row leave it counted.
+    ("## Manual Testing\n- [x] **R1** a <!-- x --> done\n<!-- note -->\n", ""),
 ]
 
 

@@ -1221,19 +1221,20 @@ def _manual_testing_span(body: str) -> tuple[int, int] | None:
 
     Fence state follows armable._fence_step from the top of the body, the same
     as armable._manual_section. A fenced `## rerun` line therefore does not end
-    the span, so the rows after it stay protected from fixer edits.
+    the span, so the rows after it stay protected from fixer edits. A `## `
+    line inside an HTML comment does not end it either (`_uncomment_lines`).
     """
-    from .armable import _fence_step  # armable imports classify at load time
+    from .armable import _fence_step, _uncomment_lines  # armable imports classify at load time
 
     start = None
     opener: str | None = None
     pos = 0
-    for line in body.splitlines(keepends=True):
-        is_fence, opener = _fence_step(line.rstrip("\r\n"), opener)
+    for line, seen in zip(body.splitlines(keepends=True), _uncomment_lines(body)):
+        is_fence, opener = _fence_step(seen, opener)
         if not is_fence and opener is None:
-            if start is None and _MANUAL_HEADING_RE.match(line):
+            if start is None and _MANUAL_HEADING_RE.match(seen):
                 start = pos
-            elif start is not None and _NEXT_SECTION_RE.match(line):
+            elif start is not None and _NEXT_SECTION_RE.match(seen):
                 return start, pos
         pos += len(line)
     return None if start is None else (start, len(body))

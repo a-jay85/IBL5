@@ -279,6 +279,25 @@ else
     h_fail "12d — checked evidence box must not hold → expected CLEARED, got $verdict12d"
 fi
 
+# 13: GitHub hides HTML comments. A sentinel inside one does not make the
+# section well-formed, and a `## ` line inside one does not end the section.
+body13a="## Manual Testing
+
+<!--
+No manual testing needed — all changes are covered by automated tests.
+-->
+Ran it by hand.
+"
+expect "13a — sentinel inside an HTML comment is not well-formed" 1 "$(run_gate "$body13a")"
+body13b="## Manual Testing
+
+<!--
+## note
+-->
+No manual testing needed — all changes are covered by automated tests.
+"
+expect "13b — ## line inside an HTML comment does not end the section" 0 "$(run_gate "$body13b")"
+
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------

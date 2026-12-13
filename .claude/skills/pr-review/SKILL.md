@@ -18,7 +18,7 @@ Use a **Haiku** agent to check if the pull request:
 
 If any of these are true, do not proceed. Tell the user why.
 
-## Step 2: Fetch all data once (parent context — do NOT delegate this to agents)
+## Step 2: Fetch all data once (parent context; do NOT delegate this to agents)
 
 Run these commands yourself (not via agents) and store the results:
 
@@ -53,11 +53,11 @@ gh api "repos/a-jay85/IBL5/pulls/{N}/files" --paginate --jq '.[] | select(.filen
 If still too large, further exclude test files from the diff content given to agents 1-2 (but note their existence).
 
 ### 2d. Find directory-specific CLAUDE.md files
-Check if any CLAUDE.md files exist in directories whose files the PR modified. Read those — they are not auto-loaded and must be forwarded to agents.
+Check if any CLAUDE.md files exist in directories whose files the PR modified. Read those and forward them to agents, because they are not auto-loaded.
 
-**Do not forward root CLAUDE.md content in agent prompts** — agents auto-load it on init. Forwarding it doubles the token cost (~5K × N agents).
+Do not forward root CLAUDE.md content in agent prompts. Agents auto-load it on init. Forwarding it doubles the token cost (~5K × N agents).
 
-Store all of these results — they will be passed as context to agents below.
+Store all of these results. You pass them as context to the agents below.
 
 ## Step 3: Launch parallel agents (merged by tier)
 
@@ -79,7 +79,7 @@ Launch applicable agents in parallel. Each agent receives:
 
 **Read** `.claude/review-shared/_review-rubric.md` with `limit: 250` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.
 
-Collect all issues found in Step 3 into a numbered list. Launch a **single Haiku agent**, pass it the issues list plus the **Scoring scale and Thresholds sections** from `_review-rubric.md` (not the full Automatic Zero or false-positive lists — review agents have already filtered those). Instruct it to return JSON scores per the rubric.
+Collect all issues found in Step 3 into a numbered list. Launch a **single Haiku agent**, pass it the issues list plus the **Scoring scale and Thresholds sections** from `_review-rubric.md` (not the full Automatic Zero or false-positive lists, because review agents have already filtered those). Instruct it to return JSON scores per the rubric.
 
 Shape: `[{"n": 1, "score": 75, "preexisting": false}]`.
 
@@ -97,7 +97,7 @@ Classify per `_review-rubric.md` § Pre-existing defects and labels (Important a
 
 Each call block below sources the shared posting helper `bin/lib/post-review-findings.sh` on its first line, because every bash block runs in its own shell. Run the blocks from the repo root and write the real PR number in place of `<PR_NUMBER>`.
 
-**If issues survived Step 5,** build a findings JSON array (write to a temp file — not a shell arg — to avoid quoting limits). Each element:
+**If issues survived Step 5,** build a findings JSON array (write it to a temp file to avoid shell-argument quoting limits). Each element:
 ```json
 { "path": "repo/relative/path.php",
   "line": 17,
@@ -106,7 +106,7 @@ Each call block below sources the shared posting helper `bin/lib/post-review-fin
 ```
 - `path` is the repo-relative file path (matching `+++ b/<path>` in the diff).
 - `line` is a single anchor line on the new-file (right) side.
-- `body` is the description in the format below, followed by the full-SHA link. Do NOT add the footer — the helper adds it.
+- `body` is the description in the format below, followed by the full-SHA link. Do NOT add the footer. The helper adds it.
 - `score` is the Haiku score from Step 4.
 - `label`, `bug_class`, `other_instances` come from Step 4 classification and the agent's metadata line; a missing label posts as Important.
 
@@ -131,7 +131,7 @@ post_review_summary "<PR_NUMBER>" "Code review" \
 
 ### Dispositioning open threads:
 
-See `.claude/review-shared/_posting-procedure.md` § Dispositioning open threads (read in Step 6) — use `list_open_review_findings` for the COMMENT_ID, then `resolve_review_finding` to reply in-thread and resolve. Never `gh pr comment`.
+See `.claude/review-shared/_posting-procedure.md` § Dispositioning open threads (read in Step 6). Use `list_open_review_findings` for the COMMENT_ID, then `resolve_review_finding` to reply in-thread and resolve. Never `gh pr comment`.
 
 ### Notes:
 - Do not check build signal or attempt to build or typecheck the app. These will run separately.
@@ -148,7 +148,7 @@ See `.claude/review-shared/_posting-procedure.md` § Dispositioning open threads
 https://github.com/a-jay85/IBL5/blob/FULL_SHA/path/to/file.php#L13-L17
 ```
 
-(The heading `### Code review`, the found-N summary line, and the footer are emitted by the helper — do NOT include them in individual finding bodies.)
+(The heading `### Code review`, the found-N summary line, and the footer are emitted by the helper. Do NOT include them in individual finding bodies.)
 
 ### Link format rules:
 

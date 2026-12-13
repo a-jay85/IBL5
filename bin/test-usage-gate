@@ -1502,6 +1502,101 @@ test_coord_runaway_no_resets_stays_stuck() {
     assert_eq coord_no_resets:still-stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
 }
 
+# drain_stuck_marker <resets_at>: stuck after 5 pauses, last pause in drain.
+drain_stuck_marker() {
+    coord_marker $SID_A plan-now
+    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\" | .zone = \"drain\" | .resets_at = $1"
+}
+
+test_coord_runaway_zone_normal_unsticks() {
+    coord_setup 50
+    local R=$(( $(date +%s) + 86400 )) m out
+    drain_stuck_marker "$R"
+    m="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_zone_normal:dry-action "$out" "ACTION unstick $SID_A zone-normal"
+    assert_eq coord_zone_normal:dry-keeps-stuck true "$(jq -r .stuck "$m")"
+    assert_eq coord_zone_normal:dry-no-stamp false "$(jq 'has("zone_reset_window")' "$m")"
+    run_coord --once >/dev/null 2>&1
+    wait_file "$T/launched.$SID_A"
+    assert_file coord_zone_normal:launched "$T/launched.$SID_A"
+    assert_eq coord_zone_normal:unstuck false "$(jq -r '.stuck // false' "$m")"
+    assert_eq coord_zone_normal:count-restarted 1 "$(jq -r .resume_count "$m")"
+    assert_eq coord_zone_normal:stamp "$R" "$(jq -r .zone_reset_window "$m")"
+    assert_contains coord_zone_normal:log "$(cat "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log")" "runaway-reset sid=$SID_A reason=zone-normal"
+    assert_contains coord_zone_normal:dm "$(dm_text)" "usage is back to normal, so its pause count is cleared"
+}
+
+test_coord_runaway_zone_normal_unsticks_stop() {
+    coord_setup 50
+    drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    patch_marker $SID_A '.zone = "stop"'
+    local out
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_zone_stop:dry-action "$out" "ACTION unstick $SID_A zone-normal"
+}
+
+test_coord_runaway_stuck_in_normal_stays_stuck() {
+    coord_setup 50
+    drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    patch_marker $SID_A '.zone = "normal"'
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_no_file coord_stuck_normal:not-launched "$T/launched.$SID_A"
+    assert_eq coord_stuck_normal:still-stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+    assert_eq coord_stuck_normal:no-reset-log 0 "$(grep -c 'reason=zone-normal' <<< "$(cat "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log" 2>/dev/null)")"
+}
+
+test_coord_runaway_zone_high_stays_stuck() {
+    coord_setup 97
+    drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    local out
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    case "$out" in
+        *zone-normal*) fail coord_zone_high:no-action "$out" ;;
+        *) pass coord_zone_high:no-action ;;
+    esac
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_eq coord_zone_high:still-stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+}
+
+# One unstick per window: a re-pause with a jittered resets_at stays stuck.
+test_coord_runaway_zone_normal_restuck_same_window() {
+    coord_setup 50
+    local R=$(( $(date +%s) + 86400 )) m out
+    drain_stuck_marker "$R"
+    m="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    run_coord --once >/dev/null 2>&1
+    wait_file "$T/launched.$SID_A"
+    assert_file coord_zone_restuck:first-launch "$T/launched.$SID_A"
+    gate_run "usage_marker_write $SID_A plan-now '$RBIN' usage-pause drain 95 five_hour $(( R + 1 ))"
+    assert_eq coord_zone_restuck:stamp-kept "$R" "$(jq -r .zone_reset_window "$m")"
+    patch_marker $SID_A '.resume_count = 5 | .stuck = true | .stuck_reason = "paused-5-times" | del(.resuming_pid)'
+    rm -f "$T/launched.$SID_A"
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_no_file coord_zone_restuck:no-second-launch "$T/launched.$SID_A"
+    assert_eq coord_zone_restuck:still-stuck true "$(jq -r .stuck "$m")"
+    assert_eq coord_zone_restuck:one-reset-log 1 "$(grep -c 'reason=zone-normal' "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log")"
+    assert_eq coord_zone_restuck:one-dm 1 "$(grep -o 'usage is back to normal, so its pause count' "$T/dm.txt" | wc -l | tr -d ' ')"
+    patch_marker $SID_A ".resets_at = $(( R - 1 ))"
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    case "$out" in
+        *zone-normal*) fail coord_zone_restuck:earlier-second "$out" ;;
+        *) pass coord_zone_restuck:earlier-second ;;
+    esac
+}
+
+test_coord_runaway_zone_normal_next_window() {
+    coord_setup 50
+    local R=$(( $(date +%s) + 86400 )) out
+    drain_stuck_marker "$(( R + 604800 ))"
+    patch_marker $SID_A ".zone_reset_window = \"$R\""
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_zone_next:dry-action "$out" "ACTION unstick $SID_A zone-normal"
+}
+
 # A resume binary removed after the pause (worktree reaped once its PR merged) gets
 # the marker cleared, so the runner's queue lock is no longer held by it.
 test_coord_missing_bin_retires() {

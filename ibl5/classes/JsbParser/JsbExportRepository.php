@@ -161,7 +161,7 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
             \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE,
         );
 
-        return $row === null ? 0 : self::toInt($row['started']);
+        return self::toInt($row['started'] ?? null); // MIN() always returns one row; NULL when the season has no snapshot
     }
 
     /**

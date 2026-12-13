@@ -3,25 +3,12 @@ name: Tests and Analysis
 on:
   push:
     branches: [ master, develop ]
-    paths:
-      - '**.php'
-      - 'ibl5/migrations/**.sql'
-      - 'bin/**'
-      - 'ibl5/bin/**'
-      # IBLbot (Discord bot + bug-bot HTTP server) has no other CI host — without
-      # this line an IBLbot-only push to master never triggers this workflow, so
-      # the iblbot job would gate PRs but not master. Every `changes` output is
-      # blanket-true on push, and the memo is bypassed on push, so such a push
-      # also runs every test job. `bin/**` does the same.
-      - 'ibl5/IBLbot/**'
-      # audit-js has no other CI host either, and a dependency bump lands on
-      # master as a manifest/lockfile-only commit — so without these lines the
-      # merge of such a commit never triggers this workflow and master's JS audit
-      # simply never runs. Verified on d0d87473d (#1853, a three-lockfile merge):
-      # `gh run list --commit d0d87473d` returned nothing. Same blanket-true
-      # fan-out caveat as the sibling entries above applies.
-      - 'ibl5/package.json'
-      - 'ibl5/bun.lock'
+    # No path filter on push: every merge to master runs the whole suite.
+    # static-guards gates read tracked docs, rules, skills and ADRs, and
+    # composer.lock, workflow files and config break tests too, so no path is
+    # safe to skip. IBLbot and audit-js have no other CI host and run here on
+    # every push. A path filter can join pull_request only through a job-level
+    # changes filter (bin/check-composite-contracts R1); MP1 pins this push shape.
   pull_request:
     # No branches filter: stacked PRs run the full suite too, so prefire-verify
     # can skip a bare bin/db-test-up matrix row (bin/test-plan-checks-block pins it).
@@ -32,8 +19,11 @@ permissions:
   packages: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Push: one group per commit with no cancel, so every master merge finishes
+  # its own run and a burst of merges queues runs. Pull request: one group per
+  # PR ref, and the newest push cancels the older run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   mirror-ready:
@@ -575,7 +565,18 @@ jobs:
   update-baselines:
     name: Update coverage & PHPStan baselines
     needs: [test, phpstan, ci-memo-check]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci-memo-check.outputs.hit != 'true'
+    # Skip when the pushed head is a bot [auto] commit (this job's or
+    # regen-codebase-map's). on.push has no path filter, and those commits are
+    # pushed with CI_PAT, so each one starts a full run here. Coverage moves by
+    # 0.01 with no PHP change, so without this skip the baseline commit would
+    # trigger another baseline commit, and each round holds master_bot_wait.
+    # The author check keeps a human squash title that says [auto] from
+    # skipping a real sync. A push with no head_commit still runs the job.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/master'
+      && needs.ci-memo-check.outputs.hit != 'true'
+      && !(github.event.head_commit.author.name == 'github-actions[bot]'
+      && contains(github.event.head_commit.message, '[auto]'))
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -635,8 +636,44 @@ jobs:
           echo "No baseline changes detected"
         else
           git commit -m "ci: update coverage & PHPStan baseline snapshots [auto]"
-          git pull --rebase origin master
-          git push
+          # Master push runs are never cancelled, so two runs can reach this
+          # step at once, in either order. A rebase conflict means another run
+          # already rewrote these files. The run for the newest human commit
+          # wins: if master holds a human commit after this run's, that run
+          # writes the numbers and this one exits 0. Otherwise this run keeps
+          # its own files. A push rejected because master moved gets a fresh
+          # rebase and another try.
+          stopped() { [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; }
+          for attempt in 1 2 3; do
+            if ! git pull --rebase origin master; then
+              # Only a stopped rebase means another run won the race. A
+              # network, auth or dirty-tree failure starts no rebase and
+              # stays red.
+              newer=$(git log --format='%an' "$GITHUB_SHA..FETCH_HEAD" | grep -cvx 'github-actions\[bot\]' || true)
+              if [ "$newer" -gt 0 ] && { [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; }; then
+                git rebase --abort
+                echo "A newer master commit's run owns the baselines; skipping this run's commit."
+                exit 0
+              fi
+              if ! stopped; then
+                echo "::error::git pull --rebase failed before any rebase started."
+                exit 1
+              fi
+              # In a rebase, --theirs is the commit being replayed: this run's.
+              git checkout --theirs -- coverage-baseline.json phpstan-baseline-counts.json
+              git add coverage-baseline.json phpstan-baseline-counts.json
+              if ! GIT_EDITOR=true git rebase --continue || stopped; then
+                echo "::error::Baseline rebase still stopped after keeping this run's files."
+                exit 1
+              fi
+            fi
+            if git push; then
+              exit 0
+            fi
+            echo "Baseline push rejected (attempt ${attempt}/3); rebasing onto the new master."
+          done
+          echo "::error::Baseline push failed after 3 attempts."
+          exit 1
         fi
 
   regen-codebase-map:
@@ -672,8 +709,29 @@ jobs:
           echo "No codebase-map changes"
         else
           git commit -m "ci: regenerate codebase-map [auto]"
-          git pull --rebase origin master
-          git push
+          # Same race as `Commit updated baselines`: on a rebase conflict
+          # another master run already rewrote the map, so exit 0; retry a
+          # push rejected because master moved.
+          for attempt in 1 2 3; do
+            if ! git pull --rebase origin master; then
+              # Only a stopped rebase means another run won the race. A
+              # network, auth or dirty-tree failure starts no rebase and
+              # stays red.
+              if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
+                git rebase --abort
+                echo "Another master run already rewrote the codebase map; skipping this run's commit."
+                exit 0
+              fi
+              echo "::error::git pull --rebase failed before any rebase started."
+              exit 1
+            fi
+            if git push; then
+              exit 0
+            fi
+            echo "Codebase-map push rejected (attempt ${attempt}/3); rebasing onto the new master."
+          done
+          echo "::error::Codebase-map push failed after 3 attempts."
+          exit 1
         fi
 
   static-guards:
@@ -715,6 +773,15 @@ jobs:
       - name: Test the hold file-list gate
         if: ${{ !cancelled() }}
         run: bin/test-check-gh-pr-files-rename-old-path
+      # pipe-without-pipefail: a run step with no `shell:` key has no pipefail,
+      # so a pipeline ending in tail or head hides an upstream failure
+      # (backlog#1720). Whole-tree, no path filter.
+      - name: Check workflow pipelines ending in tail or head run with pipefail
+        if: ${{ !cancelled() }}
+        run: bin/check-pipe-without-pipefail
+      - name: Test the pipe-without-pipefail gate
+        if: ${{ !cancelled() }}
+        run: bin/test-check-pipe-without-pipefail
 
       # A bot-comment marker read without a body-start anchor trusts a copy
       # quoted anywhere in the body (backlog#1651). Whole-tree, no path filter.
@@ -789,6 +856,15 @@ jobs:
         run: |
           bin/test-check-prompt-hardcoded-main-checkout
           bin/check-prompt-hardcoded-main-checkout
+      # untracked-files-no-before-delete: a worktree cleanliness probe that hides
+      # untracked files calls a worktree clean and lets its removal delete new,
+      # uncommitted work (PR #3455 review). Whole-tree, no path filter.
+      # The harness runs first in the same step, so it never goes unwired.
+      - name: Check cleanliness probes count untracked files
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-untracked-files-no-before-delete
+          bin/check-untracked-files-no-before-delete
       # lsof-usage: lsof table output prints a COMMAND PID header line, so an
       # inverted filter (grep -v, grep -qv, awk '!/re/') always sees a line and a
       # port guard fires on any listener (backlog#1631, PR 1950). The harness
@@ -1301,8 +1377,10 @@ jobs:
     # Harnesses that cannot share a runner with bin/run-shell-harnesses: one
     # exercises a real lsof port guard and four need an env -i scrubbed shell.
     # Split out of harness-tests so they run beside its parallel batch.
-    # None of the eight reads IBL5_TEST_MARIADB_IMAGE, GHCR, or Bun, so the
-    # only setup is the checkout.
+    # None of the eight reads GHCR or Bun. The bin/test-bug-pipeline-check
+    # real-DB run (the last three steps) logs in to GHCR, starts a MariaDB
+    # container with no host port and writes ibl5/config.php; it runs last so
+    # no other harness here sees any of that (backlog#2369).
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1342,6 +1420,76 @@ jobs:
       - name: bin/test-restore-rowcount-compare
         if: contains(env.HARNESS_SELECTED, ' ALL ') || contains(env.HARNESS_SELECTED, ' bin/test-restore-rowcount-compare ')
         run: bin/test-restore-rowcount-compare
+
+      # bin/test-bug-pipeline-check also runs in harness-tests leg 0, where no
+      # database exists and its real-DB block skips. This run gives it a MariaDB
+      # and sets BUG_PIPELINE_CHECK_REQUIRE_DB=1, so a skip is a red step.
+      - name: Log in to GHCR (bug-pipeline real-DB)
+        if: contains(env.HARNESS_SELECTED, ' ALL ') || contains(env.HARNESS_SELECTED, ' bin/test-bug-pipeline-check ')
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Setup PHP for bin/db-query (bug-pipeline real-DB)
+        if: contains(env.HARNESS_SELECTED, ' ALL ') || contains(env.HARNESS_SELECTED, ' bin/test-bug-pipeline-check ')
+        uses: ./.github/actions/setup-php-env
+        with:
+          cache: 'false'
+          install: 'false'
+      - name: bin/test-bug-pipeline-check (real-DB)
+        if: contains(env.HARNESS_SELECTED, ' ALL ') || contains(env.HARNESS_SELECTED, ' bin/test-bug-pipeline-check ')
+        timeout-minutes: 8
+        env:
+          IBL5_TEST_MARIADB_IMAGE: ghcr.io/a-jay85/mirror/mariadb:10.11
+          DB_QUERY_TARGET: main
+        run: |
+          set -euo pipefail
+          # setup-php-env writes a literal $dbname, which would ignore the
+          # DB_NAME the harness exports to pick its scratch database.
+          # shellcheck disable=SC2016
+          printf '%s\n' '$dbname = getenv("DB_NAME") ?: "iblhoops_ibl5";' >> ibl5/config.local.php
+          docker run -d --name bpc-realdb \
+            -e MARIADB_ROOT_PASSWORD=root -e MARIADB_DATABASE=iblhoops_ibl5 \
+            "$IBL5_TEST_MARIADB_IMAGE" >/dev/null
+          ready=0
+          for _ in $(seq 1 60); do
+            if docker exec bpc-realdb healthcheck.sh --connect --innodb_initialized >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then
+            docker logs bpc-realdb 2>&1 | tail -n 50
+            echo "::error::bpc-realdb MariaDB was not healthy after 120 s"
+            exit 1
+          fi
+          shim="$RUNNER_TEMP/dbshim"
+          mkdir -p "$shim"
+          cat > "$shim/mariadb" <<'SHIM'
+          #!/bin/sh
+          exec docker exec -i bpc-realdb mariadb "$@"
+          SHIM
+          chmod +x "$shim/mariadb"
+          log="$RUNNER_TEMP/bpc-realdb.log"
+          PATH="$shim:$PATH" BUG_PIPELINE_CHECK_REQUIRE_DB=1 \
+            bin/test-bug-pipeline-check 2>&1 | tee "$log"
+          if grep -qF 'skipping real-DB tests' "$log"; then
+            echo "::error::bin/test-bug-pipeline-check skipped its real-DB cases"
+            exit 1
+          fi
+          n=$(grep -cF 'R2288a: stale:rows-stuck present' "$log" || true)
+          if [ "$n" != 3 ]; then
+            echo "::error::expected 3 R2288a real-DB passes, got $n"
+            exit 1
+          fi
+          echo "BPC_REALDB_PROOF r2288a=$n"
+          {
+            echo "### bin/test-bug-pipeline-check real-DB cases"
+            echo "R2288a real-DB passes: $n"
+            grep -F 'RESULT:' "$log"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   gate:
     name: Tests and Analysis

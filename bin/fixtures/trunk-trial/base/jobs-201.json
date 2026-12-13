@@ -1,0 +1,47 @@
+{
+  "total_count": 3,
+  "jobs": [
+    {
+      "name": "Tests and Analysis",
+      "conclusion": "failure",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run exit 1",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "name": "Shell harness regression tests (leg 1)",
+      "conclusion": "failure",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Shell harnesses (parallel)",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "name": "PHPUnit",
+      "conclusion": "success",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run PHPUnit",
+          "conclusion": "success"
+        }
+      ]
+    }
+  ]
+}

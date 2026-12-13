@@ -295,6 +295,65 @@ check_multiline_waits() {
   done
 }
 
+# --- Non-retrying stored count: const n = await <loc>.count(); ... expect(n) ---
+# The count is read once into a variable, so a later expect(n) never retries
+# and flakes when rows render late. For each `const|let NAME = await ....count()`
+# line, the scan walks forward through the same block. It stops at the first
+# non-blank line indented less than the declaration (the block end) or at a
+# redeclaration of NAME (a shadow in a nested block). A hit needs NAME as the
+# first token of the first argument to expect( or expect.soft(, so a count used
+# only as a loop bound, an if guard, a matcher argument (a baseline), or a
+# divisor inside another value never matches. A lone `expect(` line is joined
+# with the next line. expect.poll( never matches, and a declaration inside a
+# poll callback ends at the callback's closing line. The hit reports the
+# declaration line, so the allow comment goes on or above the declaration.
+# Comment lines (// or *) are skipped. A use on the declaration's own line and
+# a declaration split across lines are out of reach of this scan.
+check_count_stored_no_retry() {
+  local label="count-stored-no-retry"
+  local decl_re='^([[:space:]]*)(const|let)[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*await[[:space:]].*\.count\(\)'
+  local comment_re='^[[:space:]]*(//|\*)'
+  local lone_open_re='(^|[^A-Za-z0-9_$.])expect(\.soft)?\([[:space:]]*$'
+  local lead_re='^([[:space:]]*)'
+  local blank_re='^[[:space:]]*$'
+  local cr=$'\r'
+  local f i j n line next name indent next_indent window use_re redecl_re rel
+  local -a lines
+  for f in "${SCAN_FILES[@]}"; do
+    grep -qF '.count()' "$f" || continue
+    mapfile -t lines < "$f"
+    n=${#lines[@]}
+    for ((i = 0; i < n; i++)); do
+      line="${lines[i]%"$cr"}"
+      [[ "$line" =~ $decl_re ]] || continue
+      indent=${#BASH_REMATCH[1]}
+      name="${BASH_REMATCH[3]}"
+      use_re='(^|[^A-Za-z0-9_$.])expect(\.soft)?\([[:space:]]*'"$name"'([^A-Za-z0-9_$]|$)'
+      redecl_re='(const|let|var)[[:space:]]+'"$name"'([^A-Za-z0-9_$]|$)'
+      for ((j = i + 1; j < n; j++)); do
+        next="${lines[j]%"$cr"}"
+        if [[ "$next" =~ $blank_re ]]; then continue; fi
+        [[ "$next" =~ $lead_re ]]
+        next_indent=${#BASH_REMATCH[1]}
+        if (( next_indent < indent )); then break; fi
+        if [[ "$next" =~ $comment_re ]]; then continue; fi
+        if [[ "$next" =~ $redecl_re ]]; then break; fi
+        window="$next"
+        if [[ "$next" =~ $lone_open_re ]] && (( j + 1 < n )); then
+          window+=" ${lines[j + 1]%"$cr"}"
+        fi
+        [[ "$window" =~ $use_re ]] || continue
+        if ! has_inline_allow "$line" "$f" "$((i + 1))"; then
+          rel="${f#"$ROOT/"}"
+          BLOCKING_HITS+=("[$label] $rel:$((i + 1)): $line")
+          BLOCKING_TOTAL=$((BLOCKING_TOTAL + 1))
+        fi
+        break
+      done
+    done
+  done
+}
+
 # === BLOCKING patterns (exit 1 if any found) ===
 
 run_pattern blocking "body.length" 'body\.length'
@@ -320,6 +379,7 @@ run_pattern blocking "weak-gt-neg1" \
 check_count_no_else
 check_visible_no_else
 check_count_no_retry
+check_count_stored_no_retry
 check_multiline_waits
 
 # Comma-fallback locator: a selector list inside locator('...') hides which

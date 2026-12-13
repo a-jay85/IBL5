@@ -8,9 +8,11 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
-# An operator shell may tune these. Tests expect the built-in 93/98 unless a
-# case sets its own, so drop inherited values (see bin/lib/usage-test-isolation.sh).
-unset IBL5_USAGE_DRAIN_PCT IBL5_USAGE_STOP_PCT
+# An operator shell may tune these, and bin/burndown-loop exports
+# IBL5_USAGE_BURN_DEADLINE_OFF=1. Tests expect the built-in 93/98 and the burn
+# deadline on unless a case sets its own, so drop inherited values
+# (see bin/lib/usage-test-isolation.sh).
+unset IBL5_USAGE_DRAIN_PCT IBL5_USAGE_STOP_PCT IBL5_USAGE_BURN_DEADLINE_OFF
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS=0
@@ -378,6 +380,15 @@ test_fetch_429_retry_after_capped() {
     make_stub_http "$STUB" "$SECRET_TOK" 429 "$RL_BODY" 0
     fetch_once 45 >/dev/null
     assert_contains fetch_429_cap:zero-falls-to-exp "$(fetch_log)" "backoff=30"
+}
+
+test_fetch_429_retry_after_leading_zero() {
+    new_env
+    seed_cache "$(( $(date +%s) - 100 ))" "$BODY_A"
+    make_stub_http "$STUB" "$SECRET_TOK" 429 "$RL_BODY" 08
+    fetch_once 45 >/dev/null
+    assert_file fetch_429_zero:backoff-written "$IBL5_USAGE_GATE_STATE_DIR/fetch-backoff"
+    assert_backoff_delay fetch_429_zero:base10 8
 }
 
 test_fetch_429_exponential_and_expiry() {

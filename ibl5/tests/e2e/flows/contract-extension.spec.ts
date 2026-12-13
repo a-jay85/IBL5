@@ -89,8 +89,7 @@ test.describe('Contract Extension flow', () => {
 
       // Should show an error or redirect — not the extension form
       const formInputs = page.locator('input[name^="offerYear"]');
-      const count = await formInputs.count();
-      expect(count).toBe(0);
+      await expect(formInputs).toHaveCount(0);
     });
   });
 

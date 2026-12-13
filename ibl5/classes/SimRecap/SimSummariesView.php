@@ -11,7 +11,7 @@ use Security\HtmlSanitizer;
  * Admin viewer for the sim recap queue — index table plus one optional recap panel.
  *
  * Every dynamic byte is escaped with HtmlSanitizer::e(). `trusted()` is used for
- * exactly one thing here: PageLayout::renderFontPreconnectLinks(), markup this
+ * exactly one thing here: PageLayout::renderFontPreloadLinks(), markup this
  * codebase pre-renders itself. Nothing that came out of `ibl_sim_summaries` ever
  * goes through it — `recap_text` is LLM-generated prose and untrusted by provenance.
  *
@@ -209,7 +209,7 @@ class SimSummariesView
             . "    <meta charset=\"UTF-8\">\n"
             . "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
             . "    <title>Sim Recaps</title>\n"
-            . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
+            . '    ' . PageLayout::renderFontPreloadLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . "</head>\n";
     }

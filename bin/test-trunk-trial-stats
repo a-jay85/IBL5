@@ -292,6 +292,7 @@ GOLDEN
   h_absent "$CUR: no DM" "$T/dm.out"
 }
 
+# Fails if the BASELINE line opens with `Week:` instead of `Baseline ...`.
 case_dm_has_baseline() {
   OVL=""
   FAIL=""
@@ -337,6 +338,7 @@ case_env_today() {
   h_contains "$CUR: empty TRUNK_TRIAL_TODAY uses the real date" "${OUT%%$'\n'*}" "Trunk trial week $since..$until (UTC)"
 }
 
+# Fails if the script reads ${TRUNK_TRIAL_GH-gh}: an empty value would stay empty.
 case_env_gh_empty() {
   rm -f "$T/dm.out"
   : > "$T/gh.argv"

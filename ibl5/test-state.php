@@ -1046,10 +1046,10 @@ if ($method === 'DELETE' && $action === 'reset-trade-offers') {
 // exceptions, deletes the inserted news story (title '2006 IBL Free Agency, Days %'),
 // and re-seeds ibl_fa_offers (same rows as reset-fa-offers). Returns counts.
 if ($method === 'DELETE' && $action === 'reset-fa-signings') {
-    // Restore the three FA players to seed teamid + zeroed contract columns.
-    $db->query("UPDATE ibl_plr SET teamid = 1, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 10");
-    $db->query("UPDATE ibl_plr SET teamid = 0, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 11");
-    $db->query("UPDATE ibl_plr SET teamid = 2, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 12");
+    // Restore the three FA players to seed teamid + bird + zeroed contract columns.
+    $db->query("UPDATE ibl_plr SET teamid = 1, bird = 4, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 10");
+    $db->query("UPDATE ibl_plr SET teamid = 0, bird = 0, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 11");
+    $db->query("UPDATE ibl_plr SET teamid = 2, bird = 2, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 12");
     // Restore Metros' MLE/LLE exceptions (executeSignings may consume them).
     $db->query("UPDATE ibl_team_info SET has_mle = 1, has_lle = 1 WHERE teamid = 1");
     // Delete the FA assign news story.

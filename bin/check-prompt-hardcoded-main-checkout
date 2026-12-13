@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 #
 # bin/check-prompt-hardcoded-main-checkout: catch a prompt or skill that tells the agent
-# to cd into the main checkout root.
+# to cd into the main checkout or one of its sub-folders.
 #
 # From a worktree, bash-guard Check 15 denies a persisting cd or pushd into the main
 # checkout, so a prompt line such as "cd /Users/<u>/GitHub/IBL5 && ./cmd" fails at run
-# time. The gate flags a cd or pushd whose target is the main checkout root, spelled
-# /Users/<u>/GitHub/IBL5, ~/GitHub/IBL5, $HOME/GitHub/IBL5 or ${HOME}/GitHub/IBL5, with an
-# optional trailing slash and optional double quotes, at a command start: line start, or
+# time. The gate flags a cd or pushd whose target is the main checkout root or any path
+# under it. The root is spelled /Users/<u>/GitHub/IBL5, ~/GitHub/IBL5, $HOME/GitHub/IBL5
+# or ${HOME}/GitHub/IBL5, with optional double quotes, at a command start: line start, or
 # after ; && || | or a backtick. An open paren is not a command start, so the subshell
 # forms ( cd X && cmd ) and $(cd X) stay clean. The worktrees parent (IBL5-worktrees) and
-# any sub-path of the checkout stay clean.
+# paths under it stay clean.
 #
 # Corpus (tree mode): bin/automouse/prompt-*, .claude/agents/*.md, .claude/skills/**/*.md
-# (minus the vendored modern-web-guidance skill), .claude/review-shared/*.md.
+# (minus the vendored modern-web-guidance skill), .claude/review-shared/*.md,
+# .claude/rules/*.md.
 #
 # Allow marker: put main-checkout-cd-ok: <reason> on the hit line, as a trailing
 # "# main-checkout-cd-ok: <reason>" or an HTML comment. A marker with no reason does not
@@ -33,8 +34,8 @@ usage() { echo "usage: bin/check-prompt-hardcoded-main-checkout [--files <path>.
 die() { echo "check-prompt-hardcoded-main-checkout: $*" >&2; exit 2; }
 
 START_RE='(^[[:space:]]*|(;|&&|\|\|?|`)[[:space:]]*)'
-TARGET_RE='"?(/Users/[^/[:space:]"]+|~|\$HOME|\$\{HOME\})/GitHub/IBL5/?"?'
-END_RE='([[:space:];&|`)]|$)'
+TARGET_RE='"?(/Users/[^/[:space:]"]+|~|\$HOME|\$\{HOME\})/GitHub/IBL5"?'
+END_RE='([/[:space:];&|`)]|$)'
 HIT_RE="${START_RE}(cd|pushd)[[:space:]]+${TARGET_RE}${END_RE}"
 MARK_RE='main-checkout-cd-ok:[[:space:]]*[[:alnum:]]'
 
@@ -64,7 +65,7 @@ if [ "$FILES_MODE" -eq 0 ]; then
     trap 'rm -f "$list_tmp"' EXIT
     git -C "$ROOT" ls-files -z --cached --others --exclude-standard -- \
         'bin/automouse/prompt-*' '.claude/agents/*.md' \
-        '.claude/skills/*.md' '.claude/review-shared/*.md' > "$list_tmp" \
+        '.claude/skills/*.md' '.claude/review-shared/*.md' '.claude/rules/*.md' > "$list_tmp" \
         || die "git ls-files failed under $ROOT"
     while IFS= read -r -d '' f; do
         case "$f" in .claude/skills/modern-web-guidance/*) continue ;; esac

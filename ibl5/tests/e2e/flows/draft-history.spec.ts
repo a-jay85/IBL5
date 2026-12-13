@@ -69,12 +69,11 @@ test.describe('Draft History flow', () => {
     await expect.poll(() => options.count()).toBeGreaterThanOrEqual(2);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('default page shows no-data message or draft table', async ({ page }) => {
     const noData = page.locator('.draft-no-data');
     const table = page.locator('.draft-history-table');
-    const noDataCount = await noData.count();
-    const tableCount = await table.count();
-    expect(noDataCount + tableCount).toBeGreaterThan(0);
+    await expect.poll(async () => (await noData.count()) + (await table.count())).toBeGreaterThan(0);
   });
 
   test('selecting a year with data shows draft picks table', async ({ page }) => {
@@ -227,14 +226,13 @@ test.describe('browser back/forward after HTMX year switch', () => {
 test.describe('no-JS fallback', () => {
   test.use({ javaScriptEnabled: false });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('page renders correctly with JavaScript disabled', async ({ page }) => {
     // With JS disabled, onchange can't fire — verify server-side rendering path
     await page.goto('modules.php?name=DraftInfo&tab=history');
     const noData = page.locator('.draft-no-data');
     const table = page.locator('.draft-history-table');
-    const noDataCount = await noData.count();
-    const tableCount = await table.count();
-    expect(noDataCount + tableCount).toBeGreaterThan(0);
+    await expect.poll(async () => (await noData.count()) + (await table.count())).toBeGreaterThan(0);
     await assertNoPhpErrors(page, 'on DraftHistory with JS disabled');
 
     // Direct URL with year param also works

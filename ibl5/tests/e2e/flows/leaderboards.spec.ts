@@ -152,13 +152,13 @@ test.describe('Leaderboards flow', () => {
     })).toBeLessThanOrEqual(1);
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('nav menu links to leaderboards', async ({ appState, page }) => {
     await appState({ 'Trivia Mode': 'Off' });
     await page.goto('modules.php?name=Homepage');
 
     const leaderboardLinks = page.locator('a[href="modules.php?name=Leaderboards"]');
-    const count = await leaderboardLinks.count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => leaderboardLinks.count()).toBeGreaterThanOrEqual(1);
 
     await expect(page.locator('a[href*="name=SeasonLeaderboards"]')).toHaveCount(0);
     await expect(page.locator('a[href*="name=CareerLeaderboards"]')).toHaveCount(0);

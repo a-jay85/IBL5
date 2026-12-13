@@ -26,13 +26,21 @@
 #                             branch first)"; --arm then arms it, and one
 #                             merge-line pass updates only the head of the line,
 #                             so the green checks are re-run on the updated head
-#                             before auto-merge can fire
+#                             before auto-merge can fire. GitHub reports BEHIND
+#                             only while master's protection is strict; with
+#                             strict off no PR shows it and none of this runs
 #   3. OPEN-THREAD (armed)    auto-merge is armed and any review thread is unresolved
 #                             (any label, author, or outdated state, or the thread
 #                             check failed): GitHub's conversation-resolution rule
 #                             stalls it while BLOCKED looks like pending checks
+#  3a. MASTER-RED-HOLD        the only non-green required CI context is All checks
+#                             settled, pending, with a MASTER-RED: description (the
+#                             merge brake: master is red). Waiting clears it; --arm
+#                             never arms it. A hotfix-labeled PR never lands here
 #   4. BLOCKED-CHECK          a required Tests/E2E check is failing/pending/
 #                             cancelled/absent, or body declares an expected-red
+#                             (a REVIEW-WAIT:/REVIEW-HOLD: description names the
+#                             review seat in the action)
 #   5. HELD                   Manual-Testing real rows, golden touched, a
 #                             belt-and-suspenders body hold marker, a gate
 #                             backtest hold, a merge-danger line that is
@@ -848,9 +856,9 @@ mss_blocks_merge() {
 }
 
 # mss_armable <mergeStateStatus> -> 0 (true) when auto-merge may be ARMED on this
-# head: the four states mss_blocks_merge allows, plus BEHIND. A BEHIND head still
-# cannot merge as-is (master's protection is strict), so arming it is safe ONLY
-# because the merge line updates armed PRs one at a time (--arm runs one pass;
+# head: the four states mss_blocks_merge allows, plus BEHIND. GitHub reports
+# BEHIND only while master's protection is strict, and a BEHIND head cannot merge
+# as-is, so arming it is safe ONLY because the merge line updates armed PRs one at a time (--arm runs one pass;
 # update-behind-prs.yml runs the rest) and GitHub re-runs the required checks on the updated head before the
 # armed auto-merge fires. DRAFT, UNKNOWN and every unrecognised value stay
 # blocked: those are not "green but stale", they are "not a mergeable PR".
@@ -956,7 +964,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     # --- fold statuses into LATEST; the WORSE state wins per name ---
     # Each status becomes a check-run-shaped object so state_of/rerun_id need no change:
     #   name=context, status=completed|in_progress, conclusion=success|failure|null,
-    #   completed_at=updated_at, details_url=target_url.
+    #   completed_at=updated_at, details_url=target_url, description=description.
     # Status state -> conclusion: success -> success (green); pending -> in_progress
     # (pending); failure, error and ANY other string -> failure (failing). Unknown is
     # never green.
@@ -979,7 +987,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                          elif .state == "pending" then null
                          else "failure" end),
             completed_at: (.updated_at // .created_at // null),
-            details_url: (.target_url // "")
+            details_url: (.target_url // ""),
+            description: (.description // "")
         })) as $norm
         | ($cr + $norm) | group_by(.name) | map(sort_by(rank) | last)' 2>/dev/null \
         || echo '[]')"
@@ -1024,11 +1033,22 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     cancelled_ctx=""
     ctx_states=""
     armable_checks_green=1
+    others_red=0
+    agg_state=""
+    agg_desc=""
+    master_red=0
+    review_note=""
+    brake_desc=""
     for ctx in "${REQUIRED[@]}"; do
         st="$(state_of "$LATEST" "$ctx")"
         check_states+=("$st")
         ctx_states+="$ctx=$st"$'\n'
         [ "$st" != "green" ] && armable_checks_green=0
+        if [ "$ctx" = "$PR_ARMABLE_AGGREGATOR_CONTEXT" ]; then
+            agg_state="$st"
+        elif is_blocked_check_ctx "$ctx" && [ "$st" != "green" ]; then
+            others_red=1
+        fi
         if is_blocked_check_ctx "$ctx" && [ "$st" != "green" ]; then
             blocked_check=1
             [ "$st" = "cancelled" ] && cancelled_ctx="$ctx"
@@ -1038,6 +1058,24 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     if grep -qiE "$EXPECTED_RED_RE" <<< "$body"; then
         expected_red=1
         blocked_check=1
+    fi
+    # A pending All checks settled whose description names its cause: the merge
+    # brake (MASTER-RED:, master is red) or the review seat (REVIEW-WAIT: /
+    # REVIEW-HOLD:). Read only when it is the sole non-green CI context and the
+    # body declares no expected red. A hotfix PR is exempt from the brake; a stale
+    # brake status on one stays BLOCKED-CHECK, where a re-run re-settles it.
+    if [ "$agg_state" = "pending" ] && [ "$others_red" = "0" ] && [ "$expected_red" = "0" ]; then
+        agg_desc="$(jq -r --arg c "$PR_ARMABLE_AGGREGATOR_CONTEXT" \
+            'first(.[] | select(.name == $c) | (.description // "")) // ""' <<< "$LATEST" 2>/dev/null || true)"
+        case "$agg_desc" in
+            "MASTER-RED: "*)
+                if ! jq -e 'any(.[]?; (.name // "") == "hotfix")' >/dev/null 2>&1 <<< "$labels"; then
+                    master_red=1
+                    brake_desc="$agg_desc"
+                fi ;;
+            "REVIEW-WAIT: "*) review_note="wait for /pr-review (REVIEW-WAIT)" ;;
+            "REVIEW-HOLD: "*) review_note="human review (REVIEW-HOLD)" ;;
+        esac
     fi
 
     # One comments read per PR for --stuck. A failed read is listed, never silently cleared.
@@ -1077,8 +1115,12 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         # rule and shows BLOCKED, which looks like "waiting on checks". Ranked above
         # BLOCKED-CHECK and HELD so the stall is named.
         bucket="OPEN-THREAD"; action="armed, stalled on ${thread_note}: reply and resolve each, or gh pr merge --admin"
+    elif [ "$master_red" = "1" ]; then
+        # The merge brake holds every non-hotfix PR while master is red. Waiting
+        # clears it; no PR-side action helps. Never ARMABLE, so --arm skips it.
+        bucket="MASTER-RED-HOLD"; action="wait for master to go green"
     elif [ "$blocked_check" = "1" ]; then
-        bucket="BLOCKED-CHECK"; action="fix / re-run CI"
+        bucket="BLOCKED-CHECK"; action="${review_note:-fix / re-run CI}"
         if [ -n "$cancelled_ctx" ]; then
             rid="$(rerun_id "$LATEST" "$cancelled_ctx")"
             [ -n "$rid" ] && RERUN_HINTS="${RERUN_HINTS}hint: gh run rerun ${rid}  # ${cancelled_ctx} was CANCELLED on PR #${num}"$'\n'
@@ -1160,7 +1202,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             if [ "$stuck_author" != "$ME" ]; then
                 stuck_extra="opened by ${stuck_author}"$'\n'"$stuck_extra"
             fi
-            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$brake_desc"; \
                 hp_required_reasons "$ctx_states" human-signoff; \
                 hp_sticky_held_reasons "$sticky" "$comments_status"; \
                 printf '%s\n' "$stuck_extra")"
@@ -1200,7 +1242,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         # and the line says the read failed.
         held_extra=""
         if [ "$comments_status" = "failed" ]; then held_extra="could not read PR comments"; fi
-        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$brake_desc"; \
             hp_sticky_held_reasons "$sticky" "$comments_status"; \
             printf '%s\n' "$held_extra")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"

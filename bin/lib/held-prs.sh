@@ -161,11 +161,13 @@ hp_sticky_held_reasons() {
     return 0
 }
 
-# hp_check_reasons: stdin = check-runs JSON ({check_runs:[...]}). Drops
-# human-signoff first, then reports red and pending checks.
+# hp_check_reasons [extra-context]: stdin = check-runs JSON ({check_runs:[...]}).
+# Drops human-signoff (and [extra-context] when given) first, then reports red and
+# pending checks.
 hp_check_reasons() {
-    local json failed pending
-    json="$(ccg_dedupe '["human-signoff"]' 2>/dev/null)" || return 0
+    local json failed pending drop='["human-signoff"]'
+    if [ -n "${1:-}" ]; then drop="$(jq -cn --arg a "$1" '["human-signoff", $a]')"; fi
+    json="$(ccg_dedupe "$drop" 2>/dev/null)" || return 0
     failed="$(ccg_failed <<< "$json")"
     pending="$(ccg_pending <<< "$json")"
     if [ -n "$failed" ]; then printf 'red checks: %s\n' "$failed"; fi
@@ -173,13 +175,19 @@ hp_check_reasons() {
     return 0
 }
 
-# hp_live_reasons <mss> <clearance> <holds> <check-runs-json>: live-state reasons.
+# hp_live_reasons <mss> <clearance> <holds> <check-runs-json> [brake-description]: live-state reasons.
+# A MASTER-RED: brake description names the brake and drops All checks settled from the pending list.
 # <holds> is pr-triage's space-separated HOLDS string ("-" when nothing fired).
 hp_live_reasons() {
     local tok
     if [ "$1" = "DIRTY" ]; then echo "merge conflict (DIRTY)"; fi
     if [ "$2" = "HELD" ]; then echo "manual-testing rows unresolved"; fi
-    hp_check_reasons <<< "$4"
+    if [[ "${5:-}" == "MASTER-RED: "* ]]; then
+        echo "merge brake: master is red (lifts when master goes green)"
+        hp_check_reasons "${PR_ARMABLE_AGGREGATOR_CONTEXT:-All checks settled}" <<< "$4"
+    else
+        hp_check_reasons <<< "$4"
+    fi
     # shellcheck disable=SC2086  # deliberate word split of the HOLDS tokens
     for tok in $3; do
         if [ "$tok" != "-" ]; then echo "$tok"; fi

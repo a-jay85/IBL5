@@ -24,6 +24,12 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 - CI decides merges. Post-plan arms auto-merge unless the slim review seat holds the PR (ADR-0328). An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, the required
   checks gate it (`.claude/rules/auto-commit.md` § Merging). The `human-signoff` check
   holds a UI diff until the owner adds the `human-approved` label.
+- **Merge brake.** While master is red, `bin/settle-pr-status` holds `All checks settled`
+  pending with a `MASTER-RED:` description on each PR that would otherwise pass, and
+  `bin/pr-triage` buckets the PR `MASTER-RED-HOLD` with the action
+  `wait for master to go green`. No change to the PR clears it. A PR labeled `hotfix` is
+  exempt and can merge while master is red. The brake runs only while the
+  `MASTER_RED_BRAKE` repo variable is `1`.
 - Fix without asking. Rebasing, fixing review findings and CI failures, regenerating
   snapshots and golden fixtures, writing tests the plan promised, and re-firing post-plan on a
   NOT READY PR need no owner call.
@@ -85,7 +91,8 @@ bin/pr-triage | awk '$2=="OPEN-THREAD" && $3=="armed,"' > "$D/stalled.txt"
 step before it can merge, with every reason. It lists each PR without auto-merge,
 whoever opened it. It lists an armed PR only for a blocker that waiting will not
 clear: a failing or cancelled required check, a merge conflict, or an open review
-thread. Pending checks and a BEHIND branch never list an armed PR. Step 2 routes each row.
+thread. Pending checks and a BEHIND branch never list an armed PR. A `MASTER-RED:` brake hold never
+lists one either, because waiting clears it. Step 2 routes each row.
 `stalled.txt` lists the armed PRs that GitHub won't merge because a review thread
 is still open.
 
@@ -133,7 +140,13 @@ Each `held.txt` row names why the PR can't merge without a step. Route each reas
   give it a UI sign-off card in Step 3, and leave the check and the branch alone. When any
   other check is red, the PR goes to the fix pile first. On a Dependabot PR the failure may predate a rule change, such as the
   dev-bump exemption. Confirm no post-plan run is live on it, then run
-  `gh pr update-branch N`. The new head re-runs the check under the current rules.
+  `gh pr update-branch N`. The new head re-runs the check under the current rules. Do this
+  even when GitHub does not show `BEHIND`, which it shows only while master's protection
+  is strict.
+- `merge brake: master is red (lifts when master goes green)`. Waiting clears it. Give it
+  no fix job and no card for this reason, and route any other reason on the row as usual.
+  A `BLOCKED-CHECK` row in plain `bin/pr-triage` output names the review seat in its
+  action when the status says `REVIEW-WAIT:` or `REVIEW-HOLD:`.
 - Post `@dependabot recreate` only when the owner wants a fresh version bump. Do not post
   Dependabot's own rebase command. Dependabot refuses it once anyone else has pushed to
   the branch.
@@ -308,7 +321,7 @@ approach an option takes, say so on that option and don't recommend it.
 
 The script picks every icon from the live card data by fixed rules. You never pick an icon or write one into the judgment.
 
-A branch that is only behind master shows nothing on the page, and it is not a hold reason. The merge line updates it once the PR is armed. The fix job rebases a `DIRTY` PR. Neither state makes a "fix conflicts first" option or a recommendation to wait. When the clash is with another PR in this run, add a `risks` entry saying this PR rebases after that one merges. The one exception is a conflict that needs the owner's call to resolve, such as two PRs that change the same rule in opposite ways. Set `conflict_needs_you` and put the call in the options.
+A branch that is only behind master shows nothing on the page, and it is not a hold reason. If the PR shows `BEHIND`, the merge line updates it once the PR is armed. The fix job rebases a `DIRTY` PR. Neither state makes a "fix conflicts first" option or a recommendation to wait. When the clash is with another PR in this run, add a `risks` entry saying this PR rebases after that one merges. The one exception is a conflict that needs the owner's call to resolve, such as two PRs that change the same rule in opposite ways. Set `conflict_needs_you` and put the call in the options.
 
 Start every reply with a one-line status of each background job that has moved since the
 last card. Use these icons there: ✅ done or armed, ⏳ running, ❌ blocked.
@@ -361,9 +374,9 @@ launch the job without a waiter and ask the owner before you fire. Set
 
 ### Rebase only what the merge line can't fix
 
-Master takes a PR only when it is up to date with master. So when several PRs get rebased
-at once, one merges and the rest fall behind again. Their rebases and CI runs were wasted.
-The merge line already handles `BEHIND`. On every master push,
+A PR that shows `BEHIND` needs no hand rebase; the merge line updates it after it is armed.
+GitHub shows `BEHIND` only while master's protection is strict. Master then takes a PR only
+when it is up to date, so hand rebases of several PRs at once waste CI runs. On every master push,
 `.github/workflows/update-behind-prs.yml` (`bin/merge-line-watch` locally) asks
 `bin/merge-line-select` for the oldest armed PR with no conflict and no red required
 check, and updates only that one (ADR-0081).

@@ -199,14 +199,14 @@ protection_json() {
 }
 PROT_REQ=("Tests and Analysis" "E2E Tests" "human-signoff" "All checks settled")
 
-# status_json <state> [context] [total_count] — one combined-status payload in GitHub's
+# status_json <state> [context] [total_count] [description] — one combined-status payload in GitHub's
 # real shape (fields as captured 2026-10-24 from PR #3496's head; repository/creator
 # blocks elided). A status carries created_at/updated_at, never completed_at.
 status_json() {
     local state="$1" ctx="${2:-All checks settled}" total="${3:-1}"
-    jq -n --arg state "$state" --arg ctx "$ctx" --argjson total "$total" '
+    jq -n --arg state "$state" --arg ctx "$ctx" --argjson total "$total" --arg desc "${4:-fixture}" '
       {sha: "fixture", state: $state, total_count: $total,
-       statuses: [{context: $ctx, state: $state, description: "fixture", id: 1,
+       statuses: [{context: $ctx, state: $state, description: $desc, id: 1,
                    target_url: "https://github.com/a-jay85/IBL5-test/actions/runs/77",
                    created_at: "2026-10-25T02:02:43Z", updated_at: "2026-10-25T02:02:43Z"}]}'
 }
@@ -1918,5 +1918,82 @@ assert_match  "M-C6 comments fetch failure" '^memory: unknown \(fetch failed\)$'
 mc_card 4610 OWNER "$(bm_body complaint "$MS" "first: no difference")" "$(bm_body pick "$MS" "second: merge it")"
 run_triage "$FIX" --card 4610
 assert_match  "M-C7 oldest first" 'complaint .*first: no difference' "$(awk '/^  (pick|complaint) / && !f {print; f=1}' <<< "$OUT")"
+
+# --- MR1..MR8: the master-red merge brake and the review-seat descriptions ---
+# MR_DESC is the text bin/settle-pr-status posts, with a 7-char fixture sha.
+MR_DESC='MASTER-RED: master is red at 0000000'
+
+# mr_fixture <num> <description> [tests-conclusion] [labels-json]: one BLOCKED PR whose
+# All checks settled status is pending with <description>. Sets FIX.
+mr_fixture() {
+    local n="$1" desc="$2" tests="${3:-success}" labels="${4:-[]}" sha
+    sha="$(printf '%040d' "$n")"
+    FIX="$(mktemp -d -p "$TMP")"
+    protection_json "${PROT_REQ[@]}" > "$FIX/protection.json"
+    checks_json "$tests" success success > "$FIX/checks-$sha.json"
+    status_json pending "All checks settled" 1 "$desc" > "$FIX/status-$sha.json"
+    pr_json "$n" BLOCKED "$BODY_CLEAR" | jq --argjson l "$labels" '.labels = $l' \
+        | jq -s . > "$FIX/prs.json"
+}
+
+# MR1: the brake's description -> MASTER-RED-HOLD, never arms.
+mr_fixture 90 "$MR_DESC"
+run_triage "$FIX" --arm
+assert_match  "MR1 bucket=MASTER-RED-HOLD"        '^MASTER-RED-HOLD$'             "$(row_bucket "$OUT" 90)"
+assert_match  "MR1 action waits for green master" '^wait for master to go green$' "$(row_action "$OUT" 90)"
+assert_absent "MR1 no re-run CI advice"           're-run CI'                     "$(row_action "$OUT" 90)"
+assert_absent "MR1 never arms"                    'pr merge'                      "$(cat "$FIX/calls.log")"
+assert_status "MR1 exit 0"                        0                               "$ST"
+
+# MR2: the same status on a hotfix-labeled PR stays BLOCKED-CHECK (a re-run re-settles it).
+mr_fixture 91 "$MR_DESC" success '[{"name":"hotfix"}]'
+run_triage "$FIX" --arm
+assert_match  "MR2 hotfix bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'     "$(row_bucket "$OUT" 91)"
+assert_match  "MR2 hotfix action"               '^fix / re-run CI$'   "$(row_action "$OUT" 91)"
+assert_absent "MR2 hotfix no brake bucket"      'MASTER-RED-HOLD'     "$OUT"
+
+# MR3: a real red check beside the brake status is still the thing to fix.
+mr_fixture 92 "$MR_DESC" failure
+run_triage "$FIX" --arm
+assert_match  "MR3 red Tests bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'   "$(row_bucket "$OUT" 92)"
+assert_match  "MR3 red Tests action"               '^fix / re-run CI$' "$(row_action "$OUT" 92)"
+
+# MR4: near-miss descriptions are not the brake.
+mr_fixture 93 'Not MASTER-RED: master is red'
+run_triage "$FIX" --arm
+assert_match  "MR4 prefix only at the start" '^BLOCKED-CHECK$' "$(row_bucket "$OUT" 93)"
+mr_fixture 94 'MASTER-RED pending'
+run_triage "$FIX" --arm
+assert_match  "MR4 prefix needs colon-space" '^BLOCKED-CHECK$' "$(row_bucket "$OUT" 94)"
+
+# MR5: REVIEW-WAIT: keeps the bucket and names the review seat in the action.
+mr_fixture 95 'REVIEW-WAIT: waiting on /pr-review'
+run_triage "$FIX" --arm
+assert_match  "MR5 bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'                      "$(row_bucket "$OUT" 95)"
+assert_match  "MR5 review-wait action"   '^wait for /pr-review \(REVIEW-WAIT\)$' "$(row_action "$OUT" 95)"
+assert_absent "MR5 no re-run CI advice"  're-run CI'                            "$(row_action "$OUT" 95)"
+
+# MR6: REVIEW-HOLD: asks for a human review.
+mr_fixture 96 'REVIEW-HOLD: important finding'
+run_triage "$FIX" --arm
+assert_match  "MR6 bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'               "$(row_bucket "$OUT" 96)"
+assert_match  "MR6 review-hold action"   '^human review \(REVIEW-HOLD\)$' "$(row_action "$OUT" 96)"
+
+# MR7: hp_live_reasons names the brake and drops the aggregator from the pending list.
+MR_CR="$(jq -c '.check_runs += [{"name":"All checks settled","status":"in_progress","conclusion":null,"started_at":"2026-09-25T00:00:00Z"}]' <<< "$H_GREEN")"
+OUT="$(hp_live_reasons CLEAN CLEARED - "$MR_CR" "$MR_DESC")"
+assert_match  "MR7 brake reason"    '^merge brake: master is red \(lifts when master goes green\)$' "$OUT"
+assert_absent "MR7 no pending ACS"  'pending checks: All checks settled'                            "$OUT"
+OUT="$(hp_live_reasons CLEAN CLEARED - "$MR_CR")"
+assert_match  "MR7 no desc keeps pending ACS" '^pending checks: All checks settled$' "$OUT"
+
+# MR8: --held names the brake. All checks settled is a commit status only, so the
+# brake line has to come from the description bin/pr-triage passes down.
+mr_fixture 97 "$MR_DESC"
+held_pr 97 BLOCKED fixture-me false false | jq -s . > "$FIX/prs.json"
+echo '[]' > "$FIX/comments-97.json"
+run_triage "$FIX" --held
+assert_match  "MR8 --held names the brake" '^#97  .*merge brake: master is red \(lifts when master goes green\)' "$OUT"
+assert_status "MR8 exit 0"                 0                                                                  "$ST"
 
 h_done

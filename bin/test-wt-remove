@@ -484,6 +484,42 @@ h_contains "case 19: trap gates on ownership" \
 h_contains "case 19: trap calls wt-remove --if-empty" \
     "$(grep -F 'bin/wt-remove' "$WN")" '"$WT_ROOT" --if-empty'
 
+echo "== case 20: a non-git cwd (automouse Step 6.5) still removes, keeps and no-ops"
+NOGIT="$TMP/nongit"
+mkdir -p "$NOGIT"
+# run_rm_nogit <args...> — like run_rm, from a cwd that belongs to no repo. The
+# ceiling keeps git from walking above $TMP if the temp dir sits inside a repo.
+run_rm_nogit() {
+    OUT="$(cd "$NOGIT" && GIT_CEILING_DIRECTORIES="$TMP" "$MAIN/bin/wt-remove" "$@" 2>&1)" && RC=0 || RC=$?
+}
+if GIT_CEILING_DIRECTORIES="$TMP" git -C "$NOGIT" rev-parse --git-dir >/dev/null 2>&1; then
+    h_fail "case 20: setup: cwd is not a git repository"
+else
+    h_pass "case 20: setup: cwd is not a git repository"
+fi
+# Directory and branch names differ, so the bare name must resolve through git.
+mkwt nogit-dir nogit-empty
+run_rm_nogit nogit-empty --if-empty
+h_eq "case 20: rc 0" 0 "$RC"
+h_contains "case 20: Done line" "$OUT" "Done. Worktree"
+h_absent "case 20: dir gone" "$WTS/nogit-dir"
+if ref_exists nogit-empty; then h_fail "case 20: branch gone"; else h_pass "case 20: branch gone"; fi
+# An absolute path skips the branch lookup and reaches the removal directly.
+mkwt nogit-abs nogit-abs
+run_rm_nogit "$WTS/nogit-abs" --if-empty
+h_eq "case 20: absolute path rc 0" 0 "$RC"
+h_contains "case 20: absolute path Done line" "$OUT" "Done. Worktree"
+h_absent "case 20: absolute path dir gone" "$WTS/nogit-abs"
+mkwt nogit-ahead nogit-ahead
+git_q -C "$WTS/nogit-ahead" commit -q --allow-empty -m work >/dev/null 2>&1
+run_rm_nogit nogit-ahead --if-empty
+h_eq "case 20: commit ahead rc 0" 0 "$RC"
+h_contains "case 20: commit ahead kept line" "$OUT" "kept 'nogit-ahead': 1 commit(s) ahead"
+h_exists "case 20: commit ahead dir present" "$WTS/nogit-ahead"
+run_rm_nogit no-such-worktree --if-empty
+h_eq "case 20: missing name rc 0" 0 "$RC"
+h_contains "case 20: missing name message" "$OUT" "nothing to remove"
+
 # backup-name helper (bin/lib/git-helpers.sh wt_backup_branch_name)
 # shellcheck disable=SC1091  # the fixture copy of the real lib
 . "$MAIN/bin/lib/git-helpers.sh"

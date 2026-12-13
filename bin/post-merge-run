@@ -104,7 +104,8 @@ if [ ! -f "$STATE/since" ]; then   # first run: earlier merges are never back-fi
 fi
 SINCE="$(cat "$STATE/since")"; pmr_is_count "$SINCE" || { log "corrupt $STATE/since"; exit 1; }
 
-# take_lock: mkdir makes room, claim_file owns it. A lock whose pid is dead is reaped.
+# take_lock: mkdir makes room, claim_file owns it. A lock whose pid is dead is reaped, and so
+# is one with no pid once it is older than the claim grace.
 take_lock() {
     mkdir -p "$STATE" "$STATE/done" "$STATE/held" "$STATE/logs" "$STATE/pending-dm" || { log "cannot create state dirs under $STATE"; exit 1; }
     if mkdir "$STATE/lock" 2>/dev/null && claim_file "$STATE/lock/pid" printf '%s\n' "$$"; then
@@ -115,7 +116,11 @@ take_lock() {
     if pmr_is_count "$_p" && kill -0 "$_p" 2>/dev/null; then
         log "another run holds the lock (pid $_p); exiting"; return 1
     fi
-    _lock_stale() { local _q; _q="$(cat "$1/pid" 2>/dev/null || true)"; ! { pmr_is_count "$_q" && kill -0 "$_q" 2>/dev/null; }; }
+    _lock_stale() {
+        local _q; _q="$(cat "$1/pid" 2>/dev/null || true)"
+        if [ -z "$_q" ]; then ! claim_dir_fresh "$1"; return; fi
+        ! { pmr_is_count "$_q" && kill -0 "$_q" 2>/dev/null; }
+    }
     claim_reclaim "$STATE/lock" pid _lock_stale printf '%s\n' "$$" || { log "could not take the lock; exiting"; return 1; }
 }
 if [ "$DRY_RUN" -eq 0 ]; then take_lock || exit 0; fi   # mkdir + claim_file, reaps a dead pid

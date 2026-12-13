@@ -462,6 +462,28 @@ run_exec
 h_eq "pmr_row: exits 0" 0 "$RC"
 h_eq "pmr_row: argv is --pr 7 and PMR_ROW is 7" "--pr 7|7" "$(cat "$T/home/row-seen" 2>/dev/null || true)"
 
+# --- a lock with no pid: fresh is live (taker mid-claim), aged is reaped ----------
+for SHAPE in missing empty; do
+    mk_case "lock_ownerless_fresh_$SHAPE"; set_since 0
+    mk_prs 7 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac ok-step] — x')"
+    mkdir -p "$STATE/lock"
+    [ "$SHAPE" = missing ] || : > "$STATE/lock/pid"
+    run_exec
+    h_eq "lock_ownerless_fresh $SHAPE pid: exits 0" 0 "$RC"
+    h_contains "lock_ownerless_fresh $SHAPE pid: lock not taken" "$OUT" "could not take the lock"
+    h_eq "lock_ownerless_fresh $SHAPE pid: step did not run" "" "$(calls)"
+    h_exists "lock_ownerless_fresh $SHAPE pid: lock left alone" "$STATE/lock"
+
+    mk_case "lock_ownerless_aged_$SHAPE"; set_since 0
+    mk_prs 7 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac ok-step] — x')"
+    mkdir -p "$STATE/lock"
+    [ "$SHAPE" = missing ] || : > "$STATE/lock/pid"
+    touch -t 202001010000 "$STATE/lock"
+    run_exec
+    h_eq "lock_ownerless_aged $SHAPE pid: reaped and the step runs" 1 "$(count_lines "$(calls)")"
+    h_absent "lock_ownerless_aged $SHAPE pid: lock released at exit" "$STATE/lock"
+done
+
 # --- approve-dm-prod-teardown: deploy readiness and probes, gh and ssh stubbed ---
 TD_SRC="$SCRIPT_DIR/post-merge-steps/approve-dm-prod-teardown"
 TD_STORE=/home/iblhoops/public_html/ibl5/IBLbot/data/approve-clicks.jsonl

@@ -690,6 +690,35 @@ expect_mutation_pointers_fails() {
   fi
 }
 
+# -- The append block guards DRAFT with the short form --------------------------
+# `${DRAFT:?}` is 1 byte longer than `${DRAFT?}` and would push a full contract over its
+# cap. The caps below come from the file's own size, so a later trim leaves this check valid.
+check_draft_guard() {
+  local contract="$1" longer size st_mark st_f0 over at
+  if ! grep -qF -- 'cat >> "${DRAFT?}"' "$contract"; then
+    h_fail 'architect contract append block lost its ${DRAFT?} guard'
+    return
+  fi
+  size="$(wc -c < "$contract")"
+  longer="$(mktemp)"
+  sed 's/"${DRAFT?}"/"${DRAFT:?}"/' "$contract" > "$longer"
+
+  h_mark st_mark; st_f0=$H_FAIL
+  check_pair "$CONTRACT_BASELINE" "$longer" "$CONTRACT_DETAIL" draft-guard "$((size))" true >/dev/null 2>&1
+  over=$((H_FAIL - st_f0)); h_rewind "$st_mark"
+
+  h_mark st_mark; st_f0=$H_FAIL
+  check_pair "$CONTRACT_BASELINE" "$longer" "$CONTRACT_DETAIL" draft-guard "$((size + 1))" true >/dev/null 2>&1
+  at=$((H_FAIL - st_f0)); h_rewind "$st_mark"
+  rm -f "$longer"
+
+  # The other spelling also differs from the baseline fence, so compare the two counts:
+  # only the size check may differ between them.
+  if [[ $((over - at)) -ne 1 ]]; then
+    h_fail "$(printf '${DRAFT:?} must cost exactly 1 byte over the size cap (over=%d at=%d)' "$over" "$at")"
+  fi
+}
+
 # -- Assertion 9: the moved plan gates stay in the companions and stay reachable -
 # Steps 4 and 5 live in _validate-and-write.md, and the Step 4.5 hold challenge plus two
 # remediation blocks live in _hold-and-remediation.md. SKILL.md keeps stubs that name them.
@@ -849,6 +878,7 @@ else
     true
 
   check_read_budget
+  check_draft_guard "$CONTRACT_RULES"
   check_added_rules "$CONTRACT_RULES"
   check_mutation_rule "$CONTRACT_RULES" "$REPO_ROOT/.claude/skills/plan/_validate-and-write.md"
   check_mutation_pointers "$CONTRACT_RULES" "$CONTRACT_DETAIL" "$REPO_ROOT/.claude/skills/plan/_validate-and-write.md"

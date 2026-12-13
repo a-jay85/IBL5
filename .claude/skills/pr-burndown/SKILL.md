@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 ---
 
 # /pr-burndown
@@ -509,9 +509,10 @@ One master change can turn the same required check red on several PRs at once. O
 open PRs, and six fix jobs would each have found the same cause. Group the red PRs first.
 
 Read a grouping key for each PR in the fix pile that has a failed check. Run this from the
-main checkout in one block, with `$D` and the PR numbers written in:
+main checkout in one block. Write the run's `D` path in place of `<D>` and the PR numbers in place of `<PR numbers>`:
 
 ```bash
+D="<D>"
 : > "$D/jobs/ci-keys.tsv"
 for n in <PR numbers>; do
   k=$(bin/pr-ci-key "$n") && printf '%s\t%s\n' "$n" "$k" >> "$D/jobs/ci-keys.tsv"

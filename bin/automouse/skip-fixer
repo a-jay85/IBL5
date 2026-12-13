@@ -56,7 +56,9 @@ release_lock() {
 }
 lock_stale() {
     local pid
-    pid=$(cat "$1/owner" 2>/dev/null) || return 0
+    pid=$(cat "$1/owner" 2>/dev/null) || pid=""
+    # No owner yet: live until the grace passes (its taker may be about to claim it).
+    if [ -z "$pid" ]; then ! claim_dir_fresh "$1"; return; fi
     ! kill -0 "$pid" 2>/dev/null
 }
 # One fixer session at a time across every launch: wait for the lock, take a dead one.

@@ -1,6 +1,6 @@
 ---
 description: master fast-forwards to production automatically on all-green CI, gated by the AUTO_PROMOTE_PAUSED repo variable; the push is FF-only and uses CI_PAT.
-last_verified: 2026-12-11
+last_verified: 2026-12-13
 ---
 
 # ADR-0112: Auto-promote master to production on green CI
@@ -101,3 +101,9 @@ A refusal names the red run and three ways forward. Rerun it with `gh run rerun 
 The gate cannot tell a workflow that never started from one a path filter skipped. Both read as no run.
 
 The promoter judges the `origin/master` tip on every event, whatever SHA the event names. Each `workflow_run` event names the commit its run was on. When an older commit's slow run finishes last, its event is the final one for that push. Judging that commit stranded every newer commit until the next push, and a rerun of the older run re-judged only the older commit. The event SHA must still be on master. `PR meta checks` runs on every master push, so the promoter also sets `GATING_TIP_WORKFLOWS="PR meta checks"`. That workflow must have a run on the tip itself. Without one, the tip's own push runs have not started, and the gate waits instead of letting the tip ride an older commit's green runs. P12 also requires each gating name to match exactly one workflow `name:` line, so a rename fails CI instead of turning every promotion into a silent exit 2.
+
+## Addendum 2026-12-13: gate errors alert, fixed gating list, check-suite window
+
+- The promoter treats only `bin/check-master-ci-green` exit 1 as "not green" (`outcome=not-green`, exit 0). Any other nonzero exit is a setup or GitHub API error. The promoter reports `outcome=gate-error` and exits 1, so the workflow's failure alert fires. Before this, a disabled or renamed gating workflow stalled promotion with no alert (backlog#2335).
+- The promoter hardcodes `GATING_WORKFLOWS`. A blank or comma-only value in the job env used to survive the `:-` fallback and turn the range rule off. Invariant P12 in `bin/check-composite-contracts` pins the literal line and rejects any read of the env var.
+- The gate reads up to 30 pages of check-runs. GitHub returns runs from only the 1000 newest check suites on a commit. Past that, the gate lists every suite and fetches the runs of older suites one by one, then judges all runs together. It exits 2 when the suite list is short, more than 500 suites are hidden, or a hidden suite has over 100 runs. A red check in an old suite therefore blocks promotion or raises an alert. It is never dropped.

@@ -508,6 +508,7 @@ main() {
         reap)         af_state_init; af_reap; exit 0 ;;
         reap-at)
             case "$AF_ARG" in ''|*[!0-9]*) exit 2 ;; esac
+            AF_ARG=$((10#$AF_ARG))
             if [ "$AF_ARG" -gt "$(date +%s)" ]; then sleep $(( AF_ARG - $(date +%s) )); fi
             NOW=$(af_num ALERT_FIX_NOW "$(date +%s)")
             af_state_init; af_reap; exit 0

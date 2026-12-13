@@ -126,7 +126,10 @@ func (t *teamState) addPeriodPoints(periodIdx, n int) {
 // gameState threads the per-game clock, period, event stream, and RNG through
 // the possession loop.
 type gameState struct {
-	rng      *rng.RNG
+	rng *rng.RNG
+	// league is the run's player records, the game's bundle Players. An
+	// injury stat cut changes the injured player's record here in place.
+	league   []bundle.Player
 	gameType bundle.GameType // read-only; gates playoff (net×1.25, fast-break special_sub). Never serialized.
 	period   int             // 1-based; 1..4 regulation, 5+ overtime
 	clock    int             // seconds remaining in the current period

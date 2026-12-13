@@ -194,6 +194,19 @@ hs_eval_approval() {
     _hs_drop_rc "$verdict"
 }
 
+# hs_stale_head_verdict <hs_verdict> <fp> — the verdict for a run whose PR
+# head moved during the wait. Prints `record` only when the run's own verdict
+# is record (the approving label event) and FP is a 40-hex fingerprint of the
+# diff at the label-time head. Everything else prints `superseded`: no status,
+# no label change, no drop for the old head (ADR-0062 Update 2026-12-11).
+hs_stale_head_verdict() {
+    if [ "${1:-}" = record ] && hs_is_fingerprint "${2:-}"; then
+        echo record
+    else
+        echo superseded
+    fi
+}
+
 # hs_approval_state <base_ref> <head_ref> <comments_json_file> <labels_csv>
 # The post-plan view of an owner approval, for arming condition (7). Prints
 # one token and returns 0 only for `match`:
@@ -532,6 +545,19 @@ hs_resolve_pr() {
   json=$("$fetch" "$sha") || return 1
   n=$(printf '%s' "$json" | jq -r --arg s "$sha" '[.[] | select(.state == "open" and .head.sha == $s and .base.ref == "master") | .number] | if length == 1 then .[0] else empty end') || return 1
   [ -n "$n" ] || return 1
+  printf '%s\n' "$n"
+}
+
+# hs_resolve_moved_pr <old_head_sha> <fetch_fn>: the PR whose head moved off
+# <old_head_sha>, for the approving label run only (ADR-0062 Update 2026-12-11).
+# fetch_fn <sha> prints GET repos/<repo>/commits/<sha>/pulls, which lists an open
+# PR whose branch still holds the commit. Prints the number only for exactly
+# one open master PR whose head is now another SHA; rc 1 otherwise.
+hs_resolve_moved_pr() {
+  local sha="$1" fetch="$2" json n
+  json=$("$fetch" "$sha") || return 1
+  n=$(printf '%s' "$json" | jq -r --arg s "$sha" 'if type != "array" then error("not a PR list") else [.[] | select(.state == "open" and .base.ref == "master")] | if length == 1 and .[0].head.sha != $s then .[0].number else empty end end') || return 1
+  hs_pr_number_ok "$n" || return 1
   printf '%s\n' "$n"
 }
 

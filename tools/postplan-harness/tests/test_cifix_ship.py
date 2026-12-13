@@ -494,6 +494,44 @@ def test_judge_absent_and_noop():
     assert cifix_ship.judge_proposal(_BODY, "\n  " + _BODY + "\n\n").action == "noop"
 
 
+# The block sits under a heading after Manual Testing, so the Manual Testing check
+# cannot be what refuses a change to it.
+_BLOCK = ("<!-- plan-checks:begin -->\n```text\nplan-checks v1 payload-one\n```\n"
+          "<!-- plan-checks:end -->")
+_LATER = _BODY + "\n## Plan checks\n\n"
+_BLOCK_BODY = _LATER + _BLOCK + "\n"
+
+
+@pytest.mark.parametrize("current,proposed", [
+    (_BLOCK_BODY, _BLOCK_BODY.replace("payload-one", "payload-two")),
+    (_BLOCK_BODY, _LATER),
+    (_LATER, _BLOCK_BODY),
+    (_BLOCK_BODY, _BLOCK_BODY + "\n" + _BLOCK + "\n"),
+    (_BLOCK_BODY, _BLOCK_BODY + "\n<!-- plan-checks:end -->\n"),
+    (_LATER + "<!-- plan-checks:begin -->\npayload-one\n<!-- plan-checks:begin -->\n",
+     _LATER + "<!-- plan-checks:begin -->\npayload-two\n<!-- plan-checks:begin -->\n"),
+    (_LATER + "<!-- plan-checks:begin -->\npayload-one\n",
+     _LATER + "<!-- plan-checks:begin -->\npayload-two\n"),
+], ids=["changed", "removed", "added", "second-block", "stray-end", "malformed-doubled",
+        "malformed-unclosed"])
+def test_judge_refuses_plan_checks_change(current, proposed):
+    v = cifix_ship.judge_proposal(current, proposed)
+    assert (v.action, v.reason) == ("refuse", "plan-checks block change")
+
+
+def test_judge_applies_edit_outside_unchanged_plan_checks_block():
+    proposed = _BLOCK_BODY.replace("Old summary paragraph.", "New summary paragraph.")
+    v = cifix_ship.judge_proposal(_BLOCK_BODY, proposed)
+    assert (v.action, v.body) == ("apply", proposed)
+
+
+def test_judge_ignores_plan_checks_line_endings():
+    # A live GitHub body can be CRLF; the proposal file is read back as LF.
+    lf = "## Summary\n\nOld summary paragraph.\n\n" + _BLOCK + "\n"
+    proposed = lf.replace("Old summary paragraph.", "New summary paragraph.")
+    assert cifix_ship.judge_proposal(lf.replace("\n", "\r\n"), proposed).action == "apply"
+
+
 def _cp(rc, out):
     return SimpleNamespace(returncode=rc, stdout=out, stderr="")
 

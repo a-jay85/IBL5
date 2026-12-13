@@ -1,6 +1,6 @@
 ---
 description: CI gotchas for GitHub Actions workflows: frozen PR descriptions, pending-check cascades, mutation gates, runner image pins, and recovery commands.
-last_verified: 2026-12-11
+last_verified: 2026-12-12
 paths: ".github/workflows/**"
 ---
 
@@ -28,6 +28,10 @@ Only after confirming those three can you treat a failure as infrastructure nois
 
 **Fix:** push an empty commit to produce a new event with the current payload. Never `gh run rerun` when the gate reads the PR body.
 
+## Master failures: one automatic rerun, then an alert
+
+A failed `Tests and Analysis`, `E2E Tests` or `PR meta checks` run on a master push gets its failed jobs rerun once. A failed rerun posts `IBL5 master red:` to #errors. The 15-minute sweep posts `IBL5 master red 4h:` when the newest run stays red for 4 hours. Cancelled runs are left alone, since the newer push has its own run. Logic: `bin/master-red-watch`; tests: `bin/test-master-red-watch`.
+
 ## Config example files are copied verbatim by CI
 
 **`ibl5/config.php.example` → `ibl5/config.php`** (`cp` in `.github/workflows/migration-safety.yml` and `deploy-rehearsal.yml`): every `define()` in the example ships as-is to CI. Use realistic non-empty placeholder values — not `''` or `0` — for any constant CI will evaluate. `ibl5/bin/check-config-example` (in `static-guards`) enforces this; it bans bare empty/zero `define()` literals.
@@ -40,7 +44,7 @@ Branch protection on master names job-level contexts. `Tests and Analysis` is th
 
 A new protection context is a separate decision (ADR-0120, ADR-0145). The workflow that emits it must report on every PR: no `paths` or `branches` filter, and no job-level `if:` except a payload-provable skip (ADR-0210): the skipped events cannot change the verdict, a title that could fail never skips, and the predicate is duplicated into a per-run `concurrency.group` so a skipped run never cancels a real one. `Meta checks` and the `human-signoff` stub (`human-signoff-trigger.yml`, ADR-0062) carry none. A context with no matching check run leaves the PR pending forever. Add it with the append-only `POST .../required_status_checks/contexts` and check it with `bin/check-composite-contracts --protection-readback`. Never use the protection `PUT`, which replaces the whole object. Live list: `gh api repos/a-jay85/IBL5/branches/master/protection --jq '.required_status_checks.contexts'`.
 
-`All checks settled` (`.github/workflows/all-checks-settled.yml`, ADR-0149 addendum) is the required cross-workflow aggregator. It is a commit status on the PR head, posted from master each time a PR workflow completes, and it never waits on CI. It also waits for the /pr-review marker: a `REVIEW-WAIT:` or `REVIEW-HOLD:` description means the checks are green and the review is owed or held (ADR-0332 addendum 2026-12-10). A red check anywhere on the head turns it `failure`, and a pending one keeps it `pending`. Re-running one flaky job re-settles it. If the status is stuck, settle it by hand: `gh workflow run all-checks-settled.yml -f pr_number=N`. To make a job advisory, add its name to that workflow's `--ignore=`. A new workflow with a `pull_request` trigger must also join its `workflow_run.workflows:` list, or its completion never settles the status (`bin/check-composite-contracts` A6). Never delete a check to get a merge through. On a stacked PR (base not master or develop), the status goes `failure` with `FAIL: stacked on <base>`. After the parent merges and GitHub retargets it, push (merge or rebase onto `origin/master`). `E2E Tests` and `Tests and Analysis` run on stacked PRs (no `pull_request` `branches` filter, pinned in `bin/test-plan-checks-block`), so prefire-verify skips bare `bin/e2e-wt` and `bin/db-test-up` rows.
+`All checks settled` (`.github/workflows/all-checks-settled.yml`, ADR-0149 addendum) is the required cross-workflow aggregator. A PR-head commit status, posted from master as each PR workflow completes; it never waits on CI. It also waits for the /pr-review marker: a `REVIEW-WAIT:` or `REVIEW-HOLD:` description means checks are green and review is owed or held (ADR-0332 addendum 2026-12-10). With `MASTER_RED_BRAKE`=`1`, red master holds a green head as `MASTER-RED:` pending. A fix-forward PR skips it via `gh pr edit <N> --add-label hotfix`. A red check anywhere on the head turns it `failure`, and a pending one keeps it `pending`. Re-running a flaky job re-settles it. Settle a stuck status by hand: `gh workflow run all-checks-settled.yml -f pr_number=N`. Make a job advisory by adding it to that workflow's `--ignore=`. A new workflow with a `pull_request` trigger must join its `workflow_run.workflows:` list, or its completion never settles the status (`bin/check-composite-contracts` A6). Never delete a check to force a merge. On a stacked PR (base not master or develop), it goes `failure` with `FAIL: stacked on <base>`. Once the parent merges and GitHub retargets it, push (merge or rebase onto `origin/master`). `E2E Tests` and `Tests and Analysis` run on stacked PRs (no `pull_request` `branches` filter, pinned in `bin/test-plan-checks-block`), so prefire-verify skips bare `bin/e2e-wt` and `bin/db-test-up` rows.
 
 `human-signoff` is a commit status from master's copy of `human-signoff.yml`. Re-run from master: `gh workflow run human-signoff.yml -f pr_number=N`. A stub edit holds for a human. The cron sweep (`bin/settle-pr-status` sweep mode) re-runs it on its own for a head whose status is missing, pending past 120 minutes, or failure with a newer gallery, at most twice per head.
 

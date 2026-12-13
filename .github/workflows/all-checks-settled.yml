@@ -79,6 +79,7 @@ jobs:
           EVENT_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MASTER_RED_BRAKE: ${{ vars.MASTER_RED_BRAKE }}
         run: |
           set -euo pipefail
           if [ -n "$PR_NUMBER" ]; then sel="--pr=$PR_NUMBER"; else sel="--head-sha=$EVENT_HEAD_SHA"; fi

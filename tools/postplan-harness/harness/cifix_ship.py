@@ -95,6 +95,22 @@ def _outcome_span_text(body: str) -> str | None:
     return None if span is None else body[span[0]:span[1]]
 
 
+def _plan_checks_view(body: str) -> tuple[int, int, str] | None:
+    """Every part of body that holds plan-checks markers, for equality only: both
+    marker counts and the text from the first marker to the last, or None without
+    markers. A malformed block has no end of its own, so it runs to the end of the
+    body. Line endings fold as in bin/lib/plan-checks-block decode."""
+    text = re.sub(r"\r\n?", "\n", body or "")
+    marks = (classify.PLAN_CHECKS_BEGIN, classify.PLAN_CHECKS_END)
+    hits = list(re.finditer("|".join(map(re.escape, marks)), text))
+    if not hits:
+        return None
+    begins, ends = (text.count(m) for m in marks)
+    well_formed = ends == 1 and classify.extract_plan_checks(text) is not None
+    stop = hits[-1].end() if well_formed else len(text)
+    return begins, ends, text[hits[0].start():stop]
+
+
 def judge_proposal(current: str, proposed: str | None, *,
                    signature=str.strip) -> BodyVerdict:
     """Decide whether the harness may apply an agent-proposed PR body. A proposal that
@@ -112,6 +128,9 @@ def judge_proposal(current: str, proposed: str | None, *,
         # The outcome bot reads this span from the live body (ADR-0336); a model
         # never rewrites, adds or drops the line it is judged against.
         return BodyVerdict("refuse", "outcome line change")
+    if _plan_checks_view(proposed) != _plan_checks_view(current):
+        # The Plan checks job runs the rows it decodes from this block.
+        return BodyVerdict("refuse", "plan-checks block change")
     manual = "## Manual Testing change"
     if len(_MANUAL_HEADING.findall(proposed)) != len(_MANUAL_HEADING.findall(current)):
         return BodyVerdict("refuse", manual)

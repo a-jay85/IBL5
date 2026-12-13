@@ -6,3 +6,12 @@
 self-hosted-runner:
   labels:
     - ubuntu-26.04
+
+# actionlint v1.7.12 also predates the job-level cache-mode key. master-gate in
+# deploy-auto-retry.yml needs cache-mode: write to save its alert markers from a
+# workflow_run trigger (bin/check-composite-contracts AR6). This entry skips only
+# that one error in that one file. Delete it when the actionlint pin knows the key.
+paths:
+  .github/workflows/deploy-auto-retry.yml:
+    ignore:
+      - 'unexpected key "cache-mode" for "job" section'

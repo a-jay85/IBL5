@@ -26,6 +26,11 @@
 #              whole number above 0; any other value exits 2 before any file is touched). A stopped
 #              call writes 142 to <stem>.rc. CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 lets the call
 #              wait on its own background agents until then.
+#              --launch takes a per-PR lock first (~/Library/Caches/com.ibl5.pr-refire/
+#              launch-N.lock.d), so two runs never launch two jobs on one PR. The loser
+#              exits 7 and names the holder. A lock whose holder pid died, that is
+#              older than 10 minutes, or whose holder file is still empty after 60
+#              seconds, is reclaimed.
 #   --result   the file the job writes its outcome to. Line 1 must start "pass:", "blocked:" or "fail:".
 #   --pre-sha  the PR head before the job ran.
 #   --wt       the PR worktree (default: bin/pr-wt-resolve N).
@@ -49,7 +54,7 @@
 #
 # Exit codes (foreground call): 0 detached or prep job started, 2 bad input, launch failure or a prep
 # job that wrote no pid in 30 tries, 7 a waiter for N is already
-# live (with --launch: a prep job or a waiter for N is already live), 8 --launch inside the cooldown
+# live (with --launch: a prep job or a waiter for N is already live, or another run holds N's launch lock; stderr names its pid, prompt file and age), 8 --launch inside the cooldown
 # (a prep job for N started or ended under PRRA_COOLDOWN seconds ago; nothing started). Exit 7 is checked first.
 # Test knobs: PRRA_POLL (default 60) and PRRA_SETTLE (default 30) seconds,
 # PRRA_FOREGROUND=1 runs without detaching. PRRA_POLL also sets the step of --launch's 30-try pid-file wait (default 1 there),
@@ -79,11 +84,53 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$N" in ''|*[!0-9]*) echo "pr-refire-after-job: first arg must be a PR number" >&2; exit 2 ;; esac
+# The launch lock. Global so the EXIT trap still sees it after launch_job returns.
+LAUNCH_LOCK=""
+LAUNCH_LOCK_MAX_AGE=600
+# prra_lock_stale <lockdir>: rc 0 when the holder pid is dead, the lock is older than
+# LAUNCH_LOCK_MAX_AGE, or the holder file is still empty after 60 seconds.
+prra_lock_stale() {
+    local h now age
+    now=$(date +%s)
+    age=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo "$now")
+    case "$age" in ''|*[!0-9]*) age="$now" ;; esac
+    age=$((now - age))
+    [ "$age" -gt "$LAUNCH_LOCK_MAX_AGE" ] && return 0
+    h=$(head -n 1 "$1/holder" 2>/dev/null) || h=""
+    h="${h%% *}"
+    case "$h" in
+        ''|*[!0-9]*) [ "$age" -gt 60 ] ;;
+        *) ! kill -0 "$h" 2>/dev/null ;;
+    esac
+}
+# prra_launch_lock: take #N's launch lock or exit 7 naming the holder. Never waits.
+prra_launch_lock() {
+    local h hpid hsince hprompt
+    LAUNCH_LOCK="$HOME/Library/Caches/com.ibl5.pr-refire/launch-$N.lock.d"
+    mkdir -p "${LAUNCH_LOCK%/*}" || exit 2
+    if ! { mkdir "$LAUNCH_LOCK" 2>/dev/null && claim_file "$LAUNCH_LOCK/holder" printf '%s %s %s\n' "$$" "$(date +%s)" "$PROMPT"; }; then
+        if ! { prra_lock_stale "$LAUNCH_LOCK" && claim_reclaim "$LAUNCH_LOCK" holder prra_lock_stale printf '%s %s %s\n' "$$" "$(date +%s)" "$PROMPT"; }; then
+            h=$(head -n 1 "$LAUNCH_LOCK/holder" 2>/dev/null) || h=""
+            read -r hpid hsince hprompt <<< "$h"
+            case "$hsince" in ''|*[!0-9]*) hsince=$(date +%s) ;; esac
+            if [ -n "$hpid" ]; then
+                echo "pr-refire-after-job: another run holds the launch lock for #$N (pid $hpid, prompt ${hprompt:-unknown}, taken $(( $(date +%s) - hsince ))s ago). Nothing started; skip #$N this run." >&2
+            else
+                echo "pr-refire-after-job: another run is taking the launch lock for #$N (holder not written yet). Nothing started; skip #$N this run." >&2
+            fi
+            exit 7  # launch lock held
+        fi
+    fi
+    trap 'rm -rf "$LAUNCH_LOCK"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
 # launch_job: start the prep job as its own launchd job and wait for its pid file.
 # T3 Code SIGKILLs every process a session started when it releases the idle session, 120s
 # after the turn ends. launchd is the parent of a submitted job, so T3 never tracks it.
 launch_job() {
   local snap jlabel jdir jscript claude_bin jpid i stamp cool smt age
+  prra_launch_lock
   snap=$(launchctl list 2>/dev/null) || { echo "pr-refire-after-job: launchctl list failed" >&2; exit 2; }
   if awk -F'\t' -v p="com.ibl5.prburndown-job-$N-" 'index($3, p) == 1 {f=1} END {exit !f}' <<< "$snap"; then
     echo "pr-refire-after-job: a prep job for #$N is already live. Nothing started." >&2

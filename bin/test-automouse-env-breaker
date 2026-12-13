@@ -259,6 +259,86 @@ else
     h_fail "contract-plan-defect-retry-wins-conditions" "prompt-impl dropped an unavailable/time-budget/red-run exclusion from the plan-defect rule"
 fi
 
+# ── Agent problem report: classifier and routes (ADR-0347) ───────────────────
+# Each function is awk-extracted from the runner, like should_impl_env_stop above.
+PR_SRC=""
+for fn in classify_problem_report problem_report_route judge_problem_route parse_judge_verdict; do
+    PR_SRC+="$(awk -v fn="$fn" 'index($0, fn "() {") == 1 { capture = 1 }
+        capture { print }
+        capture && /^\}/ { exit }' "$RUNNER")"$'\n'
+done
+eval "$PR_SRC"
+if declare -F classify_problem_report >/dev/null; then ok "report-extract: classify_problem_report defined"
+else fail "report-extract: classify_problem_report defined"; h_done; fi
+assert_eq "report-extract: the top-level loop was not pulled in" \
+    "$(grep -c '^MAX_ATTEMPTS=' <<< "$PR_SRC" || true)" "0"
+
+PR_DIR="$TMP/report"
+mkdir -p "$PR_DIR"
+# classify <desc> <expect> <printf format for the file body>
+classify() {
+    # shellcheck disable=SC2059  # the body is a fixed format string from this file
+    printf "$3" > "$PR_DIR/r"
+    assert_eq "classify: $1" "$(classify_problem_report "$PR_DIR/r")" "$2"
+}
+PR_M='automouse-problem-report: v1'
+classify "valid env"            env  "$PR_M\nkind: env\nreason: docker down\nevidence line\n"
+classify "valid task"           task "$PR_M\nkind: task\nreason: plan names no file\n"
+classify "v2 marker"            none "automouse-problem-report: v2\nkind: env\nreason: x\n"
+classify "prose line 1"         none "the $PR_M file was not written\nkind: env\nreason: x\n"
+classify "kind: Env"            none "$PR_M\nkind: Env\nreason: x\n"
+classify "kind trailing space"  none "$PR_M\nkind: env \nreason: x\n"
+classify "CRLF line endings"    none "$PR_M\r\nkind: env\r\nreason: x\r\n"
+classify "blank reason"         none "$PR_M\nkind: env\nreason: \n"
+classify "all-space reason"     none "$PR_M\nkind: env\nreason:    \n"
+classify "two-line file"        none "$PR_M\nkind: env\n"
+assert_eq "classify: missing file" "$(classify_problem_report "$PR_DIR/absent")" "none"
+
+# route <expect> <kind> <handoff> <in_queue> <plan_defect> <wt_fail> <granted>
+route() {
+    local want_route=$1; shift
+    assert_eq "route: $* → $want_route" "$(problem_report_route "$@" 2)" "$want_route"
+}
+route none          none 1 1 0 0 0
+route disposed      env  0 0 0 0 0
+route plan-defect   task 0 1 1 0 0
+route task-hold     task 1 1 0 1 0
+route contradiction env  1 1 0 0 0
+route wt-fail       env  0 1 0 1 0
+route env-refund    env  0 1 0 0 1
+route env-burn      env  0 1 0 0 2
+
+# jroute <expect> <verdict> <kind> <granted>
+jroute() {
+    assert_eq "judge-route: $2 $3 $4 → $1" "$(judge_problem_route "$2" "$3" "$4" 2)" "$1"
+}
+jroute pass       pass    none 0
+jroute hold       pass    task 0
+jroute hold       pass    env  0
+jroute env-refund blocked env  0
+jroute hold       blocked env  2
+jroute hold       blocked task 0
+jroute hold       blocked none 0
+jroute hold       fail    env  0
+jroute missing    missing env  0
+
+if should_impl_env_stop 0 1 1 0 1 0 0 0 1; then fail "report-owns: a valid report blocks the env-stop"
+else ok "report-owns: a valid report blocks the env-stop"; fi
+if should_impl_env_stop 0 1 1 0 1 0 0 0 0; then ok "report-owns: 9th arg 0 keeps the env-stop"
+else fail "report-owns: 9th arg 0 keeps the env-stop"; fi
+
+# verdict <desc> <expect word> <expect rc> <last line>
+verdict() {
+    local got rc=0
+    jq -cn --arg r $'ok\n'"$4" '{type:"result",result:$r}' > "$PR_DIR/v.jsonl"
+    got="$(parse_judge_verdict "$PR_DIR/v.jsonl")" || rc=$?
+    assert_eq "verdict: $1" "$got rc=$rc" "$2 rc=$3"
+}
+verdict "plain blocked"   blocked 1 'JUDGE_VERDICT: blocked'
+verdict "bold blocked"    blocked 1 '**JUDGE_VERDICT: blocked**'
+verdict "blocked-ish"     missing 1 'JUDGE_VERDICT: blocked-ish'
+verdict "pass still pass" pass    0 'JUDGE_VERDICT: pass'
+
 if [ "$EB_ONLY" = pure ]; then h_done; fi
 
 # ── Section 2: run-loop wt-fail cases (macOS-only — requires caffeinate) ─────

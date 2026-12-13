@@ -599,6 +599,7 @@ MAX_ELAPSED=17100  # ~4h45m — stops around 4:45am, leaves headroom in the 5h u
 MAX_ATTEMPTS=3     # per-plan retry cap: impl tries until the handoff, which reseeds the count at 1, then post-plan gets MAX_ATTEMPTS runs in total
 JUDGE_MODEL=claude-opus-5-5   # runner-side Opus judge (ADR 0221); never derived from IMPL_MODEL or BASE_MODEL
 JUDGE_CAP_SECS=1800           # wall cap for one judge spawn
+ENV_REPORT_LIMIT=2            # env problem reports refunded per plan before they count as attempts (ADR-0347); counter in queue/<plan>.env-reports
 # Failure-report caps (ADR-0085): the `.failure` sidecar fed to an escalated
 # retry is at most this many lines AND this many bytes (whichever is smaller),
 # so a multi-hour transcript can never blow the retry's context window.
@@ -1665,14 +1666,20 @@ phase_stalled() {
 # stall flag would refund the attempt and halt the run. With it, the exit falls
 # through to the PLAN DEFECT branch in the main loop.
 #
+#
+# The report_owns guard (9th arg [report_owns], default 0) covers a run whose
+# queue/<plan>.problem is a valid agent problem report: problem_report_route owns
+# that outcome, so the breaker must not also refund or stop on it (ADR-0347).
+#
 # Safe under `set -e`: only ever called inside an `if` condition.
 should_impl_env_stop() {
-    local handoff=$1 in_queue=$2 env_err=$3 stalled=$4 fast=$5 wt_fail=${6:-0} wt_refused=${7:-0} plan_defect=${8:-0}
+    local handoff=$1 in_queue=$2 env_err=$3 stalled=$4 fast=$5 wt_fail=${6:-0} wt_refused=${7:-0} plan_defect=${8:-0} report_owns=${9:-0}
     [ "$handoff" -eq 1 ] && return 1     # handoff written → impl succeeded
     [ "$in_queue" -eq 0 ] && return 1    # plan left queue/ → deliberate disposition, not environmental
     [ "$wt_fail" -eq 1 ] && return 1     # agent reported a bin/wt-new failure → counted attempt, not environmental
     [ "$wt_refused" -eq 1 ] && return 1  # Claude Code refused the worktree resume → deterministic; caller retries once, else counted attempt
     [ "$plan_defect" -eq 1 ] && return 1 # agent reported a plan defect at Step 6.7 → plan-defect stop, not environmental
+    [ "$report_owns" -eq 1 ] && return 1 # a valid agent problem report in queue/ owns the outcome (ADR-0347)
     [ "$env_err" -eq 1 ] || [ "$stalled" -eq 1 ] || [ "$fast" -eq 1 ]
 }
 
@@ -2067,6 +2074,87 @@ record_cap_refund() {
     echo $(( granted + 1 )) > "$file"
 }
 
+# --- Agent problem report (ADR-0347) ---
+# An impl or judge session writes this file when the environment or the task is
+# broken. Line 1 is the fixed marker, line 2 the kind, line 3 a non-empty reason;
+# lines 4+ are free-form evidence. A missing, unreadable or malformed file reads
+# as none, so today's handling applies (fail closed). No route lets work through.
+
+# classify_problem_report <file>: prints env, task or none. Always returns 0.
+classify_problem_report() {
+    local _pr_l1="" _pr_l2="" _pr_l3=""
+    if [ ! -f "$1" ] || [ ! -r "$1" ]; then echo none; return 0; fi
+    { IFS= read -r _pr_l1 || true; IFS= read -r _pr_l2 || true; IFS= read -r _pr_l3 || true; } < "$1"
+    [ "$_pr_l1" = "automouse-problem-report: v1" ] || { echo none; return 0; }
+    case "$_pr_l3" in
+        "reason: "*[![:space:]]*) ;;
+        *) echo none; return 0 ;;
+    esac
+    case "$_pr_l2" in
+        "kind: env")  echo env ;;
+        "kind: task") echo task ;;
+        *)            echo none ;;
+    esac
+}
+
+# problem_report_route <kind> <handoff> <in_queue> <plan_defect> <wt_fail> <env_granted> <env_limit>
+# Most restrictive first. Prints none, disposed, plan-defect, task-hold,
+# contradiction, wt-fail, env-refund or env-burn. The caller removes the handoff
+# on every route except none.
+problem_report_route() {
+    local kind=$1 handoff=$2 in_queue=$3 plan_defect=$4 wt_fail=$5 granted=$6 limit=$7
+    case "$kind" in env|task) ;; *) echo none; return 0 ;; esac
+    if [ "$in_queue" -eq 0 ]; then echo disposed; return 0; fi
+    if [ "$plan_defect" -eq 1 ]; then echo plan-defect; return 0; fi
+    if [ "$kind" = task ]; then echo task-hold; return 0; fi
+    if [ "$handoff" -eq 1 ]; then echo contradiction; return 0; fi
+    if [ "$wt_fail" -eq 1 ]; then echo wt-fail; return 0; fi
+    if [ "$granted" -lt "$limit" ]; then echo env-refund; return 0; fi
+    echo env-burn
+}
+
+# judge_problem_route <verdict> <kind> <env_granted> <env_limit>: prints pass,
+# env-refund, missing or hold. pass needs a pass verdict AND no valid report.
+judge_problem_route() {
+    local verdict=$1 kind=$2 granted=$3 limit=$4
+    case "$kind" in env|task) ;; *) kind=none ;; esac
+    if [ "$verdict" = pass ] && [ "$kind" = none ]; then echo pass; return 0; fi
+    if [ "$verdict" = blocked ] && [ "$kind" = env ] && [ "$granted" -lt "$limit" ]; then echo env-refund; return 0; fi
+    if [ "$verdict" = missing ]; then echo missing; return 0; fi
+    echo hold
+}
+
+# save_problem_report <report_file> <dest_md>: append the agent's report (first
+# 80 lines) to a runner report as evidence. Never fails the caller.
+save_problem_report() {
+    local src=$1 dest=$2
+    [ -f "$src" ] || return 0
+    mkdir -p "$(dirname "$dest")" 2>/dev/null || return 0
+    {
+        printf '\n## Agent problem report (%s)\n\n```\n' "$(basename "$src")"
+        head -n 80 "$src"
+        printf '\n```\n'
+    } >> "$dest" 2>/dev/null || true
+}
+
+# The skipped-report line launch_skip_fixers keys on: a task hold is the owner's.
+problem_hold_marker() {
+    printf 'automouse-hold: task-report\n'
+}
+
+# write_problem_hold_report <plan_name> <report_file> <phase> <attempt>
+write_problem_hold_report() {
+    local plan_name=$1 src=$2 phase=$3 attempt=$4 report
+    mkdir -p "$NIGHTLY_DIR/reports"
+    report="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${plan_name%.md}.md"
+    {
+        printf '# Broken task reported: %s\n\n' "${plan_name%.md}"
+        problem_hold_marker
+        printf '\nThe %s session wrote a task problem report on attempt %s/%s. The plan was held and not retried. Fix the plan or the repo, then run bin/automouse/queue requeue.\n' "$phase" "$attempt" "$MAX_ATTEMPTS"
+    } > "$report"
+    save_problem_report "$src" "$report"
+}
+
 # Write a one-line report when the run STOPS on an environmental failure. The
 # queue is left intact (nothing skipped), so without this a no-progress night —
 # e.g. a single head-of-queue plan that keeps fast-failing — would be silent.
@@ -2407,7 +2495,7 @@ plan_defect_marker_present() {
 
 # parse_judge_verdict <out_file> — read the Opus judge's verdict from the
 # runner's own capture of the judge spawn's stream-json. Prints exactly one of
-# pass, fail, missing; returns 0 only for pass. Tolerance lives in the
+# pass, fail, blocked, missing; returns 0 only for pass. Tolerance lives in the
 # decoration (bold, backticks, a list marker), never in the validation
 # (.claude/rules/headless-marker-contract.md).
 parse_judge_verdict() {
@@ -2425,6 +2513,9 @@ parse_judge_verdict() {
             return 0 ;;
         "JUDGE_VERDICT: fail")
             echo fail
+            return 1 ;;
+        "JUDGE_VERDICT: blocked")
+            echo blocked
             return 1 ;;
     esac
     echo missing

@@ -6,8 +6,9 @@
 # gate-backtest-argv: --stats
 # gate-backtest-reads: bin/* bin/lib/* bin/automouse/* bin/post-merge-steps/*
 #
-# Six flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
-# permission comes from backlog#1609 and backlog#1961, printf-unparsed from ADR-0326.
+# Eight flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
+# permission comes from backlog#1609 and backlog#1961, printf-unparsed from ADR-0326,
+# runner-unparsed and unrecognized-call (both described below) from backlog#2312.
 #   no-timeout            the call has no timeout, gtimeout or perl-alarm wrapper, so
 #                         one hung session holds its caller forever.
 #   stderr-merged-capture 2>&1 inside a $(...) capture mixes stderr text into the
@@ -49,7 +50,9 @@
 # assignments and options, or the first element of a NAME=( ... ) array literal. A
 # printf: each quoted format is decoded the way printf decodes it (\n, \t, octal,
 # \xHH, %%) and read as the runner script it emits.
-# Comments, usage strings, heredoc bodies and other quoted text are never call sites.
+# A heredoc body is read as code when its delimiter names "runner" or bash, sh, zsh or dash
+# reads it; one that names claude and does not parse is a runner-unparsed finding.
+# Comments, usage strings, other heredoc bodies and other quoted text are never call sites.
 #
 # A timeout passes when the prefix holds timeout or gtimeout, a token with "alarm" (the
 # perl `alarm shift; exec @ARGV` idiom) or an expansion named like TMO or TIMEOUT. For
@@ -59,27 +62,30 @@
 # reason is required).
 # A '# claude-perm-ok: <reason>' marker on any line of the statement silences only the
 # permission class; the other four checks still run on that site.
+# '# claude-perm-ok(<key>,...): <reason>' silences only the permission findings whose
+# [perm-key: <key>] it lists (a flag name, argv or brace).
+# unrecognized-call: a claude call with a print flag that the checks above cannot read
+# (find -exec, a sourced function, eval, bash -c). '# claude-cli-ok: <reason>' silences it.
 #
 # Scope: bash files directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ (no deeper
 # subdirectories, no test-* scripts, no Python).
 # Not traced (each can still widen a call; reviewers must catch these by hand):
-#   - a string built here and run later (eval, bash -c, CMD="... claude -p ...")
+#   - a command held in a string and run later, such as CMD="claude -p"; $CMD x,
+#     env -S 'claude -p', bash -c "$S" or bash <<< 'claude -p'
 #   - flags appended to an array after its literal, such as CMD+=(--agents "$J")
-#   - flags reaching a function through "$@" (bin/burndown-loop passes --disallowedTools
+#   - flags that arrive only through "$@" (bin/burndown-loop passes --disallowedTools
 #     to bl_run_session), and the body of a function that execs an array
+#   - a sourced function handed the claude path with no print word at the call site
 #   - one double-quoted expansion ("$X", "${X[*]}", "$(cmd)", "${!prefix@}") that
 #     carries a single flag word or splits into several
-#   - backtick substitutions, and unquoted globs (* ? [) that match a file named like a flag
+#   - backtick substitutions in argv, and unquoted globs (* ? [) that match a file named like a flag
 #   - an empty expansion glued to the front of a flag, such as "$EMPTY"--add-dir
-#   - a call behind a wrapper or prefix the checker does not list: time, sudo, stdbuf,
-#     setsid, xargs, coproc, env -C or -S, exec -a, timeout -s, a decimal duration,
-#     a redirect before the claude word, a NAME+=value or NAME[0]=value assignment, or
-#     a function such as with_timeout
-#   - claude or -p spelled indirectly: "${CLAUDE_BIN:-claude}", "${CLAUDE_BIN:?}",
-#     {claude,-p}, {-p,--x}, -p"$X", --print=1, "$PRINT_FLAG", an array that holds -p,
-#     a glob such as claud?, a variable not named like CLAUDE, npx
+#   - a name that neither spells claude nor is assigned from a claude value, such as
+#     X=$(which "$1"), and claude spelled by a command substitution such as $(echo claude)
 #   - a "--" used as a flag value ahead of -p, which ends the search for -p
-#   - a call inside backticks, or inside a heredoc body that another program runs
+#   - a heredoc that is neither a runner heredoc (delimiter naming "runner") nor fed to
+#     bash, sh, zsh or dash, including one sent over ssh
+#   - Python call sites
 #   - environment that moves config (HOME=, CLAUDE_CONFIG_DIR=, exported variables), a cd
 #     into a directory with other project settings, and settings files claude loads itself
 # Flags are checked against a committed list because CI runners have no claude binary.
@@ -128,16 +134,18 @@ usage() {
     cat <<'EOF'
 Usage: bin/check-claude-cli-invocation [--stats] [file ...]
 
-Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for six flaws:
+Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for eight flaws:
   no-timeout             wrap the call in timeout, gtimeout or perl alarm
   stderr-merged-capture  send stderr to its own file inside $(...)
   prompt-after-variadic  put the prompt before the tool flags or on stdin
   unknown-flag           the flag is not in the committed claude flag list
   permission             a grant beyond Read, Grep and Glob, a widening flag, or a splitting argv word; see the header
   printf-unparsed        a printf runner payload that is not parseable shell
+  runner-unparsed        a runner heredoc that names claude and is not parseable shell
+  unrecognized-call      claude runs in a form the gate cannot check
 
 Fix: correct the call, or end its statement with # claude-cli-ok: <reason>
-For a permission finding only, use # claude-perm-ok: <reason>; the other checks stay on.
+For a permission finding only, use # claude-perm-ok(<perm-key>): <reason>; the other checks stay on.
 
 Arguments:
   [file ...]   files to scan (default: shell scripts directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/)

@@ -1017,6 +1017,12 @@ case_loop_targets_reference_entries() {
         '- `engine/sim/foul.go` - clamp the rate (verify with make test)'
     targets "verify tag" 1 "loop target: none" '## Critical Files' \
         '- `engine/sim/foul.go` (verify: unchanged)'
+    targets "read-only reference tag" 1 "loop target: none" '## Critical Files' \
+        '- `engine/sim/foul.go` (read-only reference)'
+    targets "reference only tag" 1 "loop target: none" '## Critical Files' \
+        '- `engine/sim/foul.go` (reference only)'
+    targets "two tags then note" 1 "loop target: none" '## Critical Files' \
+        '- `engine/sim/foul.go` (read-only reference: not edited)'
     targets "not edited note" 1 "loop target: none" "${entries[@]}" \
         '- `jsb-native/tools/parity_loop/route.py` (reference: not edited)'
 }

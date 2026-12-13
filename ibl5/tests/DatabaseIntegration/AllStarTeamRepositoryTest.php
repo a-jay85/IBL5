@@ -163,6 +163,110 @@ class AllStarTeamRepositoryTest extends DatabaseTestCase
         self::assertSame('Team LeBron', $row['name']);
     }
 
+    public function testRenameAllStarTeamLeavesNonAllStarRowUnchanged(): void
+    {
+        $id = $this->insertRow('ibl_box_scores_teams', [
+            'game_date' => '2025-03-01',
+            'name' => 'Regular Home',
+            'game_of_that_day' => 1,
+            'visitor_teamid' => 1,
+            'home_teamid' => 2,
+            'game_drb' => 33,
+            'game_ast' => 22,
+            'game_stl' => 8,
+            'game_tov' => 13,
+            'game_blk' => 5,
+            'game_pf' => 18,
+        ]);
+
+        $affected = $this->repo->renameAllStarTeam($id, 'Hijacked');
+
+        self::assertSame(0, $affected);
+
+        $stmt = $this->db->prepare("SELECT name FROM ibl_box_scores_teams WHERE id = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $id);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+        self::assertSame('Regular Home', $row['name']);
+    }
+
+    public function testRenameAllStarTeamReturnsDuplicateOutcomeForOtherRowName(): void
+    {
+        $this->insertRow('ibl_box_scores_teams', [
+            'game_date' => '2025-03-02',
+            'name' => 'East',
+            'game_of_that_day' => 1,
+            'visitor_teamid' => 50,
+            'home_teamid' => 51,
+            'game_drb' => 33,
+            'game_ast' => 22,
+            'game_stl' => 8,
+            'game_tov' => 13,
+            'game_blk' => 5,
+            'game_pf' => 18,
+        ]);
+        $homeId = $this->insertRow('ibl_box_scores_teams', [
+            'game_date' => '2025-03-02',
+            'name' => 'Team Home',
+            'game_of_that_day' => 1,
+            'visitor_teamid' => 50,
+            'home_teamid' => 51,
+            'game_drb' => 33,
+            'game_ast' => 22,
+            'game_stl' => 8,
+            'game_tov' => 13,
+            'game_blk' => 5,
+            'game_pf' => 18,
+        ]);
+
+        $result = $this->repo->renameAllStarTeam($homeId, 'east');
+
+        self::assertSame(AllStarTeamRepository::RENAME_DUPLICATE_NAME, $result);
+    }
+
+    public function testRenameAllStarTeamRethrowsNonDuplicateError(): void
+    {
+        $id = $this->insertRow('ibl_box_scores_teams', [
+            'game_date' => '2025-03-03',
+            'name' => 'Team Away',
+            'game_of_that_day' => 1,
+            'visitor_teamid' => 50,
+            'home_teamid' => 51,
+            'game_drb' => 33,
+            'game_ast' => 22,
+            'game_stl' => 8,
+            'game_tov' => 13,
+            'game_blk' => 5,
+            'game_pf' => 18,
+        ]);
+
+        $stmt = $this->db->prepare('SELECT @@SESSION.sql_mode AS mode');
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $modeRow = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        self::assertNotNull($modeRow);
+        $savedMode = $modeRow['mode'];
+        self::assertIsString($savedMode);
+
+        $this->db->query("SET SESSION sql_mode = 'STRICT_TRANS_TABLES'");
+        try {
+            $this->expectException(\mysqli_sql_exception::class);
+            // One character longer than varchar(32): strict mode raises data-too-long, not 1062.
+            $this->repo->renameAllStarTeam($id, str_repeat('x', 33));
+        } finally {
+            $restore = $this->db->prepare('SET SESSION sql_mode = ?');
+            self::assertNotFalse($restore);
+            $restore->bind_param('s', $savedMode);
+            $restore->execute();
+            $restore->close();
+        }
+    }
+
     public function testFindAllStarGamesWithDefaultNamesReturnsMatchingRows(): void
     {
         $this->insertRow('ibl_box_scores_teams', [

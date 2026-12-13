@@ -28,6 +28,10 @@ Only after confirming those three can you treat a failure as infrastructure nois
 
 **Fix:** push an empty commit to produce a new event with the current payload. Never `gh run rerun` when the gate reads the PR body.
 
+## Master failures: one automatic rerun, then an alert
+
+A failed `Tests and Analysis`, `E2E Tests` or `PR meta checks` run on a master push gets its failed jobs rerun once. A failed rerun posts `IBL5 master red:` to #errors. The 15-minute sweep posts `IBL5 master red 4h:` when the newest run stays red for 4 hours. Cancelled runs are left alone, since the newer push has its own run. Logic: `bin/master-red-watch`; tests: `bin/test-master-red-watch`.
+
 ## Config example files are copied verbatim by CI
 
 **`ibl5/config.php.example` → `ibl5/config.php`** (`cp` in `.github/workflows/migration-safety.yml` and `deploy-rehearsal.yml`): every `define()` in the example ships as-is to CI. Use realistic non-empty placeholder values — not `''` or `0` — for any constant CI will evaluate. `ibl5/bin/check-config-example` (in `static-guards`) enforces this; it bans bare empty/zero `define()` literals.

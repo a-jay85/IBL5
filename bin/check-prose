@@ -121,7 +121,7 @@ TELLS: list[Tell] = [
     ),
     _t(
         "buzzword",
-        r"\b(?:crucial|seamless(?:ly)?|leverag(?:es|ed|ing)|streamlin(?:e|es|ed|ing)|elevat(?:e|es|ed|ing)|holistic(?:ally)?|pivotal|game-?changers?|nuanced|tapestry|realm|foster(?:s|ed|ing)?|cutting-edge|state-of-the-art|synerg\w*|paradigm|meticulous(?:ly)?|multifaceted|myriad|plethora|utiliz(?:e|es|ed|ing)|ever-evolving|delve)\b",
+        r"\b(?:crucial(?:ly)?|seamless(?:ly)?|leverag(?:es|ed|ing)|streamlin(?:e|es|ed|ing)|elevat(?:e|es|ed|ing)|holistic(?:ally)?|pivotal|game-?changers?|nuanced|tapestry|realm|foster(?:s|ed|ing)?|cutting-edge|state-of-the-art|synerg\w*|paradigm|meticulous(?:ly)?|multifaceted|myriad|plethora|utiliz(?:e|es|ed|ing)|ever-evolving|delve)\b",
         "Use the plain word (strong, works, use, careful, many).",
     ),
     _t(
@@ -505,6 +505,7 @@ def mode_self_test() -> int:
         ("It's worth noting that the cap is 16000.", {"filler"}),
         ("Think of it as a tripwire.", {"filler"}),
         ("This is a crucial, seamless pipeline.", {"buzzword"}),
+        ("The gate crucially blocks the wait.", {"buzzword"}),
         ("We are leveraging the existing hook.", {"buzzword"}),
         ("Essentially, the aggregate binds.", {"adverb-opener"}),
         ("**This is the sentence that carries the whole argument of the doc.**", {"bold-sentence"}),

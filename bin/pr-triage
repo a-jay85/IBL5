@@ -26,13 +26,21 @@
 #                             branch first)"; --arm then arms it, and one
 #                             merge-line pass updates only the head of the line,
 #                             so the green checks are re-run on the updated head
-#                             before auto-merge can fire
+#                             before auto-merge can fire. GitHub reports BEHIND
+#                             only while master's protection is strict; with
+#                             strict off no PR shows it and none of this runs
 #   3. OPEN-THREAD (armed)    auto-merge is armed and any review thread is unresolved
 #                             (any label, author, or outdated state, or the thread
 #                             check failed): GitHub's conversation-resolution rule
 #                             stalls it while BLOCKED looks like pending checks
+#  3a. MASTER-RED-HOLD        the only non-green required CI context is All checks
+#                             settled, pending, with a MASTER-RED: description (the
+#                             merge brake: master is red). Waiting clears it; --arm
+#                             never arms it. A hotfix-labeled PR never lands here
 #   4. BLOCKED-CHECK          a required Tests/E2E check is failing/pending/
 #                             cancelled/absent, or body declares an expected-red
+#                             (a REVIEW-WAIT:/REVIEW-HOLD: description names the
+#                             review seat in the action)
 #   5. HELD                   Manual-Testing real rows, golden touched, a
 #                             belt-and-suspenders body hold marker, a gate
 #                             backtest hold, a merge-danger line that is
@@ -124,7 +132,7 @@ Options:
   --card N     Print one PR's decision-card data in compact plain text, live from
                GitHub: head, ci (pass/fail/pending, real failures vs owner-only
                gates), unresolved non-outdated review threads, the last
-               pr-ready-verdict sticky (banner and reviewed tree),
+               pr-ready-verdict sticky (banner, reviewed tree and any newer commits),
                the Merge danger line, visual-review URLs, the owner's remembered
                picks and complaints (`memory:`), a live post-plan run
                label and the worktree. N must be a positive integer. Read-only;
@@ -150,7 +158,7 @@ clearance ("No manual testing needed"), all required checks green-and-current,
 no merge-state hold (DIRTY/DRAFT/UNKNOWN; BEHIND arms, and the merge line's
 update-branch on its head re-runs checks under master's strict protection), and
 no HELD/dep/feat hold. A PR with no `## Manual Testing` section is
-UNCLEARED and routed to a human. Reads one page (200 PRs / 100 check-runs).
+UNCLEARED and routed to a human. Reads one page of 200 PRs.
 
 Exit codes: 0 = report generated; 1 = an attempted --arm merge or merge-line pass failed
             (or, with --card, a fetch failed); 2 = usage error / gh not authenticated.
@@ -331,6 +339,23 @@ CARD_REPORT_NAMES_MAX=10  # failed test names kept per e2e report
 CARD_E2E_REPORT_AUTHOR="github-actions[bot]"
 
 CARD_FAIL=0
+# fetch_check_runs <sha>: every check run on the commit, as one {total_count, check_runs}
+# object. GitHub returns 100 a page and a busy head has more. It stops at a page that
+# adds nothing, so a short read keeps total_count above the length and callers see it.
+fetch_check_runs() {
+    local sha="$1" page=1 all next before after
+    all="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" || return 1
+    while [ "$(jq '(.total_count // 0) > (.check_runs | length)' <<< "$all" 2>/dev/null)" = true ]; do
+        page=$((page + 1))
+        next="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100&page=$page" 2>/dev/null)" || return 1
+        before="$(jq '.check_runs | length' <<< "$all")" || return 1
+        all="$(jq -s -c '.[0].check_runs = ([.[].check_runs[]] | unique_by(.id // .name)) | .[0]' <<< "$all$next")" || return 1
+        after="$(jq '.check_runs | length' <<< "$all")" || return 1
+        [ "$after" -gt "$before" ] || break
+    done
+    printf '%s\n' "$all"
+}
+
 card_unknown() { echo "$1: unknown (fetch failed)"; CARD_FAIL=1; }
 
 # card_fresh_visual <head-sha> <url>...: print the Pages links built for this head, one
@@ -568,7 +593,7 @@ card_main() {
     local ci_ok=1 ci="" real="" ci_printed=0
     local -a red_jobs=()
     if [ "$view_ok" = 1 ]; then
-        cr="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" || ci_ok=0
+        cr="$(fetch_check_runs "$sha")" || ci_ok=0
         st="$($GH_API_CMD "repos/$SLUG/commits/$sha/status?per_page=100" 2>/dev/null)" || ci_ok=0
     else
         ci_ok=0
@@ -658,7 +683,7 @@ card_main() {
                      or .author_association == "COLLABORATOR") ]' <<< "$comments" 2>/dev/null)" || c_ok=0
     fi
     if [ "$c_ok" = 1 ]; then
-        local sticky banner reviewed rv head_tree="" tree_ok=1 urls
+        local sticky banner reviewed rv head_tree="" tree_ok=1 urls reviewed_at newer
         sticky="$(hp_pick_sticky <<< "$trusted" || true)"
         if [ -z "$sticky" ]; then
             echo "verdict: none"
@@ -680,7 +705,34 @@ card_main() {
                 card_unknown verdict
             else
                 rv="${reviewed:0:7}"
-                echo "verdict: $banner (reviewed tree ${rv:-unrecorded})"
+                # Count the PR's own commits after the reviewed one. A commit with two
+                # parents is a merge of master and never counts. When a PR commit carries
+                # the reviewed tree, count the commits listed after the last such commit.
+                # That covers a commit written before the verdict but pushed after it.
+                # After a rebase no commit carries that tree, and a rebase keeps author
+                # dates, so count commits written after the banner time. The banner time
+                # stays put when the harness edits the sticky later; updated_at does not.
+                # Known gap in that fallback: an amend or squash, or a commit written before
+                # the verdict and pushed after a rebase, also counts 0. The sticky's
+                # **Reviewed diff:** patch-id cannot close it: on 2026-12-12 it did not
+                # reproduce through pdf_pr_fingerprint on 2 of 7 open PRs whose head tree
+                # equalled the reviewed tree, so a mismatch rule would hide good cards.
+                newer=0
+                if [ "$reviewed" != "$head_tree" ]; then
+                    reviewed_at="$(hp_banner_utc "$banner")"
+                    newer="$($GH_API_CMD "repos/$SLUG/pulls/$n/commits?per_page=100" --paginate 2>/dev/null \
+                        | jq -r -s --arg r "$reviewed" --arg t "$reviewed_at" '[.[] | arrays | .[]] as $c
+                            | ([range(0; $c | length) | select($r != "" and $c[.].commit.tree.sha == $r)] | last) as $i
+                            | if $i != null then [$c[$i + 1:][] | select((.parents | length) < 2)] | length
+                              elif $t == "" then "unknown"
+                              else [$c[] | select((.parents | length) < 2 and .commit.author.date > $t)] | length
+                              end' 2>/dev/null)" || newer=""
+                fi
+                case "$newer" in
+                    0) echo "verdict: $banner (reviewed tree ${rv:-unrecorded})" ;;
+                    ''|*[!0-9]*) card_unknown verdict ;;
+                    *) echo "verdict: $banner (reviewed tree ${rv:-unrecorded}; $newer newer commits)" ;;
+                esac
             fi
         fi
         urls="$({ jq -r -s '.[][]? | .body // ""' <<< "$comments"; printf '%s\n' "$body"; } \
@@ -848,9 +900,9 @@ mss_blocks_merge() {
 }
 
 # mss_armable <mergeStateStatus> -> 0 (true) when auto-merge may be ARMED on this
-# head: the four states mss_blocks_merge allows, plus BEHIND. A BEHIND head still
-# cannot merge as-is (master's protection is strict), so arming it is safe ONLY
-# because the merge line updates armed PRs one at a time (--arm runs one pass;
+# head: the four states mss_blocks_merge allows, plus BEHIND. GitHub reports
+# BEHIND only while master's protection is strict, and a BEHIND head cannot merge
+# as-is, so arming it is safe ONLY because the merge line updates armed PRs one at a time (--arm runs one pass;
 # update-behind-prs.yml runs the rest) and GitHub re-runs the required checks on the updated head before the
 # armed auto-merge fires. DRAFT, UNKNOWN and every unrecognised value stay
 # blocked: those are not "green but stale", they are "not a mergeable PR".
@@ -924,7 +976,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
 
     # --- live check-runs for this PR's head SHA (dedupe: latest run per name) ---
     cr_status=ok
-    CR_JSON="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" \
+    CR_JSON="$(fetch_check_runs "$sha")" \
         || { cr_status=failed; CR_JSON='{"check_runs":[]}'; }
     LATEST="$(echo "$CR_JSON" | jq '[.check_runs | group_by(.name) | .[]
         | sort_by(.completed_at // .started_at) | last]')"
@@ -956,7 +1008,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     # --- fold statuses into LATEST; the WORSE state wins per name ---
     # Each status becomes a check-run-shaped object so state_of/rerun_id need no change:
     #   name=context, status=completed|in_progress, conclusion=success|failure|null,
-    #   completed_at=updated_at, details_url=target_url.
+    #   completed_at=updated_at, details_url=target_url, description=description.
     # Status state -> conclusion: success -> success (green); pending -> in_progress
     # (pending); failure, error and ANY other string -> failure (failing). Unknown is
     # never green.
@@ -979,7 +1031,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                          elif .state == "pending" then null
                          else "failure" end),
             completed_at: (.updated_at // .created_at // null),
-            details_url: (.target_url // "")
+            details_url: (.target_url // ""),
+            description: (.description // "")
         })) as $norm
         | ($cr + $norm) | group_by(.name) | map(sort_by(rank) | last)' 2>/dev/null \
         || echo '[]')"
@@ -1024,11 +1077,22 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     cancelled_ctx=""
     ctx_states=""
     armable_checks_green=1
+    others_red=0
+    agg_state=""
+    agg_desc=""
+    master_red=0
+    review_note=""
+    brake_desc=""
     for ctx in "${REQUIRED[@]}"; do
         st="$(state_of "$LATEST" "$ctx")"
         check_states+=("$st")
         ctx_states+="$ctx=$st"$'\n'
         [ "$st" != "green" ] && armable_checks_green=0
+        if [ "$ctx" = "$PR_ARMABLE_AGGREGATOR_CONTEXT" ]; then
+            agg_state="$st"
+        elif is_blocked_check_ctx "$ctx" && [ "$st" != "green" ]; then
+            others_red=1
+        fi
         if is_blocked_check_ctx "$ctx" && [ "$st" != "green" ]; then
             blocked_check=1
             [ "$st" = "cancelled" ] && cancelled_ctx="$ctx"
@@ -1038,6 +1102,24 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     if grep -qiE "$EXPECTED_RED_RE" <<< "$body"; then
         expected_red=1
         blocked_check=1
+    fi
+    # A pending All checks settled whose description names its cause: the merge
+    # brake (MASTER-RED:, master is red) or the review seat (REVIEW-WAIT: /
+    # REVIEW-HOLD:). Read only when it is the sole non-green CI context and the
+    # body declares no expected red. A hotfix PR is exempt from the brake; a stale
+    # brake status on one stays BLOCKED-CHECK, where a re-run re-settles it.
+    if [ "$agg_state" = "pending" ] && [ "$others_red" = "0" ] && [ "$expected_red" = "0" ]; then
+        agg_desc="$(jq -r --arg c "$PR_ARMABLE_AGGREGATOR_CONTEXT" \
+            'first(.[] | select(.name == $c) | (.description // "")) // ""' <<< "$LATEST" 2>/dev/null || true)"
+        case "$agg_desc" in
+            "MASTER-RED: "*)
+                if ! jq -e 'any(.[]?; (.name // "") == "hotfix")' >/dev/null 2>&1 <<< "$labels"; then
+                    master_red=1
+                    brake_desc="$agg_desc"
+                fi ;;
+            "REVIEW-WAIT: "*) review_note="wait for /pr-review (REVIEW-WAIT)" ;;
+            "REVIEW-HOLD: "*) review_note="human review (REVIEW-HOLD)" ;;
+        esac
     fi
 
     # One comments read per PR for --stuck. A failed read is listed, never silently cleared.
@@ -1077,8 +1159,12 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         # rule and shows BLOCKED, which looks like "waiting on checks". Ranked above
         # BLOCKED-CHECK and HELD so the stall is named.
         bucket="OPEN-THREAD"; action="armed, stalled on ${thread_note}: reply and resolve each, or gh pr merge --admin"
+    elif [ "$master_red" = "1" ]; then
+        # The merge brake holds every non-hotfix PR while master is red. Waiting
+        # clears it; no PR-side action helps. Never ARMABLE, so --arm skips it.
+        bucket="MASTER-RED-HOLD"; action="wait for master to go green"
     elif [ "$blocked_check" = "1" ]; then
-        bucket="BLOCKED-CHECK"; action="fix / re-run CI"
+        bucket="BLOCKED-CHECK"; action="${review_note:-fix / re-run CI}"
         if [ -n "$cancelled_ctx" ]; then
             rid="$(rerun_id "$LATEST" "$cancelled_ctx")"
             [ -n "$rid" ] && RERUN_HINTS="${RERUN_HINTS}hint: gh run rerun ${rid}  # ${cancelled_ctx} was CANCELLED on PR #${num}"$'\n'
@@ -1160,7 +1246,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             if [ "$stuck_author" != "$ME" ]; then
                 stuck_extra="opened by ${stuck_author}"$'\n'"$stuck_extra"
             fi
-            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$brake_desc"; \
                 hp_required_reasons "$ctx_states" human-signoff; \
                 hp_sticky_held_reasons "$sticky" "$comments_status"; \
                 printf '%s\n' "$stuck_extra")"
@@ -1200,7 +1286,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         # and the line says the read failed.
         held_extra=""
         if [ "$comments_status" = "failed" ]; then held_extra="could not read PR comments"; fi
-        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON"; \
+        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$brake_desc"; \
             hp_sticky_held_reasons "$sticky" "$comments_status"; \
             printf '%s\n' "$held_extra")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"

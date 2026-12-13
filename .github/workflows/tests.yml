@@ -565,7 +565,18 @@ jobs:
   update-baselines:
     name: Update coverage & PHPStan baselines
     needs: [test, phpstan, ci-memo-check]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.ci-memo-check.outputs.hit != 'true'
+    # Skip when the pushed head is a bot [auto] commit (this job's or
+    # regen-codebase-map's). on.push has no path filter, and those commits are
+    # pushed with CI_PAT, so each one starts a full run here. Coverage moves by
+    # 0.01 with no PHP change, so without this skip the baseline commit would
+    # trigger another baseline commit, and each round holds master_bot_wait.
+    # The author check keeps a human squash title that says [auto] from
+    # skipping a real sync. A push with no head_commit still runs the job.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/master'
+      && needs.ci-memo-check.outputs.hit != 'true'
+      && !(github.event.head_commit.author.name == 'github-actions[bot]'
+      && contains(github.event.head_commit.message, '[auto]'))
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:

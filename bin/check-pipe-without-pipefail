@@ -63,9 +63,19 @@ SCOPE_WORD_RE = re.compile(r"[^\s;&|()<>`]+")
 
 PROG = "check-pipe-without-pipefail"
 USAGE = "usage: bin/check-pipe-without-pipefail [--root DIR] [--explain]"
-FIX = (
-    "Fix: add 'set -o pipefail' before it, set 'shell: bash' on the step, "
+FIX_TAIL = (
+    "Fix for tail: add 'set -o pipefail' before it, set 'shell: bash' on the step, "
     "or end the line with '# pipefail-ok: <reason, 15+ chars>'."
+)
+# head quits early, so under pipefail the producer can die of SIGPIPE (141).
+FIX_HEAD = (
+    "Fix for head: pipefail can fail the step when head quits before the producer "
+    "finishes (SIGPIPE, exit 141). Use sed -n '1,Np' (it reads all input), save the "
+    "output to a variable first, or end the line with '# pipefail-ok: <reason, 15+ chars>'."
+)
+FIX_SUBST = (
+    "Inside $( ), assign to a variable on its own line (v=$(make | tail -1)): "
+    "a command around the $( ), such as echo, hides its status even with pipefail."
 )
 
 
@@ -359,6 +369,8 @@ def flow_scalar(value):
 
     A quoted scalar ends at its closing quote (`\\"` escapes inside double
     quotes, `''` inside single), so `"make | tail -5" # note` keeps the command.
+    A YAML comment after the closing quote is kept as a shell comment, so a
+    `# pipefail-ok:` there still counts.
     """
     if not value or value[0] not in "\"'":
         return value
@@ -371,7 +383,8 @@ def flow_scalar(value):
             if quote == "'" and value.startswith("''", i):
                 i += 2
                 continue
-            return value[1:i]
+            rest = value[i + 1:].strip()
+            return value[1:i] + (" " + rest if rest.startswith("#") else "")
         i += 1
     return value[1:]
 
@@ -432,6 +445,10 @@ def run_blocks(lines):
         else:
             parts = [value] + [lines[n].strip() for n in nested]
             body = [(start + 1, flow_scalar(" ".join(p for p in parts if p)))]
+            # A `# pipefail-ok:` comment alone on the line above the run key.
+            above = lines[i - 1] if i > 0 else ""
+            if above.strip().startswith("#") and indent_of(above) <= col:
+                body.insert(0, (i, above.strip()))
         yield i, col, end, body
         i = end
 
@@ -520,7 +537,13 @@ def main(argv):
     elif flagged:
         for path, line, _, _, cmd, statement in flagged:
             print(f"{path}:{line}: pipeline ends in {cmd} with no pipefail in effect: {statement}")
-        print(FIX)
+        cmds = {cmd for _, _, _, _, cmd, _ in flagged}
+        if "tail" in cmds:
+            print(FIX_TAIL)
+        if "head" in cmds:
+            print(FIX_HEAD)
+        if any("$(" in statement for *_, statement in flagged):
+            print(FIX_SUBST)
     return 1 if flagged else 0
 
 

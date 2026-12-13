@@ -273,6 +273,31 @@ expect run_quoted_comment 1 "FLAG $W:4 no-pipefail"
 wf run_single_quoted_comment 'jobs:' '  build:' '    steps:' "      - run: 'make build $P $TL -5' # build"
 expect run_single_quoted_comment 1 "FLAG $W:4 no-pipefail"
 
+# A marker after a quoted one-line value, or alone above a one-line run key, counts.
+wf ok_run_quoted_marker 'jobs:' '  build:' '    steps:' \
+    "      - run: \"make build $P $TL -5\" # pipefail-ok: tail exit status is the signal here"
+expect ok_run_quoted_marker 0 "OK $W:4 marker"
+
+wf ok_run_marker_above 'jobs:' '  build:' '    steps:' \
+    '      # pipefail-ok: tail exit status is the signal here' "      - run: make build $P $TL -5"
+expect ok_run_marker_above 0 "OK $W:5 marker"
+
+# A comment inside the previous step's block is not above this run key.
+wf run_marker_prev_block 'jobs:' '  build:' '    steps:' '      - run: |' '          echo hi' \
+    '          # pipefail-ok: tail exit status is the signal here' "      - run: make build $P $TL -5"
+expect run_marker_prev_block 1 "FLAG $W:7 no-pipefail"
+
+# The fix text gives head its own advice, and warns about a $( ) inside a command.
+wf fix_head 'jobs:' '  build:' '    steps:' "      - run: echo \"v=\$(make version $P $HD -1)\" >> out"
+cases=$((cases + 1))
+rc=0
+out="$("$GATE" --root "$T/fix_head" 2>&1)" || rc=$?
+if [ "$rc" -ne 1 ] || [[ "$out" != *"Fix for head:"*"sed -n"* ]] || [[ "$out" == *"Fix for tail:"* ]] \
+    || [[ "$out" != *"assign to a variable"* ]]; then
+    echo "FAIL fix_head: exit $rc, output: $out"
+    fail=1
+fi
+
 # Default mode names the line, the command, and the statement.
 cases=$((cases + 1))
 rc=0

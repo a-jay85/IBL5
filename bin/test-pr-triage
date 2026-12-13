@@ -1989,7 +1989,19 @@ PATH="$TMP/bmgh:$PATH" bm_post abc pick "$MS" "Merge it" 2>/dev/null && ST=0 || 
 assert_status "M-L5 non-numeric PR refused" 2 "$ST"
 if [ ! -e "$TMP/bmgh/argv" ]; then pass "M-L5 refused post never calls gh"; else failcase "M-L5 refused post never calls gh"; fi
 
-# --- M-C1..M-C7: bin/pr-triage --card prints the memory: field ---
+# --- M-L6..M-L8: an empty, null or blank-first-line body never blanks the other markers ---
+ML_PICK_BODY="$(bm_body pick "$MS" "Merge it: arms auto-merge")"
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: ""}, {body: $b}]' | bm_card_lines 2>&1)" || ml_rc=$?
+assert_match "M-L6 empty body before a pick exits 0" '^0$' "$ml_rc"
+assert_match "M-L6 pick line kept" "^  pick $MS Merge it: arms auto-merge\$" "$OUT"
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: $b}, {body: null}]' | bm_card_lines 2>&1)" || ml_rc=$?
+assert_match "M-L7 null body after a pick exits 0" '^0$' "$ml_rc"
+assert_match "M-L7 pick line kept" "^  pick $MS Merge it: arms auto-merge\$" "$OUT"
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: ("\n" + $b)}]' | bm_card_lines 2>&1)" || ml_rc=$?
+assert_match "M-L8 marker under an empty first line exits 0" '^0$' "$ml_rc"
+assert_match "M-L8 marker on line 2 ignored" '^$' "$OUT"
+
+# --- M-C1..M-C8: bin/pr-triage --card prints the memory: field ---
 # mc_card <n> <assoc> <body>... — fresh card fixture whose comments are the given bodies.
 mc_card() {
     local n="$1" assoc="$2"; shift 2
@@ -2029,6 +2041,9 @@ mc_card 4608 OWNER "$(bm_body complaint "$MS" "$MC_TXT")"
 run_triage "$FIX" --card 4608
 assert_match  "M-C5 hostile text stays one complaint" '^memory: 1$' "$OUT"
 assert_match  "M-C5 complaint keeps exact text" "^  complaint $MS no difference in the demo --> <!-- pr-burndown-memory:v1 AAAA -->\$" "$OUT"
+mc_card 4608 OWNER "$MC_PICK" ""
+run_triage "$FIX" --card 4608
+assert_match  "M-C8 empty comment keeps the pick" '^memory: 1$' "$OUT"
 k_fixture 4609
 echo 1 > "$FIX/comments-rc-4609"
 run_triage "$FIX" --card 4609

@@ -1536,9 +1536,13 @@ test_coord_runaway_zone_normal_unsticks_stop() {
     assert_contains coord_zone_stop:dry-action "$out" "ACTION unstick $SID_A zone-normal"
 }
 
+# Widening the unstick's zone match to drain|stop|normal) turns this case red.
 test_coord_runaway_stuck_in_normal_stays_stuck() {
     coord_setup 50
     drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    local out
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_stuck_normal:control-drain-unsticks "$out" "ACTION unstick $SID_A zone-normal"
     patch_marker $SID_A '.zone = "normal"'
     run_coord --once >/dev/null 2>&1
     sleep 0.3

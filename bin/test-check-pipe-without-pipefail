@@ -186,6 +186,63 @@ expect ignored_after_substitution 0 "OK $W:7 failure-ignored"
 step bash_path_shell '/usr/bin/bash -e {0}' "make build $P $TL -5"
 expect bash_path_shell 1 "FLAG $W:7 no-pipefail"
 
+# A `set -o pipefail` that does not run at the step's top level does not count.
+step scope_subshell '' '(set -o pipefail; true)' "make build $P $TL -5"
+expect scope_subshell 1 "FLAG $W:7 no-pipefail"
+
+step scope_if_block '' 'if false; then' '  set -o pipefail' 'fi' "make build $P $TL -5"
+expect scope_if_block 1 "FLAG $W:9 no-pipefail"
+
+step scope_function '' 'f() {' '  set -o pipefail' '}' "make build $P $TL -5"
+expect scope_function 1 "FLAG $W:9 no-pipefail"
+
+step scope_function_one_line '' 'f() { set -o pipefail; }' "make build $P $TL -5"
+expect scope_function_one_line 1 "FLAG $W:7 no-pipefail"
+
+step scope_case_arm '' 'case x in a) set -o pipefail;; esac' "make build $P $TL -5"
+expect scope_case_arm 1 "FLAG $W:7 no-pipefail"
+
+step scope_backtick '' 'X=`set -o pipefail`' "make build $P $TL -5"
+expect scope_backtick 1 "FLAG $W:7 no-pipefail"
+
+step scope_and_list '' 'true && set -o pipefail' "make build $P $TL -5"
+expect scope_and_list 1 "FLAG $W:7 no-pipefail"
+
+step scope_off_in_block '' 'set -o pipefail' 'if x; then set +o pipefail; fi' "make build $P $TL -5"
+expect scope_off_in_block 1 "FLAG $W:8 no-pipefail"
+
+# Every heredoc opener form gives the body its own scope.
+step heredoc_backslash '' 'cat > x <<\EOF' 'set -o pipefail' 'EOF' "make build $P $TL -5"
+expect heredoc_backslash 1 "FLAG $W:9 no-pipefail"
+
+step heredoc_double_quoted '' 'cat > x <<"EOF"' 'set -o pipefail' 'EOF' "make build $P $TL -5"
+expect heredoc_double_quoted 1 "FLAG $W:9 no-pipefail"
+
+step heredoc_dash '' 'cat > x <<-EOF' 'set -o pipefail' 'EOF' "make build $P $TL -5"
+expect heredoc_dash 1 "FLAG $W:9 no-pipefail"
+
+# Depth returns to 0 after closed blocks, substitutions and closer-like words.
+step ok_after_blocks '' 'if true; then echo; fi' 'while read l; do' '  echo "$l"' 'done < f' \
+    'echo ${X} {a,b} done' 'V=$(date)' 'set -o pipefail' "make build $P $TL -5"
+expect ok_after_blocks 0 "OK $W:13 pipefail-set"
+
+# A run value on the line under the key, or a plain value that continues.
+wf run_next_line 'jobs:' '  build:' '    steps:' '      - name: build' '        run:' \
+    "          make build $P $TL -5"
+expect run_next_line 1 "FLAG $W:6 no-pipefail"
+
+wf run_plain_multiline 'jobs:' '  build:' '    steps:' '      - run: make build 2>&1' \
+    "          $P $TL -5" '        shell: sh'
+expect run_plain_multiline 0 "OK $W:4 non-bash-shell"
+
+wf run_plain_multiline_flag 'jobs:' '  build:' '    steps:' '      - run: make build 2>&1' \
+    "          $P $TL -5"
+expect run_plain_multiline_flag 1 "FLAG $W:4 no-pipefail"
+
+wf run_quoted_multiline 'jobs:' '  build:' '    steps:' '      - run: "make build 2>&1' \
+    "          $P $TL -5\""
+expect run_quoted_multiline 1 "FLAG $W:4 no-pipefail"
+
 # Default mode names the line, the command, and the statement.
 cases=$((cases + 1))
 rc=0

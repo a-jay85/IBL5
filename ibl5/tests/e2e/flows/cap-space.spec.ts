@@ -19,10 +19,10 @@ test.describe('Cap Space flow', () => {
     await expect(table).toBeVisible();
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('team rows have data-team-id attributes', async ({ page }) => {
     const teamRows = page.locator('tr[data-team-id]');
-    const count = await teamRows.count();
-    expect(count).toBeGreaterThanOrEqual(28);
+    await expect.poll(() => teamRows.count()).toBeGreaterThanOrEqual(28);
   });
 
   test('sticky scroll wrapper exists for wide table', async ({ page }) => {

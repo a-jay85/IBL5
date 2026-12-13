@@ -21,3 +21,14 @@ c-canary-tail.txt c env
 c-login.txt c env
 c-bash-guard.txt c env
 c-usage-limit.txt c env
+b-mutation-held-1722.txt b plan-mutation
+b-mutation-baseline-1724.txt b plan-mutation
+b-mutation-baseline-1720.txt b plan-mutation
+b-mutation-held-master-red.txt b plan-mutation
+b-mutation-held-engine-tests.txt b plan-mutation
+b-mutation-stage-plan-now.txt b plan-mutation
+b-mutation-structured.txt b plan-mutation
+a-mutation-structured-outside.txt a unknown
+a-mutation-near-miss.txt a unknown
+a-mutation-undecided.txt a unknown
+a-mutation-not-pushed.txt a unknown

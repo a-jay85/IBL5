@@ -74,6 +74,12 @@ if [ "${STUB_HUNT_MODE:-0}" = 1 ]; then
     fi
     # Dirty a tracked file so ship_via_cron's empty-diff guard sees a real change.
     [ -f "$STUB/make-dirty" ] && printf 'hunter edit\n' >> "$PWD/hunted.txt"
+    # A fix that is ONLY a new, never-staged file (e.g. a new migration).
+    [ -f "$STUB/make-untracked" ] && printf 'new fix\n' > "$PWD/new-migration.sql"
+    # Scratch at the worktree ROOT too (hunt-result.json above already covers ibl5/).
+    if [ -f "$STUB/make-scratch" ]; then
+        mkdir -p "$PWD/../.bug-pipeline"; printf 'scratch\n' > "$PWD/../.bug-pipeline/run.log"
+    fi
     exit 0
 fi
 if [ "${STUB_CI_AUTOFIX_MODE:-0}" = 1 ]; then
@@ -400,7 +406,7 @@ bpt_reset() {
     rm -f "$STUB"/*.log "$STUB"/claude.sentinel "$STUB"/claude.out "$STUB"/claude.rc \
           "$STUB"/actionable.json "$STUB"/transcript.json "$STUB"/claim-next.out \
           "$STUB"/claim-next-resume.out "$STUB"/list-pr-open.out "$STUB"/plans/*.md \
-          "$STUB"/result*.json "$STUB"/envfail* "$STUB"/make-dirty \
+          "$STUB"/result*.json "$STUB"/envfail* "$STUB"/make-dirty "$STUB"/make-untracked "$STUB"/make-scratch \
           "$STUB"/verdicts "$STUB"/verdict-idx \
           "$STUB"/gh-pr-list.out "$STUB"/gh-pr-list-*.out "$STUB"/gh-pr-view.out \
           "$STUB"/gh-pr-list-ci.out "$STUB"/gh-pr-checks-*.out \
@@ -435,6 +441,8 @@ bpt_set_result()       { printf '%s' "$1" > "$STUB/result.json"; }            # 
 bpt_set_result_for()   { printf '%s' "$2" > "$STUB/result-$1.json"; }         # <model> <json>
 bpt_set_verdicts()     { printf '%s\n' "$@" > "$STUB/verdicts"; }             # one token per hunter call
 bpt_hunt_dirty()       { : > "$STUB/make-dirty"; }                            # ship path sees a real diff
+bpt_hunt_untracked()   { : > "$STUB/make-untracked"; }                        # ship path sees only a new file
+bpt_hunt_scratch()     { : > "$STUB/make-scratch"; }                          # only pipeline scratch, no diff
 bpt_envfail()          { : > "$STUB/envfail${1:+-$1}"; }                      # [model] usage-limit at a tier
 bpt_set_gh_pr_list()   { printf '%s' "$1" > "$STUB/gh-pr-list.out"; }
 bpt_set_gh_pr_list_for() { printf '%s' "$2" > "$STUB/gh-pr-list-$1.out"; }   # <head> <value>

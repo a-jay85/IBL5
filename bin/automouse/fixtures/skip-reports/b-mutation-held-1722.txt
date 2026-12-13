@@ -1,0 +1,39 @@
+# Skipped (the plan contradicts itself): Add bin/check-prompt-hardcoded-main-checkout gate (backlog#1722)
+
+This is a plan conflict, and the plan is not stale. The code is built, committed and pushed. No handoff was written, so no PR exists.
+
+## The conflict
+
+Verification Matrix row 12 cannot pass while Phase 2 Step 2.1 is followed.
+
+- Step 2.1 says to run `bin/test-check-prompt-hardcoded-main-checkout` in the `static-guards` job (`.github/workflows/tests.yml:790`). Row 13 also says the gate runs there after its harness.
+- Step 2.2 adds the same harness to `.github/workflows/harness-legs.txt:100`.
+- Row 12's mutation comments out the leg line and expects `bin/run-shell-harnesses --check-coverage` to fail.
+- The coverage check counts a harness named in any workflow as covered (`wiring_match` in `bin/run-shell-harnesses`). The `tests.yml` line keeps it covered, so the check still exits 0.
+
+`bin/lib/prefire-verify --stage exec-mutations` printed `HELD row 12`. Rows 2 to 11, 13 and 16 tripped as they should.
+
+## Choices
+
+1. Change row 12's mutation and keep the code. New `replace:` line: `bin/test-check-prompt-hardcoded-main-checkout` (the leg number removed). On a temp copy of the leg file the coverage check exited 1 with `coverage: bad leg token`. Reword row 12 to match. This mutation shows the check reads the leg line. It does not show the line is required.
+2. Keep row 12 and delete the harness line from the `static-guards` step. The harness then runs only in the path-selected shell legs. This goes against Step 2.1 and the wording of row 13.
+
+Choice 1 is recommended. It keeps the same setup as `bin/test-check-relative-path-used-after-cd`, which is in both places.
+
+After the fix: `bin/automouse/queue add prompt-hardcoded-main-checkout-gate-1722`.
+
+## State
+
+- Worktree: `$HOME/GitHub/IBL5-worktrees/prompt-hardcoded-main-checkout-gate-1722`
+- Branch: `prompt-hardcoded-main-checkout-gate-1722`, head `06cb72e28`, pushed.
+- Passed: conformance, matrix assertions, deleted-guard check, and prefire stages `phases`, `matrix`, `phpunit`, `pytest`, `shell`.
+- Failed: prefire stage `exec-mutations` (row 12 only).
+- Not run: pre-fire code review.
+
+## Added beyond the plan
+
+- A test case in the harness so row 3 has a real assertion.
+- `cd - >/dev/null` after the reap line in `.claude/skills/burndown/SKILL.md`, so later relative `bin/` commands still work.
+- The example in the gate's header comment changed to `./cmd`, because the commit hook read `bin/x` as a dead file reference.
+
+The PR body needs this line: `<!-- no-adr: lints prompt and skill text against ADR-0062 (all work in worktrees); additive check in the existing static-guards job -->`

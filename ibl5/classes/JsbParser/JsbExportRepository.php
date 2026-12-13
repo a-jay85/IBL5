@@ -149,10 +149,25 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
     }
 
     /**
-     * @see \PlrParser\Contracts\PlrExportRepositoryInterface::getSeasonEndingYear()
+     * @see \PlrParser\Contracts\PlrExportRepositoryInterface::getSeasonStartTimestamp()
+     * Snapshot upserts never touch created_at, so MIN(created_at) is the first write.
+     */
+    public function getSeasonStartTimestamp(): int
+    {
+        $row = $this->fetchOne(
+            'SELECT UNIX_TIMESTAMP(MIN(created_at)) AS started FROM `ibl_plr_snapshots` WHERE season_year = ? AND snapshot_phase <> ?',
+            'is',
+            $this->getSeasonEndingYear(),
+            \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE,
+        );
+
+        return $row === null ? 0 : self::toInt($row['started']);
+    }
+
+    /**
      * Same setting LeagueControlPanelRepository::getSetting reads when it writes the snapshot.
      */
-    public function getSeasonEndingYear(): int
+    private function getSeasonEndingYear(): int
     {
         $row = $this->fetchOne(
             'SELECT setting_value FROM `ibl_settings` WHERE setting_key = ? AND league = ?',

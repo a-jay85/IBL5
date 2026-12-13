@@ -28,6 +28,8 @@ use PlrParser\PlrWriteResult;
 final class PlrOffseasonExportTest extends TestCase
 {
     private const FA_ORDINAL = 970;
+    /** First snapshot of the season: 2023-07-22, before the 1700000000 drops (2023-11-14). */
+    private const SEASON_START = 1_690_000_000;
     private const TEAM_2_FIRST_SLOT = 31;
     private const TEAM_4_FIRST_SLOT = 91;
     private const TEAM_5_FIRST_SLOT = 121;
@@ -108,19 +110,19 @@ final class PlrOffseasonExportTest extends TestCase
      * @param array<int, array{teamid: int, ordinal: int}> $preFa
      * @return PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
      */
-    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = [], array $preFa = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
+    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = [], array $preFa = [], int $seasonStart = self::SEASON_START): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
     {
         return new
         /**
          * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
          */
-        class ($extraCandidates, $extraDbPlayers, $preFa) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
+        class ($extraCandidates, $extraDbPlayers, $preFa, $seasonStart) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
             /**
              * @param array<int, array{teamid: int, ordinal: int}> $preFa
              * @param list<RookieCandidate> $extraCandidates
              * @param array<int, array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int}> $extraDbPlayers
              */
-            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers, private readonly array $preFa)
+            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers, private readonly array $preFa, private readonly int $seasonStart)
             {
             }
 
@@ -129,10 +131,9 @@ final class PlrOffseasonExportTest extends TestCase
                 return $this->preFa;
             }
 
-            /** Season 2023-24: it starts 2023-07-01, before the 1700000000 drops (2023-11-14). */
-            public function getSeasonEndingYear(): int
+            public function getSeasonStartTimestamp(): int
             {
-                return 2024;
+                return $this->seasonStart;
             }
 
             public function getAllPlayerChangeableFields(): array
@@ -173,7 +174,7 @@ final class PlrOffseasonExportTest extends TestCase
      * @param array<int, array{teamid: int, ordinal: int}>|null $preFa null = every file player at its file team and ordinal
      * @return array{lines: array<int, string>, result: PlrWriteResult, output_exists: bool}
      */
-    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = [], ?array $preFa = null): array
+    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = [], ?array $preFa = null, int $seasonStart = self::SEASON_START): array
     {
         $inputFile = tempnam(sys_get_temp_dir(), 'plr_offseason_');
         self::assertIsString($inputFile);
@@ -181,7 +182,7 @@ final class PlrOffseasonExportTest extends TestCase
         file_put_contents($inputFile, implode("\r\n", self::inputLines($extraFilePlayers)));
 
         try {
-            $repository = self::stubRepository($extraCandidates, $extraDbPlayers, $preFa ?? self::preFaFromFile($extraFilePlayers));
+            $repository = self::stubRepository($extraCandidates, $extraDbPlayers, $preFa ?? self::preFaFromFile($extraFilePlayers), $seasonStart);
             $service = $offseason ? new PlrExportService($repository, $repository) : new PlrExportService($repository);
             $result = $service->exportPlrFile($inputFile, $outputFile);
             $outputExists = file_exists($outputFile);
@@ -427,16 +428,28 @@ final class PlrOffseasonExportTest extends TestCase
 
     public function testOffseasonExportSkipsWaiverDropsFromPastSeasons(): void
     {
-        $seasonStart = (new \DateTimeImmutable())->setDate(2023, 7, 1)->setTime(0, 0)->getTimestamp();
         $dropped = [
-            801 => self::dbRow(801, 'Old Drop', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => $seasonStart - 1]),
-            802 => self::dbRow(802, 'New Drop', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => $seasonStart]),
+            801 => self::dbRow(801, 'Old Drop', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => self::SEASON_START - 1]),
+            802 => self::dbRow(802, 'New Drop', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => self::SEASON_START]),
         ];
 
         $messages = implode("\n", $this->runExport(true, [], [], $dropped)['result']->messages);
 
         self::assertStringNotContainsString('pid 801', $messages);
         self::assertStringContainsString('WARNING: pid 802 (New Drop) is marked released', $messages);
+        self::assertStringNotContainsString('no player snapshot for this season', $messages);
+    }
+
+    public function testOffseasonExportWithoutASeasonSnapshotCountsEveryDropAndWarns(): void
+    {
+        $dropped = [
+            801 => self::dbRow(801, 'Old Drop', 0, ['exp' => 4, 'ordinal' => 1000, 'droptime' => 1]),
+        ];
+
+        $messages = $this->runExport(true, [], [], $dropped, null, 0)['result']->messages;
+
+        self::assertContains('WARNING: no player snapshot for this season, so every waiver drop on record counts as a release.', $messages);
+        self::assertStringContainsString('WARNING: pid 801 (Old Drop) is marked released', implode("\n", $messages));
     }
 
     /**

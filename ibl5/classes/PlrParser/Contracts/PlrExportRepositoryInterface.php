@@ -53,7 +53,8 @@ interface PlrExportRepositoryInterface
     public function getPreFaSnapshot(): array;
 
     /**
-     * The Current Season Ending Year setting; 0 when it is missing.
+     * Unix time the current season started on the site: the first player snapshot the
+     * updater wrote for this season, pre-FA snapshot left out. 0 when the season has none.
      */
-    public function getSeasonEndingYear(): int;
+    public function getSeasonStartTimestamp(): int;
 }

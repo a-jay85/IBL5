@@ -1,6 +1,6 @@
 ---
 description: Commissioner runbook for replacing IBL5.plr, IBL5.plb, and IBL5.trn with the site export, the offseason export (.plr and .lge), and the JSB format findings behind it.
-last_verified: 2026-12-09
+last_verified: 2026-12-13
 ---
 
 # JSB Export Runbook
@@ -67,6 +67,8 @@ The export copies these JSB rules. Byte offsets: cy 290-291, cyt 292-293, salari
 | R5 | a released player keeps his team as contract owner and sits at ordinal >= 961; a release with salary keeps the contract | 83 rows exact both ways |
 
 The export treats a player as released by the site when his ordinal is above 960, his droptime is above 0 and his FA signing flag is 0. A waiver claim writes ordinal 800 and an FA signing writes no ordinal, so neither counts.
+
+Only drops from this season count. Only a waiver claim clears droptime, so a player dropped in an earlier season still carries his old droptime. The export compares droptime with the season's start, which is the time of the first player snapshot the updater wrote for this season (the pre-FA snapshot does not count). Both are real clock times. If the season has no snapshot yet, the export counts every drop on record and prints a warning.
 
 ## Teams without a site chart
 

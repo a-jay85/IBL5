@@ -333,9 +333,9 @@ class JsbExportRepositoryTest extends DatabaseTestCase
         return (int) $row['setting_value'];
     }
 
-    private function insertSnapshotRow(int $pid, int $year, string $phase, int $teamid, int $ordinal): void
+    private function insertSnapshotRow(int $pid, int $year, string $phase, int $teamid, int $ordinal, ?string $createdAt = null): void
     {
-        $this->insertRow('ibl_plr_snapshots', [
+        $row = [
             'pid' => $pid,
             'name' => 'Snapshot Player',
             'season_year' => $year,
@@ -343,7 +343,60 @@ class JsbExportRepositoryTest extends DatabaseTestCase
             'source_archive' => $phase,
             'teamid' => $teamid,
             'ordinal' => $ordinal,
-        ]);
+        ];
+        if ($createdAt !== null) {
+            $row['created_at'] = $createdAt;
+        }
+        $this->insertRow('ibl_plr_snapshots', $row);
+    }
+
+    /** The DB's own reading of a timestamp literal, so the session time zone cannot skew the test. */
+    private function unixTime(string $timestamp): int
+    {
+        $stmt = $this->db->prepare('SELECT UNIX_TIMESTAMP(?) AS t');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('s', $timestamp);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+
+        return (int) $row['t'];
+    }
+
+    public function testSeasonStartIsTheFirstSnapshotOfTheSeason(): void
+    {
+        $year = $this->currentSeasonEndingYear();
+        $this->insertTestPlayer(200000077, 'DB Test Season Start', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000077, $year, 'preseason', 9, 400, '2001-02-03 04:05:06');
+        $this->insertSnapshotRow(200000077, $year, 'mid-season', 9, 400, '2001-03-03 04:05:06');
+
+        self::assertSame($this->unixTime('2001-02-03 04:05:06'), $this->repo->getSeasonStartTimestamp());
+    }
+
+    public function testSeasonStartSkipsThePreFaSnapshotAndOtherSeasons(): void
+    {
+        $year = $this->currentSeasonEndingYear();
+        $this->insertTestPlayer(200000078, 'DB Test Season Start Skip', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000078, $year, 'offseason-prefa', 9, 400, '2000-01-01 00:00:00');
+        $this->insertSnapshotRow(200000078, $year - 1, 'preseason', 9, 400, '2000-01-02 00:00:00');
+        $this->insertSnapshotRow(200000078, $year, 'preseason', 9, 400, '2000-06-01 00:00:00');
+
+        self::assertSame($this->unixTime('2000-06-01 00:00:00'), $this->repo->getSeasonStartTimestamp());
+    }
+
+    public function testSeasonStartIsZeroWhenTheSeasonHasNoSnapshot(): void
+    {
+        $stmt = $this->db->prepare("DELETE FROM `ibl_settings` WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $stmt->close();
+        $this->insertTestPlayer(200000079, 'DB Test Season Start None', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000079, 0, 'offseason-prefa', 9, 400, '2000-01-01 00:00:00');
+
+        self::assertSame(0, $this->repo->getSeasonStartTimestamp());
     }
 
     public function testGetAllPlayerChangeableFieldsIncludesOrdinalAndDroptime(): void

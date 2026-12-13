@@ -101,9 +101,12 @@ class PlrExportService implements PlrExportServiceInterface
                     . ' snapshot for this season. JSB previousTeamIndex needs the rosters from the Free Agency phase change.');
                 return $result;
             }
-            // The season starts July 1 of its first year, the same date the TRN export uses.
-            $seasonStart = (new \DateTimeImmutable())->setDate($this->repository->getSeasonEndingYear() - 1, 7, 1)->setTime(0, 0);
-            $offseason = PlrOffseasonContractPolicy::apply($dbPlayers, $seasonStart->getTimestamp());
+            // droptime is a real clock time, so the cutoff must be one too. The game year is not.
+            $seasonStart = $this->repository->getSeasonStartTimestamp();
+            if ($seasonStart === 0) {
+                $result->addMessage('WARNING: no player snapshot for this season, so every waiver drop on record counts as a release.');
+            }
+            $offseason = PlrOffseasonContractPolicy::apply($dbPlayers, $seasonStart);
             $dbPlayers = $offseason['players'];
             $releasePids = $offseason['releasePids'];
             foreach ($offseason['warnings'] as $warning) {

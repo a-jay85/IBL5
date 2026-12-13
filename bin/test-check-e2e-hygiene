@@ -5,7 +5,7 @@
 #
 # Pins every verdict the gate emits: each blocking pattern, the with-else and
 # inline-allow suppressions, the file-level allowlist, the comma-fallback
-# locator ban and its [attr,...] and (...) exclusions, the response-less wait bans (shapes A, B, C) with their near-miss passes, the count-no-retry matcher (single-line, multi-line, .soft, CRLF, allow, poll and comment exclusions), the full vs --pr file set, and the
+# locator ban and its [attr,...] and (...) exclusions, the response-less wait bans (shapes A, B, C) with their near-miss passes, the count-no-retry matcher (single-line, multi-line, .soft, CRLF, allow, poll and comment exclusions), the count-stored-no-retry matcher (block scope, redeclaration, multi-line expect, first-token rule, allow and comment exclusions), the full vs --pr file set, and the
 # argument handling (unknown arg,
 # --help, --help outside git). The --pr base-ref seam (unset / empty / base /
 # head / bogus) is covered by bin/test-check-phpunit-hygiene and not repeated.
@@ -248,14 +248,47 @@ run_case count-no-retry-multiline-1807-blocks 1 '\[count-no-retry\] ibl5/tests/e
 # PR 1806 review shape (trading-submission.spec.ts at 7969c0bcc7).
 run_case count-no-retry-multiline-1806-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:1: expect\($' "$SPEC" \
     $'expect(\n  await remainingAcceptCards.count(),\n  \'accepted offer card should leave the list\',\n).toBe(0);'
+
+# --- count-stored-no-retry ---
+stored_hit_re() { printf '%s' "\\[count-stored-no-retry] ibl5/tests/e2e/x\\.spec\\.ts:$1:"; }
+run_case count-stored-single-line-blocks 1 "$(stored_hit_re 1)" "$SPEC" \
+    $'const count = await rows.count();\nexpect(count).toBe(3);'
+run_case count-stored-footer 1 "$HIT_FOOTER" "$SPEC" \
+    $'let n = await rows.count();\nexpect(n).toBe(2);'
+run_case count-stored-message-arg-blocks 1 "$(stored_hit_re 2)" "$SPEC" \
+    $'test(\'t\', async () => {\n  const count = await playerLink.count();\n  expect(count, \'CI seed must provide player links\').toBeGreaterThan(0);\n});'
+run_case count-stored-sum-blocks 1 "$(stored_hit_re 1)" "$SPEC" \
+    $'const noDataCount = await noData.count();\nconst tableCount = await table.count();\nexpect(noDataCount + tableCount).toBeGreaterThan(0);'
+run_absent count-stored-sum-second-operand-absent 1 'x\.spec\.ts:2:' "$SPEC" \
+    $'const noDataCount = await noData.count();\nconst tableCount = await table.count();\nexpect(noDataCount + tableCount).toBeGreaterThan(0);'
+run_case count-stored-multiline-expect-blocks 1 "$(stored_hit_re 1)" "$SPEC" \
+    $'const n = await rows.count();\nexpect(\n  n,\n  \'rows should render\',\n).toBe(0);'
+run_case count-stored-soft-blocks 1 "$(stored_hit_re 1)" "$SPEC" \
+    $'const n = await rows.count();\nexpect.soft(n).toBe(2);'
+run_case count-stored-block-scoped-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'test(\'a\', async () => {\n  const count = await rows.count();\n  for (let i = 0; i < count; i++) {\n    await expect(rows.nth(i)).toBeVisible();\n  }\n});\ntest(\'b\', async () => {\n  expect(count).toBe(1);\n});'
+run_case count-stored-poll-callback-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'await expect.poll(async () => {\n  const n = await rows.count();\n  return n;\n}).toBeGreaterThan(0);\nexpect(n).toBe(1);'
+run_case count-stored-redeclared-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'const count = await rows.count();\nfor (let i = 0; i < count; i++) {\n  const count = i + 1;\n  expect(count).toBeGreaterThan(0);\n}'
+run_case count-stored-matcher-arg-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'const base = await rows.count();\nawait rows.first().click();\nawait expect(rows).not.toHaveCount(base);\nexpect(other).toBeLessThan(base);'
+run_case count-stored-not-first-token-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'const count = await cellLinks.count();\nexpect(lastNameOnly / count).toBeGreaterThan(0.6);'
+run_case count-stored-prefix-name-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'const count = await rows.count();\nexpect(countLabel).toBe(\'x\');'
+run_case count-stored-allow-prev-line-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'// e2e-hygiene-allow: count is a fixed baseline read after the table renders\nconst count = await rows.count();\nexpect(count).toBe(3);'
+run_case count-stored-allow-short-reason-blocks 1 "$(stored_hit_re 1)" "$SPEC" \
+    $'const count = await rows.count(); // e2e-hygiene-allow: short\nexpect(count).toBe(3);'
+run_case count-stored-commented-expect-passes 0 'PASS: 0 blocking hits' "$SPEC" \
+    $'const count = await rows.count();\n// expect(count).toBe(3);'
 run_case count-no-retry-crlf-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:1: expect\($' "$SPEC" \
     $'expect(\r\n  await rows.count(),\r\n).toBe(2);\r'
 run_case count-no-retry-short-allow-blocks 1 '\[count-no-retry\] ibl5/tests/e2e/x\.spec\.ts:2:' "$SPEC" \
     $'// e2e-hygiene-allow: short\nexpect(await rows.count()).toBe(3);'
 run_case count-poll-passes 0 'PASS: 0 blocking hits' "$SPEC" \
     $'await expect.poll(() => rows.count()).toBeGreaterThan(0);\nawait expect.poll(async () => await rows.count(), { message: \'rows render\' }).toBe(3);'
-run_case count-stored-variable-passes 0 'PASS: 0 blocking hits' "$SPEC" \
-    $'const n = await rows.count();\nexpect(n).toBe(3);'
 run_case count-tohavecount-passes 0 'PASS: 0 blocking hits' "$SPEC" \
     "await expect(rows).toHaveCount(3);"
 run_case count-near-miss-other-await-passes 0 'PASS: 0 blocking hits' "$SPEC" \

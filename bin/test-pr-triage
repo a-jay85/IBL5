@@ -2044,6 +2044,26 @@ run_triage "$FIX" --arm
 assert_match  "MR6 bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'               "$(row_bucket "$OUT" 96)"
 assert_match  "MR6 review-hold action"   '^human review \(REVIEW-HOLD\)$' "$(row_action "$OUT" 96)"
 
+# MR6b: the holds review_done.py emits are real holds and stay a human review.
+for desc in 'REVIEW-HOLD: 1 important /pr-review finding(s) not on a diff line' \
+            'REVIEW-HOLD: /pr-review degraded'; do
+    mr_fixture 98 "$desc"
+    run_triage "$FIX" --arm
+    assert_match  "MR6b real hold action: $desc" '^human review \(REVIEW-HOLD\)$' "$(row_action "$OUT" 98)"
+done
+
+# MR6c: a read failure needs a settle re-run, not a review. The reasons come from
+# bin/settle-pr-status, so a reworded or added one fails here.
+MR_READ_FAILS="$(grep -o 'review_hold "[^"]*"' "$SCRIPT_DIR/settle-pr-status" | cut -d'"' -f2)"
+assert_match  "MR6c five read failures in settle-pr-status" '^5$' "$(grep -c . <<< "$MR_READ_FAILS")"
+while IFS= read -r why; do
+    mr_fixture 99 "REVIEW-HOLD: $why"
+    run_triage "$FIX" --arm
+    assert_match  "MR6c bucket: $why" '^BLOCKED-CHECK$' "$(row_bucket "$OUT" 99)"
+    assert_match  "MR6c action: $why" '^re-run settle \(REVIEW-HOLD read failed\)$' "$(row_action "$OUT" 99)"
+    assert_absent "MR6c never arms: $why" 'pr merge' "$(cat "$FIX/calls.log")"
+done <<< "$MR_READ_FAILS"
+
 # MR7: hp_live_reasons names the brake and drops the aggregator from the pending list.
 MR_CR="$(jq -c '.check_runs += [{"name":"All checks settled","status":"in_progress","conclusion":null,"started_at":"2026-09-25T00:00:00Z"}]' <<< "$H_GREEN")"
 OUT="$(hp_live_reasons CLEAN CLEARED - "$MR_CR" "$MR_DESC")"

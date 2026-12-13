@@ -26,8 +26,18 @@ $renameTeamName = isset($_POST['renameTeamName']) && is_string($_POST['renameTea
     ? trim($_POST['renameTeamName'])
     : '';
 
+// CSRF: one single-use token per All-Star record, minted by BoxscoreView's rename card.
+// Runs before validation and before any write. A rejection returns no fresh token.
+$csrfForm = Boxscore\BoxscoreView::allStarRenameCsrfForm($renameTeamId);
+if (!\Security\CsrfGuard::validateSubmittedToken($csrfForm)) {
+    http_response_code(403);
+    echo json_encode(['success' => false, 'error' => 'Invalid or expired form submission.']);
+    exit;
+}
+$freshToken = \Security\CsrfGuard::generateRawToken($csrfForm);
+
 if ($renameTeamId <= 0 || $renameTeamName === '') {
-    echo json_encode(['success' => false, 'error' => 'Invalid team ID or name.']);
+    echo json_encode(['success' => false, 'error' => 'Invalid team ID or name.', 'csrfToken' => $freshToken]);
     exit;
 }
 
@@ -37,9 +47,9 @@ $renameTeamName = mb_substr($renameTeamName, 0, 32);
 $affectedRows = $repository->renameAllStarTeam($renameTeamId, $renameTeamName);
 
 if ($affectedRows === Boxscore\AllStarTeamRepository::RENAME_DUPLICATE_NAME) {
-    echo json_encode(['success' => false, 'error' => 'The other team in this All-Star game already has that name.']);
+    echo json_encode(['success' => false, 'error' => 'The other team in this All-Star game already has that name.', 'csrfToken' => $freshToken]);
 } elseif ($affectedRows > 0) {
-    echo json_encode(['success' => true]);
+    echo json_encode(['success' => true, 'csrfToken' => $freshToken]);
 } else {
-    echo json_encode(['success' => false, 'error' => 'No record updated.']);
+    echo json_encode(['success' => false, 'error' => 'No record updated.', 'csrfToken' => $freshToken]);
 }

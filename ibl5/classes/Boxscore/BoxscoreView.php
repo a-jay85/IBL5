@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Boxscore;
 
 use Boxscore\Contracts\BoxscoreViewInterface;
+use Security\CsrfGuard;
 use Security\HtmlSanitizer;
 
 /**
@@ -16,6 +17,18 @@ use Security\HtmlSanitizer;
  */
 class BoxscoreView implements BoxscoreViewInterface
 {
+    /** CSRF form-name prefix for the All-Star rename card. One form name per record id. */
+    public const ALL_STAR_RENAME_CSRF_PREFIX = 'all_star_rename_';
+
+    /**
+     * Form name for one All-Star rename card. BoxscoreView mints the token under it and
+     * scripts/allStarRename.php validates under it, so a token binds to its record.
+     */
+    public static function allStarRenameCsrfForm(int $recordId): string
+    {
+        return self::ALL_STAR_RENAME_CSRF_PREFIX . $recordId;
+    }
+
     /**
      * Render parse results log
      *
@@ -122,7 +135,7 @@ class BoxscoreView implements BoxscoreViewInterface
     </div>
     <div class="ibl-card__body">
         <?php foreach ($pendingRenames as $entry): ?>
-        <div class="all-star-rename" data-record-id="<?= (int) $entry['id'] ?>">
+        <div class="all-star-rename" data-record-id="<?= (int) $entry['id'] ?>" data-csrf-token="<?= HtmlSanitizer::safeHtmlOutput(CsrfGuard::generateRawToken(self::allStarRenameCsrfForm((int) $entry['id']))) ?>">
             <h3 class="all-star-rename__heading">
                 <?= (int) $entry['seasonYear'] ?> All-Star Game &mdash;
                 <?= HtmlSanitizer::safeHtmlOutput($entry['teamLabel']) ?>
@@ -170,10 +183,14 @@ class BoxscoreView implements BoxscoreViewInterface
                 var fd = new FormData();
                 fd.append('renameTeamId', recordId);
                 fd.append('renameTeamName', name);
+                fd.append('_csrf_token', card.getAttribute('data-csrf-token') || '');
 
                 fetch('/ibl5/scripts/allStarRename.php', { method: 'POST', body: fd })
                     .then(function (r) { return r.json(); })
                     .then(function (data) {
+                        if (typeof data.csrfToken === 'string') {
+                            card.setAttribute('data-csrf-token', data.csrfToken);
+                        }
                         if (data.success) {
                             card.classList.add('all-star-rename--done');
                             status.innerHTML = '<span class="all-star-rename__success">Renamed to &ldquo;' + escapeHtml(name) + '&rdquo;</span>';

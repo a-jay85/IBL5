@@ -2382,7 +2382,8 @@ want_no "G-3 401 → not paused"              "$out" "RESULT paused"
 want    "G-3 401 → the DM fires"            "$(dm)" "RESULT failed"
 [ "$(gate_markers)" = 0 ] && ok "G-3 401 writes no marker" || fail "G-3 401 writes no marker"
 
-# G-4 --resume against a paused log passes pre-flight and clears the marker.
+# G-4 --resume against a paused log passes pre-flight; the dry run leaves the marker
+# and the executed runner clears it.
 gate_reset
 resume_fixture
 printf 'plan-now: RESULT paused — usage gate; auto-resumes after reset.\n' > "$RL/plan-now-$RES_TS.log"
@@ -2390,9 +2391,12 @@ printf 'plan-now: RESULT paused — usage gate; auto-resumes after reset.\n' > "
 [ "$(gate_markers)" = 1 ] && ok "G-4 fixture marker written" || fail "G-4 fixture marker written"
 run_resume --resume "$RES_TS"
 [ "$RES_RC" = 0 ] && ok "G-4 paused log resumes (rc 0)" || fail "G-4 paused log resumes (got $RES_RC: $RES_OUT)"
-[ "$(gate_markers)" = 0 ] && ok "G-4 resume clears the marker" || fail "G-4 resume clears the marker"
+[ "$(gate_markers)" = 1 ] && ok "G-4 dry run leaves the marker" || fail "G-4 dry run leaves the marker"
 # The fixture session has no transcript, so it paused before its first turn: start fresh.
 want    "G-4 no transcript → RESUME_FRESH=1" "$(cat "$RES_RUNNER" 2>/dev/null)" "RESUME_FRESH=1"
+STUB_PLAN="$P" STUB_TAIL="done" STUB_GATE_LIB="$REPO_ROOT_GATE/lib/usage-gate.sh" STUB_RESUME_BIN="$PLAN_NOW" \
+    bash "$RES_RUNNER" >/dev/null 2>&1 || true
+[ "$(gate_markers)" = 0 ] && ok "G-4 executed runner clears the marker" || fail "G-4 executed runner clears the marker"
 preflight_cleanup "$RES_OUT"
 
 # G-5 --resume-paused takes exactly one session id.
@@ -2405,6 +2409,59 @@ run_resume --resume-paused a b
 run_resume --queue --resume-paused "$RES_UUID"
 [ "$RES_RC" = 2 ] && ok "G-5 not first: rc 2" || fail "G-5 not first: rc 2 (got $RES_RC)"
 want    "G-5 not first: names the rule"     "$RES_OUT" "--resume-paused must be the only argument"
+
+# case_dry_run_fresh_defers_argv_save: a fresh dry run saves no argv; the runner it wrote does.
+c=case_dry_run_fresh_defers_argv_save
+gate_reset
+plans_reset
+DFA_DRY=$(PLAN_NOW_DRY_RUN=1 PLAN_NOW_CLAUDE="$STUB" PLAN_NOW_PLANS_DIR="$PLANS" \
+    PLAN_NOW_DISCORD_DM="$DM_STUB" PLAN_NOW_AUTOMOUSE_QUEUE="$QUEUE_STUB" \
+    "$PLAN_NOW" --no-dm "$PROMPT" 2>&1)
+DFA_RUNNER=$(printf '%s\n' "$DFA_DRY" | sed -n 's/^  runner: //p')
+DFA_SID=$(sed -n 's/^SESSION_ID=//p' "$DFA_RUNNER")
+DFA_TS=$(sed -n 's/^TS=//p' "$DFA_RUNNER")
+DFA_ARGV="$GATE_DIR/runs/$DFA_SID.argv"
+[ -n "$DFA_SID" ] && [ -n "$DFA_TS" ] && ok "$c: runner bakes SESSION_ID and TS" || fail "$c: no SESSION_ID/TS ($DFA_DRY)"
+[ ! -e "$DFA_ARGV" ] && ok "$c: the dry run writes no runs/<sid>.argv" || fail "$c: the dry run wrote runs/<sid>.argv"
+STUB_PLAN="$P" STUB_TAIL="done" STUB_GATE_LIB="$REPO_ROOT_GATE/lib/usage-gate.sh" STUB_RESUME_BIN="$PLAN_NOW" \
+    bash "$DFA_RUNNER" >/dev/null 2>&1 || true
+[ "$(jq -r '.[0]' "$DFA_ARGV" 2>/dev/null)" = "--resume" ] \
+    && ok "$c: the executed runner saves --resume" || fail "$c: executed runner saved no --resume argv"
+[ "$(jq -r '.[1]' "$DFA_ARGV" 2>/dev/null)" = "$DFA_TS" ] \
+    && ok "$c: the saved argv names the runner TS" || fail "$c: saved argv does not name TS $DFA_TS"
+rm -f "${DFA_RUNNER%.sh}".*
+
+# case_dry_run_resume_paused_leaves_gate_state: --resume-paused under a dry run changes no
+# gate-state file; the runner it writes clears the marker.
+c=case_dry_run_resume_paused_leaves_gate_state
+gate_state() { find "$GATE_DIR" -type f -print0 | sort -z | xargs -0 shasum; }
+gate_reset
+plans_reset
+ndir_reset
+DRP_DRY=$(PLAN_NOW_DRY_RUN=1 PLAN_NOW_CLAUDE="$STUB" PLAN_NOW_PLANS_DIR="$PLANS" \
+    PLAN_NOW_DISCORD_DM="$DM_STUB" PLAN_NOW_AUTOMOUSE_QUEUE="$QUEUE_STUB" \
+    "$PLAN_NOW" --no-dm "$PROMPT" 2>&1)
+DRP_RUNNER=$(printf '%s\n' "$DRP_DRY" | sed -n 's/^  runner: //p')
+DRP_SID=$(sed -n 's/^SESSION_ID=//p' "$DRP_RUNNER")
+STUB_MARKER=1 STUB_PLAN="$P" STUB_TAIL="done" STUB_GATE_LIB="$REPO_ROOT_GATE/lib/usage-gate.sh" STUB_RESUME_BIN="$PLAN_NOW" \
+    bash "$DRP_RUNNER" > "${DRP_RUNNER%.sh}.log" 2>&1 || true
+want "$c: the first run pauses" "$(cat "${DRP_RUNNER%.sh}.log")" "plan-now: RESULT paused"
+[ -f "$GATE_DIR/markers/$DRP_SID.json" ] && ok "$c: the pause wrote markers/<sid>.json" || fail "$c: no markers/<sid>.json to resume"
+DRP_BEFORE=$(gate_state)
+run_resume --resume-paused "$DRP_SID"
+DRP_AFTER=$(gate_state)
+[ "$RES_RC" = 0 ] && ok "$c: rc 0" || fail "$c: rc $RES_RC ($RES_OUT)"
+want "$c: stays a dry run" "$RES_OUT" "DRY RUN"
+[ "$DRP_BEFORE" = "$DRP_AFTER" ] && ok "$c: gate state is byte-identical" \
+    || fail "$c: gate state changed: $(diff <(printf '%s\n' "$DRP_BEFORE") <(printf '%s\n' "$DRP_AFTER"))"
+[ -f "$GATE_DIR/markers/$DRP_SID.json" ] && ok "$c: markers/<sid>.json survives the dry run" || fail "$c: the dry run removed markers/<sid>.json"
+[ ! -e "$GATE_DIR/cleared/$DRP_SID" ] && ok "$c: the dry run writes no cleared/<sid>" || fail "$c: the dry run wrote cleared/<sid>"
+STUB_PLAN="$P" STUB_TAIL="done" STUB_GATE_LIB="$REPO_ROOT_GATE/lib/usage-gate.sh" STUB_RESUME_BIN="$PLAN_NOW" \
+    bash "$RES_RUNNER" >/dev/null 2>&1 || true
+[ ! -e "$GATE_DIR/markers/$DRP_SID.json" ] && ok "$c: the executed runner removes markers/<sid>.json" || fail "$c: executed runner left markers/<sid>.json"
+[ -e "$GATE_DIR/cleared/$DRP_SID" ] && ok "$c: the executed runner writes cleared/<sid>" || fail "$c: executed runner wrote no cleared/<sid>"
+preflight_cleanup "$RES_OUT"
+rm -f "${DRP_RUNNER%.sh}".*
 
 # G-6 a coordinator-granted token names the launcher's (now dead) pid. The runner must
 # re-record its own pid before the model call, or usage_token_reclaim_dead drops it.

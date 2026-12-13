@@ -12,6 +12,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export IBL5_MANUAL_HTML_FIXTURES="${IBL5_MANUAL_HTML_FIXTURES:-$(cd "$SCRIPT_DIR/.." && pwd)/tools/postplan-harness/tests/fixtures/manual_html}"
 TRIAGE="$SCRIPT_DIR/pr-triage"
 h_tmp TMP
 export HOME="$TMP/home"

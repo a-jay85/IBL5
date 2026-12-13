@@ -19,6 +19,7 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+export IBL5_MANUAL_HTML_FIXTURES="${IBL5_MANUAL_HTML_FIXTURES:-$REPO_ROOT/tools/postplan-harness/tests/fixtures/manual_html}"
 PLAN_VALIDATE="$REPO_ROOT/.claude/skills/plan/_validate-and-write.md"
 PLAN_HOLD="$REPO_ROOT/.claude/skills/plan/_hold-and-remediation.md"
 
@@ -718,8 +719,9 @@ expect_out "golden guard: empty file list prints nothing" \
 # manual work. Hardening, not a live repair: 0 occurrences across the most
 # recent 200 PR bodies (`gh pr list --state all --limit 200`, 2026-09-07).
 #
-# Canary: deleting the `- \[ \]` guard in bin/lib/pr-armable.sh flips the first
-# case to CLEARED and it FAILS; restoring it PASSES. Not vacuous.
+# Canary: making manual_html.verdict skip its open-box check (the
+# `open_boxes` branch in tools/postplan-harness/harness/manual_html.py) flips
+# the first case to CLEARED and it FAILS; restoring it PASSES. Not vacuous.
 # expect_clearance <name> <CLEARED|HELD|UNKNOWN> <body> — assert the verdict.
 # Sources the lib in a generated subscript for the same reason expect_rc0 does:
 # pr-armable.sh is SOURCED, not executed, and is not in this harness's shell.
@@ -835,16 +837,6 @@ for _marker in '* [ ]' '+ [ ]' '1. [ ]' '1) [ ]' '-  [ ]'; do
     expect_clearance "(1) ticked row + '$_marker' open box → HELD" "HELD" \
         "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n%s look\n' "$_marker")"
 done
-
-# backlog#2332: the shell ticked-row shape must stay the harness's ROW_CHECKBOX_RE
-# restricted to `x`. A wider shape (any `- [x]`) would clear unrelated bullets.
-if grep -qF '/^- \[x\] \*\*[^*]+\*\*/' "$REPO_ROOT/bin/lib/pr-armable.sh" \
-   && grep -qF 'ROW_CHECKBOX_RE = re.compile(r"^- \[([ x])\] \*\*[^*]+\*\*")' \
-        "$REPO_ROOT/tools/postplan-harness/harness/armable.py"; then
-    echo "ok: shell ticked-row shape mirrors armable.py ROW_CHECKBOX_RE"
-else
-    echo "FAIL: ticked-row shape drifted between pr-armable.sh and armable.py"; FAILED=1
-fi
 
 # --- (1) clearance tail clause: callers must pass the PR's changed files ------
 # pr_manual_testing_clearance takes <body> [changed_files]. With changed_files

@@ -1,0 +1,29 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Bumped <code class="notranslate">last_verified</code> to 2026-09-29 in four docs: <code class="notranslate">REFACTORING_AUDIT_2026-05-29.md</code>, ADR-0035, ADR-0079, ADR-0093.</li>
+<li>Updated module count from 88 → 90 in the refactoring audit header.</li>
+<li>Marked <code class="notranslate">OneOnOneGameEngine:35</code> possession-reset defect as fixed; noted module moved from <code class="notranslate">OneOnOne/</code> to <code class="notranslate">OneOnOneGame/</code>.</li>
+<li>Marked <code class="notranslate">PlayerStats</code> hardcoded double/triple-double props as removed.</li>
+<li>Updated <code class="notranslate">safeHtmlOutput()</code> drift item: as of 2026-09-29 the worktree has 317 calls across 66 files (up from 299 across 54 at the original audit); batching advice retained.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/docs/REFACTORING_AUDIT_2026-05-29.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/docs/decisions/0035-native-go-sim-engine.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/docs/decisions/0079-stale-docs-auto-remediation.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/docs/decisions/0093-autonomous-agent-production-read-credential.md</code></li>
+</ul>
+
+
+<h2 dir="auto">Manual confirmation needed</h2>
+<p dir="auto"><strong>Manual confirmation needed</strong> (from the plan's <code class="notranslate">## Automouse Hold Justification</code> — auto-merge is held):</p>
+<blockquote>
+<p dir="auto">auto_merge: false — this PR is opened autonomously by a launchd-scheduled Claude<br>
+run with no human in the loop, and it modifies documentation a human should read<br>
+before it lands. /post-plan Phase 6.5 condition (7) reads this frontmatter and<br>
+refuses to arm auto-merge, leaving the PR open for a human to merge.</p>
+</blockquote>
+
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

@@ -1,0 +1,19 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>The park pipeline test was generating <code class="notranslate">NOW</code> timestamps in local time, but the tick parses epoch timestamps as UTC — causing the idle-window check to fail in non-UTC environments.</li>
+<li>Forces <code class="notranslate">TZ=UTC</code> on the <code class="notranslate">date</code> call so the generated stamp matches how the engine interprets it.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-bug-pipeline-park</code></li>
+</ul>
+
+<p dir="auto">Evidence: <code class="notranslate">bin/test-pr-cycle</code> ran green.</p>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>
+
+<p dir="auto"><strong>Tests changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-bug-pipeline-park</code></li>
+</ul>

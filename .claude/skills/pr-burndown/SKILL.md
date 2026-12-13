@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 ---
 
 # /pr-burndown
@@ -268,8 +268,10 @@ or a fix job that gets the verdict. On 2026-12-11 a card offered "arm it" on
 check then refused, because `state` printed `could-not-check`.
 
 A `manual-testing rows unresolved` reason can show on a PR whose rows are all ticked.
-`pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` holds every Manual Testing
-section that lacks the `No manual testing needed` line. Read the section before the card
+`pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` reads GitHub's rendered HTML of
+the body through `tools/postplan-harness/harness/manual_html.py`. The section runs from a
+Manual Testing `<h2>` to the next top-level `<h1>` or `<h2>`. It holds on any open box, and
+on a section with neither a ticked bold-led row nor the `No manual testing needed` line. Read the section before the card
 says a row is open.
 
 Tell the owner the count in each pile and name the PRs that need a card.

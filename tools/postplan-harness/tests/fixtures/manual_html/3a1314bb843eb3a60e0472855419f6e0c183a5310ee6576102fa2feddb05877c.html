@@ -1,0 +1,37 @@
+
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Adds <code class="notranslate">bin/merge-line-select</code>: pure decision function over one GraphQL snapshot. Flags: <code class="notranslate">--live --repo</code>, <code class="notranslate">--list</code>, <code class="notranslate">--pr N</code>, <code class="notranslate">--dry-run</code>, <code class="notranslate">--summary</code>. Outputs <code class="notranslate">action</code>, <code class="notranslate">head</code>, <code class="notranslate">head_state</code>, <code class="notranslate">skipped</code>, <code class="notranslate">clear</code>, <code class="notranslate">queue_len</code>, <code class="notranslate">dry_run</code>.</li>
+<li>Adds <code class="notranslate">bin/test-merge-line-select</code>; wired into the <code class="notranslate">bin/test-*</code> step in <code class="notranslate">tests.yml</code>.</li>
+<li>Adds fixtures captured 2026-09-29: <code class="notranslate">live-snapshot.json</code>, <code class="notranslate">live-snapshot.expected</code>, <code class="notranslate">live-dry-run.txt</code> (queue 3, head PR gets <code class="notranslate">update</code>).</li>
+<li><code class="notranslate">update-behind-prs.yml</code>: rewired to select only the head of the merge line — the oldest armed PR that is not conflicted and not red on a required check. An UNKNOWN head holds the line; the pass never skips past it to a later PR.</li>
+<li>Splits the run step into checkout → coalesce → select → update → notify.</li>
+<li>Adds <code class="notranslate">workflow_dispatch</code> inputs <code class="notranslate">pr</code> (update one named PR) and <code class="notranslate">dry_run</code> (report only, no writes). Dry-run and named-PR dispatches get their own concurrency-group suffixes (<code class="notranslate">-dryrun</code>, <code class="notranslate">-pr</code>), so neither cancels a live push pass.</li>
+<li><code class="notranslate">pr-canary.yml</code>: enumerate step now calls <code class="notranslate">bin/merge-line-select --live --repo "$REPO" --list</code> instead of <code class="notranslate">gh pr list</code>; adds the required permissions block (<code class="notranslate">contents:read</code>, <code class="notranslate">pull-requests:read</code>, <code class="notranslate">checks:read</code>, <code class="notranslate">statuses:read</code>).</li>
+<li>Removed: all-open-PR freshness sweep (unarmed PRs are no longer kept current by this workflow), daily <code class="notranslate">30 11 * * *</code> cron, 60-min master-quiet debounce on the schedule path, event-based <code class="notranslate">SCOPE_FILTER</code> branching.</li>
+<li>Armed PRs skipped for red checks or a merge conflict receive a <code class="notranslate">&lt;!-- merge-line-skip --&gt;</code> sticky comment posted via <code class="notranslate">GITHUB_TOKEN</code>; cleared automatically on the first pass where they rejoin the line.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">.github/workflows/pr-canary.yml</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">.github/workflows/tests.yml</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">.github/workflows/update-behind-prs.yml</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">bin/fixtures/merge-line/live-dry-run.txt</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">bin/fixtures/merge-line/live-snapshot.expected</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">bin/fixtures/merge-line/live-snapshot.json</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">bin/merge-line-select</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">bin/test-merge-line-select</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/website-affecting</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/docs/decisions/0081-scheduled-branch-update-for-armed-behind-prs.md</code></li>
+</ul>
+
+
+<p dir="auto"><strong>Tests changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">A</code> <code class="notranslate">bin/test-merge-line-select</code></li>
+</ul>
+
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

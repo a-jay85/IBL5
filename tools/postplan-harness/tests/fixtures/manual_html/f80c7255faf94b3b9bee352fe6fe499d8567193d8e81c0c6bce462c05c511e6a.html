@@ -1,0 +1,16 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Adds two rules to <code class="notranslate">.claude/agents/sonnet-5-5.md</code>: stop when the asked-for work is done (no unrequested extras), and run a real check — build, type-check, or test — before reporting any code change done.</li>
+<li>Propagates the real-check rule into the <code class="notranslate">bin/docfix-run</code> prompt so the docfix sub-agent must run and read <code class="notranslate">bin/check-docs</code> output before declaring a fix complete; a check that fails to start does not count.</li>
+<li>Adds test case 48b in <code class="notranslate">bin/test-docfix-run</code> to statically assert both <code class="notranslate">--effort low</code> and the real-check paragraph are present in <code class="notranslate">bin/docfix-run</code>.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">.claude/agents/sonnet-5-5.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/docfix-run</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-docfix-run</code></li>
+</ul>
+
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

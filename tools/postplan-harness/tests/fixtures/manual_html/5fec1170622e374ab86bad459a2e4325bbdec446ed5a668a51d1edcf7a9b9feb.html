@@ -1,0 +1,14 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Backup alert steps (<code class="notranslate">Build Discord message</code>, <code class="notranslate">Send Discord DM</code>) now have <code class="notranslate">continue-on-error: true</code> and <code class="notranslate">fail-on-delivery: 'false'</code>, so a Discord notification hiccup can't mask or override the actual backup job result.</li>
+<li><code class="notranslate">e2_logtxt</code> in <code class="notranslate">bin/test-automouse-env-breaker</code> now globs <code class="notranslate">*.log</code> instead of <code class="notranslate">$(date +%Y-%m-%d)-*.log</code>, so a test run that crosses local midnight no longer silently drops the log lines written after the date changes.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">.github/workflows/db-backup.yml</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-automouse-env-breaker</code></li>
+</ul>
+
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>

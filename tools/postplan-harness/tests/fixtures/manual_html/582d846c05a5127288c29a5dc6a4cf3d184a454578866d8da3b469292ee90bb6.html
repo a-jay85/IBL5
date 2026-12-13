@@ -1,0 +1,18 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Homebrew leaves <code class="notranslate">mariadb</code> unlinked when <code class="notranslate">mysql</code> is also installed — both packages ship the same binaries and conflict; unlinked cause not verified from <code class="notranslate">brew info</code> output, this is the likely cause.</li>
+<li><code class="notranslate">launchd</code> jobs run with a minimal <code class="notranslate">PATH</code>, so the host <code class="notranslate">mariadb</code> client was invisible to them.</li>
+<li><code class="notranslate">db-sync-nightly</code> post-restore assertion failure cause not verified from logs; the <code class="notranslate">mariadb</code>-not-found path is the likely cause.</li>
+<li>Adds a guard that prepends <code class="notranslate">/opt/homebrew/opt/mariadb/bin</code> to <code class="notranslate">PATH</code> when <code class="notranslate">mariadb</code> is not on <code class="notranslate">PATH</code> but the Homebrew-installed binary exists at that well-known path.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/bin/db-query</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

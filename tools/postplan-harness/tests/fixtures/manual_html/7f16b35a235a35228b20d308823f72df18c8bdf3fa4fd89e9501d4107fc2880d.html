@@ -1,0 +1,18 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Voting ballot category sections toggle visibility via <code class="notranslate">ShowAndHide{category}()</code>. When a section was shown, responsive tables inside it didn't re-initialize because they were measured while hidden.</li>
+<li>Now calls <code class="notranslate">window.IBL_refreshResponsiveTables()</code> immediately after setting <code class="notranslate">display = ''</code>, guarded by a <code class="notranslate">typeof</code> check so it's safe if the function isn't loaded.</li>
+<li>Test added to assert the guard and call are present in rendered ballot HTML.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/classes/Voting/VotingBallotView.php</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/tests/Voting/VotingBallotViewTest.php</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>

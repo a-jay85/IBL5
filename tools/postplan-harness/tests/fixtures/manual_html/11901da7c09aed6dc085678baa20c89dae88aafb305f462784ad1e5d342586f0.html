@@ -1,0 +1,22 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li><code class="notranslate">parseFrontmatter()</code> silently kept the last value when a frontmatter key appeared more than once; the earlier value was discarded without any warning.</li>
+<li>Adds <code class="notranslate">duplicateFrontmatterKeys()</code> to scan the raw frontmatter block and return every key whose count exceeds one.</li>
+<li>Wires the new function into <code class="notranslate">checkFile()</code> so duplicate keys are reported as lint errors and cause <code class="notranslate">check-docs</code> to exit 1.</li>
+<li>Two new tests cover the failing case (<code class="notranslate">duplicate \</code>last_verified` key (2 occurrences)`) and the passing case (no false positive on a clean doc).</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">bin/check-docs</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/tests/Cli/CheckDocsCliTest.php</code></li>
+</ul>
+
+
+<p dir="auto"><strong>Tests changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/tests/Cli/CheckDocsCliTest.php</code></li>
+</ul>
+
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

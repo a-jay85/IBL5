@@ -1,0 +1,19 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li><code class="notranslate">run_structured_call</code> now passes <code class="notranslate">--effort high</code> so the classify call never inherits a lower interactive <code class="notranslate">/effort</code> setting.</li>
+<li>Appends a think-first system-prompt line to structured calls, following Anthropic guidance for Sonnet 5.5 schema-constrained answers that need reasoning steps.</li>
+<li><code class="notranslate">drive_ready_for_plan</code> likewise pins <code class="notranslate">--effort high</code> on the <code class="notranslate">/plan</code> call.</li>
+<li><code class="notranslate">envelope_result</code> now treats a <code class="notranslate">max_tokens</code> stop reason as a defect even when <code class="notranslate">.result</code> is parseable, preventing truncated replies from passing through as valid classifications.</li>
+<li>Tests added for all four behaviours: effort pin on classify, think-first line on classify, effort pin on plan, and the new <code class="notranslate">max_tokens</code> malformed case.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">bin/bug-pipeline-tick</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-bug-pipeline-classify</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-bug-pipeline-feature</code></li>
+</ul>
+
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

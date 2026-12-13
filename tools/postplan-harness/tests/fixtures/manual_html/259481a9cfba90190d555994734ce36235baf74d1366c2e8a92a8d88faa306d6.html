@@ -1,0 +1,19 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li><code class="notranslate">reconcile_remote_head</code> returned <code class="notranslate">diverged</code> (exit 3) when GitHub's "Update branch" button or <code class="notranslate">update-behind-prs.yml</code> produced a merge commit on the PR branch. Incident: <code class="notranslate">live-voting-ballot-responsive-refresh-20260928-001559-69536</code>.</li>
+<li>New predicate <code class="notranslate">update_branch_merge_equivalent(expected_sha, remote_sha, worktree)</code> in <code class="notranslate">harness/gitutil.py</code> verifies five arms before accepting a merge as benign: (1) fetch succeeds, (2) remote has exactly two parents, (3) first parent equals the sha the harness pushed, (4) second parent is an ancestor of <code class="notranslate">origin/master</code>, (5) <code class="notranslate">merge-tree --write-tree</code> produces the same tree as the merge commit (rejects evil merges and conflict resolutions). All arms fail closed.</li>
+<li><code class="notranslate">reconcile_remote_head</code> now falls through to this predicate after the existing <code class="notranslate">patch_series_equivalent</code> check and resets the worktree on a match, returning <code class="notranslate">action="synced"</code> with evidence <code class="notranslate">"update-branch merge of master"</code>.</li>
+<li><code class="notranslate">tests/test_update_branch_merge.py</code> covers the full predicate surface: characterization test (the exact incident shape), fake-<code class="notranslate">run_git</code> unit tests for the empty-sha guard, fetch failure and timeout, negative-path scenario tests (evil merge, conflict resolution, stacked second merge, non-master branch, reversed parent order, plain commit, octopus merge, broken remote URL), two boundary-accept tests, and two runner-level replay tests through <code class="notranslate">ciwatch.watch_or_reuse</code>.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/harness/gitutil.py</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">tools/postplan-harness/tests/test_update_branch_merge.py</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

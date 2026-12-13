@@ -50,71 +50,6 @@ REPO_SLUG="${REPO_SLUG:-a-jay85/IBL5}"
 # contexts, never check-runs.
 PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 
-# _PR_MT_FENCE_AWK: awk function mt_fence(line) shared by the two awk programs
-# below. A run of 3+ backticks or tildes opens a fence; only the same character
-# with a run at least as long, followed by nothing but whitespace, closes it. So
-# a ```bash line inside a ~~~ fence is fence content, not a closer. It returns 1
-# on an opening or closing fence line and keeps the state in `fence`. Parity:
-# armable.py _fence_step. bin/check-pr-manual-testing carries a copy.
-_PR_MT_FENCE_AWK='
-function mt_fence(line,   s, c, n) {
-    if (!match(line, /^[[:space:]]*(```+|~~~+)/)) return 0
-    s = substr(line, RSTART, RLENGTH)
-    sub(/^[[:space:]]+/, "", s)
-    c = substr(s, 1, 1)
-    n = length(s)
-    if (!fence) { fence = 1; fch = c; flen = n; return 1 }
-    if (c == fch && n >= flen && substr(line, RSTART + RLENGTH) ~ /^[[:space:]]*$/) { fence = 0; return 1 }
-    return 0
-}
-'
-
-# _pr_mt_uncomment <body>: the body with every HTML comment block outside a
-# ``` / ~~~ fence blanked, one output line per input line. GitHub hides a
-# comment block, so a `## ` line or a box inside one must not open, close or
-# clear a window. As in GitHub's Markdown, a block opens only on a line that
-# starts with `<!--` (up to 3 spaces first) and hides every line through the
-# one holding `-->`; an unclosed one hides the rest of the body. A `<!--` later
-# in a line, such as one in backticks, hides nothing. Parity: armable.py
-# _uncomment_lines. bin/check-pr-manual-testing carries a copy.
-_pr_mt_uncomment() {
-    printf '%s\n' "$1" | awk "$_PR_MT_FENCE_AWK"'
-    {
-        if (incom) { if (index($0, "-->")) incom = 0; print ""; next }
-        if (mt_fence($0) || fence) { print; next }
-        if ($0 ~ /^ ? ? ?<!--/) {
-            if (!index(substr($0, index($0, "<!--") + 4), "-->")) incom = 1
-            print ""; next
-        }
-        print
-    }'
-}
-
-# _pr_mt_window <body>: every `## Manual Testing` window, heading lines kept.
-# Fence state (``` / ~~~, see mt_fence) is tracked across the whole body, and `## ` lines
-# inside a fence are ignored. Outside a fence, `## Manual Testing` opens a
-# window even while one is open, and any other `## ` line closes it. So a
-# fenced `## Manual Testing` example opens nothing, a fenced `## rerun` line
-# does not hide the rows after it, and a second heading cannot hide its rows.
-# bin/check-pr-manual-testing carries the same awk program; keep them equal.
-_pr_mt_window() {
-    _pr_mt_uncomment "$1" | awk "$_PR_MT_FENCE_AWK"'
-        mt_fence($0) { if (win) print; next }
-        !fence && /^## Manual Testing/ { win = 1; print; next }
-        !fence && /^## / { win = 0; next }
-        win'
-}
-
-# _pr_mt_ticked_rows <content>: count of harness-shaped ticked rows
-# (`- [x] **<id>** ...`, column 0) outside ``` / ~~~ fences.
-_pr_mt_ticked_rows() {
-    printf '%s\n' "$1" | awk "$_PR_MT_FENCE_AWK"'
-        mt_fence($0) { next }
-        fence { next }
-        /^- \[x\] \*\*[^*]+\*\*/ { n++ }
-        END { print n + 0 }'
-}
-
 # pr_manual_testing_clearance <body> [changed_files]
 #   The fail-closed positive-clearance axis (Phase 6.5 condition (1), mechanized).
 #   Echoes exactly one of:
@@ -157,81 +92,28 @@ pr_manual_testing_hold_reason() {
     return 0
 }
 
+_PR_MT_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/tools/postplan-harness/harness/manual_html.py"
+
+# _pr_mt_classify <body> [changed_files]: one verdict line from GitHub's
+# rendered HTML of the body (tools/postplan-harness/harness/manual_html.py).
+# The helper reads the section from a Manual Testing <h2> to the next
+# top-level <h1>/<h2>, so code fences, comments and <details> blocks count
+# the way GitHub shows them. A missing python3, a crash, a failed render or
+# empty output all print `HELD render-failed`.
 _pr_mt_classify() {
     local body="$1"
     local changed_files="${2:-}"
-    local section content sentinel_line tail
-    section=$(_pr_mt_window "$body")
-    if [ -z "$section" ]; then
-        echo "UNKNOWN"
-        return
-    fi
-    # Drop the heading line; inspect the remaining content for the sentinel.
-    content=$(printf '%s\n' "$section" | sed '1d')
-    # An UNCHECKED box is an outstanding manual step, and it outranks the
-    # sentinel: a section carrying both must HOLD, never clear. Without this the
-    # sentinel grep below wins on a mixed section and arms auto-merge on a PR
-    # with real manual work left. The window is markdown-bounded at the next
-    # `## ` heading only when one exists — the LAST section runs to EOF — so a
-    # sentinel-looking line in a trailing machine footer lands inside the window
-    # of a checkbox-bearing section. Hardening: 0 occurrences across the most
-    # recent 200 PR bodies (`gh pr list --state all --limit 200`, 2026-09-07).
-    #
-    # Deliberately NOT `[[ x]]`: a CHECKED `- [x]` row is completed evidence and
-    # legitimately co-occurs with the sentinel ("no manual testing needed" +
-    # "- [x] bin/test-check-pr-manual-testing — 19/19 PASS"). Holding on those would block correct
-    # PRs. bin/check-pr-manual-testing's shape regex conflates the two on
-    # purpose (both shapes are well-formed); this clearance axis must not.
-    if grep -qE '^[[:space:]]*(>[[:space:]]*)*([-*+]|[0-9]+[.)])[[:space:]]+\[ \]' <<< "$content"; then
-        echo "HELD unchecked"
-        return
-    fi
-    # All-ticked clear (backlog#2332; parity with armable.py all_rows_ticked).
-    # The guard above already returned on any unchecked box, fenced or not, so
-    # one unfenced harness-shaped ticked row clears with or without the
-    # sentinel. Bare `- [x] foo` bullets never count (unrelated ticked bullets
-    # appear in real bodies), and neither does a row inside a ``` or ~~~ fence.
-    if [ "$(_pr_mt_ticked_rows "$content")" -gt 0 ]; then
-        echo "CLEARED"
-        return
-    fi
-    if ! grep -qiE '^[[:space:]]*No manual testing needed' <<< "$content"; then
-        echo "HELD no-rows"
-        return
-    fi
-    # Sentinel found. Skip tail-clause check when no changed-file list provided.
-    if [ -z "$changed_files" ]; then
-        echo "CLEARED"
-        return
-    fi
-    # Extract the sentinel line and strip the prefix to isolate the tail clause.
-    sentinel_line=$(printf '%s\n' "$content" \
-        | grep -iE '^[[:space:]]*No manual testing needed' | head -1)
-    tail=$(printf '%s' "$sentinel_line" \
-        | sed 's/^[[:space:]]*[Nn]o manual testing needed[[:space:]]*[—–-]*[[:space:]]*//')
-    # Keyword → required changed-file pattern table (case-insensitive, \b word boundary).
-    # AND semantics: each named type must have a matching file; any absent type holds.
-    local held=0
-    if grep -qiE '\b(e2e|playwright)\b' <<< "$tail"; then
-        if ! grep -qE '^ibl5/tests/e2e/.*\.spec\.ts$' <<< "$changed_files"; then
-            held=1
-        fi
-    fi
-    if grep -qiE '\b(unit|phpunit)\b' <<< "$tail"; then
-        if ! grep -qE '^ibl5/tests/.*Test\.php$' <<< "$changed_files"; then
-            held=1
-        fi
-    fi
-    if grep -qiE '\bintegration\b' <<< "$tail"; then
-        if ! grep -qE '^ibl5/tests/DatabaseIntegration/' <<< "$changed_files"; then
-            held=1
-        fi
-    fi
-    if [ "$held" -eq 1 ]; then
-        echo "HELD tail-clause"
-    else
-        echo "CLEARED"
-    fi
+    local bf ff out
+    bf="$(mktemp)" || { printf 'HELD render-failed\n'; return; }
+    ff="$(mktemp)" || { rm -f "$bf"; printf 'HELD render-failed\n'; return; }
+    printf '%s' "$body" > "$bf"
+    printf '%s\n' "$changed_files" > "$ff"
+    out="$(python3 "$_PR_MT_HELPER" classify --body-file "$bf" --files-file "$ff" 2>/dev/null)" || out=""
+    rm -f "$bf" "$ff"
+    case "$out" in
+        CLEARED|UNKNOWN|"HELD unchecked"|"HELD no-rows"|"HELD tail-clause"|"HELD render-failed") printf '%s\n' "$out" ;;
+        *) printf 'HELD render-failed\n' ;;
+    esac
 }
 
 # pr_golden_hold <files_json>

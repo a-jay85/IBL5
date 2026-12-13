@@ -1,7 +1,7 @@
 """Corpus diff for restore_manual_testing_section (backlog#1188).
 
 Runs the pre-#1188 restore (frozen below as _restore_v1) and the live one over
-real merged PR bodies and asserts the arming gate's window (armable._manual_section)
+real merged PR bodies and asserts the arming gate's window (tests/md_window._manual_section)
 and verdict are unchanged by every append shape. Bodies come from
 tests/fixtures/pr-bodies-corpus.json, captured with
 `gh pr list -R a-jay85/IBL5 --state merged --limit 50 --json number,body`.
@@ -12,7 +12,8 @@ import os
 
 import pytest
 
-from harness.armable import _manual_section, manual_testing_clearance
+from md_window import _manual_section
+from harness.armable import manual_testing_clearance
 from harness.classify import (MANUAL_TESTING_SENTINEL, _MANUAL_HEADING_RE,
                               _NEXT_HEADING_RE, _manual_testing_span,
                               restore_manual_testing_section)

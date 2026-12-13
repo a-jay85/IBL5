@@ -1,0 +1,13 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Moves the <code class="notranslate">MASTER_TIP4</code> capture in case 4 to before <code class="notranslate">branch -D</code> and <code class="notranslate">wt-new --existing</code>. The <code class="notranslate">master untouched</code> assertion now compares against master's pre-run tip. Before, it compared master's post-run tip with itself and could never fail.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-wt-new-root</code></li>
+</ul>
+
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>

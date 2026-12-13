@@ -1,0 +1,26 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Adds <code class="notranslate">render_tests_changed</code> / <code class="notranslate">upsert_tests_changed</code> to <code class="notranslate">classify.py</code>; wires them into all three <code class="notranslate">upsert_files_changed</code> call sites in <code class="notranslate">runner.py</code> so every PR body gets a machine-generated <code class="notranslate">**Tests changed**</code> block.</li>
+<li>Adds <code class="notranslate">_TEST_EXTRA</code> regex and <code class="notranslate">is_test_path()</code> to cover Go engine tests, harness pytest files, and <code class="notranslate">bin/test-*</code> shell harnesses that <code class="notranslate">_TEST</code> alone misses.</li>
+<li>Adds Step 6.7 (Matrix Realisation Check) to <code class="notranslate">bin/automouse/prompt-impl</code> between Step 6.6 and Step 7; an <code class="notranslate">unrealised</code> or <code class="notranslate">unavailable</code> verdict halts without writing a handoff file — no PR is opened and no waiver path exists.</li>
+<li>Adds <code class="notranslate">**Matrix check first.**</code> bullet to <code class="notranslate">workflow-continuity.md</code> covering the interactive pre-fire path for plan-driven work (<code class="notranslate">git add -A</code> then <code class="notranslate">bin/lib/plan-matrix-assertions</code>).</li>
+<li>Adds external-state evidence rule to <code class="notranslate">_pr-body-claims.md</code>: every out-of-diff claim carries a link or command output inline, or is dropped.</li>
+<li>Adds 7 pytest cases in <code class="notranslate">test_classify.py</code> and a pairing-assertion test in <code class="notranslate">test_runner_exit_codes.py</code>; adds 8 shell test cases in <code class="notranslate">bin/test-matrix-assertion-check</code> covering all Step 6.7 verdicts and the pre-fire rule.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">.claude/rules/workflow-continuity.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">.claude/skills/post-plan/_pr-body-claims.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/automouse/prompt-impl</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-matrix-assertion-check</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/harness/classify.py</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/runner.py</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/tests/test_classify.py</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/tests/test_runner_exit_codes.py</code></li>
+</ul>
+
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>
+
+<p dir="auto">Closes <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5372044206" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5-backlog/issues/136" data-hovercard-type="issue" data-hovercard-url="/a-jay85/IBL5-backlog/issues/136/hovercard" href="https://github.com/a-jay85/IBL5-backlog/issues/136">a-jay85/IBL5-backlog#136</a></p>

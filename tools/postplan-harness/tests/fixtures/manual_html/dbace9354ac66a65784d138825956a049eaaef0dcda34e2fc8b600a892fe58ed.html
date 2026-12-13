@@ -1,0 +1,19 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li><code class="notranslate">automouse_next_run</code> now considers both the recurring daily job and any pending one-shots armed via <code class="notranslate">bin/automouse/run schedule</code>, displaying whichever fires soonest.</li>
+<li>Splits the old monolithic <code class="notranslate">automouse_next_run</code> into three functions: <code class="notranslate">automouse_next_run</code> (picks winner), <code class="notranslate">automouse_daily_next</code> (recurring plist schedule), and <code class="notranslate">automouse_oneshot_next</code> (reads <code class="notranslate">com.ibl5.automouse-oneshot-&lt;epoch&gt;</code> labels from <code class="notranslate">launchctl list</code>).</li>
+<li>One-shots whose epoch is already past are skipped. When a one-shot wins, it is labelled <code class="notranslate">(one-shot)</code> in the display. When the daily fire wins, no label is added.</li>
+<li>Adds test case 19 covering: sooner one-shot beats daily, later one-shot loses to daily, one-shot with daily unloaded, and past epoch ignored.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">bin/fleet-status</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-fleet-status</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

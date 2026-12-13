@@ -1,0 +1,27 @@
+
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Adds <code class="notranslate">bin/lib/plan-matrix-assertions</code>, a bash helper that reads each behavioral Verification Matrix row, extracts single-word backtick tokens, and emits <code class="notranslate">UNREALISED-ASSERTION:</code> for any token absent from the diff's added lines; tree-grep and context-line arms suppress pre-existing tokens to eliminate false positives.</li>
+<li>Wires the helper into Phase 5.0e of the live skill (<code class="notranslate">SKILL.md</code>, <code class="notranslate">_phase-5-final-verification.md</code>) and into <code class="notranslate">harness/conformance.py</code>, so both paths surface <code class="notranslate">UNREALISED-ASSERTION:</code> items that block Phase 6.5 auto-merge through existing condition (3).</li>
+<li>Adds <code class="notranslate">bin/test-matrix-assertion-check</code> (13 shell cases) and <code class="notranslate">tools/postplan-harness/tests/test_matrix_assertion_conformance.py</code> (10 pytest cases); registers the shell suite in CI.</li>
+<li>Calibration at plan time (2026-09-26) with <code class="notranslate">calibrate.sh</code> over four merged PRs (<a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5598704528" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5/issues/2451" data-hovercard-type="pull_request" data-hovercard-url="/a-jay85/IBL5/pull/2451/hovercard" href="https://github.com/a-jay85/IBL5/pull/2451">#2451</a>, <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5598816635" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5/issues/2452" data-hovercard-type="pull_request" data-hovercard-url="/a-jay85/IBL5/pull/2452/hovercard" href="https://github.com/a-jay85/IBL5/pull/2452">#2452</a>, <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5598576046" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5/issues/2448" data-hovercard-type="pull_request" data-hovercard-url="/a-jay85/IBL5/pull/2448/hovercard" href="https://github.com/a-jay85/IBL5/pull/2448">#2448</a>, <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5225711241" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5/issues/1966" data-hovercard-type="pull_request" data-hovercard-url="/a-jay85/IBL5/pull/1966/hovercard" href="https://github.com/a-jay85/IBL5/pull/1966">#1966</a>) showed the naive backtick-match heuristic produced 10 false positives across 56 rows. The <code class="notranslate">git grep</code> filter in the plan Phase 1 calibration recipe reduced that count to zero. The shipped <code class="notranslate">bin/lib/plan-matrix-assertions</code> adds a context-line arm not present in the calibration recipe; the helper was not re-run against those PRs after implementation.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">.claude/skills/post-plan/SKILL.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">.claude/skills/post-plan/_phase-5-final-verification.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">.github/workflows/tests.yml</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">bin/lib/plan-matrix-assertions</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">bin/test-matrix-assertion-check</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-shell-scripts-lib</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/harness/conformance.py</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/runner.py</code></li>
+<li><code class="notranslate">A</code> <code class="notranslate">tools/postplan-harness/tests/test_matrix_assertion_conformance.py</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>

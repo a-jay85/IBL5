@@ -12,7 +12,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from . import armable, cifix, classify, gitutil, secret_scan
+from . import cifix, classify, gitutil, manual_html, secret_scan
 
 BUN_AUDIT_CHECK = "JS Dependency Audit (bun)"     # job name in .github/workflows/tests.yml
 META_CHECK_NAME = cifix.META_CHECK_NAME                   # job name in .github/workflows/pr-meta-checks.yml
@@ -134,12 +134,14 @@ def judge_proposal(current: str, proposed: str | None, *,
     manual = "## Manual Testing change"
     if len(_MANUAL_HEADING.findall(proposed)) != len(_MANUAL_HEADING.findall(current)):
         return BodyVerdict("refuse", manual)
-    if armable._manual_section(proposed) != armable._manual_section(current):
-        # Every window the arming gate reads, fenced lines and later
-        # `## Manual Testing` sections included, must stay byte-identical.
-        return BodyVerdict("refuse", manual)
-    restored, _ = classify.restore_manual_testing_section(proposed, current)
-    if restored != proposed:
+    # The rendered section the arming gate reads (manual_html) must stay identical.
+    # guard_section returns `current` when neither the proposal nor its Markdown restore
+    # renders the same section: that is a refusal ("Manual Testing section changed on
+    # render; keeping the posted body"). A restored body that renders the same section
+    # is posted in place of the proposal.
+    proposed = manual_html.guard_section(
+        current, proposed, lambda p, c: classify.restore_manual_testing_section(p, c)[0])
+    if proposed == current:
         return BodyVerdict("refuse", manual)
     if len(_MANUAL_SENTINEL.findall(proposed)) > len(_MANUAL_SENTINEL.findall(current)):
         return BodyVerdict("refuse", manual)

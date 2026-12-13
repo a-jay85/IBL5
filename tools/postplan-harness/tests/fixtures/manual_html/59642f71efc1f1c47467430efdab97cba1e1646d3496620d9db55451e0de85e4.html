@@ -1,0 +1,21 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>When a Claude run splits one task into stacked plans it prints <code class="notranslate">PLAN_FILE:</code> for only one — the rest were silently dropped with no record.</li>
+<li><code class="notranslate">plan-now</code> now scans new plan files written this run, cross-checks each against the transcript, and reports any that were named but not queued.</li>
+<li>The log prints a <code class="notranslate">WARNING</code> line with the sibling filenames and instructions to add <code class="notranslate">depends_on:</code> then queue each manually via <code class="notranslate">bin/automouse/queue</code>.</li>
+<li>The DM icon downgrades from ✅ to <g-emoji class="g-emoji" alias="warning">⚠️</g-emoji> and the DM body lists the unqueued siblings.</li>
+<li>Plans not mentioned in the transcript (written by a concurrent run in the same <code class="notranslate">$PLANS_DIR</code>) are excluded.</li>
+<li><code class="notranslate">run_case</code> in <code class="notranslate">test-plan-now</code> now forwards the existing <code class="notranslate">STUB_PLANFILE</code> / <code class="notranslate">STUB_PLANFILE_SRC</code> stub variables, and two new runs check that the sibling is reported, the named plan still queues, and an unnamed new plan is left out.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">bin/plan-now</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-plan-now</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

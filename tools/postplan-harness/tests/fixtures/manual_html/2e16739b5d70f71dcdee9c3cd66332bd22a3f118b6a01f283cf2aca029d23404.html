@@ -1,0 +1,26 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Introduces <code class="notranslate">MANUAL_TESTING_SENTINEL</code> constant with <code class="notranslate">covered by</code> wording; <code class="notranslate">verified by</code> was triggering check 4c as an unevidenced claim and the remediator rewrote and dropped the sentinel (cited in code comments as <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5619725405" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5/issues/2489" data-hovercard-type="pull_request" data-hovercard-url="/a-jay85/IBL5/pull/2489/hovercard" href="https://github.com/a-jay85/IBL5/pull/2489">#2489</a>; repo unverified).</li>
+<li>Updates the Sonnet skill fallback's no-manual-testing sentinel in <code class="notranslate">.claude/skills/post-plan/SKILL.md</code> Phase 6 step 4 to use <code class="notranslate">covered by</code> wording, matching the runner constant.</li>
+<li>Adds <code class="notranslate">restore_manual_testing_section</code> to <code class="notranslate">classify.py</code>; the runner snapshots the <code class="notranslate">## Manual Testing</code> section on the first attempt of each round and reverts any fixer edit to it on every round exit — including terminal errors, budget-spent rounds, and push-failed raises.</li>
+<li>Injects a <code class="notranslate">Never edit the ## Manual Testing section</code> guard line into the remediation prompt so the model has explicit instruction, not just implicit convention.</li>
+<li>Adds a one-line note to <code class="notranslate">_plan-fidelity-review.md</code> check 4c telling the reviewer never to flag or suggest rewording the sentinel.</li>
+<li>Updates tests: sentinel wording in <code class="notranslate">test_predicate_safety</code>, three unit tests for <code class="notranslate">restore_manual_testing_section</code> and one for the sentinel wording, and an integration test in <code class="notranslate">test_fidelity_body_only_round</code> that simulates the <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5619725405" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5/issues/2489" data-hovercard-type="pull_request" data-hovercard-url="/a-jay85/IBL5/pull/2489/hovercard" href="https://github.com/a-jay85/IBL5/pull/2489">#2489</a> fixer sequence end-to-end.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">.claude/review-shared/_plan-fidelity-review.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">.claude/skills/post-plan/SKILL.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/harness/classify.py</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/harness/fidelity.py</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/runner.py</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/tests/test_classify.py</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">tools/postplan-harness/tests/test_fidelity_body_only_round.py</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>

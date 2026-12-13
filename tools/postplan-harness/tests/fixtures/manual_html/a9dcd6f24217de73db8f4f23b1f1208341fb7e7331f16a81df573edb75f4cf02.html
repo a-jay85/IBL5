@@ -1,0 +1,19 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Migration 182's <code class="notranslate">INSERT IGNORE</code> into <code class="notranslate">ibl_franchise_era_branding</code> runs before <code class="notranslate">ibl_team_info</code> is populated in the CI fixture, so <code class="notranslate">fk_era_franchise</code> rejects every row and the table stays empty.</li>
+<li>Fixes this by adding the six retired-era rows to <code class="notranslate">db-seed.sql</code> after <code class="notranslate">ibl_team_info</code> is populated, where the FK is satisfiable. <code class="notranslate">uk_era</code> + <code class="notranslate">ON DUPLICATE KEY UPDATE</code> keeps the insert idempotent.</li>
+<li>Removes the workaround in <code class="notranslate">HeadToHeadRecordsRepositoryTest</code>: the <code class="notranslate">setUp</code> loop that inserted rows inline and the <code class="notranslate">DELETE</code>/<code class="notranslate">INSERT IGNORE</code> block in <code class="notranslate">testEraBrandingTableIsSeededWithSixRetiredEras</code> are gone. The test now reads what the seed planted — if the seed is wrong, the test fails.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/tests/DatabaseIntegration/HeadToHeadRecordsRepositoryTest.php</code></li>
+</ul>
+
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>
+
+<p dir="auto">Closes <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5533265296" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5-backlog/issues/960" data-hovercard-type="issue" data-hovercard-url="/a-jay85/IBL5-backlog/issues/960/hovercard" href="https://github.com/a-jay85/IBL5-backlog/issues/960">a-jay85/IBL5-backlog#960</a><br>
+Closes <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5543139041" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5-backlog/issues/973" data-hovercard-type="issue" data-hovercard-url="/a-jay85/IBL5-backlog/issues/973/hovercard" href="https://github.com/a-jay85/IBL5-backlog/issues/973">a-jay85/IBL5-backlog#973</a></p>

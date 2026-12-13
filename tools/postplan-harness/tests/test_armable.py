@@ -571,13 +571,16 @@ def test_narrow_row_shape():
     ("## Summary\n\n- [x] **Row 1** — x\n", False),
     ("## Manual Testing\n\nRan it locally.\n", False),
     ("## Manual Testing\n\n- [x] ran bin/test-foo\n", False),
-    ("## Manual Testing\n\n- [X] **Row 1** — x\n", False),
-    ("## Manual Testing\n\n  - [x] **Row 1** — x\n", False),
     ("## Manual Testing\n\n- [x] **Row 1 — x\n", False),
     ("## Manual Testing\n\n- [x] **Row 1** — x\n- [x] **Row 2** — y\n", True),
-], ids=["no-heading", "prose", "bare-bullet", "upper-X", "indented", "unclosed-bold", "all-ticked"])
+], ids=["no-heading", "prose", "bare-bullet", "unclosed-bold", "all-ticked"])
 def test_all_rows_ticked_characterization(body, ticked):
-    """backlog#2332: shapes whose all_rows_ticked result must not move."""
+    """backlog#2332: shapes whose all_rows_ticked result must not move.
+
+    The upper-X (`- [X]`) and indented (`  - [x]`) rows were False under the
+    Markdown reader. GitHub renders both as a ticked bold-led item of a top-level
+    list, so they now clear; tests/test_manual_html.py `_ACCEPTED_FLIPS` holds them.
+    """
     assert all_rows_ticked(body) is ticked
 
 
@@ -743,7 +746,7 @@ def test_window_edges_hold(body):
     assert all_rows_ticked(body) is False
 
 
-def test_unfenced_heading_after_fence_still_closes_window():
+def test_plain_heading_after_fence_still_closes_window():
     body = ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n"
             "## Notes\n\n- [ ] later idea\n")
     assert manual_testing_verdict(body) == "CLEARED"

@@ -1,0 +1,20 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li><code class="notranslate">run_with_repo()</code> was swallowing the tick's exit code via <code class="notranslate">|| true</code>; replaced with <code class="notranslate">ST=0</code> init and <code class="notranslate">|| ST=$?</code> capture, matching the existing <code class="notranslate">run_tick()</code> pattern</li>
+<li>Adds <code class="notranslate">assert_eq "…: exit 0" "0" "$ST"</code> after each <code class="notranslate">run_with_repo</code> call in tests 4, 5, 7, 8, 9 so a non-zero tick exit now fails the harness instead of passing silently</li>
+<li>Registers <code class="notranslate">bin/test-wt-sync-tick</code> as a named step in <code class="notranslate">.github/workflows/tests.yml</code></li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">.github/workflows/tests.yml</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-wt-sync-tick</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>
+
+<p dir="auto">Closes <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5520227165" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5-backlog/issues/885" data-hovercard-type="issue" data-hovercard-url="/a-jay85/IBL5-backlog/issues/885/hovercard" href="https://github.com/a-jay85/IBL5-backlog/issues/885">a-jay85/IBL5-backlog#885</a></p>

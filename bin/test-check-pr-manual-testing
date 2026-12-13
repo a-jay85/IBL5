@@ -16,6 +16,8 @@ set -u
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+export IBL5_MANUAL_HTML_FIXTURES="${IBL5_MANUAL_HTML_FIXTURES:-$(cd "$SCRIPT_DIR/.." && pwd)/tools/postplan-harness/tests/fixtures/manual_html}"
+MT_HELPER="$(cd "$SCRIPT_DIR/.." && pwd)/tools/postplan-harness/harness/manual_html.py"
 h_tmp BASE_TMP
 
 expect() { # name want got
@@ -306,6 +308,57 @@ Strip \`<!--\` markers.
 No manual testing needed — all changes are covered by automated tests.
 "
 expect "13c — mid-line <!-- hides nothing" 0 "$(run_gate "$body13c")"
+
+# ---------------------------------------------------------------------------
+# Render seam cases. The gate classifies GitHub's rendered HTML, so a body it
+# cannot render must fail closed (exit 2), and --pr reads body + bodyHTML from
+# one GraphQL call.
+# ---------------------------------------------------------------------------
+# GH_CMD stub: `api graphql` prints a pullRequest node built from
+# $STUB_BODY_FILE and $STUB_HTML_FILE; anything else exits 1.
+GH_STUB="$BASE_TMP/gh-stub"
+cat > "$GH_STUB" <<'STUB'
+#!/usr/bin/env bash
+if [ "${1:-}" = api ] && [ "${2:-}" = graphql ]; then
+    python3 -c 'import json,sys; b=open(sys.argv[1]).read(); h=open(sys.argv[2]).read(); print(json.dumps({"data":{"repository":{"pullRequest":{"body":b,"bodyHTML":h}}}}))' "$STUB_BODY_FILE" "$STUB_HTML_FILE"
+    exit 0
+fi
+exit 1
+STUB
+chmod +x "$GH_STUB"
+GH_FAIL="$BASE_TMP/gh-fail"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$GH_FAIL"
+chmod +x "$GH_FAIL"
+
+# case_render_failure_exits_2: no fixture, gh fails -> exit 2, "failing closed".
+rf_body="$BASE_TMP/render-fail.md"
+printf '## Manual Testing\n\nRender failure body %s\n' "unrecorded" > "$rf_body"
+rf_err="$BASE_TMP/render-fail.err"
+rf_rc=0
+env -u IBL5_MANUAL_HTML_FIXTURES -u IBL5_MANUAL_HTML_RECORD -u IBL5_MANUAL_HTML_RECORD_GH \
+    GH_CMD="$GH_FAIL" "$SCRIPT_DIR/check-pr-manual-testing" --body-file "$rf_body" \
+    >/dev/null 2>"$rf_err" || rf_rc=$?
+expect "case_render_failure_exits_2" 2 "$rf_rc"
+if grep -q "failing closed" "$rf_err"; then
+    h_pass "case_render_failure_exits_2 names failing closed"
+else
+    h_fail "case_render_failure_exits_2 names failing closed" "stderr: $(cat "$rf_err")"
+fi
+
+# case_pr_graphql_sentinel_after_details_passes: a `## inner` heading inside
+# <details> does not end the section, so the sentinel after it counts. The old
+# Markdown awk window closed at `## inner` and exited 1.
+pr_body="$BASE_TMP/pr-details.md"
+printf '## Manual Testing\n\n<details>\n\n## inner\n\n</details>\n\nNo manual testing needed — all changes are covered by automated tests.\n' > "$pr_body"
+pr_html="$BASE_TMP/pr-details.html"
+if python3 "$MT_HELPER" render --body-file "$pr_body" > "$pr_html"; then
+    pr_rc=0
+    STUB_BODY_FILE="$pr_body" STUB_HTML_FILE="$pr_html" GH_CMD="$GH_STUB" \
+        "$SCRIPT_DIR/check-pr-manual-testing" --pr 4242 >/dev/null 2>&1 || pr_rc=$?
+    expect "case_pr_graphql_sentinel_after_details_passes" 0 "$pr_rc"
+else
+    h_fail "case_pr_graphql_sentinel_after_details_passes" "no render fixture for the body; run tools/postplan-harness/record_manual_html_fixtures.py"
+fi
 
 # ---------------------------------------------------------------------------
 # Summary

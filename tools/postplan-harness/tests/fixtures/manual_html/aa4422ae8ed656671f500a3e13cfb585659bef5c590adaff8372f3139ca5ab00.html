@@ -1,0 +1,19 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li><code class="notranslate">bin/lib/plan-depends-on</code>: after a slug dep's <code class="notranslate">.md</code> appears in <code class="notranslate">done/</code>, the helper now calls <code class="notranslate">gh pr list --head &lt;slug&gt; --state all --limit 1</code> and requires the result to be <code class="notranslate">MERGED</code>. <code class="notranslate">OPEN</code> → <code class="notranslate">unmet:&lt;dep&gt;</code>; <code class="notranslate">CLOSED</code> → <code class="notranslate">unresolvable:&lt;dep&gt;:closed-unmerged</code>; no PR → <code class="notranslate">unresolvable:&lt;dep&gt;:no-pr</code>; gh failure → <code class="notranslate">unresolvable:&lt;dep&gt;:gh-error</code>. Two new reason tokens (<code class="notranslate">closed-unmerged</code>, <code class="notranslate">no-pr</code>) added to the closed set in the header comment.</li>
+<li><code class="notranslate">bin/test-automouse-depends-on</code>: <code class="notranslate">make_gh</code> gains a <code class="notranslate">none</code> mode and appends all invocation argv to <code class="notranslate">$TMP/stub/gh.args</code>; <code class="notranslate">setup()</code> now installs a <code class="notranslate">fail</code>-mode stub by default so any test that omits its own <code class="notranslate">make_gh</code> call gets <code class="notranslate">gh-error</code> rather than a live network hit. Cases 2, 7, 8 updated to pass <code class="notranslate">make_gh merged</code>; cases 14–18 cover the new PR-state branches (OPEN, CLOSED, no-pr, gh-error, absent-from-done). Self-heal cases V7b (OPEN) and V7c (CLOSED) verify holds are kept; E2 case V3b verifies the runner writes a hold and never calls claude when the dep's PR is closed-unmerged.</li>
+<li><code class="notranslate">automouse-workflow.md</code>: slug-dep section updated to describe the two-step check and list <code class="notranslate">closed-unmerged</code> and <code class="notranslate">no-pr</code> as new unresolvable reasons; note added that unresolvable holds are never auto-cleared. The Prov table and the <code class="notranslate">peak_ctx</code> and cost-floor paragraphs were condensed to stay under the 16000-byte lazy cap in <code class="notranslate">bin/check-rules-byte-budget</code> (<code class="notranslate">wc -c</code>, re-run in the third remediation pass: master copy 15960 B, this branch 15918 B). No plan phase declared that cut. It drops five facts and blurs what <code class="notranslate">recomputed</code> means. Restoring them is tracked in <a href="https://github.com/a-jay85/IBL5-backlog/issues/1214" data-hovercard-type="issue" data-hovercard-url="/a-jay85/IBL5-backlog/issues/1214/hovercard">backlog#1214</a>. It was not fixed here because the post-plan harness's remediation prompt forbids edits to <code class="notranslate">.claude/rules/**</code>. No doc in the repo states that rule, so this sentence rests on the harness prompt alone. The fix needs a human: amend plan Phase 3 to ask for the trim, or restore the three blocks and shorten another part of the file.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">.claude/rules/automouse-workflow.md</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/lib/plan-depends-on</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-automouse-depends-on</code></li>
+</ul>
+
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> <strong>Row 9</strong> — bar</li>
+</ul>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — all changes are covered by automated tests.</p>

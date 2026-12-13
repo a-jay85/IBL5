@@ -1,0 +1,18 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li>Closes <a href="https://github.com/a-jay85/IBL5-backlog/issues/707" data-hovercard-type="issue" data-hovercard-url="/a-jay85/IBL5-backlog/issues/707/hovercard">a-jay85/IBL5-backlog#707</a>. Gate <code class="notranslate">[V]</code> in <code class="notranslate">bin/check-plan</code> accepted cells like <code class="notranslate">`bin/cmd` trailing prose</code> because its pattern chain never checked backtick balance. Phase 5.0 of post-plan strips one leading and one trailing backtick before <code class="notranslate">bash -c</code>; a cell that closes its backtick span early and then has prose survives the strip with one stray backtick, causing <code class="notranslate">bash -c</code> to exit 2 ("unexpected EOF") — which post-plan reports as a false <code class="notranslate">MISSING:</code>.</li>
+<li><code class="notranslate">bin/check-plan</code> now mirrors Phase 5.0's strip, counts backticks remaining in the stripped text, and rejects any cell where that count is odd. The violation message names the offending cell and explains the fix.</li>
+<li>The <code class="notranslate">(one-shot)</code> / <code class="notranslate">(wired in this PR)</code> annotation convention moves: the note must now live <strong>inside</strong> the backticks as a shell comment (<code class="notranslate">`bin/cmd # (one-shot)`</code>) rather than after the closing backtick. Gate <code class="notranslate">[G]</code>'s error message and the line-range comment in <code class="notranslate">bin/check-plan</code> are updated to match.</li>
+<li><code class="notranslate">bin/test-check-plan</code> adds two new <code class="notranslate">v-*</code> assert cases (unbalanced prose → exit 1; balanced → exit 0), a message-content check for the unbalanced case, a legacy-annotation fixture that must now fire <code class="notranslate">[V]</code>, and a new <code class="notranslate">_corpus_guard_ok</code> helper that extends the existing <code class="notranslate">[E]</code>-downgrade logic to also downgrade the new <code class="notranslate">[V]</code> arm on historical corpus plans.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">bin/check-plan</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">bin/test-check-plan</code></li>
+</ul>
+
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>
+
+<p dir="auto">Closes <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5476952162" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5-backlog/issues/707" data-hovercard-type="issue" data-hovercard-url="/a-jay85/IBL5-backlog/issues/707/hovercard" href="https://github.com/a-jay85/IBL5-backlog/issues/707">a-jay85/IBL5-backlog#707</a></p>

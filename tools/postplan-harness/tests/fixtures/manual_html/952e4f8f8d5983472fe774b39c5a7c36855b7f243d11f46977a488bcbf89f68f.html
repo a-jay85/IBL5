@@ -1,0 +1,4 @@
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No PHPUnit or Playwright tests — the logic lives in shell scripts. Exercised by the <code class="notranslate">bin/test-adr-check</code> shell harness (43 cases post-rebase, including the stacked-PR base-resolution scenarios, the injection sentinel, the bounded-timeout assertion, and master's skip-observability cases), all passing locally, plus the CI <code class="notranslate">pr-meta-checks</code> run. <code class="notranslate">bin/wt-rebase --dry-run</code> was run against the live worktree set to confirm the reconciliation classifier still reports <code class="notranslate">0 failed</code> with the base parameterized.</p>
+<h2 dir="auto">Backlog migration</h2>
+<p dir="auto">The backlog edit originally in this PR was removed.</p>

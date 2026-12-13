@@ -1,0 +1,18 @@
+<h2 dir="auto">Summary</h2>
+<ul dir="auto">
+<li><code class="notranslate">created_at</code> has one-second resolution, so a revoke-then-regenerate within the same second left two rows with identical timestamps. Added <code class="notranslate">id DESC</code> as a tiebreaker so <code class="notranslate">findByUserId</code> always returns the newest row.</li>
+<li>Added an integration test that seeds two rows with the same <code class="notranslate">created_at</code> and asserts the higher-<code class="notranslate">id</code> row wins.</li>
+<li>Replaced <code class="notranslate">waitForURL(/name=ApiKeys/)</code> calls (resolved before the revoke POST landed) and <code class="notranslate">waitForLoadState('load')</code> (resolved on the already-loaded page) with <code class="notranslate">expect(...).toBeVisible()</code> assertions against the post-action UI state, eliminating the race conditions that caused intermittent failures.</li>
+<li>Tightened <code class="notranslate">revokeIfPresent</code> to wait for one of the two key-state buttons before branching, preventing an early <code class="notranslate">isVisible()</code> check from skipping the revoke step.</li>
+</ul>
+
+<p dir="auto"><strong>Files changed</strong> (generated from <code class="notranslate">git diff --name-status origin/master...HEAD</code> — do not edit by hand):</p>
+<ul dir="auto">
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/classes/ApiKeys/ApiKeysRepository.php</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/tests/DatabaseIntegration/ApiKeysManagementRepositoryTest.php</code></li>
+<li><code class="notranslate">M</code> <code class="notranslate">ibl5/tests/e2e/flows/api-keys.spec.ts</code></li>
+</ul>
+
+<p dir="auto">Closes <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="5620702297" data-permission-text="Title is private" data-url="https://github.com/a-jay85/IBL5-backlog/issues/1188" data-hovercard-type="issue" data-hovercard-url="/a-jay85/IBL5-backlog/issues/1188/hovercard" href="https://github.com/a-jay85/IBL5-backlog/issues/1188">a-jay85/IBL5-backlog#1188</a></p>
+<h2 dir="auto">Manual Testing</h2>
+<p dir="auto">No manual testing needed — verified by automated tests.</p>

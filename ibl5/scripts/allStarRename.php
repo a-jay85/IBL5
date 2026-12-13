@@ -36,7 +36,9 @@ $renameTeamName = mb_substr($renameTeamName, 0, 32);
 
 $affectedRows = $repository->renameAllStarTeam($renameTeamId, $renameTeamName);
 
-if ($affectedRows > 0) {
+if ($affectedRows === Boxscore\AllStarTeamRepository::RENAME_DUPLICATE_NAME) {
+    echo json_encode(['success' => false, 'error' => 'The other team in this All-Star game already has that name.']);
+} elseif ($affectedRows > 0) {
     echo json_encode(['success' => true]);
 } else {
     echo json_encode(['success' => false, 'error' => 'No record updated.']);

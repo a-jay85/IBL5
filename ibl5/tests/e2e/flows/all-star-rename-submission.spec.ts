@@ -35,6 +35,10 @@ test.describe('allStarRename.php — CSRF, success and error paths', () => {
     homeId = home!.id;
   });
 
+  test.afterAll(async ({ request }) => {
+    await request.delete('test-state.php?action=reset-allstar-names');
+  });
+
   /** Render the real rename cards and return each card's token by record id. */
   async function renderTokens(page: Page): Promise<Record<number, string>> {
     await page.goto(
@@ -186,9 +190,5 @@ test.describe('allStarRename.php — CSRF, success and error paths', () => {
       `test-state.php?action=render-allstar-rename&away=${awayId}`,
     );
     expect(response.status()).toBe(400);
-  });
-
-  test.afterAll(async ({ request }) => {
-    await request.delete('test-state.php?action=reset-allstar-names');
   });
 });

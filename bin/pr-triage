@@ -132,7 +132,7 @@ Options:
   --card N     Print one PR's decision-card data in compact plain text, live from
                GitHub: head, ci (pass/fail/pending, real failures vs owner-only
                gates), unresolved non-outdated review threads, the last
-               pr-ready-verdict sticky (banner and reviewed tree),
+               pr-ready-verdict sticky (banner, reviewed tree and any newer commits),
                the Merge danger line, visual-review URLs, the owner's remembered
                picks and complaints (`memory:`), a live post-plan run
                label and the worktree. N must be a positive integer. Read-only;
@@ -158,7 +158,7 @@ clearance ("No manual testing needed"), all required checks green-and-current,
 no merge-state hold (DIRTY/DRAFT/UNKNOWN; BEHIND arms, and the merge line's
 update-branch on its head re-runs checks under master's strict protection), and
 no HELD/dep/feat hold. A PR with no `## Manual Testing` section is
-UNCLEARED and routed to a human. Reads one page (200 PRs / 100 check-runs).
+UNCLEARED and routed to a human. Reads one page of 200 PRs.
 
 Exit codes: 0 = report generated; 1 = an attempted --arm merge or merge-line pass failed
             (or, with --card, a fetch failed); 2 = usage error / gh not authenticated.
@@ -339,6 +339,23 @@ CARD_REPORT_NAMES_MAX=10  # failed test names kept per e2e report
 CARD_E2E_REPORT_AUTHOR="github-actions[bot]"
 
 CARD_FAIL=0
+# fetch_check_runs <sha>: every check run on the commit, as one {total_count, check_runs}
+# object. GitHub returns 100 a page and a busy head has more. It stops at a page that
+# adds nothing, so a short read keeps total_count above the length and callers see it.
+fetch_check_runs() {
+    local sha="$1" page=1 all next before after
+    all="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" || return 1
+    while [ "$(jq '(.total_count // 0) > (.check_runs | length)' <<< "$all" 2>/dev/null)" = true ]; do
+        page=$((page + 1))
+        next="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100&page=$page" 2>/dev/null)" || return 1
+        before="$(jq '.check_runs | length' <<< "$all")" || return 1
+        all="$(jq -s -c '.[0].check_runs = ([.[].check_runs[]] | unique_by(.id // .name)) | .[0]' <<< "$all$next")" || return 1
+        after="$(jq '.check_runs | length' <<< "$all")" || return 1
+        [ "$after" -gt "$before" ] || break
+    done
+    printf '%s\n' "$all"
+}
+
 card_unknown() { echo "$1: unknown (fetch failed)"; CARD_FAIL=1; }
 
 # card_fresh_visual <head-sha> <url>...: print the Pages links built for this head, one
@@ -576,7 +593,7 @@ card_main() {
     local ci_ok=1 ci="" real="" ci_printed=0
     local -a red_jobs=()
     if [ "$view_ok" = 1 ]; then
-        cr="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" || ci_ok=0
+        cr="$(fetch_check_runs "$sha")" || ci_ok=0
         st="$($GH_API_CMD "repos/$SLUG/commits/$sha/status?per_page=100" 2>/dev/null)" || ci_ok=0
     else
         ci_ok=0
@@ -666,7 +683,7 @@ card_main() {
                      or .author_association == "COLLABORATOR") ]' <<< "$comments" 2>/dev/null)" || c_ok=0
     fi
     if [ "$c_ok" = 1 ]; then
-        local sticky banner reviewed rv head_tree="" tree_ok=1 urls
+        local sticky banner reviewed rv head_tree="" tree_ok=1 urls reviewed_at newer
         sticky="$(hp_pick_sticky <<< "$trusted" || true)"
         if [ -z "$sticky" ]; then
             echo "verdict: none"
@@ -688,7 +705,34 @@ card_main() {
                 card_unknown verdict
             else
                 rv="${reviewed:0:7}"
-                echo "verdict: $banner (reviewed tree ${rv:-unrecorded})"
+                # Count the PR's own commits after the reviewed one. A commit with two
+                # parents is a merge of master and never counts. When a PR commit carries
+                # the reviewed tree, count the commits listed after the last such commit.
+                # That covers a commit written before the verdict but pushed after it.
+                # After a rebase no commit carries that tree, and a rebase keeps author
+                # dates, so count commits written after the banner time. The banner time
+                # stays put when the harness edits the sticky later; updated_at does not.
+                # Known gap in that fallback: an amend or squash, or a commit written before
+                # the verdict and pushed after a rebase, also counts 0. The sticky's
+                # **Reviewed diff:** patch-id cannot close it: on 2026-12-12 it did not
+                # reproduce through pdf_pr_fingerprint on 2 of 7 open PRs whose head tree
+                # equalled the reviewed tree, so a mismatch rule would hide good cards.
+                newer=0
+                if [ "$reviewed" != "$head_tree" ]; then
+                    reviewed_at="$(hp_banner_utc "$banner")"
+                    newer="$($GH_API_CMD "repos/$SLUG/pulls/$n/commits?per_page=100" --paginate 2>/dev/null \
+                        | jq -r -s --arg r "$reviewed" --arg t "$reviewed_at" '[.[] | arrays | .[]] as $c
+                            | ([range(0; $c | length) | select($r != "" and $c[.].commit.tree.sha == $r)] | last) as $i
+                            | if $i != null then [$c[$i + 1:][] | select((.parents | length) < 2)] | length
+                              elif $t == "" then "unknown"
+                              else [$c[] | select((.parents | length) < 2 and .commit.author.date > $t)] | length
+                              end' 2>/dev/null)" || newer=""
+                fi
+                case "$newer" in
+                    0) echo "verdict: $banner (reviewed tree ${rv:-unrecorded})" ;;
+                    ''|*[!0-9]*) card_unknown verdict ;;
+                    *) echo "verdict: $banner (reviewed tree ${rv:-unrecorded}; $newer newer commits)" ;;
+                esac
             fi
         fi
         urls="$({ jq -r -s '.[][]? | .body // ""' <<< "$comments"; printf '%s\n' "$body"; } \
@@ -932,7 +976,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
 
     # --- live check-runs for this PR's head SHA (dedupe: latest run per name) ---
     cr_status=ok
-    CR_JSON="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" \
+    CR_JSON="$(fetch_check_runs "$sha")" \
         || { cr_status=failed; CR_JSON='{"check_runs":[]}'; }
     LATEST="$(echo "$CR_JSON" | jq '[.check_runs | group_by(.name) | .[]
         | sort_by(.completed_at // .started_at) | last]')"

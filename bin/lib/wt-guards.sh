@@ -232,11 +232,13 @@ has_open_pr() {
 
 # Resolve the worktree path for a branch name.
 # Prints the path to stdout; empty output means no worktree found.
+# Optional <repo> names the repository to ask (default: the cwd). Pass it when
+# the caller may run from outside a repo, such as the IBL5-worktrees parent.
 get_worktree_path() {
-    local branch="$1"
+    local branch="$1" repo="${2:-.}"
     # awk reads all input (no early exit) so git never takes SIGPIPE under
     # pipefail. An early `exit` killed wt-remove with 141 on long lists.
-    git worktree list --porcelain | awk -v branch="refs/heads/$branch" '
+    git -C "$repo" worktree list --porcelain | awk -v branch="refs/heads/$branch" '
         /^worktree / { path = substr($0, 10) }
         !found && $0 == "branch " branch { print path; found = 1 }
     '

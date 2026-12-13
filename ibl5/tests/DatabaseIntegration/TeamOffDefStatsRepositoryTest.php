@@ -38,7 +38,7 @@ class TeamOffDefStatsRepositoryTest extends DatabaseTestCase
 
         // Home game for Metros (teamid=1) vs Enforcers (teamid=2) in regular season
         // Date in January 2099 = regular season (game_type=1)
-        // name column is varchar(16) — use short team name
+        // name column is varchar(32); the importer still caps names at 16 (RegularSeasonGameProcessor::TEAM_NAME_MAX_LENGTH) — use short team name
         $this->insertTeamBoxscoreRow('2099-01-15', 'Metros', 1, 2, 1);
     }
 

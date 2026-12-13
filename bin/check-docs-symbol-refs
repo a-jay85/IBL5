@@ -13,8 +13,13 @@
 #
 # A name counts as known when it appears (case-insensitive, as PHP and SQL
 # function names are) outside a comment in a tracked non-.md file. Comments are
-# stripped per file type first, so a name that lives only in a docblock or a
-# `#` comment is still unknown. Ghidra labels (FUN_<hex>) are skipped.
+# stripped per file type first: PHP, C-style (.c, .h, .js, .ts, .go, .css and
+# kin), hash (shell, YAML, TOML, Ruby), SQL (`-- ` with whitespace after it,
+# `#`, `/* */`; a `/*!` versioned comment stays code), HTML `<!-- -->`, and
+# Python, whose `#` comments and standalone triple-quoted strings (docstrings)
+# are blanked. A name that lives only in one of those is still unknown. A
+# Python file ast cannot parse keeps its docstrings and prints a note on stderr.
+# Ghidra labels (FUN_<hex>) are skipped.
 #
 # Docs under archive, decisions, fixtures, migrations, history and audit paths
 # are out of scope. The gate, its harness, its fixtures and every .md file are

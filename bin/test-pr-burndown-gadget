@@ -930,8 +930,11 @@ case_memory_near_unknown_text_renders() {
 }
 
 case_ask_again_same_head_pick_passes() {
+    local doc
     mem_card 4711 "  pick $SAME_SHA Merge it" "  complaint $SAME_SHA card wording is wrong"
-    renders_judgment askagain "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true")"
+    renders_judgment askagain "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true, \"ask_again_why\": \"The fix job stopped: rebase conflict with master.\"")" || return 1
+    doc="$(cat "$TMP/out/askagain.html")"
+    has 'Asking you again: The fix job stopped: rebase conflict with master.' "$doc" "re-ask line"
 }
 
 case_ask_again_needs_owner_call() {
@@ -942,6 +945,27 @@ case_ask_again_needs_owner_call() {
 case_ask_again_must_be_bool() {
     rejects_judgment askagainstr 'ask_again: must be true or false' \
         "$(pick_entry 4643 true 1 "$SHOTS, \"ask_again\": \"yes\"")"
+}
+
+case_ask_again_without_why_rejected() {
+    rejects_judgment askagainnowhy 'ask_again_why: say in one line why you ask again' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true")"
+}
+case_ask_again_why_blank_rejected() {
+    rejects_judgment askagainblank 'ask_again_why: say in one line why you ask again' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true, \"ask_again_why\": \"   \"")"
+}
+case_ask_again_why_needs_ask_again() {
+    rejects_judgment askagainwhyonly 'ask_again_why: needs ask_again: true' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again_why\": \"You asked to see it again.\"")"
+}
+case_ask_again_why_multiline_rejected() {
+    rejects_judgment askagainmulti 'ask_again_why: must be one line of at most 200 characters' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true, \"ask_again_why\": \"a\\nb\"")"
+}
+case_ask_again_absent_same_head_refused() {
+    rejects_judgment askagainabsent 'the owner already picked on this commit' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA")"
 }
 
 # heads.json beside --out names the head each card was read at, so a recorded pick
@@ -1280,6 +1304,8 @@ CASES=(
     memory_near_miss_ignored memory_text_html_escaped card_without_memory_line_renders
     memory_unknown_row_unread memory_near_unknown_text_renders
     ask_again_same_head_pick_passes ask_again_needs_owner_call ask_again_must_be_bool
+    ask_again_without_why_rejected ask_again_why_blank_rejected ask_again_why_needs_ask_again
+    ask_again_why_multiline_rejected ask_again_absent_same_head_refused
     heads_file_names_card_head held_pr_hidden_by_false_entry
     outcome_refuses_could_not_check outcome_refuses_stale outcome_refuses_absent_line
     outcome_allows_works outcome_allows_nonmerge_pick_on_broken outcome_near_miss_tokens

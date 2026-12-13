@@ -136,7 +136,9 @@ def manual_testing_clearance(body: str, changed_files: Sequence[str] = ()) -> st
     could not read. `manual_testing_verdict` adds the ticked-row clear.
     """
     inp = manual_html.inputs_for(body)
-    return manual_html.verdict(dataclasses.replace(inp, ticked_rows=0), changed_files)[0]
+    no_ticks = dataclasses.replace(inp, ticked_rows=0,
+                                   sections=tuple((0, sentinel) for _, sentinel in inp.sections))
+    return manual_html.verdict(no_ticks, changed_files)[0]
 
 
 def meta_checks_flag_path(branch: str, tmp_dir: str = "/tmp") -> str:
@@ -165,10 +167,11 @@ def meta_checks_clearance(flag_path: str, post_pr_rc: int) -> str:
 
 
 def all_rows_ticked(body: str) -> bool:
-    """True only when the rendered section holds no open box and at least one
-    ticked bold-led item of a top-level bullet list."""
+    """True only when the body holds no open box and every rendered Manual Testing
+    section has at least one ticked bold-led item of a top-level bullet list."""
     inp = manual_html.inputs_for(body)
-    return inp.render_ok and inp.section_found and inp.open_boxes == 0 and inp.ticked_rows > 0
+    return (inp.render_ok and inp.section_found and inp.open_boxes == 0 and inp.open_after == 0
+            and all(ticked > 0 for ticked, _ in inp.per_section()))
 
 
 def manual_testing_verdict(body: str, changed_files: Sequence[str] = ()) -> str:

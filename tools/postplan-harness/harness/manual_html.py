@@ -108,6 +108,9 @@ class _Reader(HTMLParser):
         # Open boxes after a top-level h1/h2 ended the window. A new heading inside the
         # section must not hide a step a person still has to do, so these hold too.
         self.open_after = 0
+        # (ticked_rows, len(paragraphs)) where each Manual Testing section opens, so each
+        # section is judged alone: one section's rows or sentinel cannot clear another.
+        self.starts: list[tuple[int, int]] = []
         self.ticked_rows = 0
         self.boxes = 0
         self.paragraphs: list[str] = []
@@ -174,6 +177,7 @@ class _Reader(HTMLParser):
             if tag == "h2" and not quoted and self._heading_text.strip().startswith("Manual Testing"):
                 self._window = True
                 self.section_found = True
+                self.starts.append((self.ticked_rows, len(self.paragraphs)))
             self._heading_tag = None
         if tag in _LITERAL and self._literal:
             self._literal -= 1
@@ -245,11 +249,16 @@ class ManualInputs:
     key_text: str = ""
     # Open boxes later in the body, after a top-level h1/h2 ended the section.
     open_after: int = 0
+    # (ticked rows, sentinel or None) for each Manual Testing section, in body order.
+    sections: tuple = ()
 
     @property
     def section_key(self) -> tuple:
         return (self.section_found, self.open_boxes, self.ticked_rows, self.sentinel, self.section_text,
-                self.key_text, self.open_after)
+                self.key_text, self.open_after, self.sections)
+
+    def per_section(self) -> tuple:
+        return self.sections or ((self.ticked_rows, self.sentinel),)
 
 
 def _gh_argv() -> list[str]:
@@ -371,15 +380,23 @@ def inputs_for(body: str, html: Optional[str] = None) -> ManualInputs:
     # outside a comment left no "Manual Testing" text anywhere in the HTML.
     lost = r.heading_shown_as_text or (
         RAW_HEADING_RE.search(_COMMENT_RE.sub("", body)) and not r.section_found and not r.mt_seen)
-    sentinel = next((p for p in r.paragraphs if SENTINEL_RE.match(p)), None)
     # The sentinel also needs a raw line that opens with it. Markup that draws nothing
     # (an empty image or link, a <br>, an empty tag) cannot make a later word the start.
-    if sentinel is not None and not _RAW_SENTINEL_RE.search(_HIDDEN_COMMENT_RE.sub("", body)):
-        sentinel = None
+    raw_sentinel = bool(_RAW_SENTINEL_RE.search(_HIDDEN_COMMENT_RE.sub("", body)))
+
+    def first_sentinel(paras: list[str]) -> Optional[str]:
+        found = next((p for p in paras if SENTINEL_RE.match(p)), None)
+        return found if raw_sentinel else None
+
+    sentinel = first_sentinel(r.paragraphs)
+    ends = r.starts[1:] + [(r.ticked_rows, len(r.paragraphs))]
+    sections = tuple((t1 - t0, first_sentinel(r.paragraphs[p0:p1]))
+                     for (t0, p0), (t1, p1) in zip(r.starts, ends))
     return ManualInputs(render_ok=not lost, section_found=r.section_found, open_boxes=r.open_boxes,
                         ticked_rows=r.ticked_rows, sentinel=sentinel,
                         section_text=" ".join("".join(r.text).split()), boxes=r.boxes,
-                        key_text=" ".join("".join(r.key).split()), open_after=r.open_after)
+                        key_text=" ".join("".join(r.key).split()), open_after=r.open_after,
+                        sections=sections)
 
 
 def verdict(inp: ManualInputs, changed_files: Optional[Sequence[str]] = None) -> tuple[str, str]:
@@ -390,13 +407,15 @@ def verdict(inp: ManualInputs, changed_files: Optional[Sequence[str]] = None) ->
         return ("UNKNOWN", "")
     if inp.open_boxes or inp.open_after:
         return ("HELD", "unchecked")
-    if inp.ticked_rows:
-        return ("CLEARED", "")
-    if inp.sentinel is not None:
-        if tail_clause_ok(inp.sentinel, changed_files):
-            return ("CLEARED", "")
-        return ("HELD", "tail-clause")
-    return ("HELD", "no-rows")
+    # Every section must clear by itself, with a ticked row or the sentinel.
+    for ticked, sentinel in inp.per_section():
+        if ticked:
+            continue
+        if sentinel is None:
+            return ("HELD", "no-rows")
+        if not tail_clause_ok(sentinel, changed_files):
+            return ("HELD", "tail-clause")
+    return ("CLEARED", "")
 
 
 def guard_section(current: str, proposed: str, restore: Callable[[str, str], str]) -> str:

@@ -120,9 +120,24 @@ def test_second_manual_testing_window_counts():
     assert v(_SECOND_WINDOW) == ("HELD", "unchecked")
 
 
-def test_second_manual_testing_window_counts_ticked_rows():
-    body = "## Manual Testing\n\nTBD\n\n## Notes\n\nx\n\n## Manual Testing\n\n- [x] **R1** done\n"
-    assert v(body) == ("CLEARED", "")
+_PROSE_STEP = "## Manual Testing\n\nVerify the trade page by hand.\n"
+_TICKED = "## Manual Testing\n\n- [x] **R1** done\n"
+_SENTINEL = "## Manual Testing\n\nNo manual testing needed — all changes are covered by automated tests.\n"
+
+
+@pytest.mark.parametrize("first,second,expected", [
+    (_PROSE_STEP, _SENTINEL, ("HELD", "no-rows")),
+    (_PROSE_STEP, _TICKED, ("HELD", "no-rows")),
+    (_TICKED, _PROSE_STEP, ("HELD", "no-rows")),
+    (_SENTINEL, _PROSE_STEP, ("HELD", "no-rows")),
+    (_TICKED, _SENTINEL, ("CLEARED", "")),
+    (_SENTINEL, _TICKED, ("CLEARED", "")),
+], ids=["prose-then-sentinel", "prose-then-ticked", "ticked-then-prose", "sentinel-then-prose",
+        "ticked-then-sentinel", "sentinel-then-ticked"])
+def test_second_manual_testing_window_counts_each_section_alone(first, second, expected):
+    body = f"{first}\n## Notes\n\nx\n\n{second}"
+    assert v(body) == expected
+    assert armable.all_rows_ticked(body) is (first == second == _TICKED)
 
 
 # --- accepted gate weakening -------------------------------------------------------

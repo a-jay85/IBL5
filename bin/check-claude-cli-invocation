@@ -221,6 +221,8 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
         }
     }
     if (kind == "assign") { pend = val; pend_val = (raw == "1"); pend_csp = csp; pend_ln = ln; return }
+    if (kind == "hdoc_open" || kind == "hdoc_close") { close_stmt(); emit("S", ";", ln, ";", 0); return }
+    if (kind == "hdoc_unparsed") { if (fl ~ /c/) hdoc_bad[++nhb] = ln; return }
     if (kind == "word") {
         if (lastr == ntk && tx[ntk] ~ /&$/ && fl == "-" && raw ~ /^([0-9]+-?|-)$/) { tx[ntk] = tx[ntk] raw; tv[ntk] = tx[ntk]; return }
         if (fk[csp] == "a" && (val == "-p" || val == "--print")) pvar[cur_arr] = 1
@@ -427,6 +429,7 @@ function mk_range(lo, hi, phi,    l, r) {
         }
     }
 }
+function cli_ok_line(l) { return ((l in cmt) && index(cmt[l], MARKER) == 1 && trim(substr(cmt[l], length(MARKER) + 1)) != "") }
 function range_hi(e) { return (e + 1 <= ntk) ? tl[e + 1] : tl[e] }
 # perm_range_hi: last line a claude-perm-ok marker may sit on. Redirects after a closing ")"
 # belong to the statement, so ( cd d && claude -p ... ) > out 2>&1 may carry that marker on
@@ -807,6 +810,7 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
     split("", sited)
     fn_scan()
     analyze(cur, 0)
+    for (p = 1; p <= nhb; p++) if (!cli_ok_line(hdoc_bad[p])) report(cur, hdoc_bad[p], "runner-unparsed", "a runner heredoc that names claude is not parseable shell; fix its syntax or write the runner as a file")
     for (p = 1; p <= npf; p++) {
         txt = pf_decode(pf_text[p], pf_q[p])
         # Skip a payload that cannot name claude: drop quotes, backslashes, $ and newlines (which can split the word) and look for it.
@@ -934,7 +938,7 @@ main() {
     tmpd="$(mktemp -d)" || die "mktemp failed"
     trap 'rm -rf "$tmpd"' EXIT
     tok="$tmpd/tokens.tsv"
-    if ! python3 -I "$WALKER" --view=tokens --format=tsv "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
+    if ! python3 -I "$WALKER" --view=tokens --format=tsv --heredocs=runner "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
         die "$(cat "$tmpd/walker.err")"
     fi
     awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \

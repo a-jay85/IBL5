@@ -4,7 +4,7 @@ Both shell gates (bin/check-claude-cli-invocation and bin/check-pipefail-grep-q)
 read shell through this one walker, so a quoting spelling is decoded once.
 
 usage: python3 -I bin/lib/shell-words.py [--view=tokens|pipes] [--format=tsv|json]
-           [--heredocs=skip|parse] [--parse-errors=fail|record] FILE...
+           [--heredocs=skip|parse|runner] [--parse-errors=fail|record] FILE...
        python3 -I bin/lib/shell-words.py --pin          # prints the pinned version
        python3 -I bin/lib/shell-words.py --check-shfmt  # exit 0 when the pinned shfmt resolves
 defaults: --view=tokens --format=tsv --heredocs=skip --parse-errors=fail
@@ -29,6 +29,11 @@ tokens view, TSV: kind TAB line TAB flags TAB value TAB raw
   subst_open, subst_close. A $(...) inside a
   word emits subst_open, the inner tokens, subst_close, then the enclosing word.
   A parse_error record (with --parse-errors=record) carries the message in value.
+  --heredocs=runner (delimiter naming 'runner', or a body fed to bash, sh, zsh
+  or dash) and --heredocs=parse (every heredoc) re-parse the bodies and add,
+  before end_file, hdoc_open (value = delimiter), the body records on file
+  lines, then hdoc_close. A body shfmt cannot parse gives one hdoc_unparsed
+  record instead, with flags 'c' when it names claude.
 
 pipes view, TSV, per file: 'file TAB path', then for every pipeline
   'pipe TAB line TAB end_line TAB nstages TAB heredoc' followed by nstages lines
@@ -58,7 +63,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 USAGE = (
     "usage: shell-words.py [--view=tokens|pipes] [--format=tsv|json] "
-    "[--heredocs=skip|parse] [--parse-errors=fail|record] FILE...\n"
+    "[--heredocs=skip|parse|runner] [--parse-errors=fail|record] FILE...\n"
     "       shell-words.py --pin | --check-shfmt\n"
 )
 
@@ -652,29 +657,105 @@ class PipeWalker:
                 self.visit(v)
 
     def heredoc(self, hd, delim):
-        if not isinstance(hd, dict) or "Pos" not in hd or "End" not in hd:
+        found = heredoc_body_tree(self.src, hd, delim, self.shfmt)
+        if found is None:
             return
-        body = self.src[hd["Pos"]["Offset"]:hd["End"]["Offset"]]
-        if not body.strip():
+        body, tree, off = found
+        if tree is None:
             return
-        texts = [body]
-        quoted = any(p.get("Type") != "Lit" or "\\" in p.get("Value", "")
-                     for p in delim.get("Parts", []))
-        if not quoted:
-            # Parse what bash writes out. The raw body stays as a second try,
-            # for prose where an unescaped backtick no longer pairs up.
-            texts.insert(0, HEREDOC_ESC.sub(rb"\1", body))
-        for body in texts:
-            try:
-                tree = run_shfmt(self.shfmt, body)
-                break
-            except ParseError:
-                pass
-        else:
-            return
-        sub = PipeWalker(body, self.shfmt, self.heredocs,
-                         self.line_off + hd["Pos"]["Line"] - 1, 1, self.out)
+        sub = PipeWalker(body, self.shfmt, self.heredocs, self.line_off + off, 1, self.out)
         sub.visit(tree)
+
+
+def heredoc_body_tree(src, hd, delim, shfmt):
+    """Re-parse a heredoc body. Returns (body_text, tree_or_None, line_off), or
+    None when there is no body. delim is the delimiter Word node: an unquoted one
+    means bash unescapes the body before anything reads it."""
+    if not isinstance(hd, dict) or "Pos" not in hd or "End" not in hd:
+        return None
+    body = src[hd["Pos"]["Offset"]:hd["End"]["Offset"]]
+    # shfmt's span can take in the closing delimiter line; it is not body text.
+    cut = body.rstrip(b"\n").rfind(b"\n") + 1
+    closer = decode_word(src, delim)[0].encode("utf-8", "surrogateescape")
+    if body[cut:].rstrip(b"\n").lstrip(b"\t") == closer:
+        body = body[:cut]
+    if not body.strip():
+        return None
+    texts = [body]
+    quoted = any(p.get("Type") != "Lit" or "\\" in p.get("Value", "")
+                 for p in delim.get("Parts", []))
+    if not quoted:
+        # Parse what bash writes out. The raw body stays as a second try,
+        # for prose where an unescaped backtick no longer pairs up.
+        texts.insert(0, HEREDOC_ESC.sub(rb"\1", body))
+    line_off = hd["Pos"]["Line"] - 1
+    for text_ in texts:
+        try:
+            return text_, run_shfmt(shfmt, text_), line_off
+        except ParseError:
+            pass
+    return body, None, line_off
+
+
+_RUNNER_DELIM_RE = re.compile(r"runner", re.I)
+_RUNNER_SHELLS = ("bash", "sh", "zsh", "dash")
+
+
+def is_runner_heredoc(delim, first):
+    return bool(_RUNNER_DELIM_RE.search(delim)) or first in _RUNNER_SHELLS
+
+
+def heredoc_redirs(src, node, found):
+    """Collect (redirect, first command word) for every redirect carrying a heredoc."""
+    if isinstance(node, dict):
+        redirs = node.get("Redirs")
+        if redirs:
+            first = ""
+            cmd = node.get("Cmd")
+            if isinstance(cmd, dict) and cmd.get("Type") == "CallExpr" and cmd.get("Args"):
+                value, _raw, dyn, _ansi = decode_word(src, cmd["Args"][0])
+                if not dyn:
+                    first = os.path.basename(value)
+            for r in redirs:
+                if "Hdoc" in r:
+                    found.append((r, first))
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                heredoc_redirs(src, v, found)
+    elif isinstance(node, list):
+        for v in node:
+            heredoc_redirs(src, v, found)
+
+
+def heredoc_records(src, tree, shfmt, heredocs, line_off):
+    """Token records for the heredoc bodies under tree, on file lines. A heredoc
+    inside a selected body is walked too."""
+    found = []
+    heredoc_redirs(src, tree, found)
+    found.sort(key=lambda it: it[0]["OpPos"]["Offset"])
+    out = []
+    for r, first in found:
+        word = r.get("Word", {})
+        delim = decode_word(src, word)[0] if word else ""
+        if heredocs != "parse" and not is_runner_heredoc(delim, first):
+            continue
+        got = heredoc_body_tree(src, r["Hdoc"], word, shfmt)
+        if got is None:
+            continue
+        body, sub, off = got
+        opener = r["OpPos"]["Line"] + line_off
+        off += line_off
+        if sub is None:
+            flag = "c" if b"claude" in body.lower() else "-"
+            out.append(("hdoc_unparsed", opener, delim, "-", flag, False))
+            continue
+        last = off + body.rstrip(b"\n").count(b"\n") + 1
+        out.append(("hdoc_open", opener, delim, "-", False, False))
+        for kind, line, value, raw, dyn, ansi in tokens_view(body, sub):
+            out.append((kind, line + off, value, raw, dyn, ansi))  # map body lines to file lines
+        out.extend(heredoc_records(body, sub, shfmt, heredocs, off))
+        out.append(("hdoc_close", last, "-", "-", False, False))
+    return out
 
 
 def pipes_view(src, tree, shfmt, heredocs):
@@ -713,7 +794,8 @@ def render_tokens(path, recs, fmt, perr):
         if perr is not None:
             lines.append("parse_error\t0\t-\t%s\t-" % enc(perr))
         for kind, line, value, raw, dyn, ansi in recs:
-            lines.append("%s\t%d\t%s\t%s\t%s" % (kind, line, flags_of(dyn, ansi), enc(value), enc(raw)))
+            flags = dyn if isinstance(dyn, str) else flags_of(dyn, ansi)  # hdoc_unparsed passes its flag as text
+            lines.append("%s\t%d\t%s\t%s\t%s" % (kind, line, flags, enc(value), enc(raw)))
         lines.append("end_file\t0\t-\t-\t-")
     else:
         lines.append(json.dumps({"rec": "file", "file": path}, ensure_ascii=False, separators=(",", ":")))
@@ -779,7 +861,10 @@ def process(path, opts, shfmt):
         return [], msg, None
     try:
         if opts["view"] == "tokens":
-            lines = render_tokens(path, tokens_view(src, tree), opts["format"], None)
+            recs = tokens_view(src, tree)
+            if opts["heredocs"] != "skip":
+                recs.extend(heredoc_records(src, tree, shfmt, opts["heredocs"], 0))
+            lines = render_tokens(path, recs, opts["format"], None)
         else:
             lines = render_pipes(path, pipes_view(src, tree, shfmt, opts["heredocs"]), opts["format"], None)
     except Unhandled as exc:
@@ -792,7 +877,7 @@ def parse_args(argv):
             "pin": False, "check": False, "files": []}
     choices = {"--view": ("view", ("tokens", "pipes")),
                "--format": ("format", ("tsv", "json")),
-               "--heredocs": ("heredocs", ("skip", "parse")),
+               "--heredocs": ("heredocs", ("skip", "parse", "runner")),
                "--parse-errors": ("parse_errors", ("fail", "record"))}
     i = 0
     while i < len(argv):

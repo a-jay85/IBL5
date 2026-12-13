@@ -1221,5 +1221,47 @@ FIX
 expect_class "[f_starved_env_hit]" "$T/f_starved_env_hit.sh" permission 3
 expect_no_class "[f_starved_env_no_timeout_quiet]" "$T/f_starved_env_hit.sh" no-timeout
 
+
+# ---- backlog#2312: runner and shell-fed heredocs are code ---------------------
+fx h_runner_hit <<'FIX'
+#!/bin/bash
+cat <<'RUNNER_EOF' > "$R"
+set -u
+timeout 600 claude -p x --dangerously-skip-permissions
+RUNNER_EOF
+FIX
+expect_class "[h_runner_hit]" "$T/h_runner_hit.sh" permission 4
+fx h_shell_hit <<'FIX'
+#!/bin/bash
+bash <<EOF
+set -u
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[h_shell_hit]" "$T/h_shell_hit.sh" permission 4
+fx h_runner_marker_pass <<'FIX'
+#!/bin/bash
+cat <<'RUNNER_EOF' > "$R"
+timeout 600 claude -p x --dangerously-skip-permissions  # claude-perm-ok(--dangerously-skip-permissions): fixture
+RUNNER_EOF
+FIX
+expect "[h_runner_marker_pass]" "$T/h_runner_marker_pass.sh" 0
+fx n_prompt_heredoc_pass <<'FIX'
+#!/bin/bash
+cat <<'EOF' > "$P"
+timeout 600 claude -p x --dangerously-skip-permissions
+Do not run claude -p yourself.
+EOF
+FIX
+expect "[n_prompt_heredoc_pass]" "$T/n_prompt_heredoc_pass.sh" 0
+fx h_runner_unparsed_hit <<'FIX'
+#!/bin/bash
+set -u
+cat <<'RUNNER_EOF' > "$R"
+timeout 600 claude -p "x
+RUNNER_EOF
+FIX
+expect_class "[h_runner_unparsed_hit]" "$T/h_runner_unparsed_hit.sh" runner-unparsed 3
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

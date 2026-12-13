@@ -174,11 +174,12 @@ check_staleness() {
     [ "$n" -gt 0 ] && emit DEGRADED stale:hunting-stale-lease "$n hunting row(s) with a lease expired >30 minutes ago"
 
     # --- Query 3: non-terminal rows stuck past per-status freshness threshold ---
+    # gathering/awaiting_ajay/planned have no tick writer; a leftover or hand-set row must still surface (backlog#2288).
     sql="SELECT COUNT(*) AS n FROM ibl_bug_reports
  WHERE (
         (status = 'queued'
              AND updated_at < NOW() - INTERVAL 2 HOUR)
-     OR (status IN ('awaiting_info')
+     OR (status IN ('awaiting_info','gathering','awaiting_ajay','planned')
              AND updated_at < NOW() - INTERVAL 72 HOUR)
      OR (status = 'pr_open'
              AND updated_at < NOW() - INTERVAL 48 HOUR)

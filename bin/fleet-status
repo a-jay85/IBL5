@@ -1046,6 +1046,7 @@ automouse_oneshot_next() {
         case "$label" in com.ibl5.automouse-oneshot-*) ;; *) continue ;; esac
         epoch="${label#com.ibl5.automouse-oneshot-}"
         case "$epoch" in ''|*[!0-9]*) continue ;; esac
+        epoch=$((10#$epoch))
         [ "$epoch" -gt "$now" ] || continue
         if [ -z "$min" ] || [ "$epoch" -lt "$min" ]; then min="$epoch"; fi
     done < <(awk '{print $3}' <<< "$listing")
@@ -1073,6 +1074,7 @@ automouse_run_end() {
     local max now log pid el end=0
     max="$(sed -n 's/^MAX_ELAPSED=\([0-9][0-9]*\).*/\1/p' "$SCRIPT_DIR/automouse/run" 2>/dev/null)"
     case "$max" in ''|*[!0-9]*) return 0 ;; esac
+    max=$((10#$max))
     now="$(date +%s)"
     for log in "$AUTOMOUSE_DIR"/logs/????-??-??-*.log; do
         [ -f "$log" ] || continue
@@ -1521,7 +1523,7 @@ loose_summary() {
     cols="$(tput cols 2>/dev/null)"
     case "$cols" in ''|*[!0-9]*) cols="${COLUMNS:-120}" ;; esac
     case "$cols" in ''|*[!0-9]*) cols=120 ;; esac
-    cols=$(( cols - 7 ))
+    cols=$(( 10#$cols - 7 ))
     [ "$cols" -lt 20 ] && cols=20
     [ "${#what}" -gt "$cols" ] && what="${what:0:$(( cols - 1 ))}…"
     printf '%s' "$what"
@@ -1648,6 +1650,7 @@ render_scheduled() {
             automouse-oneshot-*)
                 epoch="${suffix#automouse-oneshot-}"
                 case "$epoch" in ''|*[!0-9]*) continue ;; esac
+                epoch=$((10#$epoch))
                 [ "$epoch" -gt "$now" ] || continue
                 rows="$rows$epoch	automouse one-shot	bin/automouse/run
 "
@@ -1718,14 +1721,14 @@ paused_resume_text() {
     if [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null; then
         printf '%sresuming now (pid %s)%s' "$GRN" "$rpid" "$R"; return 0
     fi
-    case "$resets" in ''|*[!0-9]*) ;; *) est=$(( resets + 60 )) ;; esac
+    case "$resets" in ''|*[!0-9]*) ;; *) est=$(( 10#$resets + 60 )) ;; esac
     case "$window" in
         seven_day) when='weekly reset' ;;
         *)         when='reset' ;;
     esac
     if [ "$reason" = limit-hit ] && [ -n "$est" ]; then
         case "$paused_at" in ''|*[!0-9]*) ;; *)
-            [ $(( paused_at + 600 )) -gt "$est" ] && est=$(( paused_at + 600 )) ;;
+            [ $(( 10#$paused_at + 600 )) -gt "$est" ] && est=$(( 10#$paused_at + 600 )) ;;
         esac
     fi
     if [ -z "$est" ]; then
@@ -1780,7 +1783,7 @@ render_paused() {
         [ -z "$label" ] && [ -n "$cwd" ] && label="$(basename "$cwd")"
         [ -z "$label" ] && label="${sid%%-*}"
         age='?'
-        case "$paused_at" in ''|*[!0-9]*) ;; *) age="$(human_age $(( now - paused_at )))" ;; esac
+        case "$paused_at" in ''|*[!0-9]*) ;; *) age="$(human_age $(( now - 10#$paused_at )))" ;; esac
         count=$(( count + 1 ))
         printf '  %s‖%s %-14s %-40s paused %s ago%s\n' \
             "$DIM" "$R" "$runner" "$(clip_field "$label" 40)" "$age" \

@@ -40,7 +40,8 @@
 #   4. BLOCKED-CHECK          a required Tests/E2E check is failing/pending/
 #                             cancelled/absent, or body declares an expected-red
 #                             (a REVIEW-WAIT:/REVIEW-HOLD: description names the
-#                             review seat in the action)
+#                             review seat in the action; a REVIEW-HOLD: read
+#                             failure asks for a settle re-run instead)
 #   5. HELD                   Manual-Testing real rows, golden touched, a
 #                             belt-and-suspenders body hold marker, a gate
 #                             backtest hold, a merge-danger line that is
@@ -1108,6 +1109,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     # REVIEW-HOLD:). Read only when it is the sole non-green CI context and the
     # body declares no expected red. A hotfix PR is exempt from the brake; a stale
     # brake status on one stays BLOCKED-CHECK, where a re-run re-settles it.
+    # review_gate() in bin/settle-pr-status also uses REVIEW-HOLD: for its own
+    # failed reads. Nobody reviews those, so they are matched first, whole.
     if [ "$agg_state" = "pending" ] && [ "$others_red" = "0" ] && [ "$expected_red" = "0" ]; then
         agg_desc="$(jq -r --arg c "$PR_ARMABLE_AGGREGATOR_CONTEXT" \
             'first(.[] | select(.name == $c) | (.description // "")) // ""' <<< "$LATEST" 2>/dev/null || true)"
@@ -1118,6 +1121,12 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                     brake_desc="$agg_desc"
                 fi ;;
             "REVIEW-WAIT: "*) review_note="wait for /pr-review (REVIEW-WAIT)" ;;
+            "REVIEW-HOLD: PR number unknown" \
+                | "REVIEW-HOLD: PR unreadable" \
+                | "REVIEW-HOLD: head tree unreadable" \
+                | "REVIEW-HOLD: review marker unreadable" \
+                | "REVIEW-HOLD: review verdict unreadable")
+                review_note="re-run settle (REVIEW-HOLD read failed)" ;;
             "REVIEW-HOLD: "*) review_note="human review (REVIEW-HOLD)" ;;
         esac
     fi

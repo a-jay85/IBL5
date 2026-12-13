@@ -476,12 +476,12 @@ d="$(fresh_actions)"; put_nd "$d" false lead
 fi  # unfiltered
 
 # ---------------------------------------------------------------------------
-# promote-to-production invariants (P1-P12) — 42 cases
+# promote-to-production invariants (P1-P12) — 43 cases
 # ---------------------------------------------------------------------------
 
 # Permanent fixtures reused across promote-to-production cases
 CLEAN_PROMOTE="$TMP/promote-clean"
-printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \\\nGATING_WORKFLOWS="${GATING_WORKFLOWS:-Tests and Analysis,E2E Tests,PR meta checks}" \\\nGATING_RANGE_BASE="$PROD_SHA" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
+printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \\\nGATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \\\nGATING_RANGE_BASE="$PROD_SHA" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
 chmod +x "$CLEAN_PROMOTE"
 FORCE_PROMOTE="$TMP/promote-force"
 printf '#!/bin/bash\ngit push --force origin production\n' > "$FORCE_PROMOTE"
@@ -518,6 +518,14 @@ P12_PROMOTE="$TMP/promote-p12-short"
 sed -E 's/Tests and Analysis,E2E Tests,PR meta checks/Tests and Analysis,PR meta checks/' "$CLEAN_PROMOTE" > "$P12_PROMOTE.new" && mv "$P12_PROMOTE.new" "$P12_PROMOTE"
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$P12_PROMOTE" >/dev/null 2>&1
 expect "pp-p12-short-gating-list" 1 $?
+
+# pp-p12-env-read: promoter keeps the hardcoded list but also reads GATING_WORKFLOWS
+# from the environment → exit 1 (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+P12_PROMOTE="$TMP/promote-p12-env-read"
+awk '{print} /^GATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks"/{print "GATING_WORKFLOWS=\"${GATING_WORKFLOWS:-Tests and Analysis,E2E Tests,PR meta checks}\" \\"}' "$CLEAN_PROMOTE" > "$P12_PROMOTE.new" && mv "$P12_PROMOTE.new" "$P12_PROMOTE"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$P12_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-env-read" 1 $?
 
 # pp-p12-workflow-override: workflow env sets GATING_WORKFLOWS → exit 1 (P12)
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good

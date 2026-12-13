@@ -148,6 +148,12 @@ order.
 
 ## Step 5: Write and fire the prompts
 
+Before writing any prompt, empty the folder so an earlier round is not fired again:
+
+```bash
+rm -rf /tmp/reset-ready/prompts && mkdir -p /tmp/reset-ready/prompts
+```
+
 Each pick gets one prompt file in `$D/prompts/<slug>.md`, in the `/plan-prompt` format
 from `.claude/skills/plan-prompt/SKILL.md` Steps 3 and 4. The first line is
 `/plan <one sentence>`. The sections follow in this order:
@@ -159,7 +165,8 @@ from `.claude/skills/plan-prompt/SKILL.md` Steps 3 and 4. The first line is
 - `## Blocking questions to resolve inside the plan`
 - `## Verification`
 - `## Step 3 architect tier`, holding a `Step 3 MUST route to <def>` directive
-- `## Sequencing`, naming the slug and base `master`
+- `## Sequencing`, holding ``Branch slug: `<slug>`. Base `master`.`` (`bin/plan-dup-check`
+  only reads a slug that follows the words `branch slug`)
 
 Pick the tier, then check it against the hint. It reads the task line as `--desc` and the whole prompt file as `--brief`, the way `bin/plan-now` does for its tier check, and makes one paid Opus judge call per prompt in the loop below:
 

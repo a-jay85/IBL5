@@ -113,6 +113,9 @@ def _comment_lines(text: str) -> list[str]:
     return re.findall(r"<!--.*?(?:-->|\Z)", text or "", re.S)
 
 
+PLAN_CHECKS_REFUSAL = "plan-checks block change"
+
+
 def judge_proposal(current: str, proposed: str | None, *,
                    signature=str.strip) -> BodyVerdict:
     """Decide whether the harness may apply an agent-proposed PR body. A proposal that
@@ -132,7 +135,7 @@ def judge_proposal(current: str, proposed: str | None, *,
         return BodyVerdict("refuse", "outcome line change")
     if _plan_checks_view(proposed) != _plan_checks_view(current):
         # The Plan checks job runs the rows it decodes from this block.
-        return BodyVerdict("refuse", "plan-checks block change")
+        return BodyVerdict("refuse", PLAN_CHECKS_REFUSAL)
     manual = "## Manual Testing change"
     if len(_MANUAL_HEADING.findall(proposed)) != len(_MANUAL_HEADING.findall(current)):
         return BodyVerdict("refuse", manual)

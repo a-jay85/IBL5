@@ -97,6 +97,12 @@ def test_quoted_manual_testing_is_not_a_window():
     assert v(_QUOTED_MANUAL) == ("UNKNOWN", "")
 
 
+def test_h3_manual_testing_github_hides_is_not_a_window():
+    # GitHub drops a `<?...?>` block, so no "Manual Testing" text reaches the HTML. Only an
+    # h1/h2 raw line means a lost heading; a hidden h3 is no section.
+    assert v("Hello\n\n<?x\n### Manual Testing\n- [ ] **R** x\n?>\n") == ("UNKNOWN", "")
+
+
 @pytest.mark.parametrize("body", _NESTED_TICKED)
 def test_nested_ticked_row_not_counted(body):
     assert v(body) == ("HELD", "no-rows")
@@ -112,6 +118,11 @@ def test_manual_testing_notes_heading_opens_window():
 
 def test_second_manual_testing_window_counts():
     assert v(_SECOND_WINDOW) == ("HELD", "unchecked")
+
+
+def test_second_manual_testing_window_counts_ticked_rows():
+    body = "## Manual Testing\n\nTBD\n\n## Notes\n\nx\n\n## Manual Testing\n\n- [x] **R1** done\n"
+    assert v(body) == ("CLEARED", "")
 
 
 # --- accepted gate weakening -------------------------------------------------------
@@ -373,6 +384,24 @@ def test_open_step_on_continuation_line_holds():
 def test_open_looking_box_text_holds(row):
     body = f"## Manual Testing\n\n- [x] **Row 1** ran it\n{row}\n"
     assert v(body) == ("HELD", "unchecked")
+
+
+@pytest.mark.parametrize("closer", ["Remaining\n---", "Remaining\n===", "# rerun", "<h2>Remaining</h2>"],
+                         ids=["setext-h2", "setext-h1", "h1", "raw-h2"])
+@pytest.mark.parametrize("row", ["- [ ] **R2** todo", "- [  ] **R2** todo"], ids=["box", "box-text"])
+def test_open_box_after_a_new_heading_still_holds(closer, row):
+    body = f"## Manual Testing\n\n- [x] **R1** done\n\n{closer}\n\n{row}\n"
+    assert v(body) == ("HELD", "unchecked")
+
+
+def test_ticked_box_after_a_new_heading_does_not_hold():
+    body = "## Manual Testing\n\n- [x] **R1** done\n\n## Notes\n\n- [x] shipped\n"
+    assert v(body) == ("CLEARED", "")
+
+
+def test_open_box_before_the_section_does_not_hold():
+    body = "## Plan\n\n- [ ] later\n\n## Manual Testing\n\n- [x] **R1** done\n"
+    assert v(body) == ("CLEARED", "")
 
 
 def test_empty_brackets_in_prose_are_not_a_box():

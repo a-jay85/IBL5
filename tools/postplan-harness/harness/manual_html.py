@@ -105,6 +105,9 @@ class _Reader(HTMLParser):
         self.key: list[str] = []
         self.section_found = False
         self.open_boxes = 0
+        # Open boxes after a top-level h1/h2 ended the window. A new heading inside the
+        # section must not hide a step a person still has to do, so these hold too.
+        self.open_after = 0
         self.ticked_rows = 0
         self.boxes = 0
         self.paragraphs: list[str] = []
@@ -136,6 +139,9 @@ class _Reader(HTMLParser):
                 self._await_strong = self._top_level_item()
             else:
                 self.open_boxes += 1  # checkbox
+        elif self.section_found and not self._window and tag == "input" \
+                and attr.get("type") == "checkbox" and "checked" not in attr:
+            self.open_after += 1
         elif self._await_strong:
             if tag == "strong":
                 self.ticked_rows += 1
@@ -189,6 +195,8 @@ class _Reader(HTMLParser):
         if self._heading_tag:
             self._heading_text += data
         if not self._window:
+            if self.section_found and not self._literal:
+                self.open_after += self._open_text(data)
             return
         self.text.append(data)
         self.key.append(data)
@@ -203,6 +211,11 @@ class _Reader(HTMLParser):
             if data.strip():
                 self._li_pending = self._line_start = self._await_strong = False
             return
+        self.open_boxes += self._open_text(data)
+
+    def _open_text(self, data) -> int:
+        """How many rendered lines in `data` read as an open step."""
+        found = 0
         for i, line in enumerate(data.split("\n")):
             if i:
                 self._line_start = True
@@ -210,11 +223,12 @@ class _Reader(HTMLParser):
                 continue
             if ((self._line_start or self._li_pending) and _OPEN_TEXT_RE.match(line)) \
                     or _OPEN_MIDLINE_RE.search(line):
-                self.open_boxes += 1
+                found += 1
             self._line_start = False
         if data.strip():
             self._li_pending = False
             self._await_strong = False
+        return found
 
 
 @dataclass(frozen=True)
@@ -229,11 +243,13 @@ class ManualInputs:
     # Section text with each box's state and each link target in place, so a moved tick
     # or a changed link changes the key.
     key_text: str = ""
+    # Open boxes later in the body, after a top-level h1/h2 ended the section.
+    open_after: int = 0
 
     @property
     def section_key(self) -> tuple:
         return (self.section_found, self.open_boxes, self.ticked_rows, self.sentinel, self.section_text,
-                self.key_text)
+                self.key_text, self.open_after)
 
 
 def _gh_argv() -> list[str]:
@@ -363,7 +379,7 @@ def inputs_for(body: str, html: Optional[str] = None) -> ManualInputs:
     return ManualInputs(render_ok=not lost, section_found=r.section_found, open_boxes=r.open_boxes,
                         ticked_rows=r.ticked_rows, sentinel=sentinel,
                         section_text=" ".join("".join(r.text).split()), boxes=r.boxes,
-                        key_text=" ".join("".join(r.key).split()))
+                        key_text=" ".join("".join(r.key).split()), open_after=r.open_after)
 
 
 def verdict(inp: ManualInputs, changed_files: Optional[Sequence[str]] = None) -> tuple[str, str]:
@@ -372,7 +388,7 @@ def verdict(inp: ManualInputs, changed_files: Optional[Sequence[str]] = None) ->
         return ("HELD", "render-failed")
     if not inp.section_found:
         return ("UNKNOWN", "")
-    if inp.open_boxes:
+    if inp.open_boxes or inp.open_after:
         return ("HELD", "unchecked")
     if inp.ticked_rows:
         return ("CLEARED", "")

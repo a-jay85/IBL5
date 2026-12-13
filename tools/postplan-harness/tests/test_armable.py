@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.adapters.gitad import LiveGit
+from harness import manual_html
 from harness.armable import (ArmInputs, SENTINEL_RE, dep_numbers, evaluate, ui_hold,
                              manual_testing_clearance, all_rows_ticked,
                              manual_testing_verdict)
@@ -749,7 +750,11 @@ def test_window_edges_hold(body):
 def test_plain_heading_after_fence_still_closes_window():
     body = ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n"
             "## Notes\n\n- [ ] later idea\n")
-    assert manual_testing_verdict(body) == "CLEARED"
+    inp = manual_html.inputs_for(body)
+    assert "later idea" not in inp.section_text
+    # An open box after the window still holds: a heading cannot tell "Notes" from "Remaining".
+    assert inp.open_boxes == 0 and inp.open_after == 1
+    assert manual_testing_verdict(body) == "HELD"
 
 
 @pytest.mark.parametrize("body,files", _PARITY_CORPUS, ids=range(len(_PARITY_CORPUS)))

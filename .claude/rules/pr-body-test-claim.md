@@ -36,7 +36,7 @@ query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo)
 pullRequest(number:$pr){userContentEdits(first:100){nodes{editedAt editor{login} diff}}}}}'
 ```
 
-Each node's `diff` shows the body change and `editedAt` shows when. The `editor.login` field cannot tell a bot tick from an owner tick: the harness edits the body under the owner's account, so every edit shows `a-jay85`. To find the harness's ticks, match `editedAt` against the `phase6.7: rows=N ticked=N` line in that run's log, `/tmp/post-plan-now-<slug>-<timestamp>.log`. An edit with no matching run is an owner tick.
+Each node's `diff` shows the body change and `editedAt` shows when. The `editor.login` field cannot tell a bot tick from an owner tick: the harness edits the body under the owner's account, so every edit shows `a-jay85`. To find the harness's ticks, match `editedAt` against the `phase6.7: rows=N ticked=N` line in that run's audit log, `tools/postplan-harness/out/live-<slug>-<YYYYMMDD-HHMMSS>-<pid>/audit.log` in the main checkout. That line carries only a local `[HH:MM:SS]` time, so take the date from the run folder's name, which is local time too. `editedAt` is UTC, so convert it to local time before you compare. An edit with no matching run is an owner tick.
 
 ## What triggered this rule
 

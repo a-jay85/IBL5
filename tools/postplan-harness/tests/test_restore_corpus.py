@@ -92,7 +92,12 @@ def test_untouched_body_is_a_noop_for_old_and_new(number, body):
 def test_gate_window_and_verdict_unchanged_by_append(number, body, shape):
     new, _ = restore_manual_testing_section(body + SHAPES[shape], body)
     assert _manual_section(new) == _manual_section(body)
-    assert manual_testing_clearance(new) == manual_testing_clearance(body)
+    before, after = manual_testing_clearance(body), manual_testing_clearance(new)
+    if shape == "unticked-row":
+        # An open box appended after the section may only make the verdict stricter.
+        assert after in (before, "HELD")
+    else:
+        assert after == before
     b = _manual_testing_span(body)
     r = _manual_testing_span(new)
     assert new[r[0]:r[1]].rstrip("\n") == body[b[0]:b[1]].rstrip("\n")

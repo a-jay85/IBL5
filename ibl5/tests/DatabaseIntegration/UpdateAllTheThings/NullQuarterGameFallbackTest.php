@@ -208,6 +208,72 @@ final class NullQuarterGameFallbackTest extends DatabaseTestCase
         );
     }
 
+    public function testHeatWinLossViewIgnoresCalcPointsWhenQuartersExist(): void
+    {
+        [$v, $h] = $this->realTeams(2);
+        $this->assertTripleEmpty(self::HEAT_DATE, $v, $h);
+
+        $nameV = $this->teamName($v);
+        $nameH = $this->teamName($h);
+
+        $beforeV = $this->heatWinLoss(self::HEAT_YEAR, $nameV);
+        $beforeH = $this->heatWinLoss(self::HEAT_YEAR, $nameH);
+
+        $this->insertRealQuarterGameWithMisleadingCalcPoints(self::HEAT_DATE, 2, $v, $h);
+
+        $afterV = $this->heatWinLoss(self::HEAT_YEAR, $nameV);
+        $afterH = $this->heatWinLoss(self::HEAT_YEAR, $nameH);
+
+        self::assertSame(1, $afterH['wins'] - $beforeH['wins'], 'home HEAT view wins delta');
+        self::assertSame(0, $afterH['losses'] - $beforeH['losses'], 'home HEAT view losses delta');
+        self::assertSame(0, $afterV['wins'] - $beforeV['wins'], 'visitor HEAT view wins delta');
+        self::assertSame(1, $afterV['losses'] - $beforeV['losses'], 'visitor HEAT view losses delta');
+    }
+
+    public function testHeatWinLossViewCountsNullQuarterHomeWin(): void
+    {
+        [$v, $h] = $this->realTeams(2);
+        $this->assertTripleEmpty(self::HEAT_DATE, $v, $h);
+
+        $nameV = $this->teamName($v);
+        $nameH = $this->teamName($h);
+
+        $beforeV = $this->heatWinLoss(self::HEAT_YEAR, $nameV);
+        $beforeH = $this->heatWinLoss(self::HEAT_YEAR, $nameH);
+
+        $this->insertNullQuarterGamePair(self::HEAT_DATE, 3, $v, $h, 45, 55);
+
+        $afterV = $this->heatWinLoss(self::HEAT_YEAR, $nameV);
+        $afterH = $this->heatWinLoss(self::HEAT_YEAR, $nameH);
+
+        self::assertSame(1, $afterH['wins'] - $beforeH['wins'], 'home HEAT view wins delta');
+        self::assertSame(0, $afterH['losses'] - $beforeH['losses'], 'home HEAT view losses delta');
+        self::assertSame(0, $afterV['wins'] - $beforeV['wins'], 'visitor HEAT view wins delta');
+        self::assertSame(1, $afterV['losses'] - $beforeV['losses'], 'visitor HEAT view losses delta');
+    }
+
+    public function testHeatWinLossViewCountsNullQuarterVisitorWin(): void
+    {
+        [$v, $h] = $this->realTeams(2);
+        $this->assertTripleEmpty(self::HEAT_DATE, $v, $h);
+
+        $nameV = $this->teamName($v);
+        $nameH = $this->teamName($h);
+
+        $beforeV = $this->heatWinLoss(self::HEAT_YEAR, $nameV);
+        $beforeH = $this->heatWinLoss(self::HEAT_YEAR, $nameH);
+
+        $this->insertNullQuarterGamePair(self::HEAT_DATE, 4, $v, $h, 55, 45);
+
+        $afterV = $this->heatWinLoss(self::HEAT_YEAR, $nameV);
+        $afterH = $this->heatWinLoss(self::HEAT_YEAR, $nameH);
+
+        self::assertSame(1, $afterV['wins'] - $beforeV['wins'], 'visitor HEAT view wins delta');
+        self::assertSame(0, $afterV['losses'] - $beforeV['losses'], 'visitor HEAT view losses delta');
+        self::assertSame(0, $afterH['wins'] - $beforeH['wins'], 'home HEAT view wins delta');
+        self::assertSame(1, $afterH['losses'] - $beforeH['losses'], 'home HEAT view losses delta');
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
@@ -226,6 +292,33 @@ final class NullQuarterGameFallbackTest extends DatabaseTestCase
             'home' => ['wins' => $home['wins'], 'losses' => $home['losses']],
             'visitor' => ['wins' => $visitor['wins'], 'losses' => $visitor['losses']],
         ];
+    }
+
+    /**
+     * @return array{wins: int, losses: int}
+     */
+    private function heatWinLoss(int $year, string $teamName): array
+    {
+        $stmt = $this->db->prepare(
+            'SELECT wins, losses FROM `ibl_heat_win_loss` WHERE `year` = ? AND currentname = ?'
+        );
+        self::assertNotFalse($stmt, 'Failed to prepare view query: ' . $this->db->error);
+        $stmt->bind_param('is', $year, $teamName);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+
+        if ($row === null) {
+            return ['wins' => 0, 'losses' => 0];
+        }
+
+        $wins = $row['wins'];
+        $losses = $row['losses'];
+        self::assertTrue(is_numeric($wins) && is_numeric($losses));
+
+        return ['wins' => (int) $wins, 'losses' => (int) $losses];
     }
 
     /**

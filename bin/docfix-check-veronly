@@ -275,6 +275,13 @@ fi
 # with zero rows.
 ROW_COUNT=0
 NAME_STATUS_HOLD=""
+# Read the -z name-status once, under a checked status, so a failed git diff
+# holds instead of feeding the loops an empty (or cut-short) list.
+NAME_STATUS_ROWS=""
+if ! NAME_STATUS_ROWS="$(git diff -z "$BASE" --name-status | git_name_status_z_to_tsv)"; then
+    echo "docfix-check-veronly: HOLD — git diff --name-status against $BASE failed"
+    exit 1
+fi
 
 while IFS=$'\t' read -r status path; do
     ROW_COUNT=$(( ROW_COUNT + 1 ))
@@ -286,7 +293,7 @@ while IFS=$'\t' read -r status path; do
         NAME_STATUS_HOLD="path outside docfix allowlist: '$path'"
         break
     fi
-done < <(git diff -z "$BASE" --name-status | git_name_status_z_to_tsv)
+done < <([ -z "$NAME_STATUS_ROWS" ] || printf '%s\n' "$NAME_STATUS_ROWS")
 
 if [ -n "$NAME_STATUS_HOLD" ]; then
     echo "docfix-check-veronly: HOLD — $NAME_STATUS_HOLD"
@@ -374,7 +381,7 @@ while IFS=$'\t' read -r _status path; do
         exit 1
     fi
 
-done < <(git diff -z "$BASE" --name-status | git_name_status_z_to_tsv)
+done < <([ -z "$NAME_STATUS_ROWS" ] || printf '%s\n' "$NAME_STATUS_ROWS")
 
 # --- Step 2.6: Arm the plan (PASS branch only) --------------------------------
 # Predicate passed.  Mutate the plan file atomically via a mktemp sibling + mv.

@@ -99,7 +99,7 @@ newest_dirty_mtime() {
         [ -f "$wt_path/$f" ] || continue
         mtime="$(file_mtime "$wt_path/$f")"
         [ -n "$mtime" ] && [ "$mtime" -gt "$newest" ] && newest="$mtime"
-    done < <(git -C "$wt_path" diff -z --name-only 2>/dev/null; git -C "$wt_path" diff -z --cached --name-only 2>/dev/null)
+    done < <(git -C "$wt_path" diff -z --name-only 2>/dev/null; git -C "$wt_path" diff -z --cached --name-only 2>/dev/null)  # exit-ok: best-effort mtime scan, a failed git read only lowers the newest time
 
     # Untracked files
     while IFS= read -r -d '' f; do
@@ -107,7 +107,7 @@ newest_dirty_mtime() {
         [ -f "$wt_path/$f" ] || continue
         mtime="$(file_mtime "$wt_path/$f")"
         [ -n "$mtime" ] && [ "$mtime" -gt "$newest" ] && newest="$mtime"
-    done < <(git -C "$wt_path" ls-files -z --others --exclude-standard 2>/dev/null)  # read with -d ''
+    done < <(git -C "$wt_path" ls-files -z --others --exclude-standard 2>/dev/null)  # exit-ok: best-effort mtime scan, a failed git read only lowers the newest time
 
     echo "$newest"
 }

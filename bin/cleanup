@@ -303,7 +303,7 @@ check_worktree() {
         # anyway, so the only safe action is to leave it.
         if has_untracked_files "$wt_path"; then
             local untracked non_agent
-            untracked=$(set -o pipefail; git -C "$wt_path" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n')
+            untracked=$(set -o pipefail; git -C "$wt_path" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n') || untracked='(git ls-files failed)'  # fail closed: unreadable list keeps the worktree
             non_agent=$(printf '%s\n' "$untracked" | grep -v '^$' \
                         | grep -vE '(^|/)AGENT_OUTPUT\..*\.md$' || true)
             if [ -n "$non_agent" ]; then

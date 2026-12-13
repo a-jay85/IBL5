@@ -367,6 +367,23 @@ want "contract-judge: runner fills placeholder" "$RUNNER_SRC" '\{\{PROBLEM_FILE\
 assert_eq "contract-judge: line 1 unchanged" \
     "$(sed -n 1p "$SCRIPT_DIR/automouse/prompt-judge")" "AUTOMOUSE_JUDGE_PROMPT v1"
 
+# A broken-task hold belongs to the owner: the skip fixer never takes it.
+eval "$(awk '/^skip_report_is_owner_hold\(\) \{/ { c = 1 } c { print } c && /^\}/ { exit }' "$RUNNER")"
+OH_DIR="$(mktemp -d)"
+owner_hold_rc() { local rc=0; skip_report_is_owner_hold "$1" || rc=$?; echo "$rc"; }
+printf '# Skipped\nautomouse-hold: task-report\n' > "$OH_DIR/hold.md"
+printf 'automouse-hold: task-report-x\n' > "$OH_DIR/suffix.md"
+printf '  automouse-hold: task-report\n' > "$OH_DIR/indent.md"
+printf 'see automouse-hold: task-report\n' > "$OH_DIR/prefix.md"
+assert_eq "owner-hold: exact marker line"      "$(owner_hold_rc "$OH_DIR/hold.md")"    "0"
+assert_eq "owner-hold: suffixed near-miss"     "$(owner_hold_rc "$OH_DIR/suffix.md")"  "1"
+assert_eq "owner-hold: indented near-miss"     "$(owner_hold_rc "$OH_DIR/indent.md")"  "1"
+assert_eq "owner-hold: prefixed near-miss"     "$(owner_hold_rc "$OH_DIR/prefix.md")"  "1"
+assert_eq "owner-hold: missing file"           "$(owner_hold_rc "$OH_DIR/absent.md")"  "1"
+rm -rf "$OH_DIR"
+LAUNCH_SRC="$(awk '/^launch_skip_fixers\(\) \{/ { c = 1 } c { print } c && /^\}/ { exit }' "$RUNNER")"
+want "contract-owner-hold: launcher checks it" "$LAUNCH_SRC" 'skip_report_is_owner_hold'
+
 if [ "$EB_ONLY" = pure ]; then h_done; fi
 
 # ── Section 2: run-loop wt-fail cases (macOS-only — requires caffeinate) ─────

@@ -914,6 +914,12 @@ send_skip_errors() {
 }
 # End skip-error sender.
 
+# skip_report_is_owner_hold <report>: 0 when a skipped report carries the exact
+# task-hold marker line (problem_hold_marker), so no skip fixer touches it.
+skip_report_is_owner_hold() {
+    [ -f "$1" ] && grep -qxF 'automouse-hold: task-report' "$1"
+}
+
 # Skip-fixer launcher: hands each plan this run moved to skipped/ to one detached fixer.
 launch_skip_fixers() {
     SKIP_FIXER_OWNED=0
@@ -950,6 +956,7 @@ launch_skip_fixers() {
             echo "skip-fixer: $slug has more than one fresh report; the run-end post keeps it." >> "$log"
             continue
         fi
+        if skip_report_is_owner_hold "$fresh"; then continue; fi   # owner hold: broken-task report
         attempts=0
         for c in "$fx/launched/$slug".*; do
             [[ "${c#"$fx/launched/$slug."}" =~ ^[0-9]+$ ]] || continue

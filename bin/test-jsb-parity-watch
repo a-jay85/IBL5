@@ -1676,7 +1676,7 @@ PORT_TEST=TestTracePinnedRow
 # worktree on branch jsb-parity-integration, and fake claude/go/make/gofmt on PATH.
 port_sandbox() {
     S="$T/$1"
-    mkdir -p "$S/root/bin" "$S/stub" "$S/fix" "$S/home"
+    mkdir -p "$S/root/bin" "$S/stub" "$S/fix" "$S/home" "$S/tmp"
     cp "$REPO/bin/jsb-port-local" "$S/root/bin/jsb-port-local"
     ln -s "$REPO/bin/lib" "$S/root/bin/lib"
     printf '#!/bin/sh\necho "$*" >> "$JSB_STUB_DIR/dm.log"\n' > "$S/root/bin/discord-dm"
@@ -1693,6 +1693,10 @@ port_sandbox() {
 #!/bin/sh
 echo "claude called" >> "$JSB_STUB_DIR/calls.log"
 echo "cache5m=${FORCE_PROMPT_CACHING_5M:-}" >> "$JSB_STUB_DIR/calls.log"
+printf '%s\n' "$2" > "$JSB_STUB_DIR/prompt.txt"
+f=$(printf '%s\n' "$2" | sed -n 's/^Missing capture fields file: //p')
+echo "missing-file=$f" >> "$JSB_STUB_DIR/calls.log"
+case "$f" in /*) [ -e "$JSB_STUB_DIR/fix/missing-fields" ] && cp "$JSB_STUB_DIR/fix/missing-fields" "$f" ;; esac
 [ -e "$JSB_STUB_DIR/fix/claude-nocommit" ] && exit 0
 echo ported > engine/pinned_test.go
 git add -A
@@ -1726,7 +1730,7 @@ STUB
 # run_port <args...>: run the scratch runner; the exit code lands in $S/rc.
 run_port() {
     local rc
-    env HOME="$S/home" PATH="$S/stub:$PATH" JSB_STUB_DIR="$S" \
+    env HOME="$S/home" PATH="$S/stub:$PATH" JSB_STUB_DIR="$S" TMPDIR="${PORT_TMPDIR-$S/tmp}" \
         "$S/root/bin/jsb-port-local" "$@" > "$S/out" 2> "$S/err"
     rc=$?
     printf '%s\n' "$rc" > "$S/rc"
@@ -1858,6 +1862,100 @@ case_port_local_refuses_wrong_branch_or_dirty_tree() {
     run_port_full
     rc_is "dirty tree: exit 4" 4
     h_absent "no claude call on refusal" "$S/calls.log"
+}
+
+case_port_local_missing_fields_on_failed_result() {
+    local R f
+    port_sandbox port_mf_fail
+    R="$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json"
+    : > "$S/fix/claude-nocommit"
+    printf '%s\n' 'league.pf48' '  court.home_pids  ' 'league.pf48' 'in.team.ratings' 'out.box.pts' \
+        'in' 'not a path' 'bad-key' 'league..pf48' '.league' > "$S/fix/missing-fields"
+    run_port_full
+    rc_is "runner exits 1" 1
+    h_eq "result status failed" failed "$(jq -r .status "$R")"
+    h_eq "result reason" "no commit made" "$(jq -r .reason "$R")"
+    h_eq "list is sanitized" '["league.pf48","court.home_pids","team.ratings","box.pts"]' "$(jq -c .missing_capture_fields "$R")"
+    f=$(sed -n 's/^missing-file=//p' "$S/calls.log")
+    h_absent "side file removed at exit" "$f"
+    h_eq "TMPDIR left empty" "" "$(ls -A "$S/tmp")"
+    h_eq "tree is clean" "" "$(git -C "$S/wt" status --porcelain)"
+}
+
+case_port_local_missing_fields_on_ok_result() {
+    local R f
+    port_sandbox port_mf_ok
+    R="$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json"
+    printf '%s\n' 'league.pf48' > "$S/fix/missing-fields"
+    run_port_full
+    rc_is "runner exits 0" 0
+    h_eq "result status ok" ok "$(jq -r .status "$R")"
+    h_eq "ok result carries the list" '["league.pf48"]' "$(jq -c .missing_capture_fields "$R")"
+    h_eq "TMPDIR left empty on ok" "" "$(ls -A "$S/tmp")"
+    f=$(sed -n 's/^missing-file=//p' "$S/calls.log")
+    h_absent "side file removed at exit on ok" "$f"
+}
+
+case_port_local_missing_fields_absent_or_garbled_is_empty() {
+    local R
+    port_sandbox port_mf_absent
+    R="$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json"
+    run_port_full
+    h_eq "absent file gives []" '[]' "$(jq -c .missing_capture_fields "$R")"
+    port_sandbox port_mf_garbled
+    R="$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json"
+    printf '%s\n' '!!!' 'not a path' 'in.' > "$S/fix/missing-fields"
+    run_port_full
+    h_eq "garbled file gives []" '[]' "$(jq -c .missing_capture_fields "$R")"
+    # Control: widen the key-path filter in the scratch copy to select(test(".")). The same
+    # garbled lines then get through, so the [] above comes from that filter.
+    port_sandbox port_mf_widened
+    R="$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json"
+    sed 's/select(test("^[^"]*"))/select(test("."))/' "$REPO/bin/jsb-port-local" > "$S/root/bin/jsb-port-local"
+    printf '%s\n' '!!!' 'not a path' 'in.' > "$S/fix/missing-fields"
+    run_port_full
+    h_eq "widened filter lets the garbled lines through" '["!!!","not a path"]' "$(jq -c .missing_capture_fields "$R")"
+}
+
+case_port_local_prompt_names_missing_fields_file() {
+    local f prompt
+    port_sandbox port_mf_prompt
+    run_port_full
+    f=$(sed -n 's/^missing-file=//p' "$S/calls.log")
+    prompt=$(slurp "$S/prompt.txt")
+    h_contains "prompt carries the marker line" "$prompt" "Missing capture fields file: /"
+    h_contains "prompt shows a dotted path example" "$prompt" "league.pf48"
+    h_contains "prompt shows a list-level path example" "$prompt" "court.home_pids"
+    case "$f" in
+        ''|"$S/wt/"*|*.json) h_fail "side file sits outside the worktree and the result glob" "got '$f'" ;;
+        *) h_pass "side file sits outside the worktree and the result glob" ;;
+    esac
+    port_sandbox port_mf_tmpdir_empty
+    PORT_TMPDIR='' run_port_full
+    rc_is "empty TMPDIR still runs" 0
+    f=$(sed -n 's/^missing-file=//p' "$S/calls.log")
+    h_contains "empty TMPDIR falls back to /tmp" "$f" "/tmp/jsb-port-missing."
+    h_absent "side file removed under /tmp" "$f"
+}
+
+case_port_local_missing_fields_keeps_capture_key_paths() {
+    local f want got n
+    port_sandbox port_mf_corpus
+    : > "$S/fix/claude-nocommit"
+    git -C "$REPO" ls-files -z 'engine/*.jsonl' | while IFS= read -r -d '' f; do
+        sed -n '2p' "$REPO/$f" | jq -r '(.in, .out) | select(type == "object")
+            | paths | map(select(type == "string")) | select(length > 0) | join(".")' 2> /dev/null
+    done | sort -u > "$S/fix/missing-fields"
+    n=$(grep -c . "$S/fix/missing-fields")
+    if [ "$n" -eq 0 ]; then
+        h_fail "corpus holds key paths" "no key path read from engine/*.jsonl"
+        return
+    fi
+    run_port_full
+    want=$(cat "$S/fix/missing-fields")
+    got=$(jq -r '.missing_capture_fields[]' "$S/wt/.git/jsb-parity-port-results/$PORT_SLUG.json" | sort -u)
+    h_eq "every capture key path survives the sanitizer ($n paths)" "$want" "$got"
+    printf 'corpus: %s capture key paths, %s kept\n' "$n" "$(printf '%s\n' "$got" | grep -c .)"
 }
 
 # switch_sandbox <name>: scratch IBL5 main checkout with the switch step copied in, fake

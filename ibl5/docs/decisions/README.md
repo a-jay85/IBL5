@@ -1,5 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
+last_verified: 2026-12-12
 last_verified: 2026-12-13
 ---
 
@@ -158,6 +159,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0344](0344-octal-arithmetic-gate.md) | CI gate for octal bash arithmetic | Accepted | `bin/check-octal-arithmetic` fails a script that checks an outside value as digits and uses it in bash arithmetic without forcing base 10; fix with `V=$((10#$V))` or mark the line `# octal-ok: <reason>`. |
 | [0345](0345-raise-lighthouse-score-floors.md) | Raise the Lighthouse score floors to today's scores | Accepted | Performance 0.70 warn, accessibility 0.93 error, best practices 0.90 warn; `LighthouseThresholdsTest` pins `.lighthouserc.json` equal to `LighthouseThresholds`. |
 | [0346](0346-retire-bug-pipeline-ci-autofix.md) | Retire the bug-pipeline CI-failure autofix phase | Accepted | Deletes the dry-run-only CI fixer from bug-pipeline-tick; post-plan's CI-fix step and bin/pr-cycle fix red PRs. |
+| [0349](0349-ci-pr-diff-base-head-parent.md) | CI PR diffs use the merge commit's parent as the base | Accepted | A `pull_request` job diffs from `$(git rev-parse HEAD^1)` and never from `github.event.pull_request.base.sha`; a `bin/` diff from `origin/<base>` narrows with `...` or `merge-base`; `bin/check-two-dot-diff-base` enforces both, with `# two-dot-ok: <reason>` for deliberate uses. |
 
 ## When an ADR is Required
 

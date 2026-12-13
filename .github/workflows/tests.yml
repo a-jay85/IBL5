@@ -345,8 +345,8 @@ jobs:
     - name: Check added PHP classes have a style rule
       if: github.event_name == 'pull_request'
       run: |
-        git fetch --no-tags --depth=1 origin "$GITHUB_BASE_REF"
-        bin/check-missing-style --base=FETCH_HEAD
+        git rev-parse -q --verify 'HEAD^1' >/dev/null || git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+        bin/check-missing-style --base="$(git rev-parse HEAD^1)"
 
   iblbot:
     name: IBLbot Type Check & Unit Tests
@@ -509,8 +509,11 @@ jobs:
     - name: Check baseline drift
       working-directory: ibl5
       env:
-        DRIFT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-      run: php bin/check-baseline-drift --base="$DRIFT_BASE"
+        PUSH_BEFORE: ${{ github.event.before }}
+      run: |
+        DRIFT_BASE="$PUSH_BEFORE"
+        [ "$GITHUB_EVENT_NAME" != pull_request ] || DRIFT_BASE="$(git rev-parse HEAD^1)"
+        php bin/check-baseline-drift --base="$DRIFT_BASE"
 
   shellcheck:
     name: ShellCheck
@@ -874,6 +877,15 @@ jobs:
         run: |
           bin/test-check-lsof-usage
           bin/check-lsof-usage
+      # two-dot-diff-base: CI checks out the PR merge commit, so a diff from the
+      # stored event base lists master's newer files as the PR's (#4249, #4482;
+      # backlog#2269). The harness runs first in the same step, so the gate never
+      # ships unwired.
+      - name: Check PR diffs use HEAD^1, never the stored event base
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-two-dot-diff-base
+          bin/check-two-dot-diff-base
       # seed-id-uniqueness: seed fixtures load with ON DUPLICATE KEY UPDATE, so a
       # reused pid/teamid silently clobbers an earlier row instead of failing
       # (PR #1024). Also catches hand-picked duplicate migration numbers.
@@ -1265,19 +1277,19 @@ jobs:
         if: ${{ !cancelled() }}
         run: bin/check-playwright-pinning
       # Weak Playwright assertions on the lines this PR adds (.claude/rules/playwright-tests.md).
-      # The job checkout is depth 1, so fetch the PR base commit first. Skipped on push:
+      # The job checkout is depth 1, so fetch the merge commit's parent first. Skipped on push:
       # master's full tree holds older hits by design.
       - name: Playwright weak-assertion guard
         if: ${{ !cancelled() }}
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "Not a pull_request event; skipping."
             exit 0
           fi
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git rev-parse -q --verify 'HEAD^1' >/dev/null || git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+          BASE_SHA="$(git rev-parse HEAD^1)"
           bin/check-playwright-weak-assertions --pr --base "$BASE_SHA"
       - name: Test-case conventions gate (begin_case/end_case pairing, bare paths)
         if: ${{ !cancelled() }}

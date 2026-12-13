@@ -445,7 +445,7 @@ For EACH item decide which side is wrong:
   $HR_PLAN. For every plan edit, append to $HR_NOTE one bullet: the item text, what you
   changed in the plan, and why the plan was wrong. Do not delete a matrix row or Critical
   Files entry to make an item disappear unless the note says why the work never needed it.
-Then run: git add -A && bin/lib/plan-matrix-assertions $HR_PLAN <(git diff --cached origin/master)
+Then run: git add -A && git diff --cached \$(git merge-base origin/master HEAD || echo origin/master) > $HR_TMP/cached.diff && bin/lib/plan-matrix-assertions $HR_PLAN $HR_TMP/cached.diff
 It must print no MISSING, MISSING-FILE or UNREALISED-ASSERTION line for these items.
 Run the tests you wrote (bin/test-<x>, pytest under tools/postplan-harness, or phpunit in
 the worktree's Docker per its rules).
@@ -834,7 +834,7 @@ LAST line of the final message."
     fi
     # 5. recheck: the launcher re-derives condition 3 and never trusts the marker.
     git -C "$WT" add -A
-    git -C "$WT" diff --cached origin/master > "$HR_TMP/cached.diff" 2>/dev/null || true
+    git -C "$WT" diff --cached "$(git -C "$WT" merge-base origin/master HEAD 2>/dev/null || echo origin/master)" > "$HR_TMP/cached.diff" 2>/dev/null || true
     HR_MA_RC=0
     HR_MA_OUT="$(MATRIX_ASSERT_ROOT="$WT" "$SELF_ROOT/bin/lib/plan-matrix-assertions" "$HR_PLAN" "$HR_TMP/cached.diff" 2>"$HR_TMP/ma.err")" || HR_MA_RC=$?
     if [ "$HR_MA_RC" != 0 ]; then

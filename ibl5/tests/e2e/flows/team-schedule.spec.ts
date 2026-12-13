@@ -34,8 +34,7 @@ test.describe('Team Schedule — smoke', () => {
   });
 
   test('streak column rendered', async ({ page }) => {
-    const count = await page.locator('.schedule-game__streak').count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => page.locator('.schedule-game__streak').count()).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -180,8 +179,7 @@ test.describe('Team Schedule — unplayed game rows', () => {
     // Unplayed games show the opposing team's season record but NOT the
     // user's cumulative W-L record (since the game hasn't been played).
     const records = first.locator('.schedule-game__record');
-    const recordCount = await records.count();
-    expect(recordCount).toBeLessThanOrEqual(1);
+    await expect.poll(() => records.count()).toBeLessThanOrEqual(1);
   });
 });
 

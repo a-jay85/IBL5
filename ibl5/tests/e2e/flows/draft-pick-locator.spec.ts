@@ -18,9 +18,7 @@ test.describe('Draft Pick Locator flow', () => {
   test('own picks and traded picks are distinguished', async ({ page }) => {
     const ownPicks = page.locator('.draft-pick-own');
     const tradedPicks = page.locator('.draft-pick-traded');
-    const ownCount = await ownPicks.count();
-    const tradedCount = await tradedPicks.count();
-    expect(ownCount + tradedCount).toBeGreaterThan(0);
+    await expect.poll(async () => (await ownPicks.count()) + (await tradedPicks.count())).toBeGreaterThan(0);
   });
 
   test('no PHP errors', async ({ page }) => {

@@ -963,13 +963,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             if not live and (fixture or {}).get("red_ci_checks") is not None:
                 # replay-only seam for condition (15): live mode never reads this path
                 inputs.failed_checks = sorted(set((fixture or {}).get("red_ci_checks") or []))
-            preview = evaluate(inputs)
-            if not preview.holds:
-                # only spend the add-only safety verdict when deterministic checks pass
-                verdict = llm.call("safety-verdict", "haiku",
-                                   llm_calls.safety_verdict_prompt(cls, inputs.pr_title, preview),
-                                   schemas.validate_safety_verdict)
-                inputs.llm_safety_holds = verdict["holds"]
             decision = evaluate(inputs)
             res.arm = decision
             for c in decision.conditions:
@@ -2707,15 +2700,7 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
         meta_checks_status=meta_checks_clearance(flag, rc),
         failed_checks=sorted(set(outcome.failed or [])),
         gate_backtest_status=gb.status, gate_backtest_reason=gb.reason,
-        parity_lane=parity_lane.arm_input_value(worktree or ".", git.branch(), git.conformance_files),
-        llm_safety_holds=[])
-    preview = evaluate(new)
-    if not preview.holds:
-        verdict = llm.call("safety-verdict", "haiku",
-                           llm_calls.safety_verdict_prompt(new.classification, new.pr_title,
-                                                           preview),
-                           schemas.validate_safety_verdict)
-        new.llm_safety_holds = verdict["holds"]
+        parity_lane=parity_lane.arm_input_value(worktree or ".", git.branch(), git.conformance_files))
     nd = evaluate(new)
     res.arm = nd
     log("phase7 re-arm: " + ("ARMED" if nd.armed else

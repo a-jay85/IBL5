@@ -286,7 +286,7 @@ loop per tree. The next cycle on that tree runs the full path, review included.
 parseable JSON or fails its schema. The re-ask sends the original prompt, which
 already holds the JSON schema text, plus the parse error. A second failure raises
 `llm-invalid-output`; the run ends FAILED with exit 1 and `bin/post-plan-now`
-posts the failure comment, sends the crash DM and stops. Every bounded LLM call follows one rule: a reply that fails its purpose's validator twice raises `llm-invalid-output`, and no purpose ever falls back to a default value.
+posts the failure comment, sends the crash DM and stops. `ClaudeCli.call` raises `llm-invalid-output` when a reply fails its purpose's validator twice, and it never substitutes a default value. A caller may still catch the error: `fidelity-notes` then returns no notes, and `manual-recheck` keeps every row held.
 
 When the last reply is a short message (under 400 characters) that says
 `Failed to authenticate` or `OAuth session expired`, the call raises

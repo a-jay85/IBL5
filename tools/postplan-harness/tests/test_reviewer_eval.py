@@ -300,11 +300,29 @@ PINNED_EXPECTED = {
 }
 
 
-def test_real_corpus_expected_ranges_pinned():
+# The 13 cases that seeded the corpus. The weekly growth job adds cases beside them.
+SEED_CONFIRMED_IDS = frozenset({
+    'backlog-file-line-matches-hosts-and-times', 'check-plan-read-only-marker-position',
+    'depth-chart-log-after-commit', 'ibl-hist-conf-finals-ranked-below-early-rounds',
+    'migrations-readme-timestamp-names', 'plan-prompt-prints-block',
+    'player-articles-like-double-escaped', 'playoff-series-invalid-group-by',
+    'ratings-diff-label-ignores-baseline-fallback', 'saved-dc-sum-is-int',
+    'table-dropdown-unencoded-param', 'team-page-missing-pick-team',
+    'trade-preview-unbounded-cash-years'})
+
+
+def test_seed_cases_stay_confirmed():
     confirmed = [c for c in _real_corpus()["cases"] if c["status"] == "confirmed"]
-    assert len(confirmed) == 13
+    confirmed_ids = {c["id"] for c in confirmed}
+    assert SEED_CONFIRMED_IDS <= confirmed_ids, sorted(SEED_CONFIRMED_IDS - confirmed_ids)
+    assert len(confirmed) >= len(SEED_CONFIRMED_IDS)
+
+
+def test_real_corpus_expected_ranges_pinned():
+    assert set(PINNED_EXPECTED) == SEED_CONFIRMED_IDS
     got = {c["id"]: [(e["path"], e["start"], e["end"]) for e in c["expected"]]
-           for c in confirmed}
+           for c in _real_corpus()["cases"]
+           if c["status"] == "confirmed" and c["id"] in SEED_CONFIRMED_IDS}
     assert got == PINNED_EXPECTED
 
 
@@ -746,10 +764,12 @@ def _git_run(root, *argv):
 
 
 def _write_baseline(root, hits):
-    doc = root / re_.BASELINE_DOC
-    doc.parent.mkdir(parents=True, exist_ok=True)
-    doc.write_text("# Baseline\n\n```\nreviewer-eval v=" + "a" * 12 + " c=" + "b" * 12
-                   + f" recall={hits}/6 false_alarms=0 clean_flagged=0/9 degraded=0\n```\n")
+    """A scored baseline with `hits` hits. A zero-hit one still holds one missed case, so it
+    reads as recall 0 and not as absent."""
+    case_hits = {f"c{n}": True for n in range(hits)} or {"c0": False}
+    path = root / re_.BASELINE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(re_.dump_baseline(re_.baseline_doc(None, case_hits)))
 
 
 def test_check_claim_blocks_or_warns_by_base_baseline(tmp_path):
@@ -765,7 +785,7 @@ def test_check_claim_blocks_or_warns_by_base_baseline(tmp_path):
                               text=True, check=True).stdout.strip()
 
     head = rev("HEAD")
-    # A zero baseline on base's surface: the baseline doc sits outside the surface hash.
+    # A zero baseline on base's surface: the baseline file sits outside the surface hash.
     _git_run(root, "checkout", "-q", "-b", "zero", base)
     _write_baseline(root, 0)
     _commit_all(root, "zero baseline")
@@ -814,6 +834,34 @@ def _claim_repo(tmp_path):
 def _commit_all(root, msg):
     _git_run(root, "add", "-A")
     _git_run(root, "commit", "-q", "-m", msg)
+
+
+def test_baseline_hits_reads_committed_json(tmp_path):
+    root, _ = _claim_repo(tmp_path)
+    doc = re_.baseline_doc(None, {"a": True, "b": True, "c": True, "d": False})
+    (root / re_.BASELINE_PATH).write_text(re_.dump_baseline(doc))
+    _commit_all(root, "scored baseline")
+    assert re_.baseline_hits(root, "HEAD") == 3
+
+
+def test_check_claim_soft_when_baseline_empty(tmp_path):
+    root, _ = _claim_repo(tmp_path)
+    (root / re_.BASELINE_PATH).write_text(re_.dump_baseline(re_.baseline_doc(None, {})))
+    _commit_all(root, "seed baseline")
+    base = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    (root / re_.REVIEW_SURFACE_PATHS[0]).write_text("two\n")
+    _commit_all(root, "change rubric")
+    err = io.StringIO()
+    assert re_.check_claim(root, base, "HEAD", lambda: "no lines\n",
+                           out=io.StringIO(), err=err) == 0
+    assert "WARNING: not blocking" in err.getvalue()
+    assert "baseline recall at " + base + " is absent" in err.getvalue()
+
+
+def test_no_deleted_baseline_doc_reference():
+    text = (REPO_ROOT / "tools/postplan-harness/harness/reviewer_eval.py").read_text()
+    assert "ibl5/docs/reviewer-eval.md" not in text
 
 
 def test_check_claim_unchanged_skips_body_loader(tmp_path):

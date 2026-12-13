@@ -2,7 +2,8 @@
 
 Scores the reviewer over a corpus of known bugs and prints a
 one-line score (recall on confirmed bug cases, false alarms on clean cases).
-See ibl5/docs/reviewer-eval.md.
+The per-case baseline is tools/postplan-harness/fixtures/reviewer-eval/baseline.json, which
+the weekly corpus-growth job updates.
 """
 from __future__ import annotations
 
@@ -951,22 +952,41 @@ def _cmd_hash(args: argparse.Namespace) -> int:
     return 0
 
 
-BASELINE_DOC = "ibl5/docs/reviewer-eval.md"
+BASELINE_PATH = "tools/postplan-harness/fixtures/reviewer-eval/baseline.json"
+
+
+def baseline_doc(score_line: Optional[str], case_hits: dict) -> dict:
+    """The one baseline/run-result shape. case_hits: {case_id: bool}."""
+    return {"schema_version": 1, "score_line": score_line,
+            "cases": {cid: {"hit": bool(h)} for cid, h in sorted(case_hits.items())}}
+
+
+def parse_baseline(text: str) -> Optional[dict]:
+    """Parse baseline JSON text. Returns the dict, or None when unparseable or wrong shape."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or doc.get("schema_version") != 1 or not isinstance(doc.get("cases"), dict):
+        return None
+    if not all(isinstance(c, dict) for c in doc["cases"].values()):
+        return None
+    return doc
+
+
+def dump_baseline(doc: dict) -> str:
+    return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
 
 def baseline_hits(root: Path, ref: str) -> Optional[int]:
-    """Recall hits of the last score line in the baseline doc at `ref`; None when absent."""
-    raw = read_git_ref(root, ref, BASELINE_DOC)
+    """Recall hits of the committed baseline at `ref`; None when absent or never scored."""
+    raw = read_git_ref(root, ref, BASELINE_PATH)
     if raw is None:
         return None
-    hits = None
-    for line in raw.decode("utf-8", errors="replace").splitlines():
-        if line.startswith(SCORE_LINE_PREFIX + " v="):
-            try:
-                hits = parse_score_line(line).hits
-            except EvalUsageError:
-                continue
-    return hits
+    doc = parse_baseline(raw.decode("utf-8", errors="replace"))
+    if doc is None or not doc["cases"]:
+        return None
+    return sum(1 for c in doc["cases"].values() if c.get("hit") is True)
 
 
 def check_claim(root: Path, base: str, head: str, body_loader: Callable[[], str], *,
@@ -986,7 +1006,7 @@ def check_claim(root: Path, base: str, head: str, body_loader: Callable[[], str]
     if hits:
         return 1
     print(f"check-reviewer-eval: WARNING: not blocking, because the baseline recall at {base} "
-          f"is {'absent' if hits is None else '0'} ({BASELINE_DOC}); the gate blocks once "
+          f"is {'absent' if hits is None else '0'} ({BASELINE_PATH}); the gate blocks once "
           f"the baseline recall is above 0", file=err)
     return 0
 

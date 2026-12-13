@@ -92,37 +92,38 @@ def _fence_step(line: str, opener: str | None) -> tuple[bool, str | None]:
     return False, opener
 
 
+_COMMENT_OPEN_RE = re.compile(r" {0,3}<!--")
+
+
 def _uncomment_lines(body: str) -> list[str]:
-    """The body's lines with every HTML comment span outside a fence blanked.
+    """The body's lines with every HTML comment block outside a fence blanked.
 
     One output line per input line, so callers can zip it with the raw lines.
-    GitHub hides a comment, so a `## ` line or a box inside one must not open,
-    close or clear a Manual Testing window. An unclosed `<!--` hides the rest of
-    the body, as GitHub does. Same as the shell twin's `_pr_mt_uncomment` awk.
+    GitHub hides a comment block, so a `## ` line or a box inside one must not
+    open, close or clear a Manual Testing window. As in GitHub's Markdown, a
+    block opens only on a line that starts with `<!--` (up to 3 spaces first)
+    and hides every line through the one holding `-->`; an unclosed one hides
+    the rest of the body. A `<!--` later in a line, such as one in backticks,
+    hides nothing. Same as the shell twin's `_pr_mt_uncomment` awk.
     """
     out: list[str] = []
     opener: str | None = None
     in_comment = False
     for line in (body or "").splitlines():
-        if not in_comment:
-            is_fence, opener = _fence_step(line, opener)
-            if is_fence or opener is not None:
-                out.append(line)
-                continue
-        text, rest = "", line
-        while True:
-            if in_comment:
-                end = rest.find("-->")
-                if end < 0:
-                    rest = ""
-                    break
-                rest, in_comment = rest[end + 3:], False
-            start = rest.find("<!--")
-            if start < 0:
-                text += rest
-                break
-            text, rest, in_comment = text + rest[:start], rest[start + 4:], True
-        out.append(text)
+        if in_comment:
+            in_comment = "-->" not in line
+            out.append("")
+            continue
+        is_fence, opener = _fence_step(line, opener)
+        if is_fence or opener is not None:
+            out.append(line)
+            continue
+        start = _COMMENT_OPEN_RE.match(line)
+        if start:
+            in_comment = "-->" not in line[start.end():]
+            out.append("")
+            continue
+        out.append(line)
     return out
 
 
@@ -151,7 +152,7 @@ def _manual_section(body: str) -> list[str] | None:
     window even while one is open, and any other `## ` line closes it. A fenced
     `## Manual Testing` example opens nothing, a fenced `## rerun` line does not
     hide the rows after it, and a second heading cannot hide its rows. HTML
-    comment spans outside fences are blanked first (`_uncomment_lines`). Fence
+    comment blocks outside fences are blanked first (`_uncomment_lines`). Fence
     lines inside a window are kept so the ticked-row count can see them. The
     `## ` heading lines themselves are left out; the shell keeps them, but no
     box, row, fence or sentinel pattern can match a `## ` line.

@@ -642,6 +642,11 @@ _WINDOW_EDGE_HELD = [
     "## Manual Testing\n\n<!--\nNo manual testing needed - covered by automated tests.\n-->\n",
     # A `<!--` inside a fence is code, so it hides nothing after the fence.
     "## Manual Testing\n- [x] **R1** a\n```\n<!--\n```\n- [ ] **R2** look\n",
+    # PR #4701 review: a `<!--` mid-line (here in backticks) opens no comment,
+    # so the open box after it still holds.
+    "## Manual Testing\n\n- [x] **R1** strip `<!--` markers\n- [ ] **R2** look\n\n<!-- files-changed:begin -->\n",
+    # The same mention in an earlier section, never closed, hides nothing.
+    "## Summary\nStrip `<!--` markers.\n\n## Manual Testing\n- [x] **R1** a\n- [ ] **R2** look\n",
 ]
 
 _E2E_SENTINEL = "No manual testing needed - covered by e2e tests.\n"

@@ -1368,3 +1368,9 @@ def test_strip_truncation_hedge_leaves_clean_body_alone():
     from harness.classify import strip_truncation_hedge
     body = "## Summary\n- Truncates long log lines.\n"
     assert strip_truncation_hedge(body) == (body, 0)
+
+
+def test_span_ignores_mid_line_comment_opener():
+    body = ("## Manual Testing\n\n- [x] **R1** — strip `<!--` markers\n"
+            "- [ ] **R2** — b\n\n## Files changed\n\nx\n")
+    assert _manual_testing_span(body) == (0, body.index("## Files changed"))

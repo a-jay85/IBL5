@@ -118,8 +118,9 @@ fi
 # fence closes only on the same character and a run at least as long; a `## Manual Testing` heading always opens a
 # window, any other unfenced `## ` line closes it). They must stay in sync so
 # this gate and the predicate can never disagree about where the section starts or ends.
-# The first awk program is _pr_mt_uncomment: it blanks HTML comment spans outside
-# fences, since GitHub hides them.
+# The first awk program is _pr_mt_uncomment: it blanks HTML comment blocks outside
+# fences, since GitHub hides them. A block opens only on a line that starts with
+# `<!--`; a mid-line `<!--` hides nothing.
 _mt_fence_fn='
     function mt_fence(line,   s, c, n) {
         if (!match(line, /^[[:space:]]*(```+|~~~+)/)) return 0
@@ -134,19 +135,13 @@ _mt_fence_fn='
 '
 body=$(printf '%s\n' "$body" | awk "$_mt_fence_fn"'
     {
-        if (!incom && (mt_fence($0) || fence)) { print; next }
-        text = ""; rest = $0
-        while (1) {
-            if (incom) {
-                p = index(rest, "-->")
-                if (!p) { rest = ""; break }
-                rest = substr(rest, p + 3); incom = 0
-            }
-            p = index(rest, "<!--")
-            if (!p) { text = text rest; break }
-            text = text substr(rest, 1, p - 1); rest = substr(rest, p + 4); incom = 1
+        if (incom) { if (index($0, "-->")) incom = 0; print ""; next }
+        if (mt_fence($0) || fence) { print; next }
+        if ($0 ~ /^ ? ? ?<!--/) {
+            if (!index(substr($0, index($0, "<!--") + 4), "-->")) incom = 1
+            print ""; next
         }
-        print text
+        print
     }')
 section=$(printf '%s\n' "$body" | awk '
     function mt_fence(line,   s, c, n) {

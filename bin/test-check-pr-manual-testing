@@ -297,6 +297,15 @@ body13b="## Manual Testing
 No manual testing needed — all changes are covered by automated tests.
 "
 expect "13b — ## line inside an HTML comment does not end the section" 0 "$(run_gate "$body13b")"
+# A `<!--` mid-line (here in backticks) opens no comment, so the sentinel after
+# it still counts.
+body13c="## Manual Testing
+
+Strip \`<!--\` markers.
+
+No manual testing needed — all changes are covered by automated tests.
+"
+expect "13c — mid-line <!-- hides nothing" 0 "$(run_gate "$body13c")"
 
 # ---------------------------------------------------------------------------
 # Summary

@@ -31,6 +31,9 @@ permissions:
   contents: read
   pull-requests: write
 
+# Push keeps the per-ref group with cancel, unlike tests.yml. The push-only
+# `bin/check-numbering --all` step audits the whole tree, so the run for a
+# later commit covers a cancelled earlier one.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true

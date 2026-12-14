@@ -3476,6 +3476,41 @@ else
     h_fail "workflow_e2e_uploads_gallery_json" "e2e-tests.yml has no artifact named ${UI_PREFIX}..."
 fi
 
+# ---- E2E memo hit still runs VR when no gallery is reusable ----
+# The ci-memo-check job block; both anchors are unique job keys.
+MEMO_BLOCK=$(awk '/^  ci-memo-check:$/{f=1} /^  e2e:$/{f=0} f' "$E2E_YML")
+# shellcheck disable=SC2016  # the needles are literal workflow text
+if grep -qF "needs.ci-memo-check.outputs.hit == 'true' && needs.ci-memo-check.outputs.vr_needed != 'false'" "$E2E_YML"; then
+    h_pass "workflow_e2e_memo_hit_vr_arm"
+else
+    h_fail "workflow_e2e_memo_hit_vr_arm" "the e2e job if has no memo-hit VR arm"
+fi
+# shellcheck disable=SC2016  # the needles are literal workflow text
+if grep -qF 'bash bin/lib/ui-change-classifier.sh --vr-needed' <<<"$MEMO_BLOCK" \
+    && grep -qF '[ "$v" = false ] || v=true' <<<"$MEMO_BLOCK" \
+    && grep -qF 'continue-on-error: true' <<<"$(awk '/- name: Decide whether the memo hit/{f=1} f' <<<"$MEMO_BLOCK")"; then
+    h_pass "workflow_memo_check_vr_needed_fails_open"
+else
+    h_fail "workflow_memo_check_vr_needed_fails_open" "the decision step must call --vr-needed and fail open"
+fi
+if grep -qF 'actions: read' <<<"$MEMO_BLOCK" && grep -qF 'pull-requests: read' <<<"$MEMO_BLOCK"; then
+    h_pass "workflow_memo_check_permissions"
+else
+    h_fail "workflow_memo_check_permissions" "ci-memo-check needs actions: read and pull-requests: read"
+fi
+VR_PATHS_JQ='.filename, (.previous_filename // empty)'
+if grep -qF "$VR_PATHS_JQ" <<<"$MEMO_BLOCK" && grep -qF "$VR_PATHS_JQ" "$REPO_ROOT/.github/workflows/human-signoff.yml"; then
+    h_pass "workflow_memo_check_paths_jq_matches_signoff"
+else
+    h_fail "workflow_memo_check_paths_jq_matches_signoff" "both workflows must list PR files with the same jq"
+fi
+# shellcheck disable=SC2016  # the needle is literal workflow text
+if grep -qF 'HEAD_SHA: ${{ github.event.pull_request.head.sha }}' <<<"$MEMO_BLOCK"; then
+    h_pass "workflow_memo_check_head_sha"
+else
+    h_fail "workflow_memo_check_head_sha" "the decision step must take HEAD_SHA from the PR head"
+fi
+
 # ---- live PR re-read after the gallery wait (stale-event-payload) ----
 # The sync run can wait UI_VR_ATTEMPTS x UI_VR_SLEEP seconds. Its payload
 # labels and head SHA are frozen at trigger time, so the gate re-reads both.

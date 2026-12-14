@@ -35,7 +35,7 @@ HELP
     exit 0
 fi
 
-changed="$(git diff --name-only --no-renames --diff-filter=AD HEAD origin/production -- 'ibl5/migrations/*.sql')"
+changed="$(git diff --name-only --no-renames --diff-filter=AD HEAD origin/production -- 'ibl5/migrations/*.sql')"  # two-dot-ok: compares two deploy tips, HEAD vs production # git-names-ok: migration file names never hold spaces or non-ASCII
 if [ -z "$changed" ]; then
     echo "no added or deleted migrations; skipping pre-deploy snapshot"
     exit 0

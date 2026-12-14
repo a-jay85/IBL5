@@ -1,6 +1,6 @@
 ---
 description: Lazy detail companion to visual-review-prs.md. Covers reading the VR comment, manual-row screenshots, self-stability (flake) triage and the strict review-only pass, cropped before/after changed-screen pairs in the PR body, publishing agent shots, how an `update-baselines` label run treats an in-flight E2E run, and the one-time Pages source setting.
-last_verified: 2026-12-10
+last_verified: 2026-12-12
 paths:
   - ".github/workflows/e2e-tests.yml"
   - ".github/workflows/update-baselines.yml"
@@ -45,6 +45,12 @@ Companion to `.claude/rules/visual-review-prs.md`, which points here.
   that match no manifest row — review those by hand or add a `vr-manifest.ts` row. A <!-- slop-ok -->
   **global-change banner** appears as a standalone coverage heads-up whenever a shared
   CSS/theme/class file changed, independent of whether any row diffed.
+- A **screenshot result** line sits above the global-change banner. It reads
+  `N views compared: X changed, Y new, Z failed or unstable`, counted from the gallery JSON
+  (`renderedCells`, `changedCells`, `newCells`, `flakeCells`). A banner over `0 changed`, `0 new`
+  and `0 failed or unstable` means no screenshot moved. When the gallery recorded no rendered views, the line says the result is unknown.
+  A view that failed before writing any screenshot is in none of these counts, so also read the
+  visual-regression check result.
 
 ## Self-stability (flake) vs real change
 

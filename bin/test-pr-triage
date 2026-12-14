@@ -1934,6 +1934,14 @@ k_fixture 374 "$(printf 'See `https://a-jay85.github.io/IBL5/visual-review/x.png
 run_triage "$FIX" --card 374
 assert_match  "card_visual_url_trailing_chars" '^visual: https://a-jay85\.github\.io/IBL5/visual-review/x\.png https://a-jay85\.github\.io/IBL5/visual-review/y\.png$' "$OUT"
 
+# card_visual_skips_compare_page: a per-shot drag-slider link is no screenshot, so it never
+# reaches the visual: line (the gadget would ask for a description of it). The demo link
+# (compare.html?demo=1) stays, because the card lists it for the owner.
+k_fixture 377 "$(printf '[x](https://a-jay85.github.io/IBL5/abc/visual-review/changed/x.1.side.png)\n[Open the before/after drag slider](https://a-jay85.github.io/IBL5/abc/visual-review/compare.html?shot=changed%%2Fx.1)\n[demo](https://a-jay85.github.io/IBL5/abc/visual-review/compare.html?demo=1)\n')"
+jq -n '[{author_association:"NONE",body:"<a href=\"https://a-jay85.github.io/IBL5/abc/visual-review/compare.html?shot=manual-rows%2Fy\"><picture>"}]' > "$FIX/comments-377.json"
+run_triage "$FIX" --card 377
+assert_match  "card_visual_skips_compare_page" '^visual: https://a-jay85\.github\.io/IBL5/abc/visual-review/changed/x\.1\.side\.png https://a-jay85\.github\.io/IBL5/abc/visual-review/compare\.html\?demo=1$' "$OUT"
+
 # card_failing_tests_dedup: tests.yml prints each ✘ line again in its summary block.
 k_fixture 375
 kf_checks 375 "PHPUnit=failure=7095"

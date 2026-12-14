@@ -1,6 +1,6 @@
 ---
 description: Automouse autonomous workflow (formerly "nightly") — launchd fires claude -p on a recurring schedule, running two context-isolated agents per plan (implementation + post-plan) with time guards and incremental checkpoints.
-last_verified: 2026-12-10
+last_verified: 2026-12-14
 paths: "bin/automouse/**"
 ---
 
@@ -126,9 +126,9 @@ A plan whose impl work runs a job over 30 minutes (a JSB VM recording) sets line
 
 Two optional line-1 fields, `stop_condition:` and `evidence:`, let a plan declare when it is done. Detail: `.claude/rules/automouse-workflow-detail.md`.
 
-## Feature PRs cannot auto-merge
+## UI PRs cannot auto-merge
 
-Conventional-commit **`feat:`** PRs are gated by the required `human-signoff` check and **never** auto-merge unattended. They wait for a human to apply the `human-approved` label after inspection (ADR-0062). The label covers one diff: a changing push removes it, a clean rebase that leaves the diff unchanged keeps it (the fingerprint covers changed lines only). `/post-plan` Phase 6.5 condition (8) **never arms** a `feat:` PR (a literal title grep), so no arm-then-strip; the required `human-signoff` check remains the independent floor that blocks the merge regardless. Maintenance PRs (`fix`/`refactor`/`chore`/`ci`/`docs`/`revert`) auto-merge, still subject to Phase 6.5's other conditions, including the PR-time safety verdict (9) on the realized diff. Check `gh pr list` for `feat:` PRs awaiting your label.
+PRs with a UI diff are gated by the required `human-signoff` check and **never** auto-merge unattended. They wait for a human to apply the `human-approved` label after inspection (ADR-0062). The label covers one diff: a changing push removes it, a clean rebase that leaves the diff unchanged keeps it (the fingerprint covers changed lines only). The `human-signoff` check keys on the changed paths (`bin/lib/ui-change-classifier.sh`). The title plays no part. A `feat:` PR with no UI path can merge without the label, and a UI diff under any title waits for it. `/post-plan` Phase 6.5 condition (8), `ui-review-floor`, reads the same classifier. Other PRs auto-merge, subject to the slim review seat and the required CI checks. Check `gh pr list` for UI PRs awaiting your label.
 
 ## `depends_on:` hold gate
 

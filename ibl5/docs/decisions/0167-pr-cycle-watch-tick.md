@@ -160,3 +160,18 @@ The tick tells a rescue's own push from anyone else's push. After a rescue settl
 A `not-fired - halt` result means the pr-cycle run stopped before Stage 1 fired, so no PR got a rescue. Such a row used to take a strike on every PR in the run. It now takes none. The tick writes the run-level `halt-backoff` file instead and launches nothing for 2 hours (`PCW_HALT_BACKOFF_S`). One DM goes out when a backoff starts. When the backoff ends, the next qualifying tick launches one run. If that run halts too, the tick re-arms the file with no new DM. A fired rescue clears the file. `not-fired - not-selected` and every other result keep their strike.
 
 When the tick's usage read fails, it still falls back to `zone=normal`, and it now logs why first: the `usage_fetch` exit code, an empty body, or a stale cache that `usage_blind_trust` refused. `PR_CYCLE_TICK_USAGE_FETCH_CMD` replaces `usage_fetch` for tests.
+
+## Addendum 2026-12-14: thread rescue for armed, green PRs
+
+An armed PR with green checks and open review threads could sit unmerged. GitHub waits for every conversation to be resolved, and the tick skipped the PR as green.
+
+- The tick now qualifies such a PR with the kind `threads`. It shares the rescue chain cap with the red-CI kind.
+- `bin/pr-cycle` passes `--thread-rescue-prs=` to the fleet, and the fleet passes `--thread-rescue` to the harness.
+- The harness runs Phase 4.5 thread ingestion alone and does no rebase.
+- It leaves a declined important finding open for the owner.
+- It disarms auto-merge before any push.
+- A PR gets one attempt per patch-id, whether or not the rescue pushed.
+- After a push, the outcome bot and the slim review seat run again, then `/pr-review`.
+- Only the `/pr-review` tail can arm the PR again, under ADR-0328 and ADR-0332.
+- A failed thread query on an armed PR sends one DM per head.
+- `PR_CYCLE_THREAD_RESCUE=0` turns the rescue off.

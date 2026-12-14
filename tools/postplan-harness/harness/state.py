@@ -340,6 +340,7 @@ class RunResult:
     review_owed: dict | None = None  # review-owed decision (fidelity.fire_review_owed); omitted from result.json when unset
     rebase_only: dict | None = None  # rebase-only mode record (eligible, hold, pre/post patch-id, pushed, noop, record_refreshed); omitted from result.json when unset
     red_ci_rescue: dict | None = None  # red-CI rescue record (outcome, ci_fix_ran, ci_fix_commits, ci_fix_local_commits, final_ci_exit, attempt_marked); omitted from result.json when unset
+    thread_rescue: dict | None = None  # thread-rescue record (outcome, held_for_owner, fixed, pushed_head); omitted from result.json when unset
     fired_by: str = "unknown"  # POSTPLAN_FIRED_BY caller label (attribution only; never read by a decision)
     pause_edit_sid: Optional[str] = None  # S of a recorded interrupted edit (ADR-0143 addendum 2026-10-10); omitted from result.json when unset
     audit: list[str] = field(default_factory=list)
@@ -347,7 +348,7 @@ class RunResult:
     def to_json(self) -> str:
         d = asdict(self)
         for key in ("error_cmd", "error_output_tail", "block_cause", "gate_fix", "conformance_fix", "slim_review",
-                    "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "rebase_only", "review_owed", "red_ci_rescue", "backlog_closes"):   # unset → result.json byte-identical
+                    "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "rebase_only", "review_owed", "red_ci_rescue", "thread_rescue", "backlog_closes"):   # unset → result.json byte-identical
             if not d.get(key):
                 d.pop(key, None)
         if self.classification:

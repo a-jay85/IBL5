@@ -924,6 +924,7 @@ def test_unanchored_held_re_rejects_near_misses(line):
 
 
 def test_deciding_marker_picks_newest_match():
+    # A `mine[0]` pick (the oldest match) would return `clean` first and pass the hold.
     clean, unanch = _m(unanch=0, imp=0), _m(unanch=1)
     assert review_done.deciding_marker(T1, [clean, unanch]) is unanch
     assert review_done.marker_verdict(T1, [clean, unanch])["state"] == "hold"

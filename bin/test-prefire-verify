@@ -2063,7 +2063,7 @@ test_prompt_impl_runs_fire_point_stages() {
     want_out 'When all six return 0, proceed to Step 7.'
     want_out "Never edit a"
     want_out 'never delete a mutation block'
-    want_out 'never move a phase to `## Out of Scope`'
+    want_out 'Never move a phase to `## Out of Scope`'
     refute_out 'When all three return 0'
     want_out '"prefire_deferred": ["exec-mutations: <the UNDECIDED line>"]'
 }

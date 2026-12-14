@@ -60,7 +60,9 @@ trap '_cleanup' EXIT
 JQ_PATH="$(command -v jq || true)"
 if [ -z "$JQ_PATH" ]; then echo "FAIL: jq not on PATH (both targets need it)" >&2; exit 1; fi
 JQ_DIR="$(dirname "$JQ_PATH")"
-BASE_PATH="$JQ_DIR:/usr/bin:/bin"
+# Expose only this bash (4+) in its own dir: when jq lives in /usr/bin, /bin/bash 3.2 would win.
+mkdir -p "$T/bashbin" && ln -s "$(command -v bash)" "$T/bashbin/bash"
+BASE_PATH="$T/bashbin:$JQ_DIR:/usr/bin:/bin"
 
 # Fixed-string, exactly-once replace. Values travel through ENVIRON, never awk -v,
 # because -v interprets backslash escapes and several strings contain them.
@@ -136,17 +138,12 @@ if [ "$MODE" = mutation ]; then
     mut m-db        e2e 'fail "DB_NAME='               'true "DB_NAME='
     mut m-boturl    e2e 'fail "BOT_BASE_URL='          'true "BOT_BASE_URL='
     mut m-wtbase    e2e 'fail "WT_BASE='               'true "WT_BASE='
-    mut m-autofix   e2e 'fail "CI_AUTOFIX_ENABLED='    'true "CI_AUTOFIX_ENABLED='
     mut m-50001     e2e "fail 'BOT_BASE_URL is the production bug-bot'" 'true'
     mut m-coderepo  e2e "fail 'code repo is real'"                      'true'
     mut m-issuerepo e2e "fail 'issue repo is real'"                     'true'
     mut m-plansdir  e2e "fail 'PLANS_DIR is the real plans dir'"        'true'
 
     mut m-seam-heartbeat e2e 'fail "TICK_HEARTBEAT='       'true "TICK_HEARTBEAT='
-    mut m-seam-ledger    e2e 'fail "CI_AUTOFIX_LEDGER='    'true "CI_AUTOFIX_LEDGER='
-    mut m-seam-log       e2e 'fail "CI_AUTOFIX_LOG='       'true "CI_AUTOFIX_LOG='
-    mut m-seam-lock      e2e 'fail "CI_AUTOFIX_LOCK='      'true "CI_AUTOFIX_LOCK='
-    mut m-seam-wtrepo    e2e 'fail "CI_AUTOFIX_WT_REPO='   'true "CI_AUTOFIX_WT_REPO='
 
     mut m-stub-prefix e2e "fail \"\$v='\$p' is not a stub\""       'true'
     mut m-stub-exec   e2e "fail \"\$v='\$p' is not executable\""   'true'
@@ -256,12 +253,7 @@ else
         printf "export %s='%s'\n" BUG_PIPELINE_ISSUE_REPO bpe-fixture/issues
         printf "export %s='%s'\n" BUG_PIPELINE_PLANS_DIR /tmp/bpe-fixture-plans
         printf "export %s='%s'\n" BUG_PIPELINE_WT_BASE /tmp/bug-pipeline-test-worktrees
-        printf "export %s='%s'\n" BUG_PIPELINE_CI_AUTOFIX_ENABLED 0
         printf "export %s='%s'\n" BUG_PIPELINE_TICK_HEARTBEAT /tmp/bpe-fixture/heartbeat
-        printf "export %s='%s'\n" BUG_PIPELINE_CI_AUTOFIX_LEDGER /tmp/bpe-fixture/ledger
-        printf "export %s='%s'\n" BUG_PIPELINE_CI_AUTOFIX_LOG /tmp/bpe-fixture/log
-        printf "export %s='%s'\n" BUG_PIPELINE_CI_AUTOFIX_LOCK /tmp/bpe-fixture/lock
-        printf "export %s='%s'\n" BUG_PIPELINE_CI_AUTOFIX_WT_REPO /tmp/bpe-fixture/wt-repo
         printf "export %s='%s'\n" CLAUDE_BIN "$T/stubs/bin/claude"
         printf "export %s='%s'\n" GH_BIN "$T/stubs/bin/gh"
         printf "export %s='%s'\n" BUG_PIPELINE_WT_NEW_BIN "$T/stubs/bin/wt-new"
@@ -356,15 +348,9 @@ else
     bpe_guard "G11: PLANS_DIR unset" "PLANS_DIR is the real plans dir" -BUG_PIPELINE_PLANS_DIR
     bpe_guard "G12: WT_BASE unset"   "WT_BASE='<unset>'" -BUG_PIPELINE_WT_BASE
     bpe_guard "G13: WT_BASE wrong"   "WT_BASE='/tmp/other'" BUG_PIPELINE_WT_BASE=/tmp/other
-    bpe_guard "G14: CI_AUTOFIX_ENABLED 1"     "CI_AUTOFIX_ENABLED='1' (must be 0)" BUG_PIPELINE_CI_AUTOFIX_ENABLED=1
-    bpe_guard "G15: CI_AUTOFIX_ENABLED unset" "CI_AUTOFIX_ENABLED='<unset>' (must be 0)" -BUG_PIPELINE_CI_AUTOFIX_ENABLED
 
     # Seam values are a literal /var/... path: a $T-based value sits under /tmp on the Linux runner.
     bpe_guard "G16: TICK_HEARTBEAT off /tmp"     "TICK_HEARTBEAT='/var/bpe-fixture/heartbeat' is not under /tmp"       BUG_PIPELINE_TICK_HEARTBEAT=/var/bpe-fixture/heartbeat
-    bpe_guard "G17: CI_AUTOFIX_LEDGER off /tmp"  "CI_AUTOFIX_LEDGER='/var/bpe-fixture/ledger' is not under /tmp"       BUG_PIPELINE_CI_AUTOFIX_LEDGER=/var/bpe-fixture/ledger
-    bpe_guard "G18: CI_AUTOFIX_LOG off /tmp"     "CI_AUTOFIX_LOG='/var/bpe-fixture/log' is not under /tmp"             BUG_PIPELINE_CI_AUTOFIX_LOG=/var/bpe-fixture/log
-    bpe_guard "G19: CI_AUTOFIX_LOCK off /tmp"    "CI_AUTOFIX_LOCK='/var/bpe-fixture/lock' is not under /tmp"           BUG_PIPELINE_CI_AUTOFIX_LOCK=/var/bpe-fixture/lock
-    bpe_guard "G20: CI_AUTOFIX_WT_REPO off /tmp" "CI_AUTOFIX_WT_REPO='/var/bpe-fixture/wt-repo' is not under /tmp"     BUG_PIPELINE_CI_AUTOFIX_WT_REPO=/var/bpe-fixture/wt-repo
     bpe_guard "G21: TICK_HEARTBEAT unset"        "TICK_HEARTBEAT='<unset>' is not under /tmp"                          -BUG_PIPELINE_TICK_HEARTBEAT
 
     # ── S: stub wiring ──

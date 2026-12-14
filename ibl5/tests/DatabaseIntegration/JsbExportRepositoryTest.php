@@ -50,16 +50,55 @@ class JsbExportRepositoryTest extends DatabaseTestCase
         self::assertSame(200000060, $player['pid']);
         self::assertSame('DB Test Export Player', $player['name']);
         self::assertSame(1, $player['teamid']);
-        // COALESCE preserves native int for tinyint(1) and int columns, but returns
-        // string for tinyint(3) unsigned (cy, cyt). The repo's is_int() narrowing
-        // converts string results to 0. This tests the actual repository behavior.
-        self::assertSame(3, $player['bird']);          // tinyint(1) → int through COALESCE
-        self::assertSame(0, $player['cy']);             // tinyint(3) unsigned → string → 0
-        self::assertSame(0, $player['cyt']);            // tinyint → string → 0
+        // CAST(... AS SIGNED) makes every contract column come back as a native int.
+        self::assertSame(3, $player['bird']);
+        self::assertSame(2, $player['cy']);
+        self::assertSame(4, $player['cyt']);
         self::assertSame(1500, $player['salary_yr1']);         // int → int through COALESCE
         self::assertSame(1700, $player['salary_yr2']);         // int → int through COALESCE
         self::assertSame(1900, $player['salary_yr3']);         // int → int through COALESCE
         self::assertSame(0, $player['fa_signing_flag']); // tinyint(1) → int through COALESCE
+    }
+
+    public function testChangeableFieldsReturnContractColumnsAsIntegers(): void
+    {
+        $this->insertTestPlayer(200000063, 'DB Test Int Contract', [
+            'cy' => 2,
+            'cyt' => 3,
+            'bird' => 4,
+            'fa_signing_flag' => 1,
+            'salary_yr3' => 500,
+            'exp' => 5,
+            'draftround' => 2,
+            'draftpickno' => 28,
+            'ordinal' => 101,
+        ]);
+
+        $player = $this->repo->getAllPlayerChangeableFields()[200000063];
+
+        self::assertSame(2, $player['cy']);
+        self::assertSame(3, $player['cyt']);
+        self::assertSame(4, $player['bird']);
+        self::assertSame(1, $player['fa_signing_flag']);
+        self::assertSame(500, $player['salary_yr3']);
+        self::assertSame(5, $player['exp']);
+        self::assertSame(2, $player['draftround']);
+        self::assertSame(28, $player['draftpickno']);
+    }
+
+    public function testChangeableFieldsReturnTopContractYear(): void
+    {
+        $this->insertTestPlayer(200000064, 'DB Test Top Contract Year', [
+            'cy' => 6,
+            'cyt' => 6,
+            'salary_yr6' => 900,
+            'ordinal' => 102,
+        ]);
+
+        $player = $this->repo->getAllPlayerChangeableFields()[200000064];
+
+        self::assertSame(6, $player['cy']);
+        self::assertSame(6, $player['cyt']);
     }
 
     public function testGetAllPlayerChangeableFieldsExcludesHighOrdinals(): void
@@ -276,5 +315,143 @@ class JsbExportRepositoryTest extends DatabaseTestCase
 
         self::assertArrayNotHasKey(0, $result);
         self::assertArrayHasKey(200000071, $result);
+    }
+
+    // ── ordinal / droptime and the pre-FA snapshot ──────────────
+
+    private function currentSeasonEndingYear(): int
+    {
+        $stmt = $this->db->prepare("SELECT setting_value FROM `ibl_settings` WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+
+        return (int) $row['setting_value'];
+    }
+
+    private function insertSnapshotRow(int $pid, int $year, string $phase, int $teamid, int $ordinal, ?string $createdAt = null): void
+    {
+        $row = [
+            'pid' => $pid,
+            'name' => 'Snapshot Player',
+            'season_year' => $year,
+            'snapshot_phase' => $phase,
+            'source_archive' => $phase,
+            'teamid' => $teamid,
+            'ordinal' => $ordinal,
+        ];
+        if ($createdAt !== null) {
+            $row['created_at'] = $createdAt;
+        }
+        $this->insertRow('ibl_plr_snapshots', $row);
+    }
+
+    /** The DB's own reading of a timestamp literal, so the session time zone cannot skew the test. */
+    private function unixTime(string $timestamp): int
+    {
+        $stmt = $this->db->prepare('SELECT UNIX_TIMESTAMP(?) AS t');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('s', $timestamp);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+
+        return (int) $row['t'];
+    }
+
+    public function testSeasonStartIsTheFirstSnapshotOfTheSeason(): void
+    {
+        $year = $this->currentSeasonEndingYear();
+        $this->insertTestPlayer(200000077, 'DB Test Season Start', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000077, $year, 'preseason', 9, 400, '2001-02-03 04:05:06');
+        $this->insertSnapshotRow(200000077, $year, 'mid-season', 9, 400, '2001-03-03 04:05:06');
+
+        self::assertSame($this->unixTime('2001-02-03 04:05:06'), $this->repo->getSeasonStartTimestamp());
+    }
+
+    public function testSeasonStartSkipsThePreFaSnapshotAndOtherSeasons(): void
+    {
+        $year = $this->currentSeasonEndingYear();
+        $this->insertTestPlayer(200000078, 'DB Test Season Start Skip', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000078, $year, 'offseason-prefa', 9, 400, '2000-01-01 00:00:00');
+        $this->insertSnapshotRow(200000078, $year - 1, 'preseason', 9, 400, '2000-01-02 00:00:00');
+        $this->insertSnapshotRow(200000078, $year, 'preseason', 9, 400, '2000-06-01 00:00:00');
+
+        self::assertSame($this->unixTime('2000-06-01 00:00:00'), $this->repo->getSeasonStartTimestamp());
+    }
+
+    public function testSeasonStartIsZeroWhenTheSeasonHasNoSnapshot(): void
+    {
+        $stmt = $this->db->prepare("DELETE FROM `ibl_settings` WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $stmt->close();
+        $this->insertTestPlayer(200000079, 'DB Test Season Start None', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000079, 0, 'offseason-prefa', 9, 400, '2000-01-01 00:00:00');
+
+        self::assertSame(0, $this->repo->getSeasonStartTimestamp());
+    }
+
+    public function testGetAllPlayerChangeableFieldsIncludesOrdinalAndDroptime(): void
+    {
+        $this->insertTestPlayer(200000071, 'DB Test Released Player', ['teamid' => 4, 'ordinal' => 1000, 'droptime' => 12345]);
+
+        $player = $this->repo->getAllPlayerChangeableFields()[200000071];
+
+        self::assertSame(1000, $player['ordinal']);
+        self::assertSame(12345, $player['droptime']);
+    }
+
+    public function testGetPreFaSnapshotReturnsTeamAndOrdinalByPid(): void
+    {
+        $this->insertTestPlayer(200000072, 'DB Test PreFa Player', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000072, $this->currentSeasonEndingYear(), 'offseason-prefa', 5, 130);
+
+        $snapshot = $this->repo->getPreFaSnapshot();
+
+        self::assertSame(['teamid' => 5, 'ordinal' => 130], $snapshot[200000072]);
+    }
+
+    public function testGetPreFaSnapshotIgnoresOtherPhasesAndYears(): void
+    {
+        $year = $this->currentSeasonEndingYear();
+        $this->insertTestPlayer(200000073, 'DB Test Other Snapshot', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000073, $year, 'end-of-season', 5, 130);
+        $this->insertSnapshotRow(200000073, $year - 1, 'offseason-prefa', 6, 160);
+
+        self::assertSame([], $this->repo->getPreFaSnapshot());
+    }
+
+    public function testGetPreFaSnapshotReturnsEveryRowForTheSeason(): void
+    {
+        $year = $this->currentSeasonEndingYear();
+        $this->insertTestPlayer(200000074, 'DB Test PreFa First', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertTestPlayer(200000075, 'DB Test PreFa Second', ['teamid' => 9, 'ordinal' => 401]);
+        $this->insertSnapshotRow(200000074, $year, 'offseason-prefa', 5, 130);
+        $this->insertSnapshotRow(200000075, $year, 'offseason-prefa', 7, 190);
+
+        $snapshot = $this->repo->getPreFaSnapshot();
+
+        self::assertSame(['teamid' => 5, 'ordinal' => 130], $snapshot[200000074]);
+        self::assertSame(['teamid' => 7, 'ordinal' => 190], $snapshot[200000075]);
+    }
+
+    public function testGetPreFaSnapshotUsesSeasonZeroWhenSettingIsMissing(): void
+    {
+        $stmt = $this->db->prepare("DELETE FROM `ibl_settings` WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertNotFalse($stmt);
+        $stmt->execute();
+        $stmt->close();
+        $this->insertTestPlayer(200000076, 'DB Test PreFa No Setting', ['teamid' => 9, 'ordinal' => 400]);
+        $this->insertSnapshotRow(200000076, 0, 'offseason-prefa', 5, 130);
+
+        self::assertSame([200000076 => ['teamid' => 5, 'ordinal' => 130]], $this->repo->getPreFaSnapshot());
     }
 }

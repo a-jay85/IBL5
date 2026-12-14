@@ -229,6 +229,21 @@ else
     fail reclaim_junk_stat_refused "got [$js_err]"
 fi
 
+# claim_dir_fresh_by_age: a just-made dir is fresh, an old one is not.
+mkdir "$T/fresh" "$T/aged" && touch -t 202001010000 "$T/aged"
+if claim_dir_fresh "$T/fresh" && ! claim_dir_fresh "$T/aged"; then
+    ok claim_dir_fresh_by_age
+else
+    fail claim_dir_fresh_by_age "fresh or aged dir judged wrong"
+fi
+
+# claim_dir_fresh_junk_stat: unreadable age text counts as new and does not abort under set -u.
+if ( set -u; PATH="$T/junkstat:$PATH"; claim_dir_fresh "$T/aged" ) 2>/dev/null; then
+    ok claim_dir_fresh_junk_stat
+else
+    fail claim_dir_fresh_junk_stat "junk stat text judged stale"
+fi
+
 # claim_reclaim_sites_adopted
 ad_missing=""
 while IFS='|' read -r ad_file ad_needle; do
@@ -240,7 +255,6 @@ bin/automouse/run|claim_reclaim "$lock" pid _plan_lock_stale
 bin/mutation-diff|claim_reclaim "$LOCK_DIR" pid md_lock_stale
 bin/burndown-loop|claim_reclaim "$LOCK" pid bl_lock_stale
 bin/usage-gate-coordinator|claim_reclaim "$LOCK" at ugc_lock_stale
-bin/bug-pipeline-tick|claim_reclaim "$CI_AUTOFIX_LOCK" pid ci_lock_stale
 bin/lib/launchd-job.sh|claim_reclaim "$lock" pid ljob_slot_empty
 bin/lib/launchd-job.sh|claim_reclaim "$lock" pid ljob_slot_dead
 SITES

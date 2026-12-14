@@ -248,10 +248,7 @@ fi
 ### Fresh start (no existing worktree)
 
 ```bash
-cd /Users/ajaynicolas/GitHub/IBL5
-git checkout master
-git pull origin master
-bin/wt-new <slug>
+( cd /Users/ajaynicolas/GitHub/IBL5 && git checkout master && git pull origin master && bin/wt-new <slug> )
 ```
 
 If bin/wt-new fails, do NOT move the plan out of queue/. A wt-new failure is often
@@ -583,7 +580,9 @@ if [ -z "${PLAN_PATH:-}" ]; then
 fi
 PLAN_PATH="$(readlink -f "$PLAN_PATH" 2>/dev/null || echo "$PLAN_PATH")"
 GATE="$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/prefire-verify"
-"$GATE" --plan "$PLAN_PATH" --stage exec-mutations
+XM_OUT="$(git rev-parse --path-format=absolute --git-dir)/automouse-exec-mutations.out"
+"$GATE" --plan "$PLAN_PATH" --stage exec-mutations > "$XM_OUT" 2>&1; XM_RC=$?
+cat "$XM_OUT"; (exit "$XM_RC")
 ```
 
 Act on each exit code:
@@ -613,6 +612,11 @@ Act on each exit code:
   check timed out or could not start; rerun the stage once, and if a row is still UNDECIDED,
   go to Step 7 and add `"prefire_deferred": ["exec-mutations: <the UNDECIDED line>"]`.
   The fire point reruns the stage with larger limits (300 s per check run, 1800 s total).
+  When you stop with this stage still at `1` and the other five stages last returned `0`
+  (the Step 6.7 no-handoff STOP path or § Error Handling), add a `## Failing mutation rows`
+  section to the skip report. Its body is exactly the output of this command, unchanged:
+  `source "$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/plan-mutation-defect.sh" && pmd_failed_rows "$(git rev-parse --path-format=absolute --git-dir)/automouse-exec-mutations.out"`.
+  Write no other line under that heading. When the command prints nothing, leave the section out.
 - `3`: a prerequisite is missing (docker, the DB container, vendor). Apply the
   fix the message names once and rerun that stage. If it is still `3`, go to Step 7 and
   add `"prefire_deferred": ["<stage>: <message>"]` to the handoff. The fire point
@@ -722,6 +726,28 @@ If ANY step fails after worktree creation (Step 5):
 4. Do NOT delete the worktree — preserve it for morning debugging or resume
 5. Do NOT write a handoff file — this signals failure to the bash loop
 6. STOP
+
+### Problem report (broken environment or broken task)
+
+Write a problem report instead of retrying when you cannot go on for a reason your diff did not cause:
+
+- `kind: env`: something outside the repo and the plan is broken (Docker daemon down, database unreachable, network or auth failure, disk full). Test failures your own change caused are never env.
+- `kind: task`: the plan cannot be built as written (a file or function it names does not exist, two phases contradict each other, a required input is missing).
+
+```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+{
+  printf 'automouse-problem-report: v1\n'
+  printf 'kind: env\n'   # or: kind: task
+  printf 'reason: %s\n' '<one line: what is broken>'
+  printf 'evidence-command: %s\n' '<the command that shows it>'
+  printf -- '--- evidence ---\n'
+  <the command that shows it> 2>&1 | tail -n 40
+} > "$NIGHTLY_DIR/queue/$PLAN_FILE.problem"
+```
+
+Then STOP. Leave the plan in queue/ (skip Error Handling item 3; the runner disposes it), and write no handoff file. A report next to a handoff counts as a failed attempt. The runner refunds a few env reports per plan and holds a task report for the owner; a malformed report is ignored.
 
 ## Hard Rules
 

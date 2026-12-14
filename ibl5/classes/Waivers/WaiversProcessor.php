@@ -23,6 +23,7 @@ use Waivers\Contracts\WaiversValidatorInterface;
 class WaiversProcessor implements WaiversProcessorInterface
 {
     private const DISCORD_BUGS_CHANNEL_URL = 'https://discord.com/channels/666986450889474053/671435182502576169';
+    private const NOT_AVAILABLE_ERROR = 'That player is not available to sign.';
     private const NOTIFICATION_EMAIL_RECIPIENT = 'ibldepthcharts@gmail.com';
     private const NOTIFICATION_EMAIL_SENDER = 'waivers@iblhoops.net';
     private const WAIVER_POOL_MOVES_CATEGORY = 'Waiver Pool Moves';
@@ -264,7 +265,7 @@ class WaiversProcessor implements WaiversProcessorInterface
 
         $season = $this->season ?? \Season\SharedSeason::get($this->db);
         if (!$this->repository->isPlayerSignable($playerID, $season)) {
-            return ['success' => false, 'error' => 'That player is not available to sign.'];
+            return ['success' => false, 'error' => self::NOT_AVAILABLE_ERROR];
         }
 
         $playerDataObj = PlayerDataConverter::arrayToPlayerData($player);
@@ -290,7 +291,13 @@ class WaiversProcessor implements WaiversProcessorInterface
             return ['success' => false, 'error' => 'Team not found.'];
         }
 
-        if (!$this->repository->signPlayerFromWaivers($playerID, $team, $contractData, $season)) {
+        $outcome = $this->repository->signPlayerFromWaivers($playerID, $team, $contractData, $season);
+        if ($outcome === WaiverSignOutcome::NotEligible) {
+            // Lost a same-moment claim: the eligibility WHERE matched no row. A plain re-read
+            // here would see this transaction's stale snapshot, so trust the row count.
+            return ['success' => false, 'error' => self::NOT_AVAILABLE_ERROR];
+        }
+        if ($outcome === WaiverSignOutcome::DatabaseError) {
             return ['success' => false, 'error' => "Oops, something went wrong. Post what you were trying to do in <A HREF=\"" . self::DISCORD_BUGS_CHANNEL_URL . "\">#site-bugs-and-to-do</A> and we'll fix it asap. Sorry!"];
         }
 

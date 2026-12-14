@@ -8,9 +8,11 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
-# An operator shell may tune these. Tests expect the built-in 93/98 unless a
-# case sets its own, so drop inherited values (see bin/lib/usage-test-isolation.sh).
-unset IBL5_USAGE_DRAIN_PCT IBL5_USAGE_STOP_PCT
+# An operator shell may tune these, and bin/burndown-loop exports
+# IBL5_USAGE_BURN_DEADLINE_OFF=1. Tests expect the built-in 93/98 and the burn
+# deadline on unless a case sets its own, so drop inherited values
+# (see bin/lib/usage-test-isolation.sh).
+unset IBL5_USAGE_DRAIN_PCT IBL5_USAGE_STOP_PCT IBL5_USAGE_BURN_DEADLINE_OFF
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS=0
@@ -378,6 +380,15 @@ test_fetch_429_retry_after_capped() {
     make_stub_http "$STUB" "$SECRET_TOK" 429 "$RL_BODY" 0
     fetch_once 45 >/dev/null
     assert_contains fetch_429_cap:zero-falls-to-exp "$(fetch_log)" "backoff=30"
+}
+
+test_fetch_429_retry_after_leading_zero() {
+    new_env
+    seed_cache "$(( $(date +%s) - 100 ))" "$BODY_A"
+    make_stub_http "$STUB" "$SECRET_TOK" 429 "$RL_BODY" 08
+    fetch_once 45 >/dev/null
+    assert_file fetch_429_zero:backoff-written "$IBL5_USAGE_GATE_STATE_DIR/fetch-backoff"
+    assert_backoff_delay fetch_429_zero:base10 8
 }
 
 test_fetch_429_exponential_and_expiry() {
@@ -1389,7 +1400,7 @@ test_coord_limit_hit_backoff() {
 test_coord_runaway_stuck() {
     coord_setup 50
     coord_marker $SID_A plan-now
-    patch_marker $SID_A ".resume_count = 5 | .resets_at = $(( $(date +%s) + 3600 ))"
+    patch_marker $SID_A ".resume_count = 5 | .resets_at = $(( $(date +%s) + 3600 )) | .zone = \"normal\""
     run_coord --once >/dev/null 2>&1
     sleep 0.3
     assert_no_file coord_runaway:not-launched "$T/launched.$SID_A"
@@ -1461,7 +1472,7 @@ test_coord_runaway_account_switch() {
     assert_eq coord_acct_switch:reset-acct "$(acct_hash uuid-B)" "$(jq -r .reset_acct "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
     # The resumed run exits without pausing; after 5 more tries it stays stuck.
     rm -f "$T/launched.$SID_A"
-    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\""
+    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\" | .zone = \"normal\""
     run_coord --once >/dev/null 2>&1
     sleep 0.3
     assert_no_file coord_acct_switch:no-second-reset "$T/launched.$SID_A"
@@ -1473,7 +1484,7 @@ test_coord_runaway_same_account_stays_stuck() {
     coord_setup 50
     seed_home uuid-A
     coord_marker $SID_A plan-now
-    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\" | .resets_at = $(( $(date +%s) + 86400 ))"
+    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\" | .resets_at = $(( $(date +%s) + 86400 )) | .zone = \"normal\""
     run_coord --once >/dev/null 2>&1
     sleep 0.3
     assert_no_file coord_same_acct:not-launched "$T/launched.$SID_A"
@@ -1484,11 +1495,132 @@ test_coord_runaway_same_account_stays_stuck() {
 test_coord_runaway_no_resets_stays_stuck() {
     coord_setup 50
     coord_marker $SID_A plan-now
-    patch_marker $SID_A '.resume_count = 5 | .stuck = true | .stuck_reason = "paused-5-times" | .resets_at = null'
+    patch_marker $SID_A '.resume_count = 5 | .stuck = true | .stuck_reason = "paused-5-times" | .resets_at = null | .zone = "normal"'
     run_coord --once >/dev/null 2>&1
     sleep 0.3
     assert_no_file coord_no_resets:not-launched "$T/launched.$SID_A"
     assert_eq coord_no_resets:still-stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+}
+
+# drain_stuck_marker <resets_at>: stuck after 5 pauses, last pause in drain.
+drain_stuck_marker() {
+    coord_marker $SID_A plan-now
+    patch_marker $SID_A ".resume_count = 5 | .stuck = true | .stuck_reason = \"paused-5-times\" | .zone = \"drain\" | .resets_at = $1"
+}
+
+test_coord_runaway_zone_normal_unsticks() {
+    coord_setup 50
+    local R=$(( $(date +%s) + 86400 )) m out
+    drain_stuck_marker "$R"
+    m="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_zone_normal:dry-action "$out" "ACTION unstick $SID_A zone-normal"
+    assert_eq coord_zone_normal:dry-keeps-stuck true "$(jq -r .stuck "$m")"
+    assert_eq coord_zone_normal:dry-no-stamp false "$(jq 'has("zone_reset_window")' "$m")"
+    run_coord --once >/dev/null 2>&1
+    wait_file "$T/launched.$SID_A"
+    assert_file coord_zone_normal:launched "$T/launched.$SID_A"
+    assert_eq coord_zone_normal:unstuck false "$(jq -r '.stuck // false' "$m")"
+    assert_eq coord_zone_normal:count-restarted 1 "$(jq -r .resume_count "$m")"
+    assert_eq coord_zone_normal:stamp "$R" "$(jq -r .zone_reset_window "$m")"
+    assert_contains coord_zone_normal:log "$(cat "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log")" "runaway-reset sid=$SID_A reason=zone-normal"
+    assert_contains coord_zone_normal:dm "$(dm_text)" "usage is back to normal, so its pause count is cleared"
+}
+
+test_coord_runaway_zone_normal_unsticks_stop() {
+    coord_setup 50
+    drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    patch_marker $SID_A '.zone = "stop"'
+    local out
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_zone_stop:dry-action "$out" "ACTION unstick $SID_A zone-normal"
+}
+
+# Widening the unstick's zone match to drain|stop|normal) turns this case red.
+test_coord_runaway_stuck_in_normal_stays_stuck() {
+    coord_setup 50
+    drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    local out
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_stuck_normal:control-drain-unsticks "$out" "ACTION unstick $SID_A zone-normal"
+    patch_marker $SID_A '.zone = "normal"'
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_no_file coord_stuck_normal:not-launched "$T/launched.$SID_A"
+    assert_eq coord_stuck_normal:still-stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+    assert_eq coord_stuck_normal:no-reset-log 0 "$(grep -c 'reason=zone-normal' <<< "$(cat "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log" 2>/dev/null)")"
+}
+
+# Paused in drain, then 5 launches in normal that exit without re-pausing: the marker
+# keeps .zone = drain and .resuming_at, so it keeps the 5-pause cap.
+# Dropping the resuming_at check from the unstick turns this case red.
+test_coord_runaway_stale_zone_resuming_stays_stuck() {
+    coord_setup 50
+    drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    local out
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_stale_zone:control-unsticks "$out" "ACTION unstick $SID_A zone-normal"
+    patch_marker $SID_A ".resuming_pid = 999999 | .resuming_at = $(( $(date +%s) - 60 ))"
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    case "$out" in
+        *zone-normal*) fail coord_stale_zone:no-action "$out" ;;
+        *) pass coord_stale_zone:no-action ;;
+    esac
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_no_file coord_stale_zone:not-launched "$T/launched.$SID_A"
+    assert_eq coord_stale_zone:still-stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+    assert_eq coord_stale_zone:no-reset-log 0 "$(grep -c 'reason=zone-normal' <<< "$(cat "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log" 2>/dev/null)")"
+}
+
+test_coord_runaway_zone_high_stays_stuck() {
+    coord_setup 97
+    drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    local out
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    case "$out" in
+        *zone-normal*) fail coord_zone_high:no-action "$out" ;;
+        *) pass coord_zone_high:no-action ;;
+    esac
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_eq coord_zone_high:still-stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+}
+
+# One unstick per window: a re-pause with a jittered resets_at stays stuck.
+test_coord_runaway_zone_normal_restuck_same_window() {
+    coord_setup 50
+    local R=$(( $(date +%s) + 86400 )) m out
+    drain_stuck_marker "$R"
+    m="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    run_coord --once >/dev/null 2>&1
+    wait_file "$T/launched.$SID_A"
+    assert_file coord_zone_restuck:first-launch "$T/launched.$SID_A"
+    gate_run "usage_marker_write $SID_A plan-now '$RBIN' usage-pause drain 95 five_hour $(( R + 1 ))"
+    assert_eq coord_zone_restuck:stamp-kept "$R" "$(jq -r .zone_reset_window "$m")"
+    patch_marker $SID_A '.resume_count = 5 | .stuck = true | .stuck_reason = "paused-5-times" | del(.resuming_pid)'
+    rm -f "$T/launched.$SID_A"
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_no_file coord_zone_restuck:no-second-launch "$T/launched.$SID_A"
+    assert_eq coord_zone_restuck:still-stuck true "$(jq -r .stuck "$m")"
+    assert_eq coord_zone_restuck:one-reset-log 1 "$(grep -c 'reason=zone-normal' "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log")"
+    assert_eq coord_zone_restuck:one-dm 1 "$(grep -o 'usage is back to normal, so its pause count' "$T/dm.txt" | wc -l | tr -d ' ')"
+    patch_marker $SID_A ".resets_at = $(( R - 1 ))"
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    case "$out" in
+        *zone-normal*) fail coord_zone_restuck:earlier-second "$out" ;;
+        *) pass coord_zone_restuck:earlier-second ;;
+    esac
+}
+
+test_coord_runaway_zone_normal_next_window() {
+    coord_setup 50
+    local R=$(( $(date +%s) + 86400 )) out
+    drain_stuck_marker "$(( R + 604800 ))"
+    patch_marker $SID_A ".zone_reset_window = \"$R\""
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_zone_next:dry-action "$out" "ACTION unstick $SID_A zone-normal"
 }
 
 # A resume binary removed after the pause (worktree reaped once its PR merged) gets
@@ -2838,9 +2970,148 @@ test_coord_stale_dm_dry_run() {
     out=$(run_coord --once --dry-run 2>&1)
     assert_contains stale_dm_dry:action "$out" "ACTION dm usage-gate: no usage reading;"
     assert_no_file stale_dm_dry:no-throttle-write "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-at"
+    assert_no_file stale_dm_dry:no-429-write "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429"
+}
+
+# stale429_setup: stale tick (no cache) with one marker and the fetch backoff armed.
+stale429_setup() {
+    coord_setup 97
+    rm -f "$IBL5_USAGE_GATE_STATE_DIR/cache.json"
+    seed_home ""
+    sw_marker "$SID_A" ""
+    printf '%s 1\n' "$(( $(date +%s) + 600 ))" > "$IBL5_USAGE_GATE_STATE_DIR/fetch-backoff"
+}
+
+# age_stale_at: stands in for 30 min passing since the last stale DM.
+age_stale_at() { printf '%s\n' "$(( $(date +%s) - 1801 ))" > "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-at"; }
+
+bo_dm_count() { grep -o 'backing off after a 429' "$T/dm.txt" 2>/dev/null | wc -l | tr -d ' '; }
+
+test_coord_stale_dm_429_once_per_episode() {
+    stale429_setup
+    seed_episode 600 60 3
+    run_coord --once >/dev/null 2>&1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_once:one-dm 1 "$(bo_dm_count)"
+    assert_eq stale429_once:key \
+        "$(awk '{print $1}' "$IBL5_USAGE_GATE_STATE_DIR/fetch-429-episode")" \
+        "$(awk '{print $1}' "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429")"
+}
+
+test_coord_stale_dm_429_waiting_rises() {
+    stale429_setup
+    seed_episode 600 60 3
+    run_coord --once >/dev/null 2>&1
+    sw_marker "$SID_B" ""
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_rises:second-dm 2 "$(bo_dm_count)"
+    assert_contains stale429_rises:count "$(dm_text)" "2 session(s) waiting"
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_rises:no-third-dm 2 "$(bo_dm_count)"
+}
+
+test_coord_stale_dm_429_new_episode() {
+    stale429_setup
+    seed_episode 600 60 3
+    run_coord --once >/dev/null 2>&1
+    seed_episode 300 30 1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_new_episode:two-dms 2 "$(bo_dm_count)"
+}
+
+test_coord_stale_dm_429_six_hour_reminder() {
+    stale429_setup
+    seed_episode 600 60 3
+    run_coord --once >/dev/null 2>&1
+    local f="$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429" k at w
+    read -r k at w < "$f"
+    printf '%s %s %s\n' "$k" "$(( $(date +%s) - 21000 ))" "$w" > "$f"
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_reminder:too-soon 1 "$(bo_dm_count)"
+    printf '%s %s %s\n' "$k" "$(( $(date +%s) - 21601 ))" "$w" > "$f"
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_reminder:sent 2 "$(bo_dm_count)"
+}
+
+test_coord_stale_dm_429_no_episode_file() {
+    stale429_setup
+    run_coord --once >/dev/null 2>&1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale429_no_episode:one-dm 1 "$(bo_dm_count)"
+    assert_eq stale429_no_episode:key 0 "$(awk '{print $1}' "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429")"
+}
+
+test_coord_stale_dm_cache_advice_keeps_1800() {
+    coord_setup 99
+    seed_home ""
+    seed_cache "$(( $(date +%s) - 400 ))" "$(usage_json 99)"
+    sw_marker "$SID_A" ""
+    run_coord --once >/dev/null 2>&1
+    age_stale_at; run_coord --once >/dev/null 2>&1
+    assert_eq stale_dm_cache:two-dms 2 \
+        "$(grep -o 'Run any interactive claude prompt' "$T/dm.txt" | wc -l | tr -d ' ')"
+    assert_no_file stale_dm_cache:no-429-file "$IBL5_USAGE_GATE_STATE_DIR/dm-stale-429"
 }
 
 # ---------------------------------------------------------------- marker fingerprints
+
+test_marker_zone_reset_window_carried_by_write() {
+    new_env
+    seed_home uuid-A
+    local rbin="$T/resume.sh" f
+    printf '#!/bin/sh\n' > "$rbin"; chmod +x "$rbin"
+    f="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572799"
+    elig_run tokA "usage_marker_reset_runaway $SID_A '' '' 1796572800"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572801"
+    assert_eq marker_zrw_write:kept 1796572800 "$(jq -r '.zone_reset_window' "$f")"
+    assert_eq marker_zrw_write:count 0 "$(jq -r '.resume_count' "$f")"
+}
+
+test_marker_zone_reset_window_carried_by_clear() {
+    new_env
+    seed_home uuid-A
+    local rbin="$T/resume.sh" f
+    printf '#!/bin/sh\n' > "$rbin"; chmod +x "$rbin"
+    f="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572799"
+    elig_run tokA "usage_marker_reset_runaway $SID_A '' '' 1796572800"
+    elig_run tokA "usage_marker_clear $SID_A"
+    assert_eq marker_zrw_clear:saved 1796572800 "$(cat "$IBL5_USAGE_GATE_STATE_DIR/cleared/$SID_A.zrw" 2>/dev/null)"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572801"
+    assert_eq marker_zrw_clear:restored 1796572800 "$(jq -r '.zone_reset_window' "$f")"
+}
+
+test_marker_zone_reset_window_absent_stays_absent() {
+    new_env
+    seed_home uuid-A
+    local rbin="$T/resume.sh" f z
+    printf '#!/bin/sh\n' > "$rbin"; chmod +x "$rbin"
+    f="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    z="$IBL5_USAGE_GATE_STATE_DIR/cleared/$SID_A.zrw"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572799"
+    assert_eq marker_zrw_absent:no-key false "$(jq 'has("zone_reset_window")' "$f")"
+    mkdir -p "$IBL5_USAGE_GATE_STATE_DIR/cleared"
+    printf '1796572800\n' > "$z"
+    elig_run tokA "usage_marker_clear $SID_A"
+    assert_no_file marker_zrw_absent:stale-dropped "$z"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572801"
+    assert_eq marker_zrw_absent:still-no-key false "$(jq 'has("zone_reset_window")' "$f")"
+}
+
+# Near-miss input: the last two characters are the letter O.
+test_marker_zone_reset_window_garbled_ignored() {
+    new_env
+    seed_home uuid-A
+    local rbin="$T/resume.sh" f
+    printf '#!/bin/sh\n' > "$rbin"; chmod +x "$rbin"
+    f="$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json"
+    mkdir -p "$IBL5_USAGE_GATE_STATE_DIR/cleared"
+    printf '17965728OO\n' > "$IBL5_USAGE_GATE_STATE_DIR/cleared/$SID_A.zrw"
+    elig_run tokA "usage_marker_write $SID_A plan-now '$rbin' usage-pause drain 95 five_hour 1796572799"
+    assert_eq marker_zrw_garbled:no-key false "$(jq 'has("zone_reset_window")' "$f")"
+}
 
 test_marker_records_cred_fp() {
     new_env

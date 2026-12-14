@@ -164,7 +164,8 @@ class StandingsRepositoryTest extends DatabaseTestCase
     public function testGetSeriesRecordsReflectsScheduleData(): void
     {
         // Seed data has schedule row: season_year=2025, visitor_teamid=2, visitor_score=85, home_teamid=1, home_score=104
-        // vw_series_records derives from ibl_schedule
+        // getSeriesRecords derives from ibl_schedule (playoff month excluded)
+        $this->insertScheduleRow(2025, '2025-01-15', 2, 85, 1, 104);
         $result = $this->repo->getSeriesRecords();
 
         self::assertNotSame([], $result);
@@ -173,6 +174,128 @@ class StandingsRepositoryTest extends DatabaseTestCase
         self::assertArrayHasKey('opponent', $first);
         self::assertArrayHasKey('wins', $first);
         self::assertArrayHasKey('losses', $first);
+    }
+
+    public function testGetSeriesRecordsCountsRegularSeasonHomeWin(): void
+    {
+        $before = $this->seriesIndex();
+
+        $this->insertScheduleRow(2025, '2025-03-05', 2, 90, 1, 100);
+
+        $after = $this->seriesIndex();
+        $none = ['wins' => 0, 'losses' => 0];
+        $homeBefore = $before['1-2'] ?? $none;
+        $visitorBefore = $before['2-1'] ?? $none;
+
+        self::assertSame(
+            ['wins' => $homeBefore['wins'] + 1, 'losses' => $homeBefore['losses']],
+            $after['1-2'] ?? $none
+        );
+        self::assertSame(
+            ['wins' => $visitorBefore['wins'], 'losses' => $visitorBefore['losses'] + 1],
+            $after['2-1'] ?? $none
+        );
+    }
+
+    public function testGetSeriesRecordsIgnoresUnplayedGames(): void
+    {
+        $before = $this->seriesIndex();
+
+        $this->insertScheduleRow(2025, '2025-03-06', 2, 0, 1, 0);
+
+        $after = $this->seriesIndex();
+
+        self::assertSame($before['1-2'] ?? null, $after['1-2'] ?? null);
+        self::assertSame($before['2-1'] ?? null, $after['2-1'] ?? null);
+    }
+
+    public function testGetSeriesRecordsExcludesPlayoffMonthGames(): void
+    {
+        $before = $this->seriesIndex();
+
+        $this->insertScheduleRow(2025, '2025-06-05', 2, 90, 1, 100);
+
+        $after = $this->seriesIndex();
+
+        self::assertSame($before['1-2'] ?? null, $after['1-2'] ?? null);
+        self::assertSame($before['2-1'] ?? null, $after['2-1'] ?? null);
+    }
+
+    public function testGetSeriesRecordsCountsLastDayBeforePlayoffMonth(): void
+    {
+        $before = $this->seriesIndex();
+
+        // Home team 1 wins on the last May day (counts).
+        $this->insertScheduleRow(2025, '2025-05-31', 2, 95, 1, 105);
+        // Home team 2 beats visitor team 1 on the first June day (does not count).
+        $this->insertScheduleRow(2025, '2025-06-01', 1, 95, 2, 105);
+
+        $after = $this->seriesIndex();
+        $none = ['wins' => 0, 'losses' => 0];
+        $homeBefore = $before['1-2'] ?? $none;
+        $visitorBefore = $before['2-1'] ?? $none;
+
+        self::assertSame(
+            ['wins' => $homeBefore['wins'] + 1, 'losses' => $homeBefore['losses']],
+            $after['1-2'] ?? $none
+        );
+        self::assertSame(
+            ['wins' => $visitorBefore['wins'], 'losses' => $visitorBefore['losses'] + 1],
+            $after['2-1'] ?? $none
+        );
+    }
+
+    public function testGetSeriesRecordsMatchesSeriesViewWithoutPlayoffGames(): void
+    {
+        // With no playoff rows, the direct query must equal vw_series_records row for row.
+        $this->db->query('DELETE FROM `ibl_schedule` WHERE MONTH(game_date) = 6');
+        // A pair with only an unplayed game must be absent from both sides.
+        $this->db->query(
+            'DELETE FROM `ibl_schedule` WHERE visitor_teamid IN (3, 4) AND home_teamid IN (3, 4)'
+        );
+        $this->insertScheduleRow(2025, '2025-03-07', 3, 0, 4, 0);
+        $this->insertScheduleRow(2025, '2025-03-08', 2, 88, 1, 99);
+        $this->insertScheduleRow(2025, '2025-03-09', 2, 101, 1, 97);
+
+        $juneResult = $this->db->query(
+            'SELECT COUNT(*) AS june_rows FROM `ibl_schedule` WHERE MONTH(game_date) = 6'
+        );
+        self::assertInstanceOf(\mysqli_result::class, $juneResult);
+        $june = $juneResult->fetch_assoc();
+        self::assertSame(0, (int) ($june['june_rows'] ?? -1), 'june_rows');
+
+        $viewResult = $this->db->query('SELECT self, opponent, wins, losses FROM vw_series_records');
+        self::assertInstanceOf(\mysqli_result::class, $viewResult);
+        $view = [];
+        foreach ($viewResult->fetch_all(MYSQLI_ASSOC) as $row) {
+            $view[(int) $row['self'] . '-' . (int) $row['opponent']] = [
+                'wins' => (int) $row['wins'],
+                'losses' => (int) $row['losses'],
+            ];
+        }
+        $direct = $this->seriesIndex();
+        ksort($view);
+        ksort($direct);
+
+        self::assertArrayNotHasKey('3-4', $direct);
+        self::assertSame($view, $direct, 'diff_rows must be 0');
+    }
+
+    /**
+     * Index getSeriesRecords() rows by "self-opponent" with int-cast counts.
+     *
+     * @return array<string, array{wins: int, losses: int}>
+     */
+    private function seriesIndex(): array
+    {
+        $index = [];
+        foreach ($this->repo->getSeriesRecords() as $row) {
+            $index[(int) $row['self'] . '-' . (int) $row['opponent']] = [
+                'wins' => (int) $row['wins'],
+                'losses' => (int) $row['losses'],
+            ];
+        }
+        return $index;
     }
 
     // --- Identifier allowlist negative paths (SQL-injection guard) -----------

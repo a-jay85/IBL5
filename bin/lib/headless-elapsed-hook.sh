@@ -28,6 +28,9 @@ if [ -z "$START" ] || [ -z "$BUDGET" ]; then
 fi
 case "$START" in ''|*[!0-9]*) exit 0 ;; esac
 case "$BUDGET" in ''|*[!0-9]*) exit 0 ;; esac
+# Digits only, so strip the base: bash arithmetic reads 010 as octal 8.
+START=$((10#$START))
+BUDGET=$((10#$BUDGET))
 if [ "$BUDGET" -le 0 ]; then
     exit 0
 fi

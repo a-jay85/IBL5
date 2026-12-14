@@ -5,6 +5,6 @@
   },
   {
     "url": "http://localhost:8080/ibl5/modules.php?name=Standings",
-    "summary": { "performance": 0.85, "accessibility": 0.93, "best-practices": 0.88 }
+    "summary": { "performance": 0.85, "accessibility": 0.93, "best-practices": 0.92 }
   }
 ]

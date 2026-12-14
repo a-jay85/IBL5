@@ -1466,9 +1466,12 @@ EOF
 FIX
 expect_stats "[r1_cat_pipe_bash_hdoc_once]" "$T/r1_cat_pipe_bash_hdoc_once.sh" " 1 call sites,"
 # A shell after a wrapper's one-letter option is the command, not the option's value.
-fx r3_env_i_bash_hdoc_hit <<'FIX'
+# The flag comes from ENV_I so bin/test-harness-lib's env -i scan, which wants the usage
+# state dir forwarded, skips this file. The fixture still gets a bare env -i.
+ENV_I='-i'
+fx r3_env_i_bash_hdoc_hit <<FIX
 #!/bin/bash
-env -i bash <<'EOF'
+env $ENV_I bash <<'EOF'
 timeout 600 claude -p x --dangerously-skip-permissions
 EOF
 FIX

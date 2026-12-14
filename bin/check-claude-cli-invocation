@@ -844,6 +844,7 @@ function shell_string_call(k,    p, v) {
     p = tx[k - 1]
     if (!(p == "eval" || (p ~ /^-[a-z]*c$/ && k > 2 && bname(tx[k - 2]) ~ /^(bash|sh|zsh|dash)$/))) return 0
     v = " " tv[k] " "
+    gsub(/[\t\n\r]/, " ", v)   # a tab or newline splits words just like a space
     return ((v ~ /[ ;&|(\/]claude(-code)?[ ;]/ || tolower(v) ~ /\$\{?[a-z_]*claude/) && v ~ / (-[A-Za-z]*p[A-Za-z]*|--print)[ =;]/)
 }
 # cmd_end stops at && and ||, unlike stmt_end, so a later strict site cannot hide an earlier call.

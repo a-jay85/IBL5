@@ -1285,6 +1285,27 @@ fx u_eval_hit <<'FIX'
 eval "claude -p \"\$q\""
 FIX
 expect_class "[u_eval_hit]" "$T/u_eval_hit.sh" unrecognized-call 2
+# A tab or newline around claude or -p splits words like a space does.
+fx u_bash_c_tab_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -c '
+	claude -p x --dangerously-skip-permissions
+'
+FIX
+expect_class "[u_bash_c_tab_hit]" "$T/u_bash_c_tab_hit.sh" unrecognized-call 2
+fx u_bash_c_newline_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -c '
+claude -p x --dangerously-skip-permissions
+'
+FIX
+expect_class "[u_bash_c_newline_hit]" "$T/u_bash_c_newline_hit.sh" unrecognized-call 2
+fx u_eval_newline_hit <<'FIX'
+#!/bin/bash
+eval 'echo q | claude -p
+true'
+FIX
+expect_class "[u_eval_newline_hit]" "$T/u_eval_newline_hit.sh" unrecognized-call 2
 fx u_sourced_fn_hit <<'FIX'
 #!/bin/bash
 run_sourced 60 claude -p x

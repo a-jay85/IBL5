@@ -24,11 +24,21 @@ MASTER_RE='already fail(s|ing)? on master|red on master'
 DEFECT_HEAD_RE='^Plan "[A-Za-z0-9._-]+" stopped after attempt [0-9]+: its Verification Matrix could not be realised\.'
 MISSING_RE='absent|No such file|not found|cannot fast-forward|could not fast-forward|stop rule S[0-9]'
 TEST_PATH_RE='^(ibl5/tests/([A-Za-z0-9_]+/)*[A-Za-z0-9_]+Test\.php|tools/postplan-harness/tests/([A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+\.py|engine/([A-Za-z0-9_]+/)*[A-Za-z0-9_]+_test\.go)$'
+# A report whose only failure is an executable mutation row (HELD, BASELINE-FAILED or
+# NOT-APPLIED). The structured line comes from pmd_failed_rows in
+# bin/lib/plan-mutation-defect.sh, which bin/automouse/prompt-impl copies into the report.
+# The prose form covers reports written before that line existed.
+XM_LINE_RE='^PLAN-MUTATION-DEFECT: (HELD|BASELINE-FAILED|NOT-APPLIED) row [0-9]+'
+XM_PROSE_RE='(HELD|BASELINE-FAILED|NOT-APPLIED) row [0-9]+|exec-mutations`? stage failed( once)? on row [0-9]+'
+BUILT_RE='(built|done|committed)(, committed)? and pushed|[Bb]ranch `[^`]+` is pushed'
+# The same words after a negation do not count.
+NOTBUILT_RE='([Nn]ot|[Nn]othing|[Nn]ever)( [a-z]+){0,2} (built|done|committed|pushed)'
 
 emit() { printf 'CLASS=%s RULE=%s CAUSE=%.200s\n' "$1" "$2" "$3"; exit 0; }
 
 # A plan-defect report: the defect header on line 1, and a row line under "## Failing rows".
 # A row id quoted anywhere else (a superseded-plan report, prose, a log tail) does not count.
+# shellcheck disable=SC2337  # condition-only: an early grep exit reads as "no match"
 defect_row() {
     head -n 1 "$body" | grep -qE "$DEFECT_HEAD_RE" || return 1
     awk '/^## Failing rows$/ {f=1; next} /^## / {f=0} f' "$body" \
@@ -36,9 +46,26 @@ defect_row() {
 }
 
 # A pre-fire failure header whose first lines say master is already red.
+# shellcheck disable=SC2337  # condition-only: an early grep exit reads as "no match"
 master_red() {
     head -n 1 "$body" | grep -qE '^# Pre-fire [a-z-]+ failed: ' || return 1
     head -n 6 "$body" | grep -m1 -E "$MASTER_RE"  # pipefail-ok: the function is only called as a condition
+}
+
+# A structured mutation-row line under "## Failing mutation rows".
+# shellcheck disable=SC2337  # condition-only: an early grep exit reads as "no match"
+mutation_rows() {
+    awk '/^## Failing mutation rows$/ {f=1; next} /^## / {f=0} f' "$body" \
+        | grep -m1 -E "$XM_LINE_RE"  # pipefail-ok: the function is only called as a condition
+}
+
+# Legacy prose: the code is built and pushed, a mutation row failed, and no row is UNDECIDED.
+mutation_prose() {
+    grep -qE '^UNDECIDED row ' "$body" && return 1
+    local built
+    built=$(grep -E "$BUILT_RE" "$body") || return 1
+    grep -qvE "$NOTBUILT_RE" <<< "$built" || return 1
+    grep -m1 -oE "$XM_PROSE_RE" "$body"  # pipefail-ok: the function is only called as a condition
 }
 
 # True when the report lists missing items and every one of them is a test file.
@@ -67,6 +94,8 @@ elif cause=$(grep -m1 -E "$ENV_RE" "$body"); then
     emit c env "$cause"
 elif mcause=$(master_red); then
     emit c env "$mcause"
+elif cause=$(mutation_rows); then
+    emit b plan-mutation "$cause"
 elif only_test_gaps; then
     emit b test-gap "$(grep -m1 -E '^MISSING(-FILE)?: ' "$body")"
 elif cause=$(grep -m1 -E '^UNDECIDED row [0-9A-Za-z_-]+ .*timed out' "$body") \
@@ -81,6 +110,8 @@ elif cause=$(grep -m1 -E 'RESULT: .*(rebase-conflict: |rebase conflict, human re
     emit a rebase-code "$cause"
 elif cause=$(grep -m1 -E "$MISSING_RE" "$body"); then
     emit a missing-outside "$cause"
+elif cause=$(mutation_prose); then
+    emit b plan-mutation "$cause"
 else
     emit a unknown "$(fallback_cause)"
 fi

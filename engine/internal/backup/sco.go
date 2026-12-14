@@ -6,6 +6,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 )
 
 // .sco record framing, transcribed from ibl5/classes/JsbParser/ScoFileParser.php.
@@ -100,10 +102,10 @@ type ScoBox struct {
 	PF       int
 }
 
-// ScoGame is one completed game decoded from a .sco record. GameType has no
-// source in the 58-byte game-info header (the .sco does not store it), so it is
-// always 0; it exists only to keep the ground-truth struct shape stable for
-// PR9b. VisitorScore/HomeScore are the summed quarter scores.
+// ScoGame is one completed game decoded from a .sco record. GameType is
+// int(bundle.GameTypePlayoff) when the record's raw month is
+// scoPlayoffMonthRaw and 0 otherwise; the .sco stores no other game type.
+// VisitorScore/HomeScore are the summed quarter scores.
 type ScoGame struct {
 	VisitorTeamID int
 	HomeTeamID    int
@@ -113,6 +115,11 @@ type ScoGame struct {
 	GameType      int
 	Boxes         []ScoBox
 }
+
+// scoPlayoffMonthRaw is the raw game-info month JSB writes on a playoff
+// record. PHP names the same marker JsbConstants::PLAYOFF_MONTH (22, the raw
+// value plus the +10 calendar offset). The .sch lists no playoff game.
+const scoPlayoffMonthRaw = 12
 
 // ReadSco reads a backup .sco box-score corpus from r. It skips the
 // 1,000,000-byte header, then decodes each 2,000-byte record. Records with no
@@ -206,17 +213,20 @@ func decodeScoRecord(rec string, recIdx int) (ScoGame, bool, error) {
 		return ScoGame{}, false, nil // padding record
 	}
 
-	// Calendar month: raw + 10, wrapping once past December (Oct=10…Sep=9). This
-	// mirrors only the regular-season branch of Boxscore::fillGameInfo; the PHP's
-	// playoff/HEAT/preseason month hacks need season context the .sco does not
-	// carry, so the Date is a best-effort regular-season label and may be wrong
-	// for playoff/HEAT records (which the .sco does not mark). Date is an opaque
-	// validation label — PR9b joins games on team IDs + score, never by parsing
-	// this string — so a mislabeled playoff date does not affect the harness.
+	// Calendar month: raw + 10, wrapping once past December (Oct=10…Sep=9). A
+	// playoff record carries raw month scoPlayoffMonthRaw, so its Date reads
+	// 10-dd and collides with real October dates (raw month 0). GameType, not
+	// Date, tells the two apart. HEAT and preseason records stay unmarked. Date
+	// is an opaque validation label — PR9b joins games on team IDs + score, never
+	// by parsing this string.
 	// The load-bearing fields (team IDs, scores, box stats) are always correct.
 	month := monthRaw + 10
 	if month > 12 {
 		month -= 12
+	}
+	gameType := 0
+	if monthRaw == scoPlayoffMonthRaw {
+		gameType = int(bundle.GameTypePlayoff)
 	}
 	return ScoGame{
 		VisitorTeamID: visTID + 1,
@@ -224,6 +234,7 @@ func decodeScoRecord(rec string, recIdx int) (ScoGame, bool, error) {
 		VisitorScore:  visScore,
 		HomeScore:     homeScore,
 		Date:          fmt.Sprintf("%02d-%02d", month, dayRaw+1),
+		GameType:      gameType,
 		Boxes:         boxes,
 	}, true, nil
 }

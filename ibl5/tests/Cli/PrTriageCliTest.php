@@ -352,7 +352,11 @@ final class PrTriageCliTest extends TestCase
             . ' CRDIR=' . escapeshellarg($this->crDir)
             . ' CONTEXTS=' . escapeshellarg($this->contextsFixture)
             . ' MERGELOG=' . escapeshellarg($this->mergeLog)
-            . ' OUTCOME_VERDICT_BIN=' . escapeshellarg($this->shimDir . '/outcome-verdict');
+            . ' OUTCOME_VERDICT_BIN=' . escapeshellarg($this->shimDir . '/outcome-verdict')
+            // The Manual Testing reader renders the body through GitHub. Read the recorded
+            // render instead; IBL5_MANUAL_HTML_RECORD in the outer env still wins when set.
+            . ' IBL5_MANUAL_HTML_FIXTURES='
+            . escapeshellarg(dirname(__DIR__, 3) . '/tools/postplan-harness/tests/fixtures/manual_html');
 
         $argStr = '';
         foreach ($args as $arg) {

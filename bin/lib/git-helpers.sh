@@ -339,3 +339,40 @@ wt_backup_branch_name() {
     fi
     printf '%s\n' "$name"
 }
+
+# wt_resolve_target <repo_root> <wt_parent> <name-or-abs-path>
+# Print the worktree directory bin/wt-down acts on (backlog#2366).
+# An absolute path names the directory exactly and is never looked up as a
+# branch. It must be a direct child of <wt_parent> or a registered linked
+# worktree. A bare name prefers the directory <wt_parent>/<name>, then the
+# branch lookup (get_worktree_path, from bin/lib/wt-guards.sh), then
+# <wt_parent>/<name>. A rejection prints one Error line to stderr, returns 1.
+wt_resolve_target() {
+    local root="$1" parent="$2" target="$3" listed main path
+    case "$target" in
+        /*)
+            target="${target%/}"
+            case "$target" in
+                */..|*/../*|*/.|*/./*) echo "Error: '$target' has dot segments; name the worktree directory exactly" >&2; return 1 ;;
+            esac
+            listed="$(git -C "$root" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' || true)"
+            main="${listed%%$'\n'*}"
+            if [ -n "$main" ] && [ "$target" = "$main" ]; then echo "Error: '$target' is the main checkout; wt-down only tears down linked worktrees" >&2; return 1; fi
+            case "$target" in
+                "$parent"/*/*) ;;
+                "$parent"/*) printf '%s\n' "$target"; return 0 ;;
+            esac
+            if grep -qxF -- "$target" <<<"$listed"; then printf '%s\n' "$target"; return 0; fi
+            case "$target" in
+                "$parent"/*/*) echo "Error: '$target' is nested below $parent; name one worktree directory" >&2; return 1 ;;
+                *) echo "Error: '$target' is neither a directory directly under $parent nor a registered worktree" >&2; return 1 ;;
+            esac
+            ;;
+    esac
+    case "$target" in
+        */*|.|..|'') ;;
+        *) if [ -d "$parent/$target" ]; then printf '%s\n' "$parent/$target"; return 0; fi ;;
+    esac
+    path="$(get_worktree_path "$target" "$root")"
+    printf '%s\n' "${path:-$parent/$target}"
+}

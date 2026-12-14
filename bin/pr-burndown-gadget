@@ -6,7 +6,8 @@ Render the /pr-burndown scoreboard: one row per PR that needs the owner, each wi
 an expandable card. Live state comes from `bin/pr-triage --card N` and
 `bin/pr-triage --stuck`. The judgment file holds only the words a model writes
 (titles, calls, red-cell notes, card prose, options, pick). This script reads
-GitHub through bin/pr-triage and writes only the --out file.
+GitHub through bin/pr-triage and writes the --out file plus heads.json beside it:
+{"<pr>": "<head sha prefix>"} for each card it read, the commit the owner sees.
 
 Flags (all take the = form):
   --judgment=FILE   judgment JSON: {"version": 1, "prs": [...]}
@@ -21,6 +22,7 @@ Exit codes: 0 written, 2 usage or judgment error, 3 internal render check failed
 """
 from __future__ import annotations
 
+import base64
 import html
 import json
 import os
@@ -31,7 +33,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 ICON_FINE, ICON_RUNNING, ICON_BROKEN, ICON_RISKY = "✅", "⏳", "❌", "🚨"
 UNKNOWN_ICON = ICON_BROKEN
@@ -43,10 +45,23 @@ COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
 # (note key, css class), in the order the four status columns appear.
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
                 ("easy_undo", "c-undo"))
-CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger",
-               "live-run", "worktree", "failing-tests", "ui-verdict")
-# An older card has no failing-tests or ui-verdict line, and it still renders.
-OPTIONAL_FIELDS = ("failing-tests", "ui-verdict")
+CARD_FIELDS = ("head", "outcome", "ci", "threads", "verdict", "visual", "merge-danger",
+               "live-run", "worktree", "failing-tests", "ui-verdict", "memory")
+# An older card has no outcome, failing-tests, ui-verdict or memory line, and it still
+# renders. A card with no outcome line still refuses a merge pick (card_outcome).
+OPTIONAL_FIELDS = ("outcome", "failing-tests", "ui-verdict", "memory")
+# A merge pick needs one of these outcome states on the card. Anything else, an absent
+# line included, refuses the pick (fail closed).
+OUTCOME_MERGEABLE = ("works", "exempt")
+OUTCOME_TEXT = {
+    "works": "Outcome: Works. The outcome bot ran the PR and it did what was asked.",
+    "broken": "Outcome: Broken. The outcome bot ran the PR and it did not do what was asked.",
+    "could-not-check": "Outcome: Could not check. The outcome bot could not run the PR.",
+    "stale": "Outcome: stale. The verdict is for an older commit.",
+    "missing": "Outcome: missing. The outcome bot has not posted a verdict.",
+    "garbled": "Outcome: garbled. The verdict comment could not be read.",
+}
+OUTCOME_UNREAD_TEXT = "Outcome: could not read."
 REQUIRED_FIELDS = tuple(f for f in CARD_FIELDS if f not in OPTIONAL_FIELDS)
 UNKNOWN_TEXT = "unknown (fetch failed)"
 UNKNOWN = object()  # a field whose fetch failed
@@ -54,12 +69,13 @@ UNKNOWN = object()  # a field whose fetch failed
 SHA_RE = re.compile(r"(?<![0-9A-Za-z])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}(?![0-9A-Za-z])")
 READY_RE = re.compile(r"^READY\b")
 NOT_READY_RE = re.compile(r"^NOT READY\b")
+NEWER_COMMITS_RE = re.compile(r"\(reviewed tree [^)]*; \d+ newer commits\)")
 VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
-FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
-                      r"|live-run|worktree|failing-tests|ui-verdict): ?(.*)$")
+FIELD_RE = re.compile(r"^(head|outcome|ci|threads|verdict|visual|merge-danger"
+                      r"|live-run|worktree|failing-tests|ui-verdict|memory): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
 CI_RE = re.compile(r"^pass=(?P<passed>\d+) fail=(?P<failed>\d+) pending=(?P<pending>\d+)"
@@ -90,6 +106,25 @@ def card_head_sha(card: dict) -> str:
     return token if SHA_KEY_RE.fullmatch(token) else ""
 
 
+def card_outcome(card: dict) -> str:
+    """The outcome state on the card's outcome: line, its lowercased first token.
+    "unknown" when its fetch failed and "absent" when the card has no outcome line (an
+    older pr-triage). The merge-pick refusal treats both as not works."""
+    value = card.get("outcome")
+    if value is UNKNOWN:
+        return "unknown"
+    if not isinstance(value, str) or not value.split():
+        return "absent"
+    return value.split()[0].lower()
+
+
+def outcome_text(state: str) -> str:
+    """The card's first line for an outcome state; "" for an exempt PR."""
+    if state == "exempt":
+        return ""
+    return OUTCOME_TEXT.get(state, OUTCOME_UNREAD_TEXT)
+
+
 def entry_links(value, path: str):
     """Yield (field path, Pages URL) for every Pages link in a judgment entry, dict keys
     included, because screenshots are keyed by URL."""
@@ -107,8 +142,14 @@ MD_LINK_TARGET_RE = re.compile(r"\]\(https://(?:github\.com/a-jay85/IBL5/pull/\d
                                r"|a-jay85\.github\.io/IBL5/[^\s()]*)\)")
 PR_URL = "https://github.com/a-jay85/IBL5/pull/{}"
 
-ENTRY_KEYS = {"number", "owner_call", "conflict_needs_you", "not_ready_needs_you",
-              "title", "why_next", "call", "notes", "does", "undo", "risks", "options", "recommend", "screenshots"}
+ENTRY_KEYS = {"number", "owner_call", "conflict_needs_you",
+              "title", "why_next", "call", "notes", "does", "undo", "risks", "options", "recommend", "screenshots",
+              "media", "no_picture"}
+ENTRY_KEYS |= {"ask_again", "ask_again_why"}
+# Close-ups the bot made for this card. The owner decides a visual change from these.
+MEDIA_TYPES = {".png": "image/png", ".mp4": "video/mp4", ".webm": "video/webm"}
+MAX_MEDIA_BYTES = 2_000_000
+MAX_IMAGE_SIDE = 1500  # bigger than this shrinks past reading in the chat-wide page
 NOTE_KEYS = {"tests", "comments", "bot_review", "easy_undo"}
 REQUIRED_WHEN_CALL = ("title", "call", "does", "undo", "options", "recommend")
 FLAGS = ("--judgment", "--out", "--format")
@@ -135,13 +176,41 @@ SCRIPT = (
     "<script>"
     "document.addEventListener('click',function(e){"
     "var d=e.target.closest('details');"
-    "if(!d||!d.open||e.target.closest('summary')||e.target.closest('a'))return;"
+    "if(!d||!d.open||e.target.closest('summary')||e.target.closest('a')||e.target.closest('video'))return;"
     "if(String(window.getSelection())!=='')return;"
     "d.open=false;});"
     "</script>"
 )
 MERGE_DANGER_SPLIT_RE = re.compile(r"\s+·\s+(?=[A-Z][A-Za-z ]{0,24}:)")
 LABEL_RE = re.compile(r"^([A-Z][A-Za-z ]{0,24}:)\s*(.*)$")
+
+
+MEMORY_RE = re.compile(r"^  (pick|complaint) ([0-9a-f]{40}) (\S.*)$")
+
+
+class Memory(NamedTuple):
+    kind: str
+    sha: str
+    text: str
+
+
+def card_memory(extra: Dict[str, List[str]]) -> List[Memory]:
+    """The owner's earlier picks and complaints, oldest first. A line off the grammar is dropped."""
+    return [Memory(*m.groups()) for m in map(MEMORY_RE.match, extra.get("memory", [])) if m]
+
+
+def open_memory(memory: List[Memory]) -> tuple:
+    """The last pick, and each complaint still open. A pick on another commit means the
+    owner saw a later card, so it answers every earlier complaint made on a different commit."""
+    last_pick: Optional[Memory] = None
+    complaints: List[Memory] = []
+    for item in memory:
+        if item.kind == "pick":
+            last_pick = item
+            complaints = [c for c in complaints if same_commit(c.sha, item.sha)]
+        else:
+            complaints.append(item)
+    return last_pick, complaints
 
 
 class Cell(NamedTuple):
@@ -176,8 +245,10 @@ class Row:
     any_unknown: bool
     hidden: bool = False
     ui_diff: bool = False  # the owner still has to look at the page
-    left_to_bot: bool = False  # the bot fixes it first: NOT READY, or E2E has not posted a gallery
+    left_to_bot: bool = False  # the bot fixes it first: NOT READY, old review, or no E2E gallery
     no_gallery: bool = False  # human-signoff says vr-missing: E2E has not posted a gallery yet
+    review_is_old: bool = False  # the PR has commits the bot review never saw
+    ask_again_why: str = ""
 
 
 def die(message: str) -> None:
@@ -275,17 +346,47 @@ def check_list(value: object, where: str, allow_empty: bool = False) -> None:
         bad(where, "must be a non-empty list")
 
 
+def check_media_file(path: str, where: str) -> None:
+    """A readable local picture or video, small enough to read in the chat-wide page."""
+    suffix = os.path.splitext(path)[1].lower()
+    if suffix not in MEDIA_TYPES:
+        bad(where, "must end in " + ", ".join(sorted(MEDIA_TYPES)))
+    if not os.path.isabs(path) or not os.path.isfile(path):
+        bad(where, f"no file at that absolute path: {path}")
+    if os.path.getsize(path) > MAX_MEDIA_BYTES:
+        bad(where, f"over {MAX_MEDIA_BYTES} bytes; make it shorter or crop it")
+    if suffix == ".png":
+        with open(path, "rb") as handle:
+            head = handle.read(24)
+        if head[:8] != b"\x89PNG\r\n\x1a\n" or len(head) < 24:
+            bad(where, f"not a PNG image: {path}")
+        width, height = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+        if max(width, height) > MAX_IMAGE_SIDE:
+            bad(where, f"{width}x{height} is too big to compare; crop it to the part that "
+                       f"changed (at most {MAX_IMAGE_SIDE} pixels a side)")
+
+
 def check_entry_fields(entry: dict, where: str) -> None:
     for key in ("title", "call", "undo"):
         if key in entry:
             check_text(entry[key], f"{where}.{key}")
     if "why_next" in entry:
         check_text(entry["why_next"], f"{where}.why_next", allow_empty=True)
-    for key in ("conflict_needs_you", "not_ready_needs_you"):
+    for key in ("conflict_needs_you",):
         if key in entry and type(entry[key]) is not bool:
             bad(f"{where}.{key}", "must be true or false")
-    if entry.get("not_ready_needs_you") and not entry.get("owner_call"):
-        bad(f"{where}.not_ready_needs_you", "needs owner_call: true, or the card stays hidden")
+    if "ask_again" in entry and type(entry["ask_again"]) is not bool:
+        bad(f"{where}.ask_again", "must be true or false")
+    if entry.get("ask_again") and not entry.get("owner_call"):
+        bad(f"{where}.ask_again", "needs owner_call: true, or there is no question to ask")
+    why = entry.get("ask_again_why")
+    if entry.get("ask_again") and not (isinstance(why, str) and why.strip()):
+        bad(f"{where}.ask_again_why", "say in one line why you ask again: the owner asked in "
+            "chat, or the fix job ended blocked or failed on this commit")
+    if why is not None and not entry.get("ask_again"):
+        bad(f"{where}.ask_again_why", "needs ask_again: true")
+    if isinstance(why, str) and (len(why) > 200 or "\n" in why or "\r" in why):
+        bad(f"{where}.ask_again_why", "must be one line of at most 200 characters")
     if "does" in entry:
         check_list(entry["does"], f"{where}.does")
         for i, item in enumerate(entry["does"]):
@@ -311,6 +412,15 @@ def check_entry_fields(entry: dict, where: str) -> None:
             bad(f"{where}.screenshots", "must be an object keyed by screenshot URL")
         for url, description in shots.items():
             check_text(description, f"{where}.screenshots[{url}]")
+    if "no_picture" in entry:
+        check_text(entry["no_picture"], f"{where}.no_picture")
+    if "media" in entry:
+        check_list(entry["media"], f"{where}.media")
+        for i, item in enumerate(entry["media"]):
+            check_object(item, f"{where}.media[{i}]", ("path", "caption"))
+            check_text(item["caption"], f"{where}.media[{i}].caption")
+            check_text(item["path"], f"{where}.media[{i}].path")
+            check_media_file(item["path"], f"{where}.media[{i}].path")
     if "risks" in entry:
         check_list(entry["risks"], f"{where}.risks", allow_empty=True)
         for i, risk in enumerate(entry["risks"]):
@@ -402,6 +512,7 @@ def parse_card(text: str):
 PLAIN_REASONS = {
     "body-hold": "The PR description asks to hold the merge",
     "golden-changed": "The saved engine test results changed",
+    "human-signoff check failing": "It waits for your OK on how it looks",
     "ui-awaiting-signoff": "A visual change is waiting for your sign-off",
     "ui-classifier-error": "Could not check for visual changes",
     "pipeline-authored": "The bot wrote this PR on its own",
@@ -518,6 +629,8 @@ def map_bot_review(value: object, live_run_active: bool, note: str, ui_diff: boo
     if value == "none":
         return Cell(ICON_BROKEN, note or "No review yet")
     if READY_RE.search(banner):
+        if NEWER_COMMITS_RE.search(value):
+            return Cell(ICON_BROKEN, note or "Reviewed older code")
         if ui_diff:  # the check passed on code; the owner's look at the page is still pending
             return Cell(ICON_RUNNING, ui_note)
         return FINE
@@ -550,20 +663,35 @@ def is_hidden(row) -> bool:
     return not row.owner_call
 
 
-def needs_bot_fix(values: dict, entry: dict) -> bool:
-    """True when the bot review said NOT READY, or E2E has not posted a gallery. The bot
-    fixes that PR first, so the owner gets no card unless the judgment says only the
-    owner can unblock a NOT READY one."""
-    if card_no_gallery(values):
+def needs_bot_fix(row) -> bool:
+    """True when the bot review said NOT READY or never saw the newest commits. The bot
+    handles that PR first, so the owner never gets a card for it."""
+    # E2E has not posted a gallery yet: the bot handles that PR first too.
+    if card_no_gallery(row.values):
         return True
-    verdict = values.get("verdict")
+    verdict = row.values.get("verdict")
     not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
-    return not_ready and not entry.get("not_ready_needs_you", False)
+    return (not_ready or row.review_is_old)
 
 
-def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
-    """Refusals that need the live card: a merge pick on a PR with real failures, and
-    screenshot descriptions that are missing or name a screenshot the card lacks."""
+def check_entry_against_memory(entry: dict, card: dict, where: str,
+                               memory: Optional[List[Memory]] = None) -> None:
+    """Refuse a question the owner already answered on this commit."""
+    # ask_again: the owner asked in chat to see this PR again, or its fix job ended blocked
+    # or failed with no push, so an earlier answer on this commit does not stop the question.
+    asked = bool(entry.get("owner_call")) and not entry.get("ask_again")
+    last_pick, complaints = open_memory(memory or [])
+    if asked:
+        for item in ([last_pick] if last_pick else []) + complaints:
+            if same_commit(item.sha, card_head_sha(card)):
+                said = "picked" if item.kind == "pick" else "complained"
+                bad(f"{where}.owner_call", f"the owner already {said} on this commit: "
+                    f"\"{item.text}\". Carry that out, or push a fix, before you ask again")
+
+
+def check_entry_against_card(entry: dict, card: dict, where: str, ui_diff: bool = False) -> None:
+    """Refusals that need the live card: a merge pick on a PR with real failures or an
+    outcome verdict other than works, a visual change with no picture or video, and screenshot descriptions that are missing or name a screenshot the card lacks."""
     head_sha = card_head_sha(card)
     listed = card.get("visual", "none")
     card_urls = set(listed.split()) if isinstance(listed, str) and listed != "none" else set()
@@ -580,6 +708,11 @@ def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
             bad(f"{where}.recommend.option",
                 f"option {entry['recommend']['option']} merges the PR while real-failures is "
                 f"{real}; send it to the fix pile")
+        outcome = card_outcome(card)
+        if picked["merges"] and outcome not in OUTCOME_MERGEABLE:
+            bad(f"{where}.recommend.option",
+                f"option {entry['recommend']['option']} merges the PR while its outcome "
+                f"verdict is {outcome}; only a works verdict or an exempt PR can take a merge pick")
     if entry.get("owner_call"):  # a hidden row shows no card, so it needs no descriptions
         visual = card.get("visual", "none")
         urls = visual.split() if isinstance(visual, str) and visual != "none" else []
@@ -589,6 +722,11 @@ def check_entry_against_card(entry: dict, card: dict, where: str) -> None:
                 bad(f"{where}.screenshots", f"missing a description for {url}")
         for url in sorted(set(shots) - set(urls)):
             bad(f"{where}.screenshots", f"no such visual link on the card: {url}")
+        if entry.get("no_picture") and (urls or entry.get("media")):
+            bad(f"{where}.no_picture", "the PR has pictures, so show them")
+        if ui_diff and not entry.get("media"):
+            bad(f"{where}.media", "a visual change needs a close-up picture or video, "
+                                  "so the owner can decide")
 
 
 def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_text: str) -> Row:
@@ -606,6 +744,8 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     # vr-missing: E2E has not posted the gallery, so the bot's fix pile owns the PR.
     no_gallery = card_no_gallery(values)
     ui_diff = ui_diff and not no_gallery
+    # A Discord-bot change trips the sign-off check with nothing on a page to see.
+    ui_diff = ui_diff and not entry.get("no_picture")
     ui_note = (f"{UI_READY_NOTE}. {UI_UNREAD_TEXT}"
                if ui_verdict in ("unreadable", "ui-unknown") else UI_READY_NOTE)
     cells = {
@@ -618,11 +758,18 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     any_unknown = (
         any(values.get(name) is None or values.get(name) is UNKNOWN for name in REQUIRED_FIELDS)
         or (isinstance(head_value, str) and head is None)
+        # A memory line fetched as unknown hides the owner's earlier answers, so the row is unread.
+        or values.get("memory") is UNKNOWN
         or any(cell.unknown for cell in cells.values())
     )
+    ask_why = entry.get("ask_again_why", "").strip() if entry and entry.get("ask_again") else ""
+    verdict = values.get("verdict")
+    review_is_old = isinstance(verdict, str) and bool(NEWER_COMMITS_RE.search(verdict))
+    not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
     # A card that is unread or left to the bot never shows, so there is nothing to refuse.
-    if not any_unknown and not needs_bot_fix(values, entry):
-        check_entry_against_card(entry, values, f"prs[number={number}]")
+    if not any_unknown and not (not_ready or review_is_old or no_gallery):
+        check_entry_against_card(entry, values, f"prs[number={number}]", ui_diff)
+        check_entry_against_memory(entry, values, f"prs[number={number}]", card_memory(extra))
     title = entry.get("title") or (head.group("title") if head else "") or (held.title if held else "")
     row = Row(
         number=number, entry=entry, held_only=held_only,
@@ -631,9 +778,11 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
         owner_call=entry.get("owner_call", False),
         conflict_needs_you=entry.get("conflict_needs_you", False),
         live_run_active=live_run_active, cells=cells, any_unknown=any_unknown, ui_diff=ui_diff,
+        ask_again_why=ask_why,
     )
-    row.left_to_bot = needs_bot_fix(row.values, row.entry)
+    row.review_is_old = review_is_old
     row.no_gallery = no_gallery
+    row.left_to_bot = needs_bot_fix(row)
     row.hidden = is_hidden(row)
     return row
 
@@ -657,6 +806,17 @@ def call_notes(row: Row) -> List[str]:
 
 def readable(value: object) -> str:
     return value if isinstance(value, str) else "could not read"
+
+
+def memory_lines(row: Row) -> List[list]:
+    """What the owner said in an earlier run. The page shows no sha."""
+    last_pick, complaints = open_memory(card_memory(row.extra))
+    lines = []
+    if last_pick and not same_commit(last_pick.sha, card_head_sha(row.values)):
+        lines.append(text_line(f"You picked \"{last_pick.text}\" on an older commit of this PR."))
+    for item in complaints:
+        lines.append(text_line(f"You said \"{item.text}\". It stays open until you pick on a card that shows the fix."))
+    return lines
 
 
 def undo_lines(row: Row) -> List[list]:
@@ -686,7 +846,8 @@ def is_inline_png(url: str) -> bool:
     return urlsplit(url).path.lower().endswith(".png")
 
 
-def visual_line(value: object, shots: Optional[dict] = None) -> list:
+def visual_line(value: object, shots: Optional[dict] = None, inline: bool = True) -> list:
+    """The CI screenshots. They stay links (inline=False) when the card has its own close-ups."""
     if not isinstance(value, str):
         return text_line("Screenshots: could not read")
     if value in ("", "none"):
@@ -700,7 +861,7 @@ def visual_line(value: object, shots: Optional[dict] = None) -> list:
         # PR missing from the judgment) stays a plain link, never an inline image.
         desc = shots.get(url, "")
         if isinstance(desc, str) and desc.strip():
-            line.append(("shot", index, shown, desc, bool(shown) and is_inline_png(shown)))
+            line.append(("shot", index, shown, desc, inline and bool(shown) and is_inline_png(shown)))
         else:
             line.append(("shot", index, shown, "(not described)", False))
     return line
@@ -712,7 +873,10 @@ def blocker_lines(row: Row) -> List[list]:
     A fine field prints nothing. The full live state stays in the PR body and
     in bin/pr-triage --card.
     """
-    lines = []
+    outcome = outcome_text(card_outcome(row.values))
+    lines = [text_line(outcome)] if outcome else []
+    if row.ask_again_why:
+        lines.append(text_line(f"Asking you again: {row.ask_again_why}"))
     tests = row.cells["tests"]
     match = CI_RE.match(row.values["ci"]) if isinstance(row.values.get("ci"), str) else None
     if match is None:
@@ -755,11 +919,19 @@ def card_sections(row: Row) -> List[tuple]:
     does = [text_line(item) for item in entry.get("does", [])]
     visual = row.values.get("visual")
     if not isinstance(visual, str) or visual not in ("", "none"):
-        does.append(visual_line(visual, entry.get("screenshots")))
+        does.append(visual_line(visual, entry.get("screenshots"), inline=not entry.get("media")))
+    if entry.get("no_picture"):
+        does.append(text_line("No picture: " + entry["no_picture"]))
+    if entry.get("media"):
+        sections.append(("Look at it", "p", [
+            [("media", item["path"], item["caption"])] for item in entry["media"]]))
     if does:
         sections.append(("What it does", "ul", does))
     if undo_lines(row):
         sections.append(("What undo means", "p", undo_lines(row)))
+    said_before = memory_lines(row)
+    if said_before:
+        sections.append(("What you said before", "p", said_before))
     if entry.get("risks"):
         sections.append(("Risks", "ul", [
             [("t", r["risk"]), ("sub", f"Evidence: {r['evidence']}")] for r in entry["risks"]]))
@@ -786,7 +958,13 @@ def footer_lines(rows: List[Row], held_failed: bool) -> List[tuple]:
     if hidden_count:
         noun = "PR" if hidden_count == 1 else "PRs"
         lines.append(("hidden-count", f"The bot is handling {hidden_count} more {noun}."))
-    not_ready = [f"#{r.number}" for r in rows if r.left_to_bot and not r.no_gallery and not r.any_unknown]
+    left = [r for r in rows if r.left_to_bot and not r.any_unknown]
+    left = [r for r in left if not r.no_gallery]  # the no-gallery line below covers those
+    old_review = [f"#{r.number}" for r in left if r.review_is_old]
+    not_ready = [f"#{r.number}" for r in left if not r.review_is_old]
+    if old_review:
+        lines.append(("note", f"The bot review is older than the code on {', '.join(old_review)}, "
+                              "so the bot reviews it again first."))
     if not_ready:
         lines.append(("note", f"The bot review said NOT READY on {', '.join(not_ready)}, "
                               "so the bot fixes it first."))
@@ -804,6 +982,18 @@ def footer_lines(rows: List[Row], held_failed: bool) -> List[tuple]:
 
 
 # --- HTML -----------------------------------------------------------------------
+
+def html_media(path: str, caption: str) -> str:
+    """The file itself, inside the page, so the page needs no server."""
+    kind = MEDIA_TYPES[os.path.splitext(path)[1].lower()]
+    with open(path, "rb") as handle:
+        src = f"data:{kind};base64," + base64.b64encode(handle.read()).decode("ascii")
+    if kind.startswith("image/"):
+        shown = f'<img src="{src}" alt="{esc(caption)}" style="max-width:100%">'
+    else:
+        shown = f'<video src="{src}" controls autoplay loop muted playsinline style="max-width:100%"></video>'
+    return f"{shown}<br>{esc(caption)}"
+
 
 def html_line(line: list) -> str:
     parts = []
@@ -824,6 +1014,8 @@ def html_line(line: list) -> str:
                 label = f"Screenshot {index}"
                 link = f'<a href="{html.escape(url, quote=True)}">{label}</a>' if url else label
                 parts.append(f"<ul><li>{link}: {esc(desc)}</li></ul>")
+        elif token[0] == "media":
+            parts.append(html_media(token[1], token[2]))
         elif token[0] == "sub":
             parts.append(f"<ul><li>{esc(token[1])}</li></ul>")
         else:
@@ -861,7 +1053,8 @@ def one_line(markup: str) -> str:
 def html_card(row: Row) -> str:
     n = int(row.number)
     parts = [f'<tr class="card" id="card-{n}"><td colspan="{len(COLUMNS)}">',
-             "<details><summary>more</summary>"]
+             "<details open>" if row.owner_call else "<details>",
+             "<summary>more</summary>"]
     for heading, kind, lines in card_sections(row):
         if heading:
             parts.append(f"<h4>{esc(heading)}</h4>")
@@ -902,6 +1095,11 @@ def md_line(line: list) -> str:
             continue
         if token[0] == "sub":
             parts.append("\n  - " + md_cell(token[1]))
+            continue
+        if token[0] == "media":
+            target = quote(token[1])
+            alt = md_cell(token[2]).replace("[", "\\[").replace("]", "\\]")
+            parts.append(f"![{alt}]({target}) {md_cell(token[2])}")
             continue
         if token[0] == "shot":
             _kind, index, url, desc, inline = token
@@ -1006,6 +1204,8 @@ def main(argv: List[str]) -> int:
     with ThreadPoolExecutor(max_workers=4) as pool:
         cards = list(pool.map(lambda n: run_triage(triage, ["--card", str(n)])[0], numbers))
     rows = [build_row(n, by_number.get(n), held.get(n), card) for n, card in zip(numbers, cards)]
+    heads = {str(r.number): card_head_sha(r.values) for r in rows
+             if not r.any_unknown and card_head_sha(r.values)}
 
     render = render_markdown if opts["--format"] == "markdown" else render_html
     doc = render(rows, held_failed)
@@ -1014,6 +1214,11 @@ def main(argv: List[str]) -> int:
         with open(out + ".tmp", "w", encoding="utf-8", errors="replace") as handle:
             handle.write(doc)
         os.replace(out + ".tmp", out)
+        heads_path = os.path.join(os.path.dirname(os.path.abspath(out)), "heads.json")
+        with open(heads_path + ".tmp", "w", encoding="utf-8") as handle:
+            json.dump(heads, handle, sort_keys=True)
+            handle.write("\n")
+        os.replace(heads_path + ".tmp", heads_path)
     except OSError as error:
         die(f"cannot write {out}: {error}")
     shown = sum(1 for r in rows if not r.hidden)

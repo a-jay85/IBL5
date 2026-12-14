@@ -5,7 +5,7 @@ name: security-audit
 description: Token-efficient security audit for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-5
-last_verified: 2026-10-23
+last_verified: 2026-12-13
 ---
 
 Perform a security audit on the given pull request. This command optimizes token usage by fetching the diff once and passing it to a single merged security agent.
@@ -13,11 +13,11 @@ Perform a security audit on the given pull request. This command optimizes token
 ## Step 1: Eligibility check
 
 Use a **Haiku** agent to check if the pull request:
-(a) is closed, (b) is a draft, (c) has zero PHP files changed, or (d) already has a `### Security audit` from you in a PR issue comment OR a PR **review** body — `gh pr view --json comments,reviews` — since findings now post as a review with inline threads, not only as issue comments.
+(a) is closed, (b) is a draft, (c) has zero PHP files changed, or (d) already has a `### Security audit` from you in a PR issue comment OR a PR **review** body (`gh pr view --json comments,reviews`). Findings post as a review with inline threads as well as issue comments.
 
 If any of these are true, do not proceed. Tell the user why.
 
-## Step 2: Fetch all data once (parent context — do NOT delegate this to agents)
+## Step 2: Fetch all data once (parent context; do NOT delegate this to agents)
 
 Run these commands yourself (not via agents) and store the results:
 
@@ -46,7 +46,7 @@ Use `$DIFF` for all subsequent steps. Do NOT call `gh pr diff` again.
 gh api "repos/a-jay85/IBL5/pulls/{N}/files" --paginate --jq '.[] | select(.filename | test("\\.php$")) | select(.filename | test("tests/") | not) | "--- " + .filename + " ---\n" + (.patch // "(binary or too large)")'
 ```
 
-Store all of these results — they will be passed as context to agents below.
+Store all of these results. You pass them as context to the agents below.
 
 ## Step 3: Pattern detection and agent launch
 
@@ -54,7 +54,7 @@ Store all of these results — they will be passed as context to agents below.
 
 Run the pattern-detection block from that file to get SQL and Forms category counts. Build the `CATEGORIES:` line (always include Auth/Authz; add SQL Injection if SQL > 0; add CSRF Protection if Forms > 0). Launch a **single Sonnet 5.5 agent** (`subagent_type: "sonnet-5-5"`, omit `model`) with the categories line and the PHP-only diff from Step 2c. Do not forward CLAUDE.md content (auto-loaded).
 
-**XSS and Input Validation are NOT audited here** — they're deterministically enforced by `RequireEscapedOutputRule` and `BanRawSuperglobalsRule`. Any finding those rules would catch is out of scope.
+XSS and Input Validation are NOT audited here. `RequireEscapedOutputRule` and `BanRawSuperglobalsRule` enforce them deterministically. Any finding those rules would catch is out of scope.
 
 **CRITICAL: The agent should not call `gh pr diff`.** The diff was already fetched in Step 2.
 
@@ -62,7 +62,7 @@ Run the pattern-detection block from that file to get SQL and Forms category cou
 
 **Read** `.claude/review-shared/_review-rubric.md` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.
 
-Collect all findings from Step 3 into a numbered list. Launch a **single Haiku agent**, pass it the findings plus the **Scoring scale and Thresholds sections** from `_review-rubric.md` (not the full Automatic Zero or false-positive lists — review agents have already filtered those). Instruct it to return JSON scores per the rubric.
+Collect all findings from Step 3 into a numbered list. Launch a **single Haiku agent**, pass it the findings plus the **Scoring scale and Thresholds sections** from `_review-rubric.md` (not the full Automatic Zero or false-positive lists, because review agents have already filtered those). Instruct it to return JSON scores per the rubric.
 
 Shape: `[{"n": 1, "score": 75, "preexisting": false}]`.
 
@@ -74,17 +74,13 @@ Classify per `_review-rubric.md` § Pre-existing defects and labels (Important a
 
 ## Step 6: Re-check eligibility
 
-**Read** `.claude/review-shared/_posting-procedure.md` — it carries this step's eligibility re-check plus the dispositioning and link-format rules cited below. Bind `$PR_NUMBER` from Step 2a before running anything from it. Follow its **Re-check eligibility** section now.
+**Read** `.claude/review-shared/_posting-procedure.md`. It carries this step's eligibility re-check plus the dispositioning and link-format rules cited below. Use the PR number from Step 2a wherever it says `<PR_NUMBER>`. Follow its **Re-check eligibility** section now.
 
 ## Step 7: Post findings
 
-Source the shared posting helper (same idiom as `bin/lib/pr-armable.sh`):
+Each call block below sources the shared posting helper `bin/lib/post-review-findings.sh` on its first line, because every bash block runs in its own shell. Run the blocks from the repo root and write the real PR number in place of `<PR_NUMBER>`.
 
-```bash
-source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
-```
-
-**If findings survived Step 5,** build a findings JSON array (write to a temp file — not a shell arg). Each element:
+**If findings survived Step 5,** build a findings JSON array (write it to a temp file and keep it out of shell arguments). Each element:
 ```json
 { "path": "repo/relative/path.php",
   "line": 17,
@@ -93,26 +89,29 @@ source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 ```
 - `path` is the repo-relative file path.
 - `line` is a single anchor line on the new-file (right) side.
-- `body` is the finding description in the format below, followed by the full-SHA link. Do NOT add the footer — the helper adds it.
+- `body` is the finding description in the format below, followed by the full-SHA link. Do NOT add the footer. The helper adds it.
 - `score` is the Haiku score from Step 4.
 - `label`, `bug_class`, `other_instances` come from Step 4 classification and the agent's metadata line; a missing label posts as Important.
 
 Then call:
 ```bash
-post_review_findings "$PR_NUMBER" "$HEAD_SHA" "Security audit" "$findings_file"
+source bin/lib/post-review-findings.sh
+HEAD_SHA="<headRefOid of the PR head>"
+post_review_findings "<PR_NUMBER>" "$HEAD_SHA" "Security audit" "<findings file>"
 ```
 
-The helper routes on-diff findings to a batch resolvable review POST (inline threads) and out-of-diff findings to a fallback `gh pr comment`. Nothing is dropped.
+An `important` finding on a diff line becomes an inline review thread. Every other finding goes in one plain PR comment: `important` findings off the diff, and every `nit` or `pre-existing` finding wherever it sits. That comment ends with the reviewed-head marker unless the reviews POST failed.
 
 **If no findings survived Step 5,** call:
 ```bash
-post_review_summary "$PR_NUMBER" "Security audit" \
+source bin/lib/post-review-findings.sh
+post_review_summary "<PR_NUMBER>" "Security audit" \
     "No security issues found. <brief evidence per category> (XSS and input validation are enforced by PHPStan custom rules.)"
 ```
 
 ### Dispositioning open threads:
 
-See `.claude/review-shared/_posting-procedure.md` § Dispositioning open threads (read in Step 6) — use `list_open_review_findings` for the COMMENT_ID, then `resolve_review_finding` to reply in-thread and resolve. Never `gh pr comment`.
+See `.claude/review-shared/_posting-procedure.md` § Dispositioning open threads (read in Step 6). Use `list_open_review_findings` for the COMMENT_ID, then `resolve_review_finding` to reply in-thread and resolve. Never `gh pr comment`.
 
 ### Per-finding body format:
 
@@ -122,13 +121,13 @@ See `.claude/review-shared/_posting-procedure.md` § Dispositioning open threads
 https://github.com/a-jay85/IBL5/blob/FULL_SHA/path/to/file.php#L13-L17
 ```
 
-(The heading `### Security audit`, the found-N summary line, and the footer are emitted by the helper — do NOT include them in individual finding bodies.)
+(The heading `### Security audit`, the found-N summary line, and the footer are emitted by the helper. Do NOT include them in individual finding bodies.)
 
 ### Severity mapping:
-- **CRITICAL** — SQL injection, command injection
-- **HIGH** — Missing auth on state-changing endpoints, open redirect
-- **MEDIUM** — Missing CSRF token, missing auth on non-critical endpoints
-- **LOW** — Best practice deviations
+- **CRITICAL:** SQL injection, command injection
+- **HIGH:** Missing auth on state-changing endpoints, open redirect
+- **MEDIUM:** Missing CSRF token, missing auth on non-critical endpoints
+- **LOW:** Best practice deviations
 
 (XSS and input validation are not in this list because `RequireEscapedOutputRule` and `BanRawSuperglobalsRule` catch them in CI before this audit runs.)
 

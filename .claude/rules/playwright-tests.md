@@ -1,7 +1,7 @@
 ---
 description: Playwright E2E testing rules, Docker requirements, and actionability pitfalls.
 paths: ibl5/tests/e2e/**/*.ts
-last_verified: 2026-12-09
+last_verified: 2026-12-13
 ---
 
 # Playwright E2E Testing Rules
@@ -107,7 +107,7 @@ A dedicated "no PHP errors" test that loops over all the file's URLs (like `publ
 
 ## Assertion Patterns
 
-**Prefer web-first assertions.** They retry until the condition holds or times out. `bin/check-e2e-hygiene` blocks every `expect(await loc.count())` read, split lines and `expect.soft` included. Use `toHaveCount(N)` for an exact count. For other matchers use `expect.poll(() => loc.count())` and move a message into `{ message }`. Inside `toPass`, add `// e2e-hygiene-allow: <reason>`. The gate misses a count stored in a variable first, so avoid that by hand.
+**Prefer web-first assertions.** They retry until the condition holds or times out. `bin/check-e2e-hygiene` blocks every `expect(await loc.count())` read, split lines and `expect.soft` included. Use `toHaveCount(N)` for an exact count. For other matchers use `expect.poll(() => loc.count())` and move a message into `{ message }`. Inside `toPass`, add `// e2e-hygiene-allow: <reason>`. It also blocks a count stored in a variable and asserted later (`const n = await rows.count(); expect(n)`), under `count-stored-no-retry`.
 
 ```typescript
 await expect(page).toHaveTitle(/IBL/i);

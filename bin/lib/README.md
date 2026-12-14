@@ -1,6 +1,6 @@
 ---
 description: Index of shared library files sourced by bin/ scripts.
-last_verified: 2026-12-07
+last_verified: 2026-12-12
 ---
 
 # bin/lib — Shared Library Files
@@ -30,6 +30,7 @@ Sourced (not executed directly) by scripts in `bin/` and `bin/automouse/`. Each 
 | `merge-last-verified` | Git merge driver (git executes it; nothing sources it) for markdown whose only conflict is the frontmatter `last_verified` date; keeps the newer date, else leaves standard markers and exits 1; exercised by `bin/test-merge-last-verified` |
 | `numbering.sh` | Shared ADR and migration numbering grammar: allocator name regexes, gate collision keys, and `numbering_next`. Sourced by `bin/next-number` and `bin/check-numbering`; source-safe (no `set`, no `exit`) |
 | `claim-file.sh` | `claim_file <path> [cmd...]` exclusive O_EXCL file claim for directory locks, `claim_reclaim <lockdir> <claim-name> <stale-fn> [cmd...]` atomic stale-lock reclaim under a `<lockdir>.reclaim.lock` mutex, plus `claim_file_lying_mkdir_stub` for harnesses; see `.claude/rules/shell-portability.md`; exercised by `bin/test-claim-file` |
+| `burndown-memory.sh` | The PR comment marker that lets `/pr-burndown` remember an owner's pick or complaint: `bm_body`, `bm_post` write it, `bm_card_lines` reads it for `bin/pr-triage --card`; exercised by `bin/test-pr-triage` |
 | `human-signoff-classifier.sh` | Single source of truth for the human sign-off verdict helpers (ADR-0062, ADR-0233), sourced by both the workflow and its regression harness |
 | `ui-change-classifier.sh` | Decides whether a PR is UI-touching from its changed paths and the VR gallery JSON (ADR-0233). Sourced by `human-signoff.yml`; `--paths` mode is called by `bin/lib/pr-armable.sh` `pr_ui_hold` and `tools/postplan-harness/harness/armable.py` `ui_hold` |
 | `dm.sh` | Discord-DM sender helpers. `dm_bin` resolves the `discord-dm` binary from a caller's seam variables, so an empty seam falls back to the default. `dm_send` sends a routine notice and `dm_error` sends a failure notice with `--error`; both put the message last. Sourced by `bin/pr-cycle`, `bin/pr-cycle-tick`, `bin/post-plan-fail-dm`, `bin/plan-now`, `bin/post-plan-fleet`, `bin/pr-review-now` and `bin/db-backups-pull`; tested by `bin/test-discord-dm` |
@@ -53,7 +54,7 @@ Sourced (not executed directly) by scripts in `bin/` and `bin/automouse/`. Each 
 | `plan-model-consistency` | Shared `impl_model` ↔ Verification-Matrix consistency check, invoked by `bin/check-plan` gate `[13]` and by the `bin/automouse/queue` add-time backstop |
 | `plan-overlap.sh` | Shared overlap test for burndown grouping and queue add: two items overlap at 2+ shared real files (`PO_MIN_SHARED`), a group holds at most 3 (`PO_GROUP_CAP`), and `plan-overlap-exclude.txt` lists the registry files that never count. Sourced by `bin/lib/burndown.sh` and `bin/automouse/queue`; tested by `bin/test-burndown` and `bin/test-automouse-queue` |
 | `plan-resolve.sh` | Shared plan-file resolver for `/post-plan` Phase 1, condition (7), and condition (13): variant-aware and drift-aware resolution of `$PLAN_FILE` and `$PLAN_SLUG_DRIFT`; mirrors `harness/planfile.py::locate_plan/_resolve_variant/_resolve_drift`; also exports `plans_dir [SEAM_VAR ...]`, the single resolver for the plans directory (`$HOME/claude-plans`, or the first non-empty named seam variable) |
-| `post-review-findings.sh` | Convert a JSON findings array into resolvable inline GitHub review threads or a fallback issue comment; sourced by `/post-plan` Phase 4D, `/pr-review`, and `/security-audit` |
+| `post-review-findings.sh` | Convert a JSON findings array into inline review threads for `important` findings on a diff line, and one plain issue comment for every other finding; sourced by `/post-plan` Phase 4D, `/pr-review`, and `/security-audit` |
 | `pr-armable.sh` | Shared auto-merge "live hold" predicate for `/post-plan` Phase 6.5 arming conditions; `pr_ui_hold` takes the REST `pulls/N/files` list, which carries `previous_filename` for renames; sourced by `bin/pr-triage` and `/post-plan` |
 | `sim-recap-exemplar.txt` | Exemplar sim-recap text used as a style reference by the sim-recap prompt |
 | `tick-guards.sh` | Single-flight PID lock and fail-closed HID idle read shared by `bin/wt-gc-tick` and `bin/wt-sync-tick`; tested by `bin/test-tick-guards` |

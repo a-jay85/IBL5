@@ -1125,7 +1125,16 @@ project_rca_labels() { # claimed hunt_id wt_appdir
 ship_via_cron() { # claimed hunt_id wt_root wt_appdir
     local claimed="$1" hunt_id="$2" wt_root="$3" wt_appdir="$4"
     # ★ NEVER open an empty PR: a `fixed` verdict with no diff is a contract violation → needs_human.
-    if git -C "$wt_root" diff --quiet 2>/dev/null && git -C "$wt_root" diff --cached --quiet 2>/dev/null; then
+    # `status`, not `diff`: a fix that is only a new untracked file must count. The pipeline's own
+    # scratch dirs are excluded here, so the answer does not depend on the worktree's .gitignore.
+    local changes
+    if ! changes="$(git -C "$wt_root" status --porcelain --untracked-files=all -- . \
+            ':(exclude).bug-pipeline' ':(exclude)ibl5/.bug-pipeline' 2>/dev/null)"; then
+        log "hunter 'fixed' for $hunt_id but git status failed — routing to needs_human"
+        give_up_needs_human "$claimed" "$hunt_id" "$wt_appdir" "reported fixed but git status failed in the worktree"
+        return 1
+    fi
+    if [ -z "$changes" ]; then
         log "hunter 'fixed' for $hunt_id but produced NO diff — routing to needs_human"
         give_up_needs_human "$claimed" "$hunt_id" "$wt_appdir" "reported fixed but produced no diff"
         return 1
@@ -1721,6 +1730,7 @@ reconcile_pr_open_rows() {
 close_notice_text() {
     local n="$1" reason="${2:-}" url
     [[ "$n" =~ ^[0-9]+$ ]] || return 1
+    n=$((10#$n))
     url="https://github.com/${BUG_PIPELINE_ISSUE_REPO}/issues/$n"
     case "$reason" in
         COMPLETED)   printf 'completed\tThis bug report was closed as fixed. Thanks for reporting it! %s\n' "$url" ;;

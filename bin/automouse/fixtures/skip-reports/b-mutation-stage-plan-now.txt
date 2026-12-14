@@ -1,0 +1,31 @@
+# Error report: plan-now-always-queue (2026-12-06)
+
+Branch `plan-now-always-queue` is pushed. Worktree: `$HOME/GitHub/IBL5-worktrees/plan-now-always-queue`. All 7 phases are done and committed.
+
+## What stopped the run
+
+The run hit its time budget during Step 6.9. The `exec-mutations` stage failed once on row 12. The row 12 mutation removes `CLAUDE_HEADLESS=1` from the tick's `timeout` line, and `bin/test-bug-pipeline-feature` still passed. This headless session exports `CLAUDE_HEADLESS=1`, so the stub claude inherited it.
+
+I fixed it in commit "test: feature harness clears an inherited CLAUDE_HEADLESS" (`unset CLAUDE_HEADLESS` after `bpt_setup`). The harness passes with the fix. I had no time to rerun `exec-mutations` or the `review` stage on the fixed tree.
+
+## Gates that passed
+
+- Conformance (Step 6.6): clean.
+- Matrix verdict (Step 6.7): `MATRIX_VERDICT=clean`.
+- Self-review (Step 6.8): no findings at 80 or above.
+- Deleted guards: 15 flags, all with reasons in `removed-guards-reasons.tsv` under the worktree git dir. 12 are inside the deleted `bin/plan-review-drain`. 3 are reworded guards that still exist.
+- Prefire stages: phases, matrix, phpunit, pytest and shell passed. exec-mutations tripped every other row (3, 13-22, 26, 27, 30).
+
+## To resume
+
+```bash
+cd $HOME/GitHub/IBL5-worktrees/plan-now-always-queue
+bin/lib/prefire-verify --plan ~/claude-plans/plan-now-always-queue.md --stage exec-mutations
+bin/post-plan-now --foreground
+```
+
+## Notes for the PR body
+
+- `bin/test-bug-pipeline-e2e` fails on this Mac when `/usr/bin/jq` comes first on PATH. The harness then runs `/bin/bash` 3.2. That problem was already there before this branch. It passes with Homebrew bash first on PATH.
+- ADR 0262 got `(example)` after two deleted-file tokens so `bin/check-docs` passes. `.claude/skills/reset-ready/SKILL.md` lost a stale `--signals implement` clause.
+- Runner scripts that were generated before merge may still try to send a review DM. The plain DM fallback still sends, and no drain applies a button press.

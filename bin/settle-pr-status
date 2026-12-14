@@ -9,6 +9,8 @@
 # A green verdict posts `success` only when a trusted /pr-review done marker covers the head's
 # tree or PR diff (ADR-0332 addendum 2026-12-10). Otherwise it posts `pending` with a
 # description that opens REVIEW-WAIT: or REVIEW-HOLD:. Dependabot PRs are exempt.
+# With MASTER_RED_BRAKE=1 (the repo variable, passed in env) a would-be success stays pending
+# as "MASTER-RED: master is red at <sha>" while master is red; a hotfix-labeled PR is exempt.
 #
 # With --line-dispatch it also restarts the armed merge line after a settled verdict on the
 # PR the line holds on (ADR-0081 addendum 2026-11-03). That step never changes the exit code.
@@ -54,6 +56,7 @@ Environment:
   GH_API_CMD       Override the API command (default "gh api"). Tests point it at a shim.
   IBL5_GH_RETRY_DELAYS  Sleeps between retries of an API read (default "2 5": 3 attempts). Unset and empty both select the default.
   CCG_NOW_EPOCH    Test seam: epoch seconds used as "now" for the staleness age (unset or empty = wall clock).
+  MASTER_RED_BRAKE Exactly 1 holds a would-be success while master is red (hotfix label exempt). Any other value is off.
 EOF_USAGE
 }
 
@@ -71,6 +74,7 @@ IGNORE_WF=""
 DRY_RUN=0
 SWEEP_MIN=""
 SWEEP_SET=0
+PR_HOTFIX=false
 LINE_WORKFLOW=""
 LINE_SET=0
 LINE_RE='^[A-Za-z0-9._-]+\.ya?ml$'
@@ -207,6 +211,26 @@ SIGNOFF_LOOKBACK_DAYS=30  # how far back the dispatch-run list reaches
 SIGNOFF_PAGE_REACH_S=5400 # 90 min: the four job timeouts sum to 75 min, plus 15 min queue
 s_cand=0; s_disp=0; s_fail=0
 SIGNOFF_LOADED=0; SIGNOFF_BLOCKED=""; SIGNOFF_RUNS="[]"
+
+# Master-red brake (ADR-0149 addendum 2026-12-11). Newest master push run per gating
+# workflow; red = completed failure on run attempt 2+. Any read error fails open.
+MASTER_RED_WORKFLOWS="tests.yml e2e-tests.yml pr-meta-checks.yml"
+master_red_unreadable() {
+    echo "::warning::MASTER-RED: master state unreadable ($1); brake skipped, posting as if MASTER_RED_BRAKE were off" >&2
+}
+master_red_read() {
+    local f body row
+    MASTER_RED=clear; MASTER_RED_SHA=""
+    for f in $MASTER_RED_WORKFLOWS; do
+        if ! body="$(api_get "repos/$REPO/actions/workflows/$f/runs?branch=master&event=push&per_page=1")"; then master_red_unreadable "$f"; return 1; fi
+        row="$(jq -r '.workflow_runs as $r | if ($r | type) != "array" then "unparseable" else ($r[0] // {}) | if .status == "completed" and .conclusion == "failure" and ((.run_attempt // 1) >= 2) then "red \(.head_sha)" else "clear" end end' <<< "$body" 2>/dev/null)" || row=unparseable
+        case "$row" in
+            "red "*) MASTER_RED=red; MASTER_RED_SHA="${row#red }"; return 0 ;;
+            clear) ;;
+            *) master_red_unreadable "$f"; return 1 ;;
+        esac
+    done
+}
 
 # signoff_load_runs: once per sweep. Any unfinished gate run blocks every dispatch, because
 # an event-triggered run cannot be tied to a PR from the run list. It reads the unfiltered
@@ -349,11 +373,15 @@ if [ "$SWEEP_SET" -eq 1 ]; then
     now="${CCG_NOW_EPOCH:-$(date +%s)}"
     window=$((SWEEP_MIN * 60))
     pulls="$(api_get_paged "repos/$REPO/pulls?state=open&per_page=100")"
-    if ! prs="$(jq -ec '[.[][] | {number, sha: .head.sha, draft: (.draft | tostring), base: (.base.ref // ""), body: (.body // "" | @base64)}]' <<< "$pulls" 2>/dev/null)"; then
+    if ! prs="$(jq -ec '[.[][] | {number, sha: .head.sha, draft: (.draft | tostring), base: (.base.ref // ""), body: (.body // "" | @base64), hotfix: ([.labels[]?.name] | index("hotfix") != null)}]' <<< "$pulls" 2>/dev/null)"; then
         echo "API read error: repos/$REPO/pulls: unparseable page list" >&2; exit 2
     fi
+    # Master is read once per pass. An unreadable master leaves the brake clear (fail open).
+    SWEEP_BRAKE=clear
+    if [ "${MASTER_RED_BRAKE-}" = 1 ] && master_red_read; then SWEEP_BRAKE="$MASTER_RED"; fi
+    [ "${MASTER_RED_BRAKE-}" != 1 ] || echo "SWEEP: master-red brake on, master $SWEEP_BRAKE" >&2
     open=0; stale=0; dispatched=0; failed=0
-    while IFS=$'\t' read -r n sha draft base body64; do
+    while IFS=$'\t' read -r n sha hotfix draft base body64; do
         [ -n "$n" ] || continue
         open=$((open + 1))
         if ! [[ "$n" =~ ^[0-9]{1,7}$ ]] || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
@@ -363,18 +391,23 @@ if [ "$SWEEP_SET" -eq 1 ]; then
         if ! combined="$(api_get "repos/$REPO/commits/$sha/status")"; then
             failed=$((failed + 1)); echo "SWEEP: PR $n head $sha: status read failed" >&2; continue
         fi
-        verdict="$(jq -r --arg ctx "$CONTEXT" --argjson now "$now" --argjson w "$window" '
+        verdict="$(jq -r --arg ctx "$CONTEXT" --argjson now "$now" --argjson w "$window" \
+            --arg brake "$SWEEP_BRAKE" --arg hotfix "$hotfix" '
             ([.statuses[]? | select(.context == $ctx)] | first) as $s
             | if $s == null then "skip: no \($ctx) status"
+              elif $s.state == "success" and $brake == "red" and $hotfix != "true" then "dispatch: master red"
+              elif $s.state == "pending" and (($s.description // "") | startswith("MASTER-RED: ")) and ($brake != "red" or $hotfix == "true") then "dispatch: master-red hold lifted"
+              elif $s.state == "pending" and (($s.description // "") | startswith("MASTER-RED: ")) then "skip: held, master red"
               elif $s.state != "pending" then "skip: state \($s.state)"
               else (($s.updated_at | if type == "string" then (try fromdateiso8601 catch null) else null end) as $u
                 | if $u == null then "skip: pending with unparseable updated_at"
                   elif ($now - $u) <= $w then "skip: pending for \($now - $u)s (<= \($w)s)"
                   else "stale: pending since \($s.updated_at) (\($now - $u)s > \($w)s)" end) end' <<< "$combined")"
         case "$verdict" in
-            stale:*)
-                stale=$((stale + 1))
-                echo "SWEEP: PR $n head $sha $CONTEXT ${verdict#stale: }: dispatching"
+            stale:*|dispatch:*)
+                case "$verdict" in stale:*) stale=$((stale + 1)) ;; esac
+                why="${verdict#stale: }"; why="${why#dispatch: }"
+                echo "SWEEP: PR $n head $sha $CONTEXT $why: dispatching"
                 payload="$(jq -n --arg n "$n" '{ref: "master", inputs: {pr_number: $n}}')"
                 if [ "$DRY_RUN" -eq 1 ]; then
                     printf '%s\n' "$payload"
@@ -389,7 +422,7 @@ if [ "$SWEEP_SET" -eq 1 ]; then
         signoff_rerun_pr "$n" "$sha" "$draft" "$base" "$combined"
         body="$(base64 -d <<< "${body64:-}" 2>/dev/null)" || body=""
         deps_rerun_pr "$n" "$sha" "$body"
-    done < <(jq -r '.[] | [.number, .sha, .draft, .base, .body] | @tsv' <<< "$prs")
+    done < <(jq -r '.[] | [.number, .sha, .hotfix, .draft, .base, .body] | @tsv' <<< "$prs")
     echo "SWEEP: $open open PR(s), $stale stale pending (> $SWEEP_MIN min), $dispatched dispatched, $failed failed"
     echo "SIGNOFF: $s_cand candidate(s), $s_disp dispatched, $s_fail failed (bound $SIGNOFF_RERUN_MAX per head, wait ${SIGNOFF_WAIT_S}s)"
     [ "$failed" -eq 0 ] && [ "$s_fail" -eq 0 ] || exit 2
@@ -445,6 +478,9 @@ else
         exit 2
     fi
 fi
+
+# Both selector paths above leave the PR object in $pull, so the label costs no read.
+PR_HOTFIX="$(jq -r '[.labels[]?.name] | index("hotfix") != null' <<< "$pull")"
 
 RC=0
 OUT="$("$(dirname "$0")/check-pr-checks-green" --repo="$REPO" --sha="$SHA" --base-ref="$BASE" \
@@ -509,6 +545,14 @@ review_gate() {
     fi
 }
 if [ "$STATE" = success ]; then review_gate; fi
+# Master-red brake: only a would-be success is held, and an off switch reads nothing.
+if [ "$STATE" = success ] && [ "${MASTER_RED_BRAKE-}" = 1 ]; then
+    if [ "$PR_HOTFIX" = true ]; then
+        echo "MASTER-RED: PR $N carries the hotfix label; brake skipped" >&2
+    elif master_red_read && [ "$MASTER_RED" = red ]; then
+        STATE=pending; DESC="MASTER-RED: master is red at ${MASTER_RED_SHA:0:7}"
+    fi
+fi
 DESC="${DESC:0:140}"
 
 PAYLOAD="$(jq -n --arg state "$STATE" --arg context "$CONTEXT" --arg description "$DESC" \
@@ -527,8 +571,9 @@ fi
 line_dispatch() {
     local sel list out head idx hidx prior_json prior prior_desc payload review=0
     sel="$(dirname "$0")/merge-line-select"
-    # A review wait is a settled verdict: the selector passes over the PR from here on.
-    if [ "$STATE" = pending ]; then case "$DESC" in "REVIEW-WAIT: "*|"REVIEW-HOLD: "*) review=1 ;; esac; fi
+    # A review wait or a master-red hold is a settled verdict, so the line restarts once.
+    # bin/merge-line-select passes over review waits only (ADR-0149 addendum 2026-12-11).
+    if [ "$STATE" = pending ]; then case "$DESC" in "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*) review=1 ;; esac; fi
     case "$STATE$review" in success0|failure0|pending1) ;; *) echo "LINE: skip: state $STATE"; return 0 ;; esac
     if ! prior_json="$(api_get "repos/$REPO/commits/$SHA/status")"; then echo "::warning::LINE: skip: prior status read failed" >&2; return 0; fi
     prior="$(jq -r --arg ctx "$CONTEXT" '([.statuses[]? | select(.context == $ctx)] | first | .state) // "none"' <<< "$prior_json" 2>/dev/null)" || prior=""
@@ -536,7 +581,7 @@ line_dispatch() {
     if [ "$review" -eq 1 ]; then
         # The head was pending while its checks ran, so only the description shows a repeat.
         prior_desc="$(jq -r --arg ctx "$CONTEXT" '[.statuses[]? | select(.context == $ctx)] | first | .description // ""' <<< "$prior_json" 2>/dev/null)" || prior_desc=""
-        case "$prior:$prior_desc" in "pending:REVIEW-WAIT: "*|"pending:REVIEW-HOLD: "*)
+        case "$prior:$prior_desc" in "pending:REVIEW-WAIT: "*|"pending:REVIEW-HOLD: "*|"pending:MASTER-RED: "*)
             echo "LINE: skip: already waiting on review on $SHA"; return 0 ;; esac
     elif [ "$prior" = "$STATE" ]; then
         if [ "$LINE_FORCE" -ne 1 ]; then echo "LINE: skip: already $STATE on $SHA"; return 0; fi
@@ -565,10 +610,10 @@ if [ "$LINE_SET" -eq 1 ]; then line_dispatch || true; fi
 # Repeat guard for a review wait. The 15-minute sweep re-dispatches every stale pending
 # status, and a draft or held PR can wait on review for weeks. GitHub caps one SHA and
 # context at 1,000 statuses, and past the cap the success POST fails. So an identical
-# REVIEW-WAIT or REVIEW-HOLD status is not posted again. A failed read posts as before.
+# REVIEW-WAIT, REVIEW-HOLD or MASTER-RED status is not posted again. A failed read posts as before.
 if [ "$STATE" = pending ]; then
     case "$DESC" in
-        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*)
+        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*)
             if same_json="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$SHA/status\"" 2>/dev/null)" \
                     && jq -e --arg ctx "$CONTEXT" --arg d "$DESC" \
                         '([.statuses[]? | select(.context == $ctx)] | first) as $s

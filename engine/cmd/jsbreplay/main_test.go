@@ -453,6 +453,107 @@ func TestWriteDayRejectsUnscheduledGame(t *testing.T) {
 	}
 }
 
+// onePairBundle holds one regular-season .sch entry, 1 at 2.
+func onePairBundle() bundle.Bundle {
+	return bundle.Bundle{Schedule: []bundle.Game{{VisitorTeamID: 1, HomeTeamID: 2, Date: "11-02", GameType: bundle.GameTypeRegular}}}
+}
+
+// sharedPairDay is a playoff game and a regular game of the same pair, the
+// shape the real 07-08 playoff save has.
+func sharedPairDay() []backup.ScoGame {
+	return []backup.ScoGame{
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "10-03", GameType: int(bundle.GameTypePlayoff)},
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "11-02"},
+	}
+}
+
+func TestMatchScheduleSkipsPlayoffGame(t *testing.T) {
+	idx, err := matchSchedule(onePairBundle(), sharedPairDay())
+	if err != nil {
+		t.Fatalf("matchSchedule: %v", err)
+	}
+	if want := []int{-1, 0}; !reflect.DeepEqual(idx, want) {
+		t.Errorf("idx = %v, want %v", idx, want)
+	}
+}
+
+func TestReplayGamesMarksPlayoffFromScoMatchup(t *testing.T) {
+	b := onePairBundle()
+	out, err := replayGames(b, sharedPairDay())
+	if err != nil {
+		t.Fatalf("replayGames: %v", err)
+	}
+	if out[0].GameType != bundle.GameTypePlayoff || out[0].Date != "10-03" {
+		t.Errorf("playoff game = %+v, want GameType 4 on 10-03", out[0])
+	}
+	want := b.Schedule[0]
+	if out[1].VisitorTeamID != want.VisitorTeamID || out[1].HomeTeamID != want.HomeTeamID ||
+		out[1].Date != want.Date || out[1].GameType != want.GameType {
+		t.Errorf("regular game = %+v, want the schedule entry %+v", out[1], want)
+	}
+}
+
+func TestReplayGamesUsesScoMatchupNotSchedule(t *testing.T) {
+	day := []backup.ScoGame{{VisitorTeamID: 2, HomeTeamID: 1, Date: "10-03", GameType: int(bundle.GameTypePlayoff)}}
+	out, err := replayGames(onePairBundle(), day)
+	if err != nil {
+		t.Fatalf("replayGames: %v", err)
+	}
+	if out[0].VisitorTeamID != 2 || out[0].HomeTeamID != 1 {
+		t.Errorf("teams = %d/%d, want 2/1", out[0].VisitorTeamID, out[0].HomeTeamID)
+	}
+}
+
+func TestReplayGamesRegularMissStillErrors(t *testing.T) {
+	day := []backup.ScoGame{
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "10-03", GameType: int(bundle.GameTypePlayoff)},
+		{VisitorTeamID: 7, HomeTeamID: 8, Date: "11-02"},
+	}
+	_, err := replayGames(onePairBundle(), day)
+	if err == nil || !strings.Contains(err.Error(), "game 1 not in schedule") {
+		t.Errorf("err = %v, want game 1 not in schedule", err)
+	}
+}
+
+func TestTradeHealsSkipsPlayoffGame(t *testing.T) {
+	sched := []backup.SchGame{{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 2}}
+	day := []backup.ScoGame{
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "11-02", GameType: int(bundle.GameTypePlayoff)},
+		{VisitorTeamID: 1, HomeTeamID: 2, Date: "11-02"},
+	}
+	if got, want := tradeHeals(sched, day), []int{0, 1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("tradeHeals = %v, want %v", got, want)
+	}
+}
+
+// The playoff pair is the reverse of the only .sch entry, so no entry fits it.
+func TestWriteDayReplaysPlayoffGame(t *testing.T) {
+	b := loadBundle(t)
+	g0 := b.Schedule[0]
+	b.Schedule = b.Schedule[:1:1]
+	day := []backup.ScoGame{{VisitorTeamID: g0.HomeTeamID, HomeTeamID: g0.VisitorTeamID, VisitorScore: 90, HomeScore: 88,
+		GameType: int(bundle.GameTypePlayoff)}}
+	games := [][]int{withStartPass(rawValues(11, 200000))}
+	out := filepath.Join(t.TempDir(), "out")
+	if err := writeDay(b, day, games, &sim.EnergyRecords{}, nil, newPractice(b.Players, nil), out); err != nil {
+		t.Fatalf("writeDay: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "engine_box.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var eng []*gameBox
+	if err := json.Unmarshal(data, &eng); err != nil {
+		t.Fatal(err)
+	}
+	if len(eng) != 1 || eng[0] == nil {
+		t.Fatalf("engine_box = %+v, want one played game", eng)
+	}
+	if eng[0].VisitorScore+eng[0].HomeScore == 0 {
+		t.Errorf("engine game 0 has no score: %+v", eng[0])
+	}
+}
+
 func TestWriteDayFailsOnUnwritableOutDir(t *testing.T) {
 	b := loadBundle(t)
 	g0 := b.Schedule[0]
@@ -985,5 +1086,13 @@ func TestConfidenceSkipsPlayersOffTheGameRoster(t *testing.T) {
 	}
 	if got := c.state()[3]; got.Games != 11 || got.Minutes != 330 {
 		t.Errorf("player 3's season line is %d games and %d minutes, want 11 and 330", got.Games, got.Minutes)
+	}
+}
+
+func TestTradesOpenEndsWithFebruary(t *testing.T) {
+	for date, want := range map[string]bool{"11-02": true, "12-31": true, "01-15": true, "02-28": true, "03-01": false, "04-20": false} {
+		if got := tradesOpen(date); got != want {
+			t.Errorf("tradesOpen(%q) = %v, want %v", date, got, want)
+		}
 	}
 }

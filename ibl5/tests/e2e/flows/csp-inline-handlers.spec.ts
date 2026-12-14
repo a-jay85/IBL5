@@ -83,6 +83,7 @@ async function markerAfterSwap(
   page: Page,
   selector: string,
   value: string,
+  apiModule: string,
 ): Promise<number | undefined> {
   const select = page.locator(selector).first();
   await expect(select).toBeVisible();
@@ -91,7 +92,12 @@ async function markerAfterSwap(
     (window as MarkedWindow).__iblNoReload = 1;
   });
   await Promise.all([
-    page.waitForResponse((r) => r.url().includes('op=api') && r.status() === 200),
+    page.waitForResponse(
+      (r) =>
+        r.url().includes(`name=${apiModule}`) &&
+        r.url().includes('op=api') &&
+        r.status() === 200,
+    ),
     select.selectOption(value),
   ]);
   await expect(page.locator('.htmx-request')).toHaveCount(0);
@@ -164,17 +170,17 @@ test.describe('select navigation', () => {
 
   test('htmx loaded: view select change does no full navigation', async ({ page }) => {
     await page.goto('modules.php?name=Team&op=team&teamID=1');
-    expect(await markerAfterSwap(page, 'select.ibl-view-select', 'total_s')).toBe(1);
+    expect(await markerAfterSwap(page, 'select.ibl-view-select', 'total_s', 'Team')).toBe(1);
   });
 
   test('htmx loaded: draft year select change does no full navigation', async ({ page }) => {
     await page.goto('modules.php?name=DraftInfo&tab=history');
-    expect(await markerAfterSwap(page, '#draft-year-select', '2025')).toBe(1);
+    expect(await markerAfterSwap(page, '#draft-year-select', '2025', 'DraftInfo')).toBe(1);
   });
 
   test('htmx loaded: record book select change does no full navigation', async ({ page }) => {
     await page.goto('modules.php?name=Records&tab=byfranchise');
-    expect(await markerAfterSwap(page, '#record-book-team', '13')).toBe(1);
+    expect(await markerAfterSwap(page, '#record-book-team', '13', 'FranchiseRecordBook')).toBe(1);
   });
 
   test('player mobile menu select navigates', async ({ page }) => {

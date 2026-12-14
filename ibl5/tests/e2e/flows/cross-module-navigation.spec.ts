@@ -35,8 +35,7 @@ test.describe('Cross-module navigation', () => {
     await assertNoPhpErrors(page, 'on team page');
 
     const playerLink = page.locator('a[href*="name=Player"][href*="pid="]').first();
-    const count = await playerLink.count();
-    expect(count, 'CI seed must provide player links on team page').toBeGreaterThan(0);
+    await expect.poll(() => playerLink.count(), { message: 'CI seed must provide player links on team page' }).toBeGreaterThan(0);
 
     const href = await playerLink.getAttribute('href');
     expect(href).toBeTruthy();
@@ -67,8 +66,7 @@ test.describe('Cross-module navigation', () => {
     await assertNoPhpErrors(page, 'on Draft History');
 
     const playerLink = page.locator('a[href*="name=Player"][href*="pid="]').first();
-    const count = await playerLink.count();
-    expect(count, 'CI seed must provide player links on Draft History page').toBeGreaterThan(0);
+    await expect.poll(() => playerLink.count(), { message: 'CI seed must provide player links on Draft History page' }).toBeGreaterThan(0);
 
     const href = await playerLink.getAttribute('href');
     expect(href).toBeTruthy();
@@ -83,8 +81,7 @@ test.describe('Cross-module navigation', () => {
     await assertNoPhpErrors(page, 'on Injuries');
 
     const playerLink = page.locator('.injuries-table a[href*="pid="]');
-    const count = await playerLink.count();
-    expect(count, 'CI seed must provide injured players').toBeGreaterThan(0);
+    await expect.poll(() => playerLink.count(), { message: 'CI seed must provide injured players' }).toBeGreaterThan(0);
 
     const href = await playerLink.first().getAttribute('href');
     expect(href).toBeTruthy();
@@ -99,8 +96,7 @@ test.describe('Cross-module navigation', () => {
     await assertNoPhpErrors(page, 'on All-Star Appearances');
 
     const playerLink = page.locator('.ibl-data-table a[href*="pid="]');
-    const count = await playerLink.count();
-    expect(count, 'CI seed must provide All-Star data').toBeGreaterThan(0);
+    await expect.poll(() => playerLink.count(), { message: 'CI seed must provide All-Star data' }).toBeGreaterThan(0);
 
     const href = await playerLink.first().getAttribute('href');
     expect(href).toBeTruthy();

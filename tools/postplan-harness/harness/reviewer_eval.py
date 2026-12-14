@@ -429,9 +429,13 @@ def _gitt(root: Path, *argv: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, errors="replace", check=False)
 
 
-def diff_line_sets(root: Path, commit: str, path: str) -> tuple[set[int], set[int]]:
-    """(removed_old_lines, added_new_lines) of `commit` for `path`."""
-    r = _gitt(root, "diff", "-U0", "--no-color", "--no-ext-diff",
+def diff_line_sets(root: Path, commit: str, path: str,
+                   ignore_whitespace: bool = False) -> tuple[set[int], set[int]]:
+    """(removed_old_lines, added_new_lines) of `commit` for `path`.
+
+    `ignore_whitespace` drops lines the commit only re-indented."""
+    ws = ["-w"] if ignore_whitespace else []
+    r = _gitt(root, "diff", "-U0", "--no-color", "--no-ext-diff", *ws,
               f"{commit}^", commit, "--", path)
     removed: set[int] = set()
     added: set[int] = set()

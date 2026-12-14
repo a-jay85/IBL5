@@ -110,28 +110,30 @@ def test_grow_refuses_corpus_that_fails_validate(tmp_path):
         _grow(r, _vcorpus([_bug(r), broken]), [_pair(r, 1)])
 
 
-def test_grow_skips_date_only_fix(tmp_path):
+def test_grow_skips_doc_only_case(tmp_path):
     r = _mk_repo(tmp_path)
     path = "ibl5/docs/N.md"
     intro = _commit(r["root"], "docs: add note (#101)", NOW - 20 * DAY,
-                    {path: "---\nlast_verified: 2026-01-01\n---\nbody\n"})
-    fix = _commit(r["root"], "fix: bump date (#201)", NOW - 10 * DAY,
-                  {path: "---\nlast_verified: 2026-02-02\n---\nbody\n"})
+                    {path: "intro\n26 controllers\nbody\n"})
+    fix = _commit(r["root"], "fix: add a controller (#201)", NOW - 10 * DAY,
+                  {path: "intro\n27 controllers\nbody\n"})
     corpus = _vcorpus([_bug(r)])
     new, report = _grow(r, corpus, [_candidate(101, intro, 201, fix, path, 2, 2)])
     assert new["cases"] == corpus["cases"]
-    assert report["skipped"][0]["reason"] == "only a last_verified date line"
+    assert report["skipped"][0]["reason"] == "only doc lines (docs cases are hand-curated)"
 
 
-def test_grow_trims_date_line_from_a_wider_range(tmp_path):
+def test_grow_keeps_code_ranges_of_a_mixed_case(tmp_path):
     r = _mk_repo(tmp_path)
-    path = "ibl5/docs/N.md"
-    intro = _commit(r["root"], "docs: add note (#101)", NOW - 20 * DAY,
-                    {path: "---\nlast_verified: 2026-01-01\n---\nwrong\n"})
-    fix = _commit(r["root"], "fix: correct note (#201)", NOW - 10 * DAY,
-                  {path: "---\nlast_verified: 2026-02-02\n---\nright\n"})
-    _, report = _grow(r, _vcorpus([_bug(r)]), [_candidate(101, intro, 201, fix, path, 2, 4)])
-    assert report["added"][0]["expected"] == [{"path": path, "start": 3, "end": 4}]
+    code, doc = "ibl5/classes/Mix.php", "ibl5/docs/Mix.md"
+    intro = _commit(r["root"], "feat: add mix (#101)", NOW - 20 * DAY,
+                    {code: "a\nwrong\nc\n", doc: "x\nold\n"})
+    fix = _commit(r["root"], "fix: repair mix (#201)", NOW - 10 * DAY,
+                  {code: "a\nright\nc\n", doc: "x\nnew\n"})
+    candidate = _candidate(101, intro, 201, fix, code, 2, 2)
+    candidate["expected"].append({"path": doc, "start": 2, "end": 2})
+    _, report = _grow(r, _vcorpus([_bug(r)]), [candidate])
+    assert report["added"][0]["expected"] == [{"path": code, "start": 2, "end": 2}]
 
 
 def test_grow_skips_clean_case_commit(tmp_path):

@@ -126,12 +126,36 @@ jobs:
         with:
           webhook-url: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL || secrets.DISCORD_DEV_WEBHOOK_URL }}
 
+  notify-failure:
+    # Same check-run name as the main job, so the promote callers' ignore lists
+    # (bin/check-composite-contracts P10) cover this job too.
+    name: reviewer-eval-grow
+    runs-on: ubuntu-26.04
+    needs: reviewer-eval-grow
+    # A job that hits timeout-minutes ends 'cancelled', not 'failure', and a step-level
+    # failure() alert never runs then. The scheduled run alerts on cancelled too, so a
+    # timeout can't go silent. A manual dispatch stays failure-only.
+    if: >-
+      ${{ always() && (needs.reviewer-eval-grow.result == 'failure'
+          || (github.event_name == 'schedule' && needs.reviewer-eval-grow.result == 'cancelled')) }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Write failure alert
-        if: failure()
-        run: echo "reviewer-eval-grow failed. ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /tmp/discord-msg.txt
+        env:
+          RESULT: ${{ needs.reviewer-eval-grow.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$RESULT" = "cancelled" ]; then
+            echo "reviewer-eval-grow was CANCELLED, most likely by its 90-minute timeout. No scores were saved and no bot PR opened. $RUN_URL" > /tmp/discord-msg.txt
+          else
+            echo "reviewer-eval-grow failed. $RUN_URL" > /tmp/discord-msg.txt
+          fi
 
       - name: Send failure alert
-        if: failure()
         uses: ./.github/actions/notify-discord
         with:
           webhook-url: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL || secrets.DISCORD_DEV_WEBHOOK_URL }}

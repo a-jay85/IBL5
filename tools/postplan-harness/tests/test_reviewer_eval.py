@@ -716,6 +716,24 @@ def test_mine_bugs_keeps_every_file_of_a_multi_file_bug(tmp_path, capsys):
     assert c["id"] == "bug-pr10-alpha"
 
 
+def test_mine_bugs_ignores_reindented_lines(tmp_path, capsys):
+    repo = tmp_path / "ws"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    path = "ibl5/classes/Calc.php"
+    _commit(repo, "chore: base (#1)", NOW - 100 * DAY, {path: "a\n"})
+    intro = _commit(repo, "feat: add calc (#10)", NOW - 60 * DAY,
+                    {path: "a\nif (x) {\n    sel1\n    sel2\n}\nwrong\n"})
+    _commit(repo, "fix: drop wrapper and repair (#11)", NOW - 50 * DAY,
+            {path: "a\nsel1\nsel2\nright\n"})
+    cands = _mine_bugs_out(repo, capsys)
+    assert len(cands) == 1
+    assert cands[0]["commit"] == intro
+    # Lines 3-4 were only dedented; 2, 5 and 6 really changed.
+    assert cands[0]["expected"] == [{"path": path, "start": 2, "end": 2},
+                                    {"path": path, "start": 5, "end": 6}]
+
+
 def test_mine_bugs_skips_chore_introducer(tmp_path, capsys):
     ok = _simple_repo(tmp_path, intro_subject="feat: add rule (#10)")
     assert len(_mine_bugs_out(ok["root"], capsys)) == 1

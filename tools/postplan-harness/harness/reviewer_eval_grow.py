@@ -14,7 +14,7 @@ from typing import Callable, Optional
 from .reviewer_eval import (
     AFTER_LABEL, BASELINE_PATH, BEFORE_LABEL, DEFAULT_CORPUS, EvalUsageError, _repo_root,
     case_blame_errors, commit_time, dump_baseline, floor_errors, load_corpus, parse_baseline,
-    read_git_ref, validate_git, validate_schema,
+    path_category, validate_git, validate_schema,
 )
 from .reviewer_eval_mine import mine_bugs
 
@@ -56,23 +56,11 @@ def _free_id(wanted: str, taken: set) -> str:
     return f"{wanted}-{n}"
 
 
-def _without_date_lines(expected: list, repo_root: Path, commit: str) -> list[dict]:
-    """Drop `last_verified:` frontmatter lines. Every doc edit bumps that date, so blame
-    ties a later bump to the earlier PR although neither one holds a bug."""
-    kept: list[dict] = []
-    for r in expected:
-        blob = read_git_ref(repo_root, commit, r["path"])
-        lines = blob.split(b"\n") if blob is not None else []
-        start = None
-        for n in range(r["start"], r["end"] + 2):
-            wanted = n <= r["end"] and not (
-                n <= len(lines) and lines[n - 1].startswith(b"last_verified:"))
-            if wanted and start is None:
-                start = n
-            elif not wanted and start is not None:
-                kept.append({"path": r["path"], "start": start, "end": n - 1})
-                start = None
-    return kept
+def _without_doc_ranges(expected: list) -> list[dict]:
+    """Drop `.md` ranges. A later fix often rewrites a doc line because the code moved on
+    (a count, a date), not because the line was wrong, and blame cannot tell the two apart.
+    Docs cases stay hand-curated."""
+    return [r for r in expected if path_category(r["path"]) != "docs"]
 
 
 def grow_corpus(corpus: dict, candidates: list, max_new: int, window_days: int,
@@ -104,9 +92,9 @@ def grow_corpus(corpus: dict, candidates: list, max_new: int, window_days: int,
         description = "Fixed by: " + candidate["_fix_subject"].replace("@", "(at)")
         case["description"] = description[:MAX_DESCRIPTION]
         case["id"] = _free_id(case["id"], taken)
-        case["expected"] = _without_date_lines(case["expected"], repo_root, case["commit"])
+        case["expected"] = _without_doc_ranges(case["expected"])
         if not case["expected"]:
-            skip("only a last_verified date line")
+            skip("only doc lines (docs cases are hand-curated)")
             continue
         errors = case_blame_errors(case, repo_root, ref)
         if errors:

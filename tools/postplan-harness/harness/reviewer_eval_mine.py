@@ -89,7 +89,8 @@ def mine_bugs(root: Path, *, ref: str, since: str, limit: int, out: TextIO) -> i
         removed_by_file: dict[str, set[int]] = {}
         total = 0
         for f in files:
-            removed, added = diff_line_sets(root, fix, f)
+            # A line the fix only re-indented is not a bug line.
+            removed, added = diff_line_sets(root, fix, f, ignore_whitespace=True)
             removed_by_file[f] = removed
             total += len(removed) + len(added)
         if total == 0 or total > MAX_FIX_LINES:

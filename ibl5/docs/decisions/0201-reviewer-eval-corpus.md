@@ -1,6 +1,6 @@
 ---
 description: A committed corpus of blame-confirmed bug cases and clean cases scores the post-plan reviewer offline, and bin/check-reviewer-eval requires before/after score lines on any PR that changes the review surface.
-last_verified: 2026-12-13
+last_verified: 2026-12-14
 ---
 
 # ADR-0201: Reviewer eval corpus and before/after score check
@@ -58,6 +58,8 @@ This addendum reverses ADR-0328's deletion of the `bin/reviewer-eval` wrapper. T
 ## Addendum 2026-12-13: weekly corpus growth
 
 A weekly scheduled job grows the corpus from `fix:` commits whose blame points at a merged PR inside `window_days`. Blame corroboration through the same check `validate` runs stays the only way a case becomes confirmed. The job lists a candidate that fails it as skipped and never writes it.
+
+The job adds php and shell cases only. It drops every `.md` range, because a later fix often rewrites a doc line when the code changed (a count, a date), and blame cannot tell that from a false line. Docs cases stay hand-curated. The miner also ignores lines a fix only re-indented, so they never count as bug lines.
 
 The paid `run` fires only in a week that adds at least one case, and the job caps additions at 5 per week. This answers the cost objection to the nightly cron under Alternatives Considered without adding that cron.
 

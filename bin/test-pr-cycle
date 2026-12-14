@@ -144,6 +144,8 @@ printf '%s\n' "\$*" >> "\$S/gh.argv"
 num=""
 for a in "\$@"; do case "\$a" in [0-9]*) num="\$a"; break ;; esac; done
 case "\$*" in
+    *"/check-runs"*)
+        if [[ -f "\$S/check-runs.json" ]]; then cat "\$S/check-runs.json"; fi ;;
     *"--json number,headRefName,autoMergeRequest,mergeStateStatus"*)
         # Fix 1: armed-state fetch. gh-fail-armed forces non-zero exit.
         [[ -f "\$S/gh-fail-armed" ]] && exit 5
@@ -443,7 +445,7 @@ reset_state() {
           "$SCRATCH"/dm-* "$SCRATCH"/state-* \
           "$SCRATCH"/verdictview-*.json "$SCRATCH"/tree-* "$SCRATCH"/gh-fail-verdict \
           "$SCRATCH"/prlist.tsv "$SCRATCH"/gh-fail-prlist \
-          "$SCRATCH"/armed-state.json "$SCRATCH"/gh-fail-armed \
+          "$SCRATCH"/armed-state.json "$SCRATCH"/gh-fail-armed "$SCRATCH"/check-runs.json \
           "$SCRATCH"/patchid-*.txt "$SCRATCH"/mss-* "$SCRATCH"/sleep.argv "$SCRATCH"/gh-fail-view
     rm -rf "$SCRATCH/harness-out"
     rm -f "$BIN/sleep"
@@ -3411,6 +3413,60 @@ fi
 # Red-CI rescue: a BLOCKED-CHECK PR whose last hold was owner-only or human-only and whose
 # diff is unchanged. The stub answers `human-only-eligible` with $HO_STUB_RC (10 = eligible).
 # ==========================================================================================
+# thread rescue: an armed PR with green checks in the OPEN-THREAD bucket.
+tr_checks() {  # $1 = check-run conclusion
+    printf '{"total_count":1,"check_runs":[{"name":"ci","status":"completed","conclusion":"%s","completed_at":"2026-10-03T00:00:00Z"}]}' "$1" \
+        > "$SCRATCH/check-runs.json"
+}
+tr_setup() {  # $1 = triage bucket, $2 = check-run conclusion
+    reset_state
+    triage_report "101 $1 rebase" > "$SCRATCH/triage-out"
+    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+    printf '[{"number":101,"headRefName":"first-slug","autoMergeRequest":{"mergeMethod":"SQUASH"},"mergeStateStatus":"BLOCKED","headRefOid":"aaa1111","baseRefName":"master"}]' \
+        > "$SCRATCH/armed-state.json"
+    tr_checks "$2"
+}
+
+if should_run "armed_open_thread_routes_thread_rescue"; then
+begin_case
+tr_setup OPEN-THREAD success
+run --worker
+[[ $RC -eq 0 ]] || fail "armed_open_thread_routes_thread_rescue: exit $RC, want 0 (out: $OUT)"
+grep -qF -- '--pr-list 101 ' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --pr-list 101: $(ro_argv)"
+grep -qF -- '--thread-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --thread-rescue-prs=101: $(ro_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --state-changed-prs=101: $(ro_argv)"
+grep -qF '#101 — armed with open review threads: thread rescue' <<< "$OUT" \
+    || fail "armed_open_thread_routes_thread_rescue: stdout lacks the thread rescue line (out: $OUT)"
+end_case "armed_open_thread_routes_thread_rescue"
+fi
+
+if should_run "armed_open_thread_knob_off_and_ready_skip"; then
+begin_case
+tr_setup OPEN-THREAD success
+PR_CYCLE_THREAD_RESCUE=0 run --worker
+[[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_knob_off_and_ready_skip: knob 0 still fired: $(ro_argv)"
+tr_setup ARMABLE success
+run --worker
+[[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_knob_off_and_ready_skip: armed ARMABLE PR fired: $(ro_argv)"
+ro_setup 101 first-slug BLOCKED-CHECK
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+jq 'map(. + {autoMergeRequest: {mergeMethod: "SQUASH"}})' "$SCRATCH/armed-state.json" \
+    > "$SCRATCH/armed-state.tmp" && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
+HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
+grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_knob_off_and_ready_skip: BLOCKED-CHECK lost --red-ci-rescue-prs=101: $(ro_argv)"
+grep -qF -- '--thread-rescue-prs' <<< "$(ro_argv)" && fail "armed_open_thread_knob_off_and_ready_skip: BLOCKED-CHECK carries --thread-rescue-prs: $(ro_argv)"
+end_case "armed_open_thread_knob_off_and_ready_skip"
+fi
+
+if should_run "armed_red_open_thread_not_thread_rescued"; then
+begin_case
+tr_setup OPEN-THREAD failure
+run --worker
+[[ "$(calls ready)" == "0" ]] || fail "armed_red_open_thread_not_thread_rescued: red PR fired: $(ro_argv)"
+grep -qF 'thread rescue' <<< "$OUT" && fail "armed_red_open_thread_not_thread_rescued: stdout claims a thread rescue (out: $OUT)"
+end_case "armed_red_open_thread_not_thread_rescued"
+fi
+
 if should_run "red-ci-rescue-selected"; then
 begin_case
 ro_setup 101 first-slug BLOCKED-CHECK

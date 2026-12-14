@@ -13,8 +13,13 @@
 #
 # A name counts as known when it appears (case-insensitive, as PHP and SQL
 # function names are) outside a comment in a tracked non-.md file. Comments are
-# stripped per file type first, so a name that lives only in a docblock or a
-# `#` comment is still unknown. Ghidra labels (FUN_<hex>) are skipped.
+# stripped per file type first: PHP, C-style (.c, .h, .js, .ts, .go, .css and
+# kin), hash (shell, YAML, TOML, Ruby), SQL (`-- ` with whitespace after it,
+# `#`, `/* */`; a `/*!` versioned comment stays code), HTML `<!-- -->`, and
+# Python, whose `#` comments and standalone triple-quoted strings (docstrings)
+# are blanked. A name that lives only in one of those is still unknown. A
+# Python file ast cannot parse keeps its docstrings and prints a note on stderr.
+# Ghidra labels (FUN_<hex>) are skipped.
 #
 # Docs under archive, decisions, fixtures, migrations, history and audit paths
 # are out of scope. The gate, its harness, its fixtures and every .md file are
@@ -32,10 +37,12 @@
 # Exit codes: 0 = pass, 1 = findings, 2 = usage error or root is not a git top level.
 
 import argparse
+import ast
 import os
 import re
 import subprocess
 import sys
+import warnings
 
 MARKER_MIN_LEN = 15
 GHIDRA_RE = re.compile(r'^FUN_[0-9A-Fa-f]+$')
@@ -53,14 +60,21 @@ WORD_RE = re.compile(r'[A-Za-z_]\w*')
 FENCE_RE = re.compile(r'^\s*(`{3,}(?!.*`)|~{3,})')
 PHP_OPEN_RE = re.compile(r'<\?(?:php\b|=)', re.I)
 HEREDOC_RE = re.compile(r'<<<[ \t]*([\'"]?)([A-Za-z_]\w*)\1[ \t]*\r?\n')
+HTML_COMMENT_RE = re.compile(r'<!--.*?-->', re.S)
+# MySQL/MariaDB open a `--` comment only when whitespace follows it, so `1--1` stays code.
+SQL_DASH_END = ' \t\r\n'
+SQL_QUOTES = '\'"`'
+PY_TRIPLE_RE = re.compile(rb'[rRbBuU]{0,2}(?:\'\'\'|""")')
+PY_KEPT_NOTE = 'check-docs-symbol-refs: note: %s: python docstrings kept, ast cannot parse it (%s)\n'
 EXT_STYLE = {
     '.php': 'php', '.phtml': 'php',
     '.js': 'c', '.mjs': 'c', '.cjs': 'c', '.ts': 'c', '.tsx': 'c', '.go': 'c', '.css': 'c', '.scss': 'c',
-    '.py': 'hash',
+    '.c': 'c', '.h': 'c', '.sql': 'sql', '.html': 'html', '.htm': 'html',
+    '.py': 'python',
     '.sh': 'hash', '.bash': 'hash', '.zsh': 'hash', '.yml': 'hash', '.yaml': 'hash', '.toml': 'hash', '.rb': 'hash',
 }
 SHEBANG_STYLE = (
-    ('python', 'hash'), ('bash', 'hash'), ('zsh', 'hash'), ('sh', 'hash'),
+    ('python', 'python'), ('bash', 'hash'), ('zsh', 'hash'), ('sh', 'hash'),
     ('php', 'php'), ('node', 'c'),
 )
 MAX_BYTES = 2000000
@@ -119,7 +133,38 @@ def line_comment_end(text, i, style):
     return end
 
 
-def strip_comments(text, style, php_open=False):
+def blank_docstrings(text, path):
+    """Blank each triple-quoted string that stands alone as a Python statement.
+
+    A string that is assigned, passed or returned is code and stays. A file
+    ast cannot parse keeps its docstrings, and the gate prints a note naming it.
+    """
+    # ast column offsets skip a byte-order mark, so drop it before slicing by offset.
+    data = text.lstrip('﻿').encode('utf-8', 'replace')
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            tree = ast.parse(data)
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        sys.stderr.write(PY_KEPT_NOTE % (path, type(exc).__name__))
+        return text
+    starts = [0]
+    for line in data.splitlines(keepends=True):
+        starts.append(starts[-1] + len(line))
+    buf = bytearray(data)
+    for node in ast.walk(tree):
+        value = node.value if isinstance(node, ast.Expr) else None
+        if not (isinstance(value, ast.Constant) and isinstance(value.value, (str, bytes))):
+            continue
+        lo = starts[value.lineno - 1] + value.col_offset
+        hi = starts[value.end_lineno - 1] + value.end_col_offset
+        if not PY_TRIPLE_RE.match(data, lo):
+            continue
+        buf[lo:hi] = re.sub(rb'[^\r\n]', b' ', bytes(buf[lo:hi]))
+    return buf.decode('utf-8', 'replace')
+
+
+def strip_comments(text, style, php_open=False, path='-'):
     """Turn comment characters into spaces, keeping newlines and string text.
 
     A PHP file starts as inline HTML, which is copied as is up to the first
@@ -129,6 +174,11 @@ def strip_comments(text, style, php_open=False):
     """
     if style is None:
         return text
+    if style == 'html':
+        return HTML_COMMENT_RE.sub(lambda m: blank(m.group(0)), text)
+    if style == 'python':
+        text = blank_docstrings(text, path)
+        style = 'hash'
     in_php = php_open
     if style == 'c':
         quote_chars = '\'"`'
@@ -136,6 +186,9 @@ def strip_comments(text, style, php_open=False):
     elif style == 'php':
         quote_chars = '\'"'
         special_re = re.compile(r'[\'"/#<?]')
+    elif style == 'sql':
+        quote_chars = SQL_QUOTES
+        special_re = re.compile(r'[\'"`#/-]')
     else:
         quote_chars = '\'"'
         special_re = re.compile(r'[\'"#]')
@@ -170,7 +223,7 @@ def strip_comments(text, style, php_open=False):
                 if c == ch:
                     j += 1
                     break
-                if c == '\n' and ch != '`' and style != 'php':
+                if c == '\n' and ch != '`' and style not in ('php', 'sql'):
                     break
                 j += 1
             j = min(j, n)
@@ -194,12 +247,12 @@ def strip_comments(text, style, php_open=False):
                 continue
         elif ch == '/':
             nxt = text[i + 1:i + 2]
-            if nxt == '/':
+            if nxt == '/' and style != 'sql':
                 end = line_comment_end(text, i, style)
                 out.append(blank(text[i:end]))
                 i = end
                 continue
-            if nxt == '*':
+            if nxt == '*' and not (style == 'sql' and text[i + 2:i + 3] == '!'):
                 end = text.find('*/', i + 2)
                 end = n if end < 0 else end + 2
                 out.append(blank(text[i:end]))
@@ -208,9 +261,17 @@ def strip_comments(text, style, php_open=False):
         elif ch == '#':
             if style == 'php':
                 opens = text[i + 1:i + 2] != '['
+            elif style == 'sql':
+                opens = True
             else:
                 opens = i == 0 or text[i - 1].isspace()
             if opens:
+                end = line_comment_end(text, i, style)
+                out.append(blank(text[i:end]))
+                i = end
+                continue
+        elif ch == '-':
+            if text[i + 1:i + 2] == '-' and (i + 2 >= n or text[i + 2] in SQL_DASH_END):
                 end = line_comment_end(text, i, style)
                 out.append(blank(text[i:end]))
                 i = end
@@ -333,7 +394,7 @@ def main():
             continue
         text = data.decode('utf-8', errors='replace')
         style = comment_style(path)
-        stripped = strip_comments(text, style)
+        stripped = strip_comments(text, style, path=path)
         known.update(w.lower() for w in WORD_RE.findall(stripped))
 
     findings = []

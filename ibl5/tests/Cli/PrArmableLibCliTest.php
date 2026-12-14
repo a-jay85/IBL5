@@ -321,7 +321,10 @@ final class PrArmableLibCliTest extends TestCase
      */
     private function runFn(string $fn, array $args, array $env = []): array
     {
-        $envPrefix = '';
+        // The Manual Testing reader renders the body through GitHub. Read the recorded
+        // render instead; IBL5_MANUAL_HTML_RECORD in the outer env still wins when set.
+        $envPrefix = 'IBL5_MANUAL_HTML_FIXTURES='
+            . escapeshellarg(dirname(__DIR__, 3) . '/tools/postplan-harness/tests/fixtures/manual_html') . ' ';
         foreach ($env as $k => $v) {
             $envPrefix .= $k . '=' . escapeshellarg($v) . ' ';
         }

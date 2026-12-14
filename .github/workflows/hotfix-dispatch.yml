@@ -13,16 +13,20 @@ name: Hotfix dispatch
 # if: only, and only collaborators can add a label. GitHub blocks pull_request_target by
 # default for public repos (ADR-0223 addendum of 2026-11-09). bin/test-merge-line-select
 # W7 pins this shape and bin/check-workflow-run-interpolation denies that trigger.
+# The re-settle step passes the PR number, an integer from the event, to run: through env.
+# The actions: write grant already covers that second dispatch.
 #
-# An unarmed PR is not in the merge line, so labeling one dispatches nothing. Arming a
-# PR that already carries the label fires auto_merge_enabled instead.
+# Labeling an unarmed PR only re-settles its All checks settled status, and only while the
+# master-red brake is on (vars.MASTER_RED_BRAKE == '1'), so the label exemption applies at
+# once. The merge-line pass still needs an armed PR. Arming a PR that already carries the
+# label fires auto_merge_enabled instead.
 
 on:
   pull_request:
     types: [labeled, auto_merge_enabled]
 
 permissions:
-  actions: write   # gh workflow run update-behind-prs.yml
+  actions: write   # gh workflow run update-behind-prs.yml and all-checks-settled.yml
 
 jobs:
   dispatch:
@@ -30,14 +34,21 @@ jobs:
     if: >-
       github.event.pull_request.base.ref == 'master'
       && github.event.pull_request.draft == false
-      && github.event.pull_request.auto_merge != null
       && ((github.event.action == 'labeled' && github.event.label.name == 'hotfix')
           || (github.event.action == 'auto_merge_enabled'
               && contains(github.event.pull_request.labels.*.name, 'hotfix')))
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      - name: Re-settle All checks settled (master-red brake exemption)
+        if: github.event.action == 'labeled' && vars.MASTER_RED_BRAKE == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh workflow run all-checks-settled.yml --ref master -f pr_number="$PR_NUMBER"
       - name: Start a hotfix pass of the merge line
+        if: github.event.pull_request.auto_merge != null
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -77,7 +77,9 @@ if (!isset($_POST['confirmed'])) {
                     <b>PLR Export:</b> Reads <code>IBL5.plr</code>, applies contracts, trades (moved to the new team's slots), depth, and active flags,
                     writes to <code>IBL5_export.plr</code><br>
                     <b>PLB Export:</b> Writes <code>IBL5_export.plb</code> with minutes and OF/DF/OI/DI/BH for teams with a site depth chart<br>
-                    <b>TRN Export:</b> Reads <code>IBL5.trn</code>, appends the site trades it does not hold yet, writes to <code>IBL5_export.trn</code>
+                    <b>TRN Export:</b> Reads <code>IBL5.trn</code>, appends the site trades it does not hold yet, writes to <code>IBL5_export.trn</code><br>
+                    <b>Offseason Export:</b> Does everything above except PLB. It also writes new rookie rows, moves free-agency signings and releases, and writes
+                    <code>IBL5_export.lge</code> marked pre-camp. Then you run Camp in JSB.
                 </p>
                 <p><em>Source files are never overwritten.</em></p>
                 <div class="modal-buttons">
@@ -85,6 +87,7 @@ if (!isset($_POST['confirmed'])) {
                         <input type="hidden" name="confirmed" value="1">
                         <input type="hidden" name="_csrf_token" value="<?= \Security\HtmlSanitizer::safeHtmlOutput($csrfToken) ?>">
                         <button type="submit" class="btn-run">Run Export</button>
+                        <button type="submit" name="mode" value="offseason" class="btn-run">Run Offseason Export</button>
                         <button type="button" class="btn-cancel" data-ibl-action="history-back">Cancel</button>
                     </form>
                 </div>
@@ -109,16 +112,25 @@ use PlrParser\PlrExportService;
 use PlrParser\PlrWriteResult;
 use Security\HtmlSanitizer;
 
+try {
+    $mode = \JsbParser\JsbExportMode::fromPost($_POST['mode'] ?? null);
+} catch (\InvalidArgumentException) {
+    http_response_code(400);
+    die('Invalid export mode.');
+}
+$isOffseason = $mode === \JsbParser\JsbExportMode::Offseason;
+
 /** @var \mysqli $mysqli_db */
 $repository = new JsbExportRepository($mysqli_db);
 $service = new JsbExportService($repository);
-$plrExportService = new PlrExportService($repository);
+$plrExportService = new PlrExportService($repository, $isOffseason ? new \PlrParser\PlrNewRowRepository($mysqli_db) : null);
 $season = new \Season\Season($mysqli_db);
 
 $basePath = __DIR__ . '/..';
 $plrOutput = $basePath . '/IBL5_export.plr';
 $trnOutput = $basePath . '/IBL5_export.trn';
 $plbOutput = $basePath . '/IBL5_export.plb';
+$lgeOutput = $basePath . '/IBL5_export.lge';
 
 // Sources: the newest backup archive for this season, else IBL5.plr / IBL5.plb / IBL5.trn on disk.
 // The bytes go to a private temp dir, so the files on disk are only ever read.
@@ -135,6 +147,7 @@ mkdir($tmpDir, 0700);
 $plrInput = $tmpDir . '/IBL5.plr';
 $plbInput = $tmpDir . '/IBL5.plb';
 $trnInput = $tmpDir . '/IBL5.trn';
+$lgeInput = $tmpDir . '/IBL5.lge';
 
 $renderResult = static function (PlrWriteResult $result): void {
     foreach ($result->messages as $msg) {
@@ -174,7 +187,11 @@ echo '<html><head><style>
 
 try {
     $sourceNotes = [];
-    foreach (['plr' => $plrInput, 'plb' => $plbInput, 'trn' => $trnInput] as $extension => $tmpPath) {
+    $sourceTargets = ['plr' => $plrInput, 'plb' => $plbInput, 'trn' => $trnInput];
+    if ($isOffseason) {
+        $sourceTargets['lge'] = $lgeInput;
+    }
+    foreach ($sourceTargets as $extension => $tmpPath) {
         $bytes = $sourceResolver->getContents($extension);
         $source = $sourceResolver->describeLastSource();
         if ($bytes === null || $source === null) {
@@ -209,7 +226,9 @@ try {
         $plrResult->messages,
         static fn (string $msg): bool => str_starts_with($msg, 'Wrote '),
     ) !== [];
-    if (!$plrWrote) {
+    if ($isOffseason) {
+        echo '<p>PLB export skipped in offseason mode: training camp rebuilds rosters and minutes</p>';
+    } elseif (!$plrWrote) {
         echo '<p class="error">ERROR: PLB export skipped because the PLR export did not finish</p>';
     } else {
         $renderResult((new PlbExportService($repository))->exportPlbFile($plrInput, $plrOutput, $plbInput, $plbOutput));
@@ -235,9 +254,31 @@ try {
         ));
     }
 
+    // ── LGE Export (offseason only) ────────────────────────────────────
+
+    if ($isOffseason) {
+        echo '<h2>LGE Export</h2>';
+
+        $lgeBytes = is_file($lgeInput) ? file_get_contents($lgeInput) : false;
+        if ($lgeBytes === false) {
+            echo '<p class="error">ERROR: IBL5.lge not found in the season backup archive or at ' . HtmlSanitizer::safeHtmlOutput($basePath . '/IBL5.lge') . '</p>';
+        } else {
+            try {
+                $marked = \LeagueConfig\LgeFileWriter::markPreCamp($lgeBytes);
+                if (file_put_contents($lgeOutput, $marked) === false) {
+                    echo '<p class="error">ERROR: could not write IBL5_export.lge</p>';
+                } else {
+                    echo '<p class="success">Wrote IBL5_export.lge (pre-camp)</p>';
+                }
+            } catch (\RuntimeException $e) {
+                echo '<p class="error">ERROR: ' . HtmlSanitizer::safeHtmlOutput($e->getMessage()) . '</p>';
+            }
+        }
+    }
+
     echo '</body></html>';
 } finally {
-    foreach ([$plrInput, $plbInput, $trnInput] as $tmpPath) {
+    foreach ([$plrInput, $plbInput, $trnInput, $lgeInput] as $tmpPath) {
         if (is_file($tmpPath)) {
             unlink($tmpPath);
         }

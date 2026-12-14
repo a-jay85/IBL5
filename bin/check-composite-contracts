@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gate-backtest-argv:
-# gate-backtest-reads: .github/actions/* .github/workflows/* ibl5/docs/decisions/* bin/merge-master-to-prod bin/promote-master-to-production bin/lib/pr-armable.sh tools/postplan-harness/harness/armable.py bin/check-pr-checks-green
+# gate-backtest-reads: .github/actions/* .github/workflows/* ibl5/docs/decisions/* bin/merge-master-to-prod bin/promote-master-to-production bin/lib/pr-armable.sh tools/postplan-harness/harness/armable.py bin/check-pr-checks-green bin/master-red-watch
 # bin/check-composite-contracts — pins behavior contracts of the shared CI
 # composites and the promotion workflow that CI itself cannot exercise: the prod
 # SSH + IBLbot Discord path is unreachable from CI (actionlint proves wiring but
@@ -14,7 +14,7 @@
 #                   pins the default only; it does NOT verify that no caller passes
 #                   fail-on-delivery: false on an alert path — that intent is not
 #                   mechanizable from the composite alone.)
-#   promote-to-production: eleven invariants (P1-P11) that guard the unattended
+#   promote-to-production: twelve invariants (P1-P12) that guard the unattended
 #                   fast-forward push path — force-push flags, permissions, PAT
 #                   credential, kill-switch count, walkback setting, fork guard,
 #                   SKIP_CHECKS/job-name sync, merge-script parity, the workflow_run
@@ -24,6 +24,11 @@
 #                   P11: workflow_run.workflows equals the name of every workflow
 #                   whose push trigger fires on master, so no master SHA waits on a
 #                   workflow the promoter never hears finish.
+#                   P12: the promoter passes GATING_RANGE_BASE="$PROD_SHA" and the hardcoded
+#                   full three-workflow gating list, and the workflow sets neither. Each
+#                   gating name must be the top-level name: of exactly one workflow
+#                   file (zero means a rename; two make check-master-ci-green exit 2
+#                   if both are active, so promotion stalls).
 #   required PR workflows (R1): tests.yml, e2e-tests.yml, human-signoff-trigger.yml,
 #                   pr-meta-checks.yml and mutation.yml must keep a block-style
 #                   `on: pull_request:` trigger with no `paths:` or
@@ -49,7 +54,7 @@
 #                   E2E Tests check: L1 e2e-tests.yml on: lists no labeled or
 #                   unlabeled type; L2 update-baselines.yml names no job or workflow
 #                   E2E Tests or Visual Regression.
-#   all-checks-settled: seven invariants (A1-A7) that keep the event-driven
+#   all-checks-settled: eight invariants (A1-A7 and A4c) that keep the event-driven
 #                   aggregator `All checks settled` (ADR-0149 addendum) safe and
 #                   complete: A1 only workflow_run (completed) and workflow_dispatch
 #                   (pr_number) start it, no pull_request trigger, no head-branch
@@ -58,7 +63,9 @@
 #                   no job named after it; A3 never waits (no --wait, timeout <= 10,
 #                   cancel-in-progress keyed on the PR, exact job if:); A4 only
 #                   statuses: write plus the actions: write dispatch grant, no ${{ }} inside run:, a master checkout
-#                   without persisted credentials, event fields only via env; A5 the
+#                   without persisted credentials, event fields only via env; A4c every
+#                   settle-pr-status caller gets MASTER_RED_BRAKE from vars and an
+#                   actions grant (ADR-0149 addendum 2026-12-11); A5 the
 #                   four ADR-0149 anchors, and no leftover `All checks green`
 #                   ignore token now that all-checks-green.yml is retired; A6 workflow_run.workflows
 #                   equals every PR-triggered workflow name; A7 the schedule-only
@@ -68,6 +75,18 @@
 #                   <= 10, and a --sweep-stale-minutes window of at least GHOST_GRACE
 #                   in bin/check-pr-checks-green. P9 (promote) pins the
 #                   workflow_run `branches: [master]` filter.
+#   deploy-auto-retry (AR1-AR6) and A8: the master-red rerun and alert wiring.
+#                   AR1: workflows: is Build and Deploy plus GATING_WORKFLOWS from
+#                   bin/master-red-watch (the master-gate if: list matches too), and
+#                   branches: is [master, production].
+#                   AR2: no contents: write and no secrets.CI_PAT anywhere.
+#                   AR3: no expression inside any run: script.
+#                   AR4: the concurrency group is keyed on the workflow_run id and
+#                   never cancels, so no failure event is dropped.
+#                   AR5: the master-gate if: keeps the fork, push and master guards.
+#                   AR6: master-gate sets cache-mode: write, so its marker save is not
+#                   dropped under the read-only workflow_run cache.
+#                   A8: the sweep runs bin/master-red-watch --sweep exactly once.
 #   step DB env (D1): every step-scoped DB_HOST/DB_USER/DB_PASS/DB_NAME value
 #                   in any workflow must equal the ${DB_*:-default} that
 #                   setup-php-env writes into config.local.php, so DatabaseIntegration
@@ -158,9 +177,10 @@ protection_readback() {
     bad=1
   fi
 
-  # R3: strict stays on.
-  if ! jq -e '.required_status_checks.strict == true' "$post" >/dev/null; then
-    echo "protection-readback: FAIL (R3) — required_status_checks.strict is not true in the post state ($post)" >&2
+  # R3: strict is present and a boolean. Either value is legal, because the tooling
+  # reads the live mode. R4 still fails a strict change between pre and post.
+  if ! jq -e '(.required_status_checks.strict | type) == "boolean"' "$post" >/dev/null; then
+    echo "protection-readback: FAIL (R3) — required_status_checks.strict is missing or not a boolean in the post state ($post)" >&2
     bad=1
   fi
 
@@ -176,9 +196,10 @@ protection_readback() {
   if [ "$bad" -ne 0 ]; then
     return 1
   fi
-  local n
+  local n strict_now
   n="$(jq '.required_status_checks.contexts | length' "$post")"
-  echo "protection-readback: OK — $n contexts (pre $((n - 1)) + \"$ctx\"), strict=true, nothing else changed"
+  strict_now="$(jq -r '.required_status_checks.strict' "$post")"
+  echo "protection-readback: OK — $n contexts (pre $((n - 1)) + \"$ctx\"), strict=$strict_now, nothing else changed"
   return 0
 }
 
@@ -318,6 +339,51 @@ else
   else
     echo "composite-contracts: promote-to-production (P5) — MAX_WALKBACK: '0' absent; a nonzero value falls back to an ancestor's checks and promotes a SHA nobody verified ($pp_file)" >&2
     fail=1
+  fi
+
+  # P12: the promoter always passes the production range base and the hardcoded
+  # full gating list, and the workflow never sets either input (ADR-0112 addendum 2026-12-11).
+  _p12_bad=""
+  if [ ! -f "$PROMOTE_SCRIPT" ]; then
+    _p12_bad="promoter $PROMOTE_SCRIPT missing"
+  elif ! grep -qF 'GATING_RANGE_BASE="$PROD_SHA"' "$PROMOTE_SCRIPT"; then
+    _p12_bad='GATING_RANGE_BASE="$PROD_SHA" absent from the promoter'
+  elif grep -qF 'GATING_WORKFLOWS="${GATING_WORKFLOWS' "$PROMOTE_SCRIPT"; then
+    _p12_bad='the promoter reads GATING_WORKFLOWS from the environment; the gating list must be hardcoded'
+  elif ! grep -qF 'GATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks"' "$PROMOTE_SCRIPT"; then
+    _p12_bad='hardcoded GATING_WORKFLOWS naming all three gating workflows absent from the promoter'
+  elif grep -qE '^[[:space:]]*GATING_(WORKFLOWS|RANGE_BASE):' "$pp_file"; then
+    _p12_bad="$pp_file sets GATING_WORKFLOWS or GATING_RANGE_BASE"
+  else
+    # Each name in the promoter's hardcoded list must be some workflow's top-level
+    # name: (same reader as P11). A renamed workflow makes check-master-ci-green
+    # exit 2 on every promotion, which the promoter reports as outcome=gate-error.
+    _p12_names="$(sed -nE 's/.*GATING_WORKFLOWS="([^"$]*)".*/\1/p' "$PROMOTE_SCRIPT" | head -n 1)"
+    _p12_have="$(for _wf in "$WORKFLOWS"/*.yml "$WORKFLOWS"/*.yaml; do
+      [ -f "$_wf" ] || continue
+      awk '
+        { sub(/\r$/, "") }
+        /^name:/ { v=$0; sub(/^name:[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v); gsub(/["'"'"']/, "", v); sub(/[[:space:]]+$/, "", v); print v; exit }
+      ' "$_wf"
+    done)"
+    IFS=',' read -ra _p12_arr <<< "$_p12_names"
+    for _p12_n in "${_p12_arr[@]}"; do
+      [ -n "$_p12_n" ] || continue
+      _p12_cnt="$(grep -cxF -- "$_p12_n" <<< "$_p12_have" || true)"
+      if [ "$_p12_cnt" -eq 0 ]; then
+        _p12_bad="gating workflow '$_p12_n' named in the promoter matches no workflow name: line in $WORKFLOWS (renamed?)"
+        break
+      elif [ "$_p12_cnt" -gt 1 ]; then
+        _p12_bad="gating workflow '$_p12_n' is the name: of $_p12_cnt workflow files in $WORKFLOWS; check-master-ci-green exits 2 when more than one is active, so promotion stalls"
+        break
+      fi
+    done
+  fi
+  if [ -n "$_p12_bad" ]; then
+    echo "composite-contracts: promote-to-production (P12) — $_p12_bad; promotion must judge production..SHA on all three gating workflows" >&2
+    fail=1
+  else
+    echo "composite-contracts: promote-to-production promoter passes the production range base and all three gating workflows (P12)"
   fi
 
   # P6: fork-PR guard. Both head_repository.full_name == github.repository and
@@ -472,8 +538,9 @@ fi  # end pp_file present
 # "human-signoff" and "Meta checks" (strict=true, no rulesets). A workflow that
 # on.pull_request.paths skips never reports its check, so the PR sits on
 # "Expected" forever. mutation.yml is listed because the sibling plan
-# mutation-required-check makes its check required. push.paths is legal:
-# tests.yml and e2e-tests.yml scope master pushes that way. A file with no
+# mutation-required-check makes its check required. push.paths is legal here:
+# e2e-tests.yml scopes master pushes that way. tests.yml carries no push
+# filter, and MP1 below pins that. A file with no
 # block-style pull_request key also fails, so a flow-style rewrite cannot turn
 # this check into a vacuous pass.
 for wf_name in tests.yml e2e-tests.yml human-signoff-trigger.yml pr-meta-checks.yml mutation.yml; do
@@ -505,6 +572,88 @@ for wf_name in tests.yml e2e-tests.yml human-signoff-trigger.yml pr-meta-checks.
       ;;
   esac
 done
+
+# MP1: master pushes test the whole tree and finish one run per commit.
+# (a) tests.yml on.push carries no paths/paths-ignore filter: static-guards
+#     gates read tracked docs, so no path is safe to skip on master.
+# (b) tests.yml's workflow-level group is per-SHA on push and per-ref on
+#     pull_request, and only pull_request cancels in progress. Two push SHAs
+#     get different groups; two commits on one PR share a group.
+# (c) When pr-meta-checks.yml runs bin/check-numbering, it also runs
+#     `bin/check-numbering --all` from a step gated on push.
+mp1_tests="$WORKFLOWS/tests.yml"
+mp1_want_group="github.event_name == 'push' && github.sha || github.ref"
+mp1_want_cancel="  cancel-in-progress: \${{ github.event_name == 'pull_request' }}"
+mp1_push_if="github.event_name == 'push'"
+if [ ! -f "$mp1_tests" ]; then
+  echo "composite-contracts: tests.yml absent — MP1 skipped"
+else
+  mp1_rc=0
+  mp1_hits="$(awk '
+    { sub(/\r$/, "") }
+    /^on:[[:space:]]*(#.*)?$/ { inon=1; next }
+    inon && /^[^[:space:]#]/ { inon=0; inpush=0 }
+    inon && /^  push:[[:space:]]*(#.*)?$/ { inpush=1; pfound=1; next }
+    inpush && /^  [^[:space:]#]/ { inpush=0 }
+    inpush && /^[[:space:]]+(paths|paths-ignore)[[:space:]]*:/ { print NR; bad=1 }
+    END { if (bad) exit 1; if (!pfound) exit 2 }
+  ' "$mp1_tests")" || mp1_rc=$?
+  case "$mp1_rc" in
+    0) echo "composite-contracts: tests.yml on.push has no path filter (MP1)" ;;
+    1) echo "composite-contracts: tests.yml (MP1) — on.push carries paths/paths-ignore at line(s) $(printf '%s' "$mp1_hits" | tr '\n' ','); a master merge the filter skips never runs the suite ($mp1_tests)" >&2
+       fail=1 ;;
+    *) echo "composite-contracts: tests.yml (MP1) — no block-style on.push key found ($mp1_tests)" >&2
+       fail=1 ;;
+  esac
+  mp1_conc="$(awk '
+    { sub(/\r$/, "") }
+    /^concurrency:/ { inblk=1; print; next }
+    inblk && /^[A-Za-z]/ { exit }
+    inblk { print }
+  ' "$mp1_tests")"
+  if ! grep -E '^  group:' <<< "$mp1_conc" | grep -qF -- "$mp1_want_group"; then
+    echo "composite-contracts: tests.yml (MP1) — concurrency group must hold '$mp1_want_group' (per-SHA on push, per-ref on pull_request) ($mp1_tests)" >&2
+    fail=1
+  elif ! grep -qxF -- "$mp1_want_cancel" <<< "$mp1_conc"; then
+    echo "composite-contracts: tests.yml (MP1) — want the line '$mp1_want_cancel' so a master push run is never cancelled ($mp1_tests)" >&2
+    fail=1
+  else
+    echo "composite-contracts: tests.yml concurrency is per-SHA on push and cancels only pull_request (MP1)"
+  fi
+  # (d) Each `git rebase --abort` sits right under a test for a stopped
+  #     rebase (rebase-merge or rebase-apply). A bare abort after a failed
+  #     `git pull --rebase` turns a network or auth failure into exit 0.
+  mp1_abort="$(awk '
+    { sub(/\r$/, "") }
+    /git rebase --abort/ {
+      if (!(prev ~ /rebase-merge/ && prev ~ /rebase-apply/)) print NR
+    }
+    /[^[:space:]]/ && !/^[[:space:]]*#/ { prev=$0 }
+  ' "$mp1_tests")"
+  if [ -n "$mp1_abort" ]; then
+    echo "composite-contracts: tests.yml (MP1) — 'git rebase --abort' at line(s) $(printf '%s' "$mp1_abort" | tr '\n' ',') has no rebase-merge/rebase-apply test on the line above; a failed pull that started no rebase would exit 0 ($mp1_tests)" >&2
+    fail=1
+  else
+    echo "composite-contracts: tests.yml aborts a rebase only when one is in progress (MP1)"
+  fi
+fi
+mp1_meta="$WORKFLOWS/pr-meta-checks.yml"
+if [ -f "$mp1_meta" ] && grep -qE '^[[:space:]]+run: bin/check-numbering([[:space:]]|$)' "$mp1_meta"; then
+  mp1_step_if="$(awk '
+    /^[[:space:]]+- name:/ { stepif="" }
+    /^[[:space:]]+if:/ { stepif=$0 }
+    /^[[:space:]]+run: bin\/check-numbering --all[[:space:]]*$/ { print stepif; found=1 }
+    END { if (!found) exit 1 }
+  ' "$mp1_meta")" || mp1_step_if=""
+  if [ -n "$mp1_step_if" ] && grep -qF -- "$mp1_push_if" <<< "$mp1_step_if"; then
+    echo "composite-contracts: pr-meta-checks.yml runs bin/check-numbering --all on push (MP1)"
+  else
+    echo "composite-contracts: pr-meta-checks.yml (MP1) — runs bin/check-numbering but has no 'run: bin/check-numbering --all' step whose if: holds \"$mp1_push_if\"; master never audits the whole tree ($mp1_meta)" >&2
+    fail=1
+  fi
+else
+  echo "composite-contracts: pr-meta-checks.yml absent or runs no bin/check-numbering — MP1 (c) skipped"
+fi
 
 # e2e-label invariants (L1-L2, backlog#1707). `E2E Tests` is a required check
 # whose `gate` job passes when every need is `skipped`, so a label-only run that
@@ -1195,6 +1344,40 @@ else
     echo "composite-contracts: human-signoff.yml post-status grants issues: read (A4b)"
   fi
 
+  # A4c: every workflow step that runs the settle script passes it the brake switch from
+  # the repo variable, and its job can read workflow runs. One writer without the switch
+  # would post success over a MASTER-RED hold.
+  _a4c_bad=""
+  for wf in "$WORKFLOWS"/*.yml; do
+    _a4c_calls="$(grep -cE '^[[:space:]]*(run:[[:space:]]*)?(if[[:space:]]+![[:space:]]+)?bin/settle-pr-status[[:space:]]' "$wf" || true)"
+    [ "$_a4c_calls" != 0 ] || continue
+    _a4c_envs="$(grep -cE '^[[:space:]]+MASTER_RED_BRAKE:[[:space:]]*\$\{\{ vars\.MASTER_RED_BRAKE \}\}[[:space:]]*$' "$wf" || true)"
+    # The grant comes from the calling job's own permissions block, else the top-level one.
+    _a4c_grant=ok
+    awk '
+      function flush() { if (call && !(own ? jobgrant : topgrant)) bad = 1; call = 0; own = 0; jobgrant = 0; inperm = 0 }
+      /^jobs:/ { injobs = 1; next }
+      !injobs && /^permissions:/ { top = 1; next }
+      !injobs && top && /^[^ #]/ { top = 0 }
+      !injobs && top && /^  actions:[[:space:]]*(read|write)/ { topgrant = 1 }
+      injobs && /^  [A-Za-z0-9_-]+:/ { flush(); next }
+      injobs && /^    permissions:/ { own = 1; inperm = 1; next }
+      injobs && inperm && /^    [^ #]/ { inperm = 0 }
+      injobs && inperm && /^      actions:[[:space:]]*(read|write)/ { jobgrant = 1 }
+      injobs && /^[[:space:]]*(run:[[:space:]]*)?(if[[:space:]]+![[:space:]]+)?bin\/settle-pr-status[[:space:]]/ { call = 1 }
+      END { flush(); exit bad }
+    ' "$wf" || _a4c_grant=missing
+    if [ "$_a4c_envs" != "$_a4c_calls" ] || [ "$_a4c_grant" != ok ]; then
+      _a4c_bad="A4c: $wf runs bin/settle-pr-status without MASTER_RED_BRAKE from vars or an actions grant"
+    fi
+  done
+  if [ -n "$_a4c_bad" ]; then
+    echo "composite-contracts: all-checks-settled (A4c) — $_a4c_bad" >&2
+    fail=1
+  else
+    echo "composite-contracts: every settle-pr-status caller passes MASTER_RED_BRAKE and can read workflow runs (A4c)"
+  fi
+
   # A5: verdict inputs. The anchors are the four ADR-0149 contexts. The legacy
   # waiter is ignored exactly while its workflow file exists; once the file is
   # gone (the retired state) no ignore token may name it.
@@ -1300,6 +1483,15 @@ else
     echo "composite-contracts: all-checks-settled-sweep is schedule-only, holds only actions: write, and its window ($_a7_min min) covers GHOST_GRACE ($_a7_grace s) (A7)"
   fi
 
+  # A8: the sweep is the only 4-hour master-red alert and the backstop for a lost event.
+  if [ -f "$swp_file" ]; then
+    if [ "$(grep -cE '^[[:space:]]+run:[[:space:]]+bin/master-red-watch --sweep([[:space:]]|$)' "$swp_file" || true)" != 1 ]; then
+      echo "composite-contracts: all-checks-settled-sweep (A8) - sweep does not run bin/master-red-watch --sweep exactly once" >&2; fail=1
+    else
+      echo "composite-contracts: all-checks-settled-sweep runs the master-red sweep once (A8)"
+    fi
+  fi
+
 fi  # end agg_file present
 
 # W1: the weekly mutation dispatcher. bin/mutation-weekly-dispatch owns the checks so its
@@ -1312,6 +1504,81 @@ elif w1_err="$(python3 "$(dirname "$0")/mutation-weekly-dispatch" --check-workfl
 else
   echo "composite-contracts: mutation-weekly-dispatch (W1): $w1_err ($w1_file)" >&2
   fail=1
+fi
+
+# AR1-AR6: deploy-auto-retry.yml's master-gate job reruns a failed master gating run
+# with actions: write. It must hear exactly the gating workflows and hold nothing more.
+ar_file="$WORKFLOWS/deploy-auto-retry.yml"
+ar_watch="${0%/*}/master-red-watch"
+ar_bad=0
+ar_fail() { echo "composite-contracts: deploy-auto-retry ($1) - $2" >&2; fail=1; ar_bad=1; }
+if [ ! -f "$ar_file" ]; then
+  echo "composite-contracts: deploy-auto-retry.yml absent — AR1-AR6 SKIPPED"
+elif [ ! -f "$ar_watch" ]; then
+  echo "composite-contracts: bin/master-red-watch absent — AR1-AR6 SKIPPED"
+else
+  _ar_code="$(tr -d '\r' < "$ar_file" | grep -vE '^[[:space:]]*#' || true)"
+  _ar_on="$(awk '/^on:/{f=1; print; next} f && /^[^ ]/{f=0} f' <<< "$_ar_code")"
+  _ar_conc="$(awk '/^concurrency:/{f=1; print; next} f && /^[^ ]/{f=0} f' <<< "$_ar_code")"
+  _ar_gate="$(awk '/^  master-gate:/{f=1; print; next} f && /^  [^ ]/{f=0} f' <<< "$_ar_code")"
+
+  _ar_line="$(grep -E "^GATING_WORKFLOWS=\\\$'.*'\$" "$ar_watch" || true)"
+  _ar_line="${_ar_line#*\'}"
+  _ar_line="${_ar_line%\'}"
+  _ar_gating=""
+  while IFS= read -r _ar_row; do
+    [ -n "$_ar_row" ] && _ar_gating+="${_ar_row%%'\t'*}"$'\n'
+  done <<< "${_ar_line//'\n'/$'\n'}"
+  _ar_gating="$(sort <<< "${_ar_gating%$'\n'}")"
+
+  _ar_listed="$(sed -nE 's/^    workflows:[[:space:]]*\[(.*)\][[:space:]]*$/\1/p' <<< "$_ar_on" | grep -oE '"[^"]*"' | tr -d '"' | sort || true)"
+  _ar_iflist="$(sed -nE "s/.*fromJSON\('\[([^]]*)\]'\).*/\1/p" <<< "$_ar_gate" | grep -oE '"[^"]*"' | tr -d '"' | sort || true)"
+  if [ -z "$_ar_gating" ] || [ "$_ar_listed" != "$(printf '%s\nBuild and Deploy\n' "$_ar_gating" | sort)" ] || [ "$_ar_iflist" != "$_ar_gating" ]; then
+    ar_fail AR1 "workflows list differs from Build and Deploy plus GATING_WORKFLOWS"
+  fi
+  if ! grep -qE '^    branches: \[master, production\][[:space:]]*$' <<< "$_ar_on"; then
+    ar_fail AR1 "branches filter is not [master, production]"
+  fi
+  if grep -qE "contents:[[:space:]]*[\"']?write" <<< "$_ar_code"; then
+    ar_fail AR2 "contents: write is present"
+  fi
+  if grep -qF 'secrets.CI_PAT' <<< "$_ar_code"; then
+    ar_fail AR2 "secrets.CI_PAT is present"
+  fi
+  # Same run:-script walk as P5: one-line values and block scalars.
+  _ar_expr="$(awk '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    inrun && ind($0) <= runind && $0 !~ /^[[:space:]]*$/ { inrun = 0 }
+    /^[[:space:]]*(- )?run:/ {
+      runind = ind($0); line = $0; sub(/^[[:space:]]*(- )?run:[[:space:]]*/, "", line)
+      if (line ~ /^[|>]/) { inrun = 1; next }
+      if (index(line, "${{")) print NR
+      next
+    }
+    inrun && index($0, "${{") { print NR }
+  ' "$ar_file")"
+  if [ -n "$_ar_expr" ]; then
+    ar_fail AR3 "expression inside run:"
+  fi
+  if ! grep -qxF '  group: deploy-auto-retry-${{ github.event.workflow_run.id }}' <<< "$_ar_conc" \
+     || ! grep -qE '^  cancel-in-progress:[[:space:]]*false[[:space:]]*$' <<< "$_ar_conc"; then
+    ar_fail AR4 "concurrency group is not keyed on the workflow_run id"
+  fi
+  if ! grep -qF 'github.event.workflow_run.head_repository.full_name == github.repository' <<< "$_ar_gate" \
+     || ! grep -qF "github.event.workflow_run.event == 'push'" <<< "$_ar_gate" \
+     || ! grep -qF "github.event.workflow_run.head_branch == 'master'" <<< "$_ar_gate"; then
+    ar_fail AR5 "master-gate if: lacks the fork guard"
+  fi
+  # AR6: workflow_run gets a read-only default-branch cache, and a blocked save only
+  # warns. Without a job-level cache-mode: write the alert marker is lost and the
+  # sweep posts the same failure again.
+  if grep -qF 'actions/cache/save@' <<< "$_ar_gate" \
+     && ! grep -qE '^    cache-mode:[[:space:]]*write[[:space:]]*$' <<< "$_ar_gate"; then
+    ar_fail AR6 "master-gate saves a cache without cache-mode: write"
+  fi
+  if [ "$ar_bad" -eq 0 ]; then
+    echo "composite-contracts: deploy-auto-retry hears the gating workflows and holds no push credential (AR1-AR6)"
+  fi
 fi
 
 # D1: step-scoped DB_* env must equal the setup-php-env config.local.php

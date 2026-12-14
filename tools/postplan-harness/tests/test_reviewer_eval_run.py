@@ -141,7 +141,11 @@ def _eval_dirs():
     return {p for p in os.listdir(tempfile.gettempdir()) if p.startswith(re_.TMP_PREFIX)}
 
 
-def test_run_eval_leaves_git_state_untouched(tmp_path):
+def test_run_eval_leaves_git_state_untouched(tmp_path, monkeypatch):
+    # A private temp dir: other xdist workers make eval dirs in the shared one.
+    private_tmp = tmp_path / "private-tmp"
+    private_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(private_tmp))
     r = _repo(tmp_path)
     before = (_git_out(r["root"], "status", "--porcelain"),
               _git_out(r["root"], "worktree", "list"),

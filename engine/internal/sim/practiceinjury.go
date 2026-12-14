@@ -74,24 +74,26 @@ func practiceInjuryText(r *rng.RNG, table []injuryTextRow, severity int) string 
 // hurt players by since players was read, as in TradePass.
 //
 // Every captured roll is a regular-season one, so the pass rolls that die.
-// Only cmd/jsbreplay calls it; the live game sim does not.
+// Only cmd/jsbreplay calls it; the live game sim does not. A hurt player's
+// injury stat cut changes his entry in players in place.
 func PracticeInjuryPass(players []bundle.Player, ratings map[int]int, healed int, r *rng.RNG) []PracticeInjury {
-	healthy := make([]bundle.Player, 0, len(players))
-	for _, p := range players {
+	healthy := make([]int, 0, len(players))
+	for i, p := range players {
 		if p.Ordinal >= 1 && p.Ordinal <= practiceLastRecord && p.Name != "" && p.InjuryGames <= healed {
-			healthy = append(healthy, p)
+			healthy = append(healthy, i)
 		}
 	}
-	sort.Slice(healthy, func(i, j int) bool { return healthy[i].Ordinal < healthy[j].Ordinal })
+	sort.Slice(healthy, func(i, j int) bool { return players[healthy[i]].Ordinal < players[healthy[j]].Ordinal })
 
 	var hurt []PracticeInjury
-	for _, p := range healthy {
+	for _, i := range healthy {
+		p := &players[i]
 		_, severity, games := practiceInjuryRoll(r, ratings[p.PID], false)
 		if severity == 0 {
 			continue
 		}
 		size := min(severity, injuryTextMaxLength)
-		injuryStatLossDraws(r, size)
+		injuryStatLossDraws(r, size, p)
 		practiceInjuryText(r, injuryTextTable, size)
 		hurt = append(hurt, PracticeInjury{PID: p.PID, Severity: severity, Games: games})
 	}

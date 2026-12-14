@@ -104,7 +104,7 @@ put_nd() {
 
 # put_promote <dir> <variant>
 # Writes a minimal but structurally faithful promote-to-production.yml to <dir>.
-# The base ("good") satisfies all P1-P11 invariants; each variant mutates exactly
+# The base ("good") satisfies all P1-P12 invariants; each variant mutates exactly
 # one invariant so a failure names its own cause.
 # ${{ secrets.CI_PAT }} and "$SHA:..." are intentionally literal YAML, not expanded.
 put_promote() {
@@ -150,6 +150,10 @@ PPEOF
   # P11: one push-to-master workflow whose name matches the stub's single listed
   # name. Inline multi-branch form (engine.yml / tests.yml shape).
   printf 'name: Tests and Analysis\non:\n  push:\n    branches: [ master, develop ]\n    paths:\n      - %s\n' "'**.php'" > "$1/p11-tests-stub.yml"
+  # P12: the other two gating workflows must exist by name. Non-push triggers keep
+  # them out of P11's push-to-master set.
+  printf 'name: E2E Tests\non: pull_request\n' > "$1/p12-e2e-stub.yml"
+  printf 'name: PR meta checks\non: pull_request\n' > "$1/p12-meta-stub.yml"
   case "${2:-good}" in
     good) ;;
     p1-force-flag-workflow)
@@ -472,12 +476,12 @@ d="$(fresh_actions)"; put_nd "$d" false lead
 fi  # unfiltered
 
 # ---------------------------------------------------------------------------
-# promote-to-production invariants (P1-P11) — 36 cases
+# promote-to-production invariants (P1-P12) — 43 cases
 # ---------------------------------------------------------------------------
 
 # Permanent fixtures reused across promote-to-production cases
 CLEAN_PROMOTE="$TMP/promote-clean"
-printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
+printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \\\nGATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \\\nGATING_RANGE_BASE="$PROD_SHA" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
 chmod +x "$CLEAN_PROMOTE"
 FORCE_PROMOTE="$TMP/promote-force"
 printf '#!/bin/bash\ngit push --force origin production\n' > "$FORCE_PROMOTE"
@@ -491,6 +495,71 @@ if unfiltered; then  # --case skips this section (closes before the e2e-label se
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
 expect "pp-good" 0 $?
+
+# pp-good also reports P12 as satisfied and prints no P12 failure line
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"
+if grep -qF '(P12)' <<< "$out" && ! grep -qF 'promote-to-production (P12) —' <<< "$out"; then
+  h_pass "pp-good reports P12 satisfied"
+else
+  h_fail "pp-good reports P12 satisfied" "output: $out"
+fi
+
+# pp-p12-no-range-base: promoter without GATING_RANGE_BASE="$PROD_SHA" → exit 1 (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+P12_PROMOTE="$TMP/promote-p12-no-base"
+grep -vF 'GATING_RANGE_BASE="$PROD_SHA"' "$CLEAN_PROMOTE" > "$P12_PROMOTE.new" && mv "$P12_PROMOTE.new" "$P12_PROMOTE"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$P12_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-no-range-base" 1 $?
+
+# pp-p12-short-gating-list: promoter default missing E2E Tests → exit 1 (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+P12_PROMOTE="$TMP/promote-p12-short"
+sed -E 's/Tests and Analysis,E2E Tests,PR meta checks/Tests and Analysis,PR meta checks/' "$CLEAN_PROMOTE" > "$P12_PROMOTE.new" && mv "$P12_PROMOTE.new" "$P12_PROMOTE"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$P12_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-short-gating-list" 1 $?
+
+# pp-p12-env-read: promoter keeps the hardcoded list but also reads GATING_WORKFLOWS
+# from the environment → exit 1 (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+P12_PROMOTE="$TMP/promote-p12-env-read"
+awk '{print} /^GATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks"/{print "GATING_WORKFLOWS=\"${GATING_WORKFLOWS:-Tests and Analysis,E2E Tests,PR meta checks}\" \\"}' "$CLEAN_PROMOTE" > "$P12_PROMOTE.new" && mv "$P12_PROMOTE.new" "$P12_PROMOTE"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$P12_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-env-read" 1 $?
+
+# pp-p12-workflow-override: workflow env sets GATING_WORKFLOWS → exit 1 (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+printf '          GATING_WORKFLOWS: Tests and Analysis\n' >> "$d_wf/promote-to-production.yml"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-workflow-override" 1 $?
+
+# pp-p12-gating-name-renamed: E2E Tests stub renamed → exit 1, stderr names the workflow (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+printf 'name: E2E Test Suite\non: pull_request\n' > "$d_wf/p12-e2e-stub.yml"
+out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+expect "pp-p12-gating-name-renamed" 1 "$rc"
+if grep -qF "gating workflow 'E2E Tests'" <<< "$out"; then
+  h_pass "pp-p12-gating-name-renamed names E2E Tests"
+else
+  h_fail "pp-p12-gating-name-renamed names E2E Tests" "output: $out"
+fi
+
+# pp-p12-gating-name-duplicate: two files named E2E Tests → exit 1, stderr names it (P12)
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+printf 'name: E2E Tests\non: pull_request\n' > "$d_wf/p12-e2e-copy.yml"
+out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+expect "pp-p12-gating-name-duplicate" 1 "$rc"
+if grep -qF "gating workflow 'E2E Tests' is the name: of 2" <<< "$out"; then
+  h_pass "pp-p12-gating-name-duplicate names E2E Tests and the count"
+else
+  h_fail "pp-p12-gating-name-duplicate names E2E Tests and the count" "output: $out"
+fi
+
+# pp-p12-gating-name-quoted: quoted name: still matches (P11 reader strips quotes) → exit 0
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+printf 'name: "PR meta checks"\non: pull_request\n' > "$d_wf/p12-meta-stub.yml"
+"$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
+expect "pp-p12-gating-name-quoted" 0 $?
 
 # pp-p1-force-flag-promote-script: --force in promote script, good workflow → exit 1 (P1)
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
@@ -700,7 +769,7 @@ fi
 
 # put_required_wf <dir> <file> <variant>
 # Writes a minimal workflow under <dir>/<file>. Variants:
-#   push-paths           push.paths before pull_request (tests.yml shape)
+#   push-paths           push.paths before pull_request (legal outside tests.yml; MP1 bans it there)
 #   pr-first-push-paths  pull_request first, push.paths after (e2e-tests.yml shape)
 #   pr-paths             paths: under pull_request
 #   pr-ignore            paths-ignore: under pull_request
@@ -727,7 +796,7 @@ put_required_wf() {
 }
 
 # r1-push-paths-passes: push.paths ahead of pull_request is legal → exit 0
-d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_required_wf "$d_wf" tests.yml push-paths
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_required_wf "$d_wf" e2e-tests.yml push-paths
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
 expect "r1-push-paths-passes" 0 $?
 
@@ -785,6 +854,99 @@ if cmp -s "$d_wf/tests.yml" "$REAL_WF/tests.yml"; then
 fi
 "$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" >/dev/null 2>&1
 expect "r1-real-tests-yml-mutant-fails" 1 $?
+
+# MP1 invariants: master pushes test the whole tree, one run per commit.
+# put_mp1_tests <dir> <variant> writes <dir>/tests.yml. Variants: good,
+# push-paths, push-paths-ignore, push-comment-paths, no-push, group-per-ref,
+# group-sha-only, cancel-true, abort-bare.
+put_mp1_tests() {
+  local f="$1/tests.yml" v="$2"
+  local group="  group: \${{ github.workflow }}-\${{ github.event_name == 'push' && github.sha || github.ref }}"
+  local cancel="  cancel-in-progress: \${{ github.event_name == 'pull_request' }}"
+  case "$v" in
+    group-per-ref)  group="  group: \${{ github.workflow }}-\${{ github.ref }}" ;;
+    group-sha-only) group="  group: \${{ github.workflow }}-\${{ github.sha }}" ;;
+    cancel-true)    cancel="  cancel-in-progress: true" ;;
+  esac
+  {
+    echo "name: fixture"
+    echo "on:"
+    case "$v" in
+      push-paths)         printf "  push:\n    branches: [master]\n    paths:\n      - '**.php'\n" ;;
+      push-paths-ignore)  printf "  push:\n    branches: [master]\n    paths-ignore:\n      - '**.md'\n" ;;
+      push-comment-paths) printf "  push:\n    branches: [master]\n    # paths: none on purpose\n" ;;
+      no-push)            : ;;
+      *)                  printf "  push:\n    branches: [master]\n" ;;
+    esac
+    printf "  pull_request:\n    types: [opened, synchronize]\n"
+    echo "concurrency:"
+    printf '%s\n%s\n' "$group" "$cancel"
+    printf "jobs:\n  noop:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: |\n"
+    printf "          if ! git pull --rebase origin master; then\n"
+    case "$v" in
+      abort-bare) printf "            git rebase --abort || true\n" ;;
+      *)
+        # shellcheck disable=SC2016  # fixture text: $ is for the workflow shell
+        printf '            if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then\n'
+        printf "              git rebase --abort\n"
+        printf "            fi\n" ;;
+    esac
+    printf "          fi\n"
+  } > "$f"
+}
+
+# put_mp1_meta <dir> <variant> writes <dir>/pr-meta-checks.yml. Variants: both
+# (PR-mode --since step plus the push --all step), pr-only, all-pr-if.
+put_mp1_meta() {
+  local f="$1/pr-meta-checks.yml" v="$2"
+  {
+    printf "name: fixture\non:\n  pull_request:\n    types: [opened]\n  push:\n    branches: [master]\n"
+    printf "jobs:\n  meta:\n    runs-on: ubuntu-26.04\n    steps:\n"
+    printf "      - name: Run bin/check-numbering\n"
+    printf "        if: \${{ !cancelled() && github.event_name == 'pull_request' }}\n"
+    printf "        run: bin/check-numbering --since=abc\n"
+    case "$v" in
+      both)
+        printf "      - name: Run bin/check-numbering --all\n"
+        printf "        if: \${{ !cancelled() && github.event_name == 'push' }}\n"
+        printf "        run: bin/check-numbering --all\n" ;;
+      all-pr-if)
+        printf "      - name: Run bin/check-numbering --all\n"
+        printf "        if: \${{ !cancelled() && github.event_name == 'pull_request' }}\n"
+        printf "        run: bin/check-numbering --all\n" ;;
+    esac
+  } > "$f"
+}
+
+mp1_run() { # name want-rc tests-variant [meta-variant]
+  d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"
+  put_mp1_tests "$d_wf" "$3"
+  [ -n "${4:-}" ] && put_mp1_meta "$d_wf" "$4"
+  out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+  expect "$1" "$2" "$rc"
+}
+
+mp1_run "mp1-good-passes" 0 good both
+mp1_run "mp1-push-paths-fails" 1 push-paths
+if printf '%s' "$out" | grep -q 'tests.yml (MP1)'; then
+  h_pass "mp1-push-paths-fails-names-file"
+else
+  h_fail "mp1-push-paths-fails" "no 'tests.yml (MP1)' line; output: $out"
+fi
+mp1_run "mp1-push-paths-ignore-fails" 1 push-paths-ignore
+mp1_run "mp1-push-comment-paths-passes" 0 push-comment-paths
+mp1_run "mp1-no-push-fails" 1 no-push
+mp1_run "mp1-group-per-ref-fails" 1 group-per-ref
+mp1_run "mp1-group-sha-only-fails" 1 group-sha-only
+mp1_run "mp1-cancel-true-fails" 1 cancel-true
+mp1_run "mp1-abort-bare-fails" 1 abort-bare
+if grep -q "rebase --abort' at line" <<< "$out"; then
+  h_pass "mp1-abort-bare-fails-names-line"
+else
+  h_fail "mp1-abort-bare-fails-names-line" "no abort line in output: $out"
+fi
+mp1_run "mp1-numbering-pr-only-fails" 1 good pr-only
+mp1_run "mp1-numbering-pr-if-fails" 1 good all-pr-if
 fi  # unfiltered
 
 # ---------------------------------------------------------------------------
@@ -1056,6 +1218,21 @@ grep -qE '^  issues: read' "$d_wf/human-signoff.yml" \
   || h_fail "A4b fixture keeps the top-level grant" "no top-level issues: read left"
 run_agg_mut "A4b rejects a post-status job without issues read" "(A4b)" "$d_wf"
 
+# a4c_real_tree_passes: every real settle caller has the brake switch and an actions grant.
+out="$("$CHECK" "$REAL_ACT" "$REAL_WF" "$REAL_MERGE" "$REAL_PROMOTE" "$REAL_DEC" 2>&1)"; rc=$?
+expect "a4c_real_tree_passes" 0 "$rc"
+if grep -qF '(A4c)' <<< "$out"; then h_pass "a4c_real_tree_passes ran A4c"
+else h_fail "a4c_real_tree_passes ran A4c" "output: $out"; fi
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^ +MASTER_RED_BRAKE: [^\n]*\n//m'
+run_agg_mut "a4c_env_missing_fails" "(A4c)" "$d_wf"
+
+# Only the post-status job's grant goes; the other actions grant in the file stays.
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/human-signoff.yml" 's/(\n  post-status:.*?)\n      actions: write[^\n]*\n/$1\n/s'
+run_agg_mut "a4c_actions_grant_missing_fails" "(A4c)" "$d_wf"
+
 d_wf="$(agg_copy)"
 printf 'name: All checks green\non:\n  pull_request:\njobs:\n  gate:\n    runs-on: ubuntu-26.04\n    steps:\n      - run: "true"\n' > "$d_wf/all-checks-green.yml"
 run_agg_mut "A5 rejects a missing All checks green ignore while a legacy file exists" "(A5)" "$d_wf"
@@ -1203,6 +1380,7 @@ if printf '%s' "$out" | grep -qF 'protection-readback: OK — 5 contexts'; then
 else
   h_fail "rb-pass-5" "no 'OK — 5 contexts' line; output: $out"
 fi
+if grep -qF 'strict=true, nothing else changed' <<< "$out"; then h_pass "rb-pass-5-strict-true-visible"; else h_fail "rb-pass-5" "no 'strict=true' in the OK line; output: $out"; fi
 
 # rb-fail-4-unchanged: post == pre (the POST never landed) → exit 1 via R1
 out="$("$CHECK" "--protection-readback=$RB_PRE" "--pre-image=$RB_PRE" 2>&1)"; rc=$?
@@ -1217,14 +1395,41 @@ fi
 expect "rb-fail-swapped" 1 $?
 "$CHECK" "--protection-readback=$TMP/rb-replaceput.json" "--pre-image=$RB_PRE" >/dev/null 2>&1
 expect "rb-fail-replace-put" 1 $?
-"$CHECK" "--protection-readback=$TMP/rb-strictfalse.json" "--pre-image=$RB_PRE" >/dev/null 2>&1
-expect "rb-fail-strict-false" 1 $?
+# rb-fail-strict-flip: pre strict:true, post strict:false. R3 accepts either boolean;
+# R4 fails the flip because strict changed between pre and post.
+out="$("$CHECK" "--protection-readback=$TMP/rb-strictfalse.json" "--pre-image=$RB_PRE" 2>&1)"; rc=$?
+expect "rb-fail-strict-flip" 1 "$rc"
+if grep -qF '(R4)' <<< "$out"; then h_pass "rb-fail-strict-flip-names-R4"; else h_fail "rb-fail-strict-flip" "output lacks (R4): $out"; fi
+if grep -qF '(R3)' <<< "$out"; then h_fail "rb-fail-strict-flip" "R3 fired on a boolean strict: $out"; else h_pass "rb-fail-strict-flip-not-R3"; fi
 "$CHECK" "--protection-readback=$TMP/rb-otherkey.json" "--pre-image=$RB_PRE" >/dev/null 2>&1
 expect "rb-fail-other-key" 1 $?
 "$CHECK" "--protection-readback=$TMP/rb-appid.json" "--pre-image=$RB_PRE" >/dev/null 2>&1
 expect "rb-fail-appid-changed" 1 $?
 "$CHECK" "--protection-readback=$TMP/rb-pass5.json" "--pre-image=$TMP/rb-pass5.json" >/dev/null 2>&1
 expect "rb-fail-pre-has-it" 1 $?
+
+# R3 accepts either strict value and rejects a missing or non-boolean one. Each case
+# uses a pre image with the same strict state, so R4 (pre vs post) stays quiet.
+RB_PRE_SF="$TMP/rb-pre4-strictfalse.json"
+jq '.required_status_checks.strict = false' "$RB_PRE" > "$RB_PRE_SF"
+jq --arg m "$MUT_LITERAL" "$RB_PASS_FILTER" "$RB_PRE_SF" > "$TMP/rb-pass5-strictfalse.json"
+out="$("$CHECK" "--protection-readback=$TMP/rb-pass5-strictfalse.json" "--pre-image=$RB_PRE_SF" 2>&1)"; rc=$?
+expect "rb-pass-strict-false" 0 "$rc"
+if grep -qF 'strict=false, nothing else changed' <<< "$out"; then h_pass "rb-pass-strict-false-prints-live-value"; else h_fail "rb-pass-strict-false" "no 'strict=false' in the OK line; output: $out"; fi
+
+for rb_case in rb-fail-strict-missing rb-fail-strict-string; do
+  rb_bad="${rb_case#rb-fail-strict-}"
+  case "$rb_bad" in
+    missing) rb_edit='del(.required_status_checks.strict)' ;;
+    string)  rb_edit='.required_status_checks.strict = "true"' ;;
+  esac
+  jq "$rb_edit" "$RB_PRE" > "$TMP/rb-pre4-strict-$rb_bad.json"
+  jq --arg m "$MUT_LITERAL" "$RB_PASS_FILTER" "$TMP/rb-pre4-strict-$rb_bad.json" > "$TMP/rb-post-strict-$rb_bad.json"
+  out="$("$CHECK" "--protection-readback=$TMP/rb-post-strict-$rb_bad.json" "--pre-image=$TMP/rb-pre4-strict-$rb_bad.json" 2>&1)"; rc=$?
+  expect "rb-fail-strict-$rb_bad" 1 "$rc"
+  if grep -qF '(R3)' <<< "$out"; then h_pass "rb-fail-strict-$rb_bad-names-R3"; else h_fail "rb-fail-strict-$rb_bad" "output lacks (R3): $out"; fi
+  if grep -qF '(R4)' <<< "$out"; then h_fail "rb-fail-strict-$rb_bad" "R4 fired, so the case does not isolate R3: $out"; else h_pass "rb-fail-strict-$rb_bad-not-R4"; fi
+done
 
 # --context=<name>: the ADR-0149 activation adds `All checks green` to a 5-context
 # pre-image. The default (no --context) stays the mutation context (rb-pass-5 above).
@@ -1327,7 +1532,14 @@ put_db_wf() {
     db_env_step "$3" "$4" "$5" "$6" "$q" >> "$f"
   else
     {
-      printf 'name: fixture\non:\n  pull_request:\n    branches: [master]\n'
+      if [ "$2" = tests.yml ]; then
+        # tests.yml also carries the push and concurrency shape MP1 pins.
+        printf 'name: fixture\non:\n  push:\n    branches: [master]\n  pull_request:\n    branches: [master]\n'
+        printf "concurrency:\n  group: \${{ github.workflow }}-\${{ github.event_name == 'push' && github.sha || github.ref }}\n"
+        printf "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}\n"
+      else
+        printf 'name: fixture\non:\n  pull_request:\n    branches: [master]\n'
+      fi
       printf 'jobs:\n  db:\n    runs-on: ubuntu-26.04\n'
       if [ "$mode" = joblevel ]; then
         printf '    env:\n      DB_NAME: ibl5_override\n      DB_PASS: other\n'
@@ -1596,6 +1808,58 @@ jobs:
     steps:
       - run: echo ${{ github.event.pull_request.number }}'
 
+
+# ── deploy-auto-retry (AR1-AR6) and the sweep's master-red step (A8) ─────────
+# Each fixture is a copy of the real workflow with one edit, so the harness tracks
+# the file it guards. A --case run reaches these; the sections above are skipped.
+AR_ROOT="$SCRIPT_DIR/.."
+
+# put_deploy_auto_retry <workflows-dir>
+put_deploy_auto_retry() {
+  cp "$AR_ROOT/.github/workflows/deploy-auto-retry.yml" "$1/deploy-auto-retry.yml"
+}
+
+# ar_case <name> <want-exit> <tag|-> <perl-expr|->
+ar_case() {
+  local name="$1" want="$2" tag="$3" edit="$4" d_act d_wf out rc
+  should_run "$name" || return 0
+  d_act="$(fresh_actions)"
+  d_wf="$(fresh_workflows)"
+  put_deploy_auto_retry "$d_wf"
+  if [ "$edit" != - ]; then
+    cp "$d_wf/deploy-auto-retry.yml" "$d_wf/before"
+    perl -0pi -e "$edit" "$d_wf/deploy-auto-retry.yml"
+    cmp -s "$d_wf/before" "$d_wf/deploy-auto-retry.yml" && h_fail "$name fixture edit" "the edit matched nothing"
+    rm -f "$d_wf/before"
+  fi
+  out="$("$CHECK" "$d_act" "$d_wf" 2>&1)"; rc=$?
+  expect "$name" "$want" "$rc"
+  if [ "$tag" = - ]; then
+    h_contains "$name ran AR1-AR6" "$out" '(AR1-AR6)'
+  else
+    h_contains "$name names $tag" "$out" "deploy-auto-retry ($tag)"
+  fi
+}
+
+ar_case ar_clean_fixture_passes 0 - -
+ar_case ar1_missing_gating_workflow_rejected 1 AR1 's/^(    workflows: \[.*)"Tests and Analysis"/$1"Tests & Analysis"/m'
+ar_case ar1_missing_branches_filter_rejected 1 AR1 's/^    branches: \[master, production\]\n//m'
+ar_case ar2_contents_write_rejected 1 AR2 's/(\n  master-gate:.*?)      contents: read\n/$1      contents: write\n/s'
+ar_case ar2_ci_pat_rejected 1 AR2 's/(\n  master-gate:.*?)GH_TOKEN: \$\{\{ github\.token \}\}/$1GH_TOKEN: \${{ secrets.CI_PAT }}/s'
+ar_case ar3_expression_in_run_rejected 1 AR3 's/--run-id="\$RUN_ID"/--run-id="\${{ github.event.workflow_run.id }}"/'
+ar_case ar4_shared_concurrency_rejected 1 AR4 's/^  group: deploy-auto-retry-.*$/  group: promote-to-production/m'
+ar_case ar5_missing_fork_guard_rejected 1 AR5 's/^      github\.event\.workflow_run\.head_repository\.full_name == github\.repository &&\n//m'
+ar_case ar6_missing_cache_mode_write_rejected 1 AR6 's/^    cache-mode: write\n//m'
+ar_case ar6_cache_mode_read_rejected 1 AR6 's/^    cache-mode: write$/    cache-mode: read/m'
+
+if should_run a8_missing_master_red_step_rejected; then
+  d_wf="$(fresh_workflows)"
+  cp "$AR_ROOT/.github/workflows"/*.yml "$d_wf/"
+  perl -0pi -e 's/^        run: bin\/master-red-watch --sweep.*\n/        run: "true"\n/m' "$d_wf/all-checks-settled-sweep.yml"
+  out="$("$CHECK" "$AR_ROOT/.github/actions" "$d_wf" 2>&1)"; rc=$?
+  expect "a8_missing_master_red_step_rejected" 1 "$rc"
+  h_contains "a8_missing_master_red_step_rejected names A8" "$out" 'all-checks-settled-sweep (A8)'
+fi
 
 check_only_cases
 h_done

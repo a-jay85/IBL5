@@ -121,3 +121,30 @@ ccg_settle_stuck() { jq --argjson now "$1" --argjson grace "$2" '
       then .ccg_stuck_from = .status | .status = "completed"
       else . end)
   | .total_count = (.check_runs | length)'; }
+
+# ccg_range_verdict <range-json>
+# stdin: one workflow's runs, {"workflow_runs":[...]} or a jq -s array of pages.
+# <range-json>: JSON array of commit SHAs in production..SHA, newest first.
+# Judges the run on the NEWEST range commit that has one (ties: highest run id)
+# and never falls back past it. Prints one tab-separated line:
+#   none
+#   pass <sha> <run_id> <attempt> completed success
+#   wait <sha> <run_id> <attempt> <status> <conclusion|null>
+#   red  <sha> <run_id> <attempt> completed <conclusion>
+# Only completed/success passes; cancelled, timed_out, skipped, neutral and every
+# other conclusion is red. The list API returns each run's latest attempt.
+ccg_range_verdict() {
+    jq -r --argjson range "$1" '
+      ($range | to_entries | map({key: .value, value: .key}) | from_entries) as $idx
+      | [ (if type == "array" then .[] else . end) | .workflow_runs[]?
+          | select($idx[.head_sha] != null)
+          | . + {_i: $idx[.head_sha]} ]
+      | if length == 0 then "none"
+        else (sort_by([._i, -.id]) | .[0]) as $r
+          | (if $r.status != "completed" then "wait"
+             elif $r.conclusion == "success" then "pass"
+             else "red" end) as $v
+          | [$v, $r.head_sha, ($r.id | tostring), (($r.run_attempt // 1)|tostring),
+             $r.status, ($r.conclusion // "null")] | join("\t")
+        end'
+}

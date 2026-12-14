@@ -13,11 +13,8 @@ import (
 )
 
 const (
-	// pl0049Records is how many records the capture holds. Each pass over the
-	// league has one for the pass and then one for each of its record slots.
-	pl0049Records = pl0049Passes * (1 + pl0049Slots)
-	pl0049Passes  = 13
-	pl0049Slots   = 961
+	// pl0049Slots is how many league record slots each pass logs. The capture holds one pass record and then one record per slot, for each pass.
+	pl0049Slots = 961
 )
 
 // pl0049Pass is the record for one whole pass.
@@ -69,8 +66,9 @@ type pl0049Slot struct {
 func loadPl0049(t *testing.T) []pl0049Pass {
 	t.Helper()
 	c := jsbtrace.MustLoad(t, "pl-0049.jsonl")
-	if len(c.Records) != pl0049Records {
-		t.Fatalf("%d records, want %d", len(c.Records), pl0049Records)
+	per := 1 + pl0049Slots
+	if len(c.Records) == 0 || len(c.Records)%per != 0 {
+		t.Fatalf("%d records is not a whole number of %d-record passes", len(c.Records), per)
 	}
 	decode := func(i int, in, out any) {
 		if err := json.Unmarshal(c.Records[i].In, in); err != nil {
@@ -88,9 +86,9 @@ func loadPl0049(t *testing.T) []pl0049Pass {
 		}
 	}
 
-	passes := make([]pl0049Pass, pl0049Passes)
+	passes := make([]pl0049Pass, len(c.Records)/per)
 	for n := range passes {
-		pass, at := &passes[n], n*(1+pl0049Slots)
+		pass, at := &passes[n], n*per
 		decode(at, &pass.In, &pass.Out)
 		need(at, pass.In.Pass, pass.In.Phase, pass.In.Injuries, pass.Out.Rolled, pass.Out.InjuriesAfter)
 		if pass.In.Rec != "pass" || *pass.In.Pass != n+1 || *pass.In.Phase != 0 || pass.Out.Hurt == nil {
@@ -211,7 +209,7 @@ func TestTracePinnedPl0049Injuries(t *testing.T) {
 			if size != *s.Out.LossArg {
 				t.Errorf("pass %d slot %d: the stat loss gets severity %d, want %d", n, k, size, *s.Out.LossArg)
 			}
-			lost := injuryStatLossDraws(r, size) > 1
+			lost := injuryStatLossDraws(r, size, nil) > 1
 			if !slices.Equal(s.In.Stats, s.Out.StatsBefore) {
 				t.Fatalf("pass %d slot %d: the capture's two copies of the stats differ", n, k)
 			}

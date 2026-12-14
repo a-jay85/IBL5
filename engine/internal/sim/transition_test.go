@@ -100,7 +100,7 @@ func TestRunTransitionPossession_FoulBucketSideSymmetric(t *testing.T) {
 	}
 }
 
-// --- matrix #11: transitionNet = 5.0 − floor1(TD), no position penalty --------
+// --- matrix #11: transitionNet = 5.0 − raw TD, no position penalty ------------
 
 func TestTransitionNet(t *testing.T) {
 	cases := []struct {
@@ -108,7 +108,7 @@ func TestTransitionNet(t *testing.T) {
 		want float64
 	}{
 		{5, 0.0},  // 5.0 − 5
-		{0, 4.0},  // floor1(0) = 1 → 5.0 − 1
+		{0, 5.0},  // 5.0 − 0, no floor
 		{9, -4.0}, // 5.0 − 9
 		{1, 4.0},  // 5.0 − 1
 	}

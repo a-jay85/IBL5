@@ -1,6 +1,6 @@
 ---
 description: How a sender opts into bin/alert-fix, which tries a headless Claude fix before an owner alert goes out. Covers the three outcomes, recipes, the allowlist fence, the spam guard and the env seams.
-last_verified: 2026-12-06
+last_verified: 2026-12-09
 paths:
   - "bin/alert-fix"
   - "bin/lib/alert-fix-recipes.sh"
@@ -30,7 +30,7 @@ Call `bin/alert-fix --recipe NAME --key KEY --wt PATH --pr N [--error] [--decisi
 
 Keep the old send as the else branch of an executable check, so a missing or turned-off dispatcher changes nothing. Add harness cases for the routed and the plain path.
 
-Never opt in `usage-gate-coordinator` (its alerts fire because Claude cannot run) or the stuck-PR messages.
+Never opt in `usage-gate-coordinator` (its alerts fire because Claude cannot run) or the stuck-PR messages. `bin/errors-watch` reads #errors separately and sends usage-gate posts straight to the owner; see `.claude/rules/errors-watch.md`.
 
 Today one sender opts in: `bin/wt-gc-tick` (recipe `wt-gc-unpushed`). Its env seam `WT_GC_ALERT_FIX` turns the route off when set to an empty value, and its harness exports that empty value.
 

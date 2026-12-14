@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# bin/errors-watch-setup: install the LaunchAgent for bin/errors-watch.
+#
+# Installs com.ibl5.errors-watch: StartInterval 180 plus RunAtLoad. The job
+# always points at the durable MAIN checkout's bin/errors-watch, so this script
+# installs from any checkout, worktrees included. Until the watcher exists in the
+# main checkout (it appears when its PR merges), ProgramArguments wraps the path in
+# a `test -x ... || exit 0` guard, so each run exits 0 and launchd logs no failure.
+#
+# Usage:
+#   bin/errors-watch-setup --install          install (or replace) and load the LaunchAgent
+#   bin/errors-watch-setup --print-schedule   print the plist to stdout; no side effect
+#   bin/errors-watch-setup --uninstall        unload and remove the LaunchAgent
+#   bin/errors-watch-setup -h                 this help
+# ---
+# Environment: HOME (required). MAIN_WT overrides the main checkout (tests only).
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+: "${HOME:?errors-watch-setup: HOME is unset}"
+
+REPO_ROOT="${REPO_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+# Script-relative: tests point REPO_ROOT at a fake tree, so do not source via it.
+# shellcheck source=bin/lib/launchd-sched.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib/launchd-sched.sh"
+EW_JOB_PATH="$LSCHED_JOB_PATH"
+
+usage() {
+    awk 'NR==1{next} /^# ?---$/{exit} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"
+}
+
+ACTION=""
+SEEN=0
+while [ $# -gt 0 ]; do
+    case "$SEEN:$1" in
+        0:--install) ACTION="install" ;;
+        0:--print-schedule) ACTION="print" ;;
+        0:--uninstall) ACTION="uninstall" ;;
+        0:-h|0:--help) usage; exit 0 ;;
+        *) echo "errors-watch-setup: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    esac
+    SEEN=1
+    shift
+done
+[ -n "$ACTION" ] || { usage >&2; exit 2; }
+
+[ -n "${MAIN_WT:-}" ] || MAIN_WT="$(lsched_main_wt "$REPO_ROOT")"
+LABEL="com.ibl5.errors-watch"
+LOG_DIR="$HOME/Library/Logs"
+PLIST_PATH="$HOME/Library/LaunchAgents/$LABEL.plist"
+PROGRAM="$MAIN_WT/bin/errors-watch"
+WRAPPER="test -x '$PROGRAM' || exit 0; exec '$PROGRAM'"
+
+# Single source of truth for the plist, used by --print-schedule and --install.
+plist_body() {
+    lsched_key_string Label "$LABEL"
+    lsched_program_arguments /bin/sh -c "$WRAPPER"
+    lsched_key_string WorkingDirectory "$MAIN_WT"
+    lsched_key_integer StartInterval 180
+    lsched_key_bool RunAtLoad true
+    lsched_env_open
+    # launchd starts agents with a minimal PATH and never expands variable
+    # references, so every value here is already expanded. claude lives in
+    # ~/.local/bin.
+    lsched_key_string PATH "${EW_JOB_PATH}:${HOME}/.local/bin" 2
+    lsched_key_string HOME "${HOME}" 2
+    lsched_env_close
+    lsched_key_string StandardOutPath "${LOG_DIR}/errors-watch.log"
+    lsched_key_string StandardErrorPath "${LOG_DIR}/errors-watch.log"
+}
+
+case "$ACTION" in
+    print)
+        lsched_plist plist_body
+        ;;
+    install)
+        if ! grep -qE "^DISCORD_TOKEN=.*[^[:space:]\"']" "$MAIN_WT/ibl5/IBLbot/.env" 2>/dev/null; then
+            echo "errors-watch-setup: no DISCORD_TOKEN in $MAIN_WT/ibl5/IBLbot/.env; not installing." >&2
+            exit 1
+        fi
+        lsched_install "$LABEL" "$PLIST_PATH" plist_body "$LOG_DIR"
+        echo "Installed $LABEL (StartInterval 180, RunAtLoad). Program: $PROGRAM"
+        if [ ! -x "$PROGRAM" ]; then
+            echo "Note: $PROGRAM appears when the PR merges; until then each run exits 0."
+        fi
+        ;;
+    uninstall)
+        lsched_uninstall "$LABEL" "$PLIST_PATH"
+        echo "Removed $LABEL."
+        ;;
+esac

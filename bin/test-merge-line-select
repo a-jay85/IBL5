@@ -164,6 +164,15 @@ run_sel "$(snapshot "$(pr_node 1 false master null BEHIND MERGEABLE "$NOCTX")")"
 assert_match "C6-empty-queue variant unarmed-only queue_len" '^queue_len=0$' "$OUT"
 assert_match "C6-empty-queue variant unarmed-only action" '^action=none$' "$OUT"
 
+# C6b (strict off): armed PRs exist and none is BEHIND, so the line waits and updates nothing.
+run_sel "$(snapshot \
+    "$(pr_node 1 false master "$T6" CLEAN MERGEABLE "$NOCTX")" \
+    "$(pr_node 2 false master "$T7" BLOCKED MERGEABLE "$NOCTX")")"
+assert_match "C6b-armed-none-behind queue_len" '^queue_len=2$' "$OUT"
+assert_match "C6b-armed-none-behind head" '^head=1$' "$OUT"
+assert_match "C6b-armed-none-behind action" '^action=wait$' "$OUT"
+assert_absent "C6b-armed-none-behind never updates" '^action=update$' "$OUT"
+
 run_sel "$(snapshot \
     "$(pr_node 1 false master "$T6" UNKNOWN MERGEABLE "$NOCTX")" \
     "$(pr_node 2 false master "$T7" BEHIND MERGEABLE "$NOCTX")")"
@@ -925,7 +934,7 @@ fi
 # defence: the trigger is pull_request and never pull_request_target (GitHub blocks
 # that trigger by default for public repos), no checkout or uses:, actions: write is
 # the only permission, no ${{ }} in run:, label and armed state compared in if:, and
-# the only command is the dispatch.
+# the only commands are the two dispatches (brake re-settle and hotfix pass).
 DISPATCH_WF="${DISPATCH_WF:-$REPO_ROOT/.github/workflows/hotfix-dispatch.yml}"
 W7_USES=$(grep -cE '^[[:space:]]*(-[[:space:]]*)?uses:' "$DISPATCH_WF" || true)
 W7_PERMKEYS=$(grep -cE '^[[:space:]]*permissions:' "$DISPATCH_WF" || true)
@@ -938,16 +947,20 @@ W7_PLAINPR=$(grep -cE '^[[:space:]]+pull_request:' "$DISPATCH_WF" || true)
 W7_PRT=$(grep -cE '^[[:space:]]+pull_request_target:' "$DISPATCH_WF" || true)
 W7_LABEL=$(count_lines "github.event.label.name == 'hotfix'" "$DISPATCH_WF")
 W7_ARMED=$(count_lines 'github.event.pull_request.auto_merge != null' "$DISPATCH_WF")
+W7_RESETTLE=$(count_lines 'run: gh workflow run all-checks-settled.yml --ref master -f pr_number="$PR_NUMBER"' "$DISPATCH_WF")
+W7_PRNUM=$(count_lines 'PR_NUMBER: ${{ github.event.pull_request.number }}' "$DISPATCH_WF")
+W7_LABELSTEP=$(count_lines "if: github.event.action == 'labeled' && vars.MASTER_RED_BRAKE == '1'" "$DISPATCH_WF")
 W7_ARMEVT=$(count_lines "contains(github.event.pull_request.labels.*.name, 'hotfix')" "$DISPATCH_WF")
 W7_HEAD=$(grep -cE 'head\.(sha|ref|repo)|github\.head_ref' "$DISPATCH_WF" || true)
 if [ "$W7_USES" = 0 ] && [ "$W7_PERMKEYS" = 1 ] && [ "$W7_PERMS" = "  actions: write" ] \
-    && [ "$W7_RUNS" = 1 ] && [ "$W7_RUNEXPR" = 0 ] && [ "$W7_CMD" = 1 ] \
+    && [ "$W7_RUNS" = 2 ] && [ "$W7_RUNEXPR" = 0 ] && [ "$W7_CMD" = 1 ] \
     && [ "$W7_TRIGGER" = 1 ] && [ "$W7_PLAINPR" = 1 ] && [ "$W7_PRT" = 0 ] \
     && [ "$W7_LABEL" = 1 ] \
-    && [ "$W7_ARMED" = 1 ] && [ "$W7_ARMEVT" = 1 ] && [ "$W7_HEAD" = 0 ]; then
+    && [ "$W7_ARMED" = 1 ] && [ "$W7_ARMEVT" = 1 ] && [ "$W7_HEAD" = 0 ] \
+    && [ "$W7_RESETTLE" = 1 ] && [ "$W7_PRNUM" = 1 ] && [ "$W7_LABELSTEP" = 1 ]; then
     pass "W7-hotfix-dispatcher-defence"
 else
-    failcase "W7-hotfix-dispatcher-defence — uses=$W7_USES permkeys=$W7_PERMKEYS perms=[$W7_PERMS] runs=$W7_RUNS runexpr=$W7_RUNEXPR cmd=$W7_CMD trigger=$W7_TRIGGER plainpr=$W7_PLAINPR prt=$W7_PRT label=$W7_LABEL armed=$W7_ARMED armevt=$W7_ARMEVT head=$W7_HEAD"
+    failcase "W7-hotfix-dispatcher-defence — uses=$W7_USES permkeys=$W7_PERMKEYS perms=[$W7_PERMS] runs=$W7_RUNS runexpr=$W7_RUNEXPR cmd=$W7_CMD trigger=$W7_TRIGGER plainpr=$W7_PLAINPR prt=$W7_PRT label=$W7_LABEL armed=$W7_ARMED armevt=$W7_ARMEVT head=$W7_HEAD resettle=$W7_RESETTLE prnum=$W7_PRNUM labelstep=$W7_LABELSTEP"
 fi
 
 # W7b: the run-interpolation gate denies a pull_request_target trigger. The real

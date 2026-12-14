@@ -101,6 +101,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('human-signoff 
 # another run for this PR title that started after the label is unfinished.
 # A held drop posts no status: post-status waits for the write job and posts
 # nothing, so the approving run's status stands (backlog#2157).
+# The approving run posts only on its own head. When its record lands after
+# the head moved, post-status re-reads the live head and dispatches this gate
+# for the newer head, which then reads the record and gets a status (backlog#2250).
 
 on:
   workflow_run:
@@ -255,6 +258,7 @@ jobs:
       fingerprint: ${{ steps.eval.outputs.fingerprint }}
       comment_body: ${{ steps.eval.outputs.comment_body }}
       approved_at: ${{ steps.eval.outputs.approved_at }}
+      stale_record: ${{ steps.eval.outputs.stale_record }}
     steps:
       # Check out the PR HEAD (not the default refs/pull/N/merge), shallow. The
       # eval step deepens history only for a UI PR holding the label, so the
@@ -312,6 +316,12 @@ jobs:
           hs_fetch_commit_pulls() { gh api "repos/$GH_REPO/commits/$1/pulls"; }
           if [ "$MODE" = dispatch ]; then PR="$PR_INPUT"; hs_pr_number_ok "$PR" || PR=""
           else PR=$(hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""; fi
+          # The approving label run whose head moved before this lookup finds
+          # its PR through the commit, then takes the stale-head record path
+          # below (ADR-0062 Update 2026-12-11). Every other run still holds.
+          if [ -z "$PR" ] && [ "$MODE" = run ] && [ "${HS_ACTION:-}" = labeled ] && [ "${HS_EVENT_LABEL:-}" = human-approved ]; then
+            PR=$(hs_resolve_moved_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""
+          fi
           echo "pr=$PR" >> "$GITHUB_OUTPUT"
           if [ -z "$PR" ] || [ "$TRUST_RC" != 0 ] || ! gh api "repos/$GH_REPO/pulls/$PR" > "$RUNNER_TEMP/hs-pr.json"; then
             echo "::error title=Human sign-off required::No open PR into master for $HEAD_SHA, or the PR changed the trigger stub (rc $TRUST_RC). Merge needs gh pr merge --admin."
@@ -351,16 +361,17 @@ jobs:
 
           # The gallery wait can run for many minutes, so the payload's LABELS
           # and HEAD_SHA may be stale by now. Re-read the live PR once. A moved
-          # head posts no verdict for the old head (superseded is red and
-          # writes nothing). A failed read holds with no labels.
+          # head posts no status for the old head (superseded is red). Only
+          # the approving run still records the diff at its label-time head.
+          # A failed read holds with no labels.
           LIVE_RC=0
+          STALE_HEAD=0
           LIVE_LABELS=$(ui_live_pr_state "$HEAD_SHA" ui_fetch_pr_gh) || LIVE_RC=$?
           case "$LIVE_RC" in
             0) LABELS="$LIVE_LABELS" ;;
             3)
-              echo "Head moved off $HEAD_SHA during the wait; no verdict for the old head"
-              echo "verdict=superseded" >> "$GITHUB_OUTPUT"
-              exit 0 ;;
+              echo "Head moved off $HEAD_SHA during the wait; no status for the old head"
+              STALE_HEAD=1 ;;
             *)
               echo "::warning::could not re-read the live PR; holding with no labels"
               UI_VERDICT=ui-unknown
@@ -396,6 +407,19 @@ jobs:
           fi
 
           hs_eval_approval "$ACTION" "$EVENT_LABEL" "$UI_VERDICT" "$LABELS" "$FP" "$COMMENTS" || true
+
+          # A head that moved during the wait gets no status, no label change
+          # and no drop. The approving run still records the diff it approved,
+          # so an update-branch merge keeps the label (ADR-0062 Update 2026-12-11).
+          STALE_RECORD=false
+          if [ "$STALE_HEAD" = 1 ]; then
+            HS_VERDICT=$(hs_stale_head_verdict "$HS_VERDICT" "$FP")
+            if [ "$HS_VERDICT" != record ]; then
+              echo "verdict=superseded" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            STALE_RECORD=true
+          fi
 
           # A push seconds after the label (an update-branch merge) can read
           # comments before the approving run posts its record. When the newest
@@ -437,9 +461,12 @@ jobs:
             record) BODY=$(hs_record_comment_body "$FP" "$HEAD_SHA") ;;
             drop) BODY=$(hs_drop_comment_body "$HS_DROP_REASON" "$HEAD_SHA") ;;
           esac
+          OUT_VERDICT="$HS_VERDICT"
+          if [ "$STALE_RECORD" = true ]; then OUT_VERDICT=superseded; fi
           delim="HS_BODY_$(openssl rand -hex 12)"
           {
-            echo "verdict=$HS_VERDICT"
+            echo "verdict=$OUT_VERDICT"
+            echo "stale_record=$STALE_RECORD"
             echo "gate_red=${HS_GATE_RED:-}"
             echo "reason=$HS_DROP_REASON"
             echo "fingerprint=$FP"
@@ -521,7 +548,7 @@ jobs:
       # Re-settle the PR head here. The script comes from master's tip (the
       # default ref), never the PR head, because this job holds write grants.
       - name: Checkout master (for bin/settle-pr-status and bin/check-pr-checks-green)
-        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' }}
+        if: ${{ needs.human-signoff.outputs.verdict != 'superseded' || needs.human-approved-fingerprint.outputs.recorded == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
@@ -537,6 +564,7 @@ jobs:
           HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
           PR: ${{ needs.human-signoff.outputs.pr }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MASTER_RED_BRAKE: ${{ vars.MASTER_RED_BRAKE }}
         run: |
           set -euo pipefail
           # A Dependabot-triggered run has a read-only token, so this write can
@@ -556,6 +584,37 @@ jobs:
             --ignore='human-signoff,needs-a-human label,human-approved fingerprint,auto-mergeable label,Enable auto-merge,notify-merge-digest,notify-fixed,Dispatch hotfix pass,Infection PHP,Plan mutation shards,Mutation coverage,Aggregate MSI,Infection PHP s01,Infection PHP s02,Infection PHP s03,Infection PHP s04,Infection PHP s05,Infection PHP s06,Infection PHP s07,Infection PHP s08,Infection PHP s09,Infection PHP s10,Notify Mutation Failure'
           then
             echo "::warning::Could not re-settle All checks settled on $HEAD_SHA (a Dependabot-triggered run has a read-only token). Run: gh workflow run all-checks-settled.yml -f pr_number=${PR:-N}"
+          fi
+      # A drop on a newer head can hold its revoke and post no status, while this
+      # run posts only on its own head (backlog#2250). With the record on the PR,
+      # re-read the live head; when it moved, dispatch the gate for it. That run
+      # reads this record and posts the newer head's status. Only a workflow_run
+      # run with a posted record dispatches: a dispatch never runs before the
+      # record exists (a dispatch run never defers its drop), and a dispatched
+      # run never dispatches again. head_sha lets the settle sweep count it.
+      - name: Dispatch the gate for a newer head after a record
+        if: ${{ !cancelled() && github.event_name == 'workflow_run' && needs.human-approved-fingerprint.outputs.recorded == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
+          PR: ${{ needs.human-signoff.outputs.pr }}
+        run: |
+          # Every failure warns and exits 0. The head then stays pending and the
+          # all-checks-settled sweep re-runs the gate after 120 minutes, as before.
+          if ! source bin/lib/human-signoff-classifier.sh 2>/dev/null || ! declare -F hs_moved_head >/dev/null; then
+            echo "::warning::base lib has no hs_moved_head; no newer-head dispatch"; exit 0
+          fi
+          if ! hs_pr_number_ok "$PR"; then echo "::warning::no usable PR number; no newer-head dispatch"; exit 0; fi
+          # Newer-head dispatch point (backlog#2250).
+          LIVE=$(gh api "repos/$GH_REPO/pulls/$PR" --jq '.head.sha') || { echo "::warning::could not re-read PR #$PR; no newer-head dispatch. Run: gh workflow run human-signoff.yml -f pr_number=$PR"; exit 0; }
+          if ! NEW_HEAD=$(hs_moved_head "$HEAD_SHA" "$LIVE"); then
+            echo "PR #$PR head is still $HEAD_SHA (live read: '$LIVE'); no dispatch"; exit 0
+          fi
+          if gh workflow run human-signoff.yml --repo "$GH_REPO" --ref master -f pr_number="$PR" -f head_sha="$NEW_HEAD"; then
+            echo "Head moved from $HEAD_SHA to $NEW_HEAD after the record; dispatched the gate for it"
+          else
+            echo "::warning::Could not dispatch human-signoff for $NEW_HEAD (a Dependabot-triggered run has a read-only token). The all-checks-settled sweep re-runs it after 120 minutes. Run: gh workflow run human-signoff.yml -f pr_number=$PR"
           fi
 
   needs-a-human-label:
@@ -604,10 +663,10 @@ jobs:
   human-approved-fingerprint:
     name: human-approved fingerprint
     needs: human-signoff
-    # Runs only when the gate asked for a write: record on approval, or drop.
+    # Runs only when the gate asked for a write: record on approval (also from a stale head), or drop.
     # A cancelled gate was superseded by a newer run, which owns the write.
     # !cancelled() so a cancelled run skips this job even if its gate finished.
-    if: ${{ !cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+    if: ${{ !cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -618,6 +677,7 @@ jobs:
       actions: read
     outputs:
       held: ${{ steps.write.outputs.held }}
+      recorded: ${{ steps.write.outputs.recorded }}
     steps:
       # The record guard and the drop-hold check read the lib. A failed checkout
       # makes the record guard skip and the drop revoke as before. The lib comes
@@ -639,7 +699,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ needs.human-signoff.outputs.pr }}
-          VERDICT: ${{ needs.human-signoff.outputs.verdict }}
+          VERDICT: ${{ (needs.human-signoff.outputs.verdict == 'superseded' && needs.human-signoff.outputs.stale_record == 'true') && 'record' || needs.human-signoff.outputs.verdict }}
           BODY: ${{ needs.human-signoff.outputs.comment_body }}
           APPROVED_AT: ${{ needs.human-signoff.outputs.approved_at }}
           REASON: ${{ needs.human-signoff.outputs.reason }}
@@ -705,16 +765,8 @@ jobs:
             fi
           fi
           gh api --method POST "repos/$GH_REPO/issues/$PR/comments" -f body="$BODY" >/dev/null
+          # The record is on the PR now, so post-status may dispatch the gate for a newer head (backlog#2250).
+          if [ "$VERDICT" = "record" ]; then echo "recorded=true" >> "$GITHUB_OUTPUT"; fi
           if [ "$VERDICT" = "drop" ]; then
             gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved" >/dev/null
-            # A GITHUB_TOKEN label change starts no auto-mergeable-label.yml run,
-            # so re-apply its rule here (backlog#2157). Any failure leaves
-            # auto-mergeable and never undoes the drop above.
-            if declare -F hs_automerge_label_stale >/dev/null \
-              && gh api --paginate --slurp "repos/$GH_REPO/issues/$PR/labels" > "$RUNNER_TEMP/am-pages.json" \
-              && AM_LABELS=$(jq -r 'add // [] | map(.name) | join(",")' "$RUNNER_TEMP/am-pages.json") \
-              && hs_automerge_label_stale "$AM_LABELS"; then
-              gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/auto-mergeable" >/dev/null \
-                || echo "::warning::Could not remove auto-mergeable from PR #$PR; the drop above stands"
-            fi
           fi

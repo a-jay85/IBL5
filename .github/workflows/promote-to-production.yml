@@ -114,7 +114,9 @@ jobs:
         if: steps.promote.outputs.outcome == 'promoted' || failure()
         env:
           OUTCOME: ${{ steps.promote.outputs.outcome }}
-          PROMOTE_SHA: ${{ github.event.workflow_run.head_sha }}
+          # The promoter judges the master tip and emits it as sha=; the event
+          # SHA can be an older commit.
+          PROMOTE_SHA: ${{ steps.promote.outputs.sha || github.event.workflow_run.head_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SERVER_URL: ${{ github.server_url }}
           REPO: ${{ github.repository }}

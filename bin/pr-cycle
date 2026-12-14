@@ -2,8 +2,9 @@
 # pr-cycle — serial, unattended driver that readies and arms one open PR at a time.
 #
 # Drives the hand-equivalent sequence: bin/pr-attack picks the order, bin/post-plan-fleet
-# rebases and greens one PR, bin/pr-triage arms whatever is genuinely ARMABLE. Because
-# every merge re-BEHINDs every other open PR, that sequence has to be repeated after each
+# rebases and greens one PR, bin/pr-triage arms whatever is genuinely ARMABLE. Each merge
+# can change what the other open PRs need (while branch protection's strict setting is on,
+# it re-BEHINDs every one of them), so that sequence has to be repeated after each
 # merge — this script is the loop that repeats it, detached, so a human need not sit in it.
 #
 # Dry-run by default: prints what it would do and exits. Nothing fires without --go.
@@ -148,7 +149,8 @@
 #     sources or reimplements the armable library.
 #   * This script never polls for merges. Its only sleep is the bounded UNKNOWN warm-up in
 #     _unknown_warmup (at most 120s). .github/workflows/update-behind-prs.yml
-#     re-BEHINDs open PRs after each merge, and merge-digest-notify.yml sends the per-merge
+#     updates the armed BEHIND PR at the head of the merge line (GitHub reports a PR
+#     BEHIND only while strict is on), and merge-digest-notify.yml sends the per-merge
 #     digest DM. This script's only DM is the your-turn summary at the end of a run.
 #   * Stage 1 is exactly one post-plan-fleet --pr-list call. The call carries
 #     --allow-test-only, plus --state-changed-prs=<csv> naming the fired PRs whose live
@@ -1134,10 +1136,10 @@ _stage1_list() {
             continue
         fi
 
-        # Fix 1: skip PRs already armed for auto-merge (update-behind-prs keeps them current).
+        # Fix 1: skip PRs already armed for auto-merge (auto-merge and the merge line carry them from here).
         # Fails open: on any gh/jq error, _armed_skip returns 1 and we proceed normally.
         if _armed_skip "$_sl_n"; then
-            echo "#$_sl_n — auto-merge already armed (update-behind-prs keeps it current), skipping" >> "$RUNDIR/stage1-skipped.txt"
+            echo "#$_sl_n — auto-merge already armed (auto-merge and the merge line carry it from here), skipping" >> "$RUNDIR/stage1-skipped.txt"
             continue
         fi
 

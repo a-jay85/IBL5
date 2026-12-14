@@ -227,6 +227,28 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# T3o: an opt-in job with no plist is healthy; with a plist it must be loaded
+# ---------------------------------------------------------------------------
+healthy_fixture T3o
+grep -v 'com.ibl5.errors-watch' "$CASE/launchctl.out" > "$CASE/launchctl.out.tmp"
+mv "$CASE/launchctl.out.tmp" "$CASE/launchctl.out"
+run_checker
+if [ "$RC" -eq 1 ] && grep -q 'FAIL: missing:com.ibl5.errors-watch' <<< "$OUT"; then
+    ok T3o-plist-not-loaded
+else
+    fail T3o-plist-not-loaded "rc=$RC out=$OUT"
+fi
+rm -f "$CASE/home/Library/LaunchAgents/com.ibl5.errors-watch.plist"
+run_checker
+if [ "$RC" -eq 0 ] \
+    && ! grep -q 'missing:com.ibl5.errors-watch' <<< "$OUT" \
+    && grep -q 'INFO.*exempt:com.ibl5.errors-watch' <<< "$OUT"; then
+    ok T3o-not-installed
+else
+    fail T3o-not-installed "rc=$RC out=$OUT"
+fi
+
+# ---------------------------------------------------------------------------
 # T4: bug-bot loaded but PID is '-' → PROBLEM not-running
 # ---------------------------------------------------------------------------
 healthy_fixture T4
@@ -522,6 +544,21 @@ if [ "$RC" -eq 0 ] \
     ok prburndown-idle-oneshot
 else
     fail prburndown-idle-oneshot "rc=$RC out=$(printf '%s' "$OUT")"
+fi
+
+# ---------------------------------------------------------------------------
+# errors-idle-oneshot: idle errors-handle and errors-reap labels → INFO idle-oneshot, exit 0
+# ---------------------------------------------------------------------------
+healthy_fixture errors-idle-oneshot
+printf -- '-\t0\tcom.ibl5.errors-handle-pr-7-1700000000\n-\t0\tcom.ibl5.errors-reap-pr-7-1700000000\n' >> "$CASE/launchctl.out"
+run_checker
+if [ "$RC" -eq 0 ] \
+    && grep -q 'INFO.*idle-oneshot:com.ibl5.errors-handle-pr-7-1700000000' <<< "$OUT" \
+    && grep -q 'INFO.*idle-oneshot:com.ibl5.errors-reap-pr-7-1700000000' <<< "$OUT" \
+    && ! grep -q '^FAIL: ' <<< "$OUT"; then
+    ok errors-idle-oneshot
+else
+    fail errors-idle-oneshot "rc=$RC out=$(printf '%s' "$OUT")"
 fi
 
 # ---------------------------------------------------------------------------

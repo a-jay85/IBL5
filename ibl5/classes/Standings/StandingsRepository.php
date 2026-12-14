@@ -6,6 +6,7 @@ namespace Standings;
 
 use League\League;
 use League\LeagueContext;
+use Season\Season;
 use Standings\Contracts\StandingsRepositoryInterface;
 
 /**
@@ -300,11 +301,33 @@ class StandingsRepository extends \Database\BaseMysqliRepository implements Stan
      */
     public function getSeriesRecords(): array
     {
+        // Head-to-head records count regular-season games only. Playoff games
+        // (Season::IBL_PLAYOFF_MONTH) share ibl_schedule but must not decide a
+        // standings tiebreaker. Unplayed 0-0 rows count for neither side.
         /** @var list<SeriesRecordRow> */
         return $this->fetchAll(
-            // @phpstan-ignore ibl.orderByMissingTiebreaker (self + opponent is the view composite key, so no two rows tie)
-            "SELECT self, opponent, wins, losses FROM vw_series_records ORDER BY self, opponent",
-            ""
+            "SELECT t.self, t.opponent,
+                    CAST(SUM(t.wins) AS SIGNED) AS wins,
+                    CAST(SUM(t.losses) AS SIGNED) AS losses
+             FROM (
+                 SELECT home_teamid AS self, visitor_teamid AS opponent,
+                        (home_score > visitor_score) AS wins,
+                        (home_score < visitor_score) AS losses
+                 FROM `ibl_schedule`
+                 WHERE MONTH(game_date) <> ?
+                 UNION ALL
+                 SELECT visitor_teamid AS self, home_teamid AS opponent,
+                        (visitor_score > home_score) AS wins,
+                        (visitor_score < home_score) AS losses
+                 FROM `ibl_schedule`
+                 WHERE MONTH(game_date) <> ?
+             ) t
+             GROUP BY t.self, t.opponent
+             HAVING SUM(t.wins) + SUM(t.losses) > 0
+             ORDER BY t.self, t.opponent",
+            "ii",
+            Season::IBL_PLAYOFF_MONTH,
+            Season::IBL_PLAYOFF_MONTH
         );
     }
 

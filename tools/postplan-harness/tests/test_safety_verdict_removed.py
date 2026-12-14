@@ -1,6 +1,6 @@
 """The post-plan safety-verdict LLM call stays removed.
 
-Condition (9) holds come from `deterministic_safety_holds` alone.
+Condition (9) itself is retired; `evaluate` emits no condition (9).
 """
 import dataclasses
 import json

@@ -1,6 +1,6 @@
 ---
 description: A nightly doc-refresh PR may self-ship only when `bin/docfix-check-veronly` proves its realized diff is exclusively date bumps and same-line numeric corrections on tracked files under `ibl5/docs/` or at `ibl5/classes/*/README.md` (addendum 2026-09-24); every other docfix PR keeps ADR-0086's human-merge hold.
-last_verified: 2026-12-13
+last_verified: 2026-12-14
 ---
 
 # ADR-0104: Verification-only doc refreshes may self-ship
@@ -56,9 +56,9 @@ Original figure: the 2026-09-24 addendum's "What stays held" paragraph held ever
 
 Decision item 2 and the References list originally named the post-plan skill's Phase 6.5 arming file. That file was deleted when the skill shrank, and the two paths were repaired to `tools/postplan-harness/harness/armable.py`, where condition (7) now lives. The decision is unchanged: the release still happens at the plan seed, and the merge gate is still not modified for docfix.
 
-## Addendum 2026-12-13: condition (9) runs no LLM call
+## Addendum 2026-12-13: condition (9) no longer exists
 
-Decision item 3 names a realized-diff LLM check as condition (9). The harness no longer makes that call. Condition (9) still holds a PR through `deterministic_safety_holds` in `tools/postplan-harness/harness/armable.py`.
+Decision item 3 names a realized-diff LLM check as condition (9). PR #4617 removed condition (9) from `evaluate` in `tools/postplan-harness/harness/armable.py`, both the LLM verdict and the deterministic holds. PR #4793 then deleted the unused LLM call. A destructive up migration is now held by condition (18), merge danger, which runs the same `DESTRUCTIVE_SQL` scan.
 
 ## Alternatives Considered
 

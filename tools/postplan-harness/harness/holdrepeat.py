@@ -29,8 +29,8 @@ DECLINE_EXIT = 10
 # 8  ui-review-floor    (PR files)
 # 13 plan-slug-drift           (plan path vs branch)
 # Excluded: 1 manual-testing state, 2/11 review state, 4 phase-5 verify,
-# 5 golden snapshot, 6 dependency merge order, 9 pr-time safety holds (deterministic)
-# (may carry LLM-verdict text), 10 pipeline-authored floor (bug-pipeline
+# 5 golden snapshot, 6 dependency merge order, 9 pr-time safety holds
+# (retired), 10 pipeline-authored floor (bug-pipeline
 # PRs are held by design and fired once), 12 fidelity verdict (LLM),
 # 15 red CI, 16 meta-checks, 21 reviewer arming hold (LLM). All of these can clear on a re-run.
 STRUCTURAL_CONDITIONS = frozenset({3, 7, 8, 13})

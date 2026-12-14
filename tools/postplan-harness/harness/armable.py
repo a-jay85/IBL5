@@ -110,8 +110,8 @@ def _uncomment_lines(body: str) -> list[str]:
     return out
 
 
-# Condition (9) deterministic hold-trigger surface (the enumerable subset; the
-# bounded LLM verdict may ADD holds on top — never release one).
+# Destructive-SQL hold-trigger surface. Condition (18) merge danger imports it.
+# Former condition (9) used it through deterministic_safety_holds, which evaluate no longer calls.
 # Raw regex: it matches SQL comment text too, so both callers blank comments with
 # sql_comments.strip_added_sql_comments first. Condition (9) scans only the added lines of up
 # .sql migrations (Classification.migration_diff minus *.down.sql), and it defers to merge
@@ -381,7 +381,7 @@ def parity_fallback_detail(inp) -> str:
 
 def deterministic_safety_holds(cls: Classification, title: str, *,
                                merge_danger_state: str = "MISSING") -> list[str]:
-    """Condition (9)'s enumerable hold-triggers. These are the only condition (9) holds; no LLM call adds to them.
+    """Former condition (9)'s hold-triggers. evaluate no longer calls this (PR #4617); only tests do.
 
     Scans the comment-stripped added lines of up .sql migrations only, so schema-dump, doc and
     code text, SQL comments and down files never hold here. When merge_danger_state is TWO-WAY,

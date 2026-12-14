@@ -50,18 +50,21 @@ REPO_SLUG="${REPO_SLUG:-a-jay85/IBL5}"
 # contexts, never check-runs.
 PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 
-# pr_manual_testing_clearance <body>
+# pr_manual_testing_clearance <body> [changed_files]
 #   The fail-closed positive-clearance axis (Phase 6.5 condition (1), mechanized).
 #   Echoes exactly one of:
-#     CLEARED  — a `## Manual Testing` section exists AND its body matches
-#                `No manual testing needed` (case-insensitive). This is the
-#                positive "post-plan evaluated and cleared this" signal.
-#     HELD     — a `## Manual Testing` section exists but is NOT the sentinel
-#                (it carries real manual rows) -> a human must review. Also HELD
-#                when the section carries an UNCHECKED `- [ ]` row even if the
-#                sentinel is also present (the row outranks it); and when the
-#                sentinel names an explicit type whose matching file is absent
-#                from <changed_files> (AND semantics, see tail-clause).
+#     CLEARED  — a `## Manual Testing` section exists, carries no unchecked box,
+#                and holds either at least one unfenced `- [x] **<id>**` row or
+#                the sentinel `No manual testing needed` (case-insensitive; the
+#                tail clause must permit it). This is the positive "post-plan
+#                evaluated and cleared this" signal.
+#     HELD     — any unchecked box (`- [ ]`, `* [ ]`, `+ [ ]`, `1. [ ]`, `1) [ ]`,
+#                also behind `>` quote markers) anywhere in the section (it outranks
+#                both the ticked rows and the sentinel); a section with neither
+#                a ticked row nor the sentinel; and a sentinel whose tail names
+#                an explicit type whose matching file is absent from
+#                <changed_files> (AND semantics, see tail-clause) when no row
+#                is ticked.
 #     UNKNOWN  — there is NO `## Manual Testing` section at all (a hand-made PR,
 #                or one post-plan never processed) -> NOT auto-armable.
 #   The sentinel prefix `No manual testing needed` covers both the template-
@@ -69,72 +72,49 @@ PR_ARMABLE_AGGREGATOR_CONTEXT='All checks settled'
 #   old wording ("...unit and E2E tests"); the tail-clause check (second param)
 #   uses AND semantics: each named type must have a matching file; any absent
 #   type holds. Type-agnostic wording ("automated tests") always clears.
+#   Only the first word is printed; `_pr_mt_classify` also carries the cause
+#   (`HELD unchecked|no-rows|tail-clause`) for pr_manual_testing_hold_reason.
 pr_manual_testing_clearance() {
+    local verdict
+    verdict="$(_pr_mt_classify "$@")"
+    echo "${verdict%% *}"
+}
+
+# pr_manual_testing_hold_reason <body> [changed_files]
+#   Echoes one line naming why pr_manual_testing_clearance says HELD, and
+#   nothing for CLEARED or UNKNOWN. Both read _pr_mt_classify, so they agree.
+pr_manual_testing_hold_reason() {
+    case "$(_pr_mt_classify "$@")" in
+        "HELD unchecked")   echo "manual-testing rows unticked" ;;
+        "HELD no-rows")     echo "manual-testing section has no sentinel and no ticked rows" ;;
+        "HELD tail-clause") echo "manual-testing sentinel names a test type the diff lacks" ;;
+        "HELD render-failed") echo "manual-testing body could not be rendered, or GitHub lost a Manual Testing heading" ;;
+    esac
+    return 0
+}
+
+_PR_MT_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/tools/postplan-harness/harness/manual_html.py"
+
+# _pr_mt_classify <body> [changed_files]: one verdict line from GitHub's
+# rendered HTML of the body (tools/postplan-harness/harness/manual_html.py).
+# The helper reads the section from a Manual Testing <h2> to the next
+# top-level <h1>/<h2>, so code fences, comments and <details> blocks count
+# the way GitHub shows them. A missing python3, a crash, a failed render or
+# empty output all print `HELD render-failed`.
+_pr_mt_classify() {
     local body="$1"
     local changed_files="${2:-}"
-    local section content sentinel_line tail
-    section=$(printf '%s\n' "$body" | sed -n '/^## Manual Testing/,/^## /p')
-    if [ -z "$section" ]; then
-        echo "UNKNOWN"
-        return
-    fi
-    # Drop the heading line; inspect the remaining content for the sentinel.
-    content=$(printf '%s\n' "$section" | sed '1d')
-    # An UNCHECKED box is an outstanding manual step, and it outranks the
-    # sentinel: a section carrying both must HOLD, never clear. Without this the
-    # sentinel grep below wins on a mixed section and arms auto-merge on a PR
-    # with real manual work left. The window is markdown-bounded at the next
-    # `## ` heading only when one exists — the LAST section runs to EOF — so a
-    # sentinel-looking line in a trailing machine footer lands inside the window
-    # of a checkbox-bearing section. Hardening: 0 occurrences across the most
-    # recent 200 PR bodies (`gh pr list --state all --limit 200`, 2026-09-07).
-    #
-    # Deliberately NOT `[[ x]]`: a CHECKED `- [x]` row is completed evidence and
-    # legitimately co-occurs with the sentinel ("no manual testing needed" +
-    # "- [x] bin/test-check-pr-manual-testing — 19/19 PASS"). Holding on those would block correct
-    # PRs. bin/check-pr-manual-testing's shape regex conflates the two on
-    # purpose (both shapes are well-formed); this clearance axis must not.
-    if grep -qE '^[[:space:]]*- \[ \]' <<< "$content"; then
-        echo "HELD"
-        return
-    fi
-    if ! grep -qiE '^[[:space:]]*No manual testing needed' <<< "$content"; then
-        echo "HELD"
-        return
-    fi
-    # Sentinel found. Skip tail-clause check when no changed-file list provided.
-    if [ -z "$changed_files" ]; then
-        echo "CLEARED"
-        return
-    fi
-    # Extract the sentinel line and strip the prefix to isolate the tail clause.
-    sentinel_line=$(printf '%s\n' "$content" \
-        | grep -iE '^[[:space:]]*No manual testing needed' | head -1)
-    tail=$(printf '%s' "$sentinel_line" \
-        | sed 's/^[[:space:]]*[Nn]o manual testing needed[[:space:]]*[—–-]*[[:space:]]*//')
-    # Keyword → required changed-file pattern table (case-insensitive, \b word boundary).
-    # AND semantics: each named type must have a matching file; any absent type holds.
-    local held=0
-    if grep -qiE '\b(e2e|playwright)\b' <<< "$tail"; then
-        if ! grep -qE '^ibl5/tests/e2e/.*\.spec\.ts$' <<< "$changed_files"; then
-            held=1
-        fi
-    fi
-    if grep -qiE '\b(unit|phpunit)\b' <<< "$tail"; then
-        if ! grep -qE '^ibl5/tests/.*Test\.php$' <<< "$changed_files"; then
-            held=1
-        fi
-    fi
-    if grep -qiE '\bintegration\b' <<< "$tail"; then
-        if ! grep -qE '^ibl5/tests/DatabaseIntegration/' <<< "$changed_files"; then
-            held=1
-        fi
-    fi
-    if [ "$held" -eq 1 ]; then
-        echo "HELD"
-    else
-        echo "CLEARED"
-    fi
+    local bf ff out
+    bf="$(mktemp)" || { printf 'HELD render-failed\n'; return; }
+    ff="$(mktemp)" || { rm -f "$bf"; printf 'HELD render-failed\n'; return; }
+    printf '%s' "$body" > "$bf"
+    printf '%s\n' "$changed_files" > "$ff"
+    out="$(python3 "$_PR_MT_HELPER" classify --body-file "$bf" --files-file "$ff" 2>/dev/null)" || out=""
+    rm -f "$bf" "$ff"
+    case "$out" in
+        CLEARED|UNKNOWN|"HELD unchecked"|"HELD no-rows"|"HELD tail-clause"|"HELD render-failed") printf '%s\n' "$out" ;;
+        *) printf 'HELD render-failed\n' ;;
+    esac
 }
 
 # pr_golden_hold <files_json>

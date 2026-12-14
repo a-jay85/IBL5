@@ -268,6 +268,10 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
 
     baseline = read_baseline(baseline_path)
     saved = corpus_path.read_bytes()
+
+    def restore() -> None:
+        corpus_path.write_bytes(saved)
+
     run_path = out_dir / "run.json"
     run_path.unlink(missing_ok=True)
     ok = False
@@ -277,7 +281,7 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
         ok = rc in (0, 1) and run_path.exists()
     finally:
         if not ok:
-            corpus_path.write_bytes(saved)
+            restore()
     if not ok:
         outcome["run_exit"] = rc
         save()
@@ -293,8 +297,8 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
         grown = {**grown, "cases": [c for c in grown["cases"] if c["id"] not in dropped_new]}
         report["added"] = [c for c in report["added"] if c["id"] not in dropped_new]
     report["not_scored"] = not_scored
-    if not report["added"]:
-        corpus_path.write_bytes(saved)
+    if dropped_new == new_ids:
+        restore()
         outcome["not_scored"] = not_scored
         save()
         print("added=0 after scoring; nothing to commit")

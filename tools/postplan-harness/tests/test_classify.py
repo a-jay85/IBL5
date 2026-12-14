@@ -11,7 +11,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness.armable import (SENTINEL_RE, _manual_section, all_rows_ticked,
+from md_window import _manual_section
+from harness.armable import (SENTINEL_RE, all_rows_ticked,
                              manual_testing_clearance)
 from harness.classify import (_manual_testing_span, classify, files_from_diff, filter_diff,
                                is_gm_visible_path,
@@ -609,7 +610,7 @@ def test_no_harness_code_compares_sentinel_by_equality():
 # ---------------------------------------------------------------------------
 # restore_manual_testing_section when ## Manual Testing is the LAST section
 # (backlog#1188). Invariant for every case: the arming gate's window
-# (armable._manual_section) and verdict after restore equal the snapshot's.
+# (tests/md_window._manual_section) and verdict after restore equal the snapshot's.
 # ---------------------------------------------------------------------------
 
 _MT_LAST = ("## Summary\n\nOld bullet.\n\n## Manual Testing\n\n"
@@ -672,7 +673,7 @@ def test_restore_snapshot_without_trailing_newline_never_glues_next_heading():
 
 
 def test_restore_counterfeit_level3_heading_with_sentinel_stays_held():
-    # `### ` does not break the gate window (armable._manual_section breaks on
+    # `### ` does not break the gate window (tests/md_window._manual_section breaks on
     # `^## ` only), so the appended sentinel would be gate input if it survived.
     after = _MT_LAST_HELD + f"\n### Manual Testing\n\n{MANUAL_TESTING_SENTINEL}\n"
     assert manual_testing_clearance(_MT_LAST_HELD) == "HELD"
@@ -687,6 +688,24 @@ def test_span_ends_at_next_level2_heading_only():
             "## Files changed\n\nx\n")
     assert _manual_testing_span(body) == (0, body.index("## Files changed"))
     edited = body.replace("more", "changed")
+    assert restore_manual_testing_section(edited, body) == (body, True)
+
+
+def test_span_skips_fenced_level2_lines():
+    body = ("```md\n## Manual Testing\n```\n\n## Manual Testing\n\n"
+            "- [x] **R1** — a\n\n~~~\n## rerun\n~~~\n\n- [ ] **R2** — b\n\n"
+            "## Files changed\n\nx\n")
+    start = body.index("## Manual Testing", body.index("```\n\n"))
+    assert _manual_testing_span(body) == (start, body.index("## Files changed"))
+    edited = body.replace("- [ ] **R2**", "- [x] **R2**")
+    assert restore_manual_testing_section(edited, body) == (body, True)
+
+
+def test_span_skips_level2_lines_in_html_comments():
+    body = ("## Manual Testing\n\n- [x] **R1** — a\n<!--\n## note\n-->\n"
+            "- [ ] **R2** — b\n\n## Files changed\n\nx\n")
+    assert _manual_testing_span(body) == (0, body.index("## Files changed"))
+    edited = body.replace("- [ ] **R2**", "- [x] **R2**")
     assert restore_manual_testing_section(edited, body) == (body, True)
 
 
@@ -1350,3 +1369,9 @@ def test_strip_truncation_hedge_leaves_clean_body_alone():
     from harness.classify import strip_truncation_hedge
     body = "## Summary\n- Truncates long log lines.\n"
     assert strip_truncation_hedge(body) == (body, 0)
+
+
+def test_span_ignores_mid_line_comment_opener():
+    body = ("## Manual Testing\n\n- [x] **R1** — strip `<!--` markers\n"
+            "- [ ] **R2** — b\n\n## Files changed\n\nx\n")
+    assert _manual_testing_span(body) == (0, body.index("## Files changed"))

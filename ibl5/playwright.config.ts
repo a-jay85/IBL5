@@ -76,6 +76,7 @@ export default defineConfig({
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
+        /trade-suggestions\.spec\.ts$/,
       ],
     },
     {
@@ -159,6 +160,7 @@ export default defineConfig({
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
+        /trade-suggestions\.spec\.ts$/,
       ],
     },
   ],

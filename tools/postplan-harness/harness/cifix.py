@@ -12,6 +12,12 @@ from .rules_budget_carveout import carveout_prompt_text
 CI_FIX_MODEL = "opus"                       # alias; call_tooled allowlists it
 CI_FIX_MODEL_ID = MODEL_MAP[CI_FIX_MODEL]   # "claude-opus-5-5", used in the audit line
 MAX_CI_FIX_ATTEMPTS = 3
+PLAN_READONLY_NOTE = (
+    "\n\nPlan files under ~/claude-plans/ are read-only for you. Never edit, move or "
+    "rewrite one. If Plan checks fails because a plan-checks row is stale (a renamed "
+    "test, a moved file), do not touch the plan or the PR body's plan-checks block. "
+    "Name the stale row and what changed in your final message. The harness restores "
+    "any plan edit and holds the PR for a human.")
 CI_FIX_COMMIT_MSG = "fix: address Phase 7 CI failures (attempt {n})"
 SIGNOFF_CHECKS = frozenset({"human-signoff"})
 # Jobs whose only failure mode is "an upstream job failed" (tests.yml `gate`:
@@ -286,7 +292,7 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
         for p in prior:
             lines.append(f"  - {p}")
 
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + PLAN_READONLY_NOTE
 
 
 PLAN_CHECK_NAME = "Plan checks"

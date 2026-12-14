@@ -1478,7 +1478,7 @@ drop_name() {
 case "$a" in
     *"--method DELETE"*"/labels/"*)
         [ -f "$d/keep-labels" ] || drop_name "${a##*/labels/}" ;;
-    *"--method POST"*"/comments"*) exit 0 ;;
+    *"--method POST"*"/comments"*) [ -f "$d/fail-comment-post" ] && exit 1; exit 0 ;;
     *"/actions/workflows/human-signoff.yml/runs"*)
         [ -f "$d/runs.json" ] || exit 1
         printf '[{"workflow_runs": %s}]\n' "$(cat "$d/runs.json")" ;;
@@ -1495,7 +1495,7 @@ STUB
 
 # run_step <dir> <lib_mode> — runs the extracted write step (drop verdict) in <dir>/ws.
 # lib_mode: current | old (hold functions unset) | none (no lib file).
-# Overrides: DS_REASON (default missing, __unset__ omits it), DS_FP, DS_EVENT, DS_BODY.
+# Overrides: DS_REASON (default missing, __unset__ omits it), DS_FP, DS_EVENT, DS_BODY, DS_VERDICT, DS_BODY_TEXT.
 # Sets STEP_RC, STEP_OUT, STEP_LOG (gh calls), STEP_LABELS, STEP_GOUT ($GITHUB_OUTPUT).
 run_step() {
     local d="$1" mode="$2" body_file="${DS_BODY:-$DS_STEP}"
@@ -1518,7 +1518,7 @@ run_step() {
     STEP_RC=0
     # shellcheck disable=SC2016  # expands in the child bash
     STEP_OUT=$(cd "$d/ws" && env -i PATH="$d/bin:$PATH" HOME="$HOME" HS_STUB_DIR="$d" GH_TOKEN=x \
-        GH_REPO=a-jay85/IBL5 PR=7 VERDICT=drop BODY="$DS_BODY_TXT" APPROVED_AT="$LBL_AT" FP="${DS_FP-$A}" \
+        GH_REPO=a-jay85/IBL5 PR=7 VERDICT="${DS_VERDICT:-drop}" BODY="${DS_BODY_TEXT:-$DS_BODY_TXT}" APPROVED_AT="$LBL_AT" FP="${DS_FP-$A}" \
         GITHUB_RUN_ID=100 GITHUB_EVENT_NAME="${DS_EVENT:-workflow_run}" RUNNER_TEMP="$d/tmp" \
         GITHUB_OUTPUT="$d/out" "${renv[@]}" \
         bash -c 'set -euo pipefail; source "$0"' "$d/step.sh" 2>&1) || STEP_RC=$?
@@ -1526,6 +1526,8 @@ run_step() {
     STEP_LABELS=$(cat "$d/labels.state")
     STEP_GOUT=$(cat "$d/out")
 }
+MH_H1=1111111111111111111111111111111111111111
+MH_H2=2222222222222222222222222222222222222222
 # ds_mk <case> — the base fixture plus the self title. Prints the dir.
 ds_mk() {
     dh_mk "ds-$1"
@@ -1538,6 +1540,7 @@ ds_revoke_bad() {
     [[ "$STEP_LOG" == *"--method POST"*"/comments"* ]] || bad+=" no-comments-POST"
     [[ "$STEP_LOG" == *"--method DELETE"*"/labels/human-approved"* ]] || bad+=" no-human-approved-DELETE"
     [[ "$STEP_GOUT" != *"held="* ]] || bad+=" held-set"
+    [[ "$STEP_GOUT" != *"recorded="* ]] || bad+=" recorded-set"
     printf '%s' "$bad"
 }
 # ds_held_bad <value> — prints what is wrong with a held outcome (empty when it is one).
@@ -1547,6 +1550,7 @@ ds_held_bad() {
     [[ "$STEP_GOUT" == *"held=$1"* ]] || bad+=" no-held=$1"
     [[ "$STEP_LOG" != *"--method POST"* ]] || bad+=" POST-ran"
     [[ "$STEP_LOG" != *"--method DELETE"* ]] || bad+=" DELETE-ran"
+    [[ "$STEP_GOUT" != *"recorded="* ]] || bad+=" recorded-set"
     printf '%s' "$bad"
 }
 # ds_verdict <name> <bad> — pass when <bad> is empty.
@@ -1597,6 +1601,25 @@ bad=$(ds_revoke_bad)
 [ "$STEP_LABELS" = "auto-mergeable" ] || bad+=" labels-not-only-auto-mergeable[$STEP_LABELS]"
 [[ "$STEP_LOG" != *"/labels/auto-mergeable"* ]] || bad+=" auto-mergeable-DELETE-ran"
 ds_verdict "drop-step: a revoke leaves auto-mergeable alone" "$bad"
+RS_BODY=$( source "$LIB"; hs_record_comment_body "$A" "$MH_H1" )
+ds_mk rs; dh_record ds-rs "$A"
+DS_VERDICT=record DS_BODY_TEXT="$RS_BODY" run_step "$T/dh-ds-rs" current
+bad=""; [ "$STEP_RC" = 0 ] || bad+=" rc=$STEP_RC"
+[[ "$STEP_LOG" == *"--method POST"*"/comments"* ]] || bad+=" no-comments-POST"
+[[ "$STEP_GOUT" == *"recorded=true"* ]] || bad+=" no-recorded"
+[[ "$STEP_LOG" != *"--method DELETE"* ]] || bad+=" DELETE-ran"
+ds_verdict "record-step: posted record sets recorded=true" "$bad"
+ds_mk rk; dh_record ds-rk "$A"; printf 'auto-mergeable\n' > "$T/dh-ds-rk/labels.state"
+DS_VERDICT=record DS_BODY_TEXT="$RS_BODY" run_step "$T/dh-ds-rk" current
+bad=""; [ "$STEP_RC" = 0 ] || bad+=" rc=$STEP_RC"
+[[ "$STEP_OUT" == *"Record skipped"* ]] || bad+=" not-skipped"
+[[ "$STEP_GOUT" != *"recorded="* ]] || bad+=" recorded-set"
+ds_verdict "record-step: skipped record sets no recorded" "$bad"
+ds_mk rf; dh_record ds-rf "$A"; : > "$T/dh-ds-rf/fail-comment-post"
+DS_VERDICT=record DS_BODY_TEXT="$RS_BODY" run_step "$T/dh-ds-rf" current
+bad=""; [ "$STEP_RC" != 0 ] || bad+=" rc-zero"
+[[ "$STEP_GOUT" != *"recorded="* ]] || bad+=" recorded-set"
+ds_verdict "record-step: failed record POST sets no recorded" "$bad"
 
 # The runner executes the real hold point: neutralise it and case (b) goes red.
 DS_MUT_WF="$T/drop-step-mut.yml"
@@ -1611,8 +1634,127 @@ else
     h_fail "drop-step: anchor mutant goes red" "the (b) checks still passed on a step that exits at the anchor"
 fi
 
+# hs_dispatch_step_body <workflow_file> — the run block of post-status's
+# newer-head dispatch step, de-indented. Anchored on the unique step name.
+hs_dispatch_step_body() {
+    awk '
+        $0 == "      - name: Dispatch the gate for a newer head after a record" { s = 1; next }
+        s && /^      - name: / { s = 0; r = 0 }
+        s && /^  [a-z]/ { s = 0; r = 0 }
+        s && $0 == "        run: |" { r = 1; next }
+        s && r { sub(/^          /, ""); print }
+    ' "$1"
+}
+DD_ANCHOR='# Newer-head dispatch point (backlog#2250).'
+DD_STEP="$T/dispatch-step-body.sh"
+hs_dispatch_step_body "$HS_WF" > "$DD_STEP"
+DD_ANCHOR_N=$(command grep -cxF "$DD_ANCHOR" "$DD_STEP" || true)
+if [ "$DD_ANCHOR_N" = 1 ]; then h_pass "dispatch-step: anchor comment is unique"; else h_fail "dispatch-step: anchor comment is unique" "found $DD_ANCHOR_N anchor lines"; fi
+
+# run_dispatch_step <dir> <lib_mode> — runs the extracted dispatch step in <dir>/ws.
+# <dir> files: live-head (the PR read prints it), fail-pr-read, fail-dispatch.
+# lib_mode: current | old (hs_moved_head unset) | none. Overrides: DD_PR, DD_BODY.
+# Sets DSTEP_RC, DSTEP_OUT, DSTEP_LOG.
+run_dispatch_step() {
+    local d="$1" mode="$2" body_file="${DD_BODY:-$DD_STEP}"
+    mkdir -p "$d/bin" "$d/ws/bin/lib"
+    cat > "$d/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+d="$HS_STUB_DIR"; a="$*"
+printf '%s\n' "$a" >> "$d/gh.log"
+case "$a" in
+    "workflow run"*) [ -f "$d/fail-dispatch" ] && exit 1; exit 0 ;;
+    *"/pulls/"*) [ -f "$d/fail-pr-read" ] && exit 1; cat "$d/live-head" ;;
+    *) exit 1 ;;
+esac
+STUB
+    chmod +x "$d/bin/gh"
+    : > "$d/gh.log"
+    rm -f "$d/ws/bin/lib/human-signoff-classifier.sh"
+    case "$mode" in
+        current) cp "$LIB" "$d/ws/bin/lib/human-signoff-classifier.sh" ;;
+        old) cp "$LIB" "$d/ws/bin/lib/human-signoff-classifier.sh"
+             printf '\nunset -f hs_moved_head\n' >> "$d/ws/bin/lib/human-signoff-classifier.sh" ;;
+        *) ;;
+    esac
+    cp "$body_file" "$d/step.sh"
+    DSTEP_RC=0
+    # shellcheck disable=SC2016  # expands in the child bash
+    DSTEP_OUT=$(cd "$d/ws" && env -i PATH="$d/bin:$PATH" HOME="$HOME" HS_STUB_DIR="$d" GH_TOKEN=x \
+        GH_REPO=a-jay85/IBL5 PR="${DD_PR-7}" HEAD_SHA="$MH_H1" \
+        bash -c 'set -euo pipefail; source "$0"' "$d/step.sh" 2>&1) || DSTEP_RC=$?
+    DSTEP_LOG=$(cat "$d/gh.log")
+}
+DD_WANT="workflow run human-signoff.yml --repo a-jay85/IBL5 --ref master -f pr_number=7 -f head_sha=$MH_H2"
+dd_mk() { mkdir -p "$T/dd-$1"; printf '%s\n' "$2" > "$T/dd-$1/live-head"; }
+dd_verdict() { if [ -z "$2" ]; then h_pass "$1"; else h_fail "$1" "bad:$2; rc=$DSTEP_RC out: $DSTEP_OUT; log: $DSTEP_LOG"; fi; }
+
+dd_mk mv "$MH_H2"; run_dispatch_step "$T/dd-mv" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" == *"$DD_WANT"* ]] || bad+=" no-H2-dispatch"
+dd_verdict "dispatch-step: two-head update-branch dispatches the newer head" "$bad"
+dd_mk same "$MH_H1"; run_dispatch_step "$T/dd-same" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" != *"workflow run"* ]] || bad+=" dispatched"
+dd_verdict "dispatch-step: unmoved head does not dispatch" "$bad"
+dd_mk rd "$MH_H2"; : > "$T/dd-rd/fail-pr-read"; run_dispatch_step "$T/dd-rd" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" != *"workflow run"* ]] || bad+=" dispatched"
+[[ "$DSTEP_OUT" == *"could not re-read PR #7"* ]] || bad+=" no-warning"
+dd_verdict "dispatch-step: failed PR read does not dispatch" "$bad"
+dd_mk fd "$MH_H2"; : > "$T/dd-fd/fail-dispatch"; run_dispatch_step "$T/dd-fd" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_OUT" == *"Could not dispatch human-signoff for $MH_H2"* ]] || bad+=" no-warning"
+dd_verdict "dispatch-step: failed dispatch warns and exits 0" "$bad"
+dd_mk np "$MH_H2"; DD_PR='' run_dispatch_step "$T/dd-np" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" != *"workflow run"* ]] || bad+=" dispatched"
+dd_verdict "dispatch-step: empty PR number does not dispatch" "$bad"
+for m in old none; do
+    dd_mk "$m" "$MH_H2"; run_dispatch_step "$T/dd-$m" "$m"
+    bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" != *"workflow run"* ]] || bad+=" dispatched"
+    [[ "$DSTEP_OUT" == *"base lib has no hs_moved_head"* ]] || bad+=" no-base-lib-warning"
+    dd_verdict "dispatch-step: $m lib warns and does not dispatch" "$bad"
+done
+# The runner executes the real step: an exit at the anchor makes the two-head dispatch case go red.
+DD_MUT_WF="$T/dispatch-step-mut.yml"
+awk -v a="          $DD_ANCHOR" '{ print } $0 == a { print "          exit 0" }' "$HS_WF" > "$DD_MUT_WF"
+DD_MUT_STEP="$T/dispatch-step-mut-body.sh"
+hs_dispatch_step_body "$DD_MUT_WF" > "$DD_MUT_STEP"
+dd_mk mut "$MH_H2"; DD_BODY="$DD_MUT_STEP" run_dispatch_step "$T/dd-mut" current
+if [[ "$DSTEP_LOG" != *"$DD_WANT"* ]] && ! cmp -s "$DD_STEP" "$DD_MUT_STEP"; then
+    h_pass "dispatch-step: anchor mutant goes red"
+else
+    h_fail "dispatch-step: anchor mutant goes red" "the two-head dispatch still ran on a step that exits at the anchor"
+fi
+
+# two-head chain (backlog#2250): H2's write step holds (rescued), the approving
+# run for H1 dispatches H2, and the dispatched run for H2 keeps.
+ds_mk th; dh_record ds-th "$A"
+run_step "$T/dh-ds-th" current
+bad=$(ds_held_bad rescued)
+dd_mk th "$MH_H2"; run_dispatch_step "$T/dd-th" current
+[[ "$DSTEP_LOG" == *"$DD_WANT"* ]] || bad+=" no-H2-dispatch"
+( source "$LIB"; hs_eval_approval dispatch "" "ui-paths" "human-approved" "$A" "$T/dh-ds-th/comments.json" >/dev/null; [ "$HS_VERDICT" = keep ] ) || bad+=" dispatch-eval-not-keep"
+ds_verdict "two-head: held drop on H2, approving run dispatches H2, dispatched run keeps" "$bad"
+
+# two-head (backlog#2250): the dispatched run for H2 reads the approving run's record and keeps.
+ds_mk thk; dh_record ds-thk "$A"
+if ( source "$LIB"; hs_eval_approval dispatch "" "ui-paths" "human-approved" "$A" "$T/dh-ds-thk/comments.json" >/dev/null; [ "$HS_VERDICT" = keep ] ); then
+    h_pass "two-head: dispatch evaluation of H2 with a matching record keeps"
+else
+    h_fail "two-head: dispatch evaluation of H2 with a matching record keeps" "hs_eval_approval dispatch did not keep on a matching record"
+fi
+
+mh_case() { # name expect_rc expect_out rec live
+    local out rc=0
+    out=$( source "$LIB"; hs_moved_head "$4" "$5" ) || rc=$?
+    if [ "$rc" = "$2" ] && [ "$out" = "$3" ]; then h_pass "$1"; else h_fail "$1" "rc=$rc out=[$out]"; fi
+}
+mh_case "moved-head: differing heads print the live head" 0 "$MH_H2" "$MH_H1" "$MH_H2"
+mh_case "moved-head: equal heads do not dispatch" 1 "" "$MH_H1" "$MH_H1"
+mh_case "moved-head: uppercase live head does not dispatch" 1 "" "$MH_H1" "ABCDEF0000000000000000000000000000000000"
+mh_case "moved-head: null literal live head does not dispatch" 1 "" "$MH_H1" "null"
+mh_case "moved-head: 39-char live head does not dispatch" 1 "" "$MH_H1" "222222222222222222222222222222222222222"
+mh_case "moved-head: empty live head does not dispatch" 1 "" "$MH_H1" ""
+
 # hs_status_wiring_ok <workflow_file> [part] — rc 0 when the write job's outputs
-# reach post-status and the needs-a-human label job. part: post-needs | post-held
+# reach post-status and the needs-a-human label job. part: post-needs | post-held | post-dispatch
 # | need-needs | need-held | write; none checks all.
 # shellcheck disable=SC2016  # literal workflow text
 hs_status_wiring_ok() {
@@ -1628,6 +1770,10 @@ hs_status_wiring_ok() {
         command grep -qF 'HELD: ${{ needs.human-approved-fingerprint.outputs.held }}' <<< "$post" || return 1
         command grep -qE 'if \[ -n "\$\{HELD:-\}" \]; then .*exit 0; fi$' <<< "$post" || return 1
     fi
+    if [ "$part" = all ] || [ "$part" = post-dispatch ]; then
+        command grep -qxF "        if: \${{ !cancelled() && github.event_name == 'workflow_run' && needs.human-approved-fingerprint.outputs.recorded == 'true' }}" <<< "$post" || return 1
+        command grep -qxF "        if: \${{ needs.human-signoff.outputs.verdict != 'superseded' || needs.human-approved-fingerprint.outputs.recorded == 'true' }}" <<< "$post" || return 1
+    fi
     if [ "$part" = all ] || [ "$part" = need-needs ]; then
         command grep -qxF '    needs: [human-signoff, human-approved-fingerprint]' <<< "$need" || return 1
         command grep -qE '^    if: .*!cancelled\(\)' <<< "$need" || return 1
@@ -1639,6 +1785,7 @@ hs_status_wiring_ok() {
     if [ "$part" = all ] || [ "$part" = write ]; then
         command grep -qxF '      actions: read' <<< "$write" || return 1
         command grep -qF 'held: ${{ steps.write.outputs.held }}' <<< "$write" || return 1
+        command grep -qF 'recorded: ${{ steps.write.outputs.recorded }}' <<< "$write" || return 1
         command grep -qE '^ +id: write$' <<< "$write" || return 1
     fi
     return 0
@@ -1648,9 +1795,10 @@ hs_wiring_case() { # name part
 }
 hs_wiring_case "wf: post-status waits for the write job" post-needs
 hs_wiring_case "wf: post-status posts nothing when held" post-held
+hs_wiring_case "wf: newer-head dispatch needs a posted record from a workflow_run run" post-dispatch
 hs_wiring_case "wf: needs-a-human label waits for the write job" need-needs
 hs_wiring_case "wf: needs-a-human label skips when held" need-held
-hs_wiring_case "wf: write job grants actions: read" write
+hs_wiring_case "wf: write job grants actions: read and publishes recorded" write
 
 # ds_wf_mut <old> <new> — a scratch copy with the first <old> replaced by <new>.
 # Prints the path; empty when <old> is absent.

@@ -1075,11 +1075,13 @@ def classify(files: list[str], diff_text: str, modified_files: list[str] | None 
 
 _MANUAL_HEADING_RE = re.compile(r"^#{2,6}\s*Manual\s+Testing\b", re.I | re.M)
 _NEXT_HEADING_RE = re.compile(r"^#{1,6}\s", re.M)
-# Gate parity. armable._manual_section, bin/lib/pr-armable.sh and
-# bin/check-pr-manual-testing end the `## Manual Testing` window at the next
-# `^## ` line only; a `###` line is inside the window. The restore protects
-# exactly that window (backlog#1188), so its end regex is this one, never
-# _NEXT_HEADING_RE.
+# Restore-only span. The arming gate reads GitHub's rendered HTML
+# (harness/manual_html.py), so this Markdown span is used only by the restore
+# below. It ends the `## Manual Testing` window at the next `^## ` line only; a
+# `###` line is inside the window (backlog#1188), so its end regex is this one,
+# never _NEXT_HEADING_RE. Every restored body that is posted goes through
+# manual_html.guard_section, which compares the rendered section before and
+# after and keeps the posted body when the span missed part of it.
 _NEXT_SECTION_RE = re.compile(r"^## ", re.M)
 
 
@@ -1215,15 +1217,29 @@ MANUAL_TESTING_SENTINEL_TICKED = (
 
 
 def _manual_testing_span(body: str) -> tuple[int, int] | None:
-    """`(start, end)` of the arming gate's window: the first `_MANUAL_HEADING_RE`
-    line to the next `^## ` line or EOF. Restore-only; strip_manual_testing_section
-    keeps its own `_NEXT_HEADING_RE` end.
+    """`(start, end)` of the restore window: the first unfenced
+    `_MANUAL_HEADING_RE` line to the next unfenced `^## ` line or EOF.
+    Restore-only; strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
+
+    Fence state follows armable._fence_step from the top of the body, the same
+    as tests/md_window._manual_section. A fenced `## rerun` line therefore does not end
+    the span, so the rows after it stay protected from fixer edits. A `## `
+    line inside an HTML comment does not end it either (`_uncomment_lines`).
     """
-    m = _MANUAL_HEADING_RE.search(body)
-    if not m:
-        return None
-    next_m = _NEXT_SECTION_RE.search(body, m.end())
-    return m.start(), (next_m.start() if next_m else len(body))
+    from .armable import _fence_step, _uncomment_lines  # armable imports classify at load time
+
+    start = None
+    opener: str | None = None
+    pos = 0
+    for line, seen in zip(body.splitlines(keepends=True), _uncomment_lines(body)):
+        is_fence, opener = _fence_step(seen, opener)
+        if not is_fence and opener is None:
+            if start is None and _MANUAL_HEADING_RE.match(seen):
+                start = pos
+            elif start is not None and _NEXT_SECTION_RE.match(seen):
+                return start, pos
+        pos += len(line)
+    return None if start is None else (start, len(body))
 
 
 _GATE_HEADING_RE = re.compile(r"^## Manual Testing")
@@ -1232,7 +1248,7 @@ _GATE_HEADING_RE = re.compile(r"^## Manual Testing")
 def _drop_gate_heading_sections(rest: str, snapshot_rest: str) -> str:
     """Drop `## Manual Testing` sections a fixer added after the protected span.
 
-    armable._manual_section does not end its window at a second
+    tests/md_window._manual_section does not end its window at a second
     `^## Manual Testing` line, so a duplicate heading plus a sentinel line would
     read as clearance. When the snapshot's own remainder carries no such
     heading, every one in `rest` is counterfeit and its section (heading down to

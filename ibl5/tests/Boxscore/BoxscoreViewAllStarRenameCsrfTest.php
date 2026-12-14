@@ -45,6 +45,15 @@ final class BoxscoreViewAllStarRenameCsrfTest extends TestCase
         self::assertFalse(CsrfGuard::validateToken(self::tokenFor($html, 77), 'all_star_rename_78'));
     }
 
+    public function testRenameCardRecordIdIsCastToInt(): void
+    {
+        $entry = self::entry(77);
+        $entry['id'] = '77" onmouseover="alert(1)';
+        $html = (new BoxscoreView())->renderAllStarRenameUI([$entry]); // @phpstan-ignore argument.type (a non-int id is deliberately outside the contract: proves the (int) cast on data-record-id is live)
+        self::assertStringContainsString('data-record-id="77" data-csrf-token="', $html);
+        self::assertStringNotContainsString('onmouseover', $html);
+    }
+
     public function testCsrfFormNameIsPerRecord(): void
     {
         self::assertSame('all_star_rename_5', BoxscoreView::allStarRenameCsrfForm(5));

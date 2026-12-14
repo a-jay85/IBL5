@@ -770,7 +770,7 @@ card_main() {
         fi
         urls="$({ jq -r -s '.[][]? | .body // ""' <<< "$comments"; printf '%s\n' "$body"; } \
             | grep -oE 'https://a-jay85\.github\.io/IBL5/[^[:space:])>"`]*' \
-            | grep -vE '/compare\.html([?#]|$)' \
+            | grep -vE '/compare\.html\?shot=' \
             | sed -E 's/[.,;:!?]+$//' | sort -u | tr '\n' ' ' || true)"
         urls="${urls% }"
         read -r -a vurls <<< "$urls"

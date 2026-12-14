@@ -6,6 +6,7 @@ namespace Tests\Trading;
 
 use EventLog\EventLogger;
 use EventLog\EventLogRepository;
+use Tests\EventLog\PendingEventFactory;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
@@ -30,7 +31,7 @@ class TradeDecisionServiceTest extends TestCase
     {
         $repo = $this->createMock(EventLogRepository::class);
         $repo->expects($this->once())
-             ->method('updateOutcome')
+             ->method('insert')
              ->with(self::anything(), self::anything(), $expected);
 
         EventLogger::flush($repo);
@@ -197,7 +198,7 @@ class TradeDecisionServiceTest extends TestCase
         $executionService = self::createStub(TradeExecutionServiceInterface::class);
         $executionService->method('assertActingTeamIsParty')->willReturn(true);
 
-        EventLogger::arm(1, self::createStub(\mysqli::class));
+        EventLogger::arm(PendingEventFactory::make(), self::createStub(\mysqli::class));
         $this->buildService(offerRepo: $offerRepo, executionService: $executionService)
             ->reject(42, 'Metros', 'Metros', 'Stars');
 
@@ -211,7 +212,7 @@ class TradeDecisionServiceTest extends TestCase
         $executionService = self::createStub(TradeExecutionServiceInterface::class);
         $executionService->method('assertActingTeamIsParty')->willReturn(false);
 
-        EventLogger::arm(1, self::createStub(\mysqli::class));
+        EventLogger::arm(PendingEventFactory::make(), self::createStub(\mysqli::class));
         $this->buildService(offerRepo: $offerRepo, executionService: $executionService)
             ->reject(1, 'Non Party Team', 'Metros', 'Stars');
 

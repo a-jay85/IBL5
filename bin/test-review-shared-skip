@@ -556,6 +556,28 @@ want "case 20 RUN-REVIEW bad-pr-number" "$OUT20" "RUN-REVIEW bad-pr-number"
 grep -qF "DELTA-" <<< "$OUT20" && fail "case 20: unexpected DELTA- line in output"
 end_case "case 20 deltaX-bad-pr-number"
 
+# --- case 21: a modified file with a name git quotes still counts as modified -------------
+# Both listings feeding DELTA_HAS_MODIFIED must use -z. A plain --name-only listing prints
+# "\303\251.md" in quotes, which never matches the -z name in the delta set.
+begin_case
+ODD_REPO="$SCRATCH/odd-repo"
+git init -b pr-branch "$ODD_REPO" >/dev/null 2>&1
+git -C "$ODD_REPO" config user.email "test@example.com"
+git -C "$ODD_REPO" config user.name "Test"
+printf 'one\n' > "$ODD_REPO/é.md"
+git -C "$ODD_REPO" add -A
+git -C "$ODD_REPO" commit -m "base" >/dev/null 2>&1
+git -C "$ODD_REPO" update-ref refs/remotes/origin/master "$(git -C "$ODD_REPO" rev-parse HEAD)"
+ODD_BASE_TREE="$(git -C "$ODD_REPO" rev-parse 'HEAD^{tree}')"
+printf 'two\n' > "$ODD_REPO/é.md"
+git -C "$ODD_REPO" commit -am "edit" >/dev/null 2>&1
+fix21="$SCRATCH/fix21.json"
+_mk_delta_fixture "$ODD_BASE_TREE" "$fix21"
+OUT21="$(cd "$ODD_REPO" && GH_FIXTURE="$fix21" bash "$SKIP_SCRIPT" --delta 9999 "")"
+want "case 21 DELTA-STATUS delta" "$OUT21" "DELTA-STATUS: delta"
+want "case 21 DELTA_HAS_MODIFIED true" "$OUT21" "DELTA_HAS_MODIFIED=true"
+end_case "case 21 odd-name-modified"
+
 # --- carry-forward-preserved: delta mode skips Step-0, digest file survives -----------
 begin_case
 fix_cfp="$SCRATCH/fix-cfp.json"

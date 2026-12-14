@@ -275,9 +275,9 @@ if [ "$DELTA_MODE" = true ]; then
 
   # HAS_MODIFIED: files modified (not added) within the delta set.
   D_MODIFIED_COUNT=$(comm -12 \
-    <(git diff --diff-filter=M --name-only "$DELTA_BASE" HEAD 2>/dev/null | sort -u || true) \
+    <(git diff -z --diff-filter=M --name-only "$DELTA_BASE" HEAD 2>/dev/null | tr '\0' '\n' | sort -u || true) \
     <(printf '%s\n' "$_D_FILES" | sort -u || true) \
-    | grep -c . || true)  # git-names-ok: count of names common to two listings that git quotes the same way; no path is read
+    | grep -c . || true)  # git-names-ok: count of names common to two -z listings (no quoting on either side); no path is read
   DELTA_HAS_MODIFIED=$([ "$D_MODIFIED_COUNT" -gt 0 ] && echo true || echo false)
 
   # HAS_COMMENTS_IN_DIFF: code-comment detection on added lines in the delta artifact.

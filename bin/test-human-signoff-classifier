@@ -3142,6 +3142,9 @@ printf '%s\n' '{"renderedCells":4,"changedCells":[],"newCells":[],"comparerSelfT
 printf '%s\n' '{"renderedCells":4,"changedCells":[{"title":"x"}],"newCells":[],"comparerSelfTest":"pass"}' > "$UI_TMP/zip-dirty/vr-gallery.json"
 (cd "$UI_TMP/zip-clean" && zip -q ../clean.zip vr-gallery.json)
 (cd "$UI_TMP/zip-dirty" && zip -q ../dirty.zip vr-gallery.json)
+mkdir -p "$UI_TMP/zip-noselftest"
+printf '%s\n' '{"renderedCells":4,"changedCells":[],"newCells":[]}' > "$UI_TMP/zip-noselftest/vr-gallery.json"
+(cd "$UI_TMP/zip-noselftest" && zip -q ../vrneed-noselftest.zip vr-gallery.json)
 cat > "$UI_TMP/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -3368,6 +3371,69 @@ expect "ui_fetch_gallery_gh: an in-progress trusted run with no artifact keeps w
 expect "ui_fetch_gallery_gh: an untrusted completed run never stops the wait" 1 \
     "$(ui_fetch_rc "{\"workflow_runs\":[$(ui_run 5 "$UI_HEAD" "$UI_E2E" pull_request '[{"number":99}]' other o/r completed)]}" '{"artifacts":[]}')"
 
+# ---- E2E-side reuse decision (ui_vr_needed / --vr-needed) ----
+# The E2E workflow asks this on a memo hit. It must print false only when
+# human-signoff would accept a gallery without a new VR run on the head.
+printf 'README.md\n' >"$UI_TMP/vrneed-docs-paths.txt"
+printf 'ibl5/modules/Foo/index.php\n' >"$UI_TMP/vrneed-ui-paths.txt"
+{ cat "$RENDERABLE"; printf 'bin/ci-memo\n'; } >"$UI_TMP/vrneed-machinery-paths.txt"
+: >"$UI_TMP/vrneed-empty-paths.txt"
+# ui_vrneed_case <name> <want> <paths_file> <runs> <arts> <compare> [zip] [env...]
+ui_vrneed_case() {
+    local name="$1" want="$2" paths="$3" runs="$4" arts="$5" cmp="$6" zipf="${7:-$UI_TMP/clean.zip}" got a unset_list=""
+    local -a envargs=()
+    shift 7 2>/dev/null || shift $#
+    for a in "$@"; do
+        case "$a" in
+            -*) unset_list="$unset_list ${a#-}" ;;
+            *) envargs+=("$a") ;;
+        esac
+    done
+    # shellcheck disable=SC2016  # $1, $2 and $UI_UNSET expand inside the child bash
+    got=$(env PATH="$UI_TMP/fakebin:$PATH" GH_REPO=o/r HEAD_SHA="$UI_HEAD" PR=42 \
+        HEAD_REF=feat HEAD_REPO=o/r \
+        UI_MEMO_PATHS_FILE="$UI_TMP/e2e.paths" UI_UNSET="$unset_list" \
+        MOCK_RUNS="$runs" MOCK_ARTS="$arts" MOCK_ZIP="$zipf" MOCK_JOBS="$M_JOBS" MOCK_COMPARE="$cmp" \
+        ${envargs[@]+"${envargs[@]}"} \
+        bash -c 'for v in $UI_UNSET; do unset "$v"; done; exec bash "$1" --vr-needed "$2" someone' \
+        _ "$UI_LIB" "$paths" 2>/dev/null) || got="rc=$?"
+    same "$name" "$got" "$want"
+}
+# ui_vrneed_rc_case <name> <args...>: a malformed CLI call must exit 64.
+ui_vrneed_rc_case() {
+    local name="$1" rc=0
+    shift
+    env PATH="$UI_TMP/fakebin:$PATH" bash "$UI_LIB" "$@" >/dev/null 2>&1 </dev/null || rc=$?
+    same "$name" "$rc" 64
+}
+ui_vrneed_case "vrneed-diverged: #4717 shape, a rebased head with only a diverged same-PR gallery needs VR" true \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$(ui_compare diverged README.md)"
+ui_vrneed_case "vrneed-not-renderable: a non-UI memo hit keeps the VR skip" false \
+    "$UI_TMP/vrneed-docs-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-clean-reuse: an acceptable same-PR gallery keeps the VR skip" false \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-gating-reuse: a reused gallery with a changed cell still counts" false \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$M_CMP" "$UI_TMP/dirty.zip"
+ui_vrneed_case "vrneed-malformed-gallery: a gallery without the self-test marker needs VR" true \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$M_CMP" "$UI_TMP/vrneed-noselftest.zip"
+ui_vrneed_case "vrneed-no-source: no earlier same-PR run needs VR" true \
+    "$RENDERABLE" "{\"workflow_runs\":[$UI_RUN_HEAD]}" '{"artifacts":[]}' "$M_CMP"
+ui_vrneed_case "vrneed-src-expired: an expired source gallery needs VR" true \
+    "$RENDERABLE" "$M_RUNS" "$M_ART_EXPIRED" "$M_CMP"
+ui_vrneed_case "vrneed-other-pr: a gallery from another PR needs VR" true \
+    "$RENDERABLE" "$(m_runs_with_src "$(ui_run 800 "$UI_SRC" "$UI_E2E" pull_request '[{"number":43}]' other o/r completed success)")" \
+    "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-ui-path-no-source: a UI-path diff with no gallery needs VR" true \
+    "$UI_TMP/vrneed-ui-paths.txt" "$M_RUNS" '{"artifacts":[]}' "$M_CMP"
+ui_vrneed_case "vrneed-memo-machinery: a PR editing bin/ci-memo needs VR" true \
+    "$UI_TMP/vrneed-machinery-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-empty-paths: an empty PR path list needs VR" true \
+    "$UI_TMP/vrneed-empty-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-api-down: an unreadable runs API needs VR" true \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$M_CMP" "$UI_TMP/clean.zip" -MOCK_RUNS
+ui_vrneed_rc_case "vrneed-one-arg: --vr-needed with one argument exits 64" --vr-needed "$RENDERABLE"
+ui_vrneed_rc_case "vrneed-near-miss-eq: --vr-needed=x exits 64" --vr-needed=x "$RENDERABLE" someone
+ui_vrneed_rc_case "vrneed-unknown-flag: a misspelled flag exits 64" --vr-neded "$RENDERABLE" someone
 rm -rf "$UI_TMP"
 
 # ---- human-signoff.yml wiring for the UI hold (static) ----

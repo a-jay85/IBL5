@@ -10,7 +10,7 @@ import re
 
 from .classify import (FILES_CHANGED_BEGIN, FILES_CHANGED_END, MERGE_DIGEST_BEGIN,
                        MERGE_DIGEST_END, SCOPE_REASONS_HEADING, strip_runner_blocks)
-from .state import ArmDecision, Classification, PlanInfo
+from .state import Classification, PlanInfo
 
 # Probe allowlist sentence for manual_recheck_prompt.  Keep `at most 8 elements`
 # on its own source line.
@@ -270,33 +270,6 @@ def pr_body_recheck_prompt(findings: list[str], hunks: list[dict], old_body: str
         '"evidence": "<one sentence>"}]}. '
         "Include every F-id and every H-id exactly once. No other keys, no prose. "
         'When the hunk list is (none), "hunks": [] is required.'
-    )
-
-
-def safety_verdict_prompt(cls: Classification, title: str, arm_preview: ArmDecision) -> str:
-    """Condition (9) bounded verdict — may only ADD holds, never release one.
-    Surface list from the retired Phase 6.5 skill prose, condition (9)."""
-    other = "\n".join(f"({c.number}) {c.name}: {'BLOCKED — ' + c.reason if c.blocked else 'pass'}"
-                      for c in arm_preview.conditions if c.number != 9)
-    return (
-        "You are the PR-time safety verdict for an auto-merge arming decision. "
-        "Deterministic checks already ran (results below). Your ONLY job: name any "
-        "ADDITIONAL hold from this closed list of surfaces the deterministic pass "
-        "cannot judge —\n"
-        "- security surface (SQL construction, POST/form endpoint, auth/authz-gated "
-        "route, user-facing output rendering) whose defense looks absent in the diff;\n"
-        "- destructive or schema-tightening migration semantics beyond the regex "
-        "(e.g. NOT NULL added to a populated column, data-lossy type narrowing);\n"
-        "- new or redesigned user-visible UI/UX needing human visual judgment;\n"
-        "- a property only subjective human judgment can confirm.\n"
-        "Do NOT re-litigate the deterministic conditions. Only hold when the DIFF "
-        "ITSELF introduces one of the four surfaces above — never because you cannot "
-        "personally verify a factual claim the change makes. Docs-only, backlog-status, "
-        "test-only, and internal-tooling changes need NO hold. Most PRs need NO hold; "
-        "an empty list is the normal answer.\n\n"
-        f"PR TITLE: {title}\nCLASSIFICATION:\n{cls.summary()}\n"
-        f"DETERMINISTIC CONDITIONS:\n{other}\n\nDIFF:\n" + cls.filtered_diff[:60000]
-        + '\n\nReturn ONLY JSON: {"holds": ["<one-line reason>", ...]} or {"holds": []}.'
     )
 
 

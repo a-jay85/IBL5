@@ -16,8 +16,13 @@ from harness import schemas
 from harness.adapters.llm import ClaudeCli
 from harness.state import HarnessError, UsageLedger
 
-PROMPT = 'Decide holds. Return ONLY JSON {"holds": [str]}.'
+PROMPT = ('Classify the manual steps as [{"step": str, "category": str}]. '
+          'Return ONLY JSON.')
 LIMIT_TEXT = "You've hit your limit"
+GOOD = '[{"step": "open the page", "category": "truly-manual"}]'
+# Parseable JSON that the manual-classification validator rejects.
+BAD_OBJECT = '{}'
+BAD_ITEM = '[{"step": "open the page"}]'
 
 
 def _scripted(replies, seen):
@@ -41,16 +46,16 @@ def _cli(tmp_path, monkeypatch, replies, seen):
 
 def test_bad_then_good_returns_second_reply(tmp_path, monkeypatch):
     seen = []
-    cli = _cli(tmp_path, monkeypatch, ["I think it is fine.", '{"holds": ["x"]}'], seen)
-    data = cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
-    assert data == {"holds": ["x"]}
+    cli = _cli(tmp_path, monkeypatch, ["I think it is fine.", GOOD], seen)
+    data = cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
+    assert data == json.loads(GOOD)
     assert len(seen) == 2
 
 
 def test_reask_prompt_carries_original_prompt_and_parse_error(tmp_path, monkeypatch):
     seen = []
-    cli = _cli(tmp_path, monkeypatch, ["I think it is fine.", '{"holds": ["x"]}'], seen)
-    cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+    cli = _cli(tmp_path, monkeypatch, ["I think it is fine.", GOOD], seen)
+    cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert seen[0] == PROMPT
     assert seen[1].startswith(PROMPT)
     assert "Your previous reply was not valid per the required JSON schema" in seen[1]
@@ -67,24 +72,31 @@ def test_bad_twice_raises_invalid_output(tmp_path, monkeypatch):
     assert len(seen) == 2
 
 
-def test_safety_verdict_bad_twice_never_defaults_to_empty_holds(tmp_path, monkeypatch):
+def test_bad_reply_twice_never_defaults_to_a_value(tmp_path, monkeypatch):
     seen = []
     cli = _cli(tmp_path, monkeypatch,
-               ["Looks safe to me.", '{"verdict": {"holds": []}}'], seen)
+               ["Looks safe to me.", BAD_OBJECT], seen)
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
-        pytest.fail("safety-verdict returned a value after two invalid replies")
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
+        pytest.fail("manual-classify returned a value after two invalid replies")
     assert ei.value.kind == "llm-invalid-output"
     assert len(seen) == 2
 
 
 def test_schema_invalid_second_reply_still_rejected(tmp_path, monkeypatch):
     seen = []
-    cli = _cli(tmp_path, monkeypatch, ["nope", '{"holds": [1]}'], seen)
+    cli = _cli(tmp_path, monkeypatch, ["nope", BAD_ITEM], seen)
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert ei.value.kind == "llm-invalid-output"
-    assert "each hold must be a string" in ei.value.detail
+    assert "needs step and category" in ei.value.detail
+
+
+def test_good_and_bad_literals_match_validator():
+    schemas.validate_manual_classification(json.loads(GOOD))
+    for bad in (BAD_OBJECT, BAD_ITEM):
+        with pytest.raises(HarnessError):
+            schemas.validate_manual_classification(json.loads(bad))
 
 
 def test_usage_limit_reply_pauses_without_reask(tmp_path, monkeypatch):
@@ -95,10 +107,10 @@ def test_usage_limit_reply_pauses_without_reask(tmp_path, monkeypatch):
         raise _Paused()
 
     seen = []
-    cli = _cli(tmp_path, monkeypatch, [LIMIT_TEXT, '{"holds": []}'], seen)
+    cli = _cli(tmp_path, monkeypatch, [LIMIT_TEXT, GOOD], seen)
     monkeypatch.setattr(ClaudeCli, "_usage_limit_pause", _raise_paused)
     with pytest.raises(_Paused):
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert len(seen) == 1
 
 
@@ -117,9 +129,9 @@ def test_auth_expired_reply_relabels_detail(tmp_path, monkeypatch):
     seen = []
     cli = _cli(tmp_path, monkeypatch, [AUTH, AUTH], seen)
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert ei.value.kind == "llm-auth-expired"
-    assert ei.value.detail.startswith("safety-verdict: auth-expired: Failed to authenticate")
+    assert ei.value.detail.startswith("manual-classify: auth-expired: Failed to authenticate")
     assert "no parseable JSON" not in ei.value.detail
     assert len(seen) == 2
 
@@ -129,18 +141,18 @@ def test_auth_text_in_non_json_stdout_relabels(tmp_path, monkeypatch):
     cli = _cli(tmp_path, monkeypatch, [], seen)
     monkeypatch.setattr("harness.adapters.llm._run_reaped", _raw_stdout([AUTH, AUTH], seen))
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert ei.value.kind == "llm-auth-expired"
-    assert ei.value.detail.startswith("safety-verdict: auth-expired: Failed to authenticate")
+    assert ei.value.detail.startswith("manual-classify: auth-expired: Failed to authenticate")
     assert "CLI non-JSON output" not in ei.value.detail
     assert len(seen) == 2
 
 
 def test_auth_expired_then_valid_returns_data(tmp_path, monkeypatch):
     seen = []
-    cli = _cli(tmp_path, monkeypatch, [AUTH, '{"holds": []}'], seen)
-    data = cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
-    assert data == {"holds": []}
+    cli = _cli(tmp_path, monkeypatch, [AUTH, GOOD], seen)
+    data = cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
+    assert data == json.loads(GOOD)
     assert len(seen) == 2
 
 
@@ -148,7 +160,7 @@ def test_auth_then_non_auth_failure_is_invalid_output(tmp_path, monkeypatch):
     seen = []
     cli = _cli(tmp_path, monkeypatch, [AUTH, "I think it is fine."], seen)
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert ei.value.kind == "llm-invalid-output"
     assert "auth-expired" not in ei.value.detail   # the last attempt decides the label
     assert len(seen) == 2
@@ -158,7 +170,7 @@ def test_auth_then_non_auth_failure_label(tmp_path, monkeypatch):
     seen = []
     cli = _cli(tmp_path, monkeypatch, [AUTH, "I think it is fine."], seen)
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert "Failed to authenticate" not in ei.value.detail   # attempt 1's auth text is dropped
 
 
@@ -166,7 +178,7 @@ def test_non_auth_then_auth_failure_is_auth_expired(tmp_path, monkeypatch):
     seen = []
     cli = _cli(tmp_path, monkeypatch, ["I think it is fine.", AUTH], seen)
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert ei.value.kind == "llm-auth-expired"
     assert len(seen) == 2
 
@@ -176,7 +188,7 @@ def test_long_reply_quoting_auth_stays_invalid_output(tmp_path, monkeypatch):
     long_reply = "x" * 500 + AUTH
     cli = _cli(tmp_path, monkeypatch, [long_reply, long_reply], seen)
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert ei.value.kind == "llm-invalid-output"
     assert "auth-expired" not in ei.value.detail
 
@@ -192,7 +204,7 @@ def test_auth_reply_does_not_trigger_usage_pause(tmp_path, monkeypatch):
     cli = _cli(tmp_path, monkeypatch, [AUTH, AUTH], seen)
     monkeypatch.setattr(ClaudeCli, "_usage_limit_pause", _raise_paused)
     with pytest.raises(HarnessError) as ei:
-        cli.call("safety-verdict", "haiku", PROMPT, schemas.validate_safety_verdict)
+        cli.call("manual-classify", "haiku", PROMPT, schemas.validate_manual_classification)
     assert ei.value.kind == "llm-auth-expired"
 
 

@@ -39,7 +39,7 @@ def _kind_for(tmp_path, monkeypatch, reply):
     """Both attempts return `reply`; 'ok' on success, else the raised HarnessError kind."""
     cli = _cli(tmp_path, monkeypatch, [reply, reply], [])
     try:
-        cli.call("safety-verdict", "haiku", "Return ONLY JSON.", lambda d: None)
+        cli.call("manual-classify", "haiku", "Return ONLY JSON.", lambda d: None)
         return "ok"
     except HarnessError as e:
         return e.kind

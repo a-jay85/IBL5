@@ -314,7 +314,6 @@ def test_bringup_failure_leaves_exit_code_unchanged(monkeypatch, tmp_path):
                     "summary_md": "## Summary\n- x\n"},
         "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
         "security-audit": [],
-        "safety-verdict": {"holds": []},
         "manual-classify": [],
     }
     out = str(tmp_path / "out")

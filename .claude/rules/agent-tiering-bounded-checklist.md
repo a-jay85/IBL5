@@ -1,12 +1,14 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Explains why the harness arming check (tools/postplan-harness/harness/armable.py, formerly /post-plan Phase 6.5 condition (9)) may run on Sonnet rather than Opus. It is bounded hold-enumeration against a named trigger list, not open-ended diff-triage. Includes the tripwire for when to revisit. The always-loaded agent-tiering.md names this file in the Opus row, so it stays one Read away from every session.
-last_verified: 2026-10-23
+last_verified: 2026-12-14
 paths: ".claude/rules/agent-tiering-bounded-checklist.md"
 ---
 
 Read-on-demand companion to `agent-tiering.md` § Tiers (Opus row, "open-ended diff-triage"). Nothing here auto-attaches, and nothing needs to: the always-loaded `agent-tiering.md` names this file directly in the Opus row, so the payload is one Read away from every session. The harness owns arming (`tools/postplan-harness/harness/armable.py`); the `/post-plan` skill never arms and carries no Phase 6.5. This file used to arrive via `agent-tiering-detail.md`, whose `.claude/skills/**/*.md` glob was removed 2026-09-17 on measured attach cost; the resident pointer is the reachability guarantee now, and `bin/check-rules-byte-budget` Check 4 enforces it.
 
 ## Bounded-checklist diff-triage (post-plan exception)
+
+Condition (9) no longer exists. PR #4617 removed it from `evaluate` in `tools/postplan-harness/harness/armable.py`, and PR #4793 deleted its unused LLM call. This section records why that check ran below Opus. The same reasoning applies to any future bounded checklist.
 
 The Opus row's "open-ended diff-triage" means: read a diff you have no checklist for, reason
 from scratch about what could be wrong, and decide what matters. That stays Opus — the

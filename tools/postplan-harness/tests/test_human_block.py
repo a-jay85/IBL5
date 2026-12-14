@@ -44,7 +44,7 @@ _CLASSES = {
     "rebase-conflict": ("rebase-conflict", "predicted by merge-tree probe vs origin/master: a.php, b.php", {}),
     "remote-head-diverged": ("remote-head-diverged", "phase4: head moved", {}),
     "llm-usage-limit": ("llm-usage-limit", "Claude usage limit reached", {}),
-    "llm-auth-expired": ("llm-auth-expired", "safety-verdict: auth-expired: Failed to authenticate", {}),
+    "llm-auth-expired": ("llm-auth-expired", "manual-classify: auth-expired: Failed to authenticate", {}),
     "unknown": (None, "", {}),
 }
 

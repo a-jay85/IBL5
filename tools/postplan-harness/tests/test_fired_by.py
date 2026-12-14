@@ -61,7 +61,6 @@ def test_fired_by_lands_in_result_json_and_audit_log(monkeypatch, tmp_path):
                     "commit_subject": "chore: test commit", "summary_md": "## Summary\n- x\n"},
         "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
         "security-audit": [],
-        "safety-verdict": {"holds": []},
         "manual-classify": [],
     }
     out = tmp_path / "out"

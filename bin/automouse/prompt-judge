@@ -33,11 +33,27 @@ When the list above is `(none)`, skip to the diff review.
 
 Read `.claude/review-shared/_review-rubric.md` once. Review the same diff against it and against the plan's phases. Report only findings you score at 80 or higher that are correctness defects or a phase the diff did not implement, one per line: `FINDING: <file>:<line> - <finding>`. Style nits are out of scope.
 
+## Problem report
+
+If the environment is broken (Docker, database, network) or the task cannot be judged as written, write this report. `{{PROBLEM_FILE}}` is outside the repo and is the one file you may write.
+
+```bash
+{
+  printf 'automouse-problem-report: v1\n'
+  printf 'kind: env\n'   # or: kind: task
+  printf 'reason: %s\n' '<one line: what is broken>'
+  printf 'evidence-command: %s\n' '<the command that shows it>'
+  printf -- '--- evidence ---\n'
+  <the command that shows it> 2>&1 | tail -n 40
+} > '{{PROBLEM_FILE}}'
+```
+
 ## Final line
 
 The runner reads only the last line of your final message. Print mode keeps only the final message, so a marker printed earlier is lost. End your final message with exactly one of these:
 
 - `JUDGE_VERDICT: pass` when every listed row is PASS and you reported zero FINDING lines.
 - `JUDGE_VERDICT: fail` in every other case, including when you could not finish.
+- `JUDGE_VERDICT: blocked` only after you wrote the problem report above. With kind: env the runner retries later; with kind: task, or with no valid report, it holds the plan for the owner. Never use blocked to avoid a fail you found.
 
 Print it bare, on its own last line, with nothing after it.

@@ -599,6 +599,7 @@ MAX_ELAPSED=17100  # ~4h45m — stops around 4:45am, leaves headroom in the 5h u
 MAX_ATTEMPTS=3     # per-plan retry cap: impl tries until the handoff, which reseeds the count at 1, then post-plan gets MAX_ATTEMPTS runs in total
 JUDGE_MODEL=claude-opus-5-5   # runner-side Opus judge (ADR 0221); never derived from IMPL_MODEL or BASE_MODEL
 JUDGE_CAP_SECS=1800           # wall cap for one judge spawn
+ENV_REPORT_LIMIT=2            # env problem reports refunded per plan before they count as attempts (ADR-0347); counter in queue/<plan>.env-reports
 # Failure-report caps (ADR-0085): the `.failure` sidecar fed to an escalated
 # retry is at most this many lines AND this many bytes (whichever is smaller),
 # so a multi-hour transcript can never blow the retry's context window.
@@ -913,6 +914,12 @@ send_skip_errors() {
 }
 # End skip-error sender.
 
+# skip_report_is_owner_hold <report>: 0 when a skipped report carries the exact
+# task-hold marker line (problem_hold_marker), so no skip fixer touches it.
+skip_report_is_owner_hold() {
+    [ -f "$1" ] && grep -qxF 'automouse-hold: task-report' "$1"
+}
+
 # Skip-fixer launcher: hands each plan this run moved to skipped/ to one detached fixer.
 launch_skip_fixers() {
     SKIP_FIXER_OWNED=0
@@ -949,6 +956,7 @@ launch_skip_fixers() {
             echo "skip-fixer: $slug has more than one fresh report; the run-end post keeps it." >> "$log"
             continue
         fi
+        if skip_report_is_owner_hold "$fresh"; then continue; fi   # owner hold: broken-task report
         attempts=0
         for c in "$fx/launched/$slug".*; do
             [[ "${c#"$fx/launched/$slug."}" =~ ^[0-9]+$ ]] || continue
@@ -1665,14 +1673,20 @@ phase_stalled() {
 # stall flag would refund the attempt and halt the run. With it, the exit falls
 # through to the PLAN DEFECT branch in the main loop.
 #
+#
+# The report_owns guard (9th arg [report_owns], default 0) covers a run whose
+# queue/<plan>.problem is a valid agent problem report: problem_report_route owns
+# that outcome, so the breaker must not also refund or stop on it (ADR-0347).
+#
 # Safe under `set -e`: only ever called inside an `if` condition.
 should_impl_env_stop() {
-    local handoff=$1 in_queue=$2 env_err=$3 stalled=$4 fast=$5 wt_fail=${6:-0} wt_refused=${7:-0} plan_defect=${8:-0}
+    local handoff=$1 in_queue=$2 env_err=$3 stalled=$4 fast=$5 wt_fail=${6:-0} wt_refused=${7:-0} plan_defect=${8:-0} report_owns=${9:-0}
     [ "$handoff" -eq 1 ] && return 1     # handoff written → impl succeeded
     [ "$in_queue" -eq 0 ] && return 1    # plan left queue/ → deliberate disposition, not environmental
     [ "$wt_fail" -eq 1 ] && return 1     # agent reported a bin/wt-new failure → counted attempt, not environmental
     [ "$wt_refused" -eq 1 ] && return 1  # Claude Code refused the worktree resume → deterministic; caller retries once, else counted attempt
     [ "$plan_defect" -eq 1 ] && return 1 # agent reported a plan defect at Step 6.7 → plan-defect stop, not environmental
+    [ "$report_owns" -eq 1 ] && return 1 # a valid agent problem report in queue/ owns the outcome (ADR-0347)
     [ "$env_err" -eq 1 ] || [ "$stalled" -eq 1 ] || [ "$fast" -eq 1 ]
 }
 
@@ -1823,6 +1837,7 @@ dispose_plan_done() {
     rm -f "$QUEUE_DIR/${plan_name}.attempts" \
           "$QUEUE_DIR/${plan_name}.failure" \
           "$QUEUE_DIR/${plan_name}.cap-refunds" \
+          "$QUEUE_DIR/${plan_name}.env-reports" \
           "$QUEUE_DIR/${plan_name}.wt-fail" \
           "$QUEUE_DIR/${plan_name}.plan-defect" \
           "$HANDOFF_DIR/${plan_name}.json"
@@ -2065,6 +2080,87 @@ cap_refunds_granted() {
 record_cap_refund() {
     local file=$1 granted=$2
     echo $(( granted + 1 )) > "$file"
+}
+
+# --- Agent problem report (ADR-0347) ---
+# An impl or judge session writes this file when the environment or the task is
+# broken. Line 1 is the fixed marker, line 2 the kind, line 3 a non-empty reason;
+# lines 4+ are free-form evidence. A missing, unreadable or malformed file reads
+# as none, so today's handling applies (fail closed). No route lets work through.
+
+# classify_problem_report <file>: prints env, task or none. Always returns 0.
+classify_problem_report() {
+    local _pr_l1="" _pr_l2="" _pr_l3=""
+    if [ ! -f "$1" ] || [ ! -r "$1" ]; then echo none; return 0; fi
+    { IFS= read -r _pr_l1 || true; IFS= read -r _pr_l2 || true; IFS= read -r _pr_l3 || true; } < "$1"
+    [ "$_pr_l1" = "automouse-problem-report: v1" ] || { echo none; return 0; }
+    case "$_pr_l3" in
+        "reason: "*[![:space:]]*) ;;
+        *) echo none; return 0 ;;
+    esac
+    case "$_pr_l2" in
+        "kind: env")  echo env ;;
+        "kind: task") echo task ;;
+        *)            echo none ;;
+    esac
+}
+
+# problem_report_route <kind> <handoff> <in_queue> <plan_defect> <wt_fail> <env_granted> <env_limit>
+# Most restrictive first. Prints none, disposed, plan-defect, task-hold,
+# contradiction, wt-fail, env-refund or env-burn. The caller removes the handoff
+# on every route except none.
+problem_report_route() {
+    local kind=$1 handoff=$2 in_queue=$3 plan_defect=$4 wt_fail=$5 granted=$6 limit=$7
+    case "$kind" in env|task) ;; *) echo none; return 0 ;; esac
+    if [ "$in_queue" -eq 0 ]; then echo disposed; return 0; fi
+    if [ "$plan_defect" -eq 1 ]; then echo plan-defect; return 0; fi
+    if [ "$kind" = task ]; then echo task-hold; return 0; fi
+    if [ "$handoff" -eq 1 ]; then echo contradiction; return 0; fi
+    if [ "$wt_fail" -eq 1 ]; then echo wt-fail; return 0; fi
+    if [ "$granted" -lt "$limit" ]; then echo env-refund; return 0; fi
+    echo env-burn
+}
+
+# judge_problem_route <verdict> <kind> <env_granted> <env_limit>: prints pass,
+# env-refund, missing or hold. pass needs a pass verdict AND no valid report.
+judge_problem_route() {
+    local verdict=$1 kind=$2 granted=$3 limit=$4
+    case "$kind" in env|task) ;; *) kind=none ;; esac
+    if [ "$verdict" = pass ] && [ "$kind" = none ]; then echo pass; return 0; fi
+    if [ "$verdict" = blocked ] && [ "$kind" = env ] && [ "$granted" -lt "$limit" ]; then echo env-refund; return 0; fi
+    if [ "$verdict" = missing ]; then echo missing; return 0; fi
+    echo hold
+}
+
+# save_problem_report <report_file> <dest_md>: append the agent's report (first
+# 80 lines) to a runner report as evidence. Never fails the caller.
+save_problem_report() {
+    local src=$1 dest=$2
+    [ -f "$src" ] || return 0
+    mkdir -p "$(dirname "$dest")" 2>/dev/null || return 0
+    {
+        printf '\n## Agent problem report (%s)\n\n```\n' "$(basename "$src")"
+        head -n 80 "$src"
+        printf '\n```\n'
+    } >> "$dest" 2>/dev/null || true
+}
+
+# The skipped-report line launch_skip_fixers keys on: a task hold is the owner's.
+problem_hold_marker() {
+    printf 'automouse-hold: task-report\n'
+}
+
+# write_problem_hold_report <plan_name> <report_file> <phase> <attempt>
+write_problem_hold_report() {
+    local plan_name=$1 src=$2 phase=$3 attempt=$4 report
+    mkdir -p "$NIGHTLY_DIR/reports"
+    report="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${plan_name%.md}.md"
+    {
+        printf '# Broken task reported: %s\n\n' "${plan_name%.md}"
+        problem_hold_marker
+        printf '\nThe %s session wrote a task problem report on attempt %s/%s. The plan was held and not retried. Fix the plan or the repo, then run bin/automouse/queue requeue.\n' "$phase" "$attempt" "$MAX_ATTEMPTS"
+    } > "$report"
+    save_problem_report "$src" "$report"
 }
 
 # Write a one-line report when the run STOPS on an environmental failure. The
@@ -2407,7 +2503,7 @@ plan_defect_marker_present() {
 
 # parse_judge_verdict <out_file> — read the Opus judge's verdict from the
 # runner's own capture of the judge spawn's stream-json. Prints exactly one of
-# pass, fail, missing; returns 0 only for pass. Tolerance lives in the
+# pass, fail, blocked, missing; returns 0 only for pass. Tolerance lives in the
 # decoration (bold, backticks, a list marker), never in the validation
 # (.claude/rules/headless-marker-contract.md).
 parse_judge_verdict() {
@@ -2425,6 +2521,9 @@ parse_judge_verdict() {
             return 0 ;;
         "JUDGE_VERDICT: fail")
             echo fail
+            return 1 ;;
+        "JUDGE_VERDICT: blocked")
+            echo blocked
             return 1 ;;
     esac
     echo missing
@@ -2469,6 +2568,7 @@ run_manual_judge() {
     judge_prompt=${judge_prompt//\{\{BASE\}\}/$base}
     judge_prompt=${judge_prompt//\{\{HEAD_SHA\}\}/$head_sha}
     judge_prompt=${judge_prompt//\{\{JUDGE_ROWS\}\}/$rows}
+    judge_prompt=${judge_prompt//\{\{PROBLEM_FILE\}\}/$JUDGE_PROBLEM_FILE}
     remaining=$(( MAX_ELAPSED - $(( $(date +%s) - START )) ))
     cap=$JUDGE_CAP_SECS
     if [ "$remaining" -lt "$cap" ]; then cap=$remaining; fi
@@ -2506,7 +2606,7 @@ hold_plan_judge() {
     dispose_entry "$plan_name" skipped || true
     touch -h "$NIGHTLY_DIR/skipped/$plan_name" 2>/dev/null || true
     rm -f "$HANDOFF_DIR/${plan_name}.json"
-    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE"
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
     # --if-empty keeps a worktree with committed work, so a requeue still resumes it.
     reap_empty_worktree "${plan_name%.md}"
     mkdir -p "$NIGHTLY_DIR/reports"
@@ -2925,6 +3025,9 @@ while true; do
     CAP_REFUND_FILE="$QUEUE_DIR/${PLAN_NAME}.cap-refunds"   # wall-clock refunds granted to this plan; lifecycle-tied to ATTEMPT_FILE, NOT reset by refund_attempt
     WT_FAIL_FILE="$QUEUE_DIR/${PLAN_NAME}.wt-fail"   # sentinel prompt-impl Step 5 drops when bin/wt-new fails; cleared before each attempt and after classification
     PLAN_DEFECT_FILE="$QUEUE_DIR/${PLAN_NAME}.plan-defect"   # sentinel prompt-impl Step 6.7 writes when the plan's Verification Matrix cannot be realised; line 1 = fixed marker (plan_defect_marker_present); cleared before each attempt and on disposal
+    IMPL_REPORT_FILE="$QUEUE_DIR/${PLAN_NAME}.problem"   # impl agent problem report (ADR-0347); deleted before each attempt and after routing
+    JUDGE_PROBLEM_FILE="$QUEUE_DIR/${PLAN_NAME}.judge-problem"   # judge agent problem report; deleted before each judge spawn and after routing
+    ENV_REPORT_FILE="$QUEUE_DIR/${PLAN_NAME}.env-reports"   # env reports refunded to this plan (cap ENV_REPORT_LIMIT); lifecycle-tied to CAP_REFUND_FILE, NOT reset by refund_attempt
     ATTEMPTS=0
     if [ -f "$ATTEMPT_FILE" ]; then
         ATTEMPTS=$(cat "$ATTEMPT_FILE")
@@ -2934,7 +3037,7 @@ while true; do
         mkdir -p "$NIGHTLY_DIR/skipped"
         dispose_entry "$PLAN_NAME" skipped
         touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
-        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE"
+        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
         reap_empty_worktree "${PLAN_NAME%.md}"
         REPORTS_DIR="$NIGHTLY_DIR/reports"
         mkdir -p "$REPORTS_DIR"
@@ -2967,7 +3070,7 @@ while true; do
         mkdir -p "$NIGHTLY_DIR/skipped"
         dispose_entry "$PLAN_NAME" skipped
         touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
-        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE"
+        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
         # reap-exempt: no attempt ran, so no worktree of ours exists. A worktree with
         # this slug belongs to a human, and wt-remove --if-empty cannot tell.
         REPORTS_DIR="$NIGHTLY_DIR/reports"
@@ -3076,7 +3179,7 @@ while true; do
     fi
 
     # Sentinels left by a crashed earlier run must not classify THIS attempt.
-    rm -f "$WT_FAIL_FILE" "$PLAN_DEFECT_FILE"
+    rm -f "$WT_FAIL_FILE" "$PLAN_DEFECT_FILE" "$IMPL_REPORT_FILE"
 
     # Increment attempt counter
     echo $(( ATTEMPTS + 1 )) > "$ATTEMPT_FILE"
@@ -3166,7 +3269,7 @@ while true; do
                         echo "DIVERGED skip of $PLAN_NAME: queue lock held, so the plan stays queued and the attempt stays counted." >> "$LOG"
                     else
                         touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
-                        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE"  # diverged skip: no attempt burned
+                        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"  # diverged skip: no attempt burned
                     fi
                     # reap-exempt: the diverged worktree holds work a human must resolve, so it stays.
                     note_skip "The worktree for $SLUG has merge conflicts or unsaved changes ($WT_VERDICT), so it was skipped. Fix $IMPL_WT, then requeue it."
@@ -3345,6 +3448,24 @@ while true; do
         IMPL_FAST=0;     [ "$IMPL_DUR" -lt "$MIN_VIABLE_SECS" ] && IMPL_FAST=1
         IMPL_WT_FAIL=0;  [ -f "$WT_FAIL_FILE" ]  && IMPL_WT_FAIL=1
         IMPL_PLAN_DEFECT=0; plan_defect_marker_present "$PLAN_DEFECT_FILE" && IMPL_PLAN_DEFECT=1
+        # Agent problem report (ADR-0347). A valid report never leaves a handoff,
+        # and a valid report in queue/ owns the outcome: no env-stop, no cap refund.
+        IMPL_REPORT_KIND=$(classify_problem_report "$IMPL_REPORT_FILE")
+        IMPL_ENV_GRANTED=$(cap_refunds_granted "$ENV_REPORT_FILE")
+        IMPL_REPORT_ROUTE=$(problem_report_route "$IMPL_REPORT_KIND" "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_PLAN_DEFECT" "$IMPL_WT_FAIL" "$IMPL_ENV_GRANTED" "$ENV_REPORT_LIMIT")
+        IMPL_REPORT_OWNS=0
+        case "$IMPL_REPORT_ROUTE" in task-hold|contradiction|env-refund|env-burn) IMPL_REPORT_OWNS=1 ;; esac
+        if [ "$IMPL_REPORT_ROUTE" != none ]; then
+            echo "PROBLEM REPORT ($IMPL_REPORT_KIND) — $PLAN_NAME: route $IMPL_REPORT_ROUTE (handoff was $IMPL_HANDOFF; a report is never a success)." >> "$LOG"
+            rm -f "$HANDOFF_FILE"; IMPL_HANDOFF=0   # problem report: no handoff survives a report
+            case "$IMPL_REPORT_ROUTE" in
+                task-hold|env-refund) ;;
+                *) save_problem_report "$IMPL_REPORT_FILE" "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-problem-${PLAN_NAME%.md}.md" ;;
+            esac
+        elif [ -s "$IMPL_REPORT_FILE" ]; then
+            echo "PROBLEM REPORT ignored — $PLAN_NAME: $IMPL_REPORT_FILE is malformed; today's handling applies." >> "$LOG"
+            save_problem_report "$IMPL_REPORT_FILE" "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-problem-${PLAN_NAME%.md}.md"
+        fi
         IMPL_WT_REFUSED=0; usage_is_wt_resume_refused "$LOG" "$IMPL_LOG_BEFORE" && IMPL_WT_REFUSED=1
         # Worktree-resume refusal retry guard: Claude Code's resume safety check
         # refused `--resume` into the session's worktree and cleared the binding
@@ -3370,7 +3491,7 @@ while true; do
             echo "WORKTREE RESUME REFUSED AGAIN — session ${IMPL_SID:-none} for $PLAN_NAME; counted as a genuine attempt ($(( ATTEMPTS + 1 ))/$MAX_ATTEMPTS), deferred to the next run." >> "$LOG"
             CAP_DEFERRED="$CAP_DEFERRED$PLAN_NAME "
         fi
-        if should_impl_env_stop "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_ENV_ERR" "$IMPL_STALLED" "$IMPL_FAST" "$IMPL_WT_FAIL" "$IMPL_WT_REFUSED" "$IMPL_PLAN_DEFECT"; then
+        if should_impl_env_stop "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_ENV_ERR" "$IMPL_STALLED" "$IMPL_FAST" "$IMPL_WT_FAIL" "$IMPL_WT_REFUSED" "$IMPL_PLAN_DEFECT" "$IMPL_REPORT_OWNS"; then
             REASON="usage/rate limit, auth error, or transient"
             if [ "$IMPL_STALLED" -eq 1 ]; then
                 REASON="phase stalled — no stream events for >$((STALL_KILL_SECS/60))min, force-killed"
@@ -3403,7 +3524,7 @@ while true; do
             CAP_REASON="impl stopped after ${IMPL_DUR}s with its bin/long-job still running"
         fi
         CAP_REFUNDS=$(cap_refunds_granted "$CAP_REFUND_FILE")
-        if should_refund_cap_timeout "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_CAP_TIMEOUT" "$CAP_REFUNDS" "$CAP_REFUND_LIMIT"; then
+        if [ "$IMPL_REPORT_OWNS" -eq 0 ] && should_refund_cap_timeout "$IMPL_HANDOFF" "$IMPL_IN_QUEUE" "$IMPL_CAP_TIMEOUT" "$CAP_REFUNDS" "$CAP_REFUND_LIMIT"; then
             echo "CAP-TIMEOUT REFUNDED ($(( CAP_REFUNDS + 1 ))/$CAP_REFUND_LIMIT) — $CAP_REASON. Attempt refunded; continuing to the next plan." >> "$LOG"
             record_cap_refund "$CAP_REFUND_FILE" "$CAP_REFUNDS"
             refund_attempt
@@ -3422,7 +3543,7 @@ while true; do
         # own failed attempts are replaced by the 1, never added to it.
         if [ -f "$HANDOFF_FILE" ]; then
             echo "Handoff file created — impl succeeded." >> "$LOG"
-            rm -f "$FAILURE_FILE" "$CAP_REFUND_FILE"
+            rm -f "$FAILURE_FILE" "$CAP_REFUND_FILE" "$ENV_REPORT_FILE"
             echo 1 > "$ATTEMPT_FILE"
         elif ! plan_still_queued; then
             echo "Impl made a deliberate disposition (plan left queue/, e.g. already-merged → done/ or a stale-plan skip) — not an environmental failure, continuing." >> "$LOG"
@@ -3430,6 +3551,24 @@ while true; do
                 reap_empty_worktree "${PLAN_NAME%.md}"
                 note_skip "The agent chose to skip ${PLAN_NAME%.md} and moved it to skipped/. Look in $NIGHTLY_DIR/reports/ for today's report on it."
             fi
+        elif [ "$IMPL_REPORT_ROUTE" = task-hold ]; then
+            # Problem report: task hold. The agent says the plan cannot be built as
+            # written. Retrying cannot fix that; the owner decides (ADR-0347).
+            echo "PROBLEM REPORT (task) HELD — $PLAN_NAME: moving to skipped/ without retrying (attempt $(( ATTEMPTS + 1 ))/$MAX_ATTEMPTS)." >> "$LOG"
+            mkdir -p "$NIGHTLY_DIR/skipped"
+            dispose_entry "$PLAN_NAME" skipped
+            touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
+            write_problem_hold_report "$PLAN_NAME" "$IMPL_REPORT_FILE" impl "$(( ATTEMPTS + 1 ))"
+            note_skip "${PLAN_NAME%.md} reported a broken task, so it was moved to skipped/ after one try and will not run again until you requeue it. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${PLAN_NAME%.md}.md"
+            rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
+            reap_empty_worktree "${PLAN_NAME%.md}"
+        elif [ "$IMPL_REPORT_ROUTE" = env-refund ]; then
+            echo "PROBLEM REPORT (env) REFUNDED ($(( IMPL_ENV_GRANTED + 1 ))/$ENV_REPORT_LIMIT) — $PLAN_NAME: attempt refunded, deferred to the next run." >> "$LOG"
+            record_cap_refund "$ENV_REPORT_FILE" "$IMPL_ENV_GRANTED"
+            refund_attempt   # problem report: env refund
+            CAP_DEFERRED="$CAP_DEFERRED$PLAN_NAME "
+            save_problem_report "$IMPL_REPORT_FILE" "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
+            note_failure "${PLAN_NAME%.md} reported a broken environment. The try was not counted ($(( IMPL_ENV_GRANTED + 1 )) of $ENV_REPORT_LIMIT allowed), and it tries again next run. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
         elif [ "$IMPL_WT_FAIL" -eq 1 ]; then
             # bin/wt-new failed at prompt-impl Step 5 (e.g. git lock contention
             # with a concurrent run). The plan stayed in queue/ and the incremented
@@ -3456,7 +3595,7 @@ while true; do
             touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
             write_plan_defect_report "$PLAN_NAME" "$PLAN_DEFECT_FILE" "$(( ATTEMPTS + 1 ))"
             note_skip "${PLAN_NAME%.md} has a plan defect: its Verification Matrix could not be realised, so it was moved to skipped/ after one try. Fix the plan, then requeue. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${PLAN_NAME%.md}.md"
-            rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE"
+            rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
             reap_empty_worktree "${PLAN_NAME%.md}"
         elif [ "$IMPL_CAP_REFUNDED" -eq 0 ]; then
             # Genuine (non-environmental) failure: handoff absent, plan STILL in
@@ -3486,11 +3625,13 @@ while true; do
                 touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
                 write_repeat_failure_report "$PLAN_NAME" "$NEW_FAILSIG" "${PREV_FAILATTEMPT:-?}" "$(( ATTEMPTS + 1 ))"
                 note_skip "${PLAN_NAME%.md} failed the same way twice in a row, so it was moved to skipped/ instead of trying again."
-                rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE"
+                rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
                 reap_empty_worktree "${PLAN_NAME%.md}"
             fi
         fi
     fi
+
+    rm -f "$IMPL_REPORT_FILE"   # consumed; the evidence copy lives in reports/
 
     # Opus judge gate (ADR 0221). The runner, never the impl agent, spawns the
     # judge and reads its verdict from this spawn's own output, so a Sonnet impl run cannot
@@ -3515,7 +3656,7 @@ while true; do
         # End login re-probe before the judge spawn
         JUDGE_WT=$(automouse_worktree_for_plan "$PLAN_NAME" "$PLAN_SLUG") || JUDGE_WT=""
         JUDGE_OUT="$NIGHTLY_DIR/logs/$(date +%Y-%m-%d)-judge-${PLAN_NAME%.md}.jsonl"
-        rm -f "$JUDGE_OUT"
+        rm -f "$JUDGE_OUT" "$JUDGE_PROBLEM_FILE"
         JUDGE_VERDICT=missing
         JUDGE_LOG_BEFORE=$(wc -l < "$LOG" 2>/dev/null || echo 0)
         if [ -n "$JUDGE_WT" ] && [ -d "$JUDGE_WT" ]; then
@@ -3535,10 +3676,29 @@ while true; do
             write_env_stop_report "$PLAN_NAME" judge "$JUDGE_REASON" "$JUDGE_LOG_BEFORE"
             break
         fi
-        if [ "$JUDGE_VERDICT" != pass ]; then
+        JUDGE_REPORT_KIND=$(classify_problem_report "$JUDGE_PROBLEM_FILE")
+        JUDGE_ENV_GRANTED=$(cap_refunds_granted "$ENV_REPORT_FILE")
+        JUDGE_ROUTE=$(judge_problem_route "$JUDGE_VERDICT" "$JUDGE_REPORT_KIND" "$JUDGE_ENV_GRANTED" "$ENV_REPORT_LIMIT")
+        if [ "$JUDGE_ROUTE" = env-refund ]; then
+            # Judge problem report, env, under the cap: same handling as the judge env
+            # branch above (refund, keep the handoff, stop the night), plus the counter.
+            echo "PROBLEM REPORT (env, judge) REFUNDED ($(( JUDGE_ENV_GRANTED + 1 ))/$ENV_REPORT_LIMIT) — $PLAN_NAME: handoff kept, run stops." >> "$LOG"
+            record_cap_refund "$ENV_REPORT_FILE" "$JUDGE_ENV_GRANTED"
+            refund_attempt   # judge problem report: env refund
+            save_problem_report "$JUDGE_PROBLEM_FILE" "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
+            rm -f "$JUDGE_PROBLEM_FILE"
+            note_stop "The judge for ${PLAN_NAME%.md} reported a broken environment. The run stopped, the try was not counted, and the judge will run next time." "Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
+            break
+        fi
+        if [ "$JUDGE_ROUTE" != pass ]; then
             hold_plan_judge "$PLAN_NAME" "$NEXT_PLAN" "$JUDGE_OUT" "$JUDGE_VERDICT"
+            JUDGE_HOLD_REPORT="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${PLAN_NAME%.md}.md"
+            if [ "$JUDGE_REPORT_KIND" = task ]; then problem_hold_marker >> "$JUDGE_HOLD_REPORT"; fi
+            save_problem_report "$JUDGE_PROBLEM_FILE" "$JUDGE_HOLD_REPORT"
         fi
     fi
+
+    rm -f "$JUDGE_PROBLEM_FILE"   # consumed; any evidence copy lives in reports/
 
     # --- Phase 2: Post-Plan (only if handoff file exists) ---
     if [ -f "$HANDOFF_FILE" ]; then
@@ -3795,7 +3955,7 @@ while true; do
 
     # If the plan moved out of queue/ (to done/ or skipped/), clean up its attempt file and failure report
     if ! plan_still_queued; then
-        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE"
+        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
     fi
 
     # Release this plan's claim — done with it for this iteration. A genuine
@@ -3874,6 +4034,15 @@ for cf in "$QUEUE_DIR"/*.cap-refunds; do
     [ -e "$cf" ] || continue
     if ! queue_entry_for_slug "$QUEUE_DIR" "$(basename "${cf%.cap-refunds}")" >/dev/null; then
         rm -f "$cf"
+    fi
+done
+
+# Clean up leftover problem reports and env-report counters for plans that left
+# the queue (ADR-0347; mirrors the .cap-refunds sweep above)
+for pf in "$QUEUE_DIR"/*.env-reports "$QUEUE_DIR"/*.problem "$QUEUE_DIR"/*.judge-problem; do
+    [ -e "$pf" ] || continue
+    if ! queue_entry_for_slug "$QUEUE_DIR" "$(basename "${pf%.*}")" >/dev/null; then
+        rm -f "$pf"
     fi
 done
 

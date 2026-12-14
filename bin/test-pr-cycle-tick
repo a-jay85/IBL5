@@ -3228,6 +3228,18 @@ run_tick
 end_case stuck-armed-thread-dm-once
 fi
 
+# armed_green_open_thread: an armed PR with green checks and one open review thread.
+if should_run "armed_green_open_thread"; then
+reset; begin_case; set_out_root
+set_prs "$ARMED101"; set_checks aaa1111 green
+set_threads "$OPEN_THREAD_JSON"
+run_tick --dry-run
+out_has 'checks green (101)' || fail "armed_green_open_thread: not in the green summary: $OUT"
+! out_has 'PR 101 qualifies:' || fail "armed_green_open_thread: qualified: $OUT"
+[[ "$RC" == 0 ]] || fail "armed_green_open_thread: rc=$RC"
+end_case armed_green_open_thread
+fi
+
 # stuck-draft (negative): a draft PR is not stuck.
 if should_run "stuck-draft"; then
 reset; begin_case; set_out_root

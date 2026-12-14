@@ -5304,7 +5304,11 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
         if e.kind != "push-failed":
             raise
         log(f"thread rescue: push failed ({e.detail})")
-        return end("disarm-unconfirmed" if "disarm" in (e.detail or "") else "push-failed")
+        if "disarm" in (e.detail or ""):
+            return end("disarm-unconfirmed")
+        # before_push already turned auto-merge off, so say so where the owner looks.
+        _decline_arm(gh, pr, log, "thread rescue push failed after auto-merge was turned off")
+        return end("push-failed")
     _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
                      state_dir=state_dir, slug=slug)
     tally = res.thread_ingestion

@@ -207,6 +207,19 @@ def test_thread_rescue_unconfirmed_disarm_blocks_push(tmp_path, stubs):
     assert r.res.thread_rescue["outcome"] == "disarm-unconfirmed"
 
 
+def test_thread_rescue_push_failure_marks_held(tmp_path, stubs, monkeypatch):
+    def fail(git, log, phase, *, gh=None, **kw):
+        raise runner.HarnessError("push-failed", "remote rejected")
+
+    monkeypatch.setattr(runner, "_push_with_gate_fix", fail)
+    gh = Gh(str(tmp_path))
+    r = _rescue(tmp_path, gh)
+    assert r.res.thread_rescue["outcome"] == "push-failed"
+    assert gh.armed is False
+    assert any("arm: HELD" in line for line in r.lines)
+    assert "pr_resolve_thread" not in gh.names()
+
+
 def test_thread_rescue_no_important_threads_noop(tmp_path, stubs, monkeypatch):
     monkeypatch.setattr(runner.subprocess, "run",
                         lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b""))

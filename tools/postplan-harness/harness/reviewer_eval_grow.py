@@ -224,7 +224,9 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
     with a run doc listing `errored` and `unscored` ids. A new case in either list leaves
     the corpus and the PR and is named under "Not scored this week". An already-baselined
     case in either list keeps its old baseline entry and never counts as lost. When no new
-    case is left the corpus is restored and nothing is committed."""
+    case is left the corpus is restored and nothing is committed, but a recall drop on the
+    already-baselined cases still exits 1. outcome.json lists every case not scored, so the
+    workflow can alert on errored ones."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     outcome = {"added": 0, "ran": False, "drop": False, "lost": []}
@@ -299,10 +301,13 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
     report["not_scored"] = not_scored
     if dropped_new == new_ids:
         restore()
-        outcome["not_scored"] = not_scored
+        # The already-baselined cases were still scored, so a recall drop on them still alerts.
+        result = compare_runs(baseline, current)
+        outcome.update(drop=result["drop"], lost=result["lost"], not_scored=not_scored)
         save()
         print("added=0 after scoring; nothing to commit")
-        return 0
+        print(compare_line(result))
+        return 1 if result["drop"] else 0
     if dropped_new:
         corpus_path.write_text(dump_corpus(grown), encoding="utf-8")
         current["score_line"] = _score_without(current["score_line"], grown,

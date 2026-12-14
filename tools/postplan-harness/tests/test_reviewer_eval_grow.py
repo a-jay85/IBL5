@@ -209,8 +209,9 @@ SCORE = re_.Score(v="0" * 12, c="1" * 12, hits=1, scored=2, false_alarms=0,
 
 
 class _Run:
-    def __init__(self, rc=0, errored=(), unscored=()):
+    def __init__(self, rc=0, errored=(), unscored=(), misses=()):
         self.rc = rc
+        self.misses = set(misses)
         self.errored = list(errored)
         self.unscored = list(unscored)
         self.calls = []
@@ -224,7 +225,8 @@ class _Run:
             ids = [c["id"] for c in self.calls[-1]["cases"] if c["id"] not in skipped]
             score = dataclasses.replace(SCORE, scored=len(ids) + len(self.errored),
                                         degraded=len(self.errored))
-            doc = re_.baseline_doc(re_.format_score_line(score), {i: True for i in ids})
+            doc = re_.baseline_doc(re_.format_score_line(score),
+                                   {i: i not in self.misses for i in ids})
             doc["errored"] = self.errored
             doc["unscored"] = self.unscored
             json_out.write_text(re_.dump_baseline(doc))
@@ -363,6 +365,19 @@ def test_weekly_all_new_cases_errored_restores_corpus(tmp_path, monkeypatch):
     assert r["baseline"].read_bytes() == baseline
     assert outcome["ran"] is False
     assert outcome["added"] == 0
+
+
+def test_weekly_all_new_errored_still_flags_a_drop(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    r["baseline"].write_text(re_.dump_baseline(re_.baseline_doc(None, {"b1": True})))
+    corpus, baseline = r["corpus"].read_bytes(), r["baseline"].read_bytes()
+    run_fn = _Run(rc=1, errored=["bug-pr101-x"], misses=["b1"])
+    rc, _, outcome = _week(r, tmp_path, run_fn)
+    assert rc == 1
+    assert (outcome["drop"], outcome["lost"], outcome["ran"]) == (True, ["b1"], False)
+    assert outcome["not_scored"] == [{"id": "bug-pr101-x", "why": "errored"}]
+    assert r["corpus"].read_bytes() == corpus
+    assert r["baseline"].read_bytes() == baseline
 
 
 def test_weekly_unscored_shared_case_not_lost(tmp_path, monkeypatch):

@@ -73,6 +73,9 @@ jobs:
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           echo "ran=$(jq -r '.ran' "$out" 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
           echo "added=$(jq -r '.added' "$out" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
+          echo "drop=$(jq -r '.drop' "$out" 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
+          # Ids whose review failed. A time-budget stop is expected and not listed here.
+          echo "errored=$(jq -r '[.not_scored[]? | select(.why == "errored") | .id] | join(", ")' "$out" 2>/dev/null)" >> "$GITHUB_OUTPUT"
           if [ -f "$RUNNER_TEMP/rew/pr-body.md" ]; then cat "$RUNNER_TEMP/rew/pr-body.md" >> "$GITHUB_STEP_SUMMARY"; fi
           # Exit 1 means a score drop, which still gets a PR. Any other exit 1 is a failure.
           case "$rc" in
@@ -118,13 +121,28 @@ jobs:
           fail-on-delivery: 'false'
 
       - name: Write score-drop alert
-        if: always() && steps.weekly.outputs.rc == '1' && steps.weekly.outputs.ran == 'true'
+        if: always() && steps.weekly.outputs.drop == 'true'
         run: |
           lost=$(jq -r '.lost | join(", ")' "$RUNNER_TEMP/rew/outcome.json")
           echo "Reviewer eval: recall dropped on already-scored cases. Lost: $lost" > /tmp/discord-msg.txt
 
       - name: Send score-drop alert
-        if: always() && steps.weekly.outputs.rc == '1' && steps.weekly.outputs.ran == 'true'
+        if: always() && steps.weekly.outputs.drop == 'true'
+        uses: ./.github/actions/notify-discord
+        with:
+          webhook-url: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL || secrets.DISCORD_DEV_WEBHOOK_URL }}
+
+      # A review that errors (broken CLI, bad token) leaves the job green, so say so here.
+      - name: Write errored-cases alert
+        if: always() && steps.weekly.outputs.errored != ''
+        env:
+          ERRORED: ${{ steps.weekly.outputs.errored }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          echo "Reviewer eval: these reviews errored and were not scored: $ERRORED. $RUN_URL" > /tmp/discord-msg.txt
+
+      - name: Send errored-cases alert
+        if: always() && steps.weekly.outputs.errored != ''
         uses: ./.github/actions/notify-discord
         with:
           webhook-url: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL || secrets.DISCORD_DEV_WEBHOOK_URL }}

@@ -76,7 +76,7 @@ final class RefreshIblHistStep implements PipelineStepInterface
             $copiesByYear = (new IblHistPriorYearCopyCheck($this->db))->countCopiesByYear();
         } catch (\Throwable $e) {
             return [
-                'messages' => ['ibl_hist prior-season copy check did not run: ' . $e->getMessage()],
+                'messages' => ['ERROR: ibl_hist prior-season copy check did not run: ' . $e->getMessage()],
                 'errorCount' => 1,
             ];
         }

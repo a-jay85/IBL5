@@ -3,7 +3,7 @@ description: Lighthouse CI runs after merge only (master-push baseline plus week
 paths:
   - ".github/workflows/lighthouse*"
   - "ibl5/.lighthouserc.json"
-last_verified: 2026-12-02
+last_verified: 2026-12-13
 ---
 
 # Lighthouse CI (post-merge)
@@ -37,7 +37,7 @@ The PR workflow was removed on 2026-09-29 to free runner slots for the four requ
   (pinned equal to `REPRESENTATIVE_PATHS` by a `LighthouseUrlsTest` unit test); both
   workflows `jq`-override `.ci.collect.url`, so the static array is only the
   human-readable default for a bare local `autorun`.
-- Change thresholds: edit `ibl5/.lighthouserc.json` `assert.assertions`.
+- Change thresholds: edit both `Cli\LighthouseThresholds::THRESHOLDS` (read by the weekly audit report) and `ibl5/.lighthouserc.json` `assert.assertions` (read by a local `autorun`). `LighthouseThresholdsTest` fails when they differ (ADR-0345).
 - Changing the selection logic or thresholds (mechanical-enforcement surface) requires an ADR.
 
 ## NO_FCP — Empty Module Bodies

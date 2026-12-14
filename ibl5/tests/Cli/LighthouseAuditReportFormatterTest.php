@@ -32,7 +32,7 @@ final class LighthouseAuditReportFormatterTest extends TestCase
         . "- \u{1F534} **Error:** 0\n\n"
         . "## Full Results\n\n"
         . self::TABLE_HEADER
-        . "| `/modules.php?name=Standings` | 0.85 | 0.93 | 0.88 | 0.89 |\n"
+        . "| `/modules.php?name=Standings` | 0.85 | 0.93 | 0.92 | 0.90 |\n"
         . "| `/index.php` | 0.92 | 0.96 | 0.91 | 0.93 |\n\n"
         . self::CAVEATS_THROUGH_RULE;
 
@@ -43,12 +43,12 @@ final class LighthouseAuditReportFormatterTest extends TestCase
         . "- \u{1F534} **Error:** 1\n\n"
         . "## Flagged Pages\n\n"
         . self::TABLE_HEADER
-        . "| `/modules.php?name=Player&pa=showpage&pid=1` | 0.70 | \u{1F534} 0.75 | 0.82 | 0.76 |\n"
-        . "| `/modules.php?name=Standings` | \u{1F7E1} 0.55 | 0.90 | 0.85 | 0.77 |\n\n"
+        . "| `/modules.php?name=Player&pa=showpage&pid=1` | 0.70 | \u{1F534} 0.75 | 0.92 | 0.79 |\n"
+        . "| `/modules.php?name=Standings` | \u{1F7E1} 0.55 | 0.95 | 0.92 | 0.81 |\n\n"
         . "## Full Results\n\n"
         . self::TABLE_HEADER
-        . "| `/modules.php?name=Player&pa=showpage&pid=1` | 0.70 | \u{1F534} 0.75 | 0.82 | 0.76 |\n"
-        . "| `/modules.php?name=Standings` | \u{1F7E1} 0.55 | 0.90 | 0.85 | 0.77 |\n"
+        . "| `/modules.php?name=Player&pa=showpage&pid=1` | 0.70 | \u{1F534} 0.75 | 0.92 | 0.79 |\n"
+        . "| `/modules.php?name=Standings` | \u{1F7E1} 0.55 | 0.95 | 0.92 | 0.81 |\n"
         . "| `/index.php` | 0.92 | 0.96 | 0.91 | 0.93 |\n\n"
         . self::CAVEATS_THROUGH_RULE;
 

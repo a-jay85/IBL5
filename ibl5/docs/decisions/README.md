@@ -156,6 +156,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0339](0339-owner-request-auto-capture.md) | Capture the owner's request on a plan-blind fire | Accepted | `bin/post-plan-now` runs `bin/capture-intent --auto` when the branch has no plan; only turns the owner typed count, and the outcome bot judges a plan-blind PR against those words. |
 | [0342](0342-pipe-without-pipefail-gate.md) | Gate workflow pipelines ending in tail or head without pipefail | Accepted | `bin/check-pipe-without-pipefail` fails a workflow run block whose pipeline ends in `tail` or `head` with no pipefail in effect; `# pipefail-ok: <reason>` opts out. |
 | [0344](0344-octal-arithmetic-gate.md) | CI gate for octal bash arithmetic | Accepted | `bin/check-octal-arithmetic` fails a script that checks an outside value as digits and uses it in bash arithmetic without forcing base 10; fix with `V=$((10#$V))` or mark the line `# octal-ok: <reason>`. |
+| [0345](0345-raise-lighthouse-score-floors.md) | Raise the Lighthouse score floors to today's scores | Accepted | Performance 0.70 warn, accessibility 0.93 error, best practices 0.90 warn; `LighthouseThresholdsTest` pins `.lighthouserc.json` equal to `LighthouseThresholds`. |
 
 ## When an ADR is Required
 

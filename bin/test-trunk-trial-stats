@@ -1,0 +1,386 @@
+#!/usr/bin/env bash
+# bin/test-trunk-trial-stats — fixture harness for bin/trunk-trial-stats.
+# Drives only the CLI. gh and discord-dm are stubbed through the script's env seams,
+# so no case reaches GitHub or Discord.
+# With no argument every case_* runs. With arguments only the named cases run.
+# shellcheck disable=SC2329  # case_* and helpers are dispatched via "$c"
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT="$SCRIPT_DIR/trunk-trial-stats"
+FIX="$SCRIPT_DIR/fixtures/trunk-trial"
+h_tmp T
+BINSTUB="$T/stub"
+mkdir -p "$BINSTUB"
+
+# --- Stubs ---------------------------------------------------------------------
+
+cat > "$BINSTUB/gh" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> "$T/gh.argv"
+if [ -n "\${FAKE_GH_FAIL:-}" ]; then
+  case "\$*" in *"\$FAKE_GH_FAIL"*) exit 1 ;; esac
+fi
+pick() { printf '%s' "\$1" | sed -E "s#\$2#\\\\1#"; }
+case "\$*" in
+  "run list"*) name=runs.json ;;
+  */attempts/1*) name="attempts-\$(pick "\$*" '.*/runs/([0-9]+)/attempts/1.*').json" ;;
+  *"/jobs?"*) name="jobs-\$(pick "\$*" '.*/runs/([0-9]+)/jobs.*').json" ;;
+  */pulls*) name="pulls-\$(pick "\$*" '.*/commits/([^/]+)/pulls.*').json" ;;
+  */check-runs*) name="checks-\$(pick "\$*" '.*/commits/([^/]+)/check-runs.*').json" ;;
+  "pr list"*"--state merged"*) name=merged.json ;;
+  "pr list"*"--state all"*) name=updated.json ;;
+  */timeline*) name="timeline-\$(pick "\$*" '.*/issues/([0-9]+)/timeline.*').json" ;;
+  *refs/heads/production*) name=activity-production.json ;;
+  *refs/heads/master*) name=activity-master.json ;;
+  *required_status_checks*) name=strict.json ;;
+  *) echo "stub gh: unmatched argv: \$*" >&2; exit 1 ;;
+esac
+if [ -n "\${FAKE_OVERLAY:-}" ] && [ -f "\$FAKE_OVERLAY/\$name" ]; then
+  cat "\$FAKE_OVERLAY/\$name"
+elif [ -f "$FIX/base/\$name" ]; then
+  cat "$FIX/base/\$name"
+else
+  echo "stub gh: missing fixture \$name" >&2
+  exit 1
+fi
+STUB
+cat > "$BINSTUB/discord-dm" <<STUB
+#!/bin/sh
+[ "\$1" = "--chunk" ] && [ "\$2" = "-" ] || exit 64
+cat > "$T/dm.out"
+STUB
+chmod +x "$BINSTUB/gh" "$BINSTUB/discord-dm"
+
+# --- Helpers -------------------------------------------------------------------
+
+OVL=""    # fixture overlay folder for the next run
+FAIL=""   # gh argv substring that makes the stub fail
+OUT=""
+ERR=""
+RC=0
+
+# run_stats [args...] — one run of the script against the stubs.
+run_stats() {
+  rm -f "$T/dm.out"
+  : > "$T/gh.argv"
+  RC=0
+  OUT="$(env TRUNK_TRIAL_TODAY="${TODAY_OVERRIDE-2026-12-14}" TRUNK_TRIAL_GH="$BINSTUB/gh" \
+    DISCORD_DM_BIN="$BINSTUB/discord-dm" FAKE_OVERLAY="$OVL" FAKE_GH_FAIL="$FAIL" \
+    "$SCRIPT" "$@" 2>"$T/err")" || RC=$?
+  ERR="$(<"$T/err")"
+}
+
+# dry [overlay-name] — a --dry-run on the base fixtures, optionally with one overlay.
+dry() {
+  OVL="${1:+$FIX/$1}"
+  FAIL=""
+  run_stats --dry-run
+}
+
+line_of() { grep -F -- "$1" <<< "$OUT" || true; }
+
+CUR=""
+has()   { h_contains "$CUR: has [$1]" "$OUT" "$1"; }
+lacks() { h_not_contains "$CUR: lacks [$1]" "$OUT" "$1"; }
+rc_is() { h_eq "$CUR: exit code" "$1" "$RC"; }
+
+# --- Cases ---------------------------------------------------------------------
+
+case_clash_one_unexplained() {
+  dry
+  rc_is 0
+  has "Possible clash reds: 1 (check by hand). Red master runs: 2."
+  h_eq "$CUR: run 201 line" \
+    "  run 201 PR #11 Shell harness regression tests (leg 1) / Shell harnesses (parallel): possible clash, check by hand" \
+    "$(line_of 'run 201 ')"
+}
+
+case_clash_cancelled() {
+  dry
+  rc_is 0
+  has "  run 202: excluded: cancelled"
+  has "Possible clash reds: 1 "
+  has "Excluded: 1 cancelled,"
+}
+
+case_clash_rerun_green() {
+  dry
+  rc_is 0
+  has "  run 203: excluded: re-run green"
+}
+
+case_clash_head_red() {
+  dry
+  rc_is 0
+  has "  run 204 PR #12 PHP Dependency Audit / Audit PHP dependencies: excluded: also red on PR head"
+  has "Possible clash reds: 1 "
+}
+
+case_aggregator_dropped() {
+  dry
+  rc_is 0
+  has "run 201 "
+  h_not_contains "$CUR: aggregator job not listed" "$(line_of 'run 201 ')" "Tests and Analysis / Run exit 1"
+}
+
+case_head_job_never_ran() {
+  dry two-clash
+  rc_is 0
+  has "  run 206 PR #13 Shell harness regression tests (leg 2) / Install zsh: possible clash, check by hand (head job never ran)"
+  has "Possible clash reds: 2 (check by hand)."
+}
+
+case_two_clash_trips() {
+  dry two-clash
+  rc_is 0
+  has "Verdict: rollback rule tripped"
+}
+
+case_one_clash_no_trip() {
+  dry
+  rc_is 0
+  has "Possible clash reds: 1 "
+  has "Production lag: 2.00 h"
+  has "Verdict: rollback rule not tripped"
+}
+
+case_jobs_fetch_fails() {
+  OVL=""
+  FAIL="runs/201/jobs"
+  run_stats
+  rc_is 1
+  local dm=""
+  [ -f "$T/dm.out" ] && dm="$(<"$T/dm.out")"
+  h_contains "$CUR: DM says degraded" "$dm" "trunk-trial-stats DEGRADED: fetch failed: jobs for run 201"
+  h_not_contains "$CUR: DM has no count line" "$dm" "Possible clash reds"
+  lacks "Possible clash reds"
+  FAIL=""
+}
+
+case_run_list_cutoff() {
+  mkdir -p "$T/ovl-cutoff"
+  jq -n '[range(1000) | {databaseId: (. + 5000), conclusion: "success", status: "completed", attempt: 1, headSha: "x", event: "push", createdAt: "2026-12-08T00:00:00Z", updatedAt: "2026-12-08T00:10:00Z"}]' \
+    > "$T/ovl-cutoff/runs.json"
+  OVL="$T/ovl-cutoff"
+  FAIL=""
+  run_stats --dry-run
+  rc_is 1
+  h_contains "$CUR: names the limit" "$ERR" "run list hit the 1000 limit"
+}
+
+case_arm_after() {
+  dry
+  rc_is 0
+  has "Arm to merge after first arm, median minutes: no update 25 (n=2), one update 100 (n=1), two+ n/a (n=0). Branch updates after arming: 1."
+}
+
+case_arm_any_time() {
+  dry
+  rc_is 0
+  has "Like-for-like with baseline (updates at any time): no update 20 (n=1), one update 65 (n=2), two+ n/a (n=0). Branch updates at any time: 2."
+}
+
+case_update_regex_near_miss() {
+  dry
+  rc_is 0
+  h_contains "$CUR: PR 12 stays in one update" "$(line_of 'Arm to merge after first arm')" "one update 100 (n=1), two+ n/a (n=0)"
+}
+
+# The other two ways git words a master merge count as updates too.
+case_update_remote_forms() {
+  mkdir -p "$T/ovl-remote"
+  sed "s/Merge branch 'master' into pr-12/Merge origin\/master into pr-12/" "$FIX/base/timeline-12.json" > "$T/ovl-remote/timeline-12.json"
+  sed "s/Merge branch 'master' into pr-13/Merge remote-tracking branch 'origin\/master' into pr-13/" "$FIX/base/timeline-13.json" > "$T/ovl-remote/timeline-13.json"
+  h_contains "$CUR: overlay holds the remote-tracking wording" "$(<"$T/ovl-remote/timeline-13.json")" "Merge remote-tracking branch"
+  h_contains "$CUR: overlay holds the origin/master wording" "$(<"$T/ovl-remote/timeline-12.json")" "Merge origin/master into pr-12"
+  OVL="$T/ovl-remote"
+  FAIL=""
+  run_stats --dry-run
+  rc_is 0
+  has "one update 65 (n=2), two+ n/a (n=0). Branch updates at any time: 2."
+  has "one update 100 (n=1), two+ n/a (n=0). Branch updates after arming: 1."
+}
+
+case_arm_event_near_miss() {
+  dry
+  rc_is 0
+  h_contains "$CUR: disabled event is not an arm" "$(line_of 'Arm to merge after first arm')" "Not armed: 1."
+}
+
+case_label_bot_only() {
+  dry
+  rc_is 0
+  has "human-approved removals by a bot: 2 across 2 PRs"
+}
+
+# Same line as case_label_bot_only, but it is the 2026-12-06 event this one guards.
+case_label_window() {
+  dry
+  rc_is 0
+  h_eq "$CUR: label line" "human-approved removals by a bot: 2 across 2 PRs" "$(line_of 'human-approved removals by a bot: ' | head -n 1)"
+}
+
+case_lag_green() {
+  dry
+  rc_is 0
+  has "Production lag: 2.00 h"
+}
+
+case_lag_any_colour_check() {
+  dry
+  rc_is 0
+  has "Any-colour lag: 23.00 h"
+  has "Any-colour lag is over 12 h: check by hand"
+}
+
+case_lag_trips() {
+  dry lag
+  rc_is 0
+  has "Possible clash reds: 1 "
+  has "Production lag: 95.00 h"
+  has "Verdict: rollback rule tripped"
+}
+
+case_lag_boundary() {
+  dry lag12
+  rc_is 0
+  has "Production lag: 12.00 h"
+  has "Verdict: rollback rule not tripped"
+}
+
+case_no_prod_before_window() {
+  dry no-prod-start
+  rc_is 1
+  h_contains "$CUR: names the missing push" "$ERR" "no production push at or before 2026-12-07"
+}
+
+case_strict_unknown() {
+  OVL=""
+  FAIL="required_status_checks"
+  run_stats --dry-run
+  rc_is 0
+  h_eq "$CUR: header" "Trunk trial week 2026-12-07..2026-12-13 (UTC), strict=unknown" "${OUT%%$'\n'*}"
+  FAIL=""
+}
+
+case_dry_run_sends_nothing() {
+  dry
+  rc_is 0
+  local golden
+  golden="$(cat <<'GOLDEN'
+Trunk trial week 2026-12-07..2026-12-13 (UTC), strict=true
+Verdict: rollback rule not tripped
+Possible clash reds: 1 (check by hand). Red master runs: 2. Excluded: 1 cancelled, 1 re-run green, 1 also red on PR head.
+  run 201 PR #11 Shell harness regression tests (leg 1) / Shell harnesses (parallel): possible clash, check by hand
+  run 202: excluded: cancelled
+  run 203: excluded: re-run green
+  run 204 PR #12 PHP Dependency Audit / Audit PHP dependencies: excluded: also red on PR head
+Production lag: 2.00 h (longest stretch behind a green master commit; over 12 h trips the rule)
+Any-colour lag: 23.00 h (master had a commit production lacked)
+Any-colour lag is over 12 h: check by hand whether a red master held production back
+human-approved removals by a bot: 2 across 2 PRs
+Arm to merge after first arm, median minutes: no update 25 (n=2), one update 100 (n=1), two+ n/a (n=0). Branch updates after arming: 1. Not armed: 1.
+Like-for-like with baseline (updates at any time): no update 20 (n=1), one update 65 (n=2), two+ n/a (n=0). Branch updates at any time: 2.
+Baseline 2026-12-04..2026-12-11: 0 clash reds in 91 branch updates (91 matches updates after arming; the any-time count was 151), 11 red master runs, 7 human-approved removals across 6 PRs, arm-to-merge median 25 min with no update and 145 min with one, no lag figure.
+GOLDEN
+)"
+  h_eq "$CUR: golden report" "$golden" "$OUT"
+  h_absent "$CUR: no DM" "$T/dm.out"
+}
+
+# Fails if the BASELINE line opens with `Week:` instead of `Baseline ...`.
+case_dm_has_baseline() {
+  OVL=""
+  FAIL=""
+  run_stats
+  rc_is 0
+  local dm=""
+  [ -f "$T/dm.out" ] && dm="$(<"$T/dm.out")"
+  h_contains "$CUR: DM has the baseline line" "$dm" $'\nBaseline 2026-12-04..2026-12-11:'
+  h_eq "$CUR: DM is the printed report" "$OUT" "$dm"
+}
+
+case_cli_rejects() {
+  OVL=""
+  FAIL=""
+  run_stats --dry-run --bogus
+  rc_is 2
+  h_contains "$CUR: --bogus" "$ERR" "unknown argument"
+  run_stats --dry-run --since 2026-12-07
+  rc_is 2
+  h_contains "$CUR: space form" "$ERR" "unknown argument"
+}
+
+case_cli_bad_date() {
+  OVL=""
+  FAIL=""
+  run_stats --dry-run --since=2026-12-7
+  rc_is 2
+  h_contains "$CUR: near miss rejected as a date" "$ERR" "invalid date"
+  run_stats --dry-run --since=2026-13-01
+  rc_is 2
+  h_contains "$CUR: impossible date rejected" "$ERR" "invalid date"
+}
+
+case_env_today() {
+  dry
+  rc_is 0
+  has "Trunk trial week 2026-12-07..2026-12-13 (UTC)"
+  local today since until
+  today="$(date -u +%F)"
+  since="$(jq -rn --arg d "$today" '($d + "T00:00:00Z" | fromdateiso8601) - 7 * 86400 | todate[0:10]')"
+  until="$(jq -rn --arg d "$today" '($d + "T00:00:00Z" | fromdateiso8601) - 86400 | todate[0:10]')"
+  TODAY_OVERRIDE="" run_stats --dry-run
+  h_contains "$CUR: empty TRUNK_TRIAL_TODAY uses the real date" "${OUT%%$'\n'*}" "Trunk trial week $since..$until (UTC)"
+}
+
+# Fails if the script reads ${TRUNK_TRIAL_GH-gh}: an empty value would stay empty.
+case_env_gh_empty() {
+  rm -f "$T/dm.out"
+  : > "$T/gh.argv"
+  RC=0
+  OUT="$(env TRUNK_TRIAL_TODAY=2026-12-14 TRUNK_TRIAL_GH="" PATH="$BINSTUB:$PATH" \
+    DISCORD_DM_BIN="$BINSTUB/discord-dm" FAKE_OVERLAY="" FAKE_GH_FAIL="" \
+    "$SCRIPT" --dry-run 2>"$T/err")" || RC=$?
+  rc_is 0
+  has "Possible clash reds: 1 "
+  h_contains "$CUR: the PATH stub was called" "$(<"$T/gh.argv")" "run list"
+}
+
+case_lag_straddle() {
+  dry straddle
+  rc_is 0
+  has "Production lag: 18.00 h"
+  has "Verdict: rollback rule tripped"
+}
+
+case_empty_env() {
+  RC=0
+  OUT="$(env -i PATH=/opt/homebrew/bin:/usr/bin:/bin TRUNK_TRIAL_TODAY=2026-12-14 \
+    TRUNK_TRIAL_GH="$BINSTUB/gh" DISCORD_DM_BIN="$BINSTUB/discord-dm" \
+    "$SCRIPT" --dry-run 2>"$T/err")" || RC=$?
+  rc_is 0
+  has "Production lag: 2.00 h"
+}
+
+# --- Dispatch ------------------------------------------------------------------
+
+if [ "$#" -gt 0 ]; then
+  CASES=("$@")
+else
+  mapfile -t CASES < <(declare -F | awk '$3 ~ /^case_/ {print $3}')
+fi
+for c in "${CASES[@]}"; do
+  CUR="$c"
+  if [[ "$c" != case_* ]] || ! declare -F "$c" >/dev/null; then
+    h_fail "unknown case: $c"
+    continue
+  fi
+  "$c"
+done
+
+h_done

@@ -180,6 +180,8 @@ REPLAY_SPECS: dict[str, ReplaySpec | str] = {
 
 _ARMING_PATHS = (
     "tools/postplan-harness/harness/armable.py",
+    # Both clearance readers decide the Manual Testing verdict through this module.
+    "tools/postplan-harness/harness/manual_html.py",
     "bin/lib/pr-armable.sh",
     "tools/postplan-harness/harness/owner_intent.py",
     "tools/postplan-harness/harness/fidelity.py",

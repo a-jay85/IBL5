@@ -470,7 +470,7 @@ pcw_halt_backoff_until() {   # <dir>: the until-epoch, 0 when none or unreadable
 pcw_halt_backoff_arm() {     # <dir> <now>: 0 when this starts a backoff, 1 when it re-arms one
     local fresh=0
     [[ -f "$1/halt-backoff" ]] && fresh=1
-    _pcw_write "$1/halt-backoff" "$(( $2 + PCW_HALT_BACKOFF_S ))"
+    _pcw_write "$1/halt-backoff" "$(( 10#$2 + PCW_HALT_BACKOFF_S ))"
     return "$fresh"
 }
 pcw_halt_backoff_clear() { rm -f "$1/halt-backoff"; }

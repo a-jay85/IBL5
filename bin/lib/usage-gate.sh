@@ -55,6 +55,7 @@ usage_burn_deadline() {
     local f d rs now="${2:-}"
     [ "${IBL5_USAGE_BURN_DEADLINE_OFF:-}" = 1 ] && return 0
     case "$now" in ''|*[!0-9]*) now=$(date +%s) ;; esac
+    now=$((10#$now))
     f="$(usage_state_dir)/burn-deadline"
     [ -r "$f" ] || return 0
     d=$(tr -d ' \t\r\n' < "$f" 2>/dev/null) || return 0
@@ -137,6 +138,7 @@ usage_pace_reserve() {
 usage_pace_verdict() {
     local body="${1:-}" now="${2:-}" r zone pct resets out
     case "$now" in ''|*[!0-9]*) echo "blind - - 0"; return 0 ;; esac
+    now=$((10#$now))
     r=$(usage_pace_reserve)
     zone=$(usage_zone "$body" 2>/dev/null)
     pct=$(printf '%s' "$body" | jq -r '.seven_day.utilization // empty | numbers' 2>/dev/null)
@@ -262,6 +264,15 @@ usage_marker_write() {
         prev_count=$(cat "$(usage_state_dir)/cleared/$sid.rc" 2>/dev/null)
         case "$prev_count" in ''|*[!0-9]*) prev_count=0 ;; esac
     fi
+    # zone_reset_window survives a re-pause the same way resume_count does, so a
+    # marker that re-sticks in the window it was already unstuck in stays stuck.
+    local prev_zrw=""
+    if [ -s "$file" ]; then
+        prev_zrw=$(jq -r '.zone_reset_window // empty' "$file" 2>/dev/null)
+    else
+        prev_zrw=$(cat "$(usage_state_dir)/cleared/$sid.zrw" 2>/dev/null)
+    fi
+    case "$prev_zrw" in ''|*[!0-9]*) prev_zrw="" ;; esac
     case "$pct" in ''|*[!0-9.]*) pct=0 ;; esac
     case "$resets" in ''|*[!0-9]*) resets="" ;; esac
     local fp
@@ -271,14 +282,14 @@ usage_marker_write() {
     if jq -n --arg fp "$fp" --arg acct "$acct" --arg sid "$sid" --arg runner "$runner" --argjson prio "$prio" \
         --arg rbin "$rbin" --arg cwd "$cwd" --arg reason "$reason" --arg zone "$zone" \
         --argjson pct "$pct" --arg window "$window" --arg resets "$resets" \
-        --argjson now "$(date +%s)" --argjson rc "$prev_count" \
+        --argjson now "$(date +%s)" --argjson rc "$prev_count" --arg zrw "$prev_zrw" \
         '{session_id:$sid, runner:$runner, priority:$prio,
           resume_argv:[$rbin, "--resume-paused", $sid], resume_cwd:$cwd,
           reason:$reason, zone:$zone, pct:$pct, window:$window,
           resets_at:(if $resets == "" then null else ($resets|tonumber) end),
           paused_at:$now, resume_count:$rc,
           acct_fp:(if $acct == "" then null else $acct end),
-          cred_fp:(if $fp == "" then null else $fp end)}' 2>/dev/null > "$tmp" \
+          cred_fp:(if $fp == "" then null else $fp end)} | if $zrw == "" then . else .zone_reset_window = $zrw end' 2>/dev/null > "$tmp" \
         && mv "$tmp" "$file"; then
         return 0
     fi
@@ -366,11 +377,13 @@ usage_worktree_paused() {
 # Idempotent.
 usage_marker_clear() {
     usage_valid_sid "${1:-}" || return 1
-    local f rc_to_save
+    local f rc_to_save zrw_to_save="" had_marker=0
     f="$(usage_markers_dir)/$1.json"
     if [ -s "$f" ]; then
         rc_to_save=$(jq -r '.resume_count // 0' "$f" 2>/dev/null)
         case "$rc_to_save" in ''|*[!0-9]*) rc_to_save=0 ;; esac
+        zrw_to_save=$(jq -r '.zone_reset_window // empty' "$f" 2>/dev/null)
+        had_marker=1
     else
         rc_to_save=0
     fi
@@ -378,6 +391,14 @@ usage_marker_clear() {
     mkdir -p "$(usage_state_dir)/cleared" 2>/dev/null \
         && date +%s > "$(usage_state_dir)/cleared/$1" 2>/dev/null \
         && printf '%s\n' "$rc_to_save" > "$(usage_state_dir)/cleared/$1.rc" 2>/dev/null
+    # Carry the zone-normal stamp like resume_count. A clear with no marker leaves
+    # an earlier saved stamp alone; a marker without a stamp drops a stale one.
+    if [ "$had_marker" -eq 1 ]; then
+        case "$zrw_to_save" in
+            ''|*[!0-9]*) rm -f "$(usage_state_dir)/cleared/$1.zrw" 2>/dev/null ;;
+            *) printf '%s\n' "$zrw_to_save" > "$(usage_state_dir)/cleared/$1.zrw" 2>/dev/null || true ;;
+        esac
+    fi
     local seen tmp
     seen="$(usage_state_dir)/dm-seen"
     if [ -f "$seen" ]; then
@@ -494,13 +515,14 @@ usage_marker_set_stuck() {
 # cap was last cleared for. A non-empty resets_at is recorded as reset_window, so the
 # coordinator clears the cap once per usage window. The marker's own acct_fp is left
 # alone: the switch fast-resume still reads it.
+# A 4th arg records zone_reset_window, the window a zone-normal unstick already used.
 usage_marker_reset_runaway() {
     usage_valid_sid "${1:-}" || return 1
     local f tmp
     f="$(usage_markers_dir)/$1.json"
     tmp="$f.tmp.$$"
     [ -s "$f" ] || return 1
-    if jq --arg a "${2:-}" --arg w "${3:-}" '.resume_count = 0 | del(.stuck, .stuck_reason) | if $a != "" then .reset_acct = $a else . end | if $w != "" then .reset_window = $w else . end' "$f" 2>/dev/null > "$tmp" && mv "$tmp" "$f"; then
+    if jq --arg a "${2:-}" --arg w "${3:-}" --arg z "${4:-}" '.resume_count = 0 | del(.stuck, .stuck_reason) | if $a != "" then .reset_acct = $a else . end | if $w != "" then .reset_window = $w else . end | if $z != "" then .zone_reset_window = $z else . end' "$f" 2>/dev/null > "$tmp" && mv "$tmp" "$f"; then
         return 0
     fi
     rm -f "$tmp"

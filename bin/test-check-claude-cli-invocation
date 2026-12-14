@@ -1032,6 +1032,11 @@ perm_hit perm_setting_sources_var_fail '--setting-sources "$X"' 'permission: --s
 perm_hit perm_setting_sources_named_fail '--setting-sources project' 'permission: --setting-sources can widen'
 perm_hit perm_setting_sources_eq_empty_fail '--setting-sources=""' 'permission: --setting-sources can widen'
 perm_hit perm_setting_sources_then_write_fail '--setting-sources "" --allowedTools Write' 'permission: tool Write is off'
+# --allow-account-switch (backlog 2378) is allowed but off both permission lists. These cases run in CI, where help_flags_allowlisted skips.
+perm_hit perm_allow_account_switch_fail '--allow-account-switch' 'permission: --allow-account-switch can widen'
+perm_pass perm_allow_account_switch_marker_pass '--allow-account-switch # claude-perm-ok: resume a session started under another account'
+perm_hit perm_allow_account_switc_typo_fail '--allow-account-switc' 'unknown-flag: --allow-account-switc'
+
 # The neutral and by-name lists must be subsets of ALLOWED_FLAGS, and the partition is checked
 # flag by flag so a typo or a new claude flag cannot slip through.
 GATE_SRC="$(cd "$(dirname "$0")" && pwd)/check-claude-cli-invocation"

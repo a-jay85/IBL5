@@ -1,6 +1,6 @@
 ---
 description: A required-context job may carry a job-level if: only when the skipped events provably cannot change its verdict; human-signoff and auto-mergeable-label skip irrelevant label and edit events, Meta checks stays unfiltered.
-last_verified: 2026-10-22
+last_verified: 2026-12-13
 owner: ajaynicolas
 ---
 
@@ -72,3 +72,7 @@ The check-run history on PR #3388 head `c6030db2d9a6f04984e7b103b7ea6074cfa3fd43
 - `bin/test-human-signoff-classifier`
 - `.claude/rules/ci-gotchas.md`
 - `ibl5/docs/decisions/0145-mutation-pr-required-own-workflow.md`
+
+## Addendum (2026-12-13): auto-mergeable label <!-- slop-ok -->
+
+The `auto-mergeable` label now means only that auto-merge is armed. Its workflow no longer reads `human-approved` or skips any event, and the human-signoff write job no longer removes the label after a revoke. See the 2026-12-13 addendum in [ADR-0147](0147-auto-mergeable-label.md).

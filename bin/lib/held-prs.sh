@@ -25,6 +25,21 @@ hp_pick_sticky() {
         2>/dev/null || true
 }
 
+# hp_banner_utc <banner>: the time in the banner (`**READY** — 2026-12-11 14:58:38 PST ·`)
+# as UTC `YYYY-MM-DDTHH:MM:SSZ`. A later edit of the sticky keeps this time, while the
+# comment's updated_at moves. Prints nothing when the banner has no time in a known zone.
+hp_banner_utc() {
+    local re='([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2})(:[0-9]{2})? ([A-Z]{3,4})( |$)'
+    local off
+    [[ "$1" =~ $re ]] || return 0
+    case "${BASH_REMATCH[4]}" in
+        UTC|GMT) off=0 ;; EDT) off=-4 ;; EST|CDT) off=-5 ;; CST|MDT) off=-6 ;;
+        MST|PDT) off=-7 ;; PST) off=-8 ;; *) return 0 ;;
+    esac
+    jq -nr --arg t "${BASH_REMATCH[1]}T${BASH_REMATCH[2]}${BASH_REMATCH[3]:-:00}Z" --argjson o "$off" \
+        '$t | fromdateiso8601 - ($o * 3600) | todateiso8601' 2>/dev/null || true
+}
+
 # hp_verdict_banner <sticky-body>: the sticky's banner, the first line carrying
 # `· auto-merge armed` or `· auto-merge held`. Prints nothing when no line matches.
 hp_verdict_banner() {
@@ -175,14 +190,15 @@ hp_check_reasons() {
     return 0
 }
 
-# hp_live_reasons <mss> <clearance> <holds> <check-runs-json> [brake-description]: live-state reasons.
+# hp_live_reasons <mss> <clearance> <holds> <check-runs-json> [<mt-reason>] [<brake-description>]: live-state reasons.
+# <mt-reason> is pr_manual_testing_hold_reason's line; a caller that omits it gets a generic line.
 # A MASTER-RED: brake description names the brake and drops All checks settled from the pending list.
 # <holds> is pr-triage's space-separated HOLDS string ("-" when nothing fired).
 hp_live_reasons() {
     local tok
     if [ "$1" = "DIRTY" ]; then echo "merge conflict (DIRTY)"; fi
-    if [ "$2" = "HELD" ]; then echo "manual-testing rows unresolved"; fi
-    if [[ "${5:-}" == "MASTER-RED: "* ]]; then
+    if [ "$2" = "HELD" ]; then echo "${5:-manual-testing held}"; fi
+    if [[ "${6:-}" == "MASTER-RED: "* ]]; then
         echo "merge brake: master is red (lifts when master goes green)"
         hp_check_reasons "${PR_ARMABLE_AGGREGATOR_CONTEXT:-All checks settled}" <<< "$4"
     else

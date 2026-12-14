@@ -22,7 +22,11 @@
 # ibl5/bin, .claude/review-shared/scripts, .github/workflows and tools. Test harnesses,
 # fixtures/ and tests/ paths are excluded: they hold deliberate bad forms. In --since mode
 # only statements with an added or touched line are reported, so the ~90 existing sites
-# never block. A deleted continuation line counts as touching its statement.
+# never block. A deleted continuation line counts as touching its statement. A renamed
+# file is diffed against its old path with git diff -M, so its unchanged lines never block,
+# when the old file was scanned the same way (python, YAML or shell). A rename that changes
+# how the file is scanned, such as notes.txt to notes.sh, makes every line new, so it is
+# scanned whole.
 #
 # FILE mode scans the given files whole. --since=<ref> diffs the working tree against the
 # merge-base with <ref>; the base is passed in and never derived from repo state.
@@ -90,18 +94,44 @@ else
         usage_error "--since=$SINCE does not resolve to a commit"
     fi
     MB="$(git -C "$ROOT" merge-base "$SINCE" HEAD)" || usage_error "git merge-base failed"
-    git -C "$ROOT" diff -z --name-only --diff-filter=ACMR "$MB" -- "${SCAN_PATHSPEC[@]}" \
+    git -C "$ROOT" diff -z --name-status -M --diff-filter=ACMR "$MB" -- "${SCAN_PATHSPEC[@]}" \
         >"$TMP/names" || usage_error "git diff failed"
-    mapfile -d '' -t NAMES <"$TMP/names"
-    if [ "${#NAMES[@]}" -eq 0 ]; then
+    mapfile -d '' -t TOKS <"$TMP/names"
+    if [ "${#TOKS[@]}" -eq 0 ]; then
         echo "check-git-name-only-quoting: 0 files touched since $SINCE" >&2
         exit 0  # empty range: nothing touched
     fi
+    # Each row is STATUS\0PATH\0, or STATUS\0OLD\0NEW\0 for a rename (R) or copy (C).
+    # A rename is diffed with its old path too, so git -M pairs the two and only real
+    # edits come back as hunks. That holds only when the matcher scanned the old file the
+    # same way; otherwise the new path is diffed alone and scanned whole. A copy is diffed by its new path alone and scanned whole.
     i=0
-    for f in "${NAMES[@]}"; do
-        git -C "$ROOT" diff -U0 --no-color --no-ext-diff "$MB" -- ":(literal)$f" >"$TMP/hunks.$i" || usage_error "git diff failed"
+    t=0
+    while [ "$t" -lt "${#TOKS[@]}" ]; do
+        st="${TOKS[$t]}"
+        case "$st" in
+            R*|C*) n=3 ;;
+            A|M) n=2 ;;
+            *) usage_error "unexpected git diff status: $st" ;;
+        esac
+        [ $((t + n)) -le "${#TOKS[@]}" ] || usage_error "truncated git diff output"
+        f="${TOKS[$((t + n - 1))]}"
+        SPECS=(":(literal)$f")
+        if [ "${st:0:1}" = R ]; then
+            old="${TOKS[$((t + 1))]}"
+            git -C "$ROOT" show "$MB:$old" >"$TMP/old.$i" || usage_error "git show failed: $old"
+            krc=0
+            python3 -I "$LIB" --same-kind "$old" "$TMP/old.$i" "$f" "$ROOT/$f" || krc=$?
+            case "$krc" in
+                0) SPECS=(":(literal)$old" ":(literal)$f") ;;
+                1) ;;  # the old file was not scanned the same way: scan the new one whole
+                *) usage_error "classifying the rename $old -> $f failed" ;;
+            esac
+        fi
+        git -C "$ROOT" diff -U0 -M --no-color --no-ext-diff "$MB" -- "${SPECS[@]}" >"$TMP/hunks.$i" || usage_error "git diff failed"
         printf '%s\0%s\0%s\0' "$f" "$ROOT/$f" "$TMP/hunks.$i" >>"$TMP/manifest"
         i=$((i + 1))
+        t=$((t + n))
     done
 fi
 

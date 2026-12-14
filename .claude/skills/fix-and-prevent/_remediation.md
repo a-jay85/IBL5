@@ -1,6 +1,6 @@
 ---
 description: Shared remediation procedure for /fix-and-prevent and the in-PR fix path that ADR-0328 retired: declared mode, fix, class-wide prevention, and ship hand-off.
-last_verified: 2026-12-07
+last_verified: 2026-12-14
 ---
 
 # /fix-and-prevent remediation procedure
@@ -11,10 +11,10 @@ Shared include. Two callers:
 - `.claude/review-shared/_phase65-remediation.md` loads it with
   `git show <MASTER_SHA>:.claude/skills/fix-and-prevent/_remediation.md`.
 
-**Callers MUST declare their mode at invocation.** Write one of these two lines
+Callers MUST declare their mode at invocation. Write one of these two lines
 into the run notes before step 1, verbatim:
 
-- `Mode: standalone` — invoked from `/fix-and-prevent`. You own the ship step:
+- `Mode: standalone`: invoked from `/fix-and-prevent`. You own the ship step:
   after step 5, return to `/fix-and-prevent` Step 3, which fires
   `bin/post-plan-now --auto`.
 - `Mode: in-PR`: kept for a caller that fixes inside an open PR. Post-plan no longer calls it (ADR-0328). You do NOT own the ship
@@ -25,12 +25,12 @@ into the run notes before step 1, verbatim:
 If neither line was stated, print `STOP: caller did not declare a mode` and stop.
 Do not guess the mode from context.
 
-## Mode differences — the complete list
+## Mode differences: the complete list
 
 | | `Mode: standalone` | `Mode: in-PR` |
 |---|---|---|
 | Worktree | `bin/wt-new <slug>` per SKILL.md Step 0 | the PR's existing worktree; never `bin/wt-new` |
-| Which findings get treated | `/fix-and-prevent` § Calibration "Out of scope" applies | **overridden** — every Phase 6 finding, notes and blockers alike, across all six 6d classes |
+| Which findings get treated | `/fix-and-prevent` § Calibration "Out of scope" applies | **overridden**: every Phase 6 finding, notes and blockers alike, across all six 6d classes |
 | Fix edits + backlog edits | yours | yours |
 | Nothing left to do (every row `fixed this pass`, ladder at rung 0 or no gate) | file the entry anyway (step 5) | record the entry in the verdict, file **no** issue (step 5) |
 | Review layer + corpus case (step 2a) | yours | skipped: the PR is still in flight, so no layer has missed a shipped bug |
@@ -40,24 +40,24 @@ Do not guess the mode from context.
 
 Everything below runs identically in both modes, except step 2a, which runs in `Mode: standalone` only.
 
-## Step 1 — Name the defect class, in one sentence
+## Step 1: Name the defect class, in one sentence
 
 Not "this call was wrong" but the class it belongs to:
 *"a `<shape>` in `<surface>` that `<fails how>`."* One sentence, no hedging.
 
-If no class is nameable, do not skip the step — carry that fact to step 5 and
+If no class is nameable, do not skip the step. Carry that fact to step 5 and
 record `class: n/a — <one-line reason>`.
 
-## Step 2 — Scan for other live occurrences of that class
+## Step 2: Scan for other live occurrences of that class
 
-Search the repo for the **class**, not the symptom. Report a table, one row per
+Search the repo for the **class** (not the symptom). Report a table, one row per
 occurrence. The `Status` column is mandatory:
 
 | # | File:line | Same class? | Live? | Status |
 |---|-----------|-------------|-------|--------|
 | 1 | `path/to/a.php:12` | yes | yes | fixed this pass |
-| 2 | `path/to/b.php:88` | yes | dead code | not fixed — dead |
-| 3 | `path/to/c.php:140` | near-miss | yes | not fixed — filed |
+| 2 | `path/to/b.php:88` | yes | dead code | `not fixed — dead` |
+| 3 | `path/to/c.php:140` | near-miss | yes | `not fixed — filed` |
 
 `Status` is one of `fixed this pass`, `not fixed — <reason>`, or
 `not fixed — filed`. A table without a `Status` column is incomplete; a scan
@@ -90,7 +90,7 @@ Pick exactly one layer from this table. Every layer exists today, and the last c
 Choose by these rules, in order:
 
 1. A mechanical layer (`pre-commit`, `plan-gates`, any `ci-*`, `smoke-prod`) that already checks this defect class and missed it wins. The ladder at step 4 field 3 then extends that layer.
-2. Otherwise, pick `phase-4-review` when the defect is visible in the introducing PR's diff alone. That is the third confirmation test in `ibl5/docs/reviewer-eval.md` (example) § Adding a case.
+2. Otherwise, pick `phase-4-review` when the defect is visible in the introducing PR's diff alone. A corpus case can be `confirmed` only when that is true.
 3. Otherwise, pick `none` and say what input no layer had.
 
 Record one line for step 4:
@@ -101,7 +101,7 @@ review layer: <layer> — <one-line reason>
 
 ### Corpus case (layer `phase-4-review` only)
 
-The fix PR cannot carry the corpus case. `bin/reviewer-eval validate` (example) requires `fix_commit` to be the fix's squash-merge commit on master, and that commit exists only after the merge. So the case becomes part of the prevention item, and a later run appends it.
+The fix PR cannot carry the corpus case. `bin/reviewer-eval validate` requires `fix_commit` to be the fix's squash-merge commit on master, and that commit exists only after the merge. So the case becomes part of the prevention item, and a later run appends it.
 
 1. Take the introducing PR `#N` from the step 4 blame instruction.
 2. Run `gh pr view <N> --json comments --jq '[.comments[].body | select(startswith("## Code review"))] | length'`.
@@ -117,14 +117,25 @@ corpus case: pending — append after the fix PR merges
   commit: <git log -1 --format=%H --grep='(#<N>)$' origin/master>
   expected: <path>:<start>-<end> (lines #<N> added that the fix changes)
   description: <one sentence, at most 300 characters, no names, no '@'>
-  how: follow ibl5/docs/reviewer-eval.md § Adding a case. Set fix_pr to the
-    fix PR, fix_commit to its squash SHA, status to confirmed. Update
+  how: append a case with kind bug to
+    tools/postplan-harness/fixtures/reviewer-eval/corpus.json, copying the
+    shape of an existing bug case. Set fix_pr to the fix PR and fix_commit to
+    its squash SHA. Set status to confirmed only when all three tests pass:
+    (1) the fix corrects a real defect (wrong value, crash, missing guard,
+    wrong query or branch, or false prose that the fix removes or rewrites)
+    and is not a refactor or rename; a doc fix that only adds lines fails;
+    (2) the lines the fix removed or changed were added by the introducing PR
+    and are the defect;
+    (3) the defect is visible in the introducing PR's diff alone.
+    Otherwise set status to unconfirmed and name the failed test in
+    description. For a confirmed case, also update
     test_real_corpus_expected_ranges_pinned in
     tools/postplan-harness/tests/test_reviewer_eval.py (count and
-    PINNED_EXPECTED) in the same change. Run bin/reviewer-eval validate.
+    PINNED_EXPECTED) in the same change; an unconfirmed case leaves it
+    unchanged. Run bin/reviewer-eval validate.
 ```
 
-## Step 3 — Select the backlog label
+## Step 3: Select the backlog label
 
 Deterministic. Select by the defect class's surface:
 
@@ -142,7 +153,7 @@ surface, file ONE issue with a combined body, not N issues. In
 `Mode: standalone`, never file zero issues. `Mode: in-PR` files only what
 step 5 lets through.
 
-## Step 4 — File the backlog issue
+## Step 4: File the backlog issue
 
 Dedup before filing. When the finding came from a PR, run
 `bin/backlog for-pr <pr-url>` first to see issues already filed from it.
@@ -170,18 +181,18 @@ occurrence as `path/to/file.ext:LINE`. The failure scenario (concrete input or
 state, then the wrong output, crash, or cost) follows. After those lines the
 body carries the five fields:
 
-1. **class** — the step 1 sentence, verbatim. Where no class was nameable this
+1. **class**: the step 1 sentence, verbatim. Where no class was nameable this
    line reads `class: n/a — <one-line reason>`.
-2. **occurrence table** — the step 2 table, pasted whole, `Status` column
+2. **occurrence table**: the step 2 table, pasted whole, `Status` column
    included.
-3. **prevention ladder** — walk all five rungs in order, one line each, then
+3. **prevention ladder**: walk all five rungs in order, one line each, then
    state the landing rung and why every cheaper rung was insufficient:
-   - rung 0 — already covered by an existing gate?
-   - rung 1 — extend an existing gate?
-   - rung 2 — a rule doc under `.claude/rules/`?
-   - rung 3 — a PHPStan rule?
-   - rung 4 — a CI gate?
-   - rung 5 — a new hook?
+   - rung 0: already covered by an existing gate?
+   - rung 1: extend an existing gate?
+   - rung 2: a rule doc under `.claude/rules/`?
+   - rung 3: a PHPStan rule?
+   - rung 4: a CI gate?
+   - rung 5: a new hook?
 
    Rungs 3-5 additionally require all four `.claude/rules/meta-tooling-bar.md`
    extend-before-add conditions to hold; name which ones do. Where no gate is
@@ -189,10 +200,10 @@ body carries the five fields:
    `prevention_ladder: no gate warranted — <reason>`.
    When step 2a named `phase-4-review` and no rung applies, the reason reads
    `the reviewer-eval corpus case in this entry is the prevention`.
-4. **artifact destination** — the exact path the recommended gate would land at,
+4. **artifact destination**: the exact path the recommended gate would land at,
    and whether it is out-of-repo (`~/.claude/hooks/…`, `~/.claude/settings*.json`)
    and therefore edited in place and absent from any PR diff.
-5. **provenance** — `(discovered YYYY-MM-DD during #<PR>)`. In `Mode: standalone`
+5. **provenance**: `(discovered YYYY-MM-DD during #<PR>)`. In `Mode: standalone`
    with no PR number yet, `(discovered YYYY-MM-DD during /fix-and-prevent)`.
 
 In `Mode: standalone`, the body also carries the step 2a `review layer:` line and
@@ -204,18 +215,18 @@ must be able to build the gate without re-deriving any of the analysis above.
 
 **Do not build the gate now.** Prevention is always a filed GitHub Issue, in
 both modes. There is deliberately no "prove the gate fires" step, because no
-gate lands in this pass — the ladder-rung choice recorded at field 3 is what a
+gate lands in this pass. The ladder-rung choice recorded at field 3 is what a
 later `/plan` consumes in its place.
 
-## Step 5 — The "no gate warranted" escape
+## Step 5: The "no gate warranted" escape
 
 A prevention gate is not always the right answer. Cheap-to-catch-later, genuinely
 one-off, and already-covered classes warrant none.
 
 Taking the escape does **not** skip the entry. File it anyway, with:
 
-- `class:` — the step 1 sentence when a class was nameable but is not worth
-  gating, otherwise `class: n/a — <one-line reason>`;
+- `class:` (the step 1 sentence when a class was nameable but is not worth
+  gating, otherwise `class: n/a — <one-line reason>`);
 - `prevention_ladder: no gate warranted — <reason>`;
 - the step 2 occurrence table, unchanged;
 - fields 4 and 5 as normal (destination reads `n/a — no gate`).

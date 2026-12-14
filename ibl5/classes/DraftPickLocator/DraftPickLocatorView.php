@@ -50,16 +50,14 @@ class DraftPickLocatorView implements DraftPickLocatorViewInterface
      */
     private function firstColumnYear(array $teamsWithPicks, int $currentEndingYear): int
     {
-        $earliest = null;
+        $years = [];
         foreach ($teamsWithPicks as $team) {
             foreach ($team['picks'] as $pick) {
-                if ($earliest === null || $pick['year'] < $earliest) {
-                    $earliest = $pick['year'];
-                }
+                $years[] = $pick['year'];
             }
         }
 
-        return ($earliest !== null && $earliest > $currentEndingYear) ? $earliest : $currentEndingYear;
+        return $years === [] ? $currentEndingYear : max($currentEndingYear, min($years));
     }
 
     /**
@@ -188,34 +186,29 @@ class DraftPickLocatorView implements DraftPickLocatorViewInterface
      */
     private function renderPickCell(array $pick, string $teamName, array $teamColorMap): string
     {
-        $html = '';
         $ownerOfPick = $pick['ownerofpick'];
-        $isOwn = ($ownerOfPick === $teamName);
         $ownerInfo = $teamColorMap[$ownerOfPick] ?? null;
 
         $yearSepClass = ($pick['round'] === 1) ? ' draft-pick-year-sep' : '';
 
-        if ($isOwn) {
-            $html .= '<td class="draft-pick-own' . $yearSepClass . '">';
+        if ($ownerOfPick === $teamName) {
+            $openTag = '<td class="draft-pick-own' . $yearSepClass . '">';
+        } elseif ($ownerInfo !== null) {
+            $bgColor = HtmlSanitizer::safeHtmlOutput($ownerInfo['color1']);
+            $openTag = '<td class="draft-pick-traded' . $yearSepClass . '" style="--pick-bg: #' . $bgColor . ';">';
         } else {
-            if ($ownerInfo !== null) {
-                $bgColor = HtmlSanitizer::safeHtmlOutput($ownerInfo['color1']);
-                $html .= '<td class="draft-pick-traded' . $yearSepClass . '" style="--pick-bg: #' . $bgColor . ';">';
-            } else {
-                $html .= '<td class="draft-pick-traded' . $yearSepClass . '">';
-            }
+            $openTag = '<td class="draft-pick-traded' . $yearSepClass . '">';
         }
 
         $escapedOwner = HtmlSanitizer::safeHtmlOutput($ownerOfPick);
         if ($ownerInfo !== null) {
-            $html .= '<a href="modules.php?name=Team&amp;op=team&amp;teamid=' . $ownerInfo['teamId'] . '" title="' . $escapedOwner . '">';
-            $html .= '<img src="images/logo/new' . $ownerInfo['teamId'] . '.png" alt="' . $escapedOwner . '" class="draft-pick-logo" width="20" height="20" loading="lazy">';
-            $html .= '</a>';
+            $body = '<a href="modules.php?name=Team&amp;op=team&amp;teamid=' . $ownerInfo['teamId'] . '" title="' . $escapedOwner . '">'
+                . '<img src="images/logo/new' . $ownerInfo['teamId'] . '.png" alt="' . $escapedOwner . '" class="draft-pick-logo" width="20" height="20" loading="lazy">'
+                . '</a>';
         } else {
-            $html .= $escapedOwner;
+            $body = $escapedOwner;
         }
-        $html .= '</td>';
 
-        return $html;
+        return $openTag . $body . '</td>';
     }
 }

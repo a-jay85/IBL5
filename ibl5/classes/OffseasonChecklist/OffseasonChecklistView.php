@@ -121,7 +121,7 @@ class OffseasonChecklistView
             . "    <meta charset=\"UTF-8\">\n"
             . "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
             . "    <title>IBLv5 Offseason Checklist</title>\n"
-            . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
+            . '    ' . PageLayout::renderFontPreloadLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . '    <script src="/ibl5/jslib/ui-actions.js?v='
             . HtmlSanitizer::e(filemtime(__DIR__ . '/../../jslib/ui-actions.js'))

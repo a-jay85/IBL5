@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Waivers\Contracts;
 
 use Season\Season;
+use Waivers\WaiverSignOutcome;
 
 /**
  * WaiversRepositoryInterface - Contract for waiver wire database operations
@@ -87,8 +88,8 @@ interface WaiversRepositoryInterface
      *   - 'hasExistingContract': bool - Whether player has existing contract
      *   - 'salary': int - Salary amount (used only if no existing contract)
      * @param Season $season Current season
-     * @return bool True if update succeeded, false if refused or on database error
-     * 
+     * @return WaiverSignOutcome Signed when the row changed; NotEligible when the eligibility WHERE matched no row (lost race or stale precheck); DatabaseError when the UPDATE threw (logged)
+     *
      * **Database Changes:**
      * - Sets `ordinal` = 800 (bench player status)
      * - Sets `teamid` to new team
@@ -102,5 +103,5 @@ interface WaiversRepositoryInterface
      * - Uses LIMIT 1 for safety
      * - Does not validate roster space (caller responsibility)
      */
-    public function signPlayerFromWaivers(int $playerID, array $team, array $contractData, Season $season): bool;
+    public function signPlayerFromWaivers(int $playerID, array $team, array $contractData, Season $season): WaiverSignOutcome;
 }

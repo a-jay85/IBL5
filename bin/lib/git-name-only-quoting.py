@@ -795,6 +795,27 @@ def classify(display, text):
     return None
 
 
+def scan_kind(display, text):
+    """The scanner a file gets: python, yaml run lines, whole-file shell, or None."""
+    kind = classify(display, text)
+    if kind == "shell" and display.endswith((".yml", ".yaml")):
+        return "yaml"
+    return kind
+
+
+def same_kind(argv):
+    """--same-kind OLDNAME OLDFILE NEWNAME NEWFILE: exit 0 when a rename keeps the
+    scanner, 1 when it changes it (so the old lines were never checked)."""
+    if len(argv) != 4:
+        print("usage: --same-kind OLDNAME OLDFILE NEWNAME NEWFILE", file=sys.stderr)
+        return 2
+    kinds = []
+    for display, path in ((argv[0], argv[1]), (argv[2], argv[3])):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            kinds.append(scan_kind(display, fh.read()))
+    return 0 if kinds[0] is not None and kinds[0] == kinds[1] else 1
+
+
 def split_lines(text):
     lines = text.split("\n")
     if lines and lines[-1] == "":
@@ -803,6 +824,8 @@ def split_lines(text):
 
 
 def main(argv):
+    if argv[:1] == ["--same-kind"]:
+        return same_kind(argv[1:])
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--stats", action="store_true")

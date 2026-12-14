@@ -171,8 +171,7 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >&2; }
 # ── Ops alert on roster-context health — EDGE-triggered, exactly two pings ────
 # One ping on healthy→degraded, one on degraded→healthy, and silence in between.
 # A sustained simRecapContext.php outage otherwise pings once per claimed sim for
-# as long as it lasts, which trades an upstream fault for a notification bleed
-# (bin/bug-pipeline-tick makes the same argument for its CI-autofix ceiling).
+# as long as it lasts, which trades an upstream fault for a notification bleed.
 #
 # Why no periodic "still degraded" reminder: the RECOVERY ping is what makes the
 # silence readable. Once you know a recovery ping is coming, "no ping since the

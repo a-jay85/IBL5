@@ -175,6 +175,85 @@ class ProjectedDraftOrderRepositoryTest extends DatabaseTestCase
         self::assertSame(190.0, (float) $metros['pointsAgainst']); // 90 + 100
     }
 
+    public function testGetPlayedGamesExcludesJuneGames(): void
+    {
+        // November and January are regular season; June is Season::IBL_PLAYOFF_MONTH.
+        $this->insertScheduleRow(2099, '2098-11-15', 2, 91, 1, 101);
+        $this->insertScheduleRow(2099, '2099-01-15', 1, 92, 2, 102);
+        $this->insertScheduleRow(2099, '2099-06-05', 2, 99, 1, 109);
+
+        $result = $this->repo->getPlayedGames(2099);
+
+        self::assertCount(2, $result);
+        $visitorScores = array_column($result, 'visitor_score');
+        sort($visitorScores);
+        self::assertSame([91, 92], $visitorScores);
+    }
+
+    public function testGetPlayedGamesCountsMay31ButExcludesJune1(): void
+    {
+        $this->insertScheduleRow(2099, '2099-05-31', 2, 93, 1, 103);
+        $this->insertScheduleRow(2099, '2099-06-01', 1, 94, 2, 104);
+
+        $result = $this->repo->getPlayedGames(2099);
+
+        self::assertCount(1, $result);
+        self::assertSame(93, $result[0]['visitor_score']);
+    }
+
+    public function testGetPointDifferentialsExcludesJuneGames(): void
+    {
+        // Regular season: team 2 at team 1, 90-110.
+        $this->insertScheduleRow(2099, '2099-02-10', 2, 90, 1, 110);
+        // June playoff game: team 1 at team 2, 100-80. It must count for neither side.
+        // Team 1 sits in the visitor half of the UNION, team 2 in the home half,
+        // so each half's month filter and the bind order are all pinned.
+        $this->insertScheduleRow(2099, '2099-06-05', 1, 100, 2, 80);
+
+        $byTeam = $this->pointDifferentialsByTeam(2099);
+
+        self::assertArrayHasKey(1, $byTeam);
+        self::assertArrayHasKey(2, $byTeam);
+        self::assertSame(110.0, $byTeam[1]['for']);
+        self::assertSame(90.0, $byTeam[1]['against']);
+        self::assertSame(90.0, $byTeam[2]['for']);
+        self::assertSame(110.0, $byTeam[2]['against']);
+    }
+
+    public function testGetPointDifferentialsCountsMay31ButExcludesJune1(): void
+    {
+        $this->insertScheduleRow(2099, '2099-05-31', 2, 95, 1, 105);
+        $this->insertScheduleRow(2099, '2099-06-01', 1, 120, 2, 85);
+
+        $byTeam = $this->pointDifferentialsByTeam(2099);
+
+        self::assertArrayHasKey(1, $byTeam);
+        self::assertArrayHasKey(2, $byTeam);
+        self::assertSame(105.0, $byTeam[1]['for']);
+        self::assertSame(95.0, $byTeam[1]['against']);
+        self::assertSame(95.0, $byTeam[2]['for']);
+        self::assertSame(105.0, $byTeam[2]['against']);
+    }
+
+    /**
+     * mysqli returns SUM as a numeric string, so the casts are load-bearing
+     * (same reason as testGetPointDifferentialsAggregates).
+     *
+     * @return array<int, array{for: float, against: float}>
+     */
+    private function pointDifferentialsByTeam(int $seasonYear): array
+    {
+        $byTeam = [];
+        foreach ($this->repo->getPointDifferentials($seasonYear) as $row) {
+            $byTeam[$row['teamid']] = [
+                'for' => (float) $row['pointsFor'],
+                'against' => (float) $row['pointsAgainst'],
+            ];
+        }
+
+        return $byTeam;
+    }
+
     public function testIsDraftOrderFinalizedReturnsFalse(): void
     {
         // Explicitly set to 'No' within the transaction to avoid relying on seed/production state

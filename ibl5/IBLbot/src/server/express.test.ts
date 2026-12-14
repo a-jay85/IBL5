@@ -23,7 +23,6 @@ vi.mock('express', () => {
 vi.mock('../config.js', () => ({
     config: {
         express: { port: 50001 },
-        planReview: { ownerDiscordId: 'OWNER_SNOWFLAKE' },
     },
 }));
 

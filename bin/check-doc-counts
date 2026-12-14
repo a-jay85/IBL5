@@ -24,7 +24,9 @@ Claims it reads (narrow shapes on purpose; a wider shape blocks plain prose):
                "2 failing tests" count part of a file and are skipped
   suite total  "781 tests", "Test Count: 1425" (never verified, see below)
   percent      "85% code reduction", "(-85%)". Each is checked against the
-               last `A → B` pair before it, or the first pair when none precedes
+               last `A → B` pair before it, or the first pair when none precedes.
+               A pair with another unit word ("12 → 3 methods") or inside a
+               version ("8.3 → 8.4") is skipped while a line pair remains
   byte size    "(30151 of 30208 B)": the first number is checked, the cap is not
 
 History vs current state. Three rules let true history pass:
@@ -296,6 +298,19 @@ def _clause_around(line: str, start: int, end: int) -> Tuple[str, str]:
     return line[left:start], line[end:right]
 
 
+PAIR_UNIT_RE = re.compile(r"\s*([A-Za-z]+)")
+
+
+def _is_line_pair(line: str, pair: "re.Match[str]") -> bool:
+    """False when the `A → B` pair counts something other than lines."""
+    if pair.start() > 0 and line[pair.start() - 1] == ".":
+        return False
+    if re.match(r"\.\d", line[pair.end():]):
+        return False
+    unit = PAIR_UNIT_RE.match(line, pair.end())
+    return unit is None or unit.group(1).lower() == "lines"
+
+
 def _is_history(line: str, m: "re.Match[str]", num_start: int) -> bool:
     before, after = _clause_around(line, m.start(), m.end())
     if HISTORY_RE.search(before):
@@ -413,10 +428,14 @@ def check_line(
                     "Give the before and after counts as `A → B` on the same line, or drop the percent.",
                 )
                 continue
-            # Each percent reads the closest pair that ends before it. A percent
-            # that comes before every pair reads the first one.
-            preceding = [p for p in pairs if p.end() <= m.start()]
-            pair = preceding[-1] if preceding else pairs[0]
+            # Each percent reads the closest line pair that ends before it. A
+            # percent that comes before every line pair reads the first one. A
+            # pair counts as a line pair unless a unit word other than "lines"
+            # follows it ("12 → 3 methods") or it sits inside a version number
+            # ("8.3 → 8.4"). With no line pair, every pair counts.
+            line_pairs = [p for p in pairs if _is_line_pair(line, p)] or pairs
+            preceding = [p for p in line_pairs if p.end() <= m.start()]
+            pair = preceding[-1] if preceding else line_pairs[0]
             a, b = _to_int(pair.group("a")), _to_int(pair.group("b"))
             n = float(m.group("n") or m.group("m"))
             expected = round((a - b) / a * 100) if a else 0
@@ -841,6 +860,12 @@ def _cases() -> List[Tuple[str, str, str, List[str]]]:
         ("percent_second_pair_wrong_fails", _STRATEGIC,
          "`ibl5/modules/Trade/index.php`: 20 → 10 lines (-50%), then 8 → 2 (-50%)",
          ["reduction-percent-mismatch"]),
+        ("percent_skips_method_pair_passes", _STRATEGIC,
+         _PS_INDEX + ": 462 → 73 lines, 12 → 3 methods (-84%)", []),
+        ("percent_skips_version_pair_passes", _STRATEGIC,
+         _PS_INDEX + ": 462 → 73 lines after the PHP 8.3 → 8.4 move (-84%)", []),
+        ("percent_line_pair_wrong_fails", _STRATEGIC,
+         _PS_INDEX + ": 462 → 73 lines, 12 → 3 methods (-75%)", ["reduction-percent-mismatch"]),
         ("percent_before_pairs_uses_first_passes", _STRATEGIC,
          "Cut (-50%) in `ibl5/modules/Trade/index.php`: 20 → 10 lines, then 8 → 2", []),
         ("arrow_current_passes", _STRATEGIC, _PS_INDEX + ": 462 → 73 lines", []),

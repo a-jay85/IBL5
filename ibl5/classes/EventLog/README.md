@@ -34,7 +34,7 @@ At shutdown, PHP calls `EventLogger::flush()`. It reads the response status, cal
 
 - **One write, one warning.** There is no INSERT-then-UPDATE. A failed write logs a single perf-channel warning (`Request event logging failed`). The repository's logger is muted, so a timeout does not also post a db-channel ERROR to Discord.
 - **Hard kill.** If the PHP process is killed before shutdown, the row is absent. It is not a row with a NULL status.
-- **`created_at`** is the request start time (`$_SERVER['REQUEST_TIME']`), not the moment of the INSERT.
+- **`created_at`** is the request start time (`$_SERVER['REQUEST_TIME']`).
 - The flush is self-resetting via `finally`, so a second call is a no-op. It runs after `exit`/`die` and after `HtmxHelper::redirect()`, which is why 302 responses are captured.
 
 ## Adding a new domain event

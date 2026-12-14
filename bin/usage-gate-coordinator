@@ -186,9 +186,13 @@ check_runaway() {
     # readings, so a window within 3600 s of the stamp counts as the same window.
     # usage_marker_write carries the stamp across a re-pause, so a marker that
     # re-sticks in the same window stays stuck. A marker that paused in normal keeps
-    # the 5-pause cap: that is the hot loop the cap exists for.
+    # the 5-pause cap: that is the hot loop the cap exists for. A marker that still
+    # has resuming_at was launched and then exited without pausing again, because a
+    # re-pause rebuilds the marker without that field. Its .zone is the stale zone of
+    # an older pause, so it keeps the cap too.
     if [ "${zone:-}" = "normal" ] && [ "$stuck" = "true" ] && [ -n "$resets" ] \
-        && [ "$(marker_field "$sid" '.stuck_reason // ""')" = "paused-5-times" ]; then
+        && [ "$(marker_field "$sid" '.stuck_reason // ""')" = "paused-5-times" ] \
+        && [ -z "$(marker_field "$sid" '.resuming_at // empty')" ]; then
         case "$(marker_field "$sid" '.zone // ""')" in
             drain|stop)
                 zrw=$(marker_field "$sid" '.zone_reset_window // empty')

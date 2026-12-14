@@ -1551,6 +1551,28 @@ test_coord_runaway_stuck_in_normal_stays_stuck() {
     assert_eq coord_stuck_normal:no-reset-log 0 "$(grep -c 'reason=zone-normal' <<< "$(cat "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log" 2>/dev/null)")"
 }
 
+# Paused in drain, then 5 launches in normal that exit without re-pausing: the marker
+# keeps .zone = drain and .resuming_at, so it keeps the 5-pause cap.
+# Dropping the resuming_at check from the unstick turns this case red.
+test_coord_runaway_stale_zone_resuming_stays_stuck() {
+    coord_setup 50
+    drain_stuck_marker "$(( $(date +%s) + 86400 ))"
+    local out
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    assert_contains coord_stale_zone:control-unsticks "$out" "ACTION unstick $SID_A zone-normal"
+    patch_marker $SID_A ".resuming_pid = 999999 | .resuming_at = $(( $(date +%s) - 60 ))"
+    out=$(run_coord --dry-run --once 2>/dev/null)
+    case "$out" in
+        *zone-normal*) fail coord_stale_zone:no-action "$out" ;;
+        *) pass coord_stale_zone:no-action ;;
+    esac
+    run_coord --once >/dev/null 2>&1
+    sleep 0.3
+    assert_no_file coord_stale_zone:not-launched "$T/launched.$SID_A"
+    assert_eq coord_stale_zone:still-stuck true "$(jq -r .stuck "$IBL5_USAGE_GATE_STATE_DIR/markers/$SID_A.json")"
+    assert_eq coord_stale_zone:no-reset-log 0 "$(grep -c 'reason=zone-normal' <<< "$(cat "$IBL5_USAGE_GATE_STATE_DIR/usage-gate.log" 2>/dev/null)")"
+}
+
 test_coord_runaway_zone_high_stays_stuck() {
     coord_setup 97
     drain_stuck_marker "$(( $(date +%s) + 86400 ))"

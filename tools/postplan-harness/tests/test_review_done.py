@@ -900,3 +900,32 @@ def test_settle_clean_marker_clears_stale_unanchored_hold(tmp_path, live_sticky)
     line, _ = _settle_live(gh)
     assert line == "ARMED", line
     assert "pr_merge_auto" in _acts(gh)
+
+
+def test_unanchored_reason_matches_held_line_re():
+    assert review_done.UNANCHORED_HELD_RE.fullmatch(
+        "Auto-merge held: " + review_done.unanchored_reason(2))
+    assert review_done.unanchored_reason(1) == UNANCH1
+    assert review_done.marker_verdict(T1, [_m(unanch=3)])["why"] == \
+        review_done.unanchored_reason(3)
+
+
+@pytest.mark.parametrize("line", [
+    "Auto-merge held: " + UNANCH1 + "; /pr-review degraded",
+    "Auto-merge held: 0 important /pr-review finding(s) not on a diff line",
+    "Auto-merge held: important /pr-review finding(s) not on a diff line",
+    "Auto-merge held:",
+    "- (2) Auto-merge held: " + UNANCH1,
+    "Auto-merge held: slim review found 1 important finding(s)",
+])
+def test_unanchored_held_re_rejects_near_misses(line):
+    assert review_done.UNANCHORED_HELD_RE.fullmatch(line) is None
+
+
+def test_deciding_marker_picks_newest_match():
+    clean, unanch = _m(unanch=0, imp=0), _m(unanch=1)
+    assert review_done.deciding_marker(T1, [clean, unanch]) is unanch
+    assert review_done.marker_verdict(T1, [clean, unanch])["state"] == "hold"
+    assert review_done.deciding_marker(T1, [unanch, clean]) is clean
+    assert review_done.marker_verdict(T1, [unanch, clean])["state"] == "pass"
+    assert review_done.deciding_marker(T1, [_m(tree=T2)]) is None

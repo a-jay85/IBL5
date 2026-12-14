@@ -19,6 +19,10 @@ use Waivers\WaiversTeamLockRepository;
  * read (the roster count) then runs after the wait, so its REPEATABLE READ snapshot includes
  * A's signing and B is rejected as roster-full.
  *
+ * A second race puts a rival team on connection B, claiming the same waived player as A. B's
+ * precheck passes on committed data, its guarded UPDATE waits on A's row lock, and after A
+ * commits the UPDATE matches no row (backlog#2241).
+ *
  * B only sees committed rows, so the race test commits its fixtures on fresh connections and
  * deletes them itself. `setUp()` pre-cleans the reserved pid range and `tearDown()` asserts it
  * is empty again.
@@ -30,6 +34,8 @@ class WaiversTwoConnectionSubmitRaceTest extends DatabaseTestCase
     private const TEST_PID_BASE = 200070300;
     private const TEST_PID_LAST = self::TEST_PID_BASE + 99;
     private const TEAM_ID = 1;
+    private const RIVAL_TEAM_ID = 2;
+    private const NOT_AVAILABLE_ERROR = 'That player is not available to sign.';
     private const ROSTER_FULL_ERROR = "You have a full roster. You can't sign another player at this time!";
     private const FILLER_PLAYER = [
         'teamid' => 1,
@@ -203,30 +209,12 @@ class WaiversTwoConnectionSubmitRaceTest extends DatabaseTestCase
             }
             $threadId = (int) trim($line);
 
-            // INNODB_TRX does not list this thread while it waits on the row lock (MariaDB 10.11),
-            // so watch its own statement in PROCESSLIST. A lock-free FOR UPDATE finishes in
-            // well under a millisecond; the same statement on two polls 50 ms apart is a wait.
-            $deadline = hrtime(true) + 10_000_000_000;
-            $consecutive = 0;
-            while (hrtime(true) < $deadline) {
-                $result = $obs->query(
-                    'SELECT INFO AS info FROM information_schema.PROCESSLIST WHERE ID = ' . $threadId
-                );
-                $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
-                $blocked = is_array($row)
-                    && is_string($row['info'])
-                    && str_contains($row['info'], 'FOR UPDATE')
-                    && str_contains($row['info'], 'ibl_team_info');
-                $consecutive = $blocked ? $consecutive + 1 : 0;
-                if ($consecutive >= 2) {
-                    $this->lockWaitObserved = true;
-                    break;
-                }
-                if (proc_get_status($proc)['running'] === false) {
-                    break;
-                }
-                usleep(50000);
-            }
+            $this->lockWaitObserved = $this->awaitWorkerLockWait(
+                $obs,
+                $proc,
+                $threadId,
+                static fn (string $info): bool => str_contains($info, 'FOR UPDATE') && str_contains($info, 'ibl_team_info')
+            );
         };
 
         $decorated = new class (new WaiversTeamLockRepository($connA), $whileHoldingLock) implements \Waivers\Contracts\WaiversTeamLockInterface {
@@ -278,6 +266,128 @@ class WaiversTwoConnectionSubmitRaceTest extends DatabaseTestCase
                 }
             }
         }
+    }
+
+    /**
+     * The losing team in a same-moment claim: A (team 1) and B (rival team) claim one waived
+     * player. B passes the precheck, waits on A's `ibl_plr` row lock, and must be told the
+     * player is not available, not asked to report a site bug.
+     */
+    public function testLosingTeamInSameMomentClaimSeesNotAvailableMessage(): void
+    {
+        $fx = $this->openConnection();
+        $seed = $this->seedCommittedRoster($fx);
+        $rivalOpen = $this->openSlots($fx, self::RIVAL_TEAM_ID);
+        $this->assertGreaterThanOrEqual(1, $rivalOpen, 'rival team needs one open slot for this fixture');
+        $rivalName = $this->teamName($fx, self::RIVAL_TEAM_ID);
+        $connA = $this->openConnection();
+        $obs = $this->openConnection();
+
+        /** @var resource|null $proc */
+        $proc = null;
+        /** @var array<int, resource> $pipes */
+        $pipes = [];
+        $this->lockWaitObserved = false;
+
+        $whileHoldingLock = function () use (&$proc, &$pipes, $seed, $rivalName, $obs): void {
+            [$proc, $pipes] = $this->startWorker($rivalName, $seed['pidA']);
+            $line = fgets($pipes[1]);
+            if ($line === false) {
+                $done = $this->finishWorker($proc, $pipes);
+                self::fail('worker produced no connection id; stderr: ' . $done['stderr']);
+            }
+            $threadId = (int) trim($line);
+
+            $this->lockWaitObserved = $this->awaitWorkerLockWait(
+                $obs,
+                $proc,
+                $threadId,
+                static fn (string $info): bool => str_starts_with(ltrim($info), 'UPDATE `ibl_plr`')
+            );
+        };
+
+        $decorated = new class (new WaiversTeamLockRepository($connA), $whileHoldingLock) implements \Waivers\Contracts\WaiversTeamLockInterface {
+            public function __construct(
+                private readonly WaiversTeamLockRepository $lock,
+                private readonly \Closure $after
+            ) {
+            }
+
+            public function withTeamLock(int $teamId, callable $fn): mixed
+            {
+                return $this->lock->withTeamLock($teamId, function () use ($fn): mixed {
+                    $result = $fn();      // A's claim, uncommitted, player row locked
+                    ($this->after)();     // start B and wait until B blocks on the player row
+
+                    return $result;       // transactional() then COMMITs A
+                });
+            }
+        };
+
+        try {
+            $resultA = $this->buildService($connA, $decorated)->submit(
+                ['Action' => 'add', 'Player_ID' => (string) $seed['pidA']],
+                $seed['teamName']
+            );
+            $this->assertNotNull($proc, 'connection B was never started');
+            $b = $this->finishWorker($proc, $pipes);
+
+            $this->assertSame(['success' => true, 'result' => 'player_added'], $resultA);
+
+            $this->assertSame('', $b['stderr']);
+            $this->assertSame(0, $b['exit']);
+            $this->assertSame(
+                ['success' => false, 'error' => self::NOT_AVAILABLE_ERROR],
+                json_decode(trim($b['stdout']), true)
+            );
+
+            // Fails if signEligibilityPredicate leaves the UPDATE WHERE and B overwrites A's claim.
+            $check = $this->openConnection();
+            $this->assertSame(self::TEAM_ID, $this->playerTeamId($check, $seed['pidA']));
+            $this->assertSame($rivalOpen, $this->openSlots($check, self::RIVAL_TEAM_ID));
+
+            $this->assertTrue($this->lockWaitObserved, 'B never waited on the ibl_plr UPDATE while A held the row');
+        } finally {
+            if (is_resource($proc)) {
+                $status = proc_get_status($proc);
+                if ($status['running']) {
+                    proc_terminate($proc);
+                }
+            }
+        }
+    }
+
+    /**
+     * Watches the worker's own statement in PROCESSLIST. INNODB_TRX does not list the thread
+     * while it waits on the row lock (MariaDB 10.11). A lock-free statement finishes in well
+     * under a millisecond; the same statement on two polls 50 ms apart is a wait.
+     *
+     * @param resource $proc
+     * @param callable(string): bool $isWaitingStatement
+     */
+    private function awaitWorkerLockWait(\mysqli $obs, mixed $proc, int $threadId, callable $isWaitingStatement): bool
+    {
+        $deadline = hrtime(true) + 10_000_000_000;
+        $consecutive = 0;
+        while (hrtime(true) < $deadline) {
+            $result = $obs->query(
+                'SELECT INFO AS info FROM information_schema.PROCESSLIST WHERE ID = ' . $threadId
+            );
+            $row = $result instanceof \mysqli_result ? $result->fetch_assoc() : null;
+            $blocked = is_array($row)
+                && is_string($row['info'])
+                && $isWaitingStatement($row['info']);
+            $consecutive = $blocked ? $consecutive + 1 : 0;
+            if ($consecutive >= 2) {
+                return true;
+            }
+            if (proc_get_status($proc)['running'] === false) {
+                break;
+            }
+            usleep(50000);
+        }
+
+        return false;
     }
 
     private function openConnection(): \mysqli
@@ -409,15 +519,15 @@ class WaiversTwoConnectionSubmitRaceTest extends DatabaseTestCase
     /**
      * Open slots from the real slot counter, so the test never restates the roster rule.
      */
-    private function openSlots(\mysqli $conn): int
+    private function openSlots(\mysqli $conn, int $teamId = self::TEAM_ID): int
     {
         return (new \Waivers\WaiversRosterSlotCounter(new \Team\TeamQueryRepository($conn)))
-            ->countOpenSlots(self::TEAM_ID, $this->season())['open'];
+            ->countOpenSlots($teamId, $this->season())['open'];
     }
 
-    private function teamName(\mysqli $conn): string
+    private function teamName(\mysqli $conn, int $teamId = self::TEAM_ID): string
     {
-        $result = $conn->query('SELECT team_name AS v FROM ibl_team_info WHERE teamid = ' . self::TEAM_ID);
+        $result = $conn->query('SELECT team_name AS v FROM ibl_team_info WHERE teamid = ' . $teamId);
         $this->assertInstanceOf(\mysqli_result::class, $result);
         $row = $result->fetch_assoc();
         $this->assertIsArray($row);

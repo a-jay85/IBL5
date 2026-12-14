@@ -17,7 +17,7 @@ class IblHistPriorYearCopyCheckTest extends TestCase
 
         $this->assertSame(1, $summary['errorCount']);
         $this->assertSame(
-            ["ibl_hist 1990: 182 rows repeat the prior season's games, points and minutes (limit 5)."
+            ["ERROR: ibl_hist 1990: 182 rows repeat the prior season's games, points and minutes (limit 5)."
                 . ' A stale ibl_plr_snapshots phase is feeding this season.'],
             $summary['messages'],
         );

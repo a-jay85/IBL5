@@ -76,7 +76,9 @@
 # Before any webhook, wake or `parity begin`, loop_held holds the whole loop while
 # work the loop did not start changes its own code (LOOP_PATH_RE): a queued or
 # running automouse plan, a live plan-now or post-plan-now job, or an open IBL5 PR
-# whose files match LOOP_PR_PATH_RE. It logs each held run, sends one inbox note per
+# whose merge into origin/master changes a path matching LOOP_PR_PATH_RE: the file
+# list hits first, then a git merge-tree check in the main checkout confirms it, and a
+# failed check keeps the hold. It logs each held run, sends one inbox note per
 # item, DMs once after the loop has been held 24 h by any items, and resumes by itself.
 #
 # Usage:
@@ -137,6 +139,9 @@ REPO_ROOT="$SCRIPT_DIR/.."
 . "$SCRIPT_DIR/lib/claim-file.sh"
 MAIN_WT="$(lsched_main_wt "$REPO_ROOT")"
 INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT:-$(dirname "$MAIN_WT")/IBL5-worktrees/jsb-parity-integration}"
+# The clone where an open PR's loop-path content is compared with origin/master.
+# Unset or empty means the main checkout.
+PR_REPO="${JSB_WATCH_PR_REPO:-$MAIN_WT}"
 
 STALE_AGE_S=14400
 MUTEX_STALE_S=60
@@ -189,14 +194,14 @@ if [ -n "${JSB_WATCH_ROUTE_REGISTER:-}" ]; then
 else
     REGISTER_CMD=(python3 "$JSBN_DIR/tools/parity_loop/parity_loop.py")
 fi
-FOREIGN_PRS=""            # open IBL5 PRs: "<branch>\t<number>\t<title>\t<paths>\t<file count>"
+FOREIGN_PRS=""            # open IBL5 PRs: "<branch>\t<number>\t<title>\t<paths>\t<file count>\t<head sha>"
 FOREIGN_PRS_LOADED=0
 FOREIGN_PRS_ERR=0         # 1 when this run's gh pr list failed
 FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 # The loop's own code. A plan or brief that names one of these targets the loop:
 # jsb-native tools/parity_loop, tools/vm, tools/jsb-parity; IBL5 engine/, bin/jsb-*,
 # bin/test-jsb-* and bin/lib/jsb*. LOOP_PR_PATH_RE is the IBL5 part as repo-relative
-# paths, for an open PR's file list.
+# paths, for an open PR's file list and the names its merge would change.
 LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 # Critical Files entries the plan marks as not edited. A tag whose note says the file
@@ -692,8 +697,8 @@ foreign_prs_load() {
     [ "$FOREIGN_PRS_LOADED" = 0 ] || return 0
     FOREIGN_PRS_LOADED=1
     # gh-list-limit-ok: foreign-PR lookup; a PR past the newest 200 counts as none and the run proceeds
-    if ! FOREIGN_PRS=$(gh pr list --repo a-jay85/IBL5 --state open --limit 200 --json number,headRefName,title,files \
-        -q '.[] | "\(.headRefName)\t\(.number)\t\(.title | gsub("\t"; " "))\t\([.files[]?.path] | join(" "))\t\(.files | length)"' 2>/dev/null); then
+    if ! FOREIGN_PRS=$(gh pr list --repo a-jay85/IBL5 --state open --limit 200 --json number,headRefName,headRefOid,title,files \
+        -q '.[] | "\(.headRefName)\t\(.number)\t\(.title | gsub("\t"; " "))\t\([.files[]?.path] | join(" "))\t\(.files | length)\t\(.headRefOid)"' 2>/dev/null); then
         FOREIGN_PRS=""
         FOREIGN_PRS_ERR=1
         log "gh pr list failed; open PRs count as none this run"
@@ -779,7 +784,7 @@ loop_is_own() {
 # 3: a capped PR's file list could not be read, none.
 loop_hold_scan() {
     trap - ERR
-    local own out label ident islug lf brief f slug hit line num files nfiles err=""
+    local own out label ident islug lf brief f slug hit line num files nfiles sha err=""
     own=$(foreign_own_names "")
     if out=$(launchctl list 2>/dev/null); then
         while IFS=$'\t' read -r _ _ label; do
@@ -814,7 +819,7 @@ loop_hold_scan() {
             if hit=$(loop_target_hit "$PLANS_DIR/$slug.md"); then echo "automouse $slug $hit"; return 0; fi
         done <<< "$out"
     fi
-    while IFS=$'\t' read -r slug num _ files nfiles; do
+    while IFS=$'\t' read -r slug num _ files nfiles sha; do
         [ -n "$slug" ] || continue
         loop_is_own "$own" "$slug" && continue
         files=$(tr ' ' '\n' <<< "$files")
@@ -829,10 +834,76 @@ loop_hold_scan() {
                 [ -n "$err" ] || err="gh pr diff"
             fi
         fi
-        if hit=$(grep -m 1 -oE "$LOOP_PR_PATH_RE" <<< "$files"); then echo "pr #$num:$slug $hit"; return 0; fi
+        if hit=$(grep -m 1 -oE "$LOOP_PR_PATH_RE" <<< "$files"); then
+            if pr_content_same "$num" "$sha"; then
+                log "loop hold: pr #$num:$slug lists loop files ($hit) but merges with no loop-path change on origin/master; not holding" >&2
+                continue  # content equals master: try the next PR
+            fi
+            echo "pr #$num:$slug $hit"; return 0
+        fi
     done <<< "$FOREIGN_PRS"
     case "$err" in "launchctl list") return 2 ;; "gh pr diff") return 3 ;; esac
     return 1
+}
+
+PR_MASTER_FETCHED=0   # origin/master is fetched once per hold scan
+# pr_git_fetch <repo> <refspec>: one non-interactive fetch from origin. It writes no
+# FETCH_HEAD (other sessions share it in the main checkout) and fetches no tags. No
+# prompt and ssh batch mode keep a launchd run from hanging on a credential ask.
+pr_git_fetch() {
+    # dry-run-ok: pr_content_same calls this only after its dry_guard check passes
+    GIT_TERMINAL_PROMPT=0 \
+    GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}" \
+        git -C "$1" fetch --quiet --no-write-fetch-head --no-tags origin "$2" >/dev/null 2>&1 </dev/null
+}
+
+# pr_content_same <num> <sha>: 0 only when merging PR head <sha> into origin/master
+# changes no path matching LOOP_PR_PATH_RE. Any failed read logs why to stderr and
+# returns 1, so the caller keeps the hold. Dry-run fetches nothing and returns 1.
+# Every git call reads /dev/null: the caller's while loop reads FOREIGN_PRS on stdin.
+pr_content_same() {
+    local num="$1" sha="$2" repo="$PR_REPO" why="" tree="" changed=""
+    case "$num" in ''|*[!0-9]*) why="PR number '$num' is not numeric" ;; esac
+    if [ -z "$why" ]; then
+        case "$sha" in
+            '') why="no head sha in the PR list" ;;
+            *[!0-9a-f]*) why="head sha '$sha' is not lowercase hex" ;;
+        esac
+    fi
+    if [ -z "$why" ] && [ "${#sha}" -lt 40 ]; then why="head sha '$sha' is shorter than 40"; fi
+    if [ -z "$why" ] && ! dry_guard "fetch PR #$num head into $repo to compare loop paths" >&2; then
+        why="dry-run"
+    fi
+    if [ -z "$why" ] && ! git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 </dev/null; then
+        why="not a git repo"
+    fi
+    if [ -z "$why" ] && [ "$PR_MASTER_FETCHED" = 0 ]; then
+        if pr_git_fetch "$repo" '+refs/heads/master:refs/remotes/origin/master'; then
+            PR_MASTER_FETCHED=1
+        else
+            why="git fetch of origin master failed"
+        fi
+    fi
+    if [ -z "$why" ] && ! git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null </dev/null; then
+        if pr_git_fetch "$repo" "refs/pull/$num/head"; then
+            git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null </dev/null \
+                || why="listed head $sha is not the fetched head"
+        else
+            why="git fetch of refs/pull/$num/head failed"
+        fi
+    fi
+    if [ -z "$why" ] && ! tree=$(git -C "$repo" merge-tree --write-tree origin/master "$sha" 2>/dev/null </dev/null); then
+        why="git merge-tree failed or conflicted"
+    fi
+    tree="${tree%%$'\n'*}"
+    if [ -z "$why" ] && ! changed=$(set -o pipefail; git -C "$repo" diff --no-renames --name-only -z origin/master "$tree" 2>/dev/null </dev/null | tr '\0' '\n'); then
+        why="git diff against the merged tree failed"
+    fi
+    if [ -n "$why" ]; then  # content check failed: keep the hold
+        log "loop hold: pr #$num content check in $repo did not prove equal ($why); keeping the hold" >&2
+        return 1
+    fi
+    ! grep -qE "$LOOP_PR_PATH_RE" <<< "$changed"
 }
 
 LOOP_HOLD=""      # "<kind> <name> <path>" of the work holding the loop this run

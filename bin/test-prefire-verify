@@ -3468,12 +3468,26 @@ case_mutations_undecided_could_not_run() {
     [ -z "$(xm_passes)" ] || note "an exec-mutations pass record exists"
 }
 
+# run_gate_cnr <alternation>: run a copy of the gate whose could-not-run regex reads
+# `exited <alternation> before mutation`, so a case can prove the live alternation matters.
+run_gate_cnr() {
+    local m="$D/mutant/bin/lib"
+    mkdir -p "$D/mutant/bin"
+    [ -d "$m" ] || cp -R "$REPO/bin/lib" "$m"
+    sed "s/exited (126|127) before mutation/exited $1 before mutation/" "$GATE" > "$m/prefire-verify"
+    chmod +x "$m/prefire-verify"
+    ! cmp -s "$GATE" "$m/prefire-verify" || note "the cnr mutant changed nothing"
+    OUT=$(cd "$R" && "$m/prefire-verify" --base master --plan "$PLAN" --stage exec-mutations 2>&1); RC=$?
+}
 case_mutations_baseline_127_could_not_run() {
     new_case
     xm_plan 'pem_no_such_cmd_xyz'
     run_gate --plan "$PLAN" --stage exec-mutations
     want_rc 5
     want_out 'exited 127 before mutation'
+    # Control: a regex narrowed to `(126)` no longer sees the 127 row.
+    run_gate_cnr '(126)'
+    want_rc 1
 }
 
 case_mutations_baseline_rc1_stays_1() {
@@ -3483,6 +3497,9 @@ case_mutations_baseline_rc1_stays_1() {
     want_rc 1
     want_out 'BASELINE-FAILED row 1'
     refute_out 'COULD-NOT-RUN'
+    # Control: a regex widened to `(1|126|127)` would wrongly call this row could-not-run.
+    run_gate_cnr '(1|126|127)'
+    want_rc 5
 }
 
 case_mutations_mixed_held_stays_1() {

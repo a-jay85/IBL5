@@ -16,8 +16,8 @@ class PaginatorTest extends TestCase
     {
         $paginator = new Paginator([], 'name', $this->allowedColumns);
 
-        $this->assertSame(1, $paginator->getPage());
-        $this->assertSame(25, $paginator->getPerPage());
+        $this->assertSame(1, $paginator->getMeta(0)['page']);
+        $this->assertSame(25, $paginator->getLimit());
         $this->assertSame('name', $paginator->getSort());
         $this->assertSame('asc', $paginator->getOrder());
     }
@@ -26,43 +26,43 @@ class PaginatorTest extends TestCase
     {
         $paginator = new Paginator(['page' => '3', 'per_page' => '50'], 'name', $this->allowedColumns);
 
-        $this->assertSame(3, $paginator->getPage());
-        $this->assertSame(50, $paginator->getPerPage());
+        $this->assertSame(3, $paginator->getMeta(0)['page']);
+        $this->assertSame(50, $paginator->getLimit());
     }
 
     public function testPerPageClampsToMax100(): void
     {
         $paginator = new Paginator(['per_page' => '500'], 'name', $this->allowedColumns);
 
-        $this->assertSame(100, $paginator->getPerPage());
+        $this->assertSame(100, $paginator->getLimit());
     }
 
     public function testPerPageMinimumIs1(): void
     {
         $paginator = new Paginator(['per_page' => '0'], 'name', $this->allowedColumns);
 
-        $this->assertSame(1, $paginator->getPerPage());
+        $this->assertSame(1, $paginator->getLimit());
     }
 
     public function testNegativePerPageBecomesOne(): void
     {
         $paginator = new Paginator(['per_page' => '-5'], 'name', $this->allowedColumns);
 
-        $this->assertSame(1, $paginator->getPerPage());
+        $this->assertSame(1, $paginator->getLimit());
     }
 
     public function testPageMinimumIs1(): void
     {
         $paginator = new Paginator(['page' => '0'], 'name', $this->allowedColumns);
 
-        $this->assertSame(1, $paginator->getPage());
+        $this->assertSame(1, $paginator->getMeta(0)['page']);
     }
 
     public function testNegativePageBecomesOne(): void
     {
         $paginator = new Paginator(['page' => '-3'], 'name', $this->allowedColumns);
 
-        $this->assertSame(1, $paginator->getPage());
+        $this->assertSame(1, $paginator->getMeta(0)['page']);
     }
 
     public function testValidSortColumn(): void

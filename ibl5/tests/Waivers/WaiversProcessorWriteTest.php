@@ -8,6 +8,7 @@ use PHPUnit\Framework\TestCase;
 use Validation\ValidationResult;
 use Waivers\Contracts\WaiversRepositoryInterface;
 use Waivers\Contracts\WaiversValidatorInterface;
+use Waivers\WaiverSignOutcome;
 use Waivers\WaiversProcessor;
 
 class WaiversProcessorWriteTest extends TestCase
@@ -304,7 +305,7 @@ class WaiversProcessorWriteTest extends TestCase
         self::assertSame('Team not found.', $result['error'] ?? '');
     }
 
-    public function testProcessAddReturnsErrorWhenRepoSignFails(): void
+    public function testProcessAddShowsBugMessageWhenSignHitsDatabaseError(): void
     {
         $this->repoStub->method('isPlayerSignable')->willReturn(true);
         $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
@@ -312,12 +313,30 @@ class WaiversProcessorWriteTest extends TestCase
         ]);
         $this->validatorStub->method('validateAdd')->willReturn(ValidationResult::success());
         $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 1]);
-        $this->repoStub->method('signPlayerFromWaivers')->willReturn(false);
+        $this->repoStub->method('signPlayerFromWaivers')->willReturn(WaiverSignOutcome::DatabaseError);
 
         $result = $this->processor->processAdd(1, 'Test Team', 5, 5, 3000);
 
         self::assertFalse($result['success']);
         self::assertStringContainsString('something went wrong', $result['error'] ?? '');
+        self::assertStringContainsString('#site-bugs-and-to-do', $result['error'] ?? '');
+    }
+
+    public function testProcessAddShowsNotAvailableWhenSignMatchesNoRow(): void
+    {
+        $this->repoStub->method('isPlayerSignable')->willReturn(true);
+        $this->playerLookupRepoStub->method('getPlayerByID')->willReturn([
+            'name' => 'Test Player', 'pid' => 1, 'salary_yr1' => 0, 'exp' => 5,
+        ]);
+        $this->validatorStub->method('validateAdd')->willReturn(ValidationResult::success());
+        $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 1]);
+        $this->repoStub->method('signPlayerFromWaivers')->willReturn(WaiverSignOutcome::NotEligible);
+
+        $result = $this->processor->processAdd(1, 'Test Team', 5, 5, 3000);
+
+        self::assertFalse($result['success']);
+        self::assertSame('That player is not available to sign.', $result['error'] ?? '');
+        self::assertArrayNotHasKey('notification', $result);
     }
 
     public function testProcessAddReturnsSuccessWhenAllValid(): void
@@ -328,7 +347,7 @@ class WaiversProcessorWriteTest extends TestCase
         ]);
         $this->validatorStub->method('validateAdd')->willReturn(ValidationResult::success());
         $this->teamIdentityRepoStub->method('getTeamByName')->willReturn(['team_name' => 'Test Team', 'teamid' => 1]);
-        $this->repoStub->method('signPlayerFromWaivers')->willReturn(true);
+        $this->repoStub->method('signPlayerFromWaivers')->willReturn(WaiverSignOutcome::Signed);
 
         $result = $this->processor->processAdd(1, 'Test Team', 5, 5, 3000);
 

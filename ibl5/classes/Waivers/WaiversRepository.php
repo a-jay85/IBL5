@@ -110,7 +110,7 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
      * @param WaiverTeamRow $team
      * @param WaiverContractData $contractData
      */
-    public function signPlayerFromWaivers(int $playerID, array $team, array $contractData, Season $season): bool
+    public function signPlayerFromWaivers(int $playerID, array $team, array $contractData, Season $season): WaiverSignOutcome
     {
         $teamid = $team['teamid'];
 
@@ -133,10 +133,10 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
                 $affectedRows = $this->execute($query, 'ii', $teamid, $playerID);
             }
 
-            return $affectedRows > 0;
+            return $affectedRows > 0 ? WaiverSignOutcome::Signed : WaiverSignOutcome::NotEligible;
         } catch (\RuntimeException $e) {
             $this->channelLogger->error('Failed to sign player from waivers', ['error' => $e->getMessage()]);
-            return false;
+            return WaiverSignOutcome::DatabaseError;
         }
     }
 

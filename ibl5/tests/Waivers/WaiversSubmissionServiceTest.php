@@ -14,6 +14,7 @@ use Repositories\Contracts\PlayerLookupRepositoryInterface;
 use Topics\News\NewsRepository;
 use Validation\ValidationResult;
 use Waivers\WaiversProcessor;
+use Waivers\WaiverSignOutcome;
 use Waivers\Contracts\WaiversRepositoryInterface;
 use Waivers\Contracts\WaiversValidatorInterface;
 use Waivers\WaiversSubmissionService;
@@ -885,8 +886,16 @@ class WaiversSubmissionServiceTest extends TestCase
 
             return $writes;
         };
+        $sign = static function () use (&$events, $writes, $writeError): WaiverSignOutcome {
+            $events[] = 'write';
+            if ($writeError !== null) {
+                throw $writeError;
+            }
+
+            return $writes ? WaiverSignOutcome::Signed : WaiverSignOutcome::DatabaseError;
+        };
         $repository = self::createStub(WaiversRepositoryInterface::class);
-        $repository->method('signPlayerFromWaivers')->willReturnCallback($write);
+        $repository->method('signPlayerFromWaivers')->willReturnCallback($sign);
         $repository->method('dropPlayerToWaivers')->willReturnCallback($write);
         $repository->method('isPlayerDroppableByTeam')->willReturn(true);
         $repository->method('isPlayerSignable')->willReturn(true);

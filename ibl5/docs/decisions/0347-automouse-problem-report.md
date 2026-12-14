@@ -1,6 +1,6 @@
 ---
 description: An automouse impl or judge session reports a broken environment or a broken task in a small versioned file; the runner alone decides whether that refunds the attempt, counts it, or holds the plan for the owner.
-last_verified: 2026-12-13
+last_verified: 2026-12-14
 ---
 
 # ADR-0347: A problem-report channel for automouse impl and judge runs
@@ -64,3 +64,13 @@ The session writes a report file and stops. `bin/automouse/run` classifies it an
 - `bin/test-automouse-env-breaker`
 - `ibl5/docs/decisions/0221-runner-opus-judge-for-manual-rows.md`
 - `ibl5/docs/decisions/0299-automouse-skip-fixer.md`
+
+## Addendum 2026-12-14: bounded refunds for a pre-fire check that could not run
+
+`bin/lib/prefire-verify` exits 5 when a check could not run. Two sources produce it. A matrix row exits 124, 126 or 127. A mutation run has failing rows that are all UNDECIDED, or that failed on clean code with exit 126 or 127.
+
+`bin/post-plan-now` maps gate exits 3 and 5 to exit 10. For exit 5 it also prints a `PREFIRE-COULD-NOT-RUN` line.
+
+Automouse refunds a marked exit 10 up to `PREFIRE_REFUND_LIMIT=2` times per plan and counts the grants in `queue/<plan>.prefire-refunds`. It defers the plan for the rest of the run and claims the next one. After the second refund, the runner counts the attempt, so `MAX_ATTEMPTS` can retire the plan. An exit 10 with no marker still refunds the attempt and stops the run.
+
+These stay exit 9: a red matrix row, a red test harness, a 127 hidden by a pipeline, a curl to a stopped stack, and a row that reads a `/tmp` file no row wrote. Their exit codes look the same as a real regression.

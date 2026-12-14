@@ -633,6 +633,7 @@ Act on each exit code:
   section to the skip report. Its body is exactly the output of this command, unchanged:
   `source "$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/plan-mutation-defect.sh" && pmd_failed_rows "$(git rev-parse --path-format=absolute --git-dir)/automouse-exec-mutations.out"`.
   Write no other line under that heading. When the command prints nothing, leave the section out.
+- Exit `5` (prefire-verify exit 5, a check could not run): handle it exactly like exit `1` from the stage it names. Fix what the tree can fix, such as a test file missing `chmod +x` or a row command missing from PATH under automouse. An UNDECIDED exec-mutations or local-mutations row follows the exit `1` UNDECIDED rerun-then-`prefire_deferred` text. Never edit a row's check command or delete a row to get green.
 - `3`: a prerequisite is missing (docker, the DB container, vendor). Apply the
   fix the message names once and rerun that stage. If it is still `3`, go to Step 7 and
   add `"prefire_deferred": ["<stage>: <message>"]` to the handoff. The fire point

@@ -26,9 +26,9 @@
 #                               #   (skips inside a headless/automouse run, which owns
 #                               #   post-plan itself, unless IBL5_BURNDOWN_LOOP=1 is set
 #                               #   by bin/burndown-loop). post-plan ALWAYS opens the
-#                               #   PR; whether auto-merge ARMS is decided later, at
-#                               #   /post-plan Phase 6.5 (a plan's `auto_merge: false`
-#                               #   holds the merge — it no longer holds post-plan).
+#                               #   PR; whether auto-merge ARMS is decided later by the
+#                               #   slim review seat (ADR-0328). A plan's
+#                               #   `auto_merge: false` holds neither post-plan nor the merge.
 #   bin/post-plan-now --foreground   # run the engine in THIS shell instead of
 #                               #   detaching via launchd; exits with post-plan's own
 #                               #   status. For a supervising caller (bin/automouse/run)

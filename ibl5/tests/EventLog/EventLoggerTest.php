@@ -178,14 +178,26 @@ final class EventLoggerTest extends TestCase
 
     public function testFlushPassesNormalizedStatusToInsert(): void
     {
-        // Under CLI http_response_code() is false, which normalizes to null.
+        // http_response_code() is process-global, and earlier tests in the
+        // suite set it, so inject the reader. false (no response) -> null.
         $repo = $this->createMock(EventLogRepository::class);
         $repo->expects($this->once())
              ->method('insert')
              ->with(self::anything(), null, null);
 
         EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
-        EventLogger::flush($repo);
+        EventLogger::flush($repo, null, null, static fn (): bool => false);
+    }
+
+    public function testFlushPassesReadStatusCodeToInsert(): void
+    {
+        $repo = $this->createMock(EventLogRepository::class);
+        $repo->expects($this->once())
+             ->method('insert')
+             ->with(self::anything(), 302, null);
+
+        EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
+        EventLogger::flush($repo, null, null, static fn (): int => 302);
     }
 
     public function testThrowingRepositoryLogsExactlyOnePerfWarning(): void

@@ -77,11 +77,13 @@ final class EventLogger
      * finally so a second invocation is always a no-op.
      *
      * @param callable|null $finishRequest Defaults to litespeed_finish_request() when it exists.
+     * @param (callable(): (int|bool))|null $readStatus Defaults to http_response_code().
      */
     public static function flush(
         ?EventLogRepository $repo = null,
         ?callable $finishRequest = null,
-        ?\Psr\Log\LoggerInterface $logger = null
+        ?\Psr\Log\LoggerInterface $logger = null,
+        ?callable $readStatus = null
     ): void {
         $event = self::$pendingEvent;
         if ($event === null) {
@@ -90,7 +92,9 @@ final class EventLogger
 
         try {
             // Read the status before finishing the response.
-            $status = self::normalizeStatus(http_response_code());
+            $status = self::normalizeStatus(
+                $readStatus !== null ? $readStatus() : http_response_code()
+            );
 
             $finish = $finishRequest
                 ?? (function_exists('litespeed_finish_request') ? 'litespeed_finish_request' : null);

@@ -19,7 +19,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HARNESS_ROOT))
 sys.path.insert(0, HARNESS_ROOT)
 
 import runner
-from harness import review_done
+from harness import fidelity, review_done
 from harness.adapters import ghad
 
 PRF_LIB = os.path.join(REPO_ROOT, "bin", "lib", "post-review-findings.sh")
@@ -33,6 +33,8 @@ F1 = "c" * 40
 F2 = "d" * 40
 H1 = "a" * 40
 SLIM_CLEAR = {"held": False, "important": 0, "degraded": False, "why": ""}
+# Captured from `marker_verdict(...)["why"]` for one unanchored finding (PR #4792 sticky).
+UNANCH1 = "1 important /pr-review finding(s) not on a diff line"
 
 
 def _comment(tree, imp=0, unanch=0, deg=False, assoc="OWNER"):
@@ -338,13 +340,18 @@ class FakeGh(ghad.RecordingGh):
     """Replay gh with a review-done reader and an armed flag that follows actions."""
 
     def __init__(self, out_dir, *, armed=False, comments=None, current_tree=T1,
-                 head_tree=None, sticky="sticky", raises=None):
+                 head_tree=None, sticky="sticky", raises=None, current_fp=None,
+                 sticky_on_reread=None, sticky_write_raises=None):
         super().__init__(str(out_dir), {"auto_merge_armed": armed})
         self._comments = comments or []
         self._current = current_tree
         self._head_tree = head_tree
         self._sticky = sticky
         self._raises = raises
+        self._current_fp = current_fp
+        self._sticky_on_reread = sticky_on_reread
+        self._sticky_write_raises = sticky_write_raises
+        self.sticky_writes: list[str] = []
 
     def pr_auto_merge_armed(self, pr):
         state = bool(self.fixture.get("auto_merge_armed"))
@@ -356,7 +363,19 @@ class FakeGh(ghad.RecordingGh):
         return state
 
     def pr_arm_sticky_body(self, pr):
+        if self._sticky_on_reread is not None and \
+                "pr_merge_auto" in [a.get("action") for a in self.actions()]:
+            return self._sticky_on_reread
         return self._sticky
+
+    def pr_sticky_verdict(self, pr, body):
+        if self._sticky_write_raises:
+            raise self._sticky_write_raises
+        parent = getattr(super(), "pr_sticky_verdict", None)
+        if callable(parent):
+            parent(pr, body)
+        self.sticky_writes.append(body)
+        self._sticky = body
 
     def post_review_done_marker(self, pr, body):
         # Live gh posts as the owner's account, so a later read sees a trusted marker.
@@ -368,7 +387,8 @@ class FakeGh(ghad.RecordingGh):
             raise self._raises
         return {"current_tree": self._current,
                 "head_tree": self._head_tree or self._current,
-                "comments": list(self._comments)}
+                "comments": list(self._comments),
+                "current_fp": self._current_fp}
 
 
 @pytest.fixture
@@ -379,6 +399,27 @@ def held(monkeypatch):
                         lambda gh, pr, log, reason, body=None: calls.append(reason))
     monkeypatch.setattr(runner, "_slim_hold", lambda *a, **k: False)
     return calls
+
+
+def _held_sticky(*reasons, verdict="READY"):
+    banner = "**READY** - plan matches · auto-merge " + ("held" if reasons else "armed")
+    lines = [banner]
+    if reasons:
+        lines += ["", fidelity.ARM_HELD_MARKER] + [f"Auto-merge held: {r}" for r in reasons]
+    lines += ["", verdict, fidelity.STICKY_MARKER]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.fixture
+def live_sticky(monkeypatch):
+    """Real `_mark_sticky_held` and sticky reads; only the slim hold read is stubbed."""
+    monkeypatch.setattr(runner, "_slim_hold", lambda *a, **k: False)
+
+
+def _settle_live(gh, *, rc=0, prior=False, head=H1):
+    logs: list[str] = []
+    line = runner._review_done_settle(gh, 7, rc=rc, head=head, prior=prior, log=logs.append)
+    return line, logs
 
 
 def _acts(gh):
@@ -830,3 +871,32 @@ def test_gate_state_passes_current_fp():
 def test_gate_state_missing_fp_is_tree_only():
     gh = _InputsGh(current_tree="a" * 40, comments=_owner_marker("b" * 40, F1))
     assert review_done.gate_state(gh, 7, lambda m: None)["state"] == "wait"
+
+
+# -- a clean review clears a stale unanchored hold (backlog#2440) ------------------
+
+
+def _m(unanch=0, tree=T1, imp=1, deg=False, fp=None):
+    return {"tree": tree, "important": imp, "unanchored": unanch, "degraded": deg, "fp": fp}
+
+
+def test_unanchored_reason_literal_today():
+    assert review_done.marker_verdict(T1, [_m(unanch=1)])["why"] == UNANCH1
+
+
+def test_settle_mixed_held_lines_keep_hold(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1, "slim review degraded"),
+                comments=[_comment(T1, imp=0, unanch=0)])
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    assert "pr_merge_auto" not in _acts(gh)
+    assert gh.sticky_writes == []
+
+
+@pytest.mark.xfail(strict=True, reason="backlog#2440")
+def test_settle_clean_marker_clears_stale_unanchored_hold(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1),
+                comments=[_comment(T1, imp=2, unanch=1), _comment(T1, imp=0, unanch=0)])
+    line, _ = _settle_live(gh)
+    assert line == "ARMED", line
+    assert "pr_merge_auto" in _acts(gh)

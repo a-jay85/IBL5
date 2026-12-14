@@ -1886,6 +1886,7 @@ bd_sweep_cutoff() {
     local now="${BURNDOWN_NOW:-}" cut_epoch
     [ -n "$now" ] || now="$(date +%s)"
     [[ "$now" =~ ^[0-9]+$ ]] || bd_die 3 "BURNDOWN_NOW must be a Unix epoch integer, got: $now"
+    now=$((10#$now))
     cut_epoch=$((now - 86400))
     BD_SWEEP_CUTOFF="$(date -d "@$cut_epoch" +%Y-%m-%dT%H:%M:%S 2>/dev/null \
         || date -r "$cut_epoch" +%Y-%m-%dT%H:%M:%S 2>/dev/null)" || true

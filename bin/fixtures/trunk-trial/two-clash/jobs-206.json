@@ -1,0 +1,33 @@
+{
+  "total_count": 2,
+  "jobs": [
+    {
+      "name": "Tests and Analysis",
+      "conclusion": "failure",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Run exit 1",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "name": "Shell harness regression tests (leg 2)",
+      "conclusion": "failure",
+      "steps": [
+        {
+          "name": "Set up job",
+          "conclusion": "success"
+        },
+        {
+          "name": "Install zsh",
+          "conclusion": "failure"
+        }
+      ]
+    }
+  ]
+}

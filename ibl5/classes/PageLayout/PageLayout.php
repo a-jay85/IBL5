@@ -124,43 +124,8 @@ class PageLayout
 
         // Root-absolute path so it resolves independently of the conditional <base href> and module depth.
         echo "<link rel=\"icon\" href=\"/ibl5/favicon.ico\" type=\"image/x-icon\">\n";
-        // Google Fonts (inlined from includes/custom_files/custom_head.php)
-        echo self::renderFontPreconnectLinks();
-
-        // Font loading detection script
-        echo '<script>
-// Add fonts-loading class immediately
-document.documentElement.classList.add("fonts-loading");
-
-// Check if fonts are already cached
-if (document.fonts && document.fonts.check("1em Barlow")) {
-    document.documentElement.classList.remove("fonts-loading");
-    document.documentElement.classList.add("fonts-loaded");
-} else if (document.fonts) {
-    // Wait for fonts to load
-    Promise.all([
-        document.fonts.load("400 1em Barlow"),
-        document.fonts.load("600 1em Barlow Condensed")
-    ]).then(function() {
-        document.documentElement.classList.remove("fonts-loading");
-        document.documentElement.classList.add("fonts-loaded");
-    }).catch(function() {
-        // Fallback: show content anyway if fonts fail
-        document.documentElement.classList.remove("fonts-loading");
-        document.documentElement.classList.add("fonts-loaded");
-    });
-
-    // Safety timeout - show content after 1 second max
-    setTimeout(function() {
-        document.documentElement.classList.remove("fonts-loading");
-        document.documentElement.classList.add("fonts-loaded");
-    }, 1000);
-} else {
-    // Fallback for browsers without Font Loading API
-    document.documentElement.classList.remove("fonts-loading");
-    document.documentElement.classList.add("fonts-loaded");
-}
-</script>';
+        // Self-hosted font preloads; the @font-face rules are in design/fonts.css
+        echo self::renderFontPreloadLinks();
 
         // CSS stylesheet — loaded once (fixes duplicate CSS loading bug)
         echo self::renderStylesheetLink($ThemeSel);
@@ -284,17 +249,32 @@ if (document.fonts && document.fonts.check("1em Barlow")) {
     {
         $cssPath = "themes/$themeSel/style/style.css";
         $cssVersion = file_exists($cssPath) ? filemtime($cssPath) : '';
-        // FOUT-prevention invariant: this tag must remain render-blocking.
-        // The .fonts-loading { visibility: hidden } rule lives in design/base.css (compiled here).
-        // Making it async, lazy, or rel="preload" will silently reintroduce FOUT — no test catches it.
+        // Keep this a plain render-blocking <link>; async or preload loading shows unstyled content first.
         return "<LINK REL=\"StyleSheet\" HREF=\"{$cssPath}?v={$cssVersion}\" TYPE=\"text/css\">\n";
     }
 
-    public static function renderFontPreconnectLinks(): string
+    /**
+     * Preload tags for the seven font files almost every page paints with, so they arrive
+     * with the stylesheet. Each href must equal a url() in design/fonts.css, and carry no
+     * ?v= query, or the browser downloads the font twice.
+     */
+    public static function renderFontPreloadLinks(): string
     {
-        return '<link rel="preconnect" href="https://fonts.googleapis.com">'
-            . '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-            . '<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600;700&display=block" rel="stylesheet">';
+        $fontFiles = [
+            'barlow-400-basic',
+            'barlow-500-basic',
+            'barlow-600-basic',
+            'barlow-700-basic',
+            'barlow-condensed-500-basic',
+            'barlow-condensed-600-basic',
+            'barlow-condensed-700-basic',
+        ];
+        $html = '';
+        foreach ($fontFiles as $fontFile) {
+            $html .= "<link rel=\"preload\" href=\"/ibl5/themes/IBL/fonts/{$fontFile}.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>";
+        }
+
+        return $html;
     }
 
     /**

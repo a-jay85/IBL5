@@ -12,6 +12,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export IBL5_MANUAL_HTML_FIXTURES="${IBL5_MANUAL_HTML_FIXTURES:-$(cd "$SCRIPT_DIR/.." && pwd)/tools/postplan-harness/tests/fixtures/manual_html}"
 TRIAGE="$SCRIPT_DIR/pr-triage"
 h_tmp TMP
 export HOME="$TMP/home"
@@ -81,6 +82,8 @@ case "$1 $2" in
       *check-runs/*/annotations*) id="$(printf '%s' "$*" | sed -E 's#.*/check-runs/([0-9]+)/annotations.*#\1#')"
                        if [ -f "$FIX/annotations-$id.rc" ]; then exit "$(cat "$FIX/annotations-$id.rc")"; fi
                        if [ -f "$FIX/annotations-$id.json" ]; then cat "$FIX/annotations-$id.json"; else echo '[]'; fi ;;
+      *check-runs*page=2*) sha="$(printf '%s' "$*" | sed -E 's#.*/commits/([0-9a-f]+)/check-runs.*#\1#')"
+                       if [ -f "$FIX/checks2-$sha.json" ]; then cat "$FIX/checks2-$sha.json"; else echo '{"check_runs":[]}'; fi ;;
       *check-runs*)    sha="$(printf '%s' "$*" | sed -E 's#.*/commits/([0-9a-f]+)/check-runs.*#\1#')"
                        if [ -f "$FIX/checks-$sha.json" ]; then cat "$FIX/checks-$sha.json"; else echo '{"check_runs":[]}'; fi ;;
       *git/commits/*)  sha="$(printf '%s' "$*" | sed -E 's#.*/git/commits/([0-9a-f]+).*#\1#')"
@@ -94,6 +97,8 @@ case "$1 $2" in
                        # --paginate --slurp shape: an array of REST pages.
                        if [ -f "$FIX/rest-files-$n.json" ]; then cat "$FIX/rest-files-$n.json"
                        else echo '[[{"filename":"ibl5/classes/Trade/TradeService.php","status":"modified"}]]'; fi ;;
+      *pulls/*/commits*) n="$(printf '%s' "$*" | sed -E 's#.*/pulls/([0-9]+)/commits.*#\1#')"
+                       if [ -f "$FIX/pr-commits-$n.json" ]; then cat "$FIX/pr-commits-$n.json"; else echo 'gh: HTTP 502' >&2; exit 1; fi ;;
       "api user")      if [ -f "$FIX/viewer.json" ]; then cat "$FIX/viewer.json"; else echo '{"login":"fixture-me"}'; fi ;;
       *issues/*/comments*) n="$(printf '%s' "$*" | sed -E 's#.*/issues/([0-9]+)/comments.*#\1#')"
                        if [ -f "$FIX/comments-rc-$n" ]; then echo 'gh: HTTP 502' >&2; exit "$(cat "$FIX/comments-rc-$n")"; fi
@@ -113,7 +118,7 @@ chmod +x "$TMP/stubs/gh"
 printf '%s\n' '#!/usr/bin/env bash' \
     'case "$1" in' \
     '  needs) exit "${OV_NEEDS_RC:-0}" ;;' \
-    '  state) echo "${OV_STATE:-works}"; [ "${OV_STATE:-works}" = works ] ;;' \
+    '  state) printf "%s\n" "$*" >> "${OV_ARGS_LOG:-/dev/null}"; if printf "%s\n" "$@" | grep -qx -- --json; then printf "{\"state\": \"%s\", \"verdict\": null, \"head\": null, \"saw\": null}\n" "${OV_STATE:-works}"; else echo "${OV_STATE:-works}"; fi; [ "${OV_STATE:-works}" = works ] ;;' \
     'esac' > "$TMP/stubs/outcome-verdict"
 chmod +x "$TMP/stubs/outcome-verdict"
 
@@ -167,6 +172,7 @@ DANGER_SELF_GOV='**Merge danger:** Door: two-way · Blast radius: localized · S
 MT_CLEAR=$'## Manual Testing\nNo manual testing needed (covered by automated tests).'
 BODY_CLEAR="$(printf '## Summary\nx\n\n%s\n\n%s' "$MT_CLEAR" "$DANGER_TWO_WAY")"
 BODY_HELD="$(printf '## Summary\nx\n\n## Manual Testing\n- [ ] click the button')"
+BODY_TICKED="$(printf '## Summary\nx\n\n## Manual Testing\n- [x] **Row 1** — run bin/test-foo\n\n%s' "$DANGER_TWO_WAY")"
 BODY_UNCLEARED="$(printf '## Summary\nx\n\n%s' "$DANGER_TWO_WAY")"
 
 # run_triage <fixdir> [--arm]  — sets OUT (merged stdout+stderr) and ST (exit status)
@@ -174,7 +180,8 @@ run_triage() {
     local fix="$1"; shift
     ST=0
     OUT="$(cd "$TMP/repo" && FIX="$fix" GH_CMD="$TMP/stubs/gh" GH_API_CMD="$TMP/stubs/gh api" \
-        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" OUTCOME_VERDICT_BIN="$TMP/stubs/outcome-verdict" \
+        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" OUTCOME_VERDICT_BIN="${OV_BIN-$TMP/stubs/outcome-verdict}" \
+        OV_NEEDS_RC="${OV_NEEDS_RC:-0}" OV_ARGS_LOG="${OV_ARGS_LOG:-}" \
         OV_STATE="${OV_STATE:-works}" PATH="$TMP/stubs:$PATH" "$TRIAGE" "$@" 2>&1)" || ST=$?
 }
 
@@ -199,14 +206,14 @@ protection_json() {
 }
 PROT_REQ=("Tests and Analysis" "E2E Tests" "human-signoff" "All checks settled")
 
-# status_json <state> [context] [total_count] — one combined-status payload in GitHub's
+# status_json <state> [context] [total_count] [description] — one combined-status payload in GitHub's
 # real shape (fields as captured 2026-10-24 from PR #3496's head; repository/creator
 # blocks elided). A status carries created_at/updated_at, never completed_at.
 status_json() {
     local state="$1" ctx="${2:-All checks settled}" total="${3:-1}"
-    jq -n --arg state "$state" --arg ctx "$ctx" --argjson total "$total" '
+    jq -n --arg state "$state" --arg ctx "$ctx" --argjson total "$total" --arg desc "${4:-fixture}" '
       {sha: "fixture", state: $state, total_count: $total,
-       statuses: [{context: $ctx, state: $state, description: "fixture", id: 1,
+       statuses: [{context: $ctx, state: $state, description: $desc, id: 1,
                    target_url: "https://github.com/a-jay85/IBL5-test/actions/runs/77",
                    created_at: "2026-10-25T02:02:43Z", updated_at: "2026-10-25T02:02:43Z"}]}'
 }
@@ -317,6 +324,16 @@ assert_match  "C9 action=human review"    "human review"      "$(row_action "$OU
 assert_absent "C9 no pr merge"            "pr merge"          "$(cat "$FIX/calls.log" 2>/dev/null)"
 assert_absent "C9 no update-branch"       "update-branch"     "$(cat "$FIX/calls.log" 2>/dev/null)"
 assert_status "C9 exit 0"                 0                   "$ST"
+
+# --- C9t: all-ticked Manual Testing, no sentinel, buckets like the sentinel body (backlog#2332) ---
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 91).json"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 92).json"
+{ pr_json 91 BEHIND "$BODY_CLEAR"; pr_json 92 BEHIND "$BODY_TICKED"; } | jq -s . > "$FIX/prs.json"
+run_triage "$FIX"
+assert_match  "C9t ticked body same bucket as sentinel body" "^$(row_bucket "$OUT" 91)$" "$(row_bucket "$OUT" 92)"
+assert_absent "C9t ticked body not HELD"   "^HELD$"   "$(row_bucket "$OUT" 92)"
+assert_status "C9t exit 0"                 0          "$ST"
 
 # --- C10: BEHIND + no Manual Testing section is UNCLEARED ---
 FIX="$(mktemp -d -p "$TMP")"
@@ -488,13 +505,28 @@ OUT="$(hp_check_reasons <<< "$(checks_json success success failure)")"
 assert_status "H10 sign-off-only failure -> nothing" 0 "${#OUT}"
 
 H_GREEN="$(checks_json success success success)"
-OUT="$(hp_live_reasons DIRTY HELD "golden-changed ui-awaiting-signoff" "$H_GREEN")"
+OUT="$(hp_live_reasons DIRTY HELD "golden-changed ui-awaiting-signoff" "$H_GREEN" "manual-testing rows unticked")"
 assert_match  "H11 DIRTY reason"                     '^merge conflict \(DIRTY\)$'          "$OUT"
-assert_match  "H11 manual-testing reason"            '^manual-testing rows unresolved$'    "$OUT"
+assert_match  "H11 manual-testing reason"            '^manual-testing rows unticked$'      "$OUT"
+assert_absent "H11 old catch-all reason gone"        'rows unresolved'                     "$OUT"
 assert_match  "H11 HOLDS token golden-changed"       '^golden-changed$'                    "$OUT"
 assert_match  "H11 HOLDS token ui-awaiting-signoff" '^ui-awaiting-signoff$'            "$OUT"
+OUT="$(hp_live_reasons CLEAN HELD - "$H_GREEN")"
+assert_match  "H11 4-arg HELD -> generic line"       '^manual-testing held$'               "$OUT"
 OUT="$(hp_live_reasons CLEAN CLEARED - "$H_GREEN")"
 assert_status "H11 clean PR -> nothing"              0 "${#OUT}"
+# shellcheck source=bin/lib/pr-armable.sh
+source "$SCRIPT_DIR/lib/pr-armable.sh"
+OUT="$(pr_manual_testing_hold_reason "$(printf '## Manual Testing\n- [ ] click the button\n')")"
+assert_match  "H-MT1 unchecked box -> rows unticked"   '^manual-testing rows unticked$' "$OUT"
+OUT="$(pr_manual_testing_hold_reason "$(printf '## Manual Testing\nRan it locally.\n')")"
+assert_match  "H-MT2 prose, no sentinel -> no rows"    '^manual-testing section has no sentinel and no ticked rows$' "$OUT"
+OUT="$(pr_manual_testing_hold_reason "$(printf '## Manual Testing\nNo manual testing needed - covered by e2e tests.\n')" "bin/foo.sh")"
+assert_match  "H-MT3 e2e sentinel, no spec -> tail"    '^manual-testing sentinel names a test type the diff lacks$' "$OUT"
+OUT="$(pr_manual_testing_hold_reason "$(printf '## Manual Testing\n- [x] **Row 1** — run bin/test-foo\n')")"
+assert_status "H-MT4 all ticked -> no reason"          0 "${#OUT}"
+OUT="$(pr_manual_testing_hold_reason "$(printf '## Summary\nx\n')")"
+assert_status "H-MT5 no section (UNKNOWN) -> no reason" 0 "${#OUT}"
 
 OUT="$(printf 'a\n\nb\na\n' | hp_dedupe | tr '\n' ',')"
 assert_status "H12 dedupe keeps order, drops repeats" 0 "$([ "$OUT" = "a,b," ] && echo 0 || echo 1)"
@@ -1371,6 +1403,19 @@ printf '%s\n' '[{"message":"This PR changes the UI (ui-vr) and must be manually 
 run_triage "$FIX" --card 377
 assert_match  "KU7 newest run still running prints none" '^ui-verdict: none$' "$OUT"
 
+# K1b: GitHub pages check runs by 100; a failure on page 2 still counts
+k_fixture 317
+jq -nc '{total_count: 2, check_runs: [{id: 1, name: "Tests and Analysis", status: "completed", conclusion: "success"}]}' \
+    > "$FIX/checks-$(printf '%040d' 317).json"
+jq -nc '{total_count: 2, check_runs: [{id: 2, name: "E2E Tests", status: "completed", conclusion: "failure"}]}' \
+    > "$FIX/checks2-$(printf '%040d' 317).json"
+run_triage "$FIX" --card 317
+assert_match  "K1b page 2 counted"           '^ci: pass=1 fail=1 pending=0 real-failures: E2E Tests \|' "$OUT"
+# A page 2 that adds nothing leaves the read short, so the card says unknown.
+rm "$FIX/checks2-$(printf '%040d' 317).json"
+run_triage "$FIX" --card 317
+assert_match  "K1b short read is unknown"    '^ci: unknown \(fetch failed\)$' "$OUT"
+
 # K2: sticky banner prints with the reviewed tree
 k_fixture 302
 k_sticky 302 "**Reviewed tree:** $KTREE_HEAD"
@@ -1381,6 +1426,7 @@ assert_absent "K2 no CURRENT or STALE word"   'CURRENT|STALE' "$(grep '^verdict:
 # K3: sticky reviewed an older tree -> names that tree
 k_fixture 303
 k_sticky 303 "**Reviewed tree:** $KTREE_OLD"
+printf '[]' > "$FIX/pr-commits-303.json"
 run_triage "$FIX" --card 303
 assert_match  "K3 verdict names reviewed tree" '^verdict: .* \(reviewed tree bbbbbbb\)$' "$OUT"
 
@@ -1393,6 +1439,7 @@ assert_match  "K3b re-review tree wins"      '\(reviewed tree aaaaaaa\)$' "$OUT"
 # K3c: sticky with no tree line prints unrecorded
 k_fixture 305
 k_sticky 305 "**Plan hash:** 1234"
+printf '[]' > "$FIX/pr-commits-305.json"
 run_triage "$FIX" --card 305
 assert_match  "K3c unrecorded tree"          '\(reviewed tree unrecorded\)$' "$OUT"
 
@@ -1408,6 +1455,52 @@ jq -n --arg o "**READY** — old · auto-merge armed
     > "$FIX/comments-306.json"
 run_triage "$FIX" --card 306
 assert_match  "K3d last trusted sticky wins" '^verdict: NOT READY — new · auto-merge held \(reviewed tree aaaaaaa\)$' "$OUT"
+
+# K3e: commits written after the verdict are counted. A rebased commit keeps its author
+# date, and a merge of master has two parents, so neither counts.
+k_fixture 341
+k_sticky 341 "**Reviewed tree:** $KTREE_OLD"
+jq '.[0].updated_at = "2026-11-03T01:00:00Z"' "$FIX/comments-341.json" > "$FIX/c.tmp" && mv "$FIX/c.tmp" "$FIX/comments-341.json"
+printf '%s' '[{"parents":[{}],"commit":{"author":{"date":"2026-11-02T00:00:00Z"},"committer":{"date":"2026-11-04T00:00:00Z"}}},
+ {"parents":[{},{}],"commit":{"author":{"date":"2026-11-05T00:00:00Z"}}}]' > "$FIX/pr-commits-341.json"
+run_triage "$FIX" --card 341
+assert_match  "K3e rebase and master merge are not newer" '\(reviewed tree bbbbbbb\)$' "$OUT"
+printf '%s' '[{"parents":[{}],"commit":{"author":{"date":"2026-11-04T00:00:00Z"}}}]' >> "$FIX/pr-commits-341.json"
+run_triage "$FIX" --card 341
+assert_match  "K3e newer commit is counted"  '\(reviewed tree bbbbbbb; 1 newer commits\)$' "$OUT"
+rm "$FIX/pr-commits-341.json"
+run_triage "$FIX" --card 341
+assert_match  "K3e unread commits print unknown" '^verdict: unknown' "$OUT"
+assert_status "K3e unread commits exit 1"    1 "$ST"
+
+# K3f: a later harness edit moves the sticky's updated_at. The count keeps the banner
+# time, so a commit written after the verdict and before the edit still counts.
+k_fixture 342
+k_sticky 342 "**Reviewed tree:** $KTREE_OLD"
+jq '.[0].updated_at = "2026-11-03T05:00:00Z"' "$FIX/comments-342.json" > "$FIX/c.tmp" && mv "$FIX/c.tmp" "$FIX/comments-342.json"
+printf '%s' '[{"parents":[{}],"commit":{"author":{"date":"2026-11-03T02:00:00Z"}}}]' > "$FIX/pr-commits-342.json"
+run_triage "$FIX" --card 342
+assert_match  "K3f sticky edit keeps the count" '\(reviewed tree bbbbbbb; 1 newer commits\)$' "$OUT"
+
+# K3g: the commit carrying the reviewed tree anchors the count. A commit written before
+# the verdict but listed after the reviewed commit was never reviewed, so it counts.
+k_fixture 343
+k_sticky 343 "**Reviewed tree:** $KTREE_OLD"
+jq -n --arg t "$KTREE_OLD" '[{parents:[{}],commit:{tree:{sha:"cccc"},author:{date:"2026-11-01T00:00:00Z"}}},
+  {parents:[{}],commit:{tree:{sha:$t},author:{date:"2026-11-02T00:00:00Z"}}},
+  {parents:[{},{}],commit:{tree:{sha:"dddd"},author:{date:"2026-11-02T06:00:00Z"}}},
+  {parents:[{}],commit:{tree:{sha:"eeee"},author:{date:"2026-11-02T12:00:00Z"}}}]' > "$FIX/pr-commits-343.json"
+run_triage "$FIX" --card 343
+assert_match  "K3g commit after the reviewed one counts" '\(reviewed tree bbbbbbb; 1 newer commits\)$' "$OUT"
+
+# K3h: no commit carries the reviewed tree and the banner has no time -> unknown
+k_fixture 344
+jq -n --arg b "**READY** · auto-merge armed
+**Reviewed tree:** $KTREE_OLD
+<!-- pr-ready-verdict -->" '[{author_association:"OWNER",body:$b}]' > "$FIX/comments-344.json"
+printf '[]' > "$FIX/pr-commits-344.json"
+run_triage "$FIX" --card 344
+assert_match  "K3h no anchor prints unknown" '^verdict: unknown' "$OUT"
 
 # K4: threads — resolved and outdated excluded; the open one is listed as path:line author: text
 k_fixture 307
@@ -1468,6 +1561,32 @@ run_triage "$FIX" --card 311 --held; assert_status "K8 --card + --held exits 2" 
 assert_match  "K8 mutual-exclusion message"  'cannot be combined' "$OUT"
 run_triage "$FIX" --arm --card 311;  assert_status "K8 --card + --arm exits 2"  2 "$ST"
 assert_absent "K8 never calls pr merge"      '^pr merge' "$(cat "$FIX/calls.log" 2>/dev/null)"
+
+# KO: --card prints the outcome verdict line (bin/outcome-verdict needs, then state --json)
+k_fixture 381
+OV_NEEDS_RC=3 run_triage "$FIX" --card 381
+assert_match  "card_outcome_exempt" '^outcome: exempt$' "$OUT"
+k_fixture 382
+OV_STATE=stale OV_ARGS_LOG="$FIX/ov-args.log" run_triage "$FIX" --card 382
+assert_match  "card_outcome_stale_full_head prints stale" '^outcome: stale$' "$OUT"
+assert_match  "card_outcome_stale_full_head passes the full SHA and --json" \
+    "^state --pr 382 --head $(printf '%040d' 382) --json\$" "$(cat "$FIX/ov-args.log" 2>/dev/null)"
+k_fixture 383
+OV_STATE=bogus run_triage "$FIX" --card 383
+assert_match  "card_outcome_garbled_json_unreadable" '^outcome: unreadable$' "$OUT"
+k_fixture 384
+OV_NEEDS_RC=1 run_triage "$FIX" --card 384
+assert_match  "card_outcome_needs_failed_unreadable" '^outcome: unreadable$' "$OUT"
+# An empty OUTCOME_VERDICT_BIN falls back to the real bin/outcome-verdict.
+# Goes red if pr-triage reads ${OUTCOME_VERDICT_BIN-...} (no colon), which keeps the empty value.
+k_fixture 385
+echo '[[{"filename":"bin/test-pr-triage"}]]' > "$FIX/rest-files-385.json"
+OV_BIN='' run_triage "$FIX" --card 385
+assert_match  "card_outcome_empty_bin_falls_back" '^outcome: exempt$' "$OUT"
+k_fixture 386
+echo 1 > "$FIX/rest-files-rc-386"
+run_triage "$FIX" --card 386
+assert_match  "card_outcome_files_fetch_fails_unreadable" '^outcome: unreadable$' "$OUT"
 
 # K9: fail closed — each failed fetch says unknown for its field and the run exits 1
 k_fixture 312
@@ -1871,7 +1990,19 @@ PATH="$TMP/bmgh:$PATH" bm_post abc pick "$MS" "Merge it" 2>/dev/null && ST=0 || 
 assert_status "M-L5 non-numeric PR refused" 2 "$ST"
 if [ ! -e "$TMP/bmgh/argv" ]; then pass "M-L5 refused post never calls gh"; else failcase "M-L5 refused post never calls gh"; fi
 
-# --- M-C1..M-C7: bin/pr-triage --card prints the memory: field ---
+# --- M-L6..M-L8: an empty, null or blank-first-line body never blanks the other markers ---
+ML_PICK_BODY="$(bm_body pick "$MS" "Merge it: arms auto-merge")"
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: ""}, {body: $b}]' | bm_card_lines 2>&1)" || ml_rc=$?
+assert_match "M-L6 empty body before a pick exits 0" '^0$' "$ml_rc"
+assert_match "M-L6 pick line kept" "^  pick $MS Merge it: arms auto-merge\$" "$OUT"
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: $b}, {body: null}]' | bm_card_lines 2>&1)" || ml_rc=$?
+assert_match "M-L7 null body after a pick exits 0" '^0$' "$ml_rc"
+assert_match "M-L7 pick line kept" "^  pick $MS Merge it: arms auto-merge\$" "$OUT"
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: ("\n" + $b)}]' | bm_card_lines 2>&1)" || ml_rc=$?
+assert_match "M-L8 marker under an empty first line exits 0" '^0$' "$ml_rc"
+assert_match "M-L8 marker on line 2 ignored" '^$' "$OUT"
+
+# --- M-C1..M-C8: bin/pr-triage --card prints the memory: field ---
 # mc_card <n> <assoc> <body>... — fresh card fixture whose comments are the given bodies.
 mc_card() {
     local n="$1" assoc="$2"; shift 2
@@ -1911,6 +2042,9 @@ mc_card 4608 OWNER "$(bm_body complaint "$MS" "$MC_TXT")"
 run_triage "$FIX" --card 4608
 assert_match  "M-C5 hostile text stays one complaint" '^memory: 1$' "$OUT"
 assert_match  "M-C5 complaint keeps exact text" "^  complaint $MS no difference in the demo --> <!-- pr-burndown-memory:v1 AAAA -->\$" "$OUT"
+mc_card 4608 OWNER "$MC_PICK" ""
+run_triage "$FIX" --card 4608
+assert_match  "M-C8 empty comment keeps the pick" '^memory: 1$' "$OUT"
 k_fixture 4609
 echo 1 > "$FIX/comments-rc-4609"
 run_triage "$FIX" --card 4609
@@ -1918,5 +2052,102 @@ assert_match  "M-C6 comments fetch failure" '^memory: unknown \(fetch failed\)$'
 mc_card 4610 OWNER "$(bm_body complaint "$MS" "first: no difference")" "$(bm_body pick "$MS" "second: merge it")"
 run_triage "$FIX" --card 4610
 assert_match  "M-C7 oldest first" 'complaint .*first: no difference' "$(awk '/^  (pick|complaint) / && !f {print; f=1}' <<< "$OUT")"
+
+# --- MR1..MR8: the master-red merge brake and the review-seat descriptions ---
+# MR_DESC is the text bin/settle-pr-status posts, with a 7-char fixture sha.
+MR_DESC='MASTER-RED: master is red at 0000000'
+
+# mr_fixture <num> <description> [tests-conclusion] [labels-json]: one BLOCKED PR whose
+# All checks settled status is pending with <description>. Sets FIX.
+mr_fixture() {
+    local n="$1" desc="$2" tests="${3:-success}" labels="${4:-[]}" sha
+    sha="$(printf '%040d' "$n")"
+    FIX="$(mktemp -d -p "$TMP")"
+    protection_json "${PROT_REQ[@]}" > "$FIX/protection.json"
+    checks_json "$tests" success success > "$FIX/checks-$sha.json"
+    status_json pending "All checks settled" 1 "$desc" > "$FIX/status-$sha.json"
+    pr_json "$n" BLOCKED "$BODY_CLEAR" | jq --argjson l "$labels" '.labels = $l' \
+        | jq -s . > "$FIX/prs.json"
+}
+
+# MR1: the brake's description -> MASTER-RED-HOLD, never arms.
+mr_fixture 90 "$MR_DESC"
+run_triage "$FIX" --arm
+assert_match  "MR1 bucket=MASTER-RED-HOLD"        '^MASTER-RED-HOLD$'             "$(row_bucket "$OUT" 90)"
+assert_match  "MR1 action waits for green master" '^wait for master to go green$' "$(row_action "$OUT" 90)"
+assert_absent "MR1 no re-run CI advice"           're-run CI'                     "$(row_action "$OUT" 90)"
+assert_absent "MR1 never arms"                    'pr merge'                      "$(cat "$FIX/calls.log")"
+assert_status "MR1 exit 0"                        0                               "$ST"
+
+# MR2: the same status on a hotfix-labeled PR stays BLOCKED-CHECK (a re-run re-settles it).
+mr_fixture 91 "$MR_DESC" success '[{"name":"hotfix"}]'
+run_triage "$FIX" --arm
+assert_match  "MR2 hotfix bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'     "$(row_bucket "$OUT" 91)"
+assert_match  "MR2 hotfix action"               '^fix / re-run CI$'   "$(row_action "$OUT" 91)"
+assert_absent "MR2 hotfix no brake bucket"      'MASTER-RED-HOLD'     "$OUT"
+
+# MR3: a real red check beside the brake status is still the thing to fix.
+mr_fixture 92 "$MR_DESC" failure
+run_triage "$FIX" --arm
+assert_match  "MR3 red Tests bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'   "$(row_bucket "$OUT" 92)"
+assert_match  "MR3 red Tests action"               '^fix / re-run CI$' "$(row_action "$OUT" 92)"
+
+# MR4: near-miss descriptions are not the brake.
+mr_fixture 93 'Not MASTER-RED: master is red'
+run_triage "$FIX" --arm
+assert_match  "MR4 prefix only at the start" '^BLOCKED-CHECK$' "$(row_bucket "$OUT" 93)"
+mr_fixture 94 'MASTER-RED pending'
+run_triage "$FIX" --arm
+assert_match  "MR4 prefix needs colon-space" '^BLOCKED-CHECK$' "$(row_bucket "$OUT" 94)"
+
+# MR5: REVIEW-WAIT: keeps the bucket and names the review seat in the action.
+mr_fixture 95 'REVIEW-WAIT: waiting on /pr-review'
+run_triage "$FIX" --arm
+assert_match  "MR5 bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'                      "$(row_bucket "$OUT" 95)"
+assert_match  "MR5 review-wait action"   '^wait for /pr-review \(REVIEW-WAIT\)$' "$(row_action "$OUT" 95)"
+assert_absent "MR5 no re-run CI advice"  're-run CI'                            "$(row_action "$OUT" 95)"
+
+# MR6: REVIEW-HOLD: asks for a human review.
+mr_fixture 96 'REVIEW-HOLD: important finding'
+run_triage "$FIX" --arm
+assert_match  "MR6 bucket=BLOCKED-CHECK" '^BLOCKED-CHECK$'               "$(row_bucket "$OUT" 96)"
+assert_match  "MR6 review-hold action"   '^human review \(REVIEW-HOLD\)$' "$(row_action "$OUT" 96)"
+
+# MR6b: the holds review_done.py emits are real holds and stay a human review.
+for desc in 'REVIEW-HOLD: 1 important /pr-review finding(s) not on a diff line' \
+            'REVIEW-HOLD: /pr-review degraded'; do
+    mr_fixture 98 "$desc"
+    run_triage "$FIX" --arm
+    assert_match  "MR6b real hold action: $desc" '^human review \(REVIEW-HOLD\)$' "$(row_action "$OUT" 98)"
+done
+
+# MR6c: a read failure needs a settle re-run, not a review. The reasons come from
+# bin/settle-pr-status, so a reworded or added one fails here.
+MR_READ_FAILS="$(grep -o 'review_hold "[^"]*"' "$SCRIPT_DIR/settle-pr-status" | cut -d'"' -f2)"
+assert_match  "MR6c five read failures in settle-pr-status" '^5$' "$(grep -c . <<< "$MR_READ_FAILS")"
+while IFS= read -r why; do
+    mr_fixture 99 "REVIEW-HOLD: $why"
+    run_triage "$FIX" --arm
+    assert_match  "MR6c bucket: $why" '^BLOCKED-CHECK$' "$(row_bucket "$OUT" 99)"
+    assert_match  "MR6c action: $why" '^re-run settle \(REVIEW-HOLD read failed\)$' "$(row_action "$OUT" 99)"
+    assert_absent "MR6c never arms: $why" 'pr merge' "$(cat "$FIX/calls.log")"
+done <<< "$MR_READ_FAILS"
+
+# MR7: hp_live_reasons names the brake and drops the aggregator from the pending list.
+MR_CR="$(jq -c '.check_runs += [{"name":"All checks settled","status":"in_progress","conclusion":null,"started_at":"2026-09-25T00:00:00Z"}]' <<< "$H_GREEN")"
+OUT="$(hp_live_reasons CLEAN CLEARED - "$MR_CR" "" "$MR_DESC")"
+assert_match  "MR7 brake reason"    '^merge brake: master is red \(lifts when master goes green\)$' "$OUT"
+assert_absent "MR7 no pending ACS"  'pending checks: All checks settled'                            "$OUT"
+OUT="$(hp_live_reasons CLEAN CLEARED - "$MR_CR")"
+assert_match  "MR7 no desc keeps pending ACS" '^pending checks: All checks settled$' "$OUT"
+
+# MR8: --held names the brake. All checks settled is a commit status only, so the
+# brake line has to come from the description bin/pr-triage passes down.
+mr_fixture 97 "$MR_DESC"
+held_pr 97 BLOCKED fixture-me false false | jq -s . > "$FIX/prs.json"
+echo '[]' > "$FIX/comments-97.json"
+run_triage "$FIX" --held
+assert_match  "MR8 --held names the brake" '^#97  .*merge brake: master is red \(lifts when master goes green\)' "$OUT"
+assert_status "MR8 exit 0"                 0                                                                  "$ST"
 
 h_done

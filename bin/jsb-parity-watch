@@ -851,6 +851,7 @@ PR_MASTER_FETCHED=0   # origin/master is fetched once per hold scan
 # FETCH_HEAD (other sessions share it in the main checkout) and fetches no tags. No
 # prompt and ssh batch mode keep a launchd run from hanging on a credential ask.
 pr_git_fetch() {
+    # dry-run-ok: pr_content_same calls this only after its dry_guard check passes
     GIT_TERMINAL_PROMPT=0 \
     GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4}" \
         git -C "$1" fetch --quiet --no-write-fetch-head --no-tags origin "$2" >/dev/null 2>&1 </dev/null

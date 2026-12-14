@@ -155,7 +155,7 @@ if [ "$MERGED" = 1 ]; then
             out+=("@@ $ts merged ${branch:-?}"$'\n'"  ✅ #$num $title"$'\n'"  $url")
         done <<< "$rows"
         LAST_GOOD=$now
-        start=$(( ${#out[@]} > $1 ? ${#out[@]} - $1 : 0 ))
+        start=$(( ${#out[@]} > 10#$1 ? ${#out[@]} - 10#$1 : 0 ))
         [ "${#out[@]}" -eq 0 ] || printf '%s\n' "${out[@]:start}"
         return 0
     }

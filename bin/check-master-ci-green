@@ -3,7 +3,7 @@
 # Verifies that all GitHub CI check-runs are green on a given SHA.
 # Used by bin/merge-master-to-prod to prevent shipping a red build.
 #
-# Exit codes: 0 = pass, 1 = CI failure, 2 = usage error.
+# Exit codes: 0 = pass, 1 = CI failure, 2 = usage, setup or GitHub API error.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -108,13 +108,16 @@ Trade-off: uses an "all-must-pass" model rather than a hardcoded check-name
 list. A new optional check that lands red will block. Use --skip-ci-check
 as the escape hatch, or SKIP_CHECKS for a named, logged exclusion.
 
-Check-runs are read page by page (100 per page, at most 10 pages; more exits
-2). Results are
+Check-runs are read page by page (100 per page, at most 30 pages; more exits
+2). GitHub returns runs from the 1000 newest check suites only. Past that the
+gate lists every suite and fetches the older suites' runs one suite at a time;
+more than 500 such suites, or a suite list shorter than its count, exits 2.
+Results are
 deduplicated by check name (most recent run wins), so re-runs of flaky
 checks are handled correctly.
 Verdict logic is shared with bin/check-pr-checks-green via bin/lib/ci-checks-green.sh.
 
-Exit codes: 0 = pass, 1 = CI failure, 2 = usage error.
+Exit codes: 0 = pass, 1 = CI failure, 2 = usage, setup or GitHub API error.
 EOF
 }
 
@@ -194,10 +197,14 @@ if [ -z "$REPO" ]; then
     exit 2
 fi
 
-CHECK_RUN_MAX_PAGES=10
+CHECK_RUN_MAX_PAGES=30
+SUITE_WINDOW=1000
+HIDDEN_SUITE_MAX=500
 # fetch_check_runs <sha>: every check-run on <sha>, pages merged into one
 # {"check_runs":[...]} object. Stops on a short page or once page*100 reaches
 # total_count; more than CHECK_RUN_MAX_PAGES pages fails (return 1).
+# GitHub returns runs only from the SUITE_WINDOW newest check suites;
+# fetch_hidden_suite_runs adds the runs of older suites.
 fetch_check_runs() {
     local sha="$1" page=1 body n total all=""
     while :; do
@@ -214,7 +221,55 @@ fetch_check_runs() {
         fi
         page=$((page + 1))
     done
-    jq -s '{check_runs: map(.check_runs[])}' <<< "$all"
+    local visible hidden
+    visible="$(jq -s '{check_runs: map(.check_runs[])}' <<< "$all")" || return 1
+    hidden="$(fetch_hidden_suite_runs "$sha" "$visible")" || return 1
+    jq -s '{check_runs: map(.check_runs[])}' <<< "$visible$hidden"
+}
+
+# fetch_hidden_suite_runs <sha> <visible-json>: when <sha> has more check
+# suites than SUITE_WINDOW, list every suite, take the ones no visible run
+# belongs to, and fetch their runs suite by suite. Prints {"check_runs":[...]}.
+# Returns 1 on an API error, a suite list shorter than its total_count, more
+# than HIDDEN_SUITE_MAX hidden suites, or a hidden suite with over 100 runs, so
+# a red check in an old suite is never dropped without an exit 2.
+fetch_hidden_suite_runs() {
+    local sha="$1" visible="$2" body s_total pages page=1 all="" listed vis ids count id runs=""
+    body="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$sha/check-suites?per_page=1\"" 2>/dev/null)" || return 1
+    s_total="$(jq '.total_count // 0' <<< "$body")" || return 1
+    if [ "$s_total" -le "$SUITE_WINDOW" ]; then
+        echo '{"check_runs":[]}'
+        return 0
+    fi
+    pages=$(( (s_total + 99) / 100 ))
+    while [ "$page" -le "$pages" ]; do
+        body="$(bash -c "$GH_API_CMD \"repos/$REPO/commits/$sha/check-suites?per_page=100&page=$page\"" 2>/dev/null)" || return 1
+        all="$all$body"
+        page=$((page + 1))
+    done
+    listed="$(jq -s '[.[].check_suites[]?.id] | unique | length' <<< "$all")" || return 1
+    if [ "$listed" -lt "$s_total" ]; then
+        echo "ERROR: GitHub listed $listed of $s_total check suites on ${sha:0:11}; runs in the missing suites cannot be judged" >&2
+        return 1
+    fi
+    vis="$(jq '[.check_runs[].check_suite.id?] | unique' <<< "$visible")" || return 1
+    ids="$(jq -rs --argjson vis "$vis" '[.[].check_suites[]? | select((.latest_check_runs_count // 1) > 0) | .id] | unique | map(select(IN($vis[]) | not)) | .[]' <<< "$all")" || return 1
+    count="$(grep -c . <<< "$ids" || true)"
+    if [ "$count" -gt "$HIDDEN_SUITE_MAX" ]; then
+        echo "ERROR: $count check suites on ${sha:0:11} sit outside GitHub's $SUITE_WINDOW-suite window (limit $HIDDEN_SUITE_MAX); refusing to judge a partial set" >&2
+        return 1
+    fi
+    while IFS= read -r id; do
+        [ -n "$id" ] || continue
+        body="$(bash -c "$GH_API_CMD \"repos/$REPO/check-suites/$id/check-runs?per_page=100\"" 2>/dev/null)" || return 1
+        if [ "$(jq '.total_count // 0' <<< "$body")" -gt 100 ]; then
+            echo "ERROR: hidden check suite $id on ${sha:0:11} has more than 100 runs" >&2
+            return 1
+        fi
+        runs="$runs$body"
+    done <<< "$ids"
+    echo "WARN: ${sha:0:11} has $s_total check suites, past GitHub's $SUITE_WINDOW-suite window; fetched the runs of $count older suite(s) directly." >&2
+    if [ -z "$runs" ]; then echo '{"check_runs":[]}'; else jq -s '{check_runs: map(.check_runs[])}' <<< "$runs"; fi
 }
 
 # fetch_gating_runs <workflow-id>: master push runs of one workflow, newest

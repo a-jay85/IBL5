@@ -10,7 +10,7 @@ last_verified: 2026-12-14
 
 > ## Core invariant — `/ship` ONLY delegates; it NEVER arms auto-merge itself.
 >
-> Arming is owned exclusively by `/post-plan` Phase 6.5, which runs the teeth a chat-context wrapper structurally cannot supply: the slim review seat (ADR-0328), Phase-5 verification (condition (4)), planned-test / planned-file completeness (condition (3)), CI-green-required, the merge-danger flag (condition (18), advisory), the UI floor (condition (8) `ui-review-floor`), and the independent `human-signoff` required GitHub check. A **reviewed-but-held PR** (open, a human merges it) is the **automatic** outcome whenever any Phase 6.5 condition holds — there is no token to request it. A routing bug **fails safe**: the worst case is a delayed ship, never an unreviewed merge.
+> Arming is owned exclusively by `/post-plan`. The harness arms only when the plan-file guard, the slim review seat (ADR-0328), the review verdict, the `/pr-review` done marker and the outcome guard all pass. After that, the required GitHub checks (`human-signoff` among them) decide the merge. The other Phase 6.5 conditions on the sticky, such as (3), (4), (7), (8) and (18), are advisory and do not stop the arm (`.claude/rules/auto-commit.md` § Merging). A **reviewed-but-held PR** (open, a human merges it) comes from those arm checks; there is no token to request it. A routing bug **fails safe**: the worst case is a delayed ship, never an unreviewed merge.
 
 (`/ship` previously carried merge-intent tokens and a routing step; both were removed per ADR-0067 — the held-PR outcome already emerges automatically when work is not arming-safe, and a flag the user never reaches for is dead weight. `/ship` now has a single behavior.)
 

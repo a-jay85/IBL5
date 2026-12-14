@@ -596,11 +596,13 @@ Act on each exit code:
   never weaken an assertion. Commit a checkpoint and rerun all six stages, because
   the fix changed the tree. A stage still at `1` never proceeds to Step 7. At the
   budget wall, take the Step 6.7 no-handoff STOP path.
-- `1` from `phases`: each `MISSING-PHASE: <n>` line names a plan phase whose cited files
-  the diff never touched. Do that phase's work now. Only when the phase really changes no
-  repo file (setup, a test run, files under `/tmp`), or its work already landed on master,
-  add one line to that phase's body in the plan: `**No diff:** <why>`. Never add it to a
-  phase that has work left, never move a phase to `## Out of Scope`, and never edit the
+- A `WARN phases (advisory` line from `phases`: each `MISSING-PHASE: <n>` line above it
+  names a plan phase whose cited files the diff never touched. The stage still returns
+  `0` and never blocks the fire. If that phase has work left, do it now. If the phase
+  really changes no repo file (setup, a test run, files under `/tmp`), or its work
+  already landed on master, add one line to that phase's body in the plan:
+  `**No diff:** <why>`. If the phase only reads or names a file and its work landed in
+  another file, leave it. Never add that line to a phase that has work left. Never move a phase to `## Out of Scope`, and never edit the
   Verification Matrix to clear this.
 - `1` from `exec-mutations`: each failing row prints a `NEXT-STEP row <id>` line. Follow it.
   NOT-APPLIED means the row's `match:` text is not in the file exactly once; edit only that

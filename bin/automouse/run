@@ -600,6 +600,7 @@ MAX_ATTEMPTS=3     # per-plan retry cap: impl tries until the handoff, which res
 JUDGE_MODEL=claude-opus-5-5   # runner-side Opus judge (ADR 0221); never derived from IMPL_MODEL or BASE_MODEL
 JUDGE_CAP_SECS=1800           # wall cap for one judge spawn
 ENV_REPORT_LIMIT=2            # env problem reports refunded per plan before they count as attempts (ADR-0347); counter in queue/<plan>.env-reports
+PREFIRE_REFUND_LIMIT=2        # post-plan-now exit 10 + PREFIRE-COULD-NOT-RUN refunds per plan before they count as attempts (ADR-0347 addendum); counter in queue/<plan>.prefire-refunds
 # Failure-report caps (ADR-0085): the `.failure` sidecar fed to an escalated
 # retry is at most this many lines AND this many bytes (whichever is smaller),
 # so a multi-hour transcript can never blow the retry's context window.
@@ -741,7 +742,7 @@ fi
 WATCHER_PID=""
 CURRENT_LOCK=""   # claim-lock dir held for the plan this runner is processing
 COST_LOCK_HELD=0  # set to 1 while append_cost_row holds the cost-report mutex
-CAP_DEFERRED=" "  # space-wrapped basenames cap-refunded, wt-new-failed, or long-plan-deferred this run; claim_next_plan skips them
+CAP_DEFERRED=" "  # space-wrapped basenames cap-refunded, wt-new-failed, prefire-could-not-run, or long-plan-deferred this run; claim_next_plan skips them
 WT_REFUSE_RETRIED=" "  # space-wrapped basenames whose worktree-refused impl resume was already retried this run
 WT_REFUSE_LOCK=""      # claim lock re-armed for a worktree-refusal retry and not yet re-claimed; released after the loop
 WT_REFUSE_RETRY_WT=""  # worktree path the retried resume prompt sends the agent back to; consumed once
@@ -1588,7 +1589,7 @@ dispose_plan_postplan_blocked() {
     mkdir -p "$NIGHTLY_DIR/skipped" "$NIGHTLY_DIR/reports"
     dispose_entry "$plan_name" skipped
     touch -h -- "$NIGHTLY_DIR/skipped/${plan_name}" 2>/dev/null || true
-    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" \
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" \
           "$HANDOFF_DIR/${plan_name}.json"
     reap_empty_worktree "$plan_slug"
     reports_dir="$NIGHTLY_DIR/reports"
@@ -1838,6 +1839,7 @@ dispose_plan_done() {
           "$QUEUE_DIR/${plan_name}.failure" \
           "$QUEUE_DIR/${plan_name}.cap-refunds" \
           "$QUEUE_DIR/${plan_name}.env-reports" \
+          "$QUEUE_DIR/${plan_name}.prefire-refunds" \
           "$QUEUE_DIR/${plan_name}.wt-fail" \
           "$QUEUE_DIR/${plan_name}.plan-defect" \
           "$HANDOFF_DIR/${plan_name}.json"
@@ -2080,6 +2082,12 @@ cap_refunds_granted() {
 record_cap_refund() {
     local file=$1 granted=$2
     echo $(( granted + 1 )) > "$file"
+}
+
+# True when post-plan-now printed PREFIRE-COULD-NOT-RUN in this attempt's slice of $LOG
+# (lines after $1, the PP_LOG_BEFORE line count). A marker from an earlier plan does not count.
+pp_log_has_prefire_marker() {
+    awk -v from="$1" 'NR > from && index($0, "PREFIRE-COULD-NOT-RUN") { found = 1 } END { exit !found }' "$LOG"
 }
 
 # --- Agent problem report (ADR-0347) ---
@@ -2606,7 +2614,7 @@ hold_plan_judge() {
     dispose_entry "$plan_name" skipped || true
     touch -h "$NIGHTLY_DIR/skipped/$plan_name" 2>/dev/null || true
     rm -f "$HANDOFF_DIR/${plan_name}.json"
-    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
+    rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
     # --if-empty keeps a worktree with committed work, so a requeue still resumes it.
     reap_empty_worktree "${plan_name%.md}"
     mkdir -p "$NIGHTLY_DIR/reports"
@@ -3028,6 +3036,7 @@ while true; do
     IMPL_REPORT_FILE="$QUEUE_DIR/${PLAN_NAME}.problem"   # impl agent problem report (ADR-0347); deleted before each attempt and after routing
     JUDGE_PROBLEM_FILE="$QUEUE_DIR/${PLAN_NAME}.judge-problem"   # judge agent problem report; deleted before each judge spawn and after routing
     ENV_REPORT_FILE="$QUEUE_DIR/${PLAN_NAME}.env-reports"   # env reports refunded to this plan (cap ENV_REPORT_LIMIT); lifecycle-tied to CAP_REFUND_FILE, NOT reset by refund_attempt
+    PREFIRE_REFUND_FILE="$QUEUE_DIR/${PLAN_NAME}.prefire-refunds"   # pre-fire could-not-run refunds granted (cap PREFIRE_REFUND_LIMIT); lifecycle-tied to CAP_REFUND_FILE, NOT reset by refund_attempt
     ATTEMPTS=0
     if [ -f "$ATTEMPT_FILE" ]; then
         ATTEMPTS=$(cat "$ATTEMPT_FILE")
@@ -3037,7 +3046,7 @@ while true; do
         mkdir -p "$NIGHTLY_DIR/skipped"
         dispose_entry "$PLAN_NAME" skipped
         touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
-        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
+        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
         reap_empty_worktree "${PLAN_NAME%.md}"
         REPORTS_DIR="$NIGHTLY_DIR/reports"
         mkdir -p "$REPORTS_DIR"
@@ -3070,7 +3079,7 @@ while true; do
         mkdir -p "$NIGHTLY_DIR/skipped"
         dispose_entry "$PLAN_NAME" skipped
         touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
-        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
+        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
         # reap-exempt: no attempt ran, so no worktree of ours exists. A worktree with
         # this slug belongs to a human, and wt-remove --if-empty cannot tell.
         REPORTS_DIR="$NIGHTLY_DIR/reports"
@@ -3269,7 +3278,7 @@ while true; do
                         echo "DIVERGED skip of $PLAN_NAME: queue lock held, so the plan stays queued and the attempt stays counted." >> "$LOG"
                     else
                         touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
-                        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"  # diverged skip: no attempt burned
+                        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"  # diverged skip: no attempt burned
                     fi
                     # reap-exempt: the diverged worktree holds work a human must resolve, so it stays.
                     note_skip "The worktree for $SLUG has merge conflicts or unsaved changes ($WT_VERDICT), so it was skipped. Fix $IMPL_WT, then requeue it."
@@ -3543,7 +3552,7 @@ while true; do
         # own failed attempts are replaced by the 1, never added to it.
         if [ -f "$HANDOFF_FILE" ]; then
             echo "Handoff file created — impl succeeded." >> "$LOG"
-            rm -f "$FAILURE_FILE" "$CAP_REFUND_FILE" "$ENV_REPORT_FILE"
+            rm -f "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$ENV_REPORT_FILE"
             echo 1 > "$ATTEMPT_FILE"
         elif ! plan_still_queued; then
             echo "Impl made a deliberate disposition (plan left queue/, e.g. already-merged → done/ or a stale-plan skip) — not an environmental failure, continuing." >> "$LOG"
@@ -3560,7 +3569,7 @@ while true; do
             touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
             write_problem_hold_report "$PLAN_NAME" "$IMPL_REPORT_FILE" impl "$(( ATTEMPTS + 1 ))"
             note_skip "${PLAN_NAME%.md} reported a broken task, so it was moved to skipped/ after one try and will not run again until you requeue it. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${PLAN_NAME%.md}.md"
-            rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
+            rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
             reap_empty_worktree "${PLAN_NAME%.md}"
         elif [ "$IMPL_REPORT_ROUTE" = env-refund ]; then
             echo "PROBLEM REPORT (env) REFUNDED ($(( IMPL_ENV_GRANTED + 1 ))/$ENV_REPORT_LIMIT) — $PLAN_NAME: attempt refunded, deferred to the next run." >> "$LOG"
@@ -3595,7 +3604,7 @@ while true; do
             touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
             write_plan_defect_report "$PLAN_NAME" "$PLAN_DEFECT_FILE" "$(( ATTEMPTS + 1 ))"
             note_skip "${PLAN_NAME%.md} has a plan defect: its Verification Matrix could not be realised, so it was moved to skipped/ after one try. Fix the plan, then requeue. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-${PLAN_NAME%.md}.md"
-            rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
+            rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
             reap_empty_worktree "${PLAN_NAME%.md}"
         elif [ "$IMPL_CAP_REFUNDED" -eq 0 ]; then
             # Genuine (non-environmental) failure: handoff absent, plan STILL in
@@ -3625,7 +3634,7 @@ while true; do
                 touch -h "$NIGHTLY_DIR/skipped/$PLAN_NAME" 2>/dev/null || true
                 write_repeat_failure_report "$PLAN_NAME" "$NEW_FAILSIG" "${PREV_FAILATTEMPT:-?}" "$(( ATTEMPTS + 1 ))"
                 note_skip "${PLAN_NAME%.md} failed the same way twice in a row, so it was moved to skipped/ instead of trying again."
-                rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
+                rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
                 reap_empty_worktree "${PLAN_NAME%.md}"
             fi
         fi
@@ -3823,6 +3832,28 @@ while true; do
             note_failure "The pre-fire check refused $PLAN_SLUG, so it did not ship. The try was counted. The full log has the failing check."
         fi
         # postplan-rc9-refused: end
+        # postplan-prefire-could-not-run: begin
+        # post-plan-now exit 10 with PREFIRE-COULD-NOT-RUN = a pre-fire check could not run
+        # (prefire-verify exit 5). Within PREFIRE_REFUND_LIMIT: refund, defer this plan for the
+        # rest of the run (same bookkeeping as the CAP-TIMEOUT REFUNDED path) and go on to the
+        # next plan. Past it: count the attempt like rc 9, so MAX_ATTEMPTS retires the plan.
+        # Exit 10 without the marker falls through to the env breaker (refund + stop).
+        PP_PREFIRE_DEFERRED=0
+        if [ "$PP_TERMINAL" -eq 0 ] && [ "$PP_STATUS" -eq 10 ] && pp_log_has_prefire_marker "$PP_LOG_BEFORE"; then
+            PREFIRE_GRANTED=$(cap_refunds_granted "$PREFIRE_REFUND_FILE")
+            if [ "$PREFIRE_GRANTED" -lt "$PREFIRE_REFUND_LIMIT" ]; then
+                echo "PREFIRE-COULD-NOT-RUN REFUNDED ($(( PREFIRE_GRANTED + 1 ))/$PREFIRE_REFUND_LIMIT) — $PLAN_SLUG: a pre-fire check could not run (post-plan-now rc=10). Attempt refunded; continuing to the next plan." >> "$LOG"
+                record_cap_refund "$PREFIRE_REFUND_FILE" "$PREFIRE_GRANTED"
+                refund_attempt  # prefire could-not-run refund
+                CAP_DEFERRED="$CAP_DEFERRED$PLAN_NAME "  # prefire could-not-run defer
+                PP_PREFIRE_DEFERRED=1
+            else
+                PP_TERMINAL=1
+                echo "PREFIRE-COULD-NOT-RUN BURNED — $PLAN_SLUG: refund budget ${PREFIRE_GRANTED}/${PREFIRE_REFUND_LIMIT} exhausted; this counts as a genuine attempt." >> "$LOG"
+                note_failure "A pre-fire check for $PLAN_SLUG could not run again, so it did not ship. The try was counted. The full log names the row."
+            fi
+        fi
+        # postplan-prefire-could-not-run: end
         # postplan-no-worktree-merged: begin
         # A no-worktree postplan exit (pre-call resolver miss, or post-plan-now rc=7)
         # whose branch PR is MERGED already went to done/ via
@@ -3873,7 +3904,7 @@ while true; do
         # (remote-unreachable). That is environmental at any duration.
         # post-plan-now exit 10 = the pre-fire gate could not run. It can arrive after
         # an uncached PHPUnit stage, past MIN_VIABLE_SECS, so it trips at any duration.
-        if [ "$PP_TERMINAL" -eq 0 ] && { [ "$PP_STATUS" -eq 76 ] \
+        if [ "$PP_TERMINAL" -eq 0 ] && [ "$PP_PREFIRE_DEFERRED" -eq 0 ] && { [ "$PP_STATUS" -eq 76 ] \
            || phase_env_error "$PP_LOG_BEFORE" \
            || phase_stalled "$PP_LOG_BEFORE" \
            || [ "$PP_STATUS" -eq 10 ] \
@@ -3903,7 +3934,7 @@ while true; do
         # loop dispositions it rather than re-claiming the plan next iteration.
         # Fail-closed: gh error, no PR, or CLOSED-only ⇒ today's behaviour.
         PP_PR_URL=""
-        if plan_still_queued; then
+        if [ "$PP_PREFIRE_DEFERRED" -eq 0 ] && plan_still_queued; then
             PP_BRANCH=$(automouse_branch_for_plan "$PLAN_NAME" "$PLAN_SLUG")
             if PP_PR=$(automouse_pr_state "$PP_BRANCH"); then
                 PP_PR_STATE="${PP_PR%% *}"
@@ -3943,7 +3974,7 @@ while true; do
                 fi
             fi
         fi
-        if [ "$PP_STATUS" -ne 0 ] && [ "$PP_TERMINAL" -eq 0 ] && plan_still_queued \
+        if [ "$PP_STATUS" -ne 0 ] && [ "$PP_PREFIRE_DEFERRED" -eq 0 ] && [ "$PP_TERMINAL" -eq 0 ] && plan_still_queued \
            && [ -z "$PP_PR_URL" ]; then
             note_failure "Shipping $PLAN_SLUG stopped with exit code $PP_STATUS and opened no PR. It stays queued for another try. The full log has the details."
         fi
@@ -3955,7 +3986,7 @@ while true; do
 
     # If the plan moved out of queue/ (to done/ or skipped/), clean up its attempt file and failure report
     if ! plan_still_queued; then
-        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
+        rm -f "$ATTEMPT_FILE" "$FAILURE_FILE" "$CAP_REFUND_FILE" "$PREFIRE_REFUND_FILE" "$PLAN_DEFECT_FILE" "$ENV_REPORT_FILE"
     fi
 
     # Release this plan's claim — done with it for this iteration. A genuine
@@ -4039,7 +4070,7 @@ done
 
 # Clean up leftover problem reports and env-report counters for plans that left
 # the queue (ADR-0347; mirrors the .cap-refunds sweep above)
-for pf in "$QUEUE_DIR"/*.env-reports "$QUEUE_DIR"/*.problem "$QUEUE_DIR"/*.judge-problem; do
+for pf in "$QUEUE_DIR"/*.env-reports "$QUEUE_DIR"/*.prefire-refunds "$QUEUE_DIR"/*.problem "$QUEUE_DIR"/*.judge-problem; do
     [ -e "$pf" ] || continue
     if ! queue_entry_for_slug "$QUEUE_DIR" "$(basename "${pf%.*}")" >/dev/null; then
         rm -f "$pf"

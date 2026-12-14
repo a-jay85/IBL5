@@ -45,8 +45,9 @@ set -u
 EB_ONLY="${1:-${EB_ONLY:-}}"
 case "$EB_ONLY" in
     ''|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge) ;;
+    PF1|PF2|PF3|PF4|PF5) ;;
     pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile) ;;
-    *) echo "usage: bin/test-automouse-env-breaker [pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge]" >&2; exit 2 ;;
+    *) echo "usage: bin/test-automouse-env-breaker [pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge|PF1|PF2|PF3|PF4|PF5]" >&2; exit 2 ;;
 esac
 eb_want() { [ -z "$EB_ONLY" ] || [ "$EB_ONLY" = "$1" ]; }
 
@@ -608,6 +609,14 @@ case "\${STUB_MODE:-}" in
         exit 0 ;;
     limit) echo "You've hit your weekly limit" >&2; echo "You've hit your weekly limit"; exit 1 ;;
     auth)  echo "API Error: 401" >&2; echo "API Error: 401"; exit 1 ;;
+    pfmarker)
+        # The marker lands in this log slice, BEFORE post-plan starts; then hand off.
+        plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
+        for f in "$E2_NDIR/logs/"*.log; do [ -f "\$f" ] && printf 'post-plan-now: PREFIRE-COULD-NOT-RUN: from an earlier plan\n' >> "\$f"; done
+        printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
+            "$E2_PP_WT" "\$plan" > "\$NDIR/handoff/\$plan.json"
+        printf '{"type":"result","subtype":"success","stop_reason":"end_turn","num_turns":1,"duration_ms":100,"total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1}}\n'
+        exit 0 ;;
     ppause)
         plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
         printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
@@ -667,7 +676,7 @@ reset_e2() {
           "$E2_NDIR/queue"/*.depends-hold "$E2_NDIR/queue"/*.wt-fail \
           "$E2_NDIR/queue"/*.failure "$E2_NDIR/handoff"/*.json \
           "$E2_NDIR/queue"/*.problem "$E2_NDIR/queue"/*.judge-problem \
-          "$E2_NDIR/queue"/*.env-reports \
+          "$E2_NDIR/queue"/*.env-reports "$E2_NDIR/queue"/*.prefire-refunds \
           "$E2_NDIR/done"/*.md "$E2_TRACE"
     : > "$E2_TRACE"
     rm -f "$E2_NDIR/logs"/*.log
@@ -1466,6 +1475,99 @@ assert_absent  "judge-blocked-nofile: post-plan not called"   "$E2_ROOT/postplan
 assert_present "judge-blocked-nofile: plan moved to skipped/" "$E2_NDIR/skipped/judge-plan.md"
 assert_absent  "judge-blocked-nofile: handoff removed"        "$E2_NDIR/handoff/judge-plan.md.json"
 fi
+
+# ── PF1-PF5: post-plan-now exit 10 from a pre-fire check that could not run ──
+PF_PPN="$E2_ROOT/../post-plan-now"
+cp "$PF_PPN" "$E2_ROOT/ppn-before-pf"
+# pf_stub <1|0>: the first post-plan-now call exits 10 (1 = with the marker line). A later
+# call files pfb as shipped, so the run ends without an env stop of its own.
+pf_stub() {
+    cat > "$PF_PPN" <<PFSTUB
+#!/usr/bin/env bash
+printf 'postplan-called\n' >> "$E2_ROOT/postplan.marker"
+if [ "\$(wc -l < "$E2_ROOT/postplan.marker")" -eq 1 ]; then
+    [ "$1" = 1 ] && echo "post-plan-now: PREFIRE-COULD-NOT-RUN: a pre-fire check could not run (prefire-verify exit 5)" >&2
+    exit 10
+fi
+mv "$E2_NDIR/queue/"*pfb.md "$E2_NDIR/done/pfb.md"
+rm -f "$E2_NDIR/handoff/pfb.md.json"
+exit 0
+PFSTUB
+    chmod +x "$PF_PPN"
+}
+# pf_plan <name>: a queued plan whose impl already handed off.
+pf_plan() {
+    write_e2_plan "$1"
+    printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
+        "$E2_PP_WT" "$1.md" > "$E2_NDIR/handoff/$1.md.json"
+}
+pf_envstops() { find "$E2_NDIR/reports" -name '*-env-stop-*' 2>/dev/null | wc -l | tr -d ' '; }
+
+if eb_want PF1; then
+    echo ""
+    echo "# PF1: a marked exit 10 refunds, defers the plan and runs the next one"
+    rep_reset; pf_stub 1; pf_plan pfa; pf_plan pfb
+    echo 1 > "$E2_NDIR/queue/pfa.md.attempts"
+    run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    assert_eq      "PF1: exactly one refund line" \
+                   "$(grep -c 'PREFIRE-COULD-NOT-RUN REFUNDED (1/2)' <<< "$PF_LOG")" "1"
+    assert_eq      "PF1: prefire-refunds holds 1" \
+                   "$(cat "$E2_NDIR/queue/pfa.md.prefire-refunds" 2>/dev/null || echo none)" "1"
+    assert_eq      "PF1: attempts unchanged" \
+                   "$(cat "$E2_NDIR/queue/pfa.md.attempts" 2>/dev/null || echo none)" "1"
+    assert_queued  "PF1: plan stays queued" "$E2_NDIR/queue" pfa
+    want           "PF1: second plan claimed"   "$PF_LOG" "pfb"
+    assert_present "PF1: second plan ran to done" "$E2_NDIR/done/pfb.md"
+    want_absent    "PF1: no 'opened no PR' report" "$PF_LOG" "opened no PR"
+    assert_eq      "PF1: no env-stop report" "$(pf_envstops)" "0"
+fi
+
+if eb_want PF2; then
+    echo ""
+    echo "# PF2: past the refund limit the try counts and MAX_ATTEMPTS retires the plan"
+    rep_reset; pf_stub 1; pf_plan pfa
+    echo 2 > "$E2_NDIR/queue/pfa.md.prefire-refunds"
+    echo 2 > "$E2_NDIR/queue/pfa.md.attempts"
+    run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    want           "PF2: refund budget spent"  "$PF_LOG" "PREFIRE-COULD-NOT-RUN BURNED"
+    assert_present "PF2: plan moved to skipped/" "$E2_NDIR/skipped/pfa.md"
+    assert_absent  "PF2: sidecar removed with the plan" "$E2_NDIR/queue/pfa.md.prefire-refunds"
+fi
+
+if eb_want PF3; then
+    echo ""
+    echo "# PF3: exit 10 with no marker still stops the run"
+    rep_reset; pf_stub 0; pf_plan pfa; pf_plan pfb
+    run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    assert_eq      "PF3: env-stop report written" "$(pf_envstops)" "1"
+    want_absent    "PF3: second plan never claimed" "$PF_LOG" "pfb"
+    assert_absent  "PF3: no refund counter" "$E2_NDIR/queue/pfa.md.prefire-refunds"
+fi
+
+if eb_want PF4; then
+    echo ""
+    echo "# PF4: a marker from an earlier log slice does not count"
+    rep_reset; pf_stub 0; write_e2_plan pfa; write_e2_plan pfb
+    STUB_MODE=pfmarker run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    want           "PF4: the stale marker is in the log" "$PF_LOG" "from an earlier plan"
+    assert_eq      "PF4: env-stop report written" "$(pf_envstops)" "1"
+    want_absent    "PF4: no refund" "$PF_LOG" "PREFIRE-COULD-NOT-RUN REFUNDED"
+    want_absent    "PF4: second plan never claimed" "$PF_LOG" "pfb"
+fi
+
+if eb_want PF5; then
+    echo ""
+    echo "# PF5: a counter for a plan gone from the queue is swept"
+    rep_reset
+    echo 1 > "$E2_NDIR/queue/gone.md.prefire-refunds"
+    run_e2 > /dev/null 2>&1
+    assert_absent  "PF5: orphan prefire-refunds removed" "$E2_NDIR/queue/gone.md.prefire-refunds"
+fi
+cp "$E2_ROOT/ppn-before-pf" "$PF_PPN"
 
 [ -z "$EB_ONLY" ] || h_done
 

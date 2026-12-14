@@ -37,7 +37,7 @@ DraftClassImport -> PlrParser
 DraftHistory -> Player Security Team UI
 DraftInfo -> League Security UI
 DraftPickLocator -> Security UI
-EngineBundle -> League
+EngineBundle -> DepthChart League
 EngineShadow -> EngineBundle EngineRunner League
 Extension -> BasketballStats Discord FreeAgency Player Repositories Security Team
 FranchiseHistory -> League Security UI

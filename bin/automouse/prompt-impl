@@ -322,6 +322,8 @@ git commit -m "<type>: <what this checkpoint covers>"
 git push origin <slug>
 ```
 
+If the push prints PLAN-ROWS-NOT-APPLIED, a row that matched at your last checkpoint no longer matches. Update that row's match:/replace: in the plan to the code as written, keep its check:, run `bin/lib/plan-exec-mutations match <plan>`, and push again.
+
 If implementation requires information you do not have — external resources, unclear requirements, missing context — do NOT guess. Dispose the plan with `bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (never a raw `mv`), then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"` so the entry carries the skip time the morning digest selects on. Write a report explaining what information is needed, and STOP.
 
 ## Step 6.5: Empty-Diff Backstop (run AFTER implementation, BEFORE the handoff)

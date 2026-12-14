@@ -312,3 +312,64 @@ def test_sticky_is_held_when_the_attempt_pushes_nothing(monkeypatch, tmp_path):
     assert git.pushes == 0 and at_review_start == []
     assert gh.disarmed == [4242]
     assert fidelity.ARM_HELD_MARKER in gh.stickies[-1].splitlines()
+
+
+# --- backlog#2441: NOT-APPLIED plan rows in the ci-fix loop -----------------------
+
+from harness.adapters.gitad import PLAN_ROWS_KIND
+from harness.state import HarnessError, RunResult, TerminalState
+from test_cifix_ship import CiFixGit as _CiFixGit
+
+NA_REPORT = "NOT-APPLIED row 7 — match occurs 0 times in mod.py (need exactly 1)"
+
+
+def _drive_rows(monkeypatch, tmp_path, *, git, commit, res=None):
+    gh, llm = MetaLogGh(body=_BLOCK_BODY), ScriptedLlm()
+    r = _run(monkeypatch, tmp_path / "loop", git, gh, llm, failed=RED, commit=commit,
+             res=res, rewatch=[CiOutcome(8, list(RED), "red")] * 3,
+             live_watch=CiOutcome(8, list(RED), "red"))
+    return r, llm
+
+
+def test_cifix_push_refused_for_plan_rows_continues_loop(monkeypatch, tmp_path):
+    git = _CiFixGit(push_errors=[HarnessError(PLAN_ROWS_KIND, "git push: PLAN-ROWS-NOT-APPLIED:")])
+    r, llm = _drive_rows(monkeypatch, tmp_path, git=git, commit=("b" * 40, "c" * 40))
+    assert _has(r.lines, "ci-fix attempt 1: model=")
+    assert _has(r.lines, "outcome=plan-rows")
+    assert _has(r.lines, "push refused, plan rows NOT-APPLIED; next iteration re-anchors")
+    assert not _has(r.lines, "outcome=error:plan-rows")
+    assert len(_cifix_calls(llm)) >= 2
+
+
+def test_reanchor_with_no_code_diff_rewrites_plan_checks_block(monkeypatch, tmp_path):
+    takes = [["7"]]
+    monkeypatch.setattr(plan_guard, "take_reanchored", lambda llm: takes.pop(0) if takes else [])
+    steps: list[tuple] = []
+    monkeypatch.setattr(runner, "_plan_checks_step",
+                        lambda *a, **kw: steps.append(a) or ())
+    git = _CiFixGit()
+    r, _llm = _drive_rows(monkeypatch, tmp_path, git=git, commit=("",))
+    assert len(steps) == 1
+    assert git.pushes == 0          # nothing local to push: HEAD is the watched sha
+    assert _has(r.lines, "ci-fix attempt 1: model=")
+    assert [ln for ln in r.lines if "ci-fix attempt 1: model=" in ln][0].endswith(
+        "outcome=re-anchored sha=" + "a" * 8)
+    assert not [ln for ln in r.lines if "ci-fix attempt 1: model=" in ln and "no-change" in ln]
+
+
+def test_reanchor_prompt_lists_not_applied_rows(monkeypatch, tmp_path):
+    plan = _plan(tmp_path)
+    res = RunResult(terminal=TerminalState.FAILED)
+    res.plan = SimpleNamespace(found=True, path=str(plan))
+    seen: list = []
+
+    def fake_rows(plan_path, worktree):
+        seen.append(plan_path)
+        return frozenset({"7"}), NA_REPORT
+    monkeypatch.setattr(runner.plan_reanchor, "not_applied_rows", fake_rows)
+    _r, llm = _drive_rows(monkeypatch, tmp_path, git=_CiFixGit(), commit=("b" * 40,), res=res)
+    prompt = _cifix_calls(llm)[0][1]
+    assert cifix.REANCHOR_TEXT in prompt
+    assert NA_REPORT in prompt
+    assert seen and seen[0] == str(plan)
+    assert "One exception: when a REANCHOR section follows" in prompt

@@ -52,6 +52,7 @@ from harness import armable as _armable_mod
 from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
+from harness import plan_reanchor
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
                              manual_testing_clearance, manual_testing_state, meta_checks_clearance,
                              meta_checks_flag_path,
@@ -96,7 +97,7 @@ from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, Run
                            UsageLedger)
 from harness.thread_ingestion import run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
-from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, ReplayGit, classify_local_gate_denial,
+from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, ReplayGit, classify_local_gate_denial,
                                     is_stale_base, is_stale_lease)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
@@ -442,7 +443,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
     plan_guard.install(llm, getattr(plan, "path", None),
                        audit_dir=os.path.join(out_dir, "plan-guard") if out_dir else None,
-                       log=log)
+                       log=log, worktree=worktree)
     guard_kw = dict(out_dir=out_dir, live=live, state_dir=state_dir, slug=slug)
     plan_guard.guard_arming(gh, lambda: _plan_guard_sync(llm, git, plan, log, **guard_kw))
     _plan_guard_sync(llm, git, plan, log, **guard_kw)  # read a prior hold before any commit
@@ -1630,6 +1631,9 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
         return _push_with_adr_draft(git, log, phase, llm=llm, worktree=worktree,
                                     out_dir=out_dir, res=res, pr=pr)
     except HarnessError as e:
+        if e.kind == PLAN_ROWS_KIND:
+            log(f"{phase}: push refused, plan rows NOT-APPLIED; gatefix skipped")
+            raise
         if e.kind == "local-gate" and worktree and git.is_dirty():
             log(f"{phase}: gatefix skipped: dirty tree at push site")
             raise
@@ -2063,6 +2067,23 @@ def _meta_check_skip(gh, pr, res, names, out_dir, *, log, run_started) -> "list[
     return cifix.attribute_meta_failure(text, recorded)
 
 
+def _cifix_reanchor_report(res, worktree) -> str:
+    """The plan's NOT-APPLIED rows as `plan-exec-mutations match` reports them, or ""."""
+    plan = getattr(res, "plan", None)
+    if not (plan and getattr(plan, "found", False) and getattr(plan, "path", None)):
+        return ""
+    return plan_reanchor.not_applied_rows(plan.path, worktree)[1]
+
+
+def _cifix_plan_rows_refused(err, log) -> bool:
+    """True when the pre-push hook refused a ci-fix push for NOT-APPLIED plan rows. The
+    commit stays local and the next attempt's re-anchor set holds the rows it broke."""
+    if err.kind == PLAN_ROWS_KIND:
+        log("phase7 ci-fix: push refused, plan rows NOT-APPLIED; next iteration re-anchors")
+        return True
+    return False
+
+
 def _ci_fix_plan_text(res, fixture) -> str:
     """Plan text for the own-gate skip's Plan checks test, or "" on any doubt."""
     if fixture and fixture.get("plan_content"):
@@ -2428,6 +2449,10 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 except HarnessError as e:
                     if e.kind == "remote-head-diverged":
                         raise
+                    if _cifix_plan_rows_refused(e, log):
+                        last = "plan-rows"
+                        trail.append("dep catch-up: plan-rows")
+                        continue
                     last = _phase7_stop(log, trail, 0, sha, "catchup", e)
                     break
                 res.ci_head = sha
@@ -2497,6 +2522,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         try:
             remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
             reply = ""
+            reanchor_report = _cifix_reanchor_report(res, worktree)
             carveout = rules_budget_carveout.snapshot(names, git, worktree)
             log(f"phase7 ci-fix attempt {attempt}: rules-budget carve-out "
                 + (f"active for {', '.join(sorted(carveout.in_diff))}" if carveout.active
@@ -2509,7 +2535,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                                                             fix_dir, cifix_ship.PROPOSAL_FILENAME),
                                                         rules_carveout=(tuple(sorted(carveout.in_diff))
                                                                         if carveout.active else ()),
-                                                        full_log_paths=full_log_paths),
+                                                        full_log_paths=full_log_paths,
+                                                        reanchor_rows=reanchor_report),
                                     cwd=worktree or ".", allowed_tools=cifix.CI_FIX_ALLOWED_TOOLS,
                                     denied_tools=cifix.CI_FIX_DENIED_TOOLS, add_dirs=(fix_dir,),
                                     timeout=int(min(TOOLED_TIMEOUT, remaining / 2)))
@@ -2528,6 +2555,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 raise
             last = _phase7_stop(log, trail, attempt, sha, stage, e)
             break
+        # Rows the plan guard kept as re-anchored during this attempt (backlog#2441).
+        rows_done = plan_guard.take_reanchored(llm)
 
         # PR-body proposal: the agent may not run `gh pr edit`; the harness judges the
         # proposal and applies only a body that leaves every waiver and attestation alone.
@@ -2570,11 +2599,14 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 outcome = ciwatch.CiOutcome(8 if others else 0, others,
                                             "phase7 body-only re-watch")
                 last = "still-red" if others else "body-fixed"
-        elif new == "":
+        elif new == "" and not rows_done:
             last = "no-change"
             _keep_reply(replies, attempt, "no-change", reply)
         else:
-            gate_hits = cifix.ci_fix_denied_edits(git.changed_files(f"{new}^"))
+            # A re-anchor with no code diff joins the push and re-watch below: it pushes
+            # only a commit an earlier refused push left local, then rewrites the
+            # plan-checks block so Plan checks re-runs on the re-anchored rows.
+            gate_hits = cifix.ci_fix_denied_edits(git.changed_files(f"{new}^")) if new else []
             if gate_hits and rules_budget_carveout.permit(gate_hits, carveout, worktree,
                                                           new, log):
                 gate_hits = []
@@ -2588,26 +2620,40 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 trail.append(f"attempt {attempt}: {last}")
                 break
             else:
-                pre_push_head, head_before = new, git.head()
+                head_before = git.head()
+                pre_push_head = new or head_before
                 try:
-                    if before_push:
-                        before_push()      # armed PR: disarm before the ci-fix push
-                    pushed = _push_with_gate_fix(
-                        git, log, "phase7", llm=llm, worktree=worktree,
-                        out_dir=out_dir, res=res, gh=gh,
-                        pr=(pr if isinstance(git, LiveGit) else None))
-                    # Only a head the push path moved (catch-up rebase, ADR draft)
-                    # replaces the fix commit's own sha.
-                    sha = pushed if pushed and pushed != head_before else new
-                    _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
-                    if mode != "replay":
-                        _start_review_after_fix(gh, pr, log)
+                    if new or head_before != sha:
+                        if before_push:
+                            before_push()      # armed PR: disarm before the ci-fix push
+                        pushed = _push_with_gate_fix(
+                            git, log, "phase7", llm=llm, worktree=worktree,
+                            out_dir=out_dir, res=res, gh=gh,
+                            pr=(pr if isinstance(git, LiveGit) else None))
+                        # Only a head the push path moved (catch-up rebase, ADR draft)
+                        # replaces the fix commit's own sha.
+                        sha = pushed if pushed and pushed != head_before else pre_push_head
+                        _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
+                        if mode != "replay":
+                            _start_review_after_fix(gh, pr, log)
                 except HarnessError as push_err:
                     if push_err.kind == "remote-head-diverged":
                         raise
+                    if _cifix_plan_rows_refused(push_err, log):
+                        last = "plan-rows"
+                        _keep_reply(replies, attempt, last, reply)
+                        log(f"phase7 ci-fix attempt {attempt}: model={cifix.CI_FIX_MODEL_ID} "
+                            f"outcome={last} sha={str(sha)[:8]}")
+                        trail.append(f"attempt {attempt}: {last}")
+                        continue
                     last = _phase7_stop(log, trail, attempt, sha, "push", push_err,
-                                         local_sha=new)
+                                         local_sha=new or head_before)
                     break
+                if rows_done:
+                    log(f"phase7 ci-fix: re-anchored plan rows {', '.join(rows_done)}; "
+                        "rewriting the plan-checks block")
+                    _plan_checks_step(gh, getattr(res, "plan", None), worktree, pr,
+                                      mode != "replay", log, fixture)
                 if sha != pre_push_head:
                     log(f"phase7 ci-fix: push caught up to origin/master; "
                         f"head {str(pre_push_head)[:8]} -> {str(sha)[:8]}; re-watching CI")
@@ -2651,7 +2697,10 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         outcome = ciwatch.CiOutcome(-1, [], "replay: ci_fix_rewatch exhausted")
 
                 new_kind, _ = cifix.triage(outcome.failed if outcome.exit_code == 8 else [])
-                if outcome.exit_code != 8:
+                if new == "":
+                    last = "re-anchored"
+                    _keep_reply(replies, attempt, last, reply)
+                elif outcome.exit_code != 8:
                     last = "fixed"
                 else:
                     last = "still-red"

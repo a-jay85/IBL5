@@ -616,7 +616,7 @@ bpt_named_ok()   { printf 'ok %s\n' "$1"; H_PASS=$((H_PASS + 1)); }
 bpt_named_fail() { printf 'FAIL %s%s\n' "$1" "${2:+ ($2)}"; H_FAIL=$((H_FAIL + 1)); FAILED=1; }
 
 # ── --help names live overrides only (CI-autofix retired) ──
-HELP="$("$(git rev-parse --show-toplevel)/bin/bug-pipeline-tick" --help 2>&1)"; HELP_RC=$?
+HELP="$("$BPT_DRIVER" --help 2>&1)"; HELP_RC=$?
 bpt_expect_eq       "--help exits 0" 0 "$HELP_RC"
 bpt_log_has_str     "--help lists the hunt cap" "$HELP" "BUG_PIPELINE_HUNT_ATTEMPT_CAP"
 if grep -qi 'autofix' <<<"$HELP"; then bpt_fail "--help still names autofix"; fi

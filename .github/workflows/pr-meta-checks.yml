@@ -153,7 +153,7 @@ jobs:
 
       - name: Run bin/check-docs (on-touch / changed-files)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: bin/check-docs --since=${{ github.event.pull_request.base.sha }}
+        run: bin/check-docs --since="$(git rev-parse HEAD^1)"
 
       # --- prose-style gate: on-touch only. Scans the markdown LINES a PR adds
       # for the AI-tell sentence shapes listed in .claude/rules/prose-style.md.
@@ -257,9 +257,10 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.review_surface == 'true' }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          # HEAD^1 is the master the PR merge commit was built on; the stored
+          # base.sha can be older and would read master's newer lines as the PR's.
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           bin/reviewer-eval check-claim --advisory --base "$BASE_SHA" --head HEAD --body-file "$RUNNER_TEMP/pr-body.md"
 
@@ -280,9 +281,8 @@ jobs:
       # harness runs first so a broken pattern fails loudly. Hard gate. ---
       - name: Run bin/check-engine-freeze (harness + PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
           bin/test-check-engine-freeze
           bin/check-engine-freeze --since="$BASE_SHA"
 
@@ -296,9 +296,8 @@ jobs:
         run: bin/install-shfmt
       - name: Run bin/check-pipefail-grep-q (harness + PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
           bin/test-check-pipefail-grep-q
           bin/check-pipefail-grep-q --since="$BASE_SHA"
 
@@ -308,9 +307,8 @@ jobs:
       # broken pattern fails loudly. Hard gate. ---
       - name: Run bin/check-pipefail-assignment-guard (harness + PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
           bin/test-check-pipefail-assignment-guard
           bin/check-pipefail-assignment-guard --since="$BASE_SHA"
 
@@ -321,9 +319,9 @@ jobs:
       # static-guards. Hard gate. ---
       - name: Run bin/check-git-name-only-quoting (PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bin/check-git-name-only-quoting --stats --since="$BASE_SHA"
+        run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
+          bin/check-git-name-only-quoting --stats --since="$BASE_SHA"
 
       # --- Exit-code-handling guard: no ADDED bin/ shell line or skill bash-fence
       # line may hide a git capture's exit status behind process substitution or
@@ -332,9 +330,9 @@ jobs:
       # tests.yml static-guards. Hard gate. ---
       - name: Run bin/check-exit-code-handling (PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bin/check-exit-code-handling --since="$BASE_SHA"
+        run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
+          bin/check-exit-code-handling --since="$BASE_SHA"
 
       # --- ADR append-only guard (ADR-0272): fails a PR that rewrites or
       # removes frozen text (Context, Decision(s), Rationale, Alternatives
@@ -346,9 +344,10 @@ jobs:
       - name: Run bin/check-adr-append-only (PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: bin/check-adr-append-only --since="$BASE_SHA" --head=HEAD
+        run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
+          bin/check-adr-append-only --since="$BASE_SHA" --head=HEAD
 
       # --- Shell portability guard: no bin/ shell line may call BSD-only
       # stat -f without a GNU stat -c form earlier in the same statement
@@ -390,7 +389,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bin/adr-check --pr --base=${{ github.event.pull_request.base.sha }}
+        run: bin/adr-check --pr --base="$(git rev-parse HEAD^1)"
 
       - name: adr-check skipped (no decision-trigger paths in diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.adr != 'true' }}
@@ -400,7 +399,7 @@ jobs:
 
       - name: Run bin/check-numbering
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.numbering == 'true' }}
-        run: bin/check-numbering --since=${{ github.event.pull_request.base.sha }}
+        run: bin/check-numbering --since="$(git rev-parse HEAD^1)"
       # Push: audit the whole tree at the pushed commit. Two PRs can each pass
       # --since against their own base and still land the same number on master.
       # The grandfather list applies under --all, so a third copy of a
@@ -441,9 +440,8 @@ jobs:
         id: hotfiles
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.hotfiles == 'true' }}
         continue-on-error: true
-        env:
-          HOT_FILE_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
+          HOT_FILE_BASE_REF="${HOT_FILE_BASE_REF:-$(git rev-parse HEAD^1)}"; export HOT_FILE_BASE_REF
           # No pipe: the default `bash -e` shell has no pipefail, so
           # `cmd | tee` would report tee's status. 0 = crossing (post),
           # 1 = no crossing (delete stale comment), anything else = the

@@ -113,7 +113,7 @@ if [ "${1:-}" = "--verdict" ]; then
             MATRIX_OUT=$("$MATRIX_SCRIPT" "$VERDICT_PLAN" "$MATRIX_DIFF" 2>&1) || MATRIX_RC=$?
         else
             MATRIX_RC=1
-            MATRIX_OUT="git diff origin/master...HEAD failed (no origin/master ref or not a git repo)"
+            MATRIX_OUT="git diff origin/master...HEAD failed (no origin/master ref or not a git repo)"  # two-dot-ok: error message text, the diff above is three-dot
         fi
         rm -f "$MATRIX_DIFF"
         printf '%s\n' "$MATRIX_OUT"

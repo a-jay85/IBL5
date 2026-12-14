@@ -1,7 +1,7 @@
 ---
 name: reset-ready
 description: "Refill the headless pipeline before a usage reset or when automouse runs dry: scout pipeline logs and stale docs, open PRs, prod logs, slow queries, Lighthouse a11y scores, code health (PHPStan baseline, mutation, orphan CSS), unshipped plans and branches, GM bug reports and #dev alerts on Discord, master CI failures and green-run warnings, deferred PR follow-ups, dangling doc pointers, session tool errors, ungated bug classes and parked picks whose blocker merged in parallel, plus weekly data-integrity, dead-code and slow-test sweeps, prefer chore, fix, refactor, test and docs picks over feat, fire each pick through bin/plan-now, and confirm automouse, the burndown loop and the usage-gate coordinator will restart after each limit reset."
-last_verified: 2026-12-12
+last_verified: 2026-12-14
 ---
 
 # /reset-ready
@@ -301,6 +301,6 @@ calls and no sub-agents. The notes live in `~/claude-plans/_scripts/reset-ready/
 
 Tell the user in short plain sentences what got queued, what needs their hands, and what
 the retro changed. Write every file as an absolute path, every PR and backlog issue as a
-link, and a `Confidence:` line under each suggestion. A list of findings needs a
+link, and a `Wrong if: ... Tested: ... → ...` line under each suggestion. A list of findings needs a
 `↳ Deeper:` line under each item. End the turn there. Do not arm a Monitor or
 ScheduleWakeup on the plan-now runs.

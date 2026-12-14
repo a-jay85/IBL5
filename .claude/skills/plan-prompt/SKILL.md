@@ -1,7 +1,7 @@
 ---
 name: plan-prompt
 description: "Draft a /plan prompt distilled from the current conversation — ground-truth pointers, already-measured evidence, scope, constraints, verification, and the Step-3 architect tier — then, unless the Step-1.5 size triage says the work clears the ad-hoc bar, fire it as a detached headless Sonnet 5.5 run via bin/plan-now. Use after a design discussion when the planning run should be offloaded off the expensive session."
-last_verified: 2026-12-13
+last_verified: 2026-12-14
 ---
 
 # Draft a `/plan` handoff prompt and fire it headless
@@ -255,8 +255,8 @@ step 3.
    `bin/automouse/queue <path>` command to queue it after a fix.
 
    Queuing is safe because `/post-plan` always opens the PR, Phase 6.5's arming
-   conditions only ever *hold*, and a `feat:` title stays held by the commit-type floor
-   and the `human-signoff` required check regardless. A wrong queue call costs a PR you
+   conditions only ever *hold*, and a UI diff stays held by the `human-signoff`
+   required check regardless. A wrong queue call costs a PR you
    read at review time.
 
    Because the plan will be *executed*, not skimmed: Step 4.5's fork pre-resolution and

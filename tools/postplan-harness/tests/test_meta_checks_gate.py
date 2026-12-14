@@ -72,7 +72,6 @@ def test_row15_ordering_through_run(monkeypatch, stub_ambient_git_show):
                     "summary_md": "## Summary\n- x\n"},
         "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
         "security-audit": [],
-        "safety-verdict": {"holds": []},
         "manual-classify": [],
     }
     out = tempfile.mkdtemp(prefix="postplan-test-ordering-")

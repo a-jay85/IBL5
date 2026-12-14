@@ -589,9 +589,10 @@ fi
 # --auto is the impl agent's automatic closing action. One gate applies only here;
 # a bare (human) invocation always fires, because running it by hand IS the
 # decision to ship. post-plan ALWAYS opens the PR — a "risky" plan is no longer
-# held here; the merge-hold decision now lives at /post-plan Phase 6.5, which
-# reads the plan's `auto_merge: false` and refuses to ARM auto-merge (leaving the
-# PR open for a human to merge) without ever skipping the post-plan run itself.
+# held here; the merge-hold decision now lives in /post-plan's arm step (slim seat,
+# review verdict, /pr-review marker, outcome guard). The plan's `auto_merge: false`
+# is an advisory Phase 6.5 condition there. Either way the post-plan run itself
+# always runs.
 if [ "$AUTO" -eq 1 ]; then
     # We're already inside a headless/automouse run — the automouse runner fires
     # post-plan itself, so an auto-fire here would double-run. The

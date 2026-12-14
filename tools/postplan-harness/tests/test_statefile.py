@@ -43,7 +43,6 @@ CANNED = {
     "review-agent-b": [],
     "review-agent-d": [],
     "security-audit": [],
-    "safety-verdict": {"holds": []},
     "manual-classify": [],
 }
 

@@ -265,7 +265,6 @@ _CANNED_RUN = {
                 "commit_subject": "chore: test commit", "summary_md": "## Summary\n- x\n"},
     "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
     "security-audit": [],
-    "safety-verdict": {"holds": []},
     "manual-classify": [],
 }
 

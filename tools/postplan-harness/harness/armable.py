@@ -110,8 +110,8 @@ def _uncomment_lines(body: str) -> list[str]:
     return out
 
 
-# Condition (9) deterministic hold-trigger surface (the enumerable subset; the
-# bounded LLM verdict may ADD holds on top — never release one).
+# Destructive-SQL hold-trigger surface. Condition (18) merge danger imports it.
+# Former condition (9) used it through deterministic_safety_holds, which evaluate no longer calls.
 # Raw regex: it matches SQL comment text too, so both callers blank comments with
 # sql_comments.strip_added_sql_comments first. Condition (9) scans only the added lines of up
 # .sql migrations (Classification.migration_diff minus *.down.sql), and it defers to merge
@@ -381,8 +381,7 @@ def parity_fallback_detail(inp) -> str:
 
 def deterministic_safety_holds(cls: Classification, title: str, *,
                                merge_danger_state: str = "MISSING") -> list[str]:
-    """Condition (9)'s enumerable hold-triggers. The bounded LLM verdict (when
-    enabled) can only APPEND to this list.
+    """Former condition (9)'s hold-triggers. evaluate no longer calls this (PR #4617); only tests do.
 
     Scans the comment-stripped added lines of up .sql migrations only, so schema-dump, doc and
     code text, SQL comments and down files never hold here. When merge_danger_state is TWO-WAY,
@@ -418,7 +417,6 @@ class ArmInputs:
     plan_checks_holding: Optional[tuple[str, ...]] = None
     ui_paths: Optional[list[str]] = None  # git.conformance_files(): lists a rename's source too; None = classification.files
     docs_refresh_rules_diffs: Optional[dict[str, str]] = None  # split_docs_refresh_rules_diffs(); None = never captured -> rules paths hold
-    llm_safety_holds: list[str] = field(default_factory=list)  # bounded-LLM ADDed holds
     plan_slug_drift: str = ""                 # plan adopted by slug drift -> hold
     unresolved_findings: Optional[list[str]] = None   # None = never consulted -> BLOCKS
     review_terminal: Optional[str] = None             # slim seat terminal word (READY / NOT READY); None or "" = seat did not run

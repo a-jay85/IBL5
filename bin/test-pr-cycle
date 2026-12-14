@@ -473,6 +473,7 @@ run_in() {
     [[ -n "${UPOLLS+x}" ]]    && extra+=("PR_CYCLE_UNKNOWN_POLLS=$UPOLLS")
     [[ -n "${USLEEP+x}" ]]    && extra+=("PR_CYCLE_UNKNOWN_SLEEP=$USLEEP")
     [[ -n "${DIRTYRES+x}" ]]  && extra+=("PR_CYCLE_DIRTY_RESERVE=$DIRTYRES")
+    [[ -n "${THRESCUE+x}" ]]  && extra+=("PR_CYCLE_THREAD_RESCUE=$THRESCUE")
     ERR="$SCRATCH/last.err"
     OUT="$(cd "$cwd" && env -u LAUNCHCTL_CMD HOME="$SCRATCH" PATH="$BIN:$PATH" "${extra[@]+"${extra[@]}"}" \
         PR_CYCLE_ATTACK_CMD="$BIN/attack" \
@@ -1529,7 +1530,7 @@ reset_state
 TSPIN="${TSBASE}1"
 RUNNER="/tmp/pr-cycle-$TSPIN.sh"
 rm -f "$RUNNER" "/tmp/pr-cycle-$TSPIN.log"
-PR_CYCLE_DRY_LAUNCH=1 TSPIN="$TSPIN" run --go
+PR_CYCLE_DRY_LAUNCH=1 TSPIN="$TSPIN" THRESCUE=0 run --go
 [[ $RC -eq 0 ]] || fail "--go (dry launch) exit $RC, want 0"
 _outer_base=$CASE_BASE
 begin_case
@@ -1571,6 +1572,8 @@ grep -qE '^export PR_CYCLE_REBASE_ONLY_HELD=' "$RUNNER" \
     || fail "rebase-only-env-forwarded: runner does not export the REBASE_ONLY_HELD seam"
 grep -qE '^export PR_CYCLE_DIRTY_RESERVE=' "$RUNNER" \
     || fail "dirty-reserve-env-forwarded: runner does not export the DIRTY_RESERVE seam"
+_rv_thr="$(bash -c "$(grep -m1 '^export PR_CYCLE_THREAD_RESCUE=' "$RUNNER"); printf '%s' \"\$PR_CYCLE_THREAD_RESCUE\"")"
+[[ "$_rv_thr" == "0" ]] || fail "thread-rescue-env-forwarded: runner PR_CYCLE_THREAD_RESCUE='$_rv_thr', want 0"
 _rv_dres="$(bash -c "$(grep -m1 '^export PR_CYCLE_DIRTY_RESERVE=' "$RUNNER"); printf '%s' \"\$PR_CYCLE_DIRTY_RESERVE\"")"
 [[ "$_rv_dres" == "3" ]] || fail "dirty-reserve-env-forwarded: runner PR_CYCLE_DIRTY_RESERVE='$_rv_dres', want 3"
 _rv_maxready="$(bash -c "$(grep -m1 '^MAX_READY=' "$RUNNER"); printf '%s' \"\$MAX_READY\"")"
@@ -3515,7 +3518,7 @@ fi
 # The runner must export the variable so the worker sees it.
 if should_run "red-ci-rescue-env-seam"; then
 begin_case
-grep -qF 'PR_CYCLE_RED_CI_RESCUE_HELD PR_CYCLE_HARNESS_OUT' "$DRIVER" \
+grep -qE '^[[:space:]]+PR_CYCLE_SKIP_HELD_UNCHANGED .*[[:space:]]PR_CYCLE_RED_CI_RESCUE_HELD[[:space:]]' "$DRIVER" \
     || fail "red-ci-rescue-env-seam: the runner env passthrough lacks PR_CYCLE_RED_CI_RESCUE_HELD"
 for _rc_mode in unset empty zero; do
     ro_setup 101 first-slug BLOCKED-CHECK

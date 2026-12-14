@@ -3935,6 +3935,15 @@ _dm_result_case 108 'RESULT: post-plan REBASED — terminal=rebased-held PR #280
 [[ "$(_reason_of)" == rebase-only ]] || fail "fleet-outcome-line-red-ci: plain reason '$(_reason_of)'"
 _dm_result_case 115 'RESULT: post-plan REBASED — terminal=rebased-held PR #2807; thread rescue: held-for-owner; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
 [[ "$(_reason_of)" == thread-rescue ]] || fail "fleet-outcome-line-red-ci: thread reason '$(_reason_of)'"
+grep -qF 'THREAD RESCUE: held-for-owner' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: thread DM lacks its outcome ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+grep -qF 'open for you' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: thread DM does not name the held threads"
+grep -qF 'merged master' "$_DM_CAPTURE" 2>/dev/null \
+    && fail "fleet-outcome-line-red-ci: thread DM claims a master merge"
+_dm_result_case 116 'RESULT: post-plan REBASED — terminal=rebased-held PR #2808; thread rescue: push-failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+grep -qF 'Nothing reached GitHub' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: push-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
 end_case fleet-outcome-line-red-ci
 fi
 

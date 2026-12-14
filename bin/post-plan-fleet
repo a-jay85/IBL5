@@ -1267,7 +1267,31 @@ for c in (d.get("arm") or {}).get("conditions") or []:
         "READY WITH NOTES") DM_ICON="⚠️"; DM_VERDICT="READY WITH NOTES"
                             DM_NEXT="${holds}${holds:+${warns:+$'\n'}}${warns}" ;;
         REBASED)            DM_ICON="🔀"; DM_VERDICT="REBASED (still held)"
-                            DM_NEXT="merged master and pushed; no review ran. The earlier hold still needs you." ;;
+                            DM_NEXT="merged master and pushed; no review ran. The earlier hold still needs you."
+                            # A thread rescue does not merge master up front, so it gets its own text.
+                            local rescue_outcome=""
+                            [ -f "$LOG" ] && rescue_outcome=$(grep -m1 '^RESULT:' "$LOG" 2>/dev/null \
+                                | sed -nE 's/.*thread rescue: ([^;]+);.*/\1/p' || true)
+                            if [ -n "$rescue_outcome" ]; then
+                                DM_VERDICT="THREAD RESCUE: ${rescue_outcome}"
+                                case "$rescue_outcome" in
+                                    pushed-awaiting-review)
+                                        DM_NEXT="fixed review threads and pushed; the fix review passed and /pr-review is running. Auto-merge is off. Important threads it declined stay open for you." ;;
+                                    slim-held)
+                                        DM_NEXT="fixed review threads and pushed, but the fix review held it. Auto-merge is off. ${verdict_link}" ;;
+                                    held-for-owner)
+                                        DM_NEXT="nothing pushed. The important threads it would not fix are open for you." ;;
+                                    nothing-pushed)
+                                        DM_NEXT="nothing pushed; no thread needed a code change." ;;
+                                    push-failed)
+                                        DM_NEXT="the fix push failed after auto-merge was turned off. Nothing reached GitHub. Re-arm or re-run it." ;;
+                                    disarm-unconfirmed)
+                                        DM_NEXT="nothing pushed; auto-merge could not be confirmed off." ;;
+                                    not-eligible*)
+                                        DM_NEXT="skipped; nothing changed." ;;
+                                    *)  DM_NEXT="$verdict_link" ;;
+                                esac
+                            fi ;;
         "NOT READY")        DM_ICON="❌"; DM_VERDICT="NOT READY";        DM_NEXT="$verdict_link" ;;
         PAUSED)             DM_ICON="💤"; DM_VERDICT="PAUSED (usage gate)"
                             DM_NEXT="nothing to fix — it resumes on its own after the usage reset" ;;

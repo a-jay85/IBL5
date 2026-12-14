@@ -23,7 +23,10 @@
 # fixtures/ and tests/ paths are excluded: they hold deliberate bad forms. In --since mode
 # only statements with an added or touched line are reported, so the ~90 existing sites
 # never block. A deleted continuation line counts as touching its statement. A renamed
-# file is diffed against its old path with git diff -M, so its unchanged lines never block.
+# file is diffed against its old path with git diff -M, so its unchanged lines never block,
+# when the old file was scanned the same way (python, YAML or shell). A rename that changes
+# how the file is scanned, such as notes.txt to notes.sh, makes every line new, so it is
+# scanned whole.
 #
 # FILE mode scans the given files whole. --since=<ref> diffs the working tree against the
 # merge-base with <ref>; the base is passed in and never derived from repo state.
@@ -100,7 +103,8 @@ else
     fi
     # Each row is STATUS\0PATH\0, or STATUS\0OLD\0NEW\0 for a rename (R) or copy (C).
     # A rename is diffed with its old path too, so git -M pairs the two and only real
-    # edits come back as hunks. A copy is diffed by its new path alone and scanned whole.
+    # edits come back as hunks. That holds only when the matcher scanned the old file the
+    # same way; otherwise the new path is diffed alone and scanned whole. A copy is diffed by its new path alone and scanned whole.
     i=0
     t=0
     while [ "$t" -lt "${#TOKS[@]}" ]; do
@@ -114,7 +118,15 @@ else
         f="${TOKS[$((t + n - 1))]}"
         SPECS=(":(literal)$f")
         if [ "${st:0:1}" = R ]; then
-            SPECS=(":(literal)${TOKS[$((t + 1))]}" ":(literal)$f")
+            old="${TOKS[$((t + 1))]}"
+            git -C "$ROOT" show "$MB:$old" >"$TMP/old.$i" || usage_error "git show failed: $old"
+            krc=0
+            python3 -I "$LIB" --same-kind "$old" "$TMP/old.$i" "$f" "$ROOT/$f" || krc=$?
+            case "$krc" in
+                0) SPECS=(":(literal)$old" ":(literal)$f") ;;
+                1) ;;  # the old file was not scanned the same way: scan the new one whole
+                *) usage_error "classifying the rename $old -> $f failed" ;;
+            esac
         fi
         git -C "$ROOT" diff -U0 -M --no-color --no-ext-diff "$MB" -- "${SPECS[@]}" >"$TMP/hunks.$i" || usage_error "git diff failed"
         printf '%s\0%s\0%s\0' "$f" "$ROOT/$f" "$TMP/hunks.$i" >>"$TMP/manifest"

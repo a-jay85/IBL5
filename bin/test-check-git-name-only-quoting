@@ -39,6 +39,7 @@ CASES=(
     since_rename_skips_old_sites
     since_rename_quoted_filename
     since_rename_with_new_unsafe_line
+    since_rename_changes_scan_kind
     since_move_out_of_excluded_path
     python_shebang_no_ext
     since_test_paths_excluded
@@ -452,6 +453,28 @@ case_since_rename_with_new_unsafe_line() {
     in_dir "$d" --stats --since=base
     want_rc 1
     want_out "bin/new.sh:7:" "bin/z.sh:3:"
+    want_err "hits=2"
+}
+
+# A rename that turns an unscanned file into a scanned one makes its old lines newly
+# checked, so the whole new file is scanned (PR #4753 review).
+case_since_rename_changes_scan_kind() {
+    local d
+    d="$(casedir since_rename_changes_scan_kind)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' 'echo a' 'echo b' 'echo c' 'git ls-files | sort' >"$d/bin/notes.txt"
+    printf '%s\n' 'echo a' 'echo b' 'echo c' 'echo d' 'git ls-files | sort' 'echo e' >"$d/bin/lib0"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/notes.txt bin/notes.sh
+    git -C "$d" mv bin/lib0 bin/lib1
+    { printf '%s\n' '#!/usr/bin/env bash'; cat "$d/bin/lib1"; } >"$d/bin/lib1.new"
+    mv "$d/bin/lib1.new" "$d/bin/lib1"
+    commit_all "$d" reclassify
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/notes.sh:4:" "bin/lib1:6:"
     want_err "hits=2"
 }
 

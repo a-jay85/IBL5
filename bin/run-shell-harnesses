@@ -49,6 +49,7 @@ shard_union() {
     case "$spec" in *=*) ;; *) echo "Usage: --shard-union needs VAR=N" >&2; return 2 ;; esac
     case "$var" in '' | [0-9]* | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0-9_]*) echo "Usage: --shard-union VAR must be upper-case, got [$var]" >&2; return 2 ;; esac
     case "$n" in '' | *[!0-9]* | 0* | 1) echo "Usage: --shard-union N must be an integer >= 2, got [$n]" >&2; return 2 ;; esac
+    n=$((10#$n))
     [ $# -ge 1 ] || { echo "Usage: --shard-union needs a script" >&2; return 2; }
     dir="$(mktemp -d)"
     env "$var=" "$@" >"$dir/full.out" 2>&1 </dev/null & full_pid=$!

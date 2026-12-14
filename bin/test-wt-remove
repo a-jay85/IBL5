@@ -8,7 +8,8 @@
 # --if-empty is the one place every worktree-creating flow asks "is this
 # aborted worktree empty, so it is safe to remove?". Each case builds a real
 # worktree in a throwaway origin/master pair under mktemp and runs the real
-# bin/wt-remove (copied with bin/lib/ and bin/wt-down; no stubs) against it.
+# bin/wt-remove (copied with bin/lib/ and bin/wt-down) against it. The stack
+# cases (S1-S10, backlog#2366) put a logging docker stub and a gh stub first on PATH.
 #
 # The test never sets or reads HOME, so the empty-environment run
 # (env -i PATH=/usr/bin:/bin /bin/bash bin/test-wt-remove) exercises
@@ -64,6 +65,130 @@ run_rm() {
 }
 
 ref_exists() { git -C "$MAIN" show-ref --verify --quiet "refs/heads/$1"; }
+
+# Stack cases (backlog#2366). The docker stub logs every call, so a case can
+# read which compose project (-p ibl5-<slug>) a run tore down.
+STUB="$TMP/stubbin"
+DOCKER_LOG="$TMP/docker.log"
+export DOCKER_LOG
+mkdir -p "$STUB"
+cat > "$STUB/docker" <<'STUB_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$DOCKER_LOG"
+case "${1:-}" in inspect|image) exit 1 ;; esac
+exit 0
+STUB_EOF
+printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB/gh"
+chmod +x "$STUB/docker" "$STUB/gh"
+
+# mkstack <dir> <branch>: mkwt plus a .wt-slug that names the directory.
+mkstack() { mkwt "$1" "$2"; printf '%s\n' "$1" > "$WTS/$1/.wt-slug"; }
+# run_stub_rm / run_stub_down <args...>: stubs first on PATH, fresh log.
+# Set OUT, RC and LOG (the docker calls of this run).
+run_stub_rm() {
+    : > "$DOCKER_LOG"
+    OUT="$(cd "$MAIN" && PATH="$STUB:$PATH" "$MAIN/bin/wt-remove" "$@" 2>&1)" && RC=0 || RC=$?
+    LOG="$(cat "$DOCKER_LOG")"
+}
+run_stub_down() {
+    : > "$DOCKER_LOG"
+    OUT="$(cd "$MAIN" && PATH="$STUB:$PATH" "$MAIN/bin/wt-down" "$@" 2>&1)" && RC=0 || RC=$?
+    LOG="$(cat "$DOCKER_LOG")"
+}
+
+stack_cases() {
+    echo "== case S1: wt-remove <abs path> tears down that directory's stack (backlog#2366 case A)"
+    mkstack s1-foo s1-bar; mkstack s1-other s1-foo
+    run_stub_rm "$WTS/s1-foo"
+    h_eq "case S1: rc 0" 0 "$RC"
+    h_contains "case S1: ibl5-s1-foo torn down" "$LOG" "-p ibl5-s1-foo "
+    h_not_contains "case S1: ibl5-s1-other untouched" "$LOG" "-p ibl5-s1-other "
+    h_absent "case S1: s1-foo removed" "$WTS/s1-foo"
+    h_exists "case S1: s1-other kept" "$WTS/s1-other"
+
+    echo "== case S2: wt-remove <bare name> removes and tears down the same directory (case B)"
+    mkstack s2-x s2-name; mkstack s2-name s2-y
+    run_stub_rm s2-name
+    h_eq "case S2: rc 0" 0 "$RC"
+    h_contains "case S2: branch match s2-x torn down" "$LOG" "-p ibl5-s2-x "
+    h_not_contains "case S2: dir s2-name untouched" "$LOG" "-p ibl5-s2-name "
+    h_absent "case S2: s2-x removed" "$WTS/s2-x"
+    h_exists "case S2: s2-name kept" "$WTS/s2-name"
+
+    echo "== case S3: wt-down <dirname> prefers the directory over a same-named branch (case C)"
+    mkstack s3-name s3-y; mkstack s3-x s3-name
+    run_stub_down s3-name --force
+    h_eq "case S3: rc 0" 0 "$RC"
+    h_contains "case S3: dir s3-name torn down" "$LOG" "-p ibl5-s3-name "
+    h_not_contains "case S3: branch match s3-x untouched" "$LOG" "-p ibl5-s3-x "
+
+    echo "== case S4: wt-remove <branch> with a different directory name"
+    mkstack s4-dir s4-branch
+    run_stub_rm s4-branch
+    h_eq "case S4: rc 0" 0 "$RC"
+    h_contains "case S4: ibl5-s4-dir torn down" "$LOG" "-p ibl5-s4-dir "
+    h_absent "case S4: s4-dir removed" "$WTS/s4-dir"
+
+    echo "== case S5: wt-remove <branch> of a registered worktree outside the worktrees parent"
+    git_q -C "$MAIN" worktree add -q -b s5-out-br "$TMP/elsewhere/s5-out" origin/master >/dev/null 2>&1 \
+        || h_fail "setup: worktree add s5-out"
+    printf 's5-out\n' > "$TMP/elsewhere/s5-out/.wt-slug"
+    run_stub_rm s5-out-br
+    h_eq "case S5: rc 0" 0 "$RC"
+    h_contains "case S5: ibl5-s5-out torn down" "$LOG" "-p ibl5-s5-out "
+    h_absent "case S5: s5-out removed" "$TMP/elsewhere/s5-out"
+
+    echo "== case S6: wt-down rejects paths it cannot map to one worktree"
+    mkstack s6-dir s6-dir
+    mkdir -p "$WTS/s6-dir/sub" "$TMP/unrelated" "$TMP/IBL5-worktrees-extra/s6-dir"
+    s6_reject() {  # s6_reject <label> <path> <message fragment>
+        run_stub_down "$2" --force
+        h_eq "case S6: $1 rc 1" 1 "$RC"
+        h_contains "case S6: $1 message" "$OUT" "$3"
+        h_not_contains "case S6: $1 no compose call" "$LOG" "compose"
+    }
+    s6_reject nested "$WTS/s6-dir/sub" "nested below"
+    s6_reject nested-slash "$WTS/s6-dir/sub/" "nested below"
+    s6_reject dot "$WTS/.." "dot segments"
+    s6_reject unrelated "$TMP/unrelated" "nor a registered worktree"
+    s6_reject sibling-prefix "$TMP/IBL5-worktrees-extra/s6-dir" "nor a registered worktree"
+    s6_reject main "$MAIN" "main checkout"
+    run_stub_down "$WTS/s6-dir/" --force
+    h_eq "case S6: trailing slash accepted rc 0" 0 "$RC"
+    h_contains "case S6: trailing slash tears down ibl5-s6-dir" "$LOG" "-p ibl5-s6-dir "
+
+    echo "== case S7: wt-remove <abs path> --volumes passes through to wt-down"
+    mkstack s7-dir s7-dir
+    run_stub_rm "$WTS/s7-dir" --volumes
+    h_eq "case S7: rc 0" 0 "$RC"
+    h_not_contains "case S7: wt-down accepted --volumes" "$OUT" "Unknown option"
+    h_contains "case S7: ibl5-s7-dir torn down" "$LOG" "-p ibl5-s7-dir "
+    h_absent "case S7: s7-dir removed" "$WTS/s7-dir"
+
+    echo "== case S8: wt-down <abs path> --stop stops that stack only"
+    mkstack s8-dir s8-br
+    run_stub_down "$WTS/s8-dir" --stop
+    h_eq "case S8: rc 0" 0 "$RC"
+    h_contains "case S8: ibl5-s8-dir addressed" "$LOG" "-p ibl5-s8-dir "
+    h_contains "case S8: stop issued" "$LOG" " stop"
+    h_not_contains "case S8: no down" "$LOG" " down"
+    h_exists "case S8: .wt-slug kept" "$WTS/s8-dir/.wt-slug"
+
+    echo "== case S9: wt-down <abs path> --stop with the directory gone does nothing"
+    run_stub_down "$WTS/s9-gone" --stop
+    h_eq "case S9: rc 0" 0 "$RC"
+    h_contains "case S9: nothing to stop" "$OUT" "nothing to stop"
+    h_not_contains "case S9: no volume rm" "$LOG" "volume rm"
+    h_not_contains "case S9: no orphan search" "$LOG" "inspect"
+
+    echo "== case S10: wt-down <abs path> with the directory gone searches orphans by basename"
+    run_stub_down "$WTS/s10-gone" --force
+    h_eq "case S10: rc 0" 0 "$RC"
+    h_contains "case S10: basename in orphan message" "$OUT" "No orphaned containers found for 's10-gone'."
+    h_contains "case S10: slug is the basename" "$LOG" "inspect ibl5-php-s10-gone"
+    h_not_contains "case S10: no path reaches docker" "$LOG" "$WTS"
+}
+if [ "${WT_REMOVE_TEST_ONLY:-}" = stack ]; then stack_cases; echo "----"; h_done; exit $?; fi
 
 echo "== case 18a: an absolute path nested below a worktree is rejected (runs first: the mutation check trips here fast)"
 mkwt nest-a nest-a
@@ -287,10 +412,33 @@ h_eq "case 15b: reap_empty_worktree within 3 lines of the skipped/ check" "reaps
 
 echo "== case 16: burndown's failed-item block names the reap"
 BD="$REAL_ROOT/.claude/skills/burndown/SKILL.md"
-h_eq "case 16: reap command present" 1 \
-    "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5 && bin/wt-remove <slug> --if-empty' "$BD")"
+h_eq "case 16: reap cds to the worktrees parent" 1 \
+    "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5-worktrees && /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove <slug> --if-empty' "$BD")"
+h_eq "case 16: no cd into the main checkout" 0 \
+    "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5 &&' "$BD")"
 h_eq "case 16: stays-dirty sentence gone" 0 \
     "$(grep -cF 'Its worktree stays dirty and keeps the issue in flight' "$BD")"
+
+echo "== case 16a: the reap command works from the worktrees parent (not a git repo)"
+# The burndown, fix-and-prevent and prompt-impl reap lines cd to the worktrees
+# parent and call wt-remove by absolute path. A bare git call there dies with
+# "not a git repository" (128) and leaves the worktree and branch behind.
+mkwt parent-reap parent-reap
+# .wt-slug makes wt-remove call bin/wt-down, which must find the worktree from
+# here too. A stub docker logs each call so the case can see the teardown run.
+echo parent-reap > "$WTS/parent-reap/.wt-slug"
+STUB16A="$TMP/stub16a"
+mkdir -p "$STUB16A"
+printf '#!/bin/sh\necho "$*" >> "%s/docker.log"\n' "$STUB16A" > "$STUB16A/docker"
+chmod +x "$STUB16A/docker"
+OUT="$(cd "$WTS" && PATH="$STUB16A:$PATH" "$MAIN/bin/wt-remove" parent-reap --if-empty 2>&1)" && RC=0 || RC=$?
+h_eq "case 16a: rc 0 from the worktrees parent" 0 "$RC"
+h_not_contains "case 16a: no git repo error" "$OUT" "not a git repository"
+h_contains "case 16a: wt-down tore down the slug" "$OUT" "Stopping environment: parent-reap"
+h_contains "case 16a: docker compose down ran" "$(cat "$STUB16A/docker.log" 2>/dev/null)" "down -v --rmi local"
+h_absent "case 16a: worktree removed" "$WTS/parent-reap"
+ref_exists parent-reap && R16A=present || R16A=gone
+h_eq "case 16a: empty branch deleted" gone "$R16A"
 
 echo "== case 17: fix-and-prevent Step 0 names the reap on the /plan hand-off line"
 FP="$REAL_ROOT/.claude/skills/fix-and-prevent/SKILL.md"
@@ -310,8 +458,8 @@ echo "== case 17a: prompt-impl Step 6.5 leaves the worktree by a cd bash-guard a
 PI="$REAL_ROOT/bin/automouse/prompt-impl"
 h_eq "case 17a: reap cds to the worktrees parent" 1 \
     "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5-worktrees && /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove <slug> --if-empty' "$PI")"
-h_eq "case 17a: no cd into the main checkout" 0 \
-    "$(grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5 &&' "$PI")"
+h_eq "case 17a: no cd into the main checkout on the reap line" 0 \
+    "$(grep -F 'wt-remove <slug> --if-empty' "$PI" | grep -cF 'cd /Users/ajaynicolas/GitHub/IBL5 &&' || true)"
 
 echo "== case 18: an absolute path resolves by directory, not by branch name"
 mkwt swap-a swap-b
@@ -335,6 +483,42 @@ h_contains "case 19: trap gates on ownership" \
     "$(grep -F '"$WT_OWNED" = 1' "$WN")" '"$WT_OWNED" = 1'
 h_contains "case 19: trap calls wt-remove --if-empty" \
     "$(grep -F 'bin/wt-remove' "$WN")" '"$WT_ROOT" --if-empty'
+
+echo "== case 20: a non-git cwd (automouse Step 6.5) still removes, keeps and no-ops"
+NOGIT="$TMP/nongit"
+mkdir -p "$NOGIT"
+# run_rm_nogit <args...> — like run_rm, from a cwd that belongs to no repo. The
+# ceiling keeps git from walking above $TMP if the temp dir sits inside a repo.
+run_rm_nogit() {
+    OUT="$(cd "$NOGIT" && GIT_CEILING_DIRECTORIES="$TMP" "$MAIN/bin/wt-remove" "$@" 2>&1)" && RC=0 || RC=$?
+}
+if GIT_CEILING_DIRECTORIES="$TMP" git -C "$NOGIT" rev-parse --git-dir >/dev/null 2>&1; then
+    h_fail "case 20: setup: cwd is not a git repository"
+else
+    h_pass "case 20: setup: cwd is not a git repository"
+fi
+# Directory and branch names differ, so the bare name must resolve through git.
+mkwt nogit-dir nogit-empty
+run_rm_nogit nogit-empty --if-empty
+h_eq "case 20: rc 0" 0 "$RC"
+h_contains "case 20: Done line" "$OUT" "Done. Worktree"
+h_absent "case 20: dir gone" "$WTS/nogit-dir"
+if ref_exists nogit-empty; then h_fail "case 20: branch gone"; else h_pass "case 20: branch gone"; fi
+# An absolute path skips the branch lookup and reaches the removal directly.
+mkwt nogit-abs nogit-abs
+run_rm_nogit "$WTS/nogit-abs" --if-empty
+h_eq "case 20: absolute path rc 0" 0 "$RC"
+h_contains "case 20: absolute path Done line" "$OUT" "Done. Worktree"
+h_absent "case 20: absolute path dir gone" "$WTS/nogit-abs"
+mkwt nogit-ahead nogit-ahead
+git_q -C "$WTS/nogit-ahead" commit -q --allow-empty -m work >/dev/null 2>&1
+run_rm_nogit nogit-ahead --if-empty
+h_eq "case 20: commit ahead rc 0" 0 "$RC"
+h_contains "case 20: commit ahead kept line" "$OUT" "kept 'nogit-ahead': 1 commit(s) ahead"
+h_exists "case 20: commit ahead dir present" "$WTS/nogit-ahead"
+run_rm_nogit no-such-worktree --if-empty
+h_eq "case 20: missing name rc 0" 0 "$RC"
+h_contains "case 20: missing name message" "$OUT" "nothing to remove"
 
 # backup-name helper (bin/lib/git-helpers.sh wt_backup_branch_name)
 # shellcheck disable=SC1091  # the fixture copy of the real lib
@@ -430,6 +614,8 @@ else
         h_fail "case B8: minted ref has the dated shape (got '$B8_REFS')"
     fi
 fi
+
+stack_cases
 
 echo "----"
 h_done

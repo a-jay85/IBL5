@@ -67,7 +67,7 @@ final class SimSummariesViewTest extends TestCase
             . "    <meta charset=\"UTF-8\">\n"
             . "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
             . "    <title>Sim Recaps</title>\n"
-            . '    ' . \PageLayout\PageLayout::renderFontPreconnectLinks() . "\n"
+            . '    ' . \PageLayout\PageLayout::renderFontPreloadLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . "</head>\n"
             . "<body>\n"

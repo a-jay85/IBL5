@@ -805,6 +805,20 @@ def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
                                            _file_mode(repo, head, path))
                 except subprocess.CalledProcessError:
                     pass
+        # A changed harness helper a changed gate runs by its repo path (bin/check-pr-manual-testing
+        # runs tools/postplan-harness/harness/manual_html.py) rides along, or an older PR's
+        # tree lacks it and every replay errors. Data files a gate reads stay out: the
+        # fixed-by-pr rerun owns those.
+        gate_texts = [data.decode("utf-8", "replace") for data, _ in overlay_files.values()]
+        for status, path in changed:
+            if (status != "D" and path not in overlay_files and path.endswith(".py")
+                    and path.startswith("tools/postplan-harness/harness/")
+                    and any(path in t for t in gate_texts)):
+                try:
+                    overlay_files[path] = (_git_bytes(repo, ["show", f"{head}:{path}"]),
+                                           _file_mode(repo, head, path))
+                except subprocess.CalledProcessError:
+                    pass
 
     results: list[ReplayResult] | None = []
     truth: dict = {}

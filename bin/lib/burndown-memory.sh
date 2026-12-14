@@ -34,8 +34,9 @@ bm_post() {
 # bm_card_lines: stdin is a JSON array of comments already filtered to trusted authors.
 # Prints "  <kind> <sha> <text>" per valid marker, oldest first. Only the whole first line
 # of a body counts. A comment that fails any check is skipped and never blanks the rest.
+# An empty or null body reads as an empty first line and is skipped.
 bm_card_lines() {
-    jq -r --arg p "$BM_PREFIX" '.[] | (.body // "" | split("\n")[0] | rtrimstr("\r")) as $l
+    jq -r --arg p "$BM_PREFIX" '.[] | (.body // "" | split("\n")[0] // "" | rtrimstr("\r")) as $l
         | select(($l | startswith($p)) and ($l | endswith(" -->")))
         | ($l | ltrimstr($p) | rtrimstr(" -->")) as $b
         | select($b | test("^[A-Za-z0-9+/]+={0,2}$"))

@@ -12,7 +12,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 
-from . import cifix, classify, gitutil, secret_scan
+from . import cifix, classify, gitutil, manual_html, secret_scan
 
 BUN_AUDIT_CHECK = "JS Dependency Audit (bun)"     # job name in .github/workflows/tests.yml
 META_CHECK_NAME = cifix.META_CHECK_NAME                   # job name in .github/workflows/pr-meta-checks.yml
@@ -28,12 +28,9 @@ _GREEN_STATES = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 _RED_STATES = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 
 
-def _defang_markers(text: str) -> str:
-    """Break every HTML comment opener in quoted agent text. Scripts trust
-    `<!-- pr-ready-verdict -->` in comments that the owner's gh login posts, and this
-    harness posts as that login. One pass of
-    str.replace cannot rebuild an opener, because the inserted space splits it."""
-    return text.replace("<!--", "< !--")
+# The helper lives in cifix.defang_markers so survivor_comment can use it without an
+# import cycle. The private name stays because tests/test_cifix_ship.py calls it.
+_defang_markers = cifix.defang_markers
 
 
 # ---------------------------------------------------------------------------
@@ -111,6 +108,14 @@ def _plan_checks_view(body: str) -> tuple[int, int, str] | None:
     return begins, ends, text[hits[0].start():stop]
 
 
+def _comment_lines(text: str) -> list[str]:
+    """Every HTML comment in text, terminated or not."""
+    return re.findall(r"<!--.*?(?:-->|\Z)", text or "", re.S)
+
+
+PLAN_CHECKS_REFUSAL = "plan-checks block change"
+
+
 def judge_proposal(current: str, proposed: str | None, *,
                    signature=str.strip) -> BodyVerdict:
     """Decide whether the harness may apply an agent-proposed PR body. A proposal that
@@ -130,12 +135,23 @@ def judge_proposal(current: str, proposed: str | None, *,
         return BodyVerdict("refuse", "outcome line change")
     if _plan_checks_view(proposed) != _plan_checks_view(current):
         # The Plan checks job runs the rows it decodes from this block.
-        return BodyVerdict("refuse", "plan-checks block change")
+        return BodyVerdict("refuse", PLAN_CHECKS_REFUSAL)
     manual = "## Manual Testing change"
     if len(_MANUAL_HEADING.findall(proposed)) != len(_MANUAL_HEADING.findall(current)):
         return BodyVerdict("refuse", manual)
-    restored, _ = classify.restore_manual_testing_section(proposed, current)
-    if restored != proposed:
+    if _comment_lines(proposed) != _comment_lines(current):
+        # Rendering drops HTML comments, so the section check below cannot see them.
+        # Markers such as gate-backtest-state live in comments, and bin/pr-triage reads
+        # them from the body; a model never edits one.
+        return BodyVerdict("refuse", "HTML comment change")
+    # The rendered section the arming gate reads (manual_html) must stay identical.
+    # guard_section returns `current` when neither the proposal nor its Markdown restore
+    # renders the same section: that is a refusal ("Manual Testing section changed on
+    # render; keeping the posted body"). A restored body that renders the same section
+    # is posted in place of the proposal.
+    proposed = manual_html.guard_section(
+        current, proposed, lambda p, c: classify.restore_manual_testing_section(p, c)[0])
+    if proposed == current:
         return BodyVerdict("refuse", manual)
     if len(_MANUAL_SENTINEL.findall(proposed)) > len(_MANUAL_SENTINEL.findall(current)):
         return BodyVerdict("refuse", manual)

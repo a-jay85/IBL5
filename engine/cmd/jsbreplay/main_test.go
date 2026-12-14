@@ -1088,3 +1088,11 @@ func TestConfidenceSkipsPlayersOffTheGameRoster(t *testing.T) {
 		t.Errorf("player 3's season line is %d games and %d minutes, want 11 and 330", got.Games, got.Minutes)
 	}
 }
+
+func TestTradesOpenEndsWithFebruary(t *testing.T) {
+	for date, want := range map[string]bool{"11-02": true, "12-31": true, "01-15": true, "02-28": true, "03-01": false, "04-20": false} {
+		if got := tradesOpen(date); got != want {
+			t.Errorf("tradesOpen(%q) = %v, want %v", date, got, want)
+		}
+	}
+}

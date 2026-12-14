@@ -212,6 +212,27 @@ bpt_count   "r19: no PR opened on empty diff" 0 "$STUB/post-plan-now.log"
 bpt_log_has "$STUB" transition.log "needs_human" "r19: empty-diff 'fixed' routes to needs_human"
 bpt_log_has "$STUB" curl.log "no diff" "r19: 'no diff' finding posted to the thread"
 
+# ── Row 19b — fix is ONLY a new untracked file (e.g. a new migration) → it is a diff, ship it ──
+bpt_reset
+bpt_set_claim "$CLAIM"; bpt_set_result '{"verdict":"fixed"}'; bpt_hunt_untracked
+bpt_run
+bpt_count     "r19b: untracked-only fix fires post-plan-now" 1 "$STUB/post-plan-now.log"
+bpt_log_has   "$STUB" transition.log "transition 7 pr_open" "r19b: row moves to pr_open"
+bpt_log_lacks "$STUB" transition.log "needs_human" "r19b: not routed to needs_human"
+
+# ── Row 19c — only pipeline scratch (root + ibl5/, no .gitignore here) → still no diff ──
+bpt_reset
+bpt_set_claim "$CLAIM"; bpt_set_result '{"verdict":"fixed"}'; bpt_hunt_scratch
+bpt_run
+bpt_count   "r19c: scratch-only tree opens no PR" 0 "$STUB/post-plan-now.log"
+bpt_log_has "$STUB" transition.log "needs_human" "r19c: scratch-only 'fixed' routes to needs_human"
+r19c_wt="$STUB/wt/bug-7-the-trade-button-is-broken"
+if [ -e "$r19c_wt/.bug-pipeline/run.log" ] && [ -e "$r19c_wt/ibl5/.bug-pipeline/hunt-result.json" ]; then
+    bpt_ok "r19c: both scratch files were present"
+else
+    bpt_fail "r19c: scratch files missing — case proves nothing"
+fi
+
 # ── Row 20 — first failed attempt (hunt_attempts<cap) → hunting --attempts=1, no human handoff ──
 # (in-tick retry then recovers on the next attempt: a single failure must never escalate to a human.)
 bpt_reset

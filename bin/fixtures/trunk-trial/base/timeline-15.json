@@ -1,0 +1,12 @@
+[
+  {
+    "event": "unlabeled",
+    "label": {
+      "name": "human-approved"
+    },
+    "actor": {
+      "type": "Bot"
+    },
+    "created_at": "2026-12-11T10:00:00Z"
+  }
+]

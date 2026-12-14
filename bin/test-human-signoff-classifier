@@ -3502,7 +3502,7 @@ else
     h_fail "workflow_memo_check_permissions" "ci-memo-check needs actions: read and pull-requests: read"
 fi
 VR_PATHS_JQ='.filename, (.previous_filename // empty)'
-if grep -qF "$VR_PATHS_JQ" <<<"$MEMO_BLOCK" && grep -qF "$VR_PATHS_JQ" "$REPO_ROOT/.github/workflows/human-signoff.yml"; then
+if grep -qF "$VR_PATHS_JQ" <<<"$MEMO_BLOCK" && grep -qF "$VR_PATHS_JQ" "$REPO_ROOT/.github/workflows/human-signoff.yml"; then  # wiring-match-ok: greps a jq expression
     h_pass "workflow_memo_check_paths_jq_matches_signoff"
 else
     h_fail "workflow_memo_check_paths_jq_matches_signoff" "both workflows must list PR files with the same jq"

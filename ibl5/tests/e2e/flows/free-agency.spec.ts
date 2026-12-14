@@ -40,13 +40,12 @@ test.describe('Free Agency -- main page', () => {
     expect(style).toContain('--team');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('tables use proper scroll wrappers instead of inline styles', async ({ page }) => {
     // Tables 1-3 use .table-scroll-wrapper
-    const scrollWrappers = await page.locator('.table-scroll-wrapper').count();
-    expect(scrollWrappers).toBeGreaterThanOrEqual(3);
+    await expect.poll(() => page.locator('.table-scroll-wrapper').count()).toBeGreaterThanOrEqual(3);
     // No inline overflow-x: auto wrapper divs
-    const inlineScrollDivs = await page.locator('div[style*="overflow-x: auto"]').count();
-    expect(inlineScrollDivs).toBe(0);
+    await expect(page.locator('div[style*="overflow-x: auto"]')).toHaveCount(0);
   });
 
   test('All Other Free Agents uses sticky scroll wrapper', async ({ page }) => {
@@ -54,10 +53,11 @@ test.describe('Free Agency -- main page', () => {
     await expect(stickyWrapper).toBeVisible();
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('no empty separator cells in FA tables', async ({ page }) => {
-    const emptySepTeam = await page.locator('.fa-table td.sep-team').count();
-    const emptySepWeak = await page.locator('.fa-table td.sep-weak').count();
-    expect(emptySepTeam + emptySepWeak).toBe(0);
+    await expect.poll(() => page.locator('.fa-table').count()).toBeGreaterThan(0);
+    await expect(page.locator('.fa-table td.sep-team')).toHaveCount(0);
+    await expect(page.locator('.fa-table td.sep-weak')).toHaveCount(0);
   });
 
   test('cap space footer shows financial metrics', async ({ page }) => {
@@ -73,9 +73,9 @@ test.describe('Free Agency -- main page', () => {
     expect(body).toContain('LLE:');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('negotiate links present for free agents', async ({ page }) => {
-    const count = await page.locator('a[href*="pa=negotiate"]').count();
-    expect(count).toBeGreaterThan(0);
+    await expect.poll(() => page.locator('a[href*="pa=negotiate"]').count()).toBeGreaterThan(0);
   });
 
   // Matrix #7 — the contract-action decision moved from FreeAgencyView into

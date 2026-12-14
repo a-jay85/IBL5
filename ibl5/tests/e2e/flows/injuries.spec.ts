@@ -40,8 +40,7 @@ test.describe('Injuries flow', () => {
 
   test('team name cells link to team pages', async ({ page }) => {
     const teamLinks = page.locator('.injuries-table a[href*="teamid="]');
-    const count = await teamLinks.count();
-    expect(count).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => teamLinks.count()).toBeGreaterThanOrEqual(1);
 
     const href = await teamLinks.first().getAttribute('href');
     expect(href).toContain('name=Team');

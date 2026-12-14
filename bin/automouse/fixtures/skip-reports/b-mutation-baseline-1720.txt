@@ -1,0 +1,47 @@
+# Pre-fire verification failed: Plan: pipe-without-pipefail gate (backlog#1720)
+
+Plan defect: matrix row 20 cannot pass since [PR 4514](https://github.com/a-jay85/IBL5/pull/4514) (commit 346866775). The gate itself is built, committed and pushed. No handoff, no PR.
+
+plan-defect sentinel: not written (the Step 6.7 matrix verdict is `clean`, because the checker sends row 20 to CI, so the "final verdict is unrealised" condition does not hold)
+
+## What fails
+
+```
+BASELINE-FAILED row 20 — grep -qF '"bin/check-pipe-without-pipefail": _TREE,' tools/postplan-harness/harness/gate_backtest.py exited 1 before mutation
+```
+
+Step 6.6 also reports `MISSING-FILE: tools/postplan-harness/harness/gate_backtest.py`.
+
+## Why
+
+PR 4514 merged after the plan was written. It froze the `REPLAY_SPECS` list. A gate with a `# gate-backtest-argv:` header may no longer have an entry there (`.claude/rules/postplan-harness-tests.md`, section "Replay specs").
+
+I added the entry row 20 asks for and ran `tests/test_gate_backtest.py`. 6 tests failed and 125 passed:
+
+- `test_registry_has_no_key_shadowed_by_script_header`
+- `test_replay_specs_gains_no_header_expressible_key`
+- `test_freeze_flags_new_header_expressible_key`
+- `test_freeze_allows_new_key_with_inexpressible_field`
+- `test_freeze_ignores_removed_key`
+- `test_new_lib_gate_key_is_not_frozen`
+
+Without the entry, 131 pass. `resolve_spec("bin/check-pipe-without-pipefail", ...)` returns `replayable` from the `header`, so the plan's goal for row 20 is already met. I restored `gate_backtest.py`. It matches master.
+
+## Suggested plan edit (owner decision)
+
+Drop matrix row 20, the row 20 Executable Mutations block, Phase 4 step 2 and the `gate_backtest.py` Critical Files entry. Then run:
+
+```
+cd $HOME/GitHub/IBL5-worktrees/pipe-without-pipefail-gate
+bin/post-plan-now --auto --plan $HOME/claude-plans/pipe-without-pipefail-gate-1720.md
+```
+
+Shipping without the edit leaves the `Plan checks` CI job red on row 20.
+
+## State
+
+- Branch `pipe-without-pipefail-gate`, commits `3633574fe` and `42f2cd7bb`, pushed. Worktree clean and kept.
+- Harness: 36 cases pass. Live workflows: 4 pipe sites, 0 flagged.
+- Stages phases, matrix, phpunit, pytest and shell passed. exec-mutations: rows 2 to 14, 16 and 19 tripped, row 20 failed at baseline.
+- Deleted-guard check: clean. Pre-fire code review stage: not run, because a stage failed.
+- Self-review found 3 bugs, all fixed in `42f2cd7bb`. `shell: sh` steps stay exempt, as the plan specifies, although `sh` has no pipefail either.

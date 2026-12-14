@@ -40,7 +40,8 @@
 #   4. BLOCKED-CHECK          a required Tests/E2E check is failing/pending/
 #                             cancelled/absent, or body declares an expected-red
 #                             (a REVIEW-WAIT:/REVIEW-HOLD: description names the
-#                             review seat in the action)
+#                             review seat in the action; a REVIEW-HOLD: read
+#                             failure asks for a settle re-run instead)
 #   5. HELD                   Manual-Testing real rows, golden touched, a
 #                             belt-and-suspenders body hold marker, a gate
 #                             backtest hold, a merge-danger line that is
@@ -132,9 +133,10 @@ Options:
   --card N     Print one PR's decision-card data in compact plain text, live from
                GitHub: head, ci (pass/fail/pending, real failures vs owner-only
                gates), unresolved non-outdated review threads, the last
-               pr-ready-verdict sticky (banner and reviewed tree),
+               pr-ready-verdict sticky (banner, reviewed tree and any newer commits),
                the Merge danger line, visual-review URLs, the owner's remembered
-               picks and complaints (`memory:`), a live post-plan run
+               picks and complaints (`memory:`), the outcome verdict
+               (`outcome:`, exempt or the bin/outcome-verdict state), a live post-plan run
                label and the worktree. N must be a positive integer. Read-only;
                cannot be combined with --arm or --held (exit 2). A failed fetch
                prints `<field>: unknown (fetch failed)` and exits 1.
@@ -158,7 +160,7 @@ clearance ("No manual testing needed"), all required checks green-and-current,
 no merge-state hold (DIRTY/DRAFT/UNKNOWN; BEHIND arms, and the merge line's
 update-branch on its head re-runs checks under master's strict protection), and
 no HELD/dep/feat hold. A PR with no `## Manual Testing` section is
-UNCLEARED and routed to a human. Reads one page (200 PRs / 100 check-runs).
+UNCLEARED and routed to a human. Reads one page of 200 PRs.
 
 Exit codes: 0 = report generated; 1 = an attempted --arm merge or merge-line pass failed
             (or, with --card, a fetch failed); 2 = usage error / gh not authenticated.
@@ -339,6 +341,23 @@ CARD_REPORT_NAMES_MAX=10  # failed test names kept per e2e report
 CARD_E2E_REPORT_AUTHOR="github-actions[bot]"
 
 CARD_FAIL=0
+# fetch_check_runs <sha>: every check run on the commit, as one {total_count, check_runs}
+# object. GitHub returns 100 a page and a busy head has more. It stops at a page that
+# adds nothing, so a short read keeps total_count above the length and callers see it.
+fetch_check_runs() {
+    local sha="$1" page=1 all next before after
+    all="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" || return 1
+    while [ "$(jq '(.total_count // 0) > (.check_runs | length)' <<< "$all" 2>/dev/null)" = true ]; do
+        page=$((page + 1))
+        next="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100&page=$page" 2>/dev/null)" || return 1
+        before="$(jq '.check_runs | length' <<< "$all")" || return 1
+        all="$(jq -s -c '.[0].check_runs = ([.[].check_runs[]] | unique_by(.id // .name)) | .[0]' <<< "$all$next")" || return 1
+        after="$(jq '.check_runs | length' <<< "$all")" || return 1
+        [ "$after" -gt "$before" ] || break
+    done
+    printf '%s\n' "$all"
+}
+
 card_unknown() { echo "$1: unknown (fetch failed)"; CARD_FAIL=1; }
 
 # card_fresh_visual <head-sha> <url>...: print the Pages links built for this head, one
@@ -383,6 +402,36 @@ card_ui_verdict() {
         ui-paths|ui-vr|vr-missing|ui-unknown) echo "ui-verdict: $v" ;;
         *) echo "ui-verdict: unreadable" ;;
     esac
+}
+
+# card_outcome <pr> <full-head-sha>: print "outcome: <state>". exempt when no file in the
+# PR needs an outcome verdict (bin/outcome-verdict needs exits 3). Otherwise the state that
+# `bin/outcome-verdict state --pr N --head SHA --json` reports: works, broken,
+# could-not-check, stale, missing or garbled. Fail closed: an unreadable file list, a
+# failed needs call or any other state prints "outcome: unreadable", and the gadget
+# refuses a merge pick on anything but works or exempt. It never calls card_unknown, so a
+# failed outcome read keeps the rest of the card readable.
+card_outcome() {
+    local n="$1" head="$2" bin files paths rc=0 json state
+    bin="${OUTCOME_VERDICT_BIN:-$(dirname "${BASH_SOURCE[0]}")/outcome-verdict}"
+    files="$($GH_API_CMD "repos/$SLUG/pulls/$n/files?per_page=100" --paginate --slurp 2>/dev/null \
+        | jq -c 'add // []' 2>/dev/null)" || files=""
+    # A rename lists its old path too, as pr_outcome_hold does.
+    if ! paths="$(jq -r '.[] | .filename, (.previous_filename // empty)' <<< "$files" 2>/dev/null)" \
+        || [ -z "$paths" ]; then
+        echo "outcome: unreadable"; return 0
+    fi
+    # shellcheck disable=SC2086
+    "$bin" needs $paths >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 3 ]; then echo "outcome: exempt"; return 0; fi
+    if [ "$rc" -ne 0 ]; then echo "outcome: unreadable"; return 0; fi
+    json="$("$bin" state --pr "$n" --head "$head" --json 2>/dev/null)" || true
+    state="$(jq -r '.state // empty' <<< "$json" 2>/dev/null)" || state=""
+    case "$state" in
+        works|broken|could-not-check|stale|missing|garbled) ;;
+        *) state="unreadable" ;;
+    esac
+    echo "outcome: $state"
 }
 
 # card_failing_tests — prints the `failing-tests:` card line. Reads the caller's
@@ -571,12 +620,13 @@ card_main() {
     else
         card_unknown head
     fi
+    if [ "$view_ok" = 1 ]; then card_outcome "$n" "$sha"; else card_unknown outcome; fi
 
     # --- ci: latest check-run per name + combined statuses, worst state wins per name ---
     local ci_ok=1 ci="" real="" ci_printed=0
     local -a red_jobs=()
     if [ "$view_ok" = 1 ]; then
-        cr="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" || ci_ok=0
+        cr="$(fetch_check_runs "$sha")" || ci_ok=0
         st="$($GH_API_CMD "repos/$SLUG/commits/$sha/status?per_page=100" 2>/dev/null)" || ci_ok=0
     else
         ci_ok=0
@@ -666,7 +716,7 @@ card_main() {
                      or .author_association == "COLLABORATOR") ]' <<< "$comments" 2>/dev/null)" || c_ok=0
     fi
     if [ "$c_ok" = 1 ]; then
-        local sticky banner reviewed rv head_tree="" tree_ok=1 urls
+        local sticky banner reviewed rv head_tree="" tree_ok=1 urls reviewed_at newer
         sticky="$(hp_pick_sticky <<< "$trusted" || true)"
         if [ -z "$sticky" ]; then
             echo "verdict: none"
@@ -688,7 +738,34 @@ card_main() {
                 card_unknown verdict
             else
                 rv="${reviewed:0:7}"
-                echo "verdict: $banner (reviewed tree ${rv:-unrecorded})"
+                # Count the PR's own commits after the reviewed one. A commit with two
+                # parents is a merge of master and never counts. When a PR commit carries
+                # the reviewed tree, count the commits listed after the last such commit.
+                # That covers a commit written before the verdict but pushed after it.
+                # After a rebase no commit carries that tree, and a rebase keeps author
+                # dates, so count commits written after the banner time. The banner time
+                # stays put when the harness edits the sticky later; updated_at does not.
+                # Known gap in that fallback: an amend or squash, or a commit written before
+                # the verdict and pushed after a rebase, also counts 0. The sticky's
+                # **Reviewed diff:** patch-id cannot close it: on 2026-12-12 it did not
+                # reproduce through pdf_pr_fingerprint on 2 of 7 open PRs whose head tree
+                # equalled the reviewed tree, so a mismatch rule would hide good cards.
+                newer=0
+                if [ "$reviewed" != "$head_tree" ]; then
+                    reviewed_at="$(hp_banner_utc "$banner")"
+                    newer="$($GH_API_CMD "repos/$SLUG/pulls/$n/commits?per_page=100" --paginate 2>/dev/null \
+                        | jq -r -s --arg r "$reviewed" --arg t "$reviewed_at" '[.[] | arrays | .[]] as $c
+                            | ([range(0; $c | length) | select($r != "" and $c[.].commit.tree.sha == $r)] | last) as $i
+                            | if $i != null then [$c[$i + 1:][] | select((.parents | length) < 2)] | length
+                              elif $t == "" then "unknown"
+                              else [$c[] | select((.parents | length) < 2 and .commit.author.date > $t)] | length
+                              end' 2>/dev/null)" || newer=""
+                fi
+                case "$newer" in
+                    0) echo "verdict: $banner (reviewed tree ${rv:-unrecorded})" ;;
+                    ''|*[!0-9]*) card_unknown verdict ;;
+                    *) echo "verdict: $banner (reviewed tree ${rv:-unrecorded}; $newer newer commits)" ;;
+                esac
             fi
         fi
         urls="$({ jq -r -s '.[][]? | .body // ""' <<< "$comments"; printf '%s\n' "$body"; } \
@@ -932,7 +1009,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
 
     # --- live check-runs for this PR's head SHA (dedupe: latest run per name) ---
     cr_status=ok
-    CR_JSON="$($GH_API_CMD "repos/$SLUG/commits/$sha/check-runs?per_page=100" 2>/dev/null)" \
+    CR_JSON="$(fetch_check_runs "$sha")" \
         || { cr_status=failed; CR_JSON='{"check_runs":[]}'; }
     LATEST="$(echo "$CR_JSON" | jq '[.check_runs | group_by(.name) | .[]
         | sort_by(.completed_at // .started_at) | last]')"
@@ -996,6 +1073,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     # --- compute signals ---
     changed_paths="$(printf '%s' "$files" | jq -r '.[].path')"
     clearance="$(pr_manual_testing_clearance "$body" "$changed_paths")"  # files-json-ok: new-path-only list on purpose; a renamed-away spec is no test evidence (armable.py evaluate condition 1)
+    mt_reason="$(pr_manual_testing_hold_reason "$body" "$changed_paths")"  # files-json-ok: same new-path-only list as the clearance line above
     # The UI floor and the golden hold need the REST file list: only it carries
     # a rename's old path (`gh pr list --json files` drops it and caps at 100).
     # A failed read passes "" and both predicates fail closed.
@@ -1064,6 +1142,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     # REVIEW-HOLD:). Read only when it is the sole non-green CI context and the
     # body declares no expected red. A hotfix PR is exempt from the brake; a stale
     # brake status on one stays BLOCKED-CHECK, where a re-run re-settles it.
+    # review_gate() in bin/settle-pr-status also uses REVIEW-HOLD: for its own
+    # failed reads. Nobody reviews those, so they are matched first, whole.
     if [ "$agg_state" = "pending" ] && [ "$others_red" = "0" ] && [ "$expected_red" = "0" ]; then
         agg_desc="$(jq -r --arg c "$PR_ARMABLE_AGGREGATOR_CONTEXT" \
             'first(.[] | select(.name == $c) | (.description // "")) // ""' <<< "$LATEST" 2>/dev/null || true)"
@@ -1074,6 +1154,12 @@ while [ "$i" -lt "$PR_COUNT" ]; do
                     brake_desc="$agg_desc"
                 fi ;;
             "REVIEW-WAIT: "*) review_note="wait for /pr-review (REVIEW-WAIT)" ;;
+            "REVIEW-HOLD: PR number unknown" \
+                | "REVIEW-HOLD: PR unreadable" \
+                | "REVIEW-HOLD: head tree unreadable" \
+                | "REVIEW-HOLD: review marker unreadable" \
+                | "REVIEW-HOLD: review verdict unreadable")
+                review_note="re-run settle (REVIEW-HOLD read failed)" ;;
             "REVIEW-HOLD: "*) review_note="human review (REVIEW-HOLD)" ;;
         esac
     fi
@@ -1202,7 +1288,7 @@ while [ "$i" -lt "$PR_COUNT" ]; do
             if [ "$stuck_author" != "$ME" ]; then
                 stuck_extra="opened by ${stuck_author}"$'\n'"$stuck_extra"
             fi
-            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$brake_desc"; \
+            reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$mt_reason" "$brake_desc"; \
                 hp_required_reasons "$ctx_states" human-signoff; \
                 hp_sticky_held_reasons "$sticky" "$comments_status"; \
                 printf '%s\n' "$stuck_extra")"
@@ -1242,8 +1328,10 @@ while [ "$i" -lt "$PR_COUNT" ]; do
         # and the line says the read failed.
         held_extra=""
         if [ "$comments_status" = "failed" ]; then held_extra="could not read PR comments"; fi
-        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$brake_desc"; \
-            hp_sticky_held_reasons "$sticky" "$comments_status"; \
+        # Newlines, not "; \", separate these calls: the plan's mutation row 24 needs
+        # the first call site above to hold its "$mt_reason"; \ text exactly once.
+        reasons="$(hp_live_reasons "$mss" "$clearance" "$holds" "$CR_JSON" "$mt_reason" "$brake_desc"
+            hp_sticky_held_reasons "$sticky" "$comments_status"
             printf '%s\n' "$held_extra")"
         hp_format_line "$num" "${url:--}" "$title" "$reasons"
         ROWS=$((ROWS + 1))

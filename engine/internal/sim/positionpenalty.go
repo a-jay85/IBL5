@@ -45,7 +45,9 @@ func penaltyBaseMinutes(p onCourt) float64 {
 	return 0
 }
 
-// floor1 floors a rating at 1, matching the decompile's adjusted-rating floor.
+// floor1 returns r as a float64, raised to 1 when it is lower. positionPenalty
+// and transitionNet do not use it: JSB's FUN_004d8570 applies no floor to the
+// ratings in those two terms.
 func floor1(r int) float64 {
 	if r < 1 {
 		return 1.0
@@ -63,7 +65,7 @@ func floor1(r int) float64 {
 // expectation rating gives a small bonus. Verified against the master-reference
 // worked examples (Steph PG → +4.38, avg PG → −0.02, anti-PG → +2.38, C → 0.60).
 func positionPenalty(p onCourt) float64 {
-	oo, do, po := floor1(p.OO), floor1(p.DriveOff), floor1(p.PO)
+	oo, do, po := float64(p.OO), float64(p.DriveOff), float64(p.PO)
 	base := penaltyBase(penaltyBaseMinutes(p))
 	m := positionMultipliers[p.slot-1]
 	expOO, expDO, expPO := base*m[0], base*m[1], base*m[2]

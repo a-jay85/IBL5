@@ -1,6 +1,6 @@
 ---
 description: A human-signoff drop re-reads the PR in its write job and holds the revoke while a matching record exists or an approving run is still in flight.
-last_verified: 2026-12-03
+last_verified: 2026-12-13
 ---
 
 # ADR-0311: Hold a human-signoff drop while the approval is still recording
@@ -69,3 +69,17 @@ The workflow runs from master's copy (#4165), and the write job sources master's
 - `bin/settle-pr-status`: the sweep that re-dispatches a stuck head.
 - `bin/test-human-signoff-classifier`: the `drop-hold:`, `am-stale:`, `drop-step:` and `wf:` cases (`HS_ONLY=drophold`).
 - [ADR-0062](0062-human-signoff-gate-for-feature-prs.md), [ADR-0293](0293-human-signoff-automatic-rerun.md).
+
+## Addendum (2026-12-13): auto-mergeable label <!-- slop-ok -->
+
+The `auto-mergeable` label now means only that auto-merge is armed. Its workflow no longer reads `human-approved` or skips any event, and the human-signoff write job no longer removes the label after a revoke. See the 2026-12-13 addendum in [ADR-0147](0147-auto-mergeable-label.md).
+
+## Addendum 2026-12-12: a held drop on a newer head (backlog#2250)
+
+The hold has a cross-head case. The owner approves head H1, and an update-branch merge pushes H2 with the same diff. The H2 run drops `missing`, its write job holds the revoke (`rescued` or `deferred`), and it posts no status. The approving run posts only on H1. Before this addendum, H2 stayed pending until the next PR event or the all-checks-settled sweep, up to 120 minutes later. The gate failed closed throughout.
+
+The approving run now closes the gap. Its write job publishes `recorded=true` once the record comment posts. Its post-status job then re-reads the live PR head. When the head moved off H1, it dispatches `human-signoff.yml` from master with `pr_number` and with `head_sha` set to the new head. The dispatched run reads the record, keeps the label, and posts the new head's status.
+
+Three bounds keep the dispatch safe. A dispatch run never defers its drop, so the approving run dispatches only after its record is on the PR, and a skipped or failed record dispatches nothing. Only a `workflow_run` run dispatches, so a dispatched run never dispatches again. The dispatch carries `head_sha`, so the sweep's per-head re-run count and its in-flight check see it. A run with a read-only token, such as a Dependabot-triggered run, cannot dispatch. It warns, and the sweep recovers the head as before.
+
+Premise: the `rescued` path was reproduced on 2026-12-12 with `hs_drop_hold` and a record naming H1. The `deferred` path was read from code only.

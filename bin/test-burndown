@@ -3357,6 +3357,13 @@ else
     fail "BF12: SKILL.md not found at $SKILL_FILE"
 fi
 
+# BF15: the skill's final cleanup block, run as written, removes only $TMPDIR/burndown-run.
+mkdir -p "$T/bf13/burndown-run" "$T/bf13/keep"
+grep -B1 -xF 'rm -rf "$W"' "$SKILL_FILE" | TMPDIR="$T/bf13" bash
+[ ! -e "$T/bf13/burndown-run" ] && [ -d "$T/bf13/keep" ] \
+    && ok 'BF15: cleanup block removes $TMPDIR/burndown-run and keeps its sibling' \
+    || fail 'BF15: cleanup block removes $TMPDIR/burndown-run and keeps its sibling'
+
 # ══ Skip-label region: isolated HOME + fixtures ($T/lbl) ══════════════════════
 mkdir -p "$T/lbl/home/claude-plans/_reports" "$T/lbl/fx"
 echo '[]' > "$T/lbl/fx/prs-open.json"

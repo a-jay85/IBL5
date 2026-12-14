@@ -218,6 +218,10 @@ case_env_empty_defaults() {
     done
     got=$(env ALERT_FIX_WINDOW=10 "$SUT" --print-config)
     h_contains "env_empty_defaults: a number is honored" "$got" "window=10"
+    for v in 08:8 010:10; do
+        got=$(env "ALERT_FIX_WINDOW=${v%:*}" "$SUT" --print-config)
+        h_eq "env_empty_defaults: ALERT_FIX_WINDOW=${v%:*} reads as base 10" "window=${v#*:}" "${got%%$'\n'*}"
+    done
     got=$(env ALERT_FIX_STATE_DIR= ALERT_FIX_WT_ROOT= ALERT_FIX_REGISTRY= ALERT_FIX_GH_BIN= "$SUT" --print-config)
     h_contains "env_empty_defaults: empty state dir" "$got" "state_dir=$HOME/.claude/state/alert-fix"
     h_contains "env_empty_defaults: empty worktree root" "$got" "wt_root=$HOME/GitHub/IBL5-worktrees"

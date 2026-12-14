@@ -205,6 +205,8 @@ use_backlog() { # copy the canned open/closed lists into the gh stub
 seed_class() {
     local key="$1" kind="$2" pr="$3" id i=0 tp path="null" reg="$STATE/registry.json"
     # SEED_PATHS: optional space-separated per-thread paths; "-" seeds a null path.
+    # SEED_CREATED: thread date for every seeded row; "-" seeds no date (old state rows).
+    local created="${SEED_CREATED:-2026-10-10T09:00:00Z}"
     # shellcheck disable=SC2206  # word-split on purpose
     local -a tpaths=(${SEED_PATHS:-})
     shift 3
@@ -219,9 +221,10 @@ seed_class() {
     for id in "$@"; do
         i=$((i + 1))
         tp="${tpaths[$((i - 1))]:-ibl5/classes/Seed.php}"
-        jq -nc --arg t "$id" --arg k "$key" --argjson pr "$pr" --arg tp "$tp" \
+        jq -nc --arg t "$id" --arg k "$key" --argjson pr "$pr" --arg tp "$tp" --arg c "$created" \
             --arg u "https://github.com/a-jay85/IBL5/pull/$pr#discussion_r$((pr * 100 + i))" \
-            '{thread_id: $t, class_key: $k, pr: $pr, url: $u, path: (if $tp == "-" then null else $tp end), line: 7, resolved: false}' \
+            '{thread_id: $t, class_key: $k, pr: $pr, url: $u, path: (if $tp == "-" then null else $tp end), line: 7, resolved: false}
+              + (if $c == "-" then {} else {created_at: $c} end)' \
             >> "$STATE/assignments.jsonl"
     done
 }
@@ -643,6 +646,8 @@ case_known_closed_key_gets_a_comment_and_reopens() {
     expect_eq "row 29: zero issue create" 0 "$(count_lines gh.calls 'issue create')"
     expect_eq "row 29: closed as done, so it reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
     expect_has "row 29: the run says it reopened 902" "$OUT" "reopened #902"
+    expect_eq "row 29: the reopen comes before the comment" "issue reopen 902" \
+        "$(grep -E '^issue (reopen|comment) 902' "$STUB_DIR/gh.calls" | head -n 1 | cut -d' ' -f1-3)"
     expect_eq "row 29: no issue edit" 0 "$(count_lines gh.calls 'issue edit')"
     new_fixture
     set_payload "$EMPTY_PAYLOAD"
@@ -651,7 +656,22 @@ case_known_closed_key_gets_a_comment_and_reopens() {
     touch "$STUB_DIR/gh.reopen.fail"
     fcs
     expect_eq "row 29: a failed reopen stops the run" 1 "$([ "$RC" -ne 0 ] && echo 1 || echo 0)"
-    expect_has "row 29: the failure names the reopen" "$ALL" "reopen failed"
+    expect_has "row 29: the failure names the reopen and the issue" "$ALL" "reopen of #902 failed"
+    expect_eq "row 29: a failed reopen posts no comment, so the next run retries" 0 "$(count_lines gh.calls 'issue comment')"
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    use_backlog
+    SEED_CREATED=2026-09-01T00:00:00Z seed_class closed-class phpstan 50 C1 C2 C3
+    fcs
+    expect_eq "row 29: a new thread older than the close still gets a comment" 1 "$(count_lines gh.calls 'issue comment 902')"
+    expect_eq "row 29: a new thread older than the close does not reopen" 0 "$(count_lines gh.calls 'issue reopen')"
+    new_fixture
+    set_payload "$EMPTY_PAYLOAD"
+    use_backlog
+    SEED_CREATED=- seed_class closed-class phpstan 50 C1 C2 C3
+    fcs
+    expect_eq "row 29: a new thread with no date gets a comment" 1 "$(count_lines gh.calls 'issue comment 902')"
+    expect_eq "row 29: a new thread with no date does not reopen" 0 "$(count_lines gh.calls 'issue reopen')"
     new_fixture
     set_payload "$EMPTY_PAYLOAD"
     use_backlog

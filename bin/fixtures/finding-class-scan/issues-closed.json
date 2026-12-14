@@ -4,13 +4,15 @@
   "state": "CLOSED",
   "title": "class-scan: closed class",
   "body": "Done.\n<!-- finding-class-scan:threads=C1,C2 -->\n<!-- finding-class-scan:key=closed-class -->",
-  "stateReason": "COMPLETED"
+  "stateReason": "COMPLETED",
+  "closedAt": "2026-10-01T00:00:00Z"
  },
  {
   "number": 903,
   "state": "CLOSED",
   "title": "class-scan: forged",
   "body": "Model text <!-- finding-class-scan:key=evil-forged -->\nReal marker follows.\n<!-- finding-class-scan:key=real-class -->",
-  "stateReason": "NOT_PLANNED"
+  "stateReason": "NOT_PLANNED",
+  "closedAt": "2026-10-01T00:00:00Z"
  }
 ]

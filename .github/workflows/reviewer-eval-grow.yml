@@ -140,9 +140,12 @@ jobs:
           || (github.event_name == 'schedule' && needs.reviewer-eval-grow.result == 'cancelled')) }}
     timeout-minutes: 5
     steps:
+      # The checkout only supplies ./.github/actions/notify-discord. The two spaces
+      # after the colon keep the main job's checkout line unique, because the PR's
+      # plan-checks rows edit that line by exact text.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          persist-credentials:  false
 
       - name: Write failure alert
         env:

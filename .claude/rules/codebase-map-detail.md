@@ -85,7 +85,7 @@ SeasonRosterChanges -> Player UI
 Security -> Clock
 Settings -> Season
 SimRecap -> JsbParser LastSimRecap League LeagueControlPanel PageLayout RecordHolders Repositories Season Security
-Standings -> League Security UI
+Standings -> League Season Security UI
 Team -> Auth BasketballStats Cache Discord Extension Http League Player Repositories Rivalries Season Security Trading UI
 TeamOffDefStats -> BasketballStats League Season Security UI
 TeamSchedule -> BasketballStats League LeagueSchedule Season Security Team

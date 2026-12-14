@@ -1,11 +1,11 @@
 ---
 description: How bin/plan-eval replays past /plan prompts in truncated clones and scores the plans, how to run it, what it costs, and how it stays isolated.
-last_verified: 2026-12-06
+last_verified: 2026-12-12
 ---
 
 # Plan eval
 
-The plan eval replays past `/plan` prompts whose PRs merged clean and scores the plans the skill writes today. Use it to compare a `/plan` change against `master`. Decision record: `ibl5/docs/decisions/0217-plan-eval-corpus.md`. The reviewer eval in `ibl5/docs/reviewer-eval.md` (example) is its sibling.
+The plan eval replays past `/plan` prompts whose PRs merged clean and scores the plans the skill writes today. Use it to compare a `/plan` change against `master`. Decision record: `ibl5/docs/decisions/0217-plan-eval-corpus.md`. The reviewer eval (`bin/reviewer-eval`, decision record `ibl5/docs/decisions/0201-reviewer-eval-corpus.md`) is its sibling.
 
 ## What it measures
 

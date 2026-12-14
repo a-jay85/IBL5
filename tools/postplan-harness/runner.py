@@ -90,7 +90,7 @@ from harness import owner_intent
 from harness import review_done
 from harness import slim_review
 from harness.gate_backtest_replay import gate_backtest_result
-from harness.planfile import locate_plan
+from harness.planfile import PlanInfo, locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import baseline_guard
@@ -842,12 +842,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             head_ = git.head()
             if outcome_heads[-1:] == [head_]:
                 return
-            outcome_run.runner_step(
-                llm=llm, gh=gh, pr=pr, head=head_, body=gh.pr_body() or body,
-                plan_found=plan.found, branch=res.slug,
-                files=git.conformance_files(), worktree=worktree,
-                show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
-                state_dir=_state_dir(out_dir, live, state_dir), log=log)
+            _outcome_runner_step(llm, gh, git, res, plan, pr=pr, head=head_,
+                                 body=gh.pr_body() or body, worktree=worktree,
+                                 master_sha=master_sha, out_dir=out_dir, live=live,
+                                 state_dir=state_dir, log=log)
             outcome_heads.append(head_)
 
         def _evaluate_arm(log_suffix=""):
@@ -5257,18 +5255,27 @@ def _thread_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode,
         return _no(f"gate error {e!r}")
 
 
+def _outcome_runner_step(llm, gh, git, res, plan, *, pr, head, body, worktree, master_sha,
+                         out_dir, live, state_dir, log) -> None:
+    """The one outcome-bot call site: the arm path and the thread rescue both rerun it here."""
+    outcome_run.runner_step(
+        llm=llm, gh=gh, pr=pr, head=head, body=body,
+        plan_found=plan.found, branch=res.slug,
+        files=git.conformance_files(), worktree=worktree,
+        show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
+        state_dir=_state_dir(out_dir, live, state_dir), log=log)
+
+
 def _thread_rescue_outcome(git, gh, llm, log, res, *, worktree, pr, plan, master_sha,
                            out_dir, live, state_dir) -> bool:
     """Rerun the outcome bot on the pushed head. A raise is logged; the PR stays unarmed."""
     if not (live and pr and worktree and os.path.isdir(worktree)):
         return False
     try:
-        outcome_run.runner_step(
-            llm=llm, gh=gh, pr=pr, head=git.head(), body=gh.pr_body() or "",
-            plan_found=bool(getattr(plan, "found", False)), branch=res.slug,
-            files=git.conformance_files(), worktree=worktree,
-            show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
-            state_dir=_state_dir(out_dir, live, state_dir), log=log)
+        _outcome_runner_step(llm, gh, git, res, plan if plan is not None else PlanInfo(),
+                             pr=pr, head=git.head(), body=gh.pr_body() or "",
+                             worktree=worktree, master_sha=master_sha, out_dir=out_dir,
+                             live=live, state_dir=state_dir, log=log)
     except Exception as exc:  # noqa: BLE001 - the PR is already disarmed
         log(f"thread rescue: outcome bot FAILED ({type(exc).__name__}: {exc})")
         return False
@@ -5323,17 +5330,17 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
         out_dir=out_dir, live=live, state_dir=state_dir)
     log(f"thread rescue: outcome bot ran={bool(outcome_ran)}")
     commits = _first_parent_commits(worktree or ".", head0, git.head(), master=_merge_target(git))
-    review = _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log)
-    slim_held = bool(review["degraded"] or review["important"])
+    fix_review = _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log)
+    slim_held = bool(fix_review["degraded"] or fix_review["important"])
     if slim_held:
         why = "thread-rescue fix review " + (
-            "degraded" if review["degraded"]
-            else f"found {review['important']} important finding(s)")
-        texts = [" ".join(t.split()) for t in review.get("findings") or ()]
+            "degraded" if fix_review["degraded"]
+            else f"found {fix_review['important']} important finding(s)")
+        texts = [" ".join(t.split()) for t in fix_review.get("findings") or ()]
         if texts:
             why += ": " + "; ".join(texts)
-        _decline_arm(gh, pr, log, why, important=review["important"],
-                     degraded=review["degraded"])
+        _decline_arm(gh, pr, log, why, important=fix_review["important"],
+                     degraded=fix_review["degraded"])
     _start_review_after_fix(gh, pr, log)  # thread rescue: the running label hides this push from the late-push starter
     return end("slim-held" if slim_held else "pushed-awaiting-review")
 

@@ -3234,11 +3234,12 @@ end_case stuck-armed-thread-dm-once
 fi
 
 # armed_green_open_thread: an armed PR with green checks and one open review thread qualifies.
-tr_tick_setup() {
-    reset; begin_case; set_out_root
+tr_tick_state() {  # fixtures only; the caller opens the case
+    reset; set_out_root
     set_prs "$ARMED101"; set_checks aaa1111 green
     set_threads "$OPEN_THREAD_JSON"
 }
+tr_tick_setup() { tr_tick_state; begin_case; }
 if should_run "armed_green_open_thread"; then
 tr_tick_setup
 run_tick --dry-run
@@ -3250,17 +3251,18 @@ fi
 
 # The earlier skips still win over the thread rescue.
 if should_run "armed_green_thread_skips"; then
-tr_tick_setup
+begin_case
+tr_tick_state
 jq 'map(. + {labels:[{name:"needs-a-human"}]})' "$SCRATCH/prs.json" > "$SCRATCH/prs.tmp" && mv "$SCRATCH/prs.tmp" "$SCRATCH/prs.json"
 run_tick --dry-run
 out_has 'skip PR 101: needs-a-human' || fail "armed_green_thread_skips: no needs-a-human skip: $OUT"
 out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: needs-a-human PR qualified: $OUT"
-tr_tick_setup
+tr_tick_state
 set_jobs 4242 com.ibl5.post-plan-fleet-101
 run_tick --dry-run
 out_has 'skip PR 101: post-plan in flight' || fail "armed_green_thread_skips: no in-flight skip: $OUT"
 out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: in-flight PR qualified: $OUT"
-tr_tick_setup
+tr_tick_state
 set_checks aaa1111 pending
 run_tick --dry-run
 out_has 'skip PR 101: checks pending' || fail "armed_green_thread_skips: no pending skip: $OUT"

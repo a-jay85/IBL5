@@ -13,6 +13,7 @@
 import { countChangedPixels } from './vr-pixel-compare';
 import { PNG } from 'pngjs';
 import type { Viewport } from './vr-manifest';
+import { DEMO_HREF, DEMO_LINK_TEXT } from './vr-compare-page';
 
 // Per-pixel colour-distance threshold for what counts as a "different" pixel. This
 // MIRRORS the VR gate: `toHaveScreenshot` in ibl5/playwright.visual.config.ts
@@ -257,6 +258,7 @@ export function buildGalleryHtml(cells: GalleryCell[]): string {
     '</head>',
     '<body>',
     '<h1>Visual review — changed renders</h1>',
+    `<p><a href="${DEMO_HREF}">${DEMO_LINK_TEXT}</a></p>`,
     sections.join('\n'),
     '</body>',
     '</html>',

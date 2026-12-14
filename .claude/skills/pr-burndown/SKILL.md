@@ -162,9 +162,10 @@ Then put each PR in one pile:
 - **Fix pile.** The PR is red, conflicted, has unresolved review threads, or its last
   verdict is NOT READY. No chore needs
   an owner call. It goes to Step 4 now. Its card waits until the fix job lands, and goes
-  out only if the PR then still needs the owner. When the job ended `blocked:` or `fail:` and
-  pushed nothing, the head still carries the owner's earlier answer. Send the card with
-  `ask_again`, and put the job's blocker in `ask_again_why`. A PR with a real red check goes here even
+  out only if the PR then still needs the owner. When the job ended `blocked:` or `fail:`,
+  pushed nothing, and its `.result` names the live head SHA, the head still carries the
+  owner's earlier answer. Send the card with `ask_again`, and put the job's blocker in
+  `ask_again_why`. Ask once per result. A held PR stays held, as the Rules section says. A PR with a real red check goes here even
   when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
   `fix-first (<checks>)`. Fix it first, and send its card after.
   A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a

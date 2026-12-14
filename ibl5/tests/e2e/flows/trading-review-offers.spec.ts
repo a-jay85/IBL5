@@ -20,7 +20,8 @@ test.describe('Trade review: offers present vs empty', () => {
   test('shows offer card when offers exist', async ({ page, request }) => {
     await resetTradeOffers(request);
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
-    await expect(page.locator('.trade-offer-card').first()).toBeVisible();
+    // Seed offer 1 (Stars <-> Metros) renders as its own card; exact match skips #10+.
+    await expect(page.getByText('Trade Offer #1', { exact: true })).toBeVisible();
   });
 
   test('shows empty-state message when no offers', async ({ page, request }) => {
@@ -28,6 +29,8 @@ test.describe('Trade review: offers present vs empty', () => {
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
     await expect(page.locator('.trading-review-wrapper')).toBeVisible();
     await expect(page.locator('.trade-offer-card')).toHaveCount(0);
+    // The partner-selection table still renders below the empty offer list.
+    await expect(page.locator('.trading-team-select tbody')).toContainText('Stars');
     await assertNoPhpErrors(page, 'trade review empty state');
   });
 });

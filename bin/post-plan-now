@@ -27,7 +27,8 @@
 #                               #   post-plan itself, unless IBL5_BURNDOWN_LOOP=1 is set
 #                               #   by bin/burndown-loop). post-plan ALWAYS opens the
 #                               #   PR; whether auto-merge ARMS is decided later by the
-#                               #   slim review seat (ADR-0328). A plan's
+#                               #   slim review seat, the /pr-review done marker and the
+#                               #   outcome verdict (ADR-0328, 0332, 0336). A plan's
 #                               #   `auto_merge: false` holds neither post-plan nor the merge.
 #   bin/post-plan-now --foreground   # run the engine in THIS shell instead of
 #                               #   detaching via launchd; exits with post-plan's own

@@ -205,7 +205,7 @@ things with an obvious answer is the failure mode on the other side.
 
 `bin/plan-now` appends a coda telling the run to never ask, and to record any fork
 that survives anyway with `auto_merge: false` (gate 14g). The flag holds no merge.
-Post-plan still arms the PR on the slim review seat (ADR-0328). Resolve forks here
+Post-plan still arms the PR once the slim review seat, the /pr-review done marker and the outcome verdict allow it (ADR-0328, ADR-0332, ADR-0336). Resolve forks here
 instead: a fork you could have resolved here ships with a guess the owner never saw. And a fork you *did*
 resolve, but with low confidence, means you have not finished this step. Reopen it
 with `AskUserQuestion` now, while the human is still in the room to answer.

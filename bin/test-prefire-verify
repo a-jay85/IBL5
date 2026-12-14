@@ -3374,6 +3374,87 @@ case_harness_loop_stacked_base_runs() {
 }
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Could-not-run matrix rows (exit 5) and mid-run DB / Docker loss (exit 3)
+# ---------------------------------------------------------------------------
+case_matrix_row_127_could_not_run() {
+    new_case
+    write_plan "$(row 1 'exit 127')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 5
+    want_out 'COULD-NOT-RUN matrix row exited 127'
+}
+
+case_matrix_row_126_could_not_run() {
+    new_case
+    printf '#!/bin/sh\n' > "$R/notexec"
+    write_plan "$(row 1 './notexec')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 5
+    want_out 'COULD-NOT-RUN matrix row exited 126'
+}
+
+case_matrix_row_124_could_not_run() {
+    new_case
+    write_plan "$(row 1 'exit 124')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 5
+    want_out 'COULD-NOT-RUN matrix row exited 124'
+}
+
+case_matrix_row_exit1_stays_1() {
+    new_case
+    write_plan "$(row 1 'exit 1')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 1
+    refute_out 'COULD-NOT-RUN'
+}
+
+case_matrix_pipeline_masked_127_stays_1() {
+    new_case
+    write_plan "$(row 1 'no-such-cmd-pv \| grep -q x')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 1
+    want_out 'matrix row 1 exited 1'
+    refute_out 'COULD-NOT-RUN'
+}
+
+# The probe passes for the pre-probe, then fails once the row has gone red.
+case_matrix_db_down_mid_run() {
+    new_case
+    printf '#!/usr/bin/env bash\necho run >> "%s/probe_calls"\n[ "$(wc -l < "%s/probe_calls")" -le 1 ]\n' "$D" "$D" > "$D/stubs/probe-once"
+    chmod +x "$D/stubs/probe-once"
+    export PREFIRE_DB_PROBE_CMD="$D/stubs/probe-once"
+    write_plan "$(row 1 "exit 1 # bin/db-query 'SELECT 1'")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 3
+    want_out 'DB unreachable after the row went red'
+}
+
+case_matrix_docker_down_mid_run() {
+    new_case
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$D/stubs/docker-down"
+    chmod +x "$D/stubs/docker-down"
+    export PREFIRE_DOCKER_PROBE_CMD="$D/stubs/docker-down"
+    write_plan "$(row 1 'exit 1 # docker compose ps')"
+    run_gate --plan "$PLAN" --stage matrix
+    unset PREFIRE_DOCKER_PROBE_CMD
+    want_rc 3
+    want_out 'Docker unreachable after the row went red'
+}
+
+case_matrix_docker_near_miss() {
+    new_case
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$D/stubs/docker-down"
+    chmod +x "$D/stubs/docker-down"
+    export PREFIRE_DOCKER_PROBE_CMD="$D/stubs/docker-down"
+    write_plan "$(row 1 'exit 1 # dockerized build')"
+    run_gate --plan "$PLAN" --stage matrix
+    unset PREFIRE_DOCKER_PROBE_CMD
+    want_rc 1
+    refute_out 'Docker unreachable'
+}
+
 ALL_CASES="
 test_matrix_row_failure_refuses_and_names_row
 test_unrun_row_refuses_without_gate_record
@@ -3599,6 +3680,14 @@ case_harness_loop_no_match_runs
 case_harness_loop_extra_body_runs
 case_harness_loop_db_glob_skips_probe
 case_harness_loop_stacked_base_runs
+case_matrix_row_127_could_not_run
+case_matrix_row_126_could_not_run
+case_matrix_row_124_could_not_run
+case_matrix_row_exit1_stays_1
+case_matrix_pipeline_masked_127_stays_1
+case_matrix_db_down_mid_run
+case_matrix_docker_down_mid_run
+case_matrix_docker_near_miss
 "
 
 if [ $# -gt 0 ]; then CASES="$*"; else CASES="$ALL_CASES"; fi

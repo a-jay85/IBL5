@@ -738,8 +738,15 @@ if [ "${REBASE_ONLY:-0}" -ne 1 ]; then
     "$PREFIRE" ${PREFIRE_ARGS[@]+"${PREFIRE_ARGS[@]}"} || PREFIRE_RC=$?
     if [ "$PREFIRE_RC" -ne 0 ]; then
         # prefire-verify exit 3 = environment (missing prerequisite or Docker/DB down).
-        # Exit 10 tells automouse it is not a verdict on the plan. Other failures
-        # are refusals (exit 9).
+        # prefire-verify exit 5 = a check could not run (a row exited 124/126/127, or every
+        # failing mutation row was UNDECIDED or exited 126/127 on clean code).
+        # Both map to exit 10, which tells automouse it is not a verdict on the plan. The
+        # PREFIRE-COULD-NOT-RUN line lets automouse bound exit-5 refunds per plan
+        # (ADR-0347 addendum). Other failures are refusals (exit 9).
+        if [ "$PREFIRE_RC" -eq 5 ]; then
+            echo "post-plan-now: PREFIRE-COULD-NOT-RUN: a pre-fire check could not run (prefire-verify exit 5); fix the row, file mode or PATH named above and re-run." >&2
+            exit 10
+        fi
         if [ "$PREFIRE_RC" -eq 3 ]; then
             echo "post-plan-now: pre-fire verification could not run (environment); fix it and re-run." >&2
             exit 10

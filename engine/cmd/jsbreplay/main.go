@@ -824,12 +824,26 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	// an injury roll for every healthy player.
 	if heal > 0 {
 		pr.condition(heal, rep)
-		sim.TradePass(pr.players, heal, rep)
+		if tradesOpen(g.Date) {
+			sim.TradePass(pr.players, heal, rep)
+		}
 		for pid := range pr.run(heal, rep) {
 			pr.keepLine(pid, pr.players, b.Players)
 		}
 	}
 	return gameOut{Draws: rep.Draws(), Result: &gr}, nil
+}
+
+// tradesOpen reports whether JSB's computer still makes trades after a game on
+// date ("MM-DD"). The full-season recording rec-20261213-0731 shows trade rolls
+// after every league date through 02-28 and none from 03-01 to the end of the
+// season, so the trade deadline is the end of February.
+func tradesOpen(date string) bool {
+	var month, day int
+	if _, err := fmt.Sscanf(date, "%d-%d", &month, &day); err != nil {
+		return true
+	}
+	return month >= 10 || month <= 2
 }
 
 // writeDrawLines appends game k's draw log as JSON lines. An exhausted game

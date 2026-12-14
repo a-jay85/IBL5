@@ -62,6 +62,8 @@ def _armable_fixture(monkeypatch, tmp_path, **extra):
 def _held16_fixture(monkeypatch, tmp_path, **extra):
     """A fixture whose Phase 6.5 holds on (16) via the pre-push flag file only."""
     fx = _armable_fixture(monkeypatch, tmp_path, **extra)
+    # The fixture PR number is real on GitHub; never read its live checks.
+    monkeypatch.setattr(ciwatch, "probe_failed_checks", lambda w, pr: [])
     flag = meta_checks_flag_path(fx["slug"], str(tmp_path))
     with open(flag, "w") as fh:
         fh.write("check-docs-since\n")

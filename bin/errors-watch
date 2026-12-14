@@ -756,7 +756,7 @@ ew_report() {
 # ew_record_owned <key> <sid>: remember what the run touched, so its posts reach the owner.
 ew_record_owned() {
     local sid="$2" run="$EW_STATE/runs/$2" line item label rest _pid _status snap
-    local -a keys=() touched=()
+    local -a keys=() touched=() labels=()
     line=$(ew_field ERRORS_TOUCHED "$run/out.txt")
     IFS=', ' read -r -a touched <<< "$line" || true
     for item in ${touched[@]+"${touched[@]}"}; do keys+=("$item"); done
@@ -766,6 +766,15 @@ ew_record_owned() {
     while IFS=$'\t' read -r _pid _status label; do
         [[ -n "$label" ]] || continue
         grep -qxF -- "$label" "$run/labels.before" && continue
+        labels+=("$label")
+    done <<< "$snap"
+    # Jobs the run submitted through ljob_submit stay listed after launchd drops their label.
+    if [[ -f "$run/launched" ]]; then
+        while IFS= read -r label; do
+            [[ -n "$label" ]] && labels+=("$label")
+        done < "$run/launched"
+    fi
+    for label in ${labels[@]+"${labels[@]}"}; do
         case "$label" in
             com.ibl5.post-plan-fleet-*) keys+=("pr-${label#com.ibl5.post-plan-fleet-}") ;;
             com.ibl5.postplan-now-*)
@@ -773,7 +782,7 @@ ew_record_owned() {
                 [[ "$rest" =~ ^(.+)-[0-9]{8}-[0-9]{6}-[0-9]+$ ]] && keys+=("slug-${BASH_REMATCH[1]}")
                 ;;
         esac
-    done <<< "$snap"
+    done
     for item in ${keys[@]+"${keys[@]}"}; do
         # Same shape as slugify in errors_intake.py, so the key matches the post's key.
         item=$(printf '%s' "$item" | tr 'A-Z' 'a-z' | LC_ALL=C tr -c 'a-z0-9-' '-')
@@ -812,7 +821,7 @@ ew_handle() { # <key>
     ew_unlock
     ljob_snapshot | cut -f3 > "$run/labels.before"
     prompt="$(cat "$EW_PROMPT_FILE")"$'\n\n'"Problem key: $key"$'\n\n'"$block"
-    export IBL5_ERRORS_HANDLER_RUN="$sid"
+    export IBL5_ERRORS_HANDLER_RUN="$sid" EW_STATE_DIR="$EW_STATE"
     cd "$(ew_main_dir)"
     ew_rc=0
     perl -e "$EW_RUN_LIMITED" "$EW_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" \

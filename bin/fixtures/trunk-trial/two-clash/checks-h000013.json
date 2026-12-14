@@ -1,0 +1,9 @@
+{
+  "total_count": 1,
+  "check_runs": [
+    {
+      "name": "PHPUnit",
+      "conclusion": "success"
+    }
+  ]
+}

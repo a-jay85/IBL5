@@ -1,7 +1,7 @@
 ---
 name: plan-prompt
 description: "Draft a /plan prompt distilled from the current conversation — ground-truth pointers, already-measured evidence, scope, constraints, verification, and the Step-3 architect tier — then, unless the Step-1.5 size triage says the work clears the ad-hoc bar, fire it as a detached headless Sonnet 5.5 run via bin/plan-now. Use after a design discussion when the planning run should be offloaded off the expensive session."
-last_verified: 2026-12-06
+last_verified: 2026-12-13
 ---
 
 # Draft a `/plan` handoff prompt and fire it headless
@@ -233,11 +233,11 @@ step 3.
    block 1 — step 2 consumes the temp files, not the clipboard. So the clipboard
    belongs to whichever block **failed** to fire: copy that one after step 2, and say
    which it is. If every block fired, the clipboard is irrelevant.
-2. Fire it — the file from step 1 is the argument:
+2. Fire it. Write the path of the file from step 1 in place of `<file>`:
 
    ```bash
-   bin/plan-now --kick "$f"             # default: queue for automouse and start its run at once
-   bin/plan-now --kick --model opus "$f"  # when Step 4 said the ORCHESTRATOR wants Opus
+   bin/plan-now --kick <file>             # default: queue for automouse and start its run at once
+   bin/plan-now --kick --model opus <file>  # when Step 4 said the ORCHESTRATOR wants Opus
    ```
 
    Only this skill passes `--kick`, so its plan starts implementing as soon as it queues unless a kick guard skips it. Automated callers such as `/reset-ready`, `/burndown` and the parity loop must not pass it. JSB parity port plans still kick by slug name without the flag. A `--kick` plan starts even while another automouse runner is live. Each run claims a plan through its own lock, so two runs never take the same plan. Each `--kick` plan queues ahead of every waiting plan, so the last block to finish planning runs first among the waiting ones.
@@ -264,10 +264,10 @@ step 3.
 
    **With multiple blocks, fire every one of them in this same invocation** — one
    `bin/plan-now` call per block, back to back. Step 2 already guaranteed every block
-   bases on `master`, so none of them waits on a branch that does not exist:
+   bases on `master`, so none of them waits on a branch that does not exist. Write each block's temp file path in place of `<file1>` to `<file3>`:
 
    ```bash
-   for f in "$f1" "$f2" "$f3"; do bin/plan-now --kick "$f"; done
+   for f in <file1> <file2> <file3>; do bin/plan-now --kick "$f"; done
    ```
 
    No spacing between the calls is needed: each `bin/plan-now` launchd label carries

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
 import shutil
 import subprocess
@@ -361,6 +362,53 @@ def _status_path(sline: str) -> str:
     return sline[3:].split(" -> ")[-1].strip().strip('"')
 
 
+def _nul_paths(out: str) -> list[str]:
+    """Paths from NUL-terminated git output (`diff --name-only -z`, `ls-files -z`)."""
+    return [p for p in out.split("\0") if p]
+
+
+def _unmerged_paths(out: str) -> list[str]:
+    """Paths `git ls-files -u -z` lists (`<mode> <sha> <stage>\t<path>` records)."""
+    return [rec.partition("\t")[2] for rec in out.split("\0") if "\t" in rec]
+
+
+def _path_digest(full_path: str) -> Optional[str]:
+    """sha256 of the file's bytes, or None when it cannot be read as a file."""
+    data = _file_bytes(full_path)
+    return None if data is None else hashlib.sha256(data).hexdigest()
+
+
+def _other_path_digests(run, worktree: str, path: str) -> dict[str, Optional[str]]:
+    """Digest of every unmerged, dirty, or untracked path except `path`."""
+    out_unmerged = run("ls-files", "-u", "-z")
+    out_dirty = run("diff", "--name-only", "--no-renames", "-z", "HEAD")
+    out_untracked = run("ls-files", "--others", "--exclude-standard", "-z")
+    paths = (set(_unmerged_paths(out_unmerged)) | set(_nul_paths(out_dirty))
+             | set(_nul_paths(out_untracked)))
+    paths.discard(path)
+    return {p: _path_digest(os.path.join(worktree, p)) for p in sorted(paths)}
+
+
+def _other_path_edits(run, worktree: str, path: str,
+                      before: Mapping[str, Optional[str]], before_status: str) -> list[str]:
+    """Other paths whose bytes or porcelain line changed since `before` was taken."""
+    now = _other_path_digests(run, worktree, path)
+    edited = {p for p in now if p not in before}
+    edited |= {p for p, d in before.items()
+               if _path_digest(os.path.join(worktree, p)) != d}
+    before_lines = set(before_status.splitlines())
+    now_status = run("status", "--porcelain")
+    changed = {_status_path(l) for l in now_status.splitlines() if l not in before_lines}
+    edited |= changed - {path}
+    return sorted(edited)
+
+
+def _other_edit_reason(path: str, edited: list[str]) -> str:
+    shown = ", ".join(edited[:5])
+    more = f" (+{len(edited) - 5} more)" if len(edited) > 5 else ""
+    return f"resolver edited other paths: {path}: {shown}{more}"
+
+
 def resolve_one(
     llm,
     run: Callable[..., str],
@@ -415,6 +463,7 @@ def resolve_one(
     )
 
     pre_snapshot = run("status", "--porcelain")
+    other_before = _other_path_digests(run, worktree, path)
     last_error = ""
     target = f"{worktree}/{path}"
 
@@ -511,7 +560,12 @@ def resolve_one(
                 max_turns=max_turns,
             )
         except Exception as exc:
+            reply = None  # call raised; the other-path check still runs
             last_error = f"call_tooled raised: {exc}"
+        changed_others = _other_path_edits(run, worktree, path, other_before, pre_snapshot)
+        if changed_others:
+            return False, _other_edit_reason(path, changed_others)
+        if reply is None:
             continue
 
         last_line = next(
@@ -539,16 +593,6 @@ def resolve_one(
         ]
         if marker_lines:
             last_error = f"conflict markers remain: {marker_lines[0]!r}"
-            continue
-
-        post_snapshot = run("status", "--porcelain")
-        pre_set = set(pre_snapshot.splitlines())
-        changed = set()
-        for sline in post_snapshot.splitlines():
-            if sline not in pre_set:
-                changed.add(_status_path(sline))
-        if changed - {path}:
-            last_error = f"blast-radius violation: touched {changed - {path}}"
             continue
 
         found = ()
@@ -616,6 +660,7 @@ def _restore_for_decline_retry(run, *, worktree: str, path: str,
         found = _unmerged_stages(run("ls-files", "-u", "-z", "--", path), path)
         if found != stages:
             return f"index stages changed: expected {sorted(stages)}, found {sorted(found)}"
+        # Backstop: resolve_one refuses other-path byte changes before any decline.
         before = {l for l in status_before.splitlines() if _status_path(l) != path}
         now = {l for l in run("status", "--porcelain").splitlines()
                if _status_path(l) != path}

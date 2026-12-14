@@ -1,0 +1,365 @@
+#!/usr/bin/env bash
+# Usage: bin/trunk-trial-stats [--since=YYYY-MM-DD] [--until=YYYY-MM-DD] [--dry-run]
+#        bin/trunk-trial-stats -h|--help
+# ---
+# Counts the four numbers of the backlog#2334 trunk trial for one UTC week,
+# read-only against GitHub, and DMs the owner a report through bin/discord-dm.
+# ---
+# The four counts:
+#   1. Possible clash reds: red master "Tests and Analysis" runs. Only cancelled,
+#      re-run green and also-red-on-PR-head runs are excluded. The rest need a
+#      check by hand.
+#   2. Production lag: the longest stretch where production trailed a green master
+#      commit. An any-colour lag prints beside it.
+#   3. human-approved label removals by a bot.
+#   4. Median minutes from arming auto-merge to merge, split by branch updates.
+# ---
+# Window: --since and --until are inclusive UTC dates, "=" form only. The default
+# is the 7 full UTC days before today. A lag stretch that opened before the window
+# counts from where it really opened, up to 7 days back.
+# ---
+# Options:
+#   --dry-run   print the report, send nothing, write nothing.
+# ---
+# Exit codes: 0 report sent or printed, 1 DEGRADED (a read failed or a list was
+# cut off) or DM send failed, 2 usage error.
+# ---
+# Env seams: TRUNK_TRIAL_GH, TRUNK_TRIAL_TODAY, DISCORD_DM_BIN.
+# Why and how to install: the trunk-trial ADR under ibl5/docs/decisions/.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO=a-jay85/IBL5
+LIMIT=1000
+LAG_LIMIT_H=12
+GH="${TRUNK_TRIAL_GH:-gh}"
+TODAY="${TRUNK_TRIAL_TODAY:-$(date -u +%F)}"
+DM_BIN="${DISCORD_DM_BIN:-$SCRIPT_DIR/discord-dm}"
+DRY_RUN=0
+SINCE=""
+UNTIL=""
+
+usage_error() { echo "trunk-trial-stats: $1" >&2; exit 2; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --since=*) SINCE="${1#--since=}"; [ -n "$SINCE" ] || usage_error "invalid date: --since is empty" ;;
+    --until=*) UNTIL="${1#--until=}"; [ -n "$UNTIL" ] || usage_error "invalid date: --until is empty" ;;
+    --dry-run) DRY_RUN=1 ;;
+    -h|--help) sed -n '/^# Usage:/,/^# Why and how/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "trunk-trial-stats: unknown argument: $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+command -v jq >/dev/null || { echo "trunk-trial-stats: jq binary not found" >&2; exit 1; }
+command -v "$GH" >/dev/null || { echo "trunk-trial-stats: gh binary not found: $GH" >&2; exit 1; }
+
+valid_date() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && jq -en --arg d "$1" '($d + "T00:00:00Z" | fromdateiso8601 | todate[0:10]) == $d' >/dev/null 2>&1; }
+day_add() { jq -rn --arg d "$1" --argjson n "$2" '($d + "T00:00:00Z" | fromdateiso8601) + $n * 86400 | todate[0:10]'; }
+
+valid_date "$TODAY" || usage_error "invalid date for today: $TODAY"
+[ -z "$SINCE" ] || valid_date "$SINCE" || usage_error "invalid date: --since=$SINCE"
+[ -z "$UNTIL" ] || valid_date "$UNTIL" || usage_error "invalid date: --until=$UNTIL"
+SINCE="${SINCE:-$(day_add "$TODAY" -7)}"
+UNTIL="${UNTIL:-$(day_add "$TODAY" -1)}"
+[[ ! "$SINCE" > "$UNTIL" ]] || usage_error "--since $SINCE is later than --until $UNTIL"
+[[ "$UNTIL" < "$TODAY" ]] || usage_error "--until $UNTIL is not a complete day yet (today is $TODAY)"
+
+START="${SINCE}T00:00:00Z"
+END="$(day_add "$UNTIL" 1)T00:00:00Z"
+MARGIN="$(day_add "$SINCE" -7)"
+
+fail_loud() {
+  local msg="trunk-trial-stats DEGRADED: $1"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "$msg" >&2
+  else
+    echo "$msg" >&2
+    printf '%s\n' "$msg" | "$DM_BIN" --chunk - || true
+  fi
+  exit 1
+}
+
+# gh_json <var> <what> <gh args...> — runs in the caller's shell so fail_loud exits.
+gh_json() {
+  local var="$1" what="$2" out rc=0; shift 2
+  out="$("$GH" "$@")" || rc=$?
+  [ "$rc" -eq 0 ] || fail_loud "fetch failed: $what (rc=$rc)"
+  { [ -n "$out" ] && jq -e . >/dev/null 2>&1 <<<"$out"; } || fail_loud "fetch returned no JSON: $what"
+  printf -v "$var" '%s' "$out"
+}
+check_limit() { local what="$1" n="$2"; [ "$n" -lt "$LIMIT" ] || fail_loud "$what hit the $LIMIT limit"; }
+check_total() { local what="$1" got="$2" total="$3"; [ "$total" -le "$got" ] || fail_loud "$what is cut off ($got of $total)"; }
+
+prot="$("$GH" api "repos/$REPO/branches/master/protection/required_status_checks" 2>/dev/null)" || prot=''
+STRICT="$(jq -r 'if type == "object" and has("strict") then .strict | tostring else "unknown" end' <<<"${prot:-null}" 2>/dev/null || echo unknown)"
+
+# ---------------------------------------------------------------- clash reds ---
+gh_json RUNS "run list" run list -R "$REPO" --workflow tests.yml --branch master --event push \
+  --created "${MARGIN}..${UNTIL}" --limit "$LIMIT" \
+  --json databaseId,conclusion,status,attempt,headSha,event,createdAt,updatedAt
+n="$(jq 'length' <<<"$RUNS")" || fail_loud "run list parse failed"
+check_limit "run list" "$n"
+
+candidates="$(jq -r --arg s "$START" --arg e "$END" '
+  [ .[]
+    | select(.createdAt >= $s and .createdAt < $e)
+    | select((.conclusion | IN("failure", "timed_out", "startup_failure", "cancelled"))
+             or (.conclusion == "success" and .attempt > 1)) ]
+  | sort_by(.createdAt, .databaseId)[]
+  | [.databaseId, .conclusion, .headSha] | @tsv' <<<"$RUNS")" || fail_loud "run list parse failed"
+
+possible=0
+red_runs=0
+n_cancelled=0
+n_rerun=0
+n_head_red=0
+RUN_LINES=""
+
+# shellcheck disable=SC2016  # jq programs keep their own $ variables
+FAILING_DEF='def failing_jobs: [.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | select(.name != "Tests and Analysis")];'
+# shellcheck disable=SC2016
+HEAD_RED_DEF='def head_red($names; $checks): ($names | length) > 0 and all($names[]; . as $n | any($checks[]; .name == $n and .conclusion == "failure"));'
+
+while IFS=$'\t' read -r id concl sha; do
+  [ -n "$id" ] || continue
+  reason=""
+  who=""
+  case "$concl" in
+  cancelled) reason="excluded: cancelled" ;;
+  success)
+    gh_json ATT "attempt 1 of run $id" api "repos/$REPO/actions/runs/$id/attempts/1"
+    first_concl="$(jq -r '.conclusion // "none"' <<<"$ATT")" || fail_loud "attempt 1 of run $id parse failed"
+    [ "$first_concl" = "failure" ] && reason="excluded: re-run green"
+    ;;
+  *)
+    red_runs=$((red_runs + 1))
+    sha7="${sha:0:7}"
+    gh_json JOBS "jobs for run $id" api "repos/$REPO/actions/runs/$id/jobs?per_page=100"
+    counts="$(jq -r '[(.jobs | length), .total_count] | @tsv' <<<"$JOBS")" || fail_loud "jobs for run $id parse failed"
+    IFS=$'\t' read -r got total <<<"$counts"
+    check_total "jobs for run $id" "$got" "$total"
+    names="$(jq -c "$FAILING_DEF"' [failing_jobs[].name]' <<<"$JOBS")" || fail_loud "jobs for run $id parse failed"
+    shown="$(jq -r "$FAILING_DEF"' [failing_jobs[] | .name + " / " + ([.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | .name][0] // "no failed step")] | join("; ")' <<<"$JOBS")" \
+      || fail_loud "jobs for run $id parse failed"
+
+    gh_json PULLS "PRs for $sha7" api "repos/$REPO/commits/$sha/pulls"
+    pr="$(jq -r '[.[] | select(.merged_at != null)][0] | if . == null then "" else "\(.number)\t\(.head.sha)" end' <<<"$PULLS")" \
+      || fail_loud "PRs for $sha7 parse failed"
+
+    head_red_all=0
+    never_ran=0
+    if [ -n "$pr" ]; then
+      IFS=$'\t' read -r pr_num head_sha <<<"$pr"
+      who="PR #$pr_num"
+      gh_json CHECKS "head checks for PR #$pr_num" api "repos/$REPO/commits/$head_sha/check-runs?per_page=100&filter=latest"
+      counts="$(jq -r '[(.check_runs | length), .total_count] | @tsv' <<<"$CHECKS")" || fail_loud "head checks for PR #$pr_num parse failed"
+      IFS=$'\t' read -r got total <<<"$counts"
+      check_total "head checks for PR #$pr_num" "$got" "$total"
+      flags="$(jq -r --argjson names "$names" "$HEAD_RED_DEF"' .check_runs as $checks
+        | [ (if head_red($names; $checks) then 1 else 0 end),
+            (if any($names[]; . as $n | any($checks[]; .name == $n) | not) then 1 else 0 end) ] | @tsv' <<<"$CHECKS")" \
+        || fail_loud "head checks for PR #$pr_num parse failed"
+      IFS=$'\t' read -r head_red_all never_ran <<<"$flags"
+    else
+      who="PR none"
+    fi
+
+    [ "$head_red_all" -eq 1 ] && reason="excluded: also red on PR head"
+    if [ -z "$reason" ]; then
+      reason="possible clash, check by hand"
+      [ "$never_ran" -eq 0 ] || reason="$reason (head job never ran)"
+      [ -n "$pr" ] || reason="$reason (no merged PR for $sha7)"
+      [ -n "$shown" ] || reason="$reason (no failing job besides the aggregator)"
+    fi
+    who="$who${shown:+ $shown}"
+    ;;
+  esac
+
+  [ -n "$reason" ] || continue
+  case "$reason" in
+    "excluded: cancelled") n_cancelled=$((n_cancelled + 1)) ;;
+    "excluded: re-run green") n_rerun=$((n_rerun + 1)) ;;
+    "excluded: also red on PR head") n_head_red=$((n_head_red + 1)) ;;
+    *) possible=$((possible + 1)) ;;
+  esac
+  RUN_LINES+="  run $id${who:+ $who}: $reason"$'\n'
+done <<<"$candidates"
+
+COUNT_LINE="Possible clash reds: $possible (check by hand). Red master runs: $red_runs. Excluded: $n_cancelled cancelled, $n_rerun re-run green, $n_head_red also red on PR head."
+
+# ------------------------------------------------- timelines: arm and labels ---
+UPDATE_RE="^Merge branch 'master' into "
+# git writes a master merge three ways, depending on how the branch was updated.
+UPDATE_RE+="|^Merge remote-tracking branch 'origin/master' into |^Merge origin/master into "
+
+gh_json MERGED "merged PR list" pr list -R "$REPO" --state merged --limit "$LIMIT" \
+  --search "merged:${SINCE}..${UNTIL}" --json number,mergedAt
+n="$(jq 'length' <<<"$MERGED")" || fail_loud "merged PR list parse failed"
+check_limit "merged PR list" "$n"
+gh_json UPDATED "updated PR list" pr list -R "$REPO" --state all --limit "$LIMIT" \
+  --search "updated:>=${SINCE}" --json number
+n="$(jq 'length' <<<"$UPDATED")" || fail_loud "updated PR list parse failed"
+check_limit "updated PR list" "$n"
+
+merged_rows="$(jq -r --arg s "$START" --arg e "$END" '
+  .[] | select(.mergedAt >= $s and .mergedAt < $e) | [.number, .mergedAt] | @tsv' <<<"$MERGED")" \
+  || fail_loud "merged PR list parse failed"
+updated_nums="$(jq -r '.[].number' <<<"$UPDATED")" || fail_loud "updated PR list parse failed"
+
+# Each timeline is fetched once and kept in memory, so --dry-run writes no file.
+declare -A TL=()
+load_timeline() {
+  local num="$1"
+  [ -z "${TL[$num]:-}" ] || return 0
+  gh_json TL_RAW "timeline of PR #$num" api --paginate "repos/$REPO/issues/$num/timeline?per_page=100"
+  TL[$num]="$(jq -cs 'add // []' <<<"$TL_RAW")" || fail_loud "timeline of PR #$num parse failed"
+}
+
+# shellcheck disable=SC2016
+TL_DEFS='def first_arm: [.[] | select(.event | test("^auto_(squash|merge|rebase)_enabled$")) | .created_at] | sort | first;
+def is_update: .event == "committed" and ((.parents // []) | length) == 2 and ((.message // "") | split("\n")[0] | test($upd));
+def bot_removals($s; $e): [.[] | select(.event == "unlabeled" and .label.name == "human-approved" and .actor.type == "Bot" and .created_at >= $s and .created_at < $e)];'
+
+ARM_ROWS=""
+while IFS=$'\t' read -r num merged_at; do
+  [ -n "$num" ] || continue
+  load_timeline "$num"
+  row="$(jq -c --arg upd "$UPDATE_RE" --arg m "$merged_at" "$TL_DEFS"'
+    first_arm as $arm
+    | [.[] | select(is_update) | .committer.date] as $u
+    | { minutes: (if $arm == null then null else (($m | fromdateiso8601) - ($arm | fromdateiso8601)) / 60 end),
+        after: (if $arm == null then 0 else ([$u[] | select(. > $arm)] | length) end),
+        any: ($u | length) }' <<<"${TL[$num]}")" || fail_loud "timeline of PR #$num parse failed"
+  ARM_ROWS+="$row"$'\n'
+done <<<"$merged_rows"
+
+removals=0
+removal_prs=0
+while read -r num; do
+  [ -n "$num" ] || continue
+  load_timeline "$num"
+  c="$(jq --arg upd "$UPDATE_RE" --arg s "$START" --arg e "$END" "$TL_DEFS"' bot_removals($s; $e) | length' <<<"${TL[$num]}")" \
+    || fail_loud "timeline of PR #$num parse failed"
+  removals=$((removals + c))
+  [ "$c" -eq 0 ] || removal_prs=$((removal_prs + 1))
+done <<<"$updated_nums"
+LABEL_LINE="human-approved removals by a bot: $removals across $removal_prs PRs"
+
+ARM_LINES="$(jq -rs '
+  def median: sort | length as $n
+    | if $n == 0 then "n/a"
+      else (if $n % 2 == 1 then .[($n - 1) / 2] else (.[$n / 2 - 1] + .[$n / 2]) / 2 end) | . + 0.5 | floor | tostring
+      end;
+  def bucket($rows; $key; $i):
+    [$rows[] | select(.minutes != null) | select(if $i < 2 then .[$key] == $i else .[$key] >= 2 end) | .minutes]
+    | "\(median) (n=\(length))";
+  def split_by($rows; $key):
+    "no update \(bucket($rows; $key; 0)), one update \(bucket($rows; $key; 1)), two+ \(bucket($rows; $key; 2))";
+  . as $rows
+  | "Arm to merge after first arm, median minutes: \(split_by($rows; "after")). Branch updates after arming: \([$rows[].after] | add // 0). Not armed: \([$rows[] | select(.minutes == null)] | length).",
+    "Like-for-like with baseline (updates at any time): \(split_by($rows; "any")). Branch updates at any time: \([$rows[].any] | add // 0)."
+' <<<"$ARM_ROWS")" || fail_loud "arm-to-merge parse failed"
+
+# ------------------------------------------------------------ production lag ---
+age="$(jq -rn --arg t "$TODAY" --arg m "$MARGIN" \
+  '(($t + "T00:00:00Z" | fromdateiso8601) - ($m + "T00:00:00Z" | fromdateiso8601)) / 86400 | floor')"
+if [ "$age" -le 7 ]; then period=week
+elif [ "$age" -le 30 ]; then period=month
+elif [ "$age" -le 90 ]; then period=quarter
+elif [ "$age" -le 365 ]; then period=year
+else fail_loud "window start $SINCE is too old for the activity API"
+fi
+
+gh_json PROD_ACT "production activity" api --paginate "repos/$REPO/activity?ref=refs/heads/production&per_page=100&time_period=$period"
+gh_json MASTER_ACT "master activity" api --paginate "repos/$REPO/activity?ref=refs/heads/master&per_page=100&time_period=$period"
+prod_joined="$(jq -cs 'add // []' <<<"$PROD_ACT")" || fail_loud "production activity parse failed"
+master_joined="$(jq -cs 'add // []' <<<"$MASTER_ACT")" || fail_loud "master activity parse failed"
+
+# Master is squash-only, so "production lacks commit C" means ordinal(C) > ordinal(production).
+# The inputs go in on stdin: a month of activity does not fit in an argument list.
+# shellcheck disable=SC2016
+LAG_PROGRAM='
+def stretch_s($from; $to; $ws): if $to > $ws then $to - $from else 0 end;
+def ts: fromdateiso8601;
+def step($key; $t; $behind; $ws):
+  if $behind then (if .[$key].from == null then .[$key].from = $t else . end)
+  elif .[$key].from != null then
+    .[$key].max = ([.[$key].max, stretch_s(.[$key].from; $t; $ws)] | max) | .[$key].from = null
+  else . end;
+def mark($t; $ws):
+  step("green"; $t; .G > .P; $ws) | step("any"; $t; .M > .P; $ws);
+
+.[0] as $runs | .[1] as $prod | .[2] as $master
+| def green_events: [$runs[] | select(.conclusion == "success" and .event == "push") | {sha: .headSha, t: .updatedAt}];
+($start | ts) as $ws
+| ($end | ts) as $we
+| ($master | sort_by(.timestamp)) as $ms
+| (reduce range($ms | length) as $i ({}; .[$ms[$i].after] = $i)) as $ord
+| ($prod | sort_by(.timestamp) | map({t: (.timestamp | ts), sha: .after})) as $ps
+| ([($margin | . + "T00:00:00Z" | ts), ($ps[0].t // $ws)] | max) as $t0
+| ([$ps[] | select(.t <= $t0)] | last) as $p0
+| (($p0 // $ps[0]).t // $t0) as $floor
+| [ $ps[] | select(.t >= $floor and .t < $we) | select($ord[.sha] == null) | .sha ] as $unknown
+| if ($unknown | length) > 0 then {unknown: $unknown[0]}
+  else
+    ([ $ps[] | {t, kind: "P", o: ($ord[.sha] // -1)} ]
+     + [ green_events[] | select($ord[.sha] != null) | {t: (.t | ts), kind: "G", o: $ord[.sha]} ]
+     + [ $ms | to_entries[] | {t: (.value.timestamp | ts), kind: "M", o: .key} ]
+     | sort_by(.t)) as $events
+    | def apply($e):
+        if $e.kind == "P" then .P = $e.o
+        elif $e.kind == "G" then .G = ([.G, $e.o] | max)
+        else .M = ([.M, $e.o] | max) end;
+      reduce ($events[] | select(.t <= $t0)) as $e
+        ({P: -1, G: -1, M: -1, green: {from: null, max: 0}, any: {from: null, max: 0}}; apply($e))
+      | mark($t0; $ws)
+      | reduce ($events | map(select(.t > $t0 and .t < $we)) | group_by(.t)[]) as $g
+          (.; reduce $g[] as $e (.; apply($e)) | mark($g[0].t; $ws))
+      | .G = -1 | .M = -1 | mark($we; $ws)
+      | { prod_start_ok: any($ps[]; .t <= $ws),
+          green_lag_h: (.green.max / 3600),
+          any_lag_h: (.any.max / 3600) }
+  end'
+
+LAG="$(printf '%s\n%s\n%s\n' "$RUNS" "$prod_joined" "$master_joined" \
+  | jq -cs --arg start "$START" --arg end "$END" --arg margin "$MARGIN" "$LAG_PROGRAM")" \
+  || fail_loud "production lag parse failed"
+
+unknown_sha="$(jq -r '.unknown // ""' <<<"$LAG")" || fail_loud "production lag parse failed"
+[ -z "$unknown_sha" ] || fail_loud "production SHA ${unknown_sha:0:7} is not in master activity"
+prod_start_ok="$(jq -r '.prod_start_ok | tostring' <<<"$LAG")" || fail_loud "production lag parse failed"
+[ "$prod_start_ok" = "true" ] || fail_loud "no production push at or before $SINCE in the activity range"
+
+lag_row="$(jq -r '[.green_lag_h, .any_lag_h] | @tsv' <<<"$LAG")" || fail_loud "production lag parse failed"
+IFS=$'\t' read -r green_h any_h <<<"$lag_row"
+
+# ------------------------------------------------------------------- verdict ---
+# shellcheck disable=SC2016
+VERDICT_DEFS='def tripped: (.possible_clash >= 2) or (.green_lag_h > $lag_limit);
+def check_by_hand: .any_lag_h > $lag_limit;'
+verdict="$(jq -rn --argjson p "$possible" --argjson g "$green_h" --argjson a "$any_h" --argjson lag_limit "$LAG_LIMIT_H" \
+  "$VERDICT_DEFS"' {possible_clash: $p, green_lag_h: $g, any_lag_h: $a} | [(tripped | tostring), (check_by_hand | tostring)] | @tsv')" \
+  || fail_loud "verdict failed"
+IFS=$'\t' read -r is_tripped by_hand <<<"$verdict"
+
+if [ "$is_tripped" = "true" ]; then VERDICT_LINE="Verdict: rollback rule tripped"; else VERDICT_LINE="Verdict: rollback rule not tripped"; fi
+
+BASELINE="Baseline 2026-12-04..2026-12-11: 0 clash reds in 91 branch updates (91 matches updates after arming; the any-time count was 151), 11 red master runs, 7 human-approved removals across 6 PRs, arm-to-merge median 25 min with no update and 145 min with one, no lag figure."
+
+REPORT="Trunk trial week $SINCE..$UNTIL (UTC), strict=$STRICT
+$VERDICT_LINE
+$COUNT_LINE
+$RUN_LINES"
+REPORT+="Production lag: $(printf '%.2f' "$green_h") h (longest stretch behind a green master commit; over $LAG_LIMIT_H h trips the rule)
+Any-colour lag: $(printf '%.2f' "$any_h") h (master had a commit production lacked)"
+if [ "$by_hand" = "true" ]; then
+  REPORT+=$'\n'"Any-colour lag is over $LAG_LIMIT_H h: check by hand whether a red master held production back"
+fi
+REPORT+=$'\n'"$LABEL_LINE"$'\n'"$ARM_LINES"$'\n'"$BASELINE"
+
+if [ "$DRY_RUN" -eq 1 ]; then printf '%s\n' "$REPORT"; exit 0; fi
+printf '%s\n' "$REPORT"
+printf '%s\n' "$REPORT" | "$DM_BIN" --chunk - || { echo "trunk-trial-stats: DM send failed" >&2; exit 1; }

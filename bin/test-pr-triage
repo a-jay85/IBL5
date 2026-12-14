@@ -105,22 +105,13 @@ case "$1 $2" in
                        # Default: an armed READY sticky (live layout, captured from PR #3699), so a PR
                        # with no per-case comments fixture still clears the verdict gate.
                        if [ -f "$FIX/comments-$n.json" ]; then cat "$FIX/comments-$n.json"
-                       else printf '%s\n' '[{"author_association":"OWNER","body":"**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- pr-ready-verdict -->\n"}]'; fi ;;
+                       else printf '%s\n' '[{"author_association":"OWNER","body":"**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- pr-ready-verdict -->\n<!-- postplan-armed -->\n"}]'; fi ;;
       *) echo '{}' ;;
     esac ;;
   *) echo '{}' ;;
 esac
 STUB
 chmod +x "$TMP/stubs/gh"
-
-# Stub outcome-verdict (condition 22, ADR-0336): `needs` exits OV_NEEDS_RC (default 0),
-# `state` prints OV_STATE (default works) and exits 0 only on works.
-printf '%s\n' '#!/usr/bin/env bash' \
-    'case "$1" in' \
-    '  needs) exit "${OV_NEEDS_RC:-0}" ;;' \
-    '  state) printf "%s\n" "$*" >> "${OV_ARGS_LOG:-/dev/null}"; if printf "%s\n" "$@" | grep -qx -- --json; then printf "{\"state\": \"%s\", \"verdict\": null, \"head\": null, \"saw\": null}\n" "${OV_STATE:-works}"; else echo "${OV_STATE:-works}"; fi; [ "${OV_STATE:-works}" = works ] ;;' \
-    'esac' > "$TMP/stubs/outcome-verdict"
-chmod +x "$TMP/stubs/outcome-verdict"
 
 # Stub merge-line pass: logs "merge-line <args>"; exit code from $FIX/merge-line-rc.
 cat > "$TMP/stubs/merge-line" <<'STUB'
@@ -180,7 +171,7 @@ run_triage() {
     local fix="$1"; shift
     ST=0
     OUT="$(cd "$TMP/repo" && FIX="$fix" GH_CMD="$TMP/stubs/gh" GH_API_CMD="$TMP/stubs/gh api" \
-        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" OUTCOME_VERDICT_BIN="${OV_BIN-$TMP/stubs/outcome-verdict}" \
+        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" \
         OV_NEEDS_RC="${OV_NEEDS_RC:-0}" OV_ARGS_LOG="${OV_ARGS_LOG:-}" \
         OV_STATE="${OV_STATE:-works}" PATH="$TMP/stubs:$PATH" "$TRIAGE" "$@" 2>&1)" || ST=$?
 }
@@ -265,14 +256,12 @@ assert_absent "C4 no update-branch"       "update-branch"                    "$(
 assert_absent "C4 no merge-line pass"     "^merge-line"                      "$(cat "$FIX/calls.log")"
 assert_status "C4 exit 0"                 0                                  "$ST"
 
-# --- C4b: the same armable PR with no Works outcome verdict is OUTCOME-HELD (ADR-0336) ---
+# --- C4b: the same armable PR stays ARMABLE; no outcome verdict gates it ---
 FIX="$(mktemp -d -p "$TMP")"
 checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
 pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
-OV_STATE=missing run_triage "$FIX" --arm
-assert_match  "C4b bucket=OUTCOME-HELD"   "^OUTCOME-HELD$"                   "$(row_bucket "$OUT" 4)"
-assert_match  "C4b action names the state" "outcome verdict missing"          "$(row_action "$OUT" 4)"
-assert_absent "C4b never arms"            "pr merge"                         "$(cat "$FIX/calls.log" 2>/dev/null)"
+run_triage "$FIX" --arm
+assert_match  "C4b bucket=ARMABLE"        "^ARMABLE$"                        "$(row_bucket "$OUT" 4)"
 assert_status "C4b exit 0"                0                                  "$ST"
 
 # --- C5: non-BEHIND report-only (no --arm) ---
@@ -557,7 +546,7 @@ OUT="$(hp_sticky_held_reasons "$H_LIST"$'\n<details>\nAuto-merge held:\n- (3) ol
 assert_absent "H16 older block ignored"                'older-block-reason' "$OUT"
 OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nprose only')"
 assert_match  "H17 held banner, no block" '^post-plan held it and listed no reason \(READY WITH NOTES — 2026-12-06 09:33:04 PST · auto-merge held\)$' "$OUT"
-OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n')"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- postplan-armed -->\n')"
 assert_match  "H18 armed banner, no block" '^post-plan armed it; auto-merge was turned off after$' "$OUT"
 OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\nno banner here')"
 assert_match  "H18 unreadable banner" '^post-plan verdict unreadable$' "$OUT"
@@ -594,6 +583,21 @@ assert_status "H24 two lines exactly" 2 "$(printf '%s\n' "$OUT" | wc -l | tr -d 
 # H23 negative half: a block already says why, so the hold line adds no second line.
 OUT="$(hp_sticky_held_reasons "$(printf '%s\n' "$SLIM_DEG" | sed -E 's/^\*\*Important findings:\*\* review did not complete.*$/Auto-merge held: post-review delta review degraded/')")"
 assert_status "H23 hold line not repeated after a block" 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+
+# H25-H27 (ADR-0351): the armed banner says "turned off after" only when post-plan
+# recorded the arm, and the pending banner names why post-plan has not armed yet.
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-12-14 01:00:00 PST · auto-merge armed\n<!-- postplan-armed -->\n\n<!-- pr-ready-verdict -->')"
+assert_match  "H25 marker present: turned off after" 'turned off after' "$OUT"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-12-14 01:00:00 PST · auto-merge armed\n\n<!-- pr-ready-verdict -->')"
+assert_match  "H26 no marker: recorded no arm" 'recorded no arm' "$OUT"
+assert_absent "H26 no marker: never turned off after" 'turned off after' "$OUT"
+H27_BODY=$'<!-- pr-ready-verdict -->\n**READY** — 2026-12-14 01:00:00 PST · auto-merge held (not armed yet)\nAuto-merge not armed: waiting for /pr-review (no done marker)\n\n<!-- pr-ready-verdict -->'
+OUT="$(hp_sticky_held_reasons "$H27_BODY")"
+assert_match  "H27 pending banner: has not armed it yet" \
+    '^post-plan has not armed it yet: waiting for /pr-review \(no done marker\)$' "$OUT"
+assert_absent "H27 pending banner: never listed no reason" 'listed no reason' "$OUT"
+OUT="$(hp_verdict_holds "$H27_BODY")"
+assert_status "H27 pending banner on READY: hp_verdict_holds prints nothing" 0 "${#OUT}"
 
 # --- S6..S9: the --stuck predicate helpers (pure functions) ---
 OUT="$(hp_required_reasons "human-signoff=failing")"
@@ -1568,31 +1572,10 @@ assert_match  "K8 mutual-exclusion message"  'cannot be combined' "$OUT"
 run_triage "$FIX" --arm --card 311;  assert_status "K8 --card + --arm exits 2"  2 "$ST"
 assert_absent "K8 never calls pr merge"      '^pr merge' "$(cat "$FIX/calls.log" 2>/dev/null)"
 
-# KO: --card prints the outcome verdict line (bin/outcome-verdict needs, then state --json)
+# no_outcome_line: --card prints no outcome line
 k_fixture 381
-OV_NEEDS_RC=3 run_triage "$FIX" --card 381
-assert_match  "card_outcome_exempt" '^outcome: exempt$' "$OUT"
-k_fixture 382
-OV_STATE=stale OV_ARGS_LOG="$FIX/ov-args.log" run_triage "$FIX" --card 382
-assert_match  "card_outcome_stale_full_head prints stale" '^outcome: stale$' "$OUT"
-assert_match  "card_outcome_stale_full_head passes the full SHA and --json" \
-    "^state --pr 382 --head $(printf '%040d' 382) --json\$" "$(cat "$FIX/ov-args.log" 2>/dev/null)"
-k_fixture 383
-OV_STATE=bogus run_triage "$FIX" --card 383
-assert_match  "card_outcome_garbled_json_unreadable" '^outcome: unreadable$' "$OUT"
-k_fixture 384
-OV_NEEDS_RC=1 run_triage "$FIX" --card 384
-assert_match  "card_outcome_needs_failed_unreadable" '^outcome: unreadable$' "$OUT"
-# An empty OUTCOME_VERDICT_BIN falls back to the real bin/outcome-verdict.
-# Goes red if pr-triage reads ${OUTCOME_VERDICT_BIN-...} (no colon), which keeps the empty value.
-k_fixture 385
-echo '[[{"filename":"bin/test-pr-triage"}]]' > "$FIX/rest-files-385.json"
-OV_BIN='' run_triage "$FIX" --card 385
-assert_match  "card_outcome_empty_bin_falls_back" '^outcome: exempt$' "$OUT"
-k_fixture 386
-echo 1 > "$FIX/rest-files-rc-386"
-run_triage "$FIX" --card 386
-assert_match  "card_outcome_files_fetch_fails_unreadable" '^outcome: unreadable$' "$OUT"
+run_triage "$FIX" --card 381
+assert_absent "no_outcome_line" '^outcome:' "$OUT"
 
 # K9: fail closed — each failed fetch says unknown for its field and the run exits 1
 k_fixture 312

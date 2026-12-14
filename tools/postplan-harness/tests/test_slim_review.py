@@ -668,3 +668,19 @@ def test_run_degraded_has_no_digest(tmp_path, made):
     rec = slim_review.run(llm, str(tmp_path), diff, "", 1, "T", "B", "", None)
     assert rec["degraded"] == "diff over 250000 bytes"
     assert "digest" not in rec
+
+
+def test_slim_reviewer_def_names_proof_rule():
+    with open(AGENT_DEF, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "When the plan carries a `**Proof:**` line under `## Outcome`" in text
+    assert "A named proof test that is missing from the diff, or that does not exercise the ask, is `important`." in text
+    important_line = next(ln for ln in text.splitlines() if ln.startswith("`important` means"))
+    assert "or a proof test that is missing from the diff or does not prove the ask" in important_line
+
+
+def test_slim_reviewer_def_holds_no_test_proof():
+    with open(AGENT_DEF, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "A `**Proof:** no automated test:` line names no test" in text
+    assert "always report that line as `important`" in text

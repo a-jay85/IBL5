@@ -843,6 +843,12 @@ def _sticky_prior_verdict(sticky_body: str) -> str | None:
 ARMING_VERDICT_RE = re.compile(r"^(READY WITH NOTES|NOT READY|READY)\b")
 # A run that declines to arm writes this line into a sticky that still reads as passing.
 ARM_HELD_MARKER = "<!-- postplan-arm-held -->"
+# A wait or a failed arm call is no hold: the banner reads "not armed yet" with a
+# reason line, and a later arm restores the armed banner (ADR-0351).
+ARM_PENDING_BANNER = "· auto-merge held (not armed yet)"
+ARM_PENDING_PREFIX = "Auto-merge not armed: "
+# Written under the banner only by a real arm; bin/lib/held-prs.sh reads it.
+ARM_DONE_MARKER = "<!-- postplan-armed -->"
 
 
 def verdict_allows_arm(verdict: str | None) -> bool:

@@ -14,7 +14,7 @@ import types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import runner
-from harness import ciwatch, outcome_verdict
+from harness import ciwatch
 from harness.adapters.llm import FixtureLlm
 from harness.armable import meta_checks_flag_path
 from harness.state import UsageLedger
@@ -45,7 +45,6 @@ def _install_stubs(monkeypatch, fx):
         return real_run(argv, *a, **k)
 
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
-    monkeypatch.setattr(outcome_verdict, "state_for_pr", lambda pr, head, gh="gh": "works")
     return calls
 
 

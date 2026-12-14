@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# Usage: bin/outcome-verdict <state|post|needs> [args]
-# Reads, posts and classifies the outcome verdict comment on a PR.
+# Usage: bin/outcome-verdict needs PATH...
+# Classifies paths: which ones need an outcome line in the plan.
 # ---
-#   state --pr N --head SHA [--json]        exit 0 only for Works on SHA, 1 otherwise
-#   state --comment-file F --head SHA       same, for one local comment body
-#   post  --pr N --file F                   post or update the sticky verdict comment
-#   needs PATH...                           exit 0 when the paths need an outcome line,
-#                                           3 when not; callers treat any code but 3 as needed
-# The parser is tools/postplan-harness/harness/outcome_verdict.py; nothing else reads the format.
+#   needs PATH...    exit 0 when the paths need an outcome line,
+#                    3 when not; callers treat any code but 3 as needed
+# The classifier is tools/postplan-harness/harness/outcome_verdict.py.
 #
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail

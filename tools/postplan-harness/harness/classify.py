@@ -725,14 +725,17 @@ def outcome_line_span(body: str) -> tuple[int, int] | None:
     return b, e + len(OUTCOME_LINE_END)
 
 
-def upsert_outcome_line(body: str, line: str | None) -> str:
-    """Carry the plan's outcome line into the PR body (ADR-0336). Idempotent.
+def upsert_outcome_line(body: str, line: str | None, proof: str | None = None) -> str:
+    """Carry the plan's Outcome and Proof lines into the PR body. Idempotent.
 
-    A present span is replaced; else the span goes in after the first paragraph of the
-    body. A None line adds nothing and removes nothing."""
+    Both lines sit inside one span, so the body guards cover both (ADR-0351). A
+    present span is replaced; else the span goes in after the first paragraph of the
+    body. A None line adds nothing and removes nothing; a None proof renders the
+    Outcome line alone."""
     if line is None:
         return body
-    block = f"{OUTCOME_LINE_BEGIN}\n**Outcome to prove:** {line.strip()}\n{OUTCOME_LINE_END}"
+    proof_row = f"**Proof:** {proof.strip()}\n" if proof is not None else ""
+    block = f"{OUTCOME_LINE_BEGIN}\n**Outcome to prove:** {line.strip()}\n{proof_row}{OUTCOME_LINE_END}"
     body = body or ""
     span = outcome_line_span(body)
     if span is not None:

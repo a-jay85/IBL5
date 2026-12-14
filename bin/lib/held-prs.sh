@@ -71,7 +71,7 @@ hp_verdict_holds() {
     if [ -z "$word" ]; then printf 'verdict:unreadable\n'; return 0; fi
     if [ "$word" = "NOT READY" ]; then out="verdict:not-ready "; fi
     case "$banner" in
-        *"· auto-merge armed"*) ;;
+        *"· auto-merge armed"*|*"· auto-merge held (not armed yet)"*) ;;
         *) out="${out}verdict-hold:undecided " ;;
     esac
     if [ -n "$out" ]; then printf '%s\n' "${out% }"; fi
@@ -169,9 +169,24 @@ hp_sticky_held_reasons() {
     if [ "$found" = 1 ]; then return 0; fi
     banner="$(hp_verdict_banner "$body")"
     banner="${banner//\*/}"
+    # The pending banner contains the held text, so its arm sits above the held arm.
+    # `<!-- postplan-armed -->` is fidelity.ARM_DONE_MARKER, written only by a real arm.
     case "$banner" in
+        *"· auto-merge held (not armed yet)"*)
+            local why=""
+            while IFS= read -r line; do
+                case "$line" in
+                    "Auto-merge not armed: "*) why="${line#Auto-merge not armed: }"; break ;;
+                esac
+            done <<< "$body"
+            printf 'post-plan has not armed it yet: %s\n' "${why:-no reason recorded}" ;;
         *"· auto-merge held"*) printf 'post-plan held it and listed no reason (%s)\n' "$banner" ;;
-        *"· auto-merge armed"*) printf 'post-plan armed it; auto-merge was turned off after\n' ;;
+        *"· auto-merge armed"*)
+            if grep -qxF '<!-- postplan-armed -->' <<< "$body"; then
+                printf 'post-plan armed it; auto-merge was turned off after\n'
+            else
+                printf "post-plan's banner reads armed, but post-plan recorded no arm; check the PR timeline\n"
+            fi ;;
         *) printf 'post-plan verdict unreadable\n' ;;
     esac
     return 0

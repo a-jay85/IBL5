@@ -1202,8 +1202,11 @@ fi
 # is a behavior path (bin/outcome-verdict needs; one shared list with the
 # post-plan harness). Such a plan needs exactly one `**Outcome:** ` line under
 # `## Outcome`, outside fences: what a user or the commissioner does and the
-# result they get. Post-plan copies it into the PR body and an Opus bot runs it
-# before arming (condition (22)). Reference-marked entries never change, so they
+# result they get. The same section carries one `**Proof:** ` line: the test that
+# proves the Outcome line, in backticks, or `no automated test: <reason>` with
+# `auto_merge: false`. Post-plan copies the Outcome and Proof lines into the PR
+# body, and the slim reviewer checks the named proof test (ADR-0351).
+# Reference-marked entries never change, so they
 # drop out; a (conditional) entry may change, so it stays. Only `needs` exit 3
 # skips the gate; a crash or any other code runs it (fail closed). The PR 4642
 # Decision line ("looks right to you in the PR screenshot") is the shape the
@@ -1252,6 +1255,29 @@ if [ "${#oc_paths[@]}" -gt 0 ]; then
                 viol "[OC] outcome line asks only about looks: $oc_looks — write what a user or the commissioner does and the result they get; put a looks question in its own Truly-manual row or the Decision line"
             elif [ "${#oc_text}" -lt 30 ] || grep -qiE '^(TBD|TODO|N/?A|none)([^[:alnum:]_]|$)' <<<"$oc_text"; then
                 viol "[OC] outcome line too short or a placeholder — write what a user or the commissioner does and the result they get"
+            fi
+        fi
+        oc_proofs=$(awk '
+            /^[[:space:]]*(```|~~~)/ { infence = !infence; next }
+            infence { next }
+            /^##[[:space:]]/ { insec = ($0 ~ /^##[[:space:]]+Outcome[[:space:]]*$/); next }
+            insec && /^\*\*Proof:\*\* / { print }
+        ' "$PLAN_FILE")
+        if [ -z "$oc_proofs" ]; then oc_pcount=0; else oc_pcount=$(grep -c '' <<<"$oc_proofs"); fi
+        if [ "$oc_pcount" -ne 1 ]; then
+            viol "[OC] behavior plan needs one **Proof:** line under ## Outcome: the test that proves the Outcome line in backticks, or 'no automated test: <reason>' with auto_merge: false (found $oc_pcount)"
+        else
+            oc_ptext=$(sed -E 's/^\*\*Proof:\*\*[[:space:]]*//; s/[[:space:]]+$//' <<<"$oc_proofs")
+            if [[ $oc_ptext == "no automated test: "* ]]; then
+                oc_preason="${oc_ptext#no automated test: }"
+                if [ "${#oc_preason}" -lt 20 ]; then
+                    viol "[OC] no-test Proof line needs a reason of at least 20 characters"
+                fi
+                if [ "$FM_HOLD" -ne 1 ]; then
+                    viol "[OC] a no-test Proof line needs auto_merge: false in the frontmatter, so the Hold Justification records why"
+                fi
+            elif ! grep -qE '`[^`]+`' <<<"$oc_ptext"; then
+                viol "[OC] Proof line must name the proving test in backticks, e.g. \`bin/test-foo\` case \`bar\` or \`tests/test_x.py::test_y\`"
             fi
         fi
     fi

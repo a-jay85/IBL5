@@ -1,11 +1,11 @@
 ---
 description: A behavior PR carries one outcome line in its plan and PR body. An Opus bot does that outcome on the worktree stack and posts a head-stamped verdict comment. Arming condition (22) holds a behavior PR until the verdict on its current head is Works.
-last_verified: 2026-12-09
+last_verified: 2026-12-14
 ---
 
 # ADR-0336: Outcome proof before a behavior PR arms
 
-**Status:** Accepted
+**Status:** Superseded by ADR-0351
 **Date:** 2026-12-09
 
 ## Context
@@ -51,3 +51,7 @@ PR1 runs site outcomes only. A JSB outcome (the line names JSB, jumpshot, sim or
 ## Addendum: plan-blind PRs (2026-12-09)
 
 The Consequences section says a post-plan rerun posts a verdict for an ad-hoc PR. That held only for plan-driven PRs. A plan-blind PR has no outcome line in its body, so every run posted `Could not check: no outcome line in the PR body`, and a rerun posted the same thing. From ADR-0339 on, a plan-blind run reads the owner's request from the intent file instead, and the bot names the outcome it checked in the verdict comment.
+
+## Addendum 2026-12-14
+
+ADR-0351 retires the outcome bot and arming condition 22. A behavior plan now names its proving test on a `**Proof:**` line under `## Outcome`, and the slim reviewer checks that test.

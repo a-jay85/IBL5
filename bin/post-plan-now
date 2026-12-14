@@ -801,7 +801,7 @@ if [ ! -f "$PLAN_FILE" ]; then   # owner-request capture
         echo "post-plan-now: refused: run the capture-intent commands above, then fire again from $ROOT" >&2
         exit 11
     elif [ "$capture_rc" -ne 0 ]; then
-        echo "post-plan-now: owner-request capture did not write a file (rc=$capture_rc); firing without it, so the outcome bot holds this PR" >&2
+        echo "post-plan-now: owner-request capture did not write a file (rc=$capture_rc); firing without it" >&2
     fi
 fi
 

@@ -1,6 +1,6 @@
 ---
-description: Read-on-demand detail for _architect-contract.md — incident callbacks, counter-examples, procedure elaboration, and taxonomy rationale moved from the rules spine. The plan-architect never reads it; load only when editing the contract.
-last_verified: 2026-12-13
+description: Read-on-demand detail for _architect-contract.md — incident callbacks, counter-examples, procedure elaboration, and taxonomy rationale moved from the rules spine. The plan-architect reads only its § Outcome and Proof lines, when the contract sends it there; load the rest only when editing the contract.
+last_verified: 2026-12-14
 ---
 
 Read-on-demand companion to `_architect-contract.md` (the plan-architect's output contract). This file holds the incident callbacks, counter-examples, procedure elaboration, and extended rationale for each operative rule in the spine. The plan-architect never reads it — the spine's pointer lines name the specific section to open when editing the contract.
@@ -329,3 +329,7 @@ Gate `[PT]` in `bin/check-plan` scans each `## Phase N` or `## Step N` section, 
 The gate warns and never fails. The rule set hard-fail for a backtest with at most one false positive and warn above that, and the measured count was higher. `bin/check-plan --print-parser-tool-hits <plan>` prints the hits for one plan, which is how the backtest below was run.
 
 Backtest on 2026-12-06 with the shipped gate: 42 of 1915 plans flagged, 4 of 4 bad plans, 1 of 2 good plans, and the false positives are not yet hand-classified. The good-plan hit is `plan-row-xargs-parser-1972` Phase 3, which matched `xargs regex` and names no tool in that phase, though its Phase 2 names `shlex` and `getopt`. No regex changed, per the phase-level satisfier choice. The 42 include this plan, `plan-parser-tool-rule`, whose phases quote the triggers. The other 36 flagged plans await classification in [backlog#2279](https://github.com/a-jay85/IBL5-backlog/issues/2279), which also carries the warn-to-viol flip.
+
+## Outcome and Proof lines
+
+The plan carries `## Outcome` with one `**Outcome:** <who does what> and <the result they get>` line in the owner's words. A line about looks fails; a looks question goes in its own row. The same section carries one `**Proof:**` line naming the test that proves the Outcome line in backticks, such as `` `bin/test-foo` case `bar` `` or `` `tests/test_x.py::test_y` ``, and a Verification Matrix row runs that test. When no automated test can prove it, write `**Proof:** no automated test: <reason>` and tell the orchestrator to set `auto_merge: false`; gate [H] then requires the Hold Justification. The flag holds no merge. The slim reviewer holds that PR by reporting the line as `important`. Post-plan copies both lines into the PR body, and the slim reviewer checks the named test.

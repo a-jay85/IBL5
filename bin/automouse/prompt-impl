@@ -326,6 +326,18 @@ If the push prints PLAN-ROWS-NOT-APPLIED, a row that matched at your last checkp
 
 If implementation requires information you do not have — external resources, unclear requirements, missing context — do NOT guess. Dispose the plan with `bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (never a raw `mv`), then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"` so the entry carries the skip time the morning digest selects on. Write a report explaining what information is needed, and STOP.
 
+### Close calls you settle during the build
+
+Some design forks are left open by the plan. When you settle one where nothing in the codebase, a rule, an ADR, or the plan points to the answer, and the other option would be about equally correct, record it. Append one line to the end of the plan file at the `PLAN_PATH` that Step 1 resolved. Put it under a `## Alternatives weighed during the build` heading, and write that heading only when it is missing:
+
+```text
+- **Close call:** <what you chose> **Other option:** <the other option> **Reason:** <why>
+```
+
+Keep that exact heading. `bin/check-plan-staleness` skips it, so a path you name there cannot fail a later automouse retry.
+
+Append only. Do not edit or delete an existing plan line. This covers no other section, and the Step 6.7 and 6.8 rules on the Verification Matrix and `## Must preserve` still apply. A fork that a file or rule settled is clear and gets no line. Post-plan copies each line of exactly this shape into the PR body's `## Close calls` section and drops any other shape.
+
 ## Step 6.5: Empty-Diff Backstop (run AFTER implementation, BEFORE the handoff)
 
 This is the certain, zero-cost backstop to the Step 2.6 heuristic. If implementing the plan produced **no net change** vs master, the work was already merged and the Step 2.6 title search missed it (squash-rename, title drift). Do not write a handoff for an empty branch — an empty branch must never reach the post-plan agent.

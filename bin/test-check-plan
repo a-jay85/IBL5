@@ -1486,6 +1486,32 @@ assert "clean-minimal" 0 "$FM"'
 | 2 | form submits and redirects | E2E | post-impl | `tests/e2e/trade.spec.ts` |
 '
 
+# The two self-resolved fork tags (Clear / Close call), an appended build-time
+# section, and a bare `(self-resolved)` tag all leave the verdict unchanged.
+assert "close_call_tags_pass" 0 "$FM"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | cap rejects over-cap trade | E2E | pre-impl | `tests/e2e/trade.spec.ts` |
+| 2 | form submits and redirects | E2E | post-impl | `tests/e2e/trade.spec.ts` |
+
+## Design decisions
+- **Clear:** reuse the existing helper **Reason:** the codebase already has one
+- **Close call:** a new table **Other option:** two settings keys **Reason:** both fit
+
+## Alternatives weighed during the build
+- **Close call:** retry twice **Other option:** retry three times **Reason:** no rule picks a count
+'
+
+assert "bare_self_resolved_tag_passes" 0 "$FM"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | cap rejects over-cap trade | E2E | pre-impl | `tests/e2e/trade.spec.ts` |
+| 2 | form submits and redirects | E2E | post-impl | `tests/e2e/trade.spec.ts` |
+
+## Design decisions
+- **Reuse the helper** (self-resolved): the codebase already has one.
+'
+
 # Grandfather pin: a master-shaped plan with no `## Must preserve` section
 # passes plain check-plan. Gate [MP] only requires the section under
 # --require-must-preserve, so queued legacy plans never need an edit.

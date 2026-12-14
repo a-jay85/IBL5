@@ -69,7 +69,7 @@ SQL;
         foreach ($copiesByYear as $year => $copies) {
             if ($copies > self::MAX_COPIES_PER_YEAR) {
                 $errorCount++;
-                $messages[] = 'ibl_hist ' . $year . ': ' . $copies
+                $messages[] = 'ERROR: ibl_hist ' . $year . ': ' . $copies
                     . " rows repeat the prior season's games, points and minutes (limit "
                     . self::MAX_COPIES_PER_YEAR . '). A stale ibl_plr_snapshots phase is feeding this season.';
             } else {

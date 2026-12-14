@@ -119,13 +119,18 @@ SQL;
     }
 
     /**
-     * ci-seed.sql carries its own copy of the refresh INSERT, so its row filter must
-     * match SELECT_SQL. Mutation: drop the offseason predicate from ci-seed.sql.
+     * ci-seed.sql and PromotePriorSeasonSnapshotTest carry their own copies of the
+     * refresh query, so their row filters must match SELECT_SQL. Mutation: drop the
+     * offseason predicate from either copy.
      */
-    public function testCiSeedRefreshFilterMatchesStep(): void
+    public function testRefreshFilterCopiesMatchStep(): void
     {
         $seed = file_get_contents(dirname(__DIR__, 2) . '/e2e/fixtures/ci-seed.sql');
         self::assertNotFalse($seed, 'ci-seed.sql must be readable');
+        $promote = file_get_contents(
+            dirname(__DIR__, 2) . '/DatabaseIntegration/UpdateAllTheThings/PromotePriorSeasonSnapshotTest.php',
+        );
+        self::assertNotFalse($promote, 'PromotePriorSeasonSnapshotTest.php must be readable');
 
         $selectSql = self::liveSelectSql();
         $start = strpos($selectSql, 'WHERE s.stats_gm > 0');
@@ -135,11 +140,13 @@ SQL;
         $predicate = substr($selectSql, $start, $end - $start);
 
         self::assertStringContainsString("NOT LIKE 'offseason%'", $predicate);
-        self::assertStringContainsString(
-            $predicate,
-            $seed,
-            'ci-seed.sql refresh filter drifted from RefreshIblHistStep::SELECT_SQL.',
-        );
+        foreach (['ci-seed.sql' => $seed, 'PromotePriorSeasonSnapshotTest.php' => $promote] as $name => $source) {
+            self::assertStringContainsString(
+                $predicate,
+                $source,
+                "{$name} refresh filter drifted from RefreshIblHistStep::SELECT_SQL.",
+            );
+        }
     }
 
     public function testPromotePriorSeasonTestLocalCaseMatchesLiveCase(): void

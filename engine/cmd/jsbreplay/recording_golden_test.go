@@ -24,15 +24,37 @@ var recordingGoldens = []struct {
 	name           string
 	file           string // under testdata; a .gz file is unpacked on load
 	presses, games int
-	// oneLoad: JSB read the league files once, before press 1, and simmed every
-	// press from memory, so every press replays from day 1's .plr, .sch and .plb.
-	oneLoad bool
+	// loads lists the press before which JSB read the league files, in order, from
+	// press 1. JSB simmed every press from memory until the next load, so a press
+	// replays from the .plr, .sch and .plb of the press that started its load, and a
+	// load after press 1 starts from cleared energy records. Empty: every press
+	// replays from its own files.
+	loads []int
 }{
 	{name: "rec-20261210-0439", file: "rec-20261210-0439.golden.json", presses: 7, games: 19},
 	// 28 league dates, Jan 4 to Jan 31.
-	{name: "rec-20261210-2324", file: "rec-20261210-2324.golden.json.gz", presses: 52, games: 194, oneLoad: true},
+	{name: "rec-20261210-2324", file: "rec-20261210-2324.golden.json.gz", presses: 52, games: 194, loads: []int{1}},
 	// 29 league dates, Nov 2 to Nov 30, from opening day.
-	{name: "rec-20261211-0559", file: "rec-20261211-0559.golden.json.gz", presses: 58, games: 196, oneLoad: true},
+	{name: "rec-20261211-0559", file: "rec-20261211-0559.golden.json.gz", presses: 58, games: 196, loads: []int{1}},
+	// 146 league dates, Nov 2 to Mar 31, from opening day. JSB reloaded the league
+	// four times after crash-resumes.
+	{name: "rec-20261213-0731", file: "rec-20261213-0731.golden.json.gz", presses: 550, games: 1008, loads: []int{1, 74, 95, 372, 385}},
+}
+
+// loadPoint returns the press whose files JSB had loaded when it simmed day, and
+// whether day is a load after press 1. With no loads, every press is its own load
+// point but never a reload.
+func loadPoint(loads []int, day int) (press int, reload bool) {
+	if len(loads) == 0 {
+		return day, false
+	}
+	press = 1
+	for _, start := range loads {
+		if start <= day {
+			press = start
+		}
+	}
+	return press, press == day && day > 1
 }
 
 // recordingDirEnv names the directory of one recording in the private jsb-native
@@ -111,6 +133,38 @@ func TestRecordingGoldenAddsUp(t *testing.T) {
 				t.Errorf("%d games, want %d", games, rec.games)
 			}
 		})
+	}
+}
+
+// TestLoadPoint checks which files each press replays from, and where the energy
+// records restart, for no loads, one load and several.
+func TestLoadPoint(t *testing.T) {
+	segs := []int{1, 74, 95, 372, 385}
+	for _, c := range []struct {
+		loads  []int
+		day    int
+		press  int
+		reload bool
+	}{
+		{nil, 1, 1, false},
+		{nil, 9, 9, false},
+		{[]int{1}, 1, 1, false},
+		{[]int{1}, 58, 1, false},
+		{segs, 1, 1, false},
+		{segs, 73, 1, false},
+		{segs, 74, 74, true},
+		{segs, 75, 74, false},
+		{segs, 94, 74, false},
+		{segs, 95, 95, true},
+		{segs, 371, 95, false},
+		{segs, 372, 372, true},
+		{segs, 384, 372, false},
+		{segs, 385, 385, true},
+		{segs, 550, 385, false},
+	} {
+		if press, reload := loadPoint(c.loads, c.day); press != c.press || reload != c.reload {
+			t.Errorf("loadPoint(%v, %d) = %d, %v, want %d, %v", c.loads, c.day, press, reload, c.press, c.reload)
+		}
 	}
 }
 
@@ -266,7 +320,7 @@ func TestRecordingGoldenReplay(t *testing.T) {
 		t.Run(base, func(t *testing.T) {
 			for _, rec := range recordingGoldens {
 				if rec.name == base {
-					replayRecording(t, dir, loadRecordingGolden(t, rec.file), rec.oneLoad)
+					replayRecording(t, dir, loadRecordingGolden(t, rec.file), rec.loads)
 					return
 				}
 			}
@@ -275,15 +329,16 @@ func TestRecordingGoldenReplay(t *testing.T) {
 	}
 }
 
-func replayRecording(t *testing.T, rec string, g recordingGolden, oneLoad bool) {
+func replayRecording(t *testing.T, rec string, g recordingGolden, loads []int) {
 	t.Helper()
 	snapDir := func(day int) string { return filepath.Join(rec, "snap", fmt.Sprintf("day%d", day)) }
 	carried := "" // the energy records the press before left
 	preSco := snapshotSco(t, snapDir(1), nil)
 	for _, d := range g.Days {
-		load := snapDir(d.Day)
-		if oneLoad {
-			load = snapDir(1)
+		press, reload := loadPoint(loads, d.Day)
+		load := snapDir(press)
+		if reload {
+			carried = "" // a fresh load starts from cleared records
 		}
 		dayDir := filepath.Join(rec, fmt.Sprintf("day%d", d.Day))
 		postSco := snapshotSco(t, snapDir(d.Day+1), preSco)

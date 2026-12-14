@@ -184,9 +184,8 @@ test.describe('Career Leaderboards flow', () => {
       page.locator('form[name="CareerLeaderboards"]').getByRole('button', { name: 'Search', exact: true }).click(),
     ]);
     await expect(page.locator('.ibl-data-table').first()).toBeVisible();
-    const rowCount = await page.locator('.ibl-data-table tbody tr').count();
-    expect(rowCount).toBeGreaterThanOrEqual(1);
-    expect(rowCount).toBeLessThanOrEqual(3);
+    await expect.poll(() => page.locator('.ibl-data-table tbody tr').count()).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => page.locator('.ibl-data-table tbody tr').count()).toBeLessThanOrEqual(3);
   });
 
   test('phase drives query: Regular Season returns more rows than Playoffs', async ({ page }) => {
@@ -204,12 +203,11 @@ test.describe('Career Leaderboards flow', () => {
       page.locator('form[name="CareerLeaderboards"]').getByRole('button', { name: 'Search', exact: true }).click(),
     ]);
     await expect(page.locator('.ibl-data-table tbody tr').first()).toBeVisible();
-    const playoffRows = await page.locator('.ibl-data-table tbody tr').count();
 
     // Seed has 24 regular-season career rows vs 2 playoff career rows — switching
     // phase re-runs against a different table, so the counts must differ.
-    expect(playoffRows).toBeGreaterThan(0);
-    expect(playoffRows).toBeLessThan(regularSeasonRows);
+    await expect.poll(() => page.locator('.ibl-data-table tbody tr').count()).toBeLessThan(regularSeasonRows);
+    await expect.poll(() => page.locator('.ibl-data-table tbody tr').count()).toBeGreaterThan(0);
   });
 
   test('retired switch toggles results', async ({ page }) => {
@@ -224,6 +222,7 @@ test.describe('Career Leaderboards flow', () => {
       page.locator('form[name="CareerLeaderboards"]').getByRole('button', { name: 'Search', exact: true }).click(),
     ]);
     await expect(page.locator('.ibl-data-table').first()).toBeVisible();
+    await expect.poll(() => page.locator('.ibl-data-table').first().locator('tbody tr').count()).toBeGreaterThan(0);
     const withRetireesCount = await page.locator('.ibl-data-table').first().locator('tbody tr').count();
 
     await page.locator('input[name="display"]').fill('500');
@@ -240,11 +239,7 @@ test.describe('Career Leaderboards flow', () => {
           page.locator('.ibl-data-table').first().locator('tbody tr').count(),
       )
       .toBeLessThan(withRetireesCount);
-    const withoutRetireesCount = await page.locator('.ibl-data-table').first().locator('tbody tr').count();
-
-    expect(withRetireesCount).toBeGreaterThan(0);
-    expect(withoutRetireesCount).toBeGreaterThan(0);
-    expect(withRetireesCount).not.toBe(withoutRetireesCount);
+    await expect.poll(() => page.locator('.ibl-data-table').first().locator('tbody tr').count()).toBeGreaterThan(0);
   });
 
   test('submit keeps the selected filters and stays on the career tab', async ({ page }) => {

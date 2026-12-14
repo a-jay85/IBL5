@@ -833,6 +833,57 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Case: submit_records_handler_launch
+# Inside an errors-watch handler run (IBL5_ERRORS_HANDLER_RUN set), a successful
+# submit appends the label to runs/<sid>/launched. Every other variant writes
+# nothing and keeps ljob_submit's exit status.
+# Mutation: a {0,64} sid quantifier lets the empty sid write runs/launched.
+# Mutation: widening the sid regex to ^[A-Za-z0-9./-]{1,64}$ lets ../x through.
+# ---------------------------------------------------------------------------
+HL_STATE="$T/ews"
+HL_SID="5f0c2a9e-0000-4000-8000-000000000001"
+HL_OK=1
+for HL_CASE in unset empty set unwritable badsid nodir failed; do
+    reset_ctl
+    rm -rf "$HL_STATE"
+    mkdir -p "$HL_STATE/runs/$HL_SID" "$HL_STATE/x"
+    HL_RUN="$HL_SID"
+    HL_WANT_RC=0
+    case "$HL_CASE" in
+        empty)      HL_RUN="" ;;
+        unwritable) mkdir "$HL_STATE/runs/$HL_SID/launched" ;;
+        badsid)     HL_RUN="../x" ;;
+        nodir)      HL_RUN="5f0c2a9e-0000-4000-8000-000000000002" ;;
+        failed)     printf '5\n' > "$T/ctl/launchctl_submit_rc"; HL_WANT_RC=5 ;;
+    esac
+    RC=0
+    (
+        HOME="$T/home"
+        PATH="$SHIM_PATH"
+        export EW_STATE_DIR="$HL_STATE"
+        if [[ "$HL_CASE" == unset ]]; then unset IBL5_ERRORS_HANDLER_RUN; else export IBL5_ERRORS_HANDLER_RUN="$HL_RUN"; fi
+        . "$LIB"
+        ljob_submit "$SUB_LABEL" "$SUB_LOG" "$SUB_SCRIPT"
+    ) >/dev/null 2>"$T/hl.err" || RC=$?
+    HL_FILES="$(find "$HL_STATE" -name launched -type f | sort | tr '\n' ' ')"
+    HL_WANT_FILES=""
+    [[ "$HL_CASE" == set ]] && HL_WANT_FILES="$HL_STATE/runs/$HL_SID/launched "
+    [[ $RC -eq $HL_WANT_RC ]] || { HL_OK=0; fail "submit_records_handler_launch" "$HL_CASE: rc=$RC want $HL_WANT_RC"; }
+    [[ "$HL_FILES" == "$HL_WANT_FILES" ]] || { HL_OK=0; fail "submit_records_handler_launch" "$HL_CASE: files='$HL_FILES' want '$HL_WANT_FILES'"; }
+    if [[ "$HL_CASE" == set ]]; then
+        [[ "$(cat "$HL_STATE/runs/$HL_SID/launched")" == "$SUB_LABEL" ]] || { HL_OK=0; fail "submit_records_handler_launch" "set: content '$(cat "$HL_STATE/runs/$HL_SID/launched")'"; }
+    fi
+    if [[ "$HL_CASE" == unwritable && -s "$T/hl.err" ]]; then
+        HL_OK=0; fail "submit_records_handler_launch" "unwritable: stderr '$(cat "$T/hl.err")'"
+    fi
+    if [[ "$HL_CASE" == nodir && -e "$HL_STATE/runs/5f0c2a9e-0000-4000-8000-000000000002" ]]; then
+        HL_OK=0; fail "submit_records_handler_launch" "nodir: run dir was created"
+    fi
+done
+rm -f "$T/ctl/launchctl_submit_rc"
+[[ $HL_OK -eq 1 ]] && pass "submit_records_handler_launch"
+
+# ---------------------------------------------------------------------------
 # Case: submit_print_matches_submit
 # ljob_submit_print output, split back into words, equals the call line
 # ljob_submit recorded; the print run records no call.

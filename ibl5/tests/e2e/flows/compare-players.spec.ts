@@ -55,9 +55,9 @@ test.describe('Compare Players flow', () => {
     await submitComparison(page);
 
     const tables = page.locator('.ibl-data-table');
+    await expect.poll(() => tables.count()).toBeGreaterThanOrEqual(3);
     const tableCount = await tables.count();
     // Should have 3 tables: ratings, season stats, career stats
-    expect(tableCount).toBeGreaterThanOrEqual(3);
 
     for (let i = 0; i < Math.min(tableCount, 3); i++) {
       const rows = tables.nth(i).locator('tbody tr');

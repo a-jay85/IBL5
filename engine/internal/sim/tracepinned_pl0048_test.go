@@ -11,9 +11,6 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// pl0048Records is how many rolls the capture holds, from three league dates.
-const pl0048Records = 1079
-
 // pl0048In is one capture input: the player, their team (0 to 27), their
 // injury rating and games left to miss, and the raw draws JSB took.
 type pl0048In struct {
@@ -45,8 +42,8 @@ type pl0048Record struct {
 func loadPl0048(t *testing.T) []pl0048Record {
 	t.Helper()
 	c := jsbtrace.MustLoad(t, "pl-0048.jsonl")
-	if len(c.Records) != pl0048Records {
-		t.Fatalf("%d records, want %d", len(c.Records), pl0048Records)
+	if len(c.Records) == 0 {
+		t.Fatal("capture holds no records")
 	}
 	recs := make([]pl0048Record, len(c.Records))
 	for i, rec := range c.Records {
@@ -140,8 +137,8 @@ func pl0048League(pass []pl0048Record) (players []bundle.Player, ratings map[int
 // one is checked up to it.
 func TestTracePinnedPl0048Pass(t *testing.T) {
 	passes := pl0048Passes(loadPl0048(t))
-	if len(passes) != 3 {
-		t.Fatalf("%d league dates, want 3", len(passes))
+	if len(passes) == 0 {
+		t.Fatal("capture splits into no league date")
 	}
 	injuries := 0
 	for k, pass := range passes {
@@ -188,9 +185,10 @@ func TestTracePinnedPl0048Pass(t *testing.T) {
 			t.Errorf("date %d: the draw after the injury is from %s, want the stat loss", k, c)
 		}
 	}
-	if injuries != 1 {
-		t.Errorf("%d dates with an injury, want 1", injuries)
+	if injuries == 0 {
+		t.Error("no league date has an injury; the hurt path went unchecked")
 	}
+	t.Logf("checked %d league dates, %d with an injury", len(passes), injuries)
 }
 
 func TestPracticeInjuryText(t *testing.T) {

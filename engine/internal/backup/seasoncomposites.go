@@ -98,7 +98,13 @@ func foulRate48(l seasonLine) float64 {
 
 // roundPastHalf ports FUN_0049cd10: truncate, and step up to trunc(x + 1) only
 // when the dropped fraction is strictly above 0.5. An exact .5 rounds down.
+//
+// JSB rounds its argument to a double before the test. The explicit conversion
+// does the same here: without it, arm64 Go may fuse a caller's product into the
+// x − r subtraction, and 93/240·1000 then tests just above 387.5 and gives 388
+// where JSB gives 387.
 func roundPastHalf(x float64) int32 {
+	x = float64(x)
 	r := int32(x)
 	if x-float64(r) > 0.5 {
 		return int32(x + 1.0)

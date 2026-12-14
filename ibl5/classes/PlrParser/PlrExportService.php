@@ -6,6 +6,7 @@ namespace PlrParser;
 
 use PlrParser\Contracts\PlrExportRepositoryInterface;
 use PlrParser\Contracts\PlrExportServiceInterface;
+use PlrParser\Contracts\PlrNewRowRepositoryInterface;
 
 /**
  * Writes current database player state into an existing .plr file.
@@ -53,8 +54,15 @@ class PlrExportService implements PlrExportServiceInterface
         'dc_can_play_in_game' => 'canPlayInGame',
     ];
 
-    public function __construct(PlrExportRepositoryInterface $repository)
-    {
+    /**
+     * @param PlrNewRowRepositoryInterface|null $newRowRepository Set for the offseason export: it
+     *        writes new rookie rows and moves free-agency signings and releases. Null is the
+     *        standard export.
+     */
+    public function __construct(
+        PlrExportRepositoryInterface $repository,
+        private readonly ?PlrNewRowRepositoryInterface $newRowRepository = null,
+    ) {
         $this->repository = $repository;
     }
 
@@ -69,19 +77,55 @@ class PlrExportService implements PlrExportServiceInterface
         $content = PlrFileWriter::readFile($inputPath);
         $inputSize = strlen($content);
         $lines = PlrFileWriter::splitIntoLines($content);
+        $baseContractByPid = [];
+        foreach (PlrFileWriter::indexPlayerRecords($lines) as $baseLineIndex => $basePid) {
+            $baseLine = $lines[$baseLineIndex];
+            $baseContractByPid[$basePid] = [
+                'cy' => PlrFileWriter::readField($baseLine, 'cy'),
+                'cyt' => PlrFileWriter::readField($baseLine, 'cyt'),
+            ];
+        }
+        $preFa = [];
 
         // Step 3: Query DB for all changeable fields
         $dbPlayers = $this->repository->getAllPlayerChangeableFields();
 
         $sourceTeamByPid = PlrDepthChartSelector::sourceTeamByPid($lines);
 
+        // Step 3a: Offseason only: translate site contracts into JSB's pre-camp contract year
+        $releasePids = [];
+        if ($this->newRowRepository !== null) {
+            $preFa = $this->repository->getPreFaSnapshot();
+            if ($preFa === []) {
+                $result->addError('Offseason export stopped: no ' . PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE
+                    . ' snapshot for this season. JSB previousTeamIndex needs the rosters from the Free Agency phase change.');
+                return $result;
+            }
+            // droptime is a real clock time, so the cutoff must be one too. The game year is not.
+            $seasonStart = $this->repository->getSeasonStartTimestamp();
+            if ($seasonStart === 0) {
+                $result->addMessage('WARNING: no player snapshot for this season, so every waiver drop on record counts as a release.');
+            }
+            $offseason = PlrOffseasonContractPolicy::apply($dbPlayers, $seasonStart);
+            $dbPlayers = $offseason['players'];
+            $releasePids = $offseason['releasePids'];
+            foreach ($offseason['warnings'] as $warning) {
+                $result->addMessage($warning);
+            }
+        }
+
         // Step 3b: Move traded players into their new team's slot block
         $teamByPid = [];
         foreach ($dbPlayers as $pid => $dbPlayer) {
             $teamByPid[$pid] = $dbPlayer['teamid'];
         }
-        $relocation = (new PlrTradeRelocator())->relocate($lines, $teamByPid);
+        $relocation = (new PlrTradeRelocator($this->newRowRepository !== null))->relocate($lines, $teamByPid, $releasePids);
         $lines = $relocation->lines;
+
+        // Step 3c: Offseason only: write new rookie rows into empty slots
+        if ($this->newRowRepository !== null) {
+            $lines = $this->writeNewRookieRows($lines, $this->newRowRepository, $releasePids, $result);
+        }
 
         // Step 2: Index player records (line index → pid), after relocation moved lines
         $playerIndex = PlrFileWriter::indexPlayerRecords($lines);
@@ -132,6 +176,11 @@ class PlrExportService implements PlrExportServiceInterface
             $result->addPlayerChanges($pid, $playerName, $changeDetails);
         }
 
+        // Step 4a: Offseason only: previousTeamIndex by JSB R1, from the base contract and the pre-FA team.
+        if ($this->newRowRepository !== null) {
+            $lines = $this->writePreviousTeamIndex($lines, $baseContractByPid, $preFa, $result);
+        }
+
         // Step 5: Reassemble and write
         /** @infection-ignore-all Equivalent: $lines is already a list and assembleFile implodes it, so array_values changes nothing. */
         $output = PlrFileWriter::assembleFile(array_values($lines));
@@ -152,10 +201,45 @@ class PlrExportService implements PlrExportServiceInterface
     }
 
     /**
+     * Offseason export: write a new row for each drafted rookie the file does not hold yet.
+     *
+     * The rows start with contract fields at zero. The change-set pass that follows fills
+     * contract, bird years and the signing flag from the database, like any other row.
+     *
+     * @param array<int, string> $lines
+     * @param array<int, true> $releasePids
+     * @return array<int, string>
+     */
+    private function writeNewRookieRows(array $lines, PlrNewRowRepositoryInterface $newRowRepository, array $releasePids, PlrWriteResult $result): array
+    {
+        $assembled = PlrRookieRowAssembler::assemble(
+            $newRowRepository->getRookieCandidates(),
+            $newRowRepository->getPositionBodyAverages(),
+            PlrFileWriter::indexPlayerRecords($lines),
+        );
+        foreach ($assembled['warnings'] as $warning) {
+            $result->addMessage($warning);
+        }
+
+        $placement = PlrNewRowWriter::placeNewRows($lines, $assembled['inputs'], $releasePids);
+        foreach ($placement->warnings as $warning) {
+            $result->addMessage($warning);
+        }
+        foreach ($placement->moves as $move) {
+            $result->addPlayerChanges($move['pid'], $move['name'], [
+                ['field' => 'ordinal', 'old' => 0, 'new' => $move['newOrdinal']],
+            ]);
+        }
+        $result->addMessage('New rookie rows written: ' . count($placement->moves));
+
+        return $placement->lines;
+    }
+
+    /**
      * Compare database values to file values and build change set.
      *
      * @param string $line The current player record from the .plr file
-     * @param array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int} $dbPlayer
+     * @param array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int} $dbPlayer
      * @return array<string, int> Map of PlrFileWriter field name → new value (only fields that differ)
      */
     private function buildChangeSet(string $line, array $dbPlayer): array
@@ -204,5 +288,45 @@ class PlrExportService implements PlrExportServiceInterface
         }
 
         return $changes;
+    }
+
+    /**
+     * Last offseason pass: JSB writes previousTeamIndex from the 03 save (R1, 647/647 rows).
+     * New rookie rows and pids missing from the snapshot keep the bytes already written.
+     *
+     * @param array<int, string> $lines
+     * @param array<int, array{cy: int, cyt: int}> $baseContractByPid
+     * @param array<int, array{teamid: int, ordinal: int}> $preFa
+     * @return array<int, string>
+     */
+    private function writePreviousTeamIndex(array $lines, array $baseContractByPid, array $preFa, PlrWriteResult $result): array
+    {
+        $misses = 0;
+        foreach (PlrFileWriter::indexPlayerRecords($lines) as $lineIndex => $pid) {
+            if (!isset($baseContractByPid[$pid])) {
+                continue;
+            }
+            if (!isset($preFa[$pid])) {
+                $misses++;
+                continue;
+            }
+            $base = $baseContractByPid[$pid];
+            $snap = $preFa[$pid];
+            $prev = PlrOffseasonContractPolicy::previousTeamIndex($base['cy'], $base['cyt'], $snap['teamid'], $snap['ordinal']);
+            $line = $lines[$lineIndex];
+            $old = PlrFileWriter::readField($line, 'previousTeamIndex');
+            if ($old === $prev) {
+                continue;
+            }
+            $lines[$lineIndex] = PlrFileWriter::applyChangesToRecord($line, ['previousTeamIndex' => $prev]);
+            $result->addPlayerChanges($pid, PlrFileWriter::readPlayerName($line), [
+                ['field' => 'previousTeamIndex', 'old' => $old, 'new' => $prev],
+            ]);
+        }
+        if ($misses > 0) {
+            $result->addMessage($misses . ' players have no pre-FA snapshot row; previousTeamIndex left as written');
+        }
+
+        return $lines;
     }
 }

@@ -1,8 +1,7 @@
 # Shared posting helper for code-review & security-audit findings — converts a
-# JSON findings array into resolvable inline GitHub review threads (on-diff lines)
-# or a single fallback issue comment covering whole-file findings (line 0) and
-# findings on lines outside the diff.  Sourced by
-# /post-plan Phase 4D, /pr-review Step 7, and /security-audit Step 7.
+# JSON findings array into resolvable inline GitHub review threads (important
+# findings on a diff line) and one plain issue comment for every other finding.
+# Sourced by /post-plan Phase 4D, /pr-review Step 7, and /security-audit Step 7.
 #
 # Usage: source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 #
@@ -99,10 +98,11 @@ prf_diff_right_lines() {
 }
 
 # post_review_findings PR_NUMBER HEAD_SHA REVIEW_TITLE FINDINGS_FILE
-#   Partitions findings by whether their path:line is present in the PR diff.
-#   On-diff  → one atomic batch review POST (resolvable inline threads).
-#   File-level (line 0) or out-of-diff → one fallback gh pr comment naming the
-#     file for every entry (nothing is dropped, nothing is anchored by guess).
+#   Partitions findings by label and by whether path:line is in the PR diff.
+#   Important and on-diff → one atomic batch review POST (inline threads).
+#   Everything else (nit, pre-existing, file-level line 0, out-of-diff) → one
+#     plain gh pr comment naming the file for every entry (only the nit cap
+#     drops findings, and nothing is anchored by guess).
 #   Empty findings array → no-op.
 post_review_findings() {
     local prf_imp=0 prf_unanch=0 _prf_in_findings=1
@@ -200,10 +200,22 @@ post_review_findings() {
               | select( (.path+\":\"+(.line|tostring)) as \$k | \$lineset[0] | index(\$k) == null )]" \
         "$findings_file" > "$off_file"
 
-    local on_count off_count file_count
-    on_count=$(jq 'length' "$on_file")
-    off_count=$(jq 'length' "$off_file")
-    file_count=$(jq 'length' "$file_file")
+    # Only an important finding on a diff line opens an inline thread. Nit and
+    # pre-existing findings go to the plain comment wherever they sit, so no
+    # unresolved thread of theirs can block the merge.
+    local inline_file="$tmp/inline.json" low_file="$tmp/low.json"
+    local off_imp_file="$tmp/off-imp.json" file_imp_file="$tmp/filelevel-imp.json"
+    local prf_keep_imp="$PRF_JQ_LABEL"'[.[] | select(prf_label == "important")]'
+    jq "$prf_keep_imp" "$on_file" > "$inline_file"
+    jq "$prf_keep_imp" "$off_file" > "$off_imp_file"
+    jq "$prf_keep_imp" "$file_file" > "$file_imp_file"
+    jq "$PRF_JQ_LABEL"'[.[] | select(prf_label != "important")]' "$findings_file" > "$low_file"
+
+    local on_count off_count file_count low_count
+    on_count=$(jq 'length' "$inline_file")
+    off_count=$(jq 'length' "$off_imp_file")
+    file_count=$(jq 'length' "$file_imp_file")
+    low_count=$(jq 'length' "$low_file")
 
     # Counts for the pr-review-done marker. An important finding off a diff line
     # (out-of-diff or whole-file) is unanchored: no review thread carries it.
@@ -231,7 +243,7 @@ ${PRF_FOOTER}"
             --arg sha "$head_sha" \
             --arg ev "COMMENT" \
             --arg body "$envelope" \
-            --argjson comments "$(jq "$comments_prog" "$on_file")" \
+            --argjson comments "$(jq "$comments_prog" "$inline_file")" \
             '{commit_id: $sha, event: $ev, body: $body, comments: $comments}' \
             > "$payload_file"
         if ! "$GH_CMD" api --method POST \
@@ -243,25 +255,36 @@ ${PRF_FOOTER}"
         fi
     fi
 
-    # Not inline-anchorable: one fallback comment covering file-level findings and
-    # findings whose line is outside the diff.  Every entry names its file.
-    if [ "$off_count" -gt 0 ] || [ "$file_count" -gt 0 ]; then
+    # One plain comment for everything that opens no inline thread: important
+    # findings off a diff line, and every nit or pre-existing finding.
+    if [ "$off_count" -gt 0 ] || [ "$file_count" -gt 0 ] || [ "$low_count" -gt 0 ]; then
         local fallback_file="$tmp/fallback.txt"
-        local fallback_count=$((file_count + off_count))
+        local fallback_count=$((file_count + off_count + low_count))
         {
             printf '### %s\n\n' "$title"
-            printf 'Found %d issue(s) that could not be anchored to a diff line:\n\n' "$fallback_count"
+            printf 'Found %d issue(s) not posted as inline threads:\n\n' "$fallback_count"
             if [ "$file_count" -gt 0 ]; then
                 printf '**Whole-file findings**\n\n'
-                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$file_file"
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$file_imp_file"
                 printf '\n'
             fi
             if [ "$off_count" -gt 0 ]; then
                 printf '**Findings on lines not present in the diff**\n\n'
-                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line // "?" | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$off_file"
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line // "?" | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$off_imp_file"
+                printf '\n'
+            fi
+            if [ "$low_count" -gt 0 ]; then
+                printf '**Nits and pre-existing findings**\n\n'
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `" + (.value.path | tostring | prf_safe) + (if ((.value.line|type) == "number" and .value.line == 0) then "" else ":" + (.value.line // "?" | tostring | prf_safe) end) + "` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$low_file"
                 printf '\n'
             fi
             printf '%s\n' "$PRF_FOOTER"
+            # The reviews POST may be skipped, so prior_review_covers_head needs
+            # this last line to count the head as reviewed. A failed POST leaves
+            # it out, so the next pass reviews the head again.
+            if [ "$prf_rc" -eq 0 ] && [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                printf '<!-- reviewed-head: %s -->\n' "$head_sha"
+            fi
         } > "$fallback_file"
         "$GH_CMD" pr comment "$pr" --body-file "$fallback_file" || prf_rc=1
     fi

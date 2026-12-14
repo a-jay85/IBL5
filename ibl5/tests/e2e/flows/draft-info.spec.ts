@@ -80,7 +80,9 @@ test.describe('DraftInfo: tab navigation', () => {
     expect(year).toBeTruthy();
 
     const apiResponse = page.waitForResponse(
-      (r) => r.url().includes('op=api') && r.status() === 200,
+      (r) =>
+        r.url().includes('name=DraftInfo') &&
+        r.url().includes('op=api') && r.status() === 200,
     );
     await select.selectOption(year!);
     await apiResponse;

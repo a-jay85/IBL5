@@ -1,6 +1,6 @@
 ---
 description: Adds a review-only strict pixel pass to the visual-review gallery triage so sub-gate recolors surface as changed cells, amending ADR-0074.
-last_verified: 2026-10-13
+last_verified: 2026-12-13
 ---
 
 # ADR-0180: Review-only strict triage for the visual-review gallery
@@ -38,6 +38,12 @@ Add a second, review-only comparison to `triageCell` in `ibl5/tests/e2e/vr-galle
 - Self-stability still applies. The upgrade requires the reload render B, and A and B must agree under the strict threshold (fewer than 25 differing pixels). A cell that is unstable under the strict threshold keeps its gate-parity verdict.
 - Rows that declare `extraMaxDiffPixelRatio` are known-noisy and keep gate-parity triage only.
 - The VR gate is untouched: `threshold` 0.2, `maxDiffPixelRatio` 0.005 in `ibl5/playwright.visual.config.ts`, and every `toHaveScreenshot` call. The strict pass feeds only `gallery.json`, whose shape and the `vr-build-gallery:` summary line stay byte-compatible.
+
+## Addendum — manifest row and regen use of the strict pass (2026-12-13) <!-- slop-ok -->
+
+The Context says LeagueControlPanel has no manifest row. Today `ibl5/tests/e2e/vr-manifest.ts` has a `league-control-panel` row anchored on `.updater-section__label`, because the module was later registered for VR coverage.
+
+The Decision says the strict pass feeds only `gallery.json`. Today the `update-baselines` regen also runs `bin/vr-build-gallery` to pick which baselines to rewrite, because ADR-0214 made the regen targeted.
 
 ## Alternatives Considered
 

@@ -43,17 +43,19 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HARNESS_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, conformance, conformance_fix, fidelity, gatefix, gitutil, history_shape, holdrepeat, how_to_revert, llm_calls,
-                     manual_rows, manual_testing, metafix, outcome_log, outofscope, prosefix, rebase_cause, rules_budget_carveout,
+                     manual_rows, manual_testing, metafix, outcome_log, outofscope, plan_guard, prosefix, rebase_cause, rules_budget_carveout,
                      same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import labels
 from harness import outcome_run, outcome_verdict
 from harness import conflict_report
+from harness import manual_html
 from harness import armable as _armable_mod
 from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
-                             manual_testing_clearance, meta_checks_clearance, meta_checks_flag_path,
+                             manual_testing_clearance, manual_testing_state, meta_checks_clearance,
+                             meta_checks_flag_path,
                              resolve_owner_approval, split_docs_refresh_rules_diffs)
 
 # Directory of the pre-push meta-checks flag. Module-level so tests monkeypatch it
@@ -439,6 +441,13 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             probe = LiveProbe(repo_root=worktree)
         plan = locate_plan(slug, plans_dir=plans_dir, explicit_path=explicit_path)
 
+    plan_guard.install(llm, getattr(plan, "path", None),
+                       audit_dir=os.path.join(out_dir, "plan-guard") if out_dir else None,
+                       log=log)
+    guard_kw = dict(out_dir=out_dir, live=live, state_dir=state_dir, slug=slug)
+    plan_guard.guard_arming(gh, lambda: _plan_guard_sync(llm, git, plan, log, **guard_kw))
+    _plan_guard_sync(llm, git, plan, log, **guard_kw)  # read a prior hold before any commit
+
     res = RunResult(terminal=TerminalState.FAILED, slug=slug, plan=plan,
                     ledger=ledger, audit=audit)
     global _active_audit
@@ -679,8 +688,13 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         # ---- Phase 6: manual-testing clearance ------------------------
         body = gh.pr_body() or meta.get("body", "")
-        clearance = manual_testing_clearance(body)
-        if clearance == "UNKNOWN":
+        clearance, render_failed = manual_testing_state(body)
+        # A failed render reads HELD. When the raw body has no Manual Testing heading,
+        # Phase 6 still writes the section so the plan's manual rows reach the PR, and
+        # the state stays HELD: nothing clears on a body GitHub did not render.
+        write_section = clearance == "UNKNOWN" or (
+            render_failed and not manual_html.RAW_HEADING_RE.search(body))
+        if write_section:
             if plan.found and not plan.truly_manual_rows:
                 # Zero executable rows is a static-only plan: claiming automated coverage
                 # would be false (.claude/rules/pr-body-test-claim.md). `== 0`, never
@@ -721,6 +735,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     body += f"\n\n## Manual Testing\n\n{MANUAL_TESTING_SENTINEL}\n"
                     clearance = "CLEARED"
                 log(f"phase6 (plan-blind): {len(manual)} truly-manual steps -> {clearance}")
+            if render_failed:
+                clearance = "HELD"
+                log("phase6: render failed — Manual Testing section written, state kept HELD")
         else:
             log(f"phase6: PR body already carries clearance state {clearance}")
         # Hold notice: carries only the plan's Decision paragraph(s) and is
@@ -881,6 +898,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             _gb = gate_backtest_result(worktree or ".", git.diff_vs_base(), pr=pr, live=live,
                                        fixture=fixture, log=log)
             plan_checks_holding = _plan_checks_step(gh, plan, worktree, pr, live, log, fixture)
+            plan_checks_holding = plan_guard.merge_holds(
+                plan_checks_holding, _plan_guard_sync(llm, git, plan, log, **guard_kw))
             _arm_body = gh.pr_body() or body
             if live and pr:
                 _md_sd = _state_dir(out_dir, live, state_dir) if (live or state_dir is not None) else None
@@ -1112,6 +1131,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                         diff_base=None if rbase.parent is None else rbase.ref,
                                         before_push=_disarm_before_fix_push,
                                         stacked_restarts=stacked_restarts)
+            _plan_guard_sync(llm, git, plan, log, **guard_kw)
             res.ci_head = sha or None
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
                                                            "indeterminate")
@@ -1122,7 +1142,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
         if fix_loop_ran and outcome.exit_code == 0 and pr:
             decision = _rearm_after_ci_fix(
-                git, gh, llm, log, res, state, inputs, decision, outcome,
+                git, gh, llm, log, res, state,
+                _with_plan_guard_holds(inputs, _plan_guard_sync(llm, git, plan, log, **guard_kw)),
+                decision, outcome,
                 worktree=worktree, pr=pr, sha=sha, live=live, fixture=fixture,
                 out_dir=out_dir, state_dir=_state_dir(out_dir, live, state_dir), slug=slug,
                 flag=_mc_flag, post_sticky=_post_sticky, plan=plan, master_sha=master_sha)
@@ -1170,6 +1192,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         res.error = f"{res.error_kind}: {p.purpose}"
         log(f"PAUSED: {res.error}")
     finally:
+        _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw)
         state.checkpoint("terminal", res)
         # llm.close() removes the adapter's temp cwd; the restart pass reuses the same
         # adapter, so a pass that is about to restart must leave it in place.
@@ -2130,6 +2153,75 @@ def _start_review_after_fix(gh, pr, log, *, popen=subprocess.Popen) -> None:
         log(f"phase7 review start: failed ({type(exc).__name__}: {exc})")
 
 
+def _plan_guard_key(git, plan) -> str:
+    """Plan bytes plus the PR's patch id. A harness update leaves it alone. A human
+    plan edit or a new change to the PR moves it. "" when the diff cannot be read."""
+    path = getattr(plan, "path", None)
+    plan_hash = "no-plan"
+    if path:
+        try:
+            with open(path, "rb") as fh:
+                plan_hash = hashlib.sha256(fh.read()).hexdigest()
+        except OSError:
+            plan_hash = "unreadable"
+    try:
+        patch_id = fidelity.diff_patch_id(git.diff_vs_base())
+    except Exception:  # noqa: BLE001 - an unknown key keeps a recorded hold
+        return ""
+    return f"{plan_hash}:{patch_id}" if patch_id else ""
+
+
+def _plan_guard_sync(llm, git, plan, log, *, out_dir, live, state_dir, slug) -> tuple:
+    """This run's plan-guard reasons plus a prior run's for the same plan and PR diff.
+    Records them so the next run holds too."""
+    ran = plan_guard.hold_reasons(llm)
+    if not (live or state_dir is not None):
+        return ran
+    record_dir = _state_dir(out_dir, live, state_dir)
+    if not ran and not plan_guard.has_record(record_dir, slug):
+        # Nothing held and nothing recorded: skip the patch-id read entirely.
+        plan_guard.standing(llm, lambda: ())
+        return ran
+    key = _plan_guard_key(git, plan)
+    prior = plan_guard.standing(llm, lambda: plan_guard.persisted_reasons(record_dir, slug, key))
+    reasons = ran + tuple(r for r in prior if r not in ran)
+    if reasons and key and not plan_guard.persist(record_dir, slug, key, reasons):
+        log("plan-guard: hold record NOT written; the next run may not hold")
+    return reasons
+
+
+def _plan_guard_hold_now(gh, pr, log) -> None:
+    """Disarm and mark the sticky held as soon as a ci-fix hold exists. /pr-review's
+    settle step runs in another process and reads only the sticky, so without this it can
+    arm the PR while ci-fix is still pushing and watching CI."""
+    held = plan_guard.arm_blockers(gh)
+    if held:
+        _decline_arm(gh, pr, log, "; ".join(held))
+
+
+def _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw) -> None:
+    """A HarnessError or UsagePause can leave the run before any sync or arm check.
+    Record this run's hold, and on a FAILED run disarm and mark the PR. Never raises."""
+    if not plan_guard.hold_reasons(llm):
+        return
+    try:
+        _plan_guard_sync(llm, git, plan, log, **guard_kw)
+        if res.terminal == TerminalState.FAILED:
+            pr = res.pr_number or gh.pr_number()
+            if pr:
+                _plan_guard_hold_now(gh, pr, log)
+    except Exception as exc:  # noqa: BLE001 - must not mask the run's own exit
+        log(f"plan-guard: hold on exit failed ({type(exc).__name__}: {exc})")
+
+
+def _with_plan_guard_holds(inputs, reasons):
+    """Arming inputs with the plan-guard reasons added to the Plan checks holds."""
+    if not reasons:
+        return inputs
+    return dataclasses.replace(inputs, plan_checks_holding=plan_guard.merge_holds(
+        inputs.plan_checks_holding, reasons))
+
+
 def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                  mode, fixture, run_started, md_state_dir=None, slug="",
                  stacked_restarts=0, diff_base=None, before_push=None):
@@ -2298,6 +2390,10 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             continue
 
         # Ceiling and budget
+        stop_why = plan_guard.cifix_stop(llm) or plan_guard.standing_stop(gh)
+        if stop_why:
+            log(f"phase7 ci-fix: attempt {attempt + 1} skipped - {stop_why}")
+            break
         if attempt >= cifix.MAX_CI_FIX_ATTEMPTS:
             break
         remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
@@ -2452,6 +2548,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
             if verdict.action == "refuse":
                 log(f"phase7 ci-fix: body proposal refused ({verdict.reason})")
                 refused.append((attempt, verdict.reason, proposal or ""))
+                if verdict.reason == cifix_ship.PLAN_CHECKS_REFUSAL:
+                    plan_guard.note_refusal(llm)
             elif verdict.action == "apply":
                 baseline = cifix_ship.meta_run_id(gh.pr_checks_json(pr))
                 # The fixer's body may drop or lower the Merge danger line; re-apply the floor.
@@ -2461,6 +2559,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                                                        round_start_body=_md_round_start))
                 body_applied = True
                 log("phase7 ci-fix: body proposal applied")
+
+        _plan_guard_hold_now(gh, pr, log)
 
         if new == "" and body_applied:
             # Body-only round: the head did not move, so wait for a Meta checks run
@@ -2507,6 +2607,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                     # Only a head the push path moved (catch-up rebase, ADR draft)
                     # replaces the fix commit's own sha.
                     sha = pushed if pushed and pushed != head_before else new
+                    _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
                     if mode != "replay":
                         _start_review_after_fix(gh, pr, log)
                 except HarnessError as push_err:
@@ -3001,6 +3102,9 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     """
     if not pr:
         return True
+    blocked = plan_guard.arm_blockers(gh)
+    if blocked:
+        return _decline_arm(gh, pr, log, "; ".join(blocked))
     if slim is None:
         held = _slim_hold(gh, pr, None, log)
         slim = {"held": held, "important": 0, "degraded": False,
@@ -5034,6 +5138,8 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
             git, gh, llm, log, res, worktree=worktree, pr=pr, sha=sha, outcome=outcome,
             out_dir=out_dir, mode=mode, fixture=fixture, run_started=run_started,
             md_state_dir=_state_dir(out_dir, live, state_dir), slug=slug)
+        _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
+                         state_dir=state_dir, slug=slug)
         info["final_ci_exit"] = outcome.exit_code
     finally:
         # Cleared only after cleanup returns, so a SIGTERM mid-cleanup runs it again:

@@ -1,0 +1,62 @@
+# Prefire stage failed: engine-tests-replay-first: JSB replay judges game logic until parity
+
+## What happened
+
+All plan work is done, committed and pushed on branch `engine-tests-replay-first` (head `df11c1ef0`). The worktree is `$HOME/GitHub/IBL5-worktrees/engine-tests-replay-first`. No handoff was written and no PR exists.
+
+The `exec-mutations` stage of `bin/lib/prefire-verify` fails on row 9. The plan causes this itself, so a retry of the same plan will fail the same way.
+
+```
+HELD row 9 — make -C engine -n build vet test lint fmt-check >/dev/null still exited 0 under mutation
+```
+
+## Why row 9 cannot fail
+
+Plan line 84 requires `.PHONY: build vet test golden-update lint fmt-check research`. The row 9 mutation (plan lines 345-349) renames `test:` to `unit-test:`. `.PHONY` still names `test`, and make treats a phony name with no recipe as success. I measured it with two small make files: the phony one exited 0, and the one without `.PHONY` exited 2 with "No rule to make target".
+
+I did not change the Makefile, the matrix or the mutation block to get around this.
+
+## Fix
+
+Change the check in two places in `$HOME/claude-plans/engine-tests-replay-first.md`: matrix row 9 (line 286) and the `check:` line of the row 9 mutation block (line 349). The new command is below. Inside the table cell, write the pipe as `\|`.
+
+```bash
+make -C engine -n test | grep -qF 'go test ./...'
+```
+
+I tried it on copies of the Makefile. It exited 0 on the real one and 1 on the mutated one. The old row also covered `build vet lint fmt-check`, so keep those by chaining the old command in front with `&&` if you want them.
+
+Then run:
+
+```bash
+cd $HOME/GitHub/IBL5-worktrees/engine-tests-replay-first
+bin/post-plan-now
+```
+
+## PR body marker
+
+The CI `Meta checks` job runs `bin/check-adr-append-only`, and it will fail until the PR description carries this line. The plan requires the new ADR-0331 description and the `(example)` markers, and the gate rejects both without the marker.
+
+```
+<!-- adr-edit-ok: 0331 plan step requires the superseded description and (example) dead-path markers -->
+```
+
+## Check results on the current head
+
+| Check | Result |
+|---|---|
+| prefire `phases`, `matrix`, `phpunit`, `pytest`, `shell` | passed |
+| prefire `exec-mutations` | row 9 HELD, every other run row tripped |
+| prefire `review` | not run |
+| plan conformance | clean |
+| matrix assertions | clean |
+| deleted guards | 2 removals, both intended |
+
+plan-defect sentinel: not written (the sentinel applies only to an `unrealised` matrix assertion verdict, and that verdict was clean)
+
+## Places I departed from the plan text
+
+- Plan line 203 said commit `e3cbb468d` holds every deleted file. `research_fakesim_test.go` came later, so the ADR-0331 addendum now names `e3cbb468d` and `7099a59b4`.
+- Plan line 199 said parity fixes edit no synthetic tests. Other synthetic sim tests stay, so ADR-0338 now says parity fixes no longer have to edit tests written to kill mutants.
+- I replaced the `NNNN-slug.md` placeholder on plan line 259 with `0338-engine-tests-replay-first.md` so the conformance check could find the file.
+

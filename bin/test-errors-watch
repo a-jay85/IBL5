@@ -172,6 +172,31 @@ problem_key_edges() {
     h_eq "problem_key_edges: hash, first PR named, hash" $'h-HASH\npr-4650\nh-HASH' "$out"
 }
 
+# A commit SHA on line 1 of a CI post must not give each commit its own problem key.
+ci_sha_key_stable() {
+    local pair sha mig out blocked="" cancelled="" unstarted=""
+    # Short SHAs: mixed, all digits, all letters. The live SHA and migration vary with them.
+    for pair in "abc1234 171_add_player_index.sql" "1234567 172_drop_old_table.sql" "abcdefa unknown"; do
+        read -r sha mig <<< "$pair"
+        out=$(parse "$(plain "$T0" "Production deploy BLOCKED — pre-flight rehearsal FAILURE for commit $sha. Deploy did not start."$'\n\n'"Currently live: SHA $sha, last applied migration: $mig")" \
+            "$(plain "$((T0 + 20))" "Production deploy CANCELLED for commit $sha: build-and-deploy timed out or was cancelled during step: x. If that step runs on the server, prod may be partway through the deploy. Live SHA $sha, last applied migration: $mig."$'\n\n'"Run: u")" \
+            "$(plain "$((T0 + 40))" "Production deploy did not start for commit $sha: could not reach the server (Fetch latest code on server). Nothing changed. Prod is still on SHA $sha, last applied migration: $mig."$'\n\n'"Run: u")")
+        out=$(jq -r .key <<< "$out")
+        blocked+="$(sed -n 1p <<< "$out")"$'\n'
+        cancelled+="$(sed -n 2p <<< "$out")"$'\n'
+        unstarted+="$(sed -n 3p <<< "$out")"$'\n'
+    done
+    h_eq "ci_sha_key_stable: BLOCKED has one key" 1 "$(printf '%s' "$blocked" | sort -u | grep -c '^h-')"
+    h_eq "ci_sha_key_stable: CANCELLED has one key" 1 "$(printf '%s' "$cancelled" | sort -u | grep -c '^h-')"
+    h_eq "ci_sha_key_stable: did not start has one key" 1 "$(printf '%s' "$unstarted" | sort -u | grep -c '^h-')"
+    out=$(parse "$(plain "$T0" "Production deploy CANCELLED for commit abc1234 during step: Build.")" \
+        "$(plain "$((T0 + 20))" "Production deploy CANCELLED for commit abc1234 during step: Migrate.")")
+    h_eq "ci_sha_key_stable: a different word, a different key" 2 "$(jq -r .key <<< "$out" | sort -u | grep -c '^h-')"
+    out=$(parse "$(plain "$T0" "Deploy stopped, last applied migration: 171_a.sql. Build failed.")" \
+        "$(plain "$((T0 + 20))" "Deploy stopped, last applied migration: 171_a.sql. Migrate failed.")")
+    h_eq "ci_sha_key_stable: words after the migration still count" 2 "$(jq -r .key <<< "$out" | sort -u | grep -c '^h-')"
+}
+
 opening_words_set_key() {
     local out
     out=$(parse "$(plain "$T0" "foo-bar did not ship. PR #4700 was not updated.")" \
@@ -397,10 +422,79 @@ daily_cap() {
     posts "$(plain "$((T0 - 100))" "PR #7 broke")"
     day=$(date -d "@$T0" +%F 2>/dev/null || date -r "$T0" +%F)
     mkdir -p "$STATE/daily"
-    for i in 1 2 3 4 5 6 7 8; do printf 'k%s\n' "$i"; done > "$STATE/daily/$day"
+    for i in 1 2 3 4 5 6 7 8; do printf 'k%s\n' "$i"; done > "$STATE/daily/$day.counted"
     tick
     h_eq "daily_cap: owner, no session" "1 0 0" "$(dm_calls) $(handles) $(spooled)"
-    h_contains "daily_cap: says why" "$(text_of "$ROOT/calls.dm")" "daily cap"
+    h_contains "daily_cap: says why" "$(text_of "$ROOT/calls.dm")" "daily cap of 8 false or repeat sessions"
+}
+
+today() { date -d "@$T0" +%F 2>/dev/null || date -r "$T0" +%F; }
+counted() { count . "$STATE/daily/$(today).counted"; }
+
+# run_key <n> <verdict>: a post for PR #n, one tick, one handled run with that verdict.
+run_key() {
+    # Each post needs its own time: the post id comes from it, and the cursor skips a repeat id.
+    export EW_NOW=$((EW_NOW + 1))
+    more "$(plain "$((EW_NOW - 100))" "PR #$1 broke")"
+    tick
+    export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict "$2")
+    handle "pr-$1"
+}
+
+# Real errors that needed a fix do not use up the cap.
+daily_cap_skips_real_fixes() {
+    local i
+    posts
+    for i in 1 2 3 4 5 6 7 8 9; do run_key "$i" FIXED; done
+    run_key 10 NEEDS_OWNER
+    run_key 11 NOT_FIXED
+    h_eq "daily_cap_skips_real_fixes: all 11 started" 11 "$(handles)"
+    h_eq "daily_cap_skips_real_fixes: none counted" 0 "$(counted)"
+    h_eq "daily_cap_skips_real_fixes: 11 started in the log" 11 "$(count . "$STATE/daily/$(today)")"
+    h_not_contains "daily_cap_skips_real_fixes: no cap message" "$(text_of "$ROOT/calls.dm")" "daily cap"
+}
+
+# False runs count, and the cap then bounces the next post.
+daily_cap_counts_false() {
+    local i
+    posts
+    for i in 1 2 3 4 5 6 7 8; do run_key "$i" ALREADY_HANDLED; done
+    h_eq "daily_cap_counts_false: 8 counted" 8 "$(counted)"
+    : > "$ROOT/calls.dm"
+    run_key 9 FIXED
+    h_eq "daily_cap_counts_false: 9th not started" 8 "$(handles)"
+    h_contains "daily_cap_counts_false: owner told" "$(text_of "$ROOT/calls.dm")" "pr-9: daily cap"
+}
+
+# A key that ran in the last 24 h counts when it starts again, even when that run fixes it.
+daily_cap_counts_repeat() {
+    posts
+    run_key 7 FIXED
+    h_eq "daily_cap_counts_repeat: first run free" 0 "$(counted)"
+    export EW_NOW=$((T0 + 21700))
+    run_key 7 FIXED
+    h_eq "daily_cap_counts_repeat: second run started" 2 "$(handles)"
+    h_eq "daily_cap_counts_repeat: repeat counted once" 1 "$(counted)"
+    export EW_NOW=$((T0 + 21700 + 86400 + 43300))
+    run_key 7 FIXED
+    h_eq "daily_cap_counts_repeat: a run more than 24 h later is free" 0 "$(count . "$STATE/daily/$(date -d "@$EW_NOW" +%F 2>/dev/null || date -r "$EW_NOW" +%F).counted")"
+}
+
+# A run that never finished counts. So does a crash with no verdict.
+daily_cap_counts_no_verdict() {
+    local sid
+    posts
+    run_key 6 FIXED
+    export FAKE_CLAUDE_EXIT=1
+    run_key 8 FIXED
+    h_eq "daily_cap_counts_no_verdict: crash counted" 1 "$(counted)"
+    export FAKE_CLAUDE_EXIT=0 EW_NOW=$((EW_NOW + 1))
+    more "$(plain "$((EW_NOW - 100))" "PR #9 broke")"
+    tick
+    sid=$(sid_of pr-9)
+    export EW_NOW=$((EW_NOW + 5400 + 600 + 1))
+    "$EW" --reap pr-9 "$sid" > /dev/null 2>&1
+    h_eq "daily_cap_counts_no_verdict: reaped run counted" 2 "$(counted)"
 }
 
 new_post_one_session() {
@@ -739,6 +833,43 @@ reaped_unstarted_run_owns_nothing() {
     h_absent "reaped_unstarted_run_owns_nothing: someone else's job" "$STATE/owned/slug-my-slug"
 }
 
+# A job the run submitted can finish, and lose its launchd label, before the run ends.
+# The side effect calls the real ljob_submit, so the record comes from the real writer.
+# Mutation: a reader that checks "$run/launched.off" loses the record on the verdict and timeout paths.
+handler_finished_job_owned() {
+    local name sub saved_state="$STATE" job="$ROOT/job.sh"
+    for name in fixed timeout home; do
+        new_case
+        if [[ "$name" == home ]]; then
+            unset EW_STATE_DIR
+            export HOME="$ROOT/home"
+            STATE="$HOME/.claude/errors-watch"
+        fi
+        printf '#!/bin/bash\nexit 0\n' > "$job"
+        chmod +x "$job"
+        posts "$(plain "$((T0 - 200))" "Automouse run 5 skipped plans: x")"
+        tick
+        sub="LAUNCHCTL_CMD=true; . $BIN/lib/launchd-job.sh; ljob_submit com.ibl5.postplan-now-my-slug-20261209-101010-42 $ROOT/job.log $job"
+        export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED none)
+        case "$name" in
+            fixed)   export FAKE_CLAUDE_SIDE_EFFECT="$sub" ;;
+            timeout) export EW_TIMEOUT=1 FAKE_CLAUDE_OUT="" FAKE_CLAUDE_SIDE_EFFECT="$sub; sleep 3" ;;
+            home)    export FAKE_CLAUDE_SIDE_EFFECT="HOME=$ROOT/elsewhere; $sub" ;;
+        esac
+        handle automouse-run-5
+        unset EW_TIMEOUT
+        export FAKE_CLAUDE_SIDE_EFFECT=""
+        h_exists "handler_finished_job_owned $name: finished job owned" "$STATE/owned/slug-my-slug"
+        : > "$ROOT/calls.dm"
+        more "$(plain "$((T0 - 100))" "my-slug did not ship. PR #4700 was not updated.")"
+        tick
+        h_eq "handler_finished_job_owned $name: owner, no session" "1 0 1" "$(dm_calls) $(pendings) $(handles)"
+        assert_common
+        STATE="$saved_state"
+        export EW_STATE_DIR="$STATE" HOME="$REAL_HOME"
+    done
+}
+
 # A post that lands while Claude runs is not in the prompt, so it must reach the owner.
 mid_run_post_reaches_owner() {
     local end sid
@@ -833,14 +964,15 @@ live_claude_roundtrip() {
     h_eq "live_claude_roundtrip: out.txt is not empty" 1 "$(find "$STATE/runs" -name out.txt -size +0 | grep -c .)"
 }
 
-cases=(author_filter php_injection_dropped php_truncated_context problem_key_edges opening_words_set_key split_post_join owner_text_capped
+cases=(author_filter php_injection_dropped php_truncated_context problem_key_edges ci_sha_key_stable opening_words_set_key split_post_join owner_text_capped
     first_run_seeds_cursor idle_zero_calls paging_over_100 spool_before_cursor token_never_logged
     unknown_flag_rejected env_empty_defaults burst_one_session burst_across_ticks cooldown_coalesced
     second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers stand_down_worktree_lock daily_cap
+    daily_cap_skips_real_fixes daily_cap_counts_false daily_cap_counts_repeat daily_cap_counts_no_verdict
     new_post_one_session stray_part_to_owner hung_claude_killed prompt_fence cooldown_from_finish fixed_notice_only verdict_routing crash_reaches_owner crash_reports_caused_posts
     late_start_not_reaped lock_wait_moves_deadline live_handler_not_reaped dead_handler_reaped
     owner_send_outbox killed_send_recovered never_posts_errors own_post_ignored handler_launched_key_owned launched_run_failure_owned
-    reaped_run_records_owned reaped_unstarted_run_owns_nothing mid_run_post_reaches_owner
+    reaped_run_records_owned reaped_unstarted_run_owns_nothing handler_finished_job_owned mid_run_post_reaches_owner
     php_key_ignores_post_text launchd_empty_env plist_supervisor_env live_claude_roundtrip)
 
 [[ $# -gt 0 ]] && cases=("$@")

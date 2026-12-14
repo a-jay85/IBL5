@@ -343,7 +343,7 @@ mkdir "$WORK/cwd" || failsafe "mktemp failed"
 
 # perl alarm is a backstop a few seconds past the watchdog, so a timeout still reports
 # as "judge timed out". It also lets the CLI gate keep checking this call's flags.
-JUDGE_TIMEOUT=$((TIMEOUT + 5))
+JUDGE_TIMEOUT=$((10#$TIMEOUT + 5))
 ( cd "$WORK/cwd" && exec perl -e 'alarm shift; exec @ARGV' "$JUDGE_TIMEOUT" \
     "$JUDGE_BIN" -p "$PROMPT" --model "$JUDGE_MODEL" \
     --effort high --output-format json --allowedTools '' \

@@ -43,7 +43,7 @@
 #   - its line, or the comment line above, carries `# dry-run-ok: <reason>`.
 #
 # Tested spellings: [ "$DRY_RUN" = 1 ], [[ "$DRY_RUN" -eq 1 ]], "${DRY_RUN:-0}" = 1.
-# A prefixed name (CI_AUTOFIX_DRY_RUN) is a guard. A test on a longer name
+# A prefixed name (STAGE_DRY_RUN) is a guard. A test on a longer name
 # (DRY_RUN_REPORT) or a name with a NO_, NOT_ or SKIP_ prefix is not. Other negating
 # prefixes (DISABLE_DRY_RUN) still count as a guard. A compound condition such as
 # `[ DRY_RUN = 1 ] && [ x != 1 ]` guards nothing.
@@ -70,7 +70,7 @@ APPEND_RE = re.compile(r'(?<![>&\d])>>\s*(\S+)')
 # log, tmp, temp and lock count only as a whole name token, so $CATALOG, $ATTEMPTS_STATE
 # and $HOME/templates are state targets. A trailing dir/file/f suffix ($TMPDIR, $logfile) still counts.
 BENIGN_TARGET_RE = re.compile(r'(?i)(?:^|[^a-z0-9])(?:log|tmp|temp|lock)s?(?:dir|file|f)?(?![a-z0-9])|/dev/|^&')
-# DRY_RUN may carry a prefix (CI_AUTOFIX_DRY_RUN is a dry-run flag), but not a letter run
+# DRY_RUN may carry a prefix (STAGE_DRY_RUN is a dry-run flag), but not a letter run
 # glued to it (XDRY_RUN) or a negating word (NO_, NOT_, SKIP_): those flags mean the opposite.
 DRY_TEST_RE = re.compile(r'(?<![A-Za-z0-9])(?<!NO_)(?<!NOT_)(?<!SKIP_)DRY_RUN(?![A-Za-z0-9_])(?::-[01])?\}?"?\s*(?:==?|-eq)\s*"?1\b')
 NEG_TEST_RE = re.compile(r'(?<![A-Za-z0-9])(?<!NO_)(?<!NOT_)(?<!SKIP_)DRY_RUN(?![A-Za-z0-9_])(?::-[01])?\}?"?\s*(?:!=|-ne)\s*"?1\b|(?<![A-Za-z0-9])(?<!NO_)(?<!NOT_)(?<!SKIP_)DRY_RUN(?![A-Za-z0-9_])(?::-[01])?\}?"?\s*(?:==?|-eq)\s*"?0\b')

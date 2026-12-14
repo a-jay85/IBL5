@@ -82,21 +82,6 @@ if [ "${STUB_HUNT_MODE:-0}" = 1 ]; then
     fi
     exit 0
 fi
-if [ "${STUB_CI_AUTOFIX_MODE:-0}" = 1 ]; then
-    # CI-autofix agent stub: write a preset result to the first matching worktree.
-    # STUB_CI_AUTOFIX_RESULT sets the JSON; default = no_change (safe, never pushes).
-    result="${STUB_CI_AUTOFIX_RESULT}"
-    # Two-step default avoids ${var:-{...}} brace-counting bug: bash closes ${...}
-    # at the first unescaped } in the default value, appending a stray } to the result.
-    [ -z "$result" ] && result='{"result":"no_change","commit_sha":null,"changes":[],"reason":"stub"}'
-    for wt_candidate in "$STUB"/wt/*/; do
-        [ -d "$wt_candidate" ] || continue
-        mkdir -p "$wt_candidate/.bug-pipeline"
-        printf '%s' "$result" > "$wt_candidate/.bug-pipeline/ci-autofix-result.json"
-        break
-    done
-    exit 0
-fi
 [ -f "$STUB/claude.out" ] && cat "$STUB/claude.out"
 exit "$(cat "$STUB/claude.rc" 2>/dev/null || echo 0)"
 SH
@@ -155,24 +140,6 @@ case "$*" in
       for a in "$@"; do [ "$prev" = "view" ] && inum="$a"; [ "$prev" = "--jq" ] && filt="$a"; prev="$a"; done
       [ -f "$STUB/gh-issue-$inum.json" ] || exit 1
       jq -r "$filt" "$STUB/gh-issue-$inum.json" ;;
-  *"api graphql"*)
-      [ "${GH_FAIL:-0}" = 1 ] && exit 1
-      # STUB_CI_LIST_FAIL=1: only the CI scan's graphql read fails, with gh-style text on stderr (backlog#2123)
-      if [ "${STUB_CI_LIST_FAIL:-0}" = 1 ]; then echo "HTTP 403: API rate limit exceeded (stub)" >&2; exit 1; fi
-      if [ -f "$STUB/gh-graphql-ci.json" ]; then cat "$STUB/gh-graphql-ci.json"; exit 0; fi
-      while read -r n b s; do   # no raw page set: build one from the legacy fixtures
-          [ -n "$n" ] || continue
-          cat "$STUB/gh-pr-checks-$n.out" 2>/dev/null | jq -Rsc --arg n "$n" --arg b "$b" --arg s "$s" \
-              --arg m "${STUB_MERGEABLE:-MERGEABLE}" --arg ms "${STUB_MERGE_STATE:-CLEAN}" '
-            [split("\n")[] | select(length > 0) | capture("^(?<st>[^ ]+) (?<nm>.*)$")] as $l
-            | {number: ($n | tonumber), headRefName: $b, headRefOid: $s, isDraft: false, mergeable: $m, mergeStateStatus: $ms,
-               commits: {nodes: [{commit: {statusCheckRollup: {contexts: {pageInfo: {hasNextPage: false},
-                 nodes: [range(0; $l | length) as $i | $l[$i] as $c | {__typename: "CheckRun", name: $c.nm, status: "COMPLETED",
-                   conclusion: $c.st, startedAt: ("2026-01-01T00:" + ("0\(59 - $i)" | .[-2:]) + ":00Z"),
-                   checkSuite: {workflowRun: {event: "pull_request", workflow: {name: "CI"}}}}]}}}}]}}'
-      done 2>/dev/null < "$STUB/gh-pr-list-ci.out" \
-        | jq -sc '{data: {repository: {pullRequests: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: .}}}}'
-      ;;
   *"pr list"*)
       [ "${GH_FAIL:-0}" = 1 ] && exit 1
       # Vary output by --head so a case can encode "this head has no PR, but the legacy
@@ -185,18 +152,6 @@ case "$*" in
           cat "$STUB/gh-pr-list.out" 2>/dev/null || true   # driver's --jq already applied → emit the final value
       fi
       ;;
-  *"pr checks"*)
-      # CI-autofix: fixture lines are pre-filtered "STATE name" (stub bypasses jq)
-      pr_num=""; prev=""
-      for a in "$@"; do [ "$prev" = "checks" ] && pr_num="$a"; prev="$a"; done
-      cat "$STUB/gh-pr-checks-${pr_num:-0}.out" 2>/dev/null || true ;;
-  *"run list"*)
-      # CI-autofix log fetch: driver's --jq already applied → emit the bare run id
-      [ "${GH_FAIL:-0}" = 1 ] && exit 1
-      cat "$STUB/gh-run-list.out" 2>/dev/null || true ;;
-  *"run view"*log-failed*)
-      [ "${GH_FAIL:-0}" = 1 ] && exit 1
-      cat "$STUB/gh-run-log.out" 2>/dev/null || true ;;
   *"pr comment"*)
       # Best-effort — gh.log already records the full call including body; nothing else needed
       : ;;
@@ -379,49 +334,23 @@ SH
     export BUG_PIPELINE_HUNT_LOG="$STUB/hunt.log"
     export BUG_PIPELINE_CODE_REPO="test/code-fake"
     mkdir -p "$STUB/wt"
-    # ── CI-autofix seams (ADR-0099) ──────────────────────────────────────────────
-    # Default DISABLED so the six existing suites (tick/classify/park/issue/hunt)
-    # don't emit gh pr list calls. test-bug-pipeline-ci-autofix overrides to 1 after bpt_setup.
-    export BUG_PIPELINE_CI_AUTOFIX_ENABLED=0
-    export BUG_PIPELINE_CI_AUTOFIX_LEDGER="$STUB/ledger.json"
-    export BUG_PIPELINE_CI_AUTOFIX_LOG="$STUB/ci-autofix.log"
-    export BUG_PIPELINE_CI_AUTOFIX_LOCK="$STUB/ci-autofix.lock"
-    export BUG_PIPELINE_CI_AUTOFIX_IDLE_SECS=1
-    export BUG_PIPELINE_CI_AUTOFIX_BACKOFF_SECS=0
-    # fake-repo: minimal git repo so ci_wt_for_branch has a real worktree list to walk
-    mkdir -p "$STUB/fake-repo"
-    git -C "$STUB/fake-repo" init -q 2>/dev/null || true
-    git -C "$STUB/fake-repo" config user.email t@t 2>/dev/null || true
-    git -C "$STUB/fake-repo" config user.name t 2>/dev/null || true
-    printf 'x\n' > "$STUB/fake-repo/f"
-    git -C "$STUB/fake-repo" add -A 2>/dev/null || true
-    git -C "$STUB/fake-repo" commit -qm base 2>/dev/null || true
-    export BUG_PIPELINE_CI_AUTOFIX_WT_REPO="$STUB/fake-repo"
     trap 'rm -rf "$STUB"' EXIT
 }
 
 # bpt_reset — clear per-case logs / stub outputs.
 bpt_reset() {
-    rm -f "$STUB/gh-graphql-ci.json"
     rm -f "$STUB"/*.log "$STUB"/claude.sentinel "$STUB"/claude.out "$STUB"/claude.rc \
           "$STUB"/actionable.json "$STUB"/transcript.json "$STUB"/claim-next.out \
           "$STUB"/claim-next-resume.out "$STUB"/list-pr-open.out "$STUB"/plans/*.md \
           "$STUB"/result*.json "$STUB"/envfail* "$STUB"/make-dirty "$STUB"/make-untracked "$STUB"/make-scratch \
           "$STUB"/verdicts "$STUB"/verdict-idx \
-          "$STUB"/gh-pr-list.out "$STUB"/gh-pr-list-*.out "$STUB"/gh-pr-view.out \
-          "$STUB"/gh-pr-list-ci.out "$STUB"/gh-pr-checks-*.out \
-          "$STUB"/ledger.json "$STUB"/ci-autofix-scan-state* 2>/dev/null
+          "$STUB"/gh-pr-list.out "$STUB"/gh-pr-list-*.out "$STUB"/gh-pr-view.out 2>/dev/null
     rm -rf "$STUB"/wt/* 2>/dev/null
     rm -rf "$STUB"/notices "$STUB"/gh-issue-*.json 2>/dev/null
     mkdir -p "$STUB/notices"
-    # ci-autofix.lock is a directory (mkdir-based); rm -f silently fails on it
-    rm -rf "$STUB"/ci-autofix.lock 2>/dev/null
-    # prune worktrees from fake-repo added by ci-autofix wire tests
-    git -C "$STUB/fake-repo" worktree prune 2>/dev/null || true
     printf '[]' > "$STUB/actionable.json"
     unset GH_FAIL STUB_THREAD_ID STUB_MESSAGE_ID STUB_ISSUE_NUMBER WT_NEW_FAIL STUB_CREATE_THREAD_FAIL \
           CLAIM_NEXT_RC LIST_ACTIVE_RC \
-          STUB_MERGE_STATE STUB_MERGEABLE \
           STUB_DM_RC STUB_POST_THREAD_FAIL STUB_PWM_FAIL STUB_PWM_TARGET STUB_MARK_FAIL STUB_CLAIM_EMPTY \
           BUG_PIPELINE_FILE_ISSUES_ONLY STUB_REPLY_FAIL
 }
@@ -447,16 +376,6 @@ bpt_envfail()          { : > "$STUB/envfail${1:+-$1}"; }                      # 
 bpt_set_gh_pr_list()   { printf '%s' "$1" > "$STUB/gh-pr-list.out"; }
 bpt_set_gh_pr_list_for() { printf '%s' "$2" > "$STUB/gh-pr-list-$1.out"; }   # <head> <value>
 bpt_set_gh_pr_view()   { printf '%s' "$1" > "$STUB/gh-pr-view.out"; }
-# ── CI-autofix fixture setters ─────────────────────────────────────────────────
-# bpt_set_gh_pr_list_ci <lines> — set "NUM BRANCH SHA" lines for headRefOid detection
-bpt_set_gh_pr_list_ci()  { printf '%s\n' "$1" > "$STUB/gh-pr-list-ci.out"; }
-# bpt_set_gh_graphql_ci <json> — raw gh api graphql --paginate stdout for the CI scan (one JSON document per page)
-bpt_set_gh_graphql_ci() { printf '%s\n' "$1" > "$STUB/gh-graphql-ci.json"; }
-# bpt_set_gh_pr_checks_for <pr_num> <lines> — pre-filtered "STATE name" lines for a PR
-bpt_set_gh_pr_checks_for() { printf '%s\n' "$2" > "$STUB/gh-pr-checks-$1.out"; }
-# bpt_set_gh_run_log <run_id> <log_text> — CI-autofix log fetch: the run id `gh run list`
-# resolves to, and the body `gh run view --log-failed` returns for it.
-bpt_set_gh_run_log() { printf '%s\n' "$1" > "$STUB/gh-run-list.out"; printf '%s\n' "$2" > "$STUB/gh-run-log.out"; }
 # bpt_count <name> <want> <file>  — assert a stub log has exactly <want> non-blank lines
 # (grep -c prints 0 and exits 1 on no-match, so read its stdout and default empty→0; no `|| echo`).
 bpt_count() { local got; got="$(grep -c . "$3" 2>/dev/null)"; bpt_expect_eq "$1" "$2" "${got:-0}"; }

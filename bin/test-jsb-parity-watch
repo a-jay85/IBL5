@@ -168,6 +168,7 @@ run_watch() {
         JSB_WATCH_NOW="${JSB_WATCH_NOW-${NOW:-$BASE}}" \
         JSB_PARITY_INTEGRATION_WT="${JSB_PARITY_INTEGRATION_WT-$S/integ}" \
         JSB_WATCH_JSB_NATIVE="${JSB_WATCH_JSB_NATIVE-$S/jsbnative}" \
+        JSB_WATCH_PR_REPO="${JSB_WATCH_PR_REPO-$S/no-pr-repo}" \
         "$REPO/bin/jsb-parity-watch" "$@" > "$S/out" 2> "$S/err"
     rc=$?
     printf '%s\n' "$rc" > "$S/rc"
@@ -1177,6 +1178,43 @@ loop_plan() {
 loop_queued() { loop_plan "$S/automouse/queue/001-route-fix.md" jsb-native/tools/parity_loop/route.py; }
 # loop_pr <branch> <number> <title> <paths> <file count>: one open PR with its files.
 loop_pr() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" >> "$S/fix/gh-pr-list.txt"; }
+# pr_git <dir> <args...>: git with a fixed identity, for the PR-origin fixtures.
+pr_git() { local d="$1"; shift; git -C "$d" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false "$@"; }
+# pr_origin: $S/pw is a work repo, $S/origin.git its bare origin, $S/prrepo a clone of
+# it taken now. master starts with engine/a.go, bin/jsb-x and ibl5/x.php.
+pr_origin() {
+    local w="$S/pw"
+    git init -q -b master "$w"
+    mkdir -p "$w/engine" "$w/bin" "$w/ibl5"
+    echo a > "$w/engine/a.go"; echo x > "$w/bin/jsb-x"; echo p > "$w/ibl5/x.php"
+    pr_git "$w" add -A; pr_git "$w" commit -qm base
+    git clone -q --bare "$w" "$S/origin.git"
+    pr_git "$w" remote add origin "$S/origin.git"
+    git clone -q "$S/origin.git" "$S/prrepo"
+}
+# pr_commit <file> <content> <msg>: commit one file on the current branch of $S/pw.
+pr_commit() { printf '%s\n' "$2" > "$S/pw/$1"; pr_git "$S/pw" add -A; pr_git "$S/pw" commit -qm "$3"; }
+# pr_publish <num> [branch]: push <branch> (default pr) as refs/pull/<num>/head and
+# master as master to the bare origin; print the head sha.
+pr_publish() {
+    local b="${2:-pr}"
+    pr_git "$S/pw" push -q origin "$b:refs/pull/$1/head" master:master
+    git -C "$S/pw" rev-parse "$b"
+}
+# pr_equal_fixture: branch pr and master each carry the same engine/a.go change, the
+# shape a squash merge leaves on a long-lived branch. Prints PR 812's head sha.
+pr_equal_fixture() {
+    pr_origin
+    pr_git "$S/pw" checkout -q -b pr
+    pr_commit engine/a.go a2 "fix on branch"
+    pr_git "$S/pw" checkout -q master
+    pr_commit engine/a.go a2 "squash of the same fix"
+    pr_publish 812
+}
+# loop_pr_head <branch> <number> <title> <paths> <count> <sha>: a six-field PR row.
+loop_pr_head() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" "$6" >> "$S/fix/gh-pr-list.txt"; }
+# both_logs: the last run's stdout and stderr, where the watcher's log lines land.
+both_logs() { cat "$S/out" "$S/err" 2>/dev/null; }
 QUEUE_HOLD="decision: hold (loop fix in flight: queue route-fix tools/parity_loop/)"
 # fires <label> / held <label> <kind name path>: the last run's decision.
 fires() {
@@ -1222,6 +1260,128 @@ case_loop_hold_open_pr() {
     loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go ibl5/a.php" 2
     run_watch
     held "open PR" "pr #812:fix-foul engine/"
+}
+
+case_loop_hold_pr_content_equal() {
+    local sha
+    hold_sandbox hold_pr_equal
+    sha=$(pr_equal_fixture)
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go bin/jsb-x" 2 "$sha"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    fires "content equals master"
+    h_contains "content equals master: drop logged" "$(both_logs)" \
+        "pr #812:fix-foul lists loop files (engine/) but merges with no loop-path change on origin/master; not holding"
+}
+
+case_loop_hold_pr_master_moved() {
+    local sha
+    hold_sandbox hold_pr_moved
+    sha=$(pr_equal_fixture)
+    pr_commit engine/b.go b "later master work"
+    pr_git "$S/pw" push -q origin master:master
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "$sha"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    fires "master moved on"
+}
+
+case_loop_hold_pr_real_diff() {
+    local sha
+    hold_sandbox hold_pr_real
+    pr_origin
+    pr_git "$S/pw" checkout -q -b pr
+    pr_commit engine/c.go c "new loop file"
+    pr_git "$S/pw" checkout -q master
+    sha=$(pr_publish 812)
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/c.go" 1 "$sha"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "real diff" "pr #812:fix-foul engine/"
+}
+
+case_loop_hold_pr_fetch_failed() {
+    local sha
+    hold_sandbox hold_pr_fetch
+    sha=$(pr_equal_fixture)
+    git -C "$S/prrepo" remote set-url origin "$S/missing.git"
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "$sha"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "fetch failed" "pr #812:fix-foul engine/"
+    h_contains "fetch failed: reason" "$(both_logs)" "(git fetch of origin master failed); keeping the hold"
+}
+
+case_loop_hold_pr_conflict() {
+    local sha
+    hold_sandbox hold_pr_conflict
+    pr_origin
+    pr_git "$S/pw" checkout -q -b pr
+    pr_commit engine/a.go a2 "fix on branch"
+    pr_commit ibl5/x.php p-branch "branch php"
+    pr_git "$S/pw" checkout -q master
+    pr_commit engine/a.go a2 "squash of the same fix"
+    pr_commit ibl5/x.php p-master "master php"
+    sha=$(pr_publish 812)
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go ibl5/x.php" 2 "$sha"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "conflict" "pr #812:fix-foul engine/"
+    h_contains "conflict: reason" "$(both_logs)" "(git merge-tree failed or conflicted)"
+}
+
+case_loop_hold_pr_sha_absent() {
+    hold_sandbox hold_pr_absent
+    pr_equal_fixture > /dev/null
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 0123456789abcdef0123456789abcdef01234567
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "sha absent" "pr #812:fix-foul engine/"
+    h_contains "sha absent: reason" "$(both_logs)" "is not the fetched head"
+}
+
+case_loop_hold_pr_sha_short() {
+    local sha
+    hold_sandbox hold_pr_short
+    sha=$(pr_equal_fixture)
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "${sha:0:39}"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "short sha" "pr #812:fix-foul engine/"
+    h_contains "short sha: reason" "$(both_logs)" "is shorter than 40"
+}
+
+case_loop_hold_pr_repo_empty() {
+    local main
+    hold_sandbox hold_pr_repo_empty
+    main=$(. "$REPO/bin/lib/launchd-sched.sh"; lsched_main_wt "$REPO")
+    loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go" 1
+    JSB_WATCH_PR_REPO="" run_watch
+    held "empty seam" "pr #812:fix-foul engine/"
+    h_contains "empty seam: main checkout" "$(both_logs)" \
+        "content check in $main did not prove equal (no head sha in the PR list)"
+}
+
+case_loop_hold_pr_equal_then_real() {
+    local sha
+    hold_sandbox hold_pr_two
+    sha=$(pr_equal_fixture)
+    pr_git "$S/pw" checkout -q -b pr2 master~1
+    pr_commit engine/c.go c "new loop file"
+    pr_git "$S/pw" checkout -q master
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "$sha"
+    loop_pr_head fix-pace 813 "Fix pace" "engine/c.go" 1 "$(pr_publish 813 pr2)"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "second PR" "pr #813:fix-pace engine/"
+}
+
+case_loop_hold_pr_dry_run_no_fetch() {
+    local sha before
+    route_sandbox hold_pr_dry
+    std_route "$FIRED" 1 "$R_FAILED"
+    sha=$(pr_equal_fixture)
+    before=$(git -C "$S/prrepo" rev-parse refs/remotes/origin/master)
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go" 1 "$sha"
+    mkdir -p "$S/home/.cache"
+    printf '%s\n%s\n' "$BASE" "pr #812:fix-foul" > "$S/home/.cache/jsb-parity-loop-hold"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch --dry-run
+    h_contains "dry run: refused fetch" "$(both_logs)" "dry-run: would fetch PR #812 head"
+    h_eq "dry run: origin/master unmoved" "$before" "$(git -C "$S/prrepo" rev-parse refs/remotes/origin/master)"
+    git -C "$S/prrepo" cat-file -e "$sha^{commit}" 2>/dev/null; h_eq "dry run: head not fetched" 128 "$?"
+    h_exists "dry run: hold record kept" "$S/home/.cache/jsb-parity-loop-hold"
 }
 
 case_loop_hold_pr_released() {

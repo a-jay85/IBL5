@@ -341,9 +341,13 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/plan-tier-hint.XXXXXX")" || failsafe "mktemp 
 trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/cwd" || failsafe "mktemp failed"
 
-( cd "$WORK/cwd" && exec "$JUDGE_BIN" -p "$PROMPT" --model "$JUDGE_MODEL" \
+# perl alarm is a backstop a few seconds past the watchdog, so a timeout still reports
+# as "judge timed out". It also lets the CLI gate keep checking this call's flags.
+JUDGE_TIMEOUT=$((TIMEOUT + 5))
+( cd "$WORK/cwd" && exec perl -e 'alarm shift; exec @ARGV' "$JUDGE_TIMEOUT" \
+    "$JUDGE_BIN" -p "$PROMPT" --model "$JUDGE_MODEL" \
     --effort high --output-format json --allowedTools '' \
-    --tools '' --strict-mcp-config ) </dev/null >"$WORK/out" 2>"$WORK/err" &  # claude-cli-ok: the bash watchdog below kills the judge after $TIMEOUT seconds; macOS has no GNU timeout
+    --tools '' --strict-mcp-config ) </dev/null >"$WORK/out" 2>"$WORK/err" &
 JPID=$!
 
 # The watchdog holds none of the caller's stdio: an orphan on the caller's

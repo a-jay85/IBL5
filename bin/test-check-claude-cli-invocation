@@ -1465,6 +1465,43 @@ timeout 600 claude -p x
 EOF
 FIX
 expect_stats "[r1_cat_pipe_bash_hdoc_once]" "$T/r1_cat_pipe_bash_hdoc_once.sh" " 1 call sites,"
+# A shell after a wrapper's one-letter option is the command, not the option's value.
+fx r3_env_i_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+env -i bash <<'EOF'
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r3_env_i_bash_hdoc_hit]" "$T/r3_env_i_bash_hdoc_hit.sh" permission 3
+fx r3_sudo_e_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+sudo -E bash <<'EOF'
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r3_sudo_e_bash_hdoc_hit]" "$T/r3_sudo_e_bash_hdoc_hit.sh" permission 3
+fx r3_cat_pipe_sudo_e_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+cat <<'EOF' | sudo -E bash
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r3_cat_pipe_sudo_e_bash_hdoc_hit]" "$T/r3_cat_pipe_sudo_e_bash_hdoc_hit.sh" permission 3
+# A perl alarm with a TIMEOUT-named expansion is a timeout and keeps the permission check on.
+fx r3_perl_alarm_subshell_pass <<'FIX'
+#!/bin/bash
+JUDGE_BIN="$(command -v claude)"
+( cd /tmp && exec perl -e 'alarm shift; exec @ARGV' "$JUDGE_TIMEOUT" \
+    "$JUDGE_BIN" -p "$PROMPT" --tools '' --strict-mcp-config ) </dev/null >out 2>err &
+FIX
+expect "[r3_perl_alarm_subshell_pass]" "$T/r3_perl_alarm_subshell_pass.sh" 0
+fx r3_perl_alarm_subshell_perm_hit <<'FIX'
+#!/bin/bash
+JUDGE_BIN="$(command -v claude)"
+( cd /tmp && exec perl -e 'alarm shift; exec @ARGV' "$JUDGE_TIMEOUT" \
+    "$JUDGE_BIN" -p "$PROMPT" --tools default --dangerously-skip-permissions ) </dev/null >out 2>err &
+FIX
+expect_class "[r3_perl_alarm_subshell_perm_hit]" "$T/r3_perl_alarm_subshell_perm_hit.sh" permission 4
 fx r1_timeout_cat_hdoc_pass <<'FIX'
 #!/bin/bash
 timeout 5 cat <<'EOF'

@@ -731,8 +731,8 @@ def command_name(src, cmd):
         base = os.path.basename(value)
         if base in _PREFIX_WRAPPERS:
             wrapped = True
-        elif not wrapped:
-            return base
+        elif not wrapped or base in _RUNNER_SHELLS:
+            return base  # a shell after a wrapper (env -i bash, sudo -E bash) is the command
         elif (value.startswith("-") or _DURATION_RE.match(value) or _ASSIGN_RE.match(value)
               or re.match(r"^-[A-Za-z]$", prev)):
             pass  # an option, a duration, NAME=value, or the value of -u / -s / -k

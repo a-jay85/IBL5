@@ -1,6 +1,6 @@
 ---
 description: Weekly scheduled scan that clusters recurring PR review findings and files one backlog issue per class proposing a static check.
-last_verified: 2026-11-13
+last_verified: 2026-12-13
 ---
 
 # ADR-0205: Weekly scan of recurring PR review finding classes
@@ -53,3 +53,7 @@ Class identity lives in a key marker on the backlog issue, read from open and cl
 ## Addendum 2026-11-13: hotspot kind
 
 A `none` class whose threads cluster on one file now files as a bug issue, per `ibl5/docs/decisions/0252-finding-class-scan-hotspot-kind.md`. The rest of this ADR stands.
+
+## Addendum 2026-12-13: closed issues reopen
+
+A class with new evidence on an issue closed as completed now reopens the issue and then gets its comment. It reopens only when at least one new thread was opened after the issue closed. A thread older than the close, or one with no date, is late evidence for the old problem and gets the comment alone. The 2026-12-13 run put 24 of its 28 comments on closed issues, where no open list showed them, so a class that came back after its check shipped went unseen. An issue closed as not planned or duplicate still gets the comment and stays closed. The reopen goes first because the comment records the thread ids, and a later run skips ids it has seen. A failed reopen stops the run before the comment, so the next run retries both. The owner picked this fix in backlog issue 2417. This replaces the "stays closed" sentence in the Decision for completed issues only.

@@ -192,6 +192,47 @@ h_contains "behind: DM says checkout-behind" "$(dms)" "checkout-behind"
 h_exists "behind: marker written so it does not repeat" "$STATE/done/11.row1"
 h_eq "behind: step did not run" "" "$(calls)"
 
+# stacked PRs: the child merges into a parent's branch; the parent squash-merges under a new SHA.
+# stack_prs <child-merged> <parent-oid> <parent-merged> [<parent-head>]: child 21 on base feat-a, parent 20.
+stack_prs() {
+    jq -n --arg oid "$OID_MISSING" --argjson cm "$1" --arg poid "$2" --argjson pm "$3" --arg ph "${4:-feat-a}" \
+        --arg body "$(body_rows '- **Row 1** [auto:mac ok-step] — x')" \
+        '[{number: 21, mergedAt: ($cm | todate), mergeCommit: {oid: $oid}, headRefName: "feat-b", baseRefName: "feat-a", body: $body},
+          {number: 20, mergedAt: ($pm | todate), mergeCommit: {oid: $poid}, headRefName: $ph, baseRefName: "master", body: ""}]' > "$T/prs.json"
+}
+mk_case stack_landed; set_since 0
+stack_prs "$((NOW - 2 * 86400))" "$HEAD_OID" "$((NOW - 86400 - 3600))"
+run_exec
+h_eq "stack_landed: child row runs via the parent's merge" "--pr 21|1" "$(calls)"
+h_eq "stack_landed: no DM" "" "$(dms)"
+
+mk_case stack_behind; set_since 0
+stack_prs "$((NOW - 3 * 86400))" "$OID_MISSING" "$((NOW - 2 * 86400))"
+run_exec
+h_contains "stack_behind: DM says checkout-behind" "$(dms)" "checkout-behind"
+h_eq "stack_behind: step did not run" "" "$(calls)"
+
+# child merged 2 days ago, parent 1 hour ago and not in the checkout yet: the clock runs from the parent
+mk_case stack_pending; set_since 0
+stack_prs "$((NOW - 2 * 86400))" "$OID_MISSING" "$((NOW - 3600))"
+run_exec
+h_contains "stack_pending: says pending" "$OUT" "pending"
+h_eq "stack_pending: no DM" "" "$(dms)"
+h_absent "stack_pending: no marker" "$STATE/done/21.row1"
+
+# the base branch matches no merged PR: unchanged, checkout-behind after 24h
+mk_case stack_no_parent; set_since 0
+stack_prs "$((NOW - 2 * 86400))" "$HEAD_OID" "$((NOW - 3600))" other-branch
+run_exec
+h_contains "stack_no_parent: DM says checkout-behind" "$(dms)" "checkout-behind"
+h_eq "stack_no_parent: step did not run" "" "$(calls)"
+
+# a parent that merged before the child never carried the child's work
+mk_case stack_parent_earlier; set_since 0
+stack_prs "$((NOW - 2 * 86400))" "$HEAD_OID" "$((NOW - 3 * 86400))"
+run_exec
+h_contains "stack_parent_earlier: DM says checkout-behind" "$(dms)" "checkout-behind"
+
 # --- 20: no back-fill; unrelated PR leaves state byte-identical ---------------------
 mk_case first_run
 mk_prs 7 "$HEAD_OID" "$NOW" "$(body_rows '- **Row 1** [auto:mac ok-step] — x')"

@@ -3687,7 +3687,7 @@ while true; do
             refund_attempt   # judge problem report: env refund
             save_problem_report "$JUDGE_PROBLEM_FILE" "$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
             rm -f "$JUDGE_PROBLEM_FILE"
-            note_failure "The judge for ${PLAN_NAME%.md} reported a broken environment. The try was not counted, and the run stopped. Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
+            note_stop "The judge for ${PLAN_NAME%.md} reported a broken environment. The run stopped, the try was not counted, and the judge will run next time." "Read $NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-env-report-${PLAN_NAME%.md}.md"
             break
         fi
         if [ "$JUDGE_ROUTE" != pass ]; then

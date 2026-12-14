@@ -67,7 +67,7 @@ Observed 2026-07-27: a watcher for detached headless `/plan` runs (`bin/plan-now
 
 **Why these five bullets.** The trigger list mirrors the surfaces `/plan` Step 4 gate 14 (the auto-merge hold criterion) holds the merge for: a subjective/`Truly-manual` row (14a), a touched security surface (14b), a destructive or schema-tightening migration (14c), new or redesigned user-visible UI/UX (14d), and gate weakening or a bootstrap hazard (14e, the same clause as the `plan-architect-xhigh` escalation). Gate 14 also holds a golden-snapshot change (14f) and a recorded-and-unresolved fork (14g); neither is a triage trigger, because both are plan-time outcomes with no surface to spot before planning. A change that would be held at merge is routed into `/plan` at the start instead, so the defense and its verification get designed up front.
 
-Whatever still ships ad-hoc meets two PR-time backstops in the post-plan harness: the slim review seat (ADR-0328) and arming condition (18), merge danger. Designing the defense in the plan beats relying on the backstop. The safety-mirror trigger list in `work-triage.md` routes security work into `/plan` *before* the backstop exists; losing it strands the backstop as the only protection.
+Whatever still ships ad-hoc meets one PR-time backstop in the post-plan harness: the slim review seat (ADR-0328). Condition (18), merge danger, only flags the PR and holds nothing (ADR-0323). Designing the defense in the plan beats relying on the backstop. The safety-mirror trigger list in `work-triage.md` routes security work into `/plan` *before* the backstop exists; losing it strands the backstop as the only protection.
 
 ## Inline vs. delegated
 

@@ -58,7 +58,7 @@ Decision item 2 and the References list originally named the post-plan skill's P
 
 ## Addendum 2026-12-13: condition (9) no longer exists
 
-Decision item 3 names a realized-diff LLM check as condition (9). PR #4617 removed condition (9) from `evaluate` in `tools/postplan-harness/harness/armable.py`, both the LLM verdict and the deterministic holds. PR #4793 then deleted the unused LLM call. A destructive up migration is now held by condition (18), merge danger, which runs the same `DESTRUCTIVE_SQL` scan.
+Decision item 3 names a realized-diff LLM check as condition (9). PR #4617 removed condition (9) from `evaluate` in `tools/postplan-harness/harness/armable.py`, both the LLM verdict and the deterministic holds. PR #4793 then deleted the unused LLM call. Condition (18), merge danger, runs the same `DESTRUCTIVE_SQL` scan and flags a destructive up migration on the sticky. Under ADR-0323 that flag is advisory and holds nothing.
 
 ## Alternatives Considered
 

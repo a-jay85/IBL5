@@ -23,7 +23,7 @@ Without `--live`, every would-be side effect remains a typed intent record.
 | Phase 3 diff classification (all flags) | `review-agent-a/b/d`: code review judgment (sonnet) |
 | Phase 5 verify aggregation | `security-audit` (sonnet) for security judgment |
 | Phase 5.0 plan→test/file conformance | `score-findings`: rubric confidence scoring (haiku) |
-| All seventeen arming conditions that `evaluate` in armable.py emits (numbered 1-22; 2, 9, 12, 20 and 21 are retired): 1 manual-testing clearance, 3 unresolved MISSING items, 4 Phase 5 verify, 5 golden-snapshot headless, 6 depends-on merge order, 7 plan auto-merge hold, 8 feat commit-type floor, 10 pipeline-authored floor, 11 unresolved review threads, 13 plan-slug drift, 14 conflict auto-resolved, 15 red CI check, 16 meta-checks, 17 gate backtest, 18 merge danger, 19 executable mutations, 22 outcome verdict. The harness is the only arming authority; no other engine exists (ADR-0284). | none |
+| All seventeen arming conditions that `evaluate` in armable.py emits (numbered 1-22; 2, 9, 12, 20 and 21 are retired): 1 manual-testing clearance, 3 unresolved MISSING items, 4 Phase 5 verify, 5 golden-snapshot headless, 6 depends-on merge order, 7 plan auto-merge hold, 8 ui-review-floor, 10 pipeline-authored floor, 11 unresolved review threads, 13 plan-slug drift, 14 conflict auto-resolved, 15 red CI check, 16 meta-checks, 17 gate backtest, 18 merge danger, 19 executable mutations, 22 outcome verdict. The harness is the only arming authority; no other engine exists (ADR-0284). | none |
 | CI-watch interpretation | `manual-classify`: plan-blind manual-step triage (haiku) |
 | Side-effect gating + audit log | (code only, no LLM call) |
 
@@ -119,7 +119,7 @@ intent log, without touching GitHub.
   fixed mutation commands its methods construct, and audits each execution.
 - **Fail-closed arming.** Indeterminate inputs (UNKNOWN dep state, missing
   clearance section, degraded fixtures) block arming.
-- **Human gates preserved.** `feat:` floor, `auto_merge: false`, golden-file
+- **Human gates preserved.** UI-review floor, `auto_merge: false`, golden-file
   and manual-testing holds all land in `SHIPPED_HELD`. Those are exactly the PRs a
   human had to merge before.
 - **`auto_merge: docs-only-ready`.** Seeded only by `bin/docfix-run`. Condition (7) arms it when `docs_refresh_holds` (`harness/armable.py`) returns no clause for the realized PR; the shell twin is `pr_docs_refresh_hold` in `bin/lib/pr-armable.sh`, and `tests/test_armable_docs_refresh.py` pins parity. Any other value holds as unknown. `bin/docfix-split` opens one PR per non-empty pile. Only the auto pile carries `docs-only-ready`. The held review pile goes on a `docs-content-review-` branch with `auto_merge: false`, and the condition (7) branch clause rejects that prefix, so it never arms through `docs-only-ready`.

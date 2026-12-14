@@ -88,6 +88,8 @@
 #   - a name that neither spells claude nor is assigned from a claude value, such as
 #     X=$(which "$1"), and claude spelled by a command substitution such as $(echo claude)
 #   - a "--" used as a flag value ahead of -p, which ends the search for -p
+#   - an unrecognized call (find -exec, a sourced function) whose print flag comes after a
+#     plain word that is no flag's value, such as fn claude "$q" -p
 #   - a heredoc that is neither a runner heredoc (delimiter naming "runner") nor fed to
 #     bash, sh, zsh or dash (directly, through a wrapper prefix or a pipe), including one
 #     sent over ssh
@@ -386,6 +388,8 @@ function print_exp(k,    v) {
 function note_assign(p, v,    nm, lv) {
     nm = p; sub(/\+?=$/, "", nm); sub(/\[.*$/, "", nm); lv = tolower(v)
     if (lv ~ /(^|[\/ ({:=-])claude[)}]*$/ || lv ~ /^\$\{?[a-z0-9_]*claude[a-z0-9_]*\}?$/) calias[nm] = 1
+    # a lookup with a redirect or fallback after the name: $(command -v claude 2>/dev/null || true)
+    if (lv ~ /^\$\((command[ \t]+(-p[ \t]+)?-v|which|type[ \t]+-p)[ \t]+claude[ \t;|&][^)]*\)$/) calias[nm] = 1
     if (v == "-p" || v == "--print" || v ~ /^--print=/) pvar[nm] = 1
 }
 # redir_owns: 1 when the redirect token at k takes the next word as its target (>, 2>, <<,
@@ -458,7 +462,7 @@ function perm_narrow_scan(c,    list, parts, n, i, key, r) {
     if (n == 0) return
     for (i = 1; i <= n; i++) {
         key = trim(parts[i])
-        if (key !~ /^(--[a-z][a-z0-9-]*|argv|brace|flagname)$/) return
+        if (key !~ /^(--[A-Za-z][A-Za-z0-9-]*|-[A-Za-z]|argv|brace|flagname)$/) return
     }
     perm_marker = 1; perm_keyed = 1
     for (i = 1; i <= n; i++) { key = trim(parts[i]); pkeys[key] = 1; perm_keys = perm_keys " " key }
@@ -848,24 +852,41 @@ function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
 function brace_claude(k,    t) { if (tt[k] != "W" || tx[k] !~ /\{[^}]*,[^}]*\}/) return 0; t = tx[k]; gsub(/[{},]/, "", t); return (index(t, "claude") > 0) }
 function brace_print(k) { return (tt[k] == "W" && tx[k] ~ /[{,](-p|--print)[,}=]/) }
 # shell_c_word: word k is the -c string of a shell; options may sit before or after -c
-# (bash -o pipefail -c, bash -e -c, bash -ce).
+# (bash -o pipefail -c, bash -e -c, bash -ce). Words are read by value, so "bash" "-c" count.
+function static_word(j) { return (tt[j] == "W" || (tt[j] == "X" && index(tv[j], "$") == 0)) }
 function shell_c_word(k,    j, s, sawc) {
     s = stmt_start(k); sawc = 0
-    for (j = k - 1; j >= s && tt[j] == "W"; j--) {
-        if (bname(tx[j]) ~ /^(bash|sh|zsh|dash)$/) return sawc
-        if (tx[j] ~ /^-[A-Za-z]*c[A-Za-z]*$/) { sawc = 1; continue }
-        if (tx[j] ~ /^[-+]/) continue
-        if (j > s && tx[j - 1] ~ /^[-+][oO]$/) { j--; continue }   # the value of -o / +O
+    for (j = k - 1; j >= s && static_word(j); j--) {
+        if (bname(tv[j]) ~ /^(bash|sh|zsh|dash)$/) return sawc
+        if (tv[j] ~ /^-[A-Za-z]*c[A-Za-z]*$/) { sawc = 1; continue }
+        if (tv[j] ~ /^[-+]/) continue
+        if (j > s && tv[j - 1] ~ /^[-+][oO]$/) { j--; continue }   # the value of -o / +O
         return 0
     }
     return 0
 }
 function shell_string_call(k,    v) {
     if (k < 2) return 0
-    if (!(tx[k - 1] == "eval" || shell_c_word(k))) return 0
+    if (!((static_word(k - 1) && tv[k - 1] == "eval") || shell_c_word(k))) return 0
     v = " " tv[k] " "
     gsub(/[\t\n\r]/, " ", v)   # a tab or newline splits words just like a space
-    return ((v ~ /[ ;&|(`\/]claude(-code)?[ ;&|)`]/ || tolower(v) ~ /\$\{?[a-z_]*claude/) && v ~ / (-[A-Za-z]*p[A-Za-z]*|--print)[ =;&|)`]/)
+    # a quote may wrap claude or the flag: '"claude" -p x', 'claude "-p" x'
+    return ((v ~ /[ ;&|(`\/"']claude(-code)?[ ;&|)`"']/ || tolower(v) ~ /\$\{?[a-z_]*claude/) && v ~ /[ "'](-[A-Za-z]*p[A-Za-z]*|--print)[ =;&|)`"']/)
+}
+# fb_print_after: claude's own argv after word k holds a print flag. The search ends at "--" and
+# at a plain word that is no flag's value (a subcommand or path: git -C "$claude_repo" log -p).
+# A short cluster counts only when every letter is a claude short flag, so find -type and
+# -print0 are not print flags.
+function fb_print_after(k, e,    j) {
+    for (j = k + 1; j <= e; j++) {
+        if (tt[j] == "(") { j = skip_nested(j); continue }
+        if (tt[j] == "R") { j += redir_owns(j); continue }
+        if (tt[j] != "W" && tt[j] != "X") return 0
+        if (tv[j] == "--") return 0
+        if (tv[j] == "--print" || tv[j] ~ /^--print=/ || tv[j] ~ /^-[cdhnrvw]*p[cdhnprvw]*$/ || print_exp(j) || brace_print(j)) return 1
+        if (tv[j] !~ /^-/ && !((tt[j - 1] == "W" || tt[j - 1] == "X") && tv[j - 1] ~ /^-/)) return 0
+    }
+    return 0
 }
 # cmd_end stops at && and ||, unlike stmt_end, so a later strict site cannot hide an earlier call.
 function cmd_end(k) { while (k < ntk && !is_stop(k + 1)) k++; return k }
@@ -882,8 +903,7 @@ function fallback_scan(f,    k, s, e, j, c, pr, l) {
         for (j = s; j <= e; j++) if (j in sited) c = 0
         if (!c) continue
         if (tc[k] == tc[s] && (bname(tx[s]) in NONEXEC)) continue
-        pr = (c == 2)
-        for (j = k; j <= e && !pr && tv[j] != "--"; j++) if (has_print(j) || brace_print(j)) pr = 1   # nothing after -- is a flag
+        pr = (c == 2 || brace_print(k) || fb_print_after(k, e))
         if (!pr) continue
         fb_done[s] = 1
         for (l = tl[s]; l <= tl[e]; l++) if (cli_ok_line(l)) c = 0

@@ -1564,5 +1564,65 @@ w claude -p x
 FIX
 expect "[r4_redef_both_safe_pass]" "$T/r4_redef_both_safe_pass.sh" 0
 
+# ---- PR #4789 review: fallback false positives, lookup aliases, keyed markers, quoted shell strings
+fx r5_find_claude_dir_pass <<'FIX'
+#!/bin/bash
+find "$claude_dir" -type f
+find "$claude_dir" -name x -print0
+FIX
+expect "[r5_find_claude_dir_pass]" "$T/r5_find_claude_dir_pass.sh" 0
+fx r5_git_claude_repo_pass <<'FIX'
+#!/bin/bash
+git -C "$claude_repo" log -p
+FIX
+expect "[r5_git_claude_repo_pass]" "$T/r5_git_claude_repo_pass.sh" 0
+fx r5_find_exec_alias_hit <<'FIX'
+#!/bin/bash
+find "$d" -exec "$CLAUDE_BIN" --model opus -p {} \;
+FIX
+expect_class "[r5_find_exec_alias_hit]" "$T/r5_find_exec_alias_hit.sh" unrecognized-call 2
+fx r5_lookup_redirect_alias_hit <<'FIX'
+#!/bin/bash
+CB=$(command -v claude 2>/dev/null)
+timeout 600 "$CB" -p x --dangerously-skip-permissions
+FIX
+expect_class "[r5_lookup_redirect_alias_hit]" "$T/r5_lookup_redirect_alias_hit.sh" permission 3
+fx r5_lookup_or_true_alias_hit <<'FIX'
+#!/bin/bash
+CB=$(command -v claude 2>/dev/null || true)
+timeout 600 "$CB" -p x --dangerously-skip-permissions
+FIX
+expect_class "[r5_lookup_or_true_alias_hit]" "$T/r5_lookup_or_true_alias_hit.sh" permission 3
+fx r5_keyed_camel_marker_pass <<'FIX'
+#!/bin/bash
+timeout 60 claude -p x --allowedTools Bash  # claude-perm-ok(--allowedTools): r
+FIX
+expect "[r5_keyed_camel_marker_pass]" "$T/r5_keyed_camel_marker_pass.sh" 0
+fx r5_keyed_short_marker_pass <<'FIX'
+#!/bin/bash
+timeout 60 claude -p x -w foo  # claude-perm-ok(-w): r
+FIX
+expect "[r5_keyed_short_marker_pass]" "$T/r5_keyed_short_marker_pass.sh" 0
+fx r5_bash_c_quoted_claude_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -c '"claude" -p x --dangerously-skip-permissions'
+FIX
+expect_class "[r5_bash_c_quoted_claude_hit]" "$T/r5_bash_c_quoted_claude_hit.sh" unrecognized-call 2
+fx r5_eval_quoted_claude_hit <<'FIX'
+#!/bin/bash
+eval '"claude" -p x --dangerously-skip-permissions'
+FIX
+expect_class "[r5_eval_quoted_claude_hit]" "$T/r5_eval_quoted_claude_hit.sh" unrecognized-call 2
+fx r5_quoted_bash_hit <<'FIX'
+#!/bin/bash
+timeout 60 "bash" "-c" 'claude -p x'
+FIX
+expect_class "[r5_quoted_bash_hit]" "$T/r5_quoted_bash_hit.sh" unrecognized-call 2
+fx r5_quoted_eval_hit <<'FIX'
+#!/bin/bash
+"eval" 'claude "-p" x'
+FIX
+expect_class "[r5_quoted_eval_hit]" "$T/r5_quoted_eval_hit.sh" unrecognized-call 2
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -797,10 +797,10 @@ plan_actions() {
         fi
         reported="$(jq -c --arg owner "${BACKLOG_SLUG%%/*}" --arg me "$me" '[ ([.body // ""] + [(.comments // [])[] | select(.author.login == $owner or (.author.login == $me and $me != "")) | .body // ""])
             | .[] | match("finding-class-scan:threads=([A-Za-z0-9_,-]+)"; "g") | .captures[0].string | split(",")[] ] | unique' <<< "$view")"
-        # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         # A closed-as-done issue reopens only when a new thread was opened after
         # the close. A thread with no date, or one older than the close, is late
         # evidence for the old problem and gets a comment only.
+        # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         jq -c --argjson rep "$reported" --argjson n "$num" --arg st "$state" --arg rs "$reason" --arg ca "$closed_at" '
             (.threads | map(select((.thread_id | IN($rep[])) | not))) as $new
             | ($st == "closed" and $rs == "completed" and $ca != ""

@@ -3357,6 +3357,37 @@ def _sticky_without_stale_unanchored_hold(body: str | None) -> str | None:
     return "\n".join(out) + "\n"
 
 
+def _rewrite_cleared_sticky(gh, pr, log) -> bool:
+    """After a review-done arm that ignored a stale unanchored hold, drop the held block
+    and flip the banner to armed, so rebase-only and the rescue path keep the arm.
+
+    Re-reads the sticky first. A held line other than the unanchored reason, or a failed
+    read, disarms and returns False. A failed write leaves the PR armed and the sticky
+    held; it logs and returns True. Never raises.
+    """
+    try:
+        fresh = gh.pr_arm_sticky_body(pr)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        log(f"arm: sticky re-read FAILED for PR #{pr} ({type(exc).__name__}); disarming")
+        _disarm_quietly(gh, pr, log)
+        return False
+    cleared = _sticky_without_stale_unanchored_hold(fresh)
+    if cleared is None:
+        if fidelity.verdict_allows_arm(fidelity.sticky_arming_verdict(fresh)):
+            return True
+        log(f"arm: HELD PR #{pr}: a hold landed on the sticky during the settle; disarming")
+        _disarm_quietly(gh, pr, log)
+        return False
+    try:
+        gh.pr_sticky_verdict(pr, cleared)
+    except Exception as exc:  # the PR stays armed; the next post-plan run rewrites it
+        log(f"arm: sticky clear FAILED for PR #{pr} ({type(exc).__name__}); "
+            f"PR armed, sticky still reads held")
+        return True
+    log(f"arm: sticky held block cleared for PR #{pr}")
+    return True
+
+
 def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     """The /pr-review runner tail: write the fallback done marker, then arm, keep
     waiting, or disarm the PR through `_arm_open_pr`. Returns one line. Never raises.
@@ -3435,6 +3466,8 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
                else _sticky_gate_verdict(gh, pr, tee))
     armed = _arm_open_pr(gh, pr, tee, verdict=verdict, source="review-done")
     if armed:
+        if cleared is not None and not _rewrite_cleared_sticky(gh, pr, tee):
+            return "NOT-ARMED a hold landed during the review-done settle; disarmed"
         return "ARMED"
     why = next((ln for ln in reversed(lines) if ln.startswith("arm: ")), "") or \
         (lines[-1] if lines else "arm declined")

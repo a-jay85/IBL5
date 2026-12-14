@@ -1057,3 +1057,37 @@ def test_sticky_clear_replays_captured_4792_sticky():
     assert fidelity.ARM_HELD_MARKER not in out
     assert not any(ln.startswith("Auto-merge held") for ln in out.splitlines())
     assert out.splitlines()[0].endswith("· auto-merge armed")
+
+
+def _gh_4792(tmp_path, **kw):
+    return FakeGh(tmp_path, sticky=_held_sticky(UNANCH1),
+                  comments=[_comment(T1, imp=2, unanch=1), _comment(T1, imp=0, unanch=0)], **kw)
+
+
+def test_settle_clear_rewrites_sticky_to_armed(tmp_path, live_sticky):
+    gh = _gh_4792(tmp_path)
+    line, _ = _settle_live(gh)
+    assert line == "ARMED", line
+    last = gh.sticky_writes[-1]
+    assert fidelity.ARM_HELD_MARKER not in last.splitlines()
+    assert not any(ln.startswith("Auto-merge held") for ln in last.splitlines())
+    assert "· auto-merge armed" in last
+    assert fidelity.sticky_arming_verdict(last) == "READY"
+
+
+def test_settle_clear_survives_failed_sticky_rewrite(tmp_path, live_sticky):
+    gh = _gh_4792(tmp_path, sticky_write_raises=RuntimeError("boom"))
+    line, logs = _settle_live(gh)
+    assert line == "ARMED", line
+    assert "pr_disable_auto_merge" not in _acts(gh)
+    assert any("sticky clear FAILED" in ln for ln in logs), logs
+
+
+def test_settle_disarms_when_hold_lands_during_settle(tmp_path, live_sticky):
+    gh = _gh_4792(tmp_path, sticky_on_reread=_held_sticky(UNANCH1, "ci-fix plan guard"))
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    acts = _acts(gh)
+    assert "pr_merge_auto" in acts and "pr_disable_auto_merge" in acts
+    assert acts.index("pr_disable_auto_merge") > acts.index("pr_merge_auto")
+    assert gh.sticky_writes == []

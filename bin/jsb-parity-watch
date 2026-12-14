@@ -76,7 +76,9 @@
 # Before any webhook, wake or `parity begin`, loop_held holds the whole loop while
 # work the loop did not start changes its own code (LOOP_PATH_RE): a queued or
 # running automouse plan, a live plan-now or post-plan-now job, or an open IBL5 PR
-# whose files match LOOP_PR_PATH_RE. It logs each held run, sends one inbox note per
+# whose merge into origin/master changes a path matching LOOP_PR_PATH_RE: the file
+# list hits first, then a git merge-tree check in the main checkout confirms it, and a
+# failed check keeps the hold. It logs each held run, sends one inbox note per
 # item, DMs once after the loop has been held 24 h by any items, and resumes by itself.
 #
 # Usage:
@@ -199,7 +201,7 @@ FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 # The loop's own code. A plan or brief that names one of these targets the loop:
 # jsb-native tools/parity_loop, tools/vm, tools/jsb-parity; IBL5 engine/, bin/jsb-*,
 # bin/test-jsb-* and bin/lib/jsb*. LOOP_PR_PATH_RE is the IBL5 part as repo-relative
-# paths, for an open PR's file list.
+# paths, for an open PR's file list and the names its merge would change.
 LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 # Critical Files entries the plan marks as not edited. A tag whose note says the file

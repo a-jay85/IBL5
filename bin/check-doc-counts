@@ -23,11 +23,16 @@ Claims it reads (narrow shapes on purpose; a wider shape blocks plain prose):
   test count   "FooTest (12)", "FooTest.php - 12 tests"; "2 new tests" and
                "2 failing tests" count part of a file and are skipped
   suite total  "781 tests", "Test Count: 1425" (never verified, see below)
-  percent      "85% code reduction", "(-85%)"
+  percent      "85% code reduction", "(-85%)". Each is checked against the
+               last `A → B` pair before it, or the first pair when none precedes.
+               A pair with another unit word ("12 → 3 methods") or inside a
+               version ("8.3 → 8.4") is skipped while a line pair remains
   byte size    "(30151 of 30208 B)": the first number is checked, the cap is not
 
 History vs current state. Three rules let true history pass:
-  1. A delta claim ("Added 133 tests", "+120 lines") is history.
+  1. A delta claim ("Added 133 tests", "+120 lines") is history. The verb must
+     sit in the claim's own clause. A table `|`, or a period before a space or
+     the line end, closes the clause on either side.
   2. In --since mode, a claim whose text also sits on a removed line of the same
      file is carried over, so a typo fix beside an old claim passes.
   3. A suite total on a line with an ISO date is a dated snapshot.
@@ -100,6 +105,10 @@ AFTER_VERB_RE = re.compile(
     r"\W*(?:(?:was|were|got|been|have been|has been)\s+)?(?:" + "|".join(HISTORY_VERBS) + r")\b",
     re.I,
 )
+# A history verb reaches a claim only inside one clause. A table pipe ends a
+# clause, and so does a period before a space or the line end. Markdown closers
+# may sit between the period and that space. `foo.php` and `v1.2` do not match.
+CLAUSE_BREAK_RE = re.compile(r"\||\.[`*\"']*(?!\S)")
 SUITE_GUARD_RE = re.compile(r"\w+Test\b")
 ESCAPE_MARK = "count-ok:"
 ESCAPE_HINT = "To keep a true historical figure, append `count-ok: <reason of 10+ chars>`."
@@ -281,12 +290,34 @@ def _carried(line: str, m: "re.Match[str]", removed_spans: Dict[str, int]) -> bo
     return False
 
 
+def _clause_around(line: str, start: int, end: int) -> Tuple[str, str]:
+    """The text before `start` and after `end`, cut at the nearest clause break."""
+    breaks = list(CLAUSE_BREAK_RE.finditer(line))
+    left = max((b.end() for b in breaks if b.end() <= start), default=0)
+    right = min((b.start() for b in breaks if b.start() >= end), default=len(line))
+    return line[left:start], line[end:right]
+
+
+PAIR_UNIT_RE = re.compile(r"\s*([A-Za-z]+)")
+
+
+def _is_line_pair(line: str, pair: "re.Match[str]") -> bool:
+    """False when the `A → B` pair counts something other than lines."""
+    if pair.start() > 0 and line[pair.start() - 1] == ".":
+        return False
+    if re.match(r"\.\d", line[pair.end():]):
+        return False
+    unit = PAIR_UNIT_RE.match(line, pair.end())
+    return unit is None or unit.group(1).lower() == "lines"
+
+
 def _is_history(line: str, m: "re.Match[str]", num_start: int) -> bool:
-    if HISTORY_RE.search(line[: m.start()]):
+    before, after = _clause_around(line, m.start(), m.end())
+    if HISTORY_RE.search(before):
         return True
     if num_start > 0 and line[num_start - 1] in "+-":
         return True
-    return bool(AFTER_VERB_RE.match(line[m.end():]))
+    return bool(AFTER_VERB_RE.match(after))
 
 
 def line_tokens(tree: Tree, line: str) -> List[Tuple[int, int, str]]:
@@ -387,16 +418,24 @@ def check_line(
             # percent only when it says "code reduction", the line gives an `A → B`
             # pair, or it says "lines". A file name alone does not make a perf
             # figure such as "(-12%)" a line-count claim.
-            if not (m.group("code") or PAIR_RE.search(line) or LINES_WORD_RE.search(line)):
+            pairs = list(PAIR_RE.finditer(line))
+            if not (m.group("code") or pairs or LINES_WORD_RE.search(line)):
                 continue
             checked += 1
-            pair = PAIR_RE.search(line)
-            if pair is None:
+            if not pairs:
                 add(
                     "reduction-percent-unbound", span, "n/a",
                     "Give the before and after counts as `A → B` on the same line, or drop the percent.",
                 )
                 continue
+            # Each percent reads the closest line pair that ends before it. A
+            # percent that comes before every line pair reads the first one. A
+            # pair counts as a line pair unless a unit word other than "lines"
+            # follows it ("12 → 3 methods") or it sits inside a version number
+            # ("8.3 → 8.4"). With no line pair, every pair counts.
+            line_pairs = [p for p in pairs if _is_line_pair(line, p)] or pairs
+            preceding = [p for p in line_pairs if p.end() <= m.start()]
+            pair = preceding[-1] if preceding else line_pairs[0]
             a, b = _to_int(pair.group("a")), _to_int(pair.group("b"))
             n = float(m.group("n") or m.group("m"))
             expected = round((a - b) / a * 100) if a else 0
@@ -816,6 +855,19 @@ def _cases() -> List[Tuple[str, str, str, List[str]]]:
         ("fenced_php_skipped_passes", _STRATEGIC, "```php\n// 462 → 69 lines\n```", []),
         ("percent_mismatch_fails", _STRATEGIC,
          _PS_INDEX + ": 462 → 73 lines (-90%)", ["reduction-percent-mismatch"]),
+        ("percent_second_pair_correct_passes", _STRATEGIC,
+         "`ibl5/modules/Trade/index.php`: 20 → 10 lines (-50%), then 8 → 2 (-75%)", []),
+        ("percent_second_pair_wrong_fails", _STRATEGIC,
+         "`ibl5/modules/Trade/index.php`: 20 → 10 lines (-50%), then 8 → 2 (-50%)",
+         ["reduction-percent-mismatch"]),
+        ("percent_skips_method_pair_passes", _STRATEGIC,
+         _PS_INDEX + ": 462 → 73 lines, 12 → 3 methods (-84%)", []),
+        ("percent_skips_version_pair_passes", _STRATEGIC,
+         _PS_INDEX + ": 462 → 73 lines after the PHP 8.3 → 8.4 move (-84%)", []),
+        ("percent_line_pair_wrong_fails", _STRATEGIC,
+         _PS_INDEX + ": 462 → 73 lines, 12 → 3 methods (-75%)", ["reduction-percent-mismatch"]),
+        ("percent_before_pairs_uses_first_passes", _STRATEGIC,
+         "Cut (-50%) in `ibl5/modules/Trade/index.php`: 20 → 10 lines, then 8 → 2", []),
         ("arrow_current_passes", _STRATEGIC, _PS_INDEX + ": 462 → 73 lines", []),
         ("leading_slash_path_passes", _STRATEGIC,
          f"**Tests**: `/{_PS_VALIDATOR}` (19 test cases)", []),
@@ -835,6 +887,20 @@ def _cases() -> List[Tuple[str, str, str, List[str]]]:
          "Query latency dropped (-12%) after the index change.", []),
         ("percent_lines_word_unbound_fails", _STRATEGIC,
          "The module lost a lot of lines (-40%).", ["reduction-percent-unbound"]),
+        ("history_before_period_fails", _STRATEGIC,
+         "Old parser removed. " + _FOO + ": 500 lines", ["line-count-stale"]),
+        ("history_before_bold_period_fails", _STRATEGIC,
+         "**Old parser removed.** " + _FOO + ": 500 lines", ["line-count-stale"]),
+        ("history_after_period_fails", _STRATEGIC,
+         _FOO + ": 500 lines. Removed the old parser.", ["line-count-stale"]),
+        ("history_before_table_pipe_fails", _STRATEGIC,
+         "| removed | " + _FOO + ": 500 lines |", ["line-count-stale"]),
+        ("history_after_table_pipe_fails", _STRATEGIC,
+         "| " + _FOO + ": 500 lines | removed |", ["line-count-stale"]),
+        ("history_same_sentence_passes", _STRATEGIC,
+         "Removed " + _FOO + ": 500 lines", []),
+        ("history_dot_inside_token_passes", _STRATEGIC,
+         "Removed v1.2 " + _FOO + ": 500 lines", []),
     ]
 
 

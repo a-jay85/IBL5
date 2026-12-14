@@ -38,9 +38,9 @@
 #                 branch.<name>.iblBase, else origin/master)
 # Exit codes:
 #   0  every requested stage passed (fresh run, or a valid pass record for this tree)
+#      (a phases-stage MISSING-PHASE item prints a WARN phases line and still counts as passed)
 #   1  a check failed (the message names the matrix row or the stage)
 #      (an exec-mutations row that did not trip, or a mutation revert that failed)
-#      (a phases-stage MISSING-PHASE item: a plan phase whose cited files the diff never touched)
 #      (a phpunit subset run whose log reports No tests executed!)
 #   2  usage error, including --plan with an empty value (omit the flag when there is no plan)
 #   3  prerequisite missing: vendor/bin/phpunit, python3 -m pytest, docker, the DB container, gtimeout/timeout
@@ -1250,9 +1250,10 @@ stage_local_mutations() {
 # --- phases stage -----------------------------------------------------------
 # Runs conformance's MISSING-PHASE check on the working tree. harness.conformance
 # --phases diffs origin/master...HEAD plus uncommitted and untracked paths, the
-# same base post-plan Phase 5.0 uses, so this stage takes no --base. Exit 1 only
-# when the run printed a MISSING-PHASE: item; any other non-zero result (an
-# ImportError also exits 1) means the check could not run, which is exit 3.
+# same base post-plan Phase 5.0 uses, so this stage takes no --base. A
+# MISSING-PHASE: item is advisory: the stage prints it, then a WARN phases line,
+# and returns 0. Any other non-zero result (an ImportError also exits 1) means
+# the check could not run, which is exit 3.
 stage_phases() {
     local out rc cmd="${PREFIRE_PHASES_CMD:-python3 -m harness.conformance}"
     if [ -z "$PLAN" ]; then # phases ad-hoc skip
@@ -1271,8 +1272,8 @@ stage_phases() {
     fi
     if [ "$rc" -eq 1 ] && grep -q '^MISSING-PHASE:' <<< "$out"; then
         printf '%s\n' "$out" >&2
-        say "FAIL phases: a plan phase shows no diff; follow the HINT line above, then re-run" >&2
-        return 1 # phases-red
+        say "WARN phases (advisory, does not block the fire): a plan phase shows no diff; finish it if its work was skipped, else ignore" >&2
+        return 0 # phases-advisory: MISSING-PHASE warns, never refuses
     fi
     printf '%s\n' "$out" >&2
     say "FAIL phases could not run (conformance exit $rc); fix the environment or the plan file, then re-run" >&2

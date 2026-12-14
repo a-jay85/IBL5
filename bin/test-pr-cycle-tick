@@ -289,6 +289,7 @@ UNSET="__UNSET__"
 E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
 E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
 E_ML=stub; E_MLSEL="$UNSET"
+E_TR="$UNSET"
 E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
 E_HOME="set"; E_STUB_RC=0
 E_PATCHID="$SCRATCH/patchid-identity"
@@ -314,6 +315,7 @@ reset() {
     E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
     E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
     E_ML=stub; E_MLSEL="$UNSET"
+    E_TR="$UNSET"
     rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch" "$SCRATCH/select-answer"
     E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
     E_HOME="set"; E_STUB_RC=0
@@ -488,6 +490,7 @@ run_tick() {
     _envv IBL5_USAGE_GATE_TEST_MODE "$E_USAGETEST"
     _envv PR_CYCLE_STOP_FILE "$E_STOP"
     _envv PR_CYCLE_WATCH_STATE_DIR "$E_STATE"
+    _envv PR_CYCLE_THREAD_RESCUE "$E_TR"
     case "$E_ML" in
         stub)  _envv PR_CYCLE_TICK_MERGE_LINE_CMD "$SCRATCH/merge-line-stub" ;;
         empty) _envv PR_CYCLE_TICK_MERGE_LINE_CMD "" ;;
@@ -3183,6 +3186,7 @@ if should_run "stuck-armed-open-thread"; then
 reset; begin_case; set_out_root
 set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads "$OPEN_THREAD_JSON"
+E_TR=0
 run_tick --dry-run
 out_has 'stuck PR 101: armed, stalled on 1 open review thread(s) (head aaa1111)' \
     || fail "stuck-armed-open-thread: no stuck line: $OUT"
@@ -3208,7 +3212,7 @@ set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads '{"errors":[{"message":"boom"}]}'
 run_tick --dry-run
 out_has 'stuck check PR 101: thread query failed' || fail "stuck-armed-thread-api-error: no notice: $OUT"
-! out_has 'stuck PR 101:' || fail "stuck-armed-thread-api-error: listed as stuck: $OUT"
+out_has 'stuck PR 101: armed, thread query failed' || fail "stuck-armed-thread-api-error: not listed for the owner: $OUT"
 [[ "$RC" == 0 ]] || fail "stuck-armed-thread-api-error: rc=$RC"
 end_case stuck-armed-thread-api-error
 fi
@@ -3218,6 +3222,7 @@ if should_run "stuck-armed-thread-dm-once"; then
 reset; begin_case; set_out_root
 set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads "$OPEN_THREAD_JSON"
+E_TR=0
 run_tick
 [[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: dm_count $(dm_count) after tick 1"
 grep -qF '#101' "$SCRATCH/dm.log" || fail "stuck-armed-thread-dm-once: DM does not name #101"
@@ -3228,16 +3233,91 @@ run_tick
 end_case stuck-armed-thread-dm-once
 fi
 
-# armed_green_open_thread: an armed PR with green checks and one open review thread.
+# armed_green_open_thread: an armed PR with green checks and one open review thread qualifies.
+tr_tick_setup() {
+    reset; begin_case; set_out_root
+    set_prs "$ARMED101"; set_checks aaa1111 green
+    set_threads "$OPEN_THREAD_JSON"
+}
 if should_run "armed_green_open_thread"; then
-reset; begin_case; set_out_root
-set_prs "$ARMED101"; set_checks aaa1111 green
-set_threads "$OPEN_THREAD_JSON"
+tr_tick_setup
 run_tick --dry-run
-out_has 'checks green (101)' || fail "armed_green_open_thread: not in the green summary: $OUT"
-! out_has 'PR 101 qualifies:' || fail "armed_green_open_thread: qualified: $OUT"
+out_has 'PR 101 qualifies: armed, green, 1 open review thread(s)' || fail "armed_green_open_thread: did not qualify: $OUT"
+grep -qF -- '--only 101' < <(grep -F 'would run:' <<< "$OUT") || fail "armed_green_open_thread: would-run line lacks 101: $OUT"
 [[ "$RC" == 0 ]] || fail "armed_green_open_thread: rc=$RC"
 end_case armed_green_open_thread
+fi
+
+# The earlier skips still win over the thread rescue.
+if should_run "armed_green_thread_skips"; then
+tr_tick_setup
+jq 'map(. + {labels:[{name:"needs-a-human"}]})' "$SCRATCH/prs.json" > "$SCRATCH/prs.tmp" && mv "$SCRATCH/prs.tmp" "$SCRATCH/prs.json"
+run_tick --dry-run
+out_has 'skip PR 101: needs-a-human' || fail "armed_green_thread_skips: no needs-a-human skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: needs-a-human PR qualified: $OUT"
+tr_tick_setup
+set_jobs 4242 com.ibl5.post-plan-fleet-101
+run_tick --dry-run
+out_has 'skip PR 101: post-plan in flight' || fail "armed_green_thread_skips: no in-flight skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: in-flight PR qualified: $OUT"
+tr_tick_setup
+set_checks aaa1111 pending
+run_tick --dry-run
+out_has 'skip PR 101: checks pending' || fail "armed_green_thread_skips: no pending skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: pending PR qualified: $OUT"
+end_case armed_green_thread_skips
+fi
+
+if should_run "thread_rescue_retry_cap"; then
+tr_tick_setup
+mkdir -p "$STATE_DIR/attempts"; echo aaa1111 > "$STATE_DIR/attempts/101"
+run_tick --dry-run
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_retry_cap: no retry-cap skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "thread_rescue_retry_cap: qualified past the cap: $OUT"
+out_has 'stuck PR 101: armed, stalled on 1 open review thread(s)' || fail "thread_rescue_retry_cap: held PR not listed: $OUT"
+end_case thread_rescue_retry_cap
+fi
+
+if should_run "unarmed_green_thread_stays_green"; then
+tr_tick_setup
+set_prs '101|branch-one|aaa1111|BLOCKED|false|master|false'
+run_tick --dry-run
+out_has 'checks green (101)' || fail "unarmed_green_thread_stays_green: not in the green summary: $OUT"
+out_has 'PR 101 qualifies:' && fail "unarmed_green_thread_stays_green: unarmed PR qualified: $OUT"
+end_case unarmed_green_thread_stays_green
+fi
+
+if should_run "thread_rescue_chain_cap"; then
+tr_tick_setup
+mkdir -p "$STATE_DIR/rescue-chain"; echo '2 aaa1111 none 0 - 0' > "$STATE_DIR/rescue-chain/101"
+run_tick
+out_has 'thread rescue chain cap (2 rescues; head aaa1111)' || fail "thread_rescue_chain_cap: no chain-cap skip: $OUT"
+[[ "$(launch_count)" == 0 ]] || fail "thread_rescue_chain_cap: launched past the cap: $OUT"
+end_case thread_rescue_chain_cap
+fi
+
+if should_run "thread_rescue_push_continues_chain"; then
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue"
+run_tick
+set_prs '101|branch-one|bbb2222|BLOCKED|false|master|true'; set_checks bbb2222 green
+run_tick
+[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_push_continues_chain: want 2 launches, got $(launch_count): $OUT"
+read -r _tr_n _tr_rest < "$STATE_DIR/rescue-chain/101"
+[[ "$_tr_n" -ge 1 ]] || fail "thread_rescue_push_continues_chain: chain count is '$_tr_n' after a recorded rescue"
+end_case thread_rescue_push_continues_chain
+fi
+
+if should_run "thread_rescue_records_attempt"; then
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue"
+run_tick
+run_tick
+out_has 'PR 101: thread rescue ran; attempt recorded (head aaa1111)' || fail "thread_rescue_records_attempt: no record line: $OUT"
+[[ "$(attempt 101)" == aaa1111000* ]] || fail "thread_rescue_records_attempt: attempts file holds '$(attempt 101)'"
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_records_attempt: no retry-cap skip: $OUT"
+[[ "$(launch_count)" == 1 ]] || fail "thread_rescue_records_attempt: relaunched: $(launch_count)"
+end_case thread_rescue_records_attempt
 fi
 
 # stuck-draft (negative): a draft PR is not stuck.

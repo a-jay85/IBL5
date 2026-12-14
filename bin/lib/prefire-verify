@@ -1148,6 +1148,18 @@ xm_cleanup() { # stop a running lib child, then restore any journalled mutation
     "$XM_LIB" recover --root "$ROOT" >/dev/null 2>&1
 }
 
+# True when every failing row in a mutation log could not run: UNDECIDED (timeout, budget
+# exhausted, check could not run) or BASELINE-FAILED with exit 126/127. Any other failing row
+# (HELD, NOT-APPLIED, REVERT-FAILED, PARSE-FAILED, BASELINE-FAILED with another exit) is a
+# verdict on the plan, so the caller keeps returning 1 (ADR-0347 addendum).
+xm_all_could_not_run() {
+    local log=$1 bad
+    local cnr='^(UNDECIDED row |BASELINE-FAILED row .* exited (126|127) before mutation$)'
+    grep -qE "$cnr" "$log" || return 1
+    bad=$(grep -E '^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED|PARSE-FAILED)' "$log" | grep -vE "$cnr" || true)
+    [ -z "$bad" ]
+}
+
 # xm_run_judged <label> <run-args...> — run bin/lib/plan-exec-mutations run with
 # the stage limits plus <run-args>, judge its log, and return 0 (every row
 # tripped), 1 (a row did not trip, or a revert failed) or 3 (a prerequisite
@@ -1198,6 +1210,10 @@ xm_run_judged() {
     fi
     if [ "$rc" -ne 0 ] || grep -qE '^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED) row ' "$log"; then
         grep -E '^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED) row ' "$log" >&2 || true
+        if xm_all_could_not_run "$log"; then
+            say "FAIL $label: COULD-NOT-RUN: every failing row is UNDECIDED or its check exited 126/127 on clean code; follow the NEXT-STEP line under each row. Never edit a row's check command or delete a row to get green" >&2
+            return 5
+        fi
         say "FAIL $label: a row did not trip (exit $rc); follow the NEXT-STEP line under each failing row. Never edit a row's check command or delete a row to get green" >&2
         return 1
     fi
@@ -1327,8 +1343,10 @@ case "$STAGE" in
     *)   STAGES="$STAGE" ;;
 esac
 
+COULD_NOT_RUN=""
 for s in $STAGES; do
     "stage_${s//-/_}"; rc=$?
+    if [ "$rc" -eq 5 ]; then COULD_NOT_RUN="$COULD_NOT_RUN $s"; continue; fi
     [ "$rc" -eq 0 ] || exit "$rc"
 done
 
@@ -1339,6 +1357,10 @@ if [ "$NEW_TREE" != "$TREE" ]; then
     say "FAIL the checks changed the working tree (${TREE:0:7} -> ${NEW_TREE:0:7}); commit or gitignore the generated files, then re-run" >&2
     git status --short | head -n 20 >&2
     exit 4
+fi
+if [ -n "$COULD_NOT_RUN" ]; then
+    say "COULD-NOT-RUN stage(s):$COULD_NOT_RUN. Every other stage passed; those stages wrote no pass record (exit 5)" >&2
+    exit 5
 fi
 say "all requested stages passed ($STAGES)"
 exit 0

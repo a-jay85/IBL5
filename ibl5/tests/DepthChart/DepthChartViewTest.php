@@ -833,4 +833,259 @@ class DepthChartViewTest extends TestCase
         );
         $this->assertStringNotContainsString('&amp;lt;', $output);
     }
+
+    private function capture(\Closure $render): string
+    {
+        ob_start();
+        try {
+            $render();
+        } finally {
+            $output = ob_get_clean();
+        }
+
+        return (string) $output;
+    }
+
+    private function viewWithImagesPath(): DepthChartView
+    {
+        $context = self::createStub(\League\LeagueContext::class);
+        $context->method('getConfig')->willReturn(['images_path' => 'img-fixture/']);
+
+        return new DepthChartView($context, new \DepthChart\DepthChartService());
+    }
+
+    public function testExactMarkupForTeamLogo(): void
+    {
+        $view = $this->viewWithImagesPath();
+
+        $html = $this->capture(static fn () => $view->renderTeamLogo(17));
+
+        self::assertSame(<<<'HTML'
+<div class="depth-chart-logo"><img src="./img-fixture/logo/17.jpg" alt="Team Logo"></div>
+HTML, $html);
+    }
+
+    public function testExactMarkupForEveryPublicRenderMethod(): void
+    {
+        $first = array_merge($this->buildTestPlayer(101, 'Alpha Guard', 'PG'), [
+            'injured' => 6, 'quality_score' => 7.5, 'dc_pg_depth' => 1, 'dc_sg_depth' => 2,
+            'dc_sf_depth' => 3, 'dc_pf_depth' => 4, 'dc_c_depth' => 5, 'dc_can_play_in_game' => 1,
+            'dc_minutes' => 31, 'stats_fgm' => 50, 'stats_3gm' => 7,
+        ]);
+        $second = array_merge($this->buildTestPlayer(202, 'Bravo Center', 'C'), [
+            'injured' => 9, 'quality_score' => 3.25, 'dc_pg_depth' => 5, 'dc_sg_depth' => 4,
+            'dc_sf_depth' => 2, 'dc_pf_depth' => 3, 'dc_c_depth' => 1, 'dc_can_play_in_game' => 0,
+            'dc_minutes' => 18, 'stats_ftm' => 11, 'stats_orb' => 2,
+        ]);
+        $slots = ['PG', 'SG', 'SF', 'PF', 'C'];
+        $options = [
+            ['id' => 41, 'label' => 'Opening Night', 'isActive' => true],
+            ['id' => 42, 'label' => 'Playoff Run', 'isActive' => false],
+        ];
+
+        $html = $this->capture(fn () => $this->view->renderPositionDepthOptions(3));
+        self::assertSame(<<<'HTML'
+<option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3" SELECTED>3rd</option><option value="4">4th</option><option value="5">ok</option>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderHelpSection());
+        self::assertSame(<<<'HTML'
+<details class="dc-help-section">
+<summary>How Depth Charts Work</summary>
+<div class="dc-help-section__content">
+<ol>
+<li>Each row in the table is one of your players.</li>
+<li>The five columns &ndash; <strong>PG SG SF PF C</strong> &ndash; are the five lineup slots you fill.</li>
+<li>For each slot, set the player&rsquo;s depth priority:</li>
+</ol>
+<table class="ibl-data-table dc-help-table">
+<thead><tr><th>Option</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><strong>1st</strong></td><td>Starter (highest lineup priority)</td></tr>
+<tr><td><strong>2nd</strong></td><td>First backup</td></tr>
+<tr><td><strong>3rd</strong></td><td>Second backup</td></tr>
+<tr><td><strong>4th</strong></td><td>Third backup</td></tr>
+<tr><td><strong>ok</strong></td><td>Emergency depth</td></tr>
+<tr><td><strong>No</strong></td><td>Not assigned to this position</td></tr>
+</tbody>
+</table>
+<p><strong>To set your lineup:</strong></p>
+<ol>
+<li>Set <strong>one</strong> player to <strong>1st</strong> for each position.</li>
+<li>Set <strong>2nd</strong> for players you want to sub in first.</li>
+<li>Set <strong>3rd</strong>/<strong>4th</strong> for deeper backups.</li>
+<li>A player can back up multiple positions (e.g. 2nd at PG and 3rd at SG).</li>
+<li>Set <strong>Min</strong> to control how long each player is on the floor.</li>
+<li>Starters usually want 30&ndash;40; bench players want lower numbers.</li>
+</ol>
+<p><strong>Projected Lineup:</strong><br></p>
+<p>If a name appears in <em>italic gray</em>, it means you didn&rsquo;t assign
+enough players to that slot, so the sim is falling back on a backup automatically.
+<br>Add a <strong>2nd</strong> or <strong>3rd</strong> to the player you actually want there.</p>
+<p><strong>Note:</strong> a starter (1st) only plays their <strong>one</strong> slot &ndash;
+starters are locked to that slot and removed from every other slot&rsquo;s
+ladder. If you want one backup to cover multiple slots, set <strong>2nd</strong> or
+<strong>3rd</strong> on them in several columns and leave <strong>1st</strong> off &mdash;
+then they&rsquo;ll appear as a backup in each slot&rsquo;s ladder.</p>
+<p>The sim fills slots in order <strong>PG &rarr; SG &rarr; SF &rarr; PF &rarr; C</strong>,
+so if two slots both have a viable <strong>1st</strong> pick that includes the same player,
+the earlier slot in that order claims them.</p>
+</div>
+</details>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderLineupPreview());
+        self::assertSame(<<<'HTML'
+<div id="dc-lineup-preview" class="dc-lineup-preview"></div>
+HTML, $html);
+
+        $raw = $this->capture(fn () => $this->view->renderFormHeader('Alpha Team', 4, $slots));
+        $html = (string) preg_replace('/name="_csrf_token" value="[^"]+"/', 'name="_csrf_token" value="CSRF"', $raw, -1, $count);
+        self::assertSame(1, $count);
+        self::assertSame(<<<'HTML'
+<form name="DepthChartEntry" method="post" action="modules.php?name=DepthChartEntry&amp;op=submit" class="depth-chart-form">
+            <input type="hidden" name="_csrf_token" value="CSRF">
+            <input type="hidden" name="Team_Name" value="Alpha Team">
+            <input type="hidden" name="loaded_dc_id" id="loaded_dc_id" value="0"><div class="text-center"><table class="depth-chart-table ibl-data-table" data-no-responsive>
+            <thead>
+                <tr>
+                    <th>Pos</th>
+                    <th>Player</th>
+                    <th>Active</th><th>PG</th><th>SG</th><th>SF</th><th>PF</th><th>C</th>              <th>Min</th>
+                </tr>
+            </thead>
+            <tbody>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderPlayerRow($first, 2));
+        self::assertSame(<<<'HTML'
+<tr data-pid="101" data-pos="PG" data-jsb-production="107" data-quality-score="7.5" data-photo-url="
+HTML . PlayerImageHelper::getImageUrl(101) . <<<'HTML'
+"><td>PG</td><td class="ibl-player-cell"><input type="hidden" name="pid2" value="101"><input type="hidden" name="Injury2" value="6"><input type="hidden" name="Name2" value="Alpha Guard"><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=101">
+HTML . PlayerImageHelper::renderThumbnail(101) . <<<'HTML'
+Alpha Guard</a></td><td class="dc-active-cell"><input type="hidden" name="canPlayInGame2" value="0"><input type="checkbox" name="canPlayInGame2" value="1" class="dc-active-cb" checked aria-label="Active status for Alpha Guard"></td><td><select name="pg2" aria-label="PG depth for Alpha Guard"><option value="0">No</option><option value="1" SELECTED>1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="sg2" aria-label="SG depth for Alpha Guard"><option value="0">No</option><option value="1">1st</option><option value="2" SELECTED>2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="sf2" aria-label="SF depth for Alpha Guard"><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3" SELECTED>3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="pf2" aria-label="PF depth for Alpha Guard"><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4" SELECTED>4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="c2" aria-label="C depth for Alpha Guard"><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5" SELECTED>ok</option></select><span class="dc-score-debug"></span></td><td class="dc-minutes-cell"><input type="number" name="min2" value="31" min="0" max="40" step="1" class="dc-minutes-input" aria-label="Minutes for Alpha Guard"></td></tr>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderFormFooter());
+        self::assertSame(<<<'HTML'
+</tbody>
+            <tfoot>
+                <tr>
+                    <td colspan="9" class="depth-chart-buttons">
+                        <input type="button" value="Reset" data-ibl-action="depth-chart-reset" class="depth-chart-reset-btn">
+                        <input type="submit" value="Submit Depth Chart" class="depth-chart-submit-btn">
+                    </td>
+                </tr>
+            </tfoot>
+        </table></div>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderSavedDepthChartDropdown($options, 'Live Lineup'));
+        self::assertSame(<<<'HTML'
+<div class="saved-dc-dropdown-container"><label for="saved-dc-select" class="saved-dc-label">Load Saved Depth Chart:</label><div class="saved-dc-select-wrapper"><select id="saved-dc-select" class="saved-dc-select"><option value="0">Live Lineup</option><option value="41">Opening Night</option><option value="42">Playoff Run</option></select><button type="button" id="saved-dc-rename-btn" class="saved-dc-rename-btn hidden" title="Rename selected depth chart">&#9998;</button></div><div id="saved-dc-loading" class="saved-dc-loading hidden">Loading...</div></div>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderMobileView([$first, $second], $slots));
+        self::assertSame(<<<'HTML'
+<div class="dc-mobile-cards" id="dc-mobile-cards" aria-hidden="true"><div class="dc-card" data-pid="101" data-pos="PG" data-jsb-production="107" data-quality-score="7.5"><div class="dc-card__header"><img class="dc-card__photo" src="
+HTML . PlayerImageHelper::getImageUrl(101) . <<<'HTML'
+" alt="" width="48" height="48" loading="lazy"><span class="ibl-chip ibl-chip--navy dc-card__pos-badge">PG</span><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=101" class="dc-card__name">Alpha Guard</a><input type="hidden" name="pid1" value="101" disabled><input type="hidden" name="Injury1" value="6" disabled><input type="hidden" name="Name1" value="Alpha Guard" disabled><input type="hidden" name="canPlayInGame1" value="0" disabled><input type="checkbox" name="canPlayInGame1" value="1" class="dc-card__active-cb" checked aria-label="Active status for Alpha Guard" disabled></div><div class="dc-card__body"><div class="dc-card__settings-grid"><div class="dc-card__field"><span class="dc-card__field-label">PG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PG depth for Alpha Guard"></button><span class="dc-card__stepper-value" aria-live="polite">1st</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PG depth for Alpha Guard"></button></div><select name="pg1" class="dc-card__field-select" aria-label="PG depth for Alpha Guard" disabled><option value="0">No</option><option value="1" SELECTED>1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SG depth for Alpha Guard"></button><span class="dc-card__stepper-value" aria-live="polite">2nd</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SG depth for Alpha Guard"></button></div><select name="sg1" class="dc-card__field-select" aria-label="SG depth for Alpha Guard" disabled><option value="0">No</option><option value="1">1st</option><option value="2" SELECTED>2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SF depth for Alpha Guard"></button><span class="dc-card__stepper-value" aria-live="polite">3rd</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SF depth for Alpha Guard"></button></div><select name="sf1" class="dc-card__field-select" aria-label="SF depth for Alpha Guard" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3" SELECTED>3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">PF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PF depth for Alpha Guard"></button><span class="dc-card__stepper-value" aria-live="polite">4th</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PF depth for Alpha Guard"></button></div><select name="pf1" class="dc-card__field-select" aria-label="PF depth for Alpha Guard" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4" SELECTED>4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">C</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous C depth for Alpha Guard"></button><span class="dc-card__stepper-value" aria-live="polite">ok</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next C depth for Alpha Guard"></button></div><select name="c1" class="dc-card__field-select" aria-label="C depth for Alpha Guard" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5" SELECTED>ok</option></select></div><div class="dc-card__field dc-card__field--min"><span class="dc-card__field-label">Min</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Increase Minutes for Alpha Guard"></button><input type="number" name="min1" value="31" min="0" max="40" step="1" class="dc-minutes-input dc-card__stepper-input" aria-label="Minutes for Alpha Guard" disabled><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Decrease Minutes for Alpha Guard"></button></div></div></div></div></div><div class="dc-card" data-pid="202" data-pos="C" data-jsb-production="13" data-quality-score="3.25"><div class="dc-card__header"><img class="dc-card__photo" src="
+HTML . PlayerImageHelper::getImageUrl(202) . <<<'HTML'
+" alt="" width="48" height="48" loading="lazy"><span class="ibl-chip ibl-chip--navy dc-card__pos-badge">C</span><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=202" class="dc-card__name">Bravo Center</a><input type="hidden" name="pid2" value="202" disabled><input type="hidden" name="Injury2" value="9" disabled><input type="hidden" name="Name2" value="Bravo Center" disabled><input type="hidden" name="canPlayInGame2" value="0" disabled><input type="checkbox" name="canPlayInGame2" value="1" class="dc-card__active-cb" aria-label="Active status for Bravo Center" disabled></div><div class="dc-card__body"><div class="dc-card__settings-grid"><div class="dc-card__field"><span class="dc-card__field-label">PG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PG depth for Bravo Center"></button><span class="dc-card__stepper-value" aria-live="polite">ok</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PG depth for Bravo Center"></button></div><select name="pg2" class="dc-card__field-select" aria-label="PG depth for Bravo Center" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5" SELECTED>ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SG depth for Bravo Center"></button><span class="dc-card__stepper-value" aria-live="polite">4th</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SG depth for Bravo Center"></button></div><select name="sg2" class="dc-card__field-select" aria-label="SG depth for Bravo Center" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4" SELECTED>4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SF depth for Bravo Center"></button><span class="dc-card__stepper-value" aria-live="polite">2nd</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SF depth for Bravo Center"></button></div><select name="sf2" class="dc-card__field-select" aria-label="SF depth for Bravo Center" disabled><option value="0">No</option><option value="1">1st</option><option value="2" SELECTED>2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">PF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PF depth for Bravo Center"></button><span class="dc-card__stepper-value" aria-live="polite">3rd</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PF depth for Bravo Center"></button></div><select name="pf2" class="dc-card__field-select" aria-label="PF depth for Bravo Center" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3" SELECTED>3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">C</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous C depth for Bravo Center"></button><span class="dc-card__stepper-value" aria-live="polite">1st</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next C depth for Bravo Center"></button></div><select name="c2" class="dc-card__field-select" aria-label="C depth for Bravo Center" disabled><option value="0">No</option><option value="1" SELECTED>1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field dc-card__field--min"><span class="dc-card__field-label">Min</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Increase Minutes for Bravo Center"></button><input type="number" name="min2" value="18" min="0" max="40" step="1" class="dc-minutes-input dc-card__stepper-input" aria-label="Minutes for Bravo Center" disabled><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Decrease Minutes for Bravo Center"></button></div></div></div></div></div><div class="dc-mobile-cards__footer">
+            <input type="button" value="Reset" data-ibl-action="depth-chart-reset" class="depth-chart-reset-btn">
+            <input type="submit" value="Submit Depth Chart" class="depth-chart-submit-btn">
+        </div></div></form>
+HTML, $html);
+    }
+
+    public function testExactMarkupForEmptyAndNullInputs(): void
+    {
+        $optionalKeys = array_flip([
+            'injured', 'quality_score', 'dc_pg_depth', 'dc_sg_depth', 'dc_sf_depth',
+            'dc_pf_depth', 'dc_c_depth', 'dc_can_play_in_game', 'dc_minutes',
+        ]);
+        $sparse = array_diff_key($this->buildTestPlayer(303, 'Sparse Wing', 'SF'), $optionalKeys);
+        $nulls = array_merge($this->buildTestPlayer(404, 'Null Forward', 'PF'), array_fill_keys(array_keys($optionalKeys), null));
+
+        $html = $this->capture(fn () => $this->view->renderSavedDepthChartDropdown([], 'Only Live'));
+        self::assertSame(<<<'HTML'
+<div class="saved-dc-dropdown-container"><label for="saved-dc-select" class="saved-dc-label">Load Saved Depth Chart:</label><div class="saved-dc-select-wrapper"><select id="saved-dc-select" class="saved-dc-select"><option value="0">Only Live</option></select><button type="button" id="saved-dc-rename-btn" class="saved-dc-rename-btn hidden" title="Rename selected depth chart">&#9998;</button></div><div id="saved-dc-loading" class="saved-dc-loading hidden">Loading...</div></div>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderMobileView([], []));
+        self::assertSame(<<<'HTML'
+<div class="dc-mobile-cards" id="dc-mobile-cards" aria-hidden="true"><div class="dc-mobile-cards__footer">
+            <input type="button" value="Reset" data-ibl-action="depth-chart-reset" class="depth-chart-reset-btn">
+            <input type="submit" value="Submit Depth Chart" class="depth-chart-submit-btn">
+        </div></div></form>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderPlayerRow($sparse, 3));
+        self::assertSame(<<<'HTML'
+<tr data-pid="303" data-pos="SF" data-jsb-production="0" data-quality-score="0" data-photo-url="
+HTML . PlayerImageHelper::getImageUrl(303) . <<<'HTML'
+"><td>SF</td><td class="ibl-player-cell"><input type="hidden" name="pid3" value="303"><input type="hidden" name="Injury3" value="0"><input type="hidden" name="Name3" value="Sparse Wing"><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=303">
+HTML . PlayerImageHelper::renderThumbnail(303) . <<<'HTML'
+Sparse Wing</a></td><td class="dc-active-cell"><input type="hidden" name="canPlayInGame3" value="0"><input type="checkbox" name="canPlayInGame3" value="1" class="dc-active-cb" aria-label="Active status for Sparse Wing"></td><td><select name="pg3" aria-label="PG depth for Sparse Wing"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="sg3" aria-label="SG depth for Sparse Wing"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="sf3" aria-label="SF depth for Sparse Wing"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="pf3" aria-label="PF depth for Sparse Wing"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="c3" aria-label="C depth for Sparse Wing"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td class="dc-minutes-cell"><input type="number" name="min3" value="0" min="0" max="40" step="1" class="dc-minutes-input" aria-label="Minutes for Sparse Wing"></td></tr>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderPlayerRow($nulls, 4));
+        self::assertSame(<<<'HTML'
+<tr data-pid="404" data-pos="PF" data-jsb-production="0" data-quality-score="0" data-photo-url="
+HTML . PlayerImageHelper::getImageUrl(404) . <<<'HTML'
+"><td>PF</td><td class="ibl-player-cell"><input type="hidden" name="pid4" value="404"><input type="hidden" name="Injury4" value="0"><input type="hidden" name="Name4" value="Null Forward"><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=404">
+HTML . PlayerImageHelper::renderThumbnail(404) . <<<'HTML'
+Null Forward</a></td><td class="dc-active-cell"><input type="hidden" name="canPlayInGame4" value="0"><input type="checkbox" name="canPlayInGame4" value="1" class="dc-active-cb" aria-label="Active status for Null Forward"></td><td><select name="pg4" aria-label="PG depth for Null Forward"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="sg4" aria-label="SG depth for Null Forward"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="sf4" aria-label="SF depth for Null Forward"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="pf4" aria-label="PF depth for Null Forward"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="c4" aria-label="C depth for Null Forward"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td class="dc-minutes-cell"><input type="number" name="min4" value="0" min="0" max="40" step="1" class="dc-minutes-input" aria-label="Minutes for Null Forward"></td></tr>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderMobileView([$sparse, $nulls], []));
+        self::assertSame(<<<'HTML'
+<div class="dc-mobile-cards" id="dc-mobile-cards" aria-hidden="true"><div class="dc-card" data-pid="303" data-pos="SF" data-jsb-production="0" data-quality-score="0"><div class="dc-card__header"><img class="dc-card__photo" src="
+HTML . PlayerImageHelper::getImageUrl(303) . <<<'HTML'
+" alt="" width="48" height="48" loading="lazy"><span class="ibl-chip ibl-chip--navy dc-card__pos-badge">SF</span><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=303" class="dc-card__name">Sparse Wing</a><input type="hidden" name="pid1" value="303" disabled><input type="hidden" name="Injury1" value="0" disabled><input type="hidden" name="Name1" value="Sparse Wing" disabled><input type="hidden" name="canPlayInGame1" value="0" disabled><input type="checkbox" name="canPlayInGame1" value="1" class="dc-card__active-cb" aria-label="Active status for Sparse Wing" disabled></div><div class="dc-card__body"><div class="dc-card__settings-grid"><div class="dc-card__field"><span class="dc-card__field-label">PG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PG depth for Sparse Wing"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PG depth for Sparse Wing"></button></div><select name="pg1" class="dc-card__field-select" aria-label="PG depth for Sparse Wing" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SG depth for Sparse Wing"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SG depth for Sparse Wing"></button></div><select name="sg1" class="dc-card__field-select" aria-label="SG depth for Sparse Wing" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SF depth for Sparse Wing"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SF depth for Sparse Wing"></button></div><select name="sf1" class="dc-card__field-select" aria-label="SF depth for Sparse Wing" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">PF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PF depth for Sparse Wing"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PF depth for Sparse Wing"></button></div><select name="pf1" class="dc-card__field-select" aria-label="PF depth for Sparse Wing" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">C</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous C depth for Sparse Wing"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next C depth for Sparse Wing"></button></div><select name="c1" class="dc-card__field-select" aria-label="C depth for Sparse Wing" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field dc-card__field--min"><span class="dc-card__field-label">Min</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Increase Minutes for Sparse Wing"></button><input type="number" name="min1" value="0" min="0" max="40" step="1" class="dc-minutes-input dc-card__stepper-input" aria-label="Minutes for Sparse Wing" disabled><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Decrease Minutes for Sparse Wing"></button></div></div></div></div></div><div class="dc-card" data-pid="404" data-pos="PF" data-jsb-production="0" data-quality-score="0"><div class="dc-card__header"><img class="dc-card__photo" src="
+HTML . PlayerImageHelper::getImageUrl(404) . <<<'HTML'
+" alt="" width="48" height="48" loading="lazy"><span class="ibl-chip ibl-chip--navy dc-card__pos-badge">PF</span><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=404" class="dc-card__name">Null Forward</a><input type="hidden" name="pid2" value="404" disabled><input type="hidden" name="Injury2" value="0" disabled><input type="hidden" name="Name2" value="Null Forward" disabled><input type="hidden" name="canPlayInGame2" value="0" disabled><input type="checkbox" name="canPlayInGame2" value="1" class="dc-card__active-cb" aria-label="Active status for Null Forward" disabled></div><div class="dc-card__body"><div class="dc-card__settings-grid"><div class="dc-card__field"><span class="dc-card__field-label">PG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PG depth for Null Forward"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PG depth for Null Forward"></button></div><select name="pg2" class="dc-card__field-select" aria-label="PG depth for Null Forward" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SG depth for Null Forward"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SG depth for Null Forward"></button></div><select name="sg2" class="dc-card__field-select" aria-label="SG depth for Null Forward" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SF depth for Null Forward"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SF depth for Null Forward"></button></div><select name="sf2" class="dc-card__field-select" aria-label="SF depth for Null Forward" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">PF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PF depth for Null Forward"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PF depth for Null Forward"></button></div><select name="pf2" class="dc-card__field-select" aria-label="PF depth for Null Forward" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">C</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous C depth for Null Forward"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next C depth for Null Forward"></button></div><select name="c2" class="dc-card__field-select" aria-label="C depth for Null Forward" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field dc-card__field--min"><span class="dc-card__field-label">Min</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Increase Minutes for Null Forward"></button><input type="number" name="min2" value="0" min="0" max="40" step="1" class="dc-minutes-input dc-card__stepper-input" aria-label="Minutes for Null Forward" disabled><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Decrease Minutes for Null Forward"></button></div></div></div></div></div><div class="dc-mobile-cards__footer">
+            <input type="button" value="Reset" data-ibl-action="depth-chart-reset" class="depth-chart-reset-btn">
+            <input type="submit" value="Submit Depth Chart" class="depth-chart-submit-btn">
+        </div></div></form>
+HTML, $html);
+    }
+
+    public function testExactMarkupForAlternateBranchValues(): void
+    {
+        $edge = array_merge($this->buildTestPlayer(505, 'Edge Guard', 'SG'), [
+            'injured' => 1, 'quality_score' => 1.5, 'dc_pg_depth' => -2, 'dc_sg_depth' => 9,
+            'dc_sf_depth' => null, 'dc_pf_depth' => 3, 'dc_c_depth' => 5, 'dc_can_play_in_game' => 0,
+            'dc_minutes' => 40,
+        ]);
+
+        $html = $this->capture(fn () => $this->view->renderPositionDepthOptions(0));
+        self::assertSame(<<<'HTML'
+<option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderPositionDepthOptions(5));
+        self::assertSame(<<<'HTML'
+<option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5" SELECTED>ok</option>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderPlayerRow($edge, 5));
+        self::assertSame(<<<'HTML'
+<tr data-pid="505" data-pos="SG" data-jsb-production="0" data-quality-score="1.5" data-photo-url="
+HTML . PlayerImageHelper::getImageUrl(505) . <<<'HTML'
+"><td>SG</td><td class="ibl-player-cell"><input type="hidden" name="pid5" value="505"><input type="hidden" name="Injury5" value="1"><input type="hidden" name="Name5" value="Edge Guard"><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=505">
+HTML . PlayerImageHelper::renderThumbnail(505) . <<<'HTML'
+Edge Guard</a></td><td class="dc-active-cell"><input type="hidden" name="canPlayInGame5" value="0"><input type="checkbox" name="canPlayInGame5" value="1" class="dc-active-cb" aria-label="Active status for Edge Guard"></td><td><select name="pg5" aria-label="PG depth for Edge Guard"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="sg5" aria-label="SG depth for Edge Guard"><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5" SELECTED>ok</option></select><span class="dc-score-debug"></span></td><td><select name="sf5" aria-label="SF depth for Edge Guard"><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="pf5" aria-label="PF depth for Edge Guard"><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3" SELECTED>3rd</option><option value="4">4th</option><option value="5">ok</option></select><span class="dc-score-debug"></span></td><td><select name="c5" aria-label="C depth for Edge Guard"><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5" SELECTED>ok</option></select><span class="dc-score-debug"></span></td><td class="dc-minutes-cell"><input type="number" name="min5" value="40" min="0" max="40" step="1" class="dc-minutes-input" aria-label="Minutes for Edge Guard"></td></tr>
+HTML, $html);
+
+        $html = $this->capture(fn () => $this->view->renderMobileView([$edge], []));
+        self::assertSame(<<<'HTML'
+<div class="dc-mobile-cards" id="dc-mobile-cards" aria-hidden="true"><div class="dc-card" data-pid="505" data-pos="SG" data-jsb-production="0" data-quality-score="1.5"><div class="dc-card__header"><img class="dc-card__photo" src="
+HTML . PlayerImageHelper::getImageUrl(505) . <<<'HTML'
+" alt="" width="48" height="48" loading="lazy"><span class="ibl-chip ibl-chip--navy dc-card__pos-badge">SG</span><a href="./modules.php?name=Player&amp;pa=showpage&amp;pid=505" class="dc-card__name">Edge Guard</a><input type="hidden" name="pid1" value="505" disabled><input type="hidden" name="Injury1" value="1" disabled><input type="hidden" name="Name1" value="Edge Guard" disabled><input type="hidden" name="canPlayInGame1" value="0" disabled><input type="checkbox" name="canPlayInGame1" value="1" class="dc-card__active-cb" aria-label="Active status for Edge Guard" disabled></div><div class="dc-card__body"><div class="dc-card__settings-grid"><div class="dc-card__field"><span class="dc-card__field-label">PG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PG depth for Edge Guard"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PG depth for Edge Guard"></button></div><select name="pg1" class="dc-card__field-select" aria-label="PG depth for Edge Guard" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SG</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SG depth for Edge Guard"></button><span class="dc-card__stepper-value" aria-live="polite">ok</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SG depth for Edge Guard"></button></div><select name="sg1" class="dc-card__field-select" aria-label="SG depth for Edge Guard" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5" SELECTED>ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">SF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous SF depth for Edge Guard"></button><span class="dc-card__stepper-value" aria-live="polite">No</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next SF depth for Edge Guard"></button></div><select name="sf1" class="dc-card__field-select" aria-label="SF depth for Edge Guard" disabled><option value="0" SELECTED>No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">PF</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous PF depth for Edge Guard"></button><span class="dc-card__stepper-value" aria-live="polite">3rd</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next PF depth for Edge Guard"></button></div><select name="pf1" class="dc-card__field-select" aria-label="PF depth for Edge Guard" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3" SELECTED>3rd</option><option value="4">4th</option><option value="5">ok</option></select></div><div class="dc-card__field"><span class="dc-card__field-label">C</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Previous C depth for Edge Guard"></button><span class="dc-card__stepper-value" aria-live="polite">ok</span><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Next C depth for Edge Guard"></button></div><select name="c1" class="dc-card__field-select" aria-label="C depth for Edge Guard" disabled><option value="0">No</option><option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="5" SELECTED>ok</option></select></div><div class="dc-card__field dc-card__field--min"><span class="dc-card__field-label">Min</span><div class="dc-card__stepper"><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--up" aria-label="Increase Minutes for Edge Guard"></button><input type="number" name="min1" value="40" min="0" max="40" step="1" class="dc-minutes-input dc-card__stepper-input" aria-label="Minutes for Edge Guard" disabled><button type="button" class="dc-card__stepper-arrow dc-card__stepper-arrow--down" aria-label="Decrease Minutes for Edge Guard"></button></div></div></div></div></div><div class="dc-mobile-cards__footer">
+            <input type="button" value="Reset" data-ibl-action="depth-chart-reset" class="depth-chart-reset-btn">
+            <input type="submit" value="Submit Depth Chart" class="depth-chart-submit-btn">
+        </div></div></form>
+HTML, $html);
+    }
 }

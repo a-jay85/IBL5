@@ -94,11 +94,14 @@ def mine_bugs(root: Path, *, ref: str, since: str, limit: int, out: TextIO) -> i
             total += len(removed) + len(added)
         if total == 0 or total > MAX_FIX_LINES:
             continue
-        groups: dict[tuple[str, str], set[int]] = {}
+        # One candidate per (introducer, fix) pair, holding every file the pair touched.
+        # Grouping per file and keeping the first group would drop the other files of a
+        # multi-file bug, and a doc-only first group would hide the real code lines.
+        groups: dict[str, dict[str, set[int]]] = {}
         for f in files:
             for sha, orig, orig_path in blame_records(root, f"{fix}^", f, removed_by_file[f]):
-                groups.setdefault((sha, orig_path), set()).add(orig)
-        for (sha, orig_path), origs in groups.items():
+                groups.setdefault(sha, {}).setdefault(orig_path, set()).add(orig)
+        for sha, by_path in groups.items():
             if emitted >= limit:
                 break
             if sha == fix or (sha, fix) in seen:
@@ -113,12 +116,19 @@ def mine_bugs(root: Path, *, ref: str, since: str, limit: int, out: TextIO) -> i
                 continue
             if diff_bytes > MAX_BUG_DIFF_BYTES:
                 continue
-            _, intro_added = diff_line_sets(root, sha, orig_path)
-            hit = origs & intro_added
-            if not hit:
+            expected: list[dict] = []
+            first_path = ""
+            for orig_path in sorted(by_path):
+                _, intro_added = diff_line_sets(root, sha, orig_path)
+                hit = by_path[orig_path] & intro_added
+                if not hit:
+                    continue
+                first_path = first_path or orig_path
+                expected += [{"path": orig_path, "start": a, "end": b} for a, b in _runs(hit)]
+            if not expected:
                 continue
             seen.add((sha, fix))
-            stem = re.sub(r"[^a-z0-9]+", "-", Path(orig_path).stem.lower()).strip("-") or "file"
+            stem = re.sub(r"[^a-z0-9]+", "-", Path(first_path).stem.lower()).strip("-") or "file"
             _emit({
                 "id": f"bug-pr{intro_pr}-{stem}",
                 "kind": "bug",
@@ -127,7 +137,7 @@ def mine_bugs(root: Path, *, ref: str, since: str, limit: int, out: TextIO) -> i
                 "commit": sha,
                 "fix_pr": fix_pr,
                 "fix_commit": fix,
-                "expected": [{"path": orig_path, "start": a, "end": b} for a, b in _runs(hit)],
+                "expected": expected,
                 "description": "",
                 "_gap_days": int((commit_time(root, fix) - commit_time(root, sha)) // 86400),
                 "_diff_bytes": diff_bytes,

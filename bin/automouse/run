@@ -2288,7 +2288,7 @@ run_between_plans_canary() {
     # errors, and GitHub drops its next cron run for hours, so its red sticks.
     # Only a completed non-passing run is ignored; a pending one still reads
     # "checks still running". Exact names. PR merge gating never sets it.
-    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap".
+    # bin/merge-master-to-prod sets it to "Aggregate check status,recheck,recap,reviewer-eval-grow".
     # "Aggregate check status" (the settle job of
     # .github/workflows/all-checks-settled.yml) is in BOTH lists. It summarizes
     # other check-runs and tests no code; its concurrency group cancels a
@@ -2314,8 +2314,8 @@ run_between_plans_canary() {
     # often in flight, and a pending run would return 4 and skip the smoke
     # check below. The promote callers ignore the same exact name. Exact
     # names: a red "recap-foo" still parks.
-    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap" \
-        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap" \
+    ci_out=$(IGNORE_PENDING_CHECKS="deploy,Promote master to production,Aggregate check status,recheck,recap,reviewer-eval-grow" \
+        IGNORE_FAILED_CHECKS="Keep the merge-line head current,Aggregate check status,recheck,recap,reviewer-eval-grow" \
         "$REPO/bin/check-master-ci-green" 2>&1) || ci_rc=$?
     CANARY_DETAIL="$ci_out"
     printf '%s\n' "$ci_out" >> "$LOG"

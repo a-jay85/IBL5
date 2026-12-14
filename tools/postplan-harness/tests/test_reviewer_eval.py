@@ -697,6 +697,25 @@ def test_mine_bugs_blame_mapping(tmp_path, capsys):
     assert re_.validate_schema(_vcorpus([c])) != []
 
 
+def test_mine_bugs_keeps_every_file_of_a_multi_file_bug(tmp_path, capsys):
+    repo = tmp_path / "multi"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    a, b = "ibl5/classes/Alpha.php", "ibl5/classes/Beta.php"
+    text = lambda tag: "\n".join(f"{tag}{n:03d}" for n in range(1, 21)) + "\n"  # noqa: E731
+    _commit(repo, "chore: base (#1)", NOW - 100 * DAY, {a: text("a"), b: text("b")})
+    intro = _commit(repo, "feat: add rule (#10)", NOW - 60 * DAY,
+                    {a: text("ia"), b: text("ib")})
+    fixed = lambda tag: text("i" + tag).replace(f"i{tag}003", f"fx{tag}003")  # noqa: E731
+    fix = _commit(repo, "fix: patch (#11)", NOW - 50 * DAY, {a: fixed("a"), b: fixed("b")})
+    cands = _mine_bugs_out(repo, capsys)
+    assert len(cands) == 1
+    c = cands[0]
+    assert (c["commit"], c["fix_commit"]) == (intro, fix)
+    assert c["expected"] == [{"path": a, "start": 3, "end": 3}, {"path": b, "start": 3, "end": 3}]
+    assert c["id"] == "bug-pr10-alpha"
+
+
 def test_mine_bugs_skips_chore_introducer(tmp_path, capsys):
     ok = _simple_repo(tmp_path, intro_subject="feat: add rule (#10)")
     assert len(_mine_bugs_out(ok["root"], capsys)) == 1

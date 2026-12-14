@@ -106,8 +106,10 @@ jobs:
           # `recap` (sim-recap.yml) is the same case: its 10-minute cron
           # lands on master HEAD, it tests no code, a transient prod SSH
           # timeout fails it, and it is not in the workflow_run list either.
-          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap
-          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap
+          # `reviewer-eval-grow` (reviewer-eval-grow.yml) is the same case: its
+          # Sunday cron and its push run land on master HEAD and test no code.
+          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow
+          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow
         shell: bash
         run: bin/promote-master-to-production "$PROMOTE_SHA" | tee -a "$GITHUB_OUTPUT"
 

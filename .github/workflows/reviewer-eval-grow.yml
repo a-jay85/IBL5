@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  grow:
+  reviewer-eval-grow:
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     steps:

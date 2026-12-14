@@ -97,7 +97,7 @@ from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, Run
                            UsageLedger)
 from harness.thread_ingestion import run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
-from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, ReplayGit, classify_local_gate_denial,
+from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, ReplayGit, classify_local_gate_denial,
                                     is_stale_base, is_stale_lease)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
@@ -1638,6 +1638,9 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
         return _push_with_adr_draft(git, log, phase, llm=llm, worktree=worktree,
                                     out_dir=out_dir, res=res, pr=pr)
     except HarnessError as e:
+        if e.kind == PLAN_ROWS_KIND:
+            log(f"{phase}: push refused, plan rows NOT-APPLIED; gatefix skipped")
+            raise
         if e.kind == "local-gate" and worktree and git.is_dirty():
             log(f"{phase}: gatefix skipped: dirty tree at push site")
             raise

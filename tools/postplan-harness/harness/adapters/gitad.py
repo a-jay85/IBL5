@@ -93,6 +93,19 @@ def conflict_marker_sweep(run_out, paths):
 # said "does not contain origin/master", the harness logged class=adr and gave up.
 _STALE_BASE_MARKER = "does not contain origin/master"
 
+# bin/pre-push-adr-hook's plan-row gate (backlog#2441) prints this as its first stderr
+# line when a push would turn an applying plan mutation row into NOT-APPLIED. The kind
+# never reaches the gatefix seat, which may not edit the plan.
+PLAN_ROWS_MARKER = "PLAN-ROWS-NOT-APPLIED:"
+PLAN_ROWS_KIND = "plan-rows"
+
+
+def _raise_if_plan_rows(out: str, cmd: str) -> None:
+    """Raise kind plan-rows when a failed push's full output carries the hook marker."""
+    if PLAN_ROWS_MARKER in out:
+        raise HarnessError(PLAN_ROWS_KIND, f"git push: {out[:600]}", cmd=cmd, output=out)
+
+
 _LOCAL_GATE_MARKERS = (
     "pre-push-adr-hook:",
     "pre-commit-adr-gate:",
@@ -2276,6 +2289,8 @@ class LiveGit:
             rc, out = self._run_out("push", f"--force-with-lease=refs/heads/{branch}:{lease}",
                                     remote, f"HEAD:refs/heads/{branch}")
             if rc != 0:
+                _raise_if_plan_rows(
+                    out, f"git push --force-with-lease=refs/heads/{branch}:{lease} {remote} HEAD:refs/heads/{branch}")
                 if any(m in out for m in _LOCAL_GATE_MARKERS):
                     raise HarnessError("local-gate", f"git push: {out[:600]}",
                                        cmd=f"git push --force-with-lease=refs/heads/{branch}:{lease} {remote} HEAD:refs/heads/{branch}",
@@ -2303,6 +2318,7 @@ class LiveGit:
         def _push_once() -> None:
             rc, out = self._run_out("push", remote, f"HEAD:refs/heads/{branch}")
             if rc != 0:
+                _raise_if_plan_rows(out, f"git push {remote} HEAD:refs/heads/{branch}")
                 if any(m in out for m in _LOCAL_GATE_MARKERS):
                     raise HarnessError("local-gate", f"git push: {out[:600]}",
                                        cmd=f"git push {remote} HEAD:refs/heads/{branch}", output=out)

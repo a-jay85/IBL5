@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-11
+last_verified: 2026-12-13
 ---
 
 # IBL5 Architecture Decision Records
@@ -58,7 +58,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0144](0144-baseline-drift-merge-base-gate.md) | Baseline drift gate compares against the merge-base | Accepted | `ibl5/bin/check-baseline-drift` fails when a PR's count exceeds `ceiling = min(snap, baseNeon + max(0, snap - baseSnap))`, so the gate only tightens versus ADR-0018. `--update` only raises the counts JSON, so shrink PRs leave it untouched, and only master's `update-baselines` job lowers it with `--sync`. The `phpstan` job fetches full history and passes `--base`. |
 | [0145](0145-mutation-pr-required-own-workflow.md) | `Infection PHP (per-PR diff)` required, in its own workflow | Accepted | The per-PR mutation job moves to `mutation-pr.yml` with no `labeled` type, no filters, and no job-level `if:`, so it reports on every PR; `bin/check-composite-contracts` M1-M4 pin that; protection gains the context by a manual append-only POST checked by `--protection-readback`. |
 | [0146](0146-discord-dev-webhook-notify.md) | Owner notices post to a #dev channel webhook with an opt-in ping | Accepted; owner ping superseded by ADR-0254 | `bin/discord-dm` and the notify-discord action post owner-bound notices to a private #dev webhook; `--ping` / `ping: true` @mentions the owner on failures that need action and on the merge digest; other recipients and `--raw --route` stay on the IBLbot DM; `bin/test-discord-dm` pins the 15 call sites and the ping set. |
-| [0147](0147-auto-mergeable-label.md) | Advisory `auto-mergeable` PR label | Accepted | `.github/workflows/auto-mergeable-label.yml` adds the label when auto-merge is armed and `hs_pr_cleared` passes, and removes it otherwise; it reuses `bin/lib/human-signoff-classifier.sh` so it cannot drift from the gate; no gate reads the label. |
+| [0147](0147-auto-mergeable-label.md) | Advisory `auto-mergeable` PR label | Accepted | `.github/workflows/auto-mergeable-label.yml` adds the label while GitHub auto-merge is armed and removes it when auto-merge is off (addendum 2026-12-13); no gate reads the label. |
 | [0151](0151-google-sheets-server-push.md) | Google Sheets export pushes from the server | Accepted | Five Google endpoints go through `ext-curl` behind `GoogleHttpClientInterface`; refresh tokens are `ext-sodium` encrypted under `GOOGLE_TOKEN_KEY`; refresh is queued and drained by the `googleSheetRefreshTick.php` cron worker, never inline in the sim pipeline. |
 | [0152](0152-pull-prod-db-dumps-offsite-to-mac.md) | Pull prod DB dumps offsite to the owner's Mac | Accepted | `bin/db-backups-pull` rsyncs the nightly dumps to `~/Backups/ibl5-db` daily without `--delete`. It keeps 30 dailies plus each month's first, and DMs when the newest dump is over 36 hours old. |
 | [0154](0154-sim-recap-github-actions-host.md) | Run the sim-recap pipeline on GitHub Actions | Accepted | `.github/workflows/sim-recap.yml` runs `bin/sim-recap-tick` on a runner, triggered by a prod `repository_dispatch` with an hourly schedule as fallback; prod access uses a forced-command key (`bin/sim-recap-ssh-gate`); ops alerts go through a Discord webhook; the Mac poller stays as a backup. |
@@ -154,6 +154,8 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0331](0331-engine-gremlins-mutation-gate.md) | Gremlins mutation gate for the Go engine measuring packages | Accepted | `bin/check-gremlins` fails any unlisted LIVED or NOT COVERED Gremlins mutant in engine validate, rng and calibrate, per PR in `mutation-pr.yml` and weekly in `mutation.yml`. |
 | [0337](0337-errors-auto-handler.md) | Hand #errors posts to a headless session | Accepted | launchd runs `bin/errors-watch`, which starts one full-power `claude -p` handler per problem behind a nonce data fence and a context-key allowlist; `usage-gate:` posts go to the owner with no session. |
 | [0339](0339-owner-request-auto-capture.md) | Capture the owner's request on a plan-blind fire | Accepted | `bin/post-plan-now` runs `bin/capture-intent --auto` when the branch has no plan; only turns the owner typed count, and the outcome bot judges a plan-blind PR against those words. |
+| [0342](0342-pipe-without-pipefail-gate.md) | Gate workflow pipelines ending in tail or head without pipefail | Accepted | `bin/check-pipe-without-pipefail` fails a workflow run block whose pipeline ends in `tail` or `head` with no pipefail in effect; `# pipefail-ok: <reason>` opts out. |
+| [0344](0344-octal-arithmetic-gate.md) | CI gate for octal bash arithmetic | Accepted | `bin/check-octal-arithmetic` fails a script that checks an outside value as digits and uses it in bash arithmetic without forcing base 10; fix with `V=$((10#$V))` or mark the line `# octal-ok: <reason>`. |
 
 ## When an ADR is Required
 

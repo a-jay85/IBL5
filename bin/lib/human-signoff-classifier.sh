@@ -460,15 +460,6 @@ hs_drop_hold() {
     return 1
 }
 
-# hs_automerge_label_stale <labels_csv> — 0 iff the comma list holds the exact
-# label auto-mergeable and the PR no longer meets the label half of the
-# auto-mergeable-label.yml rule (hs_pr_cleared "" <labels>). 1 otherwise.
-hs_automerge_label_stale() {
-    case ",${1:-}," in *,auto-mergeable,*) ;; *) return 1 ;; esac
-    if hs_pr_cleared "" "${1:-}"; then return 1; fi
-    return 0
-}
-
 # _hs_drop <reason> — set the drop verdict and emit the annotation that reds
 # the required check.
 # shellcheck disable=SC2034  # HS_VERDICT and HS_DROP_REASON are read by the sourcing caller
@@ -510,6 +501,7 @@ hs_fetch_trigger_event() {
   local json title i
   case "$run_id" in ''|*[!0-9]*) printf 'unknown\t\n'; return 1 ;; esac
   case "$tries" in ''|*[!0-9]*) printf 'unknown\t\n'; return 1 ;; esac
+  tries=$((10#$tries))
   for ((i = 1; i <= tries; i++)); do
     if json=$("$fetch_run" "$run_id"); then
       printf '%s' "$json" | jq -e --arg p "$HS_TRIGGER_PATH" --arg s "$sha" '.path == $p and .event == "pull_request" and .head_sha == $s' > /dev/null || { printf 'unknown\t\n'; return 1; }
@@ -581,3 +573,15 @@ hs_status_state() {
 }
 
 hs_pr_number_ok() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; }
+
+# hs_moved_head <recorded_head> <live_head> — rc 0 and prints <live_head> when
+# both are 40-char lowercase hex and differ: the PR head moved after this run
+# recorded its approval. rc 1 otherwise, so a failed or odd read never
+# dispatches (backlog#2250).
+hs_moved_head() {
+    local rec="${1:-}" live="${2:-}"
+    [ "${#rec}" -eq 40 ] && [ "${#live}" -eq 40 ] || return 1
+    case "$rec$live" in *[!0-9a-f]*) return 1 ;; esac
+    [ "$rec" != "$live" ] || return 1
+    printf '%s\n' "$live"
+}

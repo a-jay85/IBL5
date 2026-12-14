@@ -39,7 +39,8 @@
 #   --tick                  Required. Run one sweep over merged PRs.
 #   --dry-run               Log what would run; run nothing and write no state.
 #   --prs-json <file>       Test seam: read the merged-PR list from a file instead of gh.
-#   --step-timeout <secs>   Kill a step after this many seconds (default 900). Space form only.
+#   --step-timeout <secs>   Kill a step after this many seconds. Default 900, or 2100 for
+#                           agent-row. A passed value applies to every step. Space form only.
 #   -h, --help              Show this message.
 #
 # State (outside the repo): $HOME/.ibl5-post-merge-run/
@@ -70,6 +71,8 @@ TICK=0
 DRY_RUN=0
 PRS_JSON=""
 STEP_TIMEOUT=900
+STEP_TIMEOUT_SET=0                   # 1 once --step-timeout is passed; that value then applies to every step
+AGENT_ROW_STEP_TIMEOUT=2100          # agent-row outer cap: above its 1800s session default, with room for its gh calls and box tick
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -80,7 +83,7 @@ while [ $# -gt 0 ]; do
             PRS_JSON="$2"; shift 2 ;;
         --step-timeout)
             [ $# -ge 2 ] || { echo "post-merge-run: --step-timeout needs seconds" >&2; exit 2; }
-            STEP_TIMEOUT="$2"; shift 2 ;;
+            STEP_TIMEOUT="$2"; STEP_TIMEOUT_SET=1; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "post-merge-run: unknown option: $1 (try --help)" >&2; exit 2 ;;
     esac
@@ -101,7 +104,8 @@ if [ ! -f "$STATE/since" ]; then   # first run: earlier merges are never back-fi
 fi
 SINCE="$(cat "$STATE/since")"; pmr_is_count "$SINCE" || { log "corrupt $STATE/since"; exit 1; }
 
-# take_lock: mkdir makes room, claim_file owns it. A lock whose pid is dead is reaped.
+# take_lock: mkdir makes room, claim_file owns it. A lock whose pid is dead is reaped, and so
+# is one with no pid once it is older than the claim grace.
 take_lock() {
     mkdir -p "$STATE" "$STATE/done" "$STATE/held" "$STATE/logs" "$STATE/pending-dm" || { log "cannot create state dirs under $STATE"; exit 1; }
     if mkdir "$STATE/lock" 2>/dev/null && claim_file "$STATE/lock/pid" printf '%s\n' "$$"; then
@@ -112,7 +116,11 @@ take_lock() {
     if pmr_is_count "$_p" && kill -0 "$_p" 2>/dev/null; then
         log "another run holds the lock (pid $_p); exiting"; return 1
     fi
-    _lock_stale() { local _q; _q="$(cat "$1/pid" 2>/dev/null || true)"; ! { pmr_is_count "$_q" && kill -0 "$_q" 2>/dev/null; }; }
+    _lock_stale() {
+        local _q; _q="$(cat "$1/pid" 2>/dev/null || true)"
+        if [ -z "$_q" ]; then ! claim_dir_fresh "$1"; return; fi
+        ! { pmr_is_count "$_q" && kill -0 "$_q" 2>/dev/null; }
+    }
     claim_reclaim "$STATE/lock" pid _lock_stale printf '%s\n' "$$" || { log "could not take the lock; exiting"; return 1; }
 }
 if [ "$DRY_RUN" -eq 0 ]; then take_lock || exit 0; fi   # mkdir + claim_file, reaps a dead pid
@@ -147,7 +155,9 @@ run_step() {       # <path> <pr> <log> <row> -> ok | timeout | exit-<rc>
     # A step that traps TERM would outlive the limit, so after a 5s grace the watchdog sends KILL to the group.
     # The watchdog writes a marker before TERM, so only a real timeout reports "timeout"; a step that dies from its own signal reports exit-<rc>.
     local mark="$TMP/timedout.$2"; rm -f "$mark"
-    ( pid="-$pid"; sleep "$STEP_TIMEOUT"; : > "$mark"; kill -TERM "$pid" 2>/dev/null; sleep 5; kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+    local limit="$STEP_TIMEOUT"
+    if [ "$STEP_TIMEOUT_SET" -eq 0 ] && [ "${1##*/}" = agent-row ]; then limit="$AGENT_ROW_STEP_TIMEOUT"; fi
+    ( pid="-$pid"; sleep "$limit"; : > "$mark"; kill -TERM "$pid" 2>/dev/null; sleep 5; kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
     wd=$!; wait "$pid"; rc=$?
     # Stop the watchdog before its sleep: killing the sleep first lets the watchdog run on to write the marker and send TERM.
     # Read the sleep's pid first, since it is orphaned (ppid 1) once the watchdog dies.

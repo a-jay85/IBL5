@@ -1,5 +1,11 @@
 <?php
 
+/**
+ * WARNING: JSB training camp already does this step (bird+1). Running this
+ * script before or after camp counts it twice. The offseason export never
+ * calls this script. See ibl5/docs/JSB_EXPORT_RUNBOOK.md.
+ */
+
 // ── CLI-only guard (security constraint 4) — must stay the FIRST executable
 //    statement: a web hit must be refused before any resource is touched.
 //    Paired with a <Files> deny in ibl5/scripts/.htaccess (defense in depth).

@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness import armable
+from md_window import _manual_section
 from harness.body_numbers import _protected_spans
 from harness.classify import (AFTER_MERGE_END, MANUAL_TESTING_SENTINEL,
                               REVIEWER_VERIFICATION_BEGIN, REVIEWER_VERIFICATION_END,
@@ -94,7 +95,7 @@ def test_body_numbers_protects_after_merge_span():
 def test_all_tagged_body_is_cleared():
     body = upsert_after_merge(_body(MANUAL_TESTING_SENTINEL), BLOCK)
     assert armable.manual_testing_clearance(body) == "CLEARED"
-    section = armable._manual_section(body)
+    section = _manual_section(body)
     assert section is not None
     assert TAGGED_TEXT not in "\n".join(section)
 

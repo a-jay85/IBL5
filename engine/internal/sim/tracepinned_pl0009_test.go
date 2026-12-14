@@ -24,17 +24,6 @@ type pl0009Out struct {
 	Type int `json:"type"`
 }
 
-// pl0009PickCount, pl0009Foul3Count and pl0009Foul3BlockedCount are the
-// numbers of pick records, foul3_roll records, and foul3_roll records with a
-// nonzero block flag low byte in pl-0009.jsonl, counted on the committed
-// capture (re-recorded at 6f3ef316d). Update them when the capture is
-// re-recorded.
-const (
-	pl0009PickCount         = 1841
-	pl0009Foul3Count        = 179
-	pl0009Foul3BlockedCount = 6
-)
-
 func decodePl0009In(t *testing.T, i int, raw json.RawMessage) pl0009In {
 	t.Helper()
 	var in pl0009In
@@ -59,6 +48,21 @@ func TestTracePinnedPl0009Pick(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0009.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
+	}
+	// Count the pick and foul3_roll records first, so the walk below must
+	// assert every one of them.
+	wantPicks, wantFoul3 := 0, 0
+	for i, rec := range c.Records {
+		requireKeys(t, i, "in", rec.In, "site", "rand")
+		switch decodePl0009In(t, i, rec.In).Site {
+		case "pick":
+			wantPicks++
+		case "foul3_roll":
+			wantFoul3++
+		}
+	}
+	if wantPicks == 0 || wantFoul3 == 0 {
+		t.Fatalf("capture holds %d pick and %d foul3_roll records; want some of each", wantPicks, wantFoul3)
 	}
 	picks, foul3, foul3Blocked := 0, 0, 0
 	for i := 0; i < len(c.Records); i++ {
@@ -141,10 +145,14 @@ func TestTracePinnedPl0009Pick(t *testing.T) {
 		picks++
 		i++ // the pick record is consumed with its repick
 	}
-	if picks != pl0009PickCount {
-		t.Fatalf("asserted %d pick records, want %d", picks, pl0009PickCount)
+	if picks != wantPicks {
+		t.Fatalf("asserted %d pick records, capture holds %d", picks, wantPicks)
 	}
-	if foul3 != pl0009Foul3Count || foul3Blocked != pl0009Foul3BlockedCount {
-		t.Fatalf("asserted %d foul3_roll records (%d blocked), want %d (%d blocked)", foul3, foul3Blocked, pl0009Foul3Count, pl0009Foul3BlockedCount)
+	if foul3 != wantFoul3 {
+		t.Fatalf("asserted %d foul3_roll records, capture holds %d", foul3, wantFoul3)
 	}
+	if foul3Blocked == 0 {
+		t.Fatal("no foul3_roll record has its block flag set; the blocked case went unchecked")
+	}
+	t.Logf("asserted %d pick and %d foul3_roll records (%d blocked)", picks, foul3, foul3Blocked)
 }

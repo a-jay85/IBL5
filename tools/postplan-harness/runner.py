@@ -2230,7 +2230,7 @@ def _plan_guard_hold_now(gh, pr, log) -> None:
     arm the PR while ci-fix is still pushing and watching CI."""
     held = plan_guard.arm_blockers(gh)
     if held:
-        _decline_arm(gh, pr, log, "; ".join(held))
+        _decline_arm_relayed(gh, pr, log, "; ".join(held))
 
 
 def _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw) -> None:
@@ -3205,6 +3205,41 @@ def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
     return False
 
 
+def _append_sticky_hold(gh, pr, log, reason: str) -> None:
+    """Add one `Auto-merge held:` line to a sticky an earlier decline already marked held.
+
+    `_mark_sticky_held` returns early on a held sticky, so a later hold the /pr-review
+    settle process cannot re-check (a ci-fix plan-guard hold) would otherwise be lost.
+    Only ever adds a hold. No-op without the held marker or with an identical line.
+    Never raises.
+    """
+    try:
+        body = (gh.pr_arm_sticky_body(pr) or "").replace("\r\n", "\n")
+        lines = body.splitlines()
+        new = f"Auto-merge held: {reason}"
+        if new in lines:
+            return
+        marks = [i for i, ln in enumerate(lines) if ln.strip() == fidelity.ARM_HELD_MARKER]
+        if not marks:
+            return
+        at = marks[-1] + 1
+        while at < len(lines) and lines[at].startswith("Auto-merge held"):
+            at += 1
+        lines[at:at] = [new]
+        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky hold append FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _decline_arm_relayed(gh, pr, log, reason: str, *, important: int = 0,
+                         degraded: bool = False) -> bool:
+    """`_decline_arm`, then relay the reason onto an already-held sticky, for a decline
+    the /pr-review settle process cannot re-check live. Never raises."""
+    _decline_arm(gh, pr, log, reason, important=important, degraded=degraded)
+    _append_sticky_hold(gh, pr, log, reason)
+    return False
+
+
 def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
                  slim: dict | None = None, out: dict | None = None) -> bool:
     """Arm the PR only when the slim reviewer does not hold it, the review verdict
@@ -3221,19 +3256,22 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     """
     if not pr:
         return True
+    # The settle process re-checks every hold live, so its declines add no sticky line.
+    decline = _decline_arm if source == "review-done" else _decline_arm_relayed
     blocked = plan_guard.arm_blockers(gh)
     if blocked:
-        return _decline_arm(gh, pr, log, "; ".join(blocked))
+        return _decline_arm_relayed(gh, pr, log, "; ".join(blocked))
     if slim is None:
         held = _slim_hold(gh, pr, None, log)
         slim = {"held": held, "important": 0, "degraded": False,
                 "why": "slim hold line on the last sticky" if held else ""}
     if slim["held"]:
-        return _decline_arm(gh, pr, log, slim["why"], important=slim["important"],
-                            degraded=slim["degraded"])
+        return decline(gh, pr, log, slim["why"], important=slim["important"],
+                       degraded=slim["degraded"])
     if not fidelity.verdict_allows_arm(verdict):
-        return _decline_arm(gh, pr, log, f"review verdict {verdict or 'none'} "
-                                         f"({source}) does not allow arming")
+        why = f"review verdict {verdict or 'none'} ({source}) does not allow arming"
+        # A None verdict comes from the held sticky itself; relaying it would pin that hold.
+        return (decline if verdict is not None else _decline_arm)(gh, pr, log, why)
     rd = review_done.gate_state(gh, pr, log)
     if out is not None:
         out["review_done"] = rd

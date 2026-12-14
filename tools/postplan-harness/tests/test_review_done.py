@@ -929,3 +929,52 @@ def test_deciding_marker_picks_newest_match():
     assert review_done.deciding_marker(T1, [unanch, clean]) is clean
     assert review_done.marker_verdict(T1, [unanch, clean])["state"] == "pass"
     assert review_done.deciding_marker(T1, [_m(tree=T2)]) is None
+
+
+def test_append_sticky_hold_adds_line_to_held_sticky(tmp_path):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
+    logs: list[str] = []
+    runner._append_sticky_hold(gh, 7, logs.append, "ci-fix plan guard")
+    assert len(gh.sticky_writes) == 1, logs
+    lines = gh.sticky_writes[0].splitlines()
+    at = lines.index(f"Auto-merge held: {UNANCH1}")
+    assert lines[at + 1] == "Auto-merge held: ci-fix plan guard"
+
+
+def test_append_sticky_hold_skips_duplicate_line(tmp_path):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
+    logs: list[str] = []
+    runner._append_sticky_hold(gh, 7, logs.append, "ci-fix plan guard")
+    runner._append_sticky_hold(gh, 7, logs.append, "ci-fix plan guard")
+    gh._sticky = _held_sticky()
+    runner._append_sticky_hold(gh, 7, logs.append, "ci-fix plan guard")
+    assert len(gh.sticky_writes) == 1, logs
+
+
+def test_settle_plan_guard_hold_after_unanchored_hold_refuses(tmp_path, monkeypatch, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
+    logs: list[str] = []
+    monkeypatch.setattr(runner.plan_guard, "arm_blockers", lambda gh: ("ci-fix plan guard",))
+    runner._plan_guard_hold_now(gh, 7, logs.append)
+    monkeypatch.setattr(runner.plan_guard, "arm_blockers", lambda gh: ())
+    gh._comments.append(_comment(T1, imp=0, unanch=0))
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    assert "pr_merge_auto" not in _acts(gh)
+
+
+def test_none_verdict_decline_does_not_relay(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1), comments=[_comment(T1)])
+    logs: list[str] = []
+    ok = runner._arm_open_pr(gh, 7, logs.append, verdict=None, source="last sticky",
+                             slim=SLIM_CLEAR)
+    assert ok is False
+    assert gh.sticky_writes == []
+
+
+def test_settle_slim_decline_does_not_relay(tmp_path, monkeypatch, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1), comments=[_comment(T1)])
+    monkeypatch.setattr(runner, "_slim_hold", lambda *a, **k: True)
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    assert gh.sticky_writes == []

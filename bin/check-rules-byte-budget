@@ -264,7 +264,11 @@ if [ -n "${GITHUB_ACTIONS:-}" ] && [ "$(git rev-parse --is-shallow-repository 2>
 elif ! git rev-parse --verify --quiet "origin/$_BASE_BRANCH" >/dev/null 2>&1; then
   git fetch origin "$_BASE_BRANCH" 2>/dev/null || true
 fi
-_CHANGED_RULES="$(git diff --name-only "origin/$_BASE_BRANCH" -- .claude/rules/ 2>/dev/null || true)"
+# Narrow to the merge-base so master's newer rules are not read as this branch's.
+# A shallow CI checkout has no merge-base; it falls back to the tip fetched above.
+_DIFF_BASE="$(git merge-base "origin/$_BASE_BRANCH" HEAD 2>/dev/null || true)"
+[ -n "$_DIFF_BASE" ] || _DIFF_BASE="origin/$_BASE_BRANCH"
+_CHANGED_RULES="$(git diff --name-only "$_DIFF_BASE" -- .claude/rules/ 2>/dev/null || true)" # git-names-ok: rule file names never hold spaces or non-ASCII
 
 glob_fail=0
 for f in "$RULES_DIR"/*.md; do

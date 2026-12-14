@@ -73,7 +73,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 \
     esac
     : > "$merge_exclude"
     git diff --cached --name-only --diff-filter=AM | while IFS= read -r p; do
-        if git diff --cached --quiet origin/master -- "$p"; then
+        if git diff --cached --quiet origin/master -- "$p"; then  # two-dot-ok: compares one staged path with master's current copy
             printf '%s\n' "$p" >> "$merge_exclude"
         fi
     done

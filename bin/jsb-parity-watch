@@ -896,7 +896,7 @@ pr_content_same() {
         why="git merge-tree failed or conflicted"
     fi
     tree="${tree%%$'\n'*}"
-    if [ -z "$why" ] && ! changed=$(set -o pipefail; git -C "$repo" diff --no-renames --name-only -z origin/master "$tree" 2>/dev/null </dev/null | tr '\0' '\n'); then
+    if [ -z "$why" ] && ! changed=$(set -o pipefail; git -C "$repo" diff --no-renames --name-only -z origin/master "$tree" 2>/dev/null </dev/null | tr '\0' '\n'); then  # two-dot-ok: $tree is merge-tree of origin/master and the PR head, so this lists only the PR change
         why="git diff against the merged tree failed"
     fi
     if [ -n "$why" ]; then  # content check failed: keep the hold

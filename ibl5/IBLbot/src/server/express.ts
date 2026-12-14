@@ -3,17 +3,10 @@ import type { Server } from 'http';
 import { MessageFlags, type Client } from 'discord.js';
 import { config } from '../config.js';
 import { handleTradeDM } from './trade-dm.js';
-import { handlePlanReviewDM, handleListDecisions, handleAckDecisions } from './plan-review-dm.js';
 
-/**
- * `dir` is the decision-store test seam (see `decision-store.ts`); production
- * omits it and the store falls back to `DECISIONS_DIR`. The `http.Server` is
- * returned so an integration spec can close the listener — `src/index.ts`
- * ignores it.
- */
+/** The http.Server is returned so an integration spec can close the listener; src/index.ts ignores it. */
 export function startExpressServer(
     client: Client,
-    dir?: string,
     getSweeper?: () => { kick(): Promise<void> } | undefined,
 ): Server {
     const app = express();
@@ -22,7 +15,7 @@ export function startExpressServer(
     app.post('/discordDM', (req, res) => {
         // `suppressEmbeds` is declared by the caller (e.g. the notify-discord action)
         // to suppress Discord's auto link-preview cards in owner DMs. GM-bound rich-embed
-        // DMs routed through /discordTradeDM and /discordPlanReviewDM are never affected.
+        // DMs routed through /discordTradeDM are never affected.
         const { receivingUserDiscordID, message, suppressEmbeds } = req.body?.content ?? {};
 
         if (!receivingUserDiscordID || !message) {
@@ -46,9 +39,6 @@ export function startExpressServer(
     });
 
     app.post('/discordTradeDM', handleTradeDM(client));
-    app.post('/discordPlanReviewDM', handlePlanReviewDM(client));
-    app.get('/planDecisions', handleListDecisions(dir));
-    app.post('/planDecisions/ack', handleAckDecisions(client, dir));
 
     // Localhost poke from the prod-side simRecapQueue notify. Unauthenticated by design:
     // it reads nothing from the request, and its only effect is an early publisher sweep.

@@ -220,6 +220,23 @@ def test_thread_rescue_push_failure_marks_held(tmp_path, stubs, monkeypatch):
     assert "pr_resolve_thread" not in gh.names()
 
 
+@pytest.mark.parametrize("kind", ["local-gate", "remote-head-diverged", "push-retry-cap"])
+def test_thread_rescue_other_push_error_marks_held(tmp_path, stubs, monkeypatch, kind):
+    """Past the disarm, a push error other than push-failed must not read as a pushed fix:
+    the local commit moves HEAD, so a swallowed error would start review on an unpushed head."""
+    def fail(git, log, phase, *, gh=None, **kw):
+        raise runner.HarnessError(kind, "denied")
+
+    monkeypatch.setattr(runner, "_push_with_gate_fix", fail)
+    gh = Gh(str(tmp_path))
+    r = _rescue(tmp_path, gh)
+    assert r.res.thread_rescue["outcome"] == "push-failed"
+    assert r.res.thread_rescue["pushed_head"] is None
+    assert gh.armed is False
+    assert any("arm: HELD" in line for line in r.lines)
+    assert stubs.popen == [] and stubs.outcome == []
+
+
 def test_thread_rescue_no_important_threads_noop(tmp_path, stubs, monkeypatch):
     monkeypatch.setattr(runner.subprocess, "run",
                         lambda *a, **k: subprocess.CompletedProcess(a, 0, b"", b""))

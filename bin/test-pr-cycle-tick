@@ -3245,6 +3245,7 @@ tr_tick_setup
 run_tick --dry-run
 out_has 'PR 101 qualifies: armed, green, 1 open review thread(s)' || fail "armed_green_open_thread: did not qualify: $OUT"
 grep -qF -- '--only 101' < <(grep -F 'would run:' <<< "$OUT") || fail "armed_green_open_thread: would-run line lacks 101: $OUT"
+out_has 'stuck PR 101' && fail "armed_green_open_thread: a PR the tick rescues is also listed stuck: $OUT"
 [[ "$RC" == 0 ]] || fail "armed_green_open_thread: rc=$RC"
 end_case armed_green_open_thread
 fi

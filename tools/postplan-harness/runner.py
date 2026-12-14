@@ -1426,15 +1426,27 @@ def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out
     Swallows everything except gate-path-edit (a local commit touched a gate-owning
     path; shipping it later would bypass the gate), push-failed (the tree and origin
     disagree; nothing downstream can reason about the head) and remote-unreachable
-    (GitHub is down; the run must reach exit 76)."""
+    (GitHub is down; the run must reach exit 76). With `before_push` (the thread rescue)
+    any other push error also becomes push-failed: auto-merge is already off and the local
+    fix commit is not on the remote, so a swallowed error would read as a pushed fix."""
     t0 = time.monotonic()
 
     def _push():
         if before_push is not None and not before_push():
             raise HarnessError("push-failed", "disarm before a thread-rescue push not confirmed")
-        return _push_with_gate_fix(git, log, "phase4.5", llm=llm, worktree=worktree,
-                                   out_dir=out_dir, res=res, gh=gh,
-                                   pr=(pr if isinstance(git, LiveGit) else None))
+        try:
+            return _push_with_gate_fix(git, log, "phase4.5", llm=llm, worktree=worktree,
+                                       out_dir=out_dir, res=res, gh=gh,
+                                       pr=(pr if isinstance(git, LiveGit) else None))
+        except HarnessError as e:
+            if before_push is None or e.kind in ("push-failed", "remote-unreachable"):
+                raise
+            raise HarnessError("push-failed", f"thread-rescue push {e.kind}: {e.detail}") from e
+        except Exception as e:
+            if before_push is None:
+                raise
+            # auto-merge is already off; never let this read as a pushed fix
+            raise HarnessError("push-failed", f"thread-rescue push {e!r}") from e
 
     try:
         out = run_thread_ingestion(

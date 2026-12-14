@@ -882,6 +882,7 @@ done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not) | select(.autoMe
 # pr-cycle runs. A failed thread query is logged, DM'd once per head and retried next tick.
 while IFS=$'\t' read -r pr branch sha; do
     [[ -n "$pr" ]] || continue
+    [[ " ${QUALIFY[*]-} " != *" $pr|"* ]] || continue   # a thread rescue launches this tick
     ! pcw_inflight "$pr" "$branch" "$SNAP" || continue
     threads="$(pr_open_review_threads "$pr")"
     case "$threads" in

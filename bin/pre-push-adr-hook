@@ -26,9 +26,18 @@
 # git-log pipe gives adr-check its OWN stdin (the commit-message blob). No
 # collision — do not read the hook's stdin.
 #
+# Plan-row gate (backlog#2441): before the ADR gate, when ~/claude-plans/<branch>.md
+# exists and the branch has a remote-tracking ref, run `bin/lib/plan-exec-mutations
+# match --rev HEAD --prev-rev <remote-tracking tip>`. A row that applied at the remote
+# tip and does not apply at HEAD refuses the push; the first stderr line starts
+# PLAN-ROWS-NOT-APPLIED:. It skips a first push (no remote-tracking ref), a detached
+# HEAD, master, and a branch with no plan file. A plan that does not parse refuses.
+# This gate also derives everything from HEAD and the remote-tracking ref, so the
+# hook still never reads stdin.
+#
 # Exit codes: 0 = pass (no trigger, ADR present, bypass marker, or origin/master
-# absent — degrade-open), 1 = trigger without resolution, or a base that could not
-# be resolved.
+# absent — degrade-open), 1 = trigger without resolution, a base that could not
+# be resolved, or a push that leaves a plan row NOT-APPLIED.
 #
 # Bash 3.2 / macOS compatible. `shell=bash` keeps shellcheck's SC3xxx quiet.
 
@@ -50,6 +59,7 @@ script, or a composer dependency) WITHOUT an accompanying ADR. Hard-blocks
 Exit codes:
   0  pass (no trigger, ADR present, bypass marker, or origin/master absent)
   1  trigger found without ADR resolution, or unresolvable stacked base
+  1  PLAN-ROWS-NOT-APPLIED: a plan mutation row that matched at the remote tip no longer matches
 
 Bypass options:
   Add an ADR under ibl5/docs/decisions/ (run: bin/next-adr "kebab-title").
@@ -69,6 +79,26 @@ done
 if [ "$REPO_ROOT" = "/" ]; then
     echo "pre-push-adr-hook: could not locate repo root; skipping ADR gate." >&2
     exit 0
+fi
+
+# Plan-row gate (backlog#2441): refuse a push that turns an applying mutation row into
+# NOT-APPLIED. Compares HEAD with the branch's remote-tracking tip; a first push skips.
+_pr_branch=$(git -C "$REPO_ROOT" symbolic-ref --short HEAD 2>/dev/null || true)
+_pr_plan="$HOME/claude-plans/$_pr_branch.md"
+if [ -n "$_pr_branch" ] && [ "$_pr_branch" != master ] && [ -f "$_pr_plan" ]; then
+    _pr_prev=$(git -C "$REPO_ROOT" rev-parse --verify --quiet "refs/remotes/${1:-origin}/$_pr_branch^{commit}" 2>/dev/null || true)
+    if [ -z "$_pr_prev" ]; then
+        echo "pre-push-adr-hook: no remote-tracking ref for $_pr_branch; plan-row gate skipped (first push)." >&2
+    else
+        _pr_out=$(cd "$REPO_ROOT" && "$REPO_ROOT/bin/lib/plan-exec-mutations" match --rev HEAD --prev-rev "$_pr_prev" "$_pr_plan" 2>&1)
+        _pr_rc=$?
+        if [ "$_pr_rc" -ne 0 ]; then
+            printf 'PLAN-ROWS-NOT-APPLIED: this push leaves plan mutation rows unmatched (plan %s)\n' "$_pr_plan" >&2
+            printf '%s\n' "$_pr_out" >&2
+            echo "Update each listed row's match:/replace: in the plan to the code as written, then push again. Never change a row's check:." >&2
+            exit 1
+        fi
+    fi
 fi
 
 # Degrade-open when origin/master is unknown (fresh clone, never fetched): the CI

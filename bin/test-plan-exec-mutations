@@ -5,7 +5,8 @@
 # Prints one `PASS <case>` or `FAIL <case> — <why>` line per case; the
 # Verification Matrix greps the PASS lines. Exits 1 when any case fails.
 #
-# Usage: bin/test-plan-exec-mutations
+# Usage: bin/test-plan-exec-mutations [case-prefix]
+#        With a prefix, only cases whose name starts with it print a verdict.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -23,8 +24,12 @@ FAILS=0
 F='```'
 
 # Case bookkeeping: start_case <name>; chk <description> <command...>; end_case.
-CASE=""; CASE_ERR=""
-start_case() { CASE="$1"; CASE_ERR=""; }
+FILTER="${1:-}"
+CASE=""; CASE_ERR=""; CASE_SKIP=0
+start_case() {
+    CASE="$1"; CASE_ERR=""; CASE_SKIP=0
+    if [ -n "$FILTER" ] && [ "${1#"$FILTER"}" = "$1" ]; then CASE_SKIP=1; fi
+}
 chk() {
     _d="$1"; shift
     if ! "$@"; then
@@ -32,7 +37,9 @@ chk() {
     fi
 }
 end_case() {
-    if [ -z "$CASE_ERR" ]; then
+    if [ "$CASE_SKIP" = 1 ]; then
+        return 0
+    elif [ -z "$CASE_ERR" ]; then
         echo "PASS $CASE"
     else
         echo "FAIL $CASE — $CASE_ERR"
@@ -69,6 +76,283 @@ block() {
 }
 
 parse() { "$LIB" parse "$@" 2>&1 | tr '\0' '\t'; return "${PIPESTATUS[0]}"; }
+
+# --- match subcommand and pre-push plan-row gate (backlog#2441) --------------
+
+# mrepo <dir> <target-content> <match> [replace]: a git repo whose target.txt holds the
+# content, plus <dir>.plan.md with row 1 matching <match>.
+mrepo() {
+    rm -rf "$1" "$1.plan.md"; mkdir -p "$1"
+    git -C "$1" init -q
+    printf '%s\n' "$2" > "$1/target.txt"
+    printf 'exit 0\n' > "$1/check.sh"
+    git -C "$1" add -A
+    git -C "$1" -c user.email=t@t -c user.name=t commit -qm fixture
+    mkplan "$1.plan.md" "## Executable Mutations
+
+$(block 1 target.txt "$3" "${4:-REPLACED}")
+"
+}
+mcommit() { git -C "$1" add -A && git -C "$1" -c user.email=t@t -c user.name=t commit -qm "$2"; }
+mclean() { [ -z "$(git -C "$1" status --porcelain)" ]; }
+
+tc_match_applies() {
+    start_case match_applies
+    local R="$TMP/m-applies" OUT RC
+    mrepo "$R" ALPHA ALPHA
+    OUT=$("$LIB" match --root "$R" "$R.plan.md" 2>&1); RC=$?
+    chk "exit 0 (got $RC)" eq "$RC" 0
+    chk "prints APPLIES row 1" eq "$OUT" "APPLIES row 1"
+    end_case
+}
+
+tc_match_not_applied() {
+    start_case match_not_applied
+    local R="$TMP/m-na" OUT RC
+    mrepo "$R" ALPHA ZETA
+    OUT=$("$LIB" match --root "$R" "$R.plan.md" 2>&1); RC=$?
+    chk "0 times: exit 1 (got $RC)" eq "$RC" 1
+    chk "0 times: verdict line" has "$OUT" "NOT-APPLIED row 1 — match occurs 0 times in target.txt (need exactly 1)"
+    chk "0 times: NEXT-STEP line" has "$OUT" "NEXT-STEP row 1 — "
+    mrepo "$R" "ALPHA ALPHA" ALPHA
+    OUT=$("$LIB" match --root "$R" "$R.plan.md" 2>&1); RC=$?
+    chk "2 times: exit 1 (got $RC)" eq "$RC" 1
+    chk "2 times: verdict line" has "$OUT" "NOT-APPLIED row 1 — match occurs 2 times in target.txt (need exactly 1)"
+    end_case
+}
+
+tc_match_rev_reads_commit() {
+    start_case match_rev_reads_commit
+    local R="$TMP/m-rev" OUT RC
+    mrepo "$R" ALPHA ALPHA
+    printf 'GAMMA\n' > "$R/target.txt"
+    OUT=$("$LIB" match --root "$R" --rev HEAD "$R.plan.md" 2>&1); RC=$?
+    chk "committed blob applies: exit 0 (got $RC)" eq "$RC" 0
+    chk "committed blob applies: APPLIES row 1" eq "$OUT" "APPLIES row 1"
+    OUT=$("$LIB" match --root "$R" "$R.plan.md" 2>&1); RC=$?
+    chk "worktree copy does not apply without --rev" eq "$RC" 1
+    end_case
+}
+
+tc_match_prev_rev_regression_only() {
+    start_case match_prev_rev_regression_only
+    local R="$TMP/m-prev" OUT RC PREV
+    mrepo "$R" "ALPHA" ALPHA
+    # Row 2 never applied: its match is absent at both revs.
+    mkplan "$R.plan.md" "## Executable Mutations
+
+$(block 1 target.txt ALPHA REPLACED)
+
+$(block 2 target.txt ZETA REPLACED)
+"
+    PREV=$(git -C "$R" rev-parse HEAD)
+    OUT=$("$LIB" match --root "$R" --rev HEAD --prev-rev "$PREV" "$R.plan.md" 2>&1); RC=$?
+    chk "never-applied row only: exit 0 (got $RC)" eq "$RC" 0
+    chk "PRIOR-NOT-APPLIED for row 2" has "$OUT" "PRIOR-NOT-APPLIED row 2 — did not apply at $(git -C "$R" rev-parse --short "$PREV") either"
+    chk "APPLIES row 1" has "$OUT" "APPLIES row 1"
+    printf 'GAMMA\n' > "$R/target.txt"; mcommit "$R" regress
+    OUT=$("$LIB" match --root "$R" --rev HEAD --prev-rev "$PREV" "$R.plan.md" 2>&1); RC=$?
+    chk "regressed row 1: exit 1 (got $RC)" eq "$RC" 1
+    chk "regressed row 1: NOT-APPLIED" has "$OUT" "NOT-APPLIED row 1 — match occurs 0 times"
+    chk "row 2 still PRIOR-NOT-APPLIED" has "$OUT" "PRIOR-NOT-APPLIED row 2"
+    end_case
+}
+
+tc_match_parse_error_exit2() {
+    start_case match_parse_error_exit2
+    local R="$TMP/m-parse" OUT RC
+    mrepo "$R" ALPHA ALPHA
+    mkplan "$R.plan.md" "## Executable Mutations
+
+${F}mutation
+row: 1
+file: target.txt
+bogus: x
+match: ALPHA
+replace: BETA
+${F}
+"
+    OUT=$("$LIB" match --root "$R" "$R.plan.md" 2>&1); RC=$?
+    chk "exit 2 (got $RC)" eq "$RC" 2
+    chk "names the parse failure" has "$OUT" "match: plan does not parse"
+    end_case
+}
+
+tc_match_bad_flag() {
+    start_case match_bad_flag
+    local R="$TMP/m-flag" OUT RC
+    mrepo "$R" ALPHA ALPHA
+    OUT=$("$LIB" match --root "$R" --bogus "$R.plan.md" 2>&1); RC=$?
+    chk "unknown flag exits 2 (got $RC)" eq "$RC" 2
+    chk "unknown flag prints usage" has "$OUT" "Usage:"
+    OUT=$(cd "$R" && "$LIB" match --rev 2>&1); RC=$?
+    chk "--rev with no value exits 2 (got $RC)" eq "$RC" 2
+    chk "--rev with no value prints usage" has "$OUT" "Usage:"
+    OUT=$("$LIB" run --root "$R" --rev HEAD "$R.plan.md" 2>&1); RC=$?
+    chk "--rev with run exits 2 (got $RC)" eq "$RC" 2
+    end_case
+}
+
+tc_match_near_miss() {
+    start_case match_near_miss
+    local R="$TMP/m-near" OUT RC
+    mrepo "$R" "if a > b:" "if a >  b:"
+    OUT=$("$LIB" match --root "$R" "$R.plan.md" 2>&1); RC=$?
+    chk "exit 1 (got $RC)" eq "$RC" 1
+    chk "exact NOT-APPLIED line" eq "$(head -1 <<< "$OUT")" "NOT-APPLIED row 1 — match occurs 0 times in target.txt (need exactly 1)"
+    end_case
+}
+
+tc_match_never_runs_check() {
+    start_case match_never_runs_check
+    local R="$TMP/m-nocheck" OUT RC
+    mrepo "$R" ALPHA ALPHA
+    mkplan "$R.plan.md" "## Executable Mutations
+
+$(block 1 target.txt ALPHA BETA "touch $TMP/m-ran")
+"
+    rm -f "$TMP/m-ran"
+    OUT=$("$LIB" match --root "$R" "$R.plan.md" 2>&1); RC=$?
+    chk "exit 0 (got $RC)" eq "$RC" 0
+    chk "check marker absent" eval '[ ! -e "$TMP/m-ran" ]'
+    chk "tree untouched" mclean "$R"
+    end_case
+}
+
+# hrepo <dir> <with-origin-master 0|1>: a repo on branch feat-x with a bare remote,
+# the hook installed through a shim, a stub adr-check, and HOME=<dir>.home.
+hrepo() {
+    local D="$1"
+    rm -rf "$D" "$D.remote" "$D.home"; mkdir -p "$D/bin/lib" "$D.home/claude-plans"
+    git init -q --bare "$D.remote"
+    git -C "$D" init -q
+    git -C "$D" symbolic-ref HEAD refs/heads/master
+    git -C "$D" config user.email t@t; git -C "$D" config user.name t
+    cp "$REPO_ROOT/bin/pre-push-adr-hook" "$D/bin/"
+    cp "$REPO_ROOT/bin/lib/plan-exec-mutations" "$REPO_ROOT/bin/lib/worktree-lock.sh" "$D/bin/lib/"
+    printf '#!/usr/bin/env bash\ncat >/dev/null\nexit 0\n' > "$D/bin/adr-check"
+    chmod +x "$D/bin/adr-check" "$D/bin/pre-push-adr-hook" "$D/bin/lib/plan-exec-mutations"
+    printf 'ALPHA\n' > "$D/target.txt"
+    printf 'exit 0\n' > "$D/check.sh"
+    git -C "$D" add -A; git -C "$D" commit -qm base
+    git -C "$D" remote add origin "$D.remote"
+    if [ "$2" = 1 ]; then
+        git -C "$D" push -q origin master >/dev/null 2>&1
+        git -C "$D" fetch -q origin
+    fi
+    printf '#!/usr/bin/env bash\nexec "$PWD/bin/pre-push-adr-hook" "$@"\n' > "$D/.git/hooks/pre-push"
+    chmod +x "$D/.git/hooks/pre-push"
+    git -C "$D" checkout -q -b feat-x
+}
+hplan() {
+    mkplan "$1.home/claude-plans/feat-x.md" "## Executable Mutations
+
+$(block 1 target.txt "$2" REPLACED)
+"
+}
+hpush() { (cd "$1" && HOME="$1.home" git push origin feat-x 2>"$1.err" >/dev/null); }
+remote_tip() { git -C "$1.remote" rev-parse --verify --quiet refs/heads/feat-x || true; }
+
+tc_hook_refuses_regressed_row() {
+    start_case hook_refuses_regressed_row
+    local D="$TMP/h-regress" RC TIP
+    hrepo "$D" 1; hplan "$D" ALPHA
+    hpush "$D"; RC=$?
+    chk "first push passes (got $RC)" eq "$RC" 0
+    TIP=$(remote_tip "$D")
+    printf 'GAMMA\n' > "$D/target.txt"; mcommit "$D" regress
+    hpush "$D"; RC=$?
+    chk "regressing push refused" eval '[ "$RC" -ne 0 ]'
+    chk "first stderr line carries the marker: $(head -1 "$D.err")" eval '[[ "$(head -1 "$D.err")" == PLAN-ROWS-NOT-APPLIED:* ]]'
+    chk "stderr names the row" grep -qF "NOT-APPLIED row 1 — match occurs 0 times" "$D.err"
+    chk "remote ref unchanged" eq "$(remote_tip "$D")" "$TIP"
+    end_case
+}
+
+tc_hook_allows_first_push_and_checkpoint() {
+    start_case hook_allows_first_push_and_checkpoint
+    local D="$TMP/h-first" RC
+    hrepo "$D" 1; hplan "$D" ZETA
+    printf 'ALPHA\nmore\n' > "$D/target.txt"; mcommit "$D" first
+    hpush "$D"; RC=$?
+    chk "first push with a never-applied row passes (got $RC)" eq "$RC" 0
+    chk "first push names the skip" grep -qF "plan-row gate skipped (first push)" "$D.err"
+    printf 'ALPHA\nmore\nagain\n' > "$D/target.txt"; mcommit "$D" checkpoint
+    hpush "$D"; RC=$?
+    chk "checkpoint with the row still unmatched passes (got $RC): $(head -3 "$D.err")" eq "$RC" 0
+    chk "remote holds the checkpoint" eq "$(remote_tip "$D")" "$(git -C "$D" rev-parse HEAD)"
+    end_case
+}
+
+tc_hook_no_plan_skips() {
+    start_case hook_no_plan_skips
+    local D="$TMP/h-noplan" RC
+    hrepo "$D" 1
+    hpush "$D"; RC=$?
+    chk "first push passes (got $RC)" eq "$RC" 0
+    printf 'GAMMA\n' > "$D/target.txt"; mcommit "$D" change
+    hpush "$D"; RC=$?
+    chk "push with no plan passes (got $RC): $(head -3 "$D.err")" eq "$RC" 0
+    chk "remote advanced" eq "$(remote_tip "$D")" "$(git -C "$D" rev-parse HEAD)"
+    end_case
+}
+
+tc_hook_unparsable_plan_refuses() {
+    start_case hook_unparsable_plan_refuses
+    local D="$TMP/h-unparse" RC TIP
+    hrepo "$D" 1
+    hpush "$D"; RC=$?
+    chk "first push passes (got $RC)" eq "$RC" 0
+    TIP=$(remote_tip "$D")
+    mkplan "$D.home/claude-plans/feat-x.md" "## Executable Mutations
+
+${F}mutation
+row: 1
+file: target.txt
+bogus: x
+match: ALPHA
+replace: BETA
+${F}
+"
+    printf 'ALPHA\nmore\n' > "$D/target.txt"; mcommit "$D" change
+    hpush "$D"; RC=$?
+    chk "push refused" eval '[ "$RC" -ne 0 ]'
+    chk "marker printed" grep -qF "PLAN-ROWS-NOT-APPLIED:" "$D.err"
+    chk "remote ref unchanged" eq "$(remote_tip "$D")" "$TIP"
+    end_case
+}
+
+tc_hook_check_before_origin_master_exit() {
+    start_case hook_check_before_origin_master_exit
+    local D="$TMP/h-nomaster" RC TIP
+    hrepo "$D" 0; hplan "$D" ALPHA
+    hpush "$D"; RC=$?
+    chk "first push passes (got $RC)" eq "$RC" 0
+    chk "no origin/master in the fixture" eval '! git -C "$D" rev-parse -q --verify origin/master >/dev/null'
+    TIP=$(remote_tip "$D")
+    printf 'GAMMA\n' > "$D/target.txt"; mcommit "$D" regress
+    hpush "$D"; RC=$?
+    chk "regressing push refused with no origin/master" eval '[ "$RC" -ne 0 ]'
+    chk "marker printed" grep -qF "PLAN-ROWS-NOT-APPLIED:" "$D.err"
+    chk "remote ref unchanged" eq "$(remote_tip "$D")" "$TIP"
+    end_case
+}
+
+for _tc in match_applies match_not_applied match_rev_reads_commit match_prev_rev_regression_only \
+    match_parse_error_exit2 match_bad_flag match_near_miss match_never_runs_check \
+    hook_refuses_regressed_row hook_allows_first_push_and_checkpoint hook_no_plan_skips \
+    hook_unparsable_plan_refuses hook_check_before_origin_master_exit; do
+    if [ -z "$FILTER" ] || [ "${_tc#"$FILTER"}" != "$_tc" ]; then "tc_$_tc"; fi
+done
+# A filter that names only the cases above skips the slower legacy cases below.
+if [ -n "$FILTER" ] && ! grep -qE "^start_case ${FILTER}" "$0"; then
+    if [ "$FAILS" -gt 0 ]; then
+        echo "test-plan-exec-mutations: $FAILS case(s) failed"
+        exit 1
+    fi
+    echo "test-plan-exec-mutations: all selected cases passed"
+    exit 0
+fi
 
 # --- parse cases -----------------------------------------------------------
 

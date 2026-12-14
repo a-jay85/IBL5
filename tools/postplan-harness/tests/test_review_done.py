@@ -12,6 +12,8 @@ import re
 import subprocess
 import sys
 
+from pathlib import Path
+
 import pytest
 
 HARNESS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -893,7 +895,6 @@ def test_settle_mixed_held_lines_keep_hold(tmp_path, live_sticky):
     assert gh.sticky_writes == []
 
 
-@pytest.mark.xfail(strict=True, reason="backlog#2440")
 def test_settle_clean_marker_clears_stale_unanchored_hold(tmp_path, live_sticky):
     gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1),
                 comments=[_comment(T1, imp=2, unanch=1), _comment(T1, imp=0, unanch=0)])
@@ -978,3 +979,81 @@ def test_settle_slim_decline_does_not_relay(tmp_path, monkeypatch, live_sticky):
     line, _ = _settle_live(gh)
     assert line.startswith("NOT-ARMED"), line
     assert gh.sticky_writes == []
+
+
+@pytest.mark.parametrize("chosen,fallback", [
+    (_m(tree=T2, imp=0), None),
+    (_m(imp=1), None),
+    (_m(unanch=1, imp=0), None),
+    (_m(imp=0, deg=True), None),
+    ("self", "self"),
+    (None, None),
+], ids=["fp_only", "important", "unanchored", "degraded", "fallback", "none"])
+def test_marker_clears_stale_hold_refuses(chosen, fallback):
+    if chosen == "self":
+        chosen = fallback = _m(imp=0)
+    assert runner._marker_clears_stale_hold(chosen, T1, fallback) is False
+
+
+def test_marker_clears_stale_hold_accepts_clean_tree_marker():
+    clean = {"tree": T1, "important": 0, "unanchored": 0, "degraded": False, "fp": None}
+    assert runner._marker_clears_stale_hold(clean, T1, None) is True
+
+
+def test_settle_own_fallback_marker_does_not_clear(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
+    line, _ = _settle_live(gh, rc=0, prior=False)
+    assert _written(gh) == [review_done.marker_body(T1, 0, 0, False)]
+    assert line.startswith("NOT-ARMED"), line
+    assert "pr_merge_auto" not in _acts(gh)
+
+
+def test_settle_important_rereview_then_clean_review_arms(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1),
+                comments=[_comment(T1, imp=2, unanch=0)])
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    assert gh.sticky_writes == []
+    gh._comments.append(_comment(T1, imp=0, unanch=0))
+    line, _ = _settle_live(gh)
+    assert line == "ARMED", line
+
+
+def _bare_header_sticky():
+    lines = _held_sticky(UNANCH1).splitlines()
+    at = lines.index(f"Auto-merge held: {UNANCH1}") + 1
+    lines[at:at] = ["Auto-merge held:", "- (2) Plan fidelity"]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("body", [
+    _held_sticky(UNANCH1, "slim review degraded"),
+    _held_sticky(UNANCH1 + "; /pr-review degraded"),
+    _bare_header_sticky(),
+    _held_sticky(),
+    None,
+], ids=["mixed", "suffixed", "bare_header", "unmarked", "none"])
+def test_sticky_without_stale_hold_refuses(body):
+    assert runner._sticky_without_stale_unanchored_hold(body) is None
+
+
+def test_sticky_without_stale_hold_strips_block_and_flips_banner():
+    body = _held_sticky(UNANCH1, UNANCH1.replace("1 ", "2 ", 1))
+    out = runner._sticky_without_stale_unanchored_hold(body)
+    assert out is not None
+    assert fidelity.ARM_HELD_MARKER not in out
+    assert not any(ln.startswith("Auto-merge held") for ln in out.splitlines())
+    assert out.splitlines()[0].endswith("· auto-merge armed")
+    assert "\n\n\n" not in out
+    assert fidelity.sticky_arming_verdict(out) == "READY"
+
+
+def test_sticky_clear_replays_captured_4792_sticky():
+    body = (Path(__file__).parent / "fixtures" / "sticky-held-unanchored-4792.txt").read_text()
+    assert fidelity.sticky_arming_verdict(body) is None
+    out = runner._sticky_without_stale_unanchored_hold(body)
+    assert out is not None
+    assert fidelity.sticky_arming_verdict(out) == "READY"
+    assert fidelity.ARM_HELD_MARKER not in out
+    assert not any(ln.startswith("Auto-merge held") for ln in out.splitlines())
+    assert out.splitlines()[0].endswith("· auto-merge armed")

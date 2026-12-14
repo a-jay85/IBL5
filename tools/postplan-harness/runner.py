@@ -3320,6 +3320,43 @@ def _reviewed_head_fp(gh, pr, head, log) -> str | None:
         return None
 
 
+def _marker_clears_stale_hold(chosen: dict | None, current_tree: str | None,
+                              fallback: dict | None) -> bool:
+    """True when the deciding done marker is a review's clean result for the current
+    tree: matched on the tree (a diff-fingerprint match does not count), important,
+    unanchored and degraded all zero, and not the fallback this settle wrote itself."""
+    return (chosen is not None and chosen is not fallback
+            and chosen.get("tree") == current_tree
+            and chosen.get("important") == 0
+            and chosen.get("unanchored") == 0
+            and chosen.get("degraded") is False)
+
+
+def _sticky_without_stale_unanchored_hold(body: str | None) -> str | None:
+    """`body` with its held block dropped and its banner flipped to armed, when every
+    held line is the unanchored /pr-review reason (review_done.UNANCHORED_HELD_RE).
+    None without the held marker, without a held line, or with any other held line,
+    so a mixed, unknown or bare `Auto-merge held:` line keeps the hold. Pure."""
+    if not body:
+        return None
+    lines = body.replace("\r\n", "\n").splitlines()
+    if not any(ln.strip() == fidelity.ARM_HELD_MARKER for ln in lines):
+        return None
+    held = [ln for ln in lines if ln.startswith("Auto-merge held")]
+    if not held or not all(review_done.UNANCHORED_HELD_RE.fullmatch(ln) for ln in held):
+        return None
+    out: list[str] = []
+    for ln in lines:
+        if ln.strip() == fidelity.ARM_HELD_MARKER:
+            if out and not out[-1].strip():
+                out.pop()
+            continue
+        if ln.startswith("Auto-merge held"):
+            continue
+        out.append(ln.replace("· auto-merge held", "· auto-merge armed"))
+    return "\n".join(out) + "\n"
+
+
 def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     """The /pr-review runner tail: write the fallback done marker, then arm, keep
     waiting, or disarm the PR through `_arm_open_pr`. Returns one line. Never raises.
@@ -3333,7 +3370,8 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     always `degraded=1`: the status gate then reads REVIEW-HOLD, not a lasting REVIEW-WAIT.
     """
     try:
-        no_sticky = gh.pr_arm_sticky_body(pr) is None
+        sticky = gh.pr_arm_sticky_body(pr)
+        no_sticky = sticky is None
     except Exception as exc:  # noqa: BLE001 - an unreadable sticky holds
         _decline_arm(gh, pr, log, f"sticky unreadable ({type(exc).__name__})")
         return "HELD sticky unreadable"
@@ -3351,6 +3389,7 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     # An unknown start head means nobody can say which tree the review read.
     degraded = rc != 0 or prior or no_sticky or not head_tree
     fp = None
+    fallback = None
     covered = any(m["tree"] == target for m in markers)
     if target and not covered:
         fp = _reviewed_head_fp(gh, pr, head, log)
@@ -3360,8 +3399,9 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         try:
             gh.post_review_done_marker(
                 pr, review_done.marker_body(target, 0, 0, degraded, fp=fp))
-            markers.append({"tree": target, "important": 0, "unanchored": 0,
-                            "degraded": bool(degraded), "fp": fp})
+            fallback = {"tree": target, "important": 0, "unanchored": 0,
+                        "degraded": bool(degraded), "fp": fp}
+            markers.append(fallback)
             log(f"review-done settle: fallback marker written for tree {target[:12]} "
                 f"(degraded={1 if degraded else 0})")
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
@@ -3384,8 +3424,16 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         lines.append(msg)
         log(msg)
 
-    armed = _arm_open_pr(gh, pr, tee, verdict=_sticky_gate_verdict(gh, pr, tee),
-                         source="review-done")
+    chosen = review_done.deciding_marker(current_tree, markers, inputs.get("current_fp"))
+    cleared = None
+    if _marker_clears_stale_hold(chosen, current_tree, fallback):
+        cleared = _sticky_without_stale_unanchored_hold(sticky)
+    if cleared is not None:
+        tee(f"review-done settle: stale unanchored hold ignored; clean marker for tree "
+            f"{current_tree[:12]}")
+    verdict = (fidelity.sticky_arming_verdict(cleared) if cleared is not None
+               else _sticky_gate_verdict(gh, pr, tee))
+    armed = _arm_open_pr(gh, pr, tee, verdict=verdict, source="review-done")
     if armed:
         return "ARMED"
     why = next((ln for ln in reversed(lines) if ln.startswith("arm: ")), "") or \

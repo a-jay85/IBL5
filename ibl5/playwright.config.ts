@@ -76,6 +76,9 @@ export default defineConfig({
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
+        /trading-review-offers\.spec\.ts$/,
+        /trading-submission\.spec\.ts$/,
+        /trade-idor\.spec\.ts$/,
       ],
     },
     {
@@ -138,6 +141,9 @@ export default defineConfig({
       // user's ibl_google_sheet_connections row and assert which card state renders.
       // csp-inline-handlers writes a 2026 draft pick note (projected-draft-order.spec
       // counts those), sets the season phase row, and runs the updater.
+      // trading-review-offers deletes and re-seeds trade offers 1-6.
+      // trading-submission accepts and rejects them, and trade-idor re-seeds
+      // them. In chromium they raced trading.spec's offer-card reads.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -159,6 +165,9 @@ export default defineConfig({
         /google-sheet-card\.spec\.ts$/,
         /google-sheets-oauth\.spec\.ts$/,
         /csp-inline-handlers\.spec\.ts$/,
+        /trading-review-offers\.spec\.ts$/,
+        /trading-submission\.spec\.ts$/,
+        /trade-idor\.spec\.ts$/,
       ],
     },
   ],

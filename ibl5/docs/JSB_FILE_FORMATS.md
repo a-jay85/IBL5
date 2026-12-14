@@ -1,6 +1,6 @@
 ---
 description: Jump Shot Basketball binary file format specifications.
-last_verified: 2026-11-30
+last_verified: 2026-12-14
 ---
 
 # Jump Shot Basketball (JSB) Engine File Format Specifications
@@ -953,3 +953,11 @@ This differs from standard basketball box scores where FGM includes both two-poi
 ### Line Endings
 - `.his`, `.rcb`, `.asw`: CRLF (`\r\n`)
 - `.car`, `.trn`: No line delimiters (pure binary/fixed-width)
+
+## `.sco` playoff records and series completion
+
+JSB writes a playoff game into the `.sco` with raw game-info month `12` (`scoPlayoffMonthRaw` in `engine/internal/backup/sco.go`). The `.sch` holds no playoff dates. In the 07-08 backups, `07-08_40_playoffs.zip` adds playoff records on dates `12-0` through `12-24` after the last `.sch` date `6-20`, with 8 games on `12-0` (16 teams).
+
+The two team ids of a game name its series. A team wins a game when its five summed quarter scores beat the other team's. A series is decided when one team reaches 4 wins. The playoffs are complete when no series is open, the decided series number one fewer than the teams that played, and exactly one team lost no series. The parity tooling's VM driver uses this rule to stop recording after the finals.
+
+VM probe of the playoff UI path: not run on 2026-12-14 (the offseason VM did not answer ssh). Follow-up: https://github.com/a-jay85/IBL5-backlog/issues/2438.

@@ -63,18 +63,20 @@ chmod +x "$STUB"
 # --- fixtures -------------------------------------------------------------------
 
 # write_card <fix-dir> <pr> [name=value ...]: one `--card` fixture in the live shape.
-# The defaults describe a green PR. An empty `visual` drops that line.
+# The defaults describe a green PR whose outcome is exempt. An empty `visual` or
+# `outcome` drops that line.
 write_card() {
     local dir="$1" n="$2" pair
     local mss=CLEAN title="fix(harness): fixture card $2"
     local ci='pass=40 fail=0 pending=0 real-failures: none | owner-gates: none'
     local threads='0'
     local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
-    local visual='visual: none' door='two-way' live='none' failing='' uiv=''
+    local visual='visual: none' door='two-way' live='none' failing='' uiv='' outcome='outcome: exempt'
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
 head: a9c6f71 mss=$mss mergeable=MERGEABLE auto-merge=off labels=none title="$title" files=3 +241 -34 branch=fixture-$n
+$outcome
 ci: $ci
 threads: $threads
 verdict: $verdict
@@ -638,6 +640,68 @@ pick_entry() {
 JSON
 }
 
+# merge_entry <pr>: call_entry whose one option merges.
+merge_entry() {
+    cat <<JSON
+{"number": $1, "owner_call": true, "title": "Outcome", "call": "Merge it",
+ "does": ["Changes one script"], "undo": "A revert restores the old script",
+ "options": [{"label": "Merge", "does": "The bot merges it", "merges": true}],
+ "recommend": {"option": 1, "why": "Checks pass"}}
+JSON
+}
+
+# outcome_card <pr> <outcome-line>: a fresh card fixture in "$FIX" carrying that line.
+outcome_card() { write_card "$FIX" "$1" outcome="$2"; }
+
+case_outcome_refuses_could_not_check() {
+    outcome_card 4720 'outcome: could-not-check'
+    rejects_judgment ovcnc 'outcome verdict is could-not-check' "$(merge_entry 4720)"
+}
+
+case_outcome_refuses_stale() {
+    outcome_card 4721 'outcome: stale'
+    rejects_judgment ovstale 'outcome verdict is stale' "$(merge_entry 4721)"
+}
+
+case_outcome_refuses_absent_line() {
+    outcome_card 4722 ''
+    rejects_judgment ovabsent 'outcome verdict is absent' "$(merge_entry 4722)"
+}
+
+# Goes red if OUTCOME_MERGEABLE shrinks to ("exempt",).
+case_outcome_allows_works() {
+    outcome_card 4723 'outcome: works'
+    renders_judgment ovworks "$(merge_entry 4723)"
+}
+
+case_outcome_allows_nonmerge_pick_on_broken() {
+    outcome_card 4724 'outcome: broken'
+    renders_judgment ovbrokennomerge "$(call_entry 4724 'Broken' 'Fix it')"
+}
+
+case_outcome_near_miss_tokens() {
+    outcome_card 4725 'outcome: work'
+    rejects_judgment ovwork 'outcome verdict is work;' "$(merge_entry 4725)" || return 1
+    outcome_card 4726 'outcome: worksbroken'
+    rejects_judgment ovworksbroken 'outcome verdict is worksbroken;' "$(merge_entry 4726)" || return 1
+    outcome_card 4727 'outcome: works (head a9c6f71)'
+    renders_judgment ovworkshead "$(merge_entry 4727)"
+}
+
+case_outcome_line_renders_first() {
+    local doc before_outcome before_checks
+    write_card "$FIX" 4728 outcome='outcome: broken' \
+        ci='pass=38 fail=2 pending=0 real-failures: Meta checks, ShellCheck | owner-gates: none'
+    renders_judgment ovfirst "$(call_entry 4728 'Broken and red' 'Fix it')" || return 1
+    doc="$(cat "$TMP/out/ovfirst.html")"
+    has 'Outcome: Broken.' "$doc" "outcome line" || return 1
+    has 'Failing checks' "$doc" "failing checks line" || return 1
+    before_outcome="${doc%%Outcome: Broken.*}"
+    before_checks="${doc%%Failing checks*}"
+    [ "${#before_outcome}" -lt "${#before_checks}" ] \
+        || { echo "outcome line at ${#before_outcome}, Failing checks at ${#before_checks}"; return 1; }
+}
+
 # renders_judgment <tag> <entry-json>: the gadget exits 0 and writes the page.
 renders_judgment() {
     local out="$TMP/out/$1.html" log
@@ -820,13 +884,59 @@ case_memory_text_html_escaped() {
 }
 
 case_card_without_memory_line_renders() {
+    local doc
     mem_card 4710
-    renders_judgment nomemory "$(pick_entry 4710 true 1 "$SHOTS, $MEDIA")"
+    renders_judgment nomemory "$(pick_entry 4710 true 1 "$SHOTS, $MEDIA")" || return 1
+    doc="$(cat "$TMP/out/nomemory.html")"
+    # An unread row also exits 0 and writes a page, so look for the card itself.
+    has 'id="card-4710"' "$doc" "shown card"
+}
+
+# memory_line_card <pr> <memory-line>: the mem_card card with that exact memory line.
+memory_line_card() {
+    write_card "$FIX" "$1" \
+        ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)' \
+        visual="visual: $VIS_GALLERY $VIS_PNG" failing="$2"
+}
+
+# memory_entry <pr>: pick_entry whose second option label appears nowhere else on a page.
+memory_entry() {
+    local entry
+    entry="$(pick_entry "$1" true 1 "$SHOTS, $MEDIA")"
+    printf '%s\n' "${entry//Fix first/Zebra option}"
+}
+
+case_memory_unknown_row_unread() {
+    local log doc
+    memory_line_card 4729 'memory: unknown (fetch failed)'
+    write_judgment "$TMP/memunknown.json" "$(memory_entry 4729)"
+    log="$(run_gadget "$FIX" "$TMP/memunknown.json" "$TMP/out/memunknown.html" 2>&1)" \
+        || { echo "render failed: $log"; return 1; }
+    has 'fetch_failed=1' "$log" stdout || return 1
+    doc="$(cat "$TMP/out/memunknown.html")" || return 1
+    lacks 'Zebra option' "$doc" "unread row" || return 1
+    lacks 'id="card-4729"' "$doc" "unread row"
+}
+
+# Goes red if the parser treats raw.startswith("unknown") as a failed fetch.
+case_memory_near_unknown_text_renders() {
+    local log doc
+    memory_line_card 4730 'memory: unknown'
+    write_judgment "$TMP/memnear.json" "$(memory_entry 4730)"
+    log="$(run_gadget "$FIX" "$TMP/memnear.json" "$TMP/out/memnear.html" 2>&1)" \
+        || { echo "render failed: $log"; return 1; }
+    has 'fetch_failed=0' "$log" stdout || return 1
+    doc="$(cat "$TMP/out/memnear.html")" || return 1
+    has 'Zebra option' "$doc" "shown card" || return 1
+    has 'id="card-4730"' "$doc" "shown card"
 }
 
 case_ask_again_same_head_pick_passes() {
+    local doc
     mem_card 4711 "  pick $SAME_SHA Merge it" "  complaint $SAME_SHA card wording is wrong"
-    renders_judgment askagain "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true")"
+    renders_judgment askagain "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true, \"ask_again_why\": \"The fix job stopped: rebase conflict with master.\"")" || return 1
+    doc="$(cat "$TMP/out/askagain.html")"
+    has 'Asking you again: The fix job stopped: rebase conflict with master.' "$doc" "re-ask line"
 }
 
 case_ask_again_needs_owner_call() {
@@ -837,6 +947,27 @@ case_ask_again_needs_owner_call() {
 case_ask_again_must_be_bool() {
     rejects_judgment askagainstr 'ask_again: must be true or false' \
         "$(pick_entry 4643 true 1 "$SHOTS, \"ask_again\": \"yes\"")"
+}
+
+case_ask_again_without_why_rejected() {
+    rejects_judgment askagainnowhy 'ask_again_why: say in one line why you ask again' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true")"
+}
+case_ask_again_why_blank_rejected() {
+    rejects_judgment askagainblank 'ask_again_why: say in one line why you ask again' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true, \"ask_again_why\": \"   \"")"
+}
+case_ask_again_why_needs_ask_again() {
+    rejects_judgment askagainwhyonly 'ask_again_why: needs ask_again: true' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again_why\": \"You asked to see it again.\"")"
+}
+case_ask_again_why_multiline_rejected() {
+    rejects_judgment askagainmulti 'ask_again_why: must be one line of at most 200 characters' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA, \"ask_again\": true, \"ask_again_why\": \"a\\nb\"")"
+}
+case_ask_again_absent_same_head_refused() {
+    rejects_judgment askagainabsent 'the owner already picked on this commit' \
+        "$(pick_entry 4711 true 1 "$SHOTS, $MEDIA")"
 }
 
 # heads.json beside --out names the head each card was read at, so a recorded pick
@@ -1134,6 +1265,7 @@ case_skill_doc_matches_gadget() {
     has '--judgment="$D/judgment.json" --out="$D/scoreboard.html"' "$doc" SKILL.md || rc=1
     # SKILL.md no longer lists the columns; pin the status-cell sentence and the four notes keys.
     has 'Each status cell holds one of four icons' "$doc" SKILL.md || rc=1
+    has 'a one-line `"ask_again_why"`' "$doc" SKILL.md || rc=1
     has 'The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`' "$doc" SKILL.md || rc=1
     lacks 'your_ok' "$doc" SKILL.md || rc=1
     for gone in '🔙' '2️⃣' '1️⃣' '✅📝'; do
@@ -1173,8 +1305,14 @@ CASES=(
     same_head_pick_refused short_head_matches_full_sha newer_head_pick_shown same_head_complaint_refused
     complaint_cleared_by_pick_on_other_commit pick_on_same_commit_keeps_complaint bot_row_same_head_pick_passes
     memory_near_miss_ignored memory_text_html_escaped card_without_memory_line_renders
+    memory_unknown_row_unread memory_near_unknown_text_renders
     ask_again_same_head_pick_passes ask_again_needs_owner_call ask_again_must_be_bool
+    ask_again_without_why_rejected ask_again_why_blank_rejected ask_again_why_needs_ask_again
+    ask_again_why_multiline_rejected ask_again_absent_same_head_refused
     heads_file_names_card_head held_pr_hidden_by_false_entry
+    outcome_refuses_could_not_check outcome_refuses_stale outcome_refuses_absent_line
+    outcome_allows_works outcome_allows_nonmerge_pick_on_broken outcome_near_miss_tokens
+    outcome_line_renders_first
     skill_doc_matches_gadget
 )
 

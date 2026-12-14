@@ -1,6 +1,6 @@
 ---
 description: Moves the git pre-commit gate body out of the untracked common hooks dir into bin/pre-commit-hook, installed via a fail-closed shim; amends the untracked-hook enumerations in ADR-0064 and ADR-0075.
-last_verified: 2026-10-13
+last_verified: 2026-12-13
 ---
 
 # ADR-0102: Version-control the pre-commit gate body
@@ -23,6 +23,10 @@ The shim resolves `REPO_ROOT` per invocation via `git rev-parse --show-toplevel`
 ## Addendum — codebase-map gate moved to CI (2026-10-13) <!-- slop-ok -->
 
 The Context lists four commit-time gates, including codebase-map regeneration. Today `bin/pre-commit-hook` runs six blocks: `gofmt`, `bin/check-docs`, `bin/check-rules-byte-budget`, a staged `shellcheck` pass, `bin/check-destructive-migrations`, and the `bin/adr-check --commit` ADR gate. The codebase-map is regenerated on master by the `regen-codebase-map` job in `tests.yml`.
+
+## Addendum — post-merge hook is now tracked (2026-12-13) <!-- slop-ok -->
+
+Alternatives Considered lists `post-merge` wt-cleanup among the untracked hooks. Today `bin/install-git-hooks` writes a `post-merge` shim that runs the tracked `bin/post-merge-hook`, so that hook body is no longer untracked.
 
 ## Alternatives Considered
 

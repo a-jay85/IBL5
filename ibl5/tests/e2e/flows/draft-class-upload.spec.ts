@@ -159,6 +159,7 @@ test.describe('uploadDraftClass.php', () => {
       'orb', 'drb', 'ast', 'stl', 'tvr', 'blk',
       'oo', 'do', 'po', 'to', 'od', 'dd', 'pd', 'td',
       'Tal', 'Skl', 'Int',
+      'Height', 'Weight', 'Peak Age', 'Clutch', 'Consistency', 'Games', 'Avg Min', 'PF',
     ]);
 
     // Column-group separators (csv-import.css) mirror the ratings table's

@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Auto-generated cross-module dependency list for ibl5/classes/, the companion to codebase-map.md.
-last_verified: 2026-12-11
+last_verified: 2026-12-14
 paths: "~/.claude/hooks/plan-gate-edit.sh"
 ---
 
@@ -33,6 +33,7 @@ DepthChart -> BasketballStats DepthChartSnapshot EventLog Http League NextSim Re
 DepthChartSnapshot -> BasketballStats Season Team
 Discord -> Repositories
 Draft -> Discord EventLog Repositories Season Security UI Validation
+DraftClassImport -> PlrParser
 DraftHistory -> Player Security Team UI
 DraftInfo -> League Security UI
 DraftPickLocator -> Security UI
@@ -68,7 +69,7 @@ PageLayout -> Clock Utilities
 Player -> BasketballStats Database Http League Negotiation Repositories RookieOption Season Security Team
 PlayerSearch -> Database Player Security UI
 PlrParser -> League Season Updater
-ProjectedDraftOrder -> League Security UI
+ProjectedDraftOrder -> League Season Security UI
 RecordHolders -> Cache Discord League Player Security UI Utilities
 Records -> UI
 Repositories -> League

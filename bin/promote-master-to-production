@@ -17,10 +17,12 @@
 # Emits `key=value` lines on STDOUT (safe for `>> "$GITHUB_OUTPUT"`); all human
 # logging goes to STDERR.
 #   outcome=promoted|already-current|superseded|not-green|would-promote  -> exit 0
-#   outcome=invalid-sha|not-ancestor|shallow|diverged|push-rejected      -> exit 1
+#   outcome=invalid-sha|not-ancestor|shallow|diverged|push-rejected|gate-error -> exit 1
 #   sha=<40-hex>
 #
 # Exit codes: 0 = handled (promoted or a legitimate no-op), 1 = hard failure.
+# Only gate exit 1 means "not green"; any other nonzero gate exit is a setup or
+# API error and dies with outcome=gate-error, so the workflow's failure alert fires.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -61,13 +63,11 @@ Environment:
   IGNORE_FAILED_CHECKS  Passed to bin/check-master-ci-green (default:
                         "Aggregate check status,recheck,recap"). Same reason, for a
                         cancelled or failed run.
-  GATING_WORKFLOWS      Passed to bin/check-master-ci-green (default: "Tests and
-                        Analysis,E2E Tests,PR meta checks"; empty means the
-                        default). Each must be green on its newest run in
-                        production..SHA.
   GH_API_CMD            Override the API command (testing only).
 
 Fixed inputs (never read from the environment):
+  GATING_WORKFLOWS      "Tests and Analysis,E2E Tests,PR meta checks"; each
+                        must be green on its newest run in production..SHA.
   GATING_RANGE_BASE     Always the production tip.
   GATING_TIP_WORKFLOWS  Always "PR meta checks": it must have a run on the
                         master tip itself.
@@ -160,26 +160,30 @@ if ! git merge-base --is-ancestor "$PROD_SHA" "$SHA" 2>/dev/null; then
 fi
 
 # GATING_RANGE_BASE is always the production tip read above and never inherited,
-# and an empty GATING_WORKFLOWS falls back to all three gating workflows, so the
-# environment cannot turn the production..SHA rule off (ADR-0112 addendum
+# and GATING_WORKFLOWS is the hardcoded list of all three gating workflows, so the
+# environment cannot turn the production..SHA rule off or narrow it (ADR-0112 addendum
 # 2026-12-11; invariant P12).
 # GATING_TIP_WORKFLOWS is fixed too: PR meta checks runs on every master push, so
 # no run of it on the tip means the tip's own push runs have not started, and
 # the tip must not ride an older commit's green runs.
 # "recap" (.github/workflows/sim-recap.yml) lands on master HEAD from its 10-minute cron and tests no code; a transient prod SSH timeout leaves it red, so it is ignored like "recheck".
+GATE_RC=0
 MIN_REQUIRED_CHECKS="${MIN_REQUIRED_CHECKS:-3}" \
 MAX_WALKBACK="${MAX_WALKBACK:-0}" \
 SKIP_CHECKS="${SKIP_CHECKS:-Promote master to production,Auto-promotion paused}" \
 IGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap}" \
 IGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap}" \
-GATING_WORKFLOWS="${GATING_WORKFLOWS:-Tests and Analysis,E2E Tests,PR meta checks}" \
+GATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \
 GATING_RANGE_BASE="$PROD_SHA" \
 GATING_TIP_WORKFLOWS="PR meta checks" \
-    "$(git rev-parse --show-toplevel)/bin/check-master-ci-green" "$SHA" >/dev/null || {
-        emit "outcome=not-green"
+    "$(git rev-parse --show-toplevel)/bin/check-master-ci-green" "$SHA" >/dev/null || GATE_RC=$?
+case "$GATE_RC" in
+    0) ;;
+    1)  emit "outcome=not-green"
         log "master $SHA is not green (or still running) — no promotion this pass."
-        exit 0
-    }
+        exit 0 ;;
+    *)  die gate-error "bin/check-master-ci-green exited $GATE_RC: a setup or GitHub API error, not a CI verdict (see its stderr above); promotion cannot judge master" ;;
+esac
 
 if [ "$DRY_RUN" -eq 1 ]; then
     log "--dry-run: asking $REMOTE whether $SHA -> $PROD_REF would fast-forward"

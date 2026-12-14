@@ -1,13 +1,13 @@
 ---
 description: Shared posting procedure — re-check eligibility, the never-hand-write rule, dispositioning open threads, remediating trusted threads, and link format rules — used by /pr-review and /security-audit.
-last_verified: 2026-12-03
+last_verified: 2026-12-13
 ---
 
 # Review Posting Procedure (shared)
 
 Source of truth for the posting mechanics that surround `post_review_findings`. Used by `/pr-review` Steps 6–7 and `/security-audit` Steps 6–7. Do not edit without updating both callers.
 
-Callers bind `$PR_NUMBER` before running anything here. The compiled harness (`tools/postplan-harness/harness/review.py`) runs the same procedure under its own variable names. Keep it in sync with this file.
+Each bash block here runs in its own shell. Run it from the repo root and write the real PR number in place of `<PR_NUMBER>`. The compiled harness (`tools/postplan-harness/harness/review.py`) runs the same procedure under its own variable names. Keep it in sync with this file.
 
 ## Re-check eligibility
 
@@ -39,14 +39,16 @@ situation, stop and say so — do not improvise a comment.
 A finding posted as an inline thread stays open until something replies *in-thread* and resolves it. Never use `gh pr comment` to announce that a finding is fixed or to close a thread — a top-level comment cannot associate with a review thread. To disposition a finding:
 
 ```bash
-source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
-list_open_review_findings "$PR_NUMBER"                      # TSV: COMMENT_ID, score, path:line, excerpt
-resolve_review_finding "$PR_NUMBER" <COMMENT_ID> "Fixed in <sha> — <what changed>"
+source bin/lib/post-review-findings.sh
+list_open_review_findings "<PR_NUMBER>"                     # TSV: COMMENT_ID, score, path:line, excerpt
+resolve_review_finding "<PR_NUMBER>" <COMMENT_ID> "Fixed in <sha> — <what changed>"
 ```
 
 The same call applies when declining a finding — the body says why, and the thread still closes. A finding is dispositioned when it is fixed *or* explicitly declined; silence is not a disposition.
 
-Threads whose first comment carries `<!-- label: nit -->` or `<!-- label: pre-existing -->` never hold condition (11) and are left open; do not resolve them to clear a hold, since there is none.
+`post_review_findings` opens an inline thread only for an `important` finding on a diff line. It posts every `nit` and `pre-existing` finding in the one plain PR comment with its `path:line`, so those findings leave no thread for conversation resolution to block on. Post-plan Phase 4.5/4.5b and `bin/finding-class-scan` read review threads only, so neither one picks up a `/pr-review` nit posted in the plain comment.
+
+Threads from older runs still carry their label. Threads whose first comment carries `<!-- label: nit -->` or `<!-- label: pre-existing -->` never hold condition (11) and are left open; do not resolve them to clear a hold, since there is none.
 
 ## Remediating trusted threads
 

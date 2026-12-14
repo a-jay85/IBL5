@@ -532,7 +532,7 @@ assert_absent  "W1: queue/wtfail.md.failure absent"     "$E2_NDIR/queue/wtfail.m
 want           "W1: log has WT-NEW FAILURE"              "$W1_LOG" "WT-NEW FAILURE"
 want_absent    "W1: log has no Environmental failure"    "$W1_LOG" "Environmental failure during impl"
 want           "W1: log has deferred drain message"      "$W1_LOG" \
-               "Deferred to the next run (cap-refunded or wt-new failure): wtfail.md"
+               "Deferred to the next run (cap-refunded, wt-new failure, or long plan): wtfail.md"
 assert_eq      "W1: exactly one impl trace line"         \
                "$(grep -c 'wtfail.md impl' "$E2_TRACE" 2>/dev/null || echo 0)" "1"
 # Hermeticity tripwire: W1 always leaves wtfail.md queued, so the canary
@@ -853,7 +853,7 @@ assert_present "R2: failure file written"                 "$E2_NDIR/queue/wtref2
 assert_queued "R2: plan stays queued" "$E2_NDIR/queue" wtref2
 assert_absent  "R2: claim lock released"                  "$E2_NDIR/queue/wtref2.md.lock"
 want           "R2: deferred for the rest of the run"     "$R2_LOG" \
-               "Deferred to the next run (cap-refunded or wt-new failure): wtref2.md"
+               "Deferred to the next run (cap-refunded, wt-new failure, or long plan): wtref2.md"
 
 echo ""
 echo "# R3: refusal with no resolvable worktree → no retry, counted failure, no env-stop"

@@ -1,0 +1,3 @@
+The exec-mutations stage stopped the plan.
+PLAN-MUTATION-DEFECT: HELD row 4 — check still passed under mutation
+impl exited code=1

@@ -436,7 +436,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.hotfiles == 'true' }}
         continue-on-error: true
         run: |
-          HOT_FILE_BASE_REF="$(git rev-parse HEAD^1)"; export HOT_FILE_BASE_REF
+          HOT_FILE_BASE_REF="${HOT_FILE_BASE_REF:-$(git rev-parse HEAD^1)}"; export HOT_FILE_BASE_REF
           # No pipe: the default `bash -e` shell has no pipefail, so
           # `cmd | tee` would report tee's status. 0 = crossing (post),
           # 1 = no crossing (delete stale comment), anything else = the

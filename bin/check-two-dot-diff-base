@@ -123,7 +123,7 @@ while IFS= read -r -d '' f; do
     scan bin "$f"
 done < <(find "$ROOT/bin" -type f ! -path '*/fixtures/*' ! -name 'test-*' ! -name '*.md' ! -name 'check-two-dot-diff-base' -print0 2>/dev/null | LC_ALL=C sort -z)
 
-count=$(wc -l < "$TMP/hits" | tr -d ' ')
+count=$(awk 'END { print NR }' "$TMP/hits")
 if [ "$count" -eq 0 ]; then
     printf '%s: OK (%d files scanned)\n' "$ME" "$files"
     exit 0

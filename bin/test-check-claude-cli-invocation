@@ -1428,5 +1428,141 @@ claude -p x \
 FIX
 expect "[m_cli_ok_after_runner_pass]" "$T/m_cli_ok_after_runner_pass.sh" 0
 
+# ---- PR #4789 review round 2026-12-14 -------------------------------------------
+# A heredoc fed to a shell through a wrapper prefix or a pipe is read as code.
+fx r1_timeout_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+timeout 600 bash <<'EOF'
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r1_timeout_bash_hdoc_hit]" "$T/r1_timeout_bash_hdoc_hit.sh" permission 3
+fx r1_env_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+env FOO=1 bash -s <<'EOF'
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r1_env_bash_hdoc_hit]" "$T/r1_env_bash_hdoc_hit.sh" permission 3
+fx r1_cat_pipe_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+cat <<'EOF' | bash
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r1_cat_pipe_bash_hdoc_hit]" "$T/r1_cat_pipe_bash_hdoc_hit.sh" permission 3
+fx r1_cat_pipe_timeout_sh_hdoc_hit <<'FIX'
+#!/bin/bash
+cat <<'EOF' | tr a a | timeout 60 sh
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r1_cat_pipe_timeout_sh_hdoc_hit]" "$T/r1_cat_pipe_timeout_sh_hdoc_hit.sh" permission 3
+fx r1_cat_pipe_bash_hdoc_once <<'FIX'
+#!/bin/bash
+cat <<'EOF' | bash
+timeout 600 claude -p x
+EOF
+FIX
+expect_stats "[r1_cat_pipe_bash_hdoc_once]" "$T/r1_cat_pipe_bash_hdoc_once.sh" " 1 call sites,"
+fx r1_timeout_cat_hdoc_pass <<'FIX'
+#!/bin/bash
+timeout 5 cat <<'EOF'
+claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect "[r1_timeout_cat_hdoc_pass]" "$T/r1_timeout_cat_hdoc_pass.sh" 0
+fx r1_cat_pipe_grep_hdoc_pass <<'FIX'
+#!/bin/bash
+cat <<'EOF' | grep -c bash
+claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect "[r1_cat_pipe_grep_hdoc_pass]" "$T/r1_cat_pipe_grep_hdoc_pass.sh" 0
+
+# bash -c with options before or between -c, and bodies that end the flag with | or ).
+fx r2_bash_o_c_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -o pipefail -c 'claude -p x --dangerously-skip-permissions'
+FIX
+expect_class "[r2_bash_o_c_hit]" "$T/r2_bash_o_c_hit.sh" unrecognized-call 2
+fx r2_bash_e_c_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -e -c 'claude -p x --dangerously-skip-permissions'
+FIX
+expect_class "[r2_bash_e_c_hit]" "$T/r2_bash_e_c_hit.sh" unrecognized-call 2
+fx r2_bash_c_pipe_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -c 'claude -p|tee o'
+FIX
+expect_class "[r2_bash_c_pipe_hit]" "$T/r2_bash_c_pipe_hit.sh" unrecognized-call 2
+fx r2_eval_subst_hit <<'FIX'
+#!/bin/bash
+eval 'out=$(claude -p)'
+FIX
+expect_class "[r2_eval_subst_hit]" "$T/r2_eval_subst_hit.sh" unrecognized-call 2
+fx r2_bash_o_c_echo_pass <<'FIX'
+#!/bin/bash
+timeout 60 bash -o pipefail -c 'grep -p x | sort'
+FIX
+expect "[r2_bash_o_c_echo_pass]" "$T/r2_bash_o_c_echo_pass.sh" 0
+
+# A claude-perm-ok(argv) marker silences only argv expansion findings.
+fx r3_ansi_flag_argv_marker_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@" $'--dangerously-skip-permission\x73'  # claude-perm-ok(argv): r
+FIX
+expect_class "[r3_ansi_flag_argv_marker_hit]" "$T/r3_ansi_flag_argv_marker_hit.sh" permission 2
+run_gate "$T/r3_ansi_flag_argv_marker_hit.sh"
+need "[r3_ansi_flag_named]" "[perm-key: --dangerously-skip-permissions]"
+fx r3_dyn_flag_argv_marker_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@" "--dangerously-skip-$S"  # claude-perm-ok(argv): r
+FIX
+expect_class "[r3_dyn_flag_argv_marker_hit]" "$T/r3_dyn_flag_argv_marker_hit.sh" permission 2
+fx r3_dyn_flag_keyed_marker_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@" "--dangerously-skip-$S"  # claude-perm-ok(argv,flagname): r
+FIX
+expect "[r3_dyn_flag_keyed_marker_pass]" "$T/r3_dyn_flag_keyed_marker_pass.sh" 0
+fx r3_argv_marker_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@"  # claude-perm-ok(argv): r
+FIX
+expect "[r3_argv_marker_pass]" "$T/r3_argv_marker_pass.sh" 0
+
+# A wrapper defined more than once gets timeout credit only when every definition is safe.
+fx r4_redef_bare_hit <<'FIX'
+#!/bin/bash
+w() { timeout 60 "$@"; }
+w() { "$@"; }
+w claude -p x
+FIX
+expect_class "[r4_redef_bare_hit]" "$T/r4_redef_bare_hit.sh" no-timeout 4
+fx r4_redef_bare_first_hit <<'FIX'
+#!/bin/bash
+w() { "$@"; }
+w() { timeout 60 "$@"; }
+w claude -p x
+FIX
+expect_class "[r4_redef_bare_first_hit]" "$T/r4_redef_bare_first_hit.sh" no-timeout 4
+fx r4_if_else_hit <<'FIX'
+#!/bin/bash
+if [ -n "$X" ]; then
+  w() { timeout 60 "$@"; }
+else
+  w() { "$@"; }
+fi
+w claude -p x
+FIX
+expect_class "[r4_if_else_hit]" "$T/r4_if_else_hit.sh" no-timeout 7
+fx r4_redef_both_safe_pass <<'FIX'
+#!/bin/bash
+w() { timeout 60 "$@"; }
+w() { gtimeout 90 "$@"; }
+w claude -p x
+FIX
+expect "[r4_redef_both_safe_pass]" "$T/r4_redef_both_safe_pass.sh" 0
+
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

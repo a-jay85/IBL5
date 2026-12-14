@@ -51,7 +51,9 @@
 # printf: each quoted format is decoded the way printf decodes it (\n, \t, octal,
 # \xHH, %%) and read as the runner script it emits.
 # A heredoc body is read as code when its delimiter names "runner" or bash, sh, zsh or dash
-# reads it; one that names claude and does not parse is a runner-unparsed finding.
+# reads it, directly, behind a wrapper prefix (timeout 600 bash, env A=1 bash) or as a later
+# pipe stage (cat <<EOF | bash); one that names claude and does not parse is a
+# runner-unparsed finding.
 # Comments, usage strings, other heredoc bodies and other quoted text are never call sites.
 #
 # A timeout passes when the prefix holds timeout or gtimeout, a token with "alarm" (the
@@ -63,9 +65,12 @@
 # A '# claude-perm-ok: <reason>' marker on any line of the statement silences only the
 # permission class; the other four checks still run on that site.
 # '# claude-perm-ok(<key>,...): <reason>' silences only the permission findings whose
-# [perm-key: <key>] it lists (a flag name, argv or brace).
+# [perm-key: <key>] it lists (a flag name, argv, brace, or flagname for a flag word whose
+# name is not static). An ANSI-C escaped flag word is reported under argv and again under
+# its decoded flag name, so an argv key alone does not silence it.
 # unrecognized-call: a claude call with a print flag that the checks above cannot read
-# (find -exec, a sourced function, eval, bash -c). '# claude-cli-ok: <reason>' silences it.
+# (find -exec, a sourced function, eval, bash -c, with shell options before or after -c).
+# '# claude-cli-ok: <reason>' silences it.
 #
 # Scope: bash files directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ (no deeper
 # subdirectories, no test-* scripts, no Python).
@@ -84,7 +89,8 @@
 #     X=$(which "$1"), and claude spelled by a command substitution such as $(echo claude)
 #   - a "--" used as a flag value ahead of -p, which ends the search for -p
 #   - a heredoc that is neither a runner heredoc (delimiter naming "runner") nor fed to
-#     bash, sh, zsh or dash, including one sent over ssh
+#     bash, sh, zsh or dash (directly, through a wrapper prefix or a pipe), including one
+#     sent over ssh
 #   - Python call sites
 #   - environment that moves config (HOME=, CLAUDE_CONFIG_DIR=, exported variables), a cd
 #     into a directory with other project settings, and settings files claude loads itself
@@ -305,9 +311,10 @@ function ptok_ok(k,    t) {
 }
 # fn_scan: functions defined in this file. fn_def[NAME] lets NAME stand in a call-site prefix;
 # fn_tmo[NAME] gives NAME timeout credit when every body statement holding "$@" has a timeout
-# token ahead of it. A wrapper with any bare "$@" path gets no credit.
+# token ahead of it. A wrapper with any bare "$@" path gets no credit, and a name defined
+# more than once gets credit only when every definition earns it (fn_bad).
 function fn_scan(    k, nm, b, e, j, s, runs, safe, hasx) {
-    split("", fn_def); split("", fn_tmo)
+    split("", fn_def); split("", fn_tmo); split("", fn_bad)
     for (k = 1; k <= ntk; k++) {
         nm = ""
         if (tt[k] == "W" && tx[k] == "function" && tt[k + 1] == "W") { nm = tx[k + 1]; b = k + 2; if (tt[b] == "(" && tt[b + 1] == ")") b += 2 }
@@ -320,7 +327,8 @@ function fn_scan(    k, nm, b, e, j, s, runs, safe, hasx) {
             for (s = stmt_start(j); s < j; s++) if (is_timeout_tok(s)) hasx = 1
             if (!hasx) safe = 0
         }
-        if (runs > 0 && safe) fn_tmo[nm] = 1
+        if (runs > 0 && safe && !(nm in fn_bad)) fn_tmo[nm] = 1
+        else { fn_bad[nm] = 1; delete fn_tmo[nm] }
     }
 }
 function fn_body_end(b,    d, j) {
@@ -450,7 +458,7 @@ function perm_narrow_scan(c,    list, parts, n, i, key, r) {
     if (n == 0) return
     for (i = 1; i <= n; i++) {
         key = trim(parts[i])
-        if (key !~ /^(--[a-z][a-z0-9-]*|argv|brace)$/) return
+        if (key !~ /^(--[a-z][a-z0-9-]*|argv|brace|flagname)$/) return
     }
     perm_marker = 1; perm_keyed = 1
     for (i = 1; i <= n; i++) { key = trim(parts[i]); pkeys[key] = 1; perm_keys = perm_keys " " key }
@@ -677,12 +685,12 @@ function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox, ov) {
         if (perm_brace(avx[a])) { perm_report(f, ln, "brace", "brace expansion makes this argv word not a static literal: " avx[a] psfx); continue }
         if (avt[a] != "X") continue
         # A word that opens with a literal --name= keeps a static name; only its value is escaped.
-        if (ava[a] && index(avx[a], "\\") > 0 && avv[a] ~ /^--?[A-Za-z]/ && avx[a] !~ /^--?[A-Za-z][A-Za-z0-9-]*=/) { perm_report(f, ln, "argv", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
+        if (ava[a] && index(avx[a], "\\") > 0 && avv[a] ~ /^--?[A-Za-z]/ && avx[a] !~ /^--?[A-Za-z][A-Za-z0-9-]*=/) { perm_report(f, ln, "argv", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx) }   # no continue: pass 2 checks the decoded flag by its real name
         u = avv[a]
         if (u !~ /^-/) continue
         if (u ~ /^-+([ \t\n]|$)/) continue   # dashes then a space: a prompt such as "- fix $x"
         nm = u; sub(/=.*/, "", nm)
-        if (!perm_static(nm)) { perm_report(f, ln, "argv", "flag name is not a static literal: " avx[a] psfx); continue }
+        if (!perm_static(nm)) { perm_report(f, ln, "flagname", "flag name is not a static literal: " avx[a] psfx); continue }   # its own key: an argv marker must not silence an unknown flag
         if (nm !~ /^--?[A-Za-z][A-Za-z0-9-]*$/) continue
         avt[a] = "W"; avx[a] = u; avv[a] = u; n++
     }
@@ -839,13 +847,25 @@ function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
 # The fail-closed pass: a claude call the strict pass did not turn into a site.
 function brace_claude(k,    t) { if (tt[k] != "W" || tx[k] !~ /\{[^}]*,[^}]*\}/) return 0; t = tx[k]; gsub(/[{},]/, "", t); return (index(t, "claude") > 0) }
 function brace_print(k) { return (tt[k] == "W" && tx[k] ~ /[{,](-p|--print)[,}=]/) }
-function shell_string_call(k,    p, v) {
+# shell_c_word: word k is the -c string of a shell; options may sit before or after -c
+# (bash -o pipefail -c, bash -e -c, bash -ce).
+function shell_c_word(k,    j, s, sawc) {
+    s = stmt_start(k); sawc = 0
+    for (j = k - 1; j >= s && tt[j] == "W"; j--) {
+        if (bname(tx[j]) ~ /^(bash|sh|zsh|dash)$/) return sawc
+        if (tx[j] ~ /^-[A-Za-z]*c[A-Za-z]*$/) { sawc = 1; continue }
+        if (tx[j] ~ /^[-+]/) continue
+        if (j > s && tx[j - 1] ~ /^[-+][oO]$/) { j--; continue }   # the value of -o / +O
+        return 0
+    }
+    return 0
+}
+function shell_string_call(k,    v) {
     if (k < 2) return 0
-    p = tx[k - 1]
-    if (!(p == "eval" || (p ~ /^-[a-z]*c$/ && k > 2 && bname(tx[k - 2]) ~ /^(bash|sh|zsh|dash)$/))) return 0
+    if (!(tx[k - 1] == "eval" || shell_c_word(k))) return 0
     v = " " tv[k] " "
     gsub(/[\t\n\r]/, " ", v)   # a tab or newline splits words just like a space
-    return ((v ~ /[ ;&|(\/]claude(-code)?[ ;]/ || tolower(v) ~ /\$\{?[a-z_]*claude/) && v ~ / (-[A-Za-z]*p[A-Za-z]*|--print)[ =;]/)
+    return ((v ~ /[ ;&|(`\/]claude(-code)?[ ;&|)`]/ || tolower(v) ~ /\$\{?[a-z_]*claude/) && v ~ / (-[A-Za-z]*p[A-Za-z]*|--print)[ =;&|)`]/)
 }
 # cmd_end stops at && and ||, unlike stmt_end, so a later strict site cannot hide an earlier call.
 function cmd_end(k) { while (k < ntk && !is_stop(k + 1)) k++; return k }

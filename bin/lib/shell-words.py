@@ -705,26 +705,75 @@ def is_runner_heredoc(delim, first):
     return bool(_RUNNER_DELIM_RE.search(delim)) or first in _RUNNER_SHELLS
 
 
-def heredoc_redirs(src, node, found):
-    """Collect (redirect, first command word) for every redirect carrying a heredoc."""
+# Prefix words that run the next word as the command (mirrors WRAP in
+# bin/check-claude-cli-invocation).
+_PREFIX_WRAPPERS = frozenset(
+    "timeout gtimeout caffeinate env exec nohup command nice perl time sudo doas "
+    "stdbuf setsid flock ionice chrt taskset xargs".split())
+_DURATION_RE = re.compile(r"^[0-9]+(\.[0-9]+)?[smhd]?$")
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def command_name(src, cmd):
+    """The base name of the command a CallExpr runs once wrapper prefixes (timeout 600,
+    env A=1, nohup, sudo -u x) are skipped; "" when it is not static."""
+    if not (isinstance(cmd, dict) and cmd.get("Type") == "CallExpr" and cmd.get("Args")):
+        return ""
+    wrapped = False
+    prev = ""
+    for arg in cmd["Args"]:
+        value, _raw, dyn, _ansi = decode_word(src, arg)
+        if dyn:
+            if not wrapped:
+                return ""
+            prev = ""
+            continue  # a wrapper's dynamic argument, such as timeout "$TMO"
+        base = os.path.basename(value)
+        if base in _PREFIX_WRAPPERS:
+            wrapped = True
+        elif not wrapped:
+            return base
+        elif (value.startswith("-") or _DURATION_RE.match(value) or _ASSIGN_RE.match(value)
+              or re.match(r"^-[A-Za-z]$", prev)):
+            pass  # an option, a duration, NAME=value, or the value of -u / -s / -k
+        else:
+            return base
+        prev = value
+    return ""
+
+
+def stmt_command_name(src, st):
+    return command_name(src, st.get("Cmd")) if isinstance(st, dict) else ""
+
+
+def heredoc_redirs(src, node, found, fed=""):
+    """Collect (redirect, command name) for every redirect carrying a heredoc. A
+    heredoc in a pipe stage that feeds a later shell stage (cat <<EOF | bash) takes
+    that shell's name; fed carries it into the stage."""
     if isinstance(node, dict):
+        if is_pipe(node.get("Cmd")):
+            stages = []
+            flatten_pipe(node["Cmd"], stages)
+            names = [stmt_command_name(src, st) for st in stages]
+            for i, st in enumerate(stages):
+                later = next((n for n in names[i + 1:] if n in _RUNNER_SHELLS), "")
+                heredoc_redirs(src, st, found, later or fed)
+            for r in node.get("Redirs") or []:
+                if "Hdoc" in r:
+                    found.append((r, fed))
+            return
         redirs = node.get("Redirs")
         if redirs:
-            first = ""
-            cmd = node.get("Cmd")
-            if isinstance(cmd, dict) and cmd.get("Type") == "CallExpr" and cmd.get("Args"):
-                value, _raw, dyn, _ansi = decode_word(src, cmd["Args"][0])
-                if not dyn:
-                    first = os.path.basename(value)
+            first = fed or command_name(src, node.get("Cmd"))
             for r in redirs:
                 if "Hdoc" in r:
                     found.append((r, first))
         for v in node.values():
             if isinstance(v, (dict, list)):
-                heredoc_redirs(src, v, found)
+                heredoc_redirs(src, v, found, fed)
     elif isinstance(node, list):
         for v in node:
-            heredoc_redirs(src, v, found)
+            heredoc_redirs(src, v, found, fed)
 
 
 def heredoc_records(src, tree, shfmt, heredocs, line_off):

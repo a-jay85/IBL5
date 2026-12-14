@@ -68,3 +68,5 @@ The committed per-case baseline file `tools/postplan-harness/fixtures/reviewer-e
 New cases land through a bot PR that arms auto-merge. That PR still waits on every required check, including the /pr-review done marker from ADR-0332. The late-push review starter on the owner's Mac runs that review.
 
 The job skips a week while the previous bot PR is still open. The job does not grow clean cases.
+
+The weekly run scores new cases first and stops starting reviews after a 90-minute budget, inside a 180-minute job limit. It keeps every case it scored. A new case that errors or runs out of time is left out of that week's PR and listed in its body, so it costs one review a week instead of the whole run. An already-baselined case that errors or is not reached keeps its old baseline entry and never counts as lost.

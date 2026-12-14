@@ -27,7 +27,10 @@ concurrency:
 jobs:
   reviewer-eval-grow:
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    # The weekly run stops starting reviews after 90 minutes (WEEKLY_BUDGET_S in
+    # tools/postplan-harness/harness/reviewer_eval.py) and keeps what it scored, so 180
+    # leaves room for one worst-case review.
+    timeout-minutes: 180
     steps:
       # The model reads repo content, so no write token is left on disk or in the job env.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -153,7 +156,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ "$RESULT" = "cancelled" ]; then
-            echo "reviewer-eval-grow was CANCELLED, most likely by its 90-minute timeout. No scores were saved and no bot PR opened. $RUN_URL" > /tmp/discord-msg.txt
+            echo "reviewer-eval-grow was CANCELLED, most likely by its 180-minute timeout. No scores were saved and no bot PR opened. $RUN_URL" > /tmp/discord-msg.txt
           else
             echo "reviewer-eval-grow failed. $RUN_URL" > /tmp/discord-msg.txt
           fi

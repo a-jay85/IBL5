@@ -777,13 +777,28 @@ def format_category_line(bug: Sequence[tuple[str, CaseOutcome]], score: Score) -
 
 def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
              log: Optional[Callable[[str], None]], *, err: Optional[TextIO] = None,
-             result: Optional[dict] = None) -> int:
+             result: Optional[dict] = None, deadline: Optional[float] = None,
+             first: Iterable[str] = ()) -> int:
     """Score the live slim seat over the corpus. Writes nothing in the repo tree.
 
     An errored or degraded case is a miss on a bug case and a degraded run on a clean case.
-    It is listed on stderr and makes the exit code 1 after the score line prints."""
+    It is listed on stderr and makes the exit code 1 after the score line prints.
+
+    `deadline` is a `time.monotonic()` value. A case that would start at or after it is
+    not reviewed: it joins `unscored`, adds no outcome, and also makes the exit code 1.
+    Bug cases named in `first` are reviewed before the others, so a deadline cuts the
+    old cases. When `result` is given it also gets `errored` and `unscored` id lists,
+    and `case_hits` leaves out both."""
     err = err if err is not None else sys.stderr
     errored: list[tuple[str, str]] = []
+    unscored: list[str] = []
+    first_ids = set(first)
+
+    def out_of_time(case: dict) -> bool:
+        if deadline is not None and time.monotonic() >= deadline:
+            unscored.append(case["id"])
+            return True
+        return False
 
     def review(case: dict) -> tuple[list[Finding], str]:
         try:
@@ -795,13 +810,19 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
         return findings, degraded
 
     bug: list[tuple[str, CaseOutcome]] = []
-    for case in [x for x in corpus["cases"] if x["status"] == "confirmed"]:
+    confirmed = [x for x in corpus["cases"] if x["status"] == "confirmed"]
+    confirmed.sort(key=lambda x: x["id"] not in first_ids)
+    for case in confirmed:
+        if out_of_time(case):
+            continue
         findings, degraded = review(case)
         hit = not degraded and case_hit(findings, accepted_ranges(case))
         bug.append((case_category(case), CaseOutcome(case["id"], "bug", tuple(findings),
                                                      (degraded,) if degraded else (), hit)))
     clean: list[CaseOutcome] = []
     for case in corpus["clean"]:
+        if out_of_time(case):
+            continue
         findings, degraded = review(case)
         clean.append(CaseOutcome(case["id"], "clean", tuple(findings),
                                  (degraded,) if degraded else (), None))
@@ -809,17 +830,26 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
                           v=surface_hash_worktree(root), c=corpus_digest(corpus))
     if result is not None:
         result["score_line"] = format_score_line(score)
-        result["case_hits"] = {o.id: o.hit for _, o in bug}
+        result["errored"] = [cid for cid, _ in errored]
+        result["unscored"] = list(unscored)
+        skipped = set(result["errored"]) | set(unscored)
+        result["case_hits"] = {o.id: o.hit for _, o in bug if o.id not in skipped}
     print(format_score_line(score), file=out)
     print(format_category_line(bug, score), file=out)
     for cid, why in errored:
         print(f"errored {cid}: {why}", file=err)
-    return 1 if errored else 0
+    for cid in unscored:
+        print(f"unscored {cid}: time budget reached", file=err)
+    return 1 if errored or unscored else 0
 
 
 def run_corpus(corpus_path: Optional[Path], json_out: Optional[Path] = None,
-               repo: Optional[str] = None) -> int:
-    """One paid scoring run. `json_out` gets the baseline-shaped result, only on exit 0."""
+               repo: Optional[str] = None, *, budget_s: Optional[float] = None,
+               first: Iterable[str] = (), partial: bool = False) -> int:
+    """One paid scoring run. `json_out` gets the baseline-shaped result on exit 0.
+
+    With `partial`, exit 1 (errored or unscored cases) also writes it, plus sorted
+    `errored` and `unscored` id lists. `budget_s` stops new reviews after that many seconds."""
     root = _repo_root(repo)
     corpus_path = Path(corpus_path) if corpus_path else root / DEFAULT_CORPUS
     corpus = load_corpus(corpus_path)
@@ -832,13 +862,18 @@ def run_corpus(corpus_path: Optional[Path], json_out: Optional[Path] = None,
         print(msg, file=sys.stderr)
 
     result: dict = {}
+    deadline = time.monotonic() + budget_s if budget_s is not None else None
     try:
-        rc = run_eval(root, corpus, llm, sys.stdout, log, result=result)
+        rc = run_eval(root, corpus, llm, sys.stdout, log, result=result,
+                      deadline=deadline, first=first)
     except HarnessError as e:
         print(f"error: {e.kind}: stopped; re-run once it clears", file=sys.stderr)
         return 3
-    if rc == 0 and json_out is not None:
+    if json_out is not None and (rc == 0 or (partial and rc == 1)):
         doc = baseline_doc(result["score_line"], result["case_hits"])
+        if partial:
+            doc["errored"] = sorted(result["errored"])
+            doc["unscored"] = sorted(result["unscored"])
         Path(json_out).write_text(dump_baseline(doc), encoding="utf-8")
     return rc
 
@@ -987,11 +1022,17 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     return 1 if result["drop"] else 0
 
 
+# The job limit is 180 minutes; 90 minutes of budget plus one worst-case case (2400s seat
+# ceiling plus one retry) still fits.
+WEEKLY_BUDGET_S = 5400
+
+
 def _cmd_weekly(args: argparse.Namespace) -> int:
     from . import reviewer_eval_grow as grow
 
-    def run_fn(corpus_path: Path, json_out: Path) -> int:
-        return run_corpus(corpus_path, json_out=json_out, repo=args.repo)
+    def run_fn(corpus_path: Path, json_out: Path, first: Iterable[str] = ()) -> int:
+        return run_corpus(corpus_path, json_out=json_out, repo=args.repo,
+                          budget_s=WEEKLY_BUDGET_S, first=first, partial=True)
 
     try:
         return grow.run_weekly(Path(args.out_dir), args.dry_run, args.max_new, run_fn,

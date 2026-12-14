@@ -5,6 +5,7 @@ drop on the case ids both runs scored. `weekly` chains mine, grow, the paid run 
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import time
@@ -13,8 +14,9 @@ from typing import Callable, Optional
 
 from .reviewer_eval import (
     AFTER_LABEL, BASELINE_PATH, BEFORE_LABEL, DEFAULT_CORPUS, EvalUsageError, _repo_root,
-    case_blame_errors, commit_time, dump_baseline, floor_errors, load_corpus, parse_baseline,
-    path_category, validate_git, validate_schema,
+    case_blame_errors, commit_time, corpus_digest, dump_baseline, floor_errors,
+    format_score_line, load_corpus, parse_baseline, parse_score_line, path_category,
+    validate_git, validate_schema,
 )
 from .reviewer_eval_mine import mine_bugs
 
@@ -181,6 +183,11 @@ def render_body(report: dict, score_lines: list) -> str:
         out.append(f"- #{s['intro_pr']} fixed by {s['fix_commit'][:12]}: {s['reason']}")
     if not report["skipped"]:
         out.append("None.")
+    out += ["", "## Not scored this week", ""]
+    for n in report.get("not_scored", []):
+        out.append(f"- {n['id']}: {n['why']}")
+    if not report.get("not_scored"):
+        out.append("None.")
     out += ["", "## Score", ""] + score_lines
     return "\n".join(out) + "\n"
 
@@ -198,10 +205,26 @@ def _write_json(path: Path, doc: dict) -> None:
     path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _score_without(line: str, corpus: dict, errored_bug: set) -> str:
+    """The score line for the corpus that gets committed. A dropped new case that errored was
+    scored as a degraded miss, so it leaves `scored` and `degraded`. An unscored case never
+    entered the line. `c=` names the committed corpus so check-claim binds it."""
+    s = parse_score_line(line)
+    n = len(errored_bug)
+    return format_score_line(dataclasses.replace(
+        s, c=corpus_digest(corpus), scored=s.scored - n, degraded=s.degraded - n))
+
+
 def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[..., int],
                bot_pr_open: bool = False, *, repo: Optional[str] = None,
                ref: str = "HEAD") -> int:
-    """Exit 0 ok or nothing to do, 1 score drop, 2 error, 3 paid run stopped."""
+    """Exit 0 ok or nothing to do, 1 score drop, 2 error, 3 paid run stopped.
+
+    New cases go first in the paid run, which keeps every case it scored. It may exit 1
+    with a run doc listing `errored` and `unscored` ids. A new case in either list leaves
+    the corpus and the PR and is named under "Not scored this week". An already-baselined
+    case in either list keeps its old baseline entry and never counts as lost. When no new
+    case is left the corpus is restored and nothing is committed."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     outcome = {"added": 0, "ran": False, "drop": False, "lost": []}
@@ -246,11 +269,12 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
     baseline = read_baseline(baseline_path)
     saved = corpus_path.read_bytes()
     run_path = out_dir / "run.json"
+    run_path.unlink(missing_ok=True)
     ok = False
     try:
         corpus_path.write_text(dump_corpus(grown), encoding="utf-8")
-        rc = run_fn(corpus_path, json_out=run_path)
-        ok = rc == 0
+        rc = run_fn(corpus_path, json_out=run_path, first=[c["id"] for c in report["added"]])
+        ok = rc in (0, 1) and run_path.exists()
     finally:
         if not ok:
             corpus_path.write_bytes(saved)
@@ -260,12 +284,38 @@ def run_weekly(out_dir: Path, dry_run: bool, max_new: int, run_fn: Callable[...,
         return 3 if rc == 3 else 2
 
     current = read_baseline(run_path)
+    why: dict = {cid: "errored" for cid in current.get("errored", [])}
+    why.update({cid: "time budget reached" for cid in current.get("unscored", [])})
+    not_scored = [{"id": cid, "why": w} for cid, w in sorted(why.items())]
+    new_ids = {c["id"] for c in report["added"]}
+    dropped_new = new_ids & set(why)
+    if dropped_new:
+        grown = {**grown, "cases": [c for c in grown["cases"] if c["id"] not in dropped_new]}
+        report["added"] = [c for c in report["added"] if c["id"] not in dropped_new]
+    report["not_scored"] = not_scored
+    if not report["added"]:
+        corpus_path.write_bytes(saved)
+        outcome["not_scored"] = not_scored
+        save()
+        print("added=0 after scoring; nothing to commit")
+        return 0
+    if dropped_new:
+        corpus_path.write_text(dump_corpus(grown), encoding="utf-8")
+        current["score_line"] = _score_without(current["score_line"], grown,
+                                               dropped_new & set(current.get("errored", [])))
+
     result = compare_runs(baseline, current)
-    baseline_path.write_text(dump_baseline(current), encoding="utf-8")
+    committed = {"schema_version": current["schema_version"],
+                 "score_line": current["score_line"], "cases": dict(current["cases"])}
+    for cid in why:
+        if cid in baseline["cases"] and cid not in committed["cases"]:
+            committed["cases"][cid] = baseline["cases"][cid]
+    committed["cases"] = dict(sorted(committed["cases"].items()))
+    baseline_path.write_text(dump_baseline(committed), encoding="utf-8")
     _write_json(out_dir / "compare.json", result)
     body_path.write_text(render_body(report, _score_lines(result, current)), encoding="utf-8")
     outcome.update(added=len(report["added"]), ran=True, drop=result["drop"],
-                   lost=result["lost"])
+                   lost=result["lost"], not_scored=not_scored)
     save()
     print(f"added={len(report['added'])}")
     print(compare_line(result))

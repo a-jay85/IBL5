@@ -1,4 +1,5 @@
 """grow, compare and weekly: how the reviewer-eval corpus grows and how a drop is judged."""
+import dataclasses
 import json
 
 import pytest
@@ -208,15 +209,24 @@ SCORE = re_.Score(v="0" * 12, c="1" * 12, hits=1, scored=2, false_alarms=0,
 
 
 class _Run:
-    def __init__(self, rc=0):
+    def __init__(self, rc=0, errored=(), unscored=()):
         self.rc = rc
+        self.errored = list(errored)
+        self.unscored = list(unscored)
         self.calls = []
+        self.firsts = []
 
-    def __call__(self, corpus_path, json_out):
+    def __call__(self, corpus_path, json_out, first=()):
         self.calls.append(json.loads(corpus_path.read_text()))
-        if self.rc == 0:
-            ids = [c["id"] for c in self.calls[-1]["cases"]]
-            doc = re_.baseline_doc(re_.format_score_line(SCORE), {i: True for i in ids})
+        self.firsts.append(list(first))
+        if self.rc in (0, 1):
+            skipped = set(self.errored) | set(self.unscored)
+            ids = [c["id"] for c in self.calls[-1]["cases"] if c["id"] not in skipped]
+            score = dataclasses.replace(SCORE, scored=len(ids) + len(self.errored),
+                                        degraded=len(self.errored))
+            doc = re_.baseline_doc(re_.format_score_line(score), {i: True for i in ids})
+            doc["errored"] = self.errored
+            doc["unscored"] = self.unscored
             json_out.write_text(re_.dump_baseline(doc))
         return self.rc
 
@@ -314,3 +324,63 @@ def test_weekly_run_failure_restores_corpus(tmp_path, monkeypatch):
     assert r["corpus"].read_bytes() == corpus
     assert r["baseline"].read_bytes() == baseline
     assert outcome["run_exit"] == 3
+
+
+def _two_new(r):
+    return _pair(r, 1)
+
+
+def _two_new_b(r):
+    return _pair(r, 2)
+
+
+def test_weekly_keeps_scores_when_a_new_case_errors(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_two_new, _two_new_b])
+    run_fn = _Run(rc=1, errored=["bug-pr102-x"])
+    rc, out, outcome = _week(r, tmp_path, run_fn)
+    assert rc == 0
+    assert [c["id"] for c in json.loads(r["corpus"].read_text())["cases"]] == ["b1", "bug-pr101-x"]
+    committed = json.loads(r["baseline"].read_text())
+    assert "errored" not in committed and "unscored" not in committed
+    assert sorted(committed["cases"]) == ["b1", "bug-pr101-x"]
+    # The score line names the committed corpus and leaves out the dropped degraded miss.
+    line = re_.parse_score_line(committed["score_line"])
+    assert line.c == re_.corpus_digest(json.loads(r["corpus"].read_text()))
+    assert (line.scored, line.degraded) == (2, 0)
+    body = (out / "pr-body.md").read_text()
+    assert "## Not scored this week\n\n- bug-pr102-x: errored" in body
+    assert "bug-pr102-x |" not in body
+    assert (outcome["ran"], outcome["added"]) == (True, 1)
+
+
+def test_weekly_all_new_cases_errored_restores_corpus(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    corpus, baseline = r["corpus"].read_bytes(), r["baseline"].read_bytes()
+    run_fn = _Run(rc=1, errored=["bug-pr101-x"])
+    rc, _, outcome = _week(r, tmp_path, run_fn)
+    assert rc == 0
+    assert r["corpus"].read_bytes() == corpus
+    assert r["baseline"].read_bytes() == baseline
+    assert outcome["ran"] is False
+    assert outcome["added"] == 0
+
+
+def test_weekly_unscored_shared_case_not_lost(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_valid])
+    r["baseline"].write_text(re_.dump_baseline(re_.baseline_doc(None, {"b1": True})))
+    run_fn = _Run(rc=1, unscored=["b1"])
+    rc, _, outcome = _week(r, tmp_path, run_fn)
+    assert rc == 0
+    assert outcome["lost"] == []
+    assert outcome["drop"] is False
+    committed = json.loads(r["baseline"].read_text())
+    assert committed["cases"]["b1"] == {"hit": True}
+    assert committed["cases"]["bug-pr101-x"] == {"hit": True}
+    assert "unscored" not in committed
+
+
+def test_weekly_passes_new_ids_first(tmp_path, monkeypatch):
+    r = _weekly_repo(tmp_path, monkeypatch, [_two_new, _two_new_b])
+    run_fn = _Run()
+    _week(r, tmp_path, run_fn)
+    assert run_fn.firsts == [["bug-pr101-x", "bug-pr102-x"]]

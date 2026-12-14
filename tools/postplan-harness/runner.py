@@ -1192,6 +1192,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         res.error = f"{res.error_kind}: {p.purpose}"
         log(f"PAUSED: {res.error}")
     finally:
+        _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw)
         state.checkpoint("terminal", res)
         # llm.close() removes the adapter's temp cwd; the restart pass reuses the same
         # adapter, so a pass that is about to restart must leave it in place.
@@ -2196,6 +2197,21 @@ def _plan_guard_hold_now(gh, pr, log) -> None:
     held = plan_guard.arm_blockers(gh)
     if held:
         _decline_arm(gh, pr, log, "; ".join(held))
+
+
+def _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw) -> None:
+    """A HarnessError or UsagePause can leave the run before any sync or arm check.
+    Record this run's hold, and on a FAILED run disarm and mark the PR. Never raises."""
+    if not plan_guard.hold_reasons(llm):
+        return
+    try:
+        _plan_guard_sync(llm, git, plan, log, **guard_kw)
+        if res.terminal == TerminalState.FAILED:
+            pr = res.pr_number or gh.pr_number()
+            if pr:
+                _plan_guard_hold_now(gh, pr, log)
+    except Exception as exc:  # noqa: BLE001 - must not mask the run's own exit
+        log(f"plan-guard: hold on exit failed ({type(exc).__name__}: {exc})")
 
 
 def _with_plan_guard_holds(inputs, reasons):

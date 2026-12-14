@@ -190,6 +190,34 @@ def test_own_commit_keeps_standing_hold(tmp_path):
     assert _sync(tmp_path, git, plan, llm) == (plan_guard.REFUSAL_HOLD,)
 
 
+def _exit_with_hold(tmp_path, terminal):
+    plan, git = _plan(tmp_path), DiffGit()
+    llm = _fresh_llm(plan)
+    plan_guard.note_refusal(llm)
+    gh = _ArmGh(armed=True, sticky=_passing_sticky_with_record(tmp_path))
+    kw = dict(out_dir=str(tmp_path / "out"), live=False,
+              state_dir=str(tmp_path / "state"), slug="my-slug")
+    plan_obj = SimpleNamespace(path=str(plan))
+    plan_guard.guard_arming(
+        gh, lambda: runner._plan_guard_sync(llm, git, plan_obj, lambda m: None, **kw))
+    res = SimpleNamespace(terminal=terminal, pr_number=7)
+    runner._plan_guard_hold_on_exit(llm, git, gh, res, plan_obj, lambda m: None, **kw)
+    return plan, git, gh
+
+
+def test_failed_exit_records_disarms_and_marks_the_hold(tmp_path):
+    plan, git, gh = _exit_with_hold(tmp_path, runner.TerminalState.FAILED)
+    assert gh.disarms == [7]
+    assert fidelity.ARM_HELD_MARKER in gh.stickies[-1].splitlines()
+    assert _sync(tmp_path, git, plan, _fresh_llm(plan)) == (plan_guard.REFUSAL_HOLD,)
+
+
+def test_non_failed_exit_records_without_marking(tmp_path):
+    plan, git, gh = _exit_with_hold(tmp_path, runner.TerminalState.ALREADY_SHIPPED)
+    assert gh.disarms == [] and gh.stickies == []
+    assert _sync(tmp_path, git, plan, _fresh_llm(plan)) == (plan_guard.REFUSAL_HOLD,)
+
+
 def test_cifix_prompt_says_plan_files_read_only():
     prompt = cifix.ci_fix_prompt(4242, 1, ["PHPUnit"], {}, "/tmp/d.patch", [])
     assert "read-only for you" in prompt

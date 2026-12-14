@@ -1,6 +1,6 @@
 ---
 description: The visual-review gallery is built from rows whose PR render differs from master's committed baseline (read via git show <base.sha>:<snapshot>), not from Playwright cells that failed pixel comparison; this makes the gallery immune to a baseline regen into the PR branch and lets it publish on pass OR fail.
-last_verified: 2026-10-13
+last_verified: 2026-12-13
 ---
 
 # ADR-0074: Change-driven visual-review gallery (render-diff, not comparison-failure)
@@ -103,6 +103,10 @@ gallery. A shared CSS/theme/class change (a `GLOBAL_GLOBS` hit, including `ibl5/
 **standalone** "global change detected" coverage heads-up banner — shown whenever such a file
 changed, independent of whether any row diffed. Coverage drives **only** the banner, never gallery
 cell selection.
+
+## Addendum — publish and regen gating (2026-12-13) <!-- slop-ok -->
+
+The Decision says the publish steps are gated only by `!update-baselines`, and that the regen steps keep the `outcome == 'failure'` gate. Today the gallery build, crop, deploy and PR-body splice steps in `.github/workflows/e2e-tests.yml` also run when the `update-baselines` label is set. The baseline regen step now runs when the VR step succeeds or fails, because ADR-0214 made the regen a targeted rewrite that also catches drift on a green run.
 
 ## Alternatives Considered
 

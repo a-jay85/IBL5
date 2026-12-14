@@ -12,6 +12,8 @@ use Monolog\Logger;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/litespeed-finish-stub.php';
+
 final class EventLoggerTest extends TestCase
 {
     private \mysqli $fakeMysqli;
@@ -174,6 +176,34 @@ final class EventLoggerTest extends TestCase
         });
 
         self::assertSame(['finish', 'insert'], $calls);
+    }
+
+    public function testFlushDefaultsToLitespeedFinishRequest(): void
+    {
+        $repo = self::createStub(EventLogRepository::class);
+        $before = LitespeedFinishSpy::$calls;
+
+        EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
+        EventLogger::flush($repo);
+
+        self::assertSame($before + 1, LitespeedFinishSpy::$calls);
+    }
+
+    public function testInjectedFinisherReplacesLitespeedFinishRequest(): void
+    {
+        // The stub makes litespeed_finish_request() exist, so this pins that
+        // an injected finisher wins over the SAPI default.
+        $repo = self::createStub(EventLogRepository::class);
+        $before = LitespeedFinishSpy::$calls;
+        $injected = 0;
+
+        EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
+        EventLogger::flush($repo, static function () use (&$injected): void {
+            $injected++;
+        });
+
+        self::assertSame(1, $injected);
+        self::assertSame($before, LitespeedFinishSpy::$calls);
     }
 
     public function testFlushPassesNormalizedStatusToInsert(): void

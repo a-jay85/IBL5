@@ -3933,7 +3933,7 @@ _dm_result_case 107 'RESULT: post-plan REBASED — terminal=rebased-held PR #280
 _dm_result_case 108 'RESULT: post-plan REBASED — terminal=rebased-held PR #2806; merged master and pushed abc1234; held for a human (prior hold 7,8); no review run, auto-merge not armed.' <<< '{"terminal": "rebased-held"}'
 [[ "$(_outcome_of)" == rebased ]] || fail "fleet-outcome-line-red-ci: plain gave '$(_outcome_of)'"
 [[ "$(_reason_of)" == rebase-only ]] || fail "fleet-outcome-line-red-ci: plain reason '$(_reason_of)'"
-_dm_result_case 115 'RESULT: post-plan REBASED — terminal=rebased-held PR #2807; thread rescue: held-for-owner; no rebase, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+_dm_result_case 115 'RESULT: post-plan REBASED — terminal=rebased-held PR #2807; thread rescue: held-for-owner; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
 [[ "$(_reason_of)" == thread-rescue ]] || fail "fleet-outcome-line-red-ci: thread reason '$(_reason_of)'"
 end_case fleet-outcome-line-red-ci
 fi

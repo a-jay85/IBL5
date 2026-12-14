@@ -341,7 +341,7 @@ DECLINED_MSG='pr-cycle-watch: PR #%s on head %s was not rescued: post-plan holdr
 STRIKE_MSG='pr-cycle-watch: PR #%s on head %s: the rescue never reached post-plan %s times (last: %s %s %s). Skipping it until its diff changes.'
 PATCHID_MSG='pr-cycle-watch: PR #%s on head %s: could not compute its patch-id, so its retry cap is keyed on the head SHA for now and a rebase-only push will re-qualify it. See the tick log.'
 PROBE_MSG='pr-cycle-watch: PR #%s on head %s: the conflict probe could not run (%s), so the PR re-fires on every new master tip as before, up to the daily cap. See the tick log.'
-CHAIN_MSG='pr-cycle-watch: PR #%s on head %s: CI is still red after %s red-CI rescues on this chain. Pushes made by the rescues keep the chain, so the tick stops relaunching. A push from anyone else or a plan change starts a new chain.'
+CHAIN_MSG='pr-cycle-watch: PR #%s on head %s: %s after %s rescues on this chain (red-CI and thread rescues share the count). Pushes made by the rescues keep the chain, so the tick stops relaunching. A push from anyone else or a plan change starts a new chain.'
 HALT_MSG='pr-cycle-watch: the last pr-cycle run halted before it fired (PRs %s), so no PR took a strike. The tick launches nothing for %s min, then tries one run. Another halt re-arms the wait with no new DM. To retry sooner: rm %s'
 
 # strike <pr> <sha> <key> <status> <outcome> <reason>: one no-op rescue; DM once when the cap is hit.
@@ -822,14 +822,15 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     # retry, pending and no-op caps, so a head those caps already hold keeps its own skip and DM.
     if [[ "$kind" == red || "$kind" == threads ]]; then
         chain_w="write"; [[ "$DRY_RUN" -eq 1 ]] && chain_w=""
-        chain_label="red-CI"; [[ "$kind" == threads ]] && chain_label="thread"
+        chain_label="red-CI"; chain_state="CI is still red"
+        [[ "$kind" == threads ]] && { chain_label="thread"; chain_state="a review thread is still open"; }
         # dry-run-ok: pcw_chain_count writes only with its write arg, which chain_w drops under --dry-run
         chain_n="$(pcw_chain_count "$STATE" "$pr" "$sha" "$(pcw_plan_hash "$branch")" ${chain_w:+"$chain_w"})"
         if [[ "$chain_n" -ge "$PCW_RESCUE_CHAIN_CAP" ]]; then
             skip "$pr" "$chain_label rescue chain cap ($chain_n rescues; head ${sha:0:7})"
             if pcw_chain_dm_due "$STATE" "$pr"; then
                 # shellcheck disable=SC2059  # the message is a fixed printf template
-                msg="$(printf "$CHAIN_MSG" "$pr" "${sha:0:7}" "$chain_n")"
+                msg="$(printf "$CHAIN_MSG" "$pr" "${sha:0:7}" "$chain_state" "$chain_n")"
                 if [[ "$DRY_RUN" -eq 1 ]]; then
                     log "would DM: $DM_CMD $msg"
                 elif dm_send "$msg"; then

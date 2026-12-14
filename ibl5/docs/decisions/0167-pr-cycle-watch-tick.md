@@ -167,7 +167,7 @@ An armed PR with green checks and open review threads could sit unmerged. GitHub
 
 - The tick now qualifies such a PR with the kind `threads`. It shares the rescue chain cap with the red-CI kind.
 - `bin/pr-cycle` passes `--thread-rescue-prs=` to the fleet, and the fleet passes `--thread-rescue` to the harness.
-- The harness runs Phase 4.5 thread ingestion alone and does no rebase.
+- The harness runs Phase 4.5 thread ingestion alone. It does not rebase up front, but a push denied for a stale base rebases onto master and pushes again.
 - It leaves a declined important finding open for the owner.
 - It disarms auto-merge before any push.
 - A PR gets one attempt per patch-id, whether or not the rescue pushed.

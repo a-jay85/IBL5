@@ -3296,6 +3296,9 @@ mkdir -p "$STATE_DIR/rescue-chain"; echo '2 aaa1111 none 0 - 0' > "$STATE_DIR/re
 run_tick
 out_has 'thread rescue chain cap (2 rescues; head aaa1111)' || fail "thread_rescue_chain_cap: no chain-cap skip: $OUT"
 [[ "$(launch_count)" == 0 ]] || fail "thread_rescue_chain_cap: launched past the cap: $OUT"
+grep -qF 'a review thread is still open after 2 rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null \
+    || fail "thread_rescue_chain_cap: chain-cap DM does not name the open thread: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+grep -qF 'CI is still red' "$SCRATCH/dm.log" 2>/dev/null && fail "thread_rescue_chain_cap: chain-cap DM says CI is red on a green PR"
 end_case thread_rescue_chain_cap
 fi
 
@@ -3747,7 +3750,7 @@ fi
 done
 
 # --- red-CI rescue chain cap ---------------------------------------------------------------
-chain_dm_lines() { local n; n="$(grep -cF 'CI is still red after 2 red-CI rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null)"; printf '%s\n' "${n:-0}"; }
+chain_dm_lines() { local n; n="$(grep -cF 'CI is still red after 2 rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null)"; printf '%s\n' "${n:-0}"; }
 chain_file() { cat "$STATE_DIR/rescue-chain/$1" 2>/dev/null; }
 set_plan() { mkdir -p "$HOME_DIR/claude-plans"; printf '%s\n' "$2" > "$HOME_DIR/claude-plans/$1.md"; }
 # release_pending <row>...: write the result file a still-pending launch names in its header.

@@ -397,7 +397,8 @@ Options:
   --thread-rescue  Pass --thread-rescue to the harness: run thread ingestion alone
                    on an armed PR whose open review threads hold the merge. A
                    declined important finding stays open. Disarms before a push,
-                   never arms, no rebase. Implies --state-changed. Passed by
+                   never arms, rebases only when a push needs a fresh base.
+                   Implies --state-changed. Passed by
                    bin/pr-cycle through bin/post-plan-fleet. Bare flag only.
   --foreground     Run the engine in this shell instead of detaching via launchd.
   --plan <path>    Override the plan file path (default: resolved from branch slug).

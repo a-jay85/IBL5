@@ -5297,9 +5297,10 @@ def _thread_rescue_outcome(git, gh, llm, log, res, *, worktree, pr, plan, master
 def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live, state_dir,
                    plan, master_sha):
     """Run Phase 4.5 alone on an armed PR. Important declines stay open. A push disarms
-    first, then reruns the outcome bot and the slim seat and starts /pr-review. Never arms
-    and never rebases; every branch ends REBASED_HELD with its name in
-    res.thread_rescue["outcome"]."""
+    first, then reruns the outcome bot and the slim seat and starts /pr-review. Never arms.
+    It does not rebase up front, but a push the pre-push hook denies for a stale base
+    rebases onto origin/master and pushes again (_push_with_lease_retry). Every branch
+    ends REBASED_HELD with its name in res.thread_rescue["outcome"]."""
     res.pr_number = pr
     info = {"outcome": "", "held_for_owner": [], "fixed": 0, "pushed_head": None}
 
@@ -5573,7 +5574,7 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
     if res.thread_rescue:
         outcome = res.thread_rescue.get("outcome") or "unknown"
         return (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; thread rescue: {outcome}; "
-                "no rebase, auto-merge not armed by this run.")
+                "rebased only if a push needed it, auto-merge not armed by this run.")
     if res.terminal == TerminalState.REBASED_HELD:
         ro = res.rebase_only or {}
         if ro.get("noop"):

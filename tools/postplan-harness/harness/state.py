@@ -175,6 +175,7 @@ class PlanInfo:
     hold_justification: str = ""
     outcome_line: Optional[str] = None   # `**Outcome:** ` text under `## Outcome` (ADR-0336)
     no_adr_markers: list[str] = field(default_factory=list)  # raw `<!-- no-adr: ... -->` comments, in plan order
+    close_calls: list[tuple[str, str, str]] = field(default_factory=list)  # exact-shape close-call lines (choice, other, reason), plan order
     variant_selection: Optional[str] = None            # "highest" when multi-variant selection ran
     rejected: list[str] = field(default_factory=list)  # basenames of non-selected candidates
     stop_condition: str = ""                                  # "" = absent

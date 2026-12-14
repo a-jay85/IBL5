@@ -3377,6 +3377,7 @@ expect "ui_fetch_gallery_gh: an untrusted completed run never stops the wait" 1 
 printf 'README.md\n' >"$UI_TMP/vrneed-docs-paths.txt"
 printf 'ibl5/modules/Foo/index.php\n' >"$UI_TMP/vrneed-ui-paths.txt"
 { cat "$RENDERABLE"; printf 'bin/ci-memo\n'; } >"$UI_TMP/vrneed-machinery-paths.txt"
+{ cat "$RENDERABLE"; printf 'bin/ci-memo-x\n'; } >"$UI_TMP/vrneed-machinery-near-miss-paths.txt"
 : >"$UI_TMP/vrneed-empty-paths.txt"
 # ui_vrneed_case <name> <want> <paths_file> <runs> <arts> <compare> [zip] [env...]
 ui_vrneed_case() {
@@ -3427,6 +3428,8 @@ ui_vrneed_case "vrneed-ui-path-no-source: a UI-path diff with no gallery needs V
     "$UI_TMP/vrneed-ui-paths.txt" "$M_RUNS" '{"artifacts":[]}' "$M_CMP"
 ui_vrneed_case "vrneed-memo-machinery: a PR editing bin/ci-memo needs VR" true \
     "$UI_TMP/vrneed-machinery-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-memo-machinery-near-miss: bin/ci-memo-x is not the memo machinery" false \
+    "$UI_TMP/vrneed-machinery-near-miss-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
 ui_vrneed_case "vrneed-empty-paths: an empty PR path list needs VR" true \
     "$UI_TMP/vrneed-empty-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
 ui_vrneed_case "vrneed-api-down: an unreadable runs API needs VR" true \

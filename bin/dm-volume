@@ -29,6 +29,7 @@ done
 case "$DAYS" in
     ''|*[!0-9]*|0) echo "dm-volume: --days must be a positive integer (got '$DAYS')" >&2; exit 2 ;;
 esac
+DAYS=$((10#$DAYS))
 
 LOG="${DISCORD_DM_SENT_LOG:-$HOME/.claude/discord-dm-sent.log}"
 if [ ! -s "$LOG" ]; then

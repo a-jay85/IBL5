@@ -1,0 +1,8 @@
+# Pre-fire exec-mutations failed: plan "demo-plan" stopped at the budget wall
+Five stages returned 0. The exec-mutations stage returned 1.
+
+## Failing mutation rows
+PLAN-MUTATION-DEFECT: HELD row 4 — check still passed under mutation
+
+grep: tests/fixture.txt: No such file or directory
+impl exited code=1

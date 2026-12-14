@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\UpdateAllTheThings;
 
+use PageLayout\PageLayout;
 use PHPUnit\Framework\TestCase;
 use Updater\UpdaterView;
 
@@ -31,6 +32,23 @@ class UpdaterViewTest extends TestCase
         $this->assertStringContainsString('Update All The Things', $result);
         $this->assertStringContainsString('style.css', $result);
         $this->assertStringContainsString('updater__title', $result);
+    }
+
+    public function testRenderPageOpenRendersExactMarkup(): void
+    {
+        $this->assertSame(
+            '<!DOCTYPE html>'
+            . '<html lang="en"><head><meta charset="UTF-8">'
+            . '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
+            . '<title>Update All The Things</title>'
+            . PageLayout::renderFontPreloadLinks()
+            . '<link rel="stylesheet" href="/ibl5/themes/IBL/style/style.css">'
+            . '</head><body>'
+            . str_repeat(' ', 1024)
+            . '<div class="updater">'
+            . '<h1 class="updater__title">Update All The Things</h1>',
+            $this->view->renderPageOpen('/ibl5/themes/IBL/style/style.css'),
+        );
     }
 
     public function testRenderPageOpenEscapesStylesheetPath(): void

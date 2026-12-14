@@ -1,6 +1,6 @@
 ---
 description: Whole-tree CI gate that fails when a tracked doc cites a method or function name that no tracked code uses outside comments.
-last_verified: 2026-12-02
+last_verified: 2026-12-13
 ---
 
 # ADR-0313: Docs symbol-reference gate
@@ -39,3 +39,13 @@ Backlog issue 1621 collected review occurrences where a doc named a method or he
 - `bin/fixtures/docs-symbol-refs/occurrences/SOURCES.txt`
 - `.github/workflows/tests.yml`
 - `bin/check-docs`
+
+## Addendum 2026-12-13: SQL, C, HTML comments and Python docstrings
+
+Backlog issue 2289 found two gaps from the first version. Files ending in `.sql`, `.c`, `.h` and `.html` had no comment style, so their comments vouched for names. Python used the hash style, so docstrings vouched for names too.
+
+The gate now strips SQL `-- ` (only with whitespace after it, as MySQL and MariaDB read it), `#` and `/* */` comments outside quoted strings and backtick identifiers. A `/*!` versioned comment stays code because MariaDB runs it. `.c` and `.h` use the C-style stripper. `.html` and `.htm` drop `<!-- -->` comments. Python files, by extension or by a python shebang, get their own style: the gate blanks each triple-quoted string that stands alone as a statement, found with the stdlib `ast` module, then strips `#` comments. A file `ast` cannot parse keeps its docstrings and the gate prints a note naming it.
+
+The gate now uses three tools to strip comments. Python docstrings come from `ast`, HTML comments from one regex, and the rest from the hand-written scanner. Inline `<script>` and `<style>` comments stay in the corpus.
+
+On the tree on 2026-12-13, the old and new gate both reported 0 findings. The set of known words went from 104568 to 103879.

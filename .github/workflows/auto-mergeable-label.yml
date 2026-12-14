@@ -1,63 +1,38 @@
 name: Auto-mergeable Label
 
-# Mirrors "this PR will merge on its own once CI is green" onto the PR as the
-# `auto-mergeable` label. A PR gets the label when BOTH hold:
-#   1. GitHub auto-merge is armed on it (`gh pr merge --auto`), and
-#   2. the PR carries `human-approved`. The human-signoff gate now keys on the
-#      diff and the VR gallery (bin/lib/ui-change-classifier.sh), and this job
-#      cannot wait for the gallery, so it never reads the title and only the
-#      label proves the gate is cleared. A not-ui PR that is armed but carries
-#      no label still merges; it just never gets this advisory label.
-# The label comes off as soon as either stops holding.
+# Puts the `auto-mergeable` label on every PR that has GitHub auto-merge armed
+# (`gh pr merge --auto`), and takes it off when auto-merge is turned off. The
+# PR list then shows which PRs are queued to merge on their own (ADR-0147, addendum 2026-12-13).
 #
-# Condition 2 sources bin/lib/human-signoff-classifier.sh, the same lib the
-# human-signoff gate uses, so the two cannot drift. It passes an empty UI
-# verdict, which hs_pr_cleared clears only on the label.
+# The label means "armed" and nothing more. A UI PR still waiting on the owner
+# also carries `needs-a-human`, which human-signoff.yml sets, so the two labels
+# together tell the owner the PR waits on them.
 #
-# The label is advisory. No gate or script reads it. Labels applied with
-# GITHUB_TOKEN do not start new workflow runs, so the toggle cannot loop.
-#
-# Job-level skip (ADR 0210): the job skips a labeled/unlabeled event for any
-# label other than `human-approved` and `auto-mergeable`, and an `edited` event
-# that changed neither the title nor the base. The verdict reads only
-# auto_merge and those two labels, so none of its inputs moved and
-# the previous real run already set the label. A base edit still runs: a PR
-# retargeted onto master never ran this workflow before, so no earlier run set
-# its label. Skipped runs get a per-run concurrency group so they never cancel
-# a real queued run (ADR-0145). bin/test-human-signoff-classifier asserts the
-# `if:` and the group carry the same predicate.
+# The label is advisory. No gate reads it. Labels applied with GITHUB_TOKEN
+# start no new workflow runs, so the toggle cannot loop. An arm made with
+# GITHUB_TOKEN would start no `auto_merge_enabled` run either, which is one
+# reason dependabot-auto-merge.yml arms with CI_PAT. opened, reopened and
+# synchronize re-sync the label from the payload, so a PR whose arm event was
+# missed gets the label at its next push.
 
 on:
   pull_request:
-    branches: [ master ]
-    # auto_merge_* track condition 1; edited/labeled/unlabeled track condition 2
-    # (title and human-approved changes) and the auto-mergeable label itself.
-    # The job-level `if:` below skips the label and edit events that touch none
-    # of those inputs.
-    types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled, auto_merge_enabled, auto_merge_disabled]
+    types: [opened, reopened, synchronize, auto_merge_enabled, auto_merge_disabled]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'human-approved' && github.event.label.name != 'auto-mergeable' || github.event.action == 'edited' && github.event.changes.title == null && github.event.changes.base == null) && format('auto-mergeable-label-{0}-skip-{1}', github.event.pull_request.number, github.run_id) || format('auto-mergeable-label-{0}', github.event.pull_request.number) }}
+  group: auto-mergeable-label-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   sync-label:
     name: auto-mergeable label
-    # A merged PR keeps whatever label it had when it merged.
-    # Then the payload-provable skip; see the header comment.
-    if: ${{ github.event.pull_request.merged != true && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'human-approved' && github.event.label.name != 'auto-mergeable' || github.event.action == 'edited' && github.event.changes.title == null && github.event.changes.base == null) }}
     runs-on: ubuntu-26.04
     permissions:
-      contents: read
-      issues: write
       pull-requests: write
     steps:
-      # Checkout is required so the run step can source the shared classifier lib.
-      - name: Checkout (for the shared classifier lib)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Sync the auto-mergeable label
         # A label API error must never add a red check that
         # bin/lib/pr-armable.sh condition (15) would read as a CI failure.
@@ -66,26 +41,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           ARMED: ${{ github.event.pull_request.auto_merge != null }}
           HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'auto-mergeable') }}
         run: |
           set -euo pipefail
-          # shellcheck source=bin/lib/human-signoff-classifier.sh
-          source bin/lib/human-signoff-classifier.sh
-
-          want=false
-          if [ "$ARMED" = "true" ] && hs_pr_cleared "" "$LABELS"; then
-            want=true
-          fi
-          echo "armed=$ARMED has_label=$HAS_LABEL want=$want"
-
-          if [ "$want" = "true" ] && [ "$HAS_LABEL" != "true" ]; then
-            # Create the label on first use; a no-op once it exists.
-            gh label create auto-mergeable --color A8E063 \
-              --description "Auto-merge is armed and the human-signoff gate is cleared; merges once CI is green" \
-              2>/dev/null || true
+          echo "armed=$ARMED has_label=$HAS_LABEL"
+          if [ "$ARMED" = "true" ] && [ "$HAS_LABEL" != "true" ]; then
             gh api --method POST "repos/$GH_REPO/issues/$PR/labels" -f 'labels[]=auto-mergeable' >/dev/null
-          elif [ "$want" != "true" ] && [ "$HAS_LABEL" = "true" ]; then
+          elif [ "$ARMED" != "true" ] && [ "$HAS_LABEL" = "true" ]; then
             gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/auto-mergeable" >/dev/null
           fi

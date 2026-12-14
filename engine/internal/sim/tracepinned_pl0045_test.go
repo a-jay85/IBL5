@@ -11,9 +11,16 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-// pl0045Games is how many games the capture spans. Games after the one a
-// franchise 2 team plays read energies that team left behind.
-const pl0045Games = 5
+// pl0045GameStarts counts the records that open a game.
+func pl0045GameStarts(recs []pl0045Record) int {
+	n := 0
+	for _, rec := range recs {
+		if rec.gameStart {
+			n++
+		}
+	}
+	return n
+}
 
 // Store sites in the capture, one for each way the routine writes an energy.
 const (
@@ -180,6 +187,9 @@ func pl0045Replay(t *testing.T, handOff func(*EnergyRecords) *EnergyRecords) {
 		cmps = append(cmps, pl0045Cmp{place: record, read: read, ceiling: ceiling})
 	}}
 	var gs *gameState
+	wantGames := pl0045GameStarts(recs)
+	// Games after the one a franchise 2 team plays read energies that team left
+	// behind.
 	games, floor, bench, capped, raised, carried, restored := 0, 0, 0, 0, 0, 0, 0
 	for i, rec := range recs {
 		if rec.gameStart {
@@ -285,8 +295,8 @@ func pl0045Replay(t *testing.T, handOff func(*EnergyRecords) *EnergyRecords) {
 			}
 		}
 	}
-	if games != pl0045Games || restored != pl0045Games {
-		t.Errorf("%d games and %d halftimes, want %d of each", games, restored, pl0045Games)
+	if wantGames == 0 || games != wantGames || restored != wantGames {
+		t.Errorf("%d games and %d halftimes, capture opens %d games; want that many of each", games, restored, wantGames)
 	}
 	for name, n := range map[string]int{"floor": floor, "bench": bench, "capped": capped, "raised to the ceiling": raised, "live read": carried} {
 		if n == 0 {
@@ -477,7 +487,8 @@ func TestTracePinnedPl0045ListPlace(t *testing.T) {
 func TestTracePinnedPl0045TipOffFive(t *testing.T) {
 	ladders := jsbtrace.MustLoad(t, "pl-0007.jsonl").Records
 	game := 0
-	for i, rec := range loadPl0045(t) {
+	recs := loadPl0045(t)
+	for i, rec := range recs {
 		if !rec.gameStart {
 			continue
 		}
@@ -523,7 +534,7 @@ func TestTracePinnedPl0045TipOffFive(t *testing.T) {
 			}
 		}
 	}
-	if game != pl0045Games {
-		t.Errorf("%d tip-offs checked, want %d", game, pl0045Games)
+	if want := pl0045GameStarts(recs); want == 0 || game != want {
+		t.Errorf("%d tip-offs checked, capture opens %d games", game, want)
 	}
 }

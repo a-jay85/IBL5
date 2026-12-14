@@ -117,11 +117,26 @@ retire_missing_bin() {
     send_dm "usage-gate: session $1 resume binary missing ($2); marker cleared, its plan is released."
 }
 
+# stale_dm_429_due <episode_start> <waiting>: returns 0 when the 429-backoff stale
+# DM should go out. It goes out for a new episode (start 0 means backoff is armed
+# with no episode file), 6 h after the last one, or when more sessions wait than
+# the last one named. $STATE/dm-stale-429 holds "<episode_start> <sent_at> <waiting>".
+stale_dm_429_due() {
+    local key="$1" waiting="$2" f="$STATE/dm-stale-429" k="" at="" w=""
+    if [ -f "$f" ]; then read -r k at w < "$f" 2>/dev/null || true; fi
+    case "$at" in ''|*[!0-9]*) return 0 ;; esac
+    case "$w" in ''|*[!0-9]*) w=0 ;; esac
+    if [ "$k" != "$key" ]; then return 0; fi
+    if [ $(( NOW - at )) -ge 21600 ]; then return 0; fi
+    if [ "$waiting" -gt "$w" ]; then return 0; fi
+    return 1
+}
+
 # check_runaway <sid>: a marker paused 5+ times is marked stuck with one DM.
 # A marker whose resume binary is gone is retired instead (retire_missing_bin).
 # Returns 0 when the marker is stuck or retired and must be skipped.
 check_runaway() {
-    local sid="$1" stuck count resets runner cwd argv bin macct racct
+    local sid="$1" stuck count resets runner cwd argv bin macct racct zrw zd
     bin=$(marker_field "$sid" '.resume_argv[0] // empty')
     if [ -n "$bin" ] && [ ! -x "$bin" ]; then
         retire_missing_bin "$sid" "$bin"
@@ -164,6 +179,38 @@ check_runaway() {
         usage_log "runaway-reset sid=$sid reason=account-switch"
         send_dm "usage-gate: session $sid ($(marker_field "$sid" '.runner')) was stuck under another account; login switch detected, pause count cleared, it resumes on its own."
         return 1
+    fi
+    # Usage back to normal: a marker that went stuck while pausing in drain or stop
+    # was held by the zone, so its count starts over once per usage window.
+    # zone_reset_window records that window. resets_at jitters by a second between
+    # readings, so a window within 3600 s of the stamp counts as the same window.
+    # usage_marker_write carries the stamp across a re-pause, so a marker that
+    # re-sticks in the same window stays stuck. A marker that paused in normal keeps
+    # the 5-pause cap: that is the hot loop the cap exists for. A marker that still
+    # has resuming_at was launched and then exited without pausing again, because a
+    # re-pause rebuilds the marker without that field. Its .zone is the stale zone of
+    # an older pause, so it keeps the cap too.
+    if [ "${zone:-}" = "normal" ] && [ "$stuck" = "true" ] && [ -n "$resets" ] \
+        && [ "$(marker_field "$sid" '.stuck_reason // ""')" = "paused-5-times" ] \
+        && [ -z "$(marker_field "$sid" '.resuming_at // empty')" ]; then
+        case "$(marker_field "$sid" '.zone // ""')" in
+            drain|stop)
+                zrw=$(marker_field "$sid" '.zone_reset_window // empty')
+                case "$zrw" in ''|*[!0-9]*) zrw="" ;; esac
+                zd=$(( ${zrw:-0} - resets ))
+                if [ "$zd" -lt 0 ]; then zd=$(( -zd )); fi
+                if [ -z "$zrw" ] || [ "$zd" -gt 3600 ]; then
+                    if [ "$DRY" -eq 1 ]; then
+                        printf 'ACTION unstick %s zone-normal\n' "$sid"
+                        return 1
+                    fi
+                    usage_marker_reset_runaway "$sid" "" "" "$resets" || return 0
+                    usage_log "runaway-reset sid=$sid reason=zone-normal resets_at=$resets"
+                    send_dm "usage-gate: session $sid ($(marker_field "$sid" '.runner')) went stuck while usage was high; usage is back to normal, so its pause count is cleared and it resumes on its own."
+                    return 1
+                fi
+                ;;
+        esac
     fi
     [ "$stuck" = "true" ] && return 0
     if [ "$count" -ge 5 ]; then
@@ -344,6 +391,7 @@ body=$(usage_fetch 60); rc=$?
 SWITCH_AT=$(usage_switch_active "$NOW")
 age=$(usage_cache_age)
 stale=0
+zone=""
 if [ "$rc" -eq 1 ] || [ -z "$body" ]; then
     stale=1
 elif [ "$rc" -eq 2 ] && { [ "$age" -lt 0 ] || [ "$age" -ge 300 ]; }; then
@@ -405,15 +453,25 @@ if [ "$stale" -eq 1 ]; then
             sw_note=""
             [ -n "$SWITCH_AT" ] && sw_note="login switch detected at $(fmt_epoch "$SWITCH_AT"); "
             bo=$(_usage_fetch_backoff_read "$STATE/fetch-backoff"); bo_until=${bo% *}
+            send_it=1
+            ep_key=""
             if [ "$HELD" -gt 0 ]; then
                 advice="The Claude login is missing or rejected ($AUTH_DEAD), so $HELD login-switch resume(s) wait until a usage check succeeds. Run claude and sign in."
             elif [ "$NOW" -lt "$bo_until" ]; then
                 advice="Usage fetch is backing off after a 429 until $(fmt_epoch "$bo_until"); the cache refreshes on the first fetch after that."
+                ep_key=$(_usage_fetch_episode_read "$STATE/fetch-429-episode")
+                ep_key=${ep_key%% *}
+                stale_dm_429_due "$ep_key" "$waiting" || send_it=0
             else
                 advice="Run any interactive claude prompt to refresh the cache."
             fi
-            send_dm "usage-gate: ${sw_note}${reading}; $waiting session(s) waiting. $advice"
-            if [ "$DRY" -ne 1 ]; then printf '%s\n' "$NOW" > "$stale_at_f"; fi
+            if [ "$send_it" -eq 1 ]; then
+                send_dm "usage-gate: ${sw_note}${reading}; $waiting session(s) waiting. $advice"
+                if [ "$DRY" -ne 1 ]; then
+                    printf '%s\n' "$NOW" > "$stale_at_f"
+                    if [ -n "$ep_key" ]; then printf '%s %s %s\n' "$ep_key" "$NOW" "$waiting" > "$STATE/dm-stale-429"; fi
+                fi
+            fi
         fi
     fi
     exit 0

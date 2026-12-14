@@ -1,6 +1,6 @@
 ---
 description: Shared security-audit agent definitions used by /security-audit and /post-plan.
-last_verified: 2026-10-19
+last_verified: 2026-12-13
 ---
 
 # Security Audit Agent (shared definition)
@@ -20,11 +20,14 @@ All three security categories (SQL injection, CSRF, Auth/Authz) are merged into 
 Detect patterns on **added lines in `*.php` files only** (prevents markdown code blocks and deleted lines from triggering false positives):
 
 ```bash
-PHP_ADDED=$(git diff origin/master...HEAD -- '*.php' | grep -E '^\+' | grep -v '^\+\+\+')
-SQL_COUNT=$(echo "$PHP_ADDED" | grep -c -E 'sql_query|prepare|fetchOne|fetchAll|query\(' || true)
-FORMS_COUNT=$(echo "$PHP_ADDED" | grep -c -E 'POST|PUT|DELETE|<form|action=' || true)
+PHP_DIFF=$(mktemp)
+git diff origin/master...HEAD -- '*.php' > "$PHP_DIFF" || { echo "git diff origin/master...HEAD failed; counts not taken" >&2; exit 1; }
+grep -E '^\+' "$PHP_DIFF" | grep -v '^[+][+][+]' > "$PHP_DIFF.added" || true
+SQL_COUNT=$(grep -c -E 'sql_query|prepare|fetchOne|fetchAll|query\(' "$PHP_DIFF.added" || true)
+FORMS_COUNT=$(grep -c -E 'POST|PUT|DELETE|<form|action=' "$PHP_DIFF.added" || true)
 echo "SQL: $SQL_COUNT"
 echo "Forms: $FORMS_COUNT"
+rm -f "$PHP_DIFF" "$PHP_DIFF.added"
 ```
 
 Build the `CATEGORIES:` line for the agent prompt:

@@ -982,31 +982,37 @@ def test_settle_slim_decline_does_not_relay(tmp_path, monkeypatch, live_sticky):
     assert gh.sticky_writes == []
 
 
-@pytest.mark.parametrize("chosen,fallback", [
-    (_m(tree=T2, imp=0), None),
-    (_m(imp=1), None),
-    (_m(unanch=1, imp=0), None),
-    (_m(imp=0, deg=True), None),
-    ("self", "self"),
-    (None, None),
+@pytest.mark.parametrize("chosen,is_fallback", [
+    (_m(tree=T2, imp=0), False),
+    (_m(imp=1), False),
+    (_m(unanch=1, imp=0), False),
+    (_m(imp=0, deg=True), False),
+    (_m(imp=0), True),
+    (None, False),
 ], ids=["fp_only", "important", "unanchored", "degraded", "fallback", "none"])
-def test_marker_clears_stale_hold_refuses(chosen, fallback):
-    if chosen == "self":
-        chosen = fallback = _m(imp=0)
-    assert runner._marker_clears_stale_hold(chosen, T1, fallback) is False
+def test_marker_clears_stale_hold_refuses(chosen, is_fallback):
+    fallbacks = [chosen] if is_fallback else []
+    assert runner._marker_clears_stale_hold(chosen, T1, fallbacks) is False
 
 
 def test_marker_clears_stale_hold_accepts_clean_tree_marker():
     clean = {"tree": T1, "important": 0, "unanchored": 0, "degraded": False, "fp": None}
-    assert runner._marker_clears_stale_hold(clean, T1, None) is True
+    assert runner._marker_clears_stale_hold(clean, T1, []) is True
 
 
 def test_settle_own_fallback_marker_does_not_clear(tmp_path, live_sticky):
     gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
-    line, _ = _settle_live(gh, rc=0, prior=False)
-    assert _written(gh) == [review_done.marker_body(T1, 0, 0, False)]
-    assert line.startswith("NOT-ARMED"), line
-    assert "pr_merge_auto" not in _acts(gh)
+    # The second run reads the first run's fallback back from the PR comments.
+    for _ in range(2):
+        line, _ = _settle_live(gh, rc=0, prior=False)
+        assert line.startswith("NOT-ARMED"), line
+        assert "pr_merge_auto" not in _acts(gh)
+    assert _written(gh) == [f"{runner._SETTLE_FALLBACK_TAG}\n"
+                            f"{review_done.marker_body(T1, 0, 0, False)}"]
+    # A real review posted afterwards still clears the hold.
+    gh._comments.append(_comment(T1, imp=0, unanch=0))
+    line, _ = _settle_live(gh)
+    assert line == "ARMED", line
 
 
 def test_settle_important_rereview_then_clean_review_arms(tmp_path, live_sticky):

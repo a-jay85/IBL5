@@ -3320,12 +3320,15 @@ def _reviewed_head_fp(gh, pr, head, log) -> str | None:
         return None
 
 
+_SETTLE_FALLBACK_TAG = "<!-- pr-review-done-source: settle-fallback -->"
+
+
 def _marker_clears_stale_hold(chosen: dict | None, current_tree: str | None,
-                              fallback: dict | None) -> bool:
+                              fallbacks: list[dict]) -> bool:
     """True when the deciding done marker is a review's clean result for the current
     tree: matched on the tree (a diff-fingerprint match does not count), important,
-    unanchored and degraded all zero, and not the fallback this settle wrote itself."""
-    return (chosen is not None and chosen is not fallback
+    unanchored and degraded all zero, and not a settle fallback from any run."""
+    return (chosen is not None and not any(chosen is f for f in fallbacks)
             and chosen.get("tree") == current_tree
             and chosen.get("important") == 0
             and chosen.get("unanchored") == 0
@@ -3408,7 +3411,12 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         return "HELD sticky unreadable"
     try:
         inputs = gh.pr_review_done_inputs(pr, head or None)
-        markers = review_done.trusted_markers(inputs["comments"])
+        markers, fallbacks = [], []
+        for comment in inputs["comments"] or []:
+            found = review_done.trusted_markers([comment])
+            markers += found
+            if found and _SETTLE_FALLBACK_TAG in (comment.get("body") or ""):
+                fallbacks += found
         current_tree = inputs["current_tree"]
         head_tree = inputs.get("head_tree")
     except Exception as exc:  # noqa: BLE001 - fail-closed
@@ -3420,7 +3428,6 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     # An unknown start head means nobody can say which tree the review read.
     degraded = rc != 0 or prior or no_sticky or not head_tree
     fp = None
-    fallback = None
     covered = any(m["tree"] == target for m in markers)
     if target and not covered:
         fp = _reviewed_head_fp(gh, pr, head, log)
@@ -3428,11 +3435,14 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         covered = no_sticky and fp is not None and any(m["fp"] == fp for m in markers)
     if target and not covered:
         try:
+            # The tag goes first so the marker stays the last line.
             gh.post_review_done_marker(
-                pr, review_done.marker_body(target, 0, 0, degraded, fp=fp))
+                pr, f"{_SETTLE_FALLBACK_TAG}\n"
+                    f"{review_done.marker_body(target, 0, 0, degraded, fp=fp)}")
             fallback = {"tree": target, "important": 0, "unanchored": 0,
                         "degraded": bool(degraded), "fp": fp}
             markers.append(fallback)
+            fallbacks.append(fallback)
             log(f"review-done settle: fallback marker written for tree {target[:12]} "
                 f"(degraded={1 if degraded else 0})")
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
@@ -3457,7 +3467,7 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
 
     chosen = review_done.deciding_marker(current_tree, markers, inputs.get("current_fp"))
     cleared = None
-    if _marker_clears_stale_hold(chosen, current_tree, fallback):
+    if _marker_clears_stale_hold(chosen, current_tree, fallbacks):
         cleared = _sticky_without_stale_unanchored_hold(sticky)
     if cleared is not None:
         tee(f"review-done settle: stale unanchored hold ignored; clean marker for tree "

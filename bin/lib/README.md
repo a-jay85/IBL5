@@ -1,6 +1,6 @@
 ---
 description: Index of shared library files sourced by bin/ scripts.
-last_verified: 2026-12-12
+last_verified: 2026-12-14
 ---
 
 # bin/lib — Shared Library Files
@@ -57,6 +57,6 @@ Sourced (not executed directly) by scripts in `bin/` and `bin/automouse/`. Each 
 | `post-review-findings.sh` | Convert a JSON findings array into inline review threads for `important` findings on a diff line, and one plain issue comment for every other finding; sourced by `/post-plan` Phase 4D, `/pr-review`, and `/security-audit` |
 | `pr-armable.sh` | Shared auto-merge "live hold" predicate for `/post-plan` Phase 6.5 arming conditions; `pr_ui_hold` takes the REST `pulls/N/files` list, which carries `previous_filename` for renames; sourced by `bin/pr-triage` and `/post-plan` |
 | `sim-recap-exemplar.txt` | Exemplar sim-recap text used as a style reference by the sim-recap prompt |
-| `tick-guards.sh` | Single-flight PID lock and fail-closed HID idle read shared by `bin/wt-gc-tick` and `bin/wt-sync-tick`; tested by `bin/test-tick-guards` |
+| `tick-guards.sh` | Single-flight PID lock, fail-closed HID idle read, and `free_disk_gb` (free GB via `df -Pk`, used by the low-disk bypass in `bin/wt-gc-tick`) shared by `bin/wt-gc-tick` and `bin/wt-sync-tick`; tested by `bin/test-tick-guards` |
 | `wt-compose.sh` | Worktree docker-compose helpers: slug format, compose file, `--env-file` flag, project label lookup |
-| `wt-guards.sh` | Shared worktree safety guards for scripts that modify or remove worktrees |
+| `wt-guards.sh` | Shared worktree safety guards for scripts that modify or remove worktrees, including `has_live_preview` (running preview of a worktree) and a dry-run mode for `kill_infra_processes` |

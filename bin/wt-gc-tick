@@ -12,8 +12,20 @@
 # NEVER passes --discard-generated, --discard-closed, or --drop-merged-stashes to bin/cleanup.
 # The cleanup argv is a literal; no flag of this script forwards to it.
 #
-# Gates, in order: kill switch (WT_GC_ENABLED=0), fail-closed HID-idle gate,
-# 6h minimum-interval stamp, single-flight PID lock. Every gated skip is exit 0.
+# Gates, in order: kill switch (WT_GC_ENABLED=0), fail-closed HID-idle gate
+# (bypassed when free disk is low, see below), 6h minimum-interval stamp,
+# single-flight PID lock. Every gated skip is exit 0.
+#
+# Low-disk bypass (ADR-0165 addendum 2026-12-14). When the idle gate would
+# exit (operator present, reader missing, or value unreadable) and free space
+# on the repo's filesystem is readable and strictly below WT_GC_LOW_DISK_GB,
+# the sweep runs anyway, with WT_GC_KEEP_PREVIEWS=1: a worktree with a running
+# preview is left alone. An unreadable disk or a bad threshold means no
+# bypass. The 6h stamp gate and the lock still apply. --force and proven-idle
+# sweeps are unchanged and always run with WT_GC_KEEP_PREVIEWS=0.
+#   WT_GC_LOW_DISK_GB   free GB below which the bypass fires (50); "0" = off;
+#                       digits only, at most 9
+#   WT_GC_DF            df binary (/bin/df), test seam
 # Exit 1 only for a bad flag, an unresolvable repo root, a failed
 # bin/cleanup / bin/wt-status, or a failed reap step (so the launchd health
 # check alerts).
@@ -69,6 +81,11 @@
 # bin/cleanup also reads these from this script's environment:
 #   WT_GC_KILL_ORPHANS        "0" = never kill leaked orphans on merged worktrees
 #   WT_GC_ORPHAN_MIN_AGE      seconds an orphan must have run first (86400)
+#   WT_GC_KEEP_PREVIEWS       set by this script, never inherited: 1 only on a
+#                             low-disk sweep with the operator present. Then
+#                             cleanup skips a worktree with a running preview,
+#                             and does not stop preview helpers on the rest.
+#                             Uses WT_GC_DOCKER, which this script exports.
 # ---
 # Every deleted branch/ref is first written as "<sha> <ref>" to a dated file
 # under WT_GC_TIPS_DIR. Every probe that gates a delete keeps on error. A step
@@ -76,6 +93,7 @@
 #
 # Usage: bin/wt-gc-tick [--dry-run] [--force] [--help]
 #   --dry-run         Pass --dry-run to cleanup; never write the stamp.
+#                     Stops nothing: no process is killed, no pid file removed.
 #   --force           Bypass the HID-idle gate and the min-interval stamp.
 #   --help            Print this header comment.
 
@@ -93,6 +111,9 @@ if [ -z "${HOME:-}" ]; then HOME="$(cd ~ 2>/dev/null && pwd)"; export HOME; fi
 WT_GC_ENABLED="${WT_GC_ENABLED:-1}"            # "0" = kill switch; any other value = enabled
 WT_GC_IDLE_SECS="${WT_GC_IDLE_SECS:-1800}"     # HID idle required before a sweep
 WT_GC_MIN_INTERVAL_SECS="${WT_GC_MIN_INTERVAL_SECS:-21600}"  # one real sweep per 6h at most
+WT_GC_LOW_DISK_GB="${WT_GC_LOW_DISK_GB:-50}"   # free GB below which an operator-present tick still sweeps; "0" = off
+WT_GC_DF="${WT_GC_DF:-/bin/df}"                # test seam: df stub
+WT_GC_KEEP_PREVIEWS=0                          # never inherited; the low-disk bypass sets 1
 WT_GC_LOCK_DIR="${WT_GC_LOCK_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/wt-gc}"
 WT_GC_LOG="${WT_GC_LOG:-$WT_GC_LOCK_DIR/wt-gc.log}"
 # Absolute on purpose: the launchd PATH once omitted /usr/sbin and a bare
@@ -225,28 +246,66 @@ if [ -z "$WT_GC_REPO_ROOT" ]; then
     exit 1
 fi
 
+# ── Low-disk bypass ───────────────────────────────────────────────────────────
+# _gc_low_disk_bypass — called only where the idle gate would exit. Returns 0
+# (and sets WT_GC_KEEP_PREVIEWS=1) when free space is readable and strictly
+# below WT_GC_LOW_DISK_GB; returns 1 otherwise, so the caller exits as before.
+# An invalid threshold or an unreadable disk logs and means no bypass.
+_gc_low_disk_bypass() {
+    local thr="$WT_GC_LOW_DISK_GB" free free_rc=0
+    case "$thr" in
+        ''|*[!0-9]*)
+            log "invalid WT_GC_LOW_DISK_GB '$thr' — low-disk bypass off"
+            return 1 ;;
+    esac
+    if [ "${#thr}" -gt 9 ]; then
+        log "invalid WT_GC_LOW_DISK_GB '$thr' — low-disk bypass off"
+        return 1
+    fi
+    [ "$((10#$thr))" -gt 0 ] || return 1
+    free="$(free_disk_gb "$WT_GC_DF" "$WT_GC_REPO_ROOT")" || free_rc=$?
+    if [ "$free_rc" -ne 0 ]; then
+        log "free disk unreadable — low-disk bypass off"
+        return 1
+    fi
+    if [ "$free" -lt "$((10#$thr))" ]; then
+        log "low disk (free ${free}GB < ${WT_GC_LOW_DISK_GB}GB) — sweeping with operator present, previews kept"
+        WT_GC_KEEP_PREVIEWS=1
+        return 0
+    fi
+    return 1
+}
+
 # ── Presence gate (HID idle) ──────────────────────────────────────────────────
 # Fail-closed: missing reader, empty, or non-numeric idle means operator present.
+# Where the gate would exit, a low disk lets the sweep run (previews kept).
 if [ "$FORCE" = 0 ]; then
     idle_rc=0
     idle="$(hid_idle_secs "$WT_GC_IOREG")" || idle_rc=$?
     case "$idle_rc" in
-        0) ;;
+        0)
+            if [ "$idle" -lt "$WT_GC_IDLE_SECS" ]; then
+                if ! _gc_low_disk_bypass; then
+                    log "operator present (idle ${idle}s < threshold ${WT_GC_IDLE_SECS}s) — exiting"
+                    exit 0
+                fi
+            else
+                log "idle ${idle}s >= threshold ${WT_GC_IDLE_SECS}s — proceeding"
+            fi
+            ;;
         1)
             log "idle reader missing or not executable ('$WT_GC_IOREG') — treating as operator present (fail-closed)"
-            exit 0
+            _gc_low_disk_bypass || exit 0
             ;;
         *)
             log "idle value unreadable ('${idle:-<empty>}') — treating as operator present (fail-closed)"
-            exit 0
+            _gc_low_disk_bypass || exit 0
             ;;
     esac
-    if [ "$idle" -lt "$WT_GC_IDLE_SECS" ]; then
-        log "operator present (idle ${idle}s < threshold ${WT_GC_IDLE_SECS}s) — exiting"
-        exit 0
-    fi
-    log "idle ${idle}s >= threshold ${WT_GC_IDLE_SECS}s — proceeding"
 fi
+export WT_GC_KEEP_PREVIEWS
+# bin/cleanup's has_live_preview must use the binary resolved above.
+if [ "$WT_GC_KEEP_PREVIEWS" = 1 ]; then export WT_GC_DOCKER; fi
 
 mkdir -p "$WT_GC_LOCK_DIR" 2>/dev/null || true
 STAMP_FILE="$WT_GC_LOCK_DIR/last-sweep"

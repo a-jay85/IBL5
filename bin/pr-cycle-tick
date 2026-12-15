@@ -415,9 +415,10 @@ conflict_refire() {
         *) probe_fallback "$pr" "$sha" "$pout"; return 0 ;;
     esac
 }
-# settle_row <pr> <sha> <key> <status> <outcome> <reason> [<tip>]: the outcome table, one PR.
+# settle_row <pr> <sha> <key> <status> <outcome> <reason> [<tip>] [<kind>]: the outcome table, one
+# PR. <kind> is DIRTY when this tick's launch counted toward the daily cap, else empty.
 settle_row() {
-    local pr="$1" sha="$2" key="$3" status="$4" outcome="$5" reason="$6" tip="${7:-}" t7 msg pout prc np
+    local pr="$1" sha="$2" key="$3" status="$4" outcome="$5" reason="$6" tip="${7:-}" kind="${8:-}" t7 msg pout prc np
     # conflict-hold/<pr>: only a settled rebase conflict may later re-try on a new master tip.
     # A paused rescue never ran, so it keeps any hold. Every other fired or holdrepeat
     # outcome is a determinate result and drops the hold back to the plain retry cap.
@@ -480,8 +481,11 @@ settle_row() {
         fired:paused)
             log "PR $pr: paused by usage gate, retry later" ;;
         # The fleet runner re-read the PR right before the rescue and found its DIRTY snapshot
-        # stale (head moved, or no longer DIRTY). Nothing ran: no attempt, no strike.
+        # stale (head moved, or no longer DIRTY). Nothing ran: no attempt, no strike, and a DIRTY
+        # launch gets its daily retry back. bin/pr-cycle re-checks its own DIRTY rows too, so a PR
+        # launched as red can land here; that launch was never counted.
         fired:stale)
+            [[ "$kind" != DIRTY ]] || pcw_unbump_retry "$STATE" "$pr"
             log "PR $pr: rescue skipped at launch, DIRTY snapshot stale ($reason); no attempt recorded (head ${sha:0:7})" ;;
         not-fired:-)
             if [[ "$reason" == halt ]]; then
@@ -515,7 +519,7 @@ halt_backoff_settle() {
 }
 
 reconcile_pending() {
-    local pf id rf started now hdr pr sha key tip row status outcome reason all_reason=""
+    local pf id rf started now hdr pr sha key tip kind row status outcome reason all_reason=""
     [[ -d "$STATE/pending" ]] || return 0
     if [[ "$DRY_RUN" -eq 1 ]]; then
         local n=0
@@ -545,7 +549,8 @@ reconcile_pending() {
             log "pending $id: no result yet"
             continue
         fi
-        while IFS=$'\t' read -r pr sha key tip; do
+        # \037, not a tab: read folds a run of tabs, and an empty tip would shift the kind into it.
+        while IFS=$'\037' read -r pr sha key tip kind; do
             [[ -n "$pr" && -n "$sha" ]] || continue
             # The key was captured at launch; a pending file from the pre-key tick has none.
             [[ -n "$key" ]] || key="$sha"
@@ -557,8 +562,8 @@ reconcile_pending() {
                 pcw_chain_settle "$STATE" "$pr" "$sha" 0; strike "$pr" "$sha" "$key" no-row - -; continue
             fi
             IFS=$'\t' read -r _ status outcome reason <<< "$row"
-            settle_row "$pr" "$sha" "$key" "$status" "$outcome" "${reason:--}" "$tip"
-        done < <(tail -n +2 "$pf")
+            settle_row "$pr" "$sha" "$key" "$status" "$outcome" "${reason:--}" "$tip" "$kind"
+        done < <(tail -n +2 "$pf" | tr '\t' '\037')
         rm -f "$pf" "$rf"
     done
 }
@@ -928,8 +933,9 @@ log "launching: $PR_CYCLE_CMD --go --only $csv --max-ready $count"
 # entry is written first so a killed tick never loses the launch; a failed launch removes it.
 pending_body="# result=$STATE/results/$id.tsv started=$(date +%s)"
 for entry in "${LAUNCH[@]}"; do
-    IFS='|' read -r l_pr l_sha l_key l_tip _ <<< "$entry"
+    IFS='|' read -r l_pr l_sha l_key l_tip l_kind <<< "$entry"
     pending_body+=$'\n'"$l_pr"$'\t'"$l_sha"$'\t'"$l_key"$'\t'"$l_tip"
+    [[ "$l_kind" != DIRTY ]] || pending_body+=$'\t'"DIRTY"
 done
 _pcw_write "$STATE/pending/$id" "$pending_body"
 # Each DIRTY launch carries the head this tick saw. The fleet runner re-reads the PR right before
@@ -944,7 +950,8 @@ done
 if PR_CYCLE_RESULT_FILE="$STATE/results/$id.tsv" PR_CYCLE_SKIP_NOTES="$SKIP_NOTES" PR_CYCLE_DIRTY_HEADS="$dirty_heads" \
     "$PR_CYCLE_CMD" --go --only "$csv" --max-ready "$count"; then
     log "launched; pending $id"
-    # Count every DIRTY launch, so the daily cap bounds the conflict re-tries.
+    # Count every DIRTY launch, so the daily cap bounds the conflict re-tries. A crashed run
+    # stays counted; settle_row gives back only a launch the fleet runner skipped as stale.
     for entry in "${LAUNCH[@]}"; do
         IFS='|' read -r l_pr l_sha _ _ l_kind <<< "$entry"
         [[ "$l_kind" == DIRTY ]] && pcw_bump_retry "$STATE" "$l_pr" "$TODAY"

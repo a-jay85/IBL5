@@ -2396,8 +2396,8 @@ set_tip e0001
 set_result "101\tfired\tconflict\trebase-conflict"
 run_tick
 PF="$(find "$STATE_DIR/pending" -type f | head -n 1)"
-[[ "$(sed -n '2p' "$PF" | awk -F'\t' '{print NF}')" == "4" ]] \
-    || fail "conflict-hold-launch-tip: pending row is not 4 fields: $(sed -n '2p' "$PF")"
+[[ "$(sed -n '2p' "$PF" | awk -F'\t' '{print NF, $5}')" == "5 DIRTY" ]] \
+    || fail "conflict-hold-launch-tip: pending row is not 5 fields ending in DIRTY: $(sed -n '2p' "$PF")"
 [[ "$(sed -n '2p' "$PF" | cut -f4)" == "$(key_of e0001)" ]] \
     || fail "conflict-hold-launch-tip: pending tip is '$(sed -n '2p' "$PF" | cut -f4)'"
 set_tip e0002
@@ -2539,6 +2539,92 @@ run_tick
 out_has 'skip PR 101: retry cap (head aaa1111)' || fail "non-conflict-new-tip-skipped(red): no plain note: $OUT"
 out_has 'rebase conflict' && fail "non-conflict-new-tip-skipped(red): conflict wording on a red PR"
 end_case non-conflict-new-tip-skipped
+fi
+
+# stale-skip-keeps-daily-retry (backlog#2464): the fleet runner skipped the rescue as stale, so
+# nothing ran. Tick 1 spends the last daily launch. Tick 2 settles the stale skip, gives that
+# launch back, and can launch again.
+if should_run "stale-skip-keeps-daily-retry"; then
+reset; begin_case
+mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/conflict-hold" "$STATE_DIR/retries"
+key_of aaa1111 > "$STATE_DIR/attempts/101"
+key_of e0001 > "$STATE_DIR/conflict-hold/101"
+printf '%s 1\n' "$(date +%F)" > "$STATE_DIR/retries/101"
+set_prs "$DIRTY101"; set_result "101\tfired\tstale\tnot-dirty:CLEAN"
+set_tip e0002
+run_tick
+retries_is 101 2 || fail "stale-skip-keeps-daily-retry: tick 1 left retries/101 at '$(retries 101)', want 2"
+set_tip e0003
+run_tick
+[[ "$(launch_count)" == "2" ]] || fail "stale-skip-keeps-daily-retry: launches $(launch_count), want 2: $OUT"
+out_has "$CAP_NOTE" && fail "stale-skip-keeps-daily-retry: a stale skip used up the daily cap"
+retries_is 101 2 || fail "stale-skip-keeps-daily-retry: retries/101 is '$(retries 101)', want 2"
+end_case stale-skip-keeps-daily-retry
+fi
+
+# stale-skip-no-tip: an unreadable master tip leaves the tip column empty. The launch kind after
+# it must still be read as the kind, so the launch is given back.
+if should_run "stale-skip-no-tip"; then
+reset; begin_case
+set_prs "$DIRTY101"; set_result "101\tfired\tstale\thead-moved"
+E_MASTERTIP="$SCRATCH/mastertip-junk"
+run_tick
+retries_is 101 1 || fail "stale-skip-no-tip: tick 1 left retries/101 at '$(retries 101)', want 1"
+# A draft never qualifies, and staying open keeps its state files from the closed-PR prune.
+set_prs '101|branch-one|aaa1111|DIRTY|true'
+run_tick
+[[ "$(pending_count)" == "0" ]] || fail "stale-skip-no-tip: tick 2 did not settle the launch"
+retries_is 101 0 \
+    || fail "stale-skip-no-tip: retries/101 is '$(retries 101)', want 0"
+end_case stale-skip-no-tip
+fi
+
+# stale-skip-red-launch: pr-cycle re-checks its own DIRTY rows too, so a PR the tick launched as
+# red can come back stale. That launch never used a daily retry, so none is given back.
+if should_run "stale-skip-red-launch"; then
+reset; begin_case
+mkdir -p "$STATE_DIR/retries"
+printf '%s 1\n' "$(date +%F)" > "$STATE_DIR/retries/101"
+set_prs "$RED101"; set_checks aaa1111 red; set_result "101\tfired\tstale\tnot-dirty:CLEAN"
+run_tick
+run_tick
+[[ "$(launch_count)" == "2" ]] || fail "stale-skip-red-launch: launches $(launch_count), want 2"
+retries_is 101 1 || fail "stale-skip-red-launch: retries/101 is '$(retries 101)', want 1"
+end_case stale-skip-red-launch
+fi
+
+# unsettled-rescue-keeps-count: a run that crashed leaves no row for the PR or a broken result
+# file. It still uses up a daily launch, or a broken rescue could relaunch forever. So does a
+# launch the fleet skipped before its runner started.
+if should_run "unsettled-rescue-keeps-count"; then
+for mode in no-row malformed no-file fleet-skip; do
+    reset; begin_case
+    mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/conflict-hold" "$STATE_DIR/retries"
+    key_of aaa1111 > "$STATE_DIR/attempts/101"
+    key_of e0001 > "$STATE_DIR/conflict-hold/101"
+    printf '%s 1\n' "$(date +%F)" > "$STATE_DIR/retries/101"
+    set_prs "$DIRTY101"
+    case "$mode" in
+        no-row)    set_result "999\tfired\tstale\thead-moved" ;;
+        fleet-skip) set_result "101\tnot-fired\t-\tfleet-skip: no worktree" ;;
+        malformed) printf 'junk\n101\tfired\tstale\thead-moved\n' > "$SCRATCH/result-canned" ;;
+        no-file)   rm -f "$SCRATCH/result-canned" ;;
+    esac
+    set_tip e0002
+    run_tick
+    if [[ "$mode" == no-file ]]; then
+        for pf in "$STATE_DIR"/pending/*; do
+            sed -E '1s/started=[0-9]+$/started=1/' "$pf" > "$SCRATCH/pf-aged" && cp "$SCRATCH/pf-aged" "$pf"
+        done
+    fi
+    set_tip e0003
+    run_tick
+    [[ "$(pending_count)" == "0" ]] || fail "unsettled-rescue-keeps-count($mode): tick 2 did not settle the launch"
+    [[ "$(launch_count)" == "1" ]] || fail "unsettled-rescue-keeps-count($mode): launches $(launch_count), want 1"
+    out_has "$CAP_NOTE" || fail "unsettled-rescue-keeps-count($mode): no daily-cap note: $OUT"
+    retries_is 101 2 || fail "unsettled-rescue-keeps-count($mode): retries/101 is '$(retries 101)', want 2"
+    end_case unsettled-rescue-keeps-count
+done
 fi
 
 # conflict-declined-still-skipped (invocation-2-only: a state reachable only across many runs):

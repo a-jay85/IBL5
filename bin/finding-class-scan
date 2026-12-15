@@ -640,8 +640,8 @@ classify_batch() {
         --model claude-sonnet-5-5 --output-format json \
         --json-schema "$(jq -c . <<< "$CLASSIFY_SCHEMA")" \
         --tools "" --strict-mcp-config \
-        --disallowedTools Bash Edit Write NotebookEdit WebFetch WebSearch Read Grep Glob \
-        --max-budget-usd "$FCS_MAX_BUDGET_USD" < "$prompt" ) > "$out" 2> "$err" || rc=$?
+        --disallowedTools "Bash Edit Write NotebookEdit WebFetch WebSearch Read Grep Glob" \
+        --max-budget-usd "$FCS_MAX_BUDGET_USD" < "$prompt" ) > "$out" 2> "$err" || rc=$?  # claude-perm-ok(argv): the argv word is a jq-printed schema defined in this file
     if [ "$rc" -ne 0 ]; then
         head -n 10 "$err" >&2 || true
         fail_classify "claude exited $rc"

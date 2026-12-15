@@ -606,11 +606,9 @@ case_reviewer_tools_read_only() {
     new_fixture
     set_review
     csr --dry-run
-    local f="$STUB_DIR/claude.1.args" w
+    local f="$STUB_DIR/claude.1.args"
     expect_eq "tools are Read,Grep,Glob" "Read,Grep,Glob" "$(arg_after 1 --tools)"
-    for w in Bash Edit Write NotebookEdit WebFetch WebSearch; do
-        grep -qx "$w" "$f" && ok "$w is disallowed" || fail "$w is not in the argv"
-    done
+    expect_eq "write and web tools are disallowed" "Bash Edit Write NotebookEdit WebFetch WebSearch" "$(arg_after 1 --disallowedTools)"
     grep -qx -- '--disallowedTools' "$f" && ok "disallowedTools passed" || fail "disallowedTools missing"
     expect_eq "scorer-free clean run: one call" 1 "$(calls)"
 }

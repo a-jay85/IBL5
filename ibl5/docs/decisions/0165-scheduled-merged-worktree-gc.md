@@ -1,5 +1,5 @@
 ---
-description: Scheduled launchd sweep that reaps merged worktrees via bin/cleanup --all and only surfaces stalled, unpushed and empty ones. The EMPTY rejection is superseded in part by ADR-0212. Safe-class reaping with archive-first restore added 2026-11-01 and idle worktree stack stops added 2026-11-11. A low-disk sweep that runs with the operator present was added 2026-12-14.
+description: Scheduled launchd sweep that reaps merged worktrees via bin/cleanup --all and only surfaces stalled, unpushed and empty ones. The EMPTY rejection is superseded in part by ADR-0212. Safe-class reaping with archive-first restore added 2026-11-01.
 last_verified: 2026-12-14
 ---
 

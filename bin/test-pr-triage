@@ -105,7 +105,7 @@ case "$1 $2" in
                        # Default: an armed READY sticky (live layout, captured from PR #3699), so a PR
                        # with no per-case comments fixture still clears the verdict gate.
                        if [ -f "$FIX/comments-$n.json" ]; then cat "$FIX/comments-$n.json"
-                       else printf '%s\n' '[{"author_association":"OWNER","body":"<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n"}]'; fi ;;
+                       else printf '%s\n' '[{"author_association":"OWNER","body":"**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- pr-ready-verdict -->\n"}]'; fi ;;
       *) echo '{}' ;;
     esac ;;
   *) echo '{}' ;;
@@ -488,13 +488,19 @@ ST=0; hp_is_held '{"author":{"login":""},"isDraft":false,"autoMergeRequest":null
 assert_status "H5 empty login left out"              1 "$ST"
 
 OUT="$(printf '%s\n%s\n' \
-    '[{"body":"plain"},{"body":"<!-- pr-ready-verdict -->\nold"}]' \
-    '[{"body":"<!-- pr-ready-verdict -->\nnew"}]' | hp_pick_sticky)"
+    '[{"body":"plain"},{"body":"old\n<!-- pr-ready-verdict -->"}]' \
+    '[{"body":"new\n<!-- pr-ready-verdict -->"}]' | hp_pick_sticky)"
 assert_match  "H8 last marker comment wins"          '^new$' "$OUT"
 assert_absent "H8 older marker comment dropped"      'old'   "$OUT"
 ST=0; OUT="$(printf '[]' | hp_pick_sticky)" || ST=$?
 assert_status "H8 empty page exits 0"                0 "$ST"
 assert_status "H8 empty page prints nothing"         0 "${#OUT}"
+# H25: a later comment that quotes the marker is no sticky, so the real one is still picked.
+OUT="$(printf '%s\n' \
+    '[{"body":"READY\n<!-- pr-ready-verdict -->"},{"body":"> READY\n> <!-- pr-ready-verdict -->\n\nquoted"},{"body":"see `<!-- pr-ready-verdict -->` here"}]' \
+    | hp_pick_sticky)"
+assert_match  "H25 quoted copy of the sticky is not picked" '^READY$' "$OUT"
+assert_absent "H25 quoted copy body dropped"                'quoted|see'  "$OUT"
 
 H_CHECKS="$(checks_json failure success failure | jq -c '(.check_runs[] | select(.name == "E2E Tests")) |= (.status = "in_progress")')"
 OUT="$(hp_check_reasons <<< "$H_CHECKS")"
@@ -537,7 +543,7 @@ OUT="$(hp_format_line 5 https://x/5 "t" "")"
 assert_match  "H13 no reasons -> no hold reason found" '  no hold reason found$' "$OUT"
 
 # H14-H20: hp_sticky_held_reasons reads the sticky's first `Auto-merge held:` block.
-H_LIST=$'<!-- pr-ready-verdict -->\n**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nCI: fix loop moved 1f164458 past the reviewed tree; auto-merge is off\nAuto-merge held:\n- (21) reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree\n- (7) plan-auto-merge-hold — plan sets auto_merge: false\nAny auto-merge already set on this PR is now turned off.\n- (9) not-a-reason-after-the-list'
+H_LIST=$'**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nCI: fix loop moved 1f164458 past the reviewed tree; auto-merge is off\nAuto-merge held:\n- (21) reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree\n- (7) plan-auto-merge-hold — plan sets auto_merge: false\nAny auto-merge already set on this PR is now turned off.\n- (9) not-a-reason-after-the-list\n<!-- pr-ready-verdict -->'
 OUT="$(hp_sticky_held_reasons "$H_LIST")"
 # Mutation check: dropping the (N) strip leaves "post-plan held: (21) reviewer-..." and fails this line.
 assert_match  "H14 list form first entry, code dropped" '^post-plan held: reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree$' "$OUT"
@@ -631,14 +637,14 @@ held_pr() {
 held_sticky() {
     local f="$1" word="$2" suffix="$3"; shift 3
     local body
-    body="$(printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n' "$word" "$suffix")"
+    body="$(printf '**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n' "$word" "$suffix")"
     if [ "$suffix" = "held" ]; then
         body="$body"$'\n'"Auto-merge held:"
         local b
         for b in "$@"; do body="$body"$'\n'"- $b"; done
         body="$body"$'\n'
     fi
-    body="$body"$'\n'"PR text."
+    body="$body"$'\n'"PR text."$'\n'"<!-- pr-ready-verdict -->"
     jq -n --arg b "$body" '[{author_association: "OWNER", body: $b}]' > "$f"
 }
 
@@ -1194,7 +1200,7 @@ assert_match  "armed-no-threads-armable bucket=ARMABLE"       '^ARMABLE$'       
 slim_sticky() {
     local word="NOT READY" suffix="held"
     if [ "$1" = 0 ] && [ "$2" = 0 ]; then word="READY"; suffix="armed"; fi
-    printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n\nPR text.\n<!-- slim-review: v1 important=%s degraded=%s -->\n' \
+    printf '**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n\nPR text.\n<!-- slim-review: v1 important=%s degraded=%s -->\n<!-- pr-ready-verdict -->\n' \
         "$word" "$suffix" "$1" "$2"
 }
 for c4s in "1 0 HELD" "0 1 HELD" "0 0 ARMABLE"; do
@@ -1265,7 +1271,7 @@ v_check V7 106 ARMABLE '^-$' 1
 
 # V8 (near-miss): NOT READY with a re-review suffix still holds
 v_fixture 107
-printf '%s\n' '[{"author_association":"OWNER","body":"<!-- pr-ready-verdict -->\n**NOT READY** (re-review, round 2) — 2026-11-03 01:00 UTC · auto-merge armed\n"}]' > "$FIX/comments-107.json"
+printf '%s\n' '[{"author_association":"OWNER","body":"**NOT READY** (re-review, round 2) — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- pr-ready-verdict -->\n"}]' > "$FIX/comments-107.json"
 v_check V8 107 VERDICT-HELD 'verdict:not-ready' 0
 
 # V9: one unscoped --arm run, clean PR A (108) and (7)-held PR B (109): only A arms

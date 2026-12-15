@@ -468,7 +468,7 @@ def make_regen_rung(registry=GENERATED_FILES, timeout: int = REGEN_TIMEOUT,
             notes.extend(regenerate(ctx.run, ctx.run_out, worktree=ctx.worktree,
                                     master_sha=ctx.master_sha, candidates=candidates,
                                     timeout=timeout))
-        touched = tuple(ctx.run("diff", "--name-only", "HEAD").split())
+        touched = tuple(p for p in ctx.run("diff", "-z", "--name-only", "HEAD").split("\0") if p)
         return RungAttempt(True, touched, "; ".join(notes), after_amend=snap.after_amend)
     return (RUNG_REGEN, fn)
 
@@ -657,7 +657,7 @@ def make_session_rung(branch: str) -> Rung:
             (l.strip() for l in reversed((reply or "").splitlines()) if l.strip()), "")
         if last_line != "RESOLVED":
             raise RuntimeError(f"session did not end with RESOLVED: {(reply or '')[-300:]}")
-        touched = sorted(set(ctx.run("diff", "--name-only", "HEAD").split())
+        touched = sorted({p for p in ctx.run("diff", "-z", "--name-only", "HEAD").split("\0") if p}
                          | (_untracked(ctx) - untracked_before))
         if not touched:
             return RungAttempt(False, (), "session made no change")

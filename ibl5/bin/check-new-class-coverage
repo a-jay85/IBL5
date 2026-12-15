@@ -13,8 +13,8 @@ done
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-ADDED=$(git diff --name-only --diff-filter=A "$BASE"...HEAD \
-    -- 'classes/**/*.php' 2>/dev/null || true)
+ADDED=$(git diff -z --name-only --diff-filter=A "$BASE"...HEAD \
+    -- 'classes/**/*.php' 2>/dev/null | tr '\0' '\n' || true)
 if [ -z "$ADDED" ]; then
     exit 0
 fi

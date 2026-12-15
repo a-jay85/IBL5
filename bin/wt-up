@@ -104,7 +104,7 @@ fi
 # affects the actual website. Fails toward building: an unknown path, an empty
 # diff, or any predicate error -> build. Override with --force.
 if [ "$FORCE" = false ]; then
-    CHANGED=$(git -C "$WORKTREE_PATH" diff --name-only master...HEAD 2>/dev/null || true)
+    CHANGED=$(git -C "$WORKTREE_PATH" diff -z --name-only master...HEAD 2>/dev/null | tr '\0' '\n' || true)
     if [ -n "$CHANGED" ]; then
         if ! printf '%s\n' "$CHANGED" | "$REPO_ROOT/bin/website-affecting" >/dev/null 2>&1; then
             echo "No website-affecting changes vs master — skipping preview." >&2
@@ -140,10 +140,10 @@ fi
 
 # Ensure shared services are running (Traefik for routing, Mailpit for email capture)
 NEED_SHARED=false
-if ! docker ps --format '{{.Names}}' | grep -q '^ibl5-traefik$'; then
+if ! docker ps --format '{{.Names}}' | grep -c '^ibl5-traefik$' >/dev/null; then
     NEED_SHARED=true
 fi
-if ! docker ps --format '{{.Names}}' | grep -q '^ibl5-mailpit$'; then
+if ! docker ps --format '{{.Names}}' | grep -c '^ibl5-mailpit$' >/dev/null; then
     NEED_SHARED=true
 fi
 if [ "$NEED_SHARED" = true ]; then

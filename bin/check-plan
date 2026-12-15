@@ -2302,7 +2302,7 @@ _mt_blank_clauses() {
         print chk rest
     }'
 }
-_mt_snaps=$(git -C "$_mt_root" ls-files 2>/dev/null | grep -E -- '-snapshots/.*\.png$' || true)
+_mt_snaps=$(git -C "$_mt_root" ls-files -z 2>/dev/null | tr '\0' '\n' | grep -E -- '-snapshots/.*\.png$' || true)
 while IFS= read -r row; do
     matrix_split "$row" || continue
     [ "$MC_NUM" != "#" ] || continue
@@ -2381,7 +2381,7 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_mu_cand_re" "$PLAN_
     _mu_empty="$(mktemp)"
     _mu_out="$(MATRIX_ASSERT_ROOT="$_mu_root" "$_mu_helper" "$PLAN_FILE" "$_mu_empty" 2>&1)" || true
     rm -f "$_mu_empty"
-    _mu_files="$(git -C "$_mu_root" ls-files 2>/dev/null || true)"
+    _mu_files="$(git -C "$_mu_root" ls-files -z 2>/dev/null | tr '\0' '\n' || true)"
     # Text inside the plan's fenced code blocks (backtick or tilde fences), for the
     # brace-template exemption. Width-aware, like the row pick below.
     _mu_fenced="$(awk '
@@ -3210,8 +3210,9 @@ for _a_c in $_a_cands; do
 done
 _a_tree=""
 if [ -n "$_a_ref" ]; then
-    if ! _a_tree="$(git -C "$REPO_ROOT" ls-tree -r --name-only "$_a_ref" \
-            -- ibl5/migrations ibl5/docs/decisions 2>/dev/null)"; then
+    # The subshell exits with git's own status, so a bad ref still takes the branch.
+    if ! _a_tree="$(git -C "$REPO_ROOT" ls-tree -r -z --name-only "$_a_ref" \
+            -- ibl5/migrations ibl5/docs/decisions 2>/dev/null | tr '\0' '\n'; exit "${PIPESTATUS[0]}")"; then
         _a_ref=""
     fi
 fi

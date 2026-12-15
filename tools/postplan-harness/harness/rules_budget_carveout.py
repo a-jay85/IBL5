@@ -129,11 +129,13 @@ def file_verdicts(gate_hits, carveout, worktree, sha, *,
                   run=subprocess.run) -> list[tuple[str, str]]:
     """`(path, reason)` for every gate hit the carve-out still denies; empty means all allowed."""
     status: dict[str, str] = {}
-    out = _git(worktree, "diff", "--name-status", "--no-renames", f"{sha}^", sha)
-    for line in out.splitlines():
-        parts = line.split("\t", 1)
-        if len(parts) == 2:
-            status[parts[1]] = parts[0].strip()
+    out = _git(worktree, "diff", "-z", "--name-status", "--no-renames", f"{sha}^", sha)
+    toks = out.split("\0")
+    idx = 0
+    while idx + 1 < len(toks) and toks[idx]:
+        # --no-renames: every record is exactly <status> NUL <path> NUL.
+        status[toks[idx + 1]] = toks[idx].strip()
+        idx += 2
     denied: list[tuple[str, str]] = []
     for hit in gate_hits:
         if not _is_rules_md(hit):
@@ -299,7 +301,7 @@ def budget_forced_paths(worktree: str, base_sha: str, paths) -> frozenset[str]:
 def forced_paths_since(worktree: str, base_sha: str) -> frozenset[str]:
     """budget_forced_paths over every file changed from base_sha to HEAD. Fail closed."""
     try:
-        names = _git(worktree, "diff", "--name-only", base_sha, "HEAD").splitlines()
+        names = [p for p in _git(worktree, "diff", "-z", "--name-only", base_sha, "HEAD").split("\0") if p]
     except (OSError, subprocess.SubprocessError, ValueError):
         return frozenset()
     return budget_forced_paths(worktree, base_sha, names)

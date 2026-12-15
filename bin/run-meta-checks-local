@@ -137,10 +137,10 @@ echo "META-BASE: $BASE_TIP_SHA"
 
 # Changed-path set: committed range + unstaged + staged (matches bin/check-docs --since).
 CHANGED=$(
-    { git -C "$ROOT" diff --name-only --diff-filter=ACMRT "$BASE"...HEAD
-      git -C "$ROOT" diff --name-only --diff-filter=ACMRT HEAD
-      git -C "$ROOT" diff --name-only --diff-filter=ACMRT --cached
-    } | sort -u
+    { git -C "$ROOT" diff -z --name-only --diff-filter=ACMRT "$BASE"...HEAD
+      git -C "$ROOT" diff -z --name-only --diff-filter=ACMRT HEAD
+      git -C "$ROOT" diff -z --name-only --diff-filter=ACMRT --cached
+    } | tr '\0' '\n' | sort -u
 )
 CHANGED_COUNT=$(printf '%s\n' "$CHANGED" | { grep -c . || true; } 2>/dev/null)
 

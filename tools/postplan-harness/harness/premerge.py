@@ -97,11 +97,11 @@ def _require_paths_from_pre_sha(worktree: str, head_sha: str, parent1: str,
     rc, fork = _git(worktree, "merge-base", pre_sha, base)
     if rc != 0 or not fork.strip():
         raise PremergeError("--pre-sha shares no history with base")
-    rc_head, head_paths = _git(worktree, "diff", "--name-only", "--no-renames", parent1, head_sha)
-    rc_own, own_paths = _git(worktree, "diff", "--name-only", "--no-renames", fork.strip(), pre_sha)
+    rc_head, head_paths = _git(worktree, "diff", "-z", "--name-only", "--no-renames", parent1, head_sha)
+    rc_own, own_paths = _git(worktree, "diff", "-z", "--name-only", "--no-renames", fork.strip(), pre_sha)
     if rc_head != 0 or rc_own != 0:
         raise PremergeError("could not diff --pre-sha against HEAD")
-    extra = sorted(set(head_paths.splitlines()) - set(own_paths.splitlines()) - {""})
+    extra = sorted(set(head_paths.split("\0")) - set(own_paths.split("\0")) - {""})
     if extra:
         raise PremergeError("rebased HEAD changes paths --pre-sha never touched: "
                             + ", ".join(extra[:5]))

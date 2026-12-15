@@ -494,9 +494,9 @@ grep -qxF 'STATE_CHANGED_ARG=--state-changed' /tmp/post-plan-fleet-runner-1901.s
     || fail "runner-header-state-changed-prs: 1901 header lacks STATE_CHANGED_ARG=--state-changed"
 grep -qxF "STATE_CHANGED_ARG=''" "/tmp/post-plan-fleet-runner-${_sc_other}.sh" 2>/dev/null \
     || fail "runner-header-state-changed-prs: PR ${_sc_other} header lacks STATE_CHANGED_ARG=''"
-grep -E '^DRY\(invocation\) PR #1901:' <<< "$out" | grep -qE -- '--foreground --allow-test-only --state-changed$' \
+grep -qE -- '--foreground --allow-test-only --state-changed$' < <(grep -E '^DRY\(invocation\) PR #1901:' <<< "$out") \
     || fail "runner-header-state-changed-prs: 1901 dry-run line does not end with the flags: $out"
-grep -E "^DRY\(invocation\) PR #${_sc_other}:" <<< "$out" | grep -qF -- '--state-changed' \
+grep -qF -- '--state-changed' < <(grep -E "^DRY\(invocation\) PR #${_sc_other}:" <<< "$out") \
     && fail "runner-header-state-changed-prs: PR ${_sc_other} dry-run line carries --state-changed"
 _allow_stub_run /tmp/post-plan-fleet-runner-1901.sh "$SCRATCH/allow-argv"
 [[ "$(cat "$SCRATCH/allow-argv" 2>/dev/null)" == "--pr 1901 --foreground --allow-test-only --state-changed" ]] \
@@ -535,9 +535,9 @@ grep -qxF 'REBASE_ONLY_ARG=--rebase-only' /tmp/post-plan-fleet-runner-1901.sh 2>
     || fail "rebase-only-prs-accepted: 1901 header lacks REBASE_ONLY_ARG=--rebase-only"
 grep -qxF "REBASE_ONLY_ARG=''" "/tmp/post-plan-fleet-runner-${_ro_other}.sh" 2>/dev/null \
     || fail "rebase-only-prs-accepted: PR ${_ro_other} header lacks REBASE_ONLY_ARG=''"
-grep -E '^DRY\(invocation\) PR #1901:' <<< "$out" | grep -qE -- '--foreground --allow-test-only --rebase-only$' \
+grep -qE -- '--foreground --allow-test-only --rebase-only$' < <(grep -E '^DRY\(invocation\) PR #1901:' <<< "$out") \
     || fail "rebase-only-prs-accepted: 1901 dry-run line does not end with the flags: $out"
-grep -E "^DRY\(invocation\) PR #${_ro_other}:" <<< "$out" | grep -qF -- '--rebase-only' \
+grep -qF -- '--rebase-only' < <(grep -E "^DRY\(invocation\) PR #${_ro_other}:" <<< "$out") \
     && fail "rebase-only-prs-accepted: PR ${_ro_other} dry-run line carries --rebase-only"
 rm -f /tmp/post-plan-fleet-runner-*.sh
 clean_slots
@@ -592,9 +592,9 @@ grep -qxF 'RED_CI_RESCUE_ARG=--red-ci-rescue' /tmp/post-plan-fleet-runner-1901.s
     || fail "red-ci-rescue-prs-accepted: 1901 header lacks RED_CI_RESCUE_ARG=--red-ci-rescue"
 grep -qxF "RED_CI_RESCUE_ARG=''" "/tmp/post-plan-fleet-runner-${_rc_other}.sh" 2>/dev/null \
     || fail "red-ci-rescue-prs-accepted: PR ${_rc_other} header lacks RED_CI_RESCUE_ARG=''"
-grep -E '^DRY\(invocation\) PR #1901:' <<< "$out" | grep -qE -- '--foreground --allow-test-only --red-ci-rescue$' \
+grep -qE -- '--foreground --allow-test-only --red-ci-rescue$' < <(grep -E '^DRY\(invocation\) PR #1901:' <<< "$out") \
     || fail "red-ci-rescue-prs-accepted: 1901 dry-run line does not end with the flags: $out"
-grep -E "^DRY\(invocation\) PR #${_rc_other}:" <<< "$out" | grep -qF -- '--red-ci-rescue' \
+grep -qF -- '--red-ci-rescue' < <(grep -E "^DRY\(invocation\) PR #${_rc_other}:" <<< "$out") \
     && fail "red-ci-rescue-prs-accepted: PR ${_rc_other} dry-run line carries --red-ci-rescue"
 rm -f /tmp/post-plan-fleet-runner-*.sh
 clean_slots
@@ -1175,13 +1175,13 @@ out2="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/hookrej-fire.json" \
 rp2="$SCRATCH/claude-plans/_reports/ibl5/firstpass/pr-firstpass-${_rdate}.md"
 [[ -f "$rp2" ]] || fail "report-statuses hookrej: report not found at $rp2"
 # Assertions scoped to each PR's own row to prevent vacuous passes.
-grep '3005' "$rp2" | grep -qF '| READY |' \
+grep -qF '| READY |' < <(grep '3005' "$rp2") \
     || fail "PR 3005 HOOK REJECTED+PUSHED+READY log: derive_status returned wrong status (expected READY)"
-grep '3006' "$rp2" | grep -qF '| NOT READY |' \
+grep -qF '| NOT READY |' < <(grep '3006' "$rp2") \
     || fail "PR 3006 HOOK REJECTED+PUSH FAILED+NOT READY log: derive_status returned wrong status (expected NOT READY)"
-grep '3008' "$rp2" | grep -qF '| READY |' \
+grep -qF '| READY |' < <(grep '3008' "$rp2") \
     || fail "PR 3008 mid-line PUSH FAILED+READY log: unanchored PUSH FAILED must not be a hard-stop (expected READY)"
-grep '3007' "$rp2" | grep -qF '| NOT READY |' \
+grep -qF '| NOT READY |' < <(grep '3007' "$rp2") \
     || fail "PR 3007 HOOK REJECTED+NOT READY log: derive_status returned wrong status (expected NOT READY)"
 # Source-level negative: HOOK REJECTED must never appear as a hard-stop marker in post-plan-fleet.
 grep -qF 'HOOK REJECTED' "$SCRIPT_DIR/post-plan-fleet" \
@@ -1318,7 +1318,7 @@ out="$(run_driver --stop 9002 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] || fail "stop-e2e: exit $rc (out: $out)"
 pgrep -f "post-plan-now --pr 9002( |$)" >/dev/null 2>&1 \
     && fail "stop-e2e: the process survived --stop (out: $out)"
-grep -F 'bootout' "$SCRATCH/launchctl-calls.txt" | grep -qF 'com.ibl5.post-plan-fleet-9002' \
+grep -qF 'com.ibl5.post-plan-fleet-9002' < <(grep -F 'bootout' "$SCRATCH/launchctl-calls.txt") \
     || fail "stop-e2e: no bootout for the label in the call log (slot never released)"
 [[ ! -e /tmp/post-plan-fleet-runner-9002.sh.once ]] || fail "stop-e2e: once-marker dir not cleared"
 [[ -z "$(grep -F 'com.ibl5.post-plan-fleet-9002' "$SCRATCH/launchctl-list.txt")" ]] \
@@ -1700,7 +1700,7 @@ _notify_line="$(grep -n '^notify$' "$_DM_RUNNER" | head -1 | cut -d: -f1)"
 _last_line="$(grep -v '^[[:space:]]*#' "$_DM_RUNNER" | grep -v '^[[:space:]]*$' | tail -1)"
 [[ "$_last_line" == notify ]] \
     || fail "dm-teardown-order-static: notify is not the last runner action (last: $_last_line)"
-grep -v '^[[:space:]]*#' "$_DM_RUNNER" | grep -qF 'launchctl bootout' \
+grep -qF 'launchctl bootout' < <(grep -v '^[[:space:]]*#' "$_DM_RUNNER") \
     && fail "dm-teardown-order-static: runner still calls launchctl bootout"
 end_case dm-teardown-order-static
 fi
@@ -2301,11 +2301,11 @@ fi
 if should_run "pr-ready-companion-frontmatter"; then
 begin_case
 for _c in _phase65-remediation.md _phase7-verdict.md; do
-    head -1 "$PRD/$_c" | grep -qx -- '---' \
+    grep -qx -- '---' < <(head -1 "$PRD/$_c") \
         || fail "$_c does not open with a YAML frontmatter fence"
-    head -5 "$PRD/$_c" | grep -q '^description: ' \
+    grep -q '^description: ' < <(head -5 "$PRD/$_c") \
         || fail "$_c is missing a 'description:' frontmatter key"
-    head -5 "$PRD/$_c" | grep -qE '^last_verified: [0-9]{4}-[0-9]{2}-[0-9]{2}$' \
+    grep -qE '^last_verified: [0-9]{4}-[0-9]{2}-[0-9]{2}$' < <(head -5 "$PRD/$_c") \
         || fail "$_c is missing a well-formed 'last_verified: YYYY-MM-DD' key"
 done
 end_case pr-ready-companion-frontmatter
@@ -2502,7 +2502,7 @@ n_dig_count=$(grep -c '^### Merge digest' "$BODY" || true)
 # It must sit above the first `### ` heading, never in or after the digest block:
 # bin/digest-dm-build's _digest_labels folds any line lacking a `**Label:**` prefix onto the
 # preceding label's value, so a provenance line inside that block corrupts the digest parse.
-head -1 "$BODY" | grep -qE '^`covers head [0-9a-f]{12} [^ ]+ master [0-9a-f]{12} [^ ]+ written [0-9T:Z-]+`$' \
+grep -qE '^`covers head [0-9a-f]{12} [^ ]+ master [0-9a-f]{12} [^ ]+ written [0-9T:Z-]+`$' < <(head -1 "$BODY") \
   || fail "28m: first body line is not the provenance line: $(head -1 "$BODY")"
 n_prov=$(grep -c '^`covers head ' "$BODY" || true)
 [[ $n_prov -eq 1 ]] || fail "28m: expected exactly 1 provenance line, got $n_prov"
@@ -2697,8 +2697,8 @@ begin_case
 _term_line38="$(grep -n '^[0-9]\+\. \*\*STOP — hard terminator' "$_PRD/_phase7-verdict.md" | head -1 | cut -d: -f1)"
 [[ -n "$_term_line38" ]] \
     || fail "phase3-terminator-shasum: could not locate STOP hard terminator in _phase7-verdict.md"
-sed -n "${_term_line38}p" "$_PRD/_phase7-verdict.md" | sed 's/^[0-9]\{1,\}\. //' \
-    | shasum | grep -q '909c38b09d92fc9bedd7011ff29451dee0b8bceb' \
+grep -q '909c38b09d92fc9bedd7011ff29451dee0b8bceb' \
+    < <(sed -n "${_term_line38}p" "$_PRD/_phase7-verdict.md" | sed 's/^[0-9]\{1,\}\. //' | shasum) \
     || fail "phase3-terminator-shasum: STOP hard terminator content changed — update the pin if intentional"
 end_case phase3-terminator-shasum
 fi
@@ -3047,7 +3047,7 @@ if should_run "pr-ready-rows-executor-negatives"; then
 begin_case
 grep -qF 'curl' "$PRD/scripts/manual-rows.sh" \
   || fail "pr-ready-rows-executor-negatives (row 15): curl invocation absent from manual-rows.sh"
-if grep 'curl' "$PRD/scripts/manual-rows.sh" | grep -qF ' -L'; then
+if grep -qF ' -L' < <(grep 'curl' "$PRD/scripts/manual-rows.sh"); then
     fail "pr-ready-rows-executor-negatives (row 15): a curl invocation in manual-rows.sh carries -L flag"
 fi
 grep -qF 'Fatal error|Parse error|Warning:|Notice:' "$PRD/scripts/manual-rows.sh" \
@@ -3258,11 +3258,13 @@ cat > "$ROD/bin/gh" <<'GH_EOF'
 cat "${RO_GH_JSON:?}"
 GH_EOF
 chmod +x "$ROD/bin/gh"
+# Real stickies end with the marker (_phase7-verdict.md); the gh path only counts that shape.
+ro_sticky_last() { printf '**Reviewed tree:** %s\n### Plan-fidelity verdict\nprose\n%s\nREADY\n<!-- pr-ready-verdict -->\n' "$1" "$2"; }
 ro_json() { jq -n --arg a "${1:-}" --arg b "${2:-}" '{comments: ([$a,$b] | map(select(. != "")) | map({body: .}))}' > "$ROD/gh.json"; }
 ro_gh() { PATH="$ROD/bin:$PATH" RO_GH_JSON="$ROD/gh.json" PRN_LOG="$ROD/fired.log" REVIEW_OWED_PR_REVIEW_NOW="$ROD/bin/prn" bash "$RO" 123 --current-tree "$T1" 2>/dev/null | tail -1; }
-ro_json "$(ro_sticky "$T1" 'REVIEW-COVERAGE: CURRENT')" "an unrelated comment"
+ro_json "$(ro_sticky_last "$T1" 'REVIEW-COVERAGE: CURRENT')" "an unrelated comment"
 [ "$(ro_gh)" = "REVIEW-CURRENT $T1" ] || fail "review-owed gh path: one sticky should read current"
-ro_json "$(ro_sticky "$T1" 'REVIEW-COVERAGE: CURRENT')" "$(ro_sticky "$T1" 'REVIEW-COVERAGE: CURRENT')"
+ro_json "$(ro_sticky_last "$T1" 'REVIEW-COVERAGE: CURRENT')" "$(ro_sticky_last "$T1" 'REVIEW-COVERAGE: CURRENT')"
 [ "$(ro_gh)" = "REVIEW-OWED multiple-sticky-comments" ] || fail "review-owed gh path: two stickies"
 ro_json "plain comment"
 [ "$(ro_gh)" = "REVIEW-OWED no-verdict-comment" ] || fail "review-owed gh path: zero stickies"
@@ -3293,7 +3295,7 @@ grep -qF 'PASSIVE_NOMINALIZED' <<<"$out" || fail "cdp: Watch sample not flagged 
 # NOTE: the Watch sample has exactly ONE em-dash, so MULTIPLE_EMDASH correctly does NOT fire.
 # Test the two-em-dash rule separately:
 printf '%s\n' "**Watch:** Phase 6.5 holds the PR — the result file is absent — and the next run writes it." > "$SCRATCH/emdash-bad.txt"
-"$CDP" "$SCRATCH/emdash-bad.txt" | grep -qF 'MULTIPLE_EMDASH' || fail "cdp: two-em-dash line not flagged MULTIPLE_EMDASH"
+grep -qF 'MULTIPLE_EMDASH' < <("$CDP" "$SCRATCH/emdash-bad.txt") || fail "cdp: two-em-dash line not flagged MULTIPLE_EMDASH"
 
 # (b) Must-PASS fixtures — assert EMPTY output (exit 0 is unconditional so proves nothing here).
 printf '%s\n' "**What changed:** /post-plan now writes its final-checks result to the file Phase 6.5 reads. Phase 6.5 previously found no result there and held the PR." > "$SCRATCH/wc-good.txt"
@@ -3342,7 +3344,7 @@ grep -qF 'Short opener' <<<"$out" && fail "cdp: excerpt shows line start instead
 # (d) Exit-0 proof and stdin seam.
 "$CDP" "$SCRATCH/wc-bad.txt" >/dev/null 2>&1; rc=$?
 [[ $rc -eq 0 ]] || fail "cdp: exited $rc on a violating file — must always exit 0"
-"$CDP" < "$SCRATCH/wc-bad.txt" | grep -qF 'SENTENCE_TOO_LONG' || fail "cdp: stdin seam did not flag the violating sample"
+grep -qF 'SENTENCE_TOO_LONG' < <("$CDP" < "$SCRATCH/wc-bad.txt") || fail "cdp: stdin seam did not flag the violating sample"
 "$CDP" < "$SCRATCH/wc-bad.txt" >/dev/null 2>&1; rc=$?
 [[ $rc -eq 0 ]] || fail "cdp: exited $rc on violating stdin — must always exit 0"
 : | "$CDP" >/dev/null 2>&1; rc=$?
@@ -5042,7 +5044,7 @@ printf '%s\n' 'RESULT: post-plan PAUSED at review (usage gate); the usage-gate c
 out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/gate-open.json" POST_PLAN_FLEET_WTL="$SCRATCH/gate-wtl.txt" \
        POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --jobs 5 2>&1)"; rc=$?
 [[ $rc -eq 0 ]] || fail "usage-gate-paused: exit $rc (out: $out)"
-grep -E '^3101 ' <<< "$out" | grep -qF 'post-plan paused by usage gate; coordinator resumes it' \
+grep -qF 'post-plan paused by usage gate; coordinator resumes it' < <(grep -E '^3101 ' <<< "$out") \
     || fail "usage-gate-paused: PR 3101 has no paused SKIP line (out: $out)"
 grep -qF 'DRY(invocation) PR #3101:' <<< "$out" \
     && fail "usage-gate-paused: the paused PR 3101 was fired"
@@ -5054,11 +5056,11 @@ grep -qF 'DRY(invocation) PR #3102:' <<< "$out" \
 rp="$SCRATCH/claude-plans/_reports/ibl5/firstpass/pr-firstpass-$(date +%F).md"
 [[ -f "$rp" ]] || rp="$SCRATCH/claude-plans/_reports/ibl5/firstpass/pr-firstpass-${_rdate}.md"
 [[ -f "$rp" ]] || fail "usage-gate-paused: report not found at $rp"
-grep '3101' "$rp" | grep -qF 'SKIPPED (post-plan paused by usage gate' \
+grep -qF 'SKIPPED (post-plan paused by usage gate' < <(grep '3101' "$rp") \
     || fail "usage-gate-paused: report lacks the SKIPPED row for 3101"
-grep '3103' "$rp" | grep -qF '| PAUSED (usage gate; auto-resumes) |' \
+grep -qF '| PAUSED (usage gate; auto-resumes) |' < <(grep '3103' "$rp") \
     || fail "usage-gate-paused: a 'RESULT paused' log did not render PAUSED"
-grep '3102' "$rp" | grep -qF 'PAUSED' \
+grep -qF 'PAUSED' < <(grep '3102' "$rp") \
     && fail "usage-gate-paused: the unpaused PR 3102 rendered PAUSED"
 # Negative: with no marker the same PR fires.
 clean_slots
@@ -5157,7 +5159,7 @@ rm -f "$SCRATCH/.local/bin/pgrep"
 [[ $rc -eq 0 ]] || fail "stop-all-from-list: exit $rc, want 0 (out: $out)"
 for _pr in 9004 9005; do
     grep -qF "stopped PR #$_pr" <<< "$out" || fail "stop-all-from-list: no 'stopped PR #$_pr' (out: $out)"
-    grep -F 'bootout' "$SCRATCH/launchctl-calls.txt" | grep -qF "com.ibl5.post-plan-fleet-$_pr" \
+    grep -qF "com.ibl5.post-plan-fleet-$_pr" < <(grep -F 'bootout' "$SCRATCH/launchctl-calls.txt") \
         || fail "stop-all-from-list: no bootout for $_pr"
 done
 clean_slots

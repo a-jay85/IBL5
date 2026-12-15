@@ -273,7 +273,7 @@ has_untracked_files() {
     local out
     # A broken/missing gitdir yields empty output (treated as "no untracked"),
     # mirroring has_uncommitted_changes's exit-128 tolerance.
-    out=$(git -C "$dir" ls-files --others --exclude-standard 2>/dev/null)
+    out=$(set -o pipefail; git -C "$dir" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n')
     [ -n "$out" ]
 }
 
@@ -312,7 +312,7 @@ worktree_keep_reason() {
         echo "cannot verify emptiness (git diff --cached exited $rc)"
         return 0
     fi
-    if ! untracked=$(git -C "$wt" ls-files --others --exclude-standard 2>/dev/null); then
+    if ! untracked=$(set -o pipefail; git -C "$wt" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n'); then
         echo "cannot verify emptiness (git ls-files failed)"
         return 0
     fi

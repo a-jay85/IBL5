@@ -78,13 +78,13 @@ LOCAL_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)" || run "not-a-git-
 REMOTE_BRANCH="$(printf '%s' "$GH_OUT" | jq -r '.headRefName' 2>/dev/null)" || run "jq-failed"
 [ "$REMOTE_BRANCH" = "$LOCAL_BRANCH" ] || run "wrong-worktree"
 
-# Step 6: sticky comment count.
-STICKY_COUNT="$(printf '%s' "$GH_OUT" | jq '[.comments[]? | select((.body // "") | contains("<!-- pr-ready-verdict -->"))] | length' 2>/dev/null)" || run "jq-failed"
+# Step 6: sticky comment count. A sticky is a comment whose last line is the marker, so a quoted copy of the marker never counts (backlog#2249).
+STICKY_COUNT="$(printf '%s' "$GH_OUT" | jq '[.comments[]? | select((.body // "") | contains("<!-- pr-ready-verdict -->")) | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | length' 2>/dev/null)" || run "jq-failed"
 [ "$STICKY_COUNT" -gt 1 ] 2>/dev/null && run "multiple-sticky-comments"
 [ "$STICKY_COUNT" -eq 0 ] 2>/dev/null && run "no-verdict-comment"
 
 # Step 7: extract first sticky comment body, strip CR.
-BODY="$(printf '%s' "$GH_OUT" | jq -r '[.comments[]? | select((.body // "") | contains("<!-- pr-ready-verdict -->"))][0].body' 2>/dev/null | tr -d '\r')" || run "jq-failed"
+BODY="$(printf '%s' "$GH_OUT" | jq -r '[.comments[]? | select((.body // "") | contains("<!-- pr-ready-verdict -->")) | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))][0].body' 2>/dev/null | tr -d '\r')" || run "jq-failed"
 [ -n "$BODY" ] || run "no-verdict-comment"
 
 # Step 8: tree contract line. Two layouts are accepted, nothing else:
@@ -95,6 +95,8 @@ BODY="$(printf '%s' "$GH_OUT" | jq -r '[.comments[]? | select((.body // "") | co
 # When both layouts yield a hash they must agree (tree-line-conflict otherwise).
 # In --delta mode, only layout (1) is checked. The audit-trail path is skipped so a READY
 # post-plan sticky cannot silently narrow Phase 4B code review on a post-plan re-run.
+# head -1 feeds grep a single line, so grep -m1 never stops before its input ends.
+# shellcheck disable=SC2337
 LINE1_TREE="$(printf '%s\n' "$BODY" | head -1 | grep -m1 -oE '^\*\*Reviewed tree:\*\* [0-9a-f]{40}$')" || true
 LINE1_TREE="${LINE1_TREE##* }"
 [[ "$LINE1_TREE" =~ ^[0-9a-f]{40}$ ]] || LINE1_TREE=""
@@ -210,9 +212,9 @@ if [ "$DELTA_MODE" = true ]; then
   # unresolvable `origin/master...HEAD` as "no files" would emit `DELTA-STATUS: delta`
   # over an empty file set and narrow Phase 4B to reviewing nothing -- the exact
   # direction the fail-closed invariant forbids. Fall back to the full diff instead.
-  DELTA_FILES_TREE="$(git diff --name-only "$DELTA_BASE" HEAD 2>/dev/null | sort -u)" \
+  DELTA_FILES_TREE="$(git diff -z --name-only "$DELTA_BASE" HEAD 2>/dev/null | tr '\0' '\n' | sort -u)" \
     || delta_run "tree-diff-failed"
-  DELTA_FILES_PR="$(git diff --name-only origin/master...HEAD 2>/dev/null | sort -u)" \
+  DELTA_FILES_PR="$(git diff -z --name-only origin/master...HEAD 2>/dev/null | tr '\0' '\n' | sort -u)" \
     || delta_run "pr-diff-failed"
   # An empty PR-side list means the PR changes nothing vs. master -- unresolvable as a
   # review scope, so fall back rather than narrow.
@@ -273,9 +275,9 @@ if [ "$DELTA_MODE" = true ]; then
 
   # HAS_MODIFIED: files modified (not added) within the delta set.
   D_MODIFIED_COUNT=$(comm -12 \
-    <(git diff --diff-filter=M --name-only "$DELTA_BASE" HEAD 2>/dev/null | sort -u || true) \
+    <(git diff -z --diff-filter=M --name-only "$DELTA_BASE" HEAD 2>/dev/null | tr '\0' '\n' | sort -u || true) \
     <(printf '%s\n' "$_D_FILES" | sort -u || true) \
-    | grep -c . || true)
+    | grep -c . || true)  # git-names-ok: count of names common to two -z listings (no quoting on either side); no path is read
   DELTA_HAS_MODIFIED=$([ "$D_MODIFIED_COUNT" -gt 0 ] && echo true || echo false)
 
   # HAS_COMMENTS_IN_DIFF: code-comment detection on added lines in the delta artifact.

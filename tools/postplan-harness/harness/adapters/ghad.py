@@ -40,6 +40,13 @@ PRF_LIB = ARMABLE_LIB.parent / "post-review-findings.sh"
 # Duplicated from fidelity.STICKY_MARKER on purpose: adapters must not import the core
 # phase modules. tests/test_fidelity_carryforward.py asserts the two stay equal.
 PR_STICKY_MARKER = "<!-- pr-ready-verdict -->"
+_VERDICT_STICKY_RE = re.compile(r"(?:\A|\n)" + re.escape(PR_STICKY_MARKER) + r"\s*\Z")
+
+
+def _is_verdict_sticky(body: str | None) -> bool:
+    """True when the body's last line is the verdict marker, so a quoted copy never counts."""
+    return bool(body) and _VERDICT_STICKY_RE.search(body) is not None
+
 
 # Duplicated from cifix.SURVIVOR_MARKER on purpose: adapters must not import the core
 # phase modules. tests/test_sticky_summary_upsert.py asserts the two stay equal.
@@ -779,7 +786,7 @@ class LiveGh(RecordingGh):
         self._code_review_seen[pr] = _last_code_review(data)
         try:
             bodies = [c.get("body") or "" for c in (data.get("comments") or [])
-                      if PR_STICKY_MARKER in (c.get("body") or "")]
+                      if _is_verdict_sticky(c.get("body"))]
         except (AttributeError, TypeError):
             return None
         return bodies[0] if len(bodies) == 1 else None
@@ -793,7 +800,7 @@ class LiveGh(RecordingGh):
         try:
             data = json.loads(self._gh("pr", "view", str(pr), "--json", "comments"))
             bodies = [c.get("body") or "" for c in (data.get("comments") or [])
-                      if PR_STICKY_MARKER in (c.get("body") or "")
+                      if _is_verdict_sticky(c.get("body"))
                       and c.get("viewerDidAuthor") is True]
         except (HarnessError, ValueError, OSError, AttributeError, TypeError):
             return None

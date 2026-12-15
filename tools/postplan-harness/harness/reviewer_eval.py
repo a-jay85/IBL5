@@ -537,8 +537,8 @@ def fix_commits_between(root: Path, since_ts: int, until_ts: int, ref: str) -> l
 
 
 def blamed_by_fix_within(root: Path, commit: str, window_days: int, ref: str) -> list[str]:
-    r = _gitt(root, "diff", "--name-only", f"{commit}^", commit)
-    touched = [p for p in r.stdout.splitlines() if p] if r.returncode == 0 else []
+    r = _gitt(root, "diff", "-z", "--name-only", f"{commit}^", commit)
+    touched = [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
     t0 = commit_time(root, commit)
     blamed: list[str] = []
     for fix in fix_commits_between(root, t0, t0 + window_days * 86400, ref):

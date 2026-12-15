@@ -70,13 +70,12 @@ function diffNames(string $mode, string $filter): array
 function diffRenames(string $mode): array
 {
     $range = gitDiffRange($mode);
-    [$lines] = runCmd(sprintf('git diff %s --name-status --diff-filter=R -M', escapeshellarg($range)));
+    [$lines] = runCmd(sprintf('git diff -z %s --name-status --diff-filter=R -M', escapeshellarg($range)));
+    // --diff-filter=R yields only R<score> NUL OLD NUL NEW NUL records.
+    $tokens = explode("\0", implode("\n", $lines));
     $renames = [];
-    foreach ($lines as $line) {
-        $parts = preg_split('/\t+/', $line);
-        if ($parts !== false && count($parts) >= 3) {
-            $renames[] = ['from' => $parts[1], 'to' => $parts[2]];
-        }
+    for ($i = 0; $i + 2 < count($tokens); $i += 3) {
+        $renames[] = ['from' => $tokens[$i + 1], 'to' => $tokens[$i + 2]];
     }
     return $renames;
 }

@@ -64,7 +64,7 @@ class _Llm:
 def _refs(master_hits="", base_hits=""):
     return {
         ("merge-base",): "base0\n",
-        ("diff", "--name-only"): "docs/a.md\n",
+        ("diff", "-z", "--name-only"): "docs/a.md\0",
         ("grep", "-l", "-F", "-e", PATH, "m"): master_hits,
         ("grep", "-l", "-F", "-e", PATH, "base0"): base_hits,
     }

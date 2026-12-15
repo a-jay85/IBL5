@@ -3337,12 +3337,12 @@ def _remediate_doc_staleness(worktree: str, git, log) -> int:
     # the index; every path --fix-dates rewrote is now an UNSTAGED change. That is an
     # exact count with no parsing of the script's prose.
     try:
-        out = subprocess.run(["git", "-C", worktree, "diff", "--name-only", "--", "*.md"],
+        out = subprocess.run(["git", "-C", worktree, "diff", "-z", "--name-only", "--", "*.md"],
                              capture_output=True, text=True, errors="replace").stdout
     except OSError as exc:
         log(f"phase2: cannot remediate doc-staleness - git diff: {exc}")
         return -1
-    n = len([p for p in out.splitlines() if p.strip()])
+    n = len([p for p in out.split("\0") if p])
     if n == 0:
         log(f"phase2: {_DOC_FIX_SCRIPT} {_DOC_FIX_FLAG} bumped nothing "
             f"(exit {proc.returncode}) - failing closed")

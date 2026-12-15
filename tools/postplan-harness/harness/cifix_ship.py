@@ -52,7 +52,7 @@ def master_dep_files_changed(worktree: str | None, *, run_git=None) -> bool:
         base = run(["merge-base", "HEAD", "origin/master"], worktree)
         if base.returncode != 0 or not (base.stdout or "").strip():
             return False
-        diff = run(["diff", "--name-only", f"{base.stdout.strip()}..origin/master",
+        diff = run(["diff", "-z", "--name-only", f"{base.stdout.strip()}..origin/master",
                     "--", *DEP_FILES], worktree)
     except (OSError, subprocess.TimeoutExpired):
         return False

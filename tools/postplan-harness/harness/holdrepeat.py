@@ -493,10 +493,10 @@ def tokens_on_ref(repo, ref, tokens) -> bool | None:
     ok = _git_out(repo, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}")
     if ok is None or ok[0] != 0:
         return None
-    paths = _git_out(repo, "ls-tree", "-r", "--name-only", ref)
+    paths = _git_out(repo, "ls-tree", "-z", "-r", "--name-only", ref)
     if paths is None or paths[0] != 0:
         return None
-    if any(tok in path for tok in tokens for path in paths[1].splitlines()):
+    if any(tok in path for tok in tokens for path in paths[1].split("\0")):
         return True
     args = ["grep", "-F", "-q"]
     for tok in sorted(tokens):

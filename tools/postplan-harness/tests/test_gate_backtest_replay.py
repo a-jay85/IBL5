@@ -1403,3 +1403,11 @@ def test_parent_run_skipped_for_since_spec(tmp_path):
     for r in results:
         assert r.outcome == "flag", r
         assert r.parent_outcome == "", r
+
+
+def test_name_status_z_rename_three_tokens():
+    out = "R100\0old name.md\0new name.md\0M\0a.md\0"
+    assert gbr._parse_name_status_z(out) == [
+        ("R100", "old name.md", "new name.md"),
+        ("M", "a.md", None),
+    ]

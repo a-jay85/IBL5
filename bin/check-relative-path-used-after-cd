@@ -59,7 +59,7 @@ done
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$FILES_MODE" -eq 0 ]; then
-    if list=$(git -C "$ROOT" ls-files -- bin 2>/dev/null) && [ -n "$list" ]; then :; else list=$(cd "$ROOT" && find bin -type f); fi
+    if list=$(set -o pipefail; git -C "$ROOT" ls-files -z -- bin 2>/dev/null | tr '\0' '\n') && [ -n "$list" ]; then :; else list=$(cd "$ROOT" && find bin -type f); fi
     while IFS= read -r f; do
         if [ -f "$ROOT/$f" ]; then files+=("$f"); fi
     done <<< "$list"

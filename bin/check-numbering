@@ -181,15 +181,15 @@ BASE=""
 case "$MODE" in
     staged)
         BASE="HEAD"
-        git diff --cached --name-only --diff-filter=AR -- "$ADR_DIR" "$MIGRATION_DIR" > "$ADDED" || true
+        git diff -z --cached --name-only --diff-filter=AR -- "$ADR_DIR" "$MIGRATION_DIR" | tr '\0' '\n' > "$ADDED" || true
         ;;
     since)
         BASE="$SINCE_SHA"
-        git diff --name-only --diff-filter=AR "$SINCE_SHA...HEAD" -- "$ADR_DIR" "$MIGRATION_DIR" > "$ADDED" || true
+        git diff -z --name-only --diff-filter=AR "$SINCE_SHA...HEAD" -- "$ADR_DIR" "$MIGRATION_DIR" | tr '\0' '\n' > "$ADDED" || true
         ;;
     all)
         BASE=""
-        git ls-tree --name-only HEAD "$ADR_DIR/" "$MIGRATION_DIR/" > "$ADDED" || true
+        git ls-tree -z --name-only HEAD "$ADR_DIR/" "$MIGRATION_DIR/" | tr '\0' '\n' > "$ADDED" || true
         ;;
 esac
 
@@ -224,7 +224,7 @@ fi
 # ---------------------------------------------------------------------------
 if [ "$MODE" != "all" ] && [ -s "$ADDED" ]; then
     BASE_FILES="$WORK/base"
-    git ls-tree --name-only "$BASE" "$ADR_DIR/" "$MIGRATION_DIR/" > "$BASE_FILES" 2>/dev/null || : > "$BASE_FILES"
+    ( set -o pipefail; git ls-tree -z --name-only "$BASE" "$ADR_DIR/" "$MIGRATION_DIR/" | tr '\0' '\n' ) > "$BASE_FILES" 2>/dev/null || : > "$BASE_FILES"
     while IFS= read -r path; do
         [ -n "$path" ] || continue
         is_numbered_path "$path" || continue
@@ -253,8 +253,8 @@ if [ "$MODE" = "all" ]; then
     INDEX_IN_SCOPE=1
 else
     case "$MODE" in
-        staged) CHANGED="$(git diff --cached --name-only -- "$ADR_INDEX" || true)" ;;
-        since)  CHANGED="$(git diff --name-only "$SINCE_SHA...HEAD" -- "$ADR_INDEX" || true)" ;;
+        staged) CHANGED="$(git diff -z --cached --name-only -- "$ADR_INDEX" | tr '\0' '\n' || true)" ;;
+        since)  CHANGED="$(git diff -z --name-only "$SINCE_SHA...HEAD" -- "$ADR_INDEX" | tr '\0' '\n' || true)" ;;
         *)      CHANGED="" ;;
     esac
     [ -n "$CHANGED" ] && INDEX_IN_SCOPE=1

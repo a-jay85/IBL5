@@ -102,7 +102,7 @@ if [ "${#files[@]}" -gt 0 ]; then
     done
 else
     cd "$(git rev-parse --show-toplevel)"
-    list=$({ git ls-files -- bin | "$here/lib/shell-scripts.sh" --filter; git ls-files -- '.github/workflows/*.yml'; })
+    list=$({ git ls-files -z -- bin | tr '\0' '\n' | "$here/lib/shell-scripts.sh" --filter; git ls-files -z -- '.github/workflows/*.yml' | tr '\0' '\n'; })  # pipefail-ok: no grep stage; shell-scripts.sh --filter always exits 0
     while IFS= read -r f; do
         if [ -f "$f" ]; then files+=("$f"); fi
     done <<< "$list"

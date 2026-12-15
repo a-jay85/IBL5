@@ -136,11 +136,11 @@ if [ "$FILES_MODE" -eq 1 ]; then
     guard_files=("${files[@]}")
 else
     cd "$(dirname "$0")/.."
-    if list=$(git ls-files -- bin 2>/dev/null) && [ -n "$list" ]; then :; else list=$(find bin -type f); fi
+    if list=$(set -o pipefail; git ls-files -z -- bin 2>/dev/null | tr '\0' '\n') && [ -n "$list" ]; then :; else list=$(find bin -type f); fi
     while IFS= read -r f; do
         if [ -f "$f" ]; then files+=("$f"); fi
     done <<< "$list"
-    if blist=$(git ls-files -- bin ibl5/bin tools .github 2>/dev/null) && [ -n "$blist" ]; then :; else
+    if blist=$(set -o pipefail; git ls-files -z -- bin ibl5/bin tools .github 2>/dev/null | tr '\0' '\n') && [ -n "$blist" ]; then :; else
         blist=$(find bin ibl5/bin tools .github -type f 2>/dev/null || true)
     fi
     while IFS= read -r f; do

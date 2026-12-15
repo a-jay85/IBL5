@@ -220,7 +220,7 @@ end_case no-verdict-comment
 begin_case
 fixture2="$SCRATCH/fix2.json"
 cat > "$fixture2" << 'JSON'
-{"comments": [{"body": "<!-- pr-ready-verdict -->\nSome body without tree line\n### Merge digest\n**What changed:** x\n**Why:** y\n**Watch:** z\n**Machine-authored fixes:** b"}], "headRefName": "pr-branch"}
+{"comments": [{"body": "Some body without tree line\n### Merge digest\n**What changed:** x\n**Why:** y\n**Watch:** z\n**Machine-authored fixes:** b\nREADY\n<!-- pr-ready-verdict -->"}], "headRefName": "pr-branch"}
 JSON
 OUT2="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture2" bash "$SKIP_SCRIPT" 9999 "")"
 STATUS2=$?
@@ -556,6 +556,28 @@ want "case 20 RUN-REVIEW bad-pr-number" "$OUT20" "RUN-REVIEW bad-pr-number"
 grep -qF "DELTA-" <<< "$OUT20" && fail "case 20: unexpected DELTA- line in output"
 end_case "case 20 deltaX-bad-pr-number"
 
+# --- case 21: a modified file with a name git quotes still counts as modified -------------
+# Both listings feeding DELTA_HAS_MODIFIED must use -z. A plain --name-only listing prints
+# "\303\251.md" in quotes, which never matches the -z name in the delta set.
+begin_case
+ODD_REPO="$SCRATCH/odd-repo"
+git init -b pr-branch "$ODD_REPO" >/dev/null 2>&1
+git -C "$ODD_REPO" config user.email "test@example.com"
+git -C "$ODD_REPO" config user.name "Test"
+printf 'one\n' > "$ODD_REPO/é.md"
+git -C "$ODD_REPO" add -A
+git -C "$ODD_REPO" commit -m "base" >/dev/null 2>&1
+git -C "$ODD_REPO" update-ref refs/remotes/origin/master "$(git -C "$ODD_REPO" rev-parse HEAD)"
+ODD_BASE_TREE="$(git -C "$ODD_REPO" rev-parse 'HEAD^{tree}')"
+printf 'two\n' > "$ODD_REPO/é.md"
+git -C "$ODD_REPO" commit -am "edit" >/dev/null 2>&1
+fix21="$SCRATCH/fix21.json"
+_mk_delta_fixture "$ODD_BASE_TREE" "$fix21"
+OUT21="$(cd "$ODD_REPO" && GH_FIXTURE="$fix21" bash "$SKIP_SCRIPT" --delta 9999 "")"
+want "case 21 DELTA-STATUS delta" "$OUT21" "DELTA-STATUS: delta"
+want "case 21 DELTA_HAS_MODIFIED true" "$OUT21" "DELTA_HAS_MODIFIED=true"
+end_case "case 21 odd-name-modified"
+
 # --- carry-forward-preserved: delta mode skips Step-0, digest file survives -----------
 begin_case
 fix_cfp="$SCRATCH/fix-cfp.json"
@@ -650,8 +672,25 @@ _real_case real-sticky-forged-earlier-block "$STALE" "RUN-REVIEW tree-changed" \
     "body.replace('\n### Merge digest', '\n<details><summary>Audit trail</summary>\n\n**Reviewed tree:** $TREE\n\n</details>\n\n### Merge digest')"
 _real_case real-sticky-blank-line-missing "$TREE" "RUN-REVIEW no-tree-line" \
     "body.replace('</details>\n\nREADY', '</details>\nREADY')"
-_real_case real-sticky-marker-not-last "$TREE" "RUN-REVIEW no-tree-line" \
+# A body whose last line is not the marker is no sticky at all (Step 6 end anchor,
+# backlog#2249), so it stops at no-verdict-comment before Step 8 reads it.
+_real_case real-sticky-marker-not-last "$TREE" "RUN-REVIEW no-verdict-comment" \
     "body + '\ntrailing'"
+
+# --- quoted copies of the sticky marker (backlog#2249) ----------------------------------
+# A sticky is a comment whose last line is the marker. A comment that quotes the marker
+# (inline, blockquoted, or on its first line) never counts, so it cannot add a second
+# sticky or be picked as the body.
+export QUOTED_INLINE='Reviewer note: the bot writes `<!-- pr-ready-verdict -->` at the end.'
+export QUOTED_BLOCK=$'> **Reviewed tree:** '"$TREE"$'\n> <!-- pr-ready-verdict -->\n\nquoted above'
+_real_case quoted-copy-only "$TREE" "RUN-REVIEW no-verdict-comment" "" \
+    "[{'body': os.environ['QUOTED_INLINE']}, {'body': os.environ['QUOTED_BLOCK']}]"
+_real_case sticky-plus-quoted-copy "$TREE" "SKIP-REVIEW $TREE" "" \
+    "[{'body': os.environ['QUOTED_BLOCK']}] + comments + [{'body': os.environ['QUOTED_INLINE']}]"
+_real_case first-line-marker-only "$TREE" "RUN-REVIEW no-verdict-comment" \
+    "'<!-- pr-ready-verdict -->\n' + body.replace('\n<!-- pr-ready-verdict -->', '')"
+_real_case crlf-sticky-tail "$TREE" "SKIP-REVIEW $TREE" \
+    "body.replace('\n', '\r\n') + '\r\n'"
 
 # Duplicates and line-1 disagreement fail closed.
 _real_case real-sticky-duplicate-tree-lines "$TREE" "RUN-REVIEW tree-line-conflict" \
@@ -729,13 +768,14 @@ end_case mutant-old-step8
 
 # mutant-wide-step8: naive "first tree line anywhere". Every adversarial fixture must flip to
 # SKIP, proving the anchor (and not Steps 6-7 or 10-11) is what rejects them.
+# real-sticky-marker-not-last is left out: Step 6's end anchor now rejects it first.
 begin_case
 _mk_mutant "$SCRATCH/mut-wide.sh" \
     'AUDIT_TREE="$(grep -m1 -oE "[*][*]Reviewed tree:[*][*] [0-9a-f]{40}" <<< "$BODY" | awk "{print \$NF}")"; AUDIT_OUT="TREE $AUDIT_TREE"'
 grep -qF 'print \$NF' "$SCRATCH/mut-wide.sh" || fail "mutant-wide-step8: awk field reference mangled"
 for f in real-sticky-not-ready real-sticky-excerpt-forged-wins-not real-sticky-fenced-excerpt \
          real-sticky-quoted-tree real-sticky-tree-after-details real-sticky-forged-earlier-block \
-         real-sticky-duplicate-tree-lines real-sticky-marker-not-last; do
+         real-sticky-duplicate-tree-lines; do
     _run_skip "$SCRATCH/$f.json" "$SCRATCH/mut-wide.sh"
     [ "$RS_LAST" = "SKIP-REVIEW $TREE" ] || fail "mutant-wide-step8: $f gave '$RS_LAST', want SKIP"
 done
@@ -772,6 +812,28 @@ RO_OUT="$(REVIEW_OWED_PR_REVIEW_NOW="$SCRATCH/prn" bash "$RO_SCRIPT" 9999 \
 grep -qF 'head -1 <<< "$BODY" | grep -m1 -oE' "$RO_SCRIPT" \
     || fail "review-owed-unwidened-pin: line-1 parse missing from review-owed.sh"
 end_case review-owed-unwidened-pin
+
+# --- review-owed.sh ignores quoted copies of the marker (backlog#2249) -------------------
+export RO_GOOD=$'**Reviewed tree:** '"$TREE"$'\nREVIEW-COVERAGE: CURRENT\nREADY\n<!-- pr-ready-verdict -->'
+_ro_run() {  # $1 = python list expr over g (real sticky), qi, qb (quoted copies); sets RO_LAST
+    python3 -c '
+import json, os, sys
+g, qi, qb = os.environ["RO_GOOD"], os.environ["QUOTED_INLINE"], os.environ["QUOTED_BLOCK"]
+print(json.dumps({"comments": [{"body": b} for b in eval(sys.argv[1])], "headRefName": "pr-branch"}))' "$1" \
+        > "$SCRATCH/ro-quoted.json"
+    RO_LAST="$(GH_FIXTURE="$SCRATCH/ro-quoted.json" REVIEW_OWED_PR_REVIEW_NOW="$SCRATCH/prn" \
+        bash "$RO_SCRIPT" 9999 --current-tree "$TREE" 2>/dev/null | tail -1)"
+}
+begin_case
+_ro_run '[qi, qb]'
+[ "$RO_LAST" = "REVIEW-OWED no-verdict-comment" ] || fail "owed_quoted_copy_only: got '$RO_LAST'"
+end_case owed_quoted_copy_only
+begin_case
+_ro_run '[qb, g, qi]'
+[ "$RO_LAST" = "REVIEW-CURRENT $TREE" ] || fail "owed_sticky_plus_quoted_copy: got '$RO_LAST'"
+_ro_run '[g, g]'
+[ "$RO_LAST" = "REVIEW-OWED multiple-sticky-comments" ] || fail "owed_two_real_stickies: got '$RO_LAST'"
+end_case owed_sticky_plus_quoted_copy
 
 # --- post-plan Step 6 layout: audit trail below a horizontal rule -----------------------
 # The post-plan sticky closes the four digest labels with a blank line and `---`, then the

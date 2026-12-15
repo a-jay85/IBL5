@@ -409,6 +409,11 @@ derive_status() {
         printf 'NOT READY (no log)'
         return
     fi
+    # The runner's DIRTY re-check skipped the rescue: nothing ran, so nothing failed.
+    if grep -qxF 'post-plan-fleet: outcome=stale' "$log"; then
+        printf 'SKIPPED (DIRTY snapshot stale)'
+        return
+    fi
     # Check MASTER-MOVING-TOO-FAST before STOP:, since an exhausted-rebase log may
     # also carry a STOP: line.
     if grep -qF 'master is moving faster than this branch can rebase' "$log"; then
@@ -557,6 +562,18 @@ PR_LIST="$(select_prs)" || {
 LAUNCHCTL_LIST="$(ljob_snapshot)"
 
 # Snapshot the worktree list ONCE, outside the per-PR loop (invariant across the run).
+# POST_PLAN_FLEET_DIRTY_HEADS: comma list of N:SHA (SHA may be empty) naming the PRs that
+# bin/pr-cycle Stage 1 fires as DIRTY rescues, with the head SHA its snapshot saw. Not for hand
+# use. Right before post-plan-now starts, the runner reads the PR's mergeStateStatus and
+# headRefOid again. It skips the run (outcome stale) when the head moved or the state is known
+# and not DIRTY. A failed read, or UNKNOWN on the same head, runs the rescue (backlog#2457).
+# Validated once here; fire_pr bakes each PR's entry into its runner as DIRTY_RECHECK and
+# DIRTY_HEAD. A malformed list is a caller bug, so refuse loudly.
+DIRTY_HEADS="${POST_PLAN_FLEET_DIRTY_HEADS:-}"
+if [[ -n "$DIRTY_HEADS" ]] && ! [[ "$DIRTY_HEADS" =~ ^[1-9][0-9]*:([0-9a-f]{40})?(,[1-9][0-9]*:([0-9a-f]{40})?)*$ ]]; then
+    echo "ERROR: POST_PLAN_FLEET_DIRTY_HEADS needs a comma list of N:SHA, got: '$DIRTY_HEADS'" >&2; exit 2
+fi
+
 # POST_PLAN_FLEET_WTL: when set to a non-empty path, read the listing from that file (test
 # seam); when unset or empty, shell to git worktree list. The :- form ensures an
 # empty value falls back to git rather than pointing at an empty listing that would
@@ -748,12 +765,59 @@ fire_pr() {
         printf 'CF_WT=%q\n' "$_cf_wt"
         printf 'PPN_TIMEOUT_SECS=%q\n' "$PPN_TIMEOUT_SECS"
         printf 'HR_FIX_TIMEOUT_SECS=%q\n' "$HR_FIX_TIMEOUT_SECS"
+        # DIRTY rescue re-check (backlog#2457): DIRTY_RECHECK=1 when pr-cycle fired this PR as
+        # a DIRTY rescue; DIRTY_HEAD is the head SHA its snapshot saw (empty when unknown).
+        _dh_on="" _dh_sha=""
+        if [[ ",$DIRTY_HEADS," == *",$PR:"* ]]; then
+            _dh_on=1; _dh_sha="${DIRTY_HEADS#*"$PR:"}"; _dh_sha="${_dh_sha%%,*}"
+            [[ ",$DIRTY_HEADS," == *",$PR:$_dh_sha,"* ]] || _dh_sha=""
+        fi
+        printf 'DIRTY_RECHECK=%q\n' "$_dh_on"
+        printf 'DIRTY_HEAD=%q\n' "$_dh_sha"
         declare -f ljob_dm_ready ljob_dm_send
         cat <<'RUNNER_EOF'
 rm -f -- "$RUNNER"
 export PATH="/usr/local/bin:/opt/homebrew/bin:$HOME/.bun/bin:$HOME/.local/bin:/Applications/cmux.app/Contents/Resources/bin:$PATH"
 cd "$ROOT" || exit 1
 RC=0
+# DIRTY rescue re-check (backlog#2457): pr-cycle picked this PR as DIRTY from a snapshot taken
+# minutes ago. Another session may have rebased and pushed since. Read the live state once more
+# and skip a rescue that would only force-push the same commits and reset review and CI.
+# Skip when the head moved or GitHub reports a known state other than DIRTY. A failed read, or
+# UNKNOWN on the snapshot head, runs the rescue as before, so a GitHub blip never stalls one.
+# post-plan-now truncates $LOG, so the note for a run that goes ahead is appended after it.
+_dr_note=""
+if [ -n "$DIRTY_RECHECK" ] && [ -z "$HOLDREPEAT_FIX_ARG" ]; then
+    _dr_rc=0
+    _dr_row=$(timeout 60 "$GH_BIN" pr view "$PR" --json mergeStateStatus,headRefOid \
+        --jq '[.mergeStateStatus, .headRefOid] | @tsv' 2>/dev/null) || _dr_rc=$?
+    _dr_mss="" _dr_oid=""
+    [ "$_dr_rc" = 0 ] && IFS=$'\t' read -r _dr_mss _dr_oid <<< "$_dr_row"
+    _dr_why=""
+    if [ "$_dr_rc" != 0 ] || [ -z "$_dr_oid" ]; then
+        _dr_note="post-plan-fleet: dirty-recheck: re-read failed (rc=$_dr_rc); ran the rescue as before"
+    elif [ -n "$DIRTY_HEAD" ] && [ "$_dr_oid" != "$DIRTY_HEAD" ]; then
+        _dr_why="head-moved"
+    else
+        case "$_dr_mss" in
+            DIRTY|UNKNOWN|"") ;;
+            *) _dr_why="not-dirty:$_dr_mss" ;;
+        esac
+        _dr_note="post-plan-fleet: dirty-recheck: live state ${_dr_mss:-empty} on head $_dr_oid; ran the rescue"
+    fi
+    if [ -n "$_dr_why" ]; then
+        {   echo "post-plan-fleet: dirty-recheck: skipped PR #$PR ($_dr_why; snapshot head ${DIRTY_HEAD:-unknown}, live head $_dr_oid, live state ${_dr_mss:-empty})"
+            echo "RESULT: post-plan SKIPPED — DIRTY snapshot is stale ($_dr_why); nothing was changed"
+            echo "post-plan-fleet: outcome=stale"
+            echo "post-plan-fleet: reason=$_dr_why"
+        } > "$LOG"
+        # Keep the skip record like any other run's log (the next run on this PR overwrites $LOG).
+        if mkdir -p "$CF_STATE_DIR/fleet-logs" 2>/dev/null; then
+            cp -- "$LOG" "$CF_STATE_DIR/fleet-logs/${PR}-$(date +%Y%m%dT%H%M%S)-$$.log" 2>/dev/null || true
+        fi
+        exit 0
+    fi
+fi
 # notify() sends the owner one DM when this runner ends, after any conflict or holdrepeat
 # autofix. So every post-plan-now run below, including a holdrepeat re-fire, skips its own
 # early failure DM (bin/post-plan-fail-dm), which would fire before the autofix starts.
@@ -768,6 +832,7 @@ else
     : > "$LOG"
 fi
 [ "$RC" = 124 ] && echo "post-plan-now: TIMED OUT after 90m (rc=124)" >> "$LOG"
+[ -z "$_dr_note" ] || echo "$_dr_note" >> "$LOG"
 # Holdrepeat autofix: one bounded fix session for a MISSING / UNREALISED repeat hold.
 # Runs while the label is still live (slot held); the submit wrapper ends this job.
 # HR_FIX_TIMEOUT_SECS is HR_TIMEOUT_SECS (1500) + one full post-plan re-fire + 300 s margin.

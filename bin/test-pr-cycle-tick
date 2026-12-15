@@ -218,6 +218,7 @@ cat > "$SCRATCH/pr-cycle-stub" <<PC_EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$SCRATCH/pr-cycle.log"
 printf '%s\n' "\${PR_CYCLE_SKIP_NOTES-UNSET}" > "$SCRATCH/pr-cycle-skip-notes-env"
+printf '%s\n' "\${PR_CYCLE_DIRTY_HEADS-UNSET}" > "$SCRATCH/pr-cycle-dirty-heads-env"
 if [[ -n "\${PR_CYCLE_SKIP_NOTES:-}" && -f "\$PR_CYCLE_SKIP_NOTES" ]]; then
     cp "\$PR_CYCLE_SKIP_NOTES" "$SCRATCH/pr-cycle-skip-notes-copy"
 fi
@@ -517,15 +518,15 @@ no_file() { [[ ! -e "$1" ]]; }
 # other call (a timeline read, a label DELETE) is not accepted.
 gh_sweep_only() {
     [[ ! -e "$SCRATCH/gh.log" ]] && return 0
-    ! grep -vE '^(pr list .*isDraft,(labels|baseRefName,labels)|api repos/[^ ]*/commits/[^ ]+/check-runs\?per_page=100)$' \
-        "$SCRATCH/gh.log" | grep -q .
+    ! grep -q . < <(grep -vE '^(pr list .*isDraft,(labels|baseRefName,labels)|api repos/[^ ]*/commits/[^ ]+/check-runs\?per_page=100)$' \
+        "$SCRATCH/gh.log")
 }
 # Stricter: gh was never called, or only for the stale-label sweep's `pr list ... isDraft,labels`.
 # For the early-exit cases (usage pause, live worker), which must stop before the rescue path's
 # `isDraft,baseRefName,labels` list and `check-runs` read.
 gh_stale_label_only() {
     [[ ! -e "$SCRATCH/gh.log" ]] && return 0
-    ! grep -vE '^pr list .*isDraft,labels$' "$SCRATCH/gh.log" | grep -q .
+    ! grep -q . < <(grep -vE '^pr list .*isDraft,labels$' "$SCRATCH/gh.log")
 }
 attempt() { cat "$STATE_DIR/attempts/$1" 2>/dev/null; }
 pending_count() { find "$STATE_DIR/pending" -type f 2>/dev/null | wc -l | tr -d ' '; }
@@ -912,7 +913,7 @@ if should_run "gh-sweep-widened"; then
 reset; begin_case
 set_prs "$RED101"; set_checks aaa1111 red
 run_tick
-grep -E -- '^pr list ' "$SCRATCH/gh.log" | grep -qE -- 'isDraft,baseRefName,labels$' \
+grep -qE -- 'isDraft,baseRefName,labels$' < <(grep -E -- '^pr list ' "$SCRATCH/gh.log") \
     || fail "gh-sweep-widened: no baseRefName read in gh.log"
 grep -qE -- '^api repos/.*/commits/aaa1111/check-runs\?per_page=100$' "$SCRATCH/gh.log" \
     || fail "gh-sweep-widened: no check-runs call in gh.log"
@@ -935,6 +936,22 @@ cp "$SCRATCH/gh.log.strict" "$SCRATCH/gh.log"
 grep -E -- '^api repos/.*/check-runs\?per_page=100$' "$SCRATCH/gh.log.full" >> "$SCRATCH/gh.log"
 gh_stale_label_only && fail "gh-sweep-widened: strict helper accepted a check-runs call"
 end_case gh-sweep-widened
+fi
+
+# backlog#2457: each DIRTY launch hands pr-cycle the head this tick saw, so the fleet runner can
+# skip a rescue whose head moved or whose conflict cleared before it starts. A red-CI launch
+# is no DIRTY rescue and gets no entry; a short (non-40-hex) SHA is passed as unknown.
+if should_run "dirty-heads-env"; then
+reset; begin_case
+_dhe_sha="$(printf 'd%.0s' {1..40})"
+set_prs "101|branch-one|$_dhe_sha|DIRTY|false" '102|branch-two|bbb2222|DIRTY|false' '103|branch-three|ccc3333|BLOCKED|false'
+set_checks ccc3333 red
+run_tick
+[[ "$(cat "$SCRATCH/pr-cycle-dirty-heads-env" 2>/dev/null)" == "101:$_dhe_sha,102:" ]] \
+    || fail "dirty-heads-env: PR_CYCLE_DIRTY_HEADS was '$(cat "$SCRATCH/pr-cycle-dirty-heads-env" 2>/dev/null)'"
+grep -qF -- '--only 101,102,103' "$SCRATCH/pr-cycle.log" 2>/dev/null \
+    || fail "dirty-heads-env: pr-cycle argv was '$(cat "$SCRATCH/pr-cycle.log" 2>/dev/null)'"
+end_case dirty-heads-env
 fi
 
 if should_run "dirty-qualifies"; then
@@ -1235,6 +1252,22 @@ no_file "$STATE_DIR/strikes/101" || fail "paused-no-burn: a paused run was struc
 out_has 'paused by usage gate, retry later' || fail "paused-no-burn: no paused log line: $OUT"
 [[ "$(launch_count)" == "2" ]] || fail "paused-no-burn: want a retry on tick 2, got $(launch_count) launches"
 end_case paused-no-burn
+fi
+
+# backlog#2457: the fleet runner skipped a DIRTY rescue because its snapshot went stale. Nothing
+# ran, so no attempt and no strike; a later tick may launch the PR again.
+if should_run "stale-dirty-no-burn"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\tstale\tnot-dirty:CLEAN"
+run_tick
+run_tick
+[[ "$(attempt 101)" == "" ]] || fail "stale-dirty-no-burn: a skipped rescue was charged an attempt"
+no_file "$STATE_DIR/strikes/101" || fail "stale-dirty-no-burn: a skipped rescue was struck"
+out_has 'rescue skipped at launch, DIRTY snapshot stale (not-dirty:CLEAN)' \
+    || fail "stale-dirty-no-burn: no stale log line: $OUT"
+[[ "$(launch_count)" == "2" ]] || fail "stale-dirty-no-burn: want a retry on tick 2, got $(launch_count) launches"
+end_case stale-dirty-no-burn
 fi
 
 # A rebase-only run merged master and stays held for a human: log it, charge nothing.
@@ -1635,8 +1668,8 @@ one_delete_41 || fail "S-a: label log is '$(label_log)', want one DELETE 41 post
 out_has "stale-label: removed post-plan-running from #41 (age=240m launchd=none argv=none claude-cwd=none out-dir=idle>=180m draft=false)" \
     || fail "S-a: no removal line: $OUT"
 out_has "usage zone cooldown" || fail "S-a: guard (b) output missing after the sweep: $OUT"
-grep -E -- 'pr list' "$SCRATCH/gh.log" | grep -qF -- '--state open' || fail "S-a: sweep read was not --state open"
-grep -E -- 'pr list' "$SCRATCH/gh.log" | grep -qF -- 'labels' || fail "S-a: sweep read did not ask for labels"
+grep -qF -- '--state open' < <(grep -E -- 'pr list' "$SCRATCH/gh.log") || fail "S-a: sweep read was not --state open"
+grep -qF -- 'labels' < <(grep -E -- 'pr list' "$SCRATCH/gh.log") || fail "S-a: sweep read did not ask for labels"
 grep -qF 'issues/41/timeline' "$SCRATCH/gh.log" || fail "S-a: no timeline call for #41"
 grep -qF 'issues/42/timeline' "$SCRATCH/gh.log" && fail "S-a: timeline call for the unlabeled #42"
 grep -qF ' 42 ' "$SCRATCH/gh-label.log" 2>/dev/null && fail "S-a: DELETE issued for the unlabeled #42"

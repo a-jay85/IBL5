@@ -416,6 +416,7 @@ rc3_sandbox() {
     CAP_REFUND_FILE="$QUEUE_DIR/$PLAN_NAME.cap-refunds"; echo 1 > "$CAP_REFUND_FILE"
     PLAN_DEFECT_FILE="$QUEUE_DIR/$PLAN_NAME.plan-defect"
     ENV_REPORT_FILE="$QUEUE_DIR/$PLAN_NAME.env-reports"   # ADR-0347 counter; the loop bottom rm -f reads it under set -u
+    PREFIRE_REFUND_FILE="$QUEUE_DIR/$PLAN_NAME.prefire-refunds"
     MIN_VIABLE_SECS=60; STALL_KILL_SECS=1800
     printf '{"worktree": "%s"}\n' "$SB/worktree" > "$HANDOFF_FILE"
     STUB_RECORD="$SB/stub-record"; : > "$STUB_RECORD"
@@ -576,6 +577,8 @@ rm -rf "$SB"
 rc3_sandbox 3 yes
 # shellcheck disable=SC2034  # PP_TERMINAL read by the eval'd PP_BREAKER_ONLY span
 PP_TERMINAL=0   # pre-fix code has no arm, so nothing sets it
+# shellcheck disable=SC2034  # read by the eval'd breaker span; set above it in the runner
+PP_PREFIRE_DEFERRED=0
 run_span "$PP_BREAKER_ONLY"
 assert_eq "$(yn test -L "$NIGHTLY_DIR/skipped/$PLAN_NAME")" "no" "row 12-neg: without arm, plan NOT in skipped/"
 assert_eq "$(yn test -L "$QUEUE_DIR/010-$PLAN_NAME")" "yes" "row 12-neg: without arm, plan stays in queue/"

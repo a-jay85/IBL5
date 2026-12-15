@@ -1654,7 +1654,7 @@ test_xm_undecided_is_not_a_pass() {
     new_case
     xm_plan 'grep -qx a ibl5/tracked.txt || pem_no_such_cmd_xyz'
     run_gate --plan "$PLAN" --stage exec-mutations
-    want_rc 1
+    want_rc 5
     want_out "UNDECIDED row 1"
     [ -z "$(xm_passes)" ] || note "an exec-mutations pass record exists"
 }
@@ -1858,7 +1858,7 @@ test_xm_fire_point_undecided_still_fails() {
     xm_argv_stub UNDECIDED 1
     xm_plan 'true'
     OUT=$(cd "$R" && PREFIRE_EXEC_MUTATIONS_LIB="$D/stubs/xmlib" "$GATE" --base master --plan "$PLAN" --stage exec-mutations --fire-point 2>&1); RC=$?
-    want_rc 1
+    want_rc 5
     want_out "UNDECIDED row 1"
     [ -z "$(xm_passes)" ] || note "an exec-mutations pass record exists"
 }
@@ -3374,6 +3374,207 @@ case_harness_loop_stacked_base_runs() {
 }
 
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Could-not-run matrix rows (exit 5) and mid-run DB / Docker loss (exit 3)
+# ---------------------------------------------------------------------------
+case_matrix_row_127_could_not_run() {
+    new_case
+    write_plan "$(row 1 'exit 127')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 5
+    want_out 'COULD-NOT-RUN matrix row exited 127'
+}
+
+case_matrix_row_126_could_not_run() {
+    new_case
+    printf '#!/bin/sh\n' > "$R/notexec"
+    write_plan "$(row 1 './notexec')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 5
+    want_out 'COULD-NOT-RUN matrix row exited 126'
+}
+
+case_matrix_row_124_could_not_run() {
+    new_case
+    write_plan "$(row 1 'exit 124')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 5
+    want_out 'COULD-NOT-RUN matrix row exited 124'
+}
+
+case_matrix_row_exit1_stays_1() {
+    new_case
+    write_plan "$(row 1 'exit 1')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 1
+    refute_out 'COULD-NOT-RUN'
+}
+
+case_matrix_pipeline_masked_127_stays_1() {
+    new_case
+    # The pipe hides the 127 and `false` makes the row red. With pipefail the 127 would
+    # surface and the row would exit 5.
+    write_plan "$(row 1 'no-such-cmd-pv \| cat && false')"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 1
+    want_out 'matrix row 1 exited 1'
+    refute_out 'COULD-NOT-RUN'
+}
+
+# The probe passes for the pre-probe, then fails once the row has gone red.
+case_matrix_db_down_mid_run() {
+    new_case
+    printf '#!/usr/bin/env bash\necho run >> "%s/probe_calls"\n[ "$(wc -l < "%s/probe_calls")" -le 1 ]\n' "$D" "$D" > "$D/stubs/probe-once"
+    chmod +x "$D/stubs/probe-once"
+    export PREFIRE_DB_PROBE_CMD="$D/stubs/probe-once"
+    write_plan "$(row 1 "exit 1 # bin/db-query 'SELECT 1'")"
+    run_gate --plan "$PLAN" --stage matrix
+    want_rc 3
+    want_out 'DB unreachable after the row went red'
+}
+
+# A parse-only row that names a DB script and has a real syntax error is a plain red row,
+# even with the DB down: the row never needed the DB.
+case_matrix_parse_only_red_with_db_down_stays_1() {
+    new_case
+    mkdir -p "$R/bin"
+    printf 'if true\n' > "$R/bin/db-test-up"
+    write_plan "$(row 1 'bash -n bin/db-test-up')"
+    export STUB_PROBE_RC=3
+    run_gate --plan "$PLAN" --stage matrix
+    unset STUB_PROBE_RC
+    want_rc 1
+    want_out 'FAIL matrix row 1'
+    refute_out 'DB unreachable'
+    want_cnt probe 0
+}
+
+case_matrix_docker_down_mid_run() {
+    new_case
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$D/stubs/docker-down"
+    chmod +x "$D/stubs/docker-down"
+    export PREFIRE_DOCKER_PROBE_CMD="$D/stubs/docker-down"
+    write_plan "$(row 1 'exit 1 # docker compose ps')"
+    run_gate --plan "$PLAN" --stage matrix
+    unset PREFIRE_DOCKER_PROBE_CMD
+    want_rc 3
+    want_out 'Docker unreachable after the row went red'
+}
+
+case_matrix_docker_near_miss() {
+    new_case
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$D/stubs/docker-down"
+    chmod +x "$D/stubs/docker-down"
+    export PREFIRE_DOCKER_PROBE_CMD="$D/stubs/docker-down"
+    write_plan "$(row 1 'exit 1 # dockerized build')"
+    run_gate --plan "$PLAN" --stage matrix
+    unset PREFIRE_DOCKER_PROBE_CMD
+    want_rc 1
+    refute_out 'Docker unreachable'
+}
+
+# ---------------------------------------------------------------------------
+# Could-not-run mutation runs and the stage loop after a 5
+# ---------------------------------------------------------------------------
+case_mutations_undecided_could_not_run() {
+    new_case
+    xm_plan 'grep -qx a ibl5/tracked.txt || pem_no_such_cmd_xyz'
+    run_gate --plan "$PLAN" --stage exec-mutations
+    want_rc 5
+    want_out 'UNDECIDED row 1'
+    want_out 'COULD-NOT-RUN'
+    [ -z "$(xm_passes)" ] || note "an exec-mutations pass record exists"
+}
+
+# run_gate_cnr <alternation>: run a copy of the gate whose could-not-run regex reads
+# `exited <alternation> before mutation`, so a case can prove the live alternation matters.
+run_gate_cnr() {
+    local m="$D/mutant/bin/lib"
+    mkdir -p "$D/mutant/bin"
+    [ -d "$m" ] || cp -R "$REPO/bin/lib" "$m"
+    sed "s/exited (126|127) before mutation/exited $1 before mutation/" "$GATE" > "$m/prefire-verify"
+    chmod +x "$m/prefire-verify"
+    ! cmp -s "$GATE" "$m/prefire-verify" || note "the cnr mutant changed nothing"
+    OUT=$(cd "$R" && "$m/prefire-verify" --base master --plan "$PLAN" --stage exec-mutations 2>&1); RC=$?
+}
+case_mutations_baseline_127_could_not_run() {
+    new_case
+    xm_plan 'pem_no_such_cmd_xyz'
+    run_gate --plan "$PLAN" --stage exec-mutations
+    want_rc 5
+    want_out 'exited 127 before mutation'
+    # Control: a regex narrowed to `(126)` no longer sees the 127 row.
+    run_gate_cnr '(126)'
+    want_rc 1
+}
+
+case_mutations_baseline_rc1_stays_1() {
+    new_case
+    xm_plan 'false'
+    run_gate --plan "$PLAN" --stage exec-mutations
+    want_rc 1
+    want_out 'BASELINE-FAILED row 1'
+    refute_out 'COULD-NOT-RUN'
+    # Control: a regex widened to `(1|126|127)` would wrongly call this row could-not-run.
+    run_gate_cnr '(1|126|127)'
+    want_rc 5
+}
+
+case_mutations_mixed_held_stays_1() {
+    new_case
+    printf '#!/usr/bin/env bash\ncase "$1" in\n    run) echo "UNDECIDED row 1 — stub"; echo "HELD row 2 — stub"; exit 1 ;;\n    pending) exit 1 ;;\n    *) exec "%s/bin/lib/plan-exec-mutations" "$@" ;;\nesac\n' "$REPO" > "$D/stubs/xmlib"
+    chmod +x "$D/stubs/xmlib"
+    xm_plan 'true'
+    OUT=$(cd "$R" && PREFIRE_EXEC_MUTATIONS_LIB="$D/stubs/xmlib" "$GATE" --base master --plan "$PLAN" --stage exec-mutations 2>&1); RC=$?
+    want_rc 1
+    want_out 'HELD row 2'
+    refute_out 'COULD-NOT-RUN'
+}
+
+case_stage_loop_5_then_red_phpunit() {
+    new_case
+    write_plan "$(row 1 'exit 127')"
+    export STUB_PHPUNIT_RC=1
+    run_gate --plan "$PLAN"
+    want_rc 1
+    want_out 'FAIL phpunit'
+    want_cnt phpunit 1
+}
+
+# Row 1 cannot run; row 2 is the mutation row, so only local-mutations runs its check
+# (the matrix stops at its first red row).
+case_stage_loop_5_runs_later_stages() {
+    pytest_case
+    printf 'def evaluate(): return 1\n' > "$R/tools/postplan-harness/harness/armable.py"
+    local chk="bash -c 'echo run >> \"\$CNT/xm\"; grep -qx a ibl5/tracked.txt'"
+    write_plan "$(row 1 "echo x >> $D/rowcnt; exit 127")" "$(row 2 "$chk")"
+    {
+        printf '\n## Executable Mutations\n\n'
+        printf '%smutation\nrow: 2\nfile: ibl5/tracked.txt\ncheck: %s\n' '```' "$chk"
+        printf 'match: a\nreplace: b\n%s\n' '```'
+    } >> "$PLAN"
+    run_gate --plan "$PLAN"
+    want_rc 5
+    want_out 'COULD-NOT-RUN stage(s): matrix'
+    want_cnt phpunit 1
+    want_cnt pytest 1
+    [ "$(cnt xm)" -ge 1 ] || note "the local-mutations check never ran"
+    [ -z "$(pass_files '\.matrix\..*\.pass$')" ] || note "a matrix pass record exists"
+    run_gate --plan "$PLAN"
+    want_rc 5
+    [ "$(wc -l < "$D/rowcnt" | tr -d ' ')" = 2 ] || note "the matrix row did not rerun"
+}
+
+case_stage_loop_5_then_env_3() {
+    new_case
+    write_plan "$(row 1 'exit 127')"
+    unset PREFIRE_PHPUNIT_CMD
+    rm "$R/ibl5/vendor/bin/phpunit"
+    run_gate --plan "$PLAN"
+    want_rc 3
+    want_out 'phpunit prerequisite missing'
+}
+
 ALL_CASES="
 test_matrix_row_failure_refuses_and_names_row
 test_unrun_row_refuses_without_gate_record
@@ -3599,6 +3800,22 @@ case_harness_loop_no_match_runs
 case_harness_loop_extra_body_runs
 case_harness_loop_db_glob_skips_probe
 case_harness_loop_stacked_base_runs
+case_matrix_row_127_could_not_run
+case_matrix_row_126_could_not_run
+case_matrix_row_124_could_not_run
+case_matrix_row_exit1_stays_1
+case_matrix_pipeline_masked_127_stays_1
+case_matrix_db_down_mid_run
+case_matrix_parse_only_red_with_db_down_stays_1
+case_matrix_docker_down_mid_run
+case_matrix_docker_near_miss
+case_mutations_undecided_could_not_run
+case_mutations_baseline_127_could_not_run
+case_mutations_baseline_rc1_stays_1
+case_mutations_mixed_held_stays_1
+case_stage_loop_5_then_red_phpunit
+case_stage_loop_5_runs_later_stages
+case_stage_loop_5_then_env_3
 "
 
 if [ $# -gt 0 ]; then CASES="$*"; else CASES="$ALL_CASES"; fi

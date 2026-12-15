@@ -558,7 +558,7 @@ else
 fi
 
 # e3: disposition is guarded by plan_still_queued (was [ -e "$NEXT_PLAN" ])
-if grep -qE '^[[:space:]]*if plan_still_queued; then' "$RUNNER"; then
+if grep -qE '^[[:space:]]*if \[ "\$PP_PREFIRE_DEFERRED" -eq 0 \] && plan_still_queued; then' "$RUNNER"; then
     echo "ok: e3-next-plan-guard"
 else
     echo "FAIL: e3-next-plan-guard — missing plan_still_queued gate"
@@ -592,7 +592,7 @@ else
 fi
 
 # e6: call site uses REMAINING_SECS as the budget argument
-if grep -cF 'postplan_cap_timeout "$PP_STATUS" "$PP_DUR" "$REMAINING_SECS"' "$RUNNER" | grep -qx 1; then
+if [ "$(grep -cF 'postplan_cap_timeout "$PP_STATUS" "$PP_DUR" "$REMAINING_SECS"' "$RUNNER")" = 1 ]; then
     echo "ok: e6-call-site-uses-remaining-secs"
 else
     echo "FAIL: e6-call-site-uses-remaining-secs — count=$(grep -cF 'postplan_cap_timeout "$PP_STATUS" "$PP_DUR" "$REMAINING_SECS"' "$RUNNER")"
@@ -600,7 +600,7 @@ else
 fi
 
 # e7: call site does NOT use MAX_PP_SECS as the budget argument
-if grep -cF 'postplan_cap_timeout "$PP_STATUS" "$PP_DUR" "$MAX_PP_SECS"' "$RUNNER" | grep -qx 0; then
+if [ "$(grep -cF 'postplan_cap_timeout "$PP_STATUS" "$PP_DUR" "$MAX_PP_SECS"' "$RUNNER")" = 0 ]; then
     echo "ok: e7-call-site-not-max-pp-secs"
 else
     echo "FAIL: e7-call-site-not-max-pp-secs — static cap re-used as budget"
@@ -646,7 +646,7 @@ else
 fi
 
 # e11: the call site reads the slim review done marker through postplan_review_marker (group v tests it)
-if grep -cF 'PP_REVIEW_MARKER=$(postplan_review_marker "$PP_PR_NUM")' "$RUNNER" | grep -qx 1; then
+if [ "$(grep -cF 'PP_REVIEW_MARKER=$(postplan_review_marker "$PP_PR_NUM")' "$RUNNER")" = 1 ]; then
     echo "ok: e11-review-probe-uses-helper"
 else
     echo "FAIL: e11-review-probe-uses-helper — call site does not use postplan_review_marker"

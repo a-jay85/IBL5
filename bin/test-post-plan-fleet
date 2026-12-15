@@ -3999,6 +3999,12 @@ _pf_run 10 "echo 'prefire-verify: FAIL DB unreachable; matrix row 2 needs it' >&
 echo 'post-plan-now: pre-fire verification could not run (environment); fix it and re-run.' >&2"
 [[ "$(_outcome_of)" == failed ]] || fail "fleet-outcome-prefire: rc 10 gave '$(_outcome_of)'"
 [[ "$(_reason_of)" == prefire-env:DB ]] || fail "fleet-outcome-prefire: rc 10 reason '$(_reason_of)'"
+# rc 10 with the marker line: a check could not run, which is not the environment being down.
+_pf_run 10 "echo 'prefire-verify: FAIL matrix row 3 exited 127: no-such-cmd' >&2
+echo 'post-plan-now: PREFIRE-COULD-NOT-RUN: a pre-fire check could not run (prefire-verify exit 5)' >&2"
+[[ "$(_outcome_of)" == failed ]] || fail "fleet-outcome-prefire: marked rc 10 gave '$(_outcome_of)'"
+[[ "$(_reason_of)" == prefire-could-not-run:matrix ]] \
+    || fail "fleet-outcome-prefire: marked rc 10 reason '$(_reason_of)'"
 # Negative control: any other no-result exit keeps the old word.
 _pf_run 6 "echo 'post-plan-now: another post-plan run holds the worktree lock' >&2"
 [[ "$(_reason_of)" == no-result ]] || fail "fleet-outcome-prefire: rc 6 reason '$(_reason_of)'"

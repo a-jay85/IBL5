@@ -25,9 +25,8 @@ from test_runner_replay import (CANNED, _LiveShapedGit, _actions, _audit, _red_f
 def _install_stubs(monkeypatch, fx):
     """Make a live-shaped replay able to arm.
 
-    The live-shaped run reads the post-pr meta-checks rc from a subprocess, and reads
-    condition (22)'s outcome verdict from the PR's comments through gh. Those are the
-    two stubs (the verdict reads Works); every other condition stays real.
+    The live-shaped run reads the post-pr meta-checks rc from a subprocess. That is the
+    one stub; every other condition stays real.
     The first post-pr call returns fixture `meta_checks_post_rc` (Phase 6.5); a later one
     returns `meta_checks_post_rc_after_fix`, 2 (UNKNOWN) when the key is absent.
     """

@@ -546,8 +546,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 res.terminal = TerminalState.REBASED_HELD
                 return _finish(res, out_dir)
             return _thread_rescue(res, git, gh, llm, tr_pr, worktree, log, out_dir, slug=slug,
-                                  live=live, state_dir=state_dir, plan=plan,
-                                  master_sha=_master_sha(worktree))
+                                  live=live, state_dir=state_dir, plan=plan)
 
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, cls, plan, log,
@@ -5312,37 +5311,10 @@ def _thread_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode,
         return _no(f"gate error {e!r}")
 
 
-def _outcome_runner_step(llm, gh, git, res, plan, *, pr, head, body, worktree, master_sha,
-                         out_dir, live, state_dir, log) -> None:
-    """The one outcome-bot call site: the arm path and the thread rescue both rerun it here."""
-    outcome_run.runner_step(
-        llm=llm, gh=gh, pr=pr, head=head, body=body,
-        plan_found=plan.found, branch=res.slug,
-        files=git.conformance_files(), worktree=worktree,
-        show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
-        state_dir=_state_dir(out_dir, live, state_dir), log=log)
-
-
-def _thread_rescue_outcome(git, gh, llm, log, res, *, worktree, pr, plan, master_sha,
-                           out_dir, live, state_dir) -> bool:
-    """Rerun the outcome bot on the pushed head. A raise is logged; the PR stays unarmed."""
-    if not (live and pr and worktree and os.path.isdir(worktree)):
-        return False
-    try:
-        _outcome_runner_step(llm, gh, git, res, plan if plan is not None else PlanInfo(),
-                             pr=pr, head=git.head(), body=gh.pr_body() or "",
-                             worktree=worktree, master_sha=master_sha, out_dir=out_dir,
-                             live=live, state_dir=state_dir, log=log)
-    except Exception as exc:  # noqa: BLE001 - the PR is already disarmed
-        log(f"thread rescue: outcome bot FAILED ({type(exc).__name__}: {exc})")
-        return False
-    return True
-
-
 def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live, state_dir,
-                   plan, master_sha):
+                   plan):
     """Run Phase 4.5 alone on an armed PR. Important declines stay open. A push disarms
-    first, then reruns the outcome bot and the slim seat and starts /pr-review. Never arms.
+    first, then reruns the slim seat and starts /pr-review. Never arms.
     It does not rebase up front, but a push the pre-push hook denies for a stale base
     rebases onto origin/master and pushes again (_push_with_lease_retry). Every branch
     ends REBASED_HELD with its name in res.thread_rescue["outcome"]."""
@@ -5405,10 +5377,6 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
             return end("held-for-owner")
         return end("fix-skipped" if tally.get("skipped") else "nothing-pushed")
     info["pushed_head"] = _pushed_head(git, worktree, git.head())
-    outcome_ran = _thread_rescue_outcome(
-        git, gh, llm, log, res, worktree=worktree, pr=pr, plan=plan, master_sha=master_sha,
-        out_dir=out_dir, live=live, state_dir=state_dir)
-    log(f"thread rescue: outcome bot ran={bool(outcome_ran)}")
     commits = _first_parent_commits(worktree or ".", head0, git.head(), master=_merge_target(git))
     fix_review = _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log)
     slim_held = bool(fix_review["degraded"] or fix_review["important"])
@@ -5798,7 +5766,7 @@ def main() -> int:
     ap.add_argument("--thread-rescue", action="store_true",
                     help="thread rescue (live only): run Phase 4.5 thread ingestion alone on an "
                          "armed PR, hold important declines open, disarm before any push, rerun "
-                         "the outcome bot and the slim seat on a pushed fix and start "
+                         "the slim seat on a pushed fix and start "
                          "/pr-review; never arms")
     ap.add_argument("--review-done-settle", type=int, metavar="PR",
                     help="the /pr-review runner tail: write the fallback review-done "

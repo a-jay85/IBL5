@@ -219,8 +219,7 @@ def test_condition_set_is_skill_numbered():
     local meta-check gate. (17) holds when the gate backtest flagged clean PRs or could
     not run. (18) holds unless the body's Merge danger line is well-formed and two-way.
     (19) holds unless every executable mutation tripped and the tree verified clean.
-    (22) holds a behavior diff without a Works outcome verdict (ADR-0336).
-    Conditions 2, 9, 12, 20 and 21 are retired."""
+    Conditions 2, 9, 12, 20, 21 and 22 are retired."""
     nums = sorted(c.number for c in evaluate(inputs()).conditions)
     assert nums == [n for n in range(1, 22) if n not in (2, 9, 12, 20, 21)]   # retired, not renumbered
 

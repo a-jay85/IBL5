@@ -92,7 +92,7 @@ class Gh(RecordingGh):
 @pytest.fixture
 def stubs(monkeypatch):
     """Fake every call that would leave the process. `review` is the slim seat's answer."""
-    seen = types.SimpleNamespace(outcome=[], popen=[], reviews=[],
+    seen = types.SimpleNamespace(popen=[], reviews=[],
                                  review={"files": [], "important": 0, "degraded": False,
                                          "skipped": None, "findings": []})
 
@@ -118,8 +118,6 @@ def stubs(monkeypatch):
     monkeypatch.setattr(runner, "_rescue_interdiff_review", review)
     monkeypatch.setattr(runner, "_first_parent_commits", lambda *a, **k: ["bbbbbbb fix: x"])
     monkeypatch.setattr(runner, "_merge_target", lambda git: "origin/master")
-    monkeypatch.setattr(runner.outcome_run, "runner_step",
-                        lambda **kw: seen.outcome.append(kw))
     return seen
 
 
@@ -129,7 +127,7 @@ def _rescue(tmp_path, gh, *, answer=FIX, git=None):
     res = runner._thread_rescue(
         RunResult(terminal=TerminalState.FAILED, slug=SLUG), git or Git(), gh, llm, PR,
         str(tmp_path), lines.append, str(tmp_path), slug=SLUG, live=True,
-        state_dir=str(tmp_path / "state"), plan=None, master_sha="d" * 40)
+        state_dir=str(tmp_path / "state"), plan=None)
     return types.SimpleNamespace(res=res, lines=lines, llm=llm)
 
 
@@ -144,11 +142,6 @@ def test_thread_rescue_fix_disarms_before_push(tmp_path, stubs, monkeypatch):
     assert r.res.thread_rescue["pushed_head"] == HEAD1
     assert r.res.thread_rescue["fixed"] == 1
     assert r.res.terminal == TerminalState.REBASED_HELD
-
-
-def test_thread_rescue_reruns_outcome_on_new_head(tmp_path, stubs):
-    _rescue(tmp_path, Gh(str(tmp_path)))
-    assert [c["head"] for c in stubs.outcome] == [HEAD1]
 
 
 def test_thread_rescue_push_starts_review(tmp_path, stubs):
@@ -199,7 +192,7 @@ def test_thread_rescue_decline_held_for_owner(tmp_path, stubs):
     assert r.res.thread_rescue["outcome"] == "held-for-owner"
     assert r.res.thread_rescue["held_for_owner"] == [CID]
     assert r.res.thread_rescue["pushed_head"] is None
-    assert stubs.outcome == [] and stubs.popen == []
+    assert stubs.popen == []
 
 
 def test_thread_rescue_unconfirmed_disarm_blocks_push(tmp_path, stubs):
@@ -266,7 +259,7 @@ def test_thread_rescue_other_push_error_marks_held(tmp_path, stubs, monkeypatch,
     assert r.res.thread_rescue["pushed_head"] is None
     assert gh.armed is False
     assert any("arm: HELD" in line for line in r.lines)
-    assert stubs.popen == [] and stubs.outcome == []
+    assert stubs.popen == []
 
 
 def test_thread_rescue_no_important_threads_noop(tmp_path, stubs, monkeypatch):
@@ -301,7 +294,7 @@ def test_thread_rescue_second_query_failure_is_a_retry(tmp_path, stubs):
     r = _rescue(tmp_path, gh)
     assert r.res.thread_rescue["outcome"] == "not-eligible: thread query failed"
     assert gh.armed is True
-    assert gh.order == [] and stubs.outcome == [] and stubs.popen == []
+    assert gh.order == [] and stubs.popen == []
 
 
 def test_thread_rescue_flag_conflicts_rejected(tmp_path, monkeypatch, capsys):

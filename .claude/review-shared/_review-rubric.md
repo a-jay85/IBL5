@@ -1,11 +1,11 @@
 ---
-description: Shared review rubric and false-positive filter used by /pr-review, /security-audit, and /post-plan.
-last_verified: 2026-10-23
+description: Shared review rubric and false-positive filter used by /pr-review and /security-audit.
+last_verified: 2026-12-13
 ---
 
 # Review Rubric and False-Positive Filter (shared)
 
-Source of truth for confidence scoring. Used by `/pr-review` Step 4, `/security-audit` Step 4, and `/post-plan` Phase 4D. Do not edit without updating all three callers.
+Source of truth for confidence scoring. Used by `/pr-review` Step 4, `/security-audit` Step 4, and `bin/code-slice-review`. Do not edit without checking each caller.
 
 ## Thresholds
 
@@ -42,9 +42,7 @@ Every finding that survives gets exactly one label; the label can never lower a 
 | `Pre-existing` | score at or above the threshold AND reviewer said `pre-existing: yes` AND scorer said `"preexisting": true` AND the anchor is not a `+` line of the PR diff and not in a file the PR adds (the posting helper enforces this; an off-diff or line-0 anchor on an existing file keeps the label) | no |
 | `Nit` | code review only; reviewer said `severity: nit` AND 60 <= score < 80 | no |
 
-Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), and posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes `<!-- label: <label> -->` as the first line of every comment; Phase 6.5 conditions (2) and (11) skip `nit` and `pre-existing`.
-
-**Post-plan 4D votes instead of scoring.** `/post-plan` Phase 4D and the harness (`tools/postplan-harness/harness/review.py`) no longer request this JSON. Three code-reading verifiers vote `real` or `not-real` per finding, using the Automatic Zero and IBL5-specific false-positive sections below as rejection rules, and the posted score is derived from the tally. Post-plan never posts a `Nit`, so every kept finding holds as `Important`. Its agents and verifiers therefore apply a reportable bar (`REPORTABLE_BAR` in `review.py`). A finding must name a concrete input or state, possible today, the cited lines it runs through, and the wrong result in shipped code: a crash, a wrong shown or stored value, lost data, or an exploitable hole. An unguarded state that can happen today meets the bar: a missing row or key, a null, a collaborator that can throw, or unbounded request input. Verifiers vote `not-real` on a true claim that fails the bar. Stale line numbers in docs, test strength, naming or layering opinions, hypothetical future callers and PR-scope mismatch never meet it on their own. Agent D findings that name one of its three E2E patterns are exempt (see `tools/postplan-harness/harness/review.py`). `/pr-review` and `/security-audit` keep using the scale above.
+Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), and posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes a `<!-- label: <label> -->` line on every finding. Arming condition (11) skips `nit` and `pre-existing`.
 
 ---
 
@@ -103,5 +101,3 @@ Apply after the Automatic Zero list.
 - `tests/e2e/smoke/**/*.ts` flagged for Section 2 generic-visibility assertions — smoke tests legitimately assert "page loads" via generic selectors; Agent D should already exempt these, but if one slips through it scores 0
 - Error-path tests (`test('...invalid...'/'...too few...'/'...duplicate...')`) flagged for missing POST-effect — they intentionally verify absence of effect
 - Helpers returning null/empty arrays as legitimate sentinels (`getOptional…`, `findIf…`) flagged for "missing assertion" — sentinel returns are by design
-- Section 3 findings when `ibl5/tests/e2e/vr-manifest.ts` does not exist in the repo (Layer 3b not landed)
-- Section 1 findings when `submitFormAndAssertEffect` helper does not exist AND the test uses cross-page navigation + destination assertion (Layer 3a not landed, underlying pattern present)

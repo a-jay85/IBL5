@@ -6,7 +6,7 @@ last_verified: 2026-12-14
 
 # /ship — Commit, push, PR via /post-plan
 
-`/ship` is an **interactive-only** wrapper that hands commit/push/PR work to `/post-plan`. There is **one path**: it fires `bin/post-plan-now`, and `/post-plan` opens the PR, runs code review + security audit + verification, and decides at Phase 6.5 whether auto-merge arms or the PR waits for a human. The user's invocation text is available as `$ARGUMENTS`.
+`/ship` is an **interactive-only** wrapper that hands commit/push/PR work to `/post-plan`. There is **one path**: it fires `bin/post-plan-now`, and `/post-plan` opens the PR, runs verification and one review seat (ADR-0328), and decides whether auto-merge arms or the PR waits for a human. The user's invocation text is available as `$ARGUMENTS`.
 
 > ## Core invariant — `/ship` ONLY delegates; it NEVER arms auto-merge itself.
 >
@@ -29,14 +29,13 @@ Evaluate all three before doing any work. On any hit, refuse with the one-line r
 First, a cheap **advisory prediction** — clearly label it *"advisory only; `/post-plan` Phase 6.5 makes the real call"*. Emit a warning for each that matches:
 
 - `git diff HEAD --name-only | bash bin/lib/ui-change-classifier.sh --paths` exits 0 → Phase 6.5 condition **(8)** (`ui-review-floor`) will **HOLD**. The PR title plays no part.
-- `git diff HEAD --name-only` includes `engine/internal/sim/testdata/golden.json` → condition **(5)** holds under headless (warns interactively). An in-lane JSB parity PR with no `hold_trigger:` token outside `trace-pinned`, `golden-snapshot` and `golden-new` is exempt (`engine/docs/jsb-trace-capture.md` § JSB parity lane).
-- A plan at `~/claude-plans/<branch-slug>.md` whose **line-1** frontmatter has `auto_merge: false` → condition **(7)** will **HOLD**. An in-lane JSB parity PR with at least one `hold_trigger:` token, all of them `trace-pinned`, `golden-snapshot` or `golden-new`, is the exception and arms with no owner step.
+- `git diff HEAD --name-only` includes `engine/internal/sim/testdata/golden.json` → the Meta checks job fails until the PR body has a `Golden-change: <reason>` line (ADR-0323).
 
 Then the actions:
 
 - **Do NOT commit.** Leave the worktree **dirty** — `/post-plan` Phase 2 commits the uncommitted tree and opens the PR; committing first would change what ships (see `.claude/rules/workflow-continuity.md`).
-- Fire **`bin/post-plan-now`** (bare, **not** `--auto`): a human invoking `/ship` IS the decision to ship; `--auto` only matters inside headless, which the Step 1 precondition already rejected. `/post-plan` Phase 2 reads `.claude/skills/post-plan/_pr-body-claims.md` and applies it when authoring the PR body.
-- Report: post-plan fired (detached, launchd-supervised; the compiled post-plan harness is the default engine, with the Sonnet 5.5 `/post-plan` skill as fallback); the PR / code review / CI / auto-merge progress all land on the PR; list any predicted holds from the advisory step.
+- Fire **`bin/post-plan-now`** (bare, **not** `--auto`): a human invoking `/ship` IS the decision to ship; `--auto` only matters inside headless, which the Step 1 precondition already rejected.
+- Report: post-plan fired (detached, launchd-supervised; the compiled post-plan harness is the only engine); the PR / code review / CI / auto-merge progress all land on the PR; list any predicted holds from the advisory step.
 
 ## Decision-table recap
 

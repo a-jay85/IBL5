@@ -121,7 +121,7 @@ Every such claim carries its evidence inline, in one of two forms:
 
 If you cannot produce the evidence, drop the claim. Describe what the PR changes, and name the command a reviewer runs after merge to confirm the state: "After merge, `launchctl list | grep <label>` shows the job." A present-tense external-state claim with no evidence is a fabricated claim, and the reviewer treats it as one.
 
-A step the owner takes after merge is a ## After merge row, never prose. The harness copies the plan's rows into the body. When the skill engine writes the body itself, copy the plan's ## After merge section verbatim through <!-- after-merge:end -->, and write manual in place of any auto:mac tag whose step script is absent from the worktree. A row is [auto:mac agent-row], done by a headless Opus session, unless it needs the owner (a taste or preference call, money, an outside login, a physical action); those take [manual]. bin/check-post-merge-recipe fails a body that asks for an after-merge step and carries no row.
+A step the owner takes after merge is a ## After merge row, never prose. The harness copies the plan's rows into the body. A row is [auto:mac agent-row], done by a headless Opus session, unless it needs the owner (a taste or preference call, money, an outside login, a physical action); those take [manual]. bin/check-post-merge-recipe fails a body that asks for an after-merge step and carries no row.
 
 This rule has no mechanical check. The claims it covers are free-form prose, and the same phrases appear in design descriptions and quoted plans, so a pattern match would flag too many honest lines. The diff is the record of which files changed, so never list changed files by hand. The `<!-- merge-digest:begin -->` block at the top of the body is runner-owned: it mirrors the sticky verdict, so never edit it by hand.
 
@@ -141,7 +141,7 @@ The harness enforces both halves. The pr-copy prompt's `EDIT COUNTS:` clause car
 
 Trigger: #3694 (the body said two existing assertions were updated, the diff changed three, and check 4 held the PR).
 
-**Headless.** Applies: the pr-copy prompt clause and the body-pass strip run on every harness run, and a `/post-plan` skill run that writes the body itself follows the rule directly.
+**Headless.** Applies: the pr-copy prompt clause and the body-pass strip run on every harness run.
 
 ## Test-count claims rule
 
@@ -238,7 +238,7 @@ keyword. When one issue appears as both kinds, `closes` wins.
 Do not hand-write these lines. Write the composed body to a file, then run the snippet below
 before every `gh pr create --body-file` and every `gh pr edit --body-file`. It calls the same
 functions the post-plan harness runs (`parse_backlog_issues` and `normalize_backlog_closes`
-under `tools/postplan-harness/harness/`), so both engines emit identical lines.
+under `tools/postplan-harness/harness/`), so your lines match the harness's.
 
 <!-- backlog-closes-snippet:start -->
 ```bash

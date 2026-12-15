@@ -1,6 +1,6 @@
 ---
 description: Until 2026-11-23, Opus edits a design-resolved, machine-verifiable chunk of under 5 files inline instead of delegating it to Sonnet, and `bin/lib/opus-trial-cost.jq` measures the per-task cost.
-last_verified: 2026-10-26
+last_verified: 2026-12-13
 ---
 
 # ADR-0218: Opus inline-edit trial for chunks under 5 files
@@ -37,3 +37,7 @@ Until 2026-11-23, a chunk that meets the Sonnet-executable criteria and touches 
 - `bin/lib/opus-trial-cost.jq`
 - `bin/lib/automouse-pricer`
 - `bin/measure-delegate-cost`
+
+## Addendum: trial outcome (2026-12-13)
+
+The review ran on 2026-12-13 with `SPLIT=2026-10-27` and the command in `.claude/rules/work-triage-inline-trial.md` § Review. The after window (2026-10-27 to 2026-11-23) had n 236 and median cost 3.8653. The baseline (2026-09-24 to 2026-10-26) had n 1086 and median cost 2.4283. Both windows have n of at least 20 and the after median is above the baseline, so delegation returns as the Decision requires. `.claude/rules/work-triage.md` § Execution routing hands a design-resolved, machine-verifiable chunk to one Sonnet sub-agent by default. Opus stays inline only for an entangled or trivial chunk, at any file count. The trial label is gone. Transcripts age out after about 30 days, so the after window covers about 2026-11-13 to 2026-11-23.

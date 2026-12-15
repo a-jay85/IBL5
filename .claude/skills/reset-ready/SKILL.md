@@ -30,9 +30,9 @@ request, run every step.
 - A SQL, auth or destructive-migration item may go in. Weigh it for
   `plan-architect-xhigh` with the hint below. The tier is an Opus judgment.
 - Prefer work whose honest PR title type is `chore`, `fix`, `refactor`, `test` or
-  `docs`. A `feat:` PR waits for the user's sign-off, so it ships last. Classify the type
+  `docs`. A UI change waits for the user's sign-off, so it ships last. Classify the type
   with the GM-notice test in `.claude/rules/auto-commit.md`.
-- Never relabel a feat as chore to dodge the hold. The type follows what the diff is.
+- Never relabel a feat as chore. The type follows what the diff is.
 
 ## Step 1: Read live state
 

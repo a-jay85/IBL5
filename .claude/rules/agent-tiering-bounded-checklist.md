@@ -1,5 +1,5 @@
 ---
-description: Read-on-demand only (no auto-attach trigger). Explains why the harness arming check (tools/postplan-harness/harness/armable.py, formerly /post-plan Phase 6.5 condition (9)) may run on Sonnet rather than Opus. It is bounded hold-enumeration against a named trigger list, not open-ended diff-triage. Includes the tripwire for when to revisit. The always-loaded agent-tiering.md names this file in the Opus row, so it stays one Read away from every session.
+description: Read-on-demand only (no auto-attach trigger). Explains why the harness arming check (tools/postplan-harness/harness/armable.py, formerly /post-plan Phase 6.5 condition (9)) ran below Opus (Haiku) before it was deleted. It is bounded hold-enumeration against a named trigger list, not open-ended diff-triage. Includes the tripwire for when to revisit. The always-loaded agent-tiering.md names this file in the Opus row, so it stays one Read away from every session.
 last_verified: 2026-12-14
 paths: ".claude/rules/agent-tiering-bounded-checklist.md"
 ---
@@ -21,13 +21,7 @@ SQL / POST-form / auth-gated surfaces; destructive or FK-ordering migrations and
 column-rename sweeps; new or redesigned user-visible UI/UX; any change whose blast radius
 or reversibility you cannot bound. It is framed as enumerating holds, **never** as certifying safe, and it biases hard to HOLD on any doubt.
 
-That asymmetry is what licenses the Sonnet tier here. A checklist run below Opus fails by
-**over**-holding (the PR waits for a human — already the default) or by missing an item on a
-list it was handed. It cannot fail by silently certifying a diff safe, because it is never
-asked to. Open-ended triage has no such floor. **Phase 4D is likewise rubric-scoring** —
-findings arrive from the Phase-4 review agents and are scored against a fixed scale, then
-threshold-filtered; the "is this finding real?" judgment happened upstream, in each agent's
-own analysis of the diff.
+That asymmetry is what licensed a tier below Opus (Haiku). The harness stored the result as an advisory note (ADR-0323), and the arm step, which arms on the slim review seat (ADR-0328), never read it. So a run below Opus could only add a note that no PR waited on, or miss an item on a list it was handed. It could not certify a diff safe, because it was never asked to. Open-ended triage has no such floor.
 
 This is a **scope correction, not a capability argument**: bounded checklist enumeration was
 never the diff-triage the Opus row meant. `/pr-review` and `/security-audit` do open-ended
@@ -36,6 +30,5 @@ triage and run on Sonnet 5.5 by deliberate def/frontmatter pin (`agent-tiering.m
 
 **Tripwire to revisit:** a *measured* miss where a shipped diff was unsafe for a reason
 **not** on condition (9)'s trigger list (a listed trigger that a run simply failed to spot is
-a prompt bug and leaves the tier alone). Escalating then means adding an `opus` key to `MODEL_MAP`
-in `tools/postplan-harness/harness/adapters/llm.py`, which has none today.
+a prompt bug and leaves the tier alone). PR #4793 deleted the call, so there is no tier to raise. A response to such a miss needs either a slim review seat change or a new ADR that adds a hold to the arm step.
 

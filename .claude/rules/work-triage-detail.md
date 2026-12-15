@@ -71,7 +71,7 @@ Whatever still ships ad-hoc meets one PR-time backstop in the post-plan harness:
 
 ## Inline vs. delegated
 
-Until 2026-11-23, chunks under 5 files follow the inline-edit trial in `work-triage-inline-trial.md`.
+The inline-edit trial for chunks under 5 files ended on 2026-12-13 with delegation restored (`work-triage-inline-trial.md` § Outcome).
 
 Stay inline (Opus edits directly) only when:
 - the edits and the design are genuinely **entangled** — writing the recipe would mean making each edit-level judgment anyway, so the handoff buys nothing; or

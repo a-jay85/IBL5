@@ -1403,6 +1403,9 @@ def test_render_close_calls_breaks_closing_keyword():
         [("a", "b", "closes #12 and fixes a-jay85/IBL5-backlog#3")])
     assert "closes ref #12" in block
     assert "fixes ref a-jay85/IBL5-backlog#3" in block
+    link = "[backlog#2208](https://github.com/a-jay85/IBL5-backlog/issues/2208)"
+    linked = render_close_calls([("a", "b", f"this closes {link}")])
+    assert f"this closes ref {link}" in linked
 
 
 def test_render_close_calls_keeps_text_on_one_line():

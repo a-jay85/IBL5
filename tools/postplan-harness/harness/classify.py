@@ -770,7 +770,7 @@ _CLOSE_CALLS_BLOCK_RE = re.compile(
     + r".*?" + re.escape(CLOSE_CALLS_END), re.S)
 _CC_CLOSING_KW_RE = re.compile(
     r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b"
-    r"(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d|\s*:?\s*https?://)", re.I)
+    r"(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
 _CC_MAX_CHARS = 300
 
 

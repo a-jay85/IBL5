@@ -6,6 +6,7 @@ namespace Tests\Trading;
 
 use EventLog\EventLogger;
 use EventLog\EventLogRepository;
+use Tests\EventLog\PendingEventFactory;
 use PHPUnit\Framework\TestCase;
 use Tests\WideUnit\Mocks\MockDatabase;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
@@ -101,10 +102,10 @@ class TradingControllerSubmitOfferTest extends TestCase
 
         $repo = $this->createMock(EventLogRepository::class);
         $repo->expects($this->once())
-             ->method('updateOutcome')
+             ->method('insert')
              ->with(self::anything(), self::anything(), null);
 
-        EventLogger::arm(1, self::createStub(\mysqli::class));
+        EventLogger::arm(PendingEventFactory::make(), self::createStub(\mysqli::class));
         // setAction is NOT called — mirroring the CSRF-failure path
         EventLogger::flush($repo);
     }

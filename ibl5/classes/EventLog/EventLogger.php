@@ -5,31 +5,44 @@ declare(strict_types=1);
 namespace EventLog;
 
 /**
- * Static holder for the pending analytics row id and domain-event action.
+ * Static holder for the pending analytics event and domain-event action.
  *
  * Lifecycle per request:
- *   1. RequestEventLoggingBootstrap::boot() inserts the row and calls arm($id, $db).
+ *   1. RequestEventLoggingBootstrap::boot() builds a PendingEvent and calls
+ *      arm($event, $db). Nothing touches the database yet.
  *   2. POST handlers call setAction('trade_submitted') on success paths.
- *   3. At shutdown, PHP invokes flush() which writes updateOutcome() and resets.
+ *   3. At shutdown, PHP invokes flush(), which captures the response status,
+ *      finishes the response (litespeed_finish_request() when the SAPI has
+ *      it), then runs ONE capped INSERT and resets.
  *
- * flush() is public so it can be injected in unit tests without needing a real
- * HTTP response. The catch inside flush() is intentionally empty — see D10.
+ * Finishing the response inside flush() is safe because
+ * ErrorHandlerRegistrar registers its shutdown handler in an earlier
+ * bootstrap step. It runs before flush(), so its output still reaches the
+ * client. Shutdown functions run in registration order.
+ *
+ * A failed write logs exactly one perf-channel warning and never throws. The
+ * repository's own logger is muted so a timeout does not also post a db-channel
+ * ERROR to Discord. If the PHP process is hard-killed before shutdown, no row
+ * is written.
+ *
+ * flush() is public so it can be driven in unit tests without a real HTTP
+ * response.
  */
 final class EventLogger
 {
-    private static ?int $pendingId = null;
+    private static ?PendingEvent $pendingEvent = null;
     private static ?string $pendingAction = null;
     private static ?\mysqli $pendingDb = null;
     private static bool $registered = false;
 
     /**
-     * Arm the shutdown flush for a newly inserted row.
+     * Arm the shutdown flush for this request's event.
      * The $db is stored so flush() can build a repository without accessing $GLOBALS.
      * Registers the shutdown function only on the first call.
      */
-    public static function arm(int $id, \mysqli $db): void
+    public static function arm(PendingEvent $event, \mysqli $db): void
     {
-        self::$pendingId = $id;
+        self::$pendingEvent = $event;
         self::$pendingDb = $db;
         if (!self::$registered) {
             register_shutdown_function([self::class, 'flush']);
@@ -56,19 +69,39 @@ final class EventLogger
     }
 
     /**
-     * Write the outcome UPDATE. Called by the shutdown handler, and injectable
-     * in tests via the optional $repo parameter.
+     * Send the response, then write the event row. Called by the shutdown
+     * handler; the parameters let tests inject a repository, a response
+     * finisher, and a logger.
      *
-     * Silent: any error is swallowed (D10). State is reset in finally so a
-     * second invocation is always a no-op.
+     * Silent: any error is swallowed after one perf warning. State is reset in
+     * finally so a second invocation is always a no-op.
+     *
+     * @param callable|null $finishRequest Defaults to litespeed_finish_request() when it exists.
+     * @param (callable(): (int|bool))|null $readStatus Defaults to http_response_code().
      */
-    public static function flush(?EventLogRepository $repo = null): void
-    {
-        if (self::$pendingId === null) {
+    public static function flush(
+        ?EventLogRepository $repo = null,
+        ?callable $finishRequest = null,
+        ?\Psr\Log\LoggerInterface $logger = null,
+        ?callable $readStatus = null
+    ): void {
+        $event = self::$pendingEvent;
+        if ($event === null) {
             return;
         }
 
         try {
+            // Read the status before finishing the response.
+            $status = self::normalizeStatus(
+                $readStatus !== null ? $readStatus() : http_response_code()
+            );
+
+            $finish = $finishRequest
+                ?? (function_exists('litespeed_finish_request') ? 'litespeed_finish_request' : null);
+            if ($finish !== null) {
+                $finish();
+            }
+
             if ($repo === null) {
                 if (self::$pendingDb === null) {
                     return;
@@ -77,19 +110,20 @@ final class EventLogger
             }
 
             // The repository logs a failed query at error level before it
-            // throws, and error level posts to Discord. The catch below can't
-            // stop that, so mute the repository's logger here. A lost status
-            // code on one analytics row isn't worth an alert (D10).
+            // throws, and error level posts to Discord. Mute it; the catch
+            // below logs one perf warning instead.
             $repo->setLogger(new \Psr\Log\NullLogger());
 
-            $repo->updateOutcome(
-                self::$pendingId,
-                self::normalizeStatus(http_response_code()),
-                self::$pendingAction
-            );
-        } catch (\Throwable) {
-            // Intentionally empty — see D10. At shutdown, logging is unsafe and
-            // a throw from inside catch is unhandleable (fatal in response tail).
+            $repo->insert($event, $status, self::$pendingAction);
+        } catch (\Throwable $e) {
+            try {
+                ($logger ?? \Logging\LoggerFactory::getChannel('perf'))->warning(
+                    'Request event logging failed',
+                    ['exception' => $e->getMessage()]
+                );
+            } catch (\Throwable) {
+                // Nothing may escape at shutdown.
+            }
         } finally {
             self::reset();
         }
@@ -101,7 +135,7 @@ final class EventLogger
      */
     public static function reset(): void
     {
-        self::$pendingId = null;
+        self::$pendingEvent = null;
         self::$pendingAction = null;
         self::$pendingDb = null;
     }

@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Tests\DatabaseIntegration\EventLog;
 
 use EventLog\EventLogRepository;
+use EventLog\PendingEvent;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\DatabaseIntegration\DatabaseTestCase;
 
 #[Group('database')]
 final class EventLogRepositoryDbTest extends DatabaseTestCase
 {
+    private const REQUEST_TIME = 1_700_000_000;
+
     private EventLogRepository $repo;
 
     protected function setUp(): void
@@ -21,18 +24,25 @@ final class EventLogRepositoryDbTest extends DatabaseTestCase
 
     public function testInsertWritesFullyPopulatedRow(): void
     {
-        $id = $this->repo->insert(
-            'SENTINEL_URI',
-            'SENTINEL_ROUTE',
-            'GET',
-            'SENTINEL_USER',
-            1,
-            'SENTINEL_REFERER',
-            'SENTINEL_UA',
-            'SENTINEL_SESSION',
-            'SENTINEL_CLASS'
+        $affected = $this->repo->insert(
+            new PendingEvent(
+                'SENTINEL_URI',
+                'SENTINEL_ROUTE',
+                'GET',
+                'SENTINEL_USER',
+                1,
+                'SENTINEL_REFERER',
+                'SENTINEL_UA',
+                'SENTINEL_SESSION',
+                'SENTINEL_CLASS',
+                self::REQUEST_TIME
+            ),
+            null,
+            null
         );
 
+        self::assertSame(1, $affected);
+        $id = $this->db->insert_id;
         self::assertGreaterThan(0, $id);
 
         $stmt = $this->db->prepare(
@@ -59,18 +69,25 @@ final class EventLogRepositoryDbTest extends DatabaseTestCase
 
     public function testInsertNullableColumnsStoreSqlNull(): void
     {
-        $id = $this->repo->insert(
-            '/ibl5/index.php',
-            null,
-            'GET',
-            null,
-            null,
-            null,
-            null,
+        $affected = $this->repo->insert(
+            new PendingEvent(
+                '/ibl5/index.php',
+                null,
+                'GET',
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
             null,
             null
         );
 
+        self::assertSame(1, $affected);
+        $id = $this->db->insert_id;
         self::assertGreaterThan(0, $id);
 
         $stmt = $this->db->prepare(
@@ -98,18 +115,25 @@ final class EventLogRepositoryDbTest extends DatabaseTestCase
         $adversarialRoute = "a')--";
         $adversarialUa = "Mozilla')/**/";
 
-        $id = $this->repo->insert(
-            $adversarialUri,
-            $adversarialRoute,
-            'GET',
-            null,
-            null,
-            null,
-            $adversarialUa,
+        $affected = $this->repo->insert(
+            new PendingEvent(
+                $adversarialUri,
+                $adversarialRoute,
+                'GET',
+                null,
+                null,
+                null,
+                $adversarialUa,
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
             null,
             null
         );
 
+        self::assertSame(1, $affected);
+        $id = $this->db->insert_id;
         self::assertGreaterThan(0, $id);
 
         // Table must still exist (no injection succeeded).
@@ -131,20 +155,27 @@ final class EventLogRepositoryDbTest extends DatabaseTestCase
         self::assertSame($adversarialUa, $row['user_agent']);
     }
 
-    public function testInsertReturnsUsableRowId(): void
+    public function testInsertWritesRetrievableRow(): void
     {
-        $id = $this->repo->insert(
-            '/ibl5/check-id.php',
-            'check_id',
-            'GET',
-            'testgm',
-            1,
-            null,
-            'TestUA/1.0',
+        $affected = $this->repo->insert(
+            new PendingEvent(
+                '/ibl5/check-id.php',
+                'check_id',
+                'GET',
+                'testgm',
+                1,
+                null,
+                'TestUA/1.0',
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
             null,
             null
         );
 
+        self::assertSame(1, $affected);
+        $id = $this->db->insert_id;
         self::assertGreaterThan(0, $id);
 
         $stmt = $this->db->prepare('SELECT * FROM `ibl_events` WHERE id = ?');
@@ -159,26 +190,30 @@ final class EventLogRepositoryDbTest extends DatabaseTestCase
         self::assertSame('check_id', $row['route_name']);
     }
 
-    public function testUpdateOutcomeSetsStatusAndAction(): void
+    public function testInsertStoresStatusActionAndRequestStartAsCreatedAt(): void
     {
-        $id = $this->repo->insert(
-            '/ibl5/trade.php',
-            'trading',
-            'POST',
-            'testgm',
-            1,
-            null,
-            'TestUA/1.0',
-            null,
-            null
+        $affected = $this->repo->insert(
+            new PendingEvent(
+                '/ibl5/trade.php',
+                'trading',
+                'POST',
+                'testgm',
+                1,
+                null,
+                'TestUA/1.0',
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
+            404,
+            'trade_submitted'
         );
-        self::assertGreaterThan(0, $id);
-
-        $affected = $this->repo->updateOutcome($id, 404, 'trade_submitted');
         self::assertSame(1, $affected);
+        $id = $this->db->insert_id;
 
         $stmt = $this->db->prepare(
-            'SELECT request_uri, route_name, http_method, username, team_id, user_agent, http_status, action'
+            'SELECT request_uri, route_name, http_method, username, team_id, user_agent, http_status, action,'
+            . ' UNIX_TIMESTAMP(created_at) AS created_ts'
             . ' FROM `ibl_events` WHERE id = ?'
         );
         self::assertNotFalse($stmt);
@@ -190,7 +225,7 @@ final class EventLogRepositoryDbTest extends DatabaseTestCase
         self::assertNotNull($row);
         self::assertSame(404, $row['http_status']);
         self::assertSame('trade_submitted', $row['action']);
-        // Original columns must be untouched.
+        self::assertSame(self::REQUEST_TIME, (int) $row['created_ts']);
         self::assertSame('/ibl5/trade.php', $row['request_uri']);
         self::assertSame('trading', $row['route_name']);
         self::assertSame('POST', $row['http_method']);
@@ -199,26 +234,15 @@ final class EventLogRepositoryDbTest extends DatabaseTestCase
         self::assertSame('TestUA/1.0', $row['user_agent']);
     }
 
-    public function testUpdateOutcomeAcceptsNullsAndLeavesColumnsNull(): void
+    public function testInsertNullStatusAndActionStoreSqlNull(): void
     {
-        $id = $this->repo->insert(
-            '/ibl5/page.php',
-            'page',
-            'GET',
-            null,
-            null,
-            null,
-            null,
+        $affected = $this->repo->insert(
+            new PendingEvent('/ibl5/page.php', 'page', 'GET', null, null, null, null, null, null, self::REQUEST_TIME),
             null,
             null
         );
-        self::assertGreaterThan(0, $id);
-
-        // First set non-null values so the subsequent null update is a real change.
-        $this->repo->updateOutcome($id, 200, 'some_action');
-
-        // Now clear them — must store SQL NULL, not 0/''.
-        $this->repo->updateOutcome($id, null, null);
+        self::assertSame(1, $affected);
+        $id = $this->db->insert_id;
 
         $stmt = $this->db->prepare('SELECT http_status, action FROM `ibl_events` WHERE id = ?');
         self::assertNotFalse($stmt);
@@ -230,11 +254,5 @@ final class EventLogRepositoryDbTest extends DatabaseTestCase
         self::assertNotNull($row);
         self::assertNull($row['http_status']);
         self::assertNull($row['action']);
-    }
-
-    public function testUpdateOutcomeOnMissingRowAffectsNothing(): void
-    {
-        $affected = $this->repo->updateOutcome(PHP_INT_MAX, 200, 'x');
-        self::assertSame(0, $affected);
     }
 }

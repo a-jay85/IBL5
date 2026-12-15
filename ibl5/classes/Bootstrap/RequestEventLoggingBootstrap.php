@@ -6,8 +6,9 @@ namespace Bootstrap;
 
 use Bootstrap\Contracts\BootstrapStepInterface;
 use Bootstrap\Contracts\ContainerInterface;
+use Clock\SystemClock;
 use EventLog\EventLogger;
-use EventLog\EventLogRepository;
+use EventLog\PendingEvent;
 use EventLog\RouteNameNormalizer;
 use EventLog\SessionIdHasher;
 use EventLog\TrafficClassifier;
@@ -20,7 +21,8 @@ use Repositories\TeamIdentityRepository;
  * Registered LAST in WebApplicationFactory (after DemoModeBootstrap) so the
  * EFFECTIVE user is logged. Runs before the PageCache short-circuit in
  * modules.php, so cache-hit pageviews are still counted. Fire-and-forget:
- * any failure is swallowed and logged; the page is never broken.
+ * any failure is swallowed and logged; the page is never broken. The
+ * INSERT itself is deferred to EventLogger::flush() at shutdown.
  */
 class RequestEventLoggingBootstrap implements BootstrapStepInterface
 {
@@ -101,21 +103,24 @@ class RequestEventLoggingBootstrap implements BootstrapStepInterface
                 $op = isset($_GET['op']) && \is_string($_GET['op']) ? $_GET['op'] : null;
                 $trafficClass = TrafficClassifier::classify($username, $userAgent, $op);
 
-                // (4) Synchronous guarded INSERT, then arm the outcome flush.
-                $eventId = (new EventLogRepository($db))->insert(
-                    $requestUri,
-                    $routeName,
-                    $httpMethod,
-                    $username,
-                    $teamId,
-                    $referer,
-                    $userAgent,
-                    $sessionId,
-                    $trafficClass
+                // (4) Defer the row: EventLogger::flush() writes one capped
+                //     INSERT at shutdown, after the response is sent.
+                $requestTime = $_SERVER['REQUEST_TIME'] ?? null;
+                EventLogger::arm(
+                    new PendingEvent(
+                        $requestUri,
+                        $routeName,
+                        $httpMethod,
+                        $username,
+                        $teamId,
+                        $referer,
+                        $userAgent,
+                        $sessionId,
+                        $trafficClass,
+                        \is_int($requestTime) ? $requestTime : (new SystemClock())->now()
+                    ),
+                    $db
                 );
-                if ($eventId > 0) {
-                    EventLogger::arm($eventId, $db);
-                }
             }
         } catch (\Throwable $e) {
             // Fire-and-forget: never break the page. Log and move on.

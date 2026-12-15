@@ -563,6 +563,22 @@ def test_run_empty_snapshot_skips_even_when_fetch_would_fail(tmp_path):
     assert os.path.exists(tmp_path / "thread-ingestion.json")
 
 
+@pytest.mark.parametrize("gh_rc, strict, want", [
+    (1, True, None), (1, False, set()), (0, True, {41}), (0, False, {41})])
+def test_live_thread_ids_sees_a_failed_gh_through_the_pipe(tmp_path, monkeypatch, gh_rc,
+                                                           strict, want):
+    """Runs the real shell pipe. Mutation caught: dropping `set -o pipefail`, which lets
+    jq's exit 0 turn a failed gh call into "no open threads"."""
+    stub = tmp_path / "bin" / "gh"
+    stub.parent.mkdir()
+    body = "echo '{\"commentId\": 41}'\n" if gh_rc == 0 else ""
+    stub.write_text(f"#!/bin/bash\n{body}exit {gh_rc}\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    assert gh.pr_thread_ids(PR, strict=strict) == want
+
+
 def test_run_failed_snapshot_skips_fetch(tmp_path, monkeypatch):
     live = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
 

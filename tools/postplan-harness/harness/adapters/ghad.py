@@ -616,7 +616,9 @@ class LiveGh(RecordingGh):
         failed = None if strict else set()
         if not PRF_LIB.exists():
             return failed
-        argv = ["bash", "-c", "source \"$1\"; prf_review_threads \"$2\" | jq -r '.commentId // empty'", "_",
+        # pipefail: without it jq's exit 0 hides a failed gh call and reads as "no threads".
+        argv = ["bash", "-c", "set -o pipefail; source \"$1\"; "
+                "prf_review_threads \"$2\" | jq -r '.commentId // empty'", "_",
                 str(PRF_LIB), str(pr)]
         env = {k: v for k, v in os.environ.items() if k not in ("GH_CMD", "REPO_SLUG")}
         try:

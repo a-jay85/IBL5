@@ -416,9 +416,18 @@ conflict_refire() {
     esac
 }
 # settle_row <pr> <sha> <key> <status> <outcome> <reason> [<tip>] [<kind>]: the outcome table, one
-# PR. <kind> is DIRTY when this tick's launch counted toward the daily cap, else empty.
+# PR. <kind> is DIRTY when this tick's launch counted toward the daily cap, threads for a thread
+# rescue, else empty.
 settle_row() {
     local pr="$1" sha="$2" key="$3" status="$4" outcome="$5" reason="$6" tip="${7:-}" kind="${8:-}" t7 msg pout prc np
+    # A thread rescue keeps its own attempts, however it ends, so it never uses up the conflict
+    # or red-CI rescue and its own retry cap sees every run. A conflict outcome means the PR went
+    # DIRTY after launch and the conflict rescue ran, so that one counts as a conflict attempt.
+    local ledger="$STATE"
+    case "$kind:$outcome" in
+        threads:conflict*) ;;
+        threads:*) ledger="$STATE/thread" ;;
+    esac
     # conflict-hold/<pr>: only a settled rebase conflict may later re-try on a new master tip.
     # A paused rescue never ran, so it keeps any hold. Every other fired or holdrepeat
     # outcome is a determinate result and drops the hold back to the plain retry cap.
@@ -452,18 +461,18 @@ settle_row() {
     esac
     case "$status:$outcome" in
         fired:shipped|fired:held|fired:conflict|fired:timed-out|fired:conflict-fixed|fired:conflict-fix-gave-up)
-            pcw_record_attempt "$STATE" "$pr" "$key"
+            pcw_record_attempt "$ledger" "$pr" "$key"
             log "PR $pr: rescue ran ($outcome); attempt recorded (head ${sha:0:7})" ;;
         fired:failed)
             case "$reason" in
                 kind=*|terminal=*)
-                    pcw_record_attempt "$STATE" "$pr" "$key"
+                    pcw_record_attempt "$ledger" "$pr" "$key"
                     log "PR $pr: rescue ran and failed ($reason); attempt recorded (head ${sha:0:7})" ;;
                 # The pre-fire gate refused this tree (post-plan-now exit 9). A rerun on the
                 # same diff runs the same tests and fails the same way, so it takes the one
                 # rescue. A gate that could not run (prefire-env:*, exit 10) stays a strike.
                 prefire-refused:*)
-                    pcw_record_attempt "$STATE" "$pr" "$key"
+                    pcw_record_attempt "$ledger" "$pr" "$key"
                     log "PR $pr: pre-fire gate refused the tree ($reason); attempt recorded, no relaunch until the diff changes (head ${sha:0:7})" ;;
                 *) strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" ;;
             esac ;;
@@ -786,7 +795,8 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
             *) skip "$pr" "retry cap (head ${sha:0:7})" ;;
         esac
         if pcw_dm_due "$ledger" "$pr" "$key" "$sha"; then
-            msg="pr-cycle-watch: PR #$pr is still $kind on head ${sha:0:7} after one rescue. Skipping it until its diff changes."
+            still="$kind"; [[ "$kind" == threads ]] && still="held by open review threads"
+            msg="pr-cycle-watch: PR #$pr is still $still on head ${sha:0:7} after one rescue. Skipping it until its diff changes."
             # Name why the rescue stopped, so the DM is actionable without opening a log.
             IFS=$'\t' read -r run_dir why <<< "$(pcw_last_block "$branch" "${out_dirs[@]}")" || true
             if [[ -n "${why:-}" ]]; then
@@ -972,7 +982,7 @@ pending_body="# result=$STATE/results/$id.tsv started=$(date +%s)"
 for entry in "${LAUNCH[@]}"; do
     IFS='|' read -r l_pr l_sha l_key l_tip l_kind <<< "$entry"
     pending_body+=$'\n'"$l_pr"$'\t'"$l_sha"$'\t'"$l_key"$'\t'"$l_tip"
-    [[ "$l_kind" != DIRTY ]] || pending_body+=$'\t'"DIRTY"
+    case "$l_kind" in DIRTY|threads) pending_body+=$'\t'"$l_kind" ;; esac
 done
 _pcw_write "$STATE/pending/$id" "$pending_body"
 # Each DIRTY launch carries the head this tick saw. The fleet runner re-reads the PR right before

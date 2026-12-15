@@ -3335,8 +3335,43 @@ out_has 'PR 101: thread rescue ran; thread attempt recorded (head aaa1111)' || f
     || fail "thread_rescue_records_attempt: thread attempts file holds '$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)'"
 [[ -z "$(attempt 101)" ]] || fail "thread_rescue_records_attempt: used up the conflict/red-CI attempt: '$(attempt 101)'"
 out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_records_attempt: no retry-cap skip: $OUT"
+grep -qF 'PR #101 is still held by open review threads on head aaa1111' "$SCRATCH/dm.log" 2>/dev/null \
+    || fail "thread_rescue_records_attempt: retry-cap DM is not readable: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
 [[ "$(launch_count)" == 1 ]] || fail "thread_rescue_records_attempt: relaunched: $(launch_count)"
 end_case thread_rescue_records_attempt
+fi
+
+# A thread rescue that times out, fails, or is refused before it starts records in the thread
+# ledger too: the conflict/red-CI attempt stays free and the thread retry cap holds.
+for _tr_case in 'timed-out|usage' 'failed|kind=agent-error' 'failed|terminal=failed' 'failed|prefire-refused:tests'; do
+_tr_name="thread_rescue_bad_end_own_ledger_$(tr -c 'a-z0-9\n' '_' <<< "$_tr_case")"
+if should_run "$_tr_name"; then
+tr_tick_setup
+set_result "101\tfired\t${_tr_case%%|*}\t${_tr_case#*|}"
+run_tick
+run_tick
+[[ -s "$STATE_DIR/thread/attempts/101" ]] || fail "$_tr_name: no thread attempt: $OUT"
+[[ -z "$(attempt 101)" ]] || fail "$_tr_name: used up the conflict/red-CI attempt: '$(attempt 101)'"
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "$_tr_name: no retry-cap skip: $OUT"
+[[ "$(launch_count)" == 1 ]] || fail "$_tr_name: relaunched: $(launch_count)"
+end_case "$_tr_name"
+fi
+done
+
+# A thread launch whose PR went DIRTY first ran the conflict rescue, so that attempt is shared.
+# The empty tip is an unreadable master tip. The kind must not shift into its place.
+if should_run "thread_rescue_turned_conflict"; then
+tr_tick_setup
+mkdir -p "$STATE_DIR/pending" "$STATE_DIR/results"
+printf '# result=%s started=%s\n101\taaa1111\t%s\t\tthreads\n' \
+    "$STATE_DIR/results/tr1.tsv" "$(date +%s)" "$(key_of aaa1111)" > "$STATE_DIR/pending/tr1"
+printf '# pr-cycle-result v1\n101\tfired\tconflict\trebase-conflict\n' > "$STATE_DIR/results/tr1.tsv"
+set_prs '101|branch-one|aaa1111|DIRTY|false|master|true'
+run_tick
+[[ "$(attempt 101)" == "$(key_of aaa1111)" ]] || fail "thread_rescue_turned_conflict: shared attempt is '$(attempt 101)'"
+[[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_turned_conflict: recorded a thread attempt"
+[[ "$(conflict_hold 101)" == "unknown" ]] || fail "thread_rescue_turned_conflict: hold is '$(conflict_hold 101)', want unknown"
+end_case thread_rescue_turned_conflict
 fi
 
 # A rescue that could not read the threads records nothing and relaunches next tick.

@@ -5321,7 +5321,9 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
         res.terminal = TerminalState.REBASED_HELD
         return _finish(res, out_dir)
 
-    pre_posting_ids = gh.pr_thread_ids(pr)  # this mode posts no threads
+    pre_posting_ids = gh.pr_thread_ids(pr, strict=True)  # this mode posts no threads
+    if pre_posting_ids is None:
+        return end("not-eligible: thread query failed")  # the tick reads this as "retry"
     head0 = git.head()
     pushed: dict = {"n": 0, "head": None}
     try:

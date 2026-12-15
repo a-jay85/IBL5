@@ -294,6 +294,16 @@ def test_thread_rescue_no_important_threads_noop(tmp_path, stubs, monkeypatch):
     assert start < src.index("_pr_copy(")
 
 
+def test_thread_rescue_second_query_failure_is_a_retry(tmp_path, stubs):
+    """The gate's query passed and this one failed: nothing ran, so the tick must retry."""
+    gh = Gh(str(tmp_path))
+    gh.fixture["thread_ids_error"] = True
+    r = _rescue(tmp_path, gh)
+    assert r.res.thread_rescue["outcome"] == "not-eligible: thread query failed"
+    assert gh.armed is True
+    assert gh.order == [] and stubs.outcome == [] and stubs.popen == []
+
+
 def test_thread_rescue_flag_conflicts_rejected(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["runner.py", "--mode", "isolated", "--worktree",
                                       str(tmp_path), "--live", "--thread-rescue",

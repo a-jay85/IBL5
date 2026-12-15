@@ -1421,23 +1421,30 @@ def _disarm_for_push(gh, pr, log) -> bool:
 
 def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out_dir,
                                 log, res, outcome_log_path=None,
-                                hold_important_declines=False, before_push=None) -> dict:
+                                hold_important_declines=False, before_push=None,
+                                pushed=None) -> dict:
     """Phase 4.5 wrapper: same commit/push injection as the Phase 5.5 remediation.
     Swallows everything except gate-path-edit (a local commit touched a gate-owning
     path; shipping it later would bypass the gate), push-failed (the tree and origin
     disagree; nothing downstream can reason about the head) and remote-unreachable
     (GitHub is down; the run must reach exit 76). With `before_push` (the thread rescue)
     any other push error also becomes push-failed: auto-merge is already off and the local
-    fix commit is not on the remote, so a swallowed error would read as a pushed fix."""
+    fix commit is not on the remote, so a swallowed error would read as a pushed fix.
+    `pushed`, when given, counts the pushes that landed and keeps the last pushed head, so
+    a later push failure can still report the threads an earlier push fixed."""
     t0 = time.monotonic()
 
     def _push():
         if before_push is not None and not before_push():
             raise HarnessError("push-failed", "disarm before a thread-rescue push not confirmed")
         try:
-            return _push_with_gate_fix(git, log, "phase4.5", llm=llm, worktree=worktree,
+            head = _push_with_gate_fix(git, log, "phase4.5", llm=llm, worktree=worktree,
                                        out_dir=out_dir, res=res, gh=gh,
                                        pr=(pr if isinstance(git, LiveGit) else None))
+            if pushed is not None:
+                pushed["n"] = pushed.get("n", 0) + 1
+                pushed["head"] = head or git.head()
+            return head
         except HarnessError as e:
             if before_push is None or e.kind in ("push-failed", "remote-unreachable"):
                 raise
@@ -5256,7 +5263,10 @@ def _thread_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode,
         pr = gh.pr_number()
         if not gh.pr_auto_merge_armed(pr):
             return _no("auto-merge is not armed")
-        threads = fetch_trusted_threads(gh, pr, gh.pr_thread_ids(pr), include_outdated=True)
+        ids = gh.pr_thread_ids(pr, strict=True)
+        if ids is None:
+            return _no("thread query failed")
+        threads = fetch_trusted_threads(gh, pr, ids, include_outdated=True)
         if threads is None:
             return _no("thread query failed")
         important = sum(1 for t in threads if t.get("label") not in NON_HOLDING_LABELS)
@@ -5313,17 +5323,30 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
 
     pre_posting_ids = gh.pr_thread_ids(pr)  # this mode posts no threads
     head0 = git.head()
+    pushed: dict = {"n": 0, "head": None}
     try:
         res.thread_ingestion = _run_thread_ingestion_phase(
             gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, res,
             outcome_log_path=os.path.join(_state_dir(out_dir, live, state_dir),
                                           outcome_log.LOG_BASENAME),
             hold_important_declines=True,
-            before_push=lambda: _disarm_for_push(gh, pr, log))
+            before_push=lambda: _disarm_for_push(gh, pr, log), pushed=pushed)
     except HarnessError as e:
         if e.kind != "push-failed":
             raise
         log(f"thread rescue: push failed ({e.detail})")
+        if pushed["n"]:
+            # An earlier thread's fix reached GitHub before this failure. Say so, and get
+            # that head reviewed; auto-merge is already off.
+            info["fixed"] = pushed["n"]
+            info["pushed_head"] = pushed["head"]
+            _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
+                             state_dir=state_dir, slug=slug)
+            _plan_guard_hold_now(gh, pr, log)
+            _decline_arm(gh, pr, log, f"thread rescue pushed {pushed['n']} fix(es), "
+                         "then a later push failed")
+            _start_review_after_fix(gh, pr, log)
+            return end("partial-push")
         if "disarm" in (e.detail or ""):
             return end("disarm-unconfirmed")
         # before_push already turned auto-merge off, so say so where the owner looks.
@@ -5331,12 +5354,19 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
         return end("push-failed")
     _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
                      state_dir=state_dir, slug=slug)
+    _plan_guard_hold_now(gh, pr, log)  # /pr-review's settle step reads only the sticky
     tally = res.thread_ingestion
     info["fixed"] = tally.get("fixed", 0)
     info["held_for_owner"] = list(tally.get("held_for_owner") or [])
     if git.head() == head0:
-        return end("held-for-owner" if info["held_for_owner"] or tally.get("skipped")
-                   else "nothing-pushed")
+        if tally.get("error"):
+            info["error"] = tally["error"]
+            return end("fix-failed")
+        if tally.get("reason") == "cap-or-api-error":
+            return end("not-eligible: thread query failed")
+        if info["held_for_owner"]:
+            return end("held-for-owner")
+        return end("fix-skipped" if tally.get("skipped") else "nothing-pushed")
     info["pushed_head"] = _pushed_head(git, worktree, git.head())
     outcome_ran = _thread_rescue_outcome(
         git, gh, llm, log, res, worktree=worktree, pr=pr, plan=plan, master_sha=master_sha,

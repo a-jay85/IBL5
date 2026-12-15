@@ -133,9 +133,12 @@ def _rescue(tmp_path, gh, *, answer=FIX, git=None):
     return types.SimpleNamespace(res=res, lines=lines, llm=llm)
 
 
-def test_thread_rescue_fix_disarms_before_push(tmp_path, stubs):
+def test_thread_rescue_fix_disarms_before_push(tmp_path, stubs, monkeypatch):
+    holds = []
+    monkeypatch.setattr(runner, "_plan_guard_hold_now", lambda gh, pr, log: holds.append(pr))
     gh = Gh(str(tmp_path))
     r = _rescue(tmp_path, gh)
+    assert holds == [PR]  # the sticky alone carries the plan-guard hold to /pr-review
     assert gh.order == ["disarm", "push", "resolve"]
     assert r.res.thread_rescue["outcome"] == "pushed-awaiting-review"
     assert r.res.thread_rescue["pushed_head"] == HEAD1
@@ -219,6 +222,35 @@ def test_thread_rescue_push_failure_marks_held(tmp_path, stubs, monkeypatch):
     assert any("arm: HELD" in line for line in r.lines)
     assert "pr_resolve_thread" not in gh.names()
 
+    # A later push failing keeps the pushes that already landed.
+    pushes = []
+
+    def second_fails(git, log, phase, *, gh=None, **kw):
+        pushes.append(phase)
+        if len(pushes) > 1:
+            raise runner.HarnessError("push-failed", "remote rejected")
+        gh.order.append("push")
+        return HEAD1
+
+    monkeypatch.setattr(runner, "_push_with_gate_fix", second_fails)
+    two = [_thread(), dict(_thread(), id="PRRT_y", commentId=CID + 1, path="ibl5/classes/Y.php")]
+    gh = Gh(str(tmp_path), threads=two)
+    stubs.popen.clear()
+    r = _rescue(tmp_path, gh)
+    assert len(pushes) == 2
+    assert r.res.thread_rescue["outcome"] == "partial-push"
+    assert r.res.thread_rescue["fixed"] == 1
+    assert r.res.thread_rescue["pushed_head"] == HEAD1
+    assert gh.armed is False and len(stubs.popen) == 1
+
+    # A commit that fails before any push reports the error.
+    def commit_fails(*a, **kw):
+        raise runner.HarnessError("commit-failed", "hook denied")
+
+    monkeypatch.setattr(runner, "_commit_with_gate_fix", commit_fails)
+    r = _rescue(tmp_path, Gh(str(tmp_path)))
+    assert r.res.thread_rescue["outcome"] == "fix-failed"
+
 
 @pytest.mark.parametrize("kind", ["local-gate", "remote-head-diverged", "push-retry-cap"])
 def test_thread_rescue_other_push_error_marks_held(tmp_path, stubs, monkeypatch, kind):
@@ -250,6 +282,10 @@ def test_thread_rescue_no_important_threads_noop(tmp_path, stubs, monkeypatch):
     nit = _thread("<!-- label: nit -->\n**Nit** x")
     assert gate([nit]) == (False, "no important open threads", None)
     assert gate([_thread()]) == (True, "eligible", PR)
+    gh = Gh(str(tmp_path))
+    gh.fixture["thread_ids_error"] = True
+    assert runner._thread_rescue_gate(Git(), gh, SLUG, str(tmp_path), str(tmp_path), True, None,
+                                      "isolated", lambda m: None) == (False, "thread query failed", None)
     # A failed gate returns from inside the early branch, before the full path's PR copy.
     src = inspect.getsource(runner._run_pass)
     start = src.index("if thread_rescue:")

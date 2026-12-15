@@ -3944,6 +3944,16 @@ grep -qF 'merged master' "$_DM_CAPTURE" 2>/dev/null \
 _dm_result_case 116 'RESULT: post-plan REBASED — terminal=rebased-held PR #2808; thread rescue: push-failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
 grep -qF 'Nothing reached GitHub' "$_DM_CAPTURE" 2>/dev/null \
     || fail "fleet-outcome-line-red-ci: push-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+_dm_result_case 117 'RESULT: post-plan REBASED — terminal=rebased-held PR #2809; thread rescue: partial-push; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+grep -qF 'then a later push failed' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: partial-push DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+grep -qF 'Nothing reached GitHub' "$_DM_CAPTURE" 2>/dev/null \
+    && fail "fleet-outcome-line-red-ci: partial-push DM says nothing was pushed"
+_dm_result_case 118 'RESULT: post-plan REBASED — terminal=rebased-held PR #2810; thread rescue: fix-failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+grep -qF 'thread fixer failed' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: fix-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+_dm_result_case 119 'RESULT: post-plan REBASED — terminal=rebased-held PR #2811; thread rescue: not-eligible: thread query failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+[[ "$(_reason_of)" == thread-rescue-retry ]] || fail "fleet-outcome-line-red-ci: query-failed reason '$(_reason_of)'"
 end_case fleet-outcome-line-red-ci
 fi
 

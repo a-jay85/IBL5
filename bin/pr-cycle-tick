@@ -478,8 +478,11 @@ settle_row() {
             fi ;;
         fired:rebased)
             if [[ "$reason" == thread-rescue ]]; then
-                pcw_record_attempt "$STATE" "$pr" "$key"
-                log "PR $pr: thread rescue ran; attempt recorded (head ${sha:0:7})"
+                # Its own ledger: a thread rescue must not use up the conflict or red-CI rescue.
+                pcw_record_attempt "$STATE/thread" "$pr" "$key"
+                log "PR $pr: thread rescue ran; thread attempt recorded (head ${sha:0:7})"
+            elif [[ "$reason" == thread-rescue-retry ]]; then
+                log "PR $pr: thread rescue could not read the PR's threads; no attempt recorded, retrying next tick (head ${sha:0:7})"
             else
                 log "PR $pr: rebase-only ran (merged master, still held for a human); no attempt recorded (head ${sha:0:7})"
             fi ;;
@@ -771,14 +774,18 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
             conflict_refire "$pr" "$sha" "$tip"; crd=$?
         fi
     fi
-    if [[ "$crd" -ne 0 ]] && pcw_attempted_head "$STATE" "$pr" "$key" "$sha"; then
+    # A thread rescue keeps its own retry ledger, so it and a conflict or red-CI rescue
+    # never use up each other's one attempt.
+    ledger="$STATE"
+    [[ "$kind" == threads ]] && ledger="$STATE/thread"
+    if [[ "$crd" -ne 0 ]] && pcw_attempted_head "$ledger" "$pr" "$key" "$sha"; then
         case "$crd" in
             2) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict, waiting for a new master tip)" ;;
             3) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict, daily cap of $PCW_CONFLICT_RETRY_DAILY_CAP launches reached)" ;;
             4) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict unchanged ($CONFLICT_NP paths))" ;;
             *) skip "$pr" "retry cap (head ${sha:0:7})" ;;
         esac
-        if pcw_dm_due "$STATE" "$pr" "$key" "$sha"; then
+        if pcw_dm_due "$ledger" "$pr" "$key" "$sha"; then
             msg="pr-cycle-watch: PR #$pr is still $kind on head ${sha:0:7} after one rescue. Skipping it until its diff changes."
             # Name why the rescue stopped, so the DM is actionable without opening a log.
             IFS=$'\t' read -r run_dir why <<< "$(pcw_last_block "$branch" "${out_dirs[@]}")" || true
@@ -796,7 +803,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
                 log "would DM: $DM_CMD $msg"
             else
                 dm_send "$msg" || true
-                pcw_mark_dm "$STATE" "$pr" "$key"
+                pcw_mark_dm "$ledger" "$pr" "$key"
             fi
         fi
         continue
@@ -894,7 +901,8 @@ while IFS=$'\t' read -r pr branch sha; do
         "") continue ;;
         *) reason="armed, stalled on $(grep -c '^open-thread:' <<< "$threads") open review thread(s)" ;;
     esac
-    pcw_kind_dm_due "$STATE" stuck "$pr" "$reason@$sha" || continue
+    # One DM per head: the reason text flips with the query result, so it is not in the key.
+    pcw_kind_dm_due "$STATE" stuck "$pr" "armed@$sha" || continue
     log "stuck PR $pr: $reason (head ${sha:0:7})"
     STUCK_ROWS+=("$pr"$'\t'"$sha"$'\t'"$reason")
 done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not) | select(.autoMergeRequest != null)
@@ -908,6 +916,7 @@ mark_stuck_rows() {
         n=$((n + 1))
         [[ "$n" -le "$PCW_STUCK_MAX_LINES" ]] || break
         IFS=$'\t' read -r pr sha reason <<< "$row"
+        [[ "$reason" == armed,* ]] && reason=armed
         pcw_kind_mark_dm "$STATE" stuck "$pr" "$reason@$sha"
     done
 }

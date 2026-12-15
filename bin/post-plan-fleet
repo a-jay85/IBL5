@@ -1285,6 +1285,12 @@ for c in (d.get("arm") or {}).get("conditions") or []:
                                         DM_NEXT="nothing pushed; no thread needed a code change." ;;
                                     push-failed)
                                         DM_NEXT="the fix push failed after auto-merge was turned off. Nothing reached GitHub. Re-arm or re-run it." ;;
+                                    partial-push)
+                                        DM_NEXT="pushed fixes for some threads, then a later push failed. Auto-merge is off, and /pr-review is running on what reached GitHub. The other threads stay open for you." ;;
+                                    fix-failed)
+                                        DM_NEXT="nothing pushed; the thread fixer failed before its first push. Auto-merge is still on. Read the run log." ;;
+                                    fix-skipped)
+                                        DM_NEXT="nothing pushed; the thread fixer errored or skipped every thread. Auto-merge is still on and the threads are open for you." ;;
                                     disarm-unconfirmed)
                                         DM_NEXT="nothing pushed; auto-merge could not be confirmed off." ;;
                                     not-eligible*)
@@ -1394,6 +1400,9 @@ else
             _ppf_reason="rebase-only"
             grep -q 'red-CI rescue:' <<< "$_ppf_result" && _ppf_reason="red-ci-rescue"
             grep -q 'thread rescue:' <<< "$_ppf_result" && _ppf_reason="thread-rescue"
+            # A failed thread query or gate check proves nothing, so the tick retries it.
+            grep -qE 'thread rescue: not-eligible: (thread query failed|gate error)' <<< "$_ppf_result" \
+                && _ppf_reason="thread-rescue-retry"
             ;;
         shipped-armed|already-shipped|shipped-held)
             case "$_ppf_terminal" in

@@ -3139,9 +3139,11 @@ reset; begin_case
 mkdir -p "$STATE_DIR/dm-stuck"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/101"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/202"
+mkdir -p "$STATE_DIR/thread/attempts"; echo aaa1111 > "$STATE_DIR/thread/attempts/202"
 _prune "$STATE_DIR" "101"
 [[ -f "$STATE_DIR/dm-stuck/101" ]] || fail "prune-dm-stuck: open PR's ledger was removed"
 [[ ! -e "$STATE_DIR/dm-stuck/202" ]] || fail "prune-dm-stuck: closed PR's ledger survived"
+[[ ! -e "$STATE_DIR/thread/attempts/202" ]] || fail "prune-dm-stuck: closed PR's thread attempt survived"
 end_case prune-dm-stuck
 fi
 
@@ -3230,6 +3232,10 @@ grep -qF 'these PRs are stuck and need you.' "$SCRATCH/dm.log" || fail "stuck-ar
 [[ "$(head -c 14 "$SCRATCH/dm.log")" == "pr-cycle-watch" ]] || fail "stuck-armed-thread-dm-once: stuck DM is not a plain send: $(cat "$SCRATCH/dm.log")"
 run_tick
 [[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: tick 2 re-DM'd (count $(dm_count))"
+# A flapping thread query changes the reason text but not the head: still one DM.
+set_threads '{"errors":[{"message":"boom"}]}'
+run_tick
+[[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: query flip re-DM'd the same head (count $(dm_count))"
 end_case stuck-armed-thread-dm-once
 fi
 
@@ -3273,7 +3279,12 @@ fi
 
 if should_run "thread_rescue_retry_cap"; then
 tr_tick_setup
+# A conflict or red-CI attempt on this key does not cap the thread rescue.
 mkdir -p "$STATE_DIR/attempts"; echo aaa1111 > "$STATE_DIR/attempts/101"
+run_tick --dry-run
+out_has 'PR 101 qualifies: armed, green, 1 open review thread(s)' || fail "thread_rescue_retry_cap: other rescue's attempt capped it: $OUT"
+rm -f "$STATE_DIR/attempts/101"
+mkdir -p "$STATE_DIR/thread/attempts"; echo aaa1111 > "$STATE_DIR/thread/attempts/101"
 run_tick --dry-run
 out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_retry_cap: no retry-cap skip: $OUT"
 out_has 'PR 101 qualifies:' && fail "thread_rescue_retry_cap: qualified past the cap: $OUT"
@@ -3319,10 +3330,20 @@ tr_tick_setup
 set_result "101\tfired\trebased\tthread-rescue"
 run_tick
 run_tick
-out_has 'PR 101: thread rescue ran; attempt recorded (head aaa1111)' || fail "thread_rescue_records_attempt: no record line: $OUT"
-[[ "$(attempt 101)" == aaa1111000* ]] || fail "thread_rescue_records_attempt: attempts file holds '$(attempt 101)'"
+out_has 'PR 101: thread rescue ran; thread attempt recorded (head aaa1111)' || fail "thread_rescue_records_attempt: no record line: $OUT"
+[[ "$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)" == aaa1111000* ]] \
+    || fail "thread_rescue_records_attempt: thread attempts file holds '$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)'"
+[[ -z "$(attempt 101)" ]] || fail "thread_rescue_records_attempt: used up the conflict/red-CI attempt: '$(attempt 101)'"
 out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_records_attempt: no retry-cap skip: $OUT"
 [[ "$(launch_count)" == 1 ]] || fail "thread_rescue_records_attempt: relaunched: $(launch_count)"
+# A rescue that could not read the threads records nothing and relaunches next tick.
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue-retry"
+run_tick
+run_tick
+out_has 'no attempt recorded, retrying next tick' || fail "thread_rescue_records_attempt: no retry line: $OUT"
+[[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_records_attempt: query failure used up the attempt"
+[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_records_attempt: query failure was not retried: $(launch_count)"
 end_case thread_rescue_records_attempt
 fi
 

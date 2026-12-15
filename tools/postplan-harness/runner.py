@@ -46,7 +46,6 @@ from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, confor
                      same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import labels
 from harness.labels import NON_HOLDING_LABELS
-from harness import outcome_run, outcome_verdict
 from harness import conflict_report
 from harness import manual_html
 from harness import armable as _armable_mod
@@ -91,7 +90,7 @@ from harness import owner_intent
 from harness import review_done
 from harness import slim_review
 from harness.gate_backtest_replay import gate_backtest_result
-from harness.planfile import PlanInfo, locate_plan
+from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import baseline_guard
@@ -547,8 +546,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 res.terminal = TerminalState.REBASED_HELD
                 return _finish(res, out_dir)
             return _thread_rescue(res, git, gh, llm, tr_pr, worktree, log, out_dir, slug=slug,
-                                  live=live, state_dir=state_dir, plan=plan,
-                                  master_sha=_master_sha(worktree))
+                                  live=live, state_dir=state_dir, plan=plan)
 
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, cls, plan, log,
@@ -763,7 +761,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # that follows (strip_change_blocks, gate_backtest) and the
         # single pr_edit_body call are unchanged.
         body = upsert_hold_notice(body, plan.hold_justification)
-        body = upsert_outcome_line(body, plan.outcome_line if plan.found else None)
+        body = upsert_outcome_line(body, plan.outcome_line if plan.found else None,
+                                   plan.proof_line if plan.found else None)
         body = upsert_close_calls(body, render_close_calls(plan.close_calls) if plan.found else "")
         # Every pass (idempotent), so a fixer rewrite or an older body is repaired;
         # outside the clearance == "UNKNOWN" branch on purpose.
@@ -835,22 +834,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             os.path.join(_state_dir(out_dir, live, state_dir), outcome_log.LOG_BASENAME),
             pr, cycle_since, log, pipeline="harness")
 
-        outcome_heads: list[str] = []
-
-        def _run_outcome():
-            # A verdict only counts on the head it ran on, so every later push calls this
-            # again before the next arm. An unmoved head skips the repeat bot run.
-            if not (live and pr and worktree and os.path.isdir(worktree)):
-                return
-            head_ = git.head()
-            if outcome_heads[-1:] == [head_]:
-                return
-            _outcome_runner_step(llm, gh, git, res, plan, pr=pr, head=head_,
-                                 body=gh.pr_body() or body, worktree=worktree,
-                                 master_sha=master_sha, out_dir=out_dir, live=live,
-                                 state_dir=state_dir, log=log)
-            outcome_heads.append(head_)
-
         def _evaluate_arm(log_suffix=""):
             # Phases 6.7..6.5 as one unit.
             nonlocal sha, bg_ci
@@ -871,11 +854,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 log(f"phase6.7: bringup={mt.bringup} rows={len(mt.rows)} "
                     f"ticked={len(mt.ticked)} all_ticked={mt.all_ticked}"
                     + (f" errors={';'.join(mt.errors)}" if mt.errors else ""))
-
-            # ---- Phase 6.7b: outcome bot run (ADR-0336) -------------------
-            # After manual testing, on this pass's head. Arming reads the posted
-            # verdict back from the PR, so a failed run holds.
-            _run_outcome()
 
             # ---- Phase 6.5: arming ----------------------------------------
             # Condition (15): snapshot any checks already in the fail bucket before
@@ -964,9 +942,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 aggregator_required=(gh.aggregator_required(AGGREGATOR_CONTEXT) if live
                                      else bool((fixture or {}).get("aggregator_required", False))),
                 meta_checks_status=_mc_status,
-                # Condition (22): read live from the PR, the same comment PR2's card reads.
-                outcome_state=(outcome_verdict.state_for_pr(pr, git.head()) if live and pr
-                               else (fixture or {}).get("outcome_state", "works")),
                 gate_backtest_status=_gb.status,
                 gate_backtest_reason=_gb.reason,
                 merge_danger_state=_arm_merge_danger_state(_arm_body, worktree,
@@ -1138,7 +1113,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             log(f"phase7 ci(after fix loop): exit={outcome.exit_code} "
                 f"failed={outcome.failed}")
             fix_loop_ran = True
-            _run_outcome()   # before the re-arm: a fix push made the verdict stale
 
         if fix_loop_ran and outcome.exit_code == 0 and pr:
             decision = _rearm_after_ci_fix(
@@ -1157,7 +1131,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             res.ci_head = sha or None
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
                                                            "indeterminate")
-            _run_outcome()   # a BEHIND rebase is a new head too
 
         # Final arm: only when the slim reviewer passes the current head. A held PR ends
         # SHIPPED_HELD.
@@ -3135,14 +3108,79 @@ def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None
             body = gh.pr_arm_sticky_body(pr)
         if not fidelity.verdict_allows_arm(fidelity.sticky_arming_verdict(body)):
             return
-        lines = [ln for ln in body.splitlines() if not ln.startswith("<!-- pr-ready-holds:")]
+        lines = [ln for ln in body.splitlines() if not ln.startswith("<!-- pr-ready-holds:")
+                 and not ln.startswith(fidelity.ARM_PENDING_PREFIX)]
         at = next((i for i, ln in enumerate(lines) if "· auto-merge " in ln), -1)
         if at >= 0:
+            lines[at] = lines[at].replace(fidelity.ARM_PENDING_BANNER, "· auto-merge held")
             lines[at] = lines[at].replace("· auto-merge armed", "· auto-merge held")
         lines[at + 1:at + 1] = ["", fidelity.ARM_HELD_MARKER, f"Auto-merge held: {reason}"]
         gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _banner_at(lines: list[str]) -> int:
+    """Index of the sticky's `· auto-merge ` banner line, or -1."""
+    return next((i for i, ln in enumerate(lines) if "· auto-merge " in ln), -1)
+
+
+def _is_plain_held(line: str) -> bool:
+    return "· auto-merge held" in line and fidelity.ARM_PENDING_BANNER not in line
+
+
+def _mark_sticky_unarmed(gh, pr, log, why: str) -> None:
+    """Show on the sticky that post-plan did not arm the PR yet (ADR-0351).
+
+    Used for the /pr-review wait and a failed arm call. Neither is a hold, so this
+    never writes ARM_HELD_MARKER: the settle path must still read a passing verdict.
+    Skips a sticky whose banner reads plain held. Writes only on a change. Never raises.
+    """
+    try:
+        body = gh.pr_arm_sticky_body(pr)
+        if not body:
+            return
+        lines = body.splitlines()
+        at = _banner_at(lines)
+        if at < 0 or _is_plain_held(lines[at]):
+            return
+        banner = lines[at].replace("· auto-merge armed", fidelity.ARM_PENDING_BANNER)
+        rest = [ln for i, ln in enumerate(lines) if i != at
+                and ln != fidelity.ARM_DONE_MARKER
+                and not ln.startswith(fidelity.ARM_PENDING_PREFIX)]
+        rest[at:at] = [banner, fidelity.ARM_PENDING_PREFIX + why]
+        new = "\n".join(rest) + "\n"
+        if new != body:
+            gh.pr_sticky_verdict(pr, new)
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky not-armed mark FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _mark_sticky_armed(gh, pr, log) -> None:
+    """Restore the armed banner and record the arm with ARM_DONE_MARKER (ADR-0351).
+
+    The marker goes on the line after the banner, so the body's last line stays
+    `<!-- pr-ready-verdict -->` for `thr_pick_trusted_sticky`. Skips a sticky whose
+    banner reads plain held. Writes only on a change. Never raises.
+    """
+    try:
+        body = gh.pr_arm_sticky_body(pr)
+        if not body:
+            return
+        lines = body.splitlines()
+        at = _banner_at(lines)
+        if at < 0 or _is_plain_held(lines[at]):
+            return
+        banner = lines[at].replace(fidelity.ARM_PENDING_BANNER, "· auto-merge armed")
+        rest = [ln for i, ln in enumerate(lines) if i != at
+                and ln != fidelity.ARM_DONE_MARKER
+                and not ln.startswith(fidelity.ARM_PENDING_PREFIX)]
+        rest[at:at] = [banner, fidelity.ARM_DONE_MARKER]
+        new = "\n".join(rest) + "\n"
+        if new != body:
+            gh.pr_sticky_verdict(pr, new)
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky armed mark FAILED for PR #{pr} ({type(exc).__name__})")
 
 
 def _disarm_quietly(gh, pr, log) -> None:
@@ -3204,27 +3242,20 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     if rd["state"] == "wait":
         log(f"arm: WAITING PR #{pr}: {rd['why']}; the /pr-review runner arms it")
         _disarm_quietly(gh, pr, log)
+        _mark_sticky_unarmed(gh, pr, log, f"waiting for /pr-review ({rd['why']})")
         return False
     armed = getattr(gh, "pr_auto_merge_armed", None)
-    # pr_merge_auto runs the outcome guard (ADR-0336); an already-armed PR skips that
-    # call, so run the guard here and turn auto-merge off when the verdict is not Works.
-    guard = getattr(gh, "_outcome_guard", None)
     try:
         if callable(armed) and armed(pr):
-            if callable(guard):
-                try:
-                    guard(pr)
-                except Exception as exc:  # fail closed: a failed read holds too
-                    log(f"arm: OUTCOME HOLD on armed PR #{pr} ({type(exc).__name__}: {exc}); "
-                        f"disarming")
-                    _disarm_quietly(gh, pr, log)
-                    return False
+            _mark_sticky_armed(gh, pr, log)
             return True
         gh.pr_merge_auto(pr)
     except Exception as exc:  # arming must never crash a finished run
         log(f"phase7 final arm: FAILED for PR #{pr} ({type(exc).__name__}: {exc})")
+        _mark_sticky_unarmed(gh, pr, log, f"the arm call failed ({type(exc).__name__})")
         return False
     log(f"arm: ARMED PR #{pr} on review verdict {verdict} ({source})")
+    _mark_sticky_armed(gh, pr, log)
     return True
 
 
@@ -5280,37 +5311,10 @@ def _thread_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode,
         return _no(f"gate error {e!r}")
 
 
-def _outcome_runner_step(llm, gh, git, res, plan, *, pr, head, body, worktree, master_sha,
-                         out_dir, live, state_dir, log) -> None:
-    """The one outcome-bot call site: the arm path and the thread rescue both rerun it here."""
-    outcome_run.runner_step(
-        llm=llm, gh=gh, pr=pr, head=head, body=body,
-        plan_found=plan.found, branch=res.slug,
-        files=git.conformance_files(), worktree=worktree,
-        show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
-        state_dir=_state_dir(out_dir, live, state_dir), log=log)
-
-
-def _thread_rescue_outcome(git, gh, llm, log, res, *, worktree, pr, plan, master_sha,
-                           out_dir, live, state_dir) -> bool:
-    """Rerun the outcome bot on the pushed head. A raise is logged; the PR stays unarmed."""
-    if not (live and pr and worktree and os.path.isdir(worktree)):
-        return False
-    try:
-        _outcome_runner_step(llm, gh, git, res, plan if plan is not None else PlanInfo(),
-                             pr=pr, head=git.head(), body=gh.pr_body() or "",
-                             worktree=worktree, master_sha=master_sha, out_dir=out_dir,
-                             live=live, state_dir=state_dir, log=log)
-    except Exception as exc:  # noqa: BLE001 - the PR is already disarmed
-        log(f"thread rescue: outcome bot FAILED ({type(exc).__name__}: {exc})")
-        return False
-    return True
-
-
 def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live, state_dir,
-                   plan, master_sha):
+                   plan):
     """Run Phase 4.5 alone on an armed PR. Important declines stay open. A push disarms
-    first, then reruns the outcome bot and the slim seat and starts /pr-review. Never arms.
+    first, then reruns the slim seat and starts /pr-review. Never arms.
     It does not rebase up front, but a push the pre-push hook denies for a stale base
     rebases onto origin/master and pushes again (_push_with_lease_retry). Every branch
     ends REBASED_HELD with its name in res.thread_rescue["outcome"]."""
@@ -5373,10 +5377,6 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
             return end("held-for-owner")
         return end("fix-skipped" if tally.get("skipped") else "nothing-pushed")
     info["pushed_head"] = _pushed_head(git, worktree, git.head())
-    outcome_ran = _thread_rescue_outcome(
-        git, gh, llm, log, res, worktree=worktree, pr=pr, plan=plan, master_sha=master_sha,
-        out_dir=out_dir, live=live, state_dir=state_dir)
-    log(f"thread rescue: outcome bot ran={bool(outcome_ran)}")
     commits = _first_parent_commits(worktree or ".", head0, git.head(), master=_merge_target(git))
     fix_review = _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log)
     slim_held = bool(fix_review["degraded"] or fix_review["important"])
@@ -5766,7 +5766,7 @@ def main() -> int:
     ap.add_argument("--thread-rescue", action="store_true",
                     help="thread rescue (live only): run Phase 4.5 thread ingestion alone on an "
                          "armed PR, hold important declines open, disarm before any push, rerun "
-                         "the outcome bot and the slim seat on a pushed fix and start "
+                         "the slim seat on a pushed fix and start "
                          "/pr-review; never arms")
     ap.add_argument("--review-done-settle", type=int, metavar="PR",
                     help="the /pr-review runner tail: write the fallback review-done "

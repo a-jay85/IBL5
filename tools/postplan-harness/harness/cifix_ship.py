@@ -130,8 +130,7 @@ def judge_proposal(current: str, proposed: str | None, *,
     if _waiver_lines(proposed) != _waiver_lines(current):
         return BodyVerdict("refuse", "waiver change (no-adr / post-merge-recipe-ok)")
     if _outcome_span_text(proposed) != _outcome_span_text(current):
-        # The outcome bot reads this span from the live body (ADR-0336); a model
-        # never rewrites, adds or drops the line it is judged against.
+        # The slim reviewer reads this span from the live body (ADR-0351); a model never rewrites it.
         return BodyVerdict("refuse", "outcome line change")
     if _plan_checks_view(proposed) != _plan_checks_view(current):
         # The Plan checks job runs the rows it decodes from this block.

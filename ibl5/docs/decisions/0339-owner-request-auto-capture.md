@@ -1,6 +1,6 @@
 ---
 description: A plan-blind post-plan fire copies the owner's typed turns into the intent file by itself, and the outcome bot judges that PR against those words. Machine-written turns never count as the owner's.
-last_verified: 2026-12-10
+last_verified: 2026-12-14
 ---
 
 # ADR-0339: Capture the owner's request on a plan-blind fire
@@ -49,6 +49,10 @@ On a plan-blind run the outcome bot reads the owner's request, writes down the o
 - `bin/post-plan-now`
 - `bin/test-post-plan-now-intent-capture`
 - `tools/postplan-harness/harness/owner_intent.py`
-- `tools/postplan-harness/harness/outcome_run.py`
+- `tools/postplan-harness/harness/outcome_run.py` (example)
 - `ibl5/docs/decisions/0240-owner-request-capture-for-second-reviewer.md`
 - `ibl5/docs/decisions/0336-pr-outcome-proof.md`
+
+## Addendum 2026-12-14
+
+The owner-request capture stays, because the slim reviewer reads the intent file. ADR-0351 retires the outcome bot, so no bot judges a plan-blind PR against those words any more.

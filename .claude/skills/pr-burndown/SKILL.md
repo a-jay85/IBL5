@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-13
+last_verified: 2026-12-14
 ---
 
 # /pr-burndown
@@ -92,9 +92,18 @@ D=/tmp/pr-burndown/$(date +%Y%m%d-%H%M%S); mkdir -p "$D/pr" "$D/jobs"
 for n in $(gh pr list --state open --limit 100 --json number --jq '.[].number'); do
   gh pr view "$n" --json number,title,createdAt,additions,deletions,changedFiles,mergeable,mergeStateStatus,isDraft,autoMergeRequest,labels,body,comments,statusCheckRollup,headRefName,headRefOid,baseRefName > "$D/pr/$n.json" &
 done; wait
-bin/pr-triage --stuck > "$D/held.txt"
-bin/pr-triage | awk '$2=="OPEN-THREAD" && $3=="armed,"' > "$D/stalled.txt"
+# gather:begin
+set -o pipefail
+{ bin/pr-triage --stuck > "$D/held.txt.tmp" && mv "$D/held.txt.tmp" "$D/held.txt"; } || : > "$D/gather.failed"
+{ bin/pr-triage | awk '$2=="OPEN-THREAD" && $3=="armed,"' > "$D/stalled.txt.tmp" && mv "$D/stalled.txt.tmp" "$D/stalled.txt"; } || : > "$D/gather.failed"
+# gather:end
 ```
+
+The gather takes minutes. When the Bash call times out and moves to the background, wait
+with Monitor on `until [ -e "$D/held.txt" ] && [ -e "$D/stalled.txt" ] || [ -e "$D/gather.failed" ]; do sleep 5; done`.
+The final files appear only through `mv` after a clean run, so their existence means the
+gather is done. When `$D/gather.failed` exists, stop the skill with an error that names the
+failed gather. Never read a `.tmp` file.
 
 `bin/pr-triage --stuck` lists every open non-draft PR that needs an owner or bot
 step before it can merge, with every reason. It lists each PR without auto-merge,
@@ -245,30 +254,11 @@ Do not arm a PR this run did not fix.
 Some open PRs are unarmed on purpose, because the owner or a plan holds them. Every other
 open unarmed PR gets one hold or close card with three choices: arm it, keep it held, or
 close it. Say on the card why the PR looks unarmed (the PR body, the plan's
-`auto_merge: false`, or a comment). Run `gh pr merge N --squash --auto` only on the
-owner's "arm it" answer, and only after the outcome check below exits 0. A docs or tooling
-diff needs no verdict: `needs` exits 3 and the block arms without one. Any other exit means
-the outcome bot has no Works verdict on that head, so put the state on the card and leave
-the PR unarmed.
+`auto_merge: false`, or a comment). Run the merge line below only on the owner's "arm it" answer.
 
 ```bash
-paths=$(gh api --paginate "repos/a-jay85/IBL5/pulls/<N>/files?per_page=100" \
-    --jq '.[] | .filename, (.previous_filename // empty)') || exit 1
-rc=0
-# shellcheck disable=SC2086
-bin/outcome-verdict needs $(printf '%s\n' "$paths") >/dev/null || rc=$?
-if [ "$rc" -ne 3 ]; then
-    bin/outcome-verdict state --pr <N> --head <head sha> || exit 1
-fi
 gh pr merge <N> --squash --auto --match-head-commit <head sha>
 ```
-
-Run the two `bin/outcome-verdict` lines of that block (leave out the merge line) before
-you build the card. Offer "arm it" only when `needs` exits 3 or `state` exits 0. On any
-other exit, the card names the outcome state in plain words and offers keep held, close,
-or a fix job that gets the verdict. On 2026-12-11 a card offered "arm it" on
-[#4660](https://github.com/a-jay85/IBL5/pull/4660), the owner picked it, and the outcome
-check then refused, because `state` printed `could-not-check`.
 
 A `manual-testing rows unresolved` reason can show on a PR whose rows are all ticked.
 `pr_manual_testing_clearance` in `bin/lib/pr-armable.sh` reads GitHub's rendered HTML of
@@ -315,8 +305,7 @@ shots, while an earlier job had already built a demo that shows the slider move.
 returned 404, because nobody published the gallery for that head.
 
 Recommend no `merges: true` option while the card's
-real failures are not `none`, because the script exits 2 on it. The card's `outcome:` must
-also read `works` or `exempt`, or the script exits 2.
+real failures are not `none`, because the script exits 2 on it.
 
 The card carries only what bears on the call. The gritty detail stays in the PR body.
 Write `does`, `undo`, `risks`, `evidence` and the options as the effect on the call, in
@@ -415,7 +404,7 @@ It prints `wrote <path> shown=K hidden=H fetch_failed=F`. Exit 2 means the judgm
 
 The page has one row per PR that needs the owner. Each status cell holds one of four icons: ✅ fine, ⏳ running or waiting, ❌ broken, 🚨 risky. A ✅ or ⏳ cell holds the icon alone, except the bot review cell on a UI diff. That cell shows ⏳ and "READY on code only. Nobody has looked at the page yet", because a green check says nothing about the page. The script shows that note on a READY verdict when `human-signoff` failed or the PR is held for UI sign-off. The card's `ui-verdict:` line says why the check failed, so read that line. A `vr-missing` verdict means E2E has not posted screenshots for the head yet, and the script shows no note. Treat that as a fix: wait for E2E or re-run it, then build the card again. Do not ask the owner to sign off on it. A ❌ or 🚨 cell adds two or three red words. Easy undo is ✅ for a two-way door and 🚨 for a one-way door. A PR with a field that fetched as `unknown (fetch failed)`, or with a line missing, gets no row and no card. A line under the table names each one as unread. Rows with `owner_call: false` are hidden, and one line under the table counts them. A held PR missing from the judgment still gets a row, unless its verdict is NOT READY. Its screenshots show only as plain links marked "(not described)". A branch that is only behind master shows nothing. A real conflict that needs your call shows "Conflicts with master" in red in Your call.
 
-Each row has a "more" link that opens its full card. The card opens with the outcome verdict, and an exempt PR shows none. A card asked again shows "Asking you again:" and the reason from `ask_again_why`. The card shows why the PR is next, what it does, any screenshot links, what undo means, each risk with its evidence, a "What blocks it" list, the numbered options and your 💡 pick. The blocks list opens with the outcome line. After it, the list prints only fields that aren't fine: failing checks with their failing test names, open comments with their first lines, a running bot, a fidelity check unless it is current and clean, the merge danger when the door isn't two-way, and the hold reasons in plain words. A green exempt PR's card has no blocks list. A green behavior PR's list can hold the outcome line alone. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
+Each row has a "more" link that opens its full card. A card asked again shows "Asking you again:" and the reason from `ask_again_why`. The card shows why the PR is next, what it does, any screenshot links, what undo means, each risk with its evidence, a "What blocks it" list, the numbered options and your 💡 pick. The blocks list prints only fields that aren't fine: failing checks with their failing test names, open comments with their first lines, a running bot, a fidelity check unless it is current and clean, the merge danger when the door isn't two-way, and the hold reasons in plain words. A green PR's card has no blocks list. The card has the full shape the bullets at the top of this step ask for, so each card stands alone.
 
 Your reply carries only what the page does not show: the one-line status, any fetch failure the script printed, and the line "Answer with one line per PR, like `4244: 1`." Each answer names its PR, so one message can answer several cards. When the owner writes `N: k`, act on option k for PR N. When N is not on the page or k is not one of its options, ask again about that PR alone. A PR on the page with no answer stays open for the next run.
 
@@ -442,9 +431,7 @@ order:
 3. Run the checks for the touched files.
 4. Commit and push to the PR branch.
 5. Resolve the threads it fixed.
-6. Arm the PR with the outcome check block under "Unarmed PRs" above. It arms a docs or
-   tooling diff (`needs` exits 3) at once, and any other diff only when
-   `bin/outcome-verdict state --pr <N> --head <head sha>` exits 0. A NOT READY PR is the
+6. Arm the PR with the merge line under "Unarmed PRs" above. A NOT READY PR is the
    exception: the job leaves it unarmed, and the re-fire below decides.
 
 The job never fires post-plan, never waits on a post-plan verdict and never opens an
@@ -628,8 +615,8 @@ Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's word
    - Fix and arm: list the PR's open review threads and resolve each one you fixed. File each
      finding the owner deferred to the backlog, reply "Deferred to a-jay85/IBL5-backlog#M",
      and resolve the thread. Master refuses any merge while a review thread is open
-     (ci-gotchas.md § Conversation resolution). Then run the outcome check block from
-     .claude/skills/pr-burndown/SKILL.md § Unarmed PRs. Arm only when it lets you.
+     (ci-gotchas.md § Conversation resolution). Then run the merge line from
+     .claude/skills/pr-burndown/SKILL.md § Unarmed PRs.
      Name any thread still open in the .result.
    - NOT READY verdict: resolve each thread you fixed and do NOT arm.
    - Come back: save before/after screenshots at 1280 and 390 to $D/jobs/pN-*.png,

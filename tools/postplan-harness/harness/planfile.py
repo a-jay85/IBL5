@@ -1205,6 +1205,27 @@ def parse_outcome_line(plan_text: str) -> Optional[str]:
     return None
 
 
+_PROOF_LINE_PREFIX = "**Proof:** "
+
+
+def parse_proof_line(plan_text: str) -> Optional[str]:
+    """Text after the first `**Proof:** ` line under `## Outcome`, or None (ADR-0351).
+
+    Fenced blocks are stripped first, so a plan that shows the format inside a fence
+    yields no phantom proof line."""
+    in_section = False
+    for line in _strip_fenced(plan_text or ""):
+        if _OUTCOME_HEAD_RE.match(line):
+            in_section = True
+            continue
+        if in_section and re.match(r"^#{1,2}[ \t]", line):
+            break
+        if in_section and line.startswith(_PROOF_LINE_PREFIX):
+            text = line[len(_PROOF_LINE_PREFIX):].strip()
+            return text or None
+    return None
+
+
 def parse_hold_justification(content: str) -> str:
     """Prose body of `## Automouse Hold Justification`, or "" when absent.
 
@@ -1458,6 +1479,7 @@ def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | No
         info.reuse_section = _section(content, r"Reuse[^#\n]*")[:2000]
     info.hold_justification = parse_hold_justification(content)
     info.outcome_line = parse_outcome_line(content)
+    info.proof_line = parse_proof_line(content)
     info.no_adr_markers = parse_no_adr_markers(content)
     try:
         info.close_calls = parse_close_calls(content)

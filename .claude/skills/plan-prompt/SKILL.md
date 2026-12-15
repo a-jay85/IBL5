@@ -205,7 +205,7 @@ things with an obvious answer is the failure mode on the other side.
 
 `bin/plan-now` appends a coda telling the run to never ask, and to record any fork
 that survives anyway with `auto_merge: false` (gate 14g). The flag holds no merge.
-Post-plan still arms the PR once the slim review seat, the /pr-review done marker and the outcome verdict allow it (ADR-0328, ADR-0332, ADR-0336). Resolve forks here
+Post-plan still arms the PR once the slim review seat and the /pr-review done marker allow it (ADR-0328, ADR-0332). Resolve forks here
 instead: a fork you could have resolved here ships with a guess the owner never saw. And a fork you *did*
 resolve, but with low confidence, means you have not finished this step. Reopen it
 with `AskUserQuestion` now, while the human is still in the room to answer.
@@ -256,7 +256,7 @@ step 3.
    `bin/automouse/queue <path>` command to queue it after a fix.
 
    Post-plan always opens the PR for a queued plan. It holds the PR on an important review
-   finding or a behavior diff with no `works` outcome verdict (ADR-0328, ADR-0336), and the
+   finding (ADR-0328), and the
    required `human-signoff` check holds a UI diff. A wrong queue call can end in a merged PR.
 
    Because the plan will be *executed*, not skimmed: Step 4.5's fork pre-resolution and

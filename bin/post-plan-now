@@ -27,8 +27,8 @@
 #                               #   post-plan itself, unless IBL5_BURNDOWN_LOOP=1 is set
 #                               #   by bin/burndown-loop). post-plan ALWAYS opens the
 #                               #   PR; whether auto-merge ARMS is decided later by the
-#                               #   slim review seat, the /pr-review done marker and the
-#                               #   outcome verdict (ADR-0328, 0332, 0336). A plan's
+#                               #   slim review seat and the /pr-review done marker
+#                               #   (ADR-0328, 0332). A plan's
 #                               #   `auto_merge: false` holds neither post-plan nor the merge.
 #   bin/post-plan-now --foreground   # run the engine in THIS shell instead of
 #                               #   detaching via launchd; exits with post-plan's own
@@ -801,7 +801,7 @@ if [ ! -f "$PLAN_FILE" ]; then   # owner-request capture
         echo "post-plan-now: refused: run the capture-intent commands above, then fire again from $ROOT" >&2
         exit 11
     elif [ "$capture_rc" -ne 0 ]; then
-        echo "post-plan-now: owner-request capture did not write a file (rc=$capture_rc); firing without it, so the outcome bot holds this PR" >&2
+        echo "post-plan-now: owner-request capture did not write a file (rc=$capture_rc); firing without it" >&2
     fi
 fi
 

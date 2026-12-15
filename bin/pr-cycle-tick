@@ -440,12 +440,12 @@ settle_row() {
                 log "PR $pr: conflict hold recorded (master ${t7:0:7})"
                 log "WARN PR $pr: conflict probe at hold time: $pout; a new master tip re-fires this PR as before"
             fi ;;
-        fired:paused) ;;
+        fired:paused|fired:stale) ;;
         fired:*|holdrepeat:*) pcw_clear_conflict_hold "$STATE" "$pr" ;;
     esac
     # Red-CI rescue chain: every fired rescue but a paused one counts, and may have pushed.
     case "$status:$outcome" in
-        fired:paused) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
+        fired:paused|fired:stale) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
         fired:*) pcw_chain_settle "$STATE" "$pr" "$sha" 1; RUN_FIRED=1 ;;
         *) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
     esac
@@ -479,6 +479,10 @@ settle_row() {
             log "PR $pr: rebase-only ran (merged master, still held for a human); no attempt recorded (head ${sha:0:7})" ;;
         fired:paused)
             log "PR $pr: paused by usage gate, retry later" ;;
+        # The fleet runner re-read the PR right before the rescue and found its DIRTY snapshot
+        # stale (head moved, or no longer DIRTY). Nothing ran: no attempt, no strike.
+        fired:stale)
+            log "PR $pr: rescue skipped at launch, DIRTY snapshot stale ($reason); no attempt recorded (head ${sha:0:7})" ;;
         not-fired:-)
             if [[ "$reason" == halt ]]; then
                 HALTED+=("$pr")
@@ -928,7 +932,17 @@ for entry in "${LAUNCH[@]}"; do
     pending_body+=$'\n'"$l_pr"$'\t'"$l_sha"$'\t'"$l_key"$'\t'"$l_tip"
 done
 _pcw_write "$STATE/pending/$id" "$pending_body"
-if PR_CYCLE_RESULT_FILE="$STATE/results/$id.tsv" PR_CYCLE_SKIP_NOTES="$SKIP_NOTES" "$PR_CYCLE_CMD" --go --only "$csv" --max-ready "$count"; then
+# Each DIRTY launch carries the head this tick saw. The fleet runner re-reads the PR right before
+# its rescue and skips it when that head moved or the PR is no longer DIRTY (backlog#2457).
+dirty_heads=""
+for entry in "${LAUNCH[@]}"; do
+    IFS='|' read -r l_pr l_sha _ _ l_kind <<< "$entry"
+    [[ "$l_kind" == DIRTY ]] || continue
+    [[ "$l_sha" =~ ^[0-9a-f]{40}$ ]] || l_sha=""
+    dirty_heads="${dirty_heads:+$dirty_heads,}$l_pr:$l_sha"
+done
+if PR_CYCLE_RESULT_FILE="$STATE/results/$id.tsv" PR_CYCLE_SKIP_NOTES="$SKIP_NOTES" PR_CYCLE_DIRTY_HEADS="$dirty_heads" \
+    "$PR_CYCLE_CMD" --go --only "$csv" --max-ready "$count"; then
     log "launched; pending $id"
     # Count every DIRTY launch, so the daily cap bounds the conflict re-tries.
     for entry in "${LAUNCH[@]}"; do

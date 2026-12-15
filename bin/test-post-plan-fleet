@@ -2697,8 +2697,8 @@ begin_case
 _term_line38="$(grep -n '^[0-9]\+\. \*\*STOP — hard terminator' "$_PRD/_phase7-verdict.md" | head -1 | cut -d: -f1)"
 [[ -n "$_term_line38" ]] \
     || fail "phase3-terminator-shasum: could not locate STOP hard terminator in _phase7-verdict.md"
-grep -q '909c38b09d92fc9bedd7011ff29451dee0b8bceb' \
-    < <(sed -n "${_term_line38}p" "$_PRD/_phase7-verdict.md" | sed 's/^[0-9]\{1,\}\. //' | shasum) \
+grep -q '909c38b09d92fc9bedd7011ff29451dee0b8bceb' < <(sed -n "${_term_line38}p" "$_PRD/_phase7-verdict.md" | sed 's/^[0-9]\{1,\}\. //' \
+    | shasum) \
     || fail "phase3-terminator-shasum: STOP hard terminator content changed — update the pin if intentional"
 end_case phase3-terminator-shasum
 fi
@@ -5183,6 +5183,95 @@ grep -qF 'Fired PR #1901' <<< "$out" && fail "inlock-duplicate: printed Fired PR
 clean_slots
 rm -rf /tmp/post-plan-fleet-runner-1901.sh /tmp/post-plan-fleet-runner-1901.sh.once /tmp/post-plan-fleet-1901.session /tmp/post-plan-fleet-1901.log
 end_case inlock-duplicate
+fi
+
+# --- dirty-recheck (backlog#2457) ------------------------------------------------------------
+# pr-cycle hands the fleet POST_PLAN_FLEET_DIRTY_HEADS=N:SHA for each DIRTY rescue. Right before
+# post-plan-now starts, the runner reads mergeStateStatus + headRefOid again. It skips when the
+# head moved or the state is known and not DIRTY. A failed read or UNKNOWN runs as before.
+if should_run "dirty-recheck"; then
+begin_case
+_dr_a="$(printf 'a%.0s' {1..40})"; _dr_b="$(printf 'b%.0s' {1..40})"
+_dr_row="$SCRATCH/dr-row.tsv"; _dr_calls="$SCRATCH/dr-gh-calls.txt"; _dr_ran="$SCRATCH/dr-ppn-ran"
+_dr_gh="$SCRATCH/.local/bin/gh-dirty-recheck"
+cat > "$_dr_gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$_dr_calls"
+case "\$*" in
+    *mergeStateStatus*) [[ -f "$_dr_row" ]] || exit 1; cat "$_dr_row" ;;
+    *) exit 1 ;;
+esac
+STUB
+chmod +x "$_dr_gh"
+_dr_ppn="$SCRATCH/.local/bin/dm-cs-dirty-recheck"
+cat > "$_dr_ppn" <<STUB
+#!/usr/bin/env bash
+touch "$_dr_ran"
+printf 'READY\n'
+printf 'RESULT: terminal=shipped-armed\n'
+STUB
+chmod +x "$_dr_ppn"
+# _dr_run <dirty-heads env> <gh row, or "" for a failing read>: fire PR 9901, run its runner.
+_dr_run() {
+    clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE" "$_DM_ARGV" "$_dr_row" "$_dr_calls" "$_dr_ran"
+    [[ -z "$2" ]] || printf '%b\n' "$2" > "$_dr_row"
+    POST_PLAN_FLEET_DIRTY_HEADS="$1" POST_PLAN_FLEET_PR_JSON="$_DM_JSON" POST_PLAN_FLEET_DRY_RUN=1 \
+        POST_PLAN_FLEET_DISCORD_DM="$_DM_STUB" POST_PLAN_FLEET_CLAUDE="$_dr_ppn" \
+        POST_PLAN_FLEET_GH="$_dr_gh" run_dm_driver --go >/dev/null 2>&1
+    HOME="$SCRATCH" bash "$_DM_RUNNER" >/dev/null 2>&1 || true
+}
+# 1. Conflict cleared on the snapshot head (the 2026-12-14 #4769 case): skip, no DM.
+rm -rf "$SCRATCH/.ibl5-pr-cycle-watch/fleet-logs"
+_dr_run "9901:$_dr_a" "CLEAN\t$_dr_a"
+grep -qsxF 'post-plan-fleet: outcome=stale' "$SCRATCH"/.ibl5-pr-cycle-watch/fleet-logs/9901-*.log \
+    || fail "dirty-recheck: the stale skip left no kept copy under fleet-logs"
+[[ ! -e "$_dr_ran" ]] || fail "dirty-recheck: post-plan-now ran on a PR that is no longer DIRTY"
+grep -qxF 'post-plan-fleet: outcome=stale' "$_DM_LOG" 2>/dev/null \
+    || fail "dirty-recheck: no outcome=stale line ($(cat "$_DM_LOG" 2>/dev/null))"
+grep -qxF 'post-plan-fleet: reason=not-dirty:CLEAN' "$_DM_LOG" 2>/dev/null \
+    || fail "dirty-recheck: no reason=not-dirty:CLEAN line"
+grep -qF 'dirty-recheck: skipped PR #9901' "$_DM_LOG" 2>/dev/null \
+    || fail "dirty-recheck: no logged skip reason"
+[[ ! -e "$_DM_CAPTURE" ]] || fail "dirty-recheck: a stale skip sent a DM ($(cat "$_DM_CAPTURE"))"
+[[ "$(derive_status "$_DM_LOG")" == 'SKIPPED (DIRTY snapshot stale)' ]] \
+    || fail "dirty-recheck: report status is '$(derive_status "$_DM_LOG")'"
+# 2. Head moved since the snapshot, even though GitHub still says DIRTY: skip.
+_dr_run "9901:$_dr_a" "DIRTY\t$_dr_b"
+[[ ! -e "$_dr_ran" ]] || fail "dirty-recheck: post-plan-now ran after the head moved"
+grep -qxF 'post-plan-fleet: reason=head-moved' "$_DM_LOG" 2>/dev/null \
+    || fail "dirty-recheck: no reason=head-moved line ($(cat "$_DM_LOG" 2>/dev/null))"
+# 3. Still DIRTY on the snapshot head: the rescue runs, with a note.
+_dr_run "9901:$_dr_a" "DIRTY\t$_dr_a"
+[[ -e "$_dr_ran" ]] || fail "dirty-recheck: a still-DIRTY PR did not run"
+grep -qF 'dirty-recheck: live state DIRTY' "$_DM_LOG" 2>/dev/null \
+    || fail "dirty-recheck: no still-DIRTY note in the log"
+! grep -qF 'outcome=stale' "$_DM_LOG" || fail "dirty-recheck: still-DIRTY run marked stale"
+# 4. UNKNOWN on the snapshot head (GitHub still computing): fail open, run.
+_dr_run "9901:$_dr_a" "UNKNOWN\t$_dr_a"
+[[ -e "$_dr_ran" ]] || fail "dirty-recheck: UNKNOWN state did not run the rescue"
+# 5. The re-read fails: fail open, run, and log it.
+_dr_run "9901:$_dr_a" ""
+[[ -e "$_dr_ran" ]] || fail "dirty-recheck: a failed re-read stalled the rescue"
+grep -qF 'dirty-recheck: re-read failed' "$_DM_LOG" 2>/dev/null \
+    || fail "dirty-recheck: failed re-read not logged ($(cat "$_DM_LOG" 2>/dev/null))"
+# 6. Snapshot head unknown ("N:"): the state check alone still skips a cleared conflict.
+_dr_run "9901:" "BEHIND\t$_dr_b"
+[[ ! -e "$_dr_ran" ]] || fail "dirty-recheck: head-unknown entry ran a non-DIRTY PR"
+grep -qxF 'post-plan-fleet: reason=not-dirty:BEHIND' "$_DM_LOG" 2>/dev/null \
+    || fail "dirty-recheck: head-unknown entry: no reason=not-dirty:BEHIND line"
+# 7. Not a DIRTY rescue (another PR listed): no re-read, runs as today.
+_dr_run "9902:$_dr_a" "CLEAN\t$_dr_a"
+[[ -e "$_dr_ran" ]] || fail "dirty-recheck: a PR outside the list was skipped"
+! grep -qF mergeStateStatus "$_dr_calls" 2>/dev/null \
+    || fail "dirty-recheck: re-read a PR that is not a DIRTY rescue"
+# 8. A malformed list is refused before anything fires.
+out="$(POST_PLAN_FLEET_DIRTY_HEADS="9901:nothex" POST_PLAN_FLEET_PR_JSON="$_DM_JSON" \
+    POST_PLAN_FLEET_DRY_RUN=1 run_dm_driver --go 2>&1)"; rc=$?
+[[ $rc -eq 2 ]] || fail "dirty-recheck: malformed list exit $rc, want 2"
+grep -qF 'POST_PLAN_FLEET_DIRTY_HEADS needs a comma list' <<< "$out" \
+    || fail "dirty-recheck: malformed list error text missing ($out)"
+clean_slots; rm -f "$_DM_LOG" "$_DM_CAPTURE" "$_DM_ARGV" "$_dr_row" "$_dr_calls" "$_dr_ran"
+end_case dirty-recheck
 fi
 
 # --- real-agents-dir guard ------------------------------------------------------------------

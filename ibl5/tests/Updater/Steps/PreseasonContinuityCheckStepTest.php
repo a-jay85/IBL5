@@ -238,7 +238,7 @@ class PreseasonContinuityCheckStepTest extends TestCase
         $result = $step->execute();
 
         $this->assertCount(26, $result->messages);
-        $this->assertSame('...and 5 more', $result->messages[25]);
+        $this->assertSame('ERROR: ...and 5 more', $result->messages[25]);
         $this->assertSame(30, $result->messageErrorCount);
     }
 

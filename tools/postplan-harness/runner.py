@@ -90,7 +90,7 @@ from harness import owner_intent
 from harness import review_done
 from harness import slim_review
 from harness.gate_backtest_replay import gate_backtest_result
-from harness.planfile import PlanInfo, locate_plan
+from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import baseline_guard

@@ -179,3 +179,7 @@ An armed PR with green checks and open review threads could sit unmerged. GitHub
 ## Addendum 2026-12-14: a pre-fire check that could not run takes the one rescue
 
 `bin/post-plan-now` now also exits 10 when a pre-fire check could not run, such as a matrix row whose command is missing. It prints a `PREFIRE-COULD-NOT-RUN` line for that case. The fleet reports it as `prefire-could-not-run:<check>`, and the tick records it in `attempts/`, so the PR waits until its diff changes. A relaunch on the same diff would hit the same broken command. `prefire-env:*` now means only that Docker, the DB or a prerequisite was down, and it stays a strike.
+
+## Addendum 2026-12-14: no outcome bot in the thread rescue
+
+ADR-0351 retires the outcome bot. After a pushed fix, the thread rescue runs the slim review seat and then starts `/pr-review`.

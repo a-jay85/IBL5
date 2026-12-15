@@ -1,6 +1,6 @@
 ---
 description: A committed corpus of blame-confirmed bug cases and clean cases scores the post-plan reviewer offline, and bin/check-reviewer-eval requires before/after score lines on any PR that changes the review surface.
-last_verified: 2026-12-08
+last_verified: 2026-12-14
 ---
 
 # ADR-0201: Reviewer eval corpus and before/after score check
@@ -54,3 +54,19 @@ No score ledger is committed. A score lives only in the PR body that changed the
 The `/pr-review` A and E seats are not scored. They run only inside the interactive skill, and scoring them needs a headless runner that loads the live prompt files. That work is [IBL5-backlog#2303](https://github.com/a-jay85/IBL5-backlog/issues/2303).
 
 This addendum reverses ADR-0328's deletion of the `bin/reviewer-eval` wrapper. The old `check-reviewer-eval` gate script stays deleted.
+
+## Addendum 2026-12-13: weekly corpus growth
+
+A weekly scheduled job grows the corpus from `fix:` commits whose blame points at a merged PR inside `window_days`. Blame corroboration through the same check `validate` runs stays the only way a case becomes confirmed. The job lists a candidate that fails it as skipped and never writes it.
+
+The job adds php and shell cases only. It drops every `.md` range, because a later fix often rewrites a doc line when the code changed (a count, a date), and blame cannot tell that from a false line. Docs cases stay hand-curated. The miner also ignores lines a fix only re-indented, so they never count as bug lines.
+
+The paid `run` fires only in a week that adds at least one case, and the job caps additions at 5 per week. This answers the cost objection to the nightly cron under Alternatives Considered without adding that cron.
+
+The committed per-case baseline file `tools/postplan-harness/fixtures/reviewer-eval/baseline.json` replaces the deleted `ibl5/docs/reviewer-eval.md` (example) as the source `check-claim` reads. It supersedes the 2026-12-08 statement that no score ledger is committed. The job judges a score drop on the case ids the baseline already scored and reports new cases apart.
+
+New cases land through a bot PR that arms auto-merge. That PR still waits on every required check, including the /pr-review done marker from ADR-0332. The late-push review starter on the owner's Mac runs that review.
+
+The job skips a week while the previous bot PR is still open. The job does not grow clean cases.
+
+The weekly run scores new cases first and stops starting reviews after a 90-minute budget, inside a 180-minute job limit. It keeps every case it scored. A new case that errors or runs out of time is left out of that week's PR and listed in its body, so it costs one review a week instead of the whole run. An already-baselined case that errors or is not reached keeps its old baseline entry and never counts as lost. When every new case drops out, the job commits nothing but still alerts on a recall drop in the already-baselined cases. Any errored review sends its own Discord alert, because the job itself stays green.

@@ -926,6 +926,10 @@ mutation-weekly-dispatch.yml#1 webhook=errors
 mutation.yml#1 webhook=errors
 promote-to-production.yml#1 webhook=errors-on-failure
 promote-to-production.yml#2 webhook=dev
+reviewer-eval-grow.yml#1 webhook=dev
+reviewer-eval-grow.yml#2 webhook=errors
+reviewer-eval-grow.yml#3 webhook=errors
+reviewer-eval-grow.yml#4 webhook=errors
 smoke-prod.yml#1 webhook=errors
 smoke-prod.yml#2 webhook=errors
 EXPECT_EOF
@@ -936,7 +940,7 @@ printf '\n-- notify-discord call sites --\n'
 # G1: the live workflows match the table.
 G1_GOT=$(notify_sites "$ROOT/.github/workflows")
 if [ "$G1_GOT" = "$NOTIFY_SITES_WANT" ]; then
-    ok "G1: 20 sites pass the expected webhook-url and none pings"
+    ok "G1: 23 sites pass the expected webhook-url and none pings"
 else
     fail "G1: call sites differ from the table"
     diff <(printf '%s\n' "$NOTIFY_SITES_WANT") <(printf '%s\n' "$G1_GOT") | sed 's/^/       /'

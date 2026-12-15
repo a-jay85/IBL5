@@ -3,16 +3,20 @@
 #
 # bin/reviewer-eval — score the pr-slim-reviewer seat against a corpus of known bugs.
 #
-# Usage: bin/reviewer-eval <run|validate|mine|hash|check-claim|bar> [flags]
+# Usage: bin/reviewer-eval <run|validate|mine|hash|check-claim|bar|grow|compare|weekly> [flags]
 #   run          review each corpus case offline with the live seat and print the score
 #   validate     check the corpus schema, its blame claims and the category floor offline
 #   mine         print bug or clean corpus candidates from history (writes no file)
 #   hash         print v=<surface hash> c=<corpus digest>
 #   check-claim  check a PR body's before/after score lines (--advisory never fails)
+#   grow         append mined cases that pass the blame check
+#   compare      compare a run result with the committed baseline (exit 1 on a drop)
+#   weekly       grow, score and compare; pays for a run only when it adds cases
 #   exit 0 ok, 1 finding or failure, 2 usage, 3 stopped (usage limit or expired login)
 #
 # The logic lives in tools/postplan-harness/harness/reviewer_eval.py. This wrapper puts the
-# harness on PYTHONPATH. `run` spends one Opus call per case and is never wired into CI.
+# harness on PYTHONPATH. `run` spends one Opus call per case. The weekly workflow calls it
+# through `weekly`, only in a week that adds cases.
 # Never reads a bare $HOME, so it runs under `env -i`.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }

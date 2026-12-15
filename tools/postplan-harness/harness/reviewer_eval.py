@@ -2,7 +2,8 @@
 
 Scores the reviewer over a corpus of known bugs and prints a
 one-line score (recall on confirmed bug cases, false alarms on clean cases).
-See ibl5/docs/reviewer-eval.md.
+The per-case baseline is tools/postplan-harness/fixtures/reviewer-eval/baseline.json, which
+the weekly corpus-growth job updates.
 """
 from __future__ import annotations
 
@@ -428,9 +429,13 @@ def _gitt(root: Path, *argv: str) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, errors="replace", check=False)
 
 
-def diff_line_sets(root: Path, commit: str, path: str) -> tuple[set[int], set[int]]:
-    """(removed_old_lines, added_new_lines) of `commit` for `path`."""
-    r = _gitt(root, "diff", "-U0", "--no-color", "--no-ext-diff",
+def diff_line_sets(root: Path, commit: str, path: str,
+                   ignore_whitespace: bool = False) -> tuple[set[int], set[int]]:
+    """(removed_old_lines, added_new_lines) of `commit` for `path`.
+
+    `ignore_whitespace` drops lines the commit only re-indented."""
+    ws = ["-w"] if ignore_whitespace else []
+    r = _gitt(root, "diff", "-U0", "--no-color", "--no-ext-diff", *ws,
               f"{commit}^", commit, "--", path)
     removed: set[int] = set()
     added: set[int] = set()
@@ -545,6 +550,44 @@ def blamed_by_fix_within(root: Path, commit: str, window_days: int, ref: str) ->
     return blamed
 
 
+def case_blame_errors(case: dict, repo_root: Path, ref: str = "HEAD") -> list[str]:
+    """The git checks one confirmed bug case must pass. `validate` and `grow` share them."""
+    errors: list[str] = []
+    cid, commit, fix = case["id"], case["commit"], case["fix_commit"]
+    anc_ok = True
+    for k, sha in (("commit", commit), ("fix_commit", fix)):
+        if not is_ancestor(repo_root, sha, ref):
+            errors.append(f"{cid}: {k} is not an ancestor of {ref}")
+            anc_ok = False
+    if not anc_ok:
+        return errors
+    if not subject(repo_root, commit).endswith(f"(#{case['pr']})"):
+        errors.append(f"{cid}: commit subject does not end with (#{case['pr']})")
+    if not subject(repo_root, fix).endswith(f"(#{case['fix_pr']})"):
+        errors.append(f"{cid}: fix_commit subject does not end with (#{case['fix_pr']})")
+    if commit == fix or not is_ancestor(repo_root, commit, fix):
+        errors.append(f"{cid}: fix_commit must be later than commit")
+    added_cache: dict[str, set[int]] = {}
+    for field in ("expected", "also_accept"):
+        for r in case.get(field, []):
+            if r["path"] not in added_cache:
+                added_cache[r["path"]] = diff_line_sets(repo_root, commit, r["path"])[1]
+            if not set(range(r["start"], r["end"] + 1)) <= added_cache[r["path"]]:
+                errors.append(f"{cid}: {field} range {r['path']}:{r['start']}-{r['end']} "
+                              f"is outside the lines added by commit")
+    corroborated = False
+    for path in sorted({r["path"] for r in case["expected"]}):
+        removed, _ = diff_line_sets(repo_root, fix, path)
+        for sha, orig in blame_origins(repo_root, f"{fix}^", path, removed):
+            if sha == commit and any(r["path"] == path and r["start"] <= orig <= r["end"]
+                                     for r in case["expected"]):
+                corroborated = True
+    if not corroborated:
+        errors.append(f"{cid}: blame does not corroborate: fix_commit removes no line "
+                      f"originating from commit inside the expected ranges")
+    return errors
+
+
 def validate_git(root: Path, corpus: dict, *, ref: str = "HEAD", now: float) -> list[str]:
     errors: list[str] = []
     window_days = corpus["window_days"]
@@ -552,38 +595,7 @@ def validate_git(root: Path, corpus: dict, *, ref: str = "HEAD", now: float) -> 
     if not confirmed:
         errors.append("no confirmed bug cases")
     for c in confirmed:
-        cid, commit, fix = c["id"], c["commit"], c["fix_commit"]
-        anc_ok = True
-        for k, sha in (("commit", commit), ("fix_commit", fix)):
-            if not is_ancestor(root, sha, ref):
-                errors.append(f"{cid}: {k} is not an ancestor of {ref}")
-                anc_ok = False
-        if not anc_ok:
-            continue
-        if not subject(root, commit).endswith(f"(#{c['pr']})"):
-            errors.append(f"{cid}: commit subject does not end with (#{c['pr']})")
-        if not subject(root, fix).endswith(f"(#{c['fix_pr']})"):
-            errors.append(f"{cid}: fix_commit subject does not end with (#{c['fix_pr']})")
-        if commit == fix or not is_ancestor(root, commit, fix):
-            errors.append(f"{cid}: fix_commit must be later than commit")
-        added_cache: dict[str, set[int]] = {}
-        for field in ("expected", "also_accept"):
-            for r in c.get(field, []):
-                if r["path"] not in added_cache:
-                    added_cache[r["path"]] = diff_line_sets(root, commit, r["path"])[1]
-                if not set(range(r["start"], r["end"] + 1)) <= added_cache[r["path"]]:
-                    errors.append(f"{cid}: {field} range {r['path']}:{r['start']}-{r['end']} "
-                                  f"is outside the lines added by commit")
-        corroborated = False
-        for path in sorted({r["path"] for r in c["expected"]}):
-            removed, _ = diff_line_sets(root, fix, path)
-            for sha, orig in blame_origins(root, f"{fix}^", path, removed):
-                if sha == commit and any(r["path"] == path and r["start"] <= orig <= r["end"]
-                                         for r in c["expected"]):
-                    corroborated = True
-        if not corroborated:
-            errors.append(f"{cid}: blame does not corroborate: fix_commit removes no line "
-                          f"originating from commit inside the expected ranges")
+        errors.extend(case_blame_errors(c, root, ref))
     for c in corpus["clean"]:
         cid, commit = c["id"], c["commit"]
         if not is_ancestor(root, commit, ref):
@@ -764,13 +776,29 @@ def format_category_line(bug: Sequence[tuple[str, CaseOutcome]], score: Score) -
 
 
 def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
-             log: Optional[Callable[[str], None]], *, err: Optional[TextIO] = None) -> int:
+             log: Optional[Callable[[str], None]], *, err: Optional[TextIO] = None,
+             result: Optional[dict] = None, deadline: Optional[float] = None,
+             first: Iterable[str] = ()) -> int:
     """Score the live slim seat over the corpus. Writes nothing in the repo tree.
 
     An errored or degraded case is a miss on a bug case and a degraded run on a clean case.
-    It is listed on stderr and makes the exit code 1 after the score line prints."""
+    It is listed on stderr and makes the exit code 1 after the score line prints.
+
+    `deadline` is a `time.monotonic()` value. A case that would start at or after it is
+    not reviewed: it joins `unscored`, adds no outcome, and also makes the exit code 1.
+    Bug cases named in `first` are reviewed before the others, so a deadline cuts the
+    old cases. When `result` is given it also gets `errored` and `unscored` id lists,
+    and `case_hits` leaves out both."""
     err = err if err is not None else sys.stderr
     errored: list[tuple[str, str]] = []
+    unscored: list[str] = []
+    first_ids = set(first)
+
+    def out_of_time(case: dict) -> bool:
+        if deadline is not None and time.monotonic() >= deadline:
+            unscored.append(case["id"])
+            return True
+        return False
 
     def review(case: dict) -> tuple[list[Finding], str]:
         try:
@@ -782,28 +810,48 @@ def run_eval(root: Path, corpus: dict, llm: object, out: TextIO,
         return findings, degraded
 
     bug: list[tuple[str, CaseOutcome]] = []
-    for case in [x for x in corpus["cases"] if x["status"] == "confirmed"]:
+    confirmed = [x for x in corpus["cases"] if x["status"] == "confirmed"]
+    confirmed.sort(key=lambda x: x["id"] not in first_ids)
+    for case in confirmed:
+        if out_of_time(case):
+            continue
         findings, degraded = review(case)
         hit = not degraded and case_hit(findings, accepted_ranges(case))
         bug.append((case_category(case), CaseOutcome(case["id"], "bug", tuple(findings),
                                                      (degraded,) if degraded else (), hit)))
     clean: list[CaseOutcome] = []
     for case in corpus["clean"]:
+        if out_of_time(case):
+            continue
         findings, degraded = review(case)
         clean.append(CaseOutcome(case["id"], "clean", tuple(findings),
                                  (degraded,) if degraded else (), None))
     score = compute_score([o for _, o in bug], clean,
                           v=surface_hash_worktree(root), c=corpus_digest(corpus))
+    if result is not None:
+        result["score_line"] = format_score_line(score)
+        result["errored"] = [cid for cid, _ in errored]
+        result["unscored"] = list(unscored)
+        skipped = set(result["errored"]) | set(unscored)
+        result["case_hits"] = {o.id: o.hit for _, o in bug if o.id not in skipped}
     print(format_score_line(score), file=out)
     print(format_category_line(bug, score), file=out)
     for cid, why in errored:
         print(f"errored {cid}: {why}", file=err)
-    return 1 if errored else 0
+    for cid in unscored:
+        print(f"unscored {cid}: time budget reached", file=err)
+    return 1 if errored or unscored else 0
 
 
-def _cmd_run(args: argparse.Namespace) -> int:
-    root = _repo_root(args.repo)
-    corpus_path = Path(args.corpus) if args.corpus else root / DEFAULT_CORPUS
+def run_corpus(corpus_path: Optional[Path], json_out: Optional[Path] = None,
+               repo: Optional[str] = None, *, budget_s: Optional[float] = None,
+               first: Iterable[str] = (), partial: bool = False) -> int:
+    """One paid scoring run. `json_out` gets the baseline-shaped result on exit 0.
+
+    With `partial`, exit 1 (errored or unscored cases) also writes it, plus sorted
+    `errored` and `unscored` id lists. `budget_s` stops new reviews after that many seconds."""
+    root = _repo_root(repo)
+    corpus_path = Path(corpus_path) if corpus_path else root / DEFAULT_CORPUS
     corpus = load_corpus(corpus_path)
     errors = validate_schema(corpus)
     if errors:
@@ -813,11 +861,25 @@ def _cmd_run(args: argparse.Namespace) -> int:
     def log(msg: str) -> None:
         print(msg, file=sys.stderr)
 
+    result: dict = {}
+    deadline = time.monotonic() + budget_s if budget_s is not None else None
     try:
-        return run_eval(root, corpus, llm, sys.stdout, log)
+        rc = run_eval(root, corpus, llm, sys.stdout, log, result=result,
+                      deadline=deadline, first=first)
     except HarnessError as e:
         print(f"error: {e.kind}: stopped; re-run once it clears", file=sys.stderr)
         return 3
+    if json_out is not None and (rc == 0 or (partial and rc == 1)):
+        doc = baseline_doc(result["score_line"], result["case_hits"])
+        if partial:
+            doc["errored"] = sorted(result["errored"])
+            doc["unscored"] = sorted(result["unscored"])
+        Path(json_out).write_text(dump_baseline(doc), encoding="utf-8")
+    return rc
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    return run_corpus(args.corpus, json_out=args.json_out, repo=args.repo)
 
 
 def _load_cached(path: Path) -> Optional[tuple[list[Finding], list[dict], list[str]]]:
@@ -910,13 +972,86 @@ def _cmd_mine(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# grow, compare, weekly (the logic lives in reviewer_eval_grow.py)
+# ---------------------------------------------------------------------------
+
+def _cmd_grow(args: argparse.Namespace) -> int:
+    from . import reviewer_eval_grow as grow
+    root = _repo_root(args.repo)
+    corpus_path = Path(args.corpus) if args.corpus else root / DEFAULT_CORPUS
+    try:
+        corpus = grow.load_corpus(corpus_path)
+        window_days = corpus["window_days"]
+        since = args.since or grow.default_since(window_days)
+        candidates = grow.mined_candidates(root, args.ref, since)
+        new_corpus, report = grow.grow_corpus(corpus, candidates, args.max_new, window_days,
+                                              root, args.ref)
+    except grow.GrowError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    except grow.EvalUsageError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    if args.report:
+        Path(args.report).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n",
+                                     encoding="utf-8")
+    if report["added"] and not args.dry_run:
+        corpus_path.write_text(grow.dump_corpus(new_corpus), encoding="utf-8")
+    for item in report["skipped"]:
+        print(f"skip #{item['intro_pr']} {item['fix_commit'][:12]}: {item['reason']}")
+    print(f"added={len(report['added'])} skipped={len(report['skipped'])}")
+    return 0
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    from . import reviewer_eval_grow as grow
+    baseline_path = Path(args.baseline) if args.baseline else _repo_root(None) / BASELINE_PATH
+    try:
+        baseline = grow.read_baseline(baseline_path)
+        current = grow.read_baseline(Path(args.current))
+    except grow.EvalUsageError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    result = grow.compare_runs(baseline, current)
+    if args.write:
+        baseline_path.write_text(dump_baseline(current), encoding="utf-8")
+    if args.report:
+        Path(args.report).write_text(json.dumps(result, indent=2, sort_keys=True) + "\n",
+                                     encoding="utf-8")
+    print(grow.compare_line(result))
+    return 1 if result["drop"] else 0
+
+
+# The job limit is 180 minutes; 90 minutes of budget plus one worst-case case (2400s seat
+# ceiling plus one retry) still fits.
+WEEKLY_BUDGET_S = 5400
+
+
+def _cmd_weekly(args: argparse.Namespace) -> int:
+    from . import reviewer_eval_grow as grow
+
+    def run_fn(corpus_path: Path, json_out: Path, first: Iterable[str] = ()) -> int:
+        return run_corpus(corpus_path, json_out=json_out, repo=args.repo,
+                          budget_s=WEEKLY_BUDGET_S, first=first, partial=True)
+
+    try:
+        return grow.run_weekly(Path(args.out_dir), args.dry_run, args.max_new, run_fn,
+                               args.bot_pr_open, repo=args.repo)
+    except grow.EvalUsageError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+
+# ---------------------------------------------------------------------------
 # Phase 6: hash and check-claim (the CI binding of a PR-body score to the surface)
 # ---------------------------------------------------------------------------
 
 SKIP_RE = re.compile(r"<!--\s*reviewer-eval-skip:\s*(.*?)\s*-->")
 REGRESSION_RE = re.compile(r"<!--\s*reviewer-eval-regression-ok:\s*(.*?)\s*-->")
-_BEFORE_RE = re.compile(r"^Reviewer eval before:[ \t]*(.+)$", re.M)
-_AFTER_RE = re.compile(r"^Reviewer eval after:[ \t]*(.+)$", re.M)
+BEFORE_LABEL = "Reviewer eval before:"
+AFTER_LABEL = "Reviewer eval after:"
+_BEFORE_RE = re.compile("^" + re.escape(BEFORE_LABEL) + r"[ \t]*(.+)$", re.M)
+_AFTER_RE = re.compile("^" + re.escape(AFTER_LABEL) + r"[ \t]*(.+)$", re.M)
 MIN_WAIVER_REASON = 15
 # check-claim compares before.c with the head corpus, so the base run must score this
 # branch's corpus file. `run` prints the score line first and a by-category line after it.
@@ -951,22 +1086,41 @@ def _cmd_hash(args: argparse.Namespace) -> int:
     return 0
 
 
-BASELINE_DOC = "ibl5/docs/reviewer-eval.md"
+BASELINE_PATH = "tools/postplan-harness/fixtures/reviewer-eval/baseline.json"
+
+
+def baseline_doc(score_line: Optional[str], case_hits: dict) -> dict:
+    """The one baseline/run-result shape. case_hits: {case_id: bool}."""
+    return {"schema_version": 1, "score_line": score_line,
+            "cases": {cid: {"hit": bool(h)} for cid, h in sorted(case_hits.items())}}
+
+
+def parse_baseline(text: str) -> Optional[dict]:
+    """Parse baseline JSON text. Returns the dict, or None when unparseable or wrong shape."""
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or doc.get("schema_version") != 1 or not isinstance(doc.get("cases"), dict):
+        return None
+    if not all(isinstance(c, dict) for c in doc["cases"].values()):
+        return None
+    return doc
+
+
+def dump_baseline(doc: dict) -> str:
+    return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
 
 def baseline_hits(root: Path, ref: str) -> Optional[int]:
-    """Recall hits of the last score line in the baseline doc at `ref`; None when absent."""
-    raw = read_git_ref(root, ref, BASELINE_DOC)
+    """Recall hits of the committed baseline at `ref`; None when absent or never scored."""
+    raw = read_git_ref(root, ref, BASELINE_PATH)
     if raw is None:
         return None
-    hits = None
-    for line in raw.decode("utf-8", errors="replace").splitlines():
-        if line.startswith(SCORE_LINE_PREFIX + " v="):
-            try:
-                hits = parse_score_line(line).hits
-            except EvalUsageError:
-                continue
-    return hits
+    doc = parse_baseline(raw.decode("utf-8", errors="replace"))
+    if doc is None or not doc["cases"]:
+        return None
+    return sum(1 for c in doc["cases"].values() if c.get("hit") is True)
 
 
 def check_claim(root: Path, base: str, head: str, body_loader: Callable[[], str], *,
@@ -986,7 +1140,7 @@ def check_claim(root: Path, base: str, head: str, body_loader: Callable[[], str]
     if hits:
         return 1
     print(f"check-reviewer-eval: WARNING: not blocking, because the baseline recall at {base} "
-          f"is {'absent' if hits is None else '0'} ({BASELINE_DOC}); the gate blocks once "
+          f"is {'absent' if hits is None else '0'} ({BASELINE_PATH}); the gate blocks once "
           f"the baseline recall is above 0", file=err)
     return 0
 
@@ -1154,7 +1308,31 @@ def main(argv: Optional[list[str]] = None) -> int:
     rn = sub.add_parser("run", help="score the live slim seat over the corpus (paid Opus calls)")
     rn.add_argument("--corpus", metavar="PATH", default=None)
     rn.add_argument("--repo", metavar="DIR", default=None)
+    rn.add_argument("--json-out", metavar="PATH", default=None,
+                    help="also write the per-case result as JSON (exit 0 only)")
     rn.set_defaults(func=_cmd_run)
+    gr = sub.add_parser("grow", help="append mined cases that pass the blame check")
+    gr.add_argument("--corpus", metavar="PATH", default=None)
+    gr.add_argument("--repo", metavar="DIR", default=None)
+    gr.add_argument("--ref", metavar="REF", default="HEAD")
+    gr.add_argument("--since", metavar="YYYY-MM-DD", default=None)
+    gr.add_argument("--max-new", type=int, default=5)
+    gr.add_argument("--report", metavar="PATH", default=None)
+    gr.add_argument("--dry-run", action="store_true")
+    gr.set_defaults(func=_cmd_grow)
+    cp = sub.add_parser("compare", help="compare a run result with the committed baseline")
+    cp.add_argument("--baseline", metavar="PATH", default=None)
+    cp.add_argument("--current", metavar="PATH", required=True)
+    cp.add_argument("--write", action="store_true", help="replace the baseline with --current")
+    cp.add_argument("--report", metavar="PATH", default=None)
+    cp.set_defaults(func=_cmd_compare)
+    wk = sub.add_parser("weekly", help="grow, score and compare (paid when cases are added)")
+    wk.add_argument("--out-dir", metavar="DIR", required=True)
+    wk.add_argument("--repo", metavar="DIR", default=None)
+    wk.add_argument("--dry-run", action="store_true")
+    wk.add_argument("--max-new", type=int, default=5)
+    wk.add_argument("--bot-pr-open", action="store_true")
+    wk.set_defaults(func=_cmd_weekly)
     mn = sub.add_parser("mine", help="print corpus candidates from history (writes nothing)")
     msub = mn.add_subparsers(dest="mine_cmd", required=True)
     mb = msub.add_parser("bugs", help="fixes that blame back to an introducing PR")

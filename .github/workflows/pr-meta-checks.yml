@@ -127,7 +127,9 @@ jobs:
               - 'tools/postplan-harness/fixtures/reviewer-eval/**'
               - 'tools/postplan-harness/harness/reviewer_eval.py'
               - 'tools/postplan-harness/harness/reviewer_eval_mine.py'
+              - 'tools/postplan-harness/harness/reviewer_eval_grow.py'
               - 'bin/reviewer-eval'
+              - '.github/workflows/reviewer-eval-grow.yml'
             review_surface:
               - '.claude/agents/pr-slim-reviewer.md'
               - 'tools/postplan-harness/harness/slim_review.py'
@@ -248,6 +250,9 @@ jobs:
             git fetch --no-tags --unshallow origin
           fi
           bin/reviewer-eval validate
+      - name: Reviewer eval weekly dry run
+        if: ${{ !cancelled() && steps.filter.outputs.reviewer_eval == 'true' }}
+        run: bin/reviewer-eval weekly --dry-run --out-dir "$RUNNER_TEMP/rew"
       - name: Reviewer eval score owed (advisory)
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.review_surface == 'true' }}
         env:

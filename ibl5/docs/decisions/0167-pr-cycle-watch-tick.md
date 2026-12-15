@@ -1,6 +1,6 @@
 ---
 description: Scheduled pr-cycle watcher tick, its retry and in-flight guards, the post-plan race fix in both directions, and the gate-timeout rerun.
-last_verified: 2026-12-14
+last_verified: 2026-12-15
 ---
 
 # ADR-0167: Schedule bin/pr-cycle on a launchd tick
@@ -183,3 +183,15 @@ An armed PR with green checks and open review threads could sit unmerged. GitHub
 ## Addendum 2026-12-14: no outcome bot in the thread rescue
 
 ADR-0351 retires the outcome bot. After a pushed fix, the thread rescue runs the slim review seat and then starts `/pr-review`.
+
+## Addendum 2026-12-15: the tick arms ready PRs
+
+The tick used to skip a green PR and leave arming to Stage 2 of a launched `bin/pr-cycle` run. A green PR that was ready to arm waited until some other PR got stuck. The tick now arms it.
+
+- It collects green, unarmed, non-draft PRs that carry no `needs-a-human` label, are not stacked on an open PR and have no rescue pending.
+- It does this only on a tick that launches no run, because a launch arms through its own Stage 2. A halt backoff counts as no launch.
+- It reads the `bin/pr-triage` report, keeps the collected PRs whose row is ARMABLE, and arms them with one `bin/pr-triage --arm --only <csv>`. `--only` narrows the arm and nothing else, so every row and bucket stays the same.
+- It never undoes a deliberate disarm. When a PR's newest auto-merge timeline event is a disable, the tick leaves it unarmed and lists it in the stuck DM, once per head.
+- A failed report, timeline read or arm arms nothing for that PR and retries next tick. A failed arm also goes in the stuck DM, once per head.
+- `--dry-run` reads the report and timelines, prints the would-run line and arms nothing.
+- `PR_CYCLE_ARM_READY=0` turns the pass off. `PR_CYCLE_TICK_TRIAGE_CMD` replaces the triage command in tests.

@@ -847,6 +847,22 @@ assert_viol "oc_proof_two_lines" 1 "[OC] behavior plan needs one **Proof:** line
 **Proof:** `bin/test-foo` case `bar`
 **Proof:** `bin/test-foo` case `baz`
 '
+# A crash in `outcome-verdict needs` must run the gate (only exit 3 skips it).
+# The python3 stub fails for the classifier alone. The one path is exempt, so
+# a working classifier would skip the gate and this plan would pass.
+OC_STUB="$(mktemp -d)"
+OC_REAL_PY="$(command -v python3)"
+cat > "$OC_STUB/python3" <<STUB
+#!/usr/bin/env bash
+case "\$*" in *harness.outcome_verdict*) exit 1 ;; esac
+exec "$OC_REAL_PY" "\$@"
+STUB
+chmod +x "$OC_STUB/python3"
+PATH="$OC_STUB:$PATH" assert_viol "oc_needs_crash_runs_gate" 1 "[OC] behavior plan (bin/check-plan) needs one **Outcome:** line" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (edit)
+'
+rm -rf "$OC_STUB"
 fi
 [ "$TCP_ONLY" != gateOC ] || h_done
 

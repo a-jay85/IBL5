@@ -45,6 +45,7 @@ from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, confor
                      manual_rows, manual_testing, metafix, outcome_log, outofscope, plan_guard, prosefix, rebase_cause, rules_budget_carveout,
                      same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import labels
+from harness.labels import NON_HOLDING_LABELS
 from harness import outcome_run, outcome_verdict
 from harness import conflict_report
 from harness import manual_html
@@ -89,13 +90,13 @@ from harness import owner_intent
 from harness import review_done
 from harness import slim_review
 from harness.gate_backtest_replay import gate_backtest_result
-from harness.planfile import locate_plan
+from harness.planfile import PlanInfo, locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import baseline_guard
 from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
                            UsageLedger)
-from harness.thread_ingestion import run_thread_ingestion
+from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, ReplayGit, classify_local_gate_denial,
                                     is_stale_base, is_stale_lease)
@@ -338,13 +339,14 @@ def run(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         plans_dir: str | None = None, live: bool = False,
         explicit_path: str | None = None,
         probe=None, state_dir: str | None = None, rebase_only: bool = False,
-        red_ci_rescue: bool = False) -> RunResult:
+        red_ci_rescue: bool = False, thread_rescue: bool = False) -> RunResult:
     """One pass, plus at most one re-run when a merged stacked child PR moved the
     branch after the review pass. The re-run repeats review, CI and every arming condition
     on the adopted tree; a second move there fails closed as remote-head-diverged."""
     kw = dict(mode=mode, worktree=worktree, headless=headless, plans_dir=plans_dir,
               live=live, explicit_path=explicit_path, probe=probe,
-              state_dir=state_dir, rebase_only=rebase_only, red_ci_rescue=red_ci_rescue)
+              state_dir=state_dir, rebase_only=rebase_only, red_ci_rescue=red_ci_rescue,
+              thread_rescue=thread_rescue)
     res = _run_pass(fixture, out_dir, llm, stacked_restarts=0, defer_llm_close=True, **kw)
     if res.error_kind != "stacked-child-restart":  # no stacked child adopted
         return res
@@ -377,6 +379,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
               explicit_path: str | None = None,
               probe=None, state_dir: str | None = None, rebase_only: bool = False,
               red_ci_rescue: bool = False,
+              thread_rescue: bool = False,
               stacked_restarts: int = 0,
               prior_audit: list[str] | None = None,
               defer_llm_close: bool = False) -> RunResult:
@@ -533,6 +536,18 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                       log, out_dir, slug=slug, live=live,
                                       state_dir=state_dir, plan=plan, mode=mode,
                                       fixture=fixture, run_started=run_started)
+
+        if thread_rescue:
+            ok, why, tr_pr = _thread_rescue_gate(
+                git, gh, slug, worktree, out_dir, live, state_dir, mode, log)
+            if not ok:
+                # Never fall through: the full path would re-review and re-arm an armed PR.
+                res.thread_rescue = {"outcome": f"not-eligible: {why}"}
+                res.terminal = TerminalState.REBASED_HELD
+                return _finish(res, out_dir)
+            return _thread_rescue(res, git, gh, llm, tr_pr, worktree, log, out_dir, slug=slug,
+                                  live=live, state_dir=state_dir, plan=plan,
+                                  master_sha=_master_sha(worktree))
 
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, cls, plan, log,
@@ -827,12 +842,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             head_ = git.head()
             if outcome_heads[-1:] == [head_]:
                 return
-            outcome_run.runner_step(
-                llm=llm, gh=gh, pr=pr, head=head_, body=gh.pr_body() or body,
-                plan_found=plan.found, branch=res.slug,
-                files=git.conformance_files(), worktree=worktree,
-                show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
-                state_dir=_state_dir(out_dir, live, state_dir), log=log)
+            _outcome_runner_step(llm, gh, git, res, plan, pr=pr, head=head_,
+                                 body=gh.pr_body() or body, worktree=worktree,
+                                 master_sha=master_sha, out_dir=out_dir, live=live,
+                                 state_dir=state_dir, log=log)
             outcome_heads.append(head_)
 
         def _evaluate_arm(log_suffix=""):
@@ -1101,17 +1114,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         fix_push_disarmed: list[bool] = []
 
         def _disarm_before_fix_push() -> None:
-            if pr and not fix_push_disarmed:
-                gh.pr_disable_auto_merge(pr)      # disarm BEFORE the fix push
-                still_armed = getattr(gh, "pr_auto_merge_armed", None)
-                if still_armed is not None and still_armed(pr):
-                    gh.pr_disable_auto_merge(pr)  # the adapter swallows errors: retry once
-                    if still_armed(pr):
-                        # Unconfirmed: leave the flag unset so the post-push recheck disarms.
-                        log("phase7 armed recheck: disarm before a fix push NOT confirmed")
-                        return
+            if pr and not fix_push_disarmed and _disarm_for_push(gh, pr, log):
                 fix_push_disarmed.append(True)
-                log("phase7 armed recheck: disarmed before a fix push")
 
         if fix_enabled and outcome.exit_code == 8:
             sha, outcome = _ci_fix_loop(git, gh, llm, log, res, worktree=worktree, pr=pr,
@@ -1400,25 +1404,66 @@ def _reclaim_stale_lease(git, log, phase: str, snap, *, run_git=None) -> None:
         f"({why}); lease refreshed")
 
 
+def _disarm_for_push(gh, pr, log) -> bool:
+    """Turn auto-merge off before a push. True only when the recheck reads unarmed, or
+    the adapter has no recheck."""
+    gh.pr_disable_auto_merge(pr)      # disarm BEFORE the fix push
+    still_armed = getattr(gh, "pr_auto_merge_armed", None)
+    if still_armed is not None and still_armed(pr):
+        gh.pr_disable_auto_merge(pr)  # the adapter swallows errors: retry once
+        if still_armed(pr):
+            # Unconfirmed: the caller keeps treating the PR as armed.
+            log("phase7 armed recheck: disarm before a fix push NOT confirmed")
+            return False
+    log("phase7 armed recheck: disarmed before a fix push")
+    return True
+
+
 def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out_dir,
-                                log, res, outcome_log_path=None) -> dict:
+                                log, res, outcome_log_path=None,
+                                hold_important_declines=False, before_push=None,
+                                pushed=None) -> dict:
     """Phase 4.5 wrapper: same commit/push injection as the Phase 5.5 remediation.
     Swallows everything except gate-path-edit (a local commit touched a gate-owning
     path; shipping it later would bypass the gate), push-failed (the tree and origin
     disagree; nothing downstream can reason about the head) and remote-unreachable
-    (GitHub is down; the run must reach exit 76)."""
+    (GitHub is down; the run must reach exit 76). With `before_push` (the thread rescue)
+    any other push error also becomes push-failed: auto-merge is already off and the local
+    fix commit is not on the remote, so a swallowed error would read as a pushed fix.
+    `pushed`, when given, counts the pushes that landed and keeps the last pushed head, so
+    a later push failure can still report the threads an earlier push fixed."""
     t0 = time.monotonic()
+
+    def _push():
+        if before_push is not None and not before_push():
+            raise HarnessError("push-failed", "disarm before a thread-rescue push not confirmed")
+        try:
+            head = _push_with_gate_fix(git, log, "phase4.5", llm=llm, worktree=worktree,
+                                       out_dir=out_dir, res=res, gh=gh,
+                                       pr=(pr if isinstance(git, LiveGit) else None))
+            if pushed is not None:
+                pushed["n"] = pushed.get("n", 0) + 1
+                pushed["head"] = head or git.head()
+            return head
+        except HarnessError as e:
+            if before_push is None or e.kind in ("push-failed", "remote-unreachable"):
+                raise
+            raise HarnessError("push-failed", f"thread-rescue push {e.kind}: {e.detail}") from e
+        except Exception as e:
+            if before_push is None:
+                raise
+            # auto-merge is already off; never let this read as a pushed fix
+            raise HarnessError("push-failed", f"thread-rescue push {e!r}") from e
+
     try:
         out = run_thread_ingestion(
             gh, llm, git, worktree or ".", pr, pre_posting_ids, out_dir, log,
             outcome_log_path=outcome_log_path,
+            hold_important_declines=hold_important_declines,
             include_outdated=True,   # Phase 4.5 re-runs drain outdated trusted threads left by earlier runs
             commit=lambda msg: _commit_with_gate_fix(
                 git, worktree, msg, log, phase="phase4.5", llm=llm, res=res, ledger=True),
-            push=lambda: _push_with_gate_fix(git, log, "phase4.5", llm=llm,
-                                             worktree=worktree, out_dir=out_dir,
-                                             res=res, gh=gh,
-                                             pr=(pr if isinstance(git, LiveGit) else None)))
+            push=_push)
     except HarnessError as e:
         if e.kind in ("gate-path-edit", "push-failed", "remote-unreachable"):
             raise
@@ -5196,6 +5241,155 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     return end("ci-fixed" if outcome.exit_code == 0 else "ci-fix-failed")
 
 
+def _thread_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, log
+                        ) -> tuple[bool, str, int | None]:
+    """Decide whether a thread rescue may run. Returns (ok, reason, pr).
+    Fails closed on any failed check or exception: the mode never runs the full path."""
+    def _no(why):
+        log(f"phase4.5 thread-rescue: not eligible ({why})")
+        return False, why, None
+    try:
+        if mode == "replay":
+            return _no("replay mode")
+        if not live or not gh.pr_exists():
+            return _no("no open PR")
+        staged = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"],
+                                capture_output=True, timeout=60)
+        if staged.returncode != 0:
+            return _no("uncommitted changes")
+        tracking = gitutil.tracking_sha(git.branch(), worktree)
+        if tracking and tracking != git.head():
+            return _no("local HEAD differs from its tracking ref")
+        pr = gh.pr_number()
+        if not gh.pr_auto_merge_armed(pr):
+            return _no("auto-merge is not armed")
+        ids = gh.pr_thread_ids(pr, strict=True)
+        if ids is None:
+            return _no("thread query failed")
+        threads = fetch_trusted_threads(gh, pr, ids, include_outdated=True)
+        if threads is None:
+            return _no("thread query failed")
+        important = sum(1 for t in threads if t.get("label") not in NON_HOLDING_LABELS)
+        if important == 0:
+            return _no("no important open threads")
+        return True, "eligible", pr
+    except Exception as e:  # noqa: BLE001 - fail closed
+        return _no(f"gate error {e!r}")
+
+
+def _outcome_runner_step(llm, gh, git, res, plan, *, pr, head, body, worktree, master_sha,
+                         out_dir, live, state_dir, log) -> None:
+    """The one outcome-bot call site: the arm path and the thread rescue both rerun it here."""
+    outcome_run.runner_step(
+        llm=llm, gh=gh, pr=pr, head=head, body=body,
+        plan_found=plan.found, branch=res.slug,
+        files=git.conformance_files(), worktree=worktree,
+        show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
+        state_dir=_state_dir(out_dir, live, state_dir), log=log)
+
+
+def _thread_rescue_outcome(git, gh, llm, log, res, *, worktree, pr, plan, master_sha,
+                           out_dir, live, state_dir) -> bool:
+    """Rerun the outcome bot on the pushed head. A raise is logged; the PR stays unarmed."""
+    if not (live and pr and worktree and os.path.isdir(worktree)):
+        return False
+    try:
+        _outcome_runner_step(llm, gh, git, res, plan if plan is not None else PlanInfo(),
+                             pr=pr, head=git.head(), body=gh.pr_body() or "",
+                             worktree=worktree, master_sha=master_sha, out_dir=out_dir,
+                             live=live, state_dir=state_dir, log=log)
+    except Exception as exc:  # noqa: BLE001 - the PR is already disarmed
+        log(f"thread rescue: outcome bot FAILED ({type(exc).__name__}: {exc})")
+        return False
+    return True
+
+
+def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live, state_dir,
+                   plan, master_sha):
+    """Run Phase 4.5 alone on an armed PR. Important declines stay open. A push disarms
+    first, then reruns the outcome bot and the slim seat and starts /pr-review. Never arms.
+    It does not rebase up front, but a push the pre-push hook denies for a stale base
+    rebases onto origin/master and pushes again (_push_with_lease_retry). Every branch
+    ends REBASED_HELD with its name in res.thread_rescue["outcome"]."""
+    res.pr_number = pr
+    info = {"outcome": "", "held_for_owner": [], "fixed": 0, "pushed_head": None}
+
+    def end(outcome):
+        info["outcome"] = outcome
+        res.thread_rescue = info
+        log(f"thread rescue: outcome={outcome}")
+        res.terminal = TerminalState.REBASED_HELD
+        return _finish(res, out_dir)
+
+    pre_posting_ids = gh.pr_thread_ids(pr, strict=True)  # this mode posts no threads
+    if pre_posting_ids is None:
+        return end("not-eligible: thread query failed")  # the tick reads this as "retry"
+    head0 = git.head()
+    pushed: dict = {"n": 0, "head": None}
+    try:
+        res.thread_ingestion = _run_thread_ingestion_phase(
+            gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, res,
+            outcome_log_path=os.path.join(_state_dir(out_dir, live, state_dir),
+                                          outcome_log.LOG_BASENAME),
+            hold_important_declines=True,
+            before_push=lambda: _disarm_for_push(gh, pr, log), pushed=pushed)
+    except HarnessError as e:
+        if e.kind != "push-failed":
+            raise
+        log(f"thread rescue: push failed ({e.detail})")
+        if pushed["n"]:
+            # An earlier thread's fix reached GitHub before this failure. Say so, and get
+            # that head reviewed; auto-merge is already off.
+            info["fixed"] = pushed["n"]
+            info["pushed_head"] = pushed["head"]
+            _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
+                             state_dir=state_dir, slug=slug)
+            _plan_guard_hold_now(gh, pr, log)
+            _decline_arm(gh, pr, log, f"thread rescue pushed {pushed['n']} fix(es), "
+                         "then a later push failed")
+            _start_review_after_fix(gh, pr, log)
+            return end("partial-push")
+        if "disarm" in (e.detail or ""):
+            return end("disarm-unconfirmed")
+        # before_push already turned auto-merge off, so say so where the owner looks.
+        _decline_arm(gh, pr, log, "thread rescue push failed after auto-merge was turned off")
+        return end("push-failed")
+    _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
+                     state_dir=state_dir, slug=slug)
+    _plan_guard_hold_now(gh, pr, log)  # /pr-review's settle step reads only the sticky
+    tally = res.thread_ingestion
+    info["fixed"] = tally.get("fixed", 0)
+    info["held_for_owner"] = list(tally.get("held_for_owner") or [])
+    if git.head() == head0:
+        if tally.get("error"):
+            info["error"] = tally["error"]
+            return end("fix-failed")
+        if tally.get("reason") == "cap-or-api-error":
+            return end("not-eligible: thread query failed")
+        if info["held_for_owner"]:
+            return end("held-for-owner")
+        return end("fix-skipped" if tally.get("skipped") else "nothing-pushed")
+    info["pushed_head"] = _pushed_head(git, worktree, git.head())
+    outcome_ran = _thread_rescue_outcome(
+        git, gh, llm, log, res, worktree=worktree, pr=pr, plan=plan, master_sha=master_sha,
+        out_dir=out_dir, live=live, state_dir=state_dir)
+    log(f"thread rescue: outcome bot ran={bool(outcome_ran)}")
+    commits = _first_parent_commits(worktree or ".", head0, git.head(), master=_merge_target(git))
+    fix_review = _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log)
+    slim_held = bool(fix_review["degraded"] or fix_review["important"])
+    if slim_held:
+        why = "thread-rescue fix review " + (
+            "degraded" if fix_review["degraded"]
+            else f"found {fix_review['important']} important finding(s)")
+        texts = [" ".join(t.split()) for t in fix_review.get("findings") or ()]
+        if texts:
+            why += ": " + "; ".join(texts)
+        _decline_arm(gh, pr, log, why, important=fix_review["important"],
+                     degraded=fix_review["degraded"])
+    _start_review_after_fix(gh, pr, log)  # thread rescue: the running label hides this push from the late-push starter
+    return end("slim-held" if slim_held else "pushed-awaiting-review")
+
+
 def _dm(msg: str) -> bool:
     """Send one operator DM. True only on exit 0. HOLDREPEAT_DM_CMD overrides the command."""
     repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -5409,6 +5603,10 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
         return ("RESULT: post-plan DECLINED — terminal=hold-repeat-declined; "
                 f"declined: same hold as last run ({reason}), no tokens spent. "
                 "Fix the missing files or re-run bin/post-plan-now --force.")
+    if res.thread_rescue:
+        outcome = res.thread_rescue.get("outcome") or "unknown"
+        return (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; thread rescue: {outcome}; "
+                "rebased only if a push needed it, auto-merge not armed by this run.")
     if res.terminal == TerminalState.REBASED_HELD:
         ro = res.rebase_only or {}
         if ro.get("noop"):
@@ -5562,6 +5760,11 @@ def main() -> int:
                          "human-only and its fingerprint matches, rebase and push, wait for "
                          "CI to settle, and run ci-fix alone on a red check other than "
                          "human-signoff; never review, never arm; otherwise run normally")
+    ap.add_argument("--thread-rescue", action="store_true",
+                    help="thread rescue (live only): run Phase 4.5 thread ingestion alone on an "
+                         "armed PR, hold important declines open, disarm before any push, rerun "
+                         "the outcome bot and the slim seat on a pushed fix and start "
+                         "/pr-review; never arms")
     ap.add_argument("--review-done-settle", type=int, metavar="PR",
                     help="the /pr-review runner tail: write the fallback review-done "
                          "marker, then arm, keep waiting, or disarm PR; prints one line")
@@ -5573,6 +5776,8 @@ def main() -> int:
                     help="--review-done-settle only: the runner skipped the review on a "
                          "head-keyed prior review")
     args = ap.parse_args()
+    if args.thread_rescue and (args.rebase_only or args.red_ci_rescue):
+        ap.error("--thread-rescue cannot be combined with --rebase-only or --red-ci-rescue")
     if args.review_done_settle is None:
         if args.review_rc is not None or args.review_head or args.review_prior:
             ap.error("--review-rc, --review-head and --review-prior need --review-done-settle")
@@ -5600,6 +5805,8 @@ def main() -> int:
         ap.error("--rebase-only is only valid with --live")
     if args.red_ci_rescue and not args.live:
         ap.error("--red-ci-rescue is only valid with --live")
+    if args.thread_rescue and not args.live:
+        ap.error("--thread-rescue is only valid with --live")
     if args.red_ci_rescue and args.rebase_only:
         ap.error("--red-ci-rescue and --rebase-only are mutually exclusive")
 
@@ -5623,7 +5830,8 @@ def main() -> int:
 
     res = run(fixture, args.out, llm, mode=args.mode, worktree=args.worktree,
               headless=not args.interactive, live=args.live, explicit_path=args.plan,
-              rebase_only=args.rebase_only, red_ci_rescue=args.red_ci_rescue)
+              rebase_only=args.rebase_only, red_ci_rescue=args.red_ci_rescue,
+              thread_rescue=args.thread_rescue)
     t = ledger.totals()
     rc = exit_code_for(res)
     rc = _settle_pause_marker(res, rc)

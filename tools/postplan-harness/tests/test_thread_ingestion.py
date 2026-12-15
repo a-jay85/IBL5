@@ -563,6 +563,22 @@ def test_run_empty_snapshot_skips_even_when_fetch_would_fail(tmp_path):
     assert os.path.exists(tmp_path / "thread-ingestion.json")
 
 
+@pytest.mark.parametrize("gh_rc, strict, want", [
+    (1, True, None), (1, False, set()), (0, True, {41}), (0, False, {41})])
+def test_live_thread_ids_sees_a_failed_gh_through_the_pipe(tmp_path, monkeypatch, gh_rc,
+                                                           strict, want):
+    """Runs the real shell pipe. Mutation caught: dropping `set -o pipefail`, which lets
+    jq's exit 0 turn a failed gh call into "no open threads"."""
+    stub = tmp_path / "bin" / "gh"
+    stub.parent.mkdir()
+    body = "echo '{\"commentId\": 41}'\n" if gh_rc == 0 else ""
+    stub.write_text(f"#!/bin/bash\n{body}exit {gh_rc}\n")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{stub.parent}{os.pathsep}{os.environ['PATH']}")
+    gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
+    assert gh.pr_thread_ids(PR, strict=strict) == want
+
+
 def test_run_failed_snapshot_skips_fetch(tmp_path, monkeypatch):
     live = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
 
@@ -1783,3 +1799,66 @@ def test_disposition_thread_denies_gh_pr_edit(tmp_path):
     assert "Bash(gh pr edit:*)" in ti.THREAD_FIX_DENIED_TOOLS
     _, _, llm = _frd(tmp_path, '{"verdict":"DECLINE","reason":"Already handled"}')
     assert "Bash(gh pr edit:*)" in llm.kwargs[0]["denied_tools"]
+
+
+# ---------------------------------------------------------------------------
+# thread rescue: hold important declines for the owner
+# ---------------------------------------------------------------------------
+
+PLAIN_DECLINE = '{"verdict": "DECLINE", "reason": "not a defect", "category": "wrong"}'
+
+
+def _ingest_holding(tmp_path, thread, llm, hold=True):
+    gh = _gh(tmp_path, {"trusted_threads": [thread], "pr_number": PR})
+    result = run_thread_ingestion(
+        gh, llm, ReplayGit({}), str(tmp_path), PR,
+        pre_posting_ids={THREAD_2340["commentId"]}, out_dir=str(tmp_path),
+        log=lambda m: None, commit=lambda m: "abc123", push=lambda: "def456",
+        hold_important_declines=hold)
+    return result, gh
+
+
+def test_hold_important_decline_leaves_thread_open(tmp_path):
+    result, gh = _ingest_holding(tmp_path, THREAD_2340, _llm({PURPOSE: PLAIN_DECLINE}))
+    assert _resolves(gh) == []
+    replies = _replies(gh)
+    assert len(replies) == 1
+    assert replies[0]["comment_id"] == THREAD_2340["commentId"]
+    assert replies[0]["body"].startswith(GATE_HOLD_MARKER)
+    assert "not a defect" in replies[0]["body"]
+    assert result["skipped"] == 1
+    assert result["declined"] == 0
+    assert result["held_for_owner"] == [THREAD_2340["commentId"]]
+
+
+def test_important_decline_resolves_by_default(tmp_path):
+    result, gh = _ingest(tmp_path, THREAD_2340, _llm({PURPOSE: PLAIN_DECLINE}))
+    resolves = _resolves(gh)
+    assert len(resolves) == 1
+    assert resolves[0]["body"].startswith("Declined:")
+    assert _replies(gh) == []
+    assert result["declined"] == 1
+    assert result["held_for_owner"] == []
+
+
+def test_nit_decline_still_resolves_under_hold_keyword(tmp_path):
+    result, gh = _ingest_holding(tmp_path, NIT_THREAD, _llm(
+        {PURPOSE: '{"verdict": "DECLINE", "reason": "deliberate", "category": "intentional"}'}))
+    assert len(_resolves(gh)) == 1
+    assert result["held_for_owner"] == []
+
+
+def test_owner_held_thread_not_reprocessed(tmp_path):
+    run1, run2 = tmp_path / "run1", tmp_path / "run2"
+    run1.mkdir()
+    run2.mkdir()
+    llm = _llm({PURPOSE: PLAIN_DECLINE})
+    _, gh1 = _ingest_holding(run1, THREAD_2340, llm)
+    calls_after_run1 = len(llm.tooled_argvs)
+    assert calls_after_run1 == 1
+    held = {**THREAD_2340, "lastBody": _replies(gh1)[0]["body"], "lastAuthorLogin": "a-jay85",
+            "lastAuthorType": "User"}
+    result2, gh2 = _ingest_holding(run2, held, llm)
+    assert len(llm.tooled_argvs) == calls_after_run1
+    assert _replies(gh2) == []
+    assert result2["skipped"] == 1

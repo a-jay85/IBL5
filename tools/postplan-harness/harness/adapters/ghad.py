@@ -188,7 +188,9 @@ class RecordingGh:
     def unresolved_findings(self, pr: int) -> list[str]:
         return []
 
-    def pr_thread_ids(self, pr: int) -> set[int]:
+    def pr_thread_ids(self, pr: int, strict: bool = False) -> set[int] | None:
+        if strict and self.fixture.get("thread_ids_error"):
+            return None
         return {int(x) for x in self.fixture.get("thread_ids", [])}
 
     def trusted_open_threads(self, pr: int, include_outdated: bool = False) -> list[dict] | None:
@@ -607,19 +609,24 @@ class LiveGh(RecordingGh):
             return ["unresolved-findings-api-error"]
         return proc.stdout.split()
 
-    def pr_thread_ids(self, pr: int) -> set[int]:
+    def pr_thread_ids(self, pr: int, strict: bool = False) -> set[int] | None:
+        """Open review-thread comment ids. A failed query reads as an empty set, or as
+        None with `strict`, so a caller that must tell "none" from "unknown" can."""
         from .llm import _run_reaped
+        failed = None if strict else set()
         if not PRF_LIB.exists():
-            return set()
-        argv = ["bash", "-c", "source \"$1\"; prf_review_threads \"$2\" | jq -r '.commentId // empty'", "_",
+            return failed
+        # pipefail: without it jq's exit 0 hides a failed gh call and reads as "no threads".
+        argv = ["bash", "-c", "set -o pipefail; source \"$1\"; "
+                "prf_review_threads \"$2\" | jq -r '.commentId // empty'", "_",
                 str(PRF_LIB), str(pr)]
         env = {k: v for k, v in os.environ.items() if k not in ("GH_CMD", "REPO_SLUG")}
         try:
             proc = _run_reaped(argv, None, self.timeout, self.worktree, env)
         except Exception:
-            return set()
+            return failed
         if proc.returncode != 0:
-            return set()
+            return failed
         result: set[int] = set()
         for line in proc.stdout.splitlines():
             line = line.strip()

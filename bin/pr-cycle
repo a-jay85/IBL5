@@ -87,6 +87,10 @@
 #                            sticky **Reviewed diff:** is fired with --red-ci-rescue-prs:
 #                            the harness rebases, waits for CI, and runs ci-fix alone on a
 #                            red check other than human-signoff. Default: 1
+#   PR_CYCLE_THREAD_RESCUE   0 disables the thread rescue. When 1, an armed PR with green
+#                            check runs in the OPEN-THREAD bucket is fired with
+#                            --thread-rescue-prs: the harness runs thread ingestion alone
+#                            and never arms. Default: 1
 #   PR_CYCLE_STOP_FILE       Stop file path.                  Default: $HOME/.ibl5-pr-cycle.stop
 #   PR_CYCLE_DRY_LAUNCH      With --go: emit the runner and print the submit argv; launch nothing.
 #   PR_CYCLE_TS              Timestamp token for runner/log paths (tests). Unset = date+PID at launch.
@@ -225,6 +229,9 @@ PR_CYCLE_UNKNOWN_POLLS="${PR_CYCLE_UNKNOWN_POLLS:-4}"   # warm-up rounds; 0 = of
 PR_CYCLE_UNKNOWN_SLEEP="${PR_CYCLE_UNKNOWN_SLEEP:-20}"  # seconds between rounds
 PR_CYCLE_REBASE_ONLY_HELD="${PR_CYCLE_REBASE_ONLY_HELD:-1}"
 PR_CYCLE_RED_CI_RESCUE_HELD="${PR_CYCLE_RED_CI_RESCUE_HELD:-1}"
+# Read as ${PR_CYCLE_THREAD_RESCUE:-1} where used; only bind it here (unset -> empty) so the
+# runner export loop works under set -u and an empty value stays empty.
+PR_CYCLE_THREAD_RESCUE="${PR_CYCLE_THREAD_RESCUE-}"
 PR_CYCLE_HOLDREPEAT_HARNESS="${PR_CYCLE_HOLDREPEAT_HARNESS:-$PR_CYCLE_MAIN_CHECKOUT/tools/postplan-harness}"
 PR_CYCLE_HOLDREPEAT_STATE_DIR="${PR_CYCLE_HOLDREPEAT_STATE_DIR:-$PR_CYCLE_HOLDREPEAT_HARNESS/out/state}"
 PR_CYCLE_HOLDREPEAT_AUTOFIX="${PR_CYCLE_HOLDREPEAT_AUTOFIX:-1}"
@@ -624,6 +631,19 @@ _armed_skip() {
     _as_bucket="$(_precheck_bucket "$_asn")"
     [ -z "$_as_bucket" ] && return 1
     [ "$_as_bucket" = "BLOCKED-CHECK" ] && return 1
+
+    # OPEN-THREAD: armed, held by open review threads. pr-triage ranks this bucket above
+    # BLOCKED-CHECK, so require green check runs (the tick's own pcw_check_verdict).
+    if [ "$_as_bucket" = "OPEN-THREAD" ] && [ "${PR_CYCLE_THREAD_RESCUE:-1}" != "0" ]; then
+        _as_sha="$(jq -r --argjson n "$_asn" \
+            '.[] | select(.number == $n) | .headRefOid // ""' \
+            "$RUNDIR/armed-state.json" 2>/dev/null || true)"
+        _as_cv="$("$PR_CYCLE_GH_CMD" api "repos/{owner}/{repo}/commits/$_as_sha/check-runs?per_page=100" 2>/dev/null | pcw_check_verdict || true)"
+        if [ "$_as_cv" = "green" ]; then
+            echo "$_asn" >> "$RUNDIR/stage1-thread-rescue.txt"
+            return 1
+        fi
+    fi
 
     return 0  # safe to skip
 }
@@ -1146,6 +1166,7 @@ _stage1_list() {
     : > "$RUNDIR/stage1-state-changed.txt"
     : > "$RUNDIR/stage1-rebase-only.txt"
     : > "$RUNDIR/stage1-red-ci-rescue.txt"
+    : > "$RUNDIR/stage1-thread-rescue.txt"
     : > "$RUNDIR/stage1-rescue.txt"
     : > "$RUNDIR/stage1-split.txt"
     while IFS=$'\t' read -r _sl_n _sl_needs; do
@@ -1163,6 +1184,12 @@ _stage1_list() {
         # Fails open: on any gh/jq error, _armed_skip returns 1 and we proceed normally.
         if _armed_skip "$_sl_n"; then
             echo "#$_sl_n — auto-merge already armed (auto-merge and the merge line carry it from here), skipping" >> "$RUNDIR/stage1-skipped.txt"
+            continue
+        fi
+        if grep -qxF "$_sl_n" "$RUNDIR/stage1-thread-rescue.txt" 2>/dev/null; then
+            echo "$_sl_n" >> "$RUNDIR/stage1-state-changed.txt"
+            echo "$_sl_n" >> "$RUNDIR/stage1.txt"
+            echo "#$_sl_n — armed with open review threads: thread rescue"
             continue
         fi
 
@@ -1480,6 +1507,7 @@ _stage1_fire() {
     _sc_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-state-changed.txt" 2>/dev/null | paste -sd, - || true)"
     _ro_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-rebase-only.txt" 2>/dev/null | paste -sd, - || true)"
     _rc_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-red-ci-rescue.txt" 2>/dev/null | paste -sd, - || true)"
+    _tr_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-thread-rescue.txt" 2>/dev/null | paste -sd, - || true)"
     _hf_csv="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-holdrepeat-fix.txt" 2>/dev/null | paste -sd, - || true)"
     _cf_csv="$(_conflict_fix_csv)"
     set +e
@@ -1487,7 +1515,7 @@ _stage1_fire() {
     STAGE1_FIRED=1
     : > "$RUNDIR/stage1-fired.marker"   # _stage1_result_file: a `stale` log must be newer
     env POST_PLAN_FLEET_AUTH_PROBE_CMD=true \
-        "$PR_CYCLE_READY_CMD" --pr-list "$_csv" --jobs "$JOBS" --go --wait --allow-test-only ${_sc_csv:+"--state-changed-prs=$_sc_csv"} ${_ro_csv:+"--rebase-only-prs=$_ro_csv"} ${_rc_csv:+"--red-ci-rescue-prs=$_rc_csv"} ${_hf_csv:+"--holdrepeat-fix-prs=$_hf_csv"} ${_cf_csv:+"--conflict-fix-prs=$_cf_csv"} \
+        "$PR_CYCLE_READY_CMD" --pr-list "$_csv" --jobs "$JOBS" --go --wait --allow-test-only ${_sc_csv:+"--state-changed-prs=$_sc_csv"} ${_ro_csv:+"--rebase-only-prs=$_ro_csv"} ${_rc_csv:+"--red-ci-rescue-prs=$_rc_csv"} ${_tr_csv:+"--thread-rescue-prs=$_tr_csv"} ${_hf_csv:+"--holdrepeat-fix-prs=$_hf_csv"} ${_cf_csv:+"--conflict-fix-prs=$_cf_csv"} \
         > "$RUNDIR/ready.out" 2> "$RUNDIR/ready.err"
     _rc=$?
     set -e
@@ -1870,9 +1898,10 @@ _report_dry_run() {
         _s1_sc="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-state-changed.txt" 2>/dev/null | paste -sd, - || true)"
         _s1_ro="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-rebase-only.txt" 2>/dev/null | paste -sd, - || true)"
         _s1_rc="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-red-ci-rescue.txt" 2>/dev/null | paste -sd, - || true)"
+        _s1_tr="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-thread-rescue.txt" 2>/dev/null | paste -sd, - || true)"
         _s1_hf="$(grep -xFf "$RUNDIR/stage1.txt" "$RUNDIR/stage1-holdrepeat-fix.txt" 2>/dev/null | paste -sd, - || true)"
         _s1_cf="$(_conflict_fix_csv)"
-        echo "would run: post-plan-fleet --pr-list $_s1_csv --jobs $JOBS --go --wait --allow-test-only${_s1_sc:+ --state-changed-prs=$_s1_sc}${_s1_ro:+ --rebase-only-prs=$_s1_ro}${_s1_rc:+ --red-ci-rescue-prs=$_s1_rc}${_s1_hf:+ --holdrepeat-fix-prs=$_s1_hf}${_s1_cf:+ --conflict-fix-prs=$_s1_cf}"
+        echo "would run: post-plan-fleet --pr-list $_s1_csv --jobs $JOBS --go --wait --allow-test-only${_s1_sc:+ --state-changed-prs=$_s1_sc}${_s1_ro:+ --rebase-only-prs=$_s1_ro}${_s1_rc:+ --red-ci-rescue-prs=$_s1_rc}${_s1_tr:+ --thread-rescue-prs=$_s1_tr}${_s1_hf:+ --holdrepeat-fix-prs=$_s1_hf}${_s1_cf:+ --conflict-fix-prs=$_s1_cf}"
     fi
     if [ "$PR_CYCLE_RESCUE" = "0" ]; then
         echo "DIRTY rescue: disabled (PR_CYCLE_RESCUE=0) — excluded PRs stay unreachable."
@@ -1932,7 +1961,7 @@ _launch() {
         for _v in PR_CYCLE_ATTACK_CMD PR_CYCLE_TRIAGE_CMD PR_CYCLE_READY_CMD \
                   PR_CYCLE_DM_CMD PR_CYCLE_GH_CMD PR_CYCLE_MAIN_CHECKOUT \
                   PR_CYCLE_RESCUE PR_CYCLE_DIRTY_RESERVE PR_CYCLE_SKIP_READY_WHEN_ARMABLE \
-                  PR_CYCLE_SKIP_HELD_UNCHANGED PR_CYCLE_REBASE_ONLY_HELD PR_CYCLE_RED_CI_RESCUE_HELD PR_CYCLE_HARNESS_OUT PR_CYCLE_FLEET_LOG_DIR \
+                  PR_CYCLE_SKIP_HELD_UNCHANGED PR_CYCLE_REBASE_ONLY_HELD PR_CYCLE_RED_CI_RESCUE_HELD PR_CYCLE_THREAD_RESCUE PR_CYCLE_HARNESS_OUT PR_CYCLE_FLEET_LOG_DIR \
                   PR_CYCLE_HOLDREPEAT_HARNESS PR_CYCLE_HOLDREPEAT_STATE_DIR PR_CYCLE_HOLDREPEAT_AUTOFIX PR_CYCLE_CONFLICT_AUTOFIX PLANS_DIR \
                   PR_CYCLE_AUTH_PROBE_CMD PR_CYCLE_PATCH_ID_CMD \
                   PR_CYCLE_STOP_FILE PR_CYCLE_RESULT_FILE PR_CYCLE_SKIP_NOTES PR_CYCLE_DIRTY_HEADS; do

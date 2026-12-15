@@ -289,6 +289,7 @@ UNSET="__UNSET__"
 E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
 E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
 E_ML=stub; E_MLSEL="$UNSET"
+E_TR="$UNSET"
 E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
 E_HOME="set"; E_STUB_RC=0
 E_PATCHID="$SCRATCH/patchid-identity"
@@ -314,6 +315,7 @@ reset() {
     E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
     E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
     E_ML=stub; E_MLSEL="$UNSET"
+    E_TR="$UNSET"
     rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch" "$SCRATCH/select-answer"
     E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
     E_HOME="set"; E_STUB_RC=0
@@ -488,6 +490,7 @@ run_tick() {
     _envv IBL5_USAGE_GATE_TEST_MODE "$E_USAGETEST"
     _envv PR_CYCLE_STOP_FILE "$E_STOP"
     _envv PR_CYCLE_WATCH_STATE_DIR "$E_STATE"
+    _envv PR_CYCLE_THREAD_RESCUE "$E_TR"
     case "$E_ML" in
         stub)  _envv PR_CYCLE_TICK_MERGE_LINE_CMD "$SCRATCH/merge-line-stub" ;;
         empty) _envv PR_CYCLE_TICK_MERGE_LINE_CMD "" ;;
@@ -3136,9 +3139,11 @@ reset; begin_case
 mkdir -p "$STATE_DIR/dm-stuck"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/101"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/202"
+mkdir -p "$STATE_DIR/thread/attempts"; echo aaa1111 > "$STATE_DIR/thread/attempts/202"
 _prune "$STATE_DIR" "101"
 [[ -f "$STATE_DIR/dm-stuck/101" ]] || fail "prune-dm-stuck: open PR's ledger was removed"
 [[ ! -e "$STATE_DIR/dm-stuck/202" ]] || fail "prune-dm-stuck: closed PR's ledger survived"
+[[ ! -e "$STATE_DIR/thread/attempts/202" ]] || fail "prune-dm-stuck: closed PR's thread attempt survived"
 end_case prune-dm-stuck
 fi
 
@@ -3183,6 +3188,7 @@ if should_run "stuck-armed-open-thread"; then
 reset; begin_case; set_out_root
 set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads "$OPEN_THREAD_JSON"
+E_TR=0
 run_tick --dry-run
 out_has 'stuck PR 101: armed, stalled on 1 open review thread(s) (head aaa1111)' \
     || fail "stuck-armed-open-thread: no stuck line: $OUT"
@@ -3208,7 +3214,7 @@ set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads '{"errors":[{"message":"boom"}]}'
 run_tick --dry-run
 out_has 'stuck check PR 101: thread query failed' || fail "stuck-armed-thread-api-error: no notice: $OUT"
-! out_has 'stuck PR 101:' || fail "stuck-armed-thread-api-error: listed as stuck: $OUT"
+out_has 'stuck PR 101: armed, thread query failed' || fail "stuck-armed-thread-api-error: not listed for the owner: $OUT"
 [[ "$RC" == 0 ]] || fail "stuck-armed-thread-api-error: rc=$RC"
 end_case stuck-armed-thread-api-error
 fi
@@ -3218,6 +3224,7 @@ if should_run "stuck-armed-thread-dm-once"; then
 reset; begin_case; set_out_root
 set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads "$OPEN_THREAD_JSON"
+E_TR=0
 run_tick
 [[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: dm_count $(dm_count) after tick 1"
 grep -qF '#101' "$SCRATCH/dm.log" || fail "stuck-armed-thread-dm-once: DM does not name #101"
@@ -3225,7 +3232,158 @@ grep -qF 'these PRs are stuck and need you.' "$SCRATCH/dm.log" || fail "stuck-ar
 [[ "$(head -c 14 "$SCRATCH/dm.log")" == "pr-cycle-watch" ]] || fail "stuck-armed-thread-dm-once: stuck DM is not a plain send: $(cat "$SCRATCH/dm.log")"
 run_tick
 [[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: tick 2 re-DM'd (count $(dm_count))"
+# A flapping thread query changes the reason text but not the head: still one DM.
+set_threads '{"errors":[{"message":"boom"}]}'
+run_tick
+[[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: query flip re-DM'd the same head (count $(dm_count))"
 end_case stuck-armed-thread-dm-once
+fi
+
+# armed_green_open_thread: an armed PR with green checks and one open review thread qualifies.
+tr_tick_state() {  # fixtures only; the caller opens the case
+    reset; set_out_root
+    set_prs "$ARMED101"; set_checks aaa1111 green
+    set_threads "$OPEN_THREAD_JSON"
+}
+tr_tick_setup() { tr_tick_state; begin_case; }
+if should_run "armed_green_open_thread"; then
+tr_tick_setup
+run_tick --dry-run
+out_has 'PR 101 qualifies: armed, green, 1 open review thread(s)' || fail "armed_green_open_thread: did not qualify: $OUT"
+grep -qF -- '--only 101' < <(grep -F 'would run:' <<< "$OUT") || fail "armed_green_open_thread: would-run line lacks 101: $OUT"
+out_has 'stuck PR 101' && fail "armed_green_open_thread: a PR the tick rescues is also listed stuck: $OUT"
+[[ "$RC" == 0 ]] || fail "armed_green_open_thread: rc=$RC"
+end_case armed_green_open_thread
+fi
+
+# The earlier skips still win over the thread rescue.
+if should_run "armed_green_thread_skips"; then
+begin_case
+tr_tick_state
+jq 'map(. + {labels:[{name:"needs-a-human"}]})' "$SCRATCH/prs.json" > "$SCRATCH/prs.tmp" && mv "$SCRATCH/prs.tmp" "$SCRATCH/prs.json"
+run_tick --dry-run
+out_has 'skip PR 101: needs-a-human' || fail "armed_green_thread_skips: no needs-a-human skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: needs-a-human PR qualified: $OUT"
+tr_tick_state
+set_jobs 4242 com.ibl5.post-plan-fleet-101
+run_tick --dry-run
+out_has 'skip PR 101: post-plan in flight' || fail "armed_green_thread_skips: no in-flight skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: in-flight PR qualified: $OUT"
+tr_tick_state
+set_checks aaa1111 pending
+run_tick --dry-run
+out_has 'skip PR 101: checks pending' || fail "armed_green_thread_skips: no pending skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: pending PR qualified: $OUT"
+end_case armed_green_thread_skips
+fi
+
+if should_run "thread_rescue_retry_cap"; then
+tr_tick_setup
+# A conflict or red-CI attempt on this key does not cap the thread rescue.
+mkdir -p "$STATE_DIR/attempts"; echo aaa1111 > "$STATE_DIR/attempts/101"
+run_tick --dry-run
+out_has 'PR 101 qualifies: armed, green, 1 open review thread(s)' || fail "thread_rescue_retry_cap: other rescue's attempt capped it: $OUT"
+rm -f "$STATE_DIR/attempts/101"
+mkdir -p "$STATE_DIR/thread/attempts"; echo aaa1111 > "$STATE_DIR/thread/attempts/101"
+run_tick --dry-run
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_retry_cap: no retry-cap skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "thread_rescue_retry_cap: qualified past the cap: $OUT"
+out_has 'stuck PR 101: armed, stalled on 1 open review thread(s)' || fail "thread_rescue_retry_cap: held PR not listed: $OUT"
+end_case thread_rescue_retry_cap
+fi
+
+if should_run "unarmed_green_thread_stays_green"; then
+tr_tick_setup
+set_prs '101|branch-one|aaa1111|BLOCKED|false|master|false'
+run_tick --dry-run
+out_has 'checks green (101)' || fail "unarmed_green_thread_stays_green: not in the green summary: $OUT"
+out_has 'PR 101 qualifies:' && fail "unarmed_green_thread_stays_green: unarmed PR qualified: $OUT"
+end_case unarmed_green_thread_stays_green
+fi
+
+if should_run "thread_rescue_chain_cap"; then
+tr_tick_setup
+mkdir -p "$STATE_DIR/rescue-chain"; echo '2 aaa1111 none 0 - 0' > "$STATE_DIR/rescue-chain/101"
+run_tick
+out_has 'thread rescue chain cap (2 rescues; head aaa1111)' || fail "thread_rescue_chain_cap: no chain-cap skip: $OUT"
+[[ "$(launch_count)" == 0 ]] || fail "thread_rescue_chain_cap: launched past the cap: $OUT"
+grep -qF 'a review thread is still open after 2 rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null \
+    || fail "thread_rescue_chain_cap: chain-cap DM does not name the open thread: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+grep -qF 'CI is still red' "$SCRATCH/dm.log" 2>/dev/null && fail "thread_rescue_chain_cap: chain-cap DM says CI is red on a green PR"
+end_case thread_rescue_chain_cap
+fi
+
+if should_run "thread_rescue_push_continues_chain"; then
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue"
+run_tick
+set_prs '101|branch-one|bbb2222|BLOCKED|false|master|true'; set_checks bbb2222 green
+run_tick
+[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_push_continues_chain: want 2 launches, got $(launch_count): $OUT"
+read -r _tr_n _tr_rest < "$STATE_DIR/rescue-chain/101"
+[[ "$_tr_n" -ge 1 ]] || fail "thread_rescue_push_continues_chain: chain count is '$_tr_n' after a recorded rescue"
+end_case thread_rescue_push_continues_chain
+fi
+
+if should_run "thread_rescue_records_attempt"; then
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue"
+run_tick
+run_tick
+out_has 'PR 101: thread rescue ran; thread attempt recorded (head aaa1111)' || fail "thread_rescue_records_attempt: no record line: $OUT"
+[[ "$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)" == aaa1111000* ]] \
+    || fail "thread_rescue_records_attempt: thread attempts file holds '$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)'"
+[[ -z "$(attempt 101)" ]] || fail "thread_rescue_records_attempt: used up the conflict/red-CI attempt: '$(attempt 101)'"
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_records_attempt: no retry-cap skip: $OUT"
+grep -qF 'PR #101 is still held by open review threads on head aaa1111' "$SCRATCH/dm.log" 2>/dev/null \
+    || fail "thread_rescue_records_attempt: retry-cap DM is not readable: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+[[ "$(launch_count)" == 1 ]] || fail "thread_rescue_records_attempt: relaunched: $(launch_count)"
+end_case thread_rescue_records_attempt
+fi
+
+# A thread rescue that times out, fails, or is refused before it starts records in the thread
+# ledger too: the conflict/red-CI attempt stays free and the thread retry cap holds.
+for _tr_case in 'timed-out|usage' 'failed|kind=agent-error' 'failed|terminal=failed' 'failed|prefire-refused:tests'; do
+_tr_name="thread_rescue_bad_end_own_ledger_$(tr -c 'a-z0-9\n' '_' <<< "$_tr_case")"
+if should_run "$_tr_name"; then
+tr_tick_setup
+set_result "101\tfired\t${_tr_case%%|*}\t${_tr_case#*|}"
+run_tick
+run_tick
+[[ -s "$STATE_DIR/thread/attempts/101" ]] || fail "$_tr_name: no thread attempt: $OUT"
+[[ -z "$(attempt 101)" ]] || fail "$_tr_name: used up the conflict/red-CI attempt: '$(attempt 101)'"
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "$_tr_name: no retry-cap skip: $OUT"
+[[ "$(launch_count)" == 1 ]] || fail "$_tr_name: relaunched: $(launch_count)"
+end_case "$_tr_name"
+fi
+done
+
+# A thread launch whose PR went DIRTY first ran the conflict rescue, so that attempt is shared.
+# The empty tip is an unreadable master tip. The kind must not shift into its place.
+if should_run "thread_rescue_turned_conflict"; then
+tr_tick_setup
+mkdir -p "$STATE_DIR/pending" "$STATE_DIR/results"
+printf '# result=%s started=%s\n101\taaa1111\t%s\t\tthreads\n' \
+    "$STATE_DIR/results/tr1.tsv" "$(date +%s)" "$(key_of aaa1111)" > "$STATE_DIR/pending/tr1"
+printf '# pr-cycle-result v1\n101\tfired\tconflict\trebase-conflict\n' > "$STATE_DIR/results/tr1.tsv"
+set_prs '101|branch-one|aaa1111|DIRTY|false|master|true'
+run_tick
+[[ "$(attempt 101)" == "$(key_of aaa1111)" ]] || fail "thread_rescue_turned_conflict: shared attempt is '$(attempt 101)'"
+[[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_turned_conflict: recorded a thread attempt"
+[[ "$(conflict_hold 101)" == "unknown" ]] || fail "thread_rescue_turned_conflict: hold is '$(conflict_hold 101)', want unknown"
+end_case thread_rescue_turned_conflict
+fi
+
+# A rescue that could not read the threads records nothing and relaunches next tick.
+if should_run "thread_rescue_query_failure_retries"; then
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue-retry"
+run_tick
+run_tick
+out_has 'no attempt recorded, retrying next tick' || fail "thread_rescue_query_failure_retries: no retry line: $OUT"
+[[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_query_failure_retries: query failure used up the attempt"
+[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_query_failure_retries: query failure was not retried: $(launch_count)"
+end_case thread_rescue_query_failure_retries
 fi
 
 # stuck-draft (negative): a draft PR is not stuck.
@@ -3652,7 +3810,7 @@ fi
 done
 
 # --- red-CI rescue chain cap ---------------------------------------------------------------
-chain_dm_lines() { local n; n="$(grep -cF 'CI is still red after 2 red-CI rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null)"; printf '%s\n' "${n:-0}"; }
+chain_dm_lines() { local n; n="$(grep -cF 'CI is still red after 2 rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null)"; printf '%s\n' "${n:-0}"; }
 chain_file() { cat "$STATE_DIR/rescue-chain/$1" 2>/dev/null; }
 set_plan() { mkdir -p "$HOME_DIR/claude-plans"; printf '%s\n' "$2" > "$HOME_DIR/claude-plans/$1.md"; }
 # release_pending <row>...: write the result file a still-pending launch names in its header.

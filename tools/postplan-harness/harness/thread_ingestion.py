@@ -56,6 +56,13 @@ def gate_hold_body(why: str) -> str:
     return f"{GATE_HOLD_MARKER}\nHeld for a human: the post-plan fixer will not edit gate paths ({why})."
 
 
+def owner_hold_body(why: str) -> str:
+    """Marker reply for an important finding the thread rescue declined. It carries the
+    gate-hold marker, so _is_gate_held skips the thread until a human replies."""
+    marker = GATE_HOLD_MARKER
+    return f"{marker}\nHeld for a human: the post-plan fixer declined this important finding and will not resolve it ({why})."
+
+
 def _is_gate_held(thread: dict) -> bool:
     """True when the thread's LATEST comment is a gate-hold marker from a trusted author.
 
@@ -228,10 +235,12 @@ def fixed_body(sha: str, reason: str) -> str:
 
 def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push, model="sonnet",
                        info: dict | None = None, defer: list | None = None,
-                       timeout: int | None = None) -> str:
+                       timeout: int | None = None, hold_important_declines: bool = False) -> str:
     """Evaluate and action one review thread. Returns 'fixed', 'declined', or 'skipped'.
 
     A DECLINE with category gate-path returns 'skipped' and sets info["gate_hold"].
+    With `hold_important_declines`, any other DECLINE on an important thread returns 'skipped'
+    and sets info["owner_hold"].
     A DECLINE carrying a valid follow-up files a backlog issue after its thread resolves.
     With `defer` set, the resolve reply (and any follow-up) is appended to `defer` as a dict instead of posted;
     with `timeout` set, it bounds the fixer session.
@@ -300,6 +309,11 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
                 info["gate_hold"] = True
             log(f"thread {cid}: gate-path decline; thread held open for a human")
             return "skipped"
+        if hold_important_declines and thread.get("label") not in NON_HOLDING_LABELS:
+            if info is not None:
+                info["owner_hold"] = True
+            log(f"thread {cid}: important decline held open for the owner")
+            return "skipped"
         category = verdict_obj.get("category")
         if thread.get("label") in NON_HOLDING_LABELS and category not in WONT_FIX_CATEGORIES:
             log(f"thread {cid}: {thread.get('label')} decline with category {category!r} "
@@ -352,14 +366,15 @@ def disposition_thread(thread, llm, git, worktree, pr, gh, log, *, commit, push,
 
 def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, *, commit, push, model="sonnet",
                          outcome_log_path: str | None = None, origin: str = ORIGIN_PRE_EXISTING,
-                         keep=None, include_outdated: bool = False) -> dict:
+                         keep=None, include_outdated: bool = False,
+                         hold_important_declines: bool = False) -> dict:
     """Run the thread ingestion loop and write the pass's result file to out_dir."""
     if origin not in (ORIGIN_PRE_EXISTING, ORIGIN_SAME_RUN):
         raise ValueError(f"unknown origin {origin!r}")
     threads = fetch_trusted_threads(gh, pr, pre_posting_ids, keep=keep, include_outdated=include_outdated)
     if threads is None:
         result: dict = {"found": 0, "fixed": 0, "declined": 0, "skipped": 0, "last_sha": None, "reason": "cap-or-api-error",
-                        "origin": origin, "outdated_found": 0, "deferred_outdated": 0}
+                        "origin": origin, "outdated_found": 0, "deferred_outdated": 0, "held_for_owner": []}
         with open(os.path.join(out_dir, result_basename(origin)), "w") as fh:
             json.dump(result, fh)
         return result
@@ -389,6 +404,7 @@ def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, l
     skipped = 0
     per_thread: list[dict] = []
     events: list[dict] = []
+    held_for_owner: list[int] = []
 
     for thread in threads:
         cid = thread.get("commentId")
@@ -404,7 +420,8 @@ def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, l
         try:
             outcome = disposition_thread(thread, llm, git, worktree, pr, gh, log,
                                          commit=_tracked_commit, push=_tracked_push, model=model,
-                                         info=thread_info)
+                                         info=thread_info,
+                                         hold_important_declines=hold_important_declines)
         except HarnessError as e:
             if e.kind != "thread-resolve-failed":
                 raise
@@ -424,6 +441,12 @@ def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, l
                 gh.reply_review_thread(pr, cid, gate_hold_body(why))
             except Exception as e:  # noqa: BLE001 - a lost marker costs one more fixer attempt next run
                 log(f"thread {cid}: gate-hold marker post failed ({e!r}); thread stays open")
+        if thread_info.get("owner_hold"):
+            held_for_owner.append(cid)
+            try:
+                gh.reply_review_thread(pr, cid, owner_hold_body(thread_info.get("reason") or "no reason given"))
+            except Exception as e:  # noqa: BLE001 - a lost marker costs one more fixer attempt next run
+                log(f"thread {cid}: owner-hold marker post failed ({e!r}); thread stays open")
         post_sha = last_sha_box[0] if last_sha_box[0] != pre_sha else None
         if outcome == "fixed":
             fixed += 1
@@ -466,6 +489,7 @@ def run_thread_ingestion(gh, llm, git, worktree, pr, pre_posting_ids, out_dir, l
         "origin": origin,
         "outdated_found": outdated_found,
         "deferred_outdated": deferred_outdated,
+        "held_for_owner": held_for_owner,
     }
     with open(os.path.join(out_dir, result_basename(origin)), "w") as fh:
         json.dump(result, fh)

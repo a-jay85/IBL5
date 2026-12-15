@@ -359,7 +359,7 @@ begin_case
 clean_slots
 POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --jobs 3 >/dev/null 2>&1
 if [[ -f /tmp/post-plan-fleet-runner-1901.sh ]]; then
-    grep -qxF 'POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?' \
+    grep -qxF 'POSTPLAN_FIRED_BY="$POSTPLAN_FIRED_BY" timeout "$PPN_TIMEOUT_SECS" "$POST_PLAN_NOW_BIN" --pr "$PR" --foreground ${ALLOW_TEST_ONLY_ARG:+"$ALLOW_TEST_ONLY_ARG"} ${STATE_CHANGED_ARG:+"$STATE_CHANGED_ARG"} ${REBASE_ONLY_ARG:+"$REBASE_ONLY_ARG"} ${RED_CI_RESCUE_ARG:+"$RED_CI_RESCUE_ARG"} ${THREAD_RESCUE_ARG:+"$THREAD_RESCUE_ARG"} > "$LOG" 2>&1 || RC=$?' \
         /tmp/post-plan-fleet-runner-1901.sh \
         || fail "runner-line-hand-started: runner lacks the post-plan-now line"
     grep -qxF "POSTPLAN_FIRED_BY=post-plan-fleet" /tmp/post-plan-fleet-runner-1901.sh \
@@ -601,6 +601,32 @@ clean_slots
 end_case red-ci-rescue-prs-accepted
 fi
 
+# --thread-rescue-prs=<csv> bakes --thread-rescue into only the listed PRs' runners.
+if should_run "thread-rescue-prs-accepted"; then
+begin_case
+clean_slots
+rm -f /tmp/post-plan-fleet-runner-*.sh
+_tr_prs="$(jq -r '.[].number' "$SCRATCH/two-open.json" | paste -sd, -)"
+_tr_other="$(jq -r '.[].number' "$SCRATCH/two-open.json" | grep -vx 1901 | head -n 1)"
+out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr-list "$_tr_prs" --allow-test-only --thread-rescue-prs=1901 2>&1)"; rc=$?
+[[ $rc -eq 0 ]] || fail "thread-rescue-prs-accepted: --go exited $rc (out: $out)"
+grep -qxF 'THREAD_RESCUE_ARG=--thread-rescue' /tmp/post-plan-fleet-runner-1901.sh 2>/dev/null \
+    || fail "thread-rescue-prs-accepted: 1901 header lacks THREAD_RESCUE_ARG=--thread-rescue"
+grep -qxF "THREAD_RESCUE_ARG=''" "/tmp/post-plan-fleet-runner-${_tr_other}.sh" 2>/dev/null \
+    || fail "thread-rescue-prs-accepted: PR ${_tr_other} header lacks THREAD_RESCUE_ARG=''"
+grep -qE -- '--foreground --allow-test-only --thread-rescue$' < <(grep -E '^DRY\(invocation\) PR #1901:' <<< "$out") \
+    || fail "thread-rescue-prs-accepted: 1901 dry-run line does not end with the flags: $out"
+grep -qF -- '--thread-rescue' < <(grep -E "^DRY\(invocation\) PR #${_tr_other}:" <<< "$out") \
+    && fail "thread-rescue-prs-accepted: PR ${_tr_other} dry-run line carries --thread-rescue"
+for _tr_clash in --rebase-only-prs=1901 --red-ci-rescue-prs=1901 --holdrepeat-fix-prs=1901; do
+    out="$(POST_PLAN_FLEET_PR_JSON="$SCRATCH/two-open.json" POST_PLAN_FLEET_DRY_RUN=1 run_driver --go --pr 1901 --thread-rescue-prs=1901 "$_tr_clash" 2>&1)"; rc=$?
+    [[ $rc -eq 2 ]] || fail "thread-rescue-prs-accepted: clash with $_tr_clash exited $rc (out: $out)"
+done
+rm -f /tmp/post-plan-fleet-runner-*.sh
+clean_slots
+end_case thread-rescue-prs-accepted
+fi
+
 # The baked runner hands --red-ci-rescue to the post-plan-now stub as its own argument.
 if should_run "red-ci-rescue-runner-bakes-arg"; then
 begin_case
@@ -689,6 +715,19 @@ _ppn_probe="$(
 [[ "$_ppn_probe" == "e[ --red-ci-rescue] f[] g[]" ]] \
     || fail "post-plan-now-red-ci-rescue-helpers: probe gave '$_ppn_probe'"
 end_case post-plan-now-red-ci-rescue-helpers
+fi
+
+# bin/post-plan-now: the harness flag appears only in thread-rescue mode.
+if should_run "post-plan-now-thread-rescue-helpers"; then
+begin_case
+_ppn_probe="$(
+    # shellcheck source=/dev/null
+    . "$_ppn_bin"
+    printf 'e[%s] f[%s] g[%s]' "$(thread_rescue_harness_arg 1)" "$(thread_rescue_harness_arg 0)" "$(thread_rescue_harness_arg "")"
+)"
+[[ "$_ppn_probe" == "e[ --thread-rescue] f[] g[]" ]] \
+    || fail "post-plan-now-thread-rescue-helpers: probe gave '$_ppn_probe'"
+end_case post-plan-now-thread-rescue-helpers
 fi
 
 # A valued --red-ci-rescue= is an unknown argument (exit 1), like --rebase-only=.
@@ -3894,6 +3933,27 @@ _dm_result_case 107 'RESULT: post-plan REBASED — terminal=rebased-held PR #280
 _dm_result_case 108 'RESULT: post-plan REBASED — terminal=rebased-held PR #2806; merged master and pushed abc1234; held for a human (prior hold 7,8); no review run, auto-merge not armed.' <<< '{"terminal": "rebased-held"}'
 [[ "$(_outcome_of)" == rebased ]] || fail "fleet-outcome-line-red-ci: plain gave '$(_outcome_of)'"
 [[ "$(_reason_of)" == rebase-only ]] || fail "fleet-outcome-line-red-ci: plain reason '$(_reason_of)'"
+_dm_result_case 115 'RESULT: post-plan REBASED — terminal=rebased-held PR #2807; thread rescue: held-for-owner; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+[[ "$(_reason_of)" == thread-rescue ]] || fail "fleet-outcome-line-red-ci: thread reason '$(_reason_of)'"
+grep -qF 'THREAD RESCUE: held-for-owner' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: thread DM lacks its outcome ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+grep -qF 'open for you' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: thread DM does not name the held threads"
+grep -qF 'merged master' "$_DM_CAPTURE" 2>/dev/null \
+    && fail "fleet-outcome-line-red-ci: thread DM claims a master merge"
+_dm_result_case 116 'RESULT: post-plan REBASED — terminal=rebased-held PR #2808; thread rescue: push-failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+grep -qF 'Nothing reached GitHub' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: push-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+_dm_result_case 117 'RESULT: post-plan REBASED — terminal=rebased-held PR #2809; thread rescue: partial-push; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+grep -qF 'then a later push failed' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: partial-push DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+grep -qF 'Nothing reached GitHub' "$_DM_CAPTURE" 2>/dev/null \
+    && fail "fleet-outcome-line-red-ci: partial-push DM says nothing was pushed"
+_dm_result_case 118 'RESULT: post-plan REBASED — terminal=rebased-held PR #2810; thread rescue: fix-failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+grep -qF 'thread fixer failed' "$_DM_CAPTURE" 2>/dev/null \
+    || fail "fleet-outcome-line-red-ci: fix-failed DM wrong ($(cat "$_DM_CAPTURE" 2>/dev/null))"
+_dm_result_case 119 'RESULT: post-plan REBASED — terminal=rebased-held PR #2811; thread rescue: not-eligible: thread query failed; rebased only if a push needed it, auto-merge not armed by this run.' <<< '{"terminal": "rebased-held"}'
+[[ "$(_reason_of)" == thread-rescue-retry ]] || fail "fleet-outcome-line-red-ci: query-failed reason '$(_reason_of)'"
 end_case fleet-outcome-line-red-ci
 fi
 

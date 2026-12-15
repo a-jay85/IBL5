@@ -497,10 +497,10 @@ pcw_add_conflict_fix() {  # <dir> <pr> <sha>: writes "<sha> <count+1>", prints t
 pcw_kind_dm_due()    { ! _pcw_holds "$1/dm-$2/$3" "$4" "${5:-}"; }
 pcw_kind_mark_dm()   { _pcw_write "$1/dm-$2/$3" "$4"; }
 # pcw_pending_has <state-dir> <pr>: 0 when a launched, not yet settled rescue lists the PR.
-# pending/<id> is "# result=<path> started=<epoch>" then one "<pr><TAB><sha><TAB><key>[<TAB><master-tip>[<TAB>DIRTY]]" line per PR
+# pending/<id> is "# result=<path> started=<epoch>" then one "<pr><TAB><sha><TAB><key>[<TAB><master-tip>[<TAB><kind>]]" line per PR
 # (files from the pre-key tick have no key column; reconcile reads it as key = sha. Files from before the
-# master-tip column have no 4th column; settle records the conflict hold as unknown. Only a DIRTY launch has the
-# 5th column; its tip column can be empty, so read the columns without collapsing tabs).
+# master-tip column have no 4th column; settle records the conflict hold as unknown. Only a DIRTY or threads
+# launch has the 5th column; its tip column can be empty, so read the columns without collapsing tabs).
 pcw_pending_has() {
     local f
     for f in "$1"/pending/*; do
@@ -693,7 +693,7 @@ pcw_prune() {
     local dir="$1" open="$2" f
     for f in "$dir"/attempts/* "$dir"/dm-sent/* "$dir"/declined/* "$dir"/strikes/* \
              "$dir"/dm-declined/* "$dir"/dm-strikes/* "$dir"/dm-patchid/* "$dir"/dm-probe/* \
-             "$dir"/dm-stuck/* \
+             "$dir"/dm-stuck/* "$dir"/thread/attempts/* "$dir"/thread/dm-sent/* \
              "$dir"/conflict-hold/* "$dir"/retries/* "$dir"/gate-reruns/* "$dir"/rescue-chain/*; do
         [[ -f "$f" ]] || continue
         grep -qxF "$(basename "$f")" <<< "$open" || rm -f "$f"

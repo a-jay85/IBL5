@@ -2063,7 +2063,7 @@ test_prompt_impl_runs_fire_point_stages() {
     want_out 'When all six return 0, proceed to Step 7.'
     want_out "Never edit a"
     want_out 'never delete a mutation block'
-    want_out 'never move a phase to `## Out of Scope`'
+    want_out 'Never move a phase to `## Out of Scope`'
     refute_out 'When all three return 0'
     want_out '"prefire_deferred": ["exec-mutations: <the UNDECIDED line>"]'
 }
@@ -2975,16 +2975,18 @@ phases_stub() {
     export PREFIRE_PHASES_CMD="$D/stubs/phases"
 }
 
-# phases stage: stub MISSING-PHASE fails
-test_phases_stub_missing_phase_fails() {
+# phases stage: stub MISSING-PHASE warns and passes
+test_phases_stub_missing_phase_warns() {
     new_case
     green_plan
     phases_stub 1 'MISSING-PHASE: 2 — Phase 2: x (phase cites a; none appeared in the diff)'
     run_gate --plan "$PLAN" --stage phases
     export PREFIRE_PHASES_CMD=true
-    want_rc 1
+    want_rc 0
     want_out 'MISSING-PHASE: 2'
-    want_out 'FAIL phases: a plan phase shows no diff'
+    want_out 'WARN phases (advisory, does not block the fire): a plan phase shows no diff; finish it if its work was skipped, else ignore'
+    refute_out 'FAIL phases'
+    refute_out 'phases passed'
     want_cnt phases 1
 }
 
@@ -2998,6 +3000,7 @@ test_phases_non_item_failures_exit_3() {
     want_out 'FAIL phases could not run'
     want_out '(conformance exit 1)'
     refute_out 'FAIL phases: a plan phase shows no diff'
+    refute_out 'WARN phases'
     phases_stub 2 'cannot evaluate'
     run_gate --plan "$PLAN" --stage phases
     want_rc 3
@@ -3040,6 +3043,18 @@ test_phases_all_order_runs_phases_first() {
     want_out 'all requested stages passed (phases matrix phpunit pytest shell local-mutations)'
 }
 
+# phases stage: a MISSING-PHASE item does not stop the all run
+test_phases_missing_phase_all_still_passes() {
+    new_case
+    green_plan
+    phases_stub 1 'MISSING-PHASE: 2 — Phase 2: x (phase cites a; none appeared in the diff)'
+    run_gate --plan "$PLAN"
+    export PREFIRE_PHASES_CMD=true
+    want_rc 0
+    want_out 'WARN phases (advisory'
+    want_out 'all requested stages passed (phases matrix phpunit pytest shell local-mutations)'
+}
+
 # phases_real_case: new_case plus a tracked src/a.txt, the real harness symlinked
 # in, and origin/master at HEAD. The plan has one phase citing the untouched file.
 phases_real_case() { # <extra phase-body line, may be empty>
@@ -3068,20 +3083,23 @@ phases_real_case() { # <extra phase-body line, may be empty>
 test_phases_real_conformance_seam_unset() {
     phases_real_case ''
     OUT=$(cd "$R" && env -u PREFIRE_PHASES_CMD "$GATE" --base master --plan "$PLAN" --stage phases 2>&1); RC=$?
-    want_rc 1
+    want_rc 0
     want_out 'MISSING-PHASE: 1'
+    want_out 'WARN phases (advisory'
     phases_real_case '**No diff:** landed on master in abc1234 (#1)'
     OUT=$(cd "$R" && env -u PREFIRE_PHASES_CMD "$GATE" --base master --plan "$PLAN" --stage phases 2>&1); RC=$?
     want_rc 0
     want_out 'phases passed'
+    refute_out 'WARN phases'
 }
 
 # phases stage: empty seam uses the default
 test_phases_empty_seam_uses_default() {
     phases_real_case ''
     OUT=$(cd "$R" && env PREFIRE_PHASES_CMD="" "$GATE" --base master --plan "$PLAN" --stage phases 2>&1); RC=$?
-    want_rc 1
+    want_rc 0
     want_out 'MISSING-PHASE: 1'
+    want_out 'WARN phases (advisory'
 }
 
 # ---------------------------------------------------------------------------
@@ -3554,13 +3572,14 @@ test_pytest_failing_test_exits_1
 test_pytest_subset_pass_is_cached
 test_stage_rejects_unknown_name_lists_pytest
 test_pytest_all_includes_pytest_stage
-test_phases_stub_missing_phase_fails
+test_phases_stub_missing_phase_warns
 test_phases_non_item_failures_exit_3
 test_phases_no_plan_skips
 test_phases_near_miss_stage_name_rejected
 test_phases_all_order_runs_phases_first
 test_phases_real_conformance_seam_unset
 test_phases_empty_seam_uses_default
+test_phases_missing_phase_all_still_passes
 case_review_stage_runs_main_harness
 case_review_rc_passthrough
 case_review_timeout_maps_3

@@ -3336,15 +3336,19 @@ out_has 'PR 101: thread rescue ran; thread attempt recorded (head aaa1111)' || f
 [[ -z "$(attempt 101)" ]] || fail "thread_rescue_records_attempt: used up the conflict/red-CI attempt: '$(attempt 101)'"
 out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_records_attempt: no retry-cap skip: $OUT"
 [[ "$(launch_count)" == 1 ]] || fail "thread_rescue_records_attempt: relaunched: $(launch_count)"
+end_case thread_rescue_records_attempt
+fi
+
 # A rescue that could not read the threads records nothing and relaunches next tick.
+if should_run "thread_rescue_query_failure_retries"; then
 tr_tick_setup
 set_result "101\tfired\trebased\tthread-rescue-retry"
 run_tick
 run_tick
-out_has 'no attempt recorded, retrying next tick' || fail "thread_rescue_records_attempt: no retry line: $OUT"
-[[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_records_attempt: query failure used up the attempt"
-[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_records_attempt: query failure was not retried: $(launch_count)"
-end_case thread_rescue_records_attempt
+out_has 'no attempt recorded, retrying next tick' || fail "thread_rescue_query_failure_retries: no retry line: $OUT"
+[[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_query_failure_retries: query failure used up the attempt"
+[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_query_failure_retries: query failure was not retried: $(launch_count)"
+end_case thread_rescue_query_failure_retries
 fi
 
 # stuck-draft (negative): a draft PR is not stuck.

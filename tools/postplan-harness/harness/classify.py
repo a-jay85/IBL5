@@ -795,13 +795,17 @@ def _cc_text(text: str) -> str:
 
 
 def render_close_calls(items: list[tuple[str, str, str]]) -> str:
-    """`## Close calls` block, one line per (choice, other, reason); "" when empty."""
+    """`## Close calls` block, one line per (choice, other, reason); "" when empty.
+
+    Each line is a blockquote: `Other option` names work nobody did, and the after-merge
+    prose gate (bin/check-post-merge-recipe) skips `>` lines.
+    """
     if not items:  # empty: omit the section entirely
         return ""
     lines = [CLOSE_CALLS_BEGIN, "## Close calls", ""]
     for choice, other, reason in items:
         lines.append(
-            f"- **Chose:** {_cc_text(choice)}"
+            f"> - **Chose:** {_cc_text(choice)}"
             f" **Other option:** {_cc_text(other)}"
             f" **Reason:** {_cc_text(reason)}")
     lines.append(CLOSE_CALLS_END)

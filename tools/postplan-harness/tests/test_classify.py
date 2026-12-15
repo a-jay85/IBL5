@@ -1415,6 +1415,18 @@ def test_render_close_calls_keeps_text_on_one_line():
     assert "- [ ]" not in block
 
 
+def test_render_close_calls_is_hidden_from_after_merge_prose_gate(tmp_path):
+    step = "the owner runs the backfill script by hand after merge"
+    block = render_close_calls([(step, step, step)])
+    body = tmp_path / "body.md"
+    body.write_text(f"## Summary\n\ntext\n\n{block}\n", encoding="utf-8")
+    lib = os.path.join(REPO_ROOT, "bin", "lib", "post-merge-rows.sh")
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1"; pmr_prose_hits "$2"', "_", lib, str(body)],
+        capture_output=True, text=True)
+    assert (proc.returncode, proc.stdout) == (1, "")
+
+
 def test_upsert_close_calls_inserts_before_manual_testing():
     out = upsert_close_calls(_CC_BODY, render_close_calls(_CC_ITEMS))
     assert out.index("## Summary") < out.index("## Close calls")

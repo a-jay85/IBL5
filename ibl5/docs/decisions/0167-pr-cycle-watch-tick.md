@@ -1,6 +1,6 @@
 ---
 description: Scheduled pr-cycle watcher tick, its retry and in-flight guards, the post-plan race fix in both directions, and the gate-timeout rerun.
-last_verified: 2026-12-03
+last_verified: 2026-12-14
 ---
 
 # ADR-0167: Schedule bin/pr-cycle on a launchd tick
@@ -95,6 +95,14 @@ The tick now records `conflict-hold/<pr>` when a rescue settles with outcome `co
 A capped DIRTY PR with a conflict hold skips only the attempted-key check, and only when the current tip differs from the held one. Every DIRTY launch bumps `retries/<pr>` for the local calendar day. The bypass stops at `PCW_CONFLICT_RETRY_DAILY_CAP` (2) launches per PR per day. An unreadable tip never opens the bypass. The `PR_CYCLE_MASTER_TIP_CMD` seam replaces the tip read in tests.
 
 Non-conflict holds keep the until-the-diff-changes rule. That covers red CI, failed and held rescues, holdrepeat declines, and strikes. The post-plan harness needs no change: holdrepeat and the held-unfixable marker record only evaluated ship conditions, and a rebase conflict exits before conditions are evaluated.
+
+### Update 2026-12-14: a stale skip gives its daily retry back
+
+The fleet runner reads a DIRTY PR again right before the rescue. When the head moved or the PR is no longer DIRTY, it skips the run with outcome `stale`. The 2026-10-19 rule had already counted that launch in `retries/<pr>`, so a skip that ran nothing used up one of the PR's 2 launches for the day.
+
+The tick still counts every DIRTY launch when it launches. It now takes one off the count when the launch settles as `fired stale`. A run that crashes, leaves no row for the PR, or leaves no result file stays counted, so a broken rescue still stops at the cap.
+
+A 5th pending column holds `DIRTY` for a counted launch. `bin/pr-cycle` also re-checks PRs it finds DIRTY itself, so a PR the tick launched as red can settle as stale. That launch was never counted, and the missing column tells the tick to leave the count alone. A pending file written before this change has no 5th column and gives nothing back.
 
 ## Addendum 2026-10-21: gate-timeout reruns
 

@@ -497,9 +497,10 @@ pcw_add_conflict_fix() {  # <dir> <pr> <sha>: writes "<sha> <count+1>", prints t
 pcw_kind_dm_due()    { ! _pcw_holds "$1/dm-$2/$3" "$4" "${5:-}"; }
 pcw_kind_mark_dm()   { _pcw_write "$1/dm-$2/$3" "$4"; }
 # pcw_pending_has <state-dir> <pr>: 0 when a launched, not yet settled rescue lists the PR.
-# pending/<id> is "# result=<path> started=<epoch>" then one "<pr><TAB><sha><TAB><key>[<TAB><master-tip>]" line per PR
+# pending/<id> is "# result=<path> started=<epoch>" then one "<pr><TAB><sha><TAB><key>[<TAB><master-tip>[<TAB>DIRTY]]" line per PR
 # (files from the pre-key tick have no key column; reconcile reads it as key = sha. Files from before the
-# master-tip column have no 4th column; settle records the conflict hold as unknown).
+# master-tip column have no 4th column; settle records the conflict hold as unknown. Only a DIRTY launch has the
+# 5th column; its tip column can be empty, so read the columns without collapsing tabs).
 pcw_pending_has() {
     local f
     for f in "$1"/pending/*; do
@@ -634,7 +635,8 @@ pcw_conflict_hold_paths() {
     printf '%s\n' "$body"
 }
 pcw_clear_conflict_hold()  { rm -f "$1/conflict-hold/$2"; }
-# retries/<pr> holds "<YYYY-MM-DD> <n>": DIRTY rescue launches for the PR on that local day.
+# retries/<pr> holds "<YYYY-MM-DD> <n>": DIRTY rescue launches for the PR on that local day,
+# less the ones the fleet runner skipped as stale (pcw_unbump_retry).
 pcw_today() { date +%F; }
 pcw_retry_count() {   # <dir> <pr> <day>: prints n when retries/<pr> holds that day, else 0
     local f="$1/retries/$2" d="" n=""
@@ -649,6 +651,16 @@ pcw_bump_retry() {    # <dir> <pr> <day>: writes "<day> <count+1>"
     local n
     n=$(( $(pcw_retry_count "$1" "$2" "$3") + 1 ))
     _pcw_write "$1/retries/$2" "$3 $n"
+}
+# pcw_unbump_retry <dir> <pr>: give back one launch that ran nothing. It lowers the count on the
+# day the file holds: a PR with a pending launch never launches again, so at settle time that day
+# is the launch's own day, even past midnight. No file, or a count of 0, changes nothing.
+pcw_unbump_retry() {
+    local f="$1/retries/$2" d="" n=""
+    [[ -f "$f" ]] || return 0
+    read -r d n < "$f" || true
+    [[ -n "$d" && "$n" =~ ^[1-9][0-9]*$ ]] || return 0
+    _pcw_write "$f" "$d $(( n - 1 ))"
 }
 # pcw_conflict_retry_due <dir> <pr> <tip> <day> [<head>]: may a retry-capped PR relaunch?
 #   0 = yes: a conflict hold exists, <tip> is 40 hex, and either <tip> differs from the held

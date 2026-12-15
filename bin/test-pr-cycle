@@ -876,7 +876,7 @@ grep -qF "$_want_fsb" "$SCRATCH/dm.argv" || fail "fleet-skip-baseline: DM lacks 
 _full_fsb="pr-cycle finished — $_want_fsb, armed 0, your turn 2 — done"
 grep -qF "$_full_fsb" <<< "$OUT" || fail "fleet-skip-baseline: stdout finish line is not '$_full_fsb' (out: $OUT)"
 grep -qF "$_full_fsb" "$SCRATCH/dm.argv" || fail "fleet-skip-baseline: DM body lacks '$_full_fsb'"
-[[ "$(grep -F '3478' "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '3478\tfired\tfailed\tno-log')" ]] \
+[[ "$(grep -F '3478' "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '3478\tnot-fired\t-\tfleet-skip: bot')" ]] \
     || fail "fleet-skip-baseline: result row is '$(grep -F '3478' "$SCRATCH/res/result.tsv" 2>/dev/null)'"
 end_case "fleet-skip-baseline"
 fi
@@ -893,6 +893,45 @@ run --worker
 grep -qxF '#3478 skipped bot' <<< "$OUT" || fail "fleet-skip-stale-log: '#3478 skipped bot' missing (out: $OUT)"
 grep -qF 'fired 1 (shipped 1,' <<< "$OUT" || fail "fleet-skip-stale-log: want shipped 1 (101 only) (out: $OUT)"
 end_case "fleet-skip-stale-log"
+fi
+
+# backlog#2464: the tick gives a daily retry back on a `stale` row, so an earlier run's log must
+# never supply one for a PR the fleet skipped this run. A usage-gate skip stays `paused`.
+if should_run "fleet-skip-old-log-result-row"; then
+begin_case
+fsk_setup 101 104 105
+rm -rf "$SCRATCH/res"
+for _p in 104 105; do
+    printf 'post-plan-fleet: %s\n' outcome=stale reason=head-moved > "$SCRATCH/fleetlogs/post-plan-fleet-$_p.log"
+done
+echo 'printf "post-plan-fleet: %s\n" outcome=stale reason=head-moved > "$S/fleetlogs/post-plan-fleet-101.log"' > "$SCRATCH/ready-hook"
+{   fleet_skip_row 104 'no worktree'
+    fleet_skip_row 105 'post-plan paused by usage gate; coordinator resumes it'
+} > "$SCRATCH/ready-out"
+PR_CYCLE_RESULT_FILE="$SCRATCH/res/result.tsv" run --worker
+rm -f "$SCRATCH/ready-hook"
+[[ $RC -eq 0 ]] || fail "fleet-skip-old-log-result-row: exit $RC, want 0"
+for _want in '101\tfired\tstale\thead-moved' '104\tnot-fired\t-\tfleet-skip: no worktree' \
+             '105\tfired\tpaused\tusage-gate'; do
+    grep -qxF "$(printf '%b' "$_want")" "$SCRATCH/res/result.tsv" \
+        || fail "fleet-skip-old-log-result-row: no '$_want' row: $(cat "$SCRATCH/res/result.tsv" 2>/dev/null)"
+done
+end_case "fleet-skip-old-log-result-row"
+fi
+
+# backlog#2464: the fleet crashed before its runner wrote a log, so the `stale` log on disk is an
+# earlier run's. It must not read as this run's stale skip.
+if should_run "fleet-crash-old-stale-log"; then
+begin_case
+fsk_setup 101
+rm -rf "$SCRATCH/res"
+printf 'post-plan-fleet: %s\n' outcome=stale reason=head-moved > "$SCRATCH/fleetlogs/post-plan-fleet-101.log"
+echo 1 > "$SCRATCH/ready-rc"
+PR_CYCLE_RESULT_FILE="$SCRATCH/res/result.tsv" run --worker
+rm -f "$SCRATCH/ready-rc"
+[[ "$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '101\tnot-fired\t-\told-log')" ]] \
+    || fail "fleet-crash-old-stale-log: row is '$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)'"
+end_case "fleet-crash-old-stale-log"
 fi
 
 # A fired PR with no log and no SKIP row is still a real failure.
@@ -3509,8 +3548,9 @@ rm -rf "$SCRATCH/res"
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
 rm -rf "$SCRATCH/fleetlogs"; mkdir -p "$SCRATCH/fleetlogs"
-printf 'post-plan-fleet: %s\n' outcome=stale reason=head-moved > "$SCRATCH/fleetlogs/post-plan-fleet-101.log"
+echo 'printf "post-plan-fleet: %s\n" outcome=stale reason=head-moved > "$S/fleetlogs/post-plan-fleet-101.log"' > "$SCRATCH/ready-hook"
 PR_CYCLE_RESULT_FILE="$SCRATCH/res/result.tsv" run --worker --only 101
+rm -f "$SCRATCH/ready-hook"
 [[ $RC -eq 0 ]] || fail "stale-outcome-accounting: exit $RC, want 0"
 [[ "$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '101\tfired\tstale\thead-moved')" ]] \
     || fail "stale-outcome-accounting: TSV row is '$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)'"

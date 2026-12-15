@@ -1312,8 +1312,8 @@ _fleet_outcome() {
 }
 
 # _stage1_outcome PR — the outcome the end-of-run REPORT shows: "skipped\t<reason>" when
-# post-plan-fleet skipped the PR this run, else _fleet_outcome. Report-only: the v1 result
-# file keeps raw _fleet_outcome (bin/pr-cycle-tick's settle_row reads that vocabulary).
+# post-plan-fleet skipped the PR this run, else _fleet_outcome. "skipped" is report-only: the
+# v1 result file has its own rows for a fleet skip (_stage1_result_file).
 _stage1_outcome() {
     local _so_m
     _so_m="$(awk -F'\t' -v n="$1" '$1 == n { m = $2 } END { if (m != "") print m }' \
@@ -1391,11 +1391,16 @@ _stage1_result_lines() {
 # _stage1_result_file — write $PR_CYCLE_RESULT_FILE: a "# pr-cycle-result v1" header, then one
 # "<pr><TAB><status><TAB><outcome><TAB><reason>" row per PR in scope. status is fired (outcome
 # and reason from the fleet log), holdrepeat (both "-"), or not-fired (outcome "-", reason halt
-# when HALT stopped the run before Stage 1 fired, else not-selected). A no-op when the path is
+# when HALT stopped the run before Stage 1 fired, "fleet-skip: <msg>" when post-plan-fleet
+# skipped the PR, else not-selected). The fleet writes no log for a PR it skips, so the log on
+# disk is an earlier run's and is never read for one. A fleet skip for the usage gate is
+# "fired paused", which bin/pr-cycle-tick retries with no strike. A `stale` log older than this
+# run's fleet launch means the runner died before it wrote one: "not-fired - old-log", because
+# the tick gives a daily retry back on a stale row (backlog#2464). A no-op when the path is
 # unset or empty. Written to a temp name and renamed, so a reader never sees a partial file.
 _stage1_result_file() {
     [ -n "${PR_CYCLE_RESULT_FILE:-}" ] || return 0
-    local _rf_pr _rf_o _rf_r _rf_status _rf_tmp="$PR_CYCLE_RESULT_FILE.tmp.$$"
+    local _rf_pr _rf_o _rf_r _rf_so _rf_sr _rf_status _rf_tmp="$PR_CYCLE_RESULT_FILE.tmp.$$"
     local _rf_scope="$RUNDIR/result-scope.txt"
     mkdir -p "$(dirname "$PR_CYCLE_RESULT_FILE")" || return 1
     if [ -n "$ONLY" ]; then
@@ -1412,8 +1417,17 @@ _stage1_result_file() {
                 _rf_status=holdrepeat; _rf_o="-"; _rf_r="-"
             elif [ -n "$STAGE1_FIRED" ] && grep -qxF -- "$_rf_pr" "$RUNDIR/stage1.txt" 2>/dev/null; then
                 _rf_status=fired
-                # Raw _fleet_outcome on purpose: "skipped" is report-only; v1 rows keep their vocabulary.
-                IFS=$'\t' read -r _rf_o _rf_r <<< "$(_fleet_outcome "$_rf_pr")"
+                IFS=$'\t' read -r _rf_so _rf_sr <<< "$(_stage1_outcome "$_rf_pr")"
+                case "$_rf_so:$_rf_sr" in
+                    skipped:*"paused by usage gate"*) _rf_o=paused; _rf_r=usage-gate ;;
+                    skipped:*) _rf_status=not-fired; _rf_o="-"; _rf_r="fleet-skip: $_rf_sr" ;;
+                    stale:*)
+                        _rf_o=stale; _rf_r="$_rf_sr"
+                        if ! [ "$PR_CYCLE_FLEET_LOG_DIR/post-plan-fleet-$_rf_pr.log" -nt "$RUNDIR/stage1-fired.marker" ]; then
+                            _rf_status=not-fired; _rf_o="-"; _rf_r=old-log
+                        fi ;;
+                    *) _rf_o="$_rf_so"; _rf_r="$_rf_sr" ;;
+                esac
                 _rf_r="$(printf '%s' "$_rf_r" | tr '\t\n' '  ')"
                 [ -n "$_rf_r" ] || _rf_r="-"
             else
@@ -1471,6 +1485,7 @@ _stage1_fire() {
     set +e
     # pr-cycle's own auth probe already passed — bypass the duplicate probe in post-plan-fleet.
     STAGE1_FIRED=1
+    : > "$RUNDIR/stage1-fired.marker"   # _stage1_result_file: a `stale` log must be newer
     env POST_PLAN_FLEET_AUTH_PROBE_CMD=true \
         "$PR_CYCLE_READY_CMD" --pr-list "$_csv" --jobs "$JOBS" --go --wait --allow-test-only ${_sc_csv:+"--state-changed-prs=$_sc_csv"} ${_ro_csv:+"--rebase-only-prs=$_ro_csv"} ${_rc_csv:+"--red-ci-rescue-prs=$_rc_csv"} ${_hf_csv:+"--holdrepeat-fix-prs=$_hf_csv"} ${_cf_csv:+"--conflict-fix-prs=$_cf_csv"} \
         > "$RUNDIR/ready.out" 2> "$RUNDIR/ready.err"

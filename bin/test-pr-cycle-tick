@@ -2594,9 +2594,10 @@ end_case stale-skip-red-launch
 fi
 
 # unsettled-rescue-keeps-count: a run that crashed leaves no row for the PR or a broken result
-# file. It still uses up a daily launch, or a broken rescue could relaunch forever.
+# file. It still uses up a daily launch, or a broken rescue could relaunch forever. So does a
+# launch the fleet skipped before its runner started.
 if should_run "unsettled-rescue-keeps-count"; then
-for mode in no-row malformed no-file; do
+for mode in no-row malformed no-file fleet-skip; do
     reset; begin_case
     mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/conflict-hold" "$STATE_DIR/retries"
     key_of aaa1111 > "$STATE_DIR/attempts/101"
@@ -2605,6 +2606,7 @@ for mode in no-row malformed no-file; do
     set_prs "$DIRTY101"
     case "$mode" in
         no-row)    set_result "999\tfired\tstale\thead-moved" ;;
+        fleet-skip) set_result "101\tnot-fired\t-\tfleet-skip: no worktree" ;;
         malformed) printf 'junk\n101\tfired\tstale\thead-moved\n' > "$SCRATCH/result-canned" ;;
         no-file)   rm -f "$SCRATCH/result-canned" ;;
     esac

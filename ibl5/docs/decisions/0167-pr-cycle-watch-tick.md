@@ -102,6 +102,8 @@ The fleet runner reads a DIRTY PR again right before the rescue. When the head m
 
 The tick still counts every DIRTY launch when it launches. It now takes one off the count when the launch settles as `fired stale`. A run that crashes, leaves no row for the PR, or leaves no result file stays counted, so a broken rescue still stops at the cap.
 
+The fleet can also skip a PR before its runner starts, for example when the PR has no worktree. It writes no log then, so the log on disk is from an earlier run. `bin/pr-cycle` no longer reads that log for a skipped PR. It writes `not-fired - fleet-skip: <reason>`, which takes a strike and gives no retry back. A skip for the usage gate stays `fired paused` and takes no strike. A `stale` log older than the fleet launch means the run died before it wrote a new one. That row reads `not-fired - old-log`, with the same strike and no retry back.
+
 A 5th pending column holds `DIRTY` for a counted launch. `bin/pr-cycle` also re-checks PRs it finds DIRTY itself, so a PR the tick launched as red can settle as stale. That launch was never counted, and the missing column tells the tick to leave the count alone. A pending file written before this change has no 5th column and gives nothing back.
 
 ## Addendum 2026-10-21: gate-timeout reruns

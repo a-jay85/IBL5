@@ -18,7 +18,8 @@ from harness.planfile import (EXEMPT_RE, _ABS_PREFIX_RE, _normalise_cf_path,
                               frontmatter_autonomy_contract, locate_plan,
                               parse_critical_files, parse_matrix,
                               parse_deferred_phase_numbers, parse_phases,
-                              parse_required_test_methods)
+                              parse_required_test_methods,
+                              CLOSE_CALL_RE, parse_close_calls)
 from harness.state import PhaseInfo, PlanInfo, RunResult
 
 PLAN = """---
@@ -1888,3 +1889,55 @@ def test_parse_critical_files_relative_paths_unchanged():
     cf = parse_critical_files(plan)
     paths = [p for p, _ann, _ex in cf]
     assert paths == ["ibl5/classes/Foo.php", "bin/check-plan"]
+
+
+_CLOSE_CALL_LINE = "- **Close call:** A **Other option:** B **Reason:** C."
+
+
+def test_parse_close_calls_reads_exact_line():
+    assert parse_close_calls(_CLOSE_CALL_LINE + "\n") == [("A", "B", "C.")]
+
+
+def test_parse_close_calls_ignores_fenced_example():
+    assert parse_close_calls(f"```markdown\n{_CLOSE_CALL_LINE}\n```\n") == []
+
+
+@pytest.mark.parametrize("line", [
+    "- **Reuse X** (self-resolved, close call): Y.",
+    "- **Close call**: A **Other option:** B **Reason:** C",
+    "- **Close call:** A **Reason:** C",
+    "Close calls: none",
+    "- **Clear:** A **Reason:** C",
+    "  - **Close call:** A **Other option:** B **Reason:** C",
+    "All forks are **self-resolved**.",
+])
+def test_parse_close_calls_rejects_near_miss_lines(line):
+    assert parse_close_calls(line + "\n") == []
+
+
+def test_parse_close_calls_dedupes_and_caps_at_twelve():
+    assert len(parse_close_calls(f"{_CLOSE_CALL_LINE}\n{_CLOSE_CALL_LINE}\n")) == 1
+    many = "".join(
+        f"- **Close call:** c{i} **Other option:** o **Reason:** r\n" for i in range(15))
+    assert len(parse_close_calls(many)) == 12
+
+
+def test_locate_plan_carries_build_time_close_calls(tmp_path):
+    path = tmp_path / "x.md"
+    path.write_text(
+        "# Plan\n\n## Design decisions\n\n- **Clear:** reuse it **Reason:** it exists\n\n"
+        f"## Alternatives weighed during the build\n\n{_CLOSE_CALL_LINE}\n")
+    info = locate_plan("x", explicit_path=str(path))
+    assert info.close_calls == [("A", "B", "C.")]
+
+
+def test_close_call_doc_examples_parse():
+    root = pathlib.Path(__file__).resolve().parents[3]
+    for rel in (".claude/skills/plan/_architect-contract.md",
+                ".claude/rules/workflow-continuity-prefire.md",
+                "bin/automouse/prompt-impl"):
+        text = (root / rel).read_text()
+        found = re.findall(r"- \*\*Close call:\*\* [^`\n]*", text)
+        assert found, rel
+        for line in found:
+            assert CLOSE_CALL_RE.match(line.strip()), (rel, line)

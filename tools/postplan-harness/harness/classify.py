@@ -761,6 +761,85 @@ def upsert_outcome_line(body: str, line: str | None) -> str:
     return body[:cut] + "\n\n" + block + body[cut:]
 
 
+CLOSE_CALLS_BEGIN = "<!-- close-calls-begin -->"
+CLOSE_CALLS_END = "<!-- close-calls-end -->"
+_CLOSE_CALLS_BLOCK_RE = re.compile(
+    # the lookahead stops an orphan BEGIN from pairing with a later block's END
+    re.escape(CLOSE_CALLS_BEGIN)
+    + rf"(?!(?:(?!{re.escape(CLOSE_CALLS_END)}).)*?{re.escape(CLOSE_CALLS_BEGIN)})"
+    + r".*?" + re.escape(CLOSE_CALLS_END), re.S)
+_CC_CLOSING_KW_RE = re.compile(
+    r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b"
+    r"(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
+_CC_MAX_CHARS = 300
+
+
+def _cc_text(text: str) -> str:
+    """One plan-copied field, made safe for the PR body.
+
+    Collapsed to one line, so copied text can never start a heading. `<!--` is broken
+    everywhere, so no marker that CI reads from the body can form. Other `<` are escaped
+    outside code spans, so no raw HTML tag can swallow the body below.
+    A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
+    Checkboxes are neutralized the way reviewer-verification bullets are.
+    """
+    out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
+    out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
+    unclear = "``" in out or "\\`" in out  # backtick pairing unclear: escape everything
+    parts = [out] if unclear else re.split(r"(`[^`]*`)", out)
+    parts[::2] = [p.replace("<", "&lt;") for p in parts[::2]]  # even = outside code spans
+    out = "".join(parts)
+    out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
+    out = _neutralize_checkboxes(out)
+    return out
+
+
+def render_close_calls(items: list[tuple[str, str, str]]) -> str:
+    """`## Close calls` block, one line per (choice, other, reason); "" when empty.
+
+    Each line is a blockquote: `Other option` names work nobody did, and the after-merge
+    prose gate (bin/check-post-merge-recipe) skips `>` lines.
+    """
+    if not items:  # empty: omit the section entirely
+        return ""
+    lines = [CLOSE_CALLS_BEGIN, "## Close calls", ""]
+    for choice, other, reason in items:
+        lines.append(
+            f"> - **Chose:** {_cc_text(choice)}"
+            f" **Other option:** {_cc_text(other)}"
+            f" **Reason:** {_cc_text(reason)}")
+    lines.append(CLOSE_CALLS_END)
+    return "\n".join(lines)
+
+
+def _cc_join(*parts: str) -> str:
+    kept = [p.strip() for p in parts if p.strip()]
+    return "\n\n".join(kept) + "\n" if kept else ""
+
+
+def upsert_close_calls(body: str, block: str) -> str:
+    """Idempotent upsert that always lands ahead of `## Manual Testing`.
+
+    Removes every complete BEGIN..END block, then inserts `block` immediately before the
+    first Manual Testing heading, or appends it when none exists. Remove-then-insert
+    (unlike upsert_manual_confirmation's replace-in-place) also repairs a block that a
+    fixer rewrite left below Manual Testing, where it would cut the
+    manual_testing_clearance scan window. Empty `block` removes the section. A body with
+    no complete block and an empty `block` is returned byte-for-byte. An orphan marker
+    (BEGIN without END) is left alone, as the other upserts do.
+    """
+    body = body or ""
+    parts = _CLOSE_CALLS_BLOCK_RE.split(body)
+    if len(parts) > 1:
+        body = _cc_join(*parts)
+    if not block:
+        return body
+    mt = _MANUAL_HEADING_RE.search(body)
+    if mt:
+        return _cc_join(body[:mt.start()], block, body[mt.start():])
+    return _cc_join(body, block)
+
+
 def upsert_hold_notice(body: str, justification: str) -> str:
     """Phase 6 hold-notice composition, one call for the runner.
 

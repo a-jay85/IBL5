@@ -22,6 +22,18 @@ The `shell` stage runs after `pytest`. For a `bin/` change, run only its own har
 
 The `phases` stage runs first in the default `all` order. It runs `python3 -m harness.conformance --phases` on the plan and the working tree, so committed, uncommitted and untracked paths all count. When a plan phase cites repo files and the diff touches none of them, it prints the same `MISSING-PHASE:` item post-plan Phase 5.0 reports, then a `WARN phases (advisory` line, and the stage still passes. The warning never refuses the fire (ADR-0352). When a phase has a `**Files:**` line, only the paths at the start of that line count as the phase's citations. A phase without one, or whose Files line names no repo path, is checked on every path it mentions. When that phase's work already landed on master, add a `**No diff:** landed on master in <sha> (#PR)` line to the phase body, or list the phase under `## Out of Scope`. A held plan with phases marked this way prints a `REMINDER:` line. Re-derive `hold_trigger:` from what the final diff touches before you fire. The reminder never fails the stage. With no plan, the stage skips. A conformance run that cannot read the plan, or a missing harness, exits 3, which `bin/post-plan-now` reports as exit 10.
 
+### Close calls
+
+Before you fire, record each design fork you settled during the build that the plan left open. Record it only when nothing in the codebase, a rule, an ADR, or the plan points to the answer, and the other option would be about equally correct. Append one line per fork to the end of the plan file (`~/claude-plans/<branch>.md`), under a `## Alternatives weighed during the build` heading that you add once:
+
+```text
+- **Close call:** <what you chose> **Other option:** <the other option> **Reason:** <why>
+```
+
+Keep that exact heading. `bin/check-plan-staleness` skips it, so a path you name there cannot fail a later automouse retry.
+
+Append only. Do not edit an existing plan line. Post-plan copies each line of exactly this shape into the PR body's `## Close calls` section and drops any other shape. A fork that a file or rule settled is clear and gets no line.
+
 ## Pre-fire code review
 
 After every other stage passes, run post-plan's code review on the tree before you fire: `bin/lib/prefire-verify --plan <plan> --stage review`, one foreground call with a 600 s timeout. Call the main checkout's copy. The stage runs the main checkout's `tools/postplan-harness/runner.py --mode prefire-review`, so a branch that edits the reviewer cannot review itself. It is outside `all`, it refuses `--fire-point`, and it writes no pass record, so `bin/post-plan-now` fires the same way whether you ran it or not.

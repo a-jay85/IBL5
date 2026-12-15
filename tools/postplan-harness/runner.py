@@ -81,7 +81,8 @@ from harness.classify import (BACKLOG_REPO,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
                               upsert_hold_notice, upsert_merge_digest,
                               upsert_outcome_line, upsert_residual_phases,
-                              upsert_scope_notes)
+                              upsert_scope_notes,
+                              render_close_calls, upsert_close_calls)
 from harness.gate_backtest import upsert_gate_backtest
 from harness import merge_danger
 from harness import savedline
@@ -604,6 +605,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             create_body = copy["summary_md"] or ""
             create_body = _apply_backlog_closes(create_body, plan, log)
             create_body = _upsert_no_adr_markers(create_body, plan)
+            create_body = upsert_close_calls(create_body, render_close_calls(plan.close_calls) if plan.found else "")
             _owner = "" if plan.found else owner_intent.pr_section(res.slug)
             create_body = owner_intent.upsert_owner_request(create_body, _owner)
             create_body = upsert_gate_fix(create_body, render_gate_fix(res.gate_fix))
@@ -762,6 +764,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # single pr_edit_body call are unchanged.
         body = upsert_hold_notice(body, plan.hold_justification)
         body = upsert_outcome_line(body, plan.outcome_line if plan.found else None)
+        body = upsert_close_calls(body, render_close_calls(plan.close_calls) if plan.found else "")
         # Every pass (idempotent), so a fixer rewrite or an older body is repaired;
         # outside the clearance == "UNKNOWN" branch on purpose.
         body = upsert_after_merge(

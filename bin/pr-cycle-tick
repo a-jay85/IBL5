@@ -638,13 +638,6 @@ worktree_out_dir() {
     return 0
 }
 
-# Gate-timeout rescue. The "All checks green" gate fails closed when an anchor check has not
-# reported by its deadline. When that is the PR's only failure and every anchor it named has
-# since gone green on the same head, re-run the gate's failed job instead of launching a
-# Claude rescue. The rerun goes back through the unchanged fail-closed gate.
-# rc 0: handled (rerun issued or declared, or the PR skipped for this tick); the caller
-#       continues to the next PR.
-# rc 1: not a gate-timeout case; the caller falls through to the red rescue unchanged.
 # green_open_threads PR: print the open review thread count and return 0 when the PR has
 # at least one open thread. Empty, the 100+ cap and a failed query return 1: the PR stays
 # a green skip, and the stuck loop below logs and DMs it.
@@ -657,6 +650,13 @@ green_open_threads() {
     grep -c '^open-thread:' <<< "$t"
 }
 
+# Gate-timeout rescue. The "All checks green" gate fails closed when an anchor check has not
+# reported by its deadline. When that is the PR's only failure and every anchor it named has
+# since gone green on the same head, re-run the gate's failed job instead of launching a
+# Claude rescue. The rerun goes back through the unchanged fail-closed gate.
+# rc 0: handled (rerun issued or declared, or the PR skipped for this tick); the caller
+#       continues to the next PR.
+# rc 1: not a gate-timeout case; the caller falls through to the red rescue unchanged.
 gate_timeout_rescue() {   # <pr> <sha> <check-runs-json>
     local pr="$1" sha="$2" cr="$3" others runs pick id st concl logtxt names n
     pcw_gate_failed <<< "$cr" || return 1

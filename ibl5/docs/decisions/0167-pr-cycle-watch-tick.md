@@ -175,3 +175,7 @@ An armed PR with green checks and open review threads could sit unmerged. GitHub
 - Only the `/pr-review` tail can arm the PR again, under ADR-0328 and ADR-0332.
 - A failed thread query on an armed PR sends one DM per head.
 - `PR_CYCLE_THREAD_RESCUE=0` turns the rescue off.
+
+## Addendum 2026-12-14: a pre-fire check that could not run takes the one rescue
+
+`bin/post-plan-now` now also exits 10 when a pre-fire check could not run, such as a matrix row whose command is missing. It prints a `PREFIRE-COULD-NOT-RUN` line for that case. The fleet reports it as `prefire-could-not-run:<check>`, and the tick records it in `attempts/`, so the PR waits until its diff changes. A relaunch on the same diff would hit the same broken command. `prefire-env:*` now means only that Docker, the DB or a prerequisite was down, and it stays a strike.

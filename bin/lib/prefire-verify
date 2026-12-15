@@ -292,7 +292,8 @@ docker_up() {
 }
 matrix_row_env_rc() {
     local cmd=$1 rc=$2 db_re=$3 dbt
-    if grep -Eq -- "$db_re" <<< "$cmd"; then
+    # A parse-only row names a DB script without running it, so a down DB did not make it red.
+    if ! is_parse_only_cmd "$cmd" && grep -Eq -- "$db_re" <<< "$cmd"; then
         while IFS= read -r dbt; do
             [ -n "$dbt" ] || continue
             if ! db_probe "$dbt"; then

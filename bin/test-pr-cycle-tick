@@ -1203,7 +1203,23 @@ run_tick
 end_case prefire-refused-one-attempt
 fi
 
-# A gate that could not run (post-plan-now exit 10, environment) keeps the strike path, so the
+# A check that could not run (post-plan-now exit 10 with PREFIRE-COULD-NOT-RUN) takes the one
+# rescue too: the same broken command fails again on the same diff.
+if should_run "prefire-could-not-run-one-attempt"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\tfailed\tprefire-could-not-run:matrix"
+run_tick
+run_tick
+[[ "$(attempt 101)" == "$(key_of aaa1111)" ]] || fail "prefire-could-not-run-one-attempt: attempts/101 is '$(attempt 101)'"
+no_file "$STATE_DIR/strikes/101" || fail "prefire-could-not-run-one-attempt: it was struck as an environment failure"
+[[ "$(launch_count)" == "1" ]] || fail "prefire-could-not-run-one-attempt: relaunched the same diff"
+out_has 'a pre-fire check could not run (prefire-could-not-run:matrix)' \
+    || fail "prefire-could-not-run-one-attempt: no log line naming the cause: $OUT"
+end_case prefire-could-not-run-one-attempt
+fi
+
+# Docker or the DB being down (post-plan-now exit 10, no marker) keeps the strike path, so the
 # tick retries once on the same diff.
 if should_run "prefire-env-strike"; then
 reset; begin_case

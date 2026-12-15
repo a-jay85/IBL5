@@ -40,7 +40,8 @@
 # that reached post-plan counts as the one rescue. A holdrepeat decline is remembered per key.
 # A rescue that never reached post-plan is a strike, and two strikes per key stop the retries.
 # A pre-fire gate refusal (reason prefire-refused:<check>) is the exception: it counts as the
-# one rescue, because a rerun on the same diff fails the same tests again.
+# one rescue, because a rerun on the same diff fails the same tests again. A check that could
+# not run (reason prefire-could-not-run:<check>) counts the same way.
 #
 # Red-CI rescue chain cap: red-CI rescues count per chain in rescue-chain/<pr>, at most
 # PCW_RESCUE_CHAIN_CAP (2). The rescue's own pushes keep the chain. An outside push or a plan
@@ -470,10 +471,15 @@ settle_row() {
                     log "PR $pr: rescue ran and failed ($reason); attempt recorded (head ${sha:0:7})" ;;
                 # The pre-fire gate refused this tree (post-plan-now exit 9). A rerun on the
                 # same diff runs the same tests and fails the same way, so it takes the one
-                # rescue. A gate that could not run (prefire-env:*, exit 10) stays a strike.
+                # rescue. Docker or the DB being down (prefire-env:*, exit 10) stays a strike.
                 prefire-refused:*)
                     pcw_record_attempt "$ledger" "$pr" "$key"
                     log "PR $pr: pre-fire gate refused the tree ($reason); attempt recorded, no relaunch until the diff changes (head ${sha:0:7})" ;;
+                # Exit 10 with PREFIRE-COULD-NOT-RUN: a check's own command, file mode or timeout
+                # is broken. The stack is up, so a relaunch on the same diff hits it again.
+                prefire-could-not-run:*)
+                    pcw_record_attempt "$ledger" "$pr" "$key"
+                    log "PR $pr: a pre-fire check could not run ($reason); attempt recorded, no relaunch until the diff changes (head ${sha:0:7})" ;;
                 *) strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" ;;
             esac ;;
         fired:declined|holdrepeat:*)

@@ -547,6 +547,72 @@ awk 'index($0, "export UI_BASE_DIR=\"$GITHUB_WORKSPACE/.hs-base\"") {b=NR}
      END {exit !(b && h && v && b < v && h < v)}' "$REPO_ROOT/.github/workflows/human-signoff.yml"
 expect ui_composer_workflow_exports_dirs 0 "$?"
 chmod -R u+rwx "$CT" 2>/dev/null; rm -rf "$CT"
+# ---- PR #4689: a composer bump that also edits PHP tests and adds a dev library ----
+# Fixtures: that PR's merge-base and head ibl5/composer.lock, trimmed to the
+# changed and added packages plus one unchanged package per section.
+CXA='sebastian/version-requirement'
+CXU='colinodell/json5' # unchanged packages-dev entry
+CXT=(ibl5/tests/Cli/CliFlagGuardTest.php ibl5/tests/EventLog/EventLoggerTest.php
+     ibl5/tests/SimRecap/ParkPolicyTest.php ibl5/tests/Unit/BulkImport/ArchiveExtractorTest.php)
+# cx_mk4689 <name> [real|same]: cx_mk with the PR #4689 locks.
+cx_mk4689() {
+    cx_mk "$1"
+    cp "$CFX/pr4689-base-lock.json" "$CT/$1/b/ibl5/composer.lock"
+    if [ "${2:-same}" = real ]; then cp "$CFX/pr4689-head-lock.json" "$CT/$1/h/ibl5/composer.lock"
+    else cp "$CFX/pr4689-base-lock.json" "$CT/$1/h/ibl5/composer.lock"; fi
+}
+# cx_va <name> <filter>: edit the added package's entry in the head lock.
+cx_va() { cx_edit "$1" h lock --arg n "$CXA" "(.\"packages-dev\"[] | select(.name == \$n)) |= ($2)"; }
+# cx_run_re <name> <extra regex> <path>...: cx_run as Dependabot with
+# UI_PATH_RE extended, so the case does not depend on what UI_PATH_RE holds.
+cx_run_re() {
+    local n="$1" extra="$2"; shift 2
+    printf '%s\n' "$@" > "$CT/$n/paths"
+    # shellcheck disable=SC2016  # $1..$4 expand inside the child bash
+    LAST_OUT=$(UI_BASE_DIR="$CT/$n/b" UI_HEAD_DIR="$CT/$n/h" \
+        bash -c 'set -euo pipefail; source "$1"; UI_PATH_RE+="|$4"; ui_composer_exempt "$2" "$3"' \
+        _ "$UCC" "$CT/$n/paths" "$CXB" "$extra" 2>&1)
+}
+
+cx_mk4689 CD01 real; cx_run CD01 "$CXB" "$CXL" "${CXT[@]}"
+expect ui_composer_pr4689_replay_with_tests_passes 0 "$?"
+cx_mk4689 CD02 real; cx_run CD02 "$CXB" "$CXL"; expect ui_composer_pr4689_lock_only_passes 0 "$?"
+cx_mk4689 CD03 real; cx_run CD03 "$CXB" "$CXL" "${CXT[@]}" ibl5/classes/Foo.php
+expect ui_composer_tests_extra_nontest_path_holds 1 "$?"
+cx_mk4689 CD04 real; cx_run_re CD04 '^ibl5/tests/Zz/' "$CXL" ibl5/tests/Zz/ViewTest.php
+expect ui_composer_tests_ui_regex_path_holds 1 "$?"
+cx_mk4689 CD05 real; cx_run_re CD05 '^ibl5/tests/Zz/' "$CXL" ibl5/tests/Yy/ViewTest.php
+expect ui_composer_tests_ui_regex_control_passes 0 "$?"
+cx_mk4689 CD06 real; cx_run CD06 "$CXB" "$CXL" ibl5/tests/e2e/zz/new.php
+expect ui_composer_tests_e2e_php_holds 1 "$?"
+cx_mk4689 CD07 real; cx_run CD07 "$CXB" "$CXL" ibl5/tests/../classes/Foo.php
+expect ui_composer_tests_dotdot_path_holds 1 "$?"
+cx_mk4689 CD08 real; cx_run CD08 "$CXB" "$CXL" ibl5/tests/Foo.php.txt
+expect ui_composer_tests_php_suffix_nearmiss_holds 1 "$?"
+cx_mk4689 CD09 real
+cx_edit CD09 h lock --arg n "$CXA" '(."packages-dev"[] | select(.name == $n)) as $e
+    | .packages += [$e] | ."packages-dev" |= map(select(.name != $n))'
+cx_run CD09 "$CXB" "$CXL"; expect ui_composer_added_packages_entry_holds 1 "$?"
+cx_mk4689 CD10 real; cx_va CD10 '.type = "composer-plugin"'
+cx_run CD10 "$CXB" "$CXL"; expect ui_composer_added_dev_plugin_type_holds 1 "$?"
+cx_mk4689 CD11 real; cx_va CD11 '.dist.url = "https://evil.example/x.zip"'
+cx_run CD11 "$CXB" "$CXL"; expect ui_composer_added_dev_other_host_holds 1 "$?"
+cx_mk4689 CD12 real; cx_va CD12 '.name = "acme/unrequired"'
+cx_run CD12 "$CXB" "$CXL"; expect ui_composer_added_dev_unrequired_holds 1 "$?"
+cx_mk4689 CD13 real; cx_va CD13 '.version = "1.0.0-beta1"'
+cx_run CD13 "$CXB" "$CXL"; expect ui_composer_added_dev_prerelease_holds 1 "$?"
+cx_mk4689 CD14 real; cx_edit CD14 h lock --arg n "$CXU" '."packages-dev" |= map(select(.name != $n))'
+cx_run CD14 "$CXB" "$CXL"; expect ui_composer_removed_dev_package_holds 1 "$?"
+cx_mk4689 CD15 same
+cx_edit CD15 h lock --arg n "$CXA" --slurpfile H "$CFX/pr4689-head-lock.json" \
+    '."packages-dev" += [$H[0]."packages-dev"[] | select(.name == $n)]'
+cx_run CD15 "$CXB" "$CXL"; expect ui_composer_added_dev_without_bump_holds 1 "$?"
+cx_mk4689 CD16 same; cx_run CD16 "$CXB" "$CXL"; expect ui_composer_identical_locks_hold 1 "$?"
+cx_mk4689 CD17 real; cx_va CD17 'del(.type)'
+cx_run CD17 "$CXB" "$CXL"; expect ui_composer_added_dev_typeless_passes 0 "$?"
+cx_mk4689 CD18 real; cx_run CD18 someone "$CXL" "${CXT[@]}"
+expect ui_composer_pr4689_human_author_holds 1 "$?"
+
 if [ "${HS_ONLY:-}" = composer ]; then h_done; fi
 
 # ---- pull_request entry gate (UI verdict from bin/lib/ui-change-classifier.sh) ----

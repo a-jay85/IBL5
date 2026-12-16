@@ -150,6 +150,15 @@ func TestAgeUpSkipsEmptySlots(t *testing.T) {
 	if ro.at(2) != nil {
 		t.Error("a slot with no record gained one")
 	}
+
+	// Two offseasons add exactly two years.
+	const age = 25
+	if err := ageUp(ro); err != nil {
+		t.Fatal(err)
+	}
+	if got := ro.at(1).num(offAge, widthAge); got != age+2 {
+		t.Errorf("after two offseasons slot 1 is age %d, want %d", got, age+2)
+	}
 }
 
 func TestAddCareerStats(t *testing.T) {

@@ -773,6 +773,10 @@ own_post_ignored() {
     tick
     h_eq "own_post_ignored: no new session" 1 "$(handles)"
     h_contains "own_post_ignored: listed as caused by the run" "$(text_of "$STATE/runs/$sid/caused")" "$id"
+    export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED)
+    handle pr-7
+    h_eq "own_post_ignored: the original post gets the verdict" "done 1" "$(mark_of "$((T0 - 200))")"
+    h_eq "own_post_ignored: the unread caused post goes to the owner" "owner 1" "$(mark_of "$((T0 - 80))")"
 }
 
 handler_launched_key_owned() {

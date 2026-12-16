@@ -814,7 +814,9 @@ ew_finalize() {
         *) mark=broken ;;
     esac
     [[ ! -s "$EW_STATE/runs/$sid/caused" ]] || mapfile -t caused < "$EW_STATE/runs/$sid/caused"
-    ew_mark "$mark" "$@" ${caused[@]+"${caused[@]}"}
+    ew_mark "$mark" "$@"
+    # No session read the caused posts, so the verdict does not speak for them.
+    ew_mark owner ${caused[@]+"${caused[@]}"}
     ew_record_owned "$key" "$sid"
     # The daily cap counts only false runs and repeats. A real error that needed a fix
     # (FIXED, NOT_FIXED, NEEDS_OWNER) does not use it up. A crash or a timeout counts.

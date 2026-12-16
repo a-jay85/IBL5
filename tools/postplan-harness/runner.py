@@ -2230,7 +2230,7 @@ def _plan_guard_hold_now(gh, pr, log) -> None:
     arm the PR while ci-fix is still pushing and watching CI."""
     held = plan_guard.arm_blockers(gh)
     if held:
-        _decline_arm(gh, pr, log, "; ".join(held))
+        _decline_arm_relayed(gh, pr, log, "; ".join(held))
 
 
 def _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw) -> None:
@@ -3205,6 +3205,41 @@ def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
     return False
 
 
+def _append_sticky_hold(gh, pr, log, reason: str) -> None:
+    """Add one `Auto-merge held:` line to a sticky an earlier decline already marked held.
+
+    `_mark_sticky_held` returns early on a held sticky, so a later hold the /pr-review
+    settle process cannot re-check (a ci-fix plan-guard hold) would otherwise be lost.
+    Only ever adds a hold. No-op without the held marker or with an identical line.
+    Never raises.
+    """
+    try:
+        body = (gh.pr_arm_sticky_body(pr) or "").replace("\r\n", "\n")
+        lines = body.splitlines()
+        new = f"Auto-merge held: {reason}"
+        if new in lines:
+            return
+        marks = [i for i, ln in enumerate(lines) if ln.strip() == fidelity.ARM_HELD_MARKER]
+        if not marks:
+            return
+        at = marks[-1] + 1
+        while at < len(lines) and lines[at].startswith("Auto-merge held"):
+            at += 1
+        lines[at:at] = [new]
+        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky hold append FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _decline_arm_relayed(gh, pr, log, reason: str, *, important: int = 0,
+                         degraded: bool = False) -> bool:
+    """`_decline_arm`, then relay the reason onto an already-held sticky, for a decline
+    the /pr-review settle process cannot re-check live. Never raises."""
+    _decline_arm(gh, pr, log, reason, important=important, degraded=degraded)
+    _append_sticky_hold(gh, pr, log, reason)
+    return False
+
+
 def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
                  slim: dict | None = None, out: dict | None = None) -> bool:
     """Arm the PR only when the slim reviewer does not hold it, the review verdict
@@ -3221,19 +3256,22 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     """
     if not pr:
         return True
+    # The settle process re-checks every hold live, so its declines add no sticky line.
+    decline = _decline_arm if source == "review-done" else _decline_arm_relayed
     blocked = plan_guard.arm_blockers(gh)
     if blocked:
-        return _decline_arm(gh, pr, log, "; ".join(blocked))
+        return _decline_arm_relayed(gh, pr, log, "; ".join(blocked))
     if slim is None:
         held = _slim_hold(gh, pr, None, log)
         slim = {"held": held, "important": 0, "degraded": False,
                 "why": "slim hold line on the last sticky" if held else ""}
     if slim["held"]:
-        return _decline_arm(gh, pr, log, slim["why"], important=slim["important"],
-                            degraded=slim["degraded"])
+        return decline(gh, pr, log, slim["why"], important=slim["important"],
+                       degraded=slim["degraded"])
     if not fidelity.verdict_allows_arm(verdict):
-        return _decline_arm(gh, pr, log, f"review verdict {verdict or 'none'} "
-                                         f"({source}) does not allow arming")
+        why = f"review verdict {verdict or 'none'} ({source}) does not allow arming"
+        # A None verdict comes from the held sticky itself; relaying it would pin that hold.
+        return (decline if verdict is not None else _decline_arm)(gh, pr, log, why)
     rd = review_done.gate_state(gh, pr, log)
     if out is not None:
         out["review_done"] = rd
@@ -3282,6 +3320,77 @@ def _reviewed_head_fp(gh, pr, head, log) -> str | None:
         return None
 
 
+_SETTLE_FALLBACK_TAG = "<!-- pr-review-done-source: settle-fallback -->"
+
+
+def _marker_clears_stale_hold(chosen: dict | None, current_tree: str | None,
+                              fallbacks: list[dict]) -> bool:
+    """True when the deciding done marker is a review's clean result for the current
+    tree: matched on the tree (a diff-fingerprint match does not count), important,
+    unanchored and degraded all zero, and not a settle fallback from any run."""
+    return (chosen is not None and not any(chosen is f for f in fallbacks)
+            and chosen.get("tree") == current_tree
+            and chosen.get("important") == 0
+            and chosen.get("unanchored") == 0
+            and chosen.get("degraded") is False)
+
+
+def _sticky_without_stale_unanchored_hold(body: str | None) -> str | None:
+    """`body` with its held block dropped and its banner flipped to armed, when every
+    held line is the unanchored /pr-review reason (review_done.UNANCHORED_HELD_RE).
+    None without the held marker, without a held line, or with any other held line,
+    so a mixed, unknown or bare `Auto-merge held:` line keeps the hold. Pure."""
+    if not body:
+        return None
+    lines = body.replace("\r\n", "\n").splitlines()
+    if not any(ln.strip() == fidelity.ARM_HELD_MARKER for ln in lines):
+        return None
+    held = [ln for ln in lines if ln.startswith("Auto-merge held")]
+    if not held or not all(review_done.UNANCHORED_HELD_RE.fullmatch(ln) for ln in held):
+        return None
+    out: list[str] = []
+    for ln in lines:
+        if ln.strip() == fidelity.ARM_HELD_MARKER:
+            if out and not out[-1].strip():
+                out.pop()
+            continue
+        if ln.startswith("Auto-merge held"):
+            continue
+        out.append(ln.replace("· auto-merge held", "· auto-merge armed"))
+    return "\n".join(out) + "\n"
+
+
+def _rewrite_cleared_sticky(gh, pr, log) -> bool:
+    """After a review-done arm that ignored a stale unanchored hold, drop the held block
+    and flip the banner to armed, so rebase-only and the rescue path keep the arm.
+
+    Re-reads the sticky first. A held line other than the unanchored reason, or a failed
+    read, disarms and returns False. A failed write leaves the PR armed and the sticky
+    held; it logs and returns True. Never raises.
+    """
+    try:
+        fresh = gh.pr_arm_sticky_body(pr)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        log(f"arm: sticky re-read FAILED for PR #{pr} ({type(exc).__name__}); disarming")
+        _disarm_quietly(gh, pr, log)
+        return False
+    cleared = _sticky_without_stale_unanchored_hold(fresh)
+    if cleared is None:
+        if fidelity.verdict_allows_arm(fidelity.sticky_arming_verdict(fresh)):
+            return True
+        log(f"arm: HELD PR #{pr}: a hold landed on the sticky during the settle; disarming")
+        _disarm_quietly(gh, pr, log)
+        return False
+    try:
+        gh.pr_sticky_verdict(pr, cleared)
+    except Exception as exc:  # the PR stays armed; the next post-plan run rewrites it
+        log(f"arm: sticky clear FAILED for PR #{pr} ({type(exc).__name__}); "
+            f"PR armed, sticky still reads held")
+        return True
+    log(f"arm: sticky held block cleared for PR #{pr}")
+    return True
+
+
 def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     """The /pr-review runner tail: write the fallback done marker, then arm, keep
     waiting, or disarm the PR through `_arm_open_pr`. Returns one line. Never raises.
@@ -3295,13 +3404,19 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     always `degraded=1`: the status gate then reads REVIEW-HOLD, not a lasting REVIEW-WAIT.
     """
     try:
-        no_sticky = gh.pr_arm_sticky_body(pr) is None
+        sticky = gh.pr_arm_sticky_body(pr)
+        no_sticky = sticky is None
     except Exception as exc:  # noqa: BLE001 - an unreadable sticky holds
         _decline_arm(gh, pr, log, f"sticky unreadable ({type(exc).__name__})")
         return "HELD sticky unreadable"
     try:
         inputs = gh.pr_review_done_inputs(pr, head or None)
-        markers = review_done.trusted_markers(inputs["comments"])
+        markers, fallbacks = [], []
+        for comment in inputs["comments"] or []:
+            found = review_done.trusted_markers([comment])
+            markers += found
+            if found and _SETTLE_FALLBACK_TAG in (comment.get("body") or ""):
+                fallbacks += found
         current_tree = inputs["current_tree"]
         head_tree = inputs.get("head_tree")
     except Exception as exc:  # noqa: BLE001 - fail-closed
@@ -3320,10 +3435,14 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         covered = no_sticky and fp is not None and any(m["fp"] == fp for m in markers)
     if target and not covered:
         try:
+            # The tag goes first so the marker stays the last line.
             gh.post_review_done_marker(
-                pr, review_done.marker_body(target, 0, 0, degraded, fp=fp))
-            markers.append({"tree": target, "important": 0, "unanchored": 0,
-                            "degraded": bool(degraded), "fp": fp})
+                pr, f"{_SETTLE_FALLBACK_TAG}\n"
+                    f"{review_done.marker_body(target, 0, 0, degraded, fp=fp)}")
+            fallback = {"tree": target, "important": 0, "unanchored": 0,
+                        "degraded": bool(degraded), "fp": fp}
+            markers.append(fallback)
+            fallbacks.append(fallback)
             log(f"review-done settle: fallback marker written for tree {target[:12]} "
                 f"(degraded={1 if degraded else 0})")
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
@@ -3346,9 +3465,19 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         lines.append(msg)
         log(msg)
 
-    armed = _arm_open_pr(gh, pr, tee, verdict=_sticky_gate_verdict(gh, pr, tee),
-                         source="review-done")
+    chosen = review_done.deciding_marker(current_tree, markers, inputs.get("current_fp"))
+    cleared = None
+    if _marker_clears_stale_hold(chosen, current_tree, fallbacks):
+        cleared = _sticky_without_stale_unanchored_hold(sticky)
+    if cleared is not None:
+        tee(f"review-done settle: stale unanchored hold ignored; clean marker for tree "
+            f"{current_tree[:12]}")
+    verdict = (fidelity.sticky_arming_verdict(cleared) if cleared is not None
+               else _sticky_gate_verdict(gh, pr, tee))
+    armed = _arm_open_pr(gh, pr, tee, verdict=verdict, source="review-done")
     if armed:
+        if cleared is not None and not _rewrite_cleared_sticky(gh, pr, tee):
+            return "NOT-ARMED a hold landed during the review-done settle; disarmed"
         return "ARMED"
     why = next((ln for ln in reversed(lines) if ln.startswith("arm: ")), "") or \
         (lines[-1] if lines else "arm declined")

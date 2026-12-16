@@ -506,7 +506,7 @@ func TestTracePinnedPl0007BundleTwoPtBase(t *testing.T) {
 				t.Fatalf("record %d: out pid %d has no input record", ri, op.PID)
 			}
 			want := int(int32(math.Float64bits(op.C["dd60"]) >> 32))
-			cp, ok := firstPass(p, lr)
+			cp, ok := firstPass(p, lr, in.League.SeasonLen)
 			if !ok {
 				t.Fatalf("record %d pid %d: firstPass ok = false", ri, op.PID)
 			}
@@ -529,7 +529,7 @@ func TestTracePinnedPl0007BundleTwoPtBase(t *testing.T) {
 	if n == 0 {
 		t.Fatal("capture holds no players")
 	}
-	if c, ok := firstPass(PlrPlayer{RealLifeMIN: 100, RealLifeFGA: 50, RealLifeFGM: 25}, nil); ok || c.D64 != 0 {
+	if c, ok := firstPass(PlrPlayer{RealLifeMIN: 100, RealLifeFGA: 50, RealLifeFGM: 25}, nil, 80); ok || c.D64 != 0 {
 		t.Fatalf("firstPass with no league table: ok %v, D64 %v, want false and 0", ok, c.D64)
 	}
 	t.Logf("checked D64 for %d players", n)
@@ -583,7 +583,7 @@ func TestTracePinnedPl0007BundleShotBases(t *testing.T) {
 				t.Fatalf("record %d: out pid %d has no input record", ri, op.PID)
 			}
 			bp := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
-			cp, ok := firstPass(p, lr)
+			cp, ok := firstPass(p, lr, in.League.SeasonLen)
 			if !ok {
 				t.Fatalf("record %d pid %d: firstPass ok = false", ri, op.PID)
 			}

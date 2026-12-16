@@ -231,6 +231,7 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	practice := newPractice(saved.Players, backup.PracticeRatings(players))
 	practice.confidence = newConfidence(players)
 	practice.realLifeGames = realLifeGames(players)
+	practice.seasonGames = backup.LeagueSeasonGames(opts.Loaded)
 	practice.restore(left)
 	left.sitOut(players)
 	practice.confidence.apply(players)
@@ -567,6 +568,7 @@ type practice struct {
 	healed  int         // games healed by the last run
 
 	realLifeGames map[int]int // real-life games played by PID
+	seasonGames   int         // the league's season length, backup.LeagueSeasonGames
 
 	confidence   confidence  // JSB's post-game confidence rows
 	conditioning map[int]int // the last league date's conditioning rolls, by PID
@@ -648,7 +650,7 @@ func (pr *practice) condition(heal int, r *rng.RNG) {
 	pr.conditioning = map[int]int{}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 && p.InjuryGames == heal {
-			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], backup.JSBSeasonGames, r)
+			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], pr.seasonGames, r)
 		}
 	}
 }

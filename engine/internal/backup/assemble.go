@@ -583,6 +583,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	type rateAcc struct{ gp, drb, ast int }
 	rates := make(map[int]*rateAcc, 32)
 	leagueRate48 := computeLeagueRate48(loaded)
+	seasonGames := LeagueSeasonGames(loaded)
 	fieldGoal := make(map[int]int, len(loaded))
 	if opts.Loaded != nil {
 		for _, p := range loaded {
@@ -595,7 +596,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 		if fgp, ok := fieldGoal[p.PID]; ok {
 			bp.FGP = fgp
 		}
-		if c, ok := firstPass(p, leagueRate48); ok {
+		if c, ok := firstPass(p, leagueRate48, seasonGames); ok {
 			applyFirstPass(&bp, c)
 		}
 		bundlePlayers = append(bundlePlayers, bp)
@@ -687,24 +688,36 @@ func plrSeasonLine(p PlrPlayer) seasonLine {
 	}
 }
 
-// JSBSeasonGames is the season length the live engine holds. All 14 pl-0007
-// capture records read 80, with the mode that clamps +0xDF8 to [2, 5].
-const JSBSeasonGames = 80
+// LeagueSeasonGames is the season length JSB's injury rating and conditioning
+// roll read: the most real-life games any j18Eligible player played. It is one
+// value for the whole league, set when the league loads, and the schedule plays
+// no part. Both seasons on record schedule 82 games per team, but the pl-0007
+// capture reads 80 for the 2008-09 league, where nobody played more than 80.
+// The floor of 1 keeps a roster with no real-life games from dividing by zero.
+func LeagueSeasonGames(players []PlrPlayer) int {
+	games := 1
+	for _, p := range players {
+		if j18Eligible(p) {
+			games = max(games, p.RealLifeGP)
+		}
+	}
+	return games
+}
 
 // firstPass is the player's FUN_004cfa50 first-pass block, built from the
-// Confidence-projected season line and this league's PF/48, TOV/48 and
-// FTA/48 table. Its D64 is the +0xD64 2pt base. ok is false, and the block zero, when the player has no
+// Confidence-projected season line, this league's PF/48, TOV/48 and FTA/48
+// table, and its season length (LeagueSeasonGames). Its D64 is the +0xD64 2pt base. ok is false, and the block zero, when the player has no
 // real-life minutes or the league table is missing; the sim then keeps its
 // stand-ins. The block's D90 and D78 are what the play-outcome selector and
 // its code-3 chain read: the second pass leaves both at these values
 // (usageShrink).
-func firstPass(p PlrPlayer, lr *bundle.LeagueRate48) (seasonComposites, bool) {
+func firstPass(p PlrPlayer, lr *bundle.LeagueRate48, seasonGames int) (seasonComposites, bool) {
 	if p.RealLifeMIN <= 0 || lr == nil || lr.FTA <= 0 {
 		return seasonComposites{}, false
 	}
 	lg := compositeLeague{
 		Foul:        leagueFoulTable{PF48: lr.PF, TOV48: lr.TOV, FTA48: lr.FTA},
-		SeasonGames: JSBSeasonGames, DF8ClampTwoToFive: true,
+		SeasonGames: seasonGames, DF8ClampTwoToFive: true,
 	}
 	return seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), lg), true
 }

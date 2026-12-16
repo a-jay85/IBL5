@@ -214,7 +214,8 @@ func TestTracePinnedPl0012ReboundRates(t *testing.T) {
 			RealLifeMIN: l.min, RealLifeORB: l.orb, RealLifeREB: l.reb,
 		}
 		bp := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
-		fp, ok := firstPass(p, lr)
+		// The season length feeds only DF8, which no rebound rate reads.
+		fp, ok := firstPass(p, lr, 1)
 		if !ok {
 			t.Fatalf("pid %d: firstPass found no composites", l.pid)
 		}

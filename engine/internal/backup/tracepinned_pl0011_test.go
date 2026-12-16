@@ -60,7 +60,7 @@ func pl0011LiveDefAST48(t *testing.T) map[int]float64 {
 					RealLife3GM: l.TGM, RealLife3GA: l.TGA, RealLifeORB: l.ORB, RealLifeREB: l.REB,
 					RealLifeAST: l.AST, RealLifeSTL: l.STL, RealLifeTVR: l.TOV, RealLifeBLK: l.BLK, RealLifePF: l.PF,
 				}
-				first, ok := firstPass(p, lr)
+				first, ok := firstPass(p, lr, in.League.SeasonLen)
 				if !ok {
 					continue
 				}

@@ -968,6 +968,7 @@ func TestHealedPlayerComesBackBelowFullCondition(t *testing.T) {
 	}
 	pr.healed = 3
 	pr.realLifeGames = realLifeGames([]backup.PlrPlayer{{PID: 2981, RealLifeGP: 66}})
+	pr.seasonGames = 80
 	pr.condition(3, r)
 
 	nextDay := func() (healed, other int) {
@@ -1011,6 +1012,7 @@ func TestConditioningRollReadsRealLifeGames(t *testing.T) {
 	players := []backup.PlrPlayer{{PID: 6882, RealLifeGP: 25, SeasonGP: 40}, {PID: 5269, RealLifeGP: 70, SeasonGP: 27}}
 	pr := newPractice([]bundle.Player{{PID: 6882, InjuryGames: 19}, {PID: 5269, InjuryGames: 19}}, nil)
 	pr.realLifeGames = realLifeGames(players)
+	pr.seasonGames = 80
 	r, err := rng.NewReplay([]int{16322, 27544, 16617})
 	if err != nil {
 		t.Fatal(err)

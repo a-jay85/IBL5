@@ -29,7 +29,7 @@ func TestTracePinnedPl0046LiveInjuryRating(t *testing.T) {
 		lr := &bundle.LeagueRate48{PF: in.League.PF48, TOV: in.League.TOV48, FTA: in.League.FTA48}
 		recs := pl0007PlrRecords(t, ri, in)
 		for _, op := range append(append([]pl0007OutPlayer{}, out.Players...), out.PlayersT2...) {
-			cp, ok := firstPass(recs[op.PID], lr)
+			cp, ok := firstPass(recs[op.PID], lr, in.League.SeasonLen)
 			if !ok {
 				t.Fatalf("pl-0007 record %d pid %d: firstPass ok = false", ri, op.PID)
 			}

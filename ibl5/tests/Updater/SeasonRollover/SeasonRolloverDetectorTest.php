@@ -452,8 +452,22 @@ final class SeasonRolloverDetectorTest extends TestCase
         self::assertStringContainsString('26-27_01_preseason.zip', $result->reason);
     }
 
-    /** Playoffs run with a next-season save in the next folder and the given .lge in the current folder. */
-    private function detectWithBothFolders(string $currentLge): SeasonRolloverDecisionResult
+    public function testRefusedFromNextFolderContinuesRunWhenCurrentFolderSaveHasNoLge(): void
+    {
+        $result = $this->detectWithBothFolders(false);
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertFalse($result->stopsRun);
+        self::assertStringContainsString('26-27_01_preseason.zip', $result->reason);
+        self::assertStringContainsString('not imported', $result->reason);
+    }
+
+    /**
+     * Playoffs run with a next-season save in the next folder and the given .lge in the current folder.
+     *
+     * @param string|false $currentLge false = the current folder's archive holds no .lge file
+     */
+    private function detectWithBothFolders(string|false $currentLge): SeasonRolloverDecisionResult
     {
         $nextPath    = self::NEXT_DIR . '/26-27_01_preseason.zip';
         $currentPath = self::CURRENT_DIR . '/25-26_20_playoffs.zip';

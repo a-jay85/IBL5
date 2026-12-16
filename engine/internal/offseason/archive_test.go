@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -144,5 +145,78 @@ func TestArchiveEndSeason(t *testing.T) {
 	}
 	if players != 657 || career != 657 || renamed != 3 {
 		t.Errorf("%d players, %d with the real career totals, %d renamed; want 657, 657 and 3", players, career, renamed)
+	}
+}
+
+func TestArchiveEngMatchesLeagueEng(t *testing.T) {
+	want := map[string]int{
+		"2ga": ibl5Eng.twoGA, "fta": ibl5Eng.fta, "3ga": ibl5Eng.threeGA, "orb": ibl5Eng.orb, "drb": ibl5Eng.drb,
+		"ast": ibl5Eng.ast, "stl": ibl5Eng.stl, "to": ibl5Eng.to, "blk": ibl5Eng.blk,
+	}
+	seen := 0
+	for _, l := range strings.Split(string(zipFile(t, zipEnv(t, envPre), ".eng")), "\r\n") {
+		name, value, ok := strings.Cut(l, ",")
+		if !ok {
+			continue
+		}
+		got, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, known := want[name]; !known || w != got {
+			t.Errorf("%s is %d in the save and %d here", name, got, w)
+		}
+		seen++
+	}
+	if seen != len(want) {
+		t.Errorf("read %d values from the .eng file, want %d", seen, len(want))
+	}
+}
+
+func TestArchiveAvgMatchesLeagueAvg(t *testing.T) {
+	fields := strings.Fields(string(zipFile(t, zipEnv(t, envPre), ".avg")))
+	a := ibl5Avg
+	// Keys are positions in the file, counted from 0.
+	for i, want := range map[int]float64{
+		1: a.mpg, 5: a.fga, 6: a.fgPct, 8: a.threeGA, 9: a.threePct, 11: a.fta, 12: a.ftPct,
+		13: a.orb, 14: a.drb, 15: a.ast, 16: a.stl, 17: a.to, 18: a.blk, 19: a.pf,
+	} {
+		got, err := strconv.ParseFloat(fields[i], 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("value %d is %v in the save and %v here", i, got, want)
+		}
+	}
+}
+
+func TestArchiveCalcRatings0607_34(t *testing.T) {
+	ro := mustParse(t, zipFile(t, zipEnv(t, envInSeason), ".plr"))
+	players, exact := 0, 0
+	for slot := 1; slot <= lastPlayerSlot; slot++ {
+		rec := record(bytes.Clone(ro.at(slot)))
+		if !rec.named() {
+			continue
+		}
+		players++
+		saved := rec.ratings()
+		calcRatings(rec)
+		if rec.ratings() == saved {
+			exact++
+		}
+	}
+	if players != 657 || exact < 636 {
+		t.Errorf("%d of %d players match all 12 ratings, want at least 636 of 657", exact, players)
+	}
+}
+
+func TestArchiveCamp(t *testing.T) {
+	out, err := EndSeason(Files{PLR: zipFile(t, zipEnv(t, envPre), ".plr"), LGE: zipFile(t, zipEnv(t, envPre), ".lge")}, rng.New(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Camp(out, rng.New(2)); err != nil {
+		t.Errorf("Camp on a real save after End Season: %v", err)
 	}
 }

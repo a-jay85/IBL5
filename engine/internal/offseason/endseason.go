@@ -59,8 +59,9 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 // seasonGames is the most season games any player has, up to 82.
 //
 // TODO(gap season-games): JSB reads the season length from memory at +0xc9120,
-// and no byte of the .plr or .lge is known to hold it. No draw count depends on
-// this value.
+// and no byte of the .plr or .lge is known to hold it. The real 06-07_36 save
+// moves games played as if the value were about 80, where this gives 82. No draw
+// count depends on it.
 func seasonGames(ro *roster) int {
 	most := 0
 	for slot := 1; slot <= lastPlayerSlot; slot++ {
@@ -148,8 +149,7 @@ func ageUp(ro *roster) error {
 			continue
 		}
 		age := rec.num(offAge, widthAge)
-		var err error
-		err = rec.set(offAge, widthAge, age+1)
+		err := rec.set(offAge, widthAge, age+1)
 		if err != nil {
 			return err
 		}

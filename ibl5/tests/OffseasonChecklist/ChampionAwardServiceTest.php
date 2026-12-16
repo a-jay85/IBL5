@@ -57,6 +57,40 @@ class ChampionAwardServiceTest extends TestCase
         );
     }
 
+    public function testRefusesWhenAfterSeasonSaveNotLoaded(): void
+    {
+        $repository = $this->createMock(OffseasonRepository::class);
+        $repository->method('findFinalsWinner')->willReturn(7);
+        $repository->expects($this->once())->method('hasCompletedIblHistRefresh')->with(2009)->willReturn(false);
+        $repository->expects($this->never())->method('countTitleRoster');
+        $repository->expects($this->never())->method('insertChampionAwards');
+
+        $result = (new ChampionAwardService($repository))->run(2009);
+
+        self::assertFalse($result['success']);
+        self::assertSame(
+            'The 2009 save from after the last playoff game has not been loaded. Upload it and run the sim updater while the phase is Playoffs.',
+            $result['message']
+        );
+    }
+
+    public function testRefusesWhenWinnerHasNoPlayersInAfterSeasonSave(): void
+    {
+        $repository = $this->createMock(OffseasonRepository::class);
+        $repository->method('findFinalsWinner')->willReturn(7);
+        $repository->method('hasCompletedIblHistRefresh')->willReturn(true);
+        $repository->expects($this->once())->method('countTitleRoster')->with(2009, 7)->willReturn(0);
+        $repository->expects($this->never())->method('insertChampionAwards');
+
+        $result = (new ChampionAwardService($repository))->run(2009);
+
+        self::assertFalse($result['success']);
+        self::assertSame(
+            'The 2009 save from after the last playoff game has no players for team 7. Upload it again and run the sim updater while the phase is Playoffs.',
+            $result['message']
+        );
+    }
+
     public function testReportsInsertedCountOnSuccess(): void
     {
         $repository = $this->createMock(OffseasonRepository::class);

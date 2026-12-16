@@ -241,6 +241,38 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertCount(2, $this->championAwardNames());
     }
 
+    public function testInsertsOneAwardRowPerEndOfSeasonRosterPlayer(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $phase = ['snapshot_phase' => 'end-of-season'];
+        $this->insertSnapshotPlayer(200000001, 'End One', $champion, $phase);
+        $this->insertSnapshotPlayer(200000002, 'End Two', $champion, $phase);
+        $this->insertSnapshotPlayer(200000003, 'End Three', $champion, $phase);
+        $this->insertSnapshotPlayer(200000004, 'Other Team', $this->teams[1]['teamid'], $phase);
+
+        $inserted = $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion');
+
+        self::assertSame(3, $inserted);
+        self::assertSame(['End One', 'End Three', 'End Two'], $this->championAwardNames());
+    }
+
+    /**
+     * For a season with no 'playoffs' rows of its own, only 'end-of-season' rows are the roster.
+     * A same-season 'playoffs' row would win instead (testPlayoffsSnapshotBeatsEndOfSeasonSnapshot),
+     * so the playoffs row here belongs to the previous season.
+     */
+    public function testMidSeasonAndPlayoffsSnapshotsDoNotCountAsRoster(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $this->insertSnapshotPlayer(200000001, 'Season End', $champion, ['snapshot_phase' => 'end-of-season']);
+        $this->insertSnapshotPlayer(200000002, 'Mid Season', $champion, ['snapshot_phase' => 'mid-season']);
+        $this->insertSnapshotPlayer(200000003, 'Old Playoffs', $champion, ['season_year' => self::YEAR - 1]);
+
+        self::assertSame(1, $this->repo->countTitleRoster(self::YEAR, $champion));
+        self::assertSame(1, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
+        self::assertSame(['Season End'], $this->championAwardNames());
+    }
+
     public function testIgnoresRunnerUpAndOtherYears(): void
     {
         $champion = $this->teams[0]['teamid'];

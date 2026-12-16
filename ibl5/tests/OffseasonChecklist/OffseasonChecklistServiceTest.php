@@ -88,7 +88,6 @@ class OffseasonChecklistServiceTest extends TestCase
         $repository->expects($this->once())->method('hasFinalsResult')->with(2026)->willReturn(true);
         $repository->expects($this->exactly(2))->method('hasCompletedIblHistRefresh')->with(2026)->willReturn(true);
         $repository->expects($this->once())->method('hasDivisionChampions')->with(2026)->willReturn(false);
-        $repository->expects($this->once())->method('hasRetirements')->with(2026)->willReturn(true);
         $repository->expects($this->once())->method('hasSeasonAwards')->with(2026)->willReturn(false);
         $repository->expects($this->once())->method('hasFinalsMvp')->with(2026)->willReturn(false);
         $repository->expects($this->once())->method('hasDraftClass')->with(2026)->willReturn(true);
@@ -108,7 +107,7 @@ class OffseasonChecklistServiceTest extends TestCase
 
         self::assertTrue($byKey['end_of_season_save']['status']);
         self::assertFalse($byKey['division_champions']['status']);
-        self::assertTrue($byKey['end_of_season_import']['status']);
+        self::assertNull($byKey['end_of_season_import']['status'], 'a stored retirement can belong to last season');
         self::assertFalse($byKey['season_awards']['status']);
         self::assertFalse($byKey['finals_mvp']['status']);
         self::assertTrue($byKey['draft_class_upload']['status']);

@@ -391,18 +391,6 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertFalse($this->repo->hasDivisionChampions(self::YEAR + 1));
     }
 
-    public function testHasRetirementsFollowsRetirementYear(): void
-    {
-        self::assertFalse($this->repo->hasRetirements(self::YEAR));
-
-        $this->db->query(
-            "INSERT INTO `ibl_jsb_retired_players` (jsb_pid, player_name, retirement_year) VALUES (990000001, 'Retiree Test', " . self::YEAR . ")"
-        );
-
-        self::assertTrue($this->repo->hasRetirements(self::YEAR));
-        self::assertFalse($this->repo->hasRetirements(self::YEAR + 1));
-    }
-
     public function testHasSeasonAwardsNeedsFirstAndLastAwardRows(): void
     {
         $this->insertAwardRow('Player One', 'Most Valuable Player (1st)', self::YEAR);

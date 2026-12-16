@@ -40,12 +40,14 @@ final class OffseasonStepRegistry
                 null,
                 static fn (OffseasonRepository $repo, int $year): bool => $repo->hasFinalsResult($year)
             ),
+            // Not tracked: the save from before End Season still lists last season's retirees, and the
+            // import stores them under this season, so a stored row does not prove this season's list is in.
             new OffseasonStep(
                 'end_of_season_import',
                 'End-of-season import: retirements (sim updater)',
                 'automatic',
                 null,
-                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasRetirements($year)
+                null
             ),
             new OffseasonStep(
                 'ibl_hist_refresh',

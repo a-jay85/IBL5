@@ -101,18 +101,6 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * True once the end-of-season import wrote retirements for the year.
-     */
-    public function hasRetirements(int $year): bool
-    {
-        return $this->fetchOne(
-            "SELECT 1 FROM `ibl_jsb_retired_players` WHERE `retirement_year` = ? LIMIT 1",
-            "i",
-            $year
-        ) !== null;
-    }
-
-    /**
      * True once season awards generation finished. It writes the MVP first and the
      * third All-Defensive Team last, so both rows prove the run completed.
      */

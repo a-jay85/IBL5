@@ -115,6 +115,26 @@ final class SeasonRolloverDecisionTest extends TestCase
         self::assertFalse($result->stopsRun);
     }
 
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function targetPhaseProvider(): array
+    {
+        return [
+            'Preseason site keeps its phase' => ['Preseason', 'Preseason'],
+            'HEAT site keeps its phase'      => ['HEAT', 'HEAT'],
+            'Free Agency takes save phase'   => ['Free Agency', 'Regular Season'],
+        ];
+    }
+
+    #[DataProvider('targetPhaseProvider')]
+    public function testAdvanceTargetPhaseDependsOnSitePhase(string $sitePhase, string $expectedPhase): void
+    {
+        $result = SeasonRolloverDecision::decide(2025, 2026, 'Regular Season', $sitePhase);
+
+        self::assertSame($expectedPhase, $result->targetPhase);
+    }
+
     public function testSameYearSaveInPlayoffsIsNoOp(): void
     {
         $result = SeasonRolloverDecision::decide(2025, 2025, 'Playoffs', 'Playoffs');

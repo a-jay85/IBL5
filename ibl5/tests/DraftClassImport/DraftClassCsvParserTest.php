@@ -1176,6 +1176,16 @@ class DraftClassCsvParserTest extends TestCase
         );
     }
 
+    public function testRejectsNumericCollegeAsFormatDrift(): void
+    {
+        $result = $this->parser->parse($this->rowWithCollege(['', '', '', '', '', '', '', ''], '12'));
+
+        $expected = ["Line 1, field 36 contains '12', but that column is the college. "
+            . 'Your export format may have changed. Send the file to A-Jay before retrying.'];
+        $this->assertSame($expected, $result['errors']);
+        $this->assertSame($expected, $this->parser->validateRows($result['rows']));
+    }
+
     public function testAcceptsFortyCharCollege(): void
     {
         $result = $this->parser->parse($this->rowWithCollege(['', '', '', '', '', '', '', ''], str_repeat('a', 40)));

@@ -468,8 +468,13 @@ final class DraftClassCsvParser
         }
 
         // Field 36: college is optional; a non-empty value must pass the shared rule.
+        // A bare number there means a stat column has shifted into the college's place.
         $college = trim((string) ($row['college'] ?? ''));
-        if ($college !== '' && !SuggestionValidator::isValidCollege($college)) {
+        if (is_numeric($college)) {
+            $errors[] = "Line {$lineNumber}, field " . self::COLLEGE_FIELD . " contains '{$college}', "
+                . 'but that column is the college. Your export format may have changed. '
+                . 'Send the file to A-Jay before retrying.';
+        } elseif ($college !== '' &&!SuggestionValidator::isValidCollege($college)) {
             $errors[] = "Row {$lineNumber}: college must be 40 characters or fewer "
                 . "using letters, digits, spaces and . , ' & ( ) -";
         }

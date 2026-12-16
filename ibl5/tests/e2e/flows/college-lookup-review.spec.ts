@@ -55,6 +55,25 @@ test.describe('collegeLookupReview.php', () => {
     await expect(xssRow.locator('a')).toHaveCount(0);
   });
 
+  for (const width of [390, 1280]) {
+    test(`at ${width}px the controls stay on screen and a long college fits its box`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(PAGE);
+      await expect(page.locator('meta[name="viewport"]')).toHaveAttribute('content', /width=device-width/);
+
+      const row = rowFor(page, 'E2E College Duke');
+      const input = row.locator('input[name="college"]');
+      await input.fill('Eastern Washington University');
+      await expect.poll(() => input.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+      // The table must fit its scroll container, so Reject (the last control) needs no sideways scroll.
+      await expect
+        .poll(() => page.locator('.table-scroll-container').evaluate((el) => el.scrollWidth <= el.clientWidth))
+        .toBe(true);
+      await expect(row.getByRole('button', { name: 'Reject' })).toBeInViewport({ ratio: 1 });
+    });
+  }
+
   test('approving the Duke suggestion shows Approved and removes the row', async ({ page }) => {
     await page.goto(PAGE);
     const row = rowFor(page, 'E2E College Duke');

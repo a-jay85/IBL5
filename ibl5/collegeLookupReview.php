@@ -95,6 +95,7 @@ function collegeLookupCell(array $row, string $key): string
 <html lang="en">
 <head>
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Review College Lookups</title>
     <link rel="stylesheet" href="themes/IBL/style/style.css">
     <link rel="stylesheet" href="design/components/csv-import.css?v=<?= HtmlSanitizer::e((string) (filemtime(__DIR__ . '/design/components/csv-import.css') ?: 0)) ?>">
@@ -118,8 +119,9 @@ function collegeLookupCell(array $row, string $key): string
 <?php else: ?>
     <p>Nothing changes a player until you press Approve. Edit the box first to approve a different college. Unresolved rows have an empty box: type the college yourself.</p>
     <div class="table-scroll-wrapper"><div class="table-scroll-container">
-    <table class="ibl-data-table" id="collegeLookupTable">
-        <thead>
+<?php /* Below 768px each row stacks into a block, so Approve and Reject stay on screen. */ ?>
+    <table class="ibl-data-table max-md:block" id="collegeLookupTable">
+        <thead class="max-md:hidden">
             <tr>
                 <th>Player</th>
                 <th>Pos</th>
@@ -131,7 +133,7 @@ function collegeLookupCell(array $row, string $key): string
                 <th>Action</th>
             </tr>
         </thead>
-        <tbody>
+        <tbody class="max-md:block">
 <?php foreach ($rows as $row):
     $id = $row['id'] ?? null;
     $idText = is_int($id) ? (string) $id : (is_string($id) ? $id : '');
@@ -141,25 +143,25 @@ function collegeLookupCell(array $row, string $key): string
     $sourceUrl = is_string($row['source_url'] ?? null) ? $row['source_url'] : '';
     $kind = ($row['target_kind'] ?? '') === 'plr' ? 'player' : 'draft class';
     ?>
-            <tr data-lookup-id="<?= HtmlSanitizer::e($idText) ?>">
-                <td><?= collegeLookupCell($row, 'player_name') ?></td>
-                <td><?= collegeLookupCell($row, 'pos') ?></td>
-                <td><?= collegeLookupCell($row, 'draft_year') ?></td>
-                <td><?= HtmlSanitizer::e($kind) ?></td>
-                <td><?= HtmlSanitizer::e($suggested) ?></td>
-                <td><?= collegeLookupCell($row, 'confidence') ?></td>
-                <td>
+            <tr class="max-md:block max-md:p-3 max-md:text-left" data-lookup-id="<?= HtmlSanitizer::e($idText) ?>">
+                <td class="max-md:block max-md:border-0 max-md:text-left max-md:font-bold"><?= collegeLookupCell($row, 'player_name') ?></td>
+                <td class="max-md:inline-block max-md:border-0 max-md:w-auto"><?= collegeLookupCell($row, 'pos') ?></td>
+                <td class="max-md:inline-block max-md:border-0 max-md:w-auto"><?= collegeLookupCell($row, 'draft_year') ?></td>
+                <td class="max-md:inline-block max-md:border-0 max-md:w-auto"><?= HtmlSanitizer::e($kind) ?></td>
+                <td class="max-md:block max-md:border-0 max-md:text-left max-md:before:content-['Suggested:_']"><?= HtmlSanitizer::e($suggested) ?></td>
+                <td class="max-md:inline-block max-md:border-0 max-md:w-auto max-md:before:content-['Confidence:_']"><?= collegeLookupCell($row, 'confidence') ?></td>
+                <td class="max-md:inline-block max-md:border-0 max-md:w-auto">
 <?php if (str_starts_with($sourceUrl, 'https://') || str_starts_with($sourceUrl, 'http://')): ?>
                     <a href="<?= HtmlSanitizer::e($sourceUrl) ?>" rel="noopener noreferrer nofollow" target="_blank">source</a>
 <?php else: ?>
                     <?= HtmlSanitizer::e($sourceUrl) ?>
 <?php endif; ?>
                 </td>
-                <td>
-                    <form method="post" action="<?= COLLEGE_LOOKUP_PAGE_URL ?>">
+                <td class="max-md:block max-md:border-0">
+                    <form method="post" action="<?= COLLEGE_LOOKUP_PAGE_URL ?>" class="m-0 border-0 bg-transparent p-0 gap-2 max-md:flex-wrap">
                         <?= HtmlSanitizer::trusted($csrfField) ?>
                         <input type="hidden" name="id" value="<?= HtmlSanitizer::e($idText) ?>">
-                        <input type="text" name="college" maxlength="40" value="<?= HtmlSanitizer::e($prefill) ?>" aria-label="College for <?= collegeLookupCell($row, 'player_name') ?>" class="ibl-input ibl-input--sm">
+                        <input type="text" name="college" maxlength="40" value="<?= HtmlSanitizer::e($prefill) ?>" aria-label="College for <?= collegeLookupCell($row, 'player_name') ?>" class="d-input d-input-sm w-60 shrink-0 max-md:w-72">
                         <button type="submit" name="action" value="approve" class="d-btn d-btn-primary d-btn-sm">Approve</button>
                         <button type="submit" name="action" value="reject" class="d-btn d-btn-ghost d-btn-sm">Reject</button>
                     </form>

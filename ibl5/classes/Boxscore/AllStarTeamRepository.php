@@ -100,11 +100,20 @@ class AllStarTeamRepository extends \Database\BaseMysqliRepository implements Al
      */
     public function renameAllStarTeam(int $recordId, string $newName): int
     {
-        return $this->execute(
-            "UPDATE `ibl_box_scores_teams` SET name = ? WHERE id = ?",
-            "si",
-            $newName,
-            $recordId
-        );
+        try {
+            return $this->execute(
+                "UPDATE `ibl_box_scores_teams` SET name = ?
+                 WHERE id = ?
+                   AND visitor_teamid = " . League::ALL_STAR_AWAY_TEAMID . " AND home_teamid = " . League::ALL_STAR_HOME_TEAMID,
+                "si",
+                $newName,
+                $recordId
+            );
+        } catch (\mysqli_sql_exception $e) {
+            if ($e->getCode() === 1062) {
+                return self::RENAME_DUPLICATE_NAME;
+            }
+            throw $e;
+        }
     }
 }

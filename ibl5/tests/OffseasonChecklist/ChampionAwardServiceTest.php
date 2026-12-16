@@ -23,7 +23,7 @@ class ChampionAwardServiceTest extends TestCase
         self::assertSame('The 2008 Finals (round 4) are not complete.', $result['message']);
     }
 
-    public function testRefusesWhenAfterSeasonSaveNotLoaded(): void
+    public function testRefusesWhenLastPlayoffSaveNotLoaded(): void
     {
         $repository = $this->createMock(OffseasonRepository::class);
         $repository->method('findFinalsWinner')->willReturn(19);
@@ -35,12 +35,12 @@ class ChampionAwardServiceTest extends TestCase
 
         self::assertFalse($result['success']);
         self::assertSame(
-            'The 2008 after-season save has not been loaded. Upload it and run the sim updater first.',
+            'The 2008 save from after the last playoff game has not been loaded. Upload it and run the sim updater while the phase is Playoffs.',
             $result['message']
         );
     }
 
-    public function testRefusesWhenWinnerHasNoPlayersInAfterSeasonSave(): void
+    public function testRefusesWhenWinnerHasNoPlayersInLastPlayoffSave(): void
     {
         $repository = $this->createMock(OffseasonRepository::class);
         $repository->method('findFinalsWinner')->willReturn(19);
@@ -52,7 +52,7 @@ class ChampionAwardServiceTest extends TestCase
 
         self::assertFalse($result['success']);
         self::assertSame(
-            'The 2008 after-season save has no players for team 19. Upload it again and run the sim updater.',
+            'The 2008 save from after the last playoff game has no players for team 19. Upload it again and run the sim updater while the phase is Playoffs.',
             $result['message']
         );
     }

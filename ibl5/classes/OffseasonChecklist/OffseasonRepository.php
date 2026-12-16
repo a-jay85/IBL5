@@ -39,17 +39,19 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
 
     /**
      * True once ibl_hist holds the finished season. ibl_hist fills on every sim, so its rows
-     * alone prove nothing. SnapshotPlrStep writes the 'end-of-season' snapshot only after the
-     * season has a champion, and RefreshIblHistStep runs after it in the same update.
+     * alone prove nothing. The run that imports the last Finals game also writes the 'playoffs'
+     * snapshot (SnapshotPlrStep) and then refreshes ibl_hist, so a clinched Finals plus that
+     * snapshot marks the season's last save as loaded. JSB names the champion only after End
+     * Season, so 'end-of-season' rows show up later: they cover seasons with no 'playoffs' rows.
      */
     public function hasCompletedIblHistRefresh(int $year): bool
     {
-        return $this->fetchOne(
+        return $this->hasFinalsResult($year) && $this->fetchOne(
             "SELECT 1 FROM `ibl_hist` h
              WHERE h.`year` = ?
                AND EXISTS (
                    SELECT 1 FROM `ibl_plr_snapshots` s
-                   WHERE s.season_year = h.`year` AND s.snapshot_phase = 'end-of-season'
+                   WHERE s.season_year = h.`year` AND s.snapshot_phase IN ('playoffs', 'end-of-season')
                )
              LIMIT 1",
             "i",
@@ -346,8 +348,24 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * How many players a team has on its end-of-season roster for a season, read from the
-     * after-season save in ibl_plr_snapshots. Ordinals above PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL
+     * The one snapshot phase that holds a season's title roster. 'playoffs' wins because later
+     * saves never overwrite it; older seasons have only 'end-of-season'. Never mix the two: a
+     * player who changed teams between them would count for both.
+     */
+    private function titleRosterPhase(int $year): string
+    {
+        $hasPlayoffs = $this->fetchOne(
+            "SELECT 1 FROM `ibl_plr_snapshots` WHERE `season_year` = ? AND `snapshot_phase` = 'playoffs' LIMIT 1",
+            "i",
+            $year
+        ) !== null;
+
+        return $hasPlayoffs ? 'playoffs' : 'end-of-season';
+    }
+
+    /**
+     * How many players a team has on its title roster for a season, read from the snapshot
+     * titleRosterPhase() picks. Ordinals above PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL
      * are the free-agent area of the JSB file: a cut player keeps his old teamid there, so he
      * must not count as on the roster.
      */
@@ -356,10 +374,11 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
         $lastTeamOrdinal = \PlrParser\PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL;
         $row = $this->fetchOne(
             "SELECT COUNT(*) AS n FROM `ibl_plr_snapshots`
-             WHERE `season_year` = ? AND `teamid` = ? AND `snapshot_phase` = 'end-of-season' AND `ordinal` <= ?",
-            "iii",
+             WHERE `season_year` = ? AND `teamid` = ? AND `snapshot_phase` = ? AND `ordinal` <= ?",
+            "iisi",
             $year,
             $teamid,
+            $this->titleRosterPhase($year),
             $lastTeamOrdinal
         );
 
@@ -371,7 +390,7 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * Write one ibl_awards row per player on the team's end-of-season roster (same rule as
+     * Write one ibl_awards row per player on the team's title roster (same rule as
      * countTitleRoster, so a cut player in the free-agent area gets none). Returns the number of
      * rows inserted. The unique key (year, award, name) makes a repeat a no-op.
      */
@@ -382,13 +401,14 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
         return $this->execute(
             "INSERT INTO `ibl_awards` (year, award, name)
              SELECT ?, ?, s.name FROM `ibl_plr_snapshots` s
-             WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = 'end-of-season' AND s.ordinal <= ?
+             WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = ? AND s.ordinal <= ?
              ON DUPLICATE KEY UPDATE table_id = table_id",
-            "isiii",
+            "isiisi",
             $year,
             $award,
             $year,
             $teamid,
+            $this->titleRosterPhase($year),
             $lastTeamOrdinal
         );
     }

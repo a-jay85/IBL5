@@ -146,7 +146,7 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertSame(0, $this->countRows('ibl_draft_picks_history', self::YEAR));
     }
 
-    public function testInsertsOneAwardRowPerEndOfSeasonRosterPlayer(): void
+    public function testInsertsOneAwardRowPerTitleRosterPlayer(): void
     {
         $champion = $this->teams[0]['teamid'];
         $this->insertSnapshotPlayer(200000001, 'Champ One', $champion);
@@ -194,15 +194,37 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertSame(['At Limit'], $this->championAwardNames());
     }
 
-    public function testMidSeasonAndPlayoffsSnapshotsDoNotCountAsRoster(): void
+    public function testMidSeasonSnapshotDoesNotCountAsRoster(): void
     {
         $champion = $this->teams[0]['teamid'];
         $this->insertSnapshotPlayer(200000001, 'Mid Season', $champion, ['snapshot_phase' => 'mid-season']);
-        $this->insertSnapshotPlayer(200000002, 'Playoffs', $champion, ['snapshot_phase' => 'playoffs']);
 
         self::assertSame(0, $this->repo->countTitleRoster(self::YEAR, $champion));
         self::assertSame(0, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
         self::assertSame([], $this->championAwardNames());
+    }
+
+    public function testPlayoffsSnapshotBeatsEndOfSeasonSnapshot(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $this->insertSnapshotPlayer(200000001, 'Won The Title', $champion);
+        $this->insertSnapshotPlayer(200000001, 'Won The Title', $this->teams[1]['teamid'], ['snapshot_phase' => 'end-of-season']);
+        $this->insertSnapshotPlayer(200000002, 'Joined Later', $champion, ['snapshot_phase' => 'end-of-season']);
+
+        self::assertSame(1, $this->repo->countTitleRoster(self::YEAR, $champion));
+        self::assertSame(1, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
+        self::assertSame(['Won The Title'], $this->championAwardNames());
+    }
+
+    public function testSeasonWithoutPlayoffsSnapshotUsesEndOfSeason(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $this->insertSnapshotPlayer(200000001, 'Old Champ', $champion, ['snapshot_phase' => 'end-of-season']);
+        $this->insertSnapshotPlayer(200000002, 'Other Year', $champion, ['season_year' => self::YEAR + 1]);
+
+        self::assertSame(1, $this->repo->countTitleRoster(self::YEAR, $champion));
+        self::assertSame(1, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
+        self::assertSame(['Old Champ'], $this->championAwardNames());
     }
 
     public function testChampionSecondRunInsertsNothing(): void
@@ -296,9 +318,12 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertTrue($this->repo->hasFinalsResult(self::YEAR));
     }
 
-    public function testIblHistRefreshNeedsHistRowsAndEndOfSeasonSnapshot(): void
+    #[DataProvider('finalSavePhaseProvider')]
+    public function testIblHistRefreshNeedsFinalsWinHistRowsAndFinalSnapshot(string $phase): void
     {
-        $this->insertSnapshotPhase('end-of-season');
+        $this->insertFinalsFormat('4 of 7');
+        $this->insertFinalsRow(4, 1);
+        $this->insertSnapshotPhase($phase);
         self::assertFalse($this->repo->hasCompletedIblHistRefresh(self::YEAR), 'no ibl_hist rows yet');
 
         $this->insertHistRow(200000001, 'Hist One', self::YEAR, ['teamid' => $this->teams[0]['teamid']]);
@@ -307,18 +332,35 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertFalse($this->repo->hasCompletedIblHistRefresh(self::YEAR + 1));
     }
 
-    public function testIblHistRefreshIsNotDoneMidSeason(): void
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function finalSavePhaseProvider(): array
     {
-        $teamid = $this->teams[0]['teamid'];
-        $this->insertHistRow(200000001, 'Hist One', self::YEAR, ['teamid' => $teamid]);
-        $this->insertSnapshotPhase('mid-season');
+        return [
+            'save from before End Season' => ['playoffs'],
+            'older season' => ['end-of-season'],
+        ];
+    }
+
+    public function testIblHistRefreshIsNotDoneWhileFinalsAreUnfinished(): void
+    {
+        $this->insertFinalsFormat('4 of 7');
+        $this->insertFinalsRow(3, 2);
+        $this->insertHistRow(200000001, 'Hist One', self::YEAR, ['teamid' => $this->teams[0]['teamid']]);
         $this->insertSnapshotPhase('playoffs');
 
         self::assertFalse($this->repo->hasCompletedIblHistRefresh(self::YEAR));
+    }
 
-        $this->insertSnapshotPhase('end-of-season');
+    public function testIblHistRefreshIsNotDoneWithOnlyMidSeasonSnapshot(): void
+    {
+        $this->insertFinalsFormat('4 of 7');
+        $this->insertFinalsRow(4, 1);
+        $this->insertHistRow(200000001, 'Hist One', self::YEAR, ['teamid' => $this->teams[0]['teamid']]);
+        $this->insertSnapshotPhase('mid-season');
 
-        self::assertTrue($this->repo->hasCompletedIblHistRefresh(self::YEAR));
+        self::assertFalse($this->repo->hasCompletedIblHistRefresh(self::YEAR));
     }
 
     public function testHasChampionAwardsIgnoresPluralTeamAward(): void
@@ -534,7 +576,7 @@ class OffseasonRepositoryTest extends DatabaseTestCase
             'pid' => $pid,
             'name' => $name,
             'season_year' => self::YEAR,
-            'snapshot_phase' => 'end-of-season',
+            'snapshot_phase' => 'playoffs',
             'source_archive' => 'test',
             'teamid' => $teamid,
             'ordinal' => 1,

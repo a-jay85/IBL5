@@ -55,7 +55,7 @@ Admin control panel for managing league settings, season phases, and system-wide
 - Each step shows a status. Where a cheap DB query exists the status reads Done or Not done. Otherwise it reads Not tracked.
 - `ibl_offseason_step_log` stores the last run of each action step. Only successful runs write a row. A refusal goes to the `admin` log channel.
 - **Pick rollover.** It moves every year Y row of `ibl_draft_picks` into `ibl_draft_picks_history` with its pickid, then adds year Y+6 picks for all 28 teams in rounds 1 and 2. It runs in one transaction. It refuses until the draft is complete. The JSB trade export falls back to the history table for a pick that moved.
-- **Champion award.** It writes one `IBL Champion` award row for each player on the round-4 winner's end-of-season roster (`ibl_plr_snapshots`, ordinal 960 or lower, so players with 0 games count and cut players do not). It refuses until the Finals result and the after-season save exist. A repeat run adds nothing.
+- **Champion award.** It writes one `IBL Champion` award row for each player on the round-4 winner's roster in the season's `playoffs` snapshot (`ibl_plr_snapshots`, or `end-of-season` for a season with no `playoffs` rows; ordinal 960 or lower, so players with 0 games count and cut players do not). It refuses until the Finals are won and the save from after the last playoff game is loaded. A repeat run adds nothing.
 
 ## Tests
 

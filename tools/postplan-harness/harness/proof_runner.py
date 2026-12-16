@@ -306,21 +306,6 @@ def _prove(repo, base, head, report, plan_text, out_dir, scratch, pr):
         _link(repo, scratch, rel)
 
     cases: list[str] = []
-    if _plan_proof_kind(plan_text).startswith("refactor:"):
-        if any_test_changed:
-            return ProofResult("failed", R_REFACTOR, ())
-        existing = []
-        for d in _test_dirs(scratch, [p for _s, p in changed]):
-            existing += _all_tests_in(scratch, d)
-        if not existing:
-            return ProofResult("failed", R_NEEDS_TEST, ())
-        total, failed = _run_side(scratch, existing, out_dir, "with")
-        cases.append(f"with:{total}")
-        if failed:
-            return ProofResult("failed", "refactor-tests-fail", tuple(cases))
-        return ProofResult("pass", "refactor", tuple(cases))
-
-    levels = set(report.levels)
     tool_paths = sorted(p for p in proof_paths
                         if report.per_file[p].level == "tool" and not is_test_file(p))
     rows = _tsv_rows(scratch) + list(_DEFAULT_ROWS)
@@ -333,18 +318,36 @@ def _prove(repo, base, head, report, plan_text, out_dir, scratch, pr):
         row = next((r for r in rows if re.search(r[0], p)), None)
         plan_rows.append((p, row))
 
-    needs_tests = bool(levels & {"test", "tool"})
-    exempt = bool(tool_paths) and "test" not in levels and all(
-        p.startswith(".github/workflows/") or (r is not None and r[1] == "-" and r[2] in limits)
-        for p, r in [(p, next((r for r in rows if re.search(r[0], p)), None)) for p in tool_paths])
-    if needs_tests and not runnable and not exempt:
-        return ProofResult("failed", R_NEEDS_TEST, tuple(cases))
+    # A refactor claim swaps the with/without test rule for "existing tests stay green".
+    # It still owes the real command for each changed tool.
+    refactor = _plan_proof_kind(plan_text).startswith("refactor:")
+    existing = []
+    if refactor:
+        if any_test_changed:
+            return ProofResult("failed", R_REFACTOR, ())
+        for d in _test_dirs(scratch, [p for _s, p in changed]):
+            existing += _all_tests_in(scratch, d)
+        if not existing:
+            return ProofResult("failed", R_NEEDS_TEST, ())
+    else:
+        levels = set(report.levels)
+        needs_tests = bool(levels & {"test", "tool"})
+        exempt = bool(tool_paths) and "test" not in levels and all(
+            p.startswith(".github/workflows/") or (r is not None and r[1] == "-" and r[2] in limits)
+            for p, r in [(p, next((r for r in rows if re.search(r[0], p)), None)) for p in tool_paths])
+        if needs_tests and not runnable and not exempt:
+            return ProofResult("failed", R_NEEDS_TEST, tuple(cases))
 
     for p, row in plan_rows:
         if row is None or (row[1] == "-" and row[2] not in limits):
             return ProofResult("failed", R_NO_ROW, tuple(cases))
 
-    if runnable:
+    if refactor:
+        total, failed = _run_side(scratch, existing, out_dir, "with")
+        cases.append(f"with:{total}")
+        if failed:
+            return ProofResult("failed", "refactor-tests-fail", tuple(cases))
+    elif runnable:
         total, failed = _run_side(scratch, runnable, out_dir, "with")
         cases.append(f"with:{total}")
         if failed:
@@ -378,7 +381,7 @@ def _prove(repo, base, head, report, plan_text, out_dir, scratch, pr):
             return ProofResult("failed", R_REAL_RUN, tuple(cases))
         ran.add(row[1])
         cases.append(f"real-run:{p}")
-    return ProofResult("pass", "", tuple(cases))
+    return ProofResult("pass", "refactor" if refactor else "", tuple(cases))
 
 
 def run_test_proof(repo, base, head, report, plan_text, out_dir, pr="0") -> ProofResult:

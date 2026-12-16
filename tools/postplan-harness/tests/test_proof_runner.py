@@ -125,6 +125,26 @@ def test_refactor_claim_with_test_change_rejected(repo, tmp_path):
     assert (res.state, res.reason) == ("failed", "refactor-claim-with-test-change")
 
 
+@pytest.mark.parametrize("code, expected", [
+    (7, ("failed", "real-run-exit")),
+    (0, ("pass", "refactor")),
+])
+def test_refactor_claim_still_runs_tool_command(repo, tmp_path, code, expected):
+    write(repo, "bin/lib/tool-dry-runs.tsv", TOOL_ROW)
+    write(repo, "bin/mytool", "#!/bin/bash\nexit 0\n")
+    write(repo, "tools/foo/mod.py", "X = 1\n")
+    write(repo, "tools/foo/tests/test_mod.py", "def test_ok():\n    assert True\n")
+    base = commit(repo, "base")
+    write(repo, "bin/mytool", f"#!/bin/bash\n# tidied\nexit {code}\n")
+    write(repo, "tools/foo/mod.py", "X = 1  # tidied\n")
+    head = commit(repo, "refactor")
+    rep = report(["tool", "test"], **{"bin/mytool": "tool", "tools/foo/mod.py": "test"})
+    res = run_test_proof(repo, base, head, rep, "**Proof:** refactor: no behavior change",
+                         str(tmp_path / "out"))
+    assert (res.state, res.reason) == expected, res
+    assert ("real-run:bin/mytool" in res.cases) == (code == 0)
+
+
 def test_scratch_tree_removed_on_error(repo, tmp_path, monkeypatch):
     base, head = fix_commit(repo)
     rep = report(["test"], **{"calc.py": "test", "tests/test_calc.py": "test"})

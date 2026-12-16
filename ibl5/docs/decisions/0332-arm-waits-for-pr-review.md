@@ -1,6 +1,6 @@
 ---
 description: Post-plan arms auto-merge only after /pr-review writes a trusted pr-review-done marker for the PR's current tree. The /pr-review runner tail arms the PR once the review ends, and an unanchored important finding or a degraded review holds it.
-last_verified: 2026-12-11
+last_verified: 2026-12-15
 ---
 
 # ADR-0332: Arming waits for /pr-review
@@ -77,3 +77,11 @@ The change only adds holds, as ADR-0239 requires. Each new branch returns false,
 - `gh pr merge --squash --auto` no longer merges a held PR.
 - `bin/merge-line-select` passes over a PR waiting on review with reason `review-wait`. The post-plan CI watch ends as green on it.
 - This adds these `bin/` files: `bin/lib/pr-diff-fingerprint.sh`, `bin/test-pr-diff-fingerprint`, `bin/review-late-push-starter`, `bin/test-review-late-push-starter`, `bin/post-merge-steps/review-late-push-starter-install`. No existing script owned these jobs.
+
+## Addendum 2026-12-15: settle holds on the post-plan sticky
+
+`review_gate` in `tools/postplan-harness/harness/review_done.py` now also reads the post-plan sticky. Its order is: marker wait, marker hold, sticky hold, pass. When the marker check passes and a trusted sticky's last `slim-review: v1` line has `important` above 0 or `degraded=1`, the required `All checks settled` status posts pending with `REVIEW-HOLD: post-plan review holds (N important finding(s))` or `REVIEW-HOLD: post-plan review holds (slim review degraded)`. A sticky whose slim line cannot be read holds with `REVIEW-HOLD: post-plan sticky unreadable`. Python `slim_held` ports `hp_slim_held` in `bin/lib/held-prs.sh`, and a test compares the two on 12 bodies.
+
+The harness writes a key line, `<!-- sticky-fp: v1 tree=<40hex> fp=<40hex> -->`, next to the slim line. The tree is the head tree the review read. The fp is that head's diff fingerprint. A keyed sticky keeps holding while its tree equals the current tree, while its fp equals the current fp, or while the current fp is unknown. It stops holding only when both differ. By then the marker check has passed on the new code, so newer code with a clean marker clears the hold. A sticky with no key line holds on any tree.
+
+Every runner sticky write goes through `runner._write_sticky`. It writes, then runs `gh workflow run all-checks-settled.yml` for the PR, so a new sticky changes the status at once. A failed dispatch is logged, and the 15-minute sweep stays the backstop.

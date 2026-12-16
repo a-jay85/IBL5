@@ -2162,6 +2162,8 @@ assert_match  "MR6 review-hold action"   '^human review \(REVIEW-HOLD\)$' "$(row
 
 # MR6b: the holds review_done.py emits are real holds and stay a human review.
 for desc in 'REVIEW-HOLD: 1 important /pr-review finding(s) not on a diff line' \
+            'REVIEW-HOLD: post-plan review holds (1 important finding(s))' \
+            'REVIEW-HOLD: post-plan sticky unreadable' \
             'REVIEW-HOLD: /pr-review degraded'; do
     mr_fixture 98 "$desc"
     run_triage "$FIX" --arm

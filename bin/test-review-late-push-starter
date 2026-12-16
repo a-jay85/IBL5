@@ -108,6 +108,7 @@ no_fire "T4 dependabot_no_fire" pending "$WAIT" '.user = {login:"dependabot[bot]
 no_fire "T5 already_reviewed_no_fire" success ""
 no_fire "T5 success with a stale description" success "$WAIT"
 no_fire "T6 hold_no_fire" pending "REVIEW-HOLD: /pr-review degraded"
+no_fire "T6b sticky_hold_no_fire" pending "REVIEW-HOLD: post-plan review holds (1 important finding(s))"
 no_fire "T7 postplan_owned_no_fire" pending "$WAIT" '.labels = [{name:"post-plan-running"}]'
 no_fire "T8 checks_running_no_fire" pending "WAIT: checks still running: E2E Tests"
 no_fire "T8b near_miss_prefix_no_fire" pending "REVIEW-WAITING x"

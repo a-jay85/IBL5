@@ -491,9 +491,11 @@ pcw_add_conflict_fix() {  # <dir> <pr> <sha>: writes "<sha> <count+1>", prints t
     _pcw_write "$1/conflict-fix/$2" "$3 $n" && printf '%s\n' "$n"
 }
 # Per-kind DM ledger, same shape as dm-sent/: dm-<kind>/<pr> holds the key last DM'd about.
-# Kinds: declined, strikes, patchid, stuck. The patchid ledger stores the head SHA, because it
+# Kinds: declined, strikes, patchid, stuck, ready. The patchid ledger stores the head SHA, because it
 # fires exactly when there is no patch-id. The stuck ledger stores "<reason>@<head-sha>", so a
-# new head or a new reason re-DMs and a repeat of both stays quiet.
+# new head or a new reason re-DMs and a repeat of both stays quiet. The ready ledger has the same
+# shape for the tick's "ready to merge" rows. A PR can be stuck and ready at once, and one shared
+# value would flip between the two reasons and re-DM every tick.
 pcw_kind_dm_due()    { ! _pcw_holds "$1/dm-$2/$3" "$4" "${5:-}"; }
 pcw_kind_mark_dm()   { _pcw_write "$1/dm-$2/$3" "$4"; }
 # pcw_pending_has <state-dir> <pr>: 0 when a launched, not yet settled rescue lists the PR.
@@ -693,7 +695,7 @@ pcw_prune() {
     local dir="$1" open="$2" f
     for f in "$dir"/attempts/* "$dir"/dm-sent/* "$dir"/declined/* "$dir"/strikes/* \
              "$dir"/dm-declined/* "$dir"/dm-strikes/* "$dir"/dm-patchid/* "$dir"/dm-probe/* \
-             "$dir"/dm-stuck/* "$dir"/thread/attempts/* "$dir"/thread/dm-sent/* \
+             "$dir"/dm-stuck/* "$dir"/dm-ready/* "$dir"/thread/attempts/* "$dir"/thread/dm-sent/* \
              "$dir"/conflict-hold/* "$dir"/retries/* "$dir"/gate-reruns/* "$dir"/rescue-chain/*; do
         [[ -f "$f" ]] || continue
         grep -qxF "$(basename "$f")" <<< "$open" || rm -f "$f"

@@ -3185,10 +3185,15 @@ reset; begin_case
 mkdir -p "$STATE_DIR/dm-stuck"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/101"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/202"
+mkdir -p "$STATE_DIR/dm-ready"
+echo 'ready@aaa1111' > "$STATE_DIR/dm-ready/101"
+echo 'ready@aaa1111' > "$STATE_DIR/dm-ready/202"
 mkdir -p "$STATE_DIR/thread/attempts"; echo aaa1111 > "$STATE_DIR/thread/attempts/202"
 _prune "$STATE_DIR" "101"
 [[ -f "$STATE_DIR/dm-stuck/101" ]] || fail "prune-dm-stuck: open PR's ledger was removed"
 [[ ! -e "$STATE_DIR/dm-stuck/202" ]] || fail "prune-dm-stuck: closed PR's ledger survived"
+[[ -f "$STATE_DIR/dm-ready/101" ]] || fail "prune-dm-stuck: open PR's dm-ready ledger was removed"
+[[ ! -e "$STATE_DIR/dm-ready/202" ]] || fail "prune-dm-stuck: closed PR's dm-ready ledger survived"
 [[ ! -e "$STATE_DIR/thread/attempts/202" ]] || fail "prune-dm-stuck: closed PR's thread attempt survived"
 end_case prune-dm-stuck
 fi
@@ -4278,6 +4283,31 @@ out_has 'arming failed' || fail "arm_ready_arm_failure_dm: no log line: $OUT"
 grep -qF 'ready to merge, but arming auto-merge failed' "$SCRATCH/dm.log" || fail "arm_ready_arm_failure_dm: DM wording: $(cat "$SCRATCH/dm.log")"
 end_case arm_ready_arm_failure_dm
 fi
+
+# A PR can be stuck (failed newest post-plan run) and ready to merge at once. Each reason has its
+# own ledger, so each is DM'd once per head and neither makes the other due again.
+for _case in disabled armfail; do
+if should_run "arm_ready_and_stuck_${_case}_dm_once"; then
+reset; begin_case; set_out_root
+set_prs "$UNARMED101"; set_checks aaa1111 green
+_stuck_run "$REPO" branch-one "$FAILED_JSON" 60
+set_triage_report 101:ARMABLE
+if [[ "$_case" == disabled ]]; then
+    set_arm_events 101 auto_merge_disabled; want='ready to merge, but auto-merge was turned off'
+else
+    set_arm_events 101; touch "$SCRATCH/triage-arm-fail-101"; want='ready to merge, but arming auto-merge failed'
+fi
+run_tick; run_tick; run_tick; run_tick; run_tick
+[[ "$(dm_count)" == 2 ]] || fail "arm_ready_and_stuck_${_case}_dm_once: want one DM per reason across five ticks, got $(dm_count)"
+grep -qF 'gate-path-edit' "$SCRATCH/dm.log" || fail "arm_ready_and_stuck_${_case}_dm_once: the stuck reason was not DM'd"
+grep -qF "$want" "$SCRATCH/dm.log" || fail "arm_ready_and_stuck_${_case}_dm_once: the ready reason was not DM'd"
+[[ "$(cat "$STATE_DIR/dm-stuck/101" 2>/dev/null)" == 'gate-path-edit@aaa1111' ]] \
+    || fail "arm_ready_and_stuck_${_case}_dm_once: dm-stuck is '$(cat "$STATE_DIR/dm-stuck/101" 2>/dev/null)'"
+[[ "$(cat "$STATE_DIR/dm-ready/101" 2>/dev/null)" == "$want@aaa1111" ]] \
+    || fail "arm_ready_and_stuck_${_case}_dm_once: dm-ready is '$(cat "$STATE_DIR/dm-ready/101" 2>/dev/null)'"
+end_case "arm_ready_and_stuck_${_case}_dm_once"
+fi
+done
 
 if should_run "arm_ready_dry_run_inert"; then
 reset; begin_case

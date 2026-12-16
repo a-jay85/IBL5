@@ -57,8 +57,9 @@
 #   all-checks-settled: eight invariants (A1-A7 and A4c) that keep the event-driven
 #                   aggregator `All checks settled` (ADR-0149 addendum) safe and
 #                   complete: A1 only workflow_run (completed) and workflow_dispatch
-#                   (pr_number) start it, no pull_request trigger, no head-branch
-#                   filter; A2 one context literal shared by --context, --self,
+#                   (pr_number) start it, no pull_request trigger, and the only
+#                   head-branch filter is branches-ignore: [master], present once;
+#                   A2 one context literal shared by --context, --self,
 #                   bin/lib/pr-armable.sh, the harness armable.py and the ADR, and
 #                   no job named after it; A3 never waits (no --wait, timeout <= 10,
 #                   cancel-in-progress keyed on the PR, exact job if:); A4 only
@@ -1198,9 +1199,23 @@ else
   }
 
   # A1: only workflow_run (completed) and workflow_dispatch(pr_number) start it.
-  # A pull_request trigger would run PR-branch code with statuses: write. A
-  # branches: [master] filter on workflow_run matches the head branch, so it
-  # would drop every PR whose head branch is not master.
+  # A pull_request trigger would run PR-branch code with statuses: write. On
+  # workflow_run a branch filter matches the head branch of the run that
+  # finished. branches: [master] would drop every PR whose head branch is not
+  # master. The one filter allowed is branches-ignore: [master], and A1 requires
+  # it exactly once: without it every push or schedule completion on master
+  # starts a run that the job if: skips. A1 also fails any other key under
+  # workflow_run besides workflows and types, so a quoted key, a space before
+  # the colon or a block-style list cannot carry a second filter past it.
+  _a1_filter_re='^    branches-ignore: \[master\][[:space:]]*(#.*)?$'
+  _a1_extra="$(grep -vE '^[[:space:]]*(#.*)?$' <<< "$agg_wr" \
+    | grep -vE '^      -[[:space:]]' \
+    | grep -vE '^  workflow_run:[[:space:]]*(#.*)?$' \
+    | grep -vE '^    workflows:[[:space:]]*(#.*)?$' \
+    | grep -vE '^    types:[[:space:]]*\[[[:space:]]*completed[[:space:]]*\][[:space:]]*$' \
+    | grep -vE "$_a1_filter_re" \
+    | head -n 1 || true)"
+  _a1_filter_n="$(grep -cE "$_a1_filter_re" <<< "$agg_wr" || true)"
   _a1_bad=""
   if grep -qE '^[[:space:]]*(-[[:space:]]*)?pull_request(_target)?([[:space:]]*:|[[:space:]]*$|[],[:space:]])' <<< "$agg_on" \
      || grep -qE '^on:.*pull_request' <<< "$agg_on"; then
@@ -1209,17 +1224,19 @@ else
     _a1_bad="on: has no block-style workflow_run trigger"
   elif ! grep -qE '^    types:[[:space:]]*\[[[:space:]]*completed[[:space:]]*\][[:space:]]*$' <<< "$agg_wr"; then
     _a1_bad="workflow_run types is not exactly [completed]"
-  elif grep -qE '^[[:space:]]+(branches|branches-ignore):' <<< "$agg_wr"; then
-    _a1_bad="workflow_run carries a branches/branches-ignore filter"
+  elif [ -n "$_a1_extra" ]; then
+    _a1_bad="workflow_run carries a key other than workflows, types and branches-ignore: [master]; saw '$_a1_extra'"
+  elif [ "$_a1_filter_n" != 1 ]; then
+    _a1_bad="workflow_run needs exactly one branches-ignore: [master] line, found $_a1_filter_n"
   elif ! grep -qE '^  workflow_dispatch:' <<< "$agg_on" \
        || ! grep -qE '^      pr_number:' <<< "$agg_on"; then
     _a1_bad="on: has no workflow_dispatch trigger with a pr_number input"
   fi
   if [ -n "$_a1_bad" ]; then
-    echo "composite-contracts: all-checks-settled (A1) — $_a1_bad; the aggregator could run PR code with a write token or skip a PR ($agg_file)" >&2
+    echo "composite-contracts: all-checks-settled (A1) — $_a1_bad; the aggregator could run PR code with a write token, skip a PR, or start a skipped run on every master completion ($agg_file)" >&2
     fail=1
   else
-    echo "composite-contracts: all-checks-settled starts only on workflow_run completed and workflow_dispatch (A1)"
+    echo "composite-contracts: all-checks-settled starts only on workflow_run completed from a non-master head branch and workflow_dispatch (A1)"
   fi
 
   # A2: one context literal in every home, and no check-run shares its name.

@@ -151,7 +151,7 @@ ops_post() {
 send_failure_summary() {
     [ "${#FAILED[@]}" -gt 0 ] || return 0
     local msg line shown=0
-    msg="College lookup $YEAR: ${#FAILED[@]} player(s) still blank after this run. The next run retries them."
+    msg="College lookup $YEAR: ${#FAILED[@]} player(s) still blank after this run. The next run retries them unless the line says review page."
     [ -z "$STOP_TICK" ] || msg+=$'\n'"The run stopped early (cause=$STOP_TICK)."
     for line in "${FAILED[@]}"; do
         [ $(( ${#msg} + ${#line} + 3 )) -le 1860 ] || break
@@ -197,23 +197,24 @@ Reply with exactly one JSON object and nothing else:
 EOF
 }
 
-# park <id> <cause> <name>. A failed park call exits the run with 1. The reply's
-# outcome says whether the row will be retried or has used its tries.
+# park <id> <cause> <name> [label]. A failed park call exits the run with 1. The
+# reply's outcome says whether the row will be retried or has used its tries.
+# label is the wording in the Discord summary; it defaults to the cause.
 park() {
-    local id="$1" cause="$2" name="$3" reply outcome
+    local id="$1" cause="$2" name="$3" label="${4:-$2}" reply outcome
     reply="$(q park "--id=$id" "--run=$RUN_TOKEN" "--cause=$cause")" || exit 1
     outcome="$(jq -r '.outcome // ""' <<< "$reply" 2>/dev/null)" || outcome=''
     if [ "$outcome" = unresolved ]; then
-        FAILED+=("$name ($cause, 5 tries used; type it on the review page)")
+        FAILED+=("$name ($label, 5 tries used; type it on the review page)")
     else
-        FAILED+=("$name ($cause)")
+        FAILED+=("$name ($label)")
     fi
     log "row $id parked (cause=$cause, outcome=${outcome:-unknown})"
 }
 
 # lookup_one <id> <claim_json>: one claude run, then store or park.
 lookup_one() {
-    local id="$1" claim="$2" prompt rc=0 out result payload is_error name
+    local id="$1" claim="$2" prompt rc=0 out result payload is_error name college confidence
     local src="$WORKDIR/claude.json" err="$WORKDIR/claude.err"
     prompt="$(build_prompt "$claim")"
     name="$(jq -r '.name // ""' <<< "$claim")"
@@ -245,7 +246,7 @@ lookup_one() {
             return 0
         fi
         # Any other failed run (an API 500, a dropped connection, a crash) is
-        # worth a retry. `prompt` would end the row for good.
+        # worth a retry. `flaky` names the cause truthfully.
         log "row $id: claude failed (rc=$rc, is_error=${is_error:-unknown})"
         park "$id" flaky "$name"
         return 0
@@ -260,10 +261,26 @@ lookup_one() {
         return 0
     fi
 
+    # A non-string college or confidence counts as no match here; the store
+    # path and its validator handle it as before.
+    college="$(jq -r 'if (.college | type) == "string" then (.college | gsub("^\\s+|\\s+$"; "")) else "x" end' <<< "$payload" 2>/dev/null)" || college='x'
+    confidence="$(jq -r 'if (.confidence | type) == "string" then .confidence else "" end' <<< "$payload" 2>/dev/null)" || confidence=''
+    if [ "$confidence" = low ] && [ -z "$college" ]; then
+        # The model found nothing. Parking puts the row back for the next run.
+        # `prompt` is the cause because the ssh gate allows a closed list.
+        park "$id" prompt "$name" "no college found"
+        return 0
+    fi
+
     rc=0
     printf '%s' "$payload" | q store "--id=$id" >/dev/null || rc=$?
     case "$rc" in
-        0) log "row $id stored a suggestion" ;;
+        0)
+            log "row $id stored a suggestion"
+            if [ "$confidence" = low ]; then
+                FAILED+=("$name (low confidence; check it on the review page)")
+            fi
+            ;;
         3) park "$id" prompt "$name" ;;
         # The row left 'generating' (reclaimed or parked) while claude ran.
         # Nothing to store; move to the next row.

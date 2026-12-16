@@ -1,6 +1,6 @@
 ---
 description: The college web lookup runs in its own GitHub Actions workflow with no DB credential. It drains one draft year per run, every queue write goes through the prod-side queue script, and a college reaches a player table only when an admin approves it.
-last_verified: 2026-12-11
+last_verified: 2026-12-15
 ---
 
 # ADR-0341: College lookup runs as an off-site queue with admin approval
@@ -22,7 +22,7 @@ One run handles one draft year. `bin/college-lookup-tick --year=YYYY` claims row
 
 Every queue write goes through the prod-side `ibl5/scripts/collegeLookupQueue.php`, which the SSH forced command in `bin/sim-recap-ssh-gate` allows by separate, anchored branches. The script validates the answer with `CollegeLookup\SuggestionValidator` and stores it as a suggestion only. A college reaches `ibl_plr` or `ibl_draft_class` only when an admin approves it on the review page.
 
-A failed row returns to `pending` and carries the run's token in `parked_run`. The claim skips rows that carry the current token, so this run does not retry a row it already failed and the next run does. Five claims end a row as `unresolved` (`CollegeLookupRepository::MAX_ATTEMPTS`), and the review page still lets the admin type the college by hand. The tick posts one Discord summary of the failures to the sim-recap ops webhook and thread.
+A failed row returns to `pending` and carries the run's token in `parked_run`. The claim skips rows that carry the current token, so this run does not retry a row it already failed and the next run does. Five claims end a row as `unresolved` (`CollegeLookupRepository::MAX_ATTEMPTS`), and the review page still lets the admin type the college by hand. The tick posts one Discord summary of the failures to the sim-recap ops webhook and thread. A lookup that finds no college is parked as `prompt` and retried the same way. A low-confidence college is stored as `unresolved` for the admin and named in the Discord summary. Approving fills only blank colleges and never overwrites one. An approved draft-class college with no matching player is kept, and the next `.plr` import or class upload applies it.
 
 This extends ADR-0093's boundary and is stricter than it. The recap tick holds a read credential; the college tick holds none.
 

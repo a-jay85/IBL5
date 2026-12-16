@@ -1,6 +1,6 @@
 ---
 description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, the college lookup queue, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
-last_verified: 2026-12-11
+last_verified: 2026-12-15
 ---
 
 # IBL5 Operations Runbook
@@ -523,6 +523,10 @@ A second run adds nothing, because each player can hold only one queue row.
 To start a run by hand, open Actions, pick College lookup, press Run workflow, and type the draft year. The site starts the same run after each draft class upload. When the upload cannot reach GitHub, the upload still succeeds and you press Run yourself.
 
 A row that fails goes back to `pending` and carries that run's token, so the same run skips it and the next run tries it again. The causes are `flaky`, `usage_limit`, `auth`, `transport`, and `prompt`. After 5 tries a row becomes `unresolved`. An `unresolved` row still shows on the review page, so the admin can type the college by hand. An auth or usage-limit failure ends the run, and the rows it did not reach wait for the next run.
+
+A lookup that finds no college is parked as `prompt` and retried the same way. A low-confidence college is stored as `unresolved` so the admin sees it on the review page, and the Discord summary names it. Approving fills only blank colleges and never overwrites one.
+
+Two notices on the review page need an action. "Approved, but no player was changed yet" means the college is kept but no player row was blank and matching right now. The next `.plr` import or draft class upload fills it in if it finds the player. "No player was changed: that player is gone or already has a college" means nothing was written and the row stays in the list. Reject the row to clear it.
 
 Each run that had failures posts one summary to the sim-recap ops Discord webhook and thread. Rows the run did not reach stay `pending` for the next run.
 

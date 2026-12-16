@@ -148,9 +148,11 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         $this->insertTestPlayer(self::PID_B, 'Zz Twin Name', ['college' => '', 'draftyear' => 8888]);
         $id = $this->insertLookup('draft_class', 0, 'Zz Twin Name', 8888, 'suggested');
 
-        self::assertSame('approved', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('approved_later', $this->repo->approve($id, 'Gonzaga'));
         self::assertSame('', $this->plrCollege(self::PID));
         self::assertSame('', $this->plrCollege(self::PID_B));
+        self::assertSame('approved', $this->lookup($id)['status']);
+        self::assertSame('Gonzaga', $this->lookup($id)['approved_college']);
     }
 
     public function testApproveDraftClassWritesUniquePlrName(): void
@@ -167,8 +169,10 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         $this->insertTestPlayer(self::PID, 'Zz Old Namesake', ['college' => '', 'draftyear' => 8870]);
         $id = $this->insertLookup('draft_class', 0, 'Zz Old Namesake', 8888, 'suggested');
 
-        self::assertSame('approved', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('approved_later', $this->repo->approve($id, 'Gonzaga'));
         self::assertSame('', $this->plrCollege(self::PID));
+        self::assertSame('approved', $this->lookup($id)['status']);
+        self::assertSame('Gonzaga', $this->lookup($id)['approved_college']);
     }
 
     public function testApproveDraftClassFillsTheDraftedPlayerNotHisOlderNamesake(): void
@@ -180,6 +184,51 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         self::assertSame('approved', $this->repo->approve($id, 'Gonzaga'));
         self::assertSame('', $this->plrCollege(self::PID));
         self::assertSame('Gonzaga', $this->plrCollege(self::PID_B));
+    }
+
+    public function testApprovePlrWithMissingPidIsUnmatchedAndStaysSuggested(): void
+    {
+        $id = $this->insertLookup('plr', self::PID, 'Zz Gone Player', 8888, 'suggested');
+
+        self::assertSame('unmatched', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('suggested', $this->lookup($id)['status']);
+    }
+
+    public function testApprovePlrNeverOverwritesAnExistingCollege(): void
+    {
+        $this->insertTestPlayer(self::PID, 'Zz Has College', ['college' => 'Kansas', 'draftyear' => 8888]);
+        $id = $this->insertLookup('plr', self::PID, 'Zz Has College', 8888, 'suggested');
+
+        self::assertSame('unmatched', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('Kansas', $this->plrCollege(self::PID));
+        self::assertSame('suggested', $this->lookup($id)['status']);
+    }
+
+    public function testApproveDraftClassNeverOverwritesAnExistingCollege(): void
+    {
+        $this->insertDraftClassRow('Zz Has Draft College', 'PG', ['college' => 'Kansas']);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Has Draft College', 8888, 'suggested');
+
+        self::assertSame('unmatched', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('suggested', $this->lookup($id)['status']);
+
+        $row = $this->one("SELECT `college` FROM `ibl_draft_class` WHERE `name` = 'Zz Has Draft College'");
+        self::assertSame('Kansas', $row['college']);
+    }
+
+    public function testApproveDraftClassWithNoMatchIsKeptAndAppliedByTheNextUpload(): void
+    {
+        $id = $this->insertLookup('draft_class', 0, 'Zz Later Prospect', 8888, 'suggested');
+
+        self::assertSame('approved_later', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('approved', $this->lookup($id)['status']);
+        self::assertSame('Gonzaga', $this->lookup($id)['approved_college']);
+
+        $this->insertDraftClassRow('Zz Later Prospect', 'PG', ['college' => '']);
+        $this->repo->enqueueDraftClassMissingCollege(8888);
+
+        $row = $this->one("SELECT `college` FROM `ibl_draft_class` WHERE `name` = 'Zz Later Prospect'");
+        self::assertSame('Gonzaga', $row['college']);
     }
 
     public function testApproveWritesTrimmedCollegeToDraftClass(): void

@@ -694,6 +694,71 @@ store_exit_1_stops_the_tick() {
         "reclaim-stale claim-next store" "$(verbs)"
 }
 
+# set_result <college> <confidence>: the claude envelope for one found answer.
+set_result() {
+    local r
+    r="$(jq -cn --arg c "$1" --arg f "$2" '{college:$c,confidence:$f,source_url:""}')"
+    jq -cn --arg r "$r" '{type:"result",is_error:false,result:$r}' > "$FIX/claude_out"
+}
+
+no_college_found_parks_and_is_named() {
+    local c
+    for c in "" "  "; do
+        new_fix 1
+        printf 'Alice Alpha\n' > "$FIX/names"
+        set_result "$c" low
+        TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+        run_tick
+        h_eq "no_college_found_parks_and_is_named: [$c] exit 0" 0 "$RC"
+        h_eq "no_college_found_parks_and_is_named: [$c] verbs" \
+            "reclaim-stale claim-next park claim-next" "$(verbs)"
+        h_contains "no_college_found_parks_and_is_named: [$c] cause" "$(ssh_log)" "--cause=prompt"
+        h_eq "no_college_found_parks_and_is_named: [$c] one post" 1 "$(summary_post_count)"
+        h_contains "no_college_found_parks_and_is_named: [$c] names the player" \
+            "$(jq -r .content "$FIX/curl.body")" "- Alice Alpha (no college found)"
+    done
+}
+
+no_college_found_on_last_try_names_the_review_page() {
+    new_fix 1
+    printf 'Alice Alpha\n' > "$FIX/names"
+    set_result "" low
+    printf '{"outcome":"unresolved"}\n' > "$FIX/park_reply"
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+    run_tick
+    h_eq "no_college_found_on_last_try_names_the_review_page: exit 0" 0 "$RC"
+    h_contains "no_college_found_on_last_try_names_the_review_page: says to type it" \
+        "$(jq -r .content "$FIX/curl.body")" \
+        "no college found, 5 tries used; type it on the review page"
+}
+
+low_confidence_college_is_stored_and_named() {
+    new_fix 1
+    printf 'Alice Alpha\n' > "$FIX/names"
+    set_result Duke low
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+    run_tick
+    h_eq "low_confidence_college_is_stored_and_named: exit 0" 0 "$RC"
+    h_eq "low_confidence_college_is_stored_and_named: verbs" \
+        "reclaim-stale claim-next store claim-next" "$(verbs)"
+    h_contains "low_confidence_college_is_stored_and_named: stored" \
+        "$(cat "$FIX/store.payload" 2>/dev/null)" "Duke"
+    h_eq "low_confidence_college_is_stored_and_named: one post" 1 "$(summary_post_count)"
+    h_contains "low_confidence_college_is_stored_and_named: named" \
+        "$(jq -r .content "$FIX/curl.body")" "low confidence; check it on the review page"
+}
+
+medium_confidence_posts_nothing() {
+    new_fix 1
+    set_result Duke medium
+    TICK_ENV=(SIM_RECAP_OPS_WEBHOOK_URL=https://hook.example/w)
+    run_tick
+    h_eq "medium_confidence_posts_nothing: exit 0" 0 "$RC"
+    h_eq "medium_confidence_posts_nothing: no post" 0 "$(summary_post_count)"
+    h_contains "medium_confidence_posts_nothing: stored" \
+        "$(cat "$FIX/store.payload" 2>/dev/null)" "Duke"
+}
+
 empty_queue_spawns_nothing
 stores_fixed_payload_only_via_store_verb
 agent_tool_set_is_closed
@@ -731,5 +796,9 @@ success_text_with_limit_words_is_stored
 success_text_with_auth_words_is_stored
 store_not_generating_moves_on
 store_exit_1_stops_the_tick
+no_college_found_parks_and_is_named
+no_college_found_on_last_try_names_the_review_page
+low_confidence_college_is_stored_and_named
+medium_confidence_posts_nothing
 
 h_done

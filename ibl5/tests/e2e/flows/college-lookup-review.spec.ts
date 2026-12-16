@@ -17,7 +17,8 @@ import { getState, setState } from '../helpers/test-state';
  *   - 'E2E College Pending' the one pending row (counted, never listed)
  *
  * The draft_class names match no ibl_plr or ibl_draft_class row, so approving
- * them writes no player row that another spec reads.
+ * them writes no player row that another spec reads. Approving 'E2E College Duke'
+ * therefore exercises the approved_later notice.
  *
  * Role gating (403 for a non-admin) lives in flows/role-gating-non-admin.spec.ts.
  */
@@ -74,14 +75,14 @@ test.describe('collegeLookupReview.php', () => {
     });
   }
 
-  test('approving the Duke suggestion shows Approved and removes the row', async ({ page }) => {
+  test('approving the Duke suggestion shows the approved_later notice and removes the row', async ({ page }) => {
     await page.goto(PAGE);
     const row = rowFor(page, 'E2E College Duke');
     await expect(row.locator('input[name="college"]')).toHaveValue('Duke');
     await submitAndLoad(page, row.getByRole('button', { name: 'Approve' }));
 
-    await expect(page).toHaveURL(/result=approved/);
-    await expect(page.getByRole('status')).toContainText('Approved');
+    await expect(page).toHaveURL(/result=approved_later/);
+    await expect(page.getByRole('status')).toContainText('no player was changed yet');
     await expect(rowFor(page, 'E2E College Duke')).toHaveCount(0);
   });
 

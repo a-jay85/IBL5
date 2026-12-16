@@ -10,6 +10,7 @@ use BulkImport\Contracts\BackupArchiveLocatorInterface;
 use LeagueConfig\LgeFileParser;
 use PHPUnit\Framework\TestCase;
 use Updater\SeasonRollover\RolloverOutcome;
+use Updater\SeasonRollover\SeasonRolloverDecisionResult;
 use Updater\SeasonRollover\SeasonRolloverDetector;
 
 final class SeasonRolloverDetectorTest extends TestCase
@@ -430,5 +431,42 @@ final class SeasonRolloverDetectorTest extends TestCase
         self::assertStringContainsString('26-27_01_preseason.zip', $result->reason);
         self::assertStringContainsString('not imported', $result->reason);
         self::assertStringContainsString('backups/25-26/', $result->reason);
+    }
+
+    public function testRefusedFromNextFolderStopsRunWhenCurrentFolderSaveIsAlsoNextSeason(): void
+    {
+        $result = $this->detectWithBothFolders($this->lgeBytes('2026', '   1'));
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertStringContainsString('25-26_20_playoffs.zip', $result->reason);
+        self::assertStringContainsString('stopped before importing it', $result->reason);
+    }
+
+    public function testRefusedFromNextFolderContinuesRunWhenCurrentFolderSaveIsThisSeason(): void
+    {
+        $result = $this->detectWithBothFolders($this->lgeBytes('2025', '   1'));
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertFalse($result->stopsRun);
+        self::assertStringContainsString('26-27_01_preseason.zip', $result->reason);
+    }
+
+    /** Playoffs run with a next-season save in the next folder and the given .lge in the current folder. */
+    private function detectWithBothFolders(string $currentLge): SeasonRolloverDecisionResult
+    {
+        $nextPath    = self::NEXT_DIR . '/26-27_01_preseason.zip';
+        $currentPath = self::CURRENT_DIR . '/25-26_20_playoffs.zip';
+
+        $extractor = self::createStub(ArchiveExtractorInterface::class);
+        $extractor->method('extractToString')->willReturnMap([
+            [$nextPath, self::FILE_PREFIX . '.lge', $this->lgeBytes('2026', '   1')],
+            [$currentPath, self::FILE_PREFIX . '.lge', $currentLge],
+        ]);
+
+        $locator = $this->stubLocator([self::NEXT_DIR => $nextPath, self::CURRENT_DIR => $currentPath]);
+
+        return $this->buildDetector($locator, $extractor)
+            ->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Playoffs');
     }
 }

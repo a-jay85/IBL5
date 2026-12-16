@@ -597,16 +597,27 @@ export PRRA_SIGNOFF_WAIT=0
 skips_with 'plan has auto_merge: false'
 check "logs the moved head" has_text 'head moved to cccccccccc' "$FX/w.out"
 
-# signoff_wait_<unset|empty>_uses_default: both mean 1800 s, so pending then failure fires after one poll.
-for how in unset empty; do
-  setup_case "signoff_wait_${how}_uses_default"
-  passed_job
-  held_plan
-  printf '%s\n' pending failure > "$FX/gh-signoff"
-  if [ "$how" = empty ]; then export PRRA_SIGNOFF_WAIT=; fi
-  fires_once
-  check "logs the default cap" has_text 'cap 1800s' "$FX/w.out"
-done
+# signoff_wait_unset_uses_default and signoff_wait_empty_uses_default: both mean 1800 s, so pending then
+# failure fires after one poll.
+setup_case signoff_wait_unset_uses_default
+passed_job
+held_plan
+printf '%s\n' pending failure > "$FX/gh-signoff"
+fires_once
+check "logs the default cap" has_text 'cap 1800s' "$FX/w.out"
+
+setup_case signoff_wait_empty_uses_default
+passed_job
+held_plan
+printf '%s\n' pending failure > "$FX/gh-signoff"
+export PRRA_SIGNOFF_WAIT=
+fires_once
+check "logs the default cap" has_text 'cap 1800s' "$FX/w.out"
+
+# The shim refuses a status read on the pre-push head, so a read on the wrong head cannot fire.
+setup_case live_status_read_on_pre_push_head_refused
+passed_job
+check "shim refuses commits/aaaaaaa/status" bash -c '! PATH="$1:$PATH" gh api repos/a-jay85/IBL5/commits/aaaaaaa/status' _ "$TMP/shims"
 
 # signoff_wait_bad_<value>: a cap that is not whole seconds reads nothing, so the owner skip stays.
 for bad in abc 08 -5; do

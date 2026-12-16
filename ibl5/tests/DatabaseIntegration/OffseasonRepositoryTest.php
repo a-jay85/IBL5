@@ -348,6 +348,99 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertFalse($this->repo->hasDemands(self::YEAR + 1));
     }
 
+    public function testHasDivisionChampionsNeedsAllFourAndIgnoresOtherAwards(): void
+    {
+        $this->insertTeamAwardRow('Test Team', 'IBL Draft Lottery Winners', self::YEAR);
+        foreach (['Atlantic', 'Central', 'Midwest'] as $division) {
+            $this->insertTeamAwardRow('Test Team ' . $division, $division . ' Division Champions', self::YEAR);
+        }
+        self::assertFalse($this->repo->hasDivisionChampions(self::YEAR), '3 of 4 divisions plus a lottery award');
+
+        $this->insertTeamAwardRow('Test Team Pacific', 'Pacific Division Champions', self::YEAR);
+        self::assertTrue($this->repo->hasDivisionChampions(self::YEAR));
+        self::assertFalse($this->repo->hasDivisionChampions(self::YEAR + 1));
+    }
+
+    public function testHasRetirementsFollowsRetirementYear(): void
+    {
+        self::assertFalse($this->repo->hasRetirements(self::YEAR));
+
+        $this->db->query(
+            "INSERT INTO `ibl_jsb_retired_players` (jsb_pid, player_name, retirement_year) VALUES (990000001, 'Retiree Test', " . self::YEAR . ")"
+        );
+
+        self::assertTrue($this->repo->hasRetirements(self::YEAR));
+        self::assertFalse($this->repo->hasRetirements(self::YEAR + 1));
+    }
+
+    public function testHasSeasonAwardsNeedsFirstAndLastAwardRows(): void
+    {
+        $this->insertAwardRow('Player One', 'Most Valuable Player (1st)', self::YEAR);
+        self::assertFalse($this->repo->hasSeasonAwards(self::YEAR), 'half-written run');
+
+        $this->insertAwardRow('Player Two', 'All-Defensive Team (3rd)', self::YEAR + 1);
+        self::assertFalse($this->repo->hasSeasonAwards(self::YEAR), 'the last award belongs to another year');
+
+        $this->insertAwardRow('Player Three', 'All-Defensive Team (3rd)', self::YEAR);
+        self::assertTrue($this->repo->hasSeasonAwards(self::YEAR));
+    }
+
+    public function testHasFinalsMvpMatchesTheAwardName(): void
+    {
+        $this->insertAwardRow('Player One', 'IBL MVP', self::YEAR);
+        self::assertFalse($this->repo->hasFinalsMvp(self::YEAR));
+
+        $this->insertAwardRow('Player Two', 'IBL Finals MVP', self::YEAR);
+        self::assertTrue($this->repo->hasFinalsMvp(self::YEAR));
+        self::assertFalse($this->repo->hasFinalsMvp(self::YEAR + 1));
+    }
+
+    public function testHasDraftClassIsFalseForAnEmptyTable(): void
+    {
+        $this->db->query('DELETE FROM `ibl_draft_class`');
+
+        self::assertFalse($this->repo->hasDraftClass(self::YEAR));
+    }
+
+    public function testHasDraftClassIsTrueForAFreshlyUploadedClass(): void
+    {
+        $this->db->query('DELETE FROM `ibl_draft_class`');
+        $this->insertDraftClassRow('Prospect One');
+
+        self::assertTrue($this->repo->hasDraftClass(self::YEAR));
+    }
+
+    public function testHasDraftClassIsFalseForLastYearsLeftoverClass(): void
+    {
+        $this->db->query('DELETE FROM `ibl_draft_class`');
+        $this->insertDraftClassRow('Prospect One', 'PG', ['drafted' => 1]);
+        $this->insertDraftRow(self::YEAR, 1, 1, 1, '');
+
+        self::assertFalse($this->repo->hasDraftClass(self::YEAR));
+    }
+
+    public function testHasDraftClassIsTrueOnceThisYearsDraftHasNamedAPlayer(): void
+    {
+        $this->db->query('DELETE FROM `ibl_draft_class`');
+        $this->insertDraftClassRow('Prospect One', 'PG', ['drafted' => 1]);
+        $this->insertDraftRow(self::YEAR, 1, 1, 1, 'Prospect One');
+
+        self::assertTrue($this->repo->hasDraftClass(self::YEAR));
+        self::assertFalse($this->repo->hasDraftClass(self::YEAR + 1));
+    }
+
+    public function testIsFreeAgencyPhaseReadsTheIblPhaseSetting(): void
+    {
+        $this->setPhase('ibl', 'Draft');
+        self::assertFalse($this->repo->isFreeAgencyPhase(self::YEAR));
+
+        $this->setPhase('olympics', 'Free Agency');
+        self::assertFalse($this->repo->isFreeAgencyPhase(self::YEAR), 'another league does not count');
+
+        $this->setPhase('ibl', 'Free Agency');
+        self::assertTrue($this->repo->isFreeAgencyPhase(self::YEAR));
+    }
+
     public function testLastStepRunsReturnsNewestRowPerStep(): void
     {
         $this->repo->recordStepRun('test_step_a', 2090, 'first_admin', 'older run');
@@ -379,6 +472,18 @@ class OffseasonRepositoryTest extends DatabaseTestCase
     /**
      * Store the season's Finals series length. Rounds 1 to 3 differ, so a wrong column shows.
      */
+    private function setPhase(string $league, string $phase): void
+    {
+        $stmt = $this->db->prepare(
+            "INSERT INTO `ibl_settings` (setting_key, setting_value, league) VALUES ('Current Season Phase', ?, ?)
+             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)"
+        );
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('ss', $phase, $league);
+        $stmt->execute();
+        $stmt->close();
+    }
+
     private function insertFinalsFormat(string $format): void
     {
         $this->insertRow('ibl_league_config', [

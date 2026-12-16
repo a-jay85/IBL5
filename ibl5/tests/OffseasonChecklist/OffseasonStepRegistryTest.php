@@ -14,8 +14,54 @@ class OffseasonStepRegistryTest extends TestCase
     {
         $keys = array_map(static fn (OffseasonStep $step): string => $step->key, OffseasonStepRegistry::steps());
 
-        self::assertCount(14, $keys);
+        self::assertCount(16, $keys);
         self::assertSame($keys, array_values(array_unique($keys)));
+    }
+
+    public function testStepOrderIsTheRunBook(): void
+    {
+        $keys = array_map(static fn (OffseasonStep $step): string => $step->key, OffseasonStepRegistry::steps());
+
+        self::assertSame([
+            'end_of_season_save',
+            'division_champions',
+            'playoff_series_results',
+            'end_of_season_import',
+            'ibl_hist_refresh',
+            'champion_award',
+            'season_awards',
+            'finals_mvp',
+            'draft_class_upload',
+            'college_lookup_review',
+            'draft_pick_rollover',
+            'fa_demands',
+            'season_phase',
+            'update_tradition',
+            'fa_factors_pfw',
+            'jsb_export',
+        ], $keys);
+    }
+
+    public function testSaveStepIsFirstAndPhaseStepPrecedesFreeAgencyOnlySteps(): void
+    {
+        $keys = array_map(static fn (OffseasonStep $step): string => $step->key, OffseasonStepRegistry::steps());
+
+        self::assertSame('end_of_season_save', $keys[0]);
+        $phase = array_search('season_phase', $keys, true);
+        self::assertIsInt($phase);
+        self::assertLessThan(array_search('update_tradition', $keys, true), $phase);
+        self::assertLessThan(array_search('fa_factors_pfw', $keys, true), $phase);
+    }
+
+    public function testJsbExportStepOpensAnExistingScript(): void
+    {
+        $targets = [];
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $targets[$step->key] = $step->target;
+        }
+
+        self::assertSame('/ibl5/scripts/jsbExport.php', $targets['jsb_export']);
+        self::assertFileExists(__DIR__ . '/../../scripts/jsbExport.php');
     }
 
     public function testChampionAwardFollowsIblHistRefresh(): void

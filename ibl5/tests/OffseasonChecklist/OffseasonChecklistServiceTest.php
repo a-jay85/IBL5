@@ -86,7 +86,13 @@ class OffseasonChecklistServiceTest extends TestCase
         $repository = $this->createMock(OffseasonRepository::class);
         $repository->method('lastStepRuns')->willReturn(['champion_award' => $lastRun]);
         $repository->expects($this->once())->method('hasFinalsResult')->with(2026)->willReturn(true);
-        $repository->expects($this->once())->method('hasCompletedIblHistRefresh')->with(2026)->willReturn(true);
+        $repository->expects($this->exactly(2))->method('hasCompletedIblHistRefresh')->with(2026)->willReturn(true);
+        $repository->expects($this->once())->method('hasDivisionChampions')->with(2026)->willReturn(false);
+        $repository->expects($this->once())->method('hasRetirements')->with(2026)->willReturn(true);
+        $repository->expects($this->once())->method('hasSeasonAwards')->with(2026)->willReturn(false);
+        $repository->expects($this->once())->method('hasFinalsMvp')->with(2026)->willReturn(false);
+        $repository->expects($this->once())->method('hasDraftClass')->with(2026)->willReturn(true);
+        $repository->expects($this->once())->method('isFreeAgencyPhase')->with(2026)->willReturn(false);
         $repository->expects($this->once())->method('hasChampionAwards')->with(2026)->willReturn(false);
         $repository->expects($this->once())->method('isPickRolloverDone')->with(2026)->willReturn(false);
         $repository->expects($this->once())->method('hasDemands')->with(2026)->willReturn(true);
@@ -100,7 +106,15 @@ class OffseasonChecklistServiceTest extends TestCase
             $byKey[$row['step']->key] = $row;
         }
 
-        self::assertNull($byKey['division_champions']['status']);
+        self::assertTrue($byKey['end_of_season_save']['status']);
+        self::assertFalse($byKey['division_champions']['status']);
+        self::assertTrue($byKey['end_of_season_import']['status']);
+        self::assertFalse($byKey['season_awards']['status']);
+        self::assertFalse($byKey['finals_mvp']['status']);
+        self::assertTrue($byKey['draft_class_upload']['status']);
+        self::assertFalse($byKey['season_phase']['status']);
+        self::assertNull($byKey['update_tradition']['status']);
+        self::assertNull($byKey['jsb_export']['status']);
         self::assertTrue($byKey['playoff_series_results']['status']);
         self::assertTrue($byKey['ibl_hist_refresh']['status']);
         self::assertFalse($byKey['champion_award']['status']);

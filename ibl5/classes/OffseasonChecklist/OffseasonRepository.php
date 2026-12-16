@@ -84,6 +84,94 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
+     * True once all four division champion awards exist for the year. ibl_team_awards also
+     * holds other awards for the year (such as the draft lottery winner), which do not count.
+     */
+    public function hasDivisionChampions(int $year): bool
+    {
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_team_awards`
+             WHERE `year` = ?
+               AND `award` IN ('Atlantic Division Champions', 'Central Division Champions', 'Midwest Division Champions', 'Pacific Division Champions')
+             HAVING COUNT(DISTINCT `award`) = 4
+             LIMIT 1",
+            "i",
+            $year
+        ) !== null;
+    }
+
+    /**
+     * True once the end-of-season import wrote retirements for the year.
+     */
+    public function hasRetirements(int $year): bool
+    {
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_jsb_retired_players` WHERE `retirement_year` = ? LIMIT 1",
+            "i",
+            $year
+        ) !== null;
+    }
+
+    /**
+     * True once season awards generation finished. It writes the MVP first and the
+     * third All-Defensive Team last, so both rows prove the run completed.
+     */
+    public function hasSeasonAwards(int $year): bool
+    {
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_awards`
+             WHERE `year` = ? AND `award` IN ('Most Valuable Player (1st)', 'All-Defensive Team (3rd)')
+             HAVING COUNT(DISTINCT `award`) = 2
+             LIMIT 1",
+            "i",
+            $year
+        ) !== null;
+    }
+
+    /**
+     * True once the Finals MVP award exists for the year.
+     */
+    public function hasFinalsMvp(int $year): bool
+    {
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_awards` WHERE `year` = ? AND `award` = 'IBL Finals MVP' LIMIT 1",
+            "i",
+            $year
+        ) !== null;
+    }
+
+    /**
+     * True once this year's draft class is uploaded. ibl_draft_class has no year, so last
+     * year's class (drafted players, this year's draft not begun) must read as not done.
+     * An upload resets `drafted` to 0; drafted players count only once this year's draft
+     * has named a player.
+     */
+    public function hasDraftClass(int $year): bool
+    {
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_draft_class`
+             WHERE NOT EXISTS (SELECT 1 FROM `ibl_draft_class` WHERE `drafted` <> 0)
+                OR EXISTS (SELECT 1 FROM `ibl_draft` WHERE `year` = ? AND `player` <> '')
+             LIMIT 1",
+            "i",
+            $year
+        ) !== null;
+    }
+
+    /**
+     * True while the IBL league's season phase is Free Agency. The phase is league-wide, so
+     * $year only keeps the signature the step closures share.
+     */
+    public function isFreeAgencyPhase(int $year): bool
+    {
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_settings` WHERE `setting_key` = 'Current Season Phase' AND `setting_value` = 'Free Agency' AND `league` = ? LIMIT 1",
+            "s",
+            \League\LeagueContext::LEAGUE_IBL
+        ) !== null;
+    }
+
+    /**
      * True once ibl_demands holds rows made after the year's draft slots. ibl_demands has no
      * year and keeps last offseason's rows until the next run replaces them all, so a row
      * alone does not mean this offseason's demands exist.

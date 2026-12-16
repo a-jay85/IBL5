@@ -19,7 +19,7 @@ The `jsb-native` repo holds a moves file at `tools/parity_loop/offseason_moves_0
 
 `apply_precamp(saveset_dir, moves_path)` requires `IBL5.ret` in that folder. It writes team, bird rights, contract and bytes 331-336 for every listed player. It inserts the 64 rookies with rows that carry no camp results. It releases rostered players who are gone in 08-09, and it sets five bytes in the `.lge` league file.
 
-`apply_opening_day(saveset_dir, moves_path)` writes the 7 team moves and the bird and contract changes. It applies the rating fixes for 8 players. It installs the real 08-09 `.sch` schedule, which the moves file carries.
+`apply_opening_day(saveset_dir, moves_path)` writes the 7 team moves and the bird and contract changes. It applies the rating fixes for 8 players. It installs the real 08-09 `.sch` schedule, which the moves file carries. It also moves 2 players the real league released before opening day into the free-agent rows. Those rows keep the old team id, as JSB leaves them.
 
 Both functions skip a player that JSB retired or removed. Neither one writes experience, age, position, depth chart or sim settings. All other save files stay as they were.
 

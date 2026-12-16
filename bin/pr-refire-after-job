@@ -45,7 +45,11 @@
 #   3. skips with no DM if a post-plan run is already live (that run DMs at its end);
 #   4. skips and DMs the owner when the owner decides the merge: the plan (PLAN_OVERRIDE, else
 #      <plans dir>/<branch>.md) says auto_merge: false or cannot be read, or the PR body lacks exactly one
-#      readable Merge danger line, or that line says Door: one-way or Self-governing: yes;
+#      readable Merge danger line, or that line says Door: one-way or Self-governing: yes. Two live
+#      states override each of those reasons and fire: the PR has auto-merge on, or the human-signoff
+#      commit status ends failure on the live head after a wait of up to PRRA_SIGNOFF_WAIT seconds
+#      (default 1800) for it to leave pending or missing, with the head unchanged after the wait.
+#      A failed read, error, pending, missing or success counts as neither;
 #   5. runs (cd WT && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --allow-test-only);
 #   6. if that exits 10 and the output it added to the log has prefire's "DB unreachable" line for the
 #      worktree DB, runs bin/wt-stack start <slug> --seed --force (slug: the basename of WT), repeats
@@ -313,10 +317,14 @@ fi
 # ljob_postplan_now_live matches the whole slug, so a run on branch foo-followup does not count as one on foo.
 # shellcheck source=bin/lib/launchd-job.sh
 . "$(dirname "$SELF")/lib/launchd-job.sh"
-SNAP=$(ljob_snapshot)
 SLUG=$(ljob_safe_slug "$(git -C "$WT" symbolic-ref --short -q HEAD 2>/dev/null)")
-if ljob_postplan_now_live "$SLUG" "$SNAP" >/dev/null \
-  || awk -F'\t' -v l="com.ibl5.post-plan-fleet-$N" '$3 == l {f=1} END {exit !f}' <<< "$SNAP"; then
+run_live() { # true when a post-plan run on this branch or a fleet run on this PR is live right now
+  local snap
+  snap=$(ljob_snapshot)
+  ljob_postplan_now_live "$SLUG" "$snap" >/dev/null \
+    || awk -F'\t' -v l="com.ibl5.post-plan-fleet-$N" '$3 == l {f=1} END {exit !f}' <<< "$snap"
+}
+if run_live; then
   log "skip: post-plan run live"
   exit 0
 fi
@@ -359,8 +367,51 @@ owner_call() { # prints why the owner must decide, or nothing when post-plan may
     *) echo "could not read one Merge danger line in the PR body" ;;
   esac
 }
+# Live-state override. Two live states mean a READY verdict cannot newly merge the PR: it already has
+# auto-merge on, or the required human-signoff commit status is failure on the live head, so the PR waits
+# for the owner's human-approved label. Either one overrides every owner_call reason, unreadable inputs
+# included. A failed read, a head that moved during the wait, or any other state counts as neither.
+# PRRA_SIGNOFF_WAIT (whole seconds; unset or empty means 1800; 0 reads once) caps the wait for
+# human-signoff to leave pending or missing on the post-push head. Any other value skips the signoff
+# read. The launchd child never receives it, so a real run always waits up to 1800 s.
+signoff_state() { # <sha>: prints human-signoff's newest state on it, "missing", or nothing on a failed read
+  local s
+  s=$(gh api "repos/a-jay85/IBL5/commits/$1/status?per_page=100" \
+    --jq '[.statuses[] | select(.context == "human-signoff") | .state][0] // "missing"' 2>/dev/null) || return 0
+  case "$s" in failure|error|pending|success|missing) echo "$s" ;; esac
+}
+live_state() { # prints why post-plan may fire despite an owner reason, or nothing
+  local armed s cap deadline head0="$HEAD"
+  armed=$(gh pr view "$N" -R a-jay85/IBL5 --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null) || armed=""
+  # Live-state override: armed
+  if [ "$armed" = true ]; then log "live state: auto-merge on"; echo "the PR has auto-merge on"; return; fi
+  cap="${PRRA_SIGNOFF_WAIT:-1800}"
+  # Live-state override: cap check
+  case "$cap" in ''|*[!0-9]*|0[0-9]*) log "live state: PRRA_SIGNOFF_WAIT '$cap' is not whole seconds; human-signoff not read"; return ;; esac
+  deadline=$(( $(date +%s) + cap ))
+  s=$(signoff_state "$head0")
+  # Live-state override: signoff wait
+  while { [ "$s" = pending ] || [ "$s" = missing ]; } && [ "$(date +%s)" -lt "$deadline" ]; do
+    sleep "${PRRA_POLL:-60}"
+    s=$(signoff_state "$head0")
+  done
+  log "live state: auto-merge ${armed:-unread}, human-signoff ${s:-unread} on $head0 (cap ${cap}s)"
+  # Live-state override: signoff failure
+  if [ "$s" = failure ]; then
+    read_pr_head
+    # Live-state override: head recheck
+    if [ "$HEAD" = "$head0" ]; then echo "human-signoff is failing on head $head0"; else log "live state: head moved to ${HEAD:-unread} during the wait"; fi
+  fi
+}
 OWNER_WHY=$(owner_call)
-if [ -n "$OWNER_WHY" ]; then
+LIVE_WHY=""
+[ -z "$OWNER_WHY" ] || LIVE_WHY=$(live_state)
+if [ -n "$LIVE_WHY" ] && run_live; then
+  log "skip: post-plan run live (started during the wait)"
+  exit 0
+fi
+[ -z "$LIVE_WHY" ] || log "owner reason overridden ($OWNER_WHY): $LIVE_WHY"
+if [ -n "$OWNER_WHY" ] && [ -z "$LIVE_WHY" ]; then
   log "skip: owner decides ($OWNER_WHY)"
   dm "PR #$N: prep job ended, post-plan not fired (owner decides: $OWNER_WHY). To fire it anyway: cd $WT && bin/post-plan-now --auto --allow-test-only. See $LOG"
   exit 0

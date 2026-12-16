@@ -509,6 +509,117 @@ RC=$?
 check "TERM exits 143" is_rc 143
 check "TERM releases the lock" lock_gone 101
 
+# live_*: two live states override an owner reason and fire; every other read keeps the skip.
+setup_case live_armed_auto_merge_false_fires
+passed_job
+held_plan
+echo true > "$FX/gh-armed"
+fires_once
+check "logs the override" has_text 'overridden (plan has auto_merge: false): the PR has auto-merge on' "$FX/w.out"
+
+setup_case live_signoff_failing_self_governing_fires
+passed_job
+md_line 'Door: two-way · Blast radius: localized · Self-governing: yes · Why: a test fixture line for this case' > "$FX/gh-body"
+echo failure > "$FX/gh-signoff"
+export PRRA_SIGNOFF_WAIT=0
+fires_once
+
+setup_case live_signoff_failing_one_way_fires
+passed_job
+one_way_body
+echo failure > "$FX/gh-signoff"
+export PRRA_SIGNOFF_WAIT=0
+fires_once
+
+setup_case live_signoff_pending_skips
+passed_job
+one_way_body
+echo pending > "$FX/gh-signoff"
+export PRRA_SIGNOFF_WAIT=0
+skips_with 'Door: one-way'
+
+setup_case live_signoff_passing_unarmed_skips
+passed_job
+one_way_body
+export PRRA_SIGNOFF_WAIT=0
+skips_with 'Door: one-way'
+
+# near-miss: error means the evaluation broke, so it is no verdict
+setup_case live_signoff_error_skips
+passed_job
+one_way_body
+echo error > "$FX/gh-signoff"
+export PRRA_SIGNOFF_WAIT=0
+skips_with 'Door: one-way'
+
+setup_case live_read_failed_skips
+passed_job
+one_way_body
+echo true > "$FX/gh-armed"
+echo failure > "$FX/gh-signoff"
+touch "$FX/gh-armed-fail" "$FX/gh-signoff-fail"
+export PRRA_SIGNOFF_WAIT=0
+skips_with 'Door: one-way'
+
+setup_case live_signoff_pending_then_failure_fires
+passed_job
+held_plan
+printf '%s\n' pending missing failure > "$FX/gh-signoff"
+export PRRA_SIGNOFF_WAIT=30
+fires_once
+check "reads human-signoff three times" grep -qx 3 "$FX/gh-signoff-n"
+
+# boundary: the failure lands on the fifth read, after the 1 s cap
+setup_case live_signoff_failure_after_cap_skips
+passed_job
+held_plan
+printf '%s\n' pending pending pending pending failure > "$FX/gh-signoff"
+export PRRA_SIGNOFF_WAIT=1
+skips_with 'plan has auto_merge: false'
+
+setup_case live_run_started_during_wait_skips
+passed_job
+held_plan
+git init -q -b prra-live "$FX/wt"
+printf '%s\n' pending failure > "$FX/gh-signoff"
+printf '123\t0\tcom.ibl5.post-plan-fleet-101\n' > "$FX/gh-start-run"
+export PRRA_SIGNOFF_WAIT=30
+rc_waiter 999999
+check "does not fire" test ! -e "$FX/fired.log"
+check "sends no DM" test ! -e "$FX/dm.log"
+
+setup_case live_head_moved_skips
+passed_job
+held_plan
+echo failure > "$FX/gh-signoff"
+echo cccccccccc > "$FX/gh-head-next"
+export PRRA_SIGNOFF_WAIT=0
+skips_with 'plan has auto_merge: false'
+check "logs the moved head" has_text 'head moved to cccccccccc' "$FX/w.out"
+
+# signoff_wait_<unset|empty>_uses_default: both mean 1800 s, so pending then failure fires after one poll.
+for how in unset empty; do
+  setup_case "signoff_wait_${how}_uses_default"
+  passed_job
+  held_plan
+  printf '%s\n' pending failure > "$FX/gh-signoff"
+  if [ "$how" = empty ]; then export PRRA_SIGNOFF_WAIT=; fi
+  fires_once
+  check "logs the default cap" has_text 'cap 1800s' "$FX/w.out"
+done
+
+# signoff_wait_bad_<value>: a cap that is not whole seconds reads nothing, so the owner skip stays.
+for bad in abc 08 -5; do
+  setup_case "signoff_wait_bad_$bad"
+  passed_job
+  held_plan
+  echo failure > "$FX/gh-signoff"
+  export PRRA_SIGNOFF_WAIT="$bad"
+  skips_with 'plan has auto_merge: false'
+  check "logs the bad cap" has_text 'is not whole seconds' "$FX/w.out"
+done
+unset PRRA_SIGNOFF_WAIT
+
 # never_arms_or_labels
 setup_case never_arms_or_labels
 no_arming_token() { ! grep -qE 'gh pr merge|--add-label|owner-approve|THEN_FINISH' "$REPO/bin/pr-refire-after-job"; }

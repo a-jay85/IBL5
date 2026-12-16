@@ -15,4 +15,7 @@
 //   - TODO(gap camp-loop-a): Camp's rookie ratings pass makes no draw and is not ported.
 //   - TODO(gap camp-fa-slots): JSB moves dropped players to slots above 960, and this port leaves them in place.
 //   - TODO(gap camp-removal): Camp removes some players' lines, and the rule is not located.
+//
+// backlog#2495 tracks retire-decision, backlog#2496 camp-removal, and
+// backlog#2497 the rest.
 package offseason

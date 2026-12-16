@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Auto-generated cross-module dependency list for ibl5/classes/, the companion to codebase-map.md.
-last_verified: 2026-12-15
+last_verified: 2026-12-16
 paths: "~/.claude/hooks/plan-gate-edit.sh"
 ---
 
@@ -86,7 +86,7 @@ Security -> Clock
 Settings -> Season
 SimRecap -> JsbParser LastSimRecap League LeagueControlPanel PageLayout RecordHolders Repositories Season Security
 Standings -> League Season Security UI
-Team -> Auth BasketballStats Cache Discord Extension Http League Player Repositories Rivalries Season Security Trading UI
+Team -> Auth BasketballStats Cache Discord Extension Http League Player Repositories Rivalries Season Security Standings Trading UI
 TeamOffDefStats -> BasketballStats League Season Security UI
 TeamSchedule -> BasketballStats League LeagueSchedule Season Security Team
 Topics -> Database Search Security

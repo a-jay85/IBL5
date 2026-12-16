@@ -18,15 +18,15 @@ Milestone 1 of the parity loop records the 08-09 regular season from the default
 `milestones.json` owns each milestone's start (the `start` key) and its playoff need (`resume_points` holds `playoffs-start`).
 
 - The record path stages and selects the milestone's start. `begin` answers `record` with the reason `start-switch` until that start is selected, so the 08-09 recording is never replayed for milestone 2.
-- The playoff segment is a second recording. It is seeded from the clean regular-season recording's own last checkpoint and recorded with simdays' `playoffs: true` stop rule. A playoff miss reseeds from that same checkpoint, never from opening day.
+- The playoff segment is a second recording. It is seeded from the clean regular-season recording's own last checkpoint and recorded with simdays' `playoffs: true` stop rule. A playoff miss reseeds from that same checkpoint.
 - A milestone with a playoff segment is done only when a finished playoff recording and its whole parent chain replay clean in one `begin` step. One step means one engine HEAD.
 - `ready` flips to true in the same jsb-native commit that adds this done check.
 
 ## Alternatives Considered
 
-- **A registry that maps each milestone id to its own done function.** Rejected because: it adds a layer for one caller, and the predicate already reads everything it needs from `milestones.json`.
-- **A synthetic target date past the season for the playoff record.** Rejected because: simdays waits for every scheduled game up to the target, the schedule file has no playoff games, and nobody has tested that stop condition.
-- **Store the engine commit on each replay result and compare them.** Rejected because: it needs a new ledger field and a staleness rule, while the prefix replay already runs the parent chain on the current HEAD every step.
+- A registry that maps each milestone id to its own done function. Rejected because it adds a layer for one caller, and the predicate already reads everything it needs from `milestones.json`.
+- A synthetic target date past the season for the playoff record. Rejected because simdays waits for every scheduled game up to the target, the schedule file has no playoff games, and nobody has tested that stop condition.
+- Store the engine commit on each replay result and compare them. Rejected because it needs a new ledger field and a staleness rule, while the prefix replay already runs the parent chain on the current HEAD every step.
 
 ## Consequences
 

@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Tests\DatabaseIntegration\DatabaseTestCase;
 use Trading\BuyoutLedgerRepository;
 use Updater\SeasonRollover\CashConsiderationsYearAdvancer;
+use Updater\SeasonRollover\RolloverOutcome;
 use Updater\SeasonRollover\SeasonRolloverApplier;
 use Updater\SeasonRollover\SeasonRolloverRunner;
 use Updater\SeasonRollover\SeasonRolloverRunResult;
@@ -35,7 +36,7 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
             . " WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'"
         );
         $this->db->query(
-            "UPDATE `ibl_settings` SET setting_value = 'Regular Season'"
+            "UPDATE `ibl_settings` SET setting_value = 'Free Agency'"
             . " WHERE setting_key = 'Current Season Phase' AND league = 'ibl'"
         );
 
@@ -112,6 +113,28 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
         self::assertSame(4, $this->readCy('CY-ROLLOVER-TEST-B'));
         self::assertSame('2027', $this->readMarker());
         self::assertSame('2027', $this->readSetting('Current Season Ending Year'));
+    }
+
+    public function testPlayoffsPhaseRefusesRolloverAndChangesNothing(): void
+    {
+        $this->seedLedgerRows();
+        $this->setMarker('2026');
+        $this->stageNextSeasonArchive();
+        $this->db->query(
+            "UPDATE `ibl_settings` SET setting_value = 'Playoffs'"
+            . " WHERE setting_key = 'Current Season Phase' AND league = 'ibl'"
+        );
+
+        $result = $this->runOnce();
+
+        self::assertSame(RolloverOutcome::Refused, $result->decision->outcome);
+        self::assertFalse($result->rolledOver());
+        self::assertNull($result->cashRowsAdvanced);
+        self::assertSame('2026', $this->readSetting('Current Season Ending Year'));
+        self::assertSame('Playoffs', $this->readSetting('Current Season Phase'));
+        self::assertSame('2026', $this->readMarker());
+        self::assertSame(1, $this->readCy('CY-ROLLOVER-TEST-A'));
+        self::assertSame(3, $this->readCy('CY-ROLLOVER-TEST-B'));
     }
 
     public function testRunWithoutNextSeasonArchiveChangesNothing(): void
@@ -254,7 +277,9 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
     {
         $ending = (int) $this->readSetting('Current Season Ending Year');
 
-        return $this->buildRunner()->run($ending - 1, $ending);
+        $phase = $this->readSetting('Current Season Phase');
+
+        return $this->buildRunner()->run($ending - 1, $ending, (string) $phase);
     }
 
     private function stageNextSeasonArchive(): void

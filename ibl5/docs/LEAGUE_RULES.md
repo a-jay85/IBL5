@@ -1,6 +1,6 @@
 ---
 description: The league rules the site must enforce, owned by the league owner. Claude checks changes against this list; the weekly digest flags PRs that seem to change a rule.
-last_verified: 2026-12-11
+last_verified: 2026-12-15
 ---
 
 # League Rules
@@ -18,7 +18,7 @@ The weekly comprehension digest (`bin/automouse/comprehension-digest`) reads thi
 - Trades use next season's salary during Playoffs, Draft and Free Agency. (`Season\Season::advancesContractYears()`)
 - Waivers and the cap page use next season's salary only in Draft and Free Agency. Teams still sign waiver players during the Playoffs, so waivers stay on the current season until then.
 - An admin sets the sim length by hand in the League Control Panel. It has changed over the league's history. It is 7 days right now. Preseason sims run up to 31 days. JSB can sim a whole season at once, but the league never does.
-- Season rollover only moves forward one year at a time. Any other jump halts without writing. (`Updater\SeasonRollover\SeasonRolloverDecision`)
+- Season rollover only moves forward one year at a time. Any other jump halts without writing. Rollover runs only from Free Agency, Preseason or HEAT. In any other phase it is refused and nothing changes. (`Updater\SeasonRollover\SeasonRolloverDecision`)
 
 ## Teams and rosters
 

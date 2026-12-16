@@ -2,7 +2,8 @@
 
 # Cross-PR auto-merge triage. Classifies every OPEN PR into exactly one bucket
 # (first-match-wins) and prints a report. With --arm it arms
-# `gh pr merge --squash --auto` on ONLY the ARMABLE bucket.
+# `gh pr merge --squash --auto` on ONLY the ARMABLE bucket. `--arm --only LIST`
+# narrows the arm to the listed PR numbers; every row still prints.
 #
 # ARMABLE is FAIL-CLOSED: it requires a POSITIVE clearance signal (the
 # `No manual testing needed` Manual-Testing sentinel that /post-plan writes after
@@ -107,7 +108,7 @@ source "$SCRIPT_DIR/lib/burndown-memory.sh"
 
 usage() {
     cat <<'EOF'
-Usage: bin/pr-triage [--arm | --held | --stuck | --card N] [--help|-h]
+Usage: bin/pr-triage [--arm [--only LIST] | --held | --stuck | --card N] [--help|-h]
 
 Classifies every OPEN PR into one bucket (first-match-wins) and prints a report.
 
@@ -118,6 +119,10 @@ Options:
                runs after the arm loop. It calls update-branch on the head of
                the merge line only, never on every BEHIND PR. A failed pass is
                reported and exits 1.
+  --only LIST  With --arm, arm only the listed PRs: comma-separated numbers, each
+               with an optional leading #. Every row still prints and the buckets
+               are unchanged; only the arm is narrowed. Needs --arm and a
+               well-formed list (exit 2 otherwise).
   --held       List only my open, non-draft PRs without auto-merge enabled:
                number, URL, title, and every hold reason (live state: merge
                conflict, red/pending checks, HOLDS tokens, and the reason
@@ -171,7 +176,23 @@ HELD=0
 STUCK=0
 CARD=0
 WANT_CARD=0
+WANT_ONLY=0
+ONLY_SET=0
+ONLY_LIST=","
 for arg in "$@"; do
+    if [ "$WANT_ONLY" = "1" ]; then
+        _only="${arg//#/}"
+        # The list is comma-separated positive integers, each with at most one leading '#'.
+        if ! [[ "$arg" =~ ^#?[1-9][0-9]*(,#?[1-9][0-9]*)*$ ]]; then
+            echo "--only needs a comma-separated list of PR numbers, got: $arg" >&2
+            usage >&2
+            exit 2
+        fi
+        ONLY_LIST=",$_only,"
+        ONLY_SET=1
+        WANT_ONLY=2
+        continue
+    fi
     if [ "$WANT_CARD" = "1" ]; then
         case "$arg" in
             ''|*[!0-9]*|0*)
@@ -194,6 +215,13 @@ for arg in "$@"; do
             ;;
         --arm)
             ARM=1
+            ;;
+        --only)
+            if [ "$WANT_ONLY" = "2" ]; then
+                echo "--only given twice" >&2
+                exit 2
+            fi
+            WANT_ONLY=1
             ;;
         --held)
             HELD=1
@@ -220,6 +248,18 @@ done
 
 if [ "$WANT_CARD" = "1" ]; then
     echo "--card needs a positive integer PR number" >&2
+    usage >&2
+    exit 2
+fi
+
+if [ "$WANT_ONLY" = "1" ]; then
+    echo "--only needs a comma-separated list of PR numbers" >&2
+    usage >&2
+    exit 2
+fi
+
+if [ "$ONLY_SET" = "1" ] && [ "$ARM" != "1" ]; then
+    echo "--only is valid only together with --arm" >&2
     usage >&2
     exit 2
 fi
@@ -1315,7 +1355,8 @@ while [ "$i" -lt "$PR_COUNT" ]; do
     # this loop would report a false ARM FAILED on a PR that armed fine), and a parent
     # merge carrying it permanently closes stacked child PRs. Same rationale as
     # tools/postplan-harness/harness/adapters/ghad.py LiveGh.
-    if [ "$ARM" = "1" ] && [ "$bucket" = "ARMABLE" ]; then
+    if [ "$ARM" = "1" ] && [ "$bucket" = "ARMABLE" ] \
+        && { [ "$ONLY_SET" != "1" ] || [[ "$ONLY_LIST" == *",$num,"* ]]; }; then
         # A push after the sweep's PR listing must not inherit the old head's verdict.
         if "$GH_CMD" pr merge "$num" --squash --auto --match-head-commit "$sha" >/dev/null 2>&1; then
             echo "  armed auto-merge on #$num"

@@ -230,6 +230,29 @@ fi
 exit "\${STUB_RC:-0}"
 PC_EOF
 
+# triage stub (PR_CYCLE_TICK_TRIAGE_CMD): logs its args. Without --arm it prints the staged
+# report (triage-report.txt) and exits 1 when triage-report-fail exists. With --arm it names
+# every PR in --only as armed, or as ARM FAILED when triage-arm-fail-<pr> exists (exit 1).
+cat > "$SCRATCH/triage-stub" <<TR_EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SCRATCH/triage.log"
+if [[ "\${1:-}" == "--arm" ]]; then
+    only=""; prev=""; rc=0
+    for a in "\$@"; do [[ "\$prev" == "--only" ]] && only="\$a"; prev="\$a"; done
+    for n in \${only//,/ }; do
+        if [[ -e "$SCRATCH/triage-arm-fail-\$n" ]]; then
+            echo "  ARM FAILED on #\$n (gh pr merge exited non-zero)" >&2; rc=1
+        else
+            echo "  armed auto-merge on #\$n"
+        fi
+    done
+    exit "\$rc"
+fi
+[[ ! -e "$SCRATCH/triage-report-fail" ]] || exit 1
+cat "$SCRATCH/triage-report.txt"
+TR_EOF
+chmod +x "$SCRATCH/triage-stub"
+
 # A DM can span lines (the paste line sits on its own line). Flatten each newline to the two
 # characters \n so one DM stays one dm.log line for dm_count and the line-count assertions.
 cat > "$SCRATCH/dm-stub" <<DM_EOF
@@ -289,7 +312,7 @@ UNSET="__UNSET__"
 E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
 E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
 E_ML=stub; E_MLSEL="$UNSET"
-E_TR="$UNSET"
+E_TR="$UNSET"; E_AR="$UNSET"; E_TRIAGE="$SCRATCH/triage-stub"
 E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
 E_HOME="set"; E_STUB_RC=0
 E_PATCHID="$SCRATCH/patchid-identity"
@@ -315,7 +338,9 @@ reset() {
     E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
     E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
     E_ML=stub; E_MLSEL="$UNSET"
-    E_TR="$UNSET"
+    E_TR="$UNSET"; E_AR="$UNSET"; E_TRIAGE="$SCRATCH/triage-stub"
+    rm -f "$SCRATCH"/triage-report* "$SCRATCH"/triage-arm-fail-*
+    : > "$SCRATCH/triage-report.txt"
     rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch" "$SCRATCH/select-answer"
     E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
     E_HOME="set"; E_STUB_RC=0
@@ -491,6 +516,8 @@ run_tick() {
     _envv PR_CYCLE_STOP_FILE "$E_STOP"
     _envv PR_CYCLE_WATCH_STATE_DIR "$E_STATE"
     _envv PR_CYCLE_THREAD_RESCUE "$E_TR"
+    _envv PR_CYCLE_ARM_READY "$E_AR"
+    _envv PR_CYCLE_TICK_TRIAGE_CMD "$E_TRIAGE"
     case "$E_ML" in
         stub)  _envv PR_CYCLE_TICK_MERGE_LINE_CMD "$SCRATCH/merge-line-stub" ;;
         empty) _envv PR_CYCLE_TICK_MERGE_LINE_CMD "" ;;
@@ -1589,7 +1616,10 @@ if should_run "invariants"; then
 reset; begin_case
 stripped="$(sed 's/^[[:space:]]*#.*$//' "$SRC_TICK")"
 for bad in 'sleep' 'pr merge' '--arm' 'merge_group'; do
-    grep -qF -- "$bad" <<< "$stripped" && fail "invariants: tick source contains '$bad'"
+    hay="$stripped"
+    # The arm-ready pass arms only through bin/pr-triage; no other line may name --arm.
+    [[ "$bad" != '--arm' ]] || hay="$(grep -vF -- '$TRIAGE_CMD' <<< "$stripped")"
+    grep -qF -- "$bad" <<< "$hay" && fail "invariants: tick source contains '$bad'"
 done
 # A `${VAR-}` default (no colon) treats an empty seam as set, so the empty-seam cases
 # (stop-file-env-empty, cmd-seams-empty) would run with a blank path. Pin the colon form.
@@ -3155,10 +3185,15 @@ reset; begin_case
 mkdir -p "$STATE_DIR/dm-stuck"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/101"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/202"
+mkdir -p "$STATE_DIR/dm-ready"
+echo 'ready@aaa1111' > "$STATE_DIR/dm-ready/101"
+echo 'ready@aaa1111' > "$STATE_DIR/dm-ready/202"
 mkdir -p "$STATE_DIR/thread/attempts"; echo aaa1111 > "$STATE_DIR/thread/attempts/202"
 _prune "$STATE_DIR" "101"
 [[ -f "$STATE_DIR/dm-stuck/101" ]] || fail "prune-dm-stuck: open PR's ledger was removed"
 [[ ! -e "$STATE_DIR/dm-stuck/202" ]] || fail "prune-dm-stuck: closed PR's ledger survived"
+[[ -f "$STATE_DIR/dm-ready/101" ]] || fail "prune-dm-stuck: open PR's dm-ready ledger was removed"
+[[ ! -e "$STATE_DIR/dm-ready/202" ]] || fail "prune-dm-stuck: closed PR's dm-ready ledger survived"
 [[ ! -e "$STATE_DIR/thread/attempts/202" ]] || fail "prune-dm-stuck: closed PR's thread attempt survived"
 end_case prune-dm-stuck
 fi
@@ -4090,6 +4125,215 @@ err_has 'unbound variable' && fail "usage_fetch_seam_$uf_mode: the seam ran an u
 end_case "usage_fetch_seam_$uf_mode"
 fi
 done
+
+# --- arm-ready pass (ADR-0167 addendum 2026-12-15) ------------------------------------------
+# set_triage_report <pr>:<bucket>...: the report the triage stub prints (rows as bin/pr-triage
+# prints them: PR#, BUCKET and NEXT-ACTION split on two or more spaces).
+set_triage_report() {
+    local e
+    { printf 'PR#     BUCKET    NEXT-ACTION\n'
+      for e in "$@"; do printf '%-8s%-10s%s\n' "#${e%%:*}" "${e#*:}" "arm auto-merge"; done; } > "$SCRATCH/triage-report.txt"
+}
+# set_arm_events <pr> <event>...: the timeline's auto-merge events, oldest first.
+set_arm_events() {
+    local n="$1" i=0 ev="[]" e
+    shift
+    for e in "$@"; do
+        i=$((i + 1))
+        ev="$(jq -c --arg e "$e" --arg t "$(printf '2026-12-1%dT00:00:00Z' "$i")" '. + [{event:"commented", created_at:$t}, {event:$e, created_at:$t}]' <<< "$ev")"
+    done
+    printf '%s\n' "$ev" > "$SCRATCH/timeline-$n.json"
+}
+triage_arm_calls() { [[ -f "$SCRATCH/triage.log" ]] || { echo 0; return; }; grep -c -- '--arm' "$SCRATCH/triage.log" || true; }
+GREEN101='101|branch-one|aaa1111|CLEAN|false|master|false'
+GREEN102='102|branch-two|bbb2222|CLEAN|false|master|false'
+RED102='102|branch-two|bbb2222|BLOCKED|false'
+
+if should_run "arm_ready_arms_armable"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101
+run_tick
+[[ "$RC" == 0 ]] || fail "arm_ready_arms_armable: rc=$RC"
+grep -qxF -- '--arm --only 101' "$SCRATCH/triage.log" 2>/dev/null || fail "arm_ready_arms_armable: no '--arm --only 101' call: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+[[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_arms_armable: want one arm call, got $(triage_arm_calls)"
+out_has 'armed auto-merge on #101' || fail "arm_ready_arms_armable: no armed log line: $OUT"
+[[ "$(dm_count)" == 0 ]] || fail "arm_ready_arms_armable: a clean arm sent a DM"
+[[ "$(launch_count)" == 0 ]] || fail "arm_ready_arms_armable: pr-cycle was launched"
+end_case arm_ready_arms_armable
+fi
+
+if should_run "arm_ready_only_armable_rows"; then
+reset; begin_case
+set_prs "$GREEN101" "$GREEN102" '103|branch-three|ccc3333|CLEAN|false|master|true'
+set_checks aaa1111 green; set_checks bbb2222 green; set_checks ccc3333 green
+set_triage_report 101:HELD 102:ARMABLE 103:ARMABLE; set_arm_events 102
+run_tick
+grep -qxF -- '--arm --only 102' "$SCRATCH/triage.log" 2>/dev/null || fail "arm_ready_only_armable_rows: want only 102 armed: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+[[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_only_armable_rows: want one arm call, got $(triage_arm_calls)"
+end_case arm_ready_only_armable_rows
+fi
+
+if should_run "arm_ready_not_armable_no_arm"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:HELD; set_arm_events 101
+run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_not_armable_no_arm: a non-ARMABLE PR was armed: $(cat "$SCRATCH/triage.log")"
+end_case arm_ready_not_armable_no_arm
+fi
+
+if should_run "arm_ready_needs_human_not_collected"; then
+reset; begin_case
+set_prs "$GREEN101"; set_labels 101 needs-a-human; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101
+run_tick
+no_file "$SCRATCH/triage.log" || fail "arm_ready_needs_human_not_collected: triage ran for a needs-a-human PR: $(cat "$SCRATCH/triage.log")"
+end_case arm_ready_needs_human_not_collected
+fi
+
+if should_run "arm_ready_stacked_not_collected"; then
+reset; begin_case
+set_prs '101|branch-one|aaa1111|CLEAN|false|branch-two|false' "$GREEN102"
+set_checks aaa1111 green; set_checks bbb2222 green
+set_triage_report 101:ARMABLE; set_arm_events 101
+run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_stacked_not_collected: a stacked PR was armed: $(cat "$SCRATCH/triage.log")"
+end_case arm_ready_stacked_not_collected
+fi
+
+if should_run "arm_ready_disabled_event_no_arm"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101 auto_squash_enabled auto_merge_disabled
+run_tick; run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_disabled_event_no_arm: a deliberate disarm was undone: $(cat "$SCRATCH/triage.log")"
+out_has 'auto-merge was turned off' || fail "arm_ready_disabled_event_no_arm: no log line: $OUT"
+[[ "$(dm_count)" == 1 ]] || fail "arm_ready_disabled_event_no_arm: want one DM across two ticks, got $(dm_count)"
+grep -qF 'ready to merge, but auto-merge was turned off' "$SCRATCH/dm.log" || fail "arm_ready_disabled_event_no_arm: DM wording: $(cat "$SCRATCH/dm.log")"
+grep -qF '#101' "$SCRATCH/dm.log" || fail "arm_ready_disabled_event_no_arm: DM omits the PR: $(cat "$SCRATCH/dm.log")"
+# A new head is a new DM.
+set_prs '101|branch-one|ddd4444|CLEAN|false|master|false'; set_checks ddd4444 green
+run_tick
+[[ "$(dm_count)" == 2 ]] || fail "arm_ready_disabled_event_no_arm: a new head should DM again, got $(dm_count)"
+end_case arm_ready_disabled_event_no_arm
+fi
+
+if should_run "arm_ready_reenabled_arms"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101 auto_merge_disabled auto_merge_enabled
+run_tick
+[[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_reenabled_arms: a later enable should arm: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+end_case arm_ready_reenabled_arms
+fi
+
+if should_run "arm_ready_timeline_failure"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101; set_timeline_fail 101
+run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_timeline_failure: armed without a timeline: $(cat "$SCRATCH/triage.log")"
+out_has 'timeline read failed' || fail "arm_ready_timeline_failure: no log line: $OUT"
+[[ "$(dm_count)" == 0 ]] || fail "arm_ready_timeline_failure: a read failure sent a DM"
+end_case arm_ready_timeline_failure
+fi
+
+if should_run "arm_ready_report_failure"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101; touch "$SCRATCH/triage-report-fail"
+run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_report_failure: armed after a failed report: $(cat "$SCRATCH/triage.log")"
+out_has 'triage report failed' || fail "arm_ready_report_failure: no log line: $OUT"
+[[ "$RC" == 0 ]] || fail "arm_ready_report_failure: rc=$RC"
+end_case arm_ready_report_failure
+fi
+
+if should_run "arm_ready_skipped_when_rescue_launches"; then
+reset; begin_case
+set_prs "$GREEN101" "$RED102"; set_checks aaa1111 green; set_checks bbb2222 red
+set_triage_report 101:ARMABLE; set_arm_events 101
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "arm_ready_skipped_when_rescue_launches: want one launch, got $(launch_count)"
+no_file "$SCRATCH/triage.log" || fail "arm_ready_skipped_when_rescue_launches: tick ran triage next to a launch: $(cat "$SCRATCH/triage.log")"
+end_case arm_ready_skipped_when_rescue_launches
+fi
+
+if should_run "arm_ready_halt_backoff_still_arms"; then
+reset; begin_case
+set_prs "$GREEN101" "$RED102"; set_checks aaa1111 green; set_checks bbb2222 red
+set_triage_report 101:ARMABLE; set_arm_events 101
+mkdir -p "$STATE_DIR"; echo $(( $(date +%s) + 3600 )) > "$STATE_DIR/halt-backoff"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "arm_ready_halt_backoff_still_arms: launched during the backoff"
+out_has 'halt backoff:' || fail "arm_ready_halt_backoff_still_arms: not on the backoff exit: $OUT"
+grep -qxF -- '--arm --only 101' "$SCRATCH/triage.log" 2>/dev/null || fail "arm_ready_halt_backoff_still_arms: no arm: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+end_case arm_ready_halt_backoff_still_arms
+fi
+
+if should_run "arm_ready_arm_failure_dm"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101; touch "$SCRATCH/triage-arm-fail-101"
+run_tick; run_tick
+out_has 'arming failed' || fail "arm_ready_arm_failure_dm: no log line: $OUT"
+[[ "$(triage_arm_calls)" == 2 ]] || fail "arm_ready_arm_failure_dm: a failed arm should retry next tick, got $(triage_arm_calls) arm calls"
+[[ "$(dm_count)" == 1 ]] || fail "arm_ready_arm_failure_dm: want one DM across two ticks, got $(dm_count)"
+grep -qF 'ready to merge, but arming auto-merge failed' "$SCRATCH/dm.log" || fail "arm_ready_arm_failure_dm: DM wording: $(cat "$SCRATCH/dm.log")"
+end_case arm_ready_arm_failure_dm
+fi
+
+# A PR can be stuck (failed newest post-plan run) and ready to merge at once. Each reason has its
+# own ledger, so each is DM'd once per head and neither makes the other due again.
+for _case in disabled armfail; do
+if should_run "arm_ready_and_stuck_${_case}_dm_once"; then
+reset; begin_case; set_out_root
+set_prs "$UNARMED101"; set_checks aaa1111 green
+_stuck_run "$REPO" branch-one "$FAILED_JSON" 60
+set_triage_report 101:ARMABLE
+if [[ "$_case" == disabled ]]; then
+    set_arm_events 101 auto_merge_disabled; want='ready to merge, but auto-merge was turned off'
+else
+    set_arm_events 101; touch "$SCRATCH/triage-arm-fail-101"; want='ready to merge, but arming auto-merge failed'
+fi
+run_tick; run_tick; run_tick; run_tick; run_tick
+[[ "$(dm_count)" == 2 ]] || fail "arm_ready_and_stuck_${_case}_dm_once: want one DM per reason across five ticks, got $(dm_count)"
+grep -qF 'gate-path-edit' "$SCRATCH/dm.log" || fail "arm_ready_and_stuck_${_case}_dm_once: the stuck reason was not DM'd"
+grep -qF "$want" "$SCRATCH/dm.log" || fail "arm_ready_and_stuck_${_case}_dm_once: the ready reason was not DM'd"
+[[ "$(cat "$STATE_DIR/dm-stuck/101" 2>/dev/null)" == 'gate-path-edit@aaa1111' ]] \
+    || fail "arm_ready_and_stuck_${_case}_dm_once: dm-stuck is '$(cat "$STATE_DIR/dm-stuck/101" 2>/dev/null)'"
+[[ "$(cat "$STATE_DIR/dm-ready/101" 2>/dev/null)" == "$want@aaa1111" ]] \
+    || fail "arm_ready_and_stuck_${_case}_dm_once: dm-ready is '$(cat "$STATE_DIR/dm-ready/101" 2>/dev/null)'"
+end_case "arm_ready_and_stuck_${_case}_dm_once"
+fi
+done
+
+if should_run "arm_ready_dry_run_inert"; then
+reset; begin_case
+set_prs "$GREEN101" "$GREEN102"; set_checks aaa1111 green; set_checks bbb2222 green
+set_triage_report 101:ARMABLE 102:ARMABLE; set_arm_events 101; set_arm_events 102 auto_merge_disabled
+run_tick --dry-run
+out_has "would run: $SCRATCH/triage-stub --arm --only 101" || fail "arm_ready_dry_run_inert: no would-run line: $OUT"
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_dry_run_inert: dry-run armed: $(cat "$SCRATCH/triage.log")"
+no_file "$SCRATCH/dm.log" || fail "arm_ready_dry_run_inert: dry-run sent a DM"
+out_has 'would DM' || fail "arm_ready_dry_run_inert: no would-DM line for the disarmed PR: $OUT"
+[[ -z "$(find "$STATE_DIR" -type f 2>/dev/null)" ]] || fail "arm_ready_dry_run_inert: dry-run wrote state: $(find "$STATE_DIR" -type f)"
+end_case arm_ready_dry_run_inert
+fi
+
+if should_run "arm_ready_off_switch"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101
+E_AR=0
+run_tick
+no_file "$SCRATCH/triage.log" || fail "arm_ready_off_switch: PR_CYCLE_ARM_READY=0 still ran triage: $(cat "$SCRATCH/triage.log")"
+E_AR=1
+run_tick
+[[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_off_switch: =1 should arm: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+end_case arm_ready_off_switch
+fi
 
 
 # --- summary -------------------------------------------------------------------------------

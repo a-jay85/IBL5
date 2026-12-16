@@ -16,9 +16,11 @@
 # still start one earlier: in the normal usage zone, the post-merge-run sweep runs a
 # pending agent-row row, which calls `claude -p`.
 #
-# Never merges and never arms: arming stays inside bin/pr-cycle Stage 2 via
-# bin/pr-triage --arm. Never polls; the (a3) merge-line pass can sleep through selector
-# retries. NOT set -e: one PR's failed fetch must not abort the tick.
+# Never merges. It arms only a PR that is green, unarmed, not stacked and has no rescue
+# pending, and only on a tick that launches no pr-cycle run (a launch arms through its own
+# Stage 2 via bin/pr-triage --arm). See "Arm ready PRs" below. Never polls; the (a3)
+# merge-line pass can sleep through selector retries. NOT set -e: one PR's failed fetch
+# must not abort the tick.
 #
 # Guards, cheapest first: stop file, then the merge-line pass, then the post-merge-run
 # sweep (bin/post-merge-run runs the auto:mac rows of merged PRs; agent-row rows spend
@@ -59,16 +61,32 @@
 # SHA), counted in gate-reruns/<pr>, apart from strikes/. A gh read failure skips the PR
 # for this tick. --dry-run prints the would-rerun line and writes nothing.
 #
+# Arm ready PRs: a green, unarmed, non-draft PR that carries no needs-a-human label, is not
+# stacked on an open PR and has no rescue pending waits for nothing but the arm. On a tick
+# that launches no run (nothing qualifies, or the halt backoff holds), the tick reads the
+# read-only bin/pr-triage report, keeps the candidates whose row is ARMABLE, and arms them
+# with one `bin/pr-triage --arm --only <csv>`. It never undoes a deliberate disarm: a PR
+# whose newest auto-merge timeline event (auto_merge_enabled, auto_squash_enabled,
+# auto_rebase_enabled, auto_merge_disabled) is a disable stays unarmed and goes in the
+# stuck DM, once per head (ledger dm-ready/). A failed report or timeline read arms nothing
+# and retries next tick. A failed arm goes in the stuck DM, once per head.
+# PR_CYCLE_ARM_READY=0 turns the pass off. --dry-run reads, prints
+# `would run: ... --arm --only <csv>`, arms nothing and writes no state.
+#
 # Env seams (unset and empty both take the default):
 #   PR_CYCLE_STOP_FILE         default $HOME/.ibl5-pr-cycle.stop (same name bin/pr-cycle reads)
 #   PR_CYCLE_WATCH_STATE_DIR   default $HOME/.ibl5-pr-cycle-watch. Holds attempts/, dm-sent/,
 #                              pending/, results/, declined/, strikes/, dm-declined/,
-#                              dm-strikes/, dm-patchid/, dm-mergeline/, conflict-hold/,
-#                              retries/, gate-reruns/, rescue-chain/ and the halt-backoff file.
+#                              dm-strikes/, dm-patchid/, dm-mergeline/, dm-stuck/, dm-ready/,
+#                              conflict-hold/, retries/, gate-reruns/, rescue-chain/ and the
+#                              halt-backoff file.
 #   PR_CYCLE_TICK_PR_CYCLE_CMD default $ROOT/bin/pr-cycle
 #   PR_CYCLE_TICK_DM_CMD       default $ROOT/bin/discord-dm
 #   PR_CYCLE_TICK_MERGE_LINE_CMD
 #                              default $ROOT/bin/merge-line-watch
+#   PR_CYCLE_TICK_TRIAGE_CMD   default $ROOT/bin/pr-triage (the read-only report, then
+#                              `--arm --only <csv>`)
+#   PR_CYCLE_ARM_READY         0 turns the arm-ready pass off (default on)
 #   PR_CYCLE_PATCH_ID_CMD      default: the git computation in pcw_patch_id (fetch, diff
 #                              against the merge-base with origin/master, git patch-id)
 #   PR_CYCLE_MASTER_TIP_CMD    default: refs/remotes/origin/master via pcw_master_tip (no
@@ -113,6 +131,7 @@ fi
 STATE="$(pcw_state_dir)" || { echo "pr-cycle-tick: HOME is unset" >&2; exit 2; }
 PR_CYCLE_CMD="${PR_CYCLE_TICK_PR_CYCLE_CMD:-$ROOT/bin/pr-cycle}"
 MERGE_LINE_CMD="${PR_CYCLE_TICK_MERGE_LINE_CMD:-$ROOT/bin/merge-line-watch}"
+TRIAGE_CMD="${PR_CYCLE_TICK_TRIAGE_CMD:-$ROOT/bin/pr-triage}"
 # Fire source for the post-plan rerun report; post-plan-fleet and post-plan-now keep it.
 export POSTPLAN_FIRED_BY="${POSTPLAN_FIRED_BY:-pr-cycle-tick}"
 DM_CMD="$(dm_bin "$ROOT/bin" PR_CYCLE_TICK_DM_CMD)"
@@ -706,6 +725,7 @@ gate_timeout_rescue() {   # <pr> <sha> <check-runs-json>
 QUALIFY=()      # "<pr>|<sha>|<key>|<tip>|<kind>"
 declare -A QUALIFY_WHY=()   # pr -> why it qualifies, logged per launched PR
 GREEN=()        # PRs skipped as checks green, logged as one summary line
+ARM_CAND=()     # "<pr>|<sha>": green, unarmed PRs the arm-ready pass may arm
 while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     [[ -n "$pr" ]] || continue
     # human-signoff is red, so a human still has to review this PR by hand. A rescue
@@ -738,7 +758,14 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
             kind=threads
             why="armed, green, $n_threads open review thread(s)"
         elif [[ "$verdict" == "green" ]]; then
-            GREEN+=("$pr"); note "$pr" "checks green"; continue
+            GREEN+=("$pr"); note "$pr" "checks green"
+            # Arm-ready candidate (see arm_ready_pass): the stacked and rescue-pending guards
+            # that a rescue path applies below also apply to an arm.
+            if [[ "$armed" != "1" ]] && ! pcw_stacked_on "$base" "$OPEN_HEADS" >/dev/null \
+                    && ! pcw_pending_has "$STATE" "$pr"; then
+                ARM_CAND+=("$pr|$sha")
+            fi
+            continue
         else
             if [[ "$verdict" != "red" ]]; then
                 skip "$pr" "checks $verdict"; continue
@@ -875,7 +902,7 @@ fi
 # ── (d2) Stuck set ───────────────────────────────────────────────────────────
 # Open, non-draft PRs that are unarmed with a failed newest post-plan run or a conflict-hold, or armed with an open review thread.
 # A green one is skipped as "checks green" every tick and nothing else names it.
-# STUCK_ROWS: "<pr>\t<sha>\t<reason>" for each PR whose dm-stuck ledger is due.
+# STUCK_ROWS: "<pr>\t<sha>\t<reason>" for each PR whose dm-stuck (or dm-ready) ledger is due.
 STUCK_ROWS=()
 while IFS=$'\t' read -r pr branch sha mss; do
     [[ -n "$pr" ]] || continue
@@ -924,20 +951,22 @@ while IFS=$'\t' read -r pr branch sha; do
 done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not) | select(.autoMergeRequest != null)
                 | [.number, .headRefName, .headRefOid] | @tsv' <<< "$PRS_JSON")
 
-# mark_stuck_rows: record the STUCK_ROWS entries the DM listed in dm-stuck/ as DM'd for their
-# reason and head. Rows past the block's line cap stay unmarked and go out on a later tick.
+# mark_stuck_rows: record the STUCK_ROWS entries the DM listed as DM'd for their reason and head,
+# in dm-ready/ for an add_stuck_row row and in dm-stuck/ for the rest. Rows past the block's line
+# cap stay unmarked and go out on a later tick.
 mark_stuck_rows() {
-    local row pr sha reason n=0
+    local row pr sha reason kind n=0
     for row in "${STUCK_ROWS[@]}"; do
         n=$((n + 1))
         [[ "$n" -le "$PCW_STUCK_MAX_LINES" ]] || break
         IFS=$'\t' read -r pr sha reason <<< "$row"
         [[ "$reason" == armed,* ]] && reason=armed
-        pcw_kind_mark_dm "$STATE" stuck "$pr" "$reason@$sha"
+        kind=stuck; [[ "$reason" == "$READY_PREFIX"* ]] && kind=ready
+        pcw_kind_mark_dm "$STATE" "$kind" "$pr" "$reason@$sha"
     done
 }
 
-# send_stuck_dm: DM the stuck block on its own, then mark each row in dm-stuck/. Marks only
+# send_stuck_dm: DM the stuck block on its own, then mark each row (mark_stuck_rows). Marks only
 # after dm_send succeeds, so a failed send re-tries next tick.
 send_stuck_dm() {
     local block
@@ -952,8 +981,73 @@ send_stuck_dm() {
     mark_stuck_rows
 }
 
+# add_stuck_row <pr> <sha> <detail>: queue one "ready to merge, but <detail>" stuck-DM row unless
+# the PR already has a row, and only when its dm-ready ledger is due for this reason and head.
+# dm-ready/ is apart from dm-stuck/ so a PR that is stuck and ready gets one DM per reason.
+READY_PREFIX="ready to merge, but "
+add_stuck_row() {
+    local row reason="$READY_PREFIX$3"
+    for row in ${STUCK_ROWS[@]+"${STUCK_ROWS[@]}"}; do
+        [[ "${row%%$'\t'*}" != "$1" ]] || return 0
+    done
+    pcw_kind_dm_due "$STATE" ready "$1" "$reason@$2" || return 0
+    STUCK_ROWS+=("$1"$'\t'"$2"$'\t'"$reason")
+}
+
+# arm_ready_pass: arm the green, unarmed PRs collected in ARM_CAND (see "Arm ready PRs" in the
+# header). Runs only on the two no-launch exits, before send_stuck_dm, so the rows it adds go
+# out in this tick's stuck DM. A launch arms through its own pr-cycle Stage 2.
+arm_ready_pass() {
+    [[ "${PR_CYCLE_ARM_READY:-1}" != "0" ]] || return 0
+    [[ ${#ARM_CAND[@]} -gt 0 ]] || return 0
+    local report rc entry pr sha armable ev last csv="" out
+    local -A cand_sha=() to_arm=()
+    for entry in "${ARM_CAND[@]}"; do cand_sha[${entry%%|*}]="${entry#*|}"; done
+    report="$("$TRIAGE_CMD" 2>/dev/null </dev/null)"; rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        log "arm-ready: triage report failed (exit $rc); no arm, retrying next tick"; return 0
+    fi
+    armable="$(awk -F'  +' '$1 ~ /^#[0-9]+$/ && $2 == "ARMABLE" { sub(/^#/, "", $1); print $1 }' <<< "$report")"
+    for pr in $armable; do
+        [[ -n "${cand_sha[$pr]:-}" ]] || continue
+        sha="${cand_sha[$pr]}"
+        # Never undo a deliberate disarm: the newest enable-or-disable event decides.
+        if ! ev="$(gh api "repos/{owner}/{repo}/issues/$pr/timeline" --paginate \
+                --jq '.[] | select(.event | test("^auto_(merge|squash|rebase)_(enabled|disabled)$")) | .event' \
+                </dev/null 2>/dev/null)"; then
+            log "arm-ready: PR $pr: timeline read failed; no arm, retrying next tick"; continue
+        fi
+        last="$(sed -n '$p' <<< "$ev")"
+        if [[ "$last" == *_disabled ]]; then
+            log "arm-ready: PR $pr: auto-merge was turned off ($last); not re-arming (head ${sha:0:7})"
+            add_stuck_row "$pr" "$sha" "auto-merge was turned off"
+            continue
+        fi
+        to_arm[$pr]="$sha"
+        csv="${csv:+$csv,}$pr"
+    done
+    [[ -n "$csv" ]] || return 0
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "would run: $TRIAGE_CMD --arm --only $csv"; return 0
+    fi
+    out="$("$TRIAGE_CMD" --arm --only "$csv" 2>&1 </dev/null)"; rc=$?
+    for pr in ${csv//,/ }; do
+        if grep -Eq "armed auto-merge on #$pr([^0-9]|$)" <<< "$out"; then
+            log "armed auto-merge on #$pr"
+        elif [[ "$rc" -ne 0 ]] || grep -Eq "ARM FAILED on #$pr([^0-9]|$)" <<< "$out"; then
+            log "arm-ready: PR $pr: arming failed (triage exit $rc); retrying next tick"
+            add_stuck_row "$pr" "${to_arm[$pr]}" "arming auto-merge failed"
+        else
+            log "arm-ready: PR $pr: not armed (no longer ARMABLE when armed); retrying next tick"
+        fi
+    done
+    [[ "$rc" -eq 0 ]] || log "arm-ready: the arm call exited $rc"
+    return 0
+}
+
 if [[ ${#QUALIFY[@]} -eq 0 ]]; then
     rm -f "$SKIP_NOTES"
+    arm_ready_pass
     send_stuck_dm
     log "idle: nothing qualifies"; exit 0
 fi
@@ -961,6 +1055,7 @@ fi
 BACKOFF_UNTIL="$(pcw_halt_backoff_until "$STATE")"
 if [[ "$BACKOFF_UNTIL" -gt "$(date +%s)" ]]; then
     rm -f "$SKIP_NOTES"
+    arm_ready_pass
     send_stuck_dm
     log "halt backoff: ${#QUALIFY[@]} PR(s) qualify; no launch for $(( BACKOFF_UNTIL - $(date +%s) ))s"; exit 0
 fi

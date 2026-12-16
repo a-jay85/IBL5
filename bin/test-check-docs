@@ -798,6 +798,34 @@ else
     echo "  output: $OUT"
 fi
 
+# ── Dead path in an ordinary doc (plan matrix row 28) ────────────────────────
+# A frontmatter doc under ibl5/docs/ naming a missing path fails with its own
+# per-file FAIL header; the same doc without the path does not.
+REPO=$(make_repo)
+mkdir -p "$REPO/ibl5/docs"
+printf '%s# Runbook\n\n### FA demands generator (fa-demands.php) see `ibl5/no-such-file.php`\n' "$FM" > "$REPO/ibl5/docs/OPERATIONS_RUNBOOK.md"
+OUT=$(cd "$REPO" && bin/check-docs --no-staleness 2>&1) || true
+rm -rf "$REPO"
+if grep -qxF 'FAIL ibl5/docs/OPERATIONS_RUNBOOK.md' <<< "$OUT" \
+    && grep -qF 'dead reference: `ibl5/no-such-file.php`' <<< "$OUT"; then
+    pass "ordinary doc: dead ibl5/no-such-file.php path fails check-docs"
+else
+    fail "ordinary doc: expected the per-file FAIL and the dead reference"
+    echo "  output: $OUT"
+fi
+
+REPO=$(make_repo)
+mkdir -p "$REPO/ibl5/docs"
+printf '%s# Runbook\n\n### FA demands generator (fa-demands.php)\n' "$FM" > "$REPO/ibl5/docs/OPERATIONS_RUNBOOK.md"
+OUT=$(cd "$REPO" && bin/check-docs --no-staleness 2>&1) || true
+rm -rf "$REPO"
+if ! grep -qxF 'FAIL ibl5/docs/OPERATIONS_RUNBOOK.md' <<< "$OUT"; then
+    pass "ordinary doc: no dead path, no per-file FAIL"
+else
+    fail "ordinary doc: clean doc should not fail"
+    echo "  output: $OUT"
+fi
+
 # ── Section-pointer self-test catches broken code ────────────────────────────
 # Each case breaks the temp copy of check-docs and asserts that --self-test
 # notices. The broken copy must still parse, so a syntax error cannot pass.

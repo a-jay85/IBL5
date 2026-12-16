@@ -82,7 +82,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	visitor.startGame(records)
 	home.startGame(records)
 
-	fv, fh := teammateTermFactors(visitor.roster, home.roster, g.GameType)
+	fv, fh := teammateTermFactors(visitor.roster, home.roster)
 	visitor.scaleTeammateTerms(fv)
 	home.scaleTeammateTerms(fh)
 

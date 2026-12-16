@@ -1098,3 +1098,99 @@ func TestTradesOpenEndsWithFebruary(t *testing.T) {
 		}
 	}
 }
+
+// seriesGame is a playoff game the home team wins.
+func seriesGame(visitor, home int, date string) backup.ScoGame {
+	return backup.ScoGame{VisitorTeamID: visitor, HomeTeamID: home, Date: date, GameType: int(bundle.GameTypePlayoff)}
+}
+
+func TestOpeningSeriesIsEachRoundsFirst(t *testing.T) {
+	games := []backup.ScoGame{
+		{VisitorTeamID: 3, HomeTeamID: 4, Date: "06-20"}, // a regular game starts no series
+		seriesGame(1, 2, "10-01"), seriesGame(3, 4, "10-01"),
+		seriesGame(2, 1, "10-02"), seriesGame(4, 3, "10-02"),
+		seriesGame(3, 1, "10-03"),
+	}
+	want := map[matchup]bool{{1, 2}: true, {1, 3}: true}
+	if got := openingSeries(games); !reflect.DeepEqual(got, want) {
+		t.Errorf("openers = %v, want %v", got, want)
+	}
+}
+
+// A first-round date ends with its eighth game, until a series is over. The
+// other series still plays, so the date then ends one game sooner.
+func TestDateHealsEndsAPlayoffDate(t *testing.T) {
+	round := func(date string, series int) []backup.ScoGame {
+		var games []backup.ScoGame
+		for i := range series {
+			games = append(games, seriesGame(2*i+1, 2*i+2, date))
+		}
+		return games
+	}
+	first := round("10-01", playoffSeries)
+	if got, want := dateHeals(nil, nil, first), []int{0, 0, 0, 0, 0, 0, 0, playoffDateHeal}; !reflect.DeepEqual(got, want) {
+		t.Errorf("first date heals = %v, want %v", got, want)
+	}
+	// A date may span several days of the recording.
+	if got, want := dateHeals(nil, first[:6], first[6:]), []int{0, playoffDateHeal}; !reflect.DeepEqual(got, want) {
+		t.Errorf("split date heals = %v, want %v", got, want)
+	}
+	var pre []backup.ScoGame
+	for _, date := range []string{"10-01", "10-02", "10-03", "10-04"} {
+		pre = append(pre, round(date, playoffSeries)...)
+	}
+	// Every home team has 4 wins, so the next date opens round two, 4 series.
+	day := []backup.ScoGame{
+		seriesGame(2, 4, "10-05"), seriesGame(6, 8, "10-05"),
+		seriesGame(10, 12, "10-05"), seriesGame(14, 16, "10-05"),
+	}
+	if got, want := dateHeals(nil, pre, day), []int{0, 0, 0, playoffDateHeal}; !reflect.DeepEqual(got, want) {
+		t.Errorf("round two heals = %v, want %v", got, want)
+	}
+}
+
+func TestPlayoffHealingCarriesToTheNextDay(t *testing.T) {
+	st := practiceState{Healed: 1, PlayoffHealed: 3, Games: map[int]int{1: 6, 2: 4}}
+	players := []backup.PlrPlayer{{PID: 1}, {PID: 2}}
+	st.sitOut(players)
+	if players[0].InjuryGames != 2 || players[1].InjuryGames != 0 {
+		t.Errorf("games left = %d and %d, want 2 and 0", players[0].InjuryGames, players[1].InjuryGames)
+	}
+	back := []backup.PlrPlayer{{PID: 1, Conditioning: 90}}
+	practiceState{PlayoffHealed: 3}.comeBack(back)
+	if back[0].Conditioning != 100 {
+		t.Errorf("a playoff date leaves conditioning %d, want 100", back[0].Conditioning)
+	}
+}
+
+// A playoff game rolls no confidence. Its date's healing comes before the
+// post-game passes, and a round's first series ends with the injury rolls.
+func TestReplayPlayoffGameEnding(t *testing.T) {
+	b := leagueBundle(t)
+	values := withStartPass(rawValues(11, 200000))
+	g := b.Schedule[0]
+	g.GameType = bundle.GameTypePlayoff
+	replay := func(heal int, opener bool) (*practice, map[string]int) {
+		pr := newPractice(b.Players, nil)
+		if opener {
+			pr.openers = map[matchup]bool{newMatchup(g.VisitorTeamID, g.HomeTeamID): true}
+		}
+		out, err := replayGame(b, g, values, nil, pr, heal)
+		if err != nil || out.Exhausted != nil {
+			t.Fatalf("err %v, exhausted %+v", err, out.Exhausted)
+		}
+		callers := map[string]int{}
+		for _, d := range out.Draws {
+			callers[d.Caller]++
+		}
+		return pr, callers
+	}
+	pr, callers := replay(0, false)
+	if pr.playoffHealed != 0 || callers["sim.practiceInjuryRoll"] != 0 {
+		t.Errorf("a plain game healed %d and took %d injury rolls, want 0 and 0", pr.playoffHealed, callers["sim.practiceInjuryRoll"])
+	}
+	pr, callers = replay(playoffDateHeal, true)
+	if pr.playoffHealed != playoffDateHeal || callers["sim.practiceInjuryRoll"] == 0 {
+		t.Errorf("the date's last game healed %d and took %d injury rolls, want %d and some", pr.playoffHealed, callers["sim.practiceInjuryRoll"], playoffDateHeal)
+	}
+}

@@ -9,10 +9,10 @@ import "github.com/a-jay85/IBL5/engine/internal/bundle"
 // home-court-advantage magnitude (see hcaDelta below) and takes no coaching
 // adjust on the break roll (see transitionOpening).
 const (
-	// playoffNetMultiplier amplifies the 2pt half-court net advantage in playoff
-	// games (00_MASTER_REFERENCE.md L1022-1027: net × 1.25 when game_type==4,
-	// else ×1.0). Applies ONLY to the half-court net (netAdvantage) — NOT the
-	// transition net (fixed 5.0−TD) nor the 3pt path (league-baseline×1.5).
+	// playoffNetMultiplier amplifies the net advantage in playoff games: net × 1.25
+	// when game_type==4, else ×1.0 (jumpshot.exe 0x4d93da). JSB applies it after the
+	// fast-break and half-court nets join, so it scales netAdvantage and
+	// transitionNet, for twos and threes.
 	playoffNetMultiplier = 1.25
 
 	// playoffFastBreakSub is the playoff "special_sub" subtracted from the
@@ -91,29 +91,25 @@ func newEngineInit() engineInit {
 	}
 }
 
-// The teammate-term factor's per-point scale (FUN_004cfa50 at 0x4d1862 and
-// 0x4d1873): 1/6000, or 0.00025 in the playoffs.
-const (
-	teammateTermScale        = 0.00016666666666666666
-	teammateTermScalePlayoff = 0.00025
-)
+// teammateTermScale is the teammate-term factor's per-point scale (FUN_004cfa50
+// at 0x4d1873): 1/6000 in every game type. FUN_004cfa50 also holds a 0.00025
+// playoff branch (0x4d1862), but a scheduled game never takes it: the caller
+// runs FUN_004cfa50 at 0x5b4f6a and stores the playoff game type after it, at
+// 0x5b4f78. All 86 games of the recorded 07-08 playoffs replay with 1/6000.
+const teammateTermScale = 0.00016666666666666666
 
 // teammateTermFactors ports FUN_004cfa50's per-game factor on every player's
 // NonMatchedTerm. Each team sums Exp × Intangibles over its game roster. The
 // gap times the scale, halved, is added to 1 for team a and taken from 1 for
 // team b, so the more seasoned team's good terms grow and bad ones too.
-func teammateTermFactors(a, b []bundle.Player, gt bundle.GameType) (fa, fb float64) {
+func teammateTermFactors(a, b []bundle.Player) (fa, fb float64) {
 	sum := func(ps []bundle.Player) (s float64) {
 		for _, p := range ps {
 			s += float64(p.Exp * p.Intangibles)
 		}
 		return s
 	}
-	scale := teammateTermScale
-	if isPlayoff(gt) {
-		scale = teammateTermScalePlayoff
-	}
-	x := float64((sum(a)-sum(b))*scale) * 0.5
+	x := float64((sum(a)-sum(b))*teammateTermScale) * 0.5
 	return x + 1.0, 1.0 - x
 }
 

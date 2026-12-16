@@ -179,6 +179,10 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	if err != nil {
 		return err
 	}
+	pre, err := readFile(scoPre, backup.ReadSco)
+	if err != nil {
+		return err
+	}
 	day, err := readDay(scoPre, scoPost)
 	if err != nil {
 		return err
@@ -232,6 +236,9 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	practice.confidence = newConfidence(players)
 	practice.realLifeGames = realLifeGames(players)
 	practice.seasonGames = backup.LeagueSeasonGames(opts.Loaded)
+	if practice.openers, err = readOpeners(scoPost); err != nil {
+		return err
+	}
 	practice.restore(left)
 	left.sitOut(players)
 	practice.confidence.apply(players)
@@ -240,7 +247,7 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	if err != nil {
 		return err
 	}
-	return writeDay(b, day, rf.Games, records, tradeHeals(sched, day), practice, outDir)
+	return writeDay(b, day, rf.Games, records, dateHeals(sched, pre, day), practice, outDir)
 }
 
 // writeDay replays each day game from its recorded values and writes the draw
@@ -360,9 +367,11 @@ func readEnergyRecords(path string) (*sim.EnergyRecords, error) {
 
 // practiceState is the part of practice that outlives a day.
 type practiceState struct {
-	Healed  int         `json:"healed"`
-	Games   map[int]int `json:"games"`   // practice's InjuryGames above 0, by PID
-	Ratings map[int]int `json:"ratings"` // injury rating by PID
+	Healed int `json:"healed"`
+	// PlayoffHealed is the games healed in the playoffs, playoffDateHeal a date.
+	PlayoffHealed int         `json:"playoff_healed,omitempty"`
+	Games         map[int]int `json:"games"`   // practice's InjuryGames above 0, by PID
+	Ratings       map[int]int `json:"ratings"` // injury rating by PID
 
 	Confidence map[int]confidenceLine `json:"confidence,omitempty"` // by PID
 
@@ -384,7 +393,7 @@ func (st practiceState) sitOut(players []backup.PlrPlayer) {
 		if !ok {
 			games = players[i].InjuryGames
 		}
-		players[i].InjuryGames = max(games-st.Healed, 0)
+		players[i].InjuryGames = max(games-st.Healed-st.PlayoffHealed, 0)
 	}
 }
 
@@ -393,7 +402,7 @@ func (st practiceState) sitOut(players []backup.PlrPlayer) {
 // player's projected rates use it until the next league date ends. A st with
 // no league date behind it changes nothing.
 func (st practiceState) comeBack(players []backup.PlrPlayer) {
-	if st.Healed == 0 {
+	if st.Healed == 0 && st.PlayoffHealed == 0 {
 		return
 	}
 	for i := range players {
@@ -557,6 +566,113 @@ func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	return heals
 }
 
+// matchup is two teams, the lower id first.
+type matchup [2]int
+
+func newMatchup(a, b int) matchup { return matchup{min(a, b), max(a, b)} }
+
+// openingSeries gives the first series of each playoff round. JSB plays a
+// round's series in one fixed order on every date, and it rolls practice
+// injuries after the game in the first place (0x442dbf). A date with no game in
+// that series gets no rolls.
+//
+// games is every game of the season so far, in the order JSB played them. A team
+// meets one new opponent a round, so a series' round is one more than the
+// opponents its teams had before.
+func openingSeries(games []backup.ScoGame) map[matchup]bool {
+	openers := map[matchup]bool{}
+	seen := map[matchup]bool{}
+	opponents := map[int]int{}
+	opened := map[int]bool{}
+	for _, g := range games {
+		m := newMatchup(g.VisitorTeamID, g.HomeTeamID)
+		if !isPlayoff(g) || seen[m] {
+			continue
+		}
+		seen[m] = true
+		round := max(opponents[m[0]], opponents[m[1]]) + 1
+		opponents[m[0]]++
+		opponents[m[1]]++
+		if !opened[round] {
+			opened[round] = true
+			openers[m] = true
+		}
+	}
+	return openers
+}
+
+const (
+	// playoffDateHeal is how many games JSB heals every hurt player by after a
+	// playoff date's last game (0x4db1e5).
+	playoffDateHeal = 3
+	// playoffSeries is the series in the first round. Each later round has half.
+	playoffSeries = 8
+	// playoffWins is the wins that end a series.
+	playoffWins = 4
+)
+
+// dateHeals is tradeHeals plus the playoff dates: the last game of each gets
+// playoffDateHeal. pre is every game before day.
+func dateHeals(sched []backup.SchGame, pre, day []backup.ScoGame) []int {
+	heals := tradeHeals(sched, day)
+	for k := range day {
+		if endsPlayoffDate(slices.Concat(pre, day[:k+1])) {
+			heals[k] = playoffDateHeal
+		}
+	}
+	return heals
+}
+
+// endsPlayoffDate reports whether the last of games is the last one of its
+// playoff date. JSB looks for a scheduled game of the date with no score yet.
+// Every series still going plays once a date, and a round starts only when the
+// round before is over, so the date ends when each live series has played.
+func endsPlayoffDate(games []backup.ScoGame) bool {
+	if len(games) == 0 || !isPlayoff(games[len(games)-1]) {
+		return false
+	}
+	date := games[len(games)-1].Date
+	rounds := map[matchup]int{}
+	opponents := map[int]int{}
+	wins := map[matchup]map[int]int{}
+	over := map[int]int{} // series over before the date, by round
+	onDate, round := 0, 0
+	for _, g := range games {
+		if !isPlayoff(g) {
+			continue
+		}
+		m := newMatchup(g.VisitorTeamID, g.HomeTeamID)
+		if rounds[m] == 0 {
+			rounds[m] = max(opponents[m[0]], opponents[m[1]]) + 1
+			opponents[m[0]]++
+			opponents[m[1]]++
+			wins[m] = map[int]int{}
+		}
+		round = rounds[m]
+		if g.Date == date {
+			onDate++
+			continue
+		}
+		winner := g.HomeTeamID
+		if box := fromSco(g); box.VisitorScore > box.HomeScore {
+			winner = g.VisitorTeamID
+		}
+		if wins[m][winner]++; wins[m][winner] == playoffWins {
+			over[round]++
+		}
+	}
+	return onDate == playoffSeries>>(round-1)-over[round]
+}
+
+// readOpeners is openingSeries of the .sco at path.
+func readOpeners(path string) (map[matchup]bool, error) {
+	games, err := readFile(path, backup.ReadSco)
+	if err != nil {
+		return nil, err
+	}
+	return openingSeries(games), nil
+}
+
 // practice is what JSB's between-games injury rolls read, kept current across
 // the games of a recording. Every day of one starts from the same .plr, so
 // practiceState carries what the days before changed.
@@ -567,6 +683,8 @@ type practice struct {
 	ratings map[int]int // injury rating by PID
 	healed  int         // games healed by the last run
 
+	playoffHealed int // games healed in the playoffs (healPlayoffs)
+
 	realLifeGames map[int]int // real-life games played by PID
 	seasonGames   int         // the league's season length, backup.LeagueSeasonGames
 
@@ -574,6 +692,8 @@ type practice struct {
 	conditioning map[int]int // the last league date's conditioning rolls, by PID
 
 	lines map[int]statLine // cut records, by PID
+
+	openers map[matchup]bool // each playoff round's first series (openingSeries)
 }
 
 func newPractice(players []bundle.Player, ratings map[int]int) *practice {
@@ -593,7 +713,7 @@ func realLifeGames(players []backup.PlrPlayer) map[int]int {
 
 // state is what the next day needs from pr.
 func (pr *practice) state() practiceState {
-	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings, Confidence: pr.confidence.state(), Conditioning: pr.conditioning, Lines: pr.lines}
+	st := practiceState{Healed: pr.healed, PlayoffHealed: pr.playoffHealed, Games: map[int]int{}, Ratings: pr.ratings, Confidence: pr.confidence.state(), Conditioning: pr.conditioning, Lines: pr.lines}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 {
 			st.Games[p.PID] = p.InjuryGames
@@ -605,6 +725,7 @@ func (pr *practice) state() practiceState {
 // restore puts back what the day before left. A zero st changes nothing.
 func (pr *practice) restore(st practiceState) {
 	pr.healed = st.Healed
+	pr.playoffHealed = st.PlayoffHealed
 	pr.conditioning = st.Conditioning
 	if len(st.Lines) > 0 {
 		pr.lines = maps.Clone(st.Lines)
@@ -638,7 +759,7 @@ func (pr *practice) addGame(gr result.GameResult, players []bundle.Player) {
 			continue
 		}
 		if games, ok := missed[p.PID]; ok {
-			p.InjuryGames = games + pr.healed
+			p.InjuryGames = games + pr.healedGames()
 		}
 	}
 }
@@ -647,18 +768,40 @@ func (pr *practice) addGame(gr result.GameResult, players []bundle.Player) {
 // date. JSB puts everyone else back to 100 on the same date, so the rolls of
 // the date before are dropped.
 func (pr *practice) condition(heal int, r *rng.RNG) {
+	pr.conditionBy(sim.ConditioningRoll, heal, r)
+}
+
+// conditionBy is condition with the roll to use.
+func (pr *practice) conditionBy(roll func(games, seasonGames int, r *rng.RNG) int, heal int, r *rng.RNG) {
 	pr.conditioning = map[int]int{}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 && p.InjuryGames == heal {
-			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], pr.seasonGames, r)
+			pr.conditioning[p.PID] = roll(pr.realLifeGames[p.PID], pr.seasonGames, r)
 		}
 	}
 }
+
+// healPlayoffs heals every hurt player by games after a playoff date's last
+// game, with the same conditioning rolls as a league date.
+func (pr *practice) healPlayoffs(games int, r *rng.RNG) {
+	pr.playoffHealed += games
+	pr.conditionBy(sim.PlayoffConditioningRoll, pr.healedGames(), r)
+}
+
+// healedGames is how many games JSB has healed the hurt players by.
+func (pr *practice) healedGames() int { return pr.healed + pr.playoffHealed }
 
 // run rolls the practice injuries after a league date's last game. heal is
 // tradeHeals' answer for that game. It returns the games each hurt player misses, by PID.
 func (pr *practice) run(heal int, r *rng.RNG) map[int]int {
 	pr.healed = heal
+	return pr.roll(r)
+}
+
+// roll rolls the practice injuries. It returns the games each hurt player
+// misses, by PID.
+func (pr *practice) roll(r *rng.RNG) map[int]int {
+	heal := pr.healedGames()
 	hurt := make(map[int]int)
 	for _, in := range sim.PracticeInjuryPass(pr.players, pr.ratings, heal, r) {
 		hurt[in.PID] = in.Games
@@ -821,14 +964,23 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	if err != nil {
 		return gameOut{}, err
 	}
+	gr := res.Games[0]
+	pr.addGame(gr, b.Players)
+	playoffs := g.GameType == bundle.GameTypePlayoff
+	// A playoff date's healing comes right after the final play (0x4db1e5). A
+	// league date's comes last, with the trades.
+	if heal > 0 && playoffs {
+		pr.healPlayoffs(heal, rep)
+	}
 	// JSB rolls both teams' post-game amounts right after the final play.
 	sim.PostGamePass(rep)
 	// The home team's ticket, box, club and parking sales come next.
 	sim.HomeGatePass(rep)
-	// Then JSB rolls every player's confidence.
-	gr := res.Games[0]
-	pr.confidence.addGame(gr, b.Players, rep)
-	pr.addGame(gr, b.Players)
+	// Then JSB rolls every player's confidence. A playoff game leaves it and the
+	// season lines alone (0x4faa24).
+	if !playoffs {
+		pr.confidence.addGame(gr, b.Players, rep)
+	}
 	// An injury may have cut the hurt player's record in b.Players.
 	for _, in := range gr.Injuries {
 		pr.keepLine(in.PID, b.Players, pr.players)
@@ -836,12 +988,19 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 	// The date's last game is followed by a conditioning roll for each player
 	// whose injury just healed, then JSB's computer trades, and then
 	// an injury roll for every healthy player.
-	if heal > 0 {
+	if heal > 0 && !playoffs {
 		pr.condition(heal, rep)
 		if tradesOpen(g.Date) {
 			sim.TradePass(pr.players, heal, rep)
 		}
 		for pid := range pr.run(heal, rep) {
+			pr.keepLine(pid, pr.players, b.Players)
+		}
+	}
+	// The playoffs have no trades, and the injury rolls follow a game of the
+	// round's first series instead.
+	if playoffs && pr.openers[newMatchup(g.VisitorTeamID, g.HomeTeamID)] {
+		for pid := range pr.roll(rep) {
 			pr.keepLine(pid, pr.players, b.Players)
 		}
 	}

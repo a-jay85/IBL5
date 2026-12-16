@@ -92,9 +92,18 @@ func strategyAdjust(value, coin int) int {
 // transitionNet is the Stage-4 net advantage for a fast break (L916-920):
 // a fixed 5.0 minus only the defender's transition-defense rating. No position
 // penalty and no OO/DO/PO term apply; TransOff does not affect this formula.
-// TD is not floored, so a 0 counts as 0.
-func transitionNet(defender onCourt) float64 {
-	return 5.0 - float64(defender.TD)
+// TD is not floored, so a 0 counts as 0. A rushed three (shotClock) takes 4 off.
+// The playoff multiplier comes last, at 0x4d93da, where the fast break and the
+// half-court path have joined, so it scales both.
+func transitionNet(defender onCourt, shotClock bool, gt bundle.GameType) float64 {
+	net := 5.0 - float64(defender.TD)
+	if shotClock {
+		net -= 4.0
+	}
+	if isPlayoff(gt) {
+		net *= playoffNetMultiplier
+	}
+	return net
 }
 
 // runTransitionPossession resolves a fired fast break (Stage 4).
@@ -171,7 +180,8 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		}
 		// The defender's game plan moves their ratings after the outcome roll, as
 		// on the half-court path (possession.go).
-		net := transitionNet(defenseGamePlan(def, gs.rng))
+		guard := defenseGamePlan(def, gs.rng)
+		net := transitionNet(guard, false, gs.gameType)
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go) on the transition path too, so a frozen Make/Foul/TVR arm
 		// applies to fast-break FGA — not only the half-court loop.
@@ -242,7 +252,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 			defBlkSum = gs.liveBlockLineupSum(defense.players)
 			net3 := net
 			if sc && !putback {
-				net3 -= 4 // a rushed three, as on the half-court path (0x4d93c6)
+				net3 = transitionNet(guard, true, gs.gameType) // a rushed three, as on the half-court path (0x4d93c6)
 			}
 			sv3 := shotValue3pt(net3, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv3, result.OriginTransition, periodIdx)

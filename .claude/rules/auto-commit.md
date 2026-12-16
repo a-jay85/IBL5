@@ -1,6 +1,6 @@
 ---
 description: Commit worktree work when done; amend vs new commit; PR-title type test; how a PR merges (armed only when the slim review seat is clean, required checks decide, UI diffs wait for human-approved).
-last_verified: 2026-12-15
+last_verified: 2026-12-16
 ---
 
 # Auto-Commit
@@ -19,7 +19,7 @@ If the auto-commit Stop hook nudges you mid-task, answer in one line and stop.
 
 ## Prose
 
-Docs, PR bodies, and chat replies pass `bin/check-prose` (`.claude/rules/prose-style.md`). In chat, write every PR or backlog item as a clickable link.
+Docs and PR bodies pass `bin/check-prose` (`.claude/rules/prose-style.md`). Chat replies follow the same style with no automatic check. In chat, write every PR or backlog item as a clickable link.
 
 ## Merging
 

@@ -1,6 +1,6 @@
 ---
 description: A mechanical gate blocks AI tell patterns (sycophant openers, em-dashes, buzzwords, etc.) in committed markdown and Claude's output, enforced by bin/check-prose on three surfaces.
-last_verified: 2026-11-15
+last_verified: 2026-12-16
 ---
 
 # ADR-0129: Prose slop gate
@@ -57,3 +57,13 @@ The tell list, fixtures, and `--self-test` mode are documented in `.claude/rules
 - `bin/check-prose`
 - `.claude/rules/prose-style.md`
 - `.github/workflows/pr-meta-checks.yml`
+
+## Addendum (2026-12-16): chat replies are no longer gated
+
+The owner removed the chat Stop hook, surface 3 in the Decision. Each hit made Claude write the
+final reply a second time. Over about seven days the hook fired on 366 of 4,409 turns, and the
+rewrites were about 1.3% of output tokens.
+
+CI and the Edit / Write hook are unchanged. `bin/check-prose --stdin --chat` still runs by hand.
+The hook also flagged main-repo issue links that should point at the backlog repo. Nothing checks
+those links in chat replies now.

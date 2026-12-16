@@ -9,10 +9,10 @@ import "github.com/a-jay85/IBL5/engine/internal/bundle"
 // home-court-advantage magnitude (see hcaDelta below) and takes no coaching
 // adjust on the break roll (see transitionOpening).
 const (
-	// playoffNetMultiplier amplifies the 2pt half-court net advantage in playoff
-	// games (00_MASTER_REFERENCE.md L1022-1027: net × 1.25 when game_type==4,
-	// else ×1.0). Applies ONLY to the half-court net (netAdvantage) — NOT the
-	// transition net (fixed 5.0−TD) nor the 3pt path (league-baseline×1.5).
+	// playoffNetMultiplier amplifies the net advantage in playoff games: net × 1.25
+	// when game_type==4, else ×1.0 (jumpshot.exe 0x4d93da). JSB applies it after the
+	// fast-break and half-court nets join, so it scales netAdvantage and
+	// transitionNet, for twos and threes.
 	playoffNetMultiplier = 1.25
 
 	// playoffFastBreakSub is the playoff "special_sub" subtracted from the

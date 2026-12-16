@@ -768,10 +768,15 @@ func (pr *practice) addGame(gr result.GameResult, players []bundle.Player) {
 // date. JSB puts everyone else back to 100 on the same date, so the rolls of
 // the date before are dropped.
 func (pr *practice) condition(heal int, r *rng.RNG) {
+	pr.conditionBy(sim.ConditioningRoll, heal, r)
+}
+
+// conditionBy is condition with the roll to use.
+func (pr *practice) conditionBy(roll func(games, seasonGames int, r *rng.RNG) int, heal int, r *rng.RNG) {
 	pr.conditioning = map[int]int{}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 && p.InjuryGames == heal {
-			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], pr.seasonGames, r)
+			pr.conditioning[p.PID] = roll(pr.realLifeGames[p.PID], pr.seasonGames, r)
 		}
 	}
 }
@@ -780,7 +785,7 @@ func (pr *practice) condition(heal int, r *rng.RNG) {
 // game, with the same conditioning rolls as a league date.
 func (pr *practice) healPlayoffs(games int, r *rng.RNG) {
 	pr.playoffHealed += games
-	pr.condition(pr.healedGames(), r)
+	pr.conditionBy(sim.PlayoffConditioningRoll, pr.healedGames(), r)
 }
 
 // healedGames is how many games JSB has healed the hurt players by.

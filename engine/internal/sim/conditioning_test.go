@@ -20,15 +20,19 @@ func TestConditioningRoll(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := rng.NewReplay(tc.values)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := ConditioningRoll(tc.games, tc.season, r); got != tc.want {
-				t.Errorf("condition = %d, want %d", got, tc.want)
-			}
-			if n := len(r.Draws()); n != tc.nDraws {
-				t.Errorf("%d draws, want %d", n, tc.nDraws)
+			for name, roll := range map[string]func(int, int, *rng.RNG) int{
+				"practice": ConditioningRoll, "playoff": PlayoffConditioningRoll,
+			} {
+				r, err := rng.NewReplay(tc.values)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := roll(tc.games, tc.season, r); got != tc.want {
+					t.Errorf("%s condition = %d, want %d", name, got, tc.want)
+				}
+				if n := len(r.Draws()); n != tc.nDraws {
+					t.Errorf("%s: %d draws, want %d", name, n, tc.nDraws)
+				}
 			}
 		})
 	}

@@ -1,6 +1,6 @@
 ---
 description: A required aggregator blocks auto-merge on any red check on the PR head; the 2026-10-21 addendum replaces the polling All checks green job with the All checks settled commit status. Condition (15) demotes to a warning only while protection lists the aggregator. A 2026-10-22 addendum retries the settle job's API reads and closes an empty-body fail-open. A second 2026-10-22 addendum lets a frozen run whose latest-attempt jobs all finished green settle after a 600 s grace, and a 15-minute cron sweep re-dispatches stale pending statuses.
-last_verified: 2026-12-12
+last_verified: 2026-12-15
 owner: ajaynicolas
 ---
 
@@ -284,3 +284,11 @@ The job stays fail-closed. An exhausted read still exits 2 and writes no status.
 
 - `tools/postplan-harness/harness/ciwatch.py` knows only the review wait prefixes, so a post-plan watch on a `MASTER-RED:` PR runs to its timeout. Add the `MASTER-RED: ` prefix beside `REVIEW_WAIT_PREFIX` in `tools/postplan-harness/harness/review_done.py`. Sibling plan `strict-agnostic-tooling` owns this, along with the untraced question of whether `bin/pr-cycle-tick` relaunches after that timeout.
 - The master-red alert text should name the brake and the `hotfix` label. Sibling plan `master-red-rerun-then-alert` owns that text.
+
+## Addendum 2026-12-15: ignore master completions
+
+`.github/workflows/all-checks-settled.yml` now carries `branches-ignore: [master]` under `on.workflow_run`. On `workflow_run` the filter matches the head branch of the run that finished. Every push and schedule completion of a sibling workflow has head branch `master`, and the job `if:` skipped each one, so each left a skipped run in the Actions list. From 2026-12-13T23:06Z to 2026-12-16T00:52Z the workflow logged 300 skipped runs, and all 300 non-PR sibling completions in that window (293 push, 7 schedule) had head branch `master`.
+
+The job `if:` stays as the second guard, and contract A3 still pins it. Contract A1 in `bin/check-composite-contracts` now requires the filter line exactly once and fails any other key under `workflow_run:` besides `workflows` and `types`. A `branches:` filter stays banned, because it would drop every PR whose head branch is not `master`.
+
+A PR whose head branch is itself named `master`, including a fork PR opened from the fork's `master`, never starts a settle. Its required status stays missing, so the PR cannot merge. Settle it by hand with `gh workflow run all-checks-settled.yml -f pr_number=N`. On 2026-12-15 `gh pr list --state all --limit 3000` found no such PR.

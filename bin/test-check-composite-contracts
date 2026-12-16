@@ -1155,10 +1155,10 @@ agg_edit() {
 
 # run_agg_mut <case-name> <tag> <workflows-dir> — expects exit 1 and the tag in stderr.
 run_agg_mut() {
-  local name="$1" tag="$2" d_wf="$3" out rc
+  local name="$1" tag="$2" d_wf="$3" why="${4:-}" out rc
   out="$("$CHECK" "$REAL_ACT" "$d_wf" "$REAL_MERGE" "$REAL_PROMOTE" "$REAL_DEC" 2>&1)"; rc=$?
   expect "$name" 1 "$rc"
-  if grep -qF -- "$tag —" <<< "$out"; then
+  if grep -qF -- "$tag —${why:+ $why}" <<< "$out"; then
     h_pass "$name names $tag"
   else
     h_fail "$name names $tag" "output: $out"
@@ -1177,6 +1177,59 @@ fi
 d_wf="$(agg_copy)"
 agg_edit "$d_wf/all-checks-settled.yml" 's/^on:\n/on:\n  pull_request:\n/m'
 run_agg_mut "A1 rejects a pull_request trigger" "(A1)" "$d_wf"
+
+_a1_extra_why="workflow_run carries a key other than workflows, types and branches-ignore: [master]"
+_a1_lit='^    branches-ignore: \[master\]$'
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^    branches-ignore: \[master\]$/    branches: [master]/m'
+run_agg_mut "A1 rejects branches: [master]" "(A1)" "$d_wf" "$_a1_extra_why"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^    branches-ignore: \[master\]$/    branches-ignore: [\x27**\x27]/m'
+run_agg_mut "A1 rejects branches-ignore: ['**']" "(A1)" "$d_wf" "$_a1_extra_why"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^    branches-ignore: \[master\]$/    branches-ignore: [master, foo]/m'
+run_agg_mut "A1 rejects branches-ignore: [master, foo]" "(A1)" "$d_wf" "$_a1_extra_why"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^(    branches-ignore: \[master\])$/$1\n    branches: [master]/m'
+run_agg_mut "A1 rejects branches beside branches-ignore" "(A1)" "$d_wf" "$_a1_extra_why"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^    branches-ignore: \[master\]$/    branches-ignore:\n      - master/m'
+run_agg_mut "A1 rejects a block-style branches-ignore list" "(A1)" "$d_wf" "$_a1_extra_why"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^    branches-ignore: \[master\]$/    "branches-ignore": [master]/m'
+run_agg_mut "A1 rejects a quoted branches-ignore key" "(A1)" "$d_wf" "$_a1_extra_why"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^    branches-ignore: \[master\]$/    branches-ignore : [master]/m'
+run_agg_mut "A1 rejects a space before the colon" "(A1)" "$d_wf" "$_a1_extra_why"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^(    branches-ignore: \[master\])$/$1\n$1/m'
+run_agg_mut "A1 rejects a duplicate branches-ignore line" "(A1)" "$d_wf" \
+  "workflow_run needs exactly one branches-ignore: [master] line, found 2"
+
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^    branches-ignore: \[master\]\n//m'
+run_agg_mut "A1 requires the branches-ignore line" "(A1)" "$d_wf" \
+  "workflow_run needs exactly one branches-ignore: [master] line, found 0"
+
+# Near miss that must pass: a trailing comment on the filter line.
+d_wf="$(agg_copy)"
+agg_edit "$d_wf/all-checks-settled.yml" 's/^(    branches-ignore: \[master\])$/$1  # trailing note/m'
+out="$("$CHECK" "$REAL_ACT" "$d_wf" "$REAL_MERGE" "$REAL_PROMOTE" "$REAL_DEC" 2>&1)" || true
+if grep -qF '# trailing note' "$d_wf/all-checks-settled.yml" \
+   && ! grep -qF '(A1) —' <<< "$out" \
+   && grep -qF 'workflow_dispatch (A1)' <<< "$out"; then
+  h_pass "A1 accepts a trailing comment on the filter line"
+else
+  h_fail "A1 accepts a trailing comment on the filter line" "output: $out"
+fi
 
 d_wf="$(agg_copy)"
 agg_edit "$d_wf/all-checks-settled.yml" "s/--context='All checks settled'/--context='All checks done'/"

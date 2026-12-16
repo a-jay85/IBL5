@@ -38,6 +38,12 @@ on:
       - VR Baseline Regen
       - VR Refresh
     types: [completed]
+    # Skip completions whose head branch is master (push and schedule runs). The
+    # job if: skipped each one anyway, and each left a skipped run. A PR whose
+    # head branch is named master never settles here; settle it by hand with
+    # gh workflow run all-checks-settled.yml -f pr_number=N.
+    # bin/check-composite-contracts A1 requires this exact line, once.
+    branches-ignore: [master]
   workflow_dispatch:
     inputs:
       pr_number:

@@ -65,6 +65,13 @@ new_case() {
 printf '%s\n' "$*" >> "$STUB_ROOT/calls.curl"
 cat > /dev/null
 url="${@: -1}"
+if [[ "$url" == */reactions/* ]]; then
+    [[ "$*" == *" -X PUT "* ]] && m=PUT || m=DELETE
+    r="${url#*/messages/}"
+    printf '%s %s\n' "$m" "${r%/@me}" >> "$STUB_ROOT/calls.react"
+    printf '%s' "${FAKE_REACT_CODE:-204}"
+    exit 0
+fi
 if [[ "$url" == *after=* ]]; then
     a="${url#*after=}"; a="${a%%&*}"; f="$FAKE_PAGES/$a.json"
 else
@@ -97,17 +104,21 @@ STUB
     export STUB_ROOT="$ROOT" FAKE_PAGES="$ROOT/pages" FAKE_LABELS_FILE="$ROOT/labels"
     export PATH="$ROOT/stub:$REAL_PATH"
     export CLAUDE_BIN="$ROOT/stub/claude" DISCORD_DM="$ROOT/stub/discord-dm"
-    export EW_STATE_DIR="$STATE" EW_ENV_FILE="$ROOT/.env" EW_NOW="$T0" EW_TEST_SUBMIT_DIR="$ROOT/jobs"
+    export EW_STATE_DIR="$STATE" EW_ENV_FILE="$ROOT/.env" EW_NOW="$T0" EW_TEST_SUBMIT_DIR="$ROOT/jobs" EW_REACT_GAP=0
     export EW_MAIN_DIR="$ROOT/main" IBL5_USAGE_GATE_STATE_DIR="$ROOT/usage"
-    export FAKE_CLAUDE_OUT="" FAKE_CLAUDE_EXIT=0 FAKE_DM_EXIT=0 FAKE_CLAUDE_SIDE_EFFECT="" FAKE_DM_KILLS_SENDER=""
+    export FAKE_CLAUDE_OUT="" FAKE_CLAUDE_EXIT=0 FAKE_DM_EXIT=0 FAKE_CLAUDE_SIDE_EFFECT="" FAKE_DM_KILLS_SENDER="" FAKE_REACT_CODE=204
     unset EW_TIMEOUT EW_TEST_CRASH_AT EW_PROMPT_FILE IBL5_ERRORS_HANDLER_RUN
 }
 
 # ---- helpers -----------------------------------------------------------------
 tick() { "$EW" > "$ROOT/tick.out" 2> "$ROOT/tick.err"; RC=$?; }
 count() { local n; n=$(grep -c "$1" "$2" 2>/dev/null) || n=0; printf '%s' "$n"; }
-dm_calls() { count '^CALL ' "$ROOT/calls.dm"; }
-dm_notices() { count '^CALL .*--notice' "$ROOT/calls.dm"; }
+# Every run sends one "started on" notice. started_notice covers it, so these count the rest.
+dm_started() { count '^CALL .*--notice errors-watch: started on ' "$ROOT/calls.dm"; }
+dm_calls() { printf '%s' "$(( $(count '^CALL ' "$ROOT/calls.dm") - $(dm_started) ))"; }
+dm_notices() { printf '%s' "$(( $(count '^CALL .*--notice' "$ROOT/calls.dm") - $(dm_started) ))"; }
+mark_of() { cut -d' ' -f1,2 "$STATE/marks/$(snow "$1")" 2>/dev/null || true; } # <epoch>: "<state> <synced>"
+reacts() { text_of "$ROOT/calls.react"; }
 files() { local f n=0; for f in "$@"; do [[ -e "$f" ]] && n=$((n + 1)); done; printf '%s' "$n"; }
 handles() { files "$ROOT"/jobs/com.ibl5.errors-handle-*.sh; }
 pendings() { files "$STATE"/keys/*/pending.json; }
@@ -941,6 +952,139 @@ plist_supervisor_env() {
     h_eq "plist_supervisor_env: unknown flag" 2 "$RC"
 }
 
+started_notice() {
+    posts "$(plain "$((T0 - 100))" $'PR #7 broke\nsecond line')"
+    tick
+    h_eq "started_notice: none before the handler runs" 0 "$(dm_started)"
+    export FAKE_CLAUDE_OUT FAKE_CLAUDE_SIDE_EFFECT='cp "$STUB_ROOT/calls.dm" "$STUB_ROOT/dm.mid"'
+    FAKE_CLAUDE_OUT=$(verdict FIXED)
+    handle pr-7
+    h_eq "started_notice: one notice" 1 "$(dm_started)"
+    h_contains "started_notice: sent while Claude works" "$(text_of "$ROOT/dm.mid")" "started on pr-7 (1 post(s)): PR #7 broke"
+    h_contains "started_notice: links the post" "$(text_of "$ROOT/dm.mid")" "/$(snow "$((T0 - 100))")>"
+    h_not_contains "started_notice: first line only" "$(text_of "$ROOT/dm.mid")" "second line"
+    new_case
+    posts "$(php "$((T0 - 100))" "Error: db" "bad query" '{"error":"x"}')"
+    tick
+    export FAKE_DM_EXIT=1
+    handle php-db
+    h_contains "started_notice: a PHP post uses its title" "$(text_of "$ROOT/calls.dm")" "started on php-db (1 post(s)): Error: db: bad query"
+    h_exists "started_notice: a failed send does not stop the run" "$ROOT/calls.claude"
+    h_eq "started_notice: and is not queued for later" 1 "$(files "$STATE"/outbox/*.msg)"
+    h_not_contains "started_notice: the queued one is the result" "$(tr '\0' ' ' < "$(echo "$STATE"/outbox/*.msg)")" "started on"
+}
+
+emoji_lifecycle() {
+    local v want id enc
+    id=$(snow "$((T0 - 100))")
+    for v in FIXED:done:%E2%9C%85 ALREADY_HANDLED:done:%E2%9C%85 NEEDS_OWNER:owner:%F0%9F%99%8B NOT_FIXED:owner:%F0%9F%99%8B BOGUS:broken:%E2%9A%A0%EF%B8%8F; do
+        new_case
+        IFS=: read -r v want enc <<< "$v"
+        posts "$(plain "$((T0 - 100))" "PR #7 broke")"
+        tick
+        h_eq "emoji_lifecycle $v: nothing claims work before the handler runs" "" "$(reacts)"
+        export FAKE_CLAUDE_OUT FAKE_CLAUDE_SIDE_EFFECT='cp "$STUB_ROOT/calls.react" "$STUB_ROOT/react.mid"'
+        FAKE_CLAUDE_OUT=$(verdict "$v")
+        handle pr-7
+        h_eq "emoji_lifecycle $v: eyes while Claude works" "PUT $id/reactions/%F0%9F%91%80" "$(text_of "$ROOT/react.mid")"
+        h_eq "emoji_lifecycle $v: result in, eyes out" "PUT $id/reactions/$enc"$'\n'"DELETE $id/reactions/%F0%9F%91%80" "$(sed 1d "$ROOT/calls.react")"
+        h_eq "emoji_lifecycle $v: recorded as sent" "$want 1" "$(mark_of "$((T0 - 100))")"
+        : > "$ROOT/calls.react"
+        tick; tick
+        h_eq "emoji_lifecycle $v: an unchanged post is not sent again" "" "$(reacts)"
+        assert_common
+    done
+}
+
+emoji_waiting() {
+    posts "$(plain "$((T0 - 200))" "PR #7 broke")" "$(plain "$((T0 - 100))" "PR #8 broke")" \
+        "$(plain "$((T0 - 90))" "usage-gate: weekly cap reached")" "$(plain "$((T0 - 10))" "PR #9 broke")"
+    tick
+    h_eq "emoji_waiting: queued behind a run" "waiting 1" "$(mark_of "$((T0 - 100))")"
+    h_eq "emoji_waiting: too fresh to start" "waiting 1" "$(mark_of "$((T0 - 10))")"
+    h_eq "emoji_waiting: sent to the owner" "owner 1" "$(mark_of "$((T0 - 90))")"
+    export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED)
+    handle pr-7
+    more "$(plain "$((T0 - 5))" "PR #7 broke again")"
+    tick
+    h_eq "emoji_waiting: in the cooldown" "waiting 1" "$(mark_of "$((T0 - 5))")"
+    export EW_NOW=$((T0 + 30000))
+    tick
+    h_eq "emoji_waiting: cooldown over, owner told" "owner 1" "$(mark_of "$((T0 - 5))")"
+}
+
+emoji_dead_handler() {
+    local pj="$STATE/keys/pr-7/pending.json"
+    posts "$(plain "$((T0 - 100))" "PR #7 broke")"
+    tick
+    export EW_NOW=$((T0 + 899)); tick
+    h_eq "emoji_dead_handler: still queued" "" "$(mark_of "$((T0 - 100))")"
+    export EW_NOW=$((T0 + 900)); tick
+    h_eq "emoji_dead_handler: never started" "broken 1" "$(mark_of "$((T0 - 100))")"
+    # Died mid-run: flagged on the next tick, with the run still open for the reaper.
+    rm -f "$STATE"/marks/*
+    jq -c --argjson p "$(bash -c 'echo $$')" --argjson s "$EW_NOW" --argjson d "$((EW_NOW + 5400))" \
+        '.started_at = $s | .deadline = $d | .handler_pid = $p' "$pj" > "$ROOT/pj"
+    cp "$ROOT/pj" "$pj"
+    export EW_NOW=$((EW_NOW + 180)); tick
+    h_eq "emoji_dead_handler: died mid-run" "broken 1" "$(mark_of "$((T0 - 100))")"
+    h_eq "emoji_dead_handler: run left to the reaper" "1 0" "$(pendings) $(dm_calls)"
+}
+
+emoji_live_handler() {
+    local mark
+    posts "$(plain "$((T0 - 100))" "PR #7 broke")"
+    tick
+    export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED)
+    mark="$STATE/marks/$(snow "$((T0 - 100))")"
+    export FAKE_CLAUDE_SIDE_EFFECT="$EW; cp $mark $ROOT/mark.mid"
+    handle pr-7
+    h_eq "emoji_live_handler: a tick mid-run keeps the eyes" "working 1 working" "$(text_of "$ROOT/mark.mid")"
+}
+
+emoji_failures() {
+    local code
+    for code in 429 500 000; do
+        new_case
+        posts "$(plain "$((T0 - 10))" "PR #7 broke")" "$(plain "$((T0 - 5))" "PR #8 broke")"
+        export FAKE_REACT_CODE="$code"
+        tick
+        h_eq "emoji_failures $code: tick is fine, owner not bothered" "0 0" "$RC $(dm_calls)"
+        h_eq "emoji_failures $code: one try, then stop" 1 "$(reacts | grep -c .)"
+        export FAKE_REACT_CODE=204
+        tick
+        h_eq "emoji_failures $code: the next tick sends both" "waiting 1 waiting 1" "$(mark_of "$((T0 - 10))") $(mark_of "$((T0 - 5))")"
+        assert_common
+    done
+    new_case
+    posts "$(plain "$((T0 - 10))" "PR #7 broke")"
+    export FAKE_REACT_CODE=403
+    tick; tick
+    h_eq "emoji_failures 403: owner told once a day" "0 1" "$RC $(dm_calls)"
+    new_case
+    posts "$(plain "$((T0 - 10))" "PR #7 broke")" "$(plain "$((T0 - 5))" "PR #8 broke")"
+    export FAKE_REACT_CODE=404
+    tick
+    h_eq "emoji_failures 404: a deleted post does not block the next" 2 "$(reacts | grep -c .)"
+    # A run still finishes and reports when every emoji call fails.
+    new_case
+    posts "$(plain "$((T0 - 100))" "PR #7 broke")"
+    export FAKE_REACT_CODE=500 FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED)
+    tick; handle pr-7
+    h_eq "emoji_failures: the run still reports" "0 1 0" "$RC $(dm_notices) $(pendings)"
+}
+
+emoji_pass_capped() {
+    local i
+    local -a p=()
+    for ((i = 1; i <= 30; i++)); do p+=("$(plain "$((T0 - 40 + i))" "PR #$i broke")"); done
+    posts "${p[@]}"
+    tick
+    h_eq "emoji_pass_capped: 25 in one pass" 25 "$(reacts | grep -c .)"
+    tick
+    h_eq "emoji_pass_capped: the rest next tick" 30 "$(reacts | grep -c .)"
+}
+
 live_claude_roundtrip() {
     if [[ "${EW_LIVE_CLAUDE:-}" != 1 ]]; then
         echo "SKIP: live_claude_roundtrip needs EW_LIVE_CLAUDE=1"
@@ -973,7 +1117,8 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     late_start_not_reaped lock_wait_moves_deadline live_handler_not_reaped dead_handler_reaped
     owner_send_outbox killed_send_recovered never_posts_errors own_post_ignored handler_launched_key_owned launched_run_failure_owned
     reaped_run_records_owned reaped_unstarted_run_owns_nothing handler_finished_job_owned mid_run_post_reaches_owner
-    php_key_ignores_post_text launchd_empty_env plist_supervisor_env live_claude_roundtrip)
+    php_key_ignores_post_text launchd_empty_env plist_supervisor_env
+    started_notice emoji_lifecycle emoji_waiting emoji_dead_handler emoji_live_handler emoji_failures emoji_pass_capped live_claude_roundtrip)
 
 [[ $# -gt 0 ]] && cases=("$@")
 REAL_HOME="$HOME"

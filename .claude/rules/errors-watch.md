@@ -1,6 +1,6 @@
 ---
-description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, limits, and how to turn it on or off.
-last_verified: 2026-12-13
+description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, the status emoji, limits, and how to turn it on or off.
+last_verified: 2026-12-16
 paths:
   - "bin/errors-watch"
   - "bin/errors-watch-setup"
@@ -28,6 +28,8 @@ State lives in `~/.claude/errors-watch` (`EW_STATE_DIR` overrides it).
 | `keys/<key>/counted` | marks a running repeat that already counted, so its end does not count it again |
 | `outbox/` | owner messages that failed to send. A `.sending` file is one being sent; after 15 min the next tick sends it again, so the owner may see it twice |
 | `owned/<key>` | keys a run touched, kept 24 h |
+| `marks/<id>` | the status emoji a post should carry, whether Discord has it, and which ones it may still carry. Kept 7 days |
+| `react.last` | when the owner last heard that Discord refused an emoji |
 | `handler-sends.tsv` | messages a handler run sent through `bin/discord-dm` |
 | `jobs/`, `logs/`, `tick.lock` | submitted job scripts, their logs, the tick lock |
 
@@ -53,8 +55,23 @@ The first match wins. A post that opens with a known phrase keeps that key even 
 
 The session's last non-empty line must be `ERRORS_VERDICT: FIXED`, `ALREADY_HANDLED`, `NOT_FIXED` or `NEEDS_OWNER`. Anything else, or a nonzero exit, counts as `NO_VERDICT`. The report also reads `ERRORS_SUMMARY`, `ERRORS_NEXT` and `ERRORS_TOUCHED`.
 
+## Status emoji
+
+The bot keeps one emoji on each webhook post in #errors:
+
+| Emoji | Meaning |
+|-------|---------|
+| 👀 | a session is working on it, or a live session caused it |
+| ⏳ | the watcher saw it and it waits: settling, behind another run, in a cooldown, or Claude is blocked |
+| ✅ | `FIXED` or `ALREADY_HANDLED` |
+| 🙋 | it went to the owner: `NOT_FIXED`, `NEEDS_OWNER`, or no session read it |
+| ⚠️ | no verdict, the handler died, or its job did not start within 900 s |
+
+`ew_mark` only records the wanted state. `ew_sync_marks` sends it at the end of each tick, and when a run starts and ends. A failed call never fails a tick or a run; the next tick tries again. One pass changes at most 25 posts. On HTTP 401 or 403 the owner hears once a day. Posts from any other author get no emoji, and neither do posts from before this feature.
+
 ## Owner path
 
+- When Claude starts, one `started on <key>` line goes to #notices. A failed send is dropped, because a late one could arrive after the result.
 - `FIXED` and `ALREADY_HANDLED` send one line to #notices. When the run caused posts, a "Posts this run caused:" block follows that line.
 - Every other verdict sends #dev the summary, the next step, the resume command and the posts.
 - Every message to the owner cuts each post at 1500 characters and links to the original.

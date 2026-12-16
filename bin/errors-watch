@@ -10,7 +10,7 @@
 # ---
 # State lives in ${EW_STATE_DIR:-~/.claude/errors-watch}. Rule: .claude/rules/errors-watch.md.
 # Test seams: CLAUDE_BIN, DISCORD_DM, EW_STATE_DIR, EW_ENV_FILE, EW_DISCORD_API, EW_NOW,
-# EW_TIMEOUT, EW_MAIN_DIR, EW_PROMPT_FILE, EW_TEST_SUBMIT_DIR, EW_TEST_CRASH_AT.
+# EW_REACT_GAP, EW_TIMEOUT, EW_MAIN_DIR, EW_PROMPT_FILE, EW_TEST_SUBMIT_DIR, EW_TEST_CRASH_AT.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -Eeuo pipefail
@@ -87,6 +87,10 @@ readonly EW_DAILY_CAP=8
 readonly EW_SETTLE_S=60
 readonly EW_SETTLE_MAX_S=300
 readonly EW_REAP_GRACE_S=600
+# A queued handler waits up to 600 s for the lock. Past this, its job never started.
+readonly EW_START_GRACE_S=900
+# Emoji changes per pass. The pass holds the tick lock, and the next tick does the rest.
+readonly EW_MARKS_PER_PASS=25
 # A send gives up within a minute or two, so a .sending file this old has no sender.
 readonly EW_SENDING_STALE_MIN=15
 VERDICT_RE='^ERRORS_VERDICT: (FIXED|ALREADY_HANDLED|NOT_FIXED|NEEDS_OWNER)$'
@@ -106,8 +110,8 @@ ew_write() { # <file> <content>
 
 ew_state_init() {
     mkdir -p "$EW_STATE/spool" "$EW_STATE/done" "$EW_STATE/keys" "$EW_STATE/runs" \
-        "$EW_STATE/daily" "$EW_STATE/outbox" "$EW_STATE/owned" "$EW_STATE/jobs" "$EW_STATE/logs"
-    find "$EW_STATE/done" "$EW_STATE/jobs" "$EW_STATE/logs" -type f -mtime +7 -delete 2>/dev/null || true
+        "$EW_STATE/daily" "$EW_STATE/outbox" "$EW_STATE/owned" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks"
+    find "$EW_STATE/done" "$EW_STATE/jobs" "$EW_STATE/logs" "$EW_STATE/marks" -type f -mtime +7 -delete 2>/dev/null || true
 }
 
 ew_main_dir() {
@@ -272,6 +276,92 @@ ew_lock_wait() {
 ew_unlock() {
     rm -rf "$EW_STATE/tick.lock"
     trap - EXIT
+}
+
+# ---- status emoji -----------------------------------------------------------
+# marks/<id> holds `<wanted> <synced 0|1> <comma list the post may carry>`. ew_mark only
+# records the wanted state, so no Discord problem can stop a run. ew_sync_marks sends it.
+ew_emoji() { # <state>: URL-encoded
+    case "$1" in
+        working) printf '%s' '%F0%9F%91%80' ;;               # eyes
+        waiting) printf '%s' '%E2%8F%B3' ;;                  # hourglass
+        done) printf '%s' '%E2%9C%85' ;;                     # check mark
+        owner) printf '%s' '%F0%9F%99%8B' ;;                 # raised hand
+        broken) printf '%s' '%E2%9A%A0%EF%B8%8F' ;;          # warning sign
+    esac
+}
+
+ew_mark() { # <working|waiting|done|owner|broken> <id>...
+    local want="$1" id old _synced had
+    shift
+    for id in "$@"; do
+        [[ "$id" =~ ^[0-9]+$ ]] || continue
+        old="" had=-
+        if [[ -s "$EW_STATE/marks/$id" ]]; then read -r old _synced had < "$EW_STATE/marks/$id" || true; fi
+        [[ "$old" == "$want" ]] || ew_write "$EW_STATE/marks/$id" "$want 0 ${had:--}"
+    done
+    return 0
+}
+
+# ew_react <PUT|DELETE> <id> <state>: prints the HTTP status, 000 when Discord is unreachable.
+ew_react() {
+    local url emoji
+    emoji=$(ew_emoji "$3")
+    url="${EW_DISCORD_API:-https://discord.com/api/v10}/channels/1557165432967012393/messages/$2/reactions/$emoji/@me"
+    sleep "${EW_REACT_GAP:-0.3}" # Discord limits reactions to a few per second
+    printf 'Authorization: Bot %s\n' "$EW_TOKEN" \
+        | curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X "$1" -H @- -H 'Content-Length: 0' "$url" || true
+}
+
+# ew_sync_marks: make the emoji on each post match marks/. Any failure ends the pass, and the
+# next tick tries again. A post Discord will never accept is dropped, so it blocks no other.
+ew_sync_marks() {
+    local f id want synced had code old last n=0
+    local -a olds=()
+    for f in "$EW_STATE"/marks/*; do
+        [[ "${f##*/}" =~ ^[0-9]+$ ]] || continue
+        read -r want synced had < "$f" || continue
+        [[ "$synced" == 0 ]] || continue
+        n=$((n + 1))
+        (( n <= EW_MARKS_PER_PASS )) || return 0
+        id="${f##*/}"
+        # The list names the new emoji before the PUT, so a crash leaves none behind.
+        [[ ",$had," == *",$want,"* ]] || had="$had,$want"
+        ew_write "$f" "$want 0 $had"
+        code=$(ew_react PUT "$id" "$want")
+        case "$code" in
+            2??) ;;
+            401|403)
+                last=$(cat "$EW_STATE/react.last" 2>/dev/null) || last=0
+                if (( EW_NOW - last >= 86400 )); then
+                    printf '%s\n' "$EW_NOW" > "$EW_STATE/react.last"
+                    ew_send "" "errors-watch: Discord refused a status emoji in #errors (HTTP $code), so posts there can show an old status or none. Check the bot's Add Reactions permission."
+                fi
+                return 0 ;;
+            400|404) rm -f "$f"; continue ;;
+            *) echo "errors-watch: emoji for $id not set (HTTP ${code:-none}); the next tick retries" >&2; return 0 ;;
+        esac
+        IFS=, read -r -a olds <<< "$had"
+        for old in "${olds[@]}"; do
+            [[ "$old" == - || "$old" == "$want" ]] && continue
+            code=$(ew_react DELETE "$id" "$old")
+            [[ "$code" == 2?? || "$code" == 404 ]] || return 0
+        done
+        ew_write "$f" "$want 1 $want"
+    done
+    return 0
+}
+
+# ew_mark_waiting: every post still spooled after a dispatch was seen and has to wait.
+ew_mark_waiting() {
+    local id key
+    for id in $(ew_spool_ids); do
+        ew_in_outbox "$id" && continue
+        key=$(jq -r .key "$EW_STATE/spool/$id.json")
+        [[ -e "$EW_STATE/keys/$key/pending.json" ]] && grep -qxF -- "$id" "$EW_STATE/keys/$key/posts" 2>/dev/null && continue
+        ew_mark waiting "$id"
+    done
+    return 0
 }
 
 # ---- fetch and spool --------------------------------------------------------
@@ -551,6 +641,7 @@ ew_start_session() { # <key> <id>
     fi
     rm -f "$kd/pending.json"
     text=$(ew_text owner-text -- "$id")
+    ew_mark broken "$id"
     ew_send "$id" "errors-watch: $key: could not start the handler job"$'\n'"$text"
     [[ "$EW_SEND_FAILED" == 0 ]] && ew_retire "$id"
     return 0
@@ -561,6 +652,7 @@ ew_owner_posts() {
     local head="$1" text
     shift
     text=$(ew_text owner-text -- "$@")
+    ew_mark owner "$@"
     ew_send "$*" "errors-watch: $head"$'\n'"$text"
     [[ "$EW_SEND_FAILED" == 0 ]] && ew_retire "$@"
     return 0
@@ -581,7 +673,7 @@ ew_dispatch() {
         ew_in_outbox "$id" && continue
         # Already in a pending run: the handler retires it when it finishes.
         if [[ -e "$kd/pending.json" ]] && grep -qxF -- "$id" "$kd/posts" 2>/dev/null; then continue; fi
-        if [[ "$handler_prefix" == true ]]; then ew_retire "$id"; continue; fi
+        if [[ "$handler_prefix" == true ]]; then ew_mark owner "$id"; ew_retire "$id"; continue; fi
         if [[ "$owner_direct" == true ]]; then ew_owner_posts "owner-only post" "$id"; continue; fi
         # A split-post part that joined no first part is a fragment. A session on it would waste a run.
         if [[ "$(jq -r '.stray_part // false' "$rec")" == true ]]; then
@@ -589,7 +681,7 @@ ew_dispatch() {
         fi
         if ew_handler_sent "$first60" "$ts"; then
             if ew_sid_live "$EW_SENT_SID"; then
-                printf '%s\n' "$id" >> "$EW_STATE/runs/$EW_SENT_SID/caused"; ew_retire "$id"
+                printf '%s\n' "$id" >> "$EW_STATE/runs/$EW_SENT_SID/caused"; ew_mark working "$id"; ew_retire "$id"
             else
                 caused[$key]+=" $id"
             fi
@@ -599,7 +691,7 @@ ew_dispatch() {
         mapfile -t aliases < <(jq -r '.aliases // [] | .[]' "$rec")
         if ew_key_owned "$key" ${aliases[@]+"${aliases[@]}"}; then
             if ew_sid_live "$EW_SENT_SID"; then
-                printf '%s\n' "$id" >> "$EW_STATE/runs/$EW_SENT_SID/caused"; ew_retire "$id"
+                printf '%s\n' "$id" >> "$EW_STATE/runs/$EW_SENT_SID/caused"; ew_mark working "$id"; ew_retire "$id"
             else
                 caused[$key]+=" $id"
             fi
@@ -609,8 +701,10 @@ ew_dispatch() {
             mkdir -p "$kd"
             if [[ -e "$kd/pending.json" && "$(jq -r .started_at "$kd/pending.json")" == null ]]; then
                 printf '%s\n' "$id" >> "$kd/posts"
+                ew_mark waiting "$id"
             else
                 printf '%s\n' "$id" >> "$kd/after"
+                ew_mark waiting "$id"
             fi
             ew_retire "$id"
             continue
@@ -654,6 +748,7 @@ ew_dispatch() {
         ew_owner_posts "$key: posted by an earlier handler run, no new session" ${caused[$key]}
     done
     ew_expire_after
+    ew_mark_waiting
 }
 
 # ew_after_summary <key>: send the owner the posts no run read. They are already in done/, so
@@ -664,6 +759,7 @@ ew_after_summary() {
     [[ -s "$kd/after" ]] || return 0
     [[ -s "$kd/last_run" ]] && read -r sid verdict < "$kd/last_run"
     mapfile -t ids < "$kd/after"
+    ew_mark owner "${ids[@]}"
     text=$(ew_text owner-text -- "${ids[@]}")
     ew_send "" "errors-watch: ${#ids[@]} more posts for $key after run $sid ($verdict)"$'\n'"$text"
     rm -f "$kd/after"
@@ -709,8 +805,16 @@ ew_cooldown() { # <key>
 # ew_finalize <key> <sid> <verdict> <id>...: record what the run touched, cool the key
 # down and close the pending record.
 ew_finalize() {
-    local key="$1" sid="$2" verdict="$3" kd="$EW_STATE/keys/$1"
+    local key="$1" sid="$2" verdict="$3" kd="$EW_STATE/keys/$1" mark
+    local -a caused=()
     shift 3
+    case "$verdict" in
+        FIXED|ALREADY_HANDLED) mark="done" ;;
+        NEEDS_OWNER|NOT_FIXED) mark=owner ;;
+        *) mark=broken ;;
+    esac
+    [[ ! -s "$EW_STATE/runs/$sid/caused" ]] || mapfile -t caused < "$EW_STATE/runs/$sid/caused"
+    ew_mark "$mark" "$@" ${caused[@]+"${caused[@]}"}
     ew_record_owned "$key" "$sid"
     # The daily cap counts only false runs and repeats. A real error that needed a fix
     # (FIXED, NOT_FIXED, NEEDS_OWNER) does not use it up. A crash or a timeout counts.
@@ -799,6 +903,20 @@ ew_field() { # <name> <file>
     printf '%s' "${line#"$1: "}"
 }
 
+# ew_started_notice <key> <sid> <id>...: one #notices line when Claude starts. It skips the
+# outbox, because a late "started" could arrive after the run's result.
+ew_started_notice() {
+    local key="$1" sid="$2" n head
+    shift 2
+    n=$#
+    head=$(jq -r '(.first60 | select(. != "")) // ([.fields.title, .fields.description] | map(select(. != null and . != "")) | join(": "))
+        | gsub("\\s+"; " ") | .[0:120]' "$(ew_record "$1")") || head=""
+    "$DISCORD_DM" --attempts 2 --no-fallback --notice \
+        "errors-watch: started on $key ($n post(s)): $head"$'\n'"<https://discord.com/channels/399119059771195392/1557165432967012393/$1>; session $sid" \
+        >/dev/null || echo "errors-watch: started notice for $key not sent" >&2
+    return 0
+}
+
 ew_handle() { # <key>
     local key="$1" kd="$EW_STATE/keys/$1" sid run nonce block prompt started last verdict
     local ew_rc folded pending
@@ -818,7 +936,10 @@ ew_handle() { # <key>
     mapfile -t ids < "$kd/posts"
     nonce=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n') || nonce="$sid"
     block=$(ew_text prompt --nonce "$nonce" -- "${ids[@]}")
+    ew_mark working "${ids[@]}"
+    if ew_token; then ew_sync_marks || true; fi
     ew_unlock
+    ew_started_notice "$key" "$sid" "${ids[@]}"
     ljob_snapshot | cut -f3 > "$run/labels.before"
     prompt="$(cat "$EW_PROMPT_FILE")"$'\n\n'"Problem key: $key"$'\n\n'"$block"
     export IBL5_ERRORS_HANDLER_RUN="$sid" EW_STATE_DIR="$EW_STATE"
@@ -843,6 +964,7 @@ ew_handle() { # <key>
         "$(ew_field ERRORS_NEXT "$run/out.txt")" "$folded" "${ids[@]}"
     ew_finalize "$key" "$sid" "$verdict" "${ids[@]}"
     ew_after_summary "$key"
+    if ew_token; then ew_sync_marks || true; fi
     ew_unlock
 }
 
@@ -881,8 +1003,24 @@ ew_sweep() {
         key="${key##*/}"
         sid=$(jq -r .sid "$f")
         ( ew_reap_one "$key" "$sid" )
+        [[ ! -e "$f" ]] || ew_mark_dead "$key"
     done
     return 0
+}
+
+# ew_mark_dead <key>: flag a run whose handler died or never started. The reaper still closes
+# and reports it at its deadline.
+ew_mark_dead() {
+    local kd="$EW_STATE/keys/$1" started deadline
+    local -a ids=()
+    IFS=$'\t' read -r started deadline <<< "$(jq -r '[.started_at // 0, .deadline] | @tsv' "$kd/pending.json")"
+    if [[ "$started" == 0 ]]; then
+        (( EW_NOW - (deadline - EW_TIMEOUT) >= EW_START_GRACE_S )) || return 0
+    elif ew_handler_live "$1"; then
+        return 0
+    fi
+    mapfile -t ids < "$kd/posts"
+    ew_mark broken "${ids[@]}"
 }
 
 # ---- modes ------------------------------------------------------------------
@@ -895,8 +1033,9 @@ ew_tick() {
     ew_flush_outbox
     ew_seed_cursor && exit 0
     ew_fetch_pages
-    ew_have_work || exit 0
-    ew_dispatch
+    if ew_have_work; then ew_dispatch; fi
+    # Called with ||, so a Discord problem here never counts as a failed tick.
+    ew_sync_marks || true
 }
 
 ew_dry_run() {
@@ -932,5 +1071,6 @@ case "$MODE" in
     tick) ew_tick ;;
     dry) ew_dry_run ;;
     handle) ew_state_init; ew_trap_err; ew_handle "$KEY" ;;
-    reap) ew_state_init; ew_trap_err; ew_lock_wait || exit 1; ew_reap_one "$KEY" "$SID" ;;
+    reap) ew_state_init; ew_trap_err; ew_lock_wait || exit 1; ew_reap_one "$KEY" "$SID"
+          if ew_token; then ew_sync_marks || true; fi ;;
 esac

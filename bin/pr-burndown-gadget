@@ -1014,8 +1014,7 @@ def one_line(markup: str) -> str:
 def html_card(row: Row) -> str:
     n = int(row.number)
     parts = [f'<tr class="card" id="card-{n}"><td colspan="{len(COLUMNS)}">',
-             "<details open>" if row.owner_call else "<details>",
-             "<summary>more</summary>"]
+             "<details><summary>more</summary>"]
     for heading, kind, lines in card_sections(row):
         if heading:
             parts.append(f"<h4>{esc(heading)}</h4>")

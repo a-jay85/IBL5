@@ -289,27 +289,23 @@ def _drive_sticky(monkeypatch, tmp_path, commit):
     llm = ScriptedLlm([_edit_plan(plan)])
     plan_guard.install(llm, str(plan))
     plan_guard.guard_arming(gh, lambda: plan_guard.hold_reasons(llm))
-    at_review_start: list[bool] = []
-    monkeypatch.setattr(runner, "_start_review_after_fix",
-                        lambda g, pr, log: at_review_start.append(
-                            fidelity.sticky_arming_verdict(g.pr_arm_sticky_body(pr)) is None))
     git = CiFixGit()
     _run(monkeypatch, tmp_path / "loop", git, gh, llm, failed=RED, commit=commit,
          rewatch=[CiOutcome(8, list(RED), "red")], live_watch=CiOutcome(8, list(RED), "red"))
-    return git, gh, at_review_start
+    return git, gh
 
 
-def test_sticky_is_held_before_fix_push_starts_review(monkeypatch, tmp_path):
-    git, gh, at_review_start = _drive_sticky(monkeypatch, tmp_path, commit=("b" * 40,))
+def test_sticky_is_held_after_a_fix_push(monkeypatch, tmp_path):
+    git, gh = _drive_sticky(monkeypatch, tmp_path, commit=("b" * 40,))
     assert git.pushes == 1
-    assert at_review_start == [True]
+    assert fidelity.sticky_arming_verdict(gh.stickies[-1]) is None
     assert gh.disarmed == [4242]
     assert f"Auto-merge held: {CIFIX_RESTORED}" in gh.stickies[-1].splitlines()
 
 
 def test_sticky_is_held_when_the_attempt_pushes_nothing(monkeypatch, tmp_path):
-    git, gh, at_review_start = _drive_sticky(monkeypatch, tmp_path, commit=("",))
-    assert git.pushes == 0 and at_review_start == []
+    git, gh = _drive_sticky(monkeypatch, tmp_path, commit=("",))
+    assert git.pushes == 0
     assert gh.disarmed == [4242]
     assert fidelity.ARM_HELD_MARKER in gh.stickies[-1].splitlines()
 

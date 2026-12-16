@@ -6,8 +6,9 @@
 #
 # A tick passes over a draft, a Dependabot PR, a PR from a fork, a PR that post-plan owns
 # (the label it sets while it runs), and a held review, which needs a person. It starts
-# each PR head once, recorded by a stamp file, and at most two reviews per tick. A GitHub
-# read that fails is logged and the tick still exits 0.
+# each PR head once, recorded by a stamp file, and at most two reviews per tick. A head
+# that still waits 90 minutes after its start lost that review, so it is started one more
+# time. A GitHub read that fails is logged and the tick still exits 0.
 #
 # Install AFTER the PR lands on master: the launchd job runs the MAIN checkout's copy.
 #
@@ -87,6 +88,7 @@ GH_API_CMD="${GH_API_CMD:-gh api}"
 PRN="${STARTER_PR_REVIEW_NOW:-$ROOT/bin/pr-review-now}"
 STAMP_DIR="${STARTER_STAMP_DIR:-$HOME/.local/state/ibl5/review-starter}"
 MAX_FIRES=2
+RETRY_MIN=90   # longer than the 3600s limit in bin/pr-review-now
 
 if [ "$ACTION" = dry-run ]; then
     echo "starter: dry run; a tick would call $PRN"
@@ -107,7 +109,11 @@ eligible="$(jq -r --arg repo "$REPO" 'add // [] | .[] | select(.draft == false)
 fires=0
 while read -r pr sha; do
     [ -n "$sha" ] || continue
-    [ -e "$STAMP_DIR/$pr-$sha" ] && continue
+    stamp="$STAMP_DIR/$pr-$sha"
+    if [ -e "$stamp" ]; then
+        [ ! -e "$stamp.retry" ] && [ -n "$(find "$stamp" -mmin +"$RETRY_MIN")" ] || continue
+        stamp="$stamp.retry"
+    fi
     st="$(gh_retry_json bash -c "$GH_API_CMD \"repos/$REPO/commits/$sha/status?per_page=100\"")" \
         || { echo "starter: status of PR $pr unreadable; skipped"; continue; }
     desc="$(jq -r '[.statuses[]? | select(.context == "All checks settled")] | first
@@ -126,7 +132,7 @@ while read -r pr sha; do
             echo "starter: pr-review-now $pr exited $rc; the next tick retries"
             break
         fi
-        claim_file "$STAMP_DIR/$pr-$sha" date +%s || echo "starter: stamp for PR $pr not written"
+        claim_file "$stamp" date +%s || echo "starter: stamp for PR $pr not written"
         echo "starter: started /pr-review on PR $pr at $sha"
     fi
     fires=$((fires + 1))

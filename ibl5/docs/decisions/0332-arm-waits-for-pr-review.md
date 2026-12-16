@@ -1,6 +1,6 @@
 ---
 description: Post-plan arms auto-merge only after /pr-review writes a trusted pr-review-done marker for the PR's current tree. The /pr-review runner tail arms the PR once the review ends, and an unanchored important finding or a degraded review holds it.
-last_verified: 2026-12-15
+last_verified: 2026-12-16
 ---
 
 # ADR-0332: Arming waits for /pr-review
@@ -87,3 +87,14 @@ The harness writes a key line, `<!-- sticky-fp: v1 tree=<40hex> fp=<40hex> -->`,
 A later review can also raise a hold on that newer code. Post-plan reviews the files it changed after a rebase, a CI fix or a thread fix. When that review raises the slim counts, the runner removes the key line from the sticky. The thread-fix review removes it even when the counts stay the same. The old key names older code, so keeping it would let a clean marker clear the new finding. The sticky then holds on any tree until a full post-plan run posts a new one. A run that declines on the counts it just posted keeps its key.
 
 Every runner sticky write goes through `runner._write_sticky`. It writes, then runs `gh workflow run all-checks-settled.yml` for the PR, so a new sticky changes the status at once. A failed dispatch is logged, and the 15-minute sweep stays the backstop.
+
+## Addendum 2026-12-16: /pr-review waits for green CI
+
+Post-plan started /pr-review right after its verdict comment, and again after each CI-fix or thread-fix push. CI was often still running. In one week, 41 of 175 reviews ran on a head whose CI was red or turned red. Ten of those found nothing and were followed by another review of the same PR.
+
+- Post-plan no longer starts the first review of a head. `bin/review-late-push-starter` starts it once `All checks settled` shows `REVIEW-WAIT:` and the `post-plan-running` label is off.
+- No review is skipped. Every head still needs a done marker before it merges.
+- Post-plan still starts one kind of review: a retry when the marker for the current head says `degraded=1`. The starter passes over `REVIEW-HOLD:`, so nothing else would retry it.
+- The starter starts a head a second time when it still shows `REVIEW-WAIT:` 90 minutes after the first start. A review stops at 60 minutes, so that one is lost. It never starts a head a third time. This replaces "the next post-plan run fires again" in Consequences. After two lost reviews, run `bin/pr-review-now <PR>`.
+- Post-plan no longer sends a DM when a run ends before the review has started, because every run now ends that way.
+- A PR whose CI stays red gets no /pr-review until CI is green. A stacked PR gets none until it targets master.

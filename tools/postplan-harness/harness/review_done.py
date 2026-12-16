@@ -32,6 +32,7 @@ MARKER_RE = re.compile(r"^<!-- pr-review-done: v1 tree=([0-9a-f]{40}) important=
 # or writes one copies it under a parity test.
 REVIEW_WAIT_PREFIX = "REVIEW-WAIT: "
 REVIEW_HOLD_PREFIX = "REVIEW-HOLD: "
+DEGRADED_REASON = "/pr-review degraded"
 
 # The post-plan sticky (harness/fidelity.py STICKY_MARKER) and its slim review hold line
 # (harness/slim_review.py HOLD_LINE_RE, ADR-0328). Copied, not imported: this file runs
@@ -216,7 +217,7 @@ def marker_verdict(current_tree: str | None, markers: list[dict],
         if m["unanchored"] > 0:
             parts.append(unanchored_reason(m["unanchored"]))
         if m["degraded"]:
-            parts.append("/pr-review degraded")
+            parts.append(DEGRADED_REASON)
         return {"state": "hold", "why": "; ".join(parts)}
     if m.get("tree") != current_tree:
         return {"state": "pass", "why": f"/pr-review done on PR diff {current_fp[:12]}"}

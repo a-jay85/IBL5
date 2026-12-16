@@ -600,7 +600,16 @@ assert_absent "H16 older block ignored"                'older-block-reason' "$OU
 OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nprose only')"
 assert_match  "H17 held banner, no block" '^post-plan held it and listed no reason \(READY WITH NOTES — 2026-12-06 09:33:04 PST · auto-merge held\)$' "$OUT"
 OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- postplan-armed -->\n')"
-assert_match  "H18 armed banner, no block" '^post-plan armed it; auto-merge was turned off after$' "$OUT"
+assert_match  "H18 armed banner, no block" '^post-plan armed it, but auto-merge was turned off after$' "$OUT"
+# The report joins reasons with "; ", so no reason may hold a semicolon of its own.
+OUT="$(hp_sticky_held_reasons $'**READY** — 2026-12-07 10:25:20 PST · auto-merge held\n\nAuto-merge held:\n- (3) first half; second half\n<!-- pr-ready-verdict -->')"
+assert_match  "H18b list reason keeps one piece" '^post-plan held: first half, second half$' "$OUT"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-12-07 10:25:20 PST · auto-merge held\n\nAuto-merge held: one; two')"
+assert_match  "H18b one-line reason keeps one piece" '^post-plan held: one, two$' "$OUT"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-12-07 10:25:20 PST · auto-merge held (not armed yet)\n\nAuto-merge not armed: one; two')"
+assert_match  "H18b not-armed reason keeps one piece" '^post-plan has not armed it yet: one, two$' "$OUT"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n')"
+assert_absent "H18b no-arm reason has no semicolon" ';' "$OUT"
 OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\nno banner here')"
 assert_match  "H18 unreadable banner" '^post-plan verdict unreadable$' "$OUT"
 OUT="$(hp_sticky_held_reasons "")"
@@ -753,18 +762,18 @@ assert_absent "H-E1 other author left out"         '^#43  '                     
 assert_status "H-E1 exit 0"                        0                             "$ST"
 assert_absent "H-E1 ROWS guard satisfied"          'ERROR: reported'             "$OUT"
 assert_absent "H-E1 read-only"  'pr merge|update-branch|-X POST|-X PATCH'        "$(cat "$FIX_A/calls.log")"
-assert_match  "H-E2 live reason only"            '^#44  [^ ]+  chore: fixture #44  merge conflict \(DIRTY\); post-plan armed it; auto-merge was turned off after$' "$OUT"
+assert_match  "H-E2 live reason only"            '^#44  [^ ]+  chore: fixture #44  merge conflict \(DIRTY\); post-plan armed it, but auto-merge was turned off after$' "$OUT"
 # Mutation check: swapping ${out:-no hold reason found} for ${out:--} in hp_format_line,
 # or dropping hp_sticky_held_reasons from the --held reasons, changes this line's tail.
 # #40 has the default armed READY sticky, so the sticky function names that state.
-assert_match  "H-E3 armed sticky named"           '^#40  https://github.com/a-jay85/IBL5-test/pull/40  chore: fixture #40  post-plan armed it; auto-merge was turned off after$' "$OUT"
+assert_match  "H-E3 armed sticky named"           '^#40  https://github.com/a-jay85/IBL5-test/pull/40  chore: fixture #40  post-plan armed it, but auto-merge was turned off after$' "$OUT"
 assert_match  "H-E8 held sticky reason on --held" '^#52  .*  post-plan held: reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree$' "$OUT"
 assert_match  "H-E8 no sticky names that"         '^#53  .*  no post-plan verdict on this PR$' "$OUT"
-assert_match  "H-E4 UI awaiting sign-off"        '^#45  .*  ui-awaiting-signoff; post-plan armed it; auto-merge was turned off after$'                      "$OUT"
-assert_match  "H-E4 red check"                     '^#46  .*  red checks: Tests and Analysis \(failure\); post-plan armed it; auto-merge was turned off after$' "$OUT"
-assert_match  "H-E4 pending check"                 '^#47  .*  pending checks: E2E Tests; post-plan armed it; auto-merge was turned off after$'                  "$OUT"
-assert_match  "H-E6 rename out of a UI path holds" '^#48  .*  ui-awaiting-signoff; post-plan armed it; auto-merge was turned off after$'                      "$OUT"
-assert_match  "H-E7 REST file read error fails closed" '^#49  .*  golden-changed; ui-classifier-error; post-plan armed it; auto-merge was turned off after$'  "$OUT"
+assert_match  "H-E4 UI awaiting sign-off"        '^#45  .*  ui-awaiting-signoff; post-plan armed it, but auto-merge was turned off after$'                      "$OUT"
+assert_match  "H-E4 red check"                     '^#46  .*  red checks: Tests and Analysis \(failure\); post-plan armed it, but auto-merge was turned off after$' "$OUT"
+assert_match  "H-E4 pending check"                 '^#47  .*  pending checks: E2E Tests; post-plan armed it, but auto-merge was turned off after$'                  "$OUT"
+assert_match  "H-E6 rename out of a UI path holds" '^#48  .*  ui-awaiting-signoff; post-plan armed it, but auto-merge was turned off after$'                      "$OUT"
+assert_match  "H-E7 REST file read error fails closed" '^#49  .*  golden-changed; ui-classifier-error; post-plan armed it, but auto-merge was turned off after$'  "$OUT"
 assert_match  "H-G1 REST list without golden path does not hold" '^#50  ' "$OUT"
 assert_absent "H-G1 no golden-changed on #50"      '^#50  .*golden-changed'                             "$OUT"
 assert_match  "H-G2 REST file read error holds golden" '^#51  .*golden-changed'                         "$OUT"
@@ -897,7 +906,7 @@ assert_absent "S-E6 draft with failing signoff absent"       '^#86  '           
 assert_match  "S-E7 unarmed dependabot PR listed"  '^#87  https://'                  "$OUT"
 assert_match  "S-E7 line names the author"         '^#87  https://.*opened by app/dependabot' "$OUT"
 assert_match  "S-E8 unarmed owner PR listed, names the armed-then-off sticky" \
-    '^#88  https://.*  post-plan armed it; auto-merge was turned off after$' "$OUT"
+    '^#88  https://.*  post-plan armed it, but auto-merge was turned off after$' "$OUT"
 assert_match  "S-E10 unarmed PR shows the sticky's held reason" \
     '^#90  https://.*  post-plan held: reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree$' "$OUT"
 assert_absent "S-E8 owner PR carries no opened-by"  '^#88  .*opened by'              "$OUT"
@@ -926,13 +935,13 @@ run_triage "$FIX" --stuck
 assert_status "stuck_fix_first exit 0" 0 "$ST"
 # stuck_fix_first_real_red_and_signoff
 assert_match  "stuck_fix_first_real_red_and_signoff full row" \
-    '^#192  https://github.com/a-jay85/IBL5-test/pull/192  chore: fixture #192  fix-first \(Tests and Analysis\); red checks: Tests and Analysis \(failure\); human-signoff check failing; post-plan armed it; auto-merge was turned off after$' "$OUT"
+    '^#192  https://github.com/a-jay85/IBL5-test/pull/192  chore: fixture #192  fix-first \(Tests and Analysis\); red checks: Tests and Analysis \(failure\); human-signoff check failing; post-plan armed it, but auto-merge was turned off after$' "$OUT"
 # stuck_signoff_only_no_fix_first
 assert_match  "stuck_signoff_only_no_fix_first row listed" '^#193  https://.*human-signoff check failing' "$OUT"
 assert_absent "stuck_signoff_only_no_fix_first no token"   '^#193  .*fix-first' "$OUT"
 # stuck_real_red_without_signoff_unchanged
 assert_match  "stuck_real_red_without_signoff_unchanged row" \
-    '^#194  https://github.com/a-jay85/IBL5-test/pull/194  chore: fixture #194  red checks: Tests and Analysis \(failure\); post-plan armed it; auto-merge was turned off after$' "$OUT"
+    '^#194  https://github.com/a-jay85/IBL5-test/pull/194  chore: fixture #194  red checks: Tests and Analysis \(failure\); post-plan armed it, but auto-merge was turned off after$' "$OUT"
 assert_absent "stuck_real_red_without_signoff_unchanged no token" '^#194  .*fix-first' "$OUT"
 
 # stuck_fix_first_armed: an armed PR with a real red check and a sign-off wait is marked too.

@@ -696,6 +696,7 @@ pcw_prune() {
     for f in "$dir"/attempts/* "$dir"/dm-sent/* "$dir"/declined/* "$dir"/strikes/* \
              "$dir"/dm-declined/* "$dir"/dm-strikes/* "$dir"/dm-patchid/* "$dir"/dm-probe/* \
              "$dir"/dm-stuck/* "$dir"/dm-ready/* "$dir"/thread/attempts/* "$dir"/thread/dm-sent/* \
+             "$dir"/stale-hold/attempts/* \
              "$dir"/conflict-hold/* "$dir"/retries/* "$dir"/gate-reruns/* "$dir"/rescue-chain/*; do
         [[ -f "$f" ]] || continue
         grep -qxF "$(basename "$f")" <<< "$open" || rm -f "$f"

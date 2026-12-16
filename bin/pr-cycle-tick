@@ -95,6 +95,10 @@
 #   PR_CYCLE_TICK_USAGE_FETCH_CMD empty means run usage_fetch from bin/lib/usage-fetch.sh
 #
 # See the ADR for bin/pr-cycle-tick (ibl5/docs/decisions/) for the design rationale.
+# Stale-hold re-run (ADR-0167 addendum): a green, unarmed PR that a trusted sticky holds, whose
+# code changed since that review and whose newest trusted /pr-review marker is clean on the
+# current code, gets one post-plan re-run per patch-id (ledger: <state>/stale-hold/).
+# PR_CYCLE_STALE_HOLD_RESCUE=0 turns it off.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
@@ -113,6 +117,8 @@ done
 
 # shellcheck source=bin/lib/pr-cycle-watch.sh
 source "$SCRIPT_DIR/lib/pr-cycle-watch.sh"
+# shellcheck source=bin/lib/held-prs.sh
+source "$SCRIPT_DIR/lib/held-prs.sh"
 # shellcheck source=bin/lib/dm.sh
 source "$SCRIPT_DIR/lib/dm.sh"
 # shellcheck source=bin/lib/pr-armable.sh
@@ -447,6 +453,7 @@ settle_row() {
     case "$kind:$outcome" in
         threads:conflict*) ;;
         threads:*) ledger="$STATE/thread" ;;
+        stale-hold:*) ledger="$STATE/stale-hold" ;;
     esac
     # conflict-hold/<pr>: only a settled rebase conflict may later re-try on a new master tip.
     # A paused rescue never ran, so it keeps any hold. Every other fired or holdrepeat
@@ -502,16 +509,24 @@ settle_row() {
                 *) strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" ;;
             esac ;;
         fired:declined|holdrepeat:*)
-            pcw_record_declined "$STATE" "$pr" "$key"
-            log "PR $pr: holdrepeat declined (head ${sha:0:7})"
-            if pcw_kind_dm_due "$STATE" declined "$pr" "$key" "$sha"; then
-                # shellcheck disable=SC2059  # the message is a fixed printf template
-                msg="$(printf "$DECLINED_MSG" "$pr" "${sha:0:7}")"
-                dm_send "$msg" || true
-                pcw_kind_mark_dm "$STATE" declined "$pr" "$key"
+            if [[ "$kind" == stale-hold ]]; then  # stale-hold: one try, no declined/ write
+                pcw_record_attempt "$ledger" "$pr" "$key"
+                log "PR $pr: stale-hold re-run declined ($outcome); stale-hold attempt recorded (head ${sha:0:7})"
+            else
+                pcw_record_declined "$STATE" "$pr" "$key"
+                log "PR $pr: holdrepeat declined (head ${sha:0:7})"
+                if pcw_kind_dm_due "$STATE" declined "$pr" "$key" "$sha"; then
+                    # shellcheck disable=SC2059  # the message is a fixed printf template
+                    msg="$(printf "$DECLINED_MSG" "$pr" "${sha:0:7}")"
+                    dm_send "$msg" || true
+                    pcw_kind_mark_dm "$STATE" declined "$pr" "$key"
+                fi
             fi ;;
         fired:rebased)
-            if [[ "$reason" == thread-rescue ]]; then
+            if [[ "$kind" == stale-hold ]]; then  # rebased: one try
+                pcw_record_attempt "$ledger" "$pr" "$key"
+                log "PR $pr: stale-hold re-run rebased only; stale-hold attempt recorded (head ${sha:0:7})"
+            elif [[ "$reason" == thread-rescue ]]; then
                 # Its own ledger: a thread rescue must not use up the conflict or red-CI rescue.
                 pcw_record_attempt "$STATE/thread" "$pr" "$key"
                 log "PR $pr: thread rescue ran; thread attempt recorded (head ${sha:0:7})"
@@ -663,6 +678,61 @@ worktree_out_dir() {
     return 0
 }
 
+# Stale-hold re-run (ADR-0167 addendum). STALE_HOLD_TRUST copies TRUSTED_ASSOCIATIONS and
+# STALE_HOLD_MARKER_RE copies MARKER_RE from tools/postplan-harness/harness/review_done.py.
+# Case stale_hold_trust_set_matches_harness fails when the trust sets drift apart.
+STALE_HOLD_TRUST='["OWNER","MEMBER","COLLABORATOR"]'
+STALE_HOLD_MARKER_RE='<!-- pr-review-done: v1 tree=([0-9a-f]{40}) important=([0-9]+) unanchored=([0-9]+) degraded=([0-9]+)( fp=([0-9a-f]{40}))? -->'
+SH_WHY=""
+# green_stale_hold PR SHA BASE: return 0 and set SH_WHY when the latest trusted sticky holds a
+# green, unarmed PR, its code changed since that review, and the newest trusted /pr-review
+# marker is clean on the current code. A failed GitHub read logs once and returns 1, so the
+# PR stays a plain green PR this tick and nothing is written. Runs in the caller's shell.
+green_stale_hold() {
+    local pr="$1" sha="$2" base="$3" raw trusted sticky held rtree base_fp cur_tree cur_pid mk
+    local m_tree m_imp m_un m_deg m_fp
+    SH_WHY=""
+    # Stale-hold read guard: a PR based on another branch is stacked or out of scope; no read.
+    [[ "$base" == master ]] || return 1
+    if ! raw="$(gh api --paginate "repos/{owner}/{repo}/issues/$pr/comments?per_page=100" 2>/dev/null)" \
+            || ! trusted="$(jq -cs --argjson t "$STALE_HOLD_TRUST" '[.[][]?] | map(select((.author_association // "" | ascii_upcase) as $a | $t | index($a)))' <<< "$raw" 2>/dev/null)"; then
+        log "PR $pr: stale-hold check could not read comments; no launch this tick, retrying next tick"
+        return 1
+    fi
+    sticky="$(hp_pick_sticky <<< "$trusted")"
+    [[ -n "$sticky" ]] || return 1
+    if hp_slim_held "$sticky"; then held="slim review"
+    elif [[ -n "$(hp_verdict_holds "$sticky")" ]]; then held="verdict"
+    elif grep -qF 'Auto-merge held:' <<< "$sticky"; then held="auto-merge held"
+    else return 1  # sticky does not hold the PR
+    fi
+    rtree="$(grep -oE '\*\*Reviewed tree:\*\* [0-9a-f]{40}' <<< "$sticky" | tail -n 1 | grep -oE '[0-9a-f]{40}$' || true)"
+    [[ -n "$rtree" ]] || return 1
+    if ! raw="$(gh api "repos/{owner}/{repo}/git/commits/$sha" 2>/dev/null)" \
+            || ! cur_tree="$(jq -er '.tree.sha' <<< "$raw" 2>/dev/null)"; then
+        log "PR $pr: stale-hold check could not read the head tree; no launch this tick, retrying next tick"
+        return 1
+    fi
+    [[ "$cur_tree" != "$rtree" ]] || return 1
+    mk="$(jq -r '.[].body // empty' <<< "$trusted" | grep -oE "$STALE_HOLD_MARKER_RE" | tail -n 1 || true)"
+    [[ "$mk" =~ $STALE_HOLD_MARKER_RE ]] || return 1
+    m_tree="${BASH_REMATCH[1]}" m_imp="${BASH_REMATCH[2]}" m_un="${BASH_REMATCH[3]}" m_deg="${BASH_REMATCH[4]}" m_fp="${BASH_REMATCH[6]}"
+    base_fp="$(grep -oE '<!-- sticky-fp: v1 tree=[0-9a-f]{40} fp=[0-9a-f]{40} -->' <<< "$sticky" | tail -n 1 | grep -oE 'fp=[0-9a-f]{40}' | cut -c4- || true)"
+    if [[ -z "$base_fp" ]]; then
+        base_fp="$(jq -r '.[].body // empty' <<< "$trusted" | grep -oE "$STALE_HOLD_MARKER_RE" | grep -F "tree=$rtree " | tail -n 1 | grep -oE 'fp=[0-9a-f]{40}' | cut -c4- || true)"
+    fi
+    [[ -n "$base_fp" ]] || return 1
+    # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
+    cur_pid="$(pcw_patch_id "$ROOT" "$pr")"
+    # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
+    pcw_drop_pr_ref "$ROOT" "$pr"
+    [[ -n "$cur_pid" ]] || return 1
+    [[ "$cur_pid" != "$base_fp" ]] || return 1
+    [[ "$m_tree" == "$cur_tree" || ( -n "$m_fp" && "$m_fp" == "$cur_pid" ) ]] || return 1
+    [[ "$m_imp" == 0 && "$m_un" == 0 && "$m_deg" == 0 ]] || return 1
+    SH_WHY="green, unarmed, held ($held) on tree ${rtree:0:7}, new code (patch-id ${cur_pid:0:7}), clean /pr-review on the current code"
+}
+
 # green_open_threads PR: print the open review thread count and return 0 when the PR has
 # at least one open thread. Empty, the 100+ cap and a failed query return 1: the PR stays
 # a green skip, and the stuck loop below logs and DMs it.
@@ -757,6 +827,14 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
             # review threads. The stacked, retry, pending, no-op and chain caps below apply.
             kind=threads
             why="armed, green, $n_threads open review thread(s)"
+        elif [[ "$verdict" == "green" && "$armed" != "1" ]] && [[ "${PR_CYCLE_STALE_HOLD_RESCUE:-1}" != "0" ]] \
+                && green_stale_hold "$pr" "$sha" "$base"; then
+            # Stale-hold re-run (ADR-0167 addendum): a held PR got new code and a clean /pr-review
+            # on that code. It sits ahead of the green branch, so the tick never also collects it
+            # as a plain green PR. The retry, pending, no-op and chain caps below apply.
+            kind="stale-hold"
+            why="$SH_WHY"
+            log "PR $pr: stale hold found ($why)"
         elif [[ "$verdict" == "green" ]]; then
             GREEN+=("$pr"); note "$pr" "checks green"
             # Arm-ready candidate (see arm_ready_pass): the stacked and rescue-pending guards
@@ -820,6 +898,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     # never use up each other's one attempt.
     ledger="$STATE"
     [[ "$kind" == threads ]] && ledger="$STATE/thread"
+    [[ "$kind" == stale-hold ]] && ledger="$STATE/stale-hold"
     if [[ "$crd" -ne 0 ]] && pcw_attempted_head "$ledger" "$pr" "$key" "$sha"; then
         case "$crd" in
             2) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict, waiting for a new master tip)" ;;
@@ -827,7 +906,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
             4) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict unchanged ($CONFLICT_NP paths))" ;;
             *) skip "$pr" "retry cap (head ${sha:0:7})" ;;
         esac
-        if pcw_dm_due "$ledger" "$pr" "$key" "$sha"; then
+        if [[ "$kind" != stale-hold ]] && pcw_dm_due "$ledger" "$pr" "$key" "$sha"; then
             still="$kind"; [[ "$kind" == threads ]] && still="held by open review threads"
             msg="pr-cycle-watch: PR #$pr is still $still on head ${sha:0:7} after one rescue. Skipping it until its diff changes."
             # Name why the rescue stopped, so the DM is actionable without opening a log.
@@ -870,10 +949,11 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     # Red-CI rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
     # an outside push or a plan change starts a new one (pcw_chain_count). It runs after the
     # retry, pending and no-op caps, so a head those caps already hold keeps its own skip and DM.
-    if [[ "$kind" == red || "$kind" == threads ]]; then
+    if [[ "$kind" == red || "$kind" == threads || "$kind" == stale-hold ]]; then
         chain_w="write"; [[ "$DRY_RUN" -eq 1 ]] && chain_w=""
         chain_label="red-CI"; chain_state="CI is still red"
         [[ "$kind" == threads ]] && { chain_label="thread"; chain_state="a review thread is still open"; }
+        [[ "$kind" == stale-hold ]] && { chain_label="stale-hold"; chain_state="the PR is still held"; }
         # dry-run-ok: pcw_chain_count writes only with its write arg, which chain_w drops under --dry-run
         chain_n="$(pcw_chain_count "$STATE" "$pr" "$sha" "$(pcw_plan_hash "$branch")" ${chain_w:+"$chain_w"})"
         if [[ "$chain_n" -ge "$PCW_RESCUE_CHAIN_CAP" ]]; then
@@ -1083,7 +1163,7 @@ pending_body="# result=$STATE/results/$id.tsv started=$(date +%s)"
 for entry in "${LAUNCH[@]}"; do
     IFS='|' read -r l_pr l_sha l_key l_tip l_kind <<< "$entry"
     pending_body+=$'\n'"$l_pr"$'\t'"$l_sha"$'\t'"$l_key"$'\t'"$l_tip"
-    case "$l_kind" in DIRTY|threads) pending_body+=$'\t'"$l_kind" ;; esac
+    case "$l_kind" in DIRTY|threads|stale-hold) pending_body+=$'\t'"$l_kind" ;; esac
 done
 _pcw_write "$STATE/pending/$id" "$pending_body"
 # Each DIRTY launch carries the head this tick saw. The fleet runner re-reads the PR right before

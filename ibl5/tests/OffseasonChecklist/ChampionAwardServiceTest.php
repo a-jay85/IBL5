@@ -23,10 +23,28 @@ class ChampionAwardServiceTest extends TestCase
         self::assertSame('The 2008 Finals (round 4) are not complete.', $result['message']);
     }
 
+    public function testRefusesWhenIblHistHoldsOnlyMidSeasonRows(): void
+    {
+        $repository = $this->createMock(OffseasonRepository::class);
+        $repository->method('findFinalsWinner')->willReturn(19);
+        $repository->method('countHistRows')->willReturn(14);
+        $repository->expects($this->once())->method('hasCompletedIblHistRefresh')->with(2008)->willReturn(false);
+        $repository->expects($this->never())->method('insertChampionAwards');
+
+        $result = (new ChampionAwardService($repository))->run(2008);
+
+        self::assertFalse($result['success']);
+        self::assertSame(
+            'The 2008 end-of-season ibl_hist refresh has not run. Run the sim updater first.',
+            $result['message']
+        );
+    }
+
     public function testRefusesWhenIblHistHasNoChampionRows(): void
     {
         $repository = $this->createMock(OffseasonRepository::class);
         $repository->method('findFinalsWinner')->willReturn(19);
+        $repository->method('hasCompletedIblHistRefresh')->willReturn(true);
         $repository->expects($this->once())->method('countHistRows')->with(2008, 19)->willReturn(0);
         $repository->expects($this->never())->method('insertChampionAwards');
 
@@ -44,6 +62,7 @@ class ChampionAwardServiceTest extends TestCase
         $longName = 'Bartholomew Maximilian Featherstonehaugh';
         $repository = $this->createMock(OffseasonRepository::class);
         $repository->method('findFinalsWinner')->willReturn(19);
+        $repository->method('hasCompletedIblHistRefresh')->willReturn(true);
         $repository->method('countHistRows')->willReturn(14);
         $repository->expects($this->once())
             ->method('insertChampionAwards')

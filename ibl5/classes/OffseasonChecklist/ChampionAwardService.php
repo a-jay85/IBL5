@@ -25,6 +25,14 @@ final class ChampionAwardService
             return ['success' => false, 'message' => "The {$year} Finals (round 4) are not complete."];
         }
 
+        // ibl_hist fills on every sim, so rows alone can hold a mid-season roster.
+        if (!$this->repository->hasCompletedIblHistRefresh($year)) {
+            return [
+                'success' => false,
+                'message' => "The {$year} end-of-season ibl_hist refresh has not run. Run the sim updater first.",
+            ];
+        }
+
         if ($this->repository->countHistRows($year, $winner) === 0) {
             return [
                 'success' => false,

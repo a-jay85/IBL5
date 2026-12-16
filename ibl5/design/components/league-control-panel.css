@@ -81,6 +81,13 @@
     font-weight: var(--font-weight-semibold);
   }
 
+  /* Phones: the label takes its own line, so status and action start at the same edge on every row. */
+  @media (max-width: 767px) {
+    .lcp-step-label {
+      flex-basis: 100%;
+    }
+  }
+
   .lcp-step-status {
     font-size: var(--text-sm);
     color: var(--gray-600);

@@ -37,6 +37,7 @@ class OffseasonChecklistServiceTest extends TestCase
 
         $succeeding = $this->createMock(OffseasonRepository::class);
         $succeeding->method('findFinalsWinner')->willReturn(7);
+        $succeeding->method('hasCompletedIblHistRefresh')->willReturn(true);
         $succeeding->method('countHistRows')->willReturn(3);
         $succeeding->method('insertChampionAwards')->willReturn(['inserted' => 3, 'skipped' => []]);
         $succeeding->expects($this->once())

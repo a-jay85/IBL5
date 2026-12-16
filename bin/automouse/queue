@@ -98,8 +98,8 @@ normalize_queue "$QUEUE_DIR"
 # entry. rm -f is a no-op when nothing is there.
 evict_dispositions() {
     local name=$1
-    rm -f "$SKIPPED_DIR/$name" "$SKIPPED_DIR/${name}.attempts" "$SKIPPED_DIR/${name}.staleness" "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" "$SKIPPED_DIR/${name}.force-override" \
-          "$DONE_DIR/$name" "$DONE_DIR/${name}.attempts" "$DONE_DIR/${name}.staleness" "$DONE_DIR/${name}.failure" "$DONE_DIR/${name}.cap-refunds" "$DONE_DIR/${name}.force-override"
+    rm -f "$SKIPPED_DIR/$name" "$SKIPPED_DIR/${name}.attempts" "$SKIPPED_DIR/${name}.staleness" "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" "$SKIPPED_DIR/${name}.prefire-refunds" "$SKIPPED_DIR/${name}.force-override" \
+          "$DONE_DIR/$name" "$DONE_DIR/${name}.attempts" "$DONE_DIR/${name}.staleness" "$DONE_DIR/${name}.failure" "$DONE_DIR/${name}.cap-refunds" "$DONE_DIR/${name}.prefire-refunds" "$DONE_DIR/${name}.force-override"
     local iced
     if iced=$(queue_entry_for_slug "$ICEBOX_DIR" "$name"); then
         rm -f "$ICEBOX_DIR/$iced"
@@ -253,7 +253,7 @@ swap_entry() {
         new_dest="$QUEUE_DIR/${old_prefix}-${new_name}"
         # After a full-queue add the new entry already sits on the old prefix.
         [ "$QUEUE_DIR/$new_entry" = "$new_dest" ] || mv "$QUEUE_DIR/$new_entry" "$new_dest"
-        rm -f "$QUEUE_DIR/$old_entry" "$QUEUE_DIR/${old_name}.force-override" "$QUEUE_DIR/${old_name}.cap-refunds" "$QUEUE_DIR/${old_name}.depends-hold"
+        rm -f "$QUEUE_DIR/$old_entry" "$QUEUE_DIR/${old_name}.force-override" "$QUEUE_DIR/${old_name}.cap-refunds" "$QUEUE_DIR/${old_name}.prefire-refunds" "$QUEUE_DIR/${old_name}.depends-hold"
         echo "Swapped: $new_name takes slot $old_prefix from $old_name (original plan in $PLANS_DIR is untouched)"
         rc=0
     fi
@@ -529,7 +529,7 @@ if [ "$1" = "remove" ] || [ "$1" = "rm" ]; then
         show_queue >&2
         exit 1
     fi
-    rm -f "$QUEUE_DIR/$ENTRY" "$QUEUE_DIR/${TARGET}.attempts" "$QUEUE_DIR/${TARGET}.failure" "$QUEUE_DIR/${TARGET}.cap-refunds" "$QUEUE_DIR/${TARGET}.force-override"
+    rm -f "$QUEUE_DIR/$ENTRY" "$QUEUE_DIR/${TARGET}.attempts" "$QUEUE_DIR/${TARGET}.failure" "$QUEUE_DIR/${TARGET}.cap-refunds" "$QUEUE_DIR/${TARGET}.prefire-refunds" "$QUEUE_DIR/${TARGET}.force-override"
     queue_unlock "$QUEUE_DIR"
     echo "Removed from queue: $TARGET (original plan in $PLANS_DIR is untouched)"
     echo ""
@@ -556,7 +556,7 @@ if [ "$1" = "requeue" ]; then
         fi
         # Re-link to the same target as the LAST entry, then drop the skipped/ link.
         append_entry "$(readlink "$f")" "$name"
-        rm -f "$QUEUE_DIR/${name}.attempts" "$QUEUE_DIR/${name}.failure" "$QUEUE_DIR/${name}.cap-refunds" "$QUEUE_DIR/${name}.force-override"
+        rm -f "$QUEUE_DIR/${name}.attempts" "$QUEUE_DIR/${name}.failure" "$QUEUE_DIR/${name}.cap-refunds" "$QUEUE_DIR/${name}.prefire-refunds" "$QUEUE_DIR/${name}.force-override"
         evict_dispositions "$name"
         count=$((count + 1))
         echo "  requeued: $name"

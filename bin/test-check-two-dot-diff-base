@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-two-dot-diff-base. Every fixture is an inline heredoc
+# body with a quoted delimiter, so ${{ }} and $(...) stay literal. The gate
+# skips files named test-*, so it never scans this harness.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-two-dot-diff-base"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkfile() { mkdir -p "$(dirname "$T/$1/$2")"; cat > "$T/$1/$2"; }
+wf() { mkfile "$1" .github/workflows/w.yml; }
+bf() { { printf '#!/usr/bin/env bash\n'; cat; } | mkfile "$1" "${2:-bin/s.sh}"; }
+run() { local n="$1"; shift; OUT="$("$GATE" --root="$T/$n" "$@" </dev/null 2>&1)"; RC=$?; }
+nfind() { NF_COUNT="$(grep -cE ': (workflow-event-base-sha|bin-unnarrowed-origin-diff): ' <<< "$OUT")"; }
+
+pass=0; fail=0
+ok() { pass=$((pass + 1)); }
+bad() { fail=$((fail + 1)); printf 'FAIL: %s\n' "$1"; }
+want() { # <label> <token>: OUT holds the token
+    if grep -qF -- "$2" <<< "$OUT"; then ok; else bad "$1: output lacks '$2' (got: $OUT)"; fi
+}
+refute() { # <label> <token>: OUT lacks the token
+    if grep -qF -- "$2" <<< "$OUT"; then bad "$1: output holds '$2' (got: $OUT)"; else ok; fi
+}
+want_rc() { # <label> <rc>
+    if [ "$RC" -eq "$2" ]; then ok; else bad "$1: want exit $2, got $RC (out: $OUT)"; fi
+}
+want_count() { # <label> <n>: findings printed
+    nfind
+    if [ "$NF_COUNT" -eq "$2" ]; then ok; else bad "$1: want $2 finding(s), got $NF_COUNT (out: $OUT)"; fi
+}
+flag() { # <label> <n> <prefix>
+    want_rc "$1" 1
+    want_count "$1" "$2"
+    [ -z "${3:-}" ] || want "$1 line" "$3"
+}
+accept() { # <label>
+    want_rc "$1" 0
+    want "$1 ok" "OK ("
+    want_count "$1" 0
+}
+
+# 1 occ_4482: #4482 thread 4780712068. Cases 1-8 go red if the gate's awk token
+# becomes base.shaX (matrix row 2).
+wf t1 <<'FIX'
+        run: bin/check-doc-counts --since=${{ github.event.pull_request.base.sha }}
+FIX
+run t1
+flag "1 occ_4482" 1 "w.yml:1: workflow-event-base-sha"
+# 31 hint_text: reuse case 1 output
+want "31 hint_text" "HEAD^1"
+refute "31 hint_text only workflow rule" "bin-unnarrowed-origin-diff:"
+
+# 2 occ_4249: #4249 thread 4705469809, workflow hunk only
+wf t2 <<'FIX'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bash "$RUNNER_TEMP/prg" --ibl5 "$BASE_SHA" HEAD
+FIX
+run t2
+flag "2 occ_4249" 1 "w.yml:2: workflow-event-base-sha"
+
+# 3 three_dot_event_base
+wf t3 <<'FIX'
+      VRCTX_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          git diff --name-only "$VRCTX_BASE_SHA"...HEAD
+FIX
+run t3
+flag "3 three_dot_event_base" 1 "w.yml:1: workflow-event-base-sha"
+
+# 3b three_dot_same_line: the token and the three-dot sit on one line, so a
+# workflow branch that exempts lines holding ... goes red here (matrix row 3)
+wf t3b <<'FIX'
+          git diff --name-only ${{ github.event.pull_request.base.sha }}...HEAD
+FIX
+run t3b
+flag "3b three_dot_same_line" 1 "w.yml:1: workflow-event-base-sha"
+
+# 4 merge_base_event_base
+wf t4 <<'FIX'
+          B="$(git merge-base ${{ github.event.pull_request.base.sha }} HEAD)"
+FIX
+run t4
+flag "4 merge_base_event_base" 1 "w.yml:1: workflow-event-base-sha"
+
+# 5 push_fallback
+wf t5 <<'FIX'
+        DRIFT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+FIX
+run t5
+flag "5 push_fallback" 1 "w.yml:1: workflow-event-base-sha"
+
+# 6 step_output
+wf t6 <<'FIX'
+            echo "sha=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+FIX
+run t6
+flag "6 step_output" 1 "w.yml:1: workflow-event-base-sha"
+
+# 7 composite_action
+mkfile t7 .github/actions/x/action.yml <<'FIX'
+        run: bin/check-doc-counts --since=${{ github.event.pull_request.base.sha }}
+FIX
+run t7
+flag "7 composite_action" 1 "action.yml:1: workflow-event-base-sha"
+
+# 8 yaml_ext
+mkfile t8 .github/workflows/w.yaml <<'FIX'
+        run: bin/check-doc-counts --since=${{ github.event.pull_request.base.sha }}
+FIX
+run t8
+flag "8 yaml_ext" 1 "w.yaml:1: workflow-event-base-sha"
+
+# 9 head_1
+wf t9 <<'FIX'
+        run: bin/check-docs --since="$(git rev-parse HEAD^1)"
+FIX
+run t9
+accept "9 head_1"
+
+# 10 comment_mention
+wf t10 <<'FIX'
+      # the stored github.event.pull_request.base.sha can be older
+FIX
+run t10
+accept "10 comment_mention"
+
+# 11 marker_same_line
+wf t11 <<'FIX'
+          git worktree add "$B" "${{ github.event.pull_request.base.sha }}"  # two-dot-ok: snapshot checkout, not a diff
+FIX
+run t11
+accept "11 marker_same_line"
+
+# 12 marker_prev_line
+wf t12 <<'FIX'
+          # two-dot-ok: snapshot checkout, not a diff
+          git worktree add "$B" "${{ github.event.pull_request.base.sha }}"
+FIX
+run t12
+accept "12 marker_prev_line"
+
+# 13 head_sha_near_miss
+wf t13 <<'FIX'
+          H: ${{ github.event.pull_request.head.sha }}
+FIX
+run t13
+accept "13 head_sha_near_miss"
+
+# 14 marker_empty_reason
+wf t14 <<'FIX'
+          git worktree add "$B" "${{ github.event.pull_request.base.sha }}"  # two-dot-ok:
+FIX
+run t14
+flag "14 marker_empty_reason" 1 "w.yml:1: workflow-event-base-sha"
+
+# 15 marker_short_reason
+wf t15 <<'FIX'
+          git worktree add "$B" "${{ github.event.pull_request.base.sha }}"  # two-dot-ok: ok
+FIX
+run t15
+flag "15 marker_short_reason" 1 "w.yml:1: workflow-event-base-sha"
+
+# 16 marker_two_lines_up
+wf t16 <<'FIX'
+          # two-dot-ok: snapshot checkout, not a diff
+          echo hi
+          git worktree add "$B" "${{ github.event.pull_request.base.sha }}"
+FIX
+run t16
+flag "16 marker_two_lines_up" 1 "w.yml:3: workflow-event-base-sha"
+
+# 17 bin_two_arg
+bf t17 <<'FIX'
+changed="$(git diff --name-only "origin/$_BASE_BRANCH" -- .claude/rules/)"
+FIX
+run t17
+flag "17 bin_two_arg" 1 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 18 bin_two_dot
+bf t18 <<'FIX'
+git diff --stat origin/master..HEAD
+FIX
+run t18
+flag "18 bin_two_dot" 1 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 19 bin_cached
+bf t19 <<'FIX'
+git diff --cached origin/master
+FIX
+run t19
+flag "19 bin_cached" 1 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 20 bin_three_dot
+bf t20 <<'FIX'
+git diff origin/master...HEAD
+git diff "origin/$DG_BASE...HEAD"
+FIX
+run t20
+accept "20 bin_three_dot"
+
+# 21 bin_merge_base
+bf t21 <<'FIX'
+git diff --cached "$(git merge-base origin/master HEAD)"
+FIX
+run t21
+accept "21 bin_merge_base"
+
+# 22 bin_log_two_dot: git log A..B is set-correct. This case goes red if the
+# command regex widens to (diff|log) (matrix row 24).
+bf t22 <<'FIX'
+git log --oneline origin/master..HEAD
+FIX
+run t22
+accept "22 bin_log_two_dot"
+
+# 23 bin_comment
+bf t23 <<'FIX'
+# git diff origin/master is wrong here
+FIX
+run t23
+accept "23 bin_comment"
+
+# 24 excluded_paths
+bf t24 bin/test-foo <<'FIX'
+git diff origin/master
+FIX
+bf t24 bin/fixtures/f.sh <<'FIX'
+git diff origin/master
+FIX
+run t24
+accept "24 excluded_paths"
+
+# 25 scope_split: each rule applies only to its own tree
+wf t25 <<'FIX'
+          git diff origin/master
+FIX
+bf t25 <<'FIX'
+x="${{ github.event.pull_request.base.sha }}"
+FIX
+run t25
+accept "25 scope_split"
+
+# 26 empty_root
+mkdir -p "$T/t26"
+run t26
+want_rc "26 empty_root" 0
+want "26 empty_root" "OK (0 files scanned)"
+
+# 27 root_space_form
+OUT="$("$GATE" --root "$T/t26" </dev/null 2>&1)"; RC=$?
+want_rc "27 root_space_form" 2
+want "27 root_space_form" "--root=DIR"
+
+# 28 unknown_flag
+run t26 --bogus
+want_rc "28 unknown_flag" 2
+want "28 unknown_flag" "unknown argument"
+
+# 29 root_bad
+OUT="$("$GATE" --root= </dev/null 2>&1)"; RC=$?
+want_rc "29 root_bad empty" 2
+want "29 root_bad empty names form" "--root=DIR"
+OUT="$("$GATE" --root=/nonexistent-2269 </dev/null 2>&1)"; RC=$?
+want_rc "29 root_bad missing dir" 2
+want "29 root_bad missing dir names form" "--root=DIR"
+
+# 30 multi_hit
+wf t30 <<'FIX'
+        run: bin/check-doc-counts --since=${{ github.event.pull_request.base.sha }}
+            echo "sha=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+FIX
+bf t30 <<'FIX'
+git diff --cached origin/master
+FIX
+run t30
+want_rc "30 multi_hit" 1
+want_count "30 multi_hit" 3
+want "30 multi_hit summary" "3 hit(s)"
+
+# 32 bin_git_dash_c
+bf t32 <<'FIX'
+[ -n "$(git -C "$REV_WT" diff --name-only origin/master HEAD)" ]
+FIX
+run t32
+flag "32 bin_git_dash_c" 1 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+# 33 bin_message_string: the lint reads strings too; such a line takes the marker
+bf t33 <<'FIX'
+MSG="git diff origin/master...HEAD failed (no origin/master ref)"
+FIX
+run t33
+flag "33 bin_message_string" 1 "bin/s.sh:2: bin-unnarrowed-origin-diff"
+
+printf 'test-check-two-dot-diff-base: %d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

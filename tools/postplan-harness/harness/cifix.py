@@ -17,7 +17,15 @@ PLAN_READONLY_NOTE = (
     "rewrite one. If Plan checks fails because a plan-checks row is stale (a renamed "
     "test, a moved file), do not touch the plan or the PR body's plan-checks block. "
     "Name the stale row and what changed in your final message. The harness restores "
-    "any plan edit and holds the PR for a human.")
+    "any plan edit and holds the PR for a human. One exception: when a REANCHOR "
+    "section follows, you may edit only the match: and replace: lines of the rows it "
+    "lists.")
+REANCHOR_TEXT = (
+    "REANCHOR: these plan mutation rows are NOT-APPLIED against the code as written. In "
+    "the plan file, edit only their match: and replace: lines so each match occurs "
+    "exactly once in its file and the replace makes the same change as before. Touch no "
+    "other line. The harness re-runs each edited row and restores the plan if its check "
+    "does not fail under the mutation.")
 CI_FIX_COMMIT_MSG = "fix: address Phase 7 CI failures (attempt {n})"
 SIGNOFF_CHECKS = frozenset({"human-signoff"})
 # Jobs whose only failure mode is "an upstream job failed" (tests.yml `gate`:
@@ -237,8 +245,10 @@ def ci_fix_denied_edits(paths: list[str]) -> list[str]:
 def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str, str],
                   diff_path: str, prior: list[str], *, dep_advisory: bool = False,
                   proposal_path: str = "", rules_carveout: tuple[str, ...] = (),
-                  full_log_paths: dict[str, str] | None = None) -> str:
-    """Build the Opus prompt for a CI fix attempt."""
+                  full_log_paths: dict[str, str] | None = None,
+                  reanchor_rows: str = "") -> str:
+    """Build the Opus prompt for a CI fix attempt. `reanchor_rows` is the harness's
+    `plan-exec-mutations match` report for the plan's NOT-APPLIED rows (backlog#2441)."""
     lines = [
         f"Fix the failing CI checks for PR #{pr_number}.",
         "",
@@ -285,6 +295,9 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
             "",
             f'If a PR-body check (Meta checks) fails, do NOT run gh pr edit (it is denied). Write the complete proposed PR body to {proposal_path}. The harness reviews it and applies it. Never add or change a no-adr marker, post-merge-recipe-ok, or anything under "## Manual Testing"; such a proposal is refused and left for a human.',
         ]
+
+    if reanchor_rows:
+        lines += ["", REANCHOR_TEXT, *reanchor_rows.splitlines()]
 
     if prior:
         lines.append("")

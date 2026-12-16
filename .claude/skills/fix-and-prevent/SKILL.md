@@ -1,7 +1,7 @@
 ---
 name: fix-and-prevent
 description: "Fix a reported bug/breakage AND land the prevention for its whole defect class in one pass — use whenever the user says something is broken, wrong, failing, or asks to fix a bug; the fix alone is never the finished unit of work."
-last_verified: 2026-12-06
+last_verified: 2026-12-13
 ---
 
 # /fix-and-prevent — Fix it, then make it not happen again
@@ -110,7 +110,7 @@ Only when **both** phases verified clean.
   ```bash
   bin/post-plan-now --auto
   ```
-- **Commit/PR title type** — classify by what the diff **is**, never by the desired merge outcome (`.claude/rules/commit-conventions.md`): the prevention backlog item is `chore:`; the fix is usually `fix:`. If the fix restores or adds something a league GM would notice as new, it's `feat:` — which trips the human-signoff hold. That is the gate working; do not retitle to route around it.
+- **Commit/PR title type.** Classify by what the diff **is** (`.claude/rules/commit-conventions.md`). The merge outcome you want plays no part. The prevention backlog item is `chore:` and the fix is usually `fix:`. If the fix restores or adds something a league GM would notice as new, it's `feat:`. The human-signoff hold keys on the diff, so the title never moves it.
 
 **If verification did NOT pass** (failing tests, unresolved blocker, you stopped to ask the user something): do **not** fire post-plan. Leave the worktree dirty and hand off in prose.
 

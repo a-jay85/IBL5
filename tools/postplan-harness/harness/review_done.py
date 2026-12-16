@@ -103,6 +103,26 @@ def diff_fingerprint(repo: str, base_ref: str, head_sha: str, *, root: str) -> s
     return out if r.returncode == 0 and _TREE_RE.match(out) else None
 
 
+UNANCHORED_HELD_RE = re.compile(
+    r"Auto-merge held: [1-9]\d* important /pr-review finding\(s\) not on a diff line")
+
+
+def unanchored_reason(n: int) -> str:
+    """The hold reason for `n` important findings no diff line carries. The settle path
+    matches held sticky lines with UNANCHORED_HELD_RE, so change the two together."""
+    return f"{n} important /pr-review finding(s) not on a diff line"
+
+
+def deciding_marker(current_tree: str | None, markers: list[dict],
+                    current_fp: str | None = None) -> dict | None:
+    """The newest marker matching the current tree or PR diff fingerprint, or None."""
+    if not isinstance(current_fp, str) or not _TREE_RE.fullmatch(current_fp):
+        current_fp = None
+    mine = [m for m in markers
+            if m.get("tree") == current_tree or (current_fp and m.get("fp") == current_fp)]
+    return mine[-1] if mine else None
+
+
 def marker_verdict(current_tree: str | None, markers: list[dict],
                    current_fp: str | None = None) -> dict:
     """{"state": "pass"|"wait"|"hold", "why": str} for the current tree or PR diff.
@@ -112,15 +132,14 @@ def marker_verdict(current_tree: str | None, markers: list[dict],
         return {"state": "hold", "why": "current tree unreadable"}
     if not isinstance(current_fp, str) or not _TREE_RE.fullmatch(current_fp):
         current_fp = None
-    mine = [m for m in markers if m.get("tree") == current_tree or (current_fp and m.get("fp") == current_fp)]
-    if not mine:
+    m = deciding_marker(current_tree, markers, current_fp)
+    if m is None:
         return {"state": "wait",
                 "why": f"no /pr-review done marker for tree {current_tree[:12]}"}
-    m = mine[-1]
     if m["unanchored"] > 0 or m["degraded"]:
         parts = []
         if m["unanchored"] > 0:
-            parts.append(f"{m['unanchored']} important /pr-review finding(s) not on a diff line")
+            parts.append(unanchored_reason(m["unanchored"]))
         if m["degraded"]:
             parts.append("/pr-review degraded")
         return {"state": "hold", "why": "; ".join(parts)}

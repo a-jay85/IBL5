@@ -555,11 +555,15 @@ fi
 notify "skip-fixer $slug: a fix passed every gate and ships as a PR that merges on green CI. PR: https://github.com/a-jay85/IBL5/pulls?q=is%3Apr+head%3A$slug Diff: $RUN_DIR/fix.diff $(head -c 1200 "$RUN_DIR/fix.diff")"
 export POSTPLAN_FIRED_BY=skip-fixer
 : > "$RUN_DIR/ship-started"
-if (cd "$WT" && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --plan "$LIVE"); then
+# stderr goes to a file so exit 10 can be split by cause below. A file, because a pipe to tee
+# would stay open as long as any background child of post-plan-now holds it.
+rc=0
+(cd "$WT" && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --plan "$LIVE") 2> "$RUN_DIR/ship.stderr" || rc=$?
+cat "$RUN_DIR/ship.stderr" >&2 || true
+if [ "$rc" = 0 ]; then
     outcome shipped
     echo "skip-fixer $slug: shipped"
 else
-    rc=$?
     # No new post-plan run exists, so no Phase 5 will stop the stack. Exit 75 replays
     # post-plan-now later and exit 6 means another run is using the stack now.
     case "$rc" in 6|75) ;; *) "$MAIN/bin/wt-stack" stop "$(basename "$WT")" || true ;; esac
@@ -567,6 +571,12 @@ else
         # The usage gate saved this run; the coordinator replays it after the reset.
         outcome paused
         echo "skip-fixer $slug: post-plan-now paused by the usage gate; it resumes on its own"
+    elif [ "$rc" = 10 ] && grep -q '^post-plan-now: PREFIRE-COULD-NOT-RUN' "$RUN_DIR/ship.stderr"; then
+        # Exit 10 with the marker: a check itself could not run, so Docker and the DB are not the cause.
+        # Starting the stack changes nothing, and the try counts as a failed one.
+        why=$(grep -m1 '^prefire-verify: FAIL ' "$RUN_DIR/ship.stderr" | cut -c1-300) || why=""
+        post "skip-fixer $slug: verified but not shipped. A pre-fire check could not run (post-plan-now exit 10, PREFIRE-COULD-NOT-RUN): ${why:-see $RUN_DIR/ship.stderr}. Owner step: fix that check's command, file mode, PATH or timeout, then cd $WT && POSTPLAN_FIRED_BY=skip-fixer bin/post-plan-now --auto --plan $LIVE"
+        outcome failed
     elif [ "$rc" = 10 ]; then
         post "skip-fixer $slug: verified, ship blocked by the environment (post-plan-now exit 10: Docker or the DB is down). Owner step: cd $WT && bin/wt-stack start $(basename "$WT") && POSTPLAN_FIRED_BY=skip-fixer bin/post-plan-now --auto --plan $LIVE"
         outcome c

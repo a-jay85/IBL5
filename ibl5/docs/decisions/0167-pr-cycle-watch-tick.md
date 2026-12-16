@@ -1,6 +1,6 @@
 ---
 description: Scheduled pr-cycle watcher tick, its retry and in-flight guards, the post-plan race fix in both directions, and the gate-timeout rerun.
-last_verified: 2026-12-03
+last_verified: 2026-12-15
 ---
 
 # ADR-0167: Schedule bin/pr-cycle on a launchd tick
@@ -96,6 +96,16 @@ A capped DIRTY PR with a conflict hold skips only the attempted-key check, and o
 
 Non-conflict holds keep the until-the-diff-changes rule. That covers red CI, failed and held rescues, holdrepeat declines, and strikes. The post-plan harness needs no change: holdrepeat and the held-unfixable marker record only evaluated ship conditions, and a rebase conflict exits before conditions are evaluated.
 
+### Update 2026-12-14: a stale skip gives its daily retry back
+
+The fleet runner reads a DIRTY PR again right before the rescue. When the head moved or the PR is no longer DIRTY, it skips the run with outcome `stale`. The 2026-10-19 rule had already counted that launch in `retries/<pr>`, so a skip that ran nothing used up one of the PR's 2 launches for the day.
+
+The tick still counts every DIRTY launch when it launches. It now takes one off the count when the launch settles as `fired stale`. A run that crashes, leaves no row for the PR, or leaves no result file stays counted, so a broken rescue still stops at the cap.
+
+The fleet can also skip a PR before its runner starts, for example when the PR has no worktree. It writes no log then, so the log on disk is from an earlier run. `bin/pr-cycle` no longer reads that log for a skipped PR. It writes `not-fired - fleet-skip: <reason>`, which takes a strike and gives no retry back. A skip for the usage gate stays `fired paused` and takes no strike. A `stale` log older than the fleet launch means the run died before it wrote a new one. That row reads `not-fired - old-log`, with the same strike and no retry back.
+
+A 5th pending column holds `DIRTY` for a counted launch. `bin/pr-cycle` also re-checks PRs it finds DIRTY itself, so a PR the tick launched as red can settle as stale. That launch was never counted, and the missing column tells the tick to leave the count alone. A pending file written before this change has no 5th column and gives nothing back.
+
 ## Addendum 2026-10-21: gate-timeout reruns
 
 The `All checks green` gate (`.github/workflows/all-checks-green.yml` (example)) fails closed when an anchor check has not reported within its 2400 s wait. On 2026-10-21 runner queueing pushed anchors past that deadline on PRs 3404, 3403, 3399, 3390, 3335, 3353 and 3004. Each gate went red, and its anchors finished green later. The tick read each one as a red PR and launched a Claude rescue, which cannot fix a timeout. A manual `gh run rerun <id> --failed` cleared each one.
@@ -150,3 +160,38 @@ The tick tells a rescue's own push from anyone else's push. After a rescue settl
 A `not-fired - halt` result means the pr-cycle run stopped before Stage 1 fired, so no PR got a rescue. Such a row used to take a strike on every PR in the run. It now takes none. The tick writes the run-level `halt-backoff` file instead and launches nothing for 2 hours (`PCW_HALT_BACKOFF_S`). One DM goes out when a backoff starts. When the backoff ends, the next qualifying tick launches one run. If that run halts too, the tick re-arms the file with no new DM. A fired rescue clears the file. `not-fired - not-selected` and every other result keep their strike.
 
 When the tick's usage read fails, it still falls back to `zone=normal`, and it now logs why first: the `usage_fetch` exit code, an empty body, or a stale cache that `usage_blind_trust` refused. `PR_CYCLE_TICK_USAGE_FETCH_CMD` replaces `usage_fetch` for tests.
+
+## Addendum 2026-12-14: thread rescue for armed, green PRs
+
+An armed PR with green checks and open review threads could sit unmerged. GitHub waits for every conversation to be resolved, and the tick skipped the PR as green.
+
+- The tick now qualifies such a PR with the kind `threads`. It shares the rescue chain cap with the red-CI kind.
+- `bin/pr-cycle` passes `--thread-rescue-prs=` to the fleet, and the fleet passes `--thread-rescue` to the harness.
+- The harness runs Phase 4.5 thread ingestion alone. It does not rebase up front, but a push denied for a stale base rebases onto master and pushes again.
+- It leaves a declined important finding open for the owner.
+- It disarms auto-merge before any push.
+- A PR gets one attempt per patch-id, whether or not the rescue pushed.
+- After a push, the outcome bot and the slim review seat run again, then `/pr-review`.
+- Only the `/pr-review` tail can arm the PR again, under ADR-0328 and ADR-0332.
+- A failed thread query on an armed PR sends one DM per head.
+- `PR_CYCLE_THREAD_RESCUE=0` turns the rescue off.
+
+## Addendum 2026-12-14: a pre-fire check that could not run takes the one rescue
+
+`bin/post-plan-now` now also exits 10 when a pre-fire check could not run, such as a matrix row whose command is missing. It prints a `PREFIRE-COULD-NOT-RUN` line for that case. The fleet reports it as `prefire-could-not-run:<check>`, and the tick records it in `attempts/`, so the PR waits until its diff changes. A relaunch on the same diff would hit the same broken command. `prefire-env:*` now means only that Docker, the DB or a prerequisite was down, and it stays a strike.
+
+## Addendum 2026-12-14: no outcome bot in the thread rescue
+
+ADR-0351 retires the outcome bot. After a pushed fix, the thread rescue runs the slim review seat and then starts `/pr-review`.
+
+## Addendum 2026-12-15: the tick arms ready PRs
+
+The tick used to skip a green PR and leave arming to Stage 2 of a launched `bin/pr-cycle` run. A green PR that was ready to arm waited until some other PR got stuck. The tick now arms it.
+
+- It collects green, unarmed, non-draft PRs that carry no `needs-a-human` label, are not stacked on an open PR and have no rescue pending.
+- It does this only on a tick that launches no run, because a launch arms through its own Stage 2. A halt backoff counts as no launch.
+- It reads the `bin/pr-triage` report, keeps the collected PRs whose row is ARMABLE, and arms them with one `bin/pr-triage --arm --only <csv>`. `--only` narrows the arm and nothing else, so every row and bucket stays the same.
+- It never undoes a deliberate disarm. When a PR's newest auto-merge timeline event is a disable, the tick leaves it unarmed and lists it in the stuck DM, once per head.
+- A failed report, timeline read or arm arms nothing for that PR and retries next tick. A failed arm also goes in the stuck DM, once per head.
+- `--dry-run` reads the report and timelines, prints the would-run line and arms nothing.
+- `PR_CYCLE_ARM_READY=0` turns the pass off. `PR_CYCLE_TICK_TRIAGE_CMD` replaces the triage command in tests.

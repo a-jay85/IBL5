@@ -16,9 +16,11 @@
 # still start one earlier: in the normal usage zone, the post-merge-run sweep runs a
 # pending agent-row row, which calls `claude -p`.
 #
-# Never merges and never arms: arming stays inside bin/pr-cycle Stage 2 via
-# bin/pr-triage --arm. Never polls; the (a3) merge-line pass can sleep through selector
-# retries. NOT set -e: one PR's failed fetch must not abort the tick.
+# Never merges. It arms only a PR that is green, unarmed, not stacked and has no rescue
+# pending, and only on a tick that launches no pr-cycle run (a launch arms through its own
+# Stage 2 via bin/pr-triage --arm). See "Arm ready PRs" below. Never polls; the (a3)
+# merge-line pass can sleep through selector retries. NOT set -e: one PR's failed fetch
+# must not abort the tick.
 #
 # Guards, cheapest first: stop file, then the merge-line pass, then the post-merge-run
 # sweep (bin/post-merge-run runs the auto:mac rows of merged PRs; agent-row rows spend
@@ -40,7 +42,8 @@
 # that reached post-plan counts as the one rescue. A holdrepeat decline is remembered per key.
 # A rescue that never reached post-plan is a strike, and two strikes per key stop the retries.
 # A pre-fire gate refusal (reason prefire-refused:<check>) is the exception: it counts as the
-# one rescue, because a rerun on the same diff fails the same tests again.
+# one rescue, because a rerun on the same diff fails the same tests again. A check that could
+# not run (reason prefire-could-not-run:<check>) counts the same way.
 #
 # Red-CI rescue chain cap: red-CI rescues count per chain in rescue-chain/<pr>, at most
 # PCW_RESCUE_CHAIN_CAP (2). The rescue's own pushes keep the chain. An outside push or a plan
@@ -58,16 +61,32 @@
 # SHA), counted in gate-reruns/<pr>, apart from strikes/. A gh read failure skips the PR
 # for this tick. --dry-run prints the would-rerun line and writes nothing.
 #
+# Arm ready PRs: a green, unarmed, non-draft PR that carries no needs-a-human label, is not
+# stacked on an open PR and has no rescue pending waits for nothing but the arm. On a tick
+# that launches no run (nothing qualifies, or the halt backoff holds), the tick reads the
+# read-only bin/pr-triage report, keeps the candidates whose row is ARMABLE, and arms them
+# with one `bin/pr-triage --arm --only <csv>`. It never undoes a deliberate disarm: a PR
+# whose newest auto-merge timeline event (auto_merge_enabled, auto_squash_enabled,
+# auto_rebase_enabled, auto_merge_disabled) is a disable stays unarmed and goes in the
+# stuck DM, once per head (ledger dm-ready/). A failed report or timeline read arms nothing
+# and retries next tick. A failed arm goes in the stuck DM, once per head.
+# PR_CYCLE_ARM_READY=0 turns the pass off. --dry-run reads, prints
+# `would run: ... --arm --only <csv>`, arms nothing and writes no state.
+#
 # Env seams (unset and empty both take the default):
 #   PR_CYCLE_STOP_FILE         default $HOME/.ibl5-pr-cycle.stop (same name bin/pr-cycle reads)
 #   PR_CYCLE_WATCH_STATE_DIR   default $HOME/.ibl5-pr-cycle-watch. Holds attempts/, dm-sent/,
 #                              pending/, results/, declined/, strikes/, dm-declined/,
-#                              dm-strikes/, dm-patchid/, dm-mergeline/, conflict-hold/,
-#                              retries/, gate-reruns/, rescue-chain/ and the halt-backoff file.
+#                              dm-strikes/, dm-patchid/, dm-mergeline/, dm-stuck/, dm-ready/,
+#                              conflict-hold/, retries/, gate-reruns/, rescue-chain/ and the
+#                              halt-backoff file.
 #   PR_CYCLE_TICK_PR_CYCLE_CMD default $ROOT/bin/pr-cycle
 #   PR_CYCLE_TICK_DM_CMD       default $ROOT/bin/discord-dm
 #   PR_CYCLE_TICK_MERGE_LINE_CMD
 #                              default $ROOT/bin/merge-line-watch
+#   PR_CYCLE_TICK_TRIAGE_CMD   default $ROOT/bin/pr-triage (the read-only report, then
+#                              `--arm --only <csv>`)
+#   PR_CYCLE_ARM_READY         0 turns the arm-ready pass off (default on)
 #   PR_CYCLE_PATCH_ID_CMD      default: the git computation in pcw_patch_id (fetch, diff
 #                              against the merge-base with origin/master, git patch-id)
 #   PR_CYCLE_MASTER_TIP_CMD    default: refs/remotes/origin/master via pcw_master_tip (no
@@ -112,6 +131,7 @@ fi
 STATE="$(pcw_state_dir)" || { echo "pr-cycle-tick: HOME is unset" >&2; exit 2; }
 PR_CYCLE_CMD="${PR_CYCLE_TICK_PR_CYCLE_CMD:-$ROOT/bin/pr-cycle}"
 MERGE_LINE_CMD="${PR_CYCLE_TICK_MERGE_LINE_CMD:-$ROOT/bin/merge-line-watch}"
+TRIAGE_CMD="${PR_CYCLE_TICK_TRIAGE_CMD:-$ROOT/bin/pr-triage}"
 # Fire source for the post-plan rerun report; post-plan-fleet and post-plan-now keep it.
 export POSTPLAN_FIRED_BY="${POSTPLAN_FIRED_BY:-pr-cycle-tick}"
 DM_CMD="$(dm_bin "$ROOT/bin" PR_CYCLE_TICK_DM_CMD)"
@@ -341,7 +361,7 @@ DECLINED_MSG='pr-cycle-watch: PR #%s on head %s was not rescued: post-plan holdr
 STRIKE_MSG='pr-cycle-watch: PR #%s on head %s: the rescue never reached post-plan %s times (last: %s %s %s). Skipping it until its diff changes.'
 PATCHID_MSG='pr-cycle-watch: PR #%s on head %s: could not compute its patch-id, so its retry cap is keyed on the head SHA for now and a rebase-only push will re-qualify it. See the tick log.'
 PROBE_MSG='pr-cycle-watch: PR #%s on head %s: the conflict probe could not run (%s), so the PR re-fires on every new master tip as before, up to the daily cap. See the tick log.'
-CHAIN_MSG='pr-cycle-watch: PR #%s on head %s: CI is still red after %s red-CI rescues on this chain. Pushes made by the rescues keep the chain, so the tick stops relaunching. A push from anyone else or a plan change starts a new chain.'
+CHAIN_MSG='pr-cycle-watch: PR #%s on head %s: %s after %s rescues on this chain (red-CI and thread rescues share the count). Pushes made by the rescues keep the chain, so the tick stops relaunching. A push from anyone else or a plan change starts a new chain.'
 HALT_MSG='pr-cycle-watch: the last pr-cycle run halted before it fired (PRs %s), so no PR took a strike. The tick launches nothing for %s min, then tries one run. Another halt re-arms the wait with no new DM. To retry sooner: rm %s'
 
 # strike <pr> <sha> <key> <status> <outcome> <reason>: one no-op rescue; DM once when the cap is hit.
@@ -415,9 +435,19 @@ conflict_refire() {
         *) probe_fallback "$pr" "$sha" "$pout"; return 0 ;;
     esac
 }
-# settle_row <pr> <sha> <key> <status> <outcome> <reason> [<tip>]: the outcome table, one PR.
+# settle_row <pr> <sha> <key> <status> <outcome> <reason> [<tip>] [<kind>]: the outcome table, one
+# PR. <kind> is DIRTY when this tick's launch counted toward the daily cap, threads for a thread
+# rescue, else empty.
 settle_row() {
-    local pr="$1" sha="$2" key="$3" status="$4" outcome="$5" reason="$6" tip="${7:-}" t7 msg pout prc np
+    local pr="$1" sha="$2" key="$3" status="$4" outcome="$5" reason="$6" tip="${7:-}" kind="${8:-}" t7 msg pout prc np
+    # A thread rescue keeps its own attempts, however it ends, so it never uses up the conflict
+    # or red-CI rescue and its own retry cap sees every run. A conflict outcome means the PR went
+    # DIRTY after launch and the conflict rescue ran, so that one counts as a conflict attempt.
+    local ledger="$STATE"
+    case "$kind:$outcome" in
+        threads:conflict*) ;;
+        threads:*) ledger="$STATE/thread" ;;
+    esac
     # conflict-hold/<pr>: only a settled rebase conflict may later re-try on a new master tip.
     # A paused rescue never ran, so it keeps any hold. Every other fired or holdrepeat
     # outcome is a determinate result and drops the hold back to the plain retry cap.
@@ -440,30 +470,35 @@ settle_row() {
                 log "PR $pr: conflict hold recorded (master ${t7:0:7})"
                 log "WARN PR $pr: conflict probe at hold time: $pout; a new master tip re-fires this PR as before"
             fi ;;
-        fired:paused) ;;
+        fired:paused|fired:stale) ;;
         fired:*|holdrepeat:*) pcw_clear_conflict_hold "$STATE" "$pr" ;;
     esac
     # Red-CI rescue chain: every fired rescue but a paused one counts, and may have pushed.
     case "$status:$outcome" in
-        fired:paused) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
+        fired:paused|fired:stale) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
         fired:*) pcw_chain_settle "$STATE" "$pr" "$sha" 1; RUN_FIRED=1 ;;
         *) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
     esac
     case "$status:$outcome" in
         fired:shipped|fired:held|fired:conflict|fired:timed-out|fired:conflict-fixed|fired:conflict-fix-gave-up)
-            pcw_record_attempt "$STATE" "$pr" "$key"
+            pcw_record_attempt "$ledger" "$pr" "$key"
             log "PR $pr: rescue ran ($outcome); attempt recorded (head ${sha:0:7})" ;;
         fired:failed)
             case "$reason" in
                 kind=*|terminal=*)
-                    pcw_record_attempt "$STATE" "$pr" "$key"
+                    pcw_record_attempt "$ledger" "$pr" "$key"
                     log "PR $pr: rescue ran and failed ($reason); attempt recorded (head ${sha:0:7})" ;;
                 # The pre-fire gate refused this tree (post-plan-now exit 9). A rerun on the
                 # same diff runs the same tests and fails the same way, so it takes the one
-                # rescue. A gate that could not run (prefire-env:*, exit 10) stays a strike.
+                # rescue. Docker or the DB being down (prefire-env:*, exit 10) stays a strike.
                 prefire-refused:*)
-                    pcw_record_attempt "$STATE" "$pr" "$key"
+                    pcw_record_attempt "$ledger" "$pr" "$key"
                     log "PR $pr: pre-fire gate refused the tree ($reason); attempt recorded, no relaunch until the diff changes (head ${sha:0:7})" ;;
+                # Exit 10 with PREFIRE-COULD-NOT-RUN: a check's own command, file mode or timeout
+                # is broken. The stack is up, so a relaunch on the same diff hits it again.
+                prefire-could-not-run:*)
+                    pcw_record_attempt "$ledger" "$pr" "$key"
+                    log "PR $pr: a pre-fire check could not run ($reason); attempt recorded, no relaunch until the diff changes (head ${sha:0:7})" ;;
                 *) strike "$pr" "$sha" "$key" "$status" "$outcome" "$reason" ;;
             esac ;;
         fired:declined|holdrepeat:*)
@@ -476,9 +511,24 @@ settle_row() {
                 pcw_kind_mark_dm "$STATE" declined "$pr" "$key"
             fi ;;
         fired:rebased)
-            log "PR $pr: rebase-only ran (merged master, still held for a human); no attempt recorded (head ${sha:0:7})" ;;
+            if [[ "$reason" == thread-rescue ]]; then
+                # Its own ledger: a thread rescue must not use up the conflict or red-CI rescue.
+                pcw_record_attempt "$STATE/thread" "$pr" "$key"
+                log "PR $pr: thread rescue ran; thread attempt recorded (head ${sha:0:7})"
+            elif [[ "$reason" == thread-rescue-retry ]]; then
+                log "PR $pr: thread rescue could not read the PR's threads; no attempt recorded, retrying next tick (head ${sha:0:7})"
+            else
+                log "PR $pr: rebase-only ran (merged master, still held for a human); no attempt recorded (head ${sha:0:7})"
+            fi ;;
         fired:paused)
             log "PR $pr: paused by usage gate, retry later" ;;
+        # The fleet runner re-read the PR right before the rescue and found its DIRTY snapshot
+        # stale (head moved, or no longer DIRTY). Nothing ran: no attempt, no strike, and a DIRTY
+        # launch gets its daily retry back. bin/pr-cycle re-checks its own DIRTY rows too, so a PR
+        # launched as red can land here; that launch was never counted.
+        fired:stale)
+            [[ "$kind" != DIRTY ]] || pcw_unbump_retry "$STATE" "$pr"
+            log "PR $pr: rescue skipped at launch, DIRTY snapshot stale ($reason); no attempt recorded (head ${sha:0:7})" ;;
         not-fired:-)
             if [[ "$reason" == halt ]]; then
                 HALTED+=("$pr")
@@ -511,7 +561,7 @@ halt_backoff_settle() {
 }
 
 reconcile_pending() {
-    local pf id rf started now hdr pr sha key tip row status outcome reason all_reason=""
+    local pf id rf started now hdr pr sha key tip kind row status outcome reason all_reason=""
     [[ -d "$STATE/pending" ]] || return 0
     if [[ "$DRY_RUN" -eq 1 ]]; then
         local n=0
@@ -541,7 +591,8 @@ reconcile_pending() {
             log "pending $id: no result yet"
             continue
         fi
-        while IFS=$'\t' read -r pr sha key tip; do
+        # \037, not a tab: read folds a run of tabs, and an empty tip would shift the kind into it.
+        while IFS=$'\037' read -r pr sha key tip kind; do
             [[ -n "$pr" && -n "$sha" ]] || continue
             # The key was captured at launch; a pending file from the pre-key tick has none.
             [[ -n "$key" ]] || key="$sha"
@@ -553,8 +604,8 @@ reconcile_pending() {
                 pcw_chain_settle "$STATE" "$pr" "$sha" 0; strike "$pr" "$sha" "$key" no-row - -; continue
             fi
             IFS=$'\t' read -r _ status outcome reason <<< "$row"
-            settle_row "$pr" "$sha" "$key" "$status" "$outcome" "${reason:--}" "$tip"
-        done < <(tail -n +2 "$pf")
+            settle_row "$pr" "$sha" "$key" "$status" "$outcome" "${reason:--}" "$tip" "$kind"
+        done < <(tail -n +2 "$pf" | tr '\t' '\037')
         rm -f "$pf" "$rf"
     done
 }
@@ -612,6 +663,18 @@ worktree_out_dir() {
     return 0
 }
 
+# green_open_threads PR: print the open review thread count and return 0 when the PR has
+# at least one open thread. Empty, the 100+ cap and a failed query return 1: the PR stays
+# a green skip, and the stuck loop below logs and DMs it.
+green_open_threads() {
+    local t
+    t="$(pr_open_review_threads "$1")"
+    case "$t" in
+        *open-threads-api-error*|*open-threads-cap*|"") return 1 ;;
+    esac
+    grep -c '^open-thread:' <<< "$t"
+}
+
 # Gate-timeout rescue. The "All checks green" gate fails closed when an anchor check has not
 # reported by its deadline. When that is the PR's only failure and every anchor it named has
 # since gone green on the same head, re-run the gate's failed job instead of launching a
@@ -662,7 +725,8 @@ gate_timeout_rescue() {   # <pr> <sha> <check-runs-json>
 QUALIFY=()      # "<pr>|<sha>|<key>|<tip>|<kind>"
 declare -A QUALIFY_WHY=()   # pr -> why it qualifies, logged per launched PR
 GREEN=()        # PRs skipped as checks green, logged as one summary line
-while IFS=$'\t' read -r pr branch sha mstate base human; do
+ARM_CAND=()     # "<pr>|<sha>": green, unarmed PRs the arm-ready pass may arm
+while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     [[ -n "$pr" ]] || continue
     # human-signoff is red, so a human still has to review this PR by hand. A rescue
     # would push a conflict merge or fix commits under that review.
@@ -688,16 +752,29 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
         fi
         # A green PR gets its skip note but no log line of its own: one summary line
         # after the loop names every green PR, so they do not bury the other lines.
-        if [[ "$verdict" == "green" ]]; then
-            GREEN+=("$pr"); note "$pr" "checks green"; continue
+        if [[ "$verdict" == "green" && "$armed" == "1" ]] && [[ "${PR_CYCLE_THREAD_RESCUE:-1}" != "0" ]] && n_threads="$(green_open_threads "$pr")"; then
+            # Thread rescue (ADR-0167 addendum 2026-12-14): armed and green, held only by open
+            # review threads. The stacked, retry, pending, no-op and chain caps below apply.
+            kind=threads
+            why="armed, green, $n_threads open review thread(s)"
+        elif [[ "$verdict" == "green" ]]; then
+            GREEN+=("$pr"); note "$pr" "checks green"
+            # Arm-ready candidate (see arm_ready_pass): the stacked and rescue-pending guards
+            # that a rescue path applies below also apply to an arm.
+            if [[ "$armed" != "1" ]] && ! pcw_stacked_on "$base" "$OPEN_HEADS" >/dev/null \
+                    && ! pcw_pending_has "$STATE" "$pr"; then
+                ARM_CAND+=("$pr|$sha")
+            fi
+            continue
+        else
+            if [[ "$verdict" != "red" ]]; then
+                skip "$pr" "checks $verdict"; continue
+            fi
+            if gate_timeout_rescue "$pr" "$sha" "$cr"; then continue; fi
+            kind=red
+            failed="$(ccg_dedupe '["human-signoff"]' <<< "$cr" 2>/dev/null | ccg_failed 2>/dev/null)" || failed=""
+            why="red (${failed:-failed checks unreadable})"
         fi
-        if [[ "$verdict" != "red" ]]; then
-            skip "$pr" "checks $verdict"; continue
-        fi
-        if gate_timeout_rescue "$pr" "$sha" "$cr"; then continue; fi
-        kind=red
-        failed="$(ccg_dedupe '["human-signoff"]' <<< "$cr" 2>/dev/null | ccg_failed 2>/dev/null)" || failed=""
-        why="red (${failed:-failed checks unreadable})"
     fi
     [[ "$kind" == DIRTY ]] && why="DIRTY (merge conflict with $base)"
     # Stacked (base is another open PR's head): its checks run against the parent
@@ -739,15 +816,20 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
             conflict_refire "$pr" "$sha" "$tip"; crd=$?
         fi
     fi
-    if [[ "$crd" -ne 0 ]] && pcw_attempted_head "$STATE" "$pr" "$key" "$sha"; then
+    # A thread rescue keeps its own retry ledger, so it and a conflict or red-CI rescue
+    # never use up each other's one attempt.
+    ledger="$STATE"
+    [[ "$kind" == threads ]] && ledger="$STATE/thread"
+    if [[ "$crd" -ne 0 ]] && pcw_attempted_head "$ledger" "$pr" "$key" "$sha"; then
         case "$crd" in
             2) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict, waiting for a new master tip)" ;;
             3) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict, daily cap of $PCW_CONFLICT_RETRY_DAILY_CAP launches reached)" ;;
             4) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict unchanged ($CONFLICT_NP paths))" ;;
             *) skip "$pr" "retry cap (head ${sha:0:7})" ;;
         esac
-        if pcw_dm_due "$STATE" "$pr" "$key" "$sha"; then
-            msg="pr-cycle-watch: PR #$pr is still $kind on head ${sha:0:7} after one rescue. Skipping it until its diff changes."
+        if pcw_dm_due "$ledger" "$pr" "$key" "$sha"; then
+            still="$kind"; [[ "$kind" == threads ]] && still="held by open review threads"
+            msg="pr-cycle-watch: PR #$pr is still $still on head ${sha:0:7} after one rescue. Skipping it until its diff changes."
             # Name why the rescue stopped, so the DM is actionable without opening a log.
             IFS=$'\t' read -r run_dir why <<< "$(pcw_last_block "$branch" "${out_dirs[@]}")" || true
             if [[ -n "${why:-}" ]]; then
@@ -764,7 +846,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
                 log "would DM: $DM_CMD $msg"
             else
                 dm_send "$msg" || true
-                pcw_mark_dm "$STATE" "$pr" "$key"
+                pcw_mark_dm "$ledger" "$pr" "$key"
             fi
         fi
         continue
@@ -788,15 +870,17 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
     # Red-CI rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
     # an outside push or a plan change starts a new one (pcw_chain_count). It runs after the
     # retry, pending and no-op caps, so a head those caps already hold keeps its own skip and DM.
-    if [[ "$kind" == red ]]; then
+    if [[ "$kind" == red || "$kind" == threads ]]; then
         chain_w="write"; [[ "$DRY_RUN" -eq 1 ]] && chain_w=""
+        chain_label="red-CI"; chain_state="CI is still red"
+        [[ "$kind" == threads ]] && { chain_label="thread"; chain_state="a review thread is still open"; }
         # dry-run-ok: pcw_chain_count writes only with its write arg, which chain_w drops under --dry-run
         chain_n="$(pcw_chain_count "$STATE" "$pr" "$sha" "$(pcw_plan_hash "$branch")" ${chain_w:+"$chain_w"})"
         if [[ "$chain_n" -ge "$PCW_RESCUE_CHAIN_CAP" ]]; then
-            skip "$pr" "red-CI rescue chain cap ($chain_n rescues; head ${sha:0:7})"
+            skip "$pr" "$chain_label rescue chain cap ($chain_n rescues; head ${sha:0:7})"
             if pcw_chain_dm_due "$STATE" "$pr"; then
                 # shellcheck disable=SC2059  # the message is a fixed printf template
-                msg="$(printf "$CHAIN_MSG" "$pr" "${sha:0:7}" "$chain_n")"
+                msg="$(printf "$CHAIN_MSG" "$pr" "${sha:0:7}" "$chain_state" "$chain_n")"
                 if [[ "$DRY_RUN" -eq 1 ]]; then
                     log "would DM: $DM_CMD $msg"
                 elif dm_send "$msg"; then
@@ -810,7 +894,7 @@ while IFS=$'\t' read -r pr branch sha mstate base human; do
     QUALIFY_WHY[$pr]="$why"
 done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not)
                 | [.number, .headRefName, .headRefOid, .mergeStateStatus, .baseRefName,
-                   (if any(.labels[]?; .name == "needs-a-human") then "1" else "0" end)] | @tsv' <<< "$PRS_JSON")
+                   (if any(.labels[]?; .name == "needs-a-human") then "1" else "0" end), (if .autoMergeRequest != null then "1" else "0" end)] | @tsv' <<< "$PRS_JSON")
 if [[ ${#GREEN[@]} -gt 0 ]]; then
     log "skip ${#GREEN[@]} PR(s): checks green (${GREEN[*]})"
 fi
@@ -818,7 +902,7 @@ fi
 # ── (d2) Stuck set ───────────────────────────────────────────────────────────
 # Open, non-draft PRs that are unarmed with a failed newest post-plan run or a conflict-hold, or armed with an open review thread.
 # A green one is skipped as "checks green" every tick and nothing else names it.
-# STUCK_ROWS: "<pr>\t<sha>\t<reason>" for each PR whose dm-stuck ledger is due.
+# STUCK_ROWS: "<pr>\t<sha>\t<reason>" for each PR whose dm-stuck (or dm-ready) ledger is due.
 STUCK_ROWS=()
 while IFS=$'\t' read -r pr branch sha mss; do
     [[ -n "$pr" ]] || continue
@@ -846,36 +930,43 @@ done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not) | select(.autoMe
 
 # Armed PRs with an open review thread: auto-merge waits on GitHub's conversation-resolution
 # rule and the PR reads BLOCKED, like one waiting on checks. Nothing else names it between
-# pr-cycle runs. A failed thread query is logged and retried next tick (a notice, not a gate).
+# pr-cycle runs. A failed thread query is logged, DM'd once per head and retried next tick.
 while IFS=$'\t' read -r pr branch sha; do
     [[ -n "$pr" ]] || continue
+    [[ " ${QUALIFY[*]-} " != *" $pr|"* ]] || continue   # a thread rescue launches this tick
     ! pcw_inflight "$pr" "$branch" "$SNAP" || continue
     threads="$(pr_open_review_threads "$pr")"
     case "$threads" in
-        *open-threads-api-error*) log "stuck check PR $pr: thread query failed; retrying next tick"; continue ;;
+        *open-threads-api-error*)
+            log "stuck check PR $pr: thread query failed; retrying next tick"
+            reason="armed, thread query failed" ;;
         *open-threads-cap*) reason="armed, stalled on 100+ open review threads" ;;
         "") continue ;;
         *) reason="armed, stalled on $(grep -c '^open-thread:' <<< "$threads") open review thread(s)" ;;
     esac
-    pcw_kind_dm_due "$STATE" stuck "$pr" "$reason@$sha" || continue
+    # One DM per head: the reason text flips with the query result, so it is not in the key.
+    pcw_kind_dm_due "$STATE" stuck "$pr" "armed@$sha" || continue
     log "stuck PR $pr: $reason (head ${sha:0:7})"
     STUCK_ROWS+=("$pr"$'\t'"$sha"$'\t'"$reason")
 done < <(jq -r 'sort_by(.number) | .[] | select(.isDraft | not) | select(.autoMergeRequest != null)
                 | [.number, .headRefName, .headRefOid] | @tsv' <<< "$PRS_JSON")
 
-# mark_stuck_rows: record the STUCK_ROWS entries the DM listed in dm-stuck/ as DM'd for their
-# reason and head. Rows past the block's line cap stay unmarked and go out on a later tick.
+# mark_stuck_rows: record the STUCK_ROWS entries the DM listed as DM'd for their reason and head,
+# in dm-ready/ for an add_stuck_row row and in dm-stuck/ for the rest. Rows past the block's line
+# cap stay unmarked and go out on a later tick.
 mark_stuck_rows() {
-    local row pr sha reason n=0
+    local row pr sha reason kind n=0
     for row in "${STUCK_ROWS[@]}"; do
         n=$((n + 1))
         [[ "$n" -le "$PCW_STUCK_MAX_LINES" ]] || break
         IFS=$'\t' read -r pr sha reason <<< "$row"
-        pcw_kind_mark_dm "$STATE" stuck "$pr" "$reason@$sha"
+        [[ "$reason" == armed,* ]] && reason=armed
+        kind=stuck; [[ "$reason" == "$READY_PREFIX"* ]] && kind=ready
+        pcw_kind_mark_dm "$STATE" "$kind" "$pr" "$reason@$sha"
     done
 }
 
-# send_stuck_dm: DM the stuck block on its own, then mark each row in dm-stuck/. Marks only
+# send_stuck_dm: DM the stuck block on its own, then mark each row (mark_stuck_rows). Marks only
 # after dm_send succeeds, so a failed send re-tries next tick.
 send_stuck_dm() {
     local block
@@ -890,8 +981,73 @@ send_stuck_dm() {
     mark_stuck_rows
 }
 
+# add_stuck_row <pr> <sha> <detail>: queue one "ready to merge, but <detail>" stuck-DM row unless
+# the PR already has a row, and only when its dm-ready ledger is due for this reason and head.
+# dm-ready/ is apart from dm-stuck/ so a PR that is stuck and ready gets one DM per reason.
+READY_PREFIX="ready to merge, but "
+add_stuck_row() {
+    local row reason="$READY_PREFIX$3"
+    for row in ${STUCK_ROWS[@]+"${STUCK_ROWS[@]}"}; do
+        [[ "${row%%$'\t'*}" != "$1" ]] || return 0
+    done
+    pcw_kind_dm_due "$STATE" ready "$1" "$reason@$2" || return 0
+    STUCK_ROWS+=("$1"$'\t'"$2"$'\t'"$reason")
+}
+
+# arm_ready_pass: arm the green, unarmed PRs collected in ARM_CAND (see "Arm ready PRs" in the
+# header). Runs only on the two no-launch exits, before send_stuck_dm, so the rows it adds go
+# out in this tick's stuck DM. A launch arms through its own pr-cycle Stage 2.
+arm_ready_pass() {
+    [[ "${PR_CYCLE_ARM_READY:-1}" != "0" ]] || return 0
+    [[ ${#ARM_CAND[@]} -gt 0 ]] || return 0
+    local report rc entry pr sha armable ev last csv="" out
+    local -A cand_sha=() to_arm=()
+    for entry in "${ARM_CAND[@]}"; do cand_sha[${entry%%|*}]="${entry#*|}"; done
+    report="$("$TRIAGE_CMD" 2>/dev/null </dev/null)"; rc=$?
+    if [[ "$rc" -ne 0 ]]; then
+        log "arm-ready: triage report failed (exit $rc); no arm, retrying next tick"; return 0
+    fi
+    armable="$(awk -F'  +' '$1 ~ /^#[0-9]+$/ && $2 == "ARMABLE" { sub(/^#/, "", $1); print $1 }' <<< "$report")"
+    for pr in $armable; do
+        [[ -n "${cand_sha[$pr]:-}" ]] || continue
+        sha="${cand_sha[$pr]}"
+        # Never undo a deliberate disarm: the newest enable-or-disable event decides.
+        if ! ev="$(gh api "repos/{owner}/{repo}/issues/$pr/timeline" --paginate \
+                --jq '.[] | select(.event | test("^auto_(merge|squash|rebase)_(enabled|disabled)$")) | .event' \
+                </dev/null 2>/dev/null)"; then
+            log "arm-ready: PR $pr: timeline read failed; no arm, retrying next tick"; continue
+        fi
+        last="$(sed -n '$p' <<< "$ev")"
+        if [[ "$last" == *_disabled ]]; then
+            log "arm-ready: PR $pr: auto-merge was turned off ($last); not re-arming (head ${sha:0:7})"
+            add_stuck_row "$pr" "$sha" "auto-merge was turned off"
+            continue
+        fi
+        to_arm[$pr]="$sha"
+        csv="${csv:+$csv,}$pr"
+    done
+    [[ -n "$csv" ]] || return 0
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "would run: $TRIAGE_CMD --arm --only $csv"; return 0
+    fi
+    out="$("$TRIAGE_CMD" --arm --only "$csv" 2>&1 </dev/null)"; rc=$?
+    for pr in ${csv//,/ }; do
+        if grep -Eq "armed auto-merge on #$pr([^0-9]|$)" <<< "$out"; then
+            log "armed auto-merge on #$pr"
+        elif [[ "$rc" -ne 0 ]] || grep -Eq "ARM FAILED on #$pr([^0-9]|$)" <<< "$out"; then
+            log "arm-ready: PR $pr: arming failed (triage exit $rc); retrying next tick"
+            add_stuck_row "$pr" "${to_arm[$pr]}" "arming auto-merge failed"
+        else
+            log "arm-ready: PR $pr: not armed (no longer ARMABLE when armed); retrying next tick"
+        fi
+    done
+    [[ "$rc" -eq 0 ]] || log "arm-ready: the arm call exited $rc"
+    return 0
+}
+
 if [[ ${#QUALIFY[@]} -eq 0 ]]; then
     rm -f "$SKIP_NOTES"
+    arm_ready_pass
     send_stuck_dm
     log "idle: nothing qualifies"; exit 0
 fi
@@ -899,6 +1055,7 @@ fi
 BACKOFF_UNTIL="$(pcw_halt_backoff_until "$STATE")"
 if [[ "$BACKOFF_UNTIL" -gt "$(date +%s)" ]]; then
     rm -f "$SKIP_NOTES"
+    arm_ready_pass
     send_stuck_dm
     log "halt backoff: ${#QUALIFY[@]} PR(s) qualify; no launch for $(( BACKOFF_UNTIL - $(date +%s) ))s"; exit 0
 fi
@@ -924,13 +1081,25 @@ log "launching: $PR_CYCLE_CMD --go --only $csv --max-ready $count"
 # entry is written first so a killed tick never loses the launch; a failed launch removes it.
 pending_body="# result=$STATE/results/$id.tsv started=$(date +%s)"
 for entry in "${LAUNCH[@]}"; do
-    IFS='|' read -r l_pr l_sha l_key l_tip _ <<< "$entry"
+    IFS='|' read -r l_pr l_sha l_key l_tip l_kind <<< "$entry"
     pending_body+=$'\n'"$l_pr"$'\t'"$l_sha"$'\t'"$l_key"$'\t'"$l_tip"
+    case "$l_kind" in DIRTY|threads) pending_body+=$'\t'"$l_kind" ;; esac
 done
 _pcw_write "$STATE/pending/$id" "$pending_body"
-if PR_CYCLE_RESULT_FILE="$STATE/results/$id.tsv" PR_CYCLE_SKIP_NOTES="$SKIP_NOTES" "$PR_CYCLE_CMD" --go --only "$csv" --max-ready "$count"; then
+# Each DIRTY launch carries the head this tick saw. The fleet runner re-reads the PR right before
+# its rescue and skips it when that head moved or the PR is no longer DIRTY (backlog#2457).
+dirty_heads=""
+for entry in "${LAUNCH[@]}"; do
+    IFS='|' read -r l_pr l_sha _ _ l_kind <<< "$entry"
+    [[ "$l_kind" == DIRTY ]] || continue
+    [[ "$l_sha" =~ ^[0-9a-f]{40}$ ]] || l_sha=""
+    dirty_heads="${dirty_heads:+$dirty_heads,}$l_pr:$l_sha"
+done
+if PR_CYCLE_RESULT_FILE="$STATE/results/$id.tsv" PR_CYCLE_SKIP_NOTES="$SKIP_NOTES" PR_CYCLE_DIRTY_HEADS="$dirty_heads" \
+    "$PR_CYCLE_CMD" --go --only "$csv" --max-ready "$count"; then
     log "launched; pending $id"
-    # Count every DIRTY launch, so the daily cap bounds the conflict re-tries.
+    # Count every DIRTY launch, so the daily cap bounds the conflict re-tries. A crashed run
+    # stays counted; settle_row gives back only a launch the fleet runner skipped as stale.
     for entry in "${LAUNCH[@]}"; do
         IFS='|' read -r l_pr l_sha _ _ l_kind <<< "$entry"
         [[ "$l_kind" == DIRTY ]] && pcw_bump_retry "$STATE" "$l_pr" "$TODAY"

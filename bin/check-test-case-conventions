@@ -883,12 +883,12 @@ def read_text(path):
 def tracked_files():
     root = Path(__file__).resolve().parent.parent
     try:
-        out = subprocess.run(["git", "ls-files", "bin/test-*"], cwd=str(root), check=True,
+        out = subprocess.run(["git", "ls-files", "-z", "bin/test-*"], cwd=str(root), check=True,
                              capture_output=True, text=True).stdout
     except (OSError, subprocess.CalledProcessError) as exc:
-        die(f"git ls-files failed: {exc}")
+        die(f"git ls-files failed: {exc}")  # git-names-ok: error message text, no git call
     found = []
-    for rel in out.splitlines():
+    for rel in (p for p in out.split("\0") if p):
         full = root / rel
         if not full.is_file():
             continue

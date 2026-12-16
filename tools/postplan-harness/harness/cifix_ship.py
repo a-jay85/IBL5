@@ -52,7 +52,7 @@ def master_dep_files_changed(worktree: str | None, *, run_git=None) -> bool:
         base = run(["merge-base", "HEAD", "origin/master"], worktree)
         if base.returncode != 0 or not (base.stdout or "").strip():
             return False
-        diff = run(["diff", "--name-only", f"{base.stdout.strip()}..origin/master",
+        diff = run(["diff", "-z", "--name-only", f"{base.stdout.strip()}..origin/master",
                     "--", *DEP_FILES], worktree)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -130,8 +130,7 @@ def judge_proposal(current: str, proposed: str | None, *,
     if _waiver_lines(proposed) != _waiver_lines(current):
         return BodyVerdict("refuse", "waiver change (no-adr / post-merge-recipe-ok)")
     if _outcome_span_text(proposed) != _outcome_span_text(current):
-        # The outcome bot reads this span from the live body (ADR-0336); a model
-        # never rewrites, adds or drops the line it is judged against.
+        # The slim reviewer reads this span from the live body (ADR-0351); a model never rewrites it.
         return BodyVerdict("refuse", "outcome line change")
     if _plan_checks_view(proposed) != _plan_checks_view(current):
         # The Plan checks job runs the rows it decodes from this block.

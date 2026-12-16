@@ -11,6 +11,8 @@
 #        bin/lib/plan-exec-mutations run [--root DIR] [...] --records FILE
 #        bin/lib/plan-exec-mutations recover [--root DIR]
 #        bin/lib/plan-exec-mutations pending [--root DIR]
+#        bin/lib/plan-exec-mutations match [--root DIR] [--rev REV] [--prev-rev REV] <plan>
+#        bin/lib/plan-exec-mutations match [--root DIR] [--rev REV] [--prev-rev REV] --records FILE
 # ---
 # parse   exit 0 = ok, one record per entry on stdout (nothing when the plan
 #         carries no section); exit 1 = exactly one violation line on stdout;
@@ -41,6 +43,15 @@
 #         afterwards, 3 otherwise.
 #         recover exit 4 = EXEC-LOCKED (a live run owns the journal; nothing restored)
 # pending exit 0 when any journal entry exists, 1 otherwise.
+# match   read-only: does each row's match text occur exactly once in its file?
+#         Prints APPLIES row N or NOT-APPLIED row N (same prefix as run) plus a
+#         NEXT-STEP line. Never runs a check, never reports HELD or
+#         BASELINE-FAILED, never writes the tree, takes no lock, keeps no journal.
+#         --rev REV       count in the file as committed at REV (git show), not the worktree.
+#         --prev-rev REV  enforce only rows that applied at REV; a row that did not
+#                         prints PRIOR-NOT-APPLIED and does not change the exit code.
+#         exit 0 = every enforced row applies (or no rows); 1 = some enforced row
+#         is NOT-APPLIED; 2 = usage or parse error.
 # ---
 # The journal lives at $(git rev-parse --absolute-git-dir)/exec-mutations/:
 # per-worktree and outside the porcelain view.
@@ -59,12 +70,13 @@ usage() {
     echo "       bin/lib/plan-exec-mutations run [--root DIR] [...] --records FILE" >&2
     echo "       bin/lib/plan-exec-mutations recover [--root DIR]" >&2
     echo "       bin/lib/plan-exec-mutations pending [--root DIR]" >&2
+    echo "       bin/lib/plan-exec-mutations match [--root DIR] [--rev REV] [--prev-rev REV] <plan>|--records FILE" >&2
     exit 2
 }
 
 MODE="${1:-}"
 case "$MODE" in
-    parse|run|recover|pending) shift ;;
+    parse|run|recover|pending|match) shift ;;
     *) echo "plan-exec-mutations: unknown subcommand '${MODE}'" >&2; usage ;;
 esac
 
@@ -75,10 +87,14 @@ SCALE=1
 RECORDS=""
 BUDGET=0
 PLAN=""
+REV=""
+PREV_REV=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --root) [ $# -ge 2 ] || usage; ROOT="$2"; shift 2 ;;
         --records) [ $# -ge 2 ] || usage; RECORDS="$2"; shift 2 ;;
+        --rev) [ $# -ge 2 ] || usage; REV=$2; shift 2 ;;
+        --prev-rev) [ $# -ge 2 ] || usage; PREV_REV=$2; shift 2 ;;
         --timeout)
             [ $# -ge 2 ] || usage
             case "$2" in ''|*[!0-9]*) usage ;; esac
@@ -102,9 +118,10 @@ done
 
 case "$MODE" in
     parse) [ -n "$PLAN" ] && [ -r "$PLAN" ] || usage ;;
-    run) if [ -n "$RECORDS" ]; then [ -r "$RECORDS" ] && [ -z "$PLAN" ] || usage; else [ -n "$PLAN" ] && [ -r "$PLAN" ] || usage; fi ;;
+    run|match) if [ -n "$RECORDS" ]; then [ -r "$RECORDS" ] && [ -z "$PLAN" ] || usage; else [ -n "$PLAN" ] && [ -r "$PLAN" ] || usage; fi ;;
     *) [ -z "$PLAN" ] || usage ;;
 esac
+if [ "$MODE" != match ] && { [ -n "$REV" ] || [ -n "$PREV_REV" ]; }; then usage; fi
 [ -n "$MAXSEC" ] || MAXSEC="$SEC"
 [ "$MAXSEC" -ge "$SEC" ] || usage
 
@@ -436,6 +453,84 @@ do_recover() {
     return 3
 }
 
+# next_step <kind> <row>: one guidance line after each non-TRIPPED verdict. The
+# NEXT-STEP prefix is not a verdict token, so harness/mutations.py RESULT_RE skips it.
+next_step() {
+    case "$1" in
+        NOT-APPLIED) _ns="the row's match text is not in the file exactly once; update the row's match/replace to the code as written. Do not change the row's check command." ;;
+        HELD) _ns="the check passed under mutation; strengthen the test. Never weaken or delete the mutation." ;;
+        WRITE-FAILED) _ns="the row's match is right, but the mutation could not be written to the file; check its permissions and free disk space, then rerun. Do not change the row." ;;
+        BASELINE-FAILED) _ns="the check fails on unmutated code; fix the test or its environment first." ;;
+        UNDECIDED) _ns="the check timed out, could not start, or the run budget ran out; rerun the stage once. If it repeats during implementation, defer it to the fire point, which uses larger limits. If it repeats at the fire point, stop and report it. Do not change the row's check command." ;;
+        REVERT-FAILED) _ns="the tree may still hold this row's mutation; run bin/lib/plan-exec-mutations recover before anything else." ;;
+        *) return 0 ;;
+    esac
+    printf 'NEXT-STEP row %s — %s\n' "$2" "$_ns"
+}
+
+# match: read-only verdict per row (backlog#2441). No lock, no journal, no check run.
+if [ "$MODE" = match ]; then
+    MRECS=$(mktemp "${TMPDIR:-/tmp}/pem-mrecs.XXXXXX") || exit 2
+    mfile=$(mktemp "${TMPDIR:-/tmp}/pem-mfile.XXXXXX") || { rm -f "$MRECS"; exit 2; }
+    pfile=$(mktemp "${TMPDIR:-/tmp}/pem-pfile.XXXXXX") || { rm -f "$MRECS" "$mfile"; exit 2; }
+    trap 'rm -f "$MRECS" "$mfile" "$pfile"' EXIT
+    if [ -n "$RECORDS" ]; then
+        cp "$RECORDS" "$MRECS" || exit 2
+    else
+        do_parse "$PLAN" "$ROOT" > "$MRECS" || { cat "$MRECS" >&2; echo "plan-exec-mutations: match: plan does not parse" >&2; exit 2; }
+    fi
+    if [ ! -s "$MRECS" ]; then
+        echo "no mutation rows"
+        exit 0
+    fi
+    if [ -n "$REV" ]; then
+        git rev-parse --verify --quiet "$REV^{commit}" >/dev/null || { echo "plan-exec-mutations: match: --rev $REV is not a commit" >&2; exit 2; }
+    fi
+    if [ -n "$PREV_REV" ]; then
+        git rev-parse --verify --quiet "$PREV_REV^{commit}" >/dev/null || { echo "plan-exec-mutations: match: --prev-rev $PREV_REV is not a commit" >&2; exit 2; }
+        PREV_SHORT=$(git rev-parse --short "$PREV_REV")
+    fi
+    MFINAL=0
+    exec 3< "$MRECS"
+    while IFS= read -r -d '' row <&3 && IFS= read -r -d '' file <&3 \
+        && IFS= read -r -d '' check <&3 && IFS= read -r -d '' match <&3 \
+        && IFS= read -r replace <&3; do
+        if [ -n "$PREV_REV" ]; then
+            if git show "$PREV_REV:$file" > "$pfile" 2>/dev/null; then
+                pn=$(lit count "$pfile" "$match" "$replace") || pn="?"
+            else
+                pn=0
+            fi
+            if [ "$pn" != 1 ]; then
+                printf 'PRIOR-NOT-APPLIED row %s — did not apply at %s either\n' "$row" "$PREV_SHORT"
+                continue
+            fi
+        fi
+        mabsent=0
+        if [ -n "$REV" ]; then
+            git show "$REV:$file" > "$mfile" 2>/dev/null || mabsent=1
+            src="$mfile"
+        else
+            src="$file"
+            [ -f "$src" ] || mabsent=1
+        fi
+        if [ "$mabsent" = 1 ]; then
+            mn=0
+        else
+            mn=$(lit count "$src" "$match" "$replace") || mn="?"
+        fi
+        if [ "$mn" != 1 ]; then
+            printf 'NOT-APPLIED row %s — match occurs %s times in %s (need exactly 1)\n' "$row" "$mn" "$file"
+            next_step NOT-APPLIED "$row"
+            MFINAL=1
+        else
+            printf 'APPLIES row %s\n' "$row"
+        fi
+    done
+    exec 3<&-
+    exit "$MFINAL"
+fi
+
 if [ "$MODE" = pending ]; then
     [ -d "$JDIR" ] && ! journal_empty && exit 0
     exit 1
@@ -511,21 +606,6 @@ run_check() {
     CHILD=""
     rm -rf "$_pfx"
     return $_crc
-}
-
-# next_step <kind> <row>: one guidance line after each non-TRIPPED verdict. The
-# NEXT-STEP prefix is not a verdict token, so harness/mutations.py RESULT_RE skips it.
-next_step() {
-    case "$1" in
-        NOT-APPLIED) _ns="the row's match text is not in the file exactly once; update the row's match/replace to the code as written. Do not change the row's check command." ;;
-        HELD) _ns="the check passed under mutation; strengthen the test. Never weaken or delete the mutation." ;;
-        WRITE-FAILED) _ns="the row's match is right, but the mutation could not be written to the file; check its permissions and free disk space, then rerun. Do not change the row." ;;
-        BASELINE-FAILED) _ns="the check fails on unmutated code; fix the test or its environment first." ;;
-        UNDECIDED) _ns="the check timed out, could not start, or the run budget ran out; rerun the stage once. If it repeats during implementation, defer it to the fire point, which uses larger limits. If it repeats at the fire point, stop and report it. Do not change the row's check command." ;;
-        REVERT-FAILED) _ns="the tree may still hold this row's mutation; run bin/lib/plan-exec-mutations recover before anything else." ;;
-        *) return 0 ;;
-    esac
-    printf 'NEXT-STEP row %s — %s\n' "$2" "$_ns"
 }
 
 RUN0=$SECONDS

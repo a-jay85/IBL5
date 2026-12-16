@@ -82,7 +82,7 @@ scan_scope_resolve_base() {
 # Prints changed paths vs SCAN_SCOPE_BASE_REF, root-relative. git's stderr
 # is deliberately not redirected, so a bad ref stays as noisy as before.
 scan_scope_changed_files() {
-    git -C "$1" diff "$SCAN_SCOPE_BASE_REF" --name-only -- "$2"
+    ( set -o pipefail; git -C "$1" diff -z "$SCAN_SCOPE_BASE_REF" --name-only -- "$2" | tr '\0' '\n' )
 }
 
 # scan_scope_collect_files <root> <pr-pathspec> <find-dir> <find-name>

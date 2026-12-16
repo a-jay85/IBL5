@@ -105,22 +105,13 @@ case "$1 $2" in
                        # Default: an armed READY sticky (live layout, captured from PR #3699), so a PR
                        # with no per-case comments fixture still clears the verdict gate.
                        if [ -f "$FIX/comments-$n.json" ]; then cat "$FIX/comments-$n.json"
-                       else printf '%s\n' '[{"author_association":"OWNER","body":"<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n"}]'; fi ;;
+                       else printf '%s\n' '[{"author_association":"OWNER","body":"**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- postplan-armed -->\n<!-- pr-ready-verdict -->\n"}]'; fi ;;
       *) echo '{}' ;;
     esac ;;
   *) echo '{}' ;;
 esac
 STUB
 chmod +x "$TMP/stubs/gh"
-
-# Stub outcome-verdict (condition 22, ADR-0336): `needs` exits OV_NEEDS_RC (default 0),
-# `state` prints OV_STATE (default works) and exits 0 only on works.
-printf '%s\n' '#!/usr/bin/env bash' \
-    'case "$1" in' \
-    '  needs) exit "${OV_NEEDS_RC:-0}" ;;' \
-    '  state) printf "%s\n" "$*" >> "${OV_ARGS_LOG:-/dev/null}"; if printf "%s\n" "$@" | grep -qx -- --json; then printf "{\"state\": \"%s\", \"verdict\": null, \"head\": null, \"saw\": null}\n" "${OV_STATE:-works}"; else echo "${OV_STATE:-works}"; fi; [ "${OV_STATE:-works}" = works ] ;;' \
-    'esac' > "$TMP/stubs/outcome-verdict"
-chmod +x "$TMP/stubs/outcome-verdict"
 
 # Stub merge-line pass: logs "merge-line <args>"; exit code from $FIX/merge-line-rc.
 cat > "$TMP/stubs/merge-line" <<'STUB'
@@ -180,7 +171,7 @@ run_triage() {
     local fix="$1"; shift
     ST=0
     OUT="$(cd "$TMP/repo" && FIX="$fix" GH_CMD="$TMP/stubs/gh" GH_API_CMD="$TMP/stubs/gh api" \
-        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" OUTCOME_VERDICT_BIN="${OV_BIN-$TMP/stubs/outcome-verdict}" \
+        PR_TRIAGE_MERGE_LINE_CMD="$TMP/stubs/merge-line" PR_TRIAGE_LAUNCHCTL_CMD="$TMP/stubs/launchctl" THREADS_FIXTURE="${THREADS_FIXTURE:-}" \
         OV_NEEDS_RC="${OV_NEEDS_RC:-0}" OV_ARGS_LOG="${OV_ARGS_LOG:-}" \
         OV_STATE="${OV_STATE:-works}" PATH="$TMP/stubs:$PATH" "$TRIAGE" "$@" 2>&1)" || ST=$?
 }
@@ -265,14 +256,12 @@ assert_absent "C4 no update-branch"       "update-branch"                    "$(
 assert_absent "C4 no merge-line pass"     "^merge-line"                      "$(cat "$FIX/calls.log")"
 assert_status "C4 exit 0"                 0                                  "$ST"
 
-# --- C4b: the same armable PR with no Works outcome verdict is OUTCOME-HELD (ADR-0336) ---
+# --- C4b: the same armable PR stays ARMABLE; no outcome verdict gates it ---
 FIX="$(mktemp -d -p "$TMP")"
 checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
 pr_json 4 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
-OV_STATE=missing run_triage "$FIX" --arm
-assert_match  "C4b bucket=OUTCOME-HELD"   "^OUTCOME-HELD$"                   "$(row_bucket "$OUT" 4)"
-assert_match  "C4b action names the state" "outcome verdict missing"          "$(row_action "$OUT" 4)"
-assert_absent "C4b never arms"            "pr merge"                         "$(cat "$FIX/calls.log" 2>/dev/null)"
+run_triage "$FIX" --arm
+assert_match  "C4b bucket=ARMABLE"        "^ARMABLE$"                        "$(row_bucket "$OUT" 4)"
 assert_status "C4b exit 0"                0                                  "$ST"
 
 # --- C5: non-BEHIND report-only (no --arm) ---
@@ -303,6 +292,56 @@ pass_line="$(grep -n "^merge-line" "$FIX/calls.log" | cut -d: -f1)"
 assert_match  "C6 armed stdout"                   "armed auto-merge on #6"                            "$OUT"
 assert_match  "C6 pass output prefixed"           "merge-line: \[00:00:00\] updated PR #1 onto master" "$OUT"
 assert_status "C6 exit 0"                         0                                                   "$ST"
+
+# --- O1: --arm --only arms the listed ARMABLE PR and leaves the other ARMABLE PR unarmed ---
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 5).json"
+{ pr_json 4 BLOCKED "$BODY_CLEAR"; pr_json 5 BLOCKED "$BODY_CLEAR"; } | jq -s . > "$FIX/prs.json"
+run_triage "$FIX" --arm --only '#5'
+assert_match  "O1 listed PR armed"          "^pr merge 5 --squash --auto --match-head-commit $(printf '%040d' 5)$" "$(cat "$FIX/calls.log")"
+assert_absent "O1 unlisted PR not armed"    "^pr merge 4 "                  "$(cat "$FIX/calls.log")"
+assert_match  "O1 unlisted row still prints ARMABLE" "^ARMABLE$"            "$(row_bucket "$OUT" 4)"
+assert_match  "O1 listed row prints ARMABLE" "^ARMABLE$"                    "$(row_bucket "$OUT" 5)"
+assert_absent "O1 no armed line for #4"     "armed auto-merge on #4"        "$OUT"
+assert_status "O1 exit 0"                   0                               "$ST"
+
+# --- O2: a list naming a non-ARMABLE PR does not arm it; mixed list with and without # ---
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 4).json"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 5).json"
+{ pr_json 4 BLOCKED "$BODY_CLEAR"; pr_json 5 DRAFT "$BODY_CLEAR"; } | jq -s . > "$FIX/prs.json"
+run_triage "$FIX" --arm --only '4,#5'
+assert_match  "O2 ARMABLE listed PR armed"  "^pr merge 4 "                  "$(cat "$FIX/calls.log")"
+assert_absent "O2 non-ARMABLE listed PR not armed" "^pr merge 5 "           "$(cat "$FIX/calls.log")"
+assert_status "O2 exit 0"                   0                               "$ST"
+
+# --- O3: a number that is a prefix of an open PR's number does not match (4 vs 44) ---
+FIX="$(mktemp -d -p "$TMP")"
+checks_json success success success > "$FIX/checks-$(printf '%040d' 44).json"
+pr_json 44 BLOCKED "$BODY_CLEAR" | jq -s . > "$FIX/prs.json"
+run_triage "$FIX" --arm --only 4
+assert_absent "O3 4 does not arm 44"        "^pr merge "                    "$(cat "$FIX/calls.log" 2>/dev/null)"
+
+# --- O4: --only usage errors exit 2 ---
+FIX="$(mktemp -d -p "$TMP")"
+echo '[]' > "$FIX/prs.json"
+run_triage "$FIX" --only 4
+assert_status "O4 --only without --arm"     2                               "$ST"
+run_triage "$FIX" --arm --only
+assert_status "O4 --only with no list"      2                               "$ST"
+run_triage "$FIX" --arm --only 'abc'
+assert_status "O4 non-numeric list"         2                               "$ST"
+run_triage "$FIX" --arm --only '4,,5'
+assert_status "O4 empty element"            2                               "$ST"
+run_triage "$FIX" --arm --only '##4'
+assert_status "O4 double hash"              2                               "$ST"
+run_triage "$FIX" --arm --only ''
+assert_status "O4 empty list"               2                               "$ST"
+run_triage "$FIX" --arm --only 4 --only 5
+assert_status "O4 --only twice"             2                               "$ST"
+run_triage "$FIX" --held --only 4
+assert_status "O4 --only with --held"       2                               "$ST"
 
 # --- C8: BEHIND + failing Tests-and-Analysis is BLOCKED-CHECK ---
 FIX="$(mktemp -d -p "$TMP")"
@@ -488,13 +527,19 @@ ST=0; hp_is_held '{"author":{"login":""},"isDraft":false,"autoMergeRequest":null
 assert_status "H5 empty login left out"              1 "$ST"
 
 OUT="$(printf '%s\n%s\n' \
-    '[{"body":"plain"},{"body":"<!-- pr-ready-verdict -->\nold"}]' \
-    '[{"body":"<!-- pr-ready-verdict -->\nnew"}]' | hp_pick_sticky)"
+    '[{"body":"plain"},{"body":"old\n<!-- pr-ready-verdict -->"}]' \
+    '[{"body":"new\n<!-- pr-ready-verdict -->"}]' | hp_pick_sticky)"
 assert_match  "H8 last marker comment wins"          '^new$' "$OUT"
 assert_absent "H8 older marker comment dropped"      'old'   "$OUT"
 ST=0; OUT="$(printf '[]' | hp_pick_sticky)" || ST=$?
 assert_status "H8 empty page exits 0"                0 "$ST"
 assert_status "H8 empty page prints nothing"         0 "${#OUT}"
+# H25: a later comment that quotes the marker is no sticky, so the real one is still picked.
+OUT="$(printf '%s\n' \
+    '[{"body":"READY\n<!-- pr-ready-verdict -->"},{"body":"> READY\n> <!-- pr-ready-verdict -->\n\nquoted"},{"body":"see `<!-- pr-ready-verdict -->` here"}]' \
+    | hp_pick_sticky)"
+assert_match  "H25 quoted copy of the sticky is not picked" '^READY$' "$OUT"
+assert_absent "H25 quoted copy body dropped"                'quoted|see'  "$OUT"
 
 H_CHECKS="$(checks_json failure success failure | jq -c '(.check_runs[] | select(.name == "E2E Tests")) |= (.status = "in_progress")')"
 OUT="$(hp_check_reasons <<< "$H_CHECKS")"
@@ -537,7 +582,7 @@ OUT="$(hp_format_line 5 https://x/5 "t" "")"
 assert_match  "H13 no reasons -> no hold reason found" '  no hold reason found$' "$OUT"
 
 # H14-H20: hp_sticky_held_reasons reads the sticky's first `Auto-merge held:` block.
-H_LIST=$'<!-- pr-ready-verdict -->\n**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nCI: fix loop moved 1f164458 past the reviewed tree; auto-merge is off\nAuto-merge held:\n- (21) reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree\n- (7) plan-auto-merge-hold — plan sets auto_merge: false\nAny auto-merge already set on this PR is now turned off.\n- (9) not-a-reason-after-the-list'
+H_LIST=$'**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nCI: fix loop moved 1f164458 past the reviewed tree; auto-merge is off\nAuto-merge held:\n- (21) reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree\n- (7) plan-auto-merge-hold — plan sets auto_merge: false\nAny auto-merge already set on this PR is now turned off.\n- (9) not-a-reason-after-the-list\n<!-- pr-ready-verdict -->'
 OUT="$(hp_sticky_held_reasons "$H_LIST")"
 # Mutation check: dropping the (N) strip leaves "post-plan held: (21) reviewer-..." and fails this line.
 assert_match  "H14 list form first entry, code dropped" '^post-plan held: reviewer-arming-hold — phase7 fix loop moved the branch past the reviewed tree$' "$OUT"
@@ -551,7 +596,7 @@ OUT="$(hp_sticky_held_reasons "$H_LIST"$'\n<details>\nAuto-merge held:\n- (3) ol
 assert_absent "H16 older block ignored"                'older-block-reason' "$OUT"
 OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY WITH NOTES** — 2026-12-06 09:33:04 PST · auto-merge held\n\nprose only')"
 assert_match  "H17 held banner, no block" '^post-plan held it and listed no reason \(READY WITH NOTES — 2026-12-06 09:33:04 PST · auto-merge held\)$' "$OUT"
-OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n')"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- postplan-armed -->\n')"
 assert_match  "H18 armed banner, no block" '^post-plan armed it; auto-merge was turned off after$' "$OUT"
 OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\nno banner here')"
 assert_match  "H18 unreadable banner" '^post-plan verdict unreadable$' "$OUT"
@@ -588,6 +633,21 @@ assert_status "H24 two lines exactly" 2 "$(printf '%s\n' "$OUT" | wc -l | tr -d 
 # H23 negative half: a block already says why, so the hold line adds no second line.
 OUT="$(hp_sticky_held_reasons "$(printf '%s\n' "$SLIM_DEG" | sed -E 's/^\*\*Important findings:\*\* review did not complete.*$/Auto-merge held: post-review delta review degraded/')")"
 assert_status "H23 hold line not repeated after a block" 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+
+# H25-H27 (ADR-0351): the armed banner says "turned off after" only when post-plan
+# recorded the arm, and the pending banner names why post-plan has not armed yet.
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-12-14 01:00:00 PST · auto-merge armed\n<!-- postplan-armed -->\n\n<!-- pr-ready-verdict -->')"
+assert_match  "H25 marker present: turned off after" 'turned off after' "$OUT"
+OUT="$(hp_sticky_held_reasons $'<!-- pr-ready-verdict -->\n**READY** — 2026-12-14 01:00:00 PST · auto-merge armed\n\n<!-- pr-ready-verdict -->')"
+assert_match  "H26 no marker: recorded no arm" 'recorded no arm' "$OUT"
+assert_absent "H26 no marker: never turned off after" 'turned off after' "$OUT"
+H27_BODY=$'<!-- pr-ready-verdict -->\n**READY** — 2026-12-14 01:00:00 PST · auto-merge held (not armed yet)\nAuto-merge not armed: waiting for /pr-review (no done marker)\n\n<!-- pr-ready-verdict -->'
+OUT="$(hp_sticky_held_reasons "$H27_BODY")"
+assert_match  "H27 pending banner: has not armed it yet" \
+    '^post-plan has not armed it yet: waiting for /pr-review \(no done marker\)$' "$OUT"
+assert_absent "H27 pending banner: never listed no reason" 'listed no reason' "$OUT"
+OUT="$(hp_verdict_holds "$H27_BODY")"
+assert_status "H27 pending banner on READY: hp_verdict_holds prints nothing" 0 "${#OUT}"
 
 # --- S6..S9: the --stuck predicate helpers (pure functions) ---
 OUT="$(hp_required_reasons "human-signoff=failing")"
@@ -631,14 +691,14 @@ held_pr() {
 held_sticky() {
     local f="$1" word="$2" suffix="$3"; shift 3
     local body
-    body="$(printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n' "$word" "$suffix")"
+    body="$(printf '**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n' "$word" "$suffix")"
     if [ "$suffix" = "held" ]; then
         body="$body"$'\n'"Auto-merge held:"
         local b
         for b in "$@"; do body="$body"$'\n'"- $b"; done
         body="$body"$'\n'
     fi
-    body="$body"$'\n'"PR text."
+    body="$body"$'\n'"PR text."$'\n'"<!-- pr-ready-verdict -->"
     jq -n --arg b "$body" '[{author_association: "OWNER", body: $b}]' > "$f"
 }
 
@@ -1194,7 +1254,7 @@ assert_match  "armed-no-threads-armable bucket=ARMABLE"       '^ARMABLE$'       
 slim_sticky() {
     local word="NOT READY" suffix="held"
     if [ "$1" = 0 ] && [ "$2" = 0 ]; then word="READY"; suffix="armed"; fi
-    printf '<!-- pr-ready-verdict -->\n**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n\nPR text.\n<!-- slim-review: v1 important=%s degraded=%s -->\n' \
+    printf '**%s** — 2026-11-03 01:00 UTC · auto-merge %s\n\nPR text.\n<!-- slim-review: v1 important=%s degraded=%s -->\n<!-- pr-ready-verdict -->\n' \
         "$word" "$suffix" "$1" "$2"
 }
 for c4s in "1 0 HELD" "0 1 HELD" "0 0 ARMABLE"; do
@@ -1265,7 +1325,7 @@ v_check V7 106 ARMABLE '^-$' 1
 
 # V8 (near-miss): NOT READY with a re-review suffix still holds
 v_fixture 107
-printf '%s\n' '[{"author_association":"OWNER","body":"<!-- pr-ready-verdict -->\n**NOT READY** (re-review, round 2) — 2026-11-03 01:00 UTC · auto-merge armed\n"}]' > "$FIX/comments-107.json"
+printf '%s\n' '[{"author_association":"OWNER","body":"**NOT READY** (re-review, round 2) — 2026-11-03 01:00 UTC · auto-merge armed\n<!-- pr-ready-verdict -->\n"}]' > "$FIX/comments-107.json"
 v_check V8 107 VERDICT-HELD 'verdict:not-ready' 0
 
 # V9: one unscoped --arm run, clean PR A (108) and (7)-held PR B (109): only A arms
@@ -1562,31 +1622,10 @@ assert_match  "K8 mutual-exclusion message"  'cannot be combined' "$OUT"
 run_triage "$FIX" --arm --card 311;  assert_status "K8 --card + --arm exits 2"  2 "$ST"
 assert_absent "K8 never calls pr merge"      '^pr merge' "$(cat "$FIX/calls.log" 2>/dev/null)"
 
-# KO: --card prints the outcome verdict line (bin/outcome-verdict needs, then state --json)
+# no_outcome_line: --card prints no outcome line
 k_fixture 381
-OV_NEEDS_RC=3 run_triage "$FIX" --card 381
-assert_match  "card_outcome_exempt" '^outcome: exempt$' "$OUT"
-k_fixture 382
-OV_STATE=stale OV_ARGS_LOG="$FIX/ov-args.log" run_triage "$FIX" --card 382
-assert_match  "card_outcome_stale_full_head prints stale" '^outcome: stale$' "$OUT"
-assert_match  "card_outcome_stale_full_head passes the full SHA and --json" \
-    "^state --pr 382 --head $(printf '%040d' 382) --json\$" "$(cat "$FIX/ov-args.log" 2>/dev/null)"
-k_fixture 383
-OV_STATE=bogus run_triage "$FIX" --card 383
-assert_match  "card_outcome_garbled_json_unreadable" '^outcome: unreadable$' "$OUT"
-k_fixture 384
-OV_NEEDS_RC=1 run_triage "$FIX" --card 384
-assert_match  "card_outcome_needs_failed_unreadable" '^outcome: unreadable$' "$OUT"
-# An empty OUTCOME_VERDICT_BIN falls back to the real bin/outcome-verdict.
-# Goes red if pr-triage reads ${OUTCOME_VERDICT_BIN-...} (no colon), which keeps the empty value.
-k_fixture 385
-echo '[[{"filename":"bin/test-pr-triage"}]]' > "$FIX/rest-files-385.json"
-OV_BIN='' run_triage "$FIX" --card 385
-assert_match  "card_outcome_empty_bin_falls_back" '^outcome: exempt$' "$OUT"
-k_fixture 386
-echo 1 > "$FIX/rest-files-rc-386"
-run_triage "$FIX" --card 386
-assert_match  "card_outcome_files_fetch_fails_unreadable" '^outcome: unreadable$' "$OUT"
+run_triage "$FIX" --card 381
+assert_absent "no_outcome_line" '^outcome:' "$OUT"
 
 # K9: fail closed — each failed fetch says unknown for its field and the run exits 1
 k_fixture 312
@@ -1933,6 +1972,14 @@ assert_match  "card_visual_body_url" '^visual: https://a-jay85\.github\.io/IBL5/
 k_fixture 374 "$(printf 'See `https://a-jay85.github.io/IBL5/visual-review/x.png`. Also https://a-jay85.github.io/IBL5/visual-review/y.png.\n')"
 run_triage "$FIX" --card 374
 assert_match  "card_visual_url_trailing_chars" '^visual: https://a-jay85\.github\.io/IBL5/visual-review/x\.png https://a-jay85\.github\.io/IBL5/visual-review/y\.png$' "$OUT"
+
+# card_visual_skips_compare_page: a per-shot drag-slider link is no screenshot, so it never
+# reaches the visual: line (the gadget would ask for a description of it). The demo link
+# (compare.html?demo=1) stays, because the card lists it for the owner.
+k_fixture 377 "$(printf '[x](https://a-jay85.github.io/IBL5/abc/visual-review/changed/x.1.side.png)\n[Open the before/after drag slider](https://a-jay85.github.io/IBL5/abc/visual-review/compare.html?shot=changed%%2Fx.1)\n[demo](https://a-jay85.github.io/IBL5/abc/visual-review/compare.html?demo=1)\n')"
+jq -n '[{author_association:"NONE",body:"<a href=\"https://a-jay85.github.io/IBL5/abc/visual-review/compare.html?shot=manual-rows%2Fy\"><picture>"}]' > "$FIX/comments-377.json"
+run_triage "$FIX" --card 377
+assert_match  "card_visual_skips_compare_page" '^visual: https://a-jay85\.github\.io/IBL5/abc/visual-review/changed/x\.1\.side\.png https://a-jay85\.github\.io/IBL5/abc/visual-review/compare\.html\?demo=1$' "$OUT"
 
 # card_failing_tests_dedup: tests.yml prints each ✘ line again in its summary block.
 k_fixture 375

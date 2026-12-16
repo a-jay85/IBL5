@@ -585,7 +585,6 @@ _REPLAY_CANNED = {
                 "summary_md": "## Summary\n- backlog closes test\n"},
     "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
     "security-audit": [],
-    "safety-verdict": {"holds": []},
     "manual-classify": [],
 }
 

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+#
+# gate-backtest-argv:
+# gate-backtest-reads: .github/workflows/* .github/actions/* bin/*
+#
+# Usage: bin/check-two-dot-diff-base [--root=DIR]
+# Fails when a PR-base diff would charge master's newer commits to the PR.
+#
+# Rules:
+# ---
+# workflow-event-base-sha: in .github/workflows/*.yml, *.yaml and
+#   .github/actions/*/action.yml, every non-comment line holding the token
+#   github.event.pull_request.base.sha is a hit, wherever the value flows
+#   (argument, env: value, step output, || fallback, three-dot, merge-base).
+#   CI checks out the PR merge commit. When master has moved past the stored
+#   base A, `git diff A HEAD`, `git diff A...HEAD` and merge-base(A, HEAD) all
+#   equal A, so all three list master's own files. Only HEAD^1 lists the PR's
+#   files alone (measured in a temp repo).
+# bin-unnarrowed-origin-diff: in regular text files under bin/ (not
+#   */fixtures/*, test-*, *.md, or this gate), a non-comment line holding a
+#   `git diff` call (with -C <dir>, -c <k=v> or --long options allowed between
+#   git and diff), no merge-base, and at least one origin/<ref> operand not
+#   followed directly by `...`. Locally HEAD is the branch tip, so three-dot
+#   and merge-base narrowing are correct there. `git log A..B` is not matched.
+# ---
+# Accepted: lines whose first non-space character is #, and lines carrying
+# the marker `two-dot-ok: <reason>` (reason of 10+ characters) on the same
+# line or on the line directly above.
+# ---
+# Assumptions and limits: the workflow rule assumes the job checks out the PR
+# merge commit at the workspace root; a job that checks out the PR head branch
+# takes the marker. The bin rule does not see a -C argument holding a space, a
+# ref held in a variable, a command split over two lines, or a Python
+# argument list.
+# ---
+# Exit codes: 0 clean, 1 hits, 2 usage or internal error.
+#
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+ME="check-two-dot-diff-base"
+ROOT=""
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help)
+            sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0 ;;
+        --root=*)
+            ROOT="${arg#--root=}"
+            if [ -z "$ROOT" ] || [ ! -d "$ROOT" ]; then
+                printf '%s: --root=DIR must name a directory\n' "$ME" >&2
+                exit 2
+            fi ;;
+        *)
+            printf "%s: unknown argument '%s' (use --root=DIR)\n" "$ME" "$arg" >&2
+            exit 2 ;;
+    esac
+done
+if [ -z "$ROOT" ]; then
+    ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+else
+    ROOT="$(cd "$ROOT" && pwd)"
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+: > "$TMP/hits"
+
+# shellcheck disable=SC2016
+AWK_PROG='
+function marked(s,   i, r) {
+  i = index(s, "two-dot-ok:")
+  if (i == 0) return 0
+  r = substr(s, i + 11)
+  gsub(/^[ \t]+/, "", r); gsub(/[ \t]+$/, "", r)
+  return length(r) >= 10
+}
+function hit(rule, s,   t) {
+  if (marked(s) || marked(prev)) return
+  t = s; gsub(/^[ \t]+/, "", t)
+  printf "%s:%d: %s: %s\n", rel, FNR, rule, t
+  n++
+}
+{
+  line = $0
+  if (line ~ /^[ \t]*#/) { prev = line; next }
+  if (mode == "wf") {
+    if (index(line, "github.event.pull_request.base.sha") > 0) hit("workflow-event-base-sha", line)
+  } else if (line ~ /git([ \t]+(-C[ \t]+[^ \t]+|-c[ \t]+[^ \t]+|--[a-z-]+(=[^ \t]+)?))*[ \t]+diff/ && index(line, "merge-base") == 0) {
+    rest = line; bad = 0
+    while (match(rest, /origin\/[A-Za-z0-9_${}\/-]+/)) {
+      after = substr(rest, RSTART + RLENGTH)
+      if (substr(after, 1, 3) != "...") bad = 1
+      rest = after
+    }
+    if (bad) hit("bin-unnarrowed-origin-diff", line)
+  }
+  prev = line
+}
+END { exit (n > 0) ? 1 : 0 }
+'
+
+files=0
+scan() { # <mode> <file>
+    local rel rc=0
+    rel="${2#"$ROOT"/}"
+    awk -v mode="$1" -v rel="$rel" "$AWK_PROG" "$2" >> "$TMP/hits" || rc=$?
+    if [ "$rc" -ge 2 ]; then
+        printf '%s: awk failed on %s\n' "$ME" "$rel" >&2
+        exit 2
+    fi
+    files=$((files + 1))
+}
+
+for f in "$ROOT"/.github/workflows/*.yml "$ROOT"/.github/workflows/*.yaml "$ROOT"/.github/actions/*/action.yml; do
+    [ -f "$f" ] || continue
+    scan wf "$f"
+done
+
+while IFS= read -r -d '' f; do
+    grep -Iq . "$f" || continue
+    scan bin "$f"
+done < <(find "$ROOT/bin" -type f ! -path '*/fixtures/*' ! -name 'test-*' ! -name '*.md' ! -name 'check-two-dot-diff-base' -print0 2>/dev/null | LC_ALL=C sort -z)
+
+count=$(awk 'END { print NR }' "$TMP/hits")
+if [ "$count" -eq 0 ]; then
+    printf '%s: OK (%d files scanned)\n' "$ME" "$files"
+    exit 0
+fi
+cat "$TMP/hits"
+if grep -q ': workflow-event-base-sha: ' "$TMP/hits"; then
+    # shellcheck disable=SC2016
+    printf '%s\n' 'workflow-event-base-sha: a pull_request job checks out the PR merge commit, so HEAD^1 is the base it was built on. github.event.pull_request.base.sha can be older, and a two-dot, three-dot or merge-base diff from it lists master'"'"'s newer files as the PR'"'"'s. Resolve the base with "$(git rev-parse HEAD^1)", or mark a non-diff use, or a job that checks out the PR head branch, with '"'"'# two-dot-ok: <reason>'"'"'.'
+fi
+if grep -q ': bin-unnarrowed-origin-diff: ' "$TMP/hits"; then
+    # shellcheck disable=SC2016
+    printf '%s\n' 'bin-unnarrowed-origin-diff: a git diff from origin/<base> without '"'"'...'"'"' or merge-base reads master'"'"'s newer lines as the branch'"'"'s. Use origin/<base>...HEAD, or diff from "$(git merge-base origin/<base> HEAD)", or mark a deliberate two-tip compare with '"'"'# two-dot-ok: <reason>'"'"'.'
+fi
+printf '%s: %d hit(s)\n' "$ME" "$count"
+exit 1

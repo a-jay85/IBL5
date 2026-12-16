@@ -52,7 +52,7 @@ if [[ ! -d "$WORKTREE_PATH" ]]; then
 fi
 
 # --- Get changed files against master ---
-CHANGED_FILES=$(git -C "$WORKTREE_PATH" diff --name-only origin/master...HEAD 2>/dev/null || true)
+CHANGED_FILES=$(git -C "$WORKTREE_PATH" diff -z --name-only origin/master...HEAD 2>/dev/null | tr '\0' '\n' || true)
 
 if [[ -z "$CHANGED_FILES" ]]; then
     exit 0

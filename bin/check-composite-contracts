@@ -458,7 +458,8 @@ else
   # because P7 and P8 pin that list to the promote workflow's job names.
   # `recheck` (text-hold-recheck-run.yml) is pinned in the same value for the same reason.
   # `recap` (sim-recap.yml, cron on master, tests no code) is pinned the same way.
-  p10_val="Aggregate check status,recheck,recap"
+  # `reviewer-eval-grow` (reviewer-eval-grow.yml, weekly cron on master, tests no code) too.
+  p10_val="Aggregate check status,recheck,recap,reviewer-eval-grow"
   p10_bad=""
   for var in IGNORE_PENDING_CHECKS IGNORE_FAILED_CHECKS; do
     wf_val="$(sed -n "s/^ *${var}: *//p" "$pp_file" | head -1 | sed 's/[[:space:]]*#.*$//' | tr -d "\"'" | sed 's/[[:space:]]*$//')"

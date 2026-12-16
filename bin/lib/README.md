@@ -1,6 +1,6 @@
 ---
 description: Index of shared library files sourced by bin/ scripts.
-last_verified: 2026-12-12
+last_verified: 2026-12-14
 ---
 
 # bin/lib — Shared Library Files
@@ -46,7 +46,7 @@ Sourced (not executed directly) by scripts in `bin/` and `bin/automouse/`. Each 
 | `shell-words.py` | Parses shell files through the pinned shfmt and prints a word-level view of each file. The `tokens` view lists words, operators, redirects and substitutions. The `pipes` view lists each pipeline and its stages. It exits 3 when shfmt is missing and 4 on a parse error (stdlib only, Python 3.9+). | Called by `bin/check-claude-cli-invocation` and `bin/check-pipefail-grep-q`; tested by `bin/test-shell-words` |
 | `shfmt.pin` | The one place the shfmt version and per-platform checksums live. | Read by `shell-words.py` and `bin/install-shfmt` |
 | `plan-row-xargs.py` | Prints the commands that xargs runs in one plan matrix row. It reads GNU xargs options with `getopt` and shell words with `shlex` (stdlib only, Python 3.9+). It exits 3 on a row it cannot parse, and `plan-matrix-rows.sh` routes that row local. | Called by `_row_xargs_words` in `plan-matrix-rows.sh`; tested by `bin/test-plan-checks-block` |
-| `plan-exec-mutations` | Owner of the `## Executable Mutations` grammar (ADR-0199): `parse`, `run`, `recover`, `pending`. `run --records FILE` takes parsed records in place of a plan, for the CI job that has no plan file. | Called by `bin/check-plan`, `bin/lib/prefire-verify` and `bin/lib/plan-checks-block` |
+| `plan-exec-mutations` | Owner of the `## Executable Mutations` grammar (ADR-0199): `parse`, `run`, `recover`, `pending`, `match`. `match` counts each row's `match:` text in the worktree or in a commit (`--rev`) and runs no check. `run --records FILE` takes parsed records in place of a plan, for the CI job that has no plan file. | Called by `bin/check-plan`, `bin/lib/prefire-verify` and `bin/lib/plan-checks-block` |
 | `plan-autonomy-contract` | Shared `stop_condition:` / `evidence:` frontmatter validator; invoked by `bin/check-plan` gate `[K]` and the `/post-plan` Phase 5.0d skill path |
 | `plan-model-tier` | Validate a raw `impl_model:` value against the accepted whitelist and classify it (`absent`/`opus-tier`/`sonnet-tier`/`haiku-tier`); shared by `plan-impl-model` and `plan-model-consistency` |
 | `plan-impl-model` | Resolve the automouse impl-agent model for a given plan file; rejects any value outside the `plan-model-tier` whitelist (exit 1, one line on stderr) instead of defaulting to Opus |
@@ -57,6 +57,6 @@ Sourced (not executed directly) by scripts in `bin/` and `bin/automouse/`. Each 
 | `post-review-findings.sh` | Convert a JSON findings array into inline review threads for `important` findings on a diff line, and one plain issue comment for every other finding; sourced by `/post-plan` Phase 4D, `/pr-review`, and `/security-audit` |
 | `pr-armable.sh` | Shared auto-merge "live hold" predicate for `/post-plan` Phase 6.5 arming conditions; `pr_ui_hold` takes the REST `pulls/N/files` list, which carries `previous_filename` for renames; sourced by `bin/pr-triage` and `/post-plan` |
 | `sim-recap-exemplar.txt` | Exemplar sim-recap text used as a style reference by the sim-recap prompt |
-| `tick-guards.sh` | Single-flight PID lock and fail-closed HID idle read shared by `bin/wt-gc-tick` and `bin/wt-sync-tick`; tested by `bin/test-tick-guards` |
+| `tick-guards.sh` | Single-flight PID lock, fail-closed HID idle read, and `free_disk_gb` (free GB via `df -Pk`, used by the low-disk bypass in `bin/wt-gc-tick`) shared by `bin/wt-gc-tick` and `bin/wt-sync-tick`; tested by `bin/test-tick-guards` |
 | `wt-compose.sh` | Worktree docker-compose helpers: slug format, compose file, `--env-file` flag, project label lookup |
-| `wt-guards.sh` | Shared worktree safety guards for scripts that modify or remove worktrees |
+| `wt-guards.sh` | Shared worktree safety guards for scripts that modify or remove worktrees, including `has_live_preview` (running preview of a worktree) and a dry-run mode for `kill_infra_processes` |

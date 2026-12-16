@@ -86,11 +86,11 @@ def triage_class(planfile, row: str, token: str, tracked: set[str]) -> str:
 
 def _tracked_files(repo_root: str) -> set[str]:
     try:
-        out = subprocess.run(["git", "-C", repo_root, "ls-files"], capture_output=True,
+        out = subprocess.run(["git", "-C", repo_root, "ls-files", "-z"], capture_output=True,
                              text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return set()
-    return set(out.splitlines())
+    return {p for p in out.split("\0") if p}
 
 
 def _corpus_paths(plans_dir: str, report: str | None) -> list[str]:

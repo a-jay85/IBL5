@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from . import manual_html, outcome_verdict
+from . import manual_html
 from .classify import GOLDEN_PATHS, JSB_CAPTURE_PREFIX
 from .sql_comments import migration_sections, strip_added_sql_comments
 from .state import ArmDecision, Classification, ConditionResult
@@ -110,8 +110,8 @@ def _uncomment_lines(body: str) -> list[str]:
     return out
 
 
-# Condition (9) deterministic hold-trigger surface (the enumerable subset; the
-# bounded LLM verdict may ADD holds on top — never release one).
+# Destructive-SQL hold-trigger surface. Condition (18) merge danger imports it.
+# Former condition (9) used it through deterministic_safety_holds, which evaluate no longer calls.
 # Raw regex: it matches SQL comment text too, so both callers blank comments with
 # sql_comments.strip_added_sql_comments first. Condition (9) scans only the added lines of up
 # .sql migrations (Classification.migration_diff minus *.down.sql), and it defers to merge
@@ -381,8 +381,7 @@ def parity_fallback_detail(inp) -> str:
 
 def deterministic_safety_holds(cls: Classification, title: str, *,
                                merge_danger_state: str = "MISSING") -> list[str]:
-    """Condition (9)'s enumerable hold-triggers. The bounded LLM verdict (when
-    enabled) can only APPEND to this list.
+    """Former condition (9)'s hold-triggers. evaluate no longer calls this (PR #4617); only tests do.
 
     Scans the comment-stripped added lines of up .sql migrations only, so schema-dump, doc and
     code text, SQL comments and down files never hold here. When merge_danger_state is TWO-WAY,
@@ -418,7 +417,6 @@ class ArmInputs:
     plan_checks_holding: Optional[tuple[str, ...]] = None
     ui_paths: Optional[list[str]] = None  # git.conformance_files(): lists a rename's source too; None = classification.files
     docs_refresh_rules_diffs: Optional[dict[str, str]] = None  # split_docs_refresh_rules_diffs(); None = never captured -> rules paths hold
-    llm_safety_holds: list[str] = field(default_factory=list)  # bounded-LLM ADDed holds
     plan_slug_drift: str = ""                 # plan adopted by slug drift -> hold
     unresolved_findings: Optional[list[str]] = None   # None = never consulted -> BLOCKS
     review_terminal: Optional[str] = None             # slim seat terminal word (READY / NOT READY); None or "" = seat did not run
@@ -440,7 +438,6 @@ class ArmInputs:
     branch: str = ""                              # git.branch(); "" fails the docs-refresh branch clause (fail-closed)
     retried_stages: list[str] = field(default_factory=list)   # RunResult.retries keys; only decorates a no-verdict hold reason, never clears one
     conformance_fix_note: str = ""   # Phase 5.0-pre fixer summary appended to the condition-(3) hold line; "" = fixer did not run
-    outcome_state: str = "missing"   # condition (22): outcome_verdict state on this head; only "works" arms a behavior diff
 
 
 def docs_refresh_verdict(inputs: "ArmInputs") -> Optional[str]:
@@ -900,16 +897,5 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     parts += ["plan-checks step did not run"] if pc is None else list(pc)
     xm_reason = "; ".join(parts)[:300]
     cs.append(ConditionResult(19, "exec-mutations", xm_blocked, xm_reason if xm_blocked else ""))
-
-    # condition (22) — outcome verdict (ADR-0336). Fail closed: a missing exempt list raises.
-    # Stays out of the second-reviewer clear set (7, 10, 17), so no seat can clear it.
-    files = _ui_paths(inp)
-    needs = outcome_verdict.needs_outcome(files)
-    if needs and inp.outcome_state != "works":
-        cs.append(ConditionResult(22, "outcome-verdict", True,
-                                  f"outcome verdict is {inp.outcome_state} on this head; "
-                                  "the outcome bot must report Works first"))
-    else:
-        cs.append(ConditionResult(22, "outcome-verdict", False, ""))
 
     return ArmDecision(armed=not any(c.blocked for c in cs), conditions=cs)

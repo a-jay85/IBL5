@@ -12,7 +12,7 @@ name: Auto-promote to production
 on:
   workflow_run:
     # ALL master-push workflows, path-filtered or not. The branches filter below keeps PR runs out.
-    # The unfiltered two guarantee an event exists at all; the filtered twelve
+    # The unfiltered two guarantee an event exists at all; the filtered thirteen
     # guarantee a LATE event, after the slow gates have finished.
     workflows:
       - gitleaks
@@ -29,6 +29,7 @@ on:
       - Update BEHIND PRs
       - Doc Freshness Audit
       - Mirror CI images
+      - Reviewer eval corpus growth
     types: [completed]
     # Head-branch filter: every listed workflow also runs on pull_request, and each PR
     # completion was starting a promote run that only cancelled or skipped (50 starts in
@@ -105,8 +106,10 @@ jobs:
           # `recap` (sim-recap.yml) is the same case: its 10-minute cron
           # lands on master HEAD, it tests no code, a transient prod SSH
           # timeout fails it, and it is not in the workflow_run list either.
-          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap
-          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap
+          # `reviewer-eval-grow` (reviewer-eval-grow.yml) is the same case: its
+          # Sunday cron and its push run land on master HEAD and test no code.
+          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow
+          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow
         shell: bash
         run: bin/promote-master-to-production "$PROMOTE_SHA" | tee -a "$GITHUB_OUTPUT"
 

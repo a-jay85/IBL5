@@ -97,7 +97,7 @@ if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
 fi
 
 # Infection's --git-diff-* reads `git diff`, which cannot see untracked files.
-UNTRACKED="$(git ls-files --others --exclude-standard -- 'classes/**/*.php')"
+UNTRACKED="$(set -o pipefail; git ls-files -z --others --exclude-standard -- 'classes/**/*.php' | tr '\0' '\n')"
 if [ -n "$UNTRACKED" ]; then
     NUNTRACKED=0
     while IFS= read -r f; do
@@ -112,7 +112,7 @@ fi
 # Mirrors CI's skip=true. Diffing the merge-base against the working tree also
 # counts uncommitted work, which is what an implementation session has.
 MB="$(git merge-base "$BASE" HEAD)"
-CHANGED="$(git diff --name-only --diff-filter=AM "$MB" -- 'classes/**/*.php')"
+CHANGED="$(set -o pipefail; git diff -z --name-only --diff-filter=AM "$MB" -- 'classes/**/*.php' | tr '\0' '\n')"
 if [ -z "$CHANGED" ]; then
     echo "SKIP: no added or modified classes/**/*.php files vs $BASE; CI skips the mutation job for this diff too."
     exit 0

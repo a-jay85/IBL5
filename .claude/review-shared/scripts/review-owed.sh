@@ -156,14 +156,15 @@ if [ -n "$STICKY_FILE" ]; then
 else
   GH_OUT="$(gh pr view "$PR" --json comments 2>/dev/null)" || owed "gh-failed"
   [ -n "$GH_OUT" ] || owed "gh-failed"
-  STICKY_COUNT="$(jq '[.comments[]? | select((.body // "") | contains("<!-- pr-ready-verdict -->"))] | length' <<< "$GH_OUT" 2>/dev/null)" || owed "jq-failed"
+  STICKY_COUNT="$(jq '[.comments[]? | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | length' <<< "$GH_OUT" 2>/dev/null)" || owed "jq-failed"
   [ "$STICKY_COUNT" -gt 1 ] 2>/dev/null && owed "multiple-sticky-comments"
   [ "$STICKY_COUNT" -eq 0 ] 2>/dev/null && owed "no-verdict-comment"
-  BODY="$(jq -r '[.comments[]? | select((.body // "") | contains("<!-- pr-ready-verdict -->"))][0].body' <<< "$GH_OUT" 2>/dev/null | tr -d '\r')" || owed "jq-failed"
+  BODY="$(jq -r '[.comments[]? | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))][0].body' <<< "$GH_OUT" 2>/dev/null | tr -d '\r')" || owed "jq-failed"
   [ -n "$BODY" ] || owed "no-verdict-comment"
 fi
 
 # Facts. Line 1 only for the tree line (parity with skip-review.sh Step 8); first marker wins.
+# shellcheck disable=SC2337  # only the captured text is read; `|| true` drops the exit code
 TREE_LINE="$(head -1 <<< "$BODY" | grep -m1 -oE '^\*\*Reviewed tree:\*\* [0-9a-f]{40}$')" || true
 [ -n "$TREE_LINE" ] && RECORDED="${TREE_LINE##* }"
 MARK="$(grep -m1 -oE 'REVIEW-COVERAGE: (NONE|STALE|CURRENT|UNKNOWN)' <<< "$BODY")" || true

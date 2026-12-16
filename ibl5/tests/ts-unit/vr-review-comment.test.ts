@@ -323,3 +323,61 @@ describe('planTidyEdits', () => {
     expect(edits[0]).toMatchObject({ op: 'patch-comment', id: 1 });
   });
 });
+
+describe('buildComment — screenshot result line (backlog#2297)', () => {
+  const RESULT = '📸 **Screenshot result:**';
+  const zeroDiffGlobal = {
+    diffCells: [] as DiffCell[],
+    infraCells: [] as InfraCell[],
+    uncoveredChangedPaths: [] as string[],
+    globalChange: true,
+    pagesUrl: PAGES_URL,
+  };
+
+  it('S1: zero changed views with a global change prints the result above the banner', () => {
+    const md = buildComment({ ...zeroDiffGlobal, renderedCells: 151 });
+    expect(md).toContain(`${RESULT} 151 views compared: 0 changed, 0 new, 0 failed or unstable.`);
+    expect(md.indexOf(RESULT)).toBeGreaterThan(-1);
+    expect(md.indexOf(RESULT)).toBeLessThan(md.indexOf('Global change detected'));
+    expect(md).not.toContain('No visual diffs detected');
+  });
+
+  it('S2: counts changed, new and failed-or-unstable cells separately', () => {
+    const diffCells: DiffCell[] = [
+      { module: 'standings', viewport: 'desktop', title: 'standings', isNew: false },
+      { module: 'player-movement', viewport: 'desktop', title: 'player-movement', isNew: true },
+      { module: 'player-movement', viewport: 'mobile', title: 'player-movement-mobile', isNew: true },
+    ];
+    const infraCells: InfraCell[] = [
+      { module: 'draft-history', viewport: 'desktop', title: 'draft-history', error: 'TimeoutError' },
+    ];
+    const md = buildComment({
+      ...zeroDiffGlobal,
+      diffCells,
+      infraCells,
+      globalChange: false,
+      renderedCells: 40,
+    });
+    expect(md).toContain('40 views compared: 1 changed, 2 new, 1 failed or unstable.');
+  });
+
+  it('S3: renderedCells 0 prints an unknown result, never 0 changed', () => {
+    const md = buildComment({ ...zeroDiffGlobal, renderedCells: 0 });
+    expect(md).toContain(`${RESULT} unknown.`);
+    expect(md).not.toContain('0 changed');
+    expect(md).toContain('Global change detected');
+  });
+
+  it('S4: omits the result line when renderedCells is absent', () => {
+    const md = buildComment(zeroDiffGlobal);
+    expect(md).not.toContain('Screenshot result');
+  });
+
+  it('S5: negative or fractional renderedCells prints an unknown result', () => {
+    for (const renderedCells of [-1, 1.5]) {
+      const md = buildComment({ ...zeroDiffGlobal, renderedCells });
+      expect(md).toContain(`${RESULT} unknown.`);
+      expect(md).not.toContain('views compared');
+    }
+  });
+});

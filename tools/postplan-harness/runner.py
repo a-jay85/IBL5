@@ -7,8 +7,7 @@ findings via bin/lib/pr-armable.sh, (12) retired with the Phase 5.5 review, (13)
 plan-slug-drift hold, (14) the conflict-resolved flag, (15) already-red CI checks), the Phase 5.5 sticky verdict comment, the review-owed decision that follows it,
 CI-watch interpretation, terminal states,
 side-effect gating, and the audit log. Bounded LLM calls own: PR copy, review/security
-judgment, finding scoring, plan-blind manual-step classification, and the add-only
-safety verdict.
+judgment, finding scoring, and plan-blind manual-step classification.
 
 Modes:
   replay           — point-in-time fixture from a historical trace; gh mutations
@@ -46,13 +45,14 @@ from harness import (adr_draft, body_numbers, cifix, cifix_ship, ciwatch, confor
                      manual_rows, manual_testing, metafix, outcome_log, outofscope, plan_guard, prosefix, rebase_cause, rules_budget_carveout,
                      same_run_threads, schemas, scope_conformance, statefile, usage_pause)
 from harness import labels
-from harness import outcome_run, outcome_verdict
+from harness.labels import NON_HOLDING_LABELS
 from harness import conflict_report
 from harness import manual_html
 from harness import armable as _armable_mod
 from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
+from harness import plan_reanchor
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
                              manual_testing_clearance, manual_testing_state, meta_checks_clearance,
                              meta_checks_flag_path,
@@ -80,7 +80,8 @@ from harness.classify import (BACKLOG_REPO,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
                               upsert_hold_notice, upsert_merge_digest,
                               upsert_outcome_line, upsert_residual_phases,
-                              upsert_scope_notes)
+                              upsert_scope_notes,
+                              render_close_calls, upsert_close_calls)
 from harness.gate_backtest import upsert_gate_backtest
 from harness import merge_danger
 from harness import savedline
@@ -95,9 +96,9 @@ from harness import snapshot_regen
 from harness import baseline_guard
 from harness.state import (PRECOMMIT_HANG, SUBPROCESS_TIMEOUT, HarnessError, RunResult, TerminalState,
                            UsageLedger)
-from harness.thread_ingestion import run_thread_ingestion
+from harness.thread_ingestion import fetch_trusted_threads, run_thread_ingestion
 from harness.adapters.ghad import LiveGh, RecordingGh
-from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, ReplayGit, classify_local_gate_denial,
+from harness.adapters.gitad import (LiveGit, MASTER_REVIEW_BASE, PLAN_ROWS_KIND, ReplayGit, classify_local_gate_denial,
                                     is_stale_base, is_stale_lease)
 from harness.adapters.llm import ClaudeCli, FixtureLlm, TOOLED_TIMEOUT, reap_live_groups
 from harness.adapters.probe import FixtureProbe, LiveProbe
@@ -338,13 +339,14 @@ def run(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         plans_dir: str | None = None, live: bool = False,
         explicit_path: str | None = None,
         probe=None, state_dir: str | None = None, rebase_only: bool = False,
-        red_ci_rescue: bool = False) -> RunResult:
+        red_ci_rescue: bool = False, thread_rescue: bool = False) -> RunResult:
     """One pass, plus at most one re-run when a merged stacked child PR moved the
     branch after the review pass. The re-run repeats review, CI and every arming condition
     on the adopted tree; a second move there fails closed as remote-head-diverged."""
     kw = dict(mode=mode, worktree=worktree, headless=headless, plans_dir=plans_dir,
               live=live, explicit_path=explicit_path, probe=probe,
-              state_dir=state_dir, rebase_only=rebase_only, red_ci_rescue=red_ci_rescue)
+              state_dir=state_dir, rebase_only=rebase_only, red_ci_rescue=red_ci_rescue,
+              thread_rescue=thread_rescue)
     res = _run_pass(fixture, out_dir, llm, stacked_restarts=0, defer_llm_close=True, **kw)
     if res.error_kind != "stacked-child-restart":  # no stacked child adopted
         return res
@@ -377,6 +379,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
               explicit_path: str | None = None,
               probe=None, state_dir: str | None = None, rebase_only: bool = False,
               red_ci_rescue: bool = False,
+              thread_rescue: bool = False,
               stacked_restarts: int = 0,
               prior_audit: list[str] | None = None,
               defer_llm_close: bool = False) -> RunResult:
@@ -443,7 +446,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
 
     plan_guard.install(llm, getattr(plan, "path", None),
                        audit_dir=os.path.join(out_dir, "plan-guard") if out_dir else None,
-                       log=log)
+                       log=log, worktree=worktree)
     guard_kw = dict(out_dir=out_dir, live=live, state_dir=state_dir, slug=slug)
     plan_guard.guard_arming(gh, lambda: _plan_guard_sync(llm, git, plan, log, **guard_kw))
     _plan_guard_sync(llm, git, plan, log, **guard_kw)  # read a prior hold before any commit
@@ -534,6 +537,17 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                       state_dir=state_dir, plan=plan, mode=mode,
                                       fixture=fixture, run_started=run_started)
 
+        if thread_rescue:
+            ok, why, tr_pr = _thread_rescue_gate(
+                git, gh, slug, worktree, out_dir, live, state_dir, mode, log)
+            if not ok:
+                # Never fall through: the full path would re-review and re-arm an armed PR.
+                res.thread_rescue = {"outcome": f"not-eligible: {why}"}
+                res.terminal = TerminalState.REBASED_HELD
+                return _finish(res, out_dir)
+            return _thread_rescue(res, git, gh, llm, tr_pr, worktree, log, out_dir, slug=slug,
+                                  live=live, state_dir=state_dir, plan=plan)
+
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
         copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, cls, plan, log,
                                        files=files, diff_body=diff)
@@ -589,6 +603,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             create_body = copy["summary_md"] or ""
             create_body = _apply_backlog_closes(create_body, plan, log)
             create_body = _upsert_no_adr_markers(create_body, plan)
+            create_body = upsert_close_calls(create_body, render_close_calls(plan.close_calls) if plan.found else "")
             _owner = "" if plan.found else owner_intent.pr_section(res.slug)
             create_body = owner_intent.upsert_owner_request(create_body, _owner)
             create_body = upsert_gate_fix(create_body, render_gate_fix(res.gate_fix))
@@ -746,7 +761,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # that follows (strip_change_blocks, gate_backtest) and the
         # single pr_edit_body call are unchanged.
         body = upsert_hold_notice(body, plan.hold_justification)
-        body = upsert_outcome_line(body, plan.outcome_line if plan.found else None)
+        body = upsert_outcome_line(body, plan.outcome_line if plan.found else None,
+                                   plan.proof_line if plan.found else None)
+        body = upsert_close_calls(body, render_close_calls(plan.close_calls) if plan.found else "")
         # Every pass (idempotent), so a fixer rewrite or an older body is repaired;
         # outside the clearance == "UNKNOWN" branch on purpose.
         body = upsert_after_merge(
@@ -817,24 +834,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             os.path.join(_state_dir(out_dir, live, state_dir), outcome_log.LOG_BASENAME),
             pr, cycle_since, log, pipeline="harness")
 
-        outcome_heads: list[str] = []
-
-        def _run_outcome():
-            # A verdict only counts on the head it ran on, so every later push calls this
-            # again before the next arm. An unmoved head skips the repeat bot run.
-            if not (live and pr and worktree and os.path.isdir(worktree)):
-                return
-            head_ = git.head()
-            if outcome_heads[-1:] == [head_]:
-                return
-            outcome_run.runner_step(
-                llm=llm, gh=gh, pr=pr, head=head_, body=gh.pr_body() or body,
-                plan_found=plan.found, branch=res.slug,
-                files=git.conformance_files(), worktree=worktree,
-                show_blob=manual_testing.show_blob_for(worktree), master_sha=master_sha,
-                state_dir=_state_dir(out_dir, live, state_dir), log=log)
-            outcome_heads.append(head_)
-
         def _evaluate_arm(log_suffix=""):
             # Phases 6.7..6.5 as one unit.
             nonlocal sha, bg_ci
@@ -855,11 +854,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 log(f"phase6.7: bringup={mt.bringup} rows={len(mt.rows)} "
                     f"ticked={len(mt.ticked)} all_ticked={mt.all_ticked}"
                     + (f" errors={';'.join(mt.errors)}" if mt.errors else ""))
-
-            # ---- Phase 6.7b: outcome bot run (ADR-0336) -------------------
-            # After manual testing, on this pass's head. Arming reads the posted
-            # verdict back from the PR, so a failed run holds.
-            _run_outcome()
 
             # ---- Phase 6.5: arming ----------------------------------------
             # Condition (15): snapshot any checks already in the fail bucket before
@@ -948,9 +942,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 aggregator_required=(gh.aggregator_required(AGGREGATOR_CONTEXT) if live
                                      else bool((fixture or {}).get("aggregator_required", False))),
                 meta_checks_status=_mc_status,
-                # Condition (22): read live from the PR, the same comment PR2's card reads.
-                outcome_state=(outcome_verdict.state_for_pr(pr, git.head()) if live and pr
-                               else (fixture or {}).get("outcome_state", "works")),
                 gate_backtest_status=_gb.status,
                 gate_backtest_reason=_gb.reason,
                 merge_danger_state=_arm_merge_danger_state(_arm_body, worktree,
@@ -963,13 +954,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             if not live and (fixture or {}).get("red_ci_checks") is not None:
                 # replay-only seam for condition (15): live mode never reads this path
                 inputs.failed_checks = sorted(set((fixture or {}).get("red_ci_checks") or []))
-            preview = evaluate(inputs)
-            if not preview.holds:
-                # only spend the add-only safety verdict when deterministic checks pass
-                verdict = llm.call("safety-verdict", "haiku",
-                                   llm_calls.safety_verdict_prompt(cls, inputs.pr_title, preview),
-                                   schemas.validate_safety_verdict)
-                inputs.llm_safety_holds = verdict["holds"]
             decision = evaluate(inputs)
             res.arm = decision
             for c in decision.conditions:
@@ -1108,17 +1092,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         fix_push_disarmed: list[bool] = []
 
         def _disarm_before_fix_push() -> None:
-            if pr and not fix_push_disarmed:
-                gh.pr_disable_auto_merge(pr)      # disarm BEFORE the fix push
-                still_armed = getattr(gh, "pr_auto_merge_armed", None)
-                if still_armed is not None and still_armed(pr):
-                    gh.pr_disable_auto_merge(pr)  # the adapter swallows errors: retry once
-                    if still_armed(pr):
-                        # Unconfirmed: leave the flag unset so the post-push recheck disarms.
-                        log("phase7 armed recheck: disarm before a fix push NOT confirmed")
-                        return
+            if pr and not fix_push_disarmed and _disarm_for_push(gh, pr, log):
                 fix_push_disarmed.append(True)
-                log("phase7 armed recheck: disarmed before a fix push")
 
         if fix_enabled and outcome.exit_code == 8:
             sha, outcome = _ci_fix_loop(git, gh, llm, log, res, worktree=worktree, pr=pr,
@@ -1138,7 +1113,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             log(f"phase7 ci(after fix loop): exit={outcome.exit_code} "
                 f"failed={outcome.failed}")
             fix_loop_ran = True
-            _run_outcome()   # before the re-arm: a fix push made the verdict stale
 
         if fix_loop_ran and outcome.exit_code == 0 and pr:
             decision = _rearm_after_ci_fix(
@@ -1157,7 +1131,6 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             res.ci_head = sha or None
             res.ci_outcome = {0: "green", 8: "failed"}.get(outcome.exit_code,
                                                            "indeterminate")
-            _run_outcome()   # a BEHIND rebase is a new head too
 
         # Final arm: only when the slim reviewer passes the current head. A held PR ends
         # SHIPPED_HELD.
@@ -1407,25 +1380,66 @@ def _reclaim_stale_lease(git, log, phase: str, snap, *, run_git=None) -> None:
         f"({why}); lease refreshed")
 
 
+def _disarm_for_push(gh, pr, log) -> bool:
+    """Turn auto-merge off before a push. True only when the recheck reads unarmed, or
+    the adapter has no recheck."""
+    gh.pr_disable_auto_merge(pr)      # disarm BEFORE the fix push
+    still_armed = getattr(gh, "pr_auto_merge_armed", None)
+    if still_armed is not None and still_armed(pr):
+        gh.pr_disable_auto_merge(pr)  # the adapter swallows errors: retry once
+        if still_armed(pr):
+            # Unconfirmed: the caller keeps treating the PR as armed.
+            log("phase7 armed recheck: disarm before a fix push NOT confirmed")
+            return False
+    log("phase7 armed recheck: disarmed before a fix push")
+    return True
+
+
 def _run_thread_ingestion_phase(gh, llm, git, worktree, pr, pre_posting_ids, out_dir,
-                                log, res, outcome_log_path=None) -> dict:
+                                log, res, outcome_log_path=None,
+                                hold_important_declines=False, before_push=None,
+                                pushed=None) -> dict:
     """Phase 4.5 wrapper: same commit/push injection as the Phase 5.5 remediation.
     Swallows everything except gate-path-edit (a local commit touched a gate-owning
     path; shipping it later would bypass the gate), push-failed (the tree and origin
     disagree; nothing downstream can reason about the head) and remote-unreachable
-    (GitHub is down; the run must reach exit 76)."""
+    (GitHub is down; the run must reach exit 76). With `before_push` (the thread rescue)
+    any other push error also becomes push-failed: auto-merge is already off and the local
+    fix commit is not on the remote, so a swallowed error would read as a pushed fix.
+    `pushed`, when given, counts the pushes that landed and keeps the last pushed head, so
+    a later push failure can still report the threads an earlier push fixed."""
     t0 = time.monotonic()
+
+    def _push():
+        if before_push is not None and not before_push():
+            raise HarnessError("push-failed", "disarm before a thread-rescue push not confirmed")
+        try:
+            head = _push_with_gate_fix(git, log, "phase4.5", llm=llm, worktree=worktree,
+                                       out_dir=out_dir, res=res, gh=gh,
+                                       pr=(pr if isinstance(git, LiveGit) else None))
+            if pushed is not None:
+                pushed["n"] = pushed.get("n", 0) + 1
+                pushed["head"] = head or git.head()
+            return head
+        except HarnessError as e:
+            if before_push is None or e.kind in ("push-failed", "remote-unreachable"):
+                raise
+            raise HarnessError("push-failed", f"thread-rescue push {e.kind}: {e.detail}") from e
+        except Exception as e:
+            if before_push is None:
+                raise
+            # auto-merge is already off; never let this read as a pushed fix
+            raise HarnessError("push-failed", f"thread-rescue push {e!r}") from e
+
     try:
         out = run_thread_ingestion(
             gh, llm, git, worktree or ".", pr, pre_posting_ids, out_dir, log,
             outcome_log_path=outcome_log_path,
+            hold_important_declines=hold_important_declines,
             include_outdated=True,   # Phase 4.5 re-runs drain outdated trusted threads left by earlier runs
             commit=lambda msg: _commit_with_gate_fix(
                 git, worktree, msg, log, phase="phase4.5", llm=llm, res=res, ledger=True),
-            push=lambda: _push_with_gate_fix(git, log, "phase4.5", llm=llm,
-                                             worktree=worktree, out_dir=out_dir,
-                                             res=res, gh=gh,
-                                             pr=(pr if isinstance(git, LiveGit) else None)))
+            push=_push)
     except HarnessError as e:
         if e.kind in ("gate-path-edit", "push-failed", "remote-unreachable"):
             raise
@@ -1638,6 +1652,9 @@ def _push_with_gate_fix(git, log, phase, *, llm, worktree, out_dir, res, pr=None
         return _push_with_adr_draft(git, log, phase, llm=llm, worktree=worktree,
                                     out_dir=out_dir, res=res, pr=pr)
     except HarnessError as e:
+        if e.kind == PLAN_ROWS_KIND:
+            log(f"{phase}: push refused, plan rows NOT-APPLIED; gatefix skipped")
+            raise
         if e.kind == "local-gate" and worktree and git.is_dirty():
             log(f"{phase}: gatefix skipped: dirty tree at push site")
             raise
@@ -2071,6 +2088,23 @@ def _meta_check_skip(gh, pr, res, names, out_dir, *, log, run_started) -> "list[
     return cifix.attribute_meta_failure(text, recorded)
 
 
+def _cifix_reanchor_report(res, worktree) -> str:
+    """The plan's NOT-APPLIED rows as `plan-exec-mutations match` reports them, or ""."""
+    plan = getattr(res, "plan", None)
+    if not (plan and getattr(plan, "found", False) and getattr(plan, "path", None)):
+        return ""
+    return plan_reanchor.not_applied_rows(plan.path, worktree)[1]
+
+
+def _cifix_plan_rows_refused(err, log) -> bool:
+    """True when the pre-push hook refused a ci-fix push for NOT-APPLIED plan rows. The
+    commit stays local and the next attempt's re-anchor set holds the rows it broke."""
+    if err.kind == PLAN_ROWS_KIND:
+        log("phase7 ci-fix: push refused, plan rows NOT-APPLIED; next iteration re-anchors")
+        return True
+    return False
+
+
 def _ci_fix_plan_text(res, fixture) -> str:
     """Plan text for the own-gate skip's Plan checks test, or "" on any doubt."""
     if fixture and fixture.get("plan_content"):
@@ -2196,7 +2230,7 @@ def _plan_guard_hold_now(gh, pr, log) -> None:
     arm the PR while ci-fix is still pushing and watching CI."""
     held = plan_guard.arm_blockers(gh)
     if held:
-        _decline_arm(gh, pr, log, "; ".join(held))
+        _decline_arm_relayed(gh, pr, log, "; ".join(held))
 
 
 def _plan_guard_hold_on_exit(llm, git, gh, res, plan, log, **guard_kw) -> None:
@@ -2436,6 +2470,10 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 except HarnessError as e:
                     if e.kind == "remote-head-diverged":
                         raise
+                    if _cifix_plan_rows_refused(e, log):
+                        last = "plan-rows"
+                        trail.append("dep catch-up: plan-rows")
+                        continue
                     last = _phase7_stop(log, trail, 0, sha, "catchup", e)
                     break
                 res.ci_head = sha
@@ -2505,6 +2543,7 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
         try:
             remaining = _CI_FIX_WALL_BUDGET_SECS - (time.time() - run_started)
             reply = ""
+            reanchor_report = _cifix_reanchor_report(res, worktree)
             carveout = rules_budget_carveout.snapshot(names, git, worktree)
             log(f"phase7 ci-fix attempt {attempt}: rules-budget carve-out "
                 + (f"active for {', '.join(sorted(carveout.in_diff))}" if carveout.active
@@ -2517,7 +2556,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                                                             fix_dir, cifix_ship.PROPOSAL_FILENAME),
                                                         rules_carveout=(tuple(sorted(carveout.in_diff))
                                                                         if carveout.active else ()),
-                                                        full_log_paths=full_log_paths),
+                                                        full_log_paths=full_log_paths,
+                                                        reanchor_rows=reanchor_report),
                                     cwd=worktree or ".", allowed_tools=cifix.CI_FIX_ALLOWED_TOOLS,
                                     denied_tools=cifix.CI_FIX_DENIED_TOOLS, add_dirs=(fix_dir,),
                                     timeout=int(min(TOOLED_TIMEOUT, remaining / 2)))
@@ -2536,6 +2576,8 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 raise
             last = _phase7_stop(log, trail, attempt, sha, stage, e)
             break
+        # Rows the plan guard kept as re-anchored during this attempt (backlog#2441).
+        rows_done = plan_guard.take_reanchored(llm)
 
         # PR-body proposal: the agent may not run `gh pr edit`; the harness judges the
         # proposal and applies only a body that leaves every waiver and attestation alone.
@@ -2578,11 +2620,14 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 outcome = ciwatch.CiOutcome(8 if others else 0, others,
                                             "phase7 body-only re-watch")
                 last = "still-red" if others else "body-fixed"
-        elif new == "":
+        elif new == "" and not rows_done:
             last = "no-change"
             _keep_reply(replies, attempt, "no-change", reply)
         else:
-            gate_hits = cifix.ci_fix_denied_edits(git.changed_files(f"{new}^"))
+            # A re-anchor with no code diff joins the push and re-watch below: it pushes
+            # only a commit an earlier refused push left local, then rewrites the
+            # plan-checks block so Plan checks re-runs on the re-anchored rows.
+            gate_hits = cifix.ci_fix_denied_edits(git.changed_files(f"{new}^")) if new else []
             if gate_hits and rules_budget_carveout.permit(gate_hits, carveout, worktree,
                                                           new, log):
                 gate_hits = []
@@ -2596,26 +2641,40 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                 trail.append(f"attempt {attempt}: {last}")
                 break
             else:
-                pre_push_head, head_before = new, git.head()
+                head_before = git.head()
+                pre_push_head = new or head_before
                 try:
-                    if before_push:
-                        before_push()      # armed PR: disarm before the ci-fix push
-                    pushed = _push_with_gate_fix(
-                        git, log, "phase7", llm=llm, worktree=worktree,
-                        out_dir=out_dir, res=res, gh=gh,
-                        pr=(pr if isinstance(git, LiveGit) else None))
-                    # Only a head the push path moved (catch-up rebase, ADR draft)
-                    # replaces the fix commit's own sha.
-                    sha = pushed if pushed and pushed != head_before else new
-                    _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
-                    if mode != "replay":
-                        _start_review_after_fix(gh, pr, log)
+                    if new or head_before != sha:
+                        if before_push:
+                            before_push()      # armed PR: disarm before the ci-fix push
+                        pushed = _push_with_gate_fix(
+                            git, log, "phase7", llm=llm, worktree=worktree,
+                            out_dir=out_dir, res=res, gh=gh,
+                            pr=(pr if isinstance(git, LiveGit) else None))
+                        # Only a head the push path moved (catch-up rebase, ADR draft)
+                        # replaces the fix commit's own sha.
+                        sha = pushed if pushed and pushed != head_before else pre_push_head
+                        _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
+                        if mode != "replay":
+                            _start_review_after_fix(gh, pr, log)
                 except HarnessError as push_err:
                     if push_err.kind == "remote-head-diverged":
                         raise
+                    if _cifix_plan_rows_refused(push_err, log):
+                        last = "plan-rows"
+                        _keep_reply(replies, attempt, last, reply)
+                        log(f"phase7 ci-fix attempt {attempt}: model={cifix.CI_FIX_MODEL_ID} "
+                            f"outcome={last} sha={str(sha)[:8]}")
+                        trail.append(f"attempt {attempt}: {last}")
+                        continue
                     last = _phase7_stop(log, trail, attempt, sha, "push", push_err,
-                                         local_sha=new)
+                                         local_sha=new or head_before)
                     break
+                if rows_done:
+                    log(f"phase7 ci-fix: re-anchored plan rows {', '.join(rows_done)}; "
+                        "rewriting the plan-checks block")
+                    _plan_checks_step(gh, getattr(res, "plan", None), worktree, pr,
+                                      mode != "replay", log, fixture)
                 if sha != pre_push_head:
                     log(f"phase7 ci-fix: push caught up to origin/master; "
                         f"head {str(pre_push_head)[:8]} -> {str(sha)[:8]}; re-watching CI")
@@ -2659,7 +2718,10 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         outcome = ciwatch.CiOutcome(-1, [], "replay: ci_fix_rewatch exhausted")
 
                 new_kind, _ = cifix.triage(outcome.failed if outcome.exit_code == 8 else [])
-                if outcome.exit_code != 8:
+                if new == "":
+                    last = "re-anchored"
+                    _keep_reply(replies, attempt, last, reply)
+                elif outcome.exit_code != 8:
                     last = "fixed"
                 else:
                     last = "still-red"
@@ -2707,15 +2769,7 @@ def _rearm_after_ci_fix(git, gh, llm, log, res, state, inputs, decision, outcome
         meta_checks_status=meta_checks_clearance(flag, rc),
         failed_checks=sorted(set(outcome.failed or [])),
         gate_backtest_status=gb.status, gate_backtest_reason=gb.reason,
-        parity_lane=parity_lane.arm_input_value(worktree or ".", git.branch(), git.conformance_files),
-        llm_safety_holds=[])
-    preview = evaluate(new)
-    if not preview.holds:
-        verdict = llm.call("safety-verdict", "haiku",
-                           llm_calls.safety_verdict_prompt(new.classification, new.pr_title,
-                                                           preview),
-                           schemas.validate_safety_verdict)
-        new.llm_safety_holds = verdict["holds"]
+        parity_lane=parity_lane.arm_input_value(worktree or ".", git.branch(), git.conformance_files))
     nd = evaluate(new)
     res.arm = nd
     log("phase7 re-arm: " + ("ARMED" if nd.armed else
@@ -3054,14 +3108,79 @@ def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None
             body = gh.pr_arm_sticky_body(pr)
         if not fidelity.verdict_allows_arm(fidelity.sticky_arming_verdict(body)):
             return
-        lines = [ln for ln in body.splitlines() if not ln.startswith("<!-- pr-ready-holds:")]
+        lines = [ln for ln in body.splitlines() if not ln.startswith("<!-- pr-ready-holds:")
+                 and not ln.startswith(fidelity.ARM_PENDING_PREFIX)]
         at = next((i for i, ln in enumerate(lines) if "· auto-merge " in ln), -1)
         if at >= 0:
+            lines[at] = lines[at].replace(fidelity.ARM_PENDING_BANNER, "· auto-merge held")
             lines[at] = lines[at].replace("· auto-merge armed", "· auto-merge held")
         lines[at + 1:at + 1] = ["", fidelity.ARM_HELD_MARKER, f"Auto-merge held: {reason}"]
         gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _banner_at(lines: list[str]) -> int:
+    """Index of the sticky's `· auto-merge ` banner line, or -1."""
+    return next((i for i, ln in enumerate(lines) if "· auto-merge " in ln), -1)
+
+
+def _is_plain_held(line: str) -> bool:
+    return "· auto-merge held" in line and fidelity.ARM_PENDING_BANNER not in line
+
+
+def _mark_sticky_unarmed(gh, pr, log, why: str) -> None:
+    """Show on the sticky that post-plan did not arm the PR yet (ADR-0351).
+
+    Used for the /pr-review wait and a failed arm call. Neither is a hold, so this
+    never writes ARM_HELD_MARKER: the settle path must still read a passing verdict.
+    Skips a sticky whose banner reads plain held. Writes only on a change. Never raises.
+    """
+    try:
+        body = gh.pr_arm_sticky_body(pr)
+        if not body:
+            return
+        lines = body.splitlines()
+        at = _banner_at(lines)
+        if at < 0 or _is_plain_held(lines[at]):
+            return
+        banner = lines[at].replace("· auto-merge armed", fidelity.ARM_PENDING_BANNER)
+        rest = [ln for i, ln in enumerate(lines) if i != at
+                and ln != fidelity.ARM_DONE_MARKER
+                and not ln.startswith(fidelity.ARM_PENDING_PREFIX)]
+        rest[at:at] = [banner, fidelity.ARM_PENDING_PREFIX + why]
+        new = "\n".join(rest) + "\n"
+        if new != body:
+            gh.pr_sticky_verdict(pr, new)
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky not-armed mark FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _mark_sticky_armed(gh, pr, log) -> None:
+    """Restore the armed banner and record the arm with ARM_DONE_MARKER (ADR-0351).
+
+    The marker goes on the line after the banner, so the body's last line stays
+    `<!-- pr-ready-verdict -->` for `thr_pick_trusted_sticky`. Skips a sticky whose
+    banner reads plain held. Writes only on a change. Never raises.
+    """
+    try:
+        body = gh.pr_arm_sticky_body(pr)
+        if not body:
+            return
+        lines = body.splitlines()
+        at = _banner_at(lines)
+        if at < 0 or _is_plain_held(lines[at]):
+            return
+        banner = lines[at].replace(fidelity.ARM_PENDING_BANNER, "· auto-merge armed")
+        rest = [ln for i, ln in enumerate(lines) if i != at
+                and ln != fidelity.ARM_DONE_MARKER
+                and not ln.startswith(fidelity.ARM_PENDING_PREFIX)]
+        rest[at:at] = [banner, fidelity.ARM_DONE_MARKER]
+        new = "\n".join(rest) + "\n"
+        if new != body:
+            gh.pr_sticky_verdict(pr, new)
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky armed mark FAILED for PR #{pr} ({type(exc).__name__})")
 
 
 def _disarm_quietly(gh, pr, log) -> None:
@@ -3086,6 +3205,41 @@ def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
     return False
 
 
+def _append_sticky_hold(gh, pr, log, reason: str) -> None:
+    """Add one `Auto-merge held:` line to a sticky an earlier decline already marked held.
+
+    `_mark_sticky_held` returns early on a held sticky, so a later hold the /pr-review
+    settle process cannot re-check (a ci-fix plan-guard hold) would otherwise be lost.
+    Only ever adds a hold. No-op without the held marker or with an identical line.
+    Never raises.
+    """
+    try:
+        body = (gh.pr_arm_sticky_body(pr) or "").replace("\r\n", "\n")
+        lines = body.splitlines()
+        new = f"Auto-merge held: {reason}"
+        if new in lines:
+            return
+        marks = [i for i, ln in enumerate(lines) if ln.strip() == fidelity.ARM_HELD_MARKER]
+        if not marks:
+            return
+        at = marks[-1] + 1
+        while at < len(lines) and lines[at].startswith("Auto-merge held"):
+            at += 1
+        lines[at:at] = [new]
+        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+    except Exception as exc:  # arming must never crash a finished run
+        log(f"arm: sticky hold append FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _decline_arm_relayed(gh, pr, log, reason: str, *, important: int = 0,
+                         degraded: bool = False) -> bool:
+    """`_decline_arm`, then relay the reason onto an already-held sticky, for a decline
+    the /pr-review settle process cannot re-check live. Never raises."""
+    _decline_arm(gh, pr, log, reason, important=important, degraded=degraded)
+    _append_sticky_hold(gh, pr, log, reason)
+    return False
+
+
 def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
                  slim: dict | None = None, out: dict | None = None) -> bool:
     """Arm the PR only when the slim reviewer does not hold it, the review verdict
@@ -3102,19 +3256,22 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     """
     if not pr:
         return True
+    # The settle process re-checks every hold live, so its declines add no sticky line.
+    decline = _decline_arm if source == "review-done" else _decline_arm_relayed
     blocked = plan_guard.arm_blockers(gh)
     if blocked:
-        return _decline_arm(gh, pr, log, "; ".join(blocked))
+        return _decline_arm_relayed(gh, pr, log, "; ".join(blocked))
     if slim is None:
         held = _slim_hold(gh, pr, None, log)
         slim = {"held": held, "important": 0, "degraded": False,
                 "why": "slim hold line on the last sticky" if held else ""}
     if slim["held"]:
-        return _decline_arm(gh, pr, log, slim["why"], important=slim["important"],
-                            degraded=slim["degraded"])
+        return decline(gh, pr, log, slim["why"], important=slim["important"],
+                       degraded=slim["degraded"])
     if not fidelity.verdict_allows_arm(verdict):
-        return _decline_arm(gh, pr, log, f"review verdict {verdict or 'none'} "
-                                         f"({source}) does not allow arming")
+        why = f"review verdict {verdict or 'none'} ({source}) does not allow arming"
+        # A None verdict comes from the held sticky itself; relaying it would pin that hold.
+        return (decline if verdict is not None else _decline_arm)(gh, pr, log, why)
     rd = review_done.gate_state(gh, pr, log)
     if out is not None:
         out["review_done"] = rd
@@ -3123,27 +3280,20 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     if rd["state"] == "wait":
         log(f"arm: WAITING PR #{pr}: {rd['why']}; the /pr-review runner arms it")
         _disarm_quietly(gh, pr, log)
+        _mark_sticky_unarmed(gh, pr, log, f"waiting for /pr-review ({rd['why']})")
         return False
     armed = getattr(gh, "pr_auto_merge_armed", None)
-    # pr_merge_auto runs the outcome guard (ADR-0336); an already-armed PR skips that
-    # call, so run the guard here and turn auto-merge off when the verdict is not Works.
-    guard = getattr(gh, "_outcome_guard", None)
     try:
         if callable(armed) and armed(pr):
-            if callable(guard):
-                try:
-                    guard(pr)
-                except Exception as exc:  # fail closed: a failed read holds too
-                    log(f"arm: OUTCOME HOLD on armed PR #{pr} ({type(exc).__name__}: {exc}); "
-                        f"disarming")
-                    _disarm_quietly(gh, pr, log)
-                    return False
+            _mark_sticky_armed(gh, pr, log)
             return True
         gh.pr_merge_auto(pr)
     except Exception as exc:  # arming must never crash a finished run
         log(f"phase7 final arm: FAILED for PR #{pr} ({type(exc).__name__}: {exc})")
+        _mark_sticky_unarmed(gh, pr, log, f"the arm call failed ({type(exc).__name__})")
         return False
     log(f"arm: ARMED PR #{pr} on review verdict {verdict} ({source})")
+    _mark_sticky_armed(gh, pr, log)
     return True
 
 
@@ -3170,6 +3320,77 @@ def _reviewed_head_fp(gh, pr, head, log) -> str | None:
         return None
 
 
+_SETTLE_FALLBACK_TAG = "<!-- pr-review-done-source: settle-fallback -->"
+
+
+def _marker_clears_stale_hold(chosen: dict | None, current_tree: str | None,
+                              fallbacks: list[dict]) -> bool:
+    """True when the deciding done marker is a review's clean result for the current
+    tree: matched on the tree (a diff-fingerprint match does not count), important,
+    unanchored and degraded all zero, and not a settle fallback from any run."""
+    return (chosen is not None and not any(chosen is f for f in fallbacks)
+            and chosen.get("tree") == current_tree
+            and chosen.get("important") == 0
+            and chosen.get("unanchored") == 0
+            and chosen.get("degraded") is False)
+
+
+def _sticky_without_stale_unanchored_hold(body: str | None) -> str | None:
+    """`body` with its held block dropped and its banner flipped to armed, when every
+    held line is the unanchored /pr-review reason (review_done.UNANCHORED_HELD_RE).
+    None without the held marker, without a held line, or with any other held line,
+    so a mixed, unknown or bare `Auto-merge held:` line keeps the hold. Pure."""
+    if not body:
+        return None
+    lines = body.replace("\r\n", "\n").splitlines()
+    if not any(ln.strip() == fidelity.ARM_HELD_MARKER for ln in lines):
+        return None
+    held = [ln for ln in lines if ln.startswith("Auto-merge held")]
+    if not held or not all(review_done.UNANCHORED_HELD_RE.fullmatch(ln) for ln in held):
+        return None
+    out: list[str] = []
+    for ln in lines:
+        if ln.strip() == fidelity.ARM_HELD_MARKER:
+            if out and not out[-1].strip():
+                out.pop()
+            continue
+        if ln.startswith("Auto-merge held"):
+            continue
+        out.append(ln.replace("· auto-merge held", "· auto-merge armed"))
+    return "\n".join(out) + "\n"
+
+
+def _rewrite_cleared_sticky(gh, pr, log) -> bool:
+    """After a review-done arm that ignored a stale unanchored hold, drop the held block
+    and flip the banner to armed, so rebase-only and the rescue path keep the arm.
+
+    Re-reads the sticky first. A held line other than the unanchored reason, or a failed
+    read, disarms and returns False. A failed write leaves the PR armed and the sticky
+    held; it logs and returns True. Never raises.
+    """
+    try:
+        fresh = gh.pr_arm_sticky_body(pr)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        log(f"arm: sticky re-read FAILED for PR #{pr} ({type(exc).__name__}); disarming")
+        _disarm_quietly(gh, pr, log)
+        return False
+    cleared = _sticky_without_stale_unanchored_hold(fresh)
+    if cleared is None:
+        if fidelity.verdict_allows_arm(fidelity.sticky_arming_verdict(fresh)):
+            return True
+        log(f"arm: HELD PR #{pr}: a hold landed on the sticky during the settle; disarming")
+        _disarm_quietly(gh, pr, log)
+        return False
+    try:
+        gh.pr_sticky_verdict(pr, cleared)
+    except Exception as exc:  # the PR stays armed; the next post-plan run rewrites it
+        log(f"arm: sticky clear FAILED for PR #{pr} ({type(exc).__name__}); "
+            f"PR armed, sticky still reads held")
+        return True
+    log(f"arm: sticky held block cleared for PR #{pr}")
+    return True
+
+
 def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     """The /pr-review runner tail: write the fallback done marker, then arm, keep
     waiting, or disarm the PR through `_arm_open_pr`. Returns one line. Never raises.
@@ -3183,13 +3404,19 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
     always `degraded=1`: the status gate then reads REVIEW-HOLD, not a lasting REVIEW-WAIT.
     """
     try:
-        no_sticky = gh.pr_arm_sticky_body(pr) is None
+        sticky = gh.pr_arm_sticky_body(pr)
+        no_sticky = sticky is None
     except Exception as exc:  # noqa: BLE001 - an unreadable sticky holds
         _decline_arm(gh, pr, log, f"sticky unreadable ({type(exc).__name__})")
         return "HELD sticky unreadable"
     try:
         inputs = gh.pr_review_done_inputs(pr, head or None)
-        markers = review_done.trusted_markers(inputs["comments"])
+        markers, fallbacks = [], []
+        for comment in inputs["comments"] or []:
+            found = review_done.trusted_markers([comment])
+            markers += found
+            if found and _SETTLE_FALLBACK_TAG in (comment.get("body") or ""):
+                fallbacks += found
         current_tree = inputs["current_tree"]
         head_tree = inputs.get("head_tree")
     except Exception as exc:  # noqa: BLE001 - fail-closed
@@ -3208,10 +3435,14 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         covered = no_sticky and fp is not None and any(m["fp"] == fp for m in markers)
     if target and not covered:
         try:
+            # The tag goes first so the marker stays the last line.
             gh.post_review_done_marker(
-                pr, review_done.marker_body(target, 0, 0, degraded, fp=fp))
-            markers.append({"tree": target, "important": 0, "unanchored": 0,
-                            "degraded": bool(degraded), "fp": fp})
+                pr, f"{_SETTLE_FALLBACK_TAG}\n"
+                    f"{review_done.marker_body(target, 0, 0, degraded, fp=fp)}")
+            fallback = {"tree": target, "important": 0, "unanchored": 0,
+                        "degraded": bool(degraded), "fp": fp}
+            markers.append(fallback)
+            fallbacks.append(fallback)
             log(f"review-done settle: fallback marker written for tree {target[:12]} "
                 f"(degraded={1 if degraded else 0})")
         except Exception as exc:  # noqa: BLE001 - the gate below waits or holds
@@ -3234,9 +3465,19 @@ def _review_done_settle(gh, pr, *, rc, head, prior, log) -> str:
         lines.append(msg)
         log(msg)
 
-    armed = _arm_open_pr(gh, pr, tee, verdict=_sticky_gate_verdict(gh, pr, tee),
-                         source="review-done")
+    chosen = review_done.deciding_marker(current_tree, markers, inputs.get("current_fp"))
+    cleared = None
+    if _marker_clears_stale_hold(chosen, current_tree, fallbacks):
+        cleared = _sticky_without_stale_unanchored_hold(sticky)
+    if cleared is not None:
+        tee(f"review-done settle: stale unanchored hold ignored; clean marker for tree "
+            f"{current_tree[:12]}")
+    verdict = (fidelity.sticky_arming_verdict(cleared) if cleared is not None
+               else _sticky_gate_verdict(gh, pr, tee))
+    armed = _arm_open_pr(gh, pr, tee, verdict=verdict, source="review-done")
     if armed:
+        if cleared is not None and not _rewrite_cleared_sticky(gh, pr, tee):
+            return "NOT-ARMED a hold landed during the review-done settle; disarmed"
         return "ARMED"
     why = next((ln for ln in reversed(lines) if ln.startswith("arm: ")), "") or \
         (lines[-1] if lines else "arm declined")
@@ -3304,12 +3545,12 @@ def _remediate_doc_staleness(worktree: str, git, log) -> int:
     # the index; every path --fix-dates rewrote is now an UNSTAGED change. That is an
     # exact count with no parsing of the script's prose.
     try:
-        out = subprocess.run(["git", "-C", worktree, "diff", "--name-only", "--", "*.md"],
+        out = subprocess.run(["git", "-C", worktree, "diff", "-z", "--name-only", "--", "*.md"],
                              capture_output=True, text=True, errors="replace").stdout
     except OSError as exc:
         log(f"phase2: cannot remediate doc-staleness - git diff: {exc}")
         return -1
-    n = len([p for p in out.splitlines() if p.strip()])
+    n = len([p for p in out.split("\0") if p])
     if n == 0:
         log(f"phase2: {_DOC_FIX_SCRIPT} {_DOC_FIX_FLAG} bumped nothing "
             f"(exit {proc.returncode}) - failing closed")
@@ -5163,6 +5404,124 @@ def _red_ci_rescue(res, git, gh, llm, pr, hold, worktree, diff, log, out_dir, *,
     return end("ci-fixed" if outcome.exit_code == 0 else "ci-fix-failed")
 
 
+def _thread_rescue_gate(git, gh, slug, worktree, out_dir, live, state_dir, mode, log
+                        ) -> tuple[bool, str, int | None]:
+    """Decide whether a thread rescue may run. Returns (ok, reason, pr).
+    Fails closed on any failed check or exception: the mode never runs the full path."""
+    def _no(why):
+        log(f"phase4.5 thread-rescue: not eligible ({why})")
+        return False, why, None
+    try:
+        if mode == "replay":
+            return _no("replay mode")
+        if not live or not gh.pr_exists():
+            return _no("no open PR")
+        staged = subprocess.run(["git", "-C", worktree, "diff", "--cached", "--quiet"],
+                                capture_output=True, timeout=60)
+        if staged.returncode != 0:
+            return _no("uncommitted changes")
+        tracking = gitutil.tracking_sha(git.branch(), worktree)
+        if tracking and tracking != git.head():
+            return _no("local HEAD differs from its tracking ref")
+        pr = gh.pr_number()
+        if not gh.pr_auto_merge_armed(pr):
+            return _no("auto-merge is not armed")
+        ids = gh.pr_thread_ids(pr, strict=True)
+        if ids is None:
+            return _no("thread query failed")
+        threads = fetch_trusted_threads(gh, pr, ids, include_outdated=True)
+        if threads is None:
+            return _no("thread query failed")
+        important = sum(1 for t in threads if t.get("label") not in NON_HOLDING_LABELS)
+        if important == 0:
+            return _no("no important open threads")
+        return True, "eligible", pr
+    except Exception as e:  # noqa: BLE001 - fail closed
+        return _no(f"gate error {e!r}")
+
+
+def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live, state_dir,
+                   plan):
+    """Run Phase 4.5 alone on an armed PR. Important declines stay open. A push disarms
+    first, then reruns the slim seat and starts /pr-review. Never arms.
+    It does not rebase up front, but a push the pre-push hook denies for a stale base
+    rebases onto origin/master and pushes again (_push_with_lease_retry). Every branch
+    ends REBASED_HELD with its name in res.thread_rescue["outcome"]."""
+    res.pr_number = pr
+    info = {"outcome": "", "held_for_owner": [], "fixed": 0, "pushed_head": None}
+
+    def end(outcome):
+        info["outcome"] = outcome
+        res.thread_rescue = info
+        log(f"thread rescue: outcome={outcome}")
+        res.terminal = TerminalState.REBASED_HELD
+        return _finish(res, out_dir)
+
+    pre_posting_ids = gh.pr_thread_ids(pr, strict=True)  # this mode posts no threads
+    if pre_posting_ids is None:
+        return end("not-eligible: thread query failed")  # the tick reads this as "retry"
+    head0 = git.head()
+    pushed: dict = {"n": 0, "head": None}
+    try:
+        res.thread_ingestion = _run_thread_ingestion_phase(
+            gh, llm, git, worktree, pr, pre_posting_ids, out_dir, log, res,
+            outcome_log_path=os.path.join(_state_dir(out_dir, live, state_dir),
+                                          outcome_log.LOG_BASENAME),
+            hold_important_declines=True,
+            before_push=lambda: _disarm_for_push(gh, pr, log), pushed=pushed)
+    except HarnessError as e:
+        if e.kind != "push-failed":
+            raise
+        log(f"thread rescue: push failed ({e.detail})")
+        if pushed["n"]:
+            # An earlier thread's fix reached GitHub before this failure. Say so, and get
+            # that head reviewed; auto-merge is already off.
+            info["fixed"] = pushed["n"]
+            info["pushed_head"] = pushed["head"]
+            _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
+                             state_dir=state_dir, slug=slug)
+            _plan_guard_hold_now(gh, pr, log)
+            _decline_arm(gh, pr, log, f"thread rescue pushed {pushed['n']} fix(es), "
+                         "then a later push failed")
+            _start_review_after_fix(gh, pr, log)
+            return end("partial-push")
+        if "disarm" in (e.detail or ""):
+            return end("disarm-unconfirmed")
+        # before_push already turned auto-merge off, so say so where the owner looks.
+        _decline_arm(gh, pr, log, "thread rescue push failed after auto-merge was turned off")
+        return end("push-failed")
+    _plan_guard_sync(llm, git, plan, log, out_dir=out_dir, live=live,
+                     state_dir=state_dir, slug=slug)
+    _plan_guard_hold_now(gh, pr, log)  # /pr-review's settle step reads only the sticky
+    tally = res.thread_ingestion
+    info["fixed"] = tally.get("fixed", 0)
+    info["held_for_owner"] = list(tally.get("held_for_owner") or [])
+    if git.head() == head0:
+        if tally.get("error"):
+            info["error"] = tally["error"]
+            return end("fix-failed")
+        if tally.get("reason") == "cap-or-api-error":
+            return end("not-eligible: thread query failed")
+        if info["held_for_owner"]:
+            return end("held-for-owner")
+        return end("fix-skipped" if tally.get("skipped") else "nothing-pushed")
+    info["pushed_head"] = _pushed_head(git, worktree, git.head())
+    commits = _first_parent_commits(worktree or ".", head0, git.head(), master=_merge_target(git))
+    fix_review = _rescue_interdiff_review(git, gh, llm, worktree, plan, commits, pr, log)
+    slim_held = bool(fix_review["degraded"] or fix_review["important"])
+    if slim_held:
+        why = "thread-rescue fix review " + (
+            "degraded" if fix_review["degraded"]
+            else f"found {fix_review['important']} important finding(s)")
+        texts = [" ".join(t.split()) for t in fix_review.get("findings") or ()]
+        if texts:
+            why += ": " + "; ".join(texts)
+        _decline_arm(gh, pr, log, why, important=fix_review["important"],
+                     degraded=fix_review["degraded"])
+    _start_review_after_fix(gh, pr, log)  # thread rescue: the running label hides this push from the late-push starter
+    return end("slim-held" if slim_held else "pushed-awaiting-review")
+
+
 def _dm(msg: str) -> bool:
     """Send one operator DM. True only on exit 0. HOLDREPEAT_DM_CMD overrides the command."""
     repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -5376,6 +5735,10 @@ def _base_verdict_line(res: RunResult, rc: int, pull_base: str = "") -> str:
         return ("RESULT: post-plan DECLINED — terminal=hold-repeat-declined; "
                 f"declined: same hold as last run ({reason}), no tokens spent. "
                 "Fix the missing files or re-run bin/post-plan-now --force.")
+    if res.thread_rescue:
+        outcome = res.thread_rescue.get("outcome") or "unknown"
+        return (f"RESULT: post-plan REBASED — terminal=rebased-held{pr}; thread rescue: {outcome}; "
+                "rebased only if a push needed it, auto-merge not armed by this run.")
     if res.terminal == TerminalState.REBASED_HELD:
         ro = res.rebase_only or {}
         if ro.get("noop"):
@@ -5529,6 +5892,11 @@ def main() -> int:
                          "human-only and its fingerprint matches, rebase and push, wait for "
                          "CI to settle, and run ci-fix alone on a red check other than "
                          "human-signoff; never review, never arm; otherwise run normally")
+    ap.add_argument("--thread-rescue", action="store_true",
+                    help="thread rescue (live only): run Phase 4.5 thread ingestion alone on an "
+                         "armed PR, hold important declines open, disarm before any push, rerun "
+                         "the slim seat on a pushed fix and start "
+                         "/pr-review; never arms")
     ap.add_argument("--review-done-settle", type=int, metavar="PR",
                     help="the /pr-review runner tail: write the fallback review-done "
                          "marker, then arm, keep waiting, or disarm PR; prints one line")
@@ -5540,6 +5908,8 @@ def main() -> int:
                     help="--review-done-settle only: the runner skipped the review on a "
                          "head-keyed prior review")
     args = ap.parse_args()
+    if args.thread_rescue and (args.rebase_only or args.red_ci_rescue):
+        ap.error("--thread-rescue cannot be combined with --rebase-only or --red-ci-rescue")
     if args.review_done_settle is None:
         if args.review_rc is not None or args.review_head or args.review_prior:
             ap.error("--review-rc, --review-head and --review-prior need --review-done-settle")
@@ -5567,6 +5937,8 @@ def main() -> int:
         ap.error("--rebase-only is only valid with --live")
     if args.red_ci_rescue and not args.live:
         ap.error("--red-ci-rescue is only valid with --live")
+    if args.thread_rescue and not args.live:
+        ap.error("--thread-rescue is only valid with --live")
     if args.red_ci_rescue and args.rebase_only:
         ap.error("--red-ci-rescue and --rebase-only are mutually exclusive")
 
@@ -5590,7 +5962,8 @@ def main() -> int:
 
     res = run(fixture, args.out, llm, mode=args.mode, worktree=args.worktree,
               headless=not args.interactive, live=args.live, explicit_path=args.plan,
-              rebase_only=args.rebase_only, red_ci_rescue=args.red_ci_rescue)
+              rebase_only=args.rebase_only, red_ci_rescue=args.red_ci_rescue,
+              thread_rescue=args.thread_rescue)
     t = ledger.totals()
     rc = exit_code_for(res)
     rc = _settle_pause_marker(res, rc)

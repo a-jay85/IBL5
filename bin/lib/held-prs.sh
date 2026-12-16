@@ -2,11 +2,12 @@
 # shellcheck shell=bash
 # Held-PR and sticky-banner logic for `bin/pr-triage`. Pure functions: no gh calls.
 # bin/pr-triage fetches the PR list, check-runs and comments and passes them in.
-# Fixture-tested by bin/test-pr-triage (cases H1-H13).
+# Fixture-tested by bin/test-pr-triage (cases H1-H13, H25).
 
 # shellcheck source=bin/lib/ci-checks-green.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ci-checks-green.sh"
 
+# Read by tools/postplan-harness (test_cifix_ship) as the verdict marker text.
 HP_STICKY_MARKER='<!-- pr-ready-verdict -->'
 
 # hp_is_held <pr-json> <viewer-login>: 0 when the PR is the viewer's, not a draft,
@@ -18,10 +19,10 @@ hp_is_held() {
 }
 
 # hp_pick_sticky: stdin = comments JSON, one or more arrays (gh api --paginate
-# concatenates pages). Prints the body of the LAST comment carrying the marker.
+# concatenates pages). Prints the body of the LAST sticky: a comment whose last line is
+# the verdict marker, so a comment quoting the marker is never picked.
 hp_pick_sticky() {
-    jq -rs --arg m "$HP_STICKY_MARKER" \
-        '[ .[][]? | select((.body // "") | contains($m)) ] | last | .body // empty' \
+    jq -rs '[ .[][]? | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z")) ] | last | .body // empty' \
         2>/dev/null || true
 }
 
@@ -70,7 +71,7 @@ hp_verdict_holds() {
     if [ -z "$word" ]; then printf 'verdict:unreadable\n'; return 0; fi
     if [ "$word" = "NOT READY" ]; then out="verdict:not-ready "; fi
     case "$banner" in
-        *"· auto-merge armed"*) ;;
+        *"· auto-merge armed"*|*"· auto-merge held (not armed yet)"*) ;;
         *) out="${out}verdict-hold:undecided " ;;
     esac
     if [ -n "$out" ]; then printf '%s\n' "${out% }"; fi
@@ -168,9 +169,24 @@ hp_sticky_held_reasons() {
     if [ "$found" = 1 ]; then return 0; fi
     banner="$(hp_verdict_banner "$body")"
     banner="${banner//\*/}"
+    # The pending banner contains the held text, so its arm sits above the held arm.
+    # `<!-- postplan-armed -->` is fidelity.ARM_DONE_MARKER, written only by a real arm.
     case "$banner" in
+        *"· auto-merge held (not armed yet)"*)
+            local why=""
+            while IFS= read -r line; do
+                case "$line" in
+                    "Auto-merge not armed: "*) why="${line#Auto-merge not armed: }"; break ;;
+                esac
+            done <<< "$body"
+            printf 'post-plan has not armed it yet: %s\n' "${why:-no reason recorded}" ;;
         *"· auto-merge held"*) printf 'post-plan held it and listed no reason (%s)\n' "$banner" ;;
-        *"· auto-merge armed"*) printf 'post-plan armed it; auto-merge was turned off after\n' ;;
+        *"· auto-merge armed"*)
+            if grep -qxF '<!-- postplan-armed -->' <<< "$body"; then
+                printf 'post-plan armed it; auto-merge was turned off after\n'
+            else
+                printf "post-plan's banner reads armed, but post-plan recorded no arm; check the PR timeline\n"
+            fi ;;
         *) printf 'post-plan verdict unreadable\n' ;;
     esac
     return 0

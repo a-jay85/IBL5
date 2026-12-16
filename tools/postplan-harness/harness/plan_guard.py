@@ -3,6 +3,10 @@
 Every write-capable call_tooled runs between an in-memory snapshot of the plan
 file and a byte compare. A change is restored at once and recorded as a hold
 reason. A snapshot or restore failure is recorded as a hold too (fail closed).
+
+One carve-out (backlog#2441): under the ci-fix purpose, an edit to only the
+match:/replace: lines of rows the harness found NOT-APPLIED is kept when
+plan_reanchor.judge accepts it. A refused edit is restored and held.
 """
 from __future__ import annotations
 
@@ -11,7 +15,7 @@ import json
 import os
 from dataclasses import dataclass
 
-from . import usage_pause
+from . import plan_reanchor, usage_pause
 
 CIFIX_PURPOSE = "ci-fix"
 _DEFAULT_DENIED = ("Bash", "Agent")
@@ -23,11 +27,15 @@ REFUSAL_HOLD = ("ci-fix proposed a PR body that changes the plan-checks block; r
 @dataclass(frozen=True)
 class GuardEvent:
     purpose: str
-    kind: str      # restored | restore-failed | snapshot-failed | refused
+    kind: str      # restored | restore-failed | snapshot-failed | refused | reanchor-refused
     reason: str
 
 
-def hold_reason(purpose: str, kind: str) -> str:
+def hold_reason(purpose: str, kind: str, why: str = "") -> str:
+    if kind == "reanchor-refused":
+        return (f"{purpose} re-anchored plan mutation rows and the harness refused it "
+                f"({why or 'no reason recorded'}); the plan was restored. "
+                "A human must re-anchor the NOT-APPLIED rows")
     if kind == "restored" and purpose == CIFIX_PURPOSE:
         return ("ci-fix edited the plan file's plan-checks rows; the harness restored it. "
                 "A human must fix the stale plan-checks row")
@@ -70,9 +78,13 @@ def restore(path, data) -> bool:
 
 
 class _Guard:
-    def __init__(self, inner, plan_path, audit_dir, log):
+    def __init__(self, inner, plan_path, audit_dir, log, worktree=None):
         self.inner, self.plan_path = inner, plan_path
         self.audit_dir, self.log = audit_dir, log
+        self.worktree = worktree
+        self._allowed: frozenset = frozenset()
+        self.report = ""
+        self.reanchored: list[str] = []
         self.events: list[GuardEvent] = []
         self.prior = None   # a prior run's reasons, read once (see standing())
 
@@ -88,6 +100,13 @@ class _Guard:
         except OSError:
             self._note(purpose, "snapshot-failed")
             return self.inner(*args, **kw)
+        # The harness computes the re-anchor set from the pre-call plan and tree; the
+        # agent never supplies it. _check applies it only under the ci-fix purpose.
+        if self.worktree:
+            self._allowed, self.report = plan_reanchor.not_applied_rows(self.plan_path,
+                                                                        self.worktree)
+        else:
+            self._allowed, self.report = frozenset(), ""
         try:
             return self.inner(*args, **kw)
         finally:
@@ -101,8 +120,19 @@ class _Guard:
         if after == before:
             return
         self._save_audit(purpose, after)
+        why = ""
+        if purpose == CIFIX_PURPOSE and self._allowed:
+            verdict = plan_reanchor.judge(before, after, self._allowed, self.worktree)
+            if verdict.ok:
+                self.reanchored.extend(verdict.rows)
+                if self.log:
+                    self.log(f"plan-guard: {purpose} -> re-anchored rows {','.join(verdict.rows)}")
+                return
+            why = verdict.why
         kind = "restored" if restore(self.plan_path, before) else "restore-failed"
-        self._note(purpose, kind)
+        if kind == "restored" and why:
+            kind = "reanchor-refused"
+        self._note(purpose, kind, hold_reason(purpose, kind, why) if why else None)
 
     def _save_audit(self, purpose, after):
         if not self.audit_dir or not isinstance(after, bytes):
@@ -121,7 +151,7 @@ class _Guard:
             self.log(f"plan-guard: {purpose} -> {kind}")
 
 
-def install(llm, plan_path, audit_dir=None, log=None) -> None:
+def install(llm, plan_path, audit_dir=None, log=None, worktree=None) -> None:
     """Wrap llm.call_tooled once. A plan-blind run is wrapped too, so a refused
     proposal is still recorded; it just takes no snapshot."""
     guard = getattr(llm, "_plan_guard", None)
@@ -129,11 +159,12 @@ def install(llm, plan_path, audit_dir=None, log=None) -> None:
         if guard.plan_path != plan_path:
             guard.prior = None
         guard.plan_path, guard.audit_dir, guard.log = plan_path, audit_dir, log
+        guard.worktree = worktree
         return
     inner = getattr(llm, "call_tooled", None)
     if not callable(inner):
         return
-    guard = _Guard(inner, plan_path, audit_dir, log)
+    guard = _Guard(inner, plan_path, audit_dir, log, worktree)
     llm._plan_guard = guard
     llm.call_tooled = guard
 
@@ -147,6 +178,15 @@ def note_refusal(llm) -> None:
     guard = getattr(llm, "_plan_guard", None)
     if guard is not None:
         guard._note(CIFIX_PURPOSE, "refused", REFUSAL_HOLD)
+
+
+def take_reanchored(llm) -> list[str]:
+    """The rows the guard accepted as re-anchored since the last take; clears the list."""
+    guard = getattr(llm, "_plan_guard", None)
+    if guard is None:
+        return []
+    rows, guard.reanchored = list(guard.reanchored), []
+    return rows
 
 
 def cifix_stop(llm) -> str:

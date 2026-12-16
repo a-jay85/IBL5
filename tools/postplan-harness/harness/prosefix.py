@@ -59,10 +59,10 @@ def pr_diff_paths(repo: str, base: str) -> set[str]:
     except subprocess.CalledProcessError:
         fork = base
     try:
-        own = {p for p in _git_out(repo, "diff", "--name-only", "--no-renames",
-                                   fork).splitlines() if p}
-        tip = {p for p in _git_out(repo, "diff", "--name-only", "--no-renames",
-                                   base).splitlines() if p}
+        own = {p for p in _git_out(repo, "diff", "-z", "--name-only", "--no-renames",
+                                   fork).split("\0") if p}
+        tip = {p for p in _git_out(repo, "diff", "-z", "--name-only", "--no-renames",
+                                   base).split("\0") if p}
     except subprocess.CalledProcessError:
         return set()
     return own & tip
@@ -81,10 +81,10 @@ def _git_out(repo: str, *args: str) -> str:
 
 def scope_violations(repo: str, flagged: dict[str, set[int]]) -> list[str]:
     """Edits in the working tree (vs HEAD) that stray outside the flagged lines."""
-    changed = {p for p in _git_out(repo, "diff", "--name-only", "--no-renames",
-                                   "HEAD").splitlines() if p}
-    changed |= {p for p in _git_out(repo, "ls-files", "--others",
-                                    "--exclude-standard").splitlines() if p}
+    changed = {p for p in _git_out(repo, "diff", "-z", "--name-only", "--no-renames",
+                                   "HEAD").split("\0") if p}
+    changed |= {p for p in _git_out(repo, "ls-files", "-z", "--others",
+                                    "--exclude-standard").split("\0") if p}
     violations: list[str] = []
     for path in sorted(changed):
         if path not in flagged:

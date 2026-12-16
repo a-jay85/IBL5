@@ -31,6 +31,10 @@
 #      bin/test-automouse-env-breaker <judge-case>  (Section 1 plus one Opus judge
 #      case, for plan mutation checks; judge-pass also covers e2-judge-prompt)
 #      <judge-case>: judge-pass | judge-fail | judge-crash | judge-forged | judge-deferred | judge-stall | judge-limit | no-judge
+#      <report-case>: pure (Section 1 and the contract checks only) | report-malformed | report-env |
+#      report-env-cap | report-task | report-contradiction | report-stale |
+#      judge-blocked-env | judge-blocked-env-cap | judge-blocked-task |
+#      judge-pass-task | judge-stale | judge-blocked-nofile
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
@@ -41,7 +45,9 @@ set -u
 EB_ONLY="${1:-${EB_ONLY:-}}"
 case "$EB_ONLY" in
     ''|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge) ;;
-    *) echo "usage: bin/test-automouse-env-breaker [diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge]" >&2; exit 2 ;;
+    PF1|PF2|PF3|PF4|PF5) ;;
+    pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile) ;;
+    *) echo "usage: bin/test-automouse-env-breaker [pure|report-malformed|report-env|report-env-cap|report-task|report-contradiction|report-stale|judge-blocked-env|judge-blocked-env-cap|judge-blocked-task|judge-pass-task|judge-stale|judge-blocked-nofile|diverged|judge-pass|judge-fail|judge-crash|judge-forged|judge-deferred|judge-stall|judge-limit|no-judge|PF1|PF2|PF3|PF4|PF5]" >&2; exit 2 ;;
 esac
 eb_want() { [ -z "$EB_ONLY" ] || [ "$EB_ONLY" = "$1" ]; }
 
@@ -257,6 +263,136 @@ else
     h_fail "contract-plan-defect-retry-wins-conditions" "prompt-impl dropped an unavailable/time-budget/red-run exclusion from the plan-defect rule"
 fi
 
+# ── Agent problem report: classifier and routes (ADR-0347) ───────────────────
+# Each function is awk-extracted from the runner, like should_impl_env_stop above.
+PR_SRC=""
+for fn in classify_problem_report problem_report_route judge_problem_route parse_judge_verdict; do
+    PR_SRC+="$(awk -v fn="$fn" 'index($0, fn "() {") == 1 { capture = 1 }
+        capture { print }
+        capture && /^\}/ { exit }' "$RUNNER")"$'\n'
+done
+eval "$PR_SRC"
+if declare -F classify_problem_report >/dev/null; then ok "report-extract: classify_problem_report defined"
+else fail "report-extract: classify_problem_report defined"; h_done; fi
+assert_eq "report-extract: the top-level loop was not pulled in" \
+    "$(grep -c '^MAX_ATTEMPTS=' <<< "$PR_SRC" || true)" "0"
+
+PR_DIR="$TMP/report"
+mkdir -p "$PR_DIR"
+# classify <desc> <expect> <printf format for the file body>
+classify() {
+    # shellcheck disable=SC2059  # the body is a fixed format string from this file
+    printf "$3" > "$PR_DIR/r"
+    assert_eq "classify: $1" "$(classify_problem_report "$PR_DIR/r")" "$2"
+}
+PR_M='automouse-problem-report: v1'
+classify "valid env"            env  "$PR_M\nkind: env\nreason: docker down\nevidence line\n"
+classify "valid task"           task "$PR_M\nkind: task\nreason: plan names no file\n"
+classify "v2 marker"            none "automouse-problem-report: v2\nkind: env\nreason: x\n"
+classify "prose line 1"         none "the $PR_M file was not written\nkind: env\nreason: x\n"
+classify "kind: Env"            none "$PR_M\nkind: Env\nreason: x\n"
+classify "kind trailing space"  none "$PR_M\nkind: env \nreason: x\n"
+classify "CRLF line endings"    none "$PR_M\r\nkind: env\r\nreason: x\r\n"
+classify "blank reason"         none "$PR_M\nkind: env\nreason: \n"
+classify "all-space reason"     none "$PR_M\nkind: env\nreason:    \n"
+classify "two-line file"        none "$PR_M\nkind: env\n"
+assert_eq "classify: missing file" "$(classify_problem_report "$PR_DIR/absent")" "none"
+
+# route <expect> <kind> <handoff> <in_queue> <plan_defect> <wt_fail> <granted>
+route() {
+    local want_route=$1; shift
+    assert_eq "route: $* → $want_route" "$(problem_report_route "$@" 2)" "$want_route"
+}
+route none          none 1 1 0 0 0
+route disposed      env  0 0 0 0 0
+route plan-defect   task 0 1 1 0 0
+route task-hold     task 1 1 0 1 0
+route contradiction env  1 1 0 0 0
+route wt-fail       env  0 1 0 1 0
+route env-refund    env  0 1 0 0 1
+route env-burn      env  0 1 0 0 2
+
+# jroute <expect> <verdict> <kind> <granted>
+jroute() {
+    assert_eq "judge-route: $2 $3 $4 → $1" "$(judge_problem_route "$2" "$3" "$4" 2)" "$1"
+}
+jroute pass       pass    none 0
+jroute hold       pass    task 0
+jroute hold       pass    env  0
+jroute env-refund blocked env  0
+jroute hold       blocked env  2
+jroute hold       blocked task 0
+jroute hold       blocked none 0
+jroute hold       fail    env  0
+jroute missing    missing env  0
+
+if should_impl_env_stop 0 1 1 0 1 0 0 0 1; then fail "report-owns: a valid report blocks the env-stop"
+else ok "report-owns: a valid report blocks the env-stop"; fi
+if should_impl_env_stop 0 1 1 0 1 0 0 0 0; then ok "report-owns: 9th arg 0 keeps the env-stop"
+else fail "report-owns: 9th arg 0 keeps the env-stop"; fi
+
+# verdict <desc> <expect word> <expect rc> <last line>
+verdict() {
+    local got rc=0
+    jq -cn --arg r $'ok\n'"$4" '{type:"result",result:$r}' > "$PR_DIR/v.jsonl"
+    got="$(parse_judge_verdict "$PR_DIR/v.jsonl")" || rc=$?
+    assert_eq "verdict: $1" "$got rc=$rc" "$2 rc=$3"
+}
+verdict "plain blocked"   blocked 1 'JUDGE_VERDICT: blocked'
+verdict "bold blocked"    blocked 1 '**JUDGE_VERDICT: blocked**'
+verdict "blocked-ish"     missing 1 'JUDGE_VERDICT: blocked-ish'
+verdict "pass still pass" pass    0 'JUDGE_VERDICT: pass'
+
+# A task hold must DM the owner: note_skip feeds send_skip_errors.
+TASK_HOLD_SRC="$(awk 'index($0, "# Problem report: task hold.") { capture = 1 }
+    capture && index($0, "elif [ \"$IMPL_REPORT_ROUTE\" = env-refund ]; then") { exit }
+    capture { print }' "$RUNNER")"
+want "contract-task-hold-notes-skip" "$TASK_HOLD_SRC" 'note_skip "'
+
+# The runner and both prompts agree on the report format and the report paths.
+IMPL_PROMPT_SRC="$(cat "$SCRIPT_DIR/automouse/prompt-impl")"
+JUDGE_PROMPT_SRC="$(cat "$SCRIPT_DIR/automouse/prompt-judge")"
+RUNNER_SRC="$(cat "$RUNNER")"
+want "contract-format: runner"       "$RUNNER_SRC"       'automouse-problem-report: v1'
+want "contract-format: prompt-impl"  "$IMPL_PROMPT_SRC"  'automouse-problem-report: v1'
+want "contract-format: prompt-judge" "$JUDGE_PROMPT_SRC" 'automouse-problem-report: v1'
+want "contract-kind-env: prompt-impl"   "$IMPL_PROMPT_SRC"  'kind: env'
+want "contract-kind-task: prompt-impl"  "$IMPL_PROMPT_SRC"  'kind: task'
+want "contract-kind-env: prompt-judge"  "$JUDGE_PROMPT_SRC" 'kind: env'
+want "contract-kind-task: prompt-judge" "$JUDGE_PROMPT_SRC" 'kind: task'
+want "contract-path: prompt-impl writes .problem" "$IMPL_PROMPT_SRC" '"$NIGHTLY_DIR/queue/$PLAN_FILE.problem"'
+want "contract-path: runner reads .problem" "$RUNNER_SRC" 'IMPL_REPORT_FILE="$QUEUE_DIR/${PLAN_NAME}.problem"'
+want_absent "contract-path: prompt-impl has no .report redirect" "$IMPL_PROMPT_SRC" '.report"'
+# Each bash call is a new shell, so the report block must set both path variables.
+REPORT_BLOCK="$(awk '/^### Problem report / { c = 1 } /^## Hard Rules/ { c = 0 } c { print }' \
+    "$SCRIPT_DIR/automouse/prompt-impl")"
+want "contract-path: report block sets NIGHTLY_DIR" "$REPORT_BLOCK" 'NIGHTLY_DIR="${NIGHTLY_DIR:-'
+want "contract-path: report block sets PLAN_FILE" "$REPORT_BLOCK" 'PLAN_FILE="<the PLAN_FILE value'
+want "contract-judge: placeholder"      "$JUDGE_PROMPT_SRC" '{{PROBLEM_FILE}}'
+want "contract-judge: blocked verdict"  "$JUDGE_PROMPT_SRC" 'JUDGE_VERDICT: blocked'
+want "contract-judge: runner fills placeholder" "$RUNNER_SRC" '\{\{PROBLEM_FILE\}\}'
+assert_eq "contract-judge: line 1 unchanged" \
+    "$(sed -n 1p "$SCRIPT_DIR/automouse/prompt-judge")" "AUTOMOUSE_JUDGE_PROMPT v1"
+
+# A broken-task hold belongs to the owner: the skip fixer never takes it.
+eval "$(awk '/^skip_report_is_owner_hold\(\) \{/ { c = 1 } c { print } c && /^\}/ { exit }' "$RUNNER")"
+OH_DIR="$(mktemp -d)"
+owner_hold_rc() { local rc=0; skip_report_is_owner_hold "$1" || rc=$?; echo "$rc"; }
+printf '# Skipped\nautomouse-hold: task-report\n' > "$OH_DIR/hold.md"
+printf 'automouse-hold: task-report-x\n' > "$OH_DIR/suffix.md"
+printf '  automouse-hold: task-report\n' > "$OH_DIR/indent.md"
+printf 'see automouse-hold: task-report\n' > "$OH_DIR/prefix.md"
+assert_eq "owner-hold: exact marker line"      "$(owner_hold_rc "$OH_DIR/hold.md")"    "0"
+assert_eq "owner-hold: suffixed near-miss"     "$(owner_hold_rc "$OH_DIR/suffix.md")"  "1"
+assert_eq "owner-hold: indented near-miss"     "$(owner_hold_rc "$OH_DIR/indent.md")"  "1"
+assert_eq "owner-hold: prefixed near-miss"     "$(owner_hold_rc "$OH_DIR/prefix.md")"  "1"
+assert_eq "owner-hold: missing file"           "$(owner_hold_rc "$OH_DIR/absent.md")"  "1"
+rm -rf "$OH_DIR"
+LAUNCH_SRC="$(awk '/^launch_skip_fixers\(\) \{/ { c = 1 } c { print } c && /^\}/ { exit }' "$RUNNER")"
+want "contract-owner-hold: launcher checks it" "$LAUNCH_SRC" 'skip_report_is_owner_hold'
+
+if [ "$EB_ONLY" = pure ]; then h_done; fi
+
 # ── Section 2: run-loop wt-fail cases (macOS-only — requires caffeinate) ─────
 
 if [ "$(uname)" != "Darwin" ]; then
@@ -403,6 +539,20 @@ if [ "\$kind" = judge ]; then
             printf '{"type":"system","subtype":"init"}\n'
             jq -nc --arg r \$'ROW 1: FAIL - not ok\nJUDGE_VERDICT: fail' '{type:"result",result:\$r}'
             exit 0 ;;
+        judge-blocked)
+            printf '{"type":"system","subtype":"init"}\n'
+            jq -nc --arg r \$'ROW 1: FAIL - cannot check\nJUDGE_VERDICT: blocked' '{type:"result",result:\$r}'
+            exit 0 ;;
+        judge-blocked-env|judge-blocked-task|judge-pass-task)
+            # A valid judge problem report, then the named verdict.
+            jkind=task; [ "\$JUDGE_STUB" = judge-blocked-env ] && jkind=env
+            jverdict=blocked; [ "\$JUDGE_STUB" = judge-pass-task ] && jverdict=pass
+            printf 'automouse-problem-report: v1\nkind: %s\nreason: docker down\nevidence-command: docker ps\n--- evidence ---\nCannot connect to the Docker daemon\n' \
+                "\$jkind" > "$E2_NDIR/queue/judge-plan.md.judge-problem"
+            printf '{"type":"system","subtype":"init"}\n'
+            jq -nc --arg r "ROW 1: checked
+JUDGE_VERDICT: \$jverdict" '{type:"result",result:\$r}'
+            exit 0 ;;
         stall)
             # Simulate the heartbeat watcher: STALL-KILL lands in the runner log after JUDGE_LOG_BEFORE.
             for f in "$E2_NDIR/logs/"*.log; do [ -f "\$f" ] && printf 'STALL-KILL: judge stub stalled\n' >> "\$f"; done
@@ -414,7 +564,27 @@ if [ "\$kind" = judge ]; then
         *) exit 1 ;;
     esac
 fi
+# write_report <kind> <file>: a valid agent problem report.
+write_report() {
+    printf 'automouse-problem-report: v1\nkind: %s\nreason: docker down\nevidence-command: docker ps\n--- evidence ---\nCannot connect to the Docker daemon\n' "\$1" > "\$2"
+}
 case "\${STUB_MODE:-}" in
+    envreport|taskreport)
+        # A valid report and no handoff; falls through to the plain fast exit.
+        plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
+        rkind=env; [ "\$STUB_MODE" = taskreport ] && rkind=task
+        write_report "\$rkind" "\$NDIR/queue/\$plan.problem" ;;
+    envreport-handoff)
+        plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
+        write_report env "\$NDIR/queue/\$plan.problem"
+        printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
+            "$E2_PP_WT" "\$plan" > "\$NDIR/handoff/\$plan.json"
+        printf '{"type":"result","subtype":"success","stop_reason":"end_turn","num_turns":1,"duration_ms":100,"total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1}}\n'
+        exit 0 ;;
+    badreport)
+        # A no-handoff failure that also leaves a malformed problem report; falls through.
+        plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
+        printf 'automouse-problem-report: v1\nkind: broken\nreason: docker down\n' > "\$NDIR/queue/\$plan.problem" ;;
     judgeimpl|judgeforge)
         plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
         printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
@@ -439,6 +609,14 @@ case "\${STUB_MODE:-}" in
         exit 0 ;;
     limit) echo "You've hit your weekly limit" >&2; echo "You've hit your weekly limit"; exit 1 ;;
     auth)  echo "API Error: 401" >&2; echo "API Error: 401"; exit 1 ;;
+    pfmarker)
+        # The marker lands in this log slice, BEFORE post-plan starts; then hand off.
+        plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
+        for f in "$E2_NDIR/logs/"*.log; do [ -f "\$f" ] && printf 'post-plan-now: PREFIRE-COULD-NOT-RUN: from an earlier plan\n' >> "\$f"; done
+        printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
+            "$E2_PP_WT" "\$plan" > "\$NDIR/handoff/\$plan.json"
+        printf '{"type":"result","subtype":"success","stop_reason":"end_turn","num_turns":1,"duration_ms":100,"total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1}}\n'
+        exit 0 ;;
     ppause)
         plan="\$(printf '%s\n' "\$*" | grep -oE 'PLAN_FILE=[^[:space:]]+' | tail -1 | cut -d= -f2)"
         printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
@@ -497,6 +675,8 @@ reset_e2() {
     rm -f "$E2_NDIR/queue"/*.md "$E2_NDIR/queue"/*.attempts \
           "$E2_NDIR/queue"/*.depends-hold "$E2_NDIR/queue"/*.wt-fail \
           "$E2_NDIR/queue"/*.failure "$E2_NDIR/handoff"/*.json \
+          "$E2_NDIR/queue"/*.problem "$E2_NDIR/queue"/*.judge-problem \
+          "$E2_NDIR/queue"/*.env-reports "$E2_NDIR/queue"/*.prefire-refunds \
           "$E2_NDIR/done"/*.md "$E2_TRACE"
     : > "$E2_TRACE"
     rm -f "$E2_NDIR/logs"/*.log
@@ -511,7 +691,7 @@ reset_e2() {
 run_e2() {
     NIGHTLY_DIR="$E2_NDIR" PLANS_DIR="$E2_PLANS" CLAUDE_HEADLESS=1 \
     CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 \
-    timeout 30 "$E2_RUNNER" 2>&1 || true
+    timeout 30 "$E2_RUNNER" "$@" 2>&1 || true
 }
 
 if [ -z "$EB_ONLY" ]; then
@@ -532,7 +712,7 @@ assert_absent  "W1: queue/wtfail.md.failure absent"     "$E2_NDIR/queue/wtfail.m
 want           "W1: log has WT-NEW FAILURE"              "$W1_LOG" "WT-NEW FAILURE"
 want_absent    "W1: log has no Environmental failure"    "$W1_LOG" "Environmental failure during impl"
 want           "W1: log has deferred drain message"      "$W1_LOG" \
-               "Deferred to the next run (cap-refunded or wt-new failure): wtfail.md"
+               "Deferred to the next run (cap-refunded, wt-new failure, or long plan): wtfail.md"
 assert_eq      "W1: exactly one impl trace line"         \
                "$(grep -c 'wtfail.md impl' "$E2_TRACE" 2>/dev/null || echo 0)" "1"
 # Hermeticity tripwire: W1 always leaves wtfail.md queued, so the canary
@@ -853,7 +1033,7 @@ assert_present "R2: failure file written"                 "$E2_NDIR/queue/wtref2
 assert_queued "R2: plan stays queued" "$E2_NDIR/queue" wtref2
 assert_absent  "R2: claim lock released"                  "$E2_NDIR/queue/wtref2.md.lock"
 want           "R2: deferred for the rest of the run"     "$R2_LOG" \
-               "Deferred to the next run (cap-refunded or wt-new failure): wtref2.md"
+               "Deferred to the next run (cap-refunded, wt-new failure, or long plan): wtref2.md"
 
 echo ""
 echo "# R3: refusal with no resolvable worktree → no retry, counted failure, no env-stop"
@@ -1113,6 +1293,282 @@ assert_eq "D2: exactly MAX_ATTEMPTS claims" \
           "$(printf '%s\n' "$D2_LOG" | grep -c 'divlock SKIPPING: worktree needs manual resolution' || true)" "3"
 reset_e2
 fi
+# ── Agent problem-report cases (queue/<plan>.problem and .judge-problem) ──────
+# rep_reset: a fresh state dir, with reports/ and skipped/ cleared as well.
+rep_reset() {
+    reset_e2
+    rm -f "$E2_NDIR/skipped"/* "$E2_NDIR/reports"/* "$E2_NDIR/handoff"/* \
+          "$E2_ROOT/claude-calls.log" "$E2_ROOT/postplan.marker"
+}
+# rep_outcome <slug>: the runner-state facts a report may change, one per line.
+rep_outcome() {
+    local envstop
+    envstop="$(find "$E2_NDIR/reports" -name '*-env-stop-*' 2>/dev/null | wc -l | tr -d ' ')"
+    printf 'attempts=%s\n' "$(cat "$E2_NDIR/queue/$1.md.attempts" 2>/dev/null || echo none)"
+    if [ -e "$E2_NDIR/queue/$1.md.failure" ]; then echo failure=1; else echo failure=0; fi
+    printf 'envstop=%s\n' "$envstop"
+    if [ -e "$(qentry "$E2_NDIR/queue" "$1")" ]; then echo queued=1; else echo queued=0; fi
+}
+
+if eb_want report-malformed; then
+echo ""
+echo "# report-malformed: an unknown kind reads the same as no report"
+rep_reset
+write_e2_plan rmal
+STUB_MODE="" run_e2 > /dev/null 2>&1
+RM_BASE="$(rep_outcome rmal)"
+rep_reset
+write_e2_plan rmal
+STUB_MODE=badreport run_e2 > /dev/null 2>&1
+RM_BAD="$(rep_outcome rmal)"
+assert_eq "report-malformed: same outcome as a no-report run" "$RM_BAD" "$RM_BASE"
+want      "report-malformed: baseline is a real run" "$RM_BASE" "queued=1"
+assert_eq "report-malformed: the impl ran" "$(grep -c '^rmal.md impl$' "$E2_TRACE" 2>/dev/null || true)" "1"
+fi
+
+if eb_want report-env; then
+echo ""
+echo "# report-env: an env report refunds the try and defers the plan"
+rep_reset
+write_e2_plan renv
+STUB_MODE=envreport run_e2 > /dev/null 2>&1
+RE_REPORT="$(cat "$E2_NDIR"/reports/*-env-report-renv.md 2>/dev/null || true)"
+assert_queued  "report-env: plan stays queued" "$E2_NDIR/queue" renv
+assert_absent  "report-env: no attempt counted" "$E2_NDIR/queue/renv.md.attempts"
+assert_absent  "report-env: no failure file"    "$E2_NDIR/queue/renv.md.failure"
+assert_eq      "report-env: env-report counter is 1" "$(cat "$E2_NDIR/queue/renv.md.env-reports" 2>/dev/null)" "1"
+assert_eq      "report-env: no env-stop report" \
+    "$(find "$E2_NDIR/reports" -name '*-env-stop-*' 2>/dev/null | wc -l | tr -d ' ')" "0"
+want           "report-env: evidence report kept" "$RE_REPORT" "reason: docker down"
+assert_absent  "report-env: report consumed" "$E2_NDIR/queue/renv.md.problem"
+assert_eq      "report-env: the impl ran once" "$(grep -c '^renv.md impl$' "$E2_TRACE" 2>/dev/null || true)" "1"
+fi
+
+if eb_want report-env-cap; then
+echo ""
+echo "# report-env-cap: at the cap an env report counts as a failed try"
+rep_reset
+write_e2_plan rcap
+echo 2 > "$E2_NDIR/queue/rcap.md.env-reports"
+# `plan <slug>` stops after one attempt, so the counted try can be read back.
+STUB_MODE=envreport run_e2 plan rcap > /dev/null 2>&1
+assert_eq      "report-env-cap: attempt counted" "$(cat "$E2_NDIR/queue/rcap.md.attempts" 2>/dev/null)" "1"
+assert_present "report-env-cap: failure file written" "$E2_NDIR/queue/rcap.md.failure"
+assert_eq      "report-env-cap: counter stays at 2" "$(cat "$E2_NDIR/queue/rcap.md.env-reports" 2>/dev/null)" "2"
+fi
+
+if eb_want report-task; then
+echo ""
+echo "# report-task: a task report holds the plan for the owner"
+rep_reset
+write_e2_plan rtask
+echo 1 > "$E2_NDIR/queue/rtask.md.env-reports"
+STUB_MODE=taskreport run_e2 > /dev/null 2>&1
+RT_REPORT="$(cat "$E2_NDIR"/reports/*-skipped-rtask.md 2>/dev/null || true)"
+assert_present "report-task: plan moved to skipped/" "$E2_NDIR/skipped/rtask.md"
+assert_not_queued "report-task: plan left queue/" "$E2_NDIR/queue" rtask
+assert_absent  "report-task: no handoff" "$E2_NDIR/handoff/rtask.md.json"
+assert_absent  "report-task: attempts cleared" "$E2_NDIR/queue/rtask.md.attempts"
+assert_absent  "report-task: env-report counter cleared" "$E2_NDIR/queue/rtask.md.env-reports"
+assert_eq      "report-task: skipped report carries the marker line" \
+    "$(grep -cxF 'automouse-hold: task-report' <<< "$RT_REPORT" || true)" "1"
+want           "report-task: skipped report carries the reason" "$RT_REPORT" "reason: docker down"
+fi
+
+if eb_want report-contradiction; then
+echo ""
+echo "# report-contradiction: a report beside a handoff is a failure, never a success"
+rep_reset
+write_e2_plan rboth
+STUB_MODE=envreport-handoff run_e2 plan rboth > /dev/null 2>&1
+assert_absent  "report-contradiction: handoff removed" "$E2_NDIR/handoff/rboth.md.json"
+assert_absent  "report-contradiction: post-plan not called" "$E2_ROOT/postplan.marker"
+assert_eq      "report-contradiction: attempt counted" "$(cat "$E2_NDIR/queue/rboth.md.attempts" 2>/dev/null)" "1"
+assert_present "report-contradiction: failure file written" "$E2_NDIR/queue/rboth.md.failure"
+fi
+
+if eb_want report-stale; then
+echo ""
+echo "# report-stale: an old report cannot classify this attempt; orphans are swept"
+rep_reset
+write_e2_plan rstale
+printf 'automouse-problem-report: v1\nkind: task\nreason: old run\n' > "$E2_NDIR/queue/rstale.md.problem"
+echo 1 > "$E2_NDIR/queue/ghost.md.env-reports"
+printf 'automouse-problem-report: v1\nkind: env\nreason: orphan\n' > "$E2_NDIR/queue/ghost.md.problem"
+STUB_MODE=judgeimpl run_e2 > /dev/null 2>&1
+assert_present "report-stale: post-plan was called" "$E2_ROOT/postplan.marker"
+assert_absent  "report-stale: orphan env-reports swept" "$E2_NDIR/queue/ghost.md.env-reports"
+assert_absent  "report-stale: orphan problem file swept" "$E2_NDIR/queue/ghost.md.problem"
+fi
+
+# judge_rep_case <judge-stub> <seed-stale-report 0|1>:
+# like judge_case judge-plan judgeimpl, with sidecars seeded after the reset.
+judge_rep_case() {
+    rep_reset
+    write_judge_plans
+    ln -sf "$E2_PLANS/judge-plan.md" "$E2_NDIR/queue/judge-plan.md"
+    [ "$2" -eq 0 ] || printf 'automouse-problem-report: v1\nkind: env\nreason: old run\n' \
+        > "$E2_NDIR/queue/judge-plan.md.judge-problem"
+    JUDGE_STUB="$1" STUB_MODE=judgeimpl run_e2 > /dev/null 2>&1
+}
+judge_skip_report() { cat "$E2_NDIR"/reports/*-skipped-judge-plan.md 2>/dev/null || true; }
+
+if eb_want judge-blocked-env; then
+echo ""
+echo "# judge-blocked-env: an env report from the judge refunds, keeps the handoff, stops"
+judge_rep_case judge-blocked-env 0
+assert_absent  "judge-blocked-env: plan not skipped" "$E2_NDIR/skipped/judge-plan.md"
+assert_present "judge-blocked-env: handoff kept" "$E2_NDIR/handoff/judge-plan.md.json"
+assert_eq      "judge-blocked-env: env-report counter is 1" \
+    "$(cat "$E2_NDIR/queue/judge-plan.md.env-reports" 2>/dev/null)" "1"
+assert_absent  "judge-blocked-env: post-plan not called" "$E2_ROOT/postplan.marker"
+assert_absent  "judge-blocked-env: report consumed" "$E2_NDIR/queue/judge-plan.md.judge-problem"
+assert_absent  "judge-blocked-env: attempt refunded" "$E2_NDIR/queue/judge-plan.md.attempts"
+fi
+
+if eb_want judge-blocked-env-cap; then
+echo ""
+echo "# judge-blocked-env-cap: at the cap the judge env report holds the plan"
+# Three real runs. The kept handoff skips the impl on runs 2 and 3, so the
+# counter is the one runs 1 and 2 wrote (a successful impl resets it).
+judge_rep_case judge-blocked-env 0
+JUDGE_STUB=judge-blocked-env STUB_MODE=judgeimpl run_e2 > /dev/null 2>&1
+assert_eq      "judge-blocked-env-cap: counter is 2 after two runs" \
+    "$(cat "$E2_NDIR/queue/judge-plan.md.env-reports" 2>/dev/null)" "2"
+assert_absent  "judge-blocked-env-cap: still not skipped after two runs" "$E2_NDIR/skipped/judge-plan.md"
+JUDGE_STUB=judge-blocked-env STUB_MODE=judgeimpl run_e2 > /dev/null 2>&1
+assert_eq      "judge-blocked-env-cap: the impl ran once across three runs" \
+    "$(grep -c ' impl$' "$E2_ROOT/claude-calls.log" 2>/dev/null || true)" "1"
+assert_present "judge-blocked-env-cap: plan moved to skipped/" "$E2_NDIR/skipped/judge-plan.md"
+want           "judge-blocked-env-cap: report carries the reason" "$(judge_skip_report)" "reason: docker down"
+fi
+
+if eb_want judge-blocked-task; then
+echo ""
+echo "# judge-blocked-task: a task report holds the plan and marks it for the owner"
+judge_rep_case judge-blocked-task 0
+assert_present "judge-blocked-task: plan moved to skipped/" "$E2_NDIR/skipped/judge-plan.md"
+assert_eq      "judge-blocked-task: exact marker line" \
+    "$(grep -cxF 'automouse-hold: task-report' <<< "$(judge_skip_report)" || true)" "1"
+fi
+
+if eb_want judge-pass-task; then
+echo ""
+echo "# judge-pass-task: a pass verdict beside a report never passes"
+judge_rep_case judge-pass-task 0
+assert_present "judge-pass-task: plan moved to skipped/" "$E2_NDIR/skipped/judge-plan.md"
+assert_absent  "judge-pass-task: post-plan not called" "$E2_ROOT/postplan.marker"
+fi
+
+if eb_want judge-stale; then
+echo ""
+echo "# judge-stale: an old judge report cannot classify this judge run"
+judge_rep_case pass 1
+assert_present "judge-stale: post-plan was called" "$E2_ROOT/postplan.marker"
+fi
+
+if eb_want judge-blocked-nofile; then
+echo ""
+echo "# judge-blocked-nofile: a blocked verdict with no report file holds like a fail"
+judge_case judge-plan judgeimpl judge-blocked
+assert_absent  "judge-blocked-nofile: post-plan not called"   "$E2_ROOT/postplan.marker"
+assert_present "judge-blocked-nofile: plan moved to skipped/" "$E2_NDIR/skipped/judge-plan.md"
+assert_absent  "judge-blocked-nofile: handoff removed"        "$E2_NDIR/handoff/judge-plan.md.json"
+fi
+
+# ── PF1-PF5: post-plan-now exit 10 from a pre-fire check that could not run ──
+PF_PPN="$E2_ROOT/../post-plan-now"
+cp "$PF_PPN" "$E2_ROOT/ppn-before-pf"
+# pf_stub <1|0>: the first post-plan-now call exits 10 (1 = with the marker line). A later
+# call files pfb as shipped, so the run ends without an env stop of its own.
+pf_stub() {
+    cat > "$PF_PPN" <<PFSTUB
+#!/usr/bin/env bash
+printf 'postplan-called\n' >> "$E2_ROOT/postplan.marker"
+if [ "\$(wc -l < "$E2_ROOT/postplan.marker")" -eq 1 ]; then
+    [ "$1" = 1 ] && echo "post-plan-now: PREFIRE-COULD-NOT-RUN: a pre-fire check could not run (prefire-verify exit 5)" >&2
+    exit 10
+fi
+mv "$E2_NDIR/queue/"*pfb.md "$E2_NDIR/done/pfb.md"
+rm -f "$E2_NDIR/handoff/pfb.md.json"
+exit 0
+PFSTUB
+    chmod +x "$PF_PPN"
+}
+# pf_plan <name>: a queued plan whose impl already handed off.
+pf_plan() {
+    write_e2_plan "$1"
+    printf '{"slug":"stub","worktree":"%s","branch":"stub","plan_file":"%s","plan_title":"stub","completed_at":"2026-01-01T00:00:00Z"}\n' \
+        "$E2_PP_WT" "$1.md" > "$E2_NDIR/handoff/$1.md.json"
+}
+pf_envstops() { find "$E2_NDIR/reports" -name '*-env-stop-*' 2>/dev/null | wc -l | tr -d ' '; }
+
+if eb_want PF1; then
+    echo ""
+    echo "# PF1: a marked exit 10 refunds, defers the plan and runs the next one"
+    rep_reset; pf_stub 1; pf_plan pfa; pf_plan pfb
+    echo 1 > "$E2_NDIR/queue/pfa.md.attempts"
+    run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    assert_eq      "PF1: exactly one refund line" \
+                   "$(grep -c 'PREFIRE-COULD-NOT-RUN REFUNDED (1/2)' <<< "$PF_LOG")" "1"
+    assert_eq      "PF1: prefire-refunds holds 1" \
+                   "$(cat "$E2_NDIR/queue/pfa.md.prefire-refunds" 2>/dev/null || echo none)" "1"
+    assert_eq      "PF1: attempts unchanged" \
+                   "$(cat "$E2_NDIR/queue/pfa.md.attempts" 2>/dev/null || echo none)" "1"
+    assert_queued  "PF1: plan stays queued" "$E2_NDIR/queue" pfa
+    want           "PF1: second plan claimed"   "$PF_LOG" "pfb"
+    assert_present "PF1: second plan ran to done" "$E2_NDIR/done/pfb.md"
+    want_absent    "PF1: no 'opened no PR' report" "$PF_LOG" "opened no PR"
+    assert_eq      "PF1: no env-stop report" "$(pf_envstops)" "0"
+fi
+
+if eb_want PF2; then
+    echo ""
+    echo "# PF2: past the refund limit the try counts and MAX_ATTEMPTS retires the plan"
+    rep_reset; pf_stub 1; pf_plan pfa
+    echo 2 > "$E2_NDIR/queue/pfa.md.prefire-refunds"
+    echo 2 > "$E2_NDIR/queue/pfa.md.attempts"
+    run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    want           "PF2: refund budget spent"  "$PF_LOG" "PREFIRE-COULD-NOT-RUN BURNED"
+    assert_present "PF2: plan moved to skipped/" "$E2_NDIR/skipped/pfa.md"
+    assert_absent  "PF2: sidecar removed with the plan" "$E2_NDIR/queue/pfa.md.prefire-refunds"
+fi
+
+if eb_want PF3; then
+    echo ""
+    echo "# PF3: exit 10 with no marker still stops the run"
+    rep_reset; pf_stub 0; pf_plan pfa; pf_plan pfb
+    run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    assert_eq      "PF3: env-stop report written" "$(pf_envstops)" "1"
+    want_absent    "PF3: second plan never claimed" "$PF_LOG" "pfb"
+    assert_absent  "PF3: no refund counter" "$E2_NDIR/queue/pfa.md.prefire-refunds"
+fi
+
+if eb_want PF4; then
+    echo ""
+    echo "# PF4: a marker from an earlier log slice does not count"
+    rep_reset; pf_stub 0; write_e2_plan pfa; write_e2_plan pfb
+    STUB_MODE=pfmarker run_e2 > /dev/null 2>&1
+    PF_LOG="$(e2_logtxt)"
+    want           "PF4: the stale marker is in the log" "$PF_LOG" "from an earlier plan"
+    assert_eq      "PF4: env-stop report written" "$(pf_envstops)" "1"
+    want_absent    "PF4: no refund" "$PF_LOG" "PREFIRE-COULD-NOT-RUN REFUNDED"
+    want_absent    "PF4: second plan never claimed" "$PF_LOG" "pfb"
+fi
+
+if eb_want PF5; then
+    echo ""
+    echo "# PF5: a counter for a plan gone from the queue is swept"
+    rep_reset
+    echo 1 > "$E2_NDIR/queue/gone.md.prefire-refunds"
+    run_e2 > /dev/null 2>&1
+    assert_absent  "PF5: orphan prefire-refunds removed" "$E2_NDIR/queue/gone.md.prefire-refunds"
+fi
+cp "$E2_ROOT/ppn-before-pf" "$PF_PPN"
+
 [ -z "$EB_ONLY" ] || h_done
 
 # HB: heartbeat watcher (run_heartbeat_watcher)

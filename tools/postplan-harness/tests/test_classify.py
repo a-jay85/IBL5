@@ -28,9 +28,12 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                PLAN_CHECKS_BEGIN, PLAN_CHECKS_END, extract_plan_checks,
                                upsert_plan_checks,
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
-                               SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks)
+                               SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks,
+                               render_close_calls, upsert_close_calls,
+                               CLOSE_CALLS_BEGIN, CLOSE_CALLS_END)
 from tests.arming_scenarios import php_review_fixture
-from harness.planfile import parse_hold_justification, split_hold_justification
+from harness.planfile import (parse_close_calls, parse_hold_justification,
+                              split_hold_justification)
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -1375,3 +1378,104 @@ def test_span_ignores_mid_line_comment_opener():
     body = ("## Manual Testing\n\n- [x] **R1** — strip `<!--` markers\n"
             "- [ ] **R2** — b\n\n## Files changed\n\nx\n")
     assert _manual_testing_span(body) == (0, body.index("## Files changed"))
+
+
+# --- Close calls block ------------------------------------------------------
+
+_CC_BODY = "## Summary\n\ntext\n\n## Manual Testing\n\n- [x] a\n"
+_CC_ITEMS = [("A", "B", "C.")]
+
+
+def test_render_close_calls_escapes_comment_marker():
+    marker = "<!-- no-adr: skip it -->"
+    block = render_close_calls([(marker, f"`{marker}`", "r")])
+    assert "<!-- no-adr" not in block
+    assert block.count("<!--") == 2  # the two block markers
+    block = render_close_calls([("a", "b", "<details> keeps `list<int>`")])
+    assert "&lt;details>" in block
+    assert "`list<int>`" in block
+    block = render_close_calls([("a", "b", "`` then <details>")])
+    assert "&lt;details>" in block
+
+
+def test_render_close_calls_breaks_closing_keyword():
+    block = render_close_calls(
+        [("a", "b", "closes #12 and fixes a-jay85/IBL5-backlog#3")])
+    assert "closes ref #12" in block
+    assert "fixes ref a-jay85/IBL5-backlog#3" in block
+    link = "[backlog#2208](https://github.com/a-jay85/IBL5-backlog/issues/2208)"
+    linked = render_close_calls([("a", "b", f"this closes {link}")])
+    assert f"this closes ref {link}" in linked
+
+
+def test_render_close_calls_keeps_text_on_one_line():
+    block = render_close_calls([("x\n## Manual Testing\n- [ ] y", "b", "c")])
+    headings = [ln for ln in block.splitlines() if ln.startswith("#")]
+    assert headings == ["## Close calls"]
+    assert "- [ ]" not in block
+
+
+def test_render_close_calls_is_hidden_from_after_merge_prose_gate(tmp_path):
+    step = "the owner runs the backfill script by hand after merge"
+    block = render_close_calls([(step, step, step)])
+    body = tmp_path / "body.md"
+    body.write_text(f"## Summary\n\ntext\n\n{block}\n", encoding="utf-8")
+    lib = os.path.join(REPO_ROOT, "bin", "lib", "post-merge-rows.sh")
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1"; pmr_prose_hits "$2"', "_", lib, str(body)],
+        capture_output=True, text=True)
+    assert (proc.returncode, proc.stdout) == (1, "")
+
+
+def test_upsert_close_calls_inserts_before_manual_testing():
+    out = upsert_close_calls(_CC_BODY, render_close_calls(_CC_ITEMS))
+    assert out.index("## Summary") < out.index("## Close calls")
+    assert out.index("## Close calls") < out.index("## Manual Testing")
+
+
+@pytest.mark.parametrize("body", [_CC_BODY, "## Summary\n\ntext\n"])
+def test_upsert_close_calls_is_idempotent(body):
+    block = render_close_calls(_CC_ITEMS)
+    once = upsert_close_calls(body, block)
+    assert upsert_close_calls(once, block) == once
+    assert once.count(CLOSE_CALLS_BEGIN) == 1
+
+
+def test_upsert_close_calls_moves_block_above_manual_testing():
+    block = render_close_calls(_CC_ITEMS)
+    out = upsert_close_calls(f"{_CC_BODY}\n{block}\n", block)
+    assert out.count(CLOSE_CALLS_BEGIN) == 1
+    assert out.index("## Close calls") < out.index("## Manual Testing")
+
+
+def test_upsert_close_calls_leaves_orphan_marker():
+    block = render_close_calls(_CC_ITEMS)
+    body = f"## Summary\n\ntext\n\n{CLOSE_CALLS_BEGIN}\ntail text\n"
+    once = upsert_close_calls(body, block)
+    assert "tail text" in once
+    assert once.count(block) == 1
+    assert once.count(CLOSE_CALLS_END) == 1
+    twice = upsert_close_calls(once, block)
+    assert "tail text" in twice
+    assert twice == once
+
+
+def test_close_calls_plan_with_one_close_call_yields_section():
+    plan = "# Plan\n\n- **Close call:** A **Other option:** B **Reason:** C.\n"
+    out = upsert_close_calls(_CC_BODY, render_close_calls(parse_close_calls(plan)))
+    line = "- **Chose:** A **Other option:** B **Reason:** C."
+    assert line in out
+    assert out.index(line) < out.index("## Manual Testing")
+
+
+def test_close_calls_clear_and_bare_forks_yield_no_section():
+    plan = ("# Plan\n\n"
+            "- **Clear:** reuse the helper **Reason:** it exists\n"
+            "- **Reuse the helper** (self-resolved): it exists.\n\n"
+            "```text\n"
+            "- **Close call:** A **Other option:** B **Reason:** C.\n"
+            "```\n")
+    out = upsert_close_calls(_CC_BODY, render_close_calls(parse_close_calls(plan)))
+    assert "## Close calls" not in out
+    assert "close-calls-begin" not in out
+    assert out == _CC_BODY

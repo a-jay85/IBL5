@@ -383,7 +383,7 @@ Implements the IBL5 Database Optimization Audit:
 
 **Part 5 - Create Optimization Views:**
 - `vw_current_salary` - Salary resolution (replaces CASE pattern in 5 repositories)
-- `vw_team_total_score` - Game totals from quarter scores
+- `vw_team_total_score` - Game totals from quarter scores, with each side's `calc_points` as the fallback when a game's quarters are NULL
 - `vw_career_totals` - Regular season career totals from ibl_hist
 - `vw_series_records` - Head-to-head records (replaces 4-way UNION ALL)
 

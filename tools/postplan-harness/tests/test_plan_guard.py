@@ -138,3 +138,30 @@ def test_unreadable_record_holds(tmp_path):
     record.write_text("{not json")
     (reason,) = plan_guard.persisted_reasons(str(tmp_path), "my-slug", "k")
     assert "hold record" in reason and "unreadable" in reason
+
+
+def _reanchor_setup(tmp_path):
+    from test_plan_reanchor import make_repo, reanchored_row7
+    wt, plan, before = make_repo(tmp_path)
+    after = reanchored_row7(before)
+    seat = Seat(lambda: plan.write_bytes(after))
+    plan_guard.install(seat, str(plan), audit_dir=str(tmp_path / "audit"), worktree=str(wt))
+    return plan, seat, before, after
+
+
+def test_cifix_guard_keeps_accepted_reanchor(tmp_path):
+    plan, seat, _before, after = _reanchor_setup(tmp_path)
+    assert _call(seat) == "ok"
+    assert plan.read_bytes() == after
+    assert plan_guard._events(seat) == []
+    assert not plan_guard.hold_reasons(seat)
+    assert plan_guard.take_reanchored(seat) == ["7"]
+    assert plan_guard.take_reanchored(seat) == []
+
+
+def test_non_cifix_purpose_restores_reanchor_edit(tmp_path):
+    plan, seat, before, _after = _reanchor_setup(tmp_path)
+    assert _call(seat, purpose="gatefix") == "ok"
+    assert plan.read_bytes() == before
+    assert [e.kind for e in plan_guard._events(seat)] == ["restored"]
+    assert plan_guard.take_reanchored(seat) == []

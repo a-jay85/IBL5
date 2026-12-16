@@ -13,6 +13,17 @@
 #   WT_GC_KILL_ORPHANS     "0" = never kill; unset or empty = on
 #   WT_GC_ORPHAN_MIN_AGE   seconds an orphan must have run first (86400)
 #   WTG_ORPHAN_PARENT_PID  test seam: parent pid that marks an orphan (1)
+#
+# Preview keep (set by bin/wt-gc-tick on a low-disk sweep with the operator
+# present, see ADR-0165 addendum 2026-12-14):
+#   WT_GC_KEEP_PREVIEWS    "1" = leave running previews alone. A worktree or
+#                          orphan dir with a running preview (has_live_preview
+#                          rc 0) or an unknown preview state (rc 2) is skipped.
+#                          With no preview (rc 1), kill_infra_processes and
+#                          kill_leaked_orphans do not run either, since a
+#                          preview watcher can be an old ppid-1 process.
+#                          Unset, empty, or anything else = off, kills as before.
+#   WT_GC_DOCKER           docker binary has_live_preview uses (default docker)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -269,7 +280,7 @@ check_worktree() {
             local fork_point
             fork_point=$(git -C "$REPO_ROOT" merge-base --fork-point origin/master "$branch" 2>/dev/null || true)
             if [ -n "$fork_point" ] \
-               && git -C "$REPO_ROOT" rev-list "$fork_point..$branch" 2>/dev/null | grep -q .; then
+               && git -C "$REPO_ROOT" rev-list "$fork_point..$branch" 2>/dev/null | grep -c . >/dev/null; then
                 is_merged=true
             fi
         fi
@@ -283,13 +294,30 @@ check_worktree() {
     # If the worktree directory is gone (prunable), skip process/diff checks —
     # there's nothing on disk to protect.
     if [ -d "$wt_path" ]; then
-        kill_infra_processes "$wt_path"
+        if [ "${WT_GC_KEEP_PREVIEWS:-0}" = 1 ]; then
+            # Low-disk sweep with the operator present: keep previews. No kill
+            # runs on this path, whatever the probe says.
+            local preview_rc=0
+            has_live_preview "$wt_path" || preview_rc=$?
+            if [ "$preview_rc" -eq 0 ]; then
+                skip_note "$wt_name" "preview is running"
+                return
+            elif [ "$preview_rc" -ne 1 ]; then
+                skip_note "$wt_name" "preview state unknown"
+                return
+            fi
+        else
+            # In a dry run nothing is stopped, so a process that a real run
+            # would have stopped can still trip the in-use skip below. The
+            # dry run may then skip a worktree that a real run would clean.
+            kill_infra_processes "$wt_path" "$DRY_RUN"
 
-        # Merged path only: is_merged was proven above, so a leaked orphan
-        # (ppid 1, not claude, older than WT_GC_ORPHAN_MIN_AGE) may be killed.
-        # The existing in-use check below re-runs and still decides the reap.
-        if is_worktree_in_use "$wt_path"; then
-            kill_leaked_orphans "$wt_path" "$DRY_RUN" || true
+            # Merged path only: is_merged was proven above, so a leaked orphan
+            # (ppid 1, not claude, older than WT_GC_ORPHAN_MIN_AGE) may be killed.
+            # The existing in-use check below re-runs and still decides the reap.
+            if is_worktree_in_use "$wt_path"; then
+                kill_leaked_orphans "$wt_path" "$DRY_RUN" || true
+            fi
         fi
 
         if is_worktree_in_use "$wt_path"; then
@@ -303,7 +331,7 @@ check_worktree() {
         # anyway, so the only safe action is to leave it.
         if has_untracked_files "$wt_path"; then
             local untracked non_agent
-            untracked=$(git -C "$wt_path" ls-files --others --exclude-standard 2>/dev/null)
+            untracked=$(set -o pipefail; git -C "$wt_path" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n') || untracked='(git ls-files failed)'  # fail closed: unreadable list keeps the worktree
             non_agent=$(printf '%s\n' "$untracked" | grep -v '^$' \
                         | grep -vE '(^|/)AGENT_OUTPUT\..*\.md$' || true)
             if [ -n "$non_agent" ]; then
@@ -326,8 +354,8 @@ check_worktree() {
             # merged-detection is ever wrong, so it defaults OFF; that keeps
             # merge-master-to-prod's `cleanup --all` (no flag) non-destructive.
             local dirty_files
-            dirty_files=$(git -C "$wt_path" diff --name-only 2>/dev/null; \
-                          git -C "$wt_path" diff --cached --name-only 2>/dev/null)
+            dirty_files=$( { git -C "$wt_path" diff -z --name-only 2>/dev/null; \
+                          git -C "$wt_path" diff -z --cached --name-only 2>/dev/null; } | tr '\0' '\n')
             dirty_files=$(echo "$dirty_files" | sort -u | grep -v '^$' || true)
             local non_discardable
             non_discardable=$(echo "$dirty_files" \
@@ -420,8 +448,25 @@ if [ "$ALL" = true ]; then
                 continue  # registered with git, already handled above
             fi
 
-            # Kill infrastructure processes before checking
-            kill_infra_processes "$dir"
+            if [ "${WT_GC_KEEP_PREVIEWS:-0}" = 1 ]; then
+                # Low-disk sweep with the operator present: keep previews and
+                # kill nothing, as in check_worktree.
+                preview_rc=0
+                has_live_preview "$dir" || preview_rc=$?
+                if [ "$preview_rc" -eq 0 ]; then
+                    echo "  SKIP orphan $dir_name: preview is running"
+                    SKIPPED=$((SKIPPED + 1))
+                    continue
+                elif [ "$preview_rc" -ne 1 ]; then
+                    echo "  SKIP orphan $dir_name: preview state unknown"
+                    SKIPPED=$((SKIPPED + 1))
+                    continue
+                fi
+            else
+                # Kill infrastructure processes before checking. A dry run stops
+                # nothing, so the in-use skip below may differ from a real run.
+                kill_infra_processes "$dir" "$DRY_RUN"
+            fi
 
             # Safety: skip if processes are using this directory
             if is_worktree_in_use "$dir"; then
@@ -547,7 +592,7 @@ if [ "$ALL" = true ]; then
                && git -C "$REPO_ROOT" merge-base --is-ancestor "$bare_branch" origin/master 2>/dev/null; then
                 bare_fork_point=$(git -C "$REPO_ROOT" merge-base --fork-point origin/master "$bare_branch" 2>/dev/null || true)
                 if [ -n "$bare_fork_point" ] \
-                   && git -C "$REPO_ROOT" rev-list "$bare_fork_point..$bare_branch" 2>/dev/null | grep -q .; then
+                   && git -C "$REPO_ROOT" rev-list "$bare_fork_point..$bare_branch" 2>/dev/null | grep -c . >/dev/null; then
                     should_delete=true
                     delete_reason="local-only, merged into master"
                 fi

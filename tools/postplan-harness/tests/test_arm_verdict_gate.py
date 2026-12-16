@@ -548,6 +548,30 @@ def test_arm_open_pr_never_raises_on_disarm_failure():
     assert "disarm FAILED" in log
 
 
+def test_outcome_sticky_no_longer_holds():
+    """An old Could-not-check outcome comment on the PR no longer holds the arm."""
+    gh = _ArmGh()
+    gh.pr_comments = lambda pr: [{
+        "author_association": "OWNER",
+        "body": "<!-- outcome-verdict -->\n**Outcome verdict:** Could not check: no stack\n",
+    }]
+    ok, log = _arm(gh, "READY")
+    assert ok is True and gh.merges == [7]
+    assert "OUTCOME HOLD" not in log
+
+
+def test_already_armed_pr_returns_true_without_guard():
+    class _Gh(_ArmGh):
+        def pr_auto_merge_armed(self, pr): return True
+
+        def _outcome_guard(self, pr):
+            raise AssertionError("the outcome guard is gone")
+
+    gh = _Gh()
+    ok, _ = _arm(gh, "READY")
+    assert ok is True and gh.merges == [] and gh.disarms == []
+
+
 def _passing_sticky_with_record(tmp_path):
     inputs = sticky_shapes.pr3267_inputs(tmp_path, v1="READY", v2=None)
     body = sticky_shapes.render_sticky(inputs)
@@ -596,3 +620,87 @@ def test_compose_sticky_banner_held_on_not_ready(tmp_path):
         assert f"auto-merge {word}" in body, selected
         other = "armed" if word == "held" else "held"
         assert f"auto-merge {other}" not in body, selected
+
+
+# ---------------------------------------------------------------------------
+# 10. The banner reports the real arm result (ADR-0351)
+# ---------------------------------------------------------------------------
+
+def _gate(monkeypatch, state, why="no /pr-review done marker for the current tree"):
+    monkeypatch.setattr(runner.review_done, "gate_state",
+                        lambda gh, pr, log: {"state": state, "why": why})
+
+
+def _pending_sticky(tmp_path, why="waiting for /pr-review (x)"):
+    gh = _ArmGh(sticky=_passing_sticky_with_record(tmp_path))
+    runner._mark_sticky_unarmed(gh, 7, lambda m: None, why)
+    assert gh.stickies, "the pending mark wrote nothing"
+    return gh.stickies[-1]
+
+
+def test_settle_arms_after_waiting_banner(monkeypatch, tmp_path):
+    body = _pending_sticky(tmp_path)
+    assert fidelity.ARM_PENDING_BANNER in body
+    _gate(monkeypatch, "pass")
+    gh = _ArmGh(sticky=body)
+    review = {"degraded": False, "important": 0, "findings": []}
+    ok = runner._arm_after_delta_review(gh, 7, lambda m: None, review, "delta review",
+                                        verdict=fidelity.sticky_arming_verdict(body))
+    assert ok is True and gh.merges == [7]
+
+
+def test_wait_marks_banner_not_armed(monkeypatch, tmp_path):
+    _gate(monkeypatch, "wait")
+    gh = _ArmGh(sticky=_passing_sticky_with_record(tmp_path))
+    ok, _ = _arm(gh, "READY")
+    assert ok is False and gh.merges == []
+    body = gh.stickies[-1]
+    assert fidelity.ARM_PENDING_BANNER in body
+    assert fidelity.ARM_PENDING_PREFIX + "waiting for /pr-review (" in body
+    assert fidelity.ARM_HELD_MARKER not in body
+    assert body.rstrip("\n").splitlines()[-1] == "<!-- pr-ready-verdict -->"
+    held = _ArmGh(sticky=body)
+    runner._mark_sticky_held(held, 7, lambda m: None, "owner hold")
+    after = held.stickies[-1]
+    assert "not armed yet" not in after
+    assert fidelity.ARM_PENDING_PREFIX not in after
+    assert "· auto-merge held" in after and fidelity.ARM_HELD_MARKER in after
+
+
+def test_arm_call_failure_marks_banner_not_armed(monkeypatch, tmp_path):
+    _gate(monkeypatch, "pass")
+
+    class _Gh(_ArmGh):
+        def pr_merge_auto(self, pr): raise RuntimeError("gh down")
+
+    gh = _Gh(sticky=_passing_sticky_with_record(tmp_path))
+    ok, log = _arm(gh, "READY")
+    assert ok is False and "phase7 final arm: FAILED" in log
+    body = gh.stickies[-1]
+    assert fidelity.ARM_PENDING_BANNER in body
+    assert fidelity.ARM_PENDING_PREFIX + "the arm call failed (RuntimeError)" in body
+    assert fidelity.ARM_HELD_MARKER not in body
+
+
+def test_successful_arm_restores_banner_and_marks_armed(monkeypatch, tmp_path):
+    _gate(monkeypatch, "pass")
+    gh = _ArmGh(sticky=_pending_sticky(tmp_path))
+    ok, _ = _arm(gh, "READY")
+    assert ok is True and gh.merges == [7]
+    lines = gh.stickies[-1].rstrip("\n").splitlines()
+    at = next(i for i, ln in enumerate(lines) if "· auto-merge " in ln)
+    assert "· auto-merge armed" in lines[at]
+    assert fidelity.ARM_PENDING_BANNER not in lines[at]
+    assert lines[at + 1] == fidelity.ARM_DONE_MARKER
+    assert not any(ln.startswith(fidelity.ARM_PENDING_PREFIX) for ln in lines)
+    assert lines[-1] == "<!-- pr-ready-verdict -->"
+
+
+def test_already_armed_and_marked_writes_no_sticky(monkeypatch, tmp_path):
+    _gate(monkeypatch, "pass")
+    first = _ArmGh(sticky=_passing_sticky_with_record(tmp_path))
+    runner._mark_sticky_armed(first, 7, lambda m: None)
+    marked = first.stickies[-1]
+    gh = _ArmGh(armed=True, sticky=marked)
+    ok, _ = _arm(gh, "READY")
+    assert ok is True and gh.merges == [] and gh.stickies == []

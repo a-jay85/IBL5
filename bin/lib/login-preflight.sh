@@ -88,7 +88,7 @@ login_session_check() {
     out=$(cd / && CLAUDE_HEADLESS=1 "$perl_bin" -e 'alarm shift; exec @ARGV or exit 127' "$t" \
         "$claude_bin" -p "reply with the single word ok" --model haiku --max-turns 1 \
         --no-session-persistence --tools "" --setting-sources project \
-        --output-format json < /dev/null 2>/dev/null); rc=$?
+        --output-format json < /dev/null 2>/dev/null); rc=$?  # claude-perm-ok(--setting-sources): runs from / with project sources, so no settings file loads
     _lp_classify_session "$rc" "$out"
 }
 

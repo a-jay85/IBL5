@@ -38,13 +38,16 @@
 #                 branch.<name>.iblBase, else origin/master)
 # Exit codes:
 #   0  every requested stage passed (fresh run, or a valid pass record for this tree)
+#      (a phases-stage MISSING-PHASE item prints a WARN phases line and still counts as passed)
 #   1  a check failed (the message names the matrix row or the stage)
 #      (an exec-mutations row that did not trip, or a mutation revert that failed)
-#      (a phases-stage MISSING-PHASE item: a plan phase whose cited files the diff never touched)
 #      (a phpunit subset run whose log reports No tests executed!)
 #   2  usage error, including --plan with an empty value (omit the flag when there is no plan)
 #   3  prerequisite missing: vendor/bin/phpunit, python3 -m pytest, docker, the DB container, gtimeout/timeout
 #   4  the checks changed the working tree, so no pass record was written
+#   5  a check could not run: a matrix row exited 124, 126 or 127, or every failing mutation
+#      row was UNDECIDED or BASELINE-FAILED with exit 126/127. Later stages still run; 1, 3
+#      or 4 from any stage wins. bin/post-plan-now maps 5 to its exit 10 (ADR-0347 addendum)
 #
 # Test seams (used only by bin/test-prefire-verify):
 #   PREFIRE_PHPUNIT_CMD    default vendor/bin/phpunit, run from ibl5/; subset mode appends test paths as arguments
@@ -59,6 +62,7 @@
 #   PREFIRE_PHPUNIT_FULL=1  run the full suite; 0, empty or unset maps files to tests and defers unmapped files to CI
 #                           and leaves tests under ibl5/tests/DatabaseIntegration/ to CI's db-integration job
 #   PREFIRE_SHELL_BUDGET=N  shell stage's local time budget in seconds, 1 to 9999; empty or unset means 300
+#   PREFIRE_DOCKER_PROBE_CMD  default unset (runs docker info); a path to a command that exits 0 when Docker is up
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
@@ -272,6 +276,43 @@ write_record() { # <stage> <key>
         "$1" "$TREE" "${2:-none}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$(record_path "$1" "$2")"
 }
 
+# Classify a red matrix row (ADR-0347 addendum).
+# 3: the DB or Docker the row needs went down under it (fail closed, like the pre-probe).
+# 5: the row could not run (124 timeout, 126 not executable, 127 command not found).
+# 1: a plain red row, including a 127 a pipeline masked; it is a verdict on the plan.
+row_uses_docker() {
+    grep -Eq -- '(^|[^[:alnum:]_./-])docker(-compose)?[[:space:]]' <<< "$1"
+}
+docker_up() {
+    if [ -n "${PREFIRE_DOCKER_PROBE_CMD:-}" ]; then
+        "$PREFIRE_DOCKER_PROBE_CMD" >/dev/null 2>&1
+    else
+        docker info >/dev/null 2>&1
+    fi
+}
+matrix_row_env_rc() {
+    local cmd=$1 rc=$2 db_re=$3 dbt
+    # A parse-only row names a DB script without running it, so a down DB did not make it red.
+    if ! is_parse_only_cmd "$cmd" && grep -Eq -- "$db_re" <<< "$cmd"; then
+        while IFS= read -r dbt; do
+            [ -n "$dbt" ] || continue
+            if ! db_probe "$dbt"; then
+                say "FAIL DB unreachable after the row went red ($dbt DB). $(db_probe_hint "$dbt"), then re-run" >&2
+                return 3
+            fi
+        done < <(row_db_targets "$cmd")
+    fi
+    if row_uses_docker "$cmd" && ! docker_up; then
+        say "FAIL Docker unreachable after the row went red. Start Docker, then re-run" >&2
+        return 3
+    fi
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then
+        say "COULD-NOT-RUN matrix row exited $rc (124 timeout, 126 not executable, 127 command not found). Fix the row's command, file mode or PATH, then re-run" >&2
+        return 5
+    fi
+    return 1  # a plain red row is a verdict on the plan
+}
+
 # --- matrix stage -----------------------------------------------------------
 # Whole-suite rows (is_whole_suite_cmd) are skipped because CI's required
 # checks run the same suite on this PR. The match is exact after a trailing
@@ -368,7 +409,8 @@ stage_matrix() {
         if [ "$rc" -ne 0 ]; then
             say "FAIL matrix row $num exited $rc: $cmd" >&2
             tail -n 30 "$log" >&2
-            return 1
+            matrix_row_env_rc "$cmd" "$rc" "$db_re"
+            return $?
         fi
     done <<< "$rows"
     write_record matrix "$plan_sha"
@@ -1107,6 +1149,18 @@ xm_cleanup() { # stop a running lib child, then restore any journalled mutation
     "$XM_LIB" recover --root "$ROOT" >/dev/null 2>&1
 }
 
+# True when every failing row in a mutation log could not run: UNDECIDED (timeout, budget
+# exhausted, check could not run) or BASELINE-FAILED with exit 126/127. Any other failing row
+# (HELD, NOT-APPLIED, REVERT-FAILED, PARSE-FAILED, BASELINE-FAILED with another exit) is a
+# verdict on the plan, so the caller keeps returning 1 (ADR-0347 addendum).
+xm_all_could_not_run() {
+    local log=$1 bad
+    local cnr='^(UNDECIDED row |BASELINE-FAILED row .* exited (126|127) before mutation$)'
+    grep -qE "$cnr" "$log" || return 1
+    bad=$(grep -E '^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED|PARSE-FAILED)' "$log" | grep -vE "$cnr" || true)
+    [ -z "$bad" ]
+}
+
 # xm_run_judged <label> <run-args...> — run bin/lib/plan-exec-mutations run with
 # the stage limits plus <run-args>, judge its log, and return 0 (every row
 # tripped), 1 (a row did not trip, or a revert failed) or 3 (a prerequisite
@@ -1157,6 +1211,10 @@ xm_run_judged() {
     fi
     if [ "$rc" -ne 0 ] || grep -qE '^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED) row ' "$log"; then
         grep -E '^(HELD|BASELINE-FAILED|NOT-APPLIED|UNDECIDED|REVERT-FAILED) row ' "$log" >&2 || true
+        if xm_all_could_not_run "$log"; then
+            say "FAIL $label: COULD-NOT-RUN: every failing row is UNDECIDED or its check exited 126/127 on clean code; follow the NEXT-STEP line under each row. Never edit a row's check command or delete a row to get green" >&2
+            return 5
+        fi
         say "FAIL $label: a row did not trip (exit $rc); follow the NEXT-STEP line under each failing row. Never edit a row's check command or delete a row to get green" >&2
         return 1
     fi
@@ -1250,9 +1308,10 @@ stage_local_mutations() {
 # --- phases stage -----------------------------------------------------------
 # Runs conformance's MISSING-PHASE check on the working tree. harness.conformance
 # --phases diffs origin/master...HEAD plus uncommitted and untracked paths, the
-# same base post-plan Phase 5.0 uses, so this stage takes no --base. Exit 1 only
-# when the run printed a MISSING-PHASE: item; any other non-zero result (an
-# ImportError also exits 1) means the check could not run, which is exit 3.
+# same base post-plan Phase 5.0 uses, so this stage takes no --base. A
+# MISSING-PHASE: item is advisory: the stage prints it, then a WARN phases line,
+# and returns 0. Any other non-zero result (an ImportError also exits 1) means
+# the check could not run, which is exit 3.
 stage_phases() {
     local out rc cmd="${PREFIRE_PHASES_CMD:-python3 -m harness.conformance}"
     if [ -z "$PLAN" ]; then # phases ad-hoc skip
@@ -1271,8 +1330,8 @@ stage_phases() {
     fi
     if [ "$rc" -eq 1 ] && grep -q '^MISSING-PHASE:' <<< "$out"; then
         printf '%s\n' "$out" >&2
-        say "FAIL phases: a plan phase shows no diff; follow the HINT line above, then re-run" >&2
-        return 1 # phases-red
+        say "WARN phases (advisory, does not block the fire): a plan phase shows no diff; finish it if its work was skipped, else ignore" >&2
+        return 0 # phases-advisory: MISSING-PHASE warns, never refuses
     fi
     printf '%s\n' "$out" >&2
     say "FAIL phases could not run (conformance exit $rc); fix the environment or the plan file, then re-run" >&2
@@ -1285,8 +1344,10 @@ case "$STAGE" in
     *)   STAGES="$STAGE" ;;
 esac
 
+COULD_NOT_RUN=""
 for s in $STAGES; do
     "stage_${s//-/_}"; rc=$?
+    if [ "$rc" -eq 5 ]; then COULD_NOT_RUN="$COULD_NOT_RUN $s"; continue; fi
     [ "$rc" -eq 0 ] || exit "$rc"
 done
 
@@ -1297,6 +1358,10 @@ if [ "$NEW_TREE" != "$TREE" ]; then
     say "FAIL the checks changed the working tree (${TREE:0:7} -> ${NEW_TREE:0:7}); commit or gitignore the generated files, then re-run" >&2
     git status --short | head -n 20 >&2
     exit 4
+fi
+if [ -n "$COULD_NOT_RUN" ]; then
+    say "COULD-NOT-RUN stage(s):$COULD_NOT_RUN. Every other stage passed; those stages wrote no pass record (exit 5)" >&2
+    exit 5
 fi
 say "all requested stages passed ($STAGES)"
 exit 0

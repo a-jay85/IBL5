@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Auto-generated cross-module dependency list for ibl5/classes/, the companion to codebase-map.md.
-last_verified: 2026-12-13
+last_verified: 2026-12-15
 paths: "~/.claude/hooks/plan-gate-edit.sh"
 ---
 
@@ -17,7 +17,7 @@ ApiKeys -> Auth Database Security
 Auth -> Database Logging
 AwardHistory -> Database Player Security
 BasketballStats -> League Player Season Security Team TeamOffDefStats UI
-Bootstrap -> Api Discord EventLog League Logging Repositories
+Bootstrap -> Api Clock Discord EventLog League Logging Repositories
 Boxscore -> BasketballStats Database JsbParser League Player Season Security Updater Utilities mysqli
 BulkImport -> BasketballStats Boxscore JsbParser LeagueConfig PlrParser
 Cache -> Clock
@@ -37,7 +37,7 @@ DraftClassImport -> PlrParser
 DraftHistory -> Player Security Team UI
 DraftInfo -> League Security UI
 DraftPickLocator -> Security UI
-EngineBundle -> League
+EngineBundle -> DepthChart League
 EngineShadow -> EngineBundle EngineRunner League
 Extension -> BasketballStats Discord FreeAgency Player Repositories Security Team
 FranchiseHistory -> League Security UI
@@ -69,7 +69,7 @@ PageLayout -> Clock Utilities
 Player -> BasketballStats Database Http League Negotiation Repositories RookieOption Season Security Team
 PlayerSearch -> Database Player Security UI
 PlrParser -> League Season Updater
-ProjectedDraftOrder -> League Security UI
+ProjectedDraftOrder -> League Season Security UI
 RecordHolders -> Cache Discord League Player Security UI Utilities
 Records -> UI
 Repositories -> League
@@ -85,7 +85,7 @@ SeasonRosterChanges -> Player UI
 Security -> Clock
 Settings -> Season
 SimRecap -> JsbParser LastSimRecap League LeagueControlPanel PageLayout RecordHolders Repositories Season Security
-Standings -> League Security UI
+Standings -> League Season Security UI
 Team -> Auth BasketballStats Cache Discord Extension Http League Player Repositories Rivalries Season Security Trading UI
 TeamOffDefStats -> BasketballStats League Season Security UI
 TeamSchedule -> BasketballStats League LeagueSchedule Season Security Team

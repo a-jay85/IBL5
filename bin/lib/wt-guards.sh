@@ -34,8 +34,11 @@ has_live_postplan_run() {
 
 # Kill infrastructure processes (browser-sync, CSS watcher) for a worktree.
 # These are background watchers started by wt-up that should not block cleanup.
+# kill_infra_processes <wt_path> [dry_run:true|false]  (default false)
+# In a dry run nothing is killed and no pid file is removed; one line per
+# process it would stop goes to stdout: `  infra-kill: would stop pid=<pid>`.
 kill_infra_processes() {
-    local wt_path="${1%/}"
+    local wt_path="${1%/}" dry_run="${2:-false}"
 
     # A live post-plan run owns this worktree: touch nothing (is_worktree_in_use also
     # reports it, so callers skip the worktree).
@@ -44,10 +47,18 @@ kill_infra_processes() {
     fi
 
     # Kill via PID files first (fast, reliable)
+    local would_stop=" " pid_file pid
     for pid_file in "$wt_path/.bs-sync.pid" "$wt_path/.css-watch.pid"; do
         if [ -f "$pid_file" ]; then
-            local pid
             pid=$(cat "$pid_file")
+            if [ "$dry_run" = true ]; then
+                if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null \
+                   && [[ "$would_stop" != *" $pid "* ]]; then
+                    would_stop="$would_stop$pid "
+                    echo "  infra-kill: would stop pid=$pid"
+                fi
+                continue
+            fi
             kill -9 "$pid" 2>/dev/null || true
             rm -f "$pid_file"
         fi
@@ -70,6 +81,15 @@ kill_infra_processes() {
             fi
         done \
         | sort -u || true)
+    if [ "$dry_run" = true ]; then
+        for pid in $pids; do
+            if [[ "$would_stop" != *" $pid "* ]]; then
+                would_stop="$would_stop$pid "
+                echo "  infra-kill: would stop pid=$pid"
+            fi
+        done
+        return 0
+    fi
     if [ -n "$pids" ]; then
         echo "$pids" | xargs kill -9 2>/dev/null || true
     fi
@@ -80,6 +100,45 @@ kill_infra_processes() {
     # post-plan-now's `bash -lc "cd <worktree> ..."`. That ran before the in-use
     # check below could see the job, so a post-merge `bin/cleanup --all` killed
     # in-flight post-plan runs (PRs #2466, #2606) and then removed their worktrees.
+}
+
+# has_live_preview <wt_path> -- is a preview of this worktree running?
+#   rc 0: a preview runs: .bs-sync.pid or .css-watch.pid holds a numeric pid
+#         that is alive (kill -0), or `docker ps` lists ibl5-php-<slug>
+#   rc 1: none runs (no live pid, and no .wt-slug file or no such container)
+#   rc 2: cannot tell: bad slug in .wt-slug, docker binary empty or not
+#         found (${WT_GC_DOCKER-docker}), or `docker ps` failed
+# Every caller must keep the worktree on rc 0 AND rc 2. The slug is read with
+# the same regex as stop_idle_stacks in bin/lib/wt-gc-reap.sh. Only running
+# containers count (`docker ps` without -a).
+has_live_preview() {
+    local wt_path="${1%/}" pid_file pid slug="" docker="${WT_GC_DOCKER-docker}" running
+    for pid_file in "$wt_path/.bs-sync.pid" "$wt_path/.css-watch.pid"; do
+        [ -f "$pid_file" ] || continue
+        pid=$(cat "$pid_file" 2>/dev/null) || pid=""
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+    done
+    [ -f "$wt_path/.wt-slug" ] || return 1
+    slug="$(cat "$wt_path/.wt-slug" 2>/dev/null)" || slug=""
+    if [[ ! "$slug" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+        return 2
+    fi
+    if [ -z "$docker" ]; then
+        return 2
+    fi
+    case "$docker" in
+        */*) [ -f "$docker" ] && [ -x "$docker" ] || return 2 ;;
+        *) command -v "$docker" >/dev/null 2>&1 || return 2 ;;
+    esac
+    if ! running="$("$docker" ps --format '{{.Names}}' 2>/dev/null)"; then
+        return 2
+    fi
+    if grep -qxF -- "ibl5-php-$slug" <<< "$running"; then
+        return 0
+    fi
+    return 1
 }
 
 # wtg_etime_secs <etime> — print the seconds in a `ps -o etime=` value
@@ -273,7 +332,7 @@ has_untracked_files() {
     local out
     # A broken/missing gitdir yields empty output (treated as "no untracked"),
     # mirroring has_uncommitted_changes's exit-128 tolerance.
-    out=$(git -C "$dir" ls-files --others --exclude-standard 2>/dev/null)
+    out=$(set -o pipefail; git -C "$dir" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n')
     [ -n "$out" ]
 }
 
@@ -312,7 +371,7 @@ worktree_keep_reason() {
         echo "cannot verify emptiness (git diff --cached exited $rc)"
         return 0
     fi
-    if ! untracked=$(git -C "$wt" ls-files --others --exclude-standard 2>/dev/null); then
+    if ! untracked=$(set -o pipefail; git -C "$wt" ls-files -z --others --exclude-standard 2>/dev/null | tr '\0' '\n'); then
         echo "cannot verify emptiness (git ls-files failed)"
         return 0
     fi

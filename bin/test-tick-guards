@@ -35,6 +35,15 @@ exit 0
 STUB
 chmod +x "$T/bin/ioreg"
 
+# Stub df: prints a POSIX df -Pk table with STUB_DF_KB free (default 500 GB).
+# Pinned into run_gc so the real disk cannot change a result.
+cat > "$T/bin/df" <<'STUB'
+#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '/dev/stub 1000000000 1000 %s 1%% /\n' "${STUB_DF_KB:-524288000}"
+STUB
+chmod +x "$T/bin/df"
+
 OUT=""
 RC=0
 D=""
@@ -48,7 +57,8 @@ run_gc() {  # <extra-env...> -- <args...>
     RC=0
     OUT="$(env WT_GC_ENABLED=1 WT_GC_IOREG="$T/bin/ioreg" WT_GC_LOCK_DIR="$D" \
         WT_GC_LOG="$D/gc.log" WT_GC_REPO_ROOT="$D" WT_GC_CLEANUP=/usr/bin/true \
-        WT_GC_WT_STATUS=/usr/bin/true "${envs[@]+"${envs[@]}"}" \
+        WT_GC_WT_STATUS=/usr/bin/true WT_GC_DF="$T/bin/df" WT_GC_LOW_DISK_GB=50 \
+        "${envs[@]+"${envs[@]}"}" \
         "$SCRIPT_DIR/wt-gc-tick" "$@" 2>&1)" || RC=$?
 }
 
@@ -116,6 +126,23 @@ pin "GC present" "operator present (idle 60s < threshold 1800s) — exiting"; pi
 new_case
 run_gc 'STUB_IOREG_LINE="HIDIdleTime" = 7200000000000' --
 pin "GC proceeding" "idle 7200s >= threshold 1800s — proceeding"
+
+# Low disk (10 GB free < 50 GB): the exact bypass line, and the operator-present
+# line is not printed because the tick does not exit there.
+new_case
+run_gc 'STUB_IOREG_LINE="HIDIdleTime" = 60000000000' STUB_DF_KB=10485760 --
+pin "GC low disk" "low disk (free 10GB < 50GB) — sweeping with operator present, previews kept"
+if grep -Fq "operator present (idle" <<< "$OUT"; then fail "GC low disk omits the exiting line"; else pass "GC low disk omits the exiting line"; fi
+
+new_case
+run_gc "WT_GC_IOREG=$T/missing" STUB_DF_KB=10485760 --
+pin "GC missing + low disk" "idle reader missing or not executable ('$T/missing') — treating as operator present (fail-closed)"
+pin "GC missing + low disk bypass" "low disk (free 10GB < 50GB) — sweeping with operator present, previews kept"
+
+new_case
+run_gc 'STUB_IOREG_LINE="HIDIdleTime" = 60000000000' WT_GC_LOW_DISK_GB=abc --
+pin "GC invalid threshold" "invalid WT_GC_LOW_DISK_GB 'abc' — low-disk bypass off"
+pin "GC invalid threshold still waits" "operator present (idle 60s < threshold 1800s) — exiting"
 
 # ── sync lock cases ──
 new_case; printf '%d\n' "$$" > "$D/wt-sync.lock"
@@ -207,6 +234,32 @@ unit_idle "U11 leading zero" "0|9" "$(mk_reader u11 "echo '\"HIDIdleTime\" = 090
 unit_idle "U12 sub-second" "0|0" "$(mk_reader u12 "echo '\"HIDIdleTime\" = 500000000'")"
 unit_idle "U13 reader exits 1 after a valid line" "2|" "$(mk_reader u13 "echo '\"HIDIdleTime\" = 7200000000000'; exit 1")"
 
+FREE_SNIPPET='source "$1"; rc=0; out="$(free_disk_gb "$2" "$3")" || rc=$?; printf "%s|%s\n" "$rc" "$out"'
+
+unit_free() {  # <label> <expected rc|out> <df-bin>
+    local got
+    got="$(strict "$FREE_SNIPPET" "$LIB" "$3" /)" || got="<child died: ${got:-no output}>"
+    assert_eq "$1" "$2" "$got"
+}
+
+HDR="Filesystem 1024-blocks Used Available Capacity Mounted"
+unit_free "F1 empty df arg" "1|" ""
+unit_free "F2 missing df" "1|" "$T/missing"
+unit_free "F3 non-executable df" "1|" "$T/reader.noexec"
+unit_free "F4 100 GB" "0|100" "$(mk_reader f4 "echo '$HDR'; echo '/dev/x 999 1 104857600 1% /'")"
+unit_free "F5 floors 1.5 GB" "0|1" "$(mk_reader f5 "echo '$HDR'; echo '/dev/x 999 1 1572864 1% /'")"
+unit_free "F6 under 1 GB" "0|0" "$(mk_reader f6 "echo '$HDR'; echo '/dev/x 999 1 1048575 1% /'")"
+unit_free "F7 filesystem name with a space" "0|7" "$(mk_reader f7 "echo '$HDR'; echo 'map auto_home 999 1 7340032 1% /home'")"
+unit_free "F8 leading zero" "0|2" "$(mk_reader f8 "echo '$HDR'; echo '/dev/x 999 1 02097152 1% /'")"
+unit_free "F9 df exits 1" "2|" "$(mk_reader f9 "exit 1")"
+unit_free "F10 df exits 1 after a valid row" "2|" "$(mk_reader f10 "echo '$HDR'; echo '/dev/x 999 1 104857600 1% /'; exit 1")"
+unit_free "F11 non-numeric field" "2|-" "$(mk_reader f11 "echo '$HDR'; echo '/dev/x 999 1 - 1% /'")"
+unit_free "F12 header only" "2|" "$(mk_reader f12 "echo '$HDR'")"
+unit_free "F13 no percent field" "2|" "$(mk_reader f13 "echo '$HDR'; echo '/dev/x 999 1 5 /'")"
+unit_free "F14 19 digits" "2|1234567890123456789" "$(mk_reader f14 "echo '$HDR'; echo '/dev/x 999 1 1234567890123456789 1% /'")"
+unit_free "F15 18 digits" "0|953674316406" "$(mk_reader f15 "echo '$HDR'; echo '/dev/x 999 1 999999999999999999 1% /'")"
+unit_free "F16 only the second line is read" "0|3" "$(mk_reader f16 "echo '$HDR'; echo '/dev/x 999 1 3145728 1% /'; echo '/dev/y 999 1 1048576 1% /y'")"
+
 LOCK_SNIPPET='source "$1"; ev="$3"; rec() { printf "%s %s\n" "$1" "${2-}" >> "$ev"; }; rc=0; tick_lock_acquire "$2" rec || rc=$?; printf "%s|%s\n" "$rc" "$$"'
 REL_SNIPPET='source "$1"; rc=0; tick_lock_release "$2" || rc=$?; printf "%s\n" "$rc"'
 
@@ -254,6 +307,7 @@ if [ ! -e "$D/r.lock" ]; then pass "L7 release removes file"; else fail "L7 rele
 # ── Section 3: source-level checks on the lib ───────────────────────────────
 if grep -Fq '"$reader" -c IOHIDSystem' "$LIB"; then pass "S1 lib calls reader -c IOHIDSystem"; else fail "S1 lib calls reader -c IOHIDSystem"; fi
 if grep -nE '(^|[[:space:];|(])ioreg -c' "$LIB"; then fail "S1 no bare ioreg -c in lib"; else pass "S1 no bare ioreg -c in lib"; fi
+if grep -Fq '"$df" -Pk "$path"' "$LIB"; then pass "S3 lib calls df -Pk"; else fail "S3 lib calls df -Pk"; fi
 if grep -nE '^[[:space:]]*(trap|exit|set)[[:space:]]' "$LIB"; then fail "S2 lib has no trap/exit/set"; else pass "S2 lib has no trap/exit/set"; fi
 
 # ── Section 4: real-boundary case (Darwin only) ─────────────────────────────

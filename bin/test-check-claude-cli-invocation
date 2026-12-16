@@ -70,6 +70,18 @@ expect_class() {
     fi
 }
 
+# fx NAME: write stdin to the fixture $T/NAME.sh
+fx() { cat > "$T/$1.sh"; }
+
+# expect_stats NAME FILE SUBSTR: the --stats output for FILE holds SUBSTR
+expect_stats() {
+    run_gate --stats "$2"
+    case "$OUT" in
+        *"$3"*) pass "$1" ;;
+        *) fail "$1 (no '$3' in: $OUT)" ;;
+    esac
+}
+
 # expect_no_class NAME FILE CLASS: the gate prints no line of CLASS for FILE
 expect_no_class() {
     run_gate "$2"
@@ -1065,6 +1077,592 @@ for fl in $ALLOWED_LIST; do
 done
 if [ "$n" -gt 0 ] && [ -z "$bad" ]; then pass perm_nonneutral_flags_fire
 else fail "perm_nonneutral_flags_fire (n=$n, silent:$bad)"; fi
+
+
+# ---- backlog#2312: prefixes and spellings the strict pass must claim ------------
+fx b_time_hit <<'FIX'
+#!/bin/bash
+time timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_time_hit]" "$T/b_time_hit.sh" permission 2
+fx b_sudo_hit <<'FIX'
+#!/bin/bash
+sudo -u root timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_sudo_hit]" "$T/b_sudo_hit.sh" permission 2
+fx b_timeout_signal_hit <<'FIX'
+#!/bin/bash
+timeout -s KILL 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_timeout_signal_hit]" "$T/b_timeout_signal_hit.sh" permission 2
+fx b_timeout_decimal_hit <<'FIX'
+#!/bin/bash
+timeout 1.5 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_timeout_decimal_hit]" "$T/b_timeout_decimal_hit.sh" permission 2
+fx b_npx_hit <<'FIX'
+#!/bin/bash
+timeout 600 npx -y @anthropic-ai/claude-code -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_npx_hit]" "$T/b_npx_hit.sh" permission 2
+fx b_flock_hit <<'FIX'
+#!/bin/bash
+flock "$L" timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_flock_hit]" "$T/b_flock_hit.sh" permission 2
+fx b_redirect_first_hit <<'FIX'
+#!/bin/bash
+2>/dev/null timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_redirect_first_hit]" "$T/b_redirect_first_hit.sh" permission 2
+fx b_append_assign_hit <<'FIX'
+#!/bin/bash
+X+=1 timeout 600 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_append_assign_hit]" "$T/b_append_assign_hit.sh" permission 2
+fx b_default_exp_hit <<'FIX'
+#!/bin/bash
+timeout 600 "${CLAUDE_BIN:-claude}" -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_default_exp_hit]" "$T/b_default_exp_hit.sh" permission 2
+fx b_lower_var_hit <<'FIX'
+#!/bin/bash
+timeout 600 "$claude_bin" -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_lower_var_hit]" "$T/b_lower_var_hit.sh" permission 2
+fx b_mixed_case_hit <<'FIX'
+#!/bin/bash
+timeout 600 "${Claude_Bin:-claude}" -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_mixed_case_hit]" "$T/b_mixed_case_hit.sh" permission 2
+fx b_glob_hit <<'FIX'
+#!/bin/bash
+timeout 600 claud? -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_glob_hit]" "$T/b_glob_hit.sh" permission 2
+fx b_alias_hit <<'FIX'
+#!/bin/bash
+CB=$(command -v claude)
+timeout 600 "$CB" -p x --dangerously-skip-permissions
+FIX
+expect_class "[b_alias_hit]" "$T/b_alias_hit.sh" permission 3
+fx b_print_glued_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p"$X" --dangerously-skip-permissions
+FIX
+expect_class "[b_print_glued_hit]" "$T/b_print_glued_hit.sh" permission 2
+fx b_print_eq_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude --print=1 x --dangerously-skip-permissions
+FIX
+expect_class "[b_print_eq_hit]" "$T/b_print_eq_hit.sh" permission 2
+fx b_print_var_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude "$PRINT_FLAG" x --dangerously-skip-permissions
+FIX
+expect_class "[b_print_var_hit]" "$T/b_print_var_hit.sh" permission 2
+fx b_print_array_hit <<'FIX'
+#!/bin/bash
+P=(-p)
+timeout 600 claude "${P[@]}" x --dangerously-skip-permissions
+FIX
+expect_class "[b_print_array_hit]" "$T/b_print_array_hit.sh" permission 3
+fx n_model_var_one_site <<'FIX'
+#!/bin/bash
+timeout 600 "$CLAUDE_BIN" --model "$CLAUDE_MODEL" -p x
+FIX
+expect_stats "[n_model_var_one_site_count]" "$T/n_model_var_one_site.sh" ' 1 call sites'
+expect "[n_model_var_one_site]" "$T/n_model_var_one_site.sh" 0
+fx n_claude_timeout_var <<'FIX'
+#!/bin/bash
+timeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p x
+FIX
+expect "[n_claude_timeout_var]" "$T/n_claude_timeout_var.sh" 0
+fx n_glob_short <<'FIX'
+#!/bin/bash
+timeout 600 cl* -p x
+FIX
+expect "[n_glob_short]" "$T/n_glob_short.sh" 0
+
+
+# ---- backlog#2312: same-file function wrappers ------------------------------
+fx f_unsafe_wrapper_hit <<'FIX'
+#!/bin/bash
+with_timeout() { local s="$1"; shift; if [ -n "$T" ]; then "$TIMEOUT_BIN" "$s" "$@"; else "$@"; fi; }
+with_timeout 60 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[f_unsafe_wrapper_hit_timeout]" "$T/f_unsafe_wrapper_hit.sh" no-timeout 3
+expect_class "[f_unsafe_wrapper_hit_perm]" "$T/f_unsafe_wrapper_hit.sh" permission 3
+fx f_safe_wrapper_pass <<'FIX'
+#!/bin/bash
+with_timeout() { local s="$1"; shift; "$TIMEOUT_BIN" "$s" "$@"; }
+with_timeout 60 claude -p x
+FIX
+expect "[f_safe_wrapper_pass]" "$T/f_safe_wrapper_pass.sh" 0
+expect_stats "[f_safe_wrapper_is_a_site]" "$T/f_safe_wrapper_pass.sh" ' 1 call sites'
+fx f_safe_wrapper_after_use_pass <<'FIX'
+#!/bin/bash
+w 60 claude -p x
+function w { "$TIMEOUT_BIN" "$1" "${@:2}"; }
+FIX
+expect "[f_safe_wrapper_after_use_pass]" "$T/f_safe_wrapper_after_use_pass.sh" 0
+expect_stats "[f_safe_wrapper_after_use_is_a_site]" "$T/f_safe_wrapper_after_use_pass.sh" ' 1 call sites'
+fx f_echo_args_unsafe_hit <<'FIX'
+#!/bin/bash
+w() { echo "$@"; timeout 5 "$@"; }
+w claude -p x
+FIX
+expect_class "[f_echo_args_unsafe_hit]" "$T/f_echo_args_unsafe_hit.sh" no-timeout 3
+fx f_starved_env_hit <<'FIX'
+#!/bin/bash
+run_env() { ( cd "$1" && shift && env A= "$@" ); }
+run_env "$d" timeout 60 claude -p x --dangerously-skip-permissions
+FIX
+expect_class "[f_starved_env_hit]" "$T/f_starved_env_hit.sh" permission 3
+expect_no_class "[f_starved_env_no_timeout_quiet]" "$T/f_starved_env_hit.sh" no-timeout
+
+
+# ---- backlog#2312: runner and shell-fed heredocs are code ---------------------
+fx h_runner_hit <<'FIX'
+#!/bin/bash
+cat <<'RUNNER_EOF' > "$R"
+set -u
+timeout 600 claude -p x --dangerously-skip-permissions
+RUNNER_EOF
+FIX
+expect_class "[h_runner_hit]" "$T/h_runner_hit.sh" permission 4
+fx h_shell_hit <<'FIX'
+#!/bin/bash
+bash <<EOF
+set -u
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[h_shell_hit]" "$T/h_shell_hit.sh" permission 4
+fx h_runner_marker_pass <<'FIX'
+#!/bin/bash
+cat <<'RUNNER_EOF' > "$R"
+timeout 600 claude -p x --dangerously-skip-permissions  # claude-perm-ok(--dangerously-skip-permissions): fixture
+RUNNER_EOF
+FIX
+expect "[h_runner_marker_pass]" "$T/h_runner_marker_pass.sh" 0
+fx n_prompt_heredoc_pass <<'FIX'
+#!/bin/bash
+cat <<'EOF' > "$P"
+timeout 600 claude -p x --dangerously-skip-permissions
+Do not run claude -p yourself.
+EOF
+FIX
+expect "[n_prompt_heredoc_pass]" "$T/n_prompt_heredoc_pass.sh" 0
+fx h_runner_unparsed_hit <<'FIX'
+#!/bin/bash
+set -u
+cat <<'RUNNER_EOF' > "$R"
+timeout 600 claude -p "x
+RUNNER_EOF
+FIX
+expect_class "[h_runner_unparsed_hit]" "$T/h_runner_unparsed_hit.sh" runner-unparsed 3
+
+
+# ---- backlog#2312: the fail-closed unrecognized-call pass ------------------------
+fx u_find_exec_hit <<'FIX'
+#!/bin/bash
+find . -name '*.md' -exec claude -p {} \;
+FIX
+expect_class "[u_find_exec_hit]" "$T/u_find_exec_hit.sh" unrecognized-call 2
+fx u_brace_hit <<'FIX'
+#!/bin/bash
+timeout 600 {claude,-p} x
+FIX
+expect_class "[u_brace_hit]" "$T/u_brace_hit.sh" unrecognized-call 2
+fx u_bash_c_hit <<'FIX'
+#!/bin/bash
+bash -c "timeout 5 claude -p x"
+FIX
+expect_class "[u_bash_c_hit]" "$T/u_bash_c_hit.sh" unrecognized-call 2
+fx u_eval_hit <<'FIX'
+#!/bin/bash
+eval "claude -p \"\$q\""
+FIX
+expect_class "[u_eval_hit]" "$T/u_eval_hit.sh" unrecognized-call 2
+# A tab or newline around claude or -p splits words like a space does.
+fx u_bash_c_tab_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -c '
+	claude -p x --dangerously-skip-permissions
+'
+FIX
+expect_class "[u_bash_c_tab_hit]" "$T/u_bash_c_tab_hit.sh" unrecognized-call 2
+fx u_bash_c_newline_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -c '
+claude -p x --dangerously-skip-permissions
+'
+FIX
+expect_class "[u_bash_c_newline_hit]" "$T/u_bash_c_newline_hit.sh" unrecognized-call 2
+fx u_eval_newline_hit <<'FIX'
+#!/bin/bash
+eval 'echo q | claude -p
+true'
+FIX
+expect_class "[u_eval_newline_hit]" "$T/u_eval_newline_hit.sh" unrecognized-call 2
+fx u_sourced_fn_hit <<'FIX'
+#!/bin/bash
+run_sourced 60 claude -p x
+FIX
+expect_class "[u_sourced_fn_hit]" "$T/u_sourced_fn_hit.sh" unrecognized-call 2
+fx u_marker_pass <<'FIX'
+#!/bin/bash
+find . -name '*.md' -exec claude -p {} \;  # claude-cli-ok: fixture reason
+FIX
+expect "[u_marker_pass]" "$T/u_marker_pass.sh" 0
+fx u_marker_empty_hit <<'FIX'
+#!/bin/bash
+find . -name '*.md' -exec claude -p {} \;  # claude-cli-ok:
+FIX
+expect "[u_marker_empty_hit]" "$T/u_marker_empty_hit.sh" 1
+fx n_echo_prose <<'FIX'
+#!/bin/bash
+echo claude -p is the headless form
+FIX
+expect "[n_echo_prose]" "$T/n_echo_prose.sh" 0
+fx n_usage <<'FIX'
+#!/bin/bash
+echo "usage: claude -p <prompt>"
+FIX
+expect "[n_usage]" "$T/n_usage.sh" 0
+fx n_comment <<'FIX'
+#!/bin/bash
+# then run claude -p x
+FIX
+expect "[n_comment]" "$T/n_comment.sh" 0
+fx n_grep_pattern <<'FIX'
+#!/bin/bash
+grep -c 'claude -p' "$f"
+FIX
+expect "[n_grep_pattern]" "$T/n_grep_pattern.sh" 0
+fx n_capital_p <<'FIX'
+#!/bin/bash
+find . -exec claude -P x \;
+FIX
+expect "[n_capital_p]" "$T/n_capital_p.sh" 0
+fx n_no_print <<'FIX'
+#!/bin/bash
+find . -exec claude --version \;
+FIX
+expect "[n_no_print]" "$T/n_no_print.sh" 0
+
+
+# ---- backlog#2312: claude-perm-ok narrowed to named keys ------------------------
+fx m_narrow_named_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --setting-sources project  # claude-perm-ok(--setting-sources): fixture
+FIX
+expect "[m_narrow_named_pass]" "$T/m_narrow_named_pass.sh" 0
+fx m_narrow_argv_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@"  # claude-perm-ok(argv): fixture
+FIX
+expect "[m_narrow_argv_pass]" "$T/m_narrow_argv_pass.sh" 0
+fx m_bare_whole_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --dangerously-skip-permissions --add-dir /  # claude-perm-ok: fixture
+FIX
+expect "[m_bare_whole_pass]" "$T/m_bare_whole_pass.sh" 0
+fx m_narrow_empty_reason_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --add-dir /  # claude-perm-ok(--add-dir):
+FIX
+expect "[m_narrow_empty_reason_hit]" "$T/m_narrow_empty_reason_hit.sh" 1
+fx m_narrow_bad_key_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --add-dir /  # claude-perm-ok(add-dir): x
+FIX
+expect "[m_narrow_bad_key_hit]" "$T/m_narrow_bad_key_hit.sh" 1
+fx m_narrow_rule_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --tools default  # claude-perm-ok(--tools): fixture
+FIX
+expect "[m_narrow_rule_pass]" "$T/m_narrow_rule_pass.sh" 0
+fx m_narrow_unnamed_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --setting-sources project --add-dir /  # claude-perm-ok(--setting-sources): fixture
+FIX
+expect_class "[m_narrow_unnamed_hit]" "$T/m_narrow_unnamed_hit.sh" permission 2
+M_OUT=$("$SCRIPT" "$T/m_narrow_unnamed_hit.sh" 2>&1) || true
+if grep -qF -- '[perm-key: --add-dir]' <<< "$M_OUT" && ! grep -qF -- '[perm-key: --setting-sources]' <<< "$M_OUT"; then
+    PASS=$((PASS + 1)); echo "PASS: [m_narrow_unnamed_hit] names only the unlisted key"
+else
+    FAIL=$((FAIL + 1)); echo "FAIL: [m_narrow_unnamed_hit] names only the unlisted key (output: $M_OUT)"
+fi
+fx m_narrow_keeps_timeout_hit <<'FIX'
+#!/bin/bash
+claude -p x --add-dir /  # claude-perm-ok(--add-dir): x
+FIX
+expect_class "[m_narrow_keeps_timeout_hit]" "$T/m_narrow_keeps_timeout_hit.sh" no-timeout 2
+
+
+# ---- backlog#2312: review findings ----------------------------------------------
+fx m_empty_bare_keyed_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x --dangerously-skip-permissions --add-dir / "$(  # claude-perm-ok:
+  echo q)"  # claude-perm-ok(--add-dir): x
+FIX
+expect_class "[m_empty_bare_keyed_hit]" "$T/m_empty_bare_keyed_hit.sh" permission 2
+fx m_marker_after_runner_pass <<'FIX'
+#!/bin/bash
+bash <<'EOF'
+echo hi
+EOF
+timeout 600 claude -p x --add-dir / \
+  --model haiku  # claude-perm-ok: fixture
+FIX
+expect "[m_marker_after_runner_pass]" "$T/m_marker_after_runner_pass.sh" 0
+fx m_cli_ok_after_runner_pass <<'FIX'
+#!/bin/bash
+bash <<'EOF'
+echo hi
+EOF
+claude -p x \
+  --model haiku  # claude-cli-ok: fixture
+FIX
+expect "[m_cli_ok_after_runner_pass]" "$T/m_cli_ok_after_runner_pass.sh" 0
+
+# ---- PR #4789 review round 2026-12-14 -------------------------------------------
+# A heredoc fed to a shell through a wrapper prefix or a pipe is read as code.
+fx r1_timeout_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+timeout 600 bash <<'EOF'
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r1_timeout_bash_hdoc_hit]" "$T/r1_timeout_bash_hdoc_hit.sh" permission 3
+fx r1_env_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+env FOO=1 bash -s <<'EOF'
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r1_env_bash_hdoc_hit]" "$T/r1_env_bash_hdoc_hit.sh" permission 3
+fx r1_cat_pipe_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+cat <<'EOF' | bash
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r1_cat_pipe_bash_hdoc_hit]" "$T/r1_cat_pipe_bash_hdoc_hit.sh" permission 3
+fx r1_cat_pipe_timeout_sh_hdoc_hit <<'FIX'
+#!/bin/bash
+cat <<'EOF' | tr a a | timeout 60 sh
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r1_cat_pipe_timeout_sh_hdoc_hit]" "$T/r1_cat_pipe_timeout_sh_hdoc_hit.sh" permission 3
+fx r1_cat_pipe_bash_hdoc_once <<'FIX'
+#!/bin/bash
+cat <<'EOF' | bash
+timeout 600 claude -p x
+EOF
+FIX
+expect_stats "[r1_cat_pipe_bash_hdoc_once]" "$T/r1_cat_pipe_bash_hdoc_once.sh" " 1 call sites,"
+# A shell after a wrapper's one-letter option is the command, not the option's value.
+# The flag comes from ENV_I so bin/test-harness-lib's env -i scan, which wants the usage
+# state dir forwarded, skips this file. The fixture still gets a bare env -i.
+ENV_I='-i'
+fx r3_env_i_bash_hdoc_hit <<FIX
+#!/bin/bash
+env $ENV_I bash <<'EOF'
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r3_env_i_bash_hdoc_hit]" "$T/r3_env_i_bash_hdoc_hit.sh" permission 3
+fx r3_sudo_e_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+sudo -E bash <<'EOF'
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r3_sudo_e_bash_hdoc_hit]" "$T/r3_sudo_e_bash_hdoc_hit.sh" permission 3
+fx r3_cat_pipe_sudo_e_bash_hdoc_hit <<'FIX'
+#!/bin/bash
+cat <<'EOF' | sudo -E bash
+timeout 600 claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect_class "[r3_cat_pipe_sudo_e_bash_hdoc_hit]" "$T/r3_cat_pipe_sudo_e_bash_hdoc_hit.sh" permission 3
+# A perl alarm with a TIMEOUT-named expansion is a timeout and keeps the permission check on.
+fx r3_perl_alarm_subshell_pass <<'FIX'
+#!/bin/bash
+JUDGE_BIN="$(command -v claude)"
+( cd /tmp && exec perl -e 'alarm shift; exec @ARGV' "$JUDGE_TIMEOUT" \
+    "$JUDGE_BIN" -p "$PROMPT" --tools '' --strict-mcp-config ) </dev/null >out 2>err &
+FIX
+expect "[r3_perl_alarm_subshell_pass]" "$T/r3_perl_alarm_subshell_pass.sh" 0
+fx r3_perl_alarm_subshell_perm_hit <<'FIX'
+#!/bin/bash
+JUDGE_BIN="$(command -v claude)"
+( cd /tmp && exec perl -e 'alarm shift; exec @ARGV' "$JUDGE_TIMEOUT" \
+    "$JUDGE_BIN" -p "$PROMPT" --tools default --dangerously-skip-permissions ) </dev/null >out 2>err &
+FIX
+expect_class "[r3_perl_alarm_subshell_perm_hit]" "$T/r3_perl_alarm_subshell_perm_hit.sh" permission 4
+fx r1_timeout_cat_hdoc_pass <<'FIX'
+#!/bin/bash
+timeout 5 cat <<'EOF'
+claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect "[r1_timeout_cat_hdoc_pass]" "$T/r1_timeout_cat_hdoc_pass.sh" 0
+fx r1_cat_pipe_grep_hdoc_pass <<'FIX'
+#!/bin/bash
+cat <<'EOF' | grep -c bash
+claude -p x --dangerously-skip-permissions
+EOF
+FIX
+expect "[r1_cat_pipe_grep_hdoc_pass]" "$T/r1_cat_pipe_grep_hdoc_pass.sh" 0
+
+# bash -c with options before or between -c, and bodies that end the flag with | or ).
+fx r2_bash_o_c_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -o pipefail -c 'claude -p x --dangerously-skip-permissions'
+FIX
+expect_class "[r2_bash_o_c_hit]" "$T/r2_bash_o_c_hit.sh" unrecognized-call 2
+fx r2_bash_e_c_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -e -c 'claude -p x --dangerously-skip-permissions'
+FIX
+expect_class "[r2_bash_e_c_hit]" "$T/r2_bash_e_c_hit.sh" unrecognized-call 2
+fx r2_bash_c_pipe_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -c 'claude -p|tee o'
+FIX
+expect_class "[r2_bash_c_pipe_hit]" "$T/r2_bash_c_pipe_hit.sh" unrecognized-call 2
+fx r2_eval_subst_hit <<'FIX'
+#!/bin/bash
+eval 'out=$(claude -p)'
+FIX
+expect_class "[r2_eval_subst_hit]" "$T/r2_eval_subst_hit.sh" unrecognized-call 2
+fx r2_bash_o_c_echo_pass <<'FIX'
+#!/bin/bash
+timeout 60 bash -o pipefail -c 'grep -p x | sort'
+FIX
+expect "[r2_bash_o_c_echo_pass]" "$T/r2_bash_o_c_echo_pass.sh" 0
+
+# A claude-perm-ok(argv) marker silences only argv expansion findings.
+fx r3_ansi_flag_argv_marker_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@" $'--dangerously-skip-permission\x73'  # claude-perm-ok(argv): r
+FIX
+expect_class "[r3_ansi_flag_argv_marker_hit]" "$T/r3_ansi_flag_argv_marker_hit.sh" permission 2
+run_gate "$T/r3_ansi_flag_argv_marker_hit.sh"
+need "[r3_ansi_flag_named]" "[perm-key: --dangerously-skip-permissions]"
+fx r3_dyn_flag_argv_marker_hit <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@" "--dangerously-skip-$S"  # claude-perm-ok(argv): r
+FIX
+expect_class "[r3_dyn_flag_argv_marker_hit]" "$T/r3_dyn_flag_argv_marker_hit.sh" permission 2
+fx r3_dyn_flag_keyed_marker_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@" "--dangerously-skip-$S"  # claude-perm-ok(argv,flagname): r
+FIX
+expect "[r3_dyn_flag_keyed_marker_pass]" "$T/r3_dyn_flag_keyed_marker_pass.sh" 0
+fx r3_argv_marker_pass <<'FIX'
+#!/bin/bash
+timeout 600 claude -p x "$@"  # claude-perm-ok(argv): r
+FIX
+expect "[r3_argv_marker_pass]" "$T/r3_argv_marker_pass.sh" 0
+
+# A wrapper defined more than once gets timeout credit only when every definition is safe.
+fx r4_redef_bare_hit <<'FIX'
+#!/bin/bash
+w() { timeout 60 "$@"; }
+w() { "$@"; }
+w claude -p x
+FIX
+expect_class "[r4_redef_bare_hit]" "$T/r4_redef_bare_hit.sh" no-timeout 4
+fx r4_redef_bare_first_hit <<'FIX'
+#!/bin/bash
+w() { "$@"; }
+w() { timeout 60 "$@"; }
+w claude -p x
+FIX
+expect_class "[r4_redef_bare_first_hit]" "$T/r4_redef_bare_first_hit.sh" no-timeout 4
+fx r4_if_else_hit <<'FIX'
+#!/bin/bash
+if [ -n "$X" ]; then
+  w() { timeout 60 "$@"; }
+else
+  w() { "$@"; }
+fi
+w claude -p x
+FIX
+expect_class "[r4_if_else_hit]" "$T/r4_if_else_hit.sh" no-timeout 7
+fx r4_redef_both_safe_pass <<'FIX'
+#!/bin/bash
+w() { timeout 60 "$@"; }
+w() { gtimeout 90 "$@"; }
+w claude -p x
+FIX
+expect "[r4_redef_both_safe_pass]" "$T/r4_redef_both_safe_pass.sh" 0
+
+# ---- PR #4789 review: fallback false positives, lookup aliases, keyed markers, quoted shell strings
+fx r5_find_claude_dir_pass <<'FIX'
+#!/bin/bash
+find "$claude_dir" -type f
+find "$claude_dir" -name x -print0
+FIX
+expect "[r5_find_claude_dir_pass]" "$T/r5_find_claude_dir_pass.sh" 0
+fx r5_git_claude_repo_pass <<'FIX'
+#!/bin/bash
+git -C "$claude_repo" log -p
+FIX
+expect "[r5_git_claude_repo_pass]" "$T/r5_git_claude_repo_pass.sh" 0
+fx r5_find_exec_alias_hit <<'FIX'
+#!/bin/bash
+find "$d" -exec "$CLAUDE_BIN" --model opus -p {} \;
+FIX
+expect_class "[r5_find_exec_alias_hit]" "$T/r5_find_exec_alias_hit.sh" unrecognized-call 2
+fx r5_lookup_redirect_alias_hit <<'FIX'
+#!/bin/bash
+CB=$(command -v claude 2>/dev/null)
+timeout 600 "$CB" -p x --dangerously-skip-permissions
+FIX
+expect_class "[r5_lookup_redirect_alias_hit]" "$T/r5_lookup_redirect_alias_hit.sh" permission 3
+fx r5_lookup_or_true_alias_hit <<'FIX'
+#!/bin/bash
+CB=$(command -v claude 2>/dev/null || true)
+timeout 600 "$CB" -p x --dangerously-skip-permissions
+FIX
+expect_class "[r5_lookup_or_true_alias_hit]" "$T/r5_lookup_or_true_alias_hit.sh" permission 3
+fx r5_keyed_camel_marker_pass <<'FIX'
+#!/bin/bash
+timeout 60 claude -p x --allowedTools Bash  # claude-perm-ok(--allowedTools): r
+FIX
+expect "[r5_keyed_camel_marker_pass]" "$T/r5_keyed_camel_marker_pass.sh" 0
+fx r5_keyed_short_marker_pass <<'FIX'
+#!/bin/bash
+timeout 60 claude -p x -w foo  # claude-perm-ok(-w): r
+FIX
+expect "[r5_keyed_short_marker_pass]" "$T/r5_keyed_short_marker_pass.sh" 0
+fx r5_bash_c_quoted_claude_hit <<'FIX'
+#!/bin/bash
+timeout 60 bash -c '"claude" -p x --dangerously-skip-permissions'
+FIX
+expect_class "[r5_bash_c_quoted_claude_hit]" "$T/r5_bash_c_quoted_claude_hit.sh" unrecognized-call 2
+fx r5_eval_quoted_claude_hit <<'FIX'
+#!/bin/bash
+eval '"claude" -p x --dangerously-skip-permissions'
+FIX
+expect_class "[r5_eval_quoted_claude_hit]" "$T/r5_eval_quoted_claude_hit.sh" unrecognized-call 2
+fx r5_quoted_bash_hit <<'FIX'
+#!/bin/bash
+timeout 60 "bash" "-c" 'claude -p x'
+FIX
+expect_class "[r5_quoted_bash_hit]" "$T/r5_quoted_bash_hit.sh" unrecognized-call 2
+fx r5_quoted_eval_hit <<'FIX'
+#!/bin/bash
+"eval" 'claude "-p" x'
+FIX
+expect_class "[r5_quoted_eval_hit]" "$T/r5_quoted_eval_hit.sh" unrecognized-call 2
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

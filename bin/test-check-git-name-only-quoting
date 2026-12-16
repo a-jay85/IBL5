@@ -36,10 +36,20 @@ CASES=(
     since_empty_range
     since_stacked_base
     since_quoted_filename
-    since_rename_reports_old_sites
+    since_rename_skips_old_sites
+    since_rename_quoted_filename
+    since_rename_with_new_unsafe_line
+    since_rename_changes_scan_kind
+    since_move_out_of_excluded_path
     python_shebang_no_ext
     since_test_paths_excluded
     usage_errors
+    all_mode_scans_tracked_tree
+    all_mode_honors_excludes
+    all_mode_rejects_since
+    all_mode_rejects_value_form
+    all_mode_flags_wt_up_without_z
+    gate_common_reads_quoted_name
 )
 
 RC=0
@@ -433,13 +443,68 @@ case_since_stacked_base() {
     want_out "bin/k.sh:4:"
 }
 
-# Known gap: the wrapper diffs a renamed file by its new path only, so git
-# cannot pair it with the old path. The whole file reads as added, and an
-# old site in it is a hit. This case pins that behavior until the wrapper
-# passes both paths to git diff -M.
-case_since_rename_reports_old_sites() {
+case_since_rename_with_new_unsafe_line() {
     local d
-    d="$(casedir since_rename_reports_old_sites)"
+    d="$(casedir since_rename_with_new_unsafe_line)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'echo b' 'echo c' 'echo d' 'git ls-files | sort' >"$d/bin/old.sh"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo z' >"$d/bin/z.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/old.sh bin/new.sh
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/new.sh"
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/z.sh"
+    commit_all "$d" rename-edit
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/new.sh:7:" "bin/z.sh:3:"
+    want_err "hits=2"
+}
+
+# A rename that turns an unscanned file into a scanned one makes its old lines newly
+# checked, so the whole new file is scanned (PR #4753 review).
+case_since_rename_changes_scan_kind() {
+    local d
+    d="$(casedir since_rename_changes_scan_kind)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' 'echo a' 'echo b' 'echo c' 'git ls-files | sort' >"$d/bin/notes.txt"
+    printf '%s\n' 'echo a' 'echo b' 'echo c' 'echo d' 'git ls-files | sort' 'echo e' >"$d/bin/lib0"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/notes.txt bin/notes.sh
+    git -C "$d" mv bin/lib0 bin/lib1
+    { printf '%s\n' '#!/usr/bin/env bash'; cat "$d/bin/lib1"; } >"$d/bin/lib1.new"
+    mv "$d/bin/lib1.new" "$d/bin/lib1"
+    commit_all "$d" reclassify
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/notes.sh:4:" "bin/lib1:6:"
+    want_err "hits=2"
+}
+
+case_since_move_out_of_excluded_path() {
+    local d
+    d="$(casedir since_move_out_of_excluded_path)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' 'echo a' 'echo b' >"$d/bin/test-x.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv bin/test-x.sh bin/x.sh
+    commit_all "$d" move
+    in_dir "$d" --stats --since=base
+    want_rc 1
+    want_out "bin/x.sh:2:"
+    want_err "hits=1"
+}
+
+# A pure rename leaves every line unchanged, so an old unsafe site never blocks.
+# The second run turns diff.renames off to prove both git calls pass -M themselves.
+case_since_rename_skips_old_sites() {
+    local d
+    d="$(casedir since_rename_skips_old_sites)"
     mkrepo "$d"
     mkdir -p "$d/bin"
     printf '%s\n' '#!/usr/bin/env bash' 'echo a' 'echo b' 'echo c' 'echo d' 'git ls-files | sort' >"$d/bin/old.sh"
@@ -448,8 +513,33 @@ case_since_rename_reports_old_sites() {
     git -C "$d" mv bin/old.sh bin/new.sh
     commit_all "$d" rename
     in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.renames GIT_CONFIG_VALUE_0=false
+    in_dir "$d" --stats --since=base
+    unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+    want_rc 0
+    want_err "hits=0"
+}
+
+case_since_rename_quoted_filename() {
+    local d
+    d="$(casedir since_rename_quoted_filename)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'git ls-files | sort' 'echo a' 'echo b' 'echo c' >"$d/bin/old é.sh"
+    commit_all "$d" base
+    git -C "$d" tag base
+    git -C "$d" mv "bin/old é.sh" "bin/caf é.sh"
+    commit_all "$d" rename
+    in_dir "$d" --stats --since=base
+    want_rc 0
+    want_err "hits=0"
+    printf '%s\n' 'git ls-files | sort' >>"$d/bin/caf é.sh"
+    commit_all "$d" rename-edit
+    in_dir "$d" --stats --since=base
     want_rc 1
-    want_out "bin/new.sh:6:"
+    want_out "bin/caf é.sh:6:"
     want_err "hits=1"
 }
 
@@ -521,6 +611,97 @@ case_usage_errors() {
     in_dir "$d" missing.sh
     want_rc 2
     want_err "no such file: missing.sh"
+}
+
+# ---------------------------------------------------------------- all-mode cases
+
+case_all_mode_scans_tracked_tree() {
+    local d
+    d="$(casedir all_mode_scans_tracked_tree)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    printf '%s\n' '#!/usr/bin/env bash' 'echo ok' >"$d/bin/foo"
+    commit_all "$d" clean
+    in_dir "$d" --all --stats
+    want_rc 0
+    want_err "hits=0"
+    printf '%s\n' '#!/usr/bin/env bash' 'x=$(git diff --name-only HEAD)' >"$d/bin/foo"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d" bad
+    in_dir "$d" --all
+    want_rc 1
+    # The plan's matrix names bin/foo:1:, but --all scans only files with a shell shebang,
+    # so line 1 is always the shebang and the first possible hit is line 2.
+    want_out "bin/foo:2:"
+}
+
+# Mutation case for the whole-tree run: drop -z from the bin/wt-up:107 listing and
+# --all must name that line.
+case_all_mode_flags_wt_up_without_z() {
+    local d
+    d="$(casedir all_mode_flags_wt_up_without_z)"
+    mkrepo "$d"
+    mkdir -p "$d/bin"
+    sed 's/diff -z --name-only master\.\.\.HEAD/diff --name-only master...HEAD/' \
+        "$ROOT/bin/wt-up" >"$d/bin/wt-up"
+    commit_all "$d" mutant
+    in_dir "$d" --all
+    want_rc 1
+    want_out "bin/wt-up:107:"
+}
+
+# gate-common.php gateDiffNames reads a name git would quote (core.quotePath) whole.
+case_gate_common_reads_quoted_name() {
+    local d out
+    d="$(casedir gate_common_reads_quoted_name)"
+    mkrepo "$d"
+    git -C "$d" config core.quotePath true
+    echo x >"$d/é.txt"
+    git -C "$d" add -A
+    out="$(cd "$d" && php -r 'require $argv[1]; echo implode("\n", gateDiffNames("--cached", "A")), "\n";' \
+        "$ROOT/bin/lib/gate-common.php")"
+    [ "$out" = "é.txt" ] || bad "gateDiffNames gave '$out', want 'é.txt'"
+}
+
+case_all_mode_honors_excludes() {
+    local d
+    d="$(casedir all_mode_honors_excludes)"
+    mkrepo "$d"
+    mkdir -p "$d/bin" "$d/tools/x/tests"
+    printf '%s\n' 'echo ok' >"$d/bin/ok.sh"
+    printf '%s\n' 'x=$(git diff --name-only HEAD)' >"$d/tools/x/tests/t.sh"  # exit-ok: fixture text for the gate under test, not a live call
+    printf '%s\n' '#!/usr/bin/env bash' 'x=$(git diff --name-only HEAD)' >"$d/bin/test-foo"  # exit-ok: fixture text for the gate under test, not a live call
+    commit_all "$d" excluded
+    in_dir "$d" --all --stats
+    want_rc 0
+    want_err "hits=0"
+    grep -qF 'tools/x/tests/t.sh' <<<"$OUT" && bad "excluded tests/ path reported"
+    grep -qF 'bin/test-foo' <<<"$OUT" && bad "excluded bin/test-* path reported"
+    return 0
+}
+
+case_all_mode_rejects_since() {
+    local d
+    d="$(casedir all_mode_rejects_since)"
+    mkrepo "$d"
+    printf '%s\n' 'echo ok' >"$d/x.sh"
+    commit_all "$d" base
+    in_dir "$d" --all --since=HEAD
+    want_rc 2
+    want_err "exclusive"
+    in_dir "$d" --all x.sh
+    want_rc 2
+    want_err "exclusive"
+}
+
+case_all_mode_rejects_value_form() {
+    local d
+    d="$(casedir all_mode_rejects_value_form)"
+    mkrepo "$d"
+    printf '%s\n' 'echo ok' >"$d/x.sh"
+    commit_all "$d" base
+    in_dir "$d" --all=1
+    want_rc 2
+    want_err "unknown flag"
 }
 
 # ---------------------------------------------------------------- driver

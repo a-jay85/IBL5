@@ -1,6 +1,6 @@
 ---
 description: Scheduled launchd sweep that reaps merged worktrees via bin/cleanup --all and only surfaces stalled, unpushed and empty ones. The EMPTY rejection is superseded in part by ADR-0212. Safe-class reaping with archive-first restore added 2026-11-01.
-last_verified: 2026-11-11
+last_verified: 2026-12-14
 ---
 
 # ADR-0165: Scheduled merged-worktree GC
@@ -103,3 +103,17 @@ The tick stops a worktree's Docker stack when nobody has used it for a while. Th
 The step reads `.wt-slug` files under the worktrees parent, so it never sees the main stack. It keeps any worktree where `_gc_live_work` finds work or fails. It stops through `bin/wt-down --stop`. Automouse calls the same command when it moves a plan to skipped/. `bin/wt-up` still gives a fresh DB. To resume a stopped stack with its DB, start its containers with `docker start`.
 
 A stopped stack's containers are exited containers. The stopped-container step removes them after `WT_GC_CONTAINER_DAYS` (14), archiving their inspect JSON first. The volumes stay. After that, `docker start` has nothing to start, and `bin/wt-up` recreates the containers with a fresh DB. `--stop` leaves browser-sync running, so a stopped stack can leave a host browser-sync process behind.
+
+## Addendum 2026-12-14: low-disk sweeps
+
+**What happened.** On 2026-12-14 the idle gate skipped every hourly tick from 9:21 to 17:21. The operator was at the machine all day, so the HID idle time never reached 30 minutes. Twenty-eight merged worktrees waited, and free disk ran down to 18 GB.
+
+**The rule.** When the idle gate would exit, the tick reads the free space of the filesystem that holds the repo. If the value is readable and strictly below `WT_GC_LOW_DISK_GB` (default 50), the sweep runs anyway. This covers all three causes the gate treats as operator present: idle time under the threshold, a missing idle reader, and an unreadable idle value. The log line is `low disk (free <n>GB < <limit>GB) — sweeping with operator present, previews kept`. `WT_GC_LOW_DISK_GB=0` turns the bypass off. `WT_GC_DF` names the df binary and exists for tests. The check runs only where the idle gate would exit. A proven-idle sweep and a `--force` sweep run as before.
+
+**What a low-disk sweep keeps.** The tick sets `WT_GC_KEEP_PREVIEWS=1` for this sweep and for no other. It never reads the value from the caller's environment. A worktree is kept when a preview is running. A preview runs when `.bs-sync.pid` or `.css-watch.pid` holds a live pid, or when `docker ps` lists `ibl5-php-<slug>`. `bin/cleanup` skips such a worktree or orphan directory. It also stops no preview helper and kills no leaked orphan on the worktrees it does clean. The reap steps keep the worktree through `_gc_live_work`, and the idle-stack step stops no running stack.
+
+**Fail closed.** An unreadable disk, a failing df, or an invalid threshold means no bypass, and the tick waits as before. Unreadable preview state (a bad `.wt-slug`, a missing docker binary, a failing `docker ps`) keeps the worktree.
+
+**Unchanged.** The 6h minimum-interval stamp still applies to a low-disk sweep, so at most one runs per 6 hours. Idle sweeps and `--force` sweeps still stop preview helpers on merged worktrees, as before.
+
+**Dry run.** `--dry-run` now kills nothing. `kill_infra_processes` takes a dry-run flag. It removes no pid file and prints one `infra-kill: would stop pid=<pid>` line for each process it would have stopped. Because nothing is stopped, a dry run can skip a worktree on the in-use check that a real run would have cleaned after the stop.

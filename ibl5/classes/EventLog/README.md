@@ -1,34 +1,27 @@
 ---
 description: Fire-and-forget product-analytics request logging to the ibl_events table, with traffic classification and domain-event instrumentation.
-last_verified: 2026-11-10
+last_verified: 2026-12-13
 ---
 
 # EventLog
 
-Single repository class (`EventLogRepository`) that writes request events to the `ibl_events` database table for product analytics. The pattern is fire-and-forget: callers wrap writes in a `try/catch` and never rethrow on failure, so a logging error never disrupts the request. String fields are pre-truncated by the caller before the insert to avoid column-width violations.
+Single repository class (`EventLogRepository`) that writes request events to the `ibl_events` database table for product analytics. The pattern is fire-and-forget: `EventLogger::flush()` wraps the write in a `try/catch` and never rethrows on failure, so a logging error never disrupts the request. String fields are pre-truncated by the bootstrap step before they go into the `PendingEvent`, to avoid column-width violations.
 
 ## Columns (migration 159)
 
 Four columns were added in migration 159:
 
 - **`session_id`** (`VARCHAR(64) NULL`): SHA-256 hash of `session_id()`. The column holds the hash and never the raw session token. The hash is one-way and cannot be replayed. Rotates on login (`session_regenerate_id(true)` at `classes/Auth/AuthService.php`), so one visit spanning a login produces two distinct hashes. `NULL` when no PHP session is active. Do not treat this as a stable visit key.
-- **`http_status`** (`SMALLINT NULL`): HTTP response code, captured at shutdown by `EventLogger::flush()`. `NULL` when the request died before shutdown or returned a code outside 100 to 599.
+- **`http_status`** (`SMALLINT NULL`): HTTP response code, captured at shutdown by `EventLogger::flush()`. `NULL` when the code is outside 100 to 599 (or absent). A request hard-killed before shutdown has no row at all.
 - **`traffic_class`** (`VARCHAR(32) NULL`): Reporting label derived from the user agent and username. One of exactly five literals, evaluated in this order: `smoke-test`, `authenticated`, `crawler`, `spam`, `anonymous-human`. **NEVER use this column for authorization or rate-limiting**. It is a reporting label only, and an attacker can self-select into any class by crafting their user agent. An anonymous request whose user agent is missing, empty, or whitespace-only is a `crawler`; a logged-in GM with a blank user agent stays `authenticated`.
 - **`action`** (`VARCHAR(64) NULL`): Domain-event literal set by a controller via `EventLogger::setAction()`. Always a hardcoded PHP string literal at the call site. It is never derived from `$_POST`/`$_GET`. `NULL` for plain pageviews.
 
-## Return contract
+## Lifecycle
 
-`EventLogRepository::insert()` now returns the new row id (`int`), or `0` when the write did not affect exactly one row. Callers that need to arm the shutdown flush must use this value. `getLastInsertId()` is `protected` on `BaseMysqliRepository` and is not reachable from outside the repository.
-
-## Shutdown pattern
-
-`RequestEventLoggingBootstrap::boot()` arms the outcome flush immediately after the insert:
+The write is deferred past the response. `RequestEventLoggingBootstrap::boot()` captures the request fields into a `PendingEvent` and arms the shutdown flush. It touches no database:
 
 ```php
-$eventId = (new EventLogRepository($db))->insert(/* ... */);
-if ($eventId > 0) {
-    EventLogger::arm($eventId, $db);
-}
+EventLogger::arm(new PendingEvent(/* ... */, requestTime: $requestTime), $db);
 ```
 
 POST handlers set the domain event on their success path:
@@ -37,7 +30,12 @@ POST handlers set the domain event on their success path:
 EventLogger::setAction('trade_offer_submitted');
 ```
 
-At shutdown, PHP calls `EventLogger::flush()` which issues `EventLogRepository::updateOutcome()`. The flush is silent (empty `catch`) and self-resetting via `finally`, so a logging failure can never surface to a user. It runs after `exit`/`die` and after `HtmxHelper::redirect()`, which is why 302 responses are captured.
+At shutdown, PHP calls `EventLogger::flush()`. It reads the response status, calls `litespeed_finish_request()` (when the SAPI has it) so the visitor is not kept waiting, then issues one `EventLogRepository::insert()`. That INSERT carries `max_statement_time=1` (`SET STATEMENT ... FOR`), so a stalled DB host cannot hold the worker for long. Finishing the response there is safe because `ErrorHandlerRegistrar` registers its shutdown handler in an earlier bootstrap step, so its output still reaches the client.
+
+- **One write, one warning.** There is no INSERT-then-UPDATE. A failed write logs a single perf-channel warning (`Request event logging failed`). The repository's logger is muted, so a timeout does not also post a db-channel ERROR to Discord.
+- **Hard kill.** If the PHP process is killed before shutdown, the row is absent. It is not a row with a NULL status.
+- **`created_at`** is the request start time (`$_SERVER['REQUEST_TIME']`).
+- The flush is self-resetting via `finally`, so a second call is a no-op. It runs after `exit`/`die` and after `HtmxHelper::redirect()`, which is why 302 responses are captured.
 
 ## Adding a new domain event
 

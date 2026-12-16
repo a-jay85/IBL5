@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-pr-sticky — regression harness for bin/lib/pr-sticky.sh.
+#
+# pr_sticky_find must match only a comment whose whole first or last line is the
+# marker. A comment that quotes the marker mid-body is never found, so
+# pr_sticky_upsert and pr_sticky_delete never edit or delete it (backlog#2249).
+#
+# A stub gh (GH_CMD) serves a fixture comment page and applies the real --jq
+# filter with jq, so the filter under test is the one the library ships.
+#
+# Run: bin/test-pr-sticky  (exit 0 = all pass, exit 1 = a case failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=bin/lib/pr-sticky.sh
+. "$REPO_ROOT/bin/lib/pr-sticky.sh"
+
+h_tmp TMP
+STUB="$TMP/gh"
+cat > "$STUB" <<'SH'
+#!/usr/bin/env bash
+# Stub gh: `api .../comments --paginate --jq F` applies F to $PS_FIXTURE; any other
+# call is logged to $PS_LOG.
+filter=""
+prev=""
+for a in "$@"; do
+    [ "$prev" = "--jq" ] && filter="$a"
+    prev="$a"
+done
+if [ -n "$filter" ]; then
+    jq -r "$filter" "$PS_FIXTURE"
+else
+    printf '%s\n' "$*" >> "$PS_LOG"
+fi
+SH
+chmod +x "$STUB"
+export GH_CMD="$STUB" PS_LOG="$TMP/calls.log"
+
+M='<!-- pr-ready-verdict -->'
+
+# fixture <body>...: one comment per body, ids 101, 102, ...
+fixture() {
+    export PS_FIXTURE="$TMP/comments.json"
+    jq -n '[$ARGS.positional | to_entries[] | {id: (101 + .key), body: .value}]' --args "$@" > "$PS_FIXTURE"
+    : > "$PS_LOG"
+}
+
+fixture "Reviewer note: the bot writes \`$M\` at the end."
+h_eq "quoted_marker_not_found" "" "$(pr_sticky_find 7 "$M")"
+
+fixture $'> READY\n> '"$M"$'\n\nquoted above'
+h_eq "blockquoted_marker_not_found" "" "$(pr_sticky_find 7 "$M")"
+
+fixture "plain" $'READY\n'"$M"
+h_eq "last_line_marker_found" "102" "$(pr_sticky_find 7 "$M")"
+
+fixture "$M"$'\nbadge text'
+h_eq "first_line_marker_found" "101" "$(pr_sticky_find 7 "$M")"
+
+fixture $'READY\r\n'"$M"$'\r\n\r\n'
+h_eq "crlf_tail_found" "101" "$(pr_sticky_find 7 "$M")"
+
+fixture "see \`$M\` here" $'READY\n'"$M"
+h_eq "quoted_copy_skipped_for_real_sticky" "102" "$(pr_sticky_find 7 "$M")"
+
+fixture "see \`$M\` here"
+pr_sticky_delete 7 "$M"
+h_not_contains "delete_leaves_quoted_copy" "$(cat "$PS_LOG")" "DELETE"
+
+fixture "see \`$M\` here"
+pr_sticky_upsert 7 "$M" $'new\n'"$M"
+LOG="$(cat "$PS_LOG")"
+h_not_contains "upsert_never_patches_quoted_copy" "$LOG" "PATCH"
+h_contains "upsert_posts_a_fresh_sticky" "$LOG" "pr comment 7"
+
+h_done

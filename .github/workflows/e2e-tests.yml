@@ -112,8 +112,8 @@ jobs:
         id: filter
         if: github.event_name == 'pull_request' && github.event.action != 'labeled'
         run: |
-          BASE="${{ github.event.pull_request.base.sha }}"
-          CHANGED=$(git diff --name-only "$BASE"...HEAD)
+          BASE="$(git rev-parse HEAD^1)"
+          CHANGED=$(set -o pipefail; git diff -z --name-only "$BASE"...HEAD | tr '\0' '\n')
           if [ -z "$CHANGED" ]; then
             echo "src=true" >> "$GITHUB_OUTPUT"
           elif printf '%s\n' "$CHANGED" | bin/website-affecting; then
@@ -224,6 +224,7 @@ jobs:
       VRCTX_PUBLISH: ${{ (github.event_name == 'pull_request' || inputs.refresh_pr) && 'true' || 'false' }}
       VRCTX_SAME_REPO: ${{ (inputs.refresh_pr || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
       VRCTX_PR: ${{ inputs.refresh_pr || github.event.pull_request.number }}
+      # two-dot-ok: the e2e job checks out the PR head branch, so its three-dot diff is correct
       VRCTX_BASE_SHA: ${{ inputs.refresh_base_sha || github.event.pull_request.base.sha }}
       VRCTX_KEY: ${{ inputs.refresh_head_sha || github.sha }}
       VRCTX_HEAD_SHA: ${{ inputs.refresh_head_sha || github.event.pull_request.head.sha }}
@@ -467,7 +468,7 @@ jobs:
         id: vr-coverage
         if: always() && env.VRCTX_PUBLISH == 'true' && !contains(github.event.pull_request.labels.*.name, 'update-baselines')
         run: |
-          git diff --name-only "$VRCTX_BASE_SHA"...HEAD \
+          git diff -z --name-only "$VRCTX_BASE_SHA"...HEAD | tr '\0' '\n' \
             | bin/vr-changed-coverage > coverage.json
           cat coverage.json
 

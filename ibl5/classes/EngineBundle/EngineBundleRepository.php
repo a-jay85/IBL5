@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace EngineBundle;
 
+use DepthChart\StaleDepthChartSql;
 use EngineBundle\Contracts\EngineBundleRepositoryInterface;
 use EngineBundle\Dto\Game;
 use EngineBundle\Dto\Player;
@@ -19,34 +20,11 @@ use League\League;
  * and optional date range on getUnplayedGames(), which are bound, never
  * interpolated.
  *
- * Stale dc_* values (dc_teamid <> teamid or NULL, or ordinal above JsbConstants::WAIVERS_ORDINAL) are replaced with PlrDepthChartSelector's unsubmitted values.
+ * Stale dc_* values (dc_teamid <> teamid or NULL, or ordinal above JsbConstants::WAIVERS_ORDINAL) are replaced with StaleDepthChartSql::STALE_DC_VALUES.
+ * Retired rows get no exemption here, unlike StaleDepthChartSql::MASKED_CAN_PLAY.
  */
 final class EngineBundleRepository extends \Database\BaseMysqliRepository implements EngineBundleRepositoryInterface
 {
-    /**
-     * The value each dc_* field takes when the row is stale (dc_teamid is NULL or
-     * differs from teamid). Mirrors PlrDepthChartSelector::unsubmitted(), so the
-     * engine and the JSB export read a traded player's chart the same way.
-     * testStaleMaskMatchesPlrDepthChartSelectorUnsubmitted pins the two together.
-     * That holds only for a charted team. chartedByPid() leaves every row of an
-     * uncharted team out of the export, so JSB keeps its own values for those
-     * players, while the engine reads their stale rows as STALE_DC_VALUES.
-     */
-    private const STALE_DC_VALUES = [
-        'dc_minutes' => 0,
-        'dc_pg_depth' => 0,
-        'dc_sg_depth' => 0,
-        'dc_sf_depth' => 0,
-        'dc_pf_depth' => 0,
-        'dc_c_depth' => 0,
-        'dc_can_play_in_game' => 1,
-        'dc_of' => 0,
-        'dc_df' => 0,
-        'dc_oi' => 0,
-        'dc_di' => 0,
-        'dc_bh' => 0,
-    ];
-
     /**
      * @see EngineBundleRepositoryInterface::getPlayers()
      */
@@ -54,15 +32,19 @@ final class EngineBundleRepository extends \Database\BaseMysqliRepository implem
     {
         // Column list is built from the hardcoded contract field list (no user
         // input). A dc_* column reads its stored value only on a fresh row and
-        // its STALE_DC_VALUES value otherwise; the alias keeps column name == JSON tag.
+        // its StaleDepthChartSql::STALE_DC_VALUES value otherwise; the alias keeps
+        // column name == JSON tag. There is no retired guard, so a retired row inside
+        // the ordinal window reads as stale. The values match the JSB export only for
+        // a charted team: chartedByPid() leaves every row of an uncharted team out of
+        // the export, so JSB keeps its own values for those players.
         // CAST is required: most dc_* columns are unsigned, so MariaDB types a bare
         // CASE against a signed literal as DECIMAL. mysqli returns that as a string,
         // which Player::fromRow() reads as 0.
         $columns = implode(', ', array_map(
-            static fn (string $field): string => array_key_exists($field, self::STALE_DC_VALUES)
+            static fn (string $field): string => array_key_exists($field, StaleDepthChartSql::STALE_DC_VALUES)
                 ? 'CAST(CASE WHEN dc_teamid <=> teamid AND ordinal <= ' . \League\JsbConstants::WAIVERS_ORDINAL
                     . ' THEN ' . $field
-                    . ' ELSE ' . self::STALE_DC_VALUES[$field] . ' END AS SIGNED) AS ' . $field
+                    . ' ELSE ' . StaleDepthChartSql::STALE_DC_VALUES[$field] . ' END AS SIGNED) AS ' . $field
                 : $field,
             Player::FIELDS
         ));

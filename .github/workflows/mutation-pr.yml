@@ -70,9 +70,9 @@ jobs:
       id: changes
       working-directory: ibl5
       run: |
-        CHANGED=$(git diff --name-only --diff-filter=AM \
+        CHANGED=$(git diff -z --name-only --diff-filter=AM \
           origin/${{ github.base_ref }}...HEAD \
-          -- 'classes/**/*.php' || true)
+          -- 'classes/**/*.php' | tr '\0' '\n' || true)
         printf '%s\n' "$CHANGED" > /tmp/changed-classes.txt
         # Deletion-only skip, mirroring bin/mutation-diff: when no changed
         # class gains a line, --git-diff-lines has nothing to mutate and

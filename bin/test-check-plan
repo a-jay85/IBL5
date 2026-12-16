@@ -703,6 +703,7 @@ assert_viol "oc_outcome_passes" 0 "[OC]" "$FM$CF_MATRIX"'
 
 ## Outcome
 **Outcome:** A visitor opens Standings and sees every team with its win-loss record and games back
+**Proof:** `bin/test-foo` case `bar`
 '
 assert_viol "oc_docs_only_passes" 0 "[OC]" "$FM$CF_MATRIX"'
 ## Critical Files
@@ -759,6 +760,109 @@ assert_viol "oc_placeholder_fails" 1 "[OC] outcome line too short or a placehold
 ## Outcome
 **Outcome:** TBD
 '
+# Proof line (ADR-0351): one **Proof:** line under ## Outcome names the proving
+# test in backticks, or says `no automated test: <reason>` with auto_merge: false.
+assert_viol "oc_proof_missing" 1 "[OC] behavior plan needs one **Proof:** line" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+'
+assert_viol "oc_proof_backticked_ok" 0 "[OC]" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+**Proof:** `tests/test_x.py` proves the inbox row appears
+'
+assert_viol "oc_proof_notest_automerge_true" 1 "[OC] a no-test Proof line needs auto_merge: false" '---
+impl_model: sonnet
+auto_merge: true
+---'"$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+**Proof:** no automated test: the inbox renders only through the live mail relay
+'
+assert_viol "oc_proof_notest_short_reason" 1 "[OC] no-test Proof line needs a reason of at least 20 characters" '---
+impl_model: sonnet
+auto_merge: false
+hold_trigger: gate-weakening
+---'"$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+**Proof:** no automated test: too hard
+
+## Automouse Hold Justification
+
+**Decision:** Merge if the trade inbox shows the proposal to the other GM.
+'
+assert_viol "oc_proof_notest_holds_ok" 0 "[OC]" '---
+impl_model: sonnet
+auto_merge: false
+hold_trigger: gate-weakening
+---'"$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+**Proof:** no automated test: the inbox renders only through the live mail relay
+
+## Automouse Hold Justification
+
+**Decision:** Merge if the trade inbox shows the proposal to the other GM.
+'
+assert_viol "oc_proof_nearmiss_no_prefix" 1 "[OC] Proof line must name the proving test in backticks" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+**Proof:** No automated test can prove it
+'
+assert_viol "oc_proof_fenced_ignored" 1 "[OC] behavior plan needs one **Proof:** line" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+```
+**Proof:** `bin/test-foo` case `bar`
+```
+'
+assert_viol "oc_proof_two_lines" 1 "[OC] behavior plan needs one **Proof:** line" "$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Trade/TradeService.php` (edit)
+
+## Outcome
+**Outcome:** A GM proposes a trade and the other GM sees it in their inbox
+**Proof:** `bin/test-foo` case `bar`
+**Proof:** `bin/test-foo` case `baz`
+'
+# A crash in `outcome-verdict needs` must run the gate (only exit 3 skips it).
+# The python3 stub fails for the classifier alone. The one path is exempt, so
+# a working classifier would skip the gate and this plan would pass.
+OC_STUB="$(mktemp -d)"
+OC_REAL_PY="$(command -v python3)"
+cat > "$OC_STUB/python3" <<STUB
+#!/usr/bin/env bash
+case "\$*" in *harness.outcome_verdict*) exit 1 ;; esac
+exec "$OC_REAL_PY" "\$@"
+STUB
+chmod +x "$OC_STUB/python3"
+PATH="$OC_STUB:$PATH" assert_viol "oc_needs_crash_runs_gate" 1 "[OC] behavior plan (bin/check-plan) needs one **Outcome:** line" "$FM$CF_MATRIX"'
+## Critical Files
+- `bin/check-plan` (edit)
+'
+rm -rf "$OC_STUB"
 fi
 [ "$TCP_ONLY" != gateOC ] || h_done
 
@@ -1484,6 +1588,32 @@ assert "clean-minimal" 0 "$FM"'
 |---|---------------|-----------|--------|---------------------|
 | 1 | cap rejects over-cap trade | E2E | pre-impl | `tests/e2e/trade.spec.ts` |
 | 2 | form submits and redirects | E2E | post-impl | `tests/e2e/trade.spec.ts` |
+'
+
+# The two self-resolved fork tags (Clear / Close call), an appended build-time
+# section, and a bare `(self-resolved)` tag all leave the verdict unchanged.
+assert "close_call_tags_pass" 0 "$FM"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | cap rejects over-cap trade | E2E | pre-impl | `tests/e2e/trade.spec.ts` |
+| 2 | form submits and redirects | E2E | post-impl | `tests/e2e/trade.spec.ts` |
+
+## Design decisions
+- **Clear:** reuse the existing helper **Reason:** the codebase already has one
+- **Close call:** a new table **Other option:** two settings keys **Reason:** both fit
+
+## Alternatives weighed during the build
+- **Close call:** retry twice **Other option:** retry three times **Reason:** no rule picks a count
+'
+
+assert "bare_self_resolved_tag_passes" 0 "$FM"'
+| # | What to verify | Test type | Timing | Test file / location |
+|---|---------------|-----------|--------|---------------------|
+| 1 | cap rejects over-cap trade | E2E | pre-impl | `tests/e2e/trade.spec.ts` |
+| 2 | form submits and redirects | E2E | post-impl | `tests/e2e/trade.spec.ts` |
+
+## Design decisions
+- **Reuse the helper** (self-resolved): the codebase already has one.
 '
 
 # Grandfather pin: a master-shaped plan with no `## Must preserve` section
@@ -3757,6 +3887,7 @@ Rename the setting in config.php.
 
 ## Outcome
 **Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+**Proof:** \`bin/test-foo\` case \`bar\`
 
 ## Critical Files
 
@@ -3778,6 +3909,7 @@ Update all call sites of \`legacyHelper()\` to use \`newHelper()\` in all PHP fi
 
 ## Outcome
 **Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+**Proof:** \`bin/test-foo\` case \`bar\`
 
 ## Critical Files
 
@@ -3798,6 +3930,7 @@ Update all call sites of \`legacyHelper()\` to use \`newHelper()\` in all PHP fi
 
 ## Outcome
 **Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+**Proof:** \`bin/test-foo\` case \`bar\`
 
 ## Critical Files
 
@@ -4088,6 +4221,7 @@ assert_viol "cf-absolute-path-worktree-rejected" 1 '[F]' "$FM$CF_MATRIX"'
 assert_viol "cf-relative-path-accepted" 0 '[F]' "$FM$CF_MATRIX"'
 ## Outcome
 **Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+**Proof:** `bin/test-foo` case `bar`
 
 ## Critical Files
 
@@ -5629,6 +5763,7 @@ assert_viol "gateBX-exact-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 assert_viol "gateBX-ibl5-prefixed-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 ## Outcome
 **Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+**Proof:** `bin/test-foo` case `bar`
 
 ## Critical Files
 
@@ -5646,6 +5781,7 @@ assert_viol "gateBX-ibl5-prefixed-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 assert_viol "gateBX-var-prefix-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 ## Outcome
 **Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+**Proof:** `bin/test-foo` case `bar`
 
 ## Critical Files
 
@@ -5661,6 +5797,7 @@ assert_viol "gateBX-var-prefix-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 assert_viol "gateBX-dot-slash-path-in-critical-files-ok" 0 '[BX]' "$FM"'
 ## Outcome
 **Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+**Proof:** `bin/test-foo` case `bar`
 
 ## Critical Files
 
@@ -7457,6 +7594,7 @@ assert_viol "AB-pass-critical-files" 0 '[AB]' "$AB_BASE"'
 
 ## Outcome
 **Outcome:** A GM opens the Trade page and sees the proposed trade listed with both rosters
+**Proof:** `bin/test-foo` case `bar`
 
 ## Critical Files
 

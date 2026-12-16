@@ -578,7 +578,6 @@ def test_run_passes_llm_to_meta_checks(monkeypatch):
                     "summary_md": "## Summary\n- x\n"},
         "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
         "security-audit": [],
-        "safety-verdict": {"holds": []},
         "manual-classify": [],
     }
     out = tempfile.mkdtemp(prefix="postplan-test-prosefix-")

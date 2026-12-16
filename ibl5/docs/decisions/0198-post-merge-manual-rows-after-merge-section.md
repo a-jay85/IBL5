@@ -1,6 +1,6 @@
 ---
 description: Truly-manual matrix rows tagged post-merge render under a separate ## After merge PR-body section outside the Phase 6.5 condition (1) window, and a merge workflow job posts them as a checklist comment.
-last_verified: 2026-12-07
+last_verified: 2026-12-14
 ---
 
 # ADR-0198: Post-merge manual rows move to an After merge section
@@ -90,3 +90,9 @@ On 2026-12-07 the owner widened `bin/post-merge-steps/agent-row` from memory-fil
 - Claude ends with `AGENT-ROW-VERDICT: done` or `AGENT-ROW-VERDICT: refused: <reason>`. A refusal exits 9, leaves the box open, and prints a `PMR-REASON:` line. The step's exit codes now run from 2 to 9, and it still never exits 75. `bin/post-merge-run` adds the last such line to the failure DM.
 - A row with no tag now parses as `[auto:mac agent-row]`. A row stays `[manual]` only when it needs the owner: a taste or preference call, money, a login to an outside account, or a physical action. An untagged row merged before this change has a checklist line with no agent-row suffix, so the step refuses it before any session.
 - Gate [AM] no longer requires an agent-row row to name a memory path.
+
+## Update (2026-12-14): a stacked PR is timed from its parent's merge
+
+PR 4766 merged at 19:02Z on 2026-12-13 into the branch of PR 4701, not into master. PR 4701 squash-merged at 01:33Z on 2026-12-14 under a new SHA, so the merge commit of PR 4766 never reached master, though its code did. After 24 hours `bin/post-merge-run` marked its rows 30 to 33 `checkout-behind` and sent a DM. The owner had already done all four by hand.
+
+The runner now reads `headRefName` and `baseRefName` with each merged PR. When a PR's own merge commit is not in HEAD, it looks for its parent: the merged PR whose head branch is this PR's base and that merged at or after it. It follows up to 5 parents. If any merge commit in that chain is in HEAD, the rows run. Otherwise the 24-hour clock runs from the last parent's merge. A PR whose base matches no merged PR in the list keeps the old behavior. So a parent that is still open 24 hours after its child merged still gives `checkout-behind`.

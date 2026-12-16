@@ -206,7 +206,7 @@ abstract class DatabaseTestCase extends TestCase
     }
 
     /**
-     * Quarters say home 104 beats visitor 85. calc_points says visitor 159 beats home 99.
+     * Quarters say home 104 beats visitor 85. calc_points says visitor 138 beats home 78.
      */
     protected function insertRealQuarterGameWithMisleadingCalcPoints(
         string $date,

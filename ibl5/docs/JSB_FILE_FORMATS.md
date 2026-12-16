@@ -1,6 +1,6 @@
 ---
 description: Jump Shot Basketball binary file format specifications.
-last_verified: 2026-11-30
+last_verified: 2026-12-14
 ---
 
 # Jump Shot Basketball (JSB) Engine File Format Specifications
@@ -953,3 +953,24 @@ This differs from standard basketball box scores where FGM includes both two-poi
 ### Line Endings
 - `.his`, `.rcb`, `.asw`: CRLF (`\r\n`)
 - `.car`, `.trn`: No line delimiters (pure binary/fixed-width)
+
+## `.sco` playoff records and series completion
+
+JSB writes a playoff game into the `.sco` with raw game-info month `12` (`scoPlayoffMonthRaw` in `engine/internal/backup/sco.go`). The `.sch` holds no playoff dates. In the 07-08 backups, `07-08_40_playoffs.zip` adds playoff records on dates `12-0` through `12-24` after the last `.sch` date `6-20`, with 8 games on `12-0` (16 teams).
+
+The two team ids of a game name its series. A team wins a game when its five summed quarter scores beat the other team's. A series is decided when one team reaches the wins its round needs. A team's first series is round 1 and its next one is round 2. The playoffs are complete when no series is open, the decided series number one fewer than the teams that played, and exactly one team lost no series. The parity tooling's VM driver uses this rule to stop recording after the finals.
+
+A 2026-12-14 run on the offseason VM played the 07-08 playoffs to a champion with this rule. JSB writes playoff games past the 8,000,000 bytes the regular season fills, so the `.sco` grows during the playoffs.
+
+### Wins needed per round
+
+The `.lge` header holds one text field per playoff round. `LgeFileParser::parseHeader` returns them as `playoff_formats`.
+
+| Offset (decimal) | Width | Round |
+|---|---|---|
+| 32 | 8 | 1 |
+| 40 | 8 | 2 |
+| 48 | 8 | 3 |
+| 56 | 8 | 4 |
+
+`3 of 5` means three wins decide the series. The 88-89 backups read `3 of 5`, `4 of 7`, `4 of 7`, `4 of 7`, and their first-round series end at three wins. Every other season's playoff backups read `4 of 7` in round 1, and their series end at four wins.

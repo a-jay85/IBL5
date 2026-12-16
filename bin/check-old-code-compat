@@ -181,9 +181,9 @@ trim() {
 # runs that stored copy only on a revert deploy. So it is neither a migration
 # to check for applying nor one old code runs against.
 changed_migrations() {
-    git -C "$MIGRATIONS_DIR" diff --relative --name-only --diff-filter=AM \
+    git -C "$MIGRATIONS_DIR" diff -z --relative --name-only --diff-filter=AM \
         "$SINCE"...HEAD -- '*.sql' \
-        | grep -v -e '^000_baseline_schema\.sql$' -e '\.down\.sql$' || true
+        | tr '\0' '\n' | grep -v -e '^000_baseline_schema\.sql$' -e '\.down\.sql$' || true
 }
 
 added_lines() {

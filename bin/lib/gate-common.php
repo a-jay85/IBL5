@@ -64,9 +64,9 @@ function fetchPrBody(string $mode, bool $fromStdin): ?string
  */
 function gateDiffNames(string $diffArgs, string $filter, array $excluded = []): array
 {
-    [$lines] = runCmd(sprintf('git diff %s --name-only --diff-filter=%s', $diffArgs, escapeshellarg($filter)));
+    [$lines] = runCmd(sprintf('git diff -z %s --name-only --diff-filter=%s', $diffArgs, escapeshellarg($filter)));
     return array_values(array_filter(
-        $lines,
+        explode("\0", implode("\n", $lines)),
         static fn (string $line): bool => $line !== '' && !isset($excluded[$line])
     ));
 }

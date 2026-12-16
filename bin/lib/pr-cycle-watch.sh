@@ -491,15 +491,18 @@ pcw_add_conflict_fix() {  # <dir> <pr> <sha>: writes "<sha> <count+1>", prints t
     _pcw_write "$1/conflict-fix/$2" "$3 $n" && printf '%s\n' "$n"
 }
 # Per-kind DM ledger, same shape as dm-sent/: dm-<kind>/<pr> holds the key last DM'd about.
-# Kinds: declined, strikes, patchid, stuck. The patchid ledger stores the head SHA, because it
+# Kinds: declined, strikes, patchid, stuck, ready. The patchid ledger stores the head SHA, because it
 # fires exactly when there is no patch-id. The stuck ledger stores "<reason>@<head-sha>", so a
-# new head or a new reason re-DMs and a repeat of both stays quiet.
+# new head or a new reason re-DMs and a repeat of both stays quiet. The ready ledger has the same
+# shape for the tick's "ready to merge" rows. A PR can be stuck and ready at once, and one shared
+# value would flip between the two reasons and re-DM every tick.
 pcw_kind_dm_due()    { ! _pcw_holds "$1/dm-$2/$3" "$4" "${5:-}"; }
 pcw_kind_mark_dm()   { _pcw_write "$1/dm-$2/$3" "$4"; }
 # pcw_pending_has <state-dir> <pr>: 0 when a launched, not yet settled rescue lists the PR.
-# pending/<id> is "# result=<path> started=<epoch>" then one "<pr><TAB><sha><TAB><key>[<TAB><master-tip>]" line per PR
+# pending/<id> is "# result=<path> started=<epoch>" then one "<pr><TAB><sha><TAB><key>[<TAB><master-tip>[<TAB><kind>]]" line per PR
 # (files from the pre-key tick have no key column; reconcile reads it as key = sha. Files from before the
-# master-tip column have no 4th column; settle records the conflict hold as unknown).
+# master-tip column have no 4th column; settle records the conflict hold as unknown. Only a DIRTY or threads
+# launch has the 5th column; its tip column can be empty, so read the columns without collapsing tabs).
 pcw_pending_has() {
     local f
     for f in "$1"/pending/*; do
@@ -634,7 +637,8 @@ pcw_conflict_hold_paths() {
     printf '%s\n' "$body"
 }
 pcw_clear_conflict_hold()  { rm -f "$1/conflict-hold/$2"; }
-# retries/<pr> holds "<YYYY-MM-DD> <n>": DIRTY rescue launches for the PR on that local day.
+# retries/<pr> holds "<YYYY-MM-DD> <n>": DIRTY rescue launches for the PR on that local day,
+# less the ones the fleet runner skipped as stale (pcw_unbump_retry).
 pcw_today() { date +%F; }
 pcw_retry_count() {   # <dir> <pr> <day>: prints n when retries/<pr> holds that day, else 0
     local f="$1/retries/$2" d="" n=""
@@ -649,6 +653,16 @@ pcw_bump_retry() {    # <dir> <pr> <day>: writes "<day> <count+1>"
     local n
     n=$(( $(pcw_retry_count "$1" "$2" "$3") + 1 ))
     _pcw_write "$1/retries/$2" "$3 $n"
+}
+# pcw_unbump_retry <dir> <pr>: give back one launch that ran nothing. It lowers the count on the
+# day the file holds: a PR with a pending launch never launches again, so at settle time that day
+# is the launch's own day, even past midnight. No file, or a count of 0, changes nothing.
+pcw_unbump_retry() {
+    local f="$1/retries/$2" d="" n=""
+    [[ -f "$f" ]] || return 0
+    read -r d n < "$f" || true
+    [[ -n "$d" && "$n" =~ ^[1-9][0-9]*$ ]] || return 0
+    _pcw_write "$f" "$d $(( n - 1 ))"
 }
 # pcw_conflict_retry_due <dir> <pr> <tip> <day> [<head>]: may a retry-capped PR relaunch?
 #   0 = yes: a conflict hold exists, <tip> is 40 hex, and either <tip> differs from the held
@@ -681,7 +695,7 @@ pcw_prune() {
     local dir="$1" open="$2" f
     for f in "$dir"/attempts/* "$dir"/dm-sent/* "$dir"/declined/* "$dir"/strikes/* \
              "$dir"/dm-declined/* "$dir"/dm-strikes/* "$dir"/dm-patchid/* "$dir"/dm-probe/* \
-             "$dir"/dm-stuck/* \
+             "$dir"/dm-stuck/* "$dir"/dm-ready/* "$dir"/thread/attempts/* "$dir"/thread/dm-sent/* \
              "$dir"/conflict-hold/* "$dir"/retries/* "$dir"/gate-reruns/* "$dir"/rescue-chain/*; do
         [[ -f "$f" ]] || continue
         grep -qxF "$(basename "$f")" <<< "$open" || rm -f "$f"

@@ -7,7 +7,10 @@
 # associative arrays, no ${var,,}.
 #
 # Globals read from the tick: DRY_RUN, TMP_STATUS, TMP_OUT, WT_GC_REPO_ROOT,
-# and every WT_GC_* seam; log() writes the tick's log line.
+# and every WT_GC_* seam; log() writes the tick's log line. When
+# WT_GC_KEEP_PREVIEWS=1 (low-disk sweep, operator present), _gc_live_work also
+# treats a running preview as live work, which covers every worktree reap and
+# stop_idle_stacks.
 #
 # Safety contract:
 #   - every destructive command goes through _gc_do, so --dry-run is inert;
@@ -214,10 +217,21 @@ _gc_protected_ref() {
 }
 
 # _gc_live_work <slug> <branch> <wt_path> — 0 = live work (keep), 1 = no
-# signal, 2 = probe error (keep). Probes in order: automouse queue, loaded
-# launchd labels, Claude session registry, is_worktree_in_use.
+# signal, 2 = probe error (keep). Probes in order: running preview (only when
+# WT_GC_KEEP_PREVIEWS=1, a low-disk sweep with the operator present, see
+# has_live_preview in wt-guards.sh), automouse queue, loaded launchd labels,
+# Claude session registry, is_worktree_in_use.
 _gc_live_work() {
-    local slug="$1" branch="$2" wt="$3" listing entry labels label branches
+    local slug="$1" branch="$2" wt="$3" listing entry labels label branches prc=0
+    # 0. Preview. Rc 0 (running) and rc 2 (cannot tell) both keep the worktree.
+    if [ "${WT_GC_KEEP_PREVIEWS:-0}" = 1 ]; then
+        has_live_preview "$wt" || prc=$?
+        case "$prc" in
+            0) log "live-work $slug: preview running"; return 0 ;;
+            1) ;;
+            *) log "live-work probe error $slug: preview state unknown"; return 2 ;;
+        esac
+    fi
     # 1. Queue. An absent dir is legal (created on first queue add).
     if [ -e "$WT_GC_QUEUE_DIR" ]; then
         if ! listing="$(ls -1A "$WT_GC_QUEUE_DIR" 2>/dev/null)"; then
@@ -686,7 +700,7 @@ _gc_dirt_identical() {
         case "$xy" in *R*|*C*|*U*|*T*) GC_DIRT_REASON="path $p rename/copy/conflict/type"; return 2 ;; esac
         case "$p" in '"'*) GC_DIRT_REASON="quoted path"; return 2 ;; esac
         if [ -L "$wt/$p" ]; then GC_DIRT_REASON="path $p is a symlink"; return 2; fi
-        case "$(git -C "$wt" ls-files -s -- "$p" 2>/dev/null)" in
+        case "$(git -C "$wt" ls-files -s -- "$p" 2>/dev/null)" in  # git-names-ok: reads the mode prefix and emptiness of one known path
             160000*) GC_DIRT_REASON="path $p is a submodule"; return 2 ;;
         esac
         case "$xy" in
@@ -1422,7 +1436,8 @@ docker_prune() {
 # <worktrees parent>/*/.wt-slug, so the main checkout (never under that parent)
 # is structurally excluded. Stop-only via bin/wt-down --stop: containers,
 # images, volumes and .wt-slug all stay. _gc_live_work 0 (live) and 2 (probe
-# error) both keep the stack.
+# error) both keep the stack. Under WT_GC_KEEP_PREVIEWS=1 (low-disk sweep with
+# the operator present) a running preview is live work, so no stack stops.
 stop_idle_stacks() {
     _gc_valid_days WT_GC_STACK_IDLE_HOURS || return 1
     if [ "$WT_GC_STACK_IDLE_HOURS" -eq 0 ]; then

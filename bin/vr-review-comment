@@ -720,6 +720,7 @@ const markdown = buildComment({
   uncoveredChangedPaths: coverage.uncoveredChangedPaths ?? [],
   globalChange: coverage.globalChange ?? false,
   pagesUrl,
+  renderedCells: typeof gallery.renderedCells === 'number' ? gallery.renderedCells : 0,
   baseSha: baseSha === '' ? undefined : baseSha.toLowerCase(),
 });
 

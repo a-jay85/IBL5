@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-09
+last_verified: 2026-12-13
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -26,7 +26,7 @@ branch; it survives you closing Claude Code. Engine selection:
 - **No partial resume.** The harness runs one read-only review seat itself
   (`harness/slim_review.py`, ADR-0328) and posts its findings in the sticky
   `<!-- pr-ready-verdict -->` comment. An important finding or a degraded seat leaves the PR
-  unarmed with one DM. It exits **0**, **1** or **3** only.
+  unarmed with one DM. It exits **0**, **1**, **3**, **75** (usage pause) or **76** (GitHub unreachable).
   There is no plan-fidelity review or verdict.
   Exit **3** is the fail-closed sentinel.
   These reach it: a rebase conflict, a **diverged remote head** (the PR branch was rewritten

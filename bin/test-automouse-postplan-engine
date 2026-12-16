@@ -43,7 +43,7 @@ assert_eq() { h_eq "$3" "$2" "$1"; }
 
 assert_contains() {
     # Use -e so strings starting with -- aren't mistaken for grep options.
-    if printf '%s' "$1" | grep -qF -e "$2"; then
+    if grep -qF -e "$2" <<< "$1"; then
         h_pass "$3"
     else
         h_fail "$3" "$(printf '%q' "$2") not found in output"
@@ -51,7 +51,7 @@ assert_contains() {
 }
 
 assert_not_contains() {
-    if printf '%s' "$1" | grep -qF -e "$2"; then
+    if grep -qF -e "$2" <<< "$1"; then
         h_fail "$3" "$(printf '%q' "$2") unexpectedly found in output"
     else
         h_pass "$3"
@@ -357,14 +357,16 @@ RUN_SRC="$REPO_ROOT/bin/automouse/run"
 # HARNESS must not be exported or assigned on a live (non-comment) line.
 # The comment block inside the replaced section mentions "HARNESS" — anchor
 # on assignment syntax to avoid a false positive.
-if grep -nE '^[[:space:]]*(export[[:space:]]+)?HARNESS=' "$RUN_SRC" | grep -qv '^[0-9]*:[[:space:]]*#'; then
+HARNESS_HITS=$(grep -nE '^[[:space:]]*(export[[:space:]]+)?HARNESS=' "$RUN_SRC") || HARNESS_HITS=''
+if [ -n "$HARNESS_HITS" ] && grep -qv '^[0-9]*:[[:space:]]*#' <<< "$HARNESS_HITS"; then
     h_fail "row 11: bin/automouse/run exports or assigns HARNESS"
 else
     h_pass "row 11: HARNESS is not exported or assigned in bin/automouse/run"
 fi
 
 # --auto must not appear alongside post-plan-now in any non-comment line.
-if grep -n 'post-plan-now' "$RUN_SRC" | grep -v '^[0-9]*:[[:space:]]*#' | grep -q -- '--auto'; then
+PPN_LIVE=$(grep -n 'post-plan-now' "$RUN_SRC" | grep -v '^[0-9]*:[[:space:]]*#') || PPN_LIVE=''
+if grep -q -- '--auto' <<< "$PPN_LIVE"; then
     h_fail "row 11: bin/automouse/run passes --auto to post-plan-now"
 else
     h_pass "row 11: --auto not passed to post-plan-now"
@@ -373,7 +375,7 @@ fi
 # Positive: --foreground IS present in the PP block (the bash -c inner command
 # and the post-plan-now path are on adjacent lines; checking the extracted block
 # is more robust than a multi-line grep over the source file).
-if printf '%s' "$PP_BLOCK" | grep -qF -e '--foreground'; then
+if grep -qF -e '--foreground' <<< "$PP_BLOCK"; then
     h_pass "row 11: --foreground is present in the postplan invocation block"
 else
     h_fail "row 11: --foreground not found in the postplan invocation block"
@@ -413,6 +415,8 @@ rc3_sandbox() {
     FAILURE_FILE="$QUEUE_DIR/$PLAN_NAME.failure"
     CAP_REFUND_FILE="$QUEUE_DIR/$PLAN_NAME.cap-refunds"; echo 1 > "$CAP_REFUND_FILE"
     PLAN_DEFECT_FILE="$QUEUE_DIR/$PLAN_NAME.plan-defect"
+    ENV_REPORT_FILE="$QUEUE_DIR/$PLAN_NAME.env-reports"   # ADR-0347 counter; the loop bottom rm -f reads it under set -u
+    PREFIRE_REFUND_FILE="$QUEUE_DIR/$PLAN_NAME.prefire-refunds"
     MIN_VIABLE_SECS=60; STALL_KILL_SECS=1800
     printf '{"worktree": "%s"}\n' "$SB/worktree" > "$HANDOFF_FILE"
     STUB_RECORD="$SB/stub-record"; : > "$STUB_RECORD"
@@ -573,6 +577,8 @@ rm -rf "$SB"
 rc3_sandbox 3 yes
 # shellcheck disable=SC2034  # PP_TERMINAL read by the eval'd PP_BREAKER_ONLY span
 PP_TERMINAL=0   # pre-fix code has no arm, so nothing sets it
+# shellcheck disable=SC2034  # read by the eval'd breaker span; set above it in the runner
+PP_PREFIRE_DEFERRED=0
 run_span "$PP_BREAKER_ONLY"
 assert_eq "$(yn test -L "$NIGHTLY_DIR/skipped/$PLAN_NAME")" "no" "row 12-neg: without arm, plan NOT in skipped/"
 assert_eq "$(yn test -L "$QUEUE_DIR/010-$PLAN_NAME")" "yes" "row 12-neg: without arm, plan stays in queue/"

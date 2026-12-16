@@ -283,7 +283,7 @@ for f in "$SKIPPED_DIR"/*.md; do
             echo "would reap tombstone: $name (plan no longer in $PLANS_DIR)"
         else
             rm -f "$f" "$marker" "$SKIPPED_DIR/${name}.attempts" \
-                  "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds"
+                  "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" "$SKIPPED_DIR/${name}.prefire-refunds"
             echo "reaped tombstone: $name (plan no longer in $PLANS_DIR)"
         fi
         tombstones=$((tombstones + 1))
@@ -302,7 +302,7 @@ for f in "$SKIPPED_DIR"/*.md; do
                 # The morning digest reads done/ entries by their own mtime.
                 touch -h -- "$NIGHTLY_DIR/done/$name" 2>/dev/null || true
                 rm -f "$marker" "$SKIPPED_DIR/${name}.attempts" \
-                      "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" \
+                      "$SKIPPED_DIR/${name}.failure" "$SKIPPED_DIR/${name}.cap-refunds" "$SKIPPED_DIR/${name}.prefire-refunds" \
                       "$NIGHTLY_DIR/handoff/${name}.json"
                 echo "moved to done/: $name (merged PR $pr_url)"
             else

@@ -906,11 +906,12 @@ ew_field() { # <name> <file>
 # ew_started_notice <key> <sid> <id>...: one #notices line when Claude starts. It skips the
 # outbox, because a late "started" could arrive after the run's result.
 ew_started_notice() {
-    local key="$1" sid="$2" n head
+    local key="$1" sid="$2" n head filter
     shift 2
     n=$#
-    head=$(jq -r '(.first60 | select(. != "")) // ([.fields.title, .fields.description] | map(select(. != null and . != "")) | join(": "))
-        | gsub("\\s+"; " ") | .[0:120]' "$(ew_record "$1")") || head=""
+    filter='(.first60 | select(. != "")) // ([.fields.title, .fields.description] | map(select(. != null and . != "")) | join(": "))
+        | gsub("\\s+"; " ") | .[0:120]'
+    head=$(jq -r "$filter" "$(ew_record "$1")") || head=""
     "$DISCORD_DM" --attempts 2 --no-fallback --notice \
         "errors-watch: started on $key ($n post(s)): $head"$'\n'"<https://discord.com/channels/399119059771195392/1557165432967012393/$1>; session $sid" \
         >/dev/null || echo "errors-watch: started notice for $key not sent" >&2

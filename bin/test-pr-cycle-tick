@@ -125,6 +125,17 @@ if [[ "\${1:-}" == "api" ]]; then
             [[ -f "$SCRATCH/checks-\$sha.json" ]] || exit 1
             cat "$SCRATCH/checks-\$sha.json"
             exit 0 ;;
+        repos/*/issues/*/comments*)
+            n="\${ep#*/issues/}"; n="\${n%%/*}"
+            printf 'comments %s\n' "\$n" >> "$SCRATCH/gh-comments.log"
+            [[ ! -e "$SCRATCH/comments-\$n.fail" ]] || exit 1
+            if [[ -f "$SCRATCH/comments-\$n.json" ]]; then cat "$SCRATCH/comments-\$n.json"; else echo '[]'; fi
+            exit 0 ;;
+        repos/*/git/commits/*)
+            sha="\${ep##*/git/commits/}"; sha="\${sha%%\?*}"
+            [[ ! -e "$SCRATCH/tree-\$sha.fail" ]] || exit 1
+            printf '{"tree":{"sha":"%s"}}\n' "\$(cat "$SCRATCH/tree-\$sha" 2>/dev/null)"
+            exit 0 ;;
     esac
 fi
 if [[ "\${1:-}" == "run" ]]; then
@@ -317,11 +328,14 @@ E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
 E_HOME="set"; E_STUB_RC=0
 E_PATCHID="$SCRATCH/patchid-identity"
 E_MASTERTIP="$SCRATCH/mastertip-file"
+E_SH="$UNSET"
 
 reset() {
     rm -f "$SCRATCH"/*.log "$SCRATCH/prs.json" "$SCRATCH"/checks-*.json "$SCRATCH/result-canned" "$SCRATCH/threads.json"
     rm -f "$SCRATCH/pr-cycle-skip-notes-env" "$SCRATCH/pr-cycle-skip-notes-copy"
     rm -f "$SCRATCH"/key-*
+    rm -f "$SCRATCH"/comments-*.json "$SCRATCH"/comments-*.fail "$SCRATCH"/tree-*
+    E_SH="$UNSET"
     rm -f "$SCRATCH"/runs-*.json "$SCRATCH"/runlog-*.txt "$SCRATCH/runs-fail" "$SCRATCH/runlog-fail" "$SCRATCH/rerun-fail"
     rm -f "$SCRATCH/prs-closed.json" "$SCRATCH"/timeline-*.json "$SCRATCH"/timeline-fail-* \
         "$SCRATCH"/delete-fail-* "$SCRATCH/ps-fail" "$SCRATCH/lsof-fail" \
@@ -516,6 +530,7 @@ run_tick() {
     _envv PR_CYCLE_STOP_FILE "$E_STOP"
     _envv PR_CYCLE_WATCH_STATE_DIR "$E_STATE"
     _envv PR_CYCLE_THREAD_RESCUE "$E_TR"
+    _envv PR_CYCLE_STALE_HOLD_RESCUE "$E_SH"
     _envv PR_CYCLE_ARM_READY "$E_AR"
     _envv PR_CYCLE_TICK_TRIAGE_CMD "$E_TRIAGE"
     case "$E_ML" in
@@ -4333,6 +4348,310 @@ E_AR=1
 run_tick
 [[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_off_switch: =1 should arm: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
 end_case arm_ready_off_switch
+fi
+
+# --- stale-hold re-run (ADR-0167 addendum) -------------------------------------------------
+# PR 101 is green, unarmed, based on master. Its sticky holds it on tree T_OLD (slim review),
+# its head tree is now T_NEW, its patch-id is P_NEW (base P_OLD), and /pr-review ran clean on
+# T_NEW. Each case changes one input and asserts the launch count.
+T_OLD="$(printf 'b%.0s' {1..40})"; T_NEW="$(printf 'c%.0s' {1..40})"
+P_OLD="$(printf 'd%.0s' {1..40})"; P_NEW="$(printf 'e%.0s' {1..40})"
+SH_BANNER_ARMED='**READY** — 2026-12-11 14:58:38 PST · auto-merge armed'
+SH_BANNER_NOTREADY='**NOT READY** — 2026-12-11 14:58:38 PST · auto-merge held (not armed yet)'
+sh_marker() { printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=0 degraded=0 fp=%s -->' "$1" "$2" "$3"; }
+# sh_defaults: the globals sh_write turns into comments-101.json.
+sh_defaults() {
+    SH_KIND=slim; SH_RTREE="$T_OLD"; SH_EXTRA=""
+    SH_B="$(sh_marker "$T_OLD" 1 "$P_OLD")"; SH_C="$(sh_marker "$T_NEW" 0 "$P_NEW")"
+    SH_AA=OWNER; SH_CA=OWNER
+}
+# sh_write: kind slim (slim hold line), verdict (NOT READY banner), automerge (armed banner plus an
+# Auto-merge held line), plain (armed banner only). An empty SH_B or SH_C drops that comment.
+sh_write() {
+    local body
+    case "$SH_KIND" in
+        verdict) body="$SH_BANNER_NOTREADY" ;;
+        *)       body="$SH_BANNER_ARMED" ;;
+    esac
+    body+=$'\n'"**Reviewed tree:** $SH_RTREE"
+    [[ "$SH_KIND" != slim ]] || body+=$'\n''<!-- slim-review: v1 important=1 degraded=0 -->'
+    [[ "$SH_KIND" != automerge ]] || body+=$'\n''Auto-merge held: needs a human look'
+    [[ -z "$SH_EXTRA" ]] || body+=$'\n'"$SH_EXTRA"
+    body+=$'\n''<!-- pr-ready-verdict -->'
+    jq -nc --arg a "$body" --arg b "$SH_B" --arg c "$SH_C" --arg aa "$SH_AA" --arg ca "$SH_CA" '
+        [{body:$a, author_association:$aa},
+         (if $b != "" then {body:$b, author_association:"OWNER"} else empty end),
+         (if $c != "" then {body:$c, author_association:$ca} else empty end)]' > "$SCRATCH/comments-101.json"
+}
+sh_setup() {
+    reset; set_out_root
+    set_prs '101|branch-one|aaa1111|CLEAN|false|master|false'; set_checks aaa1111 green
+    E_PATCHID="$SCRATCH/patchid-file"; set_key 101 "$P_NEW"
+    printf '%s\n' "$T_NEW" > "$SCRATCH/tree-aaa1111"
+    sh_defaults; sh_write
+    begin_case
+}
+sh_pending_has_tag() { grep -qE "^101"$'\t'".*"$'\t'"stale-hold\$" "$STATE_DIR"/pending/* 2>/dev/null; }
+sh_no_comments_read() { ! grep -qxF 'comments 101' "$SCRATCH/gh-comments.log" 2>/dev/null; }
+
+if should_run "stale_hold_slim_launch_once"; then
+sh_setup
+set_result "101\tfired\tshipped\t-"
+run_tick; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_slim_launch_once: want 1 launch, got $(launch_count): $OUT"
+[[ "$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)" == "$P_NEW" ]] \
+    || fail "stale_hold_slim_launch_once: stale-hold attempt is '$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)', want P_NEW"
+[[ -z "$(attempt 101)" ]] || fail "stale_hold_slim_launch_once: used the shared attempt: '$(attempt 101)'"
+end_case stale_hold_slim_launch_once
+fi
+
+if should_run "stale_hold_verdict_launch"; then
+sh_setup
+SH_KIND=verdict; sh_write
+[[ -z "$(. "$SCRIPT_DIR/lib/held-prs.sh"; hp_verdict_holds "$SH_BANNER_ARMED")" ]] || fail "stale_hold_verdict_launch: armed banner fixture holds"
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_verdict_launch: want 1 launch, got $(launch_count): $OUT"
+out_has 'held (verdict)' || fail "stale_hold_verdict_launch: reason is not the verdict: $OUT"
+end_case stale_hold_verdict_launch
+fi
+
+if should_run "stale_hold_automerge_line_launch"; then
+sh_setup
+SH_KIND=automerge; sh_write
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_automerge_line_launch: want 1 launch, got $(launch_count): $OUT"
+out_has 'held (auto-merge held)' || fail "stale_hold_automerge_line_launch: reason is not the auto-merge line: $OUT"
+end_case stale_hold_automerge_line_launch
+fi
+
+if should_run "stale_hold_same_code_no_launch"; then
+sh_setup
+printf '%s\n' "$T_OLD" > "$SCRATCH/tree-aaa1111"
+SH_EXTRA="<!-- sticky-fp: v1 tree=$T_OLD fp=$(printf 'f%.0s' {1..40}) -->"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_same_code_no_launch: launched on the reviewed tree: $OUT"
+end_case stale_hold_same_code_no_launch
+fi
+
+if should_run "stale_hold_rebase_only_no_launch"; then
+sh_setup
+set_key 101 "$P_OLD"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_rebase_only_no_launch: launched on an unchanged patch-id: $OUT"
+end_case stale_hold_rebase_only_no_launch
+fi
+
+if should_run "stale_hold_marker_stale_no_launch"; then
+sh_setup
+SH_C="$(sh_marker "$(printf '9%.0s' {1..40})" 0 "$(printf '8%.0s' {1..40})")"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_stale_no_launch: launched on a marker for other code: $OUT"
+end_case stale_hold_marker_stale_no_launch
+fi
+
+if should_run "stale_hold_marker_dirty_no_launch"; then
+sh_setup
+SH_C="$(sh_marker "$T_NEW" 1 "$P_NEW")"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_dirty_no_launch: launched on a marker with findings: $OUT"
+end_case stale_hold_marker_dirty_no_launch
+fi
+
+if should_run "stale_hold_marker_missing_no_launch"; then
+sh_setup
+SH_B=""; SH_C=""; SH_EXTRA="<!-- sticky-fp: v1 tree=$T_OLD fp=$P_OLD -->"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_missing_no_launch: launched with no /pr-review marker: $OUT"
+end_case stale_hold_marker_missing_no_launch
+fi
+
+if should_run "stale_hold_unknown_base_fp_no_launch"; then
+sh_setup
+SH_B=""; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_unknown_base_fp_no_launch: launched with no fingerprint for the reviewed tree: $OUT"
+end_case stale_hold_unknown_base_fp_no_launch
+fi
+
+if should_run "stale_hold_needs_human_no_launch"; then
+sh_setup
+set_labels 101 needs-a-human
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_needs_human_no_launch: launched on a needs-a-human PR: $OUT"
+end_case stale_hold_needs_human_no_launch
+fi
+
+if should_run "stale_hold_armed_no_launch"; then
+sh_setup
+set_prs '101|branch-one|aaa1111|BLOCKED|false|master|true'
+set_threads '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_armed_no_launch: launched on an armed PR: $OUT"
+end_case stale_hold_armed_no_launch
+fi
+
+if should_run "stale_hold_stacked_no_read"; then
+sh_setup
+set_prs '101|branch-one|aaa1111|CLEAN|false|branch-two|false' '102|branch-two|bbb2222|CLEAN|false|master|false'
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_stacked_no_read: launched on a stacked PR: $OUT"
+sh_no_comments_read || fail "stale_hold_stacked_no_read: read the comments of a stacked PR: $(cat "$SCRATCH/gh-comments.log")"
+end_case stale_hold_stacked_no_read
+fi
+
+if should_run "stale_hold_not_held_no_launch"; then
+sh_setup
+SH_KIND=plain; sh_write
+[[ -z "$(. "$SCRIPT_DIR/lib/held-prs.sh"; hp_verdict_holds "$SH_BANNER_ARMED")" ]] || fail "stale_hold_not_held_no_launch: armed banner fixture holds"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_not_held_no_launch: launched on a sticky that does not hold the PR: $OUT"
+end_case stale_hold_not_held_no_launch
+fi
+
+if should_run "stale_hold_untrusted_ignored"; then
+sh_setup
+SH_AA=NONE; SH_CA=NONE; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_untrusted_ignored: launched on untrusted comments: $OUT"
+end_case stale_hold_untrusted_ignored
+fi
+
+if should_run "stale_hold_comments_read_fails"; then
+sh_setup
+touch "$SCRATCH/comments-101.fail"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_comments_read_fails: launched after a failed read: $OUT"
+out_has 'PR 101: stale-hold check could not read comments; no launch this tick, retrying next tick' || fail "stale_hold_comments_read_fails: no read-failure line: $OUT"
+no_file "$STATE_DIR/stale-hold" || fail "stale_hold_comments_read_fails: wrote stale-hold state"
+end_case stale_hold_comments_read_fails
+fi
+
+if should_run "stale_hold_tree_read_fails"; then
+sh_setup
+touch "$SCRATCH/tree-aaa1111.fail"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_tree_read_fails: launched after a failed read: $OUT"
+out_has 'PR 101: stale-hold check could not read the head tree; no launch this tick, retrying next tick' || fail "stale_hold_tree_read_fails: no read-failure line: $OUT"
+no_file "$STATE_DIR/stale-hold" || fail "stale_hold_tree_read_fails: wrote stale-hold state"
+end_case stale_hold_tree_read_fails
+fi
+
+if should_run "stale_hold_sticky_fp_wins"; then
+sh_setup
+SH_EXTRA="<!-- sticky-fp: v1 tree=$T_OLD fp=$P_NEW -->"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_sticky_fp_wins: the marker fp beat the sticky fp: $OUT"
+end_case stale_hold_sticky_fp_wins
+fi
+
+if should_run "stale_hold_marker_near_miss"; then
+sh_setup
+SH_C="${SH_C/pr-review-done: v1/pr-review-done: v2}"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_near_miss: a v2 marker counted: $OUT"
+end_case stale_hold_marker_near_miss
+fi
+
+if should_run "stale_hold_chain_cap"; then
+sh_setup
+mkdir -p "$STATE_DIR/rescue-chain"; echo '2 aaa1111 none 0 - 0' > "$STATE_DIR/rescue-chain/101"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_chain_cap: launched past the cap: $OUT"
+out_has 'stale-hold rescue chain cap' || fail "stale_hold_chain_cap: no chain-cap skip: $OUT"
+end_case stale_hold_chain_cap
+fi
+
+if should_run "stale_hold_prune"; then
+sh_setup
+mkdir -p "$STATE_DIR/stale-hold/attempts"; echo "$P_NEW" > "$STATE_DIR/stale-hold/attempts/555"
+run_tick
+[[ ! -e "$STATE_DIR/stale-hold/attempts/555" ]] || fail "stale_hold_prune: the closed PR's stale-hold attempt survived"
+end_case stale_hold_prune
+fi
+
+if should_run "stale_hold_switch_off"; then
+sh_setup
+E_SH=0
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_switch_off: launched with the switch off: $OUT"
+sh_no_comments_read || fail "stale_hold_switch_off: read comments with the switch off"
+end_case stale_hold_switch_off
+fi
+
+if should_run "stale_hold_switch_empty_on"; then
+sh_setup
+E_SH=""
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_switch_empty_on: an empty switch should leave it on, got $(launch_count) launches: $OUT"
+end_case stale_hold_switch_empty_on
+fi
+
+if should_run "stale_hold_dry_run_inert"; then
+sh_setup
+run_tick --dry-run
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_dry_run_inert: launched under --dry-run: $OUT"
+out_has 'stale hold found' || fail "stale_hold_dry_run_inert: no stale-hold line: $OUT"
+out_has 'would run:' || fail "stale_hold_dry_run_inert: no would-run line: $OUT"
+no_file "$STATE_DIR/rescue-chain/101" || fail "stale_hold_dry_run_inert: wrote the rescue chain"
+no_file "$STATE_DIR/stale-hold" || fail "stale_hold_dry_run_inert: wrote stale-hold state"
+[[ "$(pending_count)" == 0 ]] || fail "stale_hold_dry_run_inert: wrote a pending file"
+end_case stale_hold_dry_run_inert
+fi
+
+if should_run "stale_hold_not_arm_candidate"; then
+sh_setup
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_not_arm_candidate: want 1 launch, got $(launch_count): $OUT"
+sh_pending_has_tag || fail "stale_hold_not_arm_candidate: pending line for 101 does not end with a tab and stale-hold: $(cat "$STATE_DIR"/pending/* 2>/dev/null)"
+grep -qE 'checks green \(.*101' <<< "$OUT" && fail "stale_hold_not_arm_candidate: the green summary names 101: $OUT"
+grep -q -- '101' "$SCRATCH/triage.log" 2>/dev/null && fail "stale_hold_not_arm_candidate: triage was asked about 101: $(cat "$SCRATCH/triage.log")"
+[[ "$(triage_arm_calls)" == 0 ]] || fail "stale_hold_not_arm_candidate: an arm call ran: $(cat "$SCRATCH/triage.log")"
+end_case stale_hold_not_arm_candidate
+fi
+
+if should_run "stale_hold_held_again_settle"; then
+sh_setup
+set_result "101\tfired\theld\t-"
+run_tick; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_held_again_settle: want 1 launch, got $(launch_count): $OUT"
+out_has 'PR 101: rescue ran (held); attempt recorded' || fail "stale_hold_held_again_settle: no record line: $OUT"
+[[ "$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)" == "$P_NEW" ]] \
+    || fail "stale_hold_held_again_settle: stale-hold attempt is '$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)'"
+no_file "$STATE_DIR/strikes/101" || fail "stale_hold_held_again_settle: a held rescue struck the PR"
+out_has 'skip PR 101: retry cap' || fail "stale_hold_held_again_settle: no retry-cap skip: $OUT"
+grep -qF 'PR #101 is still' "$SCRATCH/dm.log" 2>/dev/null && fail "stale_hold_held_again_settle: retry-cap DM sent: $(cat "$SCRATCH/dm.log")"
+end_case stale_hold_held_again_settle
+fi
+
+if should_run "stale_hold_declined_settle"; then
+sh_setup
+set_result "101\tfired\tdeclined\t-"
+run_tick; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_declined_settle: want 1 launch, got $(launch_count): $OUT"
+out_has 'stale-hold re-run declined' || fail "stale_hold_declined_settle: no declined line: $OUT"
+no_file "$STATE_DIR/declined/101" || fail "stale_hold_declined_settle: wrote declined/101"
+grep -qF '101' "$SCRATCH/dm.log" 2>/dev/null && fail "stale_hold_declined_settle: a DM names 101: $(cat "$SCRATCH/dm.log")"
+end_case stale_hold_declined_settle
+fi
+
+if should_run "stale_hold_rebased_settle"; then
+sh_setup
+set_result "101\tfired\trebased\t-"
+run_tick; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_rebased_settle: want 1 launch, got $(launch_count): $OUT"
+out_has 'stale-hold re-run rebased only' || fail "stale_hold_rebased_settle: no rebased line: $OUT"
+end_case stale_hold_rebased_settle
+fi
+
+# The tick keeps its own copy of the harness trust set; the two must not drift apart.
+if should_run "stale_hold_trust_set_matches_harness"; then
+reset; begin_case
+_sh_words() { grep -oE '"[A-Z_]+"' | sort | tr '\n' ' '; }
+_sh_h="$(grep -E '^TRUSTED_ASSOCIATIONS' "$SCRIPT_DIR/../tools/postplan-harness/harness/review_done.py" | _sh_words)"
+_sh_t="$(grep -E '^STALE_HOLD_TRUST=' "$SRC_TICK" | _sh_words)"
+[[ -n "$_sh_h" ]] || fail "stale_hold_trust_set_matches_harness: no TRUSTED_ASSOCIATIONS words found in review_done.py"
+[[ "$_sh_h" == "$_sh_t" ]] || fail "stale_hold_trust_set_matches_harness: harness [$_sh_h] != tick [$_sh_t]"
+end_case stale_hold_trust_set_matches_harness
 fi
 
 

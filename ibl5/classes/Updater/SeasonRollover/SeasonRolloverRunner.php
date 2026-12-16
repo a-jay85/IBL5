@@ -21,9 +21,9 @@ final class SeasonRolloverRunner
     ) {
     }
 
-    public function run(int $currentBeginningYear, int $currentEndingYear): SeasonRolloverRunResult
+    public function run(int $currentBeginningYear, int $currentEndingYear, string $sitePhase): SeasonRolloverRunResult
     {
-        $decision = $this->detector->detect($currentBeginningYear, $currentEndingYear);
+        $decision = $this->detector->detect($currentBeginningYear, $currentEndingYear, $sitePhase);
         if (!$decision->shouldWrite()) {
             return new SeasonRolloverRunResult($decision, null);
         }

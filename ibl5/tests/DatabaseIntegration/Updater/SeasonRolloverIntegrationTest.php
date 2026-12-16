@@ -28,7 +28,7 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
             . " WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'"
         );
         $this->db->query(
-            "UPDATE `ibl_settings` SET setting_value = 'Regular Season'"
+            "UPDATE `ibl_settings` SET setting_value = 'Free Agency'"
             . " WHERE setting_key = 'Current Season Phase' AND league = 'ibl'"
         );
         $this->db->query(
@@ -64,7 +64,7 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         // which BackupArchiveLocator::phaseFromSlug maps to 'Preseason'.
         $this->createArchive('26-27', '26-27_01_preseason', 2026);
 
-        $result = $this->buildDetector()->detect(2025, 2026);
+        $result = $this->buildDetector()->detect(2025, 2026, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame(2027, $result->targetYear);
@@ -107,7 +107,7 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         $this->createArchive('25-26', '25-26_04_reg-sim', 2025);
         $this->createArchive('26-27', '26-27_01_preseason', 2026);
 
-        $result = $this->buildDetector()->detect(2025, 2026);
+        $result = $this->buildDetector()->detect(2025, 2026, 'Free Agency');
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
 
         $applier = new SeasonRolloverApplier(new LeagueControlPanelRepository($this->db));
@@ -133,7 +133,7 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         $beforeYear  = $this->readSetting('Current Season Ending Year');
         $beforePhase = $this->readSetting('Current Season Phase');
 
-        $result = $this->buildDetector()->detect(2025, 2026);
+        $result = $this->buildDetector()->detect(2025, 2026, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Halt, $result->outcome);
         self::assertSame($beforeYear,  $this->readSetting('Current Season Ending Year'));
@@ -154,7 +154,7 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         $beforeYear  = $this->readSetting('Current Season Ending Year');
         $beforePhase = $this->readSetting('Current Season Phase');
 
-        $result = $this->buildDetector()->detect(2025, 2026);
+        $result = $this->buildDetector()->detect(2025, 2026, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Halt, $result->outcome);
         self::assertSame($beforeYear,  $this->readSetting('Current Season Ending Year'));
@@ -171,7 +171,7 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         $beforeYear  = $this->readSetting('Current Season Ending Year');
         $beforePhase = $this->readSetting('Current Season Phase');
 
-        $result = $this->buildDetector()->detect(2025, 2026);
+        $result = $this->buildDetector()->detect(2025, 2026, 'Free Agency');
 
         self::assertSame(RolloverOutcome::NoOp, $result->outcome);
         self::assertSame($beforeYear,  $this->readSetting('Current Season Ending Year'));
@@ -192,7 +192,7 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         $beforeYear  = $this->readSetting('Current Season Ending Year');
         $beforePhase = $this->readSetting('Current Season Phase');
 
-        $result = $this->buildDetector()->detect(2025, 2026);
+        $result = $this->buildDetector()->detect(2025, 2026, 'Free Agency');
 
         self::assertSame(RolloverOutcome::NoOp, $result->outcome);
         self::assertSame($beforeYear,  $this->readSetting('Current Season Ending Year'));

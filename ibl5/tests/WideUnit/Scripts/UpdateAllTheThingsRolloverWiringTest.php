@@ -63,7 +63,31 @@ final class UpdateAllTheThingsRolloverWiringTest extends TestCase
     public function testScriptBuildsAndRunsRunnerInsideNonOlympicsBranch(): void
     {
         self::assertStringContainsString('new Updater\SeasonRollover\SeasonRolloverRunner(', $this->block);
-        self::assertStringContainsString('$rolloverRunner->run($season->beginningYear, $season->endingYear)', $this->block);
+        self::assertStringContainsString('$rolloverRunner->run($season->beginningYear, $season->endingYear, $season->phase)', $this->block);
+    }
+
+    public function testScriptRendersRefusalAsStepErrorInsteadOfStatusLine(): void
+    {
+        self::assertStringContainsString('RolloverOutcome::Refused', $this->block);
+        self::assertStringContainsString(
+            "renderStepError('Season rollover refused', \$rolloverRun->decision->reason)",
+            $this->block,
+        );
+    }
+
+    public function testScriptStopsRunInsideRolloverBlockBeforePipeline(): void
+    {
+        $guardPos = strpos($this->block, 'if ($rolloverRun->decision->stopsRun) {');
+        self::assertNotFalse($guardPos, 'stopsRun guard not found in rollover block');
+
+        $tail = substr($this->block, $guardPos);
+        foreach (['renderSectionClose()', 'renderSummary(0, 1)', 'renderPageClose()', 'flush();', 'exit;'] as $needle) {
+            self::assertStringContainsString($needle, $tail, 'stopsRun branch missing ' . $needle);
+        }
+        self::assertLessThan(
+            strpos($this->src, '$updaterService = new Updater\UpdaterService();'),
+            strpos($this->src, 'if ($rolloverRun->decision->stopsRun) {'),
+        );
     }
 
     public function testScriptRebuildsSeasonOnlyAfterRollover(): void

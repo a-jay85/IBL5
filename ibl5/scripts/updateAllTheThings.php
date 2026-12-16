@@ -168,7 +168,7 @@ try {
                 new LeagueControlPanel\LeagueControlPanelRepository($mysqli_db, $leagueContext),
             ),
         );
-        $rolloverRun = $rolloverRunner->run($season->beginningYear, $season->endingYear);
+        $rolloverRun = $rolloverRunner->run($season->beginningYear, $season->endingYear, $season->phase);
 
         if ($rolloverRun->rolledOver()) {
             echo $view->renderInitStatus(
@@ -179,10 +179,23 @@ try {
             $season = new \Season\Season($mysqli_db);
         }
 
-        echo $view->renderInitStatus(
-            'Season rollover: ' . \Security\HtmlSanitizer::safeHtmlOutput($rolloverRun->decision->reason)
-        );
-        flush();
+        if ($rolloverRun->decision->outcome === Updater\SeasonRollover\RolloverOutcome::Refused) {
+            echo $view->renderStepError('Season rollover refused', $rolloverRun->decision->reason);
+            flush();
+
+            if ($rolloverRun->decision->stopsRun) {
+                echo $view->renderSectionClose();
+                echo $view->renderSummary(0, 1);
+                echo $view->renderPageClose();
+                flush();
+                exit;
+            }
+        } else {
+            echo $view->renderInitStatus(
+                'Season rollover: ' . \Security\HtmlSanitizer::safeHtmlOutput($rolloverRun->decision->reason)
+            );
+            flush();
+        }
     }
 
     echo $view->renderInitStatus('Season initialized');

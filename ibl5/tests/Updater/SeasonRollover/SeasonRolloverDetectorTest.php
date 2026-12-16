@@ -245,7 +245,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         $locator   = $this->stubLocator([self::NEXT_DIR => $nextPath, self::CURRENT_DIR => $currentPath]);
         $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame($nextPath, $extractor->calledWithPath);
@@ -260,7 +260,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         $extractor = $this->stubExtractor($lge, ['season' => '25-26', 'seq' => 10, 'phase' => 'reg-sim10', 'ending_year' => 2026]);
         $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
     }
@@ -272,7 +272,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         $extractor = $this->stubExtractor(false, null);
         $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::NoOp, $result->outcome);
         self::assertStringContainsString('No backup archive found', $result->reason);
@@ -286,7 +286,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         $extractor = $this->stubExtractor(false, null);
         $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::NoOp, $result->outcome);
         self::assertStringContainsString('contains no', $result->reason);
@@ -302,7 +302,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         $extractor = $this->stubExtractor($lge, ['season' => '25-26', 'seq' => 1, 'phase' => 'preseason', 'ending_year' => 2026]);
         $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame(2027, $result->targetYear);
@@ -322,7 +322,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         );
         $detector = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame(2027, $result->targetYear);
@@ -339,7 +339,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         $extractor = $this->stubExtractor($lge, null);
         $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame(2027, $result->targetYear);
@@ -359,7 +359,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         );
         $detector = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame(SeasonRolloverDetector::DEFAULT_PHASE, $result->targetPhase);
@@ -375,7 +375,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         $extractor = $this->stubExtractor($lge, ['season' => '25-26', 'seq' => 5, 'phase' => 'reg-sim05', 'ending_year' => 2026]);
         $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::NoOp, $result->outcome);
     }
@@ -390,8 +390,45 @@ final class SeasonRolloverDetectorTest extends TestCase
         $extractor = $this->stubExtractor($lge, ['season' => '25-26', 'seq' => 1, 'phase' => 'preseason', 'ending_year' => 2026]);
         $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR);
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
 
         self::assertSame(RolloverOutcome::Halt, $result->outcome);
+    }
+
+    public function testRefusedFromCurrentFolderStopsRunAndNamesFile(): void
+    {
+        $archivePath = self::CURRENT_DIR . '/25-26_20_playoffs.zip';
+        $lge         = $this->lgeBytes('2026', '   1');
+
+        $locator   = $this->stubLocator([self::CURRENT_DIR => $archivePath]);
+        $extractor = $this->stubExtractor($lge, ['season' => '25-26', 'seq' => 20, 'phase' => 'playoffs', 'ending_year' => 2026]);
+        $detector  = $this->buildDetector($locator, $extractor);
+
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Playoffs');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertFalse($result->shouldWrite());
+        self::assertStringContainsString('25-26_20_playoffs.zip', $result->reason);
+        self::assertStringContainsString('stopped before importing it', $result->reason);
+        self::assertStringContainsString('backups/26-27/', $result->reason);
+    }
+
+    public function testRefusedFromNextFolderContinuesRunAndNamesFileAndCurrentFolder(): void
+    {
+        $archivePath = self::NEXT_DIR . '/26-27_01_preseason.zip';
+        $lge         = $this->lgeBytes('2026', '   1');
+
+        $locator   = $this->stubLocator([self::NEXT_DIR => $archivePath]);
+        $extractor = $this->stubExtractor($lge, ['season' => '26-27', 'seq' => 1, 'phase' => 'preseason', 'ending_year' => 2027]);
+        $detector  = $this->buildDetector($locator, $extractor);
+
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Playoffs');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertFalse($result->stopsRun);
+        self::assertStringContainsString('26-27_01_preseason.zip', $result->reason);
+        self::assertStringContainsString('not imported', $result->reason);
+        self::assertStringContainsString('backups/25-26/', $result->reason);
     }
 }

@@ -36,12 +36,16 @@ final class SeasonRolloverDetector
      * archive wins — a freshly-uploaded new-season file lands in a folder the current
      * season settings would never look at, so the dual-folder peek is the whole point.
      */
-    public function detect(int $currentBeginningYear, int $currentEndingYear): SeasonRolloverDecisionResult
+    public function detect(int $currentBeginningYear, int $currentEndingYear, string $sitePhase): SeasonRolloverDecisionResult
     {
         $currentDir = $this->basePath . '/backups/' . BackupArchiveLocator::seasonLabel($currentBeginningYear, $currentEndingYear);
         $nextDir    = $this->basePath . '/backups/' . BackupArchiveLocator::seasonLabel($currentEndingYear, $currentEndingYear + 1);
 
-        $archivePath = $this->locator->findLatestArchive($nextDir) ?? $this->locator->findLatestArchive($currentDir);
+        $archivePath = $this->locator->findLatestArchive($nextDir);
+        $fromNextDir = $archivePath !== null;
+        if ($archivePath === null) {
+            $archivePath = $this->locator->findLatestArchive($currentDir);
+        }
 
         if ($archivePath === null) {
             return SeasonRolloverDecisionResult::noOp(sprintf(
@@ -71,6 +75,31 @@ final class SeasonRolloverDetector
                 : self::DEFAULT_PHASE;
         }
 
-        return SeasonRolloverDecision::decide($currentEndingYear, $meta['season_ending_year'], $phase);
+        $decision = SeasonRolloverDecision::decide($currentEndingYear, $meta['season_ending_year'], $phase, $sitePhase);
+        if ($decision->outcome !== RolloverOutcome::Refused) {
+            return $decision;
+        }
+
+        $name = basename($archivePath);
+        $currentLabel = BackupArchiveLocator::seasonLabel($currentBeginningYear, $currentEndingYear);
+        $nextLabel = BackupArchiveLocator::seasonLabel($currentEndingYear, $currentEndingYear + 1);
+
+        if ($fromNextDir) {
+            return SeasonRolloverDecisionResult::refuse(sprintf(
+                '%s Save %s in backups/%s/ was not imported, and this run used only the saves in backups/%s/.',
+                $decision->reason,
+                $name,
+                $nextLabel,
+                $currentLabel,
+            ));
+        }
+
+        return SeasonRolloverDecisionResult::refuse(sprintf(
+            '%s Save %s in backups/%s/ is next season\'s data, so the run stopped before importing it. Move it to backups/%s/ to keep running this season\'s saves.',
+            $decision->reason,
+            $name,
+            $currentLabel,
+            $nextLabel,
+        ), true);
     }
 }

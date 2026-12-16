@@ -134,13 +134,14 @@ hp_slim_reasons() {
 
 # hp_sticky_held_reasons <sticky-body> [ok|failed]: why post-plan left the PR unarmed,
 # one "post-plan held: <why>" line per entry of the sticky's first `Auto-merge held:`
-# block (list form `- (N) why`, or one-line form `Auto-merge held: why`), then the
+# block (list form `- (N) why`, or one-line form `Auto-merge held: why`, which the
+# harness can repeat on the next lines), then the
 # slim review's hold (hp_slim_reasons). The "(N)" hold code is dropped. With neither,
 # it still names the state, never nothing: no sticky, a held banner with no list, an
 # armed banner, or an unreadable banner. A failed comments read prints nothing here;
 # pr-triage prints "could not read PR comments" for it in both --held and --stuck.
 hp_sticky_held_reasons() {
-    local body="$1" line in_list=0 found=0 banner slim
+    local body="$1" line in_list=0 one_line=0 found=0 banner slim
     if [ "${2:-ok}" = "failed" ]; then return 0; fi
     if [ -z "$body" ]; then printf 'no post-plan verdict on this PR\n'; return 0; fi
     while IFS= read -r line; do
@@ -150,7 +151,7 @@ hp_sticky_held_reasons() {
                 "- "*)
                     line="${line#- }"
                     if [[ "$line" =~ ^\([0-9]+\)\ (.*)$ ]]; then line="${BASH_REMATCH[1]}"; fi
-                    printf 'post-plan held: %s\n' "$line"
+                    printf 'post-plan held: %s\n' "${line//;/,}"
                     found=1
                     continue ;;
                 *) break ;;
@@ -159,9 +160,10 @@ hp_sticky_held_reasons() {
         case "$line" in
             "Auto-merge held:") in_list=1 ;;
             "Auto-merge held: "*)
-                printf 'post-plan held: %s\n' "${line#Auto-merge held: }"
-                found=1
-                break ;;
+                line="${line#Auto-merge held: }"
+                printf 'post-plan held: %s\n' "${line//;/,}"
+                found=1 one_line=1 ;;
+            *) if [ "$one_line" = 1 ]; then break; fi ;;
         esac
     done <<< "$body"
     slim="$(hp_slim_reasons "$body" "$found")"
@@ -176,16 +178,16 @@ hp_sticky_held_reasons() {
             local why=""
             while IFS= read -r line; do
                 case "$line" in
-                    "Auto-merge not armed: "*) why="${line#Auto-merge not armed: }"; break ;;
+                    "Auto-merge not armed: "*) why="${line#Auto-merge not armed: }"; why="${why//;/,}"; break ;;
                 esac
             done <<< "$body"
             printf 'post-plan has not armed it yet: %s\n' "${why:-no reason recorded}" ;;
         *"· auto-merge held"*) printf 'post-plan held it and listed no reason (%s)\n' "$banner" ;;
         *"· auto-merge armed"*)
             if grep -qxF '<!-- postplan-armed -->' <<< "$body"; then
-                printf 'post-plan armed it; auto-merge was turned off after\n'
+                printf 'post-plan armed it, but auto-merge was turned off after\n'
             else
-                printf "post-plan's banner reads armed, but post-plan recorded no arm; check the PR timeline\n"
+                printf "post-plan's banner reads armed, but post-plan recorded no arm (check the PR timeline)\n"
             fi ;;
         *) printf 'post-plan verdict unreadable\n' ;;
     esac

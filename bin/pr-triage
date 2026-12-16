@@ -137,7 +137,8 @@ Options:
                cannot be combined with --arm, --held or --card (exit 2).
   --card N     Print one PR's decision-card data in compact plain text, live from
                GitHub: head, ci (pass/fail/pending, real failures vs owner-only
-               gates), unresolved non-outdated review threads, the last
+               gates), what All checks settled waits on (`merge-wait:`),
+               unresolved non-outdated review threads, the last
                pr-ready-verdict sticky (banner, reviewed tree and any newer commits),
                the Merge danger line, visual-review URLs, the owner's remembered
                picks and complaints (`memory:`), a live post-plan run
@@ -450,6 +451,20 @@ card_ui_verdict() {
     esac
 }
 
+# card_merge_wait <combined-status-json>: print "merge-wait: <description>" when All checks
+# settled is pending on a review or on master (bin/settle-pr-status writes the three
+# prefixes), else "merge-wait: none". No check is running for that status.
+card_merge_wait() {
+    local desc
+    desc="$(jq -r --arg c "$PR_ARMABLE_AGGREGATOR_CONTEXT" \
+        '[.statuses[]? | select(.context == $c and .state == "pending") | .description // ""][0] // ""
+         | gsub("\\s+"; " ")' <<< "$1" 2>/dev/null)" || desc=""
+    case "$desc" in
+        "REVIEW-WAIT: "*|"REVIEW-HOLD: "*|"MASTER-RED: "*) echo "merge-wait: $desc" ;;
+        *) echo "merge-wait: none" ;;
+    esac
+}
+
 # card_failing_tests — prints the `failing-tests:` card line. Reads the caller's
 # (card_main) `real`, `red_jobs` and `comments` through bash dynamic scope. A missing
 # report or a failed log fetch is an entry on the line, never card_unknown: the merge
@@ -682,6 +697,7 @@ card_main() {
         ci_printed=1
         echo "ci: pass=$np fail=$nf pending=$npend real-failures: ${real:-none} | owner-gates: ${gates:-none}"
         card_ui_verdict "$st"
+        card_merge_wait "$st"
     else
         card_unknown ci
         echo "ui-verdict: unreadable"

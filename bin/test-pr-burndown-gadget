@@ -70,7 +70,7 @@ write_card() {
     local ci='pass=40 fail=0 pending=0 real-failures: none | owner-gates: none'
     local threads='0'
     local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
-    local visual='visual: none' door='two-way' live='none' failing='' uiv=''
+    local visual='visual: none' door='two-way' live='none' failing='' uiv='' wait=''
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
@@ -84,6 +84,7 @@ live-run: $live
 worktree: none
 $failing
 $uiv
+$wait
 CARD
 }
 
@@ -491,18 +492,20 @@ case_green_card_only_the_call() {
     has 'Merge it' "$MAIN_HTML" output || return 1
     local gone
     for gone in 'Merge danger' 'Size:' 'Checks:' 'Review:' 'Owner approvals' 'Your earlier OK' 'Your OK' \
-        'Bot run' 'Screenshots' 'Live state' 'What blocks it' 'Blast radius'; do
+        'Bot run' 'Screenshots' 'Live state' 'What blocks it' 'Blast radius' 'Waiting on the bot' 'READY' 'armed'; do
         lacks "$gone" "$card" "4241 card" || return 1
     done
+    has '<h4>Waiting on you</h4><ul><li>Just your pick below. Nothing else blocks it.</li></ul>' \
+        "$card" "4241 card" || return 1
     has '<h4>Options</h4>' "$card" "4241 card"
 }
 
-# A one-way door is a blocker, so its merge-danger parts come back, one item each.
+# A one-way door is a risk, not a blocker: its merge-danger parts sit under What undo means.
 case_merge_danger_one_item_per_part() {
     local card
     need_main || return 1
     card="$(line_of card 4243)" || return 1
-    has '<li><b>Door:</b> one-way</li><li><b>Blast radius:</b> dev tooling</li><li><b>Why:</b> fixture row.</li>' \
+    has '<h4>What undo means</h4><p>A revert restores the old script</p><p><b>Door:</b> one-way</p><p><b>Blast radius:</b> dev tooling</p><p><b>Why:</b> fixture row.</p><h4>' \
         "$card" "4243 card"
 }
 
@@ -512,7 +515,7 @@ case_blockers_listed() {
     local card
     need_main || return 1
     card="$(line_of card 4255)" || return 1
-    has '<h4>What blocks it</h4>' "$card" "4255 card" || return 1
+    has '<h4>Waiting on the bot</h4>' "$card" "4255 card" || return 1
     has 'Failing checks: Meta checks, ShellCheck' "$card" "4255 card" || return 1
     card="$(line_of card 4250)" || return 1
     has 'Open comments: 1' "$card" "4250 card"
@@ -575,7 +578,10 @@ case_held_fetch_failed_warns() {
     echo 1 > "$dir/held.rc"
     log="$(run_gadget "$dir" "$JUDGMENT" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1
-    has 'Could not list held PRs' "$doc" output
+    has 'Could not list held PRs' "$doc" output || return 1
+    # With no held list the card must not promise that nothing else blocks the PR.
+    lacks 'Nothing else blocks it' "$doc" output || return 1
+    has 'The list of held PRs did not load, so there may be more.' "$doc" output
 }
 
 # G-S1: a plain --stuck reason reaches the row's hold reasons.
@@ -591,7 +597,153 @@ HELD
     log="$(run_gadget "$dir" "$TMP/stuck.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1
     card="$(line_of card 77 "$doc")" || return 1
-    has 'It waits for your OK on how it looks' "$card" "77 card"
+    has '<h4>Waiting on you</h4><ul><li>Look at the page and OK it</li></ul>' "$card" "77 card" || return 1
+    has '<h4>Waiting on the bot</h4><ul><li>Failing checks: ShellCheck</li></ul>' "$card" "77 card"
+}
+
+# The card from 2026-12-16: one sign-off wait printed three ways, a READY line, the
+# auto-merge state and a "Why it's held:" bullet, all under one heading.
+case_waiting_lists_say_each_blocker_once() {
+    local dir="$TMP/fix-wait" out="$TMP/out/wait.html" log doc card
+    mkdir -p "$dir"
+    write_card "$dir" 71 mss=BLOCKED title='Restyle a page' \
+        ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (fail)' \
+        verdict='READY — 2026-12-16 00:28:48 PST · auto-merge held (not armed yet) (reviewed tree a9c6f71)'
+    write_card "$dir" 72 title='Armed then off'
+    write_card "$dir" 73 mss=BLOCKED title='Red twice' \
+        ci='pass=33 fail=2 pending=0 real-failures: All checks settled, Plan checks | owner-gates: none'
+    write_card "$dir" 74 mss=DIRTY title='Owner holds'
+    cat > "$dir/held.txt" <<'HELD'
+PR#  URL  TITLE  REASONS
+#71  https://github.com/a-jay85/IBL5/pull/71  Restyle a page  manual-testing rows unticked; ui-awaiting-signoff; human-signoff check failing; post-plan has not armed it yet: waiting for /pr-review (no /pr-review done marker for tree cc05d862ed8d)
+#72  https://github.com/a-jay85/IBL5/pull/72  Armed then off  post-plan armed it, but auto-merge was turned off after
+#73  https://github.com/a-jay85/IBL5/pull/73  Red twice  fix-first (All checks settled, Plan checks); red checks: Plan checks (failure), Infection PHP (per-PR diff) (failure); All checks settled check failing
+#74  https://github.com/a-jay85/IBL5/pull/74  Owner holds  merge conflict (DIRTY); post-plan held: a brand new kind of hold; post-plan held: 1 important /pr-review finding(s) not on a diff line
+HELD
+    write_judgment "$TMP/wait.json"
+    log="$(run_gadget "$dir" "$TMP/wait.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    lacks "Why it's held" "$doc" output || return 1
+    card="$(line_of card 71 "$doc")" || return 1
+    has '<h4>Waiting on you</h4><ul><li>Look at the page and OK it</li><li>Tick the manual test boxes</li></ul><h4>Waiting on the bot</h4><ul><li>The second review has not finished</li></ul>' \
+        "$card" "71 card" || return 1
+    lacks 'READY' "$card" "71 card" || return 1
+    card="$(line_of card 72 "$doc")" || return 1
+    has '<ul><li>Just your OK to merge. Nothing else blocks it.</li></ul>' "$card" "72 card" || return 1
+    card="$(line_of card 73 "$doc")" || return 1
+    has '<h4>Waiting on the bot</h4><ul><li>Failing checks: Plan checks, Infection PHP (per-PR diff)</li></ul>' \
+        "$card" "73 card" || return 1
+    has '<ul><li>Just your OK to merge.</li></ul>' "$card" "73 card" || return 1
+    # A hold with no rule goes to the owner, never to the bot.
+    card="$(line_of card 74 "$doc")" || return 1
+    has '<h4>Waiting on you</h4><ul><li>A brand new kind of hold</li></ul>' "$card" "74 card" || return 1
+    has '<li>Fix the conflict with master</li><li>The second review found a problem to fix</li></ul>' "$card" "74 card"
+}
+
+# Every hold tag pr-triage prints reaches a list in plain words, so a held card never
+# says "Nothing else blocks it". A tag with no rule goes to the owner as written.
+case_hold_tags_reach_a_list() {
+    local dir="$TMP/fix-tags" out="$TMP/out/tags.html" log doc card n tag want
+    local -a rows=(
+        "301|depends-on:#70|Waiting on the bot</h4><ul><li>#70 has to merge first</li>"
+        "302|gate-backtest:HELD|Waiting on you</h4><ul><li>The test of this gate on old PRs needs your look</li>"
+        "303|gate-backtest:UNKNOWN|Waiting on the bot</h4><ul><li>Could not read the test of this gate on old PRs</li>"
+        "304|merge-danger:ONE-WAY|Waiting on you</h4><ul><li>This is hard to undo, so it needs your OK</li>"
+        "305|merge-danger:SELF-GOVERNING|Waiting on you</h4><ul><li>This changes the rules for its own merge, so it needs your OK</li>"
+        "306|merge-danger:MISSING|Waiting on the bot</h4><ul><li>The PR description has no merge danger line</li>"
+        "307|merge-danger:MALFORMED|Waiting on the bot</h4><ul><li>The merge danger line in the PR description has a format error</li>"
+        "308|unresolved-finding:88; open-thread:4951994855|Waiting on the bot</h4><ul><li>A review comment is still open</li></ul>"
+        "309|human-signoff check cancelled|Waiting on the bot</h4><ul><li>The sign-off check was cancelled. It has to run again</li></ul>"
+        "310|brand-new:TAG|Waiting on you</h4><ul><li>Brand-new:TAG</li></ul>"
+        "311|opened by app/dependabot; red checks: Lint (unknown); Lint check failing|Waiting on you</h4><ul><li>Just your OK to merge.</li></ul><h4>Waiting on the bot</h4><ul><li>Failing checks: Lint</li></ul>"
+    )
+    rows+=(
+        "313|post-plan held: sticky unreadable (TimeoutExpired)|Waiting on the bot</h4><ul><li>Sticky unreadable (TimeoutExpired)</li></ul>"
+        "314|post-plan held: thread-rescue fix review found 1 important finding(s): bad loop|Waiting on the bot</h4><ul><li>Thread-rescue fix review found 1 important finding(s): bad loop</li></ul>"
+        "315|post-plan held: post-review delta review degraded|Waiting on the bot</h4><ul><li>Post-review delta review degraded</li></ul>"
+        "316|post-plan held: thread rescue pushed 2 fix(es), then a later push failed|Waiting on the bot</h4><ul><li>Thread rescue pushed 2 fix(es), then a later push failed</li></ul>"
+        "317|post-plan held: 1 important /pr-review finding(s) not on a diff line, /pr-review degraded|Waiting on the bot</h4><ul><li>The second review found a problem to fix. It also did not finish, so it has to run again</li></ul>"
+        "318|open review thread (unknown open threads (thread check failed))|Waiting on the bot</h4><ul><li>Could not check for open review comments</li></ul>"
+        "319|red checks: needs-a-human label (failure), Lint (failure)|Waiting on the bot</h4><ul><li>Failing checks: Lint</li></ul>"
+        "324|slim:held; post-plan held: slim hold line on the last sticky|Waiting on you</h4><ul><li>Just your OK to merge.</li></ul><h4>Waiting on the bot</h4><ul><li>The post-plan review found a problem that holds the merge</li></ul>"
+        "325|post-plan held: review verdict NOT READY (last sticky) does not allow arming|Waiting on the bot</h4><ul><li>The bot review has not passed yet</li></ul>"
+        "326|post-plan held: the plan-guard check failed (OSError). A human must check the plan file|Waiting on you</h4><ul><li>The plan-guard check failed (OSError). A human must check the plan file</li></ul>"
+        "320|post-plan held: plan sets auto_merge: false|Waiting on you</h4><ul><li>Plan sets auto_merge: false</li></ul>"
+    )
+    mkdir -p "$dir"
+    echo 'PR#  URL  TITLE  REASONS' > "$dir/held.txt"
+    for n in "${rows[@]}"; do
+        IFS='|' read -r n tag want <<< "$n"
+        write_card "$dir" "$n" mss=BLOCKED title='Tagged'
+        printf '#%s  https://github.com/a-jay85/IBL5/pull/%s  Tagged  %s\n' "$n" "$n" "$tag" >> "$dir/held.txt"
+    done
+    # The live card alone can show the cancelled sign-off, with no hold reason for it.
+    write_card "$dir" 312 mss=BLOCKED title='Tagged' \
+        ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (cancelled)'
+    echo '#312  https://github.com/a-jay85/IBL5/pull/312  Tagged  post-plan armed it, but auto-merge was turned off after' >> "$dir/held.txt"
+    rows+=("312||Waiting on the bot</h4><ul><li>The sign-off check was cancelled. It has to run again</li></ul>")
+    # GitHub refuses a draft, and a PR it has not checked yet, with no hold reason for either.
+    write_card "$dir" 321 mss=DRAFT title='Tagged'
+    write_card "$dir" 322 mss=UNKNOWN title='Tagged'
+    sed 's/^merge-danger: .*/merge-danger: missing/' "$dir/card-322.txt" > "$dir/card-323.txt"
+    for n in 321 322 323; do
+        echo "#$n  https://github.com/a-jay85/IBL5/pull/$n  Tagged  post-plan armed it, but auto-merge was turned off after" >> "$dir/held.txt"
+    done
+    rows+=("321||Waiting on the bot</h4><ul><li>This PR is still a draft</li></ul>"
+        "322||Waiting on the bot</h4><ul><li>GitHub has not said yet if this can merge</li></ul>"
+        "323||<h4>What undo means</h4><p>The PR does not say how hard it is to undo</p>")
+    write_judgment "$TMP/tags.json"
+    log="$(run_gadget "$dir" "$TMP/tags.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    lacks 'Nothing else blocks it' "$doc" output || return 1
+    for n in "${rows[@]}"; do
+        IFS='|' read -r n tag want <<< "$n"
+        card="$(line_of card "$n" "$doc")" || return 1
+        has "$want" "$card" "$n card" || return 1
+    done
+}
+
+# All checks settled is pending while it waits on a review or on master. No check is running
+# then, so the card names the wait once and never says "Checks still running".
+case_settle_wait_shown_once() {
+    local dir="$TMP/fix-wait" out="$TMP/out/wait.html" log doc card n ci wait reason want
+    local one='pass=30 fail=0 pending=1 real-failures: none | owner-gates: none'
+    local two='pass=30 fail=0 pending=2 real-failures: none | owner-gates: none'
+    local red='pass=30 fail=2 pending=0 real-failures: All checks settled, Lint | owner-gates: none'
+    local agg='pass=30 fail=1 pending=0 real-failures: All checks settled | owner-gates: none'
+    local ok="Waiting on you</h4><ul><li>Just your OK to merge.</li></ul><h4>Waiting on the bot</h4><ul>"
+    local off='post-plan armed it, but auto-merge was turned off after'
+    local -a rows=(
+        "401~$one~REVIEW-WAIT: no /pr-review done marker for tree abc~post-plan has not armed it yet: waiting for /pr-review (no marker)~$ok<li>The second review has not finished</li></ul>"
+        "402~$one~REVIEW-WAIT: no /pr-review done marker for tree abc~$off~$ok<li>The second review has not finished</li></ul>"
+        "403~$one~MASTER-RED: master is red at a7395a7~merge brake: master is red (lifts when master goes green)~$ok<li>Master is red. This can merge when master is green again</li></ul>"
+        "404~$one~REVIEW-HOLD: post-plan review holds (1 important finding(s))~slim:held; post-plan held: slim review found 1 important finding(s): bad loop~$ok<li>The bot review found 1 important finding(s): bad loop</li></ul>"
+        "405~$one~REVIEW-HOLD: post-plan review holds (1 important finding(s))~$off~$ok<li>A bot review holds the merge</li></ul>"
+        "406~$one~REVIEW-HOLD: review marker unreadable~slim:held~$ok<li>Could not read the review result. That check has to run again</li><li>The post-plan review found a problem that holds the merge</li></ul>"
+        "407~$two~REVIEW-WAIT: no marker~pending checks: E2E Tests~$ok<li>Checks still running</li><li>The second review has not finished</li></ul>"
+        "408~$one~none~$off~$ok<li>Checks still running</li></ul>"
+        "409~$one~MASTER-RED: master is red at a7395a7~pending checks: All checks settled~$ok<li>Master is red. This can merge when master is green again</li></ul>"
+        "410~$one~REVIEW-HOLD: post-plan review holds (1 important finding(s))~merge conflict (DIRTY)~$ok<li>Fix the conflict with master</li><li>A bot review holds the merge</li></ul>"
+        "411~$one~none~slim:held; post-plan held: thread-rescue fix review found 1 important finding(s): bad loop~$ok<li>Checks still running</li><li>Thread-rescue fix review found 1 important finding(s): bad loop</li></ul>"
+        "412~$red~none~red checks: Lint (failure)~$ok<li>Failing checks: Lint</li><li>❌ Lint: bad quote</li></ul>"
+        "413~$agg~none~$off~$ok<li>Failing checks: All checks settled</li><li>❌ All checks settled: no job log (status check)</li></ul>"
+    )
+    mkdir -p "$dir"
+    echo 'PR#  URL  TITLE  REASONS' > "$dir/held.txt"
+    for n in "${rows[@]}"; do
+        IFS='~' read -r n ci wait reason want <<< "$n"
+        write_card "$dir" "$n" mss=BLOCKED title='Waits' ci="$ci" wait="merge-wait: $wait" \
+            failing="$(case "$n" in 412) echo 'failing-tests: All checks settled: no job log (status check) ;; Lint: bad quote' ;; 413) echo 'failing-tests: All checks settled: no job log (status check)' ;; esac)"
+        printf '#%s  https://github.com/a-jay85/IBL5/pull/%s  Waits  %s\n' "$n" "$n" "$reason" >> "$dir/held.txt"
+    done
+    write_judgment "$TMP/wait.json"
+    log="$(run_gadget "$dir" "$TMP/wait.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    for n in "${rows[@]}"; do
+        IFS='~' read -r n ci wait reason want <<< "$n"
+        card="$(line_of card "$n" "$doc")" || return 1
+        has "$want" "$card" "$n card" || return 1
+    done
 }
 
 # G-S2: slim:held is a token, so the card shows the sticky's slim reason, or plain
@@ -610,10 +762,10 @@ HELD
     log="$(run_gadget "$dir" "$TMP/slim.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1
     card="$(line_of card 78 "$doc")" || return 1
-    has 'slim review found 1 important finding' "$card" "78 card" || return 1
+    has '<h4>Waiting on the bot</h4><ul><li>The bot review found 1 important finding(s): ' "$card" "78 card" || return 1
     lacks 'The post-plan review found a problem' "$card" "78 card" || return 1
     card="$(line_of card 79 "$doc")" || return 1
-    has 'The post-plan review found a problem that holds the merge' "$card" "79 card"
+    has '<h4>Waiting on the bot</h4><ul><li>The post-plan review found a problem that holds the merge</li>' "$card" "79 card"
 }
 
 case_judgment_rejects_hold_code() {
@@ -694,7 +846,10 @@ case_no_picture_reason_shown() {
     local doc
     renders_judgment nopic "$(pick_entry 4251 true 1 '"no_picture": "It only changes the Discord bot"')" || return 1
     doc="$(cat "$TMP/out/nopic.html")"
-    has 'No picture: It only changes the Discord bot' "$doc" "4251 card"
+    has 'No picture: It only changes the Discord bot' "$doc" "4251 card" || return 1
+    doc="$(line_of card 4251 "$doc")" || return 1
+    has '<li>OK this change. There is nothing to see on a page</li>' "$doc" "4251 card" || return 1
+    lacks 'Look at the page and OK it' "$doc" "4251 card"
 }
 
 case_no_picture_refused_with_visuals() {
@@ -991,11 +1146,9 @@ case_held_row_fix_first_renders() {
     local card
     need_main || return 1
     card="$(line_of card 4261)" || return 1
-    has 'fix-first (PHPUnit)' "$card" "4261 card" || return 1
-    # The reasons arrive joined by "; ". The gadget splits them into one item each,
-    # so the joined text never reaches the card.
-    lacks 'fix-first (PHPUnit); ' "$card" "4261 card" || return 1
-    has 'It waits for your OK on how it looks' "$card" "4261 card"
+    has 'Failing checks: PHPUnit' "$card" "4261 card" || return 1
+    lacks 'fix-first' "$card" "4261 card" || return 1
+    has 'Look at the page and OK it' "$card" "4261 card"
 }
 
 case_judgment_rejects_unknown_key() {
@@ -1220,6 +1373,9 @@ case_skill_doc_matches_gadget() {
     has 'Each status cell holds one of four icons' "$doc" SKILL.md || rc=1
     has 'a one-line `"ask_again_why"`' "$doc" SKILL.md || rc=1
     has 'The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`' "$doc" SKILL.md || rc=1
+    has '"Waiting on you"' "$doc" SKILL.md || rc=1
+    has '"Waiting on the bot"' "$doc" SKILL.md || rc=1
+    lacks 'What blocks it' "$doc" SKILL.md || rc=1
     lacks 'your_ok' "$doc" SKILL.md || rc=1
     for gone in '🔙' '2️⃣' '1️⃣' '✅📝'; do
         lacks "$gone" "$doc" SKILL.md || rc=1
@@ -1290,6 +1446,7 @@ CASES=(
     merge_danger_one_item_per_part green_card_only_the_call blockers_listed
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
     held_pr_missing_from_judgment_shown held_missing_shot_not_described held_fetch_failed_warns stuck_reason_listed slim_hold_shown_plain
+    waiting_lists_say_each_blocker_once hold_tags_reach_a_list settle_wait_shown_once
     judgment_rejects_hold_code
     replay_4642_merge_refused merge_pick_passes_signoff_only non_merge_pick_passes_on_red
     options_require_merges merges_must_be_bool

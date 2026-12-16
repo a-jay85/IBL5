@@ -3404,6 +3404,15 @@ out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_records_a
 grep -qF 'PR #101 is still held by open review threads on head aaa1111' "$SCRATCH/dm.log" 2>/dev/null \
     || fail "thread_rescue_records_attempt: retry-cap DM is not readable: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
 [[ "$(launch_count)" == 1 ]] || fail "thread_rescue_records_attempt: relaunched: $(launch_count)"
+# The rebased arm above names the thread ledger itself. A timed-out rescue gets its ledger from
+# the kind route at the top of settle_row, so this run fails when that route is gone.
+tr_tick_state
+set_result "101\tfired\ttimed-out\tusage"
+run_tick
+run_tick
+[[ "$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)" == aaa1111000* ]] \
+    || fail "thread_rescue_records_attempt: timed-out rescue left no thread attempt: $OUT"
+[[ -z "$(attempt 101)" ]] || fail "thread_rescue_records_attempt: timed-out rescue used up the conflict/red-CI attempt: '$(attempt 101)'"
 end_case thread_rescue_records_attempt
 fi
 

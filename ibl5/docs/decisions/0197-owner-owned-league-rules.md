@@ -1,6 +1,6 @@
 ---
 description: The league owner owns ibl5/docs/LEAGUE_RULES.md. Agents check game-logic changes against it and stop to ask before changing a rule.
-last_verified: 2026-10-15
+last_verified: 2026-12-15
 ---
 
 # ADR-0197: Owner-owned league rules file

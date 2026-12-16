@@ -39,6 +39,9 @@ var recordingGoldens = []struct {
 	// 146 league dates, Nov 2 to Mar 31, from opening day. JSB reloaded the league
 	// four times after crash-resumes.
 	{name: "rec-20261213-0731", file: "rec-20261213-0731.golden.json.gz", presses: 550, games: 1008, loads: []int{1, 74, 95, 372, 385}},
+	// 29 league dates, Nov 2 to Nov 30, from opening day of the 2007-08 season. JSB
+	// reloaded the league once after a crash-resume.
+	{name: "rec-20261216-0539", file: "rec-20261216-0539.golden.json.gz", presses: 56, games: 203, loads: []int{1, 15}},
 }
 
 // loadPoint returns the press whose files JSB had loaded when it simmed day, and

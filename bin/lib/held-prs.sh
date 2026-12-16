@@ -134,13 +134,14 @@ hp_slim_reasons() {
 
 # hp_sticky_held_reasons <sticky-body> [ok|failed]: why post-plan left the PR unarmed,
 # one "post-plan held: <why>" line per entry of the sticky's first `Auto-merge held:`
-# block (list form `- (N) why`, or one-line form `Auto-merge held: why`), then the
+# block (list form `- (N) why`, or one-line form `Auto-merge held: why`, which the
+# harness can repeat on the next lines), then the
 # slim review's hold (hp_slim_reasons). The "(N)" hold code is dropped. With neither,
 # it still names the state, never nothing: no sticky, a held banner with no list, an
 # armed banner, or an unreadable banner. A failed comments read prints nothing here;
 # pr-triage prints "could not read PR comments" for it in both --held and --stuck.
 hp_sticky_held_reasons() {
-    local body="$1" line in_list=0 found=0 banner slim
+    local body="$1" line in_list=0 one_line=0 found=0 banner slim
     if [ "${2:-ok}" = "failed" ]; then return 0; fi
     if [ -z "$body" ]; then printf 'no post-plan verdict on this PR\n'; return 0; fi
     while IFS= read -r line; do
@@ -161,8 +162,8 @@ hp_sticky_held_reasons() {
             "Auto-merge held: "*)
                 line="${line#Auto-merge held: }"
                 printf 'post-plan held: %s\n' "${line//;/,}"
-                found=1
-                break ;;
+                found=1 one_line=1 ;;
+            *) if [ "$one_line" = 1 ]; then break; fi ;;
         esac
     done <<< "$body"
     slim="$(hp_slim_reasons "$body" "$found")"

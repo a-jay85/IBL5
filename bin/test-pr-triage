@@ -642,6 +642,12 @@ Auto-merge held: post-review delta review degraded
 assert_match  "H24 block reason kept" '^post-plan held: post-review delta review degraded$' "$OUT"
 assert_match  "H24 findings named beside the block" '^post-plan held: slim review found 2 important finding' "$OUT"
 assert_status "H24 two lines exactly" 2 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
+# H24b: _append_sticky_hold puts a second one-line hold under the first. Both print, and a
+# later quote of the same words past other text does not.
+OUT="$(hp_sticky_held_reasons $'**READY** — 2026-12-07 10:25:20 PST · auto-merge held\n\nAuto-merge held: /pr-review degraded\nAuto-merge held: plan guard failed\nprose\nAuto-merge held: old quote\n<!-- pr-ready-verdict -->')"
+assert_match  "H24b first hold"  '^post-plan held: /pr-review degraded$' "$OUT"
+assert_match  "H24b second hold" '^post-plan held: plan guard failed$' "$OUT"
+assert_status "H24b two lines exactly" 2 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"
 # H23 negative half: a block already says why, so the hold line adds no second line.
 OUT="$(hp_sticky_held_reasons "$(printf '%s\n' "$SLIM_DEG" | sed -E 's/^\*\*Important findings:\*\* review did not complete.*$/Auto-merge held: post-review delta review degraded/')")"
 assert_status "H23 hold line not repeated after a block" 1 "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')"

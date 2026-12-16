@@ -514,12 +514,14 @@ REASON_PREFIXES = (
     ("post-plan has not armed it yet: waiting for /pr-review", BOT, "The second review has not finished"),
     ("post-plan has not armed it yet:", BOT, None),
     ("post-plan held: /pr-review degraded", BOT, "The second review did not finish. It has to run again"),
-    ("post-plan held: thread rescue push failed", BOT, None),
+    ("post-plan held: thread rescue ", BOT, None),
     ("post-plan held it and listed no reason", YOU, "The bot held the merge and gave no reason"),
     ("post-plan verdict unreadable", BOT, None),
     ("could not read ", BOT, None),
     ("no hold reason found", BOT, "The bot could not find why it is held"),
 )
+# A failed read, or a later review of pushed fixes. The bot has to fix or re-run these.
+BOT_HELD_RE = re.compile(r"^post-plan held: .*?(?:unreadable| review (?:degraded|found \d+ important finding))")
 PR_REVIEW_FINDING_RE = re.compile(r"^post-plan held: \d+ important /pr-review finding")
 # These say only that auto-merge is off. Arming is what a merge pick does, so it blocks nothing.
 ARM_STATE_PREFIXES = ("post-plan armed it", "post-plan's banner reads armed")
@@ -529,6 +531,11 @@ DEPENDS_PREFIX = "depends-on:"
 FAILED_CHECKS_RE = re.compile(r"^(?:fix-first \((?P<first>.*)\)|red checks: (?P<red>.*)"
                               r"|(?P<one>.*) check (?:failing|cancelled))$")
 CHECK_STATE_RE = re.compile(r" \((?:failure|cancelled|timed_out|action_required|startup_failure|stale|unknown)\)$")
+# pr-triage's is_owner_gate_ctx: a red one of these is not a real failure.
+OWNER_GATE_CHECKS = ("human-signoff", "needs-a-human label", "auto-mergeable label")
+# Merge states with no hold reason of their own. GitHub refuses the merge in each.
+BLOCKED_STATES = {"DRAFT": "This PR is still a draft",
+                  "UNKNOWN": "GitHub has not said yet if this can merge"}
 AGGREGATE_CHECK = "All checks settled"  # red whenever any other required check is red
 
 
@@ -831,6 +838,8 @@ def undo_lines(row: Row) -> List[list]:
 
 def merge_danger_lines(row: Row) -> List[list]:
     """One list item per "Label: text" part, with the label in bold."""
+    if row.values.get("merge-danger") == "missing":
+        return [text_line("The PR does not say how hard it is to undo")]
     lines = []
     for part in MERGE_DANGER_SPLIT_RE.split(readable(row.values.get("merge-danger")).strip()):
         match = LABEL_RE.match(part)
@@ -894,7 +903,10 @@ def place_reason(reason: str) -> tuple:
     if reason.startswith(DEPENDS_PREFIX):
         return BOT, f"{reason[len(DEPENDS_PREFIX):]} has to merge first"
     if PR_REVIEW_FINDING_RE.match(reason):
-        return BOT, "The second review found a problem to fix"
+        rerun = ". It also did not finish, so it has to run again" if "/pr-review degraded" in reason else ""
+        return BOT, "The second review found a problem to fix" + rerun
+    if BOT_HELD_RE.match(reason):
+        return BOT, drop_held_prefix(reason)
     for prefix, who, text in REASON_PREFIXES:
         if reason.startswith(prefix):
             return who, text or drop_held_prefix(reason)
@@ -934,6 +946,8 @@ def waiting_lines(row: Row) -> tuple:
             running = True
         elif reason.startswith("merge conflict"):
             conflict = True
+        elif reason.startswith("open review thread (unknown"):
+            other.append("open-threads-api-error")
         elif reason.startswith(OPEN_THREAD_PREFIXES):
             open_thread = True
         elif not reason.startswith(ARM_STATE_PREFIXES + (OPENED_BY_PREFIX,)):
@@ -947,9 +961,11 @@ def waiting_lines(row: Row) -> tuple:
         add(YOU, "Say how to settle the conflict with master")
     elif conflict:
         add(BOT, "Fix the conflict with master")
+    if row.mss in BLOCKED_STATES:
+        add(BOT, BLOCKED_STATES[row.mss])
     if ci is None:
         add(BOT, "Checks: could not read")
-    failing = [name for name in dict.fromkeys(failing) if name != "human-signoff"]
+    failing = [name for name in dict.fromkeys(failing) if name not in OWNER_GATE_CHECKS]
     failing = [name for name in failing if name != AGGREGATE_CHECK] or failing
     if failing:
         add(BOT, "Failing checks: " + ", ".join(failing))

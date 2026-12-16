@@ -656,6 +656,16 @@ case_hold_tags_reach_a_list() {
         "310|brand-new:TAG|Waiting on you</h4><ul><li>Brand-new:TAG</li></ul>"
         "311|opened by app/dependabot; red checks: Lint (unknown); Lint check failing|Waiting on you</h4><ul><li>Just your OK to merge.</li></ul><h4>Waiting on the bot</h4><ul><li>Failing checks: Lint</li></ul>"
     )
+    rows+=(
+        "313|post-plan held: sticky unreadable (TimeoutExpired)|Waiting on the bot</h4><ul><li>Sticky unreadable (TimeoutExpired)</li></ul>"
+        "314|post-plan held: thread-rescue fix review found 1 important finding(s): bad loop|Waiting on the bot</h4><ul><li>Thread-rescue fix review found 1 important finding(s): bad loop</li></ul>"
+        "315|post-plan held: post-review delta review degraded|Waiting on the bot</h4><ul><li>Post-review delta review degraded</li></ul>"
+        "316|post-plan held: thread rescue pushed 2 fix(es), then a later push failed|Waiting on the bot</h4><ul><li>Thread rescue pushed 2 fix(es), then a later push failed</li></ul>"
+        "317|post-plan held: 1 important /pr-review finding(s) not on a diff line, /pr-review degraded|Waiting on the bot</h4><ul><li>The second review found a problem to fix. It also did not finish, so it has to run again</li></ul>"
+        "318|open review thread (unknown open threads (thread check failed))|Waiting on the bot</h4><ul><li>Could not check for open review comments</li></ul>"
+        "319|red checks: needs-a-human label (failure), Lint (failure)|Waiting on the bot</h4><ul><li>Failing checks: Lint</li></ul>"
+        "320|post-plan held: plan sets auto_merge: false|Waiting on you</h4><ul><li>Plan sets auto_merge: false</li></ul>"
+    )
     mkdir -p "$dir"
     echo 'PR#  URL  TITLE  REASONS' > "$dir/held.txt"
     for n in "${rows[@]}"; do
@@ -668,6 +678,16 @@ case_hold_tags_reach_a_list() {
         ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (cancelled)'
     echo '#312  https://github.com/a-jay85/IBL5/pull/312  Tagged  post-plan armed it, but auto-merge was turned off after' >> "$dir/held.txt"
     rows+=("312||Waiting on the bot</h4><ul><li>The sign-off check was cancelled. It has to run again</li></ul>")
+    # GitHub refuses a draft, and a PR it has not checked yet, with no hold reason for either.
+    write_card "$dir" 321 mss=DRAFT title='Tagged'
+    write_card "$dir" 322 mss=UNKNOWN title='Tagged'
+    sed 's/^merge-danger: .*/merge-danger: missing/' "$dir/card-322.txt" > "$dir/card-323.txt"
+    for n in 321 322 323; do
+        echo "#$n  https://github.com/a-jay85/IBL5/pull/$n  Tagged  post-plan armed it, but auto-merge was turned off after" >> "$dir/held.txt"
+    done
+    rows+=("321||Waiting on the bot</h4><ul><li>This PR is still a draft</li></ul>"
+        "322||Waiting on the bot</h4><ul><li>GitHub has not said yet if this can merge</li></ul>"
+        "323||<h4>What undo means</h4><p>The PR does not say how hard it is to undo</p>")
     write_judgment "$TMP/tags.json"
     log="$(run_gadget "$dir" "$TMP/tags.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
     doc="$(cat "$out")" || return 1

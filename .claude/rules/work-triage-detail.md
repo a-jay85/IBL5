@@ -1,6 +1,6 @@
 ---
-description: Read-on-demand detail for work-triage — NO auto-attach trigger (its `paths:` entries are all out-of-repo and never match); Read it when work-triage.md cites it. Covers measurement context for the inline-Opus leak, ADR-0067 gateway framing, the numeric hard-trigger rule and gate properties (sub-agent exemption, per-turn scoping, escape hatch, self-test), the /plan-verdict routing rationale and gate properties, a pointer to the cross-worktree straddle gate's remedy ladder (now in a Read-on-demand companion), inline-vs-delegated criteria, safety-mirror backstop, and repeat-polling spend rationale.
-last_verified: 2026-12-14
+description: Read-on-demand detail for work-triage — NO auto-attach trigger (its `paths:` entries are all out-of-repo and never match); Read it when work-triage.md cites it. Covers measurement context for the inline-Opus leak, ADR-0067 gateway framing, the numeric hard-trigger rule and gate properties (sub-agent exemption, per-turn scoping, escape hatch, self-test), the /plan-verdict routing rationale and gate properties, a pointer to the cross-worktree edit gate (in a Read-on-demand companion), inline-vs-delegated criteria, safety-mirror backstop, and repeat-polling spend rationale.
+last_verified: 2026-12-16
 paths:
   - "~/.claude/hooks/plan-gate-edit.sh"
   - "~/.claude/hooks/skill-gate.sh"
@@ -41,7 +41,7 @@ Self-test: `bash ~/.claude/hooks/test-plan-gate-edit.sh`
 
 ### Other checks in the same hook
 
-`plan-gate-edit.sh` also runs Check 3, the cross-worktree straddle gate. It denies a **Read** into a different worktree of this repo. Its four-rung remedy ladder is in `work-triage-straddle-gate.md`; read it before you reach for the override.
+`plan-gate-edit.sh` also runs Check 3, the cross-worktree edit gate. It denies an **Edit** or **Write** in a different worktree of this repo. Reading there is free. The remedies are in `work-triage-straddle-gate.md`; read it before you reach for the override.
 
 ## Repeat-polling
 

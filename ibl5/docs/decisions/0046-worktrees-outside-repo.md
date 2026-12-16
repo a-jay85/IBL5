@@ -1,6 +1,6 @@
 ---
 description: Git worktrees are created OUTSIDE the repo tree (a canonical-case sibling, IBL5-worktrees/<slug>) instead of nested at $REPO_ROOT/worktrees/<slug>. Nesting made the repo-root .claude/rules a filesystem ancestor of every worktree file, so Claude Code's path-conditional rule loader injected each matching rule twice. Records the layout decision, the git-based worktree detection it requires, and the safe migration path.
-last_verified: 2026-12-06
+last_verified: 2026-12-16
 ---
 
 # ADR-0046: Worktrees live outside the repo tree
@@ -66,3 +66,15 @@ location during the transition.
 ## Addendum: legacy in-repo fallback removed (2026-10-06)
 
 `bin/db-sync-prod` and `bin/e2e-wt` previously accepted the legacy `worktrees/<name>` path inside the repo as a fallback alongside the canonical external `IBL5-worktrees/<name>` path. PR [#2919](https://github.com/a-jay85/IBL5/pull/2919) removes those fallback branches. All active worktrees were at the external location before this change.
+
+## Addendum: a sibling worktree's rules do not load on touch (2026-12-16)
+
+The Context section says Claude Code loads rules from the touched file's ancestor directories, whatever the session cwd is. Claude Code 2.1.348 does not do that for a sibling worktree, even when their parent folder is an additional working directory. Headless test sessions with a different marker in each worktree's rules showed:
+
+- Read, `cat`, Edit, and `(cd <sibling> && …)` loaded nothing from the sibling. A control Read in the session's own worktree loaded its rules.
+- A sub-agent that worked in the sibling loaded only the parent session's rules.
+- After `EnterWorktree`, file reads loaded the new worktree's rules. The old worktree's copies stayed in context.
+
+The layout decision stands. The tests did not cover a worktree nested inside the repo, so they say nothing about the double load that moved worktrees out.
+
+Two local hooks change as a result. Check 3 in `~/.claude/hooks/plan-gate-edit.sh` stops denying Reads in a sibling worktree. It still denies edits, because they would run without that branch's rules. Check 15 in `~/.claude/hooks/bash-guard.sh` puts a look-only `cd` command in brackets. It still denies one that may change files. Current behavior: `.claude/rules/work-triage-straddle-gate.md`.

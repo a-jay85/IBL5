@@ -4602,9 +4602,9 @@ fi
 # sh_rename_setup: a real PR that renames a file, with the real fingerprint. SR_H0 is the head the
 # sticky held, SR_H1 is the fixed head, and SR_H2 is SR_H1 rebased onto a moved master (a new tree,
 # the same PR diff). PR 101 sits on SR_H2. Its patch-id is the plain `git diff` one, as in production.
+# Call sh_setup first: it opens the case, and bin/check-test-case-conventions does not follow nested helpers.
 sh_rename_setup() {
     local w="$SCRATCH/sr-work" b1 b2
-    sh_setup
     cp "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" "$REPO/bin/lib/pr-diff-fingerprint.sh"
     rm -rf "$w"; git init -q -b master "$w"
     git -C "$w" config user.email t@t.invalid; git -C "$w" config user.name t; git -C "$w" config commit.gpgsign false
@@ -4629,7 +4629,7 @@ sh_rename_setup() {
 }
 
 if should_run "stale_hold_rename_fp_match_launch"; then
-sh_rename_setup
+sh_setup; sh_rename_setup
 SH_RTREE="$SR_T0"; SH_B="$(sh_marker "$SR_T0" 1 "$SR_F0")"; SH_C="$(sh_marker "$SR_T1" 0 "$SR_F1")"; sh_write
 run_tick
 [[ "$(launch_count)" == 1 ]] || fail "stale_hold_rename_fp_match_launch: want 1 launch on a marker that matches only by fp=, got $(launch_count): $OUT"
@@ -4639,7 +4639,7 @@ fi
 
 # The sticky held SR_H1 and only master moved since, so the PR's own code is unchanged.
 if should_run "stale_hold_rename_rebase_only_no_launch"; then
-sh_rename_setup
+sh_setup; sh_rename_setup
 SH_RTREE="$SR_T1"; SH_B="$(sh_marker "$SR_T1" 1 "$SR_F1")"; SH_C="$(sh_marker "$SR_T2" 0 "$SR_F1")"; sh_write
 run_tick
 [[ "$(launch_count)" == 0 ]] || fail "stale_hold_rename_rebase_only_no_launch: launched on unchanged code: $OUT"

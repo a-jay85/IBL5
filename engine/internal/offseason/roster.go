@@ -17,6 +17,9 @@ func (e *UndeterminedDrawsError) Error() string {
 	return fmt.Sprintf("offseason: %s draw count depends on %s, which the save files passed in do not hold", e.Site, e.Field)
 }
 
+// offSeasonStatsEnd is the last byte of the season stat block.
+const offSeasonStatsEnd = 267
+
 const (
 	recordLen = 607
 	maxSlot   = 1600
@@ -39,7 +42,6 @@ const (
 	offGroupRatings     = 112
 	offCounter          = 140
 	offSeasonStats      = 144
-	offSeasonStatsEnd   = 267
 	offTalent           = 268
 	offSkill            = 270
 	offIntangibles      = 272

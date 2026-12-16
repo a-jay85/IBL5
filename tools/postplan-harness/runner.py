@@ -3059,11 +3059,15 @@ def _write_sticky(gh, pr, body: str, log) -> str:
     return result
 
 
-def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str | None:
+def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool, *,
+                           newer_code: bool = False) -> str | None:
     """Raise the posted sticky's slim hold line, so a later run's `_slim_hold` keeps the hold.
 
-    Only ever raises the counts; a sticky with no slim line gets one. Returns the body it
-    wrote, or None when it wrote nothing. Never raises.
+    Only ever raises the counts; a sticky with no slim line gets one. A raised count comes
+    from a later review, so the `sticky-fp` key of the older review is dropped: a sticky
+    with no key holds on any tree (ADR-0332 addendum 2026-12-15). `newer_code` says the
+    finding is on code pushed after the sticky, so the key goes even when the posted counts
+    already cover it. Returns the body it wrote, or None when it wrote nothing. Never raises.
     """
     try:
         reader = getattr(gh, "pr_arm_sticky_body", None) or gh.pr_sticky_body
@@ -3074,7 +3078,9 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str |
         matches = list(slim_review.HOLD_LINE_RE.finditer(body))
         old_imp, old_deg = (int(matches[-1].group(1)), matches[-1].group(2) == "1") \
             if matches else (0, False)
-        if important <= old_imp and (old_deg or not degraded):
+        covered = important <= old_imp and (old_deg or not degraded)
+        keyed = any(ln.startswith(review_done.STICKY_FP_PREFIX) for ln in body.split("\n"))
+        if covered and not (newer_code and keyed):
             return None  # the posted line already holds at least this much
         line = slim_review.hold_line({"important": [""] * max(old_imp, important),
                                       "degraded": old_deg or degraded})
@@ -3096,6 +3102,8 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str |
             else:
                 lines.append(line)
             body = "\n".join(lines)
+        body = "\n".join(ln for ln in body.split("\n")
+                         if not ln.startswith(review_done.STICKY_FP_PREFIX))
         body = body.rstrip("\n") + "\n"
         _write_sticky(gh, pr, body, log)
         return body
@@ -3237,12 +3245,13 @@ def _disarm_quietly(gh, pr, log) -> None:
 
 
 def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
-                 degraded: bool = False) -> bool:
+                 degraded: bool = False, newer_code: bool = False) -> bool:
     """Leave the PR unarmed: log why, disarm a PR an earlier run armed, mark the sticky
-    held. A slim hold also raises the sticky's slim hold line. Never raises."""
+    held. A slim hold also raises the sticky's slim hold line. `newer_code` marks a finding
+    on code pushed after the sticky (see `_mark_sticky_slim_held`). Never raises."""
     log(f"arm: HELD PR #{pr}: {reason}; auto-merge not armed, owner review needed")
     _disarm_quietly(gh, pr, log)
-    body = _mark_sticky_slim_held(gh, pr, log, important, degraded) \
+    body = _mark_sticky_slim_held(gh, pr, log, important, degraded, newer_code=newer_code) \
         if (important or degraded) else None
     _mark_sticky_held(gh, pr, log, reason, body)
     return False
@@ -5560,7 +5569,7 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
         if texts:
             why += ": " + "; ".join(texts)
         _decline_arm(gh, pr, log, why, important=fix_review["important"],
-                     degraded=fix_review["degraded"])
+                     degraded=fix_review["degraded"], newer_code=True)
     _start_review_after_fix(gh, pr, log)  # thread rescue: the running label hides this push from the late-push starter
     return end("slim-held" if slim_held else "pushed-awaiting-review")
 

@@ -5,7 +5,9 @@ test_runner_replay.py. The DM command is a script that appends one line per call
 """
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import sys
 import types
 
@@ -16,7 +18,7 @@ sys.path.insert(0, HARNESS_ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
-from harness import slim_review
+from harness import review_done, slim_review
 from harness.state import TerminalState
 from test_arm_verdict_gate import (_armable_fixture, _live_stubs,  # noqa: F401
                                     _stateful_armed)
@@ -545,7 +547,6 @@ def _rewriter_cases():
     from harness import fidelity
     held = [fidelity.ARM_HELD_MARKER, "Auto-merge held: 1 important /pr-review finding(s) not on a diff line"]
     return {
-        "slim_held": (_keyed_sticky(), lambda gh, log: runner._mark_sticky_slim_held(gh, 7, log, 3, False)),
         "held": (_keyed_sticky(), lambda gh, log: runner._mark_sticky_held(gh, 7, log, "some reason")),
         "unarmed": (_keyed_sticky(), lambda gh, log: runner._mark_sticky_unarmed(gh, 7, log, "waiting")),
         "armed": (_keyed_sticky("· auto-merge pending"), lambda gh, log: runner._mark_sticky_armed(gh, 7, log)),
@@ -568,6 +569,64 @@ def test_sticky_rewriters_keep_review_key(case):
     call(gh, lambda m: None)
     assert written, f"{case} wrote nothing"
     assert written[-1].splitlines().count(KEY_LINE) == 1, written[-1]
+
+
+def _later_review(body, call):
+    """Run `call` on a posted sticky `body`. Returns the written bodies."""
+    written = []
+
+    def write(pr, b):
+        written.append(b)
+    gh = types.SimpleNamespace(
+        pr_arm_sticky_body=lambda pr: written[-1] if written else body,
+        pr_sticky_verdict=write)
+    call(gh, lambda m: None)
+    return written
+
+
+def _settle_on_newer_code(body):
+    """The settle verdict for `body` once a clean /pr-review marker covers newer code."""
+    tree, fp = "2" * 40, "d" * 40
+    comments = [{"author_association": "OWNER", "body": b} for b in
+                (body, review_done.marker_line(tree, 0, 0, False, fp))]
+    r = subprocess.run(
+        [sys.executable, "-I", review_done.__file__, "settle"], capture_output=True, text=True,
+        timeout=60, input=json.dumps({"current_tree": tree, "current_fp": fp,
+                                      "comments": comments}))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.parametrize("old_important", [0, 1])
+def test_settle_holds_when_a_later_review_raises_the_count(old_important):
+    body = _keyed_sticky().replace("important=1", f"important={old_important}")
+    # The old sticky alone does not hold newer code that has a clean marker.
+    assert _settle_on_newer_code(body)["state"] == "success"
+    written = _later_review(body, lambda gh, log: runner._decline_arm(
+        gh, 7, log, "fix review found a problem", important=old_important + 1))
+    assert review_done.STICKY_FP_PREFIX not in written[-1]
+    assert written[-1].rstrip().endswith(review_done.STICKY_MARKER)
+    assert _settle_on_newer_code(written[-1]) == {
+        "state": "pending",
+        "description": f"REVIEW-HOLD: post-plan review holds ({old_important + 1} "
+                       "important finding(s))"}
+
+
+def test_settle_holds_when_newer_code_review_matches_the_old_count():
+    written = _later_review(_keyed_sticky(), lambda gh, log: runner._decline_arm(
+        gh, 7, log, "fix review found a problem", important=1, newer_code=True))
+    assert review_done.STICKY_FP_PREFIX not in written[-1]
+    assert HOLD_LINE in written[-1].splitlines()
+    assert _settle_on_newer_code(written[-1])["state"] == "pending"
+
+
+def test_same_review_decline_keeps_the_key():
+    """The run that posted the sticky declines with the counts already on it. That is the
+    keyed review itself, so newer code with a clean marker must still clear it."""
+    written = _later_review(_keyed_sticky(), lambda gh, log: runner._decline_arm(
+        gh, 7, log, "slim review found 1 important finding(s)", important=1))
+    assert written[-1].splitlines().count(KEY_LINE) == 1
+    assert _settle_on_newer_code(written[-1])["state"] == "success"
 
 
 def _inputs_gh(tree=T_, fp=F_, raises=False):

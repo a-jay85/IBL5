@@ -315,9 +315,8 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
             }
 
             $name = self::scalarToString($row['player_name']);
-            $changed = 0;
             if ($row['target_kind'] === 'plr') {
-                $changed += $this->execute(
+                $changed = $this->execute(
                     "UPDATE `ibl_plr` SET `college` = ? WHERE `pid` = ? AND COALESCE(`college`, '') = ''",
                     'si',
                     $college,
@@ -327,7 +326,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
                     return 'unmatched';
                 }
             } else {
-                $changed += $this->execute(
+                $changed = $this->execute(
                     "UPDATE `ibl_draft_class` SET `college` = ? WHERE `name` = ? AND COALESCE(`college`, '') = ''",
                     'ss',
                     $college,

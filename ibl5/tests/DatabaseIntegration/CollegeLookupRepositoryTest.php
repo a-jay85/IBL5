@@ -186,6 +186,34 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         self::assertSame('Gonzaga', $this->plrCollege(self::PID_B));
     }
 
+    /**
+     * A .plr import can fill the player between approve()'s count and its
+     * UPDATE. The class row still got the college, so the result is approved.
+     */
+    public function testApproveDraftClassStaysApprovedWhenThePlayerIsFilledMidway(): void
+    {
+        $this->insertDraftClassRow('Zz Filled Midway', 'PG', ['college' => '']);
+        $this->insertTestPlayer(self::PID, 'Zz Filled Midway', ['college' => '', 'draftyear' => 8888]);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Filled Midway', 8888, 'suggested');
+
+        $repo = new class ($this->db) extends CollegeLookupRepository {
+            protected function fetchOne(string $query, string $types = '', mixed ...$params): ?array
+            {
+                $row = parent::fetchOne($query, $types, ...$params);
+                if (str_contains($query, 'COUNT(*)')) {
+                    $this->execute("UPDATE `ibl_plr` SET `college` = 'Kansas' WHERE `name` = 'Zz Filled Midway'");
+                }
+
+                return $row;
+            }
+        };
+
+        self::assertSame('approved', $repo->approve($id, 'Gonzaga'));
+        self::assertSame('Kansas', $this->plrCollege(self::PID));
+        $row = $this->one("SELECT `college` FROM `ibl_draft_class` WHERE `name` = 'Zz Filled Midway'");
+        self::assertSame('Gonzaga', $row['college']);
+    }
+
     public function testApprovePlrWithMissingPidIsUnmatchedAndStaysSuggested(): void
     {
         $id = $this->insertLookup('plr', self::PID, 'Zz Gone Player', 8888, 'suggested');

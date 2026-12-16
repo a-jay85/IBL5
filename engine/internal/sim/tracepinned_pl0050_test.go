@@ -33,15 +33,16 @@ type pl0050Out struct {
 }
 
 // TestTracePinnedPl0050DefenseGamePlan replays every capture record through
-// defenseGamePlan and asserts the four ratings and the draws exactly. Every
-// captured defender has all three settings at 0, so this pins the case that
-// moves nothing. TestDefenseGamePlanSettings covers the settings above and
-// below 0.
+// defenseGamePlan and asserts the four ratings and the draws exactly. Most
+// captured defenders have all three settings at 0. The test fails if the capture
+// holds no defender with a setting, because the rolls would then go untested.
+// TestDefenseGamePlanSettings covers the settings no capture holds.
 func TestTracePinnedPl0050DefenseGamePlan(t *testing.T) {
 	c := jsbtrace.MustLoad(t, "pl-0050.jsonl")
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
+	planned := 0
 	for i, rec := range c.Records {
 		var in pl0050In
 		var out pl0050Out
@@ -60,6 +61,9 @@ func TestTracePinnedPl0050DefenseGamePlan(t *testing.T) {
 		}
 		if in.Rand == nil {
 			t.Fatalf("record %d: no rand list", i)
+		}
+		if *in.Focus != 0 || *in.OffIn != 0 || *in.DefIn != 0 {
+			planned++
 		}
 		r, err := rng.NewReplay(in.Rand)
 		if err != nil {
@@ -80,5 +84,8 @@ func TestTracePinnedPl0050DefenseGamePlan(t *testing.T) {
 		if n := len(r.Draws()); n != len(in.Rand) {
 			t.Errorf("record %d: took %d draws, capture holds %d", i, n, len(in.Rand))
 		}
+	}
+	if planned == 0 {
+		t.Error("capture holds no defender with a game plan setting")
 	}
 }

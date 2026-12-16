@@ -401,15 +401,15 @@ func loadSeasonBundle(zipPath string) (bundle.Bundle, *Skip) {
 	if err != nil {
 		return bundle.Bundle{}, &Skip{zipPath, err.Error()}
 	}
-	var minutes map[int]int
+	var depth map[int]backup.PlbSlot
 	if plb := filepath.Join(tmp, "IBL5.plb"); fileExists(plb) {
 		f, err := os.Open(plb)
 		if err == nil {
-			minutes, _ = backup.ReadPlb(f)
+			depth, _ = backup.ReadPlb(f)
 			_ = f.Close()
 		}
 	}
-	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: bundle.GameTypeRegular, Minutes: minutes, StrategyAdj: staff})
+	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: bundle.GameTypeRegular, Depth: depth, StrategyAdj: staff})
 	if err != nil {
 		return bundle.Bundle{}, &Skip{zipPath, "assemble: " + err.Error()}
 	}

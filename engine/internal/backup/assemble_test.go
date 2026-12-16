@@ -245,7 +245,7 @@ func TestToBundlePlayer_RealLifeSTLTVR_EndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadPlr: %v", err)
 	}
-	bp := toBundlePlayer(parsed[0], nil, 0, nonMatchedLeagueParams{})
+	bp := toBundlePlayer(parsed[0], PlbSlot{}, 0, nonMatchedLeagueParams{})
 	if bp.RealLifeSTL != 110 || bp.RealLifeTVR != 150 {
 		t.Errorf("end-to-end RealLifeSTL/TVR = %d/%d, want 110/150", bp.RealLifeSTL, bp.RealLifeTVR)
 	}
@@ -402,13 +402,13 @@ func TestToBundle_Errors(t *testing.T) {
 	}
 }
 
-// Row 6 (characterization): with a nil Minutes map (no .plb), every assembled
+// Row 6 (characterization): with a nil Depth map (no .plb), every assembled
 // player's DCMinutes falls back to 0 — locks the historical behavior across the
 // toBundlePlayer signature change.
 func TestToBundle_NoPlb_ZeroMinutes(t *testing.T) {
 	players := append(teamRoster(1), teamRoster(2)...)
 	sched := []SchGame{{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 2}}
-	b, err := ToBundle(players, sched, AssembleOptions{}) // nil Minutes
+	b, err := ToBundle(players, sched, AssembleOptions{}) // nil Depth
 	if err != nil {
 		t.Fatalf("ToBundle: %v", err)
 	}
@@ -419,8 +419,8 @@ func TestToBundle_NoPlb_ZeroMinutes(t *testing.T) {
 	}
 }
 
-// Row 7: a populated Minutes map sets Player.DCMinutes by Ordinal (missing
-// ordinal -> 0), AND every assembled player's Stamina is the +0xDFC tip-off
+// Row 7: a populated Depth map sets Player.DCMinutes and the five game plan
+// settings by Ordinal (missing ordinal -> 0), AND every assembled player's Stamina is the +0xDFC tip-off
 // energy tipoffEnergy(GP, MIN) from its real-life GP and MIN.
 func TestToBundle_StaminaAndMinutes(t *testing.T) {
 	players := append(teamRoster(1), teamRoster(2)...)
@@ -430,8 +430,11 @@ func TestToBundle_StaminaAndMinutes(t *testing.T) {
 	players[1].RealLifeGP, players[1].RealLifeMIN = 82, 1312
 	sched := []SchGame{{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 2}}
 	// teamRoster's makePlayer sets Ordinal == PID; team1 -> 101..105, team2 -> 201..205.
-	minutes := map[int]int{101: 40, 102: 16, 201: 38}
-	b, err := ToBundle(players, sched, AssembleOptions{Minutes: minutes})
+	depth := map[int]PlbSlot{
+		101: {Minutes: 40, Of: 1, Df: 2, Oi: -1, Di: -2, Bh: 3},
+		102: {Minutes: 16}, 201: {Minutes: 38},
+	}
+	b, err := ToBundle(players, sched, AssembleOptions{Depth: depth})
 	if err != nil {
 		t.Fatalf("ToBundle: %v", err)
 	}
@@ -442,6 +445,12 @@ func TestToBundle_StaminaAndMinutes(t *testing.T) {
 	for pid, want := range map[int]int{101: 40, 102: 16, 201: 38, 105: 0 /* no map entry */} {
 		if got := byPID[pid].DCMinutes; got != want {
 			t.Errorf("pid %d DCMinutes = %d, want %d", pid, got, want)
+		}
+	}
+	settings := func(p bundle.Player) [5]int { return [5]int{p.DCOf, p.DCDf, p.DCOi, p.DCDi, p.DCBh} }
+	for pid, want := range map[int][5]int{101: {1, 2, -1, -2, 3}, 102: {}, 105: {}} {
+		if got := settings(byPID[pid]); got != want {
+			t.Errorf("pid %d of/df/oi/di/bh = %v, want %v", pid, got, want)
 		}
 	}
 	srcByPID := map[int]PlrPlayer{}
@@ -464,13 +473,13 @@ func TestToBundle_StaminaAndMinutes(t *testing.T) {
 	}
 }
 
-// Row 5: a Minutes map carrying an ordinal that matches no player is harmless —
+// Row 5: a Depth map carrying an ordinal that matches no player is harmless —
 // the orphan key is ignored and real players still map correctly.
 func TestToBundle_PlbOrdinalNoMatch(t *testing.T) {
 	players := append(teamRoster(1), teamRoster(2)...)
 	sched := []SchGame{{VisitorTeamID: 1, HomeTeamID: 2, Month: 11, Day: 2}}
-	minutes := map[int]int{9999: 30, 101: 22} // ordinal 9999 matches no player
-	b, err := ToBundle(players, sched, AssembleOptions{Minutes: minutes})
+	depth := map[int]PlbSlot{9999: {Minutes: 30}, 101: {Minutes: 22}} // ordinal 9999 matches no player
+	b, err := ToBundle(players, sched, AssembleOptions{Depth: depth})
 	if err != nil {
 		t.Fatalf("ToBundle with orphan ordinal: %v", err)
 	}
@@ -624,7 +633,7 @@ func TestToBundlePlayer_DefenderPickFoulRate(t *testing.T) {
 		p := teamRoster(1)[0]
 		p.Confidence, p.Conditioning = tc.conf, 100
 		p.RealLifeMIN, p.RealLifePF, p.RealLifeTVR = tc.min, tc.pf, tc.tov
-		got := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
+		got := toBundlePlayer(p, PlbSlot{}, 0, nonMatchedLeagueParams{})
 		c := seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), compositeLeague{})
 		if got.DF0 != tc.want || c.DF0 != tc.want {
 			t.Errorf("%+v: bundle DF0=%v, seasonCompositesFor DF0=%v, capture %v", tc, got.DF0, c.DF0, tc.want)
@@ -640,7 +649,7 @@ func TestToBundlePlayer_StealRollRatesProjected(t *testing.T) {
 	p := teamRoster(1)[0]
 	p.Confidence, p.Conditioning = 9, 100
 	p.RealLifeMIN, p.RealLifeSTL, p.RealLifeTVR = 1850, 78, 134
-	got := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
+	got := toBundlePlayer(p, PlbSlot{}, 0, nonMatchedLeagueParams{})
 	c := seasonCompositesFor(seasonComposites{}, plrSeasonLine(p), compositeLeague{})
 	if got.DD0 != c.DD0 || got.DD8 != c.DD8 {
 		t.Errorf("bundle DD0=%v DD8=%v, seasonCompositesFor DD0=%v DD8=%v", got.DD0, got.DD8, c.DD0, c.DD8)
@@ -846,7 +855,7 @@ func TestComputeLeagueAST48ByPos(t *testing.T) {
 func TestToBundlePlayer_CopiesRealLifePF(t *testing.T) {
 	p := mkBaselinePlr(1, "Foul Prone", 70, 2400, 1000, 200)
 	p.RealLifePF = 37
-	bp := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
+	bp := toBundlePlayer(p, PlbSlot{}, 0, nonMatchedLeagueParams{})
 	if bp.RealLifePF != 37 {
 		t.Fatalf("bundle RealLifePF = %d, want 37", bp.RealLifePF)
 	}

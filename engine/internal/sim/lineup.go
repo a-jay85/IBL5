@@ -34,8 +34,8 @@ func slotDepth(p bundle.Player, slot int) int {
 // where slotDepth(p, slot) > 0, so it can never equal a slot where the
 // candidate's dc is <= 0 — the two conditions are mutually exclusive for all
 // inputs. We port the predicate for fidelity (mirroring the always-1.0
-// fatigueFactor and the forced-zero dc_bh fields) and document the deadness; a
-// stored natural-position field would be needed to make the +48 band reachable.
+// fatigueFactor) and document the deadness; a stored natural-position field
+// would be needed to make the +48 band reachable.
 func posmatch(p bundle.Player, slot int) bool {
 	return bestDepthPos(p) == slotName(slot)
 }
@@ -140,9 +140,8 @@ func candidatesForSlot(roster []bundle.Player, slot int, taken map[int]bool) []s
 // caller tolerates a short lineup.
 //
 // The 5-pass operates on the depth ordinals dc_pg_depth…dc_c_depth + dc_minutes,
-// the live IBL5 depth fields. The JSB-internal dc_bh/di/oi/df/of fields are dead
-// on IBL5 data (DepthChartRepository forces them to 0) and are deliberately
-// not read; reading them would score every candidate identically. The fallback
+// the live IBL5 depth fields. The dc_bh/di/oi/df/of game plan settings play no
+// part in picking a lineup, so this does not read them. The fallback
 // +48 band (dc<=0 + posmatch) is ported for fidelity but is unreachable
 // end-to-end, since posmatch implies dc>0 (see posmatch).
 //

@@ -30,8 +30,9 @@ const (
 //   - Offensive intensity (dc_oi) does the same when it is positive, in the
 //     order transition, outside, post, drive, and can add 1 to each.
 //
-// A setting of 0 changes nothing and takes no draw. IBL keeps all three at 0,
-// so capture pl-0050 pins only that case.
+// A setting of 0 changes nothing and takes no draw. Most IBL players have all
+// three at 0. The ones who do not carry theirs in the .plb depth chart. Capture
+// pl-0050 pins the 0 case and a defensive intensity of 1.
 func defenseGamePlan(d onCourt, r *rng.RNG) onCourt {
 	switch d.DCDf {
 	case focusOutside:

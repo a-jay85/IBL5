@@ -12,9 +12,9 @@ import (
 // dieRaw returns a raw draw that makes randInt(r, die) give face.
 func dieRaw(face, die int) int { return ((face-1)*(rng.RawMax+1) + (rng.RawMax+1)/2) / die }
 
-// TestDefenseGamePlanSettings works each setting by hand. No capture holds a
-// setting other than 0, so these cases guard the port against a later edit.
-// They are not JSB output.
+// TestDefenseGamePlanSettings works each setting by hand. The pl-0050 capture
+// holds no setting other than a defensive intensity of 1, so these cases guard
+// the other branches against a later edit. They are not JSB output.
 func TestDefenseGamePlanSettings(t *testing.T) {
 	const half = (rng.RawMax + 1) / 2 // scales to exactly 0.5, the losing side of the coin
 	four := func(td, b, c, d int) []int { return []int{dieRaw(td, 4), dieRaw(b, 8), dieRaw(c, 8), dieRaw(d, 8)} }

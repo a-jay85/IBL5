@@ -128,7 +128,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	plrPath := fs.String("plr", "", "JSB .plr roster file")
 	schPath := fs.String("sch", "", "JSB .sch schedule (default: the .sch beside -plr)")
-	plbPath := fs.String("plb", "", "JSB .plb depth chart (optional; without it every player's dc_minutes is 0)")
+	plbPath := fs.String("plb", "", "JSB .plb depth chart (optional; without it every player's dc_minutes and game plan settings are 0)")
 	scoPre := fs.String("sco-pre", "", ".sco before the day")
 	scoPost := fs.String("sco-post", "", ".sco after the day")
 	replayPath := fs.String("replay", "", "jsb-replay/1 draw file")
@@ -213,7 +213,7 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 		return err
 	}
 	if plbPath != "" {
-		if opts.Minutes, err = readPlb(plbPath); err != nil {
+		if opts.Depth, err = readPlb(plbPath); err != nil {
 			return err
 		}
 	}
@@ -946,10 +946,10 @@ func writeJSON(path string, v any) error {
 
 // readFile opens path and applies a backup reader, wrapping any error with
 // the path.
-// readPlb reads a .plb depth chart into the ordinal -> dc_minutes map
-// ToBundle takes. The sub ladder reads those minutes, so a replay without the
-// .plb builds a different ladder than JSB's.
-func readPlb(path string) (map[int]int, error) {
+// readPlb reads a .plb depth chart into the ordinal -> entry map ToBundle takes.
+// The sub ladder reads the minutes and the defender's game plan reads the
+// settings, so a replay without the .plb leaves JSB's draws.
+func readPlb(path string) (map[int]backup.PlbSlot, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %q: %w", path, err)

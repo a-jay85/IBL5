@@ -582,7 +582,7 @@ func TestTracePinnedPl0007BundleShotBases(t *testing.T) {
 			if !ok {
 				t.Fatalf("record %d: out pid %d has no input record", ri, op.PID)
 			}
-			bp := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{})
+			bp := toBundlePlayer(p, PlbSlot{}, 0, nonMatchedLeagueParams{})
 			cp, ok := firstPass(p, lr, in.League.SeasonLen)
 			if !ok {
 				t.Fatalf("record %d pid %d: firstPass ok = false", ri, op.PID)

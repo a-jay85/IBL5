@@ -91,7 +91,7 @@ func TestTracePinnedPl0031DefenderBlockRate(t *testing.T) {
 				t.Fatalf("record %d slot %d: ordinal %d has no pl-0007 record; port blocked", ri, i, ord)
 			}
 			p := PlrPlayer{Confidence: b.Confidence, Conditioning: b.Conditioning, RealLifeMIN: b.MIN, RealLifeBLK: b.BLK}
-			got := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{}).DE8
+			got := toBundlePlayer(p, PlbSlot{}, 0, nonMatchedLeagueParams{}).DE8
 			if math.Float64bits(got) != math.Float64bits(want) {
 				t.Fatalf("record %d slot %d ordinal %d %+v: DE8 = %v, want %v", ri, i, ord, b, got, want)
 			}
@@ -128,7 +128,7 @@ func TestReadPlr_ConfidenceConditioning(t *testing.T) {
 		t.Fatalf("Confidence/Conditioning = %d/%d, want 9/100", p.Confidence, p.Conditioning)
 	}
 	// f = ((9+95)·0.01 + 100·0.01)·0.5 = 1.02; int(1.02×259) = 264.
-	if got, want := toBundlePlayer(p, nil, 0, nonMatchedLeagueParams{}).DE8, 264.0/2000*48; got != want {
+	if got, want := toBundlePlayer(p, PlbSlot{}, 0, nonMatchedLeagueParams{}).DE8, 264.0/2000*48; got != want {
 		t.Fatalf("DE8 = %v, want %v", got, want)
 	}
 }

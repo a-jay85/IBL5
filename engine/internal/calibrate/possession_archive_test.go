@@ -75,14 +75,14 @@ func loadTripleWithSco(zipPath string) (bundle.Bundle, []backup.ScoGame, func(),
 		cleanup()
 		return bundle.Bundle{}, nil, noop, &Skip{zipPath, err.Error()}
 	}
-	var minutes map[int]int
+	var depth map[int]backup.PlbSlot
 	if plb := filepath.Join(tmp, "IBL5.plb"); fileExists(plb) {
 		if f, err := os.Open(plb); err == nil {
-			minutes, _ = backup.ReadPlb(f)
+			depth, _ = backup.ReadPlb(f)
 			_ = f.Close()
 		}
 	}
-	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: bundle.GameTypeRegular, Minutes: minutes})
+	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: bundle.GameTypeRegular, Depth: depth})
 	if err != nil {
 		cleanup()
 		return bundle.Bundle{}, nil, noop, &Skip{zipPath, "assemble: " + err.Error()}

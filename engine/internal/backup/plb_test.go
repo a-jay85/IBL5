@@ -8,8 +8,7 @@ import (
 
 // plbLine builds one 360-char .plb team line from per-slot dc_minutes (slots
 // beyond len(mins) are zero). Each 12-char slot is minutes(2, right-justified)
-// followed by 10 chars of of/df/oi/di/bh padding (zeros — the reader ignores
-// them).
+// followed by 10 chars of of/df/oi/di/bh at zero.
 func plbLine(mins []int) string {
 	var b strings.Builder
 	for slot := 0; slot < plbSlotsPerTeam; slot++ {
@@ -32,14 +31,14 @@ func TestReadPlb_SlotOrdinalMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadPlb: %v", err)
 	}
-	if m[1] != 40 {
-		t.Errorf("ordinal 1 (team1 slot0) = %d, want 40", m[1])
+	if m[1].Minutes != 40 {
+		t.Errorf("ordinal 1 (team1 slot0) = %d, want 40", m[1].Minutes)
 	}
-	if m[31] != 0 {
-		t.Errorf("ordinal 31 (team2 slot0) = %d, want 0", m[31])
+	if m[31].Minutes != 0 {
+		t.Errorf("ordinal 31 (team2 slot0) = %d, want 0", m[31].Minutes)
 	}
-	if m[33] != 25 {
-		t.Errorf("ordinal 33 (team2 slot2) = %d, want 25", m[33])
+	if m[33].Minutes != 25 {
+		t.Errorf("ordinal 33 (team2 slot2) = %d, want 25", m[33].Minutes)
 	}
 }
 
@@ -50,8 +49,8 @@ func TestReadPlb_ShortLineSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadPlb: %v", err)
 	}
-	if m[1] != 40 {
-		t.Errorf("team1 slot0 = %d, want 40", m[1])
+	if m[1].Minutes != 40 {
+		t.Errorf("team1 slot0 = %d, want 40", m[1].Minutes)
 	}
 	if _, ok := m[31]; ok {
 		t.Errorf("short team-2 line should yield no ordinals, got an entry for ordinal 31")
@@ -69,8 +68,8 @@ func TestReadPlb_TeamIDOver28Skipped(t *testing.T) {
 		t.Fatalf("ReadPlb: %v", err)
 	}
 	// team 28 (lineIndex 27) slot0 -> ordinal (28-1)*30+1 = 811, value 28.
-	if m[811] != 28 {
-		t.Errorf("team28 slot0 (ord 811) = %d, want 28", m[811])
+	if m[811].Minutes != 28 {
+		t.Errorf("team28 slot0 (ord 811) = %d, want 28", m[811].Minutes)
 	}
 	// team 29 (lineIndex 28) must be skipped -> ordinal 841 absent.
 	if _, ok := m[841]; ok {
@@ -90,10 +89,28 @@ func TestReadPlb_ZeroMinutesAttaches(t *testing.T) {
 	if !ok {
 		t.Fatalf("slot 0 (ord 1) should have a map entry even at 0 minutes")
 	}
-	if v != 0 {
-		t.Errorf("ord 1 = %d, want 0", v)
+	if v.Minutes != 0 {
+		t.Errorf("ord 1 = %d, want 0", v.Minutes)
 	}
-	if m[2] != 16 {
-		t.Errorf("ord 2 = %d, want 16", m[2])
+	if m[2].Minutes != 16 {
+		t.Errorf("ord 2 = %d, want 16", m[2].Minutes)
+	}
+}
+
+// Row 5: each of the six fields comes from its own 2-char column, with its sign.
+func TestReadPlb_GamePlanSettings(t *testing.T) {
+	line := " 1 0 0 0 1 2" + "32 1 2-1-2 3" + plbLine(nil)[2*plbCharsPerSlot:]
+	m, err := ReadPlb(strings.NewReader(line))
+	if err != nil {
+		t.Fatalf("ReadPlb: %v", err)
+	}
+	for ord, want := range map[int]PlbSlot{
+		1: {Minutes: 1, Di: 1, Bh: 2},
+		2: {Minutes: 32, Of: 1, Df: 2, Oi: -1, Di: -2, Bh: 3},
+		3: {},
+	} {
+		if m[ord] != want {
+			t.Errorf("ordinal %d = %+v, want %+v", ord, m[ord], want)
+		}
 	}
 }

@@ -16,7 +16,7 @@ func TestFieldGoalRating(t *testing.T) {
 		if got := fieldGoalRating(tt.p); got != tt.want {
 			t.Errorf("%s: fieldGoalRating = %d, want %d", tt.name, got, tt.want)
 		}
-		if got := toBundlePlayer(tt.p, nil, 0, nonMatchedLeagueParams{}).FGP; got != tt.want {
+		if got := toBundlePlayer(tt.p, PlbSlot{}, 0, nonMatchedLeagueParams{}).FGP; got != tt.want {
 			t.Errorf("%s: bundle FGP = %d, want %d", tt.name, got, tt.want)
 		}
 	}

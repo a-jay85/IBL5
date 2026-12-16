@@ -320,7 +320,13 @@ func twoPtBucketWeight(p onCourt) float64 {
 // at runtime rather than persisted across ports — the same caveat the J9
 // LeagueShotBaseline field (RealLifeFGA) already carries for an identical
 // field-addition case.
+//
+// DB0 above 0 is the rate after this game's depth-chart settings
+// (applyGameSettings), which replaces the season rate.
 func threePtBucketWeight(p onCourt) float64 {
+	if p.DB0 > 0 {
+		return p.DB0
+	}
 	if p.RealLifeMIN > 0 {
 		return per48Min(p.RealLife3GA, p.RealLifeMIN)
 	}

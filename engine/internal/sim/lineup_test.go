@@ -161,7 +161,7 @@ func TestSelectStarters_AllCantPlay(t *testing.T) {
 	}
 }
 
-// --- matrix #12: dead dc_bh/di/oi/df/of fields are ignored -------------------
+// --- matrix #12: lineup ignores the dc_bh/di/oi/df/of settings ----------------
 
 func TestSelectStarters_DeadFieldsIgnored(t *testing.T) {
 	base := []bundle.Player{

@@ -128,7 +128,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	plrPath := fs.String("plr", "", "JSB .plr roster file")
 	schPath := fs.String("sch", "", "JSB .sch schedule (default: the .sch beside -plr)")
-	plbPath := fs.String("plb", "", "JSB .plb depth chart (optional; without it every player's dc_minutes is 0)")
+	plbPath := fs.String("plb", "", "JSB .plb depth chart (optional; without it every player's dc_minutes and game plan settings are 0)")
 	scoPre := fs.String("sco-pre", "", ".sco before the day")
 	scoPost := fs.String("sco-post", "", ".sco after the day")
 	replayPath := fs.String("replay", "", "jsb-replay/1 draw file")
@@ -213,7 +213,7 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 		return err
 	}
 	if plbPath != "" {
-		if opts.Minutes, err = readPlb(plbPath); err != nil {
+		if opts.Depth, err = readPlb(plbPath); err != nil {
 			return err
 		}
 	}
@@ -231,6 +231,7 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	practice := newPractice(saved.Players, backup.PracticeRatings(players))
 	practice.confidence = newConfidence(players)
 	practice.realLifeGames = realLifeGames(players)
+	practice.seasonGames = backup.LeagueSeasonGames(opts.Loaded)
 	practice.restore(left)
 	left.sitOut(players)
 	practice.confidence.apply(players)
@@ -567,6 +568,7 @@ type practice struct {
 	healed  int         // games healed by the last run
 
 	realLifeGames map[int]int // real-life games played by PID
+	seasonGames   int         // the league's season length, backup.LeagueSeasonGames
 
 	confidence   confidence  // JSB's post-game confidence rows
 	conditioning map[int]int // the last league date's conditioning rolls, by PID
@@ -648,7 +650,7 @@ func (pr *practice) condition(heal int, r *rng.RNG) {
 	pr.conditioning = map[int]int{}
 	for _, p := range pr.players {
 		if p.InjuryGames > 0 && p.InjuryGames == heal {
-			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], backup.JSBSeasonGames, r)
+			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], pr.seasonGames, r)
 		}
 	}
 }
@@ -723,6 +725,17 @@ func (c confidence) restore(st map[int]confidenceLine) {
 	}
 }
 
+// byPID is each player's confidence, which scales his draw in the game settings pass.
+func (c confidence) byPID() map[int]int {
+	out := make(map[int]int)
+	for _, team := range c {
+		for _, p := range team {
+			out[p.pid] = p.row.Confidence
+		}
+	}
+	return out
+}
+
 // apply gives each player the confidence the games before left him with.
 func (c confidence) apply(players []backup.PlrPlayer) {
 	st := c.state()
@@ -777,7 +790,7 @@ func (c confidence) addGame(gr result.GameResult, players []bundle.Player, r *rn
 
 // replayGame plays one game from the recorded values on a one-game copy of the
 // bundle. Running out of values marks the game exhausted; any other panic
-// propagates. It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game,
+// propagates. It runs sim.GameStartPass first, matching the draws at the head of every recorded game,
 // then sim.PostGamePass, sim.HomeGatePass and sim.ConfidencePass last, matching the first 138 draws JSB takes after
 // the final play. After a league date's last game JSB makes trades and then rolls practice
 // injuries, so heal above 0 runs sim.TradePass and pr.run (see tradeHeals).
@@ -798,12 +811,13 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 			err = nil
 		}
 	}()
-	// Every recorded game opens with JSB's start-of-game record pass (60 draws),
-	// so the replay runs it on the same RNG before the game's own draws.
-	if err = sim.GameStartPass(rep); err != nil {
+	// Every recorded game opens with JSB's game settings pass (60 draws, plus one
+	// per rebound focus), so the replay runs it on the same RNG before the game's own draws.
+	settings, err := sim.GameStartPass(b.Players, g, pr.confidence.byPID(), rep)
+	if err != nil {
 		return gameOut{}, err
 	}
-	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep, EnergyRecords: records, CutInPlace: true})
+	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep, EnergyRecords: records, CutInPlace: true, SettingsDraws: settings})
 	if err != nil {
 		return gameOut{}, err
 	}
@@ -944,10 +958,10 @@ func writeJSON(path string, v any) error {
 
 // readFile opens path and applies a backup reader, wrapping any error with
 // the path.
-// readPlb reads a .plb depth chart into the ordinal -> dc_minutes map
-// ToBundle takes. The sub ladder reads those minutes, so a replay without the
-// .plb builds a different ladder than JSB's.
-func readPlb(path string) (map[int]int, error) {
+// readPlb reads a .plb depth chart into the ordinal -> entry map ToBundle takes.
+// The sub ladder reads the minutes and the defender's game plan reads the
+// settings, so a replay without the .plb leaves JSB's draws.
+func readPlb(path string) (map[int]backup.PlbSlot, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %q: %w", path, err)

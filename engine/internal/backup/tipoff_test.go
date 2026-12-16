@@ -29,7 +29,7 @@ func TestTipoffEnergy_PL0014Fixture(t *testing.T) {
 			continue
 		}
 		seen[p.Ordinal] = true
-		if got := toBundlePlayer(p, nil, 0, nm).Stamina; got != w {
+		if got := toBundlePlayer(p, PlbSlot{}, 0, nm).Stamina; got != w {
 			t.Errorf("ordinal %d (%s, GP %d, MIN %d): Stamina = %d, want %d",
 				p.Ordinal, p.Name, p.RealLifeGP, p.RealLifeMIN, got, w)
 		}

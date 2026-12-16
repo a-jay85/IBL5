@@ -1,6 +1,6 @@
 ---
 description: Jump Shot Basketball binary file format specifications.
-last_verified: 2026-12-14
+last_verified: 2026-12-15
 ---
 
 # Jump Shot Basketball (JSB) Engine File Format Specifications
@@ -460,11 +460,11 @@ Carries each GM's submitted depth-chart settings — most importantly the per-pl
 | Offset | Width | Field | Used by engine? |
 |--------|-------|-------|-----------------|
 | 0 | 2 | `dc_minutes` | **Yes** — lineup/rotation selection |
-| 2 | 2 | `dc_of` | No (dead field) |
-| 4 | 2 | `dc_df` | No (dead field) |
-| 6 | 2 | `dc_oi` | No (dead field) |
-| 8 | 2 | `dc_di` | No (dead field) |
-| 10 | 2 | `dc_bh` | No (dead field) |
+| 2 | 2 | `dc_of` | No |
+| 4 | 2 | `dc_df` | **Yes.** Moves the defender's ratings |
+| 6 | 2 | `dc_oi` | **Yes, when above 0.** Moves the defender's ratings |
+| 8 | 2 | `dc_di` | **Yes.** Moves the defender's ratings |
+| 10 | 2 | `dc_bh` | No |
 
 A team's `dc_minutes` across its playing slots sums to ≈ 240 (5 players × 48 minutes).
 
@@ -480,14 +480,14 @@ The five opaque fields carry the following meanings (sourced from SQL `COMMENT` 
 | `dc_di` | Defensive importance |
 | `dc_bh` | Ball handling |
 
-These values are stored in `ibl_plr` and snapshotted into `ibl_saved_depth_chart_players` at save time. They are imported by `ibl5/classes/JsbParser/JsbImportRepository.php` but — as noted below — are dead fields the Go engine never reads.
+These values are stored in `ibl_plr` and snapshotted into `ibl_saved_depth_chart_players` at save time. They are imported by `ibl5/classes/JsbParser/JsbImportRepository.php`. Most players have all five at 0, but a `.plb` can hold other values, including negative ones such as `-2`.
 
 ### Readers
 
 - **PHP (authoritative):** `classes/JsbParser/PlbFileParser.php`; slot→player resolution in `classes/PlrParser/PlrOrdinalMap.php`.
-- **Go (backup harness):** `engine/internal/backup/plb.go` (`ReadPlb` → ordinal→minutes map, wired into the bundle by `engine/internal/backup/assemble.go`).
+- **Go (backup harness):** `engine/internal/backup/plb.go` (`ReadPlb` → ordinal→`PlbSlot` map with all six fields, wired into the bundle by `engine/internal/backup/assemble.go`).
 
-The `dc_of/df/oi/di/bh` fields are parsed by the PHP importer (for DB storage) but **not** by the Go reader — the engine never reads them.
+Both readers parse the `dc_of/df/oi/di/bh` fields. The sim reads `dc_df`, `dc_oi` and `dc_di` to move the defender's ratings (`engine/internal/sim/defensegameplan.go`), and 0 moves nothing.
 
 ---
 

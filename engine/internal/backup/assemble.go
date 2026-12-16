@@ -532,9 +532,9 @@ type AssembleOptions struct {
 //
 // Still zeroed (correct, not a gap):
 //   - r_foul — no foul rating in the .plr ratings block.
-//   - dc_of/df/oi/di/bh — dead on IBL5 data; the engine deliberately never reads
-//     them (see internal/sim/lineup.go), and the .plb carries them but we do not
-//     wire them since populating dead fields only churns output.
+//   - dc_of/df/oi/di/bh — always 0 on IBL5 data. The .plb carries them, but we
+//     do not wire them. The sim reads df, oi and di for the defender's game plan
+//     (internal/sim/defensegameplan.go), where 0 changes nothing.
 func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundle.Bundle, error) {
 	if len(players) == 0 {
 		return bundle.Bundle{}, fmt.Errorf("backup: assemble: %w", bundle.ErrEmptyRoster)
@@ -888,7 +888,7 @@ func toBundlePlayer(p PlrPlayer, minutes map[int]int, leagueAST48Standin float64
 		DCCanPlayInGame: p.CanPlayInGame,
 		InjuryGames:     p.InjuryGames,
 		// DCMinutes from the .plb (keyed by Ordinal; missing/nil -> 0). DCOf/Df/
-		// Oi/Di/Bh stay 0 — dead fields the engine never reads (see ToBundle doc).
+		// Oi/Di/Bh stay 0, their value on IBL5 data (see ToBundle doc).
 		DCMinutes: minutes[p.Ordinal],
 	}
 }

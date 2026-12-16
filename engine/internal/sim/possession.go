@@ -229,7 +229,6 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// ball handler's OO, DO and PO for the net advantage and feeds Phase 4 of
 		// the matchup quality.
 		phase4, shifted := gs.usageAdjustFor(bh, offense, defense)
-		net := netAdvantage(pt, shifted, def, penalty, false, gs.gameType)
 		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, phase4)
 
 		// defBlkSum is the defending lineup's block sum (parity row pl-0031):
@@ -240,14 +239,6 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// and 3pt attempt.
 		defBlkSum := gs.defBlockSum(defense.players)
 
-		// Make/foul/turnover arms route through the gameState freeze wrappers
-		// (freeze.go): live values in the normal/baseline path, league-mean
-		// substitutes when an arm is frozen for the ADR-0043 attribution.
-		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
-			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
-			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
-			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
-		}, origin)
 		// Home-court advantage (raw delta = +0.2 home / −0.2 away, 0 for ASG),
 		// decompile :97157-97164. The 2pt weight takes none of it (playBuckets).
 		// The foul base (leg B) and offQ (leg C) take the RAW delta inside
@@ -300,6 +291,19 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		if pathObserver != nil {
 			pathObserver(path, false)
 		}
+		// The slot-matched defender's game plan settings move their defense
+		// ratings here, whatever the outcome code. guard feeds the net advantage
+		// only; every later read of the defender uses def.
+		guard := defenseGamePlan(def, gs.rng)
+		net := netAdvantage(pt, shifted, guard, penalty, false, gs.gameType)
+		// Make/foul/turnover arms route through the gameState freeze wrappers
+		// (freeze.go): live values in the normal/baseline path, league-mean
+		// substitutes when an arm is frozen for the ADR-0043 attribution.
+		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
+			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
+			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
+			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
+		}, origin)
 		if fm {
 			// JSB 93458: local_15e == 1 jumps to the foul handler (LAB_004d9d4d)
 			// whatever outcome FUN_004e1ba0 drew, and 93478 clears the shooting
@@ -358,7 +362,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			// flag on a putback.
 			net3 := net
 			if sc && !putback {
-				net3 = netAdvantage(pt, shifted, def, penalty, true, gs.gameType)
+				net3 = netAdvantage(pt, shifted, guard, penalty, true, gs.gameType)
 			}
 			sv := shotValue3pt(net3, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv, origin, periodIdx)

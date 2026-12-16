@@ -126,32 +126,15 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		// (possession.go): the slot-matched defender stands in.
 		def := matched
 
-		net := transitionNet(def)
 		// The usage-dominance shift runs on a fast break too, off the flag table
 		// the last half-court handler pick left (the pl-0032 tap logs its Phase 4
 		// in the matchup quality). Its rating shift has no effect here, because
 		// transitionNet reads no handler rating.
 		phase4, _ := gs.usageAdjustFor(bh, offense, defense)
 		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, phase4)
-		// Make/foul/turnover arms route through the gameState freeze wrappers
-		// (freeze.go) on the transition path too, so a frozen Make/Foul/TVR arm
-		// applies to fast-break FGA — not only the half-court loop.
-		// JSB gives a shot after an offensive rebound the putback make value on a
-		// fast break too (the pl-0032 tap logs d60 × 4/3 there), so trip > 0 asks
-		// for the OriginOffReb form. The shot event keeps the OriginTransition tag.
-		makeOrigin := result.OriginTransition
-		if trip > 0 {
-			makeOrigin = result.OriginOffReb
-		}
-		defBlkSum := gs.defBlockSum(defense.players)
-		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
-			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
-			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
-			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
-		}, makeOrigin)
 		// Play-outcome buckets use the same faithful helpers as the half-court path
 		// (bucketweights.go) — the second of the two outcomeInputs assembly sites. sv2
-		// (above) feeds shotAttempt on the 2pt path ONLY; it does not double as the
+		// (below) feeds shotAttempt on the 2pt path ONLY; it does not double as the
 		// 2pt bucket weight. The raw home-court delta reaches the foul and turnover
 		// weights here as on the half-court path: capture pl-0011 records hca=1 on
 		// every selector call. The rating-path foul stand-in takes no HCA here,
@@ -186,6 +169,25 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		if pathObserver != nil {
 			pathObserver(tpath, true)
 		}
+		// The defender's game plan moves their ratings after the outcome roll, as
+		// on the half-court path (possession.go).
+		net := transitionNet(defenseGamePlan(def, gs.rng))
+		// Make/foul/turnover arms route through the gameState freeze wrappers
+		// (freeze.go) on the transition path too, so a frozen Make/Foul/TVR arm
+		// applies to fast-break FGA — not only the half-court loop.
+		// JSB gives a shot after an offensive rebound the putback make value on a
+		// fast break too (the pl-0032 tap logs d60 × 4/3 there), so trip > 0 asks
+		// for the OriginOffReb form. The shot event keeps the OriginTransition tag.
+		makeOrigin := result.OriginTransition
+		if trip > 0 {
+			makeOrigin = result.OriginOffReb
+		}
+		defBlkSum := gs.defBlockSum(defense.players)
+		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
+			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
+			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
+			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
+		}, makeOrigin)
 		if fm {
 			// A forced foul ignores the outcome pick, as in possession.go.
 			if tpath == outcomeFoul {

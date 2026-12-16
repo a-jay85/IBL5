@@ -13,9 +13,8 @@ import (
 //
 //	dc_minutes(2) | dc_of(2) | dc_df(2) | dc_oi(2) | dc_di(2) | dc_bh(2)
 //
-// Only dc_minutes feeds the engine — the of/df/oi/di/bh fields are dead on IBL5
-// data and the sim deliberately never reads them (see internal/sim/lineup.go),
-// so they are not parsed.
+// Only dc_minutes is parsed. IBL5 keeps of/df/oi/di/bh at 0. The sim reads df,
+// oi and di (internal/sim/defensegameplan.go), and at 0 they change nothing.
 const (
 	plbTeamsPerFile = 32
 	plbSlotsPerTeam = 30

@@ -1,6 +1,6 @@
 ---
 description: Jump Shot Basketball binary file format specifications.
-last_verified: 2026-12-14
+last_verified: 2026-12-15
 ---
 
 # Jump Shot Basketball (JSB) Engine File Format Specifications
@@ -480,14 +480,14 @@ The five opaque fields carry the following meanings (sourced from SQL `COMMENT` 
 | `dc_di` | Defensive importance |
 | `dc_bh` | Ball handling |
 
-These values are stored in `ibl_plr` and snapshotted into `ibl_saved_depth_chart_players` at save time. They are imported by `ibl5/classes/JsbParser/JsbImportRepository.php` but — as noted below — are dead fields the Go engine never reads.
+These values are stored in `ibl_plr` and snapshotted into `ibl_saved_depth_chart_players` at save time. They are imported by `ibl5/classes/JsbParser/JsbImportRepository.php`, and IBL5 keeps them all at 0.
 
 ### Readers
 
 - **PHP (authoritative):** `classes/JsbParser/PlbFileParser.php`; slot→player resolution in `classes/PlrParser/PlrOrdinalMap.php`.
 - **Go (backup harness):** `engine/internal/backup/plb.go` (`ReadPlb` → ordinal→minutes map, wired into the bundle by `engine/internal/backup/assemble.go`).
 
-The `dc_of/df/oi/di/bh` fields are parsed by the PHP importer (for DB storage) but **not** by the Go reader — the engine never reads them.
+The `dc_of/df/oi/di/bh` fields are parsed by the PHP importer (for DB storage) but **not** by the Go reader, so a bundle built from a backup holds 0 for all five. The sim reads `dc_df`, `dc_oi` and `dc_di` to move the defender's ratings (`engine/internal/sim/defensegameplan.go`), and 0 moves nothing.
 
 ---
 

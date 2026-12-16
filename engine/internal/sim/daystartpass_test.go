@@ -3,10 +3,11 @@ package sim
 import (
 	"testing"
 
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
-func TestDayStartScaledPassTruncatesScaledDraw(t *testing.T) {
+func TestDayStartScaledPassKeepsTheFraction(t *testing.T) {
 	r, err := rng.NewReplay([]int{32767})
 	if err != nil {
 		t.Fatalf("NewReplay: %v", err)
@@ -18,9 +19,9 @@ func TestDayStartScaledPassTruncatesScaledDraw(t *testing.T) {
 	if len(draws) != 1 {
 		t.Fatalf("len(draws) = %d, want 1", len(draws))
 	}
-	// 32767/32768*9 = 8.9997: truncation gives 8, rounding would give 9.
-	if draws[0] != 8 {
-		t.Errorf("draws[0] = %d, want 8", draws[0])
+	// JSB multiplies the unrounded draw by the ball-handling setting.
+	if want := 32767.0 / 32768 * 9; draws[0] != want {
+		t.Errorf("draws[0] = %v, want %v", draws[0], want)
 	}
 }
 
@@ -89,7 +90,7 @@ func TestGameStartPassTakesSixtyRawDraws(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewReplay: %v", err)
 	}
-	if err := GameStartPass(r); err != nil {
+	if _, err := GameStartPass(nil, bundle.Game{}, nil, r); err != nil {
 		t.Fatalf("GameStartPass: %v", err)
 	}
 	draws := r.Draws()
@@ -124,7 +125,7 @@ func TestGameStartPassExhaustsOnShortList(t *testing.T) {
 			t.Fatalf("recovered %v (%T), want *rng.ExhaustedError", got, got)
 		}
 	}()
-	_ = GameStartPass(r)
+	_, _ = GameStartPass(nil, bundle.Game{}, nil, r)
 	t.Fatal("GameStartPass returned without exhausting a 59-value list")
 }
 
@@ -140,6 +141,6 @@ func TestTracePinnedDayStartPassDrawCount(t *testing.T) {
 		t.Fatalf("dayStartScaledPass: %v", err)
 	}
 	if len(draws) != 3 || len(r.Draws()) != 3 {
-		t.Errorf("%d truncated draws and %d logged draws, want 3 of each", len(draws), len(r.Draws()))
+		t.Errorf("%d scaled draws and %d logged draws, want 3 of each", len(draws), len(r.Draws()))
 	}
 }

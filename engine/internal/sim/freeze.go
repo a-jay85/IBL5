@@ -538,6 +538,9 @@ type Options struct {
 	// bundle's own Players, so the caller can read the cut back. cmd/jsbreplay
 	// sets it. False cuts a copy private to the run.
 	CutInPlace bool
+	// SettingsDraws holds the game settings pass's draws by PID (GameStartPass),
+	// for a run of one game. A player without an entry plays on his season rates.
+	SettingsDraws map[int]SettingsDraw
 
 	// BaseTimeMid overrides every game's base time (gameBaseTime, tempo.go) for
 	// the J23 mean-pace re-center sweep. nil → no override (a zero Options stays

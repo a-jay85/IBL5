@@ -725,6 +725,17 @@ func (c confidence) restore(st map[int]confidenceLine) {
 	}
 }
 
+// byPID is each player's confidence, which scales his draw in the game settings pass.
+func (c confidence) byPID() map[int]int {
+	out := make(map[int]int)
+	for _, team := range c {
+		for _, p := range team {
+			out[p.pid] = p.row.Confidence
+		}
+	}
+	return out
+}
+
 // apply gives each player the confidence the games before left him with.
 func (c confidence) apply(players []backup.PlrPlayer) {
 	st := c.state()
@@ -779,7 +790,7 @@ func (c confidence) addGame(gr result.GameResult, players []bundle.Player, r *rn
 
 // replayGame plays one game from the recorded values on a one-game copy of the
 // bundle. Running out of values marks the game exhausted; any other panic
-// propagates. It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game,
+// propagates. It runs sim.GameStartPass first, matching the draws at the head of every recorded game,
 // then sim.PostGamePass, sim.HomeGatePass and sim.ConfidencePass last, matching the first 138 draws JSB takes after
 // the final play. After a league date's last game JSB makes trades and then rolls practice
 // injuries, so heal above 0 runs sim.TradePass and pr.run (see tradeHeals).
@@ -800,12 +811,13 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 			err = nil
 		}
 	}()
-	// Every recorded game opens with JSB's start-of-game record pass (60 draws),
-	// so the replay runs it on the same RNG before the game's own draws.
-	if err = sim.GameStartPass(rep); err != nil {
+	// Every recorded game opens with JSB's game settings pass (60 draws, plus one
+	// per rebound focus), so the replay runs it on the same RNG before the game's own draws.
+	settings, err := sim.GameStartPass(b.Players, g, pr.confidence.byPID(), rep)
+	if err != nil {
 		return gameOut{}, err
 	}
-	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep, EnergyRecords: records, CutInPlace: true})
+	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep, EnergyRecords: records, CutInPlace: true, SettingsDraws: settings})
 	if err != nil {
 		return gameOut{}, err
 	}

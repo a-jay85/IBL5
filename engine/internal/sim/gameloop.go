@@ -61,8 +61,11 @@ func tipOffWinner(r *rng.RNG) int {
 // Options either harvests league-mean derived values (opts.Accum) or substitutes a
 // frozen league mean at one or more mechanism arms (opts.Freeze).
 func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (result.GameResult, int, *teamState, *teamState) {
-	visitor := newTeamState(b.Players, g.VisitorTeamID, false)
-	home := newTeamState(b.Players, g.HomeTeamID, true)
+	// The teams play on their game rates. gs.league below keeps the season
+	// records, which an injury cut changes.
+	players := withGameSettings(b.Players, opts.SettingsDraws)
+	visitor := newTeamState(players, g.VisitorTeamID, false)
+	home := newTeamState(players, g.HomeTeamID, true)
 	// Attach each team's Branch-B usage-shrink rates (bucketweights.go). A team absent
 	// from b.Teams (DB-built bundle, or a test bundle with no Teams) leaves them 0 —
 	// Branch-B inert. Reading b.Teams here is the only place the loop touches it.

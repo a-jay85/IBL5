@@ -72,6 +72,16 @@ final class LgeFileWriterTest extends TestCase
         LgeFileWriter::markPreCamp($bytes);
     }
 
+    public function testMarkPreCampReadsEndSeasonStateFromPrimaryPhaseByte(): void
+    {
+        $bytes = self::predraftBuffer();
+        $bytes[12002] = '1';
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageIsOrContains('JSB has not ended the season in this save.');
+        LgeFileWriter::markPreCamp($bytes);
+    }
+
     public function testMarkPreCampRejectsUnexpectedMirrorPhase(): void
     {
         $bytes = self::predraftBuffer();

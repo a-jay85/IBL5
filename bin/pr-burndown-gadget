@@ -515,6 +515,7 @@ REASON_PREFIXES = (
     ("post-plan has not armed it yet:", BOT, None),
     ("post-plan held: /pr-review degraded", BOT, "The second review did not finish. It has to run again"),
     ("post-plan held: thread rescue ", BOT, None),
+    ("post-plan held: review verdict ", BOT, "The bot review has not passed yet"),
     ("post-plan held it and listed no reason", YOU, "The bot held the merge and gave no reason"),
     ("post-plan verdict unreadable", BOT, None),
     ("could not read ", BOT, None),
@@ -543,6 +544,8 @@ AGGREGATE_CHECK = "All checks settled"  # red whenever any other required check 
 HELD_PREFIX = "post-plan held: "
 SLIM_REASON_PREFIX = HELD_PREFIX + "slim review"
 SLIM_HELD_TEXT = "The post-plan review found a problem that holds the merge"
+# tools/postplan-harness/runner.py writes this when only the sticky's slim hold line is left to read.
+SLIM_LINE_REASON = HELD_PREFIX + "slim hold line on the last sticky"
 
 
 def parse_held(text: str) -> Dict[int, Held]:
@@ -896,8 +899,8 @@ def place_reason(reason: str) -> tuple:
     the owner, so a new kind of hold is never blamed on the bot."""
     if reason in PLAIN_REASONS:
         return PLAIN_REASONS[reason]
-    if reason == SLIM_HELD_TEXT:
-        return BOT, reason
+    if reason in (SLIM_HELD_TEXT, SLIM_LINE_REASON):
+        return BOT, SLIM_HELD_TEXT
     if reason.startswith(SLIM_REASON_PREFIX):
         return BOT, "The bot review" + reason[len(SLIM_REASON_PREFIX):]
     if reason.startswith(DEPENDS_PREFIX):

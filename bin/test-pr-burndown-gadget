@@ -664,6 +664,9 @@ case_hold_tags_reach_a_list() {
         "317|post-plan held: 1 important /pr-review finding(s) not on a diff line, /pr-review degraded|Waiting on the bot</h4><ul><li>The second review found a problem to fix. It also did not finish, so it has to run again</li></ul>"
         "318|open review thread (unknown open threads (thread check failed))|Waiting on the bot</h4><ul><li>Could not check for open review comments</li></ul>"
         "319|red checks: needs-a-human label (failure), Lint (failure)|Waiting on the bot</h4><ul><li>Failing checks: Lint</li></ul>"
+        "324|slim:held; post-plan held: slim hold line on the last sticky|Waiting on you</h4><ul><li>Just your OK to merge.</li></ul><h4>Waiting on the bot</h4><ul><li>The post-plan review found a problem that holds the merge</li></ul>"
+        "325|post-plan held: review verdict NOT READY (last sticky) does not allow arming|Waiting on the bot</h4><ul><li>The bot review has not passed yet</li></ul>"
+        "326|post-plan held: the plan-guard check failed (OSError). A human must check the plan file|Waiting on you</h4><ul><li>The plan-guard check failed (OSError). A human must check the plan file</li></ul>"
         "320|post-plan held: plan sets auto_merge: false|Waiting on you</h4><ul><li>Plan sets auto_merge: false</li></ul>"
     )
     mkdir -p "$dir"

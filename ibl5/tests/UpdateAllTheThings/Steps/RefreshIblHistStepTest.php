@@ -182,6 +182,30 @@ class RefreshIblHistStepTest extends TestCase
     }
 
     /**
+     * Pins the preseason/camp demotion key ahead of the HEAT key. Mutation: change its ASC to DESC and the key is not found.
+     */
+    public function testPreseasonDemotionKeyPrecedesHeatKeyInRefreshQuery(): void
+    {
+        $mockDb = new MockDatabase();
+        (new RefreshIblHistStep($mockDb))->execute();
+
+        $queries = implode("\n", $mockDb->getExecutedQueries());
+
+        $key = "(s.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR s.snapshot_phase LIKE 'preseason-%') ASC";
+        $heatKey = "(s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC";
+        $keyPos = strpos($queries, $key);
+        $heatKeyPos = strpos($queries, $heatKey);
+
+        $this->assertNotFalse($keyPos, 'Preseason demotion key must be in the refresh query');
+        $this->assertNotFalse($heatKeyPos, 'HEAT demotion key must be in the refresh query');
+        $this->assertLessThan(
+            $heatKeyPos,
+            $keyPos,
+            'Preseason demotion key must come before the HEAT key in the ORDER BY',
+        );
+    }
+
+    /**
      * The refresh deletes every ibl_hist row before the INSERT, so one pipeline run
      * replaces every wrong row without a backfill. Mutation: drop the DELETE and
      * the order assertion fails.

@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-12
+last_verified: 2026-12-15
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -249,3 +249,13 @@ That dropped real approvals. An update-branch merge moved the head before the ap
 Now the approving run finds its PR through the old head when `hs_resolve_pr` comes back empty. `hs_resolve_moved_pr` reads `commits/<sha>/pulls`, which still lists an open PR whose branch holds the commit, and returns the one open master PR whose head is now another SHA. Only a run whose trigger is a `labeled` event for `human-approved` uses it. Every other run on a moved head still holds. The approving run then records the fingerprint of the three-dot diff at its label-time head. It posts no status for the old head and never drops. The new head keeps the label only when its own fingerprint equals that record. `hs_stale_head_verdict` in `bin/lib/human-signoff-classifier.sh` makes the call: it returns `record` only for the approving run with a valid fingerprint, and `superseded` for every other verdict on a moved head. The eval step keeps `verdict=superseded` and sets a separate `stale_record` output, which opens the write job.
 
 The record only says what the owner approved. Any other diff still drops, as the 2026-10-19 Update requires. `hs_record_write_ok` still refuses the record after a newer label, a revoke, or a removed label. `bin/test-human-signoff-classifier` replays the PR #4689 sequence in a real git repo, runs the eval step's PR lookup from the workflow text against a canned PR #4689 body, and pins the workflow wiring with mutants.
+
+## Update 2026-12-15: a composer bump may also edit PHP tests and add a required dev library
+
+Dependabot PR [#4689](https://github.com/a-jay85/IBL5/pull/4689) bumped PHPUnit and eight other packages, and it held for the owner for two reasons. Its diff also edited four PHP test files. Its lock also added `sebastian/version-requirement`, a library that the new PHPUnit requires. `ui_composer_exempt` now accepts both shapes.
+
+- A changed path may be a PHP file under `ibl5/tests/`. The classifier still holds a path with a `.` or `..` segment, any path under `ibl5/tests/e2e/`, and any path that `UI_PATH_RE` matches. No web entry loads `TestAliasesBootstrap` or `TestApplicationFactory`, the two app classes that reference the test tree.
+- The head lock may add a package to `packages-dev`. The added package must be a library with a stable version. Its source must come from `github.com` and its dist from `api.github.com`. A package that the same PR bumps must name it in `require`.
+- A removed package, a package added to `packages`, a package moved between sections, and an added `composer-*` package all still hold. A lock that only adds a package also holds, because at least one existing package must pass the bump check.
+
+The workflow still runs the base-ref classifier and reads the PR head as data. `bin/test-human-signoff-classifier` has a case for each hold above, and it replays PR #4689 from trimmed lock fixtures.

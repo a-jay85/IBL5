@@ -331,7 +331,7 @@ jobs:
           set -euo pipefail
           OUT=$(php ibl5/bin/migrate --status)
           echo "$OUT"
-          echo "$OUT" | grep -q "Nothing to migrate." || { echo "::error::pending migrations remain after rehearsal"; exit 1; }
+          grep -q "Nothing to migrate." <<< "$OUT" || { echo "::error::pending migrations remain after rehearsal"; exit 1; }
 
       - name: Fake revert (apply a paired migration, delete its files, migrate again)
         run: |

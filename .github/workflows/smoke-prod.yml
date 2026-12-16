@@ -171,7 +171,7 @@ jobs:
           echo "commit_msg=$COMMIT_MSG" >> "$GITHUB_OUTPUT"
 
           # Loop-guard: never revert a revert (would ping-pong production).
-          if echo "$COMMIT_MSG" | grep -q "^Revert "; then
+          if grep -q "^Revert " <<< "$COMMIT_MSG"; then
             echo "should_revert=false" >> "$GITHUB_OUTPUT"
             echo "skip_reason=already-revert" >> "$GITHUB_OUTPUT"
             echo "HEAD is already a revert commit — skipping to prevent loop"

@@ -12,6 +12,8 @@ ibl5/tests/WideUnit/Scripts/SimRecapContextGuardTest.php
 ibl5/tests/WideUnit/Scripts/SimSummariesGuardTest.php
 # every echo in faprep.php is wrapped in HtmlSanitizer; template tail is sliced from source because render() has no seam
 ibl5/tests/WideUnit/Scripts/FaprepGuardTest.php
+# fa-demands.php template tail is sliced at the first PHP-close line and rendered with stub vars, because the page requires mainfile.php and exits on non-admin, so it cannot be included; the test asserts player-name and error escaping, the write-phase gate on the confirm form, and the CSRF field inside it
+ibl5/tests/WideUnit/Scripts/FaDemandsPageGuardTest.php
 # CLI guard is the first statement, no SQL composed, no hardcoded snowflake, write before post, only --sim is int-cast, scripts/.htaccess denies only storeSimRecap.php
 ibl5/tests/WideUnit/Scripts/StoreSimRecapGuardTest.php
 # CLI guard, no SQL, scripts/.htaccess denial in Apache 2.4 syntax; top-level require/exit leaves no seam

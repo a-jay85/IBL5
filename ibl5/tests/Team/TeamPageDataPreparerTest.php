@@ -7,6 +7,7 @@ namespace Tests\Team;
 use League\League;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Standings\Contracts\StandingsRepositoryInterface;
 use Team\Contracts\TeamQueryRepositoryInterface;
 use Team\Contracts\TeamRepositoryInterface;
 use Team\Team;
@@ -45,6 +46,7 @@ class TeamPageDataPreparerTest extends TestCase
         ?TeamQueryRepositoryInterface $queryRepo = null,
         ?League $league = null,
         ?\Team\TeamAccomplishmentsCache $accomplishmentsCache = null,
+        ?StandingsRepositoryInterface $standingsRepo = null,
     ): TeamPageDataPreparer {
         return new TeamPageDataPreparer(
             new MockDatabase(),
@@ -52,6 +54,7 @@ class TeamPageDataPreparerTest extends TestCase
             $queryRepo ?? self::createStub(TeamQueryRepositoryInterface::class),
             $league ?? self::createStub(League::class),
             $accomplishmentsCache,
+            standingsRepository: $standingsRepo ?? self::createStub(StandingsRepositoryInterface::class),
         );
     }
 
@@ -80,10 +83,15 @@ class TeamPageDataPreparerTest extends TestCase
         ], $overrides);
     }
 
-    /** @return array<string, mixed> one standings row; the preparer reads only team_name */
+    /** @return array<string, mixed> the StandingsRow keys the preparer and tiebreaker read */
     private static function standingRow(string $teamName, int $teamid): array
     {
-        return array_merge(self::powerRow(['teamid' => $teamid, 'team_name' => $teamName]), ['div_gb' => 0.0]);
+        return [
+            'teamid' => $teamid, 'team_name' => $teamName,
+            'gamesBack' => '0.0', 'pct' => '0.600', 'wins' => 30,
+            'clinched_conference' => 0, 'clinched_division' => 0,
+            'clinched_playoffs' => 0, 'clinched_league' => 0,
+        ];
     }
 
     /** @return array<string, mixed> one FranchiseSeasonRow; ending year is always start + 1 */
@@ -124,21 +132,30 @@ class TeamPageDataPreparerTest extends TestCase
     /**
      * @param list<array<string, mixed>> $franchiseSeasons
      * @param array<string, mixed> $powerOverrides
-     * @param list<array<string, mixed>> $divisionStandings
-     * @param list<array<string, mixed>> $conferenceStandings
      */
     private function currentSeasonRepo(
         array $franchiseSeasons = [],
         array $powerOverrides = [],
-        array $divisionStandings = [],
-        array $conferenceStandings = [],
     ): TeamRepositoryInterface {
         $repo = self::createStub(TeamRepositoryInterface::class);
         $repo->method('getTeamPowerData')->willReturn(self::powerRow($powerOverrides));
-        $repo->method('getDivisionStandings')->willReturn($divisionStandings);
-        $repo->method('getConferenceStandings')->willReturn($conferenceStandings);
         $repo->method('getFranchiseSeasons')->willReturn($franchiseSeasons);
         return $repo;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $divisionStandings rows for powerRow()'s division
+     * @param list<array<string, mixed>> $conferenceStandings rows for powerRow()'s conference
+     */
+    private function standingsRepo(array $divisionStandings, array $conferenceStandings): StandingsRepositoryInterface
+    {
+        $standingsRepo = self::createStub(StandingsRepositoryInterface::class);
+        $standingsRepo->method('getStandingsByRegion')->willReturnMap([
+            ['Atlantic', $divisionStandings],
+            ['Eastern', $conferenceStandings],
+        ]);
+        $standingsRepo->method('getSeriesRecords')->willReturn([]);
+        return $standingsRepo;
     }
 
     /** @param list<array<string, mixed>> $rows */
@@ -382,9 +399,9 @@ class TeamPageDataPreparerTest extends TestCase
     public function testPrepareCurrentSeasonDataDefaultsPositionsToOneWhenTeamAbsentFromStandings(): void
     {
         $standings = [self::standingRow('Nets', 2), self::standingRow('Celtics', 3)];
-        $repo = $this->currentSeasonRepo([], [], $standings, $standings);
+        $preparer = $this->buildPreparer($this->currentSeasonRepo(), standingsRepo: $this->standingsRepo($standings, $standings));
 
-        $result = $this->buildPreparer($repo)->prepareCurrentSeasonData(self::bullsTeam());
+        $result = $preparer->prepareCurrentSeasonData(self::bullsTeam());
 
         $this->assertNotNull($result);
         $this->assertSame(1, $result['divisionPosition']);
@@ -416,9 +433,9 @@ class TeamPageDataPreparerTest extends TestCase
     public function testPrepareCurrentSeasonDataMapsTeamAndPowerFieldsThrough(): void
     {
         $standings = [self::standingRow('Bulls', 1)];
-        $repo = $this->currentSeasonRepo([], [], $standings, $standings);
+        $preparer = $this->buildPreparer($this->currentSeasonRepo(), standingsRepo: $this->standingsRepo($standings, $standings));
 
-        $result = $this->buildPreparer($repo)->prepareCurrentSeasonData(self::bullsTeam());
+        $result = $preparer->prepareCurrentSeasonData(self::bullsTeam());
 
         $this->assertSame(
             [
@@ -446,11 +463,107 @@ class TeamPageDataPreparerTest extends TestCase
     {
         $repo = self::createMock(TeamRepositoryInterface::class);
         $repo->method('getTeamPowerData')->willReturn(self::powerRow());
-        $repo->expects($this->once())->method('getDivisionStandings')->with('Atlantic')->willReturn([]);
-        $repo->expects($this->once())->method('getConferenceStandings')->with('Eastern')->willReturn([]);
+        $repo->expects($this->never())->method('getDivisionStandings');
+        $repo->expects($this->never())->method('getConferenceStandings');
         $repo->expects($this->once())->method('getFranchiseSeasons')->with(1)->willReturn([]);
 
-        $result = $this->buildPreparer($repo)->prepareCurrentSeasonData(self::bullsTeam());
+        $regions = [];
+        $standingsRepo = $this->createMock(StandingsRepositoryInterface::class);
+        $standingsRepo->expects($this->exactly(2))
+            ->method('getStandingsByRegion')
+            ->willReturnCallback(static function (string $region) use (&$regions): array {
+                $regions[] = $region;
+                return [];
+            });
+
+        $result = $this->buildPreparer($repo, standingsRepo: $standingsRepo)->prepareCurrentSeasonData(self::bullsTeam());
+
+        $this->assertNotNull($result);
+        $this->assertSame(['Atlantic', 'Eastern'], $regions);
+    }
+
+    public function testCurrentSeasonPositionUsesHeadToHeadOrderForTiedTeams(): void
+    {
+        $team = Team::initialize(new MockDatabase(), array_merge(self::bullsRow(), ['teamid' => 5]));
+        $rows = [self::standingRow('Celtics', 3), self::standingRow('Bulls', 5)];
+        $standingsRepo = self::createStub(StandingsRepositoryInterface::class);
+        $standingsRepo->method('getStandingsByRegion')->willReturn($rows);
+        $standingsRepo->method('getSeriesRecords')->willReturn([
+            ['self' => 5, 'opponent' => 3, 'wins' => 2, 'losses' => 1],
+            ['self' => 3, 'opponent' => 5, 'wins' => 1, 'losses' => 2],
+        ]);
+        $preparer = $this->buildPreparer($this->currentSeasonRepo([], ['teamid' => 5]), standingsRepo: $standingsRepo);
+
+        $result = $preparer->prepareCurrentSeasonData($team);
+
+        $this->assertNotNull($result);
+        $this->assertSame(1, $result['divisionPosition']);
+        $this->assertSame(1, $result['conferencePosition']);
+    }
+
+    public function testCurrentSeasonPositionFallsBackToTeamRepositoryForUnknownRegion(): void
+    {
+        $repo = self::createStub(TeamRepositoryInterface::class);
+        $repo->method('getTeamPowerData')->willReturn(self::powerRow(['division' => 'Group A', 'conference' => 'Olympic']));
+        $repo->method('getDivisionStandings')->willReturn([
+            self::standingRow('Nets', 2),
+            self::standingRow('Celtics', 3),
+            self::standingRow('Bulls', 1),
+        ]);
+        $repo->method('getFranchiseSeasons')->willReturn([]);
+
+        $standingsRepo = $this->createMock(StandingsRepositoryInterface::class);
+        $standingsRepo->expects($this->never())->method('getStandingsByRegion');
+        $standingsRepo->expects($this->never())->method('getSeriesRecords');
+
+        $result = $this->buildPreparer($repo, standingsRepo: $standingsRepo)->prepareCurrentSeasonData(self::bullsTeam());
+
+        $this->assertNotNull($result);
+        $this->assertSame(3, $result['divisionPosition']);
+    }
+
+    public function testCurrentSeasonPositionDefaultsToOneWhenTeamMissingFromUnknownRegion(): void
+    {
+        $repo = self::createStub(TeamRepositoryInterface::class);
+        $repo->method('getTeamPowerData')->willReturn(self::powerRow(['division' => 'Group A', 'conference' => 'Olympic']));
+        $repo->method('getDivisionStandings')->willReturn([
+            self::standingRow('Nets', 2),
+            self::standingRow('Celtics', 3),
+        ]);
+        $repo->method('getConferenceStandings')->willReturn([
+            self::standingRow('Knicks', 4),
+        ]);
+        $repo->method('getFranchiseSeasons')->willReturn([]);
+
+        $result = $this->buildPreparer($repo, standingsRepo: self::createStub(StandingsRepositoryInterface::class))
+            ->prepareCurrentSeasonData(self::bullsTeam());
+
+        $this->assertNotNull($result);
+        $this->assertSame(1, $result['divisionPosition']);
+        $this->assertSame(1, $result['conferencePosition']);
+    }
+
+    public function testCurrentSeasonPositionDefaultsToOneWhenTeamMissingFromRegion(): void
+    {
+        $rows = [self::standingRow('Nets', 2), self::standingRow('Celtics', 3)];
+        $standingsRepo = self::createStub(StandingsRepositoryInterface::class);
+        $standingsRepo->method('getStandingsByRegion')->willReturn($rows);
+        $preparer = $this->buildPreparer($this->currentSeasonRepo(), standingsRepo: $standingsRepo);
+
+        $result = $preparer->prepareCurrentSeasonData(self::bullsTeam());
+
+        $this->assertNotNull($result);
+        $this->assertSame(1, $result['divisionPosition']);
+        $this->assertSame(1, $result['conferencePosition']);
+    }
+
+    public function testSeriesRecordsLoadedOncePerPreparer(): void
+    {
+        $standingsRepo = $this->createMock(StandingsRepositoryInterface::class);
+        $standingsRepo->expects($this->once())->method('getSeriesRecords')->willReturn([]);
+
+        $result = $this->buildPreparer($this->currentSeasonRepo(), standingsRepo: $standingsRepo)
+            ->prepareCurrentSeasonData(self::bullsTeam());
 
         $this->assertNotNull($result);
     }

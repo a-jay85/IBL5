@@ -94,6 +94,13 @@ test.describe('Admin entry-point scripts: non-admin gets 403', () => {
     const response = await page.goto('faprep.php');
     expect(response?.status()).toBe(403);
   });
+
+  test('fa-demands.php returns 403 on GET and POST', async ({ page }) => {
+    const response = await page.goto('fa-demands.php');
+    expect(response?.status()).toBe(403);
+    const post = await page.request.post('fa-demands.php', { form: { confirm: '1' } });
+    expect(post.status()).toBe(403);
+  });
 });
 
 // ---------------------------------------------------------------------------

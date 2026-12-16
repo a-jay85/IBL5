@@ -1,6 +1,6 @@
 ---
-description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, data retention and account deletion, the admin-only faprep.php report, and running the app without the Claude Code harness.
-last_verified: 2026-12-02
+description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
+last_verified: 2026-12-09
 ---
 
 # IBL5 Operations Runbook
@@ -611,3 +611,7 @@ The public module at `modules.php?name=FreeAgencyPreview` (optional `&year=`) co
 ### Changing it
 
 When you add, drop, or rename a column, update the SELECT and the template together and escape every new cell. FaprepGuardTest pins the escaped-call count at 13, so update that expected count in the same PR. Run the guard test and the three specs above before shipping.
+
+### FA demands generator (fa-demands.php)
+
+Open `/ibl5/fa-demands.php` as an admin. The page previews the dem1 to dem6 demands for every active player. A confirm button appears only in the Draft or Free Agency phase. Confirming replaces every `ibl_demands` row in one transaction. `import-demands.php` remains for loading a hand-edited CSV.

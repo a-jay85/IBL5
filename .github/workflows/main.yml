@@ -147,6 +147,7 @@ jobs:
       - name: Check for IBLbot changes
         id: iblbot-changes
         run: |
+          # shellcheck disable=SC2337  # condition-only: an early grep exit reads as no match
           if git diff -z --name-only ${{ github.event.before }}..${{ github.sha }} | tr '\0' '\n' | grep -qE '^(ibl5/IBLbot/|\.github/workflows/main\.yml)'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else

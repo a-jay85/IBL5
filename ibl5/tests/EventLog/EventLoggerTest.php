@@ -10,6 +10,7 @@ use Monolog\Handler\TestHandler;
 use Monolog\Level;
 use Monolog\Logger;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\DoesNotPerformAssertions;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/litespeed-finish-stub.php';
@@ -61,6 +62,7 @@ final class EventLoggerTest extends TestCase
         EventLogger::flush($repo);
     }
 
+    #[DoesNotPerformAssertions]
     public function testFlushWithUnavailableConnectionIsSilent(): void
     {
         EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
@@ -74,7 +76,6 @@ final class EventLoggerTest extends TestCase
 
         // Must not throw.
         EventLogger::flush($repo);
-        $this->expectNotToPerformAssertions();
     }
 
     public function testFlushSwallowsRepositoryException(): void

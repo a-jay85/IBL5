@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\SimRecap;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\DoesNotPerformAssertions;
 use PHPUnit\Framework\TestCase;
 use SimRecap\ParkPolicy;
 
@@ -87,9 +88,9 @@ final class ParkPolicyTest extends TestCase
     }
 
     #[DataProvider('knownCauseProvider')]
+    #[DoesNotPerformAssertions]
     public function testAssertCauseAcceptsKnownCause(string $cause): void
     {
-        $this->expectNotToPerformAssertions();
 
         ParkPolicy::assertCause($cause);
     }
@@ -130,9 +131,9 @@ final class ParkPolicyTest extends TestCase
     }
 
     #[DataProvider('knownHostProvider')]
+    #[DoesNotPerformAssertions]
     public function testAssertHostAcceptsKnownHost(string $host): void
     {
-        $this->expectNotToPerformAssertions();
 
         ParkPolicy::assertHost($host);
     }
@@ -170,9 +171,9 @@ final class ParkPolicyTest extends TestCase
     }
 
     #[DataProvider('knownNotifyStateProvider')]
+    #[DoesNotPerformAssertions]
     public function testAssertNotifyStateAcceptsKnownState(string $state): void
     {
-        $this->expectNotToPerformAssertions();
 
         ParkPolicy::assertNotifyState($state);
     }

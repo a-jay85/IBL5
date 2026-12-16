@@ -142,20 +142,22 @@ final class EndOfSeasonImportStep implements PipelineStepInterface
             return (string) ob_get_clean();
         }
 
-        ob_start();
-        ?>
+        $csrfInput = \Security\CsrfGuard::generateToken('lcp_update_all');
+
+        return <<<HTML
 <div class="ibl-card sco-parse-result">
     <div class="ibl-card__header">
         <h2 class="ibl-card__title">IBL Finals MVP</h2>
     </div>
     <div class="ibl-card__body">
         <form method="POST" action="/ibl5/modules.php?name=LeagueControlPanel">
+            {$csrfInput}
             <input type="text" name="finals_mvp_name" maxlength="32" placeholder="Finals MVP name" class="ibl-input ibl-input--sm">
             <button type="submit" name="action" value="set_finals_mvp" class="ibl-btn ibl-btn--primary">Set Finals MVP</button>
         </form>
     </div>
 </div>
-        <?php
-        return (string) ob_get_clean();
+
+HTML;
     }
 }

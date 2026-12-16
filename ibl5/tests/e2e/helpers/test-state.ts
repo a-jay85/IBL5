@@ -100,6 +100,48 @@ export async function setAward(
   }
 }
 
+export interface AwardRow {
+  table_id: number;
+  award: string;
+  name: string;
+}
+
+export interface SeasonAwards {
+  awards: AwardRow[];
+  gm_awards: AwardRow[];
+}
+
+export async function getAwards(
+  request: APIRequestContext,
+  year: number,
+): Promise<SeasonAwards> {
+  const response = await request.get(
+    `test-state.php?action=get-awards&year=${year}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php get-awards failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return (await response.json()) as SeasonAwards;
+}
+
+export async function deleteAwardsAfter(
+  request: APIRequestContext,
+  year: number,
+  awardId: number,
+  gmId: number,
+): Promise<void> {
+  const response = await request.delete(
+    `test-state.php?action=delete-awards-after&year=${year}&award_id=${awardId}&gm_id=${gmId}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php delete-awards-after failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+}
+
 export async function setPlayerName(
   request: APIRequestContext,
   pid: number,

@@ -1,10 +1,13 @@
 import { test, expect } from '../fixtures/auth';
+import type { Locator, Page } from '@playwright/test';
 import {
   setState,
   setEoyVotes,
   setLeadersHtm,
   setChampion,
   setAward,
+  getAwards,
+  deleteAwardsAfter,
 } from '../helpers/test-state';
 import { runUpdater } from '../helpers/updater';
 
@@ -39,8 +42,43 @@ test.describe.configure({ mode: 'serial', timeout: 120_000 });
 
 const SEASON_YEAR = 2026;
 
+/**
+ * Click a card's button and wait for the redirect back to the League Control
+ * Panel. Fails if the panel rejected the form (missing or stale CSRF token).
+ */
+async function clickAndLand(page: Page, button: Locator): Promise<void> {
+  await Promise.all([
+    page.waitForURL(/name=LeagueControlPanel&(success|error)=/, {
+      timeout: 60_000,
+    }),
+    button.click(),
+  ]);
+  await expect(
+    page.getByRole('heading', { name: 'League Control Panel' }),
+  ).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(
+    'Invalid or expired form submission',
+  );
+}
+
 test.describe('Updater awards — GenerateSeasonAwardsStep', () => {
+  // Highest row ids from the snapshot taken before the button click. Null until
+  // a test takes a snapshot. The button writes real player names, so cleanup
+  // deletes by row id and leaves rows that existed before the test alone.
+  let snapshotAwardId: number | null = null;
+  let snapshotGmId: number | null = null;
+
   test.afterEach(async ({ request }) => {
+    if (snapshotAwardId !== null && snapshotGmId !== null) {
+      await deleteAwardsAfter(
+        request,
+        SEASON_YEAR,
+        snapshotAwardId,
+        snapshotGmId,
+      );
+    }
+    snapshotAwardId = null;
+    snapshotGmId = null;
     await setEoyVotes(request, 0);
     await setLeadersHtm(request, false);
     await setAward(request, SEASON_YEAR, 'Most Valuable Player (1st)', false);
@@ -105,6 +143,60 @@ test.describe('Updater awards — GenerateSeasonAwardsStep', () => {
     await expect(
       card.getByRole('button', { name: 'Generate Season Awards' }),
     ).toBeVisible();
+  });
+
+  test('Generate Season Awards button: awards are recorded', async ({
+    page,
+    request,
+  }) => {
+    await setState(request, { 'Current Season Phase': 'Playoffs' });
+    await setEoyVotes(request, 21);
+    await setLeadersHtm(request, true);
+
+    const before = await getAwards(request, SEASON_YEAR);
+    // The delete is also scoped by year, so 0 is right for a year with no rows.
+    snapshotAwardId = Math.max(0, ...before.awards.map((r) => r.table_id));
+    snapshotGmId = Math.max(0, ...before.gm_awards.map((r) => r.table_id));
+    const oldAwardIds = new Set(before.awards.map((r) => r.table_id));
+    const oldGmIds = new Set(before.gm_awards.map((r) => r.table_id));
+
+    await runUpdater(page);
+
+    const card = page.locator('.ibl-card', { hasText: 'Season Awards' });
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await clickAndLand(
+      page,
+      card.getByRole('button', { name: 'Generate Season Awards' }),
+    );
+
+    const alert = page.locator('.ibl-alert--success');
+    await expect(alert).toHaveText(
+      /Season awards generated: (\d+) inserted, 0 already existed\. Total: (\d+)\./,
+    );
+    const match = /Season awards generated: (\d+) inserted/.exec(
+      (await alert.textContent()) ?? '',
+    );
+    const inserted = Number(match?.[1]);
+
+    const after = await getAwards(request, SEASON_YEAR);
+    const newAwards = after.awards.filter((r) => !oldAwardIds.has(r.table_id));
+    const newGmAwards = after.gm_awards.filter(
+      (r) => !oldGmIds.has(r.table_id),
+    );
+
+    expect(newAwards.length + newGmAwards.length).toBe(inserted);
+    expect(inserted).toBeGreaterThan(0);
+    expect(newAwards.map((r) => r.award)).toContain(
+      'Most Valuable Player (1st)',
+    );
+    expect(newGmAwards.map((r) => r.award)).toContain('GM of the Year');
+    // The test Leaders.htm is a comment with no tables, so every new
+    // ibl_awards row comes from the seeded votes.
+    for (const row of newAwards) {
+      expect(row.award).toMatch(
+        /^(Most Valuable Player|6th Man Award|Rookie of the Year) \(|^All-League |^All-Rookie /,
+      );
+    }
   });
 
   test('awards already generated: shows success message, no card', async ({
@@ -180,5 +272,36 @@ test.describe('Updater awards — EndOfSeasonImportStep', () => {
     await expect(
       card.getByRole('button', { name: 'Set Finals MVP' }),
     ).not.toBeVisible();
+  });
+
+  test('Set Finals MVP button: award is recorded', async ({
+    page,
+    request,
+  }) => {
+    await setState(request, { 'Current Season Phase': 'Playoffs' });
+    await setChampion(request, SEASON_YEAR, true);
+    const before = await getAwards(request, SEASON_YEAR);
+    expect(
+      before.awards.filter((r) => r.award === 'IBL Finals MVP'),
+    ).toHaveLength(0);
+
+    await runUpdater(page);
+
+    const card = page.locator('.ibl-card', { hasText: 'IBL Finals MVP' });
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    // The afterEach above deletes this row by the '__e2e_test' name.
+    await card.locator('input[name="finals_mvp_name"]').fill('__e2e_test');
+    await clickAndLand(
+      page,
+      card.getByRole('button', { name: 'Set Finals MVP' }),
+    );
+
+    await expect(page.locator('.ibl-alert--success')).toContainText(
+      `IBL Finals MVP set to __e2e_test for ${SEASON_YEAR}.`,
+    );
+    const after = await getAwards(request, SEASON_YEAR);
+    const rows = after.awards.filter((r) => r.award === 'IBL Finals MVP');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.name).toBe('__e2e_test');
   });
 });

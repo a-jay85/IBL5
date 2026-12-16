@@ -523,3 +523,122 @@ def test_seat_digest_rows_linkify_backlog_refs():
     rec["digest"] = {"rows": ["**What changed:** fixes backlog#45", "**Why:** y",
                               "**Watch:** z"], "degraded": ""}
     assert "/IBL5-backlog/issues/45>)" in _rows(rec)[0]
+
+
+# -- sticky review key and settle re-dispatch (backlog#2476) -----------------------
+
+T_ = "1" * 40
+F_ = "c" * 40
+KEY_LINE = f"<!-- sticky-fp: v1 tree={T_} fp={F_} -->"
+
+
+def _keyed_sticky(banner="· auto-merge armed", extra=()):
+    from harness import fidelity
+    lines = [f"**READY** — 2026-12-15 {banner}", *extra, "",
+             "<details><summary>Audit trail</summary>", "",
+             f"**Reviewed tree:** {T_}", HOLD_LINE, "", "</details>",
+             KEY_LINE, "", "READY", fidelity.STICKY_MARKER]
+    return "\n".join(lines) + "\n"
+
+
+def _rewriter_cases():
+    from harness import fidelity
+    held = [fidelity.ARM_HELD_MARKER, "Auto-merge held: 1 important /pr-review finding(s) not on a diff line"]
+    return {
+        "slim_held": (_keyed_sticky(), lambda gh, log: runner._mark_sticky_slim_held(gh, 7, log, 3, False)),
+        "held": (_keyed_sticky(), lambda gh, log: runner._mark_sticky_held(gh, 7, log, "some reason")),
+        "unarmed": (_keyed_sticky(), lambda gh, log: runner._mark_sticky_unarmed(gh, 7, log, "waiting")),
+        "armed": (_keyed_sticky("· auto-merge pending"), lambda gh, log: runner._mark_sticky_armed(gh, 7, log)),
+        "append_hold": (_keyed_sticky("· auto-merge held", held),
+                        lambda gh, log: runner._append_sticky_hold(gh, 7, log, "another")),
+        "cleared": (_keyed_sticky("· auto-merge held", held),
+                    lambda gh, log: runner._rewrite_cleared_sticky(gh, 7, log)),
+        "red_ci": (_keyed_sticky(), lambda gh, log: runner._red_ci_mark_sticky(gh, log, 7, "red ci block")),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(_rewriter_cases()))
+def test_sticky_rewriters_keep_review_key(case):
+    body, call = _rewriter_cases()[case]
+    if case == "red_ci":
+        body = body.replace("<details><summary>Audit trail</summary>", runner.RED_CI_STICKY_ANCHOR)
+    written = []
+    gh = types.SimpleNamespace(pr_arm_sticky_body=lambda pr: body, pr_sticky_body=lambda pr: body,
+                               pr_sticky_verdict=lambda pr, b: written.append(b))
+    call(gh, lambda m: None)
+    assert written, f"{case} wrote nothing"
+    assert written[-1].splitlines().count(KEY_LINE) == 1, written[-1]
+
+
+def _inputs_gh(tree=T_, fp=F_, raises=False):
+    def reader(pr, head=None):
+        if raises:
+            raise OSError("gh down")
+        return {"current_tree": tree, "current_fp": fp, "comments": []}
+    return types.SimpleNamespace(pr_review_done_inputs=reader)
+
+
+def test_sticky_review_key_needs_matching_tree():
+    logs = []
+    assert runner._sticky_review_key(_inputs_gh(), 7, T_, logs.append) == (T_, F_)
+    assert runner._sticky_review_key(_inputs_gh(), 7, "2" * 40, logs.append) is None
+    assert runner._sticky_review_key(_inputs_gh(fp="nothex"), 7, T_, logs.append) is None
+    assert runner._sticky_review_key(_inputs_gh(fp=None), 7, T_, logs.append) is None
+    assert runner._sticky_review_key(types.SimpleNamespace(), 7, T_, logs.append) is None
+    assert logs == []
+    assert runner._sticky_review_key(_inputs_gh(raises=True), 7, T_, logs.append) is None
+    assert logs == ["sticky key: read FAILED for PR #7 (OSError); sticky written without a key"]
+
+
+def test_every_sticky_write_goes_through_write_sticky():
+    import ast
+    with open(runner.__file__, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    inside = {id(n) for fn in ast.walk(tree)
+              if isinstance(fn, ast.FunctionDef) and fn.name == "_write_sticky"
+              for n in ast.walk(fn)}
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "pr_sticky_verdict"]
+    assert calls, "no pr_sticky_verdict call found"
+    stray = [n.lineno for n in calls if id(n) not in inside]
+    assert not stray, f"pr_sticky_verdict called outside _write_sticky at lines {stray}"
+
+
+def test_write_sticky_dispatches_after_write():
+    order = []
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: order.append("write") or "42",
+                               dispatch_settle=lambda pr: order.append("dispatch"))
+    assert runner._write_sticky(gh, 7, "body", lambda m: None) == "42"
+    assert order == ["write", "dispatch"]
+    order.clear()
+
+    def boom(pr, b):
+        raise OSError("write failed")
+    gh.pr_sticky_verdict = boom
+    with pytest.raises(OSError):
+        runner._write_sticky(gh, 7, "body", lambda m: None)
+    assert order == []
+
+
+def test_write_sticky_without_dispatch_method_just_writes():
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: "9")
+    assert runner._write_sticky(gh, 7, "body", lambda m: None) == "9"
+
+
+def test_write_sticky_dispatch_failure_is_logged():
+    def boom(pr):
+        raise RuntimeError("no")
+    logs = []
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: "1", dispatch_settle=boom)
+    runner._write_sticky(gh, 7, "body", logs.append)
+    assert any(ln.startswith("resettle: dispatch FAILED for PR #7 (RuntimeError)") for ln in logs), logs
+
+
+def test_real_client_has_dispatch_settle(tmp_path):
+    from harness.adapters import ghad
+    gh = ghad.LiveGh(str(tmp_path), str(tmp_path), "b")
+    calls = []
+    gh._gh = lambda *a, **k: calls.append(a) or "a-jay85/IBL5\n"
+    gh.dispatch_settle(7)
+    assert ("workflow", "run", "all-checks-settled.yml", "--repo", "a-jay85/IBL5",
+            "-f", "pr_number=7") in calls, calls

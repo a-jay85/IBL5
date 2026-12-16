@@ -999,9 +999,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     conflict_section=_conflict_report_section(
                         git, worktree, prior_body_),
                     posted_at=time.strftime("%Y-%m-%d %H:%M:%S %Z"),
-                    slim=res.slim_review or None)
+                    slim=res.slim_review or None,
+                    review_key=_sticky_review_key(gh, pr, fid.get("reviewed_tree"), log))
                 try:
-                    cid_ = gh.pr_sticky_verdict(pr, sticky_)
+                    cid_ = _write_sticky(gh, pr, sticky_, log)
                 except (HarnessError, OSError, subprocess.SubprocessError):
                     cid_ = ""
                 res.sticky_comment_id = cid_ or None
@@ -3016,6 +3017,46 @@ def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
     return True
 
 
+def _sticky_review_key(gh, pr, reviewed_tree, log) -> tuple[str, str] | None:
+    """The (head tree, PR diff fingerprint) key for a freshly composed sticky, or None.
+
+    `review_done.py settle` compares it with the current head to tell a held sticky from
+    one that newer code superseded. The key is written only when the head tree still equals
+    the tree the review read; otherwise, or on any read failure, the sticky is written with
+    no key, which the settle step treats as a legacy sticky and holds on. Never raises."""
+    reader = getattr(gh, "pr_review_done_inputs", None)
+    if reader is None:
+        return None
+    try:
+        inputs = reader(pr, None)
+        tree, fp = inputs["current_tree"], inputs["current_fp"]
+        for v in (tree, fp):
+            if not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{40}", v):
+                return None
+        return (tree, fp) if tree == reviewed_tree else None
+    except Exception as exc:  # noqa: BLE001 - a missing key only makes the sticky hold
+        log(f"sticky key: read FAILED for PR #{pr} ({type(exc).__name__}); "
+            f"sticky written without a key")
+        return None
+
+
+def _write_sticky(gh, pr, body: str, log) -> str:
+    """Write the sticky, then re-run All checks settled for the PR (ADR-0328 addendum
+    2026-12-15). A write error propagates as before. A failed dispatch is logged only.
+    Returns what `gh.pr_sticky_verdict` returned."""
+    result = gh.pr_sticky_verdict(pr, body)
+    dispatch = getattr(gh, "dispatch_settle", None)
+    if dispatch is None:
+        return result  # test fakes; the real client has the method (pinned by a test)
+    try:
+        dispatch(pr)
+        log(f"resettle: dispatched all-checks-settled.yml for PR #{pr}")
+    except Exception as exc:  # noqa: BLE001 - a finished run must not crash here
+        log(f"resettle: dispatch FAILED for PR #{pr} ({type(exc).__name__}); "
+            f"the next settle trigger is the backstop")
+    return result
+
+
 def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str | None:
     """Raise the posted sticky's slim hold line, so a later run's `_slim_hold` keeps the hold.
 
@@ -3054,7 +3095,7 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str |
                 lines.append(line)
             body = "\n".join(lines)
         body = body.rstrip("\n") + "\n"
-        gh.pr_sticky_verdict(pr, body)
+        _write_sticky(gh, pr, body, log)
         return body
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
@@ -3115,7 +3156,7 @@ def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None
             lines[at] = lines[at].replace(fidelity.ARM_PENDING_BANNER, "· auto-merge held")
             lines[at] = lines[at].replace("· auto-merge armed", "· auto-merge held")
         lines[at + 1:at + 1] = ["", fidelity.ARM_HELD_MARKER, f"Auto-merge held: {reason}"]
-        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+        _write_sticky(gh, pr, "\n".join(lines) + "\n", log)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
 
@@ -3151,7 +3192,7 @@ def _mark_sticky_unarmed(gh, pr, log, why: str) -> None:
         rest[at:at] = [banner, fidelity.ARM_PENDING_PREFIX + why]
         new = "\n".join(rest) + "\n"
         if new != body:
-            gh.pr_sticky_verdict(pr, new)
+            _write_sticky(gh, pr, new, log)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky not-armed mark FAILED for PR #{pr} ({type(exc).__name__})")
 
@@ -3178,7 +3219,7 @@ def _mark_sticky_armed(gh, pr, log) -> None:
         rest[at:at] = [banner, fidelity.ARM_DONE_MARKER]
         new = "\n".join(rest) + "\n"
         if new != body:
-            gh.pr_sticky_verdict(pr, new)
+            _write_sticky(gh, pr, new, log)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky armed mark FAILED for PR #{pr} ({type(exc).__name__})")
 
@@ -3226,7 +3267,7 @@ def _append_sticky_hold(gh, pr, log, reason: str) -> None:
         while at < len(lines) and lines[at].startswith("Auto-merge held"):
             at += 1
         lines[at:at] = [new]
-        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+        _write_sticky(gh, pr, "\n".join(lines) + "\n", log)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold append FAILED for PR #{pr} ({type(exc).__name__})")
 
@@ -3382,7 +3423,7 @@ def _rewrite_cleared_sticky(gh, pr, log) -> bool:
         _disarm_quietly(gh, pr, log)
         return False
     try:
-        gh.pr_sticky_verdict(pr, cleared)
+        _write_sticky(gh, pr, cleared, log)
     except Exception as exc:  # the PR stays armed; the next post-plan run rewrites it
         log(f"arm: sticky clear FAILED for PR #{pr} ({type(exc).__name__}); "
             f"PR armed, sticky still reads held")
@@ -5223,7 +5264,7 @@ def _red_ci_mark_sticky(gh, log, pr, block) -> None:
             return
         at = len(lines) - 1 - lines[::-1].index(RED_CI_STICKY_ANCHOR)
         lines[at:at] = block.splitlines() + [""]
-        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+        _write_sticky(gh, pr, "\n".join(lines) + "\n", log)
     except (HarnessError, OSError, subprocess.SubprocessError) as e:
         log(f"phase7 red-ci-rescue: sticky not marked ({e!r})")
 

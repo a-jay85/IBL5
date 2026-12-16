@@ -1,6 +1,6 @@
 ---
 description: Heavy jobs in the two required CI contexts, plus the Visual Regression and Lighthouse PR jobs, skip when the HEAD tree over a declared input path set already passed, keyed by `bin/ci-memo` and stored in `actions/cache`.
-last_verified: 2026-12-08
+last_verified: 2026-12-14
 ---
 
 # ADR-0131: CI tree-hash memoization of heavy jobs
@@ -78,3 +78,13 @@ Guarded by `bin/test-ci-memo`: case `lighthouse-scope-fold`, gate-topology asser
 ## Addendum (2026-10-08): the tests memo is the only PR skip gate
 
 ADR-0186 removes the path-filter clause from every test and analysis job in `.github/workflows/tests.yml`, so on a memo miss those jobs always run. A skipped need still counts as clean in `MEMO_WRITE`, but no miss-run can skip `test` or `harness-tests` any more. The tests key now carries `--extra gating=memo-only`, which retires memos stored under the old gating. The e2e and lighthouse scopes are unchanged. Guarded by `bin/test-ci-memo` gate-topology assertion 7 and case `memo-only-salt`.
+
+## Addendum 2026-12-14: a memo hit runs Visual Regression when human-signoff would reuse no gallery
+
+A memo hit skips Visual Regression, so its head has no gallery. Human-signoff then reuses an earlier same-PR gallery only when the compare is ahead or identical and no UI or memo-covered file changed. A rebase makes the compare diverged, and the PR got `vr-missing` ([backlog#2442](https://github.com/a-jay85/IBL5-backlog/issues/2442), PR #4717).
+
+`ci-memo-check` now runs `bin/lib/ui-change-classifier.sh --vr-needed` on a hit. The `e2e` job runs whenever that step does not print `false`.
+
+The step and human-signoff share `_ui_memo_reuse_source`, so both sides apply one acceptance test. Human-signoff keeps rejecting diverged compares.
+
+Every error runs Visual Regression. Non-website diffs keep the skip. The other E2E jobs keep the memo skip.

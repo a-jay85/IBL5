@@ -14,6 +14,7 @@
 # must be strict-mode safe.
 #
 # CLI: bin/lib/ui-change-classifier.sh --paths < paths
+#      bin/lib/ui-change-classifier.sh --vr-needed <paths_file> <pr_author>  (E2E memo hit: prints true or false)
 #   rc 0 UI (prints the matching paths), 1 not UI, 2 empty input.
 
 UI_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -487,6 +488,8 @@ ui_await_gallery() {
 # run, but only when no file changed since that run matches `UI_PATH_RE` or the
 # base-ref `.github/ci-memo/e2e.paths` list. Any doubt keeps `vr-missing`. A PR
 # that edits a gallery producer holds on its paths (UI_PATH_RE).
+# The E2E workflow runs the same reuse test through `--vr-needed` and runs
+# Visual Regression on the head when it fails.
 _ui_e2e_runs() {
     local json
     case "${HEAD_SHA:-}" in ''|*[!0-9a-f]*) return 1 ;; esac
@@ -606,10 +609,9 @@ _ui_memo_neutral_diff() {
     return 0
 }
 
-# Called only when every trusted head run completed with no gallery artifact.
-# UI_PR_PATHS is the PR path list file that ui_workflow_verdict scopes.
-_ui_memo_fallback() {
-    local out="$1" n_inc head_id cands src_id src_sha art p
+# _ui_memo_preconditions: rc 0 when a memo-hit gallery reuse may be tried at all.
+_ui_memo_preconditions() {
+    local n_inc p
     [ -n "${UI_MEMO_PATHS_FILE:-}" ] && [ -r "$UI_MEMO_PATHS_FILE" ] || { _ui_memo_log "no base-ref memo paths file"; return 1; }
     n_inc=$(command grep -cvE '^[[:space:]]*(#|$)|^:\([^)]*exclude|^:[!^]' "$UI_MEMO_PATHS_FILE" || true)
     [ "${n_inc:-0}" -gt 0 ] || { _ui_memo_log "memo paths file has no include patterns"; return 1; }
@@ -620,9 +622,15 @@ _ui_memo_fallback() {
             bin/ci-memo|.github/ci-memo/*) _ui_memo_log "PR edits memo machinery: $p"; return 1 ;;
         esac
     done <"$UI_PR_PATHS"
-    head_id=$(_ui_e2e_runs | awk 'NR==1{print $1}') || return 1
-    [ -n "$head_id" ] || return 1
-    _ui_memo_hit_shape "$head_id" || { _ui_memo_log "head run $head_id is not memo-hit shaped"; return 1; }
+    return 0
+}
+
+# _ui_memo_reuse_source <out> [label]: downloads into <out> the gallery of the
+# newest same-PR source run that human-signoff accepts. First success wins.
+# Shared by _ui_memo_fallback (human-signoff) and ui_vr_needed (E2E workflow),
+# so the two sides use one definition of an acceptable reused gallery.
+_ui_memo_reuse_source() {
+    local out="$1" label="${2:-this head}" cands src_id src_sha art
     cands=$(_ui_memo_source_runs) || { _ui_memo_log "source run list unreadable"; return 1; }
     while read -r src_id src_sha; do
         [ -n "$src_id" ] || continue
@@ -630,11 +638,22 @@ _ui_memo_fallback() {
         [ -n "$art" ] || continue
         _ui_memo_neutral_diff "$src_sha" || continue
         _ui_download_gallery "$art" "$out" || continue
-        _ui_memo_log "head run $head_id reused gallery of run $src_id (sha $src_sha)"
+        _ui_memo_log "$label reused gallery of run $src_id (sha $src_sha)"
         return 0
     done <<<"$cands"
     _ui_memo_log "no same-PR source run with an unexpired gallery and unchanged covered paths"
     return 1
+}
+
+# Called only when every trusted head run completed with no gallery artifact.
+# UI_PR_PATHS is the PR path list file that ui_workflow_verdict scopes.
+_ui_memo_fallback() {
+    local out="$1" head_id
+    _ui_memo_preconditions || return 1
+    head_id=$(_ui_e2e_runs | awk 'NR==1{print $1}') || return 1
+    [ -n "$head_id" ] || return 1
+    _ui_memo_hit_shape "$head_id" || { _ui_memo_log "head run $head_id is not memo-hit shaped"; return 1; }
+    _ui_memo_reuse_source "$out" "head run $head_id"
 }
 
 # ui_fetch_gallery_gh <out_file> — the production fetch for ui_await_gallery.
@@ -659,6 +678,21 @@ ui_fetch_gallery_gh() {
     [ "$finished" = 1 ] || return 1
     if _ui_memo_fallback "$out"; then return 0; fi
     return 3
+}
+
+# ui_vr_needed <paths_file> <pr_author>: the E2E workflow's memo-hit question.
+# Prints false only when human-signoff would accept a gallery without a VR run
+# on the head: the diff is not renderable, or the gallery _ui_memo_reuse_source
+# picks passes ui_gallery_count. Prints true otherwise, including every error.
+ui_vr_needed() {
+    local paths="$1" author="$2" tmp verdict=true
+    [ -s "$paths" ] && [ -r "$paths" ] || { echo "$verdict"; return 0; }
+    if [ "$(ui_renderable "$paths" "$author")" != 1 ]; then echo false; return 0; fi
+    tmp=$(mktemp) || { echo "$verdict"; return 0; }
+    local UI_PR_PATHS="$paths"
+    if _ui_memo_preconditions && _ui_memo_reuse_source "$tmp" && ui_gallery_count "$tmp" >/dev/null; then verdict=false; fi
+    rm -f "$tmp"
+    echo "$verdict"
 }
 
 # ui_approving_event <action> <event_label>: rc 0 for the `labeled human-approved` event.
@@ -720,6 +754,7 @@ ui_live_pr_state() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     case "${1:-}" in
         --paths) ui_paths_touch_ui; exit $? ;;
-        *) echo "usage: ui-change-classifier.sh --paths < paths" >&2; exit 64 ;;
+        --vr-needed) [ $# -eq 3 ] || { echo "usage: ui-change-classifier.sh --vr-needed <paths_file> <pr_author>" >&2; exit 64; }; ui_vr_needed "$2" "$3"; exit 0 ;;
+        *) echo "usage: ui-change-classifier.sh --paths < paths | --vr-needed <paths_file> <pr_author>" >&2; exit 64 ;;
     esac
 fi

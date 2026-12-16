@@ -155,11 +155,13 @@ jobs:
   # plus the registry manifest of php-apache:latest, the one floating input; an
   # unreadable manifest yields empty hash= and key= so neither lookup nor save fires. Memoization is
   # PR-only: push runs, re-runs, dispatches, and `labeled` events bypass it. The
-  # Visual Regression job (`e2e`) skips on a hit ONLY through its `src` arm; the
-  # `baseline` arm (update-baselines label) runs unconditionally, and a `labeled`
-  # run is bypassed anyway. On a hit the per-SHA gallery is not published and the
-  # sticky VR comment keeps pointing at the prior SHA (ADR-0131 addendum). A
-  # failure here reds the gate (it is in gate.needs).
+  # Visual Regression job (`e2e`) skips on a hit ONLY through its `src` arm, and
+  # only when this job reports vr_needed=false; the `baseline` arm
+  # (update-baselines label) runs unconditionally, and a `labeled` run is
+  # bypassed anyway. When a hit skips VR, the per-SHA gallery is not published
+  # and the sticky VR comment keeps pointing at the prior SHA (ADR-0131
+  # addendum). Otherwise the head uploads its own gallery. A failure here reds
+  # the gate (it is in gate.needs).
   ci-memo-check:
     name: E2E Memo Check
     runs-on: ubuntu-26.04
@@ -167,10 +169,13 @@ jobs:
     permissions:
       contents: read
       packages: read
+      actions: read
+      pull-requests: read
     outputs:
       hash: ${{ steps.key.outputs.hash }}
       key: ${{ steps.key.outputs.key }}
       hit: ${{ steps.lookup.outputs.cache-hit }}
+      vr_needed: ${{ steps.vrneed.outputs.vr_needed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Authenticate to GHCR
@@ -196,11 +201,38 @@ jobs:
           MEMO_HASH: ${{ steps.key.outputs.hash }}
           MEMO_RESULT: ${{ steps.lookup.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: bin/ci-memo report e2e "$MEMO_HASH" "$MEMO_RESULT" .ci-memo-sentinel
+      # A memo hit skips Visual Regression, so this head gets no gallery of its
+      # own. Ask the classifier whether human-signoff would accept a reused
+      # same-PR gallery. Every error ends in vr_needed=true (VR runs).
+      - name: Decide whether the memo hit still needs Visual Regression
+        id: vrneed
+        if: steps.lookup.outputs.cache-hit == 'true' && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          UI_MEMO_PATHS_FILE: .github/ci-memo/e2e.paths
+        run: |
+          v=true
+          vr_paths=$(mktemp)
+          if gh api --paginate "repos/$GH_REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' >"$vr_paths"; then
+            v=$(bash bin/lib/ui-change-classifier.sh --vr-needed "$vr_paths" "$PR_AUTHOR") || { v=true; echo "::warning::vr-needed check failed; running Visual Regression"; }
+          else
+            echo "::warning::PR file list unavailable; running Visual Regression"
+          fi
+          [ "$v" = false ] || v=true
+          echo "vr_needed=$v" >>"$GITHUB_OUTPUT"
+          echo "E2E memo hit: vr_needed=$v (true runs Visual Regression on this head)"
 
   e2e:
     name: Visual Regression
     needs: [changes, ci-memo-check, mirror-ready]
-    if: inputs.refresh_pr || (needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit != 'true') || needs.changes.outputs.baseline == 'true'
+    if: inputs.refresh_pr || (needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit != 'true') || needs.changes.outputs.baseline == 'true' || (needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit == 'true' && needs.ci-memo-check.outputs.vr_needed != 'false')
     runs-on: ubuntu-26.04
     # 30 min (was 20) — full-page matrix over 49 modules is ~4-6x the
     # wall-clock of the prior 13 element crops.
@@ -489,7 +521,9 @@ jobs:
       # PR changes the UI (bin/lib/ui-change-classifier.sh). The classifier
       # trusts this artifact only through the run API: this workflow, a
       # pull_request run for that PR, on its exact head SHA. The name alone
-      # proves nothing. A memo hit skips VR and uploads no gallery for this SHA.
+      # proves nothing. A memo hit skips VR only when `ci-memo-check` reports
+      # `vr_needed=false`, and then this SHA gets no gallery. Otherwise this head
+      # uploads its own.
       # The human-signoff gate then reuses the gallery of the earlier same-PR
       # run through `_ui_memo_fallback` in `bin/lib/ui-change-classifier.sh`, so
       # `retention-days: 30` also bounds how long that reuse works.

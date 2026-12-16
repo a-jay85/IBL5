@@ -59,7 +59,6 @@ NOT_READY_RE = re.compile(r"^NOT READY\b")
 NEWER_COMMITS_RE = re.compile(r"\(reviewed tree [^)]*; \d+ newer commits\)")
 VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
-TOKEN_RE = re.compile(r"^[a-z][a-z-]*:\S+$")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
 FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
                       r"|live-run|worktree|failing-tests|ui-verdict|memory): ?(.*)$")
@@ -483,6 +482,8 @@ OK_TEXT = "OK this change. There is nothing to see on a page"
 NO_REVIEW_TEXT = "The bot has not reviewed it yet"
 SIGNOFF_REASONS = ("human-signoff check failing", "ui-awaiting-signoff")
 
+SIGNOFF_CANCELLED_TEXT = "The sign-off check was cancelled. It has to run again"
+
 # Hold reasons pr-triage prints as a bare tag or a fixed phrase: who acts next, and plain words.
 PLAIN_REASONS = {
     "body-hold": (YOU, "The PR description asks to hold the merge"),
@@ -498,6 +499,12 @@ PLAIN_REASONS = {
     "open-threads-api-error": (BOT, "Could not check for open review comments"),
     "open-threads-cap": (BOT, "Too many review comments to check them all"),
     "no post-plan verdict on this PR": (BOT, NO_REVIEW_TEXT),
+    "gate-backtest:HELD": (YOU, "The test of this gate on old PRs needs your look"),
+    "gate-backtest:UNKNOWN": (BOT, "Could not read the test of this gate on old PRs"),
+    "merge-danger:ONE-WAY": (YOU, "This is hard to undo, so it needs your OK"),
+    "merge-danger:SELF-GOVERNING": (YOU, "This changes the rules for its own merge, so it needs your OK"),
+    "merge-danger:MISSING": (BOT, "The PR description has no merge danger line"),
+    "merge-danger:MALFORMED": (BOT, "The merge danger line in the PR description has a format error"),
 }
 # The same, for reasons that carry a detail after a fixed start. The first match wins.
 # None as the text keeps the reason's own words.
@@ -516,9 +523,12 @@ REASON_PREFIXES = (
 PR_REVIEW_FINDING_RE = re.compile(r"^post-plan held: \d+ important /pr-review finding")
 # These say only that auto-merge is off. Arming is what a merge pick does, so it blocks nothing.
 ARM_STATE_PREFIXES = ("post-plan armed it", "post-plan's banner reads armed")
+OPENED_BY_PREFIX = "opened by "  # who wrote the PR; it blocks nothing
+OPEN_THREAD_PREFIXES = ("open review thread", "open-thread:", "unresolved-finding:")
+DEPENDS_PREFIX = "depends-on:"
 FAILED_CHECKS_RE = re.compile(r"^(?:fix-first \((?P<first>.*)\)|red checks: (?P<red>.*)"
                               r"|(?P<one>.*) check (?:failing|cancelled))$")
-CHECK_STATE_RE = re.compile(r" \((?:failure|cancelled|timed_out|action_required|startup_failure|stale)\)$")
+CHECK_STATE_RE = re.compile(r" \((?:failure|cancelled|timed_out|action_required|startup_failure|stale|unknown)\)$")
 AGGREGATE_CHECK = "All checks settled"  # red whenever any other required check is red
 
 
@@ -539,14 +549,14 @@ def parse_held(text: str) -> Dict[int, Held]:
         reasons = []
         if len(columns) == 4:
             items = [i.strip() for i in columns[3].split(";")]
-            # slim:held matches TOKEN_RE, so it would be dropped. The sticky's slim reason
-            # line names the finding; with no such line the card still says why.
+            # The sticky's slim reason line names the finding, so slim:held would repeat it.
+            # With no such line the card still says why.
             slim_named = any(i.startswith(SLIM_REASON_PREFIX) for i in items)
             for item in items:
                 if item == "slim:held":
                     if not slim_named:
                         reasons.append(SLIM_HELD_TEXT)
-                elif item and not TOKEN_RE.match(item):
+                elif item:
                     reasons.append(HOLD_CODE_RE.sub("", item))
         held[number] = Held(columns[2] if len(columns) > 2 else "", reasons)
     return held
@@ -881,6 +891,8 @@ def place_reason(reason: str) -> tuple:
         return BOT, reason
     if reason.startswith(SLIM_REASON_PREFIX):
         return BOT, "The bot review" + reason[len(SLIM_REASON_PREFIX):]
+    if reason.startswith(DEPENDS_PREFIX):
+        return BOT, f"{reason[len(DEPENDS_PREFIX):]} has to merge first"
     if PR_REVIEW_FINDING_RE.match(reason):
         return BOT, "The second review found a problem to fix"
     for prefix, who, text in REASON_PREFIXES:
@@ -907,25 +919,30 @@ def waiting_lines(row: Row) -> tuple:
     running = row.cells["tests"].icon == ICON_RUNNING
     conflict = row.mss == "DIRTY"
     signoff = card_is_ui_diff(row.values)
+    signoff_cancelled = bool(ci) and "human-signoff (cancelled)" in ci.group("gates")
     open_thread = False
     other = []
     for reason in row.held_reasons:
         checks = FAILED_CHECKS_RE.match(reason)
         if reason in SIGNOFF_REASONS:
             signoff = True
+        elif reason == "human-signoff check cancelled":
+            signoff_cancelled = True
         elif checks:
             failing += split_checks(checks.group("first") or checks.group("red") or checks.group("one"))
         elif reason.startswith("pending checks:"):
             running = True
         elif reason.startswith("merge conflict"):
             conflict = True
-        elif reason.startswith("open review thread"):
+        elif reason.startswith(OPEN_THREAD_PREFIXES):
             open_thread = True
-        elif not reason.startswith(ARM_STATE_PREFIXES):
+        elif not reason.startswith(ARM_STATE_PREFIXES + (OPENED_BY_PREFIX,)):
             other.append(reason)
 
     if signoff:
         add(YOU, OK_TEXT if row.entry.get("no_picture") else LOOK_TEXT)
+    if signoff_cancelled:
+        add(BOT, SIGNOFF_CANCELLED_TEXT)
     if conflict and row.conflict_needs_you:
         add(YOU, "Say how to settle the conflict with master")
     elif conflict:

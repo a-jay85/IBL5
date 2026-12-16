@@ -639,6 +639,46 @@ HELD
     has '<li>Fix the conflict with master</li><li>The second review found a problem to fix</li></ul>' "$card" "74 card"
 }
 
+# Every hold tag pr-triage prints reaches a list in plain words, so a held card never
+# says "Nothing else blocks it". A tag with no rule goes to the owner as written.
+case_hold_tags_reach_a_list() {
+    local dir="$TMP/fix-tags" out="$TMP/out/tags.html" log doc card n tag want
+    local -a rows=(
+        "301|depends-on:#70|Waiting on the bot</h4><ul><li>#70 has to merge first</li>"
+        "302|gate-backtest:HELD|Waiting on you</h4><ul><li>The test of this gate on old PRs needs your look</li>"
+        "303|gate-backtest:UNKNOWN|Waiting on the bot</h4><ul><li>Could not read the test of this gate on old PRs</li>"
+        "304|merge-danger:ONE-WAY|Waiting on you</h4><ul><li>This is hard to undo, so it needs your OK</li>"
+        "305|merge-danger:SELF-GOVERNING|Waiting on you</h4><ul><li>This changes the rules for its own merge, so it needs your OK</li>"
+        "306|merge-danger:MISSING|Waiting on the bot</h4><ul><li>The PR description has no merge danger line</li>"
+        "307|merge-danger:MALFORMED|Waiting on the bot</h4><ul><li>The merge danger line in the PR description has a format error</li>"
+        "308|unresolved-finding:88; open-thread:4951994855|Waiting on the bot</h4><ul><li>A review comment is still open</li></ul>"
+        "309|human-signoff check cancelled|Waiting on the bot</h4><ul><li>The sign-off check was cancelled. It has to run again</li></ul>"
+        "310|brand-new:TAG|Waiting on you</h4><ul><li>Brand-new:TAG</li></ul>"
+        "311|opened by app/dependabot; red checks: Lint (unknown); Lint check failing|Waiting on you</h4><ul><li>Just your OK to merge.</li></ul><h4>Waiting on the bot</h4><ul><li>Failing checks: Lint</li></ul>"
+    )
+    mkdir -p "$dir"
+    echo 'PR#  URL  TITLE  REASONS' > "$dir/held.txt"
+    for n in "${rows[@]}"; do
+        IFS='|' read -r n tag want <<< "$n"
+        write_card "$dir" "$n" mss=BLOCKED title='Tagged'
+        printf '#%s  https://github.com/a-jay85/IBL5/pull/%s  Tagged  %s\n' "$n" "$n" "$tag" >> "$dir/held.txt"
+    done
+    # The live card alone can show the cancelled sign-off, with no hold reason for it.
+    write_card "$dir" 312 mss=BLOCKED title='Tagged' \
+        ci='pass=33 fail=1 pending=0 real-failures: none | owner-gates: human-signoff (cancelled)'
+    echo '#312  https://github.com/a-jay85/IBL5/pull/312  Tagged  post-plan armed it, but auto-merge was turned off after' >> "$dir/held.txt"
+    rows+=("312||Waiting on the bot</h4><ul><li>The sign-off check was cancelled. It has to run again</li></ul>")
+    write_judgment "$TMP/tags.json"
+    log="$(run_gadget "$dir" "$TMP/tags.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    lacks 'Nothing else blocks it' "$doc" output || return 1
+    for n in "${rows[@]}"; do
+        IFS='|' read -r n tag want <<< "$n"
+        card="$(line_of card "$n" "$doc")" || return 1
+        has "$want" "$card" "$n card" || return 1
+    done
+}
+
 # G-S2: slim:held is a token, so the card shows the sticky's slim reason, or plain
 # words when pr-triage printed no slim reason line.
 case_slim_hold_shown_plain() {
@@ -1339,7 +1379,7 @@ CASES=(
     merge_danger_one_item_per_part green_card_only_the_call blockers_listed
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
     held_pr_missing_from_judgment_shown held_missing_shot_not_described held_fetch_failed_warns stuck_reason_listed slim_hold_shown_plain
-    waiting_lists_say_each_blocker_once
+    waiting_lists_say_each_blocker_once hold_tags_reach_a_list
     judgment_rejects_hold_code
     replay_4642_merge_refused merge_pick_passes_signoff_only non_merge_pick_passes_on_red
     options_require_merges merges_must_be_bool

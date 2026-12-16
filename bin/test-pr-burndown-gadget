@@ -717,11 +717,12 @@ case_media_wrong_type_refused() {
         "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/a.txt\", \"caption\": \"Text\"}]")"
 }
 
-case_media_shown_in_open_card() {
+case_media_in_collapsed_card() {
     local doc
     renders_judgment media "$(pick_entry 4643 true 1 "$SHOTS, \"media\": [{\"path\": \"$TMP/close.png\", \"caption\": \"Today on top\"}, {\"path\": \"$TMP/load.mp4\", \"caption\": \"Slow load\"}]")" || return 1
     doc="$(cat "$TMP/out/media.html")"
-    has '<details open>' "$doc" "open card" || return 1
+    has '<details>' "$doc" "collapsed card" || return 1
+    lacks '<details open' "$doc" "card open on load" || return 1
     has '<img src="data:image/png;base64,' "$doc" "inline picture" || return 1
     has '<video src="data:video/mp4;base64,' "$doc" "inline video" || return 1
     # The full-page CI shot drops to a link once a close-up exists.
@@ -1294,7 +1295,7 @@ CASES=(
     options_require_merges merges_must_be_bool
     screenshot_description_missing screenshot_description_stale_key
     visual_change_needs_media no_picture_reason_shown no_picture_refused_with_visuals media_too_big_refused media_missing_file_refused
-    media_wrong_type_refused media_shown_in_open_card
+    media_wrong_type_refused media_in_collapsed_card
     png_renders_inline_image gallery_anchor_png_stays_link
     ui_ready_not_bare_check non_ui_ready_stays_fine failing_tests_under_blockers
     card_without_failing_tests_renders held_row_fix_first_renders

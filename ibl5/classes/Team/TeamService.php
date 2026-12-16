@@ -36,6 +36,7 @@ class TeamService implements TeamServiceInterface
         ?TeamCardRenderer $cardRenderer = null,
         ?RivalsCardBuilder $rivalsCardBuilder = null,
         ?TeamAccomplishmentsCache $accomplishmentsCache = null,
+        ?\Standings\Contracts\StandingsRepositoryInterface $standingsRepository = null,
     ) {
         $this->rivalsCardBuilder = $rivalsCardBuilder;
         $this->db = $db;
@@ -49,6 +50,7 @@ class TeamService implements TeamServiceInterface
             $this->teamQueryRepository,
             $this->league,
             $accomplishmentsCache,
+            $standingsRepository,
         );
         $this->cardRenderer = $cardRenderer ?? new TeamCardRenderer();
     }

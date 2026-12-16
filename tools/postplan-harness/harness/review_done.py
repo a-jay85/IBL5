@@ -114,10 +114,11 @@ def trusted_sticky(comments: list[dict]) -> str | None:
 
     A sticky has STICKY_MARKER as its last line. An untrusted sticky is skipped, so a
     later untrusted one never replaces a trusted one."""
-    for c in reversed(comments or []):
+    comments = comments or []
+    for c in reversed(comments):
         if not isinstance(c, dict):
             continue
-        if (c.get("author_association") or "").upper() not in TRUSTED_ASSOCIATIONS:
+        if c.get("author_association") not in TRUSTED_ASSOCIATIONS:
             continue
         body = (c.get("body") or "").replace("\r\n", "\n").rstrip()
         if body.split("\n")[-1].rstrip() == STICKY_MARKER:
@@ -147,7 +148,9 @@ def slim_held(body: str) -> bool:
     pins this to the bash function."""
     last = _last_slim_line(body)
     m = _SLIM_COUNTS_RE.search(last) if last is not None else None
-    return bool(m) and (int(m.group(1)) > 0 or m.group(2) == "1")
+    if m is None:
+        return False
+    return int(m.group(1)) > 0 or m.group(2) == "1"
 
 
 def slim_counts(body: str) -> tuple[int, bool] | None | str:
@@ -241,33 +244,32 @@ def sticky_verdict(comments: list[dict], current_tree: str | None,
     unreadable = {"state": "hold", "why": _STICKY_UNREADABLE}
     if counts == "unreadable":
         return unreadable
-    imp, degraded = counts
-    if imp == 0 and not degraded:
+    imp, deg = counts
+    if imp == 0 and not deg:
         return None
-    key_lines = [ln[:-1] if ln.endswith("\r") else ln for ln in body.split("\n")
-                 if ln.startswith(STICKY_FP_PREFIX)]
-    key = STICKY_FP_RE.fullmatch(key_lines[-1]) if key_lines else None
-    if key_lines and key is None:
-        return unreadable
+    fp_lines = [ln[:-1] if ln.endswith("\r") else ln for ln in body.split("\n")
+                if ln.startswith(STICKY_FP_PREFIX)]
     why = (f"post-plan review holds ({imp} important finding(s))" if imp > 0
            else "post-plan review holds (slim review degraded)")
     hold = {"state": "hold", "why": why}
-    if key is None:
+    if not fp_lines:
         return hold
+    key = STICKY_FP_RE.fullmatch(fp_lines[-1])
+    if key is None:
+        return unreadable
     if not isinstance(current_fp, str) or not _TREE_RE.fullmatch(current_fp):
         current_fp = None
-    key_tree, key_fp = key.group(1), key.group(2)
-    if key_tree == current_tree or current_fp is None or key_fp == current_fp:
+    if key.group(1) == current_tree or current_fp is None or key.group(2) == current_fp:
         return hold
     return None
 
 
 def settle_status(verdict: dict) -> dict:
     """The `All checks settled` status for a green head: success, or pending with a reason."""
-    if verdict["state"] == "pass":
-        return {"state": "success", "description": ""}
-    prefix = REVIEW_WAIT_PREFIX if verdict["state"] == "wait" else REVIEW_HOLD_PREFIX
-    return {"state": "pending", "description": (prefix + verdict["why"])[:140]}
+    if verdict["state"] != "pass":
+        prefix = REVIEW_WAIT_PREFIX if verdict["state"] == "wait" else REVIEW_HOLD_PREFIX
+        return {"state": "pending", "description": (prefix + verdict["why"])[:140]}
+    return {"state": "success", "description": ""}
 
 
 def gate_state(gh, pr: int, log) -> dict:

@@ -3029,11 +3029,13 @@ def _sticky_review_key(gh, pr, reviewed_tree, log) -> tuple[str, str] | None:
         return None
     try:
         inputs = reader(pr, None)
+        if inputs.get("current_tree") != reviewed_tree:
+            return None
         tree, fp = inputs["current_tree"], inputs["current_fp"]
         for v in (tree, fp):
             if not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{40}", v):
                 return None
-        return (tree, fp) if tree == reviewed_tree else None
+        return (tree, fp)
     except Exception as exc:  # noqa: BLE001 - a missing key only makes the sticky hold
         log(f"sticky key: read FAILED for PR #{pr} ({type(exc).__name__}); "
             f"sticky written without a key")

@@ -63,6 +63,7 @@ Module -> ActivityTracker ApiKeys AwardHistory Bootstrap DraftInfo FranchiseHist
 Navigation -> League Security
 Negotiation -> BasketballStats Database League Player Repositories Security Validation
 NextSim -> BasketballStats LeagueSchedule Player Season Security Standings Team TeamSchedule UI
+OffseasonChecklist -> Draft PageLayout Security Utilities
 OnThisDay -> League RecordHolders Season Security Utilities
 OneOnOneGame -> Database Discord Security
 PageLayout -> Clock Utilities

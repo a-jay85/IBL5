@@ -78,6 +78,9 @@ func seasonGames(ro *roster) int {
 // does not hold. It is from 195 to 279, so a shorter injury heals with no draw
 // whatever the count is. A counter inside that span may or may not draw, so it
 // is an error.
+//
+// A counter above 279 makes no draw, but its saved value can be wrong. This
+// takes 195 off it, so it can be saved up to 84 higher than JSB would save it.
 func offseasonDays(ro *roster) (int, error) {
 	for slot := 0; slot <= maxSlot; slot++ {
 		rec := ro.at(slot)

@@ -98,7 +98,13 @@ func TestEndSeasonLongInjuryIsUndetermined(t *testing.T) {
 	}{{194, false}, {195, true}, {279, true}, {280, false}} {
 		ro := buildRoster(t, starter(1, 10, 25, 28))
 		put(t, ro.at(1), offCounter, widthStat, c.counter)
-		_, err := EndSeason(Files{PLR: ro.bytes(), LGE: buildLGE()}, rng.New(1))
+		out, err := EndSeason(Files{PLR: ro.bytes(), LGE: buildLGE()}, rng.New(1))
+		// The stand-in takes 195 days off, whatever the real count is.
+		if c.counter == 280 && err == nil {
+			if got := mustParse(t, out.PLR).at(1).num(offCounter, widthStat); got != 85 {
+				t.Errorf("counter 280 was saved as %d, want 85", got)
+			}
+		}
 		var want *UndeterminedDrawsError
 		if errors.As(err, &want) != c.fails {
 			t.Errorf("counter %d: err = %v, want undetermined draws %v", c.counter, err, c.fails)

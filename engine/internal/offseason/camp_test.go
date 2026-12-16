@@ -2,6 +2,7 @@ package offseason
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/rng"
@@ -97,18 +98,60 @@ func TestZeroSeasonStatsLeavesNeighbours(t *testing.T) {
 	rec := ro.at(1)
 	put(t, rec, offCounter, widthStat, 1234)
 	put(t, rec, offTalent, widthPair, 45)
-	for off := offSeasonStats; off < offTalent; off++ {
-		rec[off] = '7'
+	want := bytes.Clone(rec)
+	for _, b := range []struct {
+		from, to int
+		zero     string
+	}{
+		{144, 268, strings.Repeat("   0", 31)},
+		{337, 341, "0000"},
+		{341, 365, strings.Repeat(" 0", 12)}, // season highs, then playoff highs
+		{549, 550, "0"},
+	} {
+		for off := b.from; off < b.to; off++ {
+			rec[off] = '7'
+		}
+		copy(want[b.from:b.to], b.zero)
 	}
-	before := bytes.Clone(rec)
+	// Career highs start right after the playoff highs, and Camp keeps them.
+	for off := 365; off < 437; off++ {
+		rec[off], want[off] = '7', '7'
+	}
 	if err := zeroSeasonStats(ro); err != nil {
 		t.Fatal(err)
 	}
-	if got := string(rec[offSeasonStats:offTalent]); got != string(bytes.Repeat([]byte("   0"), 31)) {
-		t.Errorf("bytes 144-267 = %q, want 31 zeros", got)
+	for off := range want {
+		if rec[off] != want[off] {
+			t.Errorf("byte %d is %q, want %q", off, rec[off], want[off])
+		}
 	}
-	if !bytes.Equal(rec[:144], before[:144]) || !bytes.Equal(rec[268:], before[268:]) {
-		t.Error("a byte outside 144-267 changed")
+}
+
+func TestCampStartsSeasonClean(t *testing.T) {
+	in := campSave(t)
+	p := starter(1500, 13, 25, 28) // past the slots End Season copies
+	p.groups = [groupCount]int{4, 7, 5, 3, 8, 8, 5, 5}
+	q := starter(1, 10, 25, 28)
+	q.groups = p.groups
+	ro := buildRoster(t, q, p)
+	for _, slot := range []int{1, 1500} {
+		for i := 0; i < 12; i++ {
+			put(t, ro.at(slot), offSeasonHighs+i*widthPair, widthPair, 10+i)
+		}
+	}
+	out, err := Camp(Files{PLR: ro.bytes(), LGE: in.LGE}, rng.New(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustParse(t, out.PLR)
+	for _, slot := range []int{1, 1500} {
+		rec := got.at(slot)
+		if highs := string(rec[341:365]); highs != strings.Repeat(" 0", 12) {
+			t.Errorf("slot %d: bytes 341-364 = %q, want 12 zeros", slot, highs)
+		}
+		if saved := string(rec[591:607]); saved != " 4 5 8 5 7 3 8 5" {
+			t.Errorf("slot %d: bytes 591-606 = %q, want the current group ratings", slot, saved)
+		}
 	}
 }
 

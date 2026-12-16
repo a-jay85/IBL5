@@ -216,7 +216,25 @@ func TestArchiveCamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Camp(out, rng.New(2)); err != nil {
-		t.Errorf("Camp on a real save after End Season: %v", err)
+	after, err := Camp(out, rng.New(2))
+	if err != nil {
+		t.Fatalf("Camp on a real save after End Season: %v", err)
+	}
+	// The real saves made after a camp look like this, but for one player whose
+	// saved groups are older.
+	ro := mustParse(t, after.PLR)
+	for slot := 1; slot <= maxSlot; slot++ {
+		rec := ro.at(slot)
+		if !rec.named() {
+			continue
+		}
+		if digits := strings.Trim(string(rec[337:365]), " 0"); digits != "" {
+			t.Errorf("slot %d keeps %q from last season in bytes 337-364", slot, rec[337:365])
+		}
+		for i, src := range savedGroupOrder {
+			if s, g := rec.num(offSavedGroups+i*widthPair, widthPair), rec.num(offGroupRatings+src*widthPair, widthPair); s != g {
+				t.Errorf("slot %d saved group %d is %d, want %d", slot, i, s, g)
+			}
+		}
 	}
 }

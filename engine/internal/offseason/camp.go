@@ -31,7 +31,7 @@ func Camp(in Files, r *rng.RNG) (Files, error) {
 	if err := confidencePass(ro, values, r); err != nil {
 		return Files{}, err
 	}
-	if err := errors.Join(yearsPass(ro), zeroSeasonStats(ro), expireContracts(ro)); err != nil {
+	if err := errors.Join(yearsPass(ro), zeroSeasonStats(ro), refreshSavedGroups(ro), expireContracts(ro)); err != nil {
 		return Files{}, err
 	}
 	removeByPID(ro, nil)
@@ -138,18 +138,37 @@ func addYear(rec record, off int) error {
 	return rec.set(off, widthPair, rec.num(off, widthPair)+1)
 }
 
-// zeroSeasonStats clears the season and playoff lines at bytes 144-267, as
-// FUN_00578c30 does.
+// zeroSeasonStats clears last season's stat lines, highs and counters, the
+// fields in seasonFields. FUN_00578c30 clears all of them but bytes 339 and 340,
+// which FUN_00414b10 clears itself (decompile 9610-9611).
 func zeroSeasonStats(ro *roster) error {
 	for slot := 0; slot <= maxSlot; slot++ {
 		rec := ro.at(slot)
 		if rec == nil {
 			continue
 		}
-		for off := offSeasonStats; off <= offSeasonStatsEnd; off += widthStat {
-			if err := rec.set(off, widthStat, 0); err != nil {
-				return err
+		for _, f := range seasonFields {
+			for k := 0; k < f.count; k++ {
+				if err := rec.set(f.off+k*f.width, f.width, 0); err != nil {
+					return err
+				}
 			}
+		}
+	}
+	return nil
+}
+
+// refreshSavedGroups copies each player's current group ratings to bytes
+// 591-606. FUN_00414b10 calls FUN_0057d260 for this right after it clears the
+// season, and it does so for all 1600 slots, past End Season's 1440.
+func refreshSavedGroups(ro *roster) error {
+	for slot := 1; slot <= maxSlot; slot++ {
+		rec := ro.at(slot)
+		if !rec.named() {
+			continue
+		}
+		if err := saveGroups(rec); err != nil {
+			return err
 		}
 	}
 	return nil

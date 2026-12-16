@@ -52,9 +52,12 @@ const (
 	offTotalYears       = 292
 	offSalary           = 298
 	offTeam             = 331
+	offSeasonDigits     = 337
+	offSeasonHighs      = 341
 	offCareerGP         = 438
 	offCareerStats      = 442
 	offConfidence       = 545
+	offGamesLost        = 549
 	offHeight           = 550
 	offWeight           = 552
 	offRatings          = 555
@@ -145,18 +148,26 @@ func (ro *roster) at(slot int) record {
 
 type field struct{ off, width, count int }
 
-// checkedFields lists every numeric field the package reads. parseRoster reads
-// each one once, so num never meets a bad one later.
-var checkedFields = []field{
+// seasonFields lists the fields Camp sets to 0 for the new season.
+var seasonFields = []field{
+	{offSeasonStats, widthStat, (offSeasonStatsEnd-offSeasonStats)/widthStat + 1}, // season and playoff stat lines, 144-267
+	{offSeasonDigits, 1, 4},         // four one-digit fields, 337-340
+	{offSeasonHighs, widthPair, 12}, // season highs, then playoff highs, 341-364
+	{offGamesLost, 1, 1},            // 549
+}
+
+// checkedFields lists every numeric field the package reads or clears. parseRoster
+// reads each one once, so num never meets a bad one later.
+var checkedFields = append([]field{
 	{offAge, widthAge, 1}, {offPid, widthPid, 1}, {offTid, widthPair, 1}, {offPeak, widthStat, 1},
 	{offStatLine, widthStat, statCount}, {offGroupRatings, widthPair, groupCount},
-	{offCounter, widthStat, 1}, {offSeasonStats, widthStat, 31},
+	{offCounter, widthStat, 1},
 	{offTalent, widthPair, 5}, {offExp, widthPair, 4},
 	{offSalary - salaryYearZeroShift, widthStat, 7}, {offTeam, widthPair, 1},
 	{offCareerGP, widthStat, 1}, {offCareerStats, widthCareer, statCount - 1},
 	{offConfidence, widthConfidence, 1}, {offHeight, widthPair, 1}, {offWeight, widthWeight, 1},
 	{offSavedGroups, widthPair, groupCount},
-}
+}, seasonFields...)
 
 // parseRoster splits a .plr into lines and indexes the player records. The
 // input is copied, so patches never reach the caller's buffer.

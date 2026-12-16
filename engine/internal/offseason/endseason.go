@@ -60,8 +60,11 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 //
 // TODO(gap season-games): JSB reads the season length from memory at +0xc9120,
 // and no byte of the .plr or .lge is known to hold it. The real 06-07_36 save
-// moves games played as if the value were about 80, where this gives 82. No draw
-// count depends on it.
+// moves games played as if the value were about 80, where this gives 82.
+//
+// A wrong value can change the draw count. playingTime sets the new games,
+// minutes and turnovers from it, and turnoverFloor draws only for a line short
+// of turnovers. One draw more or less there shifts every later draw.
 func seasonGames(ro *roster) int {
 	most := 0
 	for slot := 1; slot <= lastPlayerSlot; slot++ {
@@ -173,11 +176,19 @@ func copyGroupRatings(ro *roster) error {
 		if !savedByEndSeason(slot, rec) {
 			continue
 		}
-		for i, src := range savedGroupOrder {
-			v := rec.num(offGroupRatings+src*widthPair, widthPair)
-			if err := rec.set(offSavedGroups+i*widthPair, widthPair, v); err != nil {
-				return err
-			}
+		if err := saveGroups(rec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// saveGroups copies one record's ratings at bytes 112-127 to 591-606.
+func saveGroups(rec record) error {
+	for i, src := range savedGroupOrder {
+		v := rec.num(offGroupRatings+src*widthPair, widthPair)
+		if err := rec.set(offSavedGroups+i*widthPair, widthPair, v); err != nil {
+			return err
 		}
 	}
 	return nil

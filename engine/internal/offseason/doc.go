@@ -7,9 +7,9 @@
 // carries over from a stand-in value. The same tag marks the code.
 //
 //   - TODO(gap retire-decision): the retirement rolls are made, but the verdict goes to .ret, which Files does not hold.
-//   - TODO(gap conditioning-days): a counter of 195 to 279 needs the day count from .sch to know whether JSB rolls.
+//   - TODO(gap conditioning-days): a counter of 195 to 279 needs the day count from .sch to know whether JSB rolls, so it is an error. One above 279 can be saved up to 84 too high.
 //   - TODO(gap team-pass-fields): the team pass gates on .frn money fields, so payroll and games played stand in for them.
-//   - TODO(gap season-games): the league season length is read off the most games any player has played.
+//   - TODO(gap season-games): the league season length is read off the most games any player has played. A wrong length changes new stat lines, and can change how many draws turnoverFloor makes.
 //   - TODO(gap develop-coach): coach ratings live in .fro, so every coach counts as the neutral 3.
 //   - TODO(gap signing-flag): End Season clears byte 330 for some players, and the rule is not located.
 //   - TODO(gap camp-loop-a): Camp's rookie ratings pass makes no draw and is not ported.

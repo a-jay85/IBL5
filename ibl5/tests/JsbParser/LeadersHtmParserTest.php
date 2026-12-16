@@ -31,6 +31,46 @@ class LeadersHtmParserTest extends TestCase
         rmdir($this->tempDir);
     }
 
+    public function testSitePathAppendsLiveFolderToGivenRoot(): void
+    {
+        $this->assertSame('/x/ibl/IBL/Leaders.htm', LeadersHtmParser::sitePath('/x'));
+    }
+
+    public function testSitePathDefaultsToIbl5RootHoldingClasses(): void
+    {
+        $path = LeadersHtmParser::sitePath();
+
+        $this->assertStringEndsWith('/ibl5/ibl/IBL/Leaders.htm', $path);
+        $root = substr($path, 0, -strlen('/ibl/IBL/Leaders.htm'));
+        $this->assertDirectoryExists($root . '/classes');
+    }
+
+    public function testParseFileConvertsWindows1252NamesToUtf8(): void
+    {
+        $html = $this->buildHtml([
+            $this->makeSection('most valuable player', [['PG', "Anete \x8ateinberga", 'Bulls']]),
+        ]);
+        $path = $this->tempDir . '/Leaders.htm';
+        file_put_contents($path, $html);
+
+        $result = LeadersHtmParser::parseFile($path);
+
+        $this->assertSame('Anete Šteinberga', $result['individual']['Most Valuable Player'][0]);
+    }
+
+    public function testParseFileLeavesUtf8NamesUnchanged(): void
+    {
+        $html = $this->buildHtml([
+            $this->makeSection('most valuable player', [['PG', 'Anete Šteinberga', 'Bulls']]),
+        ]);
+        $path = $this->tempDir . '/Leaders.htm';
+        file_put_contents($path, $html);
+
+        $result = LeadersHtmParser::parseFile($path);
+
+        $this->assertSame('Anete Šteinberga', $result['individual']['Most Valuable Player'][0]);
+    }
+
     public function testParseFileThrowsForMissingFile(): void
     {
         $this->expectException(\RuntimeException::class);

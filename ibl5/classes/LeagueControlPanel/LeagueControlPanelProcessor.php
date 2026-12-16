@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LeagueControlPanel;
 
+use JsbParser\LeadersHtmParser;
 use League\LeagueContext;
 use LeagueControlPanel\Contracts\LeagueControlPanelAwardGenerationServiceInterface;
 use LeagueControlPanel\Contracts\LeagueControlPanelProcessorInterface;
@@ -361,8 +362,7 @@ class LeagueControlPanelProcessor implements LeagueControlPanelProcessorInterfac
 
         // Resolve Leaders.htm path
         $raw = defined('IBL5_ROOT') ? IBL5_ROOT : null;
-        $ibl5Root = is_string($raw) ? $raw : dirname(__DIR__);
-        $leadersHtmPath = $ibl5Root . '/Leaders.htm';
+        $leadersHtmPath = LeadersHtmParser::sitePath(is_string($raw) ? $raw : null);
 
         if (!file_exists($leadersHtmPath)) {
             return ['success' => false, 'message' => 'Leaders.htm not found at: ' . $leadersHtmPath];

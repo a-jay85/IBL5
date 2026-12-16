@@ -306,6 +306,20 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
                     break;
                 }
             }
+
+            // Votes can push a player off a higher JSB team; fill from those, never lower ones
+            for ($higher = 0; $higher < $t && count($teams[$t]) < $teamSize; $higher++) {
+                foreach ($jsbTeams[$teamNames[$higher]] ?? [] as $name) {
+                    if (isset($assigned[$name])) {
+                        continue;
+                    }
+                    $teams[$t][] = $name;
+                    $assigned[$name] = true;
+                    if (count($teams[$t]) >= $teamSize) {
+                        break;
+                    }
+                }
+            }
         }
 
         // Insert all team members

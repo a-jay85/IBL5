@@ -315,7 +315,7 @@ try {
         $seasonPhase = $lcpRepo->getSetting('Current Season Phase') ?? '';
         $eoyVotesCast = $lcpRepo->getEoyVotesCastCount();
         $awardsAlreadyGenerated = $lcpRepo->hasGeneratedAwardsForYear($season->endingYear);
-        $leadersHtmExists = file_exists($basePath . '/Leaders.htm');
+        $leadersHtmExists = file_exists(\JsbParser\LeadersHtmParser::sitePath($basePath));
         $hasFinalsMvp = $lcpRepo->hasFinalsMvp($season->endingYear);
 
         $updaterService->addStep(new Updater\Steps\GenerateSeasonAwardsStep(

@@ -889,4 +889,89 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         file_put_contents($path, $html);
         return $path;
     }
+
+    public function testPlayerPushedOffFirstTeamByVotesLandsOnSecondTeam(): void
+    {
+        $this->stubVotingService->method('getEndOfYearResults')->willReturn([
+            ['title' => 'Most Valuable Player', 'rows' => []],
+            ['title' => 'Sixth Man of the Year', 'rows' => []],
+            [
+                'title' => 'Rookie of the Year',
+                'rows' => [
+                    ['name' => 'Baylor, T', 'votes' => 9, 'pid' => 1],
+                    ['name' => 'Williamson, T', 'votes' => 8, 'pid' => 2],
+                    ['name' => 'Abdul-Jabbar, T', 'votes' => 7, 'pid' => 3],
+                    ['name' => 'Garland, T', 'votes' => 6, 'pid' => 4],
+                    ['name' => 'Drexler, T', 'votes' => 5, 'pid' => 5],
+                ],
+            ],
+            ['title' => 'GM of the Year', 'rows' => []],
+        ]);
+
+        /** @var array<string, list<string>> $awardsByTeam */
+        $awardsByTeam = [];
+        $this->stubRepository->method('upsertAward')
+            ->willReturnCallback(function (int $year, string $award, string $name) use (&$awardsByTeam): int {
+                if (str_starts_with($award, 'All-Rookie')) {
+                    $awardsByTeam[$award][] = $name;
+                }
+                return 1;
+            });
+
+        $leadersPath = $this->writeLeadersHtmWithRookieTeams([
+            ['Garland', 'Barrett', 'Baylor', 'Williamson', 'Abdul-Jabbar'],
+            ['Kent', 'Drexler', 'Hunter', 'Jackson Jr', 'Theis'],
+            ['Morant', 'White', 'Worthy', 'Steinberga', 'Claxton'],
+        ]);
+        $this->service->generateSeasonAwards(2025, $leadersPath);
+
+        $this->assertSame(
+            ['Baylor', 'Williamson', 'Abdul-Jabbar', 'Garland', 'Drexler'],
+            $awardsByTeam['All-Rookie Team (1st)'] ?? [],
+        );
+        $this->assertSame(
+            ['Kent', 'Hunter', 'Jackson Jr', 'Theis', 'Barrett'],
+            $awardsByTeam['All-Rookie Team (2nd)'] ?? [],
+        );
+        $this->assertSame(
+            ['Morant', 'White', 'Worthy', 'Steinberga', 'Claxton'],
+            $awardsByTeam['All-Rookie Team (3rd)'] ?? [],
+        );
+
+        $all = array_merge(...array_values($awardsByTeam));
+        $this->assertCount(15, $all);
+        $this->assertSame($all, array_values(array_unique($all)));
+    }
+
+    /**
+     * Write Leaders.htm with the given All Rookie teams and filler for other required sections.
+     *
+     * @param list<list<string>> $rookieTeams Three teams of five names (1st, 2nd, 3rd)
+     */
+    private function writeLeadersHtmWithRookieTeams(array $rookieTeams): string
+    {
+        $html = '<html><body><pre><table>';
+        $html .= '<tr><th>po</th><th>defensive player</th><th>team</th></tr>';
+        $html .= '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>D1</td><td>T</td></tr>';
+        foreach (['scoring leader', 'rebound leader', 'assists leader', 'steals leader', 'blocks leader'] as $stat) {
+            $html .= '<tr><th>po</th><th>' . $stat . '</th><th>team</th><th>ppg</th></tr>';
+            $html .= '<tr><td CLASS=tdp>PG</td><td CLASS=tdp>S1</td><td>T</td><td>10.0</td></tr>';
+        }
+        foreach (['All League', 'All Defense', 'All Rookie'] as $prefix) {
+            $html .= '<tr><th></th><th>' . $prefix . ' 1st</th><th></th><th></th><th>' . $prefix . ' 2nd</th><th></th><th></th><th>' . $prefix . ' 3rd</th><th></th></tr>';
+            $html .= '<tr><th>po</th><th>player</th><th>team</th><th>po</th><th>player</th><th>team</th><th>po</th><th>player</th><th>team</th></tr>';
+            for ($i = 0; $i < 5; $i++) {
+                $html .= '<tr>';
+                for ($t = 0; $t < 3; $t++) {
+                    $name = $prefix === 'All Rookie' ? $rookieTeams[$t][$i] : $prefix . $t . 'P' . $i;
+                    $html .= '<td CLASS=tdp>PG</td><td CLASS=tdp>' . $name . '</td><td>T</td>';
+                }
+                $html .= '</tr>';
+            }
+        }
+        $html .= '</table></pre></body></html>';
+        $path = $this->tempDir . '/Leaders.htm';
+        file_put_contents($path, $html);
+        return $path;
+    }
 }

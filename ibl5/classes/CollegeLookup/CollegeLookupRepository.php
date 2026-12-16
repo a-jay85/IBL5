@@ -29,6 +29,16 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     private const CLAIMABLE = "`status` = 'pending' AND `draft_year` = ? AND (`parked_run` IS NULL OR `parked_run` <> ?)";
 
     /**
+     * Pin every query to the IBL tables. The review page runs with the shared
+     * league context, which an `ibl_league=olympics` cookie flips to Olympics.
+     * That would send approve() to ibl_olympics_plr instead of ibl_plr.
+     */
+    protected function rewriteTableNames(string $query): string
+    {
+        return $query;
+    }
+
+    /**
      * Re-apply earlier approvals to a freshly uploaded class, then queue every
      * class row that still has no college. Returns the number of rows queued.
      */

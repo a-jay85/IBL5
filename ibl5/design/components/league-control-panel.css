@@ -54,8 +54,8 @@
   }
 
   /* Offseason checklist (OffseasonChecklistView). Line 1: number, label, status,
-     action. Line 2, action rows only: the "Last run" text, kept to one line on
-     wide screens so a row never grows past two lines. */
+     action. Line 2, action rows only: the "Last run" text, which wraps so the
+     run's result is never cut off. */
   .lcp-step {
     display: flex;
     align-items: baseline;
@@ -107,14 +107,6 @@
   .lcp-step-last-run {
     flex: 1 0 100%;
     margin-top: calc(-1 * var(--space-2));
-  }
-
-  @media (min-width: 768px) {
-    .lcp-step-last-run {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
   }
 
   .lcp-note {

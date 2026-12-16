@@ -89,7 +89,7 @@ class OffseasonChecklistServiceTest extends TestCase
         $repository->expects($this->once())->method('hasCompletedIblHistRefresh')->with(2026)->willReturn(true);
         $repository->expects($this->once())->method('hasChampionAwards')->with(2026)->willReturn(false);
         $repository->expects($this->once())->method('isPickRolloverDone')->with(2026)->willReturn(false);
-        $repository->expects($this->once())->method('hasDemands')->willReturn(true);
+        $repository->expects($this->once())->method('hasDemands')->with(2026)->willReturn(true);
 
         $rows = $this->buildService($repository)->rows(2026);
 

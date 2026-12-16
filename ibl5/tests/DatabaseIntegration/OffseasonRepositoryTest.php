@@ -324,12 +324,28 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertTrue($this->repo->isPickRolloverDone(self::YEAR));
     }
 
-    public function testHasDemandsSeesAnyRow(): void
+    public function testHasDemandsIgnoresRowsLeftFromLastOffseason(): void
     {
+        $this->db->query('DELETE FROM `ibl_demands`');
         $this->insertTestPlayer(200000001, 'Demand Test');
-        $this->insertDemandRow('Demand Test', 200000001);
+        $this->insertDemandRow('Demand Test', 200000001, ['created_at' => '2026-08-28 05:43:35']);
 
-        self::assertTrue($this->repo->hasDemands());
+        self::assertFalse($this->repo->hasDemands(self::YEAR), 'the year has no draft slots yet');
+
+        $this->insertDraftRow(self::YEAR, 1, 1, 1, '', ['created_at' => '2026-12-20 00:00:00']);
+        self::assertFalse($this->repo->hasDemands(self::YEAR), 'the only demands predate the draft');
+    }
+
+    public function testHasDemandsSeesRowsMadeSinceTheDraftSlots(): void
+    {
+        $this->db->query('DELETE FROM `ibl_demands`');
+        $this->insertTestPlayer(200000001, 'Demand Test');
+        $this->insertDraftRow(self::YEAR, 1, 1, 1, '', ['created_at' => '2026-08-14 01:41:14']);
+        $this->insertDraftRow(self::YEAR, 1, 2, 2, '', ['created_at' => '2026-08-29 00:00:00']);
+        $this->insertDemandRow('Demand Test', 200000001, ['created_at' => '2026-08-14 01:41:14']);
+
+        self::assertTrue($this->repo->hasDemands(self::YEAR));
+        self::assertFalse($this->repo->hasDemands(self::YEAR + 1));
     }
 
     public function testLastStepRunsReturnsNewestRowPerStep(): void

@@ -84,11 +84,19 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * True once any FA demand row exists.
+     * True once ibl_demands holds rows made after the year's draft slots. ibl_demands has no
+     * year and keeps last offseason's rows until the next run replaces them all, so a row
+     * alone does not mean this offseason's demands exist.
      */
-    public function hasDemands(): bool
+    public function hasDemands(int $year): bool
     {
-        return $this->fetchOne("SELECT 1 FROM `ibl_demands` LIMIT 1") !== null;
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_demands` d
+             WHERE d.created_at >= (SELECT MIN(dr.created_at) FROM `ibl_draft` dr WHERE dr.`year` = ?)
+             LIMIT 1",
+            "i",
+            $year
+        ) !== null;
     }
 
     /**

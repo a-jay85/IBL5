@@ -44,7 +44,7 @@ final class OffseasonStepRegistry
             new OffseasonStep('season_awards', 'Generate season awards', 'link', self::LCP, null),
             new OffseasonStep('finals_mvp', 'Set Finals MVP', 'link', self::LCP, null),
             new OffseasonStep('end_of_season_import', 'End-of-season import: retirements (sim updater)', 'automatic', null, null),
-            new OffseasonStep('update_tradition', 'Update tradition', 'link', self::LCP, null),
+            new OffseasonStep('update_tradition', 'Update tradition (in the Free Agency phase)', 'link', self::LCP, null),
             new OffseasonStep('draft_class_upload', 'Upload draft class CSV', 'link', '/ibl5/uploadDraftClass.php', null),
             new OffseasonStep('college_lookup_review', 'College lookup review', 'link', '/ibl5/uploadDraftClass.php', null),
             new OffseasonStep(
@@ -58,10 +58,10 @@ final class OffseasonStepRegistry
                 'fa_demands',
                 'Generate FA demands',
                 'link',
-                '/ibl5/import-demands.php',
-                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasDemands()
+                '/ibl5/fa-demands.php',
+                static fn (OffseasonRepository $repo, int $year): bool => $repo->hasDemands($year)
             ),
-            new OffseasonStep('fa_factors_pfw', 'Set FA factors (PFW)', 'link', self::LCP, null),
+            new OffseasonStep('fa_factors_pfw', 'Set FA factors, PFW (in the Free Agency phase)', 'link', self::LCP, null),
             new OffseasonStep('season_phase', 'Set season phase', 'link', self::LCP, null),
         ];
     }

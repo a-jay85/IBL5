@@ -41,6 +41,28 @@ class OffseasonStepRegistryTest extends TestCase
         self::assertSame(['champion_award', 'draft_pick_rollover'], $actions);
     }
 
+    public function testDemandsStepOpensTheGenerator(): void
+    {
+        $targets = [];
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $targets[$step->key] = $step->target;
+        }
+
+        self::assertSame('/ibl5/fa-demands.php', $targets['fa_demands']);
+        self::assertFileExists(__DIR__ . '/../../fa-demands.php');
+    }
+
+    public function testStepsOnlyOfferedInFreeAgencySaySo(): void
+    {
+        $labels = [];
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $labels[$step->key] = $step->label;
+        }
+
+        self::assertStringContainsString('in the Free Agency phase', $labels['update_tradition']);
+        self::assertStringContainsString('in the Free Agency phase', $labels['fa_factors_pfw']);
+    }
+
     public function testEveryKindIsKnownAndLinksCarryATarget(): void
     {
         foreach (OffseasonStepRegistry::steps() as $step) {

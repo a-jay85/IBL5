@@ -228,6 +228,202 @@ def test_settle_cli_bad_stdin_exits_2():
     assert (r.returncode, r.stdout) == (2, "")
 
 
+# -- post-plan sticky hold (settle verdict, backlog#2476) --------------------------
+
+FIXTURES = os.path.join(REPO_ROOT, "bin", "fixtures", "pr-triage")
+HELD_PRS_LIB = os.path.join(REPO_ROOT, "bin", "lib", "held-prs.sh")
+
+
+def _fixture(name):
+    with open(os.path.join(FIXTURES, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _sticky_body(slim, key=None, banner="READY"):
+    """A post-plan sticky: banner, audit trail with the slim line (and key line), marker."""
+    lines = [f"**{banner}**", "", "<details><summary>Audit trail</summary>", ""]
+    lines.append(slim)
+    if key is not None:
+        lines.append(key)
+    lines += ["", "</details>", "", banner, review_done.STICKY_MARKER]
+    return "\n".join(lines)
+
+
+def _slim(imp=0, deg=0):
+    return f"<!-- slim-review: v1 important={imp} degraded={deg} -->"
+
+
+def _sticky_comment(body, assoc="OWNER"):
+    return {"author_association": assoc, "body": body}
+
+
+def _settle_verdict(comments, tree=T1, fp=F1):
+    r = _settle_cli(json.dumps({"current_tree": tree, "current_fp": fp, "comments": comments}))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+PARITY_BODIES = [
+    _fixture("sticky-slim-important.txt"),
+    _fixture("sticky-slim-degraded.txt"),
+    _fixture("sticky-4818-not-ready.txt"),
+    "x\n" + _slim(0, 0) + "\n",
+    "no slim line here\n",
+    _slim(2, 0) + "\n" + _slim(0, 0) + "\n",
+    _slim(0, 0) + "\n" + _slim(2, 0) + "\n",
+    _slim(1, 0).replace(" -->", " -->\r") + "\r\n",
+    "<!-- slim-review: v1 important=0 degraded=2 -->\n",
+    "<!-- slim-review: v1 important=x degraded=0 -->\n",
+    "<!-- slim-review: v2 important=1 degraded=0 -->\n",
+    _slim(0, 1),
+]
+
+
+@pytest.mark.parametrize("body", PARITY_BODIES)
+def test_slim_held_parity_with_bash(body):
+    r = subprocess.run(["bash", "-c", '. "$1/bin/lib/held-prs.sh"; hp_slim_held "$2"',
+                        "_", REPO_ROOT, body], capture_output=True, text=True, timeout=60)
+    assert r.returncode in (0, 1), r.stderr
+    assert (r.returncode == 0) == review_done.slim_held(body), body
+
+
+def test_slim_counts_near_miss():
+    sc = review_done.slim_counts
+    assert sc("<!-- slim-review: v1 important=0 degraded=2 -->") == "unreadable"
+    assert sc("<!-- slim-review: v1 important=x degraded=0 -->") == "unreadable"
+    assert sc("<!-- slim-review: v2 important=1 degraded=0 -->") is None
+    assert sc("the slim review found important=1") is None
+    assert sc("") is None
+    assert sc(_slim(3, 1)) == (3, True)
+    assert sc(_slim(0, 0) + "\n" + _slim(2, 0)) == (2, False)
+    assert sc(_slim(2, 0) + "\n<!-- slim-review: v1 important=0 degraded=2 -->") == "unreadable"
+
+
+def test_marker_copies_match_owners():
+    from harness import slim_review
+    assert review_done.STICKY_MARKER == fidelity.STICKY_MARKER
+    assert review_done.SLIM_LINE_RE.pattern == slim_review.HOLD_LINE_RE.pattern
+
+
+def test_sticky_fp_line_round_trips_and_rejects_bad_values():
+    line = review_done.sticky_fp_line(T1, F1)
+    m = review_done.STICKY_FP_RE.fullmatch(line)
+    assert m is not None and m.groups() == (T1, F1)
+    assert line.startswith(review_done.STICKY_FP_PREFIX)
+    for bad in ("abc", "A" * 40, T1 + "\n", "", None):
+        with pytest.raises(ValueError):
+            review_done.sticky_fp_line(bad, F1)
+        with pytest.raises(ValueError):
+            review_done.sticky_fp_line(T1, bad)
+
+
+def test_trusted_sticky_picks_last_trusted():
+    ts = review_done.trusted_sticky
+    mine = _sticky_body(_slim(1, 0))
+    other = _sticky_body(_slim(0, 0))
+    assert ts([_sticky_comment(other), _sticky_comment(mine)]) == mine
+    assert ts([_sticky_comment(mine), _sticky_comment(other, "NONE")]) == mine
+    assert ts([_sticky_comment(mine), _sticky_comment(other, "CONTRIBUTOR")]) == mine
+    not_last = mine + "\ntrailing prose"
+    assert ts([_sticky_comment(not_last)]) is None
+    assert ts([]) is None
+    assert ts([_sticky_comment(mine, "NONE")]) is None
+
+
+def test_settle_sticky_ready_banner_important_holds():
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(1, 0)))])
+    assert got == {"state": "pending",
+                   "description": "REVIEW-HOLD: post-plan review holds (1 important finding(s))"}
+
+
+def test_settle_sticky_degraded_holds():
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(0, 1)))])
+    assert got == {"state": "pending",
+                   "description": "REVIEW-HOLD: post-plan review holds (slim review degraded)"}
+
+
+def test_settle_sticky_clean_passes():
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(0, 0)))])
+    assert got == {"state": "success", "description": ""}
+
+
+def test_settle_no_sticky_passes():
+    assert _settle_verdict([_comment(T1)]) == {"state": "success", "description": ""}
+    # A sticky with no slim line is not held either, as in hp_slim_held.
+    bare = _sticky_comment("NOT READY\n" + review_done.STICKY_MARKER)
+    assert _settle_verdict([_comment(T1), bare]) == {"state": "success", "description": ""}
+
+
+def test_settle_untrusted_sticky_ignored():
+    held = _sticky_body(_slim(1, 0))
+    got = _settle_verdict([_comment(T1), _sticky_comment(held, "NONE")])
+    assert got == {"state": "success", "description": ""}
+
+
+def test_settle_marker_missing_still_waits():
+    got = _settle_verdict([_sticky_comment(_sticky_body(_slim(1, 0)))])
+    assert got["state"] == "pending"
+    assert got["description"].startswith(review_done.REVIEW_WAIT_PREFIX)
+
+
+def test_settle_held_sticky_rebase_same_diff_holds():
+    key = review_done.sticky_fp_line(T2, F1)
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(1, 0), key))],
+                          tree=T1, fp=F1)
+    assert got["state"] == "pending"
+    assert got["description"].startswith("REVIEW-HOLD: post-plan review holds")
+
+
+def test_settle_held_sticky_same_tree_holds():
+    key = review_done.sticky_fp_line(T1, F2)
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(0, 1), key))],
+                          tree=T1, fp=F1)
+    assert got["state"] == "pending"
+
+
+def test_settle_held_sticky_new_code_clean_marker_passes():
+    key = review_done.sticky_fp_line(T2, F2)
+    comments = [_comment(T1), _sticky_comment(_sticky_body(_slim(1, 0), key))]
+    assert _settle_verdict(comments, tree=T1, fp=F1) == {"state": "success", "description": ""}
+    got = _settle_verdict(comments, tree=T1, fp=None)
+    assert got["state"] == "pending"
+    assert got["description"].startswith("REVIEW-HOLD: post-plan review holds")
+
+
+def test_settle_legacy_sticky_without_key_holds():
+    legacy = _fixture("sticky-4818-not-ready.txt")
+    assert review_done.STICKY_FP_PREFIX not in legacy
+    for tree, fp in ((T1, F1), (T2, F2), (T1, None)):
+        got = _settle_verdict([_comment(tree), _sticky_comment(legacy)], tree=tree, fp=fp)
+        assert got == {"state": "pending",
+                       "description": "REVIEW-HOLD: post-plan review holds (1 important finding(s))"}
+
+
+def test_settle_unreadable_sticky_holds():
+    bad_slim = _sticky_body("<!-- slim-review: v1 important=0 degraded=2 -->")
+    bad_key = _sticky_body(_slim(1, 0), "<!-- sticky-fp: v1 tree=abc -->")
+    for body in (bad_slim, bad_key):
+        got = _settle_verdict([_comment(T1), _sticky_comment(body)])
+        assert got == {"state": "pending",
+                       "description": "REVIEW-HOLD: post-plan sticky unreadable"}
+
+
+def test_settle_sticky_hold_description_shape():
+    pr_triage = Path(REPO_ROOT, "bin", "pr-triage").read_text(encoding="utf-8")
+    failures = ["PR number unknown", "PR unreadable", "head tree unreadable",
+                "review marker unreadable", "review verdict unreadable"]
+    for f in failures:
+        assert f"REVIEW-HOLD: {f}" in pr_triage, f
+    bodies = [_sticky_body(_slim(7, 0)), _sticky_body(_slim(0, 1)),
+              _sticky_body("<!-- slim-review: v1 important=0 degraded=2 -->"),
+              _sticky_body(_slim(1, 0), "<!-- sticky-fp: v1 tree=abc -->")]
+    for body in bodies:
+        got = _settle_verdict([_comment(T1), _sticky_comment(body)])
+        desc = got["description"]
+        assert desc.startswith("REVIEW-HOLD: ") and len(desc) <= 140
+        assert desc not in {f"REVIEW-HOLD: {f}" for f in failures}
+
+
 # -- shell writer (bin/lib/post-review-findings.sh) -------------------------------
 
 GH_STUB = r"""#!/usr/bin/env bash

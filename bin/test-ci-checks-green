@@ -2212,6 +2212,15 @@ s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 1 1)")"
 run_settle --head-sha="$P_SHA"
 s_want "S50 unanchored posts pending" pending "REVIEW-HOLD: "
 
+# S88 (plan S62): PR 4818. A clean pr-review-done marker for the head tree plus a trusted
+# post-plan sticky whose slim line reports important=1. The sticky holds the PR.
+s_case s88
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE")")" \
+    "$(jq -cn --rawfile b "$SCRIPT_DIR/fixtures/pr-triage/sticky-4818-not-ready.txt" \
+        '{author_association:"OWNER", body:$b}')"
+run_settle --head-sha="$P_SHA"
+s_want "S88 (plan S62) sticky 4818 holds despite clean marker" pending "REVIEW-HOLD: post-plan review holds"
+
 s_case s51
 s_comments "$(s_comment NONE "$(s_marker "$S_TREE")")"
 run_settle --head-sha="$P_SHA"

@@ -431,11 +431,21 @@ if ($method === 'DELETE' && $action === 'set-leaders-htm') {
         $db->close();
         exit;
     }
-    $path = __DIR__ . '/Leaders.htm';
-    if ($present === 1) {
-        file_put_contents($path, '<!-- E2E test fixture -->');
-    } elseif (file_exists($path)) {
-        unlink($path);
+    $path = \JsbParser\LeadersHtmParser::sitePath(__DIR__);
+    $fixture = '<!-- E2E test fixture -->';
+    // A local checkout can hold a real synced Leaders.htm here: never overwrite or delete it.
+    $existing = file_exists($path) ? file_get_contents($path) : null;
+    $ok = true;
+    if ($present === 1 && $existing === null) {
+        $ok = @file_put_contents($path, $fixture) !== false;
+    } elseif ($present === 0 && $existing === $fixture) {
+        $ok = @unlink($path);
+    }
+    if (!$ok) {
+        http_response_code(500);
+        echo json_encode(['error' => 'set-leaders-htm could not write or remove ' . $path]);
+        $db->close();
+        exit;
     }
     echo json_encode(['leaders_htm' => $present === 1 ? 'created' : 'removed']);
     $db->close();

@@ -27,7 +27,7 @@ import { runUpdater } from '../helpers/updater';
 //   - Phase = 'Free Agency' (non-Playoffs, renders no Update-All button)
 //   - No ibl_jsb_history rows with won_championship=1 for year 2026,
 //     so EndOfSeasonImportStep is skipped ("No champion determined yet")
-//   - No Leaders.htm at $basePath/Leaders.htm, so the Generate button
+//   - No Leaders.htm at $basePath/ibl/IBL/Leaders.htm, so the Generate button
 //     is gated behind "Leaders.htm not found" even when votes ≥ 75%
 //   - No 'Most Valuable Player (1st)' award for 2026, so
 //     awardsAlreadyGenerated = false (no short-circuit)

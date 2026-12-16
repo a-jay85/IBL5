@@ -943,6 +943,46 @@ class LeagueControlPanelAwardGenerationServiceTest extends TestCase
         $this->assertSame($all, array_values(array_unique($all)));
     }
 
+    public function testThirdTeamFillsFromFirstThenSecondTeamLeftovers(): void
+    {
+        $voted = ['V1', 'V2', 'V3', 'V4', 'V5', 'V6', 'V7', 'V8', 'V9', 'V10'];
+        $rows = [];
+        foreach ($voted as $i => $name) {
+            $rows[] = ['name' => $name . ', T', 'votes' => 20 - $i, 'pid' => $i + 1];
+        }
+        $this->stubVotingService->method('getEndOfYearResults')->willReturn([
+            ['title' => 'Most Valuable Player', 'rows' => []],
+            ['title' => 'Sixth Man of the Year', 'rows' => []],
+            ['title' => 'Rookie of the Year', 'rows' => $rows],
+            ['title' => 'GM of the Year', 'rows' => []],
+        ]);
+
+        /** @var array<string, list<string>> $awardsByTeam */
+        $awardsByTeam = [];
+        $this->stubRepository->method('upsertAward')
+            ->willReturnCallback(function (int $year, string $award, string $name) use (&$awardsByTeam): int {
+                if (str_starts_with($award, 'All-Rookie')) {
+                    $awardsByTeam[$award][] = $name;
+                }
+                return 1;
+            });
+
+        // Votes fill the first two teams, and V9/V10 leave two holes on the JSB third team.
+        $leadersPath = $this->writeLeadersHtmWithRookieTeams([
+            ['FirstLeft', 'V1', 'V2', 'V3', 'V4'],
+            ['SecondLeftA', 'SecondLeftB', 'V5', 'V6', 'V7'],
+            ['V9', 'Third1', 'Third2', 'Third3', 'V10'],
+        ]);
+        $this->service->generateSeasonAwards(2025, $leadersPath);
+
+        $this->assertSame(array_slice($voted, 0, 5), $awardsByTeam['All-Rookie Team (1st)'] ?? []);
+        $this->assertSame(array_slice($voted, 5), $awardsByTeam['All-Rookie Team (2nd)'] ?? []);
+        $this->assertSame(
+            ['Third1', 'Third2', 'Third3', 'FirstLeft', 'SecondLeftA'],
+            $awardsByTeam['All-Rookie Team (3rd)'] ?? [],
+        );
+    }
+
     /**
      * Write Leaders.htm with the given All Rookie teams and filler for other required sections.
      *

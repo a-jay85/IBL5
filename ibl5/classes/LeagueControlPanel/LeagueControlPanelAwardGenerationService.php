@@ -290,12 +290,17 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
         }
 
         // Fill remaining spots from Leaders.htm
+        $higherJsbPlayers = [];
         for ($t = 0; $t < 3; $t++) {
+            // Votes can push a player off a higher JSB team; fill from those last, never from lower teams
+            $ownJsbPlayers = $jsbTeams[$teamNames[$t]] ?? [];
+            $jsbPlayers = array_merge($ownJsbPlayers, $higherJsbPlayers);
+            $higherJsbPlayers = array_merge($higherJsbPlayers, $ownJsbPlayers);
+
             if (count($teams[$t]) >= $teamSize) {
                 continue;
             }
 
-            $jsbPlayers = $jsbTeams[$teamNames[$t]] ?? [];
             foreach ($jsbPlayers as $name) {
                 if (isset($assigned[$name])) {
                     continue;
@@ -304,20 +309,6 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
                 $assigned[$name] = true;
                 if (count($teams[$t]) >= $teamSize) {
                     break;
-                }
-            }
-
-            // Votes can push a player off a higher JSB team; fill from those, never lower ones
-            for ($higher = 0; $higher < $t && count($teams[$t]) < $teamSize; $higher++) {
-                foreach ($jsbTeams[$teamNames[$higher]] ?? [] as $name) {
-                    if (isset($assigned[$name])) {
-                        continue;
-                    }
-                    $teams[$t][] = $name;
-                    $assigned[$name] = true;
-                    if (count($teams[$t]) >= $teamSize) {
-                        break;
-                    }
                 }
             }
         }

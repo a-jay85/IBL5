@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace OffseasonChecklist;
 
 /**
- * Gives every ibl_hist player of the Finals winner an 'IBL Champion' ibl_awards row.
+ * Gives every player on the Finals winner's end-of-season roster (ibl_plr_snapshots) an 'IBL Champion'
+ * ibl_awards row, including players with 0 games.
  */
 final class ChampionAwardService
 {
@@ -25,28 +26,23 @@ final class ChampionAwardService
             return ['success' => false, 'message' => "The {$year} Finals (round 4) are not complete."];
         }
 
-        // ibl_hist fills on every sim, so rows alone can hold a mid-season roster.
+        // The ibl_hist refresh marks the after-season save as loaded; mid-season rows alone do not.
         if (!$this->repository->hasCompletedIblHistRefresh($year)) {
             return [
                 'success' => false,
-                'message' => "The {$year} end-of-season ibl_hist refresh has not run. Run the sim updater first.",
+                'message' => "The {$year} after-season save has not been loaded. Upload it and run the sim updater first.",
             ];
         }
 
-        if ($this->repository->countHistRows($year, $winner) === 0) {
+        if ($this->repository->countTitleRoster($year, $winner) === 0) {
             return [
                 'success' => false,
-                'message' => "ibl_hist has no {$year} rows for team {$winner}. Run the updater's ibl_hist refresh first.",
+                'message' => "The {$year} after-season save has no players for team {$winner}. Upload it again and run the sim updater.",
             ];
         }
 
-        $result = $this->repository->insertChampionAwards($year, $winner, self::AWARD);
+        $inserted = $this->repository->insertChampionAwards($year, $winner, self::AWARD);
 
-        $message = "Added {$result['inserted']} " . self::AWARD . " rows for {$year}.";
-        if ($result['skipped'] !== []) {
-            $message .= ' Skipped names longer than 32 characters: ' . implode(', ', $result['skipped']) . '.';
-        }
-
-        return ['success' => true, 'message' => $message];
+        return ['success' => true, 'message' => "Added {$inserted} " . self::AWARD . " rows for {$year}."];
     }
 }

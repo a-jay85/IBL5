@@ -358,15 +358,21 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * How many ibl_hist rows a team has for a season.
+     * How many players a team has on its end-of-season roster for a season, read from the
+     * after-season save in ibl_plr_snapshots. Ordinals above PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL
+     * are the free-agent area of the JSB file: a cut player keeps his old teamid there, so he
+     * must not count as on the roster.
      */
-    public function countHistRows(int $year, int $teamid): int
+    public function countTitleRoster(int $year, int $teamid): int
     {
+        $lastTeamOrdinal = \PlrParser\PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL;
         $row = $this->fetchOne(
-            "SELECT COUNT(*) AS n FROM `ibl_hist` WHERE `year` = ? AND `teamid` = ?",
-            "ii",
+            "SELECT COUNT(*) AS n FROM `ibl_plr_snapshots`
+             WHERE `season_year` = ? AND `teamid` = ? AND `snapshot_phase` = 'end-of-season' AND `ordinal` <= ?",
+            "iii",
             $year,
-            $teamid
+            $teamid,
+            $lastTeamOrdinal
         );
 
         if ($row === null) {
@@ -377,42 +383,25 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
     }
 
     /**
-     * Write one ibl_awards row per ibl_hist row of the team and season. Names longer than
-     * ibl_awards.name (varchar(32)) are reported in `skipped`, never truncated.
-     * Runs in one transaction. The unique key (year, award, name) makes a repeat a no-op.
-     *
-     * @return array{inserted: int, skipped: list<string>}
+     * Write one ibl_awards row per player on the team's end-of-season roster (same rule as
+     * countTitleRoster, so a cut player in the free-agent area gets none). Returns the number of
+     * rows inserted. The unique key (year, award, name) makes a repeat a no-op.
      */
-    public function insertChampionAwards(int $year, int $teamid, string $award): array
+    public function insertChampionAwards(int $year, int $teamid, string $award): int
     {
-        return $this->transactional(function () use ($year, $teamid, $award): array {
-            $skipped = [];
-            $rows = $this->fetchAll(
-                "SELECT name FROM `ibl_hist` WHERE `year` = ? AND `teamid` = ? AND CHAR_LENGTH(name) > 32",
-                "ii",
-                $year,
-                $teamid
-            );
-            foreach ($rows as $row) {
-                $name = $row['name'];
-                if (is_string($name)) {
-                    $skipped[] = $name;
-                }
-            }
+        $lastTeamOrdinal = \PlrParser\PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL;
 
-            $inserted = $this->execute(
-                "INSERT INTO `ibl_awards` (year, award, name)
-                 SELECT ?, ?, h.name FROM `ibl_hist` h
-                 WHERE h.year = ? AND h.teamid = ? AND CHAR_LENGTH(h.name) <= 32
-                 ON DUPLICATE KEY UPDATE table_id = table_id",
-                "isii",
-                $year,
-                $award,
-                $year,
-                $teamid
-            );
-
-            return ['inserted' => $inserted, 'skipped' => $skipped];
-        });
+        return $this->execute(
+            "INSERT INTO `ibl_awards` (year, award, name)
+             SELECT ?, ?, s.name FROM `ibl_plr_snapshots` s
+             WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = 'end-of-season' AND s.ordinal <= ?
+             ON DUPLICATE KEY UPDATE table_id = table_id",
+            "isiii",
+            $year,
+            $award,
+            $year,
+            $teamid,
+            $lastTeamOrdinal
+        );
     }
 }

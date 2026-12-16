@@ -21,7 +21,7 @@ final class OffseasonStepRegistry
         return [
             new OffseasonStep(
                 'end_of_season_save',
-                'Upload the save made right after JSB ends the season, then run the sim updater (while the phase is Playoffs)',
+                'Upload the save made after the last playoff game, before End Season in JSB, then run the sim updater (while the phase is Playoffs)',
                 'link',
                 self::LCP,
                 static fn (OffseasonRepository $repo, int $year): bool => $repo->hasCompletedIblHistRefresh($year)
@@ -106,7 +106,7 @@ final class OffseasonStepRegistry
             ),
             new OffseasonStep('update_tradition', 'Update tradition (in the Free Agency phase)', 'link', self::LCP, null),
             new OffseasonStep('fa_factors_pfw', 'Set FA factors, PFW (in the Free Agency phase)', 'link', self::LCP, null),
-            new OffseasonStep('jsb_export', 'Run the JSB offseason export (after free agency closes, before Set Waivers To Free Agents)', 'link', '/ibl5/scripts/jsbExport.php', null),
+            new OffseasonStep('jsb_export', 'After free agency closes: press End Season in JSB, upload that save without running the sim updater, then run the JSB offseason export (before Set Waivers To Free Agents)', 'link', '/ibl5/scripts/jsbExport.php', null),
         ];
     }
 }

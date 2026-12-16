@@ -202,6 +202,34 @@ try {
         $sourceNotes[] = 'IBL5.' . $extension . ' source: ' . $source->kind . ' ' . $source->name;
     }
 
+    // ── LGE check (offseason only) ─────────────────────────────────────
+    // Runs before any file is written: a .plr from a save JSB cannot take to Camp is no use on its own.
+
+    $markedLge = null;
+    if ($isOffseason) {
+        $lgeBytes = is_file($lgeInput) ? file_get_contents($lgeInput) : false;
+        $lgeError = null;
+        if ($lgeBytes === false) {
+            $lgeError = 'IBL5.lge not found in the season backup archive or at ' . $basePath . '/IBL5.lge';
+        } else {
+            try {
+                $markedLge = \LeagueConfig\LgeFileWriter::markPreCamp($lgeBytes);
+            } catch (\RuntimeException $e) {
+                $lgeError = $e->getMessage();
+            }
+        }
+        if ($lgeError !== null) {
+            echo '<h2>Offseason Export</h2>';
+            foreach ($sourceNotes as $note) {
+                echo '<p>' . HtmlSanitizer::safeHtmlOutput($note) . '</p>';
+            }
+            echo '<p class="error">ERROR: ' . HtmlSanitizer::safeHtmlOutput($lgeError) . '</p>';
+            echo '<p class="error">This run wrote no files.</p></body></html>';
+
+            return;
+        }
+    }
+
     // ── PLR Export ─────────────────────────────────────────────────────
 
     echo '<h2>PLR Export</h2>';
@@ -256,23 +284,13 @@ try {
 
     // ── LGE Export (offseason only) ────────────────────────────────────
 
-    if ($isOffseason) {
+    if ($markedLge !== null) {
         echo '<h2>LGE Export</h2>';
 
-        $lgeBytes = is_file($lgeInput) ? file_get_contents($lgeInput) : false;
-        if ($lgeBytes === false) {
-            echo '<p class="error">ERROR: IBL5.lge not found in the season backup archive or at ' . HtmlSanitizer::safeHtmlOutput($basePath . '/IBL5.lge') . '</p>';
+        if (file_put_contents($lgeOutput, $markedLge) === false) {
+            echo '<p class="error">ERROR: could not write IBL5_export.lge</p>';
         } else {
-            try {
-                $marked = \LeagueConfig\LgeFileWriter::markPreCamp($lgeBytes);
-                if (file_put_contents($lgeOutput, $marked) === false) {
-                    echo '<p class="error">ERROR: could not write IBL5_export.lge</p>';
-                } else {
-                    echo '<p class="success">Wrote IBL5_export.lge (pre-camp)</p>';
-                }
-            } catch (\RuntimeException $e) {
-                echo '<p class="error">ERROR: ' . HtmlSanitizer::safeHtmlOutput($e->getMessage()) . '</p>';
-            }
+            echo '<p class="success">Wrote IBL5_export.lge (pre-camp)</p>';
         }
     }
 

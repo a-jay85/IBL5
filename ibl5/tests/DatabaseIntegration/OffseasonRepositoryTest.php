@@ -146,62 +146,92 @@ class OffseasonRepositoryTest extends DatabaseTestCase
         self::assertSame(0, $this->countRows('ibl_draft_picks_history', self::YEAR));
     }
 
-    public function testInsertsOneAwardRowPerChampionHistRow(): void
+    public function testInsertsOneAwardRowPerEndOfSeasonRosterPlayer(): void
     {
         $champion = $this->teams[0]['teamid'];
-        $this->insertHistRow(200000001, 'Champ One', self::YEAR, ['teamid' => $champion]);
-        $this->insertHistRow(200000002, 'Champ Two', self::YEAR, ['teamid' => $champion]);
-        $this->insertHistRow(200000003, 'Champ Three', self::YEAR, ['teamid' => $champion]);
+        $this->insertSnapshotPlayer(200000001, 'Champ One', $champion);
+        $this->insertSnapshotPlayer(200000002, 'Champ Two', $champion);
+        $this->insertSnapshotPlayer(200000003, 'Champ Three', $champion);
 
-        $result = $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion');
+        $inserted = $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion');
 
-        self::assertSame(3, $result['inserted']);
-        self::assertSame([], $result['skipped']);
+        self::assertSame(3, $inserted);
         self::assertSame(['Champ One', 'Champ Three', 'Champ Two'], $this->championAwardNames());
+    }
+
+    public function testRosterPlayerWithZeroGamesGetsAward(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $this->insertSnapshotPlayer(200000001, 'Played Games', $champion, ['stats_gm' => 40]);
+        $this->insertSnapshotPlayer(200000002, 'Never Played', $champion, ['stats_gm' => 0]);
+
+        self::assertSame(2, $this->repo->countTitleRoster(self::YEAR, $champion));
+        self::assertSame(2, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
+        self::assertSame(['Never Played', 'Played Games'], $this->championAwardNames());
+    }
+
+    public function testCutPlayerInFreeAgentOrdinalAreaGetsNoAward(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $this->insertSnapshotPlayer(200000001, 'On Roster', $champion);
+        // A cut player keeps his old teamid but moves to the free-agent area (ordinal above 960).
+        $this->insertSnapshotPlayer(200000002, 'Cut Player', $champion, ['ordinal' => 1239]);
+
+        self::assertSame(1, $this->repo->countTitleRoster(self::YEAR, $champion));
+        self::assertSame(1, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
+        self::assertSame(['On Roster'], $this->championAwardNames());
+    }
+
+    public function testLastTeamOrdinalIsInAndNextOrdinalIsOut(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $last = \PlrParser\PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL;
+        $this->insertSnapshotPlayer(200000001, 'At Limit', $champion, ['ordinal' => $last]);
+        $this->insertSnapshotPlayer(200000002, 'Past Limit', $champion, ['ordinal' => $last + 1]);
+
+        self::assertSame(1, $this->repo->countTitleRoster(self::YEAR, $champion));
+        self::assertSame(1, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
+        self::assertSame(['At Limit'], $this->championAwardNames());
+    }
+
+    public function testMidSeasonAndPlayoffsSnapshotsDoNotCountAsRoster(): void
+    {
+        $champion = $this->teams[0]['teamid'];
+        $this->insertSnapshotPlayer(200000001, 'Mid Season', $champion, ['snapshot_phase' => 'mid-season']);
+        $this->insertSnapshotPlayer(200000002, 'Playoffs', $champion, ['snapshot_phase' => 'playoffs']);
+
+        self::assertSame(0, $this->repo->countTitleRoster(self::YEAR, $champion));
+        self::assertSame(0, $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion'));
+        self::assertSame([], $this->championAwardNames());
     }
 
     public function testChampionSecondRunInsertsNothing(): void
     {
         $champion = $this->teams[0]['teamid'];
-        $this->insertHistRow(200000001, 'Champ One', self::YEAR, ['teamid' => $champion]);
-        $this->insertHistRow(200000002, 'Champ Two', self::YEAR, ['teamid' => $champion]);
+        $this->insertSnapshotPlayer(200000001, 'Champ One', $champion);
+        $this->insertSnapshotPlayer(200000002, 'Champ Two', $champion);
 
         $first = $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion');
         $second = $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion');
 
-        self::assertSame(2, $first['inserted']);
-        self::assertSame(0, $second['inserted']);
+        self::assertSame(2, $first);
+        self::assertSame(0, $second);
         self::assertCount(2, $this->championAwardNames());
-    }
-
-    public function testSkipsNamesLongerThanAwardNameColumn(): void
-    {
-        $champion = $this->teams[0]['teamid'];
-        $longName = str_repeat('A', 33);
-        $exactName = str_repeat('B', 32);
-        $this->insertHistRow(200000001, $longName, self::YEAR, ['teamid' => $champion]);
-        $this->insertHistRow(200000002, $exactName, self::YEAR, ['teamid' => $champion]);
-
-        $result = $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion');
-
-        self::assertSame(1, $result['inserted']);
-        self::assertSame([$longName], $result['skipped']);
-        self::assertSame([$exactName], $this->championAwardNames());
     }
 
     public function testIgnoresRunnerUpAndOtherYears(): void
     {
         $champion = $this->teams[0]['teamid'];
         $runnerUp = $this->teams[1]['teamid'];
-        $this->insertHistRow(200000001, 'Champ One', self::YEAR, ['teamid' => $champion]);
-        $this->insertHistRow(200000002, 'Runner Up', self::YEAR, ['teamid' => $runnerUp]);
-        $this->insertHistRow(200000001, 'Champ One', self::YEAR - 1, ['teamid' => $champion]);
+        $this->insertSnapshotPlayer(200000001, 'Champ One', $champion);
+        $this->insertSnapshotPlayer(200000002, 'Runner Up', $runnerUp);
+        $this->insertSnapshotPlayer(200000003, 'Last Year', $champion, ['season_year' => self::YEAR - 1]);
 
-        $result = $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion');
+        $inserted = $this->repo->insertChampionAwards(self::YEAR, $champion, 'IBL Champion');
 
-        self::assertSame(1, $result['inserted']);
+        self::assertSame(1, $inserted);
         self::assertSame(['Champ One'], $this->championAwardNames());
-        self::assertSame(1, $this->repo->countHistRows(self::YEAR, $champion));
+        self::assertSame(1, $this->repo->countTitleRoster(self::YEAR, $champion));
         self::assertSame(0, $this->countRows('ibl_awards', self::YEAR - 1));
     }
 
@@ -505,6 +535,23 @@ class OffseasonRepositoryTest extends DatabaseTestCase
     {
         [$first, $second] = $this->teams;
         $this->insertPlayoffSeriesResultRow(self::YEAR, 4, $first['teamid'], $second['teamid'], $first['name'], $second['name'], $winnerGames, $loserGames);
+    }
+
+    /**
+     * @param array<string, int|string> $overrides
+     */
+    private function insertSnapshotPlayer(int $pid, string $name, int $teamid, array $overrides = []): void
+    {
+        $this->insertRow('ibl_plr_snapshots', array_merge([
+            'pid' => $pid,
+            'name' => $name,
+            'season_year' => self::YEAR,
+            'snapshot_phase' => 'end-of-season',
+            'source_archive' => 'test',
+            'teamid' => $teamid,
+            'ordinal' => 1,
+            'stats_gm' => 30,
+        ], $overrides));
     }
 
     private function insertSnapshotPhase(string $phase): void

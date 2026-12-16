@@ -27,12 +27,17 @@ final class LgeFileWriter
     public const FA_DONE_FLAG_OFFSET = 10482;
     /** @var list<int> */
     public const PHASE_OFFSETS = [12002, 12004];
+    /** JSB's phase after the last playoff game and before its End Season button is pressed. */
+    public const SEASON_NOT_ENDED_PHASE = '1';
     public const PREDRAFT_PHASE = '3';
     public const PRE_CAMP_PHASE = '7';
 
     private const MIN_LENGTH = 12005;
 
     /**
+     * A save from before JSB's End Season step is refused. End Season ages every player and
+     * rolls the career and history files, and no later step does that work.
+     *
      * @throws \RuntimeException when the file is too short, the year field is not
      *                           4 digits, or a phase byte is neither '3' nor '7'
      */
@@ -47,6 +52,13 @@ final class LgeFileWriter
         $year = substr($bytes, self::YEAR_OFFSET, self::YEAR_WIDTH);
         if (!ctype_digit($year)) {
             throw new \RuntimeException('LGE year field at offset ' . self::YEAR_OFFSET . ' is not 4 digits.');
+        }
+
+        if ($bytes[self::PHASE_OFFSETS[0]] === self::SEASON_NOT_ENDED_PHASE) {
+            throw new \RuntimeException(
+                'JSB has not ended the season in this save. Load it in JSB, click Progress, End Season, then Yes,'
+                . ' and close Season Awards. JSB saves the league. Upload that save as the newest backup and run this export again.'
+            );
         }
 
         $phases = [];

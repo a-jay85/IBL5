@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-14
+last_verified: 2026-12-15
 ---
 
 # IBL5 Architecture Decision Records
@@ -162,6 +162,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0349](0349-ci-pr-diff-base-head-parent.md) | CI PR diffs use the merge commit's parent as the base | Accepted | A `pull_request` job diffs from `$(git rev-parse HEAD^1)` and never from `github.event.pull_request.base.sha`; a `bin/` diff from `origin/<base>` narrows with `...` or `merge-base`; `bin/check-two-dot-diff-base` enforces both, with `# two-dot-ok: <reason>` for deliberate uses. |
 | [0351](0351-retire-outcome-bot.md) | Retire the outcome bot; a named proof test replaces it | Accepted | Gate [OC] in `bin/check-plan` requires a `**Proof:**` line naming the proving test, or a no-test line with `auto_merge: false`; the slim reviewer checks the named test. |
 | [0352](0352-prefire-phases-advisory.md) | Prefire phases stage is advisory | Accepted | A `MISSING-PHASE:` item prints a `WARN phases` line and returns 0, so `bin/post-plan-now` no longer refuses the fire on it; a conformance crash still exits 3. |
+| [0354](0354-jsb-parity-m2-segments.md) | JSB parity milestone 2 segments | Accepted | The parity loop runs milestone 2 with its own staged 07-08 start and a second playoff recording, and counts it done only when both segments replay clean on one engine HEAD. |
 
 ## When an ADR is Required
 

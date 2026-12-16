@@ -220,7 +220,7 @@ def marker_verdict(current_tree: str | None, markers: list[dict],
     return {"state": "pass", "why": f"/pr-review done on tree {current_tree[:12]}"}
 
 
-STICKY_UNREADABLE = "post-plan sticky unreadable"
+_STICKY_UNREADABLE = "post-plan sticky unreadable"
 
 
 def sticky_verdict(comments: list[dict], current_tree: str | None,
@@ -238,7 +238,7 @@ def sticky_verdict(comments: list[dict], current_tree: str | None,
     counts = slim_counts(body)
     if counts is None:
         return None
-    unreadable = {"state": "hold", "why": STICKY_UNREADABLE}
+    unreadable = {"state": "hold", "why": _STICKY_UNREADABLE}
     if counts == "unreadable":
         return unreadable
     imp, degraded = counts

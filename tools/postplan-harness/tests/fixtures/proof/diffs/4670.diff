@@ -1,0 +1,65 @@
+diff --git a/ibl5/classes/FreeAgency/Admin/FreeAgencyAdminRepository.php b/ibl5/classes/FreeAgency/Admin/FreeAgencyAdminRepository.php
+index 28fac4d868..0da906fddc 100644
+--- a/ibl5/classes/FreeAgency/Admin/FreeAgencyAdminRepository.php
++++ b/ibl5/classes/FreeAgency/Admin/FreeAgencyAdminRepository.php
+@@ -92,6 +92,7 @@ public function updatePlayerContract(
+         int $offer5,
+         int $offer6
+     ): int {
++        // 800 matches the roster ordinal WaiversRepository::signPlayerFromWaivers() gives a claimed player.
+         return $this->execute(
+             "UPDATE `ibl_plr`
+              SET cy = 0,
+@@ -103,6 +104,7 @@ public function updatePlayerContract(
+                  salary_yr6 = ?,
+                  cyt = ?,
+                  teamid = ?,
++                 ordinal = CASE WHEN ordinal > " . \League\JsbConstants::WAIVERS_ORDINAL . " THEN 800 ELSE ordinal END,
+                  dc_teamid = NULL,
+                  fa_signing_flag = 1
+              WHERE pid = ?
+diff --git a/ibl5/classes/League/League.php b/ibl5/classes/League/League.php
+index 8df3e22b18..75e31adf34 100644
+--- a/ibl5/classes/League/League.php
++++ b/ibl5/classes/League/League.php
+@@ -160,7 +160,7 @@ public function getFreeAgentsResult(Season $season): array
+             "SELECT *
+             FROM `ibl_plr`
+             WHERE retired = 0
+-              AND CASE COALESCE(cy, 0) + 1
++              AND ((CASE COALESCE(cy, 0) + 1
+                   WHEN 1 THEN salary_yr1
+                   WHEN 2 THEN salary_yr2
+                   WHEN 3 THEN salary_yr3
+@@ -168,7 +168,7 @@ public function getFreeAgentsResult(Season $season): array
+                   WHEN 5 THEN salary_yr5
+                   WHEN 6 THEN salary_yr6
+                   ELSE 0
+-              END = 0
++              END = 0) OR (ordinal > " . JsbConstants::WAIVERS_ORDINAL . " AND name != '(no starter)'))
+             ORDER BY name ASC, pid ASC"
+         );
+     }
+diff --git a/ibl5/classes/Waivers/WaiversRepository.php b/ibl5/classes/Waivers/WaiversRepository.php
+index 2bb8b347f1..386a2f50e4 100644
+--- a/ibl5/classes/Waivers/WaiversRepository.php
++++ b/ibl5/classes/Waivers/WaiversRepository.php
+@@ -32,11 +32,15 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
+     private const SIGN_RULE = "`retired` = 0 AND `ordinal` > " . JsbConstants::WAIVERS_ORDINAL
+         . " AND `name` != '(no starter)'";
+ 
+-    /** Offseason add-list rule (League::getFreeAgentsResult()). */
+-    private const SIGN_RULE_OFFSEASON = "`retired` = 0 AND CASE COALESCE(`cy`, 0) + 1"
++    /**
++     * Offseason add-list rule (League::getFreeAgentsResult()): free agents, plus
++     * waived players even when they still hold next-season salary.
++     */
++    private const SIGN_RULE_OFFSEASON = "`retired` = 0 AND ((CASE COALESCE(`cy`, 0) + 1"
+         . " WHEN 1 THEN `salary_yr1` WHEN 2 THEN `salary_yr2` WHEN 3 THEN `salary_yr3`"
+         . " WHEN 4 THEN `salary_yr4` WHEN 5 THEN `salary_yr5` WHEN 6 THEN `salary_yr6`"
+-        . " ELSE 0 END = 0";
++        . " ELSE 0 END = 0)"
++        . " OR (`ordinal` > " . JsbConstants::WAIVERS_ORDINAL . " AND `name` != '(no starter)'))";
+ 
+     /**
+      * Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('db').

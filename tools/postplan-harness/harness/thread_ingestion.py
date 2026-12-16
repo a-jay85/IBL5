@@ -17,10 +17,9 @@ from .fidelity import (GATE_EDIT_DENY_TEXT, GATE_OWNING_PREFIXES, REMEDIATION_AL
                        REMEDIATION_DENIED_TOOLS, _norm_title, denied_gate_edits)
 from .adapters.llm import extract_json
 from . import outcome_log
-from .labels import NON_HOLDING_LABELS, parse_label
+from .labels import NON_HOLDING_LABELS, TRUSTED_LOGIN, parse_label
 from .state import HarnessError
 
-TRUSTED_LOGIN = "a-jay85"
 PURPOSE = "thread-remediation"
 # A thread fixer works on files only. Nothing puts the PR body back when its work is
 # dropped, so it may not edit the body (`gh api` is already denied).

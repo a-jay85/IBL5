@@ -11,6 +11,10 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+# The one login whose comments the harness trusts. It lives in this import-free module so the
+# arming code can read it without pulling in the thread fixer.
+TRUSTED_LOGIN = "a-jay85"
+
 LABEL_IMPORTANT, LABEL_NIT, LABEL_PREEXISTING = "important", "nit", "pre-existing"
 LABELS = (LABEL_IMPORTANT, LABEL_NIT, LABEL_PREEXISTING)
 NON_HOLDING_LABELS = (LABEL_NIT, LABEL_PREEXISTING)

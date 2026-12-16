@@ -237,6 +237,12 @@ impl_model: sonnet
 - `bin/foo`
 - `bin/bar`
 
+## Outcome
+
+**Outcome:** A plan author runs foo on bad input and gets one line that names the problem
+**Proof:** `ibl5/tests/FooTest.php` case `testAlpha`
+**Real run:** `bin/foo --x` exit 0
+
 ## Required Test Methods
 
 - `testAlpha`

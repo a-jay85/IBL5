@@ -1,0 +1,50 @@
+diff --git a/ibl5/modules/OffseasonAdmin/index.php b/ibl5/modules/OffseasonAdmin/index.php
+index 1111111..2222222 100644
+--- a/ibl5/modules/OffseasonAdmin/index.php
++++ b/ibl5/modules/OffseasonAdmin/index.php
+@@ -10,5 +10,7 @@ require_once __DIR__ . '/../../mainfile.php';
+ 
+ $repository = new \Offseason\OffseasonRepository($mysqli_db);
+ 
++$teamId = (int) $_POST['tid'];
++$repository->advance($teamId);
+ echo $view->render();
+ 
+diff --git a/ibl5/classes/Offseason/OffseasonRepository.php b/ibl5/classes/Offseason/OffseasonRepository.php
+index 3333333..4444444 100644
+--- a/ibl5/classes/Offseason/OffseasonRepository.php
++++ b/ibl5/classes/Offseason/OffseasonRepository.php
+@@ -20,6 +20,7 @@ final class OffseasonRepository
+     public function advance(int $teamId): void
+     {
+         $stmt = $this->db->prepare('UPDATE ibl_offseason SET phase = phase + 1 WHERE tid = ?');
++        $this->log($teamId);
+         $stmt->bind_param('i', $teamId);
+     }
+ }
+diff --git a/ibl5/migrations/999_offseason_phase.sql b/ibl5/migrations/999_offseason_phase.sql
+new file mode 100644
+index 0000000..5555555
+--- /dev/null
++++ b/ibl5/migrations/999_offseason_phase.sql
+@@ -0,0 +1 @@
++ALTER TABLE ibl_offseason ADD COLUMN phase INT NOT NULL DEFAULT 0;
+diff --git a/ibl5/tests/e2e/smoke/offseason-admin.spec.ts b/ibl5/tests/e2e/smoke/offseason-admin.spec.ts
+new file mode 100644
+index 0000000..6666666
+--- /dev/null
++++ b/ibl5/tests/e2e/smoke/offseason-admin.spec.ts
+@@ -0,0 +1,4 @@
++test('a visitor is refused', async ({ page }) => {
++  await page.goto('modules.php?name=OffseasonAdmin');
++  await expect(page.getByText('Access denied')).toBeVisible();
++});
+diff --git a/ibl5/tests/Offseason/OffseasonRepositoryTest.php b/ibl5/tests/Offseason/OffseasonRepositoryTest.php
+new file mode 100644
+index 0000000..7777777
+--- /dev/null
++++ b/ibl5/tests/Offseason/OffseasonRepositoryTest.php
+@@ -0,0 +1,3 @@
++<?php
++// fixture database rows only
++$this->seedTeam(1);

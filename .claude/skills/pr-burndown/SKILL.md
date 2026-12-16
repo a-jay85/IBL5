@@ -70,7 +70,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   gets a card. The bot fixes it and reviews it again first, always.
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
 - When the owner says "merge it" on a non-UI PR, run `gh pr merge <N> --squash --auto`. On a
-  UI PR, run that command and also `gh pr edit <N> --add-label human-approved`.
+  UI PR, run that command and also `gh pr edit <N> --add-label human-approved`. Run the proof gate from Unarmed PRs first.
 - Do not arm a PR this run did not fix.
 - The fix job never fires post-plan, never waits on a post-plan verdict and never opens an
   interactive repair run.
@@ -267,6 +267,7 @@ close it. Say on the card why the PR looks unarmed (the PR body, the plan's
 `auto_merge: false`, or a comment). Run the merge line below only on the owner's "arm it" answer.
 
 ```bash
+bin/outcome-verdict state --pr <N> --head <head sha> --gate || exit 0
 gh pr merge <N> --squash --auto --match-head-commit <head sha>
 ```
 
@@ -316,6 +317,7 @@ returned 404, because nobody published the gallery for that head.
 
 Recommend no `merges: true` option while the card's
 real failures are not `none`, because the script exits 2 on it.
+Never write "merge it" unprompted for such a PR. Its option is the proof re-run that pr-cycle-tick queues.
 
 The card carries only what bears on the call. The gritty detail stays in the PR body.
 Write `does`, `undo`, `risks`, `evidence` and the options as the effect on the call, in
@@ -388,7 +390,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 - The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. No field turns this off.
 - A merge conflict that needs the owner's call takes `owner_call: true`, `"conflict_needs_you": true` and an option for it. Leave the field out when the bot will rebase.
 - With `owner_call: true`, every field above is required except `why_next`, `notes` and `risks`. The `notes` keys are `tests`, `comments`, `bot_review` and `easy_undo`, at most four words each. A note shows only on a red or risky cell.
-- Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. It also refuses one on a behavior PR whose outcome is broken, could-not-check, stale, missing, garbled, unreadable or absent. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
+- Every option carries `merges`: true when choosing it merges the PR or arms auto-merge, false otherwise. A missing or non-boolean `merges` exits 2. The script refuses to recommend a `merges: true` option while the card's real failures are not `none`. It also refuses any option that merges a PR whose card `tested:` state is not pass, exempt or wording. A UI PR that only waits on `human-signoff` has no real failures, so it passes.
 - With `owner_call: true`, `screenshots` has one entry per visual link on the card. Key each entry by the exact URL and write one line saying what you saw after you opened that image. A card with no visual links takes no `screenshots`. The script refuses a missing description and a URL the card does not hold. It shows a direct `.png` link as an image with its description below it. A gallery link stays a link. When the card has `media`, every CI screenshot stays a link.
 - A PR that waits on `human-signoff` needs `media`, or the script exits 2. The owner can't judge a visual change from words. Start the PR's site with `bin/wt-stack start <slug>`, take the shots with Playwright, and stop the site after. When the change shows on no page, such as a Discord bot change, give `no_picture` in place of `media`: one line saying why there is nothing to see. The script refuses it when the card has visual links.
   - Show today and the new version in one picture, one above the other, with each labeled. Crop it to the part that changed, because the page is about 700 pixels wide. The script refuses a picture over 1500 pixels on a side.

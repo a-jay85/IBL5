@@ -1,0 +1,53 @@
+diff --git a/ibl5/migrations/235_team_total_score_calc_points_fallback.sql b/ibl5/migrations/235_team_total_score_calc_points_fallback.sql
+new file mode 100644
+index 0000000000..3b82a0f6ef
+--- /dev/null
++++ b/ibl5/migrations/235_team_total_score_calc_points_fallback.sql
+@@ -0,0 +1,34 @@
++-- CAST(... AS SIGNED) keeps both score columns signed bigint, because the margin query
++-- subtracts them.
++
++CREATE OR REPLACE VIEW `vw_team_total_score` AS
++SELECT `b`.`game_date` AS `game_date`,
++       `b`.`visitor_teamid` AS `visitor_teamid`,
++       `b`.`home_teamid` AS `home_teamid`,
++       `b`.`game_type` AS `game_type`,
+diff --git a/ibl5/migrations/README.md b/ibl5/migrations/README.md
+index 5392ab7b64..5a61eca7fe 100644
+--- a/ibl5/migrations/README.md
++++ b/ibl5/migrations/README.md
+@@ -383,7 +383,7 @@ Implements the IBL5 Database Optimization Audit:
+ 
+ **Part 5 - Create Optimization Views:**
+ - `vw_current_salary` - Salary resolution (replaces CASE pattern in 5 repositories)
+-- `vw_team_total_score` - Game totals from quarter scores
++- `vw_team_total_score` - Game totals from quarter scores, with each side's `calc_points` as the fallback when a game's quarters are NULL
+ - `vw_career_totals` - Regular season career totals from ibl_hist
+ - `vw_series_records` - Head-to-head records (replaces 4-way UNION ALL)
+ 
+diff --git a/ibl5/tests/DatabaseIntegration/DatabaseTestCase.php b/ibl5/tests/DatabaseIntegration/DatabaseTestCase.php
+index 00667517a2..931ca97dfa 100644
+--- a/ibl5/tests/DatabaseIntegration/DatabaseTestCase.php
++++ b/ibl5/tests/DatabaseIntegration/DatabaseTestCase.php
+@@ -206,7 +206,7 @@ protected function insertNullQuarterGamePair(
+     }
+ 
+     /**
+-     * Quarters say home 104 beats visitor 85. calc_points says visitor 159 beats home 99.
++     * Quarters say home 104 beats visitor 85. calc_points says visitor 138 beats home 78.
+      */
+     protected function insertRealQuarterGameWithMisleadingCalcPoints(
+         string $date,
+diff --git a/ibl5/tests/DatabaseIntegration/TeamRecordRepositoryTest.php b/ibl5/tests/DatabaseIntegration/TeamRecordRepositoryTest.php
+index bd4713bd00..ae8d5fa773 100644
+--- a/ibl5/tests/DatabaseIntegration/TeamRecordRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/TeamRecordRepositoryTest.php
+@@ -354,6 +354,115 @@ public function testGetBestWorstSeasonStartWorstReturnsExactRecord(): void
+         );
+     }
+ 
++    public function testGetLargestMarginOfVictoryCreditsVisitorInNullQuarterGame(): void
++    {
++        // calc_points: visitor 60 * 2 + 18 = 138, home 30 * 2 + 18 = 78.
++        $this->insertNullQuarterGamePair('2098-02-10', 1, 1, 2, 60, 30);
++

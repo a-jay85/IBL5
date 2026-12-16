@@ -1,0 +1,8 @@
+{
+ "comments": [],
+ "diff": "diff --git a/.claude/rules/x.md b/.claude/rules/x.md\n--- a/.claude/rules/x.md\n+++ b/.claude/rules/x.md\n@@ -1 +1,2 @@\n a\n+b\n",
+ "expected": {
+  "state": "wording",
+  "blocked_when_enforced": false
+ }
+}

@@ -71,6 +71,7 @@ write_card() {
     local threads='0'
     local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
     local visual='visual: none' door='two-way' live='none' failing='' uiv='' wait=''
+    local tested='pass | level: live | by: fixture | data: none | pressed: 0 | changed: none | limits: none'
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
@@ -82,6 +83,7 @@ $visual
 merge-danger: Door: $door · Blast radius: dev tooling · Why: fixture row.
 live-run: $live
 worktree: none
+tested: $tested
 $failing
 $uiv
 $wait

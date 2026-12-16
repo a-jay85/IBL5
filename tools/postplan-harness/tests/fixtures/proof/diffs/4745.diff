@@ -1,0 +1,27 @@
+diff --git a/ibl5/migrations/236_heat_win_loss_null_quarter_fallback.sql b/ibl5/migrations/236_heat_win_loss_null_quarter_fallback.sql
+new file mode 100644
+index 0000000000..82b7709bbd
+--- /dev/null
++++ b/ibl5/migrations/236_heat_win_loss_null_quarter_fallback.sql
+@@ -0,0 +1,51 @@
++--
++-- Same pattern as ibl_team_win_loss in migration 199. HEAT filter and grouping are unchanged.
++
++CREATE OR REPLACE VIEW `ibl_heat_win_loss` AS
++with unique_games as (
++  select `ibl_box_scores_teams`.`game_date` AS `game_date`,
++         `ibl_box_scores_teams`.`visitor_teamid` AS `visitor_teamid`,
++         `ibl_box_scores_teams`.`home_teamid` AS `home_teamid`,
+diff --git a/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/NullQuarterGameFallbackTest.php b/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/NullQuarterGameFallbackTest.php
+index 089a5062ec..a7553b40e2 100644
+--- a/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/NullQuarterGameFallbackTest.php
++++ b/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/NullQuarterGameFallbackTest.php
+@@ -208,6 +208,72 @@ public function testNullQuarterHeatGameNamesCalcPointsChampion(): void
+         );
+     }
+ 
++    public function testHeatWinLossViewIgnoresCalcPointsWhenQuartersExist(): void
++    {
++        [$v, $h] = $this->realTeams(2);
++        $this->assertTripleEmpty(self::HEAT_DATE, $v, $h);
++

@@ -1,0 +1,50 @@
+diff --git a/ibl5/classes/DepthChart/StaleDepthChartSql.php b/ibl5/classes/DepthChart/StaleDepthChartSql.php
+index 7209a6316a..8acdcdd89a 100644
+--- a/ibl5/classes/DepthChart/StaleDepthChartSql.php
++++ b/ibl5/classes/DepthChart/StaleDepthChartSql.php
+@@ -20,23 +21,48 @@ final class StaleDepthChartSql
++     * PlrDepthChartSelector::unsubmitted(), and
++     * testStaleValuesMatchPlrDepthChartSelectorUnsubmitted pins the two together.
++     */
++    public const STALE_DC_VALUES = [
++        'dc_minutes' => 0,
++        'dc_pg_depth' => 0,
++        'dc_sg_depth' => 0,
++        'dc_sf_depth' => 0,
+diff --git a/ibl5/classes/EngineBundle/EngineBundleRepository.php b/ibl5/classes/EngineBundle/EngineBundleRepository.php
+index a6beeb4819..aa98ac0fe5 100644
+--- a/ibl5/classes/EngineBundle/EngineBundleRepository.php
++++ b/ibl5/classes/EngineBundle/EngineBundleRepository.php
+@@ -4,6 +4,7 @@
+ 
+ namespace EngineBundle;
+ 
++use DepthChart\StaleDepthChartSql;
+ use EngineBundle\Contracts\EngineBundleRepositoryInterface;
+ use EngineBundle\Dto\Game;
+ use EngineBundle\Dto\Player;
+diff --git a/ibl5/tests/DatabaseIntegration/EngineBundleRepositoryTest.php b/ibl5/tests/DatabaseIntegration/EngineBundleRepositoryTest.php
+index 4a36b6adfa..cce2b1084f 100644
+--- a/ibl5/tests/DatabaseIntegration/EngineBundleRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/EngineBundleRepositoryTest.php
+@@ -263,6 +263,28 @@ public function testStaleMaskMatchesSelectorForWaivedRowOnOwnTeam(): void
+         }
+     }
+ 
++    public function testRetiredRowInsideBundleRangeReadsStaleValues(): void
++    {
++        // Own team, so the ordinal term alone makes the row stale. The bundle has no
++        // retired guard, unlike StaleDepthChartSql::MASKED_CAN_PLAY.
++        $this->insertTestPlayer(200000001, 'Retired Bundle Player', [
+diff --git a/ibl5/tests/DepthChart/StaleDepthChartSqlTest.php b/ibl5/tests/DepthChart/StaleDepthChartSqlTest.php
+index 039f944e77..91e0c8e8a6 100644
+--- a/ibl5/tests/DepthChart/StaleDepthChartSqlTest.php
++++ b/ibl5/tests/DepthChart/StaleDepthChartSqlTest.php
+@@ -5,6 +5,7 @@
+ namespace Tests\DepthChart;
+ 
+ use DepthChart\StaleDepthChartSql;
++use EngineBundle\EngineBundleRepository;
+ use PHPUnit\Framework\TestCase;
+ use PlrParser\PlrDepthChartSelector;
+ use Tests\PlrParser\JsbExportFixtures;

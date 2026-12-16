@@ -89,6 +89,7 @@ from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
 from harness import slim_review
+from harness import proof_receipt, proof_stage
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
@@ -651,6 +652,28 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             conf_files = git.conformance_files()
             diff = git.diff_vs_base()
             meta = gh.pr_meta() or meta
+        # ---- Phase 5.1: tested proof (ADR-0355) ----
+        # Before 5.0-pre and the slim seat, so each fix push lands before every review.
+        if pr and (isinstance(git, LiveGit) or "proof_stage" in (fixture or {})):
+            head_before_51 = git.head()
+            res.proof = proof_stage.run_stage(
+                git, gh, llm, log, res, worktree=worktree, pr=pr, plan=plan, out_dir=out_dir,
+                commit=lambda msg: _commit_with_gate_fix(
+                    git, worktree, msg, log, phase="phase5.1-proof-fix", llm=llm, res=res,
+                    ledger=True),
+                push=lambda: _push_with_gate_fix(git, log, "phase5.1-proof-fix", llm=llm,
+                                                 worktree=worktree, out_dir=out_dir,
+                                                 res=res, gh=gh,
+                                                 pr=(pr if isinstance(git, LiveGit) else None)))
+            res.proof_secs = res.proof.secs
+            if git.head() != head_before_51:
+                sha = git.head()
+                files = git.changed_files()
+                conf_files = git.conformance_files()
+                diff = git.diff_vs_base()
+                meta = gh.pr_meta() or meta
+                cls = classify(files, diff, git.modified_files())
+                res.classification = cls
         # ---- Phase 5.0-pre: write plan-promised tests/files Phase 5.0 would report MISSING ----
         # No handoff marker here: only the
         # final 5.0 pass writes it, so the fixer's report can never clear condition (3).
@@ -805,7 +828,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             reviewed_tree = git.head_tree()
             try:
                 res.slim_review = slim_review.run(
-                    llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
+                    llm, worktree or ".", review_diff, _slim_plan_text(plan, res), pr,
                     (meta or {}).get("title", "") or copy["title"], body, git.branch(), log)
             except HarnessError as e:
                 # The run stops on a usage limit or an expired login. An earlier run's arm
@@ -906,6 +929,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                      or getattr(plan, "auto_merge_value", None) == "false"),
                 branch=git.branch())
             inputs = ArmInputs(
+                proof_state=getattr(res.proof, "state", ""),
+                proof_reason=getattr(res.proof, "reason", ""),
                 pr_body=_arm_body, pr_title=meta.get("title", copy["title"]),
                 pr_labels=gh.pr_labels(), classification=cls,
                 ui_paths=git.conformance_files(),
@@ -992,7 +1017,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     rebase_line, ci_line_, fid, decision_,
                     fidelity.slim_digest_rows(res.slim_review or None, res.gate_fix,
                                               res.conformance_fix), "",
-                    _slim_terminal(res) or "NOT READY — the slim review did not run",
+                    _proof_terminal(res) or _slim_terminal(res)
+                    or "NOT READY — the slim review did not run",
                     diff_id=fid.get("diff_id", ""), plan_hash=fid.get("plan_hash", ""),
                     own_id=fid.get("own_id", ""),
                     reused_from=res.reused_from,
@@ -1005,6 +1031,7 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     cid_ = _write_sticky(gh, pr, sticky_, log)
                 except (HarnessError, OSError, subprocess.SubprocessError):
                     cid_ = ""
+                _write_proof_marker(gh, pr, getattr(res.proof, "body", ""), log)
                 res.sticky_comment_id = cid_ or None
                 if not cid_:
                     # Arming is deliberately UNCHANGED by a failed post: the skill's own post is
@@ -1134,8 +1161,11 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # Final arm: only when the slim reviewer passes the current head. A held PR ends
         # SHIPPED_HELD.
         slim_final = _slim_state(git, gh, llm, worktree, plan, res, pr, log)
-        arm_ok = _arm_open_pr(gh, pr, log, verdict=_slim_terminal(res), source="slim-review",
-                              slim=slim_final)
+        if not _proof_current(gh, pr, res, log):
+            arm_ok = False
+        else:
+            arm_ok = _arm_open_pr(gh, pr, log, verdict=_slim_terminal(res), source="slim-review",
+                                  slim=slim_final)
         res.terminal = _compute_terminal(res, bool(pr) and arm_ok)
 
         # ---- Phase 10: preview environment ------------------------------
@@ -1831,6 +1861,8 @@ def _resolve_behind(git, gh, log, res, worktree, pr, sha, outcome, out_dir,
 
 # bin/automouse/run caps the whole post-plan at MAX_PP_SECS=5400. Leave 600s for
 # Phase 9/10 and teardown; test_ci_fix_budget_below_max_pp_secs pins the relation.
+# Counted from the start of the run, so the seconds Phase 5.1 used (PROOF_STAGE_BUDGET_SECS at
+# most) are already off this budget when the CI fix loop reads it.
 _CI_FIX_WALL_BUDGET_SECS = 4800
 _CI_FIX_MIN_ITER_SECS = 1200   # one Opus fix plus one CI cycle; less than this, stop
 _CI_FIX_REWATCH_FLOOR_SECS = 300   # less than this after a push: record the head, skip the watch
@@ -2823,16 +2855,24 @@ def _file_unfixed_findings(gh, res: RunResult, inputs, pr, log) -> int | None:
     return n
 
 
-def _slim_plan_text(plan) -> str:
-    """The plan file's text for the slim reviewer, or empty for a plan-blind run."""
+def _slim_plan_text(plan, res=None) -> str:
+    """The plan file's text for the slim reviewer, or empty for a plan-blind run.
+
+    With a Phase 5.1 result the text ends with the proof level the script picked.
+    """
     path = plan.path if (plan and getattr(plan, "found", False)) else None
-    if not path:
-        return ""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return fh.read()
-    except OSError:
-        return ""
+    text = ""
+    if path:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+    proof = getattr(res, "proof", None) if res is not None else None
+    if proof is None:
+        return text
+    level = ", ".join(proof.levels) or proof.state
+    return f"{text.rstrip()}\n\nProof level: {level}\n".lstrip("\n")
 
 
 def _slim_hold(gh, pr, res, log) -> bool:
@@ -3099,6 +3139,52 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool, *,
         return None
 
 
+def _write_proof_marker(gh, pr, body: str, log) -> None:
+    """Post the proof comment, or edit the one already there. Never raises."""
+    if not body:
+        return
+    try:
+        gh.pr_proof_comment(pr, body)
+    except Exception as exc:  # noqa: BLE001 - a lost comment reads as untested, which holds
+        log(f"phase6.5: proof comment FAILED for PR #{pr} ({type(exc).__name__})")
+
+
+def _proof_terminal(res) -> str | None:
+    """The sticky's verdict word when the proof did not pass, or None to use the slim word.
+
+    While the hold is report-only a slim NOT READY still wins: this never turns it READY.
+    """
+    proof = getattr(res, "proof", None) if res is not None else None
+    if proof is None or proof.state in proof_receipt.OK_STATES:
+        return None
+    if proof_receipt.enforce_on():
+        return f"NOT READY — not tested yet: {proof.reason or proof.state}"
+    if _slim_terminal(res) != "READY":
+        return None
+    return f"READY (proof report-only: {proof.state})"
+
+
+def _proof_current(gh, pr, res, log) -> bool:
+    """False when the proof hold is on and the code moved after Phase 5.1 proved it."""
+    proof = getattr(res, "proof", None) if res is not None else None
+    if not pr or proof is None or not proof_receipt.enforce_on():
+        return True
+    if proof_stage.current_key(pr) == proof.patch_key:
+        return True
+    log("phase7: proof stale after CI fix; pr-cycle-tick proof rescue re-runs it")
+    _disarm_quietly(gh, pr, log)
+    _mark_sticky_unarmed(gh, pr, log, "the code changed after the proof ran")
+    return False
+
+
+def _proof_arm_hold(gh, pr) -> str:
+    """Why an untested PR may not arm, or "". Always "" while the hold is report-only."""
+    if not proof_receipt.enforce_on():
+        return ""
+    state, reason = gh.pr_proof_state(pr)
+    return "" if state in proof_receipt.OK_STATES else f"not tested yet: {reason or state}"
+
+
 def _slim_terminal(res) -> str:
     """The slim seat's terminal word: READY, NOT READY, or "" when the seat did not run.
 
@@ -3310,6 +3396,12 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
         why = f"review verdict {verdict or 'none'} ({source}) does not allow arming"
         # A None verdict comes from the held sticky itself; relaying it would pin that hold.
         return (decline if verdict is not None else _decline_arm)(gh, pr, log, why)
+    untested = _proof_arm_hold(gh, pr)
+    if untested:
+        log(f"arm: HELD PR #{pr}: {untested}")
+        _disarm_quietly(gh, pr, log)
+        _mark_sticky_unarmed(gh, pr, log, untested)
+        return False
     rd = review_done.gate_state(gh, pr, log)
     if rd["state"] == "hold":
         return _decline_arm(gh, pr, log, rd["why"])

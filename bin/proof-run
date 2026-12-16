@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Usage: bin/proof-run preflight | put-script NAME | browser NAME | sql ro|rw | cli PATH [ARGS...]
+# The one command a live proof session may run. It reaches only this worktree's own test stack.
+# The harness arms it with PROOF_RUN_SLUG, PROOF_RUN_OUT and <out>/fence.json. put-script and sql
+# read stdin. Exit 0 ok, 1 the run itself failed, 2 refused, 3 the stack is not safe or not up.
+# Code: tools/postplan-harness/harness/proof_fence.py. Test: bin/test-proof-run.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+case "${1:-}" in
+    -h|--help) sed -n '/^# Usage:/,/^# Code:/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# -I keeps the session's env and cwd out of python's import path, so the path goes in by hand.
+exec python3 -I -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); from harness.proof_fence import main; sys.exit(main())' \
+    "$here/tools/postplan-harness" "$@"

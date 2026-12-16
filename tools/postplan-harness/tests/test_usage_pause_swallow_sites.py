@@ -337,5 +337,9 @@ def test_usage_pause_handlers_are_only_the_known_sites():
     # runner.py: the outer run() handler. A second site needs the same review.
     # gitad.py: rebase_onto and autoresolve_stacked_rebase undo a rebase a pause stopped
     # mid-way, then re-raise the pause (or RESTORE-FAILED); see test_gitad_rebase.py.
+    # proof_live.py and proof_stage.py: a bare re-raise ahead of a broad handler, so a pause
+    # never reads as a proof that could not run.
     assert counts == {"runner.py": 1, os.path.join("harness", "adr_draft.py"): 1,
+                      os.path.join("harness", "proof_live.py"): 1,
+                      os.path.join("harness", "proof_stage.py"): 1,
                       os.path.join("harness", "adapters", "gitad.py"): 2}

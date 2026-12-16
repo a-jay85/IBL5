@@ -64,6 +64,16 @@ final class PrTriageCliTest extends TestCase
         );
         chmod($this->shimDir . '/outcome-verdict', 0755);
 
+        // bin/pr-triage reads the proof gate and the card's `tested:` line from
+        // $REPO_ROOT/bin/outcome-verdict. A fake root keeps the real tool (and the
+        // system bash 3.2 on this PATH) out of it: the gate passes and the card says pass.
+        mkdir($this->shimDir . '/fakeroot/bin', 0777, true);
+        file_put_contents(
+            $this->shimDir . '/fakeroot/bin/outcome-verdict',
+            "#!/bin/sh\ncase \"\$*\" in\n  *--card*) echo 'tested: pass | level: live | by: none | data: none | pressed: 0 | changed: none | limits: none'; exit 0 ;;\n  *--gate*) exit 0 ;;\nesac\nexit 1\n"
+        );
+        chmod($this->shimDir . '/fakeroot/bin/outcome-verdict', 0755);
+
         // Standard check-run fixtures shared across tests.
         $this->writeCheckRuns('shaGREEN', [
             $this->checkRun('Tests and Analysis', 'completed', 'success'),
@@ -353,6 +363,7 @@ final class PrTriageCliTest extends TestCase
             . ' CONTEXTS=' . escapeshellarg($this->contextsFixture)
             . ' MERGELOG=' . escapeshellarg($this->mergeLog)
             . ' OUTCOME_VERDICT_BIN=' . escapeshellarg($this->shimDir . '/outcome-verdict')
+            . ' REPO_ROOT=' . escapeshellarg($this->shimDir . '/fakeroot')
             // The Manual Testing reader renders the body through GitHub. Read the recorded
             // render instead; IBL5_MANUAL_HTML_RECORD in the outer env still wins when set.
             . ' IBL5_MANUAL_HTML_FIXTURES='

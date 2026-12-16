@@ -14,6 +14,7 @@
 #   (10) pipeline-authored floor   -> pr_pipeline_authored_hold <labels_json> [head_ref]
 #   (11) unresolved review thread  -> pr_unresolved_findings_hold <pr_number>
 #   (15) already-red CI checks     -> pr_red_check_hold <pr_number>
+#   (22) tested proof              -> pr_proof_hold <pr_number> <head_sha>
 #   (7, docs-only-ready) docs-refresh  -> pr_docs_refresh_hold <head_ref> <files_json> <md_state> <verdict>
 #        demoted to a warning when  -> pr_aggregator_required  (reads master protection)
 #
@@ -646,6 +647,27 @@ pr_red_check_hold() {
     printf '%s' "$raw" | jq -r '.[] | select(.bucket == "fail") | select(.name != "human-signoff") | .name' \
         2>/dev/null || true
     return 0
+}
+
+# pr_proof_hold <pr_number> <head_sha>
+#   Phase 6.5 condition (22), tested-proof floor. Returns 0 (hold) and prints the
+#   reason when the PR carries no current proof; returns 1 (no hold) otherwise.
+#   Asks `bin/outcome-verdict state --gate`: exit 0 = go on, exit 4 = hold with
+#   `Not tested yet: <reason>` on stdout. While proof_receipt.ENFORCE is False the
+#   gate exits 0 at once, so this never holds (report-only).
+#
+#   FAIL-CLOSED: any other exit (a read error is 2) prints `not tested yet: proof
+#   unreadable` and returns 0. This is the inverse of pr_red_check_hold, which fails open.
+#   The caller sets REPO_ROOT (the checkout holding bin/outcome-verdict).
+#   Boolean predicate: call it in an `if`, never capture it under set -e.
+pr_proof_hold() {
+    local out rc=0
+    out=$("$REPO_ROOT/bin/outcome-verdict" state --pr "$1" --head "$2" --gate 2>/dev/null) || rc=$?
+    case "$rc" in
+        0) return 1 ;;
+        4) printf '%s\n' "$out"; return 0 ;;
+        *) printf '%s\n' "not tested yet: proof unreadable"; return 0 ;;
+    esac
 }
 
 # pr_aggregator_required

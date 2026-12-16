@@ -162,6 +162,7 @@
 2 bin/test-infection-shards
 2 bin/test-sigpipe-grep-q-guard
 2 bin/test-check-e2e-mutator-isolation
+2 bin/test-proof-run
 2 bin/test-vr-apply-baselines
 2 bin/test-check-pr-manual-testing
 2 bin/test-post-merge-rows

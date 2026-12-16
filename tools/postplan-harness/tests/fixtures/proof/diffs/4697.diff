@@ -1,0 +1,339 @@
+diff --git a/ibl5/classes/DraftClassImport/DraftClassCsvParser.php b/ibl5/classes/DraftClassImport/DraftClassCsvParser.php
+index f1a95c45e2..d274d27179 100644
+--- a/ibl5/classes/DraftClassImport/DraftClassCsvParser.php
++++ b/ibl5/classes/DraftClassImport/DraftClassCsvParser.php
+@@ -70,7 +70,7 @@ final class DraftClassCsvParser
+         'peak_age' => [18, 45],
+         'clutch' => [0, 9],
+         'consistency' => [0, 9],
+-        'games' => [1, 82],
++        'games' => [1, 99],
+         'pf' => [0, 500],
+     ];
+ 
+diff --git a/ibl5/classes/FreeAgency/Admin/Contracts/FreeAgencyAdminRepositoryInterface.php b/ibl5/classes/FreeAgency/Admin/Contracts/FreeAgencyAdminRepositoryInterface.php
+index e59b343326..896fa31f43 100644
+--- a/ibl5/classes/FreeAgency/Admin/Contracts/FreeAgencyAdminRepositoryInterface.php
++++ b/ibl5/classes/FreeAgency/Admin/Contracts/FreeAgencyAdminRepositoryInterface.php
+@@ -50,6 +50,7 @@ public function getAllOffersWithBirdYears(): array;
+      * Update a player's contract after signing
+      *
+      * Sets cy=0, assigns contract year salaries, contract years total, and team ID.
++     * A player who joins a new team starts at bird=0. One who re-signs with his own team keeps his Bird years.
+      *
+      * @param int $pid Player ID
+      * @param int $teamid Team ID to assign
+diff --git a/ibl5/classes/FreeAgency/Admin/FreeAgencyAdminRepository.php b/ibl5/classes/FreeAgency/Admin/FreeAgencyAdminRepository.php
+index 0da906fddc..f15c38c7f8 100644
+--- a/ibl5/classes/FreeAgency/Admin/FreeAgencyAdminRepository.php
++++ b/ibl5/classes/FreeAgency/Admin/FreeAgencyAdminRepository.php
+@@ -93,9 +93,12 @@ public function updatePlayerContract(
+         // 800 matches the roster ordinal WaiversRepository::signPlayerFromWaivers() gives a claimed player.
++        // `bird` must be set before `teamid`: MariaDB runs SET left to right, so a later
++        // assignment would compare the new team with itself and never reset.
+         return $this->execute(
+             "UPDATE `ibl_plr`
+-             SET cy = 0,
++             SET bird = CASE WHEN teamid = ? THEN bird ELSE 0 END,
+diff --git a/ibl5/classes/JsbParser/JsbExportRepository.php b/ibl5/classes/JsbParser/JsbExportRepository.php
+index 7ec75b9790..707a793f0a 100644
+--- a/ibl5/classes/JsbParser/JsbExportRepository.php
++++ b/ibl5/classes/JsbParser/JsbExportRepository.php
+@@ -77,16 +77,21 @@ public function getAllPlayerChangeableFields(): array
+     {
+         $rows = $this->fetchAll(
+             'SELECT pid, name, teamid,
+-                    COALESCE(bird, 0) AS bird,
+-                    COALESCE(cy, 0) AS cy,
+-                    COALESCE(cyt, 0) AS cyt,
+-                    COALESCE(salary_yr1, 0) AS salary_yr1,
+-                    COALESCE(salary_yr2, 0) AS salary_yr2,
+diff --git a/ibl5/classes/LeagueControlPanel/LeagueControlPanelRepository.php b/ibl5/classes/LeagueControlPanel/LeagueControlPanelRepository.php
+index 5cf87789ce..4df7a40f6c 100644
+--- a/ibl5/classes/LeagueControlPanel/LeagueControlPanelRepository.php
++++ b/ibl5/classes/LeagueControlPanel/LeagueControlPanelRepository.php
+@@ -120,12 +120,45 @@ public function setSeasonPhase(string $phase): bool
++        }
++        $phase = \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE;
++
++        $this->execute(
++            "INSERT INTO `ibl_plr_snapshots` (pid, name, season_year, snapshot_phase, source_archive, ordinal, teamid,"
++            . " exp, bird, cy, cyt, salary_yr1, salary_yr2, salary_yr3, salary_yr4, salary_yr5, salary_yr6,"
++            . " draftround, draftpickno, fa_signing_flag)"
+diff --git a/ibl5/classes/PlrParser/Contracts/PlrExportRepositoryInterface.php b/ibl5/classes/PlrParser/Contracts/PlrExportRepositoryInterface.php
+index 254ac829eb..8b32b675bf 100644
+--- a/ibl5/classes/PlrParser/Contracts/PlrExportRepositoryInterface.php
++++ b/ibl5/classes/PlrParser/Contracts/PlrExportRepositoryInterface.php
+@@ -39,4 +44,11 @@ public function getAllPlayerChangeableFields(): array;
++     *
++     * @return array<int, array{teamid: int, ordinal: int}>
++     */
++    public function getPreFaSnapshot(): array;
+ }
+diff --git a/ibl5/classes/PlrParser/Contracts/PlrNewRowRepositoryInterface.php b/ibl5/classes/PlrParser/Contracts/PlrNewRowRepositoryInterface.php
+index b1cbf69d59..10846de743 100644
+--- a/ibl5/classes/PlrParser/Contracts/PlrNewRowRepositoryInterface.php
++++ b/ibl5/classes/PlrParser/Contracts/PlrNewRowRepositoryInterface.php
+@@ -10,7 +10,7 @@
+  * @phpstan-type RookieCandidate array{
+  *     pid: int, teamid: int, name: string, age: int, pos: string,
+  *     oo: int, od: int, r_drive_off: int, dd: int, po: int, pd: int, r_trans_off: int, td: int,
+- *     talent: int, skill: int, intangibles: int,
++ *     talent: int, skill: int, intangibles: int, draftround: int, draftpickno: int,
+  *     dc_name: string|null,
+  *     fga: int|null, fgp: int|null, fta: int|null, ftp: int|null, r_3ga: int|null, r_3gp: int|null,
+  *     orb: int|null, drb: int|null, ast: int|null, stl: int|null, tvr: int|null, blk: int|null,
+diff --git a/ibl5/classes/PlrParser/PlrExportService.php b/ibl5/classes/PlrParser/PlrExportService.php
+index c4f173034e..780675c864 100644
+--- a/ibl5/classes/PlrParser/PlrExportService.php
++++ b/ibl5/classes/PlrParser/PlrExportService.php
+@@ -77,23 +77,49 @@ public function exportPlrFile(string $inputPath, string $outputPath): PlrWriteRe
+         $content = PlrFileWriter::readFile($inputPath);
+         $inputSize = strlen($content);
+         $lines = PlrFileWriter::splitIntoLines($content);
++        $baseContractByPid = [];
++        foreach (PlrFileWriter::indexPlayerRecords($lines) as $baseLineIndex => $basePid) {
++            $baseLine = $lines[$baseLineIndex];
++            $baseContractByPid[$basePid] = [
++                'cy' => PlrFileWriter::readField($baseLine, 'cy'),
+diff --git a/ibl5/classes/PlrParser/PlrNewRowRepository.php b/ibl5/classes/PlrParser/PlrNewRowRepository.php
+index 2933761bb2..e37150c752 100644
+--- a/ibl5/classes/PlrParser/PlrNewRowRepository.php
++++ b/ibl5/classes/PlrParser/PlrNewRowRepository.php
+@@ -29,7 +29,7 @@ public function getRookieCandidates(): array
+         $rows = $this->fetchAll(
+             'SELECT p.pid, p.teamid, p.name, p.age, p.pos,
+                     p.oo, p.od, p.r_drive_off, p.dd, p.po, p.pd, p.r_trans_off, p.td,
+-                    p.talent, p.skill, p.intangibles,
++                    p.talent, p.skill, p.intangibles, p.draftround, p.draftpickno,
+                     dc.name AS dc_name,
+                     dc.fga, dc.fgp, dc.fta, dc.ftp, dc.r_3ga, dc.r_3gp,
+                     dc.orb, dc.drb, dc.ast, dc.stl, dc.tvr, dc.blk,
+diff --git a/ibl5/classes/PlrParser/PlrNewRowWriter.php b/ibl5/classes/PlrParser/PlrNewRowWriter.php
+index d896a7d182..e2764e69b5 100644
+--- a/ibl5/classes/PlrParser/PlrNewRowWriter.php
++++ b/ibl5/classes/PlrParser/PlrNewRowWriter.php
+@@ -44,6 +44,9 @@ final class PlrNewRowWriter
+     private const WIDTH_HEIGHT = 2;
+     private const OFFSET_WEIGHT = 552;
+     private const WIDTH_WEIGHT = 3;
++    private const OFFSET_DRAFT_ROUND = 326;
++    private const OFFSET_DRAFT_PICK = 328;
++    private const WIDTH_DRAFT = 2;
+ 
+     private const CONTRACT_KEYS = [
+diff --git a/ibl5/classes/PlrParser/PlrOffseasonContractPolicy.php b/ibl5/classes/PlrParser/PlrOffseasonContractPolicy.php
+new file mode 100644
+index 0000000000..4841b5f297
+--- /dev/null
++++ b/ibl5/classes/PlrParser/PlrOffseasonContractPolicy.php
+@@ -0,0 +1,332 @@
++<?php
++
++declare(strict_types=1);
++
++namespace PlrParser;
+diff --git a/ibl5/classes/PlrParser/PlrRookieRowAssembler.php b/ibl5/classes/PlrParser/PlrRookieRowAssembler.php
+index f864ecd9e4..27bc47245a 100644
+--- a/ibl5/classes/PlrParser/PlrRookieRowAssembler.php
++++ b/ibl5/classes/PlrParser/PlrRookieRowAssembler.php
+@@ -102,6 +102,8 @@ public static function assemble(array $candidates, array $bodyAverages, array $p
+                 'intangibles' => $candidate['intangibles'],
+                 'height' => $candidate['height_in'] ?? $body['height_in'] ?? PlrRookieDefaults::FALLBACK_HEIGHT_IN,
+                 'weight' => $candidate['weight_lb'] ?? $body['weight_lb'] ?? PlrRookieDefaults::FALLBACK_WEIGHT_LB,
++                'draftRound' => $candidate['draftround'],
++                'draftPick' => $candidate['draftpickno'],
+             ];
+         }
+ 
+diff --git a/ibl5/classes/PlrParser/PlrTradeRelocator.php b/ibl5/classes/PlrParser/PlrTradeRelocator.php
+index 5cbc2af1a6..78d33138c6 100644
+--- a/ibl5/classes/PlrParser/PlrTradeRelocator.php
++++ b/ibl5/classes/PlrParser/PlrTradeRelocator.php
+@@ -33,15 +33,66 @@ public function __construct(private readonly bool $includeFreeAgentMoves = false
++     *        teamid differs from the database teamid
++     * @throws \RuntimeException when a released player finds no empty free-agent slot
+      */
+-    public function relocate(array $lines, array $dbTeamByPid): PlrRelocationResult
++    public function relocate(array $lines, array $dbTeamByPid, array $releasePids = []): PlrRelocationResult
+     {
+         $lineByOrdinal = self::mapOrdinals($lines);
+-        $candidates = $this->findCandidates($lines, $lineByOrdinal, $dbTeamByPid);
+diff --git a/ibl5/docs/JSB_EXPORT_RUNBOOK.md b/ibl5/docs/JSB_EXPORT_RUNBOOK.md
+index 691431e017..4f8f0f8e33 100644
+--- a/ibl5/docs/JSB_EXPORT_RUNBOOK.md
++++ b/ibl5/docs/JSB_EXPORT_RUNBOOK.md
+@@ -48,6 +48,26 @@ Known approximations:
+ - PLB is skipped.
+ - The offseason checklist step is documented here only. No page or script tracks it.
+ 
++## Pre-FA snapshot
++
++When an admin sets the phase to Free Agency on the League Control Panel, the site copies every player's team, ordinal and contract into `ibl_plr_snapshots` as phase `offseason-prefa`. The site keeps the first copy of each season. A later click on Free Agency leaves it as it is.
++
++The offseason export reads that copy to write each player's previous team the way JSB does. When the season has no copy, the export stops with an error and writes no file. No site page rebuilds the copy after FA signings start, so set the phase before any signing.
+diff --git a/ibl5/docs/LEAGUE_RULES.md b/ibl5/docs/LEAGUE_RULES.md
+index 2b0f3bbb15..d0c60e4601 100644
+--- a/ibl5/docs/LEAGUE_RULES.md
++++ b/ibl5/docs/LEAGUE_RULES.md
+@@ -1,6 +1,6 @@
+ ---
+ description: The league rules the site must enforce, owned by the league owner. Claude checks changes against this list; the weekly digest flags PRs that seem to change a rule.
+-last_verified: 2026-12-09
++last_verified: 2026-12-11
+ ---
+ 
+ # League Rules
+diff --git a/ibl5/test-state.php b/ibl5/test-state.php
+index 69ea6722c3..62f97c8bb9 100644
+--- a/ibl5/test-state.php
++++ b/ibl5/test-state.php
+@@ -1046,10 +1046,10 @@ function e2eAuth(): \Delight\Auth\Auth
+ // and re-seeds ibl_fa_offers (same rows as reset-fa-offers). Returns counts.
+ if ($method === 'DELETE' && $action === 'reset-fa-signings') {
+-    // Restore the three FA players to seed teamid + zeroed contract columns.
+-    $db->query("UPDATE ibl_plr SET teamid = 1, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 10");
+-    $db->query("UPDATE ibl_plr SET teamid = 0, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 11");
+-    $db->query("UPDATE ibl_plr SET teamid = 2, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 12");
++    // Restore the three FA players to seed teamid + bird + zeroed contract columns.
++    $db->query("UPDATE ibl_plr SET teamid = 1, bird = 4, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 10");
+diff --git a/ibl5/tests/DatabaseIntegration/FreeAgencyAdminRepositoryTest.php b/ibl5/tests/DatabaseIntegration/FreeAgencyAdminRepositoryTest.php
+index 8b6a199ec2..59ba486eff 100644
+--- a/ibl5/tests/DatabaseIntegration/FreeAgencyAdminRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/FreeAgencyAdminRepositoryTest.php
+@@ -126,6 +126,34 @@ public function testUpdatePlayerContractSetsFieldsCorrectly(): void
++    /**
++     * @return array<string, array{int, int}>
++     */
++    public static function birdAfterSigningProvider(): array
++    {
++        return [
++            'same team keeps Bird years' => [1, 4],
++            'other team resets to 0' => [2, 0],
+diff --git a/ibl5/tests/DatabaseIntegration/JsbExportRepositoryTest.php b/ibl5/tests/DatabaseIntegration/JsbExportRepositoryTest.php
+index 6c2cbd61bd..d1d7fbf1a8 100644
+--- a/ibl5/tests/DatabaseIntegration/JsbExportRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/JsbExportRepositoryTest.php
+@@ -50,18 +50,57 @@ public function testGetAllPlayerChangeableFieldsReturnsKeyedByPid(): void
+-        // COALESCE preserves native int for tinyint(1) and int columns, but returns
+-        // string for tinyint(3) unsigned (cy, cyt). The repo's is_int() narrowing
+-        // converts string results to 0. This tests the actual repository behavior.
+-        self::assertSame(3, $player['bird']);          // tinyint(1) → int through COALESCE
+-        self::assertSame(0, $player['cy']);             // tinyint(3) unsigned → string → 0
+-        self::assertSame(0, $player['cyt']);            // tinyint → string → 0
++        // CAST(... AS SIGNED) makes every contract column come back as a native int.
++        self::assertSame(3, $player['bird']);
+diff --git a/ibl5/tests/DatabaseIntegration/LeagueControlPanelRepositoryTest.php b/ibl5/tests/DatabaseIntegration/LeagueControlPanelRepositoryTest.php
+index c682d59b7b..3b47d2d837 100644
+--- a/ibl5/tests/DatabaseIntegration/LeagueControlPanelRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/LeagueControlPanelRepositoryTest.php
+@@ -569,4 +569,131 @@ public function testGetActivePlayerNamesExcludesRetiredAndSortsAToZ(): void
++    /**
++     * @return list<array{pid: int, teamid: int, ordinal: int}>
++     */
++    private function preFaRows(int ...$pids): array
++    {
++        $year = (int) $this->repo->getSetting('Current Season Ending Year');
++        $stmt = $this->db->prepare(
++            "SELECT pid, teamid, ordinal FROM `ibl_plr_snapshots` WHERE season_year = ? AND snapshot_phase = 'offseason-prefa' ORDER BY pid"
+diff --git a/ibl5/tests/DatabaseIntegration/PlrNewRowRepositoryTest.php b/ibl5/tests/DatabaseIntegration/PlrNewRowRepositoryTest.php
+index 830951fba2..22f2a906f5 100644
+--- a/ibl5/tests/DatabaseIntegration/PlrNewRowRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/PlrNewRowRepositoryTest.php
+@@ -64,6 +64,18 @@ public function testGetRookieCandidatesJoinsDraftClassRow(): void
+         self::assertSame(150, $candidate['pf']);
+     }
+ 
++    public function testRookieCandidatesCarryDraftRoundAndPick(): void
++    {
++        $this->insertTestPlayer(self::ROOKIE_PID, 'Integration Rookie Kappa', ['exp' => 0, 'draftround' => 1, 'draftpickno' => 20]);
++        $this->insertDraftClassRow('Integration Rookie Kappa', 'SG');
++
+diff --git a/ibl5/tests/DraftClassImport/DraftClassCsvParserTest.php b/ibl5/tests/DraftClassImport/DraftClassCsvParserTest.php
+index 38abad941c..21d648804d 100644
+--- a/ibl5/tests/DraftClassImport/DraftClassCsvParserTest.php
++++ b/ibl5/tests/DraftClassImport/DraftClassCsvParserTest.php
+@@ -828,6 +828,30 @@ public function testParsesOptionalColumnsWhenPresent(): void
+         $this->assertSame(120, $row['pf']);
+     }
+ 
++    public function testAcceptsGamesUpTo99(): void
++    {
++        foreach (['83', '98', '99'] as $games) {
++            $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', $games, '30', '120']));
++
+diff --git a/ibl5/tests/PlrParser/PlrExportServiceTest.php b/ibl5/tests/PlrParser/PlrExportServiceTest.php
+index 57833c9b93..9cdcd336fd 100644
+--- a/ibl5/tests/PlrParser/PlrExportServiceTest.php
++++ b/ibl5/tests/PlrParser/PlrExportServiceTest.php
+@@ -404,4 +404,26 @@ public function testDepthWrittenForPlayerInLastSlotOfHisTeamBlock(): void
+         }
+     }
++
++    public function testStandardExportNeverReadsPreFaSnapshot(): void
++    {
++        $record = $this->buildSyntheticRecord(1, 12345, 5, 3);
++        $inputFile = $this->writeTmpFile($this->buildPlrContent([$record]));
++        $outputFile = $inputFile . '.out';
+diff --git a/ibl5/tests/PlrParser/PlrNewRowWriterTest.php b/ibl5/tests/PlrParser/PlrNewRowWriterTest.php
+index b55a95ff47..c738c4b7e3 100644
+--- a/ibl5/tests/PlrParser/PlrNewRowWriterTest.php
++++ b/ibl5/tests/PlrParser/PlrNewRowWriterTest.php
+@@ -32,9 +32,9 @@ final class PlrNewRowWriterTest extends TestCase
+-     * personality digits 275-285, and the draft pick number at 328-329 (template value kept).
++     * the personality digits 275-285.
+      */
+-    private const TYRONE_UNFED_DIFF_OFFSETS = [275, 277, 281, 283, 285, 328, 329];
++    private const TYRONE_UNFED_DIFF_OFFSETS = [275, 277, 281, 283, 285];
+ 
+     /** @return NewRowInput */
+     private static function tonyInput(): array
+diff --git a/ibl5/tests/PlrParser/PlrOffseasonContractPolicyTest.php b/ibl5/tests/PlrParser/PlrOffseasonContractPolicyTest.php
+new file mode 100644
+index 0000000000..a1054accc4
+--- /dev/null
++++ b/ibl5/tests/PlrParser/PlrOffseasonContractPolicyTest.php
+@@ -0,0 +1,511 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\PlrParser;
+diff --git a/ibl5/tests/PlrParser/PlrOffseasonExportTest.php b/ibl5/tests/PlrParser/PlrOffseasonExportTest.php
+index 79329a3479..9072c305c4 100644
+--- a/ibl5/tests/PlrParser/PlrOffseasonExportTest.php
++++ b/ibl5/tests/PlrParser/PlrOffseasonExportTest.php
+@@ -9,6 +9,7 @@
+ use PlrParser\Contracts\PlrNewRowRepositoryInterface;
+ use PlrParser\PlrExportService;
+ use PlrParser\PlrFileWriter;
++use PlrParser\PlrTradeRelocator;
+ use PlrParser\PlrWriteResult;
+ 
+ /**
+diff --git a/ibl5/tests/PlrParser/PlrRookieRowAssemblerTest.php b/ibl5/tests/PlrParser/PlrRookieRowAssemblerTest.php
+index 8ac1e426f5..625234aa4e 100644
+--- a/ibl5/tests/PlrParser/PlrRookieRowAssemblerTest.php
++++ b/ibl5/tests/PlrParser/PlrRookieRowAssemblerTest.php
+@@ -30,7 +30,7 @@ private static function candidate(array $overrides = []): array
+         $row = [
+             'pid' => 3001, 'teamid' => 2, 'name' => 'Rookie One', 'age' => 21, 'pos' => 'PG',
+             'oo' => 5, 'od' => 9, 'r_drive_off' => 4, 'dd' => 9, 'po' => 3, 'pd' => 1, 'r_trans_off' => 1, 'td' => 9,
+-            'talent' => 3, 'skill' => 5, 'intangibles' => 5,
++            'talent' => 3, 'skill' => 5, 'intangibles' => 5, 'draftround' => 2, 'draftpickno' => 7,
+             'dc_name' => 'Rookie One',
+             'fga' => 50, 'fgp' => 45, 'fta' => 40, 'ftp' => 70, 'r_3ga' => 30, 'r_3gp' => 35,
+             'orb' => 20, 'drb' => 30, 'ast' => 40, 'stl' => 25, 'tvr' => 30, 'blk' => 10,
+diff --git a/ibl5/tests/PlrParser/PlrTradeRelocatorTest.php b/ibl5/tests/PlrParser/PlrTradeRelocatorTest.php
+index 8a143c3a82..c1d7267711 100644
+--- a/ibl5/tests/PlrParser/PlrTradeRelocatorTest.php
++++ b/ibl5/tests/PlrParser/PlrTradeRelocatorTest.php
+@@ -295,6 +295,168 @@ public function testFreeAgentMovesIgnoredByDefault(): void
+         self::assertSame([], $result->warnings);
+     }
+ 
++    public function testReleasesExpiredPlayerToFirstEmptyFreeAgentSlot(): void
++    {
++        $lines = JsbExportFixtures::lines(33, [
++            121 => ['pid' => 700, 'teamid' => 5],
++            961 => ['pid' => 901, 'teamid' => 0],

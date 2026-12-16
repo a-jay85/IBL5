@@ -153,7 +153,7 @@ def _replace_rollup_item(rollup_body: str, title: str, body: str) -> str:
 class RecordingGh:
     MUTATIONS = ("pr_create", "pr_create_adopted", "pr_comment", "pr_review_findings", "pr_edit_body",
                  "pr_merge_auto", "label_add", "pr_status_label",
-                 "pr_sticky_verdict", "issue_create", "followup_create", "followup_upsert",
+                 "pr_sticky_verdict", "pr_proof_comment", "issue_create", "followup_create", "followup_upsert",
                  "pr_disable_auto_merge",
                  "pr_checks_json", "run_log_failed", "run_rerun_failed",
                  "pr_resolve_thread", "pr_reply_thread", "label_remove", "pr_body_fit",
@@ -232,6 +232,15 @@ class RecordingGh:
 
     def pr_merge_auto(self, pr: int) -> None:
         self.record("pr_merge_auto", pr=pr, args="--squash --auto")
+
+    def pr_proof_state(self, pr: int) -> tuple[str, str]:
+        """(state, reason) of the PR's proof comment. Replay reads it from the fixture."""
+        fx = getattr(self, "fixture", None) or {}
+        state, reason = (fx.get("proof_state") or ("pass", ""))
+        return state, reason
+
+    def pr_proof_comment(self, pr: int, body: str) -> None:
+        self.record("pr_proof_comment", pr=pr, body=body)
 
     def pr_sticky_verdict(self, pr: int, body: str) -> str:
         # Deliberately UNTRUNCATED: replay tests read the terminal line and the marker,
@@ -1143,6 +1152,29 @@ class LiveGh(RecordingGh):
                                                 root=review_done.REPO_ROOT)
         except Exception:  # noqa: BLE001 - the tree-only match applies
             return None
+
+    def pr_proof_state(self, pr: int) -> tuple[str, str]:
+        """(state, reason) of the PR's proof comment on GitHub; an unreadable one is missing."""
+        from .. import proof_stage
+        try:
+            head = self._gh("pr", "view", str(pr), "--json", "headRefOid",
+                            "--jq", ".headRefOid").strip()
+        except HarnessError:
+            return "missing", "the PR head could not be read"
+        return proof_stage.pr_state(pr, head)
+
+    def pr_proof_comment(self, pr: int, body: str) -> None:
+        """Edit this account's proof comment, or create it. One comment per PR."""
+        from ..proof_receipt import MARKER_PREFIX
+        login = self._gh_login()
+        mine = [c for c in self.pr_comments_json(pr)
+                if login and (c.get("user") or {}).get("login") == login
+                and str(c.get("body") or "").lstrip().startswith(MARKER_PREFIX)]
+        if mine:
+            self._patch_comment(str(mine[-1]["id"]), body)
+        else:
+            self._gh("pr", "comment", str(pr), "--body", body)
+        self.record("pr_proof_comment", pr=pr, body=body)
 
     def post_review_done_marker(self, pr: int, body: str) -> None:
         self._gh("pr", "comment", str(pr), "--body", body)

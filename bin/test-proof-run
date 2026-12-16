@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# bin/test-proof-run: behavior cases for bin/proof-run with docker stubbed on PATH.
+# Runs on any host; touches no real container and no real worktree.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+T=$(cd "$(mktemp -d)" && pwd -P)
+trap 'rm -rf "$T"' EXIT
+FAILS=0
+RC=0
+SLUG=proof-slug
+WT="$T/$SLUG"
+DISCORD_FILE="$WT/ibl5/config/discord.config.php"
+
+fail() { echo "FAIL: $1: $2"; FAILS=$((FAILS + 1)); }
+want_rc() { [ "$RC" = "$2" ] || fail "$1" "$3: exit $RC, want $2: $(cat "$T/err")"; }
+
+mkdir -p "$T/stub" "$T/out" "$WT/bin" "$WT/ibl5/config" "$WT/ibl5/scripts" "$WT/ibl5/classes" \
+    "$WT/ibl5/node_modules" "$WT/tools/postplan-harness"
+git init -q "$WT"
+cp "$REPO/bin/proof-run" "$WT/bin/proof-run"
+cp -R "$REPO/tools/postplan-harness/harness" "$WT/tools/postplan-harness/harness"
+printf '#!/usr/bin/env bash\necho example/playwright:v1\n' > "$WT/bin/playwright-image-tag"
+chmod +x "$WT/bin/playwright-image-tag"
+echo '<?php' > "$WT/ibl5/scripts/ok.php"
+echo '<?php' > "$WT/ibl5/classes/no.php"
+
+cat > "$T/stub/docker" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$STATE/docker.log"
+case "$1 $2" in
+  "inspect ibl5-php-"*) case "$*" in *Networks*) echo "ibl5-proof-$SLUG_NAME" ;; *) echo "ibl5-$SLUG_NAME" ;; esac ;;
+  "inspect "*) echo "ibl5-proof-$SLUG_NAME" ;;
+  "compose -p")
+    printf '{"Name":"ibl5-php-%s","Service":"php","State":"running"}\n' "$SLUG_NAME"
+    printf '{"Name":"ibl5-db-%s","Service":"db","State":"running"}\n' "$SLUG_NAME" ;;
+  "network inspect") [ "${STUB_NO_NETWORK:-}" != 1 ] || exit 1; echo true ;;
+  "network create") [ "${STUB_NO_NETWORK:-}" != 1 ] || exit 1 ;;
+  "exec "*)
+    case "$*" in
+      *MAIL_TRANSPORT) echo "${STUB_TRANSPORT:-smtp}" ;;
+      *MAIL_SMTP_HOST) echo "${STUB_MAIL_HOST:-ibl5-mailpit}" ;;
+      *fsockopen*) exit "${STUB_ROUTE:-0}" ;;
+      *mariadb*) cat > "$STATE/sql.stdin"; echo 1 ;;
+    esac ;;
+esac
+exit 0
+STUB
+chmod +x "$T/stub/docker"
+export STATE="$T" SLUG_NAME="$SLUG"
+
+arm() { rm -f "$T/out/fence.json"; printf '{"slug":"%s"}' "$1" > "$T/out/fence.json"; }
+run() {   # stdin goes through; stdout to $T/o, stderr to $T/err, exit code in RC
+    : > "$T/docker.log"
+    RC=0
+    PATH="$T/stub:$PATH" PROOF_RUN_SLUG="${ENV_SLUG:-$SLUG}" PROOF_RUN_OUT="$T/out" \
+        "$WT/bin/proof-run" "$@" > "$T/o" 2> "$T/err" || RC=$?
+}
+
+# ---- refuses_foreign_targets
+arm "$SLUG"
+ENV_SLUG=other run preflight < /dev/null; want_rc refuses_foreign_targets 2 "slug mismatch in the env"
+arm other; run preflight < /dev/null; want_rc refuses_foreign_targets 2 "slug mismatch in fence.json"
+grep -q "fence: slug mismatch" "$T/err" || fail refuses_foreign_targets "no slug mismatch message"
+rm -f "$T/out/fence.json"; run preflight < /dev/null; want_rc refuses_foreign_targets 2 "missing fence.json"
+grep -q "fence: not armed" "$T/err" || fail refuses_foreign_targets "no not-armed message"
+arm "$SLUG"
+run deploy < /dev/null; want_rc refuses_foreign_targets 2 "unknown subcommand"
+for path in ibl5/classes/no.php ibl5/scripts/../classes/no.php ibl5/scripts/absent.php /etc/hosts; do
+    run cli "$path" < /dev/null; want_rc refuses_foreign_targets 2 "cli path $path"
+done
+while IFS= read -r stmt; do
+    run sql rw <<< "$stmt"; want_rc refuses_foreign_targets 2 "sql: $stmt"
+    grep -q mariadb "$T/docker.log" && fail refuses_foreign_targets "ran refused sql: $stmt"
+done <<'SQL'
+UPDATE other_db.ibl_plr SET a = 1
+DELETE FROM `prod`.`ibl_plr`
+USE mysql
+GRANT ALL ON *.* TO x
+DROP DATABASE iblhoops_ibl5
+SELECT 1 INTO OUTFILE '/tmp/x'
+SELECT LOAD_FILE('/etc/passwd')
+\! id
+SELECT 1 -- it's
+SELECT 1 # it's
+SELECT 1 /* it's */ FROM ibl_plr
+SQL
+run sql rw <<< "DELETE FROM ibl_plr -- it's
+; GRANT ALL ON *.* TO x; SELECT 'y'"; want_rc refuses_foreign_targets 2 "a quote in a comment hiding a grant"
+run sql ro <<< "SELECT COUNT(*) FROM ibl_plr WHERE name = '#1 -- a /* b'"
+want_rc refuses_foreign_targets 0 "comment marks inside a string"
+run sql ro <<< 'SELECT 1; DELETE FROM ibl_plr'; want_rc refuses_foreign_targets 2 "two statements in ro"
+run sql ro <<< 'UPDATE ibl_plr SET a = 1'; want_rc refuses_foreign_targets 2 "a write in ro"
+run sql rw <<< 'UPDATE ibl_plr p JOIN ibl_team_info t ON t.teamid = p.teamid SET p.bird = 1'
+want_rc refuses_foreign_targets 0 "a normal write"
+run cli ibl5/scripts/ok.php < /dev/null; want_rc refuses_foreign_targets 0 "an allowed script"
+grep -q -- "-e MAIL_TRANSPORT=log ibl5-php-$SLUG php /var/www/html/ibl5/scripts/ok.php" "$T/docker.log" \
+    || fail refuses_foreign_targets "cli argv"
+
+# ---- browser_fence_argv
+run put-script press <<< "test('x', () => {});"; want_rc browser_fence_argv 0 put-script
+run put-script ../evil <<< x; want_rc browser_fence_argv 2 "a script name with a path"
+run browser press < /dev/null; want_rc browser_fence_argv 0 browser
+argv=$(grep '^run ' "$T/docker.log" || true)
+for flag in "--network ibl5-proof-$SLUG" "--read-only " "--user pwuser"; do
+    case "$argv" in *"$flag"*) ;; *) fail browser_fence_argv "argv lacks $flag: $argv" ;; esac
+done
+case "$argv" in *"-v $HOME:"*|*"-v $HOME "*|*docker.sock*) fail browser_fence_argv "a host mount leaked" ;; esac
+
+# ---- fails_closed_without_network
+STUB_NO_NETWORK=1 run browser press < /dev/null; want_rc fails_closed_without_network 3 browser
+grep -q '^run ' "$T/docker.log" && fail fails_closed_without_network "the browser started"
+run browser press < /dev/null; want_rc fails_closed_without_network 0 "with the network back"
+
+# ---- outbound_block
+run preflight < /dev/null; want_rc outbound_block 0 "a clean stack"
+echo '<?php return [];' > "$DISCORD_FILE"
+run preflight < /dev/null; want_rc outbound_block 3 "a planted Discord config"
+rm -f "$T/sql.stdin"; run sql rw <<< 'UPDATE ibl_plr SET a = 1'; want_rc outbound_block 3 "a write with a Discord config"
+grep -q UPDATE "$T/sql.stdin" && fail outbound_block "wrote with a Discord config"
+[ -f "$DISCORD_FILE" ] || fail outbound_block "the fence removed an owner file"
+rm -f "$DISCORD_FILE"
+echo "<?php return ['discord_webhook_url' => 'https://example.test/hook'];" > "$WT/ibl5/config.local.php"
+run preflight < /dev/null; want_rc outbound_block 3 "a planted webhook"
+echo "<?php return ['discord_webhook_url' => null];" > "$WT/ibl5/config.local.php"
+run preflight < /dev/null; want_rc outbound_block 0 "an empty webhook"
+STUB_MAIL_HOST=smtp.example.test run preflight < /dev/null; want_rc outbound_block 3 "an outside mail host"
+STUB_TRANSPORT=mail run preflight < /dev/null; want_rc outbound_block 3 "the native mail transport"
+STUB_TRANSPORT=log STUB_MAIL_HOST=none run preflight < /dev/null; want_rc outbound_block 0 "the log transport"
+STUB_ROUTE=1 run preflight < /dev/null; want_rc outbound_block 3 "a route out"
+
+# ---- sql_read_only_wrap
+run sql ro <<< 'SELECT COUNT(*) FROM ibl_plr;'; want_rc sql_read_only_wrap 0 "a read"
+[[ "$(head -1 "$T/sql.stdin")" == "SET SESSION TRANSACTION READ ONLY"* ]] \
+    || fail sql_read_only_wrap "start: $(head -1 "$T/sql.stdin")"
+[[ "$(tail -1 "$T/sql.stdin")" == "ROLLBACK;" ]] || fail sql_read_only_wrap "end: $(tail -1 "$T/sql.stdin")"
+grep -q '"sub": "sql".*"sql_sha256": "[0-9a-f]\{64\}"' "$T/out/fence.log" || fail sql_read_only_wrap "no log line"
+
+if [ "$FAILS" -gt 0 ]; then echo "$FAILS failed"; exit 1; fi
+echo "PASS: test-proof-run"

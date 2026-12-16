@@ -1,0 +1,34 @@
+# bin/lib/proof-levels.tsv: which proof a changed path needs before its PR reads READY.
+#
+# Columns: <level><TAB><regex>. The first match wins, top to bottom. A path that
+# matches no line is `live`, so an unknown path needs the strongest proof.
+#   wording, exempt  no run needed
+#   tool             a changed test plus the tool's no-write command (tool-dry-runs.tsv)
+#   app              `live` when a detector fires on its diff, else `test`
+#   live             a real press against a worktree stack
+# Only reader: tools/postplan-harness/harness/outcome_verdict.py, reached by every
+# shell caller through bin/outcome-verdict.
+#
+# ^engine/ is the shadow Go engine: no user or commissioner action reaches it.
+# Move that line to `app` when the Go engine drives anything a user sees.
+wording	^\.claude/.*\.md$
+wording	(^|/)prompts?/[^/]+\.(md|txt)$
+exempt	\.md$
+exempt	^ibl5/docs/
+exempt	-snapshots/
+exempt	\.(png|jpe?g|gif|webp)$
+exempt	^ibl5/tests/
+exempt	^tools/[^/]+/tests/
+exempt	^bin/test-
+exempt	/fixtures/
+exempt	^ibl5/test-state\.php$
+exempt	^\.gitignore$|^\.gitattributes$
+live	^bin/[^/]*(tick|sync|export|import)
+tool	^bin/
+tool	^tools/
+tool	^\.github/
+tool	^\.claude/
+tool	^engine/
+tool	^ibl5/phpstan-rules/
+tool	(^|/)(composer\.lock|bun\.lockb?|package-lock\.json|package\.json|lighthouserc\.[a-z]+|phpunit\.xml(\.dist)?|phpstan\.neon(\.dist)?)$
+app	^ibl5/

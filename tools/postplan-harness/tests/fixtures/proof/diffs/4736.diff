@@ -1,0 +1,26 @@
+diff --git a/ibl5/classes/Api/Pagination/Paginator.php b/ibl5/classes/Api/Pagination/Paginator.php
+index 9476baae35..b6062388b3 100644
+--- a/ibl5/classes/Api/Pagination/Paginator.php
++++ b/ibl5/classes/Api/Pagination/Paginator.php
+@@ -34,16 +34,6 @@ public function __construct(array $query, string $defaultSort, array $allowedSor
+         $this->order = $requestedOrder === 'desc' ? 'desc' : 'asc';
+     }
+ 
+-    public function getPage(): int
+-    {
+-        return $this->page;
+-    }
+-
+diff --git a/ibl5/tests/Api/Pagination/PaginatorTest.php b/ibl5/tests/Api/Pagination/PaginatorTest.php
+index 157e628ff3..8b1e34bfe2 100644
+--- a/ibl5/tests/Api/Pagination/PaginatorTest.php
++++ b/ibl5/tests/Api/Pagination/PaginatorTest.php
+@@ -16,8 +16,8 @@ public function testDefaultValues(): void
+     {
+         $paginator = new Paginator([], 'name', $this->allowedColumns);
+ 
+-        $this->assertSame(1, $paginator->getPage());
+-        $this->assertSame(25, $paginator->getPerPage());
++        $this->assertSame(1, $paginator->getMeta(0)['page']);
++        $this->assertSame(25, $paginator->getLimit());
+         $this->assertSame('name', $paginator->getSort());

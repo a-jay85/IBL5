@@ -618,6 +618,12 @@ Reuse the existing heredoc; no new helper, no new file.
 
 - `bin/plan-now` (the only file this fixture claims to touch)
 
+## Outcome
+
+**Outcome:** A plan author reads the comment and learns what the unattended flag does
+**Proof:** `bin/test-plan-now` case `good draft`
+**Real run:** `bin/plan-now --help` exit 0
+
 ## Verification Matrix
 
 | # | What to verify | Test type | Timing | Location |

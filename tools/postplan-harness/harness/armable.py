@@ -1,13 +1,14 @@
 """Phase 6.5 — the arming conditions as pure, typed functions.
 
 The numbers track the SKILL's condition numbers, not this list's position. The set is
-{1..20} minus the retired (12): condition (11) shells out to
+{1..22} minus the retired (12), (20) and (21): condition (11) shells out to
 `bin/lib/pr-armable.sh::pr_unresolved_findings_hold` for unresolved review-thread
 findings, condition (14) reads the run-local conflict-resolved flag, condition (15)
 probes for already-red CI checks at arm time, condition (16) checks the
 pre-push local meta-check gate, and condition (17) holds when the gate backtest
 flagged clean PRs or could not run. Conditions (12) and (21) are retired with the
 Phase 5.5 fidelity review (ADR-0328); the remaining numbers are unchanged.
+(22) tested-proof: blocks only when proof_receipt.ENFORCE is True (ADR-0355).
 
 Sole arming authority. Ported from the retired post-plan skill Phase 6.5 (2026-10-19); the skill carries no arming logic.
 Shell halves live in bin/lib/pr-armable.sh. Historically each condition was a separate model-driven
@@ -438,6 +439,8 @@ class ArmInputs:
     branch: str = ""                              # git.branch(); "" fails the docs-refresh branch clause (fail-closed)
     retried_stages: list[str] = field(default_factory=list)   # RunResult.retries keys; only decorates a no-verdict hold reason, never clears one
     conformance_fix_note: str = ""   # Phase 5.0-pre fixer summary appended to the condition-(3) hold line; "" = fixer did not run
+    proof_state: str = ""            # condition (22): outcome-verdict state; "" = unread
+    proof_reason: str = ""           # condition (22): why it is not tested yet
 
 
 def docs_refresh_verdict(inputs: "ArmInputs") -> Optional[str]:
@@ -897,5 +900,14 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     parts += ["plan-checks step did not run"] if pc is None else list(pc)
     xm_reason = "; ".join(parts)[:300]
     cs.append(ConditionResult(19, "exec-mutations", xm_blocked, xm_reason if xm_blocked else ""))
+
+    # condition (22) — tested proof (ADR-0355): a PR that needs a run carries a current
+    # proof comment. Report-only until the ENFORCE flag flips; fail-closed once it does.
+    from .proof_receipt import ENFORCE, OK_STATES
+    proof_ok = inp.proof_state in OK_STATES
+    cs.append(ConditionResult(22, "tested-proof", (not proof_ok) and ENFORCE,
+                              "" if proof_ok else
+                              "not tested yet: " + (inp.proof_reason or inp.proof_state or 'missing')
+                              + ("" if ENFORCE else " (report-only)")))
 
     return ArmDecision(armed=not any(c.blocked for c in cs), conditions=cs)

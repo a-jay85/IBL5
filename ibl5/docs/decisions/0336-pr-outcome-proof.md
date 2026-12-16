@@ -1,6 +1,6 @@
 ---
 description: A behavior PR carries one outcome line in its plan and PR body. An Opus bot does that outcome on the worktree stack and posts a head-stamped verdict comment. Arming condition (22) holds a behavior PR until the verdict on its current head is Works.
-last_verified: 2026-12-14
+last_verified: 2026-12-15
 ---
 
 # ADR-0336: Outcome proof before a behavior PR arms
@@ -14,7 +14,7 @@ The owner said: "I don't want to know what got tested, ultimately I want to know
 
 ## Decision
 
-`bin/lib/outcome-exempt.txt` is the one list of paths that need no outcome line: docs, tests, tooling (`bin/`, `tools/`, `.claude/`, `.github/`) and the shadow Go engine under `engine/`. A changed path that matches no line is a behavior path, so an unknown path counts as behavior.
+`bin/lib/outcome-exempt.txt` (example) is the one list of paths that need no outcome line: docs, tests, tooling (`bin/`, `tools/`, `.claude/`, `.github/`) and the shadow Go engine under `engine/`. A changed path that matches no line is a behavior path, so an unknown path counts as behavior.
 
 A plan whose Critical Files change targets include a behavior path carries `## Outcome` with one `**Outcome:**` line. The line says what a user or the commissioner does and the result they get. `bin/check-plan` gate `[OC]` rejects a missing line, a placeholder, and any line that mentions looks (`looks`, `screenshot`, `appears`, `visually`, `feels`, `seems`). A looks question goes in its own Truly-manual row.
 
@@ -39,11 +39,11 @@ PR1 runs site outcomes only. A JSB outcome (the line names JSB, jumpshot, sim or
 - Negative: behavior PRs with no Works verdict on the current head hold, including ad-hoc PRs and PRs opened before this change. A post-plan rerun posts a verdict.
 - Negative: JSB outcomes hold until a VM runner lands.
 - Neutral: the owner's explicit merge stays ungated; it is his override.
-- Remove `^engine/` from `bin/lib/outcome-exempt.txt` when the Go engine drives anything a user sees.
+- Remove `^engine/` from `bin/lib/outcome-exempt.txt` (example) when the Go engine drives anything a user sees.
 
 ## References
 
-- `bin/lib/outcome-exempt.txt`
+- `bin/lib/outcome-exempt.txt` (example)
 - `bin/outcome-verdict`
 - `bin/check-plan`
 - `tools/postplan-harness/harness/outcome_verdict.py`

@@ -1,0 +1,57 @@
+diff --git a/ibl5/classes/Boxscore/BoxscoreView.php b/ibl5/classes/Boxscore/BoxscoreView.php
+index 7b32f1e8dc..aa75bbdea7 100644
+--- a/ibl5/classes/Boxscore/BoxscoreView.php
++++ b/ibl5/classes/Boxscore/BoxscoreView.php
+@@ -122,7 +135,7 @@ public function renderAllStarRenameUI(array $pendingRenames): string
+     <div class="ibl-card__body">
+         <?php foreach ($pendingRenames as $entry): ?>
+-        <div class="all-star-rename" data-record-id="<?= (int) $entry['id'] ?>">
++        <div class="all-star-rename" data-record-id="<?= (int) $entry['id'] ?>" data-csrf-token="<?= HtmlSanitizer::safeHtmlOutput(CsrfGuard::generateRawToken(self::allStarRenameCsrfForm((int) $entry['id']))) ?>">
+             <h3 class="all-star-rename__heading">
+                 <?= (int) $entry['seasonYear'] ?> All-Star Game &mdash;
+                 <?= HtmlSanitizer::safeHtmlOutput($entry['teamLabel']) ?>
+diff --git a/ibl5/scripts/allStarRename.php b/ibl5/scripts/allStarRename.php
+index fb370ada35..a18cc6d349 100644
+--- a/ibl5/scripts/allStarRename.php
++++ b/ibl5/scripts/allStarRename.php
+@@ -26,8 +26,18 @@
++// CSRF: one single-use token per All-Star record, minted by BoxscoreView's rename card.
++// Runs before validation and before any write. A rejection returns no fresh token.
++$csrfForm = Boxscore\BoxscoreView::allStarRenameCsrfForm($renameTeamId);
++if (!\Security\CsrfGuard::validateSubmittedToken($csrfForm)) {
++    http_response_code(403);
++    echo json_encode(['success' => false, 'error' => 'Invalid or expired form submission.']);
++    exit;
+diff --git a/ibl5/test-state.php b/ibl5/test-state.php
+index 69ea6722c3..e1debec92a 100644
+--- a/ibl5/test-state.php
++++ b/ibl5/test-state.php
+@@ -129,6 +129,7 @@ function e2eAuth(): \Delight\Auth\Auth
+     'get-allstar-name',
+     'get-google-sheet-connection',
+     'get-votes',
++    'render-allstar-rename',
+     'reset-allstar-names',
+     'reset-demands',
+     'reset-draft-order',
+diff --git a/ibl5/tests/Boxscore/BoxscoreViewAllStarRenameCsrfTest.php b/ibl5/tests/Boxscore/BoxscoreViewAllStarRenameCsrfTest.php
+new file mode 100644
+index 0000000000..daf70eab92
+--- /dev/null
++++ b/ibl5/tests/Boxscore/BoxscoreViewAllStarRenameCsrfTest.php
+@@ -0,0 +1,77 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\Boxscore;
+diff --git a/ibl5/tests/e2e/flows/all-star-rename-submission.spec.ts b/ibl5/tests/e2e/flows/all-star-rename-submission.spec.ts
+index 8a3a44ad47..5747a8c4b8 100644
+--- a/ibl5/tests/e2e/flows/all-star-rename-submission.spec.ts
++++ b/ibl5/tests/e2e/flows/all-star-rename-submission.spec.ts
+@@ -1,104 +1,194 @@
++import { randomBytes } from 'node:crypto';
++import type { Page } from '@playwright/test';
+ import { test, expect } from '../fixtures/auth';
+ 
+-test.describe('allStarRename.php — admin success + error paths', () => {

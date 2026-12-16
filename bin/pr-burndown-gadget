@@ -61,7 +61,8 @@ VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
 FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
-                      r"|live-run|worktree|failing-tests|ui-verdict|memory|merge-wait): ?(.*)$")
+                      r"|merge-wait"
+                      r"|live-run|worktree|failing-tests|ui-verdict|memory|tested): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
 CI_RE = re.compile(r"^pass=(?P<passed>\d+) fail=(?P<failed>\d+) pending=(?P<pending>\d+)"
@@ -722,6 +723,16 @@ def check_entry_against_memory(entry: dict, card: dict, where: str,
                     f"\"{item.text}\". Carry that out, or push a fix, before you ask again")
 
 
+def untested_state(values: dict) -> Optional[str]:
+    """The card's `tested:` state when it is not pass, exempt or wording, else None. A missing line counts as `missing`."""
+    raw = values.get("tested")
+    state = raw.split("|")[0].strip() if isinstance(raw, str) else ""
+    state = state or "missing"
+    if state not in ("pass", "exempt", "wording"):
+        return state
+    return None
+
+
 def check_entry_against_card(entry: dict, card: dict, where: str, ui_diff: bool = False) -> None:
     """Refusals that need the live card: a merge pick on a PR with real failures, a visual change with no picture or video, and screenshot descriptions that are missing or name a screenshot the card lacks."""
     head_sha = card_head_sha(card)
@@ -740,6 +751,9 @@ def check_entry_against_card(entry: dict, card: dict, where: str, ui_diff: bool 
             bad(f"{where}.recommend.option",
                 f"option {entry['recommend']['option']} merges the PR while real-failures is "
                 f"{real}; send it to the fix pile")
+    state = untested_state(card)
+    if state and any(o.get("merges") for o in entry.get("options", [])):
+        bad(f"{where}.options", f"suggests a merge on a PR not tested yet ({state})")
     if entry.get("owner_call"):  # a hidden row shows no card, so it needs no descriptions
         visual = card.get("visual", "none")
         urls = visual.split() if isinstance(visual, str) and visual != "none" else []
@@ -987,6 +1001,10 @@ def waiting_lines(row: Row) -> tuple:
         elif not reason.startswith(ARM_STATE_PREFIXES + (OPENED_BY_PREFIX,)):
             other.append(reason)
 
+    state = untested_state(row.values)
+    if state:
+        lines = bot
+        lines.append(text_line(f"Not tested yet: {state}"))
     if signoff:
         add(YOU, OK_TEXT if row.entry.get("no_picture") else LOOK_TEXT)
     if signoff_cancelled:

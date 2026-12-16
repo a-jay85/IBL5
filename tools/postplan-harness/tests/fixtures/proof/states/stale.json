@@ -1,0 +1,16 @@
+{
+ "comments": [
+  {
+   "author": {
+    "login": "a-jay85"
+   },
+   "createdAt": "2026-12-01T00:00:00Z",
+   "body": "<!-- ibl5-proof:v1 -->\n## Tested proof\n\n| What | Value |\n|---|---|\n| Result | pass |\n| Level | tool |\n| Ran by | a-jay85 |\n| Head | `aaaaaaaaaaaa` |\n| Data | fixture |\n| Not run for real | none |\n\n<!-- ibl5-proof-data {\"controls\":[],\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"levels\":[\"tool\"],\"limits\":[],\"login\":\"a-jay85\",\"patch_key\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"reason\":\"\",\"result\":\"pass\",\"source\":\"fixture\",\"steps\":[],\"workflows\":[]} -->\n"
+  }
+ ],
+ "diff": "diff --git a/bin/example-tool b/bin/example-tool\n--- a/bin/example-tool\n+++ b/bin/example-tool\n@@ -1,2 +1,3 @@\n #!/usr/bin/env bash\n+echo changed\n set -e\n",
+ "expected": {
+  "state": "stale",
+  "blocked_when_enforced": true
+ }
+}

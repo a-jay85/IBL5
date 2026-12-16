@@ -195,6 +195,15 @@ case "$D_ERR" in
     *) fail driver_logs_diff_ids "stderr=[$D_ERR]" ;;
 esac
 
+# Enforce on and no proof for the head: the driver holds, so no arm and no comment.
+write_pr_json null
+IBL5_PROOF_ENFORCE=1 run_driver "$TMP/ok.diff" --pr 4242 --event edited
+if [ "$D_RC" = 0 ] && [ "$D_OUT" = "HOLD not tested yet" ] && [ ! -s "$TMP/gh.log" ]; then
+    pass arm_refused_without_proof
+else
+    fail arm_refused_without_proof "rc=$D_RC out=[$D_OUT] log=[$(cat "$TMP/gh.log")] err=[$D_ERR]"
+fi
+
 run_driver "$TMP/ok.diff" --pr 4242 --event edited --dry-run
 if [ "$D_RC" = 0 ] && [ "$D_OUT" = "DRY-RUN ARM cleared=18:MISSING" ] && [ ! -s "$TMP/gh.log" ]; then
     pass driver_dry_run_never_arms

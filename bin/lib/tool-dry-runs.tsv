@@ -1,0 +1,19 @@
+# One real run per tool: the command that shows a changed tool works without writing anything.
+# The post-plan tested-proof stage runs it in a throwaway copy of the PR (harness/proof_runner.py).
+# Columns, split by tabs: path regex, command or -, limit code or -, expected exit code.
+# {base}, {head} and {pr} are filled in. The first row that matches a path wins.
+# A limit code (proof_receipt.LIMIT_CODES) stands in when every run would write for real.
+# A changed file under .github/workflows/ needs no row: its own green run on the PR head counts.
+^bin/proof-run$	d=$(mktemp -d); s=$(basename "$PWD"); printf '{"slug":"%s"}' "$s" > "$d/fence.json"; PROOF_RUN_SLUG="$s" PROOF_RUN_OUT="$d" bin/proof-run preflight	-	3
+^bin/outcome-verdict$	bin/outcome-verdict level --pr 4642	-	0
+^bin/lib/(proof-levels\.tsv|tool-dry-runs\.tsv|outcome-exempt\.txt)$	bin/outcome-verdict level --paths bin/lib/proof-levels.tsv ibl5/classes/A.php	-	0
+^bin/lib/pr-armable\.sh$	REPO_ROOT="$PWD"; . bin/lib/pr-armable.sh; IBL5_PROOF_ENFORCE=1 pr_proof_hold 4642 "$(printf '%040d' 0)"	-	0
+^bin/pr-triage$	bin/pr-triage --card 4642	-	0
+^bin/pr-burndown-gadget$	d=$(mktemp -d); echo '{"version":1,"prs":[]}' > "$d/j.json"; bin/pr-burndown-gadget --judgment="$d/j.json" --out="$d/o.html"	-	0
+^bin/text-hold-recheck$	bin/text-hold-recheck --pr 4642 --event manual --dry-run	-	0
+^bin/pr-cycle-tick$	bin/pr-cycle-tick --dry-run	-	0
+^bin/check-plan$	d=$(mktemp -d); echo '# Plan' > "$d/p.md"; bin/check-plan "$d/p.md"	-	1
+^tools/postplan-harness/	cd tools/postplan-harness && python3 runner.py --help && python3 -m harness.outcome_verdict level --paths bin/x	-	0
+^bin/discord-dm$	-	discord	0
+^\.github/workflows/promote-to-production\.yml$	-	production	0
+^bin/[a-z-]+-setup$	-	launchd	0

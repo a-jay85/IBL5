@@ -1,6 +1,6 @@
 ---
 description: The plan-architect's full output contract, Read on demand from Step 3 of plan/SKILL.md — the MUST-produce list, the conditional-section catalogue, the agent-tiering labels to inject, and the delegation-packet format.
-last_verified: 2026-12-14
+last_verified: 2026-12-15
 ---
 
 ## Read budget: read this once, read nothing else
@@ -63,7 +63,7 @@ For the codebase, the orchestrator's findings are authoritative, confirmations c
 - **The one self-check you DO run: the per-turn phase count.** It is the `awk`/`grep` block above, **not** `bin/check-plan`. `SCAF` is 0 without an outline comment (the guard is a no-op); `BODY < SCAF` mid-run is normal and only `BODY > SCAF` is drift. <!-- slop-ok -->
 - **A pre-prod exercise path for every deploy-dependent behavior**: behavior that manifests only once *deployed*. Each needs a matrix row runnable on the worktree Docker stack, CI, or the prod-clone `.github/workflows/deploy-rehearsal.yml` rehearsal. Stubbed or silent coverage does not count, so a read-only dry-run default runs pre-merge unstubbed. A surviving exception requires `<!-- pre-prod-exception: <slice + why> -->` plus `## Pre-prod Exception Justification` (gate `[P]`). `_architect-contract-detail.md` § Pre-prod exercise path — slice elaboration. <!-- slop-ok -->
 - **Post-merge rows**: a `Truly-manual` row runnable only after merge (live-host cron, prod-only credential) puts `post-merge: <reason>` in its location cell (gate `[PM]`). Rows runnable on the open PR stay untagged. `_architect-contract-detail.md` § Post-merge rows.
-- **Outcome and Proof lines.** When a Critical Files change target matches no pattern in `bin/lib/outcome-exempt.txt`, Read `_architect-contract-detail.md` § Outcome and Proof lines and write `## Outcome` as it says. Gate `[OC]`.
+- **Outcome and Proof lines.** If `bin/outcome-verdict level --paths <targets>` prints `tool`, `test` or `live`, write `## Outcome` with `**Outcome:**` and `**Proof:**` lines. Live adds a `**Live press:**` line per changed control; tool, a `**Real run:**` line. Never pick a refusal-only run over the success path. `_architect-contract-detail.md` § Outcome and Proof lines. Gate `[OC]`.
 - **Must preserve.** A `## Must preserve` section listing the guards and behaviors in touched files that the change must keep (try/catch, `*_exists` checks, locks, early null returns, shell `command -v`/`flock`/`|| true`/`trap`/`set -e`, Python `try`/`hasattr`/`isinstance`/`is None` returns), one backticked path per bullet. Write `- none — <reason>` when nothing qualifies. Name any guard the plan removes on purpose under `### Intended removals` with the shape ``- `<path>` <kind>: `<needle>` — <reason>``. `bin/check-plan` gate `[MP]` lints it; `bin/lib/deleted-guards` reads it, so the implementer can compare its output against the section. <!-- slop-ok -->
 - **Edge-case rows.** For every regex, parser, or grammar a phase adds or changes, at least one matrix row feeds a near-miss input (prose resembling the accepted form, such as `None of these…`; a phrase with several numbers, such as `checks 3 and 4`) and asserts the exact verdict.
 - **One kit.** New PHP-view markup names its `d-` parts (`css-architecture.md` § One kit).

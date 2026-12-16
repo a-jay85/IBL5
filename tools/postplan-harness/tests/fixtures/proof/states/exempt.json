@@ -1,0 +1,8 @@
+{
+ "comments": [],
+ "diff": "diff --git a/ibl5/docs/x.md b/ibl5/docs/x.md\n--- a/ibl5/docs/x.md\n+++ b/ibl5/docs/x.md\n@@ -1 +1,2 @@\n a\n+b\n",
+ "expected": {
+  "state": "exempt",
+  "blocked_when_enforced": false
+ }
+}

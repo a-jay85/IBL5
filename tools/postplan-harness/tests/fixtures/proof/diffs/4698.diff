@@ -1,0 +1,566 @@
+diff --git a/.github/workflows/college-lookup.yml b/.github/workflows/college-lookup.yml
+new file mode 100644
+index 0000000000..3ea436ab12
+--- /dev/null
++++ b/.github/workflows/college-lookup.yml
+@@ -0,0 +1,85 @@
++name: College lookup
++on:
++  repository_dispatch:
++    types: [college-lookup]
++  workflow_dispatch:
+diff --git a/.github/workflows/harness-legs.txt b/.github/workflows/harness-legs.txt
+index 582f46a236..57f425fbc1 100644
+--- a/.github/workflows/harness-legs.txt
++++ b/.github/workflows/harness-legs.txt
+@@ -20,6 +20,7 @@
+ 0 bin/test-wt-sync-tick
+ 0 bin/test-prefire-verify
+ 0 bin/test-sim-recap-tick
++0 bin/test-college-lookup-tick
+ 0 bin/test-adr-check
+ 0 bin/test-gate-backtest
+ 0 bin/test-automouse-single
+diff --git a/bin/college-lookup-tick b/bin/college-lookup-tick
+new file mode 100755
+index 0000000000..84ca81867d
+--- /dev/null
++++ b/bin/college-lookup-tick
+@@ -0,0 +1,337 @@
++#!/usr/bin/env bash
++# shellcheck shell=bash
++#
++# bin/college-lookup-tick — drain the draft-class college lookup queue.
++#
+diff --git a/bin/sim-recap-ssh-gate b/bin/sim-recap-ssh-gate
+index 34fd80be24..42fa97f40f 100755
+--- a/bin/sim-recap-ssh-gate
++++ b/bin/sim-recap-ssh-gate
+@@ -43,7 +43,7 @@ fi
+ cmd="${SSH_ORIGINAL_COMMAND:-}"
+ [ -n "$cmd" ] || { echo "sim-recap-ssh-gate: denied: no command" >&2; exit 2; }
+ 
+-re='^php (.+)/ibl5/scripts/(simRecapQueue|simRecapContext|storeSimRecap)\.php (.*)$'
++re='^php (.+)/ibl5/scripts/(simRecapQueue|simRecapContext|storeSimRecap|collegeLookupQueue)\.php (.*)$'
+ [[ $cmd =~ $re ]] || deny "$cmd"
+ req_root="${BASH_REMATCH[1]}"
+ script="${BASH_REMATCH[2]}"
+diff --git a/bin/test-college-lookup-tick b/bin/test-college-lookup-tick
+new file mode 100755
+index 0000000000..906b26d354
+--- /dev/null
++++ b/bin/test-college-lookup-tick
+@@ -0,0 +1,804 @@
++#!/usr/bin/env bash
++# shellcheck shell=bash
++#
++# bin/test-college-lookup-tick — harness for bin/college-lookup-tick.
++#
+diff --git a/bin/test-sim-recap-ssh-gate b/bin/test-sim-recap-ssh-gate
+index 01d4a86e7c..1bc2148a66 100755
+--- a/bin/test-sim-recap-ssh-gate
++++ b/bin/test-sim-recap-ssh-gate
+@@ -91,6 +91,13 @@ simRecapQueue|notify --sim=12 --host=mac --event=done
+ simRecapQueue|find --sim=12
+ simRecapContext|--sim=12
+ storeSimRecap|--sim=12
++collegeLookupQueue|claim-next --year=2026 --run=171234567800042
++collegeLookupQueue|peek-next --year=2026 --run=171234567800042
++collegeLookupQueue|park --id=7 --run=171234567800042 --cause=flaky
++collegeLookupQueue|park --id=7 --run=171234567800042 --cause=prompt
++collegeLookupQueue|park --id=7 --run=171234567800042 --cause=usage_limit
+diff --git a/ibl5/classes/CollegeLookup/CollegeLookupRepository.php b/ibl5/classes/CollegeLookup/CollegeLookupRepository.php
+new file mode 100644
+index 0000000000..3ebe449b1b
+--- /dev/null
++++ b/ibl5/classes/CollegeLookup/CollegeLookupRepository.php
+@@ -0,0 +1,396 @@
++     */
++    public function enqueueDraftClassMissingCollege(int $draftYear): int
++    {
++        $this->execute(
++            "UPDATE `ibl_draft_class` dc
++             JOIN `ibl_college_lookups` l
++               ON l.`target_kind` = 'draft_class' AND l.`player_name` = dc.`name`
+diff --git a/ibl5/classes/CollegeLookup/QueueCli.php b/ibl5/classes/CollegeLookup/QueueCli.php
+new file mode 100644
+index 0000000000..023c4a0aa7
+--- /dev/null
++++ b/ibl5/classes/CollegeLookup/QueueCli.php
+@@ -0,0 +1,120 @@
++<?php
++
++declare(strict_types=1);
++
++namespace CollegeLookup;
+diff --git a/ibl5/classes/CollegeLookup/SuggestionValidator.php b/ibl5/classes/CollegeLookup/SuggestionValidator.php
+new file mode 100644
+index 0000000000..ecd85fbd2e
+--- /dev/null
++++ b/ibl5/classes/CollegeLookup/SuggestionValidator.php
+@@ -0,0 +1,96 @@
++<?php
++
++declare(strict_types=1);
++
++namespace CollegeLookup;
+diff --git a/ibl5/classes/CollegeLookup/UploadFollowUp.php b/ibl5/classes/CollegeLookup/UploadFollowUp.php
+new file mode 100644
+index 0000000000..d660d75163
+--- /dev/null
++++ b/ibl5/classes/CollegeLookup/UploadFollowUp.php
+@@ -0,0 +1,32 @@
++<?php
++
++declare(strict_types=1);
++
++namespace CollegeLookup;
+diff --git a/ibl5/classes/Draft/Contracts/DraftRepositoryInterface.php b/ibl5/classes/Draft/Contracts/DraftRepositoryInterface.php
+index 2569038fd4..83db359404 100644
+--- a/ibl5/classes/Draft/Contracts/DraftRepositoryInterface.php
++++ b/ibl5/classes/Draft/Contracts/DraftRepositoryInterface.php
+@@ -50,7 +50,8 @@
+  *     sta: int|null,
+  *     team_tid: int|null,
+  *     color1: string|null,
+- *     color2: string|null
++ *     color2: string|null,
++ *     college?: string|null
+  * }
+  *
+diff --git a/ibl5/classes/Draft/DraftRepository.php b/ibl5/classes/Draft/DraftRepository.php
+index 0285380619..b65d24912f 100644
+--- a/ibl5/classes/Draft/DraftRepository.php
++++ b/ibl5/classes/Draft/DraftRepository.php
+@@ -136,26 +136,27 @@ public function createPlayerFromDraftClass(string $playerName, string $teamName,
++        $college = $draftClassPlayer['college'] ?? '';
+ 
+         // Insert new player into `ibl_plr`
+         $affected = $this->execute(
+             "INSERT INTO `ibl_plr` (
+                 pid, name, age, teamid, pos,
+                 stamina, oo, od, po, r_trans_off, r_drive_off, dd, pd, td,
+diff --git a/ibl5/classes/DraftClassImport/DraftClassCsvParser.php b/ibl5/classes/DraftClassImport/DraftClassCsvParser.php
+index d274d27179..6559d39ad4 100644
+--- a/ibl5/classes/DraftClassImport/DraftClassCsvParser.php
++++ b/ibl5/classes/DraftClassImport/DraftClassCsvParser.php
+@@ -4,6 +4,7 @@
+ 
+ namespace DraftClassImport;
+ 
++use CollegeLookup\SuggestionValidator;
+ use PlrParser\PlrRookieDefaults;
+ 
+ final class DraftClassCsvParser
+diff --git a/ibl5/classes/LeagueControlPanel/LeagueControlPanelView.php b/ibl5/classes/LeagueControlPanel/LeagueControlPanelView.php
+index 9635666b36..a2dc45257c 100644
+--- a/ibl5/classes/LeagueControlPanel/LeagueControlPanelView.php
++++ b/ibl5/classes/LeagueControlPanel/LeagueControlPanelView.php
+@@ -551,7 +551,8 @@ private function renderAwardsControls(array $panelData): string
+      */
+     private function renderDraftClassUploadLink(): string
+     {
+-        return '<div class="lcp-control-row"><a href="/ibl5/uploadDraftClass.php">Draft Class CSV Uploader</a></div>';
++        return '<div class="lcp-control-row"><a href="/ibl5/uploadDraftClass.php">Draft Class CSV Uploader</a></div>'
++            . '<div class="lcp-control-row"><a href="/ibl5/collegeLookupReview.php">Review College Lookups</a></div>';
+     }
+ 
+diff --git a/ibl5/classes/SimRecap/GitHubDispatchClient.php b/ibl5/classes/SimRecap/GitHubDispatchClient.php
+index cddca247aa..9703b14e39 100644
+--- a/ibl5/classes/SimRecap/GitHubDispatchClient.php
++++ b/ibl5/classes/SimRecap/GitHubDispatchClient.php
+@@ -17,6 +18,7 @@ final class GitHubDispatchClient
+ {
+     private const WORKFLOW_FILE = 'sim-recap.yml';
+     private const WORKFLOW_REF = 'master';
++    private const COLLEGE_LOOKUP_EVENT = 'college-lookup';
+ 
+     /** @var \Closure(string, list<string>, string): array{status: int, body: string} */
+     private \Closure $transport;
+diff --git a/ibl5/classes/Updater/Steps/FillCollegeStep.php b/ibl5/classes/Updater/Steps/FillCollegeStep.php
+new file mode 100644
+index 0000000000..69c404af8b
+--- /dev/null
++++ b/ibl5/classes/Updater/Steps/FillCollegeStep.php
+@@ -0,0 +1,103 @@
++          GROUP BY y, nm
++          HAVING COUNT(DISTINCT college) = 1
++        ) c ON c.y = s.y AND c.nm = s.nm
++        SET p.college = c.college
++        WHERE COALESCE(p.college, '') = ''
++        SQL;
++
+diff --git a/ibl5/collegeLookupReview.php b/ibl5/collegeLookupReview.php
+new file mode 100644
+index 0000000000..ca8fbdebed
+--- /dev/null
++++ b/ibl5/collegeLookupReview.php
+@@ -0,0 +1,179 @@
++/** @var \mysqli $mysqli_db */
++$repository = new CollegeLookupRepository($mysqli_db);
++
++$method = isset($_SERVER['REQUEST_METHOD']) && is_string($_SERVER['REQUEST_METHOD'])
++    ? $_SERVER['REQUEST_METHOD']
++    : 'GET';
++
+diff --git a/ibl5/docs/OPERATIONS_RUNBOOK.md b/ibl5/docs/OPERATIONS_RUNBOOK.md
+index 92857fe62c..4013ebe4ee 100644
+--- a/ibl5/docs/OPERATIONS_RUNBOOK.md
++++ b/ibl5/docs/OPERATIONS_RUNBOOK.md
+@@ -1,6 +1,6 @@
+ ---
+-description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
+-last_verified: 2026-12-09
++description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, the college lookup queue, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
++last_verified: 2026-12-15
+ ---
+diff --git a/ibl5/docs/decisions/0341-college-lookup-offsite-queue.md b/ibl5/docs/decisions/0341-college-lookup-offsite-queue.md
+new file mode 100644
+index 0000000000..1ae5262f94
+--- /dev/null
++++ b/ibl5/docs/decisions/0341-college-lookup-offsite-queue.md
+@@ -0,0 +1,63 @@
++---
++description: The college web lookup runs in its own GitHub Actions workflow with no DB credential. It drains one draft year per run, every queue write goes through the prod-side queue script, and a college reaches a player table only when an admin approves it.
++last_verified: 2026-12-15
++---
++
+diff --git a/ibl5/docs/decisions/README.md b/ibl5/docs/decisions/README.md
+index cca315b3db..af381d998a 100644
+--- a/ibl5/docs/decisions/README.md
++++ b/ibl5/docs/decisions/README.md
+@@ -155,6 +155,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
+ | [0336](0336-pr-outcome-proof.md) | Outcome proof before a behavior PR arms | Superseded by [0351](0351-retire-outcome-bot.md) | A behavior plan carries one `**Outcome:**` line, and an Opus bot checked it before arming condition 22 let the PR arm. |
+ | [0337](0337-errors-auto-handler.md) | Hand #errors posts to a headless session | Accepted | launchd runs `bin/errors-watch`, which starts one full-power `claude -p` handler per problem behind a nonce data fence and a context-key allowlist; `usage-gate:` posts go to the owner with no session. |
+ | [0339](0339-owner-request-auto-capture.md) | Capture the owner's request on a plan-blind fire | Accepted | `bin/post-plan-now` runs `bin/capture-intent --auto` when the branch has no plan; only turns the owner typed count, and the outcome bot judges a plan-blind PR against those words. |
++| [0341](0341-college-lookup-offsite-queue.md) | College lookup runs as an off-site queue with admin approval | Accepted | `.github/workflows/college-lookup.yml` runs `bin/college-lookup-tick` for one draft year. It runs `claude` with only web tools and no DB credential, and writes back only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH gate. A college reaches a player table only when an admin approves it on `ibl5/collegeLookupReview.php`. |
+ | [0342](0342-pipe-without-pipefail-gate.md) | Gate workflow pipelines ending in tail or head without pipefail | Accepted | `bin/check-pipe-without-pipefail` fails a workflow run block whose pipeline ends in `tail` or `head` with no pipefail in effect; `# pipefail-ok: <reason>` opts out. |
+ | [0344](0344-octal-arithmetic-gate.md) | CI gate for octal bash arithmetic | Accepted | `bin/check-octal-arithmetic` fails a script that checks an outside value as digits and uses it in bash arithmetic without forcing base 10; fix with `V=$((10#$V))` or mark the line `# octal-ok: <reason>`. |
+ | [0345](0345-raise-lighthouse-score-floors.md) | Raise the Lighthouse score floors to today's scores | Accepted | Performance 0.70 warn, accessibility 0.93 error, best practices 0.90 warn; `LighthouseThresholdsTest` pins `.lighthouserc.json` equal to `LighthouseThresholds`. |
+diff --git a/ibl5/docs/schema/current-schema.sql b/ibl5/docs/schema/current-schema.sql
+index 8bf29765dd..ea413d0190 100644
+--- a/ibl5/docs/schema/current-schema.sql
++++ b/ibl5/docs/schema/current-schema.sql
+@@ -1172,6 +1172,33 @@ CREATE TABLE `ibl_cash_considerations` (
+   CONSTRAINT `fk_cash_considerations_team` FOREIGN KEY (`teamid`) REFERENCES `ibl_team_info` (`teamid`) ON UPDATE CASCADE
+ ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+ /*!40101 SET character_set_client = @saved_cs_client */;
++DROP TABLE IF EXISTS `ibl_college_lookups`;
++/*!40101 SET @saved_cs_client     = @@character_set_client */;
++/*!50503 SET character_set_client = utf8mb4 */;
++CREATE TABLE `ibl_college_lookups` (
++  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+diff --git a/ibl5/infection-shards.json b/ibl5/infection-shards.json
+index db98f8da50..fc1a0b98e8 100644
+--- a/ibl5/infection-shards.json
++++ b/ibl5/infection-shards.json
+@@ -5,7 +5,7 @@
+     {"shard": "s02", "members": ["HeadToHeadRecords","JsbParser","PageLayout","Search","SeasonArchive","Security","Settings","TeamOrderBy.php","TrainingCampRatingsDiff","Utilities"]},
+     {"shard": "s03", "members": ["AllStarAppearances","Boxscore","ComparePlayers","Contracts","DraftPickLocator","Logging","NextSim","Standings","TeamOffDefStats","UI"]},
+     {"shard": "s04", "members": ["Auth","Clock","LeagueConfig","LeagueStarters","Mail","Negotiation","ProjectedDraftOrder","Updater","Validation","Voting"]},
+-    {"shard": "s05", "members": ["BulkImport","Cache","Database","Draft","DraftInfo","EngineBundle","EngineShadow","PlayerSearch","Trading"]},
++    {"shard": "s05", "members": ["BulkImport","Cache","CollegeLookup","Database","Draft","DraftInfo","EngineBundle","EngineShadow","PlayerSearch","Trading"]},
+     {"shard": "s06", "members": ["CapSpace","Cli","Debug","DepthChart","DepthChartSnapshot","Extension","FreeAgency","League","LeagueSchedule","Legal"]},
+     {"shard": "s07", "members": ["Api","BasketballStats","Discord","FranchiseHistory","LastSimRecap","LeagueControlPanel","RookieOption","Season","SeasonRosterChanges","YourAccount"]},
+     {"shard": "s08", "members": ["ActivityTracker","ContractList","Http","Navigation","OnThisDay","Repositories","Rivalries","SeasonHighs","Team","TeamSchedule","TransactionHistory"]},
+diff --git a/ibl5/migrations/234_college_lookup_queue.sql b/ibl5/migrations/234_college_lookup_queue.sql
+new file mode 100644
+index 0000000000..95b5f0afeb
+--- /dev/null
++++ b/ibl5/migrations/234_college_lookup_queue.sql
+@@ -0,0 +1,30 @@
++-- Additive only: a second apply is a no-op.
++-- rollback-incompatible: only production's SchemaInvariantTest FK-gap inventory breaks, since it pins the exact list of pid/teamid columns without an FK and this migration adds ibl_college_lookups.pid; pre-PR PHP never reads or writes ibl_college_lookups
++
++ALTER TABLE `ibl_draft_class`
++  ADD COLUMN IF NOT EXISTS `college` varchar(40) DEFAULT '' COMMENT 'Last college or club before the draft. CSV field 36 or an approved lookup writes it.';
++
++CREATE TABLE IF NOT EXISTS `ibl_college_lookups` (
+diff --git a/ibl5/phpunit-mutation.xml b/ibl5/phpunit-mutation.xml
+index 557470241d..9c7b268a42 100644
+--- a/ibl5/phpunit-mutation.xml
++++ b/ibl5/phpunit-mutation.xml
+@@ -335,6 +335,9 @@
+         <testsuite name="Draft Class Import Tests">
+             <directory>tests/DraftClassImport</directory>
+         </testsuite>
++        <testsuite name="College Lookup Tests">
++            <directory>tests/CollegeLookup</directory>
++        </testsuite>
+         <testsuite name="GameBoxscore Module Tests">
+             <directory>tests/GameBoxscore</directory>
+diff --git a/ibl5/phpunit.xml b/ibl5/phpunit.xml
+index d0412e5344..43efd00877 100644
+--- a/ibl5/phpunit.xml
++++ b/ibl5/phpunit.xml
+@@ -299,6 +299,9 @@
+         <testsuite name="Draft Class Import Tests">
+             <directory>tests/DraftClassImport</directory>
+         </testsuite>
++        <testsuite name="College Lookup Tests">
++            <directory>tests/CollegeLookup</directory>
++        </testsuite>
+         <testsuite name="Database Integration Tests">
+             <directory>tests/DatabaseIntegration</directory>
+diff --git a/ibl5/playwright.config.ts b/ibl5/playwright.config.ts
+index ee0cae1f62..b863e34193 100644
+--- a/ibl5/playwright.config.ts
++++ b/ibl5/playwright.config.ts
+@@ -79,6 +79,7 @@ export default defineConfig({
+         /trading-review-offers\.spec\.ts$/,
+         /trading-submission\.spec\.ts$/,
+         /trade-idor\.spec\.ts$/,
++        /draft-class-upload\.spec\.ts$/,
+       ],
+     },
+     {
+diff --git a/ibl5/scripts/.htaccess b/ibl5/scripts/.htaccess
+index 7873e989f8..3fc00be27d 100644
+--- a/ibl5/scripts/.htaccess
++++ b/ibl5/scripts/.htaccess
+@@ -25,6 +25,14 @@
+     Require all denied
+ </Files>
+ 
++# collegeLookupQueue.php drives the college lookup queue with production
++# credentials and is invoked only as `php ibl5/scripts/collegeLookupQueue.php
++# <verb>`. Same file-scoped deny; the PHP_SAPI guard in the script is the real
++# control.
++<Files "collegeLookupQueue.php">
+diff --git a/ibl5/scripts/collegeLookupQueue.php b/ibl5/scripts/collegeLookupQueue.php
+new file mode 100644
+index 0000000000..4abe8d4914
+--- /dev/null
++++ b/ibl5/scripts/collegeLookupQueue.php
+@@ -0,0 +1,85 @@
++<?php
++
++declare(strict_types=1);
++
++/**
+diff --git a/ibl5/scripts/updateAllTheThings.php b/ibl5/scripts/updateAllTheThings.php
+index a640250219..fe0ffe2203 100644
+--- a/ibl5/scripts/updateAllTheThings.php
++++ b/ibl5/scripts/updateAllTheThings.php
+@@ -254,9 +254,10 @@
++    // IBL-only: fill draftedby and college on rows the .plr import just created (the draft placeholder was deleted before the import)
+     if (!$isOlympics) {
+         $updaterService->addStep(new Updater\Steps\FillDraftedByStep($mysqli_db));
++        $updaterService->addStep(new Updater\Steps\FillCollegeStep($mysqli_db));
+     }
+ 
+     // IBL-only: clean preseason data on first Regular Season sim
+diff --git a/ibl5/tests/CollegeLookup/QueueCliTest.php b/ibl5/tests/CollegeLookup/QueueCliTest.php
+new file mode 100644
+index 0000000000..16840bdf5f
+--- /dev/null
++++ b/ibl5/tests/CollegeLookup/QueueCliTest.php
+@@ -0,0 +1,230 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\CollegeLookup;
+diff --git a/ibl5/tests/CollegeLookup/QueueScriptGuardTest.php b/ibl5/tests/CollegeLookup/QueueScriptGuardTest.php
+new file mode 100644
+index 0000000000..c3095d861a
+--- /dev/null
++++ b/ibl5/tests/CollegeLookup/QueueScriptGuardTest.php
+@@ -0,0 +1,83 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\CollegeLookup;
+diff --git a/ibl5/tests/CollegeLookup/SuggestionValidatorTest.php b/ibl5/tests/CollegeLookup/SuggestionValidatorTest.php
+new file mode 100644
+index 0000000000..cc46414ce9
+--- /dev/null
++++ b/ibl5/tests/CollegeLookup/SuggestionValidatorTest.php
+@@ -0,0 +1,159 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\CollegeLookup;
+diff --git a/ibl5/tests/DatabaseIntegration/CollegeLookupRepositoryTest.php b/ibl5/tests/DatabaseIntegration/CollegeLookupRepositoryTest.php
+new file mode 100644
+index 0000000000..2ff2074c56
+--- /dev/null
++++ b/ibl5/tests/DatabaseIntegration/CollegeLookupRepositoryTest.php
+@@ -0,0 +1,509 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\DatabaseIntegration;
+diff --git a/ibl5/tests/DatabaseIntegration/CollegeLookupUploadFollowUpTest.php b/ibl5/tests/DatabaseIntegration/CollegeLookupUploadFollowUpTest.php
+new file mode 100644
+index 0000000000..3a739113d7
+--- /dev/null
++++ b/ibl5/tests/DatabaseIntegration/CollegeLookupUploadFollowUpTest.php
+@@ -0,0 +1,123 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\DatabaseIntegration;
+diff --git a/ibl5/tests/DatabaseIntegration/DraftRepositoryTest.php b/ibl5/tests/DatabaseIntegration/DraftRepositoryTest.php
+index 88037ad65b..7a1ae48a87 100644
+--- a/ibl5/tests/DatabaseIntegration/DraftRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/DraftRepositoryTest.php
+@@ -149,6 +149,24 @@ public function testCreatePlayerFromDraftClassInsertsNewPlayer(): void
+         self::assertSame('PG', $row['pos']);
+     }
+ 
++    public function testCreatePlayerFromDraftClassCarriesCollege(): void
++    {
++        $this->insertDraftClassRow('B10 College Prospect', 'SF', ['college' => 'Duke']);
++
++        self::assertTrue($this->repo->createPlayerFromDraftClass('B10 College Prospect', 'Metros', 2008, 1, 6));
+diff --git a/ibl5/tests/DatabaseIntegration/FillCollegeStepTest.php b/ibl5/tests/DatabaseIntegration/FillCollegeStepTest.php
+new file mode 100644
+index 0000000000..e257fb83d9
+--- /dev/null
++++ b/ibl5/tests/DatabaseIntegration/FillCollegeStepTest.php
+@@ -0,0 +1,265 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\DatabaseIntegration;
+diff --git a/ibl5/tests/DatabaseIntegration/SchemaInvariantTest.php b/ibl5/tests/DatabaseIntegration/SchemaInvariantTest.php
+index cdd8f95b1a..b291428870 100644
+--- a/ibl5/tests/DatabaseIntegration/SchemaInvariantTest.php
++++ b/ibl5/tests/DatabaseIntegration/SchemaInvariantTest.php
+@@ -179,6 +179,7 @@ class SchemaInvariantTest extends DatabaseTestCase
+         'ibl_plr_snapshots_backup_stale_copies.pid' => 'migration-224 repair undo record; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_plr can never erase the rows the down file restores from',
+         'ibl_plr_snapshots_backup_stale_copies.teamid' => 'migration-224 repair undo record; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_team_info can never erase the rows the down file restores from',
+         'ibl_cash_considerations.counterparty_teamid' => 'secondary team reference; the primary teamid column is FK-constrained',
++        'ibl_college_lookups.pid' => 'draft_class rows store the sentinel 0 because a prospect has no ibl_plr row yet; an FK would reject every one of them',
+         'ibl_hist.pid' => 'append-only transaction log; retains rows for deleted players (no cascade)',
+         'ibl_hist.teamid' => 'append-only transaction log; team marker retained across franchise changes',
+         'ibl_jsb_allstar_rosters.pid' => 'JSB sub-game archive; pid space populated by the JSB importer',
+diff --git a/ibl5/tests/Draft/DraftRepositoryTest.php b/ibl5/tests/Draft/DraftRepositoryTest.php
+index c6a8f9cef0..a1eca2cd3a 100644
+--- a/ibl5/tests/Draft/DraftRepositoryTest.php
++++ b/ibl5/tests/Draft/DraftRepositoryTest.php
+@@ -198,6 +198,27 @@ public function testCreatePlayerFromDraftClassSucceeds(): void
+         $this->assertTrue($hasInsertQuery);
+     }
+ 
++    public function testCreatePlayerFromDraftClassInsertsTheCollege(): void
++    {
++        $this->mockDb->setMockData([[
++            'name' => 'Jane Roe', 'pos' => 'SF', 'age' => 21, 'stamina' => 80,
++            'oo' => 70, 'r_drive_off' => 70, 'po' => 70, 'r_trans_off' => 70,
+diff --git a/ibl5/tests/DraftClassImport/DraftClassCsvParserTest.php b/ibl5/tests/DraftClassImport/DraftClassCsvParserTest.php
+index 21d648804d..5b00a5c940 100644
+--- a/ibl5/tests/DraftClassImport/DraftClassCsvParserTest.php
++++ b/ibl5/tests/DraftClassImport/DraftClassCsvParserTest.php
+@@ -660,6 +660,7 @@ public function testTypedRowHasExactKeyOrderTrimmedStringsAndIntegerCasts(): voi
+             'talent' => 9, 'skill' => 5, 'intangibles' => 5,
+             'height_in' => null, 'weight_lb' => null, 'peak_age' => null, 'clutch' => null,
+             'consistency' => null, 'games' => null, 'avg_min' => null, 'pf' => null,
++            'college' => '',
+         ];
+ 
+         $this->assertSame([], $result['errors']);
+diff --git a/ibl5/tests/LeagueControlPanel/LeagueControlPanelViewTest.php b/ibl5/tests/LeagueControlPanel/LeagueControlPanelViewTest.php
+index d54d615db5..276e517e71 100644
+--- a/ibl5/tests/LeagueControlPanel/LeagueControlPanelViewTest.php
++++ b/ibl5/tests/LeagueControlPanel/LeagueControlPanelViewTest.php
+@@ -344,6 +344,20 @@ public function testDraftShowsDraftClassUploadLink(): void
+         $this->assertStringContainsString('Draft Class CSV Uploader', $html);
+     }
+ 
++    public function testDraftShowsCollegeLookupReviewLink(): void
++    {
++        $html = $this->renderWithDefaults([
++            'panelData' => self::createPanelData(['phase' => 'Draft']),
++        ]);
+diff --git a/ibl5/tests/SimRecap/GitHubDispatchClientTest.php b/ibl5/tests/SimRecap/GitHubDispatchClientTest.php
+index eeecd9c1be..4c6f528339 100644
+--- a/ibl5/tests/SimRecap/GitHubDispatchClientTest.php
++++ b/ibl5/tests/SimRecap/GitHubDispatchClientTest.php
+@@ -166,6 +166,88 @@ public function testFallsBackToRepositoryDispatchOnNon2xx(): void
+         );
+     }
+ 
++    public function testRepositoryDispatchRequestIsPinnedForSimRecap(): void
++    {
++        $calls = [];
++        $client = $this->clientWith([['status' => 500, 'body' => ''], ['status' => 204, 'body' => '']], $calls);
++
+diff --git a/ibl5/tests/Updater/Steps/FillCollegeStepTest.php b/ibl5/tests/Updater/Steps/FillCollegeStepTest.php
+new file mode 100644
+index 0000000000..d5530c2868
+--- /dev/null
++++ b/ibl5/tests/Updater/Steps/FillCollegeStepTest.php
+@@ -0,0 +1,45 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\Updater\Steps;
+diff --git a/ibl5/tests/e2e/fixtures/ci-seed.sql b/ibl5/tests/e2e/fixtures/ci-seed.sql
+index 35b4d9882b..26107eec71 100644
+--- a/ibl5/tests/e2e/fixtures/ci-seed.sql
++++ b/ibl5/tests/e2e/fixtures/ci-seed.sql
+@@ -2258,3 +2258,27 @@ INSERT INTO ibl_box_scores (
++-- approve writes no player row. Exactly one row is 'pending': the upload spec
++-- expects Queued = fixture rows + 1. The <img> suggestion is seeded past the
++-- validator on purpose to prove the page escapes model output.
++INSERT INTO ibl_college_lookups
++  (target_kind, pid, player_name, pos, age, draft_year, status, suggested_college, confidence, source_url)
++VALUES
++  ('draft_class', 0, 'E2E College Duke', 'PG', 20, 2026, 'suggested', 'Duke', 'high', 'https://example.com/e2e-duke'),
++  ('plr', 2, 'Test Player Two', 'PF', NULL, 2023, 'unresolved', NULL, 'low', NULL),
+diff --git a/ibl5/tests/e2e/flows/college-lookup-review.spec.ts b/ibl5/tests/e2e/flows/college-lookup-review.spec.ts
+new file mode 100644
+index 0000000000..2dcd963d54
+--- /dev/null
++++ b/ibl5/tests/e2e/flows/college-lookup-review.spec.ts
+@@ -0,0 +1,144 @@
++import type { Page, Locator } from '@playwright/test';
++import { test, expect } from '../fixtures/auth';
++import { assertNoPhpErrors } from '../helpers/php-errors';
++import { getState, setState } from '../helpers/test-state';
++
+diff --git a/ibl5/tests/e2e/flows/draft-class-upload.spec.ts b/ibl5/tests/e2e/flows/draft-class-upload.spec.ts
+index d5d5824890..d3bf1bee41 100644
+--- a/ibl5/tests/e2e/flows/draft-class-upload.spec.ts
++++ b/ibl5/tests/e2e/flows/draft-class-upload.spec.ts
+@@ -160,6 +163,7 @@ test.describe('uploadDraftClass.php', () => {
+       'oo', 'do', 'po', 'to', 'od', 'dd', 'pd', 'td',
+       'Tal', 'Skl', 'Int',
+       'Height', 'Weight', 'Peak Age', 'Clutch', 'Consistency', 'Games', 'Avg Min', 'PF',
++      'College',
+     ]);
+ 
+     // Column-group separators (csv-import.css) mirror the ratings table's
+diff --git a/ibl5/tests/e2e/flows/role-gating-non-admin.spec.ts b/ibl5/tests/e2e/flows/role-gating-non-admin.spec.ts
+index 79b52a954d..334d830621 100644
+--- a/ibl5/tests/e2e/flows/role-gating-non-admin.spec.ts
++++ b/ibl5/tests/e2e/flows/role-gating-non-admin.spec.ts
+@@ -57,6 +57,12 @@ test.describe('Admin entry-point scripts: non-admin gets 403', () => {
+   });
+ 
++  // The admin flows live in flows/college-lookup-review.spec.ts.
++  test('collegeLookupReview.php returns 403', async ({ page }) => {
++    const response = await page.goto('collegeLookupReview.php');
++    expect(response?.status()).toBe(403);
++  });
++
+diff --git a/ibl5/uploadDraftClass.php b/ibl5/uploadDraftClass.php
+index 1e6d487b92..23bc3b8241 100644
+--- a/ibl5/uploadDraftClass.php
++++ b/ibl5/uploadDraftClass.php
+@@ -42,6 +43,7 @@
+     'tvr', 'blk', 'oo', 'r_drive_off', 'po', 'r_trans_off', 'od', 'dd', 'pd', 'td',
+     'talent', 'skill', 'intangibles',
+     'height_in', 'weight_lb', 'peak_age', 'clutch', 'consistency', 'games', 'avg_min', 'pf',
++    'college',
+ ];
+ 
+ /**

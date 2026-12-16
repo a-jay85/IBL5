@@ -1,0 +1,49 @@
+diff --git a/ibl5/classes/Standings/StandingsRepository.php b/ibl5/classes/Standings/StandingsRepository.php
+index 4620d32a88..7b137df288 100644
+--- a/ibl5/classes/Standings/StandingsRepository.php
++++ b/ibl5/classes/Standings/StandingsRepository.php
+@@ -6,6 +6,7 @@
+ 
+ use League\League;
+ use League\LeagueContext;
++use Season\Season;
+ use Standings\Contracts\StandingsRepositoryInterface;
+ 
+ /**
+diff --git a/ibl5/docs/decisions/0136-head-to-head-records-module.md b/ibl5/docs/decisions/0136-head-to-head-records-module.md
+index 8a79333663..acf3749605 100644
+--- a/ibl5/docs/decisions/0136-head-to-head-records-module.md
++++ b/ibl5/docs/decisions/0136-head-to-head-records-module.md
+@@ -1,6 +1,6 @@
+ ---
+ description: Replace SeriesRecords with a Teams/Franchises/GMs head-to-head matrix, a slim retired-era branding table, and a 24-key cache.
+-last_verified: 2026-11-21
++last_verified: 2026-12-12
+ ---
+ 
+ # ADR-0136: Head-to-Head Records Module
+diff --git a/ibl5/tests/DatabaseIntegration/StandingsRepositoryTest.php b/ibl5/tests/DatabaseIntegration/StandingsRepositoryTest.php
+index eb14cf516e..df77072f67 100644
+--- a/ibl5/tests/DatabaseIntegration/StandingsRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/StandingsRepositoryTest.php
+@@ -164,7 +164,8 @@ public function testGetAllPythagoreanStatsReturnsEmptyForNoBoxscores(): void
+         // Seed data has schedule row: season_year=2025, visitor_teamid=2, visitor_score=85, home_teamid=1, home_score=104
+-        // vw_series_records derives from ibl_schedule
++        // getSeriesRecords derives from ibl_schedule (playoff month excluded)
++        $this->insertScheduleRow(2025, '2025-01-15', 2, 85, 1, 104);
+         $result = $this->repo->getSeriesRecords();
+ 
+         self::assertNotSame([], $result);
+diff --git a/ibl5/tests/WideUnit/Standings/StandingsWideUnitTest.php b/ibl5/tests/WideUnit/Standings/StandingsWideUnitTest.php
+index 8243c57b83..5495ea4201 100644
+--- a/ibl5/tests/WideUnit/Standings/StandingsWideUnitTest.php
++++ b/ibl5/tests/WideUnit/Standings/StandingsWideUnitTest.php
+@@ -35,7 +35,7 @@ protected function setUp(): void
+         parent::setUp();
+         // Route series records query to empty result so standings rows
+         // don't leak into buildSeriesMatrix() causing undefined key warnings
+-        $this->mockDb->onQuery('vw_series_records', []);
++        $this->mockDb->onQuery('SELECT t\.self, t\.opponent', []);
+         $this->repository = new StandingsRepository($GLOBALS['mysqli_db']);
+         $this->view = new StandingsView($this->repository, 2025);
+     }

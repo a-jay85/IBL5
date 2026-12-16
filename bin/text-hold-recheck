@@ -103,6 +103,8 @@ case "$verdict" in
     head_json=$(gh pr view "$PR" --json headRefOid) || head_json='{}'
     head_sha=$(jq -r '.headRefOid // ""' <<< "$head_json") || head_sha=""
     [ "$DRY_RUN" = 1 ] && { echo "DRY-RUN $verdict"; exit 0; }
+    # No arm without proof the head was tested (exit 0 = go on; the gate holds nothing while enforce is off).
+    "$ROOT/bin/outcome-verdict" state --pr "$PR" --head "$head_sha" --gate >/dev/null || { summary "HOLD not tested yet"; exit 0; }
     # Pin the head read above, so a push after the check cannot arm a new head.
     gh pr merge "$PR" --auto --squash ${head_sha:+--match-head-commit "$head_sha"} \
         || { echo "text-hold-recheck: arm failed" >&2; exit 1; }

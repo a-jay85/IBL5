@@ -269,6 +269,22 @@ cat "$SCRATCH/triage-report.txt"
 TR_EOF
 chmod +x "$SCRATCH/triage-stub"
 
+# outcome-verdict stub (OUTCOME_VERDICT_BIN): prints the staged ov-json and exits ov-rc (default 0).
+# backlog stub (PR_CYCLE_TICK_BACKLOG_CMD): logs its args to backlog.log, fails when backlog-fail exists.
+cat > "$SCRATCH/ov-stub" <<OV_EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SCRATCH/ov.log"
+[[ ! -f "$SCRATCH/ov-rc" ]] || exit "\$(cat "$SCRATCH/ov-rc")"
+cat "$SCRATCH/ov-json"
+OV_EOF
+chmod +x "$SCRATCH/ov-stub"
+cat > "$SCRATCH/backlog-stub" <<BL_EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SCRATCH/backlog.log"
+[[ ! -e "$SCRATCH/backlog-fail" ]] || exit 1
+BL_EOF
+chmod +x "$SCRATCH/backlog-stub"
+
 # A DM can span lines (the paste line sits on its own line). Flatten each newline to the two
 # characters \n so one DM stays one dm.log line for dm_count and the line-count assertions.
 cat > "$SCRATCH/dm-stub" <<DM_EOF
@@ -364,6 +380,8 @@ reset() {
     rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch" "$SCRATCH/select-answer"
     E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
     E_HOME="set"; E_STUB_RC=0
+    E_OV="$UNSET"; E_BL="$SCRATCH/backlog-stub"
+    rm -f "$SCRATCH/ov-rc" "$SCRATCH/ov-json" "$SCRATCH/backlog-fail"
     E_PATCHID="$SCRATCH/patchid-identity"
     E_MASTERTIP="$SCRATCH/mastertip-file"
     "$SCRATCH/pad40" e0001 > "$SCRATCH/master-tip"
@@ -539,6 +557,8 @@ run_tick() {
     _envv PR_CYCLE_STALE_HOLD_RESCUE "$E_SH"
     _envv PR_CYCLE_ARM_READY "$E_AR"
     _envv PR_CYCLE_TICK_TRIAGE_CMD "$E_TRIAGE"
+    _envv OUTCOME_VERDICT_BIN "$E_OV"
+    _envv PR_CYCLE_TICK_BACKLOG_CMD "$E_BL"
     case "$E_ML" in
         stub)  _envv PR_CYCLE_TICK_MERGE_LINE_CMD "$SCRATCH/merge-line-stub" ;;
         empty) _envv PR_CYCLE_TICK_MERGE_LINE_CMD "" ;;
@@ -4508,6 +4528,119 @@ set_threads '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}
 run_tick
 [[ "$(launch_count)" == 0 ]] || fail "stale_hold_armed_no_launch: launched on an armed PR: $OUT"
 end_case stale_hold_armed_no_launch
+fi
+
+# --- proof rescue ----------------------------------------------------------------------------
+# PR 101 is green, unarmed, based on master. The outcome-verdict stub reports its proof state and
+# patch key (PK). The cap case seeds the launch count and never sets PR_CYCLE_PROOF_CAP.
+PK="$(printf '7%.0s' {1..40})"
+proof_setup() {
+    reset; set_out_root
+    set_prs '101|branch-one|aaa1111|CLEAN|false|master|false'; set_checks aaa1111 green
+    set_arm_events 101
+    E_OV="$SCRATCH/ov-stub"
+    printf '{"state":"%s","reason":"r","levels":[],"patch_key":"%s","enforce":true,"ok":false}\n' "${1:-missing}" "$PK" > "$SCRATCH/ov-json"
+}
+proof_n() { cat "$STATE_DIR/proof/101-$PK.n" 2>/dev/null; }
+
+if should_run "proof_rescue_fires_once_per_patch"; then
+begin_case
+proof_setup missing
+run_tick --dry-run
+out_has 'would get a proof rescue' || fail "proof_rescue_fires_once_per_patch: dry run printed no proof-rescue line: $OUT"
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_fires_once_per_patch: dry run launched: $OUT"
+no_file "$STATE_DIR/proof" || fail "proof_rescue_fires_once_per_patch: dry run wrote under state/proof"
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "proof_rescue_fires_once_per_patch: want 1 launch, got $(launch_count): $OUT"
+[[ -z "$(proof_n)" ]] || fail "proof_rescue_fires_once_per_patch: counted '$(proof_n)' before any run"
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "proof_rescue_fires_once_per_patch: relaunched while the first is pending: $OUT"
+for st in pass exempt wording; do
+    proof_setup "$st"; run_tick
+    [[ "$(launch_count)" == 0 ]] || fail "proof_rescue_fires_once_per_patch: launched on state $st: $OUT"
+done
+proof_setup missing; echo 2 > "$SCRATCH/ov-rc"; run_tick
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_fires_once_per_patch: launched on an unreadable result: $OUT"
+proof_setup missing; echo 'not json' > "$SCRATCH/ov-json"; run_tick
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_fires_once_per_patch: launched on bad JSON: $OUT"
+proof_setup missing; printf '{"state":"missing","patch_key":""}\n' > "$SCRATCH/ov-json"; run_tick
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_fires_once_per_patch: launched on an empty patch key: $OUT"
+proof_setup missing; set_prs '101|branch-one|aaa1111|CLEAN|false|master|true'; run_tick
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_fires_once_per_patch: launched on an armed PR: $OUT"
+proof_setup missing; set_prs '101|branch-one|aaa1111|CLEAN|true|master|false'; run_tick
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_fires_once_per_patch: launched on a draft PR: $OUT"
+end_case proof_rescue_fires_once_per_patch
+fi
+
+if should_run "proof_rescue_counts_only_real_runs"; then
+begin_case
+for row in 'not-fired\t-\tnot-selected' 'fired\tpaused\tusage-gate' 'fired\tfailed\tno-log'; do
+    proof_setup missing; set_result "101\t$row"; run_tick; run_tick
+    [[ -z "$(proof_n)" ]] || fail "proof_rescue_counts_only_real_runs: counted '$(proof_n)' for $row: $OUT"
+done
+proof_setup missing; set_result "101\tfired\tshipped\t-"; run_tick; run_tick
+[[ "$(proof_n)" == 1 ]] || fail "proof_rescue_counts_only_real_runs: count is '$(proof_n)' after a run, want 1: $OUT"
+end_case proof_rescue_counts_only_real_runs
+fi
+
+if should_run "proof_rescue_respects_disarm"; then
+begin_case
+proof_setup missing
+set_arm_events 101 auto_squash_enabled auto_merge_disabled; set_triage_report 101:ARMABLE
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_respects_disarm: launched on a disarmed PR: $OUT"
+[[ "$(triage_arm_calls)" == 0 ]] || fail "proof_rescue_respects_disarm: a deliberate disarm was undone: $OUT"
+out_has 'auto-merge was turned off' || fail "proof_rescue_respects_disarm: no log line: $OUT"
+proof_setup missing; set_timeline_fail 101; run_tick
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_respects_disarm: launched without a timeline: $OUT"
+proof_setup missing; set_arm_events 101 auto_merge_disabled auto_squash_enabled; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "proof_rescue_respects_disarm: a re-enabled PR got no rescue: $OUT"
+end_case proof_rescue_respects_disarm
+fi
+
+if should_run "proof_rescue_cap_files_backlog"; then
+begin_case
+proof_setup missing
+mkdir -p "$STATE_DIR/proof"; echo 2 > "$STATE_DIR/proof/101-$PK.n"
+run_tick --dry-run
+out_has 'would file backlog' || fail "proof_rescue_cap_files_backlog: dry run printed no would-file line: $OUT"
+no_file "$STATE_DIR/proof/filed" || fail "proof_rescue_cap_files_backlog: dry run wrote a filed marker"
+no_file "$SCRATCH/backlog.log" || fail "proof_rescue_cap_files_backlog: dry run called backlog"
+run_tick; run_tick
+[[ "$(launch_count)" == 0 ]] || fail "proof_rescue_cap_files_backlog: launched at the cap: $OUT"
+[[ "$(grep -c "^new " "$SCRATCH/backlog.log" 2>/dev/null)" == 1 ]] || fail "proof_rescue_cap_files_backlog: want 1 backlog filing, got: $(cat "$SCRATCH/backlog.log" 2>/dev/null)"
+grep -qF 'PR #101 proof could not be produced after 2 re-runs (state missing)' "$SCRATCH/backlog.log" 2>/dev/null \
+    || fail "proof_rescue_cap_files_backlog: wrong title: $(cat "$SCRATCH/backlog.log" 2>/dev/null)"
+[[ -e "$STATE_DIR/proof/filed/101-$PK" ]] || fail "proof_rescue_cap_files_backlog: no filed marker"
+end_case proof_rescue_cap_files_backlog
+fi
+
+if should_run "proof_rescue_own_ledger"; then
+begin_case
+proof_setup missing
+set_result "101\tfired\tshipped\t-"
+run_tick; run_tick
+[[ "$(launch_count)" -ge 1 ]] || fail "proof_rescue_own_ledger: no launch: $OUT"
+[[ -e "$STATE_DIR/proof/attempts/101" ]] || fail "proof_rescue_own_ledger: no attempt in the proof ledger"
+no_file "$STATE_DIR/thread" || fail "proof_rescue_own_ledger: wrote under state/thread"
+no_file "$STATE_DIR/stale-hold" || fail "proof_rescue_own_ledger: wrote under state/stale-hold"
+[[ -z "$(attempt 101)" ]] || fail "proof_rescue_own_ledger: used the shared attempt: '$(attempt 101)'"
+end_case proof_rescue_own_ledger
+fi
+
+if should_run "proof_rescue_blocked_still_arms"; then
+begin_case
+proof_setup missing
+set_triage_report 101:ARMABLE
+mkdir -p "$STATE_DIR/rescue-chain"
+# A first tick launches and writes the chain record; the cap is then reached on the second.
+export PR_CYCLE_PROOF_CAP=9
+set_result "101\tfired\tshipped\t-"
+run_tick; run_tick; run_tick
+unset PR_CYCLE_PROOF_CAP
+out_has 'proof rescue chain cap' || fail "proof_rescue_blocked_still_arms: chain cap not reached: $OUT"
+grep -qxF -- '--arm --only 101' "$SCRATCH/triage.log" 2>/dev/null || fail "proof_rescue_blocked_still_arms: a capped proof PR was not armed: $OUT"
+end_case proof_rescue_blocked_still_arms
 fi
 
 if should_run "stale_hold_stacked_no_read"; then

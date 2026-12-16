@@ -1,0 +1,109 @@
+diff --git a/ibl5/classes/Standings/StandingsTiebreakerResolver.php b/ibl5/classes/Standings/StandingsTiebreakerResolver.php
+index ce9bcb4f7e..5eccccc073 100644
+--- a/ibl5/classes/Standings/StandingsTiebreakerResolver.php
++++ b/ibl5/classes/Standings/StandingsTiebreakerResolver.php
+@@ -11,9 +11,37 @@
++     * @param list<SeriesRecordRow> $records
++     * @return array<int, array<int, array{wins: int, losses: int}>>
++     */
++    public function buildSeriesMatrix(array $records): array
++    {
++        $matrix = [];
++
++        foreach ($records as $record) {
+diff --git a/ibl5/classes/Standings/StandingsView.php b/ibl5/classes/Standings/StandingsView.php
+index e640d9e518..9eb1cb8eba 100644
+--- a/ibl5/classes/Standings/StandingsView.php
++++ b/ibl5/classes/Standings/StandingsView.php
+@@ -107,7 +106,7 @@ private function ensureBulkDataLoaded(): void
+             $this->allPythagoreanStats = $this->repository->getAllPythagoreanStats($this->seasonYear);
+         }
+         if ($this->seriesMatrix === null) {
+-            $this->seriesMatrix = $this->buildSeriesMatrix(
++            $this->seriesMatrix = $this->tiebreakerResolver->buildSeriesMatrix(
+                 $this->repository->getSeriesRecords()
+             );
+         }
+diff --git a/ibl5/classes/Team/TeamPageDataPreparer.php b/ibl5/classes/Team/TeamPageDataPreparer.php
+index 886e5c2b9a..c924af8752 100644
+--- a/ibl5/classes/Team/TeamPageDataPreparer.php
++++ b/ibl5/classes/Team/TeamPageDataPreparer.php
+@@ -5,6 +5,9 @@
+ namespace Team;
+ 
+ use League\League;
++use Standings\Contracts\StandingsRepositoryInterface;
++use Standings\StandingsRepository;
++use Standings\StandingsTiebreakerResolver;
+ use Team\Contracts\TeamRepositoryInterface;
+ use Team\Contracts\TeamQueryRepositoryInterface;
+diff --git a/ibl5/classes/Team/TeamService.php b/ibl5/classes/Team/TeamService.php
+index 955f32c5c6..d8dce36c46 100644
+--- a/ibl5/classes/Team/TeamService.php
++++ b/ibl5/classes/Team/TeamService.php
+@@ -36,6 +36,7 @@ public function __construct(
+         ?TeamCardRenderer $cardRenderer = null,
+         ?RivalsCardBuilder $rivalsCardBuilder = null,
+         ?TeamAccomplishmentsCache $accomplishmentsCache = null,
++        ?\Standings\Contracts\StandingsRepositoryInterface $standingsRepository = null,
+     ) {
+         $this->rivalsCardBuilder = $rivalsCardBuilder;
+         $this->db = $db;
+diff --git a/ibl5/tests/DatabaseIntegration/TeamPagePositionParityTest.php b/ibl5/tests/DatabaseIntegration/TeamPagePositionParityTest.php
+new file mode 100644
+index 0000000000..c83bc2ba0f
+--- /dev/null
++++ b/ibl5/tests/DatabaseIntegration/TeamPagePositionParityTest.php
+@@ -0,0 +1,211 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\DatabaseIntegration;
+diff --git a/ibl5/tests/Standings/StandingsTiebreakerResolverTest.php b/ibl5/tests/Standings/StandingsTiebreakerResolverTest.php
+new file mode 100644
+index 0000000000..a5a4a801dd
+--- /dev/null
++++ b/ibl5/tests/Standings/StandingsTiebreakerResolverTest.php
+@@ -0,0 +1,36 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Tests\Standings;
+diff --git a/ibl5/tests/Team/TeamPageDataPreparerTest.php b/ibl5/tests/Team/TeamPageDataPreparerTest.php
+index 443e929699..a705afff29 100644
+--- a/ibl5/tests/Team/TeamPageDataPreparerTest.php
++++ b/ibl5/tests/Team/TeamPageDataPreparerTest.php
+@@ -7,6 +7,7 @@
+ use League\League;
+ use PHPUnit\Framework\Attributes\DataProvider;
+ use PHPUnit\Framework\TestCase;
++use Standings\Contracts\StandingsRepositoryInterface;
+ use Team\Contracts\TeamQueryRepositoryInterface;
+ use Team\Contracts\TeamRepositoryInterface;
+ use Team\Team;
+diff --git a/ibl5/tests/Team/TeamServiceSnapshotTest.php b/ibl5/tests/Team/TeamServiceSnapshotTest.php
+index 4b191577a2..eab87ecb32 100644
+--- a/ibl5/tests/Team/TeamServiceSnapshotTest.php
++++ b/ibl5/tests/Team/TeamServiceSnapshotTest.php
+@@ -6,6 +6,7 @@
+ 
+ use League\League;
+ use PHPUnit\Framework\TestCase;
++use Standings\Contracts\StandingsRepositoryInterface;
+ use Team\TeamService;
+ use Team\TeamView;
+ use Team\Contracts\TeamRepositoryInterface;
+diff --git a/ibl5/tests/Team/TeamServiceTest.php b/ibl5/tests/Team/TeamServiceTest.php
+index 61377a0543..05dac72268 100644
+--- a/ibl5/tests/Team/TeamServiceTest.php
++++ b/ibl5/tests/Team/TeamServiceTest.php
+@@ -6,6 +6,7 @@
+ 
+ use League\League;
+ use PHPUnit\Framework\TestCase;
++use Standings\Contracts\StandingsRepositoryInterface;
+ use Team\Team;
+ use Team\TeamService;
+ use Team\TeamPageDataPreparer;

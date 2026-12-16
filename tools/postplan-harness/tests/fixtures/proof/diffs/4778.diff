@@ -1,0 +1,25 @@
+diff --git a/ibl5/classes/ProjectedDraftOrder/ProjectedDraftOrderRepository.php b/ibl5/classes/ProjectedDraftOrder/ProjectedDraftOrderRepository.php
+index fb5d4d3050..766aff0626 100644
+--- a/ibl5/classes/ProjectedDraftOrder/ProjectedDraftOrderRepository.php
++++ b/ibl5/classes/ProjectedDraftOrder/ProjectedDraftOrderRepository.php
+@@ -6,6 +6,7 @@
+ 
+ use League\League;
+ use ProjectedDraftOrder\Contracts\ProjectedDraftOrderRepositoryInterface;
++use Season\Season;
+ 
+ /**
+  * @see ProjectedDraftOrderRepositoryInterface
+diff --git a/ibl5/tests/DatabaseIntegration/ProjectedDraftOrderRepositoryTest.php b/ibl5/tests/DatabaseIntegration/ProjectedDraftOrderRepositoryTest.php
+index 2fc128fdd9..d36cf5da0a 100644
+--- a/ibl5/tests/DatabaseIntegration/ProjectedDraftOrderRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/ProjectedDraftOrderRepositoryTest.php
+@@ -175,6 +175,85 @@ public function testGetPointDifferentialsAggregates(): void
+         self::assertSame(190.0, (float) $metros['pointsAgainst']); // 90 + 100
+     }
+ 
++    public function testGetPlayedGamesExcludesJuneGames(): void
++    {
++        // November and January are regular season; June is Season::IBL_PLAYOFF_MONTH.
++        $this->insertScheduleRow(2099, '2098-11-15', 2, 91, 1, 101);
++        $this->insertScheduleRow(2099, '2099-01-15', 1, 92, 2, 102);

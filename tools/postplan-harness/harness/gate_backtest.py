@@ -223,7 +223,8 @@ _ARMING_PATHS = (
     # These decide which plans need a Proof line. A looser path classifier lets a behavior
     # PR skip its outcome line (ADR-0351).
     "tools/postplan-harness/harness/outcome_verdict.py",
-    "bin/lib/outcome-exempt.txt",
+    "bin/lib/proof-levels.tsv",
+    "tools/postplan-harness/harness/proof_receipt.py",
 )
 
 # runner.py builds ArmInputs and calls the seat, but most edits to it are not merge-rule

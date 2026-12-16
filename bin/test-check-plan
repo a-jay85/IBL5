@@ -46,9 +46,31 @@ h_shard_init "${CHECK_PLAN_SHARD:-}"
 
 # Inline checks further below still set FAILED=1 directly; h_done reads it.
 
+# oc_fill <name> <expected-exit>: a clean fixture for another gate that names code in
+# ## Critical Files also needs a filled ## Outcome, or gate [OC] fails it. Fills $body.
+# The oc_* cases test that gate, so they keep the body they wrote.
+OC_RUNS='## Outcome
+**Real run:** `bin/check-plan` on one saved plan, exit 0
+**Live press:** accept one trade as the other GM'
+OC_FILL="
+$OC_RUNS
+**Outcome:** A plan author runs the gate and gets one line that names the bad entry
+**Proof:** \`bin/test-check-plan\` cases
+"
+oc_fill() {
+    [ "$2" -eq 0 ] || return 0
+    case "$1" in oc_*) return 0 ;; esac
+    case "$body" in
+        *"**Real run:**"*|*"**Live press:**"*) ;;
+        *"## Outcome"*) body="${body/"## Outcome"/"$OC_RUNS"}" ;;
+        *"## Critical Files"*) body="$body$OC_FILL" ;;
+    esac
+}
+
 # assert <name> <expected-exit> <plan-body>
 assert() {
     name="$1"; want="$2"; body="$3"
+    oc_fill "$name" "$want"
     f="$TMP/$name.md"
     printf '%s\n' "$body" > "$f"
     h_shard_take || return 0
@@ -65,6 +87,7 @@ assert() {
 # Like assert() but also greps combined stdout+stderr. Pass "" to skip a check.
 assert_msg() {
     name="$1"; want_exit="$2"; msg_inc="$3"; msg_exc="$4"; body="$5"
+    oc_fill "$name" "$want_exit"
     f="$TMP/$name.md"
     printf '%s\n' "$body" > "$f"
     h_shard_take || return 0
@@ -106,6 +129,7 @@ assert_cf() {
 # script's header comment requires.
 assert_viol() {
     name="$1"; want="$2"; tag="$3"; body="$4"
+    oc_fill "$name" "$want"
     # Strip brackets from the FILENAME (never the display name): check-plan echoes
     # the plan path on both the OK line and its violations, so a fixture named
     # [P]-foo would put the literal tag in the output and make every want-0
@@ -708,14 +732,47 @@ assert_viol "oc_outcome_passes" 0 "[OC]" "$FM$CF_MATRIX"'
 assert_viol "oc_docs_only_passes" 0 "[OC]" "$FM$CF_MATRIX"'
 ## Critical Files
 - `ibl5/docs/decisions/0001-x.md` (edit)
-- `bin/check-plan` (edit)
+- `bin/test-check-plan` (edit)
 '
-assert_viol "oc_prefixed_tooling_paths_pass" 0 "[OC]" "$FM$CF_MATRIX"'
+assert_viol "oc_prefixed_exempt_paths_pass" 0 "[OC]" "$FM$CF_MATRIX"'
+## Critical Files
+- `./bin/test-check-plan` (edit)
+- `$REPO_ROOT/tools/postplan-harness/tests/test_armable.py` (edit)
+- `${REPO_ROOT}/ibl5/docs/decisions/0001-x.md` (edit)
+'
+# A tool-level plan names one real run. The same plan passes once it does.
+OC_TOOL_PLAN="$FM$CF_MATRIX"'
 ## Critical Files
 - `./bin/check-plan` (edit)
-- `$REPO_ROOT/tools/postplan-harness/runner.py` (edit)
-- `${REPO_ROOT}/bin/lib/outcome-exempt.txt` (edit)
-- `~/.claude/hooks/plan-gate-edit.sh` (edit)
+
+## Outcome
+**Outcome:** A plan author runs the gate and gets one line that names the missing part
+**Proof:** `bin/test-check-plan` case `gateOC`
+'
+assert_viol "oc_tool_plan_real_run_line" 1 "[OC] tool-level plan needs a **Real run:** line" "$OC_TOOL_PLAN"
+assert_viol "oc_tool_plan_with_real_run_passes" 0 "[OC]" "$OC_TOOL_PLAN"'**Real run:** `bin/check-plan` on one saved plan, exit 0
+'
+# A path with "Sync" in it is live (detector D), so the plan names the press.
+OC_LIVE_PLAN="$FM$CF_MATRIX"'
+## Critical Files
+- `ibl5/classes/Updater/TradeUpdater.php` (edit)
+
+## Outcome
+**Outcome:** A GM accepts a trade and both rosters hold the traded players
+**Proof:** `ibl5/tests/Updater/TradeUpdaterTest.php`
+'
+assert_viol "oc_live_plan_needs_live_press" 1 "[OC] live-level plan needs a **Live press:** line" "$OC_LIVE_PLAN"
+assert_viol "oc_live_plan_with_press_passes" 0 "[OC]" "$OC_LIVE_PLAN"'**Live press:** accept one trade as the other GM
+'
+assert_viol "oc_tradeoff_drops_success_path" 1 "[OC] a refusal-only run cannot replace the success path" "$OC_TOOL_PLAN"'**Real run:** `bin/check-plan` on one saved plan, exit 0
+
+## Architectural trade-offs
+- Refusal-only E2E, chosen over a reset harness
+'
+assert_viol "oc_tradeoff_keeps_live_press" 0 "[OC]" "$OC_TOOL_PLAN"'**Real run:** `bin/check-plan` on one saved plan, exit 0
+
+## Architectural trade-offs
+- Chose the live press over a refusal-only run
 '
 assert_viol "oc_prefixed_behavior_path_still_fails" 1 "[OC] behavior plan (ibl5/classes/Trade/TradeService.php)" "$FM$CF_MATRIX"'
 ## Critical Files
@@ -741,7 +798,7 @@ assert_viol "oc_missing_section_fails" 1 "[OC] behavior plan (ibl5/classes/Trade
 '
 assert_viol "oc_reference_only_passes" 0 "[OC]" "$FM$CF_MATRIX"'
 ## Critical Files
-- `bin/check-plan` (edit)
+- `ibl5/docs/LESSONS.md` (edit)
 - `ibl5/classes/Trade/TradeService.php` (reference)
 '
 assert_viol "oc_fenced_line_does_not_count" 1 "[OC] behavior plan" "$FM$CF_MATRIX"'
@@ -847,7 +904,7 @@ assert_viol "oc_proof_two_lines" 1 "[OC] behavior plan needs one **Proof:** line
 **Proof:** `bin/test-foo` case `bar`
 **Proof:** `bin/test-foo` case `baz`
 '
-# A crash in `outcome-verdict needs` must run the gate (only exit 3 skips it).
+# A crash in `outcome-verdict level` must run the gate.
 # The python3 stub fails for the classifier alone. The one path is exempt, so
 # a working classifier would skip the gate and this plan would pass.
 OC_STUB="$(mktemp -d)"
@@ -858,9 +915,9 @@ case "\$*" in *harness.outcome_verdict*) exit 1 ;; esac
 exec "$OC_REAL_PY" "\$@"
 STUB
 chmod +x "$OC_STUB/python3"
-PATH="$OC_STUB:$PATH" assert_viol "oc_needs_crash_runs_gate" 1 "[OC] behavior plan (bin/check-plan) needs one **Outcome:** line" "$FM$CF_MATRIX"'
+PATH="$OC_STUB:$PATH" assert_viol "oc_level_crash_runs_gate" 1 "[OC] behavior plan (bin/test-check-plan) needs one **Outcome:** line" "$FM$CF_MATRIX"'
 ## Critical Files
-- `bin/check-plan` (edit)
+- `bin/test-check-plan` (edit)
 '
 rm -rf "$OC_STUB"
 fi
@@ -3937,7 +3994,8 @@ Update all call sites of \`legacyHelper()\` to use \`newHelper()\` in all PHP fi
 - \`src/Service/OldService.php\`
 "
 _f=$(mktemp)
-printf '%s\n' "$_body" > "$_f"
+body="$_body"; oc_fill "[W]-companion" 0
+printf '%s\n' "$body" > "$_f"
 if h_shard_primary; then
 if ! "$GUARD" "$_f" 2>&1 | grep -q '\[W\]'; then
     echo "FAIL: [W]-sweep-verb-advisory — expected [W] advisory in stderr, got none"

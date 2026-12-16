@@ -1,0 +1,76 @@
+diff --git a/ibl5/classes/Updater/Steps/RefreshIblHistStep.php b/ibl5/classes/Updater/Steps/RefreshIblHistStep.php
+index fa65901914..fe0089821b 100644
+--- a/ibl5/classes/Updater/Steps/RefreshIblHistStep.php
++++ b/ibl5/classes/Updater/Steps/RefreshIblHistStep.php
+@@ -165,6 +172,7 @@ private function checkPriorYearCopies(): array
+     ROW_NUMBER() OVER (
+       PARTITION BY s.pid, s.season_year
+       ORDER BY
++        (s.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR s.snapshot_phase LIKE 'preseason-%') ASC,
+         (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
+         s.stats_gm DESC,
+         CASE s.snapshot_phase
+diff --git a/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/PromotePriorSeasonSnapshotTest.php b/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/PromotePriorSeasonSnapshotTest.php
+index 834c59a70a..aeef1d7c97 100644
+--- a/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/PromotePriorSeasonSnapshotTest.php
++++ b/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/PromotePriorSeasonSnapshotTest.php
+@@ -300,6 +300,7 @@ public function testPromotedRowWinsTheIblHistRanking(): void
+                     ROW_NUMBER() OVER (
+                         PARTITION BY s.pid, s.season_year
+                         ORDER BY
++                            (s.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR s.snapshot_phase LIKE 'preseason-%') ASC,
+                             (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
+                             s.stats_gm DESC,
+                             CASE s.snapshot_phase
+diff --git a/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/RefreshIblHistHeatRankingTest.php b/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/RefreshIblHistHeatRankingTest.php
+index 2abe14b106..41bbf562e0 100644
+--- a/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/RefreshIblHistHeatRankingTest.php
++++ b/ibl5/tests/DatabaseIntegration/UpdateAllTheThings/RefreshIblHistHeatRankingTest.php
+@@ -141,6 +141,141 @@ public function testHeatOnlyPlayerSeasonPicksHeatRowWithMostGames(): void
++    /**
++     * A finals row beats a post-preseason row with more games. Mutation: delete the preseason key.
++     */
++    public function testFinalsOutranksPostPreseasonWithMoreGames(): void
++    {
++        $pid = 202172001;
++        $this->seedSnapshot($pid, self::YEAR, 'post-preseason', ['stats_gm' => 14, 'stats_pts' => 266]);
++        $this->seedSnapshot($pid, self::YEAR, 'finals', ['stats_gm' => 11, 'stats_pts' => 189]);
+diff --git a/ibl5/tests/UpdateAllTheThings/Steps/PhaseRankOrderConsistencyTest.php b/ibl5/tests/UpdateAllTheThings/Steps/PhaseRankOrderConsistencyTest.php
+index 3d3c840982..eebd8a1538 100644
+--- a/ibl5/tests/UpdateAllTheThings/Steps/PhaseRankOrderConsistencyTest.php
++++ b/ibl5/tests/UpdateAllTheThings/Steps/PhaseRankOrderConsistencyTest.php
+@@ -32,6 +32,9 @@ final class PhaseRankOrderConsistencyTest extends TestCase
+     ];
+ 
++    /** The preseason/camp demotion key, which must sit directly before the HEAT key. */
++    private const string PRESEASON_KEY_PATTERN = "/\(s\.snapshot_phase IN \(([^)]*)\) OR s\.snapshot_phase LIKE '([^']*)'\) ASC,\s*\(s\.snapshot_phase IN \('heat'/s";
++
+     public function testLiveCaseRanksAreStrictlyIncreasingInTextOrder(): void
+     {
+         $ranks = self::extractCaseRanks(self::liveSelectSql());
+diff --git a/ibl5/tests/UpdateAllTheThings/Steps/RefreshIblHistStepTest.php b/ibl5/tests/UpdateAllTheThings/Steps/RefreshIblHistStepTest.php
+index f7e28422f1..ab67e7a0b3 100644
+--- a/ibl5/tests/UpdateAllTheThings/Steps/RefreshIblHistStepTest.php
++++ b/ibl5/tests/UpdateAllTheThings/Steps/RefreshIblHistStepTest.php
+@@ -181,6 +181,30 @@ public function testHeatDemotionKeyPrecedesStatsGmInRefreshQuery(): void
++    /**
++     * Pins the preseason/camp demotion key ahead of the HEAT key. Mutation: change its ASC to DESC and the key is not found.
++     */
++    public function testPreseasonDemotionKeyPrecedesHeatKeyInRefreshQuery(): void
++    {
++        $mockDb = new MockDatabase();
++        (new RefreshIblHistStep($mockDb))->execute();
++
+diff --git a/ibl5/tests/e2e/fixtures/ci-seed.sql b/ibl5/tests/e2e/fixtures/ci-seed.sql
+index 0b096572f7..35b4d9882b 100644
+--- a/ibl5/tests/e2e/fixtures/ci-seed.sql
++++ b/ibl5/tests/e2e/fixtures/ci-seed.sql
+@@ -2188,7 +2188,8 @@ SELECT
+ FROM (
+   SELECT s.*, ROW_NUMBER() OVER (
+     PARTITION BY s.pid, s.season_year
+-    ORDER BY (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
++    ORDER BY (s.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR s.snapshot_phase LIKE 'preseason-%') ASC,
++             (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
+       s.stats_gm DESC,
+       CASE s.snapshot_phase

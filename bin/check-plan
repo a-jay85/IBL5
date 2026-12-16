@@ -1198,17 +1198,19 @@ fi
 # ---------------------------------------------------------------------------
 # Gate [OC]: a behavior plan carries one outcome line, and it is not about looks.
 # ---------------------------------------------------------------------------
-# A Critical Files change target that matches no line of bin/lib/outcome-exempt.txt
-# is a behavior path (bin/outcome-verdict needs; one shared list with the
-# post-plan harness). Such a plan needs exactly one `**Outcome:** ` line under
+# bin/outcome-verdict level reads the Critical Files change targets and the plan's code
+# blocks, with the same rules the post-plan harness uses on the diff (ADR-0355). Any
+# target above exempt or wording makes a behavior plan. Such a plan needs exactly one `**Outcome:** ` line under
 # `## Outcome`, outside fences: what a user or the commissioner does and the
 # result they get. The same section carries one `**Proof:** ` line: the test that
 # proves the Outcome line, in backticks, or `no automated test: <reason>` with
 # `auto_merge: false`. Post-plan copies the Outcome and Proof lines into the PR
-# body, and the slim reviewer checks the named proof test (ADR-0351).
+# body, and the slim reviewer checks the named proof test (ADR-0351). A live-level
+# plan also needs a `**Live press:** ` line per changed control, a tool-level plan a
+# `**Real run:** ` line, and no trade-off may pick a refusal-only run over the press.
 # Reference-marked entries never change, so they
-# drop out; a (conditional) entry may change, so it stays. Only `needs` exit 3
-# skips the gate; a crash or any other code runs it (fail closed). The PR 4642
+# drop out; a (conditional) entry may change, so it stays. Only a readable reply with no
+# proof level skips the gate; a crash or an odd reply runs it (fail closed). The PR 4642
 # Decision line ("looks right to you in the PR screenshot") is the shape the
 # looks check rejects; a looks question goes in its own Truly-manual row.
 OC_LOOKS_ERE='looks?|looking|screenshots?|appears?|appearance|visually|feels?|seems?'
@@ -1227,17 +1229,17 @@ while IFS= read -r _oc_line; do
     oc_paths+=("$(cf_normalise_path "$_oc_path")")
 done < <(cf_section "$PLAN_FILE" | grep -E "$CF_LINE_PATTERN" || true)
 if [ "${#oc_paths[@]}" -gt 0 ]; then
-    oc_skip=0
-    oc_needs_rc=0
-    "$REPO_ROOT/bin/outcome-verdict" needs "${oc_paths[@]}" >/dev/null 2>&1 || oc_needs_rc=$?
-    if [ "$oc_needs_rc" -eq 3 ]; then oc_skip=1; fi
-    if [ "$oc_skip" -eq 0 ]; then
-        oc_first=""
-        for _oc_p in "${oc_paths[@]}"; do
-            _oc_rc=0
-            "$REPO_ROOT/bin/outcome-verdict" needs "$_oc_p" >/dev/null 2>&1 || _oc_rc=$?
-            if [ "$_oc_rc" -ne 3 ]; then oc_first="$_oc_p"; break; fi
-        done
+    # Prints "levels=<a,b>" then the first path above exempt. Anything else is a read error.
+    oc_json=$("$REPO_ROOT/bin/outcome-verdict" level --json --text-file "$PLAN_FILE" \
+        --paths "${oc_paths[@]}" 2>/dev/null) || oc_json=''
+    oc_read=$(python3 -c 'import json,sys
+d = json.load(sys.stdin)
+print("levels=" + ",".join(d["levels"]))
+print(next((p for p in sys.argv[1:] if d["per_file"].get(p, {}).get("level") in ("tool", "test", "live")), ""))' \
+        "${oc_paths[@]}" <<<"$oc_json" 2>/dev/null) || oc_read=''
+    oc_levels=$(head -n 1 <<<"$oc_read")
+    if [ "$oc_levels" != "levels=" ]; then
+        oc_first=$(sed -n 2p <<<"$oc_read")
         oc_lines=$(awk '
             /^[[:space:]]*(```|~~~)/ { infence = !infence; next }
             infence { next }
@@ -1279,6 +1281,27 @@ if [ "${#oc_paths[@]}" -gt 0 ]; then
             elif ! grep -qE '`[^`]+`' <<<"$oc_ptext"; then
                 viol "[OC] Proof line must name the proving test in backticks, e.g. \`bin/test-foo\` case \`bar\` or \`tests/test_x.py::test_y\`"
             fi
+        fi
+        oc_section=$(awk '
+            /^[[:space:]]*(```|~~~)/ { infence = !infence; next }
+            infence { next }
+            /^##[[:space:]]/ { insec = ($0 ~ /^##[[:space:]]+Outcome[[:space:]]*$/); next }
+            insec { print }
+        ' "$PLAN_FILE")
+        if [[ ",${oc_levels#levels=}," == *,live,* ]] && ! grep -qE '^\*\*Live press:\*\* +[^ ]' <<<"$oc_section"; then
+            viol "[OC] live-level plan needs a **Live press:** line per changed control"
+        fi
+        if [[ ",${oc_levels#levels=}," == *,tool,* ]] && ! grep -qE '^\*\*Real run:\*\* +[^ ]' <<<"$oc_section"; then
+            viol "[OC] tool-level plan needs a **Real run:** line"
+        fi
+        oc_trades=$(awk '
+            /^[[:space:]]*(```|~~~)/ { infence = !infence; next }
+            infence { next }
+            /^##[[:space:]]/ { insec = (tolower($0) ~ /^##[[:space:]]+architectural trade-?offs/); next }
+            insec { print }
+        ' "$PLAN_FILE")
+        if grep -qiE 'refusal[- ]only[^.]{0,40}chosen over|(^|[^[:alnum:]_])chosen?[[:space:]]+(a[[:space:]]+)?refusal[- ]only' <<<"$oc_trades"; then
+            viol "[OC] a refusal-only run cannot replace the success path"
         fi
     fi
 fi

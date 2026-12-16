@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from harness import arming_replay, merge_danger
+from harness import arming_replay, merge_danger, proof_receipt
 from harness.armable import ArmInputs, evaluate
 from harness.arming_replay import (MIN_RECORDS, ReplayVerdict, SideResult, changed_lines,
                                    encode_inputs, inert_lines, judge)
@@ -90,7 +90,7 @@ def test_driver_unknown_record_key_exits_nonzero(tmp_path):
     assert proc.stdout == ""
 
 
-def test_seed_corpus_blocks_every_condition_and_arms_some():
+def test_seed_corpus_blocks_every_condition_and_arms_some(monkeypatch):
     records = _load_corpus()
     ids = [r["id"] for r in records]
     assert len(ids) == len(set(ids))
@@ -98,6 +98,10 @@ def test_seed_corpus_blocks_every_condition_and_arms_some():
     decisions = [evaluate(_decode(r)) for r in records]
     assert any(d.armed for d in decisions)
     blocked_somewhere = {n for d in decisions for n in _blocked(d)}
+    # Condition (22) is report-only until proof_receipt.ENFORCE flips (ADR-0355), so it can
+    # block only with the flag on. Every other condition must block with the flag as shipped.
+    monkeypatch.setattr(proof_receipt, "ENFORCE", True)
+    blocked_somewhere |= {22} & {n for r in records for n in _blocked(evaluate(_decode(r)))}
     for c in evaluate(inputs()).conditions:
         assert c.number in blocked_somewhere, f"no corpus record blocks condition {c.number}"
 

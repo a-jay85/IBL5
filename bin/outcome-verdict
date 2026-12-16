@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# Usage: bin/outcome-verdict needs PATH...
-# Classifies paths: which ones need an outcome line in the plan.
+# Usage: bin/outcome-verdict level (--paths P... | --diff-file F | --pr N) [--text-file F] [--json]
+#        bin/outcome-verdict state --pr N --head SHA [--card|--gate|--json]
+#        bin/outcome-verdict patch-key --pr N | enforce
+# Says how much proof a change needs, and whether a PR has it.
 # ---
-#   needs PATH...    exit 0 when the paths need an outcome line,
-#                    3 when not; callers treat any code but 3 as needed
-# The classifier is tools/postplan-harness/harness/outcome_verdict.py.
+#   level       print the proof levels: tool, test, live, or exempt / wording
+#   state       print the state of the PR's proof comment. --card prints the burndown line.
+#               --gate exits 4 with "Not tested yet: <reason>" when the proof does not count,
+#               and 0 while the hold is report-only. Any other exit is a read error: hold.
+#   patch-key   print the key that a proof stays fresh for
+#   enforce     print 1 when an untested PR is held, 0 while report-only
+# Code: tools/postplan-harness/harness/outcome_verdict.py and proof_receipt.py.
+# Levels by path: bin/lib/proof-levels.tsv.
 #
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail

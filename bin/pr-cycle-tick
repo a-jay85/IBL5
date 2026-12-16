@@ -100,6 +100,11 @@
 # whose newest trusted /pr-review marker is clean on the current code, gets one post-plan re-run
 # per patch-id (ledger: <state>/stale-hold/).
 # PR_CYCLE_STALE_HOLD_RESCUE=0 turns it off.
+# Proof rescue: a green, unarmed PR whose outcome-verdict state is not pass, exempt or wording
+# gets a post-plan re-run (ledger: <state>/proof/, PR_CYCLE_PROOF_CAP re-runs per patch key,
+# default 2; a re-run counts when its result shows post-plan ran, not at launch). A PR whose auto-merge was turned off, or whose timeline cannot be read, gets no
+# re-run, because post-plan would arm it again. At the cap the tick files one backlog item. PR_CYCLE_PROOF_RESCUE=0 turns it off.
+# OUTCOME_VERDICT_BIN and PR_CYCLE_TICK_BACKLOG_CMD override the two commands it calls.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
@@ -144,6 +149,9 @@ TRIAGE_CMD="${PR_CYCLE_TICK_TRIAGE_CMD:-$ROOT/bin/pr-triage}"
 # Fire source for the post-plan rerun report; post-plan-fleet and post-plan-now keep it.
 export POSTPLAN_FIRED_BY="${POSTPLAN_FIRED_BY:-pr-cycle-tick}"
 DM_CMD="$(dm_bin "$ROOT/bin" PR_CYCLE_TICK_DM_CMD)"
+OUTCOME_VERDICT_CMD="${OUTCOME_VERDICT_BIN:-$ROOT/bin/outcome-verdict}"
+BACKLOG_CMD="${PR_CYCLE_TICK_BACKLOG_CMD:-$ROOT/bin/backlog}"
+PROOF_CAP="${PR_CYCLE_PROOF_CAP:-2}"
 
 # shellcheck source=bin/lib/usage-gate.sh
 source "$SCRIPT_DIR/lib/usage-gate.sh"
@@ -444,11 +452,20 @@ conflict_refire() {
         *) probe_fallback "$pr" "$sha" "$pout"; return 0 ;;
     esac
 }
-# settle_row <pr> <sha> <key> <status> <outcome> <reason> [<tip>] [<kind>]: the outcome table, one
+# proof_bump PR KEY: count one proof re-run that ran for the patch key.
+proof_bump() {
+    local n=0
+    [[ -n "$2" ]] || return 0
+    [[ -f "$STATE/proof/$1-$2.n" ]] && n="$(cat "$STATE/proof/$1-$2.n" 2>/dev/null)"
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    _pcw_write "$STATE/proof/$1-$2.n" "$((n + 1))"
+}
+
+# settle_row <pr> <sha> <key> <status> <outcome> <reason> [<tip>] [<kind>] [<proof-key>]: the outcome table, one
 # PR. <kind> is DIRTY when this tick's launch counted toward the daily cap, threads for a thread
 # rescue, else empty.
 settle_row() {
-    local pr="$1" sha="$2" key="$3" status="$4" outcome="$5" reason="$6" tip="${7:-}" kind="${8:-}" t7 msg pout prc np
+    local pr="$1" sha="$2" key="$3" status="$4" outcome="$5" reason="$6" tip="${7:-}" kind="${8:-}" pkey="${9:-}" t7 msg pout prc np
     # A thread rescue keeps its own attempts, however it ends, so it never uses up the conflict
     # or red-CI rescue and its own retry cap sees every run. A conflict outcome means the PR went
     # DIRTY after launch and the conflict rescue ran, so that one counts as a conflict attempt.
@@ -457,6 +474,7 @@ settle_row() {
         threads:conflict*) ;;
         threads:*) ledger="$STATE/thread" ;;
         stale-hold:*) ledger="$STATE/stale-hold" ;;
+        proof:*) ledger="$STATE/proof" ;;
     esac
     # conflict-hold/<pr>: only a settled rebase conflict may later re-try on a new master tip.
     # A paused rescue never ran, so it keeps any hold. Every other fired or holdrepeat
@@ -489,6 +507,17 @@ settle_row() {
         fired:*) pcw_chain_settle "$STATE" "$pr" "$sha" 1; RUN_FIRED=1 ;;
         *) pcw_chain_settle "$STATE" "$pr" "$sha" 0 ;;
     esac
+    # Count a proof re-run only when post-plan ran. bin/pr-cycle Stage 1 can skip a launched PR
+    # (not-fired), which the strike cap below bounds; so is a failed run with no verdict.
+    if [[ "$kind" == proof ]]; then
+        case "$status:$outcome:$reason" in
+            fired:paused:*|fired:stale:*) ;;
+            fired:failed:kind=*|fired:failed:terminal=*|fired:failed:prefire-refused:*|fired:failed:prefire-could-not-run:*)
+                proof_bump "$pr" "$pkey" ;;
+            fired:failed:*) ;;
+            fired:*) proof_bump "$pr" "$pkey" ;;
+        esac
+    fi
     case "$status:$outcome" in
         fired:shipped|fired:held|fired:conflict|fired:timed-out|fired:conflict-fixed|fired:conflict-fix-gave-up)
             pcw_record_attempt "$ledger" "$pr" "$key"
@@ -579,7 +608,7 @@ halt_backoff_settle() {
 }
 
 reconcile_pending() {
-    local pf id rf started now hdr pr sha key tip kind row status outcome reason all_reason=""
+    local pf id rf started now hdr pr sha key tip kind pkey row status outcome reason all_reason=""
     [[ -d "$STATE/pending" ]] || return 0
     if [[ "$DRY_RUN" -eq 1 ]]; then
         local n=0
@@ -610,7 +639,7 @@ reconcile_pending() {
             continue
         fi
         # \037, not a tab: read folds a run of tabs, and an empty tip would shift the kind into it.
-        while IFS=$'\037' read -r pr sha key tip kind; do
+        while IFS=$'\037' read -r pr sha key tip kind pkey; do
             [[ -n "$pr" && -n "$sha" ]] || continue
             # The key was captured at launch; a pending file from the pre-key tick has none.
             [[ -n "$key" ]] || key="$sha"
@@ -622,7 +651,7 @@ reconcile_pending() {
                 pcw_chain_settle "$STATE" "$pr" "$sha" 0; strike "$pr" "$sha" "$key" no-row - -; continue
             fi
             IFS=$'\t' read -r _ status outcome reason <<< "$row"
-            settle_row "$pr" "$sha" "$key" "$status" "$outcome" "${reason:--}" "$tip" "$kind"
+            settle_row "$pr" "$sha" "$key" "$status" "$outcome" "${reason:--}" "$tip" "$kind" "$pkey"
         done < <(tail -n +2 "$pf" | tr '\t' '\037')
         rm -f "$pf" "$rf"
     done
@@ -760,6 +789,70 @@ green_open_threads() {
     grep -c '^open-thread:' <<< "$t"
 }
 
+# green_missing_proof PR SHA: print the patch key and return 0 when bin/outcome-verdict reports a
+# state other than pass, exempt or wording for the head. An unreadable result (nonzero exit, bad
+# JSON, empty patch key) logs one line and returns 1: with no key there is nothing to dedupe on.
+green_missing_proof() {
+    local json st pk
+    if ! json="$("$OUTCOME_VERDICT_CMD" state --pr "$1" --head "$2" --json 2>/dev/null)" \
+            || ! st="$(jq -er '.state | strings' <<< "$json" 2>/dev/null)" \
+            || ! pk="$(jq -er '.patch_key | strings | select(length > 0)' <<< "$json" 2>/dev/null)"; then
+        log "PR $1: proof check unreadable (bin/outcome-verdict); no proof rescue this tick"
+        return 1
+    fi
+    case "$st" in pass|exempt|wording) return 1 ;; esac
+    printf '%s\n' "$pk"
+}
+
+# last_arm_event PR: print the newest auto-merge enable-or-disable timeline event, or nothing
+# when there is none. Return 1 when the timeline read fails.
+last_arm_event() {
+    local ev
+    ev="$(gh api "repos/{owner}/{repo}/issues/$1/timeline" --paginate \
+        --jq '.[] | select(.event | test("^auto_(merge|squash|rebase)_(enabled|disabled)$")) | .event' \
+        </dev/null 2>/dev/null)" || return 1
+    sed -n '$p' <<< "$ev"
+}
+
+# arm_not_disabled PR: return 0 only when the timeline reads and its newest event is no disable.
+arm_not_disabled() {
+    local last
+    last="$(last_arm_event "$1")" || return 1
+    [[ "$last" != *_disabled ]]
+}
+
+# proof_under_cap PR KEY SHA: return 0 while fewer than PROOF_CAP proof re-runs ran for the
+# patch key (count: <state>/proof/<pr>-<key>.n). At the cap, file one backlog item (deduped on
+# <state>/proof/filed/<pr>-<key>) and return 1, so the PR stays a plain green PR. A dry run
+# prints the line and writes nothing.
+proof_under_cap() {
+    local pr="$1" key="$2" sha="$3" n=0 st title body
+    [[ -f "$STATE/proof/$pr-$key.n" ]] && n="$(cat "$STATE/proof/$pr-$key.n" 2>/dev/null)"
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    if [[ "$n" -lt "$PROOF_CAP" ]]; then return 0; fi
+    [[ ! -e "$STATE/proof/filed/$pr-$key" ]] || return 1
+    st="$("$OUTCOME_VERDICT_CMD" state --pr "$pr" --head "$sha" --json 2>/dev/null | jq -r '.state // "unknown"' 2>/dev/null)" || st=unknown
+    title="PR #$pr proof could not be produced after $PROOF_CAP re-runs (state ${st:-unknown})"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        log "dry-run: PR $pr proof re-run cap reached; would file backlog: $title"; return 1
+    fi
+    body="https://github.com/a-jay85/IBL5/pull/$pr"$'\n'"bin/pr-cycle-tick:$LINENO: the proof rescue re-ran post-plan $PROOF_CAP times on patch key ${key:0:12} and bin/outcome-verdict still reports state ${st:-unknown}, so the PR stays green without its proof and the tick stops re-running it."
+    if "$BACKLOG_CMD" new loop-engineering "$title" "$body" >/dev/null 2>&1; then
+        _pcw_write "$STATE/proof/filed/$pr-$key" "$sha"
+        log "PR $pr: proof re-run cap reached ($PROOF_CAP); backlog item filed"
+    else
+        log "PR $pr: proof re-run cap reached; backlog filing failed, retrying next tick"
+    fi
+    return 1
+}
+
+# proof_arm_candidate KIND PR SHA: a proof rescue that a cap blocks leaves a plain green PR, so
+# the arm-ready pass may still arm it. bin/pr-triage --arm applies the proof hold itself, which
+# is a no-op while the hold is report-only.
+proof_arm_candidate() {
+    [[ "$1" != proof ]] || ARM_CAND+=("$2|$3")
+}
+
 # Gate-timeout rescue. The "All checks green" gate fails closed when an anchor check has not
 # reported by its deadline. When that is the PR's only failure and every anchor it named has
 # since gone green on the same head, re-run the gate's failed job instead of launching a
@@ -809,6 +902,7 @@ gate_timeout_rescue() {   # <pr> <sha> <check-runs-json>
 
 QUALIFY=()      # "<pr>|<sha>|<key>|<tip>|<kind>"
 declare -A QUALIFY_WHY=()   # pr -> why it qualifies, logged per launched PR
+declare -A PROOF_KEYS=()    # pr -> outcome-verdict patch key of a proof rescue
 GREEN=()        # PRs skipped as checks green, logged as one summary line
 ARM_CAND=()     # "<pr>|<sha>": green, unarmed PRs the arm-ready pass may arm
 while IFS=$'\t' read -r pr branch sha mstate base human armed; do
@@ -850,6 +944,16 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
             kind="stale-hold"
             why="$SH_WHY"
             log "PR $pr: stale hold found ($why)"
+        elif [[ "$verdict" == "green" && "$armed" != "1" ]] && [[ "${PR_CYCLE_PROOF_RESCUE:-1}" != "0" ]] \
+                && proof_key="$(green_missing_proof "$pr" "$sha")" && arm_not_disabled "$pr" \
+                && proof_under_cap "$pr" "$proof_key" "$sha"; then
+            # Proof rescue: green and unarmed but the PR has no proof. It sits ahead of the green
+            # branch so the tick never also collects it as a plain green PR. The pending, no-op and
+            # chain caps below apply; PROOF_CAP bounds the re-runs (its own count, not the ledger).
+            kind="proof"
+            why="green, unarmed, no proof (key ${proof_key:0:7})"
+            PROOF_KEYS[$pr]="$proof_key"
+            if [[ "$DRY_RUN" -eq 1 ]]; then log "dry-run: PR $pr would get a proof rescue ($why)"; fi
         elif [[ "$verdict" == "green" ]]; then
             GREEN+=("$pr"); note "$pr" "checks green"
             # Arm-ready candidate (see arm_ready_pass): the stacked and rescue-pending guards
@@ -914,7 +1018,8 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
     ledger="$STATE"
     [[ "$kind" == threads ]] && ledger="$STATE/thread"
     [[ "$kind" == stale-hold ]] && ledger="$STATE/stale-hold"
-    if [[ "$crd" -ne 0 ]] && pcw_attempted_head "$ledger" "$pr" "$key" "$sha"; then
+    [[ "$kind" == proof ]] && ledger="$STATE/proof"
+    if [[ "$kind" != proof && "$crd" -ne 0 ]] && pcw_attempted_head "$ledger" "$pr" "$key" "$sha"; then
         case "$crd" in
             2) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict, waiting for a new master tip)" ;;
             3) skip "$pr" "retry cap (head ${sha:0:7}; rebase conflict, daily cap of $PCW_CONFLICT_RETRY_DAILY_CAP launches reached)" ;;
@@ -956,22 +1061,26 @@ while IFS=$'\t' read -r pr branch sha mstate base human armed; do
         skip "$pr" "rescue pending"; continue
     fi
     if pcw_declined_head "$STATE" "$pr" "$key" "$sha"; then
+        proof_arm_candidate "$kind" "$pr" "$sha"
         skip "$pr" "holdrepeat declined (head ${sha:0:7})"; continue
     fi
     if [[ "$(pcw_strike_count "$STATE" "$pr" "$key" "$sha")" -ge "$PCW_STRIKE_CAP" ]]; then
+        proof_arm_candidate "$kind" "$pr" "$sha"
         skip "$pr" "no-op rescue cap (head ${sha:0:7})"; continue
     fi
     # Red-CI rescue chain cap. A rescue's own pushes change the patch-id but keep the chain;
     # an outside push or a plan change starts a new one (pcw_chain_count). It runs after the
     # retry, pending and no-op caps, so a head those caps already hold keeps its own skip and DM.
-    if [[ "$kind" == red || "$kind" == threads || "$kind" == stale-hold ]]; then
+    if [[ "$kind" == red || "$kind" == threads || "$kind" == stale-hold || "$kind" == proof ]]; then
         chain_w="write"; [[ "$DRY_RUN" -eq 1 ]] && chain_w=""
         chain_label="red-CI"; chain_state="CI is still red"
         [[ "$kind" == threads ]] && { chain_label="thread"; chain_state="a review thread is still open"; }
         [[ "$kind" == stale-hold ]] && { chain_label="stale-hold"; chain_state="the PR is still held"; }
+        [[ "$kind" == proof ]] && { chain_label="proof"; chain_state="the PR still has no proof"; }
         # dry-run-ok: pcw_chain_count writes only with its write arg, which chain_w drops under --dry-run
         chain_n="$(pcw_chain_count "$STATE" "$pr" "$sha" "$(pcw_plan_hash "$branch")" ${chain_w:+"$chain_w"})"
         if [[ "$chain_n" -ge "$PCW_RESCUE_CHAIN_CAP" ]]; then
+            proof_arm_candidate "$kind" "$pr" "$sha"
             skip "$pr" "$chain_label rescue chain cap ($chain_n rescues; head ${sha:0:7})"
             if pcw_chain_dm_due "$STATE" "$pr"; then
                 # shellcheck disable=SC2059  # the message is a fixed printf template
@@ -1095,7 +1204,7 @@ add_stuck_row() {
 arm_ready_pass() {
     [[ "${PR_CYCLE_ARM_READY:-1}" != "0" ]] || return 0
     [[ ${#ARM_CAND[@]} -gt 0 ]] || return 0
-    local report rc entry pr sha armable ev last csv="" out
+    local report rc entry pr sha armable last csv="" out
     local -A cand_sha=() to_arm=()
     for entry in "${ARM_CAND[@]}"; do cand_sha[${entry%%|*}]="${entry#*|}"; done
     report="$("$TRIAGE_CMD" 2>/dev/null </dev/null)"; rc=$?
@@ -1107,12 +1216,9 @@ arm_ready_pass() {
         [[ -n "${cand_sha[$pr]:-}" ]] || continue
         sha="${cand_sha[$pr]}"
         # Never undo a deliberate disarm: the newest enable-or-disable event decides.
-        if ! ev="$(gh api "repos/{owner}/{repo}/issues/$pr/timeline" --paginate \
-                --jq '.[] | select(.event | test("^auto_(merge|squash|rebase)_(enabled|disabled)$")) | .event' \
-                </dev/null 2>/dev/null)"; then
+        if ! last="$(last_arm_event "$pr")"; then
             log "arm-ready: PR $pr: timeline read failed; no arm, retrying next tick"; continue
         fi
-        last="$(sed -n '$p' <<< "$ev")"
         if [[ "$last" == *_disabled ]]; then
             log "arm-ready: PR $pr: auto-merge was turned off ($last); not re-arming (head ${sha:0:7})"
             add_stuck_row "$pr" "$sha" "auto-merge was turned off"
@@ -1178,7 +1284,8 @@ pending_body="# result=$STATE/results/$id.tsv started=$(date +%s)"
 for entry in "${LAUNCH[@]}"; do
     IFS='|' read -r l_pr l_sha l_key l_tip l_kind <<< "$entry"
     pending_body+=$'\n'"$l_pr"$'\t'"$l_sha"$'\t'"$l_key"$'\t'"$l_tip"
-    case "$l_kind" in DIRTY|threads|stale-hold) pending_body+=$'\t'"$l_kind" ;; esac
+    case "$l_kind" in DIRTY|threads|stale-hold|proof) pending_body+=$'\t'"$l_kind" ;; esac
+    [[ "$l_kind" != proof ]] || pending_body+=$'\t'"${PROOF_KEYS[$l_pr]:-}"
 done
 _pcw_write "$STATE/pending/$id" "$pending_body"
 # Each DIRTY launch carries the head this tick saw. The fleet runner re-reads the PR right before

@@ -1,0 +1,129 @@
+diff --git a/ibl5/classes/Waivers/Contracts/WaiversRepositoryInterface.php b/ibl5/classes/Waivers/Contracts/WaiversRepositoryInterface.php
+index 4540166be1..e02b8e3539 100644
+--- a/ibl5/classes/Waivers/Contracts/WaiversRepositoryInterface.php
++++ b/ibl5/classes/Waivers/Contracts/WaiversRepositoryInterface.php
+@@ -5,6 +5,7 @@
+ namespace Waivers\Contracts;
+ 
+ use Season\Season;
++use Waivers\WaiverSignOutcome;
+ 
+ /**
+  * WaiversRepositoryInterface - Contract for waiver wire database operations
+diff --git a/ibl5/classes/Waivers/WaiverSignOutcome.php b/ibl5/classes/Waivers/WaiverSignOutcome.php
+new file mode 100644
+index 0000000000..a63ef34650
+--- /dev/null
++++ b/ibl5/classes/Waivers/WaiverSignOutcome.php
+@@ -0,0 +1,20 @@
++<?php
++
++declare(strict_types=1);
++
++namespace Waivers;
+diff --git a/ibl5/classes/Waivers/WaiversProcessor.php b/ibl5/classes/Waivers/WaiversProcessor.php
+index f8d8f895a6..d402c53627 100644
+--- a/ibl5/classes/Waivers/WaiversProcessor.php
++++ b/ibl5/classes/Waivers/WaiversProcessor.php
+@@ -23,6 +23,7 @@
+ class WaiversProcessor implements WaiversProcessorInterface
+ {
+     private const DISCORD_BUGS_CHANNEL_URL = 'https://discord.com/channels/666986450889474053/671435182502576169';
++    private const NOT_AVAILABLE_ERROR = 'That player is not available to sign.';
+     private const NOTIFICATION_EMAIL_RECIPIENT = 'x@example.com';
+     private const NOTIFICATION_EMAIL_SENDER = 'x@example.com';
+     private const WAIVER_POOL_MOVES_CATEGORY = 'Waiver Pool Moves';
+diff --git a/ibl5/classes/Waivers/WaiversRepository.php b/ibl5/classes/Waivers/WaiversRepository.php
+index 21a94183ff..66d63d251e 100644
+--- a/ibl5/classes/Waivers/WaiversRepository.php
++++ b/ibl5/classes/Waivers/WaiversRepository.php
+@@ -133,10 +133,10 @@ public function signPlayerFromWaivers(int $playerID, array $team, array $contrac
+                 $affectedRows = $this->execute($query, 'ii', $teamid, $playerID);
+             }
+ 
+-            return $affectedRows > 0;
+diff --git a/ibl5/tests/DatabaseIntegration/Waivers/WaiversTwoConnectionSubmitRaceTest.php b/ibl5/tests/DatabaseIntegration/Waivers/WaiversTwoConnectionSubmitRaceTest.php
+index 8fe826bfda..7cfde7dbcf 100644
+--- a/ibl5/tests/DatabaseIntegration/Waivers/WaiversTwoConnectionSubmitRaceTest.php
++++ b/ibl5/tests/DatabaseIntegration/Waivers/WaiversTwoConnectionSubmitRaceTest.php
+@@ -30,6 +34,8 @@ class WaiversTwoConnectionSubmitRaceTest extends DatabaseTestCase
+     private const TEST_PID_BASE = 200070300;
+     private const TEST_PID_LAST = self::TEST_PID_BASE + 99;
+     private const TEAM_ID = 1;
++    private const RIVAL_TEAM_ID = 2;
++    private const NOT_AVAILABLE_ERROR = 'That player is not available to sign.';
+     private const ROSTER_FULL_ERROR = "You have a full roster. You can't sign another player at this time!";
+     private const FILLER_PLAYER = [
+         'teamid' => 1,
+diff --git a/ibl5/tests/DatabaseIntegration/WaiversListParityTest.php b/ibl5/tests/DatabaseIntegration/WaiversListParityTest.php
+index bdc8268d4e..1e11b71978 100644
+--- a/ibl5/tests/DatabaseIntegration/WaiversListParityTest.php
++++ b/ibl5/tests/DatabaseIntegration/WaiversListParityTest.php
+@@ -10,6 +10,7 @@
+ use Season\Season;
+ use Team\TeamQueryRepository;
+ use Waivers\WaiversRepository;
++use Waivers\WaiverSignOutcome;
+ 
+ /**
+  * Corpus differential: for every ibl_plr row, the verdict the waiver POST enforces
+diff --git a/ibl5/tests/DatabaseIntegration/WaiversRepositoryTest.php b/ibl5/tests/DatabaseIntegration/WaiversRepositoryTest.php
+index eb8e1f9081..afa8edd805 100644
+--- a/ibl5/tests/DatabaseIntegration/WaiversRepositoryTest.php
++++ b/ibl5/tests/DatabaseIntegration/WaiversRepositoryTest.php
+@@ -7,6 +7,7 @@
+ use PHPUnit\Framework\Attributes\Group;
+ 
+ use Waivers\WaiversRepository;
++use Waivers\WaiverSignOutcome;
+ 
+ /**
+  * Tests WaiversRepository write methods against real MariaDB.
+diff --git a/ibl5/tests/Waivers/WaiversProcessorWriteTest.php b/ibl5/tests/Waivers/WaiversProcessorWriteTest.php
+index 3d31f8cc40..bda01d1114 100644
+--- a/ibl5/tests/Waivers/WaiversProcessorWriteTest.php
++++ b/ibl5/tests/Waivers/WaiversProcessorWriteTest.php
+@@ -8,6 +8,7 @@
+ use Validation\ValidationResult;
+ use Waivers\Contracts\WaiversRepositoryInterface;
+ use Waivers\Contracts\WaiversValidatorInterface;
++use Waivers\WaiverSignOutcome;
+ use Waivers\WaiversProcessor;
+ 
+ class WaiversProcessorWriteTest extends TestCase
+diff --git a/ibl5/tests/Waivers/WaiversRepositoryTest.php b/ibl5/tests/Waivers/WaiversRepositoryTest.php
+index 52346785fb..f04f4a8ab2 100644
+--- a/ibl5/tests/Waivers/WaiversRepositoryTest.php
++++ b/ibl5/tests/Waivers/WaiversRepositoryTest.php
+@@ -6,6 +6,7 @@
+ 
+ use PHPUnit\Framework\TestCase;
+ use Waivers\WaiversRepository;
++use Waivers\WaiverSignOutcome;
+ use Tests\WideUnit\Mocks\MockDatabase;
+ 
+ class WaiversRepositoryTest extends TestCase
+diff --git a/ibl5/tests/Waivers/WaiversSubmissionServiceTest.php b/ibl5/tests/Waivers/WaiversSubmissionServiceTest.php
+index 2d381daf99..d5df59229d 100644
+--- a/ibl5/tests/Waivers/WaiversSubmissionServiceTest.php
++++ b/ibl5/tests/Waivers/WaiversSubmissionServiceTest.php
+@@ -14,6 +14,7 @@
+ use Topics\News\NewsRepository;
+ use Validation\ValidationResult;
+ use Waivers\WaiversProcessor;
++use Waivers\WaiverSignOutcome;
+ use Waivers\Contracts\WaiversRepositoryInterface;
+ use Waivers\Contracts\WaiversValidatorInterface;
+ use Waivers\WaiversSubmissionService;
+diff --git a/ibl5/tests/WideUnit/Waivers/WaiversWideUnitTest.php b/ibl5/tests/WideUnit/Waivers/WaiversWideUnitTest.php
+index 17ae47110c..a44306a7c3 100644
+--- a/ibl5/tests/WideUnit/Waivers/WaiversWideUnitTest.php
++++ b/ibl5/tests/WideUnit/Waivers/WaiversWideUnitTest.php
+@@ -9,6 +9,7 @@
+ use Waivers\WaiversRepository;
+ use Waivers\WaiversProcessor;
+ use Waivers\WaiversValidator;
++use Waivers\WaiverSignOutcome;
+ use Season\Season;
+ 
+ /**

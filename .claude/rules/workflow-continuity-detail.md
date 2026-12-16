@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-13
+last_verified: 2026-12-16
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -78,7 +78,7 @@ It also exits **7** when run from the main checkout (ADR-0062). Nothing was fire
 `cd` into the target worktree and re-run.
 Post-plan arms auto-merge unless the slim review seat (ADR-0328) holds the PR. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
-Post-plan also leaves the PR unarmed until /pr-review writes its `pr-review-done` marker for the PR's current tree (ADR-0332). The tail of the `bin/pr-review-now` runner then calls `runner.py --review-done-settle`, which arms the PR through the same gate. A marker with an important finding that no diff line carries, or with a degraded review, holds the PR. A PR with no post-plan sticky is left alone, so Dependabot, hand and hotfix PRs merge as before.
+Post-plan also leaves the PR unarmed until /pr-review writes its `pr-review-done` marker for the PR's current tree (ADR-0332). Post-plan does not start that review. `bin/review-late-push-starter` starts it once CI is green and the run has ended (ADR-0332 addendum 2026-12-16). The tail of the `bin/pr-review-now` runner then calls `runner.py --review-done-settle`, which arms the PR through the same gate. A marker with an important finding that no diff line carries, or with a degraded review, holds the PR. A PR with no post-plan sticky is left alone, so Dependabot, hand and hotfix PRs merge as before.
 
 **PR-cycle skips.** `bin/pr-cycle` skips human-only holds. A DIRTY one gets rebase-only,
 a BLOCKED-CHECK one a red-CI rescue, and a stale one a full run:

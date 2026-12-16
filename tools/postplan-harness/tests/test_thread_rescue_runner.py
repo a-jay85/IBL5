@@ -92,7 +92,7 @@ class Gh(RecordingGh):
 @pytest.fixture
 def stubs(monkeypatch):
     """Fake every call that would leave the process. `review` is the slim seat's answer."""
-    seen = types.SimpleNamespace(popen=[], reviews=[],
+    seen = types.SimpleNamespace(fires=[], reviews=[],
                                  review={"files": [], "important": 0, "degraded": False,
                                          "skipped": None, "findings": []})
 
@@ -108,11 +108,11 @@ def stubs(monkeypatch):
         seen.reviews.append(commits)
         return dict(seen.review)
 
-    def start(gh, pr, log):
-        real_start(gh, pr, log, popen=lambda argv, **kw: seen.popen.append(argv))
+    def fire(*a, **kw):
+        seen.fires.append(a)
+        return {}
 
-    real_start = runner._start_review_after_fix
-    monkeypatch.setattr(runner, "_start_review_after_fix", start)
+    monkeypatch.setattr(runner.fidelity, "fire_review_owed", fire)
     monkeypatch.setattr(runner, "_commit_with_gate_fix", commit)
     monkeypatch.setattr(runner, "_push_with_gate_fix", push)
     monkeypatch.setattr(runner, "_rescue_interdiff_review", review)
@@ -144,13 +144,12 @@ def test_thread_rescue_fix_disarms_before_push(tmp_path, stubs, monkeypatch):
     assert r.res.terminal == TerminalState.REBASED_HELD
 
 
-def test_thread_rescue_push_starts_review(tmp_path, stubs):
+def test_thread_rescue_push_leaves_the_review_to_the_starter(tmp_path, stubs):
     gh = Gh(str(tmp_path))
     assert review_done.gate_state(gh, PR, lambda m: None)["state"] == "wait"
-    _rescue(tmp_path, gh)
-    assert len(stubs.popen) == 1
-    assert stubs.popen[0][0].endswith("bin/pr-review-now")
-    assert stubs.popen[0][1] == str(PR)
+    r = _rescue(tmp_path, gh)
+    assert r.res.thread_rescue["pushed_head"] == HEAD1
+    assert stubs.fires == []
 
 
 @pytest.mark.parametrize("answer,threads", [
@@ -208,7 +207,7 @@ def test_thread_rescue_decline_held_for_owner(tmp_path, stubs):
     assert r.res.thread_rescue["outcome"] == "held-for-owner"
     assert r.res.thread_rescue["held_for_owner"] == [CID]
     assert r.res.thread_rescue["pushed_head"] is None
-    assert stubs.popen == []
+    assert stubs.fires == []
 
 
 def test_thread_rescue_unconfirmed_disarm_blocks_push(tmp_path, stubs):
@@ -244,13 +243,12 @@ def test_thread_rescue_push_failure_marks_held(tmp_path, stubs, monkeypatch):
     monkeypatch.setattr(runner, "_push_with_gate_fix", second_fails)
     two = [_thread(), dict(_thread(), id="PRRT_y", commentId=CID + 1, path="ibl5/classes/Y.php")]
     gh = Gh(str(tmp_path), threads=two)
-    stubs.popen.clear()
     r = _rescue(tmp_path, gh)
     assert len(pushes) == 2
     assert r.res.thread_rescue["outcome"] == "partial-push"
     assert r.res.thread_rescue["fixed"] == 1
     assert r.res.thread_rescue["pushed_head"] == HEAD1
-    assert gh.armed is False and len(stubs.popen) == 1
+    assert gh.armed is False and stubs.fires == []
 
     # A commit that fails before any push reports the error.
     def commit_fails(*a, **kw):
@@ -275,7 +273,7 @@ def test_thread_rescue_other_push_error_marks_held(tmp_path, stubs, monkeypatch,
     assert r.res.thread_rescue["pushed_head"] is None
     assert gh.armed is False
     assert any("arm: HELD" in line for line in r.lines)
-    assert stubs.popen == []
+    assert stubs.fires == []
 
 
 def test_thread_rescue_no_important_threads_noop(tmp_path, stubs, monkeypatch):
@@ -310,7 +308,7 @@ def test_thread_rescue_second_query_failure_is_a_retry(tmp_path, stubs):
     r = _rescue(tmp_path, gh)
     assert r.res.thread_rescue["outcome"] == "not-eligible: thread query failed"
     assert gh.armed is True
-    assert gh.order == [] and stubs.popen == []
+    assert gh.order == [] and stubs.fires == []
 
 
 def test_thread_rescue_flag_conflicts_rejected(tmp_path, monkeypatch, capsys):

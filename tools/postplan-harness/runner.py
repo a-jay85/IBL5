@@ -1020,17 +1020,20 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             # Review-owed decision: AFTER the sticky post (the script reads the body this
             # run composed and the tree it ends on) and BEFORE arming. Arming now waits
             # for the /pr-review done marker on the current tree (harness/review_done.py),
-            # so a fired /pr-review runner arms the PR from its tail
-            # (`--review-done-settle`). Arming reads the result only to DM a PR left
-            # waiting on a review that never started.
+            # so the /pr-review runner arms the PR from its tail (`--review-done-settle`).
+            # bin/review-late-push-starter starts that review once CI is green and this
+            # run's label is off the PR.
             canned_ro = (fixture or {}).get("review_owed") if not live else None
             if isinstance(canned_ro, dict) and canned_ro.get("verdict"):
                 # replay-only seam, the checks_outcome pattern: live mode never reads it
                 ro = dict(canned_ro)
+            elif live:
+                ro = _live_review_owed(gh, pr, worktree, master_sha, sticky,
+                                       inputs.current_tree, out_dir, log)
             else:
                 ro = fidelity.fire_review_owed(worktree, master_sha, pr, sticky,
                                                inputs.current_tree, out_dir,
-                                               live=live, log=log)
+                                               live=False, log=log)
             res.review_owed = ro
             log(f"phase6.5 review-owed: {ro.get('verdict')} ({ro.get('reason')})"
                 + (f"; {ro['command']}" if ro.get("command") else ""))
@@ -1041,13 +1044,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             # Arm only when the slim reviewer passes the current head. `decision` stays an
             # advisory record: required CI checks (and human-signoff for a UI diff) decide
             # the merge. `slim_` was settled above.
-            rd_out: dict = {}
             _arm_open_pr(gh, pr, log, verdict=_slim_terminal(res), source="slim-review",
-                         slim=slim_, out=rd_out)
-            msg = _review_wait_dm(pr, getattr(res, "review_owed", None),
-                                  rd_out.get("review_done") or {}, live)
-            if msg:
-                _dm(msg)
+                         slim=slim_)
             if slim_["held"] and res.slim_review:
                 _dm(slim_review.dm_text(res.slim_review, pr))
         state.checkpoint("arm", res)
@@ -2167,25 +2165,17 @@ def _keep_reply(replies, attempt, result, reply) -> None:
             reply, _redact, limit=cifix.FIXER_REPLY_LIMIT)))
 
 
-_MAIN_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _start_review_after_fix(gh, pr, log, *, popen=subprocess.Popen) -> None:
-    """Start /pr-review on the head a CI-fix push just made. Never raises.
-
-    The late-push starter skips a PR labeled post-plan-running, so post-plan starts the
-    review its own push owes. Only a wait starts one: a hold means a review already ran
-    and said no, and firing again would not change that.
-    """
-    try:
-        rd = review_done.gate_state(gh, pr, log)
-        if rd.get("state") == "wait":
-            popen([str(_MAIN_ROOT / "bin/pr-review-now"), str(pr)], cwd=_MAIN_ROOT,
-                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                  stderr=subprocess.DEVNULL, start_new_session=True)
-        log(f"phase7 review start: {rd.get('state')} ({rd.get('why')})")
-    except Exception as exc:  # noqa: BLE001 - starting a review never stops the fix loop
-        log(f"phase7 review start: failed ({type(exc).__name__}: {exc})")
+def _live_review_owed(gh, pr, worktree, master_sha, sticky, current_tree, out_dir, log) -> dict:
+    """The review-owed record for a live run. A head with no review yet is left for
+    bin/review-late-push-starter, which waits for green CI. That job never starts a held
+    PR, so a degraded review of this head is retried here."""
+    rd = review_done.gate_state(gh, pr, log)
+    if rd["state"] == "hold" and review_done.DEGRADED_REASON in rd["why"]:
+        return fidelity.fire_review_owed(worktree, master_sha, pr, sticky, current_tree,
+                                         out_dir, live=True, log=log)
+    verdict = {"wait": "REVIEW-OWED", "pass": "REVIEW-CURRENT", "hold": "REVIEW-HELD"}[rd["state"]]
+    why = rd["why"] + ("; it starts once CI is green" if rd["state"] == "wait" else "")
+    return {"verdict": verdict, "reason": why, "fired": False, "command": ""}
 
 
 def _plan_guard_key(git, plan) -> str:
@@ -2467,7 +2457,6 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         git, log, "phase7", llm=llm, worktree=worktree, out_dir=out_dir,
                         res=res, gh=gh,
                         pr=(pr if isinstance(git, LiveGit) else None)) or git.head()
-                    _start_review_after_fix(gh, pr, log)
                 except HarnessError as e:
                     if e.kind == "remote-head-diverged":
                         raise
@@ -2656,8 +2645,6 @@ def _ci_fix_loop(git, gh, llm, log, res, *, worktree, pr, sha, outcome, out_dir,
                         # replaces the fix commit's own sha.
                         sha = pushed if pushed and pushed != head_before else pre_push_head
                         _plan_guard_hold_now(gh, pr, log)   # a push-time gate fix can trip it
-                        if mode != "replay":
-                            _start_review_after_fix(gh, pr, log)
                 except HarnessError as push_err:
                     if push_err.kind == "remote-head-diverged":
                         raise
@@ -3293,7 +3280,7 @@ def _decline_arm_relayed(gh, pr, log, reason: str, *, important: int = 0,
 
 
 def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
-                 slim: dict | None = None, out: dict | None = None) -> bool:
+                 slim: dict | None = None) -> bool:
     """Arm the PR only when the slim reviewer does not hold it, the review verdict
     word passes (READY or READY WITH NOTES), and /pr-review has finished on the
     current tree (harness/review_done.py).
@@ -3301,8 +3288,7 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     `slim` is `_slim_state`'s result; None reads the sticky's slim hold line. Either hold
     declines through `_decline_arm`, which disarms an earlier arm. A missing /pr-review
     done marker waits: it disarms quietly, marks nothing held and sends no DM, and the
-    /pr-review runner's tail arms the PR later. `out`, when given, receives the
-    review-done gate state under "review_done". No-op without a PR.
+    /pr-review runner's tail arms the PR later. No-op without a PR.
     Returns True when armed or already armed; False when held, waiting, or the arm call
     failed. Never raises.
     """
@@ -3325,8 +3311,6 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
         # A None verdict comes from the held sticky itself; relaying it would pin that hold.
         return (decline if verdict is not None else _decline_arm)(gh, pr, log, why)
     rd = review_done.gate_state(gh, pr, log)
-    if out is not None:
-        out["review_done"] = rd
     if rd["state"] == "hold":
         return _decline_arm(gh, pr, log, rd["why"])
     if rd["state"] == "wait":
@@ -3347,16 +3331,6 @@ def _arm_open_pr(gh, pr, log, *, verdict: str | None, source: str,
     log(f"arm: ARMED PR #{pr} on review verdict {verdict} ({source})")
     _mark_sticky_armed(gh, pr, log)
     return True
-
-
-def _review_wait_dm(pr, ro, rd, live) -> str | None:
-    """The one DM for a live run whose PR waits on a /pr-review that never started.
-    None when the review fired (its runner DMs), the gate did not wait, or replay."""
-    if live and (rd or {}).get("state") == "wait" and not (ro or {}).get("fired"):
-        reason = (ro or {}).get("reason") or "no review-owed decision"
-        return (f"PR #{pr} is unarmed: /pr-review was not started ({reason}). "
-                f"Run bin/pr-review-now {pr}.")
-    return None
 
 
 def _reviewed_head_fp(gh, pr, head, log) -> str | None:
@@ -5535,7 +5509,6 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
             _plan_guard_hold_now(gh, pr, log)
             _decline_arm(gh, pr, log, f"thread rescue pushed {pushed['n']} fix(es), "
                          "then a later push failed")
-            _start_review_after_fix(gh, pr, log)
             return end("partial-push")
         if "disarm" in (e.detail or ""):
             return end("disarm-unconfirmed")
@@ -5570,7 +5543,6 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
             why += ": " + "; ".join(texts)
         _decline_arm(gh, pr, log, why, important=fix_review["important"],
                      degraded=fix_review["degraded"], newer_code=True)
-    _start_review_after_fix(gh, pr, log)  # thread rescue: the running label hides this push from the late-push starter
     return end("slim-held" if slim_held else "pushed-awaiting-review")
 
 

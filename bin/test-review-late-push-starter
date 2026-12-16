@@ -216,6 +216,25 @@ else
     h_fail "T15 bin/pr-review-now still prints that message" "message not found"
 fi
 
+# T18: a head still waiting 90 minutes after its start is started once more, never twice.
+fresh
+pulls "$(pull 7 "$SHA_A")"
+status "$SHA_A" pending "$WAIT"
+run_starter
+age_stamp() {  # <file> <seconds>: BSD date first, then GNU
+    touch -d "$(date -u -r $(( $(date +%s) - $2 )) +%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
+        || date -u -d "-$2 seconds" +%Y-%m-%dT%H:%M:%SZ)" "$1"
+}
+age_stamp "$STAMPS/7-$SHA_A" 3600
+run_starter
+h_eq "T18 60 minutes is too soon" "7" "$(fired)"
+age_stamp "$STAMPS/7-$SHA_A" 7200
+run_starter
+h_eq "T18 a lost review is retried" "7 7" "$(fired)"
+age_stamp "$STAMPS/7-$SHA_A.retry" 7200
+run_starter
+h_eq "T18 no third start" "7 7" "$(fired)"
+
 # T17: the install step settles each open non-draft PR once more.
 fresh
 pulls "$(pull 7 "$SHA_A")" "$(pull 8 "$SHA_B" '.draft = true')"

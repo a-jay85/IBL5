@@ -1276,7 +1276,7 @@ for c in (d.get("arm") or {}).get("conditions") or []:
                                 DM_VERDICT="THREAD RESCUE: ${rescue_outcome}"
                                 case "$rescue_outcome" in
                                     pushed-awaiting-review)
-                                        DM_NEXT="fixed review threads and pushed; the fix review passed and /pr-review is running. Auto-merge is off. Important threads it declined stay open for you." ;;
+                                        DM_NEXT="fixed review threads and pushed; the fix review passed. /pr-review starts once CI is green. Auto-merge is off. Important threads it declined stay open for you." ;;
                                     slim-held)
                                         DM_NEXT="fixed review threads and pushed, but the fix review held it. Auto-merge is off. ${verdict_link}" ;;
                                     held-for-owner)
@@ -1286,7 +1286,7 @@ for c in (d.get("arm") or {}).get("conditions") or []:
                                     push-failed)
                                         DM_NEXT="the fix push failed after auto-merge was turned off. Nothing reached GitHub. Re-arm or re-run it." ;;
                                     partial-push)
-                                        DM_NEXT="pushed fixes for some threads, then a later push failed. Auto-merge is off, and /pr-review is running on what reached GitHub. The other threads stay open for you." ;;
+                                        DM_NEXT="pushed fixes for some threads, then a later push failed. Auto-merge is off. /pr-review starts on what reached GitHub once CI is green. The other threads stay open for you." ;;
                                     fix-failed)
                                         DM_NEXT="nothing pushed; the thread fixer failed before its first push. Auto-merge is still on. Read the run log." ;;
                                     fix-skipped)

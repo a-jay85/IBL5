@@ -624,21 +624,19 @@ def _acts(gh):
     return [a["action"] for a in gh.actions()]
 
 
-def _arm(gh, verdict="READY", out=None):
+def _arm(gh, verdict="READY"):
     logs: list[str] = []
     ok = runner._arm_open_pr(gh, 7, logs.append, verdict=verdict, source="test",
-                             slim=SLIM_CLEAR, out=out)
+                             slim=SLIM_CLEAR)
     return ok, logs
 
 
 def test_arm_waits_without_marker_and_marks_nothing_held(tmp_path, held):
     gh = FakeGh(tmp_path)
-    out: dict = {}
-    ok, logs = _arm(gh, out=out)
+    ok, logs = _arm(gh)
     assert ok is False
     assert "pr_merge_auto" not in _acts(gh)
     assert held == []
-    assert out["review_done"]["state"] == "wait"
     assert any("WAITING" in ln for ln in logs), logs
 
 
@@ -687,15 +685,6 @@ def test_arm_without_reader_keeps_todays_behavior(tmp_path, held):
     assert ok is True
     assert "pr_merge_auto" in _acts(gh)
     assert any("no reader" in ln for ln in logs), logs
-
-
-def test_unfired_review_and_wait_sends_one_dm():
-    wait = {"state": "wait", "why": "x"}
-    msg = runner._review_wait_dm(7, {"fired": False, "reason": "gh-failed"}, wait, True)
-    assert msg and "PR #7 is unarmed" in msg and "bin/pr-review-now 7" in msg
-    assert runner._review_wait_dm(7, {"fired": True}, wait, True) is None
-    assert runner._review_wait_dm(7, {"fired": False}, {"state": "pass"}, True) is None
-    assert runner._review_wait_dm(7, {"fired": False}, wait, False) is None
 
 
 # -- settle (runner._review_done_settle) -------------------------------------------

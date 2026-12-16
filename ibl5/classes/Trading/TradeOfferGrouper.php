@@ -241,7 +241,6 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
     {
         if ($itemType === TradeItemType::DraftPick->value) {
             $pick = $picksMap[$itemId] ?? null;
-            $description = '';
             $notes = null;
 
             if ($pick !== null) {
@@ -250,6 +249,9 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
                     $notes = null;
                 }
                 $description = "The {$from} send the {$pick['teampick']} {$pick['year']} Round {$pick['round']} draft pick to the {$to}.";
+            } else {
+                // The offseason rollover archives a drafted pick; accepting this offer will fail.
+                $description = "The {$from} send a draft pick to the {$to} that is no longer available. This trade cannot be accepted.";
             }
 
             return ['type' => 'pick', 'description' => $description, 'notes' => $notes, 'from' => $from, 'to' => $to];

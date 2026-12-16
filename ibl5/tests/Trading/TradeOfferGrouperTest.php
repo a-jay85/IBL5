@@ -115,6 +115,29 @@ class TradeOfferGrouperTest extends TestCase
         $this->assertStringContainsString('Round 1', $item['description']);
     }
 
+    public function testGroupOffersFlagsPickThatNoLongerExists(): void
+    {
+        $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $assetRepo->method('getPlayersByIds')->willReturn([]);
+        $assetRepo->method('getDraftPicksByIds')->willReturn([]);
+        $cashRepo->method('getCashTransactionsByOfferIds')->willReturn([]);
+        $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
+
+        $rows = [
+            $this->makeRow(1, 501, '0', 'Lakers', 'Celtics', 'Celtics'),
+        ];
+
+        $result = $grouper->groupOffers($rows, 'Lakers', 2025);
+
+        $item = $result[1]['items'][0];
+        $this->assertSame('pick', $item['type']);
+        $this->assertSame(
+            'The Lakers send a draft pick to the Celtics that is no longer available. This trade cannot be accepted.',
+            $item['description']
+        );
+    }
+
     public function testGroupOffersSetsHasHammerCorrectly(): void
     {
         $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);

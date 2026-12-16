@@ -168,4 +168,37 @@ final class SeasonRolloverDecisionTest extends TestCase
         self::assertStringContainsString('set the correct phase on the League Control Panel', $reason);
         self::assertStringNotContainsString('run the updater again', $reason);
     }
+
+    /**
+     * @return array<string, array{string, string}>
+     */
+    public static function refusalMessageProvider(): array
+    {
+        $noPhaseMessage = 'The save is from season 2026, but the site is in no phase set for season 2025. The season was not changed.'
+            . ' To roll over, set the correct phase on the League Control Panel.';
+
+        return [
+            'known phase lists the remaining work' => [
+                'Playoffs',
+                'The save is from season 2026, but the site is in phase Playoffs for season 2025. The season was not changed.'
+                    . ' To roll over, finish the Playoffs, Draft and Free Agency.'
+                    . ' After Free Agency closes, set the phase to Preseason and run the updater again.',
+            ],
+            'unknown phase is named' => [
+                'Lottery',
+                'The save is from season 2026, but the site is in phase Lottery for season 2025. The season was not changed.'
+                    . ' To roll over, set the correct phase on the League Control Panel.',
+            ],
+            'empty phase' => ['', $noPhaseMessage],
+            'whitespace-only phase reads as unset' => ['   ', $noPhaseMessage],
+        ];
+    }
+
+    #[DataProvider('refusalMessageProvider')]
+    public function testRefusalMessageReadsInOrder(string $sitePhase, string $expectedReason): void
+    {
+        $result = SeasonRolloverDecision::decide(2025, 2026, 'Preseason', $sitePhase);
+
+        self::assertSame($expectedReason, $result->reason);
+    }
 }

@@ -136,6 +136,11 @@ if [[ "\${1:-}" == "api" ]]; then
             [[ ! -e "$SCRATCH/tree-\$sha.fail" ]] || exit 1
             printf '{"tree":{"sha":"%s"}}\n' "\$(cat "$SCRATCH/tree-\$sha" 2>/dev/null)"
             exit 0 ;;
+        repos/*/compare/master...*)
+            sha="\${ep##*...}"; sha="\${sha%%\?*}"
+            [[ -f "$SCRATCH/mergebase-\$sha" ]] || exit 1
+            printf '{"merge_base_commit":{"sha":"%s"}}\n' "\$(cat "$SCRATCH/mergebase-\$sha")"
+            exit 0 ;;
     esac
 fi
 if [[ "\${1:-}" == "run" ]]; then
@@ -334,7 +339,8 @@ reset() {
     rm -f "$SCRATCH"/*.log "$SCRATCH/prs.json" "$SCRATCH"/checks-*.json "$SCRATCH/result-canned" "$SCRATCH/threads.json"
     rm -f "$SCRATCH/pr-cycle-skip-notes-env" "$SCRATCH/pr-cycle-skip-notes-copy"
     rm -f "$SCRATCH"/key-*
-    rm -f "$SCRATCH"/comments-*.json "$SCRATCH"/comments-*.fail "$SCRATCH"/tree-*
+    rm -f "$SCRATCH"/comments-*.json "$SCRATCH"/comments-*.fail "$SCRATCH"/tree-* "$SCRATCH"/mergebase-* "$SCRATCH/fp-101"
+    cp "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" "$REPO/bin/lib/pr-diff-fingerprint.sh"
     E_SH="$UNSET"
     rm -f "$SCRATCH"/runs-*.json "$SCRATCH"/runlog-*.txt "$SCRATCH/runs-fail" "$SCRATCH/runlog-fail" "$SCRATCH/rerun-fail"
     rm -f "$SCRATCH/prs-closed.json" "$SCRATCH"/timeline-*.json "$SCRATCH"/timeline-fail-* \
@@ -4361,10 +4367,12 @@ fi
 
 # --- stale-hold re-run (ADR-0167 addendum) -------------------------------------------------
 # PR 101 is green, unarmed, based on master. Its sticky holds it on tree T_OLD (slim review),
-# its head tree is now T_NEW, its patch-id is P_NEW (base P_OLD), and /pr-review ran clean on
-# T_NEW. Each case changes one input and asserts the launch count.
+# its head tree is now T_NEW, its diff fingerprint is P_NEW (base P_OLD), and /pr-review ran clean
+# on T_NEW. K_NEW is its patch-id, the ledger key, which is a different hash. Each case changes one
+# input and asserts the launch count. sh_setup stubs pdf_pr_fingerprint in the fixture repo's lib
+# copy, because the fixture heads are not real commits. The stale_hold_rename_* cases run the real one.
 T_OLD="$(printf 'b%.0s' {1..40})"; T_NEW="$(printf 'c%.0s' {1..40})"
-P_OLD="$(printf 'd%.0s' {1..40})"; P_NEW="$(printf 'e%.0s' {1..40})"
+P_OLD="$(printf 'd%.0s' {1..40})"; P_NEW="$(printf 'e%.0s' {1..40})"; K_NEW="$(printf 'a%.0s' {1..40})"
 SH_BANNER_ARMED='**READY** — 2026-12-11 14:58:38 PST · auto-merge armed'
 SH_BANNER_NOTREADY='**NOT READY** — 2026-12-11 14:58:38 PST · auto-merge held (not armed yet)'
 sh_marker() { printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=0 degraded=0 fp=%s -->' "$1" "$2" "$3"; }
@@ -4395,7 +4403,10 @@ sh_write() {
 sh_setup() {
     reset; set_out_root
     set_prs '101|branch-one|aaa1111|CLEAN|false|master|false'; set_checks aaa1111 green
-    E_PATCHID="$SCRATCH/patchid-file"; set_key 101 "$P_NEW"
+    E_PATCHID="$SCRATCH/patchid-file"; set_key 101 "$K_NEW"
+    printf '%s\n' "$P_NEW" > "$SCRATCH/fp-101"
+    printf 'pdf_pr_fingerprint() { [[ "$*" == "a-jay85/IBL5 master aaa1111" ]] && cat "%s"; }\n' "$SCRATCH/fp-101" \
+        > "$REPO/bin/lib/pr-diff-fingerprint.sh"
     printf '%s\n' "$T_NEW" > "$SCRATCH/tree-aaa1111"
     sh_defaults; sh_write
     begin_case
@@ -4408,8 +4419,8 @@ sh_setup
 set_result "101\tfired\tshipped\t-"
 run_tick; run_tick
 [[ "$(launch_count)" == 1 ]] || fail "stale_hold_slim_launch_once: want 1 launch, got $(launch_count): $OUT"
-[[ "$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)" == "$P_NEW" ]] \
-    || fail "stale_hold_slim_launch_once: stale-hold attempt is '$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)', want P_NEW"
+[[ "$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)" == "$K_NEW" ]] \
+    || fail "stale_hold_slim_launch_once: stale-hold attempt is '$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)', want K_NEW"
 [[ -z "$(attempt 101)" ]] || fail "stale_hold_slim_launch_once: used the shared attempt: '$(attempt 101)'"
 end_case stale_hold_slim_launch_once
 fi
@@ -4444,9 +4455,9 @@ fi
 
 if should_run "stale_hold_rebase_only_no_launch"; then
 sh_setup
-set_key 101 "$P_OLD"
+printf '%s\n' "$P_OLD" > "$SCRATCH/fp-101"
 run_tick
-[[ "$(launch_count)" == 0 ]] || fail "stale_hold_rebase_only_no_launch: launched on an unchanged patch-id: $OUT"
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_rebase_only_no_launch: launched on an unchanged fingerprint: $OUT"
 end_case stale_hold_rebase_only_no_launch
 fi
 
@@ -4561,6 +4572,81 @@ run_tick
 end_case stale_hold_marker_near_miss
 fi
 
+# The default marker also matches on the tree, so only the missing fingerprint stops the launch.
+if should_run "stale_hold_fingerprint_fails"; then
+sh_setup
+rm -f "$SCRATCH/fp-101"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_fingerprint_fails: launched with no fingerprint: $OUT"
+out_has 'PR 101: stale-hold check could not compute the diff fingerprint; no launch this tick, retrying next tick' || fail "stale_hold_fingerprint_fails: no read-failure line: $OUT"
+no_file "$STATE_DIR/stale-hold" || fail "stale_hold_fingerprint_fails: wrote stale-hold state"
+end_case stale_hold_fingerprint_fails
+fi
+
+if should_run "stale_hold_marker_quoted_midline"; then
+sh_setup
+SH_C="The reviewer wrote \`$SH_C\` in its comment."; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_quoted_midline: a marker quoted mid-line counted: $OUT"
+end_case stale_hold_marker_quoted_midline
+fi
+
+if should_run "stale_hold_marker_crlf"; then
+sh_setup
+SH_C="/pr-review finished"$'\r\n\r\n'"$SH_C"$'\r\n'; sh_write
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_marker_crlf: want 1 launch for a CRLF comment, got $(launch_count): $OUT"
+end_case stale_hold_marker_crlf
+fi
+
+# sh_rename_setup: a real PR that renames a file, with the real fingerprint. SR_H0 is the head the
+# sticky held, SR_H1 is the fixed head, and SR_H2 is SR_H1 rebased onto a moved master (a new tree,
+# the same PR diff). PR 101 sits on SR_H2. Its patch-id is the plain `git diff` one, as in production.
+sh_rename_setup() {
+    local w="$SCRATCH/sr-work" b1 b2
+    sh_setup
+    cp "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" "$REPO/bin/lib/pr-diff-fingerprint.sh"
+    rm -rf "$w"; git init -q -b master "$w"
+    git -C "$w" config user.email t@t.invalid; git -C "$w" config user.name t; git -C "$w" config commit.gpgsign false
+    seq 1 40 > "$w/old.txt"; echo x > "$w/other.txt"
+    git -C "$w" add -A; git -C "$w" commit -qm base; b1="$(git -C "$w" rev-parse HEAD)"
+    git -C "$w" checkout -q -b pr
+    git -C "$w" mv old.txt new.txt; echo first >> "$w/new.txt"; git -C "$w" commit -qam one
+    SR_H0="$(git -C "$w" rev-parse HEAD)"
+    echo fixed >> "$w/new.txt"; git -C "$w" commit -qam two; SR_H1="$(git -C "$w" rev-parse HEAD)"
+    git -C "$w" checkout -q master; echo y > "$w/other.txt"; git -C "$w" commit -qam moved; b2="$(git -C "$w" rev-parse HEAD)"
+    git -C "$w" checkout -q -b rebased; git -C "$w" cherry-pick "$SR_H0" "$SR_H1" > /dev/null; SR_H2="$(git -C "$w" rev-parse HEAD)"
+    git -C "$REPO" fetch -q "$w" rebased 2>/dev/null
+    SR_T0="$(git -C "$w" rev-parse "$SR_H0^{tree}")"; SR_T1="$(git -C "$w" rev-parse "$SR_H1^{tree}")"; SR_T2="$(git -C "$w" rev-parse "$SR_H2^{tree}")"
+    SR_F0="$(. "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh"; cd "$w" && pdf_diff_fingerprint "$b1" "$SR_H0")"
+    SR_F1="$(. "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh"; cd "$w" && pdf_diff_fingerprint "$b1" "$SR_H1")"
+    SR_PLAIN="$(git -C "$w" diff "$b2" "$SR_H2" | git -C "$w" patch-id --verbatim | cut -d' ' -f1)"
+    [[ "$SR_F1" =~ ^[0-9a-f]{40}$ && "$SR_PLAIN" =~ ^[0-9a-f]{40}$ && "$SR_F1" != "$SR_PLAIN" && "$SR_T1" != "$SR_T2" ]] \
+        || fail "sh_rename_setup: the fixture does not split the two hashes (fp $SR_F1, plain $SR_PLAIN)"
+    set_prs "101|branch-one|$SR_H2|CLEAN|false|master|false"; set_checks "$SR_H2" green
+    set_key 101 "$SR_PLAIN"
+    printf '%s\n' "$SR_T2" > "$SCRATCH/tree-$SR_H2"; printf '%s\n' "$b2" > "$SCRATCH/mergebase-$SR_H2"
+}
+
+if should_run "stale_hold_rename_fp_match_launch"; then
+sh_rename_setup
+SH_RTREE="$SR_T0"; SH_B="$(sh_marker "$SR_T0" 1 "$SR_F0")"; SH_C="$(sh_marker "$SR_T1" 0 "$SR_F1")"; sh_write
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_rename_fp_match_launch: want 1 launch on a marker that matches only by fp=, got $(launch_count): $OUT"
+[[ "$(git -C "$REPO" rev-parse --is-shallow-repository)" == false ]] || fail "stale_hold_rename_fp_match_launch: the fingerprint made the clone shallow"
+end_case stale_hold_rename_fp_match_launch
+fi
+
+# The sticky held SR_H1 and only master moved since, so the PR's own code is unchanged.
+if should_run "stale_hold_rename_rebase_only_no_launch"; then
+sh_rename_setup
+SH_RTREE="$SR_T1"; SH_B="$(sh_marker "$SR_T1" 1 "$SR_F1")"; SH_C="$(sh_marker "$SR_T2" 0 "$SR_F1")"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_rename_rebase_only_no_launch: launched on unchanged code: $OUT"
+out_has 'could not compute the diff fingerprint' && fail "stale_hold_rename_rebase_only_no_launch: passed only because the fingerprint failed: $OUT"
+end_case stale_hold_rename_rebase_only_no_launch
+fi
+
 if should_run "stale_hold_chain_cap"; then
 sh_setup
 mkdir -p "$STATE_DIR/rescue-chain"; echo '2 aaa1111 none 0 - 0' > "$STATE_DIR/rescue-chain/101"
@@ -4624,7 +4710,7 @@ set_result "101\tfired\theld\t-"
 run_tick; run_tick
 [[ "$(launch_count)" == 1 ]] || fail "stale_hold_held_again_settle: want 1 launch, got $(launch_count): $OUT"
 out_has 'PR 101: rescue ran (held); attempt recorded' || fail "stale_hold_held_again_settle: no record line: $OUT"
-[[ "$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)" == "$P_NEW" ]] \
+[[ "$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)" == "$K_NEW" ]] \
     || fail "stale_hold_held_again_settle: stale-hold attempt is '$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)'"
 no_file "$STATE_DIR/strikes/101" || fail "stale_hold_held_again_settle: a held rescue struck the PR"
 out_has 'skip PR 101: retry cap' || fail "stale_hold_held_again_settle: no retry-cap skip: $OUT"
@@ -4661,6 +4747,20 @@ _sh_t="$(grep -E '^STALE_HOLD_TRUST=' "$SRC_TICK" | _sh_words)"
 [[ -n "$_sh_h" ]] || fail "stale_hold_trust_set_matches_harness: no TRUSTED_ASSOCIATIONS words found in review_done.py"
 [[ "$_sh_h" == "$_sh_t" ]] || fail "stale_hold_trust_set_matches_harness: harness [$_sh_h] != tick [$_sh_t]"
 end_case stale_hold_trust_set_matches_harness
+fi
+
+# Same for the marker pattern. ERE has no \d and no (?:, so those two spellings are translated.
+if should_run "stale_hold_marker_re_matches_harness"; then
+reset; begin_case
+_sh_h="$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import re, sys
+sys.path.insert(0, sys.argv[1])
+from review_done import MARKER_RE as m
+assert m.flags & re.M
+print(m.pattern.replace(r"\d", "[0-9]").replace("(?:", "("))' "$SCRIPT_DIR/../tools/postplan-harness/harness")"
+_sh_t="$(eval "$(grep -E '^STALE_HOLD_MARKER_RE=' "$SRC_TICK")"; printf '%s' "$STALE_HOLD_MARKER_RE")"
+[[ -n "$_sh_h" ]] || fail "stale_hold_marker_re_matches_harness: could not read MARKER_RE from review_done.py"
+[[ "$_sh_h" == "$_sh_t" ]] || fail "stale_hold_marker_re_matches_harness: harness [$_sh_h] != tick [$_sh_t]"
+end_case stale_hold_marker_re_matches_harness
 fi
 
 

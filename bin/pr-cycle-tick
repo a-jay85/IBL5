@@ -96,8 +96,9 @@
 #
 # See the ADR for bin/pr-cycle-tick (ibl5/docs/decisions/) for the design rationale.
 # Stale-hold re-run (ADR-0167 addendum): a green, unarmed PR that a trusted sticky holds, whose
-# code changed since that review and whose newest trusted /pr-review marker is clean on the
-# current code, gets one post-plan re-run per patch-id (ledger: <state>/stale-hold/).
+# code changed since that review (by the diff fingerprint in bin/lib/pr-diff-fingerprint.sh) and
+# whose newest trusted /pr-review marker is clean on the current code, gets one post-plan re-run
+# per patch-id (ledger: <state>/stale-hold/).
 # PR_CYCLE_STALE_HOLD_RESCUE=0 turns it off.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -119,6 +120,8 @@ done
 source "$SCRIPT_DIR/lib/pr-cycle-watch.sh"
 # shellcheck source=bin/lib/held-prs.sh
 source "$SCRIPT_DIR/lib/held-prs.sh"
+# shellcheck source=bin/lib/pr-diff-fingerprint.sh
+source "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh"
 # shellcheck source=bin/lib/dm.sh
 source "$SCRIPT_DIR/lib/dm.sh"
 # shellcheck source=bin/lib/pr-armable.sh
@@ -680,16 +683,18 @@ worktree_out_dir() {
 
 # Stale-hold re-run (ADR-0167 addendum). STALE_HOLD_TRUST copies TRUSTED_ASSOCIATIONS and
 # STALE_HOLD_MARKER_RE copies MARKER_RE from tools/postplan-harness/harness/review_done.py.
-# Case stale_hold_trust_set_matches_harness fails when the trust sets drift apart.
+# Cases stale_hold_trust_set_matches_harness and stale_hold_marker_re_matches_harness fail when
+# a copy drifts.
 STALE_HOLD_TRUST='["OWNER","MEMBER","COLLABORATOR"]'
-STALE_HOLD_MARKER_RE='<!-- pr-review-done: v1 tree=([0-9a-f]{40}) important=([0-9]+) unanchored=([0-9]+) degraded=([0-9]+)( fp=([0-9a-f]{40}))? -->'
+STALE_HOLD_MARKER_RE='<!-- pr-review-done: v1 tree=([0-9a-f]{40}) important=([0-9]+) unanchored=([0-9]+) degraded=([01])( fp=([0-9a-f]{40}))? -->'
+STALE_HOLD_MARKER_RE="^${STALE_HOLD_MARKER_RE}\$"  # a whole line, so a quoted marker never counts
 SH_WHY=""
 # green_stale_hold PR SHA BASE: return 0 and set SH_WHY when the latest trusted sticky holds a
 # green, unarmed PR, its code changed since that review, and the newest trusted /pr-review
 # marker is clean on the current code. A failed GitHub read logs once and returns 1, so the
 # PR stays a plain green PR this tick and nothing is written. Runs in the caller's shell.
 green_stale_hold() {
-    local pr="$1" sha="$2" base="$3" raw trusted sticky held rtree base_fp cur_tree cur_pid mk
+    local pr="$1" sha="$2" base="$3" raw trusted sticky held rtree base_fp cur_tree cur_pid markers mk
     local m_tree m_imp m_un m_deg m_fp
     SH_WHY=""
     # Stale-hold read guard: a PR based on another branch is stacked or out of scope; no read.
@@ -714,23 +719,33 @@ green_stale_hold() {
         return 1
     fi
     [[ "$cur_tree" != "$rtree" ]] || return 1
-    mk="$(jq -r '.[].body // empty' <<< "$trusted" | grep -oE "$STALE_HOLD_MARKER_RE" | tail -n 1 || true)"
+    markers="$(jq -r '.[].body // empty | gsub("\r\n"; "\n")' <<< "$trusted" | grep -E "$STALE_HOLD_MARKER_RE" || true)"
+    mk="$(tail -n 1 <<< "$markers")"
     [[ "$mk" =~ $STALE_HOLD_MARKER_RE ]] || return 1
     m_tree="${BASH_REMATCH[1]}" m_imp="${BASH_REMATCH[2]}" m_un="${BASH_REMATCH[3]}" m_deg="${BASH_REMATCH[4]}" m_fp="${BASH_REMATCH[6]}"
     base_fp="$(grep -oE '<!-- sticky-fp: v1 tree=[0-9a-f]{40} fp=[0-9a-f]{40} -->' <<< "$sticky" | tail -n 1 | grep -oE 'fp=[0-9a-f]{40}' | cut -c4- || true)"
     if [[ -z "$base_fp" ]]; then
-        base_fp="$(jq -r '.[].body // empty' <<< "$trusted" | grep -oE "$STALE_HOLD_MARKER_RE" | grep -F "tree=$rtree " | tail -n 1 | grep -oE 'fp=[0-9a-f]{40}' | cut -c4- || true)"
+        base_fp="$(grep -F "tree=$rtree " <<< "$markers" | tail -n 1 | grep -oE 'fp=[0-9a-f]{40}' | cut -c4- || true)"
     fi
     [[ -n "$base_fp" ]] || return 1
+    # pcw_patch_id runs here only for its fetch. It brings in the PR head with its history, so the
+    # fingerprint never falls back to a depth-1 fetch, which would cut that history in a shallow clone.
     # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
-    cur_pid="$(pcw_patch_id "$ROOT" "$pr")"
+    pcw_patch_id "$ROOT" "$pr" > /dev/null
+    # cur_pid is the patch-id the marker's fp= carries (--binary --no-renames). The id pcw_patch_id
+    # prints hashes a plain git diff, so the two never match on a rename or binary PR.
+    # dry-run-ok: reads the merge base and fetches a commit only when it is missing; no ref, branch or worktree changes
+    cur_pid="$(cd "$ROOT" && pdf_pr_fingerprint "$REPO_SLUG" "$base" "$sha" 2>/dev/null)" || cur_pid=""
     # dry-run-ok: scratch ref fetched to classify the PR, dropped after use; no branch or worktree changes
     pcw_drop_pr_ref "$ROOT" "$pr"
-    [[ -n "$cur_pid" ]] || return 1
+    if [[ -z "$cur_pid" ]]; then
+        log "PR $pr: stale-hold check could not compute the diff fingerprint; no launch this tick, retrying next tick"
+        return 1
+    fi
     [[ "$cur_pid" != "$base_fp" ]] || return 1
     [[ "$m_tree" == "$cur_tree" || ( -n "$m_fp" && "$m_fp" == "$cur_pid" ) ]] || return 1
     [[ "$m_imp" == 0 && "$m_un" == 0 && "$m_deg" == 0 ]] || return 1
-    SH_WHY="green, unarmed, held ($held) on tree ${rtree:0:7}, new code (patch-id ${cur_pid:0:7}), clean /pr-review on the current code"
+    SH_WHY="green, unarmed, held ($held) on tree ${rtree:0:7}, new code (diff fingerprint ${cur_pid:0:7}), clean /pr-review on the current code"
 }
 
 # green_open_threads PR: print the open review thread count and return 0 when the PR has

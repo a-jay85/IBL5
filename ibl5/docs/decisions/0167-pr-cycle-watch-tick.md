@@ -202,10 +202,10 @@ A held PR used to wait for a human after its author pushed a fix and `/pr-review
 
 - It picks a green, unarmed, non-draft PR whose base is `master` and that has no `needs-a-human` label.
 - The latest trusted sticky must hold the PR with a slim-review hold, a verdict hold or an `Auto-merge held:` line.
-- The code must have changed since that review. The head tree differs from the sticky's `**Reviewed tree:**`, and the current patch-id differs from the base fingerprint. The base fingerprint is the sticky's `sticky-fp` line when it has one, else the `fp=` of a trusted `/pr-review` marker on the reviewed tree. With neither, the tick does nothing.
-- The newest trusted `/pr-review` marker must match the current tree or patch-id and read `important=0 unanchored=0 degraded=0`.
+- The code must have changed since that review. The head tree differs from the sticky's `**Reviewed tree:**`, and the current diff fingerprint differs from the base fingerprint. `pdf_pr_fingerprint` computes the current one, the same function that writes the marker's `fp=`, so a rename or binary PR compares correctly. The base fingerprint is the sticky's `sticky-fp` line when it has one, else the `fp=` of a trusted `/pr-review` marker on the reviewed tree. With neither, the tick does nothing.
+- The newest trusted `/pr-review` marker must match the current tree or diff fingerprint, fill a whole line, and read `important=0 unanchored=0 degraded=0`.
 - Only comments from an OWNER, MEMBER or COLLABORATOR count. This is the set `review_done.py` trusts.
 - The tick keeps one try per PR and patch-id in `stale-hold/` under its state directory. A re-run that holds again, fails for a recorded reason, rebases only or meets a holdrepeat decline spends that try. None of these counts as a strike or writes to `declined/`. The rescue chain cap applies.
-- A failed comments or tree read launches nothing and writes no state. The next tick tries again.
+- A failed comments, tree or fingerprint read launches nothing and writes no state. The next tick tries again.
 - The tick never arms the PR. The re-run post-plan makes its own arm decision.
 - `PR_CYCLE_STALE_HOLD_RESCUE=0` turns the kind off. `--dry-run` prints the would-run line and writes nothing.

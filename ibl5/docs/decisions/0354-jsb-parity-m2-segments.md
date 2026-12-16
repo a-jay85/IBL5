@@ -1,6 +1,6 @@
 ---
 description: ADR-0354. The JSB parity loop runs milestone 2 with its own staged start (the 07-08 season) and a second playoff recording, and counts the milestone done only when both segments replay clean on one engine HEAD.
-last_verified: 2026-12-15
+last_verified: 2026-12-16
 ---
 
 # ADR-0354: JSB parity milestone 2 segments
@@ -49,3 +49,46 @@ The code lives in another repo, so this list gives a reader of this repo the exa
 
 - ADR-0300 ([JSB parity local mode](0300-jsb-parity-local-mode.md)) for the day PRs that the new done check holds back until the playoffs exist.
 - The loop code is in the separate jsb-native repo: `loop.py`, `milestones.py` and `milestones.json` under `tools/parity_loop`.
+
+## Addendum 2026-12-16: jsb-m3-offseason-record (offseason phase recorder, Contract B)
+
+Milestone 3 needs JSB's End Season and Training Camp phases, with every random draw. A new recorder in jsb-native runs one phase on the offseason test VM and writes one folder. The other milestone 3 parts read that folder and call that entry point, so this addendum fixes both.
+
+**Output folder (Contract B).** `pre/` is the save before the phase and `post/` is the save after it. The draws are the ones between tracehost marks 1 and 2. `jsb_draws.json.gz` is always there. `jsb_callers.json.gz` is there only when the hook has caller wrappers.
+
+```text
+phase.json            {"format":"jsb-offseason-phase/1","phase":"end-season"|"camp"}
+pre/IBL5.plr          pre/IBL5.lge
+post/IBL5.plr         post/IBL5.lge
+replay.json           {"format":"jsb-replay/1","games":[[v,...]]}   not compressed, one list
+jsb_draws.json.gz     jsb_callers.json.gz
+```
+
+**Entry point.** Callers use `record_phase(cfg, phase, pre_dir, out_dir, *, attempts=2) -> int` in `offseason_record.py` under `tools/parity_loop`. The command line takes `--phase`, `--pre` and `--out`. It returns 0 when the folder is written, and 2 for a bad command line. Every other code has a failure kind:
+
+| Code | Kind | Tried again |
+|---|---|---|
+| 3 | `jsb-died` | yes |
+| 7 | `config` | no |
+| 8 | `unknown-popup` | yes |
+| 9 | `not-done` | yes, when time ran out |
+| 10 | `phase-blocked` | no |
+| 11 | `hook-not-ready` | yes |
+| 12 | `no-draws` | no |
+| 13 | `transport` | yes |
+
+A failed run writes no output folder. It writes `failure.json` with the kind, the code, the number of attempts and the pop-up dumps into `<out>.attempts/`. Each attempt keeps its logs in `attempt-<n>/` there. A bad phase name, config or pre save returns 7 before that folder is made.
+
+**Rerun rule.** Every attempt first restores the whole live folder on the VM from a full copy of the pre save, with `robocopy /MIR`. The hash of the pre save names that copy, and a `.complete` file marks it as whole only after the build ends. The mirror leaves out `jumpshot.exe`, because Defender quarantines copies of it.
+
+**Baseline.** The recorder needs a clean copy of `C:\JSB` at `C:\JSB_work\offseason\pristine` and returns 7 without it. The probe removed its own copy, so the loop routing work makes the copy once before its first run:
+
+```powershell
+robocopy C:\JSB C:\JSB_work\offseason\pristine /MIR /XF jumpshot.exe
+```
+
+**Start state.** End Season starts from the 13 save files of the season 1 checkpoint, laid over the baseline. The other league files (`.car`, `.his`, `.ret`, `.awa`) come from the test VM's own `C:\JSB`.
+
+**Milestones 1 and 2.** `STAGED_TOOLS` and the four staged files did not change. The recorder stages `offseason.py` by its own path.
+
+**Probe.** Both phases ran on the test VM on 2026-12-16 with nobody clicking. End Season gave 64,342 draws and Camp gave 25,790. The VM's `jumpshot.exe` has SHA256 `EC3F305CCAE64D1D6F301D82BC98A2A4571A6B1486E6E8E3E21427F4457C5288`, the same as the parity VM. The recordings are in `parity/offseason-probe` in jsb-native.

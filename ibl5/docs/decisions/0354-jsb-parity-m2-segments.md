@@ -35,6 +35,16 @@ Milestone 1 of the parity loop records the 08-09 regular season from the default
 - Negative: the playoff segment has no recording of its own until the loop reaches the end of the regular season, so the first playoff run is untested against a real VM.
 - Negative: milestone 3 (backlog issue 2351) adds its own start key when it lands.
 
+## Names in the jsb-native code
+
+The code lives in another repo, so this list gives a reader of this repo the exact strings to search for:
+
+- `milestones.start` and `milestones.playoffs` read the current milestone's start and playoff need.
+- `parity/starts.json` registers the starts. The live m2 `start` must name one of them.
+- A staged start holds a `start.json` file. A rerun of staging leaves its bytes unchanged.
+- A VM error while staging answers `retry` with the reason `start-stage-failed` and selects nothing.
+- The done check returns the reason `milestone-start` when the recording does not come from the milestone's start, and `playoffs-segment` when the regular season is clean but the playoff recording is missing.
+
 ## References
 
 - ADR-0300 ([JSB parity local mode](0300-jsb-parity-local-mode.md)) for the day PRs that the new done check holds back until the playoffs exist.

@@ -1,6 +1,6 @@
 ---
 description: Replace ADR-0079's self-hosted macOS runner with a launchd-scheduled Mac poll — the repo is public, so a runner label is addressable by any workflow including a fork's; the Mac pulls work from GitHub instead of GitHub pushing work onto the Mac.
-last_verified: 2026-10-15
+last_verified: 2026-12-15
 ---
 
 # ADR-0086: Runnerless Mac poll for stale-docs remediation

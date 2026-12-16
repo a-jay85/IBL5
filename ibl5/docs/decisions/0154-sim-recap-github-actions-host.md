@@ -1,6 +1,6 @@
 ---
 description: Sim recaps run on a GitHub Actions runner, triggered by a repository_dispatch from prod with an hourly schedule as fallback, over a dedicated forced-command SSH key; the Mac poller stays as a backup.
-last_verified: 2026-10-15
+last_verified: 2026-12-15
 ---
 
 # ADR-0154: Run the sim-recap pipeline on GitHub Actions

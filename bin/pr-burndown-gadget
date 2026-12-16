@@ -46,9 +46,9 @@ COLUMNS = tuple(head for head, _tip in COLUMN_HEADS)
 STATUS_CELLS = (("tests", "c-tests"), ("comments", "c-comments"), ("bot_review", "c-bot"),
                 ("easy_undo", "c-undo"))
 CARD_FIELDS = ("head", "ci", "threads", "verdict", "visual", "merge-danger",
-               "live-run", "worktree", "failing-tests", "ui-verdict", "memory")
-# An older card has no failing-tests, ui-verdict or memory line, and it still renders.
-OPTIONAL_FIELDS = ("failing-tests", "ui-verdict", "memory")
+               "live-run", "worktree", "failing-tests", "ui-verdict", "memory", "merge-wait")
+# An older card has no failing-tests, ui-verdict, memory or merge-wait line, and it still renders.
+OPTIONAL_FIELDS = ("failing-tests", "ui-verdict", "memory", "merge-wait")
 REQUIRED_FIELDS = tuple(f for f in CARD_FIELDS if f not in OPTIONAL_FIELDS)
 UNKNOWN_TEXT = "unknown (fetch failed)"
 UNKNOWN = object()  # a field whose fetch failed
@@ -61,7 +61,7 @@ VERDICT_STALE_RE = re.compile(r"\s*\(reviewed tree [^)]*\)")
 HOLD_CODE_RE = re.compile(r"^\(\d+\)\s*")
 CODE_IN_TEXT_RE = re.compile(r"(?<!\w)\(\d{1,2}\)")
 FIELD_RE = re.compile(r"^(head|ci|threads|verdict|visual|merge-danger"
-                      r"|live-run|worktree|failing-tests|ui-verdict|memory): ?(.*)$")
+                      r"|live-run|worktree|failing-tests|ui-verdict|memory|merge-wait): ?(.*)$")
 HEAD_RE = re.compile(r'^\S+ mss=(?P<mss>\S+) .*?labels=(?P<labels>.*?) title="(?P<title>.*)"'
                      r" files=(?P<files>\d+) \+(?P<added>\d+) -(?P<removed>\d+)")
 CI_RE = re.compile(r"^pass=(?P<passed>\d+) fail=(?P<failed>\d+) pending=(?P<pending>\d+)"
@@ -484,6 +484,12 @@ SIGNOFF_REASONS = ("human-signoff check failing", "ui-awaiting-signoff")
 
 SIGNOFF_CANCELLED_TEXT = "The sign-off check was cancelled. It has to run again"
 
+MASTER_RED_TEXT = "Master is red. This can merge when master is green again"
+REVIEW_WAIT_TEXT = "The second review has not finished"
+REVIEW_HOLD_TEXT = "A bot review holds the merge"
+# bin/settle-pr-status starts a pending All checks settled with one of these.
+MERGE_WAIT_PREFIXES = ("REVIEW-WAIT: ", "REVIEW-HOLD: ", "MASTER-RED: ")
+
 # Hold reasons pr-triage prints as a bare tag or a fixed phrase: who acts next, and plain words.
 PLAIN_REASONS = {
     "body-hold": (YOU, "The PR description asks to hold the merge"),
@@ -510,8 +516,8 @@ PLAIN_REASONS = {
 # None as the text keeps the reason's own words.
 REASON_PREFIXES = (
     ("manual-testing ", BOT, "The manual test section of the PR needs a fix"),
-    ("merge brake:", BOT, "Master is red. This can merge when master is green again"),
-    ("post-plan has not armed it yet: waiting for /pr-review", BOT, "The second review has not finished"),
+    ("merge brake:", BOT, MASTER_RED_TEXT),
+    ("post-plan has not armed it yet: waiting for /pr-review", BOT, REVIEW_WAIT_TEXT),
     ("post-plan has not armed it yet:", BOT, None),
     ("post-plan held: /pr-review degraded", BOT, "The second review did not finish. It has to run again"),
     ("post-plan held: thread rescue ", BOT, None),
@@ -523,6 +529,7 @@ REASON_PREFIXES = (
 )
 # A failed read, or a later review of pushed fixes. The bot has to fix or re-run these.
 BOT_HELD_RE = re.compile(r"^post-plan held: .*?(?:unreadable| review (?:degraded|found \d+ important finding))")
+LATER_REVIEW_RE = re.compile(r"^post-plan held: [^:]*? review (?:degraded|found \d+ important finding)")
 PR_REVIEW_FINDING_RE = re.compile(r"^post-plan held: \d+ important /pr-review finding")
 # These say only that auto-merge is off. Arming is what a merge pick does, so it blocks nothing.
 ARM_STATE_PREFIXES = ("post-plan armed it", "post-plan's banner reads armed")
@@ -561,7 +568,8 @@ def parse_held(text: str) -> Dict[int, Held]:
             items = [i.strip() for i in columns[3].split(";")]
             # The sticky's slim reason line names the finding, so slim:held would repeat it.
             # With no such line the card still says why.
-            slim_named = any(i.startswith(SLIM_REASON_PREFIX) for i in items)
+            # A later review of pushed fixes raises the same hold and names its own finding.
+            slim_named = any(i.startswith(SLIM_REASON_PREFIX) or LATER_REVIEW_RE.match(i) for i in items)
             for item in items:
                 if item == "slim:held":
                     if not slim_named:
@@ -612,12 +620,19 @@ def card_no_gallery(card: dict) -> bool:
     return card_is_ui_diff(card) and card_ui_verdict(card) == "vr-missing"
 
 
-def map_tests(value: object, note: str) -> Cell:
+def merge_wait(card: dict) -> str:
+    """Why All checks settled is pending when it waits on a review or on master, else ""."""
+    value = card.get("merge-wait")
+    return value if isinstance(value, str) and value.startswith(MERGE_WAIT_PREFIXES) else ""
+
+
+def map_tests(value: object, note: str, waits: bool = False) -> Cell:
     match = CI_RE.match(value) if isinstance(value, str) else None
     if match is None:
         return unknown_cell()
     # fail= also counts owner-only checks, so the icon keys on the real-failures list.
-    pending = int(match.group("pending"))
+    # A status that waits on a review or on master counts as pending, but no check runs.
+    pending = int(match.group("pending")) - (1 if waits else 0)
     real = card_real_failures({"ci": value})
     if real != "none":
         return Cell(ICON_BROKEN, note or "Tests failing")
@@ -761,7 +776,7 @@ def build_row(number: int, entry: Optional[dict], held: Optional[Held], card_tex
     ui_note = (f"{UI_READY_NOTE}. {UI_UNREAD_TEXT}"
                if ui_verdict in ("unreadable", "ui-unknown") else UI_READY_NOTE)
     cells = {
-        "tests": map_tests(values.get("ci"), notes.get("tests", "")),
+        "tests": map_tests(values.get("ci"), notes.get("tests", ""), bool(merge_wait(values))),
         "comments": map_comments(values.get("threads"), notes.get("comments", "")),
         "bot_review": map_bot_review(values.get("verdict"), live_run_active,
                                      notes.get("bot_review", ""), ui_diff, ui_note),
@@ -916,6 +931,20 @@ def place_reason(reason: str) -> tuple:
     return YOU, drop_held_prefix(reason)
 
 
+def merge_wait_text(wait: str, reasons: List[str]) -> str:
+    """Plain words for the card's merge-wait line, or "" when a hold reason already says it."""
+    if wait.startswith("MASTER-RED: "):
+        return MASTER_RED_TEXT
+    if wait.startswith("REVIEW-WAIT: "):
+        return REVIEW_WAIT_TEXT
+    if not wait:
+        return ""
+    if wait.endswith(" unreadable"):
+        return "Could not read the review result. That check has to run again"
+    named = any(r == SLIM_HELD_TEXT or (r.startswith(HELD_PREFIX) and "review" in r) for r in reasons)
+    return "" if named else REVIEW_HOLD_TEXT
+
+
 def waiting_lines(row: Row) -> tuple:
     """(waiting on you, waiting on the bot): what must change before the PR can merge,
     each thing once. A READY review and the auto-merge state are not on either list."""
@@ -932,6 +961,7 @@ def waiting_lines(row: Row) -> tuple:
     real = card_real_failures(row.values)
     failing = split_checks(real) if ci and real != "none" else []
     running = row.cells["tests"].icon == ICON_RUNNING
+    wait = merge_wait(row.values)
     conflict = row.mss == "DIRTY"
     signoff = card_is_ui_diff(row.values)
     signoff_cancelled = bool(ci) and "human-signoff (cancelled)" in ci.group("gates")
@@ -946,7 +976,8 @@ def waiting_lines(row: Row) -> tuple:
         elif checks:
             failing += split_checks(checks.group("first") or checks.group("red") or checks.group("one"))
         elif reason.startswith("pending checks:"):
-            running = True
+            names = split_checks(reason[len("pending checks:"):])
+            running = running or not wait or names != [AGGREGATE_CHECK]
         elif reason.startswith("merge conflict"):
             conflict = True
         elif reason.startswith("open review thread (unknown"):
@@ -975,7 +1006,9 @@ def waiting_lines(row: Row) -> tuple:
         names = row.values.get("failing-tests")
         if isinstance(names, str) and names not in ("", "none"):
             for entry in names.split(" ;; "):
-                if entry.strip():
+                # The aggregate is red because another check is, so it is named only when alone.
+                if entry.strip() and (AGGREGATE_CHECK in failing
+                                      or not entry.strip().startswith(AGGREGATE_CHECK + ":")):
                     add(BOT, "❌ " + entry.strip())
     elif running:
         add(BOT, "Checks still running")
@@ -992,6 +1025,10 @@ def waiting_lines(row: Row) -> tuple:
         add(BOT, NO_REVIEW_TEXT)
     elif not (isinstance(verdict, str) and READY_RE.match(verdict)):
         add(BOT, "Review: " + verdict_text(verdict))
+    wait_text = merge_wait_text(wait, other)
+    not_ready = isinstance(verdict, str) and bool(NOT_READY_RE.match(verdict))
+    if wait_text and not (not_ready and wait_text == REVIEW_HOLD_TEXT):
+        add(BOT, wait_text)
     for reason in other:
         add(*place_reason(reason))
 

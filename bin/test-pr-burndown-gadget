@@ -70,7 +70,7 @@ write_card() {
     local ci='pass=40 fail=0 pending=0 real-failures: none | owner-gates: none'
     local threads='0'
     local verdict='READY — 2026-11-27 10:00 UTC · auto-merge armed (reviewed tree a9c6f71)'
-    local visual='visual: none' door='two-way' live='none' failing='' uiv=''
+    local visual='visual: none' door='two-way' live='none' failing='' uiv='' wait=''
     shift 2
     for pair in "$@"; do printf -v "${pair%%=*}" '%s' "${pair#*=}"; done
     grep -v '^$' > "$dir/card-$n.txt" <<CARD
@@ -84,6 +84,7 @@ live-run: $live
 worktree: none
 $failing
 $uiv
+$wait
 CARD
 }
 
@@ -697,6 +698,49 @@ case_hold_tags_reach_a_list() {
     lacks 'Nothing else blocks it' "$doc" output || return 1
     for n in "${rows[@]}"; do
         IFS='|' read -r n tag want <<< "$n"
+        card="$(line_of card "$n" "$doc")" || return 1
+        has "$want" "$card" "$n card" || return 1
+    done
+}
+
+# All checks settled is pending while it waits on a review or on master. No check is running
+# then, so the card names the wait once and never says "Checks still running".
+case_settle_wait_shown_once() {
+    local dir="$TMP/fix-wait" out="$TMP/out/wait.html" log doc card n ci wait reason want
+    local one='pass=30 fail=0 pending=1 real-failures: none | owner-gates: none'
+    local two='pass=30 fail=0 pending=2 real-failures: none | owner-gates: none'
+    local red='pass=30 fail=2 pending=0 real-failures: All checks settled, Lint | owner-gates: none'
+    local agg='pass=30 fail=1 pending=0 real-failures: All checks settled | owner-gates: none'
+    local ok="Waiting on you</h4><ul><li>Just your OK to merge.</li></ul><h4>Waiting on the bot</h4><ul>"
+    local off='post-plan armed it, but auto-merge was turned off after'
+    local -a rows=(
+        "401~$one~REVIEW-WAIT: no /pr-review done marker for tree abc~post-plan has not armed it yet: waiting for /pr-review (no marker)~$ok<li>The second review has not finished</li></ul>"
+        "402~$one~REVIEW-WAIT: no /pr-review done marker for tree abc~$off~$ok<li>The second review has not finished</li></ul>"
+        "403~$one~MASTER-RED: master is red at a7395a7~merge brake: master is red (lifts when master goes green)~$ok<li>Master is red. This can merge when master is green again</li></ul>"
+        "404~$one~REVIEW-HOLD: post-plan review holds (1 important finding(s))~slim:held; post-plan held: slim review found 1 important finding(s): bad loop~$ok<li>The bot review found 1 important finding(s): bad loop</li></ul>"
+        "405~$one~REVIEW-HOLD: post-plan review holds (1 important finding(s))~$off~$ok<li>A bot review holds the merge</li></ul>"
+        "406~$one~REVIEW-HOLD: review marker unreadable~slim:held~$ok<li>Could not read the review result. That check has to run again</li><li>The post-plan review found a problem that holds the merge</li></ul>"
+        "407~$two~REVIEW-WAIT: no marker~pending checks: E2E Tests~$ok<li>Checks still running</li><li>The second review has not finished</li></ul>"
+        "408~$one~none~$off~$ok<li>Checks still running</li></ul>"
+        "409~$one~MASTER-RED: master is red at a7395a7~pending checks: All checks settled~$ok<li>Master is red. This can merge when master is green again</li></ul>"
+        "410~$one~REVIEW-HOLD: post-plan review holds (1 important finding(s))~merge conflict (DIRTY)~$ok<li>Fix the conflict with master</li><li>A bot review holds the merge</li></ul>"
+        "411~$one~none~slim:held; post-plan held: thread-rescue fix review found 1 important finding(s): bad loop~$ok<li>Checks still running</li><li>Thread-rescue fix review found 1 important finding(s): bad loop</li></ul>"
+        "412~$red~none~red checks: Lint (failure)~$ok<li>Failing checks: Lint</li><li>❌ Lint: bad quote</li></ul>"
+        "413~$agg~none~$off~$ok<li>Failing checks: All checks settled</li><li>❌ All checks settled: no job log (status check)</li></ul>"
+    )
+    mkdir -p "$dir"
+    echo 'PR#  URL  TITLE  REASONS' > "$dir/held.txt"
+    for n in "${rows[@]}"; do
+        IFS='~' read -r n ci wait reason want <<< "$n"
+        write_card "$dir" "$n" mss=BLOCKED title='Waits' ci="$ci" wait="merge-wait: $wait" \
+            failing="$(case "$n" in 412) echo 'failing-tests: All checks settled: no job log (status check) ;; Lint: bad quote' ;; 413) echo 'failing-tests: All checks settled: no job log (status check)' ;; esac)"
+        printf '#%s  https://github.com/a-jay85/IBL5/pull/%s  Waits  %s\n' "$n" "$n" "$reason" >> "$dir/held.txt"
+    done
+    write_judgment "$TMP/wait.json"
+    log="$(run_gadget "$dir" "$TMP/wait.json" "$out" 2>&1)" || { echo "render failed: $log"; return 1; }
+    doc="$(cat "$out")" || return 1
+    for n in "${rows[@]}"; do
+        IFS='~' read -r n ci wait reason want <<< "$n"
         card="$(line_of card "$n" "$doc")" || return 1
         has "$want" "$card" "$n card" || return 1
     done
@@ -1402,7 +1446,7 @@ CASES=(
     merge_danger_one_item_per_part green_card_only_the_call blockers_listed
     no_button_in_output held_reasons_plain_words held_machine_tokens_dropped
     held_pr_missing_from_judgment_shown held_missing_shot_not_described held_fetch_failed_warns stuck_reason_listed slim_hold_shown_plain
-    waiting_lists_say_each_blocker_once hold_tags_reach_a_list
+    waiting_lists_say_each_blocker_once hold_tags_reach_a_list settle_wait_shown_once
     judgment_rejects_hold_code
     replay_4642_merge_refused merge_pick_passes_signoff_only non_merge_pick_passes_on_red
     options_require_merges merges_must_be_bool

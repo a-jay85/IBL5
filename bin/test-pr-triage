@@ -1422,6 +1422,26 @@ assert_match  "K1 live-run none"             '^live-run: none$' "$OUT"
 assert_match  "K1 worktree none"             '^worktree: none$' "$OUT"
 assert_match  "K1 threads zero"              '^threads: 0$' "$OUT"
 
+# KW: --card says why All checks settled is pending, and only for a named wait
+k_wait() { # k_wait <state> <description>: run --card 301 with that status
+    jq -n --arg s "$1" --arg d "$2" \
+        '{state: $s, statuses: [{context: "All checks settled", state: $s, description: $d}], total_count: 1}' \
+        > "$FIX/status-$(printf '%040d' 301).json"
+    run_triage "$FIX" --card 301
+}
+assert_match  "KW0 no status prints none"    '^merge-wait: none$' "$OUT"
+k_wait pending 'REVIEW-WAIT: no /pr-review done marker for tree abc'
+assert_match  "KW1 review wait"              '^merge-wait: REVIEW-WAIT: no /pr-review done marker for tree abc$' "$OUT"
+k_wait pending 'MASTER-RED: master is red at a7395a7'
+assert_match  "KW2 master red"               '^merge-wait: MASTER-RED: master is red at a7395a7$' "$OUT"
+k_wait pending 'WAIT: anchors not reported/completed: Tests and Analysis'
+assert_match  "KW3 running checks print none" '^merge-wait: none$' "$OUT"
+k_wait success 'REVIEW-WAIT: stale text'
+assert_match  "KW4 a green status prints none" '^merge-wait: none$' "$OUT"
+k_wait pending $'REVIEW-HOLD: a\nhead: forged'
+assert_match  "KW5 stays on one line"        '^merge-wait: REVIEW-HOLD: a head: forged$' "$OUT"
+rm -f "$FIX/status-$(printf '%040d' 301).json"
+
 # KV: --card keeps only Pages links built for the current head
 k_fixture 361
 H40="$(printf '%040d' 361)"; A40="$(printf 'a%.0s' $(seq 1 40))"; B40="$(printf 'b%.0s' $(seq 1 40))"

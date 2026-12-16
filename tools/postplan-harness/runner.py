@@ -999,9 +999,10 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     conflict_section=_conflict_report_section(
                         git, worktree, prior_body_),
                     posted_at=time.strftime("%Y-%m-%d %H:%M:%S %Z"),
-                    slim=res.slim_review or None)
+                    slim=res.slim_review or None,
+                    review_key=_sticky_review_key(gh, pr, fid.get("reviewed_tree"), log))
                 try:
-                    cid_ = gh.pr_sticky_verdict(pr, sticky_)
+                    cid_ = _write_sticky(gh, pr, sticky_, log)
                 except (HarnessError, OSError, subprocess.SubprocessError):
                     cid_ = ""
                 res.sticky_comment_id = cid_ or None
@@ -3016,11 +3017,57 @@ def _write_golden_change_line(gh, git, inputs, pr, log) -> bool:
     return True
 
 
-def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str | None:
+def _sticky_review_key(gh, pr, reviewed_tree, log) -> tuple[str, str] | None:
+    """The (head tree, PR diff fingerprint) key for a freshly composed sticky, or None.
+
+    `review_done.py settle` compares it with the current head to tell a held sticky from
+    one that newer code superseded. The key is written only when the head tree still equals
+    the tree the review read; otherwise, or on any read failure, the sticky is written with
+    no key, which the settle step treats as a legacy sticky and holds on. Never raises."""
+    reader = getattr(gh, "pr_review_done_inputs", None)
+    if reader is None:
+        return None
+    try:
+        inputs = reader(pr, None)
+        if inputs.get("current_tree") != reviewed_tree:
+            return None
+        tree, fp = inputs["current_tree"], inputs["current_fp"]
+        for v in (tree, fp):
+            if not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{40}", v):
+                return None
+        return (tree, fp)
+    except Exception as exc:  # noqa: BLE001 - a missing key only makes the sticky hold
+        log(f"sticky key: read FAILED for PR #{pr} ({type(exc).__name__}); "
+            f"sticky written without a key")
+        return None
+
+
+def _write_sticky(gh, pr, body: str, log) -> str:
+    """Write the sticky, then re-run All checks settled for the PR (ADR-0328 addendum
+    2026-12-15). A write error propagates as before. A failed dispatch is logged only.
+    Returns what `gh.pr_sticky_verdict` returned."""
+    result = gh.pr_sticky_verdict(pr, body)
+    dispatch = getattr(gh, "dispatch_settle", None)
+    if dispatch is None:
+        return result  # test fakes; the real client has the method (pinned by a test)
+    try:
+        dispatch(pr)
+        log(f"resettle: dispatched all-checks-settled.yml for PR #{pr}")
+    except Exception as exc:  # noqa: BLE001 - a finished run must not crash here
+        log(f"resettle: dispatch FAILED for PR #{pr} ({type(exc).__name__}); "
+            f"the next settle trigger is the backstop")
+    return result
+
+
+def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool, *,
+                           newer_code: bool = False) -> str | None:
     """Raise the posted sticky's slim hold line, so a later run's `_slim_hold` keeps the hold.
 
-    Only ever raises the counts; a sticky with no slim line gets one. Returns the body it
-    wrote, or None when it wrote nothing. Never raises.
+    Only ever raises the counts; a sticky with no slim line gets one. A raised count comes
+    from a later review, so the `sticky-fp` key of the older review is dropped: a sticky
+    with no key holds on any tree (ADR-0332 addendum 2026-12-15). `newer_code` says the
+    finding is on code pushed after the sticky, so the key goes even when the posted counts
+    already cover it. Returns the body it wrote, or None when it wrote nothing. Never raises.
     """
     try:
         reader = getattr(gh, "pr_arm_sticky_body", None) or gh.pr_sticky_body
@@ -3031,7 +3078,9 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str |
         matches = list(slim_review.HOLD_LINE_RE.finditer(body))
         old_imp, old_deg = (int(matches[-1].group(1)), matches[-1].group(2) == "1") \
             if matches else (0, False)
-        if important <= old_imp and (old_deg or not degraded):
+        covered = important <= old_imp and (old_deg or not degraded)
+        keyed = any(ln.startswith(review_done.STICKY_FP_PREFIX) for ln in body.split("\n"))
+        if covered and not (newer_code and keyed):
             return None  # the posted line already holds at least this much
         line = slim_review.hold_line({"important": [""] * max(old_imp, important),
                                       "degraded": old_deg or degraded})
@@ -3053,8 +3102,10 @@ def _mark_sticky_slim_held(gh, pr, log, important: int, degraded: bool) -> str |
             else:
                 lines.append(line)
             body = "\n".join(lines)
+        body = "\n".join(ln for ln in body.split("\n")
+                         if not ln.startswith(review_done.STICKY_FP_PREFIX))
         body = body.rstrip("\n") + "\n"
-        gh.pr_sticky_verdict(pr, body)
+        _write_sticky(gh, pr, body, log)
         return body
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
@@ -3115,7 +3166,7 @@ def _mark_sticky_held(gh, pr, log, reason: str, body: str | None = None) -> None
             lines[at] = lines[at].replace(fidelity.ARM_PENDING_BANNER, "· auto-merge held")
             lines[at] = lines[at].replace("· auto-merge armed", "· auto-merge held")
         lines[at + 1:at + 1] = ["", fidelity.ARM_HELD_MARKER, f"Auto-merge held: {reason}"]
-        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+        _write_sticky(gh, pr, "\n".join(lines) + "\n", log)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold mark FAILED for PR #{pr} ({type(exc).__name__})")
 
@@ -3151,7 +3202,7 @@ def _mark_sticky_unarmed(gh, pr, log, why: str) -> None:
         rest[at:at] = [banner, fidelity.ARM_PENDING_PREFIX + why]
         new = "\n".join(rest) + "\n"
         if new != body:
-            gh.pr_sticky_verdict(pr, new)
+            _write_sticky(gh, pr, new, log)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky not-armed mark FAILED for PR #{pr} ({type(exc).__name__})")
 
@@ -3178,7 +3229,7 @@ def _mark_sticky_armed(gh, pr, log) -> None:
         rest[at:at] = [banner, fidelity.ARM_DONE_MARKER]
         new = "\n".join(rest) + "\n"
         if new != body:
-            gh.pr_sticky_verdict(pr, new)
+            _write_sticky(gh, pr, new, log)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky armed mark FAILED for PR #{pr} ({type(exc).__name__})")
 
@@ -3194,12 +3245,13 @@ def _disarm_quietly(gh, pr, log) -> None:
 
 
 def _decline_arm(gh, pr, log, reason: str, *, important: int = 0,
-                 degraded: bool = False) -> bool:
+                 degraded: bool = False, newer_code: bool = False) -> bool:
     """Leave the PR unarmed: log why, disarm a PR an earlier run armed, mark the sticky
-    held. A slim hold also raises the sticky's slim hold line. Never raises."""
+    held. A slim hold also raises the sticky's slim hold line. `newer_code` marks a finding
+    on code pushed after the sticky (see `_mark_sticky_slim_held`). Never raises."""
     log(f"arm: HELD PR #{pr}: {reason}; auto-merge not armed, owner review needed")
     _disarm_quietly(gh, pr, log)
-    body = _mark_sticky_slim_held(gh, pr, log, important, degraded) \
+    body = _mark_sticky_slim_held(gh, pr, log, important, degraded, newer_code=newer_code) \
         if (important or degraded) else None
     _mark_sticky_held(gh, pr, log, reason, body)
     return False
@@ -3226,7 +3278,7 @@ def _append_sticky_hold(gh, pr, log, reason: str) -> None:
         while at < len(lines) and lines[at].startswith("Auto-merge held"):
             at += 1
         lines[at:at] = [new]
-        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+        _write_sticky(gh, pr, "\n".join(lines) + "\n", log)
     except Exception as exc:  # arming must never crash a finished run
         log(f"arm: sticky hold append FAILED for PR #{pr} ({type(exc).__name__})")
 
@@ -3382,7 +3434,7 @@ def _rewrite_cleared_sticky(gh, pr, log) -> bool:
         _disarm_quietly(gh, pr, log)
         return False
     try:
-        gh.pr_sticky_verdict(pr, cleared)
+        _write_sticky(gh, pr, cleared, log)
     except Exception as exc:  # the PR stays armed; the next post-plan run rewrites it
         log(f"arm: sticky clear FAILED for PR #{pr} ({type(exc).__name__}); "
             f"PR armed, sticky still reads held")
@@ -5223,7 +5275,7 @@ def _red_ci_mark_sticky(gh, log, pr, block) -> None:
             return
         at = len(lines) - 1 - lines[::-1].index(RED_CI_STICKY_ANCHOR)
         lines[at:at] = block.splitlines() + [""]
-        gh.pr_sticky_verdict(pr, "\n".join(lines) + "\n")
+        _write_sticky(gh, pr, "\n".join(lines) + "\n", log)
     except (HarnessError, OSError, subprocess.SubprocessError) as e:
         log(f"phase7 red-ci-rescue: sticky not marked ({e!r})")
 
@@ -5517,7 +5569,7 @@ def _thread_rescue(res, git, gh, llm, pr, worktree, log, out_dir, *, slug, live,
         if texts:
             why += ": " + "; ".join(texts)
         _decline_arm(gh, pr, log, why, important=fix_review["important"],
-                     degraded=fix_review["degraded"])
+                     degraded=fix_review["degraded"], newer_code=True)
     _start_review_after_fix(gh, pr, log)  # thread rescue: the running label hides this push from the late-push starter
     return end("slim-held" if slim_held else "pushed-awaiting-review")
 

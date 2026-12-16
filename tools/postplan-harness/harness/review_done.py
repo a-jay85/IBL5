@@ -33,6 +33,16 @@ MARKER_RE = re.compile(r"^<!-- pr-review-done: v1 tree=([0-9a-f]{40}) important=
 REVIEW_WAIT_PREFIX = "REVIEW-WAIT: "
 REVIEW_HOLD_PREFIX = "REVIEW-HOLD: "
 
+# The post-plan sticky (harness/fidelity.py STICKY_MARKER) and its slim review hold line
+# (harness/slim_review.py HOLD_LINE_RE, ADR-0328). Copied, not imported: this file runs
+# under `python3 -I` from master in CI. tests/test_review_done.py pins both copies.
+STICKY_MARKER = "<!-- pr-ready-verdict -->"
+SLIM_LINE_RE = re.compile(r"^<!-- slim-review: v1 important=(\d+) degraded=([01]) -->$", re.M)
+# The review key the harness writes beside the slim line: the head tree the sticky's
+# review read and that head's pdf_pr_fingerprint (bin/lib/pr-diff-fingerprint.sh).
+STICKY_FP_RE = re.compile(r"^<!-- sticky-fp: v1 tree=([0-9a-f]{40}) fp=([0-9a-f]{40}) -->$")
+STICKY_FP_PREFIX = "<!-- sticky-fp:"
+
 # The checkout this file belongs to; bin/lib/pr-diff-fingerprint.sh lives under it.
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                          "..", "..", ".."))
@@ -88,6 +98,71 @@ def trusted_markers(comments: list[dict]) -> list[dict]:
                     "unanchored": int(unanchored), "degraded": degraded == "1",
                     "fp": fp or None})
     return out
+
+
+def sticky_fp_line(tree: str, fp: str) -> str:
+    """The sticky's review key line. Raises ValueError unless both values are 40 hex.
+    This module owns the format; harness/fidelity.py writes it through this function."""
+    for v in (tree, fp):
+        if not isinstance(v, str) or not _TREE_RE.fullmatch(v):
+            raise ValueError(f"tree and fp must be 40 lowercase hex: {v!r}")
+    return f"<!-- sticky-fp: v1 tree={tree} fp={fp} -->"
+
+
+def trusted_sticky(comments: list[dict]) -> str | None:
+    """The body of the newest trusted post-plan sticky, or None.
+
+    A sticky has STICKY_MARKER as its last line. An untrusted sticky is skipped, so a
+    later untrusted one never replaces a trusted one."""
+    comments = comments or []
+    for c in reversed(comments):
+        if not isinstance(c, dict):
+            continue
+        if c.get("author_association") not in TRUSTED_ASSOCIATIONS:
+            continue
+        body = (c.get("body") or "").replace("\r\n", "\n").rstrip()
+        if body.split("\n")[-1].rstrip() == STICKY_MARKER:
+            return body
+    return None
+
+
+# The bash glob `"<!-- slim-review: v1 important="*" degraded="*" -->"` of hp_slim_held.
+_SLIM_GLOB_RE = re.compile(r"<!-- slim-review: v1 important=.* degraded=.* -->")
+_SLIM_COUNTS_RE = re.compile(r"important=([0-9]+) degraded=([01])")
+
+
+def _last_slim_line(body: str) -> str | None:
+    last = None
+    for line in body.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
+        if _SLIM_GLOB_RE.fullmatch(line):
+            last = line
+    return last
+
+
+def slim_held(body: str) -> bool:
+    """A port of `hp_slim_held` in bin/lib/held-prs.sh: True when the last slim-shaped
+    line reports an important finding or a degraded review. An unparsable line is False
+    here; `slim_counts` tells the gate to hold on it. test_slim_held_parity_with_bash
+    pins this to the bash function."""
+    last = _last_slim_line(body)
+    m = _SLIM_COUNTS_RE.search(last) if last is not None else None
+    if m is None:
+        return False
+    return int(m.group(1)) > 0 or m.group(2) == "1"
+
+
+def slim_counts(body: str) -> tuple[int, bool] | None | str:
+    """(important, degraded) from the last slim-shaped line. None with no slim-shaped
+    line. "unreadable" when that line fails SLIM_LINE_RE (the gate holds on it)."""
+    last = _last_slim_line(body)
+    if last is None:
+        return None
+    m = SLIM_LINE_RE.fullmatch(last)
+    if m is None:
+        return "unreadable"
+    return int(m.group(1)), m.group(2) == "1"
 
 
 def diff_fingerprint(repo: str, base_ref: str, head_sha: str, *, root: str) -> str | None:
@@ -148,12 +223,53 @@ def marker_verdict(current_tree: str | None, markers: list[dict],
     return {"state": "pass", "why": f"/pr-review done on tree {current_tree[:12]}"}
 
 
+_STICKY_UNREADABLE = "post-plan sticky unreadable"
+
+
+def sticky_verdict(comments: list[dict], current_tree: str | None,
+                   current_fp: str | None) -> dict | None:
+    """A hold from the newest trusted post-plan sticky, or None.
+
+    Only the slim hold line holds (ADR-0328); the banner word does not. A sticky with
+    no `sticky-fp` key line (written before the key existed) holds on any tree. A keyed
+    sticky holds while its tree or fp matches the current head, or the current fp is
+    unknown. When both differ, newer code superseded that review, and the marker check
+    that ran first already passed on the current tree or fp."""
+    body = trusted_sticky(comments)
+    if body is None:
+        return None
+    counts = slim_counts(body)
+    if counts is None:
+        return None
+    unreadable = {"state": "hold", "why": _STICKY_UNREADABLE}
+    if counts == "unreadable":
+        return unreadable
+    imp, deg = counts
+    if imp == 0 and not deg:
+        return None
+    fp_lines = [ln[:-1] if ln.endswith("\r") else ln for ln in body.split("\n")
+                if ln.startswith(STICKY_FP_PREFIX)]
+    why = (f"post-plan review holds ({imp} important finding(s))" if imp > 0
+           else "post-plan review holds (slim review degraded)")
+    hold = {"state": "hold", "why": why}
+    if not fp_lines:
+        return hold
+    key = STICKY_FP_RE.fullmatch(fp_lines[-1])
+    if key is None:
+        return unreadable
+    if not isinstance(current_fp, str) or not _TREE_RE.fullmatch(current_fp):
+        current_fp = None
+    if key.group(1) == current_tree or current_fp is None or key.group(2) == current_fp:
+        return hold
+    return None
+
+
 def settle_status(verdict: dict) -> dict:
     """The `All checks settled` status for a green head: success, or pending with a reason."""
-    if verdict["state"] == "pass":
-        return {"state": "success", "description": ""}
-    prefix = REVIEW_WAIT_PREFIX if verdict["state"] == "wait" else REVIEW_HOLD_PREFIX
-    return {"state": "pending", "description": (prefix + verdict["why"])[:140]}
+    if verdict["state"] != "pass":
+        prefix = REVIEW_WAIT_PREFIX if verdict["state"] == "wait" else REVIEW_HOLD_PREFIX
+        return {"state": "pending", "description": (prefix + verdict["why"])[:140]}
+    return {"state": "success", "description": ""}
 
 
 def gate_state(gh, pr: int, log) -> dict:
@@ -179,6 +295,9 @@ def _settle_main(argv: list[str]) -> int:
         data = json.load(sys.stdin)
         verdict = marker_verdict(data["current_tree"], trusted_markers(data["comments"]),
                                  data["current_fp"])
+        if verdict["state"] == "pass":
+            verdict = sticky_verdict(data["comments"], data["current_tree"],
+                                     data["current_fp"]) or verdict
         line = json.dumps(settle_status(verdict))
     except Exception as exc:  # noqa: BLE001 - the caller posts pending on rc 2
         print(f"review_done settle: bad input ({type(exc).__name__})", file=sys.stderr)

@@ -512,6 +512,7 @@ DESC="${line:0:140}"
 # Review gate (ADR-0332 addendum 2026-12-10). Green checks also need a trusted
 # pr-review-done marker for this head's tree or PR diff fingerprint. A failed read
 # posts pending. Nothing here can turn a non-success into success.
+# A trusted post-plan sticky whose slim line holds also posts pending (ADR-0328 addendum 2026-12-15).
 review_hold() { STATE=pending; DESC="REVIEW-HOLD: $1"; }
 review_gate() {
     local pr_json commit_json tree raw comments fp verdict st

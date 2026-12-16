@@ -15,6 +15,7 @@ import subprocess
 
 from .state import HarnessError
 from . import body_edits, llm_calls
+from . import review_done
 from . import slim_review
 from . import schemas
 from . import hold_text
@@ -1245,8 +1246,13 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
                    diff_id: str = "", plan_hash: str = "", own_id: str = "",
                    posted_at: str = "", reused_from: dict | None = None,
                    fix_round_line: str = "", conflict_section: str = "",
-                   slim: dict | None = None) -> str:
+                   slim: dict | None = None,
+                   review_key: tuple[str, str] | None = None) -> str:
     """The full sticky comment body, marker last.
+
+    `review_key` is the (head tree, PR diff fingerprint) the review read. It adds one
+    `sticky-fp` line (harness.review_done.sticky_fp_line) after the audit trail, which
+    `review_done.py settle` reads to tell a held sticky from one newer code superseded.
 
     `slim` is the slim reviewer's record (harness.slim_review.parse). When given, it sets
     the banner verdict and hold word, adds the findings block above the merge digest, drops
@@ -1406,6 +1412,8 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
                        f"{len(item.get('blocking') or [])} blocking, "
                        f"{len(item.get('notes') or [])} notes")
     out.extend(["", "</details>"])
+    if review_key:
+        out.append(review_done.sticky_fp_line(*review_key))
 
     out.append("")
     out.append(terminal)

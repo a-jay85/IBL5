@@ -684,3 +684,26 @@ def test_slim_reviewer_def_holds_no_test_proof():
         text = fh.read()
     assert "A `**Proof:** no automated test:` line names no test" in text
     assert "always report that line as `important`" in text
+
+
+def test_compose_sticky_writes_review_key():
+    from harness import fidelity, review_done, slim_review
+    T, F = "1" * 40, "c" * 40
+    fid = {"verdict": "READY", "reviewed_tree": T}
+    slim = {"important": ["a finding"], "degraded": False}
+    args = ("rebase ok", "CI ok", fid, None, [], "", "NOT READY")
+
+    def compose(**kw):
+        return fidelity.compose_sticky(*args, slim=slim, **kw)
+
+    keyed = compose(review_key=(T, F))
+    lines = keyed.splitlines()
+    key = review_done.sticky_fp_line(T, F)
+    assert lines.count(key) == 1
+    assert review_done.STICKY_FP_RE.fullmatch(key)
+    assert slim_review.hold_line(slim) in lines
+    non_blank = [ln for ln in lines if ln.strip()]
+    assert non_blank[-1] == fidelity.STICKY_MARKER and non_blank[-2] == "NOT READY"
+    plain = compose()
+    assert review_done.STICKY_FP_PREFIX not in plain
+    assert keyed.replace(key + "\n", "") == plain

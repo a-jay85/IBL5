@@ -1,6 +1,6 @@
 ---
 description: CI alone decides merges. Post-plan arms every PR it opens, review and one fix round stay advisory, and the owner's approval scripts, approval carry, plan-hold label and armed-push recheck are deleted. The depends-on and golden-change guards move into the Meta checks job.
-last_verified: 2026-12-08
+last_verified: 2026-12-15
 ---
 
 # ADR-0323: CI decides merges
@@ -82,3 +82,7 @@ The 2026-12-06 addendum above made post-plan arm only on a READY or READY WITH N
 ## Addendum 2026-12-08: arm waits for /pr-review
 
 [ADR-0332](0332-arm-waits-for-pr-review.md) adds one more wait before the arm. Post-plan leaves the PR unarmed until /pr-review writes a trusted `pr-review-done` marker for the PR's current tree, and the /pr-review runner arms it after that. A marker with an unanchored important finding or a degraded review holds the PR. Once a PR is armed, required CI checks and the `human-approved` label on a UI diff still decide the merge.
+
+## Addendum 2026-12-15: CI carries the post-plan hold
+
+CI's `All checks settled` status now carries the post-plan review's hold. The sticky stops being advisory for its slim hold line, and CI still decides every merge. The other sticky hold conditions stay advisory. See [ADR-0332](0332-arm-waits-for-pr-review.md) addendum 2026-12-15.

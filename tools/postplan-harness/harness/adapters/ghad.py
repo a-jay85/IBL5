@@ -157,7 +157,7 @@ class RecordingGh:
                  "pr_disable_auto_merge",
                  "pr_checks_json", "run_log_failed", "run_rerun_failed",
                  "pr_resolve_thread", "pr_reply_thread", "label_remove", "pr_body_fit",
-                 "review_done_marker")
+                 "review_done_marker", "dispatch_settle")
 
     def __init__(self, out_dir: str, fixture: dict | None = None):
         self.out_dir = out_dir
@@ -740,6 +740,16 @@ class LiveGh(RecordingGh):
                 cid = ""
         self.record("pr_sticky_verdict", pr=pr, comment_id=cid, body=body)
         return cid
+
+    def dispatch_settle(self, pr: int) -> None:
+        """Re-run `All checks settled` for `pr` (ADR-0328 addendum 2026-12-15).
+
+        A sticky edit starts no workflow, so the settle verdict would otherwise wait for
+        the next push. Same command as bin/pr-review-now. Raises on a failed dispatch;
+        runner._write_sticky logs it and goes on."""
+        self._gh("workflow", "run", "all-checks-settled.yml", "--repo", self._repo(),
+                 "-f", f"pr_number={pr}")
+        self.record("dispatch_settle", pr=pr)
 
     def pr_auto_merge_armed(self, pr: int) -> bool:
         """False only when gh reports autoMergeRequest as null. Any error reads as armed."""

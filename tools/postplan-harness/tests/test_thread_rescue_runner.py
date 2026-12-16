@@ -183,6 +183,22 @@ def test_thread_rescue_slim_hold_declines_arm(tmp_path, stubs, monkeypatch):
     assert "pr_merge_auto" not in gh.names()
 
 
+def test_thread_rescue_finding_drops_the_old_review_key(tmp_path, stubs):
+    """A PR armed by hand over a held sticky: the fix review finds as many problems as the
+    sticky already shows, and its hold must outlive the key of the older review."""
+    stubs.review = {"files": ["ibl5/classes/X.php"], "important": 1, "degraded": False,
+                    "skipped": None, "findings": ["breaks the guard"]}
+    slim = "<!-- slim-review: v1 important=1 degraded=0 -->"
+    key = review_done.sticky_fp_line("1" * 40, "c" * 40)
+    gh = Gh(str(tmp_path),
+            sticky=f"notes\n{slim}\n{key}\n\nREADY\n{runner.fidelity.STICKY_MARKER}\n")
+    r = _rescue(tmp_path, gh)
+    assert r.res.thread_rescue["outcome"] == "slim-held"
+    body = gh.pr_arm_sticky_body(PR)
+    assert slim in body.splitlines()
+    assert review_done.STICKY_FP_PREFIX not in body
+
+
 def test_thread_rescue_decline_held_for_owner(tmp_path, stubs):
     gh = Gh(str(tmp_path))
     r = _rescue(tmp_path, gh, answer=DECLINE)

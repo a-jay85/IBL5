@@ -1,0 +1,35 @@
+**NOT READY** — 2026-12-15 12:24:58 PST · auto-merge held
+
+CI: local verification skipped; GitHub checks are watched after this comment
+
+**Important findings (1):**
+- `bin/pr-cycle-tick:988` `add_stuck_row` shares the single-value `dm-stuck/<pr>` ledger with the stuck-set loop (line 924). An ARMABLE PR with a failed newest post-plan run and auto-merge off (or a failing arm) flips between two reasons, so the tick sends a stuck DM every tick instead of once per head.
+
+<details><summary>Nits (3)</summary>
+
+- `bin/pr-cycle-tick:1016` A disable made by automation (`pr_disable_auto_merge` in the post-plan harness, `bin/postplan-fix`) counts as a deliberate disarm. A PR that automation disarmed and that later becomes ready gets a DM, not an arm.
+- `bin/pr-cycle-tick:1032` When the arm call exits non-zero for another reason, such as a failed merge-line pass, a PR that was only no longer ARMABLE is reported as "arming failed".
+- `bin/test-pr-cycle-tick:4201` No case covers a PR that has both a failed post-plan run and a disable event, or the guard that skips a PR with a rescue pending.
+
+</details>
+
+
+### Merge digest
+**What changed:** `bin/pr-cycle-tick` now arms auto-merge on green, ARMABLE PRs when it launches no rescue run. It leaves a PR unarmed when someone turned auto-merge off, and lists it in the stuck DM. `bin/pr-triage` gains `--arm --only LIST` to arm only the listed PRs.
+**Why:** The owner asked for a fix to [backlog#2473](<https://github.com/a-jay85/IBL5-backlog/issues/2473>), and for pr-cycle to revisit PRs that were once held but are now ready.
+**Watch:** Watch for repeated stuck DMs about one PR. The stuck check and the arm-ready pass share one DM ledger and can overwrite each other's reason.
+**Machine-authored fixes:** none from the local-gate fixer or the Phase 5.0 conformance fixer
+
+---
+
+<details><summary>Audit trail</summary>
+
+**Reviewed tree:** eac76c1a045736c8c03ffad54f90bb21d4f20c6b
+**Reviewed diff:** 972c20a7fd31af25649ba12a6bc65f9c1d52c0c8
+**Own change:** 195931a937a3a1f0248d688b6429b96aa8a2a41a
+<!-- slim-review: v1 important=1 degraded=0 -->
+
+</details>
+
+NOT READY
+<!-- pr-ready-verdict -->

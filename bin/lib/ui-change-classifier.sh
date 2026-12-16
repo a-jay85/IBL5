@@ -39,9 +39,12 @@ UI_PATH_RE+='|-snapshots/'
 #
 # One carve-out: ui_composer_exempt lets a Dependabot composer patch or minor
 # bump skip the path hold. For a library, composer install runs no package
-# code, so the gallery stays trustworthy. composer-* packages (plugins and
-# installers), root composer.json scripts, and any other path still hold, and
-# that PR still waits for and is judged by its VR gallery.
+# code, so the gallery stays trustworthy. The PR may also edit PHP tests under
+# ibl5/tests/ (outside ibl5/tests/e2e/ and UI_PATH_RE), and its lock may add a
+# stable GitHub-hosted library to packages-dev when a bumped package requires
+# it. composer-* packages (plugins and installers), root composer.json scripts,
+# and any other path still hold, and that PR still waits for and is judged by
+# its VR gallery.
 UI_PATH_RE+='|^\.github/workflows/e2e-tests\.yml$|^\.github/actions/setup-docker-e2e/|^bin/vr-build-gallery$'
 UI_PATH_RE+='|^bin/vr-review-comment$|^bin/vr-changed-coverage$|^bin/playwright-image-tag$'
 UI_PATH_RE+='|^ibl5/bin/run-migrations-ci$'
@@ -60,6 +63,9 @@ UI_GALLERY_JQ='[(.changedCells // [])[] | select(.strict != true)] + (.newCells 
 # $jc is 1 when composer.json is in the diff. true only when every changed
 # locked package is a strict patch or minor upgrade (0.x keeps its minor too).
 # A two-part tag such as 0.2 reads as 0.2.0; PR #3848 bumped one from 0.2.
+# packages-dev may also gain a package (PR #4689): it must be a library with a
+# stable version, a github.com source and an api.github.com dist, named in the
+# require map of a changed package. Any removal still returns false.
 _UI_COMPOSER_LOCK_JQ='
 def ver: if type == "string" and test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$")
   then ltrimstr("v") | split(".") | map(tonumber)
@@ -83,7 +89,19 @@ def sectok($bs; $hs): ($bs | type) == "array" and ($hs | type) == "array"
   and (names($bs) | sort) == (names($bs) | unique)
   and (names($bs) | sort) == (names($hs) | sort);
 def changed($bs; $hs): ($bs | map({key: .name, value: .}) | from_entries) as $m
-  | [$hs[] | select(. != $m[.name]) | {b: $m[.name], h: .}];
+  | [$hs[] | select($m[.name] != null and . != $m[.name]) | {b: $m[.name], h: .}];
+def devsectok($bs; $hs): ($bs | type) == "array" and ($hs | type) == "array"
+  and (names($bs) + names($hs) | all(type == "string"))
+  and (names($bs) | sort) == (names($bs) | unique)
+  and (names($hs) | sort) == (names($hs) | unique)
+  and ((names($bs) - names($hs)) | length) == 0;
+def added($bs; $hs): names($bs) as $n | [$hs[] | select(.name as $x | any($n[]; . == $x) | not)];
+def stable: type == "string" and test("^v?[0-9]+\\.[0-9]+(\\.[0-9]+)?$");
+def addok($a; $req): ($a | type) == "object"
+  and ($a.type == null or $a.type == "library")
+  and ($a.version | stable)
+  and ($a.source.url | host) == "github.com" and ($a.dist.url | host) == "api.github.com"
+  and any($req[]; . == $a.name);
 if ($b | length) != 1 or ($h | length) != 1 then false else
   $b[0] as $b0 | $h[0] as $h0
   | if ($b0 | type) != "object" or ($h0 | type) != "object" then false else
@@ -91,11 +109,13 @@ if ($b | length) != 1 or ($h | length) != 1 then false else
         == ($h0 | del(.packages, ."packages-dev", ."content-hash"))
       and ($jc == 1 or $b0["content-hash"] == $h0["content-hash"])
       and sectok($b0.packages; $h0.packages)
-      and sectok($b0["packages-dev"]; $h0["packages-dev"])
+      and devsectok($b0["packages-dev"]; $h0["packages-dev"])
       and ((names($h0.packages) + names($h0["packages-dev"])) | sort == unique)
       and ((changed($b0.packages; $h0.packages)
             + changed($b0["packages-dev"]; $h0["packages-dev"])) as $ch
-           | ($ch | length) >= 1 and ($ch | all(entryok(.b; .h))))
+           | [$ch[] | .h.require | if type == "object" then keys[] else empty end] as $req
+           | ($ch | length) >= 1 and ($ch | all(entryok(.b; .h)))
+           and (added($b0["packages-dev"]; $h0["packages-dev"]) | all(addok(.; $req))))
     end
   end'
 # _UI_COMPOSER_JSON_JQ: $b and $h are the slurped base and head composer.json.
@@ -371,11 +391,12 @@ _ui_view_hits_rendered() {
 }
 
 # ui_composer_exempt <paths_file> <pr_author>: rc 0 when a Dependabot PR changes
-# only ibl5/composer.lock (and maybe ibl5/composer.json) and every changed
-# locked package is a patch or minor upgrade. A grouped PR is judged per
-# member, so one major member holds the group. Env: UI_BASE_DIR (the trusted
-# base checkout) and UI_HEAD_DIR (the PR head, read as data only). Every
-# missing input, parse error, or unexpected shape returns 1, so the PR holds.
+# only ibl5/composer.lock (and maybe ibl5/composer.json and non-UI PHP tests
+# under ibl5/tests/) and every changed locked package is a patch or minor
+# upgrade. A grouped PR is judged per member, so one major member holds the
+# group. Env: UI_BASE_DIR (the trusted base checkout) and UI_HEAD_DIR (the PR
+# head, read as data only). Every missing input, parse error, or unexpected
+# shape returns 1, so the PR holds.
 ui_composer_exempt() {
     local paths="$1" author="$2" base="${UI_BASE_DIR:-}" head="${UI_HEAD_DIR:-}" all p jc=0
     [ "$author" = 'dependabot[bot]' ] || return 1 # composer author gate
@@ -386,6 +407,11 @@ ui_composer_exempt() {
         case "$p" in
             ibl5/composer.lock) ;;
             ibl5/composer.json) jc=1 ;;
+            ibl5/tests/e2e/*) return 1 ;; # e2e tree feeds the VR gallery
+            ibl5/tests/*.php) # a PHP test edit never renders a page
+                case "/$p/" in */../*|*/./*|*//*) return 1 ;; esac
+                if grep -qE "$UI_PATH_RE" <<< "$p"; then return 1; fi
+                ;;
             *) return 1 ;; # any other path holds
         esac
     done <<< "$all"

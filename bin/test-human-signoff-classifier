@@ -612,6 +612,12 @@ cx_mk4689 CD17 real; cx_va CD17 'del(.type)'
 cx_run CD17 "$CXB" "$CXL"; expect ui_composer_added_dev_typeless_passes 0 "$?"
 cx_mk4689 CD18 real; cx_run CD18 someone "$CXL" "${CXT[@]}"
 expect ui_composer_pr4689_human_author_holds 1 "$?"
+cx_mk4689 CD19 real; cx_va CD19 '.source.url = "https://evil.example/x.git"'
+cx_run CD19 "$CXB" "$CXL"; expect ui_composer_added_dev_other_source_host_holds 1 "$?"
+cx_mk4689 CD20 real; cx_run CD20 "$CXB" "$CXL" ibl5/tests/./Foo.php
+expect ui_composer_tests_dot_segment_holds 1 "$?"
+cx_mk4689 CD21 real; cx_run CD21 "$CXB" "$CXL" ibl5/tests//Foo.php
+expect ui_composer_tests_empty_segment_holds 1 "$?"
 
 if [ "${HS_ONLY:-}" = composer ]; then h_done; fi
 

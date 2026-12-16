@@ -303,4 +303,21 @@ final class OffseasonChecklistViewTest extends TestCase
         $this->assertStringContainsString('<div class="ibl-alert ibl-alert--error">', $output);
         $this->assertStringContainsString('<strong>Champion awarded</strong>', $output);
     }
+
+    public function testShowsNeverWhenStepHasNoLog(): void
+    {
+        $rows = [];
+        $actionCount = 0;
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $rows[] = ['step' => $step, 'status' => false, 'lastRun' => null];
+            if ($step->kind === 'action') {
+                $actionCount++;
+            }
+        }
+
+        $output = $this->view->render($rows, null, true);
+
+        $this->assertGreaterThan(0, $actionCount);
+        $this->assertSame($actionCount, substr_count($output, 'Last run: never</span>'));
+    }
 }

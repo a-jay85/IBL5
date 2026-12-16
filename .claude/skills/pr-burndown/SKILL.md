@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-14
+last_verified: 2026-12-15
 ---
 
 # /pr-burndown
@@ -37,8 +37,9 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   that don't line up. Fix it before the owner sees the page.
   Step 4 runs them.
 - Ask the owner for everything else: a UI sign-off, a manual-test box, a design fork (the
-  fix could go two ways), a one-way door (the `Merge danger:` line says so, and nothing holds
-  it automatically), and a hold or a close. Never guess one of these.
+  fix could go two ways), a one-way door on an unarmed PR whose `human-signoff` passes (the
+  `Merge danger:` line says so, and nothing holds it automatically), and a hold or a close.
+  Never guess one of these.
 - An answer the owner already gave stays given. Before you make a card, read the PR's comments
   and this run's chat for an earlier pick. Carry that pick out. Don't send an unchanged card
   again in a follow-up. Say in one line that it still waits.
@@ -459,18 +460,27 @@ live-run check first:
 A finding the latest commits already fixed needs no job. Fire post-plan for it by hand.
 
 A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
-door as advisory notes, so neither stops the arm. The waiter reads the plan and the Merge
-danger line, but no PR comment.
+door as advisory notes, so neither stops the arm. The waiter reads the plan, the Merge
+danger line, auto-merge and `human-signoff`, but no PR comment.
 
 - When a PR comment or the PR body asks to hold the merge, don't fire. Name the PR in the
   reply as held by the owner. Step 6 records an owner's hold as a PR comment, so read the
   comments first.
 - When the PR has `auto_merge: false` or a one-way door, or its `Merge danger:` line says
-  `Self-governing: yes`, launch the job without a waiter, and don't fire post-plan until
-  the owner says yes in chat. A READY verdict arms the PR, and a late /pr-review can arm it
-  too. Don't make the PR a draft to hold it: /pr-review skips a draft, and its tail then
-  writes a clean done marker, so the review never runs. The reply may name this PR without a
-  card: say the fix landed, that a re-review may merge it, and ask whether to fire.
+  `Self-governing: yes`, read two live states on the head you see now:
+  `gh pr view N --json autoMergeRequest --jq '.autoMergeRequest != null'` and
+  `gh api 'repos/a-jay85/IBL5/commits/<head SHA>/status' --jq '[.statuses[] | select(.context == "human-signoff") | .state][0] // "missing"'`.
+  When the first prints `true`, or the second prints anything but `success`, launch the job
+  with its waiter and don't ask. The job's push makes a new head, so
+  the waiter makes the call after the push: it fires post-plan when the PR has auto-merge on
+  or `human-signoff` ends `failure` on the new head, and it skips and DMs the owner otherwise.
+  A failed read counts the same way, because the waiter fails closed. The reply says the
+  waiter decides and promises no fire.
+- When neither live state holds, launch the job without a waiter, and don't fire post-plan
+  until the owner says yes in chat. A late /pr-review can arm the PR too. Don't make the PR a
+  draft to hold it: /pr-review skips a draft, and its tail then writes a clean done marker,
+  so the review never runs. The reply may name this PR without a card: say the fix landed,
+  that a re-review may merge it, and ask whether to fire.
 
 ### Rebase only what the merge line can't fix
 
@@ -661,9 +671,11 @@ log path. When the job ends with a result that starts `pass:`, the waiter runs
 result, or none, it DMs the owner and fires nothing. It does the same when the head did not
 move, or when the owner decides the merge: the plan says `auto_merge: false`, or the PR's Merge danger line says
 `Door: one-way` or `Self-governing: yes`. A plan or PR body it cannot read counts as a
-skip. It fires nothing and sends no DM when a post-plan run is already live, because
-that run DMs at its end. The waiter never arms or labels a PR. Its re-fire replaces a re-fire by hand after
-a fix job. Exit 7 means a job or waiter for the PR is still live. Exit 8 means one
+skip. Two live states override each of those skips and fire: the PR has auto-merge on, or
+`human-signoff` ends `failure` on the new head after the waiter waits up to 30 minutes for
+it to settle. A failed read counts as neither. It fires nothing and sends no DM when a
+post-plan run is already live, because that run DMs at its end. The waiter never arms or
+labels a PR. Its re-fire replaces a re-fire by hand after a fix job. Exit 7 means a job or waiter for the PR is still live. Exit 8 means one
 started or ended in the last five minutes. Retry neither at once.
 
 Then:
@@ -718,12 +730,13 @@ excerpts, this skill. Inside the one-hour cache window a wake is cheap. After it
 pays full price for everything. So hand each job's follow-up to the cheapest carrier that
 can do it, and stop any watcher this session started (`TaskStop`).
 
-- A NOT READY PR, or a READY one this run pushed to: its waiter re-fires post-plan when the job passes (Step 4). A job launched without a waiter needs you to fire post-plan once its `.result` lands.
+- A NOT READY PR, or a READY one this run pushed to: its waiter re-fires post-plan when the job passes (Step 4). A job launched without a waiter needs you to fire post-plan once its `.result` lands and the owner says yes (Step 4).
 - **No follow-up.** The default once the `.result` has landed. The fix job arms the PR
   itself unless the slim review seat holds the PR, and the required checks decide the merge. A job with no `.result` yet needs nothing from
   this session when its waiter runs and `~/claude-plans/<branch>.md` exists: the waiter re-fires
-  post-plan when the job passes. With no plan file the waiter only DMs the owner, so this
-  session owns that re-fire (Step 4).
+  post-plan when the job passes. With no plan file the waiter DMs the owner and fires nothing,
+  unless the PR has auto-merge on or `human-signoff` ends `failure`. After that DM, this
+  session owns the re-fire (Step 4).
 - **A step after another PR merges.** Schedule a one-shot CronCreate (or `schedule_task`)
   task that checks the merge and acts once. `~/.claude/hooks/wait-guard.py` blocks a
   Monitor or background Bash wait on a `$D/jobs/` file. The Bash guard hook

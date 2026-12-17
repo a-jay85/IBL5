@@ -273,6 +273,15 @@ def test_cd_into_a_longer_folder_name_is_neutral(world):
     assert world.check(plan).state == "none"
 
 
+@pytest.mark.parametrize("command", [
+    "cd tools/parity_loop && python3 -m pytest tests/test_new.py",
+    "cd tools/parity_loop && python3 -m pytest -k 'test_a or test_b'",
+    "cd tools/vm && python3 -m pytest test_new.py"])
+def test_proof_run_from_a_jsb_only_folder_holds(world, command):
+    assert world.check(plan_of(f"`{command}`")).state == "no-marker"
+    assert world.check(plan_of(f"`{command}`", world.sha)).state == "proof-unparsed"
+
+
 def test_ibl5_proof_green_job_clears(world):
     plan = plan_of(IBL5_PROOF, world.sha, critical="- `jsb-native/tools/x.py` adds a thing")
     assert world.check(plan).state == "pass"

@@ -186,6 +186,7 @@ def parse_proof(line: str) -> tuple[str, str]:
 
 def _proof_names_jsb(line: str) -> bool:
     return ("jsb-native/" in line or TEST_ROOT in line
+            or bool(re.search(r"(?<![\w-])tools/(?:parity_loop|vm)(?![\w-])", line))
             or bool(re.search(r"\bcd\s+[\"']?(?:\S*/)?jsb-native(?![\w-])", line)))
 
 

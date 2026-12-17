@@ -47,10 +47,6 @@ func reorderRosters(ro *roster, frn, ret []byte) error {
 	}
 	retired := retiredNames(ret)
 	values := perGameValues(ro)
-	stays := func(slot int) bool {
-		rec := ro.at(slot)
-		return rec.named() && playsEnough(rec) && !retired[retirementName(rec)]
-	}
 	for team := 1; team <= teamBlocks; team++ {
 		first := (team-1)*slotsPerBlock + 1
 		if first > lastTeamSlot {
@@ -58,7 +54,7 @@ func reorderRosters(ro *roster, frn, ret []byte) error {
 		}
 		var block []rosterKey
 		for slot := first; slot < first+slotsPerBlock; slot++ {
-			if stays(slot) {
+			if rollsStats(ro.at(slot), retired) {
 				block = append(block, teamSortKey(ro.at(slot), slot, values[slot], budgets[team-1]))
 			}
 		}
@@ -68,12 +64,18 @@ func reorderRosters(ro *roster, frn, ret []byte) error {
 	}
 	var agents []int
 	for slot := firstFreeAgent; slot <= lastSavedBlank; slot++ {
-		if stays(slot) {
+		if rollsStats(ro.at(slot), retired) {
 			agents = append(agents, slot)
 		}
 	}
 	sortFreeAgents(agents, func(slot int) float64 { return values[slot] })
 	return ro.pack(firstFreeAgent, lastSavedBlank, agents)
+}
+
+// rollsStats reports whether a player keeps a slot through FUN_004608c0, and so
+// gets the 14 stat rolls of loop B. A record with no player gets none.
+func rollsStats(rec record, retired map[string]bool) bool {
+	return rec.named() && playsEnough(rec) && !retired[retirementName(rec)]
 }
 
 // playsEnough is the first test of FUN_004608c0. JSB drops a player whose stat

@@ -392,3 +392,31 @@ func TestSetTeamCareerGamesSlotBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestNameTeamRowsFromBlockAbove(t *testing.T) {
+	ro := loadEndSeasonFixtureRoster(t, "pre")
+	setTeamName(ro.at(1476), "Sting")
+	setTeamName(ro.at(1501), "Kings")
+	nameTeamRowsFromBlockAbove(ro)
+	for _, slot := range []int{1476, 1501} {
+		if got, want := teamName(ro.at(slot)), teamName(ro.at(slot-teamRowBlock)); got != want {
+			t.Errorf("row %d name = %q, want %q", slot, got, want)
+		}
+	}
+	if got := teamName(ro.at(1501)); got != "" {
+		t.Errorf("row 1501 name = %q, want the blank name of row 1469", got)
+	}
+}
+
+func TestNameTeamRowsBlockEdges(t *testing.T) {
+	ro := loadEndSeasonFixtureRoster(t, "pre")
+	want := teamName(ro.at(1472))
+	setTeamName(ro.at(1505), "Kings")
+	nameTeamRowsFromBlockAbove(ro)
+	if got := teamName(ro.at(1472)); got != want {
+		t.Errorf("row 1472 name = %q, want %q", got, want)
+	}
+	if got := teamName(ro.at(1505)); got != "Kings" {
+		t.Errorf("row 1505 name = %q, want Kings", got)
+	}
+}

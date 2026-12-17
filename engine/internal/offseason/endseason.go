@@ -63,6 +63,7 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	if err := setLgePhase(lge, '3'); err != nil {
 		return Files{}, err
 	}
+	nameTeamRowsFromBlockAbove(ro)
 	if err := setTeamCareerGames(ro); err != nil {
 		return Files{}, err
 	}
@@ -295,4 +296,16 @@ func setTeamCareerGames(ro *roster) error {
 		}
 	}
 	return nil
+}
+
+// nameTeamRowsFromBlockAbove ports how JSB names rows 1473 to 1504 after the
+// rows 32 slots earlier. A row whose source row is not indexed keeps its name.
+func nameTeamRowsFromBlockAbove(ro *roster) {
+	for slot := firstTeamRowSlot + teamRowBlock; slot <= lastTeamRowSlot; slot++ {
+		dst, src := ro.at(slot), ro.at(slot-teamRowBlock)
+		if dst == nil || src == nil {
+			continue
+		}
+		copy(dst[offName:offName+widthName], src[offName:offName+widthName])
+	}
 }

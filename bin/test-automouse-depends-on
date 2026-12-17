@@ -318,6 +318,45 @@ setup; mark_skipped alpha; make_gh_row "4102444800 https://example.invalid/pull/
 write_plan "p23" "depends_on:" "  - alpha" "  - beta"
 assert_eq "case 23: merged skipped dep, then unmet dep → unmet" "$(evaluate p23)" "unmet:beta"
 
+# mark_archived <done|skipped> <slug>: an entry the runner moved into <dir>.archive/.
+mark_archived() {
+    mkdir -p "$TMP/automouse/$1.archive"
+    echo '# dep' > "$TMP/plans/$2.md"
+    ln -sfn "$TMP/plans/$2.md" "$TMP/automouse/$1.archive/$2.md"
+}
+MERGED_ROW="4102444800 https://example.invalid/pull/9"
+
+# Case 24 — archived done/ or skipped/ entry + merged PR → met
+for kind in "done" skipped; do
+    setup; mark_archived "$kind" alpha; make_gh_row "$MERGED_ROW"
+    write_plan "p24" "depends_on: alpha"
+    assert_eq "case 24: $kind.archive slug + merged PR → met" "$(evaluate p24)" "met"
+done
+
+# Case 25 — archived entry, merged PR older than the plan → unmet
+setup; mark_archived "done" alpha; make_gh_row "1 https://example.invalid/pull/1"
+write_plan "p25" "depends_on: alpha"
+assert_eq "case 25: archived slug + older PR → unmet" "$(evaluate p25)" "unmet:alpha"
+
+# Case 26 — a live entry hides the old archive entry
+for live in queue/010-alpha.md queue/alpha.md icebox/010-alpha.md skipped/alpha.md; do
+    setup; mark_archived "done" alpha
+    mkdir -p "$TMP/automouse/icebox"
+    ln -s "$TMP/plans/alpha.md" "$TMP/automouse/$live"
+    # skipped/ asks gh about itself, so give it no merged PR for that first query.
+    if [ "$live" = skipped/alpha.md ]; then
+        cat > "$TMP/stub/gh" <<STUB
+#!/usr/bin/env bash
+[ -e "$TMP/stub/asked" ] && printf '%s' "$MERGED_ROW"
+: > "$TMP/stub/asked"
+STUB
+    else
+        make_gh_row "$MERGED_ROW"
+    fi
+    write_plan "p26" "depends_on: alpha"
+    assert_eq "case 26: $live + archived entry → unmet" "$(evaluate p26)" "unmet:alpha"
+done
+
 # ── check-plan gate: depends_on: is inert to existing frontmatter validation ──
 
 echo ""

@@ -26,7 +26,8 @@
 #   MUST NOT touch the attempt counter or any queue/ sidecar. Its only external
 #   effect is a read-only gh query: `gh pr view` when a dependency is a PR
 #   number, `gh pr list --head <branch>` when a slug dependency is in done/ or
-#   skipped/. A slug in neither directory is `unmet` with no gh call.
+#   skipped/, or in done.archive/ or skipped.archive/ while not in queue/ or
+#   icebox/. A slug in none of these is `unmet` with no gh call.
 #
 # Why "always return 0": both call sites run under set -euo pipefail. A function
 # returning non-zero inside RESULT=$(plan_depends_on_status ...) aborts the entire
@@ -62,6 +63,25 @@ skipped_plan_merged_pr() {
     url=${row#* }
     [ "$merged_at" -gt "$plan_mtime" ] 2>/dev/null || return 1
     printf '%s\n' "$url"
+}
+
+# archived_plan_merged <gh> <automouse dir> <plan name>: return 0 when the runner
+# archived the plan's done/ or skipped/ entry and skipped_plan_merged_pr finds its
+# merged PR. A plan that is live again (queue/, icebox/ or skipped/) never counts:
+# re-queueing leaves the old archive entry behind.
+archived_plan_merged() {
+    local gh=$1 dir=$2 name=$3 f sub
+    for f in "$dir"/{queue,icebox}/[0-9][0-9][0-9]-"$name" \
+             "$dir"/{queue,icebox,skipped}/"$name"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then return 1; fi
+    done
+    for sub in done.archive skipped.archive; do
+        [ -e "$dir/$sub/$name" ] || continue
+        if skipped_plan_merged_pr "$gh" "$dir/$sub" "$dir/handoff" "$name" >/dev/null; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 plan_depends_on_status() {
@@ -181,6 +201,9 @@ plan_depends_on_status() {
             if [ -e "$nightly_dir/skipped/$dep.md" ] \
                && skipped_plan_merged_pr "$GH" "$nightly_dir/skipped" \
                       "$nightly_dir/handoff" "$dep.md" >/dev/null; then
+                continue
+            fi
+            if archived_plan_merged "$GH" "$nightly_dir" "$dep.md"; then
                 continue
             fi
             printf 'unmet:%s\n' "$dep"

@@ -13,7 +13,7 @@ func retireRoll(r *rng.RNG) float64 { return uniform(r.Raw(), 1.0) }
 // threshold that starts at 0.0005, rises once the player is more than 5 years
 // past peak, is multiplied by age-39 above 40, and shrinks with the full player
 // value at +0x540 (00_MASTER_REFERENCE.md lines 4454-4500, decompile
-// 187760-187874). The result goes to IBL5.ret, which Files does not hold, and
+// 187760-187874). The result goes to IBL5.ret, which End Season does not write, and
 // the retiree's .plr record stays as it was.
 func retirePass(r *rng.RNG) {
 	for slot := 0; slot <= 1440; slot++ {

@@ -232,3 +232,36 @@ func TestSplitLoadRolled(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitJunkRatings(t *testing.T) {
+	junk := plrDiffEntry{Slot: 841, Field: "ratingTVR", JSB: "-1270", Engine: "99"}
+	with := func(change func(*plrDiffEntry)) plrDiffEntry {
+		d := junk
+		change(&d)
+		return d
+	}
+	cases := []struct {
+		name string
+		diff plrDiffEntry
+		left bool // left out of the compare
+	}{
+		{"first slot", junk, true},
+		{"last slot, other number", with(func(d *plrDiffEntry) { d.Slot, d.JSB = 960, "-740" }), true},
+		{"last team's slot", with(func(d *plrDiffEntry) { d.Slot = 840 }), false},
+		{"first free agent slot", with(func(d *plrDiffEntry) { d.Slot = 961 }), false},
+		{"player", with(func(d *plrDiffEntry) { d.PID, d.Slot = 9, 0 }), false},
+		{"player with a slot", with(func(d *plrDiffEntry) { d.PID = 9 }), false},
+		{"another field", with(func(d *plrDiffEntry) { d.Field = "ratingFTA" }), false},
+		{"another JSB value", with(func(d *plrDiffEntry) { d.JSB = "45" }), false},
+		{"another engine value", with(func(d *plrDiffEntry) { d.Engine = "98" }), false},
+		{"whole row", with(func(d *plrDiffEntry) { d.Field = "row" }), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			counted, left := splitJunkRatings([]plrDiffEntry{c.diff})
+			if (len(left) == 1) != c.left || len(counted)+len(left) != 1 {
+				t.Errorf("counted %v, left out %v, want left out %t", counted, left, c.left)
+			}
+		})
+	}
+}

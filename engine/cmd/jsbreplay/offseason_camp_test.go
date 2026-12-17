@@ -50,11 +50,23 @@ func campDiffGroup(d plrDiffEntry) string {
 
 // wantCampDiffGroups pins how many .plr fields still differ from JSB in each
 // group. A group with no differences is left out. Lower a pin when a port closes
-// differences; never raise one. The 120 blank slots are 841 to 960, the blocks no
-// team owns. JSB writes -1270 or -740 as their turnover rating, which does not fit
-// the 3-byte field.
-var wantCampDiffGroups = map[string]int{
-	"blank-slot": 120,
+// differences; never raise one.
+var wantCampDiffGroups = map[string]int{}
+
+// TestOffseasonCampJunkRatings pins the ratings left out of the compare: one for
+// each of the empty slots 841 to 960, and nothing else.
+func TestOffseasonCampJunkRatings(t *testing.T) {
+	res := runOffseasonPhase(t, "camp", materializeCampPhase(t))
+	slots := map[int]bool{}
+	for _, d := range res.diff.JunkRatings {
+		if d.PID != 0 || d.Field != "ratingTVR" || d.Slot < 841 || d.Slot > 960 {
+			t.Errorf("left out of the compare: %+v", d)
+		}
+		slots[d.Slot] = true
+	}
+	if len(slots) != 120 || len(res.diff.JunkRatings) != 120 {
+		t.Errorf("%d ratings left out over %d slots, want 120 of each", len(res.diff.JunkRatings), len(slots))
+	}
 }
 
 // TestOffseasonCampFixtureReplay replays the recorded Training Camp and compares

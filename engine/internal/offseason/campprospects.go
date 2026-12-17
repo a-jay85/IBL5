@@ -20,6 +20,8 @@ type poolPlayer struct {
 // loop B. It makes the 96 prospects of the next draft. JSB saves them in the
 // draft file, which Files does not hold, so the port makes every draw and drops
 // the players.
+//
+// TODO(gap season-end-rolls): the prospects are not saved.
 func campProspects(ro *roster, r *rng.RNG) error {
 	season := mostGames(ro)
 	pool := prospectPool(ro, season)

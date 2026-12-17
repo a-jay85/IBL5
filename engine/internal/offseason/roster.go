@@ -16,7 +16,8 @@ type Files struct {
 	// against. Without it Camp leaves every player in his slot, and the draws
 	// line up with JSB's only when no player would have moved.
 	FRN []byte
-	// RET names the players who retired in End Season. Camp drops them.
+	// RET names the players who retired in End Season. Camp drops them when FRN is
+	// set too.
 	RET []byte
 }
 
@@ -146,8 +147,6 @@ type line struct{ data []byte }
 type roster struct {
 	lines []line
 	slot  [maxSlot + 1]*record
-	// lineOf gives the index in lines of each slot's record.
-	lineOf [maxSlot + 1]int
 }
 
 // at returns the record in a slot, or nil when the file has none.
@@ -227,7 +226,6 @@ func parseRoster(plr []byte) (*roster, error) {
 			}
 		}
 		ro.slot[ord] = &rec
-		ro.lineOf[ord] = i
 	}
 	return ro, nil
 }

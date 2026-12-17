@@ -274,6 +274,61 @@ done
 chk_eq "wrong key rejected within 8 attempts" 1 "$rejected"
 case_end
 
+# --- restore: an unreadable cached dump is a cache miss ------------------------
+gzip -c "$T/plain" > "$T/plain.gz"
+
+case_begin restore-cutover-miss-then-round-trip
+# 8 fresh salts, so the 1-in-256 case where the padding check passes is covered too.
+for attempt in 1 2 3 4 5 6 7 8; do
+    crypt_with_key old-key encrypt "$T/plain.gz" "$T/old.enc"
+    chk_eq "old encrypt exit ($attempt)" 0 "$RC"
+    rm -f "$T/restored" "$T/restored.gz"
+    crypt_with_key new-key restore "$T/old.enc" "$T/restored"
+    chk_eq "new-key restore exit ($attempt)" 1 "$RC"
+    chk_has "new-key restore says miss ($attempt)" "$OUT" "cache-miss:"
+    chk_absent_file "restored ($attempt)" "$T/restored"
+    chk_absent_file "restored.gz ($attempt)" "$T/restored.gz"
+done
+crypt_with_key new-key encrypt "$T/plain.gz" "$T/new.enc"
+chk_eq "new encrypt exit" 0 "$RC"
+crypt_with_key new-key restore "$T/new.enc" "$T/restored"
+chk_eq "round-trip exit" 0 "$RC"
+cmp -s "$T/plain" "$T/restored"
+chk_eq "cmp plaintext vs restored" 0 "$?"
+chk_absent_file "round-trip restored.gz" "$T/restored.gz"
+case_end
+
+case_begin restore-corrupt-is-miss
+crypt_with_key new-key encrypt "$T/plain.gz" "$T/new.enc"
+head -c 24 "$T/new.enc" > "$T/truncated.enc"
+for bad in "$T/truncated.enc" "$T/no-such.enc"; do
+    rm -f "$T/restored"
+    crypt_with_key new-key restore "$bad" "$T/restored"
+    chk_eq "[$bad] exit" 1 "$RC"
+    chk_has "[$bad] miss" "$OUT" "cache-miss:"
+    chk_absent_file "[$bad] output" "$T/restored"
+done
+case_end
+
+case_begin restore-empty-key-not-miss
+RC=0
+env -u REHEARSAL_KEY_SOURCE "$SCRIPT" restore "$T/new.enc" "$T/restored" > "$T/stdout" 2> "$T/stderr" || RC=$?
+chk_eq "unset exit" 1 "$RC"
+chk_has "unset stderr" "$(cat "$T/stderr")" "REHEARSAL_KEY_SOURCE is unset or empty"
+case "$(cat "$T/stdout")" in *cache-miss*) CASE_ERR="${CASE_ERR}unset key reported as a miss; " ;; esac
+crypt_with_key "" restore "$T/new.enc" "$T/restored"
+chk_eq "empty exit" 1 "$RC"
+chk_has "empty stderr" "$ERR" "REHEARSAL_KEY_SOURCE is unset or empty"
+case "$OUT" in *cache-miss*) CASE_ERR="${CASE_ERR}empty key reported as a miss; " ;; esac
+case_end
+
+case_begin restore-usage
+crypt_with_key new-key restore "$T/new.enc"
+chk_eq "one argument exit" 2 "$RC"
+crypt_with_key new-key restore --x "$T/restored"
+chk_eq "flag exit" 2 "$RC"
+case_end
+
 # --- CLI ----------------------------------------------------------------------
 # --- bin/rehearsal-ssh-gate: the forced command for the rehearsal key ---------
 GATE="$(cd "$(dirname "$0")" && pwd)/rehearsal-ssh-gate"
@@ -620,6 +675,78 @@ chk_has "summary row" "$fb_block" '| Clone failure | $reason |'
 chk_has "no-cache error" "$fb_block" '::error::prod clone hit $reason and no cached dump exists; failing as before'
 # shellcheck disable=SC2016
 chk_has "stale error" "$fb_block" '::error::prod clone hit $reason; cached dump $MATCHED_KEY is older than 7 days or has bad metadata; failing as before'
+case_end
+
+# --- rehearsal key, full-key probe, PR dump script and cache cutover ----------
+KEY_EXPR='${{ secrets.REHEARSAL_SSH_KEY || secrets.PRIVATE_KEY }}'
+PROBE_STEP='Report whether this run can see the full deploy key'
+SSH_STEP='Setup SSH'
+PR_DUMP_STEP="Run this checkout's dump script against the CI clone"
+RESTORE_STEP='Restore cached prod dump (connection-class fallback)'
+
+# count_lines <fixed-string> <text>: matching lines, 0 when none.
+count_lines() { command grep -cF -- "$1" <<< "$2" || true; }
+
+case_begin workflow-rehearsal-key-fallback
+ssh_block=$(step_block "$SSH_STEP")
+chk_eq "one private-key line" 1 "$(count_lines 'private-key:' "$ssh_block")"
+chk_has "fallback expression" "$ssh_block" "          private-key: $KEY_EXPR"
+# shellcheck disable=SC2016
+chk_has "remote command unchanged" "$(step_block "$DUMP_STEP")" \
+    '"REMOTE_DATABASE='"'"'iblhoops_ibl5'"'"' bash -s" < bin/rehearsal-prod-dump'
+case_end
+
+case_begin workflow-full-key-probe
+probe_block=$(step_block "$PROBE_STEP")
+probe_line=$(step_line "$PROBE_STEP")
+ssh_line=$(step_line "$SSH_STEP")
+chk_eq "probe step present" 1 "$([ "$probe_line" -gt 0 ] && echo 1 || echo 0)"
+chk_eq "probe before Setup SSH" 1 "$([ "$probe_line" -lt "$ssh_line" ] && echo 1 || echo 0)"
+chk_eq "one secret reference" 1 "$(count_lines 'secrets.' "$probe_block")"
+# shellcheck disable=SC2016
+chk_has "boolean expression" "$probe_block" 'FULL_KEY_VISIBLE: ${{ secrets.PRIVATE_KEY != '"''"' }}'
+probe_run=$(awk '/^        run: \|$/ { on = 1; next } on && /^          / { print substr($0, 11); next } on { exit }' <<< "$probe_block")
+probe_exec() { # <value>
+    RC=0
+    OUT=$(FULL_KEY_VISIBLE="$1" GITHUB_STEP_SUMMARY="$T/summary" bash -c "$probe_run" 2>&1) || RC=$?
+}
+for value in true false; do
+    probe_exec "$value"
+    chk_eq "$value exit" 0 "$RC"
+    chk_eq "$value output" "full_key_visible=$value" "$OUT"
+done
+probe_exec sk-abc
+chk_eq "junk exit" 1 "$RC"
+case "$OUT" in *sk-abc*) CASE_ERR="${CASE_ERR}probe echoed the raw value; " ;; esac
+case_end
+
+case_begin workflow-pr-dump-under-test
+dump_block=$(step_block "$PR_DUMP_STEP")
+pr_line=$(step_line "$PR_DUMP_STEP")
+load_line=$(step_line "$LOAD_STEP")
+migrate_line=$(step_line "$MIGRATE_STEP")
+chk_eq "after load" 1 "$([ "$pr_line" -gt "$load_line" ] && echo 1 || echo 0)"
+chk_eq "before migrate" 1 "$([ "$pr_line" -gt 0 ] && [ "$pr_line" -lt "$migrate_line" ] && echo 1 || echo 0)"
+chk_has "strict mode" "$dump_block" 'set -euo pipefail'
+chk_has "runs the checkout's script" "$dump_block" 'bash -s < bin/rehearsal-prod-dump | wc -c'
+wf_text=$(cat "$WF")
+chk_eq "dump path in both filters" 2 "$(count_lines "      - 'bin/rehearsal-prod-dump'" "$wf_text")"
+chk_eq "gate path in both filters" 2 "$(count_lines "      - 'bin/rehearsal-ssh-gate'" "$wf_text")"
+case_end
+
+case_begin workflow-cache-v2-and-restore
+wf_text=$(cat "$WF")
+chk_eq "no v1 keys" 0 "$(count_lines 'rehearsal-prod-dump-v1-' "$wf_text")"
+chk_eq "three v2 keys" 3 "$(count_lines 'rehearsal-prod-dump-v2-' "$wf_text")"
+dump_line=$(step_line "$DUMP_STEP")
+restore_line=$(step_line "$RESTORE_STEP")
+chk_eq "fresh dump tried first" 1 \
+    "$([ "$dump_line" -gt 0 ] && [ "$dump_line" -lt "$restore_line" ] && echo 1 || echo 0)"
+chk_eq "two key-source lines" 2 "$(count_lines "          REHEARSAL_KEY_SOURCE: $KEY_EXPR" "$wf_text")"
+chk_eq "no decrypt calls" 0 "$(count_lines 'rehearsal-clone-fallback decrypt' "$wf_text")"
+fb_block=$(step_block "$FALLBACK_STEP")
+chk_has "uses restore" "$fb_block" 'rehearsal-clone-fallback restore'
+chk_has "miss fails as before" "$fb_block" 'counts as no cached dump; failing as before'
 case_end
 
 # New cases go above this line.

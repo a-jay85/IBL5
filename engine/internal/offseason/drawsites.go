@@ -31,6 +31,7 @@ var DrawSites = map[string]string{
 	"offseason.missedThreesRoll":  "FUN_00467260",
 	"offseason.peakRoll":          "FUN_00467260",
 	"offseason.retireRoll":        "FUN_0059fea0",
+	"offseason.seasonEndRolls":    "FUN_0044e640",
 	"offseason.slotGapRoll":       "FUN_00467260",
 	"offseason.slotRoll":          "FUN_00461b30",
 	"offseason.statRoll":          "FUN_00461b30",

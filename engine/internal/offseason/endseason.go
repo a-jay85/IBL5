@@ -50,6 +50,9 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	if err := developPass(ro, lge, r); err != nil {
 		return Files{}, err
 	}
+	// TODO(gap season-end-rolls): the ages go to the new draft prospects, which
+	// Files does not hold, so only the draws count here.
+	_ = seasonEndRolls(seasonEndRollRecords, r)
 	if err := setLgePhase(lge, '3'); err != nil {
 		return Files{}, err
 	}

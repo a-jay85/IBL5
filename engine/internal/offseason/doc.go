@@ -11,6 +11,7 @@
 //   - TODO(gap team-pass-fields): the team pass gates on .frn money fields, so payroll and games played stand in for them.
 //   - TODO(gap season-games): the league season length is read off the most games any player has played. A wrong length changes new stat lines, and can change how many draws turnoverFloor makes.
 //   - TODO(gap develop-coach): coach ratings live in .fro, so every coach counts as the neutral 3.
+//   - TODO(gap season-end-rolls): the peak ages of the 96 new draft prospects are rolled, but the prospects live in a file Files does not hold.
 //   - TODO(gap signing-flag): End Season clears byte 330 for some players, and the rule is not located.
 //   - TODO(gap camp-loop-a): Camp's rookie ratings pass makes no draw and is not ported.
 //   - TODO(gap camp-fa-slots): JSB moves dropped players to slots above 960, and this port leaves them in place.

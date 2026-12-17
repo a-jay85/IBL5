@@ -83,8 +83,8 @@ var wantEndSeasonDiffGroups = map[string]int{
 func TestOffseasonEndSeasonFixtureReplay(t *testing.T) {
 	res := runOffseasonDir(t, materializeEndSeasonPhase(t))
 	got := res.report
-	if got.Match || got.MatchedDraws != 64115 || got.TotalDraws != 64365 {
-		t.Errorf("draws = match %t, %d of %d matched, want match false, 64115 of 64365: %+v",
+	if !got.Match || got.MatchedDraws != 64365 || got.TotalDraws != 64365 {
+		t.Errorf("draws = match %t, %d of %d matched, want match true, 64365 of 64365: %+v",
 			got.Match, got.MatchedDraws, got.TotalDraws, got)
 	}
 	if res.diff.DrawsMatch != got.Match {

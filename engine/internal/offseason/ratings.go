@@ -10,6 +10,13 @@ type engDivisors struct{ twoGA, fta, threeGA, orb, drb, ast, stl, to, blk int }
 // TestArchiveEngMatchesLeagueEng checks them against a real save.
 var ibl5Eng = engDivisors{twoGA: 301, fta: 142, threeGA: 128, orb: 137, drb: 157, ast: 170, stl: 58, to: 116, blk: 93}
 
+// ratingCount is the number of ratings at byte 555, and turnoverRating is the
+// place of the turnover rating among them.
+const (
+	ratingCount    = 12
+	turnoverRating = 10
+)
+
 // calcRatings ports Calculate Ratings, FUN_0043bc50: the 12 ratings at byte 555
 // from the stat line at byte 52. A line with no games or no minutes keeps the
 // ratings it has.
@@ -21,7 +28,9 @@ func calcRatings(rec record) {
 	}
 	f := math.Min(1, 1+(float64(min)/float64(g)-24)/96)
 	vol := func(count, avg int) int {
-		return ftol(100 * (float64(count) / float64(min) * 480 * f) / float64(avg))
+		// The order of the steps matters: a result that lands on a whole number
+		// can fall just under it in another order.
+		return ftol(float64(count) / float64(min) * 480 * f / float64(avg) * 100)
 	}
 	twoGA, twoGM := s[colFGA]-s[col3GA], s[colFGM]-s[col3GM]
 	for i, v := range []int{
@@ -40,10 +49,33 @@ func calcRatings(rec record) {
 	}
 }
 
-// pct is made out of att in whole percent, with a half rounded up.
+// rateEmptyRecord writes the ratings FUN_0043bc50 gives a stat line of zeros.
+func rateEmptyRecord(rec record) error {
+	for i := 0; i < ratingCount; i++ {
+		v := 0
+		if i == turnoverRating {
+			v = 99 // 100 less no turnovers, and the file holds 100 as 99
+		}
+		if err := rec.set(offRatings+i*widthRating, widthRating, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pct is made out of att in whole percent. FUN_0043bc50 adds one only when the
+// part it cut off is above a half, so 7 of 8 is 87. It divides first, which
+// leaves 11 of 40 just above 27.5, so that one is 28.
 func pct(made, att int) int {
 	if att == 0 {
 		return 0
 	}
-	return int(math.Floor(100*float64(made)/float64(att) + 0.5))
+	// The conversion keeps Go from joining this multiply with the subtraction
+	// below, which skips a rounding step on arm64.
+	percent := float64(float64(made) / float64(att) * 100)
+	whole := ftol(percent)
+	if percent-float64(whole) > 0.5 {
+		whole++
+	}
+	return whole
 }

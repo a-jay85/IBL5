@@ -233,7 +233,8 @@ func TestEndSeasonRejectsMalformedPLR(t *testing.T) {
 	}
 }
 
-func TestEndSeasonLeavesRatings(t *testing.T) {
+// The ratings come from the stat line a player had before development changed it.
+func TestEndSeasonRatesTheOldStatLine(t *testing.T) {
 	in := Files{PLR: buildPLR(t, starter(1, 10, 25, 28), starter(700, 11, 33, 28)), LGE: buildLGE()}
 	out, err := EndSeason(in, rng.New(3))
 	if err != nil {
@@ -241,9 +242,72 @@ func TestEndSeasonLeavesRatings(t *testing.T) {
 	}
 	before, after := mustParse(t, in.PLR), mustParse(t, out.PLR)
 	for _, slot := range []int{1, 700} {
-		a, b := before.at(slot)[offRatings:offSavedGroups], after.at(slot)[offRatings:offSavedGroups]
-		if !bytes.Equal(a, b) {
-			t.Errorf("slot %d ratings went from %q to %q", slot, a, b)
+		old, now := before.at(slot), after.at(slot)
+		calcRatings(old)
+		if got, want := now.ratings(), old.ratings(); got != want {
+			t.Errorf("slot %d ratings = %v, want %v", slot, got, want)
 		}
+		if now.stats() == old.stats() {
+			t.Errorf("slot %d kept its old stat line, so this test shows nothing", slot)
+		}
+	}
+}
+
+// Slot 1321 is the first empty record whose changes JSB does not save, and slot
+// 1441 is the first team row.
+func TestClearSigningFlagsStopsAtSavedSlots(t *testing.T) {
+	blank, unsaved, team := player{slot: 1320}, player{slot: 1321}, starter(1441, 0, 25, 28)
+	ro := buildRoster(t, starter(1, 10, 25, 28), starter(1440, 11, 25, 28), blank, unsaved, team)
+	slots := []struct{ slot, want int }{{1, 0}, {1320, 0}, {1321, 1}, {1440, 0}, {1441, 1}}
+	for _, c := range slots {
+		put(t, ro.at(c.slot), offSigningFlag, 1, 1)
+	}
+	if err := clearSigningFlags(ro); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range slots {
+		if got := ro.at(c.slot).num(offSigningFlag, 1); got != c.want {
+			t.Errorf("slot %d has signing flag %d, want %d", c.slot, got, c.want)
+		}
+	}
+}
+
+func TestConditioningClearsInjuryText(t *testing.T) {
+	plr := buildPLR(t, starter(1, 10, 25, 28))
+	low, high := raw(0), raw(0.999)
+	for _, c := range []struct {
+		name    string
+		counter int
+		vals    []int
+		kept    bool
+	}{
+		{"healthy", 0, nil, false},
+		{"healed early", 100, nil, false},
+		{"still out", 300, nil, false},
+		{"heals on the day, full condition", 195, []int{low}, false},
+		{"heals on the day, rolls 91", 195, []int{high, low}, true},
+		{"heals on the day, rolls 100", 195, []int{high, high}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := mustParse(t, plr)
+			p := rec.at(1)
+			put(t, p, offCounter, widthStat, c.counter)
+			injury := "SPRAINED ANKLE" + strings.Repeat(" ", widthInjury-14)
+			copy(p[offInjury:], injury)
+			next := p[offInjury+widthInjury]
+			if err := endSeasonConditioning(rec, 82, 195, replayOf(t, c.vals...)); err != nil {
+				t.Fatal(err)
+			}
+			want := strings.Repeat(" ", widthInjury)
+			if c.kept {
+				want = injury
+			}
+			if got := string(p[offInjury : offInjury+widthInjury]); got != want {
+				t.Errorf("injury text = %q, want %q", got, want)
+			}
+			if p[offInjury+widthInjury] != next {
+				t.Error("the byte after the injury text changed")
+			}
+		})
 	}
 }

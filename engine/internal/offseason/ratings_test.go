@@ -58,3 +58,43 @@ func TestCalcRatingsClampsHundredTo99(t *testing.T) {
 		}
 	}
 }
+
+func TestPctRounding(t *testing.T) {
+	for _, c := range []struct{ made, att, want int }{
+		{0, 0, 0}, {0, 9, 0}, {9, 9, 100},
+		{1, 3, 33}, {2, 3, 67},
+		{7, 8, 87}, {5, 8, 62}, {1, 8, 12}, // an exact half stays down
+		{11, 40, 28}, {22, 80, 28}, // a half that the division leaves just above
+		{1, 40, 2}, // a half that joining the steps would round up
+	} {
+		if got := pct(c.made, c.att); got != c.want {
+			t.Errorf("pct(%d, %d) = %d, want %d", c.made, c.att, got, c.want)
+		}
+	}
+}
+
+// An empty record gets a turnover rating of 99 and zeros. Slot 1321 is the first
+// empty record JSB does not save.
+func TestRateOldLines(t *testing.T) {
+	old := [12]int{50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61}
+	played := starter(1, 10, 25, 28)
+	ro := buildRoster(t, played, player{slot: 2}, player{slot: 1320}, player{slot: 1321}, starter(1441, 0, 25, 28))
+	for slot := 1; slot <= maxSlot; slot++ {
+		if rec := ro.at(slot); rec != nil {
+			for i, v := range old {
+				put(t, rec, offRatings+i*widthRating, widthRating, v)
+			}
+		}
+	}
+	if err := rateOldLines(ro); err != nil {
+		t.Fatal(err)
+	}
+	empty := [12]int{turnoverRating: 99}
+	rated := buildRoster(t, played).at(1)
+	calcRatings(rated)
+	for slot, want := range map[int][12]int{1: rated.ratings(), 2: empty, 1320: empty, 1321: old, 1441: old} {
+		if got := ro.at(slot).ratings(); got != want {
+			t.Errorf("slot %d ratings = %v, want %v", slot, got, want)
+		}
+	}
+}

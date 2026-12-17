@@ -14,6 +14,7 @@ type jsbRoutine struct{ start, end int64 }
 // routine is often not in this table, so each row carries its own end.
 var jsbRoutines = []jsbRoutine{
 	{0x00414b10, 0x00414f70},
+	{0x0044e640, 0x0044e670},
 	{0x00461b30, 0x00464120},
 	{0x00467260, 0x00469f90},
 	{0x00469f90, 0x0046a1c0},

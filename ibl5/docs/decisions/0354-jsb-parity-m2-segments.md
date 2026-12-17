@@ -1,6 +1,6 @@
 ---
 description: ADR-0354. The JSB parity loop runs milestone 2 with its own staged start (the 07-08 season) and a second playoff recording, and counts the milestone done only when both segments replay clean on one engine HEAD.
-last_verified: 2026-12-16
+last_verified: 2026-12-17
 ---
 
 # ADR-0354: JSB parity milestone 2 segments
@@ -92,3 +92,19 @@ robocopy C:\JSB C:\JSB_work\offseason\pristine /MIR /XF jumpshot.exe
 **Milestones 1 and 2.** `STAGED_TOOLS` and the four staged files did not change. The recorder stages `offseason.py` by its own path.
 
 **Probe.** Both phases ran on the test VM on 2026-12-16 with nobody clicking. End Season gave 64,342 draws and Camp gave 25,790. The VM's `jumpshot.exe` has SHA256 `EC3F305CCAE64D1D6F301D82BC98A2A4571A6B1486E6E8E3E21427F4457C5288`, the same as the parity VM. The recordings are in `parity/offseason-probe` in jsb-native.
+
+## Addendum 2026-12-16: M3 offseason segments and season 2
+
+Milestone 3 plays two seasons back to back with one offseason between them. The loop now records and checks that whole chain by itself, and `milestones.json` marks the milestone ready.
+
+**Order.** The 07-08 season and its playoffs come first, then End Season, then Camp, then the 08-09 season and its playoffs. `next_offseason` names the phase to record, and only after the last replay found season 1 clean. Real roster moves go into the save before Camp and again before season 2. Each phase starts from the save the step before it left. The stored phases are listed in `jsb-native/parity/offseason/index.json`, which is written last so a crash leaves nothing half kept.
+
+**Season 2.** It keeps season 1's start. The ledger flag `m3_season` turns it on, and `season2_active` reads that flag only when the current milestone has a second season. Its recordings carry `segment` set to `season2` next to their own `rec-` id. The first one has no parent and names the Camp recording it started from. Its calendar comes from the save itself. If a stored End Season or Camp goes missing while season 2 is on, `heal` turns season 2 off before the calendar is read. The loop goes back to season 1's last recording and records the missing phase again.
+
+**Done check.** `_segment_gap` answers with a reason until one step has replayed every segment clean on one engine HEAD. The reason names the gap, such as `playoffs-segment`, and is `m3-chain` when there is no more exact name. Nothing clean is kept from an earlier step. If the engine HEAD moves during the step, the step counts for nothing and runs again. A phase recorded from an older season 1 save is dropped and recorded again. When a season 1 recording misses after season 2 has begun, the loop holds season 2, works on season 1, and comes back.
+
+**Offseason misses.** The port runner needs a trace of one function call, and an offseason recording has none. So a miss fires a plan with `bin/plan-now --kick`, at most once a day for the same miss. It never enters `week["first_mismatch"]`, never reaches `_dispatch_row` and never calls `vm.restore`. After the fix merges, the loop replays the stored phases again without recording them again.
+
+**Disk space.** The loop checks free space before it records. It deletes only replay day folders, which every replay rebuilds. It never deletes a recording. If space is still short it answers `retry` with the reason `disk-low`.
+
+**Probe.** A script runs one full `begin` on scratch copies of both repos. It fails if the answer is `milestone-not-ready` or `start-not-default`.

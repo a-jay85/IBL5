@@ -422,13 +422,27 @@ def test_body_written_from_the_plan_gives_the_plan_answer(world, marker):
     sha = {"full": world.sha, "pending": "pending", "none": None}[marker]
     plan = plan_of(sha=sha)
     with_plan = world.check(plan)
+    # The plan has no **Outcome:** line, so the runner passes None for it.
     body = classify.upsert_outcome_line(
-        "## Summary\n\nDoes a thing.\n", "A GM sees X.",
+        "## Summary\n\nDoes a thing.\n", None,
         f"{COMMAND}", jsb_proof.marker_lines(plan))
     without_plan = world.check(body=body)
     assert (without_plan.state, without_plan.patch_key) == (with_plan.state, with_plan.patch_key)
     assert with_plan.state == {"full": "pass", "pending": "malformed-marker",
                                "none": "no-marker"}[marker]
+
+
+def test_pending_marker_without_outcome_line_still_holds_from_body(world):
+    """Review r4970327016: no **Outcome:** line must not drop the jsb-native line."""
+    from harness import classify
+    plan = ("# P\n\n## Outcome\n\n**jsb-native commit:** pending\n\n## Context\n\nwords\n"
+            "\n## Critical Files\n\n- `tools/parity_loop/loop.py`\n")
+    assert world.check(plan).state == "malformed-marker"
+    body = classify.upsert_outcome_line(
+        "## Summary\n\nDoes a thing.\n", None, None, jsb_proof.marker_lines(plan))
+    assert "**jsb-native commit:** pending" in body
+    assert "Outcome to prove" not in body
+    assert world.check(body=body).state == "malformed-marker"
 
 
 def test_marker_lines_skips_lines_outside_outcome(world):

@@ -59,9 +59,22 @@ func zipFile(t *testing.T, path, ext string) []byte {
 func TestArchiveRosterRoundTrip(t *testing.T) {
 	plr := zipFile(t, zipEnv(t, envPre), ".plr")
 	ro := mustParse(t, plr)
-	if !bytes.Equal(ro.bytes(), plr) {
-		t.Fatal("the real .plr changed on an untouched round trip")
+	// Parsing re-reads each row that is one byte longer than a record. Every
+	// other line comes back as it was.
+	in, out := bytes.Split(plr, []byte("\r\n")), bytes.Split(ro.bytes(), []byte("\r\n"))
+	if len(in) != len(out) {
+		t.Fatalf("an untouched round trip turned %d lines into %d", len(in), len(out))
 	}
+	for i, l := range in {
+		if len(l) == recordLen+1 {
+			if len(out[i]) != recordLen {
+				t.Errorf("line %d is %d bytes after the re-read, want %d", i+1, len(out[i]), recordLen)
+			}
+		} else if !bytes.Equal(out[i], l) {
+			t.Errorf("line %d changed on an untouched round trip", i+1)
+		}
+	}
+	parsed := bytes.Clone(ro.bytes())
 	for slot := range ro.slot {
 		rec := ro.at(slot)
 		if rec == nil {
@@ -78,9 +91,26 @@ func TestArchiveRosterRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	if !bytes.Equal(ro.bytes(), plr) {
+	if !bytes.Equal(ro.bytes(), parsed) {
 		t.Error("the real .plr changed after each field was read and written back")
 	}
+}
+
+// longSlots returns the slots whose saved row is one byte longer than a record.
+func longSlots(t *testing.T, plr []byte) map[int]bool {
+	t.Helper()
+	slots := map[int]bool{}
+	for _, l := range bytes.Split(plr, []byte("\r\n")) {
+		if len(l) != recordLen+1 {
+			continue
+		}
+		slot, err := record(l).get(0, offName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slots[slot] = true
+	}
+	return slots
 }
 
 // endSeasonMask lists the bytes that draws, or the Finals games played between
@@ -107,15 +137,21 @@ func TestArchiveEndSeason(t *testing.T) {
 		t.Error("the .lge differs from the real one")
 	}
 	before, got, want := mustParse(t, in.PLR), mustParse(t, out.PLR), mustParse(t, zipFile(t, post, ".plr"))
+	// JSB's post save still holds some team rows at the long width. parseRoster
+	// would re-read those a second time, so they are no oracle for the output.
+	stillLong := longSlots(t, zipFile(t, post, ".plr"))
+	for slot := range stillLong {
+		if slot <= lastPlayerSlot {
+			t.Errorf("slot %d: a player row is long in the post save", slot)
+		}
+	}
 	players, career, renamed := 0, 0, 0
 	for slot := 0; slot <= maxSlot; slot++ {
 		b, g, w := before.at(slot), got.at(slot), want.at(slot)
-		// Two team rows past the players go from 608 bytes to 607, so they only
-		// count as records in the later save.
-		if slot <= lastPlayerSlot && (g == nil) != (w == nil) {
+		if (g == nil) != (w == nil) {
 			t.Errorf("slot %d: has a record %v, want %v", slot, g != nil, w != nil)
 		}
-		if g == nil || w == nil {
+		if g == nil || w == nil || stillLong[slot] {
 			continue
 		}
 		// Three names differ between the saves. End Season writes no names, so

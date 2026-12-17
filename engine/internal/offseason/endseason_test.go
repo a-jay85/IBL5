@@ -2,7 +2,11 @@ package offseason
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -309,5 +313,110 @@ func TestConditioningClearsInjuryText(t *testing.T) {
 				t.Error("the byte after the injury text changed")
 			}
 		})
+	}
+}
+
+// readEndSeasonFixture returns one End Season fixture that package jsbreplay
+// commits, such as "pre.plr", "post.plr" or "pre.lge".
+func readEndSeasonFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	path := filepath.Join("..", "..", "cmd", "jsbreplay", "testdata", "offseason-end-season."+name+".gz")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func loadEndSeasonFixtureRoster(t *testing.T, which string) *roster {
+	t.Helper()
+	ro, err := parseRoster(readEndSeasonFixture(t, which+".plr"))
+	if err != nil {
+		t.Fatalf("parse %s fixture: %v", which, err)
+	}
+	return ro
+}
+
+func setTeamName(rec record, name string) {
+	field := rec[offName : offName+widthName]
+	for i := range field {
+		field[i] = ' '
+	}
+	copy(field, name)
+}
+
+func teamName(rec record) string {
+	return string(bytes.TrimSpace(rec[offName : offName+widthName]))
+}
+
+func TestSetTeamCareerGamesNamedRowsOnly(t *testing.T) {
+	ro := loadEndSeasonFixtureRoster(t, "pre")
+	if err := setTeamCareerGames(ro); err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range []int{1441, 1444, 1447, 1452, 1473} {
+		if got := ro.at(slot).num(offCareerGP, widthStat); got != 1 {
+			t.Errorf("named team row %d career games = %d, want 1", slot, got)
+		}
+	}
+	for _, slot := range []int{1436, 1469, 1470, 1501, 1502, 1505} {
+		if got := ro.at(slot).num(offCareerGP, widthStat); got != 0 {
+			t.Errorf("blank row %d career games = %d, want 0", slot, got)
+		}
+	}
+}
+
+func TestSetTeamCareerGamesSlotBounds(t *testing.T) {
+	ro := loadEndSeasonFixtureRoster(t, "pre")
+	setTeamName(ro.at(1440), "Bounds")
+	setTeamName(ro.at(1505), "Bounds")
+	for _, slot := range []int{1440, 1504, 1505} {
+		if err := ro.at(slot).set(offCareerGP, widthStat, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := setTeamCareerGames(ro); err != nil {
+		t.Fatal(err)
+	}
+	for slot, want := range map[int]int{1440: 7, 1504: 1, 1505: 7} {
+		if got := ro.at(slot).num(offCareerGP, widthStat); got != want {
+			t.Errorf("row %d career games = %d, want %d", slot, got, want)
+		}
+	}
+}
+
+func TestNameTeamRowsFromBlockAbove(t *testing.T) {
+	ro := loadEndSeasonFixtureRoster(t, "pre")
+	setTeamName(ro.at(1476), "Sting")
+	setTeamName(ro.at(1501), "Kings")
+	nameTeamRowsFromBlockAbove(ro)
+	for _, slot := range []int{1476, 1501} {
+		if got, want := teamName(ro.at(slot)), teamName(ro.at(slot-teamRowBlock)); got != want {
+			t.Errorf("row %d name = %q, want %q", slot, got, want)
+		}
+	}
+	if got := teamName(ro.at(1501)); got != "" {
+		t.Errorf("row 1501 name = %q, want the blank name of row 1469", got)
+	}
+}
+
+func TestNameTeamRowsBlockEdges(t *testing.T) {
+	ro := loadEndSeasonFixtureRoster(t, "pre")
+	want := teamName(ro.at(1472))
+	setTeamName(ro.at(1505), "Kings")
+	nameTeamRowsFromBlockAbove(ro)
+	if got := teamName(ro.at(1472)); got != want {
+		t.Errorf("row 1472 name = %q, want %q", got, want)
+	}
+	if got := teamName(ro.at(1505)); got != "Kings" {
+		t.Errorf("row 1505 name = %q, want Kings", got)
 	}
 }

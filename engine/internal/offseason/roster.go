@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"strconv"
+
+	"github.com/a-jay85/IBL5/engine/internal/plrlayout"
 )
 
 // Files holds the two save files the offseason steps read and write.
@@ -21,7 +23,7 @@ func (e *UndeterminedDrawsError) Error() string {
 const offSeasonStatsEnd = 267
 
 const (
-	recordLen = 607
+	recordLen = plrlayout.RecordLen
 	maxSlot   = 1600
 	// lastPlayerSlot ends the slots End Season and Camp treat as players.
 	lastPlayerSlot = 1440
@@ -183,15 +185,20 @@ func parseRoster(plr []byte) (*roster, error) {
 		if n >= 200 && n < recordLen {
 			return nil, fmt.Errorf("offseason: plr line %d is %d bytes", i+1, n)
 		}
-		// TODO(gap team-rows): a 608-byte team row passes through untouched. In the
-		// recorded End Season, JSB makes these changes above slot 1440:
-		//   - The loader FUN_004b04d0 reads a 608-byte row at the 607-byte columns,
-		//     and the save writes back what it read.
-		//   - When such a row then reads a height or weight of 0, the loader rolls
-		//     both in FUN_0057ce80. It rolls them while it opens the file, so a
-		//     recording of End Season does not hold those draws.
-		//   - The loader names rows 1473 to 1504 after the rows 32 slots earlier.
-		//   - FUN_0051b150 sets the career games of each named row to 1.
+		// The loader FUN_004b04d0 reads a row one byte longer than a record at the
+		// record's columns, and the save writes back what it read.
+		// TODO(gap team-rows): when such a row reads a height or weight of 0, the
+		// loader rolls both in FUN_0057ce80 while it opens the file. A recording of
+		// End Season does not hold those draws, so the engine keeps what it read.
+		if n == recordLen+1 {
+			fixed, err := rereadAt607(data)
+			if err != nil {
+				return nil, fmt.Errorf("offseason: plr line %d: %w", i+1, err)
+			}
+			data = []byte(fixed)
+			ro.lines[len(ro.lines)-1].data = data
+			n = recordLen
+		}
 		if n != recordLen {
 			continue
 		}

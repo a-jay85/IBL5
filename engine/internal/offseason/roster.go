@@ -57,6 +57,7 @@ const (
 	offSeasonHighs      = 341
 	offCareerGP         = 438
 	offCareerStats      = 442
+	offInjury           = 512
 	offConfidence       = 545
 	offGamesLost        = 549
 	offHeight           = 550
@@ -69,6 +70,7 @@ const (
 	widthPair           = 2
 	widthStat           = 4
 	widthCareer         = 5
+	widthInjury         = 32
 	widthConfidence     = 1
 	widthWeight         = 3
 	widthRating         = 3

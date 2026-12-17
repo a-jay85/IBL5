@@ -85,7 +85,7 @@ func TestArchiveRosterRoundTrip(t *testing.T) {
 
 // endSeasonMask lists the bytes that draws, or the Finals games played between
 // the two saves, set.
-var endSeasonMask = [][2]int{{52, 127}, {132, 143}, {210, 267}, {291, 321}, {355, 436}, {438, 511}, {550, 590}}
+var endSeasonMask = [][2]int{{52, 127}, {132, 143}, {210, 267}, {291, 321}, {355, 436}, {438, 511}, {550, 554}}
 
 func masked(off int) bool {
 	for _, m := range endSeasonMask {
@@ -206,8 +206,9 @@ func TestArchiveCalcRatings0607_34(t *testing.T) {
 			exact++
 		}
 	}
-	if players != 657 || exact < 636 {
-		t.Errorf("%d of %d players match all 12 ratings, want at least 636 of 657", exact, players)
+	// The other four hold ratings their stat lines do not give, such as 52 for 82.
+	if players != 657 || exact < 653 {
+		t.Errorf("%d of %d players match all 12 ratings, want at least 653 of 657", exact, players)
 	}
 }
 

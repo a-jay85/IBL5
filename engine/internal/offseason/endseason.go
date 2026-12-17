@@ -1,6 +1,7 @@
 package offseason
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -17,6 +18,9 @@ const (
 
 // maxSeasonGames is the length of a JSB season.
 const maxSeasonGames = 82
+
+// fullCondition is the condition of a player with no injury.
+const fullCondition = 100
 
 const (
 	lgePhaseOff     = 12002
@@ -47,7 +51,7 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	if err := teamPass(ro, lge, r); err != nil {
 		return Files{}, fmt.Errorf("offseason: team pass: %w", err)
 	}
-	if err := errors.Join(addCareerStats(ro), ageUp(ro), copyGroupRatings(ro)); err != nil {
+	if err := errors.Join(addCareerStats(ro), ageUp(ro), rateOldLines(ro), copyGroupRatings(ro)); err != nil {
 		return Files{}, err
 	}
 	if err := developPass(ro, lge, r); err != nil {
@@ -105,7 +109,8 @@ func offseasonDays(ro *roster) (int, error) {
 
 // endSeasonConditioning takes param days off each player's injury counter, as
 // FUN_00443d20 does. A player whose counter lands on exactly 0 takes the
-// conditioning roll. The rolled condition has no .plr byte, so it is dropped.
+// conditioning roll. The rolled condition has no .plr byte, but a player at full
+// condition loses the injury text.
 func endSeasonConditioning(ro *roster, seasonGames, param int, r *rng.RNG) error {
 	for slot := 0; slot <= maxSlot; slot++ {
 		rec := ro.at(slot)
@@ -113,8 +118,12 @@ func endSeasonConditioning(ro *roster, seasonGames, param int, r *rng.RNG) error
 			continue
 		}
 		counter := rec.num(offCounter, widthStat)
+		condition := fullCondition
 		if counter-param == 0 {
-			_ = sim.ConditioningRoll(rec.num(offStatLine, widthStat), seasonGames, r)
+			condition = sim.ConditioningRoll(rec.num(offStatLine, widthStat), seasonGames, r)
+		}
+		if condition >= fullCondition {
+			copy(rec[offInjury:offInjury+widthInjury], bytes.Repeat([]byte(" "), widthInjury))
 		}
 		if err := rec.set(offCounter, widthStat, max(counter-param, 0)); err != nil {
 			return err
@@ -178,6 +187,27 @@ func ageUp(ro *roster) error {
 		age := rec.num(offAge, widthAge)
 		err := rec.set(offAge, widthAge, age+1)
 		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rateOldLines works out the 12 ratings at byte 555 from the stat line each
+// record has before development. End Season calls FUN_0043bc50 on every slot,
+// empty ones too, right before it copies the group ratings. An empty record has
+// no turnovers, so its turnover rating comes out as 99 and the others as 0.
+func rateOldLines(ro *roster) error {
+	for slot := 1; slot <= lastPlayerSlot; slot++ {
+		rec := ro.at(slot)
+		if !savedByEndSeason(slot, rec) {
+			continue
+		}
+		if rec.named() {
+			calcRatings(rec)
+			continue
+		}
+		if err := rateEmptyRecord(rec); err != nil {
 			return err
 		}
 	}

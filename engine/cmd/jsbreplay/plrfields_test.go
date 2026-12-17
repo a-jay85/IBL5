@@ -1,0 +1,100 @@
+package main
+
+import (
+	"bytes"
+	"slices"
+	"testing"
+)
+
+// plrRecord builds a space-filled record and writes each value, space-padded on
+// the right to the field width, into the named field.
+func plrRecord(t *testing.T, values map[string]string) []byte {
+	t.Helper()
+	rec := bytes.Repeat([]byte(" "), plrRecordLen)
+	set := 0
+	for _, f := range plrFields {
+		v, ok := values[f.Name]
+		if !ok {
+			continue
+		}
+		if len(v) > f.Width {
+			t.Fatalf("value %q is wider than field %s (%d)", v, f.Name, f.Width)
+		}
+		copy(rec[f.Off:f.Off+f.Width], v)
+		set++
+	}
+	if set != len(values) {
+		t.Fatalf("set %d of %d fields; unknown name in %v", set, len(values), values)
+	}
+	return rec
+}
+
+func plrFile(recs ...[]byte) []byte {
+	return append(bytes.Join(recs, []byte("\r\n")), '\r', '\n')
+}
+
+func checkPlrDiff(t *testing.T, jsb, eng []byte, want []plrDiffEntry) {
+	t.Helper()
+	got, err := diffPLR(jsb, eng)
+	if err != nil {
+		t.Fatalf("diffPLR: %v", err)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("diffPLR = %+v, want %+v", got, want)
+	}
+}
+
+func TestPlrFieldsTileRecord(t *testing.T) {
+	var covered [plrRecordLen]int
+	names := make(map[string]bool)
+	for _, f := range plrCompared() {
+		if f.Width <= 0 {
+			t.Fatalf("%s: width %d", f.Name, f.Width)
+		}
+		if f.Off < 0 || f.Off+f.Width > plrRecordLen {
+			t.Fatalf("%s: range %d+%d is outside the record", f.Name, f.Off, f.Width)
+		}
+		if names[f.Name] {
+			t.Errorf("duplicate name %s", f.Name)
+		}
+		names[f.Name] = true
+		for i := f.Off; i < f.Off+f.Width; i++ {
+			covered[i]++
+		}
+	}
+	for i, n := range covered {
+		if n != 1 {
+			t.Errorf("byte %d covered %d times", i, n)
+		}
+	}
+}
+
+func TestDiffPLRReportsChangedField(t *testing.T) {
+	jsb := plrRecord(t, map[string]string{"ordinal": "1", "pid": "1", "name": "Smith", "age": "25"})
+	eng := plrRecord(t, map[string]string{"ordinal": "1", "pid": "1", "name": "Smith", "age": "26"})
+	checkPlrDiff(t, plrFile(jsb), plrFile(eng), []plrDiffEntry{{PID: 1, Field: "age", JSB: "25", Engine: "26"}})
+}
+
+func TestDiffPLRIgnoresBytesAfterNUL(t *testing.T) {
+	jsb := plrRecord(t, map[string]string{"ordinal": "1", "pid": "1", "name": "Smith\x00garbage"})
+	eng := plrRecord(t, map[string]string{"ordinal": "1", "pid": "1", "name": "Smith\x00other"})
+	checkPlrDiff(t, plrFile(jsb), plrFile(eng), []plrDiffEntry{})
+}
+
+func TestDiffPLRComparesParsedInts(t *testing.T) {
+	rec := func(age string) []byte {
+		return plrFile(plrRecord(t, map[string]string{"ordinal": "1", "pid": "1", "age": age}))
+	}
+	checkPlrDiff(t, rec(" 7"), rec("07"), []plrDiffEntry{})
+	checkPlrDiff(t, rec("7"), rec("8"), []plrDiffEntry{{PID: 1, Field: "age", JSB: "7", Engine: "8"}})
+}
+
+func TestDiffPLRMissingAndAddedPlayers(t *testing.T) {
+	rec := func(pid string) []byte {
+		return plrRecord(t, map[string]string{"ordinal": pid, "pid": pid})
+	}
+	checkPlrDiff(t, plrFile(rec("1"), rec("2")), plrFile(rec("1"), rec("3")), []plrDiffEntry{
+		{PID: 2, Field: "player", JSB: "present", Engine: "absent"},
+		{PID: 3, Field: "player", JSB: "absent", Engine: "present"},
+	})
+}

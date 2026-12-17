@@ -1,499 +1,70 @@
-diff --git a/ibl5/classes/DraftPickLocator/DraftPickLocatorView.php b/ibl5/classes/DraftPickLocator/DraftPickLocatorView.php
-index 392427ba94..7d72bf01f1 100644
---- a/ibl5/classes/DraftPickLocator/DraftPickLocatorView.php
-+++ b/ibl5/classes/DraftPickLocator/DraftPickLocatorView.php
-@@ -27,19 +27,39 @@ class DraftPickLocatorView implements DraftPickLocatorViewInterface
-     public function render(array $teamsWithPicks, int $currentEndingYear): string
-     {
-         $teamColorMap = $this->buildTeamColorMap($teamsWithPicks);
-+        $firstYear = $this->firstColumnYear($teamsWithPicks, $currentEndingYear);
- 
-         $html = '';
-         $html .= $this->renderTitle();
-         $html .= '<div class="sticky-scroll-wrapper">';
-diff --git a/ibl5/classes/JsbParser/Contracts/JsbExportRepositoryInterface.php b/ibl5/classes/JsbParser/Contracts/JsbExportRepositoryInterface.php
-index e8a7129f84..c276ea8e2a 100644
---- a/ibl5/classes/JsbParser/Contracts/JsbExportRepositoryInterface.php
-+++ b/ibl5/classes/JsbParser/Contracts/JsbExportRepositoryInterface.php
-@@ -29,7 +29,7 @@ interface JsbExportRepositoryInterface extends PlrExportRepositoryInterface
-      *     pick_year: int|null,
-      *     pick_round: int|null,
-      *     pick_teamid: int|null
--     * }> The pick_* fields come from `ibl_draft_picks` for a draft pick item and are null otherwise
-+     * }> The pick_* fields come from `ibl_draft_picks` for a draft pick item (a pick the offseason rollover moved falls back to `ibl_draft_picks_history` by pickid) and are null otherwise
-      */
-     public function getCompletedTradeItems(string $seasonStartDate): array;
- }
-diff --git a/ibl5/classes/JsbParser/JsbExportRepository.php b/ibl5/classes/JsbParser/JsbExportRepository.php
-index f75d7e9c3f..7e5f237242 100644
---- a/ibl5/classes/JsbParser/JsbExportRepository.php
-+++ b/ibl5/classes/JsbParser/JsbExportRepository.php
-@@ -187,12 +187,16 @@ public function getCompletedTradeItems(string $seasonStartDate): array
-         $rows = $this->fetchAll(
-             'SELECT t.tradeofferid, t.itemid, t.itemtype,
-                     t.trade_from, t.trade_to, t.created_at,
--                    dp.year AS pick_year, dp.round AS pick_round, dp.teampick_teamid AS pick_teamid
-+                    COALESCE(dp.year, dph.year) AS pick_year,
-+                    COALESCE(dp.round, dph.round) AS pick_round,
-+                    COALESCE(dp.teampick_teamid, dph.teampick_teamid) AS pick_teamid
-              FROM `ibl_trade_info` t
-diff --git a/ibl5/classes/LeagueControlPanel/LeagueControlPanelView.php b/ibl5/classes/LeagueControlPanel/LeagueControlPanelView.php
-index 9635666b36..02be73506e 100644
---- a/ibl5/classes/LeagueControlPanel/LeagueControlPanelView.php
-+++ b/ibl5/classes/LeagueControlPanel/LeagueControlPanelView.php
-@@ -30,6 +30,9 @@ public function render(array $leagueConfig, string $currentLeague, array $panelD
-     <?= HtmlSanitizer::trusted($this->renderFlashMessage($resultMessage, $resultSuccess)) ?>
-     <?= HtmlSanitizer::trusted($this->renderLeagueSwitcher($leagueConfig, $currentLeague)) ?>
- 
-+<?php if ($currentLeague === 'ibl'): ?>
-+    <div class="lcp-control-row"><a href="modules.php?name=LeagueControlPanel&amp;view=offseason">Offseason checklist</a></div>
-+<?php endif; ?>
-     <form action="modules.php?name=LeagueControlPanel" method="POST">
-         <input type="hidden" name="current_phase" value="<?= HtmlSanitizer::e($panelData['phase']) ?>">
-diff --git a/ibl5/classes/LeagueControlPanel/README.md b/ibl5/classes/LeagueControlPanel/README.md
-index b1e8b8ef7e..091caf73fe 100644
---- a/ibl5/classes/LeagueControlPanel/README.md
-+++ b/ibl5/classes/LeagueControlPanel/README.md
-@@ -47,6 +47,16 @@ Admin control panel for managing league settings, season phases, and system-wide
- | `generate_awards` | Generate season awards from end-of-year votes and `Leaders.htm` (Playoffs or Draft phase only) |
- | `set_finals_mvp` | Set the IBL Finals MVP for the current season |
- 
-+## Offseason checklist
-+
-+`modules.php?name=LeagueControlPanel&view=offseason` lists the offseason steps in order. It sits behind the module's admin guards, and its POST form uses the CSRF form name `lcp_offseason`. The page works only in the IBL.
-+
-+- `OffseasonStepRegistry::steps()` is the one list of steps. A new step is one entry there, and an action step also needs a case in `OffseasonChecklistService::runAction()`.
-diff --git a/ibl5/classes/Module/Factories/LeagueControlPanelFactory.php b/ibl5/classes/Module/Factories/LeagueControlPanelFactory.php
-index 12b495b953..c402b25e68 100644
---- a/ibl5/classes/Module/Factories/LeagueControlPanelFactory.php
-+++ b/ibl5/classes/Module/Factories/LeagueControlPanelFactory.php
-@@ -71,6 +71,32 @@ public function csvExporter(): \LeagueControlPanel\ActivePlayersCsvExporter
-         return new \LeagueControlPanel\ActivePlayersCsvExporter($this->repository());
-     }
- 
-+    public function offseasonRepository(): \OffseasonChecklist\OffseasonRepository
-+    {
-+        return new \OffseasonChecklist\OffseasonRepository(
-+            $this->services->db(),
-+            $this->services->leagueContext()
-diff --git a/ibl5/classes/OffseasonChecklist/ChampionAwardService.php b/ibl5/classes/OffseasonChecklist/ChampionAwardService.php
-new file mode 100644
-index 0000000000..5cc883cd7a
---- /dev/null
-+++ b/ibl5/classes/OffseasonChecklist/ChampionAwardService.php
-@@ -0,0 +1,52 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace OffseasonChecklist;
-diff --git a/ibl5/classes/OffseasonChecklist/DraftPickRolloverService.php b/ibl5/classes/OffseasonChecklist/DraftPickRolloverService.php
-new file mode 100644
-index 0000000000..3ef2d709ba
---- /dev/null
-+++ b/ibl5/classes/OffseasonChecklist/DraftPickRolloverService.php
-@@ -0,0 +1,49 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace OffseasonChecklist;
-diff --git a/ibl5/classes/OffseasonChecklist/OffseasonChecklistService.php b/ibl5/classes/OffseasonChecklist/OffseasonChecklistService.php
-new file mode 100644
-index 0000000000..f68498ab8f
---- /dev/null
-+++ b/ibl5/classes/OffseasonChecklist/OffseasonChecklistService.php
-@@ -0,0 +1,67 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace OffseasonChecklist;
 diff --git a/ibl5/classes/OffseasonChecklist/OffseasonChecklistView.php b/ibl5/classes/OffseasonChecklist/OffseasonChecklistView.php
 new file mode 100644
 index 0000000000..833e589d36
 --- /dev/null
 +++ b/ibl5/classes/OffseasonChecklist/OffseasonChecklistView.php
-@@ -0,0 +1,151 @@
-+
-+    <?= HtmlSanitizer::trusted($this->renderFlash($flash, $flashSuccess)) ?>
+@@ -0,0 +1,4 @@
 +
 +    <form action="modules.php?name=LeagueControlPanel&amp;view=offseason" method="POST" data-ibl-confirm="Run this offseason step? It changes league data and this page cannot undo it.">
 +        <?= \Security\CsrfGuard::generateToken(self::CSRF_FORM_NAME) ?>
 +        <ol id="offseason-checklist">
-+<?php foreach ($rows as $index => $row): ?>
 diff --git a/ibl5/classes/OffseasonChecklist/OffseasonRepository.php b/ibl5/classes/OffseasonChecklist/OffseasonRepository.php
 new file mode 100644
 index 0000000000..584f80dd67
 --- /dev/null
 +++ b/ibl5/classes/OffseasonChecklist/OffseasonRepository.php
-@@ -0,0 +1,330 @@
-+     */
-+    public function recordStepRun(string $stepKey, int $seasonYear, ?string $actor, string $summary): void
+@@ -0,0 +1,4 @@
 +    {
 +        $this->execute(
 +            "INSERT INTO `ibl_offseason_step_log` (step_key, season_year, actor, summary) VALUES (?, ?, ?, ?)",
 +            "siss",
-+            $stepKey,
 diff --git a/ibl5/classes/OffseasonChecklist/OffseasonStep.php b/ibl5/classes/OffseasonChecklist/OffseasonStep.php
 new file mode 100644
 index 0000000000..7c0e8a4e10
 --- /dev/null
 +++ b/ibl5/classes/OffseasonChecklist/OffseasonStep.php
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,5 @@
 +<?php
 +
 +declare(strict_types=1);
 +
 +namespace OffseasonChecklist;
-diff --git a/ibl5/classes/OffseasonChecklist/OffseasonStepRegistry.php b/ibl5/classes/OffseasonChecklist/OffseasonStepRegistry.php
-new file mode 100644
-index 0000000000..c201e83cf6
---- /dev/null
-+++ b/ibl5/classes/OffseasonChecklist/OffseasonStepRegistry.php
-@@ -0,0 +1,68 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace OffseasonChecklist;
-diff --git a/ibl5/classes/ProjectedDraftOrder/ProjectedDraftOrderRepository.php b/ibl5/classes/ProjectedDraftOrder/ProjectedDraftOrderRepository.php
-index 766aff0626..79c4215c74 100644
---- a/ibl5/classes/ProjectedDraftOrder/ProjectedDraftOrderRepository.php
-+++ b/ibl5/classes/ProjectedDraftOrder/ProjectedDraftOrderRepository.php
-@@ -45,15 +45,26 @@ public function getPlayedGames(int $seasonYear): array
-         return $this->fetchAll(
-             "SELECT ownerofpick, teampick, round, notes
-              FROM `ibl_draft_picks`
-+             WHERE year = ? AND round IN (1, 2)
-+             UNION ALL
-+             SELECT ownerofpick, teampick, round, notes
-+             FROM `ibl_draft_picks_history`
-              WHERE year = ? AND round IN (1, 2)",
-diff --git a/ibl5/classes/Trading/Contracts/TradeProcessorInterface.php b/ibl5/classes/Trading/Contracts/TradeProcessorInterface.php
-index ddd33ba85a..4ee3702799 100644
---- a/ibl5/classes/Trading/Contracts/TradeProcessorInterface.php
-+++ b/ibl5/classes/Trading/Contracts/TradeProcessorInterface.php
-@@ -21,6 +21,13 @@ interface TradeProcessorInterface
-+     * owner, most often because the offseason rollover already drafted and archived
-+     * it. Nothing in the trade moves.
-+     */
-+    public const DRAFT_PICK_UNAVAILABLE_ERROR = 'A draft pick in this trade is no longer available, so the trade was not processed.';
-+
-     /**
-      * Process a complete trade acceptance
-      *
-diff --git a/ibl5/classes/Trading/TradeOfferGrouper.php b/ibl5/classes/Trading/TradeOfferGrouper.php
-index 087dbc8633..0f272fe780 100644
---- a/ibl5/classes/Trading/TradeOfferGrouper.php
-+++ b/ibl5/classes/Trading/TradeOfferGrouper.php
-@@ -241,7 +241,6 @@ private function resolveTradeItemFromMaps(int $itemId, string $itemType, string
-     {
-         if ($itemType === TradeItemType::DraftPick->value) {
-             $pick = $picksMap[$itemId] ?? null;
--            $description = '';
-             $notes = null;
- 
-             if ($pick !== null) {
-diff --git a/ibl5/classes/Trading/TradeProcessor.php b/ibl5/classes/Trading/TradeProcessor.php
-index 0db34fb568..d4302a96c8 100644
---- a/ibl5/classes/Trading/TradeProcessor.php
-+++ b/ibl5/classes/Trading/TradeProcessor.php
-@@ -116,6 +116,17 @@ public function processTrade(int $offerId): array
-+
-+                // A pick that cannot move (the offseason rollover drafted and archived it)
-+                // must stop the whole trade, or the players and cash move without it.
-+                if ($itemType === TradeItemType::DraftPick->value && !$result['success']) {
-+                    $this->db->rollback();
-+                    return [
-+                        'success' => false,
-+                        'error' => self::DRAFT_PICK_UNAVAILABLE_ERROR
-diff --git a/ibl5/design/components/league-control-panel.css b/ibl5/design/components/league-control-panel.css
-index be8640a3b5..219ef55eca 100644
---- a/ibl5/design/components/league-control-panel.css
-+++ b/ibl5/design/components/league-control-panel.css
-@@ -53,6 +53,62 @@
-   }
- 
-+  /* Offseason checklist (OffseasonChecklistView). Line 1: number, label, status,
-+     action. Line 2, action rows only: the "Last run" text, which wraps so the
-+     run's result is never cut off. */
-+  .lcp-step {
-+    display: flex;
-+    align-items: baseline;
-diff --git a/ibl5/docs/schema/current-schema.sql b/ibl5/docs/schema/current-schema.sql
-index 8bf29765dd..c86950bee5 100644
---- a/ibl5/docs/schema/current-schema.sql
-+++ b/ibl5/docs/schema/current-schema.sql
-@@ -1292,6 +1292,30 @@ CREATE TABLE `ibl_draft_picks` (
-   CONSTRAINT `fk_draftpick_teampick_teamid` FOREIGN KEY (`teampick_teamid`) REFERENCES `ibl_team_info` (`teamid`) ON DELETE CASCADE ON UPDATE CASCADE
- ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
- /*!40101 SET character_set_client = @saved_cs_client */;
-+DROP TABLE IF EXISTS `ibl_draft_picks_history`;
-+/*!40101 SET @saved_cs_client     = @@character_set_client */;
-+/*!50503 SET character_set_client = utf8mb4 */;
-+CREATE TABLE `ibl_draft_picks_history` (
-+  `pickid` int(11) NOT NULL COMMENT 'Original ibl_draft_picks.pickid; ibl_trade_info.itemid joins on it',
-diff --git a/ibl5/infection-shards.json b/ibl5/infection-shards.json
-index db98f8da50..39cdbbcac0 100644
---- a/ibl5/infection-shards.json
-+++ b/ibl5/infection-shards.json
-@@ -5,7 +5,7 @@
-     {"shard": "s02", "members": ["HeadToHeadRecords","JsbParser","PageLayout","Search","SeasonArchive","Security","Settings","TeamOrderBy.php","TrainingCampRatingsDiff","Utilities"]},
-     {"shard": "s03", "members": ["AllStarAppearances","Boxscore","ComparePlayers","Contracts","DraftPickLocator","Logging","NextSim","Standings","TeamOffDefStats","UI"]},
-     {"shard": "s04", "members": ["Auth","Clock","LeagueConfig","LeagueStarters","Mail","Negotiation","ProjectedDraftOrder","Updater","Validation","Voting"]},
--    {"shard": "s05", "members": ["BulkImport","Cache","Database","Draft","DraftInfo","EngineBundle","EngineShadow","PlayerSearch","Trading"]},
-+    {"shard": "s05", "members": ["BulkImport","Cache","Database","Draft","DraftInfo","EngineBundle","EngineShadow","OffseasonChecklist","PlayerSearch","Trading"]},
-     {"shard": "s06", "members": ["CapSpace","Cli","Debug","DepthChart","DepthChartSnapshot","Extension","FreeAgency","League","LeagueSchedule","Legal"]},
-     {"shard": "s07", "members": ["Api","BasketballStats","Discord","FranchiseHistory","LastSimRecap","LeagueControlPanel","RookieOption","Season","SeasonRosterChanges","YourAccount"]},
-     {"shard": "s08", "members": ["ActivityTracker","ContractList","Http","Navigation","OnThisDay","Repositories","Rivalries","SeasonHighs","Team","TeamSchedule","TransactionHistory"]},
 diff --git a/ibl5/migrations/230_create_offseason_tables.sql b/ibl5/migrations/230_create_offseason_tables.sql
 new file mode 100644
 index 0000000000..feb0a081e0
 --- /dev/null
 +++ b/ibl5/migrations/230_create_offseason_tables.sql
-@@ -0,0 +1,17 @@
-+-- destructive-migration[tighten-not-null]: false positive, the ALTER targets the table this file just created and only drops AUTO_INCREMENT
-+-- rollback-incompatible: only production's SchemaInvariantTest FK-gap inventory breaks, since it pins the exact list of pid/teamid columns without an FK and the FK-free ibl_draft_picks_history table adds two; production PHP never reads either new table
+@@ -0,0 +1,3 @@
 +CREATE TABLE IF NOT EXISTS `ibl_draft_picks_history` LIKE `ibl_draft_picks`;
 +ALTER TABLE `ibl_draft_picks_history`
 +  MODIFY `pickid` int(11) NOT NULL COMMENT 'Original ibl_draft_picks.pickid; ibl_trade_info.itemid joins on it',
-+  ADD COLUMN `archived_at` timestamp NOT NULL DEFAULT current_timestamp() COMMENT 'When the offseason rollover moved the row';
-+
 diff --git a/ibl5/modules/LeagueControlPanel/index.php b/ibl5/modules/LeagueControlPanel/index.php
 index f61254331f..54547fbe54 100644
 --- a/ibl5/modules/LeagueControlPanel/index.php
 +++ b/ibl5/modules/LeagueControlPanel/index.php
-@@ -37,6 +37,39 @@
-+    $offseasonService = $factory->offseasonChecklistService();
-+    $seasonYearSetting = $repository->getSetting('Current Season Ending Year');
+@@ -37,0 +37,4 @@
 +    $seasonYear = is_string($seasonYearSetting) ? (int) $seasonYearSetting : 0;
 +    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 +        if (!\Security\CsrfGuard::validateSubmittedToken('lcp_offseason')) {
 +            \Utilities\HtmxHelper::redirect($offseasonUrl . '&error=' . rawurlencode('Invalid or expired form submission. Please reload and try again.'));
-+        }
-diff --git a/ibl5/phpunit-mutation.xml b/ibl5/phpunit-mutation.xml
-index 557470241d..5435c6a3b8 100644
---- a/ibl5/phpunit-mutation.xml
-+++ b/ibl5/phpunit-mutation.xml
-@@ -265,6 +265,9 @@
-         <testsuite name="LeagueControlPanel Module Tests">
-             <directory>tests/LeagueControlPanel</directory>
-         </testsuite>
-+        <testsuite name="OffseasonChecklist Module Tests">
-+            <directory>tests/OffseasonChecklist</directory>
-+        </testsuite>
-         <testsuite name="Updater Module Tests">
-             <directory>tests/Updater</directory>
 diff --git a/ibl5/phpunit.xml b/ibl5/phpunit.xml
 index d0412e5344..a4a399c3e5 100644
 --- a/ibl5/phpunit.xml
 +++ b/ibl5/phpunit.xml
-@@ -271,6 +271,9 @@
-         <testsuite name="LeagueControlPanel Module Tests">
-             <directory>tests/LeagueControlPanel</directory>
+@@ -271,2 +271,5 @@
          </testsuite>
 +        <testsuite name="OffseasonChecklist Module Tests">
 +            <directory>tests/OffseasonChecklist</directory>
 +        </testsuite>
          <testsuite name="Updater Module Tests">
-             <directory>tests/Updater</directory>
-diff --git a/ibl5/test-state.php b/ibl5/test-state.php
-index d86655aabd..1c7c1747f8 100644
---- a/ibl5/test-state.php
-+++ b/ibl5/test-state.php
-@@ -152,6 +152,7 @@ function e2eAuth(): \Delight\Auth\Auth
-     'set-draft-pick-notes',
-     'set-eoy-votes',
-     'set-leaders-htm',
-+    'set-offseason-step-log',
-     'set-player-name',
-     'shadow-log',
- ];
-diff --git a/ibl5/tests/DatabaseIntegration/DatabaseTestCase.php b/ibl5/tests/DatabaseIntegration/DatabaseTestCase.php
-index 931ca97dfa..4273d47a9f 100644
---- a/ibl5/tests/DatabaseIntegration/DatabaseTestCase.php
-+++ b/ibl5/tests/DatabaseIntegration/DatabaseTestCase.php
-@@ -691,7 +691,7 @@ protected function insertFaOfferRow(int $pid, int $teamid, string $playerName, s
-     /**
-      * Insert a row into ibl_demands. PK is `pid` (int, FK to ibl_plr.pid).
-      *
--     * @param array<string, int> $overrides Column overrides for dem1–dem6
-+     * @param array<string, int|string> $overrides Column overrides (dem1–dem6, created_at)
-      */
-     protected function insertDemandRow(string $name, int $pid, array $overrides = []): void
-     {
-diff --git a/ibl5/tests/DatabaseIntegration/JsbExportRepositoryTest.php b/ibl5/tests/DatabaseIntegration/JsbExportRepositoryTest.php
-index dde52cddc0..a0a42c68c9 100644
---- a/ibl5/tests/DatabaseIntegration/JsbExportRepositoryTest.php
-+++ b/ibl5/tests/DatabaseIntegration/JsbExportRepositoryTest.php
-@@ -252,6 +252,49 @@ public function testGetCompletedTradeItemsJoinsDraftPickYearRoundAndOriginalTeam
-         self::assertNull($rows[1]['pick_teamid']);
-     }
- 
-+    public function testGetCompletedTradeItemsFallsBackToPickHistoryRow(): void
-+    {
-+        $historyPickId = 990000001;
-+        $this->insertRow('ibl_draft_picks_history', [
-+            'pickid' => $historyPickId,
-diff --git a/ibl5/tests/DatabaseIntegration/OffseasonRepositoryTest.php b/ibl5/tests/DatabaseIntegration/OffseasonRepositoryTest.php
-new file mode 100644
-index 0000000000..4323180f70
---- /dev/null
-+++ b/ibl5/tests/DatabaseIntegration/OffseasonRepositoryTest.php
-@@ -0,0 +1,455 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace Tests\DatabaseIntegration;
-diff --git a/ibl5/tests/DatabaseIntegration/ProjectedDraftOrderRepositoryTest.php b/ibl5/tests/DatabaseIntegration/ProjectedDraftOrderRepositoryTest.php
-index d36cf5da0a..bcd93c69e3 100644
---- a/ibl5/tests/DatabaseIntegration/ProjectedDraftOrderRepositoryTest.php
-+++ b/ibl5/tests/DatabaseIntegration/ProjectedDraftOrderRepositoryTest.php
-@@ -131,6 +131,37 @@ public function testGetPickOwnershipFiltersRoundsOneAndTwo(): void
-         self::assertCount(2, $result);
-     }
- 
-+    public function testGetPickOwnershipReadsRolledOverPicksFromHistory(): void
-+    {
-+        // After the offseason rollover, the finished draft's traded pick lives only in history.
-+        $this->insertRow('ibl_draft_picks_history', [
-+            'pickid' => 990000101,
-diff --git a/ibl5/tests/DatabaseIntegration/SchemaInvariantTest.php b/ibl5/tests/DatabaseIntegration/SchemaInvariantTest.php
-index cdd8f95b1a..3cf334d67e 100644
---- a/ibl5/tests/DatabaseIntegration/SchemaInvariantTest.php
-+++ b/ibl5/tests/DatabaseIntegration/SchemaInvariantTest.php
-@@ -172,6 +172,8 @@ class SchemaInvariantTest extends DatabaseTestCase
-         'ibl_box_scores_teams_season2007_phantom_backup.home_teamid' => 'season-2007 phantom-delete undo record; deliberately FK-free so an ON DELETE CASCADE from ibl_plr / ibl_team_info can never erase the rows the rollback restores from',
-         'ibl_box_scores_teams_season2007_phantom_backup.visitor_teamid' => 'season-2007 phantom-delete undo record; deliberately FK-free so an ON DELETE CASCADE from ibl_plr / ibl_team_info can never erase the rows the rollback restores from',
-         'ibl_gm_tenures_backup_207.franchise_id' => 'migration-207 backfill undo record; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_team_info can never erase the rows the undo script restores from',
-+        'ibl_draft_picks_history.owner_teamid' => 'offseason pick-rollover archive; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_team_info can never erase the archived picks that trade history joins on',
-+        'ibl_draft_picks_history.teampick_teamid' => 'offseason pick-rollover archive; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_team_info can never erase the archived picks that trade history joins on',
-         'ibl_jsb_allstar_rosters_backup_210.pid' => 'migration-210 backfill undo record; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_plr can never erase the rows the undo script restores from',
-         'ibl_jsb_allstar_scores_backup_210.pid' => 'migration-210 backfill undo record; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_plr can never erase the rows the undo script restores from',
-         'ibl_hist_backup_stale_copies.pid' => 'migration-224 repair undo record; CREATE TABLE ... LIKE copies no FKs, and staying FK-free means an ON DELETE CASCADE from ibl_plr can never erase the rows the down file restores from',
-diff --git a/ibl5/tests/DraftPickLocator/DraftPickLocatorViewTest.php b/ibl5/tests/DraftPickLocator/DraftPickLocatorViewTest.php
-index 9af3936673..0b33a1cdc0 100644
---- a/ibl5/tests/DraftPickLocator/DraftPickLocatorViewTest.php
-+++ b/ibl5/tests/DraftPickLocator/DraftPickLocatorViewTest.php
-@@ -176,4 +176,181 @@ public function testPickCellsLinkToTeamPage(): void
-         $this->assertStringContainsString('class="draft-pick-logo"', $result);
-     }
-+
-+    public function testPickSitsUnderItsOwnYearWhenEarlierYearsAreMissing(): void
-+    {
-+        $teams = [
-+            [
-+                'teamId' => 1,
-diff --git a/ibl5/tests/LeagueControlPanel/LeagueControlPanelViewTest.php b/ibl5/tests/LeagueControlPanel/LeagueControlPanelViewTest.php
-index d54d615db5..0a3fa809eb 100644
---- a/ibl5/tests/LeagueControlPanel/LeagueControlPanelViewTest.php
-+++ b/ibl5/tests/LeagueControlPanel/LeagueControlPanelViewTest.php
-@@ -424,6 +424,20 @@ public function testOlympicsHidesTriviaControls(): void
-         $this->assertStringNotContainsString('value="deactivate_trivia"', $html);
-     }
- 
-+    public function testIblShowsOffseasonChecklistLink(): void
-+    {
-+        $html = $this->renderWithDefaults(['currentLeague' => 'ibl']);
-+
-+        $this->assertStringContainsString('<a href="modules.php?name=LeagueControlPanel&amp;view=offseason">Offseason checklist</a>', $html);
 diff --git a/ibl5/tests/OffseasonChecklist/ChampionAwardServiceTest.php b/ibl5/tests/OffseasonChecklist/ChampionAwardServiceTest.php
 new file mode 100644
 index 0000000000..884df4ee5e
 --- /dev/null
 +++ b/ibl5/tests/OffseasonChecklist/ChampionAwardServiceTest.php
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,5 @@
 +<?php
 +
 +declare(strict_types=1);
 +
 +namespace Tests\OffseasonChecklist;
-diff --git a/ibl5/tests/OffseasonChecklist/DraftPickRolloverServiceTest.php b/ibl5/tests/OffseasonChecklist/DraftPickRolloverServiceTest.php
-new file mode 100644
-index 0000000000..60ff74f1f9
---- /dev/null
-+++ b/ibl5/tests/OffseasonChecklist/DraftPickRolloverServiceTest.php
-@@ -0,0 +1,85 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace Tests\OffseasonChecklist;
-diff --git a/ibl5/tests/OffseasonChecklist/OffseasonChecklistServiceTest.php b/ibl5/tests/OffseasonChecklist/OffseasonChecklistServiceTest.php
-new file mode 100644
-index 0000000000..662a0586ee
---- /dev/null
-+++ b/ibl5/tests/OffseasonChecklist/OffseasonChecklistServiceTest.php
-@@ -0,0 +1,122 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace Tests\OffseasonChecklist;
-diff --git a/ibl5/tests/OffseasonChecklist/OffseasonChecklistViewTest.php b/ibl5/tests/OffseasonChecklist/OffseasonChecklistViewTest.php
-new file mode 100644
-index 0000000000..687392c8ce
---- /dev/null
-+++ b/ibl5/tests/OffseasonChecklist/OffseasonChecklistViewTest.php
-@@ -0,0 +1,323 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace Tests\OffseasonChecklist;
-diff --git a/ibl5/tests/OffseasonChecklist/OffseasonStepRegistryTest.php b/ibl5/tests/OffseasonChecklist/OffseasonStepRegistryTest.php
-new file mode 100644
-index 0000000000..0edd28c901
---- /dev/null
-+++ b/ibl5/tests/OffseasonChecklist/OffseasonStepRegistryTest.php
-@@ -0,0 +1,77 @@
-+<?php
-+
-+declare(strict_types=1);
-+
-+namespace Tests\OffseasonChecklist;
-diff --git a/ibl5/tests/Trading/TradeOfferGrouperTest.php b/ibl5/tests/Trading/TradeOfferGrouperTest.php
-index fdd9931ba3..57344228c2 100644
---- a/ibl5/tests/Trading/TradeOfferGrouperTest.php
-+++ b/ibl5/tests/Trading/TradeOfferGrouperTest.php
-@@ -115,6 +115,29 @@ public function testGroupOffersResolvesPickItem(): void
-         $this->assertStringContainsString('Round 1', $item['description']);
-     }
- 
-+    public function testGroupOffersFlagsPickThatNoLongerExists(): void
-+    {
-+        $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
-+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
-+        $assetRepo->method('getPlayersByIds')->willReturn([]);
-diff --git a/ibl5/tests/Trading/TradeProcessorTest.php b/ibl5/tests/Trading/TradeProcessorTest.php
-index 4caa3681fc..639f84c629 100644
---- a/ibl5/tests/Trading/TradeProcessorTest.php
-+++ b/ibl5/tests/Trading/TradeProcessorTest.php
-@@ -131,6 +131,56 @@ protected function sendNotifications(array $parties, string $offeringTeamName, s
-+     * A pick the offseason rollover already archived cannot move. The trade must stop
-+     * and roll back, not complete with the players and cash alone.
-+     */
-+    public function testProcessTradeRollsBackWhenDraftPickNoLongerExists(): void
-+    {
-+        $auditSpy = $this->createMock(\Psr\Log\LoggerInterface::class);
-+        $auditSpy->expects($this->never())->method('info');
-+
-diff --git a/ibl5/tests/e2e/flows/offseason-checklist.spec.ts b/ibl5/tests/e2e/flows/offseason-checklist.spec.ts
-new file mode 100644
-index 0000000000..e9b9359575
---- /dev/null
-+++ b/ibl5/tests/e2e/flows/offseason-checklist.spec.ts
-@@ -0,0 +1,187 @@
-+import { test as publicTest, expect } from '../fixtures/public';
-+import { test as authTest } from '../fixtures/auth';
-+import { test as regularTest } from '../fixtures/auth-regular';
-+import { assertNoPhpErrors } from '../helpers/php-errors';
-+import { setAward } from '../helpers/test-state';
-diff --git a/ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/league-control-panel-mobile.png b/ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/league-control-panel-mobile.png
-index 42445ffea6..9144c01f9a 100644
-Binary files a/ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/league-control-panel-mobile.png and b/ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/league-control-panel-mobile.png differ
-diff --git a/ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/league-control-panel.png b/ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/league-control-panel.png
-index 66232864e7..f4319cfbc9 100644
-Binary files a/ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/league-control-panel.png and b/ibl5/tests/e2e/smoke/visual-regression.spec.ts-snapshots/league-control-panel.png differ

@@ -2,133 +2,45 @@ diff --git a/ibl5/classes/Boxscore/AllStarTeamRepository.php b/ibl5/classes/Boxs
 index 086d789c39..d9dffc2e84 100644
 --- a/ibl5/classes/Boxscore/AllStarTeamRepository.php
 +++ b/ibl5/classes/Boxscore/AllStarTeamRepository.php
-@@ -100,11 +100,20 @@ public function getPlayersForAllStarTeam(string $date, int $teamid): array
-      */
-     public function renameAllStarTeam(int $recordId, string $newName): int
+@@ -100,4 +100,1 @@ public function getPlayersForAllStarTeam(string $date, int $teamid): array
      {
 -        return $this->execute(
 -            "UPDATE `ibl_box_scores_teams` SET name = ? WHERE id = ?",
 -            "si",
--            $newName,
 diff --git a/ibl5/classes/Boxscore/BoxscoreView.php b/ibl5/classes/Boxscore/BoxscoreView.php
 index 7b32f1e8dc..aa75bbdea7 100644
 --- a/ibl5/classes/Boxscore/BoxscoreView.php
 +++ b/ibl5/classes/Boxscore/BoxscoreView.php
-@@ -122,7 +135,7 @@ public function renderAllStarRenameUI(array $pendingRenames): string
-     <div class="ibl-card__body">
-         <?php foreach ($pendingRenames as $entry): ?>
+@@ -122,2 +135,2 @@ public function renderAllStarRenameUI(array $pendingRenames): string
 -        <div class="all-star-rename" data-record-id="<?= (int) $entry['id'] ?>">
 +        <div class="all-star-rename" data-record-id="<?= (int) $entry['id'] ?>" data-csrf-token="<?= HtmlSanitizer::safeHtmlOutput(CsrfGuard::generateRawToken(self::allStarRenameCsrfForm((int) $entry['id']))) ?>">
              <h3 class="all-star-rename__heading">
-                 <?= (int) $entry['seasonYear'] ?> All-Star Game &mdash;
-                 <?= HtmlSanitizer::safeHtmlOutput($entry['teamLabel']) ?>
 diff --git a/ibl5/classes/Boxscore/Contracts/AllStarTeamRepositoryInterface.php b/ibl5/classes/Boxscore/Contracts/AllStarTeamRepositoryInterface.php
 index 3666620595..b890418a43 100644
 --- a/ibl5/classes/Boxscore/Contracts/AllStarTeamRepositoryInterface.php
 +++ b/ibl5/classes/Boxscore/Contracts/AllStarTeamRepositoryInterface.php
-@@ -13,6 +13,13 @@
+@@ -13,0 +13,5 @@
 +     * team row of the same All-Star game (unique key uq_game_team, compared
 +     * case-insensitively by the utf8mb4_unicode_ci collation).
 +     */
 +    public const RENAME_DUPLICATE_NAME = -1;
 +
-     /**
-      * Find All-Star Game team names from existing boxscore records
-      *
 diff --git a/ibl5/scripts/allStarRename.php b/ibl5/scripts/allStarRename.php
 index 203191254a..a18cc6d349 100644
 --- a/ibl5/scripts/allStarRename.php
 +++ b/ibl5/scripts/allStarRename.php
-@@ -26,8 +26,18 @@
-+// CSRF: one single-use token per All-Star record, minted by BoxscoreView's rename card.
-+// Runs before validation and before any write. A rejection returns no fresh token.
+@@ -26,0 +26,3 @@
 +$csrfForm = Boxscore\BoxscoreView::allStarRenameCsrfForm($renameTeamId);
 +if (!\Security\CsrfGuard::validateSubmittedToken($csrfForm)) {
 +    http_response_code(403);
-+    echo json_encode(['success' => false, 'error' => 'Invalid or expired form submission.']);
-+    exit;
-diff --git a/ibl5/test-state.php b/ibl5/test-state.php
-index 62f97c8bb9..d86655aabd 100644
---- a/ibl5/test-state.php
-+++ b/ibl5/test-state.php
-@@ -129,6 +129,7 @@ function e2eAuth(): \Delight\Auth\Auth
-     'get-allstar-name',
-     'get-google-sheet-connection',
-     'get-votes',
-+    'render-allstar-rename',
-     'reset-allstar-names',
-     'reset-demands',
-     'reset-draft-order',
 diff --git a/ibl5/tests/Boxscore/BoxscoreViewAllStarRenameCsrfTest.php b/ibl5/tests/Boxscore/BoxscoreViewAllStarRenameCsrfTest.php
 new file mode 100644
 index 0000000000..c019ec3c33
 --- /dev/null
 +++ b/ibl5/tests/Boxscore/BoxscoreViewAllStarRenameCsrfTest.php
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,5 @@
 +<?php
 +
 +declare(strict_types=1);
 +
 +namespace Tests\Boxscore;
-diff --git a/ibl5/tests/Boxscore/RegularSeasonGameProcessorTest.php b/ibl5/tests/Boxscore/RegularSeasonGameProcessorTest.php
-index 513830ca10..3ca040c11d 100644
---- a/ibl5/tests/Boxscore/RegularSeasonGameProcessorTest.php
-+++ b/ibl5/tests/Boxscore/RegularSeasonGameProcessorTest.php
-@@ -148,7 +148,7 @@ public function testPassesFranchiseNamesToWriter(): void
-         self::assertSame(['action' => 'insert', 'linesProcessed' => 26, 'messages' => []], $result);
-     }
- 
--    public function testPassesNullNameWhenFranchiseNameExceedsColumn(): void
-+    public function testPassesNullNameWhenFranchiseNameExceedsImportCap(): void
-     {
-         $resolver = self::createStub(GameUpsertResolver::class);
-         $resolver->method('resolve')->willReturn('insert');
-diff --git a/ibl5/tests/DatabaseIntegration/AllStarTeamRepositoryTest.php b/ibl5/tests/DatabaseIntegration/AllStarTeamRepositoryTest.php
-index 0658cb8284..a33d7bb203 100644
---- a/ibl5/tests/DatabaseIntegration/AllStarTeamRepositoryTest.php
-+++ b/ibl5/tests/DatabaseIntegration/AllStarTeamRepositoryTest.php
-@@ -163,6 +163,110 @@ public function testRenameAllStarTeamUpdatesName(): void
-         self::assertSame('Team LeBron', $row['name']);
-     }
- 
-+    public function testRenameAllStarTeamLeavesNonAllStarRowUnchanged(): void
-+    {
-+        $id = $this->insertRow('ibl_box_scores_teams', [
-+            'game_date' => '2025-03-01',
-+            'name' => 'Regular Home',
-diff --git a/ibl5/tests/DatabaseIntegration/BoxScoreTeamNameBackfillMigrationTest.php b/ibl5/tests/DatabaseIntegration/BoxScoreTeamNameBackfillMigrationTest.php
-index 964af4e959..2fbf3afab4 100644
---- a/ibl5/tests/DatabaseIntegration/BoxScoreTeamNameBackfillMigrationTest.php
-+++ b/ibl5/tests/DatabaseIntegration/BoxScoreTeamNameBackfillMigrationTest.php
-@@ -173,7 +173,7 @@ public function testSecondRunIsNoOp(): void
-         self::assertSame($backupAfterFirst, $this->backupCount());
-     }
- 
--    public function testAbortsWhenTargetNameExceedsColumn(): void
-+    public function testAbortsWhenTargetNameExceedsSixteenCharGuard(): void
-     {
-         $this->franchise(self::VISITOR_TID, 'SeventeenCharName');
-         $this->franchise(self::HOME_TID, self::HOME_NAME);
-diff --git a/ibl5/tests/DatabaseIntegration/TeamOffDefStatsRepositoryTest.php b/ibl5/tests/DatabaseIntegration/TeamOffDefStatsRepositoryTest.php
-index bd99063c34..1c532b19e1 100644
---- a/ibl5/tests/DatabaseIntegration/TeamOffDefStatsRepositoryTest.php
-+++ b/ibl5/tests/DatabaseIntegration/TeamOffDefStatsRepositoryTest.php
-@@ -38,7 +38,7 @@ private function insertTeamStatsFixture(): void
- 
-         // Home game for Metros (teamid=1) vs Enforcers (teamid=2) in regular season
-         // Date in January 2099 = regular season (game_type=1)
--        // name column is varchar(16) — use short team name
-+        // name column is varchar(32); the importer still caps names at 16 (RegularSeasonGameProcessor::TEAM_NAME_MAX_LENGTH) — use short team name
-         $this->insertTeamBoxscoreRow('2099-01-15', 'Metros', 1, 2, 1);
-     }
- 
-diff --git a/ibl5/tests/e2e/flows/all-star-rename-submission.spec.ts b/ibl5/tests/e2e/flows/all-star-rename-submission.spec.ts
-index fd4829db01..5747a8c4b8 100644
---- a/ibl5/tests/e2e/flows/all-star-rename-submission.spec.ts
-+++ b/ibl5/tests/e2e/flows/all-star-rename-submission.spec.ts
-@@ -1,73 +1,194 @@
-+import { randomBytes } from 'node:crypto';
-+import type { Page } from '@playwright/test';
- import { test, expect } from '../fixtures/auth';
- 
--test.describe('allStarRename.php — admin success + error paths', () => {

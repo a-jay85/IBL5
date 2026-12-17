@@ -2,60 +2,26 @@ diff --git a/ibl5/classes/Waivers/Contracts/WaiversRepositoryInterface.php b/ibl
 index 8386f87a60..4540166be1 100644
 --- a/ibl5/classes/Waivers/Contracts/WaiversRepositoryInterface.php
 +++ b/ibl5/classes/Waivers/Contracts/WaiversRepositoryInterface.php
-@@ -90,11 +91,11 @@ public function dropPlayerToWaivers(int $playerID, int $teamID, Season $season,
-      * 
-      * **Database Changes:**
+@@ -90,5 +91,3 @@ public function dropPlayerToWaivers(int $playerID, int $teamID, Season $season,
       * - Sets `ordinal` = 800 (bench player status)
 -     * - Sets `bird` = 0 (resets Bird rights on waiver claim)
       * - Sets `teamid` to new team
-      * - Sets `droptime` = 0 (clears waiver status)
       * - Sets `dc_teamid` = NULL (the claiming team has not submitted a chart for this player)
 -     * - If no existing contract: sets cy=0, cyt=1, salary_yr1=salary, salary_yr2-6=0
 diff --git a/ibl5/classes/Waivers/WaiversRepository.php b/ibl5/classes/Waivers/WaiversRepository.php
 index 386a2f50e4..21a94183ff 100644
 --- a/ibl5/classes/Waivers/WaiversRepository.php
 +++ b/ibl5/classes/Waivers/WaiversRepository.php
-@@ -91,7 +91,8 @@ public function dropPlayerToWaivers(int $playerID, int $teamID, Season $season,
+@@ -91,4 +91,3 @@ public function dropPlayerToWaivers(int $playerID, int $teamID, Season $season,
          $query = "UPDATE `ibl_plr`
                    SET `ordinal` = '1000',
                        `droptime` = ?,
 -                      `dc_teamid` = NULL
-+                      `dc_teamid` = NULL,
-diff --git a/ibl5/tests/DatabaseIntegration/Waivers/WaiversProcessorIntegrationTest.php b/ibl5/tests/DatabaseIntegration/Waivers/WaiversProcessorIntegrationTest.php
-index 4bb7d18ecd..0192016bf2 100644
---- a/ibl5/tests/DatabaseIntegration/Waivers/WaiversProcessorIntegrationTest.php
-+++ b/ibl5/tests/DatabaseIntegration/Waivers/WaiversProcessorIntegrationTest.php
-@@ -80,7 +80,7 @@ public function testSignPlayerWithoutExistingContract(): void
-             'salary_yr1' => 0,
-             'salary_yr2' => 0,
-             'exp' => 5,
--            'bird' => 0,
-+            'bird' => 3,
-             'ordinal' => 1000,
-             'droptime' => 1000000,
-         ]);
-diff --git a/ibl5/tests/DatabaseIntegration/WaiversRepositoryTest.php b/ibl5/tests/DatabaseIntegration/WaiversRepositoryTest.php
-index 9aacec68cf..eb8e1f9081 100644
---- a/ibl5/tests/DatabaseIntegration/WaiversRepositoryTest.php
-+++ b/ibl5/tests/DatabaseIntegration/WaiversRepositoryTest.php
-@@ -44,6 +44,27 @@ public function testDropPlayerToWaiversUpdatesRow(): void
-         self::assertSame($timestamp, $row['droptime']);
-     }
- 
-+    public function testDropPlayerToWaiversClearsFaSigningFlag(): void
-+    {
-+        $this->db->query("UPDATE ibl_plr SET fa_signing_flag = 1 WHERE pid = 1");
-+
-+        $result = $this->repo->dropPlayerToWaivers(1, 1, $this->seasonStub(), 1700000000);
 diff --git a/ibl5/tests/WideUnit/Waivers/WaiversWideUnitTest.php b/ibl5/tests/WideUnit/Waivers/WaiversWideUnitTest.php
 index 7c1cdd2006..17ae47110c 100644
 --- a/ibl5/tests/WideUnit/Waivers/WaiversWideUnitTest.php
 +++ b/ibl5/tests/WideUnit/Waivers/WaiversWideUnitTest.php
-@@ -84,6 +84,7 @@ public function testSuccessfulDropPlayerToWaivers(): void
-         $this->assertQueryExecuted('UPDATE ibl_plr');
-         $this->assertQueryExecuted("ordinal = '1000'");
+@@ -84,2 +84,3 @@ public function testSuccessfulDropPlayerToWaivers(): void
          $this->assertQueryExecuted('droptime');
 +        $this->assertQueryExecuted('fa_signing_flag = 0');
      }
- 
-     /**

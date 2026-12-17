@@ -164,8 +164,8 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0351](0351-retire-outcome-bot.md) | Retire the outcome bot; a named proof test replaces it | Accepted | Gate [OC] in `bin/check-plan` requires a `**Proof:**` line naming the proving test, or a no-test line with `auto_merge: false`; the slim reviewer checks the named test. |
 | [0352](0352-prefire-phases-advisory.md) | Prefire phases stage is advisory | Accepted | A `MISSING-PHASE:` item prints a `WARN phases` line and returns 0, so `bin/post-plan-now` no longer refuses the fire on it; a conformance crash still exits 3. |
 | [0354](0354-jsb-parity-m2-segments.md) | JSB parity milestone 2 segments | Accepted | The parity loop runs milestone 2 with its own staged 07-08 start and a second playoff recording, and counts it done only when both segments replay clean on one engine HEAD. |
-| [0356](0356-jsb-offseason-moves.md) | JSB offseason moves file and apply tool | Accepted | A jsb-native moves file records the 07-08 to 08-09 roster changes, and two functions write them into a save folder before training camp and on opening day. |
 | [0355](0355-pr-proof-before-ready.md) | PR proof before READY | Accepted | Post-plan runs each behavior PR at a level a script picks (test, tool or live) and writes one proof comment. The merge hold stays report-only until a counted trial meets its bar. |
+| [0356](0356-jsb-offseason-moves.md) | JSB offseason moves file and apply tool | Accepted | A jsb-native moves file records the 07-08 to 08-09 roster changes, and two functions write them into a save folder before training camp and on opening day. |
 
 ## When an ADR is Required
 

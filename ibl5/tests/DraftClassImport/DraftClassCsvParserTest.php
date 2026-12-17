@@ -223,7 +223,7 @@ class DraftClassCsvParserTest extends TestCase
 
     // -------------------------------------------------------------------------
     // Matrix row 5: field 40 = '1' rejected, error names field 40 and value '1'
-    // (fields 28-35 are the optional offseason columns, 35 is the last one read)
+    // (fields 28-35 are the optional offseason columns, 36 the optional college)
     // -------------------------------------------------------------------------
 
     public function testNonBlankFieldFortyIsRejectedNamingFieldAndValue(): void
@@ -660,6 +660,7 @@ class DraftClassCsvParserTest extends TestCase
             'talent' => 9, 'skill' => 5, 'intangibles' => 5,
             'height_in' => null, 'weight_lb' => null, 'peak_age' => null, 'clutch' => null,
             'consistency' => null, 'games' => null, 'avg_min' => null, 'pf' => null,
+            'college' => '',
         ];
 
         $this->assertSame([], $result['errors']);
@@ -910,12 +911,12 @@ class DraftClassCsvParserTest extends TestCase
         $this->assertSame(75, $result['rows'][0]['height_in']);
     }
 
-    public function testRejectsValueInFieldThirtySix(): void
+    public function testRejectsValueInFieldThirtySeven(): void
     {
-        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120', '9'], 36));
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120', '', '9'], 37));
 
         $this->assertNotSame([], $result['errors']);
-        $this->assertStringContainsString("field 36 contains '9'", $result['errors'][0]);
+        $this->assertStringContainsString("field 37 contains '9'", $result['errors'][0]);
     }
 
     public function testRejectsRowWithThirtyColumnsThatFillsAnOptionalCell(): void
@@ -926,6 +927,7 @@ class DraftClassCsvParserTest extends TestCase
         $this->assertCount(2, $result['errors']);
         $this->assertStringContainsString('this row has 30 columns', $result['errors'][0]);
         $this->assertStringContainsString('35 columns in total', $result['errors'][0]);
+        $this->assertStringContainsString('column 36', $result['errors'][0]);
         $this->assertSame([], $result['rows']);
     }
 
@@ -966,7 +968,8 @@ class DraftClassCsvParserTest extends TestCase
 
         $this->assertSame(
             'Line 1: this row has 28 columns. The optional offseason columns need all of them '
-                . '(35 columns in total) or none (27 columns). Send the file to A-Jay before retrying.',
+                . '(35 columns in total) or none (27 columns); the college goes in column 36, '
+                . 'after them. Send the file to A-Jay before retrying.',
             $result['errors'][0]
         );
         $this->assertSame([], $result['rows']);
@@ -991,10 +994,10 @@ class DraftClassCsvParserTest extends TestCase
 
     public function testExtraColumnErrorMessageIsExact(): void
     {
-        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120', '9'], 36));
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120', '', '9'], 37));
 
         $this->assertSame(
-            "Line 1, field 36 contains '9'. This importer reads only the first 35 columns — "
+            "Line 1, field 37 contains '9'. This importer reads only the first 36 columns — "
                 . 'your export format may have changed. Send the file to A-Jay before retrying.',
             $result['errors'][0]
         );
@@ -1069,5 +1072,126 @@ class DraftClassCsvParserTest extends TestCase
         $this->assertNotSame([], $result['errors']);
         $this->assertStringContainsString('this row has 30 columns', $result['errors'][0]);
         $this->assertSame([], $result['rows']);
+    }
+
+    // -------------------------------------------------------------------------
+    // Optional field 36: college
+    // -------------------------------------------------------------------------
+
+    /**
+     * @param list<string> $optional cells for fields 28-35
+     */
+    private function rowWithCollege(array $optional, string $college): string
+    {
+        return $this->buildOptionalRow(array_merge($optional, [$college]), 36);
+    }
+
+    public function testTwentySevenColumnRowHasBlankCollege(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow([], 27));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame('', $result['rows'][0]['college']);
+    }
+
+    public function testThirtyFiveColumnRowHasBlankCollege(): void
+    {
+        $result = $this->parser->parse($this->buildOptionalRow(['75', '210', '29', '3', '4', '70', '30', '120']));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame('', $result['rows'][0]['college']);
+        $this->assertSame(120, $result['rows'][0]['pf']);
+    }
+
+    public function testThirtySixColumnRowCarriesOffseasonValuesAndCollege(): void
+    {
+        $result = $this->parser->parse($this->rowWithCollege(['75', '210', '29', '3', '4', '70', '30', '120'], 'Duke'));
+
+        $this->assertSame([], $result['errors']);
+        $row = $result['rows'][0];
+        $this->assertSame(75, $row['height_in']);
+        $this->assertSame(120, $row['pf']);
+        $this->assertSame('Duke', $row['college']);
+    }
+
+    public function testBlankOffseasonColumnsWithCollegeIsValid(): void
+    {
+        $result = $this->parser->parse($this->rowWithCollege(['', '', '', '', '', '', '', ''], 'Duke'));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertNull($result['rows'][0]['height_in']);
+        $this->assertNull($result['rows'][0]['pf']);
+        $this->assertSame('Duke', $result['rows'][0]['college']);
+    }
+
+    public function testOldTwentyEightColumnCollegeRowIsRejectedNotReadAsHeight(): void
+    {
+        $fields   = array_slice(explode(';', $this->buildSemiRow()), 0, 27);
+        $fields[] = '"Duke"';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertSame([], $result['rows']);
+        $this->assertStringContainsString('Line 1: this row has 28 columns', $result['errors'][0]);
+        $this->assertStringContainsString('or none (27 columns)', $result['errors'][0]);
+    }
+
+    public function testRejectsNonBlankFieldThirtySevenAfterCollege(): void
+    {
+        $fields   = explode(';', $this->rowWithCollege(['', '', '', '', '', '', '', ''], 'Duke'));
+        $fields[] = '"x"';
+
+        $result = $this->parser->parse(implode(';', $fields));
+
+        $this->assertSame(
+            ["Line 1, field 37 contains 'x'. This importer reads only the first 36 columns — your export "
+                . 'format may have changed. Send the file to A-Jay before retrying.'],
+            $result['errors']
+        );
+    }
+
+    public function testCollegeIsTrimmed(): void
+    {
+        $result = $this->parser->parse($this->rowWithCollege(['', '', '', '', '', '', '', ''], '  Duke  '));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame('Duke', $result['rows'][0]['college']);
+    }
+
+    public function testValidateRowsTreatsWhitespaceCollegeAsBlank(): void
+    {
+        $rows               = $this->parser->parse($this->buildSemiRow())['rows'];
+        $rows[0]['college'] = '   ';
+
+        $this->assertSame([], $this->parser->validateRows($rows));
+    }
+
+    public function testRejectsOverlongCollege(): void
+    {
+        $result = $this->parser->parse($this->rowWithCollege(['', '', '', '', '', '', '', ''], str_repeat('a', 41)));
+
+        $this->assertSame(
+            ["Row 1: college must be 40 characters or fewer using letters, digits, spaces and . , ' & ( ) -"],
+            $result['errors']
+        );
+    }
+
+    public function testRejectsNumericCollegeAsFormatDrift(): void
+    {
+        $result = $this->parser->parse($this->rowWithCollege(['', '', '', '', '', '', '', ''], '12'));
+
+        $expected = ["Line 1, field 36 contains '12', but that column is the college. "
+            . 'Your export format may have changed. Send the file to A-Jay before retrying.'];
+        $this->assertSame($expected, $result['errors']);
+        $this->assertSame($expected, $this->parser->validateRows($result['rows']));
+    }
+
+    public function testAcceptsFortyCharCollege(): void
+    {
+        $result = $this->parser->parse($this->rowWithCollege(['', '', '', '', '', '', '', ''], str_repeat('a', 40)));
+
+        $this->assertSame([], $result['errors']);
+        $this->assertSame(str_repeat('a', 40), $result['rows'][0]['college']);
+        $this->assertSame([], $this->parser->validateRows($result['rows']));
     }
 }

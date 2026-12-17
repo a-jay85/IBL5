@@ -20,6 +20,7 @@
 0 bin/test-wt-sync-tick
 0 bin/test-prefire-verify
 0 bin/test-sim-recap-tick
+0 bin/test-college-lookup-tick
 0 bin/test-adr-check
 0 bin/test-gate-backtest
 0 bin/test-automouse-single

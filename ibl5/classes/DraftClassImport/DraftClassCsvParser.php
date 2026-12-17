@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace DraftClassImport;
 
+use CollegeLookup\SuggestionValidator;
 use PlrParser\PlrRookieDefaults;
 
 final class DraftClassCsvParser
@@ -49,6 +50,7 @@ final class DraftClassCsvParser
         33 => 'games',
         34 => 'avg_min',
         35 => 'pf',
+        36 => 'college',
     ];
 
     /** Fields 28-35 are the optional offseason columns; a blank cell parses as null. */
@@ -56,6 +58,9 @@ final class DraftClassCsvParser
 
     /** Last optional field; a file that carries the optional columns has 35 columns. */
     private const LAST_OPTIONAL_FIELD = 35;
+
+    /** Field 36 is the optional college (a string, not one of the numeric offseason columns). */
+    private const COLLEGE_FIELD = 36;
 
     /**
      * Allowed range per optional column.
@@ -124,6 +129,7 @@ final class DraftClassCsvParser
         'games' => 'Games',
         'avg_min' => 'Avg Min',
         'pf' => 'PF',
+        'college' => 'College',
     ];
 
     /** @var list<string> */
@@ -287,18 +293,19 @@ final class DraftClassCsvParser
                 if (trim($record[$i - 1] ?? '') !== '') {
                     $errors[] = "Line {$lineNumber}: this row has {$count} columns. "
                         . 'The optional offseason columns need all of them (' . self::LAST_OPTIONAL_FIELD
-                        . ' columns in total) or none (27 columns). Send the file to A-Jay before retrying.';
+                        . ' columns in total) or none (27 columns); the college goes in column '
+                        . self::COLLEGE_FIELD . ', after them. Send the file to A-Jay before retrying.';
                     return ['row' => null, 'errors' => $errors];
                 }
             }
         }
 
-        // Extra-column check: any field past the optional columns must be blank.
-        for ($i = self::LAST_OPTIONAL_FIELD + 1; $i <= $count; $i++) {
+        // Extra-column check: field 36 is the optional college; any field past it must be blank.
+        for ($i = self::COLLEGE_FIELD + 1; $i <= $count; $i++) {
             $value = trim($record[$i - 1] ?? '');
             if ($value !== '') {
                 $errors[] = "Line {$lineNumber}, field {$i} contains '{$value}'. "
-                    . 'This importer reads only the first ' . self::LAST_OPTIONAL_FIELD
+                    . 'This importer reads only the first ' . self::COLLEGE_FIELD
                     . ' columns — your export format may have changed. '
                     . 'Send the file to A-Jay before retrying.';
                 // Report only the first non-blank extra column.
@@ -306,7 +313,8 @@ final class DraftClassCsvParser
             }
         }
 
-        // Build a raw string map for the known columns (cast null to '').
+        // Build a raw string map for the known columns (cast null to ''); a row
+        // narrower than 36 fields has no college, so its college is ''.
         /** @var array<string, string> $rawRow */
         $rawRow = [];
         foreach (self::COLUMNS as $index => $column) {
@@ -341,6 +349,7 @@ final class DraftClassCsvParser
             $cell         = trim($rawRow[$column]);
             $row[$column] = $cell === '' ? null : (int) $cell;
         }
+        $row['college'] = trim($rawRow['college']);
 
         return ['row' => $row, 'errors' => $errors];
     }
@@ -456,6 +465,18 @@ final class DraftClassCsvParser
                 $min,
                 $max
             ));
+        }
+
+        // Field 36: college is optional; a non-empty value must pass the shared rule.
+        // A bare number there means a stat column has shifted into the college's place.
+        $college = trim((string) ($row['college'] ?? ''));
+        if (is_numeric($college)) {
+            $errors[] = "Line {$lineNumber}, field " . self::COLLEGE_FIELD . " contains '{$college}', "
+                . 'but that column is the college. Your export format may have changed. '
+                . 'Send the file to A-Jay before retrying.';
+        } elseif ($college !== '' &&!SuggestionValidator::isValidCollege($college)) {
+            $errors[] = "Row {$lineNumber}: college must be 40 characters or fewer "
+                . "using letters, digits, spaces and . , ' & ( ) -";
         }
 
         return $errors;

@@ -79,6 +79,7 @@ export default defineConfig({
         /trading-review-offers\.spec\.ts$/,
         /trading-submission\.spec\.ts$/,
         /trade-idor\.spec\.ts$/,
+        /draft-class-upload\.spec\.ts$/,
       ],
     },
     {
@@ -144,6 +145,8 @@ export default defineConfig({
       // trading-review-offers deletes and re-seeds trade offers 1-6.
       // trading-submission accepts and rejects them, and trade-idor re-seeds
       // them. In chromium they raced trading.spec's offer-card reads.
+      // draft-class-upload presses Import once, which replaces every
+      // ibl_draft_class row that draft.spec and draft-history.spec read.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -168,6 +171,7 @@ export default defineConfig({
         /trading-review-offers\.spec\.ts$/,
         /trading-submission\.spec\.ts$/,
         /trade-idor\.spec\.ts$/,
+        /draft-class-upload\.spec\.ts$/,
       ],
     },
   ],

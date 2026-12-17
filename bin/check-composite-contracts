@@ -37,6 +37,13 @@
 #                   pins mutation-weekly-dispatch.yml (triggers, one write scope,
 #                   job-level serialized ticks, timeout above the sleep cap, Sunday
 #                   cron coverage in PST and PDT) and keeps mutation.yml schedule-free.
+#   deploy key (K1): every job that reads secrets.PRIVATE_KEY, secrets[...],
+#                   toJSON(secrets), or passes secrets: inherit to a reusable
+#                   workflow that reads it, declares environment: production-deploy
+#                   and never sets deployment: false. Two allowlisted lines in
+#                   deploy-rehearsal.yml (ADR-NNNN): the REHEARSAL_SSH_KEY ||
+#                   PRIVATE_KEY fallback prints WARN until its removal step, and
+#                   the boolean visibility probe passes silently.
 #   mutation-pr:    five invariants (M1-M5) that keep the required check
 #                   `Infection PHP (per-PR diff)` reporting on every PR: M1 always
 #                   starts (no filters, no `labeled`), M2 exact context shared with
@@ -134,6 +141,10 @@ PLAN_CONTEXT='Plan checks'
 # tools/postplan-harness/harness/armable.py (AGGREGATOR_CONTEXT); A2 pins all three.
 AGG_CONTEXT='All checks settled'
 
+# The GitHub environment that holds the full deploy key (ADR-NNNN). K1 and
+# --environment-readback compare against this one literal.
+DEPLOY_ENV='production-deploy'
+
 # protection_readback <post.json> <pre.json> [context]
 # Read-only proof that the manual append-only POST to branch protection added
 # exactly the context (default $MUT_CONTEXT) and changed nothing else. Both files are saved
@@ -201,6 +212,114 @@ protection_readback() {
   n="$(jq '.required_status_checks.contexts | length' "$post")"
   strict_now="$(jq -r '.required_status_checks.strict' "$post")"
   echo "protection-readback: OK — $n contexts (pre $((n - 1)) + \"$ctx\"), strict=$strict_now, nothing else changed"
+  return 0
+}
+
+# k1_scan <workflow-file>
+# Splits the file into jobs and prints one tab-separated record per finding:
+#   JOB <id> <env 0|1> <reads 0|1> <deployment-false 0|1> <inherit 0|1> <callee|->
+#   WARN <line-number>        an allowlisted fallback read
+# Full-line comments count as neither a read nor an environment. The fallback
+# allowlist is exact trimmed lines, honored in deploy-rehearsal.yml only.
+k1_scan() {
+  awk -v env="$DEPLOY_ENV" -v base="$(basename "$1")" -v q="'" '
+    function flush() {
+      if (id != "") printf "JOB\t%s\t%d\t%d\t%d\t%d\t%s\n", id, has_env, reads, depfalse, inherit, (callee == "" ? "-" : callee)
+      id = ""
+    }
+    BEGIN {
+      lead = "[\"" q "]?"
+      tail = "[\"" q "]?[[:space:]]*(#.*)?$"
+      inline_re = "^    environment:[[:space:]]*" lead env tail
+      name_re = "^      name:[[:space:]]*" lead env tail
+      fb_key = "private-key: ${{ secrets.REHEARSAL_SSH_KEY || secrets.PRIVATE_KEY }}"
+      fb_src = "REHEARSAL_KEY_SOURCE: ${{ secrets.REHEARSAL_SSH_KEY || secrets.PRIVATE_KEY }}"
+      probe = "FULL_KEY_VISIBLE: ${{ secrets.PRIVATE_KEY != " q q " }}"
+    }
+    /^jobs:[[:space:]]*(#.*)?$/ { injobs = 1; next }
+    !injobs { next }
+    /^[[:space:]]*#/ { if (look > 0) look--; next }
+    /^[^[:space:]]/ { flush(); injobs = 0; next }
+    /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ {
+      flush()
+      id = $1; sub(/:$/, "", id)
+      has_env = 0; reads = 0; depfalse = 0; inherit = 0; callee = ""; look = 0
+      next
+    }
+    id == "" { next }
+    {
+      if (look > 0) { if ($0 ~ name_re) has_env = 1; look-- }
+      if ($0 ~ inline_re) has_env = 1
+      if ($0 ~ /^    environment:[[:space:]]*(#.*)?$/) look = 3
+      if ($0 ~ /deployment:[[:space:]]*false/) depfalse = 1
+      if ($0 ~ /secrets:[[:space:]]*inherit/) inherit = 1
+      if ($0 ~ /uses:[[:space:]]*\.\/\.github\/workflows\//) {
+        callee = $0
+        sub(/^.*\.\/\.github\/workflows\//, "", callee)
+        sub(/[[:space:]].*$/, "", callee)
+      }
+      line = $0
+      sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line); sub(/^- /, "", line)
+      if (base == "deploy-rehearsal.yml") {
+        if (line == fb_key || line == fb_src) { printf "WARN\t%d\n", NR; next }
+        if (line == probe) next
+      }
+      if ($0 ~ /secrets\.PRIVATE_KEY([^A-Za-z0-9_]|$)/ || $0 ~ /secrets\[/ || tolower($0) ~ /tojson\([[:space:]]*secrets[[:space:]]*\)/) reads = 1
+    }
+    END { flush() }
+  ' "$1"
+}
+
+# k1_check <workflows-dir>
+# Fails when a job that can read the full deploy key is not behind
+# environment: $DEPLOY_ENV, or when a job sets deployment: false. Returns 0 or 1
+# and never exits, so --environment-readback can reuse it.
+k1_check() {
+  local dir="$1" wf base rec kind id has_env reads depfalse inherit callee bad=0 jobs=0
+  if [ ! -d "$dir" ]; then
+    echo "composite-contracts: no workflows dir, skipping K1"
+    return 0
+  fi
+  local -a files=()
+  local -A scan=() file_reads=()
+  for wf in "$dir"/*.yml "$dir"/*.yaml; do
+    [ -f "$wf" ] || continue
+    base="$(basename "$wf")"
+    files+=("$base")
+    if ! rec="$(k1_scan "$wf")"; then
+      echo "composite-contracts: FAIL (K1) — could not scan $base" >&2
+      return 1
+    fi
+    scan["$base"]="$rec"
+    while IFS=$'\t' read -r kind id has_env reads depfalse inherit callee; do
+      [ "$kind" = JOB ] && [ "$reads" = 1 ] && file_reads["$base"]=1
+    done <<< "$rec"
+  done
+  for base in ${files[@]+"${files[@]}"}; do
+    while IFS=$'\t' read -r kind id has_env reads depfalse inherit callee; do
+      case "$kind" in
+        WARN)
+          echo "composite-contracts: WARN (K1) — $base line $id still falls back to the repo-wide PRIVATE_KEY; remove it at OPERATIONS_RUNBOOK deploy-key step 11" ;;
+        JOB)
+          if [ "$inherit" = 1 ] && [ "$callee" != - ] && [ -n "${file_reads[$callee]:-}" ]; then
+            reads=1
+          fi
+          if [ "$depfalse" = 1 ]; then
+            echo "composite-contracts: FAIL (K1) — $base job '$id' sets deployment: false" >&2
+            bad=1
+          fi
+          if [ "$reads" = 1 ]; then
+            jobs=$((jobs + 1))
+            if [ "$has_env" != 1 ]; then
+              echo "composite-contracts: FAIL (K1) — $base job '$id' reads the full deploy key without environment: $DEPLOY_ENV" >&2
+              bad=1
+            fi
+          fi ;;
+      esac
+    done <<< "${scan[$base]}"
+  done
+  [ "$bad" -eq 0 ] || return 1
+  echo "composite-contracts: K1 OK — $jobs full-key jobs behind $DEPLOY_ENV"
   return 0
 }
 
@@ -1819,5 +1938,7 @@ else
     fail=1
   fi
 fi  # end U1
+
+k1_check "$WORKFLOWS" || fail=1
 
 exit "$fail"

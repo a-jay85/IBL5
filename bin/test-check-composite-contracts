@@ -1914,5 +1914,110 @@ if should_run a8_missing_master_red_step_rejected; then
   h_contains "a8_missing_master_red_step_rejected names A8" "$out" 'all-checks-settled-sweep (A8)'
 fi
 
+# K1: every job that can read the full deploy key sits behind the
+# production-deploy environment. Fixtures hold only the workflow under test.
+K1_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# put_k1_wf <dir> <file> <jobs-body>
+put_k1_wf() {
+  printf 'name: K1 probe\non:\n  push:\njobs:\n%s\n' "$3" > "$1/$2"
+}
+
+# k1_job <job-id> <extra job-level lines> <step line>
+k1_job() {
+  local extra=""
+  [ -n "$2" ] && extra="$2"$'\n'
+  printf '  %s:\n    runs-on: ubuntu-26.04\n%s    steps:\n      - uses: ./.github/actions/setup-ssh\n        with:\n          %s\n' "$1" "$extra" "$3"
+}
+
+K1_ENV='    environment: production-deploy'
+K1_PLAIN='private-key: ${{ secrets.PRIVATE_KEY }}'
+K1_FALLBACK='private-key: ${{ secrets.REHEARSAL_SSH_KEY || secrets.PRIVATE_KEY }}'
+
+# k1_run <workflows-dir>: sets K1_OUT and K1_RC.
+k1_run() {
+  local dec
+  dec="$(fresh_decisions)"; put_mut_adr "$dec" "$U1_ADR_LITERAL"
+  K1_OUT="$("$CHECK" "$(fresh_actions)" "$1" "$CLEAN_MERGE" "$CLEAN_PROMOTE" "$dec" 2>&1)"; K1_RC=$?
+}
+
+# k1_one <case-label> <want-exit> <file> <jobs-body>
+k1_one() {
+  local wf
+  wf="$(fresh_workflows)"
+  put_k1_wf "$wf" "$3" "$4"
+  k1_run "$wf"
+  expect "$1" "$2" "$K1_RC"
+}
+
+k1_warns() { grep -c 'WARN (K1)' <<< "$K1_OUT" || true; }
+
+if should_run k1-real-tree; then
+  dec="$(fresh_decisions)"; put_mut_adr "$dec" "$U1_ADR_LITERAL"
+  K1_OUT="$("$CHECK" "$K1_ROOT/.github/actions" "$K1_ROOT/.github/workflows" 2>&1)"; K1_RC=$?
+  expect "k1-real-tree" 0 "$K1_RC"
+  expect "k1-real-tree-warn-count" 3 "$(k1_warns)"
+  h_contains "k1-real-tree-ok-line" "$K1_OUT" 'K1 OK — 6 full-key jobs behind production-deploy'
+fi
+
+if should_run k1-job-without-env; then
+  k1_one k1-job-without-env 1 other.yml "$(k1_job naked '' "$K1_PLAIN")"
+  h_contains "k1-job-without-env-names-job" "$K1_OUT" "other.yml job 'naked' reads the full deploy key"
+  k1_one k1-job-with-env-passes 0 other.yml "$(k1_job guarded "$K1_ENV" "$K1_PLAIN")"
+  h_contains "k1-job-with-env-counted" "$K1_OUT" 'K1 OK — 1 full-key jobs'
+  k1_one k1-env-name-form-passes 0 other.yml \
+    "$(k1_job named $'    environment:\n      name: production-deploy' "$K1_PLAIN")"
+fi
+
+if should_run k1-near-miss; then
+  k1_one k1-near-miss-other-secret 0 other.yml \
+    "$(k1_job old '' 'private-key: ${{ secrets.PRIVATE_KEY_OLD }}')"
+  k1_one k1-near-miss-env-production 1 other.yml \
+    "$(k1_job j '    environment: production' "$K1_PLAIN")"
+  k1_one k1-near-miss-env-suffix 1 other.yml \
+    "$(k1_job j '    environment: production-deploy-staging' "$K1_PLAIN")"
+  k1_one k1-near-miss-env-comment 1 other.yml \
+    "$(k1_job j '    # environment: production-deploy' "$K1_PLAIN")"
+  k1_one k1-near-miss-env-name-other 1 other.yml \
+    "$(k1_job j $'    environment:\n      name: staging' "$K1_PLAIN")"
+  k1_one k1-near-miss-sibling-env 1 other.yml \
+    "$(k1_job guarded "$K1_ENV" "$K1_PLAIN")"$'\n'"$(k1_job naked '' "$K1_PLAIN")"
+fi
+
+if should_run k1-indirect-reads; then
+  k1_one k1-indirect-tojson 1 other.yml "$(k1_job j '' 'all: ${{ toJSON(secrets) }}')"
+  k1_one k1-indirect-index 1 other.yml "$(k1_job j '' "key: \${{ secrets['PRIVATE_KEY'] }}")"
+  k1_one k1-indirect-format 1 other.yml \
+    "$(k1_job j '' "key: \${{ secrets[format('{0}', 'PRIVATE_KEY')] }}")"
+  k1_caller=$'  call:\n    uses: ./.github/workflows/reusable.yml\n    secrets: inherit'
+  wf="$(fresh_workflows)"
+  put_k1_wf "$wf" reusable.yml "$(k1_job inner "$K1_ENV" "$K1_PLAIN")"
+  put_k1_wf "$wf" caller.yml "$k1_caller"
+  k1_run "$wf"
+  expect "k1-indirect-inherit-reader" 1 "$K1_RC"
+  h_contains "k1-indirect-inherit-names-caller" "$K1_OUT" "caller.yml job 'call'"
+  wf="$(fresh_workflows)"
+  put_k1_wf "$wf" reusable.yml "$(k1_job inner '' 'host: ${{ secrets.HOST }}')"
+  put_k1_wf "$wf" caller.yml "$k1_caller"
+  k1_run "$wf"
+  expect "k1-indirect-inherit-non-reader" 0 "$K1_RC"
+fi
+
+if should_run k1-deployment-false; then
+  k1_one k1-deployment-false 1 other.yml \
+    "$(k1_job j $'    environment:\n      name: production-deploy\n      deployment: false' "$K1_PLAIN")"
+  h_contains "k1-deployment-false-named" "$K1_OUT" 'sets deployment: false'
+fi
+
+if should_run k1-fallback-allowlist; then
+  k1_one k1-fallback-allowlisted 0 deploy-rehearsal.yml "$(k1_job rehearse '' "$K1_FALLBACK")"
+  expect "k1-fallback-one-warn" 1 "$(k1_warns)"
+  k1_one k1-fallback-other-file 1 other.yml "$(k1_job rehearse '' "$K1_FALLBACK")"
+  k1_one k1-fallback-plain-read 1 deploy-rehearsal.yml "$(k1_job rehearse '' "$K1_PLAIN")"
+  k1_one k1-probe-line-silent 0 deploy-rehearsal.yml \
+    "$(k1_job rehearse '' "FULL_KEY_VISIBLE: \${{ secrets.PRIVATE_KEY != '' }}")"
+  expect "k1-probe-no-warn" 0 "$(k1_warns)"
+fi
+
 check_only_cases
 h_done

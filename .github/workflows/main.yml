@@ -26,6 +26,7 @@ jobs:
     name: Build and Deploy
     needs: pre-flight
     runs-on: ubuntu-26.04
+    environment: production-deploy
     permissions:
       contents: read
     outputs:
@@ -197,6 +198,7 @@ jobs:
   notify-deploy-failure:
     name: Notify Deploy Failure
     runs-on: ubuntu-26.04
+    environment: production-deploy
     # pre-flight failure → build-and-deploy is 'skipped', not 'failure'
     needs: [pre-flight, build-and-deploy]
     if: ${{ always() && (needs.build-and-deploy.result == 'failure' || needs.pre-flight.result == 'failure' || needs.pre-flight.result == 'cancelled' || needs.build-and-deploy.result == 'cancelled') }}

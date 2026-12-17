@@ -18,6 +18,7 @@ jobs:
   review:
     name: Fetch & Notify
     runs-on: ubuntu-26.04
+    environment: production-deploy
     # setup-ssh retries can take about 6 minutes on a silent host
     timeout-minutes: 15
 

@@ -1,7 +1,8 @@
 // Offseason replay: the adapter between jsbreplay and internal/offseason.
 //
 // Facts about that package this file relies on:
-//   - offseason.Files holds two byte fields, PLR and LGE.
+//   - offseason.Files holds four byte fields. PLR and LGE are read and written.
+//     FRN and RET are optional inputs of Camp.
 //   - offseason.EndSeason is func(Files, *rng.RNG) (Files, error).
 //   - offseason.Camp is func(Files, *rng.RNG) (Files, error).
 //   - The draw source is *rng.RNG.
@@ -13,9 +14,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -98,6 +101,9 @@ type plrDiff struct {
 	// LoadRolled lists the differences that do not count as a miss: the height and
 	// weight JSB rolled before the recording started. See splitLoadRolled.
 	LoadRolled []plrDiffEntry `json:"load_rolled"`
+	// JunkRatings lists the other differences that do not count as a miss: the
+	// junk turnover ratings Camp saves in empty slots. See splitJunkRatings.
+	JunkRatings []plrDiffEntry `json:"junk_ratings"`
 }
 
 // runOffseasonCmd checks the flags of offseason mode and returns the exit code.
@@ -147,6 +153,14 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 	if err != nil {
 		return err
 	}
+	preFRN, err := readSaveFile(dir, "IBL5.frn")
+	if err != nil {
+		return err
+	}
+	preRET, err := readSaveFile(dir, "IBL5.ret")
+	if err != nil {
+		return err
+	}
 	postPLR, err := os.ReadFile(filepath.Join(dir, "post", "IBL5.plr"))
 	if err != nil {
 		return err
@@ -170,7 +184,7 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return err
 	}
 
-	res, err := runPhase(fn, offseason.Files{PLR: prePLR, LGE: preLGE}, values)
+	res, err := runPhase(fn, offseason.Files{PLR: prePLR, LGE: preLGE, FRN: preFRN, RET: preRET}, values)
 	if err != nil {
 		return fmt.Errorf("replay %s: %w", phase, err)
 	}
@@ -182,13 +196,16 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 
 	rep := checkDraws(jsbFns, engDrawsFrom(res, site))
 	// An exhausted run made no .plr, so it reports the draw miss alone.
-	entries, loadRolled := make([]plrDiffEntry, 0), make([]plrDiffEntry, 0)
+	entries, loadRolled, junk := make([]plrDiffEntry, 0), make([]plrDiffEntry, 0), make([]plrDiffEntry, 0)
 	if res.exhausted == nil {
 		if entries, err = diffPLR(postPLR, res.post.PLR); err != nil {
 			return err
 		}
 		if entries, loadRolled, err = splitLoadRolled(prePLR, entries); err != nil {
 			return err
+		}
+		if phase == "camp" {
+			entries, junk = splitJunkRatings(entries)
 		}
 	}
 
@@ -199,11 +216,25 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 	if err := os.WriteFile(filepath.Join(outDir, "engine_draws.jsonl"), draws.Bytes(), 0o644); err != nil {
 		return err
 	}
-	diff := plrDiff{Format: plrDiffFormat, DrawsMatch: rep.Match, Players: entries, LoadRolled: loadRolled}
+	diff := plrDiff{Format: plrDiffFormat, DrawsMatch: rep.Match, Players: entries, LoadRolled: loadRolled, JunkRatings: junk}
 	if err := writeJSON(filepath.Join(outDir, "plr_diff.json"), diff); err != nil {
 		return err
 	}
 	return json.NewEncoder(stdout).Encode(rep)
+}
+
+// readSaveFile reads an optional file of a phase dir. It looks in pre/ first. An
+// older recording has only the .plr and .lge there, so it looks in save/ next, the
+// copy taken after the phase, which the phase may have changed. It returns nil when
+// both lack the file.
+func readSaveFile(dir, name string) ([]byte, error) {
+	for _, sub := range []string{"pre", "save"} {
+		data, err := os.ReadFile(filepath.Join(dir, sub, name))
+		if !errors.Is(err, fs.ErrNotExist) {
+			return data, err
+		}
+	}
+	return nil, nil
 }
 
 func readPhaseFile(path string) (phaseFile, error) {

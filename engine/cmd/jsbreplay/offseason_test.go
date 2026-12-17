@@ -306,9 +306,14 @@ type offseasonResult struct {
 
 func runOffseasonDir(t *testing.T, dir string) offseasonResult {
 	t.Helper()
+	return runOffseasonPhase(t, "end-season", dir)
+}
+
+func runOffseasonPhase(t *testing.T, phase, dir string) offseasonResult {
+	t.Helper()
 	res := offseasonResult{out: t.TempDir()}
 	var stdout, stderr bytes.Buffer
-	args := []string{"-offseason", "end-season", "-phase-dir", dir, "-out", res.out}
+	args := []string{"-offseason", phase, "-phase-dir", dir, "-out", res.out}
 	if code := run(args, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit %d, want %d: %s", code, exitOK, stderr.String())
 	}

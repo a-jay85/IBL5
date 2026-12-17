@@ -11,7 +11,7 @@ const teamPassRolls = 7
 func teamPassRoll(r *rng.RNG) float64 { return uniform(r.Raw(), 1.0) }
 
 // teamPass makes the yearly team money rolls, team by team. The results go to
-// the .frn file, which Files does not hold, so they are dropped.
+// the .frn file, which End Season does not write, so they are dropped.
 //
 // TODO(gap team-pass-fields): JSB skips a team when its money field at +0x34 or
 // the divisor is 0, and both come from .frn. The team's current-year payroll

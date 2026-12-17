@@ -1,6 +1,24 @@
 package offseason
 
-import "github.com/a-jay85/IBL5/engine/internal/rng"
+import (
+	"fmt"
+
+	"github.com/a-jay85/IBL5/engine/internal/rng"
+)
+
+// finalizeRosters ports Finalize Team Rosters, FUN_0045d9e0. It returns each
+// slot's value per game. JSB works the value out when it loads the file and moves
+// it with the player, so it judges the stat line from before loop B.
+func finalizeRosters(ro *roster, in Files, r *rng.RNG) ([maxSlot + 1]float64, error) {
+	if err := reorderRosters(ro, in.FRN, in.RET); err != nil {
+		return [maxSlot + 1]float64{}, err
+	}
+	values := perGameValues(ro)
+	if err := campLoopB(ro, r); err != nil {
+		return values, fmt.Errorf("offseason: finalize rosters: %w", err)
+	}
+	return values, nil
+}
 
 // leagueAverages are the targets loop B scales the league to: minutes per game,
 // shooting percentages, and counts per 48 minutes.
@@ -21,9 +39,16 @@ var ibl5Avg = leagueAverages{
 // avgGames is the games per player loop B scales the league to.
 const avgGames = 70
 
-// lastAverageSlot ends the slots on team rosters. Only they count toward the
-// league averages, and only they gain a bird year.
+// lastAverageSlot ends the 32 team blocks. Only their slots count toward the
+// league averages and gain a bird year. The last four blocks hold no team.
 const lastAverageSlot = 960
+
+// lastTeamSlot ends the slots of the league's 28 teams. The four team blocks
+// above it hold no team.
+const lastTeamSlot = 28 * slotsPerBlock
+
+// OwnerlessSlot reports whether a slot is in the four team blocks no team owns.
+func OwnerlessSlot(slot int) bool { return slot > lastTeamSlot && slot <= lastAverageSlot }
 
 // talentRoll ports the three-point percentage reroll in FUN_00461b30, at
 // decompile line 47365.
@@ -123,8 +148,15 @@ func campLoopB(ro *roster, r *rng.RNG) error {
 			threeRate = float64(talentRoll(r, rec.num(offTalent, widthPair))+450) * 0.001
 		}
 		gameRoll := slotRoll(r)
-		if !rec.named() {
-			continue // JSB rolls for an empty slot and has no player to change
+		holdsPlayer := rec.named()
+		if !holdsPlayer {
+			// JSB rolls for an empty slot too, and saves the roll as its games.
+			if savedByCamp(slot, rec) {
+				if err := rec.set(offStatLine, widthStat, gameRoll-1); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		next := old
 		next[colGP] = min(ftol(float64(old[colGP])*k.games)+gameRoll-1, maxSeasonGames)

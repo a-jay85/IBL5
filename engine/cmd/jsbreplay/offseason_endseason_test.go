@@ -26,23 +26,30 @@ var endSeasonFixture = map[string]string{
 	filepath.Join("post", "IBL5.lge"): "offseason-end-season.post.lge.gz",
 }
 
-// materializeEndSeasonPhase lays the committed recording out as the phase folder
-// that -phase-dir reads, and returns that folder.
+// materializeEndSeasonPhase is materializePhase for the End Season recording.
 func materializeEndSeasonPhase(t *testing.T) string {
 	t.Helper()
+	return materializePhase(t, endSeasonFixture)
+}
+
+// materializePhase lays a committed recording out as the phase folder that
+// -phase-dir reads, and returns that folder. The map goes from each file of the
+// phase folder to its name under testdata.
+func materializePhase(t *testing.T, fixtures map[string]string) string {
+	t.Helper()
 	dir := t.TempDir()
-	for name, fixture := range endSeasonFixture {
+	for name, fixture := range fixtures {
 		data, err := os.ReadFile(filepath.Join("testdata", fixture))
 		if err != nil {
-			t.Fatalf("End Season fixture %s: %v", fixture, err)
+			t.Fatalf("fixture %s: %v", fixture, err)
 		}
 		if filepath.Ext(fixture) == ".gz" {
 			zr, err := gzip.NewReader(bytes.NewReader(data))
 			if err != nil {
-				t.Fatalf("End Season fixture %s: %v", fixture, err)
+				t.Fatalf("fixture %s: %v", fixture, err)
 			}
 			if data, err = io.ReadAll(zr); err != nil {
-				t.Fatalf("End Season fixture %s: %v", fixture, err)
+				t.Fatalf("fixture %s: %v", fixture, err)
 			}
 		}
 		path := filepath.Join(dir, name)

@@ -262,3 +262,25 @@ func splitLoadRolled(pre []byte, entries []plrDiffEntry) (counted, loadRolled []
 	}
 	return counted, loadRolled, nil
 }
+
+// junkTurnover holds the two turnover ratings JSB saves in a slot no team owns.
+var junkTurnover = map[string]bool{"-1270": true, "-740": true}
+
+// splitJunkRatings takes the turnover entries of the empty slots no team owns,
+// 841 to 960, out of entries. Training Camp saves one of two junk numbers there
+// and the port saves an empty record's 99. No player has that rating. Any other
+// field, slot or value still counts, and so does a row that holds a player.
+//
+// TODO(gap camp-empty-blocks): it is not known how JSB makes the two numbers.
+func splitJunkRatings(entries []plrDiffEntry) (counted, junk []plrDiffEntry) {
+	counted, junk = make([]plrDiffEntry, 0, len(entries)), make([]plrDiffEntry, 0)
+	for _, d := range entries {
+		if d.PID == 0 && offseason.OwnerlessSlot(d.Slot) && d.Field == "ratingTVR" &&
+			junkTurnover[d.JSB] && d.Engine == "99" {
+			junk = append(junk, d)
+			continue
+		}
+		counted = append(counted, d)
+	}
+	return counted, junk
+}

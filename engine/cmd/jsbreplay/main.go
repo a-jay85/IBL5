@@ -12,8 +12,9 @@
 // The .sco is cumulative, so a day's games are the records the post file
 // appends to the pre file. The replay file holds values only:
 // {"format":"jsb-replay/1","games":[[v,...],...]}, one list per day game in the
-// order JSB played them. IBL5 commits none of these inputs; the jsb-native
-// recorder produces them at run time.
+// order JSB played them. IBL5 commits no recorded game day; the jsb-native
+// recorder produces those at run time. It does commit one recorded End Season
+// and one recorded Training Camp, as the offseason-* files in testdata.
 //
 // JSB's energy records (sim.EnergyRecords) and its practice injury state
 // outlive a day, and one jsbreplay run plays one day. So each run writes both to

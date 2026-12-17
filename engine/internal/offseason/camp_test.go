@@ -133,7 +133,7 @@ func TestCampStartsSeasonClean(t *testing.T) {
 	p.groups = [groupCount]int{4, 7, 5, 3, 8, 8, 5, 5}
 	q := starter(1, 10, 25, 28)
 	q.groups = p.groups
-	ro := buildRoster(t, q, p)
+	ro := buildRoster(t, append(onePerPosition(), q, p)...)
 	for _, slot := range []int{1, 1500} {
 		for i := 0; i < 12; i++ {
 			put(t, ro.at(slot), offSeasonHighs+i*widthPair, widthPair, 10+i)
@@ -172,55 +172,46 @@ func TestExpireContractsNoYearsLeft(t *testing.T) {
 	}
 }
 
+// TestDropUnsignedRules pins that the slot decides who loses his team. The
+// contract does not matter: in the recorded camp 164 players in the last year of a
+// contract kept their teams.
 func TestDropUnsignedRules(t *testing.T) {
-	for _, c := range []struct{ cy, total, want int }{
-		{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {3, 3, 0}, {1, 3, 9}, {2, 3, 9}, {0, 2, 9},
+	for _, c := range []struct{ slot, cy, total, want int }{
+		{1, 0, 0, 9}, {1, 1, 1, 9}, {840, 3, 3, 9}, {840, 1, 3, 9},
+		{841, 1, 3, 0}, {961, 0, 0, 0}, {961, 1, 0, 0}, {976, 3, 3, 0}, {1440, 1, 3, 0}, {1441, 1, 3, 9},
 	} {
-		p := starter(1, 1, 25, 28)
+		p := starter(c.slot, 1, 25, 28)
 		p.team, p.cy, p.total = 9, c.cy, c.total
 		ro := buildRoster(t, p)
 		if err := dropUnsigned(ro); err != nil {
 			t.Fatal(err)
 		}
-		tid, owner := ro.at(1).num(offTid, widthPair), ro.at(1).num(offTeam, widthPair)
+		tid, owner := ro.at(c.slot).num(offTid, widthPair), ro.at(c.slot).num(offTeam, widthPair)
 		if tid != c.want || owner != c.want {
-			t.Errorf("contract %d/%d left him on team %d, owned by %d, want %d", c.cy, c.total, tid, owner, c.want)
+			t.Errorf("slot %d with contract %d/%d is on team %d, owned by %d, want %d", c.slot, c.cy, c.total, tid, owner, c.want)
 		}
 	}
 }
 
-// removedInRealCamp lists the 27 players a real Training Camp dropped, from the
-// camp report.
-var removedInRealCamp = []int{
-	9, 23, 25, 59, 62, 71, 75, 87, 113, 114, 139, 156, 158, 172, 179, 181, 229,
-	253, 273, 286, 318, 321, 323, 326, 346, 665, 1803,
-}
-
-func TestRemoveByPIDDropsLines(t *testing.T) {
-	kept := []player{starter(1, 10, 25, 28), starter(50, 11, 26, 28), starter(1200, 12, 27, 28)}
-	all, pids := append([]player(nil), kept...), map[int]bool{}
-	for i, pid := range removedInRealCamp {
-		all = append(all, starter(100+i, pid, 35, 28))
-		pids[pid] = true
+// onePerPosition is the least a league needs for the draft prospects: a regular
+// at each position.
+func onePerPosition() []player {
+	var players []player
+	for i, pos := range []string{"PG", "SG", "SF", "PF", "C"} {
+		p := starter(11+i, 101+i, 25, 28)
+		p.pos = pos
+		players = append(players, p)
 	}
-	ro := buildRoster(t, all...)
-	removeByPID(ro, nil)
-	if got := len(ro.bytes()); got != len(buildPLR(t, all...)) {
-		t.Error("an empty list removed a line")
-	}
-	removeByPID(ro, pids)
-	if !bytes.Equal(ro.bytes(), buildPLR(t, kept...)) {
-		t.Errorf("want only the 3 kept records left, got %d bytes", len(ro.bytes()))
-	}
+	return players
 }
 
 func campSave(t *testing.T) Files {
 	t.Helper()
 	lge := buildLGE()
 	lge[lgePhaseOff], lge[lgePhaseCopyOff] = '3', '3'
-	dropped := starter(3, 12, 30, 28)
+	dropped := starter(1200, 12, 30, 28)
 	dropped.cy, dropped.total = 0, 0
-	return Files{PLR: buildPLR(t, starter(1, 10, 25, 28), starter(2, 11, 33, 28), dropped, player{slot: 900, age: 22}), LGE: lge}
+	return Files{PLR: buildPLR(t, append(onePerPosition(), starter(1, 10, 25, 28), starter(2, 11, 33, 28), dropped, player{slot: 900, age: 22})...), LGE: lge}
 }
 
 func TestCampLgePhaseWrite(t *testing.T) {
@@ -250,7 +241,7 @@ func TestCampNormalSaveNoError(t *testing.T) {
 		t.Fatalf("got a %d-byte .plr, want %d and the input untouched", len(out.PLR), len(in.PLR))
 	}
 	ro := mustParse(t, out.PLR)
-	if team := ro.at(3).num(offTid, widthPair); team != 0 {
+	if team := ro.at(1200).num(offTid, widthPair); team != 0 {
 		t.Errorf("the unsigned player is on team %d, want 0", team)
 	}
 	if gp := ro.at(1).num(seasonGPOff, widthStat); gp != 0 {

@@ -70,7 +70,8 @@ func endSeasonDiffGroup(d plrDiffEntry) string {
 
 // wantEndSeasonDiffGroups pins how many .plr fields still differ from JSB in each
 // group. A group with no differences is left out. Lower a pin when a port closes
-// differences; never raise one.
+// differences; never raise one. TODO(gap team-rows) in package offseason says what
+// is left.
 var wantEndSeasonDiffGroups = map[string]int{
 	"team-row": 690,
 }

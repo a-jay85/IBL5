@@ -183,6 +183,15 @@ func parseRoster(plr []byte) (*roster, error) {
 		if n >= 200 && n < recordLen {
 			return nil, fmt.Errorf("offseason: plr line %d is %d bytes", i+1, n)
 		}
+		// TODO(gap team-rows): a 608-byte team row passes through untouched. In the
+		// recorded End Season, JSB makes these changes above slot 1440:
+		//   - The loader FUN_004b04d0 reads a 608-byte row at the 607-byte columns,
+		//     and the save writes back what it read.
+		//   - When such a row then reads a height or weight of 0, the loader rolls
+		//     both in FUN_0057ce80. It rolls them while it opens the file, so a
+		//     recording of End Season does not hold those draws.
+		//   - The loader names rows 1473 to 1504 after the rows 32 slots earlier.
+		//   - FUN_0051b150 sets the career games of each named row to 1.
 		if n != recordLen {
 			continue
 		}

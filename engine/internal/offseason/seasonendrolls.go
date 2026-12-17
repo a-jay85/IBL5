@@ -18,10 +18,8 @@ func seasonEndRolls(n int, r *rng.RNG) []int {
 		if intOf(r.Raw(), 5) < 2 {
 			age = intOf(r.Raw(), 5) + 25
 			if intOf(r.Raw(), 5) < 2 {
-				age = intOf(r.Raw(), 7) + 24
-				// JSB rolls 1 to 1 here and tests it against 6, so the draw is
-				// made and the test always passes.
-				r.Raw()
+				r.Raw() // an age of 25 to 31, which the roll below always replaces
+				r.Raw() // a roll from 1 to 1 that JSB tests against 6, so it always passes
 				age = intOf(r.Raw(), 9) + 23
 				if intOf(r.Raw(), 5) < 2 {
 					age = intOf(r.Raw(), 11) + 22

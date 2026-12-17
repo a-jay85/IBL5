@@ -146,4 +146,5 @@ A plan with work in the private jsb-native repo lands that half first (ADR-0357)
 7. For a runner image change, run `tools/ci-runner/start.sh` in jsb-native. It checks that the runner is idle and tags the old image `:prev`. It keeps the registration in the `jsb-native-ci-runner-state` volume. `start.sh --rollback` brings `:prev` back.
 
 If `parity-tests` was pending or red when post-plan ran, fire post-plan again once it is green.
-A plan written before this format is held with `no-marker` until the line is added.
+A plan with jsb-native work carries the line from the start, as `**jsb-native commit:** pending`. That holds the PR as `malformed-marker` until step 5 fills in the commit.
+Without the line, the check looks for jsb-native work in the Proof line and in the Critical Files entries, and holds with `no-marker` when it finds some. It cannot see an edited jsb-native file that the plan marks as reference only.

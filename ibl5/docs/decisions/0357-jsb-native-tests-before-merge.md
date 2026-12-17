@@ -41,10 +41,11 @@ A hold adds one important finding to the slim review record after the reviewer h
 
 ## Consequences
 
-- Positive: an IBL5 PR cannot arm on jsb-native work that failed, skipped or never ran its proof test.
+- Positive: an IBL5 PR whose plan shows jsb-native work cannot arm when that work failed, skipped or never ran its proof test.
 - Positive: IBL5 publishes only the commit, the job name, the state and the proof test name.
 - Positive: a runner restart keeps the same registration, and `start.sh --rollback` in jsb-native brings back the previous image.
 - Negative: the parity loop still pushes jsb-native main directly. A red job there does not pause it.
+- Negative: the check sees only what the plan says. A plan that leaves out the commit line and marks an edited jsb-native file as reference only gets `none`. The plan contract requires the line for that reason.
 - Negative: a commit older than the skip gate always holds as `pre-gate`. Its green run could hide a skip.
 - Negative: when the job was pending or red, someone must fire post-plan again after it turns green.
 

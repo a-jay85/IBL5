@@ -358,6 +358,45 @@ def test_critical_file_markers(world, mark, state):
     assert world.check(plan).state == state
 
 
+@pytest.mark.parametrize("entry,state", [
+    ("- `$JW/tools/parity_loop/loop.py` (conditional; outside the IBL5 diff)", "no-marker"),
+    ("- `$JW/parity/starts.json` (conditional; jsb-native file)", "no-marker"),
+    ("- `tools/parity_loop/fixer.py` (Phase 4)", "no-marker"),
+    ("- `/w/jsb-native/go.mod` (new)", "no-marker"),
+    ("- `jsb-native/a.py` (reference: edited in the jsb-native scratch clone)", "no-marker"),
+    ("- `jsb-native/a.py` (context: created in the jsb-native PR)", "no-marker"),
+    ("- `jsb-native/a.py` (reference; outside the IBL5 diff)", "no-marker"),
+    ("- `$JW/tools/vm/simdays.py` (read-only reference)", "none"),
+    ("- `$HOME/.claude/settings.json` (new)", "none"),
+    ("- `.gitignore` adds a `jsb-native/` stanza", "none"),
+    ("- `bin/jsb-native-sync` (new)", "none"),
+    ("Nothing under `jsb-native/` is copied into the repo.", "none"),
+    ("- Nothing under `jsb-native/` is copied into the repo.", "none")])
+def test_critical_file_path_decides(world, entry, state):
+    """The entry's own path counts as work. A mention of the repo does not."""
+    assert world.check(plan_of(IBL5_PROOF, critical=entry)).state == state
+
+
+def test_unlanded_proof_beside_a_context_entry_holds(world):
+    entry = "- `jsb-native/tools/parity_loop/tests/test_new.py` (context)"
+    assert world.check(plan_of("`test_unlanded`", critical=entry)).state == "no-marker"
+    assert world.check(plan_of("`test_local`", critical=entry)).state == "none"
+
+
+@pytest.mark.parametrize("word", ["TBD", "pending"])
+def test_placeholder_commit_holds(world, word):
+    assert world.check(plan_of(IBL5_PROOF, word)).state == "malformed-marker"
+
+
+def test_commented_out_test_is_not_a_proof(world):
+    sha = world.add({PROOF_FILE: "# def test_ghost():\n#     pass\n"})
+    for proof in (f"`{PROOF_FILE}` case `test_ghost`", "`test_ghost`"):
+        assert world.check(plan_of(proof, sha), gh=[run(sha)]).state == "proof-missing"
+    _commit(world.ibl5, {"tools/b.py": "# def test_happy_path():\n"})
+    assert not jsb_proof._in_ibl5(world.ibl5, "test_happy_path")
+    assert jsb_proof._in_ibl5(world.ibl5, "test_local")
+
+
 def test_prose_mention_is_neutral(world):
     body = (f"This talks about jsb-native.\n**jsb-native commit:** {world.sha}\n"
             f"**Proof:** {COMMAND}\n<!-- outcome-line -->\n**Proof:** {IBL5_PROOF}\n"

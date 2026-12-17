@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .classify import OUTCOME_LINE_BEGIN, OUTCOME_LINE_END
-from .planfile import EXEMPT_RE
+from .planfile import EXEMPT_RE, parse_critical_files
 from .trace_pinned import jsb_native_dir
 
 REPO = "a-jay85/jsb-native"
@@ -49,6 +49,12 @@ _FILE_RE = re.compile(re.escape(TEST_ROOT) + r"test_\w+\.py", re.A)
 _DOTTED_RE = re.compile(r"^tests\.(test_\w+)(?:\.\w+)*\.(test_\w+)$", re.A)
 _SPAN_RE = re.compile(r"`([^`]+)`")
 _HEADING_RE = re.compile(r"^## ", re.M)
+# IBL5 has no tools/parity_loop or tools/vm, so a path through either is a jsb-native file.
+_JSB_PATH_RE = re.compile(r"(?:^|/)(?:jsb-native|tools/(?:parity_loop|vm))/")
+# An entry can carry a reference marker only because its edit never shows in the IBL5 diff.
+_CHANGED_THERE_RE = re.compile(
+    r"outside the IBL5 diff|not this diff"
+    r"|\b(?:edited|changed|created|modified) in (?:the )?jsb-native\b", re.I)
 
 
 @dataclass
@@ -103,14 +109,14 @@ def _grep_files(root, rev: str, pattern: str, *pathspecs: str) -> list[str]:
 
 def _in_ibl5(ibl5_root, name: str) -> bool:
     """True when IBL5 defines the test. The second search finds shell tests in bin/."""
-    return bool(_grep_files(ibl5_root, "HEAD", rf"(def|function|func) {name}\(",
+    return bool(_grep_files(ibl5_root, "HEAD", rf"^[^#/*]*(def|function|func) {name}\(",
                             ":(top)*.py", ":(top)*.php", ":(top)*.go")
                 or _grep_files(ibl5_root, "HEAD", rf"^[[:space:]]*{name}[[:space:]]*\(\)",
                                ":(top)bin"))
 
 
 def _jsb_files(jsb_root, rev: str, name: str) -> list[str]:
-    return _grep_files(jsb_root, rev, rf"def {name}\(", TEST_ROOT)
+    return _grep_files(jsb_root, rev, rf"^[[:space:]]*(async )?def {name}\(", TEST_ROOT)
 
 
 # ---------------------------------------------------------------- reading the plan
@@ -183,16 +189,19 @@ def _proof_names_jsb(line: str) -> bool:
             or bool(re.search(r"\bcd\s+[\"']?(?:\S*/)?jsb-native(?![\w-])", line)))
 
 
-def _critical_file_in_jsb(plan_text: str) -> bool:
-    section = _section(plan_text, "Critical Files") or ""
-    return any("`jsb-native/" in line and not _unchanged_entry(line)
-               for line in section.splitlines())
+def _jsb_entries(plan_text: str) -> list[str]:
+    """The note beside each Critical Files entry whose own path is in jsb-native. Prose that
+    mentions the repo, or another file's note that does, is not an entry."""
+    return [note for path, note, _ in parse_critical_files(plan_text)
+            if _JSB_PATH_RE.search(path) or (path.startswith("$") and "jsb-native" in note)]
 
 
-def _unchanged_entry(line: str) -> bool:
+def _unchanged_entry(note: str) -> bool:
     """True for an entry the plan marks as not changed. `(conditional)` may mark real work, so
-    it still counts as work."""
-    marks = [m.group(0).lower() for m in EXEMPT_RE.finditer(line)]
+    it still counts as work. So does a note that says the file changes in jsb-native."""
+    if _CHANGED_THERE_RE.search(note):
+        return False
+    marks = [m.group(0).lower() for m in EXEMPT_RE.finditer(note)]
     return bool(marks) and not any(m.startswith("(conditional") for m in marks)
 
 
@@ -247,10 +256,15 @@ def _check(plan_text, text, marks, ibl5_root, jsb_root, gh_json, fetch) -> tuple
 
     if not names_jsb and (not _NAME_RE.match(name) or _in_ibl5(ibl5_root, name)):
         file = name = ""                # an IBL5 test, or no single test name to look up
-    work = has_marker or names_jsb or _critical_file_in_jsb(plan_text)
+    entries = _jsb_entries(plan_text)
+    work = has_marker or names_jsb or not all(map(_unchanged_entry, entries))
     if not work and name:
-        refresh()
-        work = bool(_jsb_files(jsb_root, "origin/main", name))
+        # IBL5 does not define this test. Beside any jsb-native entry it is an unlanded one.
+        if entries:
+            work = True
+        else:
+            refresh()
+            work = bool(_jsb_files(jsb_root, "origin/main", name))
     if not work:
         return "none", "this PR names no jsb-native work"
 
@@ -304,7 +318,8 @@ def _check_proof_test(jsb_root, sha: str, file: str, name: str) -> None:
             raise _Hold("proof-missing", f"{name} is not in the jsb-native tests")
         file = found[0]
     source = _git(jsb_root, "show", f"{sha}:{file}")
-    if source.returncode != 0 or not re.search(rf"\bdef {name}\(", source.stdout):
+    if source.returncode != 0 or not re.search(
+            rf"^[ \t]*(?:async )?def {name}\(", source.stdout, re.M):
         raise _Hold("proof-missing", f"{name} is not in its named test file")
     allow = _git(jsb_root, "show", f"{sha}:{ALLOWLIST}")
     if allow.returncode != 0:

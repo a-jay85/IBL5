@@ -1,6 +1,6 @@
 ---
 description: Why the ibl5/backups archive syncs prod<->local via rsync over SSH, with a self-built static rsync uploaded to the rootless prod host.
-last_verified: 2026-10-17
+last_verified: 2026-12-16
 ---
 
 # ADR-0063: Sync the backups archive via a self-built static rsync
@@ -15,6 +15,12 @@ The ibl5/backups directory (git-ignored, so absent from the repo) holds ~55 GB o
 ## Decision
 
 Sync the ibl5/backups directory with `bin/backups-sync` — incremental rsync over the existing `PROD_SSH_HOST`/`.env` SSH path (pull by default, `--push` to reverse; `-z` omitted because the payload is already-compressed zips). Because prod ships no rsync, `bin/backups-sync-setup` builds a **fully-static x86_64 rsync from source in an Alpine container** (reproducible — no trusting an opaque prebuilt binary) and uploads it to the remote `~/bin/rsync`, a single rootless, reversible userland file; `bin/backups-sync` invokes it explicitly via `--rsync-path` so it never depends on the remote login PATH.
+
+## Addendum — archive size and schedule details (2026-12-16) <!-- slop-ok -->
+
+Context and Alternatives Considered give the archive as 55 GB. On 2026-12-16 the main checkout's local copy of the ibl5/backups directory held 760 `*.zip` files totalling 65.7 GB (61.2 GiB), because the archive has grown. Prod was not measured.
+
+The `com.ibl5.nightly-claude` job named under Nightly schedule was renamed when that pipeline became automouse (commit `80076b28f`). The installed backups plist has a `ProgramArguments` key, which runs `bin/backups-sync` through `/bin/bash`, where that section says `Program`.
 
 ## Alternatives Considered
 

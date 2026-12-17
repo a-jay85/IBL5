@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
 from harness import review_done, slim_review
+from harness.jsb_proof import StageResult
 from harness.state import TerminalState
 from test_arm_verdict_gate import (_armable_fixture, _live_stubs,  # noqa: F401
                                     _stateful_armed)
@@ -701,3 +702,71 @@ def test_real_client_has_dispatch_settle(tmp_path):
     gh.dispatch_settle(7)
     assert ("workflow", "run", "all-checks-settled.yml", "--repo", "a-jay85/IBL5",
             "-f", "pr_number=7") in calls, calls
+
+
+# ---------------------------------------------------------------- jsb-native hold
+
+def _run_jsb(monkeypatch, tmp_path, state, reply=NITS_REPLY):
+    _dm_log(monkeypatch, tmp_path)
+    fx = _armable_fixture()
+    fx["jsb_proof"] = True
+    result = StageResult(state=state, reason="parity-tests did not succeed",
+                         levels=("jsb-native",), patch_key="c" * 40)
+    monkeypatch.setattr(runner.jsb_proof, "check", lambda **_kw: result)
+    return _run(monkeypatch, tmp_path, reply, fx=fx)
+
+
+def test_jsb_hold_makes_slim_terminal_not_ready(monkeypatch, tmp_path):
+    res, llm, out = _run_jsb(monkeypatch, tmp_path, "failed")
+    assert res.jsb_proof.state == "failed"
+    assert runner._slim_terminal(res) == "NOT READY"
+    assert res.slim_review["important"] == [
+        "jsb-native tests not green: failed on cccccccccccc (parity-tests did not succeed)."]
+    assert "pr_merge_auto" not in _names(out), _names(out)
+    assert res.terminal == TerminalState.SHIPPED_HELD
+
+
+def test_jsb_pass_leaves_record_unchanged(monkeypatch, tmp_path):
+    res, _llm, out = _run_jsb(monkeypatch, tmp_path, "pass")
+    assert runner._slim_terminal(res) == "READY"
+    assert res.slim_review["important"] == []
+    assert _names(out).count("pr_merge_auto") >= 1
+
+
+def test_jsb_hold_with_no_seat_record_stays_none():
+    held = StageResult(state="failed", reason="r", patch_key="c" * 40)
+    assert runner.jsb_proof.apply_hold(None, held) is None
+
+
+def test_jsb_check_crash_holds(monkeypatch):
+    def boom(**_kw):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(runner.jsb_proof, "check_pr", boom)
+    gh = types.SimpleNamespace(pr_body=lambda: "")
+    plan = types.SimpleNamespace(found=False, path="")
+    got = runner._jsb_proof_check(gh, plan, ".", lambda _m: None)
+    assert got.state == "could-not-run" and "secret" not in got.reason
+
+
+def test_jsb_hold_reaches_the_partial_review(monkeypatch, tmp_path):
+    """The path that reviews only some files never sees `res`, so it runs its own check."""
+    held = StageResult(state="failed", reason="r", levels=("jsb-native",), patch_key="c" * 40)
+    seen = {}
+
+    def seat(*_a, **kw):
+        seen.update(kw)
+        return {"verdict": "READY", "important": [], "nits": [], "degraded": ""}
+
+    monkeypatch.setattr(runner, "_jsb_proof_check", lambda *_a: held)
+    monkeypatch.setattr(runner, "_slim_plan_text", lambda *_a: "")
+    monkeypatch.setattr(runner, "_merge_target", lambda _git: "origin/master")
+    monkeypatch.setattr(runner.slim_review, "run", seat)
+    monkeypatch.setattr(runner.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="diff --git a/x b/x\n"))
+    gh = types.SimpleNamespace(pr_meta=lambda: {}, pr_body=lambda: "")
+    git = types.SimpleNamespace(branch=lambda: "b")
+    out = runner._delta_files_review(git, gh, None, ".", None, ["x"], lambda _m: None,
+                                     tag="t", pr=1)
+    assert out["important"] == 1 and "failed on cccccccccccc" in out["findings"][0]
+    assert "State: failed" in seen["harness_checks"]

@@ -166,6 +166,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0354](0354-jsb-parity-m2-segments.md) | JSB parity milestone 2 segments | Accepted | The parity loop runs milestone 2 with its own staged 07-08 start and a second playoff recording, and counts it done only when both segments replay clean on one engine HEAD. |
 | [0356](0356-jsb-offseason-moves.md) | JSB offseason moves file and apply tool | Accepted | A jsb-native moves file records the 07-08 to 08-09 roster changes, and two functions write them into a save folder before training camp and on opening day. |
 | [0359](0359-production-deploy-environment.md) | Production deploy key behind a `production-deploy` environment | Accepted | Only `master` and `production` can read the full deploy key, and the rehearsal logs in with its own key that prod ties to one forced command. |
+| [0357](0357-jsb-native-tests-before-merge.md) | jsb-native tests before merge | Accepted | The jsb-native repo runs its parity loop tests as a CI job. Post-plan holds an IBL5 PR with jsb-native work until the commit its plan names passed that job with the proof test run. |
 
 ## When an ADR is Required
 

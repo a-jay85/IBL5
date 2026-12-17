@@ -1,0 +1,386 @@
+"""The jsb-native proof check: which commit counts, which answers hold, and what it publishes.
+
+Each test builds a real jsb-native repo and a real IBL5 repo in a temp folder. Only the fetch
+and the GitHub reply are faked.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HARNESS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HARNESS_ROOT)
+
+from harness import jsb_proof
+
+# Spelled out, not read from the module, so a wrong constant there fails a test here.
+TESTS = "tools/parity_loop/tests/"
+PROOF_FILE = TESTS + "test_offseason_record.py"
+PROOF_NAME = "test_happy_path_writes_contract_b"
+FIXTURES = Path(__file__).parent / "fixtures" / "jsb_proof"
+COMMAND = (f"`cd /w/jsb-m3/jsb-native && python3 -m pytest {PROOF_FILE} -q "
+           f"-k {PROOF_NAME}`")
+IBL5_PROOF = "`cd tools/postplan-harness && python3 -m pytest tests/test_x.py -k test_local`"
+
+
+def _git(root, *args):
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@localhost",
+         "-c", "commit.gpgsign=false", *args],
+        check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(root, files):
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "c")
+    return _git(root, "rev-parse", "HEAD")
+
+
+class World:
+    """A jsb-native repo whose main head changed the proof test, plus an IBL5 repo."""
+
+    def __init__(self, tmp, *, proof_file=PROOF_FILE, name=PROOF_NAME, allow=""):
+        self.jsb, self.ibl5 = tmp / "jsb-native", tmp / "ibl5"
+        for root in (self.jsb, self.ibl5):
+            root.mkdir()
+            _git(root, "init", "-q")
+        _commit(self.ibl5, {"tools/a.py": "def test_local():\n    pass\n"})
+        self.base = _commit(self.jsb, {
+            TESTS + "skip_allowlist.txt": "# nodeid<TAB>reason\n" + allow,
+            TESTS + "test_other.py": "def test_other():\n    pass\n"})
+        self.sha = self.add({proof_file: f"def {name}():\n    pass\n"})
+
+    def add(self, files):
+        sha = _commit(self.jsb, files)
+        _git(self.jsb, "update-ref", "refs/remotes/origin/main", sha)
+        return sha
+
+    def check(self, plan="", body="", gh=None, **kw):
+        runs = gh if gh is not None else [run(self.sha)]
+        reply = runs if callable(runs) else (
+            lambda _path: {"total_count": len(runs), "check_runs": runs})
+        kw.setdefault("fetch", lambda: None)
+        kw.setdefault("jsb_root", self.jsb)
+        return jsb_proof.check(plan_text=plan, pr_body=body, ibl5_root=self.ibl5,
+                               gh_json=reply, **kw)
+
+
+def run(sha, **over):
+    return {"id": 1, "name": "parity-tests", "head_sha": sha, "status": "completed",
+            "conclusion": "success", "app": {"slug": "github-actions"}, **over}
+
+
+def plan_of(proof=COMMAND, sha=None, critical=""):
+    marker = f"**jsb-native commit:** {sha}\n" if sha else ""
+    files = f"\n## Critical Files\n\n{critical}\n" if critical else ""
+    return f"# P\n\n## Outcome\n\n**Proof:** {proof}\n{marker}\n## Context\n\nwords\n{files}"
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+# ---------------------------------------------------------------- parsing (Row 11)
+
+def test_marker_parses_full_sha(world):
+    got = world.check(plan_of(sha=world.sha))
+    assert (got.state, got.patch_key) == ("pass", world.sha)
+    assert got.levels == ("jsb-native",)
+
+
+@pytest.mark.parametrize("bad", ["short", "upper", "tail"])
+def test_marker_short_sha_is_malformed(world, bad):
+    text = {"short": world.sha[:12], "upper": "A" * 40, "tail": world.sha + " landed"}[bad]
+    assert world.check(plan_of(sha=text)).state == "malformed-marker"
+
+
+def test_two_marker_lines_are_malformed(world):
+    sha = f"{world.sha}\n**jsb-native commit:** {world.base}"
+    assert world.check(plan_of(sha=sha)).state == "malformed-marker"
+
+
+def test_marker_ignores_midline_prose(world):
+    prose = f"The line **jsb-native commit:** {world.sha} goes under Outcome."
+    plan = plan_of(IBL5_PROOF).replace("**Proof:**", prose + "\n**Proof:**")
+    assert world.check(plan).state == "none"
+
+
+def test_marker_outside_the_outcome_section_is_ignored(world):
+    plan = plan_of(IBL5_PROOF) + f"\n## Phase 1\n\n**jsb-native commit:** {world.sha}\n"
+    assert world.check(plan).state == "none"
+
+
+def test_proof_parses_pytest_command_shape():
+    assert jsb_proof.parse_proof(COMMAND) == (PROOF_FILE, PROOF_NAME, False)
+    tail = f"`python3 -m pytest {PROOF_FILE}::T::{PROOF_NAME}[a-b]`"
+    assert jsb_proof.parse_proof(tail) == (PROOF_FILE, PROOF_NAME, False)
+
+
+def test_proof_parses_bare_name_shape():
+    assert jsb_proof.parse_proof(f"`{PROOF_NAME}`") == ("", PROOF_NAME, True)
+
+
+def test_proof_parses_path_case_shape():
+    line = f"`{PROOF_FILE}` case `{PROOF_NAME}` (jsb-native repo)"
+    assert jsb_proof.parse_proof(line) == (PROOF_FILE, PROOF_NAME, False)
+
+
+def test_proof_parses_dotted_unittest_shape():
+    line = "`tests.test_m3_chain.DoneCheckTest.test_all_clean_one_head_is_done`"
+    assert jsb_proof.parse_proof(line) == (
+        TESTS + "test_m3_chain.py", "test_all_clean_one_head_is_done", True)
+
+
+@pytest.mark.parametrize("proof", [
+    f"`cd x/jsb-native && pytest {PROOF_FILE} -k 'test_a and test_b'`",
+    f"`pytest {PROOF_FILE}`",
+    "`cd x/jsb-native && pytest`"])
+def test_proof_without_one_test_name_holds(world, proof):
+    assert world.check(plan_of(proof, world.sha)).state == "proof-unparsed"
+
+
+# ---------------------------------------------------------------- states (Row 12)
+
+def test_green_clears(world):
+    got = world.check(plan_of(sha=world.sha))
+    assert got.state == "pass" and PROOF_NAME in got.reason
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped", "neutral", None])
+def test_red_holds(world, conclusion):
+    got = world.check(plan_of(sha=world.sha), gh=[run(world.sha, conclusion=conclusion)])
+    assert got.state == "failed"
+
+
+def test_pending_holds(world):
+    gh = [run(world.sha, status="in_progress", conclusion="success")]
+    assert world.check(plan_of(sha=world.sha), gh=gh).state == "pending"
+
+
+def test_missing_job_holds(world):
+    assert world.check(plan_of(sha=world.sha), gh=[]).state == "missing-job"
+    other = [run(world.sha, name="payload-guard")]
+    assert world.check(plan_of(sha=world.sha), gh=other).state == "missing-job"
+
+
+def _raise(_path):
+    raise RuntimeError("HTTP 502 private text")
+
+
+@pytest.mark.parametrize("gh", [
+    _raise, lambda _p: {}, lambda _p: "nope", lambda _p: {"check_runs": [{"name": "parity-tests"}]}])
+def test_api_error_holds(world, gh):
+    got = world.check(plan_of(sha=world.sha), gh=gh)
+    assert got.state == "could-not-run" and "private" not in got.reason
+
+
+def test_truncated_run_list_holds_as_missing_answer(world):
+    def gh(_path):
+        return {"total_count": 101, "check_runs": [run(world.sha)]}
+    assert world.check(plan_of(sha=world.sha), gh=gh).state == "could-not-run"
+
+
+def test_fetch_failure_is_missing_answer(world):
+    def fetch():
+        raise RuntimeError("no network")
+    assert world.check(plan_of(sha=world.sha), fetch=fetch).state == "could-not-run"
+
+
+@pytest.mark.parametrize("root", [None, Path("/nonexistent/jsb-native")])
+def test_missing_checkout_holds(world, root):
+    assert world.check(plan_of(sha=world.sha), jsb_root=root).state == "could-not-run"
+
+
+@pytest.mark.parametrize("entry", [
+    PROOF_FILE + "::" + PROOF_NAME, PROOF_FILE + "::SomeClass::" + PROOF_NAME,
+    "parity_loop/tests/test_offseason_record.py::" + PROOF_NAME, PROOF_FILE,
+    PROOF_FILE + "::SomeClass"])
+def test_skipped_proof_test_holds(tmp_path, entry):
+    world = World(tmp_path, allow=f"{entry}\tneeds the real game binary\n")
+    assert world.check(plan_of(sha=world.sha)).state == "skipped"
+
+
+def test_parametrized_skipped_proof_holds(tmp_path):
+    world = World(tmp_path, allow=f"{PROOF_FILE}::{PROOF_NAME}[a-1]\tneeds the binary\n")
+    assert world.check(plan_of(sha=world.sha)).state == "skipped"
+
+
+def test_unrelated_skipped_entry_clears(tmp_path):
+    allow = (f"{PROOF_FILE}::test_elsewhere\tneeds the binary\n"
+             f"{TESTS}test_other.py::{PROOF_NAME}\tneeds the binary\n")
+    world = World(tmp_path, allow=allow)
+    assert world.check(plan_of(sha=world.sha)).state == "pass"
+
+
+def test_not_on_main_holds(world):
+    off = _commit(world.jsb, {PROOF_FILE: f"def {PROOF_NAME}():\n    return\n"})
+    assert world.check(plan_of(sha=off), gh=[run(off)]).state == "not-on-main"
+    assert world.check(plan_of(sha="0" * 40), gh=[run("0" * 40)]).state == "not-on-main"
+
+
+def test_stale_commit_holds(world):
+    later = world.add({TESTS + "test_other.py": "def test_other():\n    return\n"})
+    assert world.check(plan_of(sha=later), gh=[run(later)]).state == "stale"
+
+
+def test_head_sha_mismatch_holds(world):
+    assert world.check(plan_of(sha=world.sha), gh=[run(world.base)]).state == "missing-job"
+
+
+def test_wrong_app_holds(world):
+    for app in ({"slug": "other"}, {}, None):
+        assert world.check(plan_of(sha=world.sha),
+                           gh=[run(world.sha, app=app)]).state == "missing-job"
+
+
+def test_latest_rerun_wins(world):
+    old_red = run(world.sha, id=9, conclusion="failure")
+    new_green = run(world.sha, id=10)
+    plan = plan_of(sha=world.sha)
+    assert world.check(plan, gh=[old_red, new_green]).state == "pass"
+    old_green, new_red = dict(new_green, id=9), dict(old_red, id=10)
+    assert world.check(plan, gh=[old_green, new_red]).state == "failed"
+
+
+def test_no_marker_with_jsb_work_holds(world):
+    got = world.check(plan_of())
+    assert got.state == "no-marker" and got.patch_key == ""
+    listed = plan_of(IBL5_PROOF, critical="- `jsb-native/tools/x.py` adds a thing")
+    assert world.check(listed).state == "no-marker"
+    rec = jsb_proof.apply_hold({"verdict": "READY", "important": []}, got)
+    assert "**jsb-native commit:**" in rec["important"][0]
+
+
+def test_ibl5_proof_green_job_clears(world):
+    plan = plan_of(IBL5_PROOF, world.sha, critical="- `jsb-native/tools/x.py` adds a thing")
+    assert world.check(plan).state == "pass"
+    assert world.check(plan, gh=[run(world.sha, conclusion="failure")]).state == "failed"
+    bare = plan_of("`test_local`", world.sha)
+    assert world.check(bare).state == "pass"
+    none = plan_of("no automated test: a person looks at it", world.sha)
+    assert world.check(none).state == "pass"
+
+
+def test_proof_missing_from_the_commit_holds(world):
+    for name in ("test_gone", "test_happy_path"):
+        plan = plan_of(f"`{PROOF_FILE}` case `{name}`", world.sha)
+        assert world.check(plan).state == "proof-missing"
+    assert world.check(plan_of("`test_nowhere`", world.sha)).state == "proof-missing"
+
+
+def test_green_proof_in_two_files_is_ambiguous(world):
+    sha = world.add({TESTS + "test_twin.py": f"def {PROOF_NAME}():\n    pass\n"})
+    got = world.check(plan_of(f"`{PROOF_NAME}`", sha), gh=[run(sha)])
+    assert got.state == "proof-ambiguous"
+
+
+def test_green_before_the_skip_gate_holds(world):
+    _git(world.jsb, "rm", "-q", TESTS + "skip_allowlist.txt")
+    sha = world.add({PROOF_FILE: f"def {PROOF_NAME}():\n    return\n"})
+    assert world.check(plan_of(sha=sha), gh=[run(sha)]).state == "pre-gate"
+
+
+# ---------------------------------------------------------------- neutral (Row 13)
+
+def _same_record(result):
+    rec = {"verdict": "READY", "important": [], "nits": []}
+    return jsb_proof.apply_hold(rec, result) is rec
+
+
+def _no_network(*_a):
+    raise AssertionError("a PR with no jsb-native work must not reach GitHub")
+
+
+def test_no_jsb_work_is_neutral(world):
+    for plan in (plan_of(IBL5_PROOF), plan_of("`test_local`"), "# P\n\nno outcome\n", ""):
+        got = world.check(plan, gh=_no_network, fetch=_no_network)
+        assert got.state == "none", (plan, got)
+        assert _same_record(got)
+        assert jsb_proof.harness_section(got) == ""
+    assert _same_record(None) and jsb_proof.harness_section(None) == ""
+
+
+def test_reference_only_path_is_neutral(world):
+    plan = plan_of(IBL5_PROOF, critical="- `jsb-native/tools/x.py` (reference only)")
+    assert world.check(plan).state == "none"
+
+
+def test_prose_mention_is_neutral(world):
+    body = (f"This talks about jsb-native.\n**jsb-native commit:** {world.sha}\n"
+            f"**Proof:** {COMMAND}\n<!-- outcome-line -->\n**Proof:** {IBL5_PROOF}\n"
+            "<!-- /outcome-line -->\n")
+    assert world.check(body=body).state == "none"
+    plan = plan_of(IBL5_PROOF).replace("words", "jsb-native is mentioned here")
+    assert world.check(plan, body=f"**jsb-native commit:** {world.sha}").state == "none"
+
+
+# ---------------------------------------------------------------- output (Row 14)
+
+def test_harness_section_omits_logs(world):
+    noisy = run(world.sha, conclusion="failure", output={"title": "SECRET", "text": "SECRET"})
+    got = world.check(plan_of(sha=world.sha), gh=[noisy])
+    section = jsb_proof.harness_section(got)
+    assert section.startswith("## jsb-native test result (harness)\n")
+    for want in ("State: failed", world.sha, "Job: parity-tests"):
+        assert want in section
+    held = jsb_proof.apply_hold({"verdict": "READY", "important": ["first"]}, got)
+    assert held["verdict"] == "NOT READY" and held["important"][0] == "first"
+    assert held["important"][1].startswith(
+        f"jsb-native tests not green: failed on {world.sha[:12]} (")
+    assert "SECRET" not in section + json.dumps(held)
+
+
+def test_cli_rejects_unknown_flag(tmp_path):
+    body = tmp_path / "body.md"
+    body.write_text("hi", encoding="utf-8")
+    with pytest.raises(SystemExit) as stop:
+        jsb_proof.main(["--body", str(body), "--ibl5-root", str(tmp_path),
+                        "--jsb-root", str(tmp_path), "--bogus"])
+    assert stop.value.code == 2
+
+
+def test_cli_exit_codes(world, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(jsb_proof, "_fetch", lambda _root: None)
+    body, plan, reply = (tmp_path / n for n in ("body.md", "plan.md", "gh.json"))
+    body.write_text("", encoding="utf-8")
+    reply.write_text(json.dumps({"total_count": 1, "check_runs": [run(world.sha)]}),
+                     encoding="utf-8")
+    args = ["--body", str(body), "--plan", str(plan), "--gh-fixture", str(reply),
+            "--jsb-root", str(world.jsb), "--ibl5-root", str(world.ibl5)]
+    for text, code, word in ((plan_of(sha=world.sha), 0, "pass:"), (plan_of(), 1, "no-marker:"),
+                             (plan_of(IBL5_PROOF), 0, "none:")):
+        plan.write_text(text, encoding="utf-8")
+        assert jsb_proof.main(args) == code
+        assert capsys.readouterr().out.startswith(word)
+
+
+# ---------------------------------------------------------------- replays (Row 18)
+
+def _replay(tmp_path, pr, proof_file, name):
+    world = World(tmp_path, proof_file=proof_file, name=name)
+    body = (FIXTURES / f"pr{pr}-body.md").read_text(encoding="utf-8")
+    end = "<!-- /outcome-line -->"
+    assert body.count(end) == 1
+    marked = body.replace(end, f"**jsb-native commit:** {world.sha}\n{end}")
+    assert world.check(body=body).state == "no-marker"
+    assert world.check(body=marked).state == "pass"
+    assert world.check(body=marked, gh=[run(world.sha, conclusion="failure")]).state == "failed"
+
+
+def test_replay_pr4834_green_clears_absent_holds(tmp_path):
+    _replay(tmp_path, 4834, PROOF_FILE, PROOF_NAME)
+
+
+def test_replay_pr4839_green_clears_absent_holds(tmp_path):
+    _replay(tmp_path, 4839, TESTS + "test_offseason_moves_real.py",
+            "test_real_apply_twice_is_byte_stable_and_lands")

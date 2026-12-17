@@ -113,12 +113,14 @@ def _cap(text: str, cap: int, what: str) -> str:
 
 
 def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
-                 pr_body: str, worktree: str, master_context: str = "", diff_file: str = "") -> str:
-    """PR title and body, owner request, security checklist, file list, diff, then the plan.
+                 pr_body: str, worktree: str, master_context: str = "", diff_file: str = "", harness_checks: str = "") -> str:
+    """PR title and body, harness checks, owner request, security checklist, file list, diff, then the plan.
 
     The plan goes last and is capped at PLAN_INLINE_CAP. `master_context` is master's change
     to the shared files after a rebase. Empty context leaves the prompt byte-identical. `diff_file` is the absolute path of the
     full diff when it is over the inline cap. Empty keeps today's prompt.
+    `harness_checks` is text the harness wrote itself, so it sits outside every fence. Empty
+    leaves the prompt byte-identical.
     """
     files = changed_files(diff)
     cut = ""
@@ -143,6 +145,8 @@ def build_prompt(diff: str, plan_text: str, intent_section: str, pr_title: str,
     master_context = _cap(master_context or "", MASTER_CONTEXT_CAP, "master diff")
     body_fence = _fence(pr_body or "")
     parts = [f"## PR\n\nTitle: {pr_title}\n\n{body_fence}text\n{pr_body or ''}\n{body_fence}"]
+    if harness_checks:
+        parts.append(harness_checks)
     if intent_section:
         parts.append(intent_section)
     parts.append("## Security checklist\n\nA hit on any line is an important finding.\n\n"
@@ -283,7 +287,7 @@ def parse(stdout: str) -> dict:
 
 
 def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
-        master_context: str = "") -> dict:
+        master_context: str = "", harness_checks: str = "") -> dict:
     """Run the seat once. Never touches git; returns a degraded record on any failure.
 
     A record parsed from a reply carries `digest`; an early degraded return does not.
@@ -309,7 +313,7 @@ def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
             tool_kw["add_dirs"] = (spill_dir,)
         prompt = build_prompt(diff, plan or "", intent, pr_title or "", pr_body or "",
                               worktree, master_context=master_context or "",
-                              diff_file=diff_file)
+                              diff_file=diff_file, harness_checks=harness_checks)
         if len(prompt.encode()) > MAX_PROMPT_BYTES:
             # The adapter would cut the tail, and the seat would review a partial prompt.
             return _degraded(f"prompt over {MAX_PROMPT_BYTES} bytes")

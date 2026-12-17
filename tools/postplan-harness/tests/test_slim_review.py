@@ -719,3 +719,34 @@ def test_compose_sticky_writes_review_key():
     plain = compose()
     assert review_done.STICKY_FP_PREFIX not in plain
     assert keyed.replace(key + "\n", "") == plain
+
+
+def test_build_prompt_harness_section_outside_fences():
+    section = "## jsb-native test result (harness)\n\n- State: failed"
+    kw = dict(_FIXED, pr_body="```\nbody fence\n```", plan_text="# Plan\n```\nx\n```")
+    prompt = slim_review.build_prompt(_small_diff(), **kw, harness_checks=section)
+    assert prompt.count(section) == 1
+    before = prompt[:prompt.index(section)]
+    fence = None
+    for line in before.splitlines():
+        ticks = line[:len(line) - len(line.lstrip("`"))]
+        if fence is None and len(ticks) >= 3:
+            fence = ticks
+        elif fence is not None and line == fence:
+            fence = None
+    assert fence is None, "the harness section sits inside an open fence"
+    assert "Title: " in before and "## Changed files" not in before
+    assert "## Plan" not in before
+
+
+def test_build_prompt_empty_harness_section_byte_identical():
+    plain = slim_review.build_prompt(_small_diff(), **_FIXED)
+    assert slim_review.build_prompt(_small_diff(), **_FIXED, harness_checks="") == plain
+    assert _sha(plain) == "46d30c971aa46c6214804427457a7d9710278ab3a676db9d0f7ee87c395b41ab"
+
+
+def test_run_threads_harness_section_to_the_prompt(tmp_path):
+    llm = _RecordingLlm()
+    slim_review.run(llm, str(tmp_path), _small_diff(), "", 1, "T", "B", "", None,
+                    harness_checks="## harness says")
+    assert any("## harness says" in str(part) for part in llm.calls[0])

@@ -89,6 +89,7 @@ from harness.merge_danger import parse_merge_danger, render_merge_danger
 from harness import owner_intent
 from harness import review_done
 from harness import slim_review
+from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
 from harness.planfile import locate_plan
 from harness.adaptations import audit_lines_for_adaptations
@@ -651,6 +652,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             conf_files = git.conformance_files()
             diff = git.diff_vs_base()
             meta = gh.pr_meta() or meta
+        # The jsb-native half of a PR is proved by that repo's own test job (ADR-0357).
+        if pr and (isinstance(git, LiveGit) or "jsb_proof" in (fixture or {})):
+            res.jsb_proof = _jsb_proof_check(gh, plan, worktree, log)
         # ---- Phase 5.0-pre: write plan-promised tests/files Phase 5.0 would report MISSING ----
         # No handoff marker here: only the
         # final 5.0 pass writes it, so the fixer's report can never clear condition (3).
@@ -806,7 +810,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
             try:
                 res.slim_review = slim_review.run(
                     llm, worktree or ".", review_diff, _slim_plan_text(plan), pr,
-                    (meta or {}).get("title", "") or copy["title"], body, git.branch(), log)
+                    (meta or {}).get("title", "") or copy["title"], body, git.branch(), log,
+                    harness_checks=jsb_proof.harness_section(res.jsb_proof))
             except HarnessError as e:
                 # The run stops on a usage limit or an expired login. An earlier run's arm
                 # must not merge the commits Phase 2 just pushed, which no seat has read.
@@ -816,6 +821,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                     except Exception as exc_:  # noqa: BLE001 - the terminal error still stands
                         log(f"slim-review: disarm before stop FAILED ({type(exc_).__name__})")
                 raise
+            # After the seat replied, so the seat cannot drop the finding.
+            res.slim_review = jsb_proof.apply_hold(res.slim_review, res.jsb_proof)
             log(f"slim-review: verdict={res.slim_review.get('verdict')} "
                 f"important={len(res.slim_review.get('important') or ())} "
                 f"nits={len(res.slim_review.get('nits') or ())} "
@@ -5048,6 +5055,18 @@ def _rebase_overlap(worktree, pre_head, target) -> tuple[list[str], str]:
     return files, master_diff
 
 
+def _jsb_proof_check(gh, plan, worktree, log):
+    """The jsb-native answer for this PR. A crash is `could-not-run`, which holds the PR."""
+    try:
+        got = jsb_proof.check_pr(plan_text=_slim_plan_text(plan), pr_body=gh.pr_body() or "",
+                                 worktree=worktree or ".")
+    except Exception as exc:  # noqa: BLE001 - an unreadable answer must never clear
+        got = jsb_proof.StageResult(state="could-not-run",
+                                    reason=f"the check stopped on {type(exc).__name__}")
+    log(f"jsb-proof: {got.state} {got.reason}")
+    return got
+
+
 def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
                         master_context="") -> dict:
     """Run the slim seat on only `files` of the PR's diff against master, for paths that
@@ -5068,9 +5087,13 @@ def _delta_files_review(git, gh, llm, worktree, plan, files, log, *, tag, pr,
             log(f"phase7 {tag}: the PR changes none of these files; no review")
             return out
         meta = gh.pr_meta() or {}
+        jsb = _jsb_proof_check(gh, plan, worktree, log)
+        section = jsb_proof.harness_section(jsb)
         rec = slim_review.run(llm, worktree or ".", diff, _slim_plan_text(plan), pr,
                               meta.get("title", "") or "", gh.pr_body() or "", git.branch(),
-                              log, master_context=master_context)
+                              log, master_context=master_context,
+                              **({"harness_checks": section} if section else {}))
+        rec = jsb_proof.apply_hold(rec, jsb)
         out["findings"] = [str(f) for f in rec.get("important") or ()]
         out["important"] = len(out["findings"])
         out["degraded"] = bool(rec.get("degraded"))

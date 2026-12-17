@@ -18,14 +18,17 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/deploy-rehearsal.yml
-    # Reusable workflows receive NO secrets by default; the rehearsal needs the
-    # deploy SSH secrets (PORT/HOST/USERNAME/PRIVATE_KEY) to clone prod over SSH.
+    # Reusable workflows receive NO secrets by default; the rehearsal needs
+    # HOST/PORT/USERNAME and REHEARSAL_SSH_KEY to clone prod over SSH. inherit passes
+    # repo secrets only: this calling job has no environment, so the production-deploy
+    # PRIVATE_KEY never reaches the rehearsal (ADR-0359).
     secrets: inherit
 
   build-and-deploy:
     name: Build and Deploy
     needs: pre-flight
     runs-on: ubuntu-26.04
+    environment: production-deploy
     permissions:
       contents: read
     outputs:
@@ -197,6 +200,7 @@ jobs:
   notify-deploy-failure:
     name: Notify Deploy Failure
     runs-on: ubuntu-26.04
+    environment: production-deploy
     # pre-flight failure → build-and-deploy is 'skipped', not 'failure'
     needs: [pre-flight, build-and-deploy]
     if: ${{ always() && (needs.build-and-deploy.result == 'failure' || needs.pre-flight.result == 'failure' || needs.pre-flight.result == 'cancelled' || needs.build-and-deploy.result == 'cancelled') }}

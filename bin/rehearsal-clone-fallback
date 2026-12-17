@@ -30,6 +30,10 @@
 #   bin/rehearsal-clone-fallback decrypt <in> <out>
 #       AES-256-CBC with a key derived from env REHEARSAL_KEY_SOURCE (required).
 #       Any openssl failure deletes <out> and exits 1.
+#   bin/rehearsal-clone-fallback restore <enc-in> <sql-out>
+#       Decrypts and gunzips a cached dump. A wrong key, a corrupt file or an
+#       absent file prints "cache-miss: <reason>", leaves no output file and exits 1.
+#       An unset or empty REHEARSAL_KEY_SOURCE is a config error, never a miss.
 #   bin/rehearsal-clone-fallback --help
 # ---
 #   Exit codes: 0 yes/ok, 1 no/reject, 2 usage error.
@@ -192,6 +196,32 @@ crypt() {
     fi
 }
 
+restore() {
+    local in="$1" out="$2"
+    if [ -z "${REHEARSAL_KEY_SOURCE:-}" ]; then
+        echo "rehearsal-clone-fallback: REHEARSAL_KEY_SOURCE is unset or empty" >&2
+        exit 1
+    fi
+    if [ ! -f "$in" ]; then
+        echo "cache-miss: cached dump $in is absent"
+        exit 1
+    fi
+    rm -f "$out" "$out.gz"
+    if ! ( crypt decrypt "$in" "$out.gz" ) 2>/dev/null; then
+        rm -f "$out" "$out.gz"
+        echo "cache-miss: cached dump does not decrypt with the current key"
+        exit 1
+    fi
+    # CBC lets about 1 wrong key in 256 pass the padding check; gunzip rejects those.
+    if ! gunzip -c "$out.gz" > "$out" 2>/dev/null; then
+        rm -f "$out" "$out.gz"
+        echo "cache-miss: cached dump does not decompress (wrong key or corrupt file)"
+        exit 1
+    fi
+    rm -f "$out.gz"
+    exit 0
+}
+
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -220,6 +250,10 @@ case "$cmd" in
         no_flags "$@"
         [ $# -eq 2 ] || usage_err "$cmd takes exactly two arguments"
         crypt "$cmd" "$1" "$2" ;;
+    restore)
+        no_flags "$@"
+        [ $# -eq 2 ] || usage_err "restore takes exactly two arguments"
+        restore "$1" "$2" ;;
     '') usage_err "missing subcommand" ;;
     *) usage_err "unknown subcommand: $cmd" ;;
 esac

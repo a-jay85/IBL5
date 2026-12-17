@@ -74,12 +74,6 @@ source "$SELF_DIR/plan-matrix-rows.sh"
 # shellcheck source=bin/lib/shell-lint-opts.sh
 source "$SELF_DIR/shell-lint-opts.sh"
 
-# A matrix row whose command names actionlint or shellcheck as a word runs with
-# SHELLCHECK_OPTS set to the shared policy. A boundary excludes letters, digits,
-# `_`, `.` and `-`, so bin/lint-workflows, myactionlint and actionlint.sh do not match.
-SC_ROW_RE='(^|[^[:alnum:]_.-])(actionlint|shellcheck)($|[^[:alnum:]_.-])'
-row_runs_shellcheck() { [[ $1 =~ $SC_ROW_RE ]]; }
-
 say() { printf 'prefire-verify: %s\n' "$*"; }
 die() { local rc="$1"; shift; printf 'prefire-verify: %s\n' "$*" >&2; exit "$rc"; }
 

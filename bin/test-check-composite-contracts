@@ -1914,5 +1914,270 @@ if should_run a8_missing_master_red_step_rejected; then
   h_contains "a8_missing_master_red_step_rejected names A8" "$out" 'all-checks-settled-sweep (A8)'
 fi
 
+# K1: every job that can read the full deploy key sits behind the
+# production-deploy environment. Fixtures hold only the workflow under test.
+K1_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# put_k1_wf <dir> <file> <jobs-body>
+put_k1_wf() {
+  printf 'name: K1 probe\non:\n  push:\njobs:\n%s\n' "$3" > "$1/$2"
+}
+
+# k1_job <job-id> <extra job-level lines> <step line>
+k1_job() {
+  local extra=""
+  [ -n "$2" ] && extra="$2"$'\n'
+  printf '  %s:\n    runs-on: ubuntu-26.04\n%s    steps:\n      - uses: ./.github/actions/setup-ssh\n        with:\n          %s\n' "$1" "$extra" "$3"
+}
+
+K1_ENV='    environment: production-deploy'
+K1_PLAIN='private-key: ${{ secrets.PRIVATE_KEY }}'
+K1_FALLBACK='private-key: ${{ secrets.REHEARSAL_SSH_KEY || secrets.PRIVATE_KEY }}'
+
+# k1_run <workflows-dir>: sets K1_OUT and K1_RC.
+k1_run() {
+  local dec
+  dec="$(fresh_decisions)"; put_mut_adr "$dec" "$U1_ADR_LITERAL"
+  K1_OUT="$("$CHECK" "$(fresh_actions)" "$1" "$CLEAN_MERGE" "$CLEAN_PROMOTE" "$dec" 2>&1)"; K1_RC=$?
+}
+
+# k1_one <case-label> <want-exit> <file> <jobs-body>
+k1_one() {
+  local wf
+  wf="$(fresh_workflows)"
+  put_k1_wf "$wf" "$3" "$4"
+  k1_run "$wf"
+  expect "$1" "$2" "$K1_RC"
+}
+
+k1_warns() { grep -c 'WARN (K1)' <<< "$K1_OUT" || true; }
+
+if should_run k1-real-tree; then
+  dec="$(fresh_decisions)"; put_mut_adr "$dec" "$U1_ADR_LITERAL"
+  K1_OUT="$("$CHECK" "$K1_ROOT/.github/actions" "$K1_ROOT/.github/workflows" 2>&1)"; K1_RC=$?
+  expect "k1-real-tree" 0 "$K1_RC"
+  expect "k1-real-tree-warn-count" 3 "$(k1_warns)"
+  h_contains "k1-real-tree-ok-line" "$K1_OUT" 'K1 OK — 6 full-key jobs behind production-deploy'
+fi
+
+if should_run k1-job-without-env; then
+  k1_one k1-job-without-env 1 other.yml "$(k1_job naked '' "$K1_PLAIN")"
+  h_contains "k1-job-without-env-names-job" "$K1_OUT" "other.yml job 'naked' reads the full deploy key"
+  k1_one k1-job-with-env-passes 0 other.yml "$(k1_job guarded "$K1_ENV" "$K1_PLAIN")"
+  h_contains "k1-job-with-env-counted" "$K1_OUT" 'K1 OK — 1 full-key jobs'
+  k1_one k1-env-name-form-passes 0 other.yml \
+    "$(k1_job named $'    environment:\n      name: production-deploy' "$K1_PLAIN")"
+fi
+
+if should_run k1-near-miss; then
+  k1_one k1-near-miss-other-secret 0 other.yml \
+    "$(k1_job old '' 'private-key: ${{ secrets.PRIVATE_KEY_OLD }}')"
+  k1_one k1-near-miss-env-production 1 other.yml \
+    "$(k1_job j '    environment: production' "$K1_PLAIN")"
+  k1_one k1-near-miss-env-suffix 1 other.yml \
+    "$(k1_job j '    environment: production-deploy-staging' "$K1_PLAIN")"
+  k1_one k1-near-miss-env-comment 1 other.yml \
+    "$(k1_job j '    # environment: production-deploy' "$K1_PLAIN")"
+  k1_one k1-near-miss-env-name-other 1 other.yml \
+    "$(k1_job j $'    environment:\n      name: staging' "$K1_PLAIN")"
+  k1_one k1-near-miss-sibling-env 1 other.yml \
+    "$(k1_job guarded "$K1_ENV" "$K1_PLAIN")"$'\n'"$(k1_job naked '' "$K1_PLAIN")"
+fi
+
+if should_run k1-indirect-reads; then
+  k1_one k1-indirect-tojson 1 other.yml "$(k1_job j '' 'all: ${{ toJSON(secrets) }}')"
+  k1_one k1-indirect-index 1 other.yml "$(k1_job j '' "key: \${{ secrets['PRIVATE_KEY'] }}")"
+  k1_one k1-indirect-format 1 other.yml \
+    "$(k1_job j '' "key: \${{ secrets[format('{0}', 'PRIVATE_KEY')] }}")"
+  k1_caller=$'  call:\n    uses: ./.github/workflows/reusable.yml\n    secrets: inherit'
+  wf="$(fresh_workflows)"
+  put_k1_wf "$wf" reusable.yml "$(k1_job inner "$K1_ENV" "$K1_PLAIN")"
+  put_k1_wf "$wf" caller.yml "$k1_caller"
+  k1_run "$wf"
+  expect "k1-indirect-inherit-reader" 1 "$K1_RC"
+  h_contains "k1-indirect-inherit-names-caller" "$K1_OUT" "caller.yml job 'call'"
+  wf="$(fresh_workflows)"
+  put_k1_wf "$wf" reusable.yml "$(k1_job inner '' 'host: ${{ secrets.HOST }}')"
+  put_k1_wf "$wf" caller.yml "$k1_caller"
+  k1_run "$wf"
+  expect "k1-indirect-inherit-non-reader" 0 "$K1_RC"
+fi
+
+if should_run k1-deployment-false; then
+  k1_one k1-deployment-false 1 other.yml \
+    "$(k1_job j $'    environment:\n      name: production-deploy\n      deployment: false' "$K1_PLAIN")"
+  h_contains "k1-deployment-false-named" "$K1_OUT" 'sets deployment: false'
+fi
+
+if should_run k1-fallback-allowlist; then
+  k1_one k1-fallback-allowlisted 0 deploy-rehearsal.yml "$(k1_job rehearse '' "$K1_FALLBACK")"
+  expect "k1-fallback-one-warn" 1 "$(k1_warns)"
+  k1_one k1-fallback-other-file 1 other.yml "$(k1_job rehearse '' "$K1_FALLBACK")"
+  k1_one k1-fallback-plain-read 1 deploy-rehearsal.yml "$(k1_job rehearse '' "$K1_PLAIN")"
+  k1_one k1-probe-line-silent 0 deploy-rehearsal.yml \
+    "$(k1_job rehearse '' "FULL_KEY_VISIBLE: \${{ secrets.PRIVATE_KEY != '' }}")"
+  expect "k1-probe-no-warn" 0 "$(k1_warns)"
+fi
+
+# --environment-readback: saved `gh api` responses, names only.
+ER="$TMP/er"
+mkdir -p "$ER"
+
+# er_secrets <file> [name...]
+er_secrets() {
+  local out="$1"
+  shift
+  jq -n '{total_count: ($ARGS.positional | length),
+          secrets: [$ARGS.positional[] | {name: ., created_at: "2026-01-01T00:00:00Z"}]}' \
+    --args "$@" > "$out"
+}
+
+# er_env <file> <name> <deployment_branch_policy-json>
+er_env() {
+  jq -n --arg n "$2" --argjson p "$3" '{name: $n, deployment_branch_policy: $p}' > "$1"
+}
+
+# er_policies <file> <name:type>...
+er_policies() {
+  local out="$1"
+  shift
+  jq -n '{total_count: ($ARGS.positional | length),
+          branch_policies: [$ARGS.positional[] | split(":") | {name: .[0], type: .[1]}]}' \
+    --args "$@" > "$out"
+}
+
+ER_CUSTOM='{"protected_branches":false,"custom_branch_policies":true}'
+
+# er_reset: every input back to the passing fixture.
+er_reset() {
+  er_env "$ER/env.json" production-deploy "$ER_CUSTOM"
+  er_policies "$ER/pol.json" production:branch master:branch
+  er_secrets "$ER/env-secrets.json" PRIVATE_KEY
+  er_secrets "$ER/repo-secrets.json" HOST REHEARSAL_SSH_KEY
+  er_secrets "$ER/dep-secrets.json" REHEARSAL_SSH_KEY
+  ER_NAME=production-deploy
+  ER_WF="$(fresh_workflows)"
+  put_k1_wf "$ER_WF" other.yml "$(k1_job guarded "$K1_ENV" "$K1_PLAIN")"
+}
+
+# er_run: sets ER_OUT and ER_RC.
+er_run() {
+  ER_OUT="$("$CHECK" --environment-readback="$ER/env.json" --policies="$ER/pol.json" \
+    --environment="$ER_NAME" --env-secrets="$ER/env-secrets.json" \
+    --repo-secrets="$ER/repo-secrets.json" --dependabot-secrets="$ER/dep-secrets.json" \
+    --workflows="$ER_WF" 2>&1)"
+  ER_RC=$?
+}
+
+# er_want <label> <exit> <needle>: run, then check the exit code and one message.
+er_want() {
+  er_run
+  expect "$1" "$2" "$ER_RC"
+  h_contains "$1-message" "$ER_OUT" "$3"
+}
+
+er_warns() { grep -c 'WARN' <<< "$ER_OUT" || true; }
+
+if should_run er-good; then
+  er_reset
+  er_want er-good 0 'environment-readback: ENV OK'
+  expect "er-good-no-warn" 0 "$(er_warns)"
+fi
+
+if should_run er-env-missing; then
+  er_reset
+  printf '%s\n' '{"message":"Not Found","status":"404"}' > "$ER/env.json"
+  er_want er-env-missing 1 "environment 'production-deploy' is missing"
+  er_reset
+  er_env "$ER/env.json" staging "$ER_CUSTOM"
+  er_want er-env-wrong-name 1 'FAIL (E1)'
+fi
+
+if should_run er-policy-wider; then
+  er_reset
+  er_env "$ER/env.json" production-deploy null
+  er_want er-policy-null 1 'FAIL (E2)'
+  er_reset
+  er_env "$ER/env.json" production-deploy '{"protected_branches":true,"custom_branch_policies":false}'
+  er_want er-policy-protected 1 'FAIL (E2)'
+  er_reset
+  er_policies "$ER/pol.json" master:branch production:branch feature/x:branch
+  er_want er-policy-extra 1 'FAIL (E3)'
+  er_reset
+  er_policies "$ER/pol.json" master:branch production:branch '*:branch'
+  er_want er-policy-wildcard 1 'FAIL (E3)'
+  er_reset
+  er_policies "$ER/pol.json" master:branch production:tag
+  er_want er-policy-tag 1 'FAIL (E3)'
+  er_reset
+  er_policies "$ER/pol.json" master:branch
+  er_want er-policy-only-master 1 'FAIL (E3)'
+fi
+
+if should_run er-secret-names-missing; then
+  er_reset
+  er_secrets "$ER/env-secrets.json"
+  er_want er-env-secret-missing 1 'FAIL (E4)'
+  er_reset
+  er_secrets "$ER/repo-secrets.json" HOST
+  er_want er-repo-secret-missing 1 'REHEARSAL_SSH_KEY is not in the actions store'
+  er_reset
+  er_secrets "$ER/dep-secrets.json"
+  er_want er-dependabot-secret-missing 1 'REHEARSAL_SSH_KEY is not in the dependabot store'
+fi
+
+if should_run er-full-key-outside-env; then
+  er_reset
+  ER_WF="$(fresh_workflows)"
+  put_k1_wf "$ER_WF" other.yml "$(k1_job naked '' "$K1_PLAIN")"
+  er_want er-full-key-outside-env 1 'FAIL (K1)'
+fi
+
+if should_run er-private-key-warn; then
+  er_reset
+  er_secrets "$ER/repo-secrets.json" PRIVATE_KEY REHEARSAL_SSH_KEY
+  er_secrets "$ER/dep-secrets.json" PRIVATE_KEY REHEARSAL_SSH_KEY
+  er_want er-private-key-warn 0 'still in the dependabot store'
+  expect "er-private-key-warn-count" 2 "$(er_warns)"
+fi
+
+if should_run er-near-miss; then
+  er_reset
+  er_env "$ER/env.json" production-deploy-old "$ER_CUSTOM"
+  er_want er-near-miss-env-suffix 1 'FAIL (E1)'
+  er_reset
+  er_policies "$ER/pol.json" masterx:branch production:branch
+  er_want er-near-miss-branch-suffix 1 'FAIL (E3)'
+  er_reset
+  jq '.branch_policies[1].name = "master "' "$ER/pol.json" > "$ER/pol.tmp" && mv "$ER/pol.tmp" "$ER/pol.json"
+  er_want er-near-miss-trailing-space 1 'FAIL (E3)'
+  er_reset
+  er_secrets "$ER/env-secrets.json" PRIVATE_KEY_2
+  er_want er-near-miss-secret 1 'FAIL (E4)'
+fi
+
+if should_run er-usage; then
+  er_reset
+  er_usage_case() { # <label> <args...>
+    local label="$1" rc=0
+    shift
+    "$CHECK" "$@" >/dev/null 2>&1 || rc=$?
+    expect "$label" 2 "$rc"
+  }
+  er_base=(--policies="$ER/pol.json" --environment=production-deploy
+    --env-secrets="$ER/env-secrets.json" --repo-secrets="$ER/repo-secrets.json"
+    --dependabot-secrets="$ER/dep-secrets.json" --workflows="$ER_WF")
+  er_first=--environment-readback="$ER/env.json"
+  er_usage_case er-usage-space-form --environment-readback "$ER/env.json" "${er_base[@]}"
+  er_usage_case er-usage-unknown-flag "$er_first" "${er_base[@]}" --envsecrets=x
+  er_usage_case er-usage-repeated-flag "$er_first" "${er_base[@]}" --environment=production-deploy
+  er_usage_case er-usage-no-policies "$er_first" "${er_base[@]:1}"
+  ER_NAME=other-env
+  er_want er-usage-other-env 2 'no required-secret list'
+  er_reset
+  printf 'not json\n' > "$ER/env.json"
+  er_want er-usage-not-json 2 'is not valid JSON'
+fi
+
 check_only_cases
 h_done

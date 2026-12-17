@@ -604,3 +604,10 @@ ci_row_rewrite() {
     [ "$_RFW_BREW" = 1 ] && out="${out/"$PLAN_ROW_BREW_PY"/python3}"
     printf '%s\n' "$out"
 }
+
+# A matrix row whose command names actionlint or shellcheck as a word runs with
+# SHELLCHECK_OPTS set to the shared policy (bin/lib/shell-lint-opts.sh), both in
+# bin/lib/prefire-verify and in the Plan checks CI job. A boundary excludes letters, digits,
+# `_`, `.` and `-`, so bin/lint-workflows, myactionlint and actionlint.sh do not match.
+SC_ROW_RE='(^|[^[:alnum:]_.-])(actionlint|shellcheck)($|[^[:alnum:]_.-])'
+row_runs_shellcheck() { [[ $1 =~ $SC_ROW_RE ]]; }

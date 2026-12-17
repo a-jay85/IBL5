@@ -847,6 +847,30 @@ ci_env() {
         PATH="$TMP/stubbin:$PATH" "$@" "$LIB" ci --body-file "$BODYF" --labels-file "$TMP/nolabels" 2>&1)
 }
 
+# An actionlint row runs under the shared shellcheck flags, as in
+# bin/lib/prefire-verify. The stub models shellcheck's severity filter.
+cat > "$TMP/stubbin/actionlint" <<'STUB'
+#!/usr/bin/env bash
+case "$1: ${SHELLCHECK_OPTS-} " in
+    info.yml:*" --severity=warning "*) exit 0 ;;
+    info.yml:*) echo "SC2016:info fake finding"; exit 1 ;;
+    *) echo "SC2046:warning fake finding"; exit 1 ;;
+esac
+STUB
+chmod +x "$TMP/stubbin/actionlint"
+start_case case_ci_shellcheck_opts
+body_for scinfo 'actionlint info.yml' 'test -z "${SHELLCHECK_OPTS+x}"'
+BODYF="$TMP/nb-scinfo.body"
+OUT=$(unset SHELLCHECK_OPTS; ci_env); RC=$?
+chk "info finding passes, plain row sees no opts (got $RC): $OUT" eq "$RC" 0
+chk "both rows ran" has "$OUT" "PASS plan-checks: 2 rows"
+body_for scwarn 'actionlint warning.yml'
+BODYF="$TMP/nb-scwarn.body"
+OUT=$(unset SHELLCHECK_OPTS; ci_env); RC=$?
+chk "warning finding still fails (got $RC)" eq "$RC" 1
+chk "names the failed row" has "$OUT" "FAIL matrix row 1 exited 1"
+end_case
+
 start_case case_check_field_only
 CP="$TMP/cf.md"
 printf 'see http://localhost/ibl5/\n' > "$R/url.txt"

@@ -1,6 +1,6 @@
 ---
 description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, the college lookup queue, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
-last_verified: 2026-12-15
+last_verified: 2026-12-17
 ---
 
 # IBL5 Operations Runbook
@@ -418,8 +418,9 @@ php ibl5/bin/validate-schema   # config in ibl5/config/schema-assertions.php
 | Logging (Discord webhook) | `ibl5/config/logging.config.php` | Untracked. Template: `ibl5/config/logging.config.example.php` |
 | Discord bot config | `ibl5/config/discord.config.php` | Untracked. Template: `ibl5/config/discord.config.example.php` |
 | Mail (SMTP) | `ibl5/config/mail.config.php` | Untracked. Template: `ibl5/config/mail.config.example.php` |
-| Deploy SSH key | GitHub Actions secret `PRIVATE_KEY`, and the Dependabot secret of the same name | Private key; public key installed on prod box's `authorized_keys`. Duplicated because `deploy-rehearsal.yml` and `merge-digest-notify.yml` run on `pull_request`, and a Dependabot PR's run reads the Dependabot store. |
-| Production host, port, user | GitHub Actions secrets `HOST`, `PORT`, `USERNAME`, and the Dependabot secrets of the same names | Duplicated for the same reason as `PRIVATE_KEY`. |
+| Deploy SSH key | `PRIVATE_KEY` in the `production-deploy` GitHub environment | Private key; public key installed on prod box's `authorized_keys`. Only jobs on `master` and `production` can read it (ADR-0359). Until step 10 of the deploy-key section below, a repository-wide copy also sits in the Actions and Dependabot stores. |
+| Rehearsal SSH key | GitHub Actions secret `REHEARSAL_SSH_KEY`, and the Dependabot secret of the same name | Its `authorized_keys` line forces `bin/rehearsal-ssh-gate`. Duplicated because `deploy-rehearsal.yml` runs on `pull_request`, and a Dependabot PR's run reads the Dependabot store. |
+| Production host, port, user | GitHub Actions secrets `HOST`, `PORT`, `USERNAME`, and the Dependabot secrets of the same names | Duplicated for the same reason as `REHEARSAL_SSH_KEY`. |
 | Sim recap Claude token | GitHub Actions secret `CLAUDE_CODE_OAUTH_TOKEN` | From `claude setup-token`. Actions store only. |
 | Sim recap SSH key | GitHub Actions secret `SIM_RECAP_SSH_KEY` | Private half of the restricted `sim-recap-actions` ed25519 key (§ 8). The public half is installed on prod through `bin/sim-recap-ssh-gate --print-key-line`. |
 | Sim recap prod paths and DB | GitHub Actions secrets `SIM_RECAP_REMOTE_ROOT`, `SIM_RECAP_DB_USER`, `SIM_RECAP_DB_NAME`, `SIM_RECAP_DB_PASSWORD` | `SIM_RECAP_DB_PASSWORD` is the SELECT-only agent credential from ADR-0093. |
@@ -435,13 +436,171 @@ None of the sim recap secrets is needed in the Dependabot store, because `sim-re
 ### Rotation procedure
 
 1. **DB password.** Update on the MariaDB host, then update `ibl5/config.php` on the production box. No redeploy needed; `config.php` is read at runtime.
-2. **Deploy SSH key.** Generate a new key pair (`ssh-keygen -t ed25519`), add the public key to `authorized_keys` on the production box, update the `PRIVATE_KEY` secret in **both** the GitHub Actions and Dependabot stores, then remove the old public key.
+2. **Deploy SSH key.** Generate a new key pair (`ssh-keygen -t ed25519`), add the public key to `authorized_keys` on the production box, run `gh secret set PRIVATE_KEY --env production-deploy < <private-key-file>`, then remove the old public key. To rotate the rehearsal key, follow steps 2 to 4 of the deploy-key section below, then remove the old `authorized_keys` line. A new rehearsal key also makes the next cached-dump restore a cache miss.
 3. **Discord webhook.** Regenerate in Discord server settings, update `ibl5/config/logging.config.php` on the production box.
 4. **CI PAT.** Generate a new token in GitHub (scoped to `contents: write` for this repo), update the `CI_PAT` secret in **both** the GitHub Actions and Dependabot stores, then revoke the old token. Skipping the Dependabot copy leaves every Dependabot PR arming auto-merge with a revoked token, and the run still reports success.
 5. **Sim recap SSH key.** Generate a new ed25519 key pair. Run `bin/sim-recap-ssh-gate --print-key-line <new-public-key-file>` on the production box and append the printed line to `authorized_keys`. Update the `SIM_RECAP_SSH_KEY` Actions secret, then remove the old line. See section 8 for the install check.
 6. **Sim recap dispatch PAT.** Create a new fine-grained token for `a-jay85/IBL5` with Contents read and write, plus Actions read and write if you want the run link and the stored run id (optional). Put it in `ibl5/config/github-dispatch.config.php` on the production box, then revoke the old token. Until it is replaced, dispatch fails quietly and the 10-minute schedule drains the queue.
 
 All config files are `.gitignore`d — never commit them. See the `.example` templates for the expected structure.
+
+---
+
+## Production deploy key environment (ADR-0359)
+
+This setup moves the full deploy key behind the `production-deploy` GitHub environment and gives the deploy rehearsal its own restricted key. Run the steps in order. In the commands, `<user>`, `<host>` and `<port>` are the prod SSH login, and `<root>` is the repo root on prod.
+
+### Read back the live settings
+
+Several steps use this readback. It reads secret names only. Run it from the repo root with your own `gh` login, because the Actions token cannot list secret names.
+
+```bash
+d=$(mktemp -d); R=repos/a-jay85/IBL5; E=production-deploy
+gh api "$R/environments/$E" > "$d/env.json"
+gh api "$R/environments/$E/deployment-branch-policies" > "$d/pol.json"
+gh api "$R/environments/$E/secrets?per_page=100" > "$d/es.json"
+gh api "$R/actions/secrets?per_page=100" > "$d/rs.json"
+gh api "$R/dependabot/secrets?per_page=100" > "$d/ds.json"
+bin/check-composite-contracts --environment-readback="$d/env.json" \
+  --policies="$d/pol.json" --environment="$E" --env-secrets="$d/es.json" \
+  --repo-secrets="$d/rs.json" --dependabot-secrets="$d/ds.json"
+```
+
+### Steps
+
+1. Merge the change, then promote `master` to `production`. Check that the gate script reached prod:
+
+   ```bash
+   ssh -p <port> <user>@<host> "test -x <root>/bin/rehearsal-ssh-gate && echo GATE_PRESENT"
+   ```
+
+   Expected: `GATE_PRESENT`. If it prints nothing, run `chmod +x <root>/bin/rehearsal-ssh-gate` on prod and check again. The gate must exist before its key line does.
+
+2. Make the rehearsal key:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C deploy-rehearsal -f ~/.ssh/ibl5_rehearsal
+   ssh-keygen -lf ~/.ssh/ibl5_rehearsal.pub
+   ```
+
+   Expected: the second command ends with `(ED25519)`.
+
+3. Install the key with its forced command, then test the restriction:
+
+   ```bash
+   scp -P <port> ~/.ssh/ibl5_rehearsal.pub <user>@<host>:ibl5_rehearsal.pub
+   ssh -p <port> <user>@<host> \
+     "<root>/bin/rehearsal-ssh-gate --print-key-line ibl5_rehearsal.pub >> ~/.ssh/authorized_keys && rm ibl5_rehearsal.pub"
+   K=(ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
+     -i "$HOME/.ssh/ibl5_rehearsal" -p <port>)
+   "${K[@]}" <user>@<host> id
+   "${K[@]}" -tt <user>@<host> id
+   "${K[@]}" -W 127.0.0.1:3306 <user>@<host> < /dev/null
+   "${K[@]}" <user>@<host> "REMOTE_DATABASE='iblhoops_ibl5' bash -s" < /dev/null | wc -c
+   ```
+
+   Expected, in order:
+
+   - `id` exits 2 with `rehearsal-ssh-gate: denied: id`.
+   - `-tt id` also prints `PTY allocation request failed`.
+   - `-W` fails with `administratively prohibited`.
+   - The last command prints a number above 1000000.
+
+   **Stop rule.** If `id` prints a uid, the host ignores forced commands. Remove the new line from `authorized_keys`, keep the `PRIVATE_KEY` fallback, and stop here.
+
+4. Store the rehearsal key in both secret stores:
+
+   ```bash
+   gh secret set REHEARSAL_SSH_KEY < ~/.ssh/ibl5_rehearsal
+   gh secret set REHEARSAL_SSH_KEY --app dependabot < ~/.ssh/ibl5_rehearsal
+   gh secret list --json name --jq 'map(.name) | index("REHEARSAL_SSH_KEY") != null'
+   gh secret list --app dependabot --json name --jq 'map(.name) | index("REHEARSAL_SSH_KEY") != null'
+   ```
+
+   Expected: both list commands print `true`.
+
+5. Run the rehearsal once:
+
+   ```bash
+   gh workflow run deploy-rehearsal.yml --ref master
+   gh run list --workflow deploy-rehearsal.yml --limit 1 --json conclusion
+   ```
+
+   Expected: `success` once the run finishes.
+
+6. Limit the environment to the two deploy branches:
+
+   ```bash
+   gh api -X PUT repos/a-jay85/IBL5/environments/production-deploy \
+     -F 'deployment_branch_policy[protected_branches]=false' \
+     -F 'deployment_branch_policy[custom_branch_policies]=true'
+   gh api -X POST repos/a-jay85/IBL5/environments/production-deploy/deployment-branch-policies \
+     -f name=master -f type=branch
+   gh api -X POST repos/a-jay85/IBL5/environments/production-deploy/deployment-branch-policies \
+     -f name=production -f type=branch
+   ```
+
+   Expected: the readback exits 1, and its only `FAIL` line names the missing environment secret `PRIVATE_KEY`.
+
+7. Make a new full deploy key and store it in the environment:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C ibl5-deploy -f ~/.ssh/ibl5_deploy
+   ssh-copy-id -i ~/.ssh/ibl5_deploy.pub -p <port> <user>@<host>
+   ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
+     -i ~/.ssh/ibl5_deploy -p <port> <user>@<host> true
+   gh secret set PRIVATE_KEY --env production-deploy < ~/.ssh/ibl5_deploy
+   ```
+
+   Expected: the `ssh ... true` check exits 0. The readback then prints `ENV OK`, two `WARN` lines about the repository-wide `PRIVATE_KEY`, and 3 `WARN (K1)` lines.
+
+8. Run each workflow that uses the full key, and let the next production deploy run `main.yml`:
+
+   ```bash
+   gh workflow run db-backup.yml --ref master
+   gh workflow run log-review.yml --ref master
+   gh workflow run smoke-prod.yml --ref master
+   gh run list --workflow db-backup.yml --limit 1 --json conclusion
+   gh run list --workflow log-review.yml --limit 1 --json conclusion
+   gh run list --workflow smoke-prod.yml --limit 1 --json conclusion
+   ```
+
+   Expected: `success` for each. Then check that another branch is refused:
+
+   ```bash
+   git push origin origin/master:refs/heads/env-probe
+   gh workflow run log-review.yml --ref env-probe
+   ```
+
+   Expected: GitHub rejects the job because `env-probe` is not allowed to deploy to `production-deploy`. Delete the branch with `git push origin --delete env-probe`.
+
+9. Remove the old deploy key from prod. Keep one SSH session open the whole time. On prod, run `ssh-keygen -lf ~/.ssh/authorized_keys`, find the old deploy key, and delete its line. Run the same command again, then:
+
+   ```bash
+   gh workflow run deploy-rehearsal.yml --ref master
+   gh workflow run db-backup.yml --ref master
+   ```
+
+   Expected: the old fingerprint is gone and both runs succeed. The rehearsal success shows it logs in with `REHEARSAL_SSH_KEY`.
+
+10. Delete the repository-wide copies of the full key:
+
+    ```bash
+    gh secret delete PRIVATE_KEY
+    gh secret delete PRIVATE_KEY --app dependabot
+    git push origin origin/master:refs/heads/key-probe
+    gh workflow run deploy-rehearsal.yml --ref key-probe
+    ```
+
+    Expected: the readback prints `ENV OK` with no `environment-readback: WARN` line. The `key-probe` run log shows `full_key_visible=false`, which shows that a feature branch cannot read the full key. Delete the branch with `git push origin --delete key-probe`.
+
+11. Open a pull request that drops the three `|| secrets.PRIVATE_KEY` fallbacks in `deploy-rehearsal.yml` and the K1 allowlist, with the `k1-real-tree` case expecting 0 `WARN (K1)` lines. Check it with:
+
+    ```bash
+    bin/check-composite-contracts 2>&1 | grep -c 'WARN (K1)'
+    ```
+
+    Expected: `0`.
 
 ---
 

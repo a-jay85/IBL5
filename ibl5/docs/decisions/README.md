@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-16
+last_verified: 2026-12-17
 ---
 
 # IBL5 Architecture Decision Records
@@ -165,6 +165,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0352](0352-prefire-phases-advisory.md) | Prefire phases stage is advisory | Accepted | A `MISSING-PHASE:` item prints a `WARN phases` line and returns 0, so `bin/post-plan-now` no longer refuses the fire on it; a conformance crash still exits 3. |
 | [0354](0354-jsb-parity-m2-segments.md) | JSB parity milestone 2 segments | Accepted | The parity loop runs milestone 2 with its own staged 07-08 start and a second playoff recording, and counts it done only when both segments replay clean on one engine HEAD. |
 | [0356](0356-jsb-offseason-moves.md) | JSB offseason moves file and apply tool | Accepted | A jsb-native moves file records the 07-08 to 08-09 roster changes, and two functions write them into a save folder before training camp and on opening day. |
+| [0359](0359-production-deploy-environment.md) | Production deploy key behind a `production-deploy` environment | Accepted | Only `master` and `production` can read the full deploy key, and the rehearsal logs in with its own key that prod ties to one forced command. |
 
 ## When an ADR is Required
 

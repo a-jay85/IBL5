@@ -32,6 +32,7 @@ jobs:
   smoke:
     name: Production Health Check
     runs-on: ubuntu-26.04
+    environment: production-deploy
     # Skip if triggered by a failed deploy
     if: >-
       github.event_name != 'workflow_run' ||

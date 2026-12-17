@@ -1,6 +1,6 @@
 ---
 description: Automouse autonomous workflow (formerly "nightly") — launchd fires claude -p on a recurring schedule, running two context-isolated agents per plan (implementation + post-plan) with time guards and incremental checkpoints.
-last_verified: 2026-12-14
+last_verified: 2026-12-16
 paths: "bin/automouse/**"
 ---
 
@@ -140,13 +140,13 @@ A plan can declare prerequisites in its YAML frontmatter. When a plan is picked 
 ---
 depends_on:
   - 2099          # PR number — held until merged
-  - other-plan    # plan slug: held until other-plan.md is in done/ and branch other-plan has a merged PR
+  - other-plan    # plan slug: held until other-plan.md is in done/ or skipped/ and its branch has a merged PR
 ---
 ```
 
 Inline scalar form also works: `depends_on: 2099`.
 
-A slug dependency needs two things. `<slug>.md` must be in `done/` (else `unmet`, with no `gh` call). The latest PR with head branch `<slug>` must be `MERGED`, because a plan can reach `done/` before its PR merges. An `OPEN` PR stays `unmet`. A PR closed unmerged (`closed-unmerged`), no PR (`no-pr`), or a failed `gh` query (`gh-error`) is `unresolvable`: a human decides whether the dependent plan still runs.
+A slug dependency needs two things. `<slug>.md` must be in `done/` or `skipped/` (else `unmet`, with no `gh` call). For a slug in `done/`, the latest PR with head branch `<slug>` must be `MERGED`, because a plan can reach `done/` before its PR merges. An `OPEN` PR stays `unmet`. A PR closed unmerged (`closed-unmerged`), no PR (`no-pr`), or a failed `gh` query (`gh-error`) is `unresolvable`: a human decides whether the dependent plan still runs. A slug in `skipped/` is `met` only when its branch has a PR merged after the plan file was last written. Anything else, a `gh` error included, stays `unmet`.
 
 **Three-state verdict** (from `bin/lib/plan-depends-on`):
 

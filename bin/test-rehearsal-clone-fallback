@@ -275,6 +275,95 @@ chk_eq "wrong key rejected within 8 attempts" 1 "$rejected"
 case_end
 
 # --- CLI ----------------------------------------------------------------------
+# --- bin/rehearsal-ssh-gate: the forced command for the rehearsal key ---------
+GATE="$(cd "$(dirname "$0")" && pwd)/rehearsal-ssh-gate"
+GATE_ROOT="$T/gate-root"
+GATE_CMD="REMOTE_DATABASE='iblhoops_ibl5' bash -s"
+mkdir -p "$GATE_ROOT/bin"
+cat > "$GATE_ROOT/bin/rehearsal-prod-dump" <<'STUB'
+#!/usr/bin/env bash
+touch "${0%/bin/*}/stub-ran"
+n=$(wc -c)
+printf 'stub-dump db=%s\nstdin_bytes=%s\n' "${REMOTE_DATABASE:-unset}" "$((n))"
+STUB
+
+# gate_run <original-command>: stdin is always explicit, so a gate that stops
+# closing stdin reports a byte count and never blocks on the caller's terminal.
+gate_run() {
+    rm -f "$GATE_ROOT/stub-ran"
+    RC=0
+    REHEARSAL_GATE_ROOT="$GATE_ROOT" SSH_ORIGINAL_COMMAND="$1" "$GATE" \
+        > "$T/stdout" 2> "$T/stderr" <<< 'echo PWNED' || RC=$?
+    OUT=$(cat "$T/stdout")
+    ERR=$(cat "$T/stderr")
+}
+
+case_begin gate-exact-command
+gate_run "$GATE_CMD"
+chk_eq "gate exit" 0 "$RC"
+chk_has "gate db" "$OUT" "stub-dump db=iblhoops_ibl5"
+chk_has "gate stdin closed" "$OUT" "stdin_bytes=0"
+case "$OUT" in *PWNED*) CASE_ERR="${CASE_ERR}client stdin reached stdout; " ;; esac
+case_end
+
+case_begin gate-denies-near-miss
+for near in "$GATE_CMD; id" "REMOTE_DATABASE='other' bash -s" 'bash -s' "$GATE_CMD " \
+    'REMOTE_DATABASE="iblhoops_ibl5" bash -s' 'id'; do
+    gate_run "$near"
+    chk_eq "[$near] exit" 2 "$RC"
+    chk_has "[$near] stderr" "$ERR" "rehearsal-ssh-gate: denied"
+    chk_absent_file "[$near] stub ran" "$GATE_ROOT/stub-ran"
+done
+case_end
+
+case_begin gate-unset-and-empty
+gate_run ""
+chk_eq "empty exit" 2 "$RC"
+chk_has "empty stderr" "$ERR" "denied: no command"
+chk_absent_file "empty stub ran" "$GATE_ROOT/stub-ran"
+RC=0
+env -u SSH_ORIGINAL_COMMAND REHEARSAL_GATE_ROOT="$GATE_ROOT" "$GATE" \
+    > "$T/stdout" 2> "$T/stderr" < /dev/null || RC=$?
+chk_eq "unset exit" 2 "$RC"
+chk_has "unset stderr" "$(cat "$T/stderr")" "denied: no command"
+chk_absent_file "unset stub ran" "$GATE_ROOT/stub-ran"
+case_end
+
+# sshd runs forced commands with a small environment.
+case_begin gate-empty-env
+# shellcheck disable=SC2016
+if env -i PATH=/usr/bin:/bin bash -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]'; then
+    RC=0
+    env -i PATH=/usr/bin:/bin SSH_ORIGINAL_COMMAND="$GATE_CMD" REHEARSAL_GATE_ROOT="$GATE_ROOT" \
+        "$GATE" > "$T/stdout" 2> "$T/stderr" < /dev/null || RC=$?
+    chk_eq "empty-env exit" 0 "$RC"
+else
+    echo "SKIP: gate-empty-env needs bash 4+ on PATH=/usr/bin:/bin"
+fi
+case_end
+
+case_begin gate-print-key-line
+printf 'ssh-ed25519 AAAAC3NzaFIXTUREBLOB someone@laptop\n' > "$T/key.pub"
+RC=0
+REHEARSAL_GATE_ROOT="$GATE_ROOT" "$GATE" --print-key-line "$T/key.pub" > "$T/stdout" 2> "$T/stderr" || RC=$?
+OUT=$(cat "$T/stdout")
+chk_eq "print exit" 0 "$RC"
+chk_eq "print line" \
+    "restrict,command=\"$GATE_ROOT/bin/rehearsal-ssh-gate\" ssh-ed25519 AAAAC3NzaFIXTUREBLOB deploy-rehearsal" "$OUT"
+case "$OUT" in *permitopen*|*port-forwarding*) CASE_ERR="${CASE_ERR}key line grants forwarding; " ;; esac
+printf 'ssh-ed25519 AAAA one\nssh-ed25519 BBBB two\n' > "$T/two.pub"
+printf 'ssh-rsa AAAAB3 someone@laptop\n' > "$T/rsa.pub"
+for bad in "$T/two.pub" "$T/rsa.pub" ''; do
+    RC=0
+    if [ -n "$bad" ]; then
+        "$GATE" --print-key-line "$bad" > /dev/null 2>&1 || RC=$?
+    else
+        "$GATE" --print-key-line > /dev/null 2>&1 || RC=$?
+    fi
+    chk_eq "bad key file [$bad] exit" 2 "$RC"
+done
+case_end
+
 case_begin cli-help-and-unknown
 run --help
 chk_eq "--help exit" 0 "$RC"

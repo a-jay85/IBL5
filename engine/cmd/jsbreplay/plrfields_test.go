@@ -190,3 +190,45 @@ func TestDiffPLRComparesUnreadableWideSlotWhole(t *testing.T) {
 	checkPlrDiff(t, plrFile(wide), plrFile(wide), []plrDiffEntry{})
 	checkPlrDiff(t, plrFile(wide), plrFile(plain), []plrDiffEntry{{Slot: 841, Field: "row", JSB: string(wide), Engine: string(plain)}})
 }
+
+// longTeamRow builds a 608-byte row with no player. height and weight are the
+// bytes JSB's loader reads at the 607-byte columns.
+func longTeamRow(slot, height, weight string) []byte {
+	row := bytes.Repeat([]byte(" "), plrRecordLen+1)
+	copy(row, slot)
+	copy(row[550:552], height)
+	copy(row[552:555], weight)
+	return row
+}
+
+func TestSplitLoadRolled(t *testing.T) {
+	cases := []struct {
+		name string
+		pre  []byte
+		diff plrDiffEntry
+		left bool // left out of the compare
+	}{
+		{"height 0", longTeamRow("1442", "0-", "2 3"), plrDiffEntry{Slot: 1442, Field: "heightInches"}, true},
+		{"weight 0", longTeamRow("1442", " 7", "  0"), plrDiffEntry{Slot: 1442, Field: "weight"}, true},
+		{"last team row", longTeamRow("1504", " 0", "  0"), plrDiffEntry{Slot: 1504, Field: "weight"}, true},
+		{"both read above 0", longTeamRow("1442", "07", "8 2"), plrDiffEntry{Slot: 1442, Field: "heightInches"}, false},
+		{"normal width", longTeamRow("1442", " 0", "  0")[:plrRecordLen], plrDiffEntry{Slot: 1442, Field: "heightInches"}, false},
+		{"another field", longTeamRow("1442", " 0", "  0"), plrDiffEntry{Slot: 1442, Field: "careerGP"}, false},
+		{"whole row", longTeamRow("1442", " 0", "  0"), plrDiffEntry{Slot: 1442, Field: "row"}, false},
+		{"another row", longTeamRow("1442", " 0", "  0"), plrDiffEntry{Slot: 1443, Field: "weight"}, false},
+		{"player slot", longTeamRow("1440", " 0", "  0"), plrDiffEntry{Slot: 1440, Field: "weight"}, false},
+		{"past the team rows", longTeamRow("1505", " 0", "  0"), plrDiffEntry{Slot: 1505, Field: "weight"}, false},
+		{"player", longTeamRow("1442", " 0", "  0"), plrDiffEntry{PID: 9, Field: "weight"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			counted, left, err := splitLoadRolled(plrFile(c.pre), []plrDiffEntry{c.diff})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(left) == 1) != c.left || len(counted)+len(left) != 1 {
+				t.Errorf("counted %v, left out %v, want left out %t", counted, left, c.left)
+			}
+		})
+	}
+}

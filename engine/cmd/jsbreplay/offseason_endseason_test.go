@@ -73,8 +73,6 @@ func endSeasonDiffGroup(d plrDiffEntry) string {
 		return "signing-flag"
 	case d.PID != 0:
 		return "player"
-	case d.Slot > 1440 && endSeasonLoadRollSlots[d.Slot] && (d.Field == "heightInches" || d.Field == "weight"):
-		return "team-row-load-roll"
 	case d.Slot > 1440:
 		return "team-row"
 	default:
@@ -84,12 +82,24 @@ func endSeasonDiffGroup(d plrDiffEntry) string {
 
 // wantEndSeasonDiffGroups pins how many .plr fields still differ from JSB in each
 // group. A group with no differences is left out. Lower a pin when a port closes
-// differences; never raise one. team-row-load-roll is the height and weight that
-// JSB rolls while it opens the file, before the recording starts (TODO(gap
-// team-rows) in package offseason). team-row is every other team-row field, and
-// it must stay absent.
-var wantEndSeasonDiffGroups = map[string]int{
-	"team-row-load-roll": 30,
+// differences; never raise one. It is empty, so the replay is clean. The height and
+// weight that JSB rolls while it opens the file are listed in LoadRolled instead.
+var wantEndSeasonDiffGroups = map[string]int{}
+
+// TestOffseasonEndSeasonLoadRolledRows checks that the fields left out of the
+// compare are the height and weight of the 15 rolled rows, and nothing else.
+func TestOffseasonEndSeasonLoadRolledRows(t *testing.T) {
+	res := runOffseasonDir(t, materializeEndSeasonPhase(t))
+	got := map[string]bool{}
+	for _, d := range res.diff.LoadRolled {
+		if d.PID != 0 || !endSeasonLoadRollSlots[d.Slot] || (d.Field != "heightInches" && d.Field != "weight") {
+			t.Errorf("left out of the compare: %+v", d)
+		}
+		got[fmt.Sprintf("%d %s", d.Slot, d.Field)] = true
+	}
+	if want := 2 * len(endSeasonLoadRollSlots); len(got) != want || len(res.diff.LoadRolled) != want {
+		t.Errorf("%d fields left out (%d distinct), want %d", len(res.diff.LoadRolled), len(got), want)
+	}
 }
 
 // TestOffseasonEndSeasonFixtureReplay replays the recorded End Season and compares

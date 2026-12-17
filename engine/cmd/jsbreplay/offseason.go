@@ -10,6 +10,14 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
 	"github.com/a-jay85/IBL5/engine/internal/offseason"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
 	"github.com/a-jay85/IBL5/engine/internal/sim"
@@ -64,4 +72,141 @@ func runPhase(fn phaseFunc, pre offseason.Files, values []int) (res phaseRun, er
 		return phaseRun{}, err
 	}
 	return phaseRun{post: post, draws: rep.Draws()}, nil
+}
+
+const offseasonPhaseFormat = "jsb-offseason-phase/1"
+
+const plrDiffFormat = "jsb-plr-diff/1"
+
+var gameDayFlags = []string{"plr", "sch", "plb", "sco-pre", "sco-post", "replay", "count-games"}
+
+// phaseFile is the part of a phase dir's phase.json this tool reads.
+type phaseFile struct {
+	Format string `json:"format"`
+	Phase  string `json:"phase"`
+}
+
+type plrDiff struct {
+	Format     string         `json:"format"`
+	DrawsMatch bool           `json:"draws_match"`
+	Players    []plrDiffEntry `json:"players"`
+}
+
+// runOffseasonCmd checks the flags of offseason mode and returns the exit code.
+func runOffseasonCmd(fs *flag.FlagSet, phase, phaseDir, outDir string, stdout io.Writer, warn func(string, ...any)) int {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	for _, name := range gameDayFlags {
+		if set[name] {
+			warn("-offseason does not take -%s", name)
+			return exitUsage
+		}
+	}
+	fn, ok := offseasonPhases[phase]
+	if !ok {
+		warn("unknown -offseason value %q (want end-season or camp)", phase)
+		return exitUsage
+	}
+	for _, r := range []struct{ name, val string }{{"phase-dir", phaseDir}, {"out", outDir}} {
+		if r.val == "" {
+			warn("missing -%s", r.name)
+			return exitUsage
+		}
+	}
+	if err := runOffseason(fn, offseasonSiteFn, phase, phaseDir, outDir, stdout); err != nil {
+		warn("%v", err)
+		return exitInput
+	}
+	return exitOK
+}
+
+// runOffseason replays one recorded phase dir. It writes the engine's draw log
+// and the .plr compare to outDir and prints the draw report to stdout.
+func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir string, stdout io.Writer) error {
+	pf, err := readPhaseFile(filepath.Join(dir, "phase.json"))
+	if err != nil {
+		return err
+	}
+	if pf.Phase != phase {
+		return fmt.Errorf("phase.json names phase %q, -offseason names %q", pf.Phase, phase)
+	}
+
+	prePLR, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.plr"))
+	if err != nil {
+		return err
+	}
+	preLGE, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.lge"))
+	if err != nil {
+		return err
+	}
+	postPLR, err := os.ReadFile(filepath.Join(dir, "post", "IBL5.plr"))
+	if err != nil {
+		return err
+	}
+	// The compare does not use post/IBL5.lge, but a phase dir without it is
+	// incomplete.
+	if _, err := os.ReadFile(filepath.Join(dir, "post", "IBL5.lge")); err != nil {
+		return err
+	}
+
+	rf, err := readReplay(filepath.Join(dir, "replay.json"))
+	if err != nil {
+		return err
+	}
+	if len(rf.Games) != 1 {
+		return fmt.Errorf("offseason replay has %d value lists, want 1", len(rf.Games))
+	}
+	values := rf.Games[0]
+	jsbFns, err := readCallerLog(dir)
+	if err != nil {
+		return err
+	}
+	if len(jsbFns) != len(values) {
+		return fmt.Errorf("caller log has %d draws, replay.json has %d", len(jsbFns), len(values))
+	}
+
+	res, err := runPhase(fn, offseason.Files{PLR: prePLR, LGE: preLGE}, values)
+	if err != nil {
+		return fmt.Errorf("replay %s: %w", phase, err)
+	}
+
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return fmt.Errorf("create %q: %w", outDir, err)
+	}
+	var draws bytes.Buffer
+	if err := writeDrawLinesWith(&draws, 0, values, gameOut{Draws: res.draws, Exhausted: res.exhausted}, site); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "engine_draws.jsonl"), draws.Bytes(), 0o644); err != nil {
+		return err
+	}
+
+	rep := checkDraws(jsbFns, engDrawsFrom(res, site))
+	// An exhausted run made no .plr, so it reports the draw miss alone.
+	entries := make([]plrDiffEntry, 0)
+	if res.exhausted == nil {
+		if entries, err = diffPLR(postPLR, res.post.PLR); err != nil {
+			return err
+		}
+	}
+	diff := plrDiff{Format: plrDiffFormat, DrawsMatch: rep.Match, Players: entries}
+	if err := writeJSON(filepath.Join(outDir, "plr_diff.json"), diff); err != nil {
+		return err
+	}
+	return json.NewEncoder(stdout).Encode(rep)
+}
+
+func readPhaseFile(path string) (phaseFile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return phaseFile{}, fmt.Errorf("open %q: %w", path, err)
+	}
+	var pf phaseFile
+	if err := json.Unmarshal(data, &pf); err != nil {
+		return phaseFile{}, fmt.Errorf("parse %q: %w", path, err)
+	}
+	if pf.Format != offseasonPhaseFormat {
+		return phaseFile{}, fmt.Errorf("phase format %q, want %q", pf.Format, offseasonPhaseFormat)
+	}
+	return pf, nil
 }

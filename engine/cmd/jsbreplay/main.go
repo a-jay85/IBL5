@@ -7,6 +7,7 @@
 //	jsbreplay -plr <ibl5.plr> [-sch <ibl5.sch>] -sco-pre <before.sco> \
 //	    -sco-post <after.sco> -replay <replay.json> -out <dir>
 //	jsbreplay -count-games -sco-pre <before.sco> -sco-post <after.sco>
+//	jsbreplay -offseason end-season|camp -phase-dir <dir> -out <dir>
 //
 // The .sco is cumulative, so a day's games are the records the post file
 // appends to the pre file. The replay file holds values only:
@@ -19,6 +20,11 @@
 // energy_records.json in -out, and reads one from the directory of its -replay
 // file when it is there. Without one the day starts from cleared records and the
 // .plr's injuries, as day 1 of a run does.
+//
+// Offseason mode replays one recorded End Season or Camp phase dir. It writes
+// engine_draws.jsonl (game 0) and plr_diff.json to -out and prints the first
+// draw miss as one finder report line. It exits 0 on a mismatch, because the
+// findings live in the files.
 //
 // Exit codes: 0 ok, 2 usage, 3 input error.
 package main
@@ -134,10 +140,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	replayPath := fs.String("replay", "", "jsb-replay/1 draw file")
 	outDir := fs.String("out", "", "output directory")
 	countGames := fs.Bool("count-games", false, "print the day's game count as JSON and exit")
+	offPhase := fs.String("offseason", "", "replay one offseason phase: end-season or camp")
+	phaseDir := fs.String("phase-dir", "", "recorded offseason phase dir (jsb-offseason-phase/1)")
 	warn := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, "jsbreplay: "+format+"\n", a...) }
 	if err := fs.Parse(args); err != nil {
 		warn("%v", err)
 		return exitUsage
+	}
+
+	if *offPhase != "" || *phaseDir != "" {
+		return runOffseasonCmd(fs, *offPhase, *phaseDir, *outDir, stdout, warn)
 	}
 
 	required := []struct{ name, val string }{{"sco-pre", *scoPre}, {"sco-post", *scoPost}}
@@ -1022,9 +1034,14 @@ func tradesOpen(date string) bool {
 // writeDrawLines appends game k's draw log as JSON lines. An exhausted game
 // ends with a line marking the draw the engine wanted past the recorded values.
 func writeDrawLines(w io.Writer, k int, values []int, out gameOut) error {
+	return writeDrawLinesWith(w, k, values, out, func(c string) string { return sim.DrawSites[c] })
+}
+
+// writeDrawLinesWith is writeDrawLines with the caller-to-FUN_ lookup passed in.
+func writeDrawLinesWith(w io.Writer, k int, values []int, out gameOut, site func(string) string) error {
 	enc := json.NewEncoder(w)
 	for i, d := range out.Draws {
-		line := drawLine{Game: k, I: i, API: d.API, N: d.N, V: d.Value, Caller: d.Caller, Fn: sim.DrawSites[d.Caller], Chain: d.Chain, St: d.State}
+		line := drawLine{Game: k, I: i, API: d.API, N: d.N, V: d.Value, Caller: d.Caller, Fn: site(d.Caller), Chain: d.Chain, St: d.State}
 		if err := enc.Encode(line); err != nil {
 			return err
 		}
@@ -1033,7 +1050,7 @@ func writeDrawLines(w io.Writer, k int, values []int, out gameOut) error {
 		e := out.Exhausted
 		return enc.Encode(exhaustedLine{
 			Game: k, I: len(values), Exhausted: true,
-			API: e.API, Caller: e.Caller, Fn: sim.DrawSites[e.Caller],
+			API: e.API, Caller: e.Caller, Fn: site(e.Caller),
 		})
 	}
 	return nil

@@ -160,11 +160,13 @@ func matchingPhaseDir(t *testing.T) string {
 		[]int{1, 2}, []string{"FUN_A", "FUN_B"})
 }
 
-// wantNoDiff fails when a run that was refused still wrote plr_diff.json.
-func wantNoDiff(t *testing.T, out string) {
+// wantNoOutput fails when a run that was refused still wrote an output file.
+func wantNoOutput(t *testing.T, out string) {
 	t.Helper()
-	if _, err := os.Stat(filepath.Join(out, "plr_diff.json")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("plr_diff.json exists or cannot be checked: %v", err)
+	for _, name := range []string{"plr_diff.json", "engine_draws.jsonl"} {
+		if _, err := os.Stat(filepath.Join(out, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s exists or cannot be checked: %v", name, err)
+		}
 	}
 }
 
@@ -205,7 +207,7 @@ func TestRunOffseasonUsage(t *testing.T) {
 			if !strings.Contains(stderr.String(), c.want) {
 				t.Errorf("stderr %q does not name %q", stderr.String(), c.want)
 			}
-			wantNoDiff(t, out)
+			wantNoOutput(t, out)
 		})
 	}
 }
@@ -240,6 +242,10 @@ func TestRunOffseasonInputErrors(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "IBL5.plr"},
+		{"repeated_post_pid", func(t *testing.T, dir string) {
+			rec := plrRecord(t, map[string]string{"ordinal": "1", "pid": "1"})
+			writeFile(t, filepath.Join(dir, "post", "IBL5.plr"), plrFile(rec, rec))
+		}, "duplicate pid 1"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -253,7 +259,7 @@ func TestRunOffseasonInputErrors(t *testing.T) {
 			if !strings.Contains(stderr.String(), c.want) {
 				t.Errorf("stderr %q does not name %q", stderr.String(), c.want)
 			}
-			wantNoDiff(t, out)
+			wantNoOutput(t, out)
 		})
 	}
 }

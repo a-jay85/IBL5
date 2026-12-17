@@ -170,14 +170,8 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return fmt.Errorf("replay %s: %w", phase, err)
 	}
 
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return fmt.Errorf("create %q: %w", outDir, err)
-	}
 	var draws bytes.Buffer
 	if err := writeDrawLinesWith(&draws, 0, values, gameOut{Draws: res.draws, Exhausted: res.exhausted}, site); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(outDir, "engine_draws.jsonl"), draws.Bytes(), 0o644); err != nil {
 		return err
 	}
 
@@ -188,6 +182,14 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		if entries, err = diffPLR(postPLR, res.post.PLR); err != nil {
 			return err
 		}
+	}
+
+	// Write only after every check passed, so a refused run leaves no files.
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return fmt.Errorf("create %q: %w", outDir, err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "engine_draws.jsonl"), draws.Bytes(), 0o644); err != nil {
+		return err
 	}
 	diff := plrDiff{Format: plrDiffFormat, DrawsMatch: rep.Match, Players: entries}
 	if err := writeJSON(filepath.Join(outDir, "plr_diff.json"), diff); err != nil {

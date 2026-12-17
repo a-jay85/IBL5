@@ -265,7 +265,9 @@ func fieldValue(rec []byte, f plrField) string {
 }
 
 // parsePLR splits the rows of a .plr file into player rows, keyed by pid, and
-// all other rows, keyed by slot ordinal. End Season writes some of the latter.
+// all other rows, keyed by slot ordinal. End Season writes some of the latter. A
+// line without a pid is a slot row only at the full record width, as in
+// offseason.parseRoster: a real file ends with one long line that holds no slot.
 func parsePLR(data []byte) (players, slots map[int][]byte, err error) {
 	players = make(map[int][]byte)
 	slots = make(map[int][]byte)
@@ -274,7 +276,8 @@ func parsePLR(data []byte) (players, slots map[int][]byte, err error) {
 		if len(line) < plrMinLineLen {
 			continue
 		}
-		// A non-numeric value reads as 0, as PHP's (int) cast does.
+		// A value that is not a whole number reads as 0. PHP's (int) cast differs on
+		// "12ab", where it keeps the leading 12.
 		ordinal, err := strconv.Atoi(strings.TrimSpace(string(clip(line, 0, 4))))
 		if err != nil {
 			ordinal = 0
@@ -284,6 +287,9 @@ func parsePLR(data []byte) (players, slots map[int][]byte, err error) {
 			pid = 0
 		}
 		if pid == 0 || ordinal > plrMaxOrdinal {
+			if len(line) != plrRecordLen {
+				continue
+			}
 			if _, dup := slots[ordinal]; dup {
 				return nil, nil, fmt.Errorf("plr: duplicate slot %d", ordinal)
 			}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -104,4 +105,36 @@ func TestDiffPLRComparesBlankSlots(t *testing.T) {
 		return plrFile(plrRecord(t, map[string]string{"ordinal": "1320", "pid": "0", "age": age}))
 	}
 	checkPlrDiff(t, rec("30"), rec("31"), []plrDiffEntry{{Slot: 1320, Field: "age", JSB: "30", Engine: "31"}})
+}
+
+// A real .plr ends with one long line that has no ordinal and no pid.
+func TestDiffPLRSkipsTrailerLine(t *testing.T) {
+	rec := func(age string) []byte {
+		return plrFile(
+			plrRecord(t, map[string]string{"ordinal": "0", "pid": "0", "age": age}),
+			bytes.Repeat([]byte(" "), 23746),
+		)
+	}
+	checkPlrDiff(t, rec("30"), rec("30"), []plrDiffEntry{})
+	checkPlrDiff(t, rec("30"), rec("31"), []plrDiffEntry{{Field: "age", JSB: "30", Engine: "31"}})
+}
+
+func TestDiffPLRRefusesRepeatedRows(t *testing.T) {
+	cases := []struct{ name, pid1, pid2, ord1, ord2, want string }{
+		{"pid", "7", "7", "1", "2", "duplicate pid 7"},
+		{"slot", "0", "0", "1320", "1320", "duplicate slot 1320"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			first := plrRecord(t, map[string]string{"ordinal": c.ord1, "pid": c.pid1})
+			second := plrRecord(t, map[string]string{"ordinal": c.ord2, "pid": c.pid2})
+			good, bad := plrFile(first), plrFile(first, second)
+			for side, files := range map[string][2][]byte{"jsb": {bad, good}, "engine": {good, bad}} {
+				_, err := diffPLR(files[0], files[1])
+				if err == nil || !strings.Contains(err.Error(), side+": plr: "+c.want) {
+					t.Errorf("%s side: error %v does not name %q", side, err, c.want)
+				}
+			}
+		})
+	}
 }

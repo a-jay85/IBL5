@@ -2,7 +2,7 @@
 allowed-tools: Bash(curl:*)
 name: update-cc
 description: Check the latest Claude Code release for anything actionable in our workflow
-last_verified: 2026-10-17
+last_verified: 2026-12-16
 ---
 
 Answer: **"Is there anything actionable for us in the latest version of Claude Code?"**

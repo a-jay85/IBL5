@@ -445,6 +445,32 @@ def test_pending_marker_without_outcome_line_still_holds_from_body(world):
     assert world.check(body=body).state == "malformed-marker"
 
 
+@pytest.mark.parametrize("proof,entry", [
+    (IBL5_PROOF, "- `jsb-native/tools/x.py` adds a thing"),
+    (IBL5_PROOF, "- `tools/parity_loop/loop.py` adds a thing"),
+    (IBL5_PROOF, "- `jsb-native/tools/x.py` (reference only)"),
+    ("`test_unlanded`", "- `jsb-native/tools/x.py` (reference only)"),
+    ("`test_local`", "- `jsb-native/tools/x.py` (reference only)"),
+    (IBL5_PROOF, "- `jsb-native/tools/x.py` (reference only) edited in jsb-native"),
+])
+@pytest.mark.parametrize("marker", ["full", "none"])
+def test_body_carries_critical_files_answer(world, proof, entry, marker):
+    """Critical Files never reach the body; the files line must carry the same answer."""
+    from harness import classify
+    plan = plan_of(proof, {"full": world.sha, "none": None}[marker], critical=entry)
+    body = classify.upsert_outcome_line(
+        "## Summary\n\nDoes a thing.\n", None, proof, jsb_proof.marker_lines(plan))
+    assert "tools/x.py" not in body and "loop.py" not in body
+    got, want = world.check(body=body), world.check(plan)
+    assert (got.state, got.patch_key) == (want.state, want.patch_key)
+
+
+def test_garbled_files_line_holds(world):
+    body = (f"<!-- outcome-line -->\n**Proof:** {IBL5_PROOF}\n**jsb-native files:** ???\n"
+            "<!-- /outcome-line -->\n")
+    assert world.check(body=body).state == "no-marker"
+
+
 def test_marker_lines_skips_lines_outside_outcome(world):
     plan = plan_of() + f"\n## Phase 1\n\n**jsb-native commit:** {world.sha}\n"
     assert jsb_proof.marker_lines(plan) is None

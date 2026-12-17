@@ -41,6 +41,8 @@ SECTION_TITLE = "## jsb-native test result (harness)"
 FIX_NO_MARKER = ("Add **jsb-native commit:** <40-hex main sha> under ## Outcome in the plan "
                  "after the jsb-native PR merges.")
 
+FILES_PREFIX = "**jsb-native files:**"
+_FILES_LINE_RE = re.compile(r"^\*\*jsb-native files:\*\*[ \t]*(.*)$", re.M)
 _PROOF_LINE = re.compile(r"^\*\*Proof:\*\*[ \t]*(.*)$", re.M)
 _GIT_SECS = 60
 _GH_SECS = 30
@@ -143,13 +145,30 @@ def _outcome_text(plan_text: str, pr_body: str) -> str:
 
 
 def marker_lines(plan_text: str) -> str | None:
-    """The plan's `**jsb-native commit:**` lines, as written, for the PR body's outcome block.
-    A malformed line is copied too, so the body-only fallback holds the same way the plan does."""
+    """The lines the PR body's outcome block needs so the check gives the plan's answer
+    without the plan: the plan's `**jsb-native commit:**` lines, as written (a malformed one
+    too), and one `**jsb-native files:**` line when Critical Files lists jsb-native entries.
+    That line says `changed` when any entry counts as work, else `reference only`. It names no
+    path, so nothing private reaches the public body."""
     if not (plan_text or "").strip():
         return None
     text = _outcome_text(plan_text, "")
     lines = [ln.rstrip() for ln in text.splitlines() if MARKER_PREFIX_RE.match(ln)]
+    entries = _jsb_entries(plan_text)
+    if entries:
+        kind = "reference only" if all(map(_unchanged_entry, entries)) else "changed"
+        lines.append(f"{FILES_PREFIX} {kind}")
     return "\n".join(lines) or None
+
+
+def _body_entries(text: str) -> list[str]:
+    """Stand-in Critical Files notes from the body's `**jsb-native files:**` line, for a run
+    without the plan. `reference only` reads as one unchanged entry. Any other value, a
+    garbled one too, reads as one changed entry, so a damaged line holds."""
+    m = _FILES_LINE_RE.search(text)
+    if m is None:
+        return []
+    return ["(reference only)" if m.group(1).strip() == "reference only" else "changed"]
 
 
 def parse_proof(line: str) -> tuple[str, str]:
@@ -267,7 +286,7 @@ def _check(plan_text, text, marks, ibl5_root, jsb_root, gh_json, fetch) -> tuple
 
     if not names_jsb and (not _NAME_RE.match(name) or _in_ibl5(ibl5_root, name)):
         file = name = ""                # an IBL5 test, or no single test name to look up
-    entries = _jsb_entries(plan_text)
+    entries = _jsb_entries(plan_text) if plan_text.strip() else _body_entries(text)
     work = has_marker or names_jsb or not all(map(_unchanged_entry, entries))
     if not work and name:
         # IBL5 does not define this test. Beside any jsb-native entry it is an unlanded one.

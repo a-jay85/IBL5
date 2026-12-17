@@ -56,6 +56,15 @@ func materializeEndSeasonPhase(t *testing.T) string {
 	return dir
 }
 
+// endSeasonLoadRollSlots lists the 608-byte team rows of the recorded pre file
+// whose 607-column read gives a height or weight of 0. JSB rolls both values in
+// FUN_0057ce80 while it opens the file, before the recording starts, so no port
+// can reach them.
+var endSeasonLoadRollSlots = map[int]bool{
+	1442: true, 1443: true, 1445: true, 1446: true, 1448: true, 1449: true, 1450: true, 1453: true,
+	1459: true, 1461: true, 1462: true, 1464: true, 1466: true, 1467: true, 1468: true,
+}
+
 // endSeasonDiffGroup names the group one .plr diff entry is counted in. A row
 // with no player is a team row when its slot is above 1440, the last player slot.
 func endSeasonDiffGroup(d plrDiffEntry) string {
@@ -64,6 +73,8 @@ func endSeasonDiffGroup(d plrDiffEntry) string {
 		return "signing-flag"
 	case d.PID != 0:
 		return "player"
+	case d.Slot > 1440 && endSeasonLoadRollSlots[d.Slot] && (d.Field == "heightInches" || d.Field == "weight"):
+		return "team-row-load-roll"
 	case d.Slot > 1440:
 		return "team-row"
 	default:
@@ -73,10 +84,12 @@ func endSeasonDiffGroup(d plrDiffEntry) string {
 
 // wantEndSeasonDiffGroups pins how many .plr fields still differ from JSB in each
 // group. A group with no differences is left out. Lower a pin when a port closes
-// differences; never raise one. TODO(gap team-rows) in package offseason says what
-// is left.
+// differences; never raise one. team-row-load-roll is the height and weight that
+// JSB rolls while it opens the file, before the recording starts (TODO(gap
+// team-rows) in package offseason). team-row is every other team-row field, and
+// it must stay absent.
 var wantEndSeasonDiffGroups = map[string]int{
-	"team-row": 680,
+	"team-row-load-roll": 30,
 }
 
 // TestOffseasonEndSeasonFixtureReplay replays the recorded End Season and compares

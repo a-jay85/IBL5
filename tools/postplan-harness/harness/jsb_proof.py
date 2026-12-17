@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .classify import OUTCOME_LINE_BEGIN, OUTCOME_LINE_END
+from .planfile import EXEMPT_RE
 from .trace_pinned import jsb_native_dir
 
 REPO = "a-jay85/jsb-native"
@@ -101,8 +102,11 @@ def _grep_files(root, rev: str, pattern: str, *pathspecs: str) -> list[str]:
 
 
 def _in_ibl5(ibl5_root, name: str) -> bool:
+    """True when IBL5 defines the test. The second search finds shell tests in bin/."""
     return bool(_grep_files(ibl5_root, "HEAD", rf"(def|function|func) {name}\(",
-                            ":(top)*.py", ":(top)*.php", ":(top)*.go"))
+                            ":(top)*.py", ":(top)*.php", ":(top)*.go")
+                or _grep_files(ibl5_root, "HEAD", rf"^[[:space:]]*{name}[[:space:]]*\(\)",
+                               ":(top)bin"))
 
 
 def _jsb_files(jsb_root, rev: str, name: str) -> list[str]:
@@ -132,14 +136,14 @@ def _outcome_text(plan_text: str, pr_body: str) -> str:
     return pr_body[start + len(OUTCOME_LINE_BEGIN):end] if 0 <= start < end else ""
 
 
-def parse_proof(line: str) -> tuple[str, str, bool]:
-    """`(file, name, searchable)` from the text after `**Proof:**`.
+def parse_proof(line: str) -> tuple[str, str]:
+    """`(file, name)` from the text after `**Proof:**`.
 
-    `file` is a jsb-native test file or "". `name` is the proof test or "". `searchable` is True
-    for a bare or dotted name, where only a search can tell which repo the test lives in.
+    `file` is a jsb-native test file or "". `name` is the proof test or "". Without a file, only
+    a search can tell which repo the test lives in.
     """
     if line.strip().lower().startswith("no automated test"):
-        return "", "", False
+        return "", ""
     spans = _SPAN_RE.findall(line)
     tokens: list[str] = []
     for span in spans:
@@ -150,7 +154,7 @@ def parse_proof(line: str) -> tuple[str, str, bool]:
     for tok in tokens:
         dotted = _DOTTED_RE.match(tok)
         if dotted:
-            return f"{TEST_ROOT}{dotted.group(1)}.py", dotted.group(2), True
+            return f"{TEST_ROOT}{dotted.group(1)}.py", dotted.group(2)
     file = tail = ""
     for tok in tokens:
         m = _FILE_RE.search(tok)
@@ -166,22 +170,30 @@ def parse_proof(line: str) -> tuple[str, str, bool]:
             name = tok[2:].lstrip("=")
             break
     bare = [s.strip() for s in spans if _NAME_RE.match(s.strip())]
-    if not name and "::" in tail:
-        name = tail.rsplit("::", 1)[1].split("[", 1)[0]
+    node = tail if "::" in tail else next((t for t in tokens if "::" in t), "")
+    if not name and node:
+        name = node.rsplit("::", 1)[1].split("[", 1)[0]
     if not name and bare:
         name = bare[0]
-    return file, name, bool(bare and len(tokens) == len(bare))
+    return file, name
 
 
 def _proof_names_jsb(line: str) -> bool:
     return ("jsb-native/" in line or TEST_ROOT in line
-            or bool(re.search(r"\bcd\s+\S*/jsb-native(?![\w-])", line)))
+            or bool(re.search(r"\bcd\s+[\"']?(?:\S*/)?jsb-native(?![\w-])", line)))
 
 
 def _critical_file_in_jsb(plan_text: str) -> bool:
     section = _section(plan_text, "Critical Files") or ""
-    return any("`jsb-native/" in line and "(reference" not in line
+    return any("`jsb-native/" in line and not _unchanged_entry(line)
                for line in section.splitlines())
+
+
+def _unchanged_entry(line: str) -> bool:
+    """True for an entry the plan marks as not changed. `(conditional)` may mark real work, so
+    it still counts as work."""
+    marks = [m.group(0).lower() for m in EXEMPT_RE.finditer(line)]
+    return bool(marks) and not any(m.startswith("(conditional") for m in marks)
 
 
 # ---------------------------------------------------------------- the check
@@ -216,7 +228,7 @@ def check_pr(*, plan_text: str, pr_body: str, worktree) -> StageResult:
 def _check(plan_text, text, marks, ibl5_root, jsb_root, gh_json, fetch) -> tuple[str, str]:
     m = _PROOF_LINE.search(text)
     line = m.group(1) if m else ""
-    file, name, searchable = parse_proof(line)
+    file, name = parse_proof(line)
     has_marker = bool(MARKER_PREFIX_RE.search(text))
     names_jsb = _proof_names_jsb(line)
     fetched = False
@@ -233,10 +245,8 @@ def _check(plan_text, text, marks, ibl5_root, jsb_root, gh_json, fetch) -> tuple
             raise _Hold("could-not-run", "could not fetch jsb-native main") from None
         fetched = True
 
-    if searchable and not names_jsb and _in_ibl5(ibl5_root, name):
-        file = name = ""                # the proof test is an IBL5 test
-    elif not searchable and not names_jsb:
-        file = name = ""
+    if not names_jsb and (not _NAME_RE.match(name) or _in_ibl5(ibl5_root, name)):
+        file = name = ""                # an IBL5 test, or no single test name to look up
     work = has_marker or names_jsb or _critical_file_in_jsb(plan_text)
     if not work and name:
         refresh()
@@ -258,7 +268,7 @@ def _check(plan_text, text, marks, ibl5_root, jsb_root, gh_json, fetch) -> tuple
         return "not-on-main", f"{short} is not on jsb-native main"
     _check_job(gh_json, sha)
     if not name:
-        return "pass", f"{JOB_NAME} succeeded on {short}"
+        return "pass", f"{JOB_NAME} succeeded on {short}; no jsb-native proof test was checked"
     _check_proof_test(jsb_root, sha, file, name)
     return "pass", f"{JOB_NAME} succeeded on {short} and ran {name}"
 

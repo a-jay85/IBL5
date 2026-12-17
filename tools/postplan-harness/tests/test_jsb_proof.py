@@ -121,24 +121,24 @@ def test_marker_outside_the_outcome_section_is_ignored(world):
 
 
 def test_proof_parses_pytest_command_shape():
-    assert jsb_proof.parse_proof(COMMAND) == (PROOF_FILE, PROOF_NAME, False)
+    assert jsb_proof.parse_proof(COMMAND) == (PROOF_FILE, PROOF_NAME)
     tail = f"`python3 -m pytest {PROOF_FILE}::T::{PROOF_NAME}[a-b]`"
-    assert jsb_proof.parse_proof(tail) == (PROOF_FILE, PROOF_NAME, False)
+    assert jsb_proof.parse_proof(tail) == (PROOF_FILE, PROOF_NAME)
 
 
 def test_proof_parses_bare_name_shape():
-    assert jsb_proof.parse_proof(f"`{PROOF_NAME}`") == ("", PROOF_NAME, True)
+    assert jsb_proof.parse_proof(f"`{PROOF_NAME}`") == ("", PROOF_NAME)
 
 
 def test_proof_parses_path_case_shape():
     line = f"`{PROOF_FILE}` case `{PROOF_NAME}` (jsb-native repo)"
-    assert jsb_proof.parse_proof(line) == (PROOF_FILE, PROOF_NAME, False)
+    assert jsb_proof.parse_proof(line) == (PROOF_FILE, PROOF_NAME)
 
 
 def test_proof_parses_dotted_unittest_shape():
     line = "`tests.test_m3_chain.DoneCheckTest.test_all_clean_one_head_is_done`"
     assert jsb_proof.parse_proof(line) == (
-        TESTS + "test_m3_chain.py", "test_all_clean_one_head_is_done", True)
+        TESTS + "test_m3_chain.py", "test_all_clean_one_head_is_done")
 
 
 @pytest.mark.parametrize("proof", [
@@ -261,6 +261,18 @@ def test_no_marker_with_jsb_work_holds(world):
     assert "**jsb-native commit:**" in rec["important"][0]
 
 
+@pytest.mark.parametrize("cd", ["cd jsb-native", 'cd "jsb-native"', "cd ./jsb-native",
+                                "cd /w/jsb-native"])
+def test_no_marker_with_cd_into_jsb_holds(world, cd):
+    plan = plan_of(f"`{cd} && python3 -m pytest -k test_nope`")
+    assert world.check(plan).state == "no-marker"
+
+
+def test_cd_into_a_longer_folder_name_is_neutral(world):
+    plan = plan_of("`cd /w/jsb-native-tests-before-merge && python3 -m pytest -k test_local`")
+    assert world.check(plan).state == "none"
+
+
 def test_ibl5_proof_green_job_clears(world):
     plan = plan_of(IBL5_PROOF, world.sha, critical="- `jsb-native/tools/x.py` adds a thing")
     assert world.check(plan).state == "pass"
@@ -276,6 +288,26 @@ def test_proof_missing_from_the_commit_holds(world):
         plan = plan_of(f"`{PROOF_FILE}` case `{name}`", world.sha)
         assert world.check(plan).state == "proof-missing"
     assert world.check(plan_of("`test_nowhere`", world.sha)).state == "proof-missing"
+
+
+@pytest.mark.parametrize("shape", [
+    "`{0}` in `test_moves.py`",
+    "`cd tools/parity_loop && python3 -m pytest tests/test_moves.py -k {0}`",
+    "`cd tools/parity_loop && python3 -m pytest tests/test_moves.py::{0}`",
+    "`cd jsb-native && python3 -m pytest -k {0}`"])
+def test_proof_without_a_jsb_path_is_still_checked(world, shape):
+    """A name IBL5 does not define is looked up in jsb-native, never dropped."""
+    assert world.check(plan_of(shape.format("test_nope"), world.sha)).state == "proof-missing"
+    real = shape.format(PROOF_NAME)
+    got = world.check(plan_of(real, world.sha))
+    assert got.state == "pass" and PROOF_NAME in got.reason
+    assert world.check(plan_of(real)).state == "no-marker"
+
+
+def test_ibl5_shell_proof_is_not_searched_in_jsb(world):
+    _commit(world.ibl5, {"bin/test-foo": "test_shell_case() {\n  :\n}\n"})
+    got = world.check(plan_of("`bin/test-foo` case `test_shell_case`", world.sha))
+    assert got.state == "pass" and "no jsb-native proof test was checked" in got.reason
 
 
 def test_green_proof_in_two_files_is_ambiguous(world):
@@ -313,6 +345,17 @@ def test_no_jsb_work_is_neutral(world):
 def test_reference_only_path_is_neutral(world):
     plan = plan_of(IBL5_PROOF, critical="- `jsb-native/tools/x.py` (reference only)")
     assert world.check(plan).state == "none"
+
+
+@pytest.mark.parametrize("mark,state", [
+    ("(reference)", "none"), ("(read-only)", "none"), ("(read-only reference)", "none"),
+    ("(verify)", "none"), ("(verification)", "none"), ("(template)", "none"),
+    ("(no-edit)", "none"), ("(no-change)", "none"), ("(unchanged)", "none"),
+    ("(context)", "none"), ("(conditional)", "no-marker"),
+    ("(conditional: only if the reference moves)", "no-marker"), ("(new)", "no-marker")])
+def test_critical_file_markers(world, mark, state):
+    plan = plan_of(IBL5_PROOF, critical=f"- `jsb-native/tools/x.py` {mark}")
+    assert world.check(plan).state == state
 
 
 def test_prose_mention_is_neutral(world):

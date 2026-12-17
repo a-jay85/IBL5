@@ -1,6 +1,6 @@
 ---
 description: Rationale behind agent-tiering.md: direct tool calls vs. spawns, nested sub-agents, fan-out, Sonnet pins, Explore tiers, and the /plan orchestrator.
-last_verified: 2026-11-20
+last_verified: 2026-12-17
 paths:
   - ".claude/agents/*.md"
 ---
@@ -17,7 +17,7 @@ Each sub-agent costs ~17-23K tokens (system prompt, rules, and memory, loaded be
 
 Delegatable tool results: 8,292 calls / 4.73 Mtok. p50 result 194 tokens, p90 1,272, p95 2,039 (~8 KB on disk), p99 5,389. Calls ≥ 2,000 tokens are 5.2% of calls but **43.6% of total residue**. 87 of 139 sessions (63%) spawned nothing.
 
-**This gives the "~50 lines" threshold below a measured basis.** ~50 lines of output lands right around the measured p50 of 194 tokens — roughly 90× cheaper than the 17–23K a spawn costs before it does any work. The figure stands exactly as written; it was an estimate and is now an estimate the data agrees with.
+This gives the "~50 lines" threshold below a measured basis. ~50 lines of output lands right around the measured p50 of 194 tokens. That is roughly 90× cheaper than the 17-23K a spawn costs before it does any work.
 
 **The fat-tail batching rule names *which* calls are worth a spawn at all.** Not how few spawns to make. A call is **fat** when it is a `Read` ≥ 8 KB, or a Bash command in: bare `cat`, `git log` with no bound, `find` with no limit, a full Playwright run (hook `output-guard.sh` Check F; fails open; the deny message names the one-off override). It identifies the tail worth delegating (the 5.2% carrying 43.6% of the residue). **One spawn is the default for wall-clock reasons:** those calls are cheap to *run*, so serializing them in one agent costs almost no wall-clock. When a batched item is genuinely long-running and independent (a full Playwright run beside an unbounded log dump), fan out instead. See § Fan out by independence.
 
@@ -27,7 +27,7 @@ Delegatable tool results: 8,292 calls / 4.73 Mtok. p50 result 194 tokens, p90 1,
 
 **Spawn an agent when ANY hold:** output unpredictably verbose (large grep, failing suites with stack traces) and the agent can return a summary · multiple independent verbose tasks run concurrently · the task is multiple sequential tool calls.
 
-**PHPUnit and PHPStan are always direct Bash calls** — passing output is ~5 lines, failures usually under 50; agent overhead dwarfs it. Use `run_in_background` for parallelism without an agent — **but only in the interactive harness**, where a finished background task re-invokes you. In a **headless** run (`claude -p`, e.g. `/post-plan` under automouse) there is no re-invocation: a live background task at turn-end stall-kills the run — run blocking, or poll `BashOutput` to completion in-turn (post-plan `SKILL.md` Phase 5).
+PHPUnit and PHPStan are always direct Bash calls. Passing output is ~5 lines, failures usually under 50; agent overhead dwarfs it. Use `run_in_background` for parallelism without an agent, **but only in the interactive harness**, where a finished background task re-invokes you. In a **headless** run (`claude -p`, e.g. an automouse implementation run) there is no re-invocation: a live background task at turn-end stall-kills the run. Run blocking, or poll `BashOutput` to completion in-turn.
 
 ### Fan out by independence
 
@@ -41,7 +41,7 @@ Read the two together: logically-distinct-but-dependent is still one agent; logi
 **Three limits on fan-out.**
 
 1. **Trivial work stays inline.** Below the ~17–23K spawn cost there is no serial baseline worth beating; fanning three trivial edits out is three losing trades, not one saved minute (`work-triage-detail.md` § Inline vs. delegated).
-2. **Interactive main thread only.** Under `claude -p` (headless `/post-plan`, automouse) an async `Agent` delegate emits nothing on the parent stream for its whole runtime — precisely why the automouse watchdog sits at 30 min rather than 10 (`automouse-workflow.md`). Wide concurrent fan-out there multiplies stall-kill exposure. Keep headless runs narrow.
+2. **Interactive main thread only.** Under `claude -p` (automouse) an async `Agent` delegate emits nothing on the parent stream for its whole runtime, which is why the automouse watchdog sits at 30 min rather than 10 (`automouse-workflow.md`). Wide concurrent fan-out there multiplies stall-kill exposure. Keep headless runs narrow.
 3. **Width, not depth.** Fanning wider at one level does not license *nesting* — flat fan-out below is unchanged. Same-tier Sonnet→Sonnet delegation also remains waste, concurrent or not.
 
 ## Sonnet 5.5 pins, other surfaces

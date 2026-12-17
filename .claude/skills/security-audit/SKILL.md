@@ -5,7 +5,7 @@ name: security-audit
 description: Token-efficient security audit for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-5
-last_verified: 2026-12-13
+last_verified: 2026-12-17
 ---
 
 Perform a security audit on the given pull request. This command optimizes token usage by fetching the diff once and passing it to a single merged security agent.
@@ -56,7 +56,7 @@ Run the pattern-detection block from that file to get SQL and Forms category cou
 
 XSS and Input Validation are NOT audited here. `RequireEscapedOutputRule` and `BanRawSuperglobalsRule` enforce them deterministically. Any finding those rules would catch is out of scope.
 
-**CRITICAL: The agent should not call `gh pr diff`.** The diff was already fetched in Step 2.
+The agent does not call `gh pr diff`, because Step 2 already fetched the diff.
 
 ## Step 4: Confidence scoring
 

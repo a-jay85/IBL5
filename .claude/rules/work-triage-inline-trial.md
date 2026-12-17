@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Closed record of the inline-edit trial for chunks under 5 files (2026-10-27 to 2026-11-23). It covers the routing change, how `bin/lib/opus-trial-cost.jq` measured it, the limits, the review command, and the 2026-12-13 outcome that restored delegation. work-triage-detail.md links here.
-last_verified: 2026-12-13
+last_verified: 2026-12-17
 paths: ".claude/rules/work-triage-inline-trial.md"
 ---
 
@@ -58,11 +58,3 @@ Baseline from `~/claude-plans/_reports/2026-10-26-opus-inline-trial-baseline.jso
 ```
 
 Both `n` are at least 20. The after median of 3.8653 is above the baseline median of 2.4283, so delegation returned and `work-triage.md` lost the trial label. Opus now stays inline only for an entangled or trivial chunk, at any file count. Transcripts age out after about 30 days. On 2026-12-13 the oldest main-project transcript was dated 2026-11-13, so the after window covers about 2026-11-13 to 2026-11-23. The limits under § Measurement apply too.
-
-## Resident rule text (moved from work-triage.md)
-
-Historical text. It was the resident rule during the trial and no longer applies.
-
-**Inline-edit trial until 2026-11-23.** When both hold and the chunk touches **fewer than 5 distinct files**, Opus edits inline, then runs the chunk's check itself. At 5 or more files, **hand off by default**, without pausing for permission, and spawn **one** Sonnet sub-agent (format: `.claude/skills/plan/_architect-contract.md` § Delegation packets for verbose phases). State the routing call in one line either way. Design and final diff review stay on Opus.
-
-**Trial review due 2026-11-23.** Command, keep-or-restore criteria, and limits: `work-triage-inline-trial.md` § Review.

@@ -5,7 +5,7 @@ disable-model-invocation: true
 model: claude-sonnet-5-5
 context: fork
 agent: sonnet-5-5
-last_verified: 2026-11-28
+last_verified: 2026-12-17
 allowed-tools: Bash(bin/pr-attack --gate-candidates), Bash(bin/pr-attack --work:*), Read
 ---
 
@@ -17,7 +17,7 @@ human hand-resolution is coming. Target: under ~2 minutes end to end.
 never edits a PR, never pushes a branch, and never runs `bin/pr-triage --arm`.
 Its only write is one dated markdown file in the home directory. It shrinks no
 human review: it orders the queue the maintainer already reviews by hand, and it
-never recommends batching reviews or arming anything. The guarantee is now
+never recommends batching reviews or arming anything. The guarantee is
 enforced by `bin/pr-attack` refusing `--arm` outright and by the skill's
 `allowed-tools` granting only the two ordering invocations.
 

@@ -1,7 +1,7 @@
 ---
 name: fix-and-prevent
 description: "Fix a reported bug/breakage AND land the prevention for its whole defect class in one pass — use whenever the user says something is broken, wrong, failing, or asks to fix a bug; the fix alone is never the finished unit of work."
-last_verified: 2026-12-13
+last_verified: 2026-12-17
 ---
 
 # /fix-and-prevent — Fix it, then make it not happen again
@@ -77,7 +77,7 @@ Read `.claude/skills/fix-and-prevent/_remediation.md` and follow the printed
 procedure in **standalone mode**. State `Mode: standalone` out loud before its
 step 1; the procedure refuses to run without a declared mode.
 
-It carries the whole of what used to live here: the backlog-file selection rule,
+It covers the backlog-file selection rule,
 the five-rung prevention ladder, the artifact-destination call, and the
 "no gate warranted" escape. Steps 1 and 2 above feed it — do not redo them.
 
@@ -98,7 +98,7 @@ govern *what you write into the ladder analysis*, not how you write it:
 
 **The gate does not get built in this pass.** Prevention lands as a filed backlog
 item with the full analysis, so a later `/plan` can build it from the entry
-alone. That is why there is no longer a "prove the gate fires" step: nothing
+alone. There is no "prove the gate fires" step, because nothing
 fires yet.
 
 ## Step 3 — Ship

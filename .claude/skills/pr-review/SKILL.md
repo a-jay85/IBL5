@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-5
-last_verified: 2026-12-13
+last_verified: 2026-12-17
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -61,7 +61,7 @@ Store all of these results. You pass them as context to the agents below.
 
 ## Step 3: Launch parallel agents (merged by tier)
 
-**Read** `.claude/review-shared/_review-agents.md` with `limit: 250` for the canonical agent definitions. It defines 2 merged agents (A=architecture+bugs+DB+git history+code comments, C=previous PRs). For a PR touching shell, workflow, or `.claude/` prose files, also **Read** `.claude/review-shared/_shell-workflow-agent.md` with `limit: 300` (Agent E). It gets `$DIFF` from Step 2c and the file list from Step 2b like every other agent, and the **CRITICAL: No agent should call `gh pr diff`** rule below applies to it unchanged. No awk pre-slice here: `/pr-review` has no `$DIFF_FILE` temp file, and its 100KB fallback path already handles oversized diffs. Every agent closes each finding with the § Per-finding fields metadata line (severity, pre-existing, bug class, other instances); carry those fields into Step 4 and Step 6.
+**Read** `.claude/review-shared/_review-agents.md` with `limit: 250` for the canonical agent definitions. It defines 2 merged agents (A=architecture+bugs+DB+git history+code comments, C=previous PRs). For a PR touching shell, workflow, or `.claude/` prose files, also **Read** `.claude/review-shared/_shell-workflow-agent.md` with `limit: 300` (Agent E). It gets `$DIFF` from Step 2c and the file list from Step 2b like every other agent, and the no-`gh pr diff` rule below applies to it unchanged. No awk pre-slice here: `/pr-review` has no `$DIFF_FILE` temp file, and its 100KB fallback path already handles oversized diffs. Every agent closes each finding with the § Per-finding fields metadata line (severity, pre-existing, bug class, other instances); carry those fields into Step 4 and Step 6.
 
 Launch applicable agents in parallel. Each agent receives:
 - The filtered diff from Step 2c
@@ -73,7 +73,7 @@ Launch applicable agents in parallel. Each agent receives:
 - Agent C (Previous PRs): **Haiku**. Skip if no modified (non-added) files.
 - Agent E (Shell / Workflow / Agent-prose): **Sonnet 5.5** (`subagent_type: "sonnet-5-5"`, omit `model`). Skip unless the Step 2b file list contains a file under a `bin/` directory, a `*.sh`, a `.github/workflows/*.yml`, or a `.claude/**.md`.
 
-**CRITICAL: No agent should call `gh pr diff`.** The diff was already fetched in Step 2.
+Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
 ## Step 4: Confidence scoring
 

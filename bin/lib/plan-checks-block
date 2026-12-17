@@ -27,7 +27,8 @@
 #         block's rows need (row_ci_needs). The workflow gates its stack steps
 #         on them. An absent or corrupt block prints six =0 lines. Exit 0.
 # ci      the CI driver. The PR is plan-driven when the labels file has a line
-#         exactly `plan-checks`. Rewrites localhost URLs (ci_host_rewrite) and
+#         exactly `plan-checks`. Rewrites localhost URLs (ci_host_rewrite),
+#         splits a full bin/test-check-plan run into parts (ci_shard_rewrite), and
 #         fails a row whose stack's IBL_CI_<DB|WEB|BUN|GO|NODE>_READY is not 1.
 #         Exit 0 pass; 1 fail.
 # All five exit 2 on a usage error.
@@ -398,7 +399,9 @@ do_ci() {
             rm -rf "$out"
             return 1
         fi
-        bin/lib/plan-exec-mutations run --records "$out/records.ci.nul" --timeout 30 --max-timeout 300 --scale 2 --budget 1800; rc=$?
+        # A full bin/test-pr-cycle-tick run takes about 260 s on a CI runner, so one check
+        # may take 600 s. The budget still caps the total.
+        bin/lib/plan-exec-mutations run --records "$out/records.ci.nul" --timeout 30 --max-timeout 600 --scale 2 --budget 1800; rc=$?
         if [ "$rc" -ne 0 ]; then
             echo "FAIL plan-checks mutation run exited $rc"
             rm -rf "$out"

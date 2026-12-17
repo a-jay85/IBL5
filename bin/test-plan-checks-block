@@ -592,6 +592,17 @@ chk "php URL inside \$(php) still rewritten" eq "$(row_rewrite 'test "$(php -r "
 chk "grep before curl unchanged" eq "$(row_rewrite 'grep -q http://localhost/ f && curl -sf http://localhost/ibl5/')" 'grep -q http://localhost/ f && curl -sf http://localhost:8080/ibl5/'
 end_case
 
+# A full bin/test-check-plan run is too slow for one CI row, so it runs as four parts.
+start_case case_row_rewrite_check_plan_shards
+SH4='bin/run-shell-harnesses -j 4 "CHECK_PLAN_SHARD=0/4 bin/test-check-plan" "CHECK_PLAN_SHARD=1/4 bin/test-check-plan" "CHECK_PLAN_SHARD=2/4 bin/test-check-plan" "CHECK_PLAN_SHARD=3/4 bin/test-check-plan"'
+chk "bare full run split" eq "$(row_rewrite 'bin/test-check-plan')" "$SH4"
+chk "full run with a comment split" eq "$(row_rewrite 'bin/test-check-plan # cases a, b')" "$SH4 # cases a, b"
+chk "full run inside an && chain split" eq "$(row_rewrite 'bin/test-a && bin/test-check-plan && bin/test-b')" "bin/test-a && $SH4 && bin/test-b"
+chk "selector run unchanged" eq "$(row_rewrite 'bin/test-check-plan gateOC')" 'bin/test-check-plan gateOC'
+chk "longer script name unchanged" eq "$(row_rewrite 'bin/test-check-plan-staleness')" 'bin/test-check-plan-staleness'
+chk "script name as an argument unchanged" eq "$(row_rewrite 'shellcheck bin/test-check-plan')" 'shellcheck bin/test-check-plan'
+end_case
+
 # A leading ! does not hide php, bun or bunx from the remote-URL guard, the
 # bun stack check or the CI host rewrite.
 start_case case_negated_command_word

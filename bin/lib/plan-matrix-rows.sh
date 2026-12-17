@@ -565,6 +565,17 @@ _fetch_split() {
     _FS_TAIL="$s"
 }
 
+# ci_shard_rewrite <cmd> — a full bin/test-check-plan run takes about 600 s on a CI
+# runner, past the limits of plan-checks-block ci. Run its four CHECK_PLAN_SHARD parts
+# side by side instead. The parts cover every case once, and bin/run-shell-harnesses
+# fails when any part fails. Only a bare command word at the start or after && changes.
+# A selector (bin/test-check-plan gateOC) or a longer script name stays as written.
+ci_shard_rewrite() {
+    local s='bin/test-check-plan' run='bin/run-shell-harnesses -j 4' i
+    for i in 0 1 2 3; do run="$run \"CHECK_PLAN_SHARD=$i/4 $s\""; done
+    sed -E "s@(^|&& )$s( *\$| +(#|&&))@\1$run\2@g" <<< "$1"
+}
+
 # ci_row_rewrite <cmd> — what plan-checks-block ci runs on each row command and
 # mutation check field. It runs ci_host_rewrite only on the arguments of curl,
 # php, bun and bunx (see _fetch_split). All other text, such as a grep pattern
@@ -596,5 +607,5 @@ ci_row_rewrite() {
     # mutation stage never calls this, so the Mac keeps the real path.
     _row_first_word "$out"
     [ "$_RFW_BREW" = 1 ] && out="${out/"$PLAN_ROW_BREW_PY"/python3}"
-    printf '%s\n' "$out"
+    ci_shard_rewrite "$out"
 }

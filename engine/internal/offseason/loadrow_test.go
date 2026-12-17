@@ -88,6 +88,9 @@ func TestRereadAt607MatchesJSBSave(t *testing.T) {
 			if g != w {
 				t.Errorf("slot %d column %s = %d, want %d", slot, f.Name, g, w)
 			}
+			if gb, wb := gotRow[f.Off:f.Off+f.Width], wantRow[f.Off:f.Off+f.Width]; !bytes.Equal(gb, wb) {
+				t.Errorf("slot %d column %s bytes = %q, want %q", slot, f.Name, gb, wb)
+			}
 		}
 		for i := range isNumber {
 			if !isNumber[i] && gotRow[i] != wantRow[i] {

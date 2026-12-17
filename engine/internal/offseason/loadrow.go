@@ -33,6 +33,13 @@ func rereadAt607(row []byte) (record, error) {
 			continue
 		}
 		v := cAtoi(row[f.Off : f.Off+f.Width])
+		// set picks its pad from the first byte of the column, and here that
+		// byte is from the misaligned read. Blank the column so it pads with
+		// spaces. Bytes 337-340 are four one-digit fields under two 2-wide
+		// columns, so a blank byte there would not parse. Leave those two.
+		if f.Off < offSeasonDigits || f.Off >= offSeasonHighs {
+			copy(out[f.Off:f.Off+f.Width], bytes.Repeat([]byte{' '}, f.Width))
+		}
 		if err := out.set(f.Off, f.Width, v); err != nil {
 			return nil, fmt.Errorf("column %s: %w", f.Name, err)
 		}

@@ -274,6 +274,89 @@ assert_eq "case 18: slug absent from done/ → unmet even if gh would say MERGED
 assert_absent "case 18: gh never called when slug is absent from done/" \
     "$TMP/stub/gh.args"
 
+# mark_skipped <slug>: a skipped/ entry. make_gh_row <row>: a gh stub for the
+# skipped/ query, whose post-jq output is "<merged epoch> <url>" or nothing.
+mark_skipped() {
+    echo '# dep' > "$TMP/plans/$1.md"
+    ln -sfn "$TMP/plans/$1.md" "$TMP/automouse/skipped/$1.md"
+}
+make_gh_row() {
+    cat > "$TMP/stub/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$TMP/stub/gh.args"
+printf '%s' "$1"
+STUB
+    chmod +x "$TMP/stub/gh"
+}
+
+# Case 19 — slug in skipped/, PR merged after the plan was written → met
+setup; mark_skipped alpha; make_gh_row "4102444800 https://example.invalid/pull/9"
+write_plan "p19" "depends_on: alpha"
+assert_eq "case 19: skipped slug + merged PR → met" "$(evaluate p19)" "met"
+want "case 19: asks only for merged PRs on the slug's branch" \
+    "$(cat "$TMP/stub/gh.args" 2>/dev/null)" "--head alpha --state merged"
+
+# Case 20 — slug in skipped/, no merged PR → unmet
+setup; mark_skipped alpha; make_gh_row ""
+write_plan "p20" "depends_on: alpha"
+assert_eq "case 20: skipped slug + no merged PR → unmet" "$(evaluate p20)" "unmet:alpha"
+assert_present "case 20: gh was asked" "$TMP/stub/gh.args"
+
+# Case 21 — slug in skipped/, the merged PR is older than the plan → unmet
+setup; mark_skipped alpha; make_gh_row "1 https://example.invalid/pull/1"
+write_plan "p21" "depends_on: alpha"
+assert_eq "case 21: skipped slug + older PR on a reused branch → unmet" \
+    "$(evaluate p21)" "unmet:alpha"
+
+# Case 22 — slug in skipped/, gh fails → unmet, never met
+setup; mark_skipped alpha; make_gh fail
+write_plan "p22" "depends_on: alpha"
+assert_eq "case 22: skipped slug + gh failure → unmet" "$(evaluate p22)" "unmet:alpha"
+
+# Case 23 — a merged skipped dep does not hide a later unmet one
+setup; mark_skipped alpha; make_gh_row "4102444800 https://example.invalid/pull/9"
+write_plan "p23" "depends_on:" "  - alpha" "  - beta"
+assert_eq "case 23: merged skipped dep, then unmet dep → unmet" "$(evaluate p23)" "unmet:beta"
+
+# mark_archived <done|skipped> <slug>: an entry the runner moved into <dir>.archive/.
+mark_archived() {
+    mkdir -p "$TMP/automouse/$1.archive"
+    echo '# dep' > "$TMP/plans/$2.md"
+    ln -sfn "$TMP/plans/$2.md" "$TMP/automouse/$1.archive/$2.md"
+}
+MERGED_ROW="4102444800 https://example.invalid/pull/9"
+
+# Case 24 — archived done/ or skipped/ entry + merged PR → met
+for kind in "done" skipped; do
+    setup; mark_archived "$kind" alpha; make_gh_row "$MERGED_ROW"
+    write_plan "p24" "depends_on: alpha"
+    assert_eq "case 24: $kind.archive slug + merged PR → met" "$(evaluate p24)" "met"
+done
+
+# Case 25 — archived entry, merged PR older than the plan → unmet
+setup; mark_archived "done" alpha; make_gh_row "1 https://example.invalid/pull/1"
+write_plan "p25" "depends_on: alpha"
+assert_eq "case 25: archived slug + older PR → unmet" "$(evaluate p25)" "unmet:alpha"
+
+# Case 26 — a live entry hides the old archive entry
+for live in queue/010-alpha.md queue/alpha.md icebox/010-alpha.md skipped/alpha.md; do
+    setup; mark_archived "done" alpha
+    mkdir -p "$TMP/automouse/icebox"
+    ln -s "$TMP/plans/alpha.md" "$TMP/automouse/$live"
+    # skipped/ asks gh about itself, so give it no merged PR for that first query.
+    if [ "$live" = skipped/alpha.md ]; then
+        cat > "$TMP/stub/gh" <<STUB
+#!/usr/bin/env bash
+[ -e "$TMP/stub/asked" ] && printf '%s' "$MERGED_ROW"
+: > "$TMP/stub/asked"
+STUB
+    else
+        make_gh_row "$MERGED_ROW"
+    fi
+    write_plan "p26" "depends_on: alpha"
+    assert_eq "case 26: $live + archived entry → unmet" "$(evaluate p26)" "unmet:alpha"
+done
+
 # ── check-plan gate: depends_on: is inert to existing frontmatter validation ──
 
 echo ""
@@ -405,6 +488,18 @@ HOLD7C="$TMP/heal/queue/hp7c.md.depends-hold"
 echo "unmet:prereq7c" > "$HOLD7C"
 GH="$TMP/stub/gh" NIGHTLY_DIR="$TMP/heal" bash "$SELF_HEAL" > /dev/null 2>&1
 assert_present "V7c: self-heal keeps hold when dep PR is CLOSED unmerged" "$HOLD7C"
+
+# V7d — dep in skipped/ with a merged PR: hold clears. AUTOMOUSE_GH fails, so the
+# merged sweep cannot move the dep to done/ and only the gate itself can clear it.
+heal_setup
+write_heal_plan "hp7d" "depends_on: prereq7d"
+echo '# dep' > "$TMP/heal/plans/prereq7d.md"
+ln -s "$TMP/heal/plans/prereq7d.md" "$TMP/heal/skipped/prereq7d.md"
+make_gh_row "4102444800 https://example.invalid/pull/9"
+HOLD7D="$TMP/heal/queue/hp7d.md.depends-hold"
+echo "unmet:prereq7d" > "$HOLD7D"
+GH="$TMP/stub/gh" AUTOMOUSE_GH=/usr/bin/false NIGHTLY_DIR="$TMP/heal" bash "$SELF_HEAL" > /dev/null 2>&1
+assert_absent "V7d: self-heal clears hold when skipped dep has a merged PR" "$HOLD7D"
 
 # V8 — orphan sidecar (no matching plan) is reaped
 heal_setup

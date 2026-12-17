@@ -13,11 +13,18 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const jsbDrawsName = "jsb_draws.json"
 
 const jsbDrawsGzName = "jsb_draws.json.gz"
+
+const (
+	jsbCallersName   = "jsb_callers.json"
+	jsbCallersGzName = "jsb_callers.json.gz"
+	jsbCallersFormat = "jsb-callers/1"
+)
 
 // engDraw is one engine draw as the check sees it.
 type engDraw struct {
@@ -104,37 +111,110 @@ func engDrawsFrom(res phaseRun, site func(string) string) []engDraw {
 	return out
 }
 
-// readCallerLog reads the JSB function of every recorded draw from the phase
-// dir, plain or gzipped.
-func readCallerLog(dir string) ([]string, error) {
-	path := filepath.Join(dir, jsbDrawsName)
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		path = filepath.Join(dir, jsbDrawsGzName)
-		data, err = readGzip(path)
-	}
+// readCallerLog names the JSB routine behind each of the want recorded draws.
+//
+// jsb_draws names the function that produced the value. For most draws that is
+// a random-number wrapper, while offseason.DrawSites names the routine that
+// called the wrapper. So a wrapper draw takes its name from the caller address
+// in jsb_callers, and any other draw keeps the name in jsb_draws.
+func readCallerLog(dir string, want int) ([]string, error) {
+	fns, drawsPath, err := readDrawFns(dir)
 	if err != nil {
-		return nil, fmt.Errorf("caller log %q: %w", path, err)
+		return nil, err
+	}
+	if len(fns) != want {
+		return nil, fmt.Errorf("caller log %q has %d draws, replay.json has %d", drawsPath, len(fns), want)
+	}
+	log, addrs, callersPath, err := readCallerAddrs(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(addrs) != want {
+		return nil, fmt.Errorf("caller log %q has %d draws, replay.json has %d", callersPath, len(addrs), want)
+	}
+	wrappers := make(map[string]bool, len(log.Wrappers))
+	for _, w := range log.Wrappers {
+		wrappers["FUN_"+strings.TrimPrefix(w, "0x")] = true
+	}
+	for i, fn := range fns {
+		if !wrappers[fn] {
+			continue
+		}
+		if addrs[i] == nil {
+			return nil, fmt.Errorf("caller log %q: draw %d came through wrapper %s but has no caller address", callersPath, i, fn)
+		}
+		fns[i] = routineAt(*addrs[i])
+	}
+	return fns, nil
+}
+
+// readDrawFns reads the function that produced each recorded draw.
+func readDrawFns(dir string) ([]string, string, error) {
+	data, path, err := readPlainOrGzip(dir, jsbDrawsName, jsbDrawsGzName)
+	if err != nil {
+		return nil, path, err
 	}
 	var games [][][]json.RawMessage
 	if err := json.Unmarshal(data, &games); err != nil {
-		return nil, fmt.Errorf("parse %q: %w", path, err)
+		return nil, path, fmt.Errorf("parse %q: %w", path, err)
 	}
 	if len(games) != 1 {
-		return nil, fmt.Errorf("%q has %d game lists, want 1", path, len(games))
+		return nil, path, fmt.Errorf("%q has %d game lists, want 1", path, len(games))
 	}
 	fns := make([]string, 0, len(games[0]))
 	for i, entry := range games[0] {
 		var fn string
 		if len(entry) == 0 {
-			return nil, fmt.Errorf("%q: entry %d is empty", path, i)
+			return nil, path, fmt.Errorf("%q: entry %d is empty", path, i)
 		}
 		if err := json.Unmarshal(entry[0], &fn); err != nil {
-			return nil, fmt.Errorf("%q: entry %d fn: %w", path, i, err)
+			return nil, path, fmt.Errorf("%q: entry %d fn: %w", path, i, err)
 		}
 		fns = append(fns, fn)
 	}
-	return fns, nil
+	return fns, path, nil
+}
+
+// callersFile is jsb_callers.json: the random-number wrappers, and for each draw
+// an address inside the routine that called one. The address is null for a draw
+// that did not go through a wrapper.
+type callersFile struct {
+	Format   string     `json:"format"`
+	Wrappers []string   `json:"wrappers"`
+	Games    [][]*int64 `json:"games"`
+}
+
+func readCallerAddrs(dir string) (callersFile, []*int64, string, error) {
+	data, path, err := readPlainOrGzip(dir, jsbCallersName, jsbCallersGzName)
+	if err != nil {
+		return callersFile{}, nil, path, err
+	}
+	var log callersFile
+	if err := json.Unmarshal(data, &log); err != nil {
+		return callersFile{}, nil, path, fmt.Errorf("parse %q: %w", path, err)
+	}
+	if log.Format != jsbCallersFormat {
+		return callersFile{}, nil, path, fmt.Errorf("%q has format %q, want %q", path, log.Format, jsbCallersFormat)
+	}
+	if len(log.Games) != 1 {
+		return callersFile{}, nil, path, fmt.Errorf("%q has %d game lists, want 1", path, len(log.Games))
+	}
+	return log, log.Games[0], path, nil
+}
+
+// readPlainOrGzip reads dir/plain, or dir/zipped when there is no plain file. It
+// also returns the path it used.
+func readPlainOrGzip(dir, plain, zipped string) ([]byte, string, error) {
+	path := filepath.Join(dir, plain)
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		path = filepath.Join(dir, zipped)
+		data, err = readGzip(path)
+	}
+	if err != nil {
+		return nil, path, fmt.Errorf("caller log %q: %w", path, err)
+	}
+	return data, path, nil
 }
 
 func readGzip(path string) (data []byte, err error) {

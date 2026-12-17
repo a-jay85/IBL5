@@ -138,3 +138,55 @@ func TestDiffPLRRefusesRepeatedRows(t *testing.T) {
 		})
 	}
 }
+
+// wideRecord builds a slot row whose named column holds a number too long for it,
+// which pushes every later column to the right.
+func wideRecord(t *testing.T, values map[string]string, column, long string) []byte {
+	t.Helper()
+	rec := plrRecord(t, values)
+	for _, f := range plrFields {
+		if f.Name == column {
+			return slices.Concat(rec[:f.Off], []byte(long), rec[f.Off+f.Width:])
+		}
+	}
+	t.Fatalf("no column %s", column)
+	return nil
+}
+
+// The long numbers are the ones real End Season and Camp files hold. Columns
+// before and after the long one must still line up.
+func TestDiffPLRComparesWideSlots(t *testing.T) {
+	cases := []struct {
+		name, column, long string
+		width              int
+	}{
+		{"team_high_608", "seasonPlayoffHighPTS", "110", 608},
+		{"turnover_608", "ratingTVR", "-740", 608},
+		{"turnover_609", "ratingTVR", "-1270", 609},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			values := map[string]string{"ordinal": "841", "pid": "0", "age": "30", "ratingBLK": "  5", "ratingTD": " 1"}
+			wide := wideRecord(t, values, c.column, c.long)
+			if len(wide) != c.width {
+				t.Fatalf("row is %d bytes, want %d", len(wide), c.width)
+			}
+			values[c.column] = "9"
+			plain := plrRecord(t, values)
+			checkPlrDiff(t, plrFile(wide), plrFile(wide), []plrDiffEntry{})
+			checkPlrDiff(t, plrFile(wide), plrFile(plain), []plrDiffEntry{{Slot: 841, Field: c.column, JSB: c.long, Engine: "9"}})
+			checkPlrDiff(t, plrFile(plain), plrFile(wide), []plrDiffEntry{{Slot: 841, Field: c.column, JSB: "9", Engine: c.long}})
+
+			other := plrRecord(t, map[string]string{"ordinal": "1", "pid": "0"})
+			checkPlrDiff(t, plrFile(other, wide), plrFile(other), []plrDiffEntry{{Slot: 841, Field: "row", JSB: "present", Engine: "absent"}})
+		})
+	}
+}
+
+// A wide row with no long number in a known column is compared whole.
+func TestDiffPLRComparesUnreadableWideSlotWhole(t *testing.T) {
+	plain := plrRecord(t, map[string]string{"ordinal": "841", "pid": "0"})
+	wide := append(slices.Clone(plain), 'x')
+	checkPlrDiff(t, plrFile(wide), plrFile(wide), []plrDiffEntry{})
+	checkPlrDiff(t, plrFile(wide), plrFile(plain), []plrDiffEntry{{Slot: 841, Field: "row", JSB: string(wide), Engine: string(plain)}})
+}

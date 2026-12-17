@@ -138,8 +138,18 @@ func callerLog(fns []string) [][][]any {
 	return [][][]any{entries}
 }
 
+// callerAddrs builds a jsb_callers log with the two wrappers real recordings
+// name. A nil address is a draw that did not go through a wrapper.
+func callerAddrs(addrs ...any) map[string]any {
+	return map[string]any{
+		"format":   "jsb-callers/1",
+		"wrappers": []string{"0x0047f5a0", "0x005c6100"},
+		"games":    [][]any{addrs},
+	}
+}
+
 // writePhaseDir writes one recorded phase dir in the jsb-offseason-phase/1
-// layout.
+// layout. None of its draws go through a wrapper, so fns are the routine names.
 func writePhaseDir(t *testing.T, phase string, prePLR, postPLR []byte, values []int, fns []string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -150,6 +160,7 @@ func writePhaseDir(t *testing.T, phase string, prePLR, postPLR []byte, values []
 	writeFile(t, filepath.Join(dir, "post", "IBL5.lge"), []byte("lge\r\n"))
 	writeJSONFile(t, filepath.Join(dir, "replay.json"), replayFile{Format: replayFormat, Games: [][]int{values}})
 	writeJSONFile(t, filepath.Join(dir, jsbDrawsName), callerLog(fns))
+	writeJSONFile(t, filepath.Join(dir, jsbCallersName), callerAddrs(make([]any, len(fns))...))
 	return dir
 }
 
@@ -229,14 +240,35 @@ func TestRunOffseasonInputErrors(t *testing.T) {
 			if err := os.Remove(filepath.Join(dir, jsbDrawsName)); err != nil {
 				t.Fatal(err)
 			}
-		}, "caller log"},
+		}, "jsb_draws.json"},
+		{"missing_caller_addresses", func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, jsbCallersName)); err != nil {
+				t.Fatal(err)
+			}
+		}, "jsb_callers.json"},
+		{"bad_callers_format", func(t *testing.T, dir string) {
+			log := callerAddrs(nil, nil)
+			log["format"] = "jsb-callers/9"
+			writeJSONFile(t, filepath.Join(dir, jsbCallersName), log)
+		}, `format "jsb-callers/9"`},
+		{"two_address_lists", func(t *testing.T, dir string) {
+			log := callerAddrs()
+			log["games"] = [][]any{{nil, nil}, {nil, nil}}
+			writeJSONFile(t, filepath.Join(dir, jsbCallersName), log)
+		}, "jsb_callers.json\" has 2 game lists"},
+		{"address_length_mismatch", func(t *testing.T, dir string) {
+			writeJSONFile(t, filepath.Join(dir, jsbCallersName), callerAddrs(nil))
+		}, "jsb_callers.json\" has 1 draws"},
+		{"wrapper_draw_without_address", func(t *testing.T, dir string) {
+			writeJSONFile(t, filepath.Join(dir, jsbDrawsName), callerLog([]string{"FUN_A", "FUN_005c6100"}))
+		}, "draw 1 came through wrapper FUN_005c6100"},
 		{"two_game_lists", func(t *testing.T, dir string) {
 			one := callerLog([]string{"FUN_A", "FUN_B"})
 			writeJSONFile(t, filepath.Join(dir, jsbDrawsName), append(one, one...))
 		}, "2 game lists"},
 		{"log_length_mismatch", func(t *testing.T, dir string) {
 			writeJSONFile(t, filepath.Join(dir, jsbDrawsName), callerLog([]string{"FUN_A"}))
-		}, "caller log has 1 draws"},
+		}, "jsb_draws.json\" has 1 draws"},
 		{"missing_post_plr", func(t *testing.T, dir string) {
 			if err := os.Remove(filepath.Join(dir, "post", "IBL5.plr")); err != nil {
 				t.Fatal(err)
@@ -401,25 +433,84 @@ func TestOffseasonDrawLogIsGameZero(t *testing.T) {
 func TestOffseasonReadsGzipCallerLog(t *testing.T) {
 	useStubPhase(t)
 	dir := matchingPhaseDir(t)
-	plain := filepath.Join(dir, jsbDrawsName)
-	data, err := os.ReadFile(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var zipped bytes.Buffer
-	zw := gzip.NewWriter(&zipped)
-	if _, err := zw.Write(data); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// The literal name, so a wrong constant in the reader shows.
-	writeFile(t, filepath.Join(dir, "jsb_draws.json.gz"), zipped.Bytes())
-	if err := os.Remove(plain); err != nil {
-		t.Fatal(err)
+	// The literal names, so a wrong constant in the reader shows.
+	for _, name := range []string{"jsb_draws.json", "jsb_callers.json"} {
+		plain := filepath.Join(dir, name)
+		data, err := os.ReadFile(plain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var zipped bytes.Buffer
+		zw := gzip.NewWriter(&zipped)
+		if _, err := zw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, plain+".gz", zipped.Bytes())
+		if err := os.Remove(plain); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if res := runOffseasonDir(t, dir); !res.diff.DrawsMatch {
 		t.Errorf("draws_match = false, report %+v", res.report)
+	}
+}
+
+// useRealSites makes the stub phase draw from two real JSB routines, under the
+// names offseason.DrawSites gives them.
+func useRealSites(t *testing.T) {
+	t.Helper()
+	useStubPhase(t)
+	offseasonSiteFn = func(caller string) string {
+		switch stubSite(caller) {
+		case "FUN_A":
+			return offseason.DrawSites["offseason.retireRoll"]
+		case "FUN_B":
+			return offseason.DrawSites["offseason.devSpreadRoll"]
+		}
+		return ""
+	}
+}
+
+// A real recording names the wrapper in jsb_draws and gives the routine's address
+// in jsb_callers.
+func wrappedPhaseDir(t *testing.T, addrs ...any) string {
+	t.Helper()
+	dir := writePhaseDir(t, "end-season", twoPlayers(t, "25", "30"), twoPlayers(t, "26", "31"),
+		[]int{1, 2}, []string{"FUN_005c6100", "FUN_0047f5a0"})
+	writeJSONFile(t, filepath.Join(dir, "jsb_callers.json"), callerAddrs(addrs...))
+	return dir
+}
+
+func TestOffseasonMatchesWrapperDraws(t *testing.T) {
+	useRealSites(t)
+	res := runOffseasonDir(t, wrappedPhaseDir(t, 0x5a0333, 0x46a15a))
+	if !res.report.Match || !res.diff.DrawsMatch || res.report.MatchedDraws != 2 {
+		t.Errorf("report = %+v, want a match of 2 draws", res.report)
+	}
+}
+
+// 0x5a0510 is the first byte after FUN_0059fea0, in a routine the table does not
+// list.
+func TestOffseasonReportsUnlistedCaller(t *testing.T) {
+	useRealSites(t)
+	r := runOffseasonDir(t, wrappedPhaseDir(t, 0x5a0510, 0x46a15a)).report
+	if r.Match || r.Kind != "value-use" || r.Index != 0 || r.JSBFn != "0x005a0510" || r.EngineFn != "FUN_0059fea0" {
+		t.Errorf("report = %+v, want value-use at 0, jsb 0x005a0510, engine FUN_0059fea0", r)
+	}
+}
+
+func TestReadCallerLogKeepsNonWrapperName(t *testing.T) {
+	dir := t.TempDir()
+	writeJSONFile(t, filepath.Join(dir, jsbDrawsName), callerLog([]string{"FUN_0044e640", "FUN_005c6100"}))
+	writeJSONFile(t, filepath.Join(dir, jsbCallersName), callerAddrs(nil, 0x5dccf6))
+	got, err := readCallerLog(dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"FUN_0044e640", "FUN_005dcca0"}; !slices.Equal(got, want) {
+		t.Errorf("readCallerLog = %v, want %v", got, want)
 	}
 }

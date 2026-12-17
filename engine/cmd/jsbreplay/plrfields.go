@@ -16,7 +16,19 @@ const (
 	// and PlrLineParser.php.
 	plrMinLineLen = 200
 	plrMaxOrdinal = 1440
+	// plrMaxSlotLen is the widest row without a player that real files hold. JSB
+	// pads a number to its column and never cuts it, so a number too long for its
+	// column makes the row longer. See plrWideColumns.
+	plrMaxSlotLen = plrRecordLen + 2
 )
+
+// plrWideColumns names the columns whose numbers outgrow their width in the End
+// Season and Camp recordings of 2026-12-16. Each wide row there has one of them:
+//   - seasonPlayoffHighPTS, 2 wide, holds a team's 3-digit high (608 bytes).
+//   - ratingTVR, 3 wide, holds -740 (608 bytes) or -1270 (609 bytes) after Camp.
+//
+// Every column after the long number starts 1 or 2 bytes late.
+var plrWideColumns = []string{"seasonPlayoffHighPTS", "ratingTVR"}
 
 type plrKind int
 
@@ -250,6 +262,44 @@ func clip(rec []byte, off, width int) []byte {
 	return rec[off:min(off+width, len(rec))]
 }
 
+// plrShift says where a row holds bytes past plrRecordLen: in the column at off.
+// Its zero extra means the row has the normal layout.
+type plrShift struct{ off, extra int }
+
+// shiftOf finds the long number in a row wider than plrRecordLen. It reports false
+// unless exactly one column of plrWideColumns, read with the extra bytes, is a
+// number with no padding.
+func shiftOf(rec []byte) (plrShift, bool) {
+	extra := len(rec) - plrRecordLen
+	if extra <= 0 {
+		return plrShift{}, true
+	}
+	var found []plrShift
+	for _, f := range plrFields {
+		if !slices.Contains(plrWideColumns, f.Name) {
+			continue
+		}
+		if _, err := strconv.Atoi(string(clip(rec, f.Off, f.Width+extra))); err == nil {
+			found = append(found, plrShift{off: f.Off, extra: extra})
+		}
+	}
+	if len(found) != 1 {
+		return plrShift{}, false
+	}
+	return found[0], true
+}
+
+// place moves a column to where a row with this shift holds it.
+func (s plrShift) place(f plrField) plrField {
+	switch {
+	case f.Off == s.off:
+		f.Width += s.extra
+	case f.Off > s.off:
+		f.Off += s.extra
+	}
+	return f
+}
+
 func fieldValue(rec []byte, f plrField) string {
 	b := clip(rec, f.Off, f.Width)
 	if i := bytes.IndexByte(b, 0); i >= 0 {
@@ -266,8 +316,8 @@ func fieldValue(rec []byte, f plrField) string {
 
 // parsePLR splits the rows of a .plr file into player rows, keyed by pid, and
 // all other rows, keyed by slot ordinal. End Season writes some of the latter. A
-// line without a pid is a slot row only at the full record width, as in
-// offseason.parseRoster: a real file ends with one long line that holds no slot.
+// line without a pid is a slot row from plrRecordLen to plrMaxSlotLen bytes. A real
+// file ends with one line of about 23,600 bytes that holds no slot.
 func parsePLR(data []byte) (players, slots map[int][]byte, err error) {
 	players = make(map[int][]byte)
 	slots = make(map[int][]byte)
@@ -287,7 +337,7 @@ func parsePLR(data []byte) (players, slots map[int][]byte, err error) {
 			pid = 0
 		}
 		if pid == 0 || ordinal > plrMaxOrdinal {
-			if len(line) != plrRecordLen {
+			if len(line) < plrRecordLen || len(line) > plrMaxSlotLen {
 				continue
 			}
 			if _, dup := slots[ordinal]; dup {
@@ -318,10 +368,20 @@ func unionKeys(a, b map[int][]byte) []int {
 }
 
 // diffRecord appends an entry for every field that differs between two rows.
-// id supplies the PID and Slot of each entry.
+// id supplies the PID and Slot of each entry. When a wide row's long number cannot
+// be found, its columns cannot be read, so the two rows are compared whole.
 func diffRecord(entries []plrDiffEntry, id plrDiffEntry, jr, er []byte) []plrDiffEntry {
+	js, jsbOK := shiftOf(jr)
+	es, engOK := shiftOf(er)
+	if !jsbOK || !engOK {
+		if !bytes.Equal(jr, er) {
+			id.Field, id.JSB, id.Engine = "row", string(jr), string(er)
+			entries = append(entries, id)
+		}
+		return entries
+	}
 	for _, f := range plrCompared() {
-		jv, ev := fieldValue(jr, f), fieldValue(er, f)
+		jv, ev := fieldValue(jr, js.place(f)), fieldValue(er, es.place(f))
 		if jv != ev {
 			id.Field, id.JSB, id.Engine = f.Name, jv, ev
 			entries = append(entries, id)

@@ -6,6 +6,7 @@
 //   - offseason.Camp is func(Files, *rng.RNG) (Files, error).
 //   - The draw source is *rng.RNG.
 //   - offseason.DrawSites maps each draw-taking caller to its JSB FUN_ address.
+//     That is the routine that asked for the draw, never the random-number wrapper.
 
 package main
 
@@ -36,7 +37,11 @@ var offseasonDrawSites = offseason.DrawSites
 var offseasonSiteFn = offseasonSite
 
 // offseasonSite looks in the offseason map first, then sim.DrawSites, because
-// an offseason routine may call into the sim package.
+// an offseason routine may call into the sim package. Most sim values name a
+// random-number wrapper, and readCallerLog replaces every wrapper with the routine
+// that called it. So a draw that resolves to a wrapper here shows as a miss, and
+// its caller then needs its own row in offseason.DrawSites. The sim values that
+// are not wrappers can still match.
 func offseasonSite(caller string) string {
 	if fn := offseasonDrawSites[caller]; fn != "" {
 		return fn
@@ -157,12 +162,9 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return fmt.Errorf("offseason replay has %d value lists, want 1", len(rf.Games))
 	}
 	values := rf.Games[0]
-	jsbFns, err := readCallerLog(dir)
+	jsbFns, err := readCallerLog(dir, len(values))
 	if err != nil {
 		return err
-	}
-	if len(jsbFns) != len(values) {
-		return fmt.Errorf("caller log has %d draws, replay.json has %d", len(jsbFns), len(values))
 	}
 
 	res, err := runPhase(fn, offseason.Files{PLR: prePLR, LGE: preLGE}, values)

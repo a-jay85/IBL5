@@ -76,7 +76,7 @@ func endSeasonDiffGroup(d plrDiffEntry) string {
 // differences; never raise one. TODO(gap team-rows) in package offseason says what
 // is left.
 var wantEndSeasonDiffGroups = map[string]int{
-	"team-row": 690,
+	"team-row": 680,
 }
 
 // TestOffseasonEndSeasonFixtureReplay replays the recorded End Season and compares

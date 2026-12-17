@@ -63,6 +63,9 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	if err := setLgePhase(lge, '3'); err != nil {
 		return Files{}, err
 	}
+	if err := setTeamCareerGames(ro); err != nil {
+		return Files{}, err
+	}
 	return Files{PLR: ro.bytes(), LGE: lge}, nil
 }
 
@@ -269,4 +272,27 @@ func teamCount(lge []byte) (int, error) {
 		return 0, fmt.Errorf("offseason: lge holds no team count at byte %d", lgeTeamCountOff)
 	}
 	return n, nil
+}
+
+// Team rows fill slots 1441 to 1504: two blocks of 32 rows after the last
+// player slot, 1440.
+const (
+	firstTeamRowSlot = 1441
+	lastTeamRowSlot  = 1504
+	teamRowBlock     = 32
+)
+
+// setTeamCareerGames ports FUN_0051b150: End Season sets the career games of
+// every named team row to 1.
+func setTeamCareerGames(ro *roster) error {
+	for slot := firstTeamRowSlot; slot <= lastTeamRowSlot; slot++ {
+		team := ro.at(slot)
+		if !team.named() {
+			continue
+		}
+		if err := team.set(offCareerGP, widthStat, 1); err != nil {
+			return fmt.Errorf("offseason: team row %d career games: %w", slot, err)
+		}
+	}
+	return nil
 }

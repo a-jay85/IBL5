@@ -124,6 +124,22 @@
 #   `Infection PHP (per-PR diff)` context (or the --context=<name> one, e.g.
 #   `All checks settled` for ADR-0149) and changed nothing else. Exit 0 = OK,
 #   1 = an R check failed, 2 = bad usage or unreadable input.
+#
+# Third mode (read-only, no token, no network):
+#        bin/check-composite-contracts --environment-readback=<env.json> --policies=<pol.json> --environment=<name> --env-secrets=<json> --repo-secrets=<json> --dependabot-secrets=<json> [--workflows=<dir>]
+#   Reads five saved `gh api` responses and proves the live GitHub settings hold
+#   the deploy-key boundary. Every flag uses the = form; --workflows defaults to
+#   .github/workflows. How to save the inputs: the production deploy key section
+#   of ibl5/docs/OPERATIONS_RUNBOOK.md. CI cannot run it, because GITHUB_TOKEN
+#   cannot list secret names.
+#     E1 the environment exists and is named as --environment says
+#     E2 it uses custom branch policies only
+#     E3 the policies are exactly the branches master and production
+#     E4 the environment holds its required secret names
+#     E5 REHEARSAL_SSH_KEY is in both the Actions and Dependabot stores
+#     E6 K1 passes on the workflows dir
+#   A repo-wide PRIVATE_KEY still present prints a WARN and does not fail.
+#   Exit 0 = OK, 1 = an E check failed, 2 = bad usage or unreadable input.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -eu
 
@@ -323,6 +339,103 @@ k1_check() {
   return 0
 }
 
+# env_required_secrets <environment-name>
+# The secret names each guarded environment must hold, one per line.
+env_required_secrets() {
+  case "$1" in
+    production-deploy) echo PRIVATE_KEY ;;
+    *) echo "environment-readback: no required-secret list for '$1'" >&2; return 2 ;;
+  esac
+}
+
+er_usage() {
+  echo "usage: $0 --environment-readback=<env.json> --policies=<pol.json> --environment=<name> --env-secrets=<json> --repo-secrets=<json> --dependabot-secrets=<json> [--workflows=<dir>]" >&2
+  exit 2
+}
+
+# environment_readback <flags...>
+# Runs every E check before returning so the owner sees all problems at once.
+# Prints secret, branch and environment names only.
+# Exit 0 = OK, 1 = an E check failed, 2 = could not evaluate.
+environment_readback() {
+  local arg key f bad=0 env wfdir required secret store
+  local -A opt=()
+  for arg in "$@"; do
+    case "$arg" in
+      --environment-readback=?*|--policies=?*|--environment=?*|--env-secrets=?*|--repo-secrets=?*|--dependabot-secrets=?*|--workflows=?*)
+        key="${arg%%=*}"
+        key="${key#--}"
+        [ -z "${opt[$key]:-}" ] || er_usage
+        opt["$key"]="${arg#*=}" ;;
+      *) er_usage ;;
+    esac
+  done
+  for key in environment-readback policies environment env-secrets repo-secrets dependabot-secrets; do
+    [ -n "${opt[$key]:-}" ] || er_usage
+  done
+  env="${opt[environment]}"
+  required="$(env_required_secrets "$env")" || exit 2
+  wfdir="${opt[workflows]:-$(cd "$(dirname "$0")/.." && pwd)/.github/workflows}"
+  [ -d "$wfdir" ] || { echo "environment-readback: $wfdir is not a directory" >&2; exit 2; }
+  command -v jq >/dev/null 2>&1 || { echo "environment-readback: jq not found on PATH" >&2; exit 2; }
+  for key in environment-readback policies env-secrets repo-secrets dependabot-secrets; do
+    f="${opt[$key]}"
+    [ -f "$f" ] || { echo "environment-readback: $f not found" >&2; exit 2; }
+    jq -e . "$f" >/dev/null 2>&1 || { echo "environment-readback: $f is not valid JSON" >&2; exit 2; }
+  done
+
+  # E1: the environment exists under the expected name.
+  f="${opt[environment-readback]}"
+  if ! jq -e '(.name | type) == "string"' "$f" >/dev/null 2>&1; then
+    echo "environment-readback: FAIL (E1) — environment '$env' is missing" >&2
+    bad=1
+  elif [ "$env" != "$DEPLOY_ENV" ] || ! jq -e --arg n "$env" '.name == $n' "$f" >/dev/null; then
+    echo "environment-readback: FAIL (E1) — the saved environment is '$(jq -r '.name' "$f")', expected '$DEPLOY_ENV'" >&2
+    bad=1
+  fi
+
+  # E2: custom branch policies only. null means any branch may deploy.
+  if ! jq -e '.deployment_branch_policy == {"protected_branches":false,"custom_branch_policies":true}' "$f" >/dev/null 2>&1; then
+    echo "environment-readback: FAIL (E2) — '$env' does not use custom branch policies only" >&2
+    bad=1
+  fi
+
+  # E3: exactly the two deploy branches.
+  if ! jq -e '[.branch_policies[] | {name, type}] | sort_by(.name)
+      == [{"name":"master","type":"branch"},{"name":"production","type":"branch"}]' \
+      "${opt[policies]}" >/dev/null 2>&1; then
+    echo "environment-readback: FAIL (E3) — the branch policies are not exactly the branches master and production" >&2
+    bad=1
+  fi
+
+  # E4: the environment holds its required secrets.
+  for secret in $required; do
+    if ! jq -e --arg n "$secret" '[.secrets[].name] | any(. == $n)' "${opt[env-secrets]}" >/dev/null 2>&1; then
+      echo "environment-readback: FAIL (E4) — secret $secret is not in the '$env' environment" >&2
+      bad=1
+    fi
+  done
+
+  # E5, and the report on a repo-wide PRIVATE_KEY that is still there.
+  for store in actions:repo-secrets dependabot:dependabot-secrets; do
+    f="${opt[${store#*:}]}"
+    if ! jq -e '[.secrets[].name] | any(. == "REHEARSAL_SSH_KEY")' "$f" >/dev/null 2>&1; then
+      echo "environment-readback: FAIL (E5) — REHEARSAL_SSH_KEY is not in the ${store%%:*} store" >&2
+      bad=1
+    fi
+    if jq -e '[.secrets[].name] | any(. == "PRIVATE_KEY")' "$f" >/dev/null 2>&1; then
+      echo "environment-readback: WARN — repo-wide PRIVATE_KEY still in the ${store%%:*} store; delete it at OPERATIONS_RUNBOOK deploy-key step 10"
+    fi
+  done
+
+  # E6: no workflow job reads the full key outside the environment.
+  k1_check "$wfdir" || bad=1
+
+  [ "$bad" -eq 0 ] || return 1
+  echo "environment-readback: ENV OK — $env: custom policy master+production, env secrets present (${required//$'\n'/, }), REHEARSAL_SSH_KEY in actions+dependabot"
+  return 0
+}
+
 case "${1:-}" in
   --protection-readback=*)
     post="${1#--protection-readback=}"
@@ -342,8 +455,12 @@ case "${1:-}" in
     rb_rc=0
     protection_readback "$post" "$pre" "$rb_ctx" || rb_rc=$?
     exit "$rb_rc" ;;
+  --environment-readback=*)
+    er_rc=0
+    environment_readback "$@" || er_rc=$?
+    exit "$er_rc" ;;
   --*)
-    echo "composite-contracts: unknown or malformed flag '$1' (use --protection-readback=<file> --pre-image=<file>)" >&2
+    echo "composite-contracts: unknown or malformed flag '$1' (use --protection-readback=<file> --pre-image=<file>, or --environment-readback=<file> with its flags)" >&2
     exit 2 ;;
 esac
 

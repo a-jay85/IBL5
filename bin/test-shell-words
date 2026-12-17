@@ -167,7 +167,8 @@ case_pipes_compound() {
     h_contains "pipes_compound: row count includes inner commands" "$OUT" $'pipe\t1\t1\t5\t0'
     h_contains "pipes_compound: brace group command" "$OUT" $'stage\t1\t1\tBlock\techo\x1fa'
     h_contains "pipes_compound: subshell command" "$OUT" $'stage\t1\t1\tSubshell\tcat'
-    h_eq "pipes_compound: inner grep, substitution and last stage not listed" 0 "$(grep -cE 'grep|echo.no|wc' <<< "$OUT" || true)"
+    # The file record holds the random temp path, which can itself contain "wc".
+    h_eq "pipes_compound: inner grep, substitution and last stage not listed" 0 "$(grep -v '^file' <<< "$OUT" | grep -cE 'grep|echo.no|wc' || true)"
 }
 
 case_pipes_nested() {

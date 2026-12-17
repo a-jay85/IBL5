@@ -126,12 +126,7 @@ second fix job on a PR whose first job had just landed.
 
 ```bash
 D=<D>
-ls -d /tmp/pr-burndown/2*/ 2>/dev/null | tail -5
-for r in $(ls -d /tmp/pr-burndown/2*/ 2>/dev/null | tail -5); do
-  find "$r"jobs -name '*.result' 2>/dev/null | while read -r f; do
-    printf '%s: %s\n' "$f" "$(head -2 "$f" | tr '\n' ' ')"
-  done
-done
+bin/pr-burndown-read "$D" --results
 . bin/lib/burndown-memory.sh
 for f in "$D"/pr/*.json; do
   lines=$(jq '[.comments[] | select(.author.login == "a-jay85")]' "$f" | bm_card_lines)
@@ -139,7 +134,9 @@ for f in "$D"/pr/*.json; do
 done
 ```
 
-`<D>` is the Step 1 scratch path, written in literally on the first line. The last loop
+`<D>` is the Step 1 scratch path, written in literally on the first line. `--results`
+prints the newest `.result` and every `pN-*.png` picture for each open PR, across all
+earlier runs. It leaves out closed PRs. The last loop
 reads the comments the first block already saved in `$D/pr/N.json`, so it makes no API
 calls.
 
@@ -154,6 +151,18 @@ For each PR with a pick, a `.result`, or pictures in an earlier run's `jobs/` fo
 - A pick still in progress: carry it out (Step 6). Do not ask the owner again.
 - A `.result` that names the PR's live head SHA: count it as this run's job for that PR.
   Use its pictures on the card and do not start another job for the same chores.
+
+Read PR text through the digest. Name only the PRs you need:
+
+```bash
+bin/pr-burndown-read <D> 4698 4827
+```
+
+Never print `.body` or `.comments` from `$D/pr/N.json` with `jq`. On 2026-12-16 raw PR
+text and job results filled the session, and it compacted before it built a card. The
+digest keeps every owner comment, an entry for every finding in a review comment, and the
+newest review. It shortens long text and marks each cut. When a cut hides something the card needs, such as a manual-test row, run
+`bin/pr-burndown-read <D> --full N` and filter it to that part.
 
 ## Step 2: Sort and rank
 
@@ -570,6 +579,9 @@ settle, the job stops and comments, and the PR becomes a design-fork card.
 
 When the decision needs eyes:
 
+- **Files only a helper needs:** when a helper will take the pictures or run the flow, give
+  it the file paths and let it read them. Don't open a test, a fixture or a helper script
+  here first. Find the path with `git diff --name-only` or `grep -l`.
 - **Live page:** bring up the PR worktree stack with `bin/wt-stack start <slug> --seed`, take the screenshot, then run `bin/wt-stack stop <slug>` before the next step. Drop
   `--seed` for prod data only when `.env` has the `REMOTE_*` credentials. Open
   `http://<slug>.localhost/ibl5/...` with the `preview_*` tools and embed the screenshot.

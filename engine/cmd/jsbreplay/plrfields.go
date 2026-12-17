@@ -32,8 +32,6 @@ const (
 // Every column after the long number starts 1 or 2 bytes late.
 var plrWideColumns = []string{"seasonPlayoffHighPTS", "ratingTVR"}
 
-type plrKind = plrlayout.Kind
-
 const (
 	kindInt = plrlayout.KindInt
 	kindStr = plrlayout.KindStr

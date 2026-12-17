@@ -114,7 +114,7 @@ func teamBudgets(frn []byte) ([teamBlocks]int, error) {
 			return budgets, fmt.Errorf("offseason: frn is %d bytes, too short for team %d", len(frn), i+1)
 		}
 		text := strings.TrimSpace(string(frn[at : at+widthBudget]))
-		if text == "" {
+		if text == "" && i*slotsPerBlock >= lastTeamSlot {
 			continue // blocks 29 to 32 hold no team in this league
 		}
 		v, err := strconv.Atoi(text)

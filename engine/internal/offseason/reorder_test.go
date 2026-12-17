@@ -73,7 +73,7 @@ func TestReorderRostersNeedsBudgets(t *testing.T) {
 	if err := reorderRosters(ro, nil, nil); err != nil || !ro.at(2).named() {
 		t.Errorf("err = %v with no .frn, want nil and the player left in slot 2", err)
 	}
-	for name, frn := range map[string][]byte{"short": buildFRN("100")[:5000], "not a number": buildFRN("abc")} {
+	for name, frn := range map[string][]byte{"short": buildFRN("100")[:5000], "not a number": buildFRN("abc"), "blank": buildFRN("    ")} {
 		if err := reorderRosters(ro, frn, nil); err == nil {
 			t.Errorf("%s: want an error", name)
 		}

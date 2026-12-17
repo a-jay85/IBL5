@@ -1,6 +1,6 @@
 ---
 description: The Plan checks job now runs a plan's DB, web, bun, actionlint and container matrix rows, starting MariaDB, the CI web stack, bun and actionlint only when a row in the PR-body block needs them; prefire-verify runs only Mac-only rows.
-last_verified: 2026-11-16
+last_verified: 2026-12-17
 ---
 
 # ADR-0255: Run DB, web, bun and container matrix rows in the Plan checks job
@@ -76,3 +76,9 @@ Review rounds on PR #3989 changed four parts of the Decision above before merge.
 - **P7.** `bin/check-composite-contracts` gained P7. It fails when any `COMPOSE_FILE` value in `plan-checks.yml` is relative. The plan-checks group now has seven invariants, P1-P7.
 - **ci_row_rewrite.** `do_ci` calls `ci_row_rewrite`, not `ci_host_rewrite`, on each row command and mutation check field. It rewrites only the arguments of curl, and of php, bun or bunx as a command word. Other text stays byte-exact, so a grep pattern or an expected URL keeps its host. `ci_host_rewrite` now ends a host at any character that cannot be part of a host name, such as `)`, `?`, `#`, a quote or a space. A host with its own `:port` stays as written.
 - **Remote-host guard.** `row_runs_in_ci` keeps a curl row local when any URL in it names a host other than `localhost`, `127.0.0.1` or a `*.localhost` slug host. A curl call with no `scheme://` URL also stays local, because its host may be remote and `ci_host_rewrite` needs a scheme. Without the guard, CI would fetch production and its result would say nothing about the PR.
+
+## Addendum: jsb-native rows stay local (2026-12-17)
+
+`jsb-native/` is a private repo nested in IBL5 and gitignored here, so the CI checkout never has it. `row_runs_in_ci` used to send a row such as `cd jsb-native/tools/parity_loop && python3 -m unittest ...` to the Plan checks job, which failed with `No such file or directory` (PRs #4803 and #4851, backlog#2453).
+
+`PLAN_ROW_PRIVATE_REPO_RE` in `bin/lib/plan-matrix-rows.sh` now keeps any row that names the `jsb-native` folder on the Mac. `bin/lib/plan-checks-block` also keeps a mutation record local when the file it changes is in that folder, even if its check could run in CI. `bin/lib/prefire-verify` runs these rows and records before a fire, so no check is dropped.

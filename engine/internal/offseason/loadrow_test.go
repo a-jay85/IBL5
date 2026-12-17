@@ -113,6 +113,25 @@ func TestRereadAt607MatchesJSBSave(t *testing.T) {
 	}
 }
 
+// A post-Camp empty slot is long because of a -740 rating at 585. Bytes
+// 544-549 sit ahead of it, so they must not move.
+func TestRereadAt607KeepsBytesAheadOfLateOverflow(t *testing.T) {
+	base := []byte(loadEndSeasonFixtureRoster(t, "pre").at(1444))
+	copy(base[355:358], " 0 ")
+	copy(base[544:556], "071000782000")
+	row := append(append(bytes.Clone(base[:585]), "-740"...), base[588:]...)
+	out, err := rereadAt607(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, off := range []int{544, 546, 548} {
+		got, want := teamRowNumber(t, out, off, widthPair), teamRowNumber(t, base, off, widthPair)
+		if got != want {
+			t.Errorf("column at %d = %d, want %d", off, got, want)
+		}
+	}
+}
+
 func TestParseRosterIndexesLongTeamRow(t *testing.T) {
 	pre := readEndSeasonFixture(t, "pre.plr")
 	ro, err := parseRoster(pre)

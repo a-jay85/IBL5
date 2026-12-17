@@ -14,6 +14,9 @@ const (
 	loadSalaryWidth = widthStat
 )
 
+// offPlayoffHighPTS is the column where a team row holds its 3-digit number.
+const offPlayoffHighPTS = 355
+
 // rereadAt607 ports how the loader FUN_004b04d0 reads a row one byte longer
 // than a record. It reads every number column at its 607-byte offset the way
 // C atoi does, and the save writes each number back right-aligned.
@@ -45,9 +48,24 @@ func rereadAt607(row []byte) (record, error) {
 		}
 	}
 	// JSB saves these six bytes from one byte further on in the row. The
-	// recorded End Season shows it on all 16 rows. The reason is unknown.
-	copy(out[544:550], row[545:551])
+	// recorded End Season shows it on all 16 team rows. Their extra byte comes
+	// from a 3-digit playoff high in a 2-wide column, ahead of these six bytes.
+	// Other long rows, such as the post-Camp slots with a -740 rating at 585,
+	// have these bytes in place already.
+	if isDigits(row[offPlayoffHighPTS : offPlayoffHighPTS+widthPair+1]) {
+		copy(out[544:550], row[545:551])
+	}
 	return out, nil
+}
+
+// isDigits reports whether every byte of b is a digit.
+func isDigits(b []byte) bool {
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // cAtoi parses b the way C atoi does: skip leading blanks, take one optional

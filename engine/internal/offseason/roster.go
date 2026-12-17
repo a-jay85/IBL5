@@ -8,8 +8,17 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/plrlayout"
 )
 
-// Files holds the two save files the offseason steps read and write.
-type Files struct{ PLR, LGE []byte }
+// Files holds the save files the offseason steps use. They read and write PLR and
+// LGE. Camp also reads FRN and RET, and it returns them empty.
+type Files struct {
+	PLR, LGE []byte
+	// FRN holds each team's budget, which the team sort in Camp weighs pay
+	// against. Without it Camp leaves every player in his slot, and the draws
+	// line up with JSB's only when no player would have moved.
+	FRN []byte
+	// RET names the players who retired in End Season. Camp drops them.
+	RET []byte
+}
 
 // UndeterminedDrawsError says JSB's draw count at Site depends on Field, which
 // Files does not hold. A guessed count would shift every later draw.
@@ -40,6 +49,7 @@ const (
 	offPid              = 38
 	offTid              = 44
 	offPeak             = 46
+	offPos              = 50
 	offStatLine         = 52
 	offGroupRatings     = 112
 	offCounter          = 140
@@ -129,10 +139,7 @@ func (rec record) named() bool {
 }
 
 // line is one CRLF-separated piece of the .plr.
-type line struct {
-	data    []byte
-	removed bool
-}
+type line struct{ data []byte }
 
 // roster is a parsed .plr. slot indexes the records by their ordinal, so a
 // slot with no record is nil and still takes its draws.
@@ -225,13 +232,10 @@ func parseRoster(plr []byte) (*roster, error) {
 	return ro, nil
 }
 
-// bytes joins the lines back, leaving out the removed ones.
+// bytes joins the lines back.
 func (ro *roster) bytes() []byte {
 	out := make([][]byte, 0, len(ro.lines))
 	for _, l := range ro.lines {
-		if l.removed {
-			continue
-		}
 		out = append(out, l.data)
 	}
 	return bytes.Join(out, []byte("\r\n"))

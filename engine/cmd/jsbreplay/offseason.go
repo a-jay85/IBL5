@@ -1,7 +1,8 @@
 // Offseason replay: the adapter between jsbreplay and internal/offseason.
 //
 // Facts about that package this file relies on:
-//   - offseason.Files holds two byte fields, PLR and LGE.
+//   - offseason.Files holds four byte fields. PLR and LGE are read and written.
+//     FRN and RET are optional inputs of Camp.
 //   - offseason.EndSeason is func(Files, *rng.RNG) (Files, error).
 //   - offseason.Camp is func(Files, *rng.RNG) (Files, error).
 //   - The draw source is *rng.RNG.
@@ -13,9 +14,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -147,6 +150,14 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 	if err != nil {
 		return err
 	}
+	preFRN, err := readSaveFile(dir, "IBL5.frn")
+	if err != nil {
+		return err
+	}
+	preRET, err := readSaveFile(dir, "IBL5.ret")
+	if err != nil {
+		return err
+	}
 	postPLR, err := os.ReadFile(filepath.Join(dir, "post", "IBL5.plr"))
 	if err != nil {
 		return err
@@ -170,7 +181,7 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return err
 	}
 
-	res, err := runPhase(fn, offseason.Files{PLR: prePLR, LGE: preLGE}, values)
+	res, err := runPhase(fn, offseason.Files{PLR: prePLR, LGE: preLGE, FRN: preFRN, RET: preRET}, values)
 	if err != nil {
 		return fmt.Errorf("replay %s: %w", phase, err)
 	}
@@ -204,6 +215,19 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return err
 	}
 	return json.NewEncoder(stdout).Encode(rep)
+}
+
+// readSaveFile reads an optional file of a phase dir. The recorder puts only the
+// .plr and .lge in pre/, so it looks in save/ too, the copy taken after the
+// phase. Neither phase changes these files. It returns nil when both lack it.
+func readSaveFile(dir, name string) ([]byte, error) {
+	for _, sub := range []string{"pre", "save"} {
+		data, err := os.ReadFile(filepath.Join(dir, sub, name))
+		if !errors.Is(err, fs.ErrNotExist) {
+			return data, err
+		}
+	}
+	return nil, nil
 }
 
 func readPhaseFile(path string) (phaseFile, error) {

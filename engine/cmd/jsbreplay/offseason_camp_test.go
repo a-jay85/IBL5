@@ -1,14 +1,21 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/a-jay85/IBL5/engine/internal/offseason"
 )
 
 // campFixture maps each file of a recorded phase folder to its committed copy.
-// The bytes come from the JSB recording off-20261217-1826-camp.
+// The bytes come from the JSB recording off-20261217-1826-camp. That recording
+// kept only the .plr and .lge from before the phase. The .frn comes from the save
+// the recording started from, and the .ret from the JSB folder it ran in.
 var campFixture = map[string]string{
 	"phase.json":                      "offseason-camp.phase.json",
 	"replay.json":                     "offseason-camp-replay.json.gz",
@@ -16,6 +23,8 @@ var campFixture = map[string]string{
 	jsbCallersName:                    "offseason-camp.jsb_callers.json.gz",
 	filepath.Join("pre", "IBL5.plr"):  "offseason-camp.pre.plr.gz",
 	filepath.Join("pre", "IBL5.lge"):  "offseason-camp.pre.lge.gz",
+	filepath.Join("pre", "IBL5.frn"):  "offseason-camp.pre.frn.gz",
+	filepath.Join("pre", "IBL5.ret"):  "offseason-camp.pre.ret.gz",
 	filepath.Join("post", "IBL5.plr"): "offseason-camp.post.plr.gz",
 	filepath.Join("post", "IBL5.lge"): "offseason-camp.post.lge.gz",
 }
@@ -41,51 +50,21 @@ func campDiffGroup(d plrDiffEntry) string {
 
 // wantCampDiffGroups pins how many .plr fields still differ from JSB in each
 // group. A group with no differences is left out. Lower a pin when a port closes
-// differences; never raise one.
+// differences; never raise one. The 120 blank slots are 841 to 960, the blocks no
+// team owns. JSB writes -1270 or -740 as their turnover rating, which does not fit
+// the 3-byte field.
 var wantCampDiffGroups = map[string]int{
-	"blank-slot":  6434,
-	"ordinal":     604,
-	"player":      19,
-	"rating2GA":   77,
-	"rating2GP":   205,
-	"rating3GA":   67,
-	"rating3GP":   269,
-	"ratingAST":   97,
-	"ratingBLK":   97,
-	"ratingDRB":   129,
-	"ratingFTA":   76,
-	"ratingFTP":   319,
-	"ratingORB":   96,
-	"ratingSTL":   182,
-	"ratingTVR":   118,
-	"realLife3GA": 289,
-	"realLife3GM": 241,
-	"realLifeAST": 306,
-	"realLifeBLK": 316,
-	"realLifeDRB": 305,
-	"realLifeFGA": 318,
-	"realLifeFGM": 335,
-	"realLifeFTA": 288,
-	"realLifeFTM": 371,
-	"realLifeGP":  301,
-	"realLifeMIN": 294,
-	"realLifeORB": 292,
-	"realLifePF":  315,
-	"realLifeSTL": 278,
-	"realLifeTVR": 317,
-	"team-row":    219,
-	"teamid":      164,
-	"unk_331":     164,
-	"unk_544":     209,
+	"blank-slot": 120,
 }
 
 // TestOffseasonCampFixtureReplay replays the recorded Training Camp and compares
-// the engine's draws with JSB's.
+// the engine's draws with JSB's. The pin was match:false matched_draws:11268
+// before loop B read JSB's roster order and the port made the new prospects.
 func TestOffseasonCampFixtureReplay(t *testing.T) {
 	res := runOffseasonPhase(t, "camp", materializeCampPhase(t))
 	got := fmt.Sprintf("match:%t draws_match:%t matched_draws:%d total_draws:%d",
 		res.report.Match, res.diff.DrawsMatch, res.report.MatchedDraws, res.report.TotalDraws)
-	if want := "match:false draws_match:false matched_draws:11268 total_draws:26629"; got != want {
+	if want := "match:true draws_match:true matched_draws:26629 total_draws:26629"; got != want {
 		t.Errorf("report = %s, want %s: %+v", got, want, res.report)
 	}
 }
@@ -114,5 +93,132 @@ func TestOffseasonCampDiffRatchet(t *testing.T) {
 		for _, d := range list[:min(5, len(list))] {
 			t.Logf("%s: %+v", group, d)
 		}
+	}
+}
+
+// Addresses in JSB's loop B, from the recorded caller log. Loop B makes one slot
+// roll for each of the 1440 player slots, then 14 stat rolls when it holds one.
+const (
+	campLoopBDraws  = 11268
+	campSlotRollPC  = 0x463797
+	campFirstStatPC = 0x4637d4
+	campLastStatPC  = 0x4639ba
+)
+
+// rawCallers reads the recorded return addresses, one per draw.
+func rawCallers(t *testing.T, dir string) []*int64 {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, jsbCallersName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var log struct {
+		Games [][]*int64 `json:"games"`
+	}
+	if err := json.Unmarshal(data, &log); err != nil {
+		t.Fatal(err)
+	}
+	if len(log.Games) != 1 {
+		t.Fatalf("caller log has %d lists, want 1", len(log.Games))
+	}
+	return log.Games[0]
+}
+
+// campDraws reads the draw log the replay wrote, one line per draw.
+func campDraws(t *testing.T, res offseasonResult) []drawLine {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(res.out, "engine_draws.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []drawLine
+	for _, l := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var d drawLine
+		if err := json.Unmarshal(l, &d); err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, d)
+	}
+	return lines
+}
+
+// TestOffseasonCampLoopBSiteOrder compares loop B draw by draw on the call site,
+// so it fails when JSB and the engine disagree on which slots hold a player. The
+// fixture replay sees one JSB routine for the whole loop and cannot tell.
+func TestOffseasonCampLoopBSiteOrder(t *testing.T) {
+	dir := materializeCampPhase(t)
+	callers := rawCallers(t, dir)
+	draws := campDraws(t, runOffseasonPhase(t, "camp", dir))
+	if len(callers) < campLoopBDraws || len(draws) < campLoopBDraws {
+		t.Fatalf("%d recorded and %d engine draws, want %d", len(callers), len(draws), campLoopBDraws)
+	}
+	const slotSite, statSite = "offseason.slotRoll", "offseason.statRoll"
+	counts := map[string]int{}
+	slot, misses := 0, 0
+	for i, pc := range callers[:campLoopBDraws] {
+		var want string
+		switch {
+		case pc == nil:
+			t.Fatalf("draw %d has no recorded call site", i)
+		case *pc == campSlotRollPC:
+			want = slotSite
+			slot++
+		case *pc >= campFirstStatPC && *pc <= campLastStatPC:
+			want = statSite
+		default:
+			t.Fatalf("draw %d comes from %#x, which is not in loop B", i, *pc)
+		}
+		counts[want]++
+		if got := draws[i].Caller; got != want {
+			t.Errorf("draw %d, slot %d: engine %s, JSB %s", i, slot, got, want)
+			if misses++; misses == 5 {
+				t.FailNow()
+			}
+		}
+	}
+	if counts[slotSite] != 1440 || counts[statSite] != 9828 {
+		t.Errorf("loop B draws = %v, want 1440 slot rolls and 9828 stat rolls", counts)
+	}
+}
+
+// campConfidenceStart is the first draw of the confidence rolls, right after the
+// last draw for the new prospects.
+const campConfidenceStart = 25029
+
+// wantCampProspectDraws counts the draws JSB takes in each routine while it makes
+// the 96 prospects of the next draft.
+var wantCampProspectDraws = map[string]int{
+	"FUN_00496e60": 2361, // names, ages, traits and potential
+	"FUN_0049ce40": 9655, // the players their stats come from
+	"FUN_0044e640": 1031, // group ratings and the rolls for the peak age
+	"FUN_0057ce80": 714,  // height and weight
+}
+
+// TestOffseasonCampProspectDraws checks that the prospects are made between loop B
+// and the confidence rolls, with JSB's count of draws in each routine.
+func TestOffseasonCampProspectDraws(t *testing.T) {
+	draws := campDraws(t, runOffseasonPhase(t, "camp", materializeCampPhase(t)))
+	if len(draws) < campConfidenceStart {
+		t.Fatalf("%d engine draws, want more than %d", len(draws), campConfidenceStart)
+	}
+	got := map[string]int{}
+	for i, d := range draws {
+		fn := offseason.DrawSites[d.Caller]
+		switch {
+		case i < campLoopBDraws:
+			if fn != "FUN_00461b30" {
+				t.Fatalf("draw %d is %s in %s, want loop B", i, d.Caller, fn)
+			}
+		case i < campConfidenceStart:
+			if wantCampProspectDraws[fn] == 0 {
+				t.Fatalf("draw %d is %s in %s, want a prospect routine", i, d.Caller, fn)
+			}
+			got[fn]++
+		case fn != "FUN_00414b10":
+			t.Fatalf("draw %d is %s in %s, want a confidence roll", i, d.Caller, fn)
+		}
+	}
+	if !maps.Equal(got, wantCampProspectDraws) {
+		t.Errorf("prospect draws = %v, want %v", got, wantCampProspectDraws)
 	}
 }

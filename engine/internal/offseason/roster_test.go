@@ -19,6 +19,7 @@ type player struct {
 	cy, total                  int
 	salary                     [6]int
 	confidence                 int
+	pos                        string // blank means PG
 }
 
 func put(t *testing.T, rec record, off, width, v int) {
@@ -65,7 +66,11 @@ func buildRecord(t *testing.T, p player) record {
 		put(t, rec, offSalary+i*widthStat, widthStat, v)
 	}
 	put(t, rec, offConfidence, widthConfidence, p.confidence)
-	copy(rec[50:52], "PG")
+	pos := p.pos
+	if pos == "" {
+		pos = "PG"
+	}
+	copy(rec[offPos:], fmt.Sprintf("%2s", pos))
 	return rec
 }
 

@@ -11,8 +11,8 @@ import (
 // already run on. It makes every draw JSB makes, in order. A draw source that
 // runs out panics with *rng.ExhaustedError.
 //
-// TODO(gap camp-removal): JSB also drops some players from the file here. No
-// rule for who goes is known, so Camp keeps every line.
+// Finalize Team Rosters empties the slot of a player who retired or whose stat
+// line is too thin to rate. The line stays in the file without a name.
 func Camp(in Files, r *rng.RNG) (Files, error) {
 	ro, err := parseRoster(in.PLR)
 	if err != nil {
@@ -22,11 +22,12 @@ func Camp(in Files, r *rng.RNG) (Files, error) {
 	if err := dropUnsigned(ro); err != nil {
 		return Files{}, err
 	}
-	// JSB works out each player's value when it loads the file, so the
-	// confidence pass judges the stat line from before loop B.
-	values := perGameValues(ro)
-	if err := campLoopB(ro, r); err != nil {
-		return Files{}, fmt.Errorf("offseason: finalize rosters: %w", err)
+	values, err := finalizeRosters(ro, in, r)
+	if err != nil {
+		return Files{}, err
+	}
+	if err := campProspects(ro, r); err != nil {
+		return Files{}, fmt.Errorf("offseason: camp prospects: %w", err)
 	}
 	if err := confidencePass(ro, values, r); err != nil {
 		return Files{}, err
@@ -34,7 +35,9 @@ func Camp(in Files, r *rng.RNG) (Files, error) {
 	if err := errors.Join(yearsPass(ro), zeroSeasonStats(ro), refreshSavedGroups(ro), expireContracts(ro)); err != nil {
 		return Files{}, err
 	}
-	removeByPID(ro, nil)
+	if err := rateTeamRows(ro); err != nil {
+		return Files{}, err
+	}
 	if err := setLgePhase(lge, '0'); err != nil {
 		return Files{}, err
 	}
@@ -52,7 +55,7 @@ func perGameValues(ro *roster) [maxSlot + 1]float64 {
 	var values [maxSlot + 1]float64
 	for slot := range values {
 		rec := ro.at(slot)
-		if !rec.named() {
+		if rec == nil {
 			continue
 		}
 		s := rec.stats()
@@ -72,7 +75,8 @@ func perGameValues(ro *roster) [maxSlot + 1]float64 {
 
 // confidencePass ports the confidence part of FUN_00414b10. A player paid more
 // than his play is worth tends to gain confidence, and one paid less tends to
-// lose it. The same loop takes 95 to 115 days off an injury, more for a low
+// lose it. An empty slot has no pay and no value, which gains confidence too. The
+// same loop takes 95 to 115 days off an injury, more for a low
 // intangibles rating. JSB rolls for all 1600 slots, empty ones too.
 func confidencePass(ro *roster, values [maxSlot + 1]float64, r *rng.RNG) error {
 	for slot := 1; slot <= 1600; slot++ {
@@ -82,7 +86,7 @@ func confidencePass(ro *roster, values [maxSlot + 1]float64, r *rng.RNG) error {
 			loyalty = rec.num(offLoyalty, widthPair)
 		}
 		roll := confidenceRoll(r, loyalty)
-		if !rec.named() {
+		if !savedByCamp(slot, rec) {
 			continue
 		}
 		pay := float64(currentSalary(rec)) / (values[slot] * 100)
@@ -110,13 +114,11 @@ func confidencePass(ro *roster, values [maxSlot + 1]float64, r *rng.RNG) error {
 }
 
 // yearsPass adds a bird year for slots 1 to 960 and a year of experience for
-// slots 1 to 1440, as FUN_00414b10 does. It goes by slot alone.
-//
-// TODO(gap camp-fa-slots): JSB moves a dropped player to a free agent slot
-// above 960 first, so he gains no bird year. This port leaves him where he is.
+// slots 1 to 1440, as FUN_00414b10 does. It goes by slot alone, so empty slots
+// gain the years too.
 func yearsPass(ro *roster) error {
 	for slot := 1; slot <= 960; slot++ {
-		if err := addYear(ro.at(slot), offBird); err != nil {
+		if err := addYear(slot, ro.at(slot), offBird); err != nil {
 			return err
 		}
 	}
@@ -124,15 +126,15 @@ func yearsPass(ro *roster) error {
 		if slot == 0 {
 			continue
 		}
-		if err := addYear(ro.at(slot), offExp); err != nil {
+		if err := addYear(slot, ro.at(slot), offExp); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func addYear(rec record, off int) error {
-	if !rec.named() {
+func addYear(slot int, rec record, off int) error {
+	if !savedByCamp(slot, rec) {
 		return nil
 	}
 	return rec.set(off, widthPair, rec.num(off, widthPair)+1)
@@ -199,21 +201,15 @@ func expireContracts(ro *roster) error {
 	return nil
 }
 
-// dropUnsigned moves players without a contract to team 0. The rules are
-// empirical: they come from comparing a save before and after a real Training
-// Camp (2026-12-09-jsb-training-camp-test.md), and no JSB address is known for
-// them. They read the contract as Camp finds it.
+// dropUnsigned sets the team of every record above the last team's slots to 0.
+// JSB goes by slot alone. Two real Training Camps agree: a player below the line
+// keeps his team when his contract is over, and one above it loses his team. The
+// first is the 2026-12-09 camp test, where all the dropped players sat above slot
+// 960. The second is the recorded phase in cmd/jsbreplay/testdata.
 func dropUnsigned(ro *roster) error {
-	for slot := range ro.slot {
+	for slot := lastTeamSlot + 1; slot <= lastPlayerSlot; slot++ {
 		rec := ro.at(slot)
-		if !rec.named() {
-			continue
-		}
-		cy, total := rec.num(offContractYear, widthPair), rec.num(offTotalYears, widthPair)
-		switch {
-		case cy == total: // the last year is over, or there never was one (0 and 0)
-		case cy == 1 && total == 0:
-		default:
+		if !savedByCamp(slot, rec) {
 			continue
 		}
 		if err := errors.Join(rec.set(offTid, widthPair, 0), rec.set(offTeam, widthPair, 0)); err != nil {
@@ -223,13 +219,23 @@ func dropUnsigned(ro *roster) error {
 	return nil
 }
 
-// removeByPID marks the records of the given players as gone, so bytes leaves
-// out their lines.
-func removeByPID(ro *roster, pids map[int]bool) {
-	for slot := range ro.slot {
+// savedByCamp reports whether a change to this slot reaches the file. An empty
+// slot from 1321 to 1440 keeps its old bytes, as it does in End Season.
+func savedByCamp(slot int, rec record) bool {
+	return savedByEndSeason(slot, rec) || (rec != nil && slot > lastPlayerSlot)
+}
+
+// rateTeamRows writes the team rows' ratings again after the season is cleared.
+// They have no stat line, so each row gets the ratings of a line of zeros.
+func rateTeamRows(ro *roster) error {
+	for slot := firstTeamRowSlot; slot <= lastTeamRowSlot; slot++ {
 		rec := ro.at(slot)
-		if rec.named() && pids[rec.num(offPid, widthPid)] {
-			ro.lines[ro.lineOf[slot]].removed = true
+		if !rec.named() {
+			continue
+		}
+		if err := rateEmptyRecord(rec); err != nil {
+			return err
 		}
 	}
+	return nil
 }

@@ -6,6 +6,7 @@ package offseason
 // the key set against the code and TestDrawSitesAddressesMatchDocComments
 // checks each value against the doc comment.
 var DrawSites = map[string]string{
+	"offseason.bodyRoll":          "FUN_0057ce80",
 	"offseason.confidenceRoll":    "FUN_00414b10",
 	"offseason.devChangeRoll":     "FUN_00469f90",
 	"offseason.devDirectionRoll":  "FUN_00469f90",
@@ -30,6 +31,10 @@ var DrawSites = map[string]string{
 	"offseason.minutesRoll":       "FUN_00467260",
 	"offseason.missedThreesRoll":  "FUN_00467260",
 	"offseason.peakRoll":          "FUN_00467260",
+	"offseason.prospectRatings":   "FUN_0049ce40",
+	"offseason.prospectRoll":      "FUN_00496e60",
+	"offseason.prospectUniform":   "FUN_00496e60",
+	"offseason.ratingRoll":        "FUN_0044e640",
 	"offseason.retireRoll":        "FUN_0059fea0",
 	"offseason.seasonEndRolls":    "FUN_0044e640",
 	"offseason.slotGapRoll":       "FUN_00467260",

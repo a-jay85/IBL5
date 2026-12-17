@@ -21,7 +21,7 @@ jobs:
     # Reusable workflows receive NO secrets by default; the rehearsal needs
     # HOST/PORT/USERNAME and REHEARSAL_SSH_KEY to clone prod over SSH. inherit passes
     # repo secrets only: this calling job has no environment, so the production-deploy
-    # PRIVATE_KEY never reaches the rehearsal (ADR-NNNN).
+    # PRIVATE_KEY never reaches the rehearsal (ADR-0359).
     secrets: inherit
 
   build-and-deploy:

@@ -3,7 +3,7 @@
 #        bin/rehearsal-ssh-gate --print-key-line <pubkey-file>
 #
 # Forced command for the dedicated deploy-rehearsal key on the prod box
-# (ADR-NNNN). Admits only the one command deploy-rehearsal.yml sends, then runs
+# (ADR-0359). Admits only the one command deploy-rehearsal.yml sends, then runs
 # prod's own checked-out bin/rehearsal-prod-dump with REMOTE_DATABASE fixed.
 # The client's stdin script is never read and never run.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }

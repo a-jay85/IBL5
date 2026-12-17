@@ -136,7 +136,7 @@ jobs:
       # deploy that surfaces content-dependent failures (FK/UNIQUE/NOT-NULL) on the PR.
       # See ADR-0059. Prod MySQL is not reachable from the runner, so we dump
       # server-side over SSH (the db-backup.yml pattern) with REHEARSAL_SSH_KEY. Prod's
-      # authorized_keys ties that key to bin/rehearsal-ssh-gate (ADR-NNNN), which runs
+      # authorized_keys ties that key to bin/rehearsal-ssh-gate (ADR-0359), which runs
       # prod's own bin/rehearsal-prod-dump. Until OPERATIONS_RUNBOOK deploy-key step 11
       # removes it, an unset REHEARSAL_SSH_KEY falls back to the repo-wide PRIVATE_KEY.
       # Connection-class clone failures (MySQL or ssh connect) fall back to the encrypted cached dump

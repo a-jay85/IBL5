@@ -41,7 +41,7 @@
 #                   toJSON(secrets), or passes secrets: inherit to a reusable
 #                   workflow that reads it, declares environment: production-deploy
 #                   and never sets deployment: false. Two allowlisted lines in
-#                   deploy-rehearsal.yml (ADR-NNNN): the REHEARSAL_SSH_KEY ||
+#                   deploy-rehearsal.yml (ADR-0359): the REHEARSAL_SSH_KEY ||
 #                   PRIVATE_KEY fallback prints WARN until its removal step, and
 #                   the boolean visibility probe passes silently.
 #   mutation-pr:    five invariants (M1-M5) that keep the required check
@@ -157,7 +157,7 @@ PLAN_CONTEXT='Plan checks'
 # tools/postplan-harness/harness/armable.py (AGGREGATOR_CONTEXT); A2 pins all three.
 AGG_CONTEXT='All checks settled'
 
-# The GitHub environment that holds the full deploy key (ADR-NNNN). K1 and
+# The GitHub environment that holds the full deploy key (ADR-0359). K1 and
 # --environment-readback compare against this one literal.
 DEPLOY_ENV='production-deploy'
 

@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -80,13 +83,36 @@ var wantEndSeasonDiffGroups = map[string]int{
 // the engine's draws with JSB's.
 func TestOffseasonEndSeasonFixtureReplay(t *testing.T) {
 	res := runOffseasonDir(t, materializeEndSeasonPhase(t))
-	got := res.report
-	if !got.Match || got.MatchedDraws != 64365 || got.TotalDraws != 64365 {
-		t.Errorf("draws = match %t, %d of %d matched, want match true, 64365 of 64365: %+v",
-			got.Match, got.MatchedDraws, got.TotalDraws, got)
+	got := fmt.Sprintf("match:%t draws_match:%t matched_draws:%d total_draws:%d",
+		res.report.Match, res.diff.DrawsMatch, res.report.MatchedDraws, res.report.TotalDraws)
+	if want := "match:true draws_match:true matched_draws:64365 total_draws:64365"; got != want {
+		t.Errorf("report = %s, want %s: %+v", got, want, res.report)
 	}
-	if res.diff.DrawsMatch != got.Match {
-		t.Errorf("plr_diff.json draws_match = %t, want %t", res.diff.DrawsMatch, got.Match)
+
+	// Before seasonEndRolls was ported the report was match:false with
+	// matched_draws:64115. Every draw from there on is one of its rolls.
+	const firstSeasonEndRoll = 64115
+	data, err := os.ReadFile(filepath.Join(res.out, "engine_draws.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolls := 0
+	for i, text := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var line drawLine
+		if err := json.Unmarshal([]byte(text), &line); err != nil {
+			t.Fatalf("draw %d: %v", i, err)
+		}
+		isRoll := line.Caller == "offseason.seasonEndRolls"
+		if isRoll != (i >= firstSeasonEndRoll) {
+			t.Fatalf("draw %d is made by %s; seasonEndRolls must make draw %d and every later one, and none before",
+				i, line.Caller, firstSeasonEndRoll)
+		}
+		if isRoll {
+			rolls++
+		}
+	}
+	if rolls != 250 {
+		t.Errorf("seasonEndRolls made %d draws, want 250", rolls)
 	}
 }
 

@@ -1,6 +1,6 @@
 ---
-description: Automouse autonomous workflow (formerly "nightly") — launchd fires claude -p on a recurring schedule, running two context-isolated agents per plan (implementation + post-plan) with time guards and incremental checkpoints.
-last_verified: 2026-12-16
+description: Automouse autonomous workflow (formerly "nightly") — launchd fires claude -p on a recurring schedule, running an implementation agent and then the compiled post-plan harness for each plan, with time guards and incremental checkpoints.
+last_verified: 2026-12-17
 paths: "bin/automouse/**"
 ---
 
@@ -8,7 +8,7 @@ paths: "bin/automouse/**"
 
 > **"Automouse" (formerly "nightly") is the autonomous plan-execution machinery (`bin/automouse/*`, this rule).** Either term means **`bin/automouse/run` fired by launchd**, draining the queue built by `bin/automouse/queue`. It is not a generic scheduler, so do not hunt through `cron`, `/schedule`, or `CronCreate`.
 
-A headless `claude -p` process runs on a recurring schedule via macOS `launchd`. It loops through queued plans, two `claude -p` invocations per plan (implementation, then post-plan), until the queue is empty or the time guard is exceeded. `bin/automouse/run plan <slug>` runs one named plan with the same guards, then stops.
+A headless `claude -p` process runs on a recurring schedule via macOS `launchd`. It loops through queued plans, with one `claude -p` implementation run per plan and then the compiled post-plan harness, until the queue is empty or the time guard is exceeded. `bin/automouse/run plan <slug>` runs one named plan with the same guards, then stops.
 
 ## Quick Reference
 
@@ -106,17 +106,17 @@ scans `skipped/`:
 
 1. **Daytime:** Work with Claude in plan mode. After approval, queue the plan: `bin/automouse/queue <slug>`. It refuses a plan failing `bin/check-plan`; `--force` skips it (`<plan>.md.force-override`, logged). `impl_model` gates still apply.
 2. **On schedule:** `launchd` fires `bin/automouse/run`
-3. **Loop:** For each queued plan (oldest first), `bin/automouse/run` fires two `claude -p` invocations sequentially:
+3. **Loop:** For each queued plan (oldest first), `bin/automouse/run` runs these steps in order:
    - **Implementation agent** (`bin/automouse/prompt-impl`): creates worktree, implements the plan, makes checkpoint commits, runs a pre-handoff conformance check (Step 6.6), a rubric self-review plus deleted-guard check (Step 6.8), writes a handoff file. Model per-plan via `impl_model:` (six values: `sonnet`/`claude-sonnet-5-5` → Sonnet (legacy: `claude-sonnet-4-6`), `haiku`/`claude-haiku-5-5` (legacy `claude-haiku-4-5`) → Haiku, `opus`/`claude-opus-5-5` or absent → Opus; validated by `bin/lib/plan-impl-model`; other values rejected before the counter). Declare `sonnet` when the design is resolved and every behavior-changing step has a machine-checkable row. A plan whose only Opus reason is Truly-manual rows may also run on `sonnet` when it declares `manual_judge: opus`. Post-plan runs `bin/post-plan-now` (the compiled harness only; ADR-0284).
    - **Opus judge** (`bin/automouse/prompt-judge`; runs for a plan declaring `manual_judge: opus`, and for a non-Opus plan carrying a Truly-manual row): the runner spawns a read-only `claude -p --model claude-opus-5-5` in the worktree. It rules on rows tagged `opus-judge:` and reviews the final diff. A pass lets post-plan fire. Any other outcome, including a crash or a missing marker, moves the plan to `skipped/` with a `skipped-<slug>` report. The judge never ticks a row and never releases a merge hold. Decision: ADR 0221.
-   - **Post-plan** (`bin/post-plan-now --foreground`, run in the handoff's worktree): runs `/post-plan` (code review, security audit, PR, CI monitoring, auto-merge), writes the completion report.
+   - **Post-plan** (`bin/post-plan-now --foreground`, run in the handoff's worktree): runs the compiled harness (review seat, PR, CI watch, auto-merge arming), then writes the completion report.
 4. **Guards:** The loop stops when the queue is empty or ~4h45m have elapsed. Plans that fail 3 times (after genuine, full-length attempts) are moved to `skipped/` as poison pills. Post-plan starts only when at least 40 minutes (`MIN_PP_SECS`) of that budget remain; otherwise the run defers it to the next run with the handoff kept, and the deferral does not count as a failed attempt.
    - Environmental failures stop the run cleanly. A usage/rate limit, auth error, or any transient that kills an agent refunds the attempt and breaks the loop, leaving the **entire queue intact** to resume next run. Watchdog, refund, plan-defect and retry rules: `automouse-workflow-detail.md` § Environmental stops and attempt refunds; the post-plan cap-kill hold: same file § Post-plan cap-kill hold.
 5. **After a run:** Check `gh pr list` for new PRs, read reports for details
 
 ## Headless Mode
 
-`bin/automouse/run` sets `CLAUDE_HEADLESS=1`. It makes `/post-plan` skip Phase 10 (Preview Environment), since no human is there to look. All other phases run normally.
+`bin/automouse/run` sets `CLAUDE_HEADLESS=1`. Inside the run, `bin/post-plan-now --auto` then skips its fire, because the runner ships the plan itself. The harness never starts a preview environment.
 
 ## Long impl phases: `impl_minutes:` and `bin/long-job`
 

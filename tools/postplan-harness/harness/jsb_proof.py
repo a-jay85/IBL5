@@ -301,10 +301,10 @@ def _check_proof_test(jsb_root, sha: str, file: str, name: str) -> None:
         raise _Hold("pre-gate", "this commit predates the skip gate")
     if _may_skip(allow.stdout, file, name):
         raise _Hold("skipped", f"{name} is on the skip allowlist")
-    changed = _git(jsb_root, "diff", "--name-only", f"{sha}^1", sha)
+    changed = _git(jsb_root, "diff", "--name-only", "-z", f"{sha}^1", sha)
     if changed.returncode != 0:
         raise _Hold("could-not-run", "could not read what this commit changed")
-    if file not in changed.stdout.splitlines():
+    if file not in changed.stdout.split("\0"):
         raise _Hold("stale", f"this commit did not change the file that holds {name}")
 
 

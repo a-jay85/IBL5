@@ -38,7 +38,7 @@
 
 ## Manual Testing
 
-No manual testing needed — all changes are covered by automated tests.
+No manual testing needed — all changes are covered by automated tests. <!-- slop-ok -->
 
 <!-- plan-checks:begin -->
 <details><summary>Plan checks for CI (read by the Plan checks job)</summary>

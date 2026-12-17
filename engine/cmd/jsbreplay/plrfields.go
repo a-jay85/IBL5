@@ -233,7 +233,10 @@ func plrCompared() []plrField {
 }
 
 type plrDiffEntry struct {
-	PID    int    `json:"pid"`
+	PID int `json:"pid"`
+	// Slot is the row's ordinal. It is set, with PID 0, on a row that holds no
+	// player.
+	Slot   int    `json:"slot,omitempty"`
 	Field  string `json:"field"`
 	JSB    string `json:"jsb"`
 	Engine string `json:"engine"`
@@ -261,9 +264,11 @@ func fieldValue(rec []byte, f plrField) string {
 	return s
 }
 
-// parsePLR maps pid to record for every player row in a .plr file.
-func parsePLR(data []byte) (map[int][]byte, error) {
-	players := make(map[int][]byte)
+// parsePLR splits the rows of a .plr file into player rows, keyed by pid, and
+// all other rows, keyed by slot ordinal. End Season writes some of the latter.
+func parsePLR(data []byte) (players, slots map[int][]byte, err error) {
+	players = make(map[int][]byte)
+	slots = make(map[int][]byte)
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		line = bytes.TrimSuffix(line, []byte("\r"))
 		if len(line) < plrMinLineLen {
@@ -279,42 +284,61 @@ func parsePLR(data []byte) (map[int][]byte, error) {
 			pid = 0
 		}
 		if pid == 0 || ordinal > plrMaxOrdinal {
+			if _, dup := slots[ordinal]; dup {
+				return nil, nil, fmt.Errorf("plr: duplicate slot %d", ordinal)
+			}
+			slots[ordinal] = line
 			continue
 		}
 		if _, dup := players[pid]; dup {
-			return nil, fmt.Errorf("plr: duplicate pid %d", pid)
+			return nil, nil, fmt.Errorf("plr: duplicate pid %d", pid)
 		}
 		players[pid] = line
 	}
-	return players, nil
+	return players, slots, nil
+}
+
+// unionKeys returns the keys of a and b, sorted, without repeats.
+func unionKeys(a, b map[int][]byte) []int {
+	keys := make([]int, 0, len(a)+len(b))
+	for k := range a {
+		keys = append(keys, k)
+	}
+	for k := range b {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return slices.Compact(keys)
+}
+
+// diffRecord appends an entry for every field that differs between two rows.
+// id supplies the PID and Slot of each entry.
+func diffRecord(entries []plrDiffEntry, id plrDiffEntry, jr, er []byte) []plrDiffEntry {
+	for _, f := range plrCompared() {
+		jv, ev := fieldValue(jr, f), fieldValue(er, f)
+		if jv != ev {
+			id.Field, id.JSB, id.Engine = f.Name, jv, ev
+			entries = append(entries, id)
+		}
+	}
+	return entries
 }
 
 // diffPLR reports every field that differs between the JSB and engine .plr
-// files, ordered by pid and then offset.
+// files. Player rows come first, ordered by pid and then offset. The other rows
+// follow, ordered by slot and then offset.
 func diffPLR(jsb, eng []byte) ([]plrDiffEntry, error) {
-	jsbPlayers, err := parsePLR(jsb)
+	jsbPlayers, jsbSlots, err := parsePLR(jsb)
 	if err != nil {
 		return nil, fmt.Errorf("jsb: %w", err)
 	}
-	engPlayers, err := parsePLR(eng)
+	engPlayers, engSlots, err := parsePLR(eng)
 	if err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 
-	pids := make([]int, 0, len(jsbPlayers))
-	for pid := range jsbPlayers {
-		pids = append(pids, pid)
-	}
-	for pid := range engPlayers {
-		if _, ok := jsbPlayers[pid]; !ok {
-			pids = append(pids, pid)
-		}
-	}
-	slices.Sort(pids)
-
-	fields := plrCompared()
 	entries := make([]plrDiffEntry, 0)
-	for _, pid := range pids {
+	for _, pid := range unionKeys(jsbPlayers, engPlayers) {
 		jr, inJSB := jsbPlayers[pid]
 		er, inEng := engPlayers[pid]
 		switch {
@@ -323,12 +347,19 @@ func diffPLR(jsb, eng []byte) ([]plrDiffEntry, error) {
 		case !inJSB:
 			entries = append(entries, plrDiffEntry{PID: pid, Field: "player", JSB: "absent", Engine: "present"})
 		default:
-			for _, f := range fields {
-				jv, ev := fieldValue(jr, f), fieldValue(er, f)
-				if jv != ev {
-					entries = append(entries, plrDiffEntry{PID: pid, Field: f.Name, JSB: jv, Engine: ev})
-				}
-			}
+			entries = diffRecord(entries, plrDiffEntry{PID: pid}, jr, er)
+		}
+	}
+	for _, slot := range unionKeys(jsbSlots, engSlots) {
+		jr, inJSB := jsbSlots[slot]
+		er, inEng := engSlots[slot]
+		switch {
+		case !inEng:
+			entries = append(entries, plrDiffEntry{Slot: slot, Field: "row", JSB: "present", Engine: "absent"})
+		case !inJSB:
+			entries = append(entries, plrDiffEntry{Slot: slot, Field: "row", JSB: "absent", Engine: "present"})
+		default:
+			entries = diffRecord(entries, plrDiffEntry{Slot: slot}, jr, er)
 		}
 	}
 	return entries, nil

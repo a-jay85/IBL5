@@ -98,3 +98,10 @@ func TestDiffPLRMissingAndAddedPlayers(t *testing.T) {
 		{PID: 3, Field: "player", JSB: "absent", Engine: "present"},
 	})
 }
+
+func TestDiffPLRComparesBlankSlots(t *testing.T) {
+	rec := func(age string) []byte {
+		return plrFile(plrRecord(t, map[string]string{"ordinal": "1320", "pid": "0", "age": age}))
+	}
+	checkPlrDiff(t, rec("30"), rec("31"), []plrDiffEntry{{Slot: 1320, Field: "age", JSB: "30", Engine: "31"}})
+}

@@ -95,6 +95,9 @@ type plrDiff struct {
 	Format     string         `json:"format"`
 	DrawsMatch bool           `json:"draws_match"`
 	Players    []plrDiffEntry `json:"players"`
+	// LoadRolled lists the differences that do not count as a miss: the height and
+	// weight JSB rolled before the recording started. See splitLoadRolled.
+	LoadRolled []plrDiffEntry `json:"load_rolled"`
 }
 
 // runOffseasonCmd checks the flags of offseason mode and returns the exit code.
@@ -179,9 +182,12 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 
 	rep := checkDraws(jsbFns, engDrawsFrom(res, site))
 	// An exhausted run made no .plr, so it reports the draw miss alone.
-	entries := make([]plrDiffEntry, 0)
+	entries, loadRolled := make([]plrDiffEntry, 0), make([]plrDiffEntry, 0)
 	if res.exhausted == nil {
 		if entries, err = diffPLR(postPLR, res.post.PLR); err != nil {
+			return err
+		}
+		if entries, loadRolled, err = splitLoadRolled(prePLR, entries); err != nil {
 			return err
 		}
 	}
@@ -193,7 +199,7 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 	if err := os.WriteFile(filepath.Join(outDir, "engine_draws.jsonl"), draws.Bytes(), 0o644); err != nil {
 		return err
 	}
-	diff := plrDiff{Format: plrDiffFormat, DrawsMatch: rep.Match, Players: entries}
+	diff := plrDiff{Format: plrDiffFormat, DrawsMatch: rep.Match, Players: entries, LoadRolled: loadRolled}
 	if err := writeJSON(filepath.Join(outDir, "plr_diff.json"), diff); err != nil {
 		return err
 	}

@@ -190,6 +190,8 @@ func parseRoster(plr []byte) (*roster, error) {
 		// TODO(gap team-rows): when such a row reads a height or weight of 0, the
 		// loader rolls both in FUN_0057ce80 while it opens the file. A recording of
 		// End Season does not hold those draws, so the engine keeps what it read.
+		// LoadRollsHeightWeight names those rows, and jsbreplay leaves the two fields
+		// out of its compare.
 		if n == recordLen+1 {
 			fixed, err := rereadAt607(data)
 			if err != nil {

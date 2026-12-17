@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/a-jay85/IBL5/engine/internal/offseason"
 	"github.com/a-jay85/IBL5/engine/internal/plrlayout"
 )
 
@@ -239,4 +240,25 @@ func diffPLR(jsb, eng []byte) ([]plrDiffEntry, error) {
 		}
 	}
 	return entries, nil
+}
+
+// splitLoadRolled takes the height and weight entries of the team rows that JSB
+// rolled while it opened pre out of entries. No port can match those values,
+// because the recording starts after the file is open. Every other field of those
+// rows still counts, and so does a row missing from either file.
+func splitLoadRolled(pre []byte, entries []plrDiffEntry) (counted, loadRolled []plrDiffEntry, err error) {
+	_, slots, err := parsePLR(pre)
+	if err != nil {
+		return nil, nil, fmt.Errorf("pre: %w", err)
+	}
+	counted, loadRolled = make([]plrDiffEntry, 0, len(entries)), make([]plrDiffEntry, 0)
+	for _, d := range entries {
+		if d.PID == 0 && (d.Field == "heightInches" || d.Field == "weight") &&
+			offseason.LoadRollsHeightWeight(slots[d.Slot]) {
+			loadRolled = append(loadRolled, d)
+			continue
+		}
+		counted = append(counted, d)
+	}
+	return counted, loadRolled, nil
 }

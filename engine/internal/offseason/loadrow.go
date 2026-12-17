@@ -58,6 +58,22 @@ func rereadAt607(row []byte) (record, error) {
 	return out, nil
 }
 
+// LoadRollsHeightWeight reports whether JSB rolls the height and weight of this
+// pre-phase .plr row while it opens the file. It does so on a team row one byte
+// longer than a record whose 607-column read gives a height or weight of 0. A
+// recording starts after the file is open, so it holds none of those draws.
+func LoadRollsHeightWeight(row []byte) bool {
+	if len(row) != recordLen+1 {
+		return false
+	}
+	slot := cAtoi(row[:offName])
+	if slot < firstTeamRowSlot || slot > lastTeamRowSlot {
+		return false
+	}
+	return cAtoi(row[offHeight:offHeight+widthPair]) == 0 ||
+		cAtoi(row[offWeight:offWeight+widthWeight]) == 0
+}
+
 // isDigits reports whether every byte of b is a digit.
 func isDigits(b []byte) bool {
 	for _, c := range b {

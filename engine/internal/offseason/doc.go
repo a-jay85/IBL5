@@ -12,7 +12,7 @@
 //   - TODO(gap season-games): the league season length is read off the most games any player has played. A wrong length changes new stat lines, and can change how many draws turnoverFloor makes.
 //   - TODO(gap develop-coach): coach ratings live in .fro, so every coach counts as the neutral 3.
 //   - TODO(gap season-end-rolls): the peak ages of the 96 new draft prospects are rolled, but the prospects live in a file Files does not hold.
-//   - TODO(gap team-rows): JSB rolls height and weight on some 608-byte team rows while it opens the file, and this port keeps the values it read. See parseRoster.
+//   - TODO(gap team-rows): JSB rolls height and weight on some 608-byte team rows while it opens the file, and this port keeps the values it read. jsbreplay does not compare those two fields. See parseRoster and LoadRollsHeightWeight.
 //   - TODO(gap camp-loop-a): Camp's rookie ratings pass makes no draw and is not ported.
 //   - TODO(gap camp-fa-slots): JSB moves dropped players to slots above 960, and this port leaves them in place.
 //   - TODO(gap camp-removal): Camp removes some players' lines, and the rule is not located.

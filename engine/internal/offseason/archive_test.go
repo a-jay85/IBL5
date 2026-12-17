@@ -85,7 +85,7 @@ func TestArchiveRosterRoundTrip(t *testing.T) {
 
 // endSeasonMask lists the bytes that draws, or the Finals games played between
 // the two saves, set.
-var endSeasonMask = [][2]int{{52, 127}, {132, 143}, {210, 267}, {291, 321}, {330, 330}, {355, 436}, {438, 511}, {550, 590}}
+var endSeasonMask = [][2]int{{52, 127}, {132, 143}, {210, 267}, {291, 321}, {355, 436}, {438, 511}, {550, 590}}
 
 func masked(off int) bool {
 	for _, m := range endSeasonMask {

@@ -40,6 +40,9 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	if err := endSeasonConditioning(ro, seasonGames(ro), days, r); err != nil {
 		return Files{}, err
 	}
+	if err := clearSigningFlags(ro); err != nil {
+		return Files{}, err
+	}
 	retirePass(r)
 	if err := teamPass(ro, lge, r); err != nil {
 		return Files{}, fmt.Errorf("offseason: team pass: %w", err)
@@ -140,6 +143,21 @@ func addCareerStats(ro *roster) error {
 			if err := rec.set(off, width, rec.num(off, width)+season); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// clearSigningFlags sets the free agent signing flag to 0 in slots 0 to 1440, as
+// the first loop of End Season does (FUN_00594ba0, record +0x6e4).
+func clearSigningFlags(ro *roster) error {
+	for slot := 0; slot <= lastPlayerSlot; slot++ {
+		rec := ro.at(slot)
+		if !savedByEndSeason(slot, rec) {
+			continue
+		}
+		if err := rec.set(offSigningFlag, 1, 0); err != nil {
+			return err
 		}
 	}
 	return nil

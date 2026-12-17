@@ -247,3 +247,22 @@ func TestEndSeasonLeavesRatings(t *testing.T) {
 		}
 	}
 }
+
+// Slot 1321 is the first empty record whose changes JSB does not save, and slot
+// 1441 is the first team row.
+func TestClearSigningFlagsStopsAtSavedSlots(t *testing.T) {
+	blank, unsaved, team := player{slot: 1320}, player{slot: 1321}, starter(1441, 0, 25, 28)
+	ro := buildRoster(t, starter(1, 10, 25, 28), starter(1440, 11, 25, 28), blank, unsaved, team)
+	slots := []struct{ slot, want int }{{1, 0}, {1320, 0}, {1321, 1}, {1440, 0}, {1441, 1}}
+	for _, c := range slots {
+		put(t, ro.at(c.slot), offSigningFlag, 1, 1)
+	}
+	if err := clearSigningFlags(ro); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range slots {
+		if got := ro.at(c.slot).num(offSigningFlag, 1); got != c.want {
+			t.Errorf("slot %d has signing flag %d, want %d", c.slot, got, c.want)
+		}
+	}
+}

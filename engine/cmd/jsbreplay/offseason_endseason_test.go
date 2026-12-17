@@ -72,10 +72,9 @@ func endSeasonDiffGroup(d plrDiffEntry) string {
 // group. A group with no differences is left out. Lower a pin when a port closes
 // differences; never raise one.
 var wantEndSeasonDiffGroups = map[string]int{
-	"team-row":     690,
-	"blank-slot":   465,
-	"signing-flag": 58,
-	"player":       10,
+	"team-row":   690,
+	"blank-slot": 465,
+	"player":     10,
 }
 
 // TestOffseasonEndSeasonFixtureReplay replays the recorded End Season and compares

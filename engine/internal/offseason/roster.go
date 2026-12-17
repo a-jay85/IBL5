@@ -51,6 +51,7 @@ const (
 	offContractYear     = 290
 	offTotalYears       = 292
 	offSalary           = 298
+	offSigningFlag      = 330
 	offTeam             = 331
 	offSeasonDigits     = 337
 	offSeasonHighs      = 341

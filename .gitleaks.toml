@@ -62,7 +62,8 @@ regexes = [
 
   # actions/cache restore-keys prefix in .github/workflows/deploy-rehearsal.yml
   # (a cache-key name, not a credential; "restore-keys:" trips generic-api-key).
-  '''restore-keys: rehearsal-prod-dump-v1-''',
+  # v1 stays listed because it is in git history.
+  '''restore-keys: rehearsal-prod-dump-v[12]-''',
 
   # Sequential placeholder Discord snowflake IDs in test fixtures
   # (tests/Discord/*, tests/Team/TeamViewTest.php).

@@ -30,6 +30,8 @@
 # ci      the CI driver. The PR is plan-driven when the labels file has a line
 #         exactly `plan-checks`. Rewrites localhost URLs (ci_host_rewrite) and
 #         fails a row whose stack's IBL_CI_<DB|WEB|BUN|GO|NODE>_READY is not 1.
+#         A row that names actionlint or shellcheck gets the shared SHELLCHECK_OPTS,
+#         the same as in bin/lib/prefire-verify.
 #         Exit 0 pass; 1 fail.
 # All five exit 2 on a usage error.
 
@@ -40,6 +42,8 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CAP=32768
 # shellcheck source=bin/lib/plan-matrix-rows.sh
 source "$SELF_DIR/plan-matrix-rows.sh"
+# shellcheck source=bin/lib/shell-lint-opts.sh
+source "$SELF_DIR/shell-lint-opts.sh"
 
 usage() {
     echo "Usage: bin/lib/plan-checks-block encode <plan>" >&2
@@ -369,7 +373,8 @@ do_ci() {
         needs=$(row_ci_needs "$cmd")
         echo "plan-checks: matrix row $num [needs: ${needs:-none}]: $cmd"
         if ! ci_stacks_ready "matrix row $num" "$needs"; then rm -rf "$out"; return 1; fi
-        timeout 900 bash -c "$cmd" </dev/null > "$log" 2>&1; rc=$?
+        ( if row_runs_shellcheck "$cmd"; then export SHELLCHECK_OPTS="$IBL5_SC_OPTS"; fi
+          exec timeout 900 bash -c "$cmd" ) </dev/null > "$log" 2>&1; rc=$?
         if [ "$rc" -ne 0 ]; then
             echo "FAIL matrix row $num exited $rc: $cmd"
             tail -n 30 "$log"

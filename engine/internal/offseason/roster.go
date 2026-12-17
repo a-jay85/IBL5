@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"strconv"
+
+	"github.com/a-jay85/IBL5/engine/internal/plrlayout"
 )
 
 // Files holds the two save files the offseason steps read and write.
@@ -21,7 +23,7 @@ func (e *UndeterminedDrawsError) Error() string {
 const offSeasonStatsEnd = 267
 
 const (
-	recordLen = 607
+	recordLen = plrlayout.RecordLen
 	maxSlot   = 1600
 	// lastPlayerSlot ends the slots End Season and Camp treat as players.
 	lastPlayerSlot = 1440

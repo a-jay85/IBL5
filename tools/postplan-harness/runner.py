@@ -766,7 +766,9 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
         # single pr_edit_body call are unchanged.
         body = upsert_hold_notice(body, plan.hold_justification)
         body = upsert_outcome_line(body, plan.outcome_line if plan.found else None,
-                                   plan.proof_line if plan.found else None)
+                                   plan.proof_line if plan.found else None,
+                                   jsb_proof.marker_lines(_slim_plan_text(plan))
+                                   if plan.found else None)
         body = upsert_close_calls(body, render_close_calls(plan.close_calls) if plan.found else "")
         # Every pass (idempotent), so a fixer rewrite or an older body is repaired;
         # outside the clearance == "UNKNOWN" branch on purpose.

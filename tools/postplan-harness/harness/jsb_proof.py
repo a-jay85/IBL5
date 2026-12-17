@@ -142,6 +142,16 @@ def _outcome_text(plan_text: str, pr_body: str) -> str:
     return pr_body[start + len(OUTCOME_LINE_BEGIN):end] if 0 <= start < end else ""
 
 
+def marker_lines(plan_text: str) -> str | None:
+    """The plan's `**jsb-native commit:**` lines, as written, for the PR body's outcome block.
+    A malformed line is copied too, so the body-only fallback holds the same way the plan does."""
+    if not (plan_text or "").strip():
+        return None
+    text = _outcome_text(plan_text, "")
+    lines = [ln.rstrip() for ln in text.splitlines() if MARKER_PREFIX_RE.match(ln)]
+    return "\n".join(lines) or None
+
+
 def parse_proof(line: str) -> tuple[str, str]:
     """`(file, name)` from the text after `**Proof:**`.
 

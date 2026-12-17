@@ -415,6 +415,28 @@ def test_prose_mention_is_neutral(world):
     assert world.check(plan, body=f"**jsb-native commit:** {world.sha}").state == "none"
 
 
+@pytest.mark.parametrize("marker", ["full", "pending", "none"])
+def test_body_written_from_the_plan_gives_the_plan_answer(world, marker):
+    """A run that cannot find the plan reads the PR body the harness wrote from it."""
+    from harness import classify
+    sha = {"full": world.sha, "pending": "pending", "none": None}[marker]
+    plan = plan_of(sha=sha)
+    with_plan = world.check(plan)
+    body = classify.upsert_outcome_line(
+        "## Summary\n\nDoes a thing.\n", "A GM sees X.",
+        f"{COMMAND}", jsb_proof.marker_lines(plan))
+    without_plan = world.check(body=body)
+    assert (without_plan.state, without_plan.patch_key) == (with_plan.state, with_plan.patch_key)
+    assert with_plan.state == {"full": "pass", "pending": "malformed-marker",
+                               "none": "no-marker"}[marker]
+
+
+def test_marker_lines_skips_lines_outside_outcome(world):
+    plan = plan_of() + f"\n## Phase 1\n\n**jsb-native commit:** {world.sha}\n"
+    assert jsb_proof.marker_lines(plan) is None
+    assert jsb_proof.marker_lines("") is None
+
+
 # ---------------------------------------------------------------- output (Row 14)
 
 def test_harness_section_omits_logs(world):

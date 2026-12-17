@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Harness for bin/pr-burndown-read: the trimmed PR text /pr-burndown reads.
+# Builds saved PR files in a temp folder. No network.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+READ="$REPO/bin/pr-burndown-read"
+OUT="$TMP/out"; ERR="$TMP/err"
+
+PASS=0; FAIL=0; RC=0
+check() {
+  local label="$1"; shift
+  if "$@"; then PASS=$((PASS + 1)); echo "  PASS: $label"; else FAIL=$((FAIL + 1)); echo "  FAIL: $label"; fi
+}
+is_rc() { [ "$RC" -eq "$1" ]; }
+has() { grep -qF -- "$1" "${2:-$OUT}"; }
+hasnt() { ! grep -qF -- "$1" "${2:-$OUT}"; }
+run() { "$READ" "$@" >"$OUT" 2>"$ERR"; RC=$?; }
+
+# shellcheck source=bin/lib/burndown-memory.sh
+. "$REPO/bin/lib/burndown-memory.sh"
+SHA=0123456789abcdef0123456789abcdef01234567
+BASE="$TMP/runs"; D="$BASE/20261216-200000"
+mkdir -p "$D/pr" "$D/jobs" "$BASE/20261215-100000/jobs" "$BASE/20261216-100000/jobs"
+
+LONG=$(printf 'x%.0s' $(seq 1 3000))
+BODY="<!-- vr-new-screens:begin -->
+PICTURE-BLOCK
+<!-- vr-new-screens:end -->
+## Merge digest
+**What changed:** body digest
+
+## Summary
+$LONG TAIL-OF-SUMMARY
+## Manual Testing
+- [ ] **Row 50** look at the page
+<!-- plan-checks:begin -->
+BLOBBLOB
+<!-- plan-checks:end -->"
+REVIEW_OLD='### Code review
+
+Found 2 issue(s) not posted as inline threads:
+
+**Findings on lines not present in the diff**
+
+1. `a/Old.php:10` — <!-- label: important -->
+<!-- score: 88 -->
+**Important** · bug class: `old-bug`
+
+The old finding text.
+
+https://github.com/a-jay85/IBL5/blob/abc/a/Old.php#L1-L2
+
+2. `b/Nit.php:20` — <!-- label: nit -->
+**Nit** · bug class: `old-nit`
+
+The old nit text.
+
+Generated with [Claude Code](https://claude.ai/code)'
+REVIEW_ODD='### Code review
+
+Found 3 issue(s) not posted as inline threads:
+
+- `d/Loose.php:5` LOOSE-FINDING
+1. `c/Odd.php:30` — ODD-REVIEW only one of three parses'
+REVIEW_NEW="### Code review
+
+No issues found. NEWEST-REVIEW $LONG END-OF-NEWEST"
+STICKY='**NOT READY** — now
+- (7) HOLD-NOTE
+
+### Merge digest
+COPIED-DIGEST
+
+---
+
+<details><summary>Audit trail</summary>
+AUDIT-LINE
+</details>'
+
+jq -n --arg body "$BODY" --arg old "$REVIEW_OLD" --arg odd "$REVIEW_ODD" --arg new "$REVIEW_NEW" \
+  --arg sticky "$STICKY" --arg pick "$(bm_body pick "$SHA" 'Merge it: OWNER-PICK')" '
+  def c($who; $b): {author: {login: $who}, createdAt: "2026-12-16T00:00:00Z", body: $b};
+  {number: 101, title: "a PR", body: $body, comments: [
+    c("a-jay85"; $sticky),
+    c("github-actions"; "=== Orphan CSS Candidate Report ===\nORPHAN"),
+    c("github-actions"; "## Inter-PR Collision Check\n\nNo inter-PR collisions detected for this PR."),
+    c("a-jay85"; $old),
+    c("a-jay85"; "/pr-review finished on tree `aaa`: 2 important"),
+    c("a-jay85"; $odd),
+    c("a-jay85"; $pick),
+    c("a-jay85"; "Please HOLD-THIS-MERGE until Friday"),
+    c("github-actions"; "<!-- hs-approved-diff: revoked -->\nRemoved `human-approved`"),
+    c("stranger"; "=== Orphan CSS Candidate Report === STRANGER-TEXT"),
+    c("a-jay85"; $new),
+    c("a-jay85"; "/pr-review finished on tree `bbb`: 0 important")]}' > "$D/pr/101.json"
+jq -n '{number: 102, title: "clash", body: "", comments: [{author: {login: "github-actions"},
+  createdAt: "t", body: "## Inter-PR Collision Check\n\nREAL-COLLISION with #9"}]}' > "$D/pr/102.json"
+
+echo "digest keeps what a card needs"
+run "$D" 101
+check "exits 0" is_rc 0
+check "owner pick survives" has 'OWNER-PICK'
+check "owner hold request survives" has 'HOLD-THIS-MERGE'
+check "revoked approval survives" has 'Removed `human-approved`'
+check "post-plan hold note survives" has 'HOLD-NOTE'
+check "old important finding keeps its file" has '`a/Old.php:10`'
+check "old important finding keeps its severity" has '**Important**'
+check "old important finding keeps its text" has 'The old finding text.'
+check "old nit survives" has '`b/Nit.php:20` **Nit**'
+check "review that does not parse is printed whole" has 'LOOSE-FINDING'
+check "newest review is never cut" has 'END-OF-NEWEST'
+check "section after a long one survives" has '**Row 50** look at the page'
+check "stranger is marked" has 'stranger (outside author)'
+check "stranger text is never treated as routine" has 'STRANGER-TEXT'
+check "newest review marker survives" has '`bbb`'
+
+echo "digest drops the bulk and says so"
+check "plan-checks block dropped" hasnt 'BLOBBLOB'
+check "picture block dropped" hasnt 'PICTURE-BLOCK'
+check "orphan CSS report dropped" hasnt 'ORPHAN'
+check "empty collision check dropped" hasnt 'No inter-PR collisions'
+check "older review marker dropped" hasnt '`aaa`'
+check "copied digest dropped" hasnt 'COPIED-DIGEST'
+check "body digest kept" has 'body digest'
+check "audit trail dropped" hasnt 'AUDIT-LINE'
+check "memory marker dropped" hasnt 'pr-burndown-memory:v1'
+check "long section is cut" hasnt 'TAIL-OF-SUMMARY'
+check "cut is marked" grep -qE '\[cut [0-9]+ characters\]' "$OUT"
+check "dropped comments are counted" has '[3 routine comments left out]'
+check "names the command for the whole text" has "--full 101"
+run "$D" 102
+check "a real collision is kept" has 'REAL-COLLISION'
+
+echo "whole text"
+run "$D" --full 101
+check "full prints the long tail" has 'TAIL-OF-SUMMARY'
+check "full prints routine comments" has 'ORPHAN'
+
+echo "every PR, and a broken file"
+run "$D"
+check "no number prints every PR" has '= 102 clash'
+echo '{"title": "half"}' > "$D/pr/103.json"
+run "$D"
+check "unreadable PR exits 1" is_rc 1
+check "unreadable PR is named" has 'cannot read PR 103' "$ERR"
+check "other PRs still print" has '= 101 a PR'
+rm "$D/pr/103.json"
+
+echo "results"
+echo 'pass: OLD-101' > "$BASE/20261215-100000/jobs/p101.result"
+printf 'blocked: NEW-101\nhead abc\nTHIRD-LINE\n' > "$BASE/20261216-100000/jobs/p101.result"
+echo 'pass: CLOSED-999' > "$BASE/20261216-100000/jobs/p999.result"
+: > "$BASE/20261215-100000/jobs/p101-1280.png"
+: > "$BASE/20261215-100000/jobs/p999-1280.png"
+run "$D" --results
+check "results exits 0" is_rc 0
+check "newest result shown with its second line" has 'blocked: NEW-101 head abc'
+check "third line left out" hasnt 'THIRD-LINE'
+check "older result left out" hasnt 'OLD-101'
+check "closed PR left out" hasnt '999'
+check "earlier picture listed" has '20261215-100000/jobs/p101-1280.png'
+check "PR with no result says so" has '#102 no earlier job result'
+check "left-out results are counted" has '[2 results left out'
+echo 'pass: THIS-RUN' > "$D/jobs/p101.result"
+run "$D" --results
+check "this run's result wins" has 'THIS-RUN'
+
+echo "bad arguments"
+run; check "no folder exits 2" is_rc 2
+run "$D" abc; check "a non-number exits 2" is_rc 2
+run "$D" --full; check "--full without a PR exits 2" is_rc 2
+run "$D" --results 101; check "--results with a PR exits 2" is_rc 2
+run "$D" --nope; check "unknown flag exits 2" is_rc 2
+run "$TMP"; check "a folder with no pr/ exits 2" is_rc 2
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

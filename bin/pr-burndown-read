@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""bin/pr-burndown-read: print the saved PR text /pr-burndown needs, without the bulk.
+
+Usage:
+  bin/pr-burndown-read <D> [N ...]         digest of each PR's body and comments
+  bin/pr-burndown-read <D> --full N        the whole body and every comment of PR N
+  bin/pr-burndown-read <D> --results       newest fix-job result for each open PR
+
+<D> is the /pr-burndown scratch folder. It holds one `gh pr view --json` file per open
+PR at <D>/pr/N.json. The script reads only local files and makes no API call.
+
+The digest drops the plan-checks block, the picture block (the triage card lists the
+links), the audit trail of the post-plan comment, routine GitHub Actions comments and
+repeats of the "/pr-review finished" line. It shrinks each old review to one entry per
+finding and keeps the newest review whole. A review it cannot parse is printed whole.
+It marks every cut, and --full prints what was cut.
+
+--results looks in the jobs/ folder of every run beside <D>.
+
+Exit: 0 = printed, 1 = a PR file is missing or unreadable, 2 = usage error.
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+OWNER = "a-jay85"
+ACTIONS = "github-actions"
+SECTION_CAP = 1800
+# Long lists that put the riskiest or most useful lines first.
+SHORT_SECTIONS = {"## Unplanned changes": 900, "### Gate backtest": 500}
+COMMENT_CAP = 2600
+FINDING_CAP = 300
+IMPORTANT_CAP = 700
+
+PLAN_CHECKS = re.compile(r"<!-- plan-checks:begin.*?plan-checks:end -->", re.S)
+# `bin/pr-triage --card` prints every picture link on its visual: line.
+PICTURES = re.compile(r"<!-- vr-new-screens:begin.*?vr-new-screens:end -->", re.S)
+# The post-plan comment repeats the body's merge digest between its heading and a rule.
+DIGEST_COPY = re.compile(r"^### Merge digest\n.*?^---$\n?", re.S | re.M)
+ROUTINE = re.compile(
+    r"\A\s*(?:=== Orphan CSS Candidate Report|## Inter-PR Collision Check\s+No inter-PR collisions"
+    r"|<!-- merge-line-skip -->)"
+)
+# Tree hashes and hold codes. The comment's advisory notes already say the holds in words.
+AUDIT = re.compile(r"<details><summary>Audit trail</summary>.*?</details>", re.S)
+REVIEW_DONE = re.compile(r"\A/pr-review finished on tree ")
+REVIEW = re.compile(r"^### Code review\s*$", re.M)
+MEMORY_MARK = re.compile(r"\A<!-- pr-burndown-memory:v1 \S+ -->\s*")
+FOUND = re.compile(r"^Found (\d+) issue", re.M)
+FINDING = re.compile(r"^\d+\. (`[^`\n]+`) — ", re.M)
+BOILERPLATE = re.compile(
+    r"<!--.*?-->|<sub>.*?</sub>|Generated with \[Claude Code\]\([^)]*\)|</?details>|<summary>.*?</summary>",
+    re.S,
+)
+
+
+def cut(text, cap):
+    text = text.strip()
+    if len(text) <= cap:
+        return text
+    return f"{text[:cap].rstrip()} [cut {len(text) - cap} characters]"
+
+
+def is_review(comment):
+    return author(comment) == OWNER and bool(REVIEW.search(comment.get("body") or ""))
+
+
+def author(comment):
+    return (comment.get("author") or {}).get("login") or "unknown"
+
+
+def who(comment):
+    name = author(comment)
+    return name if name in (OWNER, ACTIONS) else f"{name} (outside author)"
+
+
+def short_review(body):
+    """One entry per finding. None when the findings do not add up to the stated count."""
+    clean = BOILERPLATE.sub("", body)
+    found = FOUND.search(clean)
+    if not found:
+        if "No issues found" not in clean:
+            return None
+        return cut(" ".join(REVIEW.sub("", clean).split()), COMMENT_CAP)
+    marks = list(FINDING.finditer(clean))
+    if len(marks) != int(found.group(1)):
+        return None
+    lines = []
+    for i, mark in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(clean)
+        text = re.sub(r"https://github\.com/\S+/blob/\S+", "", clean[mark.end():end])
+        cap = IMPORTANT_CAP if "**Important**" in text else FINDING_CAP
+        lines.append(f"- {mark.group(1)} {cut(' '.join(text.split()), cap)}")
+    return "\n".join(lines)
+
+
+def digest_body(body):
+    parts = []
+    body = PICTURES.sub("[picture block left out]\n", PLAN_CHECKS.sub("", body))
+    for section in re.split(r"(?m)^(?=#{2,3} )", body):
+        if section.strip():
+            heading = section.split("\n", 1)[0].strip()
+            parts.append(cut(section, SHORT_SECTIONS.get(heading, SECTION_CAP)))
+    return "\n\n".join(parts) or "(empty)"
+
+
+def digest_comments(comments, body_has_digest):
+    reviews = [c for c in comments if is_review(c)]
+    done = [c for c in comments if author(c) == OWNER and REVIEW_DONE.match(c.get("body") or "")]
+    out, dropped = [], 0
+    for c in comments:
+        body = c.get("body") or ""
+        if author(c) == ACTIONS and ROUTINE.match(body):
+            dropped += 1
+            continue
+        if any(c is d for d in done[:-1]):
+            dropped += 1
+            continue
+        label = ""
+        text = None
+        if any(c is r for r in reviews[:-1]):
+            text = short_review(body)
+            label = " (older review)" if text is not None else ""
+        if text is None:
+            if author(c) == OWNER:
+                body = AUDIT.sub("[audit trail left out]", MEMORY_MARK.sub("", body))
+                if body_has_digest:
+                    body = DIGEST_COPY.sub("", body)
+            if reviews and c is reviews[-1]:
+                text = BOILERPLATE.sub("", body).strip()  # the newest review is never cut
+            else:
+                text = body.strip() if is_review(c) else cut(body, COMMENT_CAP)
+        out.append(f"## {c.get('createdAt', '')} {who(c)}{label}\n{text}")
+    if dropped:
+        out.append(f"[{dropped} routine comments left out]")
+    return "\n\n".join(out) or "(none)"
+
+
+def load(d, n):
+    try:
+        pr = json.loads((d / "pr" / f"{n}.json").read_text())
+        if not isinstance(pr.get("comments"), list) or not isinstance(pr.get("body"), str):
+            raise ValueError("no body or comments field")
+        return pr
+    except (OSError, ValueError, AttributeError) as e:
+        print(f"pr-burndown-read: cannot read PR {n}: {e}", file=sys.stderr)
+        return None
+
+
+def open_prs(d):
+    return sorted(int(f.stem) for f in (d / "pr").glob("*.json") if f.stem.isdigit())
+
+
+def show(d, n, full):
+    pr = load(d, n)
+    if pr is None:
+        return False
+    print(f"=================== {n} {pr.get('title', '')}")
+    if full:
+        print(pr["body"])
+        print("--- comments")
+        for c in pr["comments"]:
+            print(f"\n## {c.get('createdAt', '')} {who(c)}\n{c.get('body') or ''}")
+        return True
+    print(f"(whole text: bin/pr-burndown-read {d} --full {n})")
+    print(digest_body(pr["body"]))
+    print("--- comments")
+    print(digest_comments(pr["comments"], "## Merge digest" in pr["body"]))
+    print()
+    return True
+
+
+def results(d):
+    prs = set(open_prs(d))
+    newest, pictures, skipped = {}, {}, 0
+    # Run folders are named by start time, so name order is time order.
+    for run in sorted(p for p in d.absolute().parent.glob("2*") if p.is_dir()):
+        for f in sorted((run / "jobs").glob("p[0-9]*")):
+            m = re.match(r"p(\d+)", f.name)
+            n = int(m.group(1))
+            if f.name == f"p{n}.result":
+                if n in prs:
+                    skipped += n in newest
+                    newest[n] = f
+                else:
+                    skipped += 1
+            elif f.suffix == ".png" and n in prs:
+                pictures.setdefault(n, []).append(str(f))
+    for n in sorted(prs):
+        if n in newest:
+            head = " ".join(newest[n].read_text(errors="replace").splitlines()[:2])
+            print(f"#{n} {newest[n]}: {head}")
+        else:
+            print(f"#{n} no earlier job result")
+        for p in pictures.get(n, []):
+            print(f"  picture: {p}")
+    print(f"[{skipped} results left out: closed PRs, or an older result for an open PR]")
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    flags = [a for a in argv if a.startswith("-")]
+    rest = [a for a in argv if not a.startswith("-")]
+    nums = rest[1:]
+    bad = (
+        not rest
+        or len(flags) > 1
+        or any(f not in ("--full", "--results") for f in flags)
+        or any(not re.fullmatch(r"[0-9]+", n) for n in nums)
+        or (flags == ["--full"] and len(nums) != 1)
+        or (flags == ["--results"] and nums)
+    )
+    if bad:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    d = Path(rest[0])
+    if not (d / "pr").is_dir():
+        print(f"pr-burndown-read: no pr/ folder in {d}", file=sys.stderr)
+        return 2
+    if flags == ["--results"]:
+        results(d)
+        return 0
+    ok = [show(d, int(n), bool(flags)) for n in (nums or open_prs(d))]
+    return 0 if all(ok) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

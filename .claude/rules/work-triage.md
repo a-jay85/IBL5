@@ -1,6 +1,6 @@
 ---
 description: Ad-hoc vs. /plan triage, the safety mirror, and edit routing.
-last_verified: 2026-12-13
+last_verified: 2026-12-17
 ---
 
 # Work Triage Rule
@@ -20,6 +20,8 @@ Ad-hoc-safe only when **all** hold:
 If any are open, it wants a `/plan`.
 
 **Resolve empirical unknowns first** (occurrences, false-positive risk). The scan often settles a design fork as ad-hoc.
+
+**Button changes.** When a change alters what a button, form or admin step does, press it on real data and add an E2E test of the success press (`.claude/rules/press-the-button.md`).
 
 ## Ad-hoc safety mirror
 

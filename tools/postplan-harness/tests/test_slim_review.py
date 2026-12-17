@@ -679,6 +679,18 @@ def test_slim_reviewer_def_names_proof_rule():
     assert "or a proof test that is missing from the diff or does not prove the ask" in important_line
 
 
+def test_slim_reviewer_def_holds_button_change_without_success_press():
+    with open(AGENT_DEF, encoding="utf-8") as fh:
+        text = fh.read()
+    section = text.split("## Button check\n", 1)[1].split("\n## ", 1)[0]
+    assert "The test must reach the success result and check what was saved" in section
+    assert ("Report `important` and name the control when no such test exists, "
+            "or when the tests only check refusals.") in section
+    assert "A `**Button test:** none:` line in the plan or PR body is also `important`" in section
+    important_line = next(ln for ln in text.splitlines() if ln.startswith("`important` means"))
+    assert "a miss on the button check" in important_line
+
+
 def test_slim_reviewer_def_holds_no_test_proof():
     with open(AGENT_DEF, encoding="utf-8") as fh:
         text = fh.read()

@@ -1,6 +1,6 @@
 ---
 description: Arming condition 22 and the outcome bot are gone. A behavior plan names the test that proves its Outcome line on a Proof line, and the slim reviewer checks that test. A plan with no automated proof says so, sets auto_merge false, and the slim reviewer holds it for the owner.
-last_verified: 2026-12-14
+last_verified: 2026-12-17
 ---
 
 # ADR-0351: Retire the outcome bot; a named proof test replaces it
@@ -45,3 +45,13 @@ ADR-0336 (outcome proof before a behavior PR arms). The Outcome line and gate [O
 - `tools/postplan-harness/harness/classify.py`
 - `ibl5/docs/decisions/0336-pr-outcome-proof.md`
 - `ibl5/docs/decisions/0339-owner-request-auto-capture.md`
+
+## Addendum: button changes need a success press (2026-12-17)
+
+The Proof line covers plans only, and a refusal test could still pass as proof. PR #4642 reached the owner that way. The owner considered a bot that runs every PR (PR #4830) and chose a smaller rule on 2026-12-17.
+
+The session that changes a button, form or admin step presses it on a local copy of real data and fixes what breaks. It then adds an E2E test that presses the control and checks what was saved. The slim reviewer reports `important` when that test is missing or checks only refusals, with or without a plan. The rule is `.claude/rules/press-the-button.md`.
+
+PR #4827 is the evidence. A session working from real data found two awards buttons that rejected every click, fixed them and pinned both with tests.
+
+The reviewer reads the test and does not press the control itself. The required E2E Tests check runs the test.

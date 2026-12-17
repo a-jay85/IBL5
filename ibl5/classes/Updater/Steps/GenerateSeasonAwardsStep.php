@@ -66,6 +66,7 @@ final class GenerateSeasonAwardsStep implements PipelineStepInterface
     </div>
     <div class="ibl-card__body">
         <form method="POST" action="/ibl5/modules.php?name=LeagueControlPanel">
+            <?= \Security\CsrfGuard::generateToken('lcp_update_all') ?>
             <button type="submit" name="action" value="generate_awards" class="ibl-btn ibl-btn--primary">Generate Season Awards</button>
         </form>
     </div>

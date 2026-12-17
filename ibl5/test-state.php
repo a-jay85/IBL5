@@ -122,11 +122,13 @@ $knownActions = [
     'count-demands',
     'count-fa-stories',
     'count-shadow-rows',
+    'delete-awards-after',
     'delete-google-sheet-connection',
     'delete-test-user',
     'engine-binary-ready',
     'get-allstar-ids',
     'get-allstar-name',
+    'get-awards',
     'get-google-sheet-connection',
     'get-votes',
     'render-allstar-rename',
@@ -431,11 +433,21 @@ if ($method === 'DELETE' && $action === 'set-leaders-htm') {
         $db->close();
         exit;
     }
-    $path = __DIR__ . '/Leaders.htm';
-    if ($present === 1) {
-        file_put_contents($path, '<!-- E2E test fixture -->');
-    } elseif (file_exists($path)) {
-        unlink($path);
+    $path = \JsbParser\LeadersHtmParser::sitePath(__DIR__);
+    $fixture = '<!-- E2E test fixture -->';
+    // A local checkout can hold a real synced Leaders.htm here: never overwrite or delete it.
+    $existing = file_exists($path) ? file_get_contents($path) : null;
+    $ok = true;
+    if ($present === 1 && $existing === null) {
+        $ok = @file_put_contents($path, $fixture) !== false;
+    } elseif ($present === 0 && $existing === $fixture) {
+        $ok = @unlink($path);
+    }
+    if (!$ok) {
+        http_response_code(500);
+        echo json_encode(['error' => 'set-leaders-htm could not write or remove ' . $path]);
+        $db->close();
+        exit;
     }
     echo json_encode(['leaders_htm' => $present === 1 ? 'created' : 'removed']);
     $db->close();
@@ -567,6 +579,77 @@ if ($method === 'DELETE' && $action === 'set-award') {
         $stmt->close();
     }
     echo json_encode(['award' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
+// GET ?action=get-awards&year=N — list ibl_awards and ibl_gm_awards rows for a
+// year, ordered by table_id. The awards button E2E takes a snapshot before the
+// click and diffs it after.
+if ($method === 'GET' && $action === 'get-awards') {
+    $year = (int)($_GET['year'] ?? 0);
+    if ($year < 1900 || $year > 2200) {
+        http_response_code(400);
+        echo json_encode(['error' => 'get-awards requires a valid year']);
+        $db->close();
+        exit;
+    }
+    $out = [];
+    foreach (['awards' => 'ibl_awards', 'gm_awards' => 'ibl_gm_awards'] as $key => $table) {
+        $stmt = $db->prepare("SELECT table_id, Award, name FROM {$table} WHERE year = ? ORDER BY table_id");
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $out[$key] = [];
+        if ($result) {
+            while ($row = $result->fetch_assoc()) {
+                $out[$key][] = [
+                    'table_id' => (int)$row['table_id'],
+                    'award' => (string)$row['Award'],
+                    'name' => (string)$row['name'],
+                ];
+            }
+            $result->free();
+        }
+        $stmt->close();
+    }
+    echo json_encode($out);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=delete-awards-after&year=N&award_id=X&gm_id=Y — delete rows of
+// that year with table_id above X (ibl_awards) or Y (ibl_gm_awards). The awards
+// button writes real player names, so cleanup goes by row id. That leaves rows
+// that were there before the test alone. Both ids are required digit strings: a
+// missing id gives 400 and never defaults to 0, so a bad call cannot wipe a year.
+if ($method === 'DELETE' && $action === 'delete-awards-after') {
+    $year = (int)($_GET['year'] ?? 0);
+    $awardIdRaw = $_GET['award_id'] ?? null;
+    $gmIdRaw = $_GET['gm_id'] ?? null;
+    if (
+        $year < 1900 || $year > 2200
+        || !is_string($awardIdRaw) || !ctype_digit($awardIdRaw)
+        || !is_string($gmIdRaw) || !ctype_digit($gmIdRaw)
+    ) {
+        http_response_code(400);
+        echo json_encode(['error' => 'delete-awards-after requires a valid year and digit-only award_id and gm_id']);
+        $db->close();
+        exit;
+    }
+    $awardId = (int)$awardIdRaw;
+    $gmId = (int)$gmIdRaw;
+    $stmt = $db->prepare('DELETE FROM ibl_awards WHERE year = ? AND table_id > ?');
+    $stmt->bind_param('ii', $year, $awardId);
+    $stmt->execute();
+    $awardsDeleted = $stmt->affected_rows;
+    $stmt->close();
+    $stmt = $db->prepare('DELETE FROM ibl_gm_awards WHERE year = ? AND table_id > ?');
+    $stmt->bind_param('ii', $year, $gmId);
+    $stmt->execute();
+    $gmAwardsDeleted = $stmt->affected_rows;
+    $stmt->close();
+    echo json_encode(['awards_deleted' => $awardsDeleted, 'gm_awards_deleted' => $gmAwardsDeleted]);
     $db->close();
     exit;
 }

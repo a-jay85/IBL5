@@ -8,6 +8,7 @@ use JsbParser\Contracts\JsbImportRepositoryInterface;
 use JsbParser\JsbImportResult;
 use JsbParser\JsbImportService;
 use PHPUnit\Framework\TestCase;
+use Security\CsrfGuard;
 use Updater\Contracts\JsbSourceResolverInterface;
 use Updater\Contracts\PipelineStepInterface;
 use Updater\Steps\EndOfSeasonImportStep;
@@ -23,9 +24,15 @@ class EndOfSeasonImportStepTest extends TestCase
 
     protected function setUp(): void
     {
+        $_SESSION = [];
         $this->stubRepo = self::createStub(JsbImportRepositoryInterface::class);
         $this->stubService = self::createStub(JsbImportService::class);
         $this->stubResolver = self::createStub(JsbSourceResolverInterface::class);
+    }
+
+    protected function tearDown(): void
+    {
+        $_SESSION = [];
     }
 
     private function createStep(): EndOfSeasonImportStep
@@ -194,6 +201,28 @@ class EndOfSeasonImportStepTest extends TestCase
         $this->assertStringContainsString('set_finals_mvp', $result->inlineHtml);
         $this->assertStringContainsString('Finals MVP name', $result->inlineHtml);
         $this->assertStringContainsString('ibl-btn--primary', $result->inlineHtml);
+    }
+
+    public function testFormTokenPassesTheLeagueControlPanelCheck(): void
+    {
+        $this->stubRepo->method('hasChampionForSeason')->willReturn(true);
+        $this->stubResolver->method('getContents')->willReturn(null);
+
+        $step = new EndOfSeasonImportStep(
+            $this->stubRepo,
+            $this->stubService,
+            2026,
+            $this->stubResolver,
+            false,
+        );
+
+        $result = $step->execute();
+
+        $this->assertSame(
+            1,
+            preg_match('/<form[^>]*>(?:(?!<\/form>).)*name="_csrf_token" value="([0-9a-f]{64})"/s', $result->inlineHtml, $matches),
+        );
+        $this->assertTrue(CsrfGuard::validateToken($matches[1], 'lcp_update_all'));
     }
 
     public function testShowsFinalsMvpCheckmarkWhenAlreadyRecorded(): void

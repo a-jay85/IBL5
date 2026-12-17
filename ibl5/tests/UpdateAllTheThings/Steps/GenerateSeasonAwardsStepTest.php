@@ -5,10 +5,21 @@ declare(strict_types=1);
 namespace Tests\UpdateAllTheThings\Steps;
 
 use PHPUnit\Framework\TestCase;
+use Security\CsrfGuard;
 use Updater\Steps\GenerateSeasonAwardsStep;
 
 class GenerateSeasonAwardsStepTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        $_SESSION = [];
+    }
+
+    protected function tearDown(): void
+    {
+        $_SESSION = [];
+    }
+
     private function createStep(
         string $seasonPhase = 'Playoffs',
         int $seasonEndingYear = 2026,
@@ -107,5 +118,16 @@ class GenerateSeasonAwardsStepTest extends TestCase
         $this->assertTrue($result->success);
         $this->assertStringContainsString('Voting not yet complete', $result->detail);
         $this->assertSame('', $result->inlineHtml);
+    }
+
+    public function testFormTokenPassesTheLeagueControlPanelCheck(): void
+    {
+        $result = $this->createStep()->execute();
+
+        $this->assertSame(
+            1,
+            preg_match('/<form[^>]*>(?:(?!<\/form>).)*name="_csrf_token" value="([0-9a-f]{64})"/s', $result->inlineHtml, $matches),
+        );
+        $this->assertTrue(CsrfGuard::validateToken($matches[1], 'lcp_update_all'));
     }
 }

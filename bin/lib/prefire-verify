@@ -13,12 +13,13 @@
 # within a local time budget; every other harness, and every caller harness, is left to CI.
 # It also runs bin/test-bin-help on each bin/ or bin/automouse/ script the branch adds.
 # The Executable Mutations rows whose check row_runs_in_ci sends to CI run in the Plan checks
-# CI job. "all" runs the rest in the local-mutations stage (bin/lib/plan-checks-block local),
-# behind the DB probe when a check needs the DB. The exec-mutations stage runs every row and
-# stays for an implementer who asks for it by name.
+# CI job, unless the row's file: is in jsb-native/. "all" runs the rest in the local-mutations
+# stage (bin/lib/plan-checks-block local), behind the DB probe when a check needs the DB. The
+# exec-mutations stage runs every row and stays for an implementer who asks for it by name.
 # Mutation score is gated by CI's required check "Infection PHP (per-PR diff)" (ADR-0237).
 # It trusts no implementer-written ledger. Only this script writes pass records,
-# keyed by tree hash, in the per-worktree git dir. It fails closed.
+# keyed by tree hash (jsb-native/ included, see prefire_tree_hash), in the per-worktree git dir.
+# It fails closed.
 #
 # Matrix rows whose command names actionlint or shellcheck run with SHELLCHECK_OPTS
 # set from bin/lib/shell-lint-opts.sh, the flags bin/lint-workflows passes, so
@@ -179,15 +180,31 @@ fi
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die 2 "not inside a git work tree"
 cd "$ROOT" || die 2 "cannot cd to $ROOT"
 
-prefire_tree_hash() {
+worktree_tree_hash() { # <repo dir>; the tree of its working files, uncommitted ones included
     local idx rc
     idx=$(mktemp "${TMPDIR:-/tmp}/prefire-idx.XXXXXX") || return 1
-    cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || true
-    GIT_INDEX_FILE="$idx" git add -A >/dev/null 2>&1 \
-        && GIT_INDEX_FILE="$idx" git write-tree
+    cp "$(git -C "$1" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || true
+    GIT_INDEX_FILE="$idx" git -C "$1" add -A >/dev/null 2>&1 \
+        && GIT_INDEX_FILE="$idx" git -C "$1" write-tree
     rc=$?
     rm -f "$idx"
     return $rc
+}
+
+# The pass-record key. IBL5 gitignores jsb-native/, a private repo nested in it, so `git add -A`
+# never sees an edit there. Rows and mutation records that name it run here, so its own tree
+# joins the key when it is checked out (backlog#2513). Files either repo ignores stay out.
+prefire_tree_hash() {
+    local outer nested prefix
+    outer=$(worktree_tree_hash .) || return 1
+    if [ ! -e jsb-native/.git ]; then
+        printf '%s\n' "$outer"
+        return 0
+    fi
+    # A non-empty prefix means git skipped a broken jsb-native/.git and found the IBL5 repo.
+    prefix=$(git -C jsb-native rev-parse --show-prefix 2>/dev/null) && [ -z "$prefix" ] || return 1
+    nested=$(worktree_tree_hash jsb-native) || return 1
+    printf '%s %s\n' "$outer" "$nested" | git hash-object --stdin
 }
 
 XM_LIB="${PREFIRE_EXEC_MUTATIONS_LIB:-$SELF_DIR/plan-exec-mutations}"
@@ -1255,9 +1272,10 @@ stage_exec_mutations() {
 # --- local-mutations stage --------------------------------------------------
 # Runs the Executable Mutations records the Plan checks CI job never sees:
 # bin/lib/plan-checks-block local prints the records encode leaves out of the
-# PR-body block (row_runs_in_ci is false for their check). When one of them
-# matches PLAN_ROW_DB_RE it needs the DB, so the stage runs the DB probe first
-# and fails closed (exit 3). A run with no DB-shaped record skips the probe.
+# PR-body block (row_runs_in_ci is false for their check, or their file: is in
+# jsb-native/). When one of them matches PLAN_ROW_DB_RE it needs the DB, so the
+# stage runs the DB probe first and fails closed (exit 3). A run with no
+# DB-shaped record skips the probe.
 stage_local_mutations() {
     local lm_key recs rc rrow rfile rcheck rmatch rrepl db_row=""
     if [ -z "$PLAN" ]; then
@@ -1357,6 +1375,9 @@ if [ "$NEW_TREE" != "$TREE" ]; then
     rm -f "$STATE_DIR/$TREE".*.pass
     say "FAIL the checks changed the working tree (${TREE:0:7} -> ${NEW_TREE:0:7}); commit or gitignore the generated files, then re-run" >&2
     git status --short | head -n 20 >&2
+    if [ -e jsb-native/.git ]; then
+        git -C jsb-native status --short | sed 's/^/jsb-native: /' | head -n 20 >&2
+    fi
     exit 4
 fi
 if [ -n "$COULD_NOT_RUN" ]; then

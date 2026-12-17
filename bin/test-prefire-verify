@@ -886,6 +886,99 @@ test_tree_change_invalidates_cache() {
     want_cnt phpunit 2
 }
 
+# jsb_native_repo <x.sh body>: a nested git repo at jsb-native/ that the outer repo gitignores,
+# as in IBL5 (backlog#2513).
+jsb_native_repo() {
+    (
+        cd "$R" || exit 1
+        printf '/jsb-native/\n' > .gitignore
+        git add .gitignore
+        git commit -q -m ignore
+        mkdir jsb-native
+        cd jsb-native || exit 1
+        git init -q -b main
+        git config user.email t@example.com
+        git config user.name Test
+        printf 'scratch/\n' > .gitignore
+        printf '%s\n' "$1" > x.sh
+        git add -A
+        git commit -q -m init
+    ) || { echo "HARNESS-SETUP: nested repo failed" >&2; exit 2; }
+}
+
+test_jsb_native_edit_invalidates_cache() {
+    local flag
+    for flag in "" --fire-point; do
+        new_case
+        jsb_native_repo 'echo run >> "$CNT/jsb"'
+        write_plan "$(row 1 "cd jsb-native && sh x.sh")"
+        run_gate --plan "$PLAN" $flag; want_rc 0
+        run_gate --plan "$PLAN" $flag; want_rc 0
+        want_out "matrix pass cached for tree"
+        want_cnt jsb 1
+        printf 'exit 1\n' > "$R/jsb-native/x.sh"
+        run_gate --plan "$PLAN" $flag; want_rc 1
+        refute_out "matrix pass cached"
+    done
+}
+
+test_jsb_native_new_file_invalidates_cache() {
+    new_case
+    jsb_native_repo 'echo run >> "$CNT/jsb"; [ ! -e new.txt ]'
+    write_plan "$(row 1 "cd jsb-native && sh x.sh")"
+    run_gate --plan "$PLAN"; want_rc 0
+    # A file the nested repo ignores is outside the key, like an ignored file in the outer repo.
+    mkdir "$R/jsb-native/scratch"; echo x > "$R/jsb-native/scratch/f"
+    run_gate --plan "$PLAN"; want_rc 0
+    want_cnt jsb 1
+    echo x > "$R/jsb-native/new.txt"
+    run_gate --plan "$PLAN"; want_rc 1
+    want_cnt jsb 2
+}
+
+test_jsb_native_edit_reruns_local_mutations() {
+    new_case
+    jsb_native_repo 'grep -qx a ../ibl5/tracked.txt'
+    local chk='cd jsb-native && sh x.sh'
+    write_plan "$(row 1 "$chk")"
+    {
+        printf '\n## Executable Mutations\n\n'
+        printf '%smutation\nrow: 1\nfile: ibl5/tracked.txt\ncheck: %s\n' '```' "$chk"
+        printf 'match: a\nreplace: b\n%s\n' '```'
+    } >> "$PLAN"
+    run_gate --plan "$PLAN" --stage local-mutations; want_rc 0
+    want_out "TRIPPED row 1"
+    run_gate --plan "$PLAN" --stage local-mutations; want_rc 0
+    want_out "local-mutations pass cached"
+    printf 'exit 0\n' > "$R/jsb-native/x.sh"
+    run_gate --plan "$PLAN" --stage local-mutations; want_rc 1
+    refute_out "pass cached"
+}
+
+test_jsb_native_changed_by_checks_refuses() {
+    new_case
+    jsb_native_repo 'echo gen > made.txt'
+    write_plan "$(row 1 "cd jsb-native && sh x.sh")"
+    run_gate --plan "$PLAN"; want_rc 4
+    want_out "changed the working tree"
+    want_out "made.txt"
+    [ -z "$(pass_files '\.pass$')" ] || note "a pass record exists"
+}
+
+test_jsb_native_broken_git_fails_closed() {
+    new_case
+    jsb_native_repo 'exit 0'
+    write_plan "$(row 1 "cd jsb-native && sh x.sh")"
+    # A dangling worktree pointer, then an empty .git that git skips to reach the outer repo.
+    rm -rf "$R/jsb-native/.git"
+    printf 'gitdir: /nonexistent/jsb\n' > "$R/jsb-native/.git"
+    run_gate --plan "$PLAN"; want_rc 3
+    want_out "cannot compute the working-tree hash"
+    rm -f "$R/jsb-native/.git"; mkdir "$R/jsb-native/.git"
+    run_gate --plan "$PLAN"; want_rc 3
+    want_out "cannot compute the working-tree hash"
+}
+
 test_checks_mutating_tree_refuse() {
     new_case
     green_plan
@@ -3595,6 +3688,11 @@ test_db_main_name_needs_boundary
 test_all_green_passes_and_records
 test_cache_hit_skips_rerun
 test_tree_change_invalidates_cache
+test_jsb_native_edit_invalidates_cache
+test_jsb_native_new_file_invalidates_cache
+test_jsb_native_edit_reruns_local_mutations
+test_jsb_native_changed_by_checks_refuses
+test_jsb_native_broken_git_fails_closed
 test_checks_mutating_tree_refuse
 test_adhoc_no_plan_runs_phpunit_only
 test_empty_plan_value_refuses

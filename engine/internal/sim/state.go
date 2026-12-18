@@ -60,6 +60,10 @@ type teamState struct {
 
 	// sweeps counts the substitution sweeps that set this team's lineup.
 	sweeps int
+	// staleGuards holds the players JSB still has guarding each slot after the
+	// closing refill swapped this team's lineup (refillAcrossFoulLimit). It is
+	// all zero when the last sweep did not refill this team.
+	staleGuards [5]int
 
 	// energy/minutes are keyed by PID for every eligible player (on court or
 	// bench). energy may go negative (drain is unfloored); minutes accumulates

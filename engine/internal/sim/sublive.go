@@ -208,10 +208,20 @@ func (gs *gameState) runSubSweep(period, clock int) {
 // team's. The visitor is refilled first, so the home team's test reads the
 // visitor's refilled lineup. JSB also refills when the checked lineup has an
 // empty slot; that case is not ported.
+//
+// The same loop copies the checked lineup into the other team's table of guards
+// (0x4e02d2), which only the net advantage reads (0x4d9002). The home lineup is
+// copied before its own refill, so the visitors go on facing the ratings of the
+// home players the refill took off. The visitor lineup is copied after its
+// refill, so the home team faces the real one.
 func refillAcrossFoulLimit(teams [2]*teamState, picks *[2][5]int) {
 	for t, ts := range teams {
 		other := 1 - t
+		ts.staleGuards = [5]int{}
 		if teams[other].picksPastFoulLimit(picks[other]) {
+			if t == 1 {
+				ts.staleGuards = picks[t]
+			}
 			picks[t] = ts.rosterOrderPicks()
 		}
 	}

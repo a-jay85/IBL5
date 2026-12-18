@@ -20,6 +20,20 @@ func defenderAtSlot(d *teamState, slot int) onCourt {
 	return d.players[0]
 }
 
+// guardAtSlot returns the player whose defense ratings the net advantage reads
+// for def's slot. That is def, except after a closing refill of this lineup,
+// when JSB still reads the player the refill replaced (staleGuards).
+func (t *teamState) guardAtSlot(def onCourt) onCourt {
+	if def.slot < 1 || def.slot > len(t.staleGuards) {
+		return def
+	}
+	p, ok := t.playerByPID[t.staleGuards[def.slot-1]]
+	if !ok {
+		return def
+	}
+	return onCourt{Player: p, slot: def.slot}
+}
+
 // threePtPropensity is the share of a player's attempts that are 3-pointers,
 // from r_3ga / (r_fga + r_3ga). An unrated roster defaults to 0.25 so the engine
 // still attempts some 3s without dividing by zero.
@@ -294,7 +308,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// The slot-matched defender's game plan settings move their defense
 		// ratings here, whatever the outcome code. guard feeds the net advantage
 		// only; every later read of the defender uses def.
-		guard := defenseGamePlan(def, gs.rng)
+		guard := defenseGamePlan(defense.guardAtSlot(def), gs.rng)
 		net := netAdvantage(pt, shifted, guard, penalty, false, gs.gameType)
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go): live values in the normal/baseline path, league-mean

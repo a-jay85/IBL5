@@ -35,7 +35,8 @@
 # worktree (default $(dirname MAIN_WT)/IBL5-worktrees/jsb-parity-integration, override
 # JSB_PARITY_INTEGRATION_WT) replace it. One gh read remains, as tooling only: while
 # the ledger's day_pr is set without merged_at, `gh pr view jsb-parity-integration`
-# lists the failed checks, and one webhook names them per head sha.
+# lists the failed checks, and one webhook names them per head sha. That webhook waits,
+# with the sha unspent, while the PR is busy (DAY_PR_BUSY_FILTER).
 #
 # An unchanged fire refires after 6 hours. The ledger's engine_green field is left
 # out of "unchanged": the loop rewrites it on its own runs. While every active id in blockers.json
@@ -157,6 +158,18 @@ CAPTURE_FILTER='.rows[] | select(.status == "captured") | .id'
 FAILED_CONCLUSIONS='["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","ERROR"]'
 # Day PR on the integration branch: set and not yet merged.
 DAY_PR_FILTER='(.day_pr // null) as $d | if $d != null and (($d.merged_at // null) == null) then "open" else "none" end'
+# Why a failed day PR is not ready for a fix run yet, or nothing when it is ready. The run
+# stops on each of these (steps/day-pr-fix.md), and a head sha gets only one webhook.
+# Only check runs count as running: a review hold keeps the "All checks settled" status
+# pending. A crashed post-plan leaves its label on, so the label stops counting once the
+# head commit is DAY_PR_LABEL_MAX_S old. A missing commit date counts as old: it fires.
+DAY_PR_QUIET_S=1800
+DAY_PR_LABEL_MAX_S=3600
+DAY_PR_BUSY_FILTER='($now - ((.commits // []) | last | .committedDate // "" | (try fromdateiso8601 catch 0))) as $age
+    | if any(.statusCheckRollup[]?; .__typename == "CheckRun" and ((.status // "COMPLETED") != "COMPLETED")) then "a check is still running"
+      elif $age < $label_max and any(.labels[]?; .name == "post-plan-running") then "post-plan is still running"
+      elif $age < $quiet then "the last commit is under 30 minutes old"
+      else "" end'
 PARITY_DIR="${JSB_WATCH_PARITY_DIR:-$MAIN_WT/jsb-native/parity}"
 JSB_NATIVE="${JSB_WATCH_JSB_NATIVE:-$MAIN_WT/jsb-native}"
 JSB_BIN="${JSB_WATCH_BIN:-$SCRIPT_DIR}"
@@ -1197,15 +1210,17 @@ route_act() {
 # per head sha. This gh read is tooling only and drives no parity state, so any
 # failure of it is skipped.
 day_pr_failures() {
-    local ledger="$1" st view sha names
+    local ledger="$1" st view sha names busy
     st=$(jq -r "$DAY_PR_FILTER" "$ledger" 2>/dev/null) || return 0
     [ "$st" = open ] || return 0
-    view=$(gh pr view jsb-parity-integration --repo a-jay85/IBL5 --json statusCheckRollup,headRefOid 2>/dev/null) || return 0
+    view=$(gh pr view jsb-parity-integration --repo a-jay85/IBL5 --json statusCheckRollup,headRefOid,labels,commits 2>/dev/null) || return 0
     sha=$(printf '%s' "$view" | jq -r '.headRefOid // ""' 2>/dev/null) || return 0
     [ -n "$sha" ] || return 0
     names=$(printf '%s' "$view" | jq -r --argjson failed "$FAILED_CONCLUSIONS" '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select(((.conclusion // .state // "") | ascii_upcase) as $c | any($failed[]; . == $c)) | (.name // .context // "check")] | unique | join(",")' 2>/dev/null) || return 0
     [ -n "$names" ] || return 0
     if grep -qxF -- "day-pr:$sha" "$FIRED_SHAS" 2>/dev/null; then return 0; fi
+    busy=$(printf '%s' "$view" | jq -r --argjson now "$NOW" --argjson quiet "$DAY_PR_QUIET_S" --argjson label_max "$DAY_PR_LABEL_MAX_S" "$DAY_PR_BUSY_FILTER" 2>/dev/null) || busy=""
+    if [ -n "$busy" ]; then echo "decision: hold day-PR check report ($busy)"; return 0; fi
     if loop_held; then echo "decision: hold day-PR check report (loop fix in flight: $LOOP_HOLD)"; return 0; fi
     names=$(printf '%s' "$names" | tr -c 'A-Za-z0-9._,-' '_')
     fire_webhook "day-pr-checks-failed:$names" nolast

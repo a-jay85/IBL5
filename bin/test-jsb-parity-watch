@@ -200,6 +200,14 @@ gh_day_pr() {
     jq -n --arg sha "$1" --argjson roll "$2" '{headRefOid: $sha, statusCheckRollup: $roll}' > "$S/fix/gh-view.json"
 }
 
+# day_pr_busy <commit-age-s> [label]: give the day PR a last commit of that age, and a label.
+day_pr_busy() {
+    jq --argjson t "$((BASE - $1))" --arg l "${2:-}" \
+        '.commits = [{committedDate: "2020-01-01T00:00:00Z"}, {committedDate: ($t | todateiso8601)}]
+         | .labels = (if $l == "" then [] else [{name: $l}] end)' "$S/fix/gh-view.json" > "$S/view.tmp"
+    mv "$S/view.tmp" "$S/fix/gh-view.json"
+}
+
 # day_pr_open: mark the sandbox ledger's day PR as set and unmerged.
 day_pr_open() {
     jq '.day_pr = {recording: "rec-1", through: 3, fired_at: "2026-11-22T00:00:00Z", merged_at: null}' \
@@ -953,6 +961,44 @@ case_watch_day_pr_failed_checks_reported() {
     run_watch
     h_absent "merged day PR: gh never called" "$S/log/gh.argv"
     h_eq "merged day PR: no webhook" 0 "$(cnt curl)"
+}
+
+case_watch_day_pr_busy_waits() {
+    local running pending_status
+    running='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"a"},{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":"","name":"b"}]'
+    pending_status='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"a"},{"__typename":"StatusContext","context":"All checks settled","state":"PENDING"}]'
+    sandbox day_pr_busy
+    day_pr_open
+    gh_day_pr aaa "$running"
+    day_pr_busy 7200
+    run_watch
+    h_eq "a check still runs: no webhook" 0 "$(cnt curl)"
+    h_contains "a check still runs: says why" "$(out)" "hold day-PR check report (a check is still running)"
+    gh_day_pr aaa "$ROLL_FAILED"
+    day_pr_busy 3599 post-plan-running
+    run_watch
+    h_eq "post-plan label on: no webhook" 0 "$(cnt curl)"
+    h_contains "post-plan label on: says why" "$(out)" "hold day-PR check report (post-plan is still running)"
+    day_pr_busy 1799 plan-checks
+    run_watch
+    h_eq "commit under 30 minutes old: no webhook" 0 "$(cnt curl)"
+    h_contains "young commit: says why" "$(out)" "hold day-PR check report (the last commit is under 30 minutes old)"
+    h_not_contains "held: the sha is not spent" "$(slurp "$S/home/.cache/jsb-parity-watch.fired-shas")" "day-pr:"
+    day_pr_busy 1800 plan-checks
+    run_watch
+    h_eq "quiet again on the same sha: one webhook" 1 "$(cnt curl)"
+    sandbox day_pr_stuck_label
+    day_pr_open
+    gh_day_pr aaa "$ROLL_FAILED"
+    day_pr_busy 3600 post-plan-running
+    run_watch
+    h_eq "label left on for an hour: one webhook" 1 "$(cnt curl)"
+    sandbox day_pr_pending_status
+    day_pr_open
+    gh_day_pr aaa "$pending_status"
+    day_pr_busy 7200
+    run_watch
+    h_eq "a pending status is not a running check: one webhook" 1 "$(cnt curl)"
 }
 
 case_integration_branch_reaper_protected() {

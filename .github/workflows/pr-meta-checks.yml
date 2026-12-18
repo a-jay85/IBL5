@@ -1,7 +1,7 @@
 name: PR meta checks
 
-# Consolidated runner for the seven former standalone PR meta-check workflows
-# (adr-required, doc-freshness, refactor-flag, hot-files, orphan-css,
+# Consolidated runner for former standalone PR meta-check workflows
+# (adr-required, doc-freshness, refactor-flag, hot-files,
 # pr-collisions, e2e-hygiene). One runner per PR event instead of up to seven,
 # trading wall-time (sequential steps) for far fewer runners under the
 # post-rebase storm. Each check reports independently via `if: !cancelled()`.
@@ -87,15 +87,6 @@ jobs:
               - 'ibl5/classes/**'
               - 'bin/check-hot-files'
               - 'bin/lib/scan-scope.sh'
-              - '.github/workflows/pr-meta-checks.yml'
-            orphancss:
-              - 'ibl5/design/**.css'
-              - 'ibl5/**.php'
-              - 'ibl5/**.js'
-              - 'ibl5/**.twig'
-              - 'ibl5/**.tpl'
-              - 'ibl5/**.html'
-              - 'bin/check-orphan-css'
               - '.github/workflows/pr-meta-checks.yml'
             missingstyle:
               - 'ibl5/classes/**'
@@ -472,18 +463,6 @@ jobs:
         with:
           header: hot-files
           delete: true
-
-      - name: Run bin/check-orphan-css
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.orphancss == 'true' }}
-        continue-on-error: true
-        run: bin/check-orphan-css | tee orphan-css.txt
-
-      - name: Post orphan-css comment
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.orphancss == 'true' }}
-        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
-        with:
-          header: orphan-css
-          path: orphan-css.txt
 
       - name: Run bin/test-check-missing-style
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.missingstyle == 'true' }}

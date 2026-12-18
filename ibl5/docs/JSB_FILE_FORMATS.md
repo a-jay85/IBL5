@@ -1,6 +1,6 @@
 ---
 description: Jump Shot Basketball binary file format specifications.
-last_verified: 2026-12-15
+last_verified: 2026-12-18
 ---
 
 # Jump Shot Basketball (JSB) Engine File Format Specifications
@@ -460,11 +460,11 @@ Carries each GM's submitted depth-chart settings — most importantly the per-pl
 | Offset | Width | Field | Used by engine? |
 |--------|-------|-------|-----------------|
 | 0 | 2 | `dc_minutes` | **Yes** — lineup/rotation selection |
-| 2 | 2 | `dc_of` | No |
-| 4 | 2 | `dc_df` | **Yes.** Moves the defender's ratings |
-| 6 | 2 | `dc_oi` | **Yes, when above 0.** Moves the defender's ratings |
-| 8 | 2 | `dc_di` | **Yes.** Moves the defender's ratings |
-| 10 | 2 | `dc_bh` | No |
+| 2 | 2 | `dc_of` | **Yes, when 1 or 3.** Changes the player's offensive rebound rate |
+| 4 | 2 | `dc_df` | **Yes.** Moves the defender's ratings. 1 and 3 also change the player's defensive rebound rate |
+| 6 | 2 | `dc_oi` | **Yes.** Changes the player's shots, turnovers, assists and energy. Above 0 it also moves the defender's ratings |
+| 8 | 2 | `dc_di` | **Yes.** Changes the player's steals, blocks, fouls and energy, and moves the defender's ratings |
+| 10 | 2 | `dc_bh` | **Yes.** Changes the player's shots, turnovers, assists and energy |
 
 A team's `dc_minutes` across its playing slots sums to ≈ 240 (5 players × 48 minutes).
 
@@ -487,7 +487,10 @@ These values are stored in `ibl_plr` and snapshotted into `ibl_saved_depth_chart
 - **PHP (authoritative):** `classes/JsbParser/PlbFileParser.php`; slot→player resolution in `classes/PlrParser/PlrOrdinalMap.php`.
 - **Go (backup harness):** `engine/internal/backup/plb.go` (`ReadPlb` → ordinal→`PlbSlot` map with all six fields, wired into the bundle by `engine/internal/backup/assemble.go`).
 
-Both readers parse the `dc_of/df/oi/di/bh` fields. The sim reads `dc_df`, `dc_oi` and `dc_di` to move the defender's ratings (`engine/internal/sim/defensegameplan.go`), and 0 moves nothing.
+Both readers parse the `dc_of/df/oi/di/bh` fields. JSB uses the five fields in two places, and 0 changes nothing in either one:
+
+- **Once per game**, all five change the player's rates. The Go port is `engine/internal/sim/gamesettings.go`. Only the replay tool (`engine/cmd/jsbreplay`) runs it today, so a regular Go sim skips this step.
+- **Once per trip**, `dc_df`, `dc_oi` and `dc_di` move the defender's ratings. The Go port is `engine/internal/sim/defensegameplan.go`, and every Go sim runs it.
 
 ---
 

@@ -196,8 +196,57 @@ func (gs *gameState) runSubSweep(period, clock int) {
 		if res.Garbage || lastEmpty {
 			res.Picks[t] = ts.swapPicks(res.Picks[t])
 		}
+	}
+	refillAcrossFoulLimit(gs.sweepTeams, &res.Picks)
+	for t, ts := range gs.sweepTeams {
 		ts.applySweepPicks(res.Picks[t], period, clock, gs.emit)
 	}
+}
+
+// refillAcrossFoulLimit closes the sweep (0x4e0295 to 0x4e04a8). JSB checks one
+// team's lineup (0x4e02be, the > 6 compare at 0x4e02ef) and refills the other
+// team's. The visitor is refilled first, so the home team's test reads the
+// visitor's refilled lineup. JSB also refills when the checked lineup has an
+// empty slot; that case is not ported.
+func refillAcrossFoulLimit(teams [2]*teamState, picks *[2][5]int) {
+	for t, ts := range teams {
+		other := 1 - t
+		if teams[other].picksPastFoulLimit(picks[other]) {
+			picks[t] = ts.rosterOrderPicks()
+		}
+	}
+}
+
+// picksPastFoulLimit reports whether any pick has more than six fouls. The
+// sweep bars a player only at exactly six, so a seventh foul makes him eligible
+// again and he can be picked.
+func (t *teamState) picksPastFoulLimit(picks [5]int) bool {
+	for _, pid := range picks {
+		if pid != 0 && t.fouls[pid] > subSweepFoulOut {
+			return true
+		}
+	}
+	return false
+}
+
+// rosterOrderPicks ports the refill that closes the sweep (0x4e0328 to
+// 0x4e0496): the first five named players in roster order who are short of six
+// fouls, one per slot. It reads no injury, depth or energy, and draws nothing.
+// A slot with nobody left stays 0.
+func (t *teamState) rosterOrderPicks() [5]int {
+	var picks [5]int
+	n := 0
+	for _, p := range t.roster {
+		if n == len(picks) {
+			break
+		}
+		if p.Name == "" || t.fouls[p.PID] >= subSweepFoulOut {
+			continue
+		}
+		picks[n] = p.PID
+		n++
+	}
+	return picks
 }
 
 // benchScan ports the first two passes of the sweep's bench scan (0x4dfcf6 to

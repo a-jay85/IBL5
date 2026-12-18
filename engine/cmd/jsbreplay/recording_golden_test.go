@@ -59,6 +59,10 @@ var recordingGoldens = []struct {
 	// 31 league dates, Jan 1 to Jan 31. Players with offense, defense or
 	// ball-handling settings tip off at their uncut season energy here (#4871).
 	{name: "rec-20261218-1438", file: "rec-20261218-1438.golden.json.gz", presses: 65, games: 215, loads: []int{1}},
+	// 31 league dates, Mar 1 to Mar 31, one game per Sim Day press. After a foul-limit
+	// refill of the home lineup, visiting shooters still face the replaced players'
+	// defense ratings here (#4876).
+	{name: "rec-20261218-1927", file: "rec-20261218-1927.golden.json.gz", presses: 217, games: 217, loads: []int{1}},
 }
 
 // loadPoint returns the press whose files JSB had loaded when it simmed day, and

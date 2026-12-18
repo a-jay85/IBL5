@@ -17,7 +17,7 @@ type blockSlotInput struct {
 	d60    int     // two-point make rate, per mille (D60)
 	d88    float64 // two-point attempts per 48 minutes (twoPARate)
 	d80    int     // three-point make rate, per mille (D80)
-	da8    float64 // three-point attempts per 48 minutes (threePtBucketWeight)
+	da8    float64 // three-point attempts per 48 minutes (threePARate)
 }
 
 // blockPickResult is blockPick's full working: the default slot draw, the
@@ -107,7 +107,7 @@ func blockSlotInputs(defenders []onCourt) [5]blockSlotInput {
 		in[i] = blockSlotInput{
 			energy: float64(p.energy), de8: p.DE8,
 			d60: p.D60, d88: twoPARate(p),
-			d80: p.D80, da8: threePtBucketWeight(p),
+			d80: p.D80, da8: threePARate(p),
 		}
 	}
 	return in

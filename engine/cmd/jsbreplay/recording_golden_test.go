@@ -53,6 +53,9 @@ var recordingGoldens = []struct {
 	// league once, before the last press. The block step reads a defender's season
 	// three-point rate here, not the rate the game settings lower (#4868).
 	{name: "rec-20261218-0653", file: "rec-20261218-0653.golden.json.gz", presses: 169, games: 169, loads: []int{1, 169}},
+	// 31 league dates, Jan 1 to Jan 31. Players with offense, defense or
+	// ball-handling settings tip off at their uncut season energy here (#4871).
+	{name: "rec-20261218-1438", file: "rec-20261218-1438.golden.json.gz", presses: 65, games: 215, loads: []int{1}},
 }
 
 // loadPoint returns the press whose files JSB had loaded when it simmed day, and

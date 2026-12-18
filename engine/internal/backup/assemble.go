@@ -298,17 +298,30 @@ const (
 // .plr records. Nine params use the j18Eligible population (the name and
 // MIN > 2×GP gate at 0x439773-0x4397cb). p5 is a different cell, bank +0x5d0:
 // it sums before that gate, and only the first eight roster slots of each
-// team. An empty slot's record carries one minute and no name, and the parser
-// drops it, so each missing slot adds a minute back. Returns the zero value when ΣMIN ≤ 0.
-func computeLeagueNonMatchedParams(players []PlrPlayer) nonMatchedLeagueParams {
+// team. It sums empty slots too. ReadPlr drops their pid-0 rows, so empty
+// carries them (ReadPlrEmptySlots). An empty row holds 1 minute and sometimes
+// 1 turnover, and both count. A slot with no row at all, in players or empty,
+// adds 1 minute and no production. Returns the zero value when ΣMIN ≤ 0.
+func computeLeagueNonMatchedParams(players, empty []PlrPlayer) nonMatchedLeagueParams {
 	var sumMIN, sum2PA, sumFTA, sum3PA, sumProd, prodMIN float64
 	var sumORB, sumDRB, sumAST, sumSTL, sumTOV, sumBLK float64
-	emptySlots := lastRosterSlot / teamSlots * prodBankSlots
-	for _, p := range players {
-		if s := p.Ordinal - 1; s >= 0 && s < lastRosterSlot && s%teamSlots < prodBankSlots {
+	missingSlots := lastRosterSlot / teamSlots * prodBankSlots
+	inBank := func(p PlrPlayer) bool {
+		s := p.Ordinal - 1
+		return s >= 0 && s < lastRosterSlot && s%teamSlots < prodBankSlots
+	}
+	for _, p := range empty {
+		if inBank(p) {
 			sumProd += productionComposite(p)
 			prodMIN += float64(p.RealLifeMIN)
-			emptySlots--
+			missingSlots--
+		}
+	}
+	for _, p := range players {
+		if inBank(p) {
+			sumProd += productionComposite(p)
+			prodMIN += float64(p.RealLifeMIN)
+			missingSlots--
 		}
 		if !j18Eligible(p) {
 			continue
@@ -328,7 +341,7 @@ func computeLeagueNonMatchedParams(players []PlrPlayer) nonMatchedLeagueParams {
 		return nonMatchedLeagueParams{}
 	}
 	per48 := func(sum float64) float64 { return sum / sumMIN * 48.0 }
-	prod48 := sumProd / (prodMIN + float64(max(emptySlots, 0))) * 48.0
+	prod48 := sumProd / (prodMIN + float64(max(missingSlots, 0))) * 48.0
 	return nonMatchedLeagueParams{
 		TwoPA48: per48(sum2PA),
 		FTA48:   per48(sumFTA),
@@ -505,6 +518,10 @@ type AssembleOptions struct {
 	// rec-20261212-1303, league tables built from PID 3278's cut line break
 	// day 97 game 0. nil means players is the load.
 	Loaded []PlrPlayer
+	// EmptySlots holds the .plr's empty roster rows, from ReadPlrEmptySlots.
+	// Only the league p5 sum reads them. nil counts each empty slot in the
+	// first eight as 1 minute and no production.
+	EmptySlots []PlrPlayer
 }
 
 // ToBundle assembles a parsed .plr roster and .sch schedule into a
@@ -573,7 +590,7 @@ func ToBundle(players []PlrPlayer, sched []SchGame, opts AssembleOptions) (bundl
 	// Ten-param bank for the per-player +0x350 NON-MATCHED term — computed
 	// once over the raw records (its own ungated population, see
 	// computeLeagueNonMatchedParams), consumed per player in toBundlePlayer.
-	nmParams := computeLeagueNonMatchedParams(loaded)
+	nmParams := computeLeagueNonMatchedParams(loaded, opts.EmptySlots)
 
 	rosterTeams := make(map[int]bool, 32)
 	bundlePlayers := make([]bundle.Player, 0, len(players))

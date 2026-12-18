@@ -49,6 +49,9 @@ var recordingGoldens = []struct {
 	// once, before press 18. The league production average counts the stats on
 	// empty roster rows here (#4861).
 	{name: "rec-20261217-2308", file: "rec-20261217-2308.golden.json.gz", presses: 53, games: 196, loads: []int{1, 18}},
+	// 31 league dates, Dec 1 to Dec 31. A seventh foul on one team makes JSB refill
+	// the other team's lineup here (#4870).
+	{name: "rec-20261218-1259", file: "rec-20261218-1259.golden.json.gz", presses: 60, games: 212, loads: []int{1}},
 	// 25 league dates, Feb 5 to Mar 1, one game per Sim Day press. JSB reloaded the
 	// league once, before the last press. The block step reads a defender's season
 	// three-point rate here, not the rate the game settings lower (#4868).

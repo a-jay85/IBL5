@@ -725,17 +725,24 @@ def outcome_line_span(body: str) -> tuple[int, int] | None:
     return b, e + len(OUTCOME_LINE_END)
 
 
-def upsert_outcome_line(body: str, line: str | None, proof: str | None = None) -> str:
-    """Carry the plan's Outcome and Proof lines into the PR body. Idempotent.
+def upsert_outcome_line(body: str, line: str | None, proof: str | None = None,
+                        jsb_commit: str | None = None) -> str:
+    """Carry the plan's Outcome, Proof and jsb-native commit lines into the PR body. Idempotent.
 
-    Both lines sit inside one span, so the body guards cover both (ADR-0351). A
+    All lines sit inside one span, so the body guards cover them (ADR-0351). A
     present span is replaced; else the span goes in after the first paragraph of the
-    body. A None line adds nothing and removes nothing; a None proof renders the
-    Outcome line alone."""
-    if line is None:
+    body. With all three None nothing is added or removed. Each None row is left out,
+    so a None proof renders the Outcome line alone. `jsb_commit` is the plan's
+    `**jsb-native commit:**` line(s), copied as written so the jsb-native check reads
+    the same lines without the plan. The Proof and jsb-native lines are written even
+    when the plan has no Outcome line: the check reads both, and dropping them would
+    turn a held PR into `none`."""
+    jsb_row = f"{jsb_commit.strip()}\n" if jsb_commit and jsb_commit.strip() else ""
+    if line is None and proof is None and not jsb_row:
         return body
+    outcome_row = f"**Outcome to prove:** {line.strip()}\n" if line is not None else ""
     proof_row = f"**Proof:** {proof.strip()}\n" if proof is not None else ""
-    block = f"{OUTCOME_LINE_BEGIN}\n**Outcome to prove:** {line.strip()}\n{proof_row}{OUTCOME_LINE_END}"
+    block = f"{OUTCOME_LINE_BEGIN}\n{outcome_row}{proof_row}{jsb_row}{OUTCOME_LINE_END}"
     body = body or ""
     span = outcome_line_span(body)
     if span is not None:

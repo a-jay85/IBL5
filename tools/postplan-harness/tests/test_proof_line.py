@@ -55,7 +55,11 @@ def test_upsert_outcome_line_carries_proof():
     alone = classify.upsert_outcome_line(SUMMARY, OUTCOME, None)
     assert "**Proof:**" not in alone
     assert f"**Outcome to prove:** {OUTCOME}\n{classify.OUTCOME_LINE_END}" in alone
-    assert classify.upsert_outcome_line(SUMMARY, None, PROOF) == SUMMARY
+    assert classify.upsert_outcome_line(SUMMARY, None, None) == SUMMARY
+    # No Outcome line: the Proof line still rides, for the body-only jsb-native check.
+    proof_only = classify.upsert_outcome_line(SUMMARY, None, PROOF)
+    assert f"{classify.OUTCOME_LINE_BEGIN}\n**Proof:** {PROOF}\n{classify.OUTCOME_LINE_END}" in proof_only
+    assert "Outcome to prove" not in proof_only
 
 
 def test_runner_body_carries_proof_line():

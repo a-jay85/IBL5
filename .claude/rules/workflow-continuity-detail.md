@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-16
+last_verified: 2026-12-17
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -132,3 +132,20 @@ exactly one `<prefix>-<slug>.md` (the shape `/plan` produces when the plan filen
 branch name disagree). An adopted drift match HOLDS auto-merge for that run via arming
 condition (13), because adoption is a guess; two or more candidates is ambiguous and stays
 plan-blind.
+
+## jsb-native landing flow
+
+A plan with work in the private jsb-native repo lands that half first (ADR-0357).
+
+1. Branch in a nested jsb-native worktree off fresh `origin/main`. Run `git -C <main checkout>/jsb-native fetch origin main`, then `git -C <main checkout>/jsb-native worktree add -b <slug> <IBL5 worktree>/jsb-native origin/main`.
+2. Push the branch. The `parity-tests` job runs on the `jsb-native-docker` runner. It must be green, with every skip listed on `skip_allowlist.txt`.
+3. Open a PR into jsb-native main. Wait for green, then squash-merge it.
+4. Wait for `parity-tests` to go green on the main merge commit.
+5. Write `**jsb-native commit:** <40-hex main sha>` under `## Outcome` in the IBL5 plan, below the `**Proof:**` line.
+6. Fire the IBL5 post-plan. The harness holds the PR unless that commit is on main and its `parity-tests` run succeeded. The named proof test must exist there, be off the allowlist, and sit in a file that commit changed.
+7. For a runner image change, run `tools/ci-runner/start.sh` in jsb-native. It checks that the runner is idle and tags the old image `:prev`. It keeps the registration in the `jsb-native-ci-runner-state` volume. `start.sh --rollback` brings `:prev` back.
+
+If `parity-tests` was pending or red when post-plan ran, fire post-plan again once it is green.
+A plan with jsb-native work carries the line from the start, as `**jsb-native commit:** pending`. That holds the PR as `malformed-marker` until step 5 fills in the commit.
+Without the line, the check looks for jsb-native work in the Proof line and in the Critical Files entries, and holds with `no-marker` when it finds some. It cannot see an edited jsb-native file that the plan marks as reference only.
+The harness copies the commit line, the Proof line and a `**jsb-native files:** changed|reference only` line into the PR body's outcome block. A run that cannot find the plan reads them there and gives the same answer.

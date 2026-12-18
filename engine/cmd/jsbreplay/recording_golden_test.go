@@ -45,6 +45,10 @@ var recordingGoldens = []struct {
 	// 28 playoff dates, every game of one postseason, from the first round to the
 	// finals. The recording starts after the regular season.
 	{name: "rec-20261216-1404", file: "rec-20261216-1404.golden.json.gz", presses: 43, games: 86, loads: []int{1}},
+	// 29 league dates, Nov 2 to Nov 30, from opening day. JSB reloaded the league
+	// once, before press 18. The league production average counts the stats on
+	// empty roster rows here (#4861).
+	{name: "rec-20261217-2308", file: "rec-20261217-2308.golden.json.gz", presses: 53, games: 196, loads: []int{1, 18}},
 }
 
 // loadPoint returns the press whose files JSB had loaded when it simmed day, and

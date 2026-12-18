@@ -180,7 +180,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		}
 		// The defender's game plan moves their ratings after the outcome roll, as
 		// on the half-court path (possession.go).
-		guard := defenseGamePlan(def, gs.rng)
+		guard := defenseGamePlan(defense.guardAtSlot(def), gs.rng)
 		net := transitionNet(guard, false, gs.gameType)
 		// Make/foul/turnover arms route through the gameState freeze wrappers
 		// (freeze.go) on the transition path too, so a frozen Make/Foul/TVR arm

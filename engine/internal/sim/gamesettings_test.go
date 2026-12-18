@@ -115,3 +115,17 @@ func TestWithGameSettingsLeavesTheSeasonRecords(t *testing.T) {
 		t.Errorf("D90 = %v, want below %v", out[0].D90, before.D90)
 	}
 }
+
+// The block step reads a defender's season three-point rate (+0xDA8), which the
+// settings pass leaves alone. Only +0xDB0 moves.
+func TestGameSettingsLeaveTheBlockStepsThreeRate(t *testing.T) {
+	p := settingsPlayer()
+	p.DCBh = 2
+	g := onCourt{Player: applyGameSettings(p, SettingsDraw{Ball: 1.5, OffBoard: 1, DefBoard: 1})}
+	if threePtBucketWeight(g) >= 4.8 {
+		t.Fatalf("DB0 = %v, want the settings to lower it below 4.8", threePtBucketWeight(g))
+	}
+	if got := blockSlotInputs([]onCourt{g})[0].da8; math.Abs(got-4.8) > 1e-9 {
+		t.Errorf("block step da8 = %v, want the season rate 4.8", got)
+	}
+}

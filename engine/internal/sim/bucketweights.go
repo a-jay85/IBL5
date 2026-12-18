@@ -333,6 +333,18 @@ func threePtBucketWeight(p onCourt) float64 {
 	return twoPtBucketWeight(p) * threePtPropensity(p)
 }
 
+// threePARate is the +0xDA8 season three-point-attempt rate, 3GA/MIN×48. The
+// game settings pass (FUN_004e4e90) rewrites +0xDB0 and leaves +0xDA8 alone, so
+// a routine that reads +0xDA8 must not see this game's settings. The block step
+// is one: FUN_004e3400 loads it at 0x4e366b. Without real-life minutes it falls
+// back to threePtBucketWeight's stand-in.
+func threePARate(p onCourt) float64 {
+	if p.RealLifeMIN > 0 {
+		return per48Min(p.RealLife3GA, p.RealLifeMIN)
+	}
+	return threePtBucketWeight(p)
+}
+
 // andOneBucketWeight is the matchup×0.25 + made-rate stand-in, floored to
 // andOneBucketFloor (0.03, the verbatim JSB floor). The mq term (≈−0.02 under
 // default ratings) contributes negligible negative weight; the made-rate term

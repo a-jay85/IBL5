@@ -20,7 +20,7 @@ func TestTipoffEnergy_PL0014Fixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadPlr: %v", err)
 	}
-	nm := computeLeagueNonMatchedParams(players)
+	nm := computeLeagueNonMatchedParams(players, nil)
 	want := map[int]int{393: 614, 394: 480, 402: 487, 396: 636, 398: 530, 542: 593, 541: 530, 543: 572, 547: 593, 552: 480}
 	seen := map[int]bool{}
 	for _, p := range players {

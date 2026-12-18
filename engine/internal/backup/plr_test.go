@@ -175,6 +175,37 @@ func TestReadPlr_RealLifeBlock(t *testing.T) {
 	}
 }
 
+// TestReadPlrEmptySlots: only pid-0 rows in records 1-960 come back, with
+// their real-life block. Offsets restated literally (52/56/100).
+func TestReadPlrEmptySlots(t *testing.T) {
+	player := newPlrRecord(1, 100, 1, 25, "Real Player", "SG", 75, 6, 5)
+	slot := []byte(newPlrRecord(2, 0, 1, 0, "", "", 0, 0, 0))
+	plrField(slot, 52, itoaPad(1, 4))  // GP
+	plrField(slot, 56, itoaPad(1, 4))  // MIN
+	plrField(slot, 100, itoaPad(1, 4)) // TVR
+	late := newPlrRecord(961, 0, 1, 0, "", "", 0, 0, 0)
+	data := player + "\r\n" + string(slot) + "\r\n" + late + "\r\n"
+
+	rows, err := ReadPlrEmptySlots(strings.NewReader(data))
+	if err != nil {
+		t.Fatalf("ReadPlrEmptySlots: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("got %d rows, want 1 (pid 100 and ordinal 961 skipped): %+v", len(rows), rows)
+	}
+	r := rows[0]
+	if r.Ordinal != 2 || r.RecordIndex != 2 || r.RealLifeGP != 1 || r.RealLifeMIN != 1 || r.RealLifeTVR != 1 {
+		t.Errorf("row = ord %d rec %d GP %d MIN %d TVR %d, want 2/2/1/1/1",
+			r.Ordinal, r.RecordIndex, r.RealLifeGP, r.RealLifeMIN, r.RealLifeTVR)
+	}
+
+	bad := []byte(newPlrRecord(3, 0, 1, 0, "", "", 0, 0, 0))
+	copy(bad[100:104], "1x  ")
+	if _, err := ReadPlrEmptySlots(strings.NewReader(string(bad) + "\r\n")); !errors.Is(err, ErrBadField) {
+		t.Errorf("bad TVR: err = %v, want ErrBadField", err)
+	}
+}
+
 // TestReadPlr_RealLifeSTLTVR_BlankZero: blank STL/TVR columns (all-spaces) parse to 0, no error.
 func TestReadPlr_RealLifeSTLTVR_BlankZero(t *testing.T) {
 	buf := []byte(newPlrRecord(1, 100, 1, 25, "Rookie", "PG", 70, 5, 5))

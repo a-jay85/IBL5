@@ -722,7 +722,7 @@ func TestNonMatchedTerm_Computed(t *testing.T) {
 		RealLifeAST: 250, RealLifeSTL: 80,
 		RealLifeTVR: 120, RealLifeBLK: 40,
 	}
-	lp := computeLeagueNonMatchedParams([]PlrPlayer{pl})
+	lp := computeLeagueNonMatchedParams([]PlrPlayer{pl}, nil)
 	if math.Abs(lp.Prod48-29400.0/1255) > 1e-9 || math.Abs(lp.TwoPA48-31.2) > 1e-9 {
 		t.Fatalf("league params: Prod48 = %v (want 23.4263), TwoPA48 = %v (want 31.2)", lp.Prod48, lp.TwoPA48)
 	}
@@ -734,15 +734,47 @@ func TestNonMatchedTerm_Computed(t *testing.T) {
 	bench := pl
 	bench.Ordinal = 9
 	bench.RealLifeFGM = 700
-	if got := computeLeagueNonMatchedParams([]PlrPlayer{pl, bench}).Prod48; math.Abs(got-29400.0/1255) > 1e-9 {
+	if got := computeLeagueNonMatchedParams([]PlrPlayer{pl, bench}, nil).Prod48; math.Abs(got-29400.0/1255) > 1e-9 {
 		t.Errorf("slot 9 leaked into Prod48: %v", got)
 	}
 
 	// Records beyond the 1-960 scan never feed the param bank.
 	out := pl
 	out.RecordIndex = leagueShotBaselineMaxRecordIndex + 1
-	if lp := computeLeagueNonMatchedParams([]PlrPlayer{out}); lp != (nonMatchedLeagueParams{}) {
+	if lp := computeLeagueNonMatchedParams([]PlrPlayer{out}, nil); lp != (nonMatchedLeagueParams{}) {
 		t.Errorf("out-of-scan record leaked into params: %+v", lp)
+	}
+}
+
+// TestLeagueNonMatchedParams_EmptySlotRows: p5 sums an empty slot's own row.
+// Worked by hand: the TestNonMatchedTerm_Computed player gives Prod 612.5 over
+// 1000 MIN. Slot 2's row (MIN 1, TVR 1) adds production −0.75 and 1 minute.
+// Slot 3's row (MIN 1, TVR 0) adds 0 and 1 minute. Slot 9's row sits past the
+// first eight and adds nothing. The other 253 first-eight slots have no row
+// and add 1 minute each. p5 = 611.75 / 1255 × 48 = 29364/1255.
+func TestLeagueNonMatchedParams_EmptySlotRows(t *testing.T) {
+	pl := PlrPlayer{
+		Ordinal: 1, RecordIndex: 1, Name: "NM Fixture",
+		RealLifeGP: 50, RealLifeMIN: 1000,
+		RealLifeFGM: 400, RealLifeFGA: 800,
+		RealLifeFTM: 150, RealLifeFTA: 200,
+		RealLife3GM: 50, RealLife3GA: 150,
+		RealLifeORB: 100, RealLifeREB: 300,
+		RealLifeAST: 250, RealLifeSTL: 80,
+		RealLifeTVR: 120, RealLifeBLK: 40,
+	}
+	empty := []PlrPlayer{
+		{Ordinal: 2, RecordIndex: 2, RealLifeGP: 1, RealLifeMIN: 1, RealLifeTVR: 1},
+		{Ordinal: 3, RecordIndex: 3, RealLifeMIN: 1},
+		{Ordinal: 9, RecordIndex: 9, RealLifeMIN: 1, RealLifeTVR: 1},
+	}
+	lp := computeLeagueNonMatchedParams([]PlrPlayer{pl}, empty)
+	if math.Abs(lp.Prod48-29364.0/1255) > 1e-9 {
+		t.Errorf("Prod48 = %v, want 29364/1255 = %v", lp.Prod48, 29364.0/1255)
+	}
+	// The other nine params never read empty rows.
+	if math.Abs(lp.TwoPA48-31.2) > 1e-9 || math.Abs(lp.TOV48-5.76) > 1e-9 {
+		t.Errorf("TwoPA48 = %v (want 31.2), TOV48 = %v (want 5.76)", lp.TwoPA48, lp.TOV48)
 	}
 }
 

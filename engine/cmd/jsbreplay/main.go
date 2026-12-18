@@ -229,6 +229,9 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	if opts.LeagueGameMinutes, err = readLeagueGameMinutes(plrPath); err != nil {
 		return err
 	}
+	if opts.EmptySlots, err = readFile(plrPath, backup.ReadPlrEmptySlots); err != nil {
+		return err
+	}
 	if plbPath != "" {
 		if opts.Depth, err = readPlb(plbPath); err != nil {
 			return err

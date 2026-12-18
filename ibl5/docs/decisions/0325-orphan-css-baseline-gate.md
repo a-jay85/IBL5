@@ -1,6 +1,6 @@
 ---
 description: Blocks CI on a new CSS class selector with no source token, using a committed baseline of today's candidates
-last_verified: 2026-12-06
+last_verified: 2026-12-18
 ---
 
 # ADR-0325: Orphan-CSS Baseline Gate
@@ -38,3 +38,7 @@ ADR-0050 added `bin/check-orphan-css` as an advisory tool. It exits 0 and posts 
 - `bin/orphan-css-baseline.txt` is the committed baseline.
 - `.github/workflows/tests.yml` runs the `static-guards` step.
 - `.claude/rules/css-architecture-detail.md` holds the Orphan-CSS Audit worklist steps.
+
+## Addendum 2026-12-18: the PR comment is removed
+
+`.github/workflows/pr-meta-checks.yml` no longer runs the default mode or posts the orphan-CSS comment, and `bin/run-meta-checks-local` drops the matching step. The comment listed the same baseline candidates on every PR, and the owner rarely acted on it. The blocking `--strict` step in the `static-guards` job of `.github/workflows/tests.yml` is unchanged. The default mode stays as a local tool. `bin/pr-burndown-read` still filters the comment, because open PRs can carry an old one.

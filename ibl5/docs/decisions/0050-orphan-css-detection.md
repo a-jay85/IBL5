@@ -1,6 +1,6 @@
 ---
 description: Advisory tool and CI workflow for detecting orphan CSS class candidates in ibl5/design/
-last_verified: 2026-10-29
+last_verified: 2026-12-18
 ---
 
 # ADR-0050: Orphan CSS Detection
@@ -91,3 +91,7 @@ carries the step-4 caveat so the list reads as "source-absent, crawl-pending," n
 - `.github/workflows/pr-meta-checks.yml` — non-blocking CI workflow (the `orphan-css` check, consolidated from the former `orphan-css.yml`)
 - `bin/check-hot-files` — advisory-gate precedent
 - `ibl5/design/` — CSS source directory (extraction scope)
+
+## Addendum 2026-12-18: the CI comment is removed
+
+The `orphan-css` check and its sticky comment are gone from `.github/workflows/pr-meta-checks.yml`. The blocking gate in [ADR-0325](0325-orphan-css-baseline-gate.md) covers pull requests. `bin/check-orphan-css` stays, with `--crawl` for a local audit.

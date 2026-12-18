@@ -129,3 +129,27 @@ func TestGameSettingsLeaveTheBlockStepsThreeRate(t *testing.T) {
 		t.Errorf("block step da8 = %v, want the season rate 4.8", got)
 	}
 }
+
+// JSB stores the live energy before the settings pass cuts +0xDFC, so a player
+// tips off with the uncut energy and comes back at halftime with the cut one.
+func TestSettingsCutTheCeilingButNotTheTipOffEnergy(t *testing.T) {
+	season := []bundle.Player{settingsPlayer()}
+	season[0].Stamina, season[0].DCOi, season[0].DCDi = 480, 1, 2
+	season[0].DCPGDepth = 1
+	players := withGameSettings(season, map[int]SettingsDraw{7: neutralDraw})
+	if players[0].Stamina != 410 {
+		t.Fatalf("ceiling = %d, want 410", players[0].Stamina)
+	}
+	records := &EnergyRecords{}
+	tm := newTeamState(players, 1, false)
+	tm.seedTipOffEnergy(season)
+	tm.startGame(records)
+	if tm.energy[7] != 480 || records.energy[1] != 480 || tm.players[0].energy != 480 {
+		t.Errorf("tip-off energy = %v, record %v, on court %v, want 480",
+			tm.energy[7], records.energy[1], tm.players[0].energy)
+	}
+	tm.restoreFull()
+	if tm.energy[7] != 410 {
+		t.Errorf("halftime energy = %v, want 410", tm.energy[7])
+	}
+}

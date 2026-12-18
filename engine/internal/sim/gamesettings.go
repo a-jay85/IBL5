@@ -44,7 +44,8 @@ func settingPercent(steps int) float64 {
 // the trade is the player's own draw. An offense step raises his
 // shots and turnovers and lowers his assists. A defense step raises his steals,
 // blocks and fouls. Both cost energy. The two-point attempt rate (+0xD88) stays
-// as it was. With every setting at 0 the player comes back unchanged.
+// as it was. The energy cut moves Stamina, the ceiling and the halftime energy,
+// but not the energy a player tips off with (seedTipOffEnergy). With every setting at 0 the player comes back unchanged.
 func applyGameSettings(p bundle.Player, d SettingsDraw) bundle.Player {
 	off, offInv := settingPercent(p.DCOi), settingPercent(-p.DCOi)
 	def, defInv := settingPercent(p.DCDi), settingPercent(-p.DCDi)

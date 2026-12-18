@@ -79,6 +79,8 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	if records == nil {
 		records = &EnergyRecords{}
 	}
+	visitor.seedTipOffEnergy(b.Players)
+	home.seedTipOffEnergy(b.Players)
 	visitor.startGame(records)
 	home.startGame(records)
 

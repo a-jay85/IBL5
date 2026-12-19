@@ -1,10 +1,18 @@
 package sim
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/result"
@@ -270,5 +278,382 @@ func TestSeasonKeepsCutLines(t *testing.T) {
 	next.Restore(pr.State())
 	if next.lines[7] != pr.lines[7] {
 		t.Fatalf("restored line = %+v, want %+v", next.lines[7], pr.lines[7])
+	}
+}
+
+// seasonSeed is the seed of the normal-sim season tests. 1988 passes all three
+// carry-state tests (practice injuries, sitting out, confidence), so no seed
+// scan was needed.
+const seasonSeed = 1988
+
+// practiceTestRating is the injury rating (DF8) of every player in
+// multiDateBundle. The stand-in a rating-only bundle gets is 2 to 5, a chance
+// of about 0.02% per practice roll, so no practice injury would ever happen.
+const practiceTestRating = 200
+
+// multiDateBundle is the fixture bundle with a longer schedule: 24 league dates
+// from 2026-11-01, 2 league dates after the trade deadline (2027-03-02 and
+// 2027-03-03), then 3 playoff dates from 2027-04-20. Each date is one game
+// between the bundle's two teams, with the home side alternating by date.
+//
+// The fixture players carry no league record order, real-life line or
+// intangibles rating, and the normal sim has no column for them, so each carries
+// a stand-in here: an Ordinal (the practice roll skips Ordinal 0), a real-life
+// line (the conditioning roll and the minutes check read it) and Intangibles 9,
+// the rating that lets a confidence rise (a rise needs a minutes roll above 9).
+func multiDateBundle(t *testing.T) bundle.Bundle {
+	t.Helper()
+	b := loadFixtureBundle(t)
+	if len(b.Teams) < 2 {
+		t.Fatalf("fixture has %d teams, want 2", len(b.Teams))
+	}
+	a, c := b.Teams[0].TeamID, b.Teams[1].TeamID
+	// A team that falls below five healthy players never ends a game, so each
+	// team carries a second copy of its players as bench depth.
+	for _, p := range slices.Clone(b.Players) {
+		p.PID += 1000
+		p.Name += " bench"
+		b.Players = append(b.Players, p)
+	}
+	b.Players = slices.Clone(b.Players)
+	inTeam := map[int]int{}
+	for i := range b.Players {
+		// A record sits in its team's block of teamSlots records.
+		inTeam[b.Players[i].TeamID]++
+		b.Players[i].Ordinal = (b.Players[i].TeamID-1)*teamSlots + inTeam[b.Players[i].TeamID]
+		b.Players[i].RealLifeGP = 82 - 3*i
+		b.Players[i].RealLifeMIN = 12 * b.Players[i].RealLifeGP
+		b.Players[i].Intangibles = 9
+		b.Players[i].DF8 = practiceTestRating
+	}
+	b.Schedule = nil
+	add := func(day time.Time, typ bundle.GameType) {
+		g := bundle.Game{HomeTeamID: a, VisitorTeamID: c, Date: day.Format("2006-01-02"), GameType: typ}
+		if len(b.Schedule)%2 == 1 {
+			g.HomeTeamID, g.VisitorTeamID = c, a
+		}
+		b.Schedule = append(b.Schedule, g)
+	}
+	start := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	for d := 0; d < 24; d++ {
+		add(start.AddDate(0, 0, d), bundle.GameTypeRegular)
+	}
+	add(time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC), bundle.GameTypeRegular)
+	add(time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC), bundle.GameTypeRegular)
+	for d := 0; d < 3; d++ {
+		add(time.Date(2027, 4, 20+d, 0, 0, 0, 0, time.UTC), bundle.GameTypePlayoff)
+	}
+	return b
+}
+
+// seasonStep is one played game and the season right after it.
+type seasonStep struct {
+	gr    result.GameResult
+	state SeasonState
+	heal  int
+}
+
+// playSeasonSteps runs runSeason and records every game with the state after it.
+func playSeasonSteps(t *testing.T, b bundle.Bundle, seed uint64) []seasonStep {
+	t.Helper()
+	heals, err := scheduleHeals(b.Schedule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps []seasonStep
+	err = runSeason(b, rng.New(seed), func(s *Season, gr result.GameResult) error {
+		st := s.State()
+		st.Conditioning = maps.Clone(st.Conditioning)
+		steps = append(steps, seasonStep{gr: gr, state: st, heal: heals[len(steps)]})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
+}
+
+// seasonLines is every game of a RunSeason as one JSON line.
+func seasonLines(t *testing.T, b bundle.Bundle, seed uint64) [][]byte {
+	t.Helper()
+	var lines [][]byte
+	err := RunSeason(b, seed, func(gr result.GameResult) error {
+		line, err := json.Marshal(gr)
+		if err != nil {
+			return err
+		}
+		lines = append(lines, append(line, '\n'))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+func TestRunSeasonRollsPracticeInjuries(t *testing.T) {
+	steps := playSeasonSteps(t, multiDateBundle(t), seasonSeed)
+	for k, s := range steps {
+		if s.heal == 0 {
+			continue
+		}
+		inGame := map[int]bool{}
+		for _, in := range s.gr.Injuries {
+			inGame[in.PID] = true
+		}
+		for pid := range s.state.Games {
+			// Newly hurt after this date's last game, and not by the game itself:
+			// only the practice roll that follows it could have done it.
+			if k > 0 && steps[k-1].state.Games[pid] > 0 {
+				continue
+			}
+			if !inGame[pid] {
+				return
+			}
+		}
+	}
+	t.Error("no player was hurt after a date's last game by a roll the game did not list")
+}
+
+func TestRunSeasonSitsOutUntilHealed(t *testing.T) {
+	steps := playSeasonSteps(t, multiDateBundle(t), seasonSeed)
+	sat, back := 0, 0
+	hurt := map[int]bool{}
+	for k := 0; k+1 < len(steps); k++ {
+		st := steps[k].state
+		minutes, _, _ := boxMinutes(steps[k+1].gr)
+		for pid, games := range st.Games {
+			if games <= st.Healed+st.PlayoffHealed {
+				continue
+			}
+			hurt[pid] = true
+			sat++
+			if minutes[pid] != 0 {
+				t.Errorf("game %d: player %d is out until game count %d (healed %d) but played %d minutes", k+1, pid, games, st.Healed+st.PlayoffHealed, minutes[pid])
+			}
+		}
+		for pid := range hurt {
+			if st.Games[pid] <= st.Healed+st.PlayoffHealed && minutes[pid] > 0 {
+				back++
+				delete(hurt, pid)
+			}
+		}
+	}
+	if sat == 0 {
+		t.Error("no player sat out a game")
+	}
+	if back == 0 {
+		t.Error("no hurt player played again after his injury healed")
+	}
+}
+
+func TestRunSeasonMovesConfidence(t *testing.T) {
+	steps := playSeasonSteps(t, multiDateBundle(t), seasonSeed)
+	first, last := steps[0].state.Confidence, steps[len(steps)-1].state.Confidence
+	for pid, l := range last {
+		if l.Confidence != first[pid].Confidence {
+			return
+		}
+	}
+	t.Error("no player's confidence differs between the first and last game")
+}
+
+func TestRunSeasonRollsConditionOnHeal(t *testing.T) {
+	steps := playSeasonSteps(t, multiDateBundle(t), seasonSeed)
+	rolled := 0
+	for k, s := range steps {
+		for pid, c := range s.state.Conditioning {
+			rolled++
+			if c < 91 || c > 100 {
+				t.Errorf("game %d: player %d conditioning %d, want 91 to 100", k, pid, c)
+			}
+			if k == 0 || steps[k-1].state.Games[pid] == 0 {
+				t.Errorf("game %d: player %d has a conditioning roll but was not hurt before", k, pid)
+			}
+		}
+	}
+	if rolled == 0 {
+		t.Error("no hurt player healed with a conditioning roll")
+	}
+}
+
+func TestNewBundleSeasonConditionsFromRealLifeGames(t *testing.T) {
+	roll := func(realLifeGames int) int {
+		b := bundle.Bundle{Players: []bundle.Player{{PID: 1, TeamID: 1, Ordinal: 1, RealLifeGP: realLifeGames, InjuryGames: 1}}}
+		s := newBundleSeason(b)
+		s.condition(1, rng.New(7))
+		c, ok := s.State().Conditioning[1]
+		if !ok {
+			t.Fatalf("GP %d: no conditioning roll for the healed player", realLifeGames)
+		}
+		return c
+	}
+	if got := roll(82); got != 100 {
+		t.Errorf("82 real-life games: conditioning %d, want 100", got)
+	}
+	r := rng.New(7)
+	r.Raw()
+	if got, want := roll(0), partCondition(r.Raw()); got != want {
+		t.Errorf("0 real-life games: conditioning %d, want %d", got, want)
+	}
+}
+
+func TestSeasonPlayGameAppliesSettingsDraws(t *testing.T) {
+	b := loadFixtureBundle(t)
+	for i := range b.Players {
+		b.Players[i].DCOf, b.Players[i].DCDf, b.Players[i].DCBh, b.Players[i].DCOi = 3, 1, 2, 1
+	}
+	g := b.Schedule[0]
+	clone := func() bundle.Bundle {
+		c := b
+		c.Players = slices.Clone(b.Players)
+		return c
+	}
+	one := func(c bundle.Bundle) bundle.Bundle {
+		c.Schedule = []bundle.Game{g}
+		return c
+	}
+
+	// Confidence 5 for everyone, so the Ball draws are not scaled to 0.
+	season := newBundleSeason(clone())
+	st := SeasonState{Confidence: map[int]ConfidenceLine{}}
+	for _, p := range b.Players {
+		st.Confidence[p.PID] = ConfidenceLine{Confidence: 5}
+	}
+	season.Restore(st)
+	confidence := season.ConfidenceByPID()
+	a, err := season.PlayGame(clone(), g, rng.New(5), &EnergyRecords{}, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rb := rng.New(5)
+	settings, err := GameStartPass(b.Players, g, confidence, rb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withSettings, err := SimulateWith(one(clone()), 0, Options{RNG: rb, EnergyRecords: &EnergyRecords{}, CutInPlace: true, SettingsDraws: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(a, withSettings.Games[0]) {
+		t.Error("PlayGame differs from GameStartPass then SimulateWith with its settings")
+	}
+
+	rc := rng.New(5)
+	if _, err := GameStartPass(b.Players, g, confidence, rc); err != nil {
+		t.Fatal(err)
+	}
+	without, err := SimulateWith(one(clone()), 0, Options{RNG: rc, EnergyRecords: &EnergyRecords{}, CutInPlace: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.DeepEqual(withSettings.Games[0], without.Games[0]) {
+		t.Error("the same game without the settings draws is identical, so the settings change nothing")
+	}
+}
+
+func TestSeasonPlayoffGameSkipsConfidence(t *testing.T) {
+	b := loadFixtureBundle(t)
+	play := func(typ bundle.GameType) (before, after map[int]ConfidenceLine) {
+		g := b.Schedule[0]
+		g.GameType = typ
+		p := b
+		p.Players = slices.Clone(b.Players)
+		s := newBundleSeason(p)
+		before = s.State().Confidence
+		if _, err := s.PlayGame(p, g, rng.New(3), &EnergyRecords{}, 0, false); err != nil {
+			t.Fatal(err)
+		}
+		return before, s.State().Confidence
+	}
+	before, after := play(bundle.GameTypePlayoff)
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("a playoff game changed the confidence rows: %v -> %v", before, after)
+	}
+	before, after = play(bundle.GameTypeRegular)
+	if reflect.DeepEqual(before, after) {
+		t.Error("a regular game left the confidence rows unchanged")
+	}
+}
+
+func TestScheduleHealsCountsLeagueDates(t *testing.T) {
+	reg := func(d string) bundle.Game { return bundle.Game{Date: d, GameType: bundle.GameTypeRegular} }
+	po := func(d string) bundle.Game { return bundle.Game{Date: d, GameType: bundle.GameTypePlayoff} }
+	got, err := scheduleHeals([]bundle.Game{reg("d1"), reg("d1"), reg("d2"), po("p1"), po("p1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []int{0, 1, 2, 0, 3}; !reflect.DeepEqual(got, want) {
+		t.Errorf("heals = %v, want %v", got, want)
+	}
+}
+
+func TestScheduleHealsRejectsRepeatedDate(t *testing.T) {
+	b := bundle.Bundle{Schedule: []bundle.Game{{Date: "d1"}, {Date: "d2"}, {Date: "d1"}}}
+	if _, err := scheduleHeals(b.Schedule); err == nil || !strings.Contains(err.Error(), `"d1"`) {
+		t.Errorf("scheduleHeals error = %v, want one naming d1", err)
+	}
+	emitted := 0
+	err := RunSeason(b, 1, func(result.GameResult) error { emitted++; return nil })
+	if err == nil || !strings.Contains(err.Error(), `"d1"`) {
+		t.Errorf("RunSeason error = %v, want one naming d1", err)
+	}
+	if emitted != 0 {
+		t.Errorf("emit called %d times, want 0", emitted)
+	}
+}
+
+func TestRunSeasonEmptySchedule(t *testing.T) {
+	b := loadFixtureBundle(t)
+	b.Schedule = nil
+	emitted := 0
+	if err := RunSeason(b, 1, func(result.GameResult) error { emitted++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if emitted != 0 {
+		t.Errorf("emit called %d times, want 0", emitted)
+	}
+}
+
+func TestRunSeasonStopsOnEmitError(t *testing.T) {
+	want := errors.New("stop")
+	emitted := 0
+	err := RunSeason(multiDateBundle(t), seasonSeed, func(result.GameResult) error { emitted++; return want })
+	if !errors.Is(err, want) || emitted != 1 {
+		t.Errorf("err = %v after %d emits, want %v after 1", err, emitted, want)
+	}
+}
+
+func TestRunSeasonDeterministic(t *testing.T) {
+	b := multiDateBundle(t)
+	a, c := seasonLines(t, b, seasonSeed), seasonLines(t, b, seasonSeed)
+	if !reflect.DeepEqual(a, c) {
+		t.Error("two runs on the same seed differ")
+	}
+	if reflect.DeepEqual(a, seasonLines(t, b, seasonSeed+1)) {
+		t.Error("a different seed gave the same season")
+	}
+}
+
+func TestRunSeasonGolden(t *testing.T) {
+	h := sha256.New()
+	for _, line := range seasonLines(t, multiDateBundle(t), seasonSeed) {
+		h.Write(line)
+	}
+	got := []byte(hex.EncodeToString(h.Sum(nil)) + "\n")
+	path := filepath.Join("testdata", "season_golden.sha256")
+	if *update {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read golden: %v (run with -update to create it)", err)
+	}
+	if string(want) != string(got) {
+		t.Errorf("season hash = %s, want %s", got, want)
 	}
 }

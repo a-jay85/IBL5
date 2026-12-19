@@ -127,7 +127,7 @@ The first three milestones replay saves where almost every depth-chart setting i
 
 A replay only proves the engine right on the JSB code a recording ran. The loop now counts that code. A branch here is one side of a conditional jump inside a game routine. The code is in `tools/branch_coverage/` in jsb-native, and nothing it captures comes into this repo.
 
-**Markers.** While the loop records a game day, it can place a one-time marker on each branch. At its first hit inside a game routine, a marker writes one byte and removes itself. A hit outside a game routine does nothing, and the marker stays. It reads and changes nothing in JSB. A branch too short to mark safely is reported as `unmeasured`, with the reason.
+**Markers.** While the loop records a game day, it can place a one-time marker on each branch. At its first hit inside a game routine, a marker writes one byte and removes itself. A hit outside a game routine does nothing, and the marker stays. It reads and changes nothing in JSB. A branch that cannot be marked safely, such as one that is too short, is reported as `unmeasured`.
 
 **Trial first.** Markers stay off until a trial on the test VM passes. The trial records the same days with and without markers. It passes only when every dice roll matches, the recording takes at most 1.5 times as long and at least 85% of branches can carry a marker. `trial.json` holds the verdict. While it says `pending`, the loop's `begin` answers `branch-trial` and runs the trial itself once the VM is up.
 

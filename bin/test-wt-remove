@@ -165,6 +165,17 @@ stack_cases() {
     h_contains "case S7: ibl5-s7-dir torn down" "$LOG" "-p ibl5-s7-dir "
     h_absent "case S7: s7-dir removed" "$WTS/s7-dir"
 
+    echo "== case S7b: wt-remove <abs path> spelled through a symlinked parent (backlog#2394)"
+    mkstack s7b-dir s7b-br
+    ln -s "$TMP" "$TMP/linked"
+    run_stub_rm "$TMP/linked/IBL5-worktrees/s7b-dir"
+    h_eq "case S7b: rc 0" 0 "$RC"
+    h_contains "case S7b: ibl5-s7b-dir torn down" "$LOG" "-p ibl5-s7b-dir "
+    h_absent "case S7b: s7b-dir removed" "$WTS/s7b-dir"
+    run_stub_rm "$TMP/linked/elsewhere-s7b"
+    h_eq "case S7b: symlinked path outside the parent rc 1" 1 "$RC"
+    h_contains "case S7b: outside message" "$OUT" "is outside"
+
     echo "== case S8: wt-down <abs path> --stop stops that stack only"
     mkstack s8-dir s8-br
     run_stub_down "$WTS/s8-dir" --stop

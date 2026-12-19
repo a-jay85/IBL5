@@ -1880,4 +1880,66 @@ else
     echo "SKIP: keep-previews-orphan-* (no node or lsof)"
 fi
 
+# ----------------------------------------------------------------------------
+# cleanup hands bin/wt-remove the directory, never a bare name (backlog#2394).
+# The real wt-remove looks a bare name up as a branch first, so a worktree that
+# holds a branch named after the target used to be removed in its place.
+# ----------------------------------------------------------------------------
+# bn_env — scratch repo at its physical path with the real bin/wt-remove.
+bn_env() {
+    local e
+    e="$(new_env)"
+    e="$(cd "$e" && pwd -P)"
+    mkdir -p "$e/bin/lib"
+    cp "$SCRIPT_DIR/wt-remove" "$e/bin/wt-remove"
+    cp "$SCRIPT_DIR"/lib/*.sh "$e/bin/lib/"
+    printf '%s\n' "$e"
+}
+# bn_bystander <main> <dir> <branch> — unmerged worktree <dir> on <branch>.
+bn_bystander() {
+    git -C "$1" worktree add -q -b "$3" "$2" master 2>/dev/null
+    printf 'x\n' > "$2/own.txt"
+    git -C "$2" add own.txt
+    git -C "$2" commit -qm own
+}
+bn_present() { if [ -e "$2" ]; then pass "$1"; else failcase "$1 — missing: $2"; fi; }
+bn_absent()  { if [ -e "$2" ]; then failcase "$1 — still present: $2"; else pass "$1"; fi; }
+
+# External layout, named mode.
+e="$(bn_env)"; wts="$(dirname "$e")/IBL5-worktrees"
+add_merged_wt "$e" vbranch "$wts/victim-dir"
+bn_bystander "$e" "$wts/bystander" victim-dir
+run_cleanup_split "$e" victim-dir
+assert_rc "bare-name-external-rc" 0 "$SPLIT_RC"
+bn_absent "bare-name-external-target-removed" "$wts/victim-dir"
+bn_present "bare-name-external-bystander-kept" "$wts/bystander/own.txt"
+assert_absent "bare-name-external-target-branch-deleted" '.' "$(git -C "$e" branch --list vbranch)"
+assert_match "bare-name-external-bystander-branch-kept" 'victim-dir' "$(git -C "$e" branch --list victim-dir)"
+
+# Legacy <main>/worktrees/ layout with branch == directory: still removed.
+e="$(bn_env)"
+add_merged_wt "$e" legacy-same
+run_cleanup_split "$e" legacy-same
+bn_absent "bare-name-legacy-same-name-still-removed" "$e/worktrees/legacy-same"
+
+# Legacy layout whose name is another worktree's branch: neither is removed by
+# name, and the leftover directory is reported.
+e="$(bn_env)"; wts="$(dirname "$e")/IBL5-worktrees"
+add_merged_wt "$e" vbranch "$e/worktrees/victim-dir"
+bn_bystander "$e" "$wts/bystander" victim-dir
+run_cleanup_split "$e" victim-dir
+bn_present "bare-name-legacy-bystander-kept" "$wts/bystander/own.txt"
+assert_match "bare-name-legacy-leftover-reported" "Note: .*victim-dir.* left on disk" "$(cat "$SPLIT_OUT")"
+
+# Registered under a different-cased parent (case-insensitive FS only).
+e="$(bn_env)"; wts="$(dirname "$e")/IBL5-worktrees"
+mkdir -p "$wts"
+if [ -d "$(dirname "$e")/ibl5-WORKTREES" ]; then
+    add_merged_wt "$e" cased "$(dirname "$e")/ibl5-WORKTREES/cased"
+    run_cleanup_split "$e" --all
+    bn_absent "bare-name-different-case-removed" "$wts/cased"
+else
+    echo "SKIP: bare-name-different-case-removed (case-sensitive FS)"
+fi
+
 h_done

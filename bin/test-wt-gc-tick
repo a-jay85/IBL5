@@ -451,7 +451,8 @@ if [ -n "${STUB_CASE_DIR:-}" ]; then printf '%s\n' "$@" > "$STUB_CASE_DIR/wt-rem
 for a in "$@"; do
     case "$a" in --*) ;; *) [ -z "$name" ] && name="$a" ;; esac
 done
-exec git -C "$root" worktree remove --force "$(dirname "$root")/IBL5-worktrees/$name"
+case "$name" in /*) ;; *) name="$(dirname "$root")/IBL5-worktrees/$name" ;; esac
+exec git -C "$root" worktree remove --force "$name"
 SH
     chmod +x "$envdir/main/bin/wt-remove"
     # Stub bin/wt-down: records argv, never calls docker.
@@ -1319,7 +1320,7 @@ rt "${E_ON[@]}" -- --force
 chk_rc E7 0
 log_has 'empty reaped e-old branch=e-old age=10d' || note_err "no reaped line"
 [ -d "$(wt_dir e-old)" ] && note_err "worktree still present"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'e-old\n--volumes')" ] || note_err "wt-remove argv not exactly e-old --volumes"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir e-old)")" ] || note_err "wt-remove argv not exactly <path of e-old> --volumes"
 has_branch e-old && note_err "branch still present"
 tips_has "$SHA refs/heads/e-old" || note_err "tips lacks sha"
 finish_case
@@ -1342,7 +1343,7 @@ rt "${E_ON[@]}" -- --dry-run --force
 chk_rc E9 0
 [ "$(refs_snapshot)" = "$B_REFS" ] || note_err "refs changed"
 [ "$(wt_snapshot)" = "$B_WT" ] || note_err "worktrees changed"
-log_has 'DRY-RUN would: .*wt-remove e-old --volumes' || note_err "no DRY-RUN wt-remove line"
+log_has "DRY-RUN would: .*wt-remove $(wt_dir e-old) --volumes" || note_err "no DRY-RUN wt-remove line"
 finish_case
 fi
 
@@ -1615,7 +1616,7 @@ has_branch br/landed && note_err "branch still present"
 tips_has "$SHA refs/heads/br/landed" || note_err "tips lacks sha"
 KEEP="$(git -C "$ENV_MAIN" for-each-ref --format='%(refname) %(objectname)' refs/wt-gc-archive/)"
 grep -qE "^refs/wt-gc-archive/[0-9]+/heads/br/landed $SHA\$" <<< "$KEEP" || note_err "no keep-ref"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'cl-landed\n--volumes')" ] || note_err "wt-remove argv not exactly cl-landed --volumes"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir cl-landed)")" ] || note_err "wt-remove argv not exactly <path of cl-landed> --volumes"
 log_has 'landed keep cl-extra: adds content' || note_err "extra-content branch not kept"
 grep -q 'cl-landed' "$CD/stale.tsv" 2>/dev/null && note_err "reaped worktree is in the stale list"
 grep -q 'cl-extra' "$CD/stale.tsv" 2>/dev/null || note_err "kept row missing from the stale list"
@@ -1729,7 +1730,7 @@ FILES="$(git -C "$ENV_MAIN" ls-tree -r --name-only "$SNAP" 2>/dev/null)"
 grep -qxF 'notes/a.md' <<< "$FILES" || note_err "notes/a.md not in the snapshot"
 grep -qxF 'b.txt' <<< "$FILES" || note_err "b.txt not in the snapshot"
 tips_has "$SNAP refs/heads/br/ub-old" || note_err "tips lacks the snapshot"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'ub-old\n--volumes')" ] || note_err "wt-remove argv not exactly ub-old --volumes"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir ub-old)")" ] || note_err "wt-remove argv not exactly <path of ub-old> --volumes"
 [ -d "$(wt_dir ub-old)" ] && note_err "worktree still present"
 log_has 'reap done steps_failed=0' || note_err "a step failed"
 finish_case
@@ -1857,7 +1858,7 @@ rt "${D_ON[@]}" STUB_SKIP_LINES="$CD/skips" -- --force
 chk_rc D2 0
 log_has 'dirty reaped d2 paths=1' || note_err "not reaped"
 [ -d "$(wt_dir d2)" ] && note_err "worktree still present"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'd2\n--volumes')" ] || note_err "wt-remove argv"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir d2)")" ] || note_err "wt-remove argv"
 has_branch d2 && note_err "branch still present"
 tips_has "$SHA refs/heads/d2" || note_err "tips lacks sha"
 finish_case
@@ -1935,7 +1936,7 @@ B_REFS="$(refs_snapshot)"; B_WT="$(wt_snapshot)"
 rt "${D_ON[@]}" STUB_SKIP_LINES="$CD/skips" -- --dry-run --force
 [ "$(refs_snapshot)" = "$B_REFS" ] || note_err "refs changed"
 [ "$(wt_snapshot)" = "$B_WT" ] || note_err "worktrees changed"
-log_has 'DRY-RUN would: .*wt-remove d8 --volumes' || note_err "no DRY-RUN line"
+log_has "DRY-RUN would: .*wt-remove $(wt_dir d8) --volumes" || note_err "no DRY-RUN line"
 finish_case
 fi
 
@@ -2133,7 +2134,7 @@ rt "${DT_ON[@]}" -- --force
 chk_rc DT1 0
 log_has 'detached reaped dt1 sha=' || note_err "not reaped"
 [ -d "$(wt_dir dt1)" ] && note_err "worktree still present"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'dt1\n--volumes')" ] || note_err "wt-remove argv"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir dt1)")" ] || note_err "wt-remove argv"
 arch_has 1700000000/wt/dt1 || note_err "no archive ref"
 finish_case
 fi
@@ -4088,6 +4089,87 @@ log_has 'stack kept s1: live work' || note_err "no live-work keep line"
 printf 'ibl5-php-other\n' > "$CD/ps"
 rt "${ST_ON[@]}" STUB_IDLE=60 STUB_DF_KB=$LOW_KB --
 st_stopped s1
+finish_case
+fi
+
+# ── wt-remove gets the directory, never a bare name (backlog#2394) ──
+# The real bin/wt-remove looks a bare name up as a branch first, so these cases
+# replace the stub with it. "bystander" holds a branch named after the victim.
+# real_wt_remove — install the real bin/wt-remove and its libs in the fixture.
+real_wt_remove() {
+    mkdir -p "$ENV_MAIN/bin/lib"
+    cp "$(dirname "$TICK")/wt-remove" "$ENV_MAIN/bin/wt-remove"
+    cp "$(dirname "$TICK")"/lib/*.sh "$ENV_MAIN/bin/lib/"
+    printf '.wt-slug\n' >> "$ENV_MAIN/.git/info/exclude"
+}
+# bn_check <victim> — the victim directory is gone, the bystander is intact,
+# and wt-down was aimed at the victim directory only.
+bn_check() {
+    [ -d "$(wt_dir "$1")" ] && note_err "target $1 still present"
+    [ -f "$(wt_dir bystander)/README.md" ] || note_err "bystander removed"
+    [ "$(git -C "$(wt_dir bystander)" symbolic-ref --short HEAD 2>/dev/null)" = "$1" ] \
+        || note_err "bystander lost its branch"
+    [ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "$(wt_dir "$1") --volumes" ] \
+        || note_err "wt-down argv: $(cat "$CD/wt-down-argv" 2>/dev/null)"
+}
+# bn_bystander <branch> — a worktree holding <branch>, plus a .wt-slug each.
+# The victim's dir mtime is its age, so it is restored after the write.
+bn_bystander() {
+    mk_wt bystander "$1" age_days=10
+    touch -r "$(wt_dir "$1")" "$CD/mtime"
+    printf '%s\n' "$1" > "$(wt_dir "$1")/.wt-slug"
+    touch -r "$CD/mtime" "$(wt_dir "$1")"
+    printf 'bystander\n' > "$(wt_dir bystander)/.wt-slug"
+}
+
+if should_run BN1-empty-same-named-branch; then
+fx BN1-empty-same-named-branch
+real_wt_remove
+mk_wt e-old br/other age_days=10; row EMPTY e-old
+bn_bystander e-old
+rt "${E_ON[@]}" -- --force
+chk_rc BN1 0
+log_has 'empty reaped e-old branch=br/other' || note_err "no reaped line"
+bn_check e-old
+has_branch br/other && note_err "target branch still present"
+finish_case
+fi
+
+if should_run BN2-unborn-same-named-branch; then
+fx BN2-unborn-same-named-branch
+real_wt_remove
+mk_unborn ub-old br/ub-old 5
+bn_bystander ub-old
+rt "${UB_ON[@]}" -- --force
+chk_rc BN2 0
+log_has 'unborn reaped ub-old' || note_err "no reaped line"
+bn_check ub-old
+finish_case
+fi
+
+if should_run BN3-detached-same-named-branch; then
+fx BN3-detached-same-named-branch
+real_wt_remove
+mk_detached dt1 age_days=5
+bn_bystander dt1
+rt "${DT_ON[@]}" -- --force
+chk_rc BN3 0
+log_has 'detached reaped dt1 sha=' || note_err "no reaped line"
+bn_check dt1
+finish_case
+fi
+
+# BN4 — wt-remove reached through a symlinked parent spells the worktrees dir
+# differently from the tick; the worktree must still be removable.
+if should_run BN4-symlinked-wt-remove; then
+fx BN4-symlinked-wt-remove
+real_wt_remove
+mk_wt e-old e-old age_days=10; row EMPTY e-old
+ln -s "$CD/env" "$CD/envlink"
+rt "${E_ON[@]}" WT_GC_WT_REMOVE="$CD/envlink/main/bin/wt-remove" -- --force
+chk_rc BN4 0
+log_has 'empty reaped e-old' || note_err "not reaped"
+[ -d "$(wt_dir e-old)" ] && note_err "target still present"
 finish_case
 fi
 

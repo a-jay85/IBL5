@@ -489,7 +489,7 @@ These values are stored in `ibl_plr` and snapshotted into `ibl_saved_depth_chart
 
 Both readers parse the `dc_of/df/oi/di/bh` fields. JSB uses the five fields in two places, and 0 changes nothing in either one:
 
-- **Once per game**, all five change the player's rates. The Go port is `engine/internal/sim/gamesettings.go`. Only the replay tool (`engine/cmd/jsbreplay`) runs it today, so a regular Go sim skips this step.
+- **Once per game**, all five change the player's rates. The Go port is `engine/internal/sim/gamesettings.go`. Both the replay tool (`engine/cmd/jsbreplay`) and the regular sim (`engine/cmd/jsbsim`) run it before every game, through `Season.PlayGame` in `engine/internal/sim/season.go`.
 - **Once per trip**, `dc_df`, `dc_oi` and `dc_di` move the defender's ratings. The Go port is `engine/internal/sim/defensegameplan.go`, and every Go sim runs it.
 
 ---

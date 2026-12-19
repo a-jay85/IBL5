@@ -168,7 +168,7 @@ func tradeLists(players []bundle.Player, healed int) map[int][]bool {
 // right before it trades, so healed counts that heal too: pass 1 when players
 // was read on the date itself. A player hurt since then counts as
 // healthy. The teams' flags and draft picks do not change which draws happen.
-// Only cmd/jsbreplay calls it; the live game sim does not.
+// Season.PlayGame calls it on a league date, in the replay tool and the normal sim alike.
 func TradePass(players []bundle.Player, healed int, r *rng.RNG) {
 	lists := tradeLists(players, healed)
 	makeTrades(tradeTries, tradeLeague{

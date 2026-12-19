@@ -159,8 +159,8 @@ type ConfidenceRow = confidencePlayer
 // ConfidencePass runs confidencePass once on r at the end of a replayed game,
 // right after HomeGatePass, and returns both teams' new confidence in row order.
 // The first team is JSB's slots 1 to 30. A slot past a team's last player, and
-// each of the four spare rows, is empty. Only cmd/jsbreplay calls it; the live
-// game sim does not.
+// each of the four spare rows, is empty. Season.PlayGame calls it after every regular-season
+// game, in the replay tool and the normal sim alike.
 func ConfidencePass(first, second []ConfidenceRow, firstScore, secondScore int, r *rng.RNG) (firstAfter, secondAfter []int) {
 	var rows [confidenceSlots]confidencePlayer
 	first = first[:min(len(first), confidenceTeamSlots)]

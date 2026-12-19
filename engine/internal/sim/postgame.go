@@ -61,8 +61,8 @@ func postGamePass(b [2]postGameTeamBases, r *rng.RNG) [2]postGameTeamAmounts {
 
 // PostGamePass runs postGamePass once on r at the end of a replayed game. The
 // engine keeps no record that holds these amounts, so it passes zero bases and
-// discards the results. The bases do not change any draw value. Only
-// cmd/jsbreplay calls it; the live game sim does not.
+// discards the results. The bases do not change any draw value. Season.PlayGame
+// calls it after every game, in the replay tool and the normal sim alike.
 func PostGamePass(r *rng.RNG) {
 	postGamePass([2]postGameTeamBases{}, r)
 }

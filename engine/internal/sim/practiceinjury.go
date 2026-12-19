@@ -74,7 +74,7 @@ func practiceInjuryText(r *rng.RNG, table []injuryTextRow, severity int) string 
 // hurt players by since players was read, as in TradePass.
 //
 // Every captured roll is a regular-season one, so the pass rolls that die.
-// Only cmd/jsbreplay calls it; the live game sim does not. A hurt player's
+// Season.PlayGame calls it after a league date's last game, in the replay tool and the normal sim alike. A hurt player's
 // injury stat cut changes his entry in players in place.
 func PracticeInjuryPass(players []bundle.Player, ratings map[int]int, healed int, r *rng.RNG) []PracticeInjury {
 	healthy := make([]int, 0, len(players))

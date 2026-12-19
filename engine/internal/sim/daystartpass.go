@@ -19,8 +19,8 @@ type dayStartBlock [dayStartBlockLen]int
 // block out, takes one raw draw scaled by that record's scale, and writes the
 // block back unchanged. It returns the written-back blocks and the scaled draws.
 // It draws through r.Raw() so a replay logs api "raw", the form the JSB draw log
-// matches. GameStartPass calls it at the head of every game cmd/jsbreplay
-// replays; the live game sim does not call it.
+// matches. GameStartPass calls it at the head of every game, and
+// Season.PlayGame calls GameStartPass.
 func dayStartScaledPass(blocks []dayStartBlock, scales []int, r *rng.RNG) ([]dayStartBlock, []float64, error) {
 	if len(blocks) != len(scales) {
 		return nil, nil, fmt.Errorf("day-start pass: %d blocks but %d scales", len(blocks), len(scales))

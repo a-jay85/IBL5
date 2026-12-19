@@ -1929,6 +1929,13 @@ bs_run pick free-slug plan-a
 bs_check b9-ls-remote-error-fails-closed 1 ''
 
 bs_fresh b10
+# A loosened slug regex must accept both near misses, else b10a and b10b prove nothing.
+bs_loose='^[A-Za-z0-9-]+$'
+if [[ Jsb-Offseason =~ $bs_loose ]] && [[ jsb--offseason =~ $bs_loose ]]; then
+    echo "ok: b10f-near-misses-pass-a-loose-regex"
+else
+    echo "FAIL: b10f-near-misses-pass-a-loose-regex"; FAILED=1
+fi
 bs_run pick Jsb-Offseason plan-a
 bs_check b10a-uppercase-near-miss-rejected 2 ''
 bs_run pick jsb--offseason plan-a

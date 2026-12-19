@@ -310,6 +310,7 @@ def test_body_pass_counts_from_passed_diff():
             return three
 
     copy = {"summary_md": "## Summary\n- 7 files changed\n"}
-    check = runner._mechanical_body_pass(_Git(), None, copy, False, [].append, diff=one)
+    check = runner._mechanical_body_pass(diff=one, git=_Git(), gh=None, copy=copy,
+                                         copy_degraded=False, log=[].append)
     assert "- 1 files changed\n" in check["corrected_body"]
     assert "3 files changed" not in check["corrected_body"]

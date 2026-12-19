@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/result"
+	"github.com/a-jay85/IBL5/engine/internal/sim"
 )
 
 const oneGameBundle = `{
@@ -164,5 +166,67 @@ func TestRun_GameLineCountMatchesSchedule(t *testing.T) {
 		if err := json.Unmarshal(line, &g); err != nil {
 			t.Fatalf("decoding game line %d: %v", i, err)
 		}
+	}
+}
+
+// scheduleBundle is oneGameBundle with the given schedule body.
+func scheduleBundle(schedule string) string {
+	return `{
+	  "seed": 42,
+	  "teams": [{"teamid": 3, "name": "Heat"}, {"teamid": 7, "name": "Lakers"}],
+	  "players": [
+	    {"pid": 101, "teamid": 3, "dc_minutes": 34, "dc_pg_depth": 1, "dc_can_play_in_game": 1},
+	    {"pid": 201, "teamid": 7, "dc_minutes": 30, "dc_sg_depth": 1, "dc_can_play_in_game": 1}
+	  ],
+	  "schedule": [` + schedule + `]
+	}`
+}
+
+// The game lines run writes are the games sim.RunSeason plays for the same
+// bundle and seed, one JSON line each.
+func TestRun_StreamsSeasonDriverGames(t *testing.T) {
+	in := scheduleBundle(`
+	    {"home_team_id": 3, "visitor_team_id": 7, "date": "1988-11-04", "game_type": 2},
+	    {"home_team_id": 7, "visitor_team_id": 3, "date": "1988-11-06", "game_type": 2}`)
+	var out bytes.Buffer
+	if err := run(nil, strings.NewReader(in), &out); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	b, err := bundle.Decode([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want [][]byte
+	err = sim.RunSeason(b, b.Seed, func(gr result.GameResult) error {
+		line, err := json.Marshal(gr)
+		want = append(want, line)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := gameLines(t, out.Bytes())
+	if len(got) != len(want) {
+		t.Fatalf("game lines = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Errorf("game line %d differs from the RunSeason result", i)
+		}
+	}
+}
+
+// A schedule that lists a date again after another date has no healing order, so
+// run stops with the schedule error.
+func TestRun_RejectsOutOfOrderSchedule(t *testing.T) {
+	in := scheduleBundle(`
+	    {"home_team_id": 3, "visitor_team_id": 7, "date": "1988-11-04", "game_type": 2},
+	    {"home_team_id": 7, "visitor_team_id": 3, "date": "1988-11-06", "game_type": 2},
+	    {"home_team_id": 3, "visitor_team_id": 7, "date": "1988-11-04", "game_type": 2}`)
+	var out bytes.Buffer
+	err := run(nil, strings.NewReader(in), &out)
+	if err == nil || !strings.Contains(err.Error(), "comes back after") {
+		t.Fatalf("run error = %v, want one holding %q", err, "comes back after")
 	}
 }

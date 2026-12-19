@@ -26,6 +26,7 @@ import (
 	"os"
 
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
+	"github.com/a-jay85/IBL5/engine/internal/result"
 	"github.com/a-jay85/IBL5/engine/internal/sim"
 )
 
@@ -60,19 +61,16 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		seed = uint64(*seedOverride)
 	}
 
-	res := sim.Simulate(b, seed)
-
-	// NDJSON: header line {"seed":N}, then one compact GameResult per line. A
-	// non-indented json.Encoder appends '\n' after each value, so each game is
-	// single-line. A no-games bundle emits the header line and zero game lines.
-	if _, err := fmt.Fprintf(stdout, "{\"seed\":%d}\n", res.Seed); err != nil {
+	// NDJSON: header line {"seed":N}, then one compact GameResult per line,
+	// written as each game finishes. A no-games bundle emits the header only.
+	if _, err := fmt.Fprintf(stdout, "{\"seed\":%d}\n", seed); err != nil {
 		return fmt.Errorf("encoding header: %w", err)
 	}
 	enc := json.NewEncoder(stdout)
-	for i := range res.Games {
-		if err := enc.Encode(&res.Games[i]); err != nil {
+	return sim.RunSeason(b, seed, func(gr result.GameResult) error {
+		if err := enc.Encode(&gr); err != nil {
 			return fmt.Errorf("encoding game: %w", err)
 		}
-	}
-	return nil
+		return nil
+	})
 }

@@ -1,4 +1,4 @@
-package main
+package sim
 
 import (
 	"encoding/json"
@@ -52,12 +52,12 @@ func loadPl0049Ratings(t *testing.T) []map[int][]pl0049Player {
 	return passes
 }
 
-// TestTracePinnedPl0049Ratings plays a game for each team that had one between
+// TestSeasonTracePinnedPl0049Ratings plays a game for each team that had one between
 // two captured passes, and checks every injury rating the second pass read. A
 // team had one when any of its ratings moved. A player JSB did not dress keeps
 // his, and the test gives him a game rating no player has, so dressing him
 // shows. A rating already from 2 to 5 may be a game rating, so it stays as is.
-func TestTracePinnedPl0049Ratings(t *testing.T) {
+func TestSeasonTracePinnedPl0049Ratings(t *testing.T) {
 	const noRating = -1
 	passes := loadPl0049Ratings(t)
 	played, kept := 0, 0
@@ -93,7 +93,7 @@ func TestTracePinnedPl0049Ratings(t *testing.T) {
 			}
 			played++
 			kept += still
-			pr := newPractice(players, ratings)
+			pr := NewSeason(SeasonInputs{Players: players, Ratings: ratings})
 			pr.addGame(result.GameResult{HomeTeamID: team}, players)
 			if !reflect.DeepEqual(pr.ratings, want) {
 				t.Errorf("pass %d team %d: ratings %v, want %v", n+1, team, pr.ratings, want)

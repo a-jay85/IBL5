@@ -19,8 +19,8 @@ type dayStartBlock [dayStartBlockLen]int
 // block out, takes one raw draw scaled by that record's scale, and writes the
 // block back unchanged. It returns the written-back blocks and the scaled draws.
 // It draws through r.Raw() so a replay logs api "raw", the form the JSB draw log
-// matches. GameStartPass calls it at the head of every game cmd/jsbreplay
-// replays; the live game sim does not call it.
+// matches. GameStartPass calls it at the head of every game, and
+// Season.PlayGame calls GameStartPass.
 func dayStartScaledPass(blocks []dayStartBlock, scales []int, r *rng.RNG) ([]dayStartBlock, []float64, error) {
 	if len(blocks) != len(scales) {
 		return nil, nil, fmt.Errorf("day-start pass: %d blocks but %d scales", len(blocks), len(scales))
@@ -45,7 +45,7 @@ const GameStartPassDraws = 2 * franchiseRecords
 // 0, the home team's from slot 30. An empty slot still takes its one draw.
 // confidence is each player's Confidence (+0x14) by PID, the scale of his draw.
 // The result holds the draws of every listed player by PID, for
-// Options.SettingsDraws. Only cmd/jsbreplay calls it.
+// Options.SettingsDraws. Season.PlayGame calls it before every game.
 func GameStartPass(players []bundle.Player, g bundle.Game, confidence map[int]int, r *rng.RNG) (map[int]SettingsDraw, error) {
 	out := make(map[int]SettingsDraw)
 	for _, teamID := range [...]int{g.VisitorTeamID, g.HomeTeamID} {

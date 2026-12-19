@@ -8,6 +8,8 @@ import (
 
 // A team dresses its first twelve players who can play, in the order given. A
 // player who sits, is hurt or has under 72 real-life minutes takes no spot.
+// Fix 434b7064b: the first twelve active players dress. Season.PlayGame builds
+// every roster through GameRoster, so the normal sim keeps the rule too.
 func TestGameRosterDressesFirstTwelve(t *testing.T) {
 	players := []bundle.Player{
 		{PID: 101, TeamID: 1, RealLifeMIN: 900},

@@ -183,8 +183,8 @@ const HomeGatePassDraws = 4
 
 // HomeGatePass runs rollHomeGate once on r at the end of a replayed game, right
 // after PostGamePass. The engine keeps no team money, so it passes a zero record
-// and discards the results. The record does not change any draw value. Only
-// cmd/jsbreplay calls it; the live game sim does not.
+// and discards the results. The record does not change any draw value. Season.PlayGame
+// calls it after every game, in the replay tool and the normal sim alike.
 func HomeGatePass(r *rng.RNG) {
 	rollHomeGate(homeGateTeam{}, homeGateGame{}, r)
 }

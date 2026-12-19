@@ -64,6 +64,7 @@ final class SeasonRolloverDetector
             ));
         }
 
+        $decision = $decision->withArchive($archivePath);
         if ($decision->outcome !== RolloverOutcome::Refused) {
             return $decision;
         }

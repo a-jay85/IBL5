@@ -3110,6 +3110,80 @@ case_setup_plist_path_covers_python3() {
     h_contains "plist PATH has /usr/bin" "$(out)" ":/usr/bin:"
 }
 
+# rearm_sandbox <name> <runs after the kick>: the post-merge step in a scratch main checkout,
+# with the real installer beside it and a launchctl whose run count starts at 3.
+rearm_sandbox() {
+    sandbox "$1"
+    mkdir -p "$S/IBL5/bin/post-merge-steps"
+    cp "$REPO/bin/post-merge-steps/jsb-parity-rearm" "$S/IBL5/bin/post-merge-steps/"
+    cp "$REPO/bin/jsb-parity-watch-setup" "$S/IBL5/bin/"
+    cp -R "$REPO/bin/lib" "$S/IBL5/bin/lib"
+    echo 3 > "$S/fix/runs"
+    echo "$2" > "$S/fix/runs-after-kick"
+    write_stub launchctl <<'STUB'
+#!/bin/sh
+echo "$*" >> "$JSB_STUB_DIR/log/launchctl.argv"
+case "$1" in
+    print) printf '\truns = %s\n\tlast exit code = 0\n' "$(cat "$JSB_STUB_DIR/fix/runs")" ;;
+    kickstart) cp "$JSB_STUB_DIR/fix/runs-after-kick" "$JSB_STUB_DIR/fix/runs" ;;
+esac
+exit 0
+STUB
+}
+
+# run_rearm: run the scratch copy of the re-arm step; the exit code lands in $S/rc.
+run_rearm() {
+    local rc
+    env HOME="$S/home" PATH="$S/stub:$PATH" JSB_STUB_DIR="$S" MAIN_WT="$S/IBL5" CLAUDE_HEADLESS=1 \
+        bash "$S/IBL5/bin/post-merge-steps/jsb-parity-rearm" --pr 5000 > "$S/out" 2> "$S/err"
+    rc=$?
+    printf '%s\n' "$rc" > "$S/rc"
+    return 0
+}
+
+case_rearm_enables_then_installs() {
+    sandbox rearm_order
+    run_setup --rearm
+    rc_is "--rearm: exit 0" 0
+    h_eq "--rearm: enable, then bootstrap" "enable gui/$(id -u)/com.ibl5.jsb-parity-watch
+bootstrap gui/$(id -u) $S/home/Library/LaunchAgents/$PLIST_NAME" "$(grep -E '^(enable|bootstrap) ' "$S/log/launchctl.argv")"
+    h_exists "--rearm: plist written" "$S/home/Library/LaunchAgents/$PLIST_NAME"
+}
+
+case_rearm_rejects_value_form() {
+    sandbox rearm_value
+    run_setup --rearm=1
+    rc_is "--rearm=1: exit 2" 2
+    h_contains "--rearm=1: stderr says so" "$(slurp "$S/err")" "unknown argument"
+    h_absent "--rearm=1: launchctl never called" "$S/log/launchctl.argv"
+}
+
+case_plain_install_does_not_enable() {
+    sandbox rearm_plain
+    run_setup
+    rc_is "plain install: exit 0" 0
+    h_contains "plain install: bootstraps" "$(slurp "$S/log/launchctl.argv")" "bootstrap "
+    h_not_contains "plain install: never enables" "$(slurp "$S/log/launchctl.argv")" "enable "
+}
+
+case_post_merge_rearm_waits_for_tick() {
+    rearm_sandbox rearm_tick 4
+    run_rearm
+    rc_is "re-arm step: exit 0" 0
+    h_contains "re-arm step: prints the run counts" "$(out)" "jsb-parity-rearm: watcher live runs=3->4 exit=0"
+    h_contains "re-arm step: enables the label" "$(slurp "$S/log/launchctl.argv")" "enable gui/$(id -u)/com.ibl5.jsb-parity-watch"
+    echo 3 > "$S/fix/runs"
+    run_rearm
+    rc_is "re-arm step, second run: exit 0" 0
+}
+
+case_post_merge_rearm_fails_without_tick() {
+    rearm_sandbox rearm_no_tick 3
+    JSB_REARM_TIMEOUT=1 run_rearm
+    rc_is "re-arm step without a tick: exit 1" 1
+    h_contains "re-arm step without a tick: says so" "$(out)$(slurp "$S/err")" "no tick within 1s"
+}
+
 # --- Begin gate cases ----------------------------------------------------------------
 
 # begin_case <name> <begin-json>: a sandbox whose pass reaches the end-of-main fire,
@@ -3537,9 +3611,11 @@ else
     CASES="$ALL_CASES"
 fi
 
+# A case name works with or without its case_ prefix.
 for c in $CASES; do
     case "$ALL_CASES " in
         *" $c "*) "$c" ;;
+        *" case_$c "*) "case_$c" ;;
         *) h_fail "unknown case: $c" ;;
     esac
 done

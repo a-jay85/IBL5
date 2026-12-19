@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# After-merge step: turn the hourly JSB parity watcher back on and prove it ticks.
+# bin/post-merge-run runs it as `bash jsb-parity-rearm --pr <N>`. It accepts only that form.
+# The loop's done step disables the launchd label, so a plain install cannot load it.
+# Steps run in order and the whole script is safe to rerun:
+#   a  run `bin/jsb-parity-watch-setup --rearm` from the main checkout
+#   b  read the label's run counter, then start the watcher
+#   c  wait until the counter is larger and the last exit code is 0
+# Environment: JSB_REARM_TIMEOUT is the wait in seconds. Unset or empty means 840.
+# A normal watcher run can take many minutes. 840 stays under post-merge-run's 900s step limit.
+# The T3 scheduled task is not touched here. Only a Claude session can turn it on.
+set -uo pipefail
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin:/usr/bin:/bin"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+usage() { printf 'jsb-parity-rearm: usage: jsb-parity-rearm --pr <N>\n' >&2; exit 2; }
+{ [ $# -eq 2 ] && [ "$1" = --pr ] && [[ "$2" =~ ^[0-9]+$ ]]; } || usage
+
+TIMEOUT="${JSB_REARM_TIMEOUT:-840}"
+[[ "$TIMEOUT" =~ ^[0-9]+$ ]] || { printf 'jsb-parity-rearm: JSB_REARM_TIMEOUT is not a whole number: %s\n' "$TIMEOUT" >&2; exit 2; }
+TIMEOUT=$((10#$TIMEOUT))
+
+case "$(basename "$(dirname "$ROOT")")" in
+    IBL5-worktrees) MAIN="$(dirname "$(dirname "$ROOT")")/IBL5" ;;
+    *) MAIN="$ROOT" ;;
+esac
+TARGET="gui/$(id -u)/com.ibl5.jsb-parity-watch"
+
+log() { printf 'jsb-parity-rearm: %s\n' "$*"; }
+
+# read_state: sets RUNS and LAST_EXIT from launchd. A label with no finished run has no exit number.
+read_state() {
+    local text
+    text="$(launchctl print "$TARGET" 2>/dev/null)" || text=""
+    RUNS="$(awk '$1 == "runs" && $2 == "=" {print $3; exit}' <<< "$text")"
+    LAST_EXIT="$(awk '/^[[:space:]]*last exit code = /{print $5; exit}' <<< "$text")"
+    [[ "$RUNS" =~ ^[0-9]+$ ]] || RUNS=0
+}
+
+"$MAIN/bin/jsb-parity-watch-setup" --rearm || { log "the watcher install failed"; exit 1; }
+
+read_state
+OLD="$RUNS"
+END=$((SECONDS + TIMEOUT))
+while :; do
+    # The install starts a run of its own, and a start during that run is ignored. Start again until one counts.
+    [ "$RUNS" -gt "$OLD" ] || launchctl kickstart "$TARGET" > /dev/null 2>&1 || true
+    read_state
+    if [ "$RUNS" -gt "$OLD" ] && [ "$LAST_EXIT" = 0 ]; then
+        log "watcher live runs=$OLD->$RUNS exit=0"
+        exit 0
+    fi
+    LEFT=$((END - SECONDS))
+    [ "$LEFT" -gt 0 ] || break
+    sleep "$((LEFT < 5 ? LEFT : 5))"
+done
+log "no tick within ${TIMEOUT}s"
+exit 1

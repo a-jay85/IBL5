@@ -93,6 +93,13 @@ final class SeasonRolloverArchiveRelocatorTest extends TestCase
         self::assertNull($relocator->relocate(SeasonRolloverDecisionResult::refuse('r')->withArchive($source)));
         self::assertNull($relocator->relocate(SeasonRolloverDecisionResult::noOp('r')->withArchive($source)));
         self::assertFileExists($source);
+
+        // A target year and a save are not enough: only an Advance outcome may move the file.
+        foreach ([RolloverOutcome::Refused, RolloverOutcome::NoOp, RolloverOutcome::Halt] as $outcome) {
+            $decision = new SeasonRolloverDecisionResult($outcome, 'r', 2027, 'Preseason', false, $source);
+            self::assertNull($relocator->relocate($decision));
+            self::assertFileExists($source);
+        }
     }
 
     public function testIgnoresAdvanceWithoutArchivePath(): void

@@ -122,3 +122,19 @@ The first three milestones replay saves where almost every depth-chart setting i
 **Coverage line.** The loop's reports do not carry this line. A person gets it by running `tools/parity_loop/settings_coverage.py` in jsb-native by hand. The line starts with `settings dice places hit`. It counts the dice calls that only run when a setting is on, out of the 22 known ones.
 
 **Re-arm.** The loop disables its hourly watcher when the last milestone is done. A plain install cannot load a disabled label. `bin/jsb-parity-watch-setup --rearm` enables the label first and then installs. After the merge, `bin/post-merge-steps/jsb-parity-rearm` runs it, starts the watcher and waits for launchd to count one more clean run. The scheduled task is turned on by a Claude session, since a shell script cannot do it.
+
+## Addendum 2026-12-18: the loop measures which JSB branches its recordings run
+
+A replay only proves the engine right on the JSB code a recording ran. The loop now counts that code. A branch here is one side of a conditional jump inside a game routine. The code is in `tools/branch_coverage/` in jsb-native, and nothing it captures comes into this repo.
+
+**Markers.** While the loop records a game day, it can place a one-time marker on each branch. A marker writes one byte and removes itself at its first hit. It reads and changes nothing in JSB. A branch too short to mark safely is reported as `unmeasured`, with the reason.
+
+**Trial first.** Markers stay off until a trial on the test VM passes. The trial records the same days with and without markers. It passes only when every dice roll matches, the recording takes at most 1.5 times as long and at least 85% of branches can carry a marker. `trial.json` holds the verdict. While it says `pending`, the loop's `begin` answers `branch-trial` and runs the trial itself once the VM is up.
+
+**Report.** `python3 -m tools.branch_coverage report` lists each routine with its branches marked `ran`, `never-ran` or `unmeasured`. A branch that shares its target with another path never counts as `ran`, because the marker cannot tell which path arrived.
+
+**Sorting.** Every never-run branch gets an entry in `triage.json`. It is `reachable` (a season can get there), `unreachable`, or `text` (it only picks words on screen). Each entry says why. `check` exits 1 while a never-run branch has no entry. `begin` answers `branch-triage` when a recording leaves new branches unsorted.
+
+**Filing.** A branch that can happen and is not ported becomes a backlog issue. `begin` answers `branch-file` for this. Branches with the same cause share one issue, an issue that already exists is never filed twice, and there is no limit per run.
+
+**Engine map.** `engine_map.json` ties JSB addresses to engine functions. A check fails when a listed function or a cited address no longer exists.

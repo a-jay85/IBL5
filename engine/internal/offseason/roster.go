@@ -9,7 +9,7 @@ import (
 )
 
 // Files holds the save files the offseason steps use. They read and write PLR and
-// LGE. Camp also reads FRN and RET, and it returns them empty.
+// LGE. End Season writes RET. Camp reads FRN and RET, and it returns them empty.
 type Files struct {
 	PLR, LGE []byte
 	// FRN holds each team's budget, which the team sort in Camp weighs pay

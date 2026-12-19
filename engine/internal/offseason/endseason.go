@@ -37,6 +37,10 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	if err != nil {
 		return Files{}, err
 	}
+	vals, err := loadValuations(in.PLR)
+	if err != nil {
+		return Files{}, err
+	}
 	lge := append([]byte(nil), in.LGE...)
 	days, err := offseasonDays(ro, in.SCH)
 	if err != nil {
@@ -48,7 +52,8 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	if err := clearSigningFlags(ro); err != nil {
 		return Files{}, err
 	}
-	retirePass(r)
+	// The names are taken now: JSB stores each retiree's name and pid as it rolls.
+	ret := writeRet(ro, retirePass(ro, vals, r))
 	if err := teamPass(ro, lge, in.BUD, r); err != nil {
 		return Files{}, fmt.Errorf("offseason: team pass: %w", err)
 	}
@@ -68,7 +73,7 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	if err := setTeamCareerGames(ro); err != nil {
 		return Files{}, err
 	}
-	return Files{PLR: ro.bytes(), LGE: lge}, nil
+	return Files{PLR: ro.bytes(), LGE: lge, RET: ret}, nil
 }
 
 // seasonGames is JSB's season length at +0xc9120: the most real-life games any

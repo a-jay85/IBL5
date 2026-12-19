@@ -70,11 +70,11 @@ func starter(slot, pid, age, peak int) player {
 
 func TestRetireDrawsOncePerSlot(t *testing.T) {
 	r := replay(t, 1441, 0)
-	retirePass(r)
+	retirePass(buildRoster(t), nil, r)
 	if got := len(r.Draws()); got != 1441 {
 		t.Errorf("retirePass took %d draws, want 1441", got)
 	}
-	wantExhausted(t, func() { retirePass(replay(t, 1440, 0)) })
+	wantExhausted(t, func() { retirePass(buildRoster(t), nil, replay(t, 1440, 0)) })
 }
 
 func TestConditioningGateSkipsNonZero(t *testing.T) {

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/a-jay85/IBL5/engine/internal/offseason"
 )
 
 // endSeasonFixture maps each file of a recorded phase folder to its committed
@@ -28,6 +30,10 @@ var endSeasonFixture = map[string]string{
 	filepath.Join("pre", "IBL5.frn"):  "offseason-end-season.pre.frn.gz",
 	filepath.Join("post", "IBL5.plr"): "offseason-end-season.post.plr.gz",
 	filepath.Join("post", "IBL5.lge"): "offseason-end-season.post.lge.gz",
+	// The IBL5.ret JSB's End Season wrote, from the same recording's save/ folder.
+	// It sits under post/ so readSaveFile never hands it to EndSeason as input.
+	// offseason-camp.pre.ret.gz is a different file: the 1826 Camp recording read it.
+	filepath.Join("post", "IBL5.ret"): "offseason-end-season.save.ret.gz",
 }
 
 // materializeEndSeasonPhase is materializePhase for the End Season recording.
@@ -174,5 +180,98 @@ func TestOffseasonEndSeasonDiffRatchet(t *testing.T) {
 		for _, d := range list[:min(5, len(list))] {
 			t.Logf("%s: %+v", group, d)
 		}
+	}
+}
+
+// endSeasonRet runs End Season on the recorded pre files and returns the IBL5.ret
+// it wrote. in carries any extra input, such as a junk RET.
+func endSeasonRet(t *testing.T, in offseason.Files) []byte {
+	t.Helper()
+	dir := materializeEndSeasonPhase(t)
+	var err error
+	if in.PLR, err = os.ReadFile(filepath.Join(dir, "pre", "IBL5.plr")); err != nil {
+		t.Fatal(err)
+	}
+	if in.LGE, err = os.ReadFile(filepath.Join(dir, "pre", "IBL5.lge")); err != nil {
+		t.Fatal(err)
+	}
+	rf, err := readReplay(filepath.Join(dir, "replay.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runPhase(offseason.EndSeason, in, rf.Games[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.exhausted != nil {
+		t.Fatalf("End Season ran out of recorded draws: %v", res.exhausted)
+	}
+	return res.post.RET
+}
+
+// jsbRet reads the IBL5.ret JSB wrote at End Season, from the materialized phase.
+func jsbRet(t *testing.T) []byte {
+	t.Helper()
+	want, err := os.ReadFile(filepath.Join(materializeEndSeasonPhase(t), "post", "IBL5.ret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return want
+}
+
+// compareRet fails the test when got differs from JSB's file, and logs both
+// files' 32 name lines so the diff names the missing or extra retirees.
+func compareRet(t *testing.T, got, want []byte) {
+	t.Helper()
+	if bytes.Equal(got, want) {
+		return
+	}
+	t.Errorf("IBL5.ret is %d bytes and differs from JSB's %d bytes", len(got), len(want))
+	lines := func(b []byte) []string {
+		all := strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n")
+		return all[:min(32, len(all))]
+	}
+	t.Logf("engine lines: %q", lines(got))
+	t.Logf("JSB lines:    %q", lines(want))
+}
+
+// TestOffseasonEndSeasonRetMatchesJSB compares the IBL5.ret End Season writes
+// with the 16000-byte file JSB wrote at the same step.
+func TestOffseasonEndSeasonRetMatchesJSB(t *testing.T) {
+	compareRet(t, endSeasonRet(t, offseason.Files{}), jsbRet(t))
+}
+
+// TestOffseasonEndSeasonRetIgnoresInput checks that End Season replaces IBL5.ret
+// and never passes its input through.
+func TestOffseasonEndSeasonRetIgnoresInput(t *testing.T) {
+	compareRet(t, endSeasonRet(t, offseason.Files{RET: bytes.Repeat([]byte("x"), 16000)}), jsbRet(t))
+}
+
+// campReport runs the recorded Camp with ret as its IBL5.ret and returns the
+// report line the Camp replay test pins.
+func campReport(t *testing.T, ret []byte) string {
+	t.Helper()
+	dir := materializeCampPhase(t)
+	if err := os.WriteFile(filepath.Join(dir, "pre", "IBL5.ret"), ret, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := runOffseasonPhase(t, "camp", dir)
+	return fmt.Sprintf("match:%t draws_match:%t matched_draws:%d total_draws:%d",
+		res.report.Match, res.diff.DrawsMatch, res.report.MatchedDraws, res.report.TotalDraws)
+}
+
+// TestOffseasonEndSeasonRetFeedsCamp runs the recorded Camp on the IBL5.ret End
+// Season computed and expects the report TestOffseasonCampFixtureReplay pins.
+func TestOffseasonEndSeasonRetFeedsCamp(t *testing.T) {
+	got := campReport(t, endSeasonRet(t, offseason.Files{}))
+	if want := "match:true draws_match:true matched_draws:26629 total_draws:26629"; got != want {
+		t.Errorf("Camp on the computed .ret: report = %s, want %s", got, want)
+	}
+	// Negative control: with no retirees named, Camp makes other draws, so the
+	// feed is what the match depends on.
+	blank := bytes.Repeat([]byte(" 0\r\n"), 32)
+	blank = append(blank, bytes.Repeat([]byte{' '}, 16000-len(blank))...)
+	if other := campReport(t, blank); other == got {
+		t.Errorf("Camp on a blank .ret gives the same report %s; the retiree names must change its draws", other)
 	}
 }

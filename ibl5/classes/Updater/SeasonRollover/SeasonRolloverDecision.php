@@ -9,7 +9,9 @@ namespace Updater\SeasonRollover;
  *
  * Given the ending year currently stored in `ibl_settings` and the ending year
  * read from the uploaded archive's .lge file, decide whether to advance.
- * Only an exact +1 advances. Everything else halts without writing.
+ * Only an exact +1 advances, and only from Free Agency, Preseason or HEAT. An exact +1
+ * from any other site phase is Refused. Everything else is NoOp or Halt. Only Advance
+ * writes settings.
  */
 final class SeasonRolloverDecision
 {

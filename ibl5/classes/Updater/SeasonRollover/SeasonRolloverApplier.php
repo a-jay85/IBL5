@@ -22,7 +22,7 @@ final class SeasonRolloverApplier
     }
 
     /**
-     * @return bool true when settings were written, false when the decision was NoOp or Halt
+     * @return bool true when settings were written, false when the decision was NoOp, Halt or Refused
      */
     public function apply(SeasonRolloverDecisionResult $result): bool
     {

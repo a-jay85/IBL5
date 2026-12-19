@@ -345,7 +345,7 @@ class LeagueControlPanelProcessorTest extends TestCase
         $result = $processor->dispatch('delete_outdated_buyouts_cash', []);
 
         $this->assertTrue($result['success']);
-        $this->assertStringContainsString('3 outdated buyout/cash consideration(s)', $result['message']);
+        $this->assertStringContainsString('3 outdated buyout/cash consideration(s) from `ibl_cash_considerations`', $result['message']);
     }
 
     // --- Reset actions ---

@@ -162,14 +162,3 @@ func TestSelectBallHandlerJSBSkipsEmptySlot(t *testing.T) {
 		t.Errorf("took %d draws, want 3", n)
 	}
 }
-
-func TestSelectBallHandlerJSBPanicsOnPriorHandler(t *testing.T) {
-	in := jsbTestInputs()
-	in.PrevHandler = 11
-	defer func() {
-		if recover() == nil {
-			t.Error("no panic on a prior handler")
-		}
-	}()
-	selectBallHandlerJSB(in, jsbReplay(t, 0))
-}

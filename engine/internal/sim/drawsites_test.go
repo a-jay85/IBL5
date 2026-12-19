@@ -147,6 +147,19 @@ func TestDrawSitesAddressesMatchDocComments(t *testing.T) {
 	}
 }
 
+// One wrong digit in a doc comment must miss the table's address.
+func TestDrawSitesOneDigitOffMismatches(t *testing.T) {
+	const key = "sim.playCallShotRoll"
+	doc := scanDrawFuncs(t)[key].doc
+	if got := docAddress(doc); got != DrawSites[key] {
+		t.Fatalf("doc comment gives %q, DrawSites has %q", got, DrawSites[key])
+	}
+	typo := strings.Replace(doc, "FUN_004d8570", "FUN_004d8571", 1)
+	if got := docAddress(typo); got != "FUN_004d8571" || got == DrawSites[key] {
+		t.Errorf("doc comment with a typo gives %q, want FUN_004d8571, which is not the DrawSites address", got)
+	}
+}
+
 func TestDocAddress(t *testing.T) {
 	cases := []struct{ name, doc, want string }{
 		{"single token", "ports FUN_004e42e0", "FUN_004e42e0"},

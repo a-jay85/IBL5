@@ -126,9 +126,12 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 	for trip := 0; trip <= maxOffensiveRebounds; trip++ {
 		scoreDiff := offense.score - defense.score
 		matched := defenderAtSlot(defense, bh.slot)
+		// The fast break enters the same trip loop as the half-court path, so the
+		// handler's offense game plan runs here too (FUN_004e4a30, decompile 93077).
+		bhPlan := offenseGamePlan(bh, gs.rng)
 		// The shot-type draw stays in the stream; a fast break reads no play
 		// type once the defender roll is gone.
-		selectShotType(bh, matched, gs.rng)
+		selectShotType(bhPlan, matched, gs.rng)
 		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
 		gs.setAssister(offense, pass, trip)
 		// No defender roll before the outcome roll, as on the half-court path
@@ -139,7 +142,7 @@ func (gs *gameState) runTransitionPossession(offense, defense *teamState, period
 		// the last half-court handler pick left (the pl-0032 tap logs its Phase 4
 		// in the matchup quality). Its rating shift has no effect here, because
 		// transitionNet reads no handler rating.
-		phase4, _ := gs.usageAdjustFor(bh, offense, defense)
+		phase4, _ := gs.usageAdjustFor(bhPlan, offense, defense)
 		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, phase4)
 		// Play-outcome buckets use the same faithful helpers as the half-court path
 		// (bucketweights.go) — the second of the two outcomeInputs assembly sites. sv2

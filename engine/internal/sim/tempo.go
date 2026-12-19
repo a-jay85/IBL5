@@ -196,10 +196,11 @@ const lateLeadClockMax = 24
 // lateLead reports whether the possession starts with JSB's clock-redraw flag
 // set: period 4 or later, 24 seconds or less, and the offense ahead by margin.
 //
-// JSB leaves the flag clear on one branch not ported here. With a lead of 1 to
-// 3 it draws randInt(10) against a handler rating (record +0x1d8), and a higher
-// draw sends the possession to an intentional foul instead. The parity
-// recordings hold no such draw yet.
+// JSB leaves the flag clear on one branch. With a lead of 1 to 3 it draws
+// randInt(10) against the handler's drive rating, and a higher draw sends the
+// possession to an intentional foul instead (decompile 93005-93010).
+// lateGameForcing ports that branch, and the possession clears lateLeadRedraw
+// when it fires (0x4d889c).
 func lateLead(period, clock, margin int) bool {
 	return period >= regulationPeriods && clock <= lateLeadClockMax && margin > 0
 }

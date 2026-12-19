@@ -170,6 +170,9 @@ type ballHandlerInputs struct {
 	// always passes 0 (see the game-start comment in simGame); a non-zero value
 	// needs UI code to set +0x63a8.
 	PrevHandler int
+	// Prior holds what the prior-handler path reads. It is read only when
+	// PrevHandler is above 0, so a simulated game leaves it empty.
+	Prior priorHandlerState
 	// P8In is the caller's p8 byte before the call.
 	P8In int
 	// TeamRollTerms are the four team terms whose sum scales the play-type-5
@@ -190,6 +193,12 @@ type ballHandlerResult struct {
 	P6    int
 	P8    int
 	Flags [ballHandlerFlagCount]int
+	// PlayCalled is true when the prior-handler path let the prior handler keep
+	// the ball. JSB sets and clears it at decompile 97035 and 97042.
+	PlayCalled bool
+	// Prior is in.Prior after the call: the limits are spent and the one-shot
+	// flag that was used is cleared.
+	Prior priorHandlerState
 }
 
 // selectBallHandlerJSB is the faithful JSB ball-handler selector, ported with
@@ -199,19 +208,18 @@ type ballHandlerResult struct {
 // possession.
 //
 // The draws run in the reference's order. Play type 5 with no prior handler
-// rolls p8 first. Each slot whose two-point share clears 0.3 rolls its flag. Then
-// a roll over the cumulative handling weights picks the slot, rolling again when
-// the draw lands on no slot. The prior-handler path is not ported. Headless JSB
-// never takes it: no pl-0010 record does (TestPl0010CapturesHoldNoPriorHandler),
-// and the path reads a player outside the lineup (a-jay85/IBL5-backlog#2005).
+// rolls p8 first. Each slot whose two-point share clears 0.3 rolls its flag. A
+// prior handler then runs priorHandlerRoll (decompile 96966-97054), which can
+// keep the ball with him. Last, a roll over the cumulative handling weights
+// picks the slot, rolling again when the draw lands on no slot. JSB takes that
+// last roll even when the prior handler kept the ball, and drops its result.
+// Headless JSB never passes a prior handler: no pl-0010 record holds one
+// (TestPl0010CapturesHoldNoPriorHandler, a-jay85/IBL5-backlog#2005).
 // The caller must pass weights ballHandlerWeightsUsable accepts, or the pick
 // loop never ends.
 func selectBallHandlerJSB(in ballHandlerInputs, r *rng.RNG) ballHandlerResult {
-	if in.PrevHandler != 0 {
-		panic("selectBallHandlerJSB: the prior-handler path is not ported")
-	}
 	p8 := in.P8In
-	if in.PlayType == 5 {
+	if in.PlayType == 5 && in.PrevHandler == 0 {
 		// The capture holds no play type 5 record, so no test pins this roll.
 		scale := in.TeamRollTerms[0] + in.TeamRollTerms[1] + in.TeamRollTerms[2] + in.TeamRollTerms[3]
 		u := float64(r.Raw()) / float64(rng.RawMax+1) * scale
@@ -224,10 +232,21 @@ func selectBallHandlerJSB(in ballHandlerInputs, r *rng.RNG) ballHandlerResult {
 	cum := ballHandlerWeights(in, p8)
 
 	ret, slot := 0, 0
-	for ret == 0 {
+	prior, kept, barred := in.Prior, false, 0
+	if in.PrevHandler > 0 {
+		kept, prior = priorHandlerRoll(in, cum[5], r)
+		switch {
+		case kept:
+			ret, slot = in.PrevHandler, in.Prior.Slot
+		case in.PlayType != 5:
+			barred = in.PrevHandler
+		}
+	}
+
+	for first := true; first || ret == 0; first = false {
 		u := float64(float64(r.Raw()) / float64(rng.RawMax+1) * cum[5])
 		for k := 1; k <= 5; k++ {
-			if u <= cum[k] && cum[k-1] < u && ret == 0 && in.Players[k-1].ID != 0 {
+			if u <= cum[k] && cum[k-1] < u && ret == 0 && in.Players[k-1].ID != 0 && in.Players[k-1].ID != barred {
 				slot = k
 				ret = in.Players[k-1].ID
 			}
@@ -236,13 +255,18 @@ func selectBallHandlerJSB(in ballHandlerInputs, r *rng.RNG) ballHandlerResult {
 	// With no prior handler the routine never writes p6, and every captured
 	// caller passes 0.
 	p6 := 0
+	if kept {
+		p6 = 1
+	}
 
 	return ballHandlerResult{
-		Ret:   ret,
-		Slot:  slot,
-		P6:    p6,
-		P8:    p8,
-		Flags: flags,
+		Ret:        ret,
+		Slot:       slot,
+		P6:         p6,
+		P8:         p8,
+		Flags:      flags,
+		PlayCalled: kept,
+		Prior:      prior,
 	}
 }
 
@@ -250,7 +274,9 @@ func selectBallHandlerJSB(in ballHandlerInputs, r *rng.RNG) ballHandlerResult {
 // can end for these inputs: every cumulative weight is finite, the total is
 // positive, and some slot with a player has a weight band a draw can land in.
 // It draws nothing. Off play type 5 the routine leaves p8 at in.P8In, so a
-// caller off play type 5 checks the weights the pick will use.
+// caller off play type 5 checks the weights the pick will use. A prior handler
+// who loses the ball off play type 5 cannot be picked again, so he does not
+// count, and a prior handler who can keep it needs a lineup slot of his own.
 func ballHandlerWeightsUsable(in ballHandlerInputs) bool {
 	cum := ballHandlerWeights(in, in.P8In)
 	for _, c := range cum {
@@ -261,8 +287,17 @@ func ballHandlerWeightsUsable(in ballHandlerInputs) bool {
 	if !(cum[5] > 0) {
 		return false
 	}
+	barred := 0
+	if in.PrevHandler > 0 {
+		if in.Prior.Slot < 1 || in.Prior.Slot > 5 || in.Players[in.Prior.Slot-1].ID != in.PrevHandler {
+			return false
+		}
+		if in.PlayType != 5 {
+			barred = in.PrevHandler
+		}
+	}
 	for k := 1; k <= 5; k++ {
-		if in.Players[k-1].ID != 0 && cum[k] > cum[k-1] {
+		if id := in.Players[k-1].ID; id != 0 && id != barred && cum[k] > cum[k-1] {
 			return true
 		}
 	}
@@ -429,18 +464,21 @@ func (gs *gameState) ballHandlerInputs(t *teamState, playType int) (in ballHandl
 // instead. It reads one raw draw, the same count the JSB pick takes when no
 // flag rolls and the first pick roll lands. A bundle from backup.ToBundle takes
 // the first path.
-func (gs *gameState) pickBallHandler(t *teamState, playType int) onCourt {
+//
+// The second value is the play the pick leaves for the possession's shot-type
+// picks.
+func (gs *gameState) pickBallHandler(t *teamState, playType int) (onCourt, playCall) {
 	in, lineup := gs.ballHandlerInputs(t, playType)
 	if !ballHandlerWeightsUsable(in) {
 		in.WeightGate = 0
 	}
 	if !ballHandlerWeightsUsable(in) {
-		return selectBallHandler(t, gs.rng)
+		return selectBallHandler(t, gs.rng), playCall{playType: playType}
 	}
 	res := selectBallHandlerJSB(in, gs.rng)
 	gs.usageFlags = res.Flags
 	if gs.ballHandlerTrace != nil {
 		gs.ballHandlerTrace(in, res)
 	}
-	return *lineup[res.Slot-1]
+	return *lineup[res.Slot-1], playCall{playType: playType, prior: in.PrevHandler > 0, called: res.PlayCalled}
 }

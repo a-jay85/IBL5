@@ -149,7 +149,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// holds 0, so every later pick also gets prior handler 0.
 	// TestPl0010CapturesHoldNoPriorHandler pins that on the pl-0010 captures.
 	if len(offense.players) > 0 {
-		_ = gs.pickBallHandler(offense, ballHandlerPlayGameStart)
+		_, _ = gs.pickBallHandler(offense, ballHandlerPlayGameStart)
 	}
 
 	// playPeriod plays one period from the clock it is given and returns the

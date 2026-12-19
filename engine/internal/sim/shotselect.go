@@ -41,6 +41,8 @@ func shotTypeOffenseSlot(handler onCourt) int {
 // adjustedShotWeights returns the floored adjusted OO/DO/PO weights for a
 // handler defended by the given defender. Each adjusted rating is floored at 1
 // so every play type keeps a positive selection probability (no NaN/zero-sum).
+// The rating itself has no floor, as in JSB: the handler's game plan can move a
+// rating of 1 down to -1, and the slot weights are applied to that value.
 func adjustedShotWeights(handler, defender onCourt) (oo, do, po float64) {
 	off := shotTypeWeights[shotTypeOffenseSlot(handler)-1]
 	def := shotTypeWeights[defender.slot-1]
@@ -51,9 +53,9 @@ func adjustedShotWeights(handler, defender onCourt) (oo, do, po float64) {
 		}
 		return float64(v)
 	}
-	oo = adj(int(floor1(handler.OO)), off[0], def[0])
-	do = adj(int(floor1(handler.DriveOff)), off[1], def[1])
-	po = adj(int(floor1(handler.PO)), off[2], def[2])
+	oo = adj(handler.OO, off[0], def[0])
+	do = adj(handler.DriveOff, off[1], def[1])
+	po = adj(handler.PO, off[2], def[2])
 	return
 }
 
@@ -63,15 +65,21 @@ func adjustedShotWeights(handler, defender onCourt) (oo, do, po float64) {
 // always overwrites, so only its draw reaches later play. The second draw d
 // picks post when d > oo+do, drive when d > oo, and outside otherwise.
 func selectShotType(handler, defender onCourt, r *rng.RNG) playType {
+	w1, w2, w3 := shotPickWeights(handler, defender)
+	_ = randInt(r, w1+w2+w3) // re-pick draw; the pick below overwrites its result
+	return shotTypePick(w1, w2, w3, r)
+}
+
+// shotPickWeights is adjustedShotWeights as integers, the form the draws use.
+// Each is at least 1.
+func shotPickWeights(handler, defender onCourt) (w1, w2, w3 int) {
 	oo, do, po := adjustedShotWeights(handler, defender)
-	w1, w2 := int(oo), int(do)
-	sum := w1 + w2 + int(po)
-	if sum <= 0 {
-		return playOutside
-	}
-	_ = randInt(r, sum) // re-pick draw; the pick below overwrites its result
-	d := randInt(r, sum)
-	switch {
+	return int(oo), int(do), int(po)
+}
+
+// shotTypePick is selectShotType's second draw on its own.
+func shotTypePick(w1, w2, w3 int, r *rng.RNG) playType {
+	switch d := randInt(r, w1+w2+w3); {
 	case d > w1+w2:
 		return playPost
 	case d > w1:

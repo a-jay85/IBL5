@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -350,6 +351,37 @@ func TestRecordingGoldenReplay(t *testing.T) {
 			}
 			t.Fatalf("%s names %q, which has no golden", recordingDirEnv, base)
 		})
+	}
+}
+
+// Every recorded league runs with each offense focus and intensity at 0, and JSB
+// then rolls no die for the handler's game plan. TestRecordingGoldenReplay needs a
+// recording to see an extra roll, so this test looks for one in a fixture game.
+func TestRecordingGoldenZeroOffenseSettingsTakeNoPlanDraw(t *testing.T) {
+	planDraws := func(focus, intensity int) (plan, shotType int) {
+		b := loadBundle(t)
+		for i := range b.Players {
+			b.Players[i].DCOf, b.Players[i].DCOi = focus, intensity
+		}
+		out, err := replayGame(b, b.Schedule[0], withStartPass(rawValues(11, 200000)), nil, newPractice(b.Players, nil), 0)
+		if err != nil || out.Result == nil {
+			t.Fatalf("replayGame: result %v, err %v", out.Result, err)
+		}
+		for _, d := range out.Draws {
+			if slices.Contains(d.Chain, "sim.offenseGamePlan") {
+				plan++
+			}
+			if slices.Contains(d.Chain, "sim.selectShotType") {
+				shotType++
+			}
+		}
+		return plan, shotType
+	}
+	if plan, shotType := planDraws(0, 0); plan != 0 || shotType == 0 {
+		t.Errorf("settings at 0: %d game-plan draws and %d shot-type draws, want none and some", plan, shotType)
+	}
+	if plan, _ := planDraws(0, -1); plan == 0 {
+		t.Error("intensity -1 took no game-plan draw, so the check above proves nothing")
 	}
 }
 

@@ -98,6 +98,18 @@ class OffseasonStepRegistryTest extends TestCase
         self::assertFileExists(__DIR__ . '/../../fa-demands.php');
     }
 
+    public function testCollegeLookupStepOpensTheReviewPage(): void
+    {
+        $targets = [];
+        foreach (OffseasonStepRegistry::steps() as $step) {
+            $targets[$step->key] = $step->target;
+        }
+
+        self::assertSame('/ibl5/collegeLookupReview.php', $targets['college_lookup_review']);
+        self::assertSame('/ibl5/uploadDraftClass.php', $targets['draft_class_upload']);
+        self::assertFileExists(__DIR__ . '/../../collegeLookupReview.php');
+    }
+
     public function testStepsOnlyOfferedInFreeAgencySaySo(): void
     {
         $labels = [];

@@ -1,8 +1,9 @@
 // Offseason replay: the adapter between jsbreplay and internal/offseason.
 //
 // Facts about that package this file relies on:
-//   - offseason.Files holds four byte fields. PLR and LGE are read and written.
-//     FRN and RET are optional inputs of Camp.
+//   - offseason.Files holds five byte fields. PLR and LGE are read and written.
+//     FRN and RET are optional inputs of Camp. FRN and SCH are optional inputs
+//     of End Season.
 //   - offseason.EndSeason is func(Files, *rng.RNG) (Files, error).
 //   - offseason.Camp is func(Files, *rng.RNG) (Files, error).
 //   - The draw source is *rng.RNG.
@@ -145,19 +146,7 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return fmt.Errorf("phase.json names phase %q, -offseason names %q", pf.Phase, phase)
 	}
 
-	prePLR, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.plr"))
-	if err != nil {
-		return err
-	}
-	preLGE, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.lge"))
-	if err != nil {
-		return err
-	}
-	preFRN, err := readSaveFile(dir, "IBL5.frn")
-	if err != nil {
-		return err
-	}
-	preRET, err := readSaveFile(dir, "IBL5.ret")
+	pre, err := loadPhaseFiles(dir)
 	if err != nil {
 		return err
 	}
@@ -184,7 +173,7 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return err
 	}
 
-	res, err := runPhase(fn, offseason.Files{PLR: prePLR, LGE: preLGE, FRN: preFRN, RET: preRET}, values)
+	res, err := runPhase(fn, pre, values)
 	if err != nil {
 		return fmt.Errorf("replay %s: %w", phase, err)
 	}
@@ -201,7 +190,7 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		if entries, err = diffPLR(postPLR, res.post.PLR); err != nil {
 			return err
 		}
-		if entries, loadRolled, err = splitLoadRolled(prePLR, entries); err != nil {
+		if entries, loadRolled, err = splitLoadRolled(pre.PLR, entries); err != nil {
 			return err
 		}
 		if phase == "camp" {
@@ -221,6 +210,39 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 		return err
 	}
 	return json.NewEncoder(stdout).Encode(rep)
+}
+
+// loadPhaseFiles reads the files a phase starts from. A phase dir must have the
+// .plr and .lge. A missing .frn, .ret, .sch or .bud gives a nil field.
+//
+// The .bud comes only from pre/. End Season empties the money it is read for, so the
+// copy in save/ may hold 0 where the phase started from a real number.
+func loadPhaseFiles(dir string) (offseason.Files, error) {
+	prePLR, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.plr"))
+	if err != nil {
+		return offseason.Files{}, err
+	}
+	preLGE, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.lge"))
+	if err != nil {
+		return offseason.Files{}, err
+	}
+	preFRN, err := readSaveFile(dir, "IBL5.frn")
+	if err != nil {
+		return offseason.Files{}, err
+	}
+	preRET, err := readSaveFile(dir, "IBL5.ret")
+	if err != nil {
+		return offseason.Files{}, err
+	}
+	preSCH, err := readSaveFile(dir, "IBL5.sch")
+	if err != nil {
+		return offseason.Files{}, err
+	}
+	preBUD, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.bud"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return offseason.Files{}, err
+	}
+	return offseason.Files{PLR: prePLR, LGE: preLGE, FRN: preFRN, RET: preRET, SCH: preSCH, BUD: preBUD}, nil
 }
 
 // readSaveFile reads an optional file of a phase dir. It looks in pre/ first. An

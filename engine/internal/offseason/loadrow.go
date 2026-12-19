@@ -14,8 +14,12 @@ const (
 	loadSalaryWidth = widthStat
 )
 
-// offPlayoffHighPTS is the column where a team row holds its 3-digit number.
-const offPlayoffHighPTS = 355
+// The 2-wide high-game columns of a row start at the first of these and end ahead of
+// the second. A team's points do not fit, so a team row grows here.
+const (
+	offHighsStart = offSeasonHighs
+	offHighsEnd   = 365
+)
 
 // rereadAt607 ports how the loader FUN_004b04d0 reads a row one byte longer
 // than a record. It reads every number column at its 607-byte offset the way
@@ -47,15 +51,39 @@ func rereadAt607(row []byte) (record, error) {
 			return nil, fmt.Errorf("column %s: %w", f.Name, err)
 		}
 	}
-	// JSB saves these six bytes from one byte further on in the row. The
-	// recorded End Season shows it on all 16 team rows. Their extra byte comes
-	// from a 3-digit playoff high in a 2-wide column, ahead of these six bytes.
-	// Other long rows, such as the post-Camp slots with a -740 rating at 585,
-	// have these bytes in place already.
-	if isDigits(row[offPlayoffHighPTS : offPlayoffHighPTS+widthPair+1]) {
+	// JSB saves these six bytes from one byte further on when the extra byte sits
+	// ahead of them, as it does on a team row. A post-Camp slot with a -740 rating
+	// at 585 has its extra byte behind them, so they are in place already.
+	if shiftUnk544(row) {
 		copy(out[544:550], row[545:551])
 	}
 	return out, nil
+}
+
+// extraByteAt gives the column of the number that made a 608-byte row one byte too
+// long. The loader FUN_004b04d0 (line 77027) reads at fixed columns and does not look
+// for it, so this works it out from the digits. Two kinds of number overflow: a
+// rating of -100 or less in a 3-wide column, and a high game of 100 or more in a
+// 2-wide one. With neither it gives the length of the row.
+func extraByteAt(row []byte) int {
+	for off := offRatings; off < offSavedGroups; off += widthRating {
+		if row[off] == '-' && isDigits(row[off+1:off+1+widthRating]) {
+			return off
+		}
+	}
+	for off := offHighsStart; off < offHighsEnd; off += widthPair {
+		if row[off] != '0' && isDigits(row[off:off+widthPair+1]) {
+			return off
+		}
+	}
+	return len(row)
+}
+
+// shiftUnk544 says whether the extra byte pushed bytes 544-549 one to the right.
+// JSB moved them back in all 863 team rows of the save archive that shrank to 607
+// bytes by the next save and still held the same values.
+func shiftUnk544(row []byte) bool {
+	return extraByteAt(row) < 544
 }
 
 // LoadRollsHeightWeight reports whether JSB rolls the height and weight of this

@@ -271,7 +271,9 @@ var junkTurnover = map[string]bool{"-1270": true, "-740": true}
 // and the port saves an empty record's 99. No player has that rating. Any other
 // field, slot or value still counts, and so does a row that holds a player.
 //
-// TODO(gap camp-empty-blocks): it is not known how JSB makes the two numbers.
+// TODO(gap camp-empty-blocks): it is not known how JSB makes the two numbers. They
+// are not constants in the decompile. In the recorded Camp -1270 goes with 0 saved
+// games and -740 with 1, but real saves after a Camp hold 99 in those slots.
 func splitJunkRatings(entries []plrDiffEntry) (counted, junk []plrDiffEntry) {
 	counted, junk = make([]plrDiffEntry, 0, len(entries)), make([]plrDiffEntry, 0)
 	for _, d := range entries {

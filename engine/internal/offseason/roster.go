@@ -19,6 +19,12 @@ type Files struct {
 	// RET names the players who retired in End Season. Camp drops them when FRN is
 	// set too.
 	RET []byte
+	// SCH is IBL5.sch, the season's schedule. End Season counts the days of the
+	// offseason from it. It is nil when the phase dir has none.
+	SCH []byte
+	// BUD is IBL5.bud, the teams' money. End Season's team pass rolls only for a team
+	// with money in it. Without it, the team's payroll stands in.
+	BUD []byte
 }
 
 // UndeterminedDrawsError says JSB's draw count at Site depends on Field, which

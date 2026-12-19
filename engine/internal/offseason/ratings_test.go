@@ -1,6 +1,9 @@
 package offseason
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 // ratings reads the 12 ratings at byte 555.
 func (rec record) ratings() [12]int {
@@ -41,6 +44,34 @@ func TestCalcRatingsLeavesZeroGames(t *testing.T) {
 		calcRatings(rec)
 		if got := rec.ratings(); got != before {
 			t.Errorf("%s: ratings went from %v to %v", name, before, got)
+		}
+	}
+}
+
+// TestCalcRatingsZeroGamesMatchesJSB shows why calcRatings may skip a line with no
+// games or no minutes. FUN_0043bc50 has no such exit: it reads 0 minutes as 1 and
+// gives 0 games the top minutes factor. No save on hand sends it such a player, so
+// there is no JSB answer to check that math against. A save that does fails here.
+func TestCalcRatingsZeroGamesMatchesJSB(t *testing.T) {
+	replayData := filepath.Join("..", "..", "cmd", "jsbreplay", "testdata")
+	for name, plr := range map[string][]byte{
+		"probe End Season":    readSaveFixture(t, "endseason-probe.pre.plr"),
+		"recorded End Season": readGzip(t, filepath.Join(replayData, "offseason-end-season.pre.plr.gz")),
+		"recorded Camp":       readGzip(t, filepath.Join(replayData, "offseason-camp.pre.plr.gz")),
+	} {
+		ro, players := mustParse(t, plr), 0
+		for slot := 1; slot <= lastPlayerSlot; slot++ {
+			rec := ro.at(slot)
+			if !rec.named() {
+				continue
+			}
+			players++
+			if s := rec.stats(); s[colGP] == 0 || s[colMIN] == 0 {
+				t.Errorf("%s: slot %d has %d games and %d minutes, so check it against FUN_0043bc50", name, slot, s[colGP], s[colMIN])
+			}
+		}
+		if players < 500 {
+			t.Errorf("%s: only %d named players", name, players)
 		}
 	}
 }

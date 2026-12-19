@@ -7,9 +7,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/offseason"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 // campFixture maps each file of a recorded phase folder to its committed copy.
@@ -232,5 +235,231 @@ func TestOffseasonCampProspectDraws(t *testing.T) {
 	}
 	if !maps.Equal(got, wantCampProspectDraws) {
 		t.Errorf("prospect draws = %v, want %v", got, wantCampProspectDraws)
+	}
+}
+
+// Slot limits in the .plr: 28 teams of 30 slots, 4 blocks no team owns, then the
+// free agents.
+const (
+	campLastTeamSlot   = 840
+	campFirstFreeAgent = 961
+	campLastPlayerSlot = 1440
+)
+
+// campSlots reads the rows of a .plr by slot, from 0 to 1440.
+func campSlots(t *testing.T, plr []byte) map[int][]byte {
+	t.Helper()
+	slots := map[int][]byte{}
+	for _, line := range bytes.Split(plr, []byte("\r\n")) {
+		if len(line) < plrRecordLen {
+			continue
+		}
+		if slot := campNum(line, 0, 4); slot <= campLastPlayerSlot {
+			slots[slot] = line
+		}
+	}
+	return slots
+}
+
+// campNum reads a number of the row. A blank one is 0.
+func campNum(row []byte, off, width int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(string(row[off : off+width])))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func campPid(row []byte) int { return campNum(row, 38, 6) }
+
+// playCamp plays the recorded Camp on JSB's own random values. It returns the rows
+// of the save before it, JSB's save after it, and the engine's save after it.
+func playCamp(t *testing.T) (pre, jsb, engine map[int][]byte) {
+	t.Helper()
+	dir := materializeCampPhase(t)
+	in, err := loadPhaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rf, err := readReplay(filepath.Join(dir, "replay.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runPhase(offseason.Camp, in, rf.Games[0])
+	if err != nil || res.exhausted != nil {
+		t.Fatalf("camp: err %v, exhausted %v", err, res.exhausted)
+	}
+	post, err := os.ReadFile(filepath.Join(dir, "post", "IBL5.plr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return campSlots(t, in.PLR), campSlots(t, post), campSlots(t, res.post.PLR)
+}
+
+// TestCampDroppedPlayerMovesToFreeAgentSlot checks who moves to a free agent slot.
+// In the recording no team holds more than 15 players, so nobody crosses slot 960:
+// a team player gains a bird year and a free agent does not. Then the same save
+// gets a team of 17. JSB releases the last two of its new order before it adds bird
+// years (FUN_004603a0, decompile 45751-45813), so they gain none.
+func TestCampDroppedPlayerMovesToFreeAgentSlot(t *testing.T) {
+	const bird = 288
+	pre, jsb, engine := playCamp(t)
+	before := map[int]int{}
+	for slot, row := range pre {
+		before[campPid(row)] = slot
+	}
+	teamPlayers, agents := 0, 0
+	for slot, row := range jsb {
+		pid := campPid(row)
+		if pid == 0 {
+			continue
+		}
+		if got := campPid(engine[slot]); got != pid {
+			t.Errorf("slot %d holds pid %d, JSB has %d", slot, got, pid)
+		}
+		was := before[pid]
+		gained := campNum(row, bird, 2) - campNum(pre[was], bird, 2)
+		if got := campNum(engine[slot], bird, 2) - campNum(pre[was], bird, 2); got != gained {
+			t.Errorf("pid %d gains %d bird years, JSB adds %d", pid, got, gained)
+		}
+		want := 0
+		if slot <= campLastTeamSlot {
+			teamPlayers++
+			want = 1
+		} else {
+			agents++
+		}
+		if gained != want || (was >= campFirstFreeAgent) != (slot >= campFirstFreeAgent) {
+			t.Errorf("JSB moved pid %d from slot %d to %d and added %d bird years", pid, was, slot, gained)
+		}
+	}
+	if teamPlayers != 370 || agents != 332 {
+		t.Errorf("%d team players and %d free agents, want 370 and 332", teamPlayers, agents)
+	}
+
+	checkCampRelease(t, jsb)
+}
+
+// checkCampRelease puts two free agents on team 2, which has 15 players, and plays
+// Camp. JSB's save after the recorded Camp says which free agents survive it.
+func checkCampRelease(t *testing.T, jsb map[int][]byte) {
+	t.Helper()
+	const bird, team = 288, 44
+	in, err := loadPhaseFiles(materializeCampPhase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.PLR = bytes.Clone(in.PLR)
+	rows := campSlots(t, in.PLR) // the rows share in.PLR's bytes
+	survives := map[int]bool{}
+	for _, row := range jsb {
+		survives[campPid(row)] = true
+	}
+	var empty []int
+	roster := map[int]int{} // bird years by pid
+	for slot := 31; slot <= 60; slot++ {
+		if pid := campPid(rows[slot]); pid != 0 {
+			roster[pid] = campNum(rows[slot], bird, 2)
+		} else {
+			empty = append(empty, slot)
+		}
+	}
+	for slot := campFirstFreeAgent; len(roster) < 17; slot++ {
+		pid := campPid(rows[slot])
+		if pid == 0 || !survives[pid] {
+			continue
+		}
+		to, from := rows[empty[0]], rows[slot]
+		empty = empty[1:]
+		blank := bytes.Clone(to[4:plrRecordLen])
+		copy(to[4:plrRecordLen], from[4:plrRecordLen])
+		copy(from[4:plrRecordLen], blank)
+		copy(to[team:team+2], " 2")
+		roster[pid] = campNum(to, bird, 2)
+	}
+
+	out, err := offseason.Camp(in, rng.New(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, released := 0, 0
+	for slot, row := range campSlots(t, out.PLR) {
+		years, ours := roster[campPid(row)]
+		if !ours {
+			continue
+		}
+		got, tid := campNum(row, bird, 2), campNum(row, team, 2)
+		if slot >= 31 && slot <= 45 {
+			kept++
+			if got != years+1 || tid != 2 {
+				t.Errorf("kept pid %d has %d bird years on team %d, want %d on team 2", campPid(row), got, tid, years+1)
+			}
+			continue
+		}
+		released++
+		if slot < campFirstFreeAgent || got != years || tid != 0 {
+			t.Errorf("released pid %d is in slot %d with %d bird years on team %d, want a free agent slot, %d years and team 0",
+				campPid(row), slot, got, tid, years)
+		}
+	}
+	if kept != 15 || released != 2 {
+		t.Errorf("team 2 keeps %d and releases %d, want 15 and 2", kept, released)
+	}
+}
+
+// TestCampRookieRatingsPass compares the stat line and ratings of every player in
+// his first two seasons with JSB's. Loop A of FUN_00461b30 only adds up the league
+// totals that scale them, so a wrong total shows up here.
+func TestCampRookieRatingsPass(t *testing.T) {
+	const exp, statLine, statLineEnd, ratings, ratingsEnd = 286, 52, 112, 555, 591
+	pre, jsb, engine := playCamp(t)
+	before := map[int][]byte{}
+	for _, row := range pre {
+		before[campPid(row)] = row
+	}
+	checked, changed := 0, 0
+	for slot, row := range jsb {
+		pid := campPid(row)
+		if pid == 0 || campNum(row, exp, 2) > 2 {
+			continue
+		}
+		checked++
+		for name, span := range map[string][2]int{"stat line": {statLine, statLineEnd}, "ratings": {ratings, ratingsEnd}} {
+			want, got := row[span[0]:span[1]], engine[slot][span[0]:span[1]]
+			if !bytes.Equal(got, want) {
+				t.Errorf("pid %d %s = %q, JSB has %q", pid, name, got, want)
+			}
+			if !bytes.Equal(want, before[pid][span[0]:span[1]]) {
+				changed++
+			}
+		}
+	}
+	if checked < 100 || changed < 100 {
+		t.Errorf("%d young players checked and %d spans changed by Camp, want at least 100 of each", checked, changed)
+	}
+}
+
+// TestCampEmptyBlockTurnover pins the junk turnover rating of slots 841 to 960. In
+// this recording it follows the games saved in the slot: -1270 for 0 and -740 for
+// 1. Real saves after a Camp hold 99 there whatever the games are, so the number is
+// not taken from the save, and the engine keeps 99.
+func TestCampEmptyBlockTurnover(t *testing.T) {
+	const games, turnover = 52, 585
+	junk := map[int]int{0: -1270, 1: -740}
+	_, jsb, engine := playCamp(t)
+	counts := map[int]int{}
+	for slot := campLastTeamSlot + 1; slot < campFirstFreeAgent; slot++ {
+		gp := campNum(jsb[slot], games, 4)
+		counts[gp]++
+		// The number is too long for its 3 bytes, and the row is longer by the rest.
+		if got := campNum(jsb[slot], turnover, 3+len(jsb[slot])-plrRecordLen); got != junk[gp] {
+			t.Errorf("JSB's slot %d with %d games has turnover rating %d, want %d", slot, gp, got, junk[gp])
+		}
+		if got := campNum(engine[slot], turnover, 3); got != 99 {
+			t.Errorf("the engine's slot %d has turnover rating %d, want 99", slot, got)
+		}
+	}
+	if counts[0] != 63 || counts[1] != 57 {
+		t.Errorf("empty slots by games = %v, want 63 with 0 and 57 with 1", counts)
 	}
 }

@@ -14,7 +14,9 @@ import (
 )
 
 // endSeasonFixture maps each file of a recorded phase folder to its committed
-// copy. The bytes come from the JSB recording off-20261217-1114-end-season.
+// copy. The bytes come from the JSB recording off-20261217-1114-end-season. That
+// recording has no pre .sch or .frn, so those two come from the recording
+// rec-20261216-1404, whose checkpoint save holds the same .plr and .lge.
 var endSeasonFixture = map[string]string{
 	"phase.json":                      "offseason-end-season.phase.json",
 	"replay.json":                     "offseason-end-season-replay.json.gz",
@@ -22,6 +24,8 @@ var endSeasonFixture = map[string]string{
 	jsbCallersName:                    "offseason-end-season.jsb_callers.json.gz",
 	filepath.Join("pre", "IBL5.plr"):  "offseason-end-season.pre.plr.gz",
 	filepath.Join("pre", "IBL5.lge"):  "offseason-end-season.pre.lge.gz",
+	filepath.Join("pre", "IBL5.sch"):  "offseason-end-season.pre.sch.gz",
+	filepath.Join("pre", "IBL5.frn"):  "offseason-end-season.pre.frn.gz",
 	filepath.Join("post", "IBL5.plr"): "offseason-end-season.post.plr.gz",
 	filepath.Join("post", "IBL5.lge"): "offseason-end-season.post.lge.gz",
 }

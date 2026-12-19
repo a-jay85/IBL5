@@ -519,3 +519,55 @@ func TestReadCallerLogKeepsNonWrapperName(t *testing.T) {
 		t.Errorf("readCallerLog = %v, want %v", got, want)
 	}
 }
+
+// saveFilesDir lays out a phase dir with the four save files a phase starts from,
+// each holding its own name, and no .sch.
+func saveFilesDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"IBL5.plr", "IBL5.lge", "IBL5.frn", "IBL5.ret"} {
+		writeFile(t, filepath.Join(dir, "pre", name), []byte(name))
+	}
+	return dir
+}
+
+func TestLoadPhaseFilesReadsSchedule(t *testing.T) {
+	dir := saveFilesDir(t)
+	writeFile(t, filepath.Join(dir, "pre", "IBL5.sch"), []byte("the schedule"))
+	got, err := loadPhaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got.SCH) != "the schedule" {
+		t.Errorf("Files.SCH = %q, want the bytes of pre/IBL5.sch", got.SCH)
+	}
+}
+
+func TestLoadPhaseFilesScheduleAbsentIsNil(t *testing.T) {
+	got, err := loadPhaseFiles(saveFilesDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SCH != nil {
+		t.Errorf("Files.SCH = %q, want nil", got.SCH)
+	}
+	for name, data := range map[string][]byte{"IBL5.plr": got.PLR, "IBL5.lge": got.LGE, "IBL5.frn": got.FRN, "IBL5.ret": got.RET} {
+		if string(data) != name {
+			t.Errorf("%s loaded as %q", name, data)
+		}
+	}
+}
+
+// TestLoadPhaseFilesReadsBudOnlyFromPre keeps the after-phase .bud out. End Season
+// empties the money in it, so that copy would close the team pass.
+func TestLoadPhaseFilesReadsBudOnlyFromPre(t *testing.T) {
+	dir := saveFilesDir(t)
+	writeFile(t, filepath.Join(dir, "save", "IBL5.bud"), []byte("after"))
+	if got, err := loadPhaseFiles(dir); err != nil || got.BUD != nil {
+		t.Errorf("BUD = %q, err %v, want nil and no error", got.BUD, err)
+	}
+	writeFile(t, filepath.Join(dir, "pre", "IBL5.bud"), []byte("before"))
+	if got, err := loadPhaseFiles(dir); err != nil || string(got.BUD) != "before" {
+		t.Errorf("BUD = %q, err %v, want the bytes of pre/IBL5.bud", got.BUD, err)
+	}
+}

@@ -4,16 +4,20 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration\Updater;
 
+use BulkImport\ArchiveExtractor;
+use BulkImport\BackupArchiveLocator;
 use LeagueControlPanel\LeagueControlPanelRepository;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\DatabaseIntegration\DatabaseTestCase;
 use Trading\BuyoutLedgerRepository;
+use Updater\JsbSourceResolver;
 use Updater\SeasonRollover\CashConsiderationsYearAdvancer;
 use Updater\SeasonRollover\RolloverOutcome;
 use Updater\SeasonRollover\SeasonRolloverApplier;
 use Updater\SeasonRollover\SeasonRolloverArchiveRelocator;
 use Updater\SeasonRollover\SeasonRolloverRunner;
 use Updater\SeasonRollover\SeasonRolloverRunResult;
+use Updater\SourceProvenance;
 
 /**
  * Drives the real detector, applier, advancer and runner twice against real
@@ -227,6 +231,127 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
         self::assertSame(4, $this->readCy('CY-ROLLOVER-TEST-B'));
     }
 
+    public function testCurrentFolderSaveMovesIntoNewSeasonFolderAndResolverReadsIt(): void
+    {
+        [$priorSave, $trigger] = $this->stageCurrentFolderRollover();
+        file_put_contents($this->tmpDir . '/IBL5.lge', $this->buildLgeBuffer(2020));
+
+        $result = $this->runOnce();
+
+        self::assertTrue($result->rolledOver());
+        self::assertFileExists($this->tmpDir . '/backups/26-27/IBL5-2026-Preseason.zip');
+        self::assertFileDoesNotExist($trigger);
+        self::assertFileExists($priorSave);
+
+        $extractor = new ArchiveExtractor();
+        $resolver = new JsbSourceResolver(
+            new BackupArchiveLocator($extractor),
+            $extractor,
+            $this->tmpDir . '/backups/26-27',
+            $this->tmpDir,
+            'IBL5',
+        );
+        self::assertNotNull($resolver->getContents('lge'));
+        $source = $resolver->describeLastSource();
+        self::assertNotNull($source);
+        self::assertSame(SourceProvenance::KIND_ARCHIVE, $source->kind);
+        self::assertSame('IBL5-2026-Preseason.zip', $source->name);
+    }
+
+    public function testPriorSeasonFolderLatestSaveIsItsOwnAfterRollover(): void
+    {
+        [$priorSave] = $this->stageCurrentFolderRollover();
+
+        $this->runOnce();
+
+        $locator = new BackupArchiveLocator(new ArchiveExtractor());
+        self::assertSame($priorSave, $locator->findLatestArchive($this->tmpDir . '/backups/25-26'));
+    }
+
+    public function testSecondRunAfterCurrentFolderRolloverDoesNotRollAgain(): void
+    {
+        $this->stageCurrentFolderRollover();
+
+        self::assertTrue($this->runOnce()->rolledOver());
+        $second = $this->runOnce();
+
+        self::assertFalse($second->rolledOver());
+        self::assertSame('2027', $this->readSetting('Current Season Ending Year'));
+        self::assertFileExists($this->tmpDir . '/backups/26-27/IBL5-2026-Preseason.zip');
+    }
+
+    public function testCashFailureAfterMoveRetriesFromNewSeasonFolder(): void
+    {
+        $this->stageCurrentFolderRollover();
+        $this->setMarker('not-a-year');
+        $moved = $this->tmpDir . '/backups/26-27/IBL5-2026-Preseason.zip';
+
+        try {
+            $this->runOnce();
+            self::fail('expected RuntimeException');
+        } catch (\RuntimeException) {
+            self::assertFileExists($moved);
+            self::assertSame('2026', $this->readSetting('Current Season Ending Year'));
+            $this->setMarker('2026');
+        }
+
+        $retry = $this->runOnce();
+
+        self::assertTrue($retry->rolledOver());
+        self::assertSame('2027', $this->readSetting('Current Season Ending Year'));
+        self::assertFileExists($moved);
+    }
+
+    public function testBlockedMoveThrowsAndLeavesSeasonUnwritten(): void
+    {
+        $this->seedLedgerRows();
+        $this->setMarker('2026');
+        $this->setSitePhase('Preseason');
+        $this->makeBackupDirs(['25-26']);
+        $trigger = $this->stageCurrentSeasonArchive('IBL5-2026-Preseason', 2026, time() - 3600);
+        file_put_contents($this->tmpDir . '/backups/26-27', 'x');
+
+        try {
+            $this->runOnce();
+            self::fail('expected RuntimeException');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('is not a folder', $e->getMessage());
+        }
+        self::assertSame('2026', $this->readSetting('Current Season Ending Year'));
+        self::assertSame('2026', $this->readMarker());
+        self::assertSame(1, $this->readCy('CY-ROLLOVER-TEST-A'));
+        self::assertSame(3, $this->readCy('CY-ROLLOVER-TEST-B'));
+        self::assertFileExists($trigger);
+    }
+
+    public function testNoRolloverRunLeavesCurrentFolderSaveInPlace(): void
+    {
+        $this->setMarker('2026');
+        $this->setSitePhase('Preseason');
+        $this->makeBackupDirs(['25-26']);
+        $save = $this->stageCurrentSeasonArchive('IBL5-2025-Preseason', 2025, time() - 3600);
+
+        $result = $this->runOnce();
+
+        self::assertFalse($result->rolledOver());
+        self::assertDirectoryDoesNotExist($this->tmpDir . '/backups/26-27');
+        self::assertFileExists($save);
+    }
+
+    public function testRefusedRunLeavesCurrentFolderSaveInPlace(): void
+    {
+        $this->setMarker('2026');
+        $this->setSitePhase('Playoffs');
+        $this->makeBackupDirs(['25-26']);
+        $save = $this->stageCurrentSeasonArchive('IBL5-2026-Preseason', 2026, time() - 3600);
+
+        $result = $this->runOnce();
+
+        self::assertSame(RolloverOutcome::Refused, $result->decision->outcome);
+        self::assertDirectoryDoesNotExist($this->tmpDir . '/backups/26-27');
+        self::assertFileExists($save);
+    }
+
     // ==================== Helpers ====================
 
     private function seedLedgerRows(): void
@@ -289,6 +414,47 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
         $this->makeBackupDirs(['25-26', '26-27']);
         $this->createArchive('25-26', '25-26_04_reg-sim', 2025);
         $this->createArchive('26-27', '26-27_01_preseason', 2026);
+    }
+
+    /**
+     * Sets the site to Preseason and puts last season's end-of-season save plus a
+     * newer next-season save in backups/25-26/.
+     *
+     * @return array{string, string} prior-season save path, triggering save path
+     */
+    private function stageCurrentFolderRollover(): array
+    {
+        $this->seedLedgerRows();
+        $this->setMarker('2026');
+        $this->setSitePhase('Preseason');
+        $this->makeBackupDirs(['25-26']);
+
+        return [
+            $this->stageCurrentSeasonArchive('IBL5-2025-EndOfSeason', 2025, time() - 7200),
+            $this->stageCurrentSeasonArchive('IBL5-2026-Preseason', 2026, time() - 3600),
+        ];
+    }
+
+    private function stageCurrentSeasonArchive(string $name, int $beginYear, int $mtime): string
+    {
+        $this->createArchive('25-26', $name, $beginYear);
+        $path = $this->tmpDir . '/backups/25-26/' . $name . '.zip';
+        touch($path, $mtime);
+        clearstatcache();
+
+        return $path;
+    }
+
+    private function setSitePhase(string $phase): void
+    {
+        $stmt = $this->db->prepare(
+            "UPDATE `ibl_settings` SET setting_value = ?"
+            . " WHERE setting_key = 'Current Season Phase' AND league = 'ibl'"
+        );
+        self::assertNotFalse($stmt, 'Failed to prepare setSitePhase: ' . $this->db->error);
+        $stmt->bind_param('s', $phase);
+        $stmt->execute();
+        $stmt->close();
     }
 
     private function readLeagueSetting(string $key, string $league): ?string

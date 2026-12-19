@@ -1,8 +1,10 @@
 package sim
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -479,4 +481,111 @@ func OpeningSeries(games []bundle.Game) map[Matchup]bool {
 		}
 	}
 	return openers
+}
+
+// bundleSeasonGames is the season length a bundle carries no value for: the
+// default for the normal sim's conditioning roll.
+const bundleSeasonGames = 82
+
+// scheduleHeals gives each game's heal for PlayGame. A date's games must sit
+// together in the schedule; a date that comes back after another date is an error.
+// A league date's last game gets the running league-date count, a playoff date's
+// last game gets PlayoffDateHeal, and every other game gets 0. It never sorts, so
+// the output keeps schedule order. A date's type comes from its last game.
+func scheduleHeals(games []bundle.Game) ([]int, error) {
+	heals := make([]int, len(games))
+	seen := make(map[string]bool)
+	leagueDates := 0
+	for k, g := range games {
+		if k > 0 && games[k-1].Date == g.Date {
+			continue
+		}
+		if seen[g.Date] {
+			return nil, fmt.Errorf("schedule date %q comes back after %q; the schedule must list each date's games together", g.Date, games[k-1].Date)
+		}
+		seen[g.Date] = true
+	}
+	for k, g := range games {
+		if k+1 < len(games) && games[k+1].Date == g.Date {
+			continue
+		}
+		if g.GameType == bundle.GameTypePlayoff {
+			heals[k] = PlayoffDateHeal
+			continue
+		}
+		leagueDates++
+		heals[k] = leagueDates
+	}
+	return heals, nil
+}
+
+// newBundleSeason starts a Season from a bundle that carries no season state.
+// The inputs the bundle lacks take documented defaults: confidence 0, season
+// games and minutes counted from 0 at the run's start, winner, loyalty and
+// playing-time ratings 0, and a season of bundleSeasonGames.
+func newBundleSeason(b bundle.Bundle) *Season {
+	players := withRatingStandIns(b).Players
+	ratings := make(map[int]int, len(players))
+	realLifeGames := make(map[int]int, len(players))
+	for _, p := range players {
+		ratings[p.PID] = p.DF8
+		realLifeGames[p.PID] = p.RealLifeGP
+	}
+	sorted := slices.Clone(b.Players)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Ordinal < sorted[j].Ordinal })
+	conf := map[int][]ConfidenceSlot{}
+	for _, p := range sorted {
+		if p.TeamID == 0 {
+			continue
+		}
+		conf[p.TeamID] = append(conf[p.TeamID], ConfidenceSlot{PID: p.PID, Row: ConfidenceRow{
+			BaseGames: p.RealLifeGP, BaseMinutes: p.RealLifeMIN, Rating1: p.Intangibles,
+		}})
+	}
+	return NewSeason(SeasonInputs{
+		Players:       b.Players,
+		Ratings:       ratings,
+		Confidence:    conf,
+		RealLifeGames: realLifeGames,
+		SeasonGames:   bundleSeasonGames,
+	})
+}
+
+// prepare sets each play-bundle player's injury games to what is left after the
+// games healed so far, so a hurt player sits out until he heals. players is the
+// play bundle's list, in the same order as s.players.
+func (s *Season) prepare(players []bundle.Player) {
+	healed := s.healedGames()
+	for i := range players {
+		players[i].InjuryGames = max(0, s.players[i].InjuryGames-healed)
+	}
+}
+
+// RunSeason plays every game of b in schedule order through PlayGame, on one
+// seeded stream, and hands each result to emit as soon as it is played.
+func RunSeason(b bundle.Bundle, seed uint64, emit func(result.GameResult) error) error {
+	return runSeason(b, rng.New(seed), func(_ *Season, gr result.GameResult) error { return emit(gr) })
+}
+
+func runSeason(b bundle.Bundle, r *rng.RNG, after func(*Season, result.GameResult) error) error {
+	heals, err := scheduleHeals(b.Schedule)
+	if err != nil {
+		return err
+	}
+	s := newBundleSeason(b)
+	openers := OpeningSeries(b.Schedule)
+	play := b
+	play.Players = slices.Clone(b.Players)
+	records := &EnergyRecords{}
+	for k, g := range b.Schedule {
+		s.prepare(play.Players)
+		gr, err := s.PlayGame(play, g, r, records, heals[k], openers[NewMatchup(g.VisitorTeamID, g.HomeTeamID)])
+		if err != nil {
+			return fmt.Errorf("game %d (%s): %w", k, g.Date, err)
+		}
+		if err := after(s, gr); err != nil {
+			return err
+		}
+	}
+	return nil
 }

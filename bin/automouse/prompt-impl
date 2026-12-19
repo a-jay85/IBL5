@@ -262,7 +262,7 @@ fi
 
 ```bash
 PLAN_ID="<the PLAN_FILE value from the end of this prompt, without .md>"
-( cd /Users/ajaynicolas/GitHub/IBL5 && git checkout master && git pull origin master && bin/wt-new <slug> && bin/automouse/branch-slug claim <slug> "$PLAN_ID" )
+( cd /Users/ajaynicolas/GitHub/IBL5 && git checkout master && git pull origin master && { git show-ref --verify --quiet refs/remotes/origin/<slug> || git branch -d <slug> 2>/dev/null || true; } && bin/wt-new <slug> && bin/automouse/branch-slug claim <slug> "$PLAN_ID" )
 ```
 
 If bin/wt-new fails, or the claim after it fails, do NOT move the plan out of queue/. A wt-new failure is often
@@ -290,11 +290,9 @@ git log --oneline origin/master..HEAD
 git status --porcelain
 ```
 
-- If the branch is already merged on origin/master (git log shows nothing or branch doesn't exist on remote), this is a stale worktree. Remove it with `bin/wt-remove <slug>`, run the Step 4 picker again, and start fresh (run the "Fresh start" path above) with the slug it prints.
+- If `git log` shows nothing and `git status --porcelain` is empty, this is a stale worktree. Remove it with `cd /Users/ajaynicolas/GitHub/IBL5 && bin/wt-remove <slug> --if-empty` (run it from the main checkout, because a shell inside the worktree counts as "in use"). If it prints `Done.`, run the Step 4 picker again and start fresh (run the "Fresh start" path above) with the slug it prints. If it prints `kept`, do not run the picker: stay in this worktree and start from Step 6.
 - If there are commits ahead of master, this is a partial implementation. Read the commit messages and the plan to determine what steps are already complete. Continue from where the previous session left off — do NOT redo completed work.
 - **If `git status --porcelain` is non-empty, this is a partial implementation too — even with zero commits ahead of master.** A previous attempt that was killed mid-run (harness background-task ceiling, watchdog stall-kill, `timeout`) leaves finished work staged-but-uncommitted, because Step 6's checkpoint commits are best-effort. Read the actual diff (`git diff HEAD`) against the plan's phases, determine which phases already landed, and implement **only** the remainder. Re-running a landed phase burns the attempt's budget and can conflict with its own prior edits.
-- Only when the worktree has **no commits ahead of master AND a clean working tree** (just created, never touched) is it fresh — start implementation from Step 6.
-
 ## Step 6: Implement the Plan
 
 Work in /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>/ibl5/. CLAUDE.md is auto-loaded — follow all project rules. Follow the plan step by step.

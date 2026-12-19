@@ -539,7 +539,7 @@ func TestLoadPhaseFilesReadsSchedule(t *testing.T) {
 		t.Fatal(err)
 	}
 	if string(got.SCH) != "the schedule" {
-		t.Errorf("SCH = %q, want the bytes of pre/IBL5.sch", got.SCH)
+		t.Errorf("Files.SCH = %q, want the bytes of pre/IBL5.sch", got.SCH)
 	}
 }
 
@@ -549,7 +549,7 @@ func TestLoadPhaseFilesScheduleAbsentIsNil(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.SCH != nil {
-		t.Errorf("SCH = %q, want nil", got.SCH)
+		t.Errorf("Files.SCH = %q, want nil", got.SCH)
 	}
 	for name, data := range map[string][]byte{"IBL5.plr": got.PLR, "IBL5.lge": got.LGE, "IBL5.frn": got.FRN, "IBL5.ret": got.RET} {
 		if string(data) != name {

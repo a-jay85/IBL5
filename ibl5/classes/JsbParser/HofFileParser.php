@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JsbParser;
 
 use JsbParser\Contracts\HofFileParserInterface;
+use PlrParser\PlrFieldSerializer;
 
 /**
  * Parser for JSB .hof (Hall of Fame) fixed-size files.
@@ -52,7 +53,7 @@ class HofFileParser implements HofFileParserInterface
                 // Use regex to extract: pos (2 chars), name, pid, year
                 if (preg_match('/^([A-Z ]{2}) (.+?)\s*(\d+)\s+(\d{4})\s*$/', $trimmed, $match) === 1) {
                     $pos = trim($match[1]);
-                    $playerName = trim($match[2]);
+                    $playerName = PlrFieldSerializer::toUtf8(trim($match[2]));
                     $jsbPid = (int) $match[3];
                     $inductionYear = (int) $match[4];
 

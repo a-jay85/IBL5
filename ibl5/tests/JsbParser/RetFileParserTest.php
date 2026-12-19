@@ -137,4 +137,13 @@ class RetFileParserTest extends TestCase
         $this->assertSame(12345, $result[0]['jsb_pid']);
         $this->assertSame('John Doe', $result[0]['player_name']);
     }
+
+    public function testConvertsCp1252NameToUtf8(): void
+    {
+        $result = RetFileParser::parse("Sim\x8Aon Test 1234\r\n");
+
+        $this->assertCount(1, $result);
+        $this->assertSame("Sim\u{0160}on Test", $result[0]['player_name']);
+        $this->assertSame(1234, $result[0]['jsb_pid']);
+    }
 }

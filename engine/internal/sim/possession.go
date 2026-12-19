@@ -124,7 +124,12 @@ const doForcedMakeMax = 10
 // exactly in a float64 and 1/32768 is a power of two, so the result does not
 // depend on floating-point precision.
 func randInt(r *rng.RNG, bound int) int {
-	return int(float64(r.Raw())*(1.0/32768)*float64(bound)) + 1
+	return randIntFromRaw(r.Raw(), bound)
+}
+
+// randIntFromRaw is randInt's arithmetic on a raw draw already taken.
+func randIntFromRaw(raw, bound int) int {
+	return int(float64(raw)*(1.0/32768)*float64(bound)) + 1
 }
 
 // lateGameForcing returns (forcedMake, shotClock) flags for a half-court crunch-time
@@ -209,7 +214,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		}
 	}
 
-	bh := gs.pickBallHandler(offense, ballHandlerPlayPossession)
+	bh, call := gs.pickBallHandler(offense, ballHandlerPlayPossession)
 	// JSB rolls the late-game forcing once, right after it picks the ball
 	// handler (0x4d8794), and keeps the flags for the whole trip.
 	fm, sc := gs.lateGameForcing(offense.score-defense.score, bh)
@@ -225,7 +230,13 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		}
 		scoreDiff := offense.score - defense.score
 		matched := defenderAtSlot(defense, bh.slot)
-		pt := selectShotType(bh, matched, gs.rng)
+		// JSB moves the handler's offense ratings by their own game plan here
+		// (FUN_004e4a30, called at decompile 93077). The call sits inside the trip
+		// loop, so an offensive rebound rolls it again for the new handler. The
+		// shot-type pick and the net advantage read the moved ratings. Every other
+		// read of the handler uses bh.
+		bhPlan := offenseGamePlan(bh, gs.rng)
+		pt := call.pickShotType(trip > 0, bh, bhPlan, matched, gs.rng)
 		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
 		gs.setAssister(offense, pass, trip)
 		// The JSB draw stream holds no defender roll between the pass pick and
@@ -242,7 +253,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// The usage-dominance shift runs after the play-type pick: it moves the
 		// ball handler's OO, DO and PO for the net advantage and feeds Phase 4 of
 		// the matchup quality.
-		phase4, shifted := gs.usageAdjustFor(bh, offense, defense)
+		phase4, shifted := gs.usageAdjustFor(bhPlan, offense, defense)
 		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, phase4)
 
 		// defBlkSum is the defending lineup's block sum (parity row pl-0031):

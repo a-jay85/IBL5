@@ -41,7 +41,7 @@ func TestRefillAcrossFoulLimit(t *testing.T) {
 			v, h := team(11), team(21)
 			tc.setup(v, h)
 			picks := [2][5]int{visitor, home}
-			refillAcrossFoulLimit([2]*teamState{v, h}, &picks)
+			refillAcrossFoulLimit([2]*teamState{v, h}, &picks, false)
 			if picks != tc.want {
 				t.Fatalf("picks = %v, want %v", picks, tc.want)
 			}
@@ -73,7 +73,7 @@ func TestRefillLeavesStaleHomeGuards(t *testing.T) {
 
 	v.fouls[15] = 7
 	picks := [2][5]int{visitor, home}
-	refillAcrossFoulLimit(teams, &picks)
+	refillAcrossFoulLimit(teams, &picks, false)
 	if got := guards(h, picks[1]); got != home {
 		t.Errorf("home guards after a home refill = %v, want the replaced %v", got, home)
 	}
@@ -84,7 +84,7 @@ func TestRefillLeavesStaleHomeGuards(t *testing.T) {
 	// The next sweep without a refill clears the old guards.
 	v.fouls[15] = 5
 	picks = [2][5]int{visitor, home}
-	refillAcrossFoulLimit(teams, &picks)
+	refillAcrossFoulLimit(teams, &picks, false)
 	if h.staleGuards != [5]int{} {
 		t.Errorf("stale guards %v left after a sweep with no refill", h.staleGuards)
 	}
@@ -92,7 +92,7 @@ func TestRefillLeavesStaleHomeGuards(t *testing.T) {
 	// A visitor refill leaves no old guards: JSB copies that lineup afterwards.
 	h.fouls[24] = 7
 	picks = [2][5]int{visitor, home}
-	refillAcrossFoulLimit(teams, &picks)
+	refillAcrossFoulLimit(teams, &picks, false)
 	if got := guards(v, picks[0]); got != picks[0] {
 		t.Errorf("visitor guards after a visitor refill = %v, want the floor %v", got, picks[0])
 	}

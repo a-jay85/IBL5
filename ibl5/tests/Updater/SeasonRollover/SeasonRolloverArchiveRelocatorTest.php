@@ -64,6 +64,27 @@ final class SeasonRolloverArchiveRelocatorTest extends TestCase
         self::assertFileDoesNotExist($source);
     }
 
+    /**
+     * Pins the requested mode: owner and group can write, others can only read and enter.
+     */
+    public function testCreatesTargetFolderGroupWritable(): void
+    {
+        $source = $this->writeSave('backups/25-26/' . self::NAME, 'save-bytes');
+
+        // Clear the umask so the folder gets exactly the mode the relocator asks for.
+        $previousUmask = umask(0);
+        try {
+            $this->relocate($source);
+        } finally {
+            umask($previousUmask);
+        }
+
+        clearstatcache();
+        $perms = fileperms($this->tmp . '/backups/26-27');
+        self::assertNotFalse($perms);
+        self::assertSame('775', decoct($perms & 0777));
+    }
+
     public function testMoveKeepsSaveModifiedTime(): void
     {
         $source = $this->writeSave('backups/25-26/' . self::NAME, 'save-bytes');

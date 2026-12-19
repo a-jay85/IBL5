@@ -74,10 +74,10 @@ trait RolloverArchiveFixtures
      * containing a single entry 'IBL5.lge' built from $beginYear.
      * season_ending_year = beginYear + 1 (as LgeFileParser computes it).
      */
-    private function createArchive(string $seasonLabel, string $name, int $beginYear): void
+    private function createArchive(string $seasonLabel, string $name, int $beginYear, int $seasonNumber = 0): void
     {
         $zipPath    = $this->tmpDir . '/backups/' . $seasonLabel . '/' . $name . '.zip';
-        $lgeContent = $this->buildLgeBuffer($beginYear);
+        $lgeContent = $this->buildLgeBuffer($beginYear, $seasonNumber);
 
         $zip    = new \ZipArchive();
         $opened = $zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);

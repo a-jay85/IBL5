@@ -117,6 +117,31 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         self::assertSame('Off', $this->readSetting('Show Draft Link'));
     }
 
+    /**
+     * Every real save holds season number 1, which the parser reads as
+     * 'Regular Season'. A Free Agency site must still land in Preseason, and
+     * must not pass through Free Agency again (that writes a pre-FA snapshot).
+     */
+    public function testFreeAgencyAdvanceWithSeasonNumberOneLandsInPreseason(): void
+    {
+        $this->makeBackupDirs(['25-26', '26-27']);
+        $this->createArchive('25-26', '25-26_04_reg-sim', 2025);
+        $this->createArchive('26-27', '26-27_01_preseason', 2026, 1);
+
+        $snapshotsBefore = $this->countPlayerSnapshots();
+
+        $result = $this->buildDetector()->detect(2025, 2026, 'Free Agency');
+        self::assertSame(RolloverOutcome::Advance, $result->outcome);
+        self::assertSame('Preseason', $result->targetPhase);
+
+        $applier = new SeasonRolloverApplier(new LeagueControlPanelRepository($this->db));
+        $applier->apply($result);
+
+        self::assertSame('2027', $this->readSetting('Current Season Ending Year'));
+        self::assertSame('Preseason', $this->readSetting('Current Season Phase'));
+        self::assertSame($snapshotsBefore, $this->countPlayerSnapshots());
+    }
+
     // ==================== Negative / boundary paths ====================
 
     /**
@@ -197,5 +222,15 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
         self::assertSame(RolloverOutcome::NoOp, $result->outcome);
         self::assertSame($beforeYear,  $this->readSetting('Current Season Ending Year'));
         self::assertSame($beforePhase, $this->readSetting('Current Season Phase'));
+    }
+
+    private function countPlayerSnapshots(): int
+    {
+        $result = $this->db->query('SELECT COUNT(*) AS total FROM `ibl_plr_snapshots`');
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $row = $result->fetch_assoc();
+        self::assertIsArray($row);
+
+        return (int) $row['total'];
     }
 }

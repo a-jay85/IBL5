@@ -21,8 +21,8 @@ final class SeasonRolloverDecision
 
     /**
      * Site phases from which a rollover may run. The League Control Panel shows
-     * the Update button only in Preseason, HEAT, Regular Season and Playoffs,
-     * never in Free Agency, so the admin moves to Preseason before the rollover run.
+     * the Update button only in Preseason, HEAT, Regular Season and Playoffs.
+     * A rollover that does run from Free Agency starts the new season in Preseason.
      */
     private const ROLLOVER_PHASES = ['Free Agency', 'Preseason', 'HEAT'];
 
@@ -58,11 +58,11 @@ final class SeasonRolloverDecision
                 return SeasonRolloverDecisionResult::refuse(self::refusalReason($lgeEndingYear, $settingYear, $sitePhase));
             }
 
-            // The .lge file marks preseason and HEAT saves as Regular Season,
-            // so a site already in one of those phases keeps its own phase.
-            if ($sitePhase === 'Preseason' || $sitePhase === 'HEAT') {
-                $phase = $sitePhase;
-            }
+            // Every real save holds season number 1, so the .lge phase cannot
+            // tell the first save of a new season from a mid-season save. A site
+            // in Preseason or HEAT keeps its phase. A Free Agency site starts the
+            // new season in Preseason.
+            $phase = ($sitePhase === 'Preseason' || $sitePhase === 'HEAT') ? $sitePhase : 'Preseason';
 
             return SeasonRolloverDecisionResult::advance($lgeEndingYear, $phase, sprintf(
                 'Archive season %d is one ahead of %d; advancing to %d / %s.',

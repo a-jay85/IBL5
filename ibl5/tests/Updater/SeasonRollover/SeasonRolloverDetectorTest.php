@@ -293,9 +293,9 @@ final class SeasonRolloverDetectorTest extends TestCase
         self::assertStringContainsString('contains no', $result->reason);
     }
 
-    public function testAdvanceWithRegularSeasonWhenLgeSeasonNumberIsOne(): void
+    public function testAdvanceWithPreseasonWhenLgeSeasonNumberIsOne(): void
     {
-        // season_number '   1' -> 'Regular Season' from LgeFileParser; ending_year 2027 = 2026+1 -> Advance
+        // season_number '   1' -> 'Regular Season' from LgeFileParser; site Free Agency -> Preseason
         $lge         = $this->lgeBytes('2026', '   1');
         $archivePath = self::CURRENT_DIR . '/25-26_01_preseason.zip';
 
@@ -307,12 +307,12 @@ final class SeasonRolloverDetectorTest extends TestCase
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame(2027, $result->targetYear);
-        self::assertSame('Regular Season', $result->targetPhase);
+        self::assertSame('Preseason', $result->targetPhase);
     }
 
-    public function testAdvanceWithFreeAgencyWhenLgeUnknownAndSlugMatchesOffseasonPostfa(): void
+    public function testAdvanceWithPreseasonWhenLgeUnknownAndSlugMatchesOffseasonPostfa(): void
     {
-        // season_number '   7' -> 'Unknown'; slug 'offseason-postfa' -> 'Free Agency'
+        // season_number '   7' -> 'Unknown'; slug 'offseason-postfa' -> 'Free Agency'; site Free Agency -> Preseason
         $lge         = $this->lgeBytes('2026', '   7');
         $archivePath = self::CURRENT_DIR . '/25-26_03_offseason-postfa.zip';
 
@@ -327,7 +327,7 @@ final class SeasonRolloverDetectorTest extends TestCase
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame(2027, $result->targetYear);
-        self::assertSame('Free Agency', $result->targetPhase);
+        self::assertSame('Preseason', $result->targetPhase);
     }
 
     public function testAdvanceWithDefaultPhaseWhenLgeUnknownAndFilenameUnparseable(): void

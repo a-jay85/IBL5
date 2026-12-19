@@ -345,7 +345,22 @@ class LeagueControlPanelProcessorTest extends TestCase
         $result = $processor->dispatch('delete_outdated_buyouts_cash', []);
 
         $this->assertTrue($result['success']);
-        $this->assertStringContainsString('3 outdated buyout/cash consideration(s) from `ibl_cash_considerations`', $result['message']);
+        $this->assertSame('Deleted 3 outdated buyout/cash consideration(s) from `ibl_cash_considerations`.', $result['message']);
+    }
+
+    public function testDeleteOutdatedBuyoutsAndCashIsCallableDirectly(): void
+    {
+        $mock = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $mock->expects($this->once())
+            ->method('deleteOutdatedBuyoutsAndCash')
+            ->willReturn(0);
+
+        $processor = new LeagueControlPanelProcessor($mock, self::createStub(LeagueControlPanelAwardGenerationServiceInterface::class));
+
+        $this->assertSame(
+            ['success' => true, 'message' => 'Deleted 0 outdated buyout/cash consideration(s) from `ibl_cash_considerations`.'],
+            $processor->deleteOutdatedBuyoutsAndCash(),
+        );
     }
 
     // --- Reset actions ---

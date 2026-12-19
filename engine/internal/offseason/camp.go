@@ -19,11 +19,13 @@ func Camp(in Files, r *rng.RNG) (Files, error) {
 		return Files{}, err
 	}
 	lge := append([]byte(nil), in.LGE...)
-	if err := dropUnsigned(ro); err != nil {
-		return Files{}, err
-	}
 	values, err := finalizeRosters(ro, in, r)
 	if err != nil {
+		return Files{}, err
+	}
+	// A player released by finalizeRosters is above the line by now, so he loses
+	// his team here too.
+	if err := dropUnsigned(ro); err != nil {
 		return Files{}, err
 	}
 	if err := campProspects(ro, r); err != nil {

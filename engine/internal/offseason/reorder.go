@@ -15,6 +15,8 @@ const (
 	// firstFreeAgent starts the 360 free agent slots, which end at
 	// lastSavedBlank.
 	firstFreeAgent = lastAverageSlot + 1
+	// fullRoster is how many players a team keeps in Training Camp.
+	fullRoster = 15
 )
 
 // The .frn file holds 1000 bytes per team. The team's budget is the number at
@@ -32,7 +34,8 @@ const retNames = 32
 // reorderRosters ports the part of Finalize Team Rosters (FUN_0045d9e0) that
 // runs before loop B and makes no draw. It empties the slots of players JSB
 // drops (FUN_004608c0), then sorts and packs each team block and the free
-// agents. Loop B rolls 14 more times for a slot that holds a player, so a player
+// agents. FUN_004603a0 releases a team's 16th player and everyone after him into
+// the free agents (decompile 45751-45813). Loop B rolls 14 more times for a slot that holds a player, so a player
 // in the wrong slot moves every later draw.
 //
 // An empty frn leaves every player in place, because the team sort needs the
@@ -47,6 +50,9 @@ func reorderRosters(ro *roster, frn, ret []byte) error {
 	}
 	retired := retiredNames(ret)
 	values := perGameValues(ro)
+	// agents starts with the released players, in team order, as JSB's list does.
+	var agents []int
+	var kept [][]int
 	for team := 1; team <= teamBlocks; team++ {
 		first := (team-1)*slotsPerBlock + 1
 		if first > lastTeamSlot {
@@ -58,18 +64,30 @@ func reorderRosters(ro *roster, frn, ret []byte) error {
 				block = append(block, teamSortKey(ro.at(slot), slot, values[slot], budgets[team-1]))
 			}
 		}
-		if err := ro.pack(first, first+slotsPerBlock-1, sortTeam(block)); err != nil {
-			return err
+		order := sortTeam(block)
+		if len(order) > fullRoster {
+			agents = append(agents, order[fullRoster:]...)
+			order = order[:fullRoster]
 		}
+		kept = append(kept, order)
 	}
-	var agents []int
 	for slot := firstFreeAgent; slot <= lastSavedBlank; slot++ {
 		if rollsStats(ro.at(slot), retired) {
 			agents = append(agents, slot)
 		}
 	}
 	sortFreeAgents(agents, func(slot int) float64 { return values[slot] })
-	return ro.pack(firstFreeAgent, lastSavedBlank, agents)
+	// The free agents go first: a released player is still in his team's slots.
+	if err := ro.pack(firstFreeAgent, lastSavedBlank, agents); err != nil {
+		return err
+	}
+	for i, order := range kept {
+		first := i*slotsPerBlock + 1
+		if err := ro.pack(first, first+slotsPerBlock-1, order); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rollsStats reports whether a player keeps a slot through FUN_004608c0, and so

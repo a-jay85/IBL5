@@ -23,10 +23,10 @@ const (
 
 // neutralCoach changes nothing: every factor it feeds comes out as 1.
 //
-// TODO(gap develop-coach): coach ratings are in the .fro file, which Files does
-// not hold. A league with individual coaches turned off (.lge byte 10482 is
-// '1', as IBL's is) has JSB set every coach to 3, so this is exact there. No
-// draw's gate reads a coach rating directly.
+// JSB reads coach ratings from the .fro file. IBL keeps individual coaches off
+// (.lge byte 10482 is '1'), and then JSB counts every coach as the neutral 3, so
+// this is exact for IBL. If IBL ever turns individual coaches on, the port must
+// read .fro. No draw's gate reads a coach rating directly.
 var neutralCoach = coach{3, 3, 3, 3, 3, 3, 3, 3}
 
 // teamBlockSlots is how many slots each team owns.

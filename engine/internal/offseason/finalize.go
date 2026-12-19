@@ -129,8 +129,9 @@ func shootingRate(made, att int, factor float64) float64 {
 // campLoopB ports loop B of Finalize Team Rosters, FUN_00461b30. It pulls the
 // league back to its averages, then works out every player's ratings again.
 //
-// TODO(gap camp-loop-a): loop A (decompile 46900-47265) sets rookie ratings. It
-// makes no draw, and it is not ported.
+// Loop A (decompile 46900-47265) comes first. It rates each player on a scratch
+// copy that it throws away, and keeps only the league totals. scaleLeague adds up
+// the same totals.
 func campLoopB(ro *roster, r *rng.RNG) error {
 	k := scaleLeague(ro)
 	for slot := 1; slot <= lastPlayerSlot; slot++ {

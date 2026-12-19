@@ -15,17 +15,22 @@ import (
 // readSaveFixture returns one gzipped save file of this package's testdata.
 func readSaveFixture(t *testing.T, name string) []byte {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("testdata", name+".gz"))
+	return readGzip(t, filepath.Join("testdata", name+".gz"))
+}
+
+func readGzip(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
-		t.Fatalf("%s: %v", name, err)
+		t.Fatalf("%s: %v", path, err)
 	}
 	data, err := io.ReadAll(zr)
 	if err != nil {
-		t.Fatalf("%s: %v", name, err)
+		t.Fatalf("%s: %v", path, err)
 	}
 	return data
 }

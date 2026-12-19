@@ -2,6 +2,7 @@ package offseason
 
 import (
 	"bytes"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,5 +163,96 @@ func TestParseRosterIndexesLongTeamRow(t *testing.T) {
 	}
 	if !bytes.Contains(ro.bytes(), append(bytes.Clone(long), '\r', '\n')) {
 		t.Errorf("the %d-byte row did not round-trip unchanged", len(long))
+	}
+}
+
+// longRowPairs returns the 608-byte rows of the save 00-01_28_reg-sim23.zip, each
+// with the same slot's row in the save after it, 00-01_29_playoffs-rd1-gm4-7.zip.
+// The committed copies are 00-01_28_reg-sim23.plr.gz and 00-01_next.plr.gz.
+func longRowPairs(t *testing.T) map[int][2][]byte {
+	t.Helper()
+	next := map[int][]byte{}
+	for _, row := range bytes.Split(readSaveFixture(t, "00-01_next.plr"), []byte("\r\n")) {
+		if len(row) >= recordLen {
+			next[cAtoi(row[:offName])] = row
+		}
+	}
+	pairs := map[int][2][]byte{}
+	for _, row := range bytes.Split(readSaveFixture(t, "00-01_28_reg-sim23.plr"), []byte("\r\n")) {
+		if len(row) == recordLen+1 {
+			slot := cAtoi(row[:offName])
+			pairs[slot] = [2][]byte{row, next[slot]}
+		}
+	}
+	return pairs
+}
+
+func TestLoadRowShiftSlot1452(t *testing.T) {
+	pair, ok := longRowPairs(t)[1452]
+	if !ok {
+		t.Fatal("slot 1452 is not a long row in the sim23 save")
+	}
+	out, err := rereadAt607(pair[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out[544:550], pair[1][544:550]; !bytes.Equal(got, want) {
+		t.Errorf("bytes 544-549 = %q, the next save holds %q", got, want)
+	}
+}
+
+// TestLoadRowShiftAllLongRows skips a row whose bytes changed between the saves, or
+// whose two readings are the same, because neither tells the rule apart.
+func TestLoadRowShiftAllLongRows(t *testing.T) {
+	checked, skipped := 0, 0
+	for slot, pair := range longRowPairs(t) {
+		shifted, inPlace, next := pair[0][545:551], pair[0][544:550], pair[1]
+		// A next row that is still long holds its own extra byte, so its bytes 544-549
+		// are not what JSB read.
+		if len(next) != recordLen || bytes.Equal(shifted, inPlace) ||
+			!bytes.Equal(next[544:550], shifted) && !bytes.Equal(next[544:550], inPlace) {
+			skipped++
+			continue
+		}
+		checked++
+		out, err := rereadAt607(pair[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(out[544:550], next[544:550]) {
+			t.Errorf("slot %d: bytes 544-549 = %q, the next save holds %q", slot, out[544:550], next[544:550])
+		}
+	}
+	t.Logf("%d long rows checked, %d skipped", checked, skipped)
+	if checked == 0 {
+		t.Error("no long row could be checked")
+	}
+}
+
+func TestLoadRowKeepsPostCamp740Rows(t *testing.T) {
+	path := filepath.Join("..", "..", "cmd", "jsbreplay", "testdata", "offseason-camp.post.plr.gz")
+	rows := 0
+	for _, row := range bytes.Split(readGzip(t, path), []byte("\r\n")) {
+		if len(row) != recordLen+1 {
+			continue
+		}
+		rows++
+		if got := string(row[585:589]); got != "-740" {
+			t.Errorf("slot %d has %q at 585, want -740", cAtoi(row[:offName]), got)
+		}
+		out, err := rereadAt607(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The save prints the three numbers again, so compare values and not padding.
+		for _, off := range []int{544, 546, 548} {
+			got, want := teamRowNumber(t, out, off, widthPair), teamRowNumber(t, row, off, widthPair)
+			if got != want {
+				t.Errorf("slot %d: column at %d = %d, want %d", cAtoi(row[:offName]), off, got, want)
+			}
+		}
+	}
+	if rows != 57 {
+		t.Errorf("%d rows hold a -740 rating, want 57", rows)
 	}
 }

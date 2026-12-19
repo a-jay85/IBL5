@@ -143,6 +143,8 @@ def raw_key(shape, text, channel):
     line = re.sub(r"(last applied migration: )\S+?(?=\.?(?:\s|$))", r"\g<1>0", text.split("\n", 1)[0])
     # A commit SHA (7 to 40 hex) goes before the digit pass, which would leave its letters in the key.
     line = re.sub(r"\b[0-9a-f]{7,40}\b", "0", line)
+    # main.yml writes "unknown" for the live SHA when it cannot read the server.
+    line = re.sub(r"\bSHA unknown\b", "SHA 0", line)
     line = re.sub(r"\d+", "0", line)
     return "h-" + hashlib.sha1(line.encode("utf-8")).hexdigest()[:12]
 

@@ -1,6 +1,6 @@
 ---
 description: How bin/errors-watch reads Discord #errors and hands each problem to a headless Claude session. Covers state, problem keys, the verdict line, the owner path, the status emoji, limits, and how to turn it on or off.
-last_verified: 2026-12-16
+last_verified: 2026-12-19
 paths:
   - "bin/errors-watch"
   - "bin/errors-watch-setup"
@@ -37,7 +37,7 @@ The first run only saves the cursor and starts nothing.
 
 ## Problem keys
 
-The first match wins. A post that opens with a known phrase keeps that key even when it names a PR later. The record also lists every `pr-N` and `pl-N` in the text as `aliases`, so a post about a job a run launched counts as that run's under any of its keys.
+The first match wins. A post that opens with a known phrase keeps that key even when it names a PR later. Except for a PHP error embed, the record also lists every `pr-N` and `pl-N` in the text as `aliases`, so a post about a job a run launched counts as that run's under any of its keys.
 
 | Post | Key |
 |------|-----|
@@ -49,7 +49,7 @@ The first match wins. A post that opens with a known phrase keeps that key even 
 | `Weekly mutation testing` | `ci-mutation-weekly` |
 | `PR #N` or `/pull/N` anywhere | `pr-N` |
 | `jsb-port-pl-N` anywhere | `pl-N` |
-| anything else | `h-<12 hex of the first line, digits replaced by 0>` |
+| anything else | `h-<12 hex of the first line>`, hashed after these become `0`: the value after `last applied migration:`, each lowercase hex word of 7 to 40 characters, the `unknown` in `SHA unknown`, and each run of digits |
 
 ## Verdict
 

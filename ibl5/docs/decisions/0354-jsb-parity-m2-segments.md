@@ -131,7 +131,7 @@ A replay only proves the engine right on the JSB code a recording ran. The loop 
 
 **Trial first.** Markers stay off until a trial on the test VM passes. The trial records the same days with and without markers. It passes only when every dice roll matches, the recording takes at most 1.5 times as long and at least 85% of branches can carry a marker. `trial.json` holds the verdict. While it says `pending`, the loop's `begin` answers `branch-trial` and runs the trial itself once the VM is up.
 
-**Report.** `python3 -m tools.branch_coverage report` lists each routine with its branches marked `ran`, `never-ran` or `unmeasured`. A branch that shares its target with another path never counts as `ran`, because the marker cannot tell which path arrived.
+**Report.** `python3 -m tools.branch_coverage report` writes `report.md`, which counts each routine's `ran`, `never-ran` and `unmeasured` branches. `report.json` also lists the ids of the `never-ran` branches. A branch that shares its target with another path never counts as `ran`, because the marker cannot tell which path arrived.
 
 **Sorting.** Every never-run branch gets an entry in `triage.json`. It is `reachable` (a season can get there), `unreachable`, or `text` (it only picks words on screen). Each entry says why. `check` exits 1 while a never-run branch has no entry. `begin` answers `branch-triage` when a recording leaves new branches unsorted.
 

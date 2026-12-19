@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
@@ -142,13 +143,16 @@ func pickTradePlayers(n int, list []bool, roll func() int) {
 
 // tradeLists builds every team's trade list: its first 15 active players who
 // have real-life minutes, in league record order. A hurt player keeps a place on the list
-// but cannot be traded. healed is how many games JSB has healed the hurt
+// but cannot be traded. When no player at all has real-life minutes, the bundle
+// does not carry the line (the website's does not), and nobody is left out for
+// it. healed is how many games JSB has healed the hurt
 // players by since players was read.
 func tradeLists(players []bundle.Player, healed int) map[int][]bool {
+	hasMinutes := slices.ContainsFunc(players, func(p bundle.Player) bool { return p.RealLifeMIN != 0 })
 	byRecord := make([]bundle.Player, 0, len(players))
 	for _, p := range players {
 		if p.Ordinal >= 1 && p.Ordinal <= tradeTeams*tradeRosterSlots &&
-			p.Name != "" && p.RealLifeMIN != 0 && p.DCCanPlayInGame != 0 {
+			p.Name != "" && (p.RealLifeMIN != 0 || !hasMinutes) && p.DCCanPlayInGame != 0 {
 			byRecord = append(byRecord, p)
 		}
 	}

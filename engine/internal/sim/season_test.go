@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -290,8 +291,9 @@ const seasonSeed = 1988
 
 // practiceTestRating is the injury rating (DF8) of every player in
 // multiDateBundle. The stand-in a rating-only bundle gets is 2 to 5, a chance
-// of about 0.02% per practice roll, so no practice injury would ever happen.
-const practiceTestRating = 200
+// of about 0.02% per practice roll, so no practice injury would ever happen. A
+// rating of 100 or more hurts so many players that a team runs short of five.
+const practiceTestRating = 60
 
 // multiDateBundle is the fixture bundle with a longer schedule: 24 league dates
 // from 2026-11-01, 2 league dates after the trade deadline (2027-03-02 and
@@ -310,20 +312,22 @@ func multiDateBundle(t *testing.T) bundle.Bundle {
 		t.Fatalf("fixture has %d teams, want 2", len(b.Teams))
 	}
 	a, c := b.Teams[0].TeamID, b.Teams[1].TeamID
-	// A team that falls below five healthy players never ends a game, so each
-	// team carries a second copy of its players as bench depth.
-	for _, p := range slices.Clone(b.Players) {
-		p.PID += 1000
-		p.Name += " bench"
-		b.Players = append(b.Players, p)
+	// RunSeason stops when a team falls below five healthy players, so each team
+	// carries three more copies of its players as bench depth.
+	starters := slices.Clone(b.Players)
+	for n := 1; n <= 3; n++ {
+		for _, p := range starters {
+			p.PID += 1000 * n
+			p.Name += fmt.Sprintf(" bench %d", n)
+			b.Players = append(b.Players, p)
+		}
 	}
-	b.Players = slices.Clone(b.Players)
 	inTeam := map[int]int{}
 	for i := range b.Players {
 		// A record sits in its team's block of teamSlots records.
 		inTeam[b.Players[i].TeamID]++
 		b.Players[i].Ordinal = (b.Players[i].TeamID-1)*teamSlots + inTeam[b.Players[i].TeamID]
-		b.Players[i].RealLifeGP = 82 - 3*i
+		b.Players[i].RealLifeGP = 82 - 3*(i%(2*len(starters)))
 		b.Players[i].RealLifeMIN = 12 * b.Players[i].RealLifeGP
 		b.Players[i].Intangibles = 9
 		b.Players[i].DF8 = practiceTestRating
@@ -394,9 +398,12 @@ func seasonLines(t *testing.T, b bundle.Bundle, seed uint64) [][]byte {
 }
 
 func TestRunSeasonRollsPracticeInjuries(t *testing.T) {
-	steps := playSeasonSteps(t, multiDateBundle(t), seasonSeed)
+	b := multiDateBundle(t)
+	steps := playSeasonSteps(t, b, seasonSeed)
 	for k, s := range steps {
-		if s.heal == 0 {
+		// A playoff round's first series has its own roll, so only a league date
+		// shows the one that follows the trades.
+		if s.heal == 0 || b.Schedule[k].GameType == bundle.GameTypePlayoff {
 			continue
 		}
 		inGame := map[int]bool{}

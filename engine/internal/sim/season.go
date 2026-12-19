@@ -3,6 +3,7 @@ package sim
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -519,20 +520,64 @@ func scheduleHeals(games []bundle.Game) ([]int, error) {
 	return heals, nil
 }
 
+// withSeasonStandIns returns b with everything a season run reads filled in: the
+// rating stand-ins (withRatingStandIns) and the stand-in record numbers. The
+// run must play from this bundle and the Season must hold it, so a game's injury
+// ratings and stat cuts land on the players the next game reads. The caller's
+// players are not changed. A second call changes nothing.
+func withSeasonStandIns(b bundle.Bundle) bundle.Bundle {
+	b = withRatingStandIns(b)
+	b.Players = withStandInOrdinals(b.Players)
+	return b
+}
+
+// withStandInOrdinals returns a copy of players with league record numbers when
+// no player carries one, as on the website's bundle. Each team's players take
+// that team's block of teamSlots records, in bundle order. A free agent
+// (teamid 0) and a player past his team's block keep 0, since the next
+// number would sit in another team's block. If any player carries a number,
+// the copy is unchanged.
+func withStandInOrdinals(players []bundle.Player) []bundle.Player {
+	out := slices.Clone(players)
+	if slices.ContainsFunc(out, func(p bundle.Player) bool { return p.Ordinal != 0 }) {
+		return out
+	}
+	used := map[int]int{}
+	for i := range out {
+		team := out[i].TeamID
+		if team < 1 || used[team] == teamSlots {
+			continue
+		}
+		used[team]++
+		out[i].Ordinal = (team-1)*teamSlots + used[team]
+	}
+	return out
+}
+
 // newBundleSeason starts a Season from a bundle that carries no season state.
-// The inputs the bundle lacks take documented defaults: confidence 0, season
+// b is the bundle the run plays, after withSeasonStandIns. The inputs the
+// website's bundle lacks take documented defaults: confidence 0, season
 // games and minutes counted from 0 at the run's start, winner, loyalty and
-// playing-time ratings 0, and a season of bundleSeasonGames.
+// playing-time ratings 0, a season of bundleSeasonGames, the injury rating of
+// withRatingStandIns, and the record numbers of withStandInOrdinals. With those
+// numbers PracticeInjuryPass and TradePass see the players, and the
+// bench-recovery cap (teamState.settlePlayer) reads teams 1 and 2 as JSB's does.
 func newBundleSeason(b bundle.Bundle) *Season {
-	players := withRatingStandIns(b).Players
-	ratings := make(map[int]int, len(players))
-	realLifeGames := make(map[int]int, len(players))
-	for _, p := range players {
+	ratings := make(map[int]int, len(b.Players))
+	realLifeGames := make(map[int]int, len(b.Players))
+	for _, p := range b.Players {
 		ratings[p.PID] = p.DF8
 		realLifeGames[p.PID] = p.RealLifeGP
 	}
+	// A player with no record number comes after the numbered ones.
+	record := func(p bundle.Player) int {
+		if p.Ordinal == 0 {
+			return math.MaxInt
+		}
+		return p.Ordinal
+	}
 	sorted := slices.Clone(b.Players)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Ordinal < sorted[j].Ordinal })
+	sort.SliceStable(sorted, func(i, j int) bool { return record(sorted[i]) < record(sorted[j]) })
 	conf := map[int][]ConfidenceSlot{}
 	for _, p := range sorted {
 		if p.TeamID == 0 {
@@ -561,8 +606,24 @@ func (s *Season) prepare(players []bundle.Player) {
 	}
 }
 
+// minGamePlayers is the fewest players the kernel can play a team with. With
+// fewer on the game roster, a game can loop forever.
+const minGamePlayers = 5
+
+// checkGameRosters returns an error when a team in g cannot put minGamePlayers
+// on the floor by the kernel's own rule (GameRoster).
+func checkGameRosters(players []bundle.Player, g bundle.Game) error {
+	for _, team := range []int{g.VisitorTeamID, g.HomeTeamID} {
+		if n := len(GameRoster(players, team)); n < minGamePlayers {
+			return fmt.Errorf("team %d has %d players able to play, want at least %d", team, n, minGamePlayers)
+		}
+	}
+	return nil
+}
+
 // RunSeason plays every game of b in schedule order through PlayGame, on one
-// seeded stream, and hands each result to emit as soon as it is played.
+// seeded stream, and hands each result to emit as soon as it is played. It stops
+// with an error before a game that a team has too few healthy players for.
 func RunSeason(b bundle.Bundle, seed uint64, emit func(result.GameResult) error) error {
 	return runSeason(b, rng.New(seed), func(_ *Season, gr result.GameResult) error { return emit(gr) })
 }
@@ -572,6 +633,7 @@ func runSeason(b bundle.Bundle, r *rng.RNG, after func(*Season, result.GameResul
 	if err != nil {
 		return err
 	}
+	b = withSeasonStandIns(b)
 	s := newBundleSeason(b)
 	openers := OpeningSeries(b.Schedule)
 	play := b
@@ -579,6 +641,9 @@ func runSeason(b bundle.Bundle, r *rng.RNG, after func(*Season, result.GameResul
 	records := &EnergyRecords{}
 	for k, g := range b.Schedule {
 		s.prepare(play.Players)
+		if err := checkGameRosters(play.Players, g); err != nil {
+			return fmt.Errorf("game %d (%s): %w", k, g.Date, err)
+		}
 		gr, err := s.PlayGame(play, g, r, records, heals[k], openers[NewMatchup(g.VisitorTeamID, g.HomeTeamID)])
 		if err != nil {
 			return fmt.Errorf("game %d (%s): %w", k, g.Date, err)

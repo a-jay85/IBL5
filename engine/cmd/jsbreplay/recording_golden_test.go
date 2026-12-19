@@ -363,7 +363,7 @@ func TestRecordingGoldenZeroOffenseSettingsTakeNoPlanDraw(t *testing.T) {
 		for i := range b.Players {
 			b.Players[i].DCOf, b.Players[i].DCOi = focus, intensity
 		}
-		out, err := replayGame(b, b.Schedule[0], withStartPass(rawValues(11, 200000)), nil, newPractice(b.Players, nil), 0)
+		out, err := replayGame(b, b.Schedule[0], withStartPass(rawValues(11, 200000)), nil, newPractice(b.Players, nil), 0, false)
 		if err != nil || out.Result == nil {
 			t.Fatalf("replayGame: result %v, err %v", out.Result, err)
 		}

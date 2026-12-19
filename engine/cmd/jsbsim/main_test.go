@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -11,13 +12,10 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/sim"
 )
 
-const oneGameBundle = `{
+var oneGameBundle = `{
   "seed": 42,
   "teams": [{"teamid": 3, "name": "Heat"}, {"teamid": 7, "name": "Lakers"}],
-  "players": [
-    {"pid": 101, "teamid": 3, "dc_minutes": 34, "dc_pg_depth": 1, "dc_can_play_in_game": 1},
-    {"pid": 201, "teamid": 7, "dc_minutes": 30, "dc_sg_depth": 1, "dc_can_play_in_game": 1}
-  ],
+  "players": [` + fivePerTeam() + `],
   "schedule": [{"home_team_id": 3, "visitor_team_id": 7, "date": "1988-11-04", "game_type": 2}]
 }`
 
@@ -139,10 +137,7 @@ func TestRun_GameLineCountMatchesSchedule(t *testing.T) {
 	twoGameBundle := `{
 	  "seed": 42,
 	  "teams": [{"teamid": 3, "name": "Heat"}, {"teamid": 7, "name": "Lakers"}],
-	  "players": [
-	    {"pid": 101, "teamid": 3, "dc_minutes": 34, "dc_pg_depth": 1, "dc_can_play_in_game": 1},
-	    {"pid": 201, "teamid": 7, "dc_minutes": 30, "dc_sg_depth": 1, "dc_can_play_in_game": 1}
-	  ],
+	  "players": [` + fivePerTeam() + `],
 	  "schedule": [
 	    {"home_team_id": 3, "visitor_team_id": 7, "date": "1988-11-04", "game_type": 2},
 	    {"home_team_id": 7, "visitor_team_id": 3, "date": "1988-11-06", "game_type": 2}
@@ -169,15 +164,24 @@ func TestRun_GameLineCountMatchesSchedule(t *testing.T) {
 	}
 }
 
-// scheduleBundle is oneGameBundle with the given schedule body.
+// fivePerTeam is a players list with one starter at each position for teams 3
+// and 7, the fewest players the season driver plays a game with.
+func fivePerTeam() string {
+	var players []string
+	for _, team := range []int{3, 7} {
+		for n, slot := range []string{"pg", "sg", "sf", "pf", "c"} {
+			players = append(players, fmt.Sprintf(`{"pid": %d, "teamid": %d, "dc_minutes": 34, "dc_%s_depth": 1, "dc_can_play_in_game": 1}`, team*100+n, team, slot))
+		}
+	}
+	return strings.Join(players, ",\n")
+}
+
+// scheduleBundle is a two-team bundle with the given schedule body.
 func scheduleBundle(schedule string) string {
 	return `{
 	  "seed": 42,
 	  "teams": [{"teamid": 3, "name": "Heat"}, {"teamid": 7, "name": "Lakers"}],
-	  "players": [
-	    {"pid": 101, "teamid": 3, "dc_minutes": 34, "dc_pg_depth": 1, "dc_can_play_in_game": 1},
-	    {"pid": 201, "teamid": 7, "dc_minutes": 30, "dc_sg_depth": 1, "dc_can_play_in_game": 1}
-	  ],
+	  "players": [` + fivePerTeam() + `],
 	  "schedule": [` + schedule + `]
 	}`
 }

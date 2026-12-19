@@ -232,9 +232,6 @@ func TestSeasonGamesProbe(t *testing.T) {
 		}
 		checked++
 		gs, ws := g.stats(), w.stats()
-		if w.num(offPid, widthPid) == 5281 {
-			gs[colMIN], ws[colMIN] = 0, 0 // TestRealLifeMINPid5281 covers this one
-		}
 		if gs != ws {
 			t.Errorf("slot %d: new stat line %v, want %v", slot, gs, ws)
 		}
@@ -270,5 +267,50 @@ func TestSeasonGamesFilter(t *testing.T) {
 	}
 	if got := seasonGames(buildRoster(t)); got != 1 {
 		t.Errorf("an empty league gives %d, want 1", got)
+	}
+}
+
+// TestRealLifeMINPid5281 covers a player whose value before and after development
+// differ by one bit. His old 1470 minutes times the ratio must fall just short of
+// 1470, and the cut to 1469 makes his new minutes 1519.
+func TestRealLifeMINPid5281(t *testing.T) {
+	in, post := loadProbe(t)
+	got, want, _ := runProbe(t, in, post)
+	const slot = 611
+	if pid := want.at(slot).num(offPid, widthPid); pid != 5281 {
+		t.Fatalf("slot %d holds pid %d, want 5281", slot, pid)
+	}
+	if m := got.at(slot).stats()[colMIN]; m != 1519 {
+		t.Errorf("pid 5281 has %d real-life minutes, want 1519", m)
+	}
+	for s := 0; s <= lastPlayerSlot; s++ {
+		g, w := got.at(s), want.at(s)
+		if w.named() && g.stats()[colMIN] != w.stats()[colMIN] {
+			t.Errorf("slot %d has %d real-life minutes, want %d", s, g.stats()[colMIN], w.stats()[colMIN])
+		}
+	}
+}
+
+// TestEndSeasonSigningFlagProbe checks byte 330 of every named player against JSB's
+// End Season. FUN_00594ba0 clears it for all of them.
+func TestEndSeasonSigningFlagProbe(t *testing.T) {
+	in, post := loadProbe(t)
+	before := mustParse(t, in.PLR)
+	got, want, _ := runProbe(t, in, post)
+	cleared := 0
+	for slot := 0; slot <= lastPlayerSlot; slot++ {
+		b, g, w := before.at(slot), got.at(slot), want.at(slot)
+		if !w.named() {
+			continue
+		}
+		if g[offSigningFlag] != w[offSigningFlag] {
+			t.Errorf("slot %d: signing flag %q, want %q", slot, g[offSigningFlag], w[offSigningFlag])
+		}
+		if b[offSigningFlag] != w[offSigningFlag] {
+			cleared++
+		}
+	}
+	if cleared == 0 {
+		t.Error("JSB cleared no flag, so the probe proves nothing")
 	}
 }

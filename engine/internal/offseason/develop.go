@@ -289,12 +289,17 @@ func (rec record) setStats(s statLine) error {
 	return nil
 }
 
-// value is JSB's rating of a stat line, the sum behind the field at +0x600.
+// value is JSB's rating of a stat line, the sum behind the field at +0x600, in
+// FUN_00467260 at decompile lines 49943-49953. JSB multiplies by rounded constants
+// for two thirds, a third and a sixth, where a division can land one bit off. That
+// bit matters when it moves a ratio of 1 to just under 1.
 func (s statLine) value() float64 {
+	const twoThirds, third, sixth = float64(2.0 / 3), float64(1.0 / 3), float64(1.0 / 6)
 	f := func(col int) float64 { return float64(s[col]) }
-	scoring := f(col3GM) + f(colFGM) - float64((f(colFGA)-f(colFGM))*2/3) + f(colFTM) -
-		float64(f(colFTA)*0.5) + (f(colFTA)-f(colFTM))/6
-	rest := (f(colREB)-f(colORB))/3 + float64(f(colORB)*2/3) + f(colSTL) - f(colTO) + f(colBLK) + float64(f(colAST)*0.8)
+	scoring := f(col3GM) + f(colFGM) - float64((f(colFGA)-f(colFGM))*twoThirds) + f(colFTM) -
+		float64(f(colFTA)*0.5) + float64((f(colFTA)-f(colFTM))*sixth)
+	rest := float64((f(colREB)-f(colORB))*third) + float64(f(colORB)*twoThirds) + f(colSTL) - f(colTO) + f(colBLK) +
+		float64(f(colAST)*0.8)
 	return float64(1.5*scoring) + float64(0.75*rest)
 }
 

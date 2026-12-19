@@ -486,6 +486,111 @@ final class SeasonRolloverDetectorTest extends TestCase
         self::assertStringContainsString('not imported', $result->reason);
     }
 
+    public function testNextFolderWithoutLgeStopsRunWhenCurrentSaveIsNextSeasonInPlayoffs(): void
+    {
+        $result = $this->detectWithFolders(false, $this->lgeBytes('2026', '   1'), 'Playoffs');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertStringContainsString('25-26_20_playoffs.zip', $result->reason);
+        self::assertStringContainsString('stopped before importing it', $result->reason);
+    }
+
+    public function testNextFolderSameSeasonStopsRunWhenCurrentSaveIsNextSeasonInPlayoffs(): void
+    {
+        $result = $this->detectWithFolders($this->lgeBytes('2025', '   1'), $this->lgeBytes('2026', '   1'), 'Playoffs');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertStringContainsString('25-26_20_playoffs.zip', $result->reason);
+        self::assertStringContainsString('stopped before importing it', $result->reason);
+    }
+
+    public function testNextFolderHaltStopsRunWhenCurrentSaveIsNextSeasonInPlayoffs(): void
+    {
+        $result = $this->detectWithFolders($this->lgeBytes('2028', '   1'), $this->lgeBytes('2026', '   1'), 'Playoffs');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertStringContainsString('25-26_20_playoffs.zip', $result->reason);
+        self::assertStringContainsString('stopped before importing it', $result->reason);
+    }
+
+    public function testNextFolderWithoutLgeStopsRunWhenCurrentSaveIsNextSeasonInPreseason(): void
+    {
+        $result = $this->detectWithFolders(false, $this->lgeBytes('2026', '   1'), 'Preseason');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertFalse($result->shouldWrite());
+        self::assertStringContainsString('25-26_20_playoffs.zip', $result->reason);
+        self::assertStringContainsString('26-27_01_preseason.zip', $result->reason);
+        self::assertStringContainsString('holds no IBL.lge', $result->reason);
+        self::assertStringContainsString('stopped before importing either save', $result->reason);
+    }
+
+    public function testNextFolderHaltStopsRunWhenCurrentSaveIsNextSeasonInPreseason(): void
+    {
+        $result = $this->detectWithFolders($this->lgeBytes('2028', '   1'), $this->lgeBytes('2026', '   1'), 'Preseason');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertStringContainsString('not exactly one ahead', $result->reason);
+        self::assertStringContainsString('leaving settings unchanged). The run stopped', $result->reason);
+    }
+
+    public function testNextFolderAdvanceWinsOverCurrentFolderInPreseason(): void
+    {
+        $result = $this->detectWithFolders($this->lgeBytes('2026', '   1'), $this->lgeBytes('2026', '   1'), 'Preseason');
+
+        self::assertSame(RolloverOutcome::Advance, $result->outcome);
+        self::assertSame(2027, $result->targetYear);
+        self::assertTrue($result->shouldWrite());
+    }
+
+    public function testCurrentFolderNextSeasonSaveAdvancesWhenNextFolderIsEmptyInPreseason(): void
+    {
+        $result = $this->detectWithFolders(null, $this->lgeBytes('2026', '   1'), 'Preseason');
+
+        self::assertSame(RolloverOutcome::Advance, $result->outcome);
+        self::assertSame(2027, $result->targetYear);
+    }
+
+    public function testNextFolderWithoutLgeKeepsNoOpWhenCurrentSaveIsThisSeason(): void
+    {
+        $result = $this->detectWithFolders(false, $this->lgeBytes('2025', '   1'), 'Playoffs');
+
+        self::assertSame(RolloverOutcome::NoOp, $result->outcome);
+        self::assertFalse($result->stopsRun);
+        self::assertStringContainsString('26-27_01_preseason.zip', $result->reason);
+        self::assertStringContainsString('contains no IBL.lge', $result->reason);
+    }
+
+    public function testNextFolderWithoutLgeKeepsNoOpWhenCurrentFolderIsEmpty(): void
+    {
+        $result = $this->detectWithFolders(false, null, 'Preseason');
+
+        self::assertSame(RolloverOutcome::NoOp, $result->outcome);
+        self::assertStringContainsString('contains no IBL.lge', $result->reason);
+    }
+
+    public function testNextFolderHaltKeepsHaltWhenCurrentSaveHasNoLge(): void
+    {
+        $result = $this->detectWithFolders($this->lgeBytes('2028', '   1'), false, 'Playoffs');
+
+        self::assertSame(RolloverOutcome::Halt, $result->outcome);
+        self::assertFalse($result->stopsRun);
+    }
+
+    public function testRefusedFromNextFolderNamesEmptyCurrentFolder(): void
+    {
+        $result = $this->detectWithFolders($this->lgeBytes('2026', '   1'), null, 'Playoffs');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertFalse($result->stopsRun);
+        self::assertStringContainsString('backups/25-26/ holds no save', $result->reason);
+    }
+
     /**
      * Playoffs run with a next-season save in the next folder and the given .lge in the current folder.
      *
@@ -493,18 +598,35 @@ final class SeasonRolloverDetectorTest extends TestCase
      */
     private function detectWithBothFolders(string|false $currentLge): SeasonRolloverDecisionResult
     {
+        return $this->detectWithFolders($this->lgeBytes('2026', '   1'), $currentLge, 'Playoffs');
+    }
+
+    /**
+     * Run detect() with the given .lge in each folder's latest archive.
+     *
+     * @param string|false|null $nextLge    null = next folder empty; false = its archive holds no .lge
+     * @param string|false|null $currentLge null = current folder empty; false = its archive holds no .lge
+     */
+    private function detectWithFolders(string|false|null $nextLge, string|false|null $currentLge, string $sitePhase): SeasonRolloverDecisionResult
+    {
         $nextPath    = self::NEXT_DIR . '/26-27_01_preseason.zip';
         $currentPath = self::CURRENT_DIR . '/25-26_20_playoffs.zip';
 
+        $map     = [];
+        $returns = [];
+        if ($nextLge !== null) {
+            $map[self::NEXT_DIR] = $nextPath;
+            $returns[] = [$nextPath, self::FILE_PREFIX . '.lge', $nextLge];
+        }
+        if ($currentLge !== null) {
+            $map[self::CURRENT_DIR] = $currentPath;
+            $returns[] = [$currentPath, self::FILE_PREFIX . '.lge', $currentLge];
+        }
+
         $extractor = self::createStub(ArchiveExtractorInterface::class);
-        $extractor->method('extractToString')->willReturnMap([
-            [$nextPath, self::FILE_PREFIX . '.lge', $this->lgeBytes('2026', '   1')],
-            [$currentPath, self::FILE_PREFIX . '.lge', $currentLge],
-        ]);
+        $extractor->method('extractToString')->willReturnMap($returns);
 
-        $locator = $this->stubLocator([self::NEXT_DIR => $nextPath, self::CURRENT_DIR => $currentPath]);
-
-        return $this->buildDetector($locator, $extractor)
-            ->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Playoffs');
+        return $this->buildDetector($this->stubLocator($map), $extractor)
+            ->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, $sitePhase);
     }
 }

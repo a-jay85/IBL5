@@ -234,8 +234,8 @@ class RefreshIblHistHeatRankingTest extends DatabaseTestCase
     }
 
     /**
-     * These are regular-season rows (SnapshotPlrStep writes `mid-season` on every
-     * non-champion run) and must keep their normal rank.
+     * These are regular-season rows (SnapshotPlrStep writes `mid-season` on
+     * non-champion runs outside Preseason and HEAT) and must keep their normal rank.
      *
      * @return array<string, array{string, int}>
      */

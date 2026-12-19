@@ -14,18 +14,19 @@ use Updater\StepResult;
 /**
  * Snapshot current-season player stats into `ibl_plr_snapshots`.
  *
- * Auto-detects the snapshot phase: 'end-of-season' when a champion has been
- * determined, 'mid-season' otherwise. This replaces the PLR snapshot logic
- * that was previously inside EndOfSeasonImportStep, adding mid-season support.
+ * The season phase picks the snapshot rows:
+ * - Preseason: 'preseason' only. Each Preseason run upserts it, so the row holds the
+ *   last Preseason .plr state. PreseasonContinuityCheckStep compares it against the
+ *   HEAT and Regular Season .plr to flag manual Preseason edits that were lost.
+ * - HEAT: no row. The step returns skipped.
+ * - Every other phase: 'end-of-season' when a champion has been determined,
+ *   'mid-season' otherwise. Playoffs runs also write 'playoffs'. Offseason runs keep
+ *   overwriting the season's 'mid-season' row, so 'playoffs' is the last snapshot of
+ *   the season that nothing overwrites later.
  *
- * During the Playoffs phase it also writes a 'playoffs' snapshot. Offseason runs
- * keep overwriting the season's 'mid-season' row, so 'playoffs' is the last
- * snapshot of the season that nothing overwrites later.
- *
- * During the Preseason phase it also writes a 'preseason' snapshot. Each
- * Preseason run upserts it, so the row holds the last Preseason .plr state.
- * PreseasonContinuityCheckStep compares it against the HEAT and Regular
- * Season .plr to flag manual Preseason edits that were lost.
+ * Preseason and HEAT .plr stats are exhibition games. RefreshIblHistStep ranks a
+ * 'mid-season' or 'end-of-season' row as a normal season line, so neither phase may
+ * write one.
  *
  * IBL-only — Olympics league does not use this step.
  */
@@ -47,20 +48,26 @@ final class SnapshotPlrStep implements PipelineStepInterface
 
     public function execute(): StepResult
     {
+        if ($this->seasonPhase === 'HEAT') {
+            return StepResult::skipped($this->getLabel(), 'HEAT games are not season stats');
+        }
+
         $data = $this->sourceResolver->getContents('plr');
         if ($data === null) {
             return StepResult::skipped($this->getLabel(), 'PLR file not found');
         }
 
-        $phases = [
-            $this->jsbRepo->hasChampionForSeason($this->seasonEndingYear)
-                ? 'end-of-season'
-                : 'mid-season',
-        ];
-        if ($this->seasonPhase === 'Playoffs') {
-            $phases[] = 'playoffs';
-        } elseif ($this->seasonPhase === 'Preseason') {
-            $phases[] = 'preseason';
+        if ($this->seasonPhase === 'Preseason') {
+            $phases = ['preseason'];
+        } else {
+            $phases = [
+                $this->jsbRepo->hasChampionForSeason($this->seasonEndingYear)
+                    ? 'end-of-season'
+                    : 'mid-season',
+            ];
+            if ($this->seasonPhase === 'Playoffs') {
+                $phases[] = 'playoffs';
+            }
         }
 
         $details = [];

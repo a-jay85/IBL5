@@ -9,8 +9,9 @@ import (
 	"github.com/a-jay85/IBL5/engine/internal/sim"
 )
 
-// The offseason day count JSB passes to FUN_00443d20 comes from the schedule
-// file. JSB's calendar puts it between these two values.
+// The offseason day count JSB passes to FUN_00443d20 comes from the schedule file.
+// These two values bound the guess End Season makes without that file. Real
+// schedules also give counts below them, such as 183 and 123.
 const (
 	minOffseasonDays = 195
 	maxOffseasonDays = 279
@@ -37,7 +38,7 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 		return Files{}, err
 	}
 	lge := append([]byte(nil), in.LGE...)
-	days, err := offseasonDays(ro)
+	days, err := offseasonDays(ro, in.SCH)
 	if err != nil {
 		return Files{}, err
 	}
@@ -89,26 +90,34 @@ func seasonGames(ro *roster) int {
 	return min(most, maxSeasonGames)
 }
 
-// offseasonDays gives the day count to take off each injury counter.
+// offseasonDays gives the day count to take off each injury counter. JSB counts it
+// from the schedule in FUN_0044b9f0 and passes it to FUN_00443d20 at line 181567.
 //
-// TODO(gap conditioning-days): the real count is in the .sch file, which Files
-// does not hold. It is from 195 to 279, so a shorter injury heals with no draw
-// whatever the count is. A counter inside that span may or may not draw, so it
-// is an error.
-//
-// A counter above 279 makes no draw, but its saved value can be wrong. This
-// takes 195 off it, so it can be saved up to 84 higher than JSB would save it.
-func offseasonDays(ro *roster) (int, error) {
-	for slot := 0; slot <= maxSlot; slot++ {
-		rec := ro.at(slot)
-		if !rec.named() {
-			continue
+// Without a schedule it is a guess. A shorter injury than the guess heals with no
+// draw, and a counter inside the guessed span may or may not draw, so it is an
+// error. A counter above the span makes no draw, but this takes 195 off it, so it
+// can be saved up to 84 higher than JSB would save it.
+func offseasonDays(ro *roster, sch []byte) (int, error) {
+	if len(sch) == 0 {
+		for slot := 0; slot <= maxSlot; slot++ {
+			rec := ro.at(slot)
+			if !rec.named() {
+				continue
+			}
+			if c := rec.num(offCounter, widthStat); c >= minOffseasonDays && c <= maxOffseasonDays {
+				return 0, &UndeterminedDrawsError{Site: "FUN_00443d20", Field: fmt.Sprintf("the offseason day count (slot %d is out %d days)", slot, c)}
+			}
 		}
-		if c := rec.num(offCounter, widthStat); c >= minOffseasonDays && c <= maxOffseasonDays {
-			return 0, &UndeterminedDrawsError{Site: "FUN_00443d20", Field: fmt.Sprintf("the offseason day count (slot %d is out %d days)", slot, c)}
-		}
+		return minOffseasonDays, nil
 	}
-	return minOffseasonDays, nil
+	return scheduleDays(sch)
+}
+
+// rollsConditioning says whether FUN_00443d20 (line 32212) rolls a player's
+// condition. It does when the injury counter runs out on the last offseason day,
+// and at no other time.
+func rollsConditioning(counter, days int) bool {
+	return counter == days
 }
 
 // endSeasonConditioning takes param days off each player's injury counter, as
@@ -123,7 +132,7 @@ func endSeasonConditioning(ro *roster, seasonGames, param int, r *rng.RNG) error
 		}
 		counter := rec.num(offCounter, widthStat)
 		condition := fullCondition
-		if counter-param == 0 {
+		if rollsConditioning(counter, param) {
 			condition = sim.ConditioningRoll(rec.num(offStatLine, widthStat), seasonGames, r)
 		}
 		if condition >= fullCondition {

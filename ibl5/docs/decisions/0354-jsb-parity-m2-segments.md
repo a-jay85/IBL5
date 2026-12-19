@@ -138,3 +138,15 @@ A replay only proves the engine right on the JSB code a recording ran. The loop 
 **Filing.** A branch that can happen and is not ported becomes a backlog issue. `begin` answers `branch-file` for this. Each branch gets its own issue. A branch that already has an issue, open or closed, is never filed again. There is no limit per run.
 
 **Engine map.** `engine_map.json` ties JSB addresses to engine functions. A check fails when a listed function or a cited address no longer exists.
+
+**Names in the jsb-native code.** These are the exact strings to search for there:
+
+- `inventory.py` writes `branches.json`. `PATCH_BYTES` is the space a marker needs, and a branch with less room is `unmeasured`.
+- `marker_hook.js` is the marker script. Its `l.detach();` call removes a marker after the first hit.
+- `loop_hook.py` is what the loop calls. `pending_action` picks the next step. `JSB_BC_MARKERS` set to `on` or `off` overrides the trial verdict, any other value is an error, and unset or empty follows `MARKERS_DEFAULT_VERDICT`.
+- `trial.py` holds the limits, such as `SLOWDOWN_BOUND`.
+- `universe.py` reads the starting routines and the dice routines from `roots.json`. The raw dice routine at `0x60b20c` is listed there as `0x0060b20c`.
+- `triage.py` is the `check` command and `engine_map.py` is the `map-check` command.
+- `filer.py` files the issues. `CODE_SHAPES` rejects any text that looks like decompiled code. `BC_GH` names another `gh` program for tests.
+- The report test checks all seven dice rolls in `FUN_004e4a30` against a list checked by hand.
+- `emulate.py` does not exist. It is a fallback to build only if a trial fails.

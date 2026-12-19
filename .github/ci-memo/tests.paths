@@ -16,6 +16,8 @@ ibl5/design/input.css
 :(glob)ibl5/**/*.ts
 ibl5/composer.json
 ibl5/composer.lock
+# Read by LighthouseThresholdsTest.
+ibl5/.lighthouserc.json
 ibl5/package.json
 ibl5/bun.lock
 ibl5/phpunit.xml

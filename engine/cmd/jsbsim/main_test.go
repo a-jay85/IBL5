@@ -184,6 +184,7 @@ func scheduleBundle(schedule string) string {
 
 // The game lines run writes are the games sim.RunSeason plays for the same
 // bundle and seed, one JSON line each.
+// Passing seed+1 to sim.RunSeason in run would make every line differ.
 func TestRun_StreamsSeasonDriverGames(t *testing.T) {
 	in := scheduleBundle(`
 	    {"home_team_id": 3, "visitor_team_id": 7, "date": "1988-11-04", "game_type": 2},

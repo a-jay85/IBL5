@@ -228,6 +228,7 @@ func TestSeasonConfidenceSkipsPlayersOffTheGameRoster(t *testing.T) {
 
 // TestSeasonTradesOpen: trades close from March on, for both date forms, and a
 // date that does not parse keeps them open.
+// Fix 6626bbddd: trades close from March on.
 func TestSeasonTradesOpen(t *testing.T) {
 	for date, want := range map[string]bool{
 		"11-02": true, "12-31": true, "01-15": true, "02-28": true, "03-01": false, "04-20": false,
@@ -258,6 +259,7 @@ func TestSeasonOpeningSeriesIsEachRoundsFirst(t *testing.T) {
 
 // TestSeasonKeepsCutLines cuts one player's record, keeps it, and checks the
 // line reaches the other list and survives a State and Restore round trip.
+// Fix e1c08290f: cut records stay on the season player across games.
 func TestSeasonKeepsCutLines(t *testing.T) {
 	cut := []bundle.Player{
 		{PID: 1, RealLifeFGM: 9},
@@ -458,6 +460,7 @@ func TestRunSeasonMovesConfidence(t *testing.T) {
 	t.Error("no player's confidence differs between the first and last game")
 }
 
+// Fix ba19df04d: a player who heals on a date gets a conditioning roll from 91 to 100.
 func TestRunSeasonRollsConditionOnHeal(t *testing.T) {
 	steps := playSeasonSteps(t, multiDateBundle(t), seasonSeed)
 	rolled := 0
@@ -477,6 +480,7 @@ func TestRunSeasonRollsConditionOnHeal(t *testing.T) {
 	}
 }
 
+// Fix f17e9e1ef: the conditioning roll reads each player's real-life games.
 func TestNewBundleSeasonConditionsFromRealLifeGames(t *testing.T) {
 	roll := func(realLifeGames int) int {
 		b := bundle.Bundle{Players: []bundle.Player{{PID: 1, TeamID: 1, Ordinal: 1, RealLifeGP: realLifeGames, InjuryGames: 1}}}
@@ -498,6 +502,10 @@ func TestNewBundleSeasonConditionsFromRealLifeGames(t *testing.T) {
 	}
 }
 
+// Fix 9ffebedda: the normal sim applies the depth-chart settings draws.
+//
+// DCOf 3 and DCDf 1 each take a rebound draw (a setting of 2 takes none), and
+// DCBh with a confidence of 5 gives the ball-handling draw a size.
 func TestSeasonPlayGameAppliesSettingsDraws(t *testing.T) {
 	b := loadFixtureBundle(t)
 	for i := range b.Players {
@@ -553,6 +561,7 @@ func TestSeasonPlayGameAppliesSettingsDraws(t *testing.T) {
 	}
 }
 
+// Fix aacb1a155: a playoff game leaves the confidence rows alone.
 func TestSeasonPlayoffGameSkipsConfidence(t *testing.T) {
 	b := loadFixtureBundle(t)
 	play := func(typ bundle.GameType) (before, after map[int]ConfidenceLine) {

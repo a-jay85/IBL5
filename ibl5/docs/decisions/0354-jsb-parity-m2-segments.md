@@ -122,3 +122,31 @@ The first three milestones replay saves where almost every depth-chart setting i
 **Coverage line.** The loop's reports do not carry this line. A person gets it by running `tools/parity_loop/settings_coverage.py` in jsb-native by hand. The line starts with `settings dice places hit`. It counts the dice calls that only run when a setting is on, out of the 22 known ones.
 
 **Re-arm.** The loop disables its hourly watcher when the last milestone is done. A plain install cannot load a disabled label. `bin/jsb-parity-watch-setup --rearm` enables the label first and then installs. After the merge, `bin/post-merge-steps/jsb-parity-rearm` runs it, starts the watcher and waits for launchd to count one more clean run. The scheduled task is turned on by a Claude session, since a shell script cannot do it.
+
+## Addendum 2026-12-18: the loop measures which JSB branches its recordings run
+
+A replay only proves the engine right on the JSB code a recording ran. The loop now counts that code. A branch here is one side of a conditional jump inside a game routine. The code is in `tools/branch_coverage/` in jsb-native, and nothing it captures comes into this repo.
+
+**Markers.** While the loop records a game day, it can place a one-time marker on each branch. At its first hit inside a game routine, a marker writes one byte and removes itself. A hit outside a game routine does nothing, and the marker stays. It reads and changes nothing in JSB. A branch that cannot be marked safely, such as one that is too short, is reported as `unmeasured`.
+
+**Trial first.** Markers stay off until a trial on the test VM passes. The trial records the same days with and without markers. It passes only when every dice roll matches, the recording takes at most 1.5 times as long and at least 85% of branches can carry a marker. `trial.json` holds the verdict. While it says `pending`, the loop's `begin` answers `branch-trial` and runs the trial itself once the VM is up.
+
+**Report.** `python3 -m tools.branch_coverage report` writes `report.md`, which counts each routine's `ran`, `never-ran` and `unmeasured` branches. `report.json` also lists the ids of the `never-ran` branches. A branch that shares its target with another path never counts as `ran`, because the marker cannot tell which path arrived.
+
+**Sorting.** Every never-run branch gets an entry in `triage.json`. It is `reachable` (a season can get there), `unreachable`, or `text` (it only picks words on screen). Each entry says why. `check` exits 1 while a never-run branch has no entry. `begin` answers `branch-triage` when a recording leaves new branches unsorted.
+
+**Filing.** A branch that can happen and is not ported becomes a backlog issue. `begin` answers `branch-file` for this. Each branch gets its own issue. A branch that already has an issue, open or closed, is never filed again. There is no limit per run.
+
+**Engine map.** `engine_map.json` ties JSB addresses to engine functions. A check fails when a listed function or a cited address no longer exists.
+
+**Names in the jsb-native code.** These are the exact strings to search for there:
+
+- `inventory.py` writes `branches.json`. `PATCH_BYTES` is the space a marker needs, and a branch with less room is `unmeasured`.
+- `marker_hook.js` is the marker script. Its `l.detach();` call removes a marker after the first hit inside a game routine.
+- `loop_hook.py` is what the loop calls. `pending_action` picks the next step. `JSB_BC_MARKERS` set to `on` or `off` overrides the trial verdict, any other value is an error, and unset or empty follows `MARKERS_DEFAULT_VERDICT`.
+- `trial.py` holds the limits, such as `SLOWDOWN_BOUND`.
+- `universe.py` reads the starting routines and the dice routines from `roots.json`. The raw dice routine at `0x60b20c` is listed there as `0x0060b20c`.
+- `triage.py` is the `check` command and `engine_map.py` is the `map-check` command.
+- `filer.py` files the issues. `CODE_SHAPES` rejects any text that looks like decompiled code. `BC_GH` names another `gh` program for tests.
+- `test_branch_coverage_report.py` checks all seven dice rolls in one routine against a list checked by hand. The list is in `branch_coverage_fixtures/`, next to the test in `tools/parity_loop/tests/`.
+- `emulate.py` does not exist. It is a fallback to build only if a trial fails.

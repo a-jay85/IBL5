@@ -127,7 +127,7 @@ The first three milestones replay saves where almost every depth-chart setting i
 
 A replay only proves the engine right on the JSB code a recording ran. The loop now counts that code. A branch here is one side of a conditional jump inside a game routine. The code is in `tools/branch_coverage/` in jsb-native, and nothing it captures comes into this repo.
 
-**Markers.** While the loop records a game day, it can place a one-time marker on each branch. A marker writes one byte and removes itself at its first hit. It reads and changes nothing in JSB. A branch too short to mark safely is reported as `unmeasured`, with the reason.
+**Markers.** While the loop records a game day, it can place a one-time marker on each branch. At its first hit inside a game routine, a marker writes one byte and removes itself. A hit outside a game routine does nothing, and the marker stays. It reads and changes nothing in JSB. A branch too short to mark safely is reported as `unmeasured`, with the reason.
 
 **Trial first.** Markers stay off until a trial on the test VM passes. The trial records the same days with and without markers. It passes only when every dice roll matches, the recording takes at most 1.5 times as long and at least 85% of branches can carry a marker. `trial.json` holds the verdict. While it says `pending`, the loop's `begin` answers `branch-trial` and runs the trial itself once the VM is up.
 
@@ -142,11 +142,11 @@ A replay only proves the engine right on the JSB code a recording ran. The loop 
 **Names in the jsb-native code.** These are the exact strings to search for there:
 
 - `inventory.py` writes `branches.json`. `PATCH_BYTES` is the space a marker needs, and a branch with less room is `unmeasured`.
-- `marker_hook.js` is the marker script. Its `l.detach();` call removes a marker after the first hit.
+- `marker_hook.js` is the marker script. Its `l.detach();` call removes a marker after the first hit inside a game routine.
 - `loop_hook.py` is what the loop calls. `pending_action` picks the next step. `JSB_BC_MARKERS` set to `on` or `off` overrides the trial verdict, any other value is an error, and unset or empty follows `MARKERS_DEFAULT_VERDICT`.
 - `trial.py` holds the limits, such as `SLOWDOWN_BOUND`.
 - `universe.py` reads the starting routines and the dice routines from `roots.json`. The raw dice routine at `0x60b20c` is listed there as `0x0060b20c`.
 - `triage.py` is the `check` command and `engine_map.py` is the `map-check` command.
 - `filer.py` files the issues. `CODE_SHAPES` rejects any text that looks like decompiled code. `BC_GH` names another `gh` program for tests.
-- The report test checks all seven dice rolls in `FUN_004e4a30` against a list checked by hand.
+- `test_branch_coverage_report.py` checks all seven dice rolls in one routine against a list checked by hand. The list is in `branch_coverage_fixtures/`, next to the test in `tools/parity_loop/tests/`.
 - `emulate.py` does not exist. It is a fallback to build only if a trial fails.

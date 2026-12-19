@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
 from harness import llm_calls
+from harness.adapters.gitad import MASTER_REVIEW_BASE, ReviewBase
 from harness.adapters.llm import FixtureLlm
 from harness.state import TerminalState, UsageLedger
 
@@ -34,6 +35,7 @@ def _new_file(path, line):
 
 
 MASTER_DIFF = _new_file(PARENT_PATH, "<?php echo 1;") + _new_file(CHILD_PATH, "#!/bin/sh")
+WRITER_DIFF = _new_file(CHILD_PATH, "#!/bin/sh")
 
 SUMMARY = "## Summary\n- Adds a child tool. It prints one line.\n"
 
@@ -61,6 +63,14 @@ def _fixture(**over):
     }
     fx.update(over)
     return fx
+
+
+def _stacked_fixture(**over):
+    """The master diff holds parent and child; the writer diff holds only the child."""
+    keys = {"copy_base_parent": "parent", "writer_diff": WRITER_DIFF,
+            "writer_files": [CHILD_PATH], "writer_modified": [CHILD_PATH]}
+    keys.update(over)
+    return _fixture(**keys)
 
 
 def _run(fx, monkeypatch, summary=SUMMARY):
@@ -96,3 +106,15 @@ def test_unstacked_writer_inputs_pinned(monkeypatch):
     assert len(prompts) == 1
     digest = hashlib.sha256((prompts[0] + "\x00" + commits[0]).encode()).hexdigest()
     assert digest == "7c770514a1a5c9fb9671ebd9941ec909bff7cbeb8ff47c36fecebb8c40ab674b"
+
+
+def test_replay_copy_base_keys():
+    plain = runner.ReplayGit({"diff": MASTER_DIFF})
+    assert plain.copy_base() == MASTER_REVIEW_BASE
+    assert plain.diff_vs_base("replay-copy-base") == MASTER_DIFF
+    keyed = runner.ReplayGit(_stacked_fixture())
+    ref = keyed.copy_base().ref
+    assert keyed.diff_vs_base(ref) == WRITER_DIFF
+    assert keyed.changed_files(ref) == [CHILD_PATH]
+    assert keyed.modified_files(ref) == [CHILD_PATH]
+    assert keyed.diff_vs_base() == MASTER_DIFF

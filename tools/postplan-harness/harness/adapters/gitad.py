@@ -1388,6 +1388,23 @@ class LiveGit:
         branch, any resolver or git error, a parent ref that is gone, a parent that
         already holds HEAD, a parent that has landed on master, or no candidate newer
         than the master fork point. The review then never covers less than this PR."""
+        return self._stacked_base(for_copy=False)
+
+    def copy_base(self) -> ReviewBase:
+        """The base for the Phase 2 PR writer's diff (backlog#2386): commit message,
+        title, summary and body counts. Same resolver as review_base, except that a
+        HEAD the parent tip already holds (a dirty stacked worktree with no commit of
+        its own) and a parent that landed on master both resolve to merge-base(HEAD,
+        parent tip). The writer then describes only this branch's change. Unstacked,
+        parent ref gone, resolver or git error: MASTER_REVIEW_BASE."""
+        return self._stacked_base(for_copy=True)
+
+    def _stacked_base(self, *, for_copy: bool) -> ReviewBase:
+        """The base for review-facing diffs (Phase 5.5 packet, review cache key,
+        unplanned-scope context). Fails closed to MASTER_REVIEW_BASE on an unstacked
+        branch, any resolver or git error, a parent ref that is gone, a parent that
+        already holds HEAD, a parent that has landed on master, or no candidate newer
+        than the master fork point. The review then never covers less than this PR."""
         try:
             target = self.merge_target()
             if target == "origin/master":
@@ -1396,9 +1413,9 @@ class LiveGit:
                             check=False).strip()
             if not tip:
                 return MASTER_REVIEW_BASE  # parent ref gone
-            if self._is_ancestor("HEAD", tip):
+            if not for_copy and self._is_ancestor("HEAD", tip):
                 return MASTER_REVIEW_BASE  # parent already holds HEAD
-            if self._parent_landed(tip):
+            if not for_copy and self._parent_landed(tip):
                 return MASTER_REVIEW_BASE  # parent landed on master
             master_mb = self._run("merge-base", "HEAD", "origin/master").strip()
             best = master_mb
@@ -2362,6 +2379,16 @@ class ReplayGit:
             return MASTER_REVIEW_BASE
         return ReviewBase(self.fx.get("review_base_ref", "origin/master"), parent)
 
+    def _copy_ref(self) -> str:
+        return self.fx.get("copy_base_ref", "replay-copy-base")
+
+    def copy_base(self) -> ReviewBase:
+        """MASTER_REVIEW_BASE unless the fixture sets copy_base_parent."""
+        parent = self.fx.get("copy_base_parent")
+        if not parent:
+            return MASTER_REVIEW_BASE
+        return ReviewBase(self._copy_ref(), parent)
+
     def stage_all(self) -> None:
         return
 
@@ -2396,6 +2423,8 @@ class ReplayGit:
         return ""
 
     def diff_vs_base(self, base: str = "origin/master") -> str:
+        if "writer_diff" in self.fx and base == self._copy_ref():
+            return self.fx["writer_diff"]
         return self.fx.get("diff") or self.fx.get("worktree_diff") or ""
 
     def own_change_diff(self, base: str = "origin/master") -> str:
@@ -2412,6 +2441,8 @@ class ReplayGit:
         return self.fx.get("head_subject", "")
 
     def changed_files(self, base: str = "origin/master") -> list[str]:
+        if "writer_files" in self.fx and base == self._copy_ref():
+            return list(self.fx["writer_files"])
         from ..classify import files_from_diff
         return files_from_diff(self.diff_vs_base())
 
@@ -2437,6 +2468,8 @@ class ReplayGit:
         return None
 
     def modified_files(self, base: str = "origin/master") -> list[str]:
+        if "writer_modified" in self.fx and base == self._copy_ref():
+            return list(self.fx["writer_modified"])
         from ..classify import modified_files_from_diff
         return modified_files_from_diff(self.diff_vs_base())
 

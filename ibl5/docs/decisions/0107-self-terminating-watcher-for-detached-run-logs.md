@@ -1,6 +1,6 @@
 ---
 description: Watch a detached launchd run with bin/watch-run, keyed on the job's label disappearing — never `tail -f` its log.
-last_verified: 2026-10-19
+last_verified: 2026-12-18
 ---
 
 # ADR-0107: A Self-Terminating Watcher for Detached Run Logs
@@ -16,6 +16,14 @@ last_verified: 2026-10-19
 ## Decision
 
 Watch a detached run with **`bin/watch-run --log <log> --label <launchd label>`**, and never with `tail -f`. Its completion signal is the **launchd label disappearing** — every one of the three producers ends its launchd command with `launchctl bootout gui/$(id -u)/<label>`, so the job removes itself on *every* branch: success, typed failure, the rc=3 fail-closed sentinel, and hard crash. All three producers now print that exact command in place of their old `tail -f` hint, because an agent copies whatever the launcher prints. Independently, `tools/postplan-harness/runner.py` emits a one-line `RESULT: …` verdict as the **first** line of its output, with a distinct branch for each `TerminalState` plus the rebase-conflict sentinel, each naming its outcome in words a watcher actually greps for (`RESULT`, `complete`, `FAILED`, `ERROR`, `conflict`, `PR #`, `pull/`).
+
+## Addendum — launch wrapper, skill fallback and verdict line (2026-12-18) <!-- slop-ok -->
+
+The Decision section says all three producers end their launchd command with `launchctl bootout gui/$(id -u)/<label>`. Today all three launch through `ljob_submit` in `bin/lib/launchd-job.sh`. Its wrapper runs `launchctl remove <label>` after the script exits. The label still disappears, so `bin/watch-run` keeps the same completion signal.
+
+The Alternatives Considered section says a generic harness failure escalates to a `/post-plan` skill session in the same job. ADR-0284 retired that session. A harness crash now posts a failure comment, sends the crash DM and stops.
+
+The Consequences section says `head -1 <log>` on a post-plan run is a complete verdict. Today `bin/post-plan-now` writes a `started` line to the log first. Read the verdict with `grep -m1 '^RESULT:' <log>`.
 
 ## Alternatives Considered
 

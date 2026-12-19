@@ -1,6 +1,6 @@
 ---
 description: Lets the Phase 5.5 fidelity remediation fixer commit a bounded edit to a rules file that a blocking finding names and the PR already changes, with every condition checked by git and bin/check-* exit codes.
-last_verified: 2026-10-19
+last_verified: 2026-12-18
 ---
 
 # ADR-0204: Phase 5.5 remediation may commit a small fix to a rules file a blocking finding names
@@ -20,6 +20,10 @@ Phase 5.5's plan-fidelity remediation hands a fixer the `NOT READY` verdict and 
 After the commit, before any push, the harness re-checks with git. Each gate-owning hit must be in the eligible set, be a modification (never an add, delete or rename), change at most 20 lines with at most 8 deletions, and keep its frontmatter identical apart from `last_verified`. A commit may hold at most 3 such files and 40 changed lines in total. Then `bin/check-rules-byte-budget`, `bin/check-prose --since=origin/master` and `bin/check-docs --since=origin/master --no-staleness` must pass. Any failure refuses the whole commit on the existing `gate-path-edit` path, and the commit stays local.
 
 `.github/workflows/`, `bin/check-*`, `harness/armable.py` and every `LOCAL_GATE_PATH_PREFIXES` entry can never enter the eligible set. `denied_gate_edits` and `GATE_OWNING_PREFIXES` are unchanged for their other callers. The fixer's own statements never enter the verdict.
+
+## Addendum — the carve-out is removed (2026-12-18) <!-- slop-ok -->
+
+The Decision section says `harness/fidelity_filefix.py` adds a second carve-out at the deny site in `fidelity.remediate`. PR #4621 removed the Phase 5.5 review and its remediation rounds on 2026-12-07. The file, its test and `fidelity.remediate` no longer exist, so this carve-out no longer runs. See ADR-0328, "Addendum 2026-12-07: the plan-fidelity review is removed".
 
 ## Alternatives Considered
 

@@ -462,9 +462,14 @@ func TestRunSeasonMovesConfidence(t *testing.T) {
 
 // Fix ba19df04d: a player who heals on a date gets a conditioning roll from 91 to 100.
 func TestRunSeasonRollsConditionOnHeal(t *testing.T) {
-	steps := playSeasonSteps(t, multiDateBundle(t), seasonSeed)
+	b := multiDateBundle(t)
+	steps := playSeasonSteps(t, b, seasonSeed)
 	rolled := 0
 	for k, s := range steps {
+		// Only a league date counts: a playoff date's heal rolls its own.
+		if b.Schedule[k].GameType == bundle.GameTypePlayoff {
+			continue
+		}
 		for pid, c := range s.state.Conditioning {
 			rolled++
 			if c < 91 || c > 100 {

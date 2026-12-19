@@ -66,6 +66,11 @@ final class UpdateAllTheThingsRolloverWiringTest extends TestCase
         self::assertStringContainsString('$rolloverRunner->run($season->beginningYear, $season->endingYear, $season->phase)', $this->block);
     }
 
+    public function testScriptPassesRelocatorToRunner(): void
+    {
+        self::assertStringContainsString('new Updater\SeasonRollover\SeasonRolloverArchiveRelocator($basePath),', $this->block);
+    }
+
     public function testScriptRendersRefusalAsStepErrorInsteadOfStatusLine(): void
     {
         self::assertStringContainsString('RolloverOutcome::Refused', $this->block);

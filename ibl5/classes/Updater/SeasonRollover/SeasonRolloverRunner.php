@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace Updater\SeasonRollover;
 
 /**
- * Runs one season-rollover pass: detect from the uploaded archive, then
- * advance cash-consideration contract years, then write the new season.
+ * Runs one season-rollover pass: detect from the uploaded archive, move a
+ * current-folder save into the new season's folder, then advance
+ * cash-consideration contract years, then write the new season.
  *
- * State-free by design: holds only the three collaborators, reads no request
+ * State-free by design: holds only its four collaborators, reads no request
  * or session data, renders nothing. The admin, POST and CSRF guards and all
  * output stay in scripts/updateAllTheThings.php.
  */
@@ -18,6 +19,7 @@ final class SeasonRolloverRunner
         private readonly SeasonRolloverDetector $detector,
         private readonly SeasonRolloverApplier $applier,
         private readonly CashConsiderationsYearAdvancer $cashAdvancer,
+        private readonly SeasonRolloverArchiveRelocator $relocator,
     ) {
     }
 
@@ -27,6 +29,12 @@ final class SeasonRolloverRunner
         if (!$decision->shouldWrite()) {
             return new SeasonRolloverRunResult($decision, null);
         }
+
+        // Move a save found in the current season's folder into the target
+        // season's folder before anything is written. A failed move throws
+        // here. After a later failure the next run finds the save in the
+        // target folder, detects Advance again, and relocate() returns null.
+        $this->relocator->relocate($decision);
 
         // Advance cash first. A missing or bad marker throws here, before the
         // season year is written, so the next run still detects the rollover.

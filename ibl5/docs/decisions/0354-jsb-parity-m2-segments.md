@@ -135,6 +135,6 @@ A replay only proves the engine right on the JSB code a recording ran. The loop 
 
 **Sorting.** Every never-run branch gets an entry in `triage.json`. It is `reachable` (a season can get there), `unreachable`, or `text` (it only picks words on screen). Each entry says why. `check` exits 1 while a never-run branch has no entry. `begin` answers `branch-triage` when a recording leaves new branches unsorted.
 
-**Filing.** A branch that can happen and is not ported becomes a backlog issue. `begin` answers `branch-file` for this. Branches with the same cause share one issue, an issue that already exists is never filed twice, and there is no limit per run.
+**Filing.** A branch that can happen and is not ported becomes a backlog issue. `begin` answers `branch-file` for this. Each branch gets its own issue. A branch that already has an issue, open or closed, is never filed again. There is no limit per run.
 
 **Engine map.** `engine_map.json` ties JSB addresses to engine functions. A check fails when a listed function or a cited address no longer exists.

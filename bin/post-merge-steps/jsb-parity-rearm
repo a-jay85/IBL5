@@ -18,6 +18,7 @@ usage() { printf 'jsb-parity-rearm: usage: jsb-parity-rearm --pr <N>\n' >&2; exi
 
 TIMEOUT="${JSB_REARM_TIMEOUT:-180}"
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || { printf 'jsb-parity-rearm: JSB_REARM_TIMEOUT is not a whole number: %s\n' "$TIMEOUT" >&2; exit 2; }
+TIMEOUT=$((10#$TIMEOUT))
 
 case "$(basename "$(dirname "$ROOT")")" in
     IBL5-worktrees) MAIN="$(dirname "$(dirname "$ROOT")")/IBL5" ;;

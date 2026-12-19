@@ -263,7 +263,7 @@ class LeagueControlPanelProcessor implements LeagueControlPanelProcessorInterfac
     {
         $count = $this->repository->deleteOutdatedBuyoutsAndCash();
 
-        return ['success' => true, 'message' => 'Deleted ' . $count . ' outdated buyout/cash consideration(s) from `ibl_plr`.'];
+        return ['success' => true, 'message' => 'Deleted ' . $count . ' outdated buyout/cash consideration(s) from `ibl_cash_considerations`.'];
     }
 
     /**

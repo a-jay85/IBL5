@@ -11,6 +11,7 @@
 #   bin/jsb-parity-watch-setup                    install (or replace) and load the LaunchAgent
 #   bin/jsb-parity-watch-setup --print-schedule   print the plist to stdout; no side effect
 #   bin/jsb-parity-watch-setup --uninstall        unload and remove the LaunchAgent
+#   bin/jsb-parity-watch-setup --rearm            undo a launchd disable of the label, then install
 #
 # Environment: HOME (required). MAIN_WT overrides the main checkout (tests only).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -31,6 +32,7 @@ while [ $# -gt 0 ]; do
     case "$SEEN:$1" in
         0:--print-schedule) ACTION="print" ;;
         0:--uninstall) ACTION="uninstall" ;;
+        0:--rearm) ACTION="rearm" ;;
         0:-h|0:--help) usage; exit 0 ;;
         *) echo "jsb-parity-watch-setup: unknown argument: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -67,10 +69,14 @@ case "$ACTION" in
     print)
         lsched_plist plist_body
         ;;
-    install)
+    install|rearm)
         if [ -z "${HOME:-}" ]; then
             echo "Error: HOME is unset; cannot generate a valid plist." >&2
             exit 1
+        fi
+        if [ "$ACTION" = rearm ]; then
+            # A disabled label refuses bootstrap, so this must run before the install.
+            launchctl enable "gui/$(id -u)/$LABEL"
         fi
         lsched_install "$LABEL" "$PLIST_PATH" plist_body "$LOG_DIR"
         echo "Installed $LABEL (StartInterval 3600, RunAtLoad). Program: $PROGRAM"

@@ -1,6 +1,6 @@
 ---
 description: ADR-0354. The JSB parity loop runs milestone 2 with its own staged start (the 07-08 season) and a second playoff recording, and counts the milestone done only when both segments replay clean on one engine HEAD.
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 ---
 
 # ADR-0354: JSB parity milestone 2 segments
@@ -108,3 +108,17 @@ Milestone 3 plays two seasons back to back with one offseason between them. The 
 **Disk space.** The loop checks free space before it records. It deletes only replay day folders, which every replay rebuilds. It never deletes a recording. If space is still short it answers `retry` with the reason `disk-low`.
 
 **Probe.** A script runs one full `begin` on scratch copies of both repos. It fails if the answer is `milestone-not-ready` or `start-not-default`.
+
+## Addendum 2026-12-18: M4 settings week, M5 settings season, port claims and re-arm
+
+The first three milestones replay saves where almost every depth-chart setting is zero. Two more milestones cover saves where the settings are set.
+
+**New milestones.** `m4-settings-week` plays the first seven days of a league whose depth charts were made up to use every setting. `m5-settings-season` plays one whole real season, regular season and playoffs, from a league whose owners had set their depth charts. Each one starts when the milestone before it is done. A milestone may now carry a `days` count. The loop cuts the calendar to that many days, and every check that spans the season uses the cut calendar.
+
+**Pinned start.** The start `0809-settings-week` is the clean save of the test league plus one stored depth-chart file. The registry holds the SHA256 of that file. A file with other bytes stops the stage with `start-plb-sha-mismatch` before anything is copied.
+
+**Port claims.** Before the loop ports a routine, it looks for an open pull request or an unfinished plan that already names the routine's address. A hit answers `port-claimed-elsewhere` and the row waits. If the loop cannot run that check, it answers `port-claim-check-unavailable` and the row waits too. The loop skips its own port branches and its own integration branch, because those name the routines it has just fixed.
+
+**Coverage line.** Reports for the settings milestones carry a line that starts with `settings dice places hit`. It counts the dice calls that only run when a setting is on, out of the 22 known ones.
+
+**Re-arm.** The loop disables its hourly watcher when the last milestone is done. A plain install cannot load a disabled label. `bin/jsb-parity-watch-setup --rearm` enables the label first and then installs. After the merge, `bin/post-merge-steps/jsb-parity-rearm` runs it, starts the watcher and waits for launchd to count one more clean run. The scheduled task is turned on by a Claude session, since a shell script cannot do it.

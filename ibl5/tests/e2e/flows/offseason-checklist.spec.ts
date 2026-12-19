@@ -65,6 +65,21 @@ authTest.describe('Offseason checklist — admin', () => {
     expect(keys.indexOf('champion_award')).toBeLessThan(keys.indexOf('draft_pick_rollover'));
   });
 
+  authTest('college lookup step Open link loads the review page', async ({ page }) => {
+    await page.goto(OFFSEASON_URL);
+    await assertNoPhpErrors(page, 'on offseason checklist page');
+
+    const link = page
+      .locator('li[data-step-key="college_lookup_review"]')
+      .getByRole('link', { name: 'Open' });
+    await expect(link).toHaveAttribute('href', '/ibl5/collegeLookupReview.php');
+    await link.click();
+
+    await expect(page).toHaveURL(/collegeLookupReview\.php/);
+    await expect(page.getByRole('heading', { name: 'Review College Lookups' })).toBeVisible();
+    await assertNoPhpErrors(page, 'on college lookup review page');
+  });
+
   authTest('post without csrf token is rejected', async ({ page }) => {
     const response = await page.request.post(OFFSEASON_URL, {
       form: { offseason_action: 'draft_pick_rollover' },

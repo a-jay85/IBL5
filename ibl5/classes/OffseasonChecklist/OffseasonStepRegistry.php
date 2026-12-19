@@ -84,7 +84,7 @@ final class OffseasonStepRegistry
                 '/ibl5/uploadDraftClass.php',
                 static fn (OffseasonRepository $repo, int $year): bool => $repo->hasDraftClass($year)
             ),
-            new OffseasonStep('college_lookup_review', 'College lookup review', 'link', '/ibl5/uploadDraftClass.php', null),
+            new OffseasonStep('college_lookup_review', 'College lookup review', 'link', '/ibl5/collegeLookupReview.php', null),
             new OffseasonStep(
                 'draft_pick_rollover',
                 'Roll draft picks forward',

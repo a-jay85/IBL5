@@ -45,7 +45,7 @@ const GameStartPassDraws = 2 * franchiseRecords
 // 0, the home team's from slot 30. An empty slot still takes its one draw.
 // confidence is each player's Confidence (+0x14) by PID, the scale of his draw.
 // The result holds the draws of every listed player by PID, for
-// Options.SettingsDraws. Only cmd/jsbreplay calls it.
+// Options.SettingsDraws. Season.PlayGame calls it before every game.
 func GameStartPass(players []bundle.Player, g bundle.Game, confidence map[int]int, r *rng.RNG) (map[int]SettingsDraw, error) {
 	out := make(map[int]SettingsDraw)
 	for _, teamID := range [...]int{g.VisitorTeamID, g.HomeTeamID} {

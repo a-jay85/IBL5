@@ -7,6 +7,7 @@
 # pick prints the candidate, else the first free <candidate>-2 .. -9.
 # A slug whose local branch carries branch.<slug>.automousePlan equal to
 # <plan-id> belongs to this plan and comes back without a GitHub query.
+# All nine names are checked for that record before any free name is taken.
 # Any other slug is taken when it has a local branch, a worktree dir,
 # a PR in any state, or an origin branch.
 # claim records <plan-id> on the slug's local branch after bin/wt-new.
@@ -36,13 +37,25 @@ wt_root="$(dirname "$main_root")/$(basename "$main_root")-worktrees"
 
 pick() {
     local base i c owner rc n
+    local candidates=()
     base=${slug:0:47}
     base=${base%-}
     for i in 1 2 3 4 5 6 7 8 9; do
         if [ "$i" -eq 1 ]; then c=$slug; else c="$base-$i"; fi
+        candidates+=("$c")
+    done
+    # This plan may own a later name while an earlier one has since come free.
+    for c in "${candidates[@]}"; do
         owner=$(git config --get "branch.$c.automousePlan"); rc=$?
         if [ "$rc" -eq 0 ]; then
             if [ "$owner" = "$plan" ]; then echo "$c"; return 0; fi
+        elif [ "$rc" -ne 1 ]; then
+            echo "branch-slug: git config failed for $c (rc $rc)" >&2; return 1
+        fi
+    done
+    for c in "${candidates[@]}"; do
+        owner=$(git config --get "branch.$c.automousePlan"); rc=$?
+        if [ "$rc" -eq 0 ]; then
             echo "branch-slug: $c taken (owned by $owner)" >&2; continue
         elif [ "$rc" -ne 1 ]; then
             echo "branch-slug: git config failed for $c (rc $rc)" >&2; return 1

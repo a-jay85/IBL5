@@ -1902,6 +1902,12 @@ bs_run pick own-slug plan-a
 bs_check b4-foreign-marker-skips 0 own-slug-2
 unset BS_MERGED_HEADS
 
+bs_fresh b17
+git -C "$BS_CASE/IBL5" branch own-slug-2
+git -C "$BS_CASE/IBL5" config branch.own-slug-2.automousePlan plan-a
+bs_run pick own-slug plan-a
+bs_check b17-own-marker-on-suffix-beats-free-name 0 own-slug-2
+
 bs_fresh b5
 git -C "$BS_CASE/IBL5" branch bare-slug
 bs_run pick bare-slug plan-a

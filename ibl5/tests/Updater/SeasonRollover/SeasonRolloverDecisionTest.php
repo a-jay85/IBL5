@@ -71,13 +71,13 @@ final class SeasonRolloverDecisionTest extends TestCase
         self::assertNull($result->targetYear);
     }
 
-    public function testAdvanceWithTrimsPhase(): void
+    public function testAdvanceAcceptsPaddedArchivePhase(): void
     {
         $result = SeasonRolloverDecision::decide(2025, 2026, '  Playoffs  ', 'Free Agency');
 
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
         self::assertSame(2026, $result->targetYear);
-        self::assertSame('Playoffs', $result->targetPhase);
+        self::assertSame('Preseason', $result->targetPhase);
     }
 
     public function testHaltForDegenerateEmptySettingsCase(): void
@@ -123,7 +123,7 @@ final class SeasonRolloverDecisionTest extends TestCase
         return [
             'Preseason site keeps its phase' => ['Preseason', 'Preseason'],
             'HEAT site keeps its phase'      => ['HEAT', 'HEAT'],
-            'Free Agency takes save phase'   => ['Free Agency', 'Regular Season'],
+            'Free Agency starts in Preseason' => ['Free Agency', 'Preseason'],
         ];
     }
 
@@ -133,6 +133,29 @@ final class SeasonRolloverDecisionTest extends TestCase
         $result = SeasonRolloverDecision::decide(2025, 2026, 'Regular Season', $sitePhase);
 
         self::assertSame($expectedPhase, $result->targetPhase);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function freeAgencyArchivePhaseProvider(): array
+    {
+        return [
+            'Regular Season' => ['Regular Season'],
+            'Playoffs'       => ['Playoffs'],
+            'Unknown'        => ['Unknown'],
+            'Free Agency'    => ['Free Agency'],
+        ];
+    }
+
+    #[DataProvider('freeAgencyArchivePhaseProvider')]
+    public function testFreeAgencyAdvanceIgnoresArchivePhase(string $archivePhase): void
+    {
+        $result = SeasonRolloverDecision::decide(2025, 2026, $archivePhase, 'Free Agency');
+
+        self::assertSame(RolloverOutcome::Advance, $result->outcome);
+        self::assertSame(2026, $result->targetYear);
+        self::assertSame('Preseason', $result->targetPhase);
     }
 
     public function testSameYearSaveInPlayoffsIsNoOp(): void

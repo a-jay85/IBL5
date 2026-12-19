@@ -7,16 +7,18 @@ import json
 import os
 import sys
 import tempfile
+import types
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import llm_calls
+from harness import armable, llm_calls, merge_danger
 from harness.adapters.gitad import MASTER_REVIEW_BASE, ReviewBase
 from harness.adapters.llm import FixtureLlm
-from harness.state import TerminalState, UsageLedger
+from harness.classify import classify
+from harness.state import HarnessError, TerminalState, UsageLedger
 
 # Replay runs reach fidelity's procedure lookup; see tests/conftest.py.
 pytestmark = pytest.mark.usefixtures("stub_ambient_git_show")
@@ -118,3 +120,132 @@ def test_replay_copy_base_keys():
     assert keyed.changed_files(ref) == [CHILD_PATH]
     assert keyed.modified_files(ref) == [CHILD_PATH]
     assert keyed.diff_vs_base() == MASTER_DIFF
+
+
+class _FakeGit:
+    def __init__(self, diff="", error=None):
+        self._diff, self._error = diff, error
+
+    def copy_base(self):
+        return ReviewBase("abc", "parent")
+
+    def diff_vs_base(self, base="origin/master"):
+        assert base == "abc"
+        if self._error:
+            raise self._error
+        return self._diff
+
+
+def _inputs():
+    files = [PARENT_PATH, CHILD_PATH]
+    return classify(files, MASTER_DIFF, []), files, MASTER_DIFF
+
+
+def _assert_master(out, cls, files, diff):
+    assert out[0] == MASTER_REVIEW_BASE
+    assert out[1] is cls
+    assert out[2] is files
+    assert out[3] is diff
+
+
+def test_copy_inputs_unstacked_returns_same_objects():
+    cls, files, diff = _inputs()
+    git = types.SimpleNamespace(copy_base=lambda: MASTER_REVIEW_BASE)
+    _assert_master(runner._copy_inputs(git, cls, files, diff, [].append), cls, files, diff)
+
+
+def test_copy_inputs_double_without_copy_base_is_master():
+    cls, files, diff = _inputs()
+    out = runner._copy_inputs(types.SimpleNamespace(), cls, files, diff, [].append)
+    _assert_master(out, cls, files, diff)
+
+
+def test_copy_inputs_empty_child_diff_falls_back():
+    cls, files, diff = _inputs()
+    logs = []
+    _assert_master(runner._copy_inputs(_FakeGit(diff=""), cls, files, diff, logs.append),
+                   cls, files, diff)
+    assert any("empty diff" in line for line in logs)
+
+
+def test_copy_inputs_git_error_falls_back():
+    cls, files, diff = _inputs()
+    git = _FakeGit(error=HarnessError("git", "boom"))
+    _assert_master(runner._copy_inputs(git, cls, files, diff, [].append), cls, files, diff)
+
+
+def test_stacked_run_writer_sees_child_diff_only(monkeypatch):
+    _res, prompts, _commits, _actions = _run(_stacked_fixture(), monkeypatch)
+    assert len(prompts) == 1
+    assert CHILD_PATH in prompts[0]
+    assert PARENT_PATH not in prompts[0]
+
+
+def test_stacked_run_truncation_check_uses_writer_diff(monkeypatch):
+    """A master diff over the prompt cap must not strip a writer that saw its whole diff."""
+    hedge = "The diff was truncated, so this covers only the files shown."
+    summary = f"## Summary\n- Adds a child tool. {hedge}\n"
+    writer_len = len(classify([CHILD_PATH], WRITER_DIFF, []).filtered_diff)
+    master_len = len(classify([PARENT_PATH, CHILD_PATH], MASTER_DIFF, []).filtered_diff)
+    assert writer_len < master_len
+    monkeypatch.setattr(llm_calls, "PR_COPY_DIFF_CAP", writer_len)
+    _res, _prompts, commits, _actions = _run(_stacked_fixture(), monkeypatch, summary=summary)
+    assert hedge in commits[0]
+
+
+def _created(actions):
+    [create] = [a for a in actions if a.get("action") == "pr_create"]
+    return create
+
+
+def test_stacked_run_title_not_feat_for_tooling_child(monkeypatch):
+    _res, _prompts, commits, actions = _run(_stacked_fixture(), monkeypatch)
+    assert not _created(actions)["title"].startswith("feat")
+    assert not commits[0].startswith("feat")
+
+
+def test_stacked_run_body_counts_from_writer_diff(monkeypatch):
+    summary = "## Summary\n- 2 files changed\n"
+    _res, _prompts, commits, _actions = _run(_stacked_fixture(), monkeypatch, summary=summary)
+    assert "- 1 files changed" in commits[0]
+    assert "2 files changed" not in commits[0]
+
+
+def test_stacked_run_classification_stays_master(monkeypatch):
+    res, _prompts, _commits, _actions = _run(_stacked_fixture(), monkeypatch)
+    assert res.classification.has_gm_visible is True
+    assert PARENT_PATH in res.classification.files
+
+
+def _migration_runs(monkeypatch):
+    """(stacked body, unstacked body) over one master diff that adds a schema-dropping
+    migration the writer diff lacks."""
+    diff = MASTER_DIFF + _new_file("ibl5/migrations/999_drop.sql", "DROP TABLE ibl_x;")
+    bodies = []
+    for fx in (_stacked_fixture(diff=diff), _fixture(diff=diff)):
+        _res, _prompts, _commits, actions = _run(fx, monkeypatch)
+        bodies.append(_created(actions)["body"])
+    return bodies
+
+
+def _danger_lines(body):
+    return [ln for ln in body.splitlines() if ln.startswith("**Merge danger:**")]
+
+
+def test_stacked_run_merge_danger_stays_master(monkeypatch):
+    stacked, unstacked = _migration_runs(monkeypatch)
+    verdict = merge_danger.classify_body(stacked)
+    assert verdict != "TWO-WAY"
+    assert merge_danger.classify_body(unstacked) == verdict
+    assert len(_danger_lines(stacked)) == 1
+    assert _danger_lines(stacked) == _danger_lines(unstacked)
+
+
+def test_stacked_run_pr_body_arming_readers_unchanged(monkeypatch):
+    """armable.py turns pr_body into a verdict in three places: manual_testing_verdict,
+    dep_numbers and merge_danger.classify_body (condition 18). Each must give the stacked
+    body the verdict it gives the unstacked one."""
+    stacked, unstacked = _migration_runs(monkeypatch)
+    for reader in (armable.manual_testing_verdict, armable.dep_numbers,
+                   merge_danger.classify_body):
+        assert reader(stacked) == reader(unstacked), reader.__name__

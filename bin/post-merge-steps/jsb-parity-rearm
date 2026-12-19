@@ -7,7 +7,8 @@
 #   a  run `bin/jsb-parity-watch-setup --rearm` from the main checkout
 #   b  read the label's run counter, then start the watcher
 #   c  wait until the counter is larger and the last exit code is 0
-# Environment: JSB_REARM_TIMEOUT is the wait in seconds. Unset or empty means 180.
+# Environment: JSB_REARM_TIMEOUT is the wait in seconds. Unset or empty means 840.
+# A normal watcher run can take many minutes. 840 stays under post-merge-run's 900s step limit.
 # The T3 scheduled task is not touched here. Only a Claude session can turn it on.
 set -uo pipefail
 export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.local/bin:/usr/bin:/bin"
@@ -16,7 +17,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 usage() { printf 'jsb-parity-rearm: usage: jsb-parity-rearm --pr <N>\n' >&2; exit 2; }
 { [ $# -eq 2 ] && [ "$1" = --pr ] && [[ "$2" =~ ^[0-9]+$ ]]; } || usage
 
-TIMEOUT="${JSB_REARM_TIMEOUT:-180}"
+TIMEOUT="${JSB_REARM_TIMEOUT:-840}"
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || { printf 'jsb-parity-rearm: JSB_REARM_TIMEOUT is not a whole number: %s\n' "$TIMEOUT" >&2; exit 2; }
 TIMEOUT=$((10#$TIMEOUT))
 

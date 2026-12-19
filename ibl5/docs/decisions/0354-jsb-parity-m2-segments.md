@@ -1,6 +1,6 @@
 ---
 description: ADR-0354. The JSB parity loop runs milestone 2 with its own staged start (the 07-08 season) and a second playoff recording, and counts the milestone done only when both segments replay clean on one engine HEAD.
-last_verified: 2026-12-18
+last_verified: 2026-12-19
 ---
 
 # ADR-0354: JSB parity milestone 2 segments
@@ -119,6 +119,6 @@ The first three milestones replay saves where almost every depth-chart setting i
 
 **Port claims.** Before the loop ports a routine, it looks for an open pull request or an unfinished plan that already names the routine's address. A hit answers `port-claimed-elsewhere` and the row waits. If the loop cannot run that check, it answers `port-claim-check-unavailable` and the row waits too. The loop skips its own port branches and its own integration branch, because those name the routines it has just fixed.
 
-**Coverage line.** Reports for the settings milestones carry a line that starts with `settings dice places hit`. It counts the dice calls that only run when a setting is on, out of the 22 known ones.
+**Coverage line.** The loop's reports do not carry this line. A person gets it by running `tools/parity_loop/settings_coverage.py` in jsb-native by hand. The line starts with `settings dice places hit`. It counts the dice calls that only run when a setting is on, out of the 22 known ones.
 
 **Re-arm.** The loop disables its hourly watcher when the last milestone is done. A plain install cannot load a disabled label. `bin/jsb-parity-watch-setup --rearm` enables the label first and then installs. After the merge, `bin/post-merge-steps/jsb-parity-rearm` runs it, starts the watcher and waits for launchd to count one more clean run. The scheduled task is turned on by a Claude session, since a shell script cannot do it.

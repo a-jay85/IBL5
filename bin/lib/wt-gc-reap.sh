@@ -325,6 +325,8 @@ _gc_rev_age_days() {
 }
 
 # _gc_wt_parent — the IBL5-worktrees dir next to the main checkout.
+# wt-remove calls below pass "$(_gc_wt_parent)/<name>", never a bare name: a
+# bare name is looked up as a branch first and could remove another worktree.
 _gc_wt_parent() {
     worktrees_parent_dir "$WT_GC_REPO_ROOT"
 }
@@ -376,7 +378,7 @@ _gc_remove_wt_and_branch() {
             log "$tag keep $name: git worktree remove refused"
             return 0
         fi
-    elif ! _gc_do "$WT_GC_WT_REMOVE" "$name" --volumes; then
+    elif ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes; then
         log "$tag keep $name: wt-remove refused"
         return 0
     fi
@@ -607,7 +609,7 @@ _gc_reap_unborn_one() {
     if ! _gc_tips_record "$snap" "refs/heads/$branch"; then
         log "unborn keep $name: tips write failed"; return 0
     fi
-    if ! _gc_do "$WT_GC_WT_REMOVE" "$name" --volumes; then
+    if ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes; then
         log "unborn keep $name: wt-remove refused"; return 0
     fi
     [ "${DRY_RUN:-0}" = 1 ] || log "unborn reaped $name branch=$branch age=${age}d archive=$snap"
@@ -884,7 +886,7 @@ _gc_reap_detached_one() {
     if ! _gc_tips_record "$sha" "refs/wt/$name"; then
         log "detached keep $name: archive failed"; return 0
     fi
-    if ! _gc_do "$WT_GC_WT_REMOVE" "$name" --volumes; then
+    if ! _gc_do "$WT_GC_WT_REMOVE" "$(_gc_wt_parent)/$name" --volumes; then
         log "detached keep $name: wt-remove refused"; return 0
     fi
     log "detached reaped $name sha=${sha:0:10} age=${age}d"

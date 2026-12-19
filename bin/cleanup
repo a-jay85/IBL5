@@ -133,8 +133,21 @@ cleanup_worktree() {
         git -C "$REPO_ROOT" worktree remove --force "$wt_path" 2>/dev/null \
             || rm -rf "$wt_path"
     else
-        "$REPO_ROOT/bin/wt-remove" --force --volumes "$wt_name" 2>/dev/null \
-            || git -C "$REPO_ROOT" worktree prune 2>/dev/null || true
+        # wt-remove looks a bare name up as a branch first, so it could remove
+        # another worktree that holds a branch of this name: pass the directory.
+        # It refuses a directory outside WT_PARENT (legacy worktrees/), so use
+        # the name there only when that lookup lands on this same path.
+        local target=""
+        if [ "$(dirname "$wt_path")" -ef "$WT_PARENT" ]; then
+            target="$wt_path"
+        elif [ "$(get_worktree_path "$wt_name" "$REPO_ROOT")" = "$wt_path" ]; then
+            target="$wt_name"
+        else
+            echo "  Note: '$wt_path' is outside $WT_PARENT and cannot be removed by name; left on disk"
+        fi
+        if [ -z "$target" ] || ! "$REPO_ROOT/bin/wt-remove" --force --volumes "$target" 2>/dev/null; then
+            git -C "$REPO_ROOT" worktree prune 2>/dev/null || true
+        fi
     fi
     if [ -n "$branch" ]; then
         git -C "$REPO_ROOT" branch -D "$branch" 2>/dev/null || \

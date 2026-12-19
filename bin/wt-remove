@@ -78,7 +78,12 @@ case "$NAME" in
             */..|*/../*|*/.|*/./*) echo "Error: '$NAME' is outside $WT_PARENT (dot segments are not resolved)" >&2; exit 1 ;;
             "$WT_PARENT"/*/*) echo "Error: '$NAME' is nested below $WT_PARENT; name one worktree directory" >&2; exit 1 ;;
             "$WT_PARENT"/*) ;;
-            *) echo "Error: '$NAME' is outside $WT_PARENT" >&2; exit 1 ;;
+            *)
+                # The same parent spelled another way (symlink, /private, APFS
+                # case) is accepted; anything else is outside.
+                # "/" strips to "", whose dirname is the cwd: never accept that.
+                [ -n "$NAME" ] && [ "$(dirname "$NAME")" -ef "$WT_PARENT" ] || { echo "Error: '$NAME' is outside $WT_PARENT" >&2; exit 1; }
+                NAME="$WT_PARENT/${NAME##*/}" ;;
         esac
         WT_PATH="$NAME"
         NAME="$(basename "$NAME")"

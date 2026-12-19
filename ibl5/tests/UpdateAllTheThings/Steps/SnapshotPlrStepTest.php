@@ -135,7 +135,7 @@ class SnapshotPlrStepTest extends TestCase
         $this->assertStringContainsString('; playoffs: ', $result->detail);
     }
 
-    public function testAlsoWritesPreseasonSnapshotDuringPreseason(): void
+    public function testWritesOnlyPreseasonSnapshotDuringPreseason(): void
     {
         $this->stubResolver->method('getContents')->willReturn('plr-bytes');
         $this->stubJsbRepo->method('hasChampionForSeason')->willReturn(false);
@@ -144,7 +144,7 @@ class SnapshotPlrStepTest extends TestCase
         $phases = [];
         /** @var PlrParserServiceInterface&\PHPUnit\Framework\MockObject\MockObject */
         $mockPlrService = $this->createMock(PlrParserServiceInterface::class);
-        $mockPlrService->expects($this->exactly(2))
+        $mockPlrService->expects($this->once())
             ->method('processPlrDataForYear')
             ->willReturnCallback(static function (string $data, int $year, PlrImportMode $mode, ?string $phase) use (&$phases): PlrParseResult {
                 $phases[] = $phase;
@@ -155,8 +155,9 @@ class SnapshotPlrStepTest extends TestCase
         $result = $step->execute();
 
         $this->assertTrue($result->success);
-        $this->assertSame(['mid-season', 'preseason'], $phases);
+        $this->assertSame(['preseason'], $phases);
         $this->assertStringContainsString('preseason: ', $result->detail);
+        $this->assertStringNotContainsString('mid-season', $result->detail);
     }
 
     public function testDoesNotWritePreseasonSnapshotOutsidePreseason(): void
@@ -177,10 +178,50 @@ class SnapshotPlrStepTest extends TestCase
             )
             ->willReturn(new PlrParseResult());
 
+        $step = new SnapshotPlrStep($mockPlrService, $this->stubJsbRepo, 2026, $this->stubResolver, 'Regular Season');
+        $result = $step->execute();
+
+        $this->assertTrue($result->success);
+    }
+
+    public function testSkipsSnapshotDuringHeat(): void
+    {
+        $this->stubResolver->method('getContents')->willReturn('plr-bytes');
+        $this->stubJsbRepo->method('hasChampionForSeason')->willReturn(true);
+
+        /** @var PlrParserServiceInterface&\PHPUnit\Framework\MockObject\MockObject */
+        $mockPlrService = $this->createMock(PlrParserServiceInterface::class);
+        $mockPlrService->expects($this->never())
+            ->method('processPlrDataForYear');
+
         $step = new SnapshotPlrStep($mockPlrService, $this->stubJsbRepo, 2026, $this->stubResolver, 'HEAT');
         $result = $step->execute();
 
         $this->assertTrue($result->success);
+        $this->assertStringContainsString('HEAT games are not season stats', $result->detail);
+    }
+
+    public function testPreseasonIgnoresChampionFlag(): void
+    {
+        $this->stubResolver->method('getContents')->willReturn('plr-bytes');
+        $this->stubJsbRepo->method('hasChampionForSeason')->willReturn(true);
+
+        /** @var list<?string> $phases */
+        $phases = [];
+        /** @var PlrParserServiceInterface&\PHPUnit\Framework\MockObject\MockObject */
+        $mockPlrService = $this->createMock(PlrParserServiceInterface::class);
+        $mockPlrService->expects($this->once())
+            ->method('processPlrDataForYear')
+            ->willReturnCallback(static function (string $data, int $year, PlrImportMode $mode, ?string $phase) use (&$phases): PlrParseResult {
+                $phases[] = $phase;
+                return new PlrParseResult();
+            });
+
+        $step = new SnapshotPlrStep($mockPlrService, $this->stubJsbRepo, 2026, $this->stubResolver, 'Preseason');
+        $result = $step->execute();
+
+        $this->assertTrue($result->success);
+        $this->assertSame(['preseason'], $phases);
     }
 
     public function testGuardRefusalFailsStep(): void

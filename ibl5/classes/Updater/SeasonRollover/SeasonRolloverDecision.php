@@ -21,8 +21,8 @@ final class SeasonRolloverDecision
 
     /**
      * Site phases from which a rollover may run. The League Control Panel shows
-     * the Update button only in Preseason, HEAT, Regular Season and Playoffs,
-     * never in Free Agency, so the admin moves to Preseason before the rollover run.
+     * the Update button only in Preseason, HEAT, Regular Season and Playoffs.
+     * A rollover that does run from Free Agency starts the new season in Preseason.
      */
     private const ROLLOVER_PHASES = ['Free Agency', 'Preseason', 'HEAT'];
 

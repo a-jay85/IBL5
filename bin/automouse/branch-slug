@@ -21,7 +21,10 @@ GH_REPO=a-jay85/IBL5
 SLUG_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
 PLAN_RE='^[A-Za-z0-9._-]+$'
 
-usage() { sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+help_text() { sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { help_text >&2; exit 2; }
+
+if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then help_text; exit 0; fi
 
 [ $# -eq 3 ] || usage
 mode=$1 slug=$2 plan=$3

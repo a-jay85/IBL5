@@ -244,4 +244,27 @@ class HofFileParserTest extends TestCase
         $this->assertSame('SG', $result[0]['pos']);
         $this->assertSame(2002, $result[0]['induction_year']);
     }
+
+    public function testConvertsCp1252NameToUtf8(): void
+    {
+        $data = str_pad("SG Sim\x8Aon Test 621 2002 \r\n", 500);
+
+        $result = HofFileParser::parse($data);
+
+        $this->assertCount(1, $result);
+        $this->assertSame("Sim\u{0160}on Test", $result[0]['player_name']);
+        $this->assertSame(621, $result[0]['jsb_pid']);
+    }
+
+    public function testTrimsExtraSpaceBeforeName(): void
+    {
+        $data = str_pad("SG  John Smith 621 2002 \r\n", 500);
+
+        $result = HofFileParser::parse($data);
+
+        $this->assertCount(1, $result);
+        $this->assertSame('SG', $result[0]['pos']);
+        $this->assertSame('John Smith', $result[0]['player_name']);
+        $this->assertSame(621, $result[0]['jsb_pid']);
+    }
 }

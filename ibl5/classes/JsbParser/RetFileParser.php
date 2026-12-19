@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JsbParser;
 
 use JsbParser\Contracts\RetFileParserInterface;
+use PlrParser\PlrFieldSerializer;
 
 /**
  * Parser for JSB .ret (Retired Players) text files.
@@ -48,7 +49,7 @@ class RetFileParser implements RetFileParserInterface
                 continue;
             }
 
-            $playerName = implode(' ', $parts);
+            $playerName = PlrFieldSerializer::toUtf8(implode(' ', $parts));
             if ($playerName === '') {
                 continue;
             }

@@ -253,6 +253,9 @@ func TestArchiveCamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(out.RET) != retFileLen {
+		t.Fatalf("End Season gave a %d-byte IBL5.ret, want %d", len(out.RET), retFileLen)
+	}
 	after, err := Camp(out, rng.New(2))
 	if err != nil {
 		t.Fatalf("Camp on a real save after End Season: %v", err)

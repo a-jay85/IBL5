@@ -267,12 +267,12 @@ func productionComposite(p PlrPlayer) float64 {
 	return shoot*1.5 + floor*0.75
 }
 
-// playerValuation is JSB's player valuation (record +0x540). FUN_004659e0
+// PlayerValuation is JSB's player valuation (record +0x540). FUN_004659e0
 // builds the per-game base from the production scalar and the four defense
 // ratings; it gives 0 to a player with no real-life games or an injury of 5 or
 // more games. FUN_0048ebc0 then scales the base by the three growth ratings
 // and by age around 28. The constants are .rdata doubles.
-func playerValuation(p PlrPlayer) float64 {
+func PlayerValuation(p PlrPlayer) float64 {
 	if p.RealLifeGP == 0 || p.InjuryGames >= 5 {
 		return 0
 	}
@@ -887,7 +887,7 @@ func toBundlePlayer(p PlrPlayer, depth PlbSlot, leagueAST48Standin float64, nmPa
 		Talent:        p.Talent,
 		Skill:         p.Skill,
 		Intangibles:   p.Intangibles,
-		Valuation:     playerValuation(p),
+		Valuation:     PlayerValuation(p),
 		Exp:           p.Exp,
 		Peak:          p.Peak,
 		// Stamina carries JSB's tip-off energy (+0xDFC). tipoffEnergy ports the

@@ -200,6 +200,16 @@ ci_sha_key_stable() {
     h_eq "ci_sha_key_stable: BLOCKED has one key" 1 "$(printf '%s' "$blocked" | sort -u | grep -c '^h-')"
     h_eq "ci_sha_key_stable: CANCELLED has one key" 1 "$(printf '%s' "$cancelled" | sort -u | grep -c '^h-')"
     h_eq "ci_sha_key_stable: did not start has one key" 1 "$(printf '%s' "$unstarted" | sort -u | grep -c '^h-')"
+    # The live SHA is "unknown" when main.yml cannot read the server.
+    local live cancel_msgs=() unstarted_msgs=()
+    for live in def5678 unknown; do
+        cancel_msgs+=("Production deploy CANCELLED for commit abc1234: build-and-deploy timed out. Live SHA $live, last applied migration: 171_a.sql.")
+        unstarted_msgs+=("Production deploy did not start for commit abc1234: could not reach the server. Prod is still on SHA $live, last applied migration: 171_a.sql.")
+    done
+    out=$(parse "$(plain "$T0" "${cancel_msgs[0]}")" "$(plain "$((T0 + 20))" "${cancel_msgs[1]}")")
+    h_eq "ci_sha_key_stable: CANCELLED with an unknown live SHA keeps the key" 1 "$(jq -r .key <<< "$out" | sort -u | grep -c '^h-')"
+    out=$(parse "$(plain "$T0" "${unstarted_msgs[0]}")" "$(plain "$((T0 + 20))" "${unstarted_msgs[1]}")")
+    h_eq "ci_sha_key_stable: did not start with an unknown live SHA keeps the key" 1 "$(jq -r .key <<< "$out" | sort -u | grep -c '^h-')"
     out=$(parse "$(plain "$T0" "Production deploy CANCELLED for commit abc1234 during step: Build.")" \
         "$(plain "$((T0 + 20))" "Production deploy CANCELLED for commit abc1234 during step: Migrate.")")
     h_eq "ci_sha_key_stable: a different word, a different key" 2 "$(jq -r .key <<< "$out" | sort -u | grep -c '^h-')"

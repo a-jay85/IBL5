@@ -156,6 +156,23 @@ final class SeasonRolloverArchiveRelocatorTest extends TestCase
         self::assertDirectoryDoesNotExist($this->tmp . '/backups/26-27');
     }
 
+    /**
+     * The `backups` rule at `.gitignore:33` keeps moved saves out of git. Asks git
+     * itself, and checks the match comes from a repo .gitignore, not a global one.
+     */
+    public function testMovedSavePathIsGitignored(): void
+    {
+        $command = sprintf(
+            'git -C %s check-ignore -v %s',
+            escapeshellarg(dirname(__DIR__, 3)),
+            escapeshellarg('backups/26-27/' . self::NAME),
+        );
+        exec($command, $output, $exitCode);
+
+        self::assertSame(0, $exitCode);
+        self::assertStringContainsString('.gitignore:', implode("\n", $output));
+    }
+
     private function relocate(string $source): ?string
     {
         return (new SeasonRolloverArchiveRelocator($this->tmp))->relocate(

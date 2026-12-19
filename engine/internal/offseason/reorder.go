@@ -107,23 +107,29 @@ func retiredNames(ret []byte) map[string]bool {
 }
 
 func teamBudgets(frn []byte) ([teamBlocks]int, error) {
-	var budgets [teamBlocks]int
-	for i := range budgets {
-		at := i*frnRecordLen + offFrnBudget
-		if len(frn) < at+widthBudget {
-			return budgets, fmt.Errorf("offseason: frn is %d bytes, too short for team %d", len(frn), i+1)
+	return teamNumbers("frn", frn, offFrnBudget, widthBudget)
+}
+
+// teamNumbers reads one number per team from a file of 1000-byte team records. The
+// .frn and the .bud both have that shape.
+func teamNumbers(file string, data []byte, off, width int) ([teamBlocks]int, error) {
+	var out [teamBlocks]int
+	for i := range out {
+		at := i*frnRecordLen + off
+		if len(data) < at+width {
+			return out, fmt.Errorf("offseason: %s is %d bytes, too short for team %d", file, len(data), i+1)
 		}
-		text := strings.TrimSpace(string(frn[at : at+widthBudget]))
+		text := strings.TrimSpace(string(data[at : at+width]))
 		if text == "" && i*slotsPerBlock >= lastTeamSlot {
 			continue // blocks 29 to 32 hold no team in this league
 		}
 		v, err := strconv.Atoi(text)
 		if err != nil {
-			return budgets, fmt.Errorf("offseason: frn budget of team %d: %w", i+1, err)
+			return out, fmt.Errorf("offseason: %s number of team %d: %w", file, i+1, err)
 		}
-		budgets[i] = v
+		out[i] = v
 	}
-	return budgets, nil
+	return out, nil
 }
 
 // rosterKey is what the team sort reads of one player.

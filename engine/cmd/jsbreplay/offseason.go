@@ -213,7 +213,10 @@ func runOffseason(fn phaseFunc, site func(string) string, phase, dir, outDir str
 }
 
 // loadPhaseFiles reads the files a phase starts from. A phase dir must have the
-// .plr and .lge. A missing .frn, .ret or .sch gives a nil field.
+// .plr and .lge. A missing .frn, .ret, .sch or .bud gives a nil field.
+//
+// The .bud comes only from pre/. End Season empties the money it is read for, so the
+// copy in save/ may hold 0 where the phase started from a real number.
 func loadPhaseFiles(dir string) (offseason.Files, error) {
 	prePLR, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.plr"))
 	if err != nil {
@@ -235,7 +238,11 @@ func loadPhaseFiles(dir string) (offseason.Files, error) {
 	if err != nil {
 		return offseason.Files{}, err
 	}
-	return offseason.Files{PLR: prePLR, LGE: preLGE, FRN: preFRN, RET: preRET, SCH: preSCH}, nil
+	preBUD, err := os.ReadFile(filepath.Join(dir, "pre", "IBL5.bud"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return offseason.Files{}, err
+	}
+	return offseason.Files{PLR: prePLR, LGE: preLGE, FRN: preFRN, RET: preRET, SCH: preSCH, BUD: preBUD}, nil
 }
 
 // readSaveFile reads an optional file of a phase dir. It looks in pre/ first. An

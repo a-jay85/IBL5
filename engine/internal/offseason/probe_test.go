@@ -3,6 +3,7 @@ package offseason
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -36,12 +37,12 @@ func readGzip(t *testing.T, path string) []byte {
 }
 
 // loadProbe returns the save files JSB's End Season started from in the probe
-// recording, and the .plr it wrote. The .sch and .frn come from the checkpoint save
+// recording, and the .plr it wrote. The .sch, .frn and .bud come from the checkpoint save
 // of rec-20261216-1404, which holds the same .plr and .lge.
 func loadProbe(t *testing.T) (Files, []byte) {
 	t.Helper()
 	pre := func(ext string) []byte { return readSaveFixture(t, "endseason-probe.pre."+ext) }
-	in := Files{PLR: pre("plr"), LGE: pre("lge"), SCH: pre("sch"), FRN: pre("frn")}
+	in := Files{PLR: pre("plr"), LGE: pre("lge"), SCH: pre("sch"), FRN: pre("frn"), BUD: pre("bud")}
 	return in, readSaveFixture(t, "endseason-probe.post.plr")
 }
 
@@ -137,5 +138,137 @@ func TestOffseasonDaysCounterBoundaries(t *testing.T) {
 		if got := ro.at(1).num(offCounter, widthStat); got != c.left {
 			t.Errorf("counter %d became %d, want %d", c.counter, got, c.left)
 		}
+	}
+}
+
+// probeDraws returns every draw JSB made in the probe's End Season.
+func probeDraws(t *testing.T) []int {
+	t.Helper()
+	var file struct{ Games [][]int }
+	if err := json.Unmarshal(readSaveFixture(t, "endseason-probe.replay.json"), &file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Games) != 1 {
+		t.Fatalf("the replay file holds %d lists of draws, want 1", len(file.Games))
+	}
+	return file.Games[0]
+}
+
+// runProbe runs End Season on the probe with JSB's own draws. It returns the save
+// the port wrote, the save JSB wrote, and the count of draws left over.
+func runProbe(t *testing.T, in Files, post []byte) (got, want *roster, left int) {
+	t.Helper()
+	draws := probeDraws(t)
+	r := replayOf(t, draws...)
+	out, err := EndSeason(in, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mustParse(t, out.PLR), mustParse(t, post), len(draws) - len(r.Draws())
+}
+
+// teamPassDraws is how many draws the team pass makes on the probe.
+func teamPassDraws(t *testing.T, in Files, bud []byte) int {
+	t.Helper()
+	r := replayOf(t, make([]int, 2*teamPassRolls*teamBlocks)...)
+	if err := teamPass(mustParse(t, in.PLR), in.LGE, bud, r); err != nil {
+		t.Fatal(err)
+	}
+	return len(r.Draws())
+}
+
+// TestTeamPassGatesOnFrnMoney empties one team's money in the probe's save. Backlog
+// issue 2497 calls it a .frn field, and JSB keeps it in the .bud file.
+func TestTeamPassGatesOnFrnMoney(t *testing.T) {
+	in, _ := loadProbe(t)
+	const teams = 28
+	if got := teamPassDraws(t, in, in.BUD); got != teams*teamPassRolls {
+		t.Errorf("the real save makes %d rolls, want %d for each of %d teams", got, teamPassRolls, teams)
+	}
+	for _, team := range []int{1, 14, teams} {
+		bud := bytes.Clone(in.BUD)
+		at := (team-1)*frnRecordLen + offBudMoney
+		copy(bud[at:at+widthMoney], "0         ")
+		if got := teamPassDraws(t, in, bud); got != (teams-1)*teamPassRolls {
+			t.Errorf("with team %d out of money: %d rolls, want %d", team, got, (teams-1)*teamPassRolls)
+		}
+	}
+	if err := teamPass(mustParse(t, in.PLR), in.LGE, in.BUD[:500], replayOf(t)); err == nil {
+		t.Error("a cut-off .bud gave no error")
+	}
+}
+
+// TestTeamPassWithoutFrnUsesStandIns gives no .bud. A team then rolls when it has
+// pay and games.
+func TestTeamPassWithoutFrnUsesStandIns(t *testing.T) {
+	in, _ := loadProbe(t)
+	if got, want := teamPassDraws(t, in, nil), 28*teamPassRolls; got != want {
+		t.Errorf("%d rolls, want %d", got, want)
+	}
+}
+
+// TestSeasonGamesProbe checks the season length, then every new stat line that comes
+// from it. The probe's most real-life games is 82, so the 00-01 save, where it is 79
+// and one player has played more this season, tells the rule from a count of season
+// games.
+func TestSeasonGamesProbe(t *testing.T) {
+	in, post := loadProbe(t)
+	if got := seasonGames(mustParse(t, in.PLR)); got != 82 {
+		t.Errorf("the probe's season length is %d, want 82", got)
+	}
+	if got := seasonGames(mustParse(t, readSaveFixture(t, "00-01_28_reg-sim23.plr"))); got != 79 {
+		t.Errorf("the 00-01 season length is %d, want 79", got)
+	}
+
+	got, want, left := runProbe(t, in, post)
+	if left != 0 {
+		t.Errorf("%d of JSB's draws were left over", left)
+	}
+	checked := 0
+	for slot := 0; slot <= lastPlayerSlot; slot++ {
+		g, w := got.at(slot), want.at(slot)
+		if !w.named() {
+			continue
+		}
+		checked++
+		gs, ws := g.stats(), w.stats()
+		if w.num(offPid, widthPid) == 5281 {
+			gs[colMIN], ws[colMIN] = 0, 0 // TestRealLifeMINPid5281 covers this one
+		}
+		if gs != ws {
+			t.Errorf("slot %d: new stat line %v, want %v", slot, gs, ws)
+		}
+	}
+	if checked < 600 {
+		t.Errorf("only %d named players were compared", checked)
+	}
+}
+
+// TestSeasonGamesFilter covers the players JSB leaves out of the season length.
+func TestSeasonGamesFilter(t *testing.T) {
+	with := func(slot, gp, minutes int) *roster {
+		ro := buildRoster(t, starter(1, 10, 25, 28), starter(slot, 11, 25, 28))
+		for s, v := range map[int][2]int{1: {60, 2000}, slot: {gp, minutes}} {
+			put(t, ro.at(s), offStatLine+colGP*widthStat, widthStat, v[0])
+			put(t, ro.at(s), offStatLine+colMIN*widthStat, widthStat, v[1])
+		}
+		return ro
+	}
+	for _, c := range []struct {
+		name              string
+		slot, gp, minutes int
+		want              int
+	}{
+		{"last slot that counts", 960, 70, 2000, 70},
+		{"first slot that does not", 961, 70, 2000, 60},
+		{"two minutes a game", 2, 70, 140, 60},
+		{"just over two minutes a game", 2, 70, 141, 70},
+	} {
+		if got := seasonGames(with(c.slot, c.gp, c.minutes)); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+	if got := seasonGames(buildRoster(t)); got != 1 {
+		t.Errorf("an empty league gives %d, want 1", got)
 	}
 }

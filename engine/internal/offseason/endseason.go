@@ -49,7 +49,7 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 		return Files{}, err
 	}
 	retirePass(r)
-	if err := teamPass(ro, lge, r); err != nil {
+	if err := teamPass(ro, lge, in.BUD, r); err != nil {
 		return Files{}, fmt.Errorf("offseason: team pass: %w", err)
 	}
 	if err := errors.Join(addCareerStats(ro), ageUp(ro), rateOldLines(ro), copyGroupRatings(ro)); err != nil {
@@ -71,23 +71,29 @@ func EndSeason(in Files, r *rng.RNG) (Files, error) {
 	return Files{PLR: ro.bytes(), LGE: lge}, nil
 }
 
-// seasonGames is the most season games any player has, up to 82.
+// seasonGames is JSB's season length at +0xc9120: the most real-life games any
+// player in slots 1 to 960 has, counting only a player with more than two
+// real-life minutes a game. FUN_0043c680 works it out at decompile lines
+// 29374-29475 when the league loads, so it comes from the .plr. The floor of 1
+// keeps a roster with no real-life games from dividing by zero.
 //
-// TODO(gap season-games): JSB reads the season length from memory at +0xc9120,
-// and no byte of the .plr or .lge is known to hold it. The real 06-07_36 save
-// moves games played as if the value were about 80, where this gives 82.
+// backup.LeagueSeasonGames holds the same rule for the game sim's player type.
 //
 // A wrong value can change the draw count. playingTime sets the new games,
 // minutes and turnovers from it, and turnoverFloor draws only for a line short
 // of turnovers. One draw more or less there shifts every later draw.
 func seasonGames(ro *roster) int {
-	most := 0
-	for slot := 1; slot <= lastPlayerSlot; slot++ {
-		if rec := ro.at(slot); rec.named() {
-			most = max(most, rec.num(seasonGPOff, widthStat))
+	most := 1
+	for slot := 1; slot <= lastAverageSlot; slot++ {
+		rec := ro.at(slot)
+		if !rec.named() {
+			continue
+		}
+		if s := rec.stats(); s[colMIN] > 2*s[colGP] {
+			most = max(most, s[colGP])
 		}
 	}
-	return min(most, maxSeasonGames)
+	return most
 }
 
 // offseasonDays gives the day count to take off each injury counter. JSB counts it

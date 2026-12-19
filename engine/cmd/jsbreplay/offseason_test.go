@@ -557,3 +557,17 @@ func TestLoadPhaseFilesScheduleAbsentIsNil(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadPhaseFilesReadsBudOnlyFromPre keeps the after-phase .bud out. End Season
+// empties the money in it, so that copy would close the team pass.
+func TestLoadPhaseFilesReadsBudOnlyFromPre(t *testing.T) {
+	dir := saveFilesDir(t)
+	writeFile(t, filepath.Join(dir, "save", "IBL5.bud"), []byte("after"))
+	if got, err := loadPhaseFiles(dir); err != nil || got.BUD != nil {
+		t.Errorf("BUD = %q, err %v, want nil and no error", got.BUD, err)
+	}
+	writeFile(t, filepath.Join(dir, "pre", "IBL5.bud"), []byte("before"))
+	if got, err := loadPhaseFiles(dir); err != nil || string(got.BUD) != "before" {
+		t.Errorf("BUD = %q, err %v, want the bytes of pre/IBL5.bud", got.BUD, err)
+	}
+}

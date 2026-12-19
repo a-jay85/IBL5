@@ -133,7 +133,7 @@ func TestTeamPassDrawCountFollowsGates(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r := rng.New(1)
 			r = replay(t, teamPassRolls*testTeams, r.Raw())
-			if err := teamPass(buildRoster(t, c.p), buildLGE(), r); err != nil {
+			if err := teamPass(buildRoster(t, c.p), buildLGE(), nil, r); err != nil {
 				t.Fatal(err)
 			}
 			if got := len(r.Draws()); got != c.want {
@@ -141,7 +141,7 @@ func TestTeamPassDrawCountFollowsGates(t *testing.T) {
 			}
 		})
 	}
-	if err := teamPass(buildRoster(t), nil, rng.New(1)); err == nil {
+	if err := teamPass(buildRoster(t), nil, nil, rng.New(1)); err == nil {
 		t.Error("an empty .lge gave no error")
 	}
 }

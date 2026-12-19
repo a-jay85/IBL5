@@ -124,6 +124,50 @@ class PreseasonContinuityPipelineTest extends PipelineIntegrationTestCase
         }
     }
 
+    public function testPreseasonRunWritesNoMidSeasonSnapshot(): void
+    {
+        $plrPath = $this->buildDistinctFieldPlrFile([
+            ['pid' => 900101, 'name' => 'Pipeline Player A', 'teamid' => 1, 'ordinal' => 1],
+        ]);
+        $plrData = file_get_contents($plrPath);
+        self::assertIsString($plrData);
+
+        /** @var JsbSourceResolverInterface&\PHPUnit\Framework\MockObject\Stub */
+        $resolver = self::createStub(JsbSourceResolverInterface::class);
+        $resolver->method('getContents')->willReturn($plrData);
+
+        $plrRepo = new PlrParserRepository($this->db);
+        $plrService = new PlrParserService($plrRepo, $this->buildSeason('Preseason', 2099));
+        $jsbRepo = new JsbImportRepository($this->db);
+
+        (new SnapshotPlrStep($plrService, $jsbRepo, 2099, $resolver, 'Preseason'))->execute();
+
+        self::assertArrayHasKey(900101, $plrRepo->getSnapshotsByPhase(2099, 'preseason'));
+        self::assertSame([], $plrRepo->getSnapshotsByPhase(2099, 'mid-season'));
+    }
+
+    public function testHeatRunWritesNoSnapshot(): void
+    {
+        $plrPath = $this->buildDistinctFieldPlrFile([
+            ['pid' => 900101, 'name' => 'Pipeline Player A', 'teamid' => 1, 'ordinal' => 1],
+        ]);
+        $plrData = file_get_contents($plrPath);
+        self::assertIsString($plrData);
+
+        /** @var JsbSourceResolverInterface&\PHPUnit\Framework\MockObject\Stub */
+        $resolver = self::createStub(JsbSourceResolverInterface::class);
+        $resolver->method('getContents')->willReturn($plrData);
+
+        $plrRepo = new PlrParserRepository($this->db);
+        $plrService = new PlrParserService($plrRepo, $this->buildSeason('HEAT', 2099));
+        $jsbRepo = new JsbImportRepository($this->db);
+
+        (new SnapshotPlrStep($plrService, $jsbRepo, 2099, $resolver, 'HEAT'))->execute();
+
+        self::assertSame([], $plrRepo->getSnapshotsByPhase(2099, 'mid-season'));
+        self::assertSame([], $plrRepo->getSnapshotsByPhase(2099, 'preseason'));
+    }
+
     /**
      * Snapshot column => [.plr byte offset, field width, distinct value].
      *

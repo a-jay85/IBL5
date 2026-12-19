@@ -11,6 +11,7 @@ use Trading\BuyoutLedgerRepository;
 use Updater\SeasonRollover\CashConsiderationsYearAdvancer;
 use Updater\SeasonRollover\RolloverOutcome;
 use Updater\SeasonRollover\SeasonRolloverApplier;
+use Updater\SeasonRollover\SeasonRolloverArchiveRelocator;
 use Updater\SeasonRollover\SeasonRolloverRunner;
 use Updater\SeasonRollover\SeasonRolloverRunResult;
 
@@ -267,6 +268,7 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
                 new BuyoutLedgerRepository($this->db),
                 new LeagueControlPanelRepository($this->db, null),
             ),
+            new SeasonRolloverArchiveRelocator($this->tmpDir),
         );
     }
 

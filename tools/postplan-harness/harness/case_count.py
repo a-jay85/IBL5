@@ -192,6 +192,32 @@ def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound:
     return True
 
 
+def _safe_statement(stmt: ast.stmt, base: list[ast.stmt], bound: set[str]) -> bool:
+    """A docstring, or a literal bound to a name the existing code never binds or reads."""
+    if isinstance(stmt, ast.Expr):
+        return isinstance(stmt.value, ast.Constant)
+    if not isinstance(stmt, ast.Assign):
+        return False
+    try:
+        ast.literal_eval(stmt.value)
+    except (ValueError, TypeError):
+        return False
+    read = {
+        node.id if isinstance(node, ast.Name) else node.attr
+        for old in base
+        for node in ast.walk(old)
+        if isinstance(node, (ast.Name, ast.Attribute))
+    }
+    taken = bound | read | set(dir(builtins))
+    # A star import can bind any name, so nothing is provably new beside one.
+    return "*" not in bound and all(
+        isinstance(target, ast.Name)
+        and target.id not in taken
+        and not target.id.startswith((*_MAGIC_PREFIXES, "test", "Test"))
+        for target in stmt.targets
+    )
+
+
 def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
     if isinstance(node, ast.ClassDef):
         return (
@@ -225,13 +251,16 @@ def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.st
                 unsafe.append(stmt)
         elif unchanged[ast.dump(stmt)]:
             unchanged[ast.dump(stmt)] -= 1
-        elif not (isinstance(stmt, (ast.Import, ast.ImportFrom)) and _safe_import(stmt, base, bound)):
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            if not _safe_import(stmt, base, bound):
+                unsafe.append(stmt)
+        elif not _safe_statement(stmt, base, bound):
             unsafe.append(stmt)
     return unsafe
 
 
 def unsafe_additions(label: str, base_source: bytes, fix_source: bytes) -> list[str]:
-    """An existing file may only gain new tests, longer test bodies and harmless imports."""
+    """An existing file may only gain new tests, longer test bodies, and harmless imports and constants."""
     return [
         f"{label}: line {stmt.lineno} adds code that can change an existing test"
         for stmt in _unsafe_statements(ast.parse(base_source).body, ast.parse(fix_source).body)

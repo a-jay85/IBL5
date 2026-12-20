@@ -410,10 +410,25 @@ def test_real_pytest_neutering_append_refused(
         HELPER_BODY.replace("def test_one", "@lambda f: (lambda: None)\ndef test_one"),
         HELPER_BODY + "\nfrom os import getcwd as _check\n",
         HELPER_BODY + "\nclass TestNew:\n    globals().clear()\n",
+        HELPER_BODY + "\nX = globals().clear()\n",
+        HELPER_BODY + "\nf'{globals().clear()}'\n",
+        HELPER_BODY + "\nlen = 3\n",
+        HELPER_BODY + "\npytestmark = []\n",
+        HELPER_BODY + "\n_check = 1\n",
+        HELPER_BODY + "\nx = 3\n",
     ],
 )
 def test_unsafe_addition_refused(fix: str) -> None:
     assert len(case_count.unsafe_additions("t.py", HELPER_BODY.encode(), fix.encode())) == 1
+
+
+def test_docstrings_and_new_constants_accepted() -> None:
+    added = (
+        "\nEXPECTED = 2\n\n\nclass TestNew:\n    \"\"\"Doc.\"\"\"\n\n    CASES = [(1, -1)]\n\n"
+        "    def test_new(self):\n        assert EXPECTED\n"
+    )
+
+    assert case_count.unsafe_additions("t.py", HELPER_BODY.encode(), (HELPER_BODY + added).encode()) == []
 
 
 def test_safe_additions_accepted() -> None:

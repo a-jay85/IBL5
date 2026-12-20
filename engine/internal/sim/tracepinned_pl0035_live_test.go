@@ -32,8 +32,12 @@ func pl0035LiveSweep(t *testing.T, c jsbtrace.Capture) {
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
+	tailList, tailErr := pl0035TailRecords(c)
+	if tailErr != nil {
+		t.Fatal(tailErr)
+	}
 	tails := map[int]bool{}
-	for _, r := range append(append([]int{}, pl0035SwapRecords...), pl0035BenchRecords...) {
+	for _, r := range tailList {
 		tails[r] = true
 	}
 	checked := 0

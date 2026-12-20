@@ -622,6 +622,22 @@ held_gh_fails_starts() {
     bg_kill
 }
 
+# The held post leaves through the daily cap. A later post was never held.
+stale_marker_starts_new_post() {
+    held_pr
+    mkdir -p "$STATE/daily"
+    printf 'k%s\n' 1 2 3 4 5 6 7 8 > "$STATE/daily/$(today).counted"
+    tick
+    h_eq "stale_marker_starts_new_post: the cap takes the held post" "0 0" "$(handles) $(spooled)"
+    : > "$STATE/daily/$(today).counted"
+    export FAKE_GH_STATE=MERGED
+    more "$(plain "$((T0 + 100))" "PR #4803 broke after the merge")"
+    tick
+    h_eq "stale_marker_starts_new_post: a session starts" 1 "$(handles)"
+    h_absent "stale_marker_starts_new_post: no gh call" "$ROOT/calls.gh"
+    bg_kill
+}
+
 # held_row <try>: a pl-0016 post of that try, held on the first tick, then freed. Leaves the
 # sandbox run dir ready for later tries.
 held_row() {
@@ -1386,7 +1402,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers stand_down_worktree_lock daily_cap
     pr_cycle_holds_its_pr pr_cycle_fleet_wide_starts pr_cycle_near_miss_starts prburndown_holds_its_pr prburndown_near_miss_starts
     jsb_port_job_holds_row port_lock_holds_row loop_lock_holds_pl loop_lock_hold_expires loop_lock_stale_starts loop_lock_dead_pid_starts
-    held_merged_pr_closed held_open_pr_starts held_gh_fails_starts held_newer_try_closed newer_try_compares_numbers unheld_post_skips_recheck
+    held_merged_pr_closed held_open_pr_starts held_gh_fails_starts held_newer_try_closed newer_try_compares_numbers unheld_post_skips_recheck stale_marker_starts_new_post
     daily_cap_skips_real_fixes daily_cap_counts_false daily_cap_counts_repeat daily_cap_counts_no_verdict
     new_post_one_session stray_part_to_owner hung_claude_killed prompt_fence cooldown_from_finish fixed_notice_only verdict_routing crash_reaches_owner crash_reports_caused_posts
     late_start_not_reaped lock_wait_moves_deadline live_handler_not_reaped dead_handler_reaped

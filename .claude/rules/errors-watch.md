@@ -31,7 +31,7 @@ State lives in `~/.claude/errors-watch` (`EW_STATE_DIR` overrides it).
 | `marks/<id>` | the status emoji a post should carry, whether Discord has it, and which ones it may still carry. Kept 7 days |
 | `react.last` | when the owner last heard that Discord refused an emoji |
 | `handler-sends.tsv` | messages a handler run sent through `bin/discord-dm` |
-| `held/<key>` | another job held the key, so its start checks the problem again |
+| `held/<key>` | ids of the posts another job held, so their start checks the problem again. Dropped when all of them leave the spool |
 | `gone.log` | one line per close of posts whose problem ended while they waited |
 | `jobs/`, `logs/`, `tick.lock` | submitted job scripts, their logs, the tick lock |
 

@@ -710,8 +710,22 @@ ew_owner_posts() {
     return 0
 }
 
-# ew_note_held <key>: remember that another job held this key, so the start re-checks it.
-ew_note_held() { mkdir -p "$EW_STATE/held" && : > "$EW_STATE/held/$1"; return 0; }
+# ew_note_held <key>: list the posts another job held, so their start re-checks the problem.
+ew_note_held() { mkdir -p "$EW_STATE/held" && ew_key_ids "$1" > "$EW_STATE/held/$1"; return 0; }
+
+# ew_prune_held: drop markers whose posts all left the spool by another path (daily cap,
+# 24 h fallback). A leftover marker could close a later post that no job ever held.
+ew_prune_held() {
+    local f id
+    for f in "$EW_STATE"/held/*; do
+        [[ -e "$f" ]] || continue
+        while read -r id; do
+            [[ -e "$EW_STATE/spool/$id.json" ]] && continue 2
+        done < "$f"
+        rm -f "$f"
+    done
+    return 0
+}
 
 # ew_newer_try <key>: 0 when the parity run dir holds a later try of the row than every
 # spooled post of the key names. A post with no -rN suffix is try 0. Unknown means 1.
@@ -853,6 +867,7 @@ ew_dispatch() {
         fi
         # At the cap the post stays spooled; later posts of the running key still fold.
         if (( $(ew_live_sessions) >= EW_MAX_SESSIONS )); then continue; fi
+        ew_prune_held
         if [[ -e "$EW_STATE/held/$key" ]]; then
             rm -f "$EW_STATE/held/$key"
             if reason=$(ew_problem_gone "$key"); then

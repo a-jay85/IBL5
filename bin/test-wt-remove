@@ -388,12 +388,13 @@ else
     h_eq "case 14: three kept lines in the log" 3 "$(grep -c 'kept' "$LOG")"
     # reap-bystander-kept: the bystander holds the branch named after the slug.
     # A bare-name lookup would remove the bystander (backlog#2531).
-    mkwt reap-slug reap-other
-    mkwt reap-bystander reap-slug
-    reap_empty_worktree reap-slug
-    h_absent "reap-bystander-kept: named directory removed" "$WTS/reap-slug"
-    h_exists "reap-bystander-kept: bystander kept" "$WTS/reap-bystander"
-    if ref_exists reap-slug; then h_pass "reap-bystander-kept: bystander branch kept"; else h_fail "reap-bystander-kept: bystander branch kept"; fi
+    P="$WTS"
+    mkwt myslug other
+    mkwt bystander myslug
+    reap_empty_worktree myslug
+    h_absent "reap-bystander-kept: named directory removed" "$P/myslug"
+    h_exists "reap-bystander-kept: bystander kept" "$P/bystander"
+    if ref_exists myslug; then h_pass "reap-bystander-kept: bystander branch kept"; else h_fail "reap-bystander-kept: bystander branch kept"; fi
 fi
 
 echo "== case 15: every skipped/ disposal in bin/automouse/run reaps"

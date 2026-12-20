@@ -66,7 +66,8 @@ type CaptureOpts = { animations: 'disabled'; mask: Locator[]; fullPage?: boolean
 
 // Capture the target repeatedly until two consecutive shots agree (the render
 // has settled), then write the settled buffer. If every attempt throws we write
-// nothing — the gallery triages the missing file as infra. If it renders but
+// nothing, and bin/vr-build-gallery lists the view as infra because the
+// vr-expected-views.ts reporter named it in vr-actuals/expected-views.json. If it renders but
 // never converges we write the last shot, so a genuine cross-render instability
 // still surfaces as an A≠B flake rather than being papered over.
 async function captureStable(
@@ -165,7 +166,9 @@ async function captureSnapshot(
 
   // Render A — the PR's actual render of this cell. captureStable retries a
   // thrown capture and re-samples until settled; if every attempt throws it
-  // writes no .a.png and the gallery builder triages the cell as infra.
+  // writes no .a.png. bin/vr-build-gallery still lists the cell as infra,
+  // because the vr-expected-views.ts reporter named it in
+  // vr-actuals/expected-views.json at run start (backlog#2364).
   await captureStable(page, captureTarget, `${ACTUALS_DIR}/${title}.a.png`, captureOpts);
 
   // Render B — an independent second render after a full reload, used to demote

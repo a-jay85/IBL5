@@ -1,6 +1,6 @@
 ---
 description: Lazy detail companion to visual-review-prs.md. Covers reading the VR comment, manual-row screenshots, self-stability (flake) triage and the strict review-only pass, cropped before/after changed-screen pairs in the PR body, publishing agent shots, how an `update-baselines` label run treats an in-flight E2E run, and the one-time Pages source setting.
-last_verified: 2026-12-12
+last_verified: 2026-12-20
 paths:
   - ".github/workflows/e2e-tests.yml"
   - ".github/workflows/update-baselines.yml"
@@ -49,8 +49,9 @@ Companion to `.claude/rules/visual-review-prs.md`, which points here.
   `N views compared: X changed, Y new, Z failed or unstable`, counted from the gallery JSON
   (`renderedCells`, `changedCells`, `newCells`, `flakeCells`). A banner over `0 changed`, `0 new`
   and `0 failed or unstable` means no screenshot moved. When the gallery recorded no rendered views, the line says the result is unknown.
-  A view that failed before writing any screenshot is in none of these counts, so also read the
-  visual-regression check result.
+  A view that failed before writing any screenshot is counted under `failed or unstable` when the
+  run's `expected-views.json` names it (see Self-stability below). Without that file it is in none
+  of these counts, so also read the visual-regression check result.
 
 ## Self-stability (flake) vs real change
 
@@ -61,6 +62,16 @@ Each cell is captured twice: render A (`.a.png`) and a reload render B (`.b.png`
 **re-run the VR job**, NOT `update-baselines` (which cannot fix a flaky render). A `changed` cell
 whose reload `.b.png` is missing is likewise demoted to infra. See ADR-0073 for the
 infra-vs-pixel-diff labeling this reuses.
+
+A view the run expected but that wrote no render A is listed as infra too. That happens when
+the view fails before its first screenshot: a navigation timeout, a missing anchor, or a failed
+`beforeEach` or auth setup. At run start the reporter in `ibl5/tests/e2e/vr-expected-views.ts`
+writes the selected view titles to `vr-actuals/expected-views.json`. It leaves out tests marked
+skipped. `bin/vr-build-gallery` lists each title with no `.a.png` under `flakeCells` with the
+error `no render captured: the view failed before its first screenshot`. `renderedCells` still
+counts only real renders, so a run where every view failed keeps it at 0 and the human-signoff
+hold stays on. Without the file (hand-built actuals) the builder lists only what it finds on
+disk. A malformed file exits 4 and fails the `Build VR gallery` step.
 
 A second, review-only strict pass (ADR-0180) runs after this triage. It uses per-pixel threshold `STRICT_PIXEL_THRESHOLD` (0.065) and an absolute floor `STRICT_MIN_CHANGED_PIXELS` (25), both in `ibl5/tests/e2e/vr-gallery.ts`. It can only upgrade an `unchanged` cell to `changed`, and only when the reload render exists and A and B agree under the strict threshold. It never creates a flake cell and never touches the VR check, whose 0.2 threshold and 0.005 ratio are unchanged. Rows that set `extraMaxDiffPixelRatio` skip it.
 

@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-16
+last_verified: 2026-12-20
 ---
 
 # /pr-burndown
@@ -71,6 +71,9 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
 - You tick a manual-test box only after the owner confirms it for that specific PR in chat.
 - When the owner says "merge it" on a non-UI PR, run `gh pr merge <N> --squash --auto`. On a
   UI PR, run that command and also `gh pr edit <N> --add-label human-approved`.
+- Skip draft PRs. The Step 1 gather leaves them out. Don't read a draft's text, launch a job
+  on it, make a card for it or list it in the reply. The one exception is a draft the request
+  names by number: save it to `$D/pr/N.json` with the Step 1 `gh pr view` line.
 - Do not arm a PR this run did not fix.
 - The fix job never fires post-plan, never waits on a post-plan verdict and never opens an
   interactive repair run.
@@ -90,7 +93,7 @@ shared folder breaks running jobs.
 
 ```bash
 D=/tmp/pr-burndown/$(date +%Y%m%d-%H%M%S); mkdir -p "$D/pr" "$D/jobs"
-for n in $(gh pr list --state open --limit 100 --json number --jq '.[].number'); do
+for n in $(gh pr list --state open --draft=false --limit 100 --json number --jq '.[].number'); do
   gh pr view "$n" --json number,title,createdAt,additions,deletions,changedFiles,mergeable,mergeStateStatus,isDraft,autoMergeRequest,labels,body,comments,statusCheckRollup,headRefName,headRefOid,baseRefName > "$D/pr/$n.json" &
 done; wait
 # gather:begin

@@ -167,4 +167,12 @@ class JsbImportRepository extends \Database\BaseMysqliRepository implements JsbI
     {
         return $this->awa->hasStatLeaderAwardsForYear($year);
     }
+
+    /**
+     * @see JsbImportRepositoryInterface::leaderSpotHasPlayer()
+     */
+    public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName): bool
+    {
+        return $this->awa->leaderSpotHasPlayer($year, $award, $fullName, $carName);
+    }
 }

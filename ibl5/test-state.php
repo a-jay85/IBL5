@@ -168,6 +168,7 @@ $knownActions = [
     'set-leaders-htm',
     'set-offseason-step-log',
     'set-player-name',
+    'set-stat-leader-files',
     'shadow-log',
 ];
 
@@ -909,6 +910,100 @@ if (($method === 'DELETE' && $action === 'plant-retiree-save') || ($method === '
                 $response = ['removed' => true];
             }
         }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=set-stat-leader-files&year=N&present=1|0 — plant or remove what the
+// stat leader import reads at season end. present=1 adds one made-up player, IBL5.awa
+// with that player 1st in scoring and in rebounding for the year, and IBL5.car with the
+// player's name cut to 16 characters. It also saves the rebounding spot under the cut
+// name, as imports did before backlog#2484. present=0 removes the files, the player and
+// the player's awards. Both files must be absent or planted: a local checkout can hold
+// real synced ones, and this action never overwrites or deletes those.
+if ($method === 'DELETE' && $action === 'set-stat-leader-files') {
+    $year = (int)($_GET['year'] ?? 0);
+    $present = (int)($_GET['present'] ?? -1);
+    if ($year < 1900 || $year > 2200 || ($present !== 0 && $present !== 1)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-stat-leader-files requires valid year and present=0|1']);
+        $db->close();
+        exit;
+    }
+    // The .awa format holds a pid in 4 characters, so this stays under 10000.
+    $pid = 9001;
+    $fullName = 'E2E Statleader Longname';
+    $carName = substr($fullName, 0, 16);
+    $marker = 'ibl5-e2e-stat-leaders';
+    $markerOffset = 100;
+    $awaPath = __DIR__ . '/IBL5.awa';
+    $carPath = __DIR__ . '/IBL5.car';
+
+    try {
+        foreach ([$awaPath, $carPath] as $path) {
+            if (!file_exists($path)) {
+                continue;
+            }
+            if (file_get_contents($path, false, null, $markerOffset, strlen($marker)) !== $marker) {
+                throw new RuntimeException(basename($path) . ' is a real save file; move it away first');
+            }
+            if (!unlink($path)) {
+                throw new RuntimeException('could not delete ' . basename($path));
+            }
+        }
+        $stmt = $db->prepare('DELETE FROM ibl_awards WHERE name IN (?, ?)');
+        $stmt->bind_param('ss', $fullName, $carName);
+        $stmt->execute();
+        $stmt->close();
+        $stmt = $db->prepare('DELETE FROM ibl_plr WHERE pid = ? AND name = ?');
+        $stmt->bind_param('is', $pid, $fullName);
+        $stmt->execute();
+        $stmt->close();
+
+        if ($present === 1) {
+            // A pid that is already taken fails here on the primary key.
+            $stmt = $db->prepare('INSERT INTO ibl_plr (pid, name, uuid) VALUES (?, ?, UUID())');
+            $stmt->bind_param('is', $pid, $fullName);
+            $stmt->execute();
+            $stmt->close();
+            $stmt = $db->prepare("INSERT INTO ibl_awards (year, award, name) VALUES (?, 'Rebounding Leader (1st)', ?)");
+            $stmt->bind_param('is', $year, $carName);
+            $stmt->execute();
+            $stmt->close();
+
+            // Block 0 is the header. Block 1 is the season after the header's year.
+            $blockSize = \JsbParser\AwaFileParser::BLOCK_SIZE;
+            $awa = str_repeat(' ', $blockSize * 2);
+            foreach ([
+                0 => (string) ($year - 1),
+                $markerOffset => $marker,
+                $blockSize + 32 => (string) $pid, // 1st in scoring
+                $blockSize + 44 => (string) $pid, // 1st in rebounding
+            ] as $offset => $value) {
+                $awa = substr_replace($awa, $value, $offset, strlen($value));
+            }
+
+            // A player's block number is their pid. The player has one season, the year
+            // before, so the step that reads this season's career lines skips them.
+            $header = substr_replace(str_repeat(' ', \JsbParser\CarFileParser::BLOCK_SIZE), '   1', 0, 4);
+            $header = substr_replace($header, $marker, $markerOffset, strlen($marker));
+            $player = '  1' . sprintf('%5d', $pid) . $carName . ($year - 1);
+            $car = $header
+                . str_repeat(' ', \JsbParser\CarFileParser::BLOCK_SIZE * ($pid - 1))
+                . str_pad($player, \JsbParser\CarFileParser::BLOCK_SIZE);
+
+            foreach ([$awaPath => $awa, $carPath => $car] as $path => $data) {
+                if (file_put_contents($path, $data) !== strlen($data)) {
+                    throw new RuntimeException('could not write ' . basename($path));
+                }
+            }
+        }
+        $response = ['full_name' => $fullName, 'car_name' => $carName];
     } catch (Throwable $e) {
         http_response_code(500);
         $response = ['error' => $action . ': ' . $e->getMessage()];

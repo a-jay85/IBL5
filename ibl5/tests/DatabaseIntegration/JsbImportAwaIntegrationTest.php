@@ -65,7 +65,8 @@ class JsbImportAwaIntegrationTest extends DatabaseTestCase
 
         $rows = $this->queryAwards(8888, "Scoring Leader (1st)");
         $this->assertCount(1, $rows);
-        $this->assertSame('Awa Scorer', $rows[0]['name']);
+        // pid 1 has an ibl_plr row in the seed, so its name wins over the .car name.
+        $this->assertSame('Test Player One', $rows[0]['name']);
     }
 
     public function testProcessAwaFileInsertsAllFiveCategories(): void
@@ -113,7 +114,8 @@ class JsbImportAwaIntegrationTest extends DatabaseTestCase
 
         $second = $this->service->processAwaFile($awaPath, $carPath, 8888);
         $this->assertSame(0, $second->inserted);
-        $this->assertGreaterThanOrEqual(1, $second->updated);
+        $this->assertSame(0, $second->updated);
+        $this->assertGreaterThanOrEqual(1, $second->skipped);
 
         $rows = $this->queryAwards(8888, "Scoring Leader (1st)");
         $this->assertCount(1, $rows, 'Should have exactly 1 row, not duplicates');

@@ -18,6 +18,9 @@ final class AwaImporterTest extends TestCase
     /** @var list<array{int, string, string}> */
     private array $upserts = [];
 
+    /** @var list<array{int, string, string, string}> */
+    private array $spotChecks = [];
+
     /** @var list<string> */
     private array $tempFiles = [];
 
@@ -116,9 +119,22 @@ final class AwaImporterTest extends TestCase
         return $this->buildCarFile(['Player One', 'Player Two']);
     }
 
-    private function repository(?int $throwOnYear = null): JsbImportRepositoryInterface
-    {
+    /** @param array<int, string> $plrNames pid to ibl_plr name */
+    private function repository(
+        ?int $throwOnYear = null,
+        array $plrNames = [],
+        bool $spotHasPlayer = false,
+    ): JsbImportRepositoryInterface {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
+        $repo->method('getPlayerName')->willReturnCallback(
+            static fn (int $pid): ?string => $plrNames[$pid] ?? null
+        );
+        $repo->method('leaderSpotHasPlayer')->willReturnCallback(
+            function (int $year, string $awardName, string $fullName, string $carName) use ($spotHasPlayer): bool {
+                $this->spotChecks[] = [$year, $awardName, $fullName, $carName];
+                return $spotHasPlayer;
+            }
+        );
         $repo->method('upsertAward')->willReturnCallback(
             function (int $year, string $awardName, string $playerName) use ($throwOnYear): int {
                 $this->upserts[] = [$year, $awardName, $playerName];
@@ -279,5 +295,94 @@ final class AwaImporterTest extends TestCase
 
         $this->assertSame([[2001, 'Scoring Leader (1st)', 'Player One']], $this->upserts);
         $this->assertSame(0, $result->errors);
+    }
+
+    /**
+     * @param array<int, string> $plrNames
+     */
+    private function importSakura(array $plrNames = [], bool $spotHasPlayer = false): \JsbParser\JsbImportResult
+    {
+        $awa = $this->buildAwaFile(2000, [$this->buildAwaBlock(1)]);
+        $car = $this->buildCarFile(['Hanamichi Sakura']);
+
+        return (new AwaImporter($this->repository(plrNames: $plrNames, spotHasPlayer: $spotHasPlayer)))
+            ->import($awa, $car);
+    }
+
+    public function testLeaderNameComesFromPlayerTableByPid(): void
+    {
+        $this->importSakura([1 => 'Hanamichi Sakuragi']);
+
+        $this->assertSame([[2001, 'Scoring Leader (1st)', 'Hanamichi Sakuragi']], $this->upserts);
+    }
+
+    public function testMissingPlayerRowFallsBackToCarName(): void
+    {
+        $result = $this->importSakura();
+
+        $this->assertSame([[2001, 'Scoring Leader (1st)', 'Hanamichi Sakura']], $this->upserts);
+        $this->assertSame(0, $result->skipped);
+    }
+
+    public function testSpotAlreadyHoldingPlayerSkipsUpsert(): void
+    {
+        $result = $this->importSakura([1 => 'Hanamichi Sakuragi'], true);
+
+        $this->assertSame([], $this->upserts);
+        $this->assertSame(1, $result->skipped);
+    }
+
+    public function testHeldSpotDoesNotStopLaterSpotsInSameCategory(): void
+    {
+        $repo = self::createStub(JsbImportRepositoryInterface::class);
+        $repo->method('leaderSpotHasPlayer')->willReturnCallback(
+            static fn (int $year, string $awardName): bool => $awardName === 'Scoring Leader (1st)'
+        );
+        $repo->method('upsertAward')->willReturnCallback(
+            function (int $year, string $awardName, string $playerName): int {
+                $this->upserts[] = [$year, $awardName, $playerName];
+                return 1;
+            }
+        );
+        $awa = $this->buildAwaFile(2000, [$this->buildAwaBlock(1, 5)]);
+
+        $result = (new AwaImporter($repo))->import($awa, $this->buildCarFile(['Player One']));
+
+        $this->assertSame([[2001, 'Scoring Leader (5th)', 'Player One']], $this->upserts);
+        $this->assertSame(1, $result->skipped);
+    }
+
+    public function testSpotCheckReceivesPlayerTableAndCarNames(): void
+    {
+        $this->importSakura([1 => 'Hanamichi Sakuragi']);
+
+        $this->assertSame(
+            [[2001, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura']],
+            $this->spotChecks
+        );
+    }
+
+    public function testSpotLookupFailureAddsErrorAndContinues(): void
+    {
+        $repo = self::createStub(JsbImportRepositoryInterface::class);
+        $repo->method('getPlayerName')->willReturnCallback(
+            static function (int $pid): ?string {
+                if ($pid === 1) {
+                    throw new \RuntimeException('db down');
+                }
+                return null;
+            }
+        );
+        $repo->method('upsertAward')->willReturnCallback(
+            function (int $year, string $awardName, string $playerName): int {
+                $this->upserts[] = [$year, $awardName, $playerName];
+                return 1;
+            }
+        );
+
+        $result = (new AwaImporter($repo))->import($this->twoSeasonAwa(), $this->twoSeasonCar());
+
+        $this->assertSame(1, $result->errors);
+        $this->assertSame([[2002, 'Scoring Leader (1st)', 'Player Two']], $this->upserts);
     }
 }

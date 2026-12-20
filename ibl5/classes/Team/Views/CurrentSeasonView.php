@@ -55,11 +55,15 @@ class CurrentSeasonView
                 . "<span class=\"team-info-list__value\">$capacity</span>";
         }
 
+        $confText = $confPos === null ? $conference : "$conference ($confPos" . self::ordinalSuffix($confPos) . ')';
+        $divText = $divPos === null ? $division : "$division ($divPos" . self::ordinalSuffix($divPos) . ')';
         $output .= '<span class="team-info-list__label">Conference</span>'
-            . "<span class=\"team-info-list__value\">$conference ($confPos" . self::ordinalSuffix($confPos) . ")</span>"
-            . '<span class="team-info-list__label">Division</span>'
-            . "<span class=\"team-info-list__value\">$division ($divPos" . self::ordinalSuffix($divPos) . ")</span>"
-            . '<span class="team-info-list__label">Games Back</span>'
+            . "<span class=\"team-info-list__value\">$confText</span>";
+        if ($data['division'] !== '') {
+            $output .= '<span class="team-info-list__label">Division</span>'
+                . "<span class=\"team-info-list__value\">$divText</span>";
+        }
+        $output .= '<span class="team-info-list__label">Games Back</span>'
             . "<span class=\"team-info-list__value\">$gbDisplay</span>"
             . '<span class="team-info-list__label">Home</span>'
             . "<span class=\"team-info-list__value\">$homeRecord</span>"

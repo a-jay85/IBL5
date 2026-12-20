@@ -31,7 +31,7 @@ final class CiMemoTestReadsCoverageTest extends TestCase
     public function testDetectorFlagsDirAnchoredLiteral(): void
     {
         $source = <<<'PHP'
-<?php file_get_contents(__DIR__ . '/../../jslib/ui-actions.js');
+<?php file_get_contents(__DIR__ . '/../../jslib/ui-actions.js'); // phpunit-hygiene-allow: sample source fed to the detector, never read
 PHP;
 
         self::assertSame(
@@ -44,7 +44,7 @@ PHP;
     {
         $source = <<<'PHP'
 <?php
-$css = file_get_contents(dirname(__DIR__, 2) . '/design/base.css');
+$css = file_get_contents(dirname(__DIR__, 2) . '/design/base.css'); // phpunit-hygiene-allow: sample source fed to the detector, never read
 PHP;
 
         self::assertSame(
@@ -54,6 +54,7 @@ PHP;
 
         // Only `dirname` itself walks up from the anchor. A lookalike name resolves to nothing.
         foreach (['dirnamex', 'basename'] as $function) {
+            // phpunit-hygiene-allow: sample source fed to the detector, never read
             $lookalike = "<?php file_get_contents({$function}(__DIR__, 2) . '/design/base.css');";
 
             self::assertSame([], self::scanSource($lookalike, self::TEST_FILE), $function);

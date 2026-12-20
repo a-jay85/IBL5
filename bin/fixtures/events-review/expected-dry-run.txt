@@ -15,11 +15,14 @@ Top routes (authenticated):
   75  depth_chart (5 GMs)
   40  trade (1 GM)
   22  free_agency
+  13  no route name
 Top routes (anonymous-human):
   20  team
+  6  standings
   5  player
   3  depth_chart
   43  other
+  4  no route name
 Actions:
   33  depth_chart_saved
   14  trade_offer_submitted
@@ -53,7 +56,7 @@ Daily events (anonymous-human, last 7 days with data):
   2026-09-25  9
   2026-09-26  8
   2026-09-27  9
-dropped malformed rows: 6
+dropped malformed rows: 8
 --- end digest ---
 --- prompt ---
 You review one week of aggregate product analytics for a 17-GM basketball league site. A human reads your output; nothing you write is applied automatically.
@@ -81,11 +84,14 @@ Top routes (authenticated):
   75  depth_chart (5 GMs)
   40  trade (1 GM)
   22  free_agency
+  13  no route name
 Top routes (anonymous-human):
   20  team
+  6  standings
   5  player
   3  depth_chart
   43  other
+  4  no route name
 Actions:
   33  depth_chart_saved
   14  trade_offer_submitted
@@ -119,6 +125,6 @@ Daily events (anonymous-human, last 7 days with data):
   2026-09-25  9
   2026-09-26  8
   2026-09-27  9
-dropped malformed rows: 6
+dropped malformed rows: 8
 </digest>
 --- end prompt ---

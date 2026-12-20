@@ -94,3 +94,9 @@ referer	likely-bot	internal	4
 referer	likely-bot	external	6
 referer	sheets-import	none	12
 referer	likely-bot	zzbogus	1
+route	anonymous-human	standings	6
+knownroute	authenticated	standings	12
+knownroute	authenticated	zz-Bad.Name	2
+knownroute	anonymous-human	foobar	9
+noroute	authenticated	all	13
+noroute	anonymous-human	all	4

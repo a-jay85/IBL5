@@ -1,6 +1,6 @@
 ---
 description: Fire-and-forget product-analytics request logging to the ibl_events table, with traffic classification and domain-event instrumentation.
-last_verified: 2026-12-13
+last_verified: 2026-12-20
 ---
 
 # EventLog
@@ -47,7 +47,7 @@ Call `\EventLog\EventLogger::setAction('your_event')` on the **success path** of
 
 **Privacy contract.** The aggregate never selects `request_uri` or `user_agent`. It reduces `referer` to four literals: `none`, `internal`, `search`, `external`. `username` and `session_id` reach the output only as counts.
 
-**Rendering rule for authors of new events.** An `action` literal must match `^[a-z][a-z0-9_]{0,47}$` or the digest folds it into `other`. A route renders only if a logged-in GM hit it that week. Every other route name folds into `other`, because `route_name` comes from `?name=` and anyone can mint one. The 4xx route list uses the same fold set: the top 25 routes by GM views. A 4xx name outside that set folds, even when a GM drew the 4xx.
+**Rendering rule for authors of new events.** An `action` literal must match `^[a-z][a-z0-9_]{0,47}$` or the digest folds it into `other`. A route renders only if a logged-in user hit it that week or an account with a team hit it in the last 90 days. Every other route name folds into `other`, because `route_name` comes from `?name=` and anyone can mint one. The 4xx route list uses the same fold set: the week's top 25 routes by logged-in views plus the 90-day list. A 4xx name outside that set folds. Events with no `route_name` print as a `no route name` count under each Top routes list.
 
 **Setup, in this order:**
 

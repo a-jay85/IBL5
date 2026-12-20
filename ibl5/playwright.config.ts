@@ -81,6 +81,7 @@ export default defineConfig({
         /trade-idor\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
+        /updater-preseason-heat-snapshot\.spec\.ts$/,
       ],
     },
     {
@@ -149,6 +150,7 @@ export default defineConfig({
       // draft-class-upload presses Import once, which replaces every
       // ibl_draft_class row that draft.spec and draft-history.spec read.
       // updater-season-rollover runs the updater, moves the season to the next year, then restores every table.
+      // updater-preseason-heat-snapshot runs the updater and changes the season phase row.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -175,6 +177,7 @@ export default defineConfig({
         /trade-idor\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
+        /updater-preseason-heat-snapshot\.spec\.ts$/,
       ],
     },
   ],

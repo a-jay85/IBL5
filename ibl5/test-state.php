@@ -124,12 +124,14 @@ $knownActions = [
     'count-shadow-rows',
     'delete-awards-after',
     'delete-google-sheet-connection',
+    'delete-planted-player',
     'delete-test-user',
     'engine-binary-ready',
     'get-allstar-ids',
     'get-allstar-name',
     'get-awards',
     'get-google-sheet-connection',
+    'get-plr-snapshots',
     'get-votes',
     'render-allstar-rename',
     'reset-allstar-names',
@@ -841,6 +843,60 @@ if ($method === 'DELETE' && $action === 'delete-awards-after') {
     $gmAwardsDeleted = $stmt->affected_rows;
     $stmt->close();
     echo json_encode(['awards_deleted' => $awardsDeleted, 'gm_awards_deleted' => $gmAwardsDeleted]);
+    $db->close();
+    exit;
+}
+
+// GET ?action=get-plr-snapshots&pid=N&year=Y — list the snapshot phases saved for
+// one player in a year, plus the row count for every player in that year. The
+// updater snapshot E2E reads both before and after it presses the button.
+if ($method === 'GET' && $action === 'get-plr-snapshots') {
+    $pid = (int)($_GET['pid'] ?? 0);
+    $year = (int)($_GET['year'] ?? 0);
+    if ($pid <= 0 || $year < 1900 || $year > 2200) {
+        http_response_code(400);
+        echo json_encode(['error' => 'get-plr-snapshots requires a valid pid and year']);
+        $db->close();
+        exit;
+    }
+    $phases = [];
+    $stmt = $db->prepare('SELECT snapshot_phase FROM ibl_plr_snapshots WHERE pid = ? AND season_year = ? ORDER BY snapshot_phase');
+    $stmt->bind_param('ii', $pid, $year);
+    $stmt->execute();
+    foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+        $phases[] = (string)$row['snapshot_phase'];
+    }
+    $stmt->close();
+    $stmt = $db->prepare('SELECT COUNT(*) AS total FROM ibl_plr_snapshots WHERE season_year = ?');
+    $stmt->bind_param('i', $year);
+    $stmt->execute();
+    $total = (int)($stmt->get_result()->fetch_assoc()['total'] ?? 0);
+    $stmt->close();
+    echo json_encode(['phases' => $phases, 'year_total' => $total]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=delete-planted-player&pid=N — delete a player that a spec planted
+// through a made-up IBL5.plr, with the rows the updater saved for them. Only pids
+// 990000-999999 are accepted, so a bad call cannot delete a seed player.
+if ($method === 'DELETE' && $action === 'delete-planted-player') {
+    $pid = (int)($_GET['pid'] ?? 0);
+    if ($pid < 990000 || $pid > 999999) {
+        http_response_code(400);
+        echo json_encode(['error' => 'delete-planted-player requires a pid in 990000-999999']);
+        $db->close();
+        exit;
+    }
+    $deleted = [];
+    foreach (['ibl_plr_snapshots', 'ibl_hist', 'ibl_plr'] as $table) {
+        $stmt = $db->prepare("DELETE FROM {$table} WHERE pid = ?");
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $deleted[$table] = $stmt->affected_rows;
+        $stmt->close();
+    }
+    echo json_encode(['deleted' => $deleted]);
     $db->close();
     exit;
 }

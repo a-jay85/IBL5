@@ -168,9 +168,12 @@ def _git(args, cwd=None) -> str:
 def _changed_files(root) -> list[str]:
     """Files this branch changes vs origin/master, plus uncommitted ones."""
     files = set(_git(["diff", "-z", "--name-only", "origin/master...HEAD"], cwd=root).split("\0"))
-    for line in _git(["status", "--porcelain", "--untracked-files=all"], cwd=root).split("\n"):
-        entry = line[3:]
-        files.add(entry.split(" -> ", 1)[-1].strip('"'))
+    records = iter(_git(["status", "--porcelain", "-z", "--untracked-files=all"],
+                        cwd=root).split("\0"))
+    for record in records:
+        files.add(record[3:])
+        if "R" in record[:2] or "C" in record[:2]:
+            next(records, None)  # the old path: its own record, with no `XY ` prefix
     return sorted(f for f in files if f)
 
 

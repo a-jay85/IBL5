@@ -634,19 +634,21 @@ case_all_mode_scans_tracked_tree() {
     want_out "bin/foo:2:"
 }
 
-# Mutation case for the whole-tree run: drop -z from the bin/wt-up:107 listing and
+# Mutation case for the whole-tree run: drop -z from the bin/wt-up listing and
 # --all must name that line.
 case_all_mode_flags_wt_up_without_z() {
-    local d
+    local d line
     d="$(casedir all_mode_flags_wt_up_without_z)"
     mkrepo "$d"
     mkdir -p "$d/bin"
     sed 's/diff -z --name-only master\.\.\.HEAD/diff --name-only master...HEAD/' \
         "$ROOT/bin/wt-up" >"$d/bin/wt-up"
+    line="$(grep -n 'diff --name-only master\.\.\.HEAD' "$d/bin/wt-up" | cut -d: -f1)"
+    [[ "$line" =~ ^[0-9]+$ ]] || bad "want one mutated listing in bin/wt-up, got lines '$line'"
     commit_all "$d" mutant
     in_dir "$d" --all
     want_rc 1
-    want_out "bin/wt-up:107:"
+    want_out "bin/wt-up:$line:"
 }
 
 # gate-common.php gateDiffNames reads a name git would quote (core.quotePath) whole.

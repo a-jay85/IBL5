@@ -19,6 +19,10 @@ from harness.conflict import (
     ConflictInventory,
     ConflictResolutionResult,
     _nul_paths,
+    _other_path_digests,
+    _other_path_edits,
+    _status_entries,
+    _status_line,
     _unmerged_paths,
     abort_and_restore,
     inventory_conflicts,
@@ -200,7 +204,7 @@ def test_blast_radius(tmp_path):
     other = "app/other.py"
     _make_temp_file(worktree, path, "resolved\n")
 
-    run = _StubRun(worktree, porcelain_before="", porcelain_after=f" M {other}\n")
+    run = _StubRun(worktree, porcelain_before="", porcelain_after=f" M {other}\0")
     llm = _StubLlm(["RESOLVED"] * MAX_RESOLVE_ROUNDS)
     success, reason = resolve_one(llm, run, worktree=worktree, key="test-key", path=path)
     assert success is False
@@ -1100,3 +1104,101 @@ def test_resolve_all_returns_adaptations_across_files(tmp_path):
     )
     assert declined.success is False
     assert declined.adaptations == ()
+
+
+# ── Porcelain parsing: non-ASCII names and renames (backlog#2382) ────────────
+
+def _make_quoting_repo(files):
+    """Committed temp repo that quotes non-ASCII names in plain porcelain output."""
+    d = tempfile.mkdtemp(prefix="conflict-quoting-test-")
+    subprocess.run(["git", "init", "-b", "master", d], check=True, capture_output=True)
+    _sh(d, "config", "user.email", "t@t")
+    _sh(d, "config", "user.name", "t")
+    _sh(d, "config", "core.quotePath", "true")
+    for name, text in files.items():
+        _make_temp_file(d, name, text)
+    _sh(d, "add", "-A")
+    _sh(d, "commit", "-m", "base")
+    return d
+
+
+def test_clean_tree_non_ascii_target_is_not_another_path():
+    """The Opus fallback rung resolves on a clean tree with explicit stage revs."""
+    d = _make_quoting_repo({"café.txt": "base\n"})
+    key = f"t-{uuid.uuid4().hex}"
+    try:
+        base = _sh_rev(d, "HEAD")
+        _make_temp_file(d, "café.txt", "master\n")
+        _sh(d, "commit", "-am", "master")
+        master = _sh_rev(d, "HEAD")
+        _sh(d, "checkout", "-b", "feat", base)
+        _make_temp_file(d, "café.txt", "branch\n")
+        _sh(d, "commit", "-am", "branch")
+        branch = _sh_rev(d, "HEAD")
+
+        result = resolve_one(
+            _WritingLlm(d, "café.txt"), _live_run(d), worktree=d, key=key,
+            path="café.txt", branch_stage=3, master_sha=master, pre_sha=branch,
+            stage_revs={1: base, 2: master, 3: branch}, max_rounds=1,
+        )
+        assert result == (True, "")
+    finally:
+        shutil.rmtree(f"/tmp/postplan-conflict-stages-{key}", ignore_errors=True)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_other_path_edits_rename_to_non_ascii_target():
+    """A rename onto the target reports only the old name, never an escaped target."""
+    d = _make_quoting_repo({"old.txt": "body\n"})
+    try:
+        run = _live_run(d)
+        before = _other_path_digests(run, d, "café.txt")
+        before_status = run("status", "--porcelain", "-z")
+        _sh(d, "mv", "old.txt", "café.txt")
+        assert _other_path_edits(run, d, "café.txt", before, before_status) == ["old.txt"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_status_entries_reads_real_rename_with_non_ascii_old_name():
+    d = _make_quoting_repo({"café.txt": "body\n", "z.txt": "z\n"})
+    try:
+        _sh(d, "mv", "café.txt", "b.txt")
+        _make_temp_file(d, "z.txt", "changed\n")
+        entries = _status_entries(_live_run(d)("status", "--porcelain", "-z"))
+        assert entries == [("R ", "b.txt", "café.txt"), (" M", "z.txt", "")]
+        assert _status_line(entries[0]) == "R  café.txt -> b.txt"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_status_entries_consumes_rename_and_copy_source_in_either_column():
+    out = ("R  new.txt\0café.txt\0 R moved.txt\0ab\0C  copy.txt\0src.txt\0"
+           " C c2.txt\0s2\0UU x -> y.txt\0?? z.txt\0")
+    assert _status_entries(out) == [
+        ("R ", "new.txt", "café.txt"), (" R", "moved.txt", "ab"),
+        ("C ", "copy.txt", "src.txt"), (" C", "c2.txt", "s2"),
+        ("UU", "x -> y.txt", ""), ("??", "z.txt", ""),
+    ]
+    assert _status_entries("") == []
+
+
+def test_abort_and_restore_ignores_untracked_and_prints_readable_status():
+    def run_with(status):
+        def run(*args, check=True):
+            if args[0] == "status":
+                return status
+            if "--git-path" in args:
+                return "/nonexistent/path"
+            return "" if "MERGE_HEAD" in args else "abc1234"
+        return run
+
+    with pytest.raises(HarnessError) as exc:
+        abort_and_restore(run_with("?? café.txt\0"), worktree="/x",
+                          pre_rebase_sha="abc1234", reason="why")
+    assert exc.value.detail == "why"
+
+    with pytest.raises(HarnessError) as exc:
+        abort_and_restore(run_with("R  café.txt\0old.txt\0?? u.txt\0"), worktree="/x",
+                          pre_rebase_sha="abc1234", reason="why")
+    assert "status='R  old.txt -> café.txt\\n?? u.txt\\n'; why" in exc.value.detail

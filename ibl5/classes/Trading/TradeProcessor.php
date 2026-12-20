@@ -239,7 +239,7 @@ class TradeProcessor implements TradeProcessorInterface
      * @param string $listeningTeamName Listening team
      * @return array{success: bool, tradeLine: string, error?: string}
      */
-    protected function processDraftPick(int $itemId, string $offeringTeamName, string $listeningTeamName): array
+    private function processDraftPick(int $itemId, string $offeringTeamName, string $listeningTeamName): array
     {
         // Get pick details from repository
         $pickData = $this->assetRepository->getDraftPickById($itemId);
@@ -280,7 +280,7 @@ class TradeProcessor implements TradeProcessorInterface
      * @param string $listeningTeamName Listening team
      * @return array{success: bool, tradeLine: string, error?: string}
      */
-    protected function processPlayer(int $itemId, string $offeringTeamName, string $listeningTeamName): array
+    private function processPlayer(int $itemId, string $offeringTeamName, string $listeningTeamName): array
     {
         $listeningTeamId = $this->commonRepository->getTidFromTeamname($listeningTeamName) ?? 0;
 

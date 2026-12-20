@@ -3982,6 +3982,82 @@ hm_run "empty array" 1 '[]'
 hm_run "two merged PRs into master" 0 "[$(hm_pr 7 closed aaa master "$HM_M"),$(hm_pr 8 closed aaa master "$HM_M")]"
 hm_run "open and merged on one sha" 0 "[$(hm_pr 9 open aaa master ''),$(hm_pr 7 closed aaa master "$HM_M")]"
 
+# ---- merged-head skip: replay the evaluate step's own text ----
+# Lift the skip-plus-hold range from the workflow and run it with canned API bodies.
+MS_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+MS_ANCHORS=$(command grep -c '# Merged-head skip (ADR-0062 Update 2026-12-20)' "$MS_WF" || true)
+if [ "$MS_ANCHORS" = 1 ]; then h_pass "merged-skip replay: anchor is unique"; else h_fail "merged-skip replay: anchor is unique" "found $MS_ANCHORS"; fi
+ms_extract() { awk '/# Merged-head skip \(ADR-0062 Update 2026-12-20\)/ { p = 1 } p && /PR_AUTHOR=\$\(jq -r/ { exit } p { print }' "$1"; }
+MS_BLOCK=$(ms_extract "$MS_WF")
+if [[ "$MS_BLOCK" == *hs_head_pr_merged* && "$MS_BLOCK" == *verdict=skip-merged* && "$MS_BLOCK" == *verdict=hold* ]]; then
+    h_pass "merged-skip replay: block is on target"
+else
+    h_fail "merged-skip replay: block is on target" "block lacks hs_head_pr_merged, verdict=skip-merged or verdict=hold"
+fi
+MS_ADMIN_HEAD=$(awk '/if \[ -z "\$PR" \] \|\|/ { exit } { print }' <<< "$MS_BLOCK")
+MS_ADMIN_HOLD=$(awk '/if \[ -z "\$PR" \] \|\|/ { p = 1 } p { print }' <<< "$MS_BLOCK")
+MS_A1=$(command grep -c -- '--admin' <<< "$MS_ADMIN_HEAD" || true)
+MS_A2=$(command grep -c -- '--admin' <<< "$MS_ADMIN_HOLD" || true)
+if [ "$MS_A1" = 0 ] && [ "$MS_A2" = 1 ]; then h_pass "merged-skip replay: --admin only on the hold branch"; else h_fail "merged-skip replay: --admin only on the hold branch" "skip side $MS_A1, hold side $MS_A2"; fi
+# ms_eval <block> <mode> <trust_rc> <body|FAIL|FAILMERGED>: sets MS_VERDICT (joined verdict= values) and MS_OUT.
+ms_eval() {
+    # shellcheck disable=SC2016  # $1.. expand inside the child bash
+    MS_OUT=$(MS_B="$1" MS_MODE="$2" MS_TRUST="$3" HM_BODY="$4" HM_MERGED_BODY="$HM_MERGED_BODY" bash -c '
+        set -euo pipefail
+        source "$1"
+        HEAD_SHA=aaa GH_REPO=o/r
+        RUNNER_TEMP=$(mktemp -d); GITHUB_OUTPUT="$RUNNER_TEMP/out"; : > "$GITHUB_OUTPUT"
+        hs_fetch_commit_pulls() { case "$HM_BODY" in FAIL) return 1 ;; FAILMERGED) printf "%s\n" "$HM_MERGED_BODY"; return 1 ;; *) printf "%s\n" "$HM_BODY" ;; esac; }
+        gh() { echo "{}" > "$RUNNER_TEMP/hs-pr.json"; }
+        MODE="$MS_MODE"; TRUST_RC="$MS_TRUST"
+        if [ "$MODE" = dispatch ]; then PR=""; else PR=$(hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""; fi
+        trap '"'"'echo "VERDICT=$(sed -n "s/^verdict=//p" "$GITHUB_OUTPUT" | paste -sd, -)"'"'"' EXIT
+        eval "$MS_B"
+    ' _ "$LIB" 2>&1) || true
+    MS_VERDICT=$(sed -n 's/^VERDICT=//p' <<< "$MS_OUT")
+}
+ms_case() { # name mode trust_rc body want_verdict want_admin
+    ms_eval "$MS_BLOCK" "$2" "$3" "$4"
+    local admin=0
+    if [[ "$MS_OUT" == *--admin* ]]; then admin=1; fi
+    if [ "$MS_VERDICT" = "$5" ] && [ "$admin" = "$6" ]; then
+        h_pass "merged-skip replay: $1"
+    else
+        h_fail "merged-skip replay: $1" "verdict [$MS_VERDICT] want [$5], admin $admin want $6"
+    fi
+    if [ "$5" = skip-merged ]; then
+        if [[ "$MS_OUT" == *"::notice title=Human sign-off skipped::"* ]]; then h_pass "merged-skip replay: $1 prints the notice"; else h_fail "merged-skip replay: $1 prints the notice"; fi
+    fi
+}
+MS_MERGED="[$(hm_pr 7 closed aaa master "$HM_M")]"
+MS_OPEN="[$(hm_pr 7 open aaa master '')]"
+MS_BOTH="[$(hm_pr 9 open aaa master ''),$(hm_pr 7 closed aaa master "$HM_M")]"
+MS_TWO="[$(hm_pr 7 closed aaa master "$HM_M"),$(hm_pr 8 closed aaa master "$HM_M")]"
+ms_case "merged into master" run 0 "$MS_MERGED" skip-merged 0
+ms_case "open PR" run 0 "$MS_OPEN" "" 0
+ms_case "open and merged on one sha" run 0 "$MS_BOTH" "" 0
+ms_case "closed unmerged" run 0 "[$(hm_pr 7 closed aaa master '')]" hold 1
+ms_case "merged into a non-master base" run 0 "[$(hm_pr 7 closed aaa develop "$HM_M")]" hold 1
+ms_case "untrusted trigger with a merged PR" run 2 "$MS_MERGED" hold 1
+ms_case "lookup fetch fails" run 0 FAILMERGED hold 1
+ms_case "body is not an array" run 0 "{\"x\":$(hm_pr 7 closed aaa master "$HM_M")}" hold 1
+ms_case "merged PR with another head sha" run 0 "[$(hm_pr 7 closed bbb master "$HM_M")]" hold 1
+ms_case "two merged PRs into master" run 0 "$MS_TWO" skip-merged 0
+ms_case "dispatch with no PR and a merged head" dispatch 0 "$MS_MERGED" hold 1
+# Mutants on the workflow text: the named case must now disagree with its wanted verdict.
+ms_mut() { # name sed-expr mode trust_rc body want_verdict
+    local blk
+    blk=$(sed "$2" <<< "$MS_BLOCK")
+    if [ "$blk" = "$MS_BLOCK" ]; then h_fail "mutant identical: merged-skip $1"; return; fi
+    ms_eval "$blk" "$3" "$4" "$5"
+    if [ "$MS_VERDICT" = "$6" ]; then h_fail "mutant merged-skip $1: caught" "verdict still [$6]"; else h_pass "mutant merged-skip $1: caught"; fi
+}
+ms_mut "drop trust guard" 's/ \[ "\$TRUST_RC" = 0 \] &&//' run 2 "$MS_MERGED" hold
+ms_mut "drop run-mode guard" 's/ \[ "\$MODE" = run \] &&//' dispatch 0 "$MS_MERGED" hold
+ms_mut "drop open-PR guard" 's/if \[ -z "\$PR" \] && /if /' run 0 "$MS_BOTH" ""
+ms_mut "skip writes pass" 's/verdict=skip-merged/verdict=pass/' run 0 "$MS_MERGED" skip-merged
+ms_mut "skip falls through" '/# Merged-head skip/,/exit 0/{/exit 0/d;}' run 0 "$MS_MERGED" skip-merged
+
 # The eval step's PR lookup, run from the workflow text with a canned
 # commits/<sha>/pulls body: PR 4689's approving run saw head 1a3447b42 while
 # the PR head was already the update-branch merge 4cef51912. hs_resolve_pr

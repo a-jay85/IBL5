@@ -104,13 +104,14 @@ if [ "$MODE" = "up" ]; then
     # db-migrate globs every *.sql in a dir, so we point it at a staging dir holding
     # only these — that gives us schema_migrations tracking + skip-if-applied.
     #
-    # This list is HAND-MAINTAINED: every migration that touches ibl_bug_reports or
-    # ibl_bug_report_attachments must be added here, or the scratch DB keeps an older
-    # schema than production and the E2E silently tests the wrong thing. 177 widens the
+    # This list is HAND-MAINTAINED: every migration that creates or alters an ibl_bug_*
+    # table must be added here, or the scratch DB keeps an older schema than
+    # production and the E2E silently tests the wrong thing. 177 widens the
     # status enum with 'filed'; 178 widens the class enum with 'roster_error'. Without
     # them a transition to either value is rejected (strict mode) or truncated to ''.
     # 198 adds the 'dormant' status and the ibl_bug_report_operator_context table the
     # wake endpoint writes; without it every enqueue fails on the ENUM.
+    # 221 creates ibl_bug_issue_notices; without it the tick's issue-notice calls fail.
     db_exec "$DB_CONTAINER" mariadb -u root -proot -e \
         "CREATE DATABASE IF NOT EXISTS \`$SCRATCH_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
 
@@ -119,7 +120,8 @@ if [ "$MODE" = "up" ]; then
        "$REPO_ROOT/ibl5/migrations/158_create_bug_report_attachments.sql" \
        "$REPO_ROOT/ibl5/migrations/177_add_filed_status_to_bug_reports.sql" \
        "$REPO_ROOT/ibl5/migrations/178_add_roster_error_class_to_bug_reports.sql" \
-       "$REPO_ROOT/ibl5/migrations/198_bug_pipeline_dormant_and_operator_context.sql" "$STAGE/"
+       "$REPO_ROOT/ibl5/migrations/198_bug_pipeline_dormant_and_operator_context.sql" \
+       "$REPO_ROOT/ibl5/migrations/221_create_ibl_bug_issue_notices.sql" "$STAGE/"
     "$REPO_ROOT/bin/db-migrate" "$DB_CONTAINER" "$STAGE" "$SCRATCH_DB"
 
     # Step 2.4 — Write claude / gh / wt-new / post-plan-now stubs.

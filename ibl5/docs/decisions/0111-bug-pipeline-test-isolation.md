@@ -1,6 +1,6 @@
 ---
 description: The bug-pipeline isolated test environment — three orthogonal barriers (separate Discord app, uniquely-named scratch DB, stubbed GH_BIN) and the guards that make isolation a runtime-enforced property rather than a prose claim.
-last_verified: 2026-12-19
+last_verified: 2026-12-20
 ---
 
 # ADR-0111: The bug-pipeline test-isolation boundary
@@ -61,7 +61,7 @@ The Context cites `bin/bug-pipeline-tick:88-95` for the silent-death incidents. 
 
 ## References
 
-- `bin/bug-pipeline-test-env`: provision and tear down: scratch DB, migrations 153, 158, 177, 178 and 198 via `bin/db-migrate`, stubs, passthrough probes, env block, PM2 lifecycle with liveness probe, guarded idempotent teardown.
+- `bin/bug-pipeline-test-env`: provision and tear down: scratch DB, migrations 153, 158, 177, 178, 198 and 221 via `bin/db-migrate`, stubs, passthrough probes, env block, PM2 lifecycle with liveness probe, guarded idempotent teardown.
 - `bin/bug-pipeline-e2e` — default-SKIP (`BUG_PIPELINE_E2E=1`), production-contact guard before first write, stub-wiring verification including `claude` envelope check, bug-path and feature-path drives.
 - `ibl5/IBLbot/ecosystem.bugbot-test.config.cjs` — PM2 app `ibl-bug-bot-test`; parses the untracked secrets file, fails closed on missing/empty/production-matching credential, masks every var `config.ts` reads in the `env:` block.
 - `ibl5/IBLbot/src/bug-bot/server.e2e.test.ts` — opt-in Discord smoke (`BUG_BOT_E2E=1`); proves the role holds Add Reactions.

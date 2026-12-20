@@ -6,6 +6,7 @@ import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { buildCompareHtml } from '../e2e/vr-compare-page';
+import { MISSING_RENDER_ERROR } from '../e2e/vr-expected-views';
 
 // Drives the real bin/vr-build-gallery as a subprocess (it runs top-level code
 // on import), so the gallery.json bytes and the stderr summary line are pinned
@@ -75,6 +76,10 @@ describe('bin/vr-build-gallery', () => {
 
   const writeCell = (suffix: 'a' | 'b', buf: Buffer): void => {
     writeFileSync(join(act, `standings.${suffix}.png`), buf);
+  };
+
+  const writeExpected = (body: string): void => {
+    writeFileSync(join(act, 'expected-views.json'), body);
   };
 
   it('G1: identical renders produce an empty gallery and the unchanged summary line', () => {
@@ -182,4 +187,62 @@ describe('bin/vr-build-gallery', () => {
     expect(byTitle.has(gateTitle)).toBe(true);
     expect(Object.keys(byTitle.get(gateTitle) ?? {})).not.toContain('strict');
   }, 30_000);
+
+  it('G6: an expected view with no render A is listed as failed and renderedCells stays 0', () => {
+    writeExpected('{"titles":["standings"]}');
+    const res = run();
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe('vr-build-gallery: 0 changed, 0 new, 1 infra/flake\n');
+    const parsed = JSON.parse(readFileSync(json, 'utf-8'));
+    expect(parsed.renderedCells).toBe(0);
+    expect(parsed.changedCells).toEqual([]);
+    expect(parsed.newCells).toEqual([]);
+    expect(Object.keys(parsed).sort()).toEqual(['changedCells', 'comparerSelfTest', 'flakeCells', 'newCells', 'renderedCells']);
+    expect(parsed.flakeCells).toHaveLength(1);
+    expect(parsed.flakeCells[0].title).toBe('standings');
+    expect(parsed.flakeCells[0].viewport).toBe('desktop');
+    expect(parsed.flakeCells[0].error).toBe(MISSING_RENDER_ERROR);
+    expect(Object.keys(parsed.flakeCells[0]).sort()).toEqual(['error', 'module', 'title', 'viewport']);
+  });
+
+  it('G7: expected views that all rendered leave gallery.json byte-identical', () => {
+    writeCell('a', baseline);
+    writeCell('b', baseline);
+    writeExpected('{"titles":["standings"]}');
+    const res = run();
+    expect(res.status).toBe(0);
+    expect(readFileSync(json, 'utf-8')).toBe(
+      JSON.stringify({ changedCells: [], newCells: [], flakeCells: [], renderedCells: 1, comparerSelfTest: 'pass' }, null, 2) + '\n',
+    );
+  });
+
+  it('G8: one missing view of two is listed as failed beside the rendered one', () => {
+    writeCell('a', baseline);
+    writeCell('b', baseline);
+    writeExpected('{"titles":["standings","api-keys-guide"]}');
+    const res = run();
+    expect(res.status).toBe(0);
+    const parsed = JSON.parse(readFileSync(json, 'utf-8'));
+    expect(parsed.renderedCells).toBe(1);
+    expect(parsed.changedCells).toEqual([]);
+    expect(parsed.flakeCells.map((c: { title: string }) => c.title)).toEqual(['api-keys-guide']);
+    expect(parsed.flakeCells[0].error).toBe(MISSING_RENDER_ERROR);
+  });
+
+  it.each(['["standings"]', 'not json'])('G9: a malformed expected-views file exits 4 and writes no gallery: %s', (body) => {
+    writeExpected(body);
+    const res = run();
+    expect(res.status).toBe(4);
+    expect(res.stderr).toContain('is malformed');
+    expect(existsSync(json)).toBe(false);
+  });
+
+  it('G10: an expected title outside the manifest is skipped', () => {
+    writeExpected('{"titles":["not-a-vr-row"]}');
+    const res = run();
+    expect(res.status).toBe(0);
+    const parsed = JSON.parse(readFileSync(json, 'utf-8'));
+    expect(parsed.flakeCells).toEqual([]);
+    expect(parsed.renderedCells).toBe(0);
+  });
 });

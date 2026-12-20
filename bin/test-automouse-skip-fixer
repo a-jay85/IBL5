@@ -1241,6 +1241,11 @@ test_cut_run_hunks() {
     check_eq "php if(false) wrapper" 'unbalanced braces' \
         "$(hunk_verdict "$P" '        if (false) {' $'        }\n        $this->assertTrue(true);')"
     check_eq "php comment wrapper" 'open comment' "$(hunk_verdict "$P" '    /*' '    */')"
+    local end
+    for end in endif endwhile endforeach endfor endswitch enddeclare EndIf; do
+        check_eq "php alternative syntax wrapper: $end" 'alternative syntax closer' \
+            "$(hunk_verdict "$P" '        if (false): $y = 1;' "        $end;")"
+    done
     check_eq "go if false wrapper" 'unbalanced braces' "$(hunk_verdict "$G" '    if false {' '    }')"
     check_eq "python docstring wrapper" 'open string' "$(hunk_verdict "$Y" '    """' '    """')"
     check_eq "python lambda wrapper" 'unbalanced brackets' "$(hunk_verdict "$Y" '    _ = lambda: (' '    )')"

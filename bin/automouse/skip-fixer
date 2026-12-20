@@ -351,6 +351,8 @@ cut_run_hunks() {
                 if (cut) hit("open comment or string")
                 if (lang == "php" && index(body, "?>")) hit("closing tag")
                 if (lang == "php") {
+                    # "if (x):" and "endif;" wrap code with no brace. PHP keywords ignore case.
+                    if (tolower(body) ~ /(^|[^a-z0-9_$])end(if|while|foreach|for|switch|declare)([^a-z0-9_]|$)/) hit("alternative syntax closer")
                     # The last code line, read with comments removed. A leading * is
                     # text added inside an existing block comment.
                     n = split(code, rows, "\n")

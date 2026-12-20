@@ -861,20 +861,13 @@ ew_report() {
 
 # ew_record_owned <key> <sid>: remember what the run touched, so its posts reach the owner.
 ew_record_owned() {
-    local sid="$2" run="$EW_STATE/runs/$2" line item label rest _pid _status snap
+    local sid="$2" run="$EW_STATE/runs/$2" line item label rest
     local -a keys=() touched=() labels=()
     line=$(ew_field ERRORS_TOUCHED "$run/out.txt")
     IFS=', ' read -r -a touched <<< "$line" || true
     for item in ${touched[@]+"${touched[@]}"}; do keys+=("$item"); done
-    # With no snapshot from before the run, nothing shows which jobs are the run's own.
-    snap=""
-    [[ ! -e "$run/labels.before" ]] || snap=$(ljob_snapshot)
-    while IFS=$'\t' read -r _pid _status label; do
-        [[ -n "$label" ]] || continue
-        grep -qxF -- "$label" "$run/labels.before" && continue
-        labels+=("$label")
-    done <<< "$snap"
-    # Jobs the run submitted through ljob_submit stay listed after launchd drops their label.
+    # Only the jobs this run submitted through ljob_submit. A job someone else started while
+    # the run was going never lands in this file (backlog#2336).
     if [[ -f "$run/launched" ]]; then
         while IFS= read -r label; do
             [[ -n "$label" ]] && labels+=("$label")
@@ -943,7 +936,6 @@ ew_handle() { # <key>
     if ew_token; then ew_sync_marks || true; fi
     ew_unlock
     ew_started_notice "$key" "$sid" "${ids[@]}"
-    ljob_snapshot | cut -f3 > "$run/labels.before"
     prompt="$(cat "$EW_PROMPT_FILE")"$'\n\n'"Problem key: $key"$'\n\n'"$block"
     export IBL5_ERRORS_HANDLER_RUN="$sid" EW_STATE_DIR="$EW_STATE"
     cd "$(ew_main_dir)"

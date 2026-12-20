@@ -42,6 +42,7 @@
 #     the main checkout. A consumer may set its own value after sourcing.
 
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+unset IBL5_ERRORS_HANDLER_RUN  # a handler session running tests must not record their stub launches
 
 [ -n "${_H_LOADED:-}" ] && return 0
 _H_LOADED=1

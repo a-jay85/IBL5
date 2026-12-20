@@ -563,6 +563,17 @@ hs_pr_closed() {
   [ "$verdict" = closed ]
 }
 
+# hs_head_pr_merged <sha> <fetch_fn>: rc 0 when a PR whose head is <sha> merged
+# into master (ADR-0062 Update 2026-12-20). rc 1 when no such PR exists, the
+# fetch fails, or the body is not a JSON array. Reads only the API, never the
+# event payload.
+hs_head_pr_merged() {
+    local sha="$1" fetch="$2" mbody merged
+    mbody=$("$fetch" "$sha") || return 1
+    merged=$(jq -r --arg sha "$sha" 'if type != "array" then error("merged-lookup body is not an array") else [.[] | select((.merged_at // "") != "" and .base.ref == "master" and .head.sha == $sha)] | length end' <<< "$mbody") || return 1
+    [ "${merged:-0}" -ge 1 ]
+}
+
 # hs_status_state <verdict> <gate_red>: the commit-status state for a gate verdict.
 hs_status_state() {
   case "${1:-}" in

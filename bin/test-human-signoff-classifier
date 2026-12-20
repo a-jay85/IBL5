@@ -3924,6 +3924,8 @@ rm -rf "$TT"
 # hs_resolve_pr: the fetcher prints a canned commits/<sha>/pulls body, or fails on FAIL.
 RP_SHA=abc123
 rp_pr() { jq -n --argjson n "$1" --arg st "$2" --arg h "$3" --arg b "$4" '{number:$n,state:$st,head:{sha:$h},base:{ref:$b}}'; }
+hm_pr() { jq -n --argjson n "$1" --arg st "$2" --arg h "$3" --arg b "$4" --arg m "$5" '{number:$n,state:$st,head:{sha:$h},base:{ref:$b},merged_at:(if $m == "" then null else $m end)}'; }
+HM_MERGED_BODY="[$(hm_pr 7 closed aaa master 2026-12-20T19:56:00Z)]"
 rp_run() { # name expected_rc expected_out json-or-FAIL
     local out rc
     out=$(RP_J="$4" bash -c 'set -euo pipefail; source "$1"; rp_fetch() { if [ "$RP_J" = FAIL ]; then return 1; fi; printf "%s" "$RP_J"; }; hs_resolve_pr "$2" rp_fetch' _ "$LIB" "$RP_SHA" 2>&1); rc=$?
@@ -3957,6 +3959,28 @@ mp_run "an empty list" 1 "" "[]"
 mp_run "a body that is not a list" 1 "" '{"message":"Not Found"}'
 mp_run "a failing fetcher" 1 "" FAIL
 mp_run "one open master PR among others" 0 43 "$( { rp_pr 41 closed "$RP_SHA" master; rp_pr 43 open def456 master; rp_pr 44 open def456 develop; } | jq -s .)"
+
+# ---- hs_head_pr_merged (ADR-0062 Update 2026-12-20) ----
+# The fetcher prints a canned commits/<sha>/pulls body, fails on FAIL, or prints
+# a merged body and then fails on FAILMERGED.
+hm_run() { # name expected_rc json-or-FAIL-or-FAILMERGED
+    local rc=0
+    HM_BODY="$3" HM_MERGED_BODY="$HM_MERGED_BODY" bash -c 'set -euo pipefail; source "$1"; hm_fetch() { case "$HM_BODY" in FAIL) return 1 ;; FAILMERGED) printf "%s\n" "$HM_MERGED_BODY"; return 1 ;; *) printf "%s\n" "$HM_BODY" ;; esac; }; hs_head_pr_merged aaa hm_fetch' _ "$LIB" >/dev/null 2>&1 || rc=$?
+    expect "head-merged: $1" "$2" "$rc"
+}
+HM_M=2026-12-20T19:56:00Z
+hm_run "merged into master" 0 "[$(hm_pr 7 closed aaa master "$HM_M")]"
+hm_run "closed unmerged" 1 "[$(hm_pr 7 closed aaa master '')]"
+hm_run "open PR" 1 "[$(hm_pr 7 open aaa master '')]"
+hm_run "merged into a non-master base" 1 "[$(hm_pr 7 closed aaa develop "$HM_M")]"
+hm_run "merged PR with another head sha" 1 "[$(hm_pr 7 closed bbb master "$HM_M")]"
+hm_run "fetch fails" 1 FAIL
+hm_run "fetch fails after printing a merged body" 1 FAILMERGED
+hm_run "object body wrapping a merged PR" 1 "{\"x\":$(hm_pr 7 closed aaa master "$HM_M")}"
+hm_run "malformed body" 1 'not json'
+hm_run "empty array" 1 '[]'
+hm_run "two merged PRs into master" 0 "[$(hm_pr 7 closed aaa master "$HM_M"),$(hm_pr 8 closed aaa master "$HM_M")]"
+hm_run "open and merged on one sha" 0 "[$(hm_pr 9 open aaa master ''),$(hm_pr 7 closed aaa master "$HM_M")]"
 
 # The eval step's PR lookup, run from the workflow text with a canned
 # commits/<sha>/pulls body: PR 4689's approving run saw head 1a3447b42 while

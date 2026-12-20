@@ -59,7 +59,8 @@ def no_ambient_usage_gate(monkeypatch):
     stops at a usage limit it never hit. Tests that need a context set their own.
     """
     for name in ("IBL5_USAGE_GATE", "IBL5_USAGE_GATE_MODEL", "IBL5_USAGE_GATE_RUNNER",
-                 "IBL5_USAGE_GATE_RESUME_BIN", "IBL5_USAGE_GATE_SESSION_ID"):
+                 "IBL5_USAGE_GATE_RESUME_BIN", "IBL5_USAGE_GATE_SESSION_ID",
+                 "IBL5_ERRORS_HANDLER_RUN"):
         monkeypatch.delenv(name, raising=False)
 
 

@@ -16,6 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from harness.added_tests import go_additions, php_additions
+
 RUN_TIMEOUT_S = 600
 CASE_ACTIONS = ("pass", "fail", "skip")
 GO_STATUS = {"pass": "passed", "fail": "failed", "skip": "skipped"}
@@ -98,6 +100,8 @@ def compare(kind: str, label: str, base_cases: dict[str, Case], fix_cases: dict[
             reasons.append(f"{label}: {case_id} passed on base, {fix_case.status} on fix")
         elif fix_case.status == "failed" or (fix_case.status == "skipped" and base_case.status != "skipped"):
             reasons.append(f"{label}: {case_id} is {fix_case.status} on fix")
+        elif base_case.status == "failed" and fix_case.status == "passed":
+            reasons.append(f"{label}: {case_id} failed on base and passes on fix; added tests cannot repair it")
         if kind == "php" and (fix_case.assertions or 0) < (base_case.assertions or 0):
             reasons.append(f"{label}: {case_id} assertions {base_case.assertions} -> {fix_case.assertions}")
     for case_id, case in fix_cases.items():
@@ -230,6 +234,33 @@ def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -
     return node.name.startswith("test") and marks_only and not has_defaults
 
 
+def _dump(value: object) -> object:
+    if isinstance(value, list):
+        return [_dump(item) for item in value]
+    return ast.dump(value) if isinstance(value, ast.AST) else value
+
+
+def _body_kept(old: list[ast.stmt], new: list[ast.stmt]) -> bool:
+    """True when every old statement still runs at its old level, in its old order."""
+    rest = iter(new)
+    return all(any(_grew(stmt, candidate) for candidate in rest) for stmt in old)
+
+
+def _grew(old: ast.stmt, new: ast.stmt) -> bool:
+    if ast.dump(old) == ast.dump(new):
+        return True
+    if type(old) is not type(new) or isinstance(old, _DEFS):
+        return False
+    for field, before in ast.iter_fields(old):
+        after = getattr(new, field)
+        if isinstance(before, list) and before and isinstance(before[0], ast.stmt):
+            if not _body_kept(before, after):
+                return False
+        elif _dump(before) != _dump(after):
+            return False
+    return True
+
+
 def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.stmt]:
     """Return the fix statements that could change what an existing test does."""
     bound = _bound_names(base)
@@ -247,7 +278,9 @@ def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.st
             elif isinstance(stmt, ast.ClassDef) and isinstance(old, ast.ClassDef):
                 unsafe.extend(_unsafe_statements(old.body, stmt.body))
             # A test body may grow. A helper body may not.
-            elif not stmt.name.startswith("test") and ast.dump(stmt) != ast.dump(old):
+            elif ast.dump(stmt) != ast.dump(old) and not (
+                stmt.name.startswith("test") and _body_kept(old.body, stmt.body)
+            ):
                 unsafe.append(stmt)
         elif unchanged[ast.dump(stmt)]:
             unchanged[ast.dump(stmt)] -= 1
@@ -443,6 +476,12 @@ def run_gate(
         return 2
 
     reasons = uncompiled_go_tests(worktree, changed)
+    old_packages = {unit.label for unit in units if unit.kind == "go" and unit.on_base}
+    for path in changed:
+        # Every file of a Go package runs together, so a new file can change an old test.
+        if os.path.dirname(path) in old_packages and (worktree / path).is_file():
+            before = b"" if path in added else _git(worktree, "show", f"{base}:{path}")
+            reasons.extend(go_additions(path, before, (worktree / path).read_bytes()))
     for index, unit in enumerate(units):
         base_cases, base_reason = base_sides.get(index, ({}, None))
         if unit.kind == "py":
@@ -452,6 +491,10 @@ def run_gate(
             # A new file holds no existing test to change.
             if unit.on_base:
                 reasons.extend(unsafe_additions(unit.label, before, after))
+        if unit.kind == "php" and unit.on_base:
+            before = _git(worktree, "show", f"{base}:{unit.label}")
+            ran = {case_id.split("::", 1)[1].split(" ", 1)[0] for case_id in base_cases}
+            reasons.extend(php_additions(unit.label, before, (worktree / unit.label).read_bytes(), ran))
         if base_reason is not None:
             reasons.append(f"base run unusable: {base_reason}")
         fix_run = run_unit(unit, f"fix-{index}", worktree, run_dir, commands)

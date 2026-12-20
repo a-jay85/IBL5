@@ -33,6 +33,7 @@ The wrapper runs plan-matrix-assertions, conformance and bin/check-plan on your 
 - Add a code comment or a string that only repeats a row token.
 - Add a test with no assertion.
 - Add a Python fixture, a setup hook or a method whose name does not start with `test`.
+- Add anything to an existing PHP test class except public `test` methods, or to a Go test file except imports and `TestXxx` functions. Put helpers inside the new test.
 - Edit a file outside SCOPE.
 - Edit `bin/`, `.github/`, `.claude/` or production code.
 

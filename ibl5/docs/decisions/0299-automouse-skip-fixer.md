@@ -79,6 +79,9 @@ It refuses a fix when any of these happens:
 - The fix run exits nonzero, writes no readable result file or times out.
 - A file runs 0 cases on both sides.
 - A Python file defines a test name twice in one scope. Python keeps only the last one, so the other never runs while its case still passes.
+- A case failed on base and passes on the fix. Added tests cannot repair a test, so the pass comes from a changed global or a flake.
+- An existing PHP test file gains anything except public `test` methods and unused-name imports, or a Go test file in an existing package gains anything except imports and `TestXxx` functions. `harness/added_tests.py` compares tokens with comments dropped, so an existing line hidden in an added comment, string or block counts as lost.
+- An existing Python test body loses a statement. Added quotes or an added block around old lines count as a loss.
 
 The gate runs test code the session wrote, so the wrapper repeats its git-admin, MAIN and worktree integrity checks after the gate. It runs the gate with `PYTHONDONTWRITEBYTECODE=1`, because a new `.pyc` under MAIN's `harness/` would trip the MAIN ignored-file check.
 

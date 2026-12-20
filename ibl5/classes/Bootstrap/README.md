@@ -1,6 +1,6 @@
 ---
 description: Wires up the application container and executes ordered bootstrap steps for web, API, and test environments.
-last_verified: 2026-10-20
+last_verified: 2026-12-19
 ---
 
 # Bootstrap

@@ -1,6 +1,6 @@
 ---
 description: ADR for weekly production log review via GitHub Action and Discord DM notification.
-last_verified: 2026-10-20
+last_verified: 2026-12-19
 ---
 
 # ADR-0013: Weekly Log Review Workflow

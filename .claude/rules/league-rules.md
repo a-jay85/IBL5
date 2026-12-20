@@ -1,6 +1,6 @@
 ---
 description: Before changing game logic, check the change against the owner's league rules in ibl5/docs/LEAGUE_RULES.md and call out any rule it alters.
-last_verified: 2026-10-20
+last_verified: 2026-12-19
 paths: "ibl5/classes/**/*.php"
 ---
 

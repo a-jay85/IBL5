@@ -23,7 +23,12 @@ import (
 // unported tail it asserts every slot's player on exit against the capture's
 // exit stage array. A slot whose pick is empty keeps its player.
 func TestTracePinnedPl0035LiveSweep(t *testing.T) {
-	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	pl0035LiveSweep(t, jsbtrace.MustLoad(t, "pl-0035.jsonl"))
+}
+
+// pl0035LiveSweep runs the live-sweep checks on capture c, so a test can feed
+// it the real capture or an in-memory variant of it.
+func pl0035LiveSweep(t *testing.T, c jsbtrace.Capture) {
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
@@ -152,4 +157,15 @@ func TestTracePinnedPl0035LiveSweep(t *testing.T) {
 		t.Fatal("no record without a tail; the lineup check never ran")
 	}
 	t.Logf("%d records, lineups checked on %d", len(c.Records), checked)
+}
+
+// TestTracePinnedPl0035LiveSweepDoubledCapture runs the live-sweep checks on
+// pl-0035 with its records doubled. It fails if a check pins a record position.
+func TestTracePinnedPl0035LiveSweepDoubledCapture(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	d := pl0035Doubled(c)
+	if len(d.Records) != 2*len(c.Records) {
+		t.Fatalf("doubled capture holds %d records, want %d", len(d.Records), 2*len(c.Records))
+	}
+	pl0035LiveSweep(t, d)
 }

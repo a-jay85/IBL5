@@ -181,7 +181,12 @@ var (
 // position against the slot's, which the capture does not log either. On
 // those records pl0035CheckTail pins what the logged fields allow.
 func TestTracePinnedPl0035Sweep(t *testing.T) {
-	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	pl0035Sweep(t, jsbtrace.MustLoad(t, "pl-0035.jsonl"))
+}
+
+// pl0035Sweep runs the sweep checks on capture c, so a test can feed it the
+// real capture or an in-memory variant of it.
+func pl0035Sweep(t *testing.T, c jsbtrace.Capture) {
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
@@ -300,6 +305,28 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 		t.Fatalf("swap-only records %v (want %v), bench-scan records %v (want %v)",
 			swapRecs, pl0035SwapRecords, benchRecs, pl0035BenchRecords)
 	}
+}
+
+// pl0035Doubled returns capture c with its records appended to themselves.
+// It models a recapture that moves every record: the second copy's records
+// sit at new positions. The sweep tests rebuild all state per record, so the
+// seam between the copies carries nothing.
+func pl0035Doubled(c jsbtrace.Capture) jsbtrace.Capture {
+	recs := make([]jsbtrace.Record, 0, 2*len(c.Records))
+	recs = append(recs, c.Records...)
+	recs = append(recs, c.Records...)
+	return jsbtrace.Capture{Header: c.Header, Records: recs}
+}
+
+// TestTracePinnedPl0035SweepDoubledCapture runs the sweep checks on pl-0035
+// with its records doubled. It fails if a check pins a record position.
+func TestTracePinnedPl0035SweepDoubledCapture(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	d := pl0035Doubled(c)
+	if len(d.Records) != 2*len(c.Records) {
+		t.Fatalf("doubled capture holds %d records, want %d", len(d.Records), 2*len(c.Records))
+	}
+	pl0035Sweep(t, d)
 }
 
 // pl0035CheckTail pins a tail record's exit arrays as far as the logged

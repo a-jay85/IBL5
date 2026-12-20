@@ -100,6 +100,19 @@ export async function setAward(
   }
 }
 
+export async function setStaleTradeOffer(
+  request: APIRequestContext,
+  present: boolean,
+): Promise<{ offer: string; teamid: number | null }> {
+  const response = await request.delete(
+    `test-state.php?action=stale-trade-offer&present=${present ? 1 : 0}`,
+  );
+  if (!response.ok()) {
+    throw new Error(`stale-trade-offer failed: ${response.status()} ${await response.text()}`);
+  }
+  return response.json();
+}
+
 export interface AwardRow {
   table_id: number;
   award: string;

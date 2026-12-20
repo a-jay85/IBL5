@@ -157,6 +157,7 @@ $knownActions = [
     'seed-google-sheet-connection',
     'seed-reset-user',
     'set-award',
+    'stale-trade-offer',
     'set-champion',
     'set-draft-pick-notes',
     'set-eoy-votes',
@@ -772,6 +773,36 @@ if ($method === 'DELETE' && $action === 'set-award') {
         $stmt->close();
     }
     echo json_encode(['award' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=stale-trade-offer&present=0|1 — a pending offer whose sender no
+// longer holds one asset. Returns pid 24's team so a test can prove it stayed put.
+if ($method === 'DELETE' && $action === 'stale-trade-offer') {
+    // Offer 9101: Stars "send" pid 24 (a Cougars player) to Metros, Metros send pid 10.
+    // Stale by construction: the ownership guard must refuse it on Accept.
+    $present = (int)($_GET['present'] ?? -1);
+    if ($present !== 0 && $present !== 1) {
+        http_response_code(400);
+        echo json_encode(['error' => 'stale-trade-offer requires present=0|1']);
+        $db->close();
+        exit;
+    }
+    $db->query("DELETE FROM ibl_trade_info WHERE tradeofferid = 9101");
+    $db->query("DELETE FROM ibl_trade_offers WHERE id = 9101");
+    if ($present === 1) {
+        $db->query("INSERT INTO ibl_trade_offers (id) VALUES (9101)");
+        $db->query("INSERT INTO ibl_trade_info (tradeofferid, itemid, itemtype, trade_from, trade_to, approval) VALUES
+            (9101, 24, '1', 'Stars', 'Metros', 'Metros'),
+            (9101, 10, '1', 'Metros', 'Stars', 'Metros')");
+    }
+    $result = $db->query("SELECT teamid FROM ibl_plr WHERE pid = 24");
+    $row = $result instanceof mysqli_result ? $result->fetch_assoc() : null;
+    echo json_encode([
+        'offer' => $present === 1 ? 'inserted' : 'removed',
+        'teamid' => is_array($row) ? (int)$row['teamid'] : null,
+    ]);
     $db->close();
     exit;
 }

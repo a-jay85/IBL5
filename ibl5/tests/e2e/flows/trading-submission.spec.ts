@@ -10,6 +10,7 @@ import {
   rejectOfferSafe,
   type FormData,
 } from '../helpers/trading';
+import { setStaleTradeOffer } from '../helpers/test-state';
 
 // Serial: tests create and consume trade offers sequentially.
 test.describe.configure({ mode: 'serial' });
@@ -598,8 +599,10 @@ test.describe('Trade submission: accept and reject', () => {
     // Find any offer card with an Accept button (user has the "hammer").
     // Self-created offers show "Awaiting Approval" — only partner-created
     // or seeded offers (where approval = user's team) have Accept.
+    // Skip the stale-offer card (9101) in case one is left over.
     const acceptableCard = page.locator('.trade-offer-card').filter({
       has: page.locator('.ibl-btn--success'),
+      hasNot: page.locator('[data-preview-offer="9101"]'),
     });
 
     await expect.poll(() => acceptableCard.count(), { message: 'CI seed must provide offers with Accept button' }).toBeGreaterThan(0);
@@ -632,6 +635,42 @@ test.describe('Trade submission: accept and reject', () => {
     if (setupDone && offerAId > 0) {
       await rejectOfferSafe(request, offerAId, offeringTeam, listeningTeam);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Stale offer: the sender no longer holds one asset
+// ---------------------------------------------------------------------------
+
+test.describe('Trade accept: stale offer is refused (UI)', () => {
+  test.afterEach(async ({ request }) => {
+    await setStaleTradeOffer(request, false);
+  });
+
+  test('accept stale offer via UI is refused and keeps the offer', async ({ appState, page, request }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    const before = await setStaleTradeOffer(request, true);
+    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+
+    const staleCard = page.locator('.trade-offer-card').filter({
+      has: page.locator('[data-preview-offer="9101"]'),
+    });
+    await expect(staleCard).toHaveCount(1);
+
+    await Promise.all([
+      page.waitForURL(/result=accept_error/),
+      staleCard.locator('.ibl-btn--success').click(),
+    ]);
+    await expect(page.locator('.ibl-alert--error')).toContainText(
+      'no longer belongs to the team sending it',
+    );
+    await assertNoPhpErrors(page, 'after stale accept');
+
+    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+    await expect(staleCard, 'refused offer stays so the GM can reject it').toHaveCount(1);
+
+    const after = await setStaleTradeOffer(request, false);
+    expect(after.teamid, 'pid 24 must not move on a refused accept').toBe(before.teamid);
   });
 });
 

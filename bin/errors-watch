@@ -30,6 +30,8 @@ EW_TOKEN=""
 EW_SEND_FAILED=0
 EW_COVERS=""
 EW_SENT_SID=""
+# The parity loop's own 4 h lock limit. Also the longest it can hold a pl-* post.
+readonly EW_PARITY_LOOP_HOLD_S=14400
 
 # EW_RUN_LIMITED: perl -e "$EW_RUN_LIMITED" <seconds> <cmd>...
 # Runs cmd and waits. At the limit it stops cmd and every process under it, then exits 142.
@@ -479,14 +481,57 @@ ew_slug_key() {
     printf '%s' "${k:0:60}"
 }
 
+# ew_common_dir: the git common dir of the main checkout. Fails when git cannot say.
+ew_common_dir() { git -C "$(ew_main_dir)" rev-parse --path-format=absolute --git-common-dir 2>/dev/null; }
+
+# ew_tree_args <pid>: the args of <pid> and of every process under it, one line each.
+ew_tree_args() {
+    { ps -A -o pid= -o ppid= -o args= 2>/dev/null || true; } | awk -v root="$1" '
+        { pid[NR] = $1; ppid[NR] = $2; a = $0; sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]*/, "", a); args[NR] = a }
+        END {
+            want[root] = 1; changed = 1
+            while (changed) { changed = 0; for (i = 1; i <= NR; i++) if (want[ppid[i]] && !want[pid[i]]) { want[pid[i]] = 1; changed = 1 } }
+            for (i = 1; i <= NR; i++) if (want[pid[i]]) print args[i]
+        }'
+}
+
+# ew_pr_cycle_on <pid> <pr>: 0 when a process in the job's tree runs with --only listing <pr>.
+# A pr-cycle job with no --only works the whole fleet and holds nothing.
+ew_pr_cycle_on() {
+    local line n
+    local -a list
+    while IFS= read -r line; do
+        [[ "$line" =~ (^|[[:space:]])--only[[:space:]=]([0-9,]+) ]] || continue
+        IFS=, read -ra list <<< "${BASH_REMATCH[2]}"
+        for n in "${list[@]}"; do [[ -n "$n" ]] && (( 10#$n == 10#$2 )) && return 0; done
+    done < <(ew_tree_args "$1")
+    return 1
+}
+
+# ew_parity_loop_on <post ts>: 0 while a parity loop run holds its loop.lock, for at most
+# EW_PARITY_LOOP_HOLD_S after the post. The lock names no row, so it holds every pl-* post.
+# The pid file reads "<pid> <epoch> <host>"; pid 0 marks a run spread over many processes.
+ew_parity_loop_on() {
+    local pid="" epoch="" host=""
+    (( EW_NOW - $1 < EW_PARITY_LOOP_HOLD_S )) || return 1
+    read -r pid epoch host 2>/dev/null < "$(ew_main_dir)/jsb-native/parity/state/loop.lock/pid" || return 1
+    [[ "$pid" =~ ^[0-9]+$ && "$epoch" =~ ^[0-9]+$ ]] || return 1
+    (( EW_NOW - 10#$epoch <= EW_PARITY_LOOP_HOLD_S )) || return 1
+    (( 10#$pid == 0 )) || kill -0 "$pid" 2>/dev/null
+}
+
 # ew_other_automation <key>: 0 while another automation is working on the same problem.
-ew_other_automation() {
-    local key="$1" snap slug wt="" lk main listing line branch _pid _status label common fixer parity
+ew_other_automation() { # <key> [post ts]
+    local key="$1" ts="${2:-0}" snap slug wt="" lk main listing line branch _pid _status label common fixer parity row
     case "$key" in
         pr-*)
             snap=$(ljob_snapshot)
             while IFS=$'\t' read -r _pid _status label; do
                 [[ "$label" == "com.ibl5.post-plan-fleet-${key#pr-}" ]] && return 0
+                [[ "$label" =~ ^com\.ibl5\.prburndown-job-${key#pr-}-[0-9]+$ ]] && return 0
+                if [[ "$label" == com.ibl5.pr-cycle-* && "$_pid" =~ ^[0-9]+$ ]]; then
+                    ew_pr_cycle_on "$_pid" "${key#pr-}" && return 0
+                fi
             done <<< "$snap"
             ;;
         slug-*)
@@ -512,9 +557,16 @@ ew_other_automation() {
             done <<< "$listing"
             ;;
         pl-*)
-            common=$(git -C "$SELF_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
-            parity="$common/jsb-parity-port.lock/pid"
-            ew_pid_file_live "$parity" && return 0
+            row=$((10#${key#pl-}))
+            if common=$(ew_common_dir); then
+                parity="$common/jsb-parity-port.lock/pid"
+                ew_pid_file_live "$parity" && return 0
+            fi
+            snap=$(ljob_snapshot)
+            while IFS=$'\t' read -r _pid _status label; do
+                [[ "$label" =~ ^com\.ibl5\.jsb-port-local-jsb-port-pl-([0-9]+)(-r[0-9]+)?$ ]] && (( 10#${BASH_REMATCH[1]} == row )) && return 0
+            done <<< "$snap"
+            ew_parity_loop_on "$ts" && return 0
             ;;
     esac
     return 1
@@ -658,6 +710,79 @@ ew_owner_posts() {
     return 0
 }
 
+# ew_note_held <key>: list the posts another job held, so their start re-checks the problem.
+ew_note_held() { mkdir -p "$EW_STATE/held" && ew_key_ids "$1" > "$EW_STATE/held/$1"; return 0; }
+
+# ew_prune_held: drop markers whose posts all left the spool by another path (daily cap,
+# 24 h fallback). A leftover marker could close a later post that no job ever held.
+ew_prune_held() {
+    local f id
+    for f in "$EW_STATE"/held/*; do
+        [[ -e "$f" ]] || continue
+        while read -r id; do
+            [[ -e "$EW_STATE/spool/$id.json" ]] && continue 2
+        done < "$f"
+        rm -f "$f"
+    done
+    return 0
+}
+
+# ew_newer_try <key>: 0 when the parity run dir holds a later try of the row than every
+# spooled post of the key names. A post with no -rN suffix is try 0. Unknown means 1.
+ew_newer_try() {
+    local key="$1" row seen=-1 id text k f name common
+    row=$((10#${key#pl-}))
+    for id in $(ew_key_ids "$key"); do
+        text=$(jq -r '.fields.content // .first60 // ""' "$EW_STATE/spool/$id.json" 2>/dev/null) || return 1
+        [[ "$text" =~ jsb-port-pl-([0-9]+)(-r([0-9]+))? ]] || return 1
+        (( 10#${BASH_REMATCH[1]} == row )) || return 1
+        k=$((10#${BASH_REMATCH[3]:-0}))
+        (( k > seen )) && seen=$k
+    done
+    (( seen >= 0 )) || return 1
+    common=$(ew_common_dir) || return 1
+    for f in "$common"/jsb-parity-run/jsb-port-pl-*; do
+        name="${f##*/}"
+        [[ "$name" =~ ^jsb-port-pl-([0-9]+)-r([0-9]+)\.(sh|log)$ ]] || continue
+        (( 10#${BASH_REMATCH[1]} == row && 10#${BASH_REMATCH[2]} > seen )) && return 0
+    done
+    return 1
+}
+
+# ew_problem_gone <key>: print why and return 0 when the problem ended while its posts
+# waited. A failed or slow gh call, or any answer but MERGED or CLOSED, returns 1.
+ew_problem_gone() {
+    local key="$1" state
+    case "$key" in
+        pr-*)
+            [[ "${key#pr-}" =~ ^[0-9]+$ ]] || return 1
+            state=$(perl -e "$EW_RUN_LIMITED" 20 gh pr view "${key#pr-}" --repo a-jay85/IBL5 --json state --jq .state 2>/dev/null) || return 1
+            case "$state" in
+                MERGED|CLOSED) printf 'PR %s is %s' "${key#pr-}" "$state"; return 0 ;;
+            esac
+            ;;
+        pl-*)
+            ew_newer_try "$key" && { printf 'a newer try of %s exists' "$key"; return 0; }
+            ;;
+    esac
+    return 1
+}
+
+# ew_close_gone <key> <reason> <id>...: close posts whose problem is gone. No session and
+# no new message: done/ keeps each record with the reason, the post gets the done emoji,
+# and gone.log gets one line.
+ew_close_gone() {
+    local key="$1" reason="$2" id tmp
+    shift 2
+    for id in "$@"; do
+        tmp="$EW_STATE/spool/$id.json.tmp"
+        if jq --arg r "$reason" '. + {closed_gone: $r}' "$EW_STATE/spool/$id.json" > "$tmp"; then mv "$tmp" "$EW_STATE/spool/$id.json"; else rm -f "$tmp"; fi
+    done
+    ew_mark "done" "$@"
+    ew_retire "$@"
+    printf '%s\t%s\t%s\t%s\n' "$EW_NOW" "$key" "$reason" "$*" >> "$EW_STATE/gone.log"
+}
+
 ew_dispatch() {
     local id rec ts key owner_direct handler_prefix first60 kd reason
     local checked=0 blocked="" newest n last waiting
@@ -730,7 +855,8 @@ ew_dispatch() {
             fi
             continue
         fi
-        if ew_other_automation "$key"; then
+        if ew_other_automation "$key" "$ts"; then
+            ew_note_held "$key"
             continue
         fi
         n=$(grep -c . "$EW_STATE/daily/$(ew_day).counted" 2>/dev/null) || n=0
@@ -741,6 +867,22 @@ ew_dispatch() {
         fi
         # At the cap the post stays spooled; later posts of the running key still fold.
         if (( $(ew_live_sessions) >= EW_MAX_SESSIONS )); then continue; fi
+        ew_prune_held
+        if [[ -e "$EW_STATE/held/$key" ]]; then
+            # Close only the posts a job held. A post that arrived after the last held
+            # tick never waited on that job, so it still gets its own session.
+            ids=()
+            while read -r hid; do
+                [[ -n "$hid" && -e "$EW_STATE/spool/$hid.json" ]] && ids+=("$hid")
+            done < "$EW_STATE/held/$key"
+            rm -f "$EW_STATE/held/$key"
+            if (( ${#ids[@]} > 0 )) && reason=$(ew_problem_gone "$key"); then
+                ew_close_gone "$key" "$reason" "${ids[@]}"
+                if [[ -z "$(ew_key_ids "$key")" ]]; then continue; fi
+                id=$(ew_key_ids "$key" | awk '!f {print; f=1}') || id=""
+                [[ -n "$id" ]] || continue
+            fi
+        fi
         ew_start_session "$key" "$id"
     done
     for key in "${!caused[@]}"; do

@@ -3,6 +3,7 @@ package sim
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"testing"
@@ -156,17 +157,32 @@ func pl0035Cand2Sweep(t *testing.T, rec int, c pl0035Cand, required bool) sweepC
 	return sweepCand{PID: c.PID, Energy: *c.Energy, Fouls: *c.Fouls, Injury: *c.Injury, TakenIdx: *c.TakenIdx}
 }
 
-// pl0035SwapRecords and pl0035BenchRecords list the capture records whose sweep
-// reaches a tail the port lacks: the position swap alone, or the bench scan
-// and then the swap. The test fails if the set moves. The swap records are
-// the capture's records whose exit blowout flag is set.
-var (
-	pl0035SwapRecords = []int{
-		46, 47, 48, 137, 138, 139, 224, 225, 226, 227, 228, 229, 230,
-		267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278,
+// errPl0035NoTail marks a capture in which no record sets its exit blowout
+// flag. On such a capture the swap tail branch of the sweep tests never runs.
+var errPl0035NoTail = errors.New("no capture record has its exit blowout flag set; the swap tail branch would go untested")
+
+// pl0035TailRecords lists the records of capture c whose exit blowout flag is
+// set. Those are the records whose sweep reaches the position swap, a tail
+// the port lacks: subSweep returns errSubSweepSwap when its blowout flag is
+// set, and the sweep tests assert that flag against the capture on every
+// record. The set comes from the capture, so a recapture of pl-0035 needs no
+// edit here. An empty set is an error, so the tail branch cannot go untested.
+func pl0035TailRecords(c jsbtrace.Capture) ([]int, error) {
+	var tails []int
+	for i, rec := range c.Records {
+		var out pl0035SweepOut
+		if err := json.Unmarshal(rec.Out, &out); err != nil {
+			return nil, fmt.Errorf("record %d: decode out: %w", i, err)
+		}
+		if out.Garbage == 1 {
+			tails = append(tails, i)
+		}
 	}
-	pl0035BenchRecords []int // no record in this capture reaches the bench scan
-)
+	if len(tails) == 0 {
+		return nil, errPl0035NoTail
+	}
+	return tails, nil
+}
 
 // TestTracePinnedPl0035Sweep replays every capture record through subSweep
 // with the record's draws as the stream. On all records it asserts with exact
@@ -181,11 +197,20 @@ var (
 // position against the slot's, which the capture does not log either. On
 // those records pl0035CheckTail pins what the logged fields allow.
 func TestTracePinnedPl0035Sweep(t *testing.T) {
-	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	pl0035Sweep(t, jsbtrace.MustLoad(t, "pl-0035.jsonl"))
+}
+
+// pl0035Sweep runs the sweep checks on capture c, so a test can feed it the
+// real capture or an in-memory variant of it.
+func pl0035Sweep(t *testing.T, c jsbtrace.Capture) {
 	if len(c.Records) == 0 {
 		t.Fatal("capture holds no records")
 	}
-	var swapRecs, benchRecs, blowoutRecs []int
+	tails, tailErr := pl0035TailRecords(c)
+	if tailErr != nil {
+		t.Fatal(tailErr)
+	}
+	var swapRecs, benchRecs []int
 	for i, rec := range c.Records {
 		var in pl0035SweepIn
 		var out pl0035SweepOut
@@ -269,9 +294,6 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 		if want := out.Garbage == 1; res.Garbage != want {
 			t.Fatalf("record %d: blowout flag %v, capture %d", i, res.Garbage, out.Garbage)
 		}
-		if out.Garbage == 1 {
-			blowoutRecs = append(blowoutRecs, i)
-		}
 
 		if sweepErr != nil {
 			pl0035CheckTail(t, i, in, out, res, errors.Is(sweepErr, errSubSweepBenchScan))
@@ -293,12 +315,74 @@ func TestTracePinnedPl0035Sweep(t *testing.T) {
 			t.Fatalf("record %d: lineup %v, capture %v", i, wantLineup, out.Lineup)
 		}
 	}
-	if !reflect.DeepEqual(blowoutRecs, pl0035SwapRecords) {
-		t.Fatalf("records with the capture's exit blowout flag set %v, want the swap records %v", blowoutRecs, pl0035SwapRecords)
+	// No pl-0035 record reached the bench scan when this test was written, so
+	// pl0035CheckTail's bench branch has never run against a capture. A
+	// recapture that reaches it needs that branch reviewed first.
+	if len(benchRecs) != 0 {
+		t.Fatalf("bench-scan records %v; review pl0035CheckTail's bench branch against the capture before accepting them", benchRecs)
 	}
-	if !reflect.DeepEqual(swapRecs, pl0035SwapRecords) || !reflect.DeepEqual(benchRecs, pl0035BenchRecords) {
-		t.Fatalf("swap-only records %v (want %v), bench-scan records %v (want %v)",
-			swapRecs, pl0035SwapRecords, benchRecs, pl0035BenchRecords)
+	if !reflect.DeepEqual(swapRecs, tails) {
+		t.Fatalf("records where the port reports the swap tail %v, want the records whose capture exit blowout flag is set %v", swapRecs, tails)
+	}
+}
+
+// pl0035Doubled returns capture c with its records appended to themselves.
+// It models a recapture that moves every record: the second copy's records
+// sit at new positions. The sweep tests rebuild all state per record, so the
+// seam between the copies carries nothing.
+func pl0035Doubled(c jsbtrace.Capture) jsbtrace.Capture {
+	recs := make([]jsbtrace.Record, 0, 2*len(c.Records))
+	recs = append(recs, c.Records...)
+	recs = append(recs, c.Records...)
+	return jsbtrace.Capture{Header: c.Header, Records: recs}
+}
+
+// TestTracePinnedPl0035SweepDoubledCapture runs the sweep checks on pl-0035
+// with its records doubled. It fails if a check pins a record position.
+func TestTracePinnedPl0035SweepDoubledCapture(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	d := pl0035Doubled(c)
+	if len(d.Records) != 2*len(c.Records) {
+		t.Fatalf("doubled capture holds %d records, want %d", len(d.Records), 2*len(c.Records))
+	}
+	tails, err := pl0035TailRecords(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dTails, err := pl0035TailRecords(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dTails) != 2*len(tails) {
+		t.Fatalf("doubled capture has %d tail records, want %d", len(dTails), 2*len(tails))
+	}
+	pl0035Sweep(t, d)
+}
+
+// TestTracePinnedPl0035TailRecordsFloor checks the tail-set floor on the real
+// capture: pl-0035 has tail records, and the same capture with them removed
+// is rejected with errPl0035NoTail.
+func TestTracePinnedPl0035TailRecordsFloor(t *testing.T) {
+	c := jsbtrace.MustLoad(t, "pl-0035.jsonl")
+	tails, err := pl0035TailRecords(c)
+	if err != nil || len(tails) == 0 {
+		t.Fatalf("pl-0035: tail records %v, error %v; want a non-empty set", tails, err)
+	}
+	isTail := map[int]bool{}
+	for _, r := range tails {
+		isTail[r] = true
+	}
+	calm := jsbtrace.Capture{Header: c.Header}
+	for i, rec := range c.Records {
+		if !isTail[i] {
+			calm.Records = append(calm.Records, rec)
+		}
+	}
+	if len(calm.Records) == 0 {
+		t.Fatal("pl-0035 holds only tail records; the floor check has nothing to run on")
+	}
+	if got, err := pl0035TailRecords(calm); !errors.Is(err, errPl0035NoTail) {
+		t.Fatalf("capture without blowout records: tail records %v, error %v; want errPl0035NoTail", got, err)
 	}
 }
 

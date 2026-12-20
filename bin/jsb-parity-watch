@@ -724,7 +724,7 @@ loop_worktree_hit() {
     [ -d "$wtdir" ] || return 1
     git -C "$wtdir" rev-parse --git-dir >/dev/null 2>&1 || return 1
     base=$(git -C "$wtdir" merge-base HEAD origin/master 2>/dev/null) || base=HEAD
-    files=$({ git -C "$wtdir" diff --name-only "$base" 2>/dev/null; git -C "$wtdir" ls-files --others --exclude-standard 2>/dev/null; } || true)
+    files=$({ git -C "$wtdir" diff --name-only -z "$base" 2>/dev/null; git -C "$wtdir" ls-files -z --others --exclude-standard 2>/dev/null; } | tr '\0' '\n' || true)
     grep -m 1 -oE "$LOOP_PR_PATH_RE" <<< "$files"
 }
 

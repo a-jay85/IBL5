@@ -56,7 +56,7 @@ interface AllStarTeamRepositoryInterface
      * Rename an All-Star team by updating the name on a team boxscore record
      *
      * @param int $recordId Primary key of the ibl_box_scores_teams row
-     * @param string $newName New team name (max 16 chars)
+     * @param string $newName New team name (max 32 chars)
      * @return int 1 when the All-Star row was renamed, 0 when no All-Star (visitor 50 / home 51)
      *             row has that id or the name is unchanged, or self::RENAME_DUPLICATE_NAME when the
      *             other team in the same All-Star game already has that name

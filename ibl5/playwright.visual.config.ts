@@ -37,7 +37,9 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: 0,
   workers: process.env.CI ? 3 : 1,
-  reporter: [['html', { open: 'never' }], ['json', { outputFile: 'test-results.json' }], ['list']],
+  // vr-expected-views.ts writes vr-actuals/expected-views.json so
+  // bin/vr-build-gallery can list a view that never wrote render A (backlog#2364).
+  reporter: [['html', { open: 'never' }], ['json', { outputFile: 'test-results.json' }], ['list'], ['./tests/e2e/vr-expected-views.ts']],
 
   expect: {
     timeout: 10_000,

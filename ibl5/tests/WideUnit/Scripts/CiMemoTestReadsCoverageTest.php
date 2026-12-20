@@ -50,6 +50,13 @@ PHP;
             [self::hit(2, 'ibl5/design/base.css')],
             self::scanSource($source, self::TEST_FILE),
         );
+
+        // Only `dirname` itself walks up from the anchor. A lookalike name resolves to nothing.
+        foreach (['dirnamex', 'basename'] as $function) {
+            $lookalike = "<?php file_get_contents({$function}(__DIR__, 2) . '/design/base.css');";
+
+            self::assertSame([], self::scanSource($lookalike, self::TEST_FILE), $function);
+        }
     }
 
     public function testDetectorResolvesConstAndVariableBases(): void
@@ -146,6 +153,16 @@ chdir(dirname(__DIR__, 3));
 PHP;
 
         self::assertSame([], self::scanSource($source, self::TEST_FILE));
+
+        // A sibling whose name only starts like the tests tree still needs a manifest entry.
+        $sibling = <<<'PHP'
+<?php file_get_contents(__DIR__ . '/../../testsx/a.json');
+PHP;
+
+        self::assertSame(
+            [self::hit(1, 'ibl5/testsx/' . 'a.json')],
+            self::scanSource($sibling, self::TEST_FILE),
+        );
     }
 
     public function testCoverageCheckFailsForUncoveredTrackedFile(): void
@@ -216,6 +233,17 @@ PHP;
         self::assertCount(count($exempt), $matched, 'Every EXEMPT key must match a live hit.');
     }
 
+    public function testEveryTestsManifestPathspecMatchesATrackedFile(): void
+    {
+        // bin/ci-memo exits 3 on a pathspec that matches nothing, which forces a memo miss.
+        $root = dirname(__DIR__, 4);
+
+        foreach (self::manifestSpecs($root) as $spec) {
+            self::assertNotSame([], self::gitFiles($root, [$spec]), "Dead pathspec: {$spec}");
+        }
+        self::assertSame([], self::gitFiles($root, ['ibl5/jslib-gone']));
+    }
+
     public function testEveryAnchoredTestReadIsCoveredByTestsManifest(): void
     {
         $root = dirname(__DIR__, 4);
@@ -226,12 +254,7 @@ PHP;
 
         $tracked = self::gitFiles($root, []);
 
-        $specs = [];
-        exec(escapeshellarg($root . '/bin/ci-memo') . ' paths tests', $specs, $rc);
-        self::assertSame(0, $rc, 'bin/ci-memo paths tests failed');
-        self::assertNotSame([], $specs, 'bin/ci-memo paths tests printed no pathspec');
-
-        $covered = self::gitFiles($root, $specs);
+        $covered = self::gitFiles($root, self::manifestSpecs($root));
 
         $exempt = self::exemptions();
         $hits = array_values(array_filter(
@@ -373,6 +396,20 @@ PHP;
         }
 
         return $hits;
+    }
+
+    /**
+     * @return non-empty-array<array-key, string>
+     */
+    private static function manifestSpecs(string $root): array
+    {
+        $specs = [];
+        $rc = 0;
+        exec(escapeshellarg($root . '/bin/ci-memo') . ' paths tests', $specs, $rc);
+        self::assertSame(0, $rc, 'bin/ci-memo paths tests failed');
+        self::assertNotSame([], $specs, 'bin/ci-memo paths tests printed no pathspec');
+
+        return $specs;
     }
 
     /**

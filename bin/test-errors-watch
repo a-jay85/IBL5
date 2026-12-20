@@ -500,6 +500,7 @@ prburndown_holds_its_pr() {
     posts "$(plain "$((T0 - 100))" "PR #4898 failed")"
     tick
     h_eq "prburndown_holds_its_pr: no session, post kept" "0 1" "$(handles) $(spooled)"
+    h_exists "prburndown_holds_its_pr: the hold is marked" "$STATE/held/pr-4898"
     bg_kill
 }
 
@@ -508,6 +509,7 @@ prburndown_near_miss_starts() {
     posts "$(plain "$((T0 - 100))" "PR #4898 failed")"
     tick
     h_eq "prburndown_near_miss_starts: a session starts" 1 "$(handles)"
+    h_absent "prburndown_near_miss_starts: no hold on pr-4898" "$STATE/held/pr-4898"
     bg_kill
 }
 

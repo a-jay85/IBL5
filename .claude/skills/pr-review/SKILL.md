@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-5
-last_verified: 2026-12-17
+last_verified: 2026-12-20
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -61,10 +61,21 @@ Store all of these results. You pass them as context to the agents below.
 
 ## Step 3: Launch parallel agents (merged by tier)
 
-**Read** `.claude/review-shared/_review-agents.md` with `limit: 250` for the canonical agent definitions. It defines 2 merged agents (A=architecture+bugs+DB+git history+code comments, C=previous PRs). For a PR touching shell, workflow, or `.claude/` prose files, also **Read** `.claude/review-shared/_shell-workflow-agent.md` with `limit: 300` (Agent E). It gets `$DIFF` from Step 2c and the file list from Step 2b like every other agent, and the no-`gh pr diff` rule below applies to it unchanged. No awk pre-slice here: `/pr-review` has no `$DIFF_FILE` temp file, and its 100KB fallback path already handles oversized diffs. Every agent closes each finding with the § Per-finding fields metadata line (severity, pre-existing, bug class, other instances); carry those fields into Step 4 and Step 6.
+Do not Read the agent definition files yourself. Each agent reads its own, so a read here pays for the same text twice. Open the agent's prompt with its line from this table, and write the absolute path (`git rev-parse --show-toplevel` gives the root):
+
+| Agent | First line of its prompt |
+|---|---|
+| A | `Read <root>/.claude/review-shared/_review-agents.md first. You are Agent A. Follow § Common preamble, § Per-finding fields and § Agent A.` Then name the sections to run and the sections to skip. |
+| C | `You are Agent C. First run: sed -n '/^## Agent C/,$p' <root>/.claude/review-shared/_review-agents.md. Follow what it prints and do not Read the whole file.` |
+| E | `Read <root>/.claude/review-shared/_shell-workflow-agent.md first. You are Agent E. Follow the whole file. Your diff is not pre-sliced, so skip sections outside your scope.` |
+
+Do not restate or summarize the definitions in the prompt. If an agent reports that it could not read its file, Read that file and launch the agent again with the text in its prompt.
+
+Agents A and E close each finding with one metadata line: `severity`, `pre-existing`, `bug class`, `other instances`. Carry those fields into Step 4 and Step 6.
 
 Launch applicable agents in parallel. Each agent receives:
-- The filtered diff from Step 2c
+- Its first line from the table above
+- The filtered diff from Step 2c (not Agent C, which takes the file list only)
 - The file list from Step 2b
 - Directory-specific CLAUDE.md content(s) from Step 2d (if any)
 

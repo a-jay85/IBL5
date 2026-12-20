@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness.conflict import abort_and_restore
+from harness.conflict import _untracked_now, abort_and_restore
 from harness.state import HarnessError
 
 
@@ -68,3 +68,63 @@ def test_abort_without_baseline_keeps_new_untracked_file(repo):
     assert (repo / "model-made.txt").exists()
     assert (repo / "pre-existing.txt").exists()
     assert (repo / "ignored.log").exists()
+
+
+def _abort_with_baseline(repo, pre, base):
+    with pytest.raises(HarnessError) as exc:
+        abort_and_restore(_runner(repo), worktree=str(repo), pre_rebase_sha=pre,
+                          reason="refused", untracked_before=base)
+    return exc.value.detail
+
+
+def _write_model_files(repo):
+    (repo / "model-made.txt").write_text("new\n")
+    (repo / "new dir").mkdir()
+    (repo / "new dir" / "model made.txt").write_text("new\n")
+
+
+def test_abort_removes_untracked_files_created_after_baseline(repo):
+    pre = _git(repo, "rev-parse", "HEAD").strip()
+    base = _untracked_now(_runner(repo))
+    _write_model_files(repo)
+
+    assert _abort_with_baseline(repo, pre, base) == "refused"
+    assert not (repo / "model-made.txt").exists()
+    assert not (repo / "new dir" / "model made.txt").exists()
+
+
+def test_abort_keeps_preexisting_untracked_file(repo):
+    pre = _git(repo, "rev-parse", "HEAD").strip()
+    base = _untracked_now(_runner(repo))
+    _write_model_files(repo)
+
+    _abort_with_baseline(repo, pre, base)
+
+    assert (repo / "pre-existing.txt").read_text() == "keep\n"
+
+
+def test_abort_keeps_ignored_file_created_after_baseline(repo):
+    pre = _git(repo, "rev-parse", "HEAD").strip()
+    base = _untracked_now(_runner(repo))
+    (repo / "new.log").write_text("keep\n")
+
+    _abort_with_baseline(repo, pre, base)
+
+    assert (repo / "new.log").exists()
+    assert (repo / "ignored.log").exists()
+
+
+def test_abort_fails_loudly_when_new_file_cannot_be_removed(repo, monkeypatch):
+    pre = _git(repo, "rev-parse", "HEAD").strip()
+    base = _untracked_now(_runner(repo))
+    (repo / "model-made.txt").write_text("new\n")
+
+    def raising_fn(path, *args, **kwargs):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(os, "remove", raising_fn)
+
+    detail = _abort_with_baseline(repo, pre, base)
+
+    assert detail.startswith("RESTORE-FAILED: new untracked files left after reset: ")
+    assert "model-made.txt" in detail

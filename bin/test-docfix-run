@@ -214,6 +214,10 @@ gq() { git -c user.email=t@t -c user.name=t "$@"; }
 gq -C "$root" worktree add -q -b "$1" "$root/wts/$1" origin/master
 if [ -n "${SHIM_WTNEW_COMMIT:-}" ]; then gq -C "$root/wts/$1" commit -q --allow-empty -m work; fi
 if [ -n "${SHIM_WTNEW_DIRTY:-}" ]; then echo stray > "$root/wts/$1/stray.txt"; fi
+if [ -n "${SHIM_WTNEW_BYSTANDER:-}" ]; then
+    gq -C "$root/wts/$1" checkout -q -b "other-$1"
+    gq -C "$root" worktree add -q "$root/wts/bystander" "$1"
+fi
 W
     chmod +x "$SB/bin/wt-new" "$SB/bin/wt-remove" "$SB/bin/wt-down"
     printf '%s' "$SB"
@@ -2334,6 +2338,17 @@ R21="$(run_docfix "$SB" "" "" "21" "probe.md")"
   && ok "(21e) successful launch: worktree kept (trap disarmed after submit)" \
   || bad "(21e) successful launch keeps the worktree ($R21)"
 
+# Case 21f: submit fails while a bystander worktree holds branch $DS. The new
+# worktree sits on branch other-$DS, so a bare-name lookup would pick the
+# bystander (backlog#2531). The aborted worktree goes and the bystander stays.
+SB="$(build_git_sandbox)"
+R21="$(SHIM_WTNEW_BYSTANDER=1 SHIM_LAUNCHCTL_SUBMIT_RC=1 run_docfix "$SB" "" "" "21" "probe.md")"
+{ [ "$R21" != "rc=0" ] && [ -d "$SB/wts/bystander" ] && [ ! -d "$SB/wts/$DS" ] \
+    && [ -n "$(git -C "$SB" branch --list "$DS")" ] \
+    && [ ! -e "$SB/home/claude-plans/$DS.md" ]; } \
+  && ok "(21f) submit failure: aborted worktree removed, bystander holding branch $DS kept" \
+  || bad "(21f) bystander kept, aborted worktree removed ($R21)"
+
 # docfix_no_plist_helpers: docfix-run launches through ljob_submit only.
 if grep -qE 'ljob_write_runner_plist|ljob_bootstrap' "$REAL_DOCFIX"; then
   bad "docfix_no_plist_helpers: $REAL_DOCFIX still calls ljob_write_runner_plist or ljob_bootstrap"
@@ -2375,10 +2390,11 @@ PPN
     cat > "$T/wt-remove" <<WTR
 #!/usr/bin/env bash
 echo "\$1" >> "$SB/wt-remove-calls"
-wt="$SB/wts/\$1"
+case "\$1" in /*) wt="\$1" ;; *) wt="$SB/wts/\$1" ;; esac
 [ -d "\$wt" ] || exit 0
+br="\$(git -C "\$wt" rev-parse --abbrev-ref HEAD)"
 if [ -z "\$(git -C "\$wt" status --porcelain)" ] && [ -z "\$(git -C "\$wt" rev-list origin/master..HEAD)" ]; then
-    git worktree remove --force "\$wt" && git branch -q -D "\$1"
+    git worktree remove --force "\$wt" && git branch -q -D "\$br"
 fi
 WTR
     printf '#!/usr/bin/env bash\necho "$1" >> "%s/veronly-calls"\nexit 0\n' "$SB" > "$T/docfix-check-veronly"
@@ -2726,7 +2742,7 @@ SB="$(build_split_repo)"
 split_doc "$SB" .claude/rules/held.md; split_start "$SB"
 split_edit "$SB" .claude/rules/held.md; split_commit "$SB" "docs: held only"
 run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
-{ [ "$SRC" -eq 0 ] && [ ! -d "$SB/wts/$SPLIT_SLUG" ] && ! has_branch "$SB" "$SPLIT_SLUG" \
+{ [ "$SRC" -eq 0 ] && [ ! -d "$SB/wts/$SPLIT_SLUG" ] && grep -qxF "$SB/wts/$SPLIT_SLUG" "$SB/wt-remove-calls" && ! has_branch "$SB" "$SPLIT_SLUG" \
     && [ ! -e "$(AP_OF "$SB")" ] && grep -qx '<!-- tracking-issue: closes #7 -->' "$(RP_OF "$SB")" \
     && [ "$(fire_count "$SB")" -eq 1 ] && [ "$(cut -d'|' -f1 "$SB/fires")" = "$SPLIT_REV" ]; } \
   && ok "split-all-review: auto pile removed, review closes, one fire" \
@@ -2757,7 +2773,7 @@ cp "$(AP_OF "$SB")" "$SB/ap.before"
 printf 'Master moved on.\n' >> "$SB/main/.claude/rules/held.md"
 git -C "$SB/main" commit -qam "master edit" && git -C "$SB/main" push -q origin master && git -C "$SB/main" fetch -q origin
 run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
-{ [ "$SRC" -eq 3 ] && ! has_branch "$SB" "$SPLIT_REV" && [ ! -e "$(RP_OF "$SB")" ] && [ ! -d "$SB/wts/$SPLIT_REV" ] \
+{ [ "$SRC" -eq 3 ] && ! has_branch "$SB" "$SPLIT_REV" && [ ! -e "$(RP_OF "$SB")" ] && [ ! -d "$SB/wts/$SPLIT_REV" ] && grep -qxF "$SB/wts/$SPLIT_REV" "$SB/wt-remove-calls" \
     && cmp -s "$SB/ap.before" "$(AP_OF "$SB")" && [ "$(split_head "$SB")" = "$ORIG_H" ] \
     && [ "$(fire_count "$SB")" -eq 0 ]; } \
   && ok "split-apply-conflict-aborts: exit 3, no review branch or plan, auto plan unchanged, zero fires" \

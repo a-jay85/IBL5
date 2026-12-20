@@ -558,9 +558,13 @@ export CLAUDE_HEADLESS=1
 # reap-exempt instead: the unusable-impl_model skip runs before any attempt, and
 # the DIVERGED-CONFLICT|DIVERGED-DIRTY worktree skip keeps a worktree that holds
 # work a human must resolve.
+# Both helpers get the worktree directory under $WORKTREES_ROOT. bin/wt-remove
+# looks a bare name up as a branch first, so a slug could reach another
+# worktree that holds a branch of that name (backlog#2531).
 reap_empty_worktree() {
-    (cd "$REPO" && "$REPO/bin/wt-down" --stop "$1") >> "$LOG" 2>&1 || true
-    (cd "$REPO" && "$REPO/bin/wt-remove" "$1" --if-empty) >> "$LOG" 2>&1 || true
+    local wt="$WORKTREES_ROOT/$1"
+    (cd "$REPO" && "$REPO/bin/wt-down" --stop "$wt") >> "$LOG" 2>&1 || true
+    (cd "$REPO" && "$REPO/bin/wt-remove" "$wt" --if-empty) >> "$LOG" 2>&1 || true
 }
 REPO="/Users/ajaynicolas/GitHub/IBL5"
 # This script's OWN tree, used to resolve the two prompt files it feeds to

@@ -224,7 +224,8 @@ split_abort() {
     if [ "$rc" -ne 0 ]; then
         if [ "$REV_CREATED" -eq 1 ]; then
             git -C "$REV_WT" reset -q --hard origin/master || true
-            (cd "$MAIN" && "$SPLIT_DIR/wt-remove" "$REV_SLUG" --if-empty) || true
+            # The directory, because a bare name is looked up as a branch first (backlog#2531).
+            (cd "$MAIN" && "$SPLIT_DIR/wt-remove" "$REV_WT" --if-empty) || true
             if [ ! -d "$REV_WT" ]; then rm -f "$REV_PLAN"; fi
         fi
         if [ "$AUTO_REWRITTEN" -eq 1 ]; then
@@ -389,7 +390,7 @@ FIRE_WTS=()
 if [ "${#FINAL_AUTO[@]}" -gt 0 ]; then
     FIRE_WTS+=("$AUTO_WT")
 else
-    (cd "$MAIN" && "$SPLIT_DIR/wt-remove" "$SLUG" --if-empty) || log "wt-remove $SLUG failed"
+    (cd "$MAIN" && "$SPLIT_DIR/wt-remove" "$AUTO_WT" --if-empty) || log "wt-remove $SLUG failed"
     if [ ! -d "$AUTO_WT" ]; then rm -f "$AUTO_PLAN"; fi
 fi
 [ "$REVIEW_COUNT" -gt 0 ] && FIRE_WTS+=("$REV_WT")

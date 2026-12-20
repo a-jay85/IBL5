@@ -79,7 +79,7 @@ jobs:
       ssh_unreachable: ${{ steps.dump.outputs.ssh_unreachable || steps.pull.outputs.ssh_unreachable }}
 
     # Ephemeral MariaDB used only for the restore self-test.
-    services:
+    services: &backup_services
       verify-db:
         image: ghcr.io/a-jay85/mirror/mariadb:10.11
         credentials:
@@ -95,7 +95,7 @@ jobs:
           --health-timeout=5s
           --health-retries=10
 
-    env:
+    env: &backup_env
       # Backup host is overridable via dispatch input for failure testing.
       BACKUP_HOST: ${{ github.event.inputs.ssh_host_override || secrets.HOST }}
       REMOTE_DATABASE: iblhoops_ibl5
@@ -114,7 +114,7 @@ jobs:
       DB_PASS: root
       DB_NAME: iblhoops_ibl5
 
-    steps:
+    steps: &backup_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup SSH
@@ -341,11 +341,25 @@ jobs:
           webhook-url: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL || secrets.DISCORD_DEV_WEBHOOK_URL }}
           fail-on-delivery: 'false'
 
+  # The prod firewall blocks one runner IP at a time, so this repeats the
+  # backup once from a new runner. It runs only when the first try could not
+  # reach the host; any other failure alerts at once.
+  backup-retry:
+    name: Dump, rotate, and verify restore (fresh runner)
+    needs: [mirror-ready, backup]
+    if: ${{ !cancelled() && needs.backup.result == 'failure' && needs.backup.outputs.ssh_unreachable == 'true' && github.event.inputs.ssh_host_override == '' }}
+    runs-on: ubuntu-26.04
+    environment: production-deploy
+    timeout-minutes: 30
+    services: *backup_services
+    env: *backup_env
+    steps: *backup_steps
+
   notify-backup-failure:
     name: Notify Backup Failure
     runs-on: ubuntu-26.04
-    needs: [mirror-ready, backup]
-    if: ${{ always() && (needs.backup.result == 'failure' || needs.mirror-ready.result == 'failure' || needs.backup.result == 'cancelled' || needs.mirror-ready.result == 'cancelled') }}
+    needs: [mirror-ready, backup, backup-retry]
+    if: ${{ always() && (needs.mirror-ready.result == 'failure' || needs.mirror-ready.result == 'cancelled' || needs.backup.result == 'cancelled' || needs.backup-retry.result == 'cancelled' || needs.backup-retry.result == 'failure' || (needs.backup.result == 'failure' && needs.backup-retry.result != 'success')) }}
     timeout-minutes: 5
 
     steps:
@@ -356,11 +370,14 @@ jobs:
         env:
           BACKUP_RESULT: ${{ needs.backup.result }}
           MIRROR_RESULT: ${{ needs.mirror-ready.result }}
+          RETRY_RESULT: ${{ needs.backup-retry.result }}
         run: |
           RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           VERDICT=FAILED
-          if [ "$BACKUP_RESULT" = "cancelled" ] || [ "$MIRROR_RESULT" = "cancelled" ]; then
+          if [ "$BACKUP_RESULT" = "cancelled" ] || [ "$MIRROR_RESULT" = "cancelled" ] || [ "$RETRY_RESULT" = "cancelled" ]; then
             VERDICT='CANCELLED (a job timed out or was cancelled)'
+          elif [ "$RETRY_RESULT" = "failure" ]; then
+            VERDICT='FAILED (the first try and the fresh-runner retry)'
           fi
           MSG=$(printf 'Production DB backup job %s (%s trigger).\n\nThe dump, its restore verification (row floors and the pre-dump row-count comparison), or the boxscore duplicate invariant did not finish or did not pass. Check the run: %s' "$VERDICT" "${{ github.event_name }}" "$RUN_URL")
           printf '%s' "$MSG" > /tmp/discord-msg.txt
@@ -376,15 +393,15 @@ jobs:
     name: Purge auth audit log past retention
     runs-on: ubuntu-26.04
     environment: production-deploy
-    needs: backup
+    needs: [backup, backup-retry]
     # Never purge without tonight's verified dump of the real host. A dispatch
     # with ssh_host_override backed up some other host, so it must not purge prod.
-    if: ${{ needs.backup.result == 'success' && github.event.inputs.ssh_host_override == '' }}
+    if: ${{ !cancelled() && (needs.backup.result == 'success' || needs.backup-retry.result == 'success') && github.event.inputs.ssh_host_override == '' }}
     timeout-minutes: 10
     outputs:
       ssh_unreachable: ${{ steps.purge.outputs.ssh_unreachable }}
 
-    steps:
+    steps: &purge_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup SSH
@@ -413,11 +430,20 @@ jobs:
           fi
           grep -qE '^purge-audit-log: (DRY RUN: |deleted |SKIP: )' "$RUNNER_TEMP/purge.log"
 
+  purge-retry:
+    name: Purge auth audit log past retention (fresh runner)
+    needs: [purge-audit-log]
+    if: ${{ !cancelled() && needs.purge-audit-log.result == 'failure' && needs.purge-audit-log.outputs.ssh_unreachable == 'true' }}
+    runs-on: ubuntu-26.04
+    environment: production-deploy
+    timeout-minutes: 10
+    steps: *purge_steps
+
   notify-purge-failure:
     name: Notify Audit-Log Purge Failure
     runs-on: ubuntu-26.04
-    needs: purge-audit-log
-    if: ${{ always() && (needs.purge-audit-log.result == 'failure' || needs.purge-audit-log.result == 'cancelled') }}
+    needs: [purge-audit-log, purge-retry]
+    if: ${{ always() && (needs.purge-audit-log.result == 'cancelled' || needs.purge-retry.result == 'cancelled' || needs.purge-retry.result == 'failure' || (needs.purge-audit-log.result == 'failure' && needs.purge-retry.result != 'success')) }}
     timeout-minutes: 5
 
     steps:
@@ -427,10 +453,11 @@ jobs:
         continue-on-error: true
         env:
           PURGE_RESULT: ${{ needs.purge-audit-log.result }}
+          RETRY_RESULT: ${{ needs.purge-retry.result }}
         run: |
           RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           VERDICT=FAILED
-          if [ "$PURGE_RESULT" = "cancelled" ]; then
+          if [ "$PURGE_RESULT" = "cancelled" ] || [ "$RETRY_RESULT" = "cancelled" ]; then
             VERDICT='CANCELLED (the purge job timed out or was cancelled)'
           fi
           printf 'Prod auth audit-log purge %s (%s trigger). Tonight'"'"'s verified dump is the restore point. Run: %s' "$VERDICT" "${{ github.event_name }}" "$RUN_URL" > /tmp/discord-msg.txt

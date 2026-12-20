@@ -1990,7 +1990,7 @@ if should_run k1-real-tree; then
   K1_OUT="$("$CHECK" "$K1_ROOT/.github/actions" "$K1_ROOT/.github/workflows" 2>&1)"; K1_RC=$?
   expect "k1-real-tree" 0 "$K1_RC"
   expect "k1-real-tree-warn-count" 3 "$(k1_warns)"
-  h_contains "k1-real-tree-ok-line" "$K1_OUT" 'K1 OK — 7 full-key jobs behind production-deploy'
+  h_contains "k1-real-tree-ok-line" "$K1_OUT" 'K1 OK — 9 full-key jobs behind production-deploy'
 fi
 
 # A job that reads the key only through a YAML alias is still a full-key job.

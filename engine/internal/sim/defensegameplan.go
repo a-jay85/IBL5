@@ -73,8 +73,10 @@ func defenseGamePlan(d onCourt, r *rng.RNG) onCourt {
 	return d
 }
 
-// focusCoin is the focus setting's one draw. It is true when the draw, scaled
-// to [0, 1), lands strictly above one half.
+// focusCoin is the focus setting's one draw, shared by the offense and defense
+// game plans. It is true when the draw, scaled to [0, 1), lands strictly above
+// one half. The draw comes from FUN_005c6100 and reads r.Raw(), so a replay
+// logs api "raw" under the wrapper JSB names.
 func focusCoin(r *rng.RNG) bool {
 	return float64(r.Raw())*(1.0/(rng.RawMax+1)) > 0.5
 }

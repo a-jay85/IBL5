@@ -2742,7 +2742,7 @@ SB="$(build_split_repo)"
 split_doc "$SB" .claude/rules/held.md; split_start "$SB"
 split_edit "$SB" .claude/rules/held.md; split_commit "$SB" "docs: held only"
 run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
-{ [ "$SRC" -eq 0 ] && [ ! -d "$SB/wts/$SPLIT_SLUG" ] && ! has_branch "$SB" "$SPLIT_SLUG" \
+{ [ "$SRC" -eq 0 ] && [ ! -d "$SB/wts/$SPLIT_SLUG" ] && grep -qxF "$SB/wts/$SPLIT_SLUG" "$SB/wt-remove-calls" && ! has_branch "$SB" "$SPLIT_SLUG" \
     && [ ! -e "$(AP_OF "$SB")" ] && grep -qx '<!-- tracking-issue: closes #7 -->' "$(RP_OF "$SB")" \
     && [ "$(fire_count "$SB")" -eq 1 ] && [ "$(cut -d'|' -f1 "$SB/fires")" = "$SPLIT_REV" ]; } \
   && ok "split-all-review: auto pile removed, review closes, one fire" \
@@ -2773,7 +2773,7 @@ cp "$(AP_OF "$SB")" "$SB/ap.before"
 printf 'Master moved on.\n' >> "$SB/main/.claude/rules/held.md"
 git -C "$SB/main" commit -qam "master edit" && git -C "$SB/main" push -q origin master && git -C "$SB/main" fetch -q origin
 run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
-{ [ "$SRC" -eq 3 ] && ! has_branch "$SB" "$SPLIT_REV" && [ ! -e "$(RP_OF "$SB")" ] && [ ! -d "$SB/wts/$SPLIT_REV" ] \
+{ [ "$SRC" -eq 3 ] && ! has_branch "$SB" "$SPLIT_REV" && [ ! -e "$(RP_OF "$SB")" ] && [ ! -d "$SB/wts/$SPLIT_REV" ] && grep -qxF "$SB/wts/$SPLIT_REV" "$SB/wt-remove-calls" \
     && cmp -s "$SB/ap.before" "$(AP_OF "$SB")" && [ "$(split_head "$SB")" = "$ORIG_H" ] \
     && [ "$(fire_count "$SB")" -eq 0 ]; } \
   && ok "split-apply-conflict-aborts: exit 3, no review branch or plan, auto plan unchanged, zero fires" \

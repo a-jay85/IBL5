@@ -31,7 +31,9 @@ type pl0007LiveOut struct {
 }
 
 // pl0007Games returns, for each pl-0007 record in capture order, the
-// composite block of every player FUN_004cfa50 built for that game.
+// composite block of every player FUN_004cfa50 built for that game. Both of a
+// record's player lists must be non-empty, and the game map must hold one entry
+// per listed player.
 func pl0007Games(t *testing.T) []map[int]map[string]float64 {
 	t.Helper()
 	c := jsbtrace.MustLoad(t, "pl-0007.jsonl")
@@ -47,6 +49,10 @@ func pl0007Games(t *testing.T) []map[int]map[string]float64 {
 		}
 		for _, p := range out.PlayersT2 {
 			g[p.PID] = p.C
+		}
+		if len(out.Players) == 0 || len(out.PlayersT2) == 0 || len(g) != len(out.Players)+len(out.PlayersT2) {
+			t.Fatalf("pl-0007 record %d: game map holds %d players, lists hold %d and %d",
+				ri, len(g), len(out.Players), len(out.PlayersT2))
 		}
 		games = append(games, g)
 	}
@@ -66,9 +72,9 @@ func pl0007Games(t *testing.T) []map[int]map[string]float64 {
 // games of the run. Records walk forward through those games in capture
 // order: a handler absent from the current game moves the join to the next
 // game that holds it. A record past the seventh game would have no builder
-// capture. Every record that joins is checked bit-exact. How many records join
-// depends on how far pl-0011 runs past pl-0007's games, so the test requires
-// at least one joined record and logs the count and the last game.
+// capture. Every record that joins is checked bit-exact. Every pl-0011 record
+// joins one of those games, so the test requires all of them: a smaller count
+// means the join broke.
 func TestTracePinnedPl0011LiveTwoPtWeight(t *testing.T) {
 	games := pl0007Games(t)
 	c := jsbtrace.MustLoad(t, "pl-0011.jsonl")
@@ -103,8 +109,8 @@ func TestTracePinnedPl0011LiveTwoPtWeight(t *testing.T) {
 		}
 		checked++ // one more pl-0011 record joined and checked
 	}
-	if checked == 0 {
-		t.Fatalf("no pl-0011 record joined a pl-0007 game (pl-0011 holds %d records, pl-0007 %d games)", len(c.Records), len(games))
+	if checked == 0 || checked != len(c.Records) {
+		t.Fatalf("joined only %d of %d pl-0011 records; the join ended at pl-0007 game %d of %d", checked, len(c.Records), g, len(games))
 	}
 	t.Logf("checked the live 2pt weight on %d of %d records; the join ended at pl-0007 game %d of %d", checked, len(c.Records), g, len(games))
 }

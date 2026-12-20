@@ -151,13 +151,14 @@ WT_ROOT="$(worktrees_parent_dir "$MAIN")/$SLUG"
 # deletes the unpushed branch, so the step-3 dedupe does not skip the whole day.
 # A runner left behind would be an orphan in /tmp, so it goes too. The seeded
 # plan goes only when the worktree actually went.
+# It gets the directory $WT_ROOT: a bare slug is looked up as a branch first (backlog#2531).
 docfix_abort_cleanup() {
     local rc=$?
     if [ "$rc" != 0 ]; then
         [ -n "${RUNNER:-}" ] && rm -f "$RUNNER"
         rm -f "$EXCL_FILE"
         cd "$MAIN" 2>/dev/null || cd /
-        "$MAIN/bin/wt-remove" "$SLUG" --if-empty || true
+        "$MAIN/bin/wt-remove" "$WT_ROOT" --if-empty || true
         if [ ! -d "$WT_ROOT" ] && [ -n "${PLAN_FILE:-}" ]; then
             rm -f "$PLAN_FILE"
         fi

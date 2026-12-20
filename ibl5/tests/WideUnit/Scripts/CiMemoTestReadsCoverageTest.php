@@ -11,8 +11,9 @@ use PHPUnit\Framework\TestCase;
  * The `test` job is skipped on a memo hit (ADR-0131), so an uncovered read never reruns its test.
  *
  * The scan follows paths built from `__DIR__`, `dirname()` of it, and variables, properties or
- * constants assigned from those. It does not see interpolated strings, `sprintf`, or files that a
- * script run by a test reads on its own.
+ * constants assigned from those. It does not see interpolated strings, `sprintf`, files that a
+ * script run by a test reads on its own, or a base joined only to a computed value such as
+ * `$root . substr($href, 1)`.
  *
  * @phpstan-type Token array{int|string, string, int}
  * @phpstan-type Hit array{file: string, line: int, path: string, suffix: string}

@@ -32,6 +32,8 @@ ibl5/classes/SimRecap
 ibl5/design
 ibl5/images
 ibl5/jslib
+# Read by PageLayoutTest (preloaded fonts).
+ibl5/themes
 # Read by BlocksRenderCharacterizationTest.
 ibl5/blocks
 # Read by BugPipelineCliTest, CliScriptsBehaviorPinTest and the SimRecap guard tests.

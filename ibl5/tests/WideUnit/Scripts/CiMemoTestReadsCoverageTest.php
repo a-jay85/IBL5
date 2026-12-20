@@ -22,6 +22,7 @@ final class CiMemoTestReadsCoverageTest extends TestCase
     private const ANCHOR_TOKEN = T_DIR;
     private const DIRNAME_FN = 'dirname';
     private const ALWAYS_COVERED_PREFIX = 'ibl5/tests/';
+    private const WILDCARD = '/[*?\[{]/';
     /** @var array<string, string> "<test file>|<repo path>" => reason, at least 15 chars */
     private const EXEMPT = [];
 
@@ -115,6 +116,23 @@ PHP;
             [
                 self::hit(2, 'ibl5/images/player', '.jpg'),
                 self::hit(3, 'ibl5/images'),
+            ],
+            self::scanSource($source, self::TEST_FILE),
+        );
+    }
+
+    public function testDetectorCutsGlobPatternAtItsFirstWildcard(): void
+    {
+        $source = <<<'PHP'
+<?php
+glob(__DIR__ . '/../../docs/*.md');
+glob(__DIR__ . '/../../classes/*/Contracts/*Interface.php');
+PHP;
+
+        self::assertSame(
+            [
+                self::hit(2, 'ibl5/docs', '.md'),
+                self::hit(3, 'ibl5/classes'),
             ],
             self::scanSource($source, self::TEST_FILE),
         );
@@ -641,13 +659,34 @@ PHP;
             $path = self::parent($path);
         }
 
-        return [
-            'path' => $path,
-            'end' => $end,
-            'prefix' => $prefix,
-            'suffix' => $literals === 0 ? '' : self::suffixOf($toks, $end),
-            'literals' => $literals,
-        ];
+        $suffix = $literals === 0 ? '' : self::suffixOf($toks, $end);
+        if ($path !== null && preg_match(self::WILDCARD, $path) === 1) {
+            [$path, $suffix] = self::cutAtWildcard($path);
+        }
+
+        return ['path' => $path, 'end' => $end, 'prefix' => $prefix, 'suffix' => $suffix, 'literals' => $literals];
+    }
+
+    /**
+     * A glob pattern names no tracked file, so it is checked as the directory above its first
+     * wildcard. A closing `*.ext` segment narrows that directory to the extension.
+     *
+     * @return array{string, string} directory and suffix
+     */
+    private static function cutAtWildcard(string $path): array
+    {
+        $segments = explode('/', $path);
+        $kept = [];
+        foreach ($segments as $segment) {
+            if (preg_match(self::WILDCARD, $segment) === 1) {
+                break;
+            }
+            $kept[] = $segment;
+        }
+        $last = $segments[count($segments) - 1];
+        $suffix = preg_match('/^\*(\.[A-Za-z0-9]+)$/', $last, $match) === 1 ? $match[1] : '';
+
+        return [implode('/', $kept), $suffix];
     }
 
     /**

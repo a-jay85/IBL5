@@ -179,7 +179,7 @@ case_audit_js_excluded() {
 case_audit_input_changed_counts() {
   local f
   for f in ibl5/composer.lock ibl5/composer.json ibl5/bun.lock ibl5/package.json bin/bun-audit-triage \
-    .github/workflows/tests.yml .github/actions/setup-php-env/action.yml; do
+    .github/bun-audit-skips.json .github/workflows/tests.yml .github/actions/setup-php-env/action.yml; do
     audit_overlay '.' "[{filename: \"a.php\"}, {filename: \"$f\"}]"
     rc_is 0
     h_contains "$CUR: $f keeps the run counted" "$OUT" "Possible clash reds: 2 "

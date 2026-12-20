@@ -130,7 +130,7 @@ HEAD_RED_DEF='def head_red($names; $checks): ($names | length) > 0 and all($name
 AUDIT_ONLY_DEF='def audit_only: [failing_jobs[] | [.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | .name]]
   | length > 0 and all(.[]; length > 0 and all(.[]; IN("Audit PHP dependencies", "Audit JS dependencies (bun)")));'
 # What the audits read. A commit that touches one of these could have caused the red itself.
-AUDIT_INPUT_RE='(^|/)(composer\.(json|lock)|package\.json|bun\.lock)$|^bin/bun-audit-triage$|^\.github/workflows/tests\.yml$|^\.github/actions/'
+AUDIT_INPUT_RE='(^|/)(composer\.(json|lock)|package\.json|bun\.lock)$|^bin/bun-audit-triage$|^\.github/bun-audit-skips\.json$|^\.github/workflows/tests\.yml$|^\.github/actions/'
 COMMIT_FILES_MAX=300   # the commits API lists at most 300 files on one page
 
 while IFS=$'\t' read -r id concl sha; do

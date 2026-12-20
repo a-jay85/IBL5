@@ -223,6 +223,24 @@ check_edit_scope() {
     done < "$RUN_DIR/staged.raw"
 }
 
+# Proves nothing outside the fixer commit moved. Runs after the session and again after
+# the case-count gate, which executes the session's test code.
+check_integrity() {
+    local main_after head_now folded_hit
+    main_after=$(main_tracked_snapshot) || fail_fix "main checkout status unreadable" "git failed in $MAIN"
+    [ "$main_after" = "$main_before" ] || fail_fix "main checkout changed" "files changed in $MAIN"
+    head_now=$(git -C "$MAIN" rev-parse HEAD) || fail_fix "main checkout status unreadable" "git failed in $MAIN"
+    if [ "$head_now" != "$main_head_before" ]; then
+        { git -C "$MAIN" merge-base --is-ancestor "$main_head_before" "$head_now" \
+            && git -C "$MAIN" merge-base --is-ancestor "$head_now" refs/remotes/origin/master; } \
+            || fail_fix "main checkout changed" "HEAD moved in $MAIN outside origin/master"
+    fi
+    [ "$(main_ignored_snapshot)" = "$main_ign_before" ] || fail_fix "main checkout changed" "ignored files changed in $MAIN"
+    folded_hit=$(main_folded_changed "$stamp_dir/main.stamp")
+    [ -z "$folded_hit" ] || fail_fix "main checkout changed" "ignored file changed in $MAIN: $folded_hit"
+    [ "$(ignored_snapshot)" = "$ign_before" ] || fail_fix "ignored files changed" "the session changed ignored files or ignore rules in $WT"
+}
+
 # Throw the session's work away: keep a copy, then reset the plan's worktree and,
 # when the live plan moved, put the original bytes back.
 # A moved stamp means a newer skip or a requeue owns the plan. Then a commit the wrapper
@@ -368,7 +386,7 @@ fi
 if [ "$DRY" = 1 ]; then
     printf 'WORKTREE: %s\nWOULD-EDIT: %s\n' "$WT" "$PLAN"
     printf 'ALLOWED-REPO-EDITS: appended lines in test files only\n'
-    printf 'WOULD-GATE: plan-matrix-assertions conformance check-plan\n'
+    printf 'WOULD-GATE: case-count plan-matrix-assertions conformance check-plan\n'
     printf 'WOULD-SHIP: (cd %s && bin/post-plan-now --auto --plan %s)\n' "$WT" "$LIVE"
     exit 0
 fi
@@ -471,19 +489,7 @@ verdict=$(head -n 1 "$RUN_DIR/verdict" 2>/dev/null || true)
 [ "$verdict" = FIXED ] || fail_fix "fixer unsure" "${verdict:-no verdict written}"
 live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
 [ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md"
-main_after=$(main_tracked_snapshot) || fail_fix "main checkout status unreadable" "git failed in $MAIN"
-[ "$main_after" = "$main_before" ] || fail_fix "main checkout changed" "files changed in $MAIN"
-head_now=$(git -C "$MAIN" rev-parse HEAD) || fail_fix "main checkout status unreadable" "git failed in $MAIN"
-if [ "$head_now" != "$main_head_before" ]; then
-    { git -C "$MAIN" merge-base --is-ancestor "$main_head_before" "$head_now" \
-        && git -C "$MAIN" merge-base --is-ancestor "$head_now" refs/remotes/origin/master; } \
-        || fail_fix "main checkout changed" "HEAD moved in $MAIN outside origin/master"
-fi
-[ "$(main_ignored_snapshot)" = "$main_ign_before" ] || fail_fix "main checkout changed" "ignored files changed in $MAIN"
-folded_hit=$(main_folded_changed "$stamp_dir/main.stamp")
-rm -rf "$stamp_dir"
-[ -z "$folded_hit" ] || fail_fix "main checkout changed" "ignored file changed in $MAIN: $folded_hit"
-[ "$(ignored_snapshot)" = "$ign_before" ] || fail_fix "ignored files changed" "the session changed ignored files or ignore rules in $WT"
+check_integrity
 [ "$(git -C "$WT" symbolic-ref --short -q HEAD || true)" = "$slug" ] || fail_fix "session left the branch" "the worktree is off branch $slug"
 [ "$(git -C "$WT" rev-parse HEAD)" = "$BASE" ] || fail_fix "session moved HEAD" "the session committed or reset"
 git -C "$WT" add -A
@@ -497,6 +503,23 @@ if ! git -C "$WT" diff --cached --quiet; then
 fi
 COMMITTED=$(git -C "$WT" rev-parse HEAD)
 [ "$WORK_SHA" != "$PLAN_SHA" ] || [ "$committed" = 1 ] || fail_fix "fixer changed nothing" "the plan and the tree are unchanged"
+
+# The case-count gate runs the touched tests on BASE and on the fix, and refuses a lost
+# case, a lost assertion or a cut-short run (backlog#2390). It executes the session's
+# test code, so every integrity check runs again before its verdict counts.
+# No bytecode: a .pyc written under MAIN's harness/ would trip the MAIN ignored-file check.
+cc_rc=0
+cc_out=$(cd "$MAIN/tools/postplan-harness" && PYTHONDONTWRITEBYTECODE=1 python3 -m harness.case_count \
+    --worktree "$WT" --base "$BASE" --run-dir "$RUN_DIR/case-count" \
+    2>> "$RUN_DIR/case-count.log") || cc_rc=$?
+printf '%s\n' "$cc_out" >> "$RUN_DIR/case-count.log"
+cc_last=$(printf '%s\n' "$cc_out" | tail -n 1)
+git_admin_check
+check_integrity
+rm -rf "$stamp_dir"
+if [ "$cc_rc" != 0 ] || [ "$cc_last" != "TEST_COUNT=ok" ]; then
+    fail_fix "test count" "${cc_last:-case-count gate exit $cc_rc}"
+fi
 
 # Every gate runs from MAIN, so the worktree cannot supply its own checker.
 # $RUN_DIR/plan.before.md is the record of the plan the session started from.

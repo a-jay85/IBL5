@@ -1,7 +1,7 @@
 ---
 name: reset-ready
 description: "Refill the headless pipeline before a usage reset or when automouse runs dry: scout pipeline logs and stale docs, open PRs, prod logs, slow queries, Lighthouse a11y scores, code health (PHPStan baseline, mutation, orphan CSS), unshipped plans and branches, GM bug reports and #dev alerts on Discord, master CI failures and green-run warnings, deferred PR follow-ups, dangling doc pointers, session tool errors, ungated bug classes and parked picks whose blocker merged in parallel, plus weekly data-integrity, dead-code and slow-test sweeps, prefer chore, fix, refactor, test and docs picks over feat, fire each pick through bin/plan-now, and confirm automouse, the burndown loop and the usage-gate coordinator will restart after each limit reset."
-last_verified: 2026-12-14
+last_verified: 2026-12-20
 ---
 
 # /reset-ready
@@ -263,8 +263,8 @@ issues the user can close.
 
 ## Step 8: Retrospect
 
-Find what this skill got wrong and fix it for the next round. Keep it cheap: no advisor
-calls and no sub-agents. The notes live in `~/claude-plans/_scripts/reset-ready/`.
+Find what this skill got wrong and fix it for the next round. Keep it cheap: no
+sub-agents. The notes live in `~/claude-plans/_scripts/reset-ready/`.
 
 1. Score last round's picks. Take the fired slugs from the newest older
    `~/claude-plans/_reports/*-reset-ready.md`. For each, find its PR with

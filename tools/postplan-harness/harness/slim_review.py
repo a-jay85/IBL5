@@ -319,7 +319,7 @@ def run(llm, worktree, diff, plan, pr, pr_title, pr_body, branch, log,
             return _degraded(f"prompt over {MAX_PROMPT_BYTES} bytes")
         reply = llm.call_tooled(STAGE, "opus", prompt, cwd=worktree, agent=AGENT,
                                 allowed_tools=ALLOWED_TOOLS,
-                                denied_tools=DENIED_TOOLS, advisor=False, **tool_kw)
+                                denied_tools=DENIED_TOOLS, **tool_kw)
     except Exception as e:  # noqa: BLE001 - any other seat failure is a degraded verdict
         reason = getattr(e, "kind", "") or type(e).__name__
         if reason in TERMINAL_KINDS:

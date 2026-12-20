@@ -30,6 +30,8 @@ EW_TOKEN=""
 EW_SEND_FAILED=0
 EW_COVERS=""
 EW_SENT_SID=""
+# The parity loop's own 4 h lock limit. Also the longest it can hold a pl-* post.
+readonly EW_PARITY_LOOP_HOLD_S=14400
 
 # EW_RUN_LIMITED: perl -e "$EW_RUN_LIMITED" <seconds> <cmd>...
 # Runs cmd and waits. At the limit it stops cmd and every process under it, then exits 142.
@@ -39,8 +41,6 @@ EW_SENT_SID=""
 # It then waits up to about 5 s (50 polls of 0.1 s) for every process it found to exit.
 # A process that outlives that wait can overlap the next run.
 # shellcheck disable=SC2016
-# The parity loop's own 4 h lock limit. Also the longest it can hold a pl-* post.
-readonly EW_PARITY_LOOP_HOLD_S=14400
 readonly EW_RUN_LIMITED='
 use strict; use warnings; use POSIX ();
 my $limit = shift;
@@ -879,7 +879,7 @@ ew_dispatch() {
             if (( ${#ids[@]} > 0 )) && reason=$(ew_problem_gone "$key"); then
                 ew_close_gone "$key" "$reason" "${ids[@]}"
                 if [[ -z "$(ew_key_ids "$key")" ]]; then continue; fi
-                id=$(ew_key_ids "$key" | head -n 1) || id=""
+                id=$(ew_key_ids "$key" | awk '!f {print; f=1}') || id=""
                 [[ -n "$id" ]] || continue
             fi
         fi

@@ -78,7 +78,7 @@ interface WaiversRepositoryInterface
      * 
      * Updates the player's record to assign them to a team. Handles both players
      * with existing contracts and free agents who need veteran minimum contracts.
-     * Refuses, returning false, when the row no longer matches the add list rule.
+     * Refuses, returning WaiverSignOutcome::NotEligible, when the row no longer matches the add list rule.
      * 
      * @param int $playerID Player ID to sign (must be positive integer)
      * @param WaiverTeamRow $team Team data array with keys:
@@ -99,7 +99,6 @@ interface WaiversRepositoryInterface
      * - If existing contract: leaves `bird` and the contract fields unchanged
      * 
      * **Behaviors:**
-     * - Escapes team name for SQL safety
      * - Uses LIMIT 1 for safety
      * - Does not validate roster space (caller responsibility)
      */

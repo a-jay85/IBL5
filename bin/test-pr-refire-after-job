@@ -30,10 +30,20 @@ case "${1:-}" in
   *) printf '%s\n' "$*" >> "$FX/other.log"; exit 0 ;;
 esac
 SHIM
-# Fake claude: stays alive while $FX/hold exists.
+# Fake claude: stays alive while $FX/hold exists. Appends "model|effort|FORCE_PROMPT_CACHING_5M" to $FX/models.log,
+# saves the -p prompt to $FX/prompt.<call>, copies $FX/result.<call> to $FX/p.result, exits $FX/rc.<call> when present.
 cat > "$TMP/shims/claude" <<'SHIM'
 #!/usr/bin/env bash
 while [ -e "$FX/hold" ]; do sleep 0.1; done
+m=""; e=""; p=""; a=("$@")
+for ((i = 0; i < ${#a[@]}; i++)); do
+  case "${a[$i]}" in --model) m="${a[$((i + 1))]}" ;; --effort) e="${a[$((i + 1))]}" ;; -p) p="${a[$((i + 1))]}" ;; esac
+done
+printf '%s|%s|%s\n' "$m" "${e:--}" "${FORCE_PROMPT_CACHING_5M:-unset}" >> "$FX/models.log"
+n=$(wc -l < "$FX/models.log" | tr -d ' ')
+printf '%s' "$p" > "$FX/prompt.$n"
+[ -f "$FX/result.$n" ] && cp "$FX/result.$n" "$FX/p.result"
+[ -f "$FX/rc.$n" ] && exit "$(cat "$FX/rc.$n")"
 echo ok
 SHIM
 # Fake gh: `pr view` prints $FX/gh-body when one argument is exactly `body`, else $FX/gh-head. The body arm
@@ -635,6 +645,100 @@ unset PRRA_SIGNOFF_WAIT
 setup_case never_arms_or_labels
 no_arming_token() { ! grep -qE 'gh pr merge|--add-label|owner-approve|THEN_FINISH' "$REPO/bin/pr-refire-after-job"; }
 check "the script holds no arming token" no_arming_token
+
+# Two tiers. A prompt with the line "fix-job-tier: simple" runs Sonnet first with one Opus retry. Any other prompt is one Opus call.
+SONNET='claude-sonnet-5-5|high|1'
+OPUS_RETRY='claude-opus-5-5|high|unset'
+outlog() { echo "$HOME/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv"; }
+models_are() { [ "$(paste -sd, "$FX/models.log" 2>/dev/null)" = "$1" ]; }
+outcome_is() { [ "$(cut -f3 "$(outlog)" 2>/dev/null)" = "$1" ]; }
+simple_prompt() { printf '%s\n' x 'fix-job-tier: simple' > "$FX/p.txt"; }
+
+# plain_prompt_is_one_opus_call: no tier line means today's behaviour.
+setup_case plain_prompt_is_one_opus_call
+echo 'fail: red' > "$FX/result.1"
+launch 101; wait_for "$FX/p.rc"
+check "one Opus call, no effort flag, no cache env" models_are 'claude-opus-5-5|-|unset'
+check "no outcome line" test ! -e "$(outlog)"
+check "no retry file" test ! -e "$FX/p.retry.txt"
+
+# tier_line_must_be_exact: near-misses stay plain.
+for t in 'fix-job-tier: simple ' 'Fix-job-tier: simple' 'x fix-job-tier: simple' 'fix-job-tier: simple.'; do
+  setup_case "tier_near_miss_${t//[^a-zA-Z]/_}"
+  printf '%s\n' x "$t" > "$FX/p.txt"
+  launch 101; wait_for "$FX/p.rc"
+  check "near miss is one Opus call" models_are 'claude-opus-5-5|-|unset'
+done
+
+# sonnet_pass_no_retry
+setup_case sonnet_pass_no_retry
+simple_prompt
+echo 'pass: all checks green' > "$FX/result.1"
+launch 101; wait_for "$FX/p.rc"
+check "one Sonnet call with the 5-minute cache" models_are "$SONNET"
+check "outcome sonnet-pass" outcome_is sonnet-pass
+check "outcome line format" grep -qE $'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\t#101\tsonnet-pass\t0\t/.*/p\\.result$' "$(outlog)"
+
+# fail_retries_once_on_opus
+setup_case fail_retries_once_on_opus
+simple_prompt
+echo 'fail: phpunit still red' > "$FX/result.1"; echo 'pass: fixed' > "$FX/result.2"
+launch 101; wait_for "$FX/p.rc"
+check "Sonnet then one Opus call without the cache env" models_are "$SONNET,$OPUS_RETRY"
+check "outcome sonnet-fail->opus-pass" outcome_is 'sonnet-fail->opus-pass'
+check "Sonnet result kept aside" has_text 'fail: phpunit' "$FX/p.sonnet.result"
+check "Sonnet log kept aside" test -e "$FX/p.sonnet.log"
+check "Opus prompt opens with the retry preamble" has_text '^RETRY on Opus' "$FX/prompt.2"
+check "Opus repeats the live post-plan check" has_text '^Repeat the live post-plan check' "$FX/prompt.2"
+check "retry preamble bars a second fix-round comment" has_text 'do not post a second one' "$FX/prompt.2"
+check "Opus prompt carries the original prompt" has_text '^fix-job-tier: simple$' "$FX/prompt.2"
+check "Sonnet got the bare prompt" not_has_text 'RETRY on Opus' "$FX/prompt.1"
+check "retry prompt file removed" test ! -e "$FX/p.retry.txt"
+
+# opus_fail_no_third_call: the retry cap is one.
+setup_case opus_fail_no_third_call
+simple_prompt
+echo 'fail: a' > "$FX/result.1"; echo 'fail: b' > "$FX/result.2"; echo 'pass: c' > "$FX/result.3"
+launch 101; wait_for "$FX/p.rc"
+check "exactly two calls" models_are "$SONNET,$OPUS_RETRY"
+check "outcome sonnet-fail->opus-fail" outcome_is 'sonnet-fail->opus-fail'
+
+# alarm_stop_retries: a Sonnet call stopped by the alarm (142) with no result still gets the one retry.
+setup_case alarm_stop_retries
+simple_prompt
+echo 142 > "$FX/rc.1"; echo 'pass: done' > "$FX/result.2"
+launch 101; wait_for "$FX/p.rc"
+check "alarm stop then one Opus call" models_are "$SONNET,$OPUS_RETRY"
+check "rc is the last attempt's" test "$(cat "$FX/p.rc")" = 0
+
+# retry_on_*: no result, a generic blocked, and near-misses of the grammar each get the one retry.
+for r in none 'blocked: cherry-pick conflict on abc1234' 'blocked: rebase conflict' 'pass ok' 'Pass: ok'; do
+  setup_case "retry_on_${r//[^a-zA-Z]/_}"
+  simple_prompt
+  [ "$r" = none ] || echo "$r" > "$FX/result.1"
+  launch 101; wait_for "$FX/p.rc"
+  check "retried once on Opus" models_are "$SONNET,$OPUS_RETRY"
+done
+
+# no_retry_on_*: the two walls Opus would hit too.
+for r in 'blocked: post-plan run live' 'blocked: rebase conflict with master'; do
+  setup_case "no_retry_on_${r//[^a-zA-Z]/_}"
+  simple_prompt
+  echo "$r" > "$FX/result.1"
+  launch 101; wait_for "$FX/p.rc"
+  check "one Sonnet call only" models_are "$SONNET"
+  check "outcome sonnet-blocked" outcome_is sonnet-blocked
+done
+
+# relaunch_clears_sibling_files: stale sonnet/retry files from an earlier job are removed at launch.
+setup_case relaunch_clears_sibling_files
+simple_prompt
+echo old > "$FX/p.sonnet.result"; echo old > "$FX/p.sonnet.log"; echo old > "$FX/p.retry.txt"
+touch "$FX/norun"
+launch 101
+check "stale .sonnet.result removed" test ! -e "$FX/p.sonnet.result"
+check "stale .sonnet.log removed" test ! -e "$FX/p.sonnet.log"
+check "fresh retry prompt written for the new job" has_text '^RETRY on Opus' "$FX/p.retry.txt"
 
 sleep 0.3
 echo "== $PASS passed, $FAIL failed =="

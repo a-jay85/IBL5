@@ -1,0 +1,26 @@
+Fix job on PR #@@N@@ (branch @@BRANCH@@), @@DATE@@. @@COVERS@@
+@@PLAN_LINE@@
+1. @@WORKTREE@@
+   First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-@@SLUG@@-[0-9]{8}-[0-9]{6}-|post-plan-fleet-@@N@@$)', the post-plan-running label on the PR@@PGREP@@.
+   If one is live, do not touch the worktree. Write "blocked: post-plan run live" to @@RESULT@@ and stop.
+   Otherwise comment "pr-burndown fix round: @@DATE@@ @@COVERS@@" on the PR now, before any other step, so the round counts even when a later step stops the job.
+2. Rebase onto origin/master: git fetch origin master && git rebase --onto origin/master "$(git merge-base HEAD origin/master)".
+   bin/pre-push-adr-hook refuses to push a branch that lacks origin/master, and ~/.claude/hooks/bash-guard.sh denies a local merge of master.
+   @@CONFLICTS@@
+   If the rebase conflicts beyond a trivial keep-both, run git rebase --abort, write "blocked: rebase conflict with master" to @@RESULT@@, and stop.
+3. Chores:
+@@CHORES@@
+   For each review thread you fix, also fix every site its "other instances" line names.
+   Resolve a thread only after a commit changes the code it points at (or you verified an existing commit on this branch already does, and you reply naming that commit), or after the owner defers it: then reply "Deferred to a-jay85/IBL5-backlog#M" and resolve it.
+   If a chore needs a judgment the plan does not settle, do not guess an owner answer: comment on the PR saying what is open, write it as "blocked:" in the result and stop.
+4. Run the checks for the touched files, in the worktree. Run composer run analyse in the worktree's Docker when PHP changed@@TESTS@@. If Docker or the DB is down, run bin/wt-stack start @@WTSLUG@@ and retry. Leave it up for step 5. Fix what broke.
+   Do not push until every check passes. If a failure is outside this PR's diff and also fails on master, write that in the .result and stop.
+@@STEP5@@
+   Then commit and push (force-with-lease after a rebase). Leave the worktree stack up and its DB as the plan's checks need it. A push can start a post-plan run on its own (bin/pr-cycle), and that run's pre-fire checks call the worktree's pages and DB.
+6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict. The waiter re-fires post-plan when this job passes.
+@@SIMPLE_RULE@@7. @@ENDING@@
+Never write production secrets, .env contents or production row data into a commit, PR text or comment: the repo is public. Never touch the production database. Never edit the main checkout /Users/ajaynicolas/GitHub/IBL5.
+Write a 5-line outcome to @@RESULT@@. Line 1 must start with one status word:
+"pass:" when every step above is done and pushed, "blocked:" when something stops you, "fail:" when a check you could not fix still fails. The waiter re-fires post-plan only on "pass:". Then give the head SHA and CI, what changed, what blocks, live URLs.
+Then stop.
+@@TIER_LINE@@

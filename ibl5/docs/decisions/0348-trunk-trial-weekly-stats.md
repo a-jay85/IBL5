@@ -1,6 +1,6 @@
 ---
 description: Weekly script and T3 task that count the trunk trial's clash reds, production lag, label removals and arm-to-merge times and DM them to the owner.
-last_verified: 2026-12-13
+last_verified: 2026-12-20
 ---
 
 # ADR-0348: Weekly trunk trial stats DM
@@ -57,6 +57,12 @@ Weekly trunk trial stats (a-jay85/IBL5-backlog#2334).
 ```
 
 The owner keeps shell-only jobs in launchd. This one runs in T3 because the request asked for T3.
+
+## Addendum 2026-12-20: new advisories
+
+The first live week printed "rollback rule tripped" with 5 possible clashes, and none was a clash. All 5 were dependency audits that went red because an advisory was published after the PR passed ([backlog#2573](https://github.com/a-jay85/IBL5-backlog/issues/2573)).
+
+Rule 1 gains a fourth exclusion. A red run is excluded when every failing job failed only at its audit step and the pushed commit changed none of the audit's inputs. Those inputs are the composer and bun manifests and lockfiles, `bin/bun-audit-triage`, `.github/workflows/tests.yml` and `.github/actions/`. A commit with 300 or more files stays counted, because the API page may hide a lockfile. The count line prints the number excluded, and each excluded run is still listed.
 
 ## Retirement
 

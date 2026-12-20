@@ -789,14 +789,27 @@ own_post_ignored() {
     h_eq "own_post_ignored: the unread caused post goes to the owner" "owner 1" "$(mark_of "$((T0 - 80))")"
 }
 
+# launch_side_effect <label>: a fake-claude side effect that launches <label> through the real
+# ljob_submit, the way post-plan-now and post-plan-fleet do.
+launch_side_effect() {
+    printf '#!/bin/bash\nexit 0\n' > "$ROOT/job.sh"
+    chmod +x "$ROOT/job.sh"
+    printf 'LAUNCHCTL_CMD=true; . %q; ljob_submit %q %q %q' \
+        "$BIN/lib/launchd-job.sh" "$1" "$ROOT/job.log" "$ROOT/job.sh"
+}
+
 handler_launched_key_owned() {
+    local sid
     posts "$(plain "$((T0 - 200))" "Automouse run 5 skipped plans: x")"
     tick
+    sid=$(sid_of automouse-run-5)
     export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED pr-4650 | sed 's/^ERRORS_TOUCHED: .*/- `&`/')
-    export FAKE_CLAUDE_SIDE_EFFECT="printf '1\t0\tcom.ibl5.postplan-now-my-slug-20261209-101010-42\n' > $FAKE_LABELS_FILE"
+    export FAKE_CLAUDE_SIDE_EFFECT; FAKE_CLAUDE_SIDE_EFFECT=$(launch_side_effect com.ibl5.postplan-now-my-slug-20261209-101010-42)
     handle automouse-run-5
     h_exists "handler_launched_key_owned: touched PR owned" "$STATE/owned/pr-4650"
     h_exists "handler_launched_key_owned: launched slug owned" "$STATE/owned/slug-my-slug"
+    h_eq "handler_launched_key_owned: launch recorded" com.ibl5.postplan-now-my-slug-20261209-101010-42 "$(cat "$STATE/runs/$sid/launched")"
+    h_absent "handler_launched_key_owned: no labels snapshot" "$STATE/runs/$sid/labels.before"
     : > "$ROOT/calls.dm"
     more "$(plain "$((T0 - 100))" "PR #4650 failed in the fleet")"
     tick
@@ -815,10 +828,9 @@ launched_run_failure_owned() {
         [[ "$name" == long ]] && label_slug="$long"
         export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED "$touched")
         if [[ "$name" != pr ]]; then
-            export FAKE_CLAUDE_SIDE_EFFECT="printf '1\t0\tcom.ibl5.postplan-now-$label_slug-20261209-101010-42\n' > $FAKE_LABELS_FILE"
+            export FAKE_CLAUDE_SIDE_EFFECT; FAKE_CLAUDE_SIDE_EFFECT=$(launch_side_effect "com.ibl5.postplan-now-$label_slug-20261209-101010-42")
         fi
         handle automouse-run-5
-        rm -f "$FAKE_LABELS_FILE"
         : > "$ROOT/calls.dm"
         more "$(plain "$((T0 - 100))" "$label_slug did not ship. PR #4700 was not updated.")"
         tick
@@ -833,7 +845,7 @@ reaped_run_records_owned() {
     tick
     sid=$(sid_of automouse-run-5)
     printf '1\t0\tcom.ibl5.postplan-now-old-slug-20261209-101010-41\n1\t0\tcom.ibl5.postplan-now-my-slug-20261209-101010-42\n' > "$FAKE_LABELS_FILE"
-    printf '%s\n' com.ibl5.postplan-now-old-slug-20261209-101010-41 > "$STATE/runs/$sid/labels.before"
+    printf '%s\n' com.ibl5.postplan-now-my-slug-20261209-101010-42 > "$STATE/runs/$sid/launched"
     export EW_NOW=$((T0 + 7000))
     "$EW" --reap automouse-run-5 "$sid" > "$ROOT/reap.out" 2> "$ROOT/reap.err"; RC=$?
     h_eq "reaped_run_records_owned: rc" 0 "$RC"
@@ -856,6 +868,26 @@ reaped_unstarted_run_owns_nothing() {
     h_eq "reaped_unstarted_run_owns_nothing: rc" 0 "$RC"
     h_eq "reaped_unstarted_run_owns_nothing: reported" "1 0" "$(dm_calls) $(pendings)"
     h_absent "reaped_unstarted_run_owns_nothing: someone else's job" "$STATE/owned/slug-my-slug"
+}
+
+# Backlog#2336: someone else's job that starts during the run is not the run's own.
+foreign_job_not_owned() {
+    local sid
+    posts "$(plain "$((T0 - 200))" "PR #1 broke")"
+    tick
+    sid=$(sid_of pr-1)
+    export FAKE_CLAUDE_OUT; FAKE_CLAUDE_OUT=$(verdict FIXED pr-1)
+    export FAKE_CLAUDE_SIDE_EFFECT="printf '1\t0\tcom.ibl5.post-plan-fleet-9999\n' > $FAKE_LABELS_FILE"
+    handle pr-1
+    h_exists "foreign_job_not_owned: touched PR owned" "$STATE/owned/pr-1"
+    h_absent "foreign_job_not_owned: someone else's fleet job" "$STATE/owned/pr-9999"
+    h_absent "foreign_job_not_owned: no launch record" "$STATE/runs/$sid/launched"
+    # The other job has ended. While it is loaded, ew_other_automation holds the post anyway.
+    rm -f "$FAKE_LABELS_FILE"
+    : > "$ROOT/calls.dm"
+    more "$(plain "$((T0 - 100))" "PR #9999 failed in the fleet")"
+    tick
+    h_eq "foreign_job_not_owned: a session starts for it" "0 1 2" "$(dm_calls) $(pendings) $(handles)"
 }
 
 # A job the run submitted can finish, and lose its launchd label, before the run ends.
@@ -1129,7 +1161,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     daily_cap_skips_real_fixes daily_cap_counts_false daily_cap_counts_repeat daily_cap_counts_no_verdict
     new_post_one_session stray_part_to_owner hung_claude_killed prompt_fence cooldown_from_finish fixed_notice_only verdict_routing crash_reaches_owner crash_reports_caused_posts
     late_start_not_reaped lock_wait_moves_deadline live_handler_not_reaped dead_handler_reaped
-    owner_send_outbox killed_send_recovered never_posts_errors own_post_ignored handler_launched_key_owned launched_run_failure_owned
+    owner_send_outbox killed_send_recovered never_posts_errors own_post_ignored handler_launched_key_owned launched_run_failure_owned foreign_job_not_owned
     reaped_run_records_owned reaped_unstarted_run_owns_nothing handler_finished_job_owned mid_run_post_reaches_owner
     php_key_ignores_post_text launchd_empty_env plist_supervisor_env
     started_notice emoji_lifecycle emoji_waiting emoji_dead_handler emoji_live_handler emoji_failures emoji_pass_capped live_claude_roundtrip)

@@ -496,6 +496,10 @@ select_threads() {
         | select($l == "a-jay85" or $ty == "Bot" or ($l | endswith("[bot]")))
         | {id: .t.id, pr: .pr, url: $c.url, path: .t.path, line: .t.line,
            resolved: .t.isResolved, outdated: .t.isOutdated, created_at: $c.createdAt, body: ($c.body // "")}
+        # The reviewer says a bin/check-* gate already fails this PR. That is the
+        # shipped check at work, so plan_actions does not reopen an issue on it.
+        | . + {check_red: (.body | test("`bin/check-")
+               and test("fails at this head|\\b(checks?|jobs?) (is|are) red\\b"; "i"))}
     ' "$WORK/raw-threads.jsonl" | jq -sc 'unique_by(.id) | sort_by([.pr, .id]) | .[]' > "$WORK/threads.jsonl"
     if [ -s "$STATE_DIR/assignments.jsonl" ]; then
         jq -r '.thread_id' "$STATE_DIR/assignments.jsonl" > "$WORK/seen-ids.txt"
@@ -704,7 +708,8 @@ classify_unseen() {
             ($th | map({key: .id, value: .}) | from_entries) as $ix
             | . + {pr: $ix[.thread_id].pr, url: $ix[.thread_id].url, path: $ix[.thread_id].path,
                    line: $ix[.thread_id].line, resolved: $ix[.thread_id].resolved,
-                   created_at: $ix[.thread_id].created_at}' \
+                   created_at: $ix[.thread_id].created_at,
+                   check_red: ($ix[.thread_id].check_red // false)}' \
             "$WORK/run-assign-raw.jsonl" > "$WORK/run-assignments.jsonl"
     fi
 }
@@ -753,7 +758,7 @@ count_classes() {
                artifact_path: ($m.artifact_path // null),
                thread_count: ($u | length), pr_count: ($u | map(.pr) | unique | length),
                threads: ($u | sort_by([.pr, .thread_id])
-                          | map({thread_id, url, pr, path, line, resolved, created_at}))})
+                          | map({thread_id, url, pr, path, line, resolved, created_at, check_red}))})
         | map(select(.thread_count >= $min))
         | map(if .check_kind == "none" then
               ((.threads | map(.path | select(type == "string" and . != "")) | group_by(.)
@@ -799,12 +804,15 @@ plan_actions() {
             | .[] | match("finding-class-scan:threads=([A-Za-z0-9_,-]+)"; "g") | .captures[0].string | split(",")[] ] | unique' <<< "$view")"
         # A closed-as-done issue reopens only when a new thread was opened after
         # the close. A thread with no date, or one older than the close, is late
-        # evidence for the old problem and gets a comment only.
+        # evidence for the old problem and gets a comment only. So does a thread
+        # on a PR that the check already fails (check_red), except on a hotspot,
+        # where the failing script can itself be the defect. Old rows have no flag.
         # dry-run-ok: $WORK is this run's mktemp dir, which on_exit removes
         jq -c --argjson rep "$reported" --argjson n "$num" --arg st "$state" --arg rs "$reason" --arg ca "$closed_at" '
-            (.threads | map(select((.thread_id | IN($rep[])) | not))) as $new
+            (.check_kind == "hotspot") as $hot
+            | (.threads | map(select((.thread_id | IN($rep[])) | not))) as $new
             | ($st == "closed" and $rs == "completed" and $ca != ""
-               and any($new[]; (.created_at // "") > $ca)) as $reopen
+               and any($new[]; (.created_at // "") > $ca and (.check_red != true or $hot))) as $reopen
             | if ($new | length) > 0
               then . + {action: "comment", number: $n, state: $st, reason: $rs, reopen: $reopen, new_threads: $new}
               else . + {action: "unchanged", number: $n, state: $st} end' <<< "$cand" >> "$WORK/actions.jsonl"
@@ -1038,7 +1046,8 @@ apply_actions() {
                 # A class that comes back after its issue closed as done means the
                 # shipped check missed cases, so the issue reopens to show up in the
                 # open list. One closed as not planned or duplicate stays closed.
-                # plan_actions sets .reopen only for threads newer than the close.
+                # plan_actions sets .reopen only for threads newer than the close that
+                # no bin/check-* gate already fails.
                 reopen=0
                 [ "$(jq -r '.reopen // false' <<< "$a")" = "true" ] && reopen=1
                 if [ "$DRY_RUN" -eq 1 ]; then

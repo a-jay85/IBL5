@@ -3,14 +3,12 @@
 # memoized job, widened to whole directories so a new file inside one is
 # covered without a manifest edit. .github is in wholesale because the
 # harness tests read workflow files and .github/scripts.
+# It also lists every tracked path a PHPUnit test reads (CiMemoTestReadsCoverageTest).
 .github
 bin
 ibl5/bin
 .claude
 ibl5/tests
-ibl5/design/components
-ibl5/design/tokens/tokens.css
-ibl5/design/input.css
 :(glob)**/*.php
 :(glob)**/*.sql
 :(glob)ibl5/**/*.ts
@@ -30,3 +28,32 @@ ibl5/migrations
 ibl5/IBLbot
 ibl5/classes/SimRecap
 .github/workflows/sim-recap.yml
+# Read by View, PageLayout and Bootstrap tests. Whole dirs: low churn.
+ibl5/design
+ibl5/images
+ibl5/jslib
+# Read by BlocksRenderCharacterizationTest.
+ibl5/blocks
+# Read by BugPipelineCliTest, CliScriptsBehaviorPinTest and the SimRecap guard tests.
+ibl5/scripts
+# Read by CheckBaselineDriftScriptTest.
+ibl5/phpstan-baseline-counts.json
+# Read by DaisyUiContractViewsTest, the Security tests and bootstrap.
+ibl5/classes
+# Read by DatabaseNameResolverTest.
+ibl5/infection.json5
+# Read by FaDemandsPageGuardTest.
+ibl5/docs/OPERATIONS_RUNBOOK.md
+# Read by the Htaccess guard tests and SimSummariesGuardTest.
+.htaccess
+ibl5/.htaccess
+# Read by ModuleRegistryTest.
+ibl5/modules
+# Read by NextAdrGuardCliTest.
+ibl5/docs/decisions/0000-template.md
+# Read by PrArmableLibCliTest and PrTriageCliTest.
+tools/postplan-harness/tests/fixtures/manual_html
+# Read by SchFileParserTest.
+ibl5/IBL5.sch
+# Read by the LeagueConfig tests and JsbOffseasonExportScriptTest.
+ibl5/IBL5.lge

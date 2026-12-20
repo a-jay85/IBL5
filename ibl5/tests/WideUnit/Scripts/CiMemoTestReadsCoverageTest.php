@@ -78,6 +78,24 @@ PHP;
         );
     }
 
+    public function testDetectorFollowsRealpathAndStringCast(): void
+    {
+        $source = <<<'PHP'
+<?php
+$tpl = (string) realpath(__DIR__ . '/../../docs/decisions/0000-template.md');
+copy($tpl, $target);
+file_get_contents((string) realpath(__DIR__ . '/../../IBL5.sch'));
+PHP;
+
+        self::assertSame(
+            [
+                self::hit(3, 'ibl5/docs/decisions/0000-template.md'),
+                self::hit(4, 'ibl5/IBL5.sch'),
+            ],
+            self::scanSource($source, self::TEST_FILE),
+        );
+    }
+
     public function testDetectorTreatsFurtherConcatAsDirectoryPrefix(): void
     {
         $source = <<<'PHP'
@@ -187,14 +205,15 @@ PHP;
         }
 
         $matched = [];
-        foreach (self::EXEMPT as $key => $reason) {
+        $exempt = self::exemptions();
+        foreach ($exempt as $key => $reason) {
             self::assertGreaterThanOrEqual(15, strlen($reason), "EXEMPT reason too short: {$key}");
             if (isset($live[$key])) {
                 $matched[] = $key;
             }
         }
 
-        self::assertCount(count(self::EXEMPT), $matched, 'Every EXEMPT key must match a live hit.');
+        self::assertCount(count($exempt), $matched, 'Every EXEMPT key must match a live hit.');
     }
 
     public function testEveryAnchoredTestReadIsCoveredByTestsManifest(): void
@@ -214,9 +233,10 @@ PHP;
 
         $covered = self::gitFiles($root, $specs);
 
+        $exempt = self::exemptions();
         $hits = array_values(array_filter(
             self::scanAllTests($root, $tracked),
-            static fn (array $hit): bool => !array_key_exists($hit['file'] . '|' . $hit['path'], self::EXEMPT),
+            static fn (array $hit): bool => !array_key_exists($hit['file'] . '|' . $hit['path'], $exempt),
         ));
         $uncovered = self::uncoveredHits($hits, $tracked, $covered);
 
@@ -226,6 +246,12 @@ PHP;
             "Tests read tracked files outside .github/ci-memo/tests.paths, so a memo hit would skip them. "
                 . "Add each path to the manifest:\n" . implode("\n", $uncovered),
         );
+    }
+
+    /** @return array<string, string> */
+    private static function exemptions(): array
+    {
+        return self::EXEMPT;
     }
 
     /**
@@ -245,6 +271,9 @@ PHP;
             $assignment = self::assignmentAt($toks, $i);
             if ($assignment !== null) {
                 $rhs = $assignment['rhs'];
+                if (($toks[$rhs][0] ?? null) === T_STRING_CAST) {
+                    $rhs++;
+                }
                 $chain = self::parseAnchor($toks, $rhs, $bases, $testFileRel);
                 if (
                     $chain !== null
@@ -459,13 +488,13 @@ PHP;
      *
      * @param list<Token> $toks
      * @param array<string, string> $bases
-     * @return array{path: string, end: int}|null
+     * @return array{path: string, end: int, literals: int}|null `literals` counts those inside `realpath()`
      */
     private static function parseBase(array $toks, int $i, array $bases, string $testFileRel): ?array
     {
         $id = $toks[$i][0] ?? null;
         if ($id === self::ANCHOR_TOKEN) {
-            return ['path' => dirname($testFileRel), 'end' => $i + 1];
+            return ['path' => dirname($testFileRel), 'end' => $i + 1, 'literals' => 0];
         }
 
         $previous = $toks[$i - 1][0] ?? null;
@@ -489,7 +518,7 @@ PHP;
                     return null;
                 }
 
-                return ['path' => $inner['path'], 'end' => $inner['end'] + 1];
+                return ['path' => $inner['path'], 'end' => $inner['end'] + 1, 'literals' => $inner['literals']];
             }
 
             return null;
@@ -502,7 +531,7 @@ PHP;
         $name = $named['name'];
         $base = $bases[$name] ?? null;
 
-        return $base === null ? null : ['path' => $base, 'end' => $named['end']];
+        return $base === null ? null : ['path' => $base, 'end' => $named['end'], 'literals' => 0];
     }
 
     /**
@@ -510,7 +539,7 @@ PHP;
      *
      * @param list<Token> $toks
      * @param array<string, string> $bases
-     * @return array{path: string, end: int}|null
+     * @return array{path: string, end: int, literals: int}|null
      */
     private static function parseDirname(array $toks, int $i, array $bases, string $testFileRel): ?array
     {
@@ -536,7 +565,7 @@ PHP;
             $path = self::parent($path);
         }
 
-        return $path === null ? null : ['path' => $path, 'end' => $end + 1];
+        return $path === null ? null : ['path' => $path, 'end' => $end + 1, 'literals' => 0];
     }
 
     /**
@@ -557,7 +586,7 @@ PHP;
         $end = $base['end'];
         $joined = '';
         $last = '';
-        $literals = 0;
+        $literals = $base['literals'];
         while (($toks[$end][0] ?? null) === '.' && ($toks[$end + 1][0] ?? null) === T_CONSTANT_ENCAPSED_STRING) {
             $last = substr($toks[$end + 1][1], 1, -1);
             $joined .= $last;
@@ -592,7 +621,8 @@ PHP;
     private static function suffixOf(array $toks, int $from): string
     {
         $depth = 0;
-        for ($j = $from; isset($toks[$j]); $j++) {
+        $j = $from;
+        for (; isset($toks[$j]); $j++) {
             $id = $toks[$j][0];
             if ($id === '(' || $id === '[' || $id === '{') {
                 $depth++;

@@ -10,6 +10,7 @@ WF="$ROOT/.github/workflows/tests.yml"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 PASS=0 FAIL=0
+RAN=()
 
 command -v ruby >/dev/null 2>&1 || { echo "FAIL setup: ruby not found; it parses $WF"; exit 1; }
 STEP="$T/step.sh"
@@ -106,6 +107,7 @@ run_step() {
 # expect <case> <shell> <want-rc> <want-master-coverage> <want-output-substring>
 expect() {
   local got
+  RAN+=("[$2]")
   got=$(git -C "$C/origin.git" show master:ibl5/coverage-baseline.json)
   if [ "$RC" = "$3" ] && [ "$got" = "{\"percentage\": $4}" ] \
       && grep -q --fixed-strings -- "$5" "$C/out.txt"; then
@@ -162,6 +164,59 @@ for sh in e pipefail; do
   run_step "$sh"
   expect pull-fails-before-rebase "$sh" 1 80 '::error::git pull --rebase failed before any rebase started.'
 done
+
+# Both shells must have run all nine cases, so a shortened shell list is red.
+for label in '[e]' '[pipefail]'; do
+  n=0
+  for r in "${RAN[@]}"; do
+    if [ "$r" = "$label" ]; then n=$((n + 1)); fi
+  done
+  if [ "$n" -ne 9 ]; then
+    echo "FAIL shell coverage $label: $n cases ran, want 9"; FAIL=$((FAIL + 1))
+  fi
+done
+
+# Self-check: plant a bug in a copy of the step and require the guarding case
+# to end differently. A case that still ends the same way guards nothing.
+# mutant <case> <from> <to> <want-master-coverage-with-the-bug> <setup...>
+mutant() {
+  local name=$1 from=$2 to=$3 want=$4 real=$STEP body got sh
+  shift 4
+  body=$(cat "$real")
+  if [[ $body != *"$from"* ]]; then
+    echo "FAIL mutant $name: the step has no '$from'"; FAIL=$((FAIL + 1))
+    return 0
+  fi
+  STEP="$T/mutant.sh"
+  printf '%s\n' "${body//"$from"/$to}" > "$STEP"
+  for sh in e pipefail; do
+    new_case "mutant-$name-${to//[^a-z]/}" "$sh"
+    "$@"
+    run_step "$sh"
+    got=$(git -C "$C/origin.git" show master:ibl5/coverage-baseline.json)
+    if [ "$got" = "{\"percentage\": $want}" ]; then
+      echo "CAUGHT $name [$sh]: '$from' -> '$to'"
+    else
+      echo "FAIL mutant $name [$sh]: '$to' left master at $got, want $want"
+      FAIL=$((FAIL + 1))
+    fi
+  done
+  STEP=$real
+}
+
+human_readme() { commit_as "$C/dev" 'Dev Human' README b 'feat: PR B'; }
+human_conflict() { commit_as "$C/dev" 'Dev Human' ibl5/coverage-baseline.json '{"percentage": 79}' 'feat: PR B'; }
+bot_map() { commit_as "$C/dev" "$BOT" .claude/rules/codebase-map.md map 'ci: regenerate codebase-map [auto]'; }
+bot_conflict() { commit_as "$C/dev" "$BOT" ibl5/coverage-baseline.json '{"percentage": 82}' "$SUBJ"; }
+bot_after_reject() { reject_first_push "$BOT" .claude/rules/codebase-map.md map 'ci: regenerate codebase-map [auto]'; }
+
+# shellcheck disable=SC2016  # the step text is matched literally
+RANGE='$GITHUB_SHA..FETCH_HEAD'
+mutant clean-human-newer "$RANGE" 'FETCH_HEAD..FETCH_HEAD' 81 human_readme
+mutant conflict-human-newer "$RANGE" 'FETCH_HEAD..FETCH_HEAD' 81 human_conflict
+mutant bot-only-newer "grep -cvx 'github-actions" "grep -cvx 'nobody-actions" 80 bot_map
+mutant conflict-bot-only "grep -cvx 'github-actions" "grep -cvx 'nobody-actions" 82 bot_conflict
+mutant reject-then-bot "grep -cvx 'github-actions" "grep -cvx 'nobody-actions" 80 bot_after_reject
 
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

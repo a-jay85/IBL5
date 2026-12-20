@@ -266,6 +266,30 @@ final class SeasonRolloverDetectorTest extends TestCase
         self::assertSame(RolloverOutcome::Advance, $result->outcome);
     }
 
+    public function testAdvanceResultCarriesCurrentFolderArchivePath(): void
+    {
+        $currentPath = self::CURRENT_DIR . '/IBL5-2026-Preseason.zip';
+        $locator = $this->stubLocator([self::NEXT_DIR => null, self::CURRENT_DIR => $currentPath]);
+        $detector = $this->buildDetector($locator, $this->stubExtractor($this->lgeBytes('2026', '   1'), null));
+
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Preseason');
+
+        self::assertSame(RolloverOutcome::Advance, $result->outcome);
+        self::assertSame($currentPath, $result->archivePath);
+    }
+
+    public function testAdvanceResultCarriesNextFolderArchivePath(): void
+    {
+        $nextPath = self::NEXT_DIR . '/IBL5-2026-Preseason.zip';
+        $locator = $this->stubLocator([self::NEXT_DIR => $nextPath, self::CURRENT_DIR => null]);
+        $detector = $this->buildDetector($locator, $this->stubExtractor($this->lgeBytes('2026', '   1'), null));
+
+        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Preseason');
+
+        self::assertSame(RolloverOutcome::Advance, $result->outcome);
+        self::assertSame($nextPath, $result->archivePath);
+    }
+
     public function testNoOpWhenNeitherFolderHasAnArchive(): void
     {
         // extractToString must never be called; use false to catch any unexpected call

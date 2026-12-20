@@ -80,6 +80,7 @@ export default defineConfig({
         /trading-submission\.spec\.ts$/,
         /trade-idor\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
+        /updater-season-rollover\.spec\.ts$/,
       ],
     },
     {
@@ -147,6 +148,7 @@ export default defineConfig({
       // them. In chromium they raced trading.spec's offer-card reads.
       // draft-class-upload presses Import once, which replaces every
       // ibl_draft_class row that draft.spec and draft-history.spec read.
+      // updater-season-rollover runs the updater, moves the season to the next year, then restores every table.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -172,6 +174,7 @@ export default defineConfig({
         /trading-submission\.spec\.ts$/,
         /trade-idor\.spec\.ts$/,
         /draft-class-upload\.spec\.ts$/,
+        /updater-season-rollover\.spec\.ts$/,
       ],
     },
   ],

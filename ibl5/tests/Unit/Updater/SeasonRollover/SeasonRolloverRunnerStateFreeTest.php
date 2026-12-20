@@ -7,11 +7,12 @@ namespace Tests\Unit\Updater\SeasonRollover;
 use PHPUnit\Framework\TestCase;
 use Updater\SeasonRollover\CashConsiderationsYearAdvancer;
 use Updater\SeasonRollover\SeasonRolloverApplier;
+use Updater\SeasonRollover\SeasonRolloverArchiveRelocator;
 use Updater\SeasonRollover\SeasonRolloverDetector;
 use Updater\SeasonRollover\SeasonRolloverRunner;
 
 /**
- * Pins the extracted runner as state-free: it holds only its three rollover
+ * Pins the extracted runner as state-free: it holds only its four rollover
  * collaborators and touches no request, session, DB handle or output. The
  * admin, POST and CSRF guards and all rendering stay in
  * scripts/updateAllTheThings.php.
@@ -59,7 +60,7 @@ final class SeasonRolloverRunnerStateFreeTest extends TestCase
         }
 
         self::assertSame(
-            [SeasonRolloverDetector::class, SeasonRolloverApplier::class, CashConsiderationsYearAdvancer::class],
+            [SeasonRolloverDetector::class, SeasonRolloverApplier::class, CashConsiderationsYearAdvancer::class, SeasonRolloverArchiveRelocator::class],
             $types
         );
     }
@@ -75,7 +76,7 @@ final class SeasonRolloverRunnerStateFreeTest extends TestCase
             }
         }
 
-        self::assertSame(['detector', 'applier', 'cashAdvancer'], $names);
+        self::assertSame(['detector', 'applier', 'cashAdvancer', 'relocator'], $names);
     }
 
     private function runnerSource(): string

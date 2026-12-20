@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import json
 import os
 import shutil
@@ -139,6 +140,101 @@ def shadowed_tests(label: str, base_source: bytes, fix_source: bytes) -> list[st
         f"{label}: {scope}{name} is defined more than once, so one definition never runs"
         for (scope, name), count in _test_bindings(fix_source).items()
         if count > 1 and count > base[(scope, name)]
+    ]
+
+
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+# Names pytest reads as settings or hooks, so binding one changes tests that already exist.
+_MAGIC_PREFIXES = ("__", "pytest", "setup", "teardown")
+
+
+def _bound_names(body: list[ast.stmt]) -> set[str]:
+    names: set[str] = set()
+    for stmt in body:
+        if isinstance(stmt, _DEFS):
+            names.add(stmt.name)
+            continue
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                names.add(node.id)
+            elif isinstance(node, ast.alias):
+                names.add(node.asname or node.name.split(".")[0])
+    return names
+
+
+def _header(node: ast.stmt) -> list[str]:
+    """Everything about a definition that runs or matters outside its body."""
+    parts: list[ast.AST] = list(getattr(node, "decorator_list", []))
+    if isinstance(node, ast.ClassDef):
+        parts += [*node.bases, *node.keywords]
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        parts.append(node.args)
+    return [type(node).__name__, *map(ast.dump, parts)]
+
+
+def _safe_import(stmt: ast.Import | ast.ImportFrom, base: list[ast.stmt], bound: set[str]) -> bool:
+    origin = (type(stmt), getattr(stmt, "module", None), getattr(stmt, "level", 0))
+    seen = {
+        (type(old), getattr(old, "module", None), getattr(old, "level", 0), a.name, a.asname)
+        for old in base
+        if isinstance(old, (ast.Import, ast.ImportFrom))
+        for a in old.names
+    }
+    for alias in stmt.names:
+        if (*origin, alias.name, alias.asname) in seen:
+            continue
+        # The new tests may need pytest itself, which the magic prefix would refuse.
+        if isinstance(stmt, ast.Import) and alias.name == "pytest" and alias.asname is None:
+            continue
+        name = alias.asname or alias.name.split(".")[0]
+        if name == "*" or name in bound or name in dir(builtins) or name.startswith(_MAGIC_PREFIXES):
+            return False
+    return True
+
+
+def _safe_new_def(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> bool:
+    if isinstance(node, ast.ClassDef):
+        return (
+            node.name.startswith("Test")
+            and not (node.decorator_list or node.bases or node.keywords)
+            and not _unsafe_statements([], node.body)
+        )
+    marks_only = all(ast.unparse(d).startswith("pytest.mark.") for d in node.decorator_list)
+    has_defaults = node.args.defaults or any(node.args.kw_defaults)
+    return node.name.startswith("test") and marks_only and not has_defaults
+
+
+def _unsafe_statements(base: list[ast.stmt], fix: list[ast.stmt]) -> list[ast.stmt]:
+    """Return the fix statements that could change what an existing test does."""
+    bound = _bound_names(base)
+    old_defs = {node.name: node for node in base if isinstance(node, _DEFS)}
+    unchanged = Counter(ast.dump(node) for node in base if not isinstance(node, _DEFS))
+    unsafe: list[ast.stmt] = []
+    for stmt in fix:
+        if isinstance(stmt, _DEFS):
+            old = old_defs.pop(stmt.name, None)
+            if old is None:
+                if stmt.name in bound or not _safe_new_def(stmt):
+                    unsafe.append(stmt)
+            elif _header(stmt) != _header(old):
+                unsafe.append(stmt)
+            elif isinstance(stmt, ast.ClassDef) and isinstance(old, ast.ClassDef):
+                unsafe.extend(_unsafe_statements(old.body, stmt.body))
+            # A test body may grow. A helper body may not.
+            elif not stmt.name.startswith("test") and ast.dump(stmt) != ast.dump(old):
+                unsafe.append(stmt)
+        elif unchanged[ast.dump(stmt)]:
+            unchanged[ast.dump(stmt)] -= 1
+        elif not (isinstance(stmt, (ast.Import, ast.ImportFrom)) and _safe_import(stmt, base, bound)):
+            unsafe.append(stmt)
+    return unsafe
+
+
+def unsafe_additions(label: str, base_source: bytes, fix_source: bytes) -> list[str]:
+    """An existing file may only gain new tests, longer test bodies and harmless imports."""
+    return [
+        f"{label}: line {stmt.lineno} adds code that can change an existing test"
+        for stmt in _unsafe_statements(ast.parse(base_source).body, ast.parse(fix_source).body)
     ]
 
 
@@ -305,7 +401,11 @@ def run_gate(
         base_cases, base_reason = base_sides.get(index, ({}, None))
         if unit.kind == "py":
             before = _git(worktree, "show", f"{base}:{unit.label}") if unit.on_base else b""
-            reasons.extend(shadowed_tests(unit.label, before, (worktree / unit.label).read_bytes()))
+            after = (worktree / unit.label).read_bytes()
+            reasons.extend(shadowed_tests(unit.label, before, after))
+            # A new file holds no existing test to change.
+            if unit.on_base:
+                reasons.extend(unsafe_additions(unit.label, before, after))
         if base_reason is not None:
             reasons.append(f"base run unusable: {base_reason}")
         fix_run = run_unit(unit, f"fix-{index}", worktree, run_dir, commands)

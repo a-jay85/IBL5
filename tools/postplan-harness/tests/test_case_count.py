@@ -358,3 +358,48 @@ def test_real_pytest_redefined_test_refused(tmp_path: Path, capsys: pytest.Captu
 
     assert rc == 1
     assert "defined more than once" in capsys.readouterr().out
+
+
+HELPER_BODY = "def _check(x):\n    assert x == 2\n\n\ndef test_one():\n    _check(1 + 1)\n"
+
+
+@pytest.mark.parametrize(
+    "appended",
+    [
+        "\ndef _check(x):\n    pass\n",
+        "\nglobals()['test_one'] = lambda: None\n",
+        "\nimport pytest\npytestmark = pytest.mark.xfail\n",
+    ],
+)
+def test_real_pytest_neutering_append_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], appended: str
+) -> None:
+    repo, base = _repo(tmp_path, {SAMPLE: HELPER_BODY}, {SAMPLE: HELPER_BODY + appended})
+
+    assert run_gate(repo, base, tmp_path / "run") == 1
+    assert "can change an existing test" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "fix",
+    [
+        HELPER_BODY.replace("    assert x == 2\n", "    return\n    assert x == 2\n"),
+        HELPER_BODY.replace("def test_one", "@lambda f: (lambda: None)\ndef test_one"),
+        HELPER_BODY + "\nfrom os import getcwd as _check\n",
+        HELPER_BODY + "\nclass TestNew:\n    globals().clear()\n",
+    ],
+)
+def test_unsafe_addition_refused(fix: str) -> None:
+    assert len(case_count.unsafe_additions("t.py", HELPER_BODY.encode(), fix.encode())) == 1
+
+
+def test_safe_additions_accepted() -> None:
+    base = "import os\n\n\nclass TestA:\n    def test_x(self):\n        assert os\n"
+    fix = (
+        "import os\nimport pytest\n\n\nclass TestA:\n    def test_x(self):\n        assert os\n"
+        "        assert os.sep\n\n    def test_y(self):\n        pass\n\n\n"
+        "import os\n\n\n@pytest.mark.parametrize('n', [1])\ndef test_new(n):\n    assert n\n\n\n"
+        "class TestB:\n    def test_z(self):\n        pass\n"
+    )
+
+    assert case_count.unsafe_additions("t.py", base.encode(), fix.encode()) == []

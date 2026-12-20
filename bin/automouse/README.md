@@ -136,3 +136,7 @@ steps **by hand on the Mac host, after this PR is merged to master and pulled**:
 
 Until step 2 is done and verified, the nightly pipeline still runs from the old
 main-checkout path. That is why this PR needs human merge + host verification.
+
+## Branch names (`branch-slug`)
+
+`bin/automouse/branch-slug pick <candidate> <plan-id>` picks the branch for one plan at impl Step 4. It skips any name that has a PR in any state, an origin branch, a local branch or a worktree, unless the local branch records this plan in `branch.<slug>.automousePlan`. `claim` writes that record right after `bin/wt-new`. A failed GitHub or git probe exits 1, and the impl run then drops its `.wt-fail` sentinel. Tests: cases b1 to b17 in `bin/test-automouse-postplan-disposition`.

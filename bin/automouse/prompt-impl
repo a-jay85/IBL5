@@ -229,7 +229,20 @@ Skip ONLY when the plan is genuinely ambiguous: unclear requirements, missing ex
 
 ## Step 4: Derive the Slug
 
-Extract a kebab-case slug from the plan title for the worktree name. Example: "Optimize vw_team_awards Slow Queries" becomes "optimize-vw-team-awards". Max 50 characters, lowercase, alphanumeric and hyphens only.
+Extract a kebab-case candidate from the plan title. Example: "Optimize vw_team_awards Slow Queries" becomes "optimize-vw-team-awards". Max 50 characters, lowercase, alphanumeric and hyphens only.
+
+Then run the picker. It prints the branch name this plan owns. Two plans can share a title, and an older plan's PR on the same branch name would let the runner file this plan as done without shipping it (backlog#2510). The picker returns the candidate when no PR in any state, no origin branch, no local branch and no worktree uses it, else the first free `<candidate>-2` to `<candidate>-9`. A retry of this same plan gets its own earlier name back, because Step 5 records the plan on the branch.
+
+```bash
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+PICK_RC=0
+SLUG=$(cd /Users/ajaynicolas/GitHub/IBL5 && bin/automouse/branch-slug pick "<candidate>" "${PLAN_FILE%.md}") || PICK_RC=$?
+echo "PICK_RC=$PICK_RC SLUG=$SLUG"
+```
+
+- `PICK_RC=0`: the printed `SLUG` is `<slug>` in every later step (worktree, branch, handoff). When it differs from the candidate, use `SLUG`.
+- `PICK_RC=2`: the candidate broke the format rules above. Fix it and run the picker once more.
+- `PICK_RC=1` (a GitHub or git probe failed), `PICK_RC=3` (no free name), or a second `2`: follow the "If bin/wt-new fails" steps in Step 5 with the picker output in the report, then STOP. A failed picker gives no usable name, so do not fall back to the candidate.
 
 ## Step 5: Set Up the Worktree (or Resume)
 
@@ -248,10 +261,11 @@ fi
 ### Fresh start (no existing worktree)
 
 ```bash
-( cd /Users/ajaynicolas/GitHub/IBL5 && git checkout master && git pull origin master && bin/wt-new <slug> )
+PLAN_ID="<the PLAN_FILE value from the end of this prompt, without .md>"
+( cd /Users/ajaynicolas/GitHub/IBL5 && git checkout master && git pull origin master && { git show-ref --verify --quiet refs/remotes/origin/<slug> || git branch -d <slug> 2>/dev/null || true; } && bin/wt-new <slug> && bin/automouse/branch-slug claim <slug> "$PLAN_ID" )
 ```
 
-If bin/wt-new fails, do NOT move the plan out of queue/. A wt-new failure is often
+If bin/wt-new fails, or the claim after it fails, do NOT move the plan out of queue/. A wt-new failure is often
 transient (git lock contention with a concurrent run), and a plan moved to skipped/
 is never recovered. Instead:
 
@@ -276,10 +290,14 @@ git log --oneline origin/master..HEAD
 git status --porcelain
 ```
 
-- If the branch is already merged on origin/master (git log shows nothing or branch doesn't exist on remote), this is a stale worktree. Remove it with `bin/wt-remove <slug>` and start fresh (run the "Fresh start" path above).
+- If `git log` shows nothing and `git status --porcelain` is empty, this is a stale worktree. Remove it with this block, run as one command:
+  ```bash
+  cd /Users/ajaynicolas/GitHub/IBL5-worktrees
+  /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove <slug> --if-empty
+  ```
+  The `cd` must leave the worktree, because a shell inside it counts as "in use". Use the worktrees parent, because bash-guard Check 15 denies a persisting `cd` into the main checkout. If it prints `Done.`, run the Step 4 picker again and start fresh (run the "Fresh start" path above) with the slug it prints. If it prints `kept`, do not run the picker: `cd` back into /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug> and start from Step 6.
 - If there are commits ahead of master, this is a partial implementation. Read the commit messages and the plan to determine what steps are already complete. Continue from where the previous session left off — do NOT redo completed work.
 - **If `git status --porcelain` is non-empty, this is a partial implementation too — even with zero commits ahead of master.** A previous attempt that was killed mid-run (harness background-task ceiling, watchdog stall-kill, `timeout`) leaves finished work staged-but-uncommitted, because Step 6's checkpoint commits are best-effort. Read the actual diff (`git diff HEAD`) against the plan's phases, determine which phases already landed, and implement **only** the remainder. Re-running a landed phase burns the attempt's budget and can conflict with its own prior edits.
-- Only when the worktree has **no commits ahead of master AND a clean working tree** (just created, never touched) is it fresh — start implementation from Step 6.
 
 ## Step 6: Implement the Plan
 

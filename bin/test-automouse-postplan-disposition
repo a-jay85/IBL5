@@ -1830,6 +1830,179 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# bin/automouse/branch-slug (backlog#2510): a plan whose title repeats an
+# older plan's title gets a branch name no PR and no origin branch has used,
+# and a retry of the same plan gets its own name back.
+# ---------------------------------------------------------------------------
+PICKER="$SCRIPT_DIR/automouse/branch-slug"
+BS_TMP="$STUB_DIR/branch-slug"
+BS_STUB="$BS_TMP/stub"
+mkdir -p "$BS_STUB"
+cat > "$BS_STUB/gh" <<'BSSTUB'
+#!/usr/bin/env bash
+[ "${BS_GH_FAIL:-0}" = 1 ] && { echo "gh: simulated outage" >&2; exit 1; }
+head='' state=open
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --head) head=$2; shift ;;
+        --state) state=$2; shift ;;
+    esac
+    shift
+done
+n=0
+case "$state" in
+    all|merged) case " ${BS_MERGED_HEADS:-} " in *" $head "*) n=1 ;; esac ;;
+esac
+echo "$n"
+BSSTUB
+chmod +x "$BS_STUB/gh"
+
+bs_fresh() {  # bs_fresh <case>: main repo named IBL5 plus a bare origin
+    BS_CASE="$BS_TMP/$1"
+    git init -q --bare "$BS_CASE/origin.git"
+    git init -q -b master "$BS_CASE/IBL5"
+    git -C "$BS_CASE/IBL5" -c user.email=t@example.com -c user.name=t \
+        commit -q --allow-empty -m init
+    git -C "$BS_CASE/IBL5" remote add origin "$BS_CASE/origin.git"
+    git -C "$BS_CASE/IBL5" push -q origin master
+}
+bs_run() {  # bs_run <subcommand> <args...>: sets BS_OUT and BS_RC
+    BS_RC=0
+    BS_OUT=$(cd "$BS_CASE/IBL5" && PATH="$BS_STUB:$PATH" "$PICKER" "$@" 2>/dev/null) || BS_RC=$?
+}
+bs_check() {  # bs_check <label> <want-rc> <want-stdout>
+    if [ "$BS_RC" = "$2" ] && [ "$BS_OUT" = "$3" ]; then
+        echo "ok: $1"
+    else
+        echo "FAIL: $1 — rc=$BS_RC out='$BS_OUT' (want rc=$2 out='$3')"
+        FAILED=1
+    fi
+}
+
+bs_fresh b1
+bs_run pick free-slug plan-a
+bs_check b1-free-returns-candidate 0 free-slug
+
+bs_fresh b2
+export BS_MERGED_HEADS=jsb-offseason-end-season
+bs_run pick jsb-offseason-end-season jsb-offseason-end-season-20261217-0512
+bs_check b2-merged-pr-skips-to-suffix 0 jsb-offseason-end-season-2
+
+bs_fresh b3
+git -C "$BS_CASE/IBL5" branch own-slug
+git -C "$BS_CASE/IBL5" config branch.own-slug.automousePlan plan-a
+export BS_MERGED_HEADS=own-slug
+bs_run pick own-slug plan-a
+bs_check b3-own-marker-returns-own-slug 0 own-slug
+
+bs_fresh b4
+git -C "$BS_CASE/IBL5" branch own-slug
+git -C "$BS_CASE/IBL5" config branch.own-slug.automousePlan plan-old
+bs_run pick own-slug plan-a
+bs_check b4-foreign-marker-skips 0 own-slug-2
+unset BS_MERGED_HEADS
+
+bs_fresh b17
+git -C "$BS_CASE/IBL5" branch own-slug-2
+git -C "$BS_CASE/IBL5" config branch.own-slug-2.automousePlan plan-a
+bs_run pick own-slug plan-a
+bs_check b17-own-marker-on-suffix-beats-free-name 0 own-slug-2
+
+bs_fresh b5
+git -C "$BS_CASE/IBL5" branch bare-slug
+bs_run pick bare-slug plan-a
+bs_check b5-unmarked-local-branch-skips 0 bare-slug-2
+
+bs_fresh b6
+mkdir -p "$BS_TMP/b6/IBL5-worktrees/wt-slug"
+bs_run pick wt-slug plan-a
+bs_check b6-worktree-dir-skips 0 wt-slug-2
+
+bs_fresh b7
+git -C "$BS_CASE/IBL5" push -q origin master:refs/heads/remote-slug
+bs_run pick remote-slug plan-a
+bs_check b7-origin-branch-skips 0 remote-slug-2
+
+bs_fresh b8
+export BS_GH_FAIL=1
+bs_run pick free-slug plan-a
+bs_check b8-gh-error-fails-closed 1 ''
+unset BS_GH_FAIL
+
+bs_fresh b9
+git -C "$BS_CASE/IBL5" remote set-url origin "$BS_CASE/missing.git"
+bs_run pick free-slug plan-a
+bs_check b9-ls-remote-error-fails-closed 1 ''
+
+bs_fresh b10
+# A loosened slug regex must accept both near misses, else b10a and b10b prove nothing.
+bs_loose='^[A-Za-z0-9-]+$'
+if [[ Jsb-Offseason =~ $bs_loose ]] && [[ jsb--offseason =~ $bs_loose ]]; then
+    echo "ok: b10f-near-misses-pass-a-loose-regex"
+else
+    echo "FAIL: b10f-near-misses-pass-a-loose-regex"; FAILED=1
+fi
+bs_run pick Jsb-Offseason plan-a
+bs_check b10a-uppercase-near-miss-rejected 2 ''
+bs_run pick jsb--offseason plan-a
+bs_check b10b-double-hyphen-near-miss-rejected 2 ''
+bs_run pick "$(printf 'a%.0s' {1..51})" plan-a
+bs_check b10c-51-chars-rejected 2 ''
+bs_run pick free-slug ''
+bs_check b10d-empty-plan-id-rejected 2 ''
+bs_run pik free-slug plan-a
+bs_check b10e-unknown-subcommand-rejected 2 ''
+
+bs_fresh b11
+export BS_MERGED_HEADS="ex ex-2 ex-3 ex-4 ex-5 ex-6 ex-7 ex-8 ex-9"
+bs_run pick ex plan-a
+bs_check b11-exhausted-exits-3 3 ''
+
+bs_fresh b12
+bs_a46=$(printf 'a%.0s' {1..46})
+export BS_MERGED_HEADS="$bs_a46-bcd"
+bs_run pick "$bs_a46-bcd" plan-a
+bs_check b12-long-candidate-suffix-fits 0 "$bs_a46-2"
+unset BS_MERGED_HEADS
+
+bs_fresh b13
+git -C "$BS_CASE/IBL5" branch claim-slug
+bs_run claim claim-slug plan-a
+bs_check b13a-claim-exits-0 0 ''
+if [ "$(git -C "$BS_CASE/IBL5" config --get branch.claim-slug.automousePlan)" = plan-a ]; then
+    echo "ok: b13b-claim-writes-marker"
+else
+    echo "FAIL: b13b-claim-writes-marker"; FAILED=1
+fi
+bs_run claim claim-slug plan-b
+bs_check b13c-claim-refuses-foreign-owner 1 ''
+bs_run claim no-such-branch plan-a
+bs_check b13d-claim-needs-local-branch 1 ''
+
+# b15: empty launchd-like environment (no HOME, no USER), caller under set -euo pipefail.
+# "$BASH" stays explicit because PATH=/usr/bin:/bin finds bash 3.2 on macOS.
+bs_fresh b15
+BS_RC=0
+BS_OUT=$(cd "$BS_CASE/IBL5" && env -i PATH="$BS_STUB:/usr/bin:/bin" "$BASH" \
+    -c 'set -euo pipefail; "$BASH" "$0" pick free-slug plan-a' "$PICKER" 2>/dev/null) || BS_RC=$?
+bs_check b15-empty-env-pick 0 free-slug
+
+# b16: each prompt-impl bash block is its own shell, so the claim block must set PLAN_ID.
+BS_BLOCK=$(awk '/^[[:space:]]*```/ { if (inb) { if (index(blk, "bin/automouse/branch-slug claim")) printf "%s", blk; inb = 0; blk = "" } else inb = 1; next } inb { blk = blk $0 "\n" }' "$SCRIPT_DIR/automouse/prompt-impl")
+if grep -q '^[[:space:]]*PLAN_ID=' <<< "$BS_BLOCK"; then
+    echo "ok: b16-claim-block-sets-plan-id"
+else
+    echo "FAIL: b16-claim-block-sets-plan-id"; FAILED=1
+fi
+
+if grep -qF 'bin/automouse/branch-slug pick' "$SCRIPT_DIR/automouse/prompt-impl" \
+   && grep -qF 'bin/automouse/branch-slug claim' "$SCRIPT_DIR/automouse/prompt-impl"; then
+    echo "ok: b14-prompt-impl-calls-picker"
+else
+    echo "FAIL: b14-prompt-impl-calls-picker"; FAILED=1
+fi
+
+# ---------------------------------------------------------------------------
 # Tail
 # ---------------------------------------------------------------------------
 

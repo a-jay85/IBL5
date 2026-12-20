@@ -88,6 +88,8 @@ ibl5/*.sch
 !ibl5/IBL5.sch
 !ibl5/Olympics.sch
 ibl5/*.plr
+# Real save files wait here while the offseason export E2E test runs (ibl5/test-state.php)
+ibl5/IBL5.e2e-offseason-saved/
 ibl5/*.sco
 ibl5/*.car
 ibl5/*.trn

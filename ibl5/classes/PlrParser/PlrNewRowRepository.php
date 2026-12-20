@@ -22,6 +22,82 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
     ];
 
     /**
+     * @see PlrNewRowRepositoryInterface::hasOpenDraftPicks()
+     */
+    public function hasOpenDraftPicks(): bool
+    {
+        return $this->fetchOne(
+            'SELECT 1 AS open_pick FROM `ibl_draft` d
+             WHERE d.`player` = \'\'
+               AND d.`year` = (SELECT MAX(`year`) FROM `ibl_draft` WHERE `player` <> \'\')
+             LIMIT 1',
+        ) !== null;
+    }
+
+    /**
+     * @see PlrNewRowRepositoryInterface::hasDraftedClassPlayer()
+     */
+    public function hasDraftedClassPlayer(): bool
+    {
+        return $this->fetchOne('SELECT 1 AS picked FROM `ibl_draft_class` WHERE `drafted` = 1 LIMIT 1') !== null;
+    }
+
+    /**
+     * @see PlrNewRowRepositoryInterface::getMaxPid()
+     */
+    public function getMaxPid(): int
+    {
+        $row = $this->fetchOne(
+            'SELECT COALESCE(MAX(`pid`), 0) AS max_pid FROM `ibl_plr` WHERE `pid` <= ?',
+            'i',
+            10 ** PlrFileWriter::WIDTH_PID - 1,
+        );
+
+        if ($row === null) {
+            return 0;
+        }
+
+        return self::scalarToInt($row['max_pid']);
+    }
+
+    /**
+     * @see PlrNewRowRepositoryInterface::getUndraftedCandidates()
+     */
+    public function getUndraftedCandidates(int $firstPid): array
+    {
+        // LEFT(..., 32) cuts the name the way DraftRepository::createPlayerFromDraftClass does,
+        // so a drafted player's row always matches and is never written twice.
+        $rows = $this->fetchAll(
+            'SELECT LEFT(dc.name, 32) AS name, dc.name AS dc_name,
+                    COALESCE(dc.age, 0) AS age, COALESCE(dc.pos, \'\') AS pos,
+                    COALESCE(dc.oo, 0) AS oo, COALESCE(dc.od, 0) AS od, COALESCE(dc.r_drive_off, 0) AS r_drive_off,
+                    COALESCE(dc.dd, 0) AS dd, COALESCE(dc.po, 0) AS po, COALESCE(dc.pd, 0) AS pd,
+                    COALESCE(dc.r_trans_off, 0) AS r_trans_off, COALESCE(dc.td, 0) AS td,
+                    COALESCE(dc.talent, 0) AS talent, COALESCE(dc.skill, 0) AS skill,
+                    COALESCE(dc.intangibles, 0) AS intangibles,
+                    dc.fga, dc.fgp, dc.fta, dc.ftp, dc.r_3ga, dc.r_3gp,
+                    dc.orb, dc.drb, dc.ast, dc.stl, dc.tvr, dc.blk,
+                    dc.height_in, dc.weight_lb, dc.peak_age, dc.clutch,
+                    dc.consistency, dc.games, dc.avg_min, dc.pf
+             FROM `ibl_draft_class` dc
+             WHERE (dc.drafted IS NULL OR dc.drafted = 0)
+               AND NOT EXISTS (SELECT 1 FROM `ibl_plr` p WHERE p.name = LEFT(dc.name, 32))
+             ORDER BY dc.id',
+        );
+
+        $candidates = [];
+        foreach ($rows as $position => $row) {
+            $row['pid'] = $firstPid + $position;
+            $row['teamid'] = 0;
+            $row['draftround'] = 0;
+            $row['draftpickno'] = 0;
+            $candidates[] = self::toCandidate($row);
+        }
+
+        return $candidates;
+    }
+
+    /**
      * @see PlrNewRowRepositoryInterface::getRookieCandidates()
      */
     public function getRookieCandidates(): array
@@ -43,35 +119,7 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
 
         $candidates = [];
         foreach ($rows as $row) {
-            $candidate = [
-                'pid' => self::scalarToInt($row['pid']),
-                'teamid' => self::scalarToInt($row['teamid']),
-                'name' => self::scalarToString($row['name']),
-                'age' => self::scalarToInt($row['age']),
-                'pos' => self::scalarToString($row['pos']),
-                'oo' => self::scalarToInt($row['oo']),
-                'od' => self::scalarToInt($row['od']),
-                'r_drive_off' => self::scalarToInt($row['r_drive_off']),
-                'dd' => self::scalarToInt($row['dd']),
-                'po' => self::scalarToInt($row['po']),
-                'pd' => self::scalarToInt($row['pd']),
-                'r_trans_off' => self::scalarToInt($row['r_trans_off']),
-                'td' => self::scalarToInt($row['td']),
-                'talent' => self::scalarToInt($row['talent']),
-                'skill' => self::scalarToInt($row['skill']),
-                'intangibles' => self::scalarToInt($row['intangibles']),
-                'draftround' => self::scalarToInt($row['draftround']),
-                'draftpickno' => self::scalarToInt($row['draftpickno']),
-                'dc_name' => $row['dc_name'] === null ? null : self::scalarToString($row['dc_name']),
-            ];
-            foreach (self::DRAFT_CLASS_RATING_COLUMNS as $column) {
-                $candidate[$column] = $row[$column] === null ? null : self::scalarToInt($row[$column]);
-            }
-            foreach (self::DRAFT_CLASS_OPTIONAL_COLUMNS as $column) {
-                $candidate[$column] = $row[$column] === null ? null : self::scalarToInt($row[$column]);
-            }
-            /** @var RookieCandidate $candidate */
-            $candidates[] = $candidate;
+            $candidates[] = self::toCandidate($row);
         }
 
         return $candidates;
@@ -112,5 +160,43 @@ class PlrNewRowRepository extends \Database\BaseMysqliRepository implements PlrN
         }
 
         return $averages;
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return RookieCandidate
+     */
+    private static function toCandidate(array $row): array
+    {
+        $candidate = [
+            'pid' => self::scalarToInt($row['pid']),
+            'teamid' => self::scalarToInt($row['teamid']),
+            'name' => self::scalarToString($row['name']),
+            'age' => self::scalarToInt($row['age']),
+            'pos' => self::scalarToString($row['pos']),
+            'oo' => self::scalarToInt($row['oo']),
+            'od' => self::scalarToInt($row['od']),
+            'r_drive_off' => self::scalarToInt($row['r_drive_off']),
+            'dd' => self::scalarToInt($row['dd']),
+            'po' => self::scalarToInt($row['po']),
+            'pd' => self::scalarToInt($row['pd']),
+            'r_trans_off' => self::scalarToInt($row['r_trans_off']),
+            'td' => self::scalarToInt($row['td']),
+            'talent' => self::scalarToInt($row['talent']),
+            'skill' => self::scalarToInt($row['skill']),
+            'intangibles' => self::scalarToInt($row['intangibles']),
+            'draftround' => self::scalarToInt($row['draftround']),
+            'draftpickno' => self::scalarToInt($row['draftpickno']),
+            'dc_name' => $row['dc_name'] === null ? null : self::scalarToString($row['dc_name']),
+        ];
+        foreach (self::DRAFT_CLASS_RATING_COLUMNS as $column) {
+            $candidate[$column] = $row[$column] === null ? null : self::scalarToInt($row[$column]);
+        }
+        foreach (self::DRAFT_CLASS_OPTIONAL_COLUMNS as $column) {
+            $candidate[$column] = $row[$column] === null ? null : self::scalarToInt($row[$column]);
+        }
+
+        /** @var RookieCandidate $candidate */
+        return $candidate;
     }
 }

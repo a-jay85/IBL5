@@ -9,6 +9,7 @@ use PlrParser\Contracts\PlrExportRepositoryInterface;
 use PlrParser\Contracts\PlrNewRowRepositoryInterface;
 use PlrParser\PlrExportService;
 use PlrParser\PlrFileWriter;
+use PlrParser\PlrNewRowWriter;
 use PlrParser\PlrTradeRelocator;
 use PlrParser\PlrWriteResult;
 
@@ -108,22 +109,49 @@ final class PlrOffseasonExportTest extends TestCase
      * @param list<RookieCandidate> $extraCandidates
      * @param array<int, DbPlayer> $extraDbPlayers
      * @param array<int, array{teamid: int, ordinal: int}> $preFa
+     * @param list<string> $undraftedNames draft-class players with no ibl_plr row
      * @return PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
      */
-    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = [], array $preFa = [], int $seasonStart = self::SEASON_START): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
+    private static function stubRepository(array $extraCandidates = [], array $extraDbPlayers = [], array $preFa = [], int $seasonStart = self::SEASON_START, bool $openPicks = false, bool $classDrafted = true, int $maxPid = 0, array $undraftedNames = []): PlrExportRepositoryInterface&PlrNewRowRepositoryInterface
     {
         return new
         /**
          * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
          */
-        class ($extraCandidates, $extraDbPlayers, $preFa, $seasonStart) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
+        class ($extraCandidates, $extraDbPlayers, $preFa, $seasonStart, $openPicks, $classDrafted, $maxPid, $undraftedNames) implements PlrExportRepositoryInterface, PlrNewRowRepositoryInterface {
             /**
              * @param array<int, array{teamid: int, ordinal: int}> $preFa
              * @param list<RookieCandidate> $extraCandidates
              * @param array<int, array{pid: int, name: string, teamid: int, bird: int, cy: int, cyt: int, salary_yr1: int, salary_yr2: int, salary_yr3: int, salary_yr4: int, salary_yr5: int, salary_yr6: int, fa_signing_flag: int, exp: int, draftround: int, draftpickno: int, ordinal: int, droptime: int}> $extraDbPlayers
+             * @param list<string> $undraftedNames
              */
-            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers, private readonly array $preFa, private readonly int $seasonStart)
+            public function __construct(private readonly array $extraCandidates, private readonly array $extraDbPlayers, private readonly array $preFa, private readonly int $seasonStart, private readonly bool $openPicks, private readonly bool $classDrafted, private readonly int $maxPid, private readonly array $undraftedNames)
             {
+            }
+
+            public function hasOpenDraftPicks(): bool
+            {
+                return $this->openPicks;
+            }
+
+            public function hasDraftedClassPlayer(): bool
+            {
+                return $this->classDrafted;
+            }
+
+            public function getMaxPid(): int
+            {
+                return $this->maxPid;
+            }
+
+            public function getUndraftedCandidates(int $firstPid): array
+            {
+                $candidates = [];
+                foreach ($this->undraftedNames as $position => $name) {
+                    $candidates[] = PlrOffseasonExportTest::candidate($firstPid + $position, 0, $name);
+                }
+
+                return $candidates;
             }
 
             public function getPreFaSnapshot(): array
@@ -172,9 +200,10 @@ final class PlrOffseasonExportTest extends TestCase
      * @param array<int, FilePlayer> $extraFilePlayers ordinal => player
      * @param array<int, DbPlayer> $extraDbPlayers
      * @param array<int, array{teamid: int, ordinal: int}>|null $preFa null = every file player at its file team and ordinal
+     * @param list<string> $undraftedNames
      * @return array{lines: array<int, string>, result: PlrWriteResult, output_exists: bool}
      */
-    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = [], ?array $preFa = null, int $seasonStart = self::SEASON_START): array
+    private function runExport(bool $offseason, array $extraCandidates = [], array $extraFilePlayers = [], array $extraDbPlayers = [], ?array $preFa = null, int $seasonStart = self::SEASON_START, bool $openPicks = false, bool $classDrafted = true, int $maxPid = 0, array $undraftedNames = []): array
     {
         $inputFile = tempnam(sys_get_temp_dir(), 'plr_offseason_');
         self::assertIsString($inputFile);
@@ -182,7 +211,7 @@ final class PlrOffseasonExportTest extends TestCase
         file_put_contents($inputFile, implode("\r\n", self::inputLines($extraFilePlayers)));
 
         try {
-            $repository = self::stubRepository($extraCandidates, $extraDbPlayers, $preFa ?? self::preFaFromFile($extraFilePlayers), $seasonStart);
+            $repository = self::stubRepository($extraCandidates, $extraDbPlayers, $preFa ?? self::preFaFromFile($extraFilePlayers), $seasonStart, $openPicks, $classDrafted, $maxPid, $undraftedNames);
             $service = $offseason ? new PlrExportService($repository, $repository) : new PlrExportService($repository);
             $result = $service->exportPlrFile($inputFile, $outputFile);
             $outputExists = file_exists($outputFile);
@@ -537,5 +566,137 @@ final class PlrOffseasonExportTest extends TestCase
 
         self::assertSame(substr($input[1], 335, 2), substr($run['lines'][1], 335, 2));
         self::assertContains('1 players have no pre-FA snapshot row; previousTeamIndex left as written', $run['result']->messages);
+    }
+
+    public function testUndraftedDraftClassPlayerWrittenAsFreeAgent(): void
+    {
+        $run = $this->runExport(true, undraftedNames: ['Undrafted Camper']);
+
+        $rows = array_filter($run['lines'], static fn (string $line): bool => trim(substr($line, 38, 6)) === '90000');
+        self::assertCount(1, $rows);
+        $row = (string) reset($rows);
+        self::assertGreaterThanOrEqual(961, PlrTradeRelocator::readOrdinal($row));
+        self::assertLessThanOrEqual(1440, PlrTradeRelocator::readOrdinal($row));
+        self::assertSame('Undrafted Camper', PlrNewRowWriter::readName($row));
+        self::assertSame(0, PlrFileWriter::readField($row, 'teamid'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'previousTeamIndex'));
+        self::assertSame(str_repeat('   0', 6), substr($row, 298, 24));
+        self::assertContains('Undrafted draft-class players written as free agents: 1', $run['result']->messages);
+        // The stub holds two rookies of its own. The undrafted player counts only in his own message.
+        self::assertContains('New rookie rows written: 2', $run['result']->messages);
+        self::assertSame(0, $run['result']->errors);
+    }
+
+    public function testUndraftedSkippedWhenDraftHasOpenPicks(): void
+    {
+        $run = $this->runExport(true, openPicks: true, undraftedNames: ['Undrafted Camper']);
+
+        self::assertStringNotContainsString('Undrafted Camper', implode("\n", $run['lines']));
+        self::assertContains('New rookie rows written: 2', $run['result']->messages);
+        self::assertContains(
+            'WARNING: the draft has open picks; undrafted draft-class players get no .plr row until it ends',
+            $run['result']->messages,
+        );
+    }
+
+    public function testUndraftedSkippedWhenNoClassPlayerIsMarkedDrafted(): void
+    {
+        $run = $this->runExport(true, classDrafted: false, undraftedNames: ['Undrafted Camper']);
+
+        self::assertStringNotContainsString('Undrafted Camper', implode("\n", $run['lines']));
+        self::assertContains(
+            'WARNING: no draft-class player is marked drafted; undrafted draft-class players get no .plr row until the draft results are in the draft class',
+            $run['result']->messages,
+        );
+        self::assertStringNotContainsString('open picks', implode("\n", $run['result']->messages));
+    }
+
+    public function testUnfinishedDraftWritesNoUndraftedRowAndWarns(): void
+    {
+        $run = $this->runExport(true, openPicks: true, undraftedNames: ['Undrafted Camper', 'Second Camper']);
+
+        $rows = array_filter($run['lines'], static fn (string $line): bool => str_contains($line, ' Camper'));
+        self::assertCount(0, $rows);
+        self::assertNotContains('Undrafted draft-class players written as free agents: 2', $run['result']->messages);
+        self::assertContains(
+            'WARNING: the draft has open picks; undrafted draft-class players get no .plr row until it ends',
+            $run['result']->messages,
+        );
+    }
+
+    public function testUndraftedWarningNamesOpenPicksFirstWhenBothCausesHold(): void
+    {
+        $run = $this->runExport(true, openPicks: true, classDrafted: false, undraftedNames: ['Undrafted Camper']);
+
+        $messages = implode("\n", $run['result']->messages);
+        self::assertStringContainsString('the draft has open picks', $messages);
+        self::assertStringNotContainsString('is marked drafted', $messages);
+    }
+
+    public function testUndraftedPidStartsAboveFileAndDbMax(): void
+    {
+        $run = $this->runExport(
+            true,
+            extraFilePlayers: [972 => ['pid' => 90005, 'teamid' => 0]],
+            maxPid: 90002,
+            undraftedNames: ['Undrafted Camper'],
+        );
+
+        $rows = array_filter($run['lines'], static fn (string $line): bool => str_contains($line, 'Undrafted Camper'));
+        self::assertCount(1, $rows);
+        self::assertSame(90006, (int) substr((string) reset($rows), 38, 6));
+    }
+
+    public function testUndraftedPidStartsAboveDbMaxWhenFileMaxIsLower(): void
+    {
+        $run = $this->runExport(true, maxPid: 90002, undraftedNames: ['Undrafted Camper']);
+
+        $rows = array_filter($run['lines'], static fn (string $line): bool => str_contains($line, 'Undrafted Camper'));
+        self::assertCount(1, $rows);
+        self::assertSame(90003, (int) substr((string) reset($rows), 38, 6));
+    }
+
+    public function testNoUndraftedMessageWhenNoneWritten(): void
+    {
+        $run = $this->runExport(true);
+
+        self::assertStringNotContainsString('Undrafted draft-class players written', implode("\n", $run['result']->messages));
+    }
+
+    public function testUndraftedPlayersAfterADuplicateNameAreAllWritten(): void
+    {
+        $run = $this->runExport(
+            true,
+            extraFilePlayers: [972 => ['pid' => 6939, 'teamid' => 0, 'bytes' => [4 => sprintf('%32s', 'Undrafted Camper')]]],
+            undraftedNames: ['Undrafted Camper', 'Second Camper', 'Third Camper'],
+        );
+
+        $pidByName = [];
+        foreach ($run['lines'] as $line) {
+            if (str_contains($line, ' Camper')) {
+                $pidByName[PlrNewRowWriter::readName($line)] = (int) substr($line, 38, 6);
+            }
+        }
+        ksort($pidByName);
+        self::assertSame(['Second Camper' => 90001, 'Third Camper' => 90002, 'Undrafted Camper' => 6939], $pidByName);
+        self::assertContains('Undrafted draft-class players written as free agents: 2', $run['result']->messages);
+    }
+
+    public function testUndraftedNameAlreadyInFileNotDuplicated(): void
+    {
+        $run = $this->runExport(
+            true,
+            // A real file right-aligns the name in its 32-byte field.
+            extraFilePlayers: [972 => ['pid' => 6939, 'teamid' => 0, 'bytes' => [4 => sprintf('%32s', 'Undrafted Camper')]]],
+            undraftedNames: ['Undrafted Camper'],
+        );
+
+        $rows = array_filter($run['lines'], static fn (string $line): bool => str_contains($line, 'Undrafted Camper'));
+        self::assertCount(1, $rows);
+        self::assertSame(6939, (int) substr((string) reset($rows), 38, 6));
+        self::assertContains(
+            'WARNING: Undrafted Camper is already in the .plr file under another pid; no new row written',
+            $run['result']->messages,
+        );
     }
 }

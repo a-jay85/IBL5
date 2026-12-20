@@ -298,6 +298,13 @@ class PlrFileWriter implements PlrFileWriterInterface
             throw new \RuntimeException('Failed to write to temporary file: ' . $tmpFile);
         }
 
+        // tempnam() creates the file mode 0600; make it world-readable so the
+        // JSB sim and other users can read the saved .plr after rename().
+        if (!chmod($tmpFile, 0644)) {
+            unlink($tmpFile);
+            throw new \RuntimeException('Failed to set permissions on temporary file: ' . $tmpFile);
+        }
+
         if (!rename($tmpFile, $outputPath)) {
             unlink($tmpFile);
             throw new \RuntimeException('Failed to rename temporary file to ' . $outputPath);

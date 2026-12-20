@@ -145,4 +145,141 @@ class PlrNewRowRepositoryTest extends DatabaseTestCase
         self::assertGreaterThan(0, $averages['ALL']['height_in']);
         self::assertGreaterThan(0, $averages['ALL']['weight_lb']);
     }
+
+    public function testUndraftedCandidatesExcludeNamesWithPlrRow(): void
+    {
+        $this->clearDraftTables();
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Signed Lambda', ['exp' => 1]);
+        $this->insertDraftClassRow('Integration Signed Lambda', 'SG');
+        $this->insertDraftClassRow('Integration Unsigned Mu', 'SG');
+
+        self::assertSame(['Integration Unsigned Mu'], array_column($this->repo->getUndraftedCandidates(90010), 'name'));
+    }
+
+    public function testUndraftedCandidatesMatchTruncatedName(): void
+    {
+        $this->clearDraftTables();
+        $longName = 'Integration Longname Nu-Xi Omicron!';
+        self::assertGreaterThan(32, strlen($longName));
+        // Strict mode rejects the long name. Without it the column cuts it, as a loose import would.
+        $this->db->query("SET SESSION sql_mode = REPLACE(@@sql_mode, 'STRICT_TRANS_TABLES', '')");
+        $this->insertDraftClassRow($longName, 'SG');
+        $this->insertTestPlayer(self::VETERAN_PID, substr($longName, 0, 32), ['exp' => 1]);
+
+        self::assertSame([], $this->repo->getUndraftedCandidates(90010));
+    }
+
+    public function testUndraftedCandidatesTreatNullDraftedAsUndrafted(): void
+    {
+        $this->clearDraftTables();
+        $nullId = $this->insertDraftClassRow('Integration Null Pi', 'SG');
+        // insertRow() binds no NULLs, so set it after the insert.
+        $this->db->query('UPDATE `ibl_draft_class` SET `drafted` = NULL WHERE `id` = ' . $nullId);
+        $this->insertDraftClassRow('Integration Drafted Rho', 'SG', ['drafted' => 1]);
+
+        self::assertSame(['Integration Null Pi'], array_column($this->repo->getUndraftedCandidates(90010), 'name'));
+    }
+
+    public function testUndraftedCandidatesNumberedFromFirstPid(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Undrafted Sigma', 'SG');
+        $this->insertDraftClassRow('Integration Undrafted Alpha', 'PF');
+
+        $candidates = $this->repo->getUndraftedCandidates(90010);
+
+        self::assertSame(['Integration Undrafted Sigma', 'Integration Undrafted Alpha'], array_column($candidates, 'name'));
+        self::assertSame(['Integration Undrafted Sigma', 'Integration Undrafted Alpha'], array_column($candidates, 'dc_name'));
+        self::assertSame([90010, 90011], array_column($candidates, 'pid'));
+        self::assertSame([0, 0], array_column($candidates, 'teamid'));
+        self::assertSame([0, 0], array_column($candidates, 'draftround'));
+        self::assertSame([0, 0], array_column($candidates, 'draftpickno'));
+    }
+
+    public function testOpenPickInLatestYearIsReported(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Picked Tau', 'SG', ['drafted' => 1]);
+        $this->insertDraftBoardRow(2030, 1, 'Integration Picked Tau');
+        $this->insertDraftBoardRow(2030, 2, '');
+
+        self::assertTrue($this->repo->hasOpenDraftPicks());
+        self::assertTrue($this->repo->hasDraftedClassPlayer());
+    }
+
+    public function testNoClassPlayerMarkedDraftedIsSeparateFromOpenPicks(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Waiting Upsilon', 'SG');
+        $this->insertDraftBoardRow(2030, 1, 'Integration Gone Omega');
+
+        self::assertFalse($this->repo->hasOpenDraftPicks());
+        self::assertFalse($this->repo->hasDraftedClassPlayer());
+    }
+
+    public function testNoOpenPicksWhenLatestYearFilled(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Picked Phi', 'SG', ['drafted' => 1]);
+        // MAX(year) must look only at years with a made pick. 2031 is all empty, so 2030 is the draft in play.
+        $this->insertDraftBoardRow(2029, 1, '');
+        $this->insertDraftBoardRow(2030, 1, 'Integration Picked Phi');
+        $this->insertDraftBoardRow(2031, 1, '');
+
+        self::assertFalse($this->repo->hasOpenDraftPicks());
+        self::assertTrue($this->repo->hasDraftedClassPlayer());
+    }
+
+    public function testGetMaxPidReturnsHighestPlayerId(): void
+    {
+        $this->insertTestPlayer(999998, 'Integration Max Chi', ['exp' => 0]);
+        $this->insertTestPlayer(999999, 'Integration Max Psi', ['exp' => 1]);
+
+        self::assertSame(999999, $this->repo->getMaxPid());
+    }
+
+    public function testGetMaxPidIgnoresPidsTooWideForThePlrField(): void
+    {
+        $this->insertTestPlayer(999998, 'Integration Fits Chi', ['exp' => 0]);
+        $this->insertTestPlayer(1000000, 'Integration Wide Psi', ['exp' => 1]);
+        $this->insertTestPlayer(self::VETERAN_PID, 'Integration Wide Omega', ['exp' => 1]);
+
+        self::assertSame(999998, $this->repo->getMaxPid());
+    }
+
+    public function testDraftIsNotFinishedWhileLatestYearHasOpenPickAmongMadePicks(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Made Pick Zeta', 'SG', ['drafted' => 1]);
+        $this->insertDraftBoardRow(2032, 1, 'Integration Made Pick Zeta');
+        $this->insertDraftBoardRow(2032, 2, '');
+
+        // A pick was made, so the "picked" side holds. The open pick alone must keep the draft unfinished.
+        self::assertTrue($this->repo->hasDraftedClassPlayer());
+        self::assertTrue($this->repo->hasOpenDraftPicks());
+    }
+
+    public function testDraftIsNotFinishedWhenNoClassPlayerIsDrafted(): void
+    {
+        $this->clearDraftTables();
+        $this->insertDraftClassRow('Integration Undrafted Eta', 'SG');
+        $this->insertDraftBoardRow(2032, 1, 'Integration Undrafted Eta');
+
+        // No open pick, so only the missing drafted = 1 row keeps the draft unfinished.
+        self::assertFalse($this->repo->hasOpenDraftPicks());
+        self::assertFalse($this->repo->hasDraftedClassPlayer());
+    }
+
+    private function clearDraftTables(): void
+    {
+        $this->db->query('DELETE FROM `ibl_draft`');
+        $this->db->query('DELETE FROM `ibl_draft_class`');
+    }
+
+    private function insertDraftBoardRow(int $year, int $pick, string $player): void
+    {
+        $this->insertRow('ibl_draft', [
+            'year' => $year, 'team' => 'Metros', 'teamid' => 1, 'player' => $player, 'round' => 1, 'pick' => $pick,
+        ]);
+    }
 }

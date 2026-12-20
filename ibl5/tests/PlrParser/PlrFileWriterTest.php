@@ -276,6 +276,21 @@ class PlrFileWriterTest extends TestCase
         }
     }
 
+    public function testWriteFileSetsWorldReadablePermissions(): void
+    {
+        $outputPath = sys_get_temp_dir() . '/plr_perm_test_' . uniqid() . '.plr';
+
+        try {
+            PlrFileWriter::writeFile('test content', $outputPath);
+            clearstatcache(true, $outputPath);
+            $this->assertSame(0644, fileperms($outputPath) & 0777);
+        } finally {
+            if (file_exists($outputPath)) {
+                unlink($outputPath);
+            }
+        }
+    }
+
     public function testNoChangesProducesIdenticalRecord(): void
     {
         $record = $this->buildSyntheticRecord(1, 12345, 5, 3);

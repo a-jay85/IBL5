@@ -36,4 +36,31 @@ interface PlrNewRowRepositoryInterface
      * @return array<string, array{height_in: int, weight_lb: int}>
      */
     public function getPositionBodyAverages(): array;
+
+    /**
+     * True when the latest draft year with any made pick still has an open pick.
+     */
+    public function hasOpenDraftPicks(): bool;
+
+    /**
+     * True when at least one draft-class player has drafted = 1. False before the first pick,
+     * and after a fresh upload of the draft class.
+     */
+    public function hasDraftedClassPlayer(): bool;
+
+    /**
+     * Highest ibl_plr.pid that fits the 6-digit .plr pid field, 0 when there is none.
+     * A wider pid (the 4040404 placeholder player, for one) can never be in a .plr file, so
+     * it cannot collide with a new row. Counting it would push new pids past the field width.
+     */
+    public function getMaxPid(): int;
+
+    /**
+     * Draft-class players with drafted 0 or NULL whose name, cut to 32 characters, matches no
+     * ibl_plr.name. Ordered by ibl_draft_class.id. The player at 0-based position n gets pid
+     * $firstPid + n, teamid 0, draftround 0 and draftpickno 0.
+     *
+     * @return list<RookieCandidate>
+     */
+    public function getUndraftedCandidates(int $firstPid): array;
 }

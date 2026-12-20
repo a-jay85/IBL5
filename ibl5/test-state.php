@@ -145,6 +145,10 @@ $knownActions = [
     'reset-vote',
     'reset-waiver-player',
     'revoke-api-key',
+    'rollover-plant-save',
+    'rollover-restore',
+    'rollover-snapshot',
+    'rollover-status',
     'seed-api-key',
     'seed-confirm-user',
     'seed-google-sheet-connection',
@@ -419,6 +423,183 @@ if ($method === 'POST' && $action === 'seed-confirm-user') {
         'selector' => $confirm['selector'],
         'token' => $confirm['token'],
     ]);
+    $db->close();
+    exit;
+}
+
+// Season rollover fixtures. Playwright calls them through
+// tests/e2e/helpers/season-rollover.ts. They run here because the updater runs as
+// this web user too: a folder the updater creates can only be removed by its owner.
+//   DELETE ?action=rollover-snapshot   copy every table to a side database
+//   DELETE ?action=rollover-plant-save&year=2026&folder=current|next&lge=1|0
+//   GET    ?action=rollover-status&year=2026
+//   DELETE ?action=rollover-restore&year=2026
+// `year` is the season ending year before the rollover. The planted save is
+// always for the season after it and holds made-up data only.
+if (in_array($action, ['rollover-snapshot', 'rollover-plant-save', 'rollover-status', 'rollover-restore'], true)
+    && $method === ($action === 'rollover-status' ? 'GET' : 'DELETE')
+) {
+    $marker = 'ibl5-e2e-season-rollover';
+    $teamName = 'E2E Rollover Team';
+    $snapshotDb = $dbname . '_e2e_rollover';
+
+    $year = (int) ($_GET['year'] ?? 0);
+    if ($action !== 'rollover-snapshot' && ($year < 1990 || $year > 2098)) {
+        http_response_code(400);
+        echo json_encode(['error' => $action . ' requires year=1990..2098']);
+        $db->close();
+        exit;
+    }
+    $backups = __DIR__ . '/backups';
+    $currentDir = $backups . '/' . \BulkImport\BackupArchiveLocator::seasonLabel($year - 1, $year);
+    $nextDir = $backups . '/' . \BulkImport\BackupArchiveLocator::seasonLabel($year, $year + 1);
+
+    $listFiles = static fn (string $dir): array => is_dir($dir)
+        ? array_values(array_diff(scandir($dir) ?: [], ['.', '..']))
+        : [];
+    // The zip comment marks a save as ours. It survives the updater's move and
+    // rename, so restore never deletes a save it did not plant.
+    $isPlanted = static function (string $path) use ($marker): bool {
+        $zip = new ZipArchive();
+        if (!is_file($path) || $zip->open($path, ZipArchive::RDONLY) !== true) {
+            return false;
+        }
+        $comment = $zip->getArchiveComment();
+        $zip->close();
+
+        return $comment === $marker;
+    };
+    $baseTables = static function (string $schema) use ($db): array {
+        $stmt = $db->prepare("SELECT table_name AS t FROM information_schema.tables WHERE table_schema = ? AND table_type = 'BASE TABLE' ORDER BY table_name");
+        $stmt->bind_param('s', $schema);
+        $stmt->execute();
+        $names = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 't');
+        $stmt->close();
+
+        return $names;
+    };
+    // Generated columns reject explicit values, so copies name the stored columns.
+    $storedColumns = static function (string $table) use ($db, $dbname): string {
+        $stmt = $db->prepare("SELECT column_name AS c FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND COALESCE(generation_expression, '') = '' ORDER BY ordinal_position");
+        $stmt->bind_param('ss', $dbname, $table);
+        $stmt->execute();
+        $names = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'c');
+        $stmt->close();
+
+        return '`' . implode('`, `', $names) . '`';
+    };
+
+    try {
+        $db->query('SET FOREIGN_KEY_CHECKS = 0');
+        $db->query("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_AUTO_VALUE_ON_ZERO')");
+
+        if ($action === 'rollover-snapshot') {
+            // `_complete` is created last. A side database without it is a
+            // half-made copy and must not be restored from.
+            if (in_array('_complete', $baseTables($snapshotDb), true)) {
+                throw new RuntimeException('a snapshot already exists; call rollover-restore first');
+            }
+            $db->query("DROP DATABASE IF EXISTS `{$snapshotDb}`");
+            $db->query("CREATE DATABASE `{$snapshotDb}`");
+            $tables = $baseTables($dbname);
+            foreach ($tables as $table) {
+                $columns = $storedColumns($table);
+                $db->query("CREATE TABLE `{$snapshotDb}`.`{$table}` LIKE `{$dbname}`.`{$table}`");
+                $db->query("INSERT INTO `{$snapshotDb}`.`{$table}` ({$columns}) SELECT {$columns} FROM `{$dbname}`.`{$table}`");
+            }
+            $db->query("CREATE TABLE `{$snapshotDb}`.`_complete` (id INT PRIMARY KEY)");
+            $response = ['tables' => count($tables)];
+        } elseif ($action === 'rollover-plant-save') {
+            $dir = ($_GET['folder'] ?? '') === 'next' ? $nextDir : $currentDir;
+            $withLge = ($_GET['lge'] ?? '1') === '1';
+            foreach ($listFiles($dir) as $file) {
+                if (!$isPlanted($dir . '/' . $file)) {
+                    throw new RuntimeException(basename($dir) . ' already holds files this fixture did not plant');
+                }
+            }
+            foreach ([$backups, $dir] as $path) {
+                if (!is_dir($path)) {
+                    // mkdir's mode goes through umask, so chmod sets the real one:
+                    // the web user and the checkout owner both need write access.
+                    if (!mkdir($path) || !chmod($path, 0777)) {
+                        throw new RuntimeException('could not create ' . $path);
+                    }
+                }
+            }
+
+            // A full-size .lge: header, one team, then the season fields.
+            $lge = str_repeat(' ', \LeagueConfig\LgeFileParser::FILE_SIZE);
+            $put = static function (int $offset, string $value) use (&$lge): void {
+                $lge = substr_replace($lge, $value, $offset, strlen($value));
+            };
+            $team = \LeagueConfig\LgeFileParser::TEAM_ENTRIES_OFFSET;
+            $put(0, '8 teams per conference');
+            $put($team, $teamName);
+            $put($team + 32, 'Human');
+            $put($team + 40, 'Eastern');
+            $put($team + 56, 'Atlantic');
+            $put(\LeagueConfig\LgeFileParser::SEASON_INFO_OFFSET, (string) $year . '0');
+            $put(\LeagueConfig\LgeFileParser::SEASON_INFO_OFFSET + 10, ' 1');
+
+            $name = basename($nextDir) . '_01_preseason.zip';
+            $zip = new ZipArchive();
+            if ($zip->open($dir . '/' . $name, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true
+                || !$zip->addFromString($withLge ? 'IBL5.lge' : 'readme.txt', $withLge ? $lge : $marker)
+                || !$zip->setArchiveComment($marker)
+                || !$zip->close()
+                || !chmod($dir . '/' . $name, 0666)
+            ) {
+                throw new RuntimeException('could not write ' . $name);
+            }
+            $response = ['file' => $name, 'folder' => basename($dir)];
+        } elseif ($action === 'rollover-status') {
+            $stmt = $db->prepare('SELECT team_name FROM ibl_league_config WHERE season_ending_year = ? ORDER BY team_slot');
+            $newYear = $year + 1;
+            $stmt->bind_param('i', $newYear);
+            $stmt->execute();
+            $teams = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'team_name');
+            $stmt->close();
+            $response = [
+                'current_folder' => $listFiles($currentDir),
+                'next_folder' => $listFiles($nextDir),
+                'next_season_config_teams' => $teams,
+            ];
+        } else {
+            $restored = [];
+            $snapshotTables = $baseTables($snapshotDb);
+            if (in_array('_complete', $snapshotTables, true)) {
+                $db->begin_transaction();
+                foreach (array_diff($snapshotTables, ['_complete']) as $table) {
+                    $sums = $db->query("CHECKSUM TABLE `{$dbname}`.`{$table}`, `{$snapshotDb}`.`{$table}`")->fetch_all(MYSQLI_ASSOC);
+                    if ($sums[0]['Checksum'] === $sums[1]['Checksum']) {
+                        continue;
+                    }
+                    $columns = $storedColumns($table);
+                    $db->query("DELETE FROM `{$dbname}`.`{$table}`");
+                    $db->query("INSERT INTO `{$dbname}`.`{$table}` ({$columns}) SELECT {$columns} FROM `{$snapshotDb}`.`{$table}`");
+                    $restored[] = $table;
+                }
+                $db->commit();
+            }
+            $db->query("DROP DATABASE IF EXISTS `{$snapshotDb}`");
+
+            foreach ([$currentDir, $nextDir] as $dir) {
+                foreach ($listFiles($dir) as $file) {
+                    if ($isPlanted($dir . '/' . $file) && !unlink($dir . '/' . $file)) {
+                        throw new RuntimeException('could not delete ' . $file);
+                    }
+                }
+                if (is_dir($dir) && $listFiles($dir) === [] && !rmdir($dir)) {
+                    throw new RuntimeException('could not remove ' . $dir);
+                }
+            }
+            $response = ['restored_tables' => $restored];
+        }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
     $db->close();
     exit;
 }

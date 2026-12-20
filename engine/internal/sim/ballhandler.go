@@ -404,7 +404,7 @@ const (
 
 // ballHandlerWeightGate is the handling-multiplier gate a simulated game
 // passes. Every pl-0010 capture record holds 1, and with 0 the port mispicks
-// 24 of the 415 records (TestTracePinnedPl0010WeightGateIsLive).
+// some of those records (TestTracePinnedPl0010WeightGateIsLive).
 const ballHandlerWeightGate = 1
 
 // ballHandlerInputs builds the ball-handler pick's inputs for the offense t.

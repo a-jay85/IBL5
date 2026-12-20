@@ -6,6 +6,7 @@ namespace BulkImport;
 
 use Boxscore\BoxscoreProcessor;
 use JsbParser\Contracts\JsbImportServiceInterface;
+use JsbParser\HisFileParser;
 use JsbParser\JsbImportResult;
 use LeagueConfig\LeagueConfigService;
 use PlrParser\Contracts\PlrParserServiceInterface;
@@ -46,7 +47,7 @@ final class FileTypeHandler
             JsbFileType::Rcb => $this->jsbService->processRcbFile($filePath, $entry->year, $entry->sourceLabel, includeAlltime: false),
             JsbFileType::Sco => $this->processSco($filePath, $entry),
             JsbFileType::Dra => $this->jsbService->processDraFile($filePath),
-            JsbFileType::Ret => $this->jsbService->processRetFile($filePath, $entry->year),
+            JsbFileType::Ret => $this->processRet($filePath, $entry),
             JsbFileType::Hof => $this->jsbService->processHofFile($filePath),
             JsbFileType::Lge => $this->processLge($filePath),
             JsbFileType::Plr => $this->processPlr($filePath, $entry),
@@ -69,6 +70,27 @@ final class FileTypeHandler
         }
 
         return $this->jsbService->processAwaFile($awaPath, $carPath);
+    }
+
+    /**
+     * .ret lists the retirees of the last season the save closed. The folder's
+     * ending year is right only when the companion IBL5.his ends at that year.
+     */
+    private function processRet(string $retPath, ImportEntry $entry): JsbImportResult
+    {
+        $hisPath = dirname($retPath) . '/IBL5.his';
+        $his = is_file($hisPath) ? file_get_contents($hisPath) : false;
+        $closedYear = $his === false ? null : HisFileParser::lastSeasonEndingYear($his);
+
+        if ($closedYear !== $entry->year) {
+            $result = new JsbImportResult();
+            $result->addSkipped();
+            $result->addMessage('Skipped IBL5.ret: IBL5.his ends at season ' . ($closedYear ?? 'none')
+                . ', so the file does not list the ' . $entry->year . ' retirees');
+            return $result;
+        }
+
+        return $this->jsbService->processRetFile($retPath, $entry->year);
     }
 
     /**

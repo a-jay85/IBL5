@@ -7,6 +7,7 @@ namespace Updater\Steps;
 use JsbParser\Contracts\JsbImportRepositoryInterface;
 use JsbParser\JsbImportResult;
 use JsbParser\JsbImportService;
+use Updater\ClosedSeasonCheck;
 use Updater\Contracts\JsbSourceResolverInterface;
 use Updater\Contracts\PipelineStepInterface;
 use Updater\StepResult;
@@ -84,8 +85,16 @@ final class EndOfSeasonImportStep implements PipelineStepInterface
      */
     private function importRet(JsbImportResult $result, array &$messages): void
     {
-        $data = $this->sourceResolver->getContents('ret');
+        // A save with no .ret stays silent, as before.
+        if ($this->sourceResolver->getContents('ret') === null) {
+            return;
+        }
+
+        $read = ClosedSeasonCheck::read($this->sourceResolver, 'ret', $this->seasonEndingYear);
+        $data = $read['contents'];
         if ($data === null) {
+            $messages[] = 'RET: waiting for a save made after the ' . $this->seasonEndingYear
+                . ' season closed (' . $read['reason'] . ')';
             return;
         }
 

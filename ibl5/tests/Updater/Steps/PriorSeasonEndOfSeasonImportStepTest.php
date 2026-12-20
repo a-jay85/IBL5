@@ -21,6 +21,7 @@ use Updater\Steps\PriorSeasonEndOfSeasonImportStep;
  */
 final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
 {
+    private const HIS_LINE = 'Celtics (24-58) (%d)';
     private const PRIOR_YEAR = 2008;
     private const RET_DATA = "Prior Ret 200000301\n";
     private const EMPTY_RET_DATA = "0\r\n\r\n0\r\n";
@@ -83,14 +84,14 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
     }
 
     /**
-     * The draft check keys on the newest draft in the file (2006 here), not on
+     * The draft check keys on the newest draft in the file (2007 here), not on
      * the prior season's year.
      */
     public function testImportsDraftWhenNewestArchivedDraftYearIsMissing(): void
     {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
         $repo->method('hasChampionForSeason')->willReturn(true);
-        $repo->method('hasDraftResultsForYear')->willReturnMap([[2005, true], [2006, false]]);
+        $repo->method('hasDraftResultsForYear')->willReturnMap([[2006, true], [2007, false]]);
         $repo->method('hasRetiredPlayersForYear')->willReturn(true);
         $repo->method('hasHofInducteesForYear')->willReturnMap([[2007, true]]);
         $repo->method('hasStatLeaderAwardsForYear')->willReturn(true);
@@ -110,7 +111,7 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
     {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
         $repo->method('hasChampionForSeason')->willReturn(true);
-        $repo->method('hasDraftResultsForYear')->willReturnMap([[2006, true]]);
+        $repo->method('hasDraftResultsForYear')->willReturnMap([[2007, true]]);
         $repo->method('hasRetiredPlayersForYear')->willReturn(true);
         $repo->method('hasHofInducteesForYear')->willReturnMap([[2005, true], [2007, false]]);
         $repo->method('hasStatLeaderAwardsForYear')->willReturn(true);
@@ -294,7 +295,11 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         )->execute();
 
         self::assertFalse($result->skipped);
-        self::assertContains('RET: not found in the 2008 archive, will retry next run', $result->messages);
+        self::assertContains(
+            'RET: waiting for a save made after the 2008 season closed '
+                . '(.ret not found in IBL5-2007-08-finals.zip), will retry next run',
+            $result->messages,
+        );
     }
 
     /**
@@ -313,7 +318,11 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         )->execute();
 
         self::assertFalse($result->skipped);
-        self::assertContains('RET: skipped, source is not the 2008 archive', $result->messages);
+        self::assertContains(
+            'RET: waiting for a save made after the 2008 season closed '
+                . '(.ret came from IBL5.ret but .his came from IBL5-2007-08-finals.zip), will retry next run',
+            $result->messages,
+        );
     }
 
     /**
@@ -433,6 +442,77 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         self::assertTrue($result->skipped);
     }
 
+    public function testWaitsForClosedSaveBeforeImportingRetirees(): void
+    {
+        $files = $this->realFiles();
+        $files['his'] = self::hisEndingAt(self::PRIOR_YEAR - 1);
+
+        $service = $this->serviceMock();
+        $service->expects(self::never())->method('processRetData');
+
+        $result = $this->buildStep(
+            repo: $this->championRepo(),
+            service: $service,
+            resolver: $this->fileResolver($files),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains(
+            'RET: waiting for a save made after the 2008 season closed '
+                . '(IBL5-2007-08-finals.zip .his ends at season 2007), will retry next run',
+            $result->messages,
+        );
+    }
+
+    /**
+     * A save made after the close can still predate the draft. The older draft
+     * being stored does not make the step done.
+     */
+    public function testDraftWaitsUntilPriorSeasonDraftIsInSave(): void
+    {
+        $repo = self::createStub(JsbImportRepositoryInterface::class);
+        $repo->method('hasChampionForSeason')->willReturn(true);
+        $repo->method('hasDraftResultsForYear')->willReturn(true);
+        $repo->method('hasRetiredPlayersForYear')->willReturn(true);
+        $repo->method('hasHofInducteesForYear')->willReturn(true);
+        $repo->method('hasStatLeaderAwardsForYear')->willReturn(true);
+
+        $files = $this->realFiles();
+        $files['dra'] = "***** 2006 rookie draft *****\nRound 1 Pick 1\nLakers: SF John Doe\n";
+
+        $service = $this->serviceMock();
+        $service->expects(self::never())->method('processDraData');
+
+        $result = $this->buildStep(repo: $repo, service: $service, resolver: $this->fileResolver($files))->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains(
+            'DRA: newest draft in the save is 2006, waiting for the 2007 draft, will retry next run',
+            $result->messages,
+        );
+    }
+
+    public function testHofWaitsOnPreCloseSave(): void
+    {
+        $files = $this->realFiles();
+        $files['his'] = self::hisEndingAt(self::PRIOR_YEAR - 1);
+
+        $service = $this->serviceMock();
+        $service->expects(self::never())->method('processHofData');
+
+        $result = $this->buildStep(
+            repo: $this->championRepo(),
+            service: $service,
+            resolver: $this->fileResolver($files),
+        )->execute();
+
+        $waiting = array_filter(
+            $result->messages,
+            static fn (string $m): bool => str_starts_with($m, 'HOF: waiting for a save made after the 2008 season closed'),
+        );
+        self::assertCount(1, $waiting);
+    }
+
     private function buildStep(
         ?JsbImportRepositoryInterface $repo = null,
         ?JsbImportService $service = null,
@@ -475,8 +555,13 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
     private function archiveResolver(?int $declaredYear): JsbSourceResolverInterface
     {
         $resolver = self::createStub(JsbSourceResolverInterface::class);
+        $his = self::hisEndingAt(self::PRIOR_YEAR);
         $resolver->method('getContents')->willReturnCallback(
-            static fn (string $extension): string => $extension === 'ret' ? self::RET_DATA : 'data',
+            static fn (string $extension): string => match ($extension) {
+                'ret' => self::RET_DATA,
+                'his' => $his,
+                default => 'data',
+            },
         );
         $resolver->method('describeLastSource')->willReturn(new SourceProvenance(
             kind: SourceProvenance::KIND_ARCHIVE,
@@ -491,7 +576,7 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
     {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
         $repo->method('hasChampionForSeason')->willReturn(true);
-        $repo->method('hasDraftResultsForYear')->willReturnMap([[2006, true]]);
+        $repo->method('hasDraftResultsForYear')->willReturnMap([[2007, true]]);
         $repo->method('hasRetiredPlayersForYear')->willReturnMap([[2008, true]]);
         $repo->method('hasHofInducteesForYear')->willReturnMap([[2007, true]]);
         $repo->method('hasStatLeaderAwardsForYear')->willReturnMap([[2008, true]]);
@@ -503,7 +588,7 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
     {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
         $repo->method('hasChampionForSeason')->willReturn(true);
-        $repo->method('hasDraftResultsForYear')->willReturnMap([[2006, true]]);
+        $repo->method('hasDraftResultsForYear')->willReturnMap([[2007, true]]);
         $repo->method('hasRetiredPlayersForYear')->willReturn(false);
         $repo->method('hasHofInducteesForYear')->willReturnMap([[2007, true]]);
         $repo->method('hasStatLeaderAwardsForYear')->willReturn(true);
@@ -519,6 +604,7 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
      */
     private function retRejectingResolver(array $files): JsbSourceResolverInterface
     {
+        $files += ['his' => self::hisEndingAt(self::PRIOR_YEAR)];
         $last = '';
         $resolver = self::createStub(JsbSourceResolverInterface::class);
         $resolver->method('getContents')->willReturnCallback(
@@ -546,15 +632,15 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
     }
 
     /**
-     * Archive contents shaped like a real 2007-08 archive: the newest draft is
-     * 2006 and the newest Hall of Fame induction is 2007.
+     * Archive contents shaped like a real 2007-08 archive saved after the draft:
+     * the newest draft is 2007 and the newest Hall of Fame induction is 2007.
      *
      * @return array<string, ?string>
      */
     private function realFiles(): array
     {
-        $dra = "***** 2005 rookie draft *****\nRound 1 Pick 1\nLakers: SF John Doe\n"
-            . "***** 2006 rookie draft *****\nRound 1 Pick 1\nCeltics: PG Jim Roe\n";
+        $dra = "***** 2006 rookie draft *****\nRound 1 Pick 1\nLakers: SF John Doe\n"
+            . "***** 2007 rookie draft *****\nRound 1 Pick 1\nCeltics: PG Jim Roe\n";
         $hof = str_pad("SF Grant Hill 614 2005 \r\n C Arvydas Sabonis 327 2007 \r\n", 8000);
 
         return ['dra' => $dra, 'ret' => self::RET_DATA, 'hof' => $hof, 'awa' => 'awa-data', 'car' => 'car-data'];
@@ -568,6 +654,7 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
      */
     private function fileResolver(array $files): JsbSourceResolverInterface
     {
+        $files += ['his' => self::hisEndingAt(self::PRIOR_YEAR)];
         $resolver = self::createStub(JsbSourceResolverInterface::class);
         $resolver->method('getContents')->willReturnCallback(
             static fn (string $extension): ?string => $files[$extension] ?? null,
@@ -584,12 +671,26 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
     private function diskResolver(): JsbSourceResolverInterface
     {
         $resolver = self::createStub(JsbSourceResolverInterface::class);
-        $resolver->method('getContents')->willReturn('data');
+        $his = self::hisEndingAt(self::PRIOR_YEAR);
+        $resolver->method('getContents')->willReturnCallback(
+            static fn (string $extension): string => $extension === 'his' ? $his : 'data',
+        );
         $resolver->method('describeLastSource')->willReturn(new SourceProvenance(
             kind: SourceProvenance::KIND_DISK,
             name: 'IBL5.ret',
         ));
 
         return $resolver;
+    }
+
+    /**
+     * One .his team line per ending year. JSB stores the beginning year.
+     */
+    private static function hisEndingAt(int ...$endingYears): string
+    {
+        return implode("\r\n", array_map(
+            static fn (int $year): string => sprintf(self::HIS_LINE, $year - 1),
+            $endingYears,
+        ));
     }
 }

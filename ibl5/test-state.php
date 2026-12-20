@@ -132,7 +132,9 @@ $knownActions = [
     'get-awards',
     'get-google-sheet-connection',
     'get-plr-snapshots',
+    'get-retirees',
     'get-votes',
+    'plant-retiree-save',
     'render-allstar-rename',
     'reset-allstar-names',
     'reset-demands',
@@ -671,6 +673,98 @@ if ($method === 'DELETE' && $action === 'set-champion') {
         $stmt->close();
     }
     echo json_encode(['champion' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
+// Retired-player import fixtures for flows/updater-retired-players.spec.ts.
+//   DELETE ?action=plant-retiree-save&year=N&his_year=M&present=1
+//          write a made-up save (loose IBL5.his and IBL5.ret) whose .his ends at season M
+//   DELETE ?action=plant-retiree-save&year=N&present=0
+//          remove that save and every row the updater stored from it
+//   GET    ?action=get-retirees&year=N
+// The updater reads loose files when season N has no archive. A local checkout can
+// hold a real synced save in the same place, so a file without the made-up names
+// is never overwritten or deleted.
+if (($method === 'DELETE' && $action === 'plant-retiree-save') || ($method === 'GET' && $action === 'get-retirees')) {
+    $hisTeam = 'E2E Retiree Team';
+    $retirees = [990101 => 'E2E Retiree One', 990102 => 'E2E Retiree Two'];
+    $pids = array_keys($retirees);
+
+    $year = (int) ($_GET['year'] ?? 0);
+    $hisYear = (int) ($_GET['his_year'] ?? 0);
+    $present = (int) ($_GET['present'] ?? -1);
+    $validPlant = $present === 0 || ($present === 1 && $hisYear >= 1990 && $hisYear <= 2098);
+    if ($year < 1990 || $year > 2098 || ($action === 'plant-retiree-save' && !$validPlant)) {
+        http_response_code(400);
+        echo json_encode(['error' => $action . ' requires year=1990..2098; plant-retiree-save also takes present=0, or present=1 with his_year=1990..2098']);
+        $db->close();
+        exit;
+    }
+
+    try {
+        if ($action === 'get-retirees') {
+            $stmt = $db->prepare('SELECT jsb_pid, player_name, retirement_year FROM ibl_jsb_retired_players WHERE jsb_pid IN (?, ?) ORDER BY jsb_pid, retirement_year');
+            $stmt->bind_param('ii', ...$pids);
+            $stmt->execute();
+            $planted = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt->close();
+            $stmt = $db->prepare('SELECT COUNT(*) AS total FROM ibl_jsb_retired_players WHERE retirement_year = ?');
+            $stmt->bind_param('i', $year);
+            $stmt->execute();
+            $total = (int) ($stmt->get_result()->fetch_assoc()['total'] ?? 0);
+            $stmt->close();
+            $response = ['planted' => $planted, 'year_total' => $total];
+        } else {
+            $ret = '';
+            foreach ($retirees as $pid => $name) {
+                $ret .= $name . ' ' . $pid . "\r\n";
+            }
+            // JSB writes the year a season began, one less than its ending year.
+            $files = [
+                __DIR__ . '/IBL5.his' => [$hisTeam, sprintf("%s (50-32) (%d)\r\n", $hisTeam, $hisYear - 1)],
+                __DIR__ . '/IBL5.ret' => [$retirees[990101], $ret . " 0\r\n 0\r\n"],
+            ];
+            $isOurs = static fn (string $path, string $name): bool => str_starts_with((string) file_get_contents($path), $name);
+
+            if ($present === 1) {
+                $folder = __DIR__ . '/backups/' . \BulkImport\BackupArchiveLocator::seasonLabel($year - 1, $year);
+                if ((new \BulkImport\BackupArchiveLocator(new \BulkImport\ArchiveExtractor()))->findLatestArchive($folder) !== null) {
+                    throw new RuntimeException(basename($folder) . ' holds an archive, so the updater would not read the planted save');
+                }
+                foreach ($files as $path => [$name, $contents]) {
+                    if (file_exists($path) && !$isOurs($path, $name)) {
+                        throw new RuntimeException(basename($path) . ' is a real file this fixture did not plant');
+                    }
+                }
+                foreach ($files as $path => [$name, $contents]) {
+                    if (file_put_contents($path, $contents) === false) {
+                        throw new RuntimeException('could not write ' . basename($path));
+                    }
+                }
+                $response = ['retirees' => array_values($retirees)];
+            } else {
+                foreach ($files as $path => [$name, $contents]) {
+                    if (file_exists($path) && $isOurs($path, $name) && !unlink($path)) {
+                        throw new RuntimeException('could not delete ' . basename($path));
+                    }
+                }
+                $stmt = $db->prepare('DELETE FROM ibl_jsb_retired_players WHERE jsb_pid IN (?, ?)');
+                $stmt->bind_param('ii', ...$pids);
+                $stmt->execute();
+                $stmt->close();
+                $stmt = $db->prepare('DELETE FROM ibl_jsb_history WHERE team_name = ?');
+                $stmt->bind_param('s', $hisTeam);
+                $stmt->execute();
+                $stmt->close();
+                $response = ['removed' => true];
+            }
+        }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
     $db->close();
     exit;
 }

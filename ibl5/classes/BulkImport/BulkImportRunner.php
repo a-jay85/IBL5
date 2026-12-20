@@ -409,6 +409,11 @@ final class BulkImportRunner
             return null;
         }
 
+        if ($fileType === JsbFileType::Ret) {
+            // FileTypeHandler::processRet reads the save's .his beside the .ret.
+            $this->extractor->extractSingleFile($archivePath, $this->extractor->jsbFilename('his'), $tmpDir);
+        }
+
         // .awa also needs companion .car for PID resolution
         if ($fileType === JsbFileType::Awa) {
             $this->extractor->extractSingleFile(
@@ -456,6 +461,12 @@ final class BulkImportRunner
         $this->extractor->cleanupTemp($filePath);
 
         $tmpDir = dirname($filePath);
+
+        // Clean up companion .his if extracted for .ret
+        $companionHis = $tmpDir . '/IBL5.his';
+        if (file_exists($companionHis)) {
+            unlink($companionHis);
+        }
 
         // Clean up companion .car if extracted for .awa
         $companionCar = $tmpDir . '/IBL5.car';

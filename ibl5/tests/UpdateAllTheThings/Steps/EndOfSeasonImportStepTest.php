@@ -11,10 +11,12 @@ use PHPUnit\Framework\TestCase;
 use Security\CsrfGuard;
 use Updater\Contracts\JsbSourceResolverInterface;
 use Updater\Contracts\PipelineStepInterface;
+use Updater\SourceProvenance;
 use Updater\Steps\EndOfSeasonImportStep;
 
 class EndOfSeasonImportStepTest extends TestCase
 {
+    private const HIS_LINE = 'Celtics (24-58) (%d)';
     /** @var JsbImportRepositoryInterface&\PHPUnit\Framework\MockObject\Stub */
     private JsbImportRepositoryInterface $stubRepo;
     /** @var JsbImportService&\PHPUnit\Framework\MockObject\Stub */
@@ -110,7 +112,9 @@ class EndOfSeasonImportStepTest extends TestCase
             ['hof', 'hof-data'],
             ['awa', 'awa-data'],
             ['car', 'car-data'],
+            ['his', self::hisEndingAt(2026)],
         ]);
+        $this->stubResolver->method('describeLastSource')->willReturn($this->archiveSource());
 
         $this->stubService->method('processDraData')->willReturn($jsbResult);
         $this->stubService->method('processRetData')->willReturn($jsbResult);
@@ -121,6 +125,35 @@ class EndOfSeasonImportStepTest extends TestCase
 
         $this->assertTrue($result->success);
         $this->assertNotSame([], $result->messages);
+    }
+
+    public function testEndOfSeasonWaitsOnPreCloseSave(): void
+    {
+        $this->stubRepo->method('hasChampionForSeason')->willReturn(true);
+        $this->serveRetAndHis(self::hisEndingAt(2025));
+
+        $service = self::createMock(JsbImportService::class);
+        $service->expects(self::never())->method('processRetData');
+
+        $result = (new EndOfSeasonImportStep($this->stubRepo, $service, 2026, $this->stubResolver))->execute();
+
+        $this->assertContains(
+            'RET: waiting for a save made after the 2026 season closed (x.zip .his ends at season 2025)',
+            $result->messages,
+        );
+    }
+
+    public function testEndOfSeasonImportsRetFromClosedSaveUnderSeasonYear(): void
+    {
+        $this->stubRepo->method('hasChampionForSeason')->willReturn(true);
+        $this->serveRetAndHis(self::hisEndingAt(2026));
+
+        $service = self::createMock(JsbImportService::class);
+        $service->expects(self::once())->method('processRetData')
+            ->with('ret-data', 2026)
+            ->willReturn(new JsbImportResult());
+
+        (new EndOfSeasonImportStep($this->stubRepo, $service, 2026, $this->stubResolver))->execute();
     }
 
     public function testSkipsIndividualImportWhenResolverReturnsNull(): void
@@ -260,5 +293,34 @@ class EndOfSeasonImportStepTest extends TestCase
 
         $this->assertStringContainsString('No champion', $result->detail);
         $this->assertSame('', $result->inlineHtml);
+    }
+
+    private function serveRetAndHis(string $his): void
+    {
+        $this->stubResolver->method('getContents')->willReturnMap([
+            ['dra', null],
+            ['ret', 'ret-data'],
+            ['hof', null],
+            ['awa', null],
+            ['car', null],
+            ['his', $his],
+        ]);
+        $this->stubResolver->method('describeLastSource')->willReturn($this->archiveSource());
+    }
+
+    private function archiveSource(): SourceProvenance
+    {
+        return new SourceProvenance(kind: SourceProvenance::KIND_ARCHIVE, name: 'x.zip', selectionWarnings: []);
+    }
+
+    /**
+     * One .his team line per ending year. JSB stores the beginning year.
+     */
+    private static function hisEndingAt(int ...$endingYears): string
+    {
+        return implode("\r\n", array_map(
+            static fn (int $year): string => sprintf(self::HIS_LINE, $year - 1),
+            $endingYears,
+        ));
     }
 }

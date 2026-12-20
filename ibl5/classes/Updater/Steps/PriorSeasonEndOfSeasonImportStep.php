@@ -10,6 +10,7 @@ use JsbParser\HofFileParser;
 use JsbParser\JsbImportResult;
 use JsbParser\JsbImportService;
 use JsbParser\RetFileParser;
+use Updater\ClosedSeasonCheck;
 use Updater\Contracts\JsbSourceResolverInterface;
 use Updater\Contracts\PipelineStepInterface;
 use Updater\SourceProvenance;
@@ -25,6 +26,8 @@ use Updater\StepResult;
  * An archived file that parses to no entries counts as imported, because
  * importing it writes no rows and the table check could never pass for it.
  * Every import is an upsert, so a re-run writes no duplicate rows.
+ * The .dra, .ret and .hof imports read only a save whose .his ends at the
+ * prior season (ClosedSeasonCheck); an earlier save waits for a later run.
  */
 final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
 {
@@ -77,13 +80,24 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
      */
     private function importDra(JsbImportResult $result, array &$messages): bool
     {
-        $data = $this->fetchArchived('dra', $messages);
+        $data = $this->fetchClosedArchived('dra', $messages);
         if ($data === null) {
             return false;
         }
 
         $newestYear = self::newestYear(array_column(DraFileParser::parse($data), 'draft_year'));
-        if ($newestYear === null || $this->jsbRepo->hasDraftResultsForYear($newestYear)) {
+        if ($newestYear === null) {
+            return true;
+        }
+
+        // A save made after the close can still predate the draft.
+        if ($newestYear < $this->priorYear - 1) {
+            $messages[] = 'DRA: newest draft in the save is ' . $newestYear . ', waiting for the '
+                . ($this->priorYear - 1) . ' draft, will retry next run';
+            return false;
+        }
+
+        if ($this->jsbRepo->hasDraftResultsForYear($newestYear)) {
             return true;
         }
 
@@ -104,7 +118,7 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
             return true;
         }
 
-        $data = $this->fetchArchived('ret', $messages);
+        $data = $this->fetchClosedArchived('ret', $messages);
         if ($data === null) {
             return false;
         }
@@ -131,7 +145,7 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
      */
     private function importHof(JsbImportResult $result, array &$messages): bool
     {
-        $data = $this->fetchArchived('hof', $messages);
+        $data = $this->fetchClosedArchived('hof', $messages);
         if ($data === null) {
             return false;
         }
@@ -206,18 +220,46 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
             return null;
         }
 
+        return $this->acceptsArchiveSource($extension, $messages) ? $contents : null;
+    }
+
+    /**
+     * The last resolver read must come from the prior season's archive.
+     *
+     * @param list<string> $messages
+     */
+    private function acceptsArchiveSource(string $extension, array &$messages): bool
+    {
         $source = $this->priorSourceResolver->describeLastSource();
         if ($source === null || $source->kind !== SourceProvenance::KIND_ARCHIVE) {
             $messages[] = strtoupper($extension) . ': skipped, source is not the ' . $this->priorYear . ' archive';
-            return null;
+            return false;
         }
 
         if ($source->declaredSeasonEndingYear !== null
             && $source->declaredSeasonEndingYear !== $this->priorYear) {
             $messages[] = strtoupper($extension) . ': skipped, archive declares season ' . $source->declaredSeasonEndingYear;
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Read a prior-season archive file only from a save made after the prior
+     * season closed (ClosedSeasonCheck). Waits and says why otherwise.
+     *
+     * @param list<string> $messages
+     */
+    private function fetchClosedArchived(string $extension, array &$messages): ?string
+    {
+        $read = ClosedSeasonCheck::read($this->priorSourceResolver, $extension, $this->priorYear);
+        if ($read['contents'] === null) {
+            $messages[] = strtoupper($extension) . ': waiting for a save made after the ' . $this->priorYear
+                . ' season closed (' . $read['reason'] . '), will retry next run';
             return null;
         }
 
-        return $contents;
+        return $this->acceptsArchiveSource($extension, $messages) ? $read['contents'] : null;
     }
 }

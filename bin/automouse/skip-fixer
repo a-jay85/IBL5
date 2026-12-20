@@ -332,7 +332,7 @@ cut_run_hunks() {
             if (depth) hit("unbalanced braces")
             if (st !~ /^ ?$/) hit("top-level code")
         }
-        function close_hunk(    t, code) {
+        function close_hunk(    t, code, rows, n, i, tail) {
             if (lang == "py") {
                 if (count(body, "\"\"\"") % 2 || count(body, sq) % 2) hit("open string")
                 if (last ~ /^[ \t]*@/) hit("decorator on existing code")
@@ -350,15 +350,21 @@ cut_run_hunks() {
                 if (lang == "go" && count(t, "`") % 2) hit("open string")
                 if (cut) hit("open comment or string")
                 if (lang == "php" && index(body, "?>")) hit("closing tag")
-                if (lang == "php" && last != "" && last !~ /[;},][ \t\r]*(\/\/.*)?$/) hit("unfinished statement")
+                if (lang == "php") {
+                    # The last code line, read with comments removed. A leading * is
+                    # text added inside an existing block comment.
+                    n = split(code, rows, "\n")
+                    for (i = 1; i <= n; i++) if (rows[i] !~ /^[ \t\r]*([*]|$)/) tail = rows[i]
+                    if (tail != "" && tail !~ /[;},][ \t\r]*$/) hit("unfinished statement")
+                }
             }
             body = ""; last = ""
         }
         /^@@/ { if (h) close_hunk(); h = 1; next }
         h && /^\+/ {
             s = substr($0, 2); body = body s "\n"
-            # The last code line. PHP comment lines are passed over.
-            if (s !~ /^[ \t\r]*$/ && !(lang == "php" && s ~ /^[ \t]*(\/\/|\/[*]|[*])/)) last = s
+            # The last non-blank line, for the Python checks.
+            if (s !~ /^[ \t\r]*$/) last = s
         }
         END { if (whole != "") top_level(body); else if (h) close_hunk(); exit found ? 0 : 1 }
     ') && { printf '%s\n' "$out"; return 0; }

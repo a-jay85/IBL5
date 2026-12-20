@@ -1246,6 +1246,12 @@ test_cut_run_hunks() {
     check_eq "python lambda wrapper" 'unbalanced brackets' "$(hunk_verdict "$Y" '    _ = lambda: (' '    )')"
     check_eq "python line join" 'unfinished statement' "$(hunk_verdict "$Y" '    _ = lambda: \')"
     check_eq "php brace-less if" 'unfinished statement' "$(hunk_verdict "$P" '        if (false)')"
+    local open
+    for open in 'if (false) // ;' 'while (false) # ;' 'if (false) /* ; */' '/**/ if (false)' $'/*\n*/ if (false)' $'if (false) // ;\n// done;'; do
+        check_eq "php brace-less opener behind a comment: $open" 'unfinished statement' "$(hunk_verdict "$P" "$open")"
+    done
+    check_eq "php comment after whole statement" NONE "$(hunk_verdict "$P" $'        $a = 1; /* one */\n        # two\n        /**/')"
+    check_eq "php text added inside a docblock" NONE "$(hunk_verdict "$P" '     * more words')"
     check_eq "php method split" 'unbalanced braces' \
         "$(hunk_verdict "$P" $'    }\n    private function x(): void {\n        $a = 1;')"
     check_eq "php brace hidden in comments" 'unbalanced braces' \

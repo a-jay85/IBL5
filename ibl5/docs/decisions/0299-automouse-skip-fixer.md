@@ -1,6 +1,6 @@
 ---
 description: "Automouse skip fixer: a Claude session fixes class-b skipped plans and ships each fix as a PR that merges on green CI."
-last_verified: 2026-12-07
+last_verified: 2026-12-20
 ---
 
 # ADR-0299: Automouse skip fixer
@@ -65,3 +65,33 @@ Run controls:
 - `bin/automouse/prompt-skip-fixer`
 - `bin/test-automouse-skip-fixer`
 - `.claude/rules/automouse-workflow-detail.md`
+
+## Addendum 2026-12-20: case-count gate (backlog#2390)
+
+The skip fixer now runs `python3 -m harness.case_count` from `$MAIN` after its commit and before the matrix gate. The gate runs each touched PHP file, Python file and Go package twice, on the base commit and on the fix, and compares the results one test case at a time.
+
+It refuses a fix when any of these happens:
+
+- A base case is missing from the fix.
+- A case passed on base and does not pass on the fix.
+- A PHP case makes fewer assertions than it did on base.
+- A new case does not pass, or a new PHP case makes no assertions.
+- The fix run exits nonzero, writes no readable result file or times out.
+- A file runs 0 cases on both sides.
+
+The gate runs test code the session wrote, so the wrapper repeats its git-admin, MAIN and worktree integrity checks after the gate. It runs the gate with `PYTHONDONTWRITEBYTECODE=1`, because a new `.pyc` under MAIN's `harness/` would trip the MAIN ignored-file check.
+
+Results from the real runners on 2026-12-20:
+
+- Base against base, with a comment added to 66 PHP files, 58 Python files and 3 Go packages: 12 refusals, all `0 cases ran` on `ibl5/tests/DatabaseIntegration` files. The gate refused nothing else and left no new ignored file.
+- Planted bad edits: it refused all six. A PHP `eval('exit(0);');` shows as an unreadable result file, because PHPUnit leaves a partial file behind.
+- Replays of past fixer runs: 0 run, 1 skipped. The one saved `fix.diff` holds only a plan edit.
+
+A fixer run that touches a DatabaseIntegration file is refused until the owner ships it by hand.
+
+The open gap is an early `return` inside a Python or Go test body, tracked in [backlog#2554](https://github.com/a-jay85/IBL5-backlog/issues/2554).
+
+References for this addendum:
+
+- `tools/postplan-harness/harness/case_count.py`
+- `tools/postplan-harness/tests/test_case_count.py`

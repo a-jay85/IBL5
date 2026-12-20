@@ -29,6 +29,14 @@ interface TradeProcessorInterface
     public const DRAFT_PICK_UNAVAILABLE_ERROR = 'A draft pick in this trade is no longer available, so the trade was not processed.';
 
     /**
+     * Error returned by processTrade() when a player or draft pick in the offer no
+     * longer belongs to the team sending it (another accepted offer took it), or the
+     * sending team name is unknown. Nothing in the trade moves and the offer rows
+     * stay, so the GM can reject the offer.
+     */
+    public const ASSET_NOT_OWNED_ERROR = 'A player or draft pick in this trade no longer belongs to the team sending it, so the trade was not processed. Reject this offer to clear it.';
+
+    /**
      * Process a complete trade acceptance
      *
      * Executes all trade items (players, picks, cash), creates a news story,
@@ -46,8 +54,10 @@ interface TradeProcessorInterface
      *  - Fetches all trade items from `ibl_trade_info` table
      *  - Processes each item: player transfers, pick transfers, cash transactions
      *  - For players: Updates teamid in ibl_plr
-     *  - For picks: Updates ownerofpick in ibl_draft_picks. When a pick cannot move,
-     *    rolls back every item and returns DRAFT_PICK_UNAVAILABLE_ERROR
+     *  - For players and picks: moves the asset only while the sending team still owns
+     *    it. A pick row that no longer exists returns DRAFT_PICK_UNAVAILABLE_ERROR; a
+     *    player or pick the sender no longer owns (or an unknown sender name) returns
+     *    ASSET_NOT_OWNED_ERROR. Either way every item rolls back.
      *  - For cash: Creates cash transaction records via CashTransactionHandler
      *  - Creates news story with category ID 2, topic ID 31
      *  - Sends email to ibldepthcharts@gmail.com (production only)

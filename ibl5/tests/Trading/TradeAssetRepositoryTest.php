@@ -51,7 +51,7 @@ class TradeAssetRepositoryTest extends WideUnitTestCase
 
     public function testUpdateDraftPickOwnerByIdIssuesUpdate(): void
     {
-        $result = $this->repository->updateDraftPickOwnerById(10, 'Boston', 3);
+        $result = $this->repository->updateDraftPickOwnerById(10, 'Boston', 3, 7);
 
         $this->assertQueryExecuted('UPDATE ibl_draft_picks');
         $this->assertIsInt($result);

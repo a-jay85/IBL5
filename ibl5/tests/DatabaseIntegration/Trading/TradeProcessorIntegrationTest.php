@@ -325,13 +325,13 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         $throwingAsset = new class ($this->db) extends \Trading\TradeAssetRepository {
             public int $playerUpdateCalls = 0;
 
-            public function updatePlayerTeam(int $playerId, int $teamId): int
+            public function updatePlayerTeam(int $playerId, int $teamId, int $fromTeamId): int
             {
                 $this->playerUpdateCalls++;
                 if ($this->playerUpdateCalls >= 2) {
                     throw new \RuntimeException('forced mid-trade failure');
                 }
-                return parent::updatePlayerTeam($playerId, $teamId);
+                return parent::updatePlayerTeam($playerId, $teamId, $fromTeamId);
             }
         };
 
@@ -378,6 +378,7 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
 
         self::assertSame(3, $this->getPickOwnerTeamId($pickId));
         self::assertFalse($result['success']);
+        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
         self::assertNotSame([], $this->offerRowsFor($offerB));
         self::assertSame($storiesAfterC, $this->countNewsStories());
     }
@@ -401,6 +402,7 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
 
         self::assertSame(3, $this->getPlayerTeamId($pid));
         self::assertFalse($result['success']);
+        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
         self::assertNotSame([], $this->offerRowsFor($offerB));
         self::assertSame($storiesAfterC, $this->countNewsStories());
     }
@@ -426,6 +428,7 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(2, $this->getPlayerTeamId($pidB));
         self::assertSame(3, $this->getPlayerTeamId($pidA));
         self::assertFalse($result['success']);
+        self::assertSame(TradeProcessorInterface::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
     }
 
     // ── Helpers ─────────────────────────────────────────────────

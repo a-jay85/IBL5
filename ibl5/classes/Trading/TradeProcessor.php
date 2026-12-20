@@ -117,13 +117,16 @@ class TradeProcessor implements TradeProcessorInterface
 
                 $result = $this->processTradeItem($itemId, $itemType, $offeringTeamName, $listeningTeamName, $offerId);
 
-                // A pick that cannot move (the offseason rollover drafted and archived it)
-                // must stop the whole trade, or the players and cash move without it.
-                if ($itemType === TradeItemType::DraftPick->value && !$result['success']) {
+                // A player or pick that cannot move (the rollover archived the pick, or
+                // the sender no longer owns it because another offer took it) stops the
+                // whole trade, or the rest of the offer moves without it.
+                $isAssetLeg = $itemType === TradeItemType::DraftPick->value
+                    || $itemType === TradeItemType::Player->value;
+                if ($isAssetLeg && !$result['success']) {
                     $this->db->rollback();
                     return [
                         'success' => false,
-                        'error' => self::DRAFT_PICK_UNAVAILABLE_ERROR
+                        'error' => $result['error'] ?? self::ASSET_NOT_OWNED_ERROR
                     ];
                 }
 
@@ -178,7 +181,7 @@ class TradeProcessor implements TradeProcessorInterface
      * @param string $offeringTeamName Offering team
      * @param string $listeningTeamName Listening team
      * @param int $offerId Trade offer ID
-     * @return array{success: bool, tradeLine: string}
+     * @return array{success: bool, tradeLine: string, error?: string}
      */
     protected function processTradeItem(int $itemId, string $itemType, string $offeringTeamName, string $listeningTeamName, int $offerId): array
     {
@@ -234,7 +237,7 @@ class TradeProcessor implements TradeProcessorInterface
      * @param int $itemId Pick ID
      * @param string $offeringTeamName Offering team
      * @param string $listeningTeamName Listening team
-     * @return array{success: bool, tradeLine: string}
+     * @return array{success: bool, tradeLine: string, error?: string}
      */
     protected function processDraftPick(int $itemId, string $offeringTeamName, string $listeningTeamName): array
     {
@@ -242,7 +245,7 @@ class TradeProcessor implements TradeProcessorInterface
         $pickData = $this->assetRepository->getDraftPickById($itemId);
 
         if ($pickData === null) {
-            return ['success' => false, 'tradeLine' => ''];
+            return ['success' => false, 'tradeLine' => '', 'error' => self::DRAFT_PICK_UNAVAILABLE_ERROR];
         }
 
         $tradeLine = "The $offeringTeamName send the " .
@@ -250,16 +253,21 @@ class TradeProcessor implements TradeProcessorInterface
                     $pickData['teampick'] . " Round " .
                     $pickData['round'] . " draft pick to the $listeningTeamName.<br>";
 
-        // Resolve team ID for the new owner
+        // Resolve team IDs. An unknown sender fails closed: teamid 0 means free
+        // agents / unowned picks, so a `?? 0` default would let it take those.
         $listeningTeamId = $this->commonRepository->getTidFromTeamname($listeningTeamName) ?? 0;
+        $offeringTeamId = $this->commonRepository->getTidFromTeamname($offeringTeamName);
+        if ($offeringTeamId === null) {
+            return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
+        }
 
-        // Update pick ownership using repository
-        $affectedRows = $this->assetRepository->updateDraftPickOwnerById($itemId, $listeningTeamName, $listeningTeamId);
+        // Moves the pick only while the sender still owns it
+        $affectedRows = $this->assetRepository->updateDraftPickOwnerById($itemId, $listeningTeamName, $listeningTeamId, $offeringTeamId);
+        if ($affectedRows < 1) {
+            return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
+        }
 
-        return [
-            'success' => ($affectedRows > 0),
-            'tradeLine' => $tradeLine
-        ];
+        return ['success' => true, 'tradeLine' => $tradeLine];
     }
 
     /**
@@ -270,7 +278,7 @@ class TradeProcessor implements TradeProcessorInterface
      * @param int $itemId Player ID
      * @param string $offeringTeamName Offering team
      * @param string $listeningTeamName Listening team
-     * @return array{success: bool, tradeLine: string}
+     * @return array{success: bool, tradeLine: string, error?: string}
      */
     protected function processPlayer(int $itemId, string $offeringTeamName, string $listeningTeamName): array
     {
@@ -280,20 +288,25 @@ class TradeProcessor implements TradeProcessorInterface
         $playerData = $this->assetRepository->getPlayerById($itemId);
 
         if ($playerData === null) {
-            return ['success' => false, 'tradeLine' => ''];
+            return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
         }
 
         $tradeLine = "The $offeringTeamName send " .
                     $playerData['pos'] . " " .
                     $playerData['name'] . " to the $listeningTeamName.<br>";
 
-        // Update player team using repository
-        $affectedRows = $this->assetRepository->updatePlayerTeam($itemId, $listeningTeamId);
+        $offeringTeamId = $this->commonRepository->getTidFromTeamname($offeringTeamName);
+        if ($offeringTeamId === null) {
+            return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
+        }
 
-        return [
-            'success' => ($affectedRows > 0),
-            'tradeLine' => $tradeLine
-        ];
+        // Moves the player only while the sender still owns him
+        $affectedRows = $this->assetRepository->updatePlayerTeam($itemId, $listeningTeamId, $offeringTeamId);
+        if ($affectedRows < 1) {
+            return ['success' => false, 'tradeLine' => '', 'error' => self::ASSET_NOT_OWNED_ERROR];
+        }
+
+        return ['success' => true, 'tradeLine' => $tradeLine];
     }
 
     /**

@@ -106,27 +106,29 @@ class TradeAssetRepository extends BaseMysqliRepository implements TradeAssetRep
     /**
      * @see TradeAssetRepositoryInterface::updatePlayerTeam()
      */
-    public function updatePlayerTeam(int $playerId, int $newTeamId): int
+    public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId): int
     {
         return $this->execute(
-            "UPDATE `ibl_plr` SET teamid = ?, dc_teamid = NULL WHERE pid = ?",
-            "ii",
+            "UPDATE `ibl_plr` SET teamid = ?, dc_teamid = NULL WHERE pid = ? AND teamid = ?",
+            "iii",
             $newTeamId,
-            $playerId
+            $playerId,
+            $fromTeamId
         );
     }
 
     /**
      * @see TradeAssetRepositoryInterface::updateDraftPickOwnerById()
      */
-    public function updateDraftPickOwnerById(int $pickId, string $newOwner, int $newOwnerId): int
+    public function updateDraftPickOwnerById(int $pickId, string $newOwner, int $newOwnerId, int $fromTeamId): int
     {
         return $this->execute(
-            "UPDATE `ibl_draft_picks` SET ownerofpick = ?, owner_teamid = ? WHERE pickid = ?",
-            "sii",
+            "UPDATE `ibl_draft_picks` SET ownerofpick = ?, owner_teamid = ? WHERE pickid = ? AND owner_teamid = ?",
+            "siii",
             $newOwner,
             $newOwnerId,
-            $pickId
+            $pickId,
+            $fromTeamId
         );
     }
 

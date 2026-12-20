@@ -2438,7 +2438,7 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] \
             inm = 0; next
         }
         mut { next }
-        fence == "" && /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }
+        fence == "" && /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }  # fence-aware: the fence walk above skips headers inside ``` or ~~~ fences
         inm && /^[[:space:]]*\|/ { next }
         { inm = 0; print }' "$PLAN_FILE")"
     # True when a `row<TAB>text` line of $1 for row $2 holds the literal text $3.

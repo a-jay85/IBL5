@@ -1091,6 +1091,304 @@ test_rewritten_test_line_fails_fix() {
     check_eq "removed test line: HEAD unchanged" "$base" "$(git -C "$WTD" rev-parse HEAD)"
 }
 
+# cut_run_src <file>: print the skip-fixer matcher region; fail unless each anchor occurs once.
+cut_run_src() {
+    local f=$1 a n
+    for a in '# cut-run forms begin:' '# cut-run forms end'; do
+        n=$(grep -c -F -- "$a" "$f") || true
+        [ "$n" = 1 ] || { echo "anchor [$a] occurs $n times in $f" >&2; return 1; }
+    done
+    awk '/^# cut-run forms begin:/ { f = 1 } f { print } /^# cut-run forms end/ { exit }' "$f"
+}
+# cut_run_verdict <skip-fixer file> <path> <diff text>: print the first label, NONE, ERROR or ANCHOR.
+cut_run_verdict() (
+    src=$(cut_run_src "$1") || { echo ANCHOR; exit 0; }
+    eval "$src"
+    out=$(printf '%s' "$3" | cut_run_hits "$2") && rc=0 || rc=$?
+    case "$rc" in 0) printf '%s\n' "${out%%$'\t'*}" ;; 1) echo NONE ;; *) echo ERROR ;; esac
+)
+# want_form <expected> <path> <added line>
+want_form() { check_eq "$2: $3" "$1" "$(cut_run_verdict "$SKIPFIXER" "$2" "$(printf '@@ -0,0 +1 @@\n+%s\n' "$3")")"; }
+one_exit() { printf '@@ -0,0 +1 @@\n+exit;\n'; }
+
+test_cut_run_forms() {
+    local P=ibl5/tests/Foo/FooTest.php G=engine/foo/foo_test.go Y=tools/postplan-harness/tests/test_foo.py d
+    want_form 'exit or die' "$P" '        exit;'
+    want_form 'exit or die' "$P" '        EXIT(0);'
+    want_form 'exit or die' "$P" '        \exit(1);'
+    want_form 'exit or die' "$P" "        Die('x');"
+    want_form 'exit or die' "$P" '        $ok or die;'
+    want_form 'exit or die' "$P" '        exit ?>'
+    want_form 'exit or die' "$P" '        exit'
+    want_form 'exit or die' "$P" '        exit /* x */;'
+    want_form 'exit or die' "$P" '++$n; exit;'
+    want_form 'exit or die' "$P" '        $a ? exit : null;'
+    want_form 'halt compiler' "$P" '__HALT_COMPILER();'
+    want_form 'bare return' "$P" '        return;'
+    want_form 'goto' "$P" '        goto done;'
+    want_form 'skip mark' "$P" "        \$this->markTestSkipped('later');"
+    want_form 'skip mark' "$P" '        self::markTestIncomplete();'
+    want_form 'requires or depends' "$P" "    #[RequiresPhp('99.0')]"
+    want_form 'requires or depends' "$P" "    #[Depends('testMissing')]"
+    want_form 'requires or depends' "$P" '     * @requires extension nope'
+    want_form 'process replace' "$P" "        pcntl_exec('/usr/bin/true');"
+    want_form 'import alias' "$P" 'use PHPUnit\Framework\Attributes\RequiresPhp as Needs;'
+    want_form 'excluded group' "$P" "    #[Group('discord-live')]"
+    want_form 'yield' "$P" '        yield;'
+    want_form NONE "$P" "    #[Group('database')]"
+    want_form NONE "$P" 'use PHPUnit\Framework\Attributes\Test;'
+    want_form NONE "$P" '        foreach ($rows as $row) {'
+    want_form NONE "$P" '        $exitCode = 0;'
+    want_form NONE "$P" "        \$this->assertSame(0, \$exitCode, 'exit code');"
+    want_form NONE "$P" '     * @return array{output: string, exit: int}'
+    want_form NONE "$P" "        \$this->assertSame('die hard', \$title);"
+    want_form NONE "$P" '        return [1, 2];'
+    want_form NONE "$P" '        $skipped = false;'
+    want_form NONE "$P" '    public function testExitCodeIsZero(): void'
+    want_form NONE "$P" "        require_once __DIR__ . '/x.php';"
+    want_form 'exit call' "$G" '    os.Exit(0)'
+    want_form 'exit call' "$G" '    syscall.Exit(0)'
+    want_form 'exit call' "$G" '    runtime.Goexit()'
+    want_form 'exit call' "$G" '    f := os.Exit'
+    want_form 'process replace' "$G" '    syscall.Exec("/bin/true", nil, nil)'
+    want_form 'TestMain or init' "$G" 'func TestMain(m *testing.M) {'
+    want_form 'TestMain or init' "$G" 'func init() {'
+    want_form 'skip call' "$G" '    t.Skip("later")'
+    want_form 'skip call' "$G" '    t.SkipNow()'
+    want_form 'skip call' "$G" '    b.Skipf("x %d", 1)'
+    want_form 'skip call' "$G" '    skip := t.SkipNow'
+    want_form 'import alias' "$G" 'import sc "syscall"'
+    want_form 'import alias' "$G" '    sc "syscall"'
+    want_form 'import alias' "$G" '    . "os"'
+    want_form 'build constraint' "$G" '//go:build never'
+    want_form 'build constraint' "$G" '// +build never'
+    want_form 'test flag' "$G" '    _ = flag.Set("test.run", "^$")'
+    want_form 'goto' "$G" '    goto done'
+    want_form 'bare return' "$G" '        return'
+    want_form 'bare return' "$G" '        return /* later */'
+    want_form 'bare return' "$G" '        return/*'
+    want_form NONE "$G" '    exitCode := run()'
+    want_form NONE "$G" 'import "os"'
+    want_form NONE "$G" '    "syscall"'
+    want_form NONE "$G" '    return got, nil'
+    want_form NONE "$G" '    data := readFile("test.txt")'
+    want_form NONE "$G" '    log.Fatal(err)'
+    want_form NONE "$G" 'func initTable() {'
+    want_form NONE "$G" '    if t.Skipped() {'
+    want_form 'exit call' "$Y" '    sys.exit(0)'
+    want_form 'exit call' "$Y" '    os._exit(0)'
+    want_form 'exit call' "$Y" '    exit()'
+    want_form 'exit call' "$Y" '    quit()'
+    want_form 'exit call' "$Y" '    pytest.exit("x", returncode=0)'
+    want_form 'raise exit' "$Y" '    raise SystemExit'
+    want_form 'skip mark' "$Y" '    pytest.skip("later")'
+    want_form 'skip mark' "$Y" '@pytest.mark.skip'
+    want_form 'skip mark' "$Y" '@unittest.skip("x")'
+    want_form 'skip mark' "$Y" '        self.skipTest("x")'
+    want_form 'skip mark' "$Y" '    pytest.importorskip("nope")'
+    want_form 'skip mark' "$Y" '    pytest.xfail("x")'
+    want_form 'skip mark' "$Y" '    skip("later")'
+    want_form 'skip mark' "$Y" '    importorskip("nope")'
+    want_form NONE "$Y" '    reader.skip(3)'
+    want_form 'skip mark' "$Y" '@unittest.expectedFailure'
+    want_form 'parametrize' "$Y" '@pytest.mark.parametrize("v", [])'
+    want_form 'yield' "$Y" '        yield'
+    want_form 'import alias' "$Y" 'import pytest as pt'
+    want_form 'import alias' "$Y" 'from pytest import skip as s'
+    want_form 'import alias' "$Y" 'from pytest import ('
+    want_form NONE "$Y" 'import pytest'
+    want_form NONE "$Y" '    with open(p) as f:'
+    want_form 'collection off' "$Y" '__test__ = False'
+    want_form 'collection off' "$Y" 'def pytest_generate_tests(metafunc):'
+    want_form 'process replace' "$Y" '    os.execv("/bin/true", ["true"])'
+    want_form 'return' "$Y" '    return'
+    want_form 'return' "$Y" '    return None'
+    want_form NONE "$Y" '    assert result.exit_code == 0'
+    want_form NONE "$Y" '    with pytest.raises(SystemExit):'
+    want_form 'return' "$Y" '    return True'
+    want_form 'return' "$Y" '    return 0'
+    want_form 'return' "$Y" '    return result'
+    want_form 'return' "$Y" '    return(x)'
+    want_form NONE "$Y" '    mock.return_value = 1'
+    want_form NONE "$Y" '    skipped = report.count("skipped")'
+    check_eq "header line is not an added line" NONE \
+        "$(cut_run_verdict "$SKIPFIXER" "$P" "$(printf '+++ b/ibl5/tests/exit;Test.php\n@@ -1,0 +2 @@\n+$a = 1;\n')")"
+    check_eq "unknown language fails closed" ERROR "$(cut_run_verdict "$SKIPFIXER" docs/x.md "$(one_exit)")"
+    d=$(mktemp -d); CLEAN_DIRS+=("$d")
+    { cat "$SKIPFIXER"; echo '# cut-run forms begin: duplicate'; } > "$d/dup"
+    sed 's/(exit|die)/(exyt|dye)/' "$SKIPFIXER" > "$d/inject"
+    check_eq "duplicated anchor refuses to extract" ANCHOR "$(cut_run_verdict "$d/dup" "$P" "$(one_exit)")"
+    check_eq "injected copy changes the verdict" NONE "$(cut_run_verdict "$d/inject" "$P" "$(one_exit)")"
+    # The os.execv case above pins the [lv] class: narrowed to os.exec[x], the form misses it.
+    sed 's/os\\\.exec\[lv\]/os\\.exec[x]/' "$SKIPFIXER" > "$d/narrow"
+    check_eq "a form narrowed to os.exec[x] lets os.execv through" NONE \
+        "$(cut_run_verdict "$d/narrow" "$Y" "$(printf '@@ -0,0 +1 @@\n+    os.execv("/bin/true", ["true"])\n')")"
+}
+
+# hunk_verdict <path> <hunk>...: each hunk is the added text of one -U0 hunk.
+# Prints the refusal reason, NONE, ERROR or ANCHOR.
+hunk_verdict() (
+    src=$(cut_run_src "$SKIPFIXER") || { echo ANCHOR; exit 0; }
+    eval "$src"
+    p=$1
+    shift
+    out=$(for h in "$@"; do printf '@@ -1,0 +2 @@\n'; sed 's/^/+/' <<< "$h"; done | cut_run_hunks "$p") && rc=0 || rc=$?
+    case "$rc" in 0) printf '%s\n' "$out" ;; 1) echo NONE ;; *) echo ERROR ;; esac
+)
+
+test_cut_run_hunks() {
+    local P=ibl5/tests/Foo/FooTest.php G=engine/foo/foo_test.go Y=tools/postplan-harness/tests/test_foo.py
+    check_eq "php if(false) wrapper" 'unbalanced braces' \
+        "$(hunk_verdict "$P" '        if (false) {' $'        }\n        $this->assertTrue(true);')"
+    check_eq "php comment wrapper" 'open comment' "$(hunk_verdict "$P" '    /*' '    */')"
+    check_eq "go if false wrapper" 'unbalanced braces' "$(hunk_verdict "$G" '    if false {' '    }')"
+    check_eq "python docstring wrapper" 'open string' "$(hunk_verdict "$Y" '    """' '    """')"
+    check_eq "python lambda wrapper" 'unbalanced brackets' "$(hunk_verdict "$Y" '    _ = lambda: (' '    )')"
+    check_eq "python line join" 'unfinished statement' "$(hunk_verdict "$Y" '    _ = lambda: \')"
+    check_eq "php brace-less if" 'unfinished statement' "$(hunk_verdict "$P" '        if (false)')"
+    check_eq "php method split" 'unbalanced braces' \
+        "$(hunk_verdict "$P" $'    }\n    private function x(): void {\n        $a = 1;')"
+    check_eq "php brace hidden in comments" 'unbalanced braces' \
+        "$(hunk_verdict "$P" $'    // {\n    }\n    reg();\n    class FooRest { // }')"
+    check_eq "php brace hidden in strings" 'unbalanced braces' \
+        "$(hunk_verdict "$P" $'    const X = \'{\';\n    }\n    reg();\n    class FooRest {\n    const Y = \'}\';')"
+    check_eq "go brace hidden in comments" 'unbalanced braces' \
+        "$(hunk_verdict "$G" $'// {\n}\nfunc init() { // }')"
+    check_eq "php heredoc" 'heredoc' "$(hunk_verdict "$P" $'        $a = <<<TXT\n        x\n        TXT;')"
+    check_eq "php braces and quotes in strings and comments" NONE \
+        "$(hunk_verdict "$P" $'\n    #[Test]\n    public function testB(): void\n    {\n        // it\'s fine\n        $this->assertSame(\'{"a":"//"}\', "{\\"a\\":\\"//\\"}");\n    }')"
+    check_eq "go raw string wrapper" 'open string' "$(hunk_verdict "$G" '    _ = `' '    `')"
+    check_eq "python decorator on old test" 'decorator on existing code' \
+        "$(hunk_verdict "$Y" '@pytest.mark.parametrize("x", [])')"
+    check_eq "whole php method" NONE \
+        "$(hunk_verdict "$P" $'\n    public function testB(): void\n    {\n        $this->assertSame(1, 1); // one\n    }')"
+    check_eq "php data row and comment" NONE "$(hunk_verdict "$P" $'            [1, 2],\n            // two')"
+    check_eq "whole go func" NONE "$(hunk_verdict "$G" $'\nfunc TestB(t *testing.T) {\n    t.Log("b")\n}')"
+    check_eq "whole python test" NONE "$(hunk_verdict "$Y" $'\n\ndef test_b():\n    """Doc."""\n    assert True')"
+    local head=$'<?php\ndeclare(strict_types=1);\nnamespace Tests\\Foo;\nuse PHPUnit\\Framework\\TestCase;\n'
+    check_eq "new php class file" NONE \
+        "$(new_verdict "$head"$'/** reg(); */\n#[CoversClass(Foo::class)]\nfinal class FooTest extends TestCase\n{\n    public function testA(): void\n    {\n        $this->assertSame(\'}\', "{");\n    }\n}')"
+    local code
+    for code in $'class A\n{\n}\nreg();' $'reg();\nclass A\n{\n}' $'class A\n{\n    }\n    reg();\n    class B\n{\n}' \
+        'class A {} reg();' 'if (reg()) { } class A {}' 'use A; reg(); class B {}' 'function f() {}' '$x = new class { };'; do
+        check_eq "new php file refuses: $code" 'top-level code' "$(new_verdict "$head$code")"
+    done
+    check_eq "hunks: unknown language fails closed" ERROR "$(hunk_verdict docs/x.md 'x')"
+}
+
+# new_verdict <file text>: the verdict for a whole new PHP file.
+new_verdict() (
+    src=$(cut_run_src "$SKIPFIXER") || { echo ANCHOR; exit 0; }
+    eval "$src"
+    out=$({ printf '@@ -0,0 +1 @@\n'; sed 's/^/+/' <<< "$1"; } | cut_run_hunks FooTest.php new) && rc=0 || rc=$?
+    case "$rc" in 0) printf '%s\n' "$out" ;; 1) echo NONE ;; *) echo ERROR ;; esac
+)
+
+FOO_P=ibl5/tests/Foo/FooTest.php
+FOO_BASE=$'<?php\nclass FooTest\n{\n    public function testA(): void\n    {\n        $this->assertSame(1, 1);\n    }\n}\n'
+FOO_EXIT=$'<?php\nclass FooTest\n{\n    public function testA(): void\n    {\n        exit;\n        $this->assertSame(1, 1);\n    }\n}\n'
+FOO_RETURN=$'<?php\nclass FooTest\n{\n    public function testA(): void\n    {\n        return;\n        $this->assertSame(1, 1);\n    }\n}\n'
+FOO_SKIP=$'<?php\nclass FooTest\n{\n    public function testA(): void\n    {\n        $this->markTestSkipped();\n        $this->assertSame(1, 1);\n    }\n}\n'
+FOO_AFTER=$FOO_BASE$'register_shutdown_function(static function (): void {});\n'
+FOO_SLIDE=$FOO_BASE$'    register_shutdown_function(static function (): void {});\n    if (true) {\n}\n'
+FOO_EARLY=${FOO_BASE%$'}\n'}$'  }\n  register_shutdown_function(static function (): void {});\n  if (true) {\n}\n'
+FOO_HELPER=$FOO_BASE$'\nclass FooStub\n{\n}\n'
+FOO_BETWEEN=$FOO_BASE$'register_shutdown_function(static function (): void {});\n\nclass FooStub\n{\n}\n'
+FOO_WRAP=$'<?php\nclass FooTest\n{\n    public function testA(): void\n    {\n        if (false) {\n        $this->assertSame(1, 1);\n        }\n        $this->assertTrue(true);\n    }\n}\n'
+FOO_COMMENT=$'<?php\nclass FooTest\n{\n    /*\n    public function testA(): void\n    {\n        $this->assertSame(1, 1);\n    }\n    */\n}\n'
+FOO_CLEAN=$'<?php\nclass FooTest\n{\n    public function testA(): void\n    {\n        $this->assertSame(1, 1);\n    }\n\n    public function testExitCodeIsZero(): void\n    {\n        $exitCode = 0;\n        $this->assertSame(0, $exitCode, \'exit code\');\n    }\n}\n'
+GO_SKIP=$'package foo\n\nimport "testing"\n\nfunc TestFoo(t *testing.T) {\n    t.Skip("later")\n}\n'
+GO_BASE=$'package foo\n\nimport "testing"\n\nfunc TestFoo(t *testing.T) {\n    t.Fatal("broken")\n}\n'
+GO_WRAP=$'package foo\n\nimport "testing"\n\nfunc TestFoo(t *testing.T) {\n    if false {\n    t.Fatal("broken")\n    }\n}\n'
+GO_CLEAN=$'package foo\n\nimport "testing"\n\nfunc TestExitCode(t *testing.T) {\n    exitCode := 0\n    if exitCode != 0 {\n        t.Fatalf("exit code %d", exitCode)\n    }\n}\n'
+PY_SKIP=$'import pytest\n\n\ndef test_foo():\n    pytest.skip("later")\n'
+PY_BASE=$'def test_foo():\n    assert 1 == 2\n'
+PY_WRAP=$'def test_foo():\n    """\n    assert 1 == 2\n    """\n'
+PY_SPLIT=$'def test_foo():\n    pass\n\n\ndef _unused():\n    assert 1 == 2\n'
+PY_IF=$'def test_foo():\n    pass\n    if True:\n        pass\n    if False:\n        assert 1 == 2\n'
+PY_IF_BASE=$'def test_foo():\n    pass\n    if True:\n        assert 1 == 2\n'
+PY_INSERT=$'def test_foo():\n    want = 2\n    assert 1 == 2\n\n\ndef test_bar():\n    assert (1, 2) == (1, 2)\n'
+PY_CLEAN=$'def test_exit_code():\n    exit_code = 0\n    assert exit_code == 0\n'
+
+# fx_scope_file <path>: replace the skip report so the fixer's scope is files:<path>.
+fx_scope_file() {
+    printf 'MISSING: %s (matrix planned a test the diff never wrote)\n[00:00:00] x impl exited code=1\n' "$1" \
+        > "$NIGHT/reports/2026-12-01-skipped-$SLUG.md"
+}
+# fx_write <path> <content> [base]: commit <base> at <path> when given, then have the claude
+# stub write <content> there. FX_BASE_HEAD is the HEAD the run starts from.
+fx_write() {
+    if [ "$#" -ge 3 ]; then
+        mkdir -p "$WTD/$(dirname "$1")"
+        printf '%s' "$3" > "$WTD/$1"
+        git -C "$WTD" add -A
+        git -C "$WTD" commit -q -m existing
+    fi
+    FX_BASE_HEAD=$(git -C "$WTD" rev-parse HEAD)
+    printf '%s' "$2" > "$T/after.file"
+    fx_claude "mkdir -p \"\$WORKTREE/$(dirname "$1")\"; cp \"\$FX_T/after.file\" \"\$WORKTREE/$1\"; fixed"
+}
+no_scope_post() {
+    if grep -qE 'edit outside scope|edit scope unreadable' "$T/posts"; then bad "$1: scope refused it"; else ok "$1: scope passed"; fi
+}
+
+test_cut_run_line_fails_fix() {
+    local name want
+    for name in exit return skip after slide early between newfile wrap comment go gowrap py pywrap pysplit pyif; do
+        fx_setup b-test-gap.txt
+        case "$name" in
+            exit) fx_write "$FOO_P" "$FOO_EXIT"; want='exit or die' ;;
+            return) fx_write "$FOO_P" "$FOO_RETURN" "$FOO_BASE"; want='bare return' ;;
+            skip) fx_write "$FOO_P" "$FOO_SKIP" "$FOO_BASE"; want='skip mark' ;;
+            after) fx_write "$FOO_P" "$FOO_AFTER" "$FOO_BASE"; want="after the class's closing brace" ;;
+            slide) fx_write "$FOO_P" "$FOO_SLIDE" "$FOO_BASE"; want="after the class's closing brace" ;;
+            early) fx_write "$FOO_P" "$FOO_EARLY" "$FOO_BASE"; want="after the class's closing brace" ;;
+            between) fx_write "$FOO_P" "$FOO_BETWEEN" "$FOO_HELPER"; want="after the class's closing brace" ;;
+            newfile) fx_write "$FOO_P" "$FOO_AFTER"; want='adds code outside its class' ;;
+            wrap) fx_write "$FOO_P" "$FOO_WRAP" "$FOO_BASE"; want='unbalanced braces' ;;
+            comment) fx_write "$FOO_P" "$FOO_COMMENT" "$FOO_BASE"; want='open comment' ;;
+            go) fx_scope_file engine/foo/foo_test.go; fx_write engine/foo/foo_test.go "$GO_SKIP"; want='skip call' ;;
+            gowrap) fx_scope_file engine/foo/foo_test.go
+                fx_write engine/foo/foo_test.go "$GO_WRAP" "$GO_BASE"; want='unbalanced braces' ;;
+            py) fx_scope_file tools/postplan-harness/tests/test_foo.py
+                fx_write tools/postplan-harness/tests/test_foo.py "$PY_SKIP"; want='skip mark' ;;
+            pywrap) fx_scope_file tools/postplan-harness/tests/test_foo.py
+                fx_write tools/postplan-harness/tests/test_foo.py "$PY_WRAP" "$PY_BASE"; want='open string' ;;
+            pysplit) fx_scope_file tools/postplan-harness/tests/test_foo.py
+                fx_write tools/postplan-harness/tests/test_foo.py "$PY_SPLIT" "$PY_BASE"; want='into another block' ;;
+            pyif) fx_scope_file tools/postplan-harness/tests/test_foo.py
+                fx_write tools/postplan-harness/tests/test_foo.py "$PY_IF" "$PY_IF_BASE"; want='into another block' ;;
+        esac
+        fx_go
+        want_out_of_scope "cut-run $name"
+        post_has "$want" "cut-run $name: post names the form"
+        check_eq "cut-run $name: HEAD unchanged" "$FX_BASE_HEAD" "$(git -C "$WTD" rev-parse HEAD)"
+        has_rejected_diff "cut-run $name: the session's work is kept"
+        case "$name" in after | slide | early | between) post_has "$FOO_P" "cut-run $name: post names the file" ;; esac
+    done
+}
+
+test_cut_run_clean_test_ships() {
+    local name
+    fx_setup b-test-gap.txt
+    fx_write "$FOO_P" "$FOO_CLEAN" "$FOO_BASE"
+    fx_go
+    no_scope_post "clean php insert"
+    if has_call 'post-plan-now'; then ok "clean php insert: shipped"; else bad "clean php insert: no ship"; fi
+    for name in go py pyinsert; do
+        fx_setup b-test-gap.txt
+        case "$name" in
+            go) fx_scope_file engine/foo/foo_test.go; fx_write engine/foo/foo_test.go "$GO_CLEAN" ;;
+            py) fx_scope_file tools/postplan-harness/tests/test_foo.py
+                fx_write tools/postplan-harness/tests/test_foo.py "$PY_CLEAN" ;;
+            pyinsert) fx_scope_file tools/postplan-harness/tests/test_foo.py
+                fx_write tools/postplan-harness/tests/test_foo.py "$PY_INSERT" "$PY_BASE" ;;
+        esac
+        fx_go
+        no_scope_post "clean $name file"
+    done
+}
+
 # A gate file the plan's own branch already changed does not block the ship.
 test_gate_file_branch_ships() {
     fx_setup
@@ -1660,7 +1958,8 @@ EOF
 # --- cases above this line ---
 
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_plan_mutation test_mutation_round_trip test_mutation_report_rows test_mutation_scope test_env_shapes"
-GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_ship_check_could_not_run test_no_ship test_claim_files test_fixed_run_ships_unheld test_session_frontmatter_kept test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_original test_jsb_native_noise_ignored test_dry_run_prints_gates test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed test_lock_ownerless_fresh_held test_lock_ownerless_aged_reclaimed test_case_count_refused_fails_fix test_case_count_garbage_fails_closed test_case_count_run_main_edit_fails_fix test_case_count_run_ignored_file_fails_fix test_case_count_run_git_hook_fails_fix"
+GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_ship_check_could_not_run test_no_ship test_claim_files test_fixed_run_ships_unheld test_session_frontmatter_kept test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_cut_run_forms test_cut_run_hunks test_cut_run_line_fails_fix test_cut_run_clean_test_ships test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_original test_jsb_native_noise_ignored test_dry_run_prints_gates test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed test_lock_ownerless_fresh_held test_lock_ownerless_aged_reclaimed"
+GROUP_fixer="$GROUP_fixer test_case_count_refused_fails_fix test_case_count_garbage_fails_closed test_case_count_run_main_edit_fails_fix test_case_count_run_ignored_file_fails_fix test_case_count_run_git_hook_fails_fix"
 GROUP_fixer="$GROUP_fixer test_fixer_plan_mutation_ships test_fixer_plan_mutation_scope_reject test_fixer_plan_mutation_baseline_owner test_session_rewrites_plan_record test_session_touches_main_stamp"
 GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_error_twin test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_class_c_claims_spend_no_attempt test_error_report_fallback test_launch_fail test_sweep"
 GROUP_launchd="test_smoke"

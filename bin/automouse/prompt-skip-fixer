@@ -32,6 +32,8 @@ The wrapper runs plan-matrix-assertions, conformance and bin/check-plan on your 
 - Add any `(one-time-check:`, `(mutation-prose:`, `(run-only)`, `(no-change)`, `post-merge:`, `pre-prod-exception:`, `no-test-methods:`, `sonnet-recipe:`, `no-assertions:`, `no-vr:`, `literal-ok:`, `WAIVE-MATRIX-ROW` or `(conditional` tag.
 - Add a code comment or a string that only repeats a row token.
 - Add a test with no assertion.
+- Add a line that ends or skips a test run early: exit or die, a bare return, goto, a skip or incomplete mark, a Requires or Depends attribute, os.Exit, TestMain, init, a build tag, sys.exit, pytest.exit or pytest.skip, or PHP code after the class's closing brace. The wrapper refuses an added line that holds one, even in a comment or a string.
+- Wrap existing test code in an added block, comment or string, or move it into another block. The wrapper refuses this too.
 - Add a Python fixture, a setup hook or a method whose name does not start with `test`.
 - Add anything to an existing PHP test class except public `test` methods, or to a Go test file except imports and `TestXxx` functions. Put helpers inside the new test.
 - Edit a file outside SCOPE.

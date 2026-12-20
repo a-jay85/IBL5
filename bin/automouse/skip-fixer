@@ -196,9 +196,179 @@ in_scope() {
         *) return 1 ;;
     esac
 }
+# cut-run forms begin: added test lines that can end or skip a test run early.
+# Each entry is "<label>|<POSIX ERE>". POSIX classes only, so BSD and GNU grep agree.
+# A hit inside a string or a comment also refuses. The fixer only appends, so a
+# refusal costs one attempt and hands the plan back to the owner.
+CUT_RUN_PHP=(
+    'exit or die|(^|[^[:alnum:]_$])(exit|die)([[:space:]]*($|[];(#/),}?|&.])|[[:space:]]+:|[[:space:]]+(and|or|xor)([^[:alnum:]_]|$))'
+    'halt compiler|__halt_compiler'
+    'bare return|(^|[^[:alnum:]_$])return[[:space:]]*($|[;#/?])'
+    'goto|(^|[^[:alnum:]_$])goto[[:space:]]'
+    'skip mark|marktest(skipped|incomplete)|skipped(withmessage|testsuite)|incompletetest'
+    'requires or depends|(^|[^[:alnum:]_$>:])(requires|depends)[[:alnum:]_]*[[:space:]]*([(,]|$)|@(requires|depends)([^[:alnum:]_]|$)'
+    'process replace|pcntl_exec'
+    'import alias|(^|[^[:alnum:]_$>:])use[[:space:]]+[^;(]*\\[^;(]*[[:space:]]as[[:space:]]'
+    'excluded group|discord-live'
+    'yield|(^|[^[:alnum:]_$>:])yield($|[^[:alnum:]_])'
+)
+CUT_RUN_GO=(
+    'exit call|(^|[^[:alnum:]_])(os|syscall|unix)\.Exit([^[:alnum:]_]|$)|runtime\.Goexit'
+    'process replace|(^|[^[:alnum:]_])(syscall|unix)\.Exec([^[:alnum:]_]|$)'
+    'TestMain or init|(^|[^[:alnum:]_])func[[:space:]]+(TestMain|init)[[:space:]]*\('
+    'skip call|\.Skip(Now|f)?($|[^[:alnum:]_])'
+    'import alias|^[[:space:]]*(import[[:space:]]+([(][[:space:]]*)?)?([.]|[[:alnum:]_]{1,5}|[[:alnum:]_]{5}[^t[:space:]"]|[[:alnum:]_]{7,})[[:space:]]+"(os|syscall|runtime|golang\.org/x/sys/unix)"'
+    'build constraint|^[[:space:]]*//[[:space:]]*(go:build|\+build)'
+    'test flag|"-{0,2}test\.(run|skip|list|short|count|failfast|shuffle)'
+    'goto|(^|[^[:alnum:]_])goto[[:space:]]'
+    'bare return|(^|[^[:alnum:]_])return[[:space:]]*($|[;}]|//|/\*)'
+)
+CUT_RUN_PY=(
+    'exit call|(^|[^[:alnum:]_])(_exit|exit|quit)[[:space:]]*($|[(,);#])'
+    'raise exit|(^|[^[:alnum:]_])raise[[:space:]].*[Ee]xit'
+    'skip mark|pytest\.(skip|xfail|importorskip)|mark\.(skip|xfail)|expectedFailure|skipTest|SkipTest|unittest\.skip|@skip|(^|[^[:alnum:]_])(xfail|skipIf|skipUnless)[[:space:]]*\(|(^|[^[:alnum:]_.])(skip|importorskip)[[:space:]]*\('
+    'collection off|__test__|(^|[^[:alnum:]_])def[[:space:]]+pytest_'
+    'process replace|(^|[^[:alnum:]_])os\.exec[lv]'
+    'return|(^|[^[:alnum:]_])return($|[^[:alnum:]_])'
+    'yield|(^|[^[:alnum:]_])yield($|[^[:alnum:]_])'
+    'parametrize|parametrize'
+    'import alias|^[[:space:]]*import[[:space:]]+(.*,[[:space:]]*)?(pytest|unittest|os|sys)[[:space:]]+as[[:space:]]'
+    'import alias|^[[:space:]]*from[[:space:]]+(pytest|unittest|os|sys)[.[:alnum:]_]*[[:space:]]+import[[:space:]]*([(]|.*[[:space:]]as[[:space:]])'
+)
+# cut_run_hits <path>: read a unified diff on stdin; print "<label><TAB><n>:<line>" for
+# every added line a form for the path's language matches. Header lines before the
+# first @@ are skipped, so an added line that renders as "+++" still counts.
+# Exit 0 = at least one hit, 1 = no hit, 2 = the check could not run.
+cut_run_hits() {
+    local p=$1 added e out line rc=1
+    local -a forms grep_opts=(-a -n -E)
+    case "$p" in
+        *.php) forms=("${CUT_RUN_PHP[@]}"); grep_opts+=(-i) ;;
+        *.go) forms=("${CUT_RUN_GO[@]}") ;;
+        *.py) forms=("${CUT_RUN_PY[@]}") ;;
+        *) return 2 ;; # unknown language
+    esac
+    added=$(awk 'h && /^\+/ { print substr($0, 2); next } /^@@/ { h = 1 }') || return 2
+    for e in "${forms[@]}"; do
+        if out=$(LC_ALL=C grep "${grep_opts[@]}" -e "${e#*|}" <<< "$added"); then
+            while IFS= read -r line; do printf '%s\t%s\n' "${e%%|*}" "$line"; done <<< "$out"
+            rc=0
+        elif [ "$?" -ne 1 ]; then
+            return 2
+        fi
+    done
+    return "$rc"
+}
+# cut_run_hunks <path>: read a -U0 diff of a changed file on stdin. A wrapper that turns
+# off unchanged code needs an opener in one hunk and a closer in another, so every hunk
+# must close what it opens. Prints the reason for the first hunk that does not.
+# Exit 0 = a hunk can wrap code, 1 = none can, 2 = the check could not run.
+# With "new" as $2 the diff is a whole new PHP file. It may hold only declare,
+# namespace, use and class-like declarations outside braces.
+cut_run_hunks() {
+    local lang out
+    case "$1" in
+        *.php) lang=php ;;
+        *.go) lang=go ;;
+        *.py) lang=py ;;
+        *) return 2 ;; # no hunk rule for this language
+    esac
+    out=$(LC_ALL=C awk -v lang="$lang" -v whole="${2:-}" -v sq="'''" '
+        function count(s, re) { return gsub(re, "&", s) }
+        function hit(why) { if (!found) print why; found = 1 }
+        # The code of s with comments and string contents removed. Sets cut when s ends
+        # inside a block comment or a string.
+        function code_only(s,    i, n, c, two, st, res, q) {
+            q = substr(sq, 1, 1); n = length(s)
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1); two = substr(s, i, 2)
+                if (st == "line") { if (c == "\n") { st = ""; res = res c } }
+                else if (st == "block") { if (two == "*/") { st = ""; i++ } }
+                else if (st != "") {
+                    if (c == "\\" && st != "`") i++
+                    else if (c == st) st = ""
+                }
+                else if (two == "//" || (lang == "php" && c == "#" && two != "#[")) st = "line"
+                else if (two == "/*") { st = "block"; i++ }
+                else if (c == "\"" || c == q || (lang == "go" && c == "`")) st = c
+                else res = res c
+            }
+            cut = (st != "" && st != "line")
+            return res
+        }
+        function check_pairs(t,    i, c, depth, low) {
+            for (i = 1; i <= length(t); i++) {
+                c = substr(t, i, 1)
+                if (c == "{") depth++
+                else if (c == "}" && --depth < 0) low = 1
+            }
+            if (depth || low) hit("unbalanced braces")
+            if (count(t, "[(]") != count(t, "[)]") || count(t, "[[]") != count(t, "[]]")) hit("unbalanced brackets")
+        }
+        # PHP outside every brace runs when the file loads.
+        function top_level(t,    i, c, depth, st) {
+            if (index(t, "<<<")) hit("heredoc")
+            if (index(t, "?>")) hit("closing tag")
+            sub(/^<[?]php/, "", t)
+            t = code_only(t)
+            if (cut) hit("open comment or string")
+            gsub(/[ \t\r\n]+/, " ", t)
+            for (i = 1; i <= length(t); i++) {
+                c = substr(t, i, 1)
+                if (depth) {
+                    if (c == "{") depth++
+                    else if (c == "}") depth--
+                    continue
+                }
+                if (c == ";") {
+                    if (st !~ /^ ?(declare ?[(][^()]*[)]|(namespace|use) [^(){}=$]+) ?$/) hit("top-level code")
+                    st = ""
+                } else if (c == "{") {
+                    if (st !~ /^ ?(#\[[^]]*\] ?)*((final|abstract|readonly) )*(class|trait|interface|enum) [^()=$]*([(]|$)/) hit("top-level code")
+                    st = ""; depth = 1
+                } else if (c == "}") hit("unbalanced braces")
+                else st = st c
+            }
+            if (depth) hit("unbalanced braces")
+            if (st !~ /^ ?$/) hit("top-level code")
+        }
+        function close_hunk(    t, code) {
+            if (lang == "py") {
+                if (count(body, "\"\"\"") % 2 || count(body, sq) % 2) hit("open string")
+                if (last ~ /^[ \t]*@/) hit("decorator on existing code")
+                if (count(body, "[(]") != count(body, "[)]") || count(body, "[[]") != count(body, "[]]") || count(body, "[{]") != count(body, "[}]")) hit("unbalanced brackets")
+                if (last ~ /\\$/) hit("unfinished statement")
+            } else {
+                t = body
+                # Count twice. The raw text covers a hunk placed inside an existing string.
+                # The code-only text covers a brace hidden in an added comment or string.
+                check_pairs(t)
+                code = code_only(t)
+                check_pairs(code)
+                if (lang == "php" && index(code, "<<<")) hit("heredoc")
+                if (count(t, "/[*]") != count(t, "[*]/")) hit("open comment")
+                if (lang == "go" && count(t, "`") % 2) hit("open string")
+                if (cut) hit("open comment or string")
+                if (lang == "php" && index(body, "?>")) hit("closing tag")
+                if (lang == "php" && last != "" && last !~ /[;},][ \t\r]*(\/\/.*)?$/) hit("unfinished statement")
+            }
+            body = ""; last = ""
+        }
+        /^@@/ { if (h) close_hunk(); h = 1; next }
+        h && /^\+/ {
+            s = substr($0, 2); body = body s "\n"
+            # The last code line. PHP comment lines are passed over.
+            if (s !~ /^[ \t\r]*$/ && !(lang == "php" && s ~ /^[ \t]*(\/\/|\/[*]|[*])/)) last = s
+        }
+        END { if (whole != "") top_level(body); else if (h) close_hunk(); exit found ? 0 : 1 }
+    ') && { printf '%s\n' "$out"; return 0; }
+    [ "$?" = 1 ] && return 1
+    return 2
+}
+# cut-run forms end
 # Fail the fix unless every staged change only adds lines to a test file SCOPE allows.
 check_edit_scope() {
-    local meta p old_mode new_mode status stat
+    local meta p old_mode new_mode status stat hits rc label after why
     git -C "$WT" diff --cached --no-renames --raw -z "$BASE" > "$RUN_DIR/staged.raw" \
         || fail_fix "edit scope unreadable" "git diff failed in $WT"
     while IFS= read -r -d '' meta && IFS= read -r -d '' p; do
@@ -220,6 +390,59 @@ check_edit_scope() {
         stat=$(git -C "$WT" diff --cached --no-renames --numstat "$BASE" -- ":(literal)$p") \
             || fail_fix "edit scope unreadable" "git diff failed for $p"
         [[ "$stat" =~ ^[0-9]+$'\t'0$'\t' ]] || fail_fix "edit outside scope" "$p removes or rewrites lines"
+        git -C "$WT" diff --cached --no-renames --no-ext-diff --no-textconv --no-color -U0 "$BASE" \
+            -- ":(literal)$p" > "$RUN_DIR/added.diff" || fail_fix "edit scope unreadable" "git diff failed for $p"
+        hits=$(cut_run_hits "$p" < "$RUN_DIR/added.diff") && rc=0 || rc=$?
+        label=${hits%%$'\t'*}
+        case "$rc" in
+            0) fail_fix "edit outside scope" "$p adds a line that can end or skip the test run early ($label)" ;;
+            1) ;;
+            *) fail_fix "edit scope unreadable" "the added-line check failed for $p" ;;
+        esac
+        # A PHP line outside every class runs when the file loads. A column-0 } closes a
+        # class (or a helper function), so no line may follow one before the next opener.
+        # A brace indented 0 to 3 spaces is never a method's, so it can close the class early.
+        if [[ "$status" == M && "$p" == *.php ]]; then
+            git -C "$WT" show "$BASE:$p" > "$RUN_DIR/base.file" || fail_fix "edit scope unreadable" "git show failed for $p"
+            after=$(awk 'FILENAME == ARGV[1] {
+                    if (/^[}][ \t\r]*(\/\/.*)?$/) out = 1
+                    else if (/^[{]/ || /^[^ \t\/*#].*[{][ \t\r]*$/) out = 0
+                    top[FNR] = out; next
+                }
+                /^@@ / { h = 1; split($2, o, ","); s = substr(o[1], 2) + 0; if (top[s]) { print "end"; exit } next }
+                h && /^\+[ \t]?[ \t]?[ \t]?[}]/ { print "brace"; exit }' "$RUN_DIR/base.file" "$RUN_DIR/added.diff") \
+                || fail_fix "edit scope unreadable" "hunk read failed for $p"
+            [ -z "$after" ] || fail_fix "edit outside scope" "$p adds code after the class's closing brace"
+        fi
+        # Python blocks are set by indent. An added line indented less than the next existing
+        # line puts that line under a new parent, such as an uncalled def or an if False.
+        if [[ "$status" == M && "$p" == *.py ]]; then
+            git -C "$WT" show "$BASE:$p" > "$RUN_DIR/base.file" || fail_fix "edit scope unreadable" "git show failed for $p"
+            after=$(awk 'function ind(s) { match(s, /^[ \t]*/); return RLENGTH }
+                FILENAME == ARGV[1] { n = FNR; if ($0 !~ /^[ \t\r]*(#.*)?$/) base[n] = ind($0) + 1; next }
+                /^@@ / { h = 1; split($2, o, ","); next_ind = 0
+                    for (i = substr(o[1], 2) + 1; i <= n; i++) if (i in base) { next_ind = base[i] - 1; break }
+                    next }
+                h && /^\+/ { s = substr($0, 2); if (s !~ /^[ \t\r]*(#.*)?$/ && ind(s) < next_ind) { print "dedent"; exit } }' \
+                "$RUN_DIR/base.file" "$RUN_DIR/added.diff") || fail_fix "edit scope unreadable" "hunk read failed for $p"
+            [ -z "$after" ] || fail_fix "edit outside scope" "$p adds a line that moves existing code into another block"
+        fi
+        if [[ "$status" == A && "$p" == *.php ]]; then
+            why=$(cut_run_hunks "$p" new < "$RUN_DIR/added.diff") && rc=0 || rc=$?
+            case "$rc" in
+                0) fail_fix "edit outside scope" "$p adds code outside its class ($why)" ;;
+                1) ;;
+                *) fail_fix "edit scope unreadable" "the new-file check failed for $p" ;;
+            esac
+        fi
+        if [ "$status" = M ]; then
+            why=$(cut_run_hunks "$p" < "$RUN_DIR/added.diff") && rc=0 || rc=$?
+            case "$rc" in
+                0) fail_fix "edit outside scope" "$p adds a block that can wrap existing test code ($why)" ;;
+                1) ;;
+                *) fail_fix "edit scope unreadable" "the added-block check failed for $p" ;;
+            esac
+        fi
     done < "$RUN_DIR/staged.raw"
 }
 

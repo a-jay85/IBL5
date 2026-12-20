@@ -640,28 +640,35 @@ jobs:
         else
           git commit -m "ci: update coverage & PHPStan baseline snapshots [auto]"
           # Master push runs are never cancelled, so two runs can reach this
-          # step at once, in either order. A rebase conflict means another run
-          # already rewrote these files. The run for the newest human commit
-          # wins: if master holds a human commit after this run's, that run
-          # writes the numbers and this one exits 0. Otherwise this run keeps
-          # its own files. A push rejected because master moved gets a fresh
-          # rebase and another try.
+          # step at once, in either order. The run for the newest human commit
+          # owns the baselines. After every fetch, on every attempt, this run
+          # counts the commits that master holds past its own $GITHUB_SHA,
+          # leaving out github-actions[bot] commits. When it finds one, this
+          # run exits 0 without pushing, whether the rebase applied cleanly or
+          # stopped on a conflict. A human commit that lands between a
+          # rejected push and the retry counts the same way. With no newer
+          # human commit, a conflict means only a bot commit rewrote these
+          # files, so this run keeps its own. A push rejected because master
+          # moved gets a fresh pull and another try (backlog#2376).
           stopped() { [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; }
           for attempt in 1 2 3; do
-            if ! git pull --rebase origin master; then
-              # Only a stopped rebase means another run won the race. A
-              # network, auth or dirty-tree failure starts no rebase and
-              # stays red.
-              newer=$(git log --format='%an' "$GITHUB_SHA..FETCH_HEAD" | grep -cvx 'github-actions\[bot\]' || true)
-              if [ "$newer" -gt 0 ] && { [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; }; then
+            pulled=yes
+            git pull --rebase origin master || pulled=no
+            # A network, auth or dirty-tree failure starts no rebase and
+            # stays red. FETCH_HEAD is not read on that path.
+            if [ "$pulled" = no ] && ! stopped; then
+              echo "::error::git pull --rebase failed before any rebase started."
+              exit 1
+            fi
+            newer=$(git log --format='%an' "$GITHUB_SHA..FETCH_HEAD" | grep -cvx 'github-actions\[bot\]' || true)
+            if [ "$newer" -gt 0 ]; then
+              if stopped; then
                 git rebase --abort
-                echo "A newer master commit's run owns the baselines; skipping this run's commit."
-                exit 0
               fi
-              if ! stopped; then
-                echo "::error::git pull --rebase failed before any rebase started."
-                exit 1
-              fi
+              echo "A newer master commit's run owns the baselines; skipping this run's commit."
+              exit 0
+            fi
+            if [ "$pulled" = no ]; then
               # In a rebase, --theirs is the commit being replayed: this run's.
               git checkout --theirs -- coverage-baseline.json phpstan-baseline-counts.json
               git add coverage-baseline.json phpstan-baseline-counts.json
@@ -1275,6 +1282,9 @@ jobs:
       - name: Run automouse postplan worktree-resolution regression test
         if: ${{ !cancelled() }}
         run: bin/test-automouse-postplan-worktree
+      - name: Run update-baselines push-race regression test
+        if: ${{ !cancelled() }}
+        run: bin/test-update-baselines-push
       # Moved here from its own job in e2e-tests.yml. The step name keeps the old
       # job name because ADR-0070 cites it. Runs on every PR via this job.
       - name: Playwright version drift guard

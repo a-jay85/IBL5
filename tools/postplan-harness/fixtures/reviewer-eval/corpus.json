@@ -156,6 +156,61 @@
       "fix_commit": "7ba647b21292aee35cdc09189da36df9b2cc0aa2",
       "expected": [{"path": ".claude/skills/plan-prompt/SKILL.md", "start": 52, "end": 53}, {"path": ".claude/skills/plan-prompt/SKILL.md", "start": 113, "end": 113}],
       "description": "Wrong instruction: the skill tells the session to print the whole handoff block, which floods the conversation and makes an unfired run look like it landed."
+    },
+    {
+      "id": "bug-pr2418-draftrepository",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 2418,
+      "commit": "fbfff82782eed9aa37a1fb1531f68304516a0981",
+      "fix_pr": 3391,
+      "fix_commit": "4c8326d19a769491a145f99fb916cb0f8bc73f46",
+      "expected": [{"path": "ibl5/classes/Draft/DraftRepository.php", "start": 53, "end": 53}],
+      "description": "Fixed by: fix(draft): only let the team on the clock make a draft pick (#3391)"
+    },
+    {
+      "id": "bug-pr3282-index",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 3282,
+      "commit": "bffa60456e62e505fcae0d0713f4e883da2df088",
+      "fix_pr": 3443,
+      "fix_commit": "ba9d0501c8c01b927825f3d9f4f20a49ba13946c",
+      "expected": [{"path": "ibl5/modules/Team/index.php", "start": 16, "end": 16}],
+      "description": "Fixed by: fix(team): make old Discord teamID links open the right team (#3443)"
+    },
+    {
+      "id": "bug-pr3491-priorseasonendofseasonimportstep",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 3491,
+      "commit": "af436e154ad125cd4cb5549e3df46b289146e2d2",
+      "fix_pr": 3588,
+      "fix_commit": "e5f6b7ebab780d0cce14073a34c1950d06dbcc5e",
+      "expected": [{"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 89, "end": 89}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 111, "end": 111}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 143, "end": 143}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 166, "end": 166}],
+      "description": "Fixed by: fix(jsb-parser): import Hall of Fame files as they grow each season (#3588)"
+    },
+    {
+      "id": "bug-pr3727-simrecapcontextrepository",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 3727,
+      "commit": "5f3c066dde889457096ea5db78e667223f23fb10",
+      "fix_pr": 3881,
+      "fix_commit": "7483f335581f625e71c7cd15787a8f5f01bd2203",
+      "expected": [{"path": "ibl5/classes/SimRecap/SimRecapContextRepository.php", "start": 23, "end": 23}],
+      "description": "Fixed by: fix(sim-recap): stop recaps missing double-doubles and triple-doubles (#3881)"
+    },
+    {
+      "id": "bug-pr3491-priorseasonendofseasonimportstep-2",
+      "kind": "bug",
+      "status": "confirmed",
+      "pr": 3491,
+      "commit": "af436e154ad125cd4cb5549e3df46b289146e2d2",
+      "fix_pr": 4002,
+      "fix_commit": "c601334c8aec85587fe0bc6083417230b1262537",
+      "expected": [{"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 73, "end": 73}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 83, "end": 83}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 96, "end": 96}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 121, "end": 121}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 131, "end": 131}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 134, "end": 134}, {"path": "ibl5/classes/Updater/Steps/PriorSeasonEndOfSeasonImportStep.php", "start": 137, "end": 137}],
+      "description": "Fixed by: fix(updater): stop re-importing empty prior-season archive files nightly (#4002)"
     }
   ],
   "clean": [

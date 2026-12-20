@@ -325,6 +325,18 @@ with open(t + "/calls", "a") as f:
 if os.path.exists(t + "/mode.conformance"):
     sys.exit(1)
 EOF
+    cat > "$MAINR/tools/postplan-harness/harness/case_count.py" <<'EOF'
+import os
+import subprocess
+import sys
+
+t = os.environ["FX_T"]
+with open(t + "/calls", "a") as f:
+    f.write("case-count " + " ".join(sys.argv[1:]) + " nobytecode=%s\n" % sys.dont_write_bytecode)
+if os.path.exists(t + "/mode.case-count"):
+    sys.exit(subprocess.run(["bash", t + "/mode.case-count", *sys.argv[1:]]).returncode)
+print("TEST_COUNT=ok")
+EOF
     mkdir -p "$MAINR/bin"
     mkstub "$MAINR/bin/post-plan-now" \
         'echo "post-plan-now $* FIRED_BY=${POSTPLAN_FIRED_BY:-} HEADLESS=${CLAUDE_HEADLESS:-}" >> "$FX_T/calls"' \
@@ -483,12 +495,14 @@ test_ship() {
     fx_go
     check_eq "exit 0" 0 "$RC"
     check_eq "no post" 0 "$(posts_n)"
-    c=$(grep -n -E '^(matrix|conformance|check-plan|post-plan-now)' "$T/calls" | sed -E 's/^[0-9]+://' | awk '{print $1}' | paste -sd' ' -) || c=''
+    c=$(grep -n -E '^(case-count|matrix|conformance|check-plan|post-plan-now)' "$T/calls" | sed -E 's/^[0-9]+://' | awk '{print $1}' | paste -sd' ' -) || c=''
     case "$c" in
-        *"matrix"*"conformance check-plan post-plan-now"*) ok "gates run in order, then ship" ;;
+        *"case-count matrix"*"conformance check-plan post-plan-now"*) ok "gates run in order, then ship" ;;
         *) bad "call order wrong: [$c]" ;;
     esac
     want_call 'post-plan-now --auto' "post-plan-now got --auto"
+    want_call "case-count --worktree" "case-count got the worktree"
+    want_call "case-count .*nobytecode=True" "case-count writes no bytecode under MAIN"
     if grep -q '^PLAN_FILE=' "$T/prompt"; then ok "prompt holds PLAN_FILE="; else bad "prompt lacks PLAN_FILE="; fi
     outcome_is shipped "outcome is shipped"
 }
@@ -1169,7 +1183,7 @@ test_dry_run_prints_gates() {
     fx_run --dry-run "$SLUG"
     check_eq "dry run exits 0" 0 "$RC"
     if grep -qF 'WOULD-HOLD' <<< "$OUT"; then bad "dry run still prints WOULD-HOLD: $OUT"; else ok "dry run prints no hold line"; fi
-    if grep -qxF 'WOULD-GATE: plan-matrix-assertions conformance check-plan' <<< "$OUT"; then ok "dry run prints the three gates"; else bad "no WOULD-GATE line: $OUT"; fi
+    if grep -qxF 'WOULD-GATE: case-count plan-matrix-assertions conformance check-plan' <<< "$OUT"; then ok "dry run prints the four gates"; else bad "no WOULD-GATE line: $OUT"; fi
 }
 
 test_gates_move_state() {
@@ -1261,6 +1275,50 @@ test_lock_ownerless_aged_reclaimed() {
         fx_go
         outcome_is shipped "an aged ownerless lock ($shape owner) is taken over"
     done
+}
+
+# case_count_with <mode line>: run a clean fix whose case-count stub runs that line.
+case_count_with() {
+    fx_setup
+    fx_claude 'add_block; fixed'
+    printf '%s\n' "$1" > "$T/mode.case-count"
+}
+
+test_case_count_refused_fails_fix() {
+    case_count_with "echo 'TEST_COUNT=refused: lost case X::testA'; exit 1"
+    fx_go
+    post_has "test count" "post holds test count"
+    post_has "lost case" "post holds the refusal text"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_case_count_garbage_fails_closed() {
+    case_count_with "echo 'all good'; exit 0"
+    fx_go
+    post_has "test count" "exit 0 without TEST_COUNT=ok: post holds test count"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_case_count_run_main_edit_fails_fix() {
+    case_count_with ':'
+    echo m1 >> "$MAINR/bin/foo"
+    printf '%s\n' "echo m2 >> '$MAINR/bin/foo'; echo TEST_COUNT=ok" > "$T/mode.case-count"
+    fx_go
+    want_main_changed "MAIN edit during the count run"
+}
+
+test_case_count_run_ignored_file_fails_fix() {
+    case_count_with 'echo x > "$2/x.local"; echo TEST_COUNT=ok'
+    fx_go
+    post_has "ignored files changed" "ignored write during the count run: post holds ignored files changed"
+    no_call 'post-plan-now' "no ship"
+}
+
+test_case_count_run_git_hook_fails_fix() {
+    case_count_with ':'
+    printf '%s\n' "printf '%s\\n' '#!/bin/sh' > '$MAINR/.git/hooks/pre-commit'; chmod +x '$MAINR/.git/hooks/pre-commit'; echo TEST_COUNT=ok" > "$T/mode.case-count"
+    fx_go
+    want_main_changed "hook edit during the count run"
 }
 
 test_claim_files() {
@@ -1602,7 +1660,7 @@ EOF
 # --- cases above this line ---
 
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_plan_mutation test_mutation_round_trip test_mutation_report_rows test_mutation_scope test_env_shapes"
-GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_ship_check_could_not_run test_no_ship test_claim_files test_fixed_run_ships_unheld test_session_frontmatter_kept test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_original test_jsb_native_noise_ignored test_dry_run_prints_gates test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed test_lock_ownerless_fresh_held test_lock_ownerless_aged_reclaimed"
+GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_ship_check_could_not_run test_no_ship test_claim_files test_fixed_run_ships_unheld test_session_frontmatter_kept test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_original test_jsb_native_noise_ignored test_dry_run_prints_gates test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed test_lock_ownerless_fresh_held test_lock_ownerless_aged_reclaimed test_case_count_refused_fails_fix test_case_count_garbage_fails_closed test_case_count_run_main_edit_fails_fix test_case_count_run_ignored_file_fails_fix test_case_count_run_git_hook_fails_fix"
 GROUP_fixer="$GROUP_fixer test_fixer_plan_mutation_ships test_fixer_plan_mutation_scope_reject test_fixer_plan_mutation_baseline_owner test_session_rewrites_plan_record test_session_touches_main_stamp"
 GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_error_twin test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_class_c_claims_spend_no_attempt test_error_report_fallback test_launch_fail test_sweep"
 GROUP_launchd="test_smoke"

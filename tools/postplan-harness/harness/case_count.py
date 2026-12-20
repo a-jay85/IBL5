@@ -1,0 +1,306 @@
+"""Skip-fixer case-count gate (a-jay85/IBL5-backlog#2390)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+RUN_TIMEOUT_S = 600
+CASE_ACTIONS = ("pass", "fail", "skip")
+GO_STATUS = {"pass": "passed", "fail": "failed", "skip": "skipped"}
+
+
+@dataclass(frozen=True)
+class Case:
+    case_id: str
+    status: str
+    assertions: int | None
+
+
+class ResultError(Exception):
+    """A test result file is missing, unreadable or incomplete."""
+
+
+def _require_file(path: Path) -> None:
+    if not path.is_file():
+        raise ResultError(f"no result file: {path}")
+
+
+def parse_junit(path: Path, kind: str) -> dict[str, Case]:
+    _require_file(path)
+    try:
+        root = ET.parse(path).getroot()
+    except ET.ParseError as exc:
+        raise ResultError(f"unparseable result file: {path}") from exc
+    cases: dict[str, Case] = {}
+    for tc in root.iter("testcase"):
+        cls = tc.get("classname") or tc.get("class") or ""
+        case_id = f"{cls}::{tc.get('name', '')}"
+        if case_id in cases:
+            raise ResultError(f"duplicate case {case_id} in {path}")
+        if tc.find("failure") is not None or tc.find("error") is not None:
+            status = "failed"
+        elif tc.find("skipped") is not None:
+            status = "skipped"
+        else:
+            status = "passed"
+        assertions = int(tc.get("assertions", "0")) if kind == "php" else None
+        cases[case_id] = Case(case_id, status, assertions)
+    return cases
+
+
+def parse_go_json(path: Path) -> dict[str, Case]:
+    _require_file(path)
+    cases: dict[str, Case] = {}
+    package_done = False
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        action = ev.get("Action")
+        if "Test" not in ev:
+            if action in ("pass", "fail"):
+                package_done = True
+            continue
+        if action not in CASE_ACTIONS:
+            continue
+        case_id = f"{ev.get('Package', '')}/{ev['Test']}"
+        cases[case_id] = Case(case_id, GO_STATUS[action], None)
+    if not package_done:
+        raise ResultError(f"no package result in {path}")
+    return cases
+
+
+def compare(kind: str, label: str, base_cases: dict[str, Case], fix_cases: dict[str, Case]) -> list[str]:
+    reasons: list[str] = []
+    if not base_cases and not fix_cases:
+        return [f"{label}: 0 cases ran on base and fix; the gate cannot compare"]
+    for case_id, base_case in base_cases.items():
+        fix_case = fix_cases.get(case_id)
+        if fix_case is None:
+            reasons.append(f"{label}: lost case {case_id}")
+            continue
+        if base_case.status == "passed" and fix_case.status != "passed":
+            reasons.append(f"{label}: {case_id} passed on base, {fix_case.status} on fix")
+        elif fix_case.status == "failed" or (fix_case.status == "skipped" and base_case.status != "skipped"):
+            reasons.append(f"{label}: {case_id} is {fix_case.status} on fix")
+        if kind == "php" and (fix_case.assertions or 0) < (base_case.assertions or 0):
+            reasons.append(f"{label}: {case_id} assertions {base_case.assertions} -> {fix_case.assertions}")
+    for case_id, case in fix_cases.items():
+        if case_id in base_cases:
+            continue
+        if case.status != "passed":
+            reasons.append(f"{label}: new case {case_id} is {case.status}")
+        if kind == "php" and case.assertions == 0:
+            reasons.append(f"{label}: new case {case_id} has 0 assertions")
+    return reasons
+
+
+COMMANDS: dict[str, Callable[[Path, list[str]], list[str]]] = {
+    "php": lambda result, targets: [
+        "vendor/bin/phpunit", "--do-not-cache-result", "--log-junit", str(result), *targets
+    ],
+    "py": lambda result, targets: [
+        sys.executable, "-m", "pytest", "-q", "-p", "no:xdist", "-p", "no:cacheprovider",
+        f"--junitxml={result}", *targets
+    ],
+    # go has no result-file flag: run_unit sends its stdout to the result path.
+    "go": lambda result, targets: ["go", "test", "-count=1", "-json", *targets],
+}
+
+
+@dataclass(frozen=True)
+class Unit:
+    label: str
+    kind: str
+    cwd: str
+    target: str
+    on_base: bool
+
+
+@dataclass(frozen=True)
+class RunResult:
+    exit_code: int | None
+    timed_out: bool
+    result: Path
+
+
+def classify(path: str) -> str | None:
+    name = os.path.basename(path)
+    if path.startswith("ibl5/tests/") and name.endswith("Test.php"):
+        return "php"
+    if path.startswith("tools/postplan-harness/tests/") and name.startswith("test_") and name.endswith(".py"):
+        return "py"
+    if path.startswith("engine/") and name.endswith("_test.go"):
+        return "go"
+    return None
+
+
+def _git(worktree: Path, *args: str) -> bytes:
+    return subprocess.run(["git", "-C", str(worktree), *args], check=True, capture_output=True).stdout
+
+
+def _names(worktree: Path, base: str, *flags: str) -> list[str]:
+    out = _git(worktree, "diff", "--name-only", "--no-renames", "-z", *flags, base, "HEAD")
+    return [os.fsdecode(name) for name in out.split(b"\0") if name]
+
+
+def _build_units(worktree: Path, base: str, changed: list[str], added: set[str]) -> list[Unit]:
+    units: dict[tuple[str, str], Unit] = {}
+    for path in changed:
+        kind = classify(path)
+        if kind == "php":
+            unit = Unit(path, kind, "ibl5", path.removeprefix("ibl5/"), path not in added)
+        elif kind == "py":
+            cwd = "tools/postplan-harness"
+            unit = Unit(path, kind, cwd, path.removeprefix(f"{cwd}/"), path not in added)
+        else:
+            package = os.path.dirname(path)
+            listed = _git(worktree, "ls-tree", "--name-only", base, f"{package}/")
+            target = "./" + os.path.relpath(package, "engine")
+            unit = Unit(package, "go", "engine", target, any(n.endswith(b"_test.go") for n in listed.splitlines()))
+        units[(unit.kind, unit.label)] = unit
+    return list(units.values())
+
+
+def run_unit(
+    unit: Unit,
+    stem: str,
+    worktree: Path,
+    run_dir: Path,
+    commands: dict[str, Callable[[Path, list[str]], list[str]]],
+) -> RunResult:
+    # Absolute: the runner's cwd is inside the worktree, not the caller's.
+    result = run_dir.resolve() / f"{stem}.result"
+    result.unlink(missing_ok=True)
+    cmd = commands[unit.kind](result, [unit.target])
+    with open(run_dir / f"{stem}.log", "wb") as log:
+        stdout = open(result, "wb") if unit.kind == "go" else log
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=worktree / unit.cwd,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                stdout=stdout,
+                stderr=log,
+                start_new_session=True,
+            )
+            try:
+                return RunResult(proc.wait(timeout=RUN_TIMEOUT_S), False, result)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                return RunResult(None, True, result)
+        except OSError as exc:
+            log.write(f"{exc}\n".encode())
+            return RunResult(127, False, result)
+        finally:
+            if stdout is not log:
+                stdout.close()
+
+
+def side_cases(unit: Unit, side: str, run: RunResult) -> tuple[dict[str, Case], str | None]:
+    if run.timed_out:
+        return {}, f"{unit.label}: {side} run timed out after {RUN_TIMEOUT_S}s"
+    try:
+        cases = parse_go_json(run.result) if unit.kind == "go" else parse_junit(run.result, unit.kind)
+    except ResultError as exc:
+        return {}, f"{unit.label}: {side} {exc}"
+    return cases, None
+
+
+def run_gate(
+    worktree: Path,
+    base: str,
+    run_dir: Path,
+    commands: dict[str, Callable[[Path, list[str]], list[str]]] = COMMANDS,
+) -> int:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    changed = _names(worktree, base)
+    if not changed:
+        print("no test file changed; nothing to count")
+        print("TEST_COUNT=ok")
+        return 0
+    for path in changed:
+        if classify(path) is None:
+            print(f"TEST_COUNT=refused: not a test file the gate can run: {path}")
+            return 1
+    if _git(worktree, "status", "--porcelain"):
+        print("TEST_COUNT=refused: worktree dirty before the gate")
+        return 1
+
+    added = set(_names(worktree, base, "--diff-filter=A"))
+    units = _build_units(worktree, base, changed, added)
+
+    aside = run_dir / "aside"
+    base_sides: dict[int, tuple[dict[str, Case], str | None]] = {}
+    try:
+        for path in changed:
+            if path in added:
+                dest = aside / path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(worktree / path, dest)
+            else:
+                (worktree / path).write_bytes(_git(worktree, "show", f"{base}:{path}"))
+        for index, unit in enumerate(units):
+            if unit.on_base:
+                run = run_unit(unit, f"base-{index}", worktree, run_dir, commands)
+                base_sides[index] = side_cases(unit, "base", run)
+    finally:
+        _git(worktree, "checkout", "HEAD", "--", *changed)
+        shutil.rmtree(aside, ignore_errors=True)
+
+    if _git(worktree, "status", "--porcelain"):
+        print("TEST_COUNT=error: the base swap did not restore the worktree")
+        return 2
+
+    reasons: list[str] = []
+    for index, unit in enumerate(units):
+        base_cases, base_reason = base_sides.get(index, ({}, None))
+        if base_reason is not None:
+            reasons.append(f"base run unusable: {base_reason}")
+        fix_run = run_unit(unit, f"fix-{index}", worktree, run_dir, commands)
+        fix_cases, fix_reason = side_cases(unit, "fix", fix_run)
+        if fix_reason is not None:
+            reasons.append(fix_reason)
+        if fix_run.exit_code != 0:
+            reasons.append(f"{unit.label}: fix run exit {fix_run.exit_code}")
+        if base_reason is None and fix_reason is None:
+            reasons.extend(compare(unit.kind, unit.label, base_cases, fix_cases))
+
+    for reason in reasons:
+        print(reason)
+    if reasons:
+        more = f" (+{len(reasons) - 1} more)" if len(reasons) > 1 else ""
+        print(f"TEST_COUNT=refused: {reasons[0]}{more}")
+        return 1
+    print("TEST_COUNT=ok")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Skip-fixer case-count gate.")
+    parser.add_argument("--worktree", type=Path, required=True)
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        return run_gate(args.worktree, args.base, args.run_dir)
+    except Exception as exc:
+        print(f"TEST_COUNT=error: {exc}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

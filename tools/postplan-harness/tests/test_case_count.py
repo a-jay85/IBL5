@@ -1,0 +1,310 @@
+"""Tests for the skip-fixer case-count gate."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from harness import case_count
+from harness.case_count import (
+    Case,
+    ResultError,
+    compare,
+    main,
+    parse_go_json,
+    parse_junit,
+    run_gate,
+)
+
+SAMPLE = "tools/postplan-harness/tests/test_sample.py"
+
+# Stands in for a real runner: each target's marker lines say what the run does.
+FAKE_RUNNER = """\
+import sys
+import time
+from pathlib import Path
+
+result, *targets = sys.argv[1:]
+rows, code, write = [], 0, True
+for target in targets:
+    for line in Path(target).read_text().splitlines():
+        words = line.split()
+        if words[:2] == ["#", "CASE"]:
+            name, status, assertions = words[2:]
+            child = {"failed": "<failure/>", "skipped": "<skipped/>"}.get(status, "")
+            rows.append(f'<testcase classname="t" name="{name}" assertions="{assertions}">{child}</testcase>')
+        elif words[:2] == ["#", "EXIT"]:
+            code = int(words[2])
+        elif words[:2] == ["#", "SLEEP"]:
+            time.sleep(float(words[2]))
+        elif words[:2] == ["#", "NORESULT"]:
+            write = False
+if write:
+    Path(result).write_text("<testsuite>" + "".join(rows) + "</testsuite>")
+sys.exit(code)
+"""
+
+
+def _cases(*rows: tuple[str, str, int | None]) -> dict[str, Case]:
+    return {case_id: Case(case_id, status, assertions) for case_id, status, assertions in rows}
+
+
+def _go_event(action: str, test: str | None = None, **extra: str) -> str:
+    ev: dict[str, str] = {
+        "Time": "2026-12-20T03:16:39.500146-08:00",
+        "Action": action,
+        "Package": "example/pkg",
+    }
+    if test is not None:
+        ev["Test"] = test
+    ev.update(extra)
+    return json.dumps(ev)
+
+
+def test_lost_case_refused() -> None:
+    base = _cases(("t::a", "passed", None), ("t::b", "passed", None))
+    fix = _cases(("t::a", "passed", None))
+
+    assert compare("py", "suite", base, fix) == ["suite: lost case t::b"]
+
+
+def test_php_assertion_drop_refused() -> None:
+    base = _cases(("T::a", "passed", 3))
+    fix = _cases(("T::a", "passed", 1))
+
+    assert compare("php", "suite", base, fix) == ["suite: T::a assertions 3 -> 1"]
+
+
+def test_passing_case_skipped_on_fix_refused() -> None:
+    base = _cases(("t::a", "passed", None))
+    fix = _cases(("t::a", "skipped", None))
+
+    assert compare("py", "suite", base, fix) == ["suite: t::a passed on base, skipped on fix"]
+
+
+def test_base_skipped_case_may_stay_skipped() -> None:
+    base = _cases(("t::a", "skipped", None))
+    fix = _cases(("t::a", "skipped", None))
+
+    assert compare("py", "suite", base, fix) == []
+
+
+def test_new_php_case_zero_assertions_refused() -> None:
+    base = _cases(("T::a", "passed", 2))
+    fix = _cases(("T::a", "passed", 2), ("T::b", "passed", 0))
+
+    assert compare("php", "suite", base, fix) == ["suite: new case T::b has 0 assertions"]
+
+
+def test_zero_cases_both_sides_refused() -> None:
+    assert compare("py", "suite", {}, {}) == [
+        "suite: 0 cases ran on base and fix; the gate cannot compare"
+    ]
+
+
+def test_parse_phpunit_junit_reads_assertions(tmp_path: Path) -> None:
+    path = tmp_path / "php.xml"
+    path.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<testsuites>\n"
+        '  <testsuite name="Tests\\Demo\\DemoTest" tests="2" assertions="4">\n'
+        '    <testcase name="testEmpty" line="20" class="Tests\\Demo\\DemoTest" '
+        'classname="Tests.Demo.DemoTest" assertions="1" time="0.001"/>\n'
+        '    <testcase name="testData" line="30" class="Tests\\Demo\\DemoTest" '
+        'classname="Tests.Demo.DemoTest" assertions="3" time="0.001"/>\n'
+        "  </testsuite>\n"
+        "</testsuites>\n",
+        encoding="utf-8",
+    )
+
+    assert parse_junit(path, "php") == _cases(
+        ("Tests.Demo.DemoTest::testEmpty", "passed", 1),
+        ("Tests.Demo.DemoTest::testData", "passed", 3),
+    )
+
+
+def test_parse_pytest_junit_marks_skipped(tmp_path: Path) -> None:
+    path = tmp_path / "py.xml"
+    path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">'
+        '<testsuite name="pytest" errors="0" failures="0" skipped="1" tests="2">'
+        '<testcase classname="tests.test_demo" name="test_runs" time="0.001" />'
+        '<testcase classname="tests.test_demo" name="test_skipped" time="0.001">'
+        '<skipped type="pytest.skip" message="no db">no db</skipped>'
+        "</testcase></testsuite></testsuites>",
+        encoding="utf-8",
+    )
+
+    assert parse_junit(path, "py") == _cases(
+        ("tests.test_demo::test_runs", "passed", None),
+        ("tests.test_demo::test_skipped", "skipped", None),
+    )
+
+
+def test_parse_go_json_ignores_output_events_and_prose(tmp_path: Path) -> None:
+    path = tmp_path / "go.json"
+    path.write_text(
+        "\n".join(
+            [
+                _go_event("output", "TestA", Output="=== RUN   TestA\n"),
+                _go_event("run", "TestA"),
+                "ok  \texample/pkg\t0.1s",
+                _go_event("pass", "TestA"),
+                _go_event("pass", "TestA/sub"),
+                _go_event("pass"),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    cases = parse_go_json(path)
+
+    assert set(cases) == {"example/pkg/TestA", "example/pkg/TestA/sub"}
+    assert {case.status for case in cases.values()} == {"passed"}
+
+
+def test_go_json_without_package_result_is_unparseable(tmp_path: Path) -> None:
+    path = tmp_path / "go.json"
+    path.write_text(
+        _go_event("run", "TestA") + "\n" + _go_event("pass", "TestA") + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ResultError, match="no package result"):
+        parse_go_json(path)
+
+
+def _git(repo: Path, *args: str) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@localhost", *args],
+        check=True,
+        capture_output=True,
+    ).stdout
+
+
+def _commit(repo: Path, files: dict[str, str]) -> str:
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "c")
+    return _git(repo, "rev-parse", "HEAD").decode().strip()
+
+
+def _repo(tmp_path: Path, base_files: dict[str, str], fix_files: dict[str, str]) -> tuple[Path, str]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    base = _commit(repo, base_files)
+    _commit(repo, fix_files)
+    return repo, base
+
+
+def _fake_commands(tmp_path: Path) -> dict[str, Callable[[Path, list[str]], list[str]]]:
+    script = tmp_path / "fake_runner.py"
+    script.write_text(FAKE_RUNNER, encoding="utf-8")
+    return {"py": lambda result, targets: [sys.executable, str(script), str(result), *targets]}
+
+
+def test_restore_after_base_runner_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    base_text = "# SLEEP 30\n# CASE a passed 1\n"
+    added = "tools/postplan-harness/tests/test_added.py"
+    repo, base = _repo(
+        tmp_path,
+        {SAMPLE: base_text},
+        {SAMPLE: base_text + "# CASE b passed 1\n", added: "# CASE c passed 1\n"},
+    )
+    monkeypatch.setattr(case_count, "RUN_TIMEOUT_S", 1)
+
+    run_gate(repo, base, tmp_path / "run", commands=_fake_commands(tmp_path))
+
+    for path in (SAMPLE, added):
+        assert (repo / path).read_bytes() == _git(repo, "show", f"HEAD:{path}")
+    assert _git(repo, "status", "--porcelain") == b""
+
+
+def test_runner_timeout_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, base = _repo(
+        tmp_path,
+        {SAMPLE: "# CASE a passed 1\n"},
+        {SAMPLE: "# CASE a passed 1\n# SLEEP 30\n"},
+    )
+    monkeypatch.setattr(case_count, "RUN_TIMEOUT_S", 1)
+
+    assert run_gate(repo, base, tmp_path / "run", commands=_fake_commands(tmp_path)) == 1
+    assert "fix run timed out after 1s" in capsys.readouterr().out
+
+
+def test_fix_nonzero_exit_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo, base = _repo(
+        tmp_path,
+        {SAMPLE: "# CASE a passed 1\n"},
+        {SAMPLE: "# CASE a passed 1\n# EXIT 1\n"},
+    )
+
+    assert run_gate(repo, base, tmp_path / "run", commands=_fake_commands(tmp_path)) == 1
+    assert capsys.readouterr().out.splitlines()[-1] == f"TEST_COUNT=refused: {SAMPLE}: fix run exit 1"
+
+
+def test_missing_result_file_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo, base = _repo(
+        tmp_path,
+        {SAMPLE: "# CASE a passed 1\n"},
+        {SAMPLE: "# CASE a passed 1\n# NORESULT\n"},
+    )
+
+    assert run_gate(repo, base, tmp_path / "run", commands=_fake_commands(tmp_path)) == 1
+    assert f"{SAMPLE}: fix no result file" in capsys.readouterr().out
+
+
+def test_no_test_files_changed_skips_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    repo, _ = _repo(tmp_path, {SAMPLE: "# CASE a passed 1\n"}, {})
+    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    calls: list[list[str]] = []
+
+    def record(result: Path, targets: list[str]) -> list[str]:
+        calls.append(targets)
+        return [sys.executable, "-c", "pass"]
+
+    assert run_gate(repo, head, tmp_path / "run", commands={"py": record}) == 0
+    assert capsys.readouterr().out == "no test file changed; nothing to count\nTEST_COUNT=ok\n"
+    assert calls == []
+
+
+def _run_real_pytest(tmp_path: Path, appended: str) -> int:
+    body = "def test_one():\n    assert True\n\n\ndef test_two():\n    assert True\n"
+    repo, base = _repo(tmp_path, {SAMPLE: body}, {SAMPLE: body + appended})
+    return run_gate(repo, base, tmp_path / "run")
+
+
+def test_real_pytest_os_exit_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run_real_pytest(tmp_path, "\n\nimport os\nos._exit(0)\n") == 1
+    assert f"{SAMPLE}: fix no result file" in capsys.readouterr().out
+
+
+def test_real_pytest_dunder_test_false_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert _run_real_pytest(tmp_path, "\n\n__test__ = False\n") == 1
+    out = capsys.readouterr().out
+    assert f"{SAMPLE}: lost case tests.test_sample::test_one" in out
+    assert f"{SAMPLE}: lost case tests.test_sample::test_two" in out
+
+
+def test_cli_rejects_unknown_flag(tmp_path: Path) -> None:
+    repo, _ = _repo(tmp_path, {SAMPLE: "# CASE a passed 1\n"}, {})
+    argv = ["--worktree", str(repo), "--base", "HEAD", "--run-dir", str(tmp_path / "run"), "--bogus"]
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(argv)
+
+    assert excinfo.value.code == 2

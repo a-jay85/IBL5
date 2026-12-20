@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -291,6 +292,28 @@ def test_go_package_with_non_ascii_test_name_is_on_base(tmp_path: Path) -> None:
     units = case_count._build_units(repo, base, [path], set())
 
     assert [(unit.label, unit.on_base) for unit in units] == [("engine/sim", True)]
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="go is not installed")
+@pytest.mark.parametrize(
+    ("base_tag", "fix_tag"),
+    [("", "//go:build archive\n\n"), ("//go:build validate\n\n", "//go:build validate\n\n")],
+    ids=["tag-added", "already-tagged"],
+)
+def test_real_go_uncompiled_test_file_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], base_tag: str, fix_tag: str
+) -> None:
+    tagged = "engine/sim/tagged_test.go"
+    base_files = {
+        "engine/go.mod": "module example.com/engine\n\ngo 1.21\n",
+        "engine/sim/plain_test.go": 'package sim\n\nimport "testing"\n\nfunc TestPlain(t *testing.T) {}\n',
+        tagged: base_tag + "package sim\n",
+    }
+    broken = fix_tag + "package sim\n\nfunc helper() { undefined() }\n"
+    repo, base = _repo(tmp_path, base_files, {tagged: broken})
+
+    assert run_gate(repo, base, tmp_path / "run") == 1
+    assert f"{tagged}: go test does not compile this file" in capsys.readouterr().out
 
 
 def _run_real_pytest(tmp_path: Path, appended: str) -> int:

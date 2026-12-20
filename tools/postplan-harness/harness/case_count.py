@@ -351,6 +351,23 @@ def side_cases(unit: Unit, side: str, run: RunResult) -> tuple[dict[str, Case], 
     return cases, None
 
 
+def uncompiled_go_tests(worktree: Path, paths: list[str]) -> list[str]:
+    """Refuse a changed Go test file that a plain `go test` leaves out, e.g. behind a build tag."""
+    template = "{{range .TestGoFiles}}{{println .}}{{end}}{{range .XTestGoFiles}}{{println .}}{{end}}"
+    reasons: list[str] = []
+    for path in paths:
+        if classify(path) != "go" or not (worktree / path).is_file():
+            continue
+        package = "./" + os.path.relpath(os.path.dirname(path), "engine")
+        listed = subprocess.run(
+            ["go", "list", "-e", "-f", template, package],
+            cwd=worktree / "engine", check=True, capture_output=True, timeout=RUN_TIMEOUT_S,
+        ).stdout
+        if os.fsencode(os.path.basename(path)) not in listed.splitlines():
+            reasons.append(f"{path}: go test does not compile this file (build tag or file name)")
+    return reasons
+
+
 def run_gate(
     worktree: Path,
     base: str,
@@ -396,7 +413,7 @@ def run_gate(
         print("TEST_COUNT=error: the base swap did not restore the worktree")
         return 2
 
-    reasons: list[str] = []
+    reasons = uncompiled_go_tests(worktree, changed)
     for index, unit in enumerate(units):
         base_cases, base_reason = base_sides.get(index, ({}, None))
         if unit.kind == "py":

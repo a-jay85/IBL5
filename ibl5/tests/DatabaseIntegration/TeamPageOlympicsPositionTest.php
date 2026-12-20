@@ -10,6 +10,7 @@ use Team\Team;
 use Team\TeamPageDataPreparer;
 use Team\TeamRepository;
 use Team\TeamService;
+use Team\Views\CurrentSeasonView;
 use Tests\WideUnit\Mocks\TestDataFactory;
 
 /**
@@ -51,7 +52,19 @@ class TeamPageOlympicsPositionTest extends DatabaseTestCase
         $result = $this->preparer()->prepareCurrentSeasonData($this->team(94, 'Coqs'));
 
         self::assertNotNull($result);
-        self::assertSame(4, $result['divisionPosition']);
+        self::assertNull($result['divisionPosition']);
+    }
+
+    public function testOlympicsCurrentSeasonCardShowsGroupPositionWithoutDivisionRow(): void
+    {
+        $this->seedOlympicsFixture();
+
+        $result = $this->preparer()->prepareCurrentSeasonData($this->team(94, 'Coqs'));
+
+        self::assertNotNull($result);
+        $html = (new CurrentSeasonView())->render($result);
+        self::assertStringContainsString('Group B (2nd)', $html);
+        self::assertStringNotContainsString('>Division</span>', $html);
     }
 
     private function seedOlympicsFixture(): void

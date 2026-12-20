@@ -34,6 +34,7 @@ use Team\Contracts\TeamQueryRepositoryInterface;
  * @phpstan-import-type TeamAwardRow from Contracts\TeamRepositoryInterface
  * @phpstan-import-type TeamInfoRow from \Repositories\Contracts\TeamIdentityRepositoryInterface
  * @phpstan-import-type StandingsRow from \Standings\Contracts\StandingsRepositoryInterface
+ * @phpstan-import-type BulkStandingsRow from \Standings\Contracts\StandingsRepositoryInterface
  *
  * @phpstan-type AwardsData array{tenures: list<GMTenureRow>, gmAwards: list<GMAwardRow>, teamAccomplishments: list<TeamAwardRow>}
  */
@@ -49,6 +50,9 @@ class TeamPageDataPreparer
 
     /** @var array<int, array<int, array{wins: int, losses: int}>>|null */
     private ?array $seriesMatrix = null;
+
+    /** @var list<BulkStandingsRow>|null */
+    private ?array $allStandings = null;
 
     public function __construct(
         \mysqli $db,
@@ -175,39 +179,38 @@ class TeamPageDataPreparer
 
     /**
      * 1-based position of $team in $region, in the order the Standings page renders it.
-     * Regions the Standings repository rejects (anything outside League::DIVISION_NAMES /
-     * League::CONFERENCE_NAMES) keep the TeamRepository order they had before #2144.
+     * Regions outside League::DIVISION_NAMES / League::CONFERENCE_NAMES (Olympics groups) rank by
+     * StandingsTiebreakerResolver::rankRegionWithoutHeadToHead(). A blank region, or a team missing
+     * from its region's rows, has no position: null, and the card then shows no ordinal.
      */
-    private function resolveRegionPosition(string $region, bool $isConference, Team $team): int
+    private function resolveRegionPosition(string $region, bool $isConference, Team $team): ?int
     {
-        $knownRegions = $isConference ? League::CONFERENCE_NAMES : League::DIVISION_NAMES;
-        if (!in_array($region, $knownRegions, true)) {
-            $rows = $isConference
-                ? $this->repository->getConferenceStandings($region)
-                : $this->repository->getDivisionStandings($region);
-            foreach ($rows as $index => $row) {
-                if ($row['team_name'] === $team->name) {
-                    return $index + 1;
-                }
-            }
-            return 1;
+        if ($region === '') {
+            return null;
         }
 
-        if ($this->seriesMatrix === null) {
-            $this->seriesMatrix = $this->tiebreakerResolver->buildSeriesMatrix(
-                $this->standingsRepository->getSeriesRecords()
+        $knownRegions = $isConference ? League::CONFERENCE_NAMES : League::DIVISION_NAMES;
+        if (!in_array($region, $knownRegions, true)) {
+            $this->allStandings ??= $this->standingsRepository->getAllStandings();
+            $rows = $this->tiebreakerResolver->rankRegionWithoutHeadToHead($this->allStandings, $region, $isConference);
+        } else {
+            if ($this->seriesMatrix === null) {
+                $this->seriesMatrix = $this->tiebreakerResolver->buildSeriesMatrix(
+                    $this->standingsRepository->getSeriesRecords()
+                );
+            }
+            $rows = $this->tiebreakerResolver->resolveH2HTiedGroups(
+                $this->standingsRepository->getStandingsByRegion($region),
+                $this->seriesMatrix,
             );
         }
-        $rows = $this->tiebreakerResolver->resolveH2HTiedGroups(
-            $this->standingsRepository->getStandingsByRegion($region),
-            $this->seriesMatrix,
-        );
+
         foreach ($rows as $index => $row) {
             if ($row['teamid'] === $team->teamid) {
                 return $index + 1;
             }
         }
-        return 1;
+        return null;
     }
 
     /**

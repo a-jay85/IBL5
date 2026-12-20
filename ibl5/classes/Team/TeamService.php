@@ -50,7 +50,7 @@ class TeamService implements TeamServiceInterface
             $this->teamQueryRepository,
             $this->league,
             $accomplishmentsCache,
-            $standingsRepository,
+            $standingsRepository ?? new \Standings\StandingsRepository($this->db, $this->leagueContext),
         );
         $this->cardRenderer = $cardRenderer ?? new TeamCardRenderer();
     }

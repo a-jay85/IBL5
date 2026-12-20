@@ -623,6 +623,18 @@ held_gh_fails_starts() {
 }
 
 # The held post leaves through the daily cap. A later post was never held.
+# A post that arrives after the last held tick was never held: only the held post closes.
+late_post_not_closed() {
+    held_pr
+    export FAKE_GH_STATE=MERGED
+    more "$(plain "$((T0 + 100))" "PR #4803 broke after the merge")"
+    tick
+    h_eq "late_post_not_closed: a session starts for the late post" 1 "$(handles)"
+    h_eq "late_post_not_closed: only the held post is closed" 1 "$(grep -l '"closed_gone"' "$STATE"/done/*.json | grep -c .)"
+    h_eq "late_post_not_closed: logged once" 1 "$(count $'\tpr-4803\tPR 4803 is MERGED\t' "$STATE/gone.log")"
+    bg_kill
+}
+
 stale_marker_starts_new_post() {
     held_pr
     mkdir -p "$STATE/daily"
@@ -1402,7 +1414,7 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers stand_down_worktree_lock daily_cap
     pr_cycle_holds_its_pr pr_cycle_fleet_wide_starts pr_cycle_near_miss_starts prburndown_holds_its_pr prburndown_near_miss_starts
     jsb_port_job_holds_row port_lock_holds_row loop_lock_holds_pl loop_lock_hold_expires loop_lock_stale_starts loop_lock_dead_pid_starts
-    held_merged_pr_closed held_open_pr_starts held_gh_fails_starts held_newer_try_closed newer_try_compares_numbers unheld_post_skips_recheck stale_marker_starts_new_post
+    held_merged_pr_closed held_open_pr_starts held_gh_fails_starts held_newer_try_closed newer_try_compares_numbers unheld_post_skips_recheck late_post_not_closed stale_marker_starts_new_post
     daily_cap_skips_real_fixes daily_cap_counts_false daily_cap_counts_repeat daily_cap_counts_no_verdict
     new_post_one_session stray_part_to_owner hung_claude_killed prompt_fence cooldown_from_finish fixed_notice_only verdict_routing crash_reaches_owner crash_reports_caused_posts
     late_start_not_reaped lock_wait_moves_deadline live_handler_not_reaped dead_handler_reaped

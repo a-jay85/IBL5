@@ -869,11 +869,18 @@ ew_dispatch() {
         if (( $(ew_live_sessions) >= EW_MAX_SESSIONS )); then continue; fi
         ew_prune_held
         if [[ -e "$EW_STATE/held/$key" ]]; then
+            # Close only the posts a job held. A post that arrived after the last held
+            # tick never waited on that job, so it still gets its own session.
+            ids=()
+            while read -r hid; do
+                [[ -n "$hid" && -e "$EW_STATE/spool/$hid.json" ]] && ids+=("$hid")
+            done < "$EW_STATE/held/$key"
             rm -f "$EW_STATE/held/$key"
-            if reason=$(ew_problem_gone "$key"); then
-                mapfile -t ids < <(ew_key_ids "$key")
+            if (( ${#ids[@]} > 0 )) && reason=$(ew_problem_gone "$key"); then
                 ew_close_gone "$key" "$reason" "${ids[@]}"
-                continue
+                if [[ -z "$(ew_key_ids "$key")" ]]; then continue; fi
+                id=$(ew_key_ids "$key" | head -n 1) || id=""
+                [[ -n "$id" ]] || continue
             fi
         fi
         ew_start_session "$key" "$id"

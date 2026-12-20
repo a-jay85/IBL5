@@ -662,7 +662,7 @@ jobs:
             fi
             newer=$(git log --format='%an' "$GITHUB_SHA..FETCH_HEAD" | grep -cvx 'github-actions\[bot\]' || true)
             if [ "$newer" -gt 0 ]; then
-              if stopped; then
+              if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
                 git rebase --abort
               fi
               echo "A newer master commit's run owns the baselines; skipping this run's commit."

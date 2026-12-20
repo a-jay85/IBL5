@@ -1,6 +1,6 @@
 ---
 description: The bug-pipeline isolated test environment — three orthogonal barriers (separate Discord app, uniquely-named scratch DB, stubbed GH_BIN) and the guards that make isolation a runtime-enforced property rather than a prose claim.
-last_verified: 2026-10-20
+last_verified: 2026-12-19
 ---
 
 # ADR-0111: The bug-pipeline test-isolation boundary
@@ -40,6 +40,10 @@ Structural isolation via three orthogonal barriers, all asserted by `bin/bug-pip
 
 The Decision cites `bin/bug-pipeline-tick:31` for the `DB_NAME` default and `bin/bug-pipeline-tick:36` for the `GH_BIN` seam. Today those are `bin/bug-pipeline-tick:49` and `bin/bug-pipeline-tick:54`. The Context says `config.ts:8` hardcodes the dotenv path as a bare filename. Today line 8 builds it with `path.resolve(process.cwd(), ...)`, still with no `override`. The files grew, and the three barriers are unchanged.
 
+## Addendum — MariaDB outage comment location (2026-12-19) <!-- slop-ok -->
+
+The Context cites `bin/bug-pipeline-tick:88-95` for the silent-death incidents. Today the comment about the 84 hunters dispatched on 2026-08-04 is at `bin/bug-pipeline-tick:215`, because the script grew.
+
 ## Alternatives Considered
 
 - **`--test-mode` branch inside `bin/bug-pipeline-tick`** — Rejected: puts test-only control flow on the production hot path, where a bug in the branch is a production incident. Makes isolation depend on a code path rather than the absence of one.
@@ -57,9 +61,9 @@ The Decision cites `bin/bug-pipeline-tick:31` for the `DB_NAME` default and `bin
 
 ## References
 
-- `bin/bug-pipeline-test-env` — provision and tear down: scratch DB, migrations 153+158 via `bin/db-migrate`, stubs, passthrough probes, env block, PM2 lifecycle with liveness probe, guarded idempotent teardown.
+- `bin/bug-pipeline-test-env`: provision and tear down: scratch DB, migrations 153, 158, 177, 178 and 198 via `bin/db-migrate`, stubs, passthrough probes, env block, PM2 lifecycle with liveness probe, guarded idempotent teardown.
 - `bin/bug-pipeline-e2e` — default-SKIP (`BUG_PIPELINE_E2E=1`), production-contact guard before first write, stub-wiring verification including `claude` envelope check, bug-path and feature-path drives.
 - `ibl5/IBLbot/ecosystem.bugbot-test.config.cjs` — PM2 app `ibl-bug-bot-test`; parses the untracked secrets file, fails closed on missing/empty/production-matching credential, masks every var `config.ts` reads in the `env:` block.
 - `ibl5/IBLbot/src/bug-bot/server.e2e.test.ts` — opt-in Discord smoke (`BUG_BOT_E2E=1`); proves the role holds Add Reactions.
-- `bin/bug-pipeline-tick` — lines 28-95 are the seam list the env block must match name-for-name; lines 31/37/38/40/84 are the production defaults Phase 4 demonstrates are real.
-- `ibl5/IBLbot/src/bug-bot/config.ts` — line 8 fixes the dotenv filename (why PM2 env injection is the chosen mechanism); lines 18-42 are the authoritative variable-name list.
+- `bin/bug-pipeline-tick`: lines 48-195 are the seam list the env block must match name-for-name; lines 49/55/56/59/194 are the production defaults Phase 4 demonstrates are real.
+- `ibl5/IBLbot/src/bug-bot/config.ts`: line 8 fixes the dotenv filename (why PM2 env injection is the chosen mechanism); lines 18-47 are the authoritative variable-name list.

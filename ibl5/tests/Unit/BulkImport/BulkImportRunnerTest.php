@@ -229,6 +229,50 @@ class BulkImportRunnerTest extends TestCase
         }
     }
 
+    public function testRetImportExtractsCompanionHisAndRemovesItAfterwards(): void
+    {
+        mkdir($this->backupsDir . '/06-07', 0700, true);
+        $this->stubExtractor->method('seasonLabelToEndingYear')->willReturn(2007);
+        $this->stubExtractor->method('findLastArchive')->willReturn('/tmp/fake-archive.zip');
+        $this->stubExtractor->method('jsbFilename')
+            ->willReturnCallback(static fn (string $ext): string => 'IBL5.' . $ext);
+
+        $extracted = [];
+        $this->stubExtractor->method('extractSingleFile')->willReturnCallback(
+            static function (string $archive, string $filename, string $targetDir) use (&$extracted): string {
+                $path = $targetDir . '/' . $filename;
+                // JSB stores the beginning year, so this .his ends at 2007.
+                file_put_contents($path, $filename === 'IBL5.his' ? 'Celtics (24-58) (2006)' : 'ret');
+                $extracted[$filename] = $path;
+                return $path;
+            },
+        );
+        $this->stubExtractor->method('cleanupTemp')->willReturnCallback(
+            static function (string $path): void {
+                unlink($path);
+            },
+        );
+
+        $result = new JsbImportResult();
+        $result->addInserted(7);
+        $this->stubJsb->method('processRetFile')->willReturn($result);
+
+        ob_start();
+        $summary = $this->runner->run($this->backupsDir, [JsbFileType::Ret], false, false, null);
+        ob_end_clean();
+
+        self::assertSame(7, $summary->totalInserted);
+        self::assertSame(['IBL5.ret', 'IBL5.his'], array_keys($extracted));
+        $tmpDir = dirname($extracted['IBL5.his']);
+        $hisLeft = file_exists($extracted['IBL5.his']);
+        $dirLeft = is_dir($tmpDir);
+        if ($dirLeft) {
+            $this->removeDir($tmpDir);
+        }
+        self::assertFalse($hisLeft);
+        self::assertFalse($dirLeft);
+    }
+
     public function testRunCleansUpEvenWhenImportThrows(): void
     {
         $seasonDir = $this->backupsDir . '/06-07';

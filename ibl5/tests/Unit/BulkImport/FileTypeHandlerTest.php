@@ -177,6 +177,10 @@ class FileTypeHandlerTest extends TestCase
         $result = $this->processRetBeside(self::hisEndingAt(2007), $this->handlerWith($service), $this->makeEntry(2008));
 
         $this->assertSame(1, $result->skipped);
+        $this->assertSame(
+            ['Skipped IBL5.ret: IBL5.his ends at season 2007, so the file does not list the 2008 retirees'],
+            $result->messages,
+        );
     }
 
     public function testBulkRetImportedWhenHisEndsAtFolderYear(): void
@@ -199,6 +203,10 @@ class FileTypeHandlerTest extends TestCase
         $result = $this->processRetBeside(null, $this->handlerWith($service), $this->makeEntry(2008));
 
         $this->assertSame(1, $result->skipped);
+        $this->assertSame(
+            ['Skipped IBL5.ret: IBL5.his ends at season none, so the file does not list the 2008 retirees'],
+            $result->messages,
+        );
     }
 
     private function handlerWith(JsbImportServiceInterface $service): FileTypeHandler

@@ -137,11 +137,10 @@ class EndOfSeasonImportStepTest extends TestCase
 
         $result = (new EndOfSeasonImportStep($this->stubRepo, $service, 2026, $this->stubResolver))->execute();
 
-        $waiting = array_filter(
+        $this->assertContains(
+            'RET: waiting for a save made after the 2026 season closed (x.zip .his ends at season 2025)',
             $result->messages,
-            static fn (string $m): bool => str_starts_with($m, 'RET: waiting for a save made after the 2026 season closed'),
         );
-        $this->assertCount(1, $waiting);
     }
 
     public function testEndOfSeasonImportsRetFromClosedSaveUnderSeasonYear(): void

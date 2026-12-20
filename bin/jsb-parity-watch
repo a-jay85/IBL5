@@ -217,6 +217,10 @@ FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 # paths, for an open PR's file list and the names its merge would change.
 LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
+# The loop's route runs, named by new_slug in jsb-native tools/parity_loop/route.py:
+# jsb-parity-route-<row>-<YYYYmmddHHMM>. Older or hand-made names with the prefix count
+# as the loop's own only when the ledger or the route record names them.
+LOOP_ROUTE_NAME_RE='^jsb-parity-route-pl-[0-9]{4}-[0-9]{12}$'
 # Critical Files entries the plan marks as not edited. A tag whose note says the file
 # is edited outside the IBL5 diff, or any note that names jsb-native, still counts: see LOOP_EDIT_NOTE_RE.
 # It errs toward a match: a wrong match only holds the loop longer.
@@ -790,9 +794,10 @@ foreign_inflight() {
 # loop_is_own <own-names> <name>: 0 when <name> is the loop's own work on any row.
 # Port and capture names carry a row id (bin/jsb-port-local enforces the port shape),
 # so outside work named jsb-port-local-... still holds the loop.
+# Route runs count only in the route.py name shape (LOOP_ROUTE_NAME_RE).
 loop_is_own() {
     [[ $2 =~ ^jsb-(port|capture)-pl-[0-9]{4}(-r[0-9]+)?$ ]] && return 0
-    case "$2" in jsb-parity-route-*) return 0 ;; esac
+    [[ $2 =~ $LOOP_ROUTE_NAME_RE ]] && return 0
     foreign_is_own "$1" "$2"
 }
 

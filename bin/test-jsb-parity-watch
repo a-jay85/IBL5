@@ -1503,6 +1503,18 @@ case_loop_hold_own_route_branch() {
     fires "own route branch, record gone"
 }
 
+case_loop_hold_route_prefix_outside_holds() {
+    local name n=0
+    # Only new_slug's shape is the loop's own; other names with the prefix hold.
+    for name in jsb-parity-route-pl-0009-hand jsb-parity-route-pl-0009-20261209160 jsb-parity-route-pl-0009-202612091602-r2; do
+        n=$((n + 1))
+        hold_sandbox "hold_route_prefix-$n"
+        loop_pr "$name" 10 "Hand route" "engine/sim/x.go" 1
+        run_watch
+        held "route prefix $name" "pr #10:$name engine/"
+    done
+}
+
 case_loop_hold_day_pr_own() {
     hold_sandbox hold_own_day
     loop_pr jsb-parity-integration 7 "Day PR" "engine/sim/x.go" 1

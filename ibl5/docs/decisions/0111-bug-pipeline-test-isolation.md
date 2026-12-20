@@ -65,5 +65,5 @@ The Context cites `bin/bug-pipeline-tick:88-95` for the silent-death incidents. 
 - `bin/bug-pipeline-e2e` — default-SKIP (`BUG_PIPELINE_E2E=1`), production-contact guard before first write, stub-wiring verification including `claude` envelope check, bug-path and feature-path drives.
 - `ibl5/IBLbot/ecosystem.bugbot-test.config.cjs` — PM2 app `ibl-bug-bot-test`; parses the untracked secrets file, fails closed on missing/empty/production-matching credential, masks every var `config.ts` reads in the `env:` block.
 - `ibl5/IBLbot/src/bug-bot/server.e2e.test.ts` — opt-in Discord smoke (`BUG_BOT_E2E=1`); proves the role holds Add Reactions.
-- `bin/bug-pipeline-tick`: lines 48-195 are the seam list the env block must match name-for-name; lines 49/55/56/59/194 are the production defaults Phase 4 demonstrates are real.
+- `bin/bug-pipeline-tick`: lines 48-195 are the seam list the env block must match name-for-name; lines 49/55/56/59/174 are the production defaults Phase 4 demonstrates are real.
 - `ibl5/IBLbot/src/bug-bot/config.ts`: line 8 fixes the dotenv filename (why PM2 env injection is the chosen mechanism); lines 18-47 are the authoritative variable-name list.

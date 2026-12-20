@@ -12,6 +12,9 @@
 //   new       — no committed baseline at base.sha
 //   flake     — the two PR renders self-disagree (surfaced as infra)
 //   infra     — the PR produced no render / a single-render would-be change
+//               (a view named in <actuals>/expected-views.json with no .a.png
+//               is listed as infra too, with an `error`; written by
+//               ibl5/tests/e2e/vr-expected-views.ts, backlog#2364)
 //
 // Writes, under <out-dir>/:
 //   <title>.before.png / .after.png / .diff.png  (changed cells)
@@ -25,6 +28,7 @@
 //   bin/vr-build-gallery --base-sha=<sha> [--actuals=ibl5/vr-actuals] \
 //     [--out-dir=ibl5/vr-gallery] [--gallery-json=ibl5/vr-gallery.json] \
 //     [--rendered-dir=DIR]
+// Exit 4 when <actuals>/expected-views.json exists but is malformed.
 import {
   readFileSync,
   writeFileSync,
@@ -47,10 +51,11 @@ const ibl5Dir = resolve(repoRoot, 'ibl5');
 const { VR_MANIFEST } = await import(resolve(ibl5Dir, 'tests/e2e/vr-manifest.ts'));
 const { titleToModule } = await import(resolve(ibl5Dir, 'tests/e2e/vr-review-comment.ts'));
 const { triageCell, buildGalleryHtml, GATE_PIXEL_THRESHOLD, STRICT_PIXEL_THRESHOLD } = await import(resolve(ibl5Dir, 'tests/e2e/vr-gallery.ts'));
+const { EXPECTED_VIEWS_FILE, MISSING_RENDER_ERROR, parseExpectedViews } = await import(resolve(ibl5Dir, 'tests/e2e/vr-expected-views.ts'));
 const { buildCompareHtml, COMPARE_PAGE_FILE } = await import(resolve(ibl5Dir, 'tests/e2e/vr-compare-page.ts'));
 
 type Viewport = 'desktop' | 'mobile';
-type GalleryCell = { module: string; viewport: Viewport; title: string; verdict: string; isNew?: boolean; strict?: true };
+type GalleryCell = { module: string; viewport: Viewport; title: string; verdict: string; isNew?: boolean; strict?: true; error?: string };
 
 const USAGE =
   'Usage: bin/vr-build-gallery --base-sha=SHA [--actuals=PATH] [--out-dir=PATH] [--gallery-json=PATH] [--rendered-dir=DIR]';
@@ -160,6 +165,24 @@ if (existsSync(actualsAbs)) {
 }
 // Fail-safe: no actuals ⇒ empty gallery (the VR run produced nothing to triage).
 const titles = aFiles.map((f) => f.slice(0, -'.a.png'.length));
+
+// Views the run expected but that wrote no render A: they failed before their
+// first screenshot (navigation timeout, missing anchor, failed beforeEach or
+// auth setup). No file ⇒ none (hand-built actuals). A malformed file exits 4,
+// so the gallery never under-reports a failed view (backlog#2364).
+let missingTitles: string[] = [];
+const expectedPath = join(actualsAbs, EXPECTED_VIEWS_FILE);
+if (existsSync(expectedPath)) {
+  let expected: string[];
+  try {
+    expected = parseExpectedViews(readFileSync(expectedPath, 'utf-8'));
+  } catch (e) {
+    process.stderr.write(`vr-build-gallery: ${expectedPath} is malformed: ${(e as Error).message}\n`);
+    process.exit(4);
+  }
+  const captured = new Set(titles);
+  missingTitles = [...new Set(expected)].filter((t) => !captured.has(t)).sort();
+}
 
 // ── Prepare the output dir (clean rebuild) ───────────────────────────────────
 const outAbs = resolve(repoRoot, outDir);
@@ -283,6 +306,15 @@ for (const t of triaged) {
   }
 }
 
+// Expected views with no render A: infra cells carrying the reason, so the
+// comment's "failed to render" list names them (vr-review-comment.ts prints
+// `(cell.error)`). They never count toward renderedCells.
+for (const title of missingTitles) {
+  const module = titleToModule(title, VR_MANIFEST);
+  if (module === null) continue; // not a VR cell (defensive, as in the triage loop)
+  flakeCells.push({ module, viewport: viewportOf(title), title, verdict: 'infra', error: MISSING_RENDER_ERROR });
+}
+
 // ── Write index.html (changed + new cells, anchored per cell) ────────────────
 const galleryHtml = buildGalleryHtml([...changedCells, ...newCells]);
 writeFileSync(join(outAbs, 'index.html'), galleryHtml);
@@ -295,7 +327,13 @@ if (existsSync(reportSrc)) {
 }
 
 // ── Machine-readable manifest for bin/vr-review-comment ──────────────────────
-const lean = (c: GalleryCell) => ({ module: c.module, viewport: c.viewport, title: c.title, ...(c.strict ? { strict: true } : {}) });
+const lean = (c: GalleryCell) => ({
+  module: c.module,
+  viewport: c.viewport,
+  title: c.title,
+  ...(c.strict ? { strict: true } : {}),
+  ...(c.error ? { error: c.error } : {}),
+});
 writeFileSync(
   resolve(repoRoot, galleryJsonPath),
   JSON.stringify(

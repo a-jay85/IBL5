@@ -55,6 +55,7 @@ ibl5/modules
 ibl5/docs/decisions/0000-template.md
 # Read by PrArmableLibCliTest and PrTriageCliTest.
 tools/postplan-harness/tests/fixtures/manual_html
+tools/postplan-harness/harness/manual_html.py
 # Read by SchFileParserTest.
 ibl5/IBL5.sch
 # Read by the LeagueConfig tests and JsbOffseasonExportScriptTest.

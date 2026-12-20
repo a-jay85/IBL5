@@ -74,6 +74,9 @@ jobs:
     runs-on: ubuntu-26.04
     environment: production-deploy
     timeout-minutes: 30
+    outputs:
+      # true only when ssh or scp exited 255 (host unreachable). backup-retry reads it.
+      ssh_unreachable: ${{ steps.dump.outputs.ssh_unreachable || steps.pull.outputs.ssh_unreachable }}
 
     # Ephemeral MariaDB used only for the restore self-test.
     services:
@@ -131,11 +134,12 @@ jobs:
           # The row-count helper's functions are piped ahead of the remote
           # script, so prod runs the same bytes bin/test-restore-rowcount-compare
           # tests. Its main is guarded and never runs under bash -s.
+          rc=0
           cat bin/lib/restore-rowcount-compare.sh - <<'REMOTE' \
             | ssh -p ${{ secrets.PORT }} -i ~/.ssh/id_deploy \
               ${{ secrets.USERNAME }}@"$BACKUP_HOST" \
               "REMOTE_DATABASE='${REMOTE_DATABASE}' REMOTE_FILE='${REMOTE_FILE}' ROWCOUNT_TABLES='${ROWCOUNT_TABLES}' bash -s" \
-            | tee "$RUNNER_TEMP/dump-ssh.log"
+            | tee "$RUNNER_TEMP/dump-ssh.log" || rc=$?
             set -euo pipefail
             mkdir -p "$(dirname "$REMOTE_FILE")"
 
@@ -153,27 +157,41 @@ jobs:
               DUMP=mysqldump
             fi
 
+            # Write to a per-process part file and rename only after both
+            # checks pass, so a retry can never truncate a good same-day dump.
+            PART="$REMOTE_FILE.$$.part"
+            rm -f backups/db/ibl5-*.part
+
             "$DUMP" --single-transaction --skip-lock-tables \
               --routines --triggers "$REMOTE_DATABASE" \
-              | gzip > "$REMOTE_FILE"
+              | gzip > "$PART"
 
-            # Integrity: gzip stream must be valid.
-            gunzip -t "$REMOTE_FILE"
+            # Integrity: gzip stream must be valid. Read it on stdin so the
+            # .part suffix does not matter.
+            gunzip -t < "$PART"
 
             # Size floor: a real dump is well over 1 MB; anything smaller means
             # the dump produced little/no data.
-            SIZE=$(stat -c %s "$REMOTE_FILE" 2>/dev/null || stat -f %z "$REMOTE_FILE")
+            SIZE=$(stat -c %s "$PART" 2>/dev/null || stat -f %z "$PART")
             echo "Dump size: $SIZE bytes"
             if [ "$SIZE" -lt 1048576 ]; then
-              echo "ERROR: dump $REMOTE_FILE is under the 1 MB floor ($SIZE bytes)" >&2
+              echo "ERROR: dump $PART is under the 1 MB floor ($SIZE bytes)" >&2
               exit 1
             fi
+            mv -f "$PART" "$REMOTE_FILE"
 
             # Rotation: keep the 14 most recent daily dumps, delete older.
             ls -1t backups/db/ibl5-*.sql.gz 2>/dev/null | tail -n +15 | xargs -r rm -f
             echo "Retained dumps:"
             ls -1t backups/db/ibl5-*.sql.gz 2>/dev/null | head -n 14
           REMOTE
+          if [ "$rc" -eq 255 ]; then
+            echo "ssh_unreachable=true" >> "$GITHUB_OUTPUT"
+            echo "::error::SSH to the backup host failed (exit 255)"
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
 
           bin/lib/restore-rowcount-compare.sh extract "$RUNNER_TEMP/dump-ssh.log" \
             > "$RUNNER_TEMP/prod-rowcounts.txt"
@@ -181,11 +199,20 @@ jobs:
           cat "$RUNNER_TEMP/prod-rowcounts.txt"
 
       - name: Pull dump back to runner
+        id: pull
         run: |
           set -euo pipefail
+          rc=0
           scp -P ${{ secrets.PORT }} -i ~/.ssh/id_deploy \
             ${{ secrets.USERNAME }}@"$BACKUP_HOST":"${{ steps.dump.outputs.remote_file }}" \
-            ./prod-dump.sql.gz
+            ./prod-dump.sql.gz || rc=$?
+          if [ "$rc" -eq 255 ]; then
+            echo "ssh_unreachable=true" >> "$GITHUB_OUTPUT"
+            echo "::error::scp from the backup host failed (exit 255)"
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
           ls -l ./prod-dump.sql.gz
 
       - name: Restore dump into ephemeral MariaDB and run sanity queries
@@ -274,7 +301,7 @@ jobs:
           webhook-url: ${{ secrets.DISCORD_ERRORS_WEBHOOK_URL || secrets.DISCORD_DEV_WEBHOOK_URL }}
 
       - name: Ship phase-snapshot tooling to prod
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.dump.outputs.ssh_unreachable != 'true' && steps.pull.outputs.ssh_unreachable != 'true' }}
         continue-on-error: true
         run: |
           ssh -p ${{ secrets.PORT }} -i ~/.ssh/id_deploy \
@@ -287,7 +314,7 @@ jobs:
 
       - name: Capture phase snapshot
         id: phase_snapshot
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.dump.outputs.ssh_unreachable != 'true' && steps.pull.outputs.ssh_unreachable != 'true' }}
         continue-on-error: true
         run: |
           set -uo pipefail
@@ -354,6 +381,8 @@ jobs:
     # with ssh_host_override backed up some other host, so it must not purge prod.
     if: ${{ needs.backup.result == 'success' && github.event.inputs.ssh_host_override == '' }}
     timeout-minutes: 10
+    outputs:
+      ssh_unreachable: ${{ steps.purge.outputs.ssh_unreachable }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -366,13 +395,22 @@ jobs:
           private-key: ${{ secrets.PRIVATE_KEY }}
 
       - name: Run purge-audit-log on prod
+        id: purge
         run: |
           set -euo pipefail
           FLAG="${{ inputs.dry_run && '--dry-run' || '' }}"
+          rc=0
           ssh -p ${{ secrets.PORT }} -i ~/.ssh/id_deploy \
             ${{ secrets.USERNAME }}@${{ secrets.HOST }} \
             "cd www && if [ -f ibl5/bin/purge-audit-log ]; then php ibl5/bin/purge-audit-log $FLAG; elif [ -f ibl5/bin/migrate ]; then echo 'purge-audit-log: SKIP: script not on prod yet (awaiting promote-to-production)'; else echo 'ERROR: www/ibl5 not found on prod host' >&2; exit 1; fi" \
-            | tee "$RUNNER_TEMP/purge.log"
+            | tee "$RUNNER_TEMP/purge.log" || rc=$?
+          if [ "$rc" -eq 255 ]; then
+            echo "ssh_unreachable=true" >> "$GITHUB_OUTPUT"
+            echo "::error::SSH to prod failed during the purge (exit 255)"
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
           grep -qE '^purge-audit-log: (DRY RUN: |deleted |SKIP: )' "$RUNNER_TEMP/purge.log"
 
   notify-purge-failure:

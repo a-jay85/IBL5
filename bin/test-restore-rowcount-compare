@@ -228,8 +228,8 @@ check "10 snapshot records ERROR and continues" case_10
 
 # --- 11. dispatch guard ----------------------------------------------------------
 case_11() {
-    local sh=/bin/bash
-    [ -x "$sh" ] || sh=bash
+    # macOS /bin/bash is 3.2 and fails the helper's bash 4 guard.
+    local sh="$BASH"
     "$sh" -s < "$HELPER" > "$OUT" 2> "$ERR" || return 1
     [ ! -s "$OUT" ] || return 1
     local want
@@ -490,5 +490,24 @@ case_17() {
     [ "$RC" -eq 0 ] && out_has 'ROWCOUNT t_a 120'
 }
 check "17 empty ROWCOUNT_MYSQL falls back to mysql on PATH" case_17
+
+# --- 18. a failed dump never truncates an earlier same-day dump -----------------------
+case_18() {
+    local sim bad
+    sim="$(mktemp -d "$BASE_TMP/sim.XXXXXX")"
+    bad="$(mktemp -d "$BASE_TMP/badbin.XXXXXX")"
+    cp "$SIMBIN/mysql" "$bad/mysql"
+    printf '#!/bin/sh\nexit 3\n' > "$bad/mariadb-dump"
+    chmod +x "$bad/mariadb-dump"
+    mkdir -p "$sim/backups/db"
+    printf 'GOOD\n' > "$sim/backups/db/ibl5-2026-01-01.sql.gz"
+    { cat "$HELPER"; remote_body "$WORKFLOW"; } | (
+        cd "$sim" && env -u ROWCOUNT_MYSQL PATH="$bad:$PATH" \
+            REMOTE_DATABASE=db REMOTE_FILE=backups/db/ibl5-2026-01-01.sql.gz \
+            ROWCOUNT_TABLES='t_a' bash -s
+    ) > "$OUT" 2> "$ERR" && return 1
+    [ "$(cat "$sim/backups/db/ibl5-2026-01-01.sql.gz")" = "GOOD" ]
+}
+check "18 a failed dump keeps the earlier same-day dump" case_18
 
 h_done

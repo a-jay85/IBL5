@@ -448,7 +448,7 @@ When the verdict is still `unrealised` or `unavailable` after your fix attempts,
    git diff origin/master...HEAD >"$PD_DIFF"
    {
        printf 'automouse-plan-defect: v1\n'
-       "$MATRIX_SCRIPT" "$PLAN_PATH" "$PD_DIFF" 2>&1 | grep -E '^(UNREALISED-ASSERTION:|missing:)' || true
+       "$MATRIX_SCRIPT" "$PLAN_PATH" "$PD_DIFF" 2>&1 | grep -E '^(UNREALISED-ASSERTION:| *missing:)' || true
        PYTHONPATH="$HARNESS" python3 -m harness.conformance "$PLAN_PATH" "$(git rev-parse --show-toplevel)" 2>/dev/null \
            | grep -E '^(MISSING-FILE:|MISSING:)' || true
    } > "$NIGHTLY_DIR/queue/$PLAN_FILE.plan-defect"

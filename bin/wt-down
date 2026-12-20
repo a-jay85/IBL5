@@ -16,7 +16,8 @@ Stop a worktree Docker environment and remove its volumes.
 
 Arguments:
   worktree-name   Worktree directory name under IBL5-worktrees/, else a branch name.
-                  An absolute path names the worktree directory exactly.
+                  An absolute path names the worktree directory exactly. If that
+                  directory is gone, its branch's pr-NNN stack is not searched.
 
 Options:
   --all     Tear down all known worktree environments.
@@ -191,8 +192,10 @@ fi
 # An absolute path names the directory exactly; a bare name prefers the
 # directory over a same-named branch elsewhere (backlog#2366).
 WORKTREE_PATH=$(wt_resolve_target "$REPO_ROOT" "$WT_PARENT" "$WORKTREE_NAME") || exit 1
-# The orphan branch below uses the name as a docker slug and a branch name.
-case "$WORKTREE_NAME" in /*) WORKTREE_NAME="$(basename "$WORKTREE_PATH")" ;; esac
+# The orphan branch below uses the name as a docker slug. Only a bare name is also
+# a branch name: a path's basename says nothing about a branch (backlog#2395).
+NAME_IS_BRANCH=true
+case "$WORKTREE_NAME" in /*) WORKTREE_NAME="$(basename "$WORKTREE_PATH")"; NAME_IS_BRANCH=false ;; esac
 
 # --stop never enters the orphan branch below: that branch runs docker volume rm.
 if [ "$STOP" = true ] && [ ! -d "$WORKTREE_PATH" ]; then
@@ -206,13 +209,14 @@ if [ ! -d "$WORKTREE_PATH" ]; then
     echo "Worktree directory not found at $WORKTREE_PATH"
     echo "Searching for orphaned Docker containers..."
 
-    # Build list of slugs to check: the worktree name itself, plus its
-    # PR-based slug (pr-NNN) if the branch has an open PR.
+    # Build list of slugs to check: the worktree name itself, plus, for a bare
+    # name, its PR-based slug (pr-NNN) if that branch has an open PR.
     slugs=("$WORKTREE_NAME")
-    pr_info "$WORKTREE_NAME" "$REPO_ROOT" || true
-    pr_slug="$PR_NUM"
-    if [ -n "$pr_slug" ]; then
-        slugs+=("pr-$pr_slug")
+    if [ "$NAME_IS_BRANCH" = true ]; then
+        pr_info "$WORKTREE_NAME" "$REPO_ROOT" || true
+        if [ -n "$PR_NUM" ]; then
+            slugs+=("pr-$PR_NUM")
+        fi
     fi
 
     found_orphan=false

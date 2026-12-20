@@ -1938,6 +1938,38 @@ sr_case sr4_first_try_posts_inconclusive_rejected 1 SR4 's/if \[ "\$FRESH_RUNNER
 sr_case sr5_notify_misses_skipped_retry_rejected 1 SR5 "s/ \|\|\n        \(needs\.smoke\.outputs\.ibl5_ssh_retry == 'true'[^\n]*'skipped'\)//"
 sr_case sr6_missing_stale_guard_rejected 1 SR6 's/(\n  smoke-fresh-runner:.*?)          EXPECTED_SHA: [^\n]*\n/$1/s'
 
+# ── db-backup fresh-runner retry (BR1-BR5) ───────────────────────────────────
+# br_case <name> <want-exit> <tag|-> <perl-expr|->
+br_case() {
+  local name="$1" want="$2" tag="$3" edit="$4" d_act d_wf out rc
+  should_run "$name" || return 0
+  d_act="$(fresh_actions)"
+  d_wf="$(fresh_workflows)"
+  cp "$AR_ROOT/.github/workflows/db-backup.yml" "$d_wf/db-backup.yml"
+  if [ "$edit" != - ]; then
+    cp "$d_wf/db-backup.yml" "$d_wf/before"
+    perl -0pi -e "$edit" "$d_wf/db-backup.yml"
+    cmp -s "$d_wf/before" "$d_wf/db-backup.yml" && h_fail "$name fixture edit" "the edit matched nothing"
+    rm -f "$d_wf/before"
+  fi
+  out="$("$CHECK" "$d_act" "$d_wf" 2>&1)"; rc=$?
+  expect "$name" "$want" "$rc"
+  if [ "$tag" = - ]; then
+    h_contains "$name ran BR1-BR5" "$out" '(BR1-BR5)'
+  else
+    h_contains "$name names $tag" "$out" "db-backup retry ($tag)"
+  fi
+}
+
+br_case br_clean_fixture_passes 0 - -
+br_case br1_backup_retry_removed_rejected 1 BR1 's/\n  backup-retry:.*?(?=\n  notify-backup-failure:)//s'
+br_case br1_purge_retry_removed_rejected 1 BR1 's/\n  purge-retry:.*?(?=\n  notify-purge-failure:)//s'
+br_case br2_alert_before_last_try_rejected 1 BR2 "s/\(needs\.backup\.result == 'failure' && needs\.backup-retry\.result != 'success'\)/needs.backup.result == 'failure'/"
+br_case br2_skipped_retry_silent_rejected 1 BR2 "s/\(needs\.purge-audit-log\.result == 'failure' && needs\.purge-retry\.result != 'success'\)/needs.purge-retry.result == 'failure'/"
+br_case br3_purge_without_dump_rejected 1 BR3 "s/\(needs\.backup\.result == 'success' \|\| needs\.backup-retry\.result == 'success'\)/(true)/"
+br_case br4_phase_snapshot_on_unreachable_rejected 1 BR4 "s/ && steps\.dump\.outputs\.ssh_unreachable != 'true' && steps\.pull\.outputs\.ssh_unreachable != 'true'//"
+br_case br5_pull_255_unclassified_rejected 1 BR5 's/(id: pull\n.*?)-eq 255/${1}-eq 254/s'
+
 if should_run a8_missing_master_red_step_rejected; then
   d_wf="$(fresh_workflows)"
   cp "$AR_ROOT/.github/workflows"/*.yml "$d_wf/"

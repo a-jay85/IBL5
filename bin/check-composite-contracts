@@ -1964,6 +1964,82 @@ else
   fi
 fi
 
+# BR1-BR5: the nightly backup and the audit-log purge get the same one retry on
+# a fresh runner, alert only after the last try, and never purge without a dump.
+br_fail() { echo "composite-contracts: db-backup retry ($1) - $2" >&2; fail=1; br_bad=1; }
+br_need() { # tag job-name job-text line...
+  local tag="$1" job="$2" text="$3" line
+  shift 3
+  for line in "$@"; do
+    grep -qxF -- "$line" <<< "$text" || br_fail "$tag" "$job lacks the line: $line"
+  done
+}
+br_bad=0
+db="$WORKFLOWS/db-backup.yml"
+if [ ! -f "$db" ]; then
+  echo "composite-contracts: db-backup.yml absent — BR1-BR5 SKIPPED"
+else
+  _db_bk="$(_cc_job "$db" backup)"
+  _db_br="$(_cc_job "$db" backup-retry)"
+  _db_nb="$(_cc_job "$db" notify-backup-failure)"
+  _db_pg="$(_cc_job "$db" purge-audit-log)"
+  _db_pr="$(_cc_job "$db" purge-retry)"
+  _db_np="$(_cc_job "$db" notify-purge-failure)"
+
+  br_need BR1 backup "$_db_bk" \
+    '    steps: &backup_steps' \
+    '      ssh_unreachable: ${{ steps.dump.outputs.ssh_unreachable || steps.pull.outputs.ssh_unreachable }}'
+  br_need BR1 backup-retry "$_db_br" \
+    '    needs: [mirror-ready, backup]' \
+    "    if: \${{ !cancelled() && needs.backup.result == 'failure' && needs.backup.outputs.ssh_unreachable == 'true' && github.event.inputs.ssh_host_override == '' }}" \
+    '    environment: production-deploy' \
+    '    services: *backup_services' \
+    '    env: *backup_env' \
+    '    steps: *backup_steps'
+  br_need BR1 purge-audit-log "$_db_pg" \
+    '    steps: &purge_steps' \
+    '      ssh_unreachable: ${{ steps.purge.outputs.ssh_unreachable }}'
+  br_need BR1 purge-retry "$_db_pr" \
+    '    needs: [purge-audit-log]' \
+    "    if: \${{ !cancelled() && needs.purge-audit-log.result == 'failure' && needs.purge-audit-log.outputs.ssh_unreachable == 'true' }}" \
+    '    environment: production-deploy' \
+    '    steps: *purge_steps'
+
+  br_need BR2 notify-backup-failure "$_db_nb" \
+    '    needs: [mirror-ready, backup, backup-retry]' \
+    "    if: \${{ always() && (needs.mirror-ready.result == 'failure' || needs.mirror-ready.result == 'cancelled' || needs.backup.result == 'cancelled' || needs.backup-retry.result == 'cancelled' || needs.backup-retry.result == 'failure' || (needs.backup.result == 'failure' && needs.backup-retry.result != 'success')) }}"
+  br_need BR2 notify-purge-failure "$_db_np" \
+    '    needs: [purge-audit-log, purge-retry]' \
+    "    if: \${{ always() && (needs.purge-audit-log.result == 'cancelled' || needs.purge-retry.result == 'cancelled' || needs.purge-retry.result == 'failure' || (needs.purge-audit-log.result == 'failure' && needs.purge-retry.result != 'success')) }}"
+
+  br_need BR3 purge-audit-log "$_db_pg" \
+    '    needs: [backup, backup-retry]' \
+    "    if: \${{ !cancelled() && (needs.backup.result == 'success' || needs.backup-retry.result == 'success') && github.event.inputs.ssh_host_override == '' }}"
+
+  _br_skips="$(grep -cF "steps.dump.outputs.ssh_unreachable != 'true' && steps.pull.outputs.ssh_unreachable != 'true'" <<< "$_db_bk" || true)"
+  [ "$_br_skips" = 2 ] || br_fail BR4 "both phase-snapshot steps must skip an unreachable try"
+
+  for _br_step in 'backup dump' 'backup pull' 'purge-audit-log purge'; do
+    _cc_run_block "$db" "${_br_step% *}" "${_br_step#* }" > "$_cc_tmp/br-step.sh"
+    if [ ! -s "$_cc_tmp/br-step.sh" ]; then
+      br_fail BR5 "no run: script for $_br_step"
+      continue
+    fi
+    _br_out="$(_cc_exec "$_cc_tmp/br-step.sh" 255 false)"
+    if ! grep -qxF 'rc=1' <<< "$_br_out" || ! grep -qxF 'ssh_unreachable=true' <<< "$_br_out"; then
+      br_fail BR5 "$_br_step must exit 1 and report ssh_unreachable on exit 255"
+    fi
+    _br_out="$(_cc_exec "$_cc_tmp/br-step.sh" 1 false)"
+    if ! grep -qxF 'rc=1' <<< "$_br_out" || grep -q 'ssh_unreachable' <<< "$_br_out"; then
+      br_fail BR5 "$_br_step must exit 1 without ssh_unreachable on exit 1"
+    fi
+  done
+
+  if [ "$br_bad" -eq 0 ]; then
+    echo "composite-contracts: db-backup retries ssh-unreachable once on a fresh runner, alerts after the last try and never purges without a dump (BR1-BR5)"
+  fi
+fi
+
 rm -rf "$_cc_tmp"
 
 # D1: step-scoped DB_* env must equal the setup-php-env config.local.php

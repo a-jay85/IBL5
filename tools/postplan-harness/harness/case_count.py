@@ -202,9 +202,9 @@ def _build_units(worktree: Path, base: str, changed: list[str], added: set[str])
             unit = Unit(path, kind, cwd, path.removeprefix(f"{cwd}/"), path not in added)
         else:
             package = os.path.dirname(path)
-            listed = _git(worktree, "ls-tree", "--name-only", base, f"{package}/")
+            listed = _git(worktree, "ls-tree", "-z", "--name-only", base, f"{package}/")
             target = "./" + os.path.relpath(package, "engine")
-            unit = Unit(package, "go", "engine", target, any(n.endswith(b"_test.go") for n in listed.splitlines()))
+            unit = Unit(package, "go", "engine", target, any(n.endswith(b"_test.go") for n in listed.split(b"\0")))
         units[(unit.kind, unit.label)] = unit
     return list(units.values())
 

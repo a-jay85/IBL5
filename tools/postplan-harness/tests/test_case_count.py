@@ -283,6 +283,16 @@ def test_no_test_files_changed_skips_runs(tmp_path: Path, capsys: pytest.Capture
     assert calls == []
 
 
+def test_go_package_with_non_ascii_test_name_is_on_base(tmp_path: Path) -> None:
+    """Without -z, git quotes the name, so the package looks new and its base run is skipped."""
+    path = "engine/sim/é_test.go"
+    repo, base = _repo(tmp_path, {path: "package sim\n"}, {path: "package sim\n\n"})
+
+    units = case_count._build_units(repo, base, [path], set())
+
+    assert [(unit.label, unit.on_base) for unit in units] == [("engine/sim", True)]
+
+
 def _run_real_pytest(tmp_path: Path, appended: str) -> int:
     body = "def test_one():\n    assert True\n\n\ndef test_two():\n    assert True\n"
     repo, base = _repo(tmp_path, {SAMPLE: body}, {SAMPLE: body + appended})

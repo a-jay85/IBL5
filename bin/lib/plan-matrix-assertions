@@ -70,6 +70,11 @@
 #   unset root leaves the row checked as before. This covers tests that live in a
 #   separate repo (a gitignored nested repo such as jsb-native), which the branch
 #   diff can never carry.
+#   Relative form: a location whose backtick span opens with exactly
+#   `cd jsb-native &&` resolves to <root>/jsb-native, and only when that directory
+#   holds its own .git and is its own git toplevel. Any other relative cd (`..`,
+#   `./`, a trailing slash, a subdirectory, another name, a variable) is never
+#   resolved, and the row is checked as before. An empty root never resolves it.
 #
 # Waiver format: `WAIVE-MATRIX-ROW: <id>` on any line in the PR body file.
 #
@@ -317,10 +322,13 @@ inm && /^[[:space:]]*\|/ {
         if (t == "") continue;
         toks = (toks == "") ? t : toks " " t;
     }
-    # external-repo location: the first `cd /<abs dir> &&` after the What-to-verify cell
+    # external-repo location: the first `cd /<abs dir> &&` after the What-to-verify cell,
+    # else the first relative `cd <word> &&` (only the literal jsb-native resolves, in
+    # _rel_ext_dir)
     ext = "none"; loc = "";
     for (j = 4; j <= n; j++) loc = loc "|" f[j];
     if (match(loc, /`cd \/[^ `;&|]+ &&/)) ext = substr(loc, RSTART + 4, RLENGTH - 7);
+    else if (match(loc, /`cd [^ `;&|\/][^ `;&|]* &&/)) ext = substr(loc, RSTART + 4, RLENGTH - 7);
     # tag and ext are never empty on the wire ("none"): tab is IFS whitespace, so an
     # empty field would collapse in `read` and shift the later fields left.
     if (toks != "" || tag != "") print id "\t" (tag == "" ? "none" : tag) "\t" ext "\t" cell "\t" toks;
@@ -367,6 +375,21 @@ _ext_root() {
     c=$(_common_dir "$d") || return 0
     [ "$c" != "$ROOT_COMMON" ] || return 0
     git -C "$d" rev-parse --show-toplevel 2>/dev/null || true
+}
+# _rel_ext_dir <name>: the relative `cd jsb-native &&` form. Prints <ROOT>/jsb-native
+# only when <name> is exactly jsb-native, ROOT is set, and that directory holds its
+# own .git and is its own git toplevel (physical paths compared). Anything else
+# prints nothing, so git never falls back to ROOT's repo for the row.
+_rel_ext_dir() {
+    [ "$1" = "jsb-native" ] || return 0
+    [ -n "$ROOT" ] || return 0
+    local d="$ROOT/$1" top phys
+    [ -e "$d/.git" ] || return 0
+    top=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null) || return 0
+    top=$(cd "$top" 2>/dev/null && pwd -P) || return 0
+    phys=$(cd "$d" 2>/dev/null && pwd -P) || return 0
+    [ "$top" = "$phys" ] || return 0
+    printf '%s\n' "$d"
 }
 EXT=""
 EXT_FOR=
@@ -418,7 +441,12 @@ while IFS=$'\t' read -r id tag ext cell toks; do
     if [ "$ext" != "none" ]; then
         if [ "$ext" != "$EXT_FOR" ]; then
             EXT_FOR="$ext"
-            EXT_ROOT=$(_ext_root "$ext")
+            case "$ext" in
+                /*) EXT_ROOT=$(_ext_root "$ext") ;;
+                *)  EXT_ROOT=""
+                    _rd=$(_rel_ext_dir "$ext")
+                    [ -z "$_rd" ] || EXT_ROOT=$(_ext_root "$_rd") ;;
+            esac
             : > "$TMP/extpaths"
             if [ -n "$EXT_ROOT" ]; then
                 git -C "$EXT_ROOT" -c core.quotePath=false ls-files > "$TMP/extpaths" 2>/dev/null || true

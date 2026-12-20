@@ -24,6 +24,7 @@ use Updater\Steps\PriorSeasonEndOfSeasonImportStep;
 #[Group('database')]
 class PriorSeasonEndOfSeasonImportTest extends DatabaseTestCase
 {
+    private const HIS_LINE = 'Celtics (24-58) (%d)';
     private const PRIOR_YEAR = 2095;
     private const EMPTY_RET_DATA = "0\r\n\r\n0\r\n";
     private const JSB_PID = 200000301;
@@ -65,6 +66,25 @@ class PriorSeasonEndOfSeasonImportTest extends DatabaseTestCase
         self::assertTrue($result->success);
         self::assertSame(1, $this->countRetiredRows(self::JSB_PID, self::PRIOR_YEAR));
         self::assertSame(1, $this->fetchRetiredFlag(self::JSB_PID));
+    }
+
+    /**
+     * A save made before the prior season closed lists the season before's
+     * retirees, so nothing is written.
+     */
+    public function testPreCloseArchiveWritesNoRetireesForPriorYear(): void
+    {
+        $this->insertTestPlayer(self::JSB_PID, 'Prior Ret');
+        $this->insertChampion(self::PRIOR_YEAR);
+
+        $result = $this->buildStep($this->archiveResolver([
+            'ret' => self::RET_DATA,
+            'his' => self::hisEndingAt(self::PRIOR_YEAR - 1),
+        ]))->execute();
+
+        self::assertTrue($result->success);
+        self::assertSame(0, $this->countRetiredRows(self::JSB_PID, self::PRIOR_YEAR));
+        self::assertSame(0, $this->fetchRetiredFlag(self::JSB_PID));
     }
 
     /**
@@ -221,6 +241,7 @@ class PriorSeasonEndOfSeasonImportTest extends DatabaseTestCase
      */
     private function archiveResolver(array $files = ['ret' => self::RET_DATA]): JsbSourceResolverInterface
     {
+        $files += ['his' => self::hisEndingAt(self::PRIOR_YEAR)];
         $resolver = self::createStub(JsbSourceResolverInterface::class);
         $resolver->method('getContents')->willReturnCallback(
             static fn (string $extension): ?string => $files[$extension] ?? null
@@ -273,5 +294,16 @@ class PriorSeasonEndOfSeasonImportTest extends DatabaseTestCase
         self::assertNotNull($row);
 
         return (int) $row['retired'];
+    }
+
+    /**
+     * One .his team line per ending year. JSB stores the beginning year.
+     */
+    private static function hisEndingAt(int ...$endingYears): string
+    {
+        return implode("\r\n", array_map(
+            static fn (int $year): string => sprintf(self::HIS_LINE, $year - 1),
+            $endingYears,
+        ));
     }
 }

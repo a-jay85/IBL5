@@ -136,3 +136,18 @@ CROSS JOIN (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT
       UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) b
 CROSS JOIN (SELECT 0 AS i UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
       UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) c;
+
+-- The 90-day page list: a GM view 40 days ago unlocks standings. The same view from
+-- an account with no team must not unlock wp_login. Two GM events have no route name.
+INSERT INTO ibl_events
+    (request_uri, route_name, http_method, username, team_id, referer, user_agent,
+     session_id, traffic_class, http_status, action, created_at)
+VALUES
+    ('/ibl5/index.php?name=standings', 'standings', 'GET', 'fixture_gm_1', 1, NULL, 'events-review-fixture',
+     SHA2('fixture-session-1', 256), 'authenticated', 200, NULL, CURDATE() - INTERVAL 40 DAY),
+    ('/ibl5/index.php?name=wp_login', 'wp_login', 'GET', 'fixture_gm_x', NULL, NULL, 'events-review-fixture',
+     SHA2('fixture-session-x', 256), 'authenticated', 200, NULL, CURDATE() - INTERVAL 40 DAY),
+    ('/ibl5/index.php', NULL, 'GET', 'fixture_gm_1', 1, NULL, 'events-review-fixture',
+     SHA2('fixture-session-1', 256), 'authenticated', 200, NULL, CURDATE() - INTERVAL 1 DAY),
+    ('/ibl5/index.php', NULL, 'GET', 'fixture_gm_1', 1, NULL, 'events-review-fixture',
+     SHA2('fixture-session-1', 256), 'authenticated', 200, NULL, CURDATE() - INTERVAL 2 DAY);

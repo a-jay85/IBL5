@@ -1,6 +1,6 @@
 ---
 description: A weekly tool-less model run reads an aggregate digest of ibl_events through the SELECT-only credential and DMs recommendations to the owner. Raw URIs, user agents and identities never leave the database.
-last_verified: 2026-12-06
+last_verified: 2026-12-20
 ---
 
 # 0168. Weekly product-analytics review from ibl_events
@@ -85,3 +85,13 @@ The 2026-12-06 review reported anonymous-human traffic up 243%. Two sessions cau
 `bin/events-review` now sets aside any anonymous session with 1,000 or more hits in a window as likely bot. The rule counts hits per session, so it needs no new column.
 
 A Referer of the site root with a trailing slash stays human. The root URL only redirects to `/ibl5/index.php`. The site sends `strict-origin-when-cross-origin`, so a visitor who moves between the `www` and bare host, or from `http` to `https`, sends exactly that origin-only Referer.
+
+## Addendum 2026-12-20: 90-day page list
+
+The digest printed a page name only when a logged-in user opened that page in the same week. In the week of 2026-12-13 no GM opened a player page or a box score. Both names left the visitor list, and the review could read that as traffic falling to 0. After the bot split, visitors still opened 128 player pages that week, down from 419.
+
+`bin/events-review` now also prints any page that an account with a team opened in the last 90 days. The owner chose this over a fixed list of names, which someone would have to keep current. On 2026-12-20 the 90-day list held 55 names, all real pages. It left 21 of 23,230 visitor hits on named pages folded into `other`, and one of those names was made up.
+
+The longer window gives a bad name more time to appear, so the 90-day list counts only rows with a `team_id`. A spam account that signs up and logs in has no team and cannot add a name to it. The name shape check still applies, and names that only visitors used still fold.
+
+Each Top routes list now ends with a count of events that have no route name, such as the home page. That was 22 of 48 logged-in events in the same week.

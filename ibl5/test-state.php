@@ -134,6 +134,8 @@ $knownActions = [
     'get-plr-snapshots',
     'get-retirees',
     'get-votes',
+    'offseason-export-plant',
+    'offseason-export-restore',
     'plant-retiree-save',
     'render-allstar-rename',
     'reset-allstar-names',
@@ -608,6 +610,152 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
                 }
             }
             $response = ['restored_tables' => $restored];
+        }
+    } catch (Throwable $e) {
+        http_response_code(500);
+        $response = ['error' => $action . ': ' . $e->getMessage()];
+    }
+    echo json_encode($response);
+    $db->close();
+    exit;
+}
+
+// Offseason export fixtures. Playwright calls them through
+// tests/e2e/helpers/offseason-export.ts. They run here because jsbExport.php
+// writes its output as this web user too.
+//   DELETE ?action=offseason-export-plant     plant a save, a finished draft and one undrafted player
+//   DELETE ?action=offseason-export-restore   put everything back; safe to call at any time
+// The fixture uses season 2041, which has no backups folder, so jsbExport.php
+// falls back to the loose files in ibl5/. Real files with those names wait in
+// $savedDir until the restore. The state file is written after the last move,
+// so its presence means every file now under the real name is ours.
+if ($method === 'DELETE' && ($action === 'offseason-export-plant' || $action === 'offseason-export-restore')) {
+    $year = 2041;
+    $marker = 'ibl5-e2e-offseason-export';
+    $draftedName = 'E2E Drafted Pick';
+    $undraftedName = 'E2E Undrafted Camper';
+    $veteranPid = 89777;
+    $savedDir = __DIR__ . '/IBL5.e2e-offseason-saved';
+    $stateFile = $savedDir . '/state.json';
+    $files = ['IBL5.plr', 'IBL5.trn', 'IBL5.lge', 'IBL5_export.plr', 'IBL5_export.trn', 'IBL5_export.lge'];
+    $run = static function (string $sql, string $types, int|string ...$params) use ($db): void {
+        $stmt = $db->prepare($sql);
+        $stmt->bind_param($types, ...$params);
+        $stmt->execute();
+        $stmt->close();
+    };
+
+    try {
+        if ($action === 'offseason-export-plant') {
+            if (file_exists($savedDir)) {
+                throw new RuntimeException('an earlier plant was never undone; call offseason-export-restore first');
+            }
+            if (file_exists(__DIR__ . '/backups/' . \BulkImport\BackupArchiveLocator::seasonLabel($year - 1, $year))) {
+                throw new RuntimeException('a real backups folder exists for season ' . $year);
+            }
+            $setting = $db->query("SELECT setting_value FROM ibl_settings WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'")->fetch_assoc();
+            if ($setting === null) {
+                throw new RuntimeException('Current Season Ending Year is not set');
+            }
+
+            if (!mkdir($savedDir)) {
+                throw new RuntimeException('could not create ' . $savedDir);
+            }
+            foreach ($files as $file) {
+                if (is_file(__DIR__ . '/' . $file) && !rename(__DIR__ . '/' . $file, $savedDir . '/' . $file)) {
+                    throw new RuntimeException('could not move ' . $file);
+                }
+            }
+            if (file_put_contents($stateFile, json_encode(['ending_year' => $setting['setting_value']])) === false) {
+                throw new RuntimeException('could not write the state file');
+            }
+
+            // A .plr with empty slots 1-1440 and one free agent in the first free-agent slot.
+            $record = static function (int $ordinal, int $pid, string $name) : string {
+                $line = str_repeat(' ', \PlrParser\PlrFileWriter::PLAYER_RECORD_LENGTH);
+                $put = static function (int $offset, string $value) use (&$line): void {
+                    $line = substr_replace($line, $value, $offset, strlen($value));
+                };
+                $put(0, \PlrParser\PlrFieldSerializer::formatInt($ordinal, 4));
+                $put(38, \PlrParser\PlrFieldSerializer::formatInt($pid, 6));
+                if ($pid !== 0) {
+                    $put(4, str_pad($name, 32));
+                    $put(44, ' 0');
+                    $put(132, '000000');
+                    $put(331, ' 0-1-1');
+                }
+
+                return $line;
+            };
+            $lines = [$record(0, 0, '')];
+            for ($ordinal = 1; $ordinal <= 1440; $ordinal++) {
+                $lines[] = $ordinal === 961 ? $record($ordinal, $veteranPid, 'E2E Veteran') : $record($ordinal, 0, '');
+            }
+            $lines[] = '';
+
+            // A .lge from after JSB's End Season: the year, then '3' in both phase bytes.
+            $lge = str_repeat(' ', \LeagueConfig\LgeFileParser::FILE_SIZE);
+            $lge = substr_replace($lge, (string) $year, \LeagueConfig\LgeFileWriter::YEAR_OFFSET, \LeagueConfig\LgeFileWriter::YEAR_WIDTH);
+            foreach (\LeagueConfig\LgeFileWriter::PHASE_OFFSETS as $offset) {
+                $lge[$offset] = \LeagueConfig\LgeFileWriter::PREDRAFT_PHASE;
+            }
+
+            $planted = [
+                'IBL5.plr' => implode("\r\n", $lines),
+                'IBL5.trn' => \JsbParser\TrnFileWriter::generate([]),
+                'IBL5.lge' => $lge,
+            ];
+            foreach ($planted as $file => $bytes) {
+                if (file_put_contents(__DIR__ . '/' . $file, $bytes) !== strlen($bytes)) {
+                    throw new RuntimeException('could not write ' . $file);
+                }
+            }
+
+            $phase = \PlrParser\PlrOffseasonContractPolicy::PRE_FA_SNAPSHOT_PHASE;
+            $run('INSERT INTO ibl_plr_snapshots (pid, name, season_year, snapshot_phase, source_archive, teamid) VALUES (?, ?, ?, ?, ?, 0)', 'isiss', $veteranPid, 'E2E Veteran', $year, $phase, $marker);
+            // One pick in 2041, already made, so the newest draft has no open pick.
+            $run('INSERT INTO ibl_draft (year, team, teamid, player, round, pick) VALUES (?, ?, 1, ?, 1, 1)', 'iss', $year, $marker, $draftedName);
+            foreach ([$draftedName => 1, $undraftedName => 0] as $name => $drafted) {
+                $run(
+                    'INSERT INTO ibl_draft_class (name, pos, age, fga, fgp, fta, ftp, r_3ga, r_3gp, orb, drb, ast, stl, tvr, blk, oo, r_drive_off, po, r_trans_off, od, dd, pd, td, talent, skill, intangibles, height_in, weight_lb, drafted)'
+                    . " VALUES (?, 'SF', 21, 40, 45, 30, 70, 20, 33, 25, 35, 30, 25, 30, 15, 5, 5, 4, 5, 4, 5, 4, 5, 3, 3, 3, 79, 215, ?)",
+                    'si',
+                    $name,
+                    $drafted,
+                );
+            }
+            $run("UPDATE ibl_settings SET setting_value = ? WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'", 's', (string) $year);
+            $response = ['undrafted_name' => $undraftedName, 'veteran_pid' => $veteranPid];
+        } else {
+            $run('DELETE FROM ibl_plr_snapshots WHERE season_year = ? AND source_archive = ?', 'is', $year, $marker);
+            $run('DELETE FROM ibl_draft WHERE year = ? AND team = ?', 'is', $year, $marker);
+            $run('DELETE FROM ibl_draft_class WHERE name IN (?, ?)', 'ss', $draftedName, $undraftedName);
+
+            $restored = [];
+            if (is_file($stateFile)) {
+                $state = json_decode((string) file_get_contents($stateFile), true, 4, JSON_THROW_ON_ERROR);
+                $run("UPDATE ibl_settings SET setting_value = ? WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'", 's', (string) $state['ending_year']);
+                foreach ($files as $file) {
+                    // A name with no saved copy was free before the plant, so this file is ours too.
+                    if (is_file(__DIR__ . '/' . $file) && !unlink(__DIR__ . '/' . $file)) {
+                        throw new RuntimeException('could not delete ' . $file);
+                    }
+                }
+                // From here on the files under the real names are gone, so a retry must only move copies back.
+                unlink($stateFile);
+            }
+            foreach ($files as $file) {
+                if (is_file($savedDir . '/' . $file)) {
+                    if (!rename($savedDir . '/' . $file, __DIR__ . '/' . $file)) {
+                        throw new RuntimeException('could not move back ' . $file);
+                    }
+                    $restored[] = $file;
+                }
+            }
+            if (is_dir($savedDir) && !rmdir($savedDir)) {
+                throw new RuntimeException('could not remove ' . $savedDir);
+            }
+            $response = ['restored_files' => $restored];
         }
     } catch (Throwable $e) {
         http_response_code(500);

@@ -228,6 +228,30 @@ final class PlrNewRowWriterTest extends TestCase
         self::assertSame([961], array_column($result->moves, 'newOrdinal'));
     }
 
+    public function testReadNameReturnsTrimmedName(): void
+    {
+        $input = self::tonyInput();
+        $input['name'] = 'Abe Vigoda';
+
+        self::assertSame('Abe Vigoda', PlrNewRowWriter::readName(self::build($input, 1)));
+    }
+
+    public function testFreeAgentInputLandsInFreeAgentArea(): void
+    {
+        $lines = JsbExportFixtures::lines(33, [961 => ['pid' => 901, 'teamid' => 0]]);
+        $input = self::tonyInput();
+        $input['teamid'] = 0;
+
+        $result = PlrNewRowWriter::placeNewRows($lines, [$input]);
+
+        $ordinal = $result->moves[0]['newOrdinal'] ?? 0;
+        self::assertGreaterThanOrEqual(961, $ordinal);
+        self::assertLessThanOrEqual(1440, $ordinal);
+        $row = $result->lines[$ordinal];
+        self::assertSame(0, PlrFileWriter::readField($row, 'teamid'));
+        self::assertSame(-1, PlrFileWriter::readField($row, 'previousTeamIndex'));
+    }
+
     /**
      * @return array<string, array{int, int}>
      */

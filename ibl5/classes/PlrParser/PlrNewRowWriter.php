@@ -112,6 +112,15 @@ final class PlrNewRowWriter
     }
 
     /**
+     * The name field of a player record, without its padding (names are right-aligned).
+     * Bytes stay in Windows-1252.
+     */
+    public static function readName(string $line): string
+    {
+        return trim(substr($line, self::OFFSET_NAME, self::WIDTH_NAME));
+    }
+
+    /**
      * Writes each input into the first empty slot of its tid's range (team block for
      * tid 1-32, ordinals 961-1440 for tid 0). A full range adds a warning and skips the row.
      * A released rookie goes to 961-1440 and keeps his teamid, like any released player (pid 2055).

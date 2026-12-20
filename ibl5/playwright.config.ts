@@ -83,6 +83,7 @@ export default defineConfig({
         /updater-season-rollover\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
         /updater-retired-players\.spec\.ts$/,
+        /jsb-offseason-export\.spec\.ts$/,
       ],
     },
     {
@@ -154,6 +155,7 @@ export default defineConfig({
       // It also plants saves in both season folders, which would change what any other updater press imports.
       // updater-preseason-heat-snapshot runs the updater and changes the season phase row.
       // updater-retired-players does too, and plants a loose save that any other updater press would import.
+      // jsb-offseason-export changes the season year row and swaps the loose IBL5 save files.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -182,6 +184,7 @@ export default defineConfig({
         /updater-season-rollover\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
         /updater-retired-players\.spec\.ts$/,
+        /jsb-offseason-export\.spec\.ts$/,
       ],
     },
   ],

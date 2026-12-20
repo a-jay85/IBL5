@@ -13,6 +13,8 @@ use PlrParser\Contracts\PlrNewRowRepositoryInterface;
  *
  * Read-modify-write: reads the baseline .plr, overwrites only the changeable
  * fields whose database value differs, and writes a same-size file via PlrFileWriter.
+ *
+ * @phpstan-import-type RookieCandidate from PlrNewRowRepositoryInterface
  */
 class PlrExportService implements PlrExportServiceInterface
 {
@@ -201,7 +203,9 @@ class PlrExportService implements PlrExportServiceInterface
     }
 
     /**
-     * Offseason export: write a new row for each drafted rookie the file does not hold yet.
+     * Offseason export: write a new row for each rookie the file does not hold yet, and for each
+     * draft-class player nobody drafted. An undrafted player becomes a free agent. The two counts
+     * in the messages do not overlap.
      *
      * The rows start with contract fields at zero. The change-set pass that follows fills
      * contract, bird years and the signing flag from the database, like any other row.
@@ -212,10 +216,12 @@ class PlrExportService implements PlrExportServiceInterface
      */
     private function writeNewRookieRows(array $lines, PlrNewRowRepositoryInterface $newRowRepository, array $releasePids, PlrWriteResult $result): array
     {
+        $pidsInFile = PlrFileWriter::indexPlayerRecords($lines);
+        $undrafted = $this->undraftedCandidates($lines, $pidsInFile, $newRowRepository, $result);
         $assembled = PlrRookieRowAssembler::assemble(
-            $newRowRepository->getRookieCandidates(),
+            array_merge($newRowRepository->getRookieCandidates(), $undrafted),
             $newRowRepository->getPositionBodyAverages(),
-            PlrFileWriter::indexPlayerRecords($lines),
+            $pidsInFile,
         );
         foreach ($assembled['warnings'] as $warning) {
             $result->addMessage($warning);
@@ -230,9 +236,66 @@ class PlrExportService implements PlrExportServiceInterface
                 ['field' => 'ordinal', 'old' => 0, 'new' => $move['newOrdinal']],
             ]);
         }
-        $result->addMessage('New rookie rows written: ' . count($placement->moves));
+        $undraftedPids = array_column($undrafted, 'pid');
+        $undraftedWritten = 0;
+        foreach ($placement->moves as $move) {
+            if (in_array($move['pid'], $undraftedPids, true)) {
+                $undraftedWritten++;
+            }
+        }
+        $result->addMessage('New rookie rows written: ' . (count($placement->moves) - $undraftedWritten));
+        if ($undraftedWritten > 0) {
+            $result->addMessage('Undrafted draft-class players written as free agents: ' . $undraftedWritten);
+        }
 
         return $placement->lines;
+    }
+
+    /**
+     * Draft-class players the draft passed over. They have no ibl_plr row, so they need a new
+     * free-agent record. The pid depends only on the database and the base file, so a repeat
+     * run on the same inputs gives the same pids. Nothing is written to the database.
+     *
+     * @param array<int, string> $lines
+     * @param array<int, int> $pidsInFile line index => pid
+     * @return list<RookieCandidate>
+     */
+    private function undraftedCandidates(array $lines, array $pidsInFile, PlrNewRowRepositoryInterface $newRowRepository, PlrWriteResult $result): array
+    {
+        if ($newRowRepository->hasOpenDraftPicks()) {
+            $result->addMessage('WARNING: the draft has open picks; undrafted draft-class players get no .plr row until it ends');
+
+            return [];
+        }
+        if (!$newRowRepository->hasDraftedClassPlayer()) {
+            $result->addMessage('WARNING: no draft-class player is marked drafted; undrafted draft-class players get no .plr row until the draft results are in the draft class');
+
+            return [];
+        }
+
+        $firstPid = max(
+            \Draft\DraftRepository::DRAFT_PID_START - 1,
+            $newRowRepository->getMaxPid(),
+            ...$pidsInFile,
+        ) + 1;
+        $candidates = $newRowRepository->getUndraftedCandidates($firstPid);
+
+        // A file edited by hand can already hold the player under another pid.
+        $namesInFile = [];
+        foreach (array_keys($pidsInFile) as $lineIndex) {
+            $namesInFile[] = strtolower(PlrNewRowWriter::readName($lines[$lineIndex]));
+        }
+
+        $undrafted = [];
+        foreach ($candidates as $candidate) {
+            if (in_array(strtolower(PlrFieldSerializer::toCP1252($candidate['name'])), $namesInFile, true)) {
+                $result->addMessage('WARNING: ' . $candidate['name'] . ' is already in the .plr file under another pid; no new row written');
+                continue;
+            }
+            $undrafted[] = $candidate;
+        }
+
+        return $undrafted;
     }
 
     /**

@@ -79,6 +79,19 @@ final class PlrRookieRowAssemblerTest extends TestCase
         self::assertSame(20, $result['inputs'][0]['draftPick']);
     }
 
+    public function testUndraftedCandidateAssemblesAsFreeAgentWithNoDraftSlot(): void
+    {
+        $candidate = self::candidate(['pid' => 90000, 'teamid' => 0, 'draftround' => 0, 'draftpickno' => 0]);
+
+        $assembled = PlrRookieRowAssembler::assemble([$candidate], self::BODY_AVERAGES, []);
+
+        self::assertSame([], $assembled['warnings']);
+        self::assertSame(90000, $assembled['inputs'][0]['pid']);
+        self::assertSame(0, $assembled['inputs'][0]['teamid']);
+        self::assertSame(0, $assembled['inputs'][0]['draftRound']);
+        self::assertSame(0, $assembled['inputs'][0]['draftPick']);
+    }
+
     public function testBlankOptionalColumnsUseDefaults(): void
     {
         $candidate = self::candidate([

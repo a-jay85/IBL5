@@ -1,6 +1,6 @@
 ---
 description: Commissioner runbook for replacing IBL5.plr, IBL5.plb, and IBL5.trn with the site export, the offseason export (.plr and .lge), and the JSB format findings behind it.
-last_verified: 2026-12-15
+last_verified: 2026-12-20
 ---
 
 # JSB Export Runbook
@@ -41,14 +41,21 @@ Run this after free agency closes. It is separate from the in-season export abov
 The offseason export writes:
 
 - New rows for rookies, each with a Calculate Stats line.
+- New free agent rows for the draft-class players nobody drafted. In 2008 that was 13 of 67. Do not also add them in JSB by hand, or JSB holds each one twice.
 - The free agent moves.
 - The 5 `.lge` bytes that gate Camp.
+
+The export writes undrafted players only when the draft is finished. It prints one of these warnings and writes none of them otherwise:
+
+- `the draft has open picks`: finish the draft on the site, then run the export again.
+- `no draft-class player is marked drafted`: the draft class on the site does not show who was picked. This happens after someone uploads the draft class again. Restore the drafted marks, then run the export again.
+
+The export also skips an undrafted player whose name matches a player already on the site or in the file. For a match in the file it prints a warning with the name. For a match on the site it prints nothing, so check the count in `Undrafted draft-class players written as free agents`.
 
 Known approximations:
 
 - The personality digits and the Phase 1 `varying_offsets.txt` bytes are copied from Tony Jackson's template row.
 - PLB is skipped.
-- Draft-class players nobody drafted are left out. In 2008 that was 13 of 67. Add them in JSB by hand if you want them as free agents.
 - The offseason checklist links to the export page. It cannot tell whether JSB took the files, so the step shows no status.
 
 ## Pre-FA snapshot

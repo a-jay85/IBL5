@@ -1,6 +1,6 @@
 ---
 description: Seven named engineering principles that IBL5 planners, implementers and reviewers cite as "<principle>: <the decision it changed>". Read on demand.
-last_verified: 2026-11-23
+last_verified: 2026-12-20
 ---
 
 # Engineering principles
@@ -43,7 +43,7 @@ PHPStan rules and the `bin/check-*` scripts already enforce raw SQL, superglobal
 
 **When it applies.** Any task, at the moment you reach for a new flag, option, abstraction or config key.
 
-**Rule.** Ship the smallest diff that meets the stated task. Pick a sensible default over an opt-in flag. Add a layer only when a second caller exists today.
+**Rule.** Ship the smallest diff that meets the stated task. Pick a sensible default over an opt-in flag. Add a layer only when a second caller exists today. When you know a better fix and leave it out to keep the diff small, file a backlog issue for it and link the issue in the PR body. A code comment or a PR-body note alone leaves the better fix untracked.
 
 **IBL5 example.** The owner prefers a smart default over an opt-in flag. A flag costs every later reader a decision, and most callers never set it.
 

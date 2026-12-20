@@ -29,6 +29,7 @@ use Tests\PlrParser\SyntheticPlrCorpus;
  */
 class FileTypeHandlerTest extends TestCase
 {
+    private const HIS_LINE = 'Celtics (24-58) (%d)';
     /** @var JsbImportServiceInterface&\PHPUnit\Framework\MockObject\Stub */
     private JsbImportServiceInterface $stubJsb;
 
@@ -163,9 +164,72 @@ class FileTypeHandlerTest extends TestCase
         $expected = $this->makeResult(7);
         $this->stubJsb->method('processRetFile')->willReturn($expected);
 
-        $result = $this->handler->process(JsbFileType::Ret, '/tmp/IBL5.ret', $this->makeEntry());
+        $result = $this->processRetBeside(self::hisEndingAt(2007), $this->handler, $this->makeEntry());
 
         $this->assertSame(7, $result->inserted);
+    }
+
+    public function testBulkRetSkippedWhenHisEndsBeforeFolderYear(): void
+    {
+        $service = self::createMock(JsbImportServiceInterface::class);
+        $service->expects(self::never())->method('processRetFile');
+
+        $result = $this->processRetBeside(self::hisEndingAt(2007), $this->handlerWith($service), $this->makeEntry(2008));
+
+        $this->assertSame(1, $result->skipped);
+    }
+
+    public function testBulkRetImportedWhenHisEndsAtFolderYear(): void
+    {
+        $service = self::createMock(JsbImportServiceInterface::class);
+        $service->expects(self::once())->method('processRetFile')
+            ->with(self::anything(), 2008)
+            ->willReturn($this->makeResult(7));
+
+        $result = $this->processRetBeside(self::hisEndingAt(2008), $this->handlerWith($service), $this->makeEntry(2008));
+
+        $this->assertSame(7, $result->inserted);
+    }
+
+    public function testBulkRetSkippedWhenHisIsMissing(): void
+    {
+        $service = self::createMock(JsbImportServiceInterface::class);
+        $service->expects(self::never())->method('processRetFile');
+
+        $result = $this->processRetBeside(null, $this->handlerWith($service), $this->makeEntry(2008));
+
+        $this->assertSame(1, $result->skipped);
+    }
+
+    private function handlerWith(JsbImportServiceInterface $service): FileTypeHandler
+    {
+        return new FileTypeHandler(
+            $service,
+            self::createStub(BoxscoreProcessor::class),
+            self::createStub(PlrParserServiceInterface::class),
+            self::createStub(LeagueConfigService::class),
+        );
+    }
+
+    /**
+     * Process an IBL5.ret in a fresh temp dir, with IBL5.his beside it unless null.
+     */
+    private function processRetBeside(?string $his, FileTypeHandler $handler, ImportEntry $entry): JsbImportResult
+    {
+        $dir = sys_get_temp_dir() . '/ibl5-ret-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($dir));
+        file_put_contents($dir . '/IBL5.ret', 'ret');
+        if ($his !== null) {
+            file_put_contents($dir . '/IBL5.his', $his);
+        }
+
+        try {
+            return $handler->process(JsbFileType::Ret, $dir . '/IBL5.ret', $entry);
+        } finally {
+            @unlink($dir . '/IBL5.his');
+            unlink($dir . '/IBL5.ret');
+            rmdir($dir);
+        }
     }
 
     public function testHofDispatchesToProcessHofFile(): void
@@ -507,5 +571,16 @@ class FileTypeHandlerTest extends TestCase
         $result = $this->handler->process(JsbFileType::Plb, '/tmp/IBL5.plb', $this->makeEntry());
 
         $this->assertSame(50, $result->inserted);
+    }
+
+    /**
+     * One .his team line per ending year. JSB stores the beginning year.
+     */
+    private static function hisEndingAt(int ...$endingYears): string
+    {
+        return implode("\r\n", array_map(
+            static fn (int $year): string => sprintf(self::HIS_LINE, $year - 1),
+            $endingYears,
+        ));
     }
 }

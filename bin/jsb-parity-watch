@@ -235,6 +235,7 @@ LOOP_REF_RE="\\((($LOOP_REF_TAG)([[:space:]]+($LOOP_REF_TAG|only))*([[:space:]]*
 LOOP_REF_ENTRY_RE="[^[:space:]]*/[^[:space:]]*([[:space:]]+[^/[:space:]]+)*[[:space:]]*\`?$LOOP_REF_RE"
 LOOP_HOLD_FILE="$CACHE_DIR/jsb-parity-loop-hold"   # line 1: when the hold started; then each noted <kind>:<name>
 PLANS_DIR="$HOME/claude-plans"
+LOOP_WT_ROOT="${INTEGRATION_WT%/*}"   # IBL5-worktrees: read a post-plan job's worktree when its plan file is missing
 ROUTE_GH_ERR_MAX=3         # gh errors in a row before a timed-out run counts as exhausted
 BEGIN_LOCK="$CACHE_DIR/jsb-parity-begin.lock"   # one watcher pass at a time from begin to POST
 BEGIN_TSV="$CACHE_DIR/jsb-parity-begin.tsv"     # every begin, port and end status, one row each
@@ -714,6 +715,19 @@ loop_target_hit() {
     return 1
 }
 
+# loop_worktree_hit <dir>: print the first loop path the worktree at <dir> changes,
+# committed, uncommitted or untracked, against its merge-base with origin/master.
+# 1 when none, or when <dir> is not a git worktree.
+loop_worktree_hit() {
+    trap - ERR
+    local wtdir="$1" base files
+    [ -d "$wtdir" ] || return 1
+    git -C "$wtdir" rev-parse --git-dir >/dev/null 2>&1 || return 1
+    base=$(git -C "$wtdir" merge-base HEAD origin/master 2>/dev/null) || base=HEAD
+    files=$({ git -C "$wtdir" diff --name-only "$base" 2>/dev/null; git -C "$wtdir" ls-files --others --exclude-standard 2>/dev/null; } || true)
+    grep -m 1 -oE "$LOOP_PR_PATH_RE" <<< "$files"
+}
+
 # foreign_prs_load: one gh pr list per run, in the main shell. A gh failure counts as no PR.
 foreign_prs_load() {
     [ "$FOREIGN_PRS_LOADED" = 0 ] || return 0
@@ -802,7 +816,7 @@ loop_is_own() {
 }
 
 # loop_hold_scan: 0 and one line "<kind> <name> <path>" when work the loop did not
-# start changes the loop's own code: a live plan-now or post-plan-now job, a queued
+# start changes the loop's own code: a live plan-now or post-plan-now job (its plan, else its worktree diff), a queued
 # or running automouse plan, or an open IBL5 PR. 1: none. 2: launchctl failed, none.
 # 3: a capped PR's file list could not be read, none.
 loop_hold_scan() {
@@ -822,7 +836,8 @@ loop_hold_scan() {
                     slug=$(sed -En 's/^com\.ibl5\.postplan-now-(.+)-[0-9]{8}-[0-9]{6}-[0-9].*$/\1/p' <<< "$label")
                     [ -n "$slug" ] || continue
                     loop_is_own "$own" "$slug" && continue
-                    if hit=$(loop_target_hit "$PLANS_DIR/$slug.md"); then echo "post-plan $slug $hit"; return 0; fi ;;
+                    if hit=$(loop_target_hit "$PLANS_DIR/$slug.md") || hit=$(loop_worktree_hit "$LOOP_WT_ROOT/$slug"); then echo "post-plan $slug $hit"; return 0; fi
+                    [ -f "$PLANS_DIR/$slug.md" ] || [ -d "$LOOP_WT_ROOT/$slug" ] || log "post-plan $slug: no plan file and no worktree; not held" >&2 ;;
             esac
         done <<< "$out"
     else

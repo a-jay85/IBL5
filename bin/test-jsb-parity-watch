@@ -1326,6 +1326,54 @@ case_loop_hold_postplan_job() {
     held "post-plan job" "post-plan vm-retry tools/vm/"
 }
 
+# planless_wt <slug>: a git repo under the sandbox IBL5-worktrees root whose
+# origin/master is its first commit. Prints its path.
+planless_wt() {
+    local w="$S/IBL5-worktrees/$1"
+    mkdir -p "$w"
+    git -C "$w" init -q
+    git -C "$w" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+    git -C "$w" update-ref refs/remotes/origin/master HEAD
+    printf '%s' "$w"
+}
+postplan_job() { printf -- '-\t0\tcom.ibl5.postplan-now-%s-20261211-101500-1\n' "$1" >> "$S/fix/launchctl-list"; }
+run_wt_watch() { JSB_PARITY_INTEGRATION_WT="$S/IBL5-worktrees/jsb-parity-integration" run_watch; }
+
+case_loop_hold_postplan_planless_worktree() {
+    local w
+    hold_sandbox hold_planless_committed
+    w=$(planless_wt wt-fix)
+    mkdir -p "$w/engine/sim"
+    printf 'x\n' > "$w/engine/sim/x.go"
+    git -C "$w" add -A
+    git -C "$w" -c user.name=t -c user.email=t@example.invalid commit -q -m wt
+    postplan_job wt-fix
+    run_wt_watch
+    held "planless post-plan, committed" "post-plan wt-fix engine/"
+    hold_sandbox hold_planless_untracked
+    w=$(planless_wt wt-new)
+    mkdir -p "$w/bin"
+    printf 'x\n' > "$w/bin/jsb-new"
+    postplan_job wt-new
+    run_wt_watch
+    held "planless post-plan, untracked" "post-plan wt-new bin/jsb-"
+}
+
+case_loop_hold_postplan_planless_no_hold() {
+    local w
+    hold_sandbox hold_planless_near
+    w=$(planless_wt wt-page)
+    mkdir -p "$w/ibl5/engine"
+    printf 'x\n' > "$w/ibl5/engine/x.php"
+    postplan_job wt-page
+    run_wt_watch
+    fires "planless post-plan, IBL5-only path"
+    hold_sandbox hold_planless_gone
+    postplan_job wt-gone
+    run_wt_watch
+    fires "planless post-plan, no plan and no worktree"
+}
+
 case_loop_hold_open_pr() {
     hold_sandbox hold_pr
     loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go ibl5/a.php" 2

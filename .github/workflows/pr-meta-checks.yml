@@ -1,7 +1,7 @@
 name: PR meta checks
 
-# Consolidated runner for the seven former standalone PR meta-check workflows
-# (adr-required, doc-freshness, refactor-flag, hot-files, orphan-css,
+# Consolidated runner for former standalone PR meta-check workflows
+# (adr-required, doc-freshness, refactor-flag, hot-files,
 # pr-collisions, e2e-hygiene). One runner per PR event instead of up to seven,
 # trading wall-time (sequential steps) for far fewer runners under the
 # post-rebase storm. Each check reports independently via `if: !cancelled()`.
@@ -31,6 +31,9 @@ permissions:
   contents: read
   pull-requests: write
 
+# Push keeps the per-ref group with cancel, unlike tests.yml. The push-only
+# `bin/check-numbering --all` step audits the whole tree, so the run for a
+# later commit covers a cancelled earlier one.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -85,15 +88,6 @@ jobs:
               - 'bin/check-hot-files'
               - 'bin/lib/scan-scope.sh'
               - '.github/workflows/pr-meta-checks.yml'
-            orphancss:
-              - 'ibl5/design/**.css'
-              - 'ibl5/**.php'
-              - 'ibl5/**.js'
-              - 'ibl5/**.twig'
-              - 'ibl5/**.tpl'
-              - 'ibl5/**.html'
-              - 'bin/check-orphan-css'
-              - '.github/workflows/pr-meta-checks.yml'
             missingstyle:
               - 'ibl5/classes/**'
               - 'ibl5/design/**.css'
@@ -124,7 +118,9 @@ jobs:
               - 'tools/postplan-harness/fixtures/reviewer-eval/**'
               - 'tools/postplan-harness/harness/reviewer_eval.py'
               - 'tools/postplan-harness/harness/reviewer_eval_mine.py'
+              - 'tools/postplan-harness/harness/reviewer_eval_grow.py'
               - 'bin/reviewer-eval'
+              - '.github/workflows/reviewer-eval-grow.yml'
             review_surface:
               - '.claude/agents/pr-slim-reviewer.md'
               - 'tools/postplan-harness/harness/slim_review.py'
@@ -148,7 +144,7 @@ jobs:
 
       - name: Run bin/check-docs (on-touch / changed-files)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        run: bin/check-docs --since=${{ github.event.pull_request.base.sha }}
+        run: bin/check-docs --since="$(git rev-parse HEAD^1)"
 
       # --- prose-style gate: on-touch only. Scans the markdown LINES a PR adds
       # for the AI-tell sentence shapes listed in .claude/rules/prose-style.md.
@@ -245,13 +241,17 @@ jobs:
             git fetch --no-tags --unshallow origin
           fi
           bin/reviewer-eval validate
+      - name: Reviewer eval weekly dry run
+        if: ${{ !cancelled() && steps.filter.outputs.reviewer_eval == 'true' }}
+        run: bin/reviewer-eval weekly --dry-run --out-dir "$RUNNER_TEMP/rew"
       - name: Reviewer eval score owed (advisory)
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.review_surface == 'true' }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          # HEAD^1 is the master the PR merge commit was built on; the stored
+          # base.sha can be older and would read master's newer lines as the PR's.
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
           printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           bin/reviewer-eval check-claim --advisory --base "$BASE_SHA" --head HEAD --body-file "$RUNNER_TEMP/pr-body.md"
 
@@ -272,9 +272,8 @@ jobs:
       # harness runs first so a broken pattern fails loudly. Hard gate. ---
       - name: Run bin/check-engine-freeze (harness + PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
           bin/test-check-engine-freeze
           bin/check-engine-freeze --since="$BASE_SHA"
 
@@ -288,9 +287,8 @@ jobs:
         run: bin/install-shfmt
       - name: Run bin/check-pipefail-grep-q (harness + PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
           bin/test-check-pipefail-grep-q
           bin/check-pipefail-grep-q --since="$BASE_SHA"
 
@@ -300,22 +298,21 @@ jobs:
       # broken pattern fails loudly. Hard gate. ---
       - name: Run bin/check-pipefail-assignment-guard (harness + PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
           bin/test-check-pipefail-assignment-guard
           bin/check-pipefail-assignment-guard --since="$BASE_SHA"
 
       # --- Git name-listing guard: no ADDED line in bin/, ibl5/bin/, tools/,
       # .claude/review-shared/scripts/ or a workflow may read git --name-only,
       # --name-status or ls-files output without -z (backlog#1628, ADR-0308).
-      # Diff-only, so existing sites never block. Its harness runs in tests.yml
-      # static-guards. Hard gate. ---
+      # Reports the PR's own touched statements. tests.yml static-guards runs the
+      # harness and the whole-tree --all run, which blocks any site. Hard gate. ---
       - name: Run bin/check-git-name-only-quoting (PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bin/check-git-name-only-quoting --stats --since="$BASE_SHA"
+        run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
+          bin/check-git-name-only-quoting --stats --since="$BASE_SHA"
 
       # --- Exit-code-handling guard: no ADDED bin/ shell line or skill bash-fence
       # line may hide a git capture's exit status behind process substitution or
@@ -324,9 +321,9 @@ jobs:
       # tests.yml static-guards. Hard gate. ---
       - name: Run bin/check-exit-code-handling (PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bin/check-exit-code-handling --since="$BASE_SHA"
+        run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
+          bin/check-exit-code-handling --since="$BASE_SHA"
 
       # --- ADR append-only guard (ADR-0272): fails a PR that rewrites or
       # removes frozen text (Context, Decision(s), Rationale, Alternatives
@@ -338,9 +335,10 @@ jobs:
       - name: Run bin/check-adr-append-only (PR diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: bin/check-adr-append-only --since="$BASE_SHA" --head=HEAD
+        run: |
+          BASE_SHA="$(git rev-parse HEAD^1)"; export BASE_SHA
+          bin/check-adr-append-only --since="$BASE_SHA" --head=HEAD
 
       # --- Shell portability guard: no bin/ shell line may call BSD-only
       # stat -f without a GNU stat -c form earlier in the same statement
@@ -363,6 +361,17 @@ jobs:
           bin/test-check-design-system
           bin/check-design-system
 
+      # --- One-kit check: added PHP markup uses daisyUI d- parts, with no old
+      # ibl- twin and no new class family (.claude/rules/css-architecture.md
+      # § One kit). Fails closed. Hard gate. HEAD^1 is the master the PR merge commit
+      # was built on; the stored base.sha can be older and would read master's newer
+      # lines as the PR's. ---
+      - name: Run bin/check-design-kit (harness + added lines)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        run: |
+          bin/test-check-design-kit
+          bin/check-design-kit --since=HEAD^1
+
       # --- Hard gates (path-gated): a non-zero exit fails the job, same as the
       # former standalone workflows. `!cancelled()` makes each report
       # independently of an earlier step's failure (no sequential masking). ---
@@ -371,7 +380,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: bin/adr-check --pr --base=${{ github.event.pull_request.base.sha }}
+        run: bin/adr-check --pr --base="$(git rev-parse HEAD^1)"
 
       - name: adr-check skipped (no decision-trigger paths in diff)
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.adr != 'true' }}
@@ -381,7 +390,14 @@ jobs:
 
       - name: Run bin/check-numbering
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.numbering == 'true' }}
-        run: bin/check-numbering --since=${{ github.event.pull_request.base.sha }}
+        run: bin/check-numbering --since="$(git rev-parse HEAD^1)"
+      # Push: audit the whole tree at the pushed commit. Two PRs can each pass
+      # --since against their own base and still land the same number on master.
+      # The grandfather list applies under --all, so a third copy of a
+      # grandfathered number is caught only by the PR-mode step above.
+      - name: Run bin/check-numbering --all
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        run: bin/check-numbering --all
 
       - name: Run bin/refactor-flag
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.refactor == 'true' }}
@@ -415,9 +431,8 @@ jobs:
         id: hotfiles
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.hotfiles == 'true' }}
         continue-on-error: true
-        env:
-          HOT_FILE_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
+          HOT_FILE_BASE_REF="${HOT_FILE_BASE_REF:-$(git rev-parse HEAD^1)}"; export HOT_FILE_BASE_REF
           # No pipe: the default `bash -e` shell has no pipefail, so
           # `cmd | tee` would report tee's status. 0 = crossing (post),
           # 1 = no crossing (delete stale comment), anything else = the
@@ -437,29 +452,17 @@ jobs:
 
       - name: Post hot-file crossing comment
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.hotfiles == 'true' && steps.hotfiles.outputs.crossed == 'true' }}
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
         with:
           header: hot-files
           path: hot-files.txt
 
       - name: Remove stale hot-file comment
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.hotfiles == 'true' && steps.hotfiles.outputs.crossed == 'false' }}
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
         with:
           header: hot-files
           delete: true
-
-      - name: Run bin/check-orphan-css
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.orphancss == 'true' }}
-        continue-on-error: true
-        run: bin/check-orphan-css | tee orphan-css.txt
-
-      - name: Post orphan-css comment
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.orphancss == 'true' }}
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
-        with:
-          header: orphan-css
-          path: orphan-css.txt
 
       - name: Run bin/test-check-missing-style
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.missingstyle == 'true' }}
@@ -475,7 +478,7 @@ jobs:
 
       - name: Post collision comment
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.filter.outputs.prcollisions == 'true' }}
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
         with:
           header: pr-collisions
           path: pr-collisions.txt

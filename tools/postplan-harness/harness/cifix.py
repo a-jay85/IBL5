@@ -12,6 +12,20 @@ from .rules_budget_carveout import carveout_prompt_text
 CI_FIX_MODEL = "opus"                       # alias; call_tooled allowlists it
 CI_FIX_MODEL_ID = MODEL_MAP[CI_FIX_MODEL]   # "claude-opus-5-5", used in the audit line
 MAX_CI_FIX_ATTEMPTS = 3
+PLAN_READONLY_NOTE = (
+    "\n\nPlan files under ~/claude-plans/ are read-only for you. Never edit, move or "
+    "rewrite one. If Plan checks fails because a plan-checks row is stale (a renamed "
+    "test, a moved file), do not touch the plan or the PR body's plan-checks block. "
+    "Name the stale row and what changed in your final message. The harness restores "
+    "any plan edit and holds the PR for a human. One exception: when a REANCHOR "
+    "section follows, you may edit only the match: and replace: lines of the rows it "
+    "lists.")
+REANCHOR_TEXT = (
+    "REANCHOR: these plan mutation rows are NOT-APPLIED against the code as written. In "
+    "the plan file, edit only their match: and replace: lines so each match occurs "
+    "exactly once in its file and the replace makes the same change as before. Touch no "
+    "other line. The harness re-runs each edited row and restores the plan if its check "
+    "does not fail under the mutation.")
 CI_FIX_COMMIT_MSG = "fix: address Phase 7 CI failures (attempt {n})"
 SIGNOFF_CHECKS = frozenset({"human-signoff"})
 # Jobs whose only failure mode is "an upstream job failed" (tests.yml `gate`:
@@ -231,8 +245,10 @@ def ci_fix_denied_edits(paths: list[str]) -> list[str]:
 def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str, str],
                   diff_path: str, prior: list[str], *, dep_advisory: bool = False,
                   proposal_path: str = "", rules_carveout: tuple[str, ...] = (),
-                  full_log_paths: dict[str, str] | None = None) -> str:
-    """Build the Opus prompt for a CI fix attempt."""
+                  full_log_paths: dict[str, str] | None = None,
+                  reanchor_rows: str = "") -> str:
+    """Build the Opus prompt for a CI fix attempt. `reanchor_rows` is the harness's
+    `plan-exec-mutations match` report for the plan's NOT-APPLIED rows (backlog#2441)."""
     lines = [
         f"Fix the failing CI checks for PR #{pr_number}.",
         "",
@@ -280,13 +296,16 @@ def ci_fix_prompt(pr_number, attempt: int, names: list[str], log_paths: dict[str
             f'If a PR-body check (Meta checks) fails, do NOT run gh pr edit (it is denied). Write the complete proposed PR body to {proposal_path}. The harness reviews it and applies it. Never add or change a no-adr marker, post-merge-recipe-ok, or anything under "## Manual Testing"; such a proposal is refused and left for a human.',
         ]
 
+    if reanchor_rows:
+        lines += ["", REANCHOR_TEXT, *reanchor_rows.splitlines()]
+
     if prior:
         lines.append("")
         lines.append("Previous attempts:")
         for p in prior:
             lines.append(f"  - {p}")
 
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n" + PLAN_READONLY_NOTE
 
 
 PLAN_CHECK_NAME = "Plan checks"
@@ -410,6 +429,14 @@ FIXER_REPLY_LIMIT = 6_000  # chars per quoted fixer reply; the #4202 reply was 1
 FIXER_REPLY_KEEP = 3       # newest replies quoted; 3 x 6,000 stays far below GitHub's 65,536
 
 
+def defang_markers(text: str) -> str:
+    """Break every HTML comment opener in text a PR comment quotes. Scripts trust
+    `<!-- pr-ready-verdict -->` in comments that the owner's gh login posts, and this
+    harness posts as that login. One pass of str.replace cannot rebuild an opener,
+    because the inserted space splits it, so a second pass changes nothing."""
+    return text.replace("<!--", "< !--")
+
+
 def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
                      refused: list[tuple[int, str, str]] = (),
                      replies: list[tuple[int, str, str]] = ()) -> str:
@@ -417,7 +444,8 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
 
     No heading — post_review_summary(pr, title, body) prepends '## <title>'.
     `refused` holds (attempt, reason, quoted_block) for each PR-body proposal the
-    harness refused; the caller redacts and fences the block.
+    harness refused; the caller redacts and fences the block. Every text field is
+    passed through defang_markers, so SURVIVOR_MARKER is the body's only `<!--` opener.
     `replies` holds (attempt, outcome, quoted_block) for attempts that shipped no fix.
     The last line is SURVIVOR_MARKER, which keeps one survivor comment per PR.
     Raises ValueError when survivors is empty.
@@ -427,20 +455,24 @@ def survivor_comment(survivors: list[str], attempts: list[str], flaky: bool, *,
 
     lines = []
     for name in survivors:
-        lines.append(f"- {name}")
+        lines.append(f"- {defang_markers(name)}")
     for audit in attempts:
-        lines.append(f"- {audit}")
+        lines.append(f"- {defang_markers(audit)}")
     lines.append("A human needs to look at these before merging.")
     if refused:
         lines += ["", "### Proposed PR body (refused, needs a human)"]
         for attempt, reason, block in refused:
+            reason = defang_markers(reason)
+            block = defang_markers(block)
             lines += ["", f"Attempt {attempt}, refused: {reason}. A human may apply it "
                           "with gh pr edit after review.", block]
     if replies:
         lines += ["", "### Fixer reply (no fix shipped)"]
-        for attempt, result, block in list(replies)[-FIXER_REPLY_KEEP:]:
+        for attempt, result, reply in list(replies)[-FIXER_REPLY_KEEP:]:
+            result = defang_markers(result)
+            reply = defang_markers(reply)
             lines += ["", f"Attempt {attempt} ended {result}. The fixer's diagnosis and any "
-                          "patch it proposed follow.", block]
+                          "patch it proposed follow.", reply]
     return "\n".join(lines) + "\n\n" + SURVIVOR_MARKER
 
 
@@ -451,7 +483,7 @@ def flaky_comment(names: list[str]) -> str:
     One bullet per name, and the line about no code change.
     """
     lines = []
-    for name in names:
-        lines.append(f"- {name}")
+    for check in names:
+        lines.append(f"- {defang_markers(check)}")
     lines.append(r"No code change was made. The failed jobs passed on a single `gh run rerun --failed`.")
     return "\n".join(lines) + "\n"

@@ -1,0 +1,494 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+# Test harness for bin/check-design-kit (added PHP markup uses the daisyUI kit).
+# Usage: bin/test-check-design-kit [case ...]
+# Every fixture repo lives in a mktemp dir; nothing is written inside the IBL5 tree.
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+CHECK="$REPO/bin/check-design-kit"
+FIXTURE="$REPO/bin/fixtures/check-design-kit/OffseasonChecklistView.php.fixture"
+
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+CASES=(
+    pr4642_replay
+    d_parts_view_passes
+    data_table_passes
+    escape_with_reason_passes
+    escape_without_reason_fails
+    moved_markup_passes
+    rewritten_old_line_fails
+    new_ibl_block_fails
+    same_pr_css_family_fails
+    tailwind_first_use_passes
+    tailwind_rare_roots_pass
+    dynamic_class_skipped
+    fixed_name_in_expression_fails
+    expression_non_class_strings_skipped
+    glued_static_name_fails
+    glued_dynamic_name_skipped
+    glued_name_on_base_is_known
+    near_miss_attrs_ignored
+    escaped_quotes_scanned
+    twin_switch_fails_tooltip_passes
+    unreadable_diff_fails_closed
+    not_a_repo_fails_closed
+    stacked_iblbase_missing_ref_fails_closed
+    unknown_flag_rejected
+    empty_since_rejected
+    stacked_iblbase_resolves
+    empty_range_passes
+    untracked_view_scanned
+    out_of_scope_path_ignored
+    ci_diffs_from_merge_commit_parent
+    doc_table_lists_every_twin
+)
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+R=""
+OUT=""
+ERR=""
+RC=0
+WHY=""
+
+# --- fixture repo -------------------------------------------------------------
+
+# put <relative path> <line>... : write a file in the current clone.
+put() {
+    local path="$R/$1"
+    shift
+    mkdir -p "$(dirname "$path")"
+    printf '%s\n' "$@" > "$path"
+}
+
+commit() {
+    git -C "$R" add -A && git -C "$R" commit -q -m change
+}
+
+build_base() {
+    R="$WORK/base"
+    git init -q -b master "$R"
+    put ibl5/design/components/base.css \
+        '.updater{}' '.updater__title{}' '.updater__return{}' '.lcp-control-row{}' \
+        '.ibl-btn{}' '.ibl-btn--secondary{}' '.ibl-btn--sm{}' '.ibl-data-table{}' \
+        '.ibl-card{}' '.ibl-tooltip{}' '.ibl-switch{}' '.ibl-tabs{}'
+    put ibl5/classes/Legacy/LegacyView.php \
+        '<div class="lcp-control-row">' \
+        '<a class="ibl-btn ibl-btn--sm" href="/x">Go</a>' \
+        '<p class="legacy-note">Old</p>'
+    put ibl5/jslib/app.js "el.classList.add('js-open');"
+    commit
+    git -C "$R" checkout -q -b feature
+}
+
+fresh() {
+    local dir
+    dir=$(mktemp -d "$WORK/case.XXXXXX")
+    R="$dir/repo"
+    git clone -q "$WORK/base" "$R"
+}
+
+view() { # <line>... : a new view in the clone, committed
+    put ibl5/classes/New/NewView.php "$@"
+    commit
+}
+
+# --- run and assert -----------------------------------------------------------
+
+run_check() { # args after the script; default is --since=origin/master
+    if [ "$#" -eq 0 ]; then
+        set -- --since=origin/master
+    fi
+    RC=0
+    OUT=$("$CHECK" --root="$R" "$@" 2>"$WORK/err") || RC=$?
+    ERR=$(cat "$WORK/err")
+}
+
+why() {
+    WHY="$1 (rc=$RC; stdout: $OUT; stderr: $ERR)"
+    return 1
+}
+
+want_rc() { [ "$RC" -eq "$1" ] || why "want rc=$1"; }
+want_out() { grep -qF -- "$1" <<< "$OUT" || why "stdout lacks '$1'"; }
+want_err() { grep -qF -- "$1" <<< "$ERR" || why "stderr lacks '$1'"; }
+
+# --- cases --------------------------------------------------------------------
+
+case_pr4642_replay() {
+    fresh
+    mkdir -p "$R/ibl5/classes/OffseasonChecklist"
+    cp "$FIXTURE" "$R/ibl5/classes/OffseasonChecklist/OffseasonChecklistView.php"
+    commit
+    run_check
+    want_rc 1 || return 1
+    local count name
+    count=$(grep -c '^ibl5/' <<< "$OUT")
+    [ "$count" -eq 5 ] || { why "want 5 finding lines, got $count"; return 1; }
+    for name in offseason-step-label offseason-step-status offseason-step-last-run offseason-step-note; do
+        want_out ": $name: new class family 'offseason'" || return 1
+    done
+    count=$(grep -c 'ibl-btn: old part; use d-btn' <<< "$OUT")
+    [ "$count" -eq 1 ] || { why "want one ibl-btn line, got $count"; return 1; }
+}
+
+case_d_parts_view_passes() {
+    fresh
+    view '<div class="d-card d-card-body">' '<button class="d-btn d-btn-primary">Go</button>' \
+        '<span class="d-none-custom">x</span>'
+    run_check
+    want_rc 0
+}
+
+case_data_table_passes() {
+    fresh
+    view '<table class="ibl-data-table">'
+    run_check
+    want_rc 0
+}
+
+case_escape_with_reason_passes() {
+    fresh
+    view '<div class="zork-panel"><?php /* design-ok: one-off print layout */ ?>'
+    run_check
+    want_rc 0
+}
+
+case_escape_without_reason_fails() {
+    fresh
+    view '<div class="zork-panel"><!-- design-ok: -->'
+    run_check
+    want_rc 1 && want_out 'zork-panel'
+}
+
+case_moved_markup_passes() {
+    fresh
+    : > "$R/ibl5/classes/Legacy/LegacyView.php"
+    put ibl5/modules/Moved/index.php \
+        '        <div class="lcp-control-row">' \
+        '            <a class="ibl-btn ibl-btn--sm" href="/x">Go</a>' \
+        '        <p class="legacy-note">Old</p>'
+    commit
+    run_check
+    want_rc 0
+}
+
+case_rewritten_old_line_fails() {
+    fresh
+    put ibl5/classes/Legacy/LegacyView.php \
+        '<div class="lcp-control-row">' \
+        '<a class="ibl-btn ibl-btn--sm" href="/y">Go</a>' \
+        '<p class="legacy-note">Old</p>'
+    commit
+    run_check
+    want_rc 1 && want_out 'ibl-btn'
+}
+
+case_new_ibl_block_fails() {
+    fresh
+    view '<div class="ibl-widget">'
+    run_check
+    want_rc 1 && want_out "new ibl- part 'ibl-widget'"
+}
+
+case_same_pr_css_family_fails() {
+    fresh
+    printf '%s\n' '.zork-x{}' >> "$R/ibl5/design/components/base.css"
+    view '<div class="zork-x">'
+    run_check
+    want_rc 1 && want_out 'zork-x'
+}
+
+case_tailwind_first_use_passes() {
+    fresh
+    view '<div class="aspect-video flex">'
+    run_check
+    want_rc 0
+}
+
+case_dynamic_class_skipped() {
+    fresh
+    put ibl5/classes/New/NewView.php \
+        '<div class="<?= HtmlSanitizer::e($alertClass) ?>">' \
+        "echo '<div class=\"team-' . \$tid . '\">';" \
+        'echo "<span class=\"{$cls}\">";' \
+        '<div class="<?php echo $x; ?>">' \
+        '<div class="<?= $on ? $a : $b ?>">' \
+        "echo '<div class=\"' . (\$on ? \$a : \$b) . '\">';"
+    commit
+    run_check
+    want_rc 0
+}
+
+case_tailwind_rare_roots_pass() {
+    fresh
+    view '<table class="caption-bottom">' \
+        '<div class="flow-root filter-none mask-none perspective-near backface-hidden scheme-dark">' \
+        '<div class="absolute contain-layout scrollbar-none zoom-50 placeholder-gray-500 mbs-2 mbe-2 pbs-2 pbe-2">'
+    run_check
+    want_rc 0
+}
+
+# A quoted name that PHP code inside the attribute yields is fixed, so it is judged.
+case_fixed_name_in_expression_fails() {
+    local want line
+    while IFS='|' read -r want line; do
+        fresh
+        view "$line"
+        run_check
+        want_rc 1 && want_out "$want" || { WHY="$line: $WHY"; return 1; }
+    done <<'ROWS'
+ibl-btn: old part|return '<a class="' . ($primary ? 'ibl-btn' : 'd-btn') . '">';
+zork-new: new class family|return '<a class="d-card ' . ($on ? 'zork-new' : '') . '">';
+ibl-btn: old part|<a class="<?= $p ? "ibl-btn" : "" ?>">
+zork-on: new class family|<div class="d-card<?= $on ? " zork-on" : "" ?>">
+zork-no: new class family|<div class="<?= $on ? 'd-card' : 'zork-no' ?>">
+zork-dq: new class family|return '<a class="' . ($p ? "d-btn" : "zork-dq") . '">';
+zork-sq: new class family|return "<a class='" . ($p ? 'd-btn' : 'zork-sq') . "'>";
+zork-es: new class family|return "<a class=\"" . ($p ? "d-btn" : "zork-es") . "\">";
+zork-nest: new class family|<p class="<?= $a === 'x' ? 'd-card' : ($b ? 'zork-nest' : '') ?>">
+zork-nul: new class family|<p class="<?= $map[$k] ?? 'zork-nul' ?>">
+zork-elv: new class family|<p class="<?= $c ?: 'zork-elv' ?>">
+zork-cat: new class family|<p class="<?= 'zork-cat ' . $x ?>">
+zork-esc: new class family|<p class="<?= HtmlSanitizer::e($on ? 'zork-esc' : '') ?>">
+zork-mat: new class family|<p class="<?= match ($k) { 'a' => 'zork-mat', default => '' } ?>">
+zork-ech: new class family|<p class="<?php if ($on) { echo 'zork-ech'; } ?>">
+zork-aft: new class family|return '<p class="' . ($on ? "d-card" : '') . ' zork-aft">';
+zork-two: new class family|<p class="<?= $a ? "d-card" : "" ?>"><b class="zork-two">
+ibl-btn: old part|<a class="ibl-btn--<?= $p ? 'primary' : 'sm' ?>">
+ROWS
+}
+
+case_expression_non_class_strings_skipped() {
+    fresh
+    put ibl5/classes/New/NewView.php \
+        "echo '<p class=\"' . (\$m === 'zork-a' ? 'legacy-note' : '') . '\">';" \
+        "<p class=\"<?= 'zork-b' === \$m ? 'legacy-note' : '' ?>\">" \
+        "<p class=\"<?= \$a && \$m !== 'zork-c' ? 'legacy-note' : '' ?>\">" \
+        "<p class=\"<?= \$map['zork-d'] ?>\">" \
+        "<p class=\"<?= ['zork-e' => 'x'][\$k] ?>\">" \
+        "<p class=\"<?= cls(\$on ? 'zork-f' : 'zork-g') ?>\">" \
+        "<p class=\"<?= match (\$k) { 'zork-h' => 'legacy-note', default => '' } ?>\">" \
+        "echo '<p class=\"legacy-note\"' . (\$on ? 'zork-i' : '') . '>';" \
+        "<p class=\"legacy-note\" data-x=\"<?= \$on ? 'zork-j' : '' ?>\">" \
+        "<p class=\"legacy-<?= \$on ? 'note' : 'zorknote' ?>\">" \
+        "echo '<p class=\"legacy-' . (\$on ? 'note' : 'zorknote') . '\">';" \
+        "<p class=\"<?= \$on ? 'zork' : 'zark' ?>-row\">" \
+        "<p class=\"<?= \$x . 'zork' ?>\">" \
+        "return has(\$h, 'class=\"legacy-note') ? 'zork-k' : 'zork-l';" \
+        "<p class=\"ibl-data-table--<?= \$on ? 'compact' : '' ?>\">"
+    commit
+    run_check
+    want_rc 0
+}
+
+# Each line is checked alone, because one name per file is reported once.
+case_glued_static_name_fails() {
+    local row want line
+    while IFS='|' read -r want line; do
+        fresh
+        view "$line"
+        run_check
+        want_rc 1 && want_out "$want" || { WHY="$line: $WHY"; return 1; }
+    done <<'ROWS'
+ibl-tab: old part|return '<a class="ibl-tab' . $activeClass . '" data-display="' . $k . '">';
+ibl-tab: old part|return '<a class="ibl-tab'.$activeClass.'">';
+ibl-btn: old part|<a class="ibl-btn<?= $on ? " active" : "" ?>">
+ibl-btn: old part|echo "<a class=\"ibl-btn{$cls}\">";
+ibl-btn: old part|echo "<a class='ibl-btn" . $cls . "'>";
+ibl-btn: old part|echo "<a class=\"ibl-btn$cls\">";
+ibl-btn: old part|return '<a class="ibl-btn--' . $variant . '">';
+zork-a: new class family|return '<td class="zork-a' . ($on ? ' zork-a' : '') . '">';
+zork-on: new class family|return '<td class="legacy-note' . ($on ? ' zork-on' : '') . '">';
+ROWS
+}
+
+case_glued_dynamic_name_skipped() {
+    fresh
+    put ibl5/classes/New/NewView.php \
+        "echo '<div class=\"' . HtmlSanitizer::e(\$c) . '\">';" \
+        "echo '<div class=\"' . \$row['some key'] . '\">';" \
+        "echo '<div class=\"legacy-note' . (\$m === 'sum' ? ' legacy-note' : '') . '\">';" \
+        "echo '<div class=\"ibl-' . \$part . '\">';" \
+        "echo '<div class=\"ibl-data-table' . \$x . ' d-btn' . \$y . '\">';" \
+        '<div class="md:flex w-1/2 w-[10px] zork-<?= $n ?>">'
+    commit
+    run_check
+    want_rc 0
+}
+
+case_glued_name_on_base_is_known() {
+    fresh
+    put ibl5/classes/Legacy/GluedView.php "echo '<p class=\"glued-row' . \$x . '\">';"
+    commit
+    git -C "$R" update-ref refs/remotes/origin/master HEAD
+    put ibl5/classes/Legacy/GluedView.php "echo '<p class=\"glued-row' . \$y . '\">';"
+    commit
+    run_check
+    want_rc 0
+}
+
+case_near_miss_attrs_ignored() {
+    fresh
+    view '$class = "zork-a";' '<div data-class="zork-b">'
+    run_check
+    want_rc 0
+}
+
+case_escaped_quotes_scanned() {
+    fresh
+    view 'echo "<div class=\"zork-c\">";' "<?php echo '<p class=\"zork-e\">x</p>'; ?>"
+    run_check
+    want_rc 1 && want_out 'zork-c' && want_out 'zork-e'
+}
+
+case_twin_switch_fails_tooltip_passes() {
+    fresh
+    view '<label class="ibl-switch">'
+    run_check
+    want_rc 1 || return 1
+    want_out 'use d-toggle' || return 1
+    fresh
+    view '<span class="ibl-tooltip">'
+    run_check
+    want_rc 0
+}
+
+case_unreadable_diff_fails_closed() {
+    fresh
+    run_check --since=no-such-ref
+    want_rc 2 && want_err 'cannot read the diff' && want_err 'Failing closed'
+}
+
+case_not_a_repo_fails_closed() {
+    R=$(mktemp -d "$WORK/plain.XXXXXX")
+    run_check
+    want_rc 2 && want_err 'not a git work tree'
+}
+
+case_stacked_iblbase_missing_ref_fails_closed() {
+    fresh
+    git -C "$R" config branch.feature.iblBase gone
+    run_check "--root=$R"
+    want_rc 2 && want_err 'does not resolve'
+}
+
+case_unknown_flag_rejected() {
+    fresh
+    run_check --bogus
+    want_rc 2 && want_err '--bogus'
+}
+
+case_empty_since_rejected() {
+    fresh
+    run_check --since=
+    want_rc 2 && want_err '--since needs a ref'
+}
+
+case_stacked_iblbase_resolves() {
+    fresh
+    git -C "$R" checkout -q -b parent origin/master
+    printf '%s\n' '.zork-x{}' >> "$R/ibl5/design/components/base.css"
+    put ibl5/classes/Parent/ParentView.php '<div class="zork-x">'
+    commit
+    git -C "$R" update-ref refs/remotes/origin/parent parent
+    git -C "$R" checkout -q -b kid parent
+    put ibl5/classes/Kid/KidView.php '<div class="zork-y">'
+    commit
+    git -C "$R" config branch.kid.iblBase parent
+    run_check "--root=$R"
+    want_rc 0 || return 1
+    git -C "$R" config --unset branch.kid.iblBase
+    run_check "--root=$R"
+    want_rc 1 && want_out 'zork-y'
+}
+
+case_empty_range_passes() {
+    fresh
+    run_check
+    want_rc 0 && want_out 'no added markup lines'
+}
+
+case_untracked_view_scanned() {
+    fresh
+    put ibl5/classes/Zork/ZorkView.php '<div class="zork-z">'
+    run_check
+    want_rc 1 && want_out 'zork-z'
+}
+
+case_out_of_scope_path_ignored() {
+    fresh
+    put ibl5/tests/Zork/ZorkTest.php '<div class="zork-t">'
+    commit
+    run_check
+    want_rc 0
+}
+
+# CI checks out the PR merge commit. The stored base.sha can be older than the master
+# it was built on, and then master's newer lines read as the PR's own.
+case_ci_diffs_from_merge_commit_parent() {
+    local stale run_line
+    fresh
+    stale=$(git -C "$R" rev-parse origin/master)
+    git -C "$R" checkout -q -b newer origin/master
+    put ibl5/classes/Master/MasterView.php '<a class="ibl-btn">'
+    commit
+    git -C "$R" checkout -q -b pr origin/master
+    put ibl5/classes/New/NewView.php '<div class="d-card">'
+    commit
+    git -C "$R" checkout -q newer
+    git -C "$R" merge -q --no-ff -m merge pr
+    run_check "--since=$stale"
+    want_rc 1 || return 1
+    run_check '--since=HEAD^1'
+    want_rc 0 || return 1
+    run_line=$(grep -E '^ *bin/check-design-kit ' "$REPO/.github/workflows/pr-meta-checks.yml")
+    case "$run_line" in
+        *'--since=HEAD^1') ;;
+        *) why "pr-meta-checks.yml does not use --since=HEAD^1: $run_line"; return 1 ;;
+    esac
+}
+
+case_doc_table_lists_every_twin() {
+    local twins value doc="$REPO/.claude/rules/css-architecture.md"
+    RC=0
+    OUT=""
+    ERR=""
+    twins=$(python3 -c 'import runpy,sys; print("\n".join(sorted(set(runpy.run_path(sys.argv[1])["TWINS"].values()))))' "$CHECK") \
+        || { why "could not load TWINS"; return 1; }
+    [ -n "$twins" ] || { why "TWINS is empty"; return 1; }
+    while IFS= read -r value; do
+        grep -qF -- "\`$value\`" "$doc" || { why "css-architecture.md lacks \`$value\`"; return 1; }
+    done <<< "$twins"
+}
+
+# --- runner -------------------------------------------------------------------
+
+if [ "$#" -eq 0 ]; then
+    set -- "${CASES[@]}"
+fi
+for name in "$@"; do
+    case " ${CASES[*]} " in
+        *" $name "*) ;;
+        *) echo "unknown case: $name" >&2; exit 2 ;;
+    esac
+done
+
+build_base
+FAILED=0
+for name in "$@"; do
+    WHY=""
+    if "case_$name"; then
+        echo "PASS $name"
+    else
+        echo "FAIL $name: $WHY"
+        FAILED=$((FAILED + 1))
+    fi
+done
+[ "$FAILED" -eq 0 ]

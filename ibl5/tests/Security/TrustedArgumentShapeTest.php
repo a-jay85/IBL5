@@ -81,9 +81,9 @@ final class TrustedArgumentShapeTest extends TestCase
 
     public function testClassifierRejectsStaticCallArgument(): void
     {
-        $src = '<?= HtmlSanitizer::trusted(PageLayout::renderFontPreconnectLinks()) ?>';
+        $src = '<?= HtmlSanitizer::trusted(PageLayout::renderFontPreloadLinks()) ?>';
 
-        $this->assertSame(['PageLayout::renderFontPreconnectLinks()'], self::nonRuleShapedTrustedArguments($src));
+        $this->assertSame(['PageLayout::renderFontPreloadLinks()'], self::nonRuleShapedTrustedArguments($src));
     }
 
     public function testClassifierRejectsPropertyFetchArgument(): void

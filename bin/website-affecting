@@ -134,7 +134,7 @@ is_ci_meta_exempt() {
         .github/workflows/codeql.yml)                return 0 ;;  # CodeQL static analysis of JS/TS + workflows — no app run, no E2E/Lighthouse render
         .github/workflows/eslint.yml)                return 0 ;;  # ESLint of e2e specs (bun run lint:e2e) — static lint, no app run, no E2E/Lighthouse
         .github/workflows/gitleaks.yml)              return 0 ;;  # gitleaks secret scan — no app run, no E2E/Lighthouse
-        .github/workflows/pr-meta-checks.yml)        return 0 ;;  # bin/ meta-checks (check-docs/adr/hot-files/orphan-css…), install:false — no composer/app code, no E2E/Lighthouse
+        .github/workflows/pr-meta-checks.yml)        return 0 ;;  # bin/ meta-checks (check-docs/adr/hot-files…), install:false — no composer/app code, no E2E/Lighthouse
         .github/workflows/pr-collisions-cron.yml)    return 0 ;;  # gh CLI + git PR-collision sweep (schedule) — no app run, no E2E/Lighthouse
         .github/workflows/log-review.yml)            return 0 ;;  # SSH prod log fetch + Discord DM (schedule) — no app run, no E2E/Lighthouse
         .github/workflows/db-backup.yml)             return 0 ;;  # prod DB dump + restore self-test (schedule) — no app boot, no E2E/Lighthouse

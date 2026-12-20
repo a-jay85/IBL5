@@ -13,7 +13,7 @@
 #   1. No-loss    : every baseline token survives in rules ∪ detail
 #   2. Residency  : every operative token (bold/gate/fenced) survives in rules file specifically
 #   3. Orphans    : every Why: _…-detail.md § <heading> pointer in rules resolves
-#   4. Size caps  : _architect-contract.md ≤ 36352 B (raised from 35840 for the outcome-line bullet, gate [OC], ADR-0336; before that from 34816 for the parser-tool naming bullet, gate [PT]; before that from 33792 for the After merge rows bullet and the auto:mac sentence, ADR-0198; before that from 33280 for the trace-pinned engine port bullet, ADR-0266; before that from 32768 for the gate [HC] sentence and the slop-ok markers that clear old prose tells, matrix row 9; before that from 31744 for the SQL-equivalent rewrite bullet, ADR-0248; before that from 31232 for the narrow-check sentence, ADR-0199 addendum; before that from 30208, ADR-0206), _plan-verification.md ≤ 21504 B
+#   4. Size caps  : _architect-contract.md ≤ 36864 B (raised from 36352 for the clear and close-call design-decision bullets, PR #4812; before that from 35840 for the outcome-line bullet, gate [OC], ADR-0336; before that from 34816 for the parser-tool naming bullet, gate [PT]; before that from 33792 for the After merge rows bullet and the auto:mac sentence, ADR-0198; before that from 33280 for the trace-pinned engine port bullet, ADR-0266; before that from 32768 for the gate [HC] sentence and the slop-ok markers that clear old prose tells, matrix row 9; before that from 31744 for the SQL-equivalent rewrite bullet, ADR-0248; before that from 31232 for the narrow-check sentence, ADR-0199 addendum; before that from 30208, ADR-0206), _plan-verification.md ≤ 21504 B
 #   5. Read budget: every plan-architect def carries the no-re-read bounds (check_read_budget)
 #                   (only enforced when the detail file exists — skipped on the un-split tree)
 #   6. Mutation rule: full-matrix mutation-rule text stays in the contract and _validate-and-write.md gate 9
@@ -26,7 +26,7 @@
 #      bin/test-architect-contract-split --help       (usage)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
-CONTRACT_CAP_BYTES=36352
+CONTRACT_CAP_BYTES=36864
 VERIFICATION_CAP_BYTES=21504
 # --print-caps [--ref=<rev>]: read-only. One TAB row per capped file:
 # path, "file", cap, bytes at <rev> (default HEAD), headroom.
@@ -690,6 +690,35 @@ expect_mutation_pointers_fails() {
   fi
 }
 
+# -- The append block guards DRAFT with the short form --------------------------
+# `${DRAFT:?}` is 1 byte longer than `${DRAFT?}` and would push a full contract over its
+# cap. The caps below come from the file's own size, so a later trim leaves this check valid.
+check_draft_guard() {
+  local contract="$1" longer size st_mark st_f0 over at
+  if ! grep -qF -- 'cat >> "${DRAFT?}"' "$contract"; then
+    h_fail 'architect contract append block lost its ${DRAFT?} guard'
+    return
+  fi
+  size="$(wc -c < "$contract")"
+  longer="$(mktemp)"
+  sed 's/"${DRAFT?}"/"${DRAFT:?}"/' "$contract" > "$longer"
+
+  h_mark st_mark; st_f0=$H_FAIL
+  check_pair "$CONTRACT_BASELINE" "$longer" "$CONTRACT_DETAIL" draft-guard "$((size))" true >/dev/null 2>&1
+  over=$((H_FAIL - st_f0)); h_rewind "$st_mark"
+
+  h_mark st_mark; st_f0=$H_FAIL
+  check_pair "$CONTRACT_BASELINE" "$longer" "$CONTRACT_DETAIL" draft-guard "$((size + 1))" true >/dev/null 2>&1
+  at=$((H_FAIL - st_f0)); h_rewind "$st_mark"
+  rm -f "$longer"
+
+  # The other spelling also differs from the baseline fence, so compare the two counts:
+  # only the size check may differ between them.
+  if [[ $((over - at)) -ne 1 ]]; then
+    h_fail "$(printf '${DRAFT:?} must cost exactly 1 byte over the size cap (over=%d at=%d)' "$over" "$at")"
+  fi
+}
+
 # -- Assertion 9: the moved plan gates stay in the companions and stay reachable -
 # Steps 4 and 5 live in _validate-and-write.md, and the Step 4.5 hold challenge plus two
 # remediation blocks live in _hold-and-remediation.md. SKILL.md keeps stubs that name them.
@@ -849,6 +878,7 @@ else
     true
 
   check_read_budget
+  check_draft_guard "$CONTRACT_RULES"
   check_added_rules "$CONTRACT_RULES"
   check_mutation_rule "$CONTRACT_RULES" "$REPO_ROOT/.claude/skills/plan/_validate-and-write.md"
   check_mutation_pointers "$CONTRACT_RULES" "$CONTRACT_DETAIL" "$REPO_ROOT/.claude/skills/plan/_validate-and-write.md"

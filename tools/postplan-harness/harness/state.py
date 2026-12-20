@@ -174,7 +174,9 @@ class PlanInfo:
     reuse_section: str = ""
     hold_justification: str = ""
     outcome_line: Optional[str] = None   # `**Outcome:** ` text under `## Outcome` (ADR-0336)
+    proof_line: Optional[str] = None     # `**Proof:** ` text under `## Outcome` (ADR-0351)
     no_adr_markers: list[str] = field(default_factory=list)  # raw `<!-- no-adr: ... -->` comments, in plan order
+    close_calls: list[tuple[str, str, str]] = field(default_factory=list)  # exact-shape close-call lines (choice, other, reason), plan order
     variant_selection: Optional[str] = None            # "highest" when multi-variant selection ran
     rejected: list[str] = field(default_factory=list)  # basenames of non-selected candidates
     stop_condition: str = ""                                  # "" = absent
@@ -340,6 +342,8 @@ class RunResult:
     review_owed: dict | None = None  # review-owed decision (fidelity.fire_review_owed); omitted from result.json when unset
     rebase_only: dict | None = None  # rebase-only mode record (eligible, hold, pre/post patch-id, pushed, noop, record_refreshed); omitted from result.json when unset
     red_ci_rescue: dict | None = None  # red-CI rescue record (outcome, ci_fix_ran, ci_fix_commits, ci_fix_local_commits, final_ci_exit, attempt_marked); omitted from result.json when unset
+    jsb_proof: object | None = None  # jsb_proof.check StageResult; None = the check did not run; omitted from result.json when unset
+    thread_rescue: dict | None = None  # thread-rescue record (outcome, held_for_owner, fixed, pushed_head); omitted from result.json when unset
     fired_by: str = "unknown"  # POSTPLAN_FIRED_BY caller label (attribution only; never read by a decision)
     pause_edit_sid: Optional[str] = None  # S of a recorded interrupted edit (ADR-0143 addendum 2026-10-10); omitted from result.json when unset
     audit: list[str] = field(default_factory=list)
@@ -347,7 +351,7 @@ class RunResult:
     def to_json(self) -> str:
         d = asdict(self)
         for key in ("error_cmd", "error_output_tail", "block_cause", "gate_fix", "conformance_fix", "slim_review",
-                    "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "rebase_only", "review_owed", "red_ci_rescue", "backlog_closes"):   # unset → result.json byte-identical
+                    "pause_edit_sid", "conflict_rung", "conflict_fix_summary", "rearm", "rebase_only", "review_owed", "red_ci_rescue", "thread_rescue", "jsb_proof", "backlog_closes"):   # unset → result.json byte-identical
             if not d.get(key):
                 d.pop(key, None)
         if self.classification:

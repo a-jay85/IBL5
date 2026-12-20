@@ -1,6 +1,6 @@
 ---
 description: Static utility classes for consistent basketball stat formatting (percentages, per-game averages, totals) and safe type conversion.
-last_verified: 2026-10-10
+last_verified: 2026-12-10
 ---
 
 # BasketballStats Module - Basketball Statistics Formatting and Utilities
@@ -104,6 +104,8 @@ Stat table classes in `Tables/` for different stat-view formats:
 - `SeasonAverages.php`: full-season per-game averages
 - `SeasonTotals.php`: full-season counting totals
 - `SplitStats.php`: situational / split-based stat views
+- `TeamStatsRowHelper.php`: shared row helper for team stat tables
+- `TeamStatsTableContext.php`: shared context object for team stat tables
 
 ### StatsSanitizer
 
@@ -194,10 +196,10 @@ $points = StatsFormatter::calculatePoints($fgm, $ftm, $tgm);
 ## Testing
 
 Comprehensive tests are provided in `/ibl5/tests/BasketballStats/`:
-- `StatsFormatterTest.php` - 100+ test cases covering all formatting scenarios
-- `StatsSanitizerTest.php` - 50+ test cases covering all sanitization scenarios
+- `StatsFormatterTest.php`: formatting scenarios
+- `StatsSanitizerTest.php`: sanitization scenarios
 
 ## Related Documentation
 
 - For player statistics display, see `Player\` module
-- For team statistics, see `TeamStats` class
+- For team statistics, see `TeamStatsCalculator`

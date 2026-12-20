@@ -320,11 +320,29 @@ func twoPtBucketWeight(p onCourt) float64 {
 // at runtime rather than persisted across ports — the same caveat the J9
 // LeagueShotBaseline field (RealLifeFGA) already carries for an identical
 // field-addition case.
+//
+// DB0 above 0 is the rate after this game's depth-chart settings
+// (applyGameSettings), which replaces the season rate.
 func threePtBucketWeight(p onCourt) float64 {
+	if p.DB0 > 0 {
+		return p.DB0
+	}
 	if p.RealLifeMIN > 0 {
 		return per48Min(p.RealLife3GA, p.RealLifeMIN)
 	}
 	return twoPtBucketWeight(p) * threePtPropensity(p)
+}
+
+// threePARate is the +0xDA8 season three-point-attempt rate, 3GA/MIN×48. The
+// game settings pass (FUN_004e4e90) rewrites +0xDB0 and leaves +0xDA8 alone, so
+// a routine that reads +0xDA8 must not see this game's settings. The block step
+// is one: FUN_004e3400 loads it at 0x4e366b. Without real-life minutes it falls
+// back to threePtBucketWeight's stand-in.
+func threePARate(p onCourt) float64 {
+	if p.RealLifeMIN > 0 {
+		return per48Min(p.RealLife3GA, p.RealLifeMIN)
+	}
+	return threePtBucketWeight(p)
 }
 
 // andOneBucketWeight is the matchup×0.25 + made-rate stand-in, floored to

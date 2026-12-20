@@ -1,6 +1,6 @@
 ---
 description: Rationale for renaming reserved-word rating columns and fixing the r_to meaning-flip across ibl_plr and ibl_hist, enforced by a new PHPStan rule.
-last_verified: 2026-10-10
+last_verified: 2026-12-10
 ---
 
 # ADR-0008: Ban Reserved-Word Rating Columns
@@ -35,7 +35,7 @@ Migration 113 renames the offending columns: `to` → `r_trans_off`, `do` → `r
 - Positive: `r_tvr` and `r_trans_off` have single, unambiguous meanings across live, snapshot, archive, and hist layers; the `RefreshIblHistStep` alias-flip is gone.
 - Positive: `bin/db-query` and ad-hoc reporting can use modern snake_case identifiers on `ibl_sim_dates`.
 - Negative: one-time PHP sweep across 28 repositories/services/views plus test fixtures. Mitigated by `SchemaValidator` hard-failing at boot if any rename regressed, and the new `BanReservedWordColumnsRule` catching missed sites in review.
-- Negative: legacy filter-form API on `PlayerDatabase` keeps `do` / `to` / `r_to` as form-field names, mapped via `COLUMN_MAP` — one extra translation layer, documented in the class.
+- Negative: the legacy player-search filter form keeps `do` / `to` / `r_to` as form-field names, which `PlayerSearchRepository` maps to the real columns. This is one extra translation layer.
 
 ## References
 

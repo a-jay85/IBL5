@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The greps below read small fixed strings, so a pipefail race on grep -q cannot flip a case.
+# shellcheck disable=SC2337
 # test-pr-cycle — behaviour tests for bin/pr-cycle.
 #
 # Covers selection, readying, arming, merge confirmation, ledgering, the caps and stops,
@@ -142,6 +144,8 @@ printf '%s\n' "\$*" >> "\$S/gh.argv"
 num=""
 for a in "\$@"; do case "\$a" in [0-9]*) num="\$a"; break ;; esac; done
 case "\$*" in
+    *"/check-runs"*)
+        if [[ -f "\$S/check-runs.json" ]]; then cat "\$S/check-runs.json"; fi ;;
     *"--json number,headRefName,autoMergeRequest,mergeStateStatus"*)
         # Fix 1: armed-state fetch. gh-fail-armed forces non-zero exit.
         [[ -f "\$S/gh-fail-armed" ]] && exit 5
@@ -441,7 +445,7 @@ reset_state() {
           "$SCRATCH"/dm-* "$SCRATCH"/state-* \
           "$SCRATCH"/verdictview-*.json "$SCRATCH"/tree-* "$SCRATCH"/gh-fail-verdict \
           "$SCRATCH"/prlist.tsv "$SCRATCH"/gh-fail-prlist \
-          "$SCRATCH"/armed-state.json "$SCRATCH"/gh-fail-armed \
+          "$SCRATCH"/armed-state.json "$SCRATCH"/gh-fail-armed "$SCRATCH"/check-runs.json \
           "$SCRATCH"/patchid-*.txt "$SCRATCH"/mss-* "$SCRATCH"/sleep.argv "$SCRATCH"/gh-fail-view
     rm -rf "$SCRATCH/harness-out"
     rm -f "$BIN/sleep"
@@ -469,6 +473,7 @@ run_in() {
     [[ -n "${UPOLLS+x}" ]]    && extra+=("PR_CYCLE_UNKNOWN_POLLS=$UPOLLS")
     [[ -n "${USLEEP+x}" ]]    && extra+=("PR_CYCLE_UNKNOWN_SLEEP=$USLEEP")
     [[ -n "${DIRTYRES+x}" ]]  && extra+=("PR_CYCLE_DIRTY_RESERVE=$DIRTYRES")
+    [[ -n "${THRESCUE+x}" ]]  && extra+=("PR_CYCLE_THREAD_RESCUE=$THRESCUE")
     ERR="$SCRATCH/last.err"
     OUT="$(cd "$cwd" && env -u LAUNCHCTL_CMD HOME="$SCRATCH" PATH="$BIN:$PATH" "${extra[@]+"${extra[@]}"}" \
         PR_CYCLE_ATTACK_CMD="$BIN/attack" \
@@ -874,7 +879,7 @@ grep -qF "$_want_fsb" "$SCRATCH/dm.argv" || fail "fleet-skip-baseline: DM lacks 
 _full_fsb="pr-cycle finished — $_want_fsb, armed 0, your turn 2 — done"
 grep -qF "$_full_fsb" <<< "$OUT" || fail "fleet-skip-baseline: stdout finish line is not '$_full_fsb' (out: $OUT)"
 grep -qF "$_full_fsb" "$SCRATCH/dm.argv" || fail "fleet-skip-baseline: DM body lacks '$_full_fsb'"
-[[ "$(grep -F '3478' "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '3478\tfired\tfailed\tno-log')" ]] \
+[[ "$(grep -F '3478' "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '3478\tnot-fired\t-\tfleet-skip: bot')" ]] \
     || fail "fleet-skip-baseline: result row is '$(grep -F '3478' "$SCRATCH/res/result.tsv" 2>/dev/null)'"
 end_case "fleet-skip-baseline"
 fi
@@ -891,6 +896,45 @@ run --worker
 grep -qxF '#3478 skipped bot' <<< "$OUT" || fail "fleet-skip-stale-log: '#3478 skipped bot' missing (out: $OUT)"
 grep -qF 'fired 1 (shipped 1,' <<< "$OUT" || fail "fleet-skip-stale-log: want shipped 1 (101 only) (out: $OUT)"
 end_case "fleet-skip-stale-log"
+fi
+
+# backlog#2464: the tick gives a daily retry back on a `stale` row, so an earlier run's log must
+# never supply one for a PR the fleet skipped this run. A usage-gate skip stays `paused`.
+if should_run "fleet-skip-old-log-result-row"; then
+begin_case
+fsk_setup 101 104 105
+rm -rf "$SCRATCH/res"
+for _p in 104 105; do
+    printf 'post-plan-fleet: %s\n' outcome=stale reason=head-moved > "$SCRATCH/fleetlogs/post-plan-fleet-$_p.log"
+done
+echo 'printf "post-plan-fleet: %s\n" outcome=stale reason=head-moved > "$S/fleetlogs/post-plan-fleet-101.log"' > "$SCRATCH/ready-hook"
+{   fleet_skip_row 104 'no worktree'
+    fleet_skip_row 105 'post-plan paused by usage gate; coordinator resumes it'
+} > "$SCRATCH/ready-out"
+PR_CYCLE_RESULT_FILE="$SCRATCH/res/result.tsv" run --worker
+rm -f "$SCRATCH/ready-hook"
+[[ $RC -eq 0 ]] || fail "fleet-skip-old-log-result-row: exit $RC, want 0"
+for _want in '101\tfired\tstale\thead-moved' '104\tnot-fired\t-\tfleet-skip: no worktree' \
+             '105\tfired\tpaused\tusage-gate'; do
+    grep -qxF "$(printf '%b' "$_want")" "$SCRATCH/res/result.tsv" \
+        || fail "fleet-skip-old-log-result-row: no '$_want' row: $(cat "$SCRATCH/res/result.tsv" 2>/dev/null)"
+done
+end_case "fleet-skip-old-log-result-row"
+fi
+
+# backlog#2464: the fleet crashed before its runner wrote a log, so the `stale` log on disk is an
+# earlier run's. It must not read as this run's stale skip.
+if should_run "fleet-crash-old-stale-log"; then
+begin_case
+fsk_setup 101
+rm -rf "$SCRATCH/res"
+printf 'post-plan-fleet: %s\n' outcome=stale reason=head-moved > "$SCRATCH/fleetlogs/post-plan-fleet-101.log"
+echo 1 > "$SCRATCH/ready-rc"
+PR_CYCLE_RESULT_FILE="$SCRATCH/res/result.tsv" run --worker
+rm -f "$SCRATCH/ready-rc"
+[[ "$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '101\tnot-fired\t-\told-log')" ]] \
+    || fail "fleet-crash-old-stale-log: row is '$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)'"
+end_case "fleet-crash-old-stale-log"
 fi
 
 # A fired PR with no log and no SKIP row is still a real failure.
@@ -1486,7 +1530,7 @@ reset_state
 TSPIN="${TSBASE}1"
 RUNNER="/tmp/pr-cycle-$TSPIN.sh"
 rm -f "$RUNNER" "/tmp/pr-cycle-$TSPIN.log"
-PR_CYCLE_DRY_LAUNCH=1 TSPIN="$TSPIN" run --go
+PR_CYCLE_DRY_LAUNCH=1 TSPIN="$TSPIN" THRESCUE=0 run --go
 [[ $RC -eq 0 ]] || fail "--go (dry launch) exit $RC, want 0"
 _outer_base=$CASE_BASE
 begin_case
@@ -1528,6 +1572,8 @@ grep -qE '^export PR_CYCLE_REBASE_ONLY_HELD=' "$RUNNER" \
     || fail "rebase-only-env-forwarded: runner does not export the REBASE_ONLY_HELD seam"
 grep -qE '^export PR_CYCLE_DIRTY_RESERVE=' "$RUNNER" \
     || fail "dirty-reserve-env-forwarded: runner does not export the DIRTY_RESERVE seam"
+_rv_thr="$(bash -c "$(grep -m1 '^export PR_CYCLE_THREAD_RESCUE=' "$RUNNER"); printf '%s' \"\$PR_CYCLE_THREAD_RESCUE\"")"
+[[ "$_rv_thr" == "0" ]] || fail "thread-rescue-env-forwarded: runner PR_CYCLE_THREAD_RESCUE='$_rv_thr', want 0"
 _rv_dres="$(bash -c "$(grep -m1 '^export PR_CYCLE_DIRTY_RESERVE=' "$RUNNER"); printf '%s' \"\$PR_CYCLE_DIRTY_RESERVE\"")"
 [[ "$_rv_dres" == "3" ]] || fail "dirty-reserve-env-forwarded: runner PR_CYCLE_DIRTY_RESERVE='$_rv_dres', want 3"
 _rv_maxready="$(bash -c "$(grep -m1 '^MAX_READY=' "$RUNNER"); printf '%s' \"\$MAX_READY\"")"
@@ -1843,9 +1889,8 @@ g_no_bucket_cond() {
     # The guard still catches bucket-conditional logic outside that function. The your-turn
     # grouping awk is the second exempt span: it sorts rows into display groups and decides
     # nothing about arming (it starts at the yt-g cleanup line and ends at its print redirect).
-    ! noncomment "$1" \
-        | awk '/^_bucket_emoji\(\)[[:space:]]*\{/{skip=1; next} skip && /^\}[[:space:]]*$/{skip=0; next} skip{next} /rm -f .*yt-g\[1-5\]/{gskip=1; next} gskip && /print > \(d "\/yt-g"/{gskip=0; next} gskip{next} {print}' \
-        | grep -qE 'FEAT-AWAITING-SIGNOFF|PIPELINE-HELD|UNCLEARED|[^-A-Z_]HELD[^-A-Z_]'
+    ! grep -qE 'FEAT-AWAITING-SIGNOFF|PIPELINE-HELD|UNCLEARED|[^-A-Z_]HELD[^-A-Z_]' < <(noncomment "$1" \
+        | awk '/^_bucket_emoji\(\)[[:space:]]*\{/{skip=1; next} skip && /^\}[[:space:]]*$/{skip=0; next} skip{next} /rm -f .*yt-g\[1-5\]/{gskip=1; next} gskip && /print > \(d "\/yt-g"/{gskip=0; next} gskip{next} {print}')
 }
 # Sibling of g_no_bucket_cond: both of its awk skip spans must open AND close. If the closing
 # line (`}` of _bucket_emoji, or the yt-g print redirect) is reworded, the skip stays open to
@@ -1866,10 +1911,10 @@ g_no_sleep() {
          /(^|[^A-Za-z_])sleep[[:space:]]/ { if (r) i++; else o++ }
          END { exit (o == 0 && i <= 1) ? 0 : 1 }' "$1"
 }
-g_no_poll()        { ! noncomment "$1" | grep -qE -- '--json state|_poll_merge|_reconcile'; }
+g_no_poll()        { ! grep -qE -- '--json state|_poll_merge|_reconcile' < <(noncomment "$1"); }
 g_one_ready()      { [[ "$(noncomment "$1" | grep -cE '"\$PR_CYCLE_READY_CMD" --pr-list ')" == 1 ]] \
-                       && ! noncomment "$1" | grep -qE '"\$PR_CYCLE_READY_CMD" --pr[[:space:]]'; }
-g_no_timeout_grep(){ ! noncomment "$1" | grep -qF 'TIMED OUT waiting for'; }
+                       && ! grep -qE '"\$PR_CYCLE_READY_CMD" --pr[[:space:]]' < <(noncomment "$1"); }
+g_no_timeout_grep(){ ! grep -qF 'TIMED OUT waiting for' < <(noncomment "$1"); }
 # pr-cycle's UNKNOWN warm-up and collapse match pr-triage's action text verbatim.
 g_unknown_action_contract() {
     local triage="${2:-$SCRIPT_DIR/pr-triage}"
@@ -1877,7 +1922,7 @@ g_unknown_action_contract() {
         && [[ "$(noncomment "$1" | grep -cF '"re-check (state unknown)"')" == 2 ]]
 }
 g_cmd_prefix() {
-    ! noncomment "$1" | grep -E '^[A-Z_]+_CMD=' | grep -qv '^PR_CYCLE_'
+    ! grep -qv '^PR_CYCLE_' < <(noncomment "$1" | grep -E '^[A-Z_]+_CMD=')
 }
 # The merge-digest DM is built by .github/workflows/merge-digest-notify.yml from the sticky
 # comment, not by this driver. If `--json title,url,comments` reappears here, a second digest
@@ -2263,7 +2308,7 @@ triage_report "101 ARMABLE armed" > "$SCRATCH/triage-out"
 # here because this is the last case that needs such a body; the shared digest fixture it
 # used to borrow now lives in bin/test-digest-dm-build.
 printf '{"comments":[{"body":%s}],"headRefOid":"%s"}' \
-    "$(printf '%s\n' '<!-- pr-ready-verdict -->' 'Verdict: green.' | jq -Rs .)" \
+    "$(printf '%s\n' 'Verdict: green.' '<!-- pr-ready-verdict -->' | jq -Rs .)" \
     "deadbeefcafe$(printf '%028d' 101)" \
     > "$SCRATCH/verdictview-101.json"
 printf '%s\n' "$TREE_A" > "$SCRATCH/tree-deadbeefcafe$(printf '%028d' 101)"
@@ -3223,6 +3268,66 @@ grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "rebase-only-not-
 end_case "rebase-only-not-eligible"
 fi
 
+# backlog#2457: a DIRTY rescue hands the fleet the head SHA this run's snapshot saw, in
+# POST_PLAN_FLEET_DIRTY_HEADS, so the fleet runner can skip a rescue whose snapshot went stale.
+# A BLOCKED-CHECK PR is no DIRTY rescue and gets no entry.
+if should_run "dirty-heads-passed-to-fleet"; then
+begin_case
+_dh_sha="$(printf 'c%.0s' {1..40})"
+ro_setup 101 first-slug DIRTY
+printf '[{"number":101,"headRefName":"first-slug","autoMergeRequest":null,"mergeStateStatus":"DIRTY","headRefOid":"%s"}]\n' \
+    "$_dh_sha" > "$SCRATCH/armed-state.json"
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
+RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+[[ $RC -eq 0 ]] || fail "dirty-heads-passed-to-fleet: exit $RC, want 0"
+[[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "101:$_dh_sha" ]] \
+    || fail "dirty-heads-passed-to-fleet: fleet env was '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)', want 101:$_dh_sha"
+ro_setup 101 first-slug BLOCKED-CHECK
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
+RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+[[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "" ]] \
+    || fail "dirty-heads-passed-to-fleet: BLOCKED-CHECK PR got a dirty-heads entry: '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)'"
+rm -f "$SCRATCH/ready-hook"
+end_case "dirty-heads-passed-to-fleet"
+fi
+
+# backlog#2457: the tick's snapshot picked the PR, so its PR_CYCLE_DIRTY_HEADS entry reaches the
+# fleet even when this run's triage says BLOCKED-CHECK (the 2026-12-14 #4769 incident), and it
+# wins over this run's own armed-state head. A malformed list is dropped with a warning.
+if should_run "dirty-heads-from-tick"; then
+begin_case
+_dt_tick="$(printf 'e%.0s' {1..40})"
+_dt_own="$(printf 'c%.0s' {1..40})"
+ro_setup 101 first-slug BLOCKED-CHECK
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
+PR_CYCLE_DIRTY_HEADS="101:$_dt_tick" RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+[[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "101:$_dt_tick" ]] \
+    || fail "dirty-heads-from-tick: BLOCKED-CHECK fleet env was '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)', want 101:$_dt_tick"
+ro_setup 101 first-slug DIRTY
+printf '[{"number":101,"headRefName":"first-slug","autoMergeRequest":null,"mergeStateStatus":"DIRTY","headRefOid":"%s"}]\n' \
+    "$_dt_own" > "$SCRATCH/armed-state.json"
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
+PR_CYCLE_DIRTY_HEADS="101:$_dt_tick" RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+[[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "101:$_dt_tick" ]] \
+    || fail "dirty-heads-from-tick: tick head did not win: '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)'"
+ro_setup 101 first-slug DIRTY
+printf '[{"number":101,"headRefName":"first-slug","autoMergeRequest":null,"mergeStateStatus":"DIRTY","headRefOid":"%s"}]\n' \
+    "$_dt_own" > "$SCRATCH/armed-state.json"
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+echo 'printf "%s\n" "${POST_PLAN_FLEET_DIRTY_HEADS-UNSET}" > "$S/ready-dirty-heads"' > "$SCRATCH/ready-hook"
+PR_CYCLE_DIRTY_HEADS="101:nothex" RO_STUB_RC=0 HRHARNESS="$RO_STUB" run --worker
+[[ "$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)" == "101:$_dt_own" ]] \
+    || fail "dirty-heads-from-tick: malformed list not dropped: '$(cat "$SCRATCH/ready-dirty-heads" 2>/dev/null)'"
+grep -qF 'ignoring malformed PR_CYCLE_DIRTY_HEADS' "$ERR" \
+    || fail "dirty-heads-from-tick: no malformed-list warning"
+rm -f "$SCRATCH/ready-hook"
+end_case "dirty-heads-from-tick"
+fi
+
 # A DIRTY PR held on {1,7} is outside the rebase-only set {3,7,8}: the widened skip must not
 # swallow it. It is routed state-changed so the harness can review the rebased tree.
 if should_run "case dirty-1-7-not-skipped-not-rebase-only"; then
@@ -3302,7 +3407,7 @@ ro_setup 101 first-slug DIRTY
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 RO_STUB_RC=10 HRHARNESS="$RO_STUB" run --dry-run
 [[ "$(calls ready)" == "0" ]] || fail "rebase-only-dry-run-echo: dry run fired $(calls ready) ready calls"
-grep -E '^would run: post-plan-fleet ' <<< "$OUT" | grep -qF -- '--rebase-only-prs=101' \
+grep -qF -- '--rebase-only-prs=101' < <(grep -E '^would run: post-plan-fleet ' <<< "$OUT") \
     || fail "rebase-only-dry-run-echo: would-run line lacks --rebase-only-prs=101 (out: $OUT)"
 end_case "rebase-only-dry-run-echo"
 fi
@@ -3311,6 +3416,60 @@ fi
 # Red-CI rescue: a BLOCKED-CHECK PR whose last hold was owner-only or human-only and whose
 # diff is unchanged. The stub answers `human-only-eligible` with $HO_STUB_RC (10 = eligible).
 # ==========================================================================================
+# thread rescue: an armed PR with green checks in the OPEN-THREAD bucket.
+tr_checks() {  # $1 = check-run conclusion
+    printf '{"total_count":1,"check_runs":[{"name":"ci","status":"completed","conclusion":"%s","completed_at":"2026-10-03T00:00:00Z"}]}' "$1" \
+        > "$SCRATCH/check-runs.json"
+}
+tr_setup() {  # $1 = triage bucket, $2 = check-run conclusion
+    reset_state
+    triage_report "101 $1 rebase" > "$SCRATCH/triage-out"
+    printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+    printf '[{"number":101,"headRefName":"first-slug","autoMergeRequest":{"mergeMethod":"SQUASH"},"mergeStateStatus":"BLOCKED","headRefOid":"aaa1111","baseRefName":"master"}]' \
+        > "$SCRATCH/armed-state.json"
+    tr_checks "$2"
+}
+
+if should_run "armed_open_thread_routes_thread_rescue"; then
+begin_case
+tr_setup OPEN-THREAD success
+run --worker
+[[ $RC -eq 0 ]] || fail "armed_open_thread_routes_thread_rescue: exit $RC, want 0 (out: $OUT)"
+grep -qF -- '--pr-list 101 ' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --pr-list 101: $(ro_argv)"
+grep -qF -- '--thread-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --thread-rescue-prs=101: $(ro_argv)"
+grep -qF -- '--state-changed-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_routes_thread_rescue: argv lacks --state-changed-prs=101: $(ro_argv)"
+grep -qF '#101 — armed with open review threads: thread rescue' <<< "$OUT" \
+    || fail "armed_open_thread_routes_thread_rescue: stdout lacks the thread rescue line (out: $OUT)"
+end_case "armed_open_thread_routes_thread_rescue"
+fi
+
+if should_run "armed_open_thread_knob_off_and_ready_skip"; then
+begin_case
+tr_setup OPEN-THREAD success
+PR_CYCLE_THREAD_RESCUE=0 run --worker
+[[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_knob_off_and_ready_skip: knob 0 still fired: $(ro_argv)"
+tr_setup ARMABLE success
+run --worker
+[[ "$(calls ready)" == "0" ]] || fail "armed_open_thread_knob_off_and_ready_skip: armed ARMABLE PR fired: $(ro_argv)"
+ro_setup 101 first-slug BLOCKED-CHECK
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+jq 'map(. + {autoMergeRequest: {mergeMethod: "SQUASH"}})' "$SCRATCH/armed-state.json" \
+    > "$SCRATCH/armed-state.tmp" && mv "$SCRATCH/armed-state.tmp" "$SCRATCH/armed-state.json"
+HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --worker
+grep -qF -- '--red-ci-rescue-prs=101' <<< "$(ro_argv)" || fail "armed_open_thread_knob_off_and_ready_skip: BLOCKED-CHECK lost --red-ci-rescue-prs=101: $(ro_argv)"
+grep -qF -- '--thread-rescue-prs' <<< "$(ro_argv)" && fail "armed_open_thread_knob_off_and_ready_skip: BLOCKED-CHECK carries --thread-rescue-prs: $(ro_argv)"
+end_case "armed_open_thread_knob_off_and_ready_skip"
+fi
+
+if should_run "armed_red_open_thread_not_thread_rescued"; then
+begin_case
+tr_setup OPEN-THREAD failure
+run --worker
+[[ "$(calls ready)" == "0" ]] || fail "armed_red_open_thread_not_thread_rescued: red PR fired: $(ro_argv)"
+grep -qF 'thread rescue' <<< "$OUT" && fail "armed_red_open_thread_not_thread_rescued: stdout claims a thread rescue (out: $OUT)"
+end_case "armed_red_open_thread_not_thread_rescued"
+fi
+
 if should_run "red-ci-rescue-selected"; then
 begin_case
 ro_setup 101 first-slug BLOCKED-CHECK
@@ -3359,7 +3518,7 @@ fi
 # The runner must export the variable so the worker sees it.
 if should_run "red-ci-rescue-env-seam"; then
 begin_case
-grep -qF 'PR_CYCLE_RED_CI_RESCUE_HELD PR_CYCLE_HARNESS_OUT' "$DRIVER" \
+grep -qE '^[[:space:]]+PR_CYCLE_SKIP_HELD_UNCHANGED .*[[:space:]]PR_CYCLE_RED_CI_RESCUE_HELD[[:space:]]' "$DRIVER" \
     || fail "red-ci-rescue-env-seam: the runner env passthrough lacks PR_CYCLE_RED_CI_RESCUE_HELD"
 for _rc_mode in unset empty zero; do
     ro_setup 101 first-slug BLOCKED-CHECK
@@ -3385,7 +3544,7 @@ ro_setup 101 first-slug BLOCKED-CHECK
 printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
 HO_STUB_RC=10 HRHARNESS="$RO_STUB" run --dry-run
 [[ "$(calls ready)" == "0" ]] || fail "red-ci-rescue-dry-run-echo: dry run fired $(calls ready) ready calls"
-grep -E '^would run: post-plan-fleet ' <<< "$OUT" | grep -qF -- '--red-ci-rescue-prs=101' \
+grep -qF -- '--red-ci-rescue-prs=101' < <(grep -E '^would run: post-plan-fleet ' <<< "$OUT") \
     || fail "red-ci-rescue-dry-run-echo: would-run line lacks --red-ci-rescue-prs=101 (out: $OUT)"
 end_case "red-ci-rescue-dry-run-echo"
 fi
@@ -3437,6 +3596,26 @@ grep -qxF '#101 rebased rebase-only' <<< "$OUT" || fail "rebased-outcome-account
     || fail "rebased-outcome-accounting: TSV row is '$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)'"
 rm -rf "$SCRATCH/res" "$SCRATCH/fleetlogs"
 end_case "rebased-outcome-accounting"
+fi
+
+# backlog#2457: a rescue the fleet runner skipped as stale reaches the tick's result file as
+# `stale`, never `failed`, so the tick records no attempt and no strike for it.
+if should_run "stale-outcome-accounting"; then
+begin_case
+reset_state
+rm -rf "$SCRATCH/res"
+printf '%s' "$ATTACK_1PR" > "$SCRATCH/attack-out"
+triage_report "101 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
+rm -rf "$SCRATCH/fleetlogs"; mkdir -p "$SCRATCH/fleetlogs"
+echo 'printf "post-plan-fleet: %s\n" outcome=stale reason=head-moved > "$S/fleetlogs/post-plan-fleet-101.log"' > "$SCRATCH/ready-hook"
+PR_CYCLE_RESULT_FILE="$SCRATCH/res/result.tsv" run --worker --only 101
+rm -f "$SCRATCH/ready-hook"
+[[ $RC -eq 0 ]] || fail "stale-outcome-accounting: exit $RC, want 0"
+[[ "$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)" == "$(printf '101\tfired\tstale\thead-moved')" ]] \
+    || fail "stale-outcome-accounting: TSV row is '$(sed -n 2p "$SCRATCH/res/result.tsv" 2>/dev/null)'"
+grep -qF 'failed 0' <<< "$OUT" || fail "stale-outcome-accounting: summary counts the skip as failed (out: $OUT)"
+rm -rf "$SCRATCH/res" "$SCRATCH/fleetlogs"
+end_case "stale-outcome-accounting"
 fi
 
 # ==========================================================================================
@@ -4524,7 +4703,7 @@ reset_state
 printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
 triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" "103 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
 run --dry-run
-grep -E '^would run: post-plan-fleet ' <<< "$OUT" | grep -qF -- '--conflict-fix-prs=101,102,103' \
+grep -qF -- '--conflict-fix-prs=101,102,103' < <(grep -E '^would run: post-plan-fleet ' <<< "$OUT") \
     || fail "conflict-autofix-default-on: would-run line lacks --conflict-fix-prs=101,102,103 (out: $OUT)"
 end_case "conflict-autofix-default-on"
 fi
@@ -4535,7 +4714,7 @@ reset_state
 printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
 triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" "103 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
 PR_CYCLE_CONFLICT_AUTOFIX="" run --dry-run
-grep -E '^would run: post-plan-fleet ' <<< "$OUT" | grep -qF -- '--conflict-fix-prs=101,102,103' \
+grep -qF -- '--conflict-fix-prs=101,102,103' < <(grep -E '^would run: post-plan-fleet ' <<< "$OUT") \
     || fail "conflict-autofix-empty-is-on: would-run line lacks --conflict-fix-prs=101,102,103 (out: $OUT)"
 end_case "conflict-autofix-empty-is-on"
 fi
@@ -4547,7 +4726,7 @@ printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"
 triage_report "101 NEEDS-WORK rebase" "102 NEEDS-WORK rebase" "103 NEEDS-WORK rebase" > "$SCRATCH/triage-out"
 PR_CYCLE_CONFLICT_AUTOFIX=0 run --dry-run
 grep -qE '^would run: post-plan-fleet ' <<< "$OUT" || fail "conflict-autofix-off: no would-run line (out: $OUT)"
-grep -E '^would run: post-plan-fleet ' <<< "$OUT" | grep -qF -- '--conflict-fix-prs' \
+grep -qF -- '--conflict-fix-prs' < <(grep -E '^would run: post-plan-fleet ' <<< "$OUT") \
     && fail "conflict-autofix-off: would-run line still carries --conflict-fix-prs (out: $OUT)"
 reset_state
 printf '%s' "$ATTACK_3PR" > "$SCRATCH/attack-out"

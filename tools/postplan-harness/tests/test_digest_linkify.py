@@ -66,8 +66,8 @@ def test_label_preserved_and_idempotent():
 def test_rows_for_display_adds_remediation_suffix():
     rows = [f"{lbl} x" for lbl in LABELS]
     out = digest_rows_for_display(rows, {"remediation_sha": "abc1234"})
-    assert out[4].endswith("(post-plan remediation: abc1234)")
-    assert out[:4] == rows[:4]
+    assert out[3].endswith("(post-plan remediation: abc1234)")
+    assert out[:3] == rows[:3]
     assert digest_rows_for_display(rows, {}) == rows
 
 

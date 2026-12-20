@@ -149,6 +149,24 @@ class DraftRepositoryTest extends DatabaseTestCase
         self::assertSame('PG', $row['pos']);
     }
 
+    public function testCreatePlayerFromDraftClassCarriesCollege(): void
+    {
+        $this->insertDraftClassRow('B10 College Prospect', 'SF', ['college' => 'Duke']);
+
+        self::assertTrue($this->repo->createPlayerFromDraftClass('B10 College Prospect', 'Metros', 2008, 1, 6));
+
+        $stmt = $this->db->prepare("SELECT college FROM ibl_plr WHERE name = ? AND pid >= 90000");
+        self::assertNotFalse($stmt);
+        $name = 'B10 College Prospect';
+        $stmt->bind_param('s', $name);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        self::assertNotNull($row);
+        self::assertSame('Duke', $row['college']);
+    }
+
     public function testCreatePlayerFromDraftClassStampsDraftedByAndDraftSlot(): void
     {
         $this->insertDraftClassRow('B10 Slot Prospect', 'SF');

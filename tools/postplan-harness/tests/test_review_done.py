@@ -6,10 +6,13 @@ bin/pr-review-now runner tail, and review-owed.sh's marker check.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
+
+from pathlib import Path
 
 import pytest
 
@@ -18,7 +21,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HARNESS_ROOT))
 sys.path.insert(0, HARNESS_ROOT)
 
 import runner
-from harness import review_done
+from harness import fidelity, review_done
 from harness.adapters import ghad
 
 PRF_LIB = os.path.join(REPO_ROOT, "bin", "lib", "post-review-findings.sh")
@@ -28,8 +31,12 @@ RUNNER_PY = os.path.join(HARNESS_ROOT, "runner.py")
 
 T1 = "1" * 40
 T2 = "2" * 40
+F1 = "c" * 40
+F2 = "d" * 40
 H1 = "a" * 40
 SLIM_CLEAR = {"held": False, "important": 0, "degraded": False, "why": ""}
+# Captured from `marker_verdict(...)["why"]` for one unanchored finding (PR #4792 sticky).
+UNANCH1 = "1 important /pr-review finding(s) not on a diff line"
 
 
 def _comment(tree, imp=0, unanch=0, deg=False, assoc="OWNER"):
@@ -44,7 +51,7 @@ def test_marker_line_round_trips_through_marker_re():
     line = review_done.marker_line(T1, 3, 1, True)
     m = review_done.MARKER_RE.fullmatch(line)
     assert m is not None, line
-    assert m.groups() == (T1, "3", "1", "1")
+    assert m.groups() == (T1, "3", "1", "1", None)
     body = review_done.marker_body(T1, 0, 0, False)
     assert body.splitlines()[-1] == review_done.marker_line(T1, 0, 0, False)
 
@@ -61,6 +68,60 @@ def test_marker_regex_rejects_near_misses():
     for text in near:
         assert not review_done.MARKER_RE.search(text), text
     assert review_done.trusted_markers([{"author_association": "OWNER", "body": near[0]}]) == []
+
+
+def test_marker_parses_optional_fp():
+    line = review_done.marker_line(T1, 3, 1, True, F1)
+    assert review_done.MARKER_RE.fullmatch(line).groups() == (T1, "3", "1", "1", F1)
+    body = review_done.marker_body(T1, 0, 0, False, fp=F1)
+    assert review_done.trusted_markers([{"author_association": "OWNER", "body": body}]) == [
+        {"tree": T1, "important": 0, "unanchored": 0, "degraded": False, "fp": F1}]
+
+
+def test_marker_without_fp_still_parses():
+    got = review_done.trusted_markers([_comment(T1)])
+    assert got == [{"tree": T1, "important": 0, "unanchored": 0, "degraded": False, "fp": None}]
+
+
+def test_marker_near_miss_fp_rejected():
+    good = review_done.marker_line(T1, 0, 0, False, F1)
+    near = [
+        good.replace(F1, F1[:39]),
+        good.replace(F1, F1.upper()),
+        good.replace(f" degraded=0 fp={F1}", f" fp={F1} degraded=0"),
+        good.replace(f" fp={F1}", f" fp={F1} fp={F2}"),
+        good.replace(f" fp={F1}", f" fp={F1} x=1"),
+    ]
+    for text in near:
+        assert text != good
+        assert review_done.trusted_markers(
+            [{"author_association": "OWNER", "body": text}]) == [], text
+
+
+def test_marker_line_rejects_bad_fp():
+    for bad in (F1[:39], F1.upper(), "", F1 + "\n", 7):
+        with pytest.raises(ValueError):
+            review_done.marker_line(T1, 0, 0, False, bad)
+
+
+def test_marker_line_emits_fp():
+    assert review_done.marker_line(T1, 0, 0, False, F1) == (
+        f"<!-- pr-review-done: v1 tree={T1} important=0 unanchored=0 degraded=0 fp={F1} -->")
+    assert "fp=" not in review_done.marker_line(T1, 0, 0, False)
+
+
+def test_diff_fingerprint_is_none_on_any_failure(tmp_path):
+    lib = tmp_path / "bin" / "lib"
+    lib.mkdir(parents=True)
+    call = lambda: review_done.diff_fingerprint("o/r", "master", H1, root=str(tmp_path))
+    assert call() is None  # no lib file
+    for body, want in ((f"echo {F1}", F1), ("echo nope", None),
+                       (f"echo {F1}; return 1", None)):
+        (lib / "pr-diff-fingerprint.sh").write_text("pdf_pr_fingerprint() { %s; }\n" % body)
+        assert call() == want, body
+    (lib / "pr-diff-fingerprint.sh").write_text(
+        'pdf_pr_fingerprint() { [ "$*" = "o/r master %s" ] && echo %s; }\n' % (H1, F1))
+    assert call() == F1
 
 
 def test_verdict_waits_when_marker_absent():
@@ -94,6 +155,273 @@ def test_untrusted_author_marker_is_ignored():
 def test_verdict_holds_on_degraded():
     markers = review_done.trusted_markers([_comment(T1, deg=True)])
     assert review_done.marker_verdict(T1, markers)["state"] == "hold"
+
+
+def _mk(tree, fp=None, unanch=0, deg=False):
+    return {"tree": tree, "important": unanch, "unanchored": unanch, "degraded": deg, "fp": fp}
+
+
+def test_verdict_passes_on_fp_match_when_tree_differs():
+    v = review_done.marker_verdict(T1, [_mk(T2, F1)], F1)
+    assert v == {"state": "pass", "why": f"/pr-review done on PR diff {F1[:12]}"}
+    v = review_done.marker_verdict(T1, [_mk(T1, F2)], F1)
+    assert v == {"state": "pass", "why": f"/pr-review done on tree {T1[:12]}"}
+
+
+def test_verdict_fp_none_is_tree_only():
+    for fp in (None, "", F1[:39], F1.upper(), F1 + "\n", 7):
+        assert review_done.marker_verdict(T1, [_mk(T2, F1)], fp)["state"] == "wait", fp
+    assert review_done.marker_verdict(T1, [_mk(T2, None)], F1)["state"] == "wait"
+
+
+def test_verdict_newest_match_wins_hold_after_pass():
+    # An older pass on the tree, a newer hold on the same PR diff: the hold decides.
+    v = review_done.marker_verdict(T1, [_mk(T1), _mk(T2, F1, unanch=1)], F1)
+    assert v["state"] == "hold"
+    v = review_done.marker_verdict(T1, [_mk(T2, F1, deg=True), _mk(T1)], F1)
+    assert v["state"] == "pass"
+
+
+def test_settle_status_prefixes():
+    ss = review_done.settle_status
+    assert ss({"state": "pass", "why": "x"}) == {"state": "success", "description": ""}
+    assert ss({"state": "wait", "why": "x"}) == {"state": "pending",
+                                                 "description": "REVIEW-WAIT: x"}
+    assert ss({"state": "hold", "why": "x"}) == {"state": "pending",
+                                                 "description": "REVIEW-HOLD: x"}
+    assert len(ss({"state": "hold", "why": "x" * 400})["description"]) == 140
+
+
+def _settle_cli(stdin, *argv):
+    return subprocess.run([sys.executable, "-I", review_done.__file__, *(argv or ("settle",))],
+                          input=stdin, capture_output=True, text=True, timeout=60)
+
+
+def test_settle_cli_pass_wait_hold():
+    def run(tree, fp, comments):
+        r = _settle_cli(json.dumps({"current_tree": tree, "current_fp": fp,
+                                    "comments": comments}))
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    marker = {"author_association": "OWNER",
+              "body": review_done.marker_body(T1, 0, 0, False, fp=F1)}
+    assert run(T1, None, [marker]) == {"state": "success", "description": ""}
+    assert run(T2, F1, [marker]) == {"state": "success", "description": ""}
+    got = run(T2, None, [marker])
+    assert got["state"] == "pending"
+    assert got["description"].startswith("REVIEW-WAIT: no /pr-review done marker")
+    got = run(T1, None, [_comment(T1, deg=True)])
+    assert got["state"] == "pending"
+    assert got["description"].startswith("REVIEW-HOLD: /pr-review degraded")
+
+
+def test_settle_cli_bad_stdin_exits_2():
+    good = {"current_tree": T1, "current_fp": None, "comments": []}
+    for drop in good:
+        r = _settle_cli(json.dumps({k: v for k, v in good.items() if k != drop}))
+        assert (r.returncode, r.stdout) == (2, ""), drop
+    for text in ("", "not json", "[]", json.dumps(dict(good, comments=7))):
+        r = _settle_cli(text)
+        assert (r.returncode, r.stdout) == (2, ""), text
+    r = _settle_cli(json.dumps(good), "post")
+    assert (r.returncode, r.stdout) == (2, "")
+
+
+# -- post-plan sticky hold (settle verdict, backlog#2476) --------------------------
+
+FIXTURES = os.path.join(REPO_ROOT, "bin", "fixtures", "pr-triage")
+HELD_PRS_LIB = os.path.join(REPO_ROOT, "bin", "lib", "held-prs.sh")
+
+
+def _fixture(name):
+    with open(os.path.join(FIXTURES, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _sticky_body(slim, key=None, banner="READY"):
+    """A post-plan sticky: banner, audit trail with the slim line (and key line), marker."""
+    lines = [f"**{banner}**", "", "<details><summary>Audit trail</summary>", ""]
+    lines.append(slim)
+    if key is not None:
+        lines.append(key)
+    lines += ["", "</details>", "", banner, review_done.STICKY_MARKER]
+    return "\n".join(lines)
+
+
+def _slim(imp=0, deg=0):
+    return f"<!-- slim-review: v1 important={imp} degraded={deg} -->"
+
+
+def _sticky_comment(body, assoc="OWNER"):
+    return {"author_association": assoc, "body": body}
+
+
+def _settle_verdict(comments, tree=T1, fp=F1):
+    r = _settle_cli(json.dumps({"current_tree": tree, "current_fp": fp, "comments": comments}))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+PARITY_BODIES = [
+    _fixture("sticky-slim-important.txt"),
+    _fixture("sticky-slim-degraded.txt"),
+    _fixture("sticky-4818-not-ready.txt"),
+    "x\n" + _slim(0, 0) + "\n",
+    "no slim line here\n",
+    _slim(2, 0) + "\n" + _slim(0, 0) + "\n",
+    _slim(0, 0) + "\n" + _slim(2, 0) + "\n",
+    _slim(1, 0).replace(" -->", " -->\r") + "\r\n",
+    "<!-- slim-review: v1 important=0 degraded=2 -->\n",
+    "<!-- slim-review: v1 important=x degraded=0 -->\n",
+    "<!-- slim-review: v2 important=1 degraded=0 -->\n",
+    _slim(0, 1),
+]
+
+
+@pytest.mark.parametrize("body", PARITY_BODIES)
+def test_slim_held_parity_with_bash(body):
+    r = subprocess.run(["bash", "-c", '. "$1/bin/lib/held-prs.sh"; hp_slim_held "$2"',
+                        "_", REPO_ROOT, body], capture_output=True, text=True, timeout=60)
+    assert r.returncode in (0, 1), r.stderr
+    assert (r.returncode == 0) == review_done.slim_held(body), body
+
+
+def test_slim_counts_near_miss():
+    sc = review_done.slim_counts
+    assert sc("<!-- slim-review: v1 important=0 degraded=2 -->") == "unreadable"
+    assert sc("<!-- slim-review: v1 important=x degraded=0 -->") == "unreadable"
+    assert sc("<!-- slim-review: v2 important=1 degraded=0 -->") is None
+    assert sc("the slim review found important=1") is None
+    assert sc("") is None
+    assert sc(_slim(3, 1)) == (3, True)
+    assert sc(_slim(0, 0) + "\n" + _slim(2, 0)) == (2, False)
+    assert sc(_slim(2, 0) + "\n<!-- slim-review: v1 important=0 degraded=2 -->") == "unreadable"
+
+
+def test_marker_copies_match_owners():
+    from harness import slim_review
+    assert review_done.STICKY_MARKER == fidelity.STICKY_MARKER
+    assert review_done.SLIM_LINE_RE.pattern == slim_review.HOLD_LINE_RE.pattern
+
+
+def test_sticky_fp_line_round_trips_and_rejects_bad_values():
+    line = review_done.sticky_fp_line(T1, F1)
+    m = review_done.STICKY_FP_RE.fullmatch(line)
+    assert m is not None and m.groups() == (T1, F1)
+    assert line.startswith(review_done.STICKY_FP_PREFIX)
+    for bad in ("abc", "A" * 40, T1 + "\n", "", None):
+        with pytest.raises(ValueError):
+            review_done.sticky_fp_line(bad, F1)
+        with pytest.raises(ValueError):
+            review_done.sticky_fp_line(T1, bad)
+
+
+def test_trusted_sticky_picks_last_trusted():
+    ts = review_done.trusted_sticky
+    mine = _sticky_body(_slim(1, 0))
+    other = _sticky_body(_slim(0, 0))
+    assert ts([_sticky_comment(other), _sticky_comment(mine)]) == mine
+    assert ts([_sticky_comment(mine), _sticky_comment(other, "NONE")]) == mine
+    assert ts([_sticky_comment(mine), _sticky_comment(other, "CONTRIBUTOR")]) == mine
+    not_last = mine + "\ntrailing prose"
+    assert ts([_sticky_comment(not_last)]) is None
+    assert ts([]) is None
+    assert ts([_sticky_comment(mine, "NONE")]) is None
+
+
+def test_settle_sticky_ready_banner_important_holds():
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(1, 0)))])
+    assert got == {"state": "pending",
+                   "description": "REVIEW-HOLD: post-plan review holds (1 important finding(s))"}
+
+
+def test_settle_sticky_degraded_holds():
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(0, 1)))])
+    assert got == {"state": "pending",
+                   "description": "REVIEW-HOLD: post-plan review holds (slim review degraded)"}
+
+
+def test_settle_sticky_clean_passes():
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(0, 0)))])
+    assert got == {"state": "success", "description": ""}
+
+
+def test_settle_no_sticky_passes():
+    assert _settle_verdict([_comment(T1)]) == {"state": "success", "description": ""}
+    # A sticky with no slim line is not held either, as in hp_slim_held.
+    bare = _sticky_comment("NOT READY\n" + review_done.STICKY_MARKER)
+    assert _settle_verdict([_comment(T1), bare]) == {"state": "success", "description": ""}
+
+
+def test_settle_untrusted_sticky_ignored():
+    held = _sticky_body(_slim(1, 0))
+    got = _settle_verdict([_comment(T1), _sticky_comment(held, "NONE")])
+    assert got == {"state": "success", "description": ""}
+
+
+def test_settle_marker_missing_still_waits():
+    got = _settle_verdict([_sticky_comment(_sticky_body(_slim(1, 0)))])
+    assert got["state"] == "pending"
+    assert got["description"].startswith(review_done.REVIEW_WAIT_PREFIX)
+
+
+def test_settle_held_sticky_rebase_same_diff_holds():
+    key = review_done.sticky_fp_line(T2, F1)
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(1, 0), key))],
+                          tree=T1, fp=F1)
+    assert got["state"] == "pending"
+    assert got["description"].startswith("REVIEW-HOLD: post-plan review holds")
+
+
+def test_settle_held_sticky_same_tree_holds():
+    key = review_done.sticky_fp_line(T1, F2)
+    got = _settle_verdict([_comment(T1), _sticky_comment(_sticky_body(_slim(0, 1), key))],
+                          tree=T1, fp=F1)
+    assert got["state"] == "pending"
+
+
+def test_settle_held_sticky_new_code_clean_marker_passes():
+    key = review_done.sticky_fp_line(T2, F2)
+    comments = [_comment(T1), _sticky_comment(_sticky_body(_slim(1, 0), key))]
+    assert _settle_verdict(comments, tree=T1, fp=F1) == {"state": "success", "description": ""}
+    got = _settle_verdict(comments, tree=T1, fp=None)
+    assert got["state"] == "pending"
+    assert got["description"].startswith("REVIEW-HOLD: post-plan review holds")
+
+
+def test_settle_legacy_sticky_without_key_holds():
+    legacy = _fixture("sticky-4818-not-ready.txt")
+    assert review_done.STICKY_FP_PREFIX not in legacy
+    for tree, fp in ((T1, F1), (T2, F2), (T1, None)):
+        got = _settle_verdict([_comment(tree), _sticky_comment(legacy)], tree=tree, fp=fp)
+        assert got == {"state": "pending",
+                       "description": "REVIEW-HOLD: post-plan review holds (1 important finding(s))"}
+
+
+def test_settle_unreadable_sticky_holds():
+    bad_slim = _sticky_body("<!-- slim-review: v1 important=0 degraded=2 -->")
+    bad_key = _sticky_body(_slim(1, 0), "<!-- sticky-fp: v1 tree=abc -->")
+    for body in (bad_slim, bad_key):
+        got = _settle_verdict([_comment(T1), _sticky_comment(body)])
+        assert got == {"state": "pending",
+                       "description": "REVIEW-HOLD: post-plan sticky unreadable"}
+
+
+def test_settle_sticky_hold_description_shape():
+    pr_triage = Path(REPO_ROOT, "bin", "pr-triage").read_text(encoding="utf-8")
+    failures = ["PR number unknown", "PR unreadable", "head tree unreadable",
+                "review marker unreadable", "review verdict unreadable"]
+    for f in failures:
+        assert f"REVIEW-HOLD: {f}" in pr_triage, f
+    bodies = [_sticky_body(_slim(7, 0)), _sticky_body(_slim(0, 1)),
+              _sticky_body("<!-- slim-review: v1 important=0 degraded=2 -->"),
+              _sticky_body(_slim(1, 0), "<!-- sticky-fp: v1 tree=abc -->")]
+    for body in bodies:
+        got = _settle_verdict([_comment(T1), _sticky_comment(body)])
+        desc = got["description"]
+        assert desc.startswith("REVIEW-HOLD: ") and len(desc) <= 140
+        assert desc not in {f"REVIEW-HOLD: {f}" for f in failures}
 
 
 # -- shell writer (bin/lib/post-review-findings.sh) -------------------------------
@@ -161,7 +489,7 @@ def test_shell_writer_line_parses_with_python_regex(prf):
     line = _shell_line(prf, T1, 2, 1, 1)
     m = review_done.MARKER_RE.fullmatch(line)
     assert m is not None, line
-    assert m.groups() == (T1, "2", "1", "1")
+    assert m.groups() == (T1, "2", "1", "1", None)
     assert line == review_done.marker_line(T1, 2, 1, True)
 
 
@@ -210,13 +538,18 @@ class FakeGh(ghad.RecordingGh):
     """Replay gh with a review-done reader and an armed flag that follows actions."""
 
     def __init__(self, out_dir, *, armed=False, comments=None, current_tree=T1,
-                 head_tree=None, sticky="sticky", raises=None):
+                 head_tree=None, sticky="sticky", raises=None, current_fp=None,
+                 sticky_on_reread=None, sticky_write_raises=None):
         super().__init__(str(out_dir), {"auto_merge_armed": armed})
         self._comments = comments or []
         self._current = current_tree
         self._head_tree = head_tree
         self._sticky = sticky
         self._raises = raises
+        self._current_fp = current_fp
+        self._sticky_on_reread = sticky_on_reread
+        self._sticky_write_raises = sticky_write_raises
+        self.sticky_writes: list[str] = []
 
     def pr_auto_merge_armed(self, pr):
         state = bool(self.fixture.get("auto_merge_armed"))
@@ -228,7 +561,19 @@ class FakeGh(ghad.RecordingGh):
         return state
 
     def pr_arm_sticky_body(self, pr):
+        if self._sticky_on_reread is not None and \
+                "pr_merge_auto" in [a.get("action") for a in self.actions()]:
+            return self._sticky_on_reread
         return self._sticky
+
+    def pr_sticky_verdict(self, pr, body):
+        if self._sticky_write_raises:
+            raise self._sticky_write_raises
+        parent = getattr(super(), "pr_sticky_verdict", None)
+        if callable(parent):
+            parent(pr, body)
+        self.sticky_writes.append(body)
+        self._sticky = body
 
     def post_review_done_marker(self, pr, body):
         # Live gh posts as the owner's account, so a later read sees a trusted marker.
@@ -240,7 +585,8 @@ class FakeGh(ghad.RecordingGh):
             raise self._raises
         return {"current_tree": self._current,
                 "head_tree": self._head_tree or self._current,
-                "comments": list(self._comments)}
+                "comments": list(self._comments),
+                "current_fp": self._current_fp}
 
 
 @pytest.fixture
@@ -253,25 +599,44 @@ def held(monkeypatch):
     return calls
 
 
+def _held_sticky(*reasons, verdict="READY"):
+    banner = "**READY** - plan matches · auto-merge " + ("held" if reasons else "armed")
+    lines = [banner]
+    if reasons:
+        lines += ["", fidelity.ARM_HELD_MARKER] + [f"Auto-merge held: {r}" for r in reasons]
+    lines += ["", verdict, fidelity.STICKY_MARKER]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.fixture
+def live_sticky(monkeypatch):
+    """Real `_mark_sticky_held` and sticky reads; only the slim hold read is stubbed."""
+    monkeypatch.setattr(runner, "_slim_hold", lambda *a, **k: False)
+
+
+def _settle_live(gh, *, rc=0, prior=False, head=H1):
+    logs: list[str] = []
+    line = runner._review_done_settle(gh, 7, rc=rc, head=head, prior=prior, log=logs.append)
+    return line, logs
+
+
 def _acts(gh):
     return [a["action"] for a in gh.actions()]
 
 
-def _arm(gh, verdict="READY", out=None):
+def _arm(gh, verdict="READY"):
     logs: list[str] = []
     ok = runner._arm_open_pr(gh, 7, logs.append, verdict=verdict, source="test",
-                             slim=SLIM_CLEAR, out=out)
+                             slim=SLIM_CLEAR)
     return ok, logs
 
 
 def test_arm_waits_without_marker_and_marks_nothing_held(tmp_path, held):
     gh = FakeGh(tmp_path)
-    out: dict = {}
-    ok, logs = _arm(gh, out=out)
+    ok, logs = _arm(gh)
     assert ok is False
     assert "pr_merge_auto" not in _acts(gh)
     assert held == []
-    assert out["review_done"]["state"] == "wait"
     assert any("WAITING" in ln for ln in logs), logs
 
 
@@ -322,15 +687,6 @@ def test_arm_without_reader_keeps_todays_behavior(tmp_path, held):
     assert any("no reader" in ln for ln in logs), logs
 
 
-def test_unfired_review_and_wait_sends_one_dm():
-    wait = {"state": "wait", "why": "x"}
-    msg = runner._review_wait_dm(7, {"fired": False, "reason": "gh-failed"}, wait, True)
-    assert msg and "PR #7 is unarmed" in msg and "bin/pr-review-now 7" in msg
-    assert runner._review_wait_dm(7, {"fired": True}, wait, True) is None
-    assert runner._review_wait_dm(7, {"fired": False}, {"state": "pass"}, True) is None
-    assert runner._review_wait_dm(7, {"fired": False}, wait, False) is None
-
-
 # -- settle (runner._review_done_settle) -------------------------------------------
 
 
@@ -345,12 +701,66 @@ def _written(gh):
     return [a["body"] for a in gh.actions() if a.get("action") == "review_done_marker"]
 
 
-def test_settle_skips_pr_without_post_plan_sticky(tmp_path, monkeypatch, held):
+@pytest.mark.parametrize("rc,prior", [(0, False), (0, True), (124, False)])
+def test_settle_no_sticky_without_marker_ends_held(tmp_path, monkeypatch, held, rc, prior):
+    # No marker at all would leave the PR at REVIEW-WAIT, and a clean one would pass a PR
+    # that nothing reviewed. The arm state stays as the owner left it.
     gh = FakeGh(tmp_path, armed=True, sticky=None)
+    line, _ = _settle(gh, monkeypatch, rc=rc, prior=prior)
+    assert line.startswith("HELD /pr-review degraded")
+    assert _written(gh)[0].splitlines()[-1] == review_done.marker_line(T1, 0, 0, True)
+    assert _acts(gh) == ["review_done_marker"]
+    assert held == []
+    # A second skip adds no second marker. A later real review passes the PR.
+    _settle(gh, monkeypatch, rc=rc, prior=prior)
+    assert len(_written(gh)) == 1
+    gh._comments.append(_comment(T1))
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("SKIP")
+
+
+def test_settle_no_sticky_reviewed_pr_is_left_alone(tmp_path, monkeypatch, held):
+    gh = FakeGh(tmp_path, armed=True, sticky=None, comments=[_comment(T1)])
     line, _ = _settle(gh, monkeypatch)
     assert line.startswith("SKIP")
     assert gh.actions() == []
     assert held == []
+
+
+def test_settle_no_sticky_keeps_a_marker_that_matches_the_diff(tmp_path, monkeypatch, held):
+    class FpGh(FakeGh):
+        def pr_diff_fingerprint(self, pr, head):
+            return F1
+
+        def pr_review_done_inputs(self, pr, head=None):
+            return {**super().pr_review_done_inputs(pr, head), "current_fp": F1}
+
+    done = {"author_association": "OWNER",
+            "body": review_done.marker_body(T2, 0, 0, False, fp=F1)}
+    gh = FpGh(tmp_path, sticky=None, comments=[done])
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("SKIP")
+    assert gh.actions() == []
+
+
+def test_settle_no_sticky_unreadable_inputs_leaves_the_arm_alone(tmp_path, monkeypatch, held):
+    gh = FakeGh(tmp_path, armed=True, sticky=None, raises=RuntimeError("x"))
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("HELD review-done inputs unreadable")
+    assert gh.actions() == []
+    assert held == []
+
+
+def test_settle_unknown_start_head_ends_held(tmp_path, monkeypatch, held):
+    class NoHead(FakeGh):
+        def pr_review_done_inputs(self, pr, head=None):
+            return {**super().pr_review_done_inputs(pr, head), "head_tree": None}
+
+    gh = NoHead(tmp_path)
+    line, _ = _settle(gh, monkeypatch, rc=0, head="")
+    assert line.startswith("HELD /pr-review degraded")
+    assert _written(gh)[0].splitlines()[-1] == review_done.marker_line(T1, 0, 0, True)
+    assert "pr_merge_auto" not in _acts(gh)
 
 
 def test_settle_skip_trivial_writes_clean_marker_and_arms(tmp_path, monkeypatch, held):
@@ -396,11 +806,71 @@ def test_settle_tree_moved_waits(tmp_path, monkeypatch, held):
     assert held == []
 
 
+def _fp_gh(tmp_path, current_fp, *, deg=False, armed=False):
+    """A post-plan sticky PR reviewed at T1/F1 whose head then moved to tree T2."""
+    class FpGh(FakeGh):
+        def pr_diff_fingerprint(self, pr, head):
+            return F1
+
+        def pr_review_done_inputs(self, pr, head=None):
+            return {**super().pr_review_done_inputs(pr, head), "current_fp": current_fp}
+
+    done = {"author_association": "OWNER",
+            "body": review_done.marker_body(T1, 0, 0, deg, fp=F1)}
+    return FpGh(tmp_path, armed=armed, current_tree=T2, head_tree=T1, comments=[done])
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_settle_tree_moved_with_the_same_diff_arms(tmp_path, monkeypatch, held, armed):
+    gh = _fp_gh(tmp_path, F1, armed=armed)
+    line, _ = _settle(gh, monkeypatch)
+    assert line == "ARMED"
+    assert ("pr_merge_auto" in _acts(gh)) is not armed
+    assert "pr_disable_auto_merge" not in _acts(gh)
+    assert _written(gh) == []
+    assert held == []
+
+
+@pytest.mark.parametrize("current_fp", [F2, None])
+def test_settle_tree_moved_with_another_diff_waits(tmp_path, monkeypatch, held, current_fp):
+    gh = _fp_gh(tmp_path, current_fp)
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("WAIT")
+    assert "pr_merge_auto" not in _acts(gh)
+    assert held == []
+
+
+def test_settle_tree_moved_with_the_same_diff_keeps_a_degraded_hold(tmp_path, monkeypatch, held):
+    gh = _fp_gh(tmp_path, F1, deg=True)
+    line, _ = _settle(gh, monkeypatch)
+    assert line.startswith("HELD /pr-review degraded")
+    assert "pr_merge_auto" not in _acts(gh)
+    assert len(held) == 1
+
+
 def test_settle_existing_marker_is_not_duplicated(tmp_path, monkeypatch, held):
     gh = FakeGh(tmp_path, comments=[_comment(T1)])
     line, _ = _settle(gh, monkeypatch)
     assert line == "ARMED"
     assert _written(gh) == []
+
+
+def test_settle_marker_carries_reviewed_heads_fp(tmp_path, monkeypatch, held):
+    asked = []
+
+    class FpGh(FakeGh):
+        def pr_diff_fingerprint(self, pr, head):
+            asked.append((pr, head))
+            return F1
+
+    gh = FpGh(tmp_path, head_tree=T1)
+    _settle(gh, monkeypatch, rc=0)
+    assert asked == [(7, H1)]
+    assert f" fp={F1} -->" in _written(gh)[0]
+    # No review head: the marker never claims a diff nobody reviewed.
+    gh2 = FpGh(tmp_path, head_tree=T1)
+    _settle(gh2, monkeypatch, rc=0, head="")
+    assert len(asked) == 1
 
 
 def test_settle_flags_reject_bad_input():
@@ -532,6 +1002,28 @@ def test_review_owed_degraded_marker_for_current_tree_fires(tmp_path, prf):
     assert "REVIEW-DONE-TREE: none" in r.stdout
 
 
+def test_review_owed_newest_degraded_marker_beats_older_clean_one(tmp_path, prf):
+    # Parity with marker_verdict: the newest matching marker decides. An older clean
+    # marker on the same PR diff must not hide a newer degraded one on the current tree.
+    import json
+    args = _owed_inputs(tmp_path, prf, T2)
+    old = review_done.marker_body(T2, 0, 0, False, fp=F1)
+    new = review_done.marker_body(T1, 0, 0, True, fp=F1)
+    comments = [{"author_association": "OWNER", "body": old},
+                {"author_association": "OWNER", "body": new}]
+    (tmp_path / "markers.json").write_text(json.dumps(comments))
+    args += ["--current-fp", F1]
+    r = _review_owed(tmp_path, *args)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[-1].startswith("REVIEW-OWED"), r.stdout
+    verdict = review_done.marker_verdict(T1, review_done.trusted_markers(comments), F1)
+    assert verdict["state"] == "hold"
+    # Reversed order: the newest marker is clean, so the review is current.
+    (tmp_path / "markers.json").write_text(json.dumps(comments[::-1]))
+    r = _review_owed(tmp_path, *args)
+    assert r.stdout.splitlines()[-1] == f"REVIEW-CURRENT {T1}", r.stdout
+
+
 def test_review_owed_ignores_untrusted_marker(tmp_path, prf):
     r = _review_owed(tmp_path, *_owed_inputs(tmp_path, prf, T1, assoc="NONE"))
     assert r.returncode == 0, r.stderr
@@ -542,3 +1034,252 @@ def test_review_owed_markers_file_requires_value(tmp_path):
     r = _review_owed(tmp_path, "7", "--markers-file")
     assert r.returncode == 2
     assert "DRY-RUN:" not in r.stdout and "FIRED:" not in r.stdout
+
+
+class _InputsGh:
+    """gh stand-in whose only method hands gate_state a fixed inputs dict."""
+    def __init__(self, **inputs):
+        self._inputs = inputs
+
+    def pr_review_done_inputs(self, pr, head=None):
+        return self._inputs
+
+
+def _owner_marker(tree, fp):
+    return [{"author_association": "OWNER", "user": {"login": "me"},
+             "body": review_done.marker_body(tree, 0, 0, False, fp=fp)}]
+
+
+def test_gate_state_passes_current_fp():
+    gh = _InputsGh(current_tree="a" * 40, comments=_owner_marker("b" * 40, F1), current_fp=F1)
+    assert review_done.gate_state(gh, 7, lambda m: None)["state"] == "pass"
+
+
+def test_gate_state_missing_fp_is_tree_only():
+    gh = _InputsGh(current_tree="a" * 40, comments=_owner_marker("b" * 40, F1))
+    assert review_done.gate_state(gh, 7, lambda m: None)["state"] == "wait"
+
+
+# -- a clean review clears a stale unanchored hold (backlog#2440) ------------------
+
+
+def _m(unanch=0, tree=T1, imp=1, deg=False, fp=None):
+    return {"tree": tree, "important": imp, "unanchored": unanch, "degraded": deg, "fp": fp}
+
+
+def test_unanchored_reason_literal_today():
+    assert review_done.marker_verdict(T1, [_m(unanch=1)])["why"] == UNANCH1
+
+
+def test_settle_mixed_held_lines_keep_hold(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1, "slim review degraded"),
+                comments=[_comment(T1, imp=0, unanch=0)])
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    assert "pr_merge_auto" not in _acts(gh)
+    assert gh.sticky_writes == []
+
+
+def test_settle_clean_marker_clears_stale_unanchored_hold(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1),
+                comments=[_comment(T1, imp=2, unanch=1), _comment(T1, imp=0, unanch=0)])
+    line, _ = _settle_live(gh)
+    assert line == "ARMED", line
+    assert "pr_merge_auto" in _acts(gh)
+
+
+def test_unanchored_reason_matches_held_line_re():
+    assert review_done.UNANCHORED_HELD_RE.fullmatch(
+        "Auto-merge held: " + review_done.unanchored_reason(2))
+    assert review_done.unanchored_reason(1) == UNANCH1
+    assert review_done.marker_verdict(T1, [_m(unanch=3)])["why"] == \
+        review_done.unanchored_reason(3)
+
+
+@pytest.mark.parametrize("line", [
+    "Auto-merge held: " + UNANCH1 + "; /pr-review degraded",
+    "Auto-merge held: 0 important /pr-review finding(s) not on a diff line",
+    "Auto-merge held: important /pr-review finding(s) not on a diff line",
+    "Auto-merge held:",
+    "- (2) Auto-merge held: " + UNANCH1,
+    "Auto-merge held: slim review found 1 important finding(s)",
+])
+def test_unanchored_held_re_rejects_near_misses(line):
+    assert review_done.UNANCHORED_HELD_RE.fullmatch(line) is None
+
+
+def test_deciding_marker_picks_newest_match():
+    # A `mine[0]` pick (the oldest match) would return `clean` first and pass the hold.
+    clean, unanch = _m(unanch=0, imp=0), _m(unanch=1)
+    assert review_done.deciding_marker(T1, [clean, unanch]) is unanch
+    assert review_done.marker_verdict(T1, [clean, unanch])["state"] == "hold"
+    assert review_done.deciding_marker(T1, [unanch, clean]) is clean
+    assert review_done.marker_verdict(T1, [unanch, clean])["state"] == "pass"
+    assert review_done.deciding_marker(T1, [_m(tree=T2)]) is None
+
+
+def test_append_sticky_hold_adds_line_to_held_sticky(tmp_path):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
+    logs: list[str] = []
+    runner._append_sticky_hold(gh, 7, logs.append, "ci-fix plan guard")
+    assert len(gh.sticky_writes) == 1, logs
+    lines = gh.sticky_writes[0].splitlines()
+    at = lines.index(f"Auto-merge held: {UNANCH1}")
+    assert lines[at + 1] == "Auto-merge held: ci-fix plan guard"
+
+
+def test_append_sticky_hold_skips_duplicate_line(tmp_path):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
+    logs: list[str] = []
+    runner._append_sticky_hold(gh, 7, logs.append, "ci-fix plan guard")
+    runner._append_sticky_hold(gh, 7, logs.append, "ci-fix plan guard")
+    gh._sticky = _held_sticky()
+    runner._append_sticky_hold(gh, 7, logs.append, "ci-fix plan guard")
+    assert len(gh.sticky_writes) == 1, logs
+
+
+def test_settle_plan_guard_hold_after_unanchored_hold_refuses(tmp_path, monkeypatch, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
+    logs: list[str] = []
+    monkeypatch.setattr(runner.plan_guard, "arm_blockers", lambda gh: ("ci-fix plan guard",))
+    runner._plan_guard_hold_now(gh, 7, logs.append)
+    monkeypatch.setattr(runner.plan_guard, "arm_blockers", lambda gh: ())
+    gh._comments.append(_comment(T1, imp=0, unanch=0))
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    assert "pr_merge_auto" not in _acts(gh)
+
+
+def test_none_verdict_decline_does_not_relay(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1), comments=[_comment(T1)])
+    logs: list[str] = []
+    ok = runner._arm_open_pr(gh, 7, logs.append, verdict=None, source="last sticky",
+                             slim=SLIM_CLEAR)
+    assert ok is False
+    assert gh.sticky_writes == []
+
+
+def test_settle_slim_decline_does_not_relay(tmp_path, monkeypatch, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1), comments=[_comment(T1)])
+    monkeypatch.setattr(runner, "_slim_hold", lambda *a, **k: True)
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    assert gh.sticky_writes == []
+
+
+@pytest.mark.parametrize("chosen,is_fallback", [
+    (_m(tree=T2, imp=0), False),
+    (_m(imp=1), False),
+    (_m(unanch=1, imp=0), False),
+    (_m(imp=0, deg=True), False),
+    (_m(imp=0), True),
+    (None, False),
+], ids=["fp_only", "important", "unanchored", "degraded", "fallback", "none"])
+def test_marker_clears_stale_hold_refuses(chosen, is_fallback):
+    fallbacks = [chosen] if is_fallback else []
+    assert runner._marker_clears_stale_hold(chosen, T1, fallbacks) is False
+
+
+def test_marker_clears_stale_hold_accepts_clean_tree_marker():
+    clean = {"tree": T1, "important": 0, "unanchored": 0, "degraded": False, "fp": None}
+    assert runner._marker_clears_stale_hold(clean, T1, []) is True
+
+
+def test_settle_own_fallback_marker_does_not_clear(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1))
+    # The second run reads the first run's fallback back from the PR comments.
+    for _ in range(2):
+        line, _ = _settle_live(gh, rc=0, prior=False)
+        assert line.startswith("NOT-ARMED"), line
+        assert "pr_merge_auto" not in _acts(gh)
+    assert _written(gh) == [f"{runner._SETTLE_FALLBACK_TAG}\n"
+                            f"{review_done.marker_body(T1, 0, 0, False)}"]
+    # A real review posted afterwards still clears the hold.
+    gh._comments.append(_comment(T1, imp=0, unanch=0))
+    line, _ = _settle_live(gh)
+    assert line == "ARMED", line
+
+
+def test_settle_important_rereview_then_clean_review_arms(tmp_path, live_sticky):
+    gh = FakeGh(tmp_path, sticky=_held_sticky(UNANCH1),
+                comments=[_comment(T1, imp=2, unanch=0)])
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    assert gh.sticky_writes == []
+    gh._comments.append(_comment(T1, imp=0, unanch=0))
+    line, _ = _settle_live(gh)
+    assert line == "ARMED", line
+
+
+def _bare_header_sticky():
+    lines = _held_sticky(UNANCH1).splitlines()
+    at = lines.index(f"Auto-merge held: {UNANCH1}") + 1
+    lines[at:at] = ["Auto-merge held:", "- (2) Plan fidelity"]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("body", [
+    _held_sticky(UNANCH1, "slim review degraded"),
+    _held_sticky(UNANCH1 + "; /pr-review degraded"),
+    _bare_header_sticky(),
+    _held_sticky(),
+    None,
+], ids=["mixed", "suffixed", "bare_header", "unmarked", "none"])
+def test_sticky_without_stale_hold_refuses(body):
+    assert runner._sticky_without_stale_unanchored_hold(body) is None
+
+
+def test_sticky_without_stale_hold_strips_block_and_flips_banner():
+    body = _held_sticky(UNANCH1, UNANCH1.replace("1 ", "2 ", 1))
+    out = runner._sticky_without_stale_unanchored_hold(body)
+    assert out is not None
+    assert fidelity.ARM_HELD_MARKER not in out
+    assert not any(ln.startswith("Auto-merge held") for ln in out.splitlines())
+    assert out.splitlines()[0].endswith("· auto-merge armed")
+    assert "\n\n\n" not in out
+    assert fidelity.sticky_arming_verdict(out) == "READY"
+
+
+def test_sticky_clear_replays_captured_4792_sticky():
+    body = (Path(__file__).parent / "fixtures" / "sticky-held-unanchored-4792.txt").read_text()
+    assert fidelity.sticky_arming_verdict(body) is None
+    out = runner._sticky_without_stale_unanchored_hold(body)
+    assert out is not None
+    assert fidelity.sticky_arming_verdict(out) == "READY"
+    assert fidelity.ARM_HELD_MARKER not in out
+    assert not any(ln.startswith("Auto-merge held") for ln in out.splitlines())
+    assert out.splitlines()[0].endswith("· auto-merge armed")
+
+
+def _gh_4792(tmp_path, **kw):
+    return FakeGh(tmp_path, sticky=_held_sticky(UNANCH1),
+                  comments=[_comment(T1, imp=2, unanch=1), _comment(T1, imp=0, unanch=0)], **kw)
+
+
+def test_settle_clear_rewrites_sticky_to_armed(tmp_path, live_sticky):
+    gh = _gh_4792(tmp_path)
+    line, _ = _settle_live(gh)
+    assert line == "ARMED", line
+    last = gh.sticky_writes[-1]
+    assert fidelity.ARM_HELD_MARKER not in last.splitlines()
+    assert not any(ln.startswith("Auto-merge held") for ln in last.splitlines())
+    assert "· auto-merge armed" in last
+    assert fidelity.sticky_arming_verdict(last) == "READY"
+
+
+def test_settle_clear_survives_failed_sticky_rewrite(tmp_path, live_sticky):
+    gh = _gh_4792(tmp_path, sticky_write_raises=RuntimeError("boom"))
+    line, logs = _settle_live(gh)
+    assert line == "ARMED", line
+    assert "pr_disable_auto_merge" not in _acts(gh)
+    assert any("sticky clear FAILED" in ln for ln in logs), logs
+
+
+def test_settle_disarms_when_hold_lands_during_settle(tmp_path, live_sticky):
+    gh = _gh_4792(tmp_path, sticky_on_reread=_held_sticky(UNANCH1, "ci-fix plan guard"))
+    line, _ = _settle_live(gh)
+    assert line.startswith("NOT-ARMED"), line
+    acts = _acts(gh)
+    assert "pr_merge_auto" in acts and "pr_disable_auto_merge" in acts
+    assert acts.index("pr_disable_auto_merge") > acts.index("pr_merge_auto")
+    assert gh.sticky_writes == []

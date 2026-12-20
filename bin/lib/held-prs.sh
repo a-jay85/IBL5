@@ -2,11 +2,12 @@
 # shellcheck shell=bash
 # Held-PR and sticky-banner logic for `bin/pr-triage`. Pure functions: no gh calls.
 # bin/pr-triage fetches the PR list, check-runs and comments and passes them in.
-# Fixture-tested by bin/test-pr-triage (cases H1-H13).
+# Fixture-tested by bin/test-pr-triage (cases H1-H13, H25).
 
 # shellcheck source=bin/lib/ci-checks-green.sh
 source "$(dirname "${BASH_SOURCE[0]}")/ci-checks-green.sh"
 
+# Read by tools/postplan-harness (test_cifix_ship) as the verdict marker text.
 HP_STICKY_MARKER='<!-- pr-ready-verdict -->'
 
 # hp_is_held <pr-json> <viewer-login>: 0 when the PR is the viewer's, not a draft,
@@ -18,11 +19,26 @@ hp_is_held() {
 }
 
 # hp_pick_sticky: stdin = comments JSON, one or more arrays (gh api --paginate
-# concatenates pages). Prints the body of the LAST comment carrying the marker.
+# concatenates pages). Prints the body of the LAST sticky: a comment whose last line is
+# the verdict marker, so a comment quoting the marker is never picked.
 hp_pick_sticky() {
-    jq -rs --arg m "$HP_STICKY_MARKER" \
-        '[ .[][]? | select((.body // "") | contains($m)) ] | last | .body // empty' \
+    jq -rs '[ .[][]? | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z")) ] | last | .body // empty' \
         2>/dev/null || true
+}
+
+# hp_banner_utc <banner>: the time in the banner (`**READY** — 2026-12-11 14:58:38 PST ·`)
+# as UTC `YYYY-MM-DDTHH:MM:SSZ`. A later edit of the sticky keeps this time, while the
+# comment's updated_at moves. Prints nothing when the banner has no time in a known zone.
+hp_banner_utc() {
+    local re='([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2})(:[0-9]{2})? ([A-Z]{3,4})( |$)'
+    local off
+    [[ "$1" =~ $re ]] || return 0
+    case "${BASH_REMATCH[4]}" in
+        UTC|GMT) off=0 ;; EDT) off=-4 ;; EST|CDT) off=-5 ;; CST|MDT) off=-6 ;;
+        MST|PDT) off=-7 ;; PST) off=-8 ;; *) return 0 ;;
+    esac
+    jq -nr --arg t "${BASH_REMATCH[1]}T${BASH_REMATCH[2]}${BASH_REMATCH[3]:-:00}Z" --argjson o "$off" \
+        '$t | fromdateiso8601 - ($o * 3600) | todateiso8601' 2>/dev/null || true
 }
 
 # hp_verdict_banner <sticky-body>: the sticky's banner, the first line carrying
@@ -55,7 +71,7 @@ hp_verdict_holds() {
     if [ -z "$word" ]; then printf 'verdict:unreadable\n'; return 0; fi
     if [ "$word" = "NOT READY" ]; then out="verdict:not-ready "; fi
     case "$banner" in
-        *"· auto-merge armed"*) ;;
+        *"· auto-merge armed"*|*"· auto-merge held (not armed yet)"*) ;;
         *) out="${out}verdict-hold:undecided " ;;
     esac
     if [ -n "$out" ]; then printf '%s\n' "${out% }"; fi
@@ -118,13 +134,14 @@ hp_slim_reasons() {
 
 # hp_sticky_held_reasons <sticky-body> [ok|failed]: why post-plan left the PR unarmed,
 # one "post-plan held: <why>" line per entry of the sticky's first `Auto-merge held:`
-# block (list form `- (N) why`, or one-line form `Auto-merge held: why`), then the
+# block (list form `- (N) why`, or one-line form `Auto-merge held: why`, which the
+# harness can repeat on the next lines), then the
 # slim review's hold (hp_slim_reasons). The "(N)" hold code is dropped. With neither,
 # it still names the state, never nothing: no sticky, a held banner with no list, an
 # armed banner, or an unreadable banner. A failed comments read prints nothing here;
 # pr-triage prints "could not read PR comments" for it in both --held and --stuck.
 hp_sticky_held_reasons() {
-    local body="$1" line in_list=0 found=0 banner slim
+    local body="$1" line in_list=0 one_line=0 found=0 banner slim
     if [ "${2:-ok}" = "failed" ]; then return 0; fi
     if [ -z "$body" ]; then printf 'no post-plan verdict on this PR\n'; return 0; fi
     while IFS= read -r line; do
@@ -134,7 +151,7 @@ hp_sticky_held_reasons() {
                 "- "*)
                     line="${line#- }"
                     if [[ "$line" =~ ^\([0-9]+\)\ (.*)$ ]]; then line="${BASH_REMATCH[1]}"; fi
-                    printf 'post-plan held: %s\n' "$line"
+                    printf 'post-plan held: %s\n' "${line//;/,}"
                     found=1
                     continue ;;
                 *) break ;;
@@ -143,9 +160,10 @@ hp_sticky_held_reasons() {
         case "$line" in
             "Auto-merge held:") in_list=1 ;;
             "Auto-merge held: "*)
-                printf 'post-plan held: %s\n' "${line#Auto-merge held: }"
-                found=1
-                break ;;
+                line="${line#Auto-merge held: }"
+                printf 'post-plan held: %s\n' "${line//;/,}"
+                found=1 one_line=1 ;;
+            *) if [ "$one_line" = 1 ]; then break; fi ;;
         esac
     done <<< "$body"
     slim="$(hp_slim_reasons "$body" "$found")"
@@ -153,19 +171,36 @@ hp_sticky_held_reasons() {
     if [ "$found" = 1 ]; then return 0; fi
     banner="$(hp_verdict_banner "$body")"
     banner="${banner//\*/}"
+    # The pending banner contains the held text, so its arm sits above the held arm.
+    # `<!-- postplan-armed -->` is fidelity.ARM_DONE_MARKER, written only by a real arm.
     case "$banner" in
+        *"· auto-merge held (not armed yet)"*)
+            local why=""
+            while IFS= read -r line; do
+                case "$line" in
+                    "Auto-merge not armed: "*) why="${line#Auto-merge not armed: }"; why="${why//;/,}"; break ;;
+                esac
+            done <<< "$body"
+            printf 'post-plan has not armed it yet: %s\n' "${why:-no reason recorded}" ;;
         *"· auto-merge held"*) printf 'post-plan held it and listed no reason (%s)\n' "$banner" ;;
-        *"· auto-merge armed"*) printf 'post-plan armed it; auto-merge was turned off after\n' ;;
+        *"· auto-merge armed"*)
+            if grep -qxF '<!-- postplan-armed -->' <<< "$body"; then
+                printf 'post-plan armed it, but auto-merge was turned off after\n'
+            else
+                printf "post-plan's banner reads armed, but post-plan recorded no arm (check the PR timeline)\n"
+            fi ;;
         *) printf 'post-plan verdict unreadable\n' ;;
     esac
     return 0
 }
 
-# hp_check_reasons: stdin = check-runs JSON ({check_runs:[...]}). Drops
-# human-signoff first, then reports red and pending checks.
+# hp_check_reasons [extra-context]: stdin = check-runs JSON ({check_runs:[...]}).
+# Drops human-signoff (and [extra-context] when given) first, then reports red and
+# pending checks.
 hp_check_reasons() {
-    local json failed pending
-    json="$(ccg_dedupe '["human-signoff"]' 2>/dev/null)" || return 0
+    local json failed pending drop='["human-signoff"]'
+    if [ -n "${1:-}" ]; then drop="$(jq -cn --arg a "$1" '["human-signoff", $a]')"; fi
+    json="$(ccg_dedupe "$drop" 2>/dev/null)" || return 0
     failed="$(ccg_failed <<< "$json")"
     pending="$(ccg_pending <<< "$json")"
     if [ -n "$failed" ]; then printf 'red checks: %s\n' "$failed"; fi
@@ -173,13 +208,20 @@ hp_check_reasons() {
     return 0
 }
 
-# hp_live_reasons <mss> <clearance> <holds> <check-runs-json>: live-state reasons.
+# hp_live_reasons <mss> <clearance> <holds> <check-runs-json> [<mt-reason>] [<brake-description>]: live-state reasons.
+# <mt-reason> is pr_manual_testing_hold_reason's line; a caller that omits it gets a generic line.
+# A MASTER-RED: brake description names the brake and drops All checks settled from the pending list.
 # <holds> is pr-triage's space-separated HOLDS string ("-" when nothing fired).
 hp_live_reasons() {
     local tok
     if [ "$1" = "DIRTY" ]; then echo "merge conflict (DIRTY)"; fi
-    if [ "$2" = "HELD" ]; then echo "manual-testing rows unresolved"; fi
-    hp_check_reasons <<< "$4"
+    if [ "$2" = "HELD" ]; then echo "${5:-manual-testing held}"; fi
+    if [[ "${6:-}" == "MASTER-RED: "* ]]; then
+        echo "merge brake: master is red (lifts when master goes green)"
+        hp_check_reasons "${PR_ARMABLE_AGGREGATOR_CONTEXT:-All checks settled}" <<< "$4"
+    else
+        hp_check_reasons <<< "$4"
+    fi
     # shellcheck disable=SC2086  # deliberate word split of the HOLDS tokens
     for tok in $3; do
         if [ "$tok" != "-" ]; then echo "$tok"; fi

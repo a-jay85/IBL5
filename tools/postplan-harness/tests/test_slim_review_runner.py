@@ -5,7 +5,9 @@ test_runner_replay.py. The DM command is a script that appends one line per call
 """
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import sys
 import types
 
@@ -16,7 +18,8 @@ sys.path.insert(0, HARNESS_ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import runner
-from harness import slim_review
+from harness import review_done, slim_review
+from harness.jsb_proof import StageResult
 from harness.state import TerminalState
 from test_arm_verdict_gate import (_armable_fixture, _live_stubs,  # noqa: F401
                                     _stateful_armed)
@@ -398,11 +401,11 @@ def test_slim_state_delta_keeps_digest(monkeypatch, delta):
     import copy
     calls = _post_review_env(monkeypatch, delta)
     rec = {"important": [], "nits": [], "degraded": None, "head": "a" * 40,
-           "digest": copy.deepcopy(_DIGEST), "touches": ["M ibl5/a.php"]}
-    before = (copy.deepcopy(rec["digest"]), copy.deepcopy(rec["touches"]))
+           "digest": copy.deepcopy(_DIGEST)}
+    before = copy.deepcopy(rec["digest"])
     _state(rec)
     assert calls == [["ibl5/fix.php"]]
-    assert (rec["digest"], rec["touches"]) == before
+    assert rec["digest"] == before
 
 
 class _BodyGh:
@@ -430,7 +433,7 @@ def _rows(rec):
 
 def _good_rec():
     return {"verdict": "READY", "important": [], "nits": [], "degraded": "",
-            "digest": dict(_DIGEST), "touches": ["M ibl5/a.php"]}
+            "digest": dict(_DIGEST)}
 
 
 def test_pr_body_digest_inserts_then_is_idempotent():
@@ -523,3 +526,247 @@ def test_seat_digest_rows_linkify_backlog_refs():
     rec["digest"] = {"rows": ["**What changed:** fixes backlog#45", "**Why:** y",
                               "**Watch:** z"], "degraded": ""}
     assert "/IBL5-backlog/issues/45>)" in _rows(rec)[0]
+
+
+# -- sticky review key and settle re-dispatch (backlog#2476) -----------------------
+
+T_ = "1" * 40
+F_ = "c" * 40
+KEY_LINE = f"<!-- sticky-fp: v1 tree={T_} fp={F_} -->"
+
+
+def _keyed_sticky(banner="· auto-merge armed", extra=()):
+    from harness import fidelity
+    lines = [f"**READY** — 2026-12-15 {banner}", *extra, "",
+             "<details><summary>Audit trail</summary>", "",
+             f"**Reviewed tree:** {T_}", HOLD_LINE, "", "</details>",
+             KEY_LINE, "", "READY", fidelity.STICKY_MARKER]
+    return "\n".join(lines) + "\n"
+
+
+def _rewriter_cases():
+    from harness import fidelity
+    held = [fidelity.ARM_HELD_MARKER, "Auto-merge held: 1 important /pr-review finding(s) not on a diff line"]
+    return {
+        "held": (_keyed_sticky(), lambda gh, log: runner._mark_sticky_held(gh, 7, log, "some reason")),
+        "unarmed": (_keyed_sticky(), lambda gh, log: runner._mark_sticky_unarmed(gh, 7, log, "waiting")),
+        "armed": (_keyed_sticky("· auto-merge pending"), lambda gh, log: runner._mark_sticky_armed(gh, 7, log)),
+        "append_hold": (_keyed_sticky("· auto-merge held", held),
+                        lambda gh, log: runner._append_sticky_hold(gh, 7, log, "another")),
+        "cleared": (_keyed_sticky("· auto-merge held", held),
+                    lambda gh, log: runner._rewrite_cleared_sticky(gh, 7, log)),
+        "red_ci": (_keyed_sticky(), lambda gh, log: runner._red_ci_mark_sticky(gh, log, 7, "red ci block")),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(_rewriter_cases()))
+def test_sticky_rewriters_keep_review_key(case):
+    body, call = _rewriter_cases()[case]
+    if case == "red_ci":
+        body = body.replace("<details><summary>Audit trail</summary>", runner.RED_CI_STICKY_ANCHOR)
+    written = []
+    gh = types.SimpleNamespace(pr_arm_sticky_body=lambda pr: body, pr_sticky_body=lambda pr: body,
+                               pr_sticky_verdict=lambda pr, b: written.append(b))
+    call(gh, lambda m: None)
+    assert written, f"{case} wrote nothing"
+    assert written[-1].splitlines().count(KEY_LINE) == 1, written[-1]
+
+
+def _later_review(body, call):
+    """Run `call` on a posted sticky `body`. Returns the written bodies."""
+    written = []
+
+    def write(pr, b):
+        written.append(b)
+    gh = types.SimpleNamespace(
+        pr_arm_sticky_body=lambda pr: written[-1] if written else body,
+        pr_sticky_verdict=write)
+    call(gh, lambda m: None)
+    return written
+
+
+def _settle_on_newer_code(body):
+    """The settle verdict for `body` once a clean /pr-review marker covers newer code."""
+    tree, fp = "2" * 40, "d" * 40
+    comments = [{"author_association": "OWNER", "body": b} for b in
+                (body, review_done.marker_line(tree, 0, 0, False, fp))]
+    r = subprocess.run(
+        [sys.executable, "-I", review_done.__file__, "settle"], capture_output=True, text=True,
+        timeout=60, input=json.dumps({"current_tree": tree, "current_fp": fp,
+                                      "comments": comments}))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.parametrize("old_important", [0, 1])
+def test_settle_holds_when_a_later_review_raises_the_count(old_important):
+    body = _keyed_sticky().replace("important=1", f"important={old_important}")
+    # The old sticky alone does not hold newer code that has a clean marker.
+    assert _settle_on_newer_code(body)["state"] == "success"
+    written = _later_review(body, lambda gh, log: runner._decline_arm(
+        gh, 7, log, "fix review found a problem", important=old_important + 1))
+    assert review_done.STICKY_FP_PREFIX not in written[-1]
+    assert written[-1].rstrip().endswith(review_done.STICKY_MARKER)
+    assert _settle_on_newer_code(written[-1]) == {
+        "state": "pending",
+        "description": f"REVIEW-HOLD: post-plan review holds ({old_important + 1} "
+                       "important finding(s))"}
+
+
+def test_settle_holds_when_newer_code_review_matches_the_old_count():
+    written = _later_review(_keyed_sticky(), lambda gh, log: runner._decline_arm(
+        gh, 7, log, "fix review found a problem", important=1, newer_code=True))
+    assert review_done.STICKY_FP_PREFIX not in written[-1]
+    assert HOLD_LINE in written[-1].splitlines()
+    assert _settle_on_newer_code(written[-1])["state"] == "pending"
+
+
+def test_same_review_decline_keeps_the_key():
+    """The run that posted the sticky declines with the counts already on it. That is the
+    keyed review itself, so newer code with a clean marker must still clear it."""
+    written = _later_review(_keyed_sticky(), lambda gh, log: runner._decline_arm(
+        gh, 7, log, "slim review found 1 important finding(s)", important=1))
+    assert written[-1].splitlines().count(KEY_LINE) == 1
+    assert _settle_on_newer_code(written[-1])["state"] == "success"
+
+
+def _inputs_gh(tree=T_, fp=F_, raises=False):
+    def reader(pr, head=None):
+        if raises:
+            raise OSError("gh down")
+        return {"current_tree": tree, "current_fp": fp, "comments": []}
+    return types.SimpleNamespace(pr_review_done_inputs=reader)
+
+
+def test_sticky_review_key_needs_matching_tree():
+    logs = []
+    assert runner._sticky_review_key(_inputs_gh(), 7, T_, logs.append) == (T_, F_)
+    assert runner._sticky_review_key(_inputs_gh(), 7, "2" * 40, logs.append) is None
+    assert runner._sticky_review_key(_inputs_gh(fp="nothex"), 7, T_, logs.append) is None
+    assert runner._sticky_review_key(_inputs_gh(fp=None), 7, T_, logs.append) is None
+    assert runner._sticky_review_key(types.SimpleNamespace(), 7, T_, logs.append) is None
+    assert logs == []
+    assert runner._sticky_review_key(_inputs_gh(raises=True), 7, T_, logs.append) is None
+    assert logs == ["sticky key: read FAILED for PR #7 (OSError); sticky written without a key"]
+
+
+def test_every_sticky_write_goes_through_write_sticky():
+    import ast
+    with open(runner.__file__, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    inside = {id(n) for fn in ast.walk(tree)
+              if isinstance(fn, ast.FunctionDef) and fn.name == "_write_sticky"
+              for n in ast.walk(fn)}
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "pr_sticky_verdict"]
+    assert calls, "no pr_sticky_verdict call found"
+    stray = [n.lineno for n in calls if id(n) not in inside]
+    assert not stray, f"pr_sticky_verdict called outside _write_sticky at lines {stray}"
+
+
+def test_write_sticky_dispatches_after_write():
+    order = []
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: order.append("write") or "42",
+                               dispatch_settle=lambda pr: order.append("dispatch"))
+    assert runner._write_sticky(gh, 7, "body", lambda m: None) == "42"
+    assert order == ["write", "dispatch"]
+    order.clear()
+
+    def boom(pr, b):
+        raise OSError("write failed")
+    gh.pr_sticky_verdict = boom
+    with pytest.raises(OSError):
+        runner._write_sticky(gh, 7, "body", lambda m: None)
+    assert order == []
+
+
+def test_write_sticky_without_dispatch_method_just_writes():
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: "9")
+    assert runner._write_sticky(gh, 7, "body", lambda m: None) == "9"
+
+
+def test_write_sticky_dispatch_failure_is_logged():
+    def boom(pr):
+        raise RuntimeError("no")
+    logs = []
+    gh = types.SimpleNamespace(pr_sticky_verdict=lambda pr, b: "1", dispatch_settle=boom)
+    runner._write_sticky(gh, 7, "body", logs.append)
+    assert any(ln.startswith("resettle: dispatch FAILED for PR #7 (RuntimeError)") for ln in logs), logs
+
+
+def test_real_client_has_dispatch_settle(tmp_path):
+    from harness.adapters import ghad
+    gh = ghad.LiveGh(str(tmp_path), str(tmp_path), "b")
+    calls = []
+    gh._gh = lambda *a, **k: calls.append(a) or "a-jay85/IBL5\n"
+    gh.dispatch_settle(7)
+    assert ("workflow", "run", "all-checks-settled.yml", "--repo", "a-jay85/IBL5",
+            "-f", "pr_number=7") in calls, calls
+
+
+# ---------------------------------------------------------------- jsb-native hold
+
+def _run_jsb(monkeypatch, tmp_path, state, reply=NITS_REPLY):
+    _dm_log(monkeypatch, tmp_path)
+    fx = _armable_fixture()
+    fx["jsb_proof"] = True
+    result = StageResult(state=state, reason="parity-tests did not succeed",
+                         levels=("jsb-native",), patch_key="c" * 40)
+    monkeypatch.setattr(runner.jsb_proof, "check", lambda **_kw: result)
+    return _run(monkeypatch, tmp_path, reply, fx=fx)
+
+
+def test_jsb_hold_makes_slim_terminal_not_ready(monkeypatch, tmp_path):
+    res, llm, out = _run_jsb(monkeypatch, tmp_path, "failed")
+    assert res.jsb_proof.state == "failed"
+    assert runner._slim_terminal(res) == "NOT READY"
+    assert res.slim_review["important"] == [
+        "jsb-native tests not green: failed on cccccccccccc (parity-tests did not succeed)."]
+    assert "pr_merge_auto" not in _names(out), _names(out)
+    assert res.terminal == TerminalState.SHIPPED_HELD
+
+
+def test_jsb_pass_leaves_record_unchanged(monkeypatch, tmp_path):
+    res, _llm, out = _run_jsb(monkeypatch, tmp_path, "pass")
+    assert runner._slim_terminal(res) == "READY"
+    assert res.slim_review["important"] == []
+    assert _names(out).count("pr_merge_auto") >= 1
+
+
+def test_jsb_hold_with_no_seat_record_stays_none():
+    held = StageResult(state="failed", reason="r", patch_key="c" * 40)
+    assert runner.jsb_proof.apply_hold(None, held) is None
+
+
+def test_jsb_check_crash_holds(monkeypatch):
+    def boom(**_kw):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(runner.jsb_proof, "check_pr", boom)
+    gh = types.SimpleNamespace(pr_body=lambda: "")
+    plan = types.SimpleNamespace(found=False, path="")
+    got = runner._jsb_proof_check(gh, plan, ".", lambda _m: None)
+    assert got.state == "could-not-run" and "secret" not in got.reason
+
+
+def test_jsb_hold_reaches_the_partial_review(monkeypatch, tmp_path):
+    """The path that reviews only some files never sees `res`, so it runs its own check."""
+    held = StageResult(state="failed", reason="r", levels=("jsb-native",), patch_key="c" * 40)
+    seen = {}
+
+    def seat(*_a, **kw):
+        seen.update(kw)
+        return {"verdict": "READY", "important": [], "nits": [], "degraded": ""}
+
+    monkeypatch.setattr(runner, "_jsb_proof_check", lambda *_a: held)
+    monkeypatch.setattr(runner, "_slim_plan_text", lambda *_a: "")
+    monkeypatch.setattr(runner, "_merge_target", lambda _git: "origin/master")
+    monkeypatch.setattr(runner.slim_review, "run", seat)
+    monkeypatch.setattr(runner.subprocess, "run",
+                        lambda *_a, **_k: types.SimpleNamespace(stdout="diff --git a/x b/x\n"))
+    gh = types.SimpleNamespace(pr_meta=lambda: {}, pr_body=lambda: "")
+    git = types.SimpleNamespace(branch=lambda: "b")
+    out = runner._delta_files_review(git, gh, None, ".", None, ["x"], lambda _m: None,
+                                     tag="t", pr=1)
+    assert out["important"] == 1 and "failed on cccccccccccc" in out["findings"][0]
+    assert "State: failed" in seen["harness_checks"]

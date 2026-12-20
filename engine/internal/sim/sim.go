@@ -17,6 +17,8 @@
 package sim
 
 import (
+	"slices"
+
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/result"
 	"github.com/a-jay85/IBL5/engine/internal/rng"
@@ -39,6 +41,12 @@ func SimulateWith(b bundle.Bundle, seed uint64, opts Options) (result.Result, er
 		return result.Result{}, err
 	}
 	b = withRatingStandIns(b)
+	// An injury stat cut changes the injured player's record, and the run's
+	// later games read the change. Unless opts.CutInPlace is set, the run cuts
+	// a copy of b.Players, so the caller's bundle stays as it was.
+	if !opts.CutInPlace {
+		b.Players = slices.Clone(b.Players)
+	}
 	r := rng.New(seed)
 	if opts.RNG != nil {
 		r = opts.RNG

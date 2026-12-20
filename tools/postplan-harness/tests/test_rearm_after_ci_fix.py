@@ -14,7 +14,7 @@ import types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import runner
-from harness import ciwatch, outcome_verdict
+from harness import ciwatch
 from harness.adapters.llm import FixtureLlm
 from harness.armable import meta_checks_flag_path
 from harness.state import UsageLedger
@@ -25,9 +25,8 @@ from test_runner_replay import (CANNED, _LiveShapedGit, _actions, _audit, _red_f
 def _install_stubs(monkeypatch, fx):
     """Make a live-shaped replay able to arm.
 
-    The live-shaped run reads the post-pr meta-checks rc from a subprocess, and reads
-    condition (22)'s outcome verdict from the PR's comments through gh. Those are the
-    two stubs (the verdict reads Works); every other condition stays real.
+    The live-shaped run reads the post-pr meta-checks rc from a subprocess. That is the
+    one stub; every other condition stays real.
     The first post-pr call returns fixture `meta_checks_post_rc` (Phase 6.5); a later one
     returns `meta_checks_post_rc_after_fix`, 2 (UNKNOWN) when the key is absent.
     """
@@ -45,7 +44,6 @@ def _install_stubs(monkeypatch, fx):
         return real_run(argv, *a, **k)
 
     monkeypatch.setattr(runner.subprocess, "run", fake_run)
-    monkeypatch.setattr(outcome_verdict, "state_for_pr", lambda pr, head, gh="gh": "works")
     return calls
 
 
@@ -62,6 +60,8 @@ def _armable_fixture(monkeypatch, tmp_path, **extra):
 def _held16_fixture(monkeypatch, tmp_path, **extra):
     """A fixture whose Phase 6.5 holds on (16) via the pre-push flag file only."""
     fx = _armable_fixture(monkeypatch, tmp_path, **extra)
+    # The fixture PR number is real on GitHub; never read its live checks.
+    monkeypatch.setattr(ciwatch, "probe_failed_checks", lambda w, pr: [])
     flag = meta_checks_flag_path(fx["slug"], str(tmp_path))
     with open(flag, "w") as fh:
         fh.write("check-docs-since\n")

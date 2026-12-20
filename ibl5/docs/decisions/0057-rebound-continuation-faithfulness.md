@@ -1,6 +1,6 @@
 ---
 description: RE faithfulness gate (read-only) for the L1 defect — the engine's empty-FGA offensive-rebound continuation loop, the suspected Cov(ORB/POSS,lnPPS) over-coupling carrier behind the residual Var(lnFGA) ~0.000397 over real that budget-blocks the count axis. Static decompile of jumpshot.exe 5.60's rebound chain answers the narrow loop question (does 5.60 decay P(OREB) per trip and/or cap continuations below the engine's maxOffensiveRebounds=8?). VERDICT two-part: FAITHFUL on decay/cap — 5.60's continuation loop is a flat-probability do/while with no per-trip decay and no hard cap (the engine's cap-8 is tighter but unreached, P(8 ORBs)≈1e-3..1e-5), so the engine's flat cap-8 loop matches 5.60; DIVERGENT on the determination formula — 5.60 gates each continuation behind TWO sequential rolls (gate-1 sqrt diminishing-returns team pick FUN_004e22a0, gate-2 linear off/(off+def)*0.5+0.25 retention FUN_004d6f00) and the engine models ONLY gate-2, omitting the sqrt gate-1. NO-GO on the loop-decay/cap hypothesis; L1 carrier positively identified as the dropped sqrt team-determination gate (mean inflation from the dropped multiplicative gate + linear-vs-sqrt curvature over-coupling, separable only by the future dynamic L1 instrument). Status Proposed; no engine code changed. Next /plan reproduces the two-gate structure, not a decay/cap.
-last_verified: 2026-10-10
+last_verified: 2026-12-10
 ---
 
 # ADR-0057: Rebound-continuation faithfulness gate — L1 loop is faithful; carrier is the dropped sqrt team-determination gate
@@ -44,6 +44,12 @@ models **only gate-2** (`orebProbability` reuses 5.60's gate-2 formula *and cons
 as its sole off/def roll), omitting the sqrt gate-1. The downstream L1 build must
 reproduce the **two-gate structure**, gated on a dynamic instrument separating the two
 coupling mechanisms (below). This ADR is read-only — **no engine code changed**.
+
+## Addendum — gate-1 is now modeled (2026-12-10) <!-- slop-ok -->
+
+The Decision above says the engine models only gate-2. Since ADR-0060, `orebProb` in `engine/internal/sim/freeze.go` uses the gate-1 probability by default. ADR-0060 replaced gate-2 with gate-1, so the engine rolled once.
+
+The second roll arrived later, in [#4679](https://github.com/a-jay85/IBL5/pull/4679) (`78cb6fdb4`). `reboundTail` in `engine/internal/sim/rebound.go` now takes the rebound-follow roll and then, on an offensive board, a retention roll against `retentionThreshold`. That bar is the rebounder's own `d88/(db8+d88) × 0.5 + 0.25`, from the rebounder's two-point-attempt rate and offensive-rebound rate. It is not the `off/(off+def) × 0.5 + 0.25` team formula this ADR describes for gate-2. The team rebound strengths only pick which team wins the board.
 
 ## Alternatives Considered
 

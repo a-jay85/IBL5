@@ -134,7 +134,7 @@ def test_digest_dm_build_reads_slim_sticky(tmp_path):
                           capture_output=True, text=True, check=True)
     recs = [ln for ln in proc.stdout.splitlines() if ln.strip()]
     labels = [r.split("\t", 1)[0] for r in recs]
-    assert labels == ["What changed", "Why", "Watch", "Touches", "Machine-authored fixes"]
+    assert labels == ["What changed", "Why", "Watch", "Machine-authored fixes"]
     values = dict(r.split("\t", 1) for r in recs)
     assert values["Machine-authored fixes"] == "none"
     for rec in recs:
@@ -209,55 +209,36 @@ _GOOD_DIGEST = {"rows": ["**What changed:** The seat writes a digest.",
                 "degraded": ""}
 
 
-def _with_digest(slim, digest=_GOOD_DIGEST, touches=("M a.py",)):
+def _with_digest(slim, digest=_GOOD_DIGEST):
     rec = dict(slim)
     if digest is not None:
         rec["digest"] = digest
-    if touches is not None:
-        rec["touches"] = list(touches)
     return rec
 
 
-def test_slim_digest_rows_touches():
-    lbl = fidelity.LABELS[3]
-    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=["M a", "A b", "D c"]),
-                                     {}, {})
-    assert rows[3] == f"{lbl} `M a`, `A b`, `D c`"
-    ten = [f"M f{i}" for i in range(10)]
-    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=ten), {}, {})
-    assert rows[3] == lbl + " " + ", ".join(f"`M f{i}`" for i in range(8)) + " and 2 more"
-    eight = [f"M f{i}" for i in range(8)]
-    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=eight), {}, {})
-    assert "more" not in rows[3]
-    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=[]), {}, {})
-    assert rows[3] == f"{lbl} no file paths in the reviewed diff"
-    rows = fidelity.slim_digest_rows(_with_digest(_slim(), touches=None), {}, {})
-    assert rows[3] == f"{lbl} unavailable — the reviewed diff was not recorded"
-
-
 def test_slim_digest_rows_fixes():
-    lbl = fidelity.LABELS[4]
+    lbl = fidelity.LABELS[3]
     rec = _with_digest(_slim())
-    assert fidelity.slim_digest_rows(rec, {}, {})[4] == (
+    assert fidelity.slim_digest_rows(rec, {}, {})[3] == (
         f"{lbl} none from the local-gate fixer or the Phase 5.0 conformance fixer")
-    assert fidelity.slim_digest_rows(rec, {}, {"sha": "a" * 40})[4] == (
+    assert fidelity.slim_digest_rows(rec, {}, {"sha": "a" * 40})[3] == (
         f"{lbl} Phase 5.0 conformance fixer, commit aaaaaaaaaaaa")
     shipped = {"status": "fixed", "retry": "passed"}
-    assert fidelity.slim_digest_rows(rec, shipped, {})[4] == (
+    assert fidelity.slim_digest_rows(rec, shipped, {})[3] == (
         f"{lbl} local-gate fixer (fixed, retry passed)")
-    assert fidelity.slim_digest_rows(rec, shipped, {"sha": "b" * 40})[4] == (
+    assert fidelity.slim_digest_rows(rec, shipped, {"sha": "b" * 40})[3] == (
         f"{lbl} local-gate fixer (fixed, retry passed); "
         "Phase 5.0 conformance fixer, commit bbbbbbbbbbbb")
     none = f"{lbl} none from the local-gate fixer or the Phase 5.0 conformance fixer"
     for unshipped in ({"status": "no-change"}, {"status": "fixer-error"},
                       {"status": "guard-rejected"}, {"status": "fixed", "retry": "denied"}):
-        assert fidelity.slim_digest_rows(rec, unshipped, {})[4] == none, unshipped
+        assert fidelity.slim_digest_rows(rec, unshipped, {})[3] == none, unshipped
 
 
 def test_slim_digest_rows_degraded_seat():
     rows = fidelity.slim_digest_rows(
         _with_digest(_slim(degraded="seat error: Timeout"), digest=None), {}, {})
-    assert len(rows) == 5
+    assert len(rows) == 4
     assert rows[:3] == [f"{lbl} unavailable — seat error: Timeout"
                         for lbl in fidelity.LABELS[:3]]
     rows = fidelity.slim_digest_rows(
@@ -295,12 +276,12 @@ def test_sticky_merge_digest_shape():
         assert lines[i] == lines[i].lstrip()
     rule = lines.index("---")
     audit = lines.index("<details><summary>Audit trail</summary>")
-    assert label_at[4] < rule < audit
-    assert all(not ln.strip() for ln in lines[label_at[4] + 1:rule])
+    assert label_at[3] < rule < audit
+    assert all(not ln.strip() for ln in lines[label_at[3] + 1:rule])
     finding = next(i for i, ln in enumerate(lines) if "FINDING-TEXT-HERE" in ln)
     assert finding < head
     assert [ln for ln in lines if ln.strip()][-1] == MARKER
-    plain = _digest_sticky({k: v for k, v in slim.items() if k not in ("digest", "touches")})
+    plain = _digest_sticky({k: v for k, v in slim.items() if k != "digest"})
     assert _banner(body).split(" — ")[0] == _banner(plain).split(" — ")[0]
     assert slim_review.hold_line(slim) in lines
 

@@ -74,6 +74,12 @@ export type BuildCommentInput = {
   pagesUrl: string;
   /** Master SHA the gallery was shot against; written as a hidden marker VR Refresh reads. */
   baseSha?: string;
+  /**
+   * Number of views (desktop + mobile cells) the gallery rendered, from gallery.json
+   * `renderedCells`. Absent: no screenshot-result line. A positive integer: a
+   * "N views compared" line. Anything else (0, negative, fractional): an "unknown" line.
+   */
+  renderedCells?: number;
 };
 
 function reportLink(pagesUrl: string, title: string): string {
@@ -120,6 +126,27 @@ export function buildComment(input: BuildCommentInput): string {
     lines.push('');
   }
 
+  const changedCells = diffCells.filter((c) => !c.isNew);
+  const newCells = diffCells.filter((c) => c.isNew);
+
+  // Screenshot result (backlog#2297): always state what the screenshots showed, so a
+  // global-change banner with zero changed views never reads as a change awaiting sign-off.
+  if (input.renderedCells !== undefined) {
+    const rendered = input.renderedCells;
+    if (Number.isInteger(rendered) && rendered > 0) {
+      lines.push(
+        `📸 **Screenshot result:** ${rendered} views compared: ${changedCells.length} changed, ` +
+          `${newCells.length} new, ${infraCells.length} failed or unstable.`,
+      );
+    } else {
+      lines.push(
+        '📸 **Screenshot result:** unknown. The gallery recorded no rendered views, so this ' +
+          'comment cannot say whether any screenshot changed.',
+      );
+    }
+    lines.push('');
+  }
+
   // Global-change banner: coverage's shared-CSS/theme/class signal. In the
   // change-driven design this NO LONGER fans the gallery out to every row — it is
   // a standalone heads-up, shown whenever a shared file changed, independent of
@@ -132,9 +159,6 @@ export function buildComment(input: BuildCommentInput): string {
     );
     lines.push('');
   }
-
-  const changedCells = diffCells.filter((c) => !c.isNew);
-  const newCells = diffCells.filter((c) => c.isNew);
 
   // Render one "grouped by module" block under a section heading.
   const renderModuleSection = (heading: string, cells: DiffCell[]): void => {

@@ -224,6 +224,8 @@ jobs:
                      fix="the conflict is resolved" ;;
               threads) why="it has an unresolved review conversation, and master requires every conversation resolved before merge"
                        fix="every review conversation is resolved" ;;
+              review-wait) echo "::notice::merge line skipped #$n: waiting on /pr-review"
+                           continue ;;
               running) echo "::notice::merge line skipped #$n: post-plan run in progress (post-plan-running label)"
                        continue ;;
               *)     echo "::warning::unknown skip reason '$reason' for #$n"; continue ;;

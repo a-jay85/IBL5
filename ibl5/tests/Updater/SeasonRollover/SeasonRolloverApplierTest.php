@@ -70,4 +70,16 @@ final class SeasonRolloverApplierTest extends TestCase
 
         self::assertFalse($applier->apply($result));
     }
+
+    public function testRefusedWritesNothingReturnsFalse(): void
+    {
+        $repo = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $repo->expects($this->never())->method('updateSetting');
+        $repo->expects($this->never())->method('setSeasonPhase');
+
+        $applier = new SeasonRolloverApplier($repo);
+        $result = SeasonRolloverDecisionResult::refuse('wrong phase', true);
+
+        self::assertFalse($applier->apply($result));
+    }
 }

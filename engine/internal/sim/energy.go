@@ -86,6 +86,22 @@ func (r *EnergyRecords) capHit(record int, ceiling float64) bool {
 	return r.energy[record] > ceiling
 }
 
+// seedTipOffEnergy gives each rostered player the tip-off energy of his season
+// record, the one the settings pass has not cut. JSB stores that energy as the
+// live energy (+0x24, asm 4d4837) and as the ceiling (+0xDFC), then its settings
+// pass (FUN_004e4e90) lowers only the ceiling. A player with a costly setting so
+// tips off above his own ceiling. Call it before startGame.
+func (t *teamState) seedTipOffEnergy(season []bundle.Player) {
+	for _, p := range season {
+		if _, ok := t.energy[p.PID]; ok && p.TeamID == t.teamID {
+			t.energy[p.PID] = float64(p.Stamina)
+		}
+	}
+	for i := range t.players {
+		t.refreshOnCourt(&t.players[i])
+	}
+}
+
 // startGame ties the team to the run's energy records at game start. JSB
 // clears all 30 records of each team in the game, then gives every player on
 // the game roster their tip-off energy. Records of teams that are not playing

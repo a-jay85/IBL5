@@ -27,7 +27,7 @@ for arg in "$@"; do
     [ -f "$list" ] || { echo "vr-apply-baselines: list file not found: $list" >&2; exit 1; }
     staged="$(mktemp)"
     trap 'rm -f "$staged"' EXIT
-    git diff --cached --name-only > "$staged"
+    ( set -o pipefail; git diff -z --cached --name-only | tr '\0' '\n' ) > "$staged"
     n=0 outside=0
     while IFS= read -r path; do
       n=$((n + 1))

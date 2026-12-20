@@ -1,6 +1,6 @@
 ---
-description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, data retention and account deletion, the admin-only faprep.php report, and running the app without the Claude Code harness.
-last_verified: 2026-12-02
+description: Production operations runbook covering deploy, rollback, DB restore, sim-file recovery, logs, secrets, sim recap hosting, the sim recap Discord publisher, the college lookup queue, data retention and account deletion, the admin-only faprep.php report and fa-demands.php generator, and running the app without the Claude Code harness.
+last_verified: 2026-12-17
 ---
 
 # IBL5 Operations Runbook
@@ -418,8 +418,9 @@ php ibl5/bin/validate-schema   # config in ibl5/config/schema-assertions.php
 | Logging (Discord webhook) | `ibl5/config/logging.config.php` | Untracked. Template: `ibl5/config/logging.config.example.php` |
 | Discord bot config | `ibl5/config/discord.config.php` | Untracked. Template: `ibl5/config/discord.config.example.php` |
 | Mail (SMTP) | `ibl5/config/mail.config.php` | Untracked. Template: `ibl5/config/mail.config.example.php` |
-| Deploy SSH key | GitHub Actions secret `PRIVATE_KEY`, and the Dependabot secret of the same name | Private key; public key installed on prod box's `authorized_keys`. Duplicated because `deploy-rehearsal.yml` and `merge-digest-notify.yml` run on `pull_request`, and a Dependabot PR's run reads the Dependabot store. |
-| Production host, port, user | GitHub Actions secrets `HOST`, `PORT`, `USERNAME`, and the Dependabot secrets of the same names | Duplicated for the same reason as `PRIVATE_KEY`. |
+| Deploy SSH key | `PRIVATE_KEY` in the `production-deploy` GitHub environment | Private key; public key installed on prod box's `authorized_keys`. Only jobs on `master` and `production` can read it (ADR-0359). Until step 10 of the deploy-key section below, a repository-wide copy also sits in the Actions and Dependabot stores. |
+| Rehearsal SSH key | GitHub Actions secret `REHEARSAL_SSH_KEY`, and the Dependabot secret of the same name | Its `authorized_keys` line forces `bin/rehearsal-ssh-gate`. Duplicated because `deploy-rehearsal.yml` runs on `pull_request`, and a Dependabot PR's run reads the Dependabot store. |
+| Production host, port, user | GitHub Actions secrets `HOST`, `PORT`, `USERNAME`, and the Dependabot secrets of the same names | Duplicated for the same reason as `REHEARSAL_SSH_KEY`. |
 | Sim recap Claude token | GitHub Actions secret `CLAUDE_CODE_OAUTH_TOKEN` | From `claude setup-token`. Actions store only. |
 | Sim recap SSH key | GitHub Actions secret `SIM_RECAP_SSH_KEY` | Private half of the restricted `sim-recap-actions` ed25519 key (§ 8). The public half is installed on prod through `bin/sim-recap-ssh-gate --print-key-line`. |
 | Sim recap prod paths and DB | GitHub Actions secrets `SIM_RECAP_REMOTE_ROOT`, `SIM_RECAP_DB_USER`, `SIM_RECAP_DB_NAME`, `SIM_RECAP_DB_PASSWORD` | `SIM_RECAP_DB_PASSWORD` is the SELECT-only agent credential from ADR-0093. |
@@ -435,13 +436,171 @@ None of the sim recap secrets is needed in the Dependabot store, because `sim-re
 ### Rotation procedure
 
 1. **DB password.** Update on the MariaDB host, then update `ibl5/config.php` on the production box. No redeploy needed; `config.php` is read at runtime.
-2. **Deploy SSH key.** Generate a new key pair (`ssh-keygen -t ed25519`), add the public key to `authorized_keys` on the production box, update the `PRIVATE_KEY` secret in **both** the GitHub Actions and Dependabot stores, then remove the old public key.
+2. **Deploy SSH key.** Generate a new key pair (`ssh-keygen -t ed25519`), add the public key to `authorized_keys` on the production box, run `gh secret set PRIVATE_KEY --env production-deploy < <private-key-file>`, then remove the old public key. To rotate the rehearsal key, follow steps 2 to 4 of the deploy-key section below, then remove the old `authorized_keys` line. A new rehearsal key also makes the next cached-dump restore a cache miss.
 3. **Discord webhook.** Regenerate in Discord server settings, update `ibl5/config/logging.config.php` on the production box.
 4. **CI PAT.** Generate a new token in GitHub (scoped to `contents: write` for this repo), update the `CI_PAT` secret in **both** the GitHub Actions and Dependabot stores, then revoke the old token. Skipping the Dependabot copy leaves every Dependabot PR arming auto-merge with a revoked token, and the run still reports success.
 5. **Sim recap SSH key.** Generate a new ed25519 key pair. Run `bin/sim-recap-ssh-gate --print-key-line <new-public-key-file>` on the production box and append the printed line to `authorized_keys`. Update the `SIM_RECAP_SSH_KEY` Actions secret, then remove the old line. See section 8 for the install check.
 6. **Sim recap dispatch PAT.** Create a new fine-grained token for `a-jay85/IBL5` with Contents read and write, plus Actions read and write if you want the run link and the stored run id (optional). Put it in `ibl5/config/github-dispatch.config.php` on the production box, then revoke the old token. Until it is replaced, dispatch fails quietly and the 10-minute schedule drains the queue.
 
 All config files are `.gitignore`d — never commit them. See the `.example` templates for the expected structure.
+
+---
+
+## Production deploy key environment (ADR-0359)
+
+This setup moves the full deploy key behind the `production-deploy` GitHub environment and gives the deploy rehearsal its own restricted key. Run the steps in order. In the commands, `<user>`, `<host>` and `<port>` are the prod SSH login, and `<root>` is the repo root on prod.
+
+### Read back the live settings
+
+Several steps use this readback. It reads secret names only. Run it from the repo root with your own `gh` login, because the Actions token cannot list secret names.
+
+```bash
+d=$(mktemp -d); R=repos/a-jay85/IBL5; E=production-deploy
+gh api "$R/environments/$E" > "$d/env.json"
+gh api "$R/environments/$E/deployment-branch-policies" > "$d/pol.json"
+gh api "$R/environments/$E/secrets?per_page=100" > "$d/es.json"
+gh api "$R/actions/secrets?per_page=100" > "$d/rs.json"
+gh api "$R/dependabot/secrets?per_page=100" > "$d/ds.json"
+bin/check-composite-contracts --environment-readback="$d/env.json" \
+  --policies="$d/pol.json" --environment="$E" --env-secrets="$d/es.json" \
+  --repo-secrets="$d/rs.json" --dependabot-secrets="$d/ds.json"
+```
+
+### Steps
+
+1. Merge the change, then promote `master` to `production`. Check that the gate script reached prod:
+
+   ```bash
+   ssh -p <port> <user>@<host> "test -x <root>/bin/rehearsal-ssh-gate && echo GATE_PRESENT"
+   ```
+
+   Expected: `GATE_PRESENT`. If it prints nothing, run `chmod +x <root>/bin/rehearsal-ssh-gate` on prod and check again. The gate must exist before its key line does.
+
+2. Make the rehearsal key:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C deploy-rehearsal -f ~/.ssh/ibl5_rehearsal
+   ssh-keygen -lf ~/.ssh/ibl5_rehearsal.pub
+   ```
+
+   Expected: the second command ends with `(ED25519)`.
+
+3. Install the key with its forced command, then test the restriction:
+
+   ```bash
+   scp -P <port> ~/.ssh/ibl5_rehearsal.pub <user>@<host>:ibl5_rehearsal.pub
+   ssh -p <port> <user>@<host> \
+     "<root>/bin/rehearsal-ssh-gate --print-key-line ibl5_rehearsal.pub >> ~/.ssh/authorized_keys && rm ibl5_rehearsal.pub"
+   K=(ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
+     -i "$HOME/.ssh/ibl5_rehearsal" -p <port>)
+   "${K[@]}" <user>@<host> id
+   "${K[@]}" -tt <user>@<host> id
+   "${K[@]}" -W 127.0.0.1:3306 <user>@<host> < /dev/null
+   "${K[@]}" <user>@<host> "REMOTE_DATABASE='iblhoops_ibl5' bash -s" < /dev/null | wc -c
+   ```
+
+   Expected, in order:
+
+   - `id` exits 2 with `rehearsal-ssh-gate: denied: id`.
+   - `-tt id` also prints `PTY allocation request failed`.
+   - `-W` fails with `administratively prohibited`.
+   - The last command prints a number above 1000000.
+
+   **Stop rule.** If `id` prints a uid, the host ignores forced commands. Remove the new line from `authorized_keys`, keep the `PRIVATE_KEY` fallback, and stop here.
+
+4. Store the rehearsal key in both secret stores:
+
+   ```bash
+   gh secret set REHEARSAL_SSH_KEY < ~/.ssh/ibl5_rehearsal
+   gh secret set REHEARSAL_SSH_KEY --app dependabot < ~/.ssh/ibl5_rehearsal
+   gh secret list --json name --jq 'map(.name) | index("REHEARSAL_SSH_KEY") != null'
+   gh secret list --app dependabot --json name --jq 'map(.name) | index("REHEARSAL_SSH_KEY") != null'
+   ```
+
+   Expected: both list commands print `true`.
+
+5. Run the rehearsal once:
+
+   ```bash
+   gh workflow run deploy-rehearsal.yml --ref master
+   gh run list --workflow deploy-rehearsal.yml --limit 1 --json conclusion
+   ```
+
+   Expected: `success` once the run finishes.
+
+6. Limit the environment to the two deploy branches:
+
+   ```bash
+   gh api -X PUT repos/a-jay85/IBL5/environments/production-deploy \
+     -F 'deployment_branch_policy[protected_branches]=false' \
+     -F 'deployment_branch_policy[custom_branch_policies]=true'
+   gh api -X POST repos/a-jay85/IBL5/environments/production-deploy/deployment-branch-policies \
+     -f name=master -f type=branch
+   gh api -X POST repos/a-jay85/IBL5/environments/production-deploy/deployment-branch-policies \
+     -f name=production -f type=branch
+   ```
+
+   Expected: the readback exits 1, and its only `FAIL` line names the missing environment secret `PRIVATE_KEY`.
+
+7. Make a new full deploy key and store it in the environment:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -C ibl5-deploy -f ~/.ssh/ibl5_deploy
+   ssh-copy-id -i ~/.ssh/ibl5_deploy.pub -p <port> <user>@<host>
+   ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none \
+     -i ~/.ssh/ibl5_deploy -p <port> <user>@<host> true
+   gh secret set PRIVATE_KEY --env production-deploy < ~/.ssh/ibl5_deploy
+   ```
+
+   Expected: the `ssh ... true` check exits 0. The readback then prints `ENV OK`, two `WARN` lines about the repository-wide `PRIVATE_KEY`, and 3 `WARN (K1)` lines.
+
+8. Run each workflow that uses the full key, and let the next production deploy run `main.yml`:
+
+   ```bash
+   gh workflow run db-backup.yml --ref master
+   gh workflow run log-review.yml --ref master
+   gh workflow run smoke-prod.yml --ref master
+   gh run list --workflow db-backup.yml --limit 1 --json conclusion
+   gh run list --workflow log-review.yml --limit 1 --json conclusion
+   gh run list --workflow smoke-prod.yml --limit 1 --json conclusion
+   ```
+
+   Expected: `success` for each. Then check that another branch is refused:
+
+   ```bash
+   git push origin origin/master:refs/heads/env-probe
+   gh workflow run log-review.yml --ref env-probe
+   ```
+
+   Expected: GitHub rejects the job because `env-probe` is not allowed to deploy to `production-deploy`. Delete the branch with `git push origin --delete env-probe`.
+
+9. Remove the old deploy key from prod. Keep one SSH session open the whole time. On prod, run `ssh-keygen -lf ~/.ssh/authorized_keys`, find the old deploy key, and delete its line. Run the same command again, then:
+
+   ```bash
+   gh workflow run deploy-rehearsal.yml --ref master
+   gh workflow run db-backup.yml --ref master
+   ```
+
+   Expected: the old fingerprint is gone and both runs succeed. The rehearsal success shows it logs in with `REHEARSAL_SSH_KEY`.
+
+10. Delete the repository-wide copies of the full key:
+
+    ```bash
+    gh secret delete PRIVATE_KEY
+    gh secret delete PRIVATE_KEY --app dependabot
+    git push origin origin/master:refs/heads/key-probe
+    gh workflow run deploy-rehearsal.yml --ref key-probe
+    ```
+
+    Expected: the readback prints `ENV OK` with no `environment-readback: WARN` line. The `key-probe` run log shows `full_key_visible=false`, which shows that a feature branch cannot read the full key. Delete the branch with `git push origin --delete key-probe`.
+
+11. Open a pull request that drops the three `|| secrets.PRIVATE_KEY` fallbacks in `deploy-rehearsal.yml` and the K1 allowlist, with the `k1-real-tree` case expecting 0 `WARN (K1)` lines. Check it with:
+
+    ```bash
+    bin/check-composite-contracts 2>&1 | grep -c 'WARN (K1)'
+    ```
+
+    Expected: `0`.
 
 ---
 
@@ -502,6 +661,37 @@ This runs `launchctl bootout` (no-op if not loaded) followed by `launchctl boots
 ### Manual-run guards
 
 `bin/sim-recap-tick` has no self-unload path. A manual run with `--dry-run` never touches the queue or the DB, and `--sim=N` skips the phase gate so a specific sim can be processed by hand.
+
+## College lookup queue
+
+The site looks up blank player colleges on the web and asks an admin to approve each one. The design is in ADR-0341.
+
+1. A draft class upload queues every row with a blank college in `ibl_college_lookups` (the CSV's optional college is field 36, after the offseason columns in fields 28-35), then asks GitHub to start the `College lookup` workflow for that draft year.
+2. The `College lookup` workflow (`.github/workflows/college-lookup.yml`) runs `bin/college-lookup-tick --year=YYYY`. One run works one draft year. It claims rows until the queue is empty, an auth or usage-limit failure stops it, or its 30-minute budget ends. An auth or usage-limit stop exits 3, so the job shows red. Each draft year has its own concurrency group, so a waiting run for one year never replaces a waiting run for another. It asks `claude` with only web tools and stores each answer as a suggestion. The job has no DB secret and talks to prod only through `ibl5/scripts/collegeLookupQueue.php` over the sim-recap SSH key.
+3. An admin opens `collegeLookupReview.php` from the League Control Panel during the Playoffs or Draft phase. Each row has a text box filled with the suggestion. The admin can change the text, then press Approve to write it to the player. Reject drops the row.
+4. Each `.plr` import runs `FillCollegeStep`. The draft placeholder row is deleted before the import, so this step copies the college onto the drafted player's new row.
+
+To queue the 2005 to 2008 players who have no college, run this once from an owner shell on prod:
+
+```bash
+php ibl5/scripts/collegeLookupQueue.php enqueue-backfill
+```
+
+A second run adds nothing, because each player can hold only one queue row.
+
+To start a run by hand, open Actions, pick College lookup, press Run workflow, and type the draft year. The site starts the same run after each draft class upload. When the upload cannot reach GitHub, the upload still succeeds and you press Run yourself.
+
+A row that fails goes back to `pending` and carries that run's token, so the same run skips it and the next run tries it again. The causes are `flaky`, `usage_limit`, `auth`, `transport`, and `prompt`. After 5 tries a row becomes `unresolved`. An `unresolved` row still shows on the review page, so the admin can type the college by hand. An auth or usage-limit failure ends the run, and the rows it did not reach wait for the next run.
+
+A lookup that finds no college is parked as `prompt` and retried the same way. A low-confidence college is stored as `unresolved` so the admin sees it on the review page, and the Discord summary names it. Approving fills only blank colleges and never overwrites one.
+
+Two notices on the review page need an action. "Approved, but no player was changed yet" means the college is kept but no player row was blank and matching right now. The next `.plr` import or draft class upload fills it in if it finds the player. "No player was changed: that player is gone or already has a college" means nothing was written and the row stays in the list. Reject the row to clear it.
+
+Each run that had failures posts one summary to the sim-recap ops Discord webhook and thread. Rows the run did not reach stay `pending` for the next run.
+
+The `enqueue-backfill` verb runs from an owner shell on prod. The SSH gate does not admit it. Approval happens only on `collegeLookupReview.php`.
+
+To see the next row without claiming it or running `claude`, run `bin/college-lookup-tick --year=YYYY --dry-run`.
 
 ## 9. Data Retention and Account Deletion
 
@@ -611,3 +801,7 @@ The public module at `modules.php?name=FreeAgencyPreview` (optional `&year=`) co
 ### Changing it
 
 When you add, drop, or rename a column, update the SELECT and the template together and escape every new cell. FaprepGuardTest pins the escaped-call count at 13, so update that expected count in the same PR. Run the guard test and the three specs above before shipping.
+
+### FA demands generator (fa-demands.php)
+
+Open `/ibl5/fa-demands.php` as an admin. The page previews the dem1 to dem6 demands for every active player. A confirm button appears only in the Draft or Free Agency phase. Confirming replaces every `ibl_demands` row in one transaction. `import-demands.php` remains for loading a hand-edited CSV.

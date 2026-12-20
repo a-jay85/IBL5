@@ -1,6 +1,6 @@
 ---
 description: One read-only Opus seat reviews each post-plan PR once. It replaces the Phase 4 review fan-out, the second reviewer, the nit round and the Phase 6.5 fix round. The Phase 5.5 fidelity review and its remediation still run. An important finding or a degraded seat leaves the PR unarmed with one DM.
-last_verified: 2026-12-09
+last_verified: 2026-12-15
 ---
 
 # ADR-0328: One slim read-only PR reviewer
@@ -66,3 +66,7 @@ A clean slim seat no longer arms the PR on its own. [ADR-0332](0332-arm-waits-fo
 ## Amendment (2026-12-09): the slim seat writes the merge digest
 
 PR #4621 removed the fidelity reviewer, the digest's only producer, and every PR merged after it posted no `### Merge digest`. The slim seat now writes What changed, Why and Watch in its one Opus call, between `MERGE DIGEST:` and `END MERGE DIGEST`. The harness writes Touches from the reviewed diff and Machine-authored fixes from the local-gate and Phase 5.0 fixer records. `harness.slim_review.split_digest` lifts the block out before the unchanged verdict parse, so a missing or malformed digest prints `unavailable` rows and never changes the verdict, the hold or arming. The PR-body `## Merge digest` upsert runs before arming and only logs on failure.
+
+## Addendum 2026-12-15: the required status enforces the slim hold
+
+The required `All checks settled` status now enforces the slim hold. A PR whose sticky holds stays pending with a `REVIEW-HOLD:` description, so arming it by hand does not merge it. See [ADR-0332](0332-arm-waits-for-pr-review.md) addendum 2026-12-15. The only overrule is `gh pr merge --admin`. `--admin` skips every other required check too, so look at CI first. The owner declined an override label and a hook on `--admin` (2026-12-15).

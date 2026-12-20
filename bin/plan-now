@@ -156,7 +156,7 @@ if [ "${1:-}" = "--resume-paused" ]; then
         exit 2
     fi
     _saved_file=$(mktemp)
-    # dry-run-ok: known gap a-jay85/IBL5-backlog#2278
+    # dry-run-ok: reads the pause marker and saved argv only; the gate flags usage_state_dir's mkdir, a no-op here since the marker must already exist
     if ! usage_resume_paused_args plan-now "$2" > "$_saved_file"; then
         rm -f "$_saved_file"
         exit 2
@@ -279,8 +279,9 @@ if [ -n "$RESUME_ID" ]; then
         "plan-now: RESULT paused"*) usage_session_started "$RESUME_SESSION" || RESUME_FRESH=1 ;;
         "plan-now: RESULT parked"*) RESUME_FRESH=1 ;;
     esac
-    # dry-run-ok: known gap a-jay85/IBL5-backlog#2278
-    usage_marker_clear "$RESUME_SESSION"
+    # A dry run leaves the pause record alone; a dry-run runner clears it at
+    # start, before its usage gate (backlog#2278).
+    [ "${PLAN_NOW_DRY_RUN:-0}" = 1 ] || usage_marker_clear "$RESUME_SESSION"
 
     # The runner wrote these with printf %q. Both are plain tokens in practice;
     # anything %q had to escape fails the shape check and is refused rather
@@ -427,8 +428,8 @@ fi
 write_session_sidecar "$LOG" "$SESSION_ID" \
     || { echo "plan-now: could not write the session sidecar next to $LOG." >&2; exit 1; }
 # Usage gate (ADR-0143): the coordinator replays this argv through --resume-paused.
-# dry-run-ok: known gap a-jay85/IBL5-backlog#2278
-usage_argv_save "$SESSION_ID" --resume "$(basename "$LOG" .log | sed 's/^plan-now-//')" || true
+# A dry run saves nothing; a dry-run runner saves it at start (backlog#2278).
+[ "${PLAN_NOW_DRY_RUN:-0}" = 1 ] || usage_argv_save "$SESSION_ID" --resume "$(basename "$LOG" .log | sed 's/^plan-now-//')" || true
 
 if [ -e "$PROMPT" ]; then
     echo "plan-now: artifact path already exists — label collision would occur ($PROMPT). Aborting." >&2
@@ -882,8 +883,15 @@ claude_call() {
         --model "$MODEL" \
         "$@" \
         --effort high \
-        --name "$LABEL" > "$OUT" 2>&1
+        --name "$LABEL" > "$OUT" 2>&1  # claude-perm-ok(--dangerously-skip-permissions,argv): owner-armed plan runner; "$@" carries only bin/plan-now's own flags
 }
+# Dry-run runner (KICK_DRY_RUN=1): plan-now skipped its usage-gate writes so the dry
+# run left no state (backlog#2278). This runner runs only when a test or a person
+# executes it as the real run, so make those writes now, before the login and usage gates.
+if [ "$KICK_DRY_RUN" = "1" ]; then
+    if [ -n "$RESUME_FROM" ]; then usage_marker_clear "$SESSION_ID" || true; fi
+    usage_argv_save "$SESSION_ID" --resume "$TS" || true
+fi
 # Usage gate (ADR-0143): in the drain/stop zone a run without the token pauses before
 # the call; a limit-hit or hook pause after it is classified before any verdict.
 PAUSED=0

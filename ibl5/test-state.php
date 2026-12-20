@@ -122,14 +122,17 @@ $knownActions = [
     'count-demands',
     'count-fa-stories',
     'count-shadow-rows',
+    'delete-awards-after',
     'delete-google-sheet-connection',
     'delete-test-user',
     'engine-binary-ready',
     'get-allstar-ids',
     'get-allstar-name',
+    'get-awards',
     'get-google-sheet-connection',
     'get-trade-mode',
     'get-votes',
+    'render-allstar-rename',
     'reset-allstar-names',
     'reset-demands',
     'reset-draft-order',
@@ -152,6 +155,7 @@ $knownActions = [
     'set-draft-pick-notes',
     'set-eoy-votes',
     'set-leaders-htm',
+    'set-offseason-step-log',
     'set-player-name',
     'shadow-log',
     'trade-suggestions-fixture',
@@ -434,11 +438,21 @@ if ($method === 'DELETE' && $action === 'set-leaders-htm') {
         $db->close();
         exit;
     }
-    $path = __DIR__ . '/Leaders.htm';
-    if ($present === 1) {
-        file_put_contents($path, '<!-- E2E test fixture -->');
-    } elseif (file_exists($path)) {
-        unlink($path);
+    $path = \JsbParser\LeadersHtmParser::sitePath(__DIR__);
+    $fixture = '<!-- E2E test fixture -->';
+    // A local checkout can hold a real synced Leaders.htm here: never overwrite or delete it.
+    $existing = file_exists($path) ? file_get_contents($path) : null;
+    $ok = true;
+    if ($present === 1 && $existing === null) {
+        $ok = @file_put_contents($path, $fixture) !== false;
+    } elseif ($present === 0 && $existing === $fixture) {
+        $ok = @unlink($path);
+    }
+    if (!$ok) {
+        http_response_code(500);
+        echo json_encode(['error' => 'set-leaders-htm could not write or remove ' . $path]);
+        $db->close();
+        exit;
     }
     echo json_encode(['leaders_htm' => $present === 1 ? 'created' : 'removed']);
     $db->close();
@@ -551,7 +565,7 @@ if ($method === 'DELETE' && $action === 'set-award') {
     $year = (int)($_GET['year'] ?? 0);
     $award = (string)($_GET['award'] ?? '');
     $present = (int)($_GET['present'] ?? -1);
-    $allowedAwards = ['Most Valuable Player (1st)', 'IBL Finals MVP'];
+    $allowedAwards = ['Most Valuable Player (1st)', 'IBL Finals MVP', 'IBL Champion'];
     if ($year < 1900 || $year > 2200 || !in_array($award, $allowedAwards, true) || ($present !== 0 && $present !== 1)) {
         http_response_code(400);
         echo json_encode(['error' => 'set-award requires valid year, allowed award name, and present=0|1']);
@@ -570,6 +584,105 @@ if ($method === 'DELETE' && $action === 'set-award') {
         $stmt->close();
     }
     echo json_encode(['award' => $present === 1 ? 'inserted' : 'removed']);
+    $db->close();
+    exit;
+}
+
+// GET ?action=get-awards&year=N — list ibl_awards and ibl_gm_awards rows for a
+// year, ordered by table_id. The awards button E2E takes a snapshot before the
+// click and diffs it after.
+if ($method === 'GET' && $action === 'get-awards') {
+    $year = (int)($_GET['year'] ?? 0);
+    if ($year < 1900 || $year > 2200) {
+        http_response_code(400);
+        echo json_encode(['error' => 'get-awards requires a valid year']);
+        $db->close();
+        exit;
+    }
+    $out = [];
+    foreach (['awards' => 'ibl_awards', 'gm_awards' => 'ibl_gm_awards'] as $key => $table) {
+        $stmt = $db->prepare("SELECT table_id, Award, name FROM {$table} WHERE year = ? ORDER BY table_id");
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        $out[$key] = [];
+        if ($result) {
+            while ($row = $result->fetch_assoc()) {
+                $out[$key][] = [
+                    'table_id' => (int)$row['table_id'],
+                    'award' => (string)$row['Award'],
+                    'name' => (string)$row['name'],
+                ];
+            }
+            $result->free();
+        }
+        $stmt->close();
+    }
+    echo json_encode($out);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=delete-awards-after&year=N&award_id=X&gm_id=Y — delete rows of
+// that year with table_id above X (ibl_awards) or Y (ibl_gm_awards). The awards
+// button writes real player names, so cleanup goes by row id. That leaves rows
+// that were there before the test alone. Both ids are required digit strings: a
+// missing id gives 400 and never defaults to 0, so a bad call cannot wipe a year.
+if ($method === 'DELETE' && $action === 'delete-awards-after') {
+    $year = (int)($_GET['year'] ?? 0);
+    $awardIdRaw = $_GET['award_id'] ?? null;
+    $gmIdRaw = $_GET['gm_id'] ?? null;
+    if (
+        $year < 1900 || $year > 2200
+        || !is_string($awardIdRaw) || !ctype_digit($awardIdRaw)
+        || !is_string($gmIdRaw) || !ctype_digit($gmIdRaw)
+    ) {
+        http_response_code(400);
+        echo json_encode(['error' => 'delete-awards-after requires a valid year and digit-only award_id and gm_id']);
+        $db->close();
+        exit;
+    }
+    $awardId = (int)$awardIdRaw;
+    $gmId = (int)$gmIdRaw;
+    $stmt = $db->prepare('DELETE FROM ibl_awards WHERE year = ? AND table_id > ?');
+    $stmt->bind_param('ii', $year, $awardId);
+    $stmt->execute();
+    $awardsDeleted = $stmt->affected_rows;
+    $stmt->close();
+    $stmt = $db->prepare('DELETE FROM ibl_gm_awards WHERE year = ? AND table_id > ?');
+    $stmt->bind_param('ii', $year, $gmId);
+    $stmt->execute();
+    $gmAwardsDeleted = $stmt->affected_rows;
+    $stmt->close();
+    echo json_encode(['awards_deleted' => $awardsDeleted, 'gm_awards_deleted' => $gmAwardsDeleted]);
+    $db->close();
+    exit;
+}
+
+// DELETE ?action=set-offseason-step-log&year=N&present=1|0 — insert or remove a
+// champion_award row in ibl_offseason_step_log for E2E testing of the Offseason
+// Checklist "last run" cell. The row carries the '__e2e_test' summary sentinel
+// so present=0 removes only rows this harness inserted.
+if ($method === 'DELETE' && $action === 'set-offseason-step-log') {
+    $year = (int)($_GET['year'] ?? 0);
+    $present = (int)($_GET['present'] ?? -1);
+    if ($year < 1900 || $year > 2200 || ($present !== 0 && $present !== 1)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'set-offseason-step-log requires valid year and present=0|1']);
+        $db->close();
+        exit;
+    }
+    if ($present === 1) {
+        $stmt = $db->prepare("INSERT INTO ibl_offseason_step_log (step_key, season_year, actor, summary) VALUES ('champion_award', ?, NULL, '__e2e_test')");
+        $stmt->bind_param('i', $year);
+        $stmt->execute();
+        $stmt->close();
+    } else {
+        $stmt = $db->prepare("DELETE FROM ibl_offseason_step_log WHERE summary = '__e2e_test'");
+        $stmt->execute();
+        $stmt->close();
+    }
+    echo json_encode(['step_log' => $present === 1 ? 'inserted' : 'removed']);
     $db->close();
     exit;
 }
@@ -857,6 +970,59 @@ if ($method === 'GET' && $action === 'get-allstar-ids') {
     }
     echo json_encode(['rows' => $ids]);
     $db->close();
+    exit;
+}
+
+// GET ?action=render-allstar-rename&away=N&home=M — render BoxscoreView's real
+// All-Star rename card for two box-score team rows (any current name) as an HTML
+// page. The view mints per-record CSRF tokens into the caller's app session, so
+// E2E can read data-csrf-token and click the real Rename button.
+if ($method === 'GET' && $action === 'render-allstar-rename') {
+    $awayId = (int) ($_GET['away'] ?? 0);
+    $homeId = (int) ($_GET['home'] ?? 0);
+    if ($awayId <= 0 || $homeId <= 0) {
+        http_response_code(400);
+        echo json_encode(['error' => 'render-allstar-rename requires positive away and home ids']);
+        $db->close();
+        exit;
+    }
+    $pendingRenames = [];
+    foreach ([[$awayId, 'Away (Visitor)'], [$homeId, 'Home']] as [$recordId, $teamLabel]) {
+        $stmt = $db->prepare('SELECT game_date, name FROM ibl_box_scores_teams WHERE id = ?');
+        $stmt->bind_param('i', $recordId);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!is_array($row)) {
+            continue;
+        }
+        $gameDate = (string) $row['game_date'];
+        $pendingRenames[] = [
+            'id' => $recordId,
+            'date' => $gameDate,
+            'name' => (string) $row['name'],
+            'seasonYear' => (int) substr($gameDate, 0, 4),
+            'teamLabel' => $teamLabel,
+            'players' => [],
+        ];
+    }
+    $db->close();
+    if (session_status() === PHP_SESSION_NONE) {
+        // Same cookie params as Bootstrap\SessionBootstrap::boot(); http-only test stack.
+        session_set_cookie_params([
+            'lifetime' => 15552000,
+            'path' => '/',
+            'domain' => '',
+            'secure' => false,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+        session_start();
+    }
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!DOCTYPE html><html><head><meta charset="utf-8"><title>All-Star rename (E2E)</title></head><body>'
+        . (new \Boxscore\BoxscoreView())->renderAllStarRenameUI($pendingRenames)
+        . '</body></html>';
     exit;
 }
 
@@ -1246,10 +1412,10 @@ if ($method === 'DELETE' && $action === 'reset-trade-offers') {
 // exceptions, deletes the inserted news story (title '2006 IBL Free Agency, Days %'),
 // and re-seeds ibl_fa_offers (same rows as reset-fa-offers). Returns counts.
 if ($method === 'DELETE' && $action === 'reset-fa-signings') {
-    // Restore the three FA players to seed teamid + zeroed contract columns.
-    $db->query("UPDATE ibl_plr SET teamid = 1, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 10");
-    $db->query("UPDATE ibl_plr SET teamid = 0, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 11");
-    $db->query("UPDATE ibl_plr SET teamid = 2, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 12");
+    // Restore the three FA players to seed teamid + bird + zeroed contract columns.
+    $db->query("UPDATE ibl_plr SET teamid = 1, bird = 4, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 10");
+    $db->query("UPDATE ibl_plr SET teamid = 0, bird = 0, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 11");
+    $db->query("UPDATE ibl_plr SET teamid = 2, bird = 2, cy = 0, cyt = 0, salary_yr1 = 0, salary_yr2 = 0, salary_yr3 = 0, salary_yr4 = 0, salary_yr5 = 0, salary_yr6 = 0, fa_signing_flag = 0 WHERE pid = 12");
     // Restore Metros' MLE/LLE exceptions (executeSignings may consume them).
     $db->query("UPDATE ibl_team_info SET has_mle = 1, has_lle = 1 WHERE teamid = 1");
     // Delete the FA assign news story.

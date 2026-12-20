@@ -6,6 +6,7 @@ namespace ProjectedDraftOrder;
 
 use League\League;
 use ProjectedDraftOrder\Contracts\ProjectedDraftOrderRepositoryInterface;
+use Season\Season;
 
 /**
  * @see ProjectedDraftOrderRepositoryInterface
@@ -33,24 +34,37 @@ class ProjectedDraftOrderRepository extends \Database\BaseMysqliRepository imple
     public function getPlayedGames(int $seasonYear): array
     {
         /** @var list<array{visitor_teamid: int, visitor_score: int, home_teamid: int, home_score: int}> */
+        // Season::IBL_PLAYOFF_MONTH holds playoff games; tiebreakers use regular-season games only.
         return $this->fetchAll(
             "SELECT visitor_teamid, visitor_score, home_teamid, home_score
              FROM `ibl_schedule`
-             WHERE season_year = ? AND visitor_score > 0 AND home_score > 0",
-            "i",
-            $seasonYear
+             WHERE season_year = ? AND MONTH(game_date) <> ? AND visitor_score > 0 AND home_score > 0",
+            "ii",
+            $seasonYear,
+            Season::IBL_PLAYOFF_MONTH
         );
     }
 
-    /** @return list<array{ownerofpick: string, teampick: string, round: int, notes: string|null}> */
+    /**
+     * Pick owners for one draft year. The offseason pick rollover moves a finished
+     * draft's rows into ibl_draft_picks_history, so the history rows count too.
+     * A pickid never sits in both tables at once.
+     *
+     * @return list<array{ownerofpick: string, teampick: string, round: int, notes: string|null}>
+     */
     public function getPickOwnership(int $draftYear): array
     {
         /** @var list<array{ownerofpick: string, teampick: string, round: int, notes: string|null}> */
         return $this->fetchAll(
             "SELECT ownerofpick, teampick, round, notes
              FROM `ibl_draft_picks`
+             WHERE year = ? AND round IN (1, 2)
+             UNION ALL
+             SELECT ownerofpick, teampick, round, notes
+             FROM `ibl_draft_picks_history`
              WHERE year = ? AND round IN (1, 2)",
-            "i",
+            "ii",
+            $draftYear,
             $draftYear
         );
     }
@@ -59,17 +73,20 @@ class ProjectedDraftOrderRepository extends \Database\BaseMysqliRepository imple
     public function getPointDifferentials(int $seasonYear): array
     {
         /** @var list<array{teamid: int, pointsFor: float, pointsAgainst: float}> */
+        // Season::IBL_PLAYOFF_MONTH holds playoff games; tiebreakers use regular-season games only.
         return $this->fetchAll(
             "SELECT teamid, SUM(pf) AS pointsFor, SUM(pa) AS pointsAgainst FROM (
                 SELECT visitor_teamid AS teamid, visitor_score AS pf, home_score AS pa
-                FROM `ibl_schedule` WHERE season_year = ? AND visitor_score > 0 AND home_score > 0
+                FROM `ibl_schedule` WHERE season_year = ? AND MONTH(game_date) <> ? AND visitor_score > 0 AND home_score > 0
                 UNION ALL
                 SELECT home_teamid AS teamid, home_score AS pf, visitor_score AS pa
-                FROM `ibl_schedule` WHERE season_year = ? AND visitor_score > 0 AND home_score > 0
+                FROM `ibl_schedule` WHERE season_year = ? AND MONTH(game_date) <> ? AND visitor_score > 0 AND home_score > 0
              ) AS g GROUP BY teamid",
-            "ii",
+            "iiii",
             $seasonYear,
-            $seasonYear
+            Season::IBL_PLAYOFF_MONTH,
+            $seasonYear,
+            Season::IBL_PLAYOFF_MONTH
         );
     }
 

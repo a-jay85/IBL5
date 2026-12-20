@@ -70,9 +70,9 @@ jobs:
       id: changes
       working-directory: ibl5
       run: |
-        CHANGED=$(git diff --name-only --diff-filter=AM \
+        CHANGED=$(git diff -z --name-only --diff-filter=AM \
           origin/${{ github.base_ref }}...HEAD \
-          -- 'classes/**/*.php' || true)
+          -- 'classes/**/*.php' | tr '\0' '\n' || true)
         printf '%s\n' "$CHANGED" > /tmp/changed-classes.txt
         # Deletion-only skip, mirroring bin/mutation-diff: when no changed
         # class gains a line, --git-diff-lines has nothing to mutate and
@@ -225,7 +225,7 @@ jobs:
 
     - name: Post sticky mutation comment
       if: always() && steps.changes.outputs.skip == 'false' && hashFiles('ibl5/infection-summary.log') != ''
-      uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+      uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
       continue-on-error: true
       with:
         header: mutation-comment
@@ -233,7 +233,7 @@ jobs:
 
     - name: Remove stale mutation comment
       if: always() && hashFiles('ibl5/infection-summary.log') == ''
-      uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+      uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v4.0.0
       continue-on-error: true
       with:
         header: mutation-comment

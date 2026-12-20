@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestPlayerValuation pins playerValuation to the +0x540 doubles JSB held for
+// TestPlayerValuation pins PlayerValuation to the +0x540 doubles JSB held for
 // players in capture pl-0007 (field d540), with their .plr lines as input.
 func TestPlayerValuation(t *testing.T) {
 	for i, c := range []struct {
@@ -18,8 +18,17 @@ func TestPlayerValuation(t *testing.T) {
 		{PlrPlayer{RealLifeMIN: 100, Age: 25}, 0},
 		{PlrPlayer{RealLifeGP: 10, RealLifeMIN: 100, RealLifeFGM: 20, RealLifeFGA: 30, Age: 25, InjuryGames: 5}, 0},
 	} {
-		if got := playerValuation(c.p); math.Abs(got-c.want) > 1e-12 {
-			t.Errorf("case %d: playerValuation = %v, want %v", i, got, c.want)
+		if got := PlayerValuation(c.p); math.Abs(got-c.want) > 1e-12 {
+			t.Errorf("case %d: PlayerValuation = %v, want %v", i, got, c.want)
 		}
+	}
+
+	// Every pinned double above is 28 or younger, so this relation is the only
+	// check on the age factor past 28: each year takes 1% off.
+	base := PlrPlayer{Age: 28, Talent: 5, Skill: 4, Intangibles: 1, RatingOD: 7, RatingDD: 8, RatingPD: 1, RatingTD: 6, RealLifeGP: 71, RealLifeMIN: 1988, RealLifeFGM: 852, RealLifeFGA: 1671, RealLifeFTM: 358, RealLifeFTA: 411, RealLife3GM: 180, RealLifeORB: 85, RealLifeREB: 143, RealLifeAST: 647, RealLifeSTL: 124, RealLifeTVR: 230, RealLifeBLK: 3}
+	old := base
+	old.Age = 35
+	if got, want := PlayerValuation(old), PlayerValuation(base)*0.93; math.Abs(got-want) > 1e-12 {
+		t.Errorf("age 35 valuation = %v, want 0.93 of the age 28 value, %v", got, want)
 	}
 }

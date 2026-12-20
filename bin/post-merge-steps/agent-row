@@ -15,7 +15,7 @@ OWNER=a-jay85
 CHECKLIST_AUTHORS="github-actions[bot] a-jay85"
 CHECKLIST_MARKER='<!-- after-merge-checklist -->'
 ZWSP="$(printf '\342\200\213')"
-SESSION_TIMEOUT="${AGENT_ROW_TIMEOUT:-600}"   # the override is a test seam; launchd never sets it
+SESSION_TIMEOUT="${AGENT_ROW_TIMEOUT:-1800}"   # the override is a test seam; launchd never sets it
 VERDICT_DONE='AGENT-ROW-VERDICT: done'
 log() { printf 'agent-row: %s\n' "$*"; }
 usage() { log "usage: agent-row --pr <N>, with PMR_ROW=<N> in the environment"; exit 2; }
@@ -122,8 +122,8 @@ run_session() {     # <prompt-file> <out-json>; the session's cwd is the main ch
     ( cd "$ROOT" && perl -e 'alarm shift; exec @ARGV' "$SESSION_TIMEOUT" \
         claude -p --model claude-opus-5-5 --effort high --safe-mode --strict-mcp-config \
         --setting-sources project --no-session-persistence --permission-mode bypassPermissions \
-        --add-dir "$HOME" --max-budget-usd 5.00 --output-format json \
-        --disallowedTools "${DENY[@]}" ) < "$1" > "$2" 2> "$2.err"   # claude-perm-ok: owner-chosen bypassPermissions with the DENY floor
+        --add-dir "$HOME" --max-budget-usd 15.00 --output-format json \
+        --disallowedTools "${DENY[@]}" ) < "$1" > "$2" 2> "$2.err"   # claude-perm-ok(--setting-sources,--permission-mode,--add-dir,argv): owner-chosen bypassPermissions with the DENY floor
 }
 repo_status() { git -C "$ROOT" status --porcelain --untracked-files=all; }
 # Other work fast-forwards this checkout, so HEAD may stay or move forward. The status must match.

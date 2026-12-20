@@ -1,5 +1,6 @@
 """bin/reviewer-eval run: score the live slim seat offline over the corpus."""
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -141,7 +142,11 @@ def _eval_dirs():
     return {p for p in os.listdir(tempfile.gettempdir()) if p.startswith(re_.TMP_PREFIX)}
 
 
-def test_run_eval_leaves_git_state_untouched(tmp_path):
+def test_run_eval_leaves_git_state_untouched(tmp_path, monkeypatch):
+    # A private temp dir: other xdist workers make eval dirs in the shared one.
+    private_tmp = tmp_path / "private-tmp"
+    private_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(private_tmp))
     r = _repo(tmp_path)
     before = (_git_out(r["root"], "status", "--porcelain"),
               _git_out(r["root"], "worktree", "list"),
@@ -172,3 +177,59 @@ def test_run_never_wired_into_ci():
     wf = Path(__file__).resolve().parents[3] / ".github" / "workflows"
     hits = [p.name for p in sorted(wf.glob("*.yml")) if "reviewer-eval run" in p.read_text()]
     assert hits == []
+
+
+def test_run_json_out_shape(tmp_path, monkeypatch):
+    r = _repo(tmp_path)
+    corpus = tmp_path / "corpus.json"
+    corpus.write_text(json.dumps(_vcorpus([_bug(r)])))
+    llm = _Llm(_reply("`ibl5/classes/Foo.php:12` off by one"))
+    monkeypatch.setattr(re_, "ClaudeCli", lambda ledger: llm)
+    out = tmp_path / "run.json"
+    assert re_.run_corpus(corpus, json_out=out, repo=str(r["root"])) == 0
+    doc = json.loads(out.read_text())
+    assert doc["schema_version"] == 1
+    assert doc["cases"] == {"b1": {"hit": True}}
+    assert re_.parse_score_line(doc["score_line"]).hits == 1
+
+
+def _three(r):
+    return _vcorpus([_bug(r, id="b1"), _bug(r, id="b2"), _bug(r, id="b3")])
+
+
+def test_run_eval_deadline_leaves_later_cases_unscored(tmp_path, monkeypatch):
+    r = _repo(tmp_path)
+    clock = [0.0]
+    reviewed = []
+
+    def fake_case(root, case, llm, log, *, err=None):
+        reviewed.append(case["id"])
+        clock[0] = 10.0
+        return [], ""
+
+    monkeypatch.setattr(re_, "run_case", fake_case)
+    monkeypatch.setattr(re_.time, "monotonic", lambda: clock[0])
+    result = {}
+    rc = re_.run_eval(r["root"], _three(r), None, io.StringIO(), None, err=io.StringIO(),
+                      result=result, deadline=5.0, first=["b3"])
+    assert rc == 1
+    assert reviewed == ["b3"]
+    assert result["unscored"] == ["b1", "b2"]
+    assert result["errored"] == []
+    assert list(result["case_hits"]) == ["b3"]
+
+
+def test_run_eval_errored_case_leaves_case_hits(tmp_path, monkeypatch):
+    r = _repo(tmp_path)
+
+    def fake_case(root, case, llm, log, *, err=None):
+        return [], ("error: boom" if case["id"] == "b2" else "")
+
+    monkeypatch.setattr(re_, "run_case", fake_case)
+    result, err = {}, io.StringIO()
+    rc = re_.run_eval(r["root"], _three(r), None, io.StringIO(), None, err=err, result=result)
+    assert rc == 1
+    assert result["errored"] == ["b2"]
+    assert result["unscored"] == []
+    assert sorted(result["case_hits"]) == ["b1", "b3"]
+    assert "errored b2: error: boom" in err.getvalue()

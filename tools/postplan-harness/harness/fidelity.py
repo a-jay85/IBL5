@@ -15,6 +15,7 @@ import subprocess
 
 from .state import HarnessError
 from . import body_edits, llm_calls
+from . import review_done
 from . import slim_review
 from . import schemas
 from . import hold_text
@@ -633,13 +634,12 @@ def extract_notes(llm, verdict_path: str, log=None,
 # --- Phase 5: sticky verdict comment composers -------------------------------
 
 # Byte-for-byte from .claude/review-shared/scripts/digest.sh. bin/digest-dm-build
-# reads these five labels out of the posted comment, so a drift here silently empties
+# reads these four labels out of the posted comment, so a drift here silently empties
 # the merge DM.
 LABELS = (
     "**What changed:**",
     "**Why:**",
     "**Watch:**",
-    "**Touches:**",
     "**Machine-authored fixes:**",
 )
 
@@ -844,6 +844,12 @@ def _sticky_prior_verdict(sticky_body: str) -> str | None:
 ARMING_VERDICT_RE = re.compile(r"^(READY WITH NOTES|NOT READY|READY)\b")
 # A run that declines to arm writes this line into a sticky that still reads as passing.
 ARM_HELD_MARKER = "<!-- postplan-arm-held -->"
+# A wait or a failed arm call is no hold: the banner reads "not armed yet" with a
+# reason line, and a later arm restores the armed banner (ADR-0351).
+ARM_PENDING_BANNER = "· auto-merge held (not armed yet)"
+ARM_PENDING_PREFIX = "Auto-merge not armed: "
+# Written under the banner only by a real arm; bin/lib/held-prs.sh reads it.
+ARM_DONE_MARKER = "<!-- postplan-armed -->"
 
 
 def verdict_allows_arm(verdict: str | None) -> bool:
@@ -1061,14 +1067,14 @@ def linkify_refs(text: str) -> str:
 
 
 def digest_rows_for_display(digest: list, fid: dict) -> list:
-    """The five digest rows exactly as the sticky prints them, remediation suffix included.
+    """The four digest rows exactly as the sticky prints them, remediation suffix included.
 
     Shared by compose_sticky and the runner's PR-body write so the two cannot disagree.
     """
-    rows = list(digest)[:5]
+    rows = list(digest)[:4]
     sha = (fid or {}).get("remediation_sha")
-    if sha and len(rows) == 5:
-        rows[4] = rows[4] + f" (post-plan remediation: {sha})"
+    if sha and len(rows) == 4:
+        rows[3] = rows[3] + f" (post-plan remediation: {sha})"
     return rows
 
 
@@ -1240,8 +1246,13 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
                    diff_id: str = "", plan_hash: str = "", own_id: str = "",
                    posted_at: str = "", reused_from: dict | None = None,
                    fix_round_line: str = "", conflict_section: str = "",
-                   slim: dict | None = None) -> str:
+                   slim: dict | None = None,
+                   review_key: tuple[str, str] | None = None) -> str:
     """The full sticky comment body, marker last.
+
+    `review_key` is the (head tree, PR diff fingerprint) the review read. It adds one
+    `sticky-fp` line (harness.review_done.sticky_fp_line) after the audit trail, which
+    `review_done.py settle` reads to tell a held sticky from one newer code superseded.
 
     `slim` is the slim reviewer's record (harness.slim_review.parse). When given, it sets
     the banner verdict and hold word, adds the findings block above the merge digest, drops
@@ -1250,7 +1261,7 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
 
     Ordering is a contract, not a style: every non-label line sits above `### Merge digest`
     or after the `---` that ends it. The machine-read audit trail sits after `---`, so
-    `_digest_labels` never folds it into the fifth label, and the marker is the final line.
+    `_digest_labels` never folds it into the fourth label, and the marker is the final line.
     Expected lines are not printed: a clean rebase and a passing CI line
     leave no trace beyond the banner.
 
@@ -1333,7 +1344,7 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
             _backlog_link(f"a-jay85/IBL5-backlog#{n}", n) for n in nums))
 
     if digest:
-        # Rows come from slim_digest_rows: three seat-written, two mechanical.
+        # Rows come from slim_digest_rows: three seat-written, one mechanical.
         out.append("")
         out.append(MERGE_DIGEST_HEADING)
         out.extend(digest_rows_for_display(digest, fid))
@@ -1401,6 +1412,8 @@ def compose_sticky(rebase_line: str, ci_line: str, fid: dict, decision,
                        f"{len(item.get('blocking') or [])} blocking, "
                        f"{len(item.get('notes') or [])} notes")
     out.extend(["", "</details>"])
+    if review_key:
+        out.append(review_done.sticky_fp_line(*review_key))
 
     out.append("")
     out.append(terminal)
@@ -1412,13 +1425,10 @@ def _digest_degraded(reason: str = DIGEST_UNAVAILABLE) -> list:
     return [f"{lbl} unavailable — {reason}" for lbl in LABELS]
 
 
-TOUCHES_SHOWN = 8
-
-
 def slim_digest_rows(slim, gate_fix, conformance_fix) -> list:
-    """The five merge-digest rows for a slim-review sticky, in LABELS order.
+    """The four merge-digest rows for a slim-review sticky, in LABELS order.
 
-    Rows 1-3 come from the seat (harness.slim_review.split_digest); rows 4-5 are
+    Rows 1-3 come from the seat (harness.slim_review.split_digest); row 4 is
     mechanical. Returns [] when there is no slim record, so the sticky prints no heading.
     """
     if not slim:
@@ -1432,15 +1442,6 @@ def slim_digest_rows(slim, gate_fix, conformance_fix) -> list:
         seat = [f"{lbl} unavailable — {why}" for lbl in LABELS[:3]]
     else:
         seat = [linkify_refs(r) for r in dg["rows"]]
-    files = slim.get("touches")
-    if not isinstance(files, list):
-        touches = f"{LABELS[3]} unavailable — the reviewed diff was not recorded"
-    elif not files:
-        touches = f"{LABELS[3]} no file paths in the reviewed diff"
-    else:
-        shown = ", ".join(f"`{p}`" for p in files[:TOUCHES_SHOWN])
-        more = len(files) - TOUCHES_SHOWN
-        touches = f"{LABELS[3]} {shown}" + (f" and {more} more" if more > 0 else "")
     parts = []
     if gate_fix and gate_fix.get("status") == "fixed" and gate_fix.get("retry") == "passed":
         # Same bar as classify.render_gate_fix: only a fix that shipped counts.
@@ -1448,9 +1449,9 @@ def slim_digest_rows(slim, gate_fix, conformance_fix) -> list:
     sha = (conformance_fix or {}).get("sha")
     if sha:
         parts.append(f"Phase 5.0 conformance fixer, commit {str(sha)[:12]}")
-    fixes = f"{LABELS[4]} " + ("; ".join(parts) if parts else
+    fixes = f"{LABELS[3]} " + ("; ".join(parts) if parts else
                                "none from the local-gate fixer or the Phase 5.0 conformance fixer")
-    return seat + [touches, fixes]
+    return seat + [fixes]
 
 
 def _script_source(worktree, master_sha: str, paths) -> str | None:

@@ -1,6 +1,6 @@
 ---
 description: Replace SeriesRecords with a Teams/Franchises/GMs head-to-head matrix, a slim retired-era branding table, and a 24-key cache.
-last_verified: 2026-11-21
+last_verified: 2026-12-12
 ---
 
 # ADR-0136: Head-to-Head Records Module
@@ -91,3 +91,9 @@ The `### Security surface` section above omits two SQL sites discovered during t
 - `HeadToHeadRecordsController::lookupOwnerName()` runs `SELECT owner_name FROM \`ibl_team_info\` WHERE teamid = ?` with the teamid bound as `i`. The caller validates `teamid > 0` before dispatching.
 
 Both use `$this->db->prepare()` with `bind_param`. No user-controlled value is interpolated.
+
+## Addendum (2026-12-12): Standings no longer reads vw_series_records
+
+`StandingsRepository::getSeriesRecords()` now queries `ibl_schedule` directly and skips games in `Season::IBL_PLAYOFF_MONTH`. The view counted playoff games, so a June game could decide a regular-season head-to-head tiebreaker (backlog#2342). The `### Standings decoupling` section and the last Consequences bullet above describe the old source.
+
+`vw_series_records` stays in the database with no PHP reader. Dropping it is a destructive schema change and needs its own PR.

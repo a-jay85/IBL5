@@ -48,7 +48,7 @@ class PlrParserService implements PlrParserServiceInterface
      */
     public function processPlrData(string $data): PlrParseResult
     {
-        return $this->executePlayerLoop($data, null);
+        return $this->executePlayerLoop($data, $this->season->endingYear);
     }
 
     /**
@@ -235,7 +235,7 @@ class PlrParserService implements PlrParserServiceInterface
 
     private function executePlayerLoop(
         string $data,
-        ?int $endingYear,
+        int $endingYear,
         PlrImportMode $mode = PlrImportMode::Live,
         string $snapshotPhase = '',
         string $sourceArchive = '',
@@ -245,6 +245,8 @@ class PlrParserService implements PlrParserServiceInterface
         $maxFoulRatio = $this->calculateFoulBaselineFromData($data);
         $result->addMessage('Foul baseline calculated (max ratio: ' . \BasketballStats\StatsFormatter::formatWithDecimals($maxFoulRatio, 6) . ')');
 
+        /** @var list<array<string, int|string>> $snapshotRows */
+        $snapshotRows = [];
         foreach (explode("\r\n", $data) as $line) {
             $parsed = PlrLineParser::parse($line);
             if ($parsed === null) {
@@ -253,19 +255,50 @@ class PlrParserService implements PlrParserServiceInterface
 
             $derived = $this->computeDerivedFields($parsed, $maxFoulRatio, $endingYear);
 
-            match ($mode) {
-                PlrImportMode::Live => $this->processLivePlayer($derived, $result),
-                PlrImportMode::Snapshot => $this->processSnapshotPlayer(
-                    $derived,
-                    $result,
-                    $endingYear ?? throw new \LogicException('Snapshot mode requires explicit endingYear'),
-                    $snapshotPhase,
-                    $sourceArchive,
-                ),
-            };
+            if ($mode === PlrImportMode::Live) {
+                $this->processLivePlayer($derived, $result);
+                continue;
+            }
+            $snapshotRows[] = $this->buildSnapshotData(
+                $derived,
+                $endingYear,
+                $snapshotPhase,
+                $sourceArchive,
+            );
+        }
+
+        if ($snapshotRows === []) {
+            return $result;
+        }
+
+        $refusal = $this->priorSeasonCopyRefusal($snapshotRows, $endingYear, $snapshotPhase, $sourceArchive);
+        if ($refusal !== null) {
+            $result->addError($refusal);
+            return $result;
+        }
+
+        foreach ($snapshotRows as $snapshotData) {
+            $this->repository->upsertSnapshot($snapshotData);
+            $result->playersUpserted++;
         }
 
         return $result;
+    }
+
+    /** @param list<array<string, int|string>> $snapshotRows */
+    private function priorSeasonCopyRefusal(array $snapshotRows, int $endingYear, string $snapshotPhase, string $sourceArchive): ?string
+    {
+        if (!SnapshotPriorSeasonCopyGuard::phaseFeedsIblHist($snapshotPhase)) {
+            return null;
+        }
+        $copies = SnapshotPriorSeasonCopyGuard::countCopies(
+            $snapshotRows,
+            $this->repository->getPriorSeasonStatLines($endingYear - 1),
+        );
+
+        return SnapshotPriorSeasonCopyGuard::refuses($copies)
+            ? SnapshotPriorSeasonCopyGuard::refusalMessage($sourceArchive, $endingYear, $snapshotPhase, $copies)
+            : null;
     }
 
     /**
@@ -276,23 +309,6 @@ class PlrParserService implements PlrParserServiceInterface
     private function processLivePlayer(array $derived, PlrParseResult $result): void
     {
         $this->repository->upsertPlayer($derived);
-        $result->playersUpserted++;
-    }
-
-    /**
-     * Process a player in Snapshot mode: upsert into `ibl_plr_snapshots`.
-     *
-     * @param array<string, int|string|float> $derived
-     */
-    private function processSnapshotPlayer(
-        array $derived,
-        PlrParseResult $result,
-        int $endingYear,
-        string $snapshotPhase,
-        string $sourceArchive,
-    ): void {
-        $snapshotData = $this->buildSnapshotData($derived, $endingYear, $snapshotPhase, $sourceArchive);
-        $this->repository->upsertSnapshot($snapshotData);
         $result->playersUpserted++;
     }
 

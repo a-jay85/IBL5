@@ -35,7 +35,7 @@ class StandingsWideUnitTest extends WideUnitTestCase
         parent::setUp();
         // Route series records query to empty result so standings rows
         // don't leak into buildSeriesMatrix() causing undefined key warnings
-        $this->mockDb->onQuery('vw_series_records', []);
+        $this->mockDb->onQuery('SELECT t\.self, t\.opponent', []);
         $this->repository = new StandingsRepository($GLOBALS['mysqli_db']);
         $this->view = new StandingsView($this->repository, 2025);
     }

@@ -19,7 +19,14 @@ final class SeasonRolloverDecision
     /** Highest plausible .lge ending year. */
     public const MAX_PLAUSIBLE_YEAR = 2100;
 
-    public static function decide(int $settingYear, int $lgeEndingYear, string $lgePhase): SeasonRolloverDecisionResult
+    /**
+     * Site phases from which a rollover may run. The League Control Panel shows
+     * the Update button only in Preseason, HEAT, Regular Season and Playoffs.
+     * A rollover that does run from Free Agency starts the new season in Preseason.
+     */
+    private const ROLLOVER_PHASES = ['Free Agency', 'Preseason', 'HEAT'];
+
+    public static function decide(int $settingYear, int $lgeEndingYear, string $lgePhase, string $sitePhase): SeasonRolloverDecisionResult
     {
         if ($lgeEndingYear < self::MIN_PLAUSIBLE_YEAR || $lgeEndingYear > self::MAX_PLAUSIBLE_YEAR) {
             return SeasonRolloverDecisionResult::halt(sprintf(
@@ -47,6 +54,16 @@ final class SeasonRolloverDecision
                 ));
             }
 
+            if (!in_array($sitePhase, self::ROLLOVER_PHASES, true)) {
+                return SeasonRolloverDecisionResult::refuse(self::refusalReason($lgeEndingYear, $settingYear, $sitePhase));
+            }
+
+            // Every real save holds season number 1, so the .lge phase cannot
+            // tell the first save of a new season from a mid-season save. A site
+            // in Preseason or HEAT keeps its phase. A Free Agency site starts the
+            // new season in Preseason.
+            $phase = ($sitePhase === 'Preseason' || $sitePhase === 'HEAT') ? $sitePhase : 'Preseason';
+
             return SeasonRolloverDecisionResult::advance($lgeEndingYear, $phase, sprintf(
                 'Archive season %d is one ahead of %d; advancing to %d / %s.',
                 $lgeEndingYear,
@@ -61,5 +78,33 @@ final class SeasonRolloverDecision
             $lgeEndingYear,
             $settingYear,
         ));
+    }
+
+    private static function refusalReason(int $lgeEndingYear, int $settingYear, string $sitePhase): string
+    {
+        $remaining = match ($sitePhase) {
+            'Regular Season' => 'finish the Regular Season, Playoffs, Draft and Free Agency',
+            'Playoffs' => 'finish the Playoffs, Draft and Free Agency',
+            'Draft' => 'finish the Draft and Free Agency',
+            default => null,
+        };
+
+        $phaseLabel = trim($sitePhase) === '' ? 'no phase set' : 'phase ' . $sitePhase;
+
+        $reason = sprintf(
+            'The save is from season %d, but the site is in %s for season %d. The season was not changed.',
+            $lgeEndingYear,
+            $phaseLabel,
+            $settingYear,
+        );
+
+        if ($remaining === null) {
+            return $reason . ' To roll over, set the correct phase on the League Control Panel.';
+        }
+
+        return $reason . sprintf(
+            ' To roll over, %s. After Free Agency closes, set the phase to Preseason and run the updater again.',
+            $remaining,
+        );
     }
 }

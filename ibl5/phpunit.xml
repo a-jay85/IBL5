@@ -274,6 +274,9 @@
         <testsuite name="LeagueControlPanel Module Tests">
             <directory>tests/LeagueControlPanel</directory>
         </testsuite>
+        <testsuite name="OffseasonChecklist Module Tests">
+            <directory>tests/OffseasonChecklist</directory>
+        </testsuite>
         <testsuite name="Updater Module Tests">
             <directory>tests/Updater</directory>
         </testsuite>
@@ -301,6 +304,9 @@
         </testsuite>
         <testsuite name="Draft Class Import Tests">
             <directory>tests/DraftClassImport</directory>
+        </testsuite>
+        <testsuite name="College Lookup Tests">
+            <directory>tests/CollegeLookup</directory>
         </testsuite>
         <testsuite name="Database Integration Tests">
             <directory>tests/DatabaseIntegration</directory>

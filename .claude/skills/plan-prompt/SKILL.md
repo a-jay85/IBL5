@@ -1,7 +1,7 @@
 ---
 name: plan-prompt
 description: "Draft a /plan prompt distilled from the current conversation — ground-truth pointers, already-measured evidence, scope, constraints, verification, and the Step-3 architect tier — then, unless the Step-1.5 size triage says the work clears the ad-hoc bar, fire it as a detached headless Sonnet 5.5 run via bin/plan-now. Use after a design discussion when the planning run should be offloaded off the expensive session."
-last_verified: 2026-12-06
+last_verified: 2026-12-14
 ---
 
 # Draft a `/plan` handoff prompt and fire it headless
@@ -203,9 +203,10 @@ Keep the distinction sharp:
 Do not ask conventional or irreducible forks (`/plan` Step 3.5 rule) — asking about
 things with an obvious answer is the failure mode on the other side.
 
-`bin/plan-now` appends a coda telling the run to never ask, and to record + hold
-(`auto_merge: false`, gate 14g) any fork that survives anyway. That coda is the backstop.
-Resolve forks here instead: a fork you could have resolved here costs a held PR. And a fork you *did*
+`bin/plan-now` appends a coda telling the run to never ask, and to record any fork
+that survives anyway with `auto_merge: false` (gate 14g). The flag holds no merge.
+Post-plan still arms the PR once the slim review seat and the /pr-review done marker allow it (ADR-0328, ADR-0332). Resolve forks here
+instead: a fork you could have resolved here ships with a guess the owner never saw. And a fork you *did*
 resolve, but with low confidence, means you have not finished this step. Reopen it
 with `AskUserQuestion` now, while the human is still in the room to answer.
 
@@ -233,11 +234,11 @@ step 3.
    block 1 — step 2 consumes the temp files, not the clipboard. So the clipboard
    belongs to whichever block **failed** to fire: copy that one after step 2, and say
    which it is. If every block fired, the clipboard is irrelevant.
-2. Fire it — the file from step 1 is the argument:
+2. Fire it. Write the path of the file from step 1 in place of `<file>`:
 
    ```bash
-   bin/plan-now --kick "$f"             # default: queue for automouse and start its run at once
-   bin/plan-now --kick --model opus "$f"  # when Step 4 said the ORCHESTRATOR wants Opus
+   bin/plan-now --kick <file>             # default: queue for automouse and start its run at once
+   bin/plan-now --kick --model opus <file>  # when Step 4 said the ORCHESTRATOR wants Opus
    ```
 
    Only this skill passes `--kick`, so its plan starts implementing as soon as it queues unless a kick guard skips it. Automated callers such as `/reset-ready`, `/burndown` and the parity loop must not pass it. JSB parity port plans still kick by slug name without the flag. A `--kick` plan starts even while another automouse runner is live. Each run claims a plan through its own lock, so two runs never take the same plan. Each `--kick` plan queues ahead of every waiting plan, so the last block to finish planning runs first among the waiting ones.
@@ -254,20 +255,19 @@ step 3.
    pass**. A degraded run lands on disk, and the finish DM prints the
    `bin/automouse/queue <path>` command to queue it after a fix.
 
-   Queuing is safe because `/post-plan` always opens the PR, Phase 6.5's arming
-   conditions only ever *hold*, and a `feat:` title stays held by the commit-type floor
-   and the `human-signoff` required check regardless. A wrong queue call costs a PR you
-   read at review time.
+   Post-plan always opens the PR for a queued plan. It holds the PR on an important review
+   finding (ADR-0328), and the
+   required `human-signoff` check holds a UI diff. A wrong queue call can end in a merged PR.
 
    Because the plan will be *executed*, not skimmed: Step 4.5's fork pre-resolution and
    the Step-3 tier directive are what stand between this block and a wrong PR.
 
    **With multiple blocks, fire every one of them in this same invocation** — one
    `bin/plan-now` call per block, back to back. Step 2 already guaranteed every block
-   bases on `master`, so none of them waits on a branch that does not exist:
+   bases on `master`, so none of them waits on a branch that does not exist. Write each block's temp file path in place of `<file1>` to `<file3>`:
 
    ```bash
-   for f in "$f1" "$f2" "$f3"; do bin/plan-now --kick "$f"; done
+   for f in <file1> <file2> <file3>; do bin/plan-now --kick "$f"; done
    ```
 
    No spacing between the calls is needed: each `bin/plan-now` launchd label carries

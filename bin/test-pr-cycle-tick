@@ -125,6 +125,22 @@ if [[ "\${1:-}" == "api" ]]; then
             [[ -f "$SCRATCH/checks-\$sha.json" ]] || exit 1
             cat "$SCRATCH/checks-\$sha.json"
             exit 0 ;;
+        repos/*/issues/*/comments*)
+            n="\${ep#*/issues/}"; n="\${n%%/*}"
+            printf 'comments %s\n' "\$n" >> "$SCRATCH/gh-comments.log"
+            [[ ! -e "$SCRATCH/comments-\$n.fail" ]] || exit 1
+            if [[ -f "$SCRATCH/comments-\$n.json" ]]; then cat "$SCRATCH/comments-\$n.json"; else echo '[]'; fi
+            exit 0 ;;
+        repos/*/git/commits/*)
+            sha="\${ep##*/git/commits/}"; sha="\${sha%%\?*}"
+            [[ ! -e "$SCRATCH/tree-\$sha.fail" ]] || exit 1
+            printf '{"tree":{"sha":"%s"}}\n' "\$(cat "$SCRATCH/tree-\$sha" 2>/dev/null)"
+            exit 0 ;;
+        repos/*/compare/master...*)
+            sha="\${ep##*...}"; sha="\${sha%%\?*}"
+            [[ -f "$SCRATCH/mergebase-\$sha" ]] || exit 1
+            printf '{"merge_base_commit":{"sha":"%s"}}\n' "\$(cat "$SCRATCH/mergebase-\$sha")"
+            exit 0 ;;
     esac
 fi
 if [[ "\${1:-}" == "run" ]]; then
@@ -218,6 +234,7 @@ cat > "$SCRATCH/pr-cycle-stub" <<PC_EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$SCRATCH/pr-cycle.log"
 printf '%s\n' "\${PR_CYCLE_SKIP_NOTES-UNSET}" > "$SCRATCH/pr-cycle-skip-notes-env"
+printf '%s\n' "\${PR_CYCLE_DIRTY_HEADS-UNSET}" > "$SCRATCH/pr-cycle-dirty-heads-env"
 if [[ -n "\${PR_CYCLE_SKIP_NOTES:-}" && -f "\$PR_CYCLE_SKIP_NOTES" ]]; then
     cp "\$PR_CYCLE_SKIP_NOTES" "$SCRATCH/pr-cycle-skip-notes-copy"
 fi
@@ -228,6 +245,29 @@ if [[ -n "\${PR_CYCLE_RESULT_FILE:-}" && -f "$SCRATCH/result-canned" ]]; then
 fi
 exit "\${STUB_RC:-0}"
 PC_EOF
+
+# triage stub (PR_CYCLE_TICK_TRIAGE_CMD): logs its args. Without --arm it prints the staged
+# report (triage-report.txt) and exits 1 when triage-report-fail exists. With --arm it names
+# every PR in --only as armed, or as ARM FAILED when triage-arm-fail-<pr> exists (exit 1).
+cat > "$SCRATCH/triage-stub" <<TR_EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$SCRATCH/triage.log"
+if [[ "\${1:-}" == "--arm" ]]; then
+    only=""; prev=""; rc=0
+    for a in "\$@"; do [[ "\$prev" == "--only" ]] && only="\$a"; prev="\$a"; done
+    for n in \${only//,/ }; do
+        if [[ -e "$SCRATCH/triage-arm-fail-\$n" ]]; then
+            echo "  ARM FAILED on #\$n (gh pr merge exited non-zero)" >&2; rc=1
+        else
+            echo "  armed auto-merge on #\$n"
+        fi
+    done
+    exit "\$rc"
+fi
+[[ ! -e "$SCRATCH/triage-report-fail" ]] || exit 1
+cat "$SCRATCH/triage-report.txt"
+TR_EOF
+chmod +x "$SCRATCH/triage-stub"
 
 # A DM can span lines (the paste line sits on its own line). Flatten each newline to the two
 # characters \n so one DM stays one dm.log line for dm_count and the line-count assertions.
@@ -279,7 +319,7 @@ ML_EOF
 cat > "$SCRATCH/select-stub" <<SL_EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$SCRATCH/select.log"
-printf 'action=none\nhead=7\n'
+if [ -f "$SCRATCH/select-answer" ]; then cat "$SCRATCH/select-answer"; else printf 'action=none\nhead=7\n'; fi
 SL_EOF
 chmod +x "$SCRATCH/merge-line-stub" "$SCRATCH/select-stub"
 
@@ -288,15 +328,20 @@ UNSET="__UNSET__"
 E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
 E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
 E_ML=stub; E_MLSEL="$UNSET"
+E_TR="$UNSET"; E_AR="$UNSET"; E_TRIAGE="$SCRATCH/triage-stub"
 E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
 E_HOME="set"; E_STUB_RC=0
 E_PATCHID="$SCRATCH/patchid-identity"
 E_MASTERTIP="$SCRATCH/mastertip-file"
+E_SH="$UNSET"
 
 reset() {
     rm -f "$SCRATCH"/*.log "$SCRATCH/prs.json" "$SCRATCH"/checks-*.json "$SCRATCH/result-canned" "$SCRATCH/threads.json"
     rm -f "$SCRATCH/pr-cycle-skip-notes-env" "$SCRATCH/pr-cycle-skip-notes-copy"
     rm -f "$SCRATCH"/key-*
+    rm -f "$SCRATCH"/comments-*.json "$SCRATCH"/comments-*.fail "$SCRATCH"/tree-* "$SCRATCH"/mergebase-* "$SCRATCH/fp-101"
+    cp "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" "$REPO/bin/lib/pr-diff-fingerprint.sh"
+    E_SH="$UNSET"
     rm -f "$SCRATCH"/runs-*.json "$SCRATCH"/runlog-*.txt "$SCRATCH/runs-fail" "$SCRATCH/runlog-fail" "$SCRATCH/rerun-fail"
     rm -f "$SCRATCH/prs-closed.json" "$SCRATCH"/timeline-*.json "$SCRATCH"/timeline-fail-* \
         "$SCRATCH"/delete-fail-* "$SCRATCH/ps-fail" "$SCRATCH/lsof-fail" \
@@ -313,7 +358,10 @@ reset() {
     E_ZONE=normal; E_STOP="$UNSET"; E_STATE="$UNSET"
     E_USAGEFETCH="$UNSET"; E_USAGETEST="$UNSET"
     E_ML=stub; E_MLSEL="$UNSET"
-    rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch"
+    E_TR="$UNSET"; E_AR="$UNSET"; E_TRIAGE="$SCRATCH/triage-stub"
+    rm -f "$SCRATCH"/triage-report* "$SCRATCH"/triage-arm-fail-*
+    : > "$SCRATCH/triage-report.txt"
+    rm -f "$SCRATCH/merge-line-rc" "$REPO/bin/merge-line-watch" "$SCRATCH/select-answer"
     E_PRCMD="$SCRATCH/pr-cycle-stub"; E_DMCMD="$SCRATCH/dm-stub"
     E_HOME="set"; E_STUB_RC=0
     E_PATCHID="$SCRATCH/patchid-identity"
@@ -487,6 +535,10 @@ run_tick() {
     _envv IBL5_USAGE_GATE_TEST_MODE "$E_USAGETEST"
     _envv PR_CYCLE_STOP_FILE "$E_STOP"
     _envv PR_CYCLE_WATCH_STATE_DIR "$E_STATE"
+    _envv PR_CYCLE_THREAD_RESCUE "$E_TR"
+    _envv PR_CYCLE_STALE_HOLD_RESCUE "$E_SH"
+    _envv PR_CYCLE_ARM_READY "$E_AR"
+    _envv PR_CYCLE_TICK_TRIAGE_CMD "$E_TRIAGE"
     case "$E_ML" in
         stub)  _envv PR_CYCLE_TICK_MERGE_LINE_CMD "$SCRATCH/merge-line-stub" ;;
         empty) _envv PR_CYCLE_TICK_MERGE_LINE_CMD "" ;;
@@ -517,15 +569,15 @@ no_file() { [[ ! -e "$1" ]]; }
 # other call (a timeline read, a label DELETE) is not accepted.
 gh_sweep_only() {
     [[ ! -e "$SCRATCH/gh.log" ]] && return 0
-    ! grep -vE '^(pr list .*isDraft,(labels|baseRefName,labels)|api repos/[^ ]*/commits/[^ ]+/check-runs\?per_page=100)$' \
-        "$SCRATCH/gh.log" | grep -q .
+    ! grep -q . < <(grep -vE '^(pr list .*isDraft,(labels|baseRefName,labels)|api repos/[^ ]*/commits/[^ ]+/check-runs\?per_page=100)$' \
+        "$SCRATCH/gh.log")
 }
 # Stricter: gh was never called, or only for the stale-label sweep's `pr list ... isDraft,labels`.
 # For the early-exit cases (usage pause, live worker), which must stop before the rescue path's
 # `isDraft,baseRefName,labels` list and `check-runs` read.
 gh_stale_label_only() {
     [[ ! -e "$SCRATCH/gh.log" ]] && return 0
-    ! grep -vE '^pr list .*isDraft,labels$' "$SCRATCH/gh.log" | grep -q .
+    ! grep -q . < <(grep -vE '^pr list .*isDraft,labels$' "$SCRATCH/gh.log")
 }
 attempt() { cat "$STATE_DIR/attempts/$1" 2>/dev/null; }
 pending_count() { find "$STATE_DIR/pending" -type f 2>/dev/null | wc -l | tr -d ' '; }
@@ -912,7 +964,7 @@ if should_run "gh-sweep-widened"; then
 reset; begin_case
 set_prs "$RED101"; set_checks aaa1111 red
 run_tick
-grep -E -- '^pr list ' "$SCRATCH/gh.log" | grep -qE -- 'isDraft,baseRefName,labels$' \
+grep -qE -- 'isDraft,baseRefName,labels$' < <(grep -E -- '^pr list ' "$SCRATCH/gh.log") \
     || fail "gh-sweep-widened: no baseRefName read in gh.log"
 grep -qE -- '^api repos/.*/commits/aaa1111/check-runs\?per_page=100$' "$SCRATCH/gh.log" \
     || fail "gh-sweep-widened: no check-runs call in gh.log"
@@ -935,6 +987,22 @@ cp "$SCRATCH/gh.log.strict" "$SCRATCH/gh.log"
 grep -E -- '^api repos/.*/check-runs\?per_page=100$' "$SCRATCH/gh.log.full" >> "$SCRATCH/gh.log"
 gh_stale_label_only && fail "gh-sweep-widened: strict helper accepted a check-runs call"
 end_case gh-sweep-widened
+fi
+
+# backlog#2457: each DIRTY launch hands pr-cycle the head this tick saw, so the fleet runner can
+# skip a rescue whose head moved or whose conflict cleared before it starts. A red-CI launch
+# is no DIRTY rescue and gets no entry; a short (non-40-hex) SHA is passed as unknown.
+if should_run "dirty-heads-env"; then
+reset; begin_case
+_dhe_sha="$(printf 'd%.0s' {1..40})"
+set_prs "101|branch-one|$_dhe_sha|DIRTY|false" '102|branch-two|bbb2222|DIRTY|false' '103|branch-three|ccc3333|BLOCKED|false'
+set_checks ccc3333 red
+run_tick
+[[ "$(cat "$SCRATCH/pr-cycle-dirty-heads-env" 2>/dev/null)" == "101:$_dhe_sha,102:" ]] \
+    || fail "dirty-heads-env: PR_CYCLE_DIRTY_HEADS was '$(cat "$SCRATCH/pr-cycle-dirty-heads-env" 2>/dev/null)'"
+grep -qF -- '--only 101,102,103' "$SCRATCH/pr-cycle.log" 2>/dev/null \
+    || fail "dirty-heads-env: pr-cycle argv was '$(cat "$SCRATCH/pr-cycle.log" 2>/dev/null)'"
+end_case dirty-heads-env
 fi
 
 if should_run "dirty-qualifies"; then
@@ -1183,7 +1251,23 @@ run_tick
 end_case prefire-refused-one-attempt
 fi
 
-# A gate that could not run (post-plan-now exit 10, environment) keeps the strike path, so the
+# A check that could not run (post-plan-now exit 10 with PREFIRE-COULD-NOT-RUN) takes the one
+# rescue too: the same broken command fails again on the same diff.
+if should_run "prefire-could-not-run-one-attempt"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\tfailed\tprefire-could-not-run:matrix"
+run_tick
+run_tick
+[[ "$(attempt 101)" == "$(key_of aaa1111)" ]] || fail "prefire-could-not-run-one-attempt: attempts/101 is '$(attempt 101)'"
+no_file "$STATE_DIR/strikes/101" || fail "prefire-could-not-run-one-attempt: it was struck as an environment failure"
+[[ "$(launch_count)" == "1" ]] || fail "prefire-could-not-run-one-attempt: relaunched the same diff"
+out_has 'a pre-fire check could not run (prefire-could-not-run:matrix)' \
+    || fail "prefire-could-not-run-one-attempt: no log line naming the cause: $OUT"
+end_case prefire-could-not-run-one-attempt
+fi
+
+# Docker or the DB being down (post-plan-now exit 10, no marker) keeps the strike path, so the
 # tick retries once on the same diff.
 if should_run "prefire-env-strike"; then
 reset; begin_case
@@ -1235,6 +1319,22 @@ no_file "$STATE_DIR/strikes/101" || fail "paused-no-burn: a paused run was struc
 out_has 'paused by usage gate, retry later' || fail "paused-no-burn: no paused log line: $OUT"
 [[ "$(launch_count)" == "2" ]] || fail "paused-no-burn: want a retry on tick 2, got $(launch_count) launches"
 end_case paused-no-burn
+fi
+
+# backlog#2457: the fleet runner skipped a DIRTY rescue because its snapshot went stale. Nothing
+# ran, so no attempt and no strike; a later tick may launch the PR again.
+if should_run "stale-dirty-no-burn"; then
+reset; begin_case
+set_prs "$RED101"; set_checks aaa1111 red
+set_result "101\tfired\tstale\tnot-dirty:CLEAN"
+run_tick
+run_tick
+[[ "$(attempt 101)" == "" ]] || fail "stale-dirty-no-burn: a skipped rescue was charged an attempt"
+no_file "$STATE_DIR/strikes/101" || fail "stale-dirty-no-burn: a skipped rescue was struck"
+out_has 'rescue skipped at launch, DIRTY snapshot stale (not-dirty:CLEAN)' \
+    || fail "stale-dirty-no-burn: no stale log line: $OUT"
+[[ "$(launch_count)" == "2" ]] || fail "stale-dirty-no-burn: want a retry on tick 2, got $(launch_count) launches"
+end_case stale-dirty-no-burn
 fi
 
 # A rebase-only run merged master and stays held for a human: log it, charge nothing.
@@ -1537,7 +1637,10 @@ if should_run "invariants"; then
 reset; begin_case
 stripped="$(sed 's/^[[:space:]]*#.*$//' "$SRC_TICK")"
 for bad in 'sleep' 'pr merge' '--arm' 'merge_group'; do
-    grep -qF -- "$bad" <<< "$stripped" && fail "invariants: tick source contains '$bad'"
+    hay="$stripped"
+    # The arm-ready pass arms only through bin/pr-triage; no other line may name --arm.
+    [[ "$bad" != '--arm' ]] || hay="$(grep -vF -- '$TRIAGE_CMD' <<< "$stripped")"
+    grep -qF -- "$bad" <<< "$hay" && fail "invariants: tick source contains '$bad'"
 done
 # A `${VAR-}` default (no colon) treats an empty seam as set, so the empty-seam cases
 # (stop-file-env-empty, cmd-seams-empty) would run with a blank path. Pin the colon form.
@@ -1635,8 +1738,8 @@ one_delete_41 || fail "S-a: label log is '$(label_log)', want one DELETE 41 post
 out_has "stale-label: removed post-plan-running from #41 (age=240m launchd=none argv=none claude-cwd=none out-dir=idle>=180m draft=false)" \
     || fail "S-a: no removal line: $OUT"
 out_has "usage zone cooldown" || fail "S-a: guard (b) output missing after the sweep: $OUT"
-grep -E -- 'pr list' "$SCRATCH/gh.log" | grep -qF -- '--state open' || fail "S-a: sweep read was not --state open"
-grep -E -- 'pr list' "$SCRATCH/gh.log" | grep -qF -- 'labels' || fail "S-a: sweep read did not ask for labels"
+grep -qF -- '--state open' < <(grep -E -- 'pr list' "$SCRATCH/gh.log") || fail "S-a: sweep read was not --state open"
+grep -qF -- 'labels' < <(grep -E -- 'pr list' "$SCRATCH/gh.log") || fail "S-a: sweep read did not ask for labels"
 grep -qF 'issues/41/timeline' "$SCRATCH/gh.log" || fail "S-a: no timeline call for #41"
 grep -qF 'issues/42/timeline' "$SCRATCH/gh.log" && fail "S-a: timeline call for the unlabeled #42"
 grep -qF ' 42 ' "$SCRATCH/gh-label.log" 2>/dev/null && fail "S-a: DELETE issued for the unlabeled #42"
@@ -2363,8 +2466,8 @@ set_tip e0001
 set_result "101\tfired\tconflict\trebase-conflict"
 run_tick
 PF="$(find "$STATE_DIR/pending" -type f | head -n 1)"
-[[ "$(sed -n '2p' "$PF" | awk -F'\t' '{print NF}')" == "4" ]] \
-    || fail "conflict-hold-launch-tip: pending row is not 4 fields: $(sed -n '2p' "$PF")"
+[[ "$(sed -n '2p' "$PF" | awk -F'\t' '{print NF, $5}')" == "5 DIRTY" ]] \
+    || fail "conflict-hold-launch-tip: pending row is not 5 fields ending in DIRTY: $(sed -n '2p' "$PF")"
 [[ "$(sed -n '2p' "$PF" | cut -f4)" == "$(key_of e0001)" ]] \
     || fail "conflict-hold-launch-tip: pending tip is '$(sed -n '2p' "$PF" | cut -f4)'"
 set_tip e0002
@@ -2506,6 +2609,92 @@ run_tick
 out_has 'skip PR 101: retry cap (head aaa1111)' || fail "non-conflict-new-tip-skipped(red): no plain note: $OUT"
 out_has 'rebase conflict' && fail "non-conflict-new-tip-skipped(red): conflict wording on a red PR"
 end_case non-conflict-new-tip-skipped
+fi
+
+# stale-skip-keeps-daily-retry (backlog#2464): the fleet runner skipped the rescue as stale, so
+# nothing ran. Tick 1 spends the last daily launch. Tick 2 settles the stale skip, gives that
+# launch back, and can launch again.
+if should_run "stale-skip-keeps-daily-retry"; then
+reset; begin_case
+mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/conflict-hold" "$STATE_DIR/retries"
+key_of aaa1111 > "$STATE_DIR/attempts/101"
+key_of e0001 > "$STATE_DIR/conflict-hold/101"
+printf '%s 1\n' "$(date +%F)" > "$STATE_DIR/retries/101"
+set_prs "$DIRTY101"; set_result "101\tfired\tstale\tnot-dirty:CLEAN"
+set_tip e0002
+run_tick
+retries_is 101 2 || fail "stale-skip-keeps-daily-retry: tick 1 left retries/101 at '$(retries 101)', want 2"
+set_tip e0003
+run_tick
+[[ "$(launch_count)" == "2" ]] || fail "stale-skip-keeps-daily-retry: launches $(launch_count), want 2: $OUT"
+out_has "$CAP_NOTE" && fail "stale-skip-keeps-daily-retry: a stale skip used up the daily cap"
+retries_is 101 2 || fail "stale-skip-keeps-daily-retry: retries/101 is '$(retries 101)', want 2"
+end_case stale-skip-keeps-daily-retry
+fi
+
+# stale-skip-no-tip: an unreadable master tip leaves the tip column empty. The launch kind after
+# it must still be read as the kind, so the launch is given back.
+if should_run "stale-skip-no-tip"; then
+reset; begin_case
+set_prs "$DIRTY101"; set_result "101\tfired\tstale\thead-moved"
+E_MASTERTIP="$SCRATCH/mastertip-junk"
+run_tick
+retries_is 101 1 || fail "stale-skip-no-tip: tick 1 left retries/101 at '$(retries 101)', want 1"
+# A draft never qualifies, and staying open keeps its state files from the closed-PR prune.
+set_prs '101|branch-one|aaa1111|DIRTY|true'
+run_tick
+[[ "$(pending_count)" == "0" ]] || fail "stale-skip-no-tip: tick 2 did not settle the launch"
+retries_is 101 0 \
+    || fail "stale-skip-no-tip: retries/101 is '$(retries 101)', want 0"
+end_case stale-skip-no-tip
+fi
+
+# stale-skip-red-launch: pr-cycle re-checks its own DIRTY rows too, so a PR the tick launched as
+# red can come back stale. That launch never used a daily retry, so none is given back.
+if should_run "stale-skip-red-launch"; then
+reset; begin_case
+mkdir -p "$STATE_DIR/retries"
+printf '%s 1\n' "$(date +%F)" > "$STATE_DIR/retries/101"
+set_prs "$RED101"; set_checks aaa1111 red; set_result "101\tfired\tstale\tnot-dirty:CLEAN"
+run_tick
+run_tick
+[[ "$(launch_count)" == "2" ]] || fail "stale-skip-red-launch: launches $(launch_count), want 2"
+retries_is 101 1 || fail "stale-skip-red-launch: retries/101 is '$(retries 101)', want 1"
+end_case stale-skip-red-launch
+fi
+
+# unsettled-rescue-keeps-count: a run that crashed leaves no row for the PR or a broken result
+# file. It still uses up a daily launch, or a broken rescue could relaunch forever. So does a
+# launch the fleet skipped before its runner started.
+if should_run "unsettled-rescue-keeps-count"; then
+for mode in no-row malformed no-file fleet-skip; do
+    reset; begin_case
+    mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/conflict-hold" "$STATE_DIR/retries"
+    key_of aaa1111 > "$STATE_DIR/attempts/101"
+    key_of e0001 > "$STATE_DIR/conflict-hold/101"
+    printf '%s 1\n' "$(date +%F)" > "$STATE_DIR/retries/101"
+    set_prs "$DIRTY101"
+    case "$mode" in
+        no-row)    set_result "999\tfired\tstale\thead-moved" ;;
+        fleet-skip) set_result "101\tnot-fired\t-\tfleet-skip: no worktree" ;;
+        malformed) printf 'junk\n101\tfired\tstale\thead-moved\n' > "$SCRATCH/result-canned" ;;
+        no-file)   rm -f "$SCRATCH/result-canned" ;;
+    esac
+    set_tip e0002
+    run_tick
+    if [[ "$mode" == no-file ]]; then
+        for pf in "$STATE_DIR"/pending/*; do
+            sed -E '1s/started=[0-9]+$/started=1/' "$pf" > "$SCRATCH/pf-aged" && cp "$SCRATCH/pf-aged" "$pf"
+        done
+    fi
+    set_tip e0003
+    run_tick
+    [[ "$(pending_count)" == "0" ]] || fail "unsettled-rescue-keeps-count($mode): tick 2 did not settle the launch"
+    [[ "$(launch_count)" == "1" ]] || fail "unsettled-rescue-keeps-count($mode): launches $(launch_count), want 1"
+    out_has "$CAP_NOTE" || fail "unsettled-rescue-keeps-count($mode): no daily-cap note: $OUT"
+    retries_is 101 2 || fail "unsettled-rescue-keeps-count($mode): retries/101 is '$(retries 101)', want 2"
+    end_case unsettled-rescue-keeps-count
+done
 fi
 
 # conflict-declined-still-skipped (invocation-2-only: a state reachable only across many runs):
@@ -3017,9 +3206,16 @@ reset; begin_case
 mkdir -p "$STATE_DIR/dm-stuck"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/101"
 echo 'gate-path-edit@aaa1111' > "$STATE_DIR/dm-stuck/202"
+mkdir -p "$STATE_DIR/dm-ready"
+echo 'ready@aaa1111' > "$STATE_DIR/dm-ready/101"
+echo 'ready@aaa1111' > "$STATE_DIR/dm-ready/202"
+mkdir -p "$STATE_DIR/thread/attempts"; echo aaa1111 > "$STATE_DIR/thread/attempts/202"
 _prune "$STATE_DIR" "101"
 [[ -f "$STATE_DIR/dm-stuck/101" ]] || fail "prune-dm-stuck: open PR's ledger was removed"
 [[ ! -e "$STATE_DIR/dm-stuck/202" ]] || fail "prune-dm-stuck: closed PR's ledger survived"
+[[ -f "$STATE_DIR/dm-ready/101" ]] || fail "prune-dm-stuck: open PR's dm-ready ledger was removed"
+[[ ! -e "$STATE_DIR/dm-ready/202" ]] || fail "prune-dm-stuck: closed PR's dm-ready ledger survived"
+[[ ! -e "$STATE_DIR/thread/attempts/202" ]] || fail "prune-dm-stuck: closed PR's thread attempt survived"
 end_case prune-dm-stuck
 fi
 
@@ -3064,6 +3260,7 @@ if should_run "stuck-armed-open-thread"; then
 reset; begin_case; set_out_root
 set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads "$OPEN_THREAD_JSON"
+E_TR=0
 run_tick --dry-run
 out_has 'stuck PR 101: armed, stalled on 1 open review thread(s) (head aaa1111)' \
     || fail "stuck-armed-open-thread: no stuck line: $OUT"
@@ -3089,7 +3286,7 @@ set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads '{"errors":[{"message":"boom"}]}'
 run_tick --dry-run
 out_has 'stuck check PR 101: thread query failed' || fail "stuck-armed-thread-api-error: no notice: $OUT"
-! out_has 'stuck PR 101:' || fail "stuck-armed-thread-api-error: listed as stuck: $OUT"
+out_has 'stuck PR 101: armed, thread query failed' || fail "stuck-armed-thread-api-error: not listed for the owner: $OUT"
 [[ "$RC" == 0 ]] || fail "stuck-armed-thread-api-error: rc=$RC"
 end_case stuck-armed-thread-api-error
 fi
@@ -3099,6 +3296,7 @@ if should_run "stuck-armed-thread-dm-once"; then
 reset; begin_case; set_out_root
 set_prs "$ARMED101"; set_checks aaa1111 green
 set_threads "$OPEN_THREAD_JSON"
+E_TR=0
 run_tick
 [[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: dm_count $(dm_count) after tick 1"
 grep -qF '#101' "$SCRATCH/dm.log" || fail "stuck-armed-thread-dm-once: DM does not name #101"
@@ -3106,7 +3304,167 @@ grep -qF 'these PRs are stuck and need you.' "$SCRATCH/dm.log" || fail "stuck-ar
 [[ "$(head -c 14 "$SCRATCH/dm.log")" == "pr-cycle-watch" ]] || fail "stuck-armed-thread-dm-once: stuck DM is not a plain send: $(cat "$SCRATCH/dm.log")"
 run_tick
 [[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: tick 2 re-DM'd (count $(dm_count))"
+# A flapping thread query changes the reason text but not the head: still one DM.
+set_threads '{"errors":[{"message":"boom"}]}'
+run_tick
+[[ "$(dm_count)" == 1 ]] || fail "stuck-armed-thread-dm-once: query flip re-DM'd the same head (count $(dm_count))"
 end_case stuck-armed-thread-dm-once
+fi
+
+# armed_green_open_thread: an armed PR with green checks and one open review thread qualifies.
+tr_tick_state() {  # fixtures only; the caller opens the case
+    reset; set_out_root
+    set_prs "$ARMED101"; set_checks aaa1111 green
+    set_threads "$OPEN_THREAD_JSON"
+}
+tr_tick_setup() { tr_tick_state; begin_case; }
+if should_run "armed_green_open_thread"; then
+tr_tick_setup
+run_tick --dry-run
+out_has 'PR 101 qualifies: armed, green, 1 open review thread(s)' || fail "armed_green_open_thread: did not qualify: $OUT"
+grep -qF -- '--only 101' < <(grep -F 'would run:' <<< "$OUT") || fail "armed_green_open_thread: would-run line lacks 101: $OUT"
+out_has 'stuck PR 101' && fail "armed_green_open_thread: a PR the tick rescues is also listed stuck: $OUT"
+[[ "$RC" == 0 ]] || fail "armed_green_open_thread: rc=$RC"
+end_case armed_green_open_thread
+fi
+
+# The earlier skips still win over the thread rescue.
+if should_run "armed_green_thread_skips"; then
+begin_case
+tr_tick_state
+jq 'map(. + {labels:[{name:"needs-a-human"}]})' "$SCRATCH/prs.json" > "$SCRATCH/prs.tmp" && mv "$SCRATCH/prs.tmp" "$SCRATCH/prs.json"
+run_tick --dry-run
+out_has 'skip PR 101: needs-a-human' || fail "armed_green_thread_skips: no needs-a-human skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: needs-a-human PR qualified: $OUT"
+tr_tick_state
+set_jobs 4242 com.ibl5.post-plan-fleet-101
+run_tick --dry-run
+out_has 'skip PR 101: post-plan in flight' || fail "armed_green_thread_skips: no in-flight skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: in-flight PR qualified: $OUT"
+tr_tick_state
+set_checks aaa1111 pending
+run_tick --dry-run
+out_has 'skip PR 101: checks pending' || fail "armed_green_thread_skips: no pending skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "armed_green_thread_skips: pending PR qualified: $OUT"
+end_case armed_green_thread_skips
+fi
+
+if should_run "thread_rescue_retry_cap"; then
+tr_tick_setup
+# A conflict or red-CI attempt on this key does not cap the thread rescue.
+mkdir -p "$STATE_DIR/attempts"; echo aaa1111 > "$STATE_DIR/attempts/101"
+run_tick --dry-run
+out_has 'PR 101 qualifies: armed, green, 1 open review thread(s)' || fail "thread_rescue_retry_cap: other rescue's attempt capped it: $OUT"
+rm -f "$STATE_DIR/attempts/101"
+mkdir -p "$STATE_DIR/thread/attempts"; echo aaa1111 > "$STATE_DIR/thread/attempts/101"
+run_tick --dry-run
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_retry_cap: no retry-cap skip: $OUT"
+out_has 'PR 101 qualifies:' && fail "thread_rescue_retry_cap: qualified past the cap: $OUT"
+out_has 'stuck PR 101: armed, stalled on 1 open review thread(s)' || fail "thread_rescue_retry_cap: held PR not listed: $OUT"
+end_case thread_rescue_retry_cap
+fi
+
+if should_run "unarmed_green_thread_stays_green"; then
+tr_tick_setup
+set_prs '101|branch-one|aaa1111|BLOCKED|false|master|false'
+run_tick --dry-run
+out_has 'checks green (101)' || fail "unarmed_green_thread_stays_green: not in the green summary: $OUT"
+out_has 'PR 101 qualifies:' && fail "unarmed_green_thread_stays_green: unarmed PR qualified: $OUT"
+end_case unarmed_green_thread_stays_green
+fi
+
+if should_run "thread_rescue_chain_cap"; then
+tr_tick_setup
+mkdir -p "$STATE_DIR/rescue-chain"; echo '2 aaa1111 none 0 - 0' > "$STATE_DIR/rescue-chain/101"
+run_tick
+out_has 'thread rescue chain cap (2 rescues; head aaa1111)' || fail "thread_rescue_chain_cap: no chain-cap skip: $OUT"
+[[ "$(launch_count)" == 0 ]] || fail "thread_rescue_chain_cap: launched past the cap: $OUT"
+grep -qF 'a review thread is still open after 2 rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null \
+    || fail "thread_rescue_chain_cap: chain-cap DM does not name the open thread: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+grep -qF 'CI is still red' "$SCRATCH/dm.log" 2>/dev/null && fail "thread_rescue_chain_cap: chain-cap DM says CI is red on a green PR"
+end_case thread_rescue_chain_cap
+fi
+
+if should_run "thread_rescue_push_continues_chain"; then
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue"
+run_tick
+set_prs '101|branch-one|bbb2222|BLOCKED|false|master|true'; set_checks bbb2222 green
+run_tick
+[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_push_continues_chain: want 2 launches, got $(launch_count): $OUT"
+read -r _tr_n _tr_rest < "$STATE_DIR/rescue-chain/101"
+[[ "$_tr_n" -ge 1 ]] || fail "thread_rescue_push_continues_chain: chain count is '$_tr_n' after a recorded rescue"
+end_case thread_rescue_push_continues_chain
+fi
+
+if should_run "thread_rescue_records_attempt"; then
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue"
+run_tick
+run_tick
+out_has 'PR 101: thread rescue ran; thread attempt recorded (head aaa1111)' || fail "thread_rescue_records_attempt: no record line: $OUT"
+[[ "$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)" == aaa1111000* ]] \
+    || fail "thread_rescue_records_attempt: thread attempts file holds '$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)'"
+[[ -z "$(attempt 101)" ]] || fail "thread_rescue_records_attempt: used up the conflict/red-CI attempt: '$(attempt 101)'"
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "thread_rescue_records_attempt: no retry-cap skip: $OUT"
+grep -qF 'PR #101 is still held by open review threads on head aaa1111' "$SCRATCH/dm.log" 2>/dev/null \
+    || fail "thread_rescue_records_attempt: retry-cap DM is not readable: $(cat "$SCRATCH/dm.log" 2>/dev/null)"
+[[ "$(launch_count)" == 1 ]] || fail "thread_rescue_records_attempt: relaunched: $(launch_count)"
+# The rebased arm above names the thread ledger itself. A timed-out rescue gets its ledger from
+# the kind route at the top of settle_row, so this run fails when that route is gone.
+tr_tick_state
+set_result "101\tfired\ttimed-out\tusage"
+run_tick
+run_tick
+[[ "$(cat "$STATE_DIR/thread/attempts/101" 2>/dev/null)" == aaa1111000* ]] \
+    || fail "thread_rescue_records_attempt: timed-out rescue left no thread attempt: $OUT"
+[[ -z "$(attempt 101)" ]] || fail "thread_rescue_records_attempt: timed-out rescue used up the conflict/red-CI attempt: '$(attempt 101)'"
+end_case thread_rescue_records_attempt
+fi
+
+# A thread rescue that times out, fails, or is refused before it starts records in the thread
+# ledger too: the conflict/red-CI attempt stays free and the thread retry cap holds.
+for _tr_case in 'timed-out|usage' 'failed|kind=agent-error' 'failed|terminal=failed' 'failed|prefire-refused:tests'; do
+_tr_name="thread_rescue_bad_end_own_ledger_$(tr -c 'a-z0-9\n' '_' <<< "$_tr_case")"
+if should_run "$_tr_name"; then
+tr_tick_setup
+set_result "101\tfired\t${_tr_case%%|*}\t${_tr_case#*|}"
+run_tick
+run_tick
+[[ -s "$STATE_DIR/thread/attempts/101" ]] || fail "$_tr_name: no thread attempt: $OUT"
+[[ -z "$(attempt 101)" ]] || fail "$_tr_name: used up the conflict/red-CI attempt: '$(attempt 101)'"
+out_has 'skip PR 101: retry cap (head aaa1111)' || fail "$_tr_name: no retry-cap skip: $OUT"
+[[ "$(launch_count)" == 1 ]] || fail "$_tr_name: relaunched: $(launch_count)"
+end_case "$_tr_name"
+fi
+done
+
+# A thread launch whose PR went DIRTY first ran the conflict rescue, so that attempt is shared.
+# The empty tip is an unreadable master tip. The kind must not shift into its place.
+if should_run "thread_rescue_turned_conflict"; then
+tr_tick_setup
+mkdir -p "$STATE_DIR/pending" "$STATE_DIR/results"
+printf '# result=%s started=%s\n101\taaa1111\t%s\t\tthreads\n' \
+    "$STATE_DIR/results/tr1.tsv" "$(date +%s)" "$(key_of aaa1111)" > "$STATE_DIR/pending/tr1"
+printf '# pr-cycle-result v1\n101\tfired\tconflict\trebase-conflict\n' > "$STATE_DIR/results/tr1.tsv"
+set_prs '101|branch-one|aaa1111|DIRTY|false|master|true'
+run_tick
+[[ "$(attempt 101)" == "$(key_of aaa1111)" ]] || fail "thread_rescue_turned_conflict: shared attempt is '$(attempt 101)'"
+[[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_turned_conflict: recorded a thread attempt"
+[[ "$(conflict_hold 101)" == "unknown" ]] || fail "thread_rescue_turned_conflict: hold is '$(conflict_hold 101)', want unknown"
+end_case thread_rescue_turned_conflict
+fi
+
+# A rescue that could not read the threads records nothing and relaunches next tick.
+if should_run "thread_rescue_query_failure_retries"; then
+tr_tick_setup
+set_result "101\tfired\trebased\tthread-rescue-retry"
+run_tick
+run_tick
+out_has 'no attempt recorded, retrying next tick' || fail "thread_rescue_query_failure_retries: no retry line: $OUT"
+[[ ! -e "$STATE_DIR/thread/attempts/101" ]] || fail "thread_rescue_query_failure_retries: query failure used up the attempt"
+[[ "$(launch_count)" == 2 ]] || fail "thread_rescue_query_failure_retries: query failure was not retried: $(launch_count)"
+end_case thread_rescue_query_failure_retries
 fi
 
 # stuck-draft (negative): a draft PR is not stuck.
@@ -3503,8 +3861,37 @@ end_case "merge-line-cmd-$ml_mode"
 fi
 done
 
+# Idle proof: with branch protection's strict off GitHub reports no PR BEHIND, so the real
+# watcher gets action=none (empty queue) or action=wait (armed PRs, none BEHIND). Either
+# way the tick updates nothing, exits 0, and sends no merge-line failure DM.
+for ml_case in merge-line-idle-none merge-line-idle-wait; do
+ml_idle="${ml_case#merge-line-idle-}"
+if should_run "merge-line-idle-$ml_idle"; then
+reset; begin_case
+cp "$SCRIPT_DIR/merge-line-watch" "$REPO/bin/merge-line-watch"
+E_ML=empty; E_MLSEL="$SCRATCH/select-stub"
+ml_head=7
+if [[ "$ml_idle" == wait ]]; then
+    printf 'action=wait\nhead=1\n' > "$SCRATCH/select-answer"
+    ml_head=1
+fi
+run_tick
+[[ $RC -eq 0 ]] || fail "merge-line-idle-$ml_idle: rc $RC, want 0"
+out_has "no update needed (action=$ml_idle head=$ml_head)" \
+    || fail "merge-line-idle-$ml_idle: no idle line from the real watcher: $OUT"
+out_has 'updated PR #' && fail "merge-line-idle-$ml_idle: the idle pass updated a PR: $OUT"
+grep -qF 'update-branch' "$SCRATCH/gh.log" 2>/dev/null \
+    && fail "merge-line-idle-$ml_idle: the idle pass called update-branch"
+out_has 'merge-line pass failed' && fail "merge-line-idle-$ml_idle: the idle pass was logged as failed: $OUT"
+grep -qF 'the merge-line pass failed' "$SCRATCH/dm.log" 2>/dev/null \
+    && fail "merge-line-idle-$ml_idle: the idle pass sent a failure DM"
+rm -f "$REPO/bin/merge-line-watch"
+end_case "merge-line-idle-$ml_idle"
+fi
+done
+
 # --- red-CI rescue chain cap ---------------------------------------------------------------
-chain_dm_lines() { local n; n="$(grep -cF 'CI is still red after 2 red-CI rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null)"; printf '%s\n' "${n:-0}"; }
+chain_dm_lines() { local n; n="$(grep -cF 'CI is still red after 2 rescues on this chain' "$SCRATCH/dm.log" 2>/dev/null)"; printf '%s\n' "${n:-0}"; }
 chain_file() { cat "$STATE_DIR/rescue-chain/$1" 2>/dev/null; }
 set_plan() { mkdir -p "$HOME_DIR/claude-plans"; printf '%s\n' "$2" > "$HOME_DIR/claude-plans/$1.md"; }
 # release_pending <row>...: write the result file a still-pending launch names in its header.
@@ -3768,6 +4155,613 @@ err_has 'unbound variable' && fail "usage_fetch_seam_$uf_mode: the seam ran an u
 end_case "usage_fetch_seam_$uf_mode"
 fi
 done
+
+# --- arm-ready pass (ADR-0167 addendum 2026-12-15) ------------------------------------------
+# set_triage_report <pr>:<bucket>...: the report the triage stub prints (rows as bin/pr-triage
+# prints them: PR#, BUCKET and NEXT-ACTION split on two or more spaces).
+set_triage_report() {
+    local e
+    { printf 'PR#     BUCKET    NEXT-ACTION\n'
+      for e in "$@"; do printf '%-8s%-10s%s\n' "#${e%%:*}" "${e#*:}" "arm auto-merge"; done; } > "$SCRATCH/triage-report.txt"
+}
+# set_arm_events <pr> <event>...: the timeline's auto-merge events, oldest first.
+set_arm_events() {
+    local n="$1" i=0 ev="[]" e
+    shift
+    for e in "$@"; do
+        i=$((i + 1))
+        ev="$(jq -c --arg e "$e" --arg t "$(printf '2026-12-1%dT00:00:00Z' "$i")" '. + [{event:"commented", created_at:$t}, {event:$e, created_at:$t}]' <<< "$ev")"
+    done
+    printf '%s\n' "$ev" > "$SCRATCH/timeline-$n.json"
+}
+triage_arm_calls() { [[ -f "$SCRATCH/triage.log" ]] || { echo 0; return; }; grep -c -- '--arm' "$SCRATCH/triage.log" || true; }
+GREEN101='101|branch-one|aaa1111|CLEAN|false|master|false'
+GREEN102='102|branch-two|bbb2222|CLEAN|false|master|false'
+RED102='102|branch-two|bbb2222|BLOCKED|false'
+
+if should_run "arm_ready_arms_armable"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101
+run_tick
+[[ "$RC" == 0 ]] || fail "arm_ready_arms_armable: rc=$RC"
+grep -qxF -- '--arm --only 101' "$SCRATCH/triage.log" 2>/dev/null || fail "arm_ready_arms_armable: no '--arm --only 101' call: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+[[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_arms_armable: want one arm call, got $(triage_arm_calls)"
+out_has 'armed auto-merge on #101' || fail "arm_ready_arms_armable: no armed log line: $OUT"
+[[ "$(dm_count)" == 0 ]] || fail "arm_ready_arms_armable: a clean arm sent a DM"
+[[ "$(launch_count)" == 0 ]] || fail "arm_ready_arms_armable: pr-cycle was launched"
+end_case arm_ready_arms_armable
+fi
+
+if should_run "arm_ready_only_armable_rows"; then
+reset; begin_case
+set_prs "$GREEN101" "$GREEN102" '103|branch-three|ccc3333|CLEAN|false|master|true'
+set_checks aaa1111 green; set_checks bbb2222 green; set_checks ccc3333 green
+set_triage_report 101:HELD 102:ARMABLE 103:ARMABLE; set_arm_events 102
+run_tick
+grep -qxF -- '--arm --only 102' "$SCRATCH/triage.log" 2>/dev/null || fail "arm_ready_only_armable_rows: want only 102 armed: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+[[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_only_armable_rows: want one arm call, got $(triage_arm_calls)"
+end_case arm_ready_only_armable_rows
+fi
+
+if should_run "arm_ready_not_armable_no_arm"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:HELD; set_arm_events 101
+run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_not_armable_no_arm: a non-ARMABLE PR was armed: $(cat "$SCRATCH/triage.log")"
+end_case arm_ready_not_armable_no_arm
+fi
+
+if should_run "arm_ready_needs_human_not_collected"; then
+reset; begin_case
+set_prs "$GREEN101"; set_labels 101 needs-a-human; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101
+run_tick
+no_file "$SCRATCH/triage.log" || fail "arm_ready_needs_human_not_collected: triage ran for a needs-a-human PR: $(cat "$SCRATCH/triage.log")"
+end_case arm_ready_needs_human_not_collected
+fi
+
+if should_run "arm_ready_stacked_not_collected"; then
+reset; begin_case
+set_prs '101|branch-one|aaa1111|CLEAN|false|branch-two|false' "$GREEN102"
+set_checks aaa1111 green; set_checks bbb2222 green
+set_triage_report 101:ARMABLE; set_arm_events 101
+run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_stacked_not_collected: a stacked PR was armed: $(cat "$SCRATCH/triage.log")"
+end_case arm_ready_stacked_not_collected
+fi
+
+if should_run "arm_ready_disabled_event_no_arm"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101 auto_squash_enabled auto_merge_disabled
+run_tick; run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_disabled_event_no_arm: a deliberate disarm was undone: $(cat "$SCRATCH/triage.log")"
+out_has 'auto-merge was turned off' || fail "arm_ready_disabled_event_no_arm: no log line: $OUT"
+[[ "$(dm_count)" == 1 ]] || fail "arm_ready_disabled_event_no_arm: want one DM across two ticks, got $(dm_count)"
+grep -qF 'ready to merge, but auto-merge was turned off' "$SCRATCH/dm.log" || fail "arm_ready_disabled_event_no_arm: DM wording: $(cat "$SCRATCH/dm.log")"
+grep -qF '#101' "$SCRATCH/dm.log" || fail "arm_ready_disabled_event_no_arm: DM omits the PR: $(cat "$SCRATCH/dm.log")"
+# A new head is a new DM.
+set_prs '101|branch-one|ddd4444|CLEAN|false|master|false'; set_checks ddd4444 green
+run_tick
+[[ "$(dm_count)" == 2 ]] || fail "arm_ready_disabled_event_no_arm: a new head should DM again, got $(dm_count)"
+end_case arm_ready_disabled_event_no_arm
+fi
+
+if should_run "arm_ready_reenabled_arms"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101 auto_merge_disabled auto_merge_enabled
+run_tick
+[[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_reenabled_arms: a later enable should arm: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+end_case arm_ready_reenabled_arms
+fi
+
+if should_run "arm_ready_timeline_failure"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101; set_timeline_fail 101
+run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_timeline_failure: armed without a timeline: $(cat "$SCRATCH/triage.log")"
+out_has 'timeline read failed' || fail "arm_ready_timeline_failure: no log line: $OUT"
+[[ "$(dm_count)" == 0 ]] || fail "arm_ready_timeline_failure: a read failure sent a DM"
+end_case arm_ready_timeline_failure
+fi
+
+if should_run "arm_ready_report_failure"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101; touch "$SCRATCH/triage-report-fail"
+run_tick
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_report_failure: armed after a failed report: $(cat "$SCRATCH/triage.log")"
+out_has 'triage report failed' || fail "arm_ready_report_failure: no log line: $OUT"
+[[ "$RC" == 0 ]] || fail "arm_ready_report_failure: rc=$RC"
+end_case arm_ready_report_failure
+fi
+
+if should_run "arm_ready_skipped_when_rescue_launches"; then
+reset; begin_case
+set_prs "$GREEN101" "$RED102"; set_checks aaa1111 green; set_checks bbb2222 red
+set_triage_report 101:ARMABLE; set_arm_events 101
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "arm_ready_skipped_when_rescue_launches: want one launch, got $(launch_count)"
+no_file "$SCRATCH/triage.log" || fail "arm_ready_skipped_when_rescue_launches: tick ran triage next to a launch: $(cat "$SCRATCH/triage.log")"
+end_case arm_ready_skipped_when_rescue_launches
+fi
+
+if should_run "arm_ready_halt_backoff_still_arms"; then
+reset; begin_case
+set_prs "$GREEN101" "$RED102"; set_checks aaa1111 green; set_checks bbb2222 red
+set_triage_report 101:ARMABLE; set_arm_events 101
+mkdir -p "$STATE_DIR"; echo $(( $(date +%s) + 3600 )) > "$STATE_DIR/halt-backoff"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "arm_ready_halt_backoff_still_arms: launched during the backoff"
+out_has 'halt backoff:' || fail "arm_ready_halt_backoff_still_arms: not on the backoff exit: $OUT"
+grep -qxF -- '--arm --only 101' "$SCRATCH/triage.log" 2>/dev/null || fail "arm_ready_halt_backoff_still_arms: no arm: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+end_case arm_ready_halt_backoff_still_arms
+fi
+
+if should_run "arm_ready_arm_failure_dm"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101; touch "$SCRATCH/triage-arm-fail-101"
+run_tick; run_tick
+out_has 'arming failed' || fail "arm_ready_arm_failure_dm: no log line: $OUT"
+[[ "$(triage_arm_calls)" == 2 ]] || fail "arm_ready_arm_failure_dm: a failed arm should retry next tick, got $(triage_arm_calls) arm calls"
+[[ "$(dm_count)" == 1 ]] || fail "arm_ready_arm_failure_dm: want one DM across two ticks, got $(dm_count)"
+grep -qF 'ready to merge, but arming auto-merge failed' "$SCRATCH/dm.log" || fail "arm_ready_arm_failure_dm: DM wording: $(cat "$SCRATCH/dm.log")"
+end_case arm_ready_arm_failure_dm
+fi
+
+# A PR can be stuck (failed newest post-plan run) and ready to merge at once. Each reason has its
+# own ledger, so each is DM'd once per head and neither makes the other due again.
+for _case in disabled armfail; do
+if should_run "arm_ready_and_stuck_${_case}_dm_once"; then
+reset; begin_case; set_out_root
+set_prs "$UNARMED101"; set_checks aaa1111 green
+_stuck_run "$REPO" branch-one "$FAILED_JSON" 60
+set_triage_report 101:ARMABLE
+if [[ "$_case" == disabled ]]; then
+    set_arm_events 101 auto_merge_disabled; want='ready to merge, but auto-merge was turned off'
+else
+    set_arm_events 101; touch "$SCRATCH/triage-arm-fail-101"; want='ready to merge, but arming auto-merge failed'
+fi
+run_tick; run_tick; run_tick; run_tick; run_tick
+[[ "$(dm_count)" == 2 ]] || fail "arm_ready_and_stuck_${_case}_dm_once: want one DM per reason across five ticks, got $(dm_count)"
+grep -qF 'gate-path-edit' "$SCRATCH/dm.log" || fail "arm_ready_and_stuck_${_case}_dm_once: the stuck reason was not DM'd"
+grep -qF "$want" "$SCRATCH/dm.log" || fail "arm_ready_and_stuck_${_case}_dm_once: the ready reason was not DM'd"
+[[ "$(cat "$STATE_DIR/dm-stuck/101" 2>/dev/null)" == 'gate-path-edit@aaa1111' ]] \
+    || fail "arm_ready_and_stuck_${_case}_dm_once: dm-stuck is '$(cat "$STATE_DIR/dm-stuck/101" 2>/dev/null)'"
+[[ "$(cat "$STATE_DIR/dm-ready/101" 2>/dev/null)" == "$want@aaa1111" ]] \
+    || fail "arm_ready_and_stuck_${_case}_dm_once: dm-ready is '$(cat "$STATE_DIR/dm-ready/101" 2>/dev/null)'"
+end_case "arm_ready_and_stuck_${_case}_dm_once"
+fi
+done
+
+if should_run "arm_ready_dry_run_inert"; then
+reset; begin_case
+set_prs "$GREEN101" "$GREEN102"; set_checks aaa1111 green; set_checks bbb2222 green
+set_triage_report 101:ARMABLE 102:ARMABLE; set_arm_events 101; set_arm_events 102 auto_merge_disabled
+run_tick --dry-run
+out_has "would run: $SCRATCH/triage-stub --arm --only 101" || fail "arm_ready_dry_run_inert: no would-run line: $OUT"
+[[ "$(triage_arm_calls)" == 0 ]] || fail "arm_ready_dry_run_inert: dry-run armed: $(cat "$SCRATCH/triage.log")"
+no_file "$SCRATCH/dm.log" || fail "arm_ready_dry_run_inert: dry-run sent a DM"
+out_has 'would DM' || fail "arm_ready_dry_run_inert: no would-DM line for the disarmed PR: $OUT"
+[[ -z "$(find "$STATE_DIR" -type f 2>/dev/null)" ]] || fail "arm_ready_dry_run_inert: dry-run wrote state: $(find "$STATE_DIR" -type f)"
+end_case arm_ready_dry_run_inert
+fi
+
+if should_run "arm_ready_off_switch"; then
+reset; begin_case
+set_prs "$GREEN101"; set_checks aaa1111 green
+set_triage_report 101:ARMABLE; set_arm_events 101
+E_AR=0
+run_tick
+no_file "$SCRATCH/triage.log" || fail "arm_ready_off_switch: PR_CYCLE_ARM_READY=0 still ran triage: $(cat "$SCRATCH/triage.log")"
+E_AR=1
+run_tick
+[[ "$(triage_arm_calls)" == 1 ]] || fail "arm_ready_off_switch: =1 should arm: $(cat "$SCRATCH/triage.log" 2>/dev/null)"
+end_case arm_ready_off_switch
+fi
+
+# --- stale-hold re-run (ADR-0167 addendum) -------------------------------------------------
+# PR 101 is green, unarmed, based on master. Its sticky holds it on tree T_OLD (slim review),
+# its head tree is now T_NEW, its diff fingerprint is P_NEW (base P_OLD), and /pr-review ran clean
+# on T_NEW. K_NEW is its patch-id, the ledger key, which is a different hash. Each case changes one
+# input and asserts the launch count. sh_setup stubs pdf_pr_fingerprint in the fixture repo's lib
+# copy, because the fixture heads are not real commits. The stale_hold_rename_* cases run the real one.
+T_OLD="$(printf 'b%.0s' {1..40})"; T_NEW="$(printf 'c%.0s' {1..40})"
+P_OLD="$(printf 'd%.0s' {1..40})"; P_NEW="$(printf 'e%.0s' {1..40})"; K_NEW="$(printf 'a%.0s' {1..40})"
+SH_BANNER_ARMED='**READY** — 2026-12-11 14:58:38 PST · auto-merge armed'
+SH_BANNER_NOTREADY='**NOT READY** — 2026-12-11 14:58:38 PST · auto-merge held (not armed yet)'
+sh_marker() { printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=0 degraded=0 fp=%s -->' "$1" "$2" "$3"; }
+# sh_defaults: the globals sh_write turns into comments-101.json.
+sh_defaults() {
+    SH_KIND=slim; SH_RTREE="$T_OLD"; SH_EXTRA=""
+    SH_B="$(sh_marker "$T_OLD" 1 "$P_OLD")"; SH_C="$(sh_marker "$T_NEW" 0 "$P_NEW")"
+    SH_AA=OWNER; SH_CA=OWNER
+}
+# sh_write: kind slim (slim hold line), verdict (NOT READY banner), automerge (armed banner plus an
+# Auto-merge held line), plain (armed banner only). An empty SH_B or SH_C drops that comment.
+sh_write() {
+    local body
+    case "$SH_KIND" in
+        verdict) body="$SH_BANNER_NOTREADY" ;;
+        *)       body="$SH_BANNER_ARMED" ;;
+    esac
+    body+=$'\n'"**Reviewed tree:** $SH_RTREE"
+    [[ "$SH_KIND" != slim ]] || body+=$'\n''<!-- slim-review: v1 important=1 degraded=0 -->'
+    [[ "$SH_KIND" != automerge ]] || body+=$'\n''Auto-merge held: needs a human look'
+    [[ -z "$SH_EXTRA" ]] || body+=$'\n'"$SH_EXTRA"
+    body+=$'\n''<!-- pr-ready-verdict -->'
+    jq -nc --arg a "$body" --arg b "$SH_B" --arg c "$SH_C" --arg aa "$SH_AA" --arg ca "$SH_CA" '
+        [{body:$a, author_association:$aa},
+         (if $b != "" then {body:$b, author_association:"OWNER"} else empty end),
+         (if $c != "" then {body:$c, author_association:$ca} else empty end)]' > "$SCRATCH/comments-101.json"
+}
+sh_setup() {
+    reset; set_out_root
+    set_prs '101|branch-one|aaa1111|CLEAN|false|master|false'; set_checks aaa1111 green
+    E_PATCHID="$SCRATCH/patchid-file"; set_key 101 "$K_NEW"
+    printf '%s\n' "$P_NEW" > "$SCRATCH/fp-101"
+    printf 'pdf_pr_fingerprint() { [[ "$*" == "a-jay85/IBL5 master aaa1111" ]] && cat "%s"; }\n' "$SCRATCH/fp-101" \
+        > "$REPO/bin/lib/pr-diff-fingerprint.sh"
+    printf '%s\n' "$T_NEW" > "$SCRATCH/tree-aaa1111"
+    sh_defaults; sh_write
+    begin_case
+}
+sh_pending_has_tag() { grep -qE "^101"$'\t'".*"$'\t'"stale-hold\$" "$STATE_DIR"/pending/* 2>/dev/null; }
+sh_no_comments_read() { ! grep -qxF 'comments 101' "$SCRATCH/gh-comments.log" 2>/dev/null; }
+
+if should_run "stale_hold_slim_launch_once"; then
+sh_setup
+set_result "101\tfired\tshipped\t-"
+run_tick; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_slim_launch_once: want 1 launch, got $(launch_count): $OUT"
+[[ "$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)" == "$K_NEW" ]] \
+    || fail "stale_hold_slim_launch_once: stale-hold attempt is '$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)', want K_NEW"
+[[ -z "$(attempt 101)" ]] || fail "stale_hold_slim_launch_once: used the shared attempt: '$(attempt 101)'"
+end_case stale_hold_slim_launch_once
+fi
+
+if should_run "stale_hold_verdict_launch"; then
+sh_setup
+SH_KIND=verdict; sh_write
+[[ -z "$(. "$SCRIPT_DIR/lib/held-prs.sh"; hp_verdict_holds "$SH_BANNER_ARMED")" ]] || fail "stale_hold_verdict_launch: armed banner fixture holds"
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_verdict_launch: want 1 launch, got $(launch_count): $OUT"
+out_has 'held (verdict)' || fail "stale_hold_verdict_launch: reason is not the verdict: $OUT"
+end_case stale_hold_verdict_launch
+fi
+
+if should_run "stale_hold_automerge_line_launch"; then
+sh_setup
+SH_KIND=automerge; sh_write
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_automerge_line_launch: want 1 launch, got $(launch_count): $OUT"
+out_has 'held (auto-merge held)' || fail "stale_hold_automerge_line_launch: reason is not the auto-merge line: $OUT"
+end_case stale_hold_automerge_line_launch
+fi
+
+if should_run "stale_hold_same_code_no_launch"; then
+sh_setup
+printf '%s\n' "$T_OLD" > "$SCRATCH/tree-aaa1111"
+SH_EXTRA="<!-- sticky-fp: v1 tree=$T_OLD fp=$(printf 'f%.0s' {1..40}) -->"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_same_code_no_launch: launched on the reviewed tree: $OUT"
+end_case stale_hold_same_code_no_launch
+fi
+
+if should_run "stale_hold_rebase_only_no_launch"; then
+sh_setup
+printf '%s\n' "$P_OLD" > "$SCRATCH/fp-101"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_rebase_only_no_launch: launched on an unchanged fingerprint: $OUT"
+end_case stale_hold_rebase_only_no_launch
+fi
+
+if should_run "stale_hold_marker_stale_no_launch"; then
+sh_setup
+SH_C="$(sh_marker "$(printf '9%.0s' {1..40})" 0 "$(printf '8%.0s' {1..40})")"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_stale_no_launch: launched on a marker for other code: $OUT"
+end_case stale_hold_marker_stale_no_launch
+fi
+
+if should_run "stale_hold_marker_dirty_no_launch"; then
+sh_setup
+SH_C="$(sh_marker "$T_NEW" 1 "$P_NEW")"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_dirty_no_launch: launched on a marker with findings: $OUT"
+end_case stale_hold_marker_dirty_no_launch
+fi
+
+if should_run "stale_hold_marker_missing_no_launch"; then
+sh_setup
+SH_B=""; SH_C=""; SH_EXTRA="<!-- sticky-fp: v1 tree=$T_OLD fp=$P_OLD -->"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_missing_no_launch: launched with no /pr-review marker: $OUT"
+end_case stale_hold_marker_missing_no_launch
+fi
+
+if should_run "stale_hold_unknown_base_fp_no_launch"; then
+sh_setup
+SH_B=""; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_unknown_base_fp_no_launch: launched with no fingerprint for the reviewed tree: $OUT"
+end_case stale_hold_unknown_base_fp_no_launch
+fi
+
+if should_run "stale_hold_needs_human_no_launch"; then
+sh_setup
+set_labels 101 needs-a-human
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_needs_human_no_launch: launched on a needs-a-human PR: $OUT"
+end_case stale_hold_needs_human_no_launch
+fi
+
+if should_run "stale_hold_armed_no_launch"; then
+sh_setup
+set_prs '101|branch-one|aaa1111|BLOCKED|false|master|true'
+set_threads '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}'
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_armed_no_launch: launched on an armed PR: $OUT"
+end_case stale_hold_armed_no_launch
+fi
+
+if should_run "stale_hold_stacked_no_read"; then
+sh_setup
+set_prs '101|branch-one|aaa1111|CLEAN|false|branch-two|false' '102|branch-two|bbb2222|CLEAN|false|master|false'
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_stacked_no_read: launched on a stacked PR: $OUT"
+sh_no_comments_read || fail "stale_hold_stacked_no_read: read the comments of a stacked PR: $(cat "$SCRATCH/gh-comments.log")"
+end_case stale_hold_stacked_no_read
+fi
+
+if should_run "stale_hold_not_held_no_launch"; then
+sh_setup
+SH_KIND=plain; sh_write
+[[ -z "$(. "$SCRIPT_DIR/lib/held-prs.sh"; hp_verdict_holds "$SH_BANNER_ARMED")" ]] || fail "stale_hold_not_held_no_launch: armed banner fixture holds"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_not_held_no_launch: launched on a sticky that does not hold the PR: $OUT"
+end_case stale_hold_not_held_no_launch
+fi
+
+if should_run "stale_hold_untrusted_ignored"; then
+sh_setup
+SH_AA=NONE; SH_CA=NONE; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_untrusted_ignored: launched on untrusted comments: $OUT"
+end_case stale_hold_untrusted_ignored
+fi
+
+if should_run "stale_hold_comments_read_fails"; then
+sh_setup
+touch "$SCRATCH/comments-101.fail"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_comments_read_fails: launched after a failed read: $OUT"
+out_has 'PR 101: stale-hold check could not read comments; no launch this tick, retrying next tick' || fail "stale_hold_comments_read_fails: no read-failure line: $OUT"
+no_file "$STATE_DIR/stale-hold" || fail "stale_hold_comments_read_fails: wrote stale-hold state"
+end_case stale_hold_comments_read_fails
+fi
+
+if should_run "stale_hold_tree_read_fails"; then
+sh_setup
+touch "$SCRATCH/tree-aaa1111.fail"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_tree_read_fails: launched after a failed read: $OUT"
+out_has 'PR 101: stale-hold check could not read the head tree; no launch this tick, retrying next tick' || fail "stale_hold_tree_read_fails: no read-failure line: $OUT"
+no_file "$STATE_DIR/stale-hold" || fail "stale_hold_tree_read_fails: wrote stale-hold state"
+end_case stale_hold_tree_read_fails
+fi
+
+if should_run "stale_hold_sticky_fp_wins"; then
+sh_setup
+SH_EXTRA="<!-- sticky-fp: v1 tree=$T_OLD fp=$P_NEW -->"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_sticky_fp_wins: the marker fp beat the sticky fp: $OUT"
+end_case stale_hold_sticky_fp_wins
+fi
+
+if should_run "stale_hold_marker_near_miss"; then
+sh_setup
+SH_C="${SH_C/pr-review-done: v1/pr-review-done: v2}"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_near_miss: a v2 marker counted: $OUT"
+end_case stale_hold_marker_near_miss
+fi
+
+# The default marker also matches on the tree, so only the missing fingerprint stops the launch.
+if should_run "stale_hold_fingerprint_fails"; then
+sh_setup
+rm -f "$SCRATCH/fp-101"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_fingerprint_fails: launched with no fingerprint: $OUT"
+out_has 'PR 101: stale-hold check could not compute the diff fingerprint; no launch this tick, retrying next tick' || fail "stale_hold_fingerprint_fails: no read-failure line: $OUT"
+no_file "$STATE_DIR/stale-hold" || fail "stale_hold_fingerprint_fails: wrote stale-hold state"
+end_case stale_hold_fingerprint_fails
+fi
+
+if should_run "stale_hold_marker_quoted_midline"; then
+sh_setup
+SH_C="The reviewer wrote \`$SH_C\` in its comment."; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_marker_quoted_midline: a marker quoted mid-line counted: $OUT"
+end_case stale_hold_marker_quoted_midline
+fi
+
+if should_run "stale_hold_marker_crlf"; then
+sh_setup
+SH_C="/pr-review finished"$'\r\n\r\n'"$SH_C"$'\r\n'; sh_write
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_marker_crlf: want 1 launch for a CRLF comment, got $(launch_count): $OUT"
+end_case stale_hold_marker_crlf
+fi
+
+# sh_rename_setup: a real PR that renames a file, with the real fingerprint. SR_H0 is the head the
+# sticky held, SR_H1 is the fixed head, and SR_H2 is SR_H1 rebased onto a moved master (a new tree,
+# the same PR diff). PR 101 sits on SR_H2. Its patch-id is the plain `git diff` one, as in production.
+# Call sh_setup first: it opens the case, and bin/check-test-case-conventions does not follow nested helpers.
+sh_rename_setup() {
+    local w="$SCRATCH/sr-work" b1 b2
+    cp "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" "$REPO/bin/lib/pr-diff-fingerprint.sh"
+    rm -rf "$w"; git init -q -b master "$w"
+    git -C "$w" config user.email t@t.invalid; git -C "$w" config user.name t; git -C "$w" config commit.gpgsign false
+    seq 1 40 > "$w/old.txt"; echo x > "$w/other.txt"
+    git -C "$w" add -A; git -C "$w" commit -qm base; b1="$(git -C "$w" rev-parse HEAD)"
+    git -C "$w" checkout -q -b pr
+    git -C "$w" mv old.txt new.txt; echo first >> "$w/new.txt"; git -C "$w" commit -qam one
+    SR_H0="$(git -C "$w" rev-parse HEAD)"
+    echo fixed >> "$w/new.txt"; git -C "$w" commit -qam two; SR_H1="$(git -C "$w" rev-parse HEAD)"
+    git -C "$w" checkout -q master; echo y > "$w/other.txt"; git -C "$w" commit -qam moved; b2="$(git -C "$w" rev-parse HEAD)"
+    git -C "$w" checkout -q -b rebased; git -C "$w" cherry-pick "$SR_H0" "$SR_H1" > /dev/null; SR_H2="$(git -C "$w" rev-parse HEAD)"
+    git -C "$REPO" fetch -q "$w" rebased 2>/dev/null
+    SR_T0="$(git -C "$w" rev-parse "$SR_H0^{tree}")"; SR_T1="$(git -C "$w" rev-parse "$SR_H1^{tree}")"; SR_T2="$(git -C "$w" rev-parse "$SR_H2^{tree}")"
+    SR_F0="$(. "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh"; cd "$w" && pdf_diff_fingerprint "$b1" "$SR_H0")"
+    SR_F1="$(. "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh"; cd "$w" && pdf_diff_fingerprint "$b1" "$SR_H1")"
+    SR_PLAIN="$(git -C "$w" diff "$b2" "$SR_H2" | git -C "$w" patch-id --verbatim | cut -d' ' -f1)"
+    [[ "$SR_F1" =~ ^[0-9a-f]{40}$ && "$SR_PLAIN" =~ ^[0-9a-f]{40}$ && "$SR_F1" != "$SR_PLAIN" && "$SR_T1" != "$SR_T2" ]] \
+        || fail "sh_rename_setup: the fixture does not split the two hashes (fp $SR_F1, plain $SR_PLAIN)"
+    set_prs "101|branch-one|$SR_H2|CLEAN|false|master|false"; set_checks "$SR_H2" green
+    set_key 101 "$SR_PLAIN"
+    printf '%s\n' "$SR_T2" > "$SCRATCH/tree-$SR_H2"; printf '%s\n' "$b2" > "$SCRATCH/mergebase-$SR_H2"
+}
+
+if should_run "stale_hold_rename_fp_match_launch"; then
+sh_setup; sh_rename_setup
+SH_RTREE="$SR_T0"; SH_B="$(sh_marker "$SR_T0" 1 "$SR_F0")"; SH_C="$(sh_marker "$SR_T1" 0 "$SR_F1")"; sh_write
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_rename_fp_match_launch: want 1 launch on a marker that matches only by fp=, got $(launch_count): $OUT"
+[[ "$(git -C "$REPO" rev-parse --is-shallow-repository)" == false ]] || fail "stale_hold_rename_fp_match_launch: the fingerprint made the clone shallow"
+end_case stale_hold_rename_fp_match_launch
+fi
+
+# The sticky held SR_H1 and only master moved since, so the PR's own code is unchanged.
+if should_run "stale_hold_rename_rebase_only_no_launch"; then
+sh_setup; sh_rename_setup
+SH_RTREE="$SR_T1"; SH_B="$(sh_marker "$SR_T1" 1 "$SR_F1")"; SH_C="$(sh_marker "$SR_T2" 0 "$SR_F1")"; sh_write
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_rename_rebase_only_no_launch: launched on unchanged code: $OUT"
+out_has 'could not compute the diff fingerprint' && fail "stale_hold_rename_rebase_only_no_launch: passed only because the fingerprint failed: $OUT"
+end_case stale_hold_rename_rebase_only_no_launch
+fi
+
+if should_run "stale_hold_chain_cap"; then
+sh_setup
+mkdir -p "$STATE_DIR/rescue-chain"; echo '2 aaa1111 none 0 - 0' > "$STATE_DIR/rescue-chain/101"
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_chain_cap: launched past the cap: $OUT"
+out_has 'stale-hold rescue chain cap' || fail "stale_hold_chain_cap: no chain-cap skip: $OUT"
+end_case stale_hold_chain_cap
+fi
+
+if should_run "stale_hold_prune"; then
+sh_setup
+mkdir -p "$STATE_DIR/stale-hold/attempts"; echo "$P_NEW" > "$STATE_DIR/stale-hold/attempts/555"
+run_tick
+[[ ! -e "$STATE_DIR/stale-hold/attempts/555" ]] || fail "stale_hold_prune: the closed PR's stale-hold attempt survived"
+end_case stale_hold_prune
+fi
+
+if should_run "stale_hold_switch_off"; then
+sh_setup
+E_SH=0
+run_tick
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_switch_off: launched with the switch off: $OUT"
+sh_no_comments_read || fail "stale_hold_switch_off: read comments with the switch off"
+end_case stale_hold_switch_off
+fi
+
+if should_run "stale_hold_switch_empty_on"; then
+sh_setup
+E_SH=""
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_switch_empty_on: an empty switch should leave it on, got $(launch_count) launches: $OUT"
+end_case stale_hold_switch_empty_on
+fi
+
+if should_run "stale_hold_dry_run_inert"; then
+sh_setup
+run_tick --dry-run
+[[ "$(launch_count)" == 0 ]] || fail "stale_hold_dry_run_inert: launched under --dry-run: $OUT"
+out_has 'stale hold found' || fail "stale_hold_dry_run_inert: no stale-hold line: $OUT"
+out_has 'would run:' || fail "stale_hold_dry_run_inert: no would-run line: $OUT"
+no_file "$STATE_DIR/rescue-chain/101" || fail "stale_hold_dry_run_inert: wrote the rescue chain"
+no_file "$STATE_DIR/stale-hold" || fail "stale_hold_dry_run_inert: wrote stale-hold state"
+[[ "$(pending_count)" == 0 ]] || fail "stale_hold_dry_run_inert: wrote a pending file"
+end_case stale_hold_dry_run_inert
+fi
+
+if should_run "stale_hold_not_arm_candidate"; then
+sh_setup
+run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_not_arm_candidate: want 1 launch, got $(launch_count): $OUT"
+sh_pending_has_tag || fail "stale_hold_not_arm_candidate: pending line for 101 does not end with a tab and stale-hold: $(cat "$STATE_DIR"/pending/* 2>/dev/null)"
+grep -qE 'checks green \(.*101' <<< "$OUT" && fail "stale_hold_not_arm_candidate: the green summary names 101: $OUT"
+grep -q -- '101' "$SCRATCH/triage.log" 2>/dev/null && fail "stale_hold_not_arm_candidate: triage was asked about 101: $(cat "$SCRATCH/triage.log")"
+[[ "$(triage_arm_calls)" == 0 ]] || fail "stale_hold_not_arm_candidate: an arm call ran: $(cat "$SCRATCH/triage.log")"
+end_case stale_hold_not_arm_candidate
+fi
+
+if should_run "stale_hold_held_again_settle"; then
+sh_setup
+set_result "101\tfired\theld\t-"
+run_tick; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_held_again_settle: want 1 launch, got $(launch_count): $OUT"
+out_has 'PR 101: rescue ran (held); attempt recorded' || fail "stale_hold_held_again_settle: no record line: $OUT"
+[[ "$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)" == "$K_NEW" ]] \
+    || fail "stale_hold_held_again_settle: stale-hold attempt is '$(cat "$STATE_DIR/stale-hold/attempts/101" 2>/dev/null)'"
+no_file "$STATE_DIR/strikes/101" || fail "stale_hold_held_again_settle: a held rescue struck the PR"
+out_has 'skip PR 101: retry cap' || fail "stale_hold_held_again_settle: no retry-cap skip: $OUT"
+grep -qF 'PR #101 is still' "$SCRATCH/dm.log" 2>/dev/null && fail "stale_hold_held_again_settle: retry-cap DM sent: $(cat "$SCRATCH/dm.log")"
+end_case stale_hold_held_again_settle
+fi
+
+if should_run "stale_hold_declined_settle"; then
+sh_setup
+set_result "101\tfired\tdeclined\t-"
+run_tick; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_declined_settle: want 1 launch, got $(launch_count): $OUT"
+out_has 'stale-hold re-run declined' || fail "stale_hold_declined_settle: no declined line: $OUT"
+no_file "$STATE_DIR/declined/101" || fail "stale_hold_declined_settle: wrote declined/101"
+grep -qF '101' "$SCRATCH/dm.log" 2>/dev/null && fail "stale_hold_declined_settle: a DM names 101: $(cat "$SCRATCH/dm.log")"
+end_case stale_hold_declined_settle
+fi
+
+if should_run "stale_hold_rebased_settle"; then
+sh_setup
+set_result "101\tfired\trebased\t-"
+run_tick; run_tick
+[[ "$(launch_count)" == 1 ]] || fail "stale_hold_rebased_settle: want 1 launch, got $(launch_count): $OUT"
+out_has 'stale-hold re-run rebased only' || fail "stale_hold_rebased_settle: no rebased line: $OUT"
+end_case stale_hold_rebased_settle
+fi
+
+# The tick keeps its own copy of the harness trust set; the two must not drift apart.
+if should_run "stale_hold_trust_set_matches_harness"; then
+reset; begin_case
+_sh_words() { grep -oE '"[A-Z_]+"' | sort | tr '\n' ' '; }
+_sh_h="$(grep -E '^TRUSTED_ASSOCIATIONS' "$SCRIPT_DIR/../tools/postplan-harness/harness/review_done.py" | _sh_words)"
+_sh_t="$(grep -E '^STALE_HOLD_TRUST=' "$SRC_TICK" | _sh_words)"
+[[ -n "$_sh_h" ]] || fail "stale_hold_trust_set_matches_harness: no TRUSTED_ASSOCIATIONS words found in review_done.py"
+[[ "$_sh_h" == "$_sh_t" ]] || fail "stale_hold_trust_set_matches_harness: harness [$_sh_h] != tick [$_sh_t]"
+end_case stale_hold_trust_set_matches_harness
+fi
+
+# Same for the marker pattern. ERE has no \d and no (?:, so those two spellings are translated.
+if should_run "stale_hold_marker_re_matches_harness"; then
+reset; begin_case
+_sh_h="$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import re, sys
+sys.path.insert(0, sys.argv[1])
+from review_done import MARKER_RE as m
+assert m.flags & re.M
+print(m.pattern.replace(r"\d", "[0-9]").replace("(?:", "("))' "$SCRIPT_DIR/../tools/postplan-harness/harness")"
+_sh_t="$(eval "$(grep -E '^STALE_HOLD_MARKER_RE=' "$SRC_TICK")"; printf '%s' "$STALE_HOLD_MARKER_RE")"
+[[ -n "$_sh_h" ]] || fail "stale_hold_marker_re_matches_harness: could not read MARKER_RE from review_done.py"
+[[ "$_sh_h" == "$_sh_t" ]] || fail "stale_hold_marker_re_matches_harness: harness [$_sh_h] != tick [$_sh_t]"
+end_case stale_hold_marker_re_matches_harness
+fi
 
 
 # --- summary -------------------------------------------------------------------------------

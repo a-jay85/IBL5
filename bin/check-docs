@@ -97,10 +97,10 @@ const REFERENCE_ALLOWLIST = [
     'ibl5/vr-gallery',                  // gitignored — per-run generated gallery scratch dir (written at CI runtime, never committed)
     'bin/owner-approve',  // retired 2026-12-03; frozen ADR bodies still cite them
     'bin/test-owner-approve',  // retired 2026-12-03; frozen ADR bodies still cite them
-    'bin/reviewer-eval',  // deleted by ADR-0328 (2026-12-06); frozen ADR bodies cite it with subcommand args
     'bin/lib/armed-push-recheck.sh',  // retired 2026-12-03; frozen ADR bodies still cite them
     '.github/workflows/armed-push-recheck.yml',  // retired 2026-12-03; frozen ADR bodies still cite them
     'bin/test-armed-push-recheck',  // retired 2026-12-03; frozen ADR bodies still cite them
+    'bin/bug-pipeline-ci-autofix-prompt',  // retired 2026-12-13 by ADR-0346; frozen ADR-0099 Decision text still cites it
 ];
 
 // Figures that a dated correction retired. The observed failure mode (PRs #1620,
@@ -1024,10 +1024,11 @@ function changedDocPaths(string $base, string $escapedRoot, string $escapedBase)
     $union = [];
     foreach ($views as $view) {
         $cmd = sprintf(
-            "git -C %s diff --name-only --diff-filter=AM %s -- '*.md' 2>/dev/null",
+            "git -C %s diff -z --name-only --diff-filter=AM %s -- '*.md' 2>/dev/null",
             $escapedRoot,
             $view
         );
+        // -z output: the loop below splits it with explode("\0", ...).
         $out = [];
         $code = 0;
         exec($cmd, $out, $code);
@@ -1035,8 +1036,7 @@ function changedDocPaths(string $base, string $escapedRoot, string $escapedBase)
             fwrite(STDERR, sprintf("check-docs: unable to diff '%s' against base ref '%s' (git exit %d). Is it a valid commit? In CI, ensure fetch-depth: 0.\n", $view, $base, $code));
             exit(2);
         }
-        foreach ($out as $rel) {
-            $rel = trim($rel);
+        foreach (explode("\0", implode("\n", $out)) as $rel) {
             if ($rel !== '') {
                 $union[] = $rel;
             }

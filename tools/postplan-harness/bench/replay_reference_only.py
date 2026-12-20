@@ -53,19 +53,19 @@ def main(argv=None) -> int:
             if _git("cat-file", "-e", f"{side}^{{commit}}").returncode != 0:
                 print(f"SKIP: head {side} not in this clone (git fetch origin <sha> or pass --range)")
                 return 2
-        diff = _git("diff", "--name-only", args.range)
-        files = [f for f in diff.stdout.split("\n") if f.strip()] if diff.returncode == 0 else []
+        diff = _git("diff", "-z", "--name-only", args.range)
+        files = [f for f in diff.stdout.split("\0") if f] if diff.returncode == 0 else []
         if not files:
             print(f"SKIP: empty diff for {args.range}")
             return 2
-        tree = _git("ls-tree", "-r", "--name-only", base)
+        tree = _git("ls-tree", "-z", "-r", "--name-only", base)
         if tree.returncode != 0:
             print("SKIP: cannot list base tree")
             return 2
     except subprocess.TimeoutExpired:
         print("SKIP: git timed out")
         return 2
-    tracked = [f for f in tree.stdout.split("\n") if f.strip()]
+    tracked = [f for f in tree.stdout.split("\0") if f]
 
     sys.path.insert(0, _HARNESS_ROOT)
     from harness.conformance import check

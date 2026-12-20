@@ -12,8 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/a-jay85/IBL5/engine/internal/backup"
 )
 
 // recordingGoldens lists the JSB recordings the engine replays draw for draw, with
@@ -22,15 +25,61 @@ var recordingGoldens = []struct {
 	name           string
 	file           string // under testdata; a .gz file is unpacked on load
 	presses, games int
-	// oneLoad: JSB read the league files once, before press 1, and simmed every
-	// press from memory, so every press replays from day 1's .plr, .sch and .plb.
-	oneLoad bool
+	// loads lists the press before which JSB read the league files, in order, from
+	// press 1. JSB simmed every press from memory until the next load, so a press
+	// replays from the .plr, .sch and .plb of the press that started its load, and a
+	// load after press 1 starts from cleared energy records. Empty: every press
+	// replays from its own files.
+	loads []int
 }{
 	{name: "rec-20261210-0439", file: "rec-20261210-0439.golden.json", presses: 7, games: 19},
 	// 28 league dates, Jan 4 to Jan 31.
-	{name: "rec-20261210-2324", file: "rec-20261210-2324.golden.json.gz", presses: 52, games: 194, oneLoad: true},
+	{name: "rec-20261210-2324", file: "rec-20261210-2324.golden.json.gz", presses: 52, games: 194, loads: []int{1}},
 	// 29 league dates, Nov 2 to Nov 30, from opening day.
-	{name: "rec-20261211-0559", file: "rec-20261211-0559.golden.json.gz", presses: 58, games: 196, oneLoad: true},
+	{name: "rec-20261211-0559", file: "rec-20261211-0559.golden.json.gz", presses: 58, games: 196, loads: []int{1}},
+	// 146 league dates, Nov 2 to Mar 31, from opening day. JSB reloaded the league
+	// four times after crash-resumes.
+	{name: "rec-20261213-0731", file: "rec-20261213-0731.golden.json.gz", presses: 550, games: 1008, loads: []int{1, 74, 95, 372, 385}},
+	// 29 league dates, Nov 2 to Nov 30, from opening day of the 2007-08 season. JSB
+	// reloaded the league once after a crash-resume.
+	{name: "rec-20261216-0539", file: "rec-20261216-0539.golden.json.gz", presses: 56, games: 203, loads: []int{1, 15}},
+	// 28 playoff dates, every game of one postseason, from the first round to the
+	// finals. The recording starts after the regular season.
+	{name: "rec-20261216-1404", file: "rec-20261216-1404.golden.json.gz", presses: 43, games: 86, loads: []int{1}},
+	// 29 league dates, Nov 2 to Nov 30, from opening day. JSB reloaded the league
+	// once, before press 18. The league production average counts the stats on
+	// empty roster rows here (#4861).
+	{name: "rec-20261217-2308", file: "rec-20261217-2308.golden.json.gz", presses: 53, games: 196, loads: []int{1, 18}},
+	// 31 league dates, Dec 1 to Dec 31. A seventh foul on one team makes JSB refill
+	// the other team's lineup here (#4870).
+	{name: "rec-20261218-1259", file: "rec-20261218-1259.golden.json.gz", presses: 60, games: 212, loads: []int{1}},
+	// 25 league dates, Feb 5 to Mar 1, one game per Sim Day press. JSB reloaded the
+	// league once, before the last press. The block step reads a defender's season
+	// three-point rate here, not the rate the game settings lower (#4868).
+	{name: "rec-20261218-0653", file: "rec-20261218-0653.golden.json.gz", presses: 169, games: 169, loads: []int{1, 169}},
+	// 31 league dates, Jan 1 to Jan 31. Players with offense, defense or
+	// ball-handling settings tip off at their uncut season energy here (#4871).
+	{name: "rec-20261218-1438", file: "rec-20261218-1438.golden.json.gz", presses: 65, games: 215, loads: []int{1}},
+	// 31 league dates, Mar 1 to Mar 31, one game per Sim Day press. After a foul-limit
+	// refill of the home lineup, visiting shooters still face the replaced players'
+	// defense ratings here (#4876).
+	{name: "rec-20261218-1927", file: "rec-20261218-1927.golden.json.gz", presses: 217, games: 217, loads: []int{1}},
+}
+
+// loadPoint returns the press whose files JSB had loaded when it simmed day, and
+// whether day is a load after press 1. With no loads, every press is its own load
+// point but never a reload.
+func loadPoint(loads []int, day int) (press int, reload bool) {
+	if len(loads) == 0 {
+		return day, false
+	}
+	press = 1
+	for _, start := range loads {
+		if start <= day {
+			press = start
+		}
+	}
+	return press, press == day && day > 1
 }
 
 // recordingDirEnv names the directory of one recording in the private jsb-native
@@ -109,6 +158,38 @@ func TestRecordingGoldenAddsUp(t *testing.T) {
 				t.Errorf("%d games, want %d", games, rec.games)
 			}
 		})
+	}
+}
+
+// TestLoadPoint checks which files each press replays from, and where the energy
+// records restart, for no loads, one load and several.
+func TestLoadPoint(t *testing.T) {
+	segs := []int{1, 74, 95, 372, 385}
+	for _, c := range []struct {
+		loads  []int
+		day    int
+		press  int
+		reload bool
+	}{
+		{nil, 1, 1, false},
+		{nil, 9, 9, false},
+		{[]int{1}, 1, 1, false},
+		{[]int{1}, 58, 1, false},
+		{segs, 1, 1, false},
+		{segs, 73, 1, false},
+		{segs, 74, 74, true},
+		{segs, 75, 74, false},
+		{segs, 94, 74, false},
+		{segs, 95, 95, true},
+		{segs, 371, 95, false},
+		{segs, 372, 372, true},
+		{segs, 384, 372, false},
+		{segs, 385, 385, true},
+		{segs, 550, 385, false},
+	} {
+		if press, reload := loadPoint(c.loads, c.day); press != c.press || reload != c.reload {
+			t.Errorf("loadPoint(%v, %d) = %d, %v, want %d, %v", c.loads, c.day, press, reload, c.press, c.reload)
+		}
 	}
 }
 
@@ -246,7 +327,15 @@ func engineDraws(t *testing.T, path string, games int) (counts []int, sums []str
 // JSB_RECORDING_DIR names, and requires JSB's exact box scores and draw sequence
 // for every game. It also checks the golden against the recording's own files, so
 // a wrong golden value never reads as an engine miss.
+//
+// The first check needs no recording, so it runs in CI too: a regular-season game
+// replays its own .sch entry, without which no recording can match JSB.
 func TestRecordingGoldenReplay(t *testing.T) {
+	b := onePairBundle()
+	got, err := replayGames(b, []backup.ScoGame{{VisitorTeamID: 1, HomeTeamID: 2, Date: "11-02"}})
+	if err != nil || !reflect.DeepEqual(got, b.Schedule) {
+		t.Fatalf("replayGames = %+v, %v, want the .sch entry %+v", got, err, b.Schedule)
+	}
 	dirs := filepath.SplitList(os.Getenv(recordingDirEnv))
 	if len(dirs) == 0 {
 		t.Skipf("set %s to a recording under jsb-native's parity/recordings to run", recordingDirEnv)
@@ -256,7 +345,7 @@ func TestRecordingGoldenReplay(t *testing.T) {
 		t.Run(base, func(t *testing.T) {
 			for _, rec := range recordingGoldens {
 				if rec.name == base {
-					replayRecording(t, dir, loadRecordingGolden(t, rec.file), rec.oneLoad)
+					replayRecording(t, dir, loadRecordingGolden(t, rec.file), rec.loads)
 					return
 				}
 			}
@@ -265,15 +354,47 @@ func TestRecordingGoldenReplay(t *testing.T) {
 	}
 }
 
-func replayRecording(t *testing.T, rec string, g recordingGolden, oneLoad bool) {
+// Every recorded league runs with each offense focus and intensity at 0, and JSB
+// then rolls no die for the handler's game plan. TestRecordingGoldenReplay needs a
+// recording to see an extra roll, so this test looks for one in a fixture game.
+func TestRecordingGoldenZeroOffenseSettingsTakeNoPlanDraw(t *testing.T) {
+	planDraws := func(focus, intensity int) (plan, shotType int) {
+		b := loadBundle(t)
+		for i := range b.Players {
+			b.Players[i].DCOf, b.Players[i].DCOi = focus, intensity
+		}
+		out, err := replayGame(b, b.Schedule[0], withStartPass(rawValues(11, 200000)), nil, newPractice(b.Players, nil), 0, false)
+		if err != nil || out.Result == nil {
+			t.Fatalf("replayGame: result %v, err %v", out.Result, err)
+		}
+		for _, d := range out.Draws {
+			if slices.Contains(d.Chain, "sim.offenseGamePlan") {
+				plan++
+			}
+			if slices.Contains(d.Chain, "sim.selectShotType") {
+				shotType++
+			}
+		}
+		return plan, shotType
+	}
+	if plan, shotType := planDraws(0, 0); plan != 0 || shotType == 0 {
+		t.Errorf("settings at 0: %d game-plan draws and %d shot-type draws, want none and some", plan, shotType)
+	}
+	if plan, _ := planDraws(0, -1); plan == 0 {
+		t.Error("intensity -1 took no game-plan draw, so the check above proves nothing")
+	}
+}
+
+func replayRecording(t *testing.T, rec string, g recordingGolden, loads []int) {
 	t.Helper()
 	snapDir := func(day int) string { return filepath.Join(rec, "snap", fmt.Sprintf("day%d", day)) }
 	carried := "" // the energy records the press before left
 	preSco := snapshotSco(t, snapDir(1), nil)
 	for _, d := range g.Days {
-		load := snapDir(d.Day)
-		if oneLoad {
-			load = snapDir(1)
+		press, reload := loadPoint(loads, d.Day)
+		load := snapDir(press)
+		if reload {
+			carried = "" // a fresh load starts from cleared records
 		}
 		dayDir := filepath.Join(rec, fmt.Sprintf("day%d", d.Day))
 		postSco := snapshotSco(t, snapDir(d.Day+1), preSco)

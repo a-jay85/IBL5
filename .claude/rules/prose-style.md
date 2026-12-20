@@ -1,6 +1,6 @@
 ---
-description: The AI-tell sentence shapes ("Claude slop") that must not land in repo prose, PR bodies, or chat replies, plus the three clarity faults no regex can catch. Lists each tell with its fix, the on-touch policy, and the escape hatches. Enforced by bin/check-prose in CI and by two hooks.
-last_verified: 2026-11-29
+description: The AI-tell sentence shapes ("Claude slop") that must not land in repo prose, PR bodies, or chat replies, plus the three clarity faults no regex can catch. Lists each tell with its fix, the on-touch policy, and the escape hatches. Enforced by bin/check-prose in CI and by one edit hook. Chat replies have no automatic check.
+last_verified: 2026-12-16
 paths:
   - "**/README.md"
   - ".claude/rules/*.md"
@@ -20,13 +20,14 @@ Readers stop reading when prose carries the sentence shapes that language models
 
 The gate is on-touch. It scans only the lines a change adds. Existing prose stays as it is until someone edits it, and then the touched lines must be clean. There is no repo-wide sweep.
 
-Three surfaces are covered:
+Two surfaces are covered:
 
 - Markdown committed to the repo. CI runs `bin/check-prose --since=<base>` on every pull request.
 - Markdown edits made through Claude Code. Check 5 in `~/.claude/hooks/plan-gate-edit.sh` runs the same script on the text an Edit or Write would add, and denies the call when it finds a tell.
-- Chat replies. A Stop hook at `~/.claude/hooks/prose-gate-stop.py` scans the final assistant text and asks for a rewrite when it finds a tell.
 
-All three call the same script, so the pattern list lives in exactly one place. Add or tune a tell there and add a fixture. `bin/check-prose --self-test` runs the fixtures and fails if any tell lacks one.
+Chat replies follow the same style, and no hook checks them. The owner removed the chat Stop hook on 2026-12-16 (ADR-0129 addendum). To scan a reply by hand, use `--stdin --chat`.
+
+CI and the edit hook call the same script, so the pattern list lives in exactly one place. Add or tune a tell there and add a fixture. `bin/check-prose --self-test` runs the fixtures and fails if any tell lacks one.
 
 ## The tells
 
@@ -86,7 +87,6 @@ Nothing here restricts what goes inside a code span. Quote a tell inside backtic
 
 - `<!-- slop-ok -->` exempts the text up to and including the marker. A marker at the end of a line, or one followed only by a table-cell `|`, skips the whole line. Prose after a mid-line marker is still scanned, so put the marker after the sentence it covers. Use it when a line quotes someone verbatim or shows a tell as an example.
 - The Edit and Write gate accepts a one-shot override. The deny message prints the exact `touch` command. The file is consumed on the next call.
-- The chat gate never blocks twice in one turn. If the rewrite still trips a pattern, the turn ends normally.
 
 ## Running it by hand
 

@@ -36,7 +36,6 @@ CANNED = {
     "pr-copy": {"type": "chore", "title": "chore: replay", "commit_subject": "chore: replay commit", "summary_md": "## Summary\n- x\n"},
     "review-agent-a": [], "review-agent-b": [], "review-agent-d": [],
     "security-audit": [],
-    "safety-verdict": {"holds": []},
     "manual-classify": [],
 }
 
@@ -699,6 +698,42 @@ def test_phase6_one_hold_stays_held():
         assert "No manual testing needed" not in body
         checkboxes = [ln for ln in body.splitlines() if ln.strip().startswith("- [ ]")]
         assert len(checkboxes) == 1
+
+
+def _run_inline_body(monkeypatch, body, render_ok):
+    """_run_inline with a starting PR body; render_ok=False makes every GitHub render fail."""
+    from harness import manual_html
+    if not render_ok:
+        monkeypatch.setattr(manual_html, "render_markdown", lambda *a, **k: None)
+    fixture = dict(_INLINE_FIXTURE, pr_meta=dict(_INLINE_FIXTURE["pr_meta"], body=body))
+    canned = dict(CANNED, **{"manual-recheck": [{"n": 1, "hold": True}, {"n": 2, "hold": True}]})
+    out = tempfile.mkdtemp(prefix="postplan-test-inline-")
+    from harness.adapters.probe import FixtureProbe
+    llm = FixtureLlm(UsageLedger(), canned)
+    runner.run(fixture, out, llm, mode="replay", headless=True, probe=FixtureProbe(fixture))
+    return out
+
+
+def test_phase6_failed_render_still_writes_the_manual_rows(monkeypatch):
+    """A failed render must not drop the plan's manual rows from a body with no section."""
+    out = _run_inline_body(monkeypatch, "Summary of the change.\n", render_ok=False)
+    body = _phase6_body(out)
+    assert body.count("## Manual Testing") == 1
+    assert "Eyeball the widget" in body and "Confirm the page loads" in body
+    assert "No manual testing needed" not in body
+    audit = _audit(out)
+    assert "render failed — Manual Testing section written, state kept HELD" in audit
+    assert "already carries clearance state" not in audit
+
+
+def test_phase6_failed_render_keeps_an_existing_section(monkeypatch):
+    """A body that already has a Manual Testing heading gets no second section."""
+    start = "Summary.\n\n## Manual Testing\n\n- [ ] **Check it** by hand\n"
+    out = _run_inline_body(monkeypatch, start, render_ok=False)
+    body = _phase6_body(out)
+    assert body.count("## Manual Testing") == 1
+    assert "Eyeball the widget" not in body
+    assert "phase6: PR body already carries clearance state HELD" in _audit(out)
 
 
 # --- Phase 5: the sticky verdict comment, end to end -------------------------

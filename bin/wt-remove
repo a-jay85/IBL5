@@ -78,12 +78,17 @@ case "$NAME" in
             */..|*/../*|*/.|*/./*) echo "Error: '$NAME' is outside $WT_PARENT (dot segments are not resolved)" >&2; exit 1 ;;
             "$WT_PARENT"/*/*) echo "Error: '$NAME' is nested below $WT_PARENT; name one worktree directory" >&2; exit 1 ;;
             "$WT_PARENT"/*) ;;
-            *) echo "Error: '$NAME' is outside $WT_PARENT" >&2; exit 1 ;;
+            *)
+                # The same parent spelled another way (symlink, /private, APFS
+                # case) is accepted; anything else is outside.
+                # "/" strips to "", whose dirname is the cwd: never accept that.
+                [ -n "$NAME" ] && [ "$(dirname "$NAME")" -ef "$WT_PARENT" ] || { echo "Error: '$NAME' is outside $WT_PARENT" >&2; exit 1; }
+                NAME="$WT_PARENT/${NAME##*/}" ;;
         esac
         WT_PATH="$NAME"
         NAME="$(basename "$NAME")"
         ;;
-    *) WT_PATH=$(get_worktree_path "$NAME") ;;
+    *) WT_PATH=$(get_worktree_path "$NAME" "$REPO_ROOT") ;;
 esac
 
 # Fall back to the conventional location if git doesn't know the branch
@@ -136,14 +141,17 @@ if [ -f "$WT_PATH/.wt-slug" ]; then
     DOWN_FLAGS=""
     [ "$VOLUMES" = true ] && DOWN_FLAGS="$DOWN_FLAGS --volumes"
     [ "$FORCE" = true ] && DOWN_FLAGS="$DOWN_FLAGS --force"
+    # Pass the directory this script removes below. A bare name could resolve
+    # to a different worktree inside wt-down (backlog#2366).
     # shellcheck disable=SC2086
-    "$REPO_ROOT/bin/wt-down" "$NAME" $DOWN_FLAGS || true
+    "$REPO_ROOT/bin/wt-down" "$WT_PATH" $DOWN_FLAGS || true
 fi
 
 echo "Removing worktree '$NAME'..."
 # Docker on macOS sets deny-delete ACLs on bind-mount dirs (e.g. ibl5/backups)
 chmod -R -N "$WT_PATH" 2>/dev/null || true
-if ! git worktree remove --force "$WT_PATH"; then
+# -C: callers run this from the worktrees parent, which is not a repo.
+if ! git -C "$REPO_ROOT" worktree remove --force "$WT_PATH"; then
     # An untracked directory (e.g. a half-finished wt-new abort) fails here;
     # --if-empty callers must still get a kept line and exit 0.
     [ "$IF_EMPTY" = true ] && keep "git could not remove it (not a tracked worktree?)"

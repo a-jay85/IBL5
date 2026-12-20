@@ -18,14 +18,17 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/deploy-rehearsal.yml
-    # Reusable workflows receive NO secrets by default; the rehearsal needs the
-    # deploy SSH secrets (PORT/HOST/USERNAME/PRIVATE_KEY) to clone prod over SSH.
+    # Reusable workflows receive NO secrets by default; the rehearsal needs
+    # HOST/PORT/USERNAME and REHEARSAL_SSH_KEY to clone prod over SSH. inherit passes
+    # repo secrets only: this calling job has no environment, so the production-deploy
+    # PRIVATE_KEY never reaches the rehearsal (ADR-0359).
     secrets: inherit
 
   build-and-deploy:
     name: Build and Deploy
     needs: pre-flight
     runs-on: ubuntu-26.04
+    environment: production-deploy
     permissions:
       contents: read
     outputs:
@@ -147,14 +150,15 @@ jobs:
       - name: Check for IBLbot changes
         id: iblbot-changes
         run: |
-          if git diff --name-only ${{ github.event.before }}..${{ github.sha }} | grep -qE '^(ibl5/IBLbot/|\.github/workflows/main\.yml)'; then
+          # shellcheck disable=SC2337  # condition-only: an early grep exit reads as no match
+          if git diff -z --name-only ${{ github.event.before }}..${{ github.sha }} | tr '\0' '\n' | grep -qE '^(ibl5/IBLbot/|\.github/workflows/main\.yml)'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.iblbot-changes.outputs.changed == 'true'
         with:
           node-version: '22'
@@ -196,6 +200,7 @@ jobs:
   notify-deploy-failure:
     name: Notify Deploy Failure
     runs-on: ubuntu-26.04
+    environment: production-deploy
     # pre-flight failure → build-and-deploy is 'skipped', not 'failure'
     needs: [pre-flight, build-and-deploy]
     if: ${{ always() && (needs.build-and-deploy.result == 'failure' || needs.pre-flight.result == 'failure' || needs.pre-flight.result == 'cancelled' || needs.build-and-deploy.result == 'cancelled') }}

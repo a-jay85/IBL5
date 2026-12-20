@@ -37,6 +37,17 @@ claim_file() {
 # orphaned mutex at once is the one window left, the same one wtlock_acquire accepts.
 _CLAIM_RECLAIM_GRACE=30
 
+# claim_dir_fresh <dir>: rc 0 when <dir> is no older than _CLAIM_RECLAIM_GRACE seconds. A lock
+# dir with no claim yet may have a taker between its mkdir and its claim_file, so a stale
+# check treats a fresh one as live. An unreadable or non-numeric mtime counts as new.
+claim_dir_fresh() {
+    local now age
+    now=$(date +%s)
+    age=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo "$now")
+    case "$age" in ''|*[!0-9]*) return 0 ;; esac
+    [ $(( now - age )) -le "$_CLAIM_RECLAIM_GRACE" ]
+}
+
 _claim_reclaim_orphaned() {
     local m="$1" o now age
     o=$(cat "$m/owner" 2>/dev/null) || o=""
@@ -46,6 +57,9 @@ _claim_reclaim_orphaned() {
     esac
     now=$(date +%s)
     age=$(stat -c %Y "$m" 2>/dev/null || stat -f %m "$m" 2>/dev/null || echo "$now")
+    # A dir that vanishes and returns between the two stat calls makes Linux "stat -f" print
+    # filesystem text. Unreadable age = just made, so never orphaned.
+    case "$age" in ''|*[!0-9]*) age="$now" ;; esac
     [ $(( now - age )) -gt "$_CLAIM_RECLAIM_GRACE" ]
 }
 

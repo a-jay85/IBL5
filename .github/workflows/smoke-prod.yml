@@ -32,6 +32,7 @@ jobs:
   smoke:
     name: Production Health Check
     runs-on: ubuntu-26.04
+    environment: production-deploy
     # Skip if triggered by a failed deploy
     if: >-
       github.event_name != 'workflow_run' ||
@@ -171,7 +172,7 @@ jobs:
           echo "commit_msg=$COMMIT_MSG" >> "$GITHUB_OUTPUT"
 
           # Loop-guard: never revert a revert (would ping-pong production).
-          if echo "$COMMIT_MSG" | grep -q "^Revert "; then
+          if grep -q "^Revert " <<< "$COMMIT_MSG"; then
             echo "should_revert=false" >> "$GITHUB_OUTPUT"
             echo "skip_reason=already-revert" >> "$GITHUB_OUTPUT"
             echo "HEAD is already a revert commit — skipping to prevent loop"
@@ -187,7 +188,7 @@ jobs:
           else
             DIFF_BASE="HEAD~1"
           fi
-          CHANGED=$(git diff --name-only "$DIFF_BASE" HEAD)
+          CHANGED=$(set -o pipefail; git diff -z --name-only "$DIFF_BASE" HEAD | tr '\0' '\n')
           NON_DOCS=$(echo "$CHANGED" | grep -vE '(\.md$|^docs/|^ibl5/docs/)' || true)
           if [ -n "$CHANGED" ] && [ -z "$NON_DOCS" ]; then
             echo "should_revert=false" >> "$GITHUB_OUTPUT"

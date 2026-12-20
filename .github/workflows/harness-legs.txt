@@ -20,6 +20,7 @@
 0 bin/test-wt-sync-tick
 0 bin/test-prefire-verify
 0 bin/test-sim-recap-tick
+0 bin/test-college-lookup-tick
 0 bin/test-adr-check
 0 bin/test-gate-backtest
 0 bin/test-automouse-single
@@ -37,6 +38,7 @@
 0 bin/test-bug-issues-migrate
 0 bin/test-check-phpunit-hygiene
 0 bin/test-automouse-comprehension-digest
+0 bin/test-trunk-trial-stats
 0 bin/test-post-review-findings
 0 bin/test-main-checkout-guard
 0 bin/test-wt-compose
@@ -65,9 +67,11 @@
 1 bin/test-plan-exec-mutations
 1 bin/test-pr-triage
 1 bin/test-pr-burndown-gadget
+1 bin/test-pr-burndown-read
 1 bin/test-pr-ci-key
 1 bin/test-launchd-health-check
 1 bin/test-ci-checks-green
+1 bin/test-pr-diff-fingerprint
 1 bin/test-bug-pipeline-hunt
 1 bin/test-phase-snapshot-detect
 1 bin/test-code-slice-review
@@ -83,7 +87,6 @@
 1 bin/test-post-plan-now-pr-creates-worktree
 1 bin/test-check-e2e-hygiene
 1 bin/test-check-playwright-weak-assertions
-1 bin/test-bug-pipeline-ci-autofix
 1 bin/test-check-docs
 1 bin/test-matrix-assertion-check
 1 bin/test-automouse-depends-on
@@ -92,9 +95,12 @@
 1 bin/test-digest-dm-build
 1 bin/test-post-plan-fail-dm
 1 bin/test-alert-fix
+1 bin/test-errors-watch
+1 bin/test-master-red-watch
 1 bin/test-check-ci-image-registry
 1 bin/test-check-plan-staleness
 1 bin/test-check-relative-path-used-after-cd
+1 bin/test-check-prompt-hardcoded-main-checkout
 1 bin/test-wt-stack
 1 bin/test-deleted-guards
 1 bin/test-sim-recap-ssh-gate
@@ -113,6 +119,7 @@
 2 bin/test-check-composite-contracts
 2 bin/test-mutation-weekly-dispatch
 2 bin/test-pr-review-now
+2 bin/test-review-late-push-starter
 2 bin/test-finding-class-scan
 2 bin/test-automouse-queue
 2 bin/test-backlog-freeze
@@ -176,3 +183,4 @@
 1 bin/test-jsb-parity-watch
 2 bin/test-long-job
 2 bin/test-automouse-impl-minutes
+2 bin/test-pr-sticky

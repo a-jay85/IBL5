@@ -206,7 +206,7 @@ abstract class DatabaseTestCase extends TestCase
     }
 
     /**
-     * Quarters say home 104 beats visitor 85. calc_points says visitor 159 beats home 99.
+     * Quarters say home 104 beats visitor 85. calc_points says visitor 138 beats home 78.
      */
     protected function insertRealQuarterGameWithMisleadingCalcPoints(
         string $date,
@@ -691,7 +691,7 @@ abstract class DatabaseTestCase extends TestCase
     /**
      * Insert a row into ibl_demands. PK is `pid` (int, FK to ibl_plr.pid).
      *
-     * @param array<string, int> $overrides Column overrides for dem1–dem6
+     * @param array<string, int|string> $overrides Column overrides (dem1–dem6, created_at)
      */
     protected function insertDemandRow(string $name, int $pid, array $overrides = []): void
     {

@@ -46,6 +46,20 @@ func TestNetAdvantage_GoesNegativeSafely(t *testing.T) {
 	}
 }
 
+// --- a rating of 0 stays 0 ---------------------------------------------------
+
+func TestNetAdvantage_ZeroRatingNotFloored(t *testing.T) {
+	shooter, guard := oc(slotSF, bundle.Player{OO: 0, DriveOff: 0, PO: 0}), oc(slotSF, bundle.Player{OD: 6, DD: 6, PD: 6})
+	for _, pt := range []playType{playOutside, playDrive, playPost} {
+		if got := netAdvantage(pt, shooter, guard, 0, false, bundle.GameTypeRegular); math.Abs(got-(-6.0)) > 1e-9 {
+			t.Errorf("play %v: zero offense net = %v, want -6.0", pt, got)
+		}
+		if got := netAdvantage(pt, guard, shooter, 0, false, bundle.GameTypeRegular); math.Abs(got) > 1e-9 {
+			t.Errorf("play %v: zero offense and defense net = %v, want 0", pt, got)
+		}
+	}
+}
+
 // --- playoff net × 1.25 (game_type==4) -------------------------------------
 
 func TestNetAdvantage_PlayoffMultiplier(t *testing.T) {

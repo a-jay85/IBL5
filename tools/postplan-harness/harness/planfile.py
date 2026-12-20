@@ -1205,6 +1205,27 @@ def parse_outcome_line(plan_text: str) -> Optional[str]:
     return None
 
 
+_PROOF_LINE_PREFIX = "**Proof:** "
+
+
+def parse_proof_line(plan_text: str) -> Optional[str]:
+    """Text after the first `**Proof:** ` line under `## Outcome`, or None (ADR-0351).
+
+    Fenced blocks are stripped first, so a plan that shows the format inside a fence
+    yields no phantom proof line."""
+    in_section = False
+    for line in _strip_fenced(plan_text or ""):
+        if _OUTCOME_HEAD_RE.match(line):
+            in_section = True
+            continue
+        if in_section and re.match(r"^#{1,2}[ \t]", line):
+            break
+        if in_section and line.startswith(_PROOF_LINE_PREFIX):
+            text = line[len(_PROOF_LINE_PREFIX):].strip()
+            return text or None
+    return None
+
+
 def parse_hold_justification(content: str) -> str:
     """Prose body of `## Automouse Hold Justification`, or "" when absent.
 
@@ -1216,6 +1237,33 @@ def parse_hold_justification(content: str) -> str:
     """
     return _section("\n".join(_strip_fenced(content)),
                     r"Automouse Hold Justification")[:4000]
+
+
+CLOSE_CALL_RE = re.compile(
+    r"^- \*\*Close call:\*\* (?P<choice>\S.*?)"
+    r" \*\*Other option:\*\* (?P<other>\S.*?)"
+    r" \*\*Reason:\*\* (?P<reason>\S.*?)\s*$")
+CLOSE_CALL_MAX = 12
+
+
+def parse_close_calls(content: str) -> list[tuple[str, str, str]]:
+    """(choice, other, reason) for every exact-shape close-call line, in plan order.
+
+    Matches only `- **Close call:** <choice> **Other option:** <other> **Reason:** <reason>`
+    at column 0, outside fenced blocks (same reason as parse_hold_justification: a plan
+    that documents the shape inside a fence must not leak it into the PR body). Free-form
+    `self-resolved` tags and near-miss shapes never match, so a bare tag stays silent.
+    Duplicates collapse and at most CLOSE_CALL_MAX entries return. Text comes back raw;
+    classify.render_close_calls sanitizes it for the PR body.
+    """
+    out: list[tuple[str, str, str]] = []
+    for line in _strip_fenced(content):  # close calls: fenced examples never count
+        m = CLOSE_CALL_RE.match(line)
+        if m:
+            item = (m.group("choice"), m.group("other"), m.group("reason"))
+            if item not in out:
+                out.append(item)
+    return out[:CLOSE_CALL_MAX]
 
 
 def parse_no_adr_markers(content: str) -> list[str]:
@@ -1431,5 +1479,10 @@ def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | No
         info.reuse_section = _section(content, r"Reuse[^#\n]*")[:2000]
     info.hold_justification = parse_hold_justification(content)
     info.outcome_line = parse_outcome_line(content)
+    info.proof_line = parse_proof_line(content)
     info.no_adr_markers = parse_no_adr_markers(content)
+    try:
+        info.close_calls = parse_close_calls(content)
+    except Exception:  # advisory PR-body text: a parser bug must never stop plan location
+        info.close_calls = []
     return info

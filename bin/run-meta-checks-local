@@ -137,10 +137,10 @@ echo "META-BASE: $BASE_TIP_SHA"
 
 # Changed-path set: committed range + unstaged + staged (matches bin/check-docs --since).
 CHANGED=$(
-    { git -C "$ROOT" diff --name-only --diff-filter=ACMRT "$BASE"...HEAD
-      git -C "$ROOT" diff --name-only --diff-filter=ACMRT HEAD
-      git -C "$ROOT" diff --name-only --diff-filter=ACMRT --cached
-    } | sort -u
+    { git -C "$ROOT" diff -z --name-only --diff-filter=ACMRT "$BASE"...HEAD
+      git -C "$ROOT" diff -z --name-only --diff-filter=ACMRT HEAD
+      git -C "$ROOT" diff -z --name-only --diff-filter=ACMRT --cached
+    } | tr '\0' '\n' | sort -u
 )
 CHANGED_COUNT=$(printf '%s\n' "$CHANGED" | { grep -c . || true; } 2>/dev/null)
 
@@ -627,6 +627,8 @@ if [ "$STAGE" = "pre-push" ]; then
     queue_step "check-shell-portability"       hard "$BIN/check-shell-portability"
     queue_step "test-check-design-system"      hard "$BIN/test-check-design-system"
     queue_step "check-design-system"           hard "$BIN/check-design-system"
+    queue_step "test-check-design-kit"         hard "$BIN/test-check-design-kit"
+    queue_step "check-design-kit"              hard "$BIN/check-design-kit" "--since=$BASE"
     run_group_end
     run_step "test-text-hold-recheck"        hard "$BIN/test-text-hold-recheck"
 
@@ -654,7 +656,6 @@ if [ "$STAGE" = "pre-push" ]; then
 
     # Advisory path-gated (rows 12-13)
     run_filtered_step "check-hot-files"  advisory "hotfiles" "$BIN/check-hot-files" --pr
-    run_filtered_step "check-orphan-css" advisory "orphancss" "$BIN/check-orphan-css"
     run_filtered_step "test-check-missing-style" advisory "missingstyle" "$BIN/test-check-missing-style"
 
     # Reviewer eval: corpus blame check (hard) and the score-owed note

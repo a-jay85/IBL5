@@ -15,6 +15,11 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Manual Testing verdicts read recorded GitHub renders, so the suite never calls the
+# network (harness/manual_html.py; re-record with record_manual_html_fixtures.py).
+os.environ.setdefault("IBL5_MANUAL_HTML_FIXTURES",
+                      os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "manual_html"))
+
 from harness import fidelity
 from parallel_default import (  # noqa: E402,F401  (hooks registered by import)
     pytest_cmdline_main, pytest_configure, pytest_terminal_summary)

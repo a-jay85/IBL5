@@ -18,7 +18,8 @@
 #         plan has no Verification Matrix or parse fails; exit 5 when the
 #         block is over 32768 bytes.
 # local   print, in the parse byte format, the mutation records encode
-#         leaves out of the block (row_runs_in_ci is false for their check).
+#         leaves out of the block (row_runs_in_ci is false for their check,
+#         or their file is in the private jsb-native/ repo).
 #         bin/lib/prefire-verify runs them in its local-mutations stage.
 #         Exit 3 as for encode.
 # decode  write <outdir>/rows.tsv (num TAB cmd) and <outdir>/records.nul (the
@@ -29,6 +30,8 @@
 # ci      the CI driver. The PR is plan-driven when the labels file has a line
 #         exactly `plan-checks`. Rewrites localhost URLs (ci_host_rewrite) and
 #         fails a row whose stack's IBL_CI_<DB|WEB|BUN|GO|NODE>_READY is not 1.
+#         A row that names actionlint or shellcheck gets the shared SHELLCHECK_OPTS,
+#         the same as in bin/lib/prefire-verify.
 #         Exit 0 pass; 1 fail.
 # All five exit 2 on a usage error.
 
@@ -39,6 +42,8 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CAP=32768
 # shellcheck source=bin/lib/plan-matrix-rows.sh
 source "$SELF_DIR/plan-matrix-rows.sh"
+# shellcheck source=bin/lib/shell-lint-opts.sh
+source "$SELF_DIR/shell-lint-opts.sh"
 
 usage() {
     echo "Usage: bin/lib/plan-checks-block encode <plan>" >&2
@@ -195,8 +200,8 @@ sys.exit(decode(sys.argv[2], sys.argv[3]))
 # (row_runs_in_ci reads the whole row set to tell whether another row reads
 # a /tmp file a CI row writes; _tmp_write_scrub in plan-matrix-rows.sh),
 # parses the mutation records, and splits them: <tmpdir>/records.ci gets
-# each record whose check row_runs_in_ci sends to CI, <tmpdir>/records.local
-# gets the rest. Return 3 when the plan has no Verification Matrix or parse fails.
+# each record whose check row_runs_in_ci sends to CI and whose file is not in
+# the private jsb-native/ repo, <tmpdir>/records.local gets the rest. Return 3 when the plan has no Verification Matrix or parse fails.
 load_records() {
     local plan="$1" tmp="$2" rows_rc recs_rc rrow rfile rcheck rmatch rrepl
     MATRIX_ROWS=$(plan_matrix_rows "$plan"); rows_rc=$?
@@ -215,7 +220,7 @@ load_records() {
     while IFS= read -r -d '' rrow <&3 \
         && IFS= read -r -d '' rfile <&3 && IFS= read -r -d '' rcheck <&3 \
         && IFS= read -r -d '' rmatch <&3 && IFS= read -r rrepl <&3; do
-        if row_runs_in_ci "$rcheck"; then
+        if row_runs_in_ci "$rcheck" && ! [[ "$rfile" =~ $PLAN_ROW_PRIVATE_REPO_RE ]]; then
             printf '%s\0%s\0%s\0%s\0%s\n' "$rrow" "$rfile" "$rcheck" "$rmatch" "$rrepl" >> "$tmp/records.ci"
         else
             printf '%s\0%s\0%s\0%s\0%s\n' "$rrow" "$rfile" "$rcheck" "$rmatch" "$rrepl" >> "$tmp/records.local"
@@ -368,7 +373,8 @@ do_ci() {
         needs=$(row_ci_needs "$cmd")
         echo "plan-checks: matrix row $num [needs: ${needs:-none}]: $cmd"
         if ! ci_stacks_ready "matrix row $num" "$needs"; then rm -rf "$out"; return 1; fi
-        timeout 900 bash -c "$cmd" </dev/null > "$log" 2>&1; rc=$?
+        ( if row_runs_shellcheck "$cmd"; then export SHELLCHECK_OPTS="$IBL5_SC_OPTS"; fi
+          exec timeout 900 bash -c "$cmd" ) </dev/null > "$log" 2>&1; rc=$?
         if [ "$rc" -ne 0 ]; then
             echo "FAIL matrix row $num exited $rc: $cmd"
             tail -n 30 "$log"

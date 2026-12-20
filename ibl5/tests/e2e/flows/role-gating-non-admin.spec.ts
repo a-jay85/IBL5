@@ -57,6 +57,12 @@ test.describe('Admin entry-point scripts: non-admin gets 403', () => {
     expect(response?.status()).toBe(403);
   });
 
+  // The admin flows live in flows/college-lookup-review.spec.ts.
+  test('collegeLookupReview.php returns 403', async ({ page }) => {
+    const response = await page.goto('collegeLookupReview.php');
+    expect(response?.status()).toBe(403);
+  });
+
   test('simSummaries.php returns 403', async ({ page }) => {
     const response = await page.goto('simSummaries.php');
     expect(response?.status()).toBe(403);
@@ -98,6 +104,13 @@ test.describe('Admin entry-point scripts: non-admin gets 403', () => {
   test('faprep.php returns 403', async ({ page }) => {
     const response = await page.goto('faprep.php');
     expect(response?.status()).toBe(403);
+  });
+
+  test('fa-demands.php returns 403 on GET and POST', async ({ page }) => {
+    const response = await page.goto('fa-demands.php');
+    expect(response?.status()).toBe(403);
+    const post = await page.request.post('fa-demands.php', { form: { confirm: '1' } });
+    expect(post.status()).toBe(403);
   });
 });
 

@@ -26,9 +26,9 @@ Skipped as never-prose: YAML frontmatter, fenced code, inline code spans,
 HTML comments, blockquotes, URLs and link targets, table separator rows, and
 any line carrying the marker <!-- slop-ok -->.
 
-Hooks: ~/.claude/hooks/plan-gate-edit.sh (Check 5, Edit|Write on *.md) and
-~/.claude/hooks/prose-gate-stop.py (Stop, final chat message) both shell out to
-this script, so the pattern list lives in exactly one place.
+Hook: ~/.claude/hooks/plan-gate-edit.sh (Check 5, Edit|Write on *.md) shells out
+to this script, so the pattern list lives in exactly one place. No hook scans
+chat replies (ADR-0129 addendum, 2026-12-16). --chat still works by hand.
 """
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def _t(name: str, pattern: str, fix: str, scope: str = "both", flags: int = re.I
 
 
 # Order matters only for display. Keep every pattern high-precision: a false
-# positive here denies an Edit or forces a chat rewrite, and both cost a turn.
+# positive here denies an Edit, and that costs a turn.
 TELLS: list[Tell] = [
     _t(
         "em-dash",
@@ -121,7 +121,7 @@ TELLS: list[Tell] = [
     ),
     _t(
         "buzzword",
-        r"\b(?:crucial|seamless(?:ly)?|leverag(?:es|ed|ing)|streamlin(?:e|es|ed|ing)|elevat(?:e|es|ed|ing)|holistic(?:ally)?|pivotal|game-?changers?|nuanced|tapestry|realm|foster(?:s|ed|ing)?|cutting-edge|state-of-the-art|synerg\w*|paradigm|meticulous(?:ly)?|multifaceted|myriad|plethora|utiliz(?:e|es|ed|ing)|ever-evolving|delve)\b",
+        r"\b(?:crucial(?:ly)?|seamless(?:ly)?|leverag(?:es|ed|ing)|streamlin(?:e|es|ed|ing)|elevat(?:e|es|ed|ing)|holistic(?:ally)?|pivotal|game-?changers?|nuanced|tapestry|realm|foster(?:s|ed|ing)?|cutting-edge|state-of-the-art|synerg\w*|paradigm|meticulous(?:ly)?|multifaceted|myriad|plethora|utiliz(?:e|es|ed|ing)|ever-evolving|delve)\b",
         "Use the plain word (strong, works, use, careful, many).",
     ),
     _t(
@@ -505,6 +505,7 @@ def mode_self_test() -> int:
         ("It's worth noting that the cap is 16000.", {"filler"}),
         ("Think of it as a tripwire.", {"filler"}),
         ("This is a crucial, seamless pipeline.", {"buzzword"}),
+        ("The gate crucially blocks the wait.", {"buzzword"}),
         ("We are leveraging the existing hook.", {"buzzword"}),
         ("Essentially, the aggregate binds.", {"adverb-opener"}),
         ("**This is the sentence that carries the whole argument of the doc.**", {"bold-sentence"}),

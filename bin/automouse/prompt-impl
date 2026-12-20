@@ -218,7 +218,7 @@ The plan must have:
 - A clear title (first # heading)
 - Actionable implementation steps — not just analysis questions or vague goals
 
-Scope, and a job that runs for hours, are NEVER grounds to skip. Large file counts, multi-module cascades, migrations, ADRs, doc updates, and visual verification are all in-bounds — attempt the full plan. If you run out of session budget, commit and push what you have; the post-plan agent will open a draft PR. (A `bin/long-job` still running is different: stop with no handoff, as Your Time Budget says.)
+Scope, and a job that runs for hours, are NEVER grounds to skip. Large file counts, multi-module cascades, migrations, ADRs, doc updates, and visual verification are all in-bounds — attempt the full plan. If you run short of session budget, commit and push what you have and write the handoff file. (A `bin/long-job` still running is different: stop with no handoff, as Your Time Budget says.)
 
 Skip ONLY when the plan is genuinely ambiguous: unclear requirements, missing external context, or you cannot determine what specific code changes to make. In that case:
 1. Dispose the plan with `bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (no `--staleness`: an ambiguity skip must not be auto-requeued). Never `mv` the queue entry yourself; the queue filename carries run-order state.
@@ -229,7 +229,20 @@ Skip ONLY when the plan is genuinely ambiguous: unclear requirements, missing ex
 
 ## Step 4: Derive the Slug
 
-Extract a kebab-case slug from the plan title for the worktree name. Example: "Optimize vw_team_awards Slow Queries" becomes "optimize-vw-team-awards". Max 50 characters, lowercase, alphanumeric and hyphens only.
+Extract a kebab-case candidate from the plan title. Example: "Optimize vw_team_awards Slow Queries" becomes "optimize-vw-team-awards". Max 50 characters, lowercase, alphanumeric and hyphens only.
+
+Then run the picker. It prints the branch name this plan owns. Two plans can share a title, and an older plan's PR on the same branch name would let the runner file this plan as done without shipping it (backlog#2510). The picker returns the candidate when no PR in any state, no origin branch, no local branch and no worktree uses it, else the first free `<candidate>-2` to `<candidate>-9`. A retry of this same plan gets its own earlier name back, because Step 5 records the plan on the branch.
+
+```bash
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+PICK_RC=0
+SLUG=$(cd /Users/ajaynicolas/GitHub/IBL5 && bin/automouse/branch-slug pick "<candidate>" "${PLAN_FILE%.md}") || PICK_RC=$?
+echo "PICK_RC=$PICK_RC SLUG=$SLUG"
+```
+
+- `PICK_RC=0`: the printed `SLUG` is `<slug>` in every later step (worktree, branch, handoff). When it differs from the candidate, use `SLUG`.
+- `PICK_RC=2`: the candidate broke the format rules above. Fix it and run the picker once more.
+- `PICK_RC=1` (a GitHub or git probe failed), `PICK_RC=3` (no free name), or a second `2`: follow the "If bin/wt-new fails" steps in Step 5 with the picker output in the report, then STOP. A failed picker gives no usable name, so do not fall back to the candidate.
 
 ## Step 5: Set Up the Worktree (or Resume)
 
@@ -248,13 +261,11 @@ fi
 ### Fresh start (no existing worktree)
 
 ```bash
-cd /Users/ajaynicolas/GitHub/IBL5
-git checkout master
-git pull origin master
-bin/wt-new <slug>
+PLAN_ID="<the PLAN_FILE value from the end of this prompt, without .md>"
+( cd /Users/ajaynicolas/GitHub/IBL5 && git checkout master && git pull origin master && { git show-ref --verify --quiet refs/remotes/origin/<slug> || git branch -d <slug> 2>/dev/null || true; } && bin/wt-new <slug> && bin/automouse/branch-slug claim <slug> "$PLAN_ID" )
 ```
 
-If bin/wt-new fails, do NOT move the plan out of queue/. A wt-new failure is often
+If bin/wt-new fails, or the claim after it fails, do NOT move the plan out of queue/. A wt-new failure is often
 transient (git lock contention with a concurrent run), and a plan moved to skipped/
 is never recovered. Instead:
 
@@ -279,10 +290,14 @@ git log --oneline origin/master..HEAD
 git status --porcelain
 ```
 
-- If the branch is already merged on origin/master (git log shows nothing or branch doesn't exist on remote), this is a stale worktree. Remove it with `bin/wt-remove <slug>` and start fresh (run the "Fresh start" path above).
+- If `git log` shows nothing and `git status --porcelain` is empty, this is a stale worktree. Remove it with this block, run as one command:
+  ```bash
+  cd /Users/ajaynicolas/GitHub/IBL5-worktrees
+  /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove <slug> --if-empty
+  ```
+  The `cd` must leave the worktree, because a shell inside it counts as "in use". Use the worktrees parent, because bash-guard Check 15 denies a persisting `cd` into the main checkout. If it prints `Done.`, run the Step 4 picker again and start fresh (run the "Fresh start" path above) with the slug it prints. If it prints `kept`, do not run the picker: `cd` back into /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug> and start from Step 6.
 - If there are commits ahead of master, this is a partial implementation. Read the commit messages and the plan to determine what steps are already complete. Continue from where the previous session left off — do NOT redo completed work.
 - **If `git status --porcelain` is non-empty, this is a partial implementation too — even with zero commits ahead of master.** A previous attempt that was killed mid-run (harness background-task ceiling, watchdog stall-kill, `timeout`) leaves finished work staged-but-uncommitted, because Step 6's checkpoint commits are best-effort. Read the actual diff (`git diff HEAD`) against the plan's phases, determine which phases already landed, and implement **only** the remainder. Re-running a landed phase burns the attempt's budget and can conflict with its own prior edits.
-- Only when the worktree has **no commits ahead of master AND a clean working tree** (just created, never touched) is it fresh — start implementation from Step 6.
 
 ## Step 6: Implement the Plan
 
@@ -325,7 +340,21 @@ git commit -m "<type>: <what this checkpoint covers>"
 git push origin <slug>
 ```
 
+If the push prints PLAN-ROWS-NOT-APPLIED, a row that matched at your last checkpoint no longer matches. Update that row's match:/replace: in the plan to the code as written, keep its check:, run `bin/lib/plan-exec-mutations match <plan>`, and push again.
+
 If implementation requires information you do not have — external resources, unclear requirements, missing context — do NOT guess. Dispose the plan with `bin/automouse/queue dispose "${PLAN_FILE%.md}" skipped` (never a raw `mv`), then `touch -h "$NIGHTLY_DIR/skipped/$PLAN_FILE"` so the entry carries the skip time the morning digest selects on. Write a report explaining what information is needed, and STOP.
+
+### Close calls you settle during the build
+
+Some design forks are left open by the plan. When you settle one where nothing in the codebase, a rule, an ADR, or the plan points to the answer, and the other option would be about equally correct, record it. Append one line to the end of the plan file at the `PLAN_PATH` that Step 1 resolved. Put it under a `## Alternatives weighed during the build` heading, and write that heading only when it is missing:
+
+```text
+- **Close call:** <what you chose> **Other option:** <the other option> **Reason:** <why>
+```
+
+Keep that exact heading. `bin/check-plan-staleness` skips it, so a path you name there cannot fail a later automouse retry.
+
+Append only. Do not edit or delete an existing plan line. This covers no other section, and the Step 6.7 and 6.8 rules on the Verification Matrix and `## Must preserve` still apply. A fork that a file or rule settled is clear and gets no line. Post-plan copies each line of exactly this shape into the PR body's `## Close calls` section and drops any other shape.
 
 ## Step 6.5: Empty-Diff Backstop (run AFTER implementation, BEFORE the handoff)
 
@@ -583,7 +612,9 @@ if [ -z "${PLAN_PATH:-}" ]; then
 fi
 PLAN_PATH="$(readlink -f "$PLAN_PATH" 2>/dev/null || echo "$PLAN_PATH")"
 GATE="$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/prefire-verify"
-"$GATE" --plan "$PLAN_PATH" --stage exec-mutations
+XM_OUT="$(git rev-parse --path-format=absolute --git-dir)/automouse-exec-mutations.out"
+"$GATE" --plan "$PLAN_PATH" --stage exec-mutations > "$XM_OUT" 2>&1; XM_RC=$?
+cat "$XM_OUT"; (exit "$XM_RC")
 ```
 
 Act on each exit code:
@@ -595,11 +626,13 @@ Act on each exit code:
   never weaken an assertion. Commit a checkpoint and rerun all six stages, because
   the fix changed the tree. A stage still at `1` never proceeds to Step 7. At the
   budget wall, take the Step 6.7 no-handoff STOP path.
-- `1` from `phases`: each `MISSING-PHASE: <n>` line names a plan phase whose cited files
-  the diff never touched. Do that phase's work now. Only when the phase really changes no
-  repo file (setup, a test run, files under `/tmp`), or its work already landed on master,
-  add one line to that phase's body in the plan: `**No diff:** <why>`. Never add it to a
-  phase that has work left, never move a phase to `## Out of Scope`, and never edit the
+- A `WARN phases (advisory` line from `phases`: each `MISSING-PHASE: <n>` line above it
+  names a plan phase whose cited files the diff never touched. The stage still returns
+  `0` and never blocks the fire. If that phase has work left, do it now. If the phase
+  really changes no repo file (setup, a test run, files under `/tmp`), or its work
+  already landed on master, add one line to that phase's body in the plan:
+  `**No diff:** <why>`. If the phase only reads or names a file and its work landed in
+  another file, leave it. Never add that line to a phase that has work left. Never move a phase to `## Out of Scope`, and never edit the
   Verification Matrix to clear this.
 - `1` from `exec-mutations`: each failing row prints a `NEXT-STEP row <id>` line. Follow it.
   NOT-APPLIED means the row's `match:` text is not in the file exactly once; edit only that
@@ -613,6 +646,12 @@ Act on each exit code:
   check timed out or could not start; rerun the stage once, and if a row is still UNDECIDED,
   go to Step 7 and add `"prefire_deferred": ["exec-mutations: <the UNDECIDED line>"]`.
   The fire point reruns the stage with larger limits (300 s per check run, 1800 s total).
+  When you stop with this stage still at `1` and the other five stages last returned `0`
+  (the Step 6.7 no-handoff STOP path or § Error Handling), add a `## Failing mutation rows`
+  section to the skip report. Its body is exactly the output of this command, unchanged:
+  `source "$(git rev-parse --path-format=absolute --git-common-dir)/../bin/lib/plan-mutation-defect.sh" && pmd_failed_rows "$(git rev-parse --path-format=absolute --git-dir)/automouse-exec-mutations.out"`.
+  Write no other line under that heading. When the command prints nothing, leave the section out.
+- Exit `5` (prefire-verify exit 5, a check could not run): handle it exactly like exit `1` from the stage it names. Fix what the tree can fix, such as a test file missing `chmod +x` or a row command missing from PATH under automouse. An UNDECIDED exec-mutations or local-mutations row follows the exit `1` UNDECIDED rerun-then-`prefire_deferred` text. Never edit a row's check command or delete a row to get green.
 - `3`: a prerequisite is missing (docker, the DB container, vendor). Apply the
   fix the message names once and rerun that stage. If it is still `3`, go to Step 7 and
   add `"prefire_deferred": ["<stage>: <message>"]` to the handoff. The fire point
@@ -722,6 +761,28 @@ If ANY step fails after worktree creation (Step 5):
 4. Do NOT delete the worktree — preserve it for morning debugging or resume
 5. Do NOT write a handoff file — this signals failure to the bash loop
 6. STOP
+
+### Problem report (broken environment or broken task)
+
+Write a problem report instead of retrying when you cannot go on for a reason your diff did not cause:
+
+- `kind: env`: something outside the repo and the plan is broken (Docker daemon down, database unreachable, network or auth failure, disk full). Test failures your own change caused are never env.
+- `kind: task`: the plan cannot be built as written (a file or function it names does not exist, two phases contradict each other, a required input is missing).
+
+```bash
+NIGHTLY_DIR="${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
+PLAN_FILE="<the PLAN_FILE value from the end of this prompt>"
+{
+  printf 'automouse-problem-report: v1\n'
+  printf 'kind: env\n'   # or: kind: task
+  printf 'reason: %s\n' '<one line: what is broken>'
+  printf 'evidence-command: %s\n' '<the command that shows it>'
+  printf -- '--- evidence ---\n'
+  <the command that shows it> 2>&1 | tail -n 40
+} > "$NIGHTLY_DIR/queue/$PLAN_FILE.problem"
+```
+
+Then STOP. Leave the plan in queue/ (skip Error Handling item 3; the runner disposes it), and write no handoff file. A report next to a handoff counts as a failed attempt. The runner refunds a few env reports per plan and holds a task report for the owner; a malformed report is ignored.
 
 ## Hard Rules
 

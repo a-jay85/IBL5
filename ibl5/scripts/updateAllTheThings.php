@@ -168,7 +168,7 @@ try {
                 new LeagueControlPanel\LeagueControlPanelRepository($mysqli_db, $leagueContext),
             ),
         );
-        $rolloverRun = $rolloverRunner->run($season->beginningYear, $season->endingYear);
+        $rolloverRun = $rolloverRunner->run($season->beginningYear, $season->endingYear, $season->phase);
 
         if ($rolloverRun->rolledOver()) {
             echo $view->renderInitStatus(
@@ -179,10 +179,23 @@ try {
             $season = new \Season\Season($mysqli_db);
         }
 
-        echo $view->renderInitStatus(
-            'Season rollover: ' . \Security\HtmlSanitizer::safeHtmlOutput($rolloverRun->decision->reason)
-        );
-        flush();
+        if ($rolloverRun->decision->outcome === Updater\SeasonRollover\RolloverOutcome::Refused) {
+            echo $view->renderStepError('Season rollover refused', $rolloverRun->decision->reason);
+            flush();
+
+            if ($rolloverRun->decision->stopsRun) {
+                echo $view->renderSectionClose();
+                echo $view->renderSummary(0, 1);
+                echo $view->renderPageClose();
+                flush();
+                exit;
+            }
+        } else {
+            echo $view->renderInitStatus(
+                'Season rollover: ' . \Security\HtmlSanitizer::safeHtmlOutput($rolloverRun->decision->reason)
+            );
+            flush();
+        }
     }
 
     echo $view->renderInitStatus('Season initialized');
@@ -254,9 +267,10 @@ try {
     flush();
 
     $updaterService->addStep(new Updater\Steps\ParsePlayerFileStep($plrService, $sourceResolver));
-    // IBL-only: fill draftedby on rows the .plr import just created (the draft placeholder was deleted before the import)
+    // IBL-only: fill draftedby and college on rows the .plr import just created (the draft placeholder was deleted before the import)
     if (!$isOlympics) {
         $updaterService->addStep(new Updater\Steps\FillDraftedByStep($mysqli_db));
+        $updaterService->addStep(new Updater\Steps\FillCollegeStep($mysqli_db));
     }
 
     // IBL-only: clean preseason data on first Regular Season sim
@@ -302,7 +316,7 @@ try {
         $seasonPhase = $lcpRepo->getSetting('Current Season Phase') ?? '';
         $eoyVotesCast = $lcpRepo->getEoyVotesCastCount();
         $awardsAlreadyGenerated = $lcpRepo->hasGeneratedAwardsForYear($season->endingYear);
-        $leadersHtmExists = file_exists($basePath . '/Leaders.htm');
+        $leadersHtmExists = file_exists(\JsbParser\LeadersHtmParser::sitePath($basePath));
         $hasFinalsMvp = $lcpRepo->hasFinalsMvp($season->endingYear);
 
         $updaterService->addStep(new Updater\Steps\GenerateSeasonAwardsStep(

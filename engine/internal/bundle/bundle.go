@@ -163,6 +163,11 @@ type Player struct {
 	RealLifeBLK int `json:"rl_blk"`
 	RealLifeAST int `json:"rl_ast"`
 	RealLifePF  int `json:"rl_pf"`
+	// RealLifeFTM and RealLifeREB (FTM, total rebounds) complete the season
+	// line an injury can cut (sim/injury.go injuryStatLossDraws). The bundle
+	// rates do not read them.
+	RealLifeFTM int `json:"rl_ftm,omitempty"`
+	RealLifeREB int `json:"rl_reb,omitempty"`
 
 	// Per-player derived make-rate composites computed at bundle-build time
 	// (backup/assemble.go toBundlePlayer). D80/D60/D64 are per-mille values;
@@ -225,6 +230,9 @@ type Player struct {
 	DC0        float64 `json:"dc0,omitempty"`
 	D78        float64 `json:"d78,omitempty"`
 	D90        float64 `json:"d90,omitempty"`
+	// DB0 is JSB's +0xDB0, the three-point attempt rate, after one game's
+	// depth-chart settings. Only the sim sets it. 0 means the season rate.
+	DB0 float64 `json:"-"`
 	// DF8 is JSB's +0xDF8 injury rating, built in backup/seasoncomposites.go
 	// (df8Code) from the games missed in the real-life season and the workload
 	// in the games played. It runs from 2 to 5, and a higher value hurts the

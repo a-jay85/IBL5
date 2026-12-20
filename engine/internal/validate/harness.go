@@ -161,10 +161,10 @@ func readTriple(t triple, gameType bundle.GameType) (bundle.Bundle, []backup.Sch
 	if err != nil {
 		return bundle.Bundle{}, nil, nil, err
 	}
-	// The .plb is optional; a missing one yields a nil map -> dc_minutes 0.
-	var minutes map[int]int
+	// The .plb is optional; a missing one yields a nil map -> dc_minutes and settings 0.
+	var depth map[int]backup.PlbSlot
 	if t.plb != "" {
-		minutes, err = readPlb(t.plb)
+		depth, err = readPlb(t.plb)
 		if err != nil {
 			return bundle.Bundle{}, nil, nil, err
 		}
@@ -174,17 +174,17 @@ func readTriple(t triple, gameType bundle.GameType) (bundle.Bundle, []backup.Sch
 	if err != nil {
 		return bundle.Bundle{}, nil, nil, fmt.Errorf("validate: staff options %q: %w", t.stem, err)
 	}
-	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: gameType, Minutes: minutes, StrategyAdj: staff})
+	b, err := backup.ToBundle(players, sched, backup.AssembleOptions{GameType: gameType, Depth: depth, StrategyAdj: staff})
 	if err != nil {
 		return bundle.Bundle{}, nil, nil, fmt.Errorf("validate: assemble %q: %w", t.stem, err)
 	}
 	return b, sched, scoGames, nil
 }
 
-// readPlb opens a .plb depth-chart file and parses it into an ordinal->minutes
-// map. It cannot use the generic readFile helper (which returns []T); the
+// readPlb opens a .plb depth-chart file and parses it into an
+// ordinal->depth-chart entry map. It cannot use the generic readFile helper (which returns []T); the
 // error-wrapping mirrors readFile so a malformed .plb is diagnosable by path.
-func readPlb(path string) (map[int]int, error) {
+func readPlb(path string) (map[int]backup.PlbSlot, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("validate: open %q: %w", path, err)

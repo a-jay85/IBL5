@@ -252,7 +252,7 @@ if [[ "$WORKTREE" != 1 ]]; then
 fi
 
 list_head() {
-    GIT_INDEX_FILE="$TMP_INDEX" git ls-files -s -- "$@"
+    ( set -o pipefail; GIT_INDEX_FILE="$TMP_INDEX" git ls-files -z -s -- "$@" | tr '\0' '\n' )
 }
 
 # list_worktree: one line per file in working-tree state. Untracked files
@@ -261,7 +261,7 @@ list_head() {
 # so nothing is written to the shared object store.
 list_worktree() {
     local f mode sha
-    git ls-files -c -o --exclude-standard -- "$@" | sort -u | while IFS= read -r f; do
+    git ls-files -z -c -o --exclude-standard -- "$@" | tr '\0' '\n' | sort -u | while IFS= read -r f; do
         if [[ -f "$f" ]]; then
             mode=100644; [[ -x "$f" ]] && mode=100755
             sha="$(git hash-object -- "$f")" || return 1

@@ -627,8 +627,6 @@ def test_run_attaches_digest(tmp_path):
     rec = slim_review.run(llm, str(tmp_path), _DIGEST_DIFF, "", 1, "T", "B", "", None)
     assert rec["verdict"] == "READY"
     assert rec["digest"] == {"rows": _ROWS, "degraded": ""}
-    assert rec["touches"] == slim_review.changed_files(_DIGEST_DIFF)
-    assert rec["touches"] == ["M x.py", "A n.py"]
 
 
 def test_digest_envelope_variations(tmp_path):
@@ -647,19 +645,19 @@ def test_digest_envelope_variations(tmp_path):
                           "T", "B", "", None)
     assert rec["degraded"] == "JSON envelope"
     rows = fidelity.slim_digest_rows(rec, {}, {})
-    assert len(rows) == 5
+    assert len(rows) == 4
     for row, lbl in zip(rows[:3], fidelity.LABELS[:3]):
         assert row.startswith(f"{lbl} unavailable — "), row
     assert "Nothing beyond the required checks." not in "\n".join(rows)
 
     # An early degraded return from the seat carries no digest key at all. It still
-    # prints five rows, with the seat rows naming the seat's own degraded reason.
+    # prints four rows, with the seat rows naming the seat's own degraded reason.
     over = slim_review.run(_SpyLlm(), str(tmp_path),
                            _diff_of_size(slim_review.DIFF_FILE_CAP + 1), "", 1,
                            "T", "B", "", None)
     assert "digest" not in over
     rows = fidelity.slim_digest_rows(over, {}, {})
-    assert len(rows) == 5
+    assert len(rows) == 4
     for row, lbl in zip(rows[:3], fidelity.LABELS[:3]):
         assert row == f"{lbl} unavailable — {over['degraded']}", row
 
@@ -670,5 +668,85 @@ def test_run_degraded_has_no_digest(tmp_path, made):
     rec = slim_review.run(llm, str(tmp_path), diff, "", 1, "T", "B", "", None)
     assert rec["degraded"] == "diff over 250000 bytes"
     assert "digest" not in rec
-    assert rec["touches"] == slim_review.changed_files(diff)
-    assert rec["touches"]
+
+
+def test_slim_reviewer_def_names_proof_rule():
+    with open(AGENT_DEF, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "When the plan carries a `**Proof:**` line under `## Outcome`" in text
+    assert "A named proof test that is missing from the diff, or that does not exercise the ask, is `important`." in text
+    important_line = next(ln for ln in text.splitlines() if ln.startswith("`important` means"))
+    assert "or a proof test that is missing from the diff or does not prove the ask" in important_line
+
+
+def test_slim_reviewer_def_holds_button_change_without_success_press():
+    with open(AGENT_DEF, encoding="utf-8") as fh:
+        text = fh.read()
+    section = text.split("## Button check\n", 1)[1].split("\n## ", 1)[0]
+    assert "The test must reach the success result and check what was saved" in section
+    assert ("Report `important` and name the control when no such test exists, "
+            "or when the tests only check refusals.") in section
+    assert "A `**Button test:** none:` line in the plan or PR body is also `important`" in section
+    important_line = next(ln for ln in text.splitlines() if ln.startswith("`important` means"))
+    assert "a miss on the button check" in important_line
+
+
+def test_slim_reviewer_def_holds_no_test_proof():
+    with open(AGENT_DEF, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "A `**Proof:** no automated test:` line names no test" in text
+    assert "always report that line as `important`" in text
+
+
+def test_compose_sticky_writes_review_key():
+    from harness import fidelity, review_done, slim_review
+    T, F = "1" * 40, "c" * 40
+    fid = {"verdict": "READY", "reviewed_tree": T}
+    slim = {"important": ["a finding"], "degraded": False}
+    args = ("rebase ok", "CI ok", fid, None, [], "", "NOT READY")
+
+    def compose(**kw):
+        return fidelity.compose_sticky(*args, slim=slim, **kw)
+
+    keyed = compose(review_key=(T, F))
+    lines = keyed.splitlines()
+    key = review_done.sticky_fp_line(T, F)
+    assert lines.count(key) == 1
+    assert review_done.STICKY_FP_RE.fullmatch(key)
+    assert slim_review.hold_line(slim) in lines
+    non_blank = [ln for ln in lines if ln.strip()]
+    assert non_blank[-1] == fidelity.STICKY_MARKER and non_blank[-2] == "NOT READY"
+    plain = compose()
+    assert review_done.STICKY_FP_PREFIX not in plain
+    assert keyed.replace(key + "\n", "") == plain
+
+
+def test_build_prompt_harness_section_outside_fences():
+    section = "## jsb-native test result (harness)\n\n- State: failed"
+    kw = dict(_FIXED, pr_body="```\nbody fence\n```", plan_text="# Plan\n```\nx\n```")
+    prompt = slim_review.build_prompt(_small_diff(), **kw, harness_checks=section)
+    assert prompt.count(section) == 1
+    before = prompt[:prompt.index(section)]
+    fence = None
+    for line in before.splitlines():
+        ticks = line[:len(line) - len(line.lstrip("`"))]
+        if fence is None and len(ticks) >= 3:
+            fence = ticks
+        elif fence is not None and line == fence:
+            fence = None
+    assert fence is None, "the harness section sits inside an open fence"
+    assert "Title: " in before and "## Changed files" not in before
+    assert "## Plan" not in before
+
+
+def test_build_prompt_empty_harness_section_byte_identical():
+    plain = slim_review.build_prompt(_small_diff(), **_FIXED)
+    assert slim_review.build_prompt(_small_diff(), **_FIXED, harness_checks="") == plain
+    assert _sha(plain) == "46d30c971aa46c6214804427457a7d9710278ab3a676db9d0f7ee87c395b41ab"
+
+
+def test_run_threads_harness_section_to_the_prompt(tmp_path):
+    llm = _RecordingLlm()
+    slim_review.run(llm, str(tmp_path), _small_diff(), "", 1, "T", "B", "", None,
+                    harness_checks="## harness says")
+    assert any("## harness says" in str(part) for part in llm.calls[0])

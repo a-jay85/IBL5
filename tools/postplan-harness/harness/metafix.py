@@ -104,8 +104,8 @@ def plan_targets(output: str, repo: str) -> tuple[dict, dict, str]:
 
 def changed_paths(repo: str) -> list[str]:
     """Tracked edits vs HEAD plus untracked files: everything the model touched."""
-    out = prosefix._git_out(repo, "diff", "--name-only", "--no-renames", "HEAD").splitlines()
-    out += prosefix._git_out(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+    out = prosefix._git_out(repo, "diff", "-z", "--name-only", "--no-renames", "HEAD").split("\0")
+    out += prosefix._git_out(repo, "ls-files", "-z", "--others", "--exclude-standard").split("\0")
     return sorted({p for p in out if p})
 
 

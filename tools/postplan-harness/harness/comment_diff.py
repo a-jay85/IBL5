@@ -73,14 +73,15 @@ def _hunk_rows(diff: str) -> tuple[list[int], list[int]]:
 def changes_between(worktree: str, base: str, head: str, timeout: int = 60) -> list[FileChange] | None:
     """Every file change from ``base`` to ``head``, or None when git cannot say."""
     try:
-        names = _git(worktree, ["diff", "--no-color", "--no-renames", "--name-status", base, head], timeout)
+        names = _git(worktree, ["diff", "-z", "--no-color", "--no-renames", "--name-status", base, head], timeout)
         out: list[FileChange] = []
-        for row in names.splitlines():
-            parts = row.split("\t")
-            if len(parts) < 2 or not parts[0]:
-                continue
-            status = parts[0][0]
-            path = parts[-1]
+        toks = names.split("\0")
+        idx = 0
+        while idx + 1 < len(toks) and toks[idx]:
+            # --no-renames: every record is exactly <status> NUL <path> NUL.
+            status = toks[idx][0]
+            path = toks[idx + 1]
+            idx += 2
             diff = _git(worktree, ["diff", "--no-color", "--no-ext-diff", "--no-renames", "-U0",
                                    base, head, "--", path], timeout)
             removed, added = _hunk_rows(diff)

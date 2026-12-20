@@ -35,7 +35,7 @@ HELP
     exit 0
 fi
 
-changed="$(git diff --name-only --no-renames --diff-filter=AD HEAD origin/production -- 'ibl5/migrations/*.sql')"
+changed="$(set -o pipefail; git diff -z --name-only --no-renames --diff-filter=AD HEAD origin/production -- 'ibl5/migrations/*.sql' | tr '\0' '\n')"  # two-dot-ok: compares two deploy tips, HEAD vs production
 if [ -z "$changed" ]; then
     echo "no added or deleted migrations; skipping pre-deploy snapshot"
     exit 0

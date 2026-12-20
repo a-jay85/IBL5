@@ -1,7 +1,7 @@
 ---
 name: pr-wt
 description: "Switch this session's working directory into the worktree for a given PR number or branch name. Use when the user types /pr-wt <pr-number|branch-name>."
-last_verified: 2026-11-05
+last_verified: 2026-12-17
 ---
 
 # /pr-wt — enter a PR's worktree
@@ -25,6 +25,6 @@ On success, reply with a single line naming the branch and the path.
 `EnterWorktree` gates on **cwd being a linked worktree**, not on whether this session owns one — a session merely launched in a worktree gets the same `Switching from this session is limited to…` rejection as one that entered a worktree itself. It also resolves the target through `realpath` before applying that check. Our worktrees live in `IBL5-worktrees/` (ADR-0046), never under Claude Code's own worktree directory, so from a worktree-launched session no target is reachable and both plausible workarounds are rejected by the tool:
 
 - **Symlinking a worktree into Claude Code's worktree directory** — still rejected with `is not under …`, because the check runs on the resolved path, not the one passed in.
-- **`EnterWorktree(path: "/Users/ajaynicolas/GitHub/IBL5")`** — rejected with `is the main working tree, not a linked worktree`. The `cd`-into-sibling-worktree Bash gate used to suggest this re-root; its message was corrected on 2026-09-04 and no longer does.
+- **`EnterWorktree(path: "/Users/ajaynicolas/GitHub/IBL5")`** is rejected with `is the main working tree, not a linked worktree`.
 
 The only cure for a worktree-launched session is a **new session launched from `/Users/ajaynicolas/GitHub/IBL5`**.

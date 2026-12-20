@@ -140,8 +140,8 @@ def _carveout_of(worktree, tree: str, *, run) -> rules_budget_carveout.Carveout:
         if rc == 0:
             return rules_budget_carveout.Carveout(False, "local byte budget passes",
                                                   frozenset())
-        names = _git(worktree, "diff-tree", "-r", "--no-renames", "--name-only",
-                     "origin/master", tree, run=run).splitlines()
+        names = _git(worktree, "diff-tree", "-z", "-r", "--no-renames", "--name-only",
+                     "origin/master", tree, run=run).split("\0")
         in_diff = frozenset(n for n in names if rules_budget_carveout._is_rules_md(n))
         if not in_diff:
             return rules_budget_carveout.Carveout(False, "no rules file in PR diff",

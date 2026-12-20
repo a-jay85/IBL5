@@ -6,6 +6,7 @@ namespace Tests\Waivers;
 
 use PHPUnit\Framework\TestCase;
 use Waivers\WaiversRepository;
+use Waivers\WaiverSignOutcome;
 use Tests\WideUnit\Mocks\MockDatabase;
 
 class WaiversRepositoryTest extends TestCase
@@ -62,7 +63,7 @@ class WaiversRepositoryTest extends TestCase
             $this->seasonStub()
         );
         
-        $this->assertTrue($result);
+        $this->assertSame(WaiverSignOutcome::Signed, $result);
         
         $queries = $this->mockDb->getExecutedQueries();
         $this->assertCount(1, $queries);
@@ -98,7 +99,7 @@ class WaiversRepositoryTest extends TestCase
             $this->seasonStub()
         );
         
-        $this->assertTrue($result);
+        $this->assertSame(WaiverSignOutcome::Signed, $result);
         
         $queries = $this->mockDb->getExecutedQueries();
         $this->assertCount(1, $queries);
@@ -129,7 +130,7 @@ class WaiversRepositoryTest extends TestCase
             $this->seasonStub()
         );
 
-        $this->assertTrue($result);
+        $this->assertSame(WaiverSignOutcome::Signed, $result);
 
         $queries = $this->mockDb->getExecutedQueries();
         $this->assertCount(1, $queries);
@@ -195,7 +196,7 @@ class WaiversRepositoryTest extends TestCase
             $this->seasonStub()
         );
 
-        $this->assertFalse($result);
+        $this->assertSame(WaiverSignOutcome::DatabaseError, $result);
     }
 
     public function testConstructsWithoutLoggerArgAndFallbackFires(): void

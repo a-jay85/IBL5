@@ -694,8 +694,8 @@ def arm_input_value(plan_hold_triggers, root, branch, changed_files, progress=No
 
 def changed_files_since(root, base) -> list[str]:
     """Files changed vs `base` (both sides of a rename), plus untracked ones."""
-    files = set(_git(["diff", "--name-only", "--no-renames", base], cwd=str(root)).splitlines())
-    for line in _git(["status", "--porcelain", "--untracked-files=all"], cwd=str(root)).splitlines():
+    files = set(_git(["diff", "-z", "--name-only", "--no-renames", base], cwd=str(root)).split("\0"))
+    for line in _git(["status", "--porcelain", "--untracked-files=all"], cwd=str(root)).split("\n"):
         if line.startswith("??"):
             files.add(line[3:].strip('"'))
     return sorted(f for f in files if f)

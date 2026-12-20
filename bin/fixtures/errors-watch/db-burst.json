@@ -1,0 +1,278 @@
+[
+ {
+  "id": "1580537898598400000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580537961512960000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538024427520000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538087342080000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538150256640000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538213171200000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538276085760000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538339000320000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538401914880000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538464829440000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538527744000000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "1580538590658560000",
+  "timestamp": "2026-12-09T01:51:27.546000+00:00",
+  "webhook_id": "1557926111722348617",
+  "author": {
+   "username": "Error",
+   "bot": true
+  },
+  "content": "",
+  "embeds": [
+   {
+    "title": "Error: db",
+    "description": "Statement timed out (max_statement_time): Query execution was interrupted (max_statement_time exceeded)",
+    "fields": [
+     {
+      "name": "Context",
+      "value": "```json\n{\n    \"query\": \"INSERT INTO `ibl_events` (request_uri, route_name, http_method, username, team_id, referer, user_agent, session_id, traffic_class) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)\",\n    \"trace\": \"BaseMysqliRepository.php:290 -> BaseMysqliRepository.php:418 -> EventLogRepository.php:41 -> RequestEventLoggingBootstrap.php:105 -> Application.php:46\"\n}\n```",
+      "inline": false
+     }
+    ]
+   }
+  ]
+ }
+]

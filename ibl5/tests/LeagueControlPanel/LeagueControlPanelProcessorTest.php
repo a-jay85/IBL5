@@ -33,7 +33,7 @@ class LeagueControlPanelProcessorTest extends TestCase
 
     protected function tearDown(): void
     {
-        $htm = self::$tempRoot . '/Leaders.htm';
+        $htm = self::$tempRoot . '/ibl/IBL/Leaders.htm';
         if (file_exists($htm)) {
             unlink($htm);
         }
@@ -345,7 +345,22 @@ class LeagueControlPanelProcessorTest extends TestCase
         $result = $processor->dispatch('delete_outdated_buyouts_cash', []);
 
         $this->assertTrue($result['success']);
-        $this->assertStringContainsString('3 outdated buyout/cash consideration(s)', $result['message']);
+        $this->assertSame('Deleted 3 outdated buyout/cash consideration(s) from `ibl_cash_considerations`.', $result['message']);
+    }
+
+    public function testDeleteOutdatedBuyoutsAndCashIsCallableDirectly(): void
+    {
+        $mock = $this->createMock(LeagueControlPanelRepositoryInterface::class);
+        $mock->expects($this->once())
+            ->method('deleteOutdatedBuyoutsAndCash')
+            ->willReturn(0);
+
+        $processor = new LeagueControlPanelProcessor($mock, self::createStub(LeagueControlPanelAwardGenerationServiceInterface::class));
+
+        $this->assertSame(
+            ['success' => true, 'message' => 'Deleted 0 outdated buyout/cash consideration(s) from `ibl_cash_considerations`.'],
+            $processor->deleteOutdatedBuyoutsAndCash(),
+        );
     }
 
     // --- Reset actions ---
@@ -483,6 +498,15 @@ class LeagueControlPanelProcessorTest extends TestCase
         $this->assertStringContainsString('Season Ending Year', $result['message']);
     }
 
+    private function writeLeadersHtm(): void
+    {
+        $dir = self::$tempRoot . '/ibl/IBL';
+        if (!is_dir($dir)) {
+            mkdir($dir, 0777, true);
+        }
+        file_put_contents($dir . '/Leaders.htm', '<html></html>');
+    }
+
     public function testGenerateAwardsFailsWhenLeadersHtmMissing(): void
     {
         $stub = self::createStub(LeagueControlPanelRepositoryInterface::class);
@@ -500,7 +524,7 @@ class LeagueControlPanelProcessorTest extends TestCase
 
     public function testGenerateAwardsSuccessDelegatesToService(): void
     {
-        file_put_contents(self::$tempRoot . '/Leaders.htm', '<html></html>');
+        $this->writeLeadersHtm();
 
         $stub = self::createStub(LeagueControlPanelRepositoryInterface::class);
         $stub->method('getSetting')->willReturnMap([
@@ -508,7 +532,7 @@ class LeagueControlPanelProcessorTest extends TestCase
             ['Current Season Ending Year', '2026'],
         ]);
 
-        $expectedPath = self::$tempRoot . '/Leaders.htm';
+        $expectedPath = self::$tempRoot . '/ibl/IBL/Leaders.htm';
         $awardMock = $this->createMock(LeagueControlPanelAwardGenerationServiceInterface::class);
         $awardMock->expects($this->once())
             ->method('generateSeasonAwards')
@@ -524,7 +548,7 @@ class LeagueControlPanelProcessorTest extends TestCase
 
     public function testGenerateAwardsSucceedsDuringDraft(): void
     {
-        file_put_contents(self::$tempRoot . '/Leaders.htm', '<html></html>');
+        $this->writeLeadersHtm();
 
         $stub = self::createStub(LeagueControlPanelRepositoryInterface::class);
         $stub->method('getSetting')->willReturnMap([

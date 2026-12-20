@@ -299,7 +299,7 @@ func TestInjuryStatLossDraws(t *testing.T) {
 		{50, rng.RawMax / 8, 10},
 	} {
 		r := pl0046Replay(t, append([]int{tc.gate}, make([]int, 20)...))
-		if got := injuryStatLossDraws(r, tc.severity); got != tc.want || len(r.Draws()) != tc.want {
+		if got := injuryStatLossDraws(r, tc.severity, nil); got != tc.want || len(r.Draws()) != tc.want {
 			t.Errorf("severity %d gate %d: reported %d and took %d draws, want %d", tc.severity, tc.gate, got, len(r.Draws()), tc.want)
 		}
 	}

@@ -129,7 +129,7 @@ failcase() { h_fail "$@"; }
 
 # assert_match <name> <regex> <haystack>
 assert_match() {
-    if printf '%s' "$3" | grep -qE "$2"; then
+    if grep -qE "$2" <<< "$3"; then
         pass "$1"
     else
         failcase "$1 — expected to match: $2"
@@ -139,7 +139,7 @@ assert_match() {
 
 # assert_absent <name> <regex> <haystack>
 assert_absent() {
-    if printf '%s' "$3" | grep -qE "$2"; then
+    if grep -qE "$2" <<< "$3"; then
         failcase "$1 — expected NOT to match: $2"
         printf '%s\n' "$3" | sed 's/^/    /'
     else
@@ -1107,8 +1107,8 @@ if [ "$gbw_rc" -eq 0 ] && [ "$gbw_out" = "gwp-target" ]; then
 else
     failcase "get-branch-for-worktree-no-sigpipe (rc=$gbw_rc out=$gbw_out)"
 fi
-if grep -A8 -- 'worktree list --porcelain' "$CLEANUP" \
-    | grep -qE '^[[:space:]]*exit[[:space:]]*$|;[[:space:]]*exit[[:space:]]*\}'; then
+gwl_ctx="$(grep -A8 -- 'worktree list --porcelain' "$CLEANUP")"
+if grep -qE '^[[:space:]]*exit[[:space:]]*$|;[[:space:]]*exit[[:space:]]*\}' <<< "$gwl_ctx"; then
     failcase "cleanup-worktree-list-awk-no-early-exit"
 else
     pass "cleanup-worktree-list-awk-no-early-exit"
@@ -1254,7 +1254,6 @@ wtd_fx="$TMP/wtd-fixture"
 # wtd_run <fixture> [extra env assignment]: run wt-down for the missing worktree.
 wtd_run() {
     : > "$wtd_log"
-    # cwd must be inside a git repo: get_worktree_path runs `git worktree list`.
     ( cd "$SCRIPT_DIR" && env GH_FIXTURE="$1" WTD_LOG="$wtd_log" ${2:+"$2"} \
         PATH="$wtd_bin:$STUBBIN:$PATH" "$SCRIPT_DIR/wt-down" "$wtd_name" ) \
         >/dev/null 2>&1 || true
@@ -1285,6 +1284,30 @@ if grep -qxF "inspect ibl5-php-$wtd_name" "$wtd_log" \
     pass "wt-down-orphan-gh-missing"
 else
     failcase "wt-down-orphan-gh-missing (log: $(cat "$wtd_log"))"
+fi
+
+# Caller outside any repo (the IBL5-worktrees parent): real gh fails there, so
+# wt-down must run its PR lookup in the repo root. This gh shim fails anywhere
+# else and otherwise defers to the table-driven stub.
+wtd_outside="$TMP/wtd-outside"
+mkdir -p "$wtd_outside"
+cat > "$wtd_bin/gh-in-repo" <<'GHSHIM'
+#!/usr/bin/env bash
+[ "$PWD" = "${WTD_REPO_ROOT:?}" ] || exit 1
+exec "${WTD_GH:?}" "$@"
+GHSHIM
+chmod +x "$wtd_bin/gh-in-repo"
+printf 'view\t%s\tOPEN\toidx\t7\n' "$wtd_name" > "$wtd_fx"
+: > "$wtd_log"
+( cd "$wtd_outside" && env GH_FIXTURE="$wtd_fx" WTD_LOG="$wtd_log" \
+    GH_CMD="$wtd_bin/gh-in-repo" WTD_GH="$STUBBIN/gh" \
+    WTD_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)" \
+    PATH="$wtd_bin:$STUBBIN:$PATH" "$SCRIPT_DIR/wt-down" "$wtd_name" ) \
+    >/dev/null 2>&1 || true
+if grep -qxF "inspect ibl5-php-pr-7" "$wtd_log"; then
+    pass "wt-down-orphan-pr-slug-outside-repo"
+else
+    failcase "wt-down-orphan-pr-slug-outside-repo (log: $(cat "$wtd_log"))"
 fi
 
 # ----------------------------------------------------------------------------
@@ -1643,6 +1666,280 @@ else
     sleep 1
     orf_alive_case "orphan-live-postplan-spared" "$p"
     kill -9 "$p" 2>/dev/null || true
+fi
+
+# ----------------------------------------------------------------------------
+# Dry-run kill_infra_processes, has_live_preview, and WT_GC_KEEP_PREVIEWS in
+# bin/cleanup (low-disk sweep with the operator present, ADR-0165 addendum
+# 2026-12-14). A dry run stops nothing. KEEP_PREVIEWS=1 skips a worktree or
+# orphan dir whose preview runs (or cannot be read) and never kills a helper.
+# ----------------------------------------------------------------------------
+cat > "$STUBBIN/docker-ps-stub" <<'PSSTUB'
+#!/usr/bin/env bash
+# `docker ps` stub: prints the file $KP_PS, exits $KP_PS_RC (default 0).
+[ "${1:-}" = ps ] || exit 0
+[ -n "${KP_PS:-}" ] && [ -f "$KP_PS" ] && cat "$KP_PS"
+exit "${KP_PS_RC:-0}"
+PSSTUB
+chmod +x "$STUBBIN/docker-ps-stub"
+KP_PS_FILE="$TMP/kp-ps"
+KP_HAVE_NODE=0
+if command -v node >/dev/null 2>&1 && command -v lsof >/dev/null 2>&1; then KP_HAVE_NODE=1; fi
+# kp_node <cwd> — a node helper (a preview stand-in) with that cwd; sets KP_PID.
+kp_node() {
+    (cd "$1" && exec node -e 'setTimeout(() => {}, 300000)') >/dev/null 2>&1 &
+    KP_PID=$!
+    ORF_PIDS="$ORF_PIDS $KP_PID"
+}
+# kp_alive <label> <pid> <yes|no> — the pid is (not) alive.
+kp_alive() {
+    local alive=no
+    kill -0 "$2" 2>/dev/null && ! orf_gone "$2" && alive=yes
+    if [ "$alive" = "$3" ]; then pass "$1"; else failcase "$1 (alive=$alive, want $3)"; fi
+}
+# kp_env — a physical-path scratch repo that ignores the preview marker files.
+kp_env() {
+    local e
+    e="$(orf_env)"
+    printf '.wt-slug\n.bs-sync.pid\n.css-watch.pid\n' >> "$e/.git/info/exclude"
+    printf '%s\n' "$e"
+}
+
+# -- dry-run kill_infra_processes (in-process) --
+kpd="$(cd "$(mktemp -d "$TMP/kpd.XXXXXX")" && pwd -P)"
+sleep 300 >/dev/null 2>&1 & kp_sleeper=$!
+ORF_PIDS="$ORF_PIDS $kp_sleeper"
+kp_dead="$( ( exit 0 ) & dp=$!; wait "$dp"; printf '%s' "$dp" )"
+printf '%s\n' "$kp_sleeper" > "$kpd/.bs-sync.pid"
+printf '%s\n' "$kp_dead" > "$kpd/.css-watch.pid"
+if [ "$KP_HAVE_NODE" = 1 ]; then
+    kp_node "$kpd"; kp_dnode=$KP_PID
+    sleep 2
+fi
+kp_out="$(kill_infra_processes "$kpd" true)"
+kp_alive "dry-run-kill-infra-spares-pid-file-process" "$kp_sleeper" yes
+if [ -f "$kpd/.bs-sync.pid" ] && [ -f "$kpd/.css-watch.pid" ]; then
+    pass "dry-run-kill-infra-keeps-pid-files"
+else
+    failcase "dry-run-kill-infra-keeps-pid-files"
+fi
+assert_match "dry-run-kill-infra-prints-would-stop" \
+    "^  infra-kill: would stop pid=$kp_sleeper\$" "$kp_out"
+assert_absent "dry-run-kill-infra-skips-dead-pid" "pid=$kp_dead\$" "$kp_out"
+if [ "$KP_HAVE_NODE" = 1 ]; then
+    kp_alive "dry-run-kill-infra-spares-node" "$kp_dnode" yes
+    assert_match "dry-run-kill-infra-prints-node-pid" "^  infra-kill: would stop pid=$kp_dnode\$" "$kp_out"
+    printf '%s\n' "$kp_dnode" > "$kpd/.css-watch.pid"
+    kp_out="$(kill_infra_processes "$kpd" true)"
+    kp_n="$(grep -c "pid=$kp_dnode\$" <<< "$kp_out")"
+    if [ "$kp_n" = 1 ]; then pass "dry-run-kill-infra-dedupes-pid"; else failcase "dry-run-kill-infra-dedupes-pid (printed $kp_n times)"; fi
+    kill -9 "$kp_dnode" 2>/dev/null || true
+else
+    echo "SKIP: dry-run-kill-infra-spares-node (no node or lsof)"
+    echo "SKIP: dry-run-kill-infra-prints-node-pid (no node or lsof)"
+    echo "SKIP: dry-run-kill-infra-dedupes-pid (no node or lsof)"
+fi
+kill_infra_processes "$kpd" false
+kp_alive "real-kill-infra-still-kills-pid-file-process" "$kp_sleeper" no
+if [ ! -f "$kpd/.bs-sync.pid" ]; then pass "real-kill-infra-still-removes-pid-file"; else failcase "real-kill-infra-still-removes-pid-file"; fi
+
+# -- has_live_preview (in-process) --
+kpp="$(cd "$(mktemp -d "$TMP/kpp.XXXXXX")" && pwd -P)"
+hlp() {  # <dir> -> rc of has_live_preview
+    local rc=0
+    has_live_preview "$1" || rc=$?
+    printf '%s' "$rc"
+}
+export WT_GC_DOCKER="$STUBBIN/docker-ps-stub" KP_PS="$KP_PS_FILE"
+unset KP_PS_RC
+: > "$KP_PS_FILE"
+h_eq "has-live-preview-no-signals-is-1" 1 "$(hlp "$kpp")"
+sleep 300 >/dev/null 2>&1 & kp_live=$!
+ORF_PIDS="$ORF_PIDS $kp_live"
+printf '%s\n' "$kp_live" > "$kpp/.css-watch.pid"
+h_eq "has-live-preview-live-pid-file-is-0" 0 "$(hlp "$kpp")"
+printf '%s\n' "$kp_dead" > "$kpp/.css-watch.pid"
+h_eq "has-live-preview-dead-pid-file-is-1" 1 "$(hlp "$kpp")"
+printf 'abc\n' > "$kpp/.bs-sync.pid"
+h_eq "has-live-preview-non-numeric-pid-file-is-1" 1 "$(hlp "$kpp")"
+rm -f "$kpp/.bs-sync.pid" "$kpp/.css-watch.pid"
+printf 'kp\n' > "$kpp/.wt-slug"
+h_eq "has-live-preview-container-absent-is-1" 1 "$(hlp "$kpp")"
+printf 'ibl5-php-kp-2\nibl5-php-other\n' > "$KP_PS_FILE"
+h_eq "has-live-preview-prefix-container-is-1" 1 "$(hlp "$kpp")"
+printf 'ibl5-php-other\nibl5-php-kp\n' > "$KP_PS_FILE"
+h_eq "has-live-preview-running-container-is-0" 0 "$(hlp "$kpp")"
+h_eq "has-live-preview-docker-ps-failing-is-2" 2 "$(KP_PS_RC=1 hlp "$kpp")"
+h_eq "has-live-preview-docker-empty-is-2" 2 "$(WT_GC_DOCKER="" hlp "$kpp")"
+h_eq "has-live-preview-docker-missing-is-2" 2 "$(WT_GC_DOCKER="$TMP/no-such-docker" hlp "$kpp")"
+printf 'bad slug/..\n' > "$kpp/.wt-slug"
+h_eq "has-live-preview-bad-slug-is-2" 2 "$(hlp "$kpp")"
+printf 'kp\n' > "$kpp/.wt-slug"
+printf '%s\n' "$kp_live" > "$kpp/.css-watch.pid"
+h_eq "has-live-preview-pid-file-wins-over-docker-failure" 0 "$(KP_PS_RC=1 hlp "$kpp")"
+kill -9 "$kp_live" 2>/dev/null || true
+unset WT_GC_DOCKER KP_PS
+
+# -- bin/cleanup --dry-run kills nothing --
+if [ "$KP_HAVE_NODE" = 1 ]; then
+    e="$(kp_env)"
+    add_merged_wt "$e" kpdry "$e/worktrees/kpdry"
+    kp_node "$e/worktrees/kpdry"; p=$KP_PID
+    printf '%s\n' "$p" > "$e/worktrees/kpdry/.bs-sync.pid"
+    sleep 2
+    run_cleanup_split "$e" kpdry --dry-run
+    kp_alive "cleanup-dry-run-leaves-helper-alive" "$p" yes
+    if [ -f "$e/worktrees/kpdry/.bs-sync.pid" ]; then pass "cleanup-dry-run-keeps-pid-file"; else failcase "cleanup-dry-run-keeps-pid-file"; fi
+    assert_match "cleanup-dry-run-prints-would-stop" "infra-kill: would stop pid=$p" "$(cat "$SPLIT_OUT")"
+    kill -9 "$p" 2>/dev/null || true
+else
+    echo "SKIP: cleanup-dry-run-leaves-helper-alive (no node or lsof)"
+fi
+
+# -- bin/cleanup under WT_GC_KEEP_PREVIEWS=1: merged worktree --
+kp_run() {  # <main> <args...> -- cleanup with the preview-keep env
+    local m="$1"; shift
+    export WT_GC_KEEP_PREVIEWS=1 WT_GC_DOCKER="$STUBBIN/docker-ps-stub" KP_PS="$KP_PS_FILE"
+    run_cleanup_split "$m" "$@"
+    unset WT_GC_KEEP_PREVIEWS WT_GC_DOCKER KP_PS KP_PS_RC
+}
+if [ "$KP_HAVE_NODE" = 1 ]; then
+    e="$(kp_env)"
+    add_merged_wt "$e" kpa "$e/worktrees/kpa"
+    printf 'kpa\n' > "$e/worktrees/kpa/.wt-slug"
+    kp_node "$e/worktrees/kpa"; p=$KP_PID
+    sleep 2
+    printf 'ibl5-php-kpa\n' > "$KP_PS_FILE"
+    kp_run "$e" kpa
+    assert_rc "keep-previews-running-stack-skipped" 3 "$SPLIT_RC"
+    assert_match "keep-previews-running-stack-reason" \
+        "^bin/cleanup: 'kpa' skipped: preview is running$" "$(cat "$SPLIT_ERR")"
+    kp_alive "keep-previews-running-stack-helper-survives" "$p" yes
+    [ -d "$e/worktrees/kpa" ] && pass "keep-previews-running-stack-worktree-kept" || failcase "keep-previews-running-stack-worktree-kept"
+
+    export KP_PS_RC=1
+    kp_run "$e" kpa
+    assert_rc "keep-previews-docker-failure-skipped" 3 "$SPLIT_RC"
+    assert_match "keep-previews-docker-failure-reason" \
+        "^bin/cleanup: 'kpa' skipped: preview state unknown$" "$(cat "$SPLIT_ERR")"
+    kp_alive "keep-previews-docker-failure-helper-survives" "$p" yes
+    unset KP_PS_RC
+
+    : > "$KP_PS_FILE"
+    kp_run "$e" kpa
+    assert_rc "keep-previews-no-preview-helper-still-blocks-reap" 3 "$SPLIT_RC"
+    assert_match "keep-previews-no-preview-uses-in-use-skip" \
+        "skipped: worktree is in active use" "$(cat "$SPLIT_ERR")"
+    kp_alive "keep-previews-no-preview-kills-nothing" "$p" yes
+
+    # KEEP_PREVIEWS unset: the same worktree and helper, the helper is killed.
+    printf 'ibl5-php-kpa\n' > "$KP_PS_FILE"
+    run_cleanup_split "$e" kpa
+    kp_alive "keep-previews-unset-still-kills-helper" "$p" no
+    assert_rc "keep-previews-unset-still-cleans" 0 "$SPLIT_RC"
+else
+    echo "SKIP: keep-previews-running-stack-skipped (no node or lsof)"
+    echo "SKIP: keep-previews-docker-failure-skipped (no node or lsof)"
+    echo "SKIP: keep-previews-unset-still-kills-helper (no node or lsof)"
+fi
+# No helper process: a clean merged worktree with no preview is cleaned.
+e="$(kp_env)"
+add_merged_wt "$e" kpc "$e/worktrees/kpc"
+printf 'kpc\n' > "$e/worktrees/kpc/.wt-slug"
+: > "$KP_PS_FILE"
+kp_run "$e" kpc --dry-run
+assert_rc "keep-previews-no-preview-exit0" 0 "$SPLIT_RC"
+assert_match "keep-previews-no-preview-cleaned" 'WOULD clean: kpc' "$(cat "$SPLIT_OUT")"
+printf 'ibl5-php-kpc\n' > "$KP_PS_FILE"
+kp_run "$e" kpc --dry-run
+assert_rc "keep-previews-running-stack-dry-run-skipped" 3 "$SPLIT_RC"
+
+# -- bin/cleanup under WT_GC_KEEP_PREVIEWS=1: orphan directory --
+if [ "$KP_HAVE_NODE" = 1 ]; then
+    e="$(kp_env)"
+    mkdir -p "$e/worktrees/kpo"
+    printf 'kpo\n' > "$e/worktrees/kpo/.wt-slug"
+    kp_node "$e/worktrees/kpo"; p=$KP_PID
+    sleep 2
+    printf 'ibl5-php-kpo\n' > "$KP_PS_FILE"
+    kp_run "$e" --all
+    assert_match "keep-previews-orphan-running-stack-skipped" \
+        'SKIP orphan kpo: preview is running' "$(cat "$SPLIT_OUT")"
+    kp_alive "keep-previews-orphan-running-stack-helper-survives" "$p" yes
+    [ -d "$e/worktrees/kpo" ] && pass "keep-previews-orphan-running-stack-dir-kept" || failcase "keep-previews-orphan-running-stack-dir-kept"
+    export KP_PS_RC=1
+    kp_run "$e" --all
+    assert_match "keep-previews-orphan-docker-failure-skipped" \
+        'SKIP orphan kpo: preview state unknown' "$(cat "$SPLIT_OUT")"
+    kp_alive "keep-previews-orphan-docker-failure-helper-survives" "$p" yes
+    unset KP_PS_RC
+    run_cleanup_split "$e" --all
+    kp_alive "keep-previews-orphan-unset-still-kills-helper" "$p" no
+    assert_match "keep-previews-orphan-unset-removes-dir" 'Removing orphan: kpo' "$(cat "$SPLIT_OUT")"
+else
+    echo "SKIP: keep-previews-orphan-* (no node or lsof)"
+fi
+
+# ----------------------------------------------------------------------------
+# cleanup hands bin/wt-remove the directory, never a bare name (backlog#2394).
+# The real wt-remove looks a bare name up as a branch first, so a worktree that
+# holds a branch named after the target used to be removed in its place.
+# ----------------------------------------------------------------------------
+# bn_env — scratch repo at its physical path with the real bin/wt-remove.
+bn_env() {
+    local e
+    e="$(new_env)"
+    e="$(cd "$e" && pwd -P)"
+    mkdir -p "$e/bin/lib"
+    cp "$SCRIPT_DIR/wt-remove" "$e/bin/wt-remove"
+    cp "$SCRIPT_DIR"/lib/*.sh "$e/bin/lib/"
+    printf '%s\n' "$e"
+}
+# bn_bystander <main> <dir> <branch> — unmerged worktree <dir> on <branch>.
+bn_bystander() {
+    git -C "$1" worktree add -q -b "$3" "$2" master 2>/dev/null
+    printf 'x\n' > "$2/own.txt"
+    git -C "$2" add own.txt
+    git -C "$2" commit -qm own
+}
+bn_present() { if [ -e "$2" ]; then pass "$1"; else failcase "$1 — missing: $2"; fi; }
+bn_absent()  { if [ -e "$2" ]; then failcase "$1 — still present: $2"; else pass "$1"; fi; }
+
+# External layout, named mode.
+e="$(bn_env)"; wts="$(dirname "$e")/IBL5-worktrees"
+add_merged_wt "$e" vbranch "$wts/victim-dir"
+bn_bystander "$e" "$wts/bystander" victim-dir
+run_cleanup_split "$e" victim-dir
+assert_rc "bare-name-external-rc" 0 "$SPLIT_RC"
+bn_absent "bare-name-external-target-removed" "$wts/victim-dir"
+bn_present "bare-name-external-bystander-kept" "$wts/bystander/own.txt"
+assert_absent "bare-name-external-target-branch-deleted" '.' "$(git -C "$e" branch --list vbranch)"
+assert_match "bare-name-external-bystander-branch-kept" 'victim-dir' "$(git -C "$e" branch --list victim-dir)"
+
+# Legacy <main>/worktrees/ layout with branch == directory: still removed.
+e="$(bn_env)"
+add_merged_wt "$e" legacy-same
+run_cleanup_split "$e" legacy-same
+bn_absent "bare-name-legacy-same-name-still-removed" "$e/worktrees/legacy-same"
+
+# Legacy layout whose name is another worktree's branch: neither is removed by
+# name, and the leftover directory is reported.
+e="$(bn_env)"; wts="$(dirname "$e")/IBL5-worktrees"
+add_merged_wt "$e" vbranch "$e/worktrees/victim-dir"
+bn_bystander "$e" "$wts/bystander" victim-dir
+run_cleanup_split "$e" victim-dir
+bn_present "bare-name-legacy-bystander-kept" "$wts/bystander/own.txt"
+assert_match "bare-name-legacy-leftover-reported" "Note: .*victim-dir.* left on disk" "$(cat "$SPLIT_OUT")"
+
+# Registered under a different-cased parent (case-insensitive FS only).
+e="$(bn_env)"; wts="$(dirname "$e")/IBL5-worktrees"
+mkdir -p "$wts"
+if [ -d "$(dirname "$e")/ibl5-WORKTREES" ]; then
+    add_merged_wt "$e" cased "$(dirname "$e")/ibl5-WORKTREES/cased"
+    run_cleanup_split "$e" --all
+    bn_absent "bare-name-different-case-removed" "$wts/cased"
+else
+    echo "SKIP: bare-name-different-case-removed (case-sensitive FS)"
 fi
 
 h_done

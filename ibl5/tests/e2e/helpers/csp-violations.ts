@@ -35,16 +35,35 @@ type ProbeWindow = Window & { __iblCspViolations?: CspViolation[] };
  */
 function rethrowUnlessTestEnded(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
-  if (/Test ended|Target page, context or browser has been closed/.test(message)) {
+  // "Fetch response has been disposed": the page navigated or reloaded while a
+  // subresource of the old document was still in flight.
+  if (
+    /Test ended|Target page, context or browser has been closed|Fetch response has been disposed/.test(
+      message,
+    )
+  ) {
     return;
   }
   throw error;
 }
 
+/** A 1x1 transparent PNG. */
+const BLANK_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+);
+
 /**
- * Load every same-origin request a fulfilled page makes (scripts, styles,
- * images, htmx calls) through Playwright. Documents fall through to the next
- * route. Routes added later still run first.
+ * Load every same-origin request a fulfilled page makes (scripts, styles, htmx
+ * calls) through Playwright. Documents fall through to the next route. Routes
+ * added later still run first.
+ *
+ * Images get a blank PNG instead. The CSP checks never read them, and a team
+ * logo fetched through Node could pass the 7s actionTimeout in CI and fail the
+ * test. A failed or aborted image would log a console error, so it is served,
+ * not blocked. Since every image loads, the probe never sees an inline
+ * `onerror=` on an `<img>`. InlineScriptGateTest covers inline handlers in
+ * the markup.
  */
 export async function fetchSubresourcesThroughNode(page: Page): Promise<void> {
   await page.route('**/*', async (route) => {
@@ -56,6 +75,10 @@ export async function fetchSubresourcesThroughNode(page: Page): Promise<void> {
       new URL(request.url()).origin !== pageOrigin
     ) {
       await route.fallback();
+      return;
+    }
+    if (request.resourceType() === 'image') {
+      await route.fulfill({ status: 200, contentType: 'image/png', body: BLANK_PNG });
       return;
     }
     try {

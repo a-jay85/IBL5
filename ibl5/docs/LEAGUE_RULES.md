@@ -1,6 +1,6 @@
 ---
 description: The league rules the site must enforce, owned by the league owner. Claude checks changes against this list; the weekly digest flags PRs that seem to change a rule.
-last_verified: 2026-10-28
+last_verified: 2026-12-19
 ---
 
 # League Rules
@@ -18,13 +18,14 @@ The weekly comprehension digest (`bin/automouse/comprehension-digest`) reads thi
 - Trades use next season's salary during Playoffs, Draft and Free Agency. (`Season\Season::advancesContractYears()`)
 - Waivers and the cap page use next season's salary only in Draft and Free Agency. Teams still sign waiver players during the Playoffs, so waivers stay on the current season until then.
 - An admin sets the sim length by hand in the League Control Panel. It has changed over the league's history. It is 7 days right now. Preseason sims run up to 31 days. JSB can sim a whole season at once, but the league never does.
-- Season rollover only moves forward one year at a time. Any other jump halts without writing. (`Updater\SeasonRollover\SeasonRolloverDecision`)
+- Season rollover only moves forward one year at a time. Any other jump halts without writing. Rollover runs only from Free Agency, Preseason or HEAT. In any other phase it is refused and nothing changes. A rollover from Free Agency moves the site to Preseason. A rollover from Preseason or HEAT keeps that phase. (`Updater\SeasonRollover\SeasonRolloverDecision`)
 
 ## Teams and rosters
 
 - There are 28 teams in 2 conferences and 4 divisions. The map lives in `ibl_league_config`.
 - A roster holds at most 15 players. Injured players count toward the 15. JSB forces a waiver when a 16th player is signed. (`Team\Team::ROSTER_SPOTS_MAX`)
 - A player on waivers has an ordinal above 960. Waived players do not take a roster spot.
+- When a team signs or claims a player, the site must give him a roster ordinal of 960 or less. The same holds when JSB moves a claimed player into a team's block in the `.plr` file. A signed player who keeps an ordinal above 960 still looks waived, so the site would let another team claim him.
 - Outside the playoffs, a depth chart has exactly 12 active players, with at least 3 healthy players at each position. In the playoffs it has 10 to 12 active, with at least 2 per position. (`DepthChart\DepthChartValidator`)
 - A depth chart must list every rostered player once and nobody else.
 
@@ -64,13 +65,17 @@ Full tables live in `.claude/rules/contract-rules.md`. The rules:
 - A team can only waive its own players. A team over the hard cap with 12 or fewer players cannot waive anyone.
 - Signing off waivers or free agency needs an open roster spot. Injured players count toward the 15. A team with 12 or more healthy players cannot sign past the hard cap. A team with fewer than 12 may go over, but only for a veteran-minimum player.
 - The veteran minimum in that exception is the minimum for the player's own experience, the same as in free agency.
-- A player with no contract signs for one year at the veteran minimum. A signing resets the player's Bird years to 0.
+- A player with no contract signs for one year at the veteran minimum. His Bird years reset to 0.
+- In the Draft and Free Agency phases, the add list shows free agents and waived players. There, "free agents" means every unretired player with no salary next season, including players still on a team whose contract is ending. A waived player stays claimable while he still has salary next season. (`Waivers\WaiversRepository`, `League\League::getFreeAgentsResult()`)
+- A team that claims a waived player under contract takes over his existing contract. He keeps his Bird years.
 - Signing is first come, first served. There is no claim order and no waiting period.
+- A player released with no salary left loses his Bird years in the offseason export to JSB. A player released with salary left keeps them. (`PlrParser\PlrOffseasonContractPolicy`)
 
 ## Free agency
 
 - Only a logged-in GM of a real team can bid. A player who already signed this period cannot get new bids.
 - Bird Rights apply only when the bidding team is the player's current team.
+- A free agent who signs with a new team starts at 0 Bird years. One who re-signs with his own team keeps his Bird years.
 - A custom offer from a team without Bird Rights must fit under the soft cap in year 1. MLE, LLE and veteran-minimum offers skip that check. Every offer must fit within soft-cap space plus 2000.
 - A team can hold only one pending MLE offer and one pending LLE offer at a time.
 - An admin runs one batch per day to decide winners. Each offer gets a perceived value: the yearly average, times a mood factor (winning, tradition, loyalty, security, playing time), times a random 95% to 105%.

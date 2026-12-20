@@ -300,6 +300,7 @@ class PromotePriorSeasonSnapshotTest extends DatabaseTestCase
                     ROW_NUMBER() OVER (
                         PARTITION BY s.pid, s.season_year
                         ORDER BY
+                            (s.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR s.snapshot_phase LIKE 'preseason-%') ASC,
                             (s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC,
                             s.stats_gm DESC,
                             CASE s.snapshot_phase
@@ -322,7 +323,7 @@ class PromotePriorSeasonSnapshotTest extends DatabaseTestCase
                             s.id DESC
                     ) AS rn
                 FROM ibl_plr_snapshots s
-                WHERE s.stats_gm > 0 AND s.snapshot_phase <> 'preseason'
+                WHERE s.stats_gm > 0 AND s.snapshot_phase <> 'preseason' AND s.snapshot_phase NOT LIKE 'offseason%'
                   AND s.pid = ?
                   AND s.season_year = ?
             ) snap

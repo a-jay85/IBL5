@@ -6,8 +6,9 @@
 # gate-backtest-argv: --stats
 # gate-backtest-reads: bin/* bin/lib/* bin/automouse/* bin/post-merge-steps/*
 #
-# Six flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
-# permission comes from backlog#1609 and backlog#1961, printf-unparsed from ADR-0326.
+# Eight flaw classes. The first four were seen in review of PR #3363 (backlog#1613);
+# permission comes from backlog#1609 and backlog#1961, printf-unparsed from ADR-0326,
+# runner-unparsed and unrecognized-call (both described below) from backlog#2312.
 #   no-timeout            the call has no timeout, gtimeout or perl-alarm wrapper, so
 #                         one hung session holds its caller forever.
 #   stderr-merged-capture 2>&1 inside a $(...) capture mixes stderr text into the
@@ -49,7 +50,11 @@
 # assignments and options, or the first element of a NAME=( ... ) array literal. A
 # printf: each quoted format is decoded the way printf decodes it (\n, \t, octal,
 # \xHH, %%) and read as the runner script it emits.
-# Comments, usage strings, heredoc bodies and other quoted text are never call sites.
+# A heredoc body is read as code when its delimiter names "runner" or bash, sh, zsh or dash
+# reads it, directly, behind a wrapper prefix (timeout 600 bash, env A=1 bash) or as a later
+# pipe stage (cat <<EOF | bash); one that names claude and does not parse is a
+# runner-unparsed finding.
+# Comments, usage strings, other heredoc bodies and other quoted text are never call sites.
 #
 # A timeout passes when the prefix holds timeout or gtimeout, a token with "alarm" (the
 # perl `alarm shift; exec @ARGV` idiom) or an expansion named like TMO or TIMEOUT. For
@@ -59,27 +64,36 @@
 # reason is required).
 # A '# claude-perm-ok: <reason>' marker on any line of the statement silences only the
 # permission class; the other four checks still run on that site.
+# '# claude-perm-ok(<key>,...): <reason>' silences only the permission findings whose
+# [perm-key: <key>] it lists (a flag name, argv, brace, or flagname for a flag word whose
+# name is not static). An ANSI-C escaped flag word is reported under argv and again under
+# its decoded flag name, so an argv key alone does not silence it.
+# unrecognized-call: a claude call with a print flag that the checks above cannot read
+# (find -exec, a sourced function, eval, bash -c, with shell options before or after -c).
+# '# claude-cli-ok: <reason>' silences it.
 #
 # Scope: bash files directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ (no deeper
 # subdirectories, no test-* scripts, no Python).
 # Not traced (each can still widen a call; reviewers must catch these by hand):
-#   - a string built here and run later (eval, bash -c, CMD="... claude -p ...")
+#   - a command held in a string and run later, such as CMD="claude -p"; $CMD x,
+#     env -S 'claude -p', bash -c "$S" or bash <<< 'claude -p'
 #   - flags appended to an array after its literal, such as CMD+=(--agents "$J")
-#   - flags reaching a function through "$@" (bin/burndown-loop passes --disallowedTools
+#   - flags that arrive only through "$@" (bin/burndown-loop passes --disallowedTools
 #     to bl_run_session), and the body of a function that execs an array
+#   - a sourced function handed the claude path with no print word at the call site
 #   - one double-quoted expansion ("$X", "${X[*]}", "$(cmd)", "${!prefix@}") that
 #     carries a single flag word or splits into several
-#   - backtick substitutions, and unquoted globs (* ? [) that match a file named like a flag
+#   - backtick substitutions in argv, and unquoted globs (* ? [) that match a file named like a flag
 #   - an empty expansion glued to the front of a flag, such as "$EMPTY"--add-dir
-#   - a call behind a wrapper or prefix the checker does not list: time, sudo, stdbuf,
-#     setsid, xargs, coproc, env -C or -S, exec -a, timeout -s, a decimal duration,
-#     a redirect before the claude word, a NAME+=value or NAME[0]=value assignment, or
-#     a function such as with_timeout
-#   - claude or -p spelled indirectly: "${CLAUDE_BIN:-claude}", "${CLAUDE_BIN:?}",
-#     {claude,-p}, {-p,--x}, -p"$X", --print=1, "$PRINT_FLAG", an array that holds -p,
-#     a glob such as claud?, a variable not named like CLAUDE, npx
+#   - a name that neither spells claude nor is assigned from a claude value, such as
+#     X=$(which "$1"), and claude spelled by a command substitution such as $(echo claude)
 #   - a "--" used as a flag value ahead of -p, which ends the search for -p
-#   - a call inside backticks, or inside a heredoc body that another program runs
+#   - an unrecognized call (find -exec, a sourced function) whose print flag comes after a
+#     plain word that is no flag's value, such as fn claude "$q" -p
+#   - a heredoc that is neither a runner heredoc (delimiter naming "runner") nor fed to
+#     bash, sh, zsh or dash (directly, through a wrapper prefix or a pipe), including one
+#     sent over ssh
+#   - Python call sites
 #   - environment that moves config (HOME=, CLAUDE_CONFIG_DIR=, exported variables), a cd
 #     into a directory with other project settings, and settings files claude loads itself
 # Flags are checked against a committed list because CI runners have no claude binary.
@@ -108,7 +122,7 @@ WALKER="$here/lib/shell-words.py"
 case "$WALKER" in *"'"*) die "the walker path holds a single quote: $WALKER" ;; esac
 # captured from claude --help (claude --version: 2.1.327 (Claude Code)) on 2026-11-20
 # hidden flag: --help omits --max-turns; claude -p --max-turns abc x fails "must be a number", not "unknown option"
-ALLOWED_FLAGS="--add-dir --agent --agents --all --allow-dangerously-skip-permissions --allowed-tools --allowedTools --append-system-prompt --autocompact --ax-screen-reader --background --bare --betas --bg --brief --chrome --cloud --continue --dangerously-skip-permissions --debug --debug-file --desktop --disable-slash-commands --disallowed-tools --disallowedTools --effort --environment --exclude-dynamic-system-prompt-sections --fallback-model --file --fork-session --forward-subagent-text --from-pr --help --ide --include-hook-events --include-partial-messages --input-format --json-schema --max-budget-usd --mcp-config --model --name --no-chrome --no-session-persistence --output-format --permission-mode --permission-prompt-tool --permission-prompts --plugin-dir --plugin-url --print --prompt-suggestions --remote-control --remote-control-session-name-prefix --replay-user-messages --restricted --resume --safe-mode --session-id --setting-sources --settings --strict-mcp-config --system-prompt --system-prompt-snapshot --teleport --tmux --tools --verbose --version --worktree -c -d -h -n -p -r -v -w --max-turns"
+ALLOWED_FLAGS="--add-dir --agent --agents --all --allow-account-switch --allow-dangerously-skip-permissions --allowed-tools --allowedTools --append-system-prompt --autocompact --ax-screen-reader --background --bare --betas --bg --brief --chrome --cloud --continue --dangerously-skip-permissions --debug --debug-file --desktop --disable-slash-commands --disallowed-tools --disallowedTools --effort --environment --exclude-dynamic-system-prompt-sections --fallback-model --file --fork-session --forward-subagent-text --from-pr --help --ide --include-hook-events --include-partial-messages --input-format --json-schema --max-budget-usd --mcp-config --model --name --no-chrome --no-session-persistence --output-format --permission-mode --permission-prompt-tool --permission-prompts --plugin-dir --plugin-url --print --prompt-suggestions --remote-control --remote-control-session-name-prefix --replay-user-messages --restricted --resume --safe-mode --session-id --setting-sources --settings --strict-mcp-config --system-prompt --system-prompt-snapshot --teleport --tmux --tools --verbose --version --worktree -c -d -h -n -p -r -v -w --max-turns"
 # captured from claude --help (claude --version: 2.1.327 (Claude Code)) on 2026-11-20
 VARIADIC_FLAGS="--add-dir --allowed-tools --allowedTools --betas --disallowed-tools --disallowedTools --file --mcp-config --tools"
 # permission class: a marker that silences only this class; the other four keep running
@@ -128,16 +142,18 @@ usage() {
     cat <<'EOF'
 Usage: bin/check-claude-cli-invocation [--stats] [file ...]
 
-Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for six flaws:
+Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/ for eight flaws:
   no-timeout             wrap the call in timeout, gtimeout or perl alarm
   stderr-merged-capture  send stderr to its own file inside $(...)
   prompt-after-variadic  put the prompt before the tool flags or on stdin
   unknown-flag           the flag is not in the committed claude flag list
   permission             a grant beyond Read, Grep and Glob, a widening flag, or a splitting argv word; see the header
   printf-unparsed        a printf runner payload that is not parseable shell
+  runner-unparsed        a runner heredoc that names claude and is not parseable shell
+  unrecognized-call      claude runs in a form the gate cannot check
 
 Fix: correct the call, or end its statement with # claude-cli-ok: <reason>
-For a permission finding only, use # claude-perm-ok: <reason>; the other checks stay on.
+For a permission finding only, use # claude-perm-ok(<perm-key>): <reason>; the other checks stay on.
 
 Arguments:
   [file ...]   files to scan (default: shell scripts directly under bin/, bin/lib/, bin/automouse/ and bin/post-merge-steps/)
@@ -193,6 +209,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
         if (nfiles > 0) finish_file()
         nfiles++; cur = val
         split("", cmt)
+        split("", calias); split("", pvar); nhb = 0
         reset_tokens()
         return
     }
@@ -201,6 +218,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
     if (kind == "comment") { if (!inpf) cmt[ln] = val; return }
     if (pend != "") {
         if (kind == "word" && pend_val && csp == pend_csp) {
+            note_assign(pend, val)
             emit_word(pend raw, pend val, fl, pend_ln)
             pend = ""
             return
@@ -208,6 +226,7 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
         if (!pend_val) {
             if (kind == "arr_open") {
                 nm = pend; sub(/\+?=$/, "", nm)
+                cur_arr = nm
                 emit("AO", nm, pend_ln, nm, 0)
                 push_frame("a", cs[csp])
                 pend = ""
@@ -218,8 +237,11 @@ function rec_in(kind, ln, fl, val, raw,    nm) {
         }
     }
     if (kind == "assign") { pend = val; pend_val = (raw == "1"); pend_csp = csp; pend_ln = ln; return }
+    if (kind == "hdoc_open" || kind == "hdoc_close") { if (!(ntk > 0 && tt[ntk] == "S")) emit("S", ";", ln, ";", 0); return }
+    if (kind == "hdoc_unparsed") { if (fl ~ /c/) hdoc_bad[++nhb] = ln; return }
     if (kind == "word") {
         if (lastr == ntk && tx[ntk] ~ /&$/ && fl == "-" && raw ~ /^([0-9]+-?|-)$/) { tx[ntk] = tx[ntk] raw; tv[ntk] = tx[ntk]; return }
+        if (fk[csp] == "a" && (val == "-p" || val == "--print")) pvar[cur_arr] = 1
         emit_word(raw, val, fl, ln)
     } else if (kind == "op") {
         if (val == "!") emit("W", "!", ln, "!", 0)
@@ -277,15 +299,49 @@ function skip_nested(j,    d) {
 }
 function ptok_ok(k,    t) {
     t = tx[k]
-    if (tt[k] == "X") return 1
+    if (tt[k] == "X" || tt[k] == "R") return 1
     if (tt[k] != "W") return 0
-    if (k > 1 && tt[k - 1] == "W" && tx[k - 1] == "-u" && t ~ /^[A-Za-z_][A-Za-z0-9_]*$/) return 1   # env -u NAME
-    if (t ~ /^[A-Za-z_][A-Za-z0-9_]*=/) return 1
+    if (k > 1 && tt[k - 1] == "R") return 1   # a redirect target
+    if (k > 1 && tt[k - 1] == "W" && tx[k - 1] ~ /^-[A-Za-z]$/ && t ~ /^[A-Za-z0-9_.:\/@%+=-]+$/) return 1   # an option value: -s KILL, -u root, env -u NAME
+    if (t ~ /^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=/) return 1
     if (bname(t) in WRAP) return 1
+    if (t in fn_def) return 1
     if (t ~ /^-/) return 1
-    if (t ~ /^[0-9]+[smhd]?$/) return 1
+    if (t ~ /^[0-9]+(\.[0-9]+)?[smhd]?$/) return 1
     if (t ~ /^%[sd]$/) return 1
     return 0
+}
+# fn_scan: functions defined in this file. fn_def[NAME] lets NAME stand in a call-site prefix;
+# fn_tmo[NAME] gives NAME timeout credit when every body statement holding "$@" has a timeout
+# token ahead of it. A wrapper with any bare "$@" path gets no credit, and a name defined
+# more than once gets credit only when every definition earns it (fn_bad).
+function fn_scan(    k, nm, b, e, j, s, runs, safe, hasx) {
+    split("", fn_def); split("", fn_tmo); split("", fn_bad)
+    for (k = 1; k <= ntk; k++) {
+        nm = ""
+        if (tt[k] == "W" && tx[k] == "function" && tt[k + 1] == "W") { nm = tx[k + 1]; b = k + 2; if (tt[b] == "(" && tt[b + 1] == ")") b += 2 }
+        else if (tt[k] == "W" && tt[k + 1] == "(" && tt[k + 2] == ")" && tx[k] ~ /^[A-Za-z_][A-Za-z0-9_:-]*$/) { nm = tx[k]; b = k + 3 }
+        if (nm == "") continue
+        fn_def[nm] = 1; e = fn_body_end(b); runs = 0; safe = 1
+        for (j = b + 1; j < e; j++) {
+            if (!(tt[j] == "X" && tx[j] ~ /^"?\$(@|\{@[^}]*\})"?$/)) continue
+            runs++; hasx = 0
+            for (s = stmt_start(j); s < j; s++) if (is_timeout_tok(s)) hasx = 1
+            if (!hasx) safe = 0
+        }
+        if (runs > 0 && safe && !(nm in fn_bad)) fn_tmo[nm] = 1
+        else { fn_bad[nm] = 1; delete fn_tmo[nm] }
+    }
+}
+function fn_body_end(b,    d, j) {
+    if (tt[b] == "(") return skip_nested(b)
+    if (!(tt[b] == "W" && tx[b] == "{")) return b
+    d = 0
+    for (j = b; j <= ntk; j++) {
+        if (tt[j] == "W" && tx[j] == "{") d++
+        else if (tt[j] == "W" && tx[j] == "}" && --d == 0) return j
+    }
+    return ntk
 }
 function is_timeout_tok(k,    b, v) {
     if (tt[k] == "W") {
@@ -303,12 +359,38 @@ function is_timeout_tok(k,    b, v) {
     return 0
 }
 # is_claude_word: the claude binary, by name or through a CLAUDE-named variable such as "$CLAUDE_BIN".
-function is_claude_word(k,    v) {
-    if (tt[k] == "W") return (bname(tx[k]) == "claude")
+function is_claude_word(k,    lv) {
+    if (tt[k] == "W") return (bname(tx[k]) ~ CLAUDE_BASE_RE || glob_claude(tx[k]))
     if (tt[k] != "X") return 0
-    v = tx[k]
-    if (bname(tv[k]) == "claude") return 1
-    return (v ~ /^"?\$\{?[A-Za-z0-9_]*CLAUDE[A-Za-z0-9_]*\}?"?$/)
+    if (bname(tv[k]) ~ CLAUDE_BASE_RE) return 1
+    lv = tolower(tx[k])
+    if (lv ~ /^"?\$\{?[a-z0-9_]*claude[a-z0-9_]*(\}|:?[-=?+][^}]*\})?"?$/) return 1
+    return claude_alias_word(tx[k])
+}
+function glob_claude(t,    r, lit) {
+    t = bname(t)
+    if (t !~ /[?*[]/ || t ~ /[+(){}|^$\\]/ || (index(t, "[") > 0 && index(t, "]") == 0)) return 0
+    lit = t; gsub(/\[[^]]*\]|[?*]/, "", lit)
+    if (length(lit) < 3) return 0
+    r = t; gsub(/\./, "\\.", r); gsub(/\*/, ".*", r); gsub(/\?/, ".", r)
+    return ("claude" ~ ("^" r "$"))
+}
+function exp_name(t,    v) {
+    if (!match(t, /^"?\$\{?[A-Za-z_][A-Za-z0-9_]*/)) return ""
+    v = substr(t, 1, RLENGTH); sub(/^"?\$\{?/, "", v); return v
+}
+function claude_alias_word(t,    v) { v = exp_name(t); return (v != "" && (v in calias) && substr(t, length(t)) ~ /["}a-zA-Z0-9_]/ && t !~ /[:\/]/) }
+function print_exp(k,    v) {
+    if (tt[k] != "X") return 0
+    v = exp_name(tx[k])
+    return (v != "" && (index(tolower(v), "print") > 0 || (v in pvar)))
+}
+function note_assign(p, v,    nm, lv) {
+    nm = p; sub(/\+?=$/, "", nm); sub(/\[.*$/, "", nm); lv = tolower(v)
+    if (lv ~ /(^|[\/ ({:=-])claude[)}]*$/ || lv ~ /^\$\{?[a-z0-9_]*claude[a-z0-9_]*\}?$/) calias[nm] = 1
+    # a lookup with a redirect or fallback after the name: $(command -v claude 2>/dev/null || true)
+    if (lv ~ /^\$\((command[ \t]+(-p[ \t]+)?-v|which|type[ \t]+-p)[ \t]+claude[ \t;|&][^)]*\)$/) calias[nm] = 1
+    if (v == "-p" || v == "--print" || v ~ /^--print=/) pvar[nm] = 1
 }
 # redir_owns: 1 when the redirect token at k takes the next word as its target (>, 2>, <<,
 # <<<, >|, >&); 2>&1, >&2 and >&- carry their target inside the token.
@@ -322,7 +404,7 @@ function has_print(k,    w) {
         if (tt[k] != "W" && tt[k] != "X") return 0
         w = tv[k]
         if (w == "--") return 0
-        if (w == "--print" || w ~ /^-[A-Za-z]*p[A-Za-z]*$/) return 1
+        if (w == "--print" || w ~ /^--print=/ || w ~ /^-[A-Za-z]*p/ || print_exp(k)) return 1
         k++
     }
     return 0
@@ -361,12 +443,35 @@ function mk_range(lo, hi, phi,    l, r) {
             if (length(r) > reason_len) reason_len = length(r)
         }
         if ((l in cmt) && index(cmt[l], PERM_MARKER) == 1) {
-            perm_marker = 1
+            perm_marker = 1; perm_bare = 1
             r = trim(substr(cmt[l], length(PERM_MARKER) + 1))
-            if (length(r) > perm_rl) perm_rl = length(r)
+            if (length(r) > perm_brl) perm_brl = length(r)
         }
+        if ((l in cmt) && cmt[l] ~ /^# claude-perm-ok\([^)]*\):/) perm_narrow_scan(cmt[l])
     }
+    # A bare marker with a reason wins. An empty one never borrows a keyed marker's reason.
+    if (perm_bare && perm_brl > 0) { perm_narrow = 0; perm_rl = perm_brl }
+    else if (perm_keyed) { perm_narrow = 1; perm_rl = perm_nrl }
+    else { perm_narrow = 0; perm_rl = 0 }
 }
+# perm_narrow_scan: a "# claude-perm-ok(<key>,...): reason" comment. One bad or missing key
+# makes the marker count as absent. A bare marker on the same statement wins.
+function perm_narrow_scan(c,    list, parts, n, i, key, r) {
+    list = substr(c, index(c, "(") + 1, index(c, ")") - index(c, "(") - 1)
+    n = split(list, parts, ",")
+    if (n == 0) return
+    for (i = 1; i <= n; i++) {
+        key = trim(parts[i])
+        if (key !~ /^(--[A-Za-z][A-Za-z0-9-]*|-[A-Za-z]|argv|brace|flagname)$/) return
+    }
+    perm_marker = 1; perm_keyed = 1
+    for (i = 1; i <= n; i++) { key = trim(parts[i]); pkeys[key] = 1; perm_keys = perm_keys " " key }
+    r = trim(substr(c, index(c, "):") + 2))
+    if (length(r) > perm_nrl) perm_nrl = length(r)
+}
+function perm_reset() { perm_marker = 0; perm_bare = 0; perm_keyed = 0; perm_brl = 0; perm_nrl = 0; perm_narrow = 0; perm_rl = 0; perm_keys = ""; split("", pkeys) }
+function perm_report(f, ln, key, d) { if (perm_narrow && perm_rl > 0 && (key in pkeys)) return; report(f, ln, "permission", d " [perm-key: " key "]") }
+function cli_ok_line(l) { return ((l in cmt) && index(cmt[l], MARKER) == 1 && trim(substr(cmt[l], length(MARKER) + 1)) != "") }
 function range_hi(e) { return (e + 1 <= ntk) ? tl[e + 1] : tl[e] }
 # perm_range_hi: last line a claude-perm-ok marker may sit on. Redirects after a closing ")"
 # belong to the statement, so ( cd d && claude -p ... ) > out 2>&1 may carry that marker on
@@ -455,18 +560,18 @@ function perm_bin_ok(b) {
 }
 function perm_rule(f, ln, rule, sfx,    inner, b) {
     if (rule == "") return
-    if (rule == "Bash" || rule == "Bash()" || rule == "Bash(*)") { report(f, ln, "permission", "bare Bash rule grants every shell command" sfx); return }
-    if (rule == "default") { report(f, ln, "permission", "tool value default turns on every built-in tool, Bash included" sfx); return }
+    if (rule == "Bash" || rule == "Bash()" || rule == "Bash(*)") { perm_report(f, ln, perm_key, "bare Bash rule grants every shell command" sfx); return }
+    if (rule == "default") { perm_report(f, ln, perm_key, "tool value default turns on every built-in tool, Bash included" sfx); return }
     if (substr(rule, 1, 5) != "Bash(") {
         b = rule; sub(/\(.*$/, "", b)
-        if (b != "" && !(b in rotool)) report(f, ln, "permission", "tool " rule " is off the read-only tool list (" PERM_READONLY_TOOLS ")" sfx)
+        if (b != "" && !(b in rotool)) perm_report(f, ln, perm_key, "tool " rule " is off the read-only tool list (" PERM_READONLY_TOOLS ")" sfx)
         return
     }
-    if (substr(rule, length(rule), 1) != ")") { report(f, ln, "permission", "malformed Bash rule: " rule sfx); return }
+    if (substr(rule, length(rule), 1) != ")") { perm_report(f, ln, perm_key, "malformed Bash rule: " rule sfx); return }
     inner = trim(substr(rule, 6, length(rule) - 6))
     b = inner; sub(/[ :].*$/, "", b)
-    if (b == "" || b == "*") { report(f, ln, "permission", "bare Bash rule grants every shell command" sfx); return }
-    if (!perm_bin_ok(b)) report(f, ln, "permission", "Bash rule binary is off the safe list: " b sfx)
+    if (b == "" || b == "*") { perm_report(f, ln, perm_key, "bare Bash rule grants every shell command" sfx); return }
+    if (!perm_bin_ok(b)) perm_report(f, ln, perm_key, "Bash rule binary is off the safe list: " b sfx)
 }
 function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     d = 0; cur = ""
@@ -480,40 +585,41 @@ function perm_rules(f, ln, v, sfx,    i, c, d, cur) {
     perm_rule(f, ln, cur, sfx)
 }
 function perm_value(f, ln, fl, v, dv, sfx) {
-    if (!perm_static(v)) { report(f, ln, "permission", fl " value is not a static literal: " v sfx); return }
+    perm_key = fl   # perm_rule reports under the flag that carried the tool value
+    if (!perm_static(v)) { perm_report(f, ln, fl, fl " value is not a static literal: " v sfx); return }
     perm_rules(f, ln, dv, sfx)
 }
 function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
-    if (perm_marker) {
-        if (perm_rl > 0) return
+    if (perm_marker && !perm_narrow) { if (perm_rl > 0) return
         sfx = sfx " (claude-perm-ok marker needs a non-empty reason)"
     }
+    if (perm_narrow && perm_rl == 0) sfx = sfx " (claude-perm-ok marker needs a non-empty reason)"
     for (a = 1; a <= nav; a++) {
         v = avx[a]
         if (!(v ~ /^-/ && (avt[a] == "W" || v ~ /^--[A-Za-z-]+=/))) {
-            if (perm_splits(v) || perm_inner_at(v)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
+            if (perm_splits(v) || perm_inner_at(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
             continue
         }
         nf = v; sub(/=.*$/, "", nf)
         if (v == "--setting-sources" && a < nav && (avx[a + 1] == "\"\"" || avx[a + 1] == sprintf("%c%c", 39, 39))) { a++; continue }
-        if ((nf in allowed) && !(nf in neutral) && !(nf in byname)) report(f, ln, "permission", nf " can widen tool or permission access; it is off the permission-neutral flag list" sfx)
+        if ((nf in allowed) && !(nf in neutral) && !(nf in byname)) perm_report(f, ln, nf, nf " can widen tool or permission access; it is off the permission-neutral flag list" sfx)
         fl = v; hasv = (index(fl, "=") > 0); val = ""; dval = ""
         if (hasv) { val = substr(fl, index(fl, "=") + 1); sub(/=.*/, "", fl); dval = substr(avv[a], index(avv[a], "=") + 1) }
-        if (hasv && !perm_pass2 && perm_unq_exp(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
-        if (hasv && !perm_pass2 && !perm_unq_exp(val) && perm_inner_at(val)) report(f, ln, "permission", "argv expansion " v " can carry permission flags" sfx)
-        if (fl == "--dangerously-skip-permissions") { report(f, ln, "permission", "--dangerously-skip-permissions skips every permission check" sfx); continue }
-        if (fl == "--allow-dangerously-skip-permissions") { report(f, ln, "permission", "--allow-dangerously-skip-permissions lets the session turn permission checks off" sfx); continue }
-        if (fl == "--settings") { report(f, ln, "permission", "--settings loads a file that can grant permissions" sfx); continue }
-        if (fl == "--mcp-config") { report(f, ln, "permission", "--mcp-config adds tools from a config file" sfx); continue }
-        if (fl == "--add-dir") { report(f, ln, "permission", "--add-dir widens file access past the working directory" sfx); continue }
+        if (hasv && !perm_pass2 && perm_unq_exp(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        if (hasv && !perm_pass2 && !perm_unq_exp(val) && perm_inner_at(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        if (fl == "--dangerously-skip-permissions") { perm_report(f, ln, "--dangerously-skip-permissions", "--dangerously-skip-permissions skips every permission check" sfx); continue }
+        if (fl == "--allow-dangerously-skip-permissions") { perm_report(f, ln, "--allow-dangerously-skip-permissions", "--allow-dangerously-skip-permissions lets the session turn permission checks off" sfx); continue }
+        if (fl == "--settings") { perm_report(f, ln, "--settings", "--settings loads a file that can grant permissions" sfx); continue }
+        if (fl == "--mcp-config") { perm_report(f, ln, "--mcp-config", "--mcp-config adds tools from a config file" sfx); continue }
+        if (fl == "--add-dir") { perm_report(f, ln, "--add-dir", "--add-dir widens file access past the working directory" sfx); continue }
         if (fl == "--permission-mode") {
             if (!hasv) {
-                if (a + 1 > nav) { report(f, ln, "permission", "--permission-mode has no value" sfx); continue }
+                if (a + 1 > nav) { perm_report(f, ln, "--permission-mode", "--permission-mode has no value" sfx); continue }
                 a++; val = avx[a]; dval = avv[a]
             }
-            if (!perm_static(val)) { report(f, ln, "permission", "--permission-mode value is not a static literal: " val sfx); continue }
+            if (!perm_static(val)) { perm_report(f, ln, "--permission-mode", "--permission-mode value is not a static literal: " val sfx); continue }
             mode = dval
-            if (!(mode in okmode)) report(f, ln, "permission", "--permission-mode " mode " is off the safe mode list (default plan dontAsk)" sfx)
+            if (!(mode in okmode)) perm_report(f, ln, "--permission-mode", "--permission-mode " mode " is off the safe mode list (default plan dontAsk)" sfx)
             continue
         }
         if (fl == "--disallowedTools" || fl == "--disallowed-tools") {
@@ -522,7 +628,7 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             # any permission flag.
             while (a + 1 <= nav && !(avt[a + 1] == "W" && avx[a + 1] ~ /^-/)) {
                 a++
-                if (perm_splits(avx[a]) || perm_inner_at(avx[a])) report(f, ln, "permission", "argv expansion " avx[a] " can carry permission flags" sfx)
+                if (perm_splits(avx[a]) || perm_inner_at(avx[a])) perm_report(f, ln, "argv", "argv expansion " avx[a] " can carry permission flags" sfx)
             }
             continue
         }
@@ -575,20 +681,20 @@ function perm_brace(w,    sq, n, i, c, q, d, sep, k, nest, cl, op) {
 # flag is rewritten to its unquoted form, perm_check runs again, and the argv is restored.
 # Pass 1 (perm_check over the argv as written) is unchanged, so pass 2 only adds findings.
 function perm_check2(f, ln, sfx,    a, n, u, nm, psfx, ot, ox, ov) {
-    if (perm_marker && perm_rl > 0) return
-    psfx = perm_marker ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
+    if (perm_marker && !perm_narrow && perm_rl > 0) return
+    psfx = (perm_marker && perm_rl == 0) ? sfx " (claude-perm-ok marker needs a non-empty reason)" : sfx
     n = 0
     for (a = 1; a <= nav; a++) {
         ot[a] = avt[a]; ox[a] = avx[a]; ov[a] = avv[a]
-        if (perm_brace(avx[a])) { report(f, ln, "permission", "brace expansion makes this argv word not a static literal: " avx[a] psfx); continue }
+        if (perm_brace(avx[a])) { perm_report(f, ln, "brace", "brace expansion makes this argv word not a static literal: " avx[a] psfx); continue }
         if (avt[a] != "X") continue
         # A word that opens with a literal --name= keeps a static name; only its value is escaped.
-        if (ava[a] && index(avx[a], "\\") > 0 && avv[a] ~ /^--?[A-Za-z]/ && avx[a] !~ /^--?[A-Za-z][A-Za-z0-9-]*=/) { report(f, ln, "permission", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx); continue }
+        if (ava[a] && index(avx[a], "\\") > 0 && avv[a] ~ /^--?[A-Za-z]/ && avx[a] !~ /^--?[A-Za-z][A-Za-z0-9-]*=/) { perm_report(f, ln, "argv", "ANSI-C escape makes this flag word not a static literal: " avx[a] psfx) }   # no continue: pass 2 checks the decoded flag by its real name
         u = avv[a]
         if (u !~ /^-/) continue
         if (u ~ /^-+([ \t\n]|$)/) continue   # dashes then a space: a prompt such as "- fix $x"
         nm = u; sub(/=.*/, "", nm)
-        if (!perm_static(nm)) { report(f, ln, "permission", "flag name is not a static literal: " avx[a] psfx); continue }
+        if (!perm_static(nm)) { perm_report(f, ln, "flagname", "flag name is not a static literal: " avx[a] psfx); continue }   # its own key: an argv marker must not silence an unknown flag
         if (nm !~ /^--?[A-Za-z][A-Za-z0-9-]*$/) continue
         avt[a] = "W"; avx[a] = u; avv[a] = u; n++
     }
@@ -645,12 +751,13 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         prefix_ok = 1; hast = 0; j = i - 1
         while (j >= 1 && !is_stop(j)) {
             if (!ptok_ok(j)) { prefix_ok = 0; break }
-            if (is_timeout_tok(j)) hast = 1
+            if (is_claude_word(j) && !is_timeout_tok(j)) { prefix_ok = 0; break }   # an earlier claude word owns the site
+            if (is_timeout_tok(j) || (tt[j] == "W" && (tx[j] in fn_tmo))) hast = 1
             j--
         }
         if (!prefix_ok) continue
         nav = 0
-        if (!inner) { site_marker = 0; reason_len = 0; perm_marker = 0; perm_rl = 0 }
+        if (!inner) { site_marker = 0; reason_len = 0; perm_reset() }
         if (j >= 1 && tt[j] == "AO") {
             aopen = j; name = tx[j]
             for (ac = i; ac <= ntk && tt[ac] != "AC"; ac++) ;
@@ -668,12 +775,14 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
                 if (!inner) mk_range(tl[ks], range_hi(ke), perm_range_hi(ke))
             }
             if (!hasexec) hast = hast
+            if (!inner) sited[i] = 1
             site_finish(f, tl[i], hast, mrg)
         } else {
             s = stmt_start(i); e = stmt_end(i)
             gather(i + 1)
             if (!inner) mk_range(tl[s], range_hi(e), perm_range_hi(e))
             mrg = (tc[i] && merge_scan(s, e)) ? 1 : 0
+            if (!inner) sited[i] = 1
             site_finish(f, tl[i], hast, mrg)
         }
     }
@@ -692,9 +801,10 @@ function analyze(f, inner,    i, j, s, e, k, prefix_ok, hast, aopen, ac, name, n
         if (substr(t, length(t), 1) != substr(t, 1, 1)) continue
         npf++
         pf_text[npf] = substr(t, 2, length(t) - 2); pf_line[npf] = tl[k]; pf_q[npf] = substr(t, 1, 1)
-        site_marker = 0; reason_len = 0; perm_marker = 0; perm_rl = 0
+        site_marker = 0; reason_len = 0; perm_reset()
         mk_range(tl[s], range_hi(stmt_end(i)), perm_range_hi(stmt_end(i)))
         pf_mark[npf] = site_marker; pf_rl[npf] = reason_len; pf_pmark[npf] = perm_marker; pf_prl[npf] = perm_rl
+        pf_pnar[npf] = perm_narrow; pf_pkeys[npf] = perm_keys
     }
 }
 
@@ -738,10 +848,77 @@ function pf_decode(s, q,    out, n, i, c, nx, j, d, v, digs, mx, base, hex) {
     return out
 }
 
-function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
+# The fail-closed pass: a claude call the strict pass did not turn into a site.
+function brace_claude(k,    t) { if (tt[k] != "W" || tx[k] !~ /\{[^}]*,[^}]*\}/) return 0; t = tx[k]; gsub(/[{},]/, "", t); return (index(t, "claude") > 0) }
+function brace_print(k) { return (tt[k] == "W" && tx[k] ~ /[{,](-p|--print)[,}=]/) }
+# shell_c_word: word k is the -c string of a shell; options may sit before or after -c
+# (bash -o pipefail -c, bash -e -c, bash -ce). Words are read by value, so "bash" "-c" count.
+function static_word(j) { return (tt[j] == "W" || (tt[j] == "X" && index(tv[j], "$") == 0)) }
+function shell_c_word(k,    j, s, sawc) {
+    s = stmt_start(k); sawc = 0
+    for (j = k - 1; j >= s && static_word(j); j--) {
+        if (bname(tv[j]) ~ /^(bash|sh|zsh|dash)$/) return sawc
+        if (tv[j] ~ /^-[A-Za-z]*c[A-Za-z]*$/) { sawc = 1; continue }
+        if (tv[j] ~ /^[-+]/) continue
+        if (j > s && tv[j - 1] ~ /^[-+][oO]$/) { j--; continue }   # the value of -o / +O
+        return 0
+    }
+    return 0
+}
+function shell_string_call(k,    v) {
+    if (k < 2) return 0
+    if (!((static_word(k - 1) && tv[k - 1] == "eval") || shell_c_word(k))) return 0
+    v = " " tv[k] " "
+    gsub(/[\t\n\r]/, " ", v)   # a tab or newline splits words just like a space
+    # a quote may wrap claude or the flag: '"claude" -p x', 'claude "-p" x'
+    return ((v ~ /[ ;&|(`\/"']claude(-code)?[ ;&|)`"']/ || tolower(v) ~ /\$\{?[a-z_]*claude/) && v ~ /[ "'](-[A-Za-z]*p[A-Za-z]*|--print)[ =;&|)`"']/)
+}
+# fb_print_after: claude's own argv after word k holds a print flag. The search ends at "--" and
+# at a plain word that is no flag's value (a subcommand or path: git -C "$claude_repo" log -p).
+# A short cluster counts only when every letter is a claude short flag, so find -type and
+# -print0 are not print flags.
+function fb_print_after(k, e,    j) {
+    for (j = k + 1; j <= e; j++) {
+        if (tt[j] == "(") { j = skip_nested(j); continue }
+        if (tt[j] == "R") { j += redir_owns(j); continue }
+        if (tt[j] != "W" && tt[j] != "X") return 0
+        if (tv[j] == "--") return 0
+        if (tv[j] == "--print" || tv[j] ~ /^--print=/ || tv[j] ~ /^-[cdhnrvw]*p[cdhnprvw]*$/ || print_exp(j) || brace_print(j)) return 1
+        if (tv[j] !~ /^-/ && !((tt[j - 1] == "W" || tt[j - 1] == "X") && tv[j - 1] ~ /^-/)) return 0
+    }
+    return 0
+}
+# cmd_end stops at && and ||, unlike stmt_end, so a later strict site cannot hide an earlier call.
+function cmd_end(k) { while (k < ntk && !is_stop(k + 1)) k++; return k }
+function fallback_scan(f,    k, s, e, j, c, pr, l) {
+    split("", fb_done)
+    for (k = 1; k <= ntk; k++) {
+        if (tt[k] != "W" && tt[k] != "X") continue
+        c = 0
+        if ((is_claude_word(k) && tv[k] !~ /[ \t]/) || brace_claude(k)) c = 1
+        else if (shell_string_call(k)) c = 2
+        if (!c) continue
+        s = stmt_start(k); e = cmd_end(k)
+        if (s in fb_done) continue
+        for (j = s; j <= e; j++) if (j in sited) c = 0
+        if (!c) continue
+        if (tc[k] == tc[s] && (bname(tx[s]) in NONEXEC)) continue
+        pr = (c == 2 || brace_print(k) || fb_print_after(k, e))
+        if (!pr) continue
+        fb_done[s] = 1
+        for (l = tl[s]; l <= tl[e]; l++) if (cli_ok_line(l)) c = 0
+        if (c) report(f, tl[k], "unrecognized-call", "claude runs in a form the gate cannot check (" tx[k] "); call it as a plain timed command, or end its statement with " MARKER " <reason>")
+    }
+}
+
+function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined, nk, kl, q) {
     tt[ntk + 1] = ""; tt[ntk + 2] = ""
     npf = 0
+    split("", sited)
+    fn_scan()
     analyze(cur, 0)
+    fallback_scan(cur)
+    for (p = 1; p <= nhb; p++) if (!cli_ok_line(hdoc_bad[p])) report(cur, hdoc_bad[p], "runner-unparsed", "a runner heredoc that names claude is not parseable shell; fix its syntax or write the runner as a file")
     for (p = 1; p <= npf; p++) {
         txt = pf_decode(pf_text[p], pf_q[p])
         # Skip a payload that cannot name claude: drop quotes, backslashes, $ and newlines (which can split the word) and look for it.
@@ -770,7 +947,9 @@ function finish_file(    p, cmd, rec, n, fld, pfn, txt, joined) {
             if (tolower(txt) ~ PF_CALL_RE && !(pf_mark[p] && pf_rl[p] > 0)) report(cur, pf_line[p], "printf-unparsed", "printf payload is not parseable shell; write the runner as a file")
             continue
         }
-        site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
+        site_marker = pf_mark[p]; reason_len = pf_rl[p]; perm_reset(); perm_marker = pf_pmark[p]; perm_rl = pf_prl[p]
+        perm_narrow = pf_pnar[p]; perm_keys = pf_pkeys[p]
+        nk = split(perm_keys, kl, " "); for (q = 1; q <= nk; q++) pkeys[kl[q]] = 1
         force_ln = pf_line[p]
         analyze(cur, 1)
         force_ln = 0
@@ -790,8 +969,10 @@ BEGIN {
     _n = split(PERM_READONLY_TOOLS, _pr, " "); for (_i = 1; _i <= _n; _i++) rotool[_pr[_i]] = 1
     _n = split(PERM_NEUTRAL, _pn, " "); for (_i = 1; _i <= _n; _i++) neutral[_pn[_i]] = 1
     _n = split(PERM_BYNAME, _pb, " "); for (_i = 1; _i <= _n; _i++) byname[_pb[_i]] = 1
-    n = split("timeout gtimeout caffeinate env exec nohup command nice perl", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
+    n = split("timeout gtimeout caffeinate env exec nohup command nice perl time sudo doas stdbuf setsid flock ionice chrt taskset xargs npx bunx pnpx coproc", la, " "); for (i = 1; i <= n; i++) WRAP[la[i]] = 1
+    CLAUDE_BASE_RE = "^claude(-code)?(@[^/]*)?$"
     n = split("! if then do else elif while until {", la, " "); for (i = 1; i <= n; i++) STOPW[la[i]] = 1
+    n = split("echo printf : true test [ [[ grep egrep fgrep rg sed awk jq read case", la, " "); for (i = 1; i <= n; i++) NONEXEC[la[i]] = 1
     PF_ESC["\\"] = "\\"; PF_ESC["a"] = sprintf("%c", 7); PF_ESC["b"] = sprintf("%c", 8)
     PF_ESC["e"] = sprintf("%c", 27); PF_ESC["E"] = PF_ESC["e"]; PF_ESC["f"] = sprintf("%c", 12)
     PF_ESC["n"] = "\n"; PF_ESC["r"] = "\r"; PF_ESC["t"] = "\t"; PF_ESC["v"] = sprintf("%c", 11)
@@ -868,7 +1049,7 @@ main() {
     tmpd="$(mktemp -d)" || die "mktemp failed"
     trap 'rm -rf "$tmpd"' EXIT
     tok="$tmpd/tokens.tsv"
-    if ! python3 -I "$WALKER" --view=tokens --format=tsv "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
+    if ! python3 -I "$WALKER" --view=tokens --format=tsv --heredocs=runner "${files[@]}" > "$tok" 2> "$tmpd/walker.err"; then
         die "$(cat "$tmpd/walker.err")"
     fi
     awk -v stats="$stats" -v WALKER="$WALKER" -v PFDIR="$tmpd" -v ALLOWED="$ALLOWED_FLAGS" -v VARIADIC="$VARIADIC_FLAGS" \
@@ -882,7 +1063,7 @@ main() {
         1)
             echo "check-claude-cli-invocation: a claude -p call site has a flaw (see the lines above)." >&2
             echo "fix: correct the call, or end its statement with # claude-cli-ok: <reason>" >&2
-            echo "fix (permission only): end the statement with # claude-perm-ok: <reason>" >&2
+            echo "fix (permission only): end the statement with # claude-perm-ok(<perm-key>): <reason>" >&2
             exit 1
             ;;
         *) die "awk failed (exit $rc)" ;;

@@ -25,7 +25,9 @@
 #   The function is a pure query. It writes no files, mutates no globals, and
 #   MUST NOT touch the attempt counter or any queue/ sidecar. Its only external
 #   effect is a read-only gh query: `gh pr view` when a dependency is a PR
-#   number, `gh pr list --head <slug>` when a slug dependency is in done/.
+#   number, `gh pr list --head <branch>` when a slug dependency is in done/ or
+#   skipped/, or in done.archive/ or skipped.archive/ while not in queue/ or
+#   icebox/. A slug in none of these is `unmet` with no gh call.
 #
 # Why "always return 0": both call sites run under set -euo pipefail. A function
 # returning non-zero inside RESULT=$(plan_depends_on_status ...) aborts the entire
@@ -34,6 +36,54 @@
 # via exit code because its caller wraps it in an `if`.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+
+# skipped_plan_merged_pr <gh> <skipped dir> <handoff dir> <plan name>: print the
+# URL of a MERGED PR on the skipped plan's branch and return 0. The branch is the
+# handoff's "branch" field when one is left, else the slug. Only a PR merged after
+# the plan file was written counts. Any gh error, or no such PR, prints nothing
+# and returns 1. Also called by the merged sweep in bin/automouse/self-heal.
+skipped_plan_merged_pr() {
+    local gh=$1 skipped_dir=$2 handoff="$3/$4.json" name=$4
+    local slug="${4%.md}" branch="" url row merged_at plan_mtime
+    if [ -f "$handoff" ]; then
+        branch=$(jq -r '.branch // empty' "$handoff" 2>/dev/null) || branch=""
+    fi
+    { [ -n "$branch" ] && [ "$branch" != "null" ]; } || branch=$slug
+    plan_mtime=$(stat -L -c %Y "$skipped_dir/$name" 2>/dev/null \
+                 || stat -L -f %m "$skipped_dir/$name" 2>/dev/null) || return 1
+    # gh prints "<merged epoch> <url>". A PR merged before the plan file was
+    # written belongs to an older plan that reused the branch name: ignore it.
+    row=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." \
+          && GH_PROMPT_DISABLED=1 "$gh" pr list --head "$branch" \
+                 --state merged --limit 1 --json url,mergedAt \
+                 --jq '.[0] | select(. != null) | "\(.mergedAt | fromdateiso8601) \(.url)"' \
+                 2>/dev/null) || return 1
+    [ -n "$row" ] || return 1
+    merged_at=${row%% *}
+    url=${row#* }
+    [ "$merged_at" -gt "$plan_mtime" ] 2>/dev/null || return 1
+    printf '%s\n' "$url"
+}
+
+# archived_plan_merged <gh> <automouse dir> <plan name>: return 0 when the runner
+# archived the plan's done/ or skipped/ entry and skipped_plan_merged_pr finds its
+# merged PR. A plan that is live again (queue/, icebox/ or skipped/) never counts:
+# re-queueing leaves the old archive entry behind.
+archived_plan_merged() {
+    local gh=$1 dir=$2 name=$3 f sub
+    for f in "$dir"/{queue,icebox}/[0-9][0-9][0-9]-"$name" \
+             "$dir"/{queue,icebox,skipped}/"$name"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then return 1; fi
+    done
+    for sub in done.archive skipped.archive; do
+        [ -e "$dir/$sub/$name" ] || continue
+        if skipped_plan_merged_pr "$gh" "$dir/$sub" "$dir/handoff" "$name" >/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 plan_depends_on_status() {
     local plan_file="$1"
 
@@ -106,6 +156,9 @@ plan_depends_on_status() {
         done_dir="$(cd "$(dirname "$plan_file")/.." 2>/dev/null && pwd)/done"
     fi
 
+    # skipped/ and handoff/ sit beside done/ in the automouse directory.
+    local nightly_dir="${done_dir%/*}"
+
     # ── 5. Resolve each dependency in declared order ──────────────────────────
     : "${GH:=gh}"
     local repo_root
@@ -135,7 +188,7 @@ plan_depends_on_status() {
             continue
         fi
 
-        # 5c. Plan slug — done/ membership is necessary, a MERGED PR is sufficient.
+        # 5c. Plan slug — needs a done/ (or skipped/) entry AND a MERGED PR.
         # A plan lands in done/ when post-plan finishes, which can be before its
         # PR merges (auto-merge armed, held for human signoff, or later closed).
         if [ ! -d "$done_dir" ]; then
@@ -143,6 +196,16 @@ plan_depends_on_status() {
             return 0
         fi
         if ! { [ -e "$done_dir/$dep.md" ] || [ -L "$done_dir/$dep.md" ]; }; then
+            # A skipped plan can still ship by hand. self-heal then moves it to
+            # done/, but `run plan <slug>` never calls self-heal, so ask here too.
+            if [ -e "$nightly_dir/skipped/$dep.md" ] \
+               && skipped_plan_merged_pr "$GH" "$nightly_dir/skipped" \
+                      "$nightly_dir/handoff" "$dep.md" >/dev/null; then
+                continue
+            fi
+            if archived_plan_merged "$GH" "$nightly_dir" "$dep.md"; then
+                continue
+            fi
             printf 'unmet:%s\n' "$dep"
             return 0
         fi

@@ -60,6 +60,7 @@ if [ "$1" = "pr" ] && [ "$2" = "diff" ]; then
     exit 0
 fi
 if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "POST" ] && [[ "$*" == *--input* ]]; then
+    [ -n "${GH_REVIEW_POST_FAIL:-}" ] && exit 1
     input_file=""
     for ((i=1; i<=$#; i++)); do
         if [ "${!i}" = "--input" ]; then j=$((i+1)); input_file="${!j}"; fi
@@ -870,12 +871,15 @@ reset_outputs
 f33="$BASE_TMP/f33.json"
 printf '[{"path":"classes/Foo.php","line":12,"body":"Nit Z","score":70,"label":"nit","bug_class":"magic-number","other_instances":["classes/Foo.php:40"]}]' > "$f33"
 post_review_findings 42 deadbeefcafe "Code review" "$f33"
-assert_jq "case33: marker line 1, score line 2, bold Nit" \
-    '.comments[0].body | startswith("<!-- label: nit -->\n<!-- score: 70 -->\n**Nit**")' "$REVIEW_OUT"
-# shellcheck disable=SC2016  # backticks are literal markdown in the jq string
-assert_jq "case33: bug class rendered" '.comments[0].body | contains("bug class: `magic-number`")' "$REVIEW_OUT"
+assert_absent   "case33: nit opens no review thread" "$REVIEW_OUT"
+assert_contains "case33: nit in plain comment with path:line" "$COMMENT_OUT" "classes/Foo.php:12"
+assert_contains "case33: label marker" "$COMMENT_OUT" "<!-- label: nit -->"
+assert_contains "case33: score marker" "$COMMENT_OUT" "<!-- score: 70 -->"
+assert_contains "case33: bold Nit" "$COMMENT_OUT" "**Nit**"
+# shellcheck disable=SC2016  # backticks are literal markdown
+assert_contains "case33: bug class rendered" "$COMMENT_OUT" 'bug class: `magic-number`'
 # shellcheck disable=SC2016
-assert_jq "case33: other instances rendered" '.comments[0].body | contains("`classes/Foo.php:40`")' "$REVIEW_OUT"
+assert_contains "case33: other instances rendered" "$COMMENT_OUT" '`classes/Foo.php:40`'
 
 # case 34: missing label defaults to important
 reset_outputs
@@ -901,8 +905,13 @@ printf '%s' '[{"path":"classes/Foo.php","line":12,"body":"n","score":70,"label":
  {"path":"classes/Foo.php","line":12,"body":"i82","score":82,"label":"important"},
  {"path":"classes/Foo.php","line":12,"body":"i90","score":90,"label":"important"}]' > "$f36"
 post_review_findings 42 deadbeefcafe "Code review" "$f36"
-assert_jq "case36: order important(90,82), nit, pre-existing" \
-    '.comments | map(.body | capture("<!-- score: (?<s>[0-9]+)") | .s) == ["90","82","70","85"]' "$REVIEW_OUT"
+assert_jq "case36: only importants inline, sorted 90,82" \
+    '.comments | map(.body | capture("<!-- score: (?<s>[0-9]+)") | .s) == ["90","82"]' "$REVIEW_OUT"
+if [ "$(grep -oE '<!-- score: [0-9]+' "$COMMENT_OUT" | grep -oE '[0-9]+$' | tr '\n' ' ')" = "70 85 " ]; then
+    ok "case36: comment lists the nit before the pre-existing"
+else
+    fail "case36: comment order of nit and pre-existing is wrong"
+fi
 
 # case 36b: pre-existing on an added (+) line is forced back to important;
 # pre-existing on a context line keeps its label
@@ -913,19 +922,24 @@ printf '%s' '[{"path":"classes/Foo.php","line":12,"body":"added","score":90,"lab
 post_review_findings 42 deadbeefcafe "Code review" "$f36b"
 assert_jq "case36b: added-line pre-existing becomes important" \
     '.comments[0].body | startswith("<!-- label: important -->")' "$REVIEW_OUT"
-assert_jq "case36b: context-line pre-existing keeps label" \
-    '.comments[1].body | startswith("<!-- label: pre-existing -->")' "$REVIEW_OUT"
+assert_jq "case36b: one inline thread" '.comments | length == 1' "$REVIEW_OUT"
+assert_contains "case36b: context-line pre-existing keeps label in comment" "$COMMENT_OUT" "<!-- label: pre-existing -->"
+assert_contains "case36b: context-line anchor" "$COMMENT_OUT" "classes/Foo.php:10"
 
-# case 37: nit cap keeps the five highest-scored nits, never an important
+# case 37: nit cap keeps the five highest-scored nits, never an important.
+# A cap slice widened to .[:99] would keep 61 and 62.
 reset_outputs
 f37="$BASE_TMP/f37.json"
 jq -n '[range(61;68) | {path:"classes/Foo.php",line:12,body:("nit " + tostring),score:.,label:"nit"}]
        + [{path:"classes/Foo.php",line:12,body:"imp",score:90,label:"important"}]' > "$f37"
 post_review_findings 42 deadbeefcafe "Code review" "$f37"
-assert_jq "case37: 5 nits + 1 important posted" '.comments | length == 6' "$REVIEW_OUT"
-assert_not_contains "case37: lowest nit 61 dropped" "$REVIEW_OUT" "<!-- score: 61 -->"
-assert_not_contains "case37: nit 62 dropped" "$REVIEW_OUT" "<!-- score: 62 -->"
-assert_jq "case37: envelope counts post-cap" '.body | contains("Found 6 issue(s)")' "$REVIEW_OUT"
+assert_jq "case37: only the important posts inline" '.comments | length == 1' "$REVIEW_OUT"
+assert_not_contains "case37: lowest nit 61 dropped" "$COMMENT_OUT" "<!-- score: 61 -->"
+assert_not_contains "case37: nit 62 dropped" "$COMMENT_OUT" "<!-- score: 62 -->"
+assert_contains "case37: nit 63 kept" "$COMMENT_OUT" "<!-- score: 63 -->"
+assert_contains "case37: nit 67 kept" "$COMMENT_OUT" "<!-- score: 67 -->"
+assert_jq "case37: envelope counts inline findings only" '.body | contains("Found 1 issue(s)")' "$REVIEW_OUT"
+assert_contains "case37: comment counts the 5 kept nits" "$COMMENT_OUT" "Found 5 issue(s)"
 
 # case 38: off-diff pre-existing goes to the fallback comment with its label
 reset_outputs
@@ -936,6 +950,7 @@ assert_contains "case38: bold Pre-existing label" "$COMMENT_OUT" "**Pre-existing
 assert_contains "case38: label marker" "$COMMENT_OUT" "<!-- label: pre-existing -->"
 assert_contains "case38: path:line anchor kept" "$COMMENT_OUT" "classes/Foo.php:999"
 assert_absent   "case38: no review POST" "$REVIEW_OUT"
+assert_not_contains "case38: short head deadbeefcafe writes no reviewed-head" "$COMMENT_OUT" "reviewed-head"
 
 # case 39: an important inline thread survives alongside an off-diff pre-existing
 reset_outputs
@@ -943,7 +958,8 @@ f39="$BASE_TMP/f39.json"
 printf '[{"path":"classes/Foo.php","line":12,"body":"Imp","score":90,"label":"important"},{"path":"classes/Foo.php","line":999,"body":"Old","score":85,"label":"pre-existing"}]' > "$f39"
 post_review_findings 42 deadbeefcafe "Code review" "$f39"
 assert_jq "case39: important stays inline" '.comments | length == 1' "$REVIEW_OUT"
-assert_contains "case39: pre-existing in fallback" "$COMMENT_OUT" "Found 1 issue(s) that could not be anchored"
+assert_contains "case39: pre-existing in plain comment" "$COMMENT_OUT" "Found 1 issue(s) not posted as inline threads"
+assert_not_contains "case39: old could-not-be-anchored wording gone" "$COMMENT_OUT" "could not be anchored"
 
 # case 40: gh pr diff fails -> pre-existing relabeled important, fallback comment still posts
 reset_outputs
@@ -962,7 +978,67 @@ jq -n '[range(70;73) | {path:"classes/Foo.php",line:12,body:"n",score:.,label:"n
 SAVED_NIT_CAP="$PRF_NIT_CAP"; PRF_NIT_CAP=2
 post_review_findings 42 deadbeefcafe "Code review" "$f39b"
 PRF_NIT_CAP="$SAVED_NIT_CAP"
-assert_jq "case39b: PRF_NIT_CAP=2 keeps two nits" '.comments | length == 2' "$REVIEW_OUT"
+assert_absent   "case39b: nits open no review" "$REVIEW_OUT"
+assert_contains "case39b: nit 72 kept under PRF_NIT_CAP=2" "$COMMENT_OUT" "<!-- score: 72 -->"
+assert_contains "case39b: nit 71 kept under PRF_NIT_CAP=2" "$COMMENT_OUT" "<!-- score: 71 -->"
+assert_not_contains "case39b: nit 70 capped" "$COMMENT_OUT" "<!-- score: 70 -->"
+
+# ── cases NP1-NP7: nit and pre-existing findings go to the plain comment ──
+# NP3, NP4 and NP7 sit after case 2095, which builds the reader stub they replay.
+HNP=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+# NP1: every position (added line, context line, whole file)
+reset_outputs
+fnp1="$BASE_TMP/fnp1.json"
+printf '%s' '[{"path":"classes/Foo.php","line":12,"body":"added nit","score":70,"label":"nit"},
+ {"path":"classes/Foo.php","line":10,"body":"ctx old","score":85,"label":"pre-existing"},
+ {"path":"classes/Whole.php","line":0,"body":"file nit","score":65,"label":"nit"}]' > "$fnp1"
+post_review_findings 42 "$HNP" "Code review" "$fnp1" 2>/dev/null
+assert_absent   "NP1: no review POST" "$REVIEW_OUT"
+assert_contains "NP1: added-line nit anchor" "$COMMENT_OUT" "classes/Foo.php:12"
+assert_contains "NP1: context-line anchor" "$COMMENT_OUT" "classes/Foo.php:10"
+assert_contains "NP1: whole-file path" "$COMMENT_OUT" "classes/Whole.php"
+assert_contains "NP1: section heading" "$COMMENT_OUT" "**Nits and pre-existing findings**"
+assert_contains "NP1: comment counts three" "$COMMENT_OUT" "Found 3 issue(s)"
+assert_not_contains "NP1: line 0 shows no :0" "$COMMENT_OUT" "classes/Whole.php:0"
+
+# NP2: an important stays inline, alone, beside a nit on the same line
+reset_outputs
+fnp2="$BASE_TMP/fnp2.json"
+printf '%s' '[{"path":"classes/Foo.php","line":12,"body":"imp","score":90,"label":"important"},
+ {"path":"classes/Foo.php","line":12,"body":"nit","score":70,"label":"nit"}]' > "$fnp2"
+post_review_findings 42 "$HNP" "Code review" "$fnp2" 2>/dev/null
+assert_jq "NP2: one inline thread" '.comments | length == 1' "$REVIEW_OUT"
+assert_jq "NP2: inline thread is important" 'all(.comments[]; .body | startswith("<!-- label: important -->"))' "$REVIEW_OUT"
+assert_jq "NP2: envelope counts inline only" '.body | contains("Found 1 issue(s)")' "$REVIEW_OUT"
+assert_contains "NP2: nit in plain comment" "$COMMENT_OUT" "<!-- label: nit -->"
+assert_not_contains "NP2: important not repeated in comment" "$COMMENT_OUT" "<!-- label: important -->"
+
+# NP5: a 40-char uppercase head is not a head. A guard loosened to
+# ^[0-9a-fA-F]+$ would write the line here.
+reset_outputs
+fnp5="$BASE_TMP/fnp5.json"
+printf '[{"path":"classes/Foo.php","line":12,"body":"n","score":70,"label":"nit"}]' > "$fnp5"
+post_review_findings 42 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "Code review" "$fnp5" 2>/dev/null
+assert_not_contains "NP5: uppercase head writes no reviewed-head" "$COMMENT_OUT" "reviewed-head"
+
+# NP6: a nit-only review still writes the done marker
+reset_outputs; rm -f "$PRF_DONE_FAIL_FLAG"
+rcnp6=0; post_review_findings 42 "$HNP" "Code review" "$fnp5" 2>/dev/null || rcnp6=$?
+if [ "$rcnp6" -ne 0 ] && [ -e "$PRF_DONE_FAIL_FLAG" ]; then
+    ok "NP6: nit-only review attempts the done marker (no GH_TREE: nonzero rc and flag)"
+else
+    fail "NP6: without GH_TREE got rc $rcnp6; the done marker was not attempted"
+fi
+reset_outputs; rm -f "$PRF_DONE_FAIL_FLAG"
+rcnp6=0; GH_TREE=3333333333333333333333333333333333333333 post_review_findings 42 "$HNP" "Code review" "$fnp5" 2>/dev/null || rcnp6=$?
+if [ "$rcnp6" -eq 0 ] && [ ! -e "$PRF_DONE_FAIL_FLAG" ]; then
+    ok "NP6: with GH_TREE the nit-only review returns 0 and leaves no flag"
+else
+    fail "NP6: with GH_TREE got rc $rcnp6 or a flag"
+fi
+assert_absent "NP6: nit-only review posts no review" "$REVIEW_OUT"
+rm -f "$PRF_DONE_FAIL_FLAG"
 
 # ── structural case 25: every emitter surface forbids hand-writing the comment ──
 # Backlog E24: Phase 4B's posting step used to mandate the helper in prose only, so a
@@ -1659,6 +1735,54 @@ else
     fail "case2095 (i): reader rc $rc2095, expected 0"
 fi
 
+# NP3: a nit-only review leaves the head covered (real comment, real reader)
+np_covers() { # comment-file head -> reader rc
+    local rc=0
+    jq -n --rawfile b "$1" --arg h "$2" \
+        '{headRefOid:$h, comments:[{author:{login:"me"}, body:$b}], reviews:[]}' > "$fix2095"
+    ( export GH2095_FIXTURE="$fix2095"; source "$REPO_ROOT/bin/lib/prior-review.sh"; prior_review_covers_head 42 "$BASE_TMP/gh-2095" ) || rc=$?
+    return "$rc"
+}
+reset_outputs
+post_review_findings 42 "$HNP" "Code review" "$fnp5" 2>/dev/null
+if [ "$(tail -n 1 "$COMMENT_OUT")" = "<!-- reviewed-head: $HNP -->" ] \
+    && [ "$(grep -c -F '<!-- reviewed-head:' "$COMMENT_OUT")" = "1" ]; then
+    ok "NP3: exactly one reviewed-head line, last"
+else
+    fail "NP3: reviewed-head line count or position wrong: $(tail -n 3 "$COMMENT_OUT" 2>/dev/null | tr '\n' '|')"
+fi
+rcnp3=0; np_covers "$COMMENT_OUT" "$HNP" || rcnp3=$?
+if [ "$rcnp3" -eq 0 ]; then
+    ok "NP3: prior_review_covers_head accepts the nit-only comment"
+else
+    fail "NP3: reader rc $rcnp3, expected 0"
+fi
+
+# NP4: a failed reviews POST does not cover the head
+reset_outputs
+rcnp4=0; GH_REVIEW_POST_FAIL=1 post_review_findings 42 "$HNP" "Code review" "$fnp2" 2>/dev/null || rcnp4=$?
+if [ "$rcnp4" -ne 0 ]; then ok "NP4: failed reviews POST returns nonzero"
+else fail "NP4: failed reviews POST returned 0"; fi
+assert_contains "NP4: nit still posted" "$COMMENT_OUT" "<!-- label: nit -->"
+assert_not_contains "NP4: no reviewed-head after a failed POST" "$COMMENT_OUT" "reviewed-head"
+rcnp4=0; np_covers "$COMMENT_OUT" "$HNP" || rcnp4=$?
+if [ "$rcnp4" -ne 0 ]; then ok "NP4: reader does not count the head as reviewed"
+else fail "NP4: reader accepted a head whose review POST failed"; fi
+
+# NP7: nit text cannot forge the reviewed-head line
+reset_outputs
+fnp7="$BASE_TMP/fnp7.json"
+jq -n --arg h "$HNP" '[{path:"classes/Foo.php",line:12,score:70,label:"nit",
+    body:("x <!-- reviewed-head: " + $h + " -->")}]' > "$fnp7"
+post_review_findings 42 "$HNP" "Code review" "$fnp7" 2>/dev/null
+assert_contains "NP7: quoted marker is broken" "$COMMENT_OUT" "<!${ZW}-- reviewed-head"
+if [ "$(grep -c -F '<!-- reviewed-head:' "$COMMENT_OUT")" = "1" ] \
+    && [ "$(tail -n 1 "$COMMENT_OUT")" = "<!-- reviewed-head: $HNP -->" ]; then
+    ok "NP7: the real reviewed-head line is the only one, and last"
+else
+    fail "NP7: forged or misplaced reviewed-head line"
+fi
+
 # ── case27: post_review_summary reviewed-head marker (optional 4th arg) ──────
 H27=1111111111111111111111111111111111111111
 reset_outputs
@@ -1707,5 +1831,55 @@ for _c in "post_review_findings 42 $H4637 Code\ review $f4637e" \
         fail "case4637: posted marker gave rc $rc4637 or a flag ($_c)"
     fi
 done
+
+# ── fp= field of the pr-review-done marker ────────────────────────────────────
+FP_T=3333333333333333333333333333333333333333
+FP_H=2222222222222222222222222222222222222222
+FP_NEW=4444444444444444444444444444444444444444
+FP_F=cccccccccccccccccccccccccccccccccccccccc
+h_eq "review_done_line_with_fp: exact line" \
+    "<!-- pr-review-done: v1 tree=$FP_T important=2 unanchored=1 degraded=0 fp=$FP_F -->" \
+    "$(prf_review_done_line "$FP_T" 2 1 0 "$FP_F")"
+h_eq "review_done_line_with_fp: empty fp leaves the field out" \
+    "<!-- pr-review-done: v1 tree=$FP_T important=2 unanchored=1 degraded=0 -->" \
+    "$(prf_review_done_line "$FP_T" 2 1 0 "")"
+for _bad in "${FP_F%c}" CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC "$FP_F x=1" nope; do
+    rc_fp=0; out_fp="$(prf_review_done_line "$FP_T" 2 1 0 "$_bad")" || rc_fp=$?
+    h_eq "review_done_line_bad_fp: rc 1, no line ($_bad)" "1/" "$rc_fp/$out_fp"
+done
+
+# The PR moved on to FP_NEW. The marker's fp is computed for the head that was
+# reviewed. A head the caller could not name gets no fp at all.
+cat > "$SHIMD/gh-done" <<'SHIM'
+#!/usr/bin/env bash
+case "$1 $2" in
+    "pr view") [ -n "$FP_VIEW" ] || exit 1; printf '%s\n' "$FP_VIEW" ;;
+    "pr comment") printf '%s\n' "$5" > "$FP_OUT" ;;
+    api\ repos/*/commits/*) printf '%s\n' "$GH_TREE" ;;
+    *) exit 1 ;;
+esac
+SHIM
+chmod +x "$SHIMD/gh-done"
+post_fp() { # VIEW HEAD — the marker line posted, with pdf_pr_fingerprint stubbed
+    rm -f "$BASE_TMP/fp-out" "$BASE_TMP/fp-args"
+    (
+        export FP_VIEW="$1" FP_OUT="$BASE_TMP/fp-out" GH_TREE="$FP_T"
+        GH_CMD="$SHIMD/gh-done"
+        pdf_pr_fingerprint() { printf '%s' "$2 $3" > "$BASE_TMP/fp-args"; printf '%s\n' "${FP_STUB-$FP_F}"; }
+        prf_post_review_done 42 "$2" 0 0 0
+    ) >/dev/null 2>&1
+    sed -n '$p' "$BASE_TMP/fp-out" 2>/dev/null
+}
+FP_PLAIN="<!-- pr-review-done: v1 tree=$FP_T important=0 unanchored=0 degraded=0 -->"
+h_eq "post_review_done_fp_from_reviewed_head: marker carries the fp" \
+    "${FP_PLAIN% -->} fp=$FP_F -->" "$(post_fp "$FP_NEW master" "$FP_H")"
+h_eq "post_review_done_fp_from_reviewed_head: computed for the passed-in head" \
+    "master $FP_H" "$(cat "$BASE_TMP/fp-args")"
+h_eq "post_review_done_fp_from_reviewed_head: unnamed head gets no fp" \
+    "${FP_PLAIN/degraded=0/degraded=1}" "$(post_fp "$FP_NEW master" "")"
+h_eq "post_review_done_fp_from_reviewed_head: failed PR read gets no fp" \
+    "$FP_PLAIN" "$(post_fp "" "$FP_H")"
+h_eq "post_review_done_fp_from_reviewed_head: no fingerprint gets no fp" \
+    "$FP_PLAIN" "$(FP_STUB="" post_fp "$FP_NEW master" "$FP_H")"
 
 h_done

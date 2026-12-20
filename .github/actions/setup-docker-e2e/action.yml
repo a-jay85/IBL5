@@ -133,7 +133,7 @@ runs:
       shell: bash
       run: |
         docker compose -f docker-compose.ci.yml exec -T php \
-          chmod o+w /var/www/html/ibl5
+          chmod o+w /var/www/html/ibl5 /var/www/html/ibl5/ibl/IBL
 
     - name: Enable PHP error log file
       if: inputs.with-playwright == 'true'

@@ -100,23 +100,29 @@ func TestRunTransitionPossession_FoulBucketSideSymmetric(t *testing.T) {
 	}
 }
 
-// --- matrix #11: transitionNet = 5.0 − floor1(TD), no position penalty --------
+// --- matrix #11: transitionNet = 5.0 − raw TD, less 4.0 on a rushed three, ×1.25 in the playoffs ------------
 
 func TestTransitionNet(t *testing.T) {
 	cases := []struct {
-		td   int
-		want float64
+		td        int
+		shotClock bool
+		gt        bundle.GameType
+		want      float64
 	}{
-		{5, 0.0},  // 5.0 − 5
-		{0, 4.0},  // floor1(0) = 1 → 5.0 − 1
-		{9, -4.0}, // 5.0 − 9
-		{1, 4.0},  // 5.0 − 1
+		{5, false, bundle.GameTypeRegular, 0.0},  // 5.0 − 5
+		{0, false, bundle.GameTypeRegular, 5.0},  // 5.0 − 0, no floor
+		{9, false, bundle.GameTypeRegular, -4.0}, // 5.0 − 9
+		{1, false, bundle.GameTypeRegular, 4.0},  // 5.0 − 1
+		{1, true, bundle.GameTypeRegular, 0.0},   // 5.0 − 1 − 4
+		{9, false, bundle.GameTypePlayoff, -5.0}, // (5.0 − 9) × 1.25
+		{1, false, bundle.GameTypePlayoff, 5.0},  // (5.0 − 1) × 1.25
+		{9, true, bundle.GameTypePlayoff, -10.0}, // (5.0 − 9 − 4) × 1.25
 	}
 	for _, c := range cases {
 		p := mkPlayer(1, 7, slotPG, 46)
 		p.TD = c.td
-		if got := transitionNet(oc(slotPG, p)); got != c.want {
-			t.Errorf("transitionNet(TD=%d) = %v, want %v", c.td, got, c.want)
+		if got := transitionNet(oc(slotPG, p), c.shotClock, c.gt); got != c.want {
+			t.Errorf("transitionNet(TD=%d, shotClock=%v, type=%d) = %v, want %v", c.td, c.shotClock, c.gt, got, c.want)
 		}
 	}
 }

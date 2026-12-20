@@ -361,6 +361,24 @@ for c in 'grep -q x /tmp/foo.txt' 'grep -q x ~/foo.txt' 'grep -q x "$HOME/foo.tx
 done
 end_case
 
+# jsb-native/ is a private, gitignored repo nested in IBL5, so the CI checkout
+# never has it (backlog#2453). The first four shapes come from PR #4851's plan.
+start_case case_jsb_native_rows_stay_local
+for c in 'cd jsb-native/tools/parity_loop && python3 -m unittest -q tests.test_m3_chain.M1M2PinTest' \
+    'cd jsb-native && python3 tools/parity_loop/tests/offseason_smoke.py' \
+    'bash jsb-native/tools/parity_loop/tests/probe_m3_begin.sh' \
+    "sh -c '! git -C jsb-native check-ignore -q parity/offseason/index.json'" \
+    'python3 jsb-native/tools/parity_loop/tests/test_simdays.py -k stop' \
+    'python3 ./jsb-native/tools/x.py' '(cd jsb-native && python3 x.py)' 'test -f "jsb-native/x"' \
+    'bin/test-x --root=jsb-native'; do
+    chk "stays LOCAL: $c" routes_local "$c"
+done
+for c in 'grep -q x ibl5/docs/decisions/0278-jsb-native-hosted-trace-captures.md' \
+    'bin/test-jsb-native-fixture' 'grep -q x docs/jsb-natives.md'; do
+    chk "routes CI: $c" routes_ci "$c"
+done
+end_case
+
 start_case case_near_miss_rows
 chk "compose exec without -T stays LOCAL" routes_local 'docker compose exec php php -v'
 chk "compose -f other.yml stays LOCAL" routes_local 'docker compose -f other.yml exec -T php php -v'
@@ -775,6 +793,27 @@ rec 1 target.txt 'bash -n bin/foo' ALPHA BETA > "$TMP/nm-ci-want.nul"
 chk "the decoded block holds row 1 only" cmp -s "$TMP/nm-out/records.nul" "$TMP/nm-ci-want.nul"
 end_case
 
+# A record whose check runs in CI but whose mutated file sits in jsb-native/
+# must stay local too: the CI checkout has no such file to mutate.
+start_case local_partition_jsb_native_file
+JN_PLAN="$TMP/jsb-native.md"
+mkplan "$JN_PLAN" "$(row 1 'bin/test-alpha-fixture')" "$(row 2 'cd jsb-native && python3 x.py')" \
+    "$(row 3 'bin/test-beta-fixture')" -- \
+    "$(mblock 1 target.txt ALPHA BETA)
+$(mblock 2 jsb-native/x.py ALPHA DELTA)
+$(mblock 3 jsb-native/x.py ALPHA GAMMA)"
+local_out "$JN_PLAN" > "$TMP/jn-local.nul"; RC=$?
+chk "local exits 0 (got $RC)" eq "$RC" 0
+{ rec 2 jsb-native/x.py 'cd jsb-native && python3 x.py' ALPHA DELTA; rec 3 jsb-native/x.py 'bin/test-beta-fixture' ALPHA GAMMA; } > "$TMP/jn-local-want.nul"
+chk "local prints both jsb-native records" cmp -s "$TMP/jn-local.nul" "$TMP/jn-local-want.nul"
+enc "$JN_PLAN" > "$TMP/jn-body"
+dec "$TMP/jn-body" "$TMP/jn-out"
+rec 1 target.txt 'bin/test-alpha-fixture' ALPHA BETA > "$TMP/jn-ci-want.nul"
+chk "the decoded block holds only the IBL5 record" cmp -s "$TMP/jn-out/records.nul" "$TMP/jn-ci-want.nul"
+chk "rows.tsv holds only the two IBL5 rows" \
+    eq "$(cat "$TMP/jn-out/rows.tsv")" "$(printf '1\tbin/test-alpha-fixture\n3\tbin/test-beta-fixture')"
+end_case
+
 start_case local_rejects_extra_arg
 OUT=$(cd "$R" && "$LIB" local "$PARTITION_PLAN" extra 2>&1); RC=$?
 chk "exits 2 (got $RC)" eq "$RC" 2
@@ -807,6 +846,30 @@ ci_env() {
     (cd "$R" && env -u IBL_CI_DB_READY -u IBL_CI_WEB_READY -u IBL_CI_BUN_READY -u IBL_CI_GO_READY -u IBL_CI_NODE_READY -u COMPOSE_FILE \
         PATH="$TMP/stubbin:$PATH" "$@" "$LIB" ci --body-file "$BODYF" --labels-file "$TMP/nolabels" 2>&1)
 }
+
+# An actionlint row runs under the shared shellcheck flags, as in
+# bin/lib/prefire-verify. The stub models shellcheck's severity filter.
+cat > "$TMP/stubbin/actionlint" <<'STUB'
+#!/usr/bin/env bash
+case "$1: ${SHELLCHECK_OPTS-} " in
+    info.yml:*" --severity=warning "*) exit 0 ;;
+    info.yml:*) echo "SC2016:info fake finding"; exit 1 ;;
+    *) echo "SC2046:warning fake finding"; exit 1 ;;
+esac
+STUB
+chmod +x "$TMP/stubbin/actionlint"
+start_case case_ci_shellcheck_opts
+body_for scinfo 'actionlint info.yml' 'test -z "${SHELLCHECK_OPTS+x}"'
+BODYF="$TMP/nb-scinfo.body"
+OUT=$(unset SHELLCHECK_OPTS; ci_env); RC=$?
+chk "info finding passes, plain row sees no opts (got $RC): $OUT" eq "$RC" 0
+chk "both rows ran" has "$OUT" "PASS plan-checks: 2 rows"
+body_for scwarn 'actionlint warning.yml'
+BODYF="$TMP/nb-scwarn.body"
+OUT=$(unset SHELLCHECK_OPTS; ci_env); RC=$?
+chk "warning finding still fails (got $RC)" eq "$RC" 1
+chk "names the failed row" has "$OUT" "FAIL matrix row 1 exited 1"
+end_case
 
 start_case case_check_field_only
 CP="$TMP/cf.md"

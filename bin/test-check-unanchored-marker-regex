@@ -27,7 +27,7 @@ has() { if grep -qF -- "$2" <<< "$OUT"; then ok "$1"; else bad "$1 (output lacks
 
 # --- fail root ---
 F="$T/fail"
-mkdir -p "$F/bin/lib" "$F/.github/workflows"
+mkdir -p "$F/bin/lib" "$F/.github/workflows" "$F/.claude/review-shared/scripts"
 cat > "$F/bin/lib/fail.sh" <<'FX'
 HS_FP_MARKER_RE='<!-- hs-approved-diff: (?<v>[0-9a-f]{40}|revoked) -->'
     jq -r '[.comments[]?.body // "" | capture("<!-- burndown-blocked-by: (?<n>[0-9]+) -->"; "g") | .n] | last // empty' <<< "$1"
@@ -75,7 +75,7 @@ has "literal contains() marker reader is flagged" "bin/lib/fail.sh:15: contains(
 
 # --- pass root ---
 P="$T/pass"
-mkdir -p "$P/bin/lib" "$P/.github/workflows"
+mkdir -p "$P/bin/lib" "$P/.github/workflows" "$P/.claude/review-shared/scripts"
 cat > "$P/bin/lib/pass.sh" <<'FX'
 HS_FP_MARKER_RE='\A<!-- hs-approved-diff: (?<v>[0-9a-f]{40}|revoked) -->'
           + ((.comments.nodes[0].body // "") | capture("^<!-- label: (?<l>[a-z-]+) -->").l)
@@ -84,7 +84,7 @@ jq --arg re "$X_MARKER_RE" '.body | capture($re)'
     jq -r '[.comments[]?.body // "" | capture("\\ASkipped by /burndown: blocked on [^\\n]+\\r?\\n\\r?\\n<!-- burndown-blocked-by: (?<n>[0-9]+) -->\\s*\\z") | .n] | last // empty' <<< "$1"
 # capture("<!-- c: (?<n>[0-9]+) -->") in a comment is prose, never a reader
 x | capture("(?<n>[0-9]+) items")
-x | test("<!-- label: (nit|pre-existing) -->")
+x | test("^<!-- label: (nit|pre-existing) -->")
 jq -r ".body | capture(\"\\\\A<!-- e: (?<n>[0-9]+) -->\")"
 x | capture("(?i)^<!-- i: (?<n>[0-9]+) -->")
 FX
@@ -97,8 +97,112 @@ FX
 
 run --root "$P"
 rc_is "pass-root exits 0" 0
-has "pass-root prints check-unanchored-marker-regex: ok (7 patterns checked)" \
-    "check-unanchored-marker-regex: ok (7 patterns checked)"
+has "pass-root prints check-unanchored-marker-regex: ok (13 patterns checked)" \
+    "check-unanchored-marker-regex: ok (13 patterns checked)"
+
+# --- AST stage (backlog#2249): skips, newline runs, test()/index/split, variables ---
+A="$T/ast"
+mkdir -p "$A/bin/lib" "$A/.github/workflows" "$A/.claude/review-shared/scripts"
+cat > "$A/bin/lib/ast.sh" <<'FX'
+x | capture("\\A([\\s\\S]*)<!-- g: (?<n>[0-9]+) -->")
+x | capture("\\A[^~]*<!-- h: (?<n>[0-9]+) -->")
+x | capture("\\A[\\s\\S]{0,99999}<!-- i: (?<n>[0-9]+) -->")
+x | capture("\\A[\\s\\S]*?<!-- j: (?<n>[0-9]+) -->")
+x | capture("\\A(?:.|\\n)*<!-- k: (?<n>[0-9]+) -->")
+x | capture("\\AHeld:[\\s\\S]+<!-- l: (?<n>[0-9]+) -->")
+x | test("\\A.*<!-- m -->"; "p")
+x | test("<!-- p -->\\s*\\z")
+x | capture("(\\A|\\n)<!-- ce: (?<n>[0-9]+) -->\\s*\\z")
+x | test("<!-- q -->")
+jq --arg m '<!-- r -->' '.body | contains($m)'
+sv='<!-- sv -->'
+jq --arg s "$sv" '.body | contains($s)'
+x | index("<!-- ix -->")
+x | split("<!-- sp -->")
+y | test("<!-- " + $kind + " -->")
+x | capture("\\A(<!-- un")
+f() {
+    local n="$1" marker="$2"
+    gh api x --jq ".[] | select(.body | contains(\"$marker\"))"
+}
+x | select(contains("<!-- ct -->")) | select(test("<!-- ct -->"))
+FX
+cat > "$A/.github/workflows/ast.yml" <<'FX'
+    env:
+      EMARK: '<!-- em -->'
+    run: jq --arg e "$EMARK" '.body | contains($e)'
+FX
+cat > "$A/.claude/review-shared/scripts/rs.sh" <<'FX'
+x | test("<!-- rs -->")
+FX
+cat > "$A/bin/pr-cycle" <<'FX'
+x | test("<!-- pc -->")
+FX
+run --root "$A"
+rc_is "ast-root exits 1" 1
+has "grouped_skip" "bin/lib/ast.sh:1: the anchor is followed by a run that skips anything"
+has "negated_class_skip" "bin/lib/ast.sh:2: the anchor is followed by a run that skips anything"
+has "bounded_skip" "bin/lib/ast.sh:3: the anchor is followed by a run that skips anything"
+has "lazy_skip" "bin/lib/ast.sh:4: the anchor is followed by a run that skips anything"
+has "alternation_skip" "bin/lib/ast.sh:5: the anchor is followed by a run that skips anything"
+has "newline_run_after_text" "bin/lib/ast.sh:6: a run before the marker can cross a newline"
+has "dotall_flag" "bin/lib/ast.sh:7: the anchor is followed by a run that skips anything"
+has "test_end_anchor_no_line_start" "bin/lib/ast.sh:8: a top-level branch does not start with ^ or \\A"
+has "capture_end_anchor_still_flagged" "bin/lib/ast.sh:9: a top-level branch does not start with ^ or \\A"
+has "test_unanchored" "bin/lib/ast.sh:10: a top-level branch does not start with ^ or \\A"
+has "arg_bound_contains" "bin/lib/ast.sh:11: contains() trusts"
+has "shell_var_bound_contains" "bin/lib/ast.sh:13: contains() trusts"
+has "index_literal" "bin/lib/ast.sh:14: contains() trusts"
+has "split_literal" "bin/lib/ast.sh:15: contains() trusts"
+has "concat_regex" "bin/lib/ast.sh:16: marker regex built from pieces"
+has "unparseable_regex" "bin/lib/ast.sh:17: pattern did not parse"
+has "jq_interpolated_marker_var" "bin/lib/ast.sh:20: marker held in an unresolved variable"
+has "env_bound_contains" ".github/workflows/ast.yml:3: contains() trusts"
+has "review_scripts_dir_scanned" ".claude/review-shared/scripts/rs.sh:1: "
+has "pr_cycle_scanned" "bin/pr-cycle:1: "
+has "contains_with_unanchored_test_still_flagged" "bin/lib/ast.sh:22: contains() trusts"
+count="$(grep -cE '^[^ ]+:[0-9]+: ' <<< "$OUT")" || true
+if [ "$count" -eq 22 ]; then ok "ast-root prints exactly 22 findings"; else bad "ast-root prints exactly 22 findings (got $count)"; fi
+
+# --- env-bound marker var resolved elsewhere (bin/lib/pr-sticky.sh shape) ---
+# A same-named `marker=` binding in another file resolves the name to a
+# non-marker value; contains() on the marker-named var must still be flagged,
+# while the whole-line equality form passes.
+S="$T/sticky"
+mkdir -p "$S/bin/lib" "$S/.github/workflows" "$S/.claude/review-shared/scripts"
+cat > "$S/bin/lib/pool.sh" <<'FX'
+    marker="$(cat "$gd/ready")"
+FX
+cat > "$S/bin/lib/sticky.sh" <<'FX'
+f() {
+    local n="$1" marker="$2"
+    PR_STICKY_MARKER="$marker" gh api x --jq '.[] | select((.body // "") | split("\n") | (.[0] == env.PR_STICKY_MARKER or .[-1] == env.PR_STICKY_MARKER)) | .id'
+    PR_STICKY_MARKER="$marker" gh api x --jq '.[] | select((.body // "") | contains(env.PR_STICKY_MARKER)) | .id'
+}
+FX
+run --root "$S"
+rc_is "env_marker_contains_resolved_elsewhere exits 1" 1
+has "env_marker_contains_resolved_elsewhere flagged" "bin/lib/sticky.sh:4: contains() trusts"
+count="$(grep -cE '^[^ ]+:[0-9]+: ' <<< "$OUT")" || true
+if [ "$count" -eq 1 ]; then ok "sticky-root prints exactly 1 finding (equality form passes)"; else bad "sticky-root prints exactly 1 finding (got $count)"; fi
+
+# --- AST stage near-misses: every line here must pass ---
+N="$T/near"
+mkdir -p "$N/bin/lib" "$N/.github/workflows" "$N/.claude/review-shared/scripts"
+cat > "$N/bin/lib/near.sh" <<'FX'
+x | capture("\\ASkipped by /burndown: blocked on [^\\n]+\\r?\\n\\r?\\n<!-- b: (?<n>[0-9]+) -->\\s*\\z")
+x | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))
+x | test("^\\s*(<!--.*-->)?\\s*$")
+if (str_contains($body, '<!-- php -->')) {}
+head, _ = body.split("<!--", 1)
+awk '{ if (index(line, "<!--")) print }'
+me='someone'
+jq --arg me "$me" '.author | contains($me)'
+jq -r '.[] as $p | .body | index($p)'
+x | select((.body // "") | contains("<!-- pr-ready-verdict -->")) | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))
+FX
+run --root "$N"
+rc_is "near-root exits 0 (burndown_shape_passes, test_end_anchor_exact_shape_passes, per_line_whitespace_filter_passes, php_str_contains_passes, python_split_passes, awk_index_passes, unrelated_var_contains_passes, jq_as_binding_passes, contains_with_anchored_test_passes)" 0
 
 # --- usage errors ---
 run --bogus
@@ -117,9 +221,17 @@ run --root "$M"
 rc_is "missing .github/workflows exits 2" 2
 has "missing .github/workflows prints anchor missing" "anchor missing"
 
+# missing_review_scripts_dir_rc2: the review scripts dir is a scan anchor too.
+R="$T/missing-review"
+mkdir -p "$R/bin/lib" "$R/.github/workflows"
+echo 'true' > "$R/bin/lib/x.sh"
+run --root "$R"
+rc_is "missing_review_scripts_dir_rc2 exits 2" 2
+has "missing_review_scripts_dir_rc2 prints anchor missing" "anchor missing: .claude/review-shared/scripts"
+
 # --- zero patterns ---
 Z="$T/zero"
-mkdir -p "$Z/bin/lib" "$Z/.github/workflows"
+mkdir -p "$Z/bin/lib" "$Z/.github/workflows" "$Z/.claude/review-shared/scripts"
 echo 'true' > "$Z/bin/lib/x.sh"
 echo 'name: x' > "$Z/.github/workflows/x.yml"
 run --root "$Z"

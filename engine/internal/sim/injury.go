@@ -145,7 +145,7 @@ func (gs *gameState) resolveInjury(offense *teamState, bh onCourt) possOutcome {
 	sev := severityFromU(float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)), float64(bh.DF8))
 	gm := gamesMissedFromU(sev, float64(gs.rng.Raw())*(1.0/(rng.RawMax+1)))
 	if sev > 1 {
-		injuryStatLossDraws(gs.rng, sev)
+		injuryStatLossDraws(gs.rng, sev, gs.leaguePlayer(bh.PID))
 		if gs.gameType != bundle.GameTypeAllStarA && gs.gameType != bundle.GameTypeAllStarB {
 			injuryText(gs.rng, injuryTextTable, sev)
 		}
@@ -161,6 +161,17 @@ func (gs *gameState) resolveInjury(offense *teamState, bh onCourt) possOutcome {
 	return possRetained
 }
 
+// leaguePlayer is pid's record in the run's league, or nil when the league
+// has none.
+func (gs *gameState) leaguePlayer(pid int) *bundle.Player {
+	for i := range gs.league {
+		if gs.league[i].PID == pid {
+			return &gs.league[i]
+		}
+	}
+	return nil
+}
+
 // The stat-loss routine ignores an injury below statLossMinSeverity, and a
 // player whose gate passes takes statLossDraws more draws: one for how much the
 // season line shrinks and one for each of the eight play ratings.
@@ -170,21 +181,55 @@ const (
 	statLossDraws       = 9
 )
 
-// injuryStatLossDraws ports the RNG use of FUN_0057e1f0, which may cut an
-// injured player's stats for good. An injury below severity 6 draws nothing. A
-// longer one draws a gate, which passes at most (severity/100)² of the time
-// (severity capped at 99), and nine more draws follow a pass. The port takes the
-// draws and leaves the stats alone. It returns how many draws it took.
-func injuryStatLossDraws(r *rng.RNG, severity int) int {
+// injuryStatLossDraws ports FUN_0057e1f0, which may cut an injured player's
+// stats for good. An injury below severity 6 draws nothing. A longer one draws a
+// gate, which passes at most (severity/100)² of the time (severity capped at
+// 99), and nine more draws follow a pass.
+//
+// The first of the nine sets keep = 1 − severity/100 × 0.2 × u. Each of the 13
+// real-life season counts becomes int(count × keep), and the three makes (FGM,
+// FTM, 3GM) are also scaled by 0.98. Each of the other eight draws goes to one
+// play rating, the four offense ratings first, and takes 1 off it when keep < u
+// and the rating is above 1.
+//
+// p is the injured player's league record, which the cut changes in place; the
+// next day's composites read it. A nil p takes the draws and changes nothing.
+// It returns how many draws it took.
+func injuryStatLossDraws(r *rng.RNG, severity int, p *bundle.Player) int {
 	if severity < statLossMinSeverity {
 		return 0
 	}
+	if p == nil {
+		p = &bundle.Player{}
+	}
+	const unit = 1.0 / (rng.RawMax + 1)
 	share := float64(min(severity, statLossMaxSeverity)) * 0.01
-	if float64(r.Raw())*(1.0/(rng.RawMax+1)) > share*share {
+	if float64(r.Raw())*unit > share*share {
 		return 1
 	}
-	for range statLossDraws {
-		r.Raw()
+	keep := 1.0 - float64(float64(share*0.2)*float64(float64(r.Raw())*unit))
+	cutSeasonLine(p, keep)
+	for _, rating := range [...]*int{&p.OO, &p.DriveOff, &p.PO, &p.TransOff, &p.OD, &p.DD, &p.PD, &p.TD} {
+		if keep < float64(r.Raw())*unit && *rating > 1 {
+			*rating--
+		}
 	}
 	return 1 + statLossDraws
+}
+
+// statLossMakeShare is the extra scale on the three made-shot counts.
+const statLossMakeShare = 0.98
+
+// cutSeasonLine scales p's 13 real-life season counts by keep, truncating each
+// product, and the three makes by keep × 0.98.
+func cutSeasonLine(p *bundle.Player, keep float64) {
+	for _, v := range [...]*int{&p.RealLifeFGM, &p.RealLifeFTM, &p.RealLife3GM} {
+		*v = int(float64(float64(*v)*keep) * statLossMakeShare)
+	}
+	for _, v := range [...]*int{
+		&p.RealLifeFGA, &p.RealLifeFTA, &p.RealLife3GA, &p.RealLifeORB, &p.RealLifeREB,
+		&p.RealLifeAST, &p.RealLifeSTL, &p.RealLifeTVR, &p.RealLifeBLK, &p.RealLifePF,
+	} {
+		*v = int(float64(*v) * keep)
+	}
 }

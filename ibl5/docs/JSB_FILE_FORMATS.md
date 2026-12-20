@@ -1,6 +1,6 @@
 ---
 description: Jump Shot Basketball binary file format specifications.
-last_verified: 2026-11-30
+last_verified: 2026-12-18
 ---
 
 # Jump Shot Basketball (JSB) Engine File Format Specifications
@@ -460,11 +460,11 @@ Carries each GM's submitted depth-chart settings — most importantly the per-pl
 | Offset | Width | Field | Used by engine? |
 |--------|-------|-------|-----------------|
 | 0 | 2 | `dc_minutes` | **Yes** — lineup/rotation selection |
-| 2 | 2 | `dc_of` | No (dead field) |
-| 4 | 2 | `dc_df` | No (dead field) |
-| 6 | 2 | `dc_oi` | No (dead field) |
-| 8 | 2 | `dc_di` | No (dead field) |
-| 10 | 2 | `dc_bh` | No (dead field) |
+| 2 | 2 | `dc_of` | **Yes, when 1 or 3.** Changes the player's offensive rebound rate |
+| 4 | 2 | `dc_df` | **Yes.** Moves the defender's ratings. 1 and 3 also change the player's defensive rebound rate |
+| 6 | 2 | `dc_oi` | **Yes.** Changes the player's shots, turnovers, assists and energy. Above 0 it also moves the defender's ratings |
+| 8 | 2 | `dc_di` | **Yes.** Changes the player's steals, blocks, fouls and energy, and moves the defender's ratings |
+| 10 | 2 | `dc_bh` | **Yes.** Changes the player's shots, turnovers, assists and energy |
 
 A team's `dc_minutes` across its playing slots sums to ≈ 240 (5 players × 48 minutes).
 
@@ -480,14 +480,17 @@ The five opaque fields carry the following meanings (sourced from SQL `COMMENT` 
 | `dc_di` | Defensive importance |
 | `dc_bh` | Ball handling |
 
-These values are stored in `ibl_plr` and snapshotted into `ibl_saved_depth_chart_players` at save time. They are imported by `ibl5/classes/JsbParser/JsbImportRepository.php` but — as noted below — are dead fields the Go engine never reads.
+These values are stored in `ibl_plr` and snapshotted into `ibl_saved_depth_chart_players` at save time. They are imported by `ibl5/classes/JsbParser/JsbImportRepository.php`. Most players have all five at 0, but a `.plb` can hold other values, including negative ones such as `-2`.
 
 ### Readers
 
 - **PHP (authoritative):** `classes/JsbParser/PlbFileParser.php`; slot→player resolution in `classes/PlrParser/PlrOrdinalMap.php`.
-- **Go (backup harness):** `engine/internal/backup/plb.go` (`ReadPlb` → ordinal→minutes map, wired into the bundle by `engine/internal/backup/assemble.go`).
+- **Go (backup harness):** `engine/internal/backup/plb.go` (`ReadPlb` → ordinal→`PlbSlot` map with all six fields, wired into the bundle by `engine/internal/backup/assemble.go`).
 
-The `dc_of/df/oi/di/bh` fields are parsed by the PHP importer (for DB storage) but **not** by the Go reader — the engine never reads them.
+Both readers parse the `dc_of/df/oi/di/bh` fields. JSB uses the five fields in two places, and 0 changes nothing in either one:
+
+- **Once per game**, all five change the player's rates. The Go port is `engine/internal/sim/gamesettings.go`. Both the replay tool (`engine/cmd/jsbreplay`) and the regular sim (`engine/cmd/jsbsim`) run it before every game, through `Season.PlayGame` in `engine/internal/sim/season.go`.
+- **Once per trip**, `dc_df`, `dc_oi` and `dc_di` move the defender's ratings. The Go port is `engine/internal/sim/defensegameplan.go`, and every Go sim runs it.
 
 ---
 
@@ -953,3 +956,24 @@ This differs from standard basketball box scores where FGM includes both two-poi
 ### Line Endings
 - `.his`, `.rcb`, `.asw`: CRLF (`\r\n`)
 - `.car`, `.trn`: No line delimiters (pure binary/fixed-width)
+
+## `.sco` playoff records and series completion
+
+JSB writes a playoff game into the `.sco` with raw game-info month `12` (`scoPlayoffMonthRaw` in `engine/internal/backup/sco.go`). The `.sch` holds no playoff dates. In the 07-08 backups, `07-08_40_playoffs.zip` adds playoff records on dates `12-0` through `12-24` after the last `.sch` date `6-20`, with 8 games on `12-0` (16 teams).
+
+The two team ids of a game name its series. A team wins a game when its five summed quarter scores beat the other team's. A series is decided when one team reaches the wins its round needs. A team's first series is round 1 and its next one is round 2. The playoffs are complete when no series is open, the decided series number one fewer than the teams that played, and exactly one team lost no series. The parity tooling's VM driver uses this rule to stop recording after the finals.
+
+A 2026-12-14 run on the offseason VM played the 07-08 playoffs to a champion with this rule. JSB writes playoff games past the 8,000,000 bytes the regular season fills, so the `.sco` grows during the playoffs.
+
+### Wins needed per round
+
+The `.lge` header holds one text field per playoff round. `LgeFileParser::parseHeader` returns them as `playoff_formats`.
+
+| Offset (decimal) | Width | Round |
+|---|---|---|
+| 32 | 8 | 1 |
+| 40 | 8 | 2 |
+| 48 | 8 | 3 |
+| 56 | 8 | 4 |
+
+`3 of 5` means three wins decide the series. The 88-89 backups read `3 of 5`, `4 of 7`, `4 of 7`, `4 of 7`, and their first-round series end at three wins. Every other season's playoff backups read `4 of 7` in round 1, and their series end at four wins.

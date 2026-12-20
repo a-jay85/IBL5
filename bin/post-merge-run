@@ -9,6 +9,14 @@
 # message only when a step fails, times out, is unknown, or its merge commit never reached
 # this checkout within 24 hours, or when a held row expires (see below).
 #
+# A stacked PR merges into another PR's branch, and that parent then squash-merges into master
+# under a new SHA, so the stacked PR's own merge commit never reaches master. When a PR's merge
+# commit is missing from HEAD, the script follows its base branch through the merged-PR list:
+# the parent is the merged PR whose head branch is this PR's base and that merged at or after
+# it. If any merge commit along that chain (at most 5 parents) is in HEAD, the PR counts as
+# landed. Otherwise the 24-hour clock runs from the last parent's merge. A child whose parent
+# is not in the list keeps the old behavior: its own merge time, then checkout-behind.
+#
 # Trust rules: the PR body supplies a step NAME only (already filtered by PMR_NAME_RE). The
 # name must resolve to a regular, git-tracked, non-symlink file under bin/post-merge-steps/.
 # A step receives exactly `--pr <N>` plus PMR_ROW=<N> (its row number) in its environment,
@@ -39,7 +47,8 @@
 #   --tick                  Required. Run one sweep over merged PRs.
 #   --dry-run               Log what would run; run nothing and write no state.
 #   --prs-json <file>       Test seam: read the merged-PR list from a file instead of gh.
-#   --step-timeout <secs>   Kill a step after this many seconds (default 900). Space form only.
+#   --step-timeout <secs>   Kill a step after this many seconds. Default 900, or 2100 for
+#                           agent-row. A passed value applies to every step. Space form only.
 #   -h, --help              Show this message.
 #
 # State (outside the repo): $HOME/.ibl5-post-merge-run/
@@ -70,6 +79,8 @@ TICK=0
 DRY_RUN=0
 PRS_JSON=""
 STEP_TIMEOUT=900
+STEP_TIMEOUT_SET=0                   # 1 once --step-timeout is passed; that value then applies to every step
+AGENT_ROW_STEP_TIMEOUT=2100          # agent-row outer cap: above its 1800s session default, with room for its gh calls and box tick
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -80,7 +91,7 @@ while [ $# -gt 0 ]; do
             PRS_JSON="$2"; shift 2 ;;
         --step-timeout)
             [ $# -ge 2 ] || { echo "post-merge-run: --step-timeout needs seconds" >&2; exit 2; }
-            STEP_TIMEOUT="$2"; shift 2 ;;
+            STEP_TIMEOUT="$2"; STEP_TIMEOUT_SET=1; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "post-merge-run: unknown option: $1 (try --help)" >&2; exit 2 ;;
     esac
@@ -101,7 +112,8 @@ if [ ! -f "$STATE/since" ]; then   # first run: earlier merges are never back-fi
 fi
 SINCE="$(cat "$STATE/since")"; pmr_is_count "$SINCE" || { log "corrupt $STATE/since"; exit 1; }
 
-# take_lock: mkdir makes room, claim_file owns it. A lock whose pid is dead is reaped.
+# take_lock: mkdir makes room, claim_file owns it. A lock whose pid is dead is reaped, and so
+# is one with no pid once it is older than the claim grace.
 take_lock() {
     mkdir -p "$STATE" "$STATE/done" "$STATE/held" "$STATE/logs" "$STATE/pending-dm" || { log "cannot create state dirs under $STATE"; exit 1; }
     if mkdir "$STATE/lock" 2>/dev/null && claim_file "$STATE/lock/pid" printf '%s\n' "$$"; then
@@ -112,7 +124,11 @@ take_lock() {
     if pmr_is_count "$_p" && kill -0 "$_p" 2>/dev/null; then
         log "another run holds the lock (pid $_p); exiting"; return 1
     fi
-    _lock_stale() { local _q; _q="$(cat "$1/pid" 2>/dev/null || true)"; ! { pmr_is_count "$_q" && kill -0 "$_q" 2>/dev/null; }; }
+    _lock_stale() {
+        local _q; _q="$(cat "$1/pid" 2>/dev/null || true)"
+        if [ -z "$_q" ]; then ! claim_dir_fresh "$1"; return; fi
+        ! { pmr_is_count "$_q" && kill -0 "$_q" 2>/dev/null; }
+    }
     claim_reclaim "$STATE/lock" pid _lock_stale printf '%s\n' "$$" || { log "could not take the lock; exiting"; return 1; }
 }
 if [ "$DRY_RUN" -eq 0 ]; then take_lock || exit 0; fi   # mkdir + claim_file, reaps a dead pid
@@ -126,7 +142,7 @@ else
     # list stays under the 500 cap; done markers already stop repeats, and a Mac off for over WINDOW_DAYS skips older merges.
     _since_day="$(jq -rn --argjson s "$SINCE" --argjson n "$NOW" --argjson w "$WINDOW_SECS" '([$s, $n - $w] | max) - 86400 | strftime("%Y-%m-%d")')" || { log "jq failed"; exit 1; }
     gh pr list --state merged --author @me --limit 500 --search "merged:>=$_since_day" \
-        --json number,mergedAt,mergeCommit,body > "$TMP/prs.json" || { log "gh pr list failed"; exit 1; }
+        --json number,mergedAt,mergeCommit,headRefName,baseRefName,body > "$TMP/prs.json" || { log "gh pr list failed"; exit 1; }
     if [ "$(jq 'length' "$TMP/prs.json")" -ge 500 ]; then log "WARNING: PR list hit the 500 limit; older merges may be skipped"; fi
 fi
 jq -c --argjson since "$SINCE" '.[] | select((.number | type) == "number")
@@ -147,7 +163,9 @@ run_step() {       # <path> <pr> <log> <row> -> ok | timeout | exit-<rc>
     # A step that traps TERM would outlive the limit, so after a 5s grace the watchdog sends KILL to the group.
     # The watchdog writes a marker before TERM, so only a real timeout reports "timeout"; a step that dies from its own signal reports exit-<rc>.
     local mark="$TMP/timedout.$2"; rm -f "$mark"
-    ( pid="-$pid"; sleep "$STEP_TIMEOUT"; : > "$mark"; kill -TERM "$pid" 2>/dev/null; sleep 5; kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+    local limit="$STEP_TIMEOUT"
+    if [ "$STEP_TIMEOUT_SET" -eq 0 ] && [ "${1##*/}" = agent-row ]; then limit="$AGENT_ROW_STEP_TIMEOUT"; fi
+    ( pid="-$pid"; sleep "$limit"; : > "$mark"; kill -TERM "$pid" 2>/dev/null; sleep 5; kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
     wd=$!; wait "$pid"; rc=$?
     # Stop the watchdog before its sleep: killing the sleep first lets the watchdog run on to write the marker and send TERM.
     # Read the sleep's pid first, since it is orphaned (ppid 1) once the watchdog dies.
@@ -166,8 +184,32 @@ hold_row() {       # <pr> <row> <merged-epoch> [<step> <reason>]: the first hold
     [ "$#" -lt 5 ] || body="$3"$'\t'"$4"$'\t'"$5"
     { printf '%s\n' "$body" > "$f.tmp" && mv "$f.tmp" "$f"; } || log "PR $1 row $2: could not record the held marker"
 }
+merge_chain() {    # <pr> <merge-oid> <merged-epoch> -> "<oid><TAB><epoch>" lines: own merge, then stack parents
+    printf '%s\t%s\n' "$2" "$3"
+    # A parent's head branch is this PR's base, and it merged at or after this PR (the earliest such PR).
+    # A base of master or main, or a missing ref field, ends the chain. limit caps it at 5 parents.
+    jq -r --argjson n "$1" '
+        def parent($all): . as $p
+            | if (($p.baseRefName // "") | type) != "string" or ($p.baseRefName // "") == ""
+                 or $p.baseRefName == "master" or $p.baseRefName == "main" then empty
+              else [$all[] | select(.headRefName == $p.baseRefName and .mergedAt != null and .mergedAt >= $p.mergedAt
+                                    and ((.mergeCommit.oid // "") | test("^[0-9a-f]{40}$")))]
+                   | sort_by(.mergedAt) | first // empty
+              end;
+        . as $all
+        | [$all[] | select(.number == $n and .mergedAt != null)] | first // empty
+        | [limit(6; recurse(parent($all)))] | .[1:][]
+        | "\(.mergeCommit.oid)\t\(.mergedAt | fromdateiso8601)"' "$TMP/prs.json" 2>/dev/null || true
+}
 process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.txt
-    local pr="$1" oid="$2" merged="$3" line n step res _reason fails=""
+    local pr="$1" oid="$2" merged="$3" line n step res _reason fails="" landed=0 clock="$3" c_oid c_m
+    # The PR's own merge, then each stack parent's merge; landed when any is in HEAD.
+    # The last one read sets the 24-hour clock, so a stack is timed from its last parent.
+    merge_chain "$pr" "$oid" "$merged" > "$TMP/chain.txt"
+    while IFS=$'\t' read -r c_oid c_m; do
+        clock="$c_m"
+        if git -C "$ROOT" merge-base --is-ancestor "$c_oid" HEAD 2>/dev/null; then landed=1; break; fi
+    done < "$TMP/chain.txt"
     # pmr_rows drops fenced code blocks itself: a row inside a fence is documentation, not a step to run.
     pmr_rows "$TMP/body.txt" > "$TMP/rows.txt"
     while IFS= read -r line; do
@@ -175,8 +217,8 @@ process_pr() {     # <pr> <merge-oid> <merged-epoch>; body already in $TMP/body.
         [ "$PMR_KIND" = auto:mac ] && [ "$PMR_VALID" -eq 1 ] || continue
         n="${PMR_LABEL//[!0-9]/}"
         [ -f "$STATE/done/$pr.row$n" ] && continue
-        if ! git -C "$ROOT" merge-base --is-ancestor "$oid" HEAD 2>/dev/null; then
-            if [ $((NOW - merged)) -lt "$PENDING_MAX" ]; then log "PR $pr row $n: merge commit not in checkout yet; pending"; continue; fi
+        if [ "$landed" -eq 0 ]; then
+            if [ $((NOW - clock)) -lt "$PENDING_MAX" ]; then log "PR $pr row $n: merge commit not in checkout yet; pending"; continue; fi
             res=checkout-behind
         elif ! step="$(resolve_step "$PMR_NAME")"; then res=unknown-step
         elif [ "$PMR_NAME" = agent-row ] && [ "${PMR_USAGE_ZONE:-}" != normal ]; then

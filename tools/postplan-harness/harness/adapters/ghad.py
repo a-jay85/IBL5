@@ -22,7 +22,7 @@ import time
 
 from pathlib import Path
 
-from .. import body_cap, followcap, netretry
+from .. import body_cap, followcap, netretry, review_done
 from ..body_edits import carry_ci_blocks
 from ..labels import (LABEL_IMPORTANT, POSTED_BODY_LIMIT, marker, neutralize_html_comments,
                       reviewed_head_marker,
@@ -40,6 +40,13 @@ PRF_LIB = ARMABLE_LIB.parent / "post-review-findings.sh"
 # Duplicated from fidelity.STICKY_MARKER on purpose: adapters must not import the core
 # phase modules. tests/test_fidelity_carryforward.py asserts the two stay equal.
 PR_STICKY_MARKER = "<!-- pr-ready-verdict -->"
+_VERDICT_STICKY_RE = re.compile(r"(?:\A|\n)" + re.escape(PR_STICKY_MARKER) + r"\s*\Z")
+
+
+def _is_verdict_sticky(body: str | None) -> bool:
+    """True when the body's last line is the verdict marker, so a quoted copy never counts."""
+    return bool(body) and _VERDICT_STICKY_RE.search(body) is not None
+
 
 # Duplicated from cifix.SURVIVOR_MARKER on purpose: adapters must not import the core
 # phase modules. tests/test_sticky_summary_upsert.py asserts the two stay equal.
@@ -150,7 +157,7 @@ class RecordingGh:
                  "pr_disable_auto_merge",
                  "pr_checks_json", "run_log_failed", "run_rerun_failed",
                  "pr_resolve_thread", "pr_reply_thread", "label_remove", "pr_body_fit",
-                 "review_done_marker", "pr_outcome_verdict")
+                 "review_done_marker", "dispatch_settle")
 
     def __init__(self, out_dir: str, fixture: dict | None = None):
         self.out_dir = out_dir
@@ -181,7 +188,9 @@ class RecordingGh:
     def unresolved_findings(self, pr: int) -> list[str]:
         return []
 
-    def pr_thread_ids(self, pr: int) -> set[int]:
+    def pr_thread_ids(self, pr: int, strict: bool = False) -> set[int] | None:
+        if strict and self.fixture.get("thread_ids_error"):
+            return None
         return {int(x) for x in self.fixture.get("thread_ids", [])}
 
     def trusted_open_threads(self, pr: int, include_outdated: bool = False) -> list[dict] | None:
@@ -600,19 +609,24 @@ class LiveGh(RecordingGh):
             return ["unresolved-findings-api-error"]
         return proc.stdout.split()
 
-    def pr_thread_ids(self, pr: int) -> set[int]:
+    def pr_thread_ids(self, pr: int, strict: bool = False) -> set[int] | None:
+        """Open review-thread comment ids. A failed query reads as an empty set, or as
+        None with `strict`, so a caller that must tell "none" from "unknown" can."""
         from .llm import _run_reaped
+        failed = None if strict else set()
         if not PRF_LIB.exists():
-            return set()
-        argv = ["bash", "-c", "source \"$1\"; prf_review_threads \"$2\" | jq -r '.commentId // empty'", "_",
+            return failed
+        # pipefail: without it jq's exit 0 hides a failed gh call and reads as "no threads".
+        argv = ["bash", "-c", "set -o pipefail; source \"$1\"; "
+                "prf_review_threads \"$2\" | jq -r '.commentId // empty'", "_",
                 str(PRF_LIB), str(pr)]
         env = {k: v for k, v in os.environ.items() if k not in ("GH_CMD", "REPO_SLUG")}
         try:
             proc = _run_reaped(argv, None, self.timeout, self.worktree, env)
         except Exception:
-            return set()
+            return failed
         if proc.returncode != 0:
-            return set()
+            return failed
         result: set[int] = set()
         for line in proc.stdout.splitlines():
             line = line.strip()
@@ -697,37 +711,8 @@ class LiveGh(RecordingGh):
         self.record("pr_edit_body", pr=pr, body=sent[:8000])
 
     def pr_merge_auto(self, pr: int) -> None:
-        self._outcome_guard(pr)
         self._gh("pr", "merge", str(pr), "--squash", "--auto")
         self.record("pr_merge_auto", pr=pr, args="--squash --auto")
-
-    def _outcome_guard(self, pr: int) -> None:
-        """Refuse the arm unless a behavior diff has a Works verdict on its head (ADR-0336).
-
-        Every harness arm path ends here, so this guard holds even when a caller skipped
-        condition (22). A failed read of the head or the file list raises too."""
-        from ..outcome_verdict import OutcomeFetchError, changed_files, needs_outcome, state_for_pr
-        try:
-            head = self._gh("pr", "view", str(pr), "--json", "headRefOid",
-                            "--jq", ".headRefOid").strip()
-            files = changed_files(pr)
-        except OutcomeFetchError as exc:
-            raise HarnessError("outcome-hold", f"read failed: {exc}") from exc
-        if not re.fullmatch(r"[0-9a-f]{40}", head):
-            raise HarnessError("outcome-hold", f"no head sha for PR {pr}")
-        state = state_for_pr(pr, head) if needs_outcome(files) else "works"
-        if needs_outcome(files) and state != "works":
-            raise HarnessError("outcome-hold", f"{state} on {head[:12]}")
-
-    def pr_outcome_verdict(self, pr: int, body: str) -> str:
-        """Upsert the outcome verdict sticky comment (ADR-0336); returns the comment id."""
-        from ..outcome_verdict import OutcomeFetchError, upsert_comment
-        try:
-            cid = upsert_comment(pr, body)
-        except OutcomeFetchError as exc:
-            raise HarnessError("gh", f"outcome verdict post: {exc}") from exc
-        self.record("pr_outcome_verdict", pr=pr, body=body[:8000])
-        return str(cid)
 
     def pr_sticky_verdict(self, pr: int, body: str) -> str:
         """Upsert the Phase 5.5 sticky verdict comment, then read its id back.
@@ -756,6 +741,16 @@ class LiveGh(RecordingGh):
         self.record("pr_sticky_verdict", pr=pr, comment_id=cid, body=body)
         return cid
 
+    def dispatch_settle(self, pr: int) -> None:
+        """Re-run `All checks settled` for `pr` (ADR-0328 addendum 2026-12-15).
+
+        A sticky edit starts no workflow, so the settle verdict would otherwise wait for
+        the next push. Same command as bin/pr-review-now. Raises on a failed dispatch;
+        runner._write_sticky logs it and goes on."""
+        self._gh("workflow", "run", "all-checks-settled.yml", "--repo", self._repo(),
+                 "-f", f"pr_number={pr}")
+        self.record("dispatch_settle", pr=pr)
+
     def pr_auto_merge_armed(self, pr: int) -> bool:
         """False only when gh reports autoMergeRequest as null. Any error reads as armed."""
         try:
@@ -779,7 +774,7 @@ class LiveGh(RecordingGh):
         self._code_review_seen[pr] = _last_code_review(data)
         try:
             bodies = [c.get("body") or "" for c in (data.get("comments") or [])
-                      if PR_STICKY_MARKER in (c.get("body") or "")]
+                      if _is_verdict_sticky(c.get("body"))]
         except (AttributeError, TypeError):
             return None
         return bodies[0] if len(bodies) == 1 else None
@@ -793,7 +788,7 @@ class LiveGh(RecordingGh):
         try:
             data = json.loads(self._gh("pr", "view", str(pr), "--json", "comments"))
             bodies = [c.get("body") or "" for c in (data.get("comments") or [])
-                      if PR_STICKY_MARKER in (c.get("body") or "")
+                      if _is_verdict_sticky(c.get("body"))
                       and c.get("viewerDidAuthor") is True]
         except (HarnessError, ValueError, OSError, AttributeError, TypeError):
             return None
@@ -1136,7 +1131,18 @@ class LiveGh(RecordingGh):
         if head:
             head_tree = current_tree if head == cur_head else (tree_of(head) or None)
         return {"current_tree": current_tree, "head_tree": head_tree,
+                "current_fp": self.pr_diff_fingerprint(pr, cur_head),
                 "comments": self.pr_comments_json(pr)}
+
+    def pr_diff_fingerprint(self, pr: int, head: str) -> str | None:
+        """The PR diff fingerprint at `head`, or None on any failure."""
+        try:
+            base = self._gh("pr", "view", str(pr), "--json", "baseRefName",
+                            "--jq", ".baseRefName").strip()
+            return review_done.diff_fingerprint(self._repo(), base, head,
+                                                root=review_done.REPO_ROOT)
+        except Exception:  # noqa: BLE001 - the tree-only match applies
+            return None
 
     def post_review_done_marker(self, pr: int, body: str) -> None:
         self._gh("pr", "comment", str(pr), "--body", body)

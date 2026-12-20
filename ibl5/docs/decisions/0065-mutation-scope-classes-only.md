@@ -1,6 +1,6 @@
 ---
 description: Why mutation testing (Infection) is scoped to classes/ only — scripts/, modules/, and root .php are intentionally out of scope.
-last_verified: 2026-10-17
+last_verified: 2026-12-16
 ---
 
 # ADR-0065: Mutation testing scoped to classes/ only
@@ -26,6 +26,12 @@ Therefore `classes/` is the correct, intentional mutate-scope. Within `classes/`
 ## Addendum: JSB.php exclusion path (2026-10-17)
 
 The Decision names `classes/JSB.php` as an excluded low-level infra file. That file no longer exists. The JSB engine-glue exclusion in `infection.json5` is now `League/JsbConstants.php`. The file was renamed and moved under `classes/League/`.
+
+## Addendum — script inventory and exclude list (2026-12-16) <!-- slop-ok -->
+
+The Decision calls the remaining scripts single-use patch and migration tools. On 2026-12-16 `ibl5/scripts/` also holds recurring command-line workers, including `googleSheetRefreshTick.php`, `simRecapQueue.php`, `storeSimRecap.php`, and `collegeLookupQueue.php`, which were all added after this record was written.
+
+The Decision also lists `classes/Database`, the `OneOnOneGame` engine and the Group-B View files as excluded within `classes/`. On 2026-12-16 the `excludes` list in `ibl5/infection.json5` is `*/Contracts/*`, `Bootstrap`, `Boxscore/Legacy`, `League/JsbConstants.php`, `Database/PdoConnection.php` and `Module/Factories`, because the list has changed since the decision.
 
 ## Consequences
 

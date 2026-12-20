@@ -1,0 +1,35 @@
+**READY** — 2026-12-14 06:14:58 PST · auto-merge held
+
+<!-- postplan-arm-held -->
+Auto-merge held: 1 important /pr-review finding(s) not on a diff line
+
+CI: local verification skipped; GitHub checks are watched after this comment
+
+**Important findings:** none
+
+<details><summary>Nits (1)</summary>
+
+- `bin/finding-class-scan:1053` PR body digest and Summary say a failed reopen happens after the comment posts; the code reopens first, so the next run retries both.
+
+</details>
+
+
+### Merge digest
+**What changed:** The weekly finding-class scan now reopens a backlog issue closed as completed when a new review thread from after the close joins that class. Issues closed as not planned or duplicate get only the comment. Dry runs print which issue would reopen.
+**Why:** One scan put 24 of its 28 comments on closed issues, and no open list showed them. So classes that came back after their fix went unseen.
+**Watch:** Watch the next weekly finding-class scan for backlog issues it reopened by mistake. A failed reopen stops the scan before its comment posts, and the next run retries both.
+**Machine-authored fixes:** none from the local-gate fixer or the Phase 5.0 conformance fixer
+
+---
+
+<details><summary>Audit trail</summary>
+
+**Reviewed tree:** 45e80a16675479ed4e6d3cdcb296aa620e2cfc2b
+**Reviewed diff:** cfaff2d5fd77b09716e49058504caa0546daca2d
+**Own change:** 10d275758eb50f463de25606588f647dfd87aa73
+<!-- slim-review: v1 important=0 degraded=0 -->
+
+</details>
+
+READY
+<!-- pr-ready-verdict -->

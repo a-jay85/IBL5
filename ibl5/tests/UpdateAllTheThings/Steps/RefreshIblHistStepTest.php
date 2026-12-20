@@ -33,7 +33,7 @@ class RefreshIblHistStepTest extends TestCase
 
         $this->assertTrue($result->success);
         $this->assertSame(1, $result->messageErrorCount);
-        $this->assertSame(['ibl_hist prior-season copy check did not run: boom'], $result->messages);
+        $this->assertSame(['ERROR: ibl_hist prior-season copy check did not run: boom'], $result->messages);
     }
 
     public function testGetLabelReturnsExpectedLabel(): void
@@ -178,6 +178,30 @@ class RefreshIblHistStepTest extends TestCase
             $statsGmPos,
             $keyPos,
             'HEAT demotion key must come before s.stats_gm DESC in the ORDER BY',
+        );
+    }
+
+    /**
+     * Pins the preseason/camp demotion key ahead of the HEAT key. Mutation: change its ASC to DESC and the key is not found.
+     */
+    public function testPreseasonDemotionKeyPrecedesHeatKeyInRefreshQuery(): void
+    {
+        $mockDb = new MockDatabase();
+        (new RefreshIblHistStep($mockDb))->execute();
+
+        $queries = implode("\n", $mockDb->getExecutedQueries());
+
+        $key = "(s.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR s.snapshot_phase LIKE 'preseason-%') ASC";
+        $heatKey = "(s.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR s.snapshot_phase LIKE 'heat-%') ASC";
+        $keyPos = strpos($queries, $key);
+        $heatKeyPos = strpos($queries, $heatKey);
+
+        $this->assertNotFalse($keyPos, 'Preseason demotion key must be in the refresh query');
+        $this->assertNotFalse($heatKeyPos, 'HEAT demotion key must be in the refresh query');
+        $this->assertLessThan(
+            $heatKeyPos,
+            $keyPos,
+            'Preseason demotion key must come before the HEAT key in the ORDER BY',
         );
     }
 

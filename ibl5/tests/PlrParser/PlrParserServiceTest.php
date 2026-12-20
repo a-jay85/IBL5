@@ -10,6 +10,7 @@ use PlrParser\Contracts\PlrParserRepositoryInterface;
 use PlrParser\PlrImportMode;
 use PlrParser\PlrLineParser;
 use PlrParser\PlrParserService;
+use PlrParser\SnapshotPriorSeasonCopyGuard;
 use Season\Season;
 
 class PlrParserServiceTest extends TestCase
@@ -923,6 +924,159 @@ class PlrParserServiceTest extends TestCase
         $result = $service->processPlrDataForYear($data, 2001, PlrImportMode::Live);
 
         $this->assertSame(1, $result->playersUpserted);
+    }
+
+    public function testSnapshotImportRefusesStaleArchiveWithoutUpsert(): void
+    {
+        $data = $this->buildPlayedArchive();
+        $priorLines = $this->priorLinesFromArchive($data);
+
+        /** @var PlrParserRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject $mockRepo */
+        $mockRepo = $this->createMock(PlrParserRepositoryInterface::class);
+        $mockRepo->expects(self::once())->method('getPriorSeasonStatLines')->with(1997)->willReturn($priorLines);
+        $mockRepo->expects(self::never())->method('upsertSnapshot');
+
+        $service = new PlrParserService($mockRepo, $this->stubSeason);
+        $result = $service->processPlrDataForYear($data, 1998, PlrImportMode::Snapshot, 'playoffs-rd1-gm4-7', '97-98_30_playoffs-rd1-gm4-7');
+
+        self::assertSame(0, $result->playersUpserted);
+        self::assertSame(
+            [SnapshotPriorSeasonCopyGuard::refusalMessage('97-98_30_playoffs-rd1-gm4-7', 1998, 'playoffs-rd1-gm4-7', 6)],
+            $result->errors,
+        );
+    }
+
+    public function testSnapshotImportAcceptsArchiveAtCopyLimit(): void
+    {
+        $data = $this->buildPlayedArchive();
+        $priorLines = $this->priorLinesFromArchive($data);
+        // The sixth player's prior line differs on one compared column: 5 copies, the limit.
+        $priorLines[6][0]['stats_ast']++;
+
+        /** @var PlrParserRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject $mockRepo */
+        $mockRepo = $this->createMock(PlrParserRepositoryInterface::class);
+        $mockRepo->expects(self::once())->method('getPriorSeasonStatLines')->with(1997)->willReturn($priorLines);
+        $mockRepo->expects(self::exactly(6))->method('upsertSnapshot');
+
+        $service = new PlrParserService($mockRepo, $this->stubSeason);
+        $result = $service->processPlrDataForYear($data, 1998, PlrImportMode::Snapshot, 'playoffs-rd1-gm4-7', '97-98_30_playoffs-rd1-gm4-7');
+
+        self::assertSame(6, $result->playersUpserted);
+        self::assertSame([], $result->errors);
+    }
+
+    #[DataProvider('phasesOutsideIblHistProvider')]
+    public function testSnapshotImportSkipsGuardOutsideIblHistPhases(string $phase): void
+    {
+        $data = $this->buildPlayedArchive();
+
+        /** @var PlrParserRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject $mockRepo */
+        $mockRepo = $this->createMock(PlrParserRepositoryInterface::class);
+        $mockRepo->expects(self::never())->method('getPriorSeasonStatLines');
+        $mockRepo->expects(self::exactly(6))->method('upsertSnapshot');
+
+        $service = new PlrParserService($mockRepo, $this->stubSeason);
+        $result = $service->processPlrDataForYear($data, 1998, PlrImportMode::Snapshot, $phase, '97-98_30_' . $phase);
+
+        self::assertSame(6, $result->playersUpserted);
+        self::assertSame([], $result->errors);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function phasesOutsideIblHistProvider(): array
+    {
+        return [
+            'preseason' => ['preseason'],
+            'offseason-postfa' => ['offseason-postfa'],
+        ];
+    }
+
+    public function testLiveImportDoesNotReadPriorSeasonLines(): void
+    {
+        $data = $this->buildPlayedArchive();
+
+        /** @var PlrParserRepositoryInterface&\PHPUnit\Framework\MockObject\MockObject $mockRepo */
+        $mockRepo = $this->createMock(PlrParserRepositoryInterface::class);
+        $mockRepo->expects(self::never())->method('getPriorSeasonStatLines');
+        $mockRepo->expects(self::exactly(6))->method('upsertPlayer');
+        $mockRepo->expects(self::never())->method('upsertSnapshot');
+
+        $service = new PlrParserService($mockRepo, $this->stubSeason);
+        $result = $service->processPlrDataForYear($data, 1998, PlrImportMode::Live);
+
+        self::assertSame(6, $result->playersUpserted);
+    }
+
+    /**
+     * Six players (pids 1-6), each with distinct nonzero season stats on all seven compared columns.
+     */
+    private function buildPlayedArchive(): string
+    {
+        $lines = [];
+        foreach (range(1, 6) as $pid) {
+            $lines[] = $this->buildPlayedPlrLine($pid);
+        }
+
+        return implode("\r\n", $lines);
+    }
+
+    /**
+     * A full PLR line whose season line is played (nonzero games) and unique per pid.
+     */
+    private function buildPlayedPlrLine(int $pid): string
+    {
+        $line = $this->buildFullPlrData($pid);
+        $field = static fn (int $value): string => str_pad((string) $value, 4, ' ', STR_PAD_LEFT);
+
+        $line = substr_replace($line, $field(10 + $pid), 148, 4);   // seasonGamesPlayed
+        $line = substr_replace($line, $field(300 + $pid), 152, 4);  // seasonMIN
+        $line = substr_replace($line, $field(50 + $pid), 156, 4);   // season2GM
+        $line = substr_replace($line, $field(100 + $pid), 160, 4);  // season2GA
+        $line = substr_replace($line, $field(20 + $pid), 164, 4);   // seasonFTM
+        $line = substr_replace($line, $field(5 + $pid), 172, 4);    // season3GM
+        $line = substr_replace($line, $field(15 + $pid), 176, 4);   // season3GA
+        $line = substr_replace($line, $field(30 + $pid), 180, 4);   // seasonORB
+        $line = substr_replace($line, $field(60 + $pid), 184, 4);   // seasonDRB
+        $line = substr_replace($line, $field(40 + $pid), 188, 4);   // seasonAST
+
+        return $line;
+    }
+
+    /**
+     * Prior-season lines that repeat each archive row: parse the archive once with a repository
+     * that records every snapshot row, then keep the seven compared columns per pid.
+     *
+     * @return array<int, list<array<string, int>>>
+     */
+    private function priorLinesFromArchive(string $data): array
+    {
+        /** @var list<array<string, int|string|float>> $captured */
+        $captured = [];
+        $capturingRepo = self::createStub(PlrParserRepositoryInterface::class);
+        $capturingRepo->method('getPriorSeasonStatLines')->willReturn([]);
+        $capturingRepo->method('upsertSnapshot')->willReturnCallback(
+            static function (array $row) use (&$captured): int {
+                $captured[] = $row;
+                return 1;
+            },
+        );
+
+        $service = new PlrParserService($capturingRepo, $this->stubSeason);
+        $service->processPlrDataForYear($data, 1998, PlrImportMode::Snapshot, 'playoffs-rd1-gm4-7', '97-98_30_playoffs-rd1-gm4-7');
+        self::assertCount(6, $captured);
+
+        $priorLines = [];
+        foreach ($captured as $row) {
+            $line = [];
+            foreach (SnapshotPriorSeasonCopyGuard::COMPARED_COLUMNS as $column) {
+                $line[$column] = (int) $row[$column];
+            }
+            $priorLines[(int) $row['pid']] = [$line];
+        }
+
+        return $priorLines;
     }
 
     /**

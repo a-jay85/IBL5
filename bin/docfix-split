@@ -364,7 +364,7 @@ if [ "${#FINAL_AUTO[@]}" -gt 0 ]; then
 fi
 if [ "$REVIEW_COUNT" -gt 0 ]; then
     case "$REV_SLUG" in docs-stale-refresh-*) abort "review branch $REV_SLUG carries the auto prefix" ;; esac
-    [ -n "$(git -C "$REV_WT" diff --name-only origin/master HEAD)" ] || abort "review range is empty"
+    [ -n "$(git -C "$REV_WT" diff --name-only origin/master...HEAD)" ] || abort "review range is empty"
     [ -f "$REV_PLAN" ] || abort "review pile has no plan at $REV_PLAN"
     [ "$(plan_auto_merge "$REV_PLAN")" = "auto_merge: false" ] || abort "review plan must read auto_merge: false"
     if grep -q '^hold_trigger:' "$REV_PLAN"; then abort "review plan must carry no hold_trigger"; fi

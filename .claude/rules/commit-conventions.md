@@ -1,6 +1,6 @@
 ---
 description: Conventional-commit type rubric for PR titles — when a change is feat: vs. fix/refactor/chore/docs/etc. The type does not decide the human-signoff hold. Single source of truth for /post-plan Phase 2 titling. Read-on-demand at title time (the one-line decision test is mirrored in auto-commit.md); auto-loads only when editing the gate definitions.
-last_verified: 2026-11-07
+last_verified: 2026-12-17
 paths:
   - ".github/workflows/human-signoff.yml"
   - ".claude/skills/post-plan/SKILL.md"
@@ -46,9 +46,7 @@ or in-app command is `feat:`.
 **Dev-workflow tooling and new slash commands are `chore:`, not `feat:`.**
 
 Canonical example: the `/ship` slash command. A league GM never invokes `/ship`,
-so by the decision test it is **not** `feat:` — it is `chore:`. `/ship` historically
-shipped under a `feat(commands):` title; that is exactly the mis-titling this
-standing convention closes, **not** a model `feat:` example.
+so the decision test makes it `chore:`.
 
 ## Anti-gaming clause
 

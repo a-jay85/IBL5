@@ -19,6 +19,9 @@
 #                 "Not listed" is healthy only when the phase is CONFIRMED
 #                 as something else. Unknown phase => not exempt.
 #                 No job uses this mode now (sim-recap-poll was retired).
+#   opt-in      — standard once its plist is installed. "Not listed" with no
+#                 plist is healthy: the owner has not turned it on, or paused
+#                 it with the setup script's --uninstall.
 # Any non-phase-gated label that is not listed is healthy while a loaded
 # <label>-rearm-<epoch> job with a future epoch exists (bin/automouse/run --disarm).
 LEJ_EXPECTED_JOBS='com.ibl5.automouse standard
@@ -29,6 +32,8 @@ com.ibl5.bug-pipeline-cron standard
 com.ibl5.db-backups-pull standard
 com.ibl5.db-sync-nightly standard
 com.ibl5.docfix-poll standard
+com.ibl5.errors-watch opt-in
+com.ibl5.review-late-push-starter standard
 com.ibl5.sim-recap-poll standard
 com.ibl5.usage-gate-coordinator standard
 com.ibl5.watch-pr-cycle standard
@@ -51,7 +56,9 @@ com.ibl5.postplan-now-
 com.ibl5.finding-class-scan-verify-
 com.ibl5.post-plan-fleet-
 com.ibl5.prburndown-job-
-com.ibl5.pr-refire-'
+com.ibl5.pr-refire-
+com.ibl5.errors-handle-
+com.ibl5.errors-reap-'
 
 # Prefixes launched through ljob_submit (no plist). A loaded label under one of
 # these whose PID column is "-" is reported as idle-oneshot. Units that convert
@@ -64,7 +71,9 @@ com.ibl5.postplan-faildm-
 com.ibl5.pr-review-now-
 com.ibl5.post-plan-fleet-
 com.ibl5.prburndown-job-
-com.ibl5.pr-refire-'
+com.ibl5.pr-refire-
+com.ibl5.errors-handle-
+com.ibl5.errors-reap-'
 
 # Labels a setup script installs that the health check deliberately does NOT
 # expect. One record per line: "<label> <reason>". bin/test-launchd-sched

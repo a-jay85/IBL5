@@ -101,6 +101,9 @@ d="${STUB_CASE_DIR:?STUB_CASE_DIR unset}"
 : > "$d/argv"
 for a in "$@"; do printf '%s\n' "$a" >> "$d/argv"; done
 pwd > "$d/cwd"
+# What the tick exported: WT_GC_KEEP_PREVIEWS and WT_GC_DOCKER (or "unset").
+printf '%s\n' "${WT_GC_KEEP_PREVIEWS-unset}" > "$d/keep-previews"
+printf '%s\n' "${WT_GC_DOCKER-unset}" > "$d/docker-seen"
 if [ -n "${STUB_SKIP_LINES:-}" ]; then cat "$STUB_SKIP_LINES"; fi
 if [ "${STUB_NO_SUMMARY:-}" != 1 ]; then
     echo "Summary: ${STUB_CLEANED:-0} cleaned, ${STUB_SKIPPED:-3} skipped"
@@ -132,6 +135,20 @@ case "${STUB_IDLE:-7200}" in
     *[!0-9]*) echo "\"HIDIdleTime\" = nan" ;;
     *)        echo "\"HIDIdleTime\" = $(( ${STUB_IDLE:-7200} * 1000000000 ))" ;;
 esac
+SH
+
+# df-stub (via WT_GC_DF): a POSIX `df -Pk` table with STUB_DF_KB free (default
+# 500 GB, plentiful). STUB_DF_FAIL=1 exits 1; STUB_DF_GARBAGE=1 prints a row
+# whose free field is not a number.
+cat > "$STUBBIN/df" <<'SH'
+#!/bin/sh
+[ "${STUB_DF_FAIL:-}" = 1 ] && exit 1
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+if [ "${STUB_DF_GARBAGE:-}" = 1 ]; then
+    printf '/dev/stub 1000000000 1000 lots 1%% /\n'
+else
+    printf '/dev/stub 1000000000 1000 %s 1%% /\n' "${STUB_DF_KB:-524288000}"
+fi
 SH
 
 # gh stub (survival case).
@@ -299,6 +316,7 @@ fresh() { rm -rf "$CD/state"; }
 
 LOG()   { printf '%s/state/wt-gc.log' "$CD"; }
 final_line() { tail -n 1 "$(LOG)" 2>/dev/null; }
+final_has()  { grep -qE -- "$1" <<< "$(final_line)"; }
 
 # log_has <ERE> / out_has <ERE> / err_has <ERE> — grep the last run's artifacts.
 log_has() { grep -qE -- "$1" "$(LOG)" 2>/dev/null; }
@@ -348,6 +366,10 @@ run_tick() {
         HOME="$ROOT/home"
         STUB_CASE_DIR="$CD"
         WT_GC_IOREG="$STUBBIN/ioreg"
+        # Plentiful free disk by default: the real disk never changes a result.
+        WT_GC_DF="$STUBBIN/df"
+        WT_GC_LOW_DISK_GB=50
+        STUB_DF_KB=524288000
         WT_GC_CLEANUP="$STUBBIN/cleanup-stub"
         WT_GC_WT_STATUS="$STUBBIN/wt-status-stub"
         WT_GC_REPO_ROOT="$STUB_REPO"
@@ -429,7 +451,8 @@ if [ -n "${STUB_CASE_DIR:-}" ]; then printf '%s\n' "$@" > "$STUB_CASE_DIR/wt-rem
 for a in "$@"; do
     case "$a" in --*) ;; *) [ -z "$name" ] && name="$a" ;; esac
 done
-exec git -C "$root" worktree remove --force "$(dirname "$root")/IBL5-worktrees/$name"
+case "$name" in /*) ;; *) name="$(dirname "$root")/IBL5-worktrees/$name" ;; esac
+exec git -C "$root" worktree remove --force "$name"
 SH
     chmod +x "$envdir/main/bin/wt-remove"
     # Stub bin/wt-down: records argv, never calls docker.
@@ -810,7 +833,7 @@ begin_case G8-summary-and-failure
 fresh
 run_tick STUB_CLEANED=2 STUB_SKIPPED=5 -- --force
 chk_rc "summary ok" 0
-final_line | grep -qE 'cleaned=2 skipped=5 .*rc=0' || note_err "summary ok: final line lacks 'cleaned=2 skipped=5 ... rc=0' (got: $(final_line))"
+final_has 'cleaned=2 skipped=5 .*rc=0' || note_err "summary ok: final line lacks 'cleaned=2 skipped=5 ... rc=0' (got: $(final_line))"
 [ -f "$CD/state/last-sweep" ] || note_err "summary ok: stamp not written"
 fresh
 run_tick STUB_NO_SUMMARY=1 -- --force
@@ -834,7 +857,7 @@ begin_case G9-surface-counts
 fresh
 run_tick -- --force
 chk_rc "surface" 0
-final_line | grep -qE 'stalled=2 unpushed=1 empty=3 open_pr=1 merged=1' || note_err "final line lacks the counts (got: $(final_line))"
+final_has 'stalled=2 unpushed=1 empty=3 open_pr=1 merged=1' || note_err "final line lacks the counts (got: $(final_line))"
 [ "$(grep -c 'SURFACE STALLED' "$(LOG)" 2>/dev/null)" = 2 ] || note_err "expected two 'SURFACE STALLED' lines"
 [ "$(grep -c 'SURFACE UNPUSHED' "$(LOG)" 2>/dev/null)" = 1 ] || note_err "expected one 'SURFACE UNPUSHED' line"
 finish_case
@@ -890,7 +913,7 @@ done
 [ -f "$WTP/wt-stalled/draft.md" ] || note_err "untracked file in wt-stalled was lost"
 [ "$(git -C "$G10_MAIN" rev-parse wt-unpushed 2>/dev/null)" = "$UNPUSHED_TIP" ] || note_err "wt-unpushed commit changed"
 [ -f "$WTP/wt-unpushed/work.txt" ] || note_err "wt-unpushed work file lost"
-final_line | grep -qE 'cleaned=1( |$)' || note_err "final line lacks 'cleaned=1' (got: $(final_line))"
+final_has 'cleaned=1( |$)' || note_err "final line lacks 'cleaned=1' (got: $(final_line))"
 finish_case
 fi
 
@@ -945,7 +968,7 @@ env -i "${G12_ENV[@]}" bash -euo pipefail "$TICK" --dry-run --force > "$CD/out" 
 RC=$?
 chk_rc "env -i dry-run" 0
 grep -q 'unbound variable' "$CD/out" && note_err "env -i dry-run: unbound variable"
-final_line | grep -q 'done dry_run=1' || note_err "env -i dry-run: final log line missing (got: $(final_line))"
+final_has 'done dry_run=1' || note_err "env -i dry-run: final log line missing (got: $(final_line))"
 env -i PATH="$(harness_bare_path "$ROOT")" bash -euo pipefail "$TICK" --help > "$CD/help.out" 2>&1
 RC=$?
 chk_rc "env -i --help" 0
@@ -1062,7 +1085,7 @@ rt() {
 wt_dir()     { printf '%s/IBL5-worktrees/%s' "$(dirname "$ENV_MAIN")" "$1"; }
 has_branch() { git -C "$ENV_MAIN" show-ref -q --verify "refs/heads/$1"; }
 has_ref()    { git -C "$ENV_MAIN" show-ref -q --verify "$1"; }
-tips_has()   { cat "$CD"/tips/tips-*.txt 2>/dev/null | grep -qxF -- "$1"; }
+tips_has()   { grep -qxF -- "$1" "$CD"/tips/tips-*.txt 2>/dev/null; }
 arch_has()   { git -C "$ENV_MAIN" show-ref -q --verify "refs/wt-gc-archive/$1"; }
 ALL_ON=(WT_GC_REAP_EMPTY=1 WT_GC_REAP_DIRTY_MERGED=1 WT_GC_REAP_REFS=1
     WT_GC_REAP_TMP_PACK=1 WT_GC_DOCKER_PRUNE=1 WT_GC_STALE_LIST=1)
@@ -1297,7 +1320,7 @@ rt "${E_ON[@]}" -- --force
 chk_rc E7 0
 log_has 'empty reaped e-old branch=e-old age=10d' || note_err "no reaped line"
 [ -d "$(wt_dir e-old)" ] && note_err "worktree still present"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'e-old\n--volumes')" ] || note_err "wt-remove argv not exactly e-old --volumes"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir e-old)")" ] || note_err "wt-remove argv not exactly <path of e-old> --volumes"
 has_branch e-old && note_err "branch still present"
 tips_has "$SHA refs/heads/e-old" || note_err "tips lacks sha"
 finish_case
@@ -1320,7 +1343,7 @@ rt "${E_ON[@]}" -- --dry-run --force
 chk_rc E9 0
 [ "$(refs_snapshot)" = "$B_REFS" ] || note_err "refs changed"
 [ "$(wt_snapshot)" = "$B_WT" ] || note_err "worktrees changed"
-log_has 'DRY-RUN would: .*wt-remove e-old --volumes' || note_err "no DRY-RUN wt-remove line"
+log_has "DRY-RUN would: .*wt-remove $(wt_dir e-old) --volumes" || note_err "no DRY-RUN wt-remove line"
 finish_case
 fi
 
@@ -1593,7 +1616,7 @@ has_branch br/landed && note_err "branch still present"
 tips_has "$SHA refs/heads/br/landed" || note_err "tips lacks sha"
 KEEP="$(git -C "$ENV_MAIN" for-each-ref --format='%(refname) %(objectname)' refs/wt-gc-archive/)"
 grep -qE "^refs/wt-gc-archive/[0-9]+/heads/br/landed $SHA\$" <<< "$KEEP" || note_err "no keep-ref"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'cl-landed\n--volumes')" ] || note_err "wt-remove argv not exactly cl-landed --volumes"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir cl-landed)")" ] || note_err "wt-remove argv not exactly <path of cl-landed> --volumes"
 log_has 'landed keep cl-extra: adds content' || note_err "extra-content branch not kept"
 grep -q 'cl-landed' "$CD/stale.tsv" 2>/dev/null && note_err "reaped worktree is in the stale list"
 grep -q 'cl-extra' "$CD/stale.tsv" 2>/dev/null || note_err "kept row missing from the stale list"
@@ -1707,7 +1730,7 @@ FILES="$(git -C "$ENV_MAIN" ls-tree -r --name-only "$SNAP" 2>/dev/null)"
 grep -qxF 'notes/a.md' <<< "$FILES" || note_err "notes/a.md not in the snapshot"
 grep -qxF 'b.txt' <<< "$FILES" || note_err "b.txt not in the snapshot"
 tips_has "$SNAP refs/heads/br/ub-old" || note_err "tips lacks the snapshot"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'ub-old\n--volumes')" ] || note_err "wt-remove argv not exactly ub-old --volumes"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir ub-old)")" ] || note_err "wt-remove argv not exactly <path of ub-old> --volumes"
 [ -d "$(wt_dir ub-old)" ] && note_err "worktree still present"
 log_has 'reap done steps_failed=0' || note_err "a step failed"
 finish_case
@@ -1835,7 +1858,7 @@ rt "${D_ON[@]}" STUB_SKIP_LINES="$CD/skips" -- --force
 chk_rc D2 0
 log_has 'dirty reaped d2 paths=1' || note_err "not reaped"
 [ -d "$(wt_dir d2)" ] && note_err "worktree still present"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'd2\n--volumes')" ] || note_err "wt-remove argv"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir d2)")" ] || note_err "wt-remove argv"
 has_branch d2 && note_err "branch still present"
 tips_has "$SHA refs/heads/d2" || note_err "tips lacks sha"
 finish_case
@@ -1913,7 +1936,7 @@ B_REFS="$(refs_snapshot)"; B_WT="$(wt_snapshot)"
 rt "${D_ON[@]}" STUB_SKIP_LINES="$CD/skips" -- --dry-run --force
 [ "$(refs_snapshot)" = "$B_REFS" ] || note_err "refs changed"
 [ "$(wt_snapshot)" = "$B_WT" ] || note_err "worktrees changed"
-log_has 'DRY-RUN would: .*wt-remove d8 --volumes' || note_err "no DRY-RUN line"
+log_has "DRY-RUN would: .*wt-remove $(wt_dir d8) --volumes" || note_err "no DRY-RUN line"
 finish_case
 fi
 
@@ -2111,7 +2134,7 @@ rt "${DT_ON[@]}" -- --force
 chk_rc DT1 0
 log_has 'detached reaped dt1 sha=' || note_err "not reaped"
 [ -d "$(wt_dir dt1)" ] && note_err "worktree still present"
-[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf 'dt1\n--volumes')" ] || note_err "wt-remove argv"
+[ "$(cat "$CD/wt-remove-argv" 2>/dev/null)" = "$(printf '%s\n--volumes' "$(wt_dir dt1)")" ] || note_err "wt-remove argv"
 arch_has 1700000000/wt/dt1 || note_err "no archive ref"
 finish_case
 fi
@@ -2407,7 +2430,7 @@ fi
 
 # ── Orphan stash drop ─────────────────────────────────────────────────────────
 ST_ON=(WT_GC_DROP_STASHES=1 WT_GC_ARCHIVE_STAMP=1700000000)
-stash_has() { git -C "$ENV_MAIN" stash list --format=%H | grep -qxF -- "$1"; }
+stash_has() { grep -qxF -- "$1" <<< "$(git -C "$ENV_MAIN" stash list --format=%H)"; }
 # mk_stash <subject-branch> <age_days> [untracked] — stash a tracked edit
 # (plus an untracked file when asked), dated N days ago, with the subject
 # "On <branch>: fixture". Prints the stash sha.
@@ -2775,7 +2798,7 @@ fi
 if should_run R7b-slash-remote; then
 fx R7b-slash-remote
 git -C "$ENV_MAIN" remote add a/b "$CD/env/origin.git"
-git -C "$ENV_MAIN" remote | grep -qxF a/b || note_err "fixture: remote a/b not configured"
+grep -qxF a/b <<< "$(git -C "$ENV_MAIN" remote)" || note_err "fixture: remote a/b not configured"
 mk_ref refs/remotes/a/b/x 1
 mk_ref refs/remotes/a/c/y 1
 rt "${R_ON[@]}" -- --force
@@ -3083,7 +3106,7 @@ mk_wt unpushed-new u-new ahead=1 age_days=2
 row STALLED stalled-old; row UNPUSHED unpushed-new
 rt WT_GC_STALE_LIST=1 -- --force
 chk_rc S1 0
-sed -n 1p "$CD/stale.tsv" 2>/dev/null | grep -qE '^# generated [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' \
+grep -qE '^# generated [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}$' <<< "$(sed -n 1p "$CD/stale.tsv" 2>/dev/null)" \
     || note_err "S1 no header"
 [ "$(sed -n '2,$p' "$CD/stale.tsv" 2>/dev/null)" = "$(printf 'stalled-old\tSTALLED\t10')" ] \
     || note_err "S1 rows not exactly the >=7d one"
@@ -3440,7 +3463,7 @@ chk_rc ALL1 0
 ls "$CD"/tips/containers-* >/dev/null 2>&1 && note_err "ALL1 dry run wrote a container archive"
 grep -q '^rm ' "$CD/docker-argv" 2>/dev/null && note_err "ALL1 dry run ran docker rm"
 for ec_name in all1d all1t all1c "${ALL_STASH:0:10}" lighten-navy-palette ibl5-all; do
-    grep -E 'DRY-RUN would:' "$(LOG)" | grep -qF -- "$ec_name" || note_err "ALL1 no DRY-RUN line for $ec_name"
+    grep -qF -- "$ec_name" <<< "$(grep -E 'DRY-RUN would:' "$(LOG)")" || note_err "ALL1 no DRY-RUN line for $ec_name"
 done
 finish_case
 fi
@@ -3901,6 +3924,252 @@ mk_wt s20 s20-br; dk_stack s20 s20 true "$(iso_secs_ago $((25 * 3600)))"
 rt "${ST_ON[@]}" -- --dry-run --force
 st_kept; st_nodestruct
 log_has 'DRY-RUN would: .*/bin/wt-down --stop s20' || note_err "no dry-run would line"
+finish_case
+fi
+
+# ══════════════════════════════════════════════════════════════════════════════
+# LD — low-disk bypass of the idle gate (previews kept)
+# ══════════════════════════════════════════════════════════════════════════════
+LOW_KB=10485760   # 10 GB free, under the 50 GB default threshold
+keep_seen() { cat "$CD/keep-previews" 2>/dev/null; }
+
+if should_run LD1-gate; then
+begin_case LD1-gate
+fresh
+run_tick STUB_IDLE=60 STUB_DF_KB=$LOW_KB --
+chk_rc "operator present, low disk" 0
+argv_exists || note_err "operator present + low disk: no sweep"
+log_has 'low disk \(free 10GB < 50GB\) — sweeping with operator present, previews kept' || note_err "no low-disk line"
+log_has 'operator present .* — exiting' && note_err "printed the exiting line while sweeping"
+[ "$(keep_seen)" = 1 ] || note_err "cleanup saw WT_GC_KEEP_PREVIEWS='$(keep_seen)', want 1"
+[ "$(cat "$CD/docker-seen" 2>/dev/null)" = "$STUBBIN/docker" ] || note_err "cleanup did not see the resolved WT_GC_DOCKER"
+fresh
+run_tick WT_GC_IOREG="$ROOT/missing" STUB_DF_KB=$LOW_KB --
+argv_exists || note_err "missing ioreg + low disk: no sweep"
+log_has 'fail-closed' || note_err "missing ioreg: fail-closed line lost"
+log_has 'low disk' || note_err "missing ioreg: no low-disk line"
+[ "$(keep_seen)" = 1 ] || note_err "missing ioreg: KEEP_PREVIEWS not 1"
+fresh
+run_tick STUB_IDLE=abc STUB_DF_KB=$LOW_KB --
+argv_exists || note_err "unreadable idle + low disk: no sweep"
+[ "$(keep_seen)" = 1 ] || note_err "unreadable idle: KEEP_PREVIEWS not 1"
+fresh
+run_tick STUB_IDLE=60 STUB_DF_KB=$LOW_KB -- --dry-run
+argv_exists || note_err "dry run + low disk: no cleanup run"
+grep -qx -- '--dry-run' "$CD/argv" || note_err "dry run: --dry-run not passed to cleanup"
+[ "$(keep_seen)" = 1 ] || note_err "dry run: KEEP_PREVIEWS not 1"
+finish_case
+fi
+
+if should_run LD2-waits; then
+begin_case LD2-waits
+fresh
+run_tick STUB_IDLE=60 STUB_DF_KB=524288000 --
+chk_rc "enough disk" 0
+argv_exists && note_err "enough disk: swept"
+log_has 'operator present' || note_err "enough disk: no 'operator present'"
+log_has 'low disk' && note_err "enough disk: logged low disk"
+fresh
+run_tick STUB_IDLE=60 STUB_DF_KB=52428800 --
+argv_exists && note_err "exactly 50 GB free: swept (comparison must be strictly below)"
+fresh
+run_tick STUB_IDLE=60 STUB_DF_KB=52428799 --
+argv_exists || note_err "just under 50 GB free: no sweep"
+fresh
+run_tick STUB_IDLE=60 STUB_DF_FAIL=1 --
+chk_rc "failing df" 0
+argv_exists && note_err "failing df: swept"
+log_has 'free disk unreadable — low-disk bypass off' || note_err "failing df: no unreadable line"
+log_has 'operator present' || note_err "failing df: no 'operator present'"
+fresh
+run_tick STUB_IDLE=60 STUB_DF_GARBAGE=1 --
+argv_exists && note_err "garbage df: swept"
+log_has 'free disk unreadable' || note_err "garbage df: no unreadable line"
+fresh
+run_tick STUB_IDLE=60 WT_GC_DF="$ROOT/no-such-df" STUB_DF_KB=$LOW_KB --
+argv_exists && note_err "missing df: swept"
+log_has 'free disk unreadable' || note_err "missing df: no unreadable line"
+fresh
+run_tick STUB_IDLE=60 WT_GC_LOW_DISK_GB=abc STUB_DF_KB=$LOW_KB --
+argv_exists && note_err "invalid threshold: swept"
+log_has "invalid WT_GC_LOW_DISK_GB 'abc' — low-disk bypass off" || note_err "invalid threshold: no log line"
+fresh
+run_tick STUB_IDLE=60 WT_GC_LOW_DISK_GB=1234567890 STUB_DF_KB=$LOW_KB --
+argv_exists && note_err "10-digit threshold: swept"
+log_has 'invalid WT_GC_LOW_DISK_GB' || note_err "10-digit threshold: no log line"
+fresh
+run_tick STUB_IDLE=60 WT_GC_LOW_DISK_GB=0 STUB_DF_KB=1048576 --
+argv_exists && note_err "threshold 0: swept"
+fresh
+mkdir -p "$CD/state"
+date +%s > "$CD/state/last-sweep"
+run_tick STUB_IDLE=60 STUB_DF_KB=$LOW_KB --
+chk_rc "stamp under low disk" 0
+argv_exists && note_err "6h stamp did not block a low-disk sweep"
+log_has 'last sweep' || note_err "stamp under low disk: no 'last sweep' line"
+finish_case
+fi
+
+if should_run LD3-keep-previews-off; then
+begin_case LD3-keep-previews-off
+fresh
+run_tick STUB_IDLE=7200 STUB_DF_KB=$LOW_KB WT_GC_KEEP_PREVIEWS=1 --
+argv_exists || note_err "idle sweep: not reached"
+[ "$(keep_seen)" = 0 ] || note_err "idle sweep: KEEP_PREVIEWS='$(keep_seen)', want 0 even when the caller sets 1"
+fresh
+run_tick STUB_IDLE=60 STUB_DF_KB=$LOW_KB WT_GC_KEEP_PREVIEWS=1 -- --force
+argv_exists || note_err "--force: not reached"
+[ "$(keep_seen)" = 0 ] || note_err "--force: KEEP_PREVIEWS='$(keep_seen)', want 0 even when the caller sets 1"
+fresh
+run_tick STUB_IDLE=7200 --
+[ "$(keep_seen)" = 0 ] || note_err "plain idle sweep: KEEP_PREVIEWS='$(keep_seen)', want 0"
+finish_case
+fi
+
+# Reap steps under the bypass. .wt-slug and the pid files are untracked, so
+# keep them out of the fixture's status.
+# Writing or removing a file in the worktree dir moves its mtime, so re-age it.
+ld_old() { touch -t "$(epoch_to_touch "$(epoch_ago 10)")" "$(wt_dir "$1")"; }
+ld_exclude() { printf '.wt-slug\n.bs-sync.pid\n.css-watch.pid\n' >> "$ENV_MAIN/.git/info/exclude"; }
+LD_ON=(WT_GC_REAP_EMPTY=1 STUB_IDLE=60 "STUB_DF_KB=$LOW_KB")
+
+if should_run LD4-reap-keeps-preview; then
+fx LD4-reap-keeps-preview
+ld_exclude
+mk_wt e-old e-old age_days=10; row EMPTY e-old
+printf 'e-old' > "$(wt_dir e-old)/.wt-slug"
+printf 'ibl5-php-e-old\nibl5-php-other\n' > "$CD/ps"
+ld_old e-old
+rt "${LD_ON[@]}" --
+log_has 'low disk' || note_err "leg 1: bypass did not fire"
+log_has 'live-work e-old: preview running' || note_err "leg 1: no 'preview running' line"
+[ -d "$(wt_dir e-old)" ] || note_err "leg 1: worktree with a running preview was reaped"
+ld_old e-old
+rt "${LD_ON[@]}" STUB_DOCKER_PS_RC=1 --
+log_has 'live-work probe error e-old: preview state unknown' || note_err "leg 2: no 'preview state unknown' line"
+[ -d "$(wt_dir e-old)" ] || note_err "leg 2: worktree reaped with docker ps failing"
+printf 'ibl5-php-other\n' > "$CD/ps"
+sleep 30 &
+LD_SLEEPER=$!
+printf '%s\n' "$LD_SLEEPER" > "$(wt_dir e-old)/.bs-sync.pid"
+ld_old e-old
+rt "${LD_ON[@]}" --
+log_has 'live-work e-old: preview running' || note_err "leg 3: live pid file not seen"
+[ -d "$(wt_dir e-old)" ] || note_err "leg 3: worktree with a live pid file was reaped"
+kill "$LD_SLEEPER" 2>/dev/null
+wait "$LD_SLEEPER" 2>/dev/null
+rm -f "$(wt_dir e-old)/.bs-sync.pid"
+ld_old e-old
+rt "${LD_ON[@]}" --
+log_has 'empty reaped e-old' || note_err "leg 4: worktree with no preview was not reaped"
+[ -d "$(wt_dir e-old)" ] && note_err "leg 4: worktree still present"
+finish_case
+fi
+
+if should_run LD5-force-reaps-preview; then
+fx LD5-force-reaps-preview
+ld_exclude
+mk_wt e-old e-old age_days=10; row EMPTY e-old
+printf 'e-old' > "$(wt_dir e-old)/.wt-slug"
+printf 'ibl5-php-e-old\n' > "$CD/ps"
+ld_old e-old
+rt WT_GC_REAP_EMPTY=1 STUB_IDLE=60 STUB_DF_KB=$LOW_KB -- --force
+log_has 'empty reaped e-old' || note_err "--force sweep kept a worktree because of a preview"
+finish_case
+fi
+
+if should_run LD6-stop-stacks-keeps-preview; then
+fx LD6-stop-stacks-keeps-preview
+mk_wt s1 s1-br; dk_stack s1 s1 true "$(iso_secs_ago $((25 * 3600)))"
+printf 'ibl5-php-s1\n' > "$CD/ps"
+rt "${ST_ON[@]}" STUB_IDLE=60 STUB_DF_KB=$LOW_KB --
+log_has 'low disk' || note_err "bypass did not fire"
+st_kept; st_nodestruct
+log_has 'stack kept s1: live work' || note_err "no live-work keep line"
+printf 'ibl5-php-other\n' > "$CD/ps"
+rt "${ST_ON[@]}" STUB_IDLE=60 STUB_DF_KB=$LOW_KB --
+st_stopped s1
+finish_case
+fi
+
+# ── wt-remove gets the directory, never a bare name (backlog#2394) ──
+# The real bin/wt-remove looks a bare name up as a branch first, so these cases
+# replace the stub with it. "bystander" holds a branch named after the victim.
+# real_wt_remove — install the real bin/wt-remove and its libs in the fixture.
+real_wt_remove() {
+    mkdir -p "$ENV_MAIN/bin/lib"
+    cp "$(dirname "$TICK")/wt-remove" "$ENV_MAIN/bin/wt-remove"
+    cp "$(dirname "$TICK")"/lib/*.sh "$ENV_MAIN/bin/lib/"
+    printf '.wt-slug\n' >> "$ENV_MAIN/.git/info/exclude"
+}
+# bn_check <victim> — the victim directory is gone, the bystander is intact,
+# and wt-down was aimed at the victim directory only.
+bn_check() {
+    [ -d "$(wt_dir "$1")" ] && note_err "target $1 still present"
+    [ -f "$(wt_dir bystander)/README.md" ] || note_err "bystander removed"
+    [ "$(git -C "$(wt_dir bystander)" symbolic-ref --short HEAD 2>/dev/null)" = "$1" ] \
+        || note_err "bystander lost its branch"
+    [ "$(cat "$CD/wt-down-argv" 2>/dev/null)" = "$(wt_dir "$1") --volumes" ] \
+        || note_err "wt-down argv: $(cat "$CD/wt-down-argv" 2>/dev/null)"
+}
+# bn_bystander <branch> — a worktree holding <branch>, plus a .wt-slug each.
+# The victim's dir mtime is its age, so it is restored after the write.
+bn_bystander() {
+    mk_wt bystander "$1" age_days=10
+    touch -r "$(wt_dir "$1")" "$CD/mtime"
+    printf '%s\n' "$1" > "$(wt_dir "$1")/.wt-slug"
+    touch -r "$CD/mtime" "$(wt_dir "$1")"
+    printf 'bystander\n' > "$(wt_dir bystander)/.wt-slug"
+}
+
+if should_run BN1-empty-same-named-branch; then
+fx BN1-empty-same-named-branch
+real_wt_remove
+mk_wt e-old br/other age_days=10; row EMPTY e-old
+bn_bystander e-old
+rt "${E_ON[@]}" -- --force
+chk_rc BN1 0
+log_has 'empty reaped e-old branch=br/other' || note_err "no reaped line"
+bn_check e-old
+has_branch br/other && note_err "target branch still present"
+finish_case
+fi
+
+if should_run BN2-unborn-same-named-branch; then
+fx BN2-unborn-same-named-branch
+real_wt_remove
+mk_unborn ub-old br/ub-old 5
+bn_bystander ub-old
+rt "${UB_ON[@]}" -- --force
+chk_rc BN2 0
+log_has 'unborn reaped ub-old' || note_err "no reaped line"
+bn_check ub-old
+finish_case
+fi
+
+if should_run BN3-detached-same-named-branch; then
+fx BN3-detached-same-named-branch
+real_wt_remove
+mk_detached dt1 age_days=5
+bn_bystander dt1
+rt "${DT_ON[@]}" -- --force
+chk_rc BN3 0
+log_has 'detached reaped dt1 sha=' || note_err "no reaped line"
+bn_check dt1
+finish_case
+fi
+
+# BN4 — wt-remove reached through a symlinked parent spells the worktrees dir
+# differently from the tick; the worktree must still be removable.
+if should_run BN4-symlinked-wt-remove; then
+fx BN4-symlinked-wt-remove
+real_wt_remove
+mk_wt e-old e-old age_days=10; row EMPTY e-old
+ln -s "$CD/env" "$CD/envlink"
+rt "${E_ON[@]}" WT_GC_WT_REMOVE="$CD/envlink/main/bin/wt-remove" -- --force
+chk_rc BN4 0
+log_has 'empty reaped e-old' || note_err "not reaped"
+[ -d "$(wt_dir e-old)" ] && note_err "target still present"
 finish_case
 fi
 

@@ -1,6 +1,6 @@
 ---
 description: Parses and writes the JSB simulation engine's .plr fixed-width player-record files.
-last_verified: 2026-12-02
+last_verified: 2026-12-09
 ---
 
 # PlrParser
@@ -10,6 +10,7 @@ Parses and reconstructs the JSB simulation engine's `.plr` format, which holds 6
 | Class | Role |
 |---|---|
 | `PlrParserService` | Two-pass import orchestrator; upserts parsed records |
+| `SnapshotPriorSeasonCopyGuard` | Refuses a Snapshot-mode archive whose played rows repeat the same players' prior-season lines (the match migration 224 uses) |
 | `PlrLineParser` | Pure parser for a single 607-byte record |
 | `PlrReconstructionService` | Reconstructs `.plr` files from database state |
 | `PlrExportService` | Writes changed DB player fields into an existing `.plr` (read-modify-write) |

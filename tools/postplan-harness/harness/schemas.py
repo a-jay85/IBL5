@@ -525,15 +525,6 @@ def coerce_pr_copy(copy: dict, cls: Classification) -> dict:
     return copy
 
 
-def validate_safety_verdict(data) -> None:
-    """{holds: [str]} — condition (9) bounded verdict; may only ADD holds."""
-    if not isinstance(data, dict) or "holds" not in data or not isinstance(data["holds"], list):
-        raise HarnessError("schema", "safety verdict must be {holds: [...]}")
-    for h in data["holds"]:
-        if not isinstance(h, str):
-            raise HarnessError("schema", "each hold must be a string")
-
-
 # Shadow-mode arming block inside the Phase 5.5 plan-fidelity verdict. The reviewer writes
 # this heading, then one fenced json block, above the terminal verdict word. It stands in for
 # conditions (3) and (18) and the body-number checks, and it never controls arming.

@@ -24,6 +24,7 @@ class StatementTimeoutExemptionsTest extends TestCase
         'import-demands.php',
         'faprep.php',
         'simSummaries.php',
+        'fa-demands.php',
     ];
 
     public function testLongRunningAdminEndpointsDisableTheCap(): void

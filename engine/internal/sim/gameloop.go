@@ -61,8 +61,11 @@ func tipOffWinner(r *rng.RNG) int {
 // Options either harvests league-mean derived values (opts.Accum) or substitutes a
 // frozen league mean at one or more mechanism arms (opts.Freeze).
 func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (result.GameResult, int, *teamState, *teamState) {
-	visitor := newTeamState(b.Players, g.VisitorTeamID, false)
-	home := newTeamState(b.Players, g.HomeTeamID, true)
+	// The teams play on their game rates. gs.league below keeps the season
+	// records, which an injury cut changes.
+	players := withGameSettings(b.Players, opts.SettingsDraws)
+	visitor := newTeamState(players, g.VisitorTeamID, false)
+	home := newTeamState(players, g.HomeTeamID, true)
 	// Attach each team's Branch-B usage-shrink rates (bucketweights.go). A team absent
 	// from b.Teams (DB-built bundle, or a test bundle with no Teams) leaves them 0 —
 	// Branch-B inert. Reading b.Teams here is the only place the loop touches it.
@@ -76,14 +79,16 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	if records == nil {
 		records = &EnergyRecords{}
 	}
+	visitor.seedTipOffEnergy(b.Players)
+	home.seedTipOffEnergy(b.Players)
 	visitor.startGame(records)
 	home.startGame(records)
 
-	fv, fh := teammateTermFactors(visitor.roster, home.roster, g.GameType)
+	fv, fh := teammateTermFactors(visitor.roster, home.roster)
 	visitor.scaleTeammateTerms(fv)
 	home.scaleTeammateTerms(fh)
 
-	gs := &gameState{rng: r, gameType: g.GameType, freeze: opts.Freeze, accum: opts.Accum, branchB: opts.BranchBAccum, gateCont: opts.GateCont, fastClass: opts.FastClassAccum, threePtDiag: opts.ThreePtDiag, outcomeDiag: opts.OutcomeDiag}
+	gs := &gameState{rng: r, league: b.Players, gameType: g.GameType, freeze: opts.Freeze, accum: opts.Accum, branchB: opts.BranchBAccum, gateCont: opts.GateCont, fastClass: opts.FastClassAccum, threePtDiag: opts.ThreePtDiag, outcomeDiag: opts.OutcomeDiag}
 	// The L1 gate-1 baseline is league-constant, so resolve it ONCE per game. The live
 	// faithful ORB roll (gs.orebProb) reads gs.gateBaseline on EVERY run (ADR-0058), so
 	// this MUST populate unconditionally — a zero baseline biases the sqrt branch and
@@ -144,7 +149,7 @@ func simGameWith(b bundle.Bundle, g bundle.Game, r *rng.RNG, opts Options) (resu
 	// holds 0, so every later pick also gets prior handler 0.
 	// TestPl0010CapturesHoldNoPriorHandler pins that on the pl-0010 captures.
 	if len(offense.players) > 0 {
-		_ = gs.pickBallHandler(offense, ballHandlerPlayGameStart)
+		_, _ = gs.pickBallHandler(offense, ballHandlerPlayGameStart)
 	}
 
 	// playPeriod plays one period from the clock it is given and returns the

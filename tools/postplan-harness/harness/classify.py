@@ -725,14 +725,24 @@ def outcome_line_span(body: str) -> tuple[int, int] | None:
     return b, e + len(OUTCOME_LINE_END)
 
 
-def upsert_outcome_line(body: str, line: str | None) -> str:
-    """Carry the plan's outcome line into the PR body (ADR-0336). Idempotent.
+def upsert_outcome_line(body: str, line: str | None, proof: str | None = None,
+                        jsb_commit: str | None = None) -> str:
+    """Carry the plan's Outcome, Proof and jsb-native commit lines into the PR body. Idempotent.
 
-    A present span is replaced; else the span goes in after the first paragraph of the
-    body. A None line adds nothing and removes nothing."""
-    if line is None:
+    All lines sit inside one span, so the body guards cover them (ADR-0351). A
+    present span is replaced; else the span goes in after the first paragraph of the
+    body. With all three None nothing is added or removed. Each None row is left out,
+    so a None proof renders the Outcome line alone. `jsb_commit` is the plan's
+    `**jsb-native commit:**` line(s), copied as written so the jsb-native check reads
+    the same lines without the plan. The Proof and jsb-native lines are written even
+    when the plan has no Outcome line: the check reads both, and dropping them would
+    turn a held PR into `none`."""
+    jsb_row = f"{jsb_commit.strip()}\n" if jsb_commit and jsb_commit.strip() else ""
+    if line is None and proof is None and not jsb_row:
         return body
-    block = f"{OUTCOME_LINE_BEGIN}\n**Outcome to prove:** {line.strip()}\n{OUTCOME_LINE_END}"
+    outcome_row = f"**Outcome to prove:** {line.strip()}\n" if line is not None else ""
+    proof_row = f"**Proof:** {proof.strip()}\n" if proof is not None else ""
+    block = f"{OUTCOME_LINE_BEGIN}\n{outcome_row}{proof_row}{jsb_row}{OUTCOME_LINE_END}"
     body = body or ""
     span = outcome_line_span(body)
     if span is not None:
@@ -759,6 +769,85 @@ def upsert_outcome_line(body: str, line: str | None) -> str:
     if cut == -1:
         return body.rstrip("\n") + "\n\n" + block + "\n"
     return body[:cut] + "\n\n" + block + body[cut:]
+
+
+CLOSE_CALLS_BEGIN = "<!-- close-calls-begin -->"
+CLOSE_CALLS_END = "<!-- close-calls-end -->"
+_CLOSE_CALLS_BLOCK_RE = re.compile(
+    # the lookahead stops an orphan BEGIN from pairing with a later block's END
+    re.escape(CLOSE_CALLS_BEGIN)
+    + rf"(?!(?:(?!{re.escape(CLOSE_CALLS_END)}).)*?{re.escape(CLOSE_CALLS_BEGIN)})"
+    + r".*?" + re.escape(CLOSE_CALLS_END), re.S)
+_CC_CLOSING_KW_RE = re.compile(
+    r"\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b"
+    r"(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d|\s*:?\s*https?://|\s*:?\s*\[)", re.I)
+_CC_MAX_CHARS = 300
+
+
+def _cc_text(text: str) -> str:
+    """One plan-copied field, made safe for the PR body.
+
+    Collapsed to one line, so copied text can never start a heading. `<!--` is broken
+    everywhere, so no marker that CI reads from the body can form. Other `<` are escaped
+    outside code spans, so no raw HTML tag can swallow the body below.
+    A closing keyword before an issue ref gets ` ref` inserted, so GitHub closes nothing.
+    Checkboxes are neutralized the way reviewer-verification bullets are.
+    """
+    out = " ".join(text.split())[:_CC_MAX_CHARS]  # one line; cut before escaping
+    out = out.replace("<!--", "<! --")  # no CI-read marker can form, even in a code span
+    unclear = "``" in out or "\\`" in out  # backtick pairing unclear: escape everything
+    parts = [out] if unclear else re.split(r"(`[^`]*`)", out)
+    parts[::2] = [p.replace("<", "&lt;") for p in parts[::2]]  # even = outside code spans
+    out = "".join(parts)
+    out = _CC_CLOSING_KW_RE.sub(r"\1 ref", out)  # closes #12 -> closes ref #12
+    out = _neutralize_checkboxes(out)
+    return out
+
+
+def render_close_calls(items: list[tuple[str, str, str]]) -> str:
+    """`## Close calls` block, one line per (choice, other, reason); "" when empty.
+
+    Each line is a blockquote: `Other option` names work nobody did, and the after-merge
+    prose gate (bin/check-post-merge-recipe) skips `>` lines.
+    """
+    if not items:  # empty: omit the section entirely
+        return ""
+    lines = [CLOSE_CALLS_BEGIN, "## Close calls", ""]
+    for choice, other, reason in items:
+        lines.append(
+            f"> - **Chose:** {_cc_text(choice)}"
+            f" **Other option:** {_cc_text(other)}"
+            f" **Reason:** {_cc_text(reason)}")
+    lines.append(CLOSE_CALLS_END)
+    return "\n".join(lines)
+
+
+def _cc_join(*parts: str) -> str:
+    kept = [p.strip() for p in parts if p.strip()]
+    return "\n\n".join(kept) + "\n" if kept else ""
+
+
+def upsert_close_calls(body: str, block: str) -> str:
+    """Idempotent upsert that always lands ahead of `## Manual Testing`.
+
+    Removes every complete BEGIN..END block, then inserts `block` immediately before the
+    first Manual Testing heading, or appends it when none exists. Remove-then-insert
+    (unlike upsert_manual_confirmation's replace-in-place) also repairs a block that a
+    fixer rewrite left below Manual Testing, where it would cut the
+    manual_testing_clearance scan window. Empty `block` removes the section. A body with
+    no complete block and an empty `block` is returned byte-for-byte. An orphan marker
+    (BEGIN without END) is left alone, as the other upserts do.
+    """
+    body = body or ""
+    parts = _CLOSE_CALLS_BLOCK_RE.split(body)
+    if len(parts) > 1:
+        body = _cc_join(*parts)
+    if not block:
+        return body
+    mt = _MANUAL_HEADING_RE.search(body)
+    if mt:
+        return _cc_join(body[:mt.start()], block, body[mt.start():])
+    return _cc_join(body, block)
 
 
 def upsert_hold_notice(body: str, justification: str) -> str:
@@ -1075,11 +1164,13 @@ def classify(files: list[str], diff_text: str, modified_files: list[str] | None 
 
 _MANUAL_HEADING_RE = re.compile(r"^#{2,6}\s*Manual\s+Testing\b", re.I | re.M)
 _NEXT_HEADING_RE = re.compile(r"^#{1,6}\s", re.M)
-# Gate parity. armable._manual_section, bin/lib/pr-armable.sh and
-# bin/check-pr-manual-testing end the `## Manual Testing` window at the next
-# `^## ` line only; a `###` line is inside the window. The restore protects
-# exactly that window (backlog#1188), so its end regex is this one, never
-# _NEXT_HEADING_RE.
+# Restore-only span. The arming gate reads GitHub's rendered HTML
+# (harness/manual_html.py), so this Markdown span is used only by the restore
+# below. It ends the `## Manual Testing` window at the next `^## ` line only; a
+# `###` line is inside the window (backlog#1188), so its end regex is this one,
+# never _NEXT_HEADING_RE. Every restored body that is posted goes through
+# manual_html.guard_section, which compares the rendered section before and
+# after and keeps the posted body when the span missed part of it.
 _NEXT_SECTION_RE = re.compile(r"^## ", re.M)
 
 
@@ -1215,15 +1306,29 @@ MANUAL_TESTING_SENTINEL_TICKED = (
 
 
 def _manual_testing_span(body: str) -> tuple[int, int] | None:
-    """`(start, end)` of the arming gate's window: the first `_MANUAL_HEADING_RE`
-    line to the next `^## ` line or EOF. Restore-only; strip_manual_testing_section
-    keeps its own `_NEXT_HEADING_RE` end.
+    """`(start, end)` of the restore window: the first unfenced
+    `_MANUAL_HEADING_RE` line to the next unfenced `^## ` line or EOF.
+    Restore-only; strip_manual_testing_section keeps its own `_NEXT_HEADING_RE` end.
+
+    Fence state follows armable._fence_step from the top of the body, the same
+    as tests/md_window._manual_section. A fenced `## rerun` line therefore does not end
+    the span, so the rows after it stay protected from fixer edits. A `## `
+    line inside an HTML comment does not end it either (`_uncomment_lines`).
     """
-    m = _MANUAL_HEADING_RE.search(body)
-    if not m:
-        return None
-    next_m = _NEXT_SECTION_RE.search(body, m.end())
-    return m.start(), (next_m.start() if next_m else len(body))
+    from .armable import _fence_step, _uncomment_lines  # armable imports classify at load time
+
+    start = None
+    opener: str | None = None
+    pos = 0
+    for line, seen in zip(body.splitlines(keepends=True), _uncomment_lines(body)):
+        is_fence, opener = _fence_step(seen, opener)
+        if not is_fence and opener is None:
+            if start is None and _MANUAL_HEADING_RE.match(seen):
+                start = pos
+            elif start is not None and _NEXT_SECTION_RE.match(seen):
+                return start, pos
+        pos += len(line)
+    return None if start is None else (start, len(body))
 
 
 _GATE_HEADING_RE = re.compile(r"^## Manual Testing")
@@ -1232,7 +1337,7 @@ _GATE_HEADING_RE = re.compile(r"^## Manual Testing")
 def _drop_gate_heading_sections(rest: str, snapshot_rest: str) -> str:
     """Drop `## Manual Testing` sections a fixer added after the protected span.
 
-    armable._manual_section does not end its window at a second
+    tests/md_window._manual_section does not end its window at a second
     `^## Manual Testing` line, so a duplicate heading plus a sentinel line would
     read as clearance. When the snapshot's own remainder carries no such
     heading, every one in `rest` is counterfeit and its section (heading down to

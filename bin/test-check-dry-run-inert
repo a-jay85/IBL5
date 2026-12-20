@@ -773,8 +773,8 @@ expect_hit negating_prefix_cmd "$c" bin/negcmd 'mkdir -p /s2' dry-run-write
 c="$(new_case plain_prefix)"
 write_fixture "$c/bin/plainp" <<'EOF'
 #!/usr/bin/env bash
-CI_AUTOFIX_@DR@=1
-[ "$CI_AUTOFIX_@DR@" = 1 ] && exit 0
+STAGE_@DR@=1
+[ "$STAGE_@DR@" = 1 ] && exit 0
 mkdir -p /s
 EOF
 run_gate "$c"

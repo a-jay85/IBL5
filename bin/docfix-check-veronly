@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
+# shellcheck source=bin/lib/git-helpers.sh disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/lib/git-helpers.sh"
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
     cat <<'EOF'
@@ -258,7 +260,7 @@ fi
 # --- Step 2.3: Untracked files — unconditional hold -------------------------
 # git diff cannot see untracked files, but post-plan Phase 2's commit step
 # picks them up — so they must block here before the diff inspection.
-UNTRACKED="$(git ls-files --others --exclude-standard)"
+UNTRACKED="$(set -o pipefail; git ls-files -z --others --exclude-standard | tr '\0' '\n')"
 if [ -n "$UNTRACKED" ]; then
     FIRST_UNTRACKED="${UNTRACKED%%$'\n'*}"
     echo "docfix-check-veronly: HOLD — untracked file(s) present (post-plan would commit them): $FIRST_UNTRACKED"
@@ -273,6 +275,13 @@ fi
 # with zero rows.
 ROW_COUNT=0
 NAME_STATUS_HOLD=""
+# Read the -z name-status once, under a checked status, so a failed git diff
+# holds instead of feeding the loops an empty (or cut-short) list.
+NAME_STATUS_ROWS=""
+if ! NAME_STATUS_ROWS="$(git diff -z "$BASE" --name-status | git_name_status_z_to_tsv)"; then
+    echo "docfix-check-veronly: HOLD — git diff --name-status against $BASE failed"
+    exit 1
+fi
 
 while IFS=$'\t' read -r status path; do
     ROW_COUNT=$(( ROW_COUNT + 1 ))
@@ -284,7 +293,7 @@ while IFS=$'\t' read -r status path; do
         NAME_STATUS_HOLD="path outside docfix allowlist: '$path'"
         break
     fi
-done < <(git diff "$BASE" --name-status)
+done < <([ -z "$NAME_STATUS_ROWS" ] || printf '%s\n' "$NAME_STATUS_ROWS")
 
 if [ -n "$NAME_STATUS_HOLD" ]; then
     echo "docfix-check-veronly: HOLD — $NAME_STATUS_HOLD"
@@ -372,7 +381,7 @@ while IFS=$'\t' read -r _status path; do
         exit 1
     fi
 
-done < <(git diff "$BASE" --name-status)
+done < <([ -z "$NAME_STATUS_ROWS" ] || printf '%s\n' "$NAME_STATUS_ROWS")
 
 # --- Step 2.6: Arm the plan (PASS branch only) --------------------------------
 # Predicate passed.  Mutate the plan file atomically via a mktemp sibling + mv.

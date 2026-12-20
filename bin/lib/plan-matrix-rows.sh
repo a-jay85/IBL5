@@ -159,6 +159,11 @@ PLAN_ROW_DB_RE='db-query|docker|--group[= ]database|DatabaseIntegration|db-test-
 # A /tmp path the row only writes is not a marker (see _tmp_write_scrub).
 # PLAN_ROW_IBLBOT_VITEST_RE is the one npx exemption (an IBLbot vitest run).
 PLAN_ROW_LOCAL_RE='(^|[^[:alnum:]_/-])gh[[:space:]]|playwright|npx|npm|wget|bin/wt-|bin/automouse|bin/post-plan|bin/plan-now|bin/check-plan|bin/db-query|bin/db-test-up|launchctl|osascript|ssh|scp|rsync|~/|\$HOME|/Users/|/tmp/|claude-plans|PLAN|\.\./'
+# A path into jsb-native/, the private repo nested in IBL5 and gitignored here.
+# The CI checkout never has it, so a row that names it stays local
+# (backlog#2453). Letters, digits, _ . and - on either side make another name,
+# such as 0278-jsb-native-hosted-trace-captures.md, which does not match.
+PLAN_ROW_PRIVATE_REPO_RE='(^|[^[:alnum:]_.-])jsb-native([^[:alnum:]_.-]|$)'
 # The one npx form that may reach CI: `cd ibl5/IBLbot && npx vitest run <file>`,
 # optionally inside ( ... ). The Plan checks job sets up Node and runs npm ci in
 # ibl5/IBLbot for it. Group 1 is the cd prefix, group 3 the vitest words; the
@@ -312,6 +317,7 @@ row_runs_in_ci() {
         fi
     fi
     grep -Eq -- "$PLAN_ROW_LOCAL_RE" <<< "$lc" && return 1
+    [[ "$c" =~ $PLAN_ROW_PRIVATE_REPO_RE ]] && return 1
     # A row that names xargs anywhere, quoted text included, stays local when
     # it also holds a scheme:// URL or a curl word anywhere. xargs can hand its
     # tool a URL from stdin or from sh -c text, and no check can see that host.
@@ -598,3 +604,10 @@ ci_row_rewrite() {
     [ "$_RFW_BREW" = 1 ] && out="${out/"$PLAN_ROW_BREW_PY"/python3}"
     printf '%s\n' "$out"
 }
+
+# A matrix row whose command names actionlint or shellcheck as a word runs with
+# SHELLCHECK_OPTS set to the shared policy (bin/lib/shell-lint-opts.sh), both in
+# bin/lib/prefire-verify and in the Plan checks CI job. A boundary excludes letters, digits,
+# `_`, `.` and `-`, so bin/lint-workflows, myactionlint and actionlint.sh do not match.
+SC_ROW_RE='(^|[^[:alnum:]_.-])(actionlint|shellcheck)($|[^[:alnum:]_.-])'
+row_runs_shellcheck() { [[ $1 =~ $SC_ROW_RE ]]; }

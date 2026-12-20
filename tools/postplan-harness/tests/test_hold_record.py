@@ -46,7 +46,7 @@ def _sticky(decision, diff_id=DIFF):
         "CI: local verification pass; GitHub checks are watched after this comment",
         fid, decision,
         ["**What changed:** a thing", "**Why:** a reason", "**Watch:** a page",
-         "**Touches:** a file", "**Machine-authored fixes:** none"],
+         "**Machine-authored fixes:** none"],
         "finding one", "READY", diff_id=diff_id)
 
 

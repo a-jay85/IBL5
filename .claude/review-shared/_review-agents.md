@@ -1,11 +1,11 @@
 ---
-description: Shared code-review agent definitions used by /pr-review and /post-plan.
-last_verified: 2026-12-08
+description: Shared code-review agent definitions used by /pr-review, /security-audit and bin/code-slice-review.
+last_verified: 2026-12-13
 ---
 
 # Code Review Agents (shared definitions)
 
-Source of truth for code-review agent prompts. Used by `/pr-review` Step 3, and `/post-plan` Phase 4B. Do not edit without updating both callers.
+Source of truth for code-review agent prompts. Used by `/pr-review` Step 3. `bin/code-slice-review` extracts its `### Section` blocks, and `/security-audit` reads § Per-finding fields. Do not edit without checking each caller.
 
 ## Token-efficiency design
 
@@ -20,7 +20,7 @@ Each agent receives: filtered PR diff, file list, and PR metadata from the paren
 
 **Assume PHPStan `level: max` + `phpstan-strict-rules` + the custom rules listed in `_review-rubric.md` are satisfied.** Any finding those rules would catch is out of scope — they run in PostToolUse and CI, so a merged PR cannot violate them.
 
-**Playwright `.spec.ts` files are lint-enforced by `bun run lint:e2e` (CI job `ESLint (e2e specs)`).** Reviewers should not duplicate `playwright/*` or `@typescript-eslint/*` rule checks — the preset already covers missing `await`, `{ force: true }`, `waitForTimeout`, `networkidle`, web-first assertions, etc. Semantic E2E spec review (POST-effect verification, assertion discrimination, coverage-branch check) is handled by **Agent D**, defined in `.claude/review-shared/_test-spec-agent.md` and launched from `/post-plan` Phase 4B. Do not duplicate its checks here.
+Playwright `.spec.ts` files are lint-enforced by `bun run lint:e2e` (CI job `ESLint (e2e specs)`). Reviewers should not duplicate `playwright/*` or `@typescript-eslint/*` rule checks. The preset already covers missing `await`, `{ force: true }`, `waitForTimeout`, `networkidle`, web-first assertions, etc. Semantic E2E spec checks are described in `.claude/review-shared/_test-spec-agent.md`, which no runner launches.
 
 ---
 

@@ -281,7 +281,7 @@ jobs:
         id: base
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "sha=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
           else
             echo "sha=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
           fi
@@ -312,15 +312,15 @@ jobs:
         id: base
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "sha=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
+            echo "sha=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
           else
             echo "sha=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
           fi
       - name: Check migration naming convention
         run: |
-          added=$(git diff --diff-filter=A --name-only \
+          added=$(set -o pipefail; git diff -z --diff-filter=A --name-only \
             "${{ steps.base.outputs.sha }}" HEAD \
-            -- 'ibl5/migrations/*.sql')
+            -- 'ibl5/migrations/*.sql' | tr '\0' '\n')
 
           # Whitelist, not a blacklist: ibl5/bin/run-migrations-ci selects files
           # matching ^[0-9]{1,3}[a-z]?_ only, so ANY other shape — a letter suffix
@@ -518,8 +518,8 @@ jobs:
     - name: Run production PHP tests against the PR-head schema
       env:
         PR_BODY: ${{ github.event.pull_request.body }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
+        BASE_SHA=""; [ "$GITHUB_EVENT_NAME" != pull_request ] || BASE_SHA="$(git rev-parse HEAD^1)"
         printf '%s' "$PR_BODY" | bin/check-old-code-compat \
           --since="$BASE_SHA" \
           --old-tree="$GITHUB_WORKSPACE/old-tree/ibl5" \

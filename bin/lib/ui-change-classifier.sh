@@ -14,6 +14,7 @@
 # must be strict-mode safe.
 #
 # CLI: bin/lib/ui-change-classifier.sh --paths < paths
+#      bin/lib/ui-change-classifier.sh --vr-needed <paths_file> <pr_author>  (E2E memo hit: prints true or false)
 #   rc 0 UI (prints the matching paths), 1 not UI, 2 empty input.
 
 UI_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,9 +40,12 @@ UI_PATH_RE+='|-snapshots/'
 #
 # One carve-out: ui_composer_exempt lets a Dependabot composer patch or minor
 # bump skip the path hold. For a library, composer install runs no package
-# code, so the gallery stays trustworthy. composer-* packages (plugins and
-# installers), root composer.json scripts, and any other path still hold, and
-# that PR still waits for and is judged by its VR gallery.
+# code, so the gallery stays trustworthy. The PR may also edit PHP tests under
+# ibl5/tests/ (outside ibl5/tests/e2e/ and UI_PATH_RE), and its lock may add a
+# stable GitHub-hosted library to packages-dev when a bumped package requires
+# it. composer-* packages (plugins and installers), root composer.json scripts,
+# and any other path still hold, and that PR still waits for and is judged by
+# its VR gallery.
 UI_PATH_RE+='|^\.github/workflows/e2e-tests\.yml$|^\.github/actions/setup-docker-e2e/|^bin/vr-build-gallery$'
 UI_PATH_RE+='|^bin/vr-review-comment$|^bin/vr-changed-coverage$|^bin/playwright-image-tag$'
 UI_PATH_RE+='|^ibl5/bin/run-migrations-ci$'
@@ -60,6 +64,9 @@ UI_GALLERY_JQ='[(.changedCells // [])[] | select(.strict != true)] + (.newCells 
 # $jc is 1 when composer.json is in the diff. true only when every changed
 # locked package is a strict patch or minor upgrade (0.x keeps its minor too).
 # A two-part tag such as 0.2 reads as 0.2.0; PR #3848 bumped one from 0.2.
+# packages-dev may also gain a package (PR #4689): it must be a library with a
+# stable version, a github.com source and an api.github.com dist, named in the
+# require map of a changed package. Any removal still returns false.
 _UI_COMPOSER_LOCK_JQ='
 def ver: if type == "string" and test("^v?[0-9]+\\.[0-9]+\\.[0-9]+$")
   then ltrimstr("v") | split(".") | map(tonumber)
@@ -83,7 +90,19 @@ def sectok($bs; $hs): ($bs | type) == "array" and ($hs | type) == "array"
   and (names($bs) | sort) == (names($bs) | unique)
   and (names($bs) | sort) == (names($hs) | sort);
 def changed($bs; $hs): ($bs | map({key: .name, value: .}) | from_entries) as $m
-  | [$hs[] | select(. != $m[.name]) | {b: $m[.name], h: .}];
+  | [$hs[] | select($m[.name] != null and . != $m[.name]) | {b: $m[.name], h: .}];
+def devsectok($bs; $hs): ($bs | type) == "array" and ($hs | type) == "array"
+  and (names($bs) + names($hs) | all(type == "string"))
+  and (names($bs) | sort) == (names($bs) | unique)
+  and (names($hs) | sort) == (names($hs) | unique)
+  and ((names($bs) - names($hs)) | length) == 0;
+def added($bs; $hs): names($bs) as $n | [$hs[] | select(.name as $x | any($n[]; . == $x) | not)];
+def stable: type == "string" and test("^v?[0-9]+\\.[0-9]+(\\.[0-9]+)?$");
+def addok($a; $req): ($a | type) == "object"
+  and ($a.type == null or $a.type == "library")
+  and ($a.version | stable)
+  and ($a.source.url | host) == "github.com" and ($a.dist.url | host) == "api.github.com"
+  and any($req[]; . == $a.name);
 if ($b | length) != 1 or ($h | length) != 1 then false else
   $b[0] as $b0 | $h[0] as $h0
   | if ($b0 | type) != "object" or ($h0 | type) != "object" then false else
@@ -91,11 +110,13 @@ if ($b | length) != 1 or ($h | length) != 1 then false else
         == ($h0 | del(.packages, ."packages-dev", ."content-hash"))
       and ($jc == 1 or $b0["content-hash"] == $h0["content-hash"])
       and sectok($b0.packages; $h0.packages)
-      and sectok($b0["packages-dev"]; $h0["packages-dev"])
+      and devsectok($b0["packages-dev"]; $h0["packages-dev"])
       and ((names($h0.packages) + names($h0["packages-dev"])) | sort == unique)
       and ((changed($b0.packages; $h0.packages)
             + changed($b0["packages-dev"]; $h0["packages-dev"])) as $ch
-           | ($ch | length) >= 1 and ($ch | all(entryok(.b; .h))))
+           | [$ch[] | .h.require | if type == "object" then keys[] else empty end] as $req
+           | ($ch | length) >= 1 and ($ch | all(entryok(.b; .h)))
+           and (added($b0["packages-dev"]; $h0["packages-dev"]) | all(addok(.; $req))))
     end
   end'
 # _UI_COMPOSER_JSON_JQ: $b and $h are the slurped base and head composer.json.
@@ -371,11 +392,12 @@ _ui_view_hits_rendered() {
 }
 
 # ui_composer_exempt <paths_file> <pr_author>: rc 0 when a Dependabot PR changes
-# only ibl5/composer.lock (and maybe ibl5/composer.json) and every changed
-# locked package is a patch or minor upgrade. A grouped PR is judged per
-# member, so one major member holds the group. Env: UI_BASE_DIR (the trusted
-# base checkout) and UI_HEAD_DIR (the PR head, read as data only). Every
-# missing input, parse error, or unexpected shape returns 1, so the PR holds.
+# only ibl5/composer.lock (and maybe ibl5/composer.json and non-UI PHP tests
+# under ibl5/tests/) and every changed locked package is a patch or minor
+# upgrade. A grouped PR is judged per member, so one major member holds the
+# group. Env: UI_BASE_DIR (the trusted base checkout) and UI_HEAD_DIR (the PR
+# head, read as data only). Every missing input, parse error, or unexpected
+# shape returns 1, so the PR holds.
 ui_composer_exempt() {
     local paths="$1" author="$2" base="${UI_BASE_DIR:-}" head="${UI_HEAD_DIR:-}" all p jc=0
     [ "$author" = 'dependabot[bot]' ] || return 1 # composer author gate
@@ -386,6 +408,11 @@ ui_composer_exempt() {
         case "$p" in
             ibl5/composer.lock) ;;
             ibl5/composer.json) jc=1 ;;
+            ibl5/tests/e2e/*) return 1 ;; # e2e tree feeds the VR gallery
+            ibl5/tests/*.php) # a PHP test edit never renders a page
+                case "/$p/" in */../*|*/./*|*//*) return 1 ;; esac
+                if grep -qE "$UI_PATH_RE" <<< "$p"; then return 1; fi
+                ;;
             *) return 1 ;; # any other path holds
         esac
     done <<< "$all"
@@ -461,6 +488,8 @@ ui_await_gallery() {
 # run, but only when no file changed since that run matches `UI_PATH_RE` or the
 # base-ref `.github/ci-memo/e2e.paths` list. Any doubt keeps `vr-missing`. A PR
 # that edits a gallery producer holds on its paths (UI_PATH_RE).
+# The E2E workflow runs the same reuse test through `--vr-needed` and runs
+# Visual Regression on the head when it fails.
 _ui_e2e_runs() {
     local json
     case "${HEAD_SHA:-}" in ''|*[!0-9a-f]*) return 1 ;; esac
@@ -580,10 +609,9 @@ _ui_memo_neutral_diff() {
     return 0
 }
 
-# Called only when every trusted head run completed with no gallery artifact.
-# UI_PR_PATHS is the PR path list file that ui_workflow_verdict scopes.
-_ui_memo_fallback() {
-    local out="$1" n_inc head_id cands src_id src_sha art p
+# _ui_memo_preconditions: rc 0 when a memo-hit gallery reuse may be tried at all.
+_ui_memo_preconditions() {
+    local n_inc p
     [ -n "${UI_MEMO_PATHS_FILE:-}" ] && [ -r "$UI_MEMO_PATHS_FILE" ] || { _ui_memo_log "no base-ref memo paths file"; return 1; }
     n_inc=$(command grep -cvE '^[[:space:]]*(#|$)|^:\([^)]*exclude|^:[!^]' "$UI_MEMO_PATHS_FILE" || true)
     [ "${n_inc:-0}" -gt 0 ] || { _ui_memo_log "memo paths file has no include patterns"; return 1; }
@@ -594,9 +622,15 @@ _ui_memo_fallback() {
             bin/ci-memo|.github/ci-memo/*) _ui_memo_log "PR edits memo machinery: $p"; return 1 ;;
         esac
     done <"$UI_PR_PATHS"
-    head_id=$(_ui_e2e_runs | awk 'NR==1{print $1}') || return 1
-    [ -n "$head_id" ] || return 1
-    _ui_memo_hit_shape "$head_id" || { _ui_memo_log "head run $head_id is not memo-hit shaped"; return 1; }
+    return 0
+}
+
+# _ui_memo_reuse_source <out> [label]: downloads into <out> the gallery of the
+# newest same-PR source run that human-signoff accepts. First success wins.
+# Shared by _ui_memo_fallback (human-signoff) and ui_vr_needed (E2E workflow),
+# so the two sides use one definition of an acceptable reused gallery.
+_ui_memo_reuse_source() {
+    local out="$1" label="${2:-this head}" cands src_id src_sha art
     cands=$(_ui_memo_source_runs) || { _ui_memo_log "source run list unreadable"; return 1; }
     while read -r src_id src_sha; do
         [ -n "$src_id" ] || continue
@@ -604,11 +638,22 @@ _ui_memo_fallback() {
         [ -n "$art" ] || continue
         _ui_memo_neutral_diff "$src_sha" || continue
         _ui_download_gallery "$art" "$out" || continue
-        _ui_memo_log "head run $head_id reused gallery of run $src_id (sha $src_sha)"
+        _ui_memo_log "$label reused gallery of run $src_id (sha $src_sha)"
         return 0
     done <<<"$cands"
     _ui_memo_log "no same-PR source run with an unexpired gallery and unchanged covered paths"
     return 1
+}
+
+# Called only when every trusted head run completed with no gallery artifact.
+# UI_PR_PATHS is the PR path list file that ui_workflow_verdict scopes.
+_ui_memo_fallback() {
+    local out="$1" head_id
+    _ui_memo_preconditions || return 1
+    head_id=$(_ui_e2e_runs | awk 'NR==1{print $1}') || return 1
+    [ -n "$head_id" ] || return 1
+    _ui_memo_hit_shape "$head_id" || { _ui_memo_log "head run $head_id is not memo-hit shaped"; return 1; }
+    _ui_memo_reuse_source "$out" "head run $head_id"
 }
 
 # ui_fetch_gallery_gh <out_file> — the production fetch for ui_await_gallery.
@@ -633,6 +678,21 @@ ui_fetch_gallery_gh() {
     [ "$finished" = 1 ] || return 1
     if _ui_memo_fallback "$out"; then return 0; fi
     return 3
+}
+
+# ui_vr_needed <paths_file> <pr_author>: the E2E workflow's memo-hit question.
+# Prints false only when human-signoff would accept a gallery without a VR run
+# on the head: the diff is not renderable, or the gallery _ui_memo_reuse_source
+# picks passes ui_gallery_count. Prints true otherwise, including every error.
+ui_vr_needed() {
+    local paths="$1" author="$2" tmp verdict=true
+    [ -s "$paths" ] && [ -r "$paths" ] || { echo "$verdict"; return 0; }
+    if [ "$(ui_renderable "$paths" "$author")" != 1 ]; then echo false; return 0; fi
+    tmp=$(mktemp) || { echo "$verdict"; return 0; }
+    local UI_PR_PATHS="$paths"
+    if _ui_memo_preconditions && _ui_memo_reuse_source "$tmp" && ui_gallery_count "$tmp" >/dev/null; then verdict=false; fi
+    rm -f "$tmp"
+    echo "$verdict"
 }
 
 # ui_approving_event <action> <event_label>: rc 0 for the `labeled human-approved` event.
@@ -694,6 +754,7 @@ ui_live_pr_state() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     case "${1:-}" in
         --paths) ui_paths_touch_ui; exit $? ;;
-        *) echo "usage: ui-change-classifier.sh --paths < paths" >&2; exit 64 ;;
+        --vr-needed) [ $# -eq 3 ] || { echo "usage: ui-change-classifier.sh --vr-needed <paths_file> <pr_author>" >&2; exit 64; }; ui_vr_needed "$2" "$3"; exit 0 ;;
+        *) echo "usage: ui-change-classifier.sh --paths < paths | --vr-needed <paths_file> <pr_author>" >&2; exit 64 ;;
     esac
 fi

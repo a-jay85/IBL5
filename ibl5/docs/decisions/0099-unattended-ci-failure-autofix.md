@@ -1,11 +1,11 @@
 ---
 description: Adds unattended CI-failure autofix to bug-pipeline-tick — detects settled red PRs, dispatches a sandboxed Claude agent to fix and commit, then pushes if the agent reports a fix.
-last_verified: 2026-11-13
+last_verified: 2026-12-13
 ---
 
 # ADR-0099: Unattended CI-Failure Autofix via bug-pipeline-tick
 
-**Status:** Accepted
+**Status:** Superseded by ADR-0346 (2026-12-13)
 **Date:** 2026-07-30
 **Deciders:** A-Jay
 
@@ -34,12 +34,16 @@ After the bug-pipeline hunter (ADR-0081) was shipping fixes to PRs, the remainin
 ## References
 
 - `bin/bug-pipeline-tick` — driver; `ci_autofix_main`, `ci_apply_result`, `ci_autofix_giveup`
-- `bin/bug-pipeline-ci-autofix-prompt` — rendered prompt template
+- `bin/bug-pipeline-ci-autofix-prompt` (example): rendered prompt template
 - `bin/lib/bug-pipeline-gh.sh` — `bpgh_pr_failing_checks`, `bpgh_pr_comment`
-- `bin/test-bug-pipeline-ci-autofix` — integration test suite (23 rows)
+- `bin/test-bug-pipeline-ci-autofix` (example): integration test suite (23 rows)
 - `.github/workflows/tests.yml` — CI wiring for the test suite
 - `ibl5/docs/decisions/0081-hunter-trust-split-starved-env-sandbox.md` — trust-split foundation this builds on
 
 ## Addendum — file-issues-only mode bypasses ci_autofix_main (2026-09-14)
 
 When `BUG_PIPELINE_FILE_ISSUES_ONLY=1`, the tick's `ci_autofix_main` call is gated by `! file_issues_only` and is never reached — the driver skips CI autofix for the duration the flag is on. The feature's own kill switch (`BUG_PIPELINE_CI_AUTOFIX_ENABLED`) and dry-run flag remain unchanged.
+
+## Addendum: retired (2026-12-13)
+
+The automated CI fixer this ADR added is retired. `ci_autofix_main`, its prompt, its test suite and its env switches are deleted. ADR-0346 records why and what replaces it. The Decision text above stays as written, since accepted ADRs are append-only.

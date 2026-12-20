@@ -158,7 +158,7 @@ BL_SCOUT_RECHECK=900
 BL_SCOUT_PROMPT='Invoke the /reset-ready skill now and run every step to completion. No human is present: never ask questions or wait for input; print what you would have told the user and continue. Step 1 has no usage hook line here and the caller already checked pace, so treat usage as allowing work. In Step 6, skip the burndown-loop stop/start bullet because the loop is your caller; keep the other bullets. Pick no new frontend features. For picks that touch SQL, auth or destructive changes, weigh plan-architect-xhigh with the tier hint as the skill says. The tier is an Opus judgment. The caller reads only the last line of your final message (claude -p prints nothing else), so end your final message with exactly one of these lines: BURNDOWN-SCOUT: fired <n> (n = prompts handed to bin/plan-now), BURNDOWN-SCOUT: none, or BURNDOWN-SCOUT: aborted'
 BL_UNBLOCK_MAX=5
 BL_UNBLOCK_DENY='Bash(gh pr merge:*),Bash(gh api:*),Bash(bin/post-plan-now:*),Bash(bin/post-plan-fleet:*),Bash(bin/pr-cycle:*),Bash(bin/pr-cycle-tick:*),Bash(bin/pr-triage:*),Bash(bin/postplan-fix:*)'
-BL_UNBLOCK_PROMPT='Unattended unblock pass for open pull requests in a-jay85/IBL5. No human is present: never ask questions or wait for input; make the safe choice and continue. Work only on these PRs (number:reason): @PRS@. For each one, read its head branch with `gh pr view <n> --json headRefName`, use its worktree from `git worktree list`, or create one with `bin/wt-new --existing <branch>`. reason=conflict: run `git fetch origin`, then record <sha> as `git rev-parse origin/<branch>` and run `git merge-base --is-ancestor origin/<branch> HEAD`; if that check fails the local branch lacks remote commits, so skip the PR. Also skip the PR when `git rev-list --merges origin/master..HEAD` prints anything: a plain rebase drops merge commits and any edits made inside them. Then pick the replay target <target> and upstream <up> by running `@LOOP@ unblock-base <branch>` in that worktree. It reads the declared parent from `git config --get branch.<branch>.iblBase`, checks the parent and master history for a parent rewritten after this branch forked, writes nothing, and prints one line. When that line starts with `UNBLOCK-BASE SKIP`, skip the PR. When the command exits nonzero or prints no line, skip the PR. Otherwise the line is `UNBLOCK-BASE <target> <up>`: use its second field as <target> and its third field as <up>, and never compute either one yourself. Before replaying, record <tip> as `git rev-parse HEAD` and <onto> as `git rev-parse <target>`; when `git rev-list --count <up>..HEAD` prints more than 1, squash the commits of this branch into one with `git reset --soft <up>` followed by `git commit -C ORIG_HEAD`, so the replay stops at most once and leaves out the parent commits; if that commit fails, run `git reset --hard <tip>` and skip the PR. Then run `git rebase --onto <target> <up>`; at each stop resolve every conflict keeping the intent of both sides, `git add` it and run `GIT_EDITOR=true git rebase --continue`; run the tests that cover the touched files; then push with `git push --force-with-lease="refs/heads/<branch>:<sha>" origin HEAD:refs/heads/<branch>`, where <sha> is the value you recorded before rebasing; never re-read it at push time. Always pass that explicit refs/heads lease. After that push succeeds, run `@LOOP@ unblock-base-done <branch> <onto>` in that worktree. If it exits nonzero, say so in your final message. reason=red: run `@CIKEY@ --log <n>`; its first line is FULL-LOG: <path> and the rest is the failed step of each failed job in the first failed run, with passing-test lines removed. It covers that one run only, so check `gh pr checks <n>` for failures in other runs and read each of those with `gh run view <run-id> --log-failed`. Read the full log at <path> only when the filtered log does not show the cause. When that command exits nonzero, read the failures with `gh pr checks <n>` and `gh run view <run-id> --log-failed` instead. Then fix the cause, rerun the failing test locally, commit, and `git push` without force. Skip a PR whose fix needs a product or design decision. Skip a reason=conflict PR when the file /tmp/postplan-conflict-resolved-<branch> exists and is not empty, where <branch> is the head branch with every / and : replaced by -; that file marks a conflict resolution still awaiting review, and a rebase would rewrite the commit it names and drop the hold. Hard rules: never enable auto-merge; never run `gh pr merge` or `gh api` in any form; never run bin/post-plan-now, bin/post-plan-fleet, bin/pr-cycle, bin/pr-cycle-tick, bin/pr-triage or bin/postplan-fix; never invoke the /post-plan or /ship skills; never mark a draft ready, close a PR, or push to master. The caller reads only the last line of your final message (claude -p prints nothing else), so end your final message with exactly one of these lines: BURNDOWN-UNBLOCK: pushed <n> (n = PRs you pushed a fix to), or BURNDOWN-UNBLOCK: none'
+BL_UNBLOCK_PROMPT='Unattended unblock pass for open pull requests in a-jay85/IBL5. No human is present: never ask questions or wait for input; make the safe choice and continue. Work only on these PRs (number:reason): @PRS@. For each one, read its head branch with `gh pr view <n> --json headRefName`, use its worktree from `git worktree list`, or create one with `bin/wt-new --existing <branch>`. reason=conflict: run `git fetch origin`, then record <sha> as `git rev-parse origin/<branch>` and run `git merge-base --is-ancestor origin/<branch> HEAD`; if that check fails the local branch lacks remote commits, so skip the PR. Also skip the PR when `git rev-list --merges origin/master..HEAD` prints anything: a plain rebase drops merge commits and any edits made inside them. Then pick the replay target <target> and upstream <up> by running `@LOOP@ unblock-base <branch>` in that worktree. It reads the declared parent from `git config --get branch.<branch>.iblBase`, checks the parent and master history for a parent rewritten after this branch forked, writes nothing, and prints one line. When that line starts with `UNBLOCK-BASE SKIP`, skip the PR. When the command exits nonzero or prints no line, skip the PR. Otherwise the line is `UNBLOCK-BASE <target> <up>`: use its second field as <target> and its third field as <up>, and never compute either one yourself. Before replaying, record <tip> as `git rev-parse HEAD` and <onto> as `git rev-parse <target>`; when `git rev-list --count <up>..HEAD` prints more than 1, squash the commits of this branch into one with `git reset --soft <up>` followed by `git commit -C ORIG_HEAD`, so the replay stops at most once and leaves out the parent commits; if that commit fails, run `git reset --hard <tip>` and skip the PR. Then run `git rebase --onto <target> <up>`; at each stop resolve every conflict keeping the intent of both sides, `git add` it and run `GIT_EDITOR=true git rebase --continue`; run the tests that cover the touched files; then push with `git push --force-with-lease="refs/heads/<branch>:<sha>" origin HEAD:refs/heads/<branch>`, where <sha> is the value you recorded before rebasing; never re-read it at push time. Always pass that explicit refs/heads lease. If a push prints PLAN-ROWS-NOT-APPLIED, skip that PR, leave the commit unpushed, never edit any file under ~/claude-plans, never pass --no-verify, and name the PR in your final message. After that push succeeds, run `@LOOP@ unblock-base-done <branch> <onto>` in that worktree. If it exits nonzero, say so in your final message. reason=red: run `@CIKEY@ --log <n>`; its first line is FULL-LOG: <path> and the rest is the failed step of each failed job in the first failed run, with passing-test lines removed. It covers that one run only, so check `gh pr checks <n>` for failures in other runs and read each of those with `gh run view <run-id> --log-failed`. Read the full log at <path> only when the filtered log does not show the cause. When that command exits nonzero, read the failures with `gh pr checks <n>` and `gh run view <run-id> --log-failed` instead. Then fix the cause, rerun the failing test locally, commit, and `git push` without force. If a push prints PLAN-ROWS-NOT-APPLIED, skip that PR, leave the commit unpushed, never edit any file under ~/claude-plans, never pass --no-verify, and name the PR in your final message. Skip a PR whose fix needs a product or design decision. Skip a reason=conflict PR when the file /tmp/postplan-conflict-resolved-<branch> exists and is not empty, where <branch> is the head branch with every / and : replaced by -; that file marks a conflict resolution still awaiting review, and a rebase would rewrite the commit it names and drop the hold. Hard rules: never enable auto-merge; never run `gh pr merge` or `gh api` in any form; never run bin/post-plan-now, bin/post-plan-fleet, bin/pr-cycle, bin/pr-cycle-tick, bin/pr-triage or bin/postplan-fix; never invoke the /post-plan or /ship skills; never mark a draft ready, close a PR, or push to master. The caller reads only the last line of your final message (claude -p prints nothing else), so end your final message with exactly one of these lines: BURNDOWN-UNBLOCK: pushed <n> (n = PRs you pushed a fix to), or BURNDOWN-UNBLOCK: none'
 
 bl_usage() {
     cat <<'USAGE_EOF'
@@ -270,11 +270,21 @@ bl_lock_live_pid() {
     return 0
 }
 
-# bl_lock_stale <lockdir>: rc 0 when no live process holds $LOCK (bl_lock_live_pid empty).
-bl_lock_stale() { [ -z "$(bl_lock_live_pid)" ]; }
+# bl_lock_stale <lockdir>: rc 0 when no live process holds the lock. A lock with no pid yet
+# stays live until the claim grace passes. Reads the pid once: a second read can see a pid
+# that a new starter wrote in between.
+bl_lock_stale() {
+    local pid
+    pid=$(cat "$1/pid" 2>/dev/null || true)
+    case "$pid" in
+        '') ! claim_dir_fresh "$1" ;;
+        *[!0-9]*) return 0 ;;
+        *) ! kill -0 "$pid" 2>/dev/null ;;
+    esac
+}
 
 bl_lock_acquire() {
-    local pid
+    local pid old
     mkdir -p "$STATE"
     if ! { mkdir "$LOCK" 2>/dev/null && claim_file "$LOCK/pid" printf '%s\n' "$$"; }; then
         pid=$(bl_lock_live_pid)
@@ -282,9 +292,10 @@ bl_lock_acquire() {
             echo "burndown-loop: already running (pid $pid)" >&2
             exit 4
         fi
-        bl_log "reclaimed stale lock pid=$(cat "$LOCK/pid" 2>/dev/null || echo none)"
+        old=$(cat "$LOCK/pid" 2>/dev/null || true)
         claim_reclaim "$LOCK" pid bl_lock_stale printf '%s\n' "$$" \
             || { echo "burndown-loop: already running" >&2; exit 4; }
+        bl_log "reclaimed stale lock pid=${old:-none}"
     fi
     trap bl_cleanup EXIT
 }
@@ -339,7 +350,7 @@ bl_local_sod() {
 # bl_in_window <sod>: rc 0 when local time sits in [WIN_START_HOUR, WIN_END_HOUR).
 # A start hour above the end hour wraps past midnight (22 and 6 mean 22:00-06:00).
 bl_in_window() {
-    local h=$(( $1 / 3600 ))
+    local h=$(( 10#$1 / 3600 ))
     if [ "$WIN_START_HOUR" -lt "$WIN_END_HOUR" ]; then
         [ "$h" -ge "$WIN_START_HOUR" ] && [ "$h" -lt "$WIN_END_HOUR" ]
     else
@@ -365,7 +376,7 @@ bl_endgame_left() {
 # [60, BL_SLEEP_CAP]. The window term is wall-clock arithmetic, so on a DST change
 # day it can be off by up to 3600s; the clamp and the re-check on every wake absorb it.
 bl_window_sleep() {
-    local s=$(( (WIN_START_HOUR * 3600 - $1 + 86400) % 86400 ))
+    local s=$(( (WIN_START_HOUR * 3600 - 10#$1 + 86400) % 86400 ))
     case "$2" in
         none|in) ;;
         *) if [ "$2" -lt "$s" ]; then s=$2; fi ;;

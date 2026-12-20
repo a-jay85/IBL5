@@ -52,7 +52,9 @@ fi
 # Emits the list of files changed between OLD_REF and HEAD under a given path.
 changed_files_under() {
     [ "$OLD_REF" = "HEAD" ] && return 0
-    git diff --name-only "$OLD_REF" HEAD -- "$1" 2>/dev/null
+    # Return git's own status, so a bad ref still reads as a failure.
+    git diff -z --name-only "$OLD_REF" HEAD -- "$1" 2>/dev/null | tr '\0' '\n'
+    return "${PIPESTATUS[0]}"
 }
 
 MIGRATIONS_CHANGED=false

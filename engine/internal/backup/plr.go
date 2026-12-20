@@ -443,6 +443,61 @@ func ReadLeagueGameMinutes(r io.Reader) (float64, error) {
 	return float64(mins) / float64(games), nil
 }
 
+// ReadPlrEmptySlots returns the empty roster rows (pid 0) in records 1 to
+// lastRosterSlot, with their ordinal and real-life stat block. ReadPlr drops
+// these rows, but JSB's p5 sum reads them like any other record. An empty
+// slot in an IBL file holds 1 minute and sometimes 1 turnover, so it moves
+// p5 (see computeLeagueNonMatchedParams).
+func ReadPlrEmptySlots(r io.Reader) ([]PlrPlayer, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, fmt.Errorf("backup: read .plr: %w", err)
+	}
+	var rows []PlrPlayer
+	for i, line := range strings.Split(string(data), "\r\n") {
+		if len(line) < plrMinRecordLen {
+			continue
+		}
+		ordinal, err := plrInt(line, offOrdinal, 4, i)
+		if err != nil {
+			return nil, err
+		}
+		if ordinal < 1 || ordinal > lastRosterSlot {
+			continue
+		}
+		pid, err := plrInt(line, offPID, 6, i)
+		if err != nil {
+			return nil, err
+		}
+		if pid != 0 {
+			continue
+		}
+		p := PlrPlayer{Ordinal: ordinal, RecordIndex: i + 1}
+		fields := []struct {
+			dst *int
+			off int
+		}{
+			{&p.RealLifeGP, offRealLifeGP}, {&p.RealLifeMIN, offRealLifeMIN},
+			{&p.RealLifeFGM, offRealLifeFGM}, {&p.RealLifeFGA, offRealLifeFGA},
+			{&p.RealLifeFTM, offRealLifeFTM}, {&p.RealLifeFTA, offRealLifeFTA},
+			{&p.RealLife3GM, offRealLife3GM}, {&p.RealLife3GA, offRealLife3GA},
+			{&p.RealLifeORB, offRealLifeORB}, {&p.RealLifeREB, offRealLifeREB},
+			{&p.RealLifeAST, offRealLifeAST}, {&p.RealLifeSTL, offRealLifeSTL},
+			{&p.RealLifeTVR, offRealLifeTVR}, {&p.RealLifeBLK, offRealLifeBLK},
+			{&p.RealLifePF, offRealLifePF},
+		}
+		for _, f := range fields {
+			v, err := plrInt(line, f.off, 4, i)
+			if err != nil {
+				return nil, err
+			}
+			*f.dst = v
+		}
+		rows = append(rows, p)
+	}
+	return rows, nil
+}
+
 // plrSlice returns line[off:off+width], clamped to the line length so a short
 // (but >= 200) record yields "" for an out-of-range field rather than panicking
 // — mirroring PHP substr, which returns "" past the end.

@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+# Usage: bin/automouse/branch-slug pick <candidate-slug> <plan-id>
+#        bin/automouse/branch-slug claim <slug> <plan-id>
+# Picks the branch name for one automouse plan (backlog#2510).
+# ---
+# pick prints the candidate, else the first free <candidate>-2 .. -9.
+# A slug whose local branch carries branch.<slug>.automousePlan equal to
+# <plan-id> belongs to this plan and comes back without a GitHub query.
+# All nine names are checked for that record before any free name is taken.
+# Any other slug is taken when it has a local branch, a worktree dir,
+# a PR in any state, or an origin branch.
+# claim records <plan-id> on the slug's local branch after bin/wt-new.
+# ---
+# Exit: 0 slug printed or claimed, 1 a probe failed (nothing printed),
+# 2 usage, 3 no free slug among the 9 tried.
+#
+set -uo pipefail
+
+GH_REPO=a-jay85/IBL5
+SLUG_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
+PLAN_RE='^[A-Za-z0-9._-]+$'
+
+help_text() { sed -n '/^# Usage:/,/^#$/p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { help_text >&2; exit 2; }
+
+if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then help_text; exit 0; fi
+
+[ $# -eq 3 ] || usage
+mode=$1 slug=$2 plan=$3
+[[ $slug =~ $SLUG_RE ]] && [ ${#slug} -le 50 ] || usage
+[[ $plan =~ $PLAN_RE ]] || usage
+
+if ! common=$(git rev-parse --path-format=absolute --git-common-dir 2>&1); then
+    echo "branch-slug: not inside a git repo: $common" >&2
+    exit 1
+fi
+main_root=$(dirname "$common")
+wt_root="$(dirname "$main_root")/$(basename "$main_root")-worktrees"
+
+pick() {
+    local base i c owner rc n
+    local candidates=()
+    base=${slug:0:47}
+    base=${base%-}
+    for i in 1 2 3 4 5 6 7 8 9; do
+        if [ "$i" -eq 1 ]; then c=$slug; else c="$base-$i"; fi
+        candidates+=("$c")
+    done
+    # This plan may own a later name while an earlier one has since come free.
+    for c in "${candidates[@]}"; do
+        owner=$(git config --get "branch.$c.automousePlan"); rc=$?
+        if [ "$rc" -eq 0 ]; then
+            if [ "$owner" = "$plan" ]; then echo "$c"; return 0; fi
+        elif [ "$rc" -ne 1 ]; then
+            echo "branch-slug: git config failed for $c (rc $rc)" >&2; return 1
+        fi
+    done
+    for c in "${candidates[@]}"; do
+        owner=$(git config --get "branch.$c.automousePlan"); rc=$?
+        if [ "$rc" -eq 0 ]; then
+            echo "branch-slug: $c taken (owned by $owner)" >&2; continue
+        elif [ "$rc" -ne 1 ]; then
+            echo "branch-slug: git config failed for $c (rc $rc)" >&2; return 1
+        fi
+        git show-ref --verify --quiet "refs/heads/$c"; rc=$?
+        if [ "$rc" -eq 0 ]; then
+            echo "branch-slug: $c taken (unmarked local branch)" >&2; continue
+        elif [ "$rc" -ne 1 ]; then
+            echo "branch-slug: git show-ref failed for $c (rc $rc)" >&2; return 1
+        fi
+        if [ -e "$wt_root/$c" ]; then
+            echo "branch-slug: $c taken (worktree dir exists)" >&2; continue
+        fi
+        if ! n=$(gh pr list --repo "$GH_REPO" --head "$c" --state all --limit 1 --json number --jq length); then
+            echo "branch-slug: gh pr list failed for $c" >&2; return 1
+        fi
+        if ! [[ $n =~ ^[0-9]+$ ]]; then
+            echo "branch-slug: gh pr list printed '$n' for $c" >&2; return 1
+        fi
+        if [ "$n" -ne 0 ]; then
+            echo "branch-slug: $c taken (has a PR)" >&2; continue
+        fi
+        git ls-remote --exit-code --heads origin "refs/heads/$c" >/dev/null; rc=$?
+        if [ "$rc" -eq 0 ]; then
+            echo "branch-slug: $c taken (origin branch)" >&2; continue
+        elif [ "$rc" -ne 2 ]; then
+            echo "branch-slug: git ls-remote failed for $c (rc $rc)" >&2; return 1
+        fi
+        echo "$c"
+        return 0
+    done
+    echo "branch-slug: no free slug for $slug (tried 9)" >&2
+    return 3
+}
+
+claim() {
+    local owner rc
+    git show-ref --verify --quiet "refs/heads/$slug" || {
+        echo "branch-slug: no local branch $slug to claim" >&2; return 1; }
+    owner=$(git config --get "branch.$slug.automousePlan"); rc=$?
+    if [ "$rc" -eq 0 ] && [ "$owner" != "$plan" ]; then
+        echo "branch-slug: $slug already owned by $owner" >&2; return 1
+    elif [ "$rc" -gt 1 ]; then
+        echo "branch-slug: git config failed for $slug (rc $rc)" >&2; return 1
+    fi
+    git config "branch.$slug.automousePlan" "$plan" || return 1
+}
+
+case "$mode" in
+    pick) pick ;;
+    claim) claim ;;
+    *) usage ;;
+esac
+exit $?

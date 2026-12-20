@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\DatabaseIntegration\EventLog;
 
 use EventLog\EventLogRepository;
+use EventLog\PendingEvent;
 use League\League;
 use PHPUnit\Framework\Attributes\Group;
 use Repositories\TeamIdentityRepository;
@@ -22,6 +23,8 @@ use Tests\DatabaseIntegration\DatabaseTestCase;
 #[Group('database')]
 final class RequestEventLoggingBootstrapDbTest extends DatabaseTestCase
 {
+    private const REQUEST_TIME = 1_700_000_000;
+
     private EventLogRepository $repo;
     private TeamIdentityRepository $teamRepo;
 
@@ -42,13 +45,20 @@ final class RequestEventLoggingBootstrapDbTest extends DatabaseTestCase
         $teamId = $this->teamRepo->getTidFromTeamname($teamName);
 
         $this->repo->insert(
-            '/ibl5/modules.php?name=Team_Info',
-            'Team_Info',
-            'GET',
-            'testgm',
-            $teamId,
+            new PendingEvent(
+                '/ibl5/modules.php?name=Team_Info',
+                'Team_Info',
+                'GET',
+                'testgm',
+                $teamId,
+                null,
+                'UA/1.0',
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
             null,
-            'UA/1.0'
+            null
         );
 
         $stmt = $this->db->prepare(
@@ -72,11 +82,18 @@ final class RequestEventLoggingBootstrapDbTest extends DatabaseTestCase
     {
         // Anonymous: no username → no team resolution → NULL identity columns.
         $this->repo->insert(
-            '/ibl5/modules.php?name=Standings',
-            'Standings',
-            'GET',
-            null,
-            null,
+            new PendingEvent(
+                '/ibl5/modules.php?name=Standings',
+                'Standings',
+                'GET',
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
             null,
             null
         );

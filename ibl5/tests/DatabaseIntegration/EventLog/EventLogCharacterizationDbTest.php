@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Tests\DatabaseIntegration\EventLog;
 
 use EventLog\EventLogRepository;
+use EventLog\PendingEvent;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\DatabaseIntegration\DatabaseTestCase;
 
 #[Group('database')]
 final class EventLogCharacterizationDbTest extends DatabaseTestCase
 {
+    private const REQUEST_TIME = 1_700_000_000;
+
     private EventLogRepository $repo;
 
     protected function setUp(): void
@@ -22,13 +25,20 @@ final class EventLogCharacterizationDbTest extends DatabaseTestCase
     public function testFullyPopulatedRowRoundTripsEveryColumn(): void
     {
         $this->repo->insert(
-            '/ibl5/modules.php?name=Team_Info',
-            'Team_Info',
-            'GET',
-            'testgm',
-            1,
-            'https://example.com/ref',
-            'Mozilla/5.0'
+            new PendingEvent(
+                '/ibl5/modules.php?name=Team_Info',
+                'Team_Info',
+                'GET',
+                'testgm',
+                1,
+                'https://example.com/ref',
+                'Mozilla/5.0',
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
+            null,
+            null
         );
 
         $stmt = $this->db->prepare(
@@ -55,11 +65,18 @@ final class EventLogCharacterizationDbTest extends DatabaseTestCase
     public function testNullableColumnsRoundTripAsSqlNull(): void
     {
         $this->repo->insert(
-            '/ibl5/index.php',
-            null,
-            'GET',
-            null,
-            null,
+            new PendingEvent(
+                '/ibl5/index.php',
+                null,
+                'GET',
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
             null,
             null
         );
@@ -88,13 +105,20 @@ final class EventLogCharacterizationDbTest extends DatabaseTestCase
         $adversarialUa = "Mozilla')/**/";
 
         $this->repo->insert(
-            $adversarialUri,
-            $adversarialRoute,
-            'GET',
+            new PendingEvent(
+                $adversarialUri,
+                $adversarialRoute,
+                'GET',
+                null,
+                null,
+                null,
+                $adversarialUa,
+                null,
+                null,
+                self::REQUEST_TIME
+            ),
             null,
-            null,
-            null,
-            $adversarialUa
+            null
         );
 
         // Table must still exist (no injection succeeded).

@@ -20,6 +20,20 @@ func defenderAtSlot(d *teamState, slot int) onCourt {
 	return d.players[0]
 }
 
+// guardAtSlot returns the player whose defense ratings the net advantage reads
+// for def's slot. That is def, except after a closing refill of this lineup,
+// when JSB still reads the player the refill replaced (staleGuards).
+func (t *teamState) guardAtSlot(def onCourt) onCourt {
+	if def.slot < 1 || def.slot > len(t.staleGuards) {
+		return def
+	}
+	p, ok := t.playerByPID[t.staleGuards[def.slot-1]]
+	if !ok {
+		return def
+	}
+	return onCourt{Player: p, slot: def.slot}
+}
+
 // threePtPropensity is the share of a player's attempts that are 3-pointers,
 // from r_3ga / (r_fga + r_3ga). An unrated roster defaults to 0.25 so the engine
 // still attempts some 3s without dividing by zero.
@@ -110,7 +124,12 @@ const doForcedMakeMax = 10
 // exactly in a float64 and 1/32768 is a power of two, so the result does not
 // depend on floating-point precision.
 func randInt(r *rng.RNG, bound int) int {
-	return int(float64(r.Raw())*(1.0/32768)*float64(bound)) + 1
+	return randIntFromRaw(r.Raw(), bound)
+}
+
+// randIntFromRaw is randInt's arithmetic on a raw draw already taken.
+func randIntFromRaw(raw, bound int) int {
+	return int(float64(raw)*(1.0/32768)*float64(bound)) + 1
 }
 
 // lateGameForcing returns (forcedMake, shotClock) flags for a half-court crunch-time
@@ -195,7 +214,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		}
 	}
 
-	bh := gs.pickBallHandler(offense, ballHandlerPlayPossession)
+	bh, call := gs.pickBallHandler(offense, ballHandlerPlayPossession)
 	// JSB rolls the late-game forcing once, right after it picks the ball
 	// handler (0x4d8794), and keeps the flags for the whole trip.
 	fm, sc := gs.lateGameForcing(offense.score-defense.score, bh)
@@ -211,7 +230,13 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		}
 		scoreDiff := offense.score - defense.score
 		matched := defenderAtSlot(defense, bh.slot)
-		pt := selectShotType(bh, matched, gs.rng)
+		// JSB moves the handler's offense ratings by their own game plan here
+		// (FUN_004e4a30, called at decompile 93077). The call sits inside the trip
+		// loop, so an offensive rebound rolls it again for the new handler. The
+		// shot-type pick and the net advantage read the moved ratings. Every other
+		// read of the handler uses bh.
+		bhPlan := offenseGamePlan(bh, gs.rng)
+		pt := call.pickShotType(trip > 0, bh, bhPlan, matched, gs.rng)
 		pass := selectPassTarget(passTargetInputsFor(offense.players), bh.slot, gs.rng)
 		gs.setAssister(offense, pass, trip)
 		// The JSB draw stream holds no defender roll between the pass pick and
@@ -228,8 +253,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// The usage-dominance shift runs after the play-type pick: it moves the
 		// ball handler's OO, DO and PO for the net advantage and feeds Phase 4 of
 		// the matchup quality.
-		phase4, shifted := gs.usageAdjustFor(bh, offense, defense)
-		net := netAdvantage(pt, shifted, def, penalty, false, gs.gameType)
+		phase4, shifted := gs.usageAdjustFor(bhPlan, offense, defense)
 		mq := matchupQuality(bh, pass, offense.players, gs.leagueAST48ByPos, phase4)
 
 		// defBlkSum is the defending lineup's block sum (parity row pl-0031):
@@ -240,14 +264,6 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		// and 3pt attempt.
 		defBlkSum := gs.defBlockSum(defense.players)
 
-		// Make/foul/turnover arms route through the gameState freeze wrappers
-		// (freeze.go): live values in the normal/baseline path, league-mean
-		// substitutes when an arm is frozen for the ADR-0043 attribution.
-		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
-			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
-			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
-			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
-		}, origin)
 		// Home-court advantage (raw delta = +0.2 home / −0.2 away, 0 for ASG),
 		// decompile :97157-97164. The 2pt weight takes none of it (playBuckets).
 		// The foul base (leg B) and offQ (leg C) take the RAW delta inside
@@ -300,6 +316,19 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 		if pathObserver != nil {
 			pathObserver(path, false)
 		}
+		// The slot-matched defender's game plan settings move their defense
+		// ratings here, whatever the outcome code. guard feeds the net advantage
+		// only; every later read of the defender uses def.
+		guard := defenseGamePlan(defense.guardAtSlot(def), gs.rng)
+		net := netAdvantage(pt, shifted, guard, penalty, false, gs.gameType)
+		// Make/foul/turnover arms route through the gameState freeze wrappers
+		// (freeze.go): live values in the normal/baseline path, league-mean
+		// substitutes when an arm is frozen for the ADR-0043 attribution.
+		sv2 := gs.makeValue2pt(bh, twoPtValueInputs{
+			net: net, mq: mq, homeShift: hcaShotShift(gs.gameType, offense.isHome),
+			clutch: bh.Clutch, period: gs.period, scoreDiff: scoreDiff,
+			leagueBlk48: gs.leagueBlk48, defBlkSum: defBlkSum,
+		}, origin)
 		if fm {
 			// JSB 93458: local_15e == 1 jumps to the foul handler (LAB_004d9d4d)
 			// whatever outcome FUN_004e1ba0 drew, and 93478 clears the shooting
@@ -358,7 +387,7 @@ func possession(gs *gameState, offense, defense *teamState, periodIdx int, prev 
 			// flag on a putback.
 			net3 := net
 			if sc && !putback {
-				net3 = netAdvantage(pt, shifted, def, penalty, true, gs.gameType)
+				net3 = netAdvantage(pt, shifted, guard, penalty, true, gs.gameType)
 			}
 			sv := shotValue3pt(net3, bh.D80, hcaShotShift(gs.gameType, offense.isHome), gs.shotBaselineOrFallback(), gs.leagueBlk48, defBlkSum)
 			res := gs.threePtShot(offense, defense, bh, def, sv, origin, periodIdx)

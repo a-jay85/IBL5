@@ -117,9 +117,22 @@ final class FileTypeHandler
 
     /**
      * .plr uses PlrParserService in snapshot mode and bridges PlrParseResult to JsbImportResult.
+     * Archives listed in KnownStaleSnapshotArchives are skipped without calling the service; guard refusals become import errors.
      */
     private function processPlr(string $filePath, ImportEntry $entry): JsbImportResult
     {
+        $staleReason = KnownStaleSnapshotArchives::reasonFor($entry->sourceLabel);
+        if ($staleReason !== null) {
+            $skipped = new JsbImportResult();
+            $skipped->addMessage(sprintf(
+                'Skipped .plr from %s (known stale snapshot archive, no ibl_plr_snapshots rows written): %s',
+                $entry->sourceLabel,
+                $staleReason,
+            ));
+
+            return $skipped;
+        }
+
         $plrResult = $this->plrService->processPlrFileForYear(
             $filePath,
             $entry->year,
@@ -133,6 +146,10 @@ final class FileTypeHandler
 
         foreach ($plrResult->messages as $msg) {
             $result->addMessage($msg);
+        }
+
+        foreach ($plrResult->errors as $error) {
+            $result->addError($error);
         }
 
         return $result;

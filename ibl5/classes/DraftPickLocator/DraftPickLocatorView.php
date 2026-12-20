@@ -27,17 +27,37 @@ class DraftPickLocatorView implements DraftPickLocatorViewInterface
     public function render(array $teamsWithPicks, int $currentEndingYear): string
     {
         $teamColorMap = $this->buildTeamColorMap($teamsWithPicks);
+        $firstYear = $this->firstColumnYear($teamsWithPicks, $currentEndingYear);
 
         $html = '';
         $html .= $this->renderTitle();
         $html .= '<div class="sticky-scroll-wrapper">';
         $html .= '<div class="sticky-scroll-container">';
-        $html .= $this->renderTableStart($currentEndingYear);
-        $html .= $this->renderTableRows($teamsWithPicks, $teamColorMap);
+        $html .= $this->renderTableStart($firstYear);
+        $html .= $this->renderTableRows($teamsWithPicks, $teamColorMap, $firstYear);
         $html .= '</tbody></table>';
         $html .= '</div></div></div>';
 
         return $html;
+    }
+
+    /**
+     * Year of the first column. The offseason pick rollover moves the finished
+     * draft's picks out of ibl_draft_picks while the season year still names that
+     * draft, so the columns then start at the earliest year that still has picks.
+     *
+     * @param list<array{teamId: int, teamCity: string, teamName: string, color1: string, color2: string, picks: list<array{ownerofpick: string, year: int, round: int}>}> $teamsWithPicks
+     */
+    private function firstColumnYear(array $teamsWithPicks, int $currentEndingYear): int
+    {
+        $years = [];
+        foreach ($teamsWithPicks as $team) {
+            foreach ($team['picks'] as $pick) {
+                $years[] = $pick['year'];
+            }
+        }
+
+        return $years === [] ? $currentEndingYear : max($currentEndingYear, min($years));
     }
 
     /**
@@ -53,10 +73,10 @@ class DraftPickLocatorView implements DraftPickLocatorViewInterface
     /**
      * Render table start with headers
      *
-     * @param int $currentEndingYear Current season ending year
+     * @param int $firstYear Year of the first pick column
      * @return string HTML for table start
      */
-    private function renderTableStart(int $currentEndingYear): string
+    private function renderTableStart(int $firstYear): string
     {
         $html = '<div class="draft-pick-locator-container">';
         $html .= '<table class="draft-pick-table sticky-table">';
@@ -65,7 +85,7 @@ class DraftPickLocatorView implements DraftPickLocatorViewInterface
         // First header row - year spans
         $html .= '<tr><th rowspan="2" class="sticky-col sticky-corner">Team</th>';
         for ($i = 0; $i < 6; $i++) {
-            $year = $currentEndingYear + $i;
+            $year = $firstYear + $i;
             $safeYear = HtmlSanitizer::safeHtmlOutput((string)$year);
             $html .= '<th colspan="2" class="draft-pick-year-sep">' . $safeYear . '</th>';
         }
@@ -108,14 +128,15 @@ class DraftPickLocatorView implements DraftPickLocatorViewInterface
      *
      * @param list<array{teamId: int, teamCity: string, teamName: string, color1: string, color2: string, picks: list<array{ownerofpick: string, year: int, round: int}>}> $teamsWithPicks Teams with draft pick data
      * @param array<string, array{color1: string, color2: string, teamId: int}> $teamColorMap Team color lookup
+     * @param int $firstYear Year of the first pick column
      * @return string HTML for all team rows
      */
-    private function renderTableRows(array $teamsWithPicks, array $teamColorMap): string
+    private function renderTableRows(array $teamsWithPicks, array $teamColorMap, int $firstYear): string
     {
         $html = '';
 
         foreach ($teamsWithPicks as $team) {
-            $html .= $this->renderTeamRow($team, $teamColorMap);
+            $html .= $this->renderTeamRow($team, $teamColorMap, $firstYear);
         }
 
         return $html;
@@ -126,47 +147,68 @@ class DraftPickLocatorView implements DraftPickLocatorViewInterface
      *
      * @param array{teamId: int, teamCity: string, teamName: string, color1: string, color2: string, picks: list<array{ownerofpick: string, year: int, round: int}>} $team Team with draft pick data
      * @param array<string, array{color1: string, color2: string, teamId: int}> $teamColorMap Team color lookup
+     * @param int $firstYear Year of the first pick column
      * @return string HTML for team row
      */
-    private function renderTeamRow(array $team, array $teamColorMap): string
+    private function renderTeamRow(array $team, array $teamColorMap, int $firstYear): string
     {
         $teamId = $team['teamId'];
 
         $html = '<tr data-team-id="' . $teamId . '">';
         $html .= TeamCellHelper::renderTeamCell($teamId, $team['teamName'], $team['color1'], $team['color2'], 'sticky-col');
 
-        // Pick cells - show owning team's logo
+        // Place each pick under its own year and round column, so a missing year leaves an empty cell
+        /** @var array<int, array<int, array{ownerofpick: string, year: int, round: int}>> $slots */
+        $slots = [];
         foreach ($team['picks'] as $pick) {
-            $ownerOfPick = $pick['ownerofpick'];
-            $isOwn = ($ownerOfPick === $team['teamName']);
-            $ownerInfo = $teamColorMap[$ownerOfPick] ?? null;
+            $slots[$pick['year']][$pick['round']] ??= $pick;
+        }
 
-            $yearSepClass = ($pick['round'] === 1) ? ' draft-pick-year-sep' : '';
-
-            if ($isOwn) {
-                $html .= '<td class="draft-pick-own' . $yearSepClass . '">';
-            } else {
-                if ($ownerInfo !== null) {
-                    $bgColor = HtmlSanitizer::safeHtmlOutput($ownerInfo['color1']);
-                    $html .= '<td class="draft-pick-traded' . $yearSepClass . '" style="--pick-bg: #' . $bgColor . ';">';
-                } else {
-                    $html .= '<td class="draft-pick-traded' . $yearSepClass . '">';
-                }
+        for ($i = 0; $i < 6; $i++) {
+            foreach ([1, 2] as $round) {
+                $pick = $slots[$firstYear + $i][$round] ?? null;
+                $html .= $pick === null
+                    ? ($round === 1 ? '<td class="draft-pick-year-sep"></td>' : '<td></td>')
+                    : $this->renderPickCell($pick, $team['teamName'], $teamColorMap);
             }
-
-            $escapedOwner = HtmlSanitizer::safeHtmlOutput($ownerOfPick);
-            if ($ownerInfo !== null) {
-                $html .= '<a href="modules.php?name=Team&amp;op=team&amp;teamid=' . $ownerInfo['teamId'] . '" title="' . $escapedOwner . '">';
-                $html .= '<img src="images/logo/new' . $ownerInfo['teamId'] . '.png" alt="' . $escapedOwner . '" class="draft-pick-logo" width="20" height="20" loading="lazy">';
-                $html .= '</a>';
-            } else {
-                $html .= $escapedOwner;
-            }
-            $html .= '</td>';
         }
 
         $html .= '</tr>';
 
         return $html;
+    }
+
+    /**
+     * Render one pick cell with the owning team's logo
+     *
+     * @param array{ownerofpick: string, year: int, round: int} $pick
+     * @param array<string, array{color1: string, color2: string, teamId: int}> $teamColorMap Team color lookup
+     */
+    private function renderPickCell(array $pick, string $teamName, array $teamColorMap): string
+    {
+        $ownerOfPick = $pick['ownerofpick'];
+        $ownerInfo = $teamColorMap[$ownerOfPick] ?? null;
+
+        $yearSepClass = ($pick['round'] === 1) ? ' draft-pick-year-sep' : '';
+
+        if ($ownerOfPick === $teamName) {
+            $openTag = '<td class="draft-pick-own' . $yearSepClass . '">';
+        } elseif ($ownerInfo !== null) {
+            $bgColor = HtmlSanitizer::safeHtmlOutput($ownerInfo['color1']);
+            $openTag = '<td class="draft-pick-traded' . $yearSepClass . '" style="--pick-bg: #' . $bgColor . ';">';
+        } else {
+            $openTag = '<td class="draft-pick-traded' . $yearSepClass . '">';
+        }
+
+        $escapedOwner = HtmlSanitizer::safeHtmlOutput($ownerOfPick);
+        if ($ownerInfo !== null) {
+            $body = '<a href="modules.php?name=Team&amp;op=team&amp;teamid=' . $ownerInfo['teamId'] . '" title="' . $escapedOwner . '">'
+                . '<img src="images/logo/new' . $ownerInfo['teamId'] . '.png" alt="' . $escapedOwner . '" class="draft-pick-logo" width="20" height="20" loading="lazy">'
+                . '</a>';
+        } else {
+            $body = $escapedOwner;
+        }
+
+        return $openTag . $body . '</td>';
     }
 }

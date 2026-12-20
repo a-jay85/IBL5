@@ -3,6 +3,7 @@ package sim
 import (
 	"errors"
 	"math"
+	"slices"
 
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
 	"github.com/a-jay85/IBL5/engine/internal/result"
@@ -169,7 +170,8 @@ func ladderFlagWord(f bool) int {
 // it does nothing before the ladder is built. The blowout flag carries over to
 // the next sweep. Each team's picks go on the floor slot by slot.
 //
-// A slot the sweep left empty goes to the bench scan. A team's picks then go
+// A slot the sweep left empty goes to the bench scan. When that finds nobody
+// for some slot, benchRefill picks the team's five again. A team's picks then go
 // through the position swap when the blowout flag is set, or when the sweep
 // left slot 5 empty. JSB clears its empty-slot mark before each slot, so only
 // slot 5's reaches the swap test.
@@ -186,26 +188,97 @@ func (gs *gameState) runSubSweep(period, clock int) {
 		panic(err) // subSweep returns only the two tail errors
 	}
 	gs.garbage = res.Garbage
+	refillBoth := false
 	for t, ts := range gs.sweepTeams {
 		lastEmpty := res.Picks[t][4] == 0
+		unfilled := false
 		for slot := range res.Picks[t] {
 			if res.Picks[t][slot] == 0 {
 				res.Picks[t][slot] = ts.benchScan(res.Picks[t], gs.subLadder.at(t+1, slot+1))
+				unfilled = unfilled || res.Picks[t][slot] == 0
 			}
+		}
+		if unfilled {
+			picks, short := ts.benchRefill(res.Picks[t], lastEmpty)
+			res.Picks[t] = picks
+			refillBoth = refillBoth || short
 		}
 		if res.Garbage || lastEmpty {
 			res.Picks[t] = ts.swapPicks(res.Picks[t])
 		}
+	}
+	refillAcrossFoulLimit(gs.sweepTeams, &res.Picks, refillBoth)
+	for t, ts := range gs.sweepTeams {
 		ts.applySweepPicks(res.Picks[t], period, clock, gs.emit)
 	}
+}
+
+// refillAcrossFoulLimit closes the sweep (0x4e0295 to 0x4e04a8). JSB checks one
+// team's lineup (0x4e02be, the > 6 compare at 0x4e02ef) and refills the other
+// team's. The visitor is refilled first, so the home team's test reads the
+// visitor's refilled lineup. An empty slot in the checked lineup refills the
+// other team too (decompile 95670-95676).
+//
+// refillBoth is set when benchRefill ran short for either team. JSB sets its two
+// marks in the third bench pass (decompile 95589 and 95626) and never clears
+// them between teams, so one short team refills both.
+//
+// The same loop copies the checked lineup into the other team's table of guards
+// (0x4e02d2), which only the net advantage reads (0x4d9002). The home lineup is
+// copied before its own refill, so the visitors go on facing the ratings of the
+// home players the refill took off. The visitor lineup is copied after its
+// refill, so the home team faces the real one.
+func refillAcrossFoulLimit(teams [2]*teamState, picks *[2][5]int, refillBoth bool) {
+	for t, ts := range teams {
+		other := 1 - t
+		ts.staleGuards = [5]int{}
+		if refillBoth || slices.Contains(picks[other][:], 0) || teams[other].picksPastFoulLimit(picks[other]) {
+			if t == 1 {
+				ts.staleGuards = picks[t]
+			}
+			picks[t] = ts.rosterOrderPicks()
+		}
+	}
+}
+
+// picksPastFoulLimit reports whether any pick has more than six fouls. The
+// sweep bars a player only at exactly six, so a seventh foul makes him eligible
+// again and he can be picked.
+func (t *teamState) picksPastFoulLimit(picks [5]int) bool {
+	for _, pid := range picks {
+		if pid != 0 && t.fouls[pid] > subSweepFoulOut {
+			return true
+		}
+	}
+	return false
+}
+
+// rosterOrderPicks ports the refill that closes the sweep (0x4e0328 to
+// 0x4e0496): the first five named players in roster order who are short of six
+// fouls, one per slot. It reads no injury, depth or energy, and draws nothing.
+// A slot with nobody left stays 0.
+func (t *teamState) rosterOrderPicks() [5]int {
+	var picks [5]int
+	n := 0
+	for _, p := range t.roster {
+		if n == len(picks) {
+			break
+		}
+		if p.Name == "" || t.fouls[p.PID] >= subSweepFoulOut {
+			continue
+		}
+		picks[n] = p.PID
+		n++
+	}
+	return picks
 }
 
 // benchScan ports the first two passes of the sweep's bench scan (0x4dfcf6 to
 // 0x4dffa5), which fills a slot no ladder candidate could take. It draws
 // nothing. The first pass takes the last player in roster order who is on the
 // slot's ladder, not picked yet, and short of six fouls. The second drops the
-// ladder test. It returns 0 when neither finds anyone; JSB's third pass, which
-// refills all five slots, is not ported.
+// ladder test. It returns 0 when neither finds anyone. benchRefill ports the
+// third pass, which then refills all five slots (decompile 95583-95632).
 //
 // A player hurt for more than benchScanMaxInjury games is passed over (the
 // +0x138 compare at 0x4dfdf9 and 0x4dff28). A lighter injury leaves him
@@ -233,6 +306,54 @@ func (t *teamState) benchScan(picks [5]int, rec *[ladderEntries]ladderEntry) int
 		return ladderPick
 	}
 	return anyPick
+}
+
+// benchRefill ports the third pass of the sweep's bench scan (0x4dffcd to
+// 0x4e014c, decompile 95583-95632). It runs after the first two passes left a
+// slot of picks with nobody, and it picks all five slots again. It draws nothing.
+//
+// Each slot takes the last named player in roster order who is not taken yet.
+// The players in picks stay taken, so the pass looks past them. A slot with no
+// player left repeats the player before it, because JSB never clears that
+// variable between slots. It starts at slot 5's pick from the first two passes.
+//
+// The pass keeps the foul and injury limits only when the team has five named
+// players who pass both. JSB recounts them for each empty slot and zeroes the
+// count for each filled one, so the count that reaches the test is slot 5's, and
+// it is 0 unless the sweep left slot 5 empty (lastEmpty). short is true when the
+// limits were dropped or a slot stayed at 0. Either one makes the closing refill
+// replace both lineups.
+func (t *teamState) benchRefill(picks [5]int, lastEmpty bool) (refilled [5]int, short bool) {
+	fit := func(pid int) bool {
+		return t.fouls[pid] < subSweepFoulOut && t.injuredGames[pid] <= benchScanMaxInjury
+	}
+	taken := map[int]bool{}
+	for _, pid := range picks {
+		taken[pid] = true
+	}
+	healthy, cand := 0, 0
+	if lastEmpty {
+		cand = picks[4]
+		for _, p := range t.roster {
+			if p.Name != "" && fit(p.PID) {
+				healthy++
+			}
+		}
+	}
+	limits := healthy >= len(picks)
+	short = !limits
+	for slot := range refilled {
+		for _, p := range t.roster {
+			if p.Name == "" || taken[p.PID] || (limits && !fit(p.PID)) {
+				continue
+			}
+			cand = p.PID
+		}
+		refilled[slot] = cand
+		taken[cand] = true
+		short = short || cand == 0
+	}
+	return refilled, short
 }
 
 // swapPicks runs the position swap on one team's picks. A team with an empty

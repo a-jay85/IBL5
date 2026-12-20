@@ -21,6 +21,10 @@
 # S28-S39 cover settle-pr-status --line-dispatch (head-of-line restart); the shim records
 #        those dispatches in $PFIX/line-dispatched.jsonl and serves the line from $PFIX/line.json.
 # S40-S45 cover --line-dispatch-force and its rejected forms.
+# S46-S58 cover the review gate: a green head with no /pr-review done marker stays pending.
+# S59-S61 cover the merge-line restart when a head starts to wait on review.
+# S63-S87 (plan S62-S86) cover the master-red brake (MASTER_RED_BRAKE=1); the shim serves
+#        master push runs from $PFIX/mruns/<workflow>.json (.err = HTTP 500).
 #
 # Run: bin/test-ci-checks-green  (exit 0 = all pass, 1 = a case failed)
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -42,6 +46,8 @@ LIB="$SCRIPT_DIR/lib/ci-checks-green.sh"
 TMP="$(mktemp -d)"
 # Retries re-invoke the gh shims: retry at once, never really sleep.
 export IBL5_GH_RETRY_DELAYS="0 0"
+# A CI runner that exports the brake switch must not change the cases below.
+unset MASTER_RED_BRAKE
 trap 'rm -rf "$TMP"; h_cleanup' EXIT
 
 ok()   { h_pass "$1"; }
@@ -581,7 +587,7 @@ done
 set --
 if [ "$p10_ok" -eq 1 ]; then ok "P10 rejected flag forms"; else fail "P10 rejected flag forms"; fi
 
-p11_out="$(env -i PATH="$(harness_bare_path "$TMP")" bash -euo pipefail "$POLL" --help 2>&1)"; p11_rc=$?
+p11_out="$(env -i IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" PATH="$(harness_bare_path "$TMP")" bash -euo pipefail "$POLL" --help 2>&1)"; p11_rc=$?
 if [ "$p11_rc" -eq 0 ] && [[ "$p11_out" == *"Usage: bin/check-pr-checks-green"* ]]; then
     ok "P11 bare-environment help"
 else fail "P11 bare-environment help (rc=$p11_rc)"; fi
@@ -986,9 +992,11 @@ if [ "$RC" -eq 0 ] && [[ "$(head -1 "$OUT")" == "$STUCK_PASS_PREFIX"* ]] && grep
     ok "P50 empty CCG_NOW_EPOCH falls back to the clock (2026-10-22 fixture is past grace)"
 else fail "P50 empty CCG_NOW_EPOCH falls back to the clock (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
-# --- S1-S45: bin/settle-pr-status against a URL-dispatch gh shim ---------------
+# --- S1-S61: bin/settle-pr-status against a URL-dispatch gh shim ---------------
 SETTLE="$SCRIPT_DIR/settle-pr-status"
 S_SHA2="fedcba9876543210fedcba9876543210fedcba98"
+S_TREE="1111111111111111111111111111111111111111"   # the head tree in every S case
+S_TREE2="2222222222222222222222222222222222222222"  # a tree nobody reviewed
 
 # The shim dispatches on the API path. Fixtures live in $PFIX: assoc.json (commits/S/pulls),
 # pull.json (pulls/N), cr.json (check-runs, slurped), wr.json (actions/runs, slurped),
@@ -996,7 +1004,9 @@ S_SHA2="fedcba9876543210fedcba9876543210fedcba98"
 # A -X POST to statuses copies stdin to $PFIX/posted.json. $PFIX/cr-fail makes check-runs exit 1.
 # $PFIX/assoc-fail-once makes the first commits/S/pulls read fail with a truncated-body error;
 # $PFIX/assoc-empty-once makes the first one print nothing and exit 0; $PFIX/pull-404 makes
-# pulls/N fail with HTTP 404. Every call is appended to $PFIX/calls.log.
+# pulls/N fail with HTTP 404. The review gate reads gitcommit.json (git/commits/S),
+# comments.json (issues/N/comments, slurped) and compare.json (compare/A...B); an absent
+# file makes that read exit 1. Every call is appended to $PFIX/calls.log.
 SSHIM_DIR="$TMP/sshim"
 mkdir -p "$SSHIM_DIR"
 cat > "$SSHIM_DIR/gh" <<'SHIM'
@@ -1025,6 +1035,9 @@ case "$*" in
     *commits/*/status)    p="$*"; p="${p##*commits/}"
                           [ -f "$PFIX/status-fail-${p%%/*}" ] && exit 1
                           cat "$PFIX/status-${p%%/*}.json" ;;
+    *git/commits/*)       [ -f "$PFIX/gitcommit.json" ] || exit 1; cat "$PFIX/gitcommit.json" ;;
+    *issues/*/comments*)  [ -f "$PFIX/comments.json" ] || exit 1; cat "$PFIX/comments.json" ;;
+    *compare/*)           [ -f "$PFIX/compare.json" ] || exit 1; cat "$PFIX/compare.json" ;;
     *actions/workflows/all-checks-settled.yml/dispatches*)
                           [ -f "$PFIX/dispatch-fail" ] && exit 1
                           jq -c . >> "$PFIX/dispatched.jsonl" ;;
@@ -1039,6 +1052,11 @@ case "$*" in
                           cat "$PFIX/meta-runs.json" ;;
     *actions/runs/[0-9]*/jobs)
                           cat "$PFIX/meta-jobs.json" ;;
+    *actions/workflows/*/runs\?branch=master*)
+                          f="$*"; f="${f##*actions/workflows/}"; f="${f%%/*}"
+                          [ -f "$PFIX/mruns/$f.err" ] && { echo 'HTTP 500' >&2; exit 1; }
+                          if [ -f "$PFIX/mruns/$f.json" ]; then cat "$PFIX/mruns/$f.json"
+                          else echo '{"total_count":0,"workflow_runs":[]}'; fi ;;
     */pulls/[0-9]*)       [ -f "$PFIX/pull-404" ] && { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
                           d="$*"; d="${d##*/pulls/}"
                           if [ -f "$PFIX/dep-$d.json" ]; then cat "$PFIX/dep-$d.json"; else cat "$PFIX/pull.json"; fi ;;
@@ -1054,14 +1072,24 @@ printf '#!/bin/bash\necho "$1" >> "$PFIX/sleeps"\n' > "$TMP/sleepstub/sleep"
 chmod +x "$TMP/sleepstub/sleep"
 
 # s_case <name> [base-ref] [pull-head-sha] — fresh fixtures: one open PR #7 with an all-green
-# check-run set for the anchors A,B.
+# check-run set for the anchors A,B, and an owner's clean review marker on the head's tree.
+s_marker() { # TREE [IMPORTANT UNANCHORED DEGRADED FP] — one pr-review-done marker line
+    printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=%s degraded=%s%s -->' \
+        "$1" "${2:-0}" "${3:-0}" "${4:-0}" "${5:+ fp=$5}"
+}
+s_comment() { # ASSOCIATION BODY — one issue-comment object
+    jq -cn --arg a "$1" --arg b "$2" '{author_association:$a, body:$b}'
+}
+s_comments() { local IFS=,; printf '[[%s]]' "$*" > "$PFIX/comments.json"; }
 s_case() {
     new_case "s-$1"
     local base="${2:-master}" head="${3:-$P_SHA}"
     printf '[{"number":7,"state":"open","base":{"ref":"%s","repo":{"full_name":"a-jay85/IBL5"}}}]' \
         "$base" > "$PFIX/assoc.json"
-    printf '{"number":7,"state":"open","head":{"sha":"%s"},"base":{"ref":"%s"}}' \
+    printf '{"number":7,"state":"open","head":{"sha":"%s"},"base":{"ref":"%s"},"user":{"login":"a-jay85","type":"User"}}' \
         "$head" "$base" > "$PFIX/pull.json"
+    printf '{"tree":{"sha":"%s"}}' "$S_TREE" > "$PFIX/gitcommit.json"
+    s_comments "$(s_comment OWNER "$(s_marker "$S_TREE")")"
     cr 1 "[{\"name\":\"A\",$G},{\"name\":\"B\",$G}]"
     cp "$PFIX/1-checkruns.json" "$PFIX/cr.json"
     wr 1 "$RUNS_DONE"
@@ -1701,7 +1729,7 @@ sg_one "SIGNOFF: PR 42 head $P_SHA: $SG_QUIET: dispatching human-signoff.yml (re
 # A copy that matches titles with startswith($t) counts the " (retry)" title, so these
 # fixtures can tell the exact match from a prefix match.
 sg12_dir="$TMP/sg12-mutant"; mkdir -p "$sg12_dir/lib"
-cp "$SCRIPT_DIR/lib/gh-retry.sh" "$sg12_dir/lib/"
+cp "$SCRIPT_DIR/lib/gh-retry.sh" "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh" "$sg12_dir/lib/"
 sg12_src="$(cat "$SETTLE")"
 sg12_exact='select(.title == $t)'
 sg12_prefix='select(.title | startswith($t))'
@@ -2120,6 +2148,186 @@ run_sweep --line-dispatch-force
 if [ "$s45_ok" -eq 1 ] && [ "$(line_dispatched)" = "0" ]; then ok "S45 rejected --line-dispatch-force forms exit 2"
 else fail "S45 rejected --line-dispatch-force forms exit 2 (rc=$RC n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
 
+# --- S46-S58: the review gate (ADR-0332 addendum 2026-12-10) ------------------------------
+# s_want <label> <state> <description prefix> — the posted status and exit 0.
+s_want() {
+    if [ "$RC" -eq 0 ] && [ "$(s_state)" = "$2" ] && [[ "$(s_desc)" == "$3"* ]] \
+            && grep -qF "posted $2 to " "$OUT"; then ok "$1"
+    else fail "$1 (rc=$RC state=$(s_state) desc=$(s_desc) err=$(cat "$ERR"))"; fi
+}
+WAIT_NONE="REVIEW-WAIT: no /pr-review done marker"
+
+# The fixture clone for the diff fingerprint. SG_REVIEWED is what /pr-review read.
+# SG_MERGED merges a newer master into it. SG_CHANGED adds one more edit on top.
+h_git_repo "$TMP/sg"
+sg() { git -C "$TMP/sg" "$@"; }
+sg_commit() { # FILE CONTENT — commit one file, print the sha
+    printf '%s\n' "$2" > "$TMP/sg/$1"; sg add "$1"; sg commit -qm "$1"; sg rev-parse HEAD
+}
+SG_BASE="$(sg_commit base.txt one)"
+sg checkout -qb feature
+SG_REVIEWED="$(sg_commit feature.txt two)"
+SG_CHANGED="$(sg_commit feature.txt three)"
+sg checkout -qb newer "$SG_BASE"
+SG_MASTER2="$(sg_commit other.txt four)"
+sg checkout -qb merged "$SG_REVIEWED"
+sg merge -q --no-edit newer >/dev/null 2>&1
+SG_MERGED="$(sg rev-parse HEAD)"
+SG_FP="$(. "$SCRIPT_DIR/lib/pr-diff-fingerprint.sh"; cd "$TMP/sg" && pdf_diff_fingerprint "$SG_BASE" "$SG_REVIEWED")"
+# sg_settle <args...> — run_settle with the fixture clone as the working directory.
+sg_settle() { pushd "$TMP/sg" >/dev/null || return 1; run_settle "$@"; popd >/dev/null || return 1; }
+
+s_case s46
+run_settle --head-sha="$P_SHA"
+s_want "S46 green_tree_match posts success" success "PASS:"
+
+# S47: PR 4684. A later push moved the head past the reviewed tree and went green.
+# The head's real diff differs from the reviewed one, so neither key matches.
+s47_fixture() {
+    s_case "$1" master "$SG_CHANGED"
+    printf '{"tree":{"sha":"%s"}}' "$S_TREE2" > "$PFIX/gitcommit.json"
+    printf '{"merge_base_commit":{"sha":"%s"}}' "$SG_BASE" > "$PFIX/compare.json"
+    s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 0 0 0 "$SG_FP")")"
+}
+s47_fixture s47
+sg_settle --head-sha="$SG_CHANGED"
+s_want "S47 replay_4684 posts pending" pending "$WAIT_NONE"
+if [ "$(calls_of 'compare/master\.\.\.')" = 1 ] && [ -n "$SG_FP" ]; then ok "S47 the fingerprint read ran"
+else fail "S47 the fingerprint read ran (fp=$SG_FP calls=$(cat "$PFIX/calls.log"))"; fi
+
+s_case s48 master "$SG_MERGED"
+printf '{"tree":{"sha":"%s"}}' "$S_TREE2" > "$PFIX/gitcommit.json"
+printf '{"merge_base_commit":{"sha":"%s"}}' "$SG_MASTER2" > "$PFIX/compare.json"
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 0 0 0 "$SG_FP")")"
+sg_settle --head-sha="$SG_MERGED"
+s_want "S48 green_fp_after_master_merge posts success" success "PASS:"
+
+s_case s49
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 0 0 1)")"
+run_settle --head-sha="$P_SHA"
+s_want "S49 degraded posts pending" pending "REVIEW-HOLD: /pr-review degraded"
+
+s_case s50
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE" 1 1)")"
+run_settle --head-sha="$P_SHA"
+s_want "S50 unanchored posts pending" pending "REVIEW-HOLD: "
+
+# S88 (plan S62): PR 4818. A clean pr-review-done marker for the head tree plus a trusted
+# post-plan sticky whose slim line reports important=1. The sticky holds the PR.
+s_case s88
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE")")" \
+    "$(jq -cn --rawfile b "$SCRIPT_DIR/fixtures/pr-triage/sticky-4818-not-ready.txt" \
+        '{author_association:"OWNER", body:$b}')"
+run_settle --head-sha="$P_SHA"
+s_want "S88 (plan S62) sticky 4818 holds despite clean marker" pending "REVIEW-HOLD: post-plan review holds"
+
+s_case s51
+s_comments "$(s_comment NONE "$(s_marker "$S_TREE")")"
+run_settle --head-sha="$P_SHA"
+s_want "S51 untrusted_author posts pending" pending "$WAIT_NONE"
+
+s_case s52
+rm -f "$PFIX/comments.json"
+IBL5_GH_RETRY_DELAYS=0 run_settle --head-sha="$P_SHA"
+s_want "S52 comments_unreadable posts pending" pending "REVIEW-HOLD: review marker unreadable"
+
+# s_author <login> <type> <head-ref> — rewrite the PR's author and drop every marker.
+s_author() {
+    jq -c --arg l "$1" --arg t "$2" --arg r "$3" '.user={login:$l,type:$t} | .head.ref=$r' \
+        "$PFIX/pull.json" > "$PFIX/pull.new" && mv "$PFIX/pull.new" "$PFIX/pull.json"
+    s_comments "$(s_comment OWNER "a plain comment")"
+}
+s_case s53
+s_author 'dependabot[bot]' Bot dependabot/npm/x
+run_settle --head-sha="$P_SHA"
+s_want "S53 dependabot posts success" success "PASS:"
+s_case s53b
+s_author dependabot User dependabot/npm/x
+run_settle --head-sha="$P_SHA"
+s_want "S53b dependabot_near_miss posts pending" pending "$WAIT_NONE"
+
+s_case s54
+cr 1 "[{\"name\":\"A\",$G},{\"name\":\"B\",$G},{\"name\":\"Lint broke\",\"status\":\"completed\",\"conclusion\":\"failure\",\"completed_at\":\"2026-01-01T00:00:00Z\"}]"
+cp "$PFIX/1-checkruns.json" "$PFIX/cr.json"
+run_settle --head-sha="$P_SHA"
+s_want "S54 checks_red posts failure" failure ""
+if [ "$(calls_of 'issues/')" = 0 ]; then ok "S54 a red head reads no comments"
+else fail "S54 a red head reads no comments ($(cat "$PFIX/calls.log"))"; fi
+
+s_case s55
+printf '[[%s],[%s]]' "$(s_comment OWNER "a plain comment")" \
+    "$(s_comment OWNER "$(s_marker "$S_TREE")")" > "$PFIX/comments.json"
+run_settle --head-sha="$P_SHA"
+s_want "S55 marker_page_2 posts success" success "PASS:"
+
+s_case s56
+s_comments "$(s_comment OWNER "$(s_marker "$S_TREE2" 0 0 0 "$SG_FP")")"
+run_settle --head-sha="$P_SHA"
+s_want "S56 fp_unavailable_tree_differs posts pending" pending "$WAIT_NONE"
+
+s_case s57
+rm -f "$PFIX/gitcommit.json"
+IBL5_GH_RETRY_DELAYS=0 run_settle --head-sha="$P_SHA"
+s_want "S57 tree_unreadable posts pending" pending "REVIEW-HOLD: head tree unreadable"
+
+s47_fixture s58
+sg_settle --head-sha="$SG_CHANGED" --dry-run
+if [ "$RC" -eq 0 ] && [ ! -f "$PFIX/posted.json" ] \
+        && [ "$(sed '$d' "$OUT" | jq -r .state)" = pending ] \
+        && [[ "$(sed '$d' "$OUT" | jq -r .description)" == "$WAIT_NONE"* ]]; then
+    ok "S58 dry_run_gate prints pending and posts nothing"
+else fail "S58 dry_run_gate prints pending and posts nothing (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S59-S61: a green head that starts to wait on review restarts the merge line once, since
+# the selector passes over it. Fixture: PR 7 at the line head, its checks still pending.
+s59_desc() { # DESCRIPTION — set the prior status to pending with it
+    jq -c --arg d "$1" '.statuses[0].description=$d' "$PFIX/status-$P_SHA.json" > "$PFIX/st.new" \
+        && mv "$PFIX/st.new" "$PFIX/status-$P_SHA.json"
+}
+s59_fixture() { # NAME PRIOR-DESCRIPTION COMMENT
+    s_case "$1"
+    s_comments "$(s_comment OWNER "$3")"
+    sw_status "$P_SHA" pending "$T0"
+    s59_desc "$2"
+    ll_line_only7
+    rm -f "$PFIX/calls.log"
+    run_line_settle --head-sha="$P_SHA"
+}
+s59_fixture s59 "checks still running: phpunit" "a plain comment"
+s_want "S59 new_review_wait posts pending" pending "$WAIT_NONE"
+if [ "$(line_dispatched)" = "1" ] \
+        && grep -qF 'LINE: dispatched update-behind-prs.yml (PR 7 settled pending; head 7)' "$OUT"; then
+    ok "S59 new_review_wait dispatches one line pass"
+else fail "S59 new_review_wait dispatches one line pass (n=$(line_dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+s59_fixture s60 "checks still running: phpunit" "$(s_marker "$S_TREE" 0 0 1)"
+if [ "$(line_dispatched)" = "1" ]; then ok "S60 new_review_hold dispatches one line pass"
+else fail "S60 new_review_hold dispatches one line pass (out=$(cat "$OUT"))"; fi
+s59_fixture s61 "REVIEW-WAIT: no marker yet" "$(s_marker "$S_TREE" 0 0 1)"
+s_want "S61 wait_to_hold posts pending" pending "REVIEW-HOLD: "
+if [ "$(line_dispatched)" = "0" ] \
+        && grep -qF "LINE: skip: already waiting on review on $P_SHA" "$OUT"; then
+    ok "S61 wait_to_hold dispatches nothing"
+else fail "S61 wait_to_hold dispatches nothing (n=$(line_dispatched) out=$(cat "$OUT"))"; fi
+
+# S62: a review wait already posted with the same words is not posted again. The sweep
+# re-settles a stale pending head every 15 minutes, and GitHub caps a SHA and context at
+# 1,000 statuses. A changed description still posts (S61).
+s_case s62
+s_comments "$(s_comment OWNER "a plain comment")"
+run_settle --head-sha="$P_SHA"
+s62_desc="$(s_desc)"
+sw_status "$P_SHA" pending "$T0"
+s59_desc "$s62_desc"
+rm -f "$PFIX/posted.json"
+run_settle --head-sha="$P_SHA"
+if [ "$RC" -eq 0 ] && [[ "$s62_desc" == "$WAIT_NONE"* ]] && [ ! -f "$PFIX/posted.json" ] \
+        && grep -qF "unchanged: All checks settled already pending on $P_SHA" "$OUT"; then
+    ok "S62 same_review_wait posts nothing"
+else fail "S62 same_review_wait posts nothing (rc=$RC desc=$s62_desc out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+s59_desc "REVIEW-WAIT: an older wording"
+run_settle --head-sha="$P_SHA"
+s_want "S62 changed_review_wait posts pending" pending "$WAIT_NONE"
+
 # --- DP1-DP6: sweep mode, DEPS pass (Meta checks re-run once dependencies merge) --------------
 # Fixtures: meta-runs.json (latest pr-meta-checks.yml run for the head), meta-jobs.json (that
 # run's jobs), dep-<n>.json (pulls/<n>), rerun.log (one line per rerun-failed-jobs POST).
@@ -2209,5 +2417,182 @@ if [ "$dp6_ok" -eq 1 ] && [ "$RC" -eq 0 ] && [ "$(reruns)" = "0" ] \
         && grep -qF 'DEPS: PR 7: skip: Meta checks run 555 is success' "$OUT"; then
     ok "DP6 no Depends-on line and a green run both skip with no POST"
 else fail "DP6 no Depends-on line and a green run both skip with no POST ($(dp_diag))"; fi
+
+# --- S63-S87 (plan S62-S86): the master-red brake (ADR-0149 addendum 2026-12-11) --------------
+MR_SHA=abcdef0123456789abcdef0123456789abcdef01
+# runs_fixture <workflow-file> <status> <conclusion|null> <attempt> <sha>: newest master push run.
+runs_fixture() {
+    mkdir -p "$PFIX/mruns"
+    jq -cn --arg s "$2" --arg c "$3" --argjson a "$4" --arg sha "$5" \
+        '{total_count:1, workflow_runs:[{status:$s, conclusion:(if $c == "null" then null else $c end), run_attempt:$a, head_sha:$sha}]}' \
+        > "$PFIX/mruns/$1.json"
+}
+mr_red() { runs_fixture tests.yml completed failure 2 "$MR_SHA"; }
+mr_reads() { calls_of 'runs\?branch=master'; }
+
+# S63 (plan S62): brake unset, red master. The dry-run output is what it was before the brake.
+s_case s63
+mr_red
+run_settle --head-sha="$P_SHA" --dry-run
+S63_WANT='{
+  "state": "success",
+  "context": "All checks settled",
+  "description": "PASS: 2 check-run(s) settled green on 0123456789abcdef0123456789abcdef01234567 (anchors settled: A, B) (ignored: <none>)",
+  "target_url": ""
+}
+would POST repos/a-jay85/IBL5/statuses/0123456789abcdef0123456789abcdef01234567'
+if [ "$RC" -eq 0 ] && [ "$(cat "$OUT")" = "$S63_WANT" ] && [ "$(calls_of 'actions/workflows/')" = "0" ]; then
+    ok "S63 (plan S62) brake unset leaves the settle output and reads unchanged"
+else fail "S63 (plan S62) brake unset leaves the settle output and reads unchanged (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# S64 (plan S63): sweep, brake unset, red master: a success PR is left alone.
+new_case s64
+rm -f "$PFIX/calls.log"
+mr_red
+sw_open "$(sw_pr 7 "$P_SHA")"
+sw_status "$P_SHA" success "$T0"
+CCG_NOW_EPOCH=$((G_UPD + 60)) run_sweep
+if [ "$RC" -eq 0 ] && grep -qF "SWEEP: PR 7 head $P_SHA: skip: state success" "$OUT" && [ "$(dispatched)" = "0" ]; then
+    ok "S64 (plan S63) brake unset: the sweep leaves a success PR alone"
+else fail "S64 (plan S63) brake unset: the sweep leaves a success PR alone (rc=$RC out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+# Settle cases with the brake on. mr_case <name> is s_case plus the switch.
+mr_case() { s_case "$1"; export MASTER_RED_BRAKE=1; }
+mr_settle() { run_settle --head-sha="$P_SHA"; }
+mr_held() { s_want "$1" pending "MASTER-RED: master is red at abcdef0"; }
+mr_passes() { s_want "$1" success "PASS:"; }
+
+mr_case s65; mr_red; mr_settle
+if [ "$(s_desc)" = "MASTER-RED: master is red at abcdef0" ]; then mr_held "S65 (plan S64) red on attempt 2 holds the success"
+else fail "S65 (plan S64) red on attempt 2 holds the success (desc=$(s_desc) err=$(cat "$ERR"))"; fi
+
+mr_case s66; runs_fixture tests.yml completed failure 1 "$MR_SHA"; mr_settle
+mr_passes "S66 (plan S65) a first-attempt failure is not red"
+
+mr_case s67; runs_fixture tests.yml completed cancelled 2 "$MR_SHA"; mr_settle
+mr_passes "S67 (plan S66) a cancelled run is not red"
+
+mr_case s68; runs_fixture tests.yml in_progress null 2 "$MR_SHA"; mr_settle
+mr_passes "S68 (plan S67) a run still in progress is not red"
+
+mr_case s69; mr_red
+jq -c '.labels=[{"name":"hotfix"}]' "$PFIX/pull.json" > "$PFIX/pull.new" && mv "$PFIX/pull.new" "$PFIX/pull.json"
+mr_settle
+mr_passes "S69 (plan S68) the hotfix label skips the brake"
+if grep -qxF "MASTER-RED: PR 7 carries the hotfix label; brake skipped" "$ERR"; then ok "S69 (plan S68) the skip is logged"
+else fail "S69 (plan S68) the skip is logged (err=$(cat "$ERR"))"; fi
+
+MR_WARN="::warning::MASTER-RED: master state unreadable (tests.yml); brake skipped, posting as if MASTER_RED_BRAKE were off"
+mr_case s70; mkdir -p "$PFIX/mruns"; : > "$PFIX/mruns/tests.yml.err"; mr_settle
+mr_passes "S70 (plan S69) an unreadable master fails open"
+if grep -qxF "$MR_WARN" "$ERR"; then ok "S70 (plan S69) the fail-open warns"
+else fail "S70 (plan S69) the fail-open warns (err=$(cat "$ERR"))"; fi
+
+mr_case s71; mr_red
+cr 1 "[{\"name\":\"A\",$G},{\"name\":\"B\",\"status\":\"completed\",\"conclusion\":\"failure\",\"completed_at\":\"2026-01-01T00:00:00Z\"}]"
+cp "$PFIX/1-checkruns.json" "$PFIX/cr.json"
+mr_settle
+if [ "$(s_state)" = failure ] && [ "$(mr_reads)" = 0 ]; then ok "S71 (plan S70) a failing check stays failure"
+else fail "S71 (plan S70) a failing check stays failure (state=$(s_state) reads=$(mr_reads) err=$(cat "$ERR"))"; fi
+
+mr_case s72; mr_red; s_comments "$(s_comment OWNER "a plain comment")"; mr_settle
+s_want "S72 (plan S71) a missing review marker still posts REVIEW-WAIT" pending "$WAIT_NONE"
+
+mr_off() { # LABEL VALUE — any value but exactly 1 posts success with no master read
+    mr_case "off-$2"; mr_red; export MASTER_RED_BRAKE="$2"; mr_settle
+    if [ "$(s_state)" = success ] && [ "$(calls_of 'actions/workflows/')" = 0 ]; then ok "$1"
+    else fail "$1 (state=$(s_state) calls=$(cat "$PFIX/calls.log"))"; fi
+}
+mr_off "S73 (plan S72) an empty switch is off" ""
+# Control for S73 (plan S72): a copy whose guard defaults to on must hold the empty switch,
+# so the case above can tell the two apart.
+mkdir -p "$TMP/mr-mut/bin"
+ln -sfn "$SCRIPT_DIR/../tools" "$TMP/mr-mut/tools"
+ln -sf "$SCRIPT_DIR"/check-pr-checks-green "$SCRIPT_DIR"/lib "$SCRIPT_DIR"/merge-line-select "$TMP/mr-mut/bin/"
+sed 's/success \] \&\& \[ "${MASTER_RED_BRAKE-}" = 1 \]/success ] \&\& [ "${MASTER_RED_BRAKE:-1}" = 1 ]/' \
+    "$SETTLE" > "$TMP/mr-mut/bin/settle-pr-status"
+chmod +x "$TMP/mr-mut/bin/settle-pr-status"
+mr_case off-mutant; mr_red; export MASTER_RED_BRAKE=""
+SETTLE="$TMP/mr-mut/bin/settle-pr-status" mr_settle
+mr_held "S73 (plan S72) control: a default-on guard would hold the empty switch"
+mr_off "S74 (plan S73) switch 0 is off" 0
+mr_off "S75 (plan S74) switch 01 is off" 01
+mr_off "S75 (plan S74) switch true is off" true
+
+mr_case s76; runs_fixture tests.yml completed success 1 "$MR_SHA"; mr_settle
+mr_passes "S76 (plan S75) a workflow with no runs is clear"
+if [ "$(mr_reads)" = 3 ] && ! grep -qF 'MASTER-RED' "$ERR"; then ok "S76 (plan S75) no warning on zero runs"
+else fail "S76 (plan S75) no warning on zero runs (reads=$(mr_reads) err=$(cat "$ERR"))"; fi
+
+mr_case s77; mr_red; mr_settle
+if [ "$(mr_reads)" = 1 ]; then ok "S77 (plan S76) the first red workflow stops the reads"
+else fail "S77 (plan S76) the first red workflow stops the reads (reads=$(mr_reads))"; fi
+
+# S78-S79 (plan S77-S78): a master-red hold is a settled wait for the merge line.
+export MASTER_RED_BRAKE=1
+mr_line() { # NAME PRIOR-DESCRIPTION — s59_fixture with a red master and a clean marker
+    s_case "$1"
+    mr_red
+    sw_status "$P_SHA" pending "$T0"
+    s59_desc "$2"
+    ll_line_only7
+    rm -f "$PFIX/calls.log"
+    run_line_settle --head-sha="$P_SHA"
+}
+mr_line s78 "checks still running: phpunit"
+mr_held "S78 (plan S77) a new master-red hold posts pending"
+if [ "$(line_dispatched)" = 1 ]; then ok "S78 (plan S77) a new master-red hold dispatches one line pass"
+else fail "S78 (plan S77) a new master-red hold dispatches one line pass (out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+mr_line s79 "MASTER-RED: master is red at 1111111"
+if [ "$(line_dispatched)" = 0 ] && grep -qF "LINE: skip: already waiting on review on $P_SHA" "$OUT"; then
+    ok "S79 (plan S78) a standing master-red hold dispatches nothing"
+else fail "S79 (plan S78) a standing master-red hold dispatches nothing (n=$(line_dispatched) out=$(cat "$OUT"))"; fi
+
+# S80-S87 (plan S79-S86): the sweep.
+mr_sweep() { # NAME STATE DESCRIPTION AGE-SECONDS [hotfix]
+    new_case "$1"
+    rm -f "$PFIX/calls.log"
+    local pr; pr="$(sw_pr 7 "$P_SHA")"
+    [ "${5-}" != hotfix ] || pr="$(jq -c '.labels=[{"name":"hotfix"}]' <<< "$pr")"
+    sw_open "$pr"
+    sw_status "$P_SHA" "$2" "$T0"
+    [ -z "$3" ] || s59_desc "$3"
+    MR_AGE="$4"
+}
+mr_run() { CCG_NOW_EPOCH=$((G_UPD + MR_AGE)) run_sweep; }
+mr_swept() { # LABEL DISPATCH-COUNT LINE-FRAGMENT
+    if [ "$RC" -eq 0 ] && [ "$(dispatched)" = "$2" ] && grep -qF "$3" "$OUT"; then ok "$1"
+    else fail "$1 (rc=$RC n=$(dispatched) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+}
+MR_HOLD="MASTER-RED: master is red at abcdef0"
+
+mr_sweep s80 success "" 60; mr_red; mr_run
+mr_swept "S80 (plan S79) red master: a success PR is re-settled" 1 "PR 7 head $P_SHA All checks settled master red: dispatching"
+mr_sweep s81 success "" 60 hotfix; mr_red; mr_run
+mr_swept "S81 (plan S80) red master: a hotfix success PR is left alone" 0 "PR 7 head $P_SHA: skip: state success"
+mr_sweep s82 pending "$MR_HOLD" 60; mr_run
+mr_swept "S82 (plan S81) green master lifts a fresh hold" 1 "master-red hold lifted: dispatching"
+mr_sweep s83 pending "$MR_HOLD" 3600; mr_red; mr_run
+mr_swept "S83 (plan S82) an old hold stays held while red" 0 "PR 7 head $P_SHA: skip: held, master red"
+unset MASTER_RED_BRAKE
+mr_sweep s84 pending "$MR_HOLD" 60; mr_red; mr_run
+mr_swept "S84 (plan S83) switching the brake off lifts the hold" 1 "master-red hold lifted: dispatching"
+export MASTER_RED_BRAKE=1
+mr_sweep s85 pending "$MR_HOLD" 60; mkdir -p "$PFIX/mruns"; : > "$PFIX/mruns/tests.yml.err"; mr_run
+mr_swept "S85 (plan S84) unreadable master lifts the hold" 1 "master-red hold lifted: dispatching"
+if [ "$(grep -cxF "$MR_WARN" "$ERR")" = 1 ]; then ok "S85 (plan S84) one warning per sweep"
+else fail "S85 (plan S84) one warning per sweep (err=$(cat "$ERR"))"; fi
+
+new_case s86
+rm -f "$PFIX/calls.log"
+sw_open "$(sw_pr 7 "$P_SHA")" "$(sw_pr 8 "$S2_SHA")" "$(sw_pr 9 "$MR_SHA")"
+sw_status "$P_SHA" success "$T0"; sw_status "$S2_SHA" success "$T0"; sw_status "$MR_SHA" success "$T0"
+CCG_NOW_EPOCH=$((G_UPD + 60)) run_sweep
+if [ "$RC" -eq 0 ] && [ "$(mr_reads)" = 3 ]; then ok "S86 (plan S85) master is read once per sweep"
+else fail "S86 (plan S85) master is read once per sweep (rc=$RC reads=$(mr_reads) out=$(cat "$OUT") err=$(cat "$ERR"))"; fi
+
+mr_sweep s87 pending "master-red: lowercase" 60; mr_run
+mr_swept "S87 (plan S86) only the exact MASTER-RED prefix is a hold" 0 "PR 7 head $P_SHA: skip"
+unset MASTER_RED_BRAKE
 
 h_done

@@ -26,6 +26,11 @@
 #              whole number above 0; any other value exits 2 before any file is touched). A stopped
 #              call writes 142 to <stem>.rc. CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 lets the call
 #              wait on its own background agents until then.
+#              --launch takes a per-PR lock first (~/Library/Caches/com.ibl5.pr-refire/
+#              launch-N.lock.d), so two runs never launch two jobs on one PR. The loser
+#              exits 7 and names the holder. A lock whose holder pid died, that is
+#              older than 10 minutes, or whose holder file is still empty after 60
+#              seconds, is reclaimed.
 #   --result   the file the job writes its outcome to. Line 1 must start "pass:", "blocked:" or "fail:".
 #   --pre-sha  the PR head before the job ran.
 #   --wt       the PR worktree (default: bin/pr-wt-resolve N).
@@ -40,7 +45,11 @@
 #   3. skips with no DM if a post-plan run is already live (that run DMs at its end);
 #   4. skips and DMs the owner when the owner decides the merge: the plan (PLAN_OVERRIDE, else
 #      <plans dir>/<branch>.md) says auto_merge: false or cannot be read, or the PR body lacks exactly one
-#      readable Merge danger line, or that line says Door: one-way or Self-governing: yes;
+#      readable Merge danger line, or that line says Door: one-way or Self-governing: yes. Two live
+#      states override each of those reasons and fire: the PR has auto-merge on, or the human-signoff
+#      commit status ends failure on the live head after a wait of up to PRRA_SIGNOFF_WAIT seconds
+#      (default 1800) for it to leave pending or missing, with the head unchanged after the wait.
+#      A failed read, error, pending, missing or success counts as neither;
 #   5. runs (cd WT && env -u CLAUDE_HEADLESS bin/post-plan-now --auto --allow-test-only);
 #   6. if that exits 10 and the output it added to the log has prefire's "DB unreachable" line for the
 #      worktree DB, runs bin/wt-stack start <slug> --seed --force (slug: the basename of WT), repeats
@@ -49,7 +58,7 @@
 #
 # Exit codes (foreground call): 0 detached or prep job started, 2 bad input, launch failure or a prep
 # job that wrote no pid in 30 tries, 7 a waiter for N is already
-# live (with --launch: a prep job or a waiter for N is already live), 8 --launch inside the cooldown
+# live (with --launch: a prep job or a waiter for N is already live, or another run holds N's launch lock; stderr names its pid, prompt file and age), 8 --launch inside the cooldown
 # (a prep job for N started or ended under PRRA_COOLDOWN seconds ago; nothing started). Exit 7 is checked first.
 # Test knobs: PRRA_POLL (default 60) and PRRA_SETTLE (default 30) seconds,
 # PRRA_FOREGROUND=1 runs without detaching. PRRA_POLL also sets the step of --launch's 30-try pid-file wait (default 1 there),
@@ -79,11 +88,53 @@ while [ $# -gt 0 ]; do
   esac
 done
 case "$N" in ''|*[!0-9]*) echo "pr-refire-after-job: first arg must be a PR number" >&2; exit 2 ;; esac
+# The launch lock. Global so the EXIT trap still sees it after launch_job returns.
+LAUNCH_LOCK=""
+LAUNCH_LOCK_MAX_AGE=600
+# prra_lock_stale <lockdir>: rc 0 when the holder pid is dead, the lock is older than
+# LAUNCH_LOCK_MAX_AGE, or the holder file is still empty after 60 seconds.
+prra_lock_stale() {
+    local h now age
+    now=$(date +%s)
+    age=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo "$now")
+    case "$age" in ''|*[!0-9]*) age="$now" ;; esac
+    age=$((now - age))
+    [ "$age" -gt "$LAUNCH_LOCK_MAX_AGE" ] && return 0
+    h=$(head -n 1 "$1/holder" 2>/dev/null) || h=""
+    h="${h%% *}"
+    case "$h" in
+        ''|*[!0-9]*) [ "$age" -gt 60 ] ;;
+        *) ! kill -0 "$h" 2>/dev/null ;;
+    esac
+}
+# prra_launch_lock: take #N's launch lock or exit 7 naming the holder. Never waits.
+prra_launch_lock() {
+    local h hpid hsince hprompt
+    LAUNCH_LOCK="$HOME/Library/Caches/com.ibl5.pr-refire/launch-$N.lock.d"
+    mkdir -p "${LAUNCH_LOCK%/*}" || exit 2
+    if ! { mkdir "$LAUNCH_LOCK" 2>/dev/null && claim_file "$LAUNCH_LOCK/holder" printf '%s %s %s\n' "$$" "$(date +%s)" "$PROMPT"; }; then
+        if ! { prra_lock_stale "$LAUNCH_LOCK" && claim_reclaim "$LAUNCH_LOCK" holder prra_lock_stale printf '%s %s %s\n' "$$" "$(date +%s)" "$PROMPT"; }; then
+            h=$(head -n 1 "$LAUNCH_LOCK/holder" 2>/dev/null) || h=""
+            read -r hpid hsince hprompt <<< "$h"
+            case "$hsince" in ''|*[!0-9]*) hsince=$(date +%s) ;; esac
+            if [ -n "$hpid" ]; then
+                echo "pr-refire-after-job: another run holds the launch lock for #$N (pid $hpid, prompt ${hprompt:-unknown}, taken $(( $(date +%s) - hsince ))s ago). Nothing started; skip #$N this run." >&2
+            else
+                echo "pr-refire-after-job: another run is taking the launch lock for #$N (holder not written yet). Nothing started; skip #$N this run." >&2
+            fi
+            exit 7  # launch lock held
+        fi
+    fi
+    trap 'rm -rf "$LAUNCH_LOCK"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
 # launch_job: start the prep job as its own launchd job and wait for its pid file.
 # T3 Code SIGKILLs every process a session started when it releases the idle session, 120s
 # after the turn ends. launchd is the parent of a submitted job, so T3 never tracks it.
 launch_job() {
   local snap jlabel jdir jscript claude_bin jpid i stamp cool smt age
+  prra_launch_lock
   snap=$(launchctl list 2>/dev/null) || { echo "pr-refire-after-job: launchctl list failed" >&2; exit 2; }
   if awk -F'\t' -v p="com.ibl5.prburndown-job-$N-" 'index($3, p) == 1 {f=1} END {exit !f}' <<< "$snap"; then
     echo "pr-refire-after-job: a prep job for #$N is already live. Nothing started." >&2
@@ -98,6 +149,7 @@ launch_job() {
   stamp="$jdir/prburndown-$N.stamp"  # PR-keyed: survives the rm below, which only knows $STEM
   cool="${PRRA_COOLDOWN:-300}"
   case "$cool" in *[!0-9]*) echo "pr-refire-after-job: PRRA_COOLDOWN must be whole seconds (got '$cool'). Nothing started." >&2; exit 2 ;; esac
+  cool=$((10#$cool))
   if [ "$cool" -gt 0 ] && [ -e "$stamp" ]; then
     smt=$(stat -c %Y "$stamp" 2>/dev/null || stat -f %m "$stamp" 2>/dev/null || echo 0)
     age=$(( $(date +%s) - smt ))
@@ -265,10 +317,14 @@ fi
 # ljob_postplan_now_live matches the whole slug, so a run on branch foo-followup does not count as one on foo.
 # shellcheck source=bin/lib/launchd-job.sh
 . "$(dirname "$SELF")/lib/launchd-job.sh"
-SNAP=$(ljob_snapshot)
 SLUG=$(ljob_safe_slug "$(git -C "$WT" symbolic-ref --short -q HEAD 2>/dev/null)")
-if ljob_postplan_now_live "$SLUG" "$SNAP" >/dev/null \
-  || awk -F'\t' -v l="com.ibl5.post-plan-fleet-$N" '$3 == l {f=1} END {exit !f}' <<< "$SNAP"; then
+run_live() { # true when a post-plan run on this branch or a fleet run on this PR is live right now
+  local snap
+  snap=$(ljob_snapshot)
+  ljob_postplan_now_live "$SLUG" "$snap" >/dev/null \
+    || awk -F'\t' -v l="com.ibl5.post-plan-fleet-$N" '$3 == l {f=1} END {exit !f}' <<< "$snap"
+}
+if run_live; then
   log "skip: post-plan run live"
   exit 0
 fi
@@ -311,8 +367,51 @@ owner_call() { # prints why the owner must decide, or nothing when post-plan may
     *) echo "could not read one Merge danger line in the PR body" ;;
   esac
 }
+# Live-state override. Two live states mean a READY verdict cannot newly merge the PR: it already has
+# auto-merge on, or the required human-signoff commit status is failure on the live head, so the PR waits
+# for the owner's human-approved label. Either one overrides every owner_call reason, unreadable inputs
+# included. A failed read, a head that moved during the wait, or any other state counts as neither.
+# PRRA_SIGNOFF_WAIT (whole seconds; unset or empty means 1800; 0 reads once) caps the wait for
+# human-signoff to leave pending or missing on the post-push head. Any other value skips the signoff
+# read. The launchd child never receives it, so a real run always waits up to 1800 s.
+signoff_state() { # <sha>: prints human-signoff's newest state on it, "missing", or nothing on a failed read
+  local s
+  s=$(gh api "repos/a-jay85/IBL5/commits/$1/status?per_page=100" \
+    --jq '[.statuses[] | select(.context == "human-signoff") | .state][0] // "missing"' 2>/dev/null) || return 0
+  case "$s" in failure|error|pending|success|missing) echo "$s" ;; esac
+}
+live_state() { # prints why post-plan may fire despite an owner reason, or nothing
+  local armed s cap deadline head0="$HEAD"
+  armed=$(gh pr view "$N" -R a-jay85/IBL5 --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null) || armed=""
+  # Live-state override: armed
+  if [ "$armed" = true ]; then log "live state: auto-merge on"; echo "the PR has auto-merge on"; return; fi
+  cap="${PRRA_SIGNOFF_WAIT:-1800}"
+  # Live-state override: cap check
+  case "$cap" in ''|*[!0-9]*|0[0-9]*) log "live state: PRRA_SIGNOFF_WAIT '$cap' is not whole seconds; human-signoff not read"; return ;; esac
+  deadline=$(( $(date +%s) + cap ))
+  s=$(signoff_state "$head0")
+  # Live-state override: signoff wait
+  while { [ "$s" = pending ] || [ "$s" = missing ]; } && [ "$(date +%s)" -lt "$deadline" ]; do
+    sleep "${PRRA_POLL:-60}"
+    s=$(signoff_state "$head0")
+  done
+  log "live state: auto-merge ${armed:-unread}, human-signoff ${s:-unread} on $head0 (cap ${cap}s)"
+  # Live-state override: signoff failure
+  if [ "$s" = failure ]; then
+    read_pr_head
+    # Live-state override: head recheck
+    if [ "$HEAD" = "$head0" ]; then echo "human-signoff is failing on head $head0"; else log "live state: head moved to ${HEAD:-unread} during the wait"; fi
+  fi
+}
 OWNER_WHY=$(owner_call)
-if [ -n "$OWNER_WHY" ]; then
+LIVE_WHY=""
+[ -z "$OWNER_WHY" ] || LIVE_WHY=$(live_state)
+if [ -n "$LIVE_WHY" ] && run_live; then
+  log "skip: post-plan run live (started during the wait)"
+  exit 0
+fi
+[ -z "$LIVE_WHY" ] || log "owner reason overridden ($OWNER_WHY): $LIVE_WHY"
+if [ -n "$OWNER_WHY" ] && [ -z "$LIVE_WHY" ]; then
   log "skip: owner decides ($OWNER_WHY)"
   dm "PR #$N: prep job ended, post-plan not fired (owner decides: $OWNER_WHY). To fire it anyway: cd $WT && bin/post-plan-now --auto --allow-test-only. See $LOG"
   exit 0

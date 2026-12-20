@@ -1,8 +1,7 @@
 # Shared posting helper for code-review & security-audit findings — converts a
-# JSON findings array into resolvable inline GitHub review threads (on-diff lines)
-# or a single fallback issue comment covering whole-file findings (line 0) and
-# findings on lines outside the diff.  Sourced by
-# /post-plan Phase 4D, /pr-review Step 7, and /security-audit Step 7.
+# JSON findings array into resolvable inline GitHub review threads (important
+# findings on a diff line) and one plain issue comment for every other finding.
+# Sourced by /post-plan Phase 4D, /pr-review Step 7, and /security-audit Step 7.
 #
 # Usage: source "$(git rev-parse --show-toplevel)/bin/lib/post-review-findings.sh"
 #
@@ -27,6 +26,9 @@
 # This file is SOURCED, not executed: no `set -euo pipefail` at file scope.
 
 GH_CMD="${GH_CMD:-gh}"
+# This file's own directory. A zsh session sources the lib too: there BASH_SOURCE is
+# unset and $0 names the sourced file.
+_PRF_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
 REPO_SLUG="${REPO_SLUG:-a-jay85/IBL5}"
 
 # Two-line footer appended by the helper envelope (callers must NOT add it).
@@ -96,10 +98,11 @@ prf_diff_right_lines() {
 }
 
 # post_review_findings PR_NUMBER HEAD_SHA REVIEW_TITLE FINDINGS_FILE
-#   Partitions findings by whether their path:line is present in the PR diff.
-#   On-diff  → one atomic batch review POST (resolvable inline threads).
-#   File-level (line 0) or out-of-diff → one fallback gh pr comment naming the
-#     file for every entry (nothing is dropped, nothing is anchored by guess).
+#   Partitions findings by label and by whether path:line is in the PR diff.
+#   Important and on-diff → one atomic batch review POST (inline threads).
+#   Everything else (nit, pre-existing, file-level line 0, out-of-diff) → one
+#     plain gh pr comment naming the file for every entry (only the nit cap
+#     drops findings, and nothing is anchored by guess).
 #   Empty findings array → no-op.
 post_review_findings() {
     local prf_imp=0 prf_unanch=0 _prf_in_findings=1
@@ -197,10 +200,22 @@ post_review_findings() {
               | select( (.path+\":\"+(.line|tostring)) as \$k | \$lineset[0] | index(\$k) == null )]" \
         "$findings_file" > "$off_file"
 
-    local on_count off_count file_count
-    on_count=$(jq 'length' "$on_file")
-    off_count=$(jq 'length' "$off_file")
-    file_count=$(jq 'length' "$file_file")
+    # Only an important finding on a diff line opens an inline thread. Nit and
+    # pre-existing findings go to the plain comment wherever they sit, so no
+    # unresolved thread of theirs can block the merge.
+    local inline_file="$tmp/inline.json" low_file="$tmp/low.json"
+    local off_imp_file="$tmp/off-imp.json" file_imp_file="$tmp/filelevel-imp.json"
+    local prf_keep_imp="$PRF_JQ_LABEL"'[.[] | select(prf_label == "important")]'
+    jq "$prf_keep_imp" "$on_file" > "$inline_file"
+    jq "$prf_keep_imp" "$off_file" > "$off_imp_file"
+    jq "$prf_keep_imp" "$file_file" > "$file_imp_file"
+    jq "$PRF_JQ_LABEL"'[.[] | select(prf_label != "important")]' "$findings_file" > "$low_file"
+
+    local on_count off_count file_count low_count
+    on_count=$(jq 'length' "$inline_file")
+    off_count=$(jq 'length' "$off_imp_file")
+    file_count=$(jq 'length' "$file_imp_file")
+    low_count=$(jq 'length' "$low_file")
 
     # Counts for the pr-review-done marker. An important finding off a diff line
     # (out-of-diff or whole-file) is unanchored: no review thread carries it.
@@ -228,7 +243,7 @@ ${PRF_FOOTER}"
             --arg sha "$head_sha" \
             --arg ev "COMMENT" \
             --arg body "$envelope" \
-            --argjson comments "$(jq "$comments_prog" "$on_file")" \
+            --argjson comments "$(jq "$comments_prog" "$inline_file")" \
             '{commit_id: $sha, event: $ev, body: $body, comments: $comments}' \
             > "$payload_file"
         if ! "$GH_CMD" api --method POST \
@@ -240,25 +255,36 @@ ${PRF_FOOTER}"
         fi
     fi
 
-    # Not inline-anchorable: one fallback comment covering file-level findings and
-    # findings whose line is outside the diff.  Every entry names its file.
-    if [ "$off_count" -gt 0 ] || [ "$file_count" -gt 0 ]; then
+    # One plain comment for everything that opens no inline thread: important
+    # findings off a diff line, and every nit or pre-existing finding.
+    if [ "$off_count" -gt 0 ] || [ "$file_count" -gt 0 ] || [ "$low_count" -gt 0 ]; then
         local fallback_file="$tmp/fallback.txt"
-        local fallback_count=$((file_count + off_count))
+        local fallback_count=$((file_count + off_count + low_count))
         {
             printf '### %s\n\n' "$title"
-            printf 'Found %d issue(s) that could not be anchored to a diff line:\n\n' "$fallback_count"
+            printf 'Found %d issue(s) not posted as inline threads:\n\n' "$fallback_count"
             if [ "$file_count" -gt 0 ]; then
                 printf '**Whole-file findings**\n\n'
-                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$file_file"
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$file_imp_file"
                 printf '\n'
             fi
             if [ "$off_count" -gt 0 ]; then
                 printf '**Findings on lines not present in the diff**\n\n'
-                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line // "?" | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$off_file"
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `\(.value.path | tostring | prf_safe):\(.value.line // "?" | tostring | prf_safe)` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$off_imp_file"
+                printf '\n'
+            fi
+            if [ "$low_count" -gt 0 ]; then
+                printf '**Nits and pre-existing findings**\n\n'
+                jq -r "$PRF_JQ_LABEL"'to_entries[] | "\(.key + 1). `" + (.value.path | tostring | prf_safe) + (if ((.value.line|type) == "number" and .value.line == 0) then "" else ":" + (.value.line // "?" | tostring | prf_safe) end) + "` — " + (.value|prf_header) + (.value.body // "" | tostring | prf_safe) + "\n"' "$low_file"
                 printf '\n'
             fi
             printf '%s\n' "$PRF_FOOTER"
+            # The reviews POST may be skipped, so prior_review_covers_head needs
+            # this last line to count the head as reviewed. A failed POST leaves
+            # it out, so the next pass reviews the head again.
+            if [ "$prf_rc" -eq 0 ] && [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                printf '<!-- reviewed-head: %s -->\n' "$head_sha"
+            fi
         } > "$fallback_file"
         "$GH_CMD" pr comment "$pr" --body-file "$fallback_file" || prf_rc=1
     fi
@@ -300,34 +326,56 @@ post_review_summary() {
     return 0
 }
 
-# prf_review_done_line TREE IMPORTANT UNANCHORED DEGRADED
-#   Prints the pr-review-done marker line. The grammar is owned by
+# prf_review_done_line TREE IMPORTANT UNANCHORED DEGRADED [FP]
+#   Prints the pr-review-done marker line. FP is the reviewed head's PR diff
+#   fingerprint, left out when empty. The grammar is owned by
 #   tools/postplan-harness/harness/review_done.py MARKER_RE. Returns 1 on bad input.
 prf_review_done_line() {
-    local tree="$1" imp="$2" unanch="$3" deg="$4"
+    local tree="$1" imp="$2" unanch="$3" deg="$4" fp="${5:-}"
     [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || return 1
     [[ "$imp" =~ ^[0-9]+$ ]] || return 1
     [[ "$unanch" =~ ^[0-9]+$ ]] || return 1
     case "$deg" in 0|1) ;; *) return 1 ;; esac
-    printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=%s degraded=%s -->\n' \
-        "$tree" "$imp" "$unanch" "$deg"
+    [ -z "$fp" ] || [[ "$fp" =~ ^[0-9a-f]{40}$ ]] || return 1
+    printf '<!-- pr-review-done: v1 tree=%s important=%s unanchored=%s degraded=%s%s -->\n' \
+        "$tree" "$imp" "$unanch" "$deg" "${fp:+ fp=$fp}"
 }
+
+# _prf_fingerprint BASE_REF HEAD — the PR diff fingerprint; rc 1 and no output on failure.
+# Runs in a subshell, so nothing from the fingerprint lib leaks into the caller.
+_prf_fingerprint() (
+    GH_API_CMD="$GH_CMD api"
+    command -v pdf_pr_fingerprint >/dev/null 2>&1 || . "$_PRF_LIB_DIR/pr-diff-fingerprint.sh" || exit 1
+    pdf_pr_fingerprint "$REPO_SLUG" "$1" "$2"
+)
 
 # prf_post_review_done PR HEAD IMPORTANT UNANCHORED DEGRADED
 #   Posts the pr-review-done marker comment for HEAD's tree. A HEAD that is not
-#   40-hex reads the PR's current head and forces DEGRADED=1. Never exits; returns 1
+#   40-hex reads the PR's current head and forces DEGRADED=1. A 40-hex HEAD also adds
+#   the fp= field, computed for that HEAD; no fp when it can't be computed. Never
+#   exits; returns 1
 #   with a WARN on stderr when the marker could not be posted, and touches the
 #   PRF_DONE_FAIL_FLAG file so the bin/pr-review-now runner settles the PR as a
 #   degraded review instead of a clean one (fail closed on a missing record).
 prf_post_review_done() {
     local pr="$1" head="$2" imp="$3" unanch="$4" deg="$5" tree line visible
+    local view base="" fp="" reviewed=1
+    view=$("$GH_CMD" pr view "$pr" --json headRefOid,baseRefName \
+        --jq '"\(.headRefOid) \(.baseRefName)"' 2>/dev/null) || view=""
+    case "$view" in *" "*) base="${view#* }" ;; esac
     if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
-        head=$("$GH_CMD" pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null) || head=""
+        head="${view%% *}"
         deg=1
+        reviewed=0
     fi
     if [[ "$head" =~ ^[0-9a-f]{40}$ ]] \
-        && tree=$("$GH_CMD" api "repos/${REPO_SLUG}/commits/$head" --jq .commit.tree.sha 2>/dev/null) \
-        && line=$(prf_review_done_line "$tree" "$imp" "$unanch" "$deg"); then
+        && tree=$("$GH_CMD" api "repos/${REPO_SLUG}/commits/$head" --jq .commit.tree.sha 2>/dev/null); then
+        # A head read from the PR was never reviewed, so it gets no fingerprint.
+        if [ "$reviewed" = 1 ] && [ -n "$base" ]; then
+            fp="$(_prf_fingerprint "$base" "$head" 2>/dev/null)" || fp=""
+        fi
+    fi
+    if line=$(prf_review_done_line "${tree:-}" "$imp" "$unanch" "$deg" "$fp"); then
         visible="/pr-review finished on tree \`${tree:0:12}\`: ${imp} important, ${unanch} not on a diff line"
         [ "$deg" = 1 ] && visible="${visible}, review degraded"
         if "$GH_CMD" pr comment "$pr" --body "$(printf '%s\n\n%s' "$visible" "$line")" >/dev/null; then

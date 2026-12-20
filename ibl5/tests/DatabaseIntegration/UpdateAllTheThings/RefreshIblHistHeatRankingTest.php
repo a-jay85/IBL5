@@ -10,7 +10,7 @@ use Tests\DatabaseIntegration\DatabaseTestCase;
 use Updater\Steps\RefreshIblHistStep;
 
 /**
- * Database coverage for the HEAT-family demotion in RefreshIblHistStep::SELECT_SQL.
+ * Database coverage for the HEAT-family and preseason/camp demotion keys in RefreshIblHistStep::SELECT_SQL.
  *
  * Each test seeds ibl_plr_snapshots rows and runs the production ranking SELECT
  * through reflection inside a wrapping SELECT. It never calls execute(), which
@@ -139,6 +139,141 @@ class RefreshIblHistHeatRankingTest extends DatabaseTestCase
 
         self::assertNotNull($line);
         self::assertSame(8, $line['games']);
+    }
+
+    /**
+     * A finals row beats a post-preseason row with more games. Mutation: delete the preseason key.
+     */
+    public function testFinalsOutranksPostPreseasonWithMoreGames(): void
+    {
+        $pid = 202172001;
+        $this->seedSnapshot($pid, self::YEAR, 'post-preseason', ['stats_gm' => 14, 'stats_pts' => 266]);
+        $this->seedSnapshot($pid, self::YEAR, 'finals', ['stats_gm' => 11, 'stats_pts' => 189]);
+
+        $line = $this->rankedLine($pid, self::YEAR);
+
+        self::assertNotNull($line);
+        self::assertSame(11, $line['games']);
+        self::assertSame(189, $line['pts']);
+    }
+
+    /**
+     * A player-season with only a post-preseason row keeps it. Mutation: exclude the phase in WHERE.
+     */
+    public function testPreseasonOnlyPlayerSeasonKeepsPreseasonRow(): void
+    {
+        $pid = 202172002;
+        $this->seedSnapshot($pid, self::YEAR, 'post-preseason', ['stats_gm' => 6]);
+
+        $line = $this->rankedLine($pid, self::YEAR);
+
+        self::assertNotNull($line);
+        self::assertSame(6, $line['games']);
+    }
+
+    /**
+     * HEAT beats post-preseason. Mutation: move the preseason key below the HEAT key.
+     */
+    public function testHeatOutranksPostPreseasonWithMoreGames(): void
+    {
+        $pid = 202172003;
+        $this->seedSnapshot($pid, self::YEAR, 'post-preseason', ['stats_gm' => 5, 'stats_pts' => 5]);
+        $this->seedSnapshot($pid, self::YEAR, 'post-heat', ['stats_gm' => 2, 'stats_pts' => 8]);
+
+        $line = $this->rankedLine($pid, self::YEAR);
+
+        self::assertNotNull($line);
+        self::assertSame(2, $line['games']);
+        self::assertSame(8, $line['pts']);
+    }
+
+    /**
+     * Every preseason/camp phase ranks below a regular-season row. Mutation: drop one from the IN-list.
+     */
+    #[DataProvider('preseasonFamilyPhaseProvider')]
+    public function testEveryPreseasonFamilyPhaseRanksBelowRegularSeason(string $phase, int $pid): void
+    {
+        $this->seedSnapshot($pid, self::YEAR, $phase, ['stats_gm' => 9]);
+        $this->seedSnapshot($pid, self::YEAR, 'reg-sim01', ['stats_gm' => 4]);
+
+        $line = $this->rankedLine($pid, self::YEAR);
+
+        self::assertNotNull($line);
+        self::assertSame(4, $line['games'], $phase . ' must rank below reg-sim01');
+    }
+
+    /**
+     * @return array<string, array{string, int}>
+     */
+    public static function preseasonFamilyPhaseProvider(): array
+    {
+        return [
+            'post-preseason'     => ['post-preseason', 202172011],
+            'pre-preseason'      => ['pre-preseason', 202172012],
+            'training-camp'      => ['training-camp', 202172013],
+            'pre-training-camp'  => ['pre-training-camp', 202172014],
+            'post-training-camp' => ['post-training-camp', 202172015],
+            'preseason-1'        => ['preseason-1', 202172016],
+            'preseason-2'        => ['preseason-2', 202172017],
+        ];
+    }
+
+    /**
+     * Regular-season phases keep their rank. Mutation: add 'mid-season' to the preseason IN-list.
+     */
+    #[DataProvider('regularSeasonPhaseProvider')]
+    public function testRegularSeasonPhaseIsNotDemoted(string $phase, int $pid): void
+    {
+        $this->seedSnapshot($pid, self::YEAR, $phase, ['stats_gm' => 30]);
+        $this->seedSnapshot($pid, self::YEAR, 'reg-sim01', ['stats_gm' => 20]);
+
+        $line = $this->rankedLine($pid, self::YEAR);
+
+        self::assertNotNull($line);
+        self::assertSame(30, $line['games'], $phase . ' must keep its normal rank');
+    }
+
+    /**
+     * These are regular-season rows (SnapshotPlrStep writes `mid-season` on every
+     * non-champion run) and must keep their normal rank.
+     *
+     * @return array<string, array{string, int}>
+     */
+    public static function regularSeasonPhaseProvider(): array
+    {
+        return [
+            'mid-season' => ['mid-season', 202172021],
+            'all-star'   => ['all-star', 202172022],
+        ];
+    }
+
+    /**
+     * Look-alike names keep their rank. Mutation: widen the LIKE pattern to 'preseason%'.
+     */
+    #[DataProvider('nearMissPreseasonPhaseProvider')]
+    public function testNearMissPreseasonPhaseNameIsNotDemoted(string $phase, int $pid): void
+    {
+        $this->seedSnapshot($pid, self::YEAR, $phase, ['stats_gm' => 9]);
+        $this->seedSnapshot($pid, self::YEAR, 'reg-sim01', ['stats_gm' => 4]);
+
+        $line = $this->rankedLine($pid, self::YEAR);
+
+        self::assertNotNull($line);
+        self::assertSame(9, $line['games'], $phase . ' must not be demoted');
+    }
+
+    /**
+     * Names that resemble the family but match neither the IN-list nor `LIKE 'preseason-%'`.
+     *
+     * @return array<string, array{string, int}>
+     */
+    public static function nearMissPreseasonPhaseProvider(): array
+    {
+        return [
+            'preseasonx'      => ['preseasonx', 202172031],
+            'training-camp2'  => ['training-camp2', 202172032],
+            'post-preseasonx' => ['post-preseasonx', 202172033],
+        ];
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────

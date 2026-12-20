@@ -377,7 +377,7 @@ def _run_fake(diff_out="", diff_exc=None):
 
 def test_remediate_doc_staleness_counts_bumped_docs(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "_doc_gate_base", lambda wt: "abc123def456")
-    monkeypatch.setattr(runner.subprocess, "run", _run_fake("a.md\nb.md\n"))
+    monkeypatch.setattr(runner.subprocess, "run", _run_fake("a.md\0b.md\0"))
     git, logs = _StageGit(), []
     assert runner._remediate_doc_staleness(str(tmp_path), git, logs.append) == 2
     assert git.staged == 1

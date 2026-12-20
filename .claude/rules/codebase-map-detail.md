@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger). Auto-generated cross-module dependency list for ibl5/classes/, the companion to codebase-map.md.
-last_verified: 2026-12-08
+last_verified: 2026-12-17
 paths: "~/.claude/hooks/plan-gate-edit.sh"
 ---
 
@@ -17,13 +17,14 @@ ApiKeys -> Auth Database Security
 Auth -> Database Logging
 AwardHistory -> Database Player Security
 BasketballStats -> League Player Season Security Team TeamOffDefStats UI
-Bootstrap -> Api Discord EventLog League Logging Repositories
+Bootstrap -> Api Clock Discord EventLog League Logging Repositories
 Boxscore -> BasketballStats Database JsbParser League Player Season Security Updater Utilities mysqli
 BulkImport -> BasketballStats Boxscore JsbParser LeagueConfig PlrParser
 Cache -> Clock
 CapSpace -> League Season Security Team UI
 CareerLeaderboards -> BasketballStats Cache Player Security
 Cli -> Module
+CollegeLookup -> SimRecap
 ComparePlayers -> BasketballStats Player Repositories Security UI
 ContractList -> Player Repositories Security UI
 Contracts -> UI
@@ -33,15 +34,16 @@ DepthChart -> BasketballStats DepthChartSnapshot EventLog Http League NextSim Re
 DepthChartSnapshot -> BasketballStats Season Team
 Discord -> Repositories
 Draft -> Discord EventLog Repositories Season Security UI Validation
+DraftClassImport -> CollegeLookup PlrParser
 DraftHistory -> Player Security Team UI
 DraftInfo -> League Security UI
 DraftPickLocator -> Security UI
-EngineBundle -> League
+EngineBundle -> DepthChart League
 EngineShadow -> EngineBundle EngineRunner League
 Extension -> BasketballStats Discord FreeAgency Player Repositories Security Team
 FranchiseHistory -> League Security UI
 FranchiseRecordBook -> BasketballStats League Player Security UI
-FreeAgency -> Auth Database Discord EventLog Http League Player Repositories Season Security Team Trading UI
+FreeAgency -> Auth BasketballStats Database Discord EventLog Http League Player Repositories Season Security Team Trading UI
 FreeAgencyPreview -> Player Repositories Security UI
 GMContactList -> League Security UI
 GameBoxscore -> League Player Security UI
@@ -62,13 +64,14 @@ Module -> ActivityTracker ApiKeys AwardHistory Bootstrap DraftInfo FranchiseHist
 Navigation -> League Security
 Negotiation -> BasketballStats Database League Player Repositories Security Validation
 NextSim -> BasketballStats LeagueSchedule Player Season Security Standings Team TeamSchedule UI
+OffseasonChecklist -> Draft PageLayout Security Utilities
 OnThisDay -> League RecordHolders Season Security Utilities
 OneOnOneGame -> Database Discord Security
 PageLayout -> Clock Utilities
 Player -> BasketballStats Database Http League Negotiation Repositories RookieOption Season Security Team
 PlayerSearch -> Database Player Security UI
-PlrParser -> League Season
-ProjectedDraftOrder -> League Security UI
+PlrParser -> League Season Updater
+ProjectedDraftOrder -> League Season Security UI
 RecordHolders -> Cache Discord League Player Security UI Utilities
 Records -> UI
 Repositories -> League
@@ -84,8 +87,8 @@ SeasonRosterChanges -> Player UI
 Security -> Clock
 Settings -> Season
 SimRecap -> JsbParser LastSimRecap League LeagueControlPanel PageLayout RecordHolders Repositories Season Security
-Standings -> League Security UI
-Team -> Auth BasketballStats Cache Discord Extension Http League Player Repositories Rivalries Season Security Trading UI
+Standings -> League Season Security UI
+Team -> Auth BasketballStats Cache Discord Extension Http League Player Repositories Rivalries Season Security Standings Trading UI
 TeamOffDefStats -> BasketballStats League Season Security UI
 TeamSchedule -> BasketballStats League LeagueSchedule Season Security Team
 Topics -> Database Search Security

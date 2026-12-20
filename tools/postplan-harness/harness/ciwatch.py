@@ -15,7 +15,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from harness import gitutil
+from harness import gitutil, review_done
 
 FAIL_STATE = re.compile(r'"state"\s*:\s*"FAILURE"')
 FAIL_TEXT = re.compile(r"\bfail(ing|ed)?\b", re.I)
@@ -31,6 +31,9 @@ IGNORED_CHECKS = frozenset({"human-signoff"})
 
 HEAD_CHECK_INTERVAL = 300  # seconds between head checks during the background watch
 HEAD_MOVE_RESTART_CAP = 3  # head-changed restarts watch_or_reuse follows before holding
+# How the All checks settled status says "checks green, /pr-review still owed or held".
+REVIEW_PREFIXES = (review_done.REVIEW_WAIT_PREFIX, review_done.REVIEW_HOLD_PREFIX)
+REVIEW_WAIT_PROBE_SECS = 300  # seconds between review-wait probes during a --watch
 WATCH_INTERVAL = 60  # seconds between gh refreshes in every --watch; each refresh is one GraphQL query (gh default 10)
 
 
@@ -41,20 +44,35 @@ class _HeadChanged(Exception):
         super().__init__(remote_sha)
 
 
+class _ReviewWait(Exception):
+    """Raised mid-watch when only the All checks settled review wait is pending."""
+    def __init__(self, description: str):
+        self.description = description
+        super().__init__(description)
+
+
 def _communicate_watching_head(bg: "BackgroundWatch", proc, budget: float):
-    """communicate() wrapper that polls the remote head on a short interval."""
+    """communicate() wrapper that polls the remote head and the review wait."""
     end = time.time() + budget
+    last_probe, waited = time.time(), 0.0
     while True:
-        left = max(end - time.time(), 0.1)
-        chunk = min(HEAD_CHECK_INTERVAL, left) if bg.verify_head else left
+        left = max(min(end - time.time(), budget - waited), 0.1)
+        chunk = max(min(REVIEW_WAIT_PROBE_SECS, left), 0.1)
+        if bg.verify_head:
+            chunk = min(HEAD_CHECK_INTERVAL, chunk)
         try:
             return proc.communicate(timeout=chunk)
         except subprocess.TimeoutExpired:
-            if time.time() >= end or not bg.verify_head:
+            waited += chunk
+            if time.time() >= end or (not bg.verify_head and waited >= budget):
                 raise
-            ok, remote = gitutil.remote_head_matches(bg.pr, bg.sha, gh_cmd=bg.gh_cmd)
-            if not ok:
-                raise _HeadChanged(remote)
+            if bg.verify_head:
+                ok, remote = gitutil.remote_head_matches(bg.pr, bg.sha, gh_cmd=bg.gh_cmd)
+                if not ok:
+                    raise _HeadChanged(remote)
+            description, last_probe = _review_wait_settled(bg.worktree, bg.pr, last_probe)
+            if description:
+                raise _ReviewWait(description)
 
 
 def _head_moved(bg: "BackgroundWatch") -> str:
@@ -254,7 +272,7 @@ class CheckVerdict:
 
 
 def snapshot_checks(worktree: str, pr: int, timeout: int = 60) -> "list[dict] | None":
-    """One `gh pr checks --json name,state,bucket` read, normalized.
+    """One `gh pr checks --json name,state,bucket,description` read, normalized.
 
     [] means gh said no checks are registered ("no checks reported", exit 1).
     None means the snapshot is unavailable: gh missing, timed out, any other
@@ -262,7 +280,7 @@ def snapshot_checks(worktree: str, pr: int, timeout: int = 60) -> "list[dict] | 
     """
     try:
         proc = subprocess.run(
-            ["gh", "pr", "checks", str(pr), "--json", "name,state,bucket"],
+            ["gh", "pr", "checks", str(pr), "--json", "name,state,bucket,description"],
             cwd=worktree, capture_output=True, text=True, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
         return None
@@ -278,7 +296,44 @@ def snapshot_checks(worktree: str, pr: int, timeout: int = 60) -> "list[dict] | 
         return None
     return [{"name": str(r.get("name") or "?"),
              "state": str(r.get("state") or ""),
-             "bucket": str(r.get("bucket") or "")} for r in rows]
+             "bucket": str(r.get("bucket") or ""),
+             "description": str(r.get("description") or "")} for r in rows]
+
+
+def _review_wait_description(rows: "list[dict] | None") -> str:
+    """The All checks settled description when every other check is done and green and
+    that status only waits on /pr-review; "" otherwise, so an unknown is never a wait."""
+    if not rows:
+        return ""
+    found = ""
+    for r in rows:
+        name, bucket = r.get("name"), r.get("bucket")
+        if name == "All checks settled":
+            description = str(r.get("description") or "")
+            if bucket != "pending" or not description.startswith(REVIEW_PREFIXES):
+                return ""
+            found = description
+        elif name not in IGNORED_CHECKS and bucket not in ("pass", "skipping"):
+            return ""
+    return found
+
+
+def review_wait_only(rows: "list[dict] | None") -> bool:
+    """True when the checks are green and only the /pr-review wait is pending."""
+    return bool(_review_wait_description(rows))
+
+
+def _review_wait_evidence(description: str) -> str:
+    return f"checks green; All checks settled waits on /pr-review: {description}"
+
+
+def _review_wait_settled(worktree: str, pr: int, last_probe: float) -> "tuple[str, float]":
+    """(review-wait description or "", time of the last probe). Reads the checks at
+    most once per REVIEW_WAIT_PROBE_SECS, so a watch asks gh no more often than that."""
+    now = time.time()
+    if now - last_probe < REVIEW_WAIT_PROBE_SECS:
+        return "", last_probe
+    return _review_wait_description(snapshot_checks(worktree, pr)), now
 
 
 def bucket_summary(rows: "list[dict] | None") -> str:
@@ -432,6 +487,15 @@ def _watch_thread(bg: BackgroundWatch, timeout: int,
             else:
                 _write_outcome(bg, "timeout", [],
                                f"background gh pr checks --watch exceeded {timeout}s")
+            return
+        except _ReviewWait as rw:
+            proc.terminate()
+            try:
+                proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+            _write_outcome(bg, "success", [], _review_wait_evidence(rw.description))
             return
         except _HeadChanged as hc:
             proc.kill()
@@ -739,6 +803,26 @@ def _keep_red(worktree: str, pr: int, fallback: CiOutcome) -> CiOutcome:
     return fallback
 
 
+def _run_watch(worktree: str, pr: int, budget: float):
+    """One `gh pr checks --watch` within `budget` seconds, stopped and restarted every
+    REVIEW_WAIT_PROBE_SECS to look for a review wait. Raises TimeoutExpired when the
+    budget runs out and _ReviewWait when only /pr-review is pending."""
+    last_probe, left = time.time(), budget
+    while True:
+        # A last slice under one gh refresh could never see a result, so it joins this one.
+        chunk = left if left - REVIEW_WAIT_PROBE_SECS < WATCH_INTERVAL else REVIEW_WAIT_PROBE_SECS
+        try:
+            return subprocess.run(_watch_argv(pr), cwd=worktree, capture_output=True,
+                                  text=True, timeout=chunk)
+        except subprocess.TimeoutExpired:
+            left -= chunk
+            if left <= 0:
+                raise
+            description, last_probe = _review_wait_settled(worktree, pr, last_probe)
+            if description:
+                raise _ReviewWait(description)
+
+
 def watch_live(worktree: str, pr: int, timeout: int = 5400,
                settle_tries: int = 10, settle_wait: int = 30) -> CiOutcome:
     """Block on `gh pr checks --watch` until CI settles.
@@ -763,9 +847,9 @@ def watch_live(worktree: str, pr: int, timeout: int = 5400,
                              + ", ".join(already_failed))
         _await_live_watches(pr, deadline)
         try:
-            proc = subprocess.run(_watch_argv(pr),
-                                  cwd=worktree, capture_output=True, text=True,
-                                  timeout=max(deadline - time.time(), 60))
+            proc = _run_watch(worktree, pr, max(deadline - time.time(), 60))
+        except _ReviewWait as rw:
+            return CiOutcome(0, [], _review_wait_evidence(rw.description))
         except subprocess.TimeoutExpired:
             # A watch cut off between refreshes misses checks that finished in the
             # last WATCH_INTERVAL: read them once before reporting a timeout.

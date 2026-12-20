@@ -231,7 +231,8 @@ fi
 
 get_migration_files() {
     if [ "$MODE" = "full" ]; then
-        git ls-files -- 'ibl5/migrations/*.sql' 'ibl5/migrations/*.php' \
+        git ls-files -z -- 'ibl5/migrations/*.sql' 'ibl5/migrations/*.php' \
+            | tr '\0' '\n' \
             | grep -v '^$' \
             | grep -v "^${BASELINE_FILE}$" \
             | drop_excluded \
@@ -239,7 +240,8 @@ get_migration_files() {
         return
     fi
     # shellcheck disable=SC2086
-    git diff $RANGE --name-only --diff-filter=AM -- 'ibl5/migrations/*.sql' 'ibl5/migrations/*.php' 2>/dev/null \
+    git diff -z $RANGE --name-only --diff-filter=AM -- 'ibl5/migrations/*.sql' 'ibl5/migrations/*.php' 2>/dev/null \
+        | tr '\0' '\n' \
         | grep -v '^$' \
         | grep -v "^${BASELINE_FILE}$" \
         | drop_excluded \

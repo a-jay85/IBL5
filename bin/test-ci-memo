@@ -46,7 +46,7 @@ vr_if_shape() {
     awk '
         /^  e2e:/{in_job=1; next}
         /^  [a-zA-Z]/ && in_job { in_job=0 }
-        in_job && /^    if: (inputs\.refresh_pr \|\| )?\(needs\.changes\.outputs\.src == .true. && needs\.ci-memo-check\.outputs\.hit != .true.\) \|\| needs\.changes\.outputs\.baseline == .true.$/ { found=1; exit }
+        in_job && /^    if: (inputs\.refresh_pr \|\| )?\(needs\.changes\.outputs\.src == .true. && needs\.ci-memo-check\.outputs\.hit != .true.\) \|\| needs\.changes\.outputs\.baseline == .true. \|\| \(needs\.changes\.outputs\.src == .true. && needs\.ci-memo-check\.outputs\.hit == .true. && needs\.ci-memo-check\.outputs\.vr_needed != .false.\)$/ { found=1; exit }
         END { exit !found }
     ' "$1"
 }
@@ -616,7 +616,7 @@ if should_run gate-topology; then
 
     # --- Assertion 6: the VR job memo-gates ONLY its src arm; the baseline arm stays bare ---
     if vr_if_shape "$WF_E2E"; then pass "gate-topology[6]: e2e-tests.yml VR if gates only the src arm"
-    else fail "gate-topology[6]: e2e-tests.yml VR if is not '(src && !hit) || baseline'"; gt_fail=1; fi
+    else fail "gate-topology[6]: e2e-tests.yml VR if is not '(src && !hit) || baseline || (src && hit && vr_needed != false)'"; gt_fail=1; fi
 
     # --- Assertion 7: path filters gate only the allowlisted jobs (tests.yml) ---
     if ft_out=$(filter_free_topology "$WF_TESTS"); then
@@ -634,7 +634,7 @@ fi
 if should_run gate-topology-mutants; then
     m="$TMP/mutants"; mkdir -p "$m"
     # 6a: memo clause moved outside the parentheses (baseline arm gated)
-    sed "s|(needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit != 'true') || needs.changes.outputs.baseline == 'true'|(needs.changes.outputs.src == 'true' || needs.changes.outputs.baseline == 'true') \&\& needs.ci-memo-check.outputs.hit != 'true'|" "$WF_E2E" > "$m/e2e-6a.yml"
+    sed "s#(needs.changes.outputs.src == 'true' && needs.ci-memo-check.outputs.hit != 'true') || needs.changes.outputs.baseline == 'true'#(needs.changes.outputs.src == 'true' || needs.changes.outputs.baseline == 'true') \&\& needs.ci-memo-check.outputs.hit != 'true'#" "$WF_E2E" > "$m/e2e-6a.yml"
     # 6b: memo clause deleted entirely
     sed "s| \&\& needs.ci-memo-check.outputs.hit != 'true')|)|" "$WF_E2E" > "$m/e2e-6b.yml"
     # 7a: PHPUnit job re-gated on the src filter

@@ -18,6 +18,7 @@ merge; a false ARM ships unreviewed code).
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from . import outcome_verdict
+from . import manual_html
 from .classify import GOLDEN_PATHS, JSB_CAPTURE_PREFIX
 from .sql_comments import migration_sections, strip_added_sql_comments
 from .state import ArmDecision, Classification, ConditionResult
@@ -47,26 +48,70 @@ _DOCS_REFRESH_CLASS_README = re.compile(r"ibl5/classes/.*/README\.md")
 AGGREGATOR_CONTEXT = "All checks settled"
 
 GOLDEN_PATH = "engine/internal/sim/testdata/golden.json"
-SENTINEL_RE = re.compile(r"^\s*No manual testing needed", re.IGNORECASE)
-# Tail-clause AND gate (pr_manual_testing_clearance parity, bin/lib/pr-armable.sh).
-# Strips the sentinel prefix plus any hyphen / en-dash / em-dash run to isolate the tail.
-SENTINEL_PREFIX_RE = re.compile(r"^\s*No manual testing needed\s*[—–-]*\s*", re.IGNORECASE)
-# (tail keyword, required changed-file pattern). Each named type needs one matching file.
-TAIL_TYPE_RULES = (
-    (re.compile(r"\b(e2e|playwright)\b", re.IGNORECASE), re.compile(r"^ibl5/tests/e2e/.*\.spec\.ts$")),
-    (re.compile(r"\b(unit|phpunit)\b", re.IGNORECASE), re.compile(r"^ibl5/tests/.*Test\.php$")),
-    (re.compile(r"\bintegration\b", re.IGNORECASE), re.compile(r"^ibl5/tests/DatabaseIntegration/")),
-)
+# The verdict policy lives in manual_html; re-exported for existing importers.
+from .manual_html import SENTINEL_RE, TAIL_TYPE_RULES  # noqa: E402,F401  (re-export)
 DEP_LINE = re.compile(r"^\s*depends-on:", re.IGNORECASE)
 
-# The harness's own row shape, shared with manual_rows.render_rows
-# (`- [ ] **Row {n}** — …`), manual-rows.sh's `^\- \[[ x]\] \*\*` filter, and
-# tick-rows.sh's `- [ ] **<id>**` substitution. Deliberately NOT "any - [x]":
-# unrelated ticked bullets appear in real bodies and must not clear the gate.
-ROW_CHECKBOX_RE = re.compile(r"^- \[([ x])\] \*\*[^*]+\*\*")
+# A fence line: a run of 3+ backticks or tildes (shell twin's awk `mt_fence`).
+# `_fence_step` opens on any such line and closes only on the same character
+# with a run at least as long and nothing after it but whitespace, so a
+# ```` ```bash ```` line inside a `~~~` fence is fence content, not a closer.
+FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 
-# Condition (9) deterministic hold-trigger surface (the enumerable subset; the
-# bounded LLM verdict may ADD holds on top — never release one).
+
+def _fence_step(line: str, opener: str | None) -> tuple[bool, str | None]:
+    """Advance fence state by one line. `opener` is the open fence's run, or None.
+
+    Returns (line is an opening or closing fence, new opener).
+    """
+    m = FENCE_RE.match(line)
+    if not m:
+        return False, opener
+    run = m.group(1)
+    if opener is None:
+        return True, run
+    if run[0] == opener[0] and len(run) >= len(opener) and not m.group(2).strip():
+        return True, None
+    return False, opener
+
+
+_COMMENT_OPEN_RE = re.compile(r" {0,3}<!--")
+
+
+def _uncomment_lines(body: str) -> list[str]:
+    """The body's lines with every HTML comment block outside a fence blanked.
+
+    One output line per input line, so callers can zip it with the raw lines.
+    GitHub hides a comment block, so a `## ` line or a box inside one must not
+    open, close or clear a Manual Testing window. As in GitHub's Markdown, a
+    block opens only on a line that starts with `<!--` (up to 3 spaces first)
+    and hides every line through the one holding `-->`; an unclosed one hides
+    the rest of the body. A `<!--` later in a line, such as one in backticks,
+    hides nothing.
+    """
+    out: list[str] = []
+    opener: str | None = None
+    in_comment = False
+    for line in (body or "").splitlines():
+        if in_comment:
+            in_comment = "-->" not in line
+            out.append("")
+            continue
+        is_fence, opener = _fence_step(line, opener)
+        if is_fence or opener is not None:
+            out.append(line)
+            continue
+        start = _COMMENT_OPEN_RE.match(line)
+        if start:
+            in_comment = "-->" not in line[start.end():]
+            out.append("")
+            continue
+        out.append(line)
+    return out
+
+
+# Destructive-SQL hold-trigger surface. Condition (18) merge danger imports it.
+# Former condition (9) used it through deterministic_safety_holds, which evaluate no longer calls.
 # Raw regex: it matches SQL comment text too, so both callers blank comments with
 # sql_comments.strip_added_sql_comments first. Condition (9) scans only the added lines of up
 # .sql migrations (Classification.migration_diff minus *.down.sql), and it defers to merge
@@ -81,51 +126,26 @@ DESTRUCTIVE_SQL = re.compile(
 _UP_SQL_MIGRATION_RE = re.compile(r"^ibl5/migrations/(?!.*\.down\.sql$).*\.sql$")
 
 
-def _manual_section(body: str) -> list[str] | None:
-    """Extract lines in the `## Manual Testing` window. Returns None when the heading is absent."""
-    lines = (body or "").splitlines()
-    section: list[str] = []
-    in_sec = False
-    for l in lines:
-        if re.match(r"^## Manual Testing", l):
-            in_sec = True
-            continue
-        if in_sec and re.match(r"^## ", l):
-            break
-        if in_sec:
-            section.append(l)
-    if not in_sec:
-        return None
-    return section
+def manual_testing_state(body: str, changed_files: Sequence[str] = ()) -> tuple[str, bool]:
+    """(clearance, render_failed) from one render of the body.
+
+    The clearance is CLEARED / HELD / UNKNOWN from the rendered Manual Testing section,
+    ticked rows ignored. `manual_html` renders the body with GitHub and reads every
+    Manual Testing window in the HTML. Any open box holds; the `No manual testing
+    needed` sentinel clears, subject to the tail clause when `changed_files` is
+    non-empty. A failed render is HELD, never UNKNOWN. Runner Phase 6 reads
+    `render_failed` so it can still write the plan's rows into a body that has no
+    Manual Testing heading. `manual_testing_verdict` adds the ticked-row clear.
+    """
+    inp = manual_html.inputs_for(body)
+    no_ticks = dataclasses.replace(inp, ticked_rows=0,
+                                   sections=tuple((0, sentinel) for _, sentinel in inp.sections))
+    return manual_html.verdict(no_ticks, changed_files)[0], not inp.render_ok
 
 
 def manual_testing_clearance(body: str, changed_files: Sequence[str] = ()) -> str:
-    """pr_manual_testing_clearance port: CLEARED / HELD / UNKNOWN.
-
-    Scan window: from `^## Manual Testing` to the next `^## ` line. Any body
-    section the runner appends must therefore either sit BEFORE this heading or
-    emit no `^#`-anchored line; classify.upsert_manual_confirmation does the
-    former and classify._neutralize_headings the latter. Pinned by
-    tests/test_hold_justification.py.
-
-    Tail clause: when `changed_files` is non-empty, the FIRST sentinel line's
-    tail is scanned for e2e/playwright, unit/phpunit, integration keywords;
-    every named type needs a matching changed file or the result is HELD.
-    Empty `changed_files` skips the check (callers that cannot supply a list).
-    """
-    section = _manual_section(body)
-    if section is None:
-        return "UNKNOWN"
-    sentinel = next((l for l in section if SENTINEL_RE.match(l)), None)
-    if sentinel is None:
-        return "HELD"
-    if not changed_files:
-        return "CLEARED"
-    tail = SENTINEL_PREFIX_RE.sub("", sentinel, count=1)
-    for keyword_re, file_re in TAIL_TYPE_RULES:
-        if keyword_re.search(tail) and not any(file_re.search(f) for f in changed_files):
-            return "HELD"
-    return "CLEARED"
+    """CLEARED / HELD / UNKNOWN; see `manual_testing_state`."""
+    return manual_testing_state(body, changed_files)[0]
 
 
 def meta_checks_flag_path(branch: str, tmp_dir: str = "/tmp") -> str:
@@ -154,13 +174,16 @@ def meta_checks_clearance(flag_path: str, post_pr_rc: int) -> str:
 
 
 def all_rows_ticked(body: str) -> bool:
-    """True only when the Manual Testing window holds at least one harness-shaped
-    checkbox row and every one of them is ticked."""
-    section = _manual_section(body)
-    if section is None:
-        return False
-    marks = [m.group(1) for m in (ROW_CHECKBOX_RE.match(l) for l in section) if m]
-    return bool(marks) and all(c == "x" for c in marks)
+    """True only when the body holds no open box and every rendered Manual Testing
+    section has at least one ticked bold-led item of a top-level bullet list."""
+    inp = manual_html.inputs_for(body)
+    return (inp.render_ok and inp.section_found and inp.open_boxes == 0 and inp.open_after == 0
+            and all(ticked > 0 for ticked, _ in inp.per_section()))
+
+
+def manual_testing_verdict(body: str, changed_files: Sequence[str] = ()) -> str:
+    """Condition (1) state, identical to shell pr_manual_testing_clearance."""
+    return manual_html.verdict(manual_html.inputs_for(body), changed_files)[0]
 
 
 def dep_numbers(body: str) -> list[int]:
@@ -358,8 +381,7 @@ def parity_fallback_detail(inp) -> str:
 
 def deterministic_safety_holds(cls: Classification, title: str, *,
                                merge_danger_state: str = "MISSING") -> list[str]:
-    """Condition (9)'s enumerable hold-triggers. The bounded LLM verdict (when
-    enabled) can only APPEND to this list.
+    """Former condition (9)'s hold-triggers. evaluate no longer calls this (PR #4617); only tests do.
 
     Scans the comment-stripped added lines of up .sql migrations only, so schema-dump, doc and
     code text, SQL comments and down files never hold here. When merge_danger_state is TWO-WAY,
@@ -395,7 +417,6 @@ class ArmInputs:
     plan_checks_holding: Optional[tuple[str, ...]] = None
     ui_paths: Optional[list[str]] = None  # git.conformance_files(): lists a rename's source too; None = classification.files
     docs_refresh_rules_diffs: Optional[dict[str, str]] = None  # split_docs_refresh_rules_diffs(); None = never captured -> rules paths hold
-    llm_safety_holds: list[str] = field(default_factory=list)  # bounded-LLM ADDed holds
     plan_slug_drift: str = ""                 # plan adopted by slug drift -> hold
     unresolved_findings: Optional[list[str]] = None   # None = never consulted -> BLOCKS
     review_terminal: Optional[str] = None             # slim seat terminal word (READY / NOT READY); None or "" = seat did not run
@@ -417,7 +438,6 @@ class ArmInputs:
     branch: str = ""                              # git.branch(); "" fails the docs-refresh branch clause (fail-closed)
     retried_stages: list[str] = field(default_factory=list)   # RunResult.retries keys; only decorates a no-verdict hold reason, never clears one
     conformance_fix_note: str = ""   # Phase 5.0-pre fixer summary appended to the condition-(3) hold line; "" = fixer did not run
-    outcome_state: str = "missing"   # condition (22): outcome_verdict state on this head; only "works" arms a behavior diff
 
 
 def docs_refresh_verdict(inputs: "ArmInputs") -> Optional[str]:
@@ -664,12 +684,10 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     cs: list[ConditionResult] = []
 
     # New paths only, on purpose: a renamed-away spec's old path is no test evidence (backlog#1947).
-    clearance = manual_testing_clearance(inp.pr_body, inp.classification.files)
-    # Widened for the harness's deterministic tick pass: a section whose every
-    # harness-shaped row is ticked clears, alongside the sentinel. Gated on HELD
-    # so UNKNOWN (no `## Manual Testing` heading at all) still holds.
-    ticked_clear = clearance == "HELD" and all_rows_ticked(inp.pr_body)
-    cond1_held = clearance != "CLEARED" and not ticked_clear
+    # manual_testing_verdict folds the all-ticked clear into the sentinel
+    # clearance (backlog#2332); UNKNOWN (no heading) still holds.
+    clearance = manual_testing_verdict(inp.pr_body, inp.classification.files)
+    cond1_held = clearance != "CLEARED"
     cs.append(ConditionResult(1, "manual-testing-clearance", cond1_held,
                               f"state={clearance}" if cond1_held else ""))
 
@@ -879,16 +897,5 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
     parts += ["plan-checks step did not run"] if pc is None else list(pc)
     xm_reason = "; ".join(parts)[:300]
     cs.append(ConditionResult(19, "exec-mutations", xm_blocked, xm_reason if xm_blocked else ""))
-
-    # condition (22) — outcome verdict (ADR-0336). Fail closed: a missing exempt list raises.
-    # Stays out of the second-reviewer clear set (7, 10, 17), so no seat can clear it.
-    files = _ui_paths(inp)
-    needs = outcome_verdict.needs_outcome(files)
-    if needs and inp.outcome_state != "works":
-        cs.append(ConditionResult(22, "outcome-verdict", True,
-                                  f"outcome verdict is {inp.outcome_state} on this head; "
-                                  "the outcome bot must report Works first"))
-    else:
-        cs.append(ConditionResult(22, "outcome-verdict", False, ""))
 
     return ArmDecision(armed=not any(c.blocked for c in cs), conditions=cs)

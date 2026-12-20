@@ -333,6 +333,10 @@ describe('buildGalleryHtml', () => {
     expect(html).not.toContain('src="team-roster-mobile.before.png"');
   });
 
+  it('links the compare page demo pair', () => {
+    expect(buildGalleryHtml(cells)).toContain('<a href="compare.html?demo=1">Try the before/after drag slider on a demo pair</a>');
+  });
+
   it('groups cells under a module heading', () => {
     const html = buildGalleryHtml(cells);
     expect(html).toContain('<h2>Standings</h2>');

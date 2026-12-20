@@ -8,9 +8,12 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/a-jay85/IBL5/engine/internal/bundle"
+	"github.com/a-jay85/IBL5/engine/internal/rng"
 )
 
 var update = flag.Bool("update", false, "regenerate golden files from current output")
@@ -48,6 +51,8 @@ func TestGolden(t *testing.T) {
 		t.Fatalf("decode fixture: %v", err)
 	}
 
+	checkGamesPlayBackToBack(t, b)
+
 	got := encode(t, Simulate(b, b.Seed))
 	h := sha256.New()
 	for i := uint64(1); i <= goldenSeedSweep; i++ {
@@ -82,5 +87,27 @@ func TestGolden(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("output does not match golden.json.\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
+// checkGamesPlayBackToBack pins that the kernel puts no draw between two games:
+// Simulate on a two-game schedule must equal two simGameWith calls on one
+// stream. The between-game passes belong to Season.PlayGame, so a pass added to
+// the Simulate loop makes the second game differ.
+func checkGamesPlayBackToBack(t *testing.T, b bundle.Bundle) {
+	t.Helper()
+	two := b
+	two.Schedule = []bundle.Game{b.Schedule[0], b.Schedule[0]}
+	got := Simulate(two, b.Seed).Games
+
+	ref := withRatingStandIns(two)
+	ref.Players = slices.Clone(ref.Players)
+	r := rng.New(b.Seed)
+	opts := Options{EnergyRecords: &EnergyRecords{}}
+	for k, g := range ref.Schedule {
+		gr, _, _, _ := simGameWith(ref, g, r, opts)
+		if !reflect.DeepEqual(got[k], gr) {
+			t.Errorf("game %d of a two-game Simulate differs from the same game played back to back on one stream", k)
+		}
 	}
 }

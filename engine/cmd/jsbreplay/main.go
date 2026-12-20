@@ -7,18 +7,25 @@
 //	jsbreplay -plr <ibl5.plr> [-sch <ibl5.sch>] -sco-pre <before.sco> \
 //	    -sco-post <after.sco> -replay <replay.json> -out <dir>
 //	jsbreplay -count-games -sco-pre <before.sco> -sco-post <after.sco>
+//	jsbreplay -offseason end-season|camp -phase-dir <dir> -out <dir>
 //
 // The .sco is cumulative, so a day's games are the records the post file
 // appends to the pre file. The replay file holds values only:
 // {"format":"jsb-replay/1","games":[[v,...],...]}, one list per day game in the
-// order JSB played them. IBL5 commits none of these inputs; the jsb-native
-// recorder produces them at run time.
+// order JSB played them. IBL5 commits no recorded game day; the jsb-native
+// recorder produces those at run time. It does commit one recorded End Season
+// and one recorded Training Camp, as the offseason-* files in testdata.
 //
 // JSB's energy records (sim.EnergyRecords) and its practice injury state
 // outlive a day, and one jsbreplay run plays one day. So each run writes both to
 // energy_records.json in -out, and reads one from the directory of its -replay
 // file when it is there. Without one the day starts from cleared records and the
 // .plr's injuries, as day 1 of a run does.
+//
+// Offseason mode replays one recorded End Season or Camp phase dir. It writes
+// engine_draws.jsonl (game 0) and plr_diff.json to -out and prints the first
+// draw miss as one finder report line. It exits 0 on a mismatch, because the
+// findings live in the files.
 //
 // Exit codes: 0 ok, 2 usage, 3 input error.
 package main
@@ -31,7 +38,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -128,16 +134,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 	plrPath := fs.String("plr", "", "JSB .plr roster file")
 	schPath := fs.String("sch", "", "JSB .sch schedule (default: the .sch beside -plr)")
-	plbPath := fs.String("plb", "", "JSB .plb depth chart (optional; without it every player's dc_minutes is 0)")
+	plbPath := fs.String("plb", "", "JSB .plb depth chart (optional; without it every player's dc_minutes and game plan settings are 0)")
 	scoPre := fs.String("sco-pre", "", ".sco before the day")
 	scoPost := fs.String("sco-post", "", ".sco after the day")
 	replayPath := fs.String("replay", "", "jsb-replay/1 draw file")
 	outDir := fs.String("out", "", "output directory")
 	countGames := fs.Bool("count-games", false, "print the day's game count as JSON and exit")
+	offPhase := fs.String("offseason", "", "replay one offseason phase: end-season or camp")
+	phaseDir := fs.String("phase-dir", "", "recorded offseason phase dir (jsb-offseason-phase/1)")
 	warn := func(format string, a ...any) { _, _ = fmt.Fprintf(stderr, "jsbreplay: "+format+"\n", a...) }
 	if err := fs.Parse(args); err != nil {
 		warn("%v", err)
 		return exitUsage
+	}
+
+	if *offPhase != "" || *phaseDir != "" {
+		return runOffseasonCmd(fs, *offPhase, *phaseDir, *outDir, stdout, warn)
 	}
 
 	required := []struct{ name, val string }{{"sco-pre", *scoPre}, {"sco-post", *scoPost}}
@@ -179,6 +191,10 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	if err != nil {
 		return err
 	}
+	pre, err := readFile(scoPre, backup.ReadSco)
+	if err != nil {
+		return err
+	}
 	day, err := readDay(scoPre, scoPost)
 	if err != nil {
 		return err
@@ -212,29 +228,45 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 	if opts.LeagueGameMinutes, err = readLeagueGameMinutes(plrPath); err != nil {
 		return err
 	}
+	if opts.EmptySlots, err = readFile(plrPath, backup.ReadPlrEmptySlots); err != nil {
+		return err
+	}
 	if plbPath != "" {
-		if opts.Minutes, err = readPlb(plbPath); err != nil {
+		if opts.Depth, err = readPlb(plbPath); err != nil {
 			return err
 		}
 	}
+	// JSB works out r_fgp and the league tables only when it loads the
+	// league, so they keep the .plr's values. The cut lines the days before
+	// left go on next.
+	opts.Loaded = slices.Clone(players)
+	left.cutLines(players)
 	// The trade and practice passes count injuries from the save, so practice
 	// takes the .plr's counts before sitOut lowers them for this day's games.
 	saved, err := backup.ToBundle(players, sched, opts)
 	if err != nil {
 		return err
 	}
-	practice := newPractice(saved.Players, backup.PracticeRatings(players))
-	practice.confidence = newConfidence(players)
-	practice.realLifeGames = realLifeGames(players)
-	practice.restore(left)
+	season := sim.NewSeason(sim.SeasonInputs{
+		Players:       saved.Players,
+		Ratings:       backup.PracticeRatings(players),
+		Confidence:    newConfidence(players),
+		RealLifeGames: realLifeGames(players),
+		SeasonGames:   backup.LeagueSeasonGames(opts.Loaded),
+	})
+	openers, err := readOpeners(scoPost)
+	if err != nil {
+		return err
+	}
+	season.Restore(left.seasonState())
 	left.sitOut(players)
-	practice.confidence.apply(players)
+	applyConfidence(season, players)
 	left.comeBack(players)
 	b, err := backup.ToBundle(players, sched, opts)
 	if err != nil {
 		return err
 	}
-	return writeDay(b, day, rf.Games, records, tradeHeals(sched, day), practice, outDir)
+	return writeDay(b, day, rf.Games, records, dateHeals(sched, pre, day), season, openers, outDir)
 }
 
 // writeDay replays each day game from its recorded values and writes the draw
@@ -243,8 +275,8 @@ func replayDay(plrPath, schPath, plbPath, scoPre, scoPost, replayPath, outDir st
 // records starts as the day before left them. heals is tradeHeals' answer; nil
 // means no game of the day ends a league date. pr starts as the .plr and the day
 // before left it, and goes into the energy records file too.
-func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, heals []int, pr *practice, outDir string) error {
-	idx, err := matchSchedule(b, day)
+func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim.EnergyRecords, heals []int, pr *sim.Season, openers map[sim.Matchup]bool, outDir string) error {
+	sched, err := replayGames(b, day)
 	if err != nil {
 		return err
 	}
@@ -261,7 +293,7 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim
 		if k < len(heals) {
 			heal = heals[k]
 		}
-		out, err := replayGame(b, b.Schedule[idx[k]], games[k], records, pr, heal)
+		out, err := replayGame(b, sched[k], games[k], records, pr, heal, openers[sim.NewMatchup(sched[k].VisitorTeamID, sched[k].HomeTeamID)])
 		if err != nil {
 			return fmt.Errorf("game %d: %w", k, err)
 		}
@@ -289,7 +321,7 @@ func writeDay(b bundle.Bundle, day []backup.ScoGame, games [][]int, records *sim
 	if err := writeJSON(filepath.Join(outDir, "engine_box.json"), engBoxes); err != nil {
 		return err
 	}
-	return writeCarried(filepath.Join(outDir, energyRecordsFile), records, pr.state())
+	return writeCarried(filepath.Join(outDir, energyRecordsFile), records, practiceStateOf(pr.State()))
 }
 
 // readDay reads both .sco files and returns the day's appended games.
@@ -352,17 +384,23 @@ func readEnergyRecords(path string) (*sim.EnergyRecords, error) {
 	return records, nil
 }
 
-// practiceState is the part of practice that outlives a day.
+// practiceState is the part of a sim.Season that outlives a day.
 type practiceState struct {
-	Healed  int         `json:"healed"`
-	Games   map[int]int `json:"games"`   // practice's InjuryGames above 0, by PID
-	Ratings map[int]int `json:"ratings"` // injury rating by PID
+	Healed int `json:"healed"`
+	// PlayoffHealed is the games healed in the playoffs, playoffDateHeal a date.
+	PlayoffHealed int         `json:"playoff_healed,omitempty"`
+	Games         map[int]int `json:"games"`   // practice's InjuryGames above 0, by PID
+	Ratings       map[int]int `json:"ratings"` // injury rating by PID
 
-	Confidence map[int]confidenceLine `json:"confidence,omitempty"` // by PID
+	Confidence map[int]sim.ConfidenceLine `json:"confidence,omitempty"` // by PID
 
 	// Conditioning is the roll of each player who healed on the last league
 	// date, by PID.
 	Conditioning map[int]int `json:"conditioning,omitempty"`
+
+	// Lines is the record of each player an injury stat cut has changed, by
+	// PID (statcut.go).
+	Lines map[int]sim.StatLine `json:"lines,omitempty"`
 }
 
 // sitOut gives each player the games he still has to miss, so a player hurt on
@@ -374,7 +412,7 @@ func (st practiceState) sitOut(players []backup.PlrPlayer) {
 		if !ok {
 			games = players[i].InjuryGames
 		}
-		players[i].InjuryGames = max(games-st.Healed, 0)
+		players[i].InjuryGames = max(games-st.Healed-st.PlayoffHealed, 0)
 	}
 }
 
@@ -383,7 +421,7 @@ func (st practiceState) sitOut(players []backup.PlrPlayer) {
 // player's projected rates use it until the next league date ends. A st with
 // no league date behind it changes nothing.
 func (st practiceState) comeBack(players []backup.PlrPlayer) {
-	if st.Healed == 0 {
+	if st.Healed == 0 && st.PlayoffHealed == 0 {
 		return
 	}
 	for i := range players {
@@ -434,13 +472,45 @@ func writeCarried(path string, records *sim.EnergyRecords, st practiceState) err
 	return writeJSON(path, fields)
 }
 
+// isPlayoff reports whether a day game is a playoff game. The .sch lists none.
+func isPlayoff(sg backup.ScoGame) bool { return sg.GameType == int(bundle.GameTypePlayoff) }
+
+// playoffGame is the bundle game a playoff day game replays: the .sco
+// record's own matchup and date, marked playoff.
+func playoffGame(sg backup.ScoGame) bundle.Game {
+	return bundle.Game{VisitorTeamID: sg.VisitorTeamID, HomeTeamID: sg.HomeTeamID, Date: sg.Date, GameType: bundle.GameTypePlayoff}
+}
+
+// replayGames gives the bundle game each day game replays. A regular-season
+// game takes its .sch entry from matchSchedule; a playoff game has none and
+// takes playoffGame.
+func replayGames(b bundle.Bundle, day []backup.ScoGame) ([]bundle.Game, error) {
+	idx, err := matchSchedule(b, day)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]bundle.Game, len(day))
+	for k, sg := range day {
+		if idx[k] < 0 {
+			out[k] = playoffGame(sg)
+			continue
+		}
+		out[k] = b.Schedule[idx[k]]
+	}
+	return out, nil
+}
+
 // matchSchedule maps each day game to the unused schedule entry with the same
 // visitor and home team ids and the same date. A game whose date is in no such
-// entry takes the earliest one.
+// entry takes the earliest one. A playoff game gets -1 and uses no entry.
 func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 	used := make([]bool, len(b.Schedule))
 	idx := make([]int, len(day))
 	for k, sg := range day {
+		if isPlayoff(sg) { // playoff: no .sch entry
+			idx[k] = -1
+			continue
+		}
 		found := -1
 		for i, g := range b.Schedule {
 			if used[i] || g.VisitorTeamID != sg.VisitorTeamID || g.HomeTeamID != sg.HomeTeamID {
@@ -471,7 +541,8 @@ func matchSchedule(b bundle.Bundle, day []backup.ScoGame) ([]int, error) {
 // sched and the .plr come from the same save, so every date from the first
 // unplayed one up to the game's own has healed one game since that save. Two
 // teams can meet again at the same place, so the game's date picks the entry. A
-// game whose date is in no entry takes the earliest one.
+// game whose date is in no entry takes the earliest one. A playoff game gets 0
+// and uses no entry.
 func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	left := make([]backup.SchGame, 0, len(sched))
 	for _, g := range sched {
@@ -484,6 +555,9 @@ func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	heals := make([]int, len(day))
 	used := make([]bool, len(left))
 	for k, sg := range day {
+		if isPlayoff(sg) { // playoff: heals 0
+			continue
+		}
 		dates, found, foundDates := 0, -1, 0
 		for i, g := range left {
 			if i == 0 || !sameDate(i-1, i) {
@@ -511,226 +585,88 @@ func tradeHeals(sched []backup.SchGame, day []backup.ScoGame) []int {
 	return heals
 }
 
-// practice is what JSB's between-games injury rolls read, kept current across
-// the games of a recording. Every day of one starts from the same .plr, so
-// practiceState carries what the days before changed.
-type practice struct {
-	// players is a copy. Each InjuryGames counts from the save the .plr holds,
-	// so a player hurt since then carries the games healed before that too.
-	players []bundle.Player
-	ratings map[int]int // injury rating by PID
-	healed  int         // games healed by the last run
+const (
+	// playoffSeries is the series in the first round. Each later round has half.
+	playoffSeries = 8
+	// playoffWins is the wins that end a series.
+	playoffWins = 4
+)
 
-	realLifeGames map[int]int // real-life games played by PID
-
-	confidence   confidence  // JSB's post-game confidence rows
-	conditioning map[int]int // the last league date's conditioning rolls, by PID
-}
-
-func newPractice(players []bundle.Player, ratings map[int]int) *practice {
-	pr := &practice{players: slices.Clone(players), ratings: make(map[int]int, len(ratings))}
-	maps.Copy(pr.ratings, ratings)
-	return pr
-}
-
-// realLifeGames gives each player's real-life games played, by PID.
-func realLifeGames(players []backup.PlrPlayer) map[int]int {
-	games := make(map[int]int, len(players))
-	for _, p := range players {
-		games[p.PID] = p.RealLifeGP
-	}
-	return games
-}
-
-// state is what the next day needs from pr.
-func (pr *practice) state() practiceState {
-	st := practiceState{Healed: pr.healed, Games: map[int]int{}, Ratings: pr.ratings, Confidence: pr.confidence.state(), Conditioning: pr.conditioning}
-	for _, p := range pr.players {
-		if p.InjuryGames > 0 {
-			st.Games[p.PID] = p.InjuryGames
+// dateHeals is tradeHeals plus the playoff dates: the last game of each gets
+// sim.PlayoffDateHeal. pre is every game before day.
+func dateHeals(sched []backup.SchGame, pre, day []backup.ScoGame) []int {
+	heals := tradeHeals(sched, day)
+	for k := range day {
+		if endsPlayoffDate(slices.Concat(pre, day[:k+1])) {
+			heals[k] = sim.PlayoffDateHeal
 		}
 	}
-	return st
+	return heals
 }
 
-// restore puts back what the day before left. A zero st changes nothing.
-func (pr *practice) restore(st practiceState) {
-	pr.healed = st.Healed
-	pr.conditioning = st.Conditioning
-	maps.Copy(pr.ratings, st.Ratings)
-	pr.confidence.restore(st.Confidence)
-	for i := range pr.players {
-		if games, ok := st.Games[pr.players[i].PID]; ok {
-			pr.players[i].InjuryGames = games
-		}
+// endsPlayoffDate reports whether the last of games is the last one of its
+// playoff date. JSB looks for a scheduled game of the date with no score yet.
+// Every series still going plays once a date, and a round starts only when the
+// round before is over, so the date ends when each live series has played.
+func endsPlayoffDate(games []backup.ScoGame) bool {
+	if len(games) == 0 || !isPlayoff(games[len(games)-1]) {
+		return false
 	}
-}
-
-// addGame records what one game changed: everyone on its two game rosters now
-// has the game's injury rating, and its hurt players are out. players is the
-// list the game was played from. A player too far down his team's records to
-// dress keeps the rating he had.
-func (pr *practice) addGame(gr result.GameResult, players []bundle.Player) {
-	for _, team := range []int{gr.VisitorTeamID, gr.HomeTeamID} {
-		for _, p := range sim.GameRoster(players, team) {
-			pr.ratings[p.PID] = p.DF8
-		}
-	}
-	missed := make(map[int]int, len(gr.Injuries))
-	for _, in := range gr.Injuries {
-		missed[in.PID] = in.GamesMissed
-	}
-	for i := range pr.players {
-		p := &pr.players[i]
-		if p.TeamID != gr.VisitorTeamID && p.TeamID != gr.HomeTeamID {
+	date := games[len(games)-1].Date
+	rounds := map[sim.Matchup]int{}
+	opponents := map[int]int{}
+	wins := map[sim.Matchup]map[int]int{}
+	over := map[int]int{} // series over before the date, by round
+	onDate, round := 0, 0
+	for _, g := range games {
+		if !isPlayoff(g) {
 			continue
 		}
-		if games, ok := missed[p.PID]; ok {
-			p.InjuryGames = games + pr.healed
+		m := sim.NewMatchup(g.VisitorTeamID, g.HomeTeamID)
+		if rounds[m] == 0 {
+			rounds[m] = max(opponents[m[0]], opponents[m[1]]) + 1
+			opponents[m[0]]++
+			opponents[m[1]]++
+			wins[m] = map[int]int{}
 		}
-	}
-}
-
-// condition rolls the conditioning of each player whose injury heals on this
-// date. JSB puts everyone else back to 100 on the same date, so the rolls of
-// the date before are dropped.
-func (pr *practice) condition(heal int, r *rng.RNG) {
-	pr.conditioning = map[int]int{}
-	for _, p := range pr.players {
-		if p.InjuryGames > 0 && p.InjuryGames == heal {
-			pr.conditioning[p.PID] = sim.ConditioningRoll(pr.realLifeGames[p.PID], backup.JSBSeasonGames, r)
-		}
-	}
-}
-
-// run rolls the practice injuries after a league date's last game. heal is
-// tradeHeals' answer for that game.
-func (pr *practice) run(heal int, r *rng.RNG) {
-	pr.healed = heal
-	hurt := make(map[int]int)
-	for _, in := range sim.PracticeInjuryPass(pr.players, pr.ratings, heal, r) {
-		hurt[in.PID] = in.Games
-	}
-	for i := range pr.players {
-		if games, ok := hurt[pr.players[i].PID]; ok {
-			pr.players[i].InjuryGames = games + heal
-		}
-	}
-}
-
-// confidenceLine is one player's confidence and season line.
-type confidenceLine struct {
-	Confidence int `json:"confidence"`
-	Games      int `json:"games"`
-	Minutes    int `json:"minutes"`
-}
-
-type confidencePlayer struct {
-	pid int
-	row sim.ConfidenceRow
-}
-
-// confidence holds what JSB's post-game confidence step reads, by team and in
-// JSB's roster order. JSB moves a player's confidence after each of his team's
-// games, and the next game's rates use the new one. Nil means no players.
-type confidence map[int][]confidencePlayer
-
-func newConfidence(players []backup.PlrPlayer) confidence {
-	sorted := slices.Clone(players)
-	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Ordinal < sorted[j].Ordinal })
-	c := confidence{}
-	for _, p := range sorted {
-		if p.TeamID == 0 {
+		round = rounds[m]
+		if g.Date == date {
+			onDate++
 			continue
 		}
-		c[p.TeamID] = append(c[p.TeamID], confidencePlayer{pid: p.PID, row: sim.ConfidenceRow{
-			Confidence: p.Confidence, Games: p.SeasonGP, Minutes: p.SeasonMIN,
-			BaseGames: p.RealLifeGP, BaseMinutes: p.RealLifeMIN,
-			ResultRating: p.Winner, Rating1: p.Intangibles, Rating2: p.Loyalty, Rating3: p.PlayingTime,
-		}})
+		winner := g.HomeTeamID
+		if box := fromSco(g); box.VisitorScore > box.HomeScore {
+			winner = g.VisitorTeamID
+		}
+		if wins[m][winner]++; wins[m][winner] == playoffWins {
+			over[round]++
+		}
 	}
-	return c
+	return onDate == playoffSeries>>(round-1)-over[round]
 }
 
-func (c confidence) state() map[int]confidenceLine {
-	st := map[int]confidenceLine{}
-	for _, team := range c {
-		for _, p := range team {
-			st[p.pid] = confidenceLine{p.row.Confidence, p.row.Games, p.row.Minutes}
-		}
+// readOpeners is sim.OpeningSeries of the .sco at path.
+func readOpeners(path string) (map[sim.Matchup]bool, error) {
+	games, err := readFile(path, backup.ReadSco)
+	if err != nil {
+		return nil, err
 	}
-	return st
-}
-
-func (c confidence) restore(st map[int]confidenceLine) {
-	for _, team := range c {
-		for i := range team {
-			if l, ok := st[team[i].pid]; ok {
-				team[i].row.Confidence, team[i].row.Games, team[i].row.Minutes = l.Confidence, l.Games, l.Minutes
-			}
-		}
+	sched := make([]bundle.Game, len(games))
+	for i, sg := range games {
+		sched[i] = bundle.Game{VisitorTeamID: sg.VisitorTeamID, HomeTeamID: sg.HomeTeamID, Date: sg.Date, GameType: bundle.GameType(sg.GameType)}
 	}
-}
-
-// apply gives each player the confidence the games before left him with.
-func (c confidence) apply(players []backup.PlrPlayer) {
-	st := c.state()
-	for i := range players {
-		if l, ok := st[players[i].PID]; ok {
-			players[i].Confidence = l.Confidence
-		}
-	}
-}
-
-// addGame adds one game to both teams' season lines and then runs JSB's
-// confidence step on them. JSB fills the rows from the two game rosters, so a
-// player who is hurt or held out of the game takes no row, and the player after
-// him moves up one.
-func (c confidence) addGame(gr result.GameResult, players []bundle.Player, r *rng.RNG) {
-	onRoster := make(map[int]bool, len(players))
-	for _, team := range []int{gr.VisitorTeamID, gr.HomeTeamID} {
-		for _, p := range sim.GameRoster(players, team) {
-			onRoster[p.PID] = true
-		}
-	}
-	box := fromResult(gr, nil)
-	minutes := make(map[int]int, len(box.Players))
-	for _, l := range box.Players {
-		minutes[l.PID] = l.Min
-	}
-	rows := func(team []confidencePlayer) (idx []int, out []sim.ConfidenceRow) {
-		for i := range team {
-			if !onRoster[team[i].pid] {
-				continue
-			}
-			if m := minutes[team[i].pid]; m > 0 {
-				team[i].row.Games++
-				team[i].row.Minutes += m
-			}
-			idx = append(idx, i)
-			out = append(out, team[i].row)
-		}
-		return idx, out
-	}
-	visitors, home := c[gr.VisitorTeamID], c[gr.HomeTeamID]
-	firstIdx, firstRows := rows(visitors)
-	secondIdx, secondRows := rows(home)
-	first, second := sim.ConfidencePass(firstRows, secondRows, box.VisitorScore, box.HomeScore, r)
-	for i, v := range first {
-		visitors[firstIdx[i]].row.Confidence = v
-	}
-	for i, v := range second {
-		home[secondIdx[i]].row.Confidence = v
-	}
+	return sim.OpeningSeries(sched), nil
 }
 
 // replayGame plays one game from the recorded values on a one-game copy of the
 // bundle. Running out of values marks the game exhausted; any other panic
-// propagates. It runs sim.GameStartPass first, matching the 60 draws at the head of every recorded game,
-// then sim.PostGamePass, sim.HomeGatePass and sim.ConfidencePass last, matching the first 138 draws JSB takes after
-// the final play. After a league date's last game JSB makes trades and then rolls practice
-// injuries, so heal above 0 runs sim.TradePass and pr.run (see tradeHeals).
-func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.EnergyRecords, pr *practice, heal int) (out gameOut, err error) {
+// propagates. The steps around the game run in sim.Season.PlayGame: the game
+// settings pass first, matching the draws at the head of every recorded game,
+// then the post-game, home-gate and confidence passes, matching the first 138
+// draws JSB takes after the final play. After a league date's last game JSB
+// makes trades and then rolls practice injuries, so heal above 0 runs the trade
+// and practice passes (see tradeHeals).
+func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.EnergyRecords, pr *sim.Season, heal int, opener bool) (out gameOut, err error) {
 	rep, err := rng.NewReplay(values)
 	if err != nil {
 		return gameOut{}, err
@@ -747,30 +683,9 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 			err = nil
 		}
 	}()
-	// Every recorded game opens with JSB's start-of-game record pass (60 draws),
-	// so the replay runs it on the same RNG before the game's own draws.
-	if err = sim.GameStartPass(rep); err != nil {
-		return gameOut{}, err
-	}
-	res, err := sim.SimulateWith(b1, 0, sim.Options{RNG: rep, EnergyRecords: records})
+	gr, err := pr.PlayGame(b, g, rep, records, heal, opener)
 	if err != nil {
 		return gameOut{}, err
-	}
-	// JSB rolls both teams' post-game amounts right after the final play.
-	sim.PostGamePass(rep)
-	// The home team's ticket, box, club and parking sales come next.
-	sim.HomeGatePass(rep)
-	// Then JSB rolls every player's confidence.
-	gr := res.Games[0]
-	pr.confidence.addGame(gr, b.Players, rep)
-	pr.addGame(gr, b.Players)
-	// The date's last game is followed by a conditioning roll for each player
-	// whose injury just healed, then JSB's computer trades, and then
-	// an injury roll for every healthy player.
-	if heal > 0 {
-		pr.condition(heal, rep)
-		sim.TradePass(pr.players, heal, rep)
-		pr.run(heal, rep)
 	}
 	return gameOut{Draws: rep.Draws(), Result: &gr}, nil
 }
@@ -778,9 +693,14 @@ func replayGame(b bundle.Bundle, g bundle.Game, values []int, records *sim.Energ
 // writeDrawLines appends game k's draw log as JSON lines. An exhausted game
 // ends with a line marking the draw the engine wanted past the recorded values.
 func writeDrawLines(w io.Writer, k int, values []int, out gameOut) error {
+	return writeDrawLinesWith(w, k, values, out, func(c string) string { return sim.DrawSites[c] })
+}
+
+// writeDrawLinesWith is writeDrawLines with the caller-to-FUN_ lookup passed in.
+func writeDrawLinesWith(w io.Writer, k int, values []int, out gameOut, site func(string) string) error {
 	enc := json.NewEncoder(w)
 	for i, d := range out.Draws {
-		line := drawLine{Game: k, I: i, API: d.API, N: d.N, V: d.Value, Caller: d.Caller, Fn: sim.DrawSites[d.Caller], Chain: d.Chain, St: d.State}
+		line := drawLine{Game: k, I: i, API: d.API, N: d.N, V: d.Value, Caller: d.Caller, Fn: site(d.Caller), Chain: d.Chain, St: d.State}
 		if err := enc.Encode(line); err != nil {
 			return err
 		}
@@ -789,7 +709,7 @@ func writeDrawLines(w io.Writer, k int, values []int, out gameOut) error {
 		e := out.Exhausted
 		return enc.Encode(exhaustedLine{
 			Game: k, I: len(values), Exhausted: true,
-			API: e.API, Caller: e.Caller, Fn: sim.DrawSites[e.Caller],
+			API: e.API, Caller: e.Caller, Fn: site(e.Caller),
 		})
 	}
 	return nil
@@ -873,10 +793,10 @@ func writeJSON(path string, v any) error {
 
 // readFile opens path and applies a backup reader, wrapping any error with
 // the path.
-// readPlb reads a .plb depth chart into the ordinal -> dc_minutes map
-// ToBundle takes. The sub ladder reads those minutes, so a replay without the
-// .plb builds a different ladder than JSB's.
-func readPlb(path string) (map[int]int, error) {
+// readPlb reads a .plb depth chart into the ordinal -> entry map ToBundle takes.
+// The sub ladder reads the minutes and the defender's game plan reads the
+// settings, so a replay without the .plb leaves JSB's draws.
+func readPlb(path string) (map[int]backup.PlbSlot, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %q: %w", path, err)
@@ -914,4 +834,58 @@ func readFile[T any](path string, read func(io.Reader) ([]T, error)) ([]T, error
 		return nil, fmt.Errorf("parse %q: %w", path, err)
 	}
 	return out, nil
+}
+
+// seasonState is st as the sim.Season state it restores.
+func (st practiceState) seasonState() sim.SeasonState {
+	return sim.SeasonState{
+		Healed: st.Healed, PlayoffHealed: st.PlayoffHealed, Games: st.Games, Ratings: st.Ratings,
+		Confidence: st.Confidence, Conditioning: st.Conditioning, Lines: st.Lines,
+	}
+}
+
+// practiceStateOf is the carried form of a sim.Season's state.
+func practiceStateOf(st sim.SeasonState) practiceState {
+	return practiceState{
+		Healed: st.Healed, PlayoffHealed: st.PlayoffHealed, Games: st.Games, Ratings: st.Ratings,
+		Confidence: st.Confidence, Conditioning: st.Conditioning, Lines: st.Lines,
+	}
+}
+
+// realLifeGames gives each player's real-life games played, by PID.
+func realLifeGames(players []backup.PlrPlayer) map[int]int {
+	games := make(map[int]int, len(players))
+	for _, p := range players {
+		games[p.PID] = p.RealLifeGP
+	}
+	return games
+}
+
+// newConfidence holds what JSB's post-game confidence step reads, by team and in
+// JSB's roster order.
+func newConfidence(players []backup.PlrPlayer) map[int][]sim.ConfidenceSlot {
+	sorted := slices.Clone(players)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Ordinal < sorted[j].Ordinal })
+	c := map[int][]sim.ConfidenceSlot{}
+	for _, p := range sorted {
+		if p.TeamID == 0 {
+			continue
+		}
+		c[p.TeamID] = append(c[p.TeamID], sim.ConfidenceSlot{PID: p.PID, Row: sim.ConfidenceRow{
+			Confidence: p.Confidence, Games: p.SeasonGP, Minutes: p.SeasonMIN,
+			BaseGames: p.RealLifeGP, BaseMinutes: p.RealLifeMIN,
+			ResultRating: p.Winner, Rating1: p.Intangibles, Rating2: p.Loyalty, Rating3: p.PlayingTime,
+		}})
+	}
+	return c
+}
+
+// applyConfidence gives each player the confidence the games before left him with.
+func applyConfidence(s *sim.Season, players []backup.PlrPlayer) {
+	st := s.State().Confidence
+	for i := range players {
+		if l, ok := st[players[i].PID]; ok {
+			players[i].Confidence = l.Confidence
+		}
+	}
 }

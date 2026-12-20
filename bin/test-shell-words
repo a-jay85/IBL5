@@ -28,7 +28,9 @@ dynamic cmdsubst_nesting comment_lines heredoc_tokens_skipped multiline_continua
 pipes_stages pipes_nested pipes_heredoc_parse pipes_heredoc_unquoted_escapes pipes_range_excludes_heredoc pipes_near_miss_quoted
 pipes_compound percent_encoding input_order json_shape no_shfmt wrong_version parse_error_fail parse_error_record
 usage pin install_bad_flag install_checksum_mismatch install_cached_no_network workflow_jobs_install_shfmt_first
-harness_leg_installs_shfmt"
+harness_leg_installs_shfmt
+tokens_runner_heredoc_emitted tokens_shell_heredoc_emitted tokens_prompt_heredoc_skipped
+tokens_runner_unparsed_record heredocs_bogus_rejected"
 
 h_tmp T
 trap 'h_cleanup' EXIT
@@ -165,7 +167,8 @@ case_pipes_compound() {
     h_contains "pipes_compound: row count includes inner commands" "$OUT" $'pipe\t1\t1\t5\t0'
     h_contains "pipes_compound: brace group command" "$OUT" $'stage\t1\t1\tBlock\techo\x1fa'
     h_contains "pipes_compound: subshell command" "$OUT" $'stage\t1\t1\tSubshell\tcat'
-    h_eq "pipes_compound: inner grep, substitution and last stage not listed" 0 "$(grep -cE 'grep|echo.no|wc' <<< "$OUT" || true)"
+    # The file record holds the random temp path, which can itself contain "wc".
+    h_eq "pipes_compound: inner grep, substitution and last stage not listed" 0 "$(grep -v '^file' <<< "$OUT" | grep -cE 'grep|echo.no|wc' || true)"
 }
 
 case_pipes_nested() {
@@ -383,6 +386,43 @@ case_harness_leg_installs_shfmt() {
     OUT="$(cd "$d" && "$BASH" bin/run-shell-harnesses --list legs.txt --leg 1 2>&1)" || RC=$?
     h_eq "harness_leg_installs_shfmt: other leg passes" 0 "$RC"
     h_eq "harness_leg_installs_shfmt: other leg installs nothing" no "$([ -e "$d/installs" ] && echo yes || echo no)"
+}
+
+case_tokens_runner_heredoc_emitted() {
+    fx th.sh '#!/bin/sh' 'x=1' "cat <<'RUNNER_EOF'" 'timeout 5 claude -p y' 'RUNNER_EOF'
+    run --view=tokens --heredocs=runner "$T/th.sh"
+    h_eq "tokens_runner_heredoc_emitted: rc 0" 0 "$RC"
+    has "tokens_runner_heredoc_emitted: body word on its file line" word 4 - claude claude
+    h_eq "tokens_runner_heredoc_emitted: record order" "hdoc_open:3 word:4 hdoc_close:4" \
+        "$(awk -F'\t' '$1 == "hdoc_open" || $1 == "hdoc_close" || ($1 == "word" && $4 == "claude") { printf "%s:%s ", $1, $2 }' <<< "$OUT" | sed -E 's/ $//')"
+    run --view=tokens "$T/th.sh"
+    h_eq "tokens_runner_heredoc_emitted: default skips the body" 0 "$(grep -cE 'hdoc_|claude' <<< "$OUT" || true)"
+}
+
+case_tokens_shell_heredoc_emitted() {
+    fx ts.sh 'bash <<EOF' 'timeout 5 claude -p y' 'EOF'
+    run --view=tokens --heredocs=runner "$T/ts.sh"
+    has "tokens_shell_heredoc_emitted: body word" word 2 - claude claude
+}
+
+case_tokens_prompt_heredoc_skipped() {
+    fx tp.sh "cat <<'EOF' > p" 'timeout 5 claude -p y' 'EOF'
+    run --view=tokens --heredocs=runner "$T/tp.sh"
+    h_eq "tokens_prompt_heredoc_skipped: rc 0" 0 "$RC"
+    h_eq "tokens_prompt_heredoc_skipped: no body records" 0 "$(grep -cE 'hdoc_|claude' <<< "$OUT" || true)"
+}
+
+case_tokens_runner_unparsed_record() {
+    fx tu.sh '#!/bin/sh' 'x=1' "cat <<'RUNNER_EOF'" 'timeout 5 claude -p "y' 'RUNNER_EOF'
+    run --view=tokens --heredocs=runner "$T/tu.sh"
+    h_eq "tokens_runner_unparsed_record: rc 0" 0 "$RC"
+    has "tokens_runner_unparsed_record: flagged as naming claude" hdoc_unparsed 3 c RUNNER_EOF -
+}
+
+case_heredocs_bogus_rejected() {
+    fx hz.sh 'echo hi'
+    run --heredocs=bogus "$T/hz.sh"
+    h_eq "heredocs_bogus_rejected: exit 2" 2 "$RC"
 }
 
 # --- dispatch -----------------------------------------------------------------------

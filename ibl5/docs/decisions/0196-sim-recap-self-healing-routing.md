@@ -1,6 +1,6 @@
 ---
 description: Sim-recap failures are routed by cause in the prod queue across two hosts (GitHub Actions and the Mac poller), with one #admin-chat post per state change.
-last_verified: 2026-10-15
+last_verified: 2026-12-15
 ---
 
 # ADR-0196: Self-healing sim-recap routing across GitHub Actions and the Mac

@@ -301,7 +301,7 @@ def _rooted_match(tok: str, files: list[str]) -> bool:
 def _tracked_files(repo_root: str = _HARNESS_REPO_ROOT) -> tuple[str, ...] | None:
     """`git ls-files` of repo_root, or None when git is unavailable (fail closed upstream)."""
     try:
-        lines = _git_lines(["ls-files"], repo_root)
+        lines = _git_names(["ls-files"], repo_root)  # git-names-ok: _git_names inserts -z
     except Exception:
         return None
     return tuple(lines) or None
@@ -754,6 +754,22 @@ def _git_lines(args: list[str], cwd: str) -> list[str]:
     return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
 
 
+def _git_names(args: list[str], cwd: str) -> list[str]:
+    """NUL-split path list from a read-only git name listing, [] on any failure.
+
+    Inserts `-z` after the subcommand so a name with a space, quote or non-ASCII
+    byte comes back verbatim. Same fail-open contract as `_git_lines`.
+    """
+    try:
+        proc = subprocess.run(["git", args[0], "-z", *args[1:]], cwd=cwd,
+                              capture_output=True, text=True, check=False)
+    except OSError:
+        return []
+    if proc.returncode != 0:
+        return []
+    return [p for p in proc.stdout.split("\0") if p]
+
+
 def _changed_files(repo_root: str) -> list[str]:
     """Order-preserving three-way union of the paths this branch has touched.
 
@@ -765,10 +781,10 @@ def _changed_files(repo_root: str) -> list[str]:
     agree on a renamed Critical File.
     """
     seen: list[str] = []
-    for args in (["diff", "--no-renames", "--name-only", "origin/master...HEAD"],
+    for args in (["diff", "--no-renames", "--name-only", "origin/master...HEAD"],  # git-names-ok: _git_names inserts -z
                  ["diff", "--no-renames", "--name-only", "HEAD"],
                  ["ls-files", "--others", "--exclude-standard"]):
-        for path in _git_lines(args, repo_root):
+        for path in _git_names(args, repo_root):
             if path not in seen:
                 seen.append(path)
     return seen
@@ -839,7 +855,7 @@ def _phases_main(args: list[str]) -> int:
     plan, repo_root = parsed
     notes: list[str] = []
     try:
-        tracked = _git_lines(["ls-files"], repo_root)
+        tracked = _git_names(["ls-files"], repo_root)  # git-names-ok: _git_names inserts -z
         items = phase_omission_items(plan, _changed_files(repo_root), tracked_files=tracked, notes=notes)
         reminder = _hold_trigger_reminder(plan)
     except Exception as exc:  # noqa: BLE001 - any failure means the seam cannot evaluate

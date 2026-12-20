@@ -72,6 +72,9 @@ final class SnapshotPlrStep implements PipelineStepInterface
                 $phase,
                 'current-season',
             );
+            if ($result->errors !== []) {
+                return StepResult::failure($this->getLabel(), implode(' ', $result->errors));
+            }
             $details[] = $phase . ': ' . $result->summary();
         }
 

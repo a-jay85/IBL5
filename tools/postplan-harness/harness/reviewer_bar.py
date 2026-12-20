@@ -4,7 +4,7 @@ The fix round lets the fixer touch a security-audit finding only when `check` pa
 `check` fails closed on every state except a fresh, self-consistent, passing record:
 too few confirmed cases, a missing or unreadable record, a record scored against another
 reviewer surface (`v`) or corpus (`c`), or a score line that its own cache entries do not
-reproduce. See ibl5/docs/reviewer-eval.md § Reviewer bar.
+reproduce.
 
 `reviewer_eval` is imported lazily, so `fix_round` can import `Verdict` without loading
 the eval module.

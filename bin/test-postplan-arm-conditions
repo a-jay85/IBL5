@@ -19,6 +19,7 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+export IBL5_MANUAL_HTML_FIXTURES="${IBL5_MANUAL_HTML_FIXTURES:-$REPO_ROOT/tools/postplan-harness/tests/fixtures/manual_html}"
 PLAN_VALIDATE="$REPO_ROOT/.claude/skills/plan/_validate-and-write.md"
 PLAN_HOLD="$REPO_ROOT/.claude/skills/plan/_hold-and-remediation.md"
 
@@ -718,8 +719,9 @@ expect_out "golden guard: empty file list prints nothing" \
 # manual work. Hardening, not a live repair: 0 occurrences across the most
 # recent 200 PR bodies (`gh pr list --state all --limit 200`, 2026-09-07).
 #
-# Canary: deleting the `- \[ \]` guard in bin/lib/pr-armable.sh flips the first
-# case to CLEARED and it FAILS; restoring it PASSES. Not vacuous.
+# Canary: making manual_html.verdict skip its open-box check (the
+# `open_boxes` branch in tools/postplan-harness/harness/manual_html.py) flips
+# the first case to CLEARED and it FAILS; restoring it PASSES. Not vacuous.
 # expect_clearance <name> <CLEARED|HELD|UNKNOWN> <body> — assert the verdict.
 # Sources the lib in a generated subscript for the same reason expect_rc0 does:
 # pr-armable.sh is SOURCED, not executed, and is not in this harness's shell.
@@ -748,7 +750,7 @@ expect_clearance "(1) unchecked box + sentinel in one window → HELD" "HELD" \
 # and not bin/check-pr-manual-testing's shape regex `- \[[ x]\]`.
 expect_clearance "(1) checked evidence box + sentinel → still CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\nNo manual testing needed - all changes are covered by automated tests.\n\n- [x] bin/test-foo - all cases PASS\n')"
-expect_clearance "shell twin stays sentinel-only: all-ticked body is HELD (harness-only widening)" "HELD" \
+expect_clearance "(1) all-ticked body, no sentinel → CLEARED (backlog#2332)" "CLEARED" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1** - executed\n')"
 
 # --- (1) post-plan tick shape (backlog#691) ---------------------------------
@@ -760,29 +762,88 @@ expect_clearance "(1) tick shape: sentinel + all **Row N** ticked → CLEARED" "
     "$(printf '## Manual Testing\n\nNo manual testing needed — remaining steps are covered by automated checks run in Phase 6; verification is automated: bin/test-foo\n\n- [x] **Row 1** — run bin/test-foo\n- [x] **Row 2** — check the log line\n\n<!-- files-changed:begin -->\n- a.sh\n<!-- files-changed:end -->\n')"
 expect_clearance "(1) tick shape: sentinel + one Truly-manual row unticked → HELD" "HELD" \
     "$(printf '## Manual Testing\n\nNo manual testing needed — remaining steps are covered by automated checks run in Phase 6; verification is automated: bin/test-foo\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] **Row 2** — does the new page look right?\n')"
-expect_clearance "(1) tick shape: all ticked, no sentinel → HELD" "HELD" \
+expect_clearance "(1) tick shape: all ticked, no sentinel → CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [x] **Row 2** — check the log line\n\n<!-- files-changed:begin -->\n- a.sh\n<!-- files-changed:end -->\n')"
 # (1) harness Phase 6.7 writes MANUAL_TESTING_SENTINEL_TICKED (harness/classify.py) above
 # the rows it ticked (backlog#1360). The wording here must match that constant byte for
 # byte; tests/test_manual_testing.py::test_ticked_sentinel_pinned_in_shell_twin_test
-# fails on drift. The all-ticked/no-sentinel HELD case above (pinned at :1863-1876 when
-# this was written) stays HELD: the shell twin is sentinel-only and is not widened.
+# fails on drift. The all-ticked/no-sentinel case now clears too (backlog#2332).
 expect_clearance "(1) tick shape: Phase 6.7 ticked sentinel + all ticked → CLEARED" "CLEARED" \
     "$(printf '## Manual Testing\n\nNo manual testing needed — every row below was ticked by the harness in Phase 6.7; each is covered by an automated check that passed.\n\n- [x] **Row 1** — run bin/test-foo\n- [x] **Row 2** — check the log line\n\n<!-- files-changed:begin -->\n- a.sh\n<!-- files-changed:end -->\n')"
 expect_clearance "(1) tick shape: Phase 6.7 ticked sentinel + one row unticked → HELD" "HELD" \
     "$(printf '## Manual Testing\n\nNo manual testing needed — every row below was ticked by the harness in Phase 6.7; each is covered by an automated check that passed.\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] **Row 2** — does the new page look right?\n')"
 expect_clearance "(1) counterfeit: quoted > sentinel and > - [x] before heading, real window unticked → HELD" "HELD" \
     "$(printf '<!-- manual-confirmation:begin -->\n## Manual confirmation needed\n\n> No manual testing needed — quoted from the plan\n> - [x] **Row 1** — quoted from the plan\n<!-- manual-confirmation:end -->\n\n## Manual Testing\n\n- [ ] **Row 1** — run bin/test-foo\n')"
-expect_clearance "(1) counterfeit: quoted > sentinel before heading, real window all ticked → HELD" "HELD" \
+expect_clearance "(1) counterfeit: quoted > sentinel before heading, real window all ticked → CLEARED" "CLEARED" \
     "$(printf '<!-- manual-confirmation:begin -->\n## Manual confirmation needed\n\n> No manual testing needed — quoted from the plan\n<!-- manual-confirmation:end -->\n\n## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n')"
 
-# backlog#691 relies on the predicate staying sentinel-driven. The tick path
-# must never widen bash condition (1) the way armable.py's all_rows_ticked does.
-if grep -q 'all_rows_ticked\|ticked_clear' "$REPO_ROOT/bin/lib/pr-armable.sh"; then
-    echo "FAIL: bin/lib/pr-armable.sh grew a ticked-only clear (gate weakening)"; FAILED=1
-else
-    echo "ok: bin/lib/pr-armable.sh has no ticked-only clear"
-fi
+# --- (1) backlog#2332 characterization: verdicts the all-ticked clear must not move ---
+expect_clearance "(1) char: no Manual Testing heading → UNKNOWN" "UNKNOWN" \
+    "$(printf '## Summary\n\n- [x] **Row 1** — run bin/test-foo\n')"
+expect_clearance "(1) char: prose-only section → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\nRan it locally, looked fine.\n')"
+expect_clearance "(1) char: near-miss sentinel prose → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\nNone of these need manual testing.\n')"
+expect_clearance "(1) char: empty section → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n## Notes\nx\n')"
+expect_clearance "(1) char: bare ticked bullets, no bold id → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] ran bin/test-foo\n- [x] checked the log\n')"
+# Accepted flips (tests/test_manual_html.py _ACCEPTED_FLIPS): GitHub renders an upper-X
+# box and an indented row as ticked list items, and a fenced "- [ ]" as code, not a box.
+expect_clearance "(1) char: uppercase [X] row → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\n- [X] **Row 1** — run bin/test-foo\n')"
+expect_clearance "(1) char: indented ticked row → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\n  - [x] **Row 1** — run bin/test-foo\n')"
+expect_clearance "(1) char: unclosed bold id → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1 — run bin/test-foo\n')"
+expect_clearance "(1) char: ticked row + bare unchecked box → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] eyeball the page\n')"
+expect_clearance "(1) char: ticked row + nested unchecked sub-box → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n  - [ ] sub-step\n')"
+# Accepted flip: GitHub renders the fenced "- [ ]" as code, so no open box exists.
+expect_clearance "(1) char: ticked row + fenced unchecked box → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [ ] **Row 2** — example\n```\n')"
+expect_clearance "(1) char: fenced-only ticked row → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n```\n- [x] **Row 1** — example\n```\n')"
+expect_clearance "(1) char: tilde-fenced-only ticked row → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n~~~\n- [x] **Row 1** — example\n~~~\n')"
+expect_clearance "(1) char: ### subheading keeps the window open → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n### Detail\n\n- [ ] **Row 2** — look\n')"
+expect_clearance "(1) char: ticked row in a later section only → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\nRan it.\n\n## Notes\n\n- [x] **Row 1** — run bin/test-foo\n')"
+
+expect_clearance "(1) ticked row + fenced ticked example → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [x] **Row 9** — example\n```\n')"
+expect_clearance "(1) ticked row after an unclosed fence → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n```\n- [x] **Row 1** — run bin/test-foo\n')"
+
+# PR #4701 review: window edges that used to hide an unchecked box behind a ticked row.
+expect_clearance "(1) second Manual Testing heading right after the first → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n## Manual Testing\n\n- [ ] **Row 2** - look\n')"
+expect_clearance "(1) fenced Manual Testing example in Summary above the real section → HELD" "HELD" \
+    "$(printf '## Summary\n\n```\n## Manual Testing\n- [x] **Row 9** — example\n```\n\n## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] **Row 2** - look\n')"
+expect_clearance "(1) fenced ## line inside the section does not close it → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```bash\n## rerun by hand\nbin/test-foo\n```\n\n- [ ] **Row 2** - eyeball\n')"
+# A ticked row after the closing heading is outside the window, so no row counts → HELD.
+# (An open box there would hold anyway: a heading cannot tell "Notes" from "Remaining".)
+expect_clearance "(1) unfenced ## Notes after a closed fence still closes the window → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n```\nx\n```\n\n## Notes\n\n- [x] **Row 1** — run bin/test-foo\n')"
+# PR #4701 review: a ```bash line inside a ~~~ fence is content, not a closer,
+# so the fenced `## rerun` line cannot close the window.
+expect_clearance "(1) mixed fences: fenced ## inside ~~~ with a nested \`\`\`bash line → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n~~~\n```bash\n## rerun\n~~~\n- [ ] **Row 2** - look\n')"
+expect_clearance "(1) a longer closer still closes a shorter fence → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n```\nx\n````\n\n## Notes\n\n- [x] **Row 1** — run bin/test-foo\n')"
+expect_clearance "(1) open box under a later ## heading still holds → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\n- [x] **R1** done\nRemaining\n---\n- [ ] **R2** todo\n')"
+for _marker in '> - [ ]' '> > * [ ]' '>- [ ]'; do
+    expect_clearance "(1) ticked row + quoted '$_marker' open box → HELD" "HELD" \
+        "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n%s look\n' "$_marker")"
+done
+for _marker in '* [ ]' '+ [ ]' '1. [ ]' '1) [ ]' '-  [ ]'; do
+    expect_clearance "(1) ticked row + '$_marker' open box → HELD" "HELD" \
+        "$(printf '## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n%s look\n' "$_marker")"
+done
 
 # --- (1) clearance tail clause: callers must pass the PR's changed files ------
 # pr_manual_testing_clearance takes <body> [changed_files]. With changed_files
@@ -849,6 +910,10 @@ expect_clearance_2arg "(1) static wording + non-test file → CLEARED (tail has 
 # non-test file, so the CLEARED case above is exercising the tail scan, not skipping it.
 expect_clearance_2arg "(1) static wording + appended unit-test tail, non-test file → HELD (control)" "HELD" \
     "$(printf '## Manual Testing\n\n%s covered by unit tests\n' "$STATIC_SENTINEL")" "ibl5/classes/Foo.php"
+expect_clearance_2arg "(1) char: e2e sentinel, no spec in diff, no rows → HELD" "HELD" \
+    "$(printf '## Manual Testing\n\nNo manual testing needed - covered by e2e tests.\n')" "bin/foo.sh"
+expect_clearance_2arg "(1) e2e sentinel, no spec in diff, all rows ticked → CLEARED" "CLEARED" \
+    "$(printf '## Manual Testing\n\nNo manual testing needed - covered by e2e tests.\n\n- [x] **Row 1** — run bin/test-foo\n')" "bin/foo.sh"
 
 # Wiring: both callers must pass a changed-file list as the second argument.
 # Negative half: the exact one-arg call shipped on master must be gone.
@@ -1123,53 +1188,11 @@ if [ -z "$_dangling" ]; then echo "ok: no_dangling_retired_phase_refs"
 else echo "FAIL: no_dangling_retired_phase_refs:"; printf '%s\n' "$_dangling"; FAILED=1; fi
 # --- end skill carries no arming logic ---
 
-# --- condition (22): pr_outcome_hold (ADR-0336) ---
-# A stub outcome-verdict: `needs` exits STUB_NEEDS_RC, `state` prints STUB_STATE and
-# exits 0 only on works. The bin_empty case runs the real bin/outcome-verdict on a
-# docs-only path, so a lost `:-` (empty OUTCOME_VERDICT_BIN runs "") fails it.
-OV_STUB="$BASE_TMP/outcome-verdict-stub"
-printf '%s\n' '#!/usr/bin/env bash' \
-    'case "$1" in' \
-    '  needs) exit "${STUB_NEEDS_RC:-0}" ;;' \
-    '  state) echo "${STUB_STATE:-missing}"; [ "${STUB_STATE:-missing}" = works ] ;;' \
-    'esac' > "$OV_STUB"
-chmod +x "$OV_STUB"
-OC_BEHAVIOR='[{"filename":"ibl5/classes/Foo.php"}]'
-OC_DOCS='[{"filename":"ibl5/docs/foo.md"}]'
-OC_HEAD="0123456789abcdef0123456789abcdef01234567"
-export OUTCOME_VERDICT_BIN="$OV_STUB" STUB_NEEDS_RC=0 STUB_STATE=missing
-expect_out "outcome_hold_missing: behavior diff with no verdict holds as missing" \
-    "missing" pr_outcome_hold 42 "$OC_HEAD" "$OC_BEHAVIOR"
-STUB_STATE=could-not-check
-expect_out "outcome_hold_could_not_check: Could not check holds" \
-    "could-not-check" pr_outcome_hold 42 "$OC_HEAD" "$OC_BEHAVIOR"
-STUB_STATE=works
-expect_out "outcome_hold_works_passes: Works on the head prints nothing" \
-    "" pr_outcome_hold 42 "$OC_HEAD" "$OC_BEHAVIOR"
-STUB_NEEDS_RC=3 STUB_STATE=missing
-expect_out "outcome_hold_docs_only_passes: needs exit 3 skips the verdict" \
-    "" pr_outcome_hold 42 "$OC_HEAD" "$OC_DOCS"
-STUB_NEEDS_RC=0
-expect_out "outcome_hold_unreadable_files: empty file list holds" \
-    "files-unreadable" pr_outcome_hold 42 "$OC_HEAD" ""
-OUTCOME_VERDICT_BIN=""
-expect_out "outcome_bin_empty_uses_default: empty OUTCOME_VERDICT_BIN falls back to bin/outcome-verdict" \
-    "" pr_outcome_hold 42 "$OC_HEAD" "$OC_DOCS"
-# A rename into an exempt path still changes behavior: the stub's `needs` runs the real
-# classifier, so dropping .previous_filename from the jq read prints nothing here.
-OV_REAL_NEEDS="$BASE_TMP/outcome-verdict-real-needs"
-printf '%s\n' '#!/usr/bin/env bash' \
-    'case "$1" in' \
-    "  needs) exec \"$REPO_ROOT/bin/outcome-verdict\" \"\$@\" ;;" \
-    '  state) echo missing; exit 1 ;;' \
-    'esac' > "$OV_REAL_NEEDS"
-chmod +x "$OV_REAL_NEEDS"
-OUTCOME_VERDICT_BIN="$OV_REAL_NEEDS"
-OC_RENAME='[{"filename":"ibl5/tests/Foo.php","previous_filename":"ibl5/classes/Trading/TradeProcessor.php"}]'
-expect_out "outcome_hold_rename_into_exempt_holds: a rename's old behavior path still needs a verdict" \
-    "missing" pr_outcome_hold 42 "$OC_HEAD" "$OC_RENAME"
-unset OUTCOME_VERDICT_BIN STUB_NEEDS_RC STUB_STATE
-# --- end condition (22) ---
+# --- no_outcome_hold: the outcome-verdict arm condition is gone ---
+if bash -c 'source "$1/bin/lib/pr-armable.sh"; declare -F pr_outcome_hold >/dev/null' _ "$REPO_ROOT"; then
+    echo "FAIL: no_outcome_hold: pr_outcome_hold is still defined"; FAILED=1
+else echo "ok: no_outcome_hold"; fi
+# --- end no_outcome_hold ---
 
 if [ "$FAILED" -eq 0 ]; then
     echo "All post-plan block checks passed."

@@ -51,7 +51,7 @@ SELF="$SELF_DIR/alert-fix"
 . "$SELF_DIR/lib/alert-fix-recipes.sh"
 
 # ---- config ----------------------------------------------------------------
-af_num() { case "${!1:-}" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "${!1}" ;; esac; }
+af_num() { case "${!1:-}" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "$((10#${!1}))" ;; esac; }
 AF_WINDOW=$(af_num ALERT_FIX_WINDOW 3600)
 AF_MAX_BACKOFF=$(af_num ALERT_FIX_MAX_BACKOFF 86400)
 AF_HOLD=$(af_num ALERT_FIX_HOLD_SECS 1800)
@@ -247,6 +247,8 @@ af_lock_stale() {
     { read -r pid ep < "$d/owner"; } 2>/dev/null || true
     if [ -z "$pid" ]; then
         age=$(stat -c %Y "$d" 2>/dev/null || stat -f %m "$d" 2>/dev/null || date +%s)
+        # Linux "stat -f" prints text when the dir returns between the calls; treat as new.
+        case "$age" in ''|*[!0-9]*) return 1 ;; esac
         [ $(( $(date +%s) - age )) -gt "$_CLAIM_RECLAIM_GRACE" ]
         return
     fi
@@ -506,6 +508,7 @@ main() {
         reap)         af_state_init; af_reap; exit 0 ;;
         reap-at)
             case "$AF_ARG" in ''|*[!0-9]*) exit 2 ;; esac
+            AF_ARG=$((10#$AF_ARG))
             if [ "$AF_ARG" -gt "$(date +%s)" ]; then sleep $(( AF_ARG - $(date +%s) )); fi
             NOW=$(af_num ALERT_FIX_NOW "$(date +%s)")
             af_state_init; af_reap; exit 0

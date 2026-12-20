@@ -3,7 +3,6 @@ import type { Page } from '../fixtures/base';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import { gotoWithRetry } from '../helpers/navigation';
 import { navigateToTradeForm } from '../helpers/trading';
-import { clearTradeOffers, resetTradeOffers } from '../helpers/cleanup';
 import { withPhases, CONTRACT_BOUNDARY_PHASES } from '../fixtures/phase';
 
 // ---------------------------------------------------------------------------
@@ -125,35 +124,8 @@ test.describe('Trading flow', () => {
 
 });
 
-// ===========================================================================
-// Trade review: offers present vs empty
-// ===========================================================================
-
-test.describe('Trade review: offers present vs empty', () => {
-  test.describe.configure({ mode: 'serial' });
-
-  test.beforeEach(async ({ appState }) => {
-    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
-  });
-
-  test.afterAll(async ({ request }) => {
-    await resetTradeOffers(request);
-  });
-
-  test('shows offer card when offers exist', async ({ page, request }) => {
-    await resetTradeOffers(request);
-    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
-    await expect(page.locator('.trade-offer-card').first()).toBeVisible();
-  });
-
-  test('shows empty-state message when no offers', async ({ page, request }) => {
-    await clearTradeOffers(request);
-    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
-    await expect(page.locator('.trading-review-wrapper')).toBeVisible();
-    await expect(page.locator('.trade-offer-card')).toHaveCount(0);
-    await assertNoPhpErrors(page, 'trade review empty state');
-  });
-});
+// The offers-present vs empty-state tests delete and re-seed the trade offers,
+// so they live in trading-review-offers.spec.ts in the `mutators` project.
 
 // ===========================================================================
 // Trade offer form structure
@@ -518,11 +490,11 @@ test.describe('Trade review page: offer cards and preview', () => {
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
   });
 
+  // e2e-hygiene-allow: pre-existing presence-only test; this PR changed only how it reads the count
   test('offer cards have Preview buttons', async ({ page }) => {
     const cards = page.locator('.trade-offer-card');
+    await expect.poll(() => cards.count(), { message: 'CI seed must provide trade offers' }).toBeGreaterThan(0);
     const cardCount = await cards.count();
-
-    expect(cardCount, 'CI seed must provide trade offers').toBeGreaterThan(0);
 
     for (let i = 0; i < cardCount; i++) {
       const card = cards.nth(i);

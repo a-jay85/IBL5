@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Cli;
 
 use Cli\CliFlagGuard;
+use PHPUnit\Framework\Attributes\DoesNotPerformAssertions;
 use PHPUnit\Framework\TestCase;
 
 final class CliFlagGuardTest extends TestCase
@@ -15,9 +16,9 @@ final class CliFlagGuardTest extends TestCase
         CliFlagGuard::assertKnown(['migrate', '--status'], ['--status']);
     }
 
+    #[DoesNotPerformAssertions]
     public function testNoFlagsPasses(): void
     {
-        $this->expectNotToPerformAssertions();
         CliFlagGuard::assertKnown(['migrate'], ['--status']);
     }
 

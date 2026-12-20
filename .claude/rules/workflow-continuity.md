@@ -1,6 +1,6 @@
 ---
 description: All work happens in a worktree; where plans live (outside the repo); worktree setup; post-plan handoff triggers.
-last_verified: 2026-12-10
+last_verified: 2026-12-17
 ---
 
 # Workflow Continuity Rule
@@ -18,6 +18,8 @@ Use `/plan <task description>` for implementation planning.
 ```bash
 ls ~/claude-plans/"$(git rev-parse --abbrev-ref HEAD)".md
 ```
+
+A plan that changes jsb-native files carries a `**jsb-native commit:**` line under `## Outcome` (`.claude/rules/workflow-continuity-detail.md` § jsb-native landing flow).
 
 Read plans by range via `bin/plan-index <path>` (`output-guard.sh` denies an unbounded Read of a big plan).
 

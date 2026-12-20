@@ -344,6 +344,20 @@ class LeagueControlPanelViewTest extends TestCase
         $this->assertStringContainsString('Draft Class CSV Uploader', $html);
     }
 
+    public function testDraftShowsCollegeLookupReviewLink(): void
+    {
+        $html = $this->renderWithDefaults([
+            'panelData' => self::createPanelData(['phase' => 'Draft']),
+        ]);
+
+        $this->assertStringContainsString('href="/ibl5/collegeLookupReview.php">Review College Lookups</a>', $html);
+        $upload = strpos($html, '/ibl5/uploadDraftClass.php');
+        $review = strpos($html, '/ibl5/collegeLookupReview.php');
+        $this->assertNotFalse($upload);
+        $this->assertNotFalse($review);
+        $this->assertLessThan($review, $upload, 'the uploader link comes before the review link');
+    }
+
     public function testOtherPhasesDoNotShowDraftClassUploadLink(): void
     {
         foreach (['Preseason', 'HEAT', 'Regular Season', 'Free Agency'] as $phase) {
@@ -422,6 +436,20 @@ class LeagueControlPanelViewTest extends TestCase
 
         $this->assertStringNotContainsString('value="activate_trivia"', $html);
         $this->assertStringNotContainsString('value="deactivate_trivia"', $html);
+    }
+
+    public function testIblShowsOffseasonChecklistLink(): void
+    {
+        $html = $this->renderWithDefaults(['currentLeague' => 'ibl']);
+
+        $this->assertStringContainsString('<a href="modules.php?name=LeagueControlPanel&amp;view=offseason">Offseason checklist</a>', $html);
+    }
+
+    public function testOlympicsHidesOffseasonChecklistLink(): void
+    {
+        $html = $this->renderWithDefaults(['currentLeague' => 'olympics']);
+
+        $this->assertStringNotContainsString('view=offseason', $html);
     }
 
     public function testOlympicsHidesQuickLinks(): void
@@ -657,7 +685,7 @@ class LeagueControlPanelViewTest extends TestCase
         $this->assertStringContainsString('<span class="lcp-sim-recap-posting-state">Currently: Off</span>', $off);
     }
 
-    public function testHeadContainsFontPreconnectLinksAndStylesheet(): void
+    public function testHeadContainsFontPreloadLinksAndStylesheet(): void
     {
         $html = $this->renderWithDefaults();
 
@@ -668,25 +696,17 @@ class LeagueControlPanelViewTest extends TestCase
         $this->assertStringContainsString("</head>\n<body>", $html);
         $this->assertStringNotContainsString('&lt;link', $html);
 
-        $googleApis = '<link rel="preconnect" href="https://fonts.googleapis.com">';
-        $gstatic = '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>';
-        $fontCss = '<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed';
         $siteCss = '<link rel="stylesheet" href="/ibl5/themes/IBL/style/style.css">';
-        $this->assertStringContainsString($googleApis, $html);
-        $this->assertStringContainsString($gstatic, $html);
-        $this->assertStringContainsString($fontCss, $html);
+        $preloads = \PageLayout\PageLayout::renderFontPreloadLinks();
+        $this->assertStringContainsString($preloads, $html);
+        $this->assertStringNotContainsString('fonts.googleapis.com', $html);
+        $this->assertStringNotContainsString('fonts.gstatic.com', $html);
 
-        $googleApisPos = strpos($html, $googleApis);
-        $gstaticPos = strpos($html, $gstatic);
-        $fontCssPos = strpos($html, $fontCss);
+        $preloadsPos = strpos($html, $preloads);
         $siteCssPos = strpos($html, $siteCss);
-        $this->assertNotFalse($googleApisPos);
-        $this->assertNotFalse($gstaticPos);
-        $this->assertNotFalse($fontCssPos);
+        $this->assertNotFalse($preloadsPos);
         $this->assertNotFalse($siteCssPos);
-        $this->assertLessThan($gstaticPos, $googleApisPos);
-        $this->assertLessThan($fontCssPos, $gstaticPos);
-        $this->assertLessThan($siteCssPos, $fontCssPos);
+        $this->assertLessThan($siteCssPos, $preloadsPos);
         $this->assertSame(1, substr_count($html, '<head>'));
     }
 
@@ -706,7 +726,7 @@ class LeagueControlPanelViewTest extends TestCase
 
         $this->assertStringContainsString(
             "<title>IBLv5 Control Panel</title>\n"
-            . '    ' . \PageLayout\PageLayout::renderFontPreconnectLinks() . "\n"
+            . '    ' . \PageLayout\PageLayout::renderFontPreloadLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . "    <script src=\"/ibl5/jslib/ui-actions.js?v=1234567890\" defer></script>\n"
             . "</head>\n",

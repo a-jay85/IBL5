@@ -2,14 +2,17 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from harness.adapters.gitad import LiveGit
+from harness import manual_html
 from harness.armable import (ArmInputs, SENTINEL_RE, dep_numbers, evaluate, ui_hold,
-                             manual_testing_clearance, all_rows_ticked)
+                             manual_testing_clearance, all_rows_ticked,
+                             manual_testing_verdict)
 from harness.classify import _neutralize_checkboxes
 from harness.classify import classify, GOLDEN_PATH as CLS_GOLDEN_PATH, JSB_CAPTURE_PREFIX
 from harness.manual_rows import ManualRow, _assert_no_sentinel, render_rows
@@ -24,8 +27,7 @@ def inputs(**kw):
                 classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
                 phase5_status="pass", plan_auto_merge_false=False, headless=True,
                 dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
-                unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY",
-                outcome_state="works")
+                unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
     base.update(kw)
     return ArmInputs(**base)
 
@@ -105,8 +107,7 @@ def test_ui_paths_absent_falls_back_to_classification_files():
 
 
 BODY_E2E_CLAIM = ("## Summary\nx\n\n## Manual Testing\n\n"
-                  "No manual testing needed — covered by e2e tests\n"
-                  "- [ ] eyeball the trade page\n")
+                  "No manual testing needed — covered by e2e tests\n")
 SPEC_OLD = "ibl5/tests/e2e/trades/submit-trade.spec.ts"
 SPEC_NEW = "ibl5/docs/submit-trade-notes.md"
 
@@ -218,10 +219,9 @@ def test_condition_set_is_skill_numbered():
     local meta-check gate. (17) holds when the gate backtest flagged clean PRs or could
     not run. (18) holds unless the body's Merge danger line is well-formed and two-way.
     (19) holds unless every executable mutation tripped and the tree verified clean.
-    (22) holds a behavior diff without a Works outcome verdict (ADR-0336).
-    Conditions 2, 9, 12, 20 and 21 are retired."""
+    Conditions 2, 9, 12, 20, 21 and 22 are retired."""
     nums = sorted(c.number for c in evaluate(inputs()).conditions)
-    assert nums == [n for n in range(1, 23) if n not in (2, 9, 12, 20, 21)]   # retired, not renumbered
+    assert nums == [n for n in range(1, 22) if n not in (2, 9, 12, 20, 21)]   # retired, not renumbered
 
 
 @pytest.mark.parametrize("status,expected", [
@@ -493,7 +493,7 @@ _BODY_BARE_BULLET = "## Manual Testing\n\n- [x] bin/test-foo - all cases PASS\n"
 
 def test_all_ticked_characterization():
     """manual_testing_clearance returns HELD for an all-ticked harness body (no sentinel),
-    but evaluate() does NOT block condition (1) — the ticked_clear path clears it."""
+    but evaluate() does NOT block condition (1) — manual_testing_verdict clears it."""
     assert manual_testing_clearance(_BODY_ALL_TICKED) == "HELD"
     result = evaluate(inputs(pr_body=_BODY_ALL_TICKED))
     cond1 = next(c for c in result.conditions if c.number == 1)
@@ -564,6 +564,206 @@ def test_narrow_row_shape():
     cond1 = next(c for c in evaluate(inputs(pr_body=neutralized)).conditions
                  if c.number == 1)
     assert cond1.blocked
+
+
+@pytest.mark.parametrize("body,ticked", [
+    ("## Summary\n\n- [x] **Row 1** — x\n", False),
+    ("## Manual Testing\n\nRan it locally.\n", False),
+    ("## Manual Testing\n\n- [x] ran bin/test-foo\n", False),
+    ("## Manual Testing\n\n- [x] **Row 1 — x\n", False),
+    ("## Manual Testing\n\n- [x] **Row 1** — x\n- [x] **Row 2** — y\n", True),
+], ids=["no-heading", "prose", "bare-bullet", "unclosed-bold", "all-ticked"])
+def test_all_rows_ticked_characterization(body, ticked):
+    """backlog#2332: shapes whose all_rows_ticked result must not move.
+
+    The upper-X (`- [X]`) and indented (`  - [x]`) rows were False under the
+    Markdown reader. GitHub renders both as a ticked bold-led item of a top-level
+    list, so they now clear; tests/test_manual_html.py `_ACCEPTED_FLIPS` holds them.
+    """
+    assert all_rows_ticked(body) is ticked
+
+
+def test_unchecked_row_outranks_sentinel_py():
+    """backlog#2332: a sentinel plus an unchecked row holds, as in the shell twin."""
+    body = ("## Manual Testing\n\nNo manual testing needed - covered by automated tests.\n\n"
+            "- [x] **Row 1** — a\n- [ ] **Row 2** — b\n")
+    assert manual_testing_clearance(body) == "HELD"
+    assert manual_testing_verdict(body) == "HELD"
+
+
+def test_bare_unchecked_blocks_all_ticked():
+    body = "## Manual Testing\n\n- [x] **Row 1** — x\n- [ ] eyeball the page\n"
+    assert all_rows_ticked(body) is False
+
+
+def test_fenced_rows_do_not_count():
+    fenced = "## Manual Testing\n\n```\n- [x] **Row 1** — example\n```\n"
+    assert all_rows_ticked(fenced) is False
+    with_real = fenced + "\n- [x] **Row 2** — real\n"
+    assert all_rows_ticked(with_real) is True
+
+
+def test_tail_clause_all_ticked_clears():
+    sentinel = "No manual testing needed - covered by e2e tests.\n"
+    with_row = f"## Manual Testing\n\n{sentinel}\n- [x] **Row 1** — x\n"
+    without_row = f"## Manual Testing\n\n{sentinel}"
+    assert manual_testing_verdict(with_row, ["bin/foo.sh"]) == "CLEARED"
+    assert manual_testing_verdict(without_row, ["bin/foo.sh"]) == "HELD"
+
+
+# PR #4701 review threads 34, 39, 4B and 4C: bodies the Markdown parser wrongly
+# CLEARED. GitHub shows each one with an open box, or with no ticked row, under
+# Manual Testing, so each must hold.
+_FENCE = "`" * 3
+_REVIEW_REPROS = [
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n" + _FENCE + "make test" + _FENCE + " passed.\n\n"
+        + _FENCE + "\n## expected output\n" + _FENCE + "\n\n- [ ] **R2** look\n",
+        id="fence_inline"),
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n\n    " + _FENCE + "\nnot a fence\n\n"
+        + _FENCE + "\n## expected output\n" + _FENCE + "\n\n- [ ] **R2** look\n",
+        id="fence_indented"),
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n- " + _FENCE + "\n  text\n  " + _FENCE + "\n\n"
+        + _FENCE + "\n## expected output\n" + _FENCE + "\n\n- [ ] **R2** look\n",
+        id="fence_list_item"),
+    pytest.param("## Manual Testing\n\n- [x] **R1** a\n- - [ ] nested\n", id="box_double_dash"),
+    pytest.param("## Manual Testing\n\n- [x] **R1** a\n1. - [ ] look\n", id="box_ordered_dash"),
+    pytest.param("## Manual Testing\n\n- [x] **R1** a\n- [\t] look\n", id="box_tab"),
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n<details>\n## hidden\n</details>\n\n- [ ] **R2** look\n",
+        id="details_heading"),
+    pytest.param(
+        "## Manual Testing\n\n- [x] **R1** a\n<pre>\n## hidden\n</pre>\n\n- [ ] **R2** look\n",
+        id="pre_heading"),
+    pytest.param("## Manual Testing\n\nNeeds a look by hand.\n\n# Notes\n\n- [x] **R1** a\n",
+                 id="h1_closes"),
+    pytest.param("## Manual Testing\n\nNeeds a look by hand.\n\n  ## Notes\n\n- [x] **R1** a\n",
+                 id="indented_h2_closes"),
+    pytest.param("## Manual Testing\n\nNeeds a look by hand.\n\nNotes\n---\n\n- [x] **R1** a\n",
+                 id="setext_closes"),
+]
+
+
+@pytest.mark.parametrize("body", _REVIEW_REPROS)
+def test_review_repros_held(body):
+    """PR #4701 review: each repro shows an open box or no ticked row on GitHub."""
+    assert manual_testing_verdict(body) == "HELD"
+
+
+# PR #4701 review: window edges that used to hide an open box behind a ticked row.
+_WINDOW_EDGE_HELD = [
+    # PR #4701 review: a second heading right after the first opens its own window.
+    "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
+    "## Manual Testing\n\n- [ ] **Row 2** - look\n",
+    # A fenced `## Manual Testing` example in Summary opens no window.
+    "## Summary\n\n```\n## Manual Testing\n- [x] **Row 9** — example\n```\n\n"
+    "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] **Row 2** - look\n",
+    # A fenced `## ` line does not close the section.
+    "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n"
+    "```bash\n## rerun by hand\nbin/test-foo\n```\n\n- [ ] **Row 2** - eyeball\n",
+    # PR #4701 review: a ```bash line inside a ~~~ fence is content, not a
+    # closer, so the fenced `## rerun` line cannot close the window.
+    "## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
+    "~~~\n```bash\n## rerun\n~~~\n- [ ] **Row 2** - look\n",
+] + [
+    # PR #4701 review: a quoted task box is still an open box.
+    f"## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n{m} look\n"
+    for m in ("> - [ ]", "> > * [ ]", ">- [ ]")
+] + [
+    # Every list marker GitHub renders as an open task box.
+    f"## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n{m} look\n"
+    for m in ("* [ ]", "+ [ ]", "1. [ ]", "1) [ ]", "-  [ ]")
+] + [
+    # PR #4701 review: a `## ` line inside an HTML comment closes nothing, so
+    # the open box GitHub shows under Manual Testing still holds.
+    "## Manual Testing\n- [x] **R1** a\n<!--\n## note\n-->\n- [ ] **R2** look\n",
+    # A ticked row inside a comment is hidden, so it clears nothing.
+    "## Manual Testing\n\nNeeds a look by hand.\n<!--\n- [x] **R1** a\n-->\n",
+    # So is a sentinel inside a comment.
+    "## Manual Testing\n\n<!--\nNo manual testing needed - covered by automated tests.\n-->\n",
+    # A `<!--` inside a fence is code, so it hides nothing after the fence.
+    "## Manual Testing\n- [x] **R1** a\n```\n<!--\n```\n- [ ] **R2** look\n",
+    # PR #4701 review: a `<!--` mid-line (here in backticks) opens no comment,
+    # so the open box after it still holds.
+    "## Manual Testing\n\n- [x] **R1** strip `<!--` markers\n- [ ] **R2** look\n\n<!-- files-changed:begin -->\n",
+    # The same mention in an earlier section, never closed, hides nothing.
+    "## Summary\nStrip `<!--` markers.\n\n## Manual Testing\n- [x] **R1** a\n- [ ] **R2** look\n",
+]
+
+_E2E_SENTINEL = "No manual testing needed - covered by e2e tests.\n"
+# Every body from bin/test-postplan-arm-conditions' backlog#2332 block, as (body, files).
+_PARITY_CORPUS = [
+    ("## Summary\n\n- [x] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\nRan it locally, looked fine.\n", ""),
+    ("## Manual Testing\n\nNone of these need manual testing.\n", ""),
+    ("## Manual Testing\n\n## Notes\nx\n", ""),
+    ("## Manual Testing\n\n- [x] ran bin/test-foo\n- [x] checked the log\n", ""),
+    ("## Manual Testing\n\n- [X] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n  - [x] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1 — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n- [ ] eyeball the page\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n  - [ ] sub-step\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [ ] **Row 2** — example\n```\n", ""),
+    ("## Manual Testing\n\n```\n- [x] **Row 1** — example\n```\n", ""),
+    ("## Manual Testing\n\n~~~\n- [x] **Row 1** — example\n~~~\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n### Detail\n\n- [ ] **Row 2** — look\n", ""),
+    ("## Manual Testing\n\nRan it.\n\n## Notes\n\n- [x] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\n- [x] **Row 9** — example\n```\n", ""),
+    ("## Manual Testing\n\n```\n- [x] **Row 1** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — executed\n", ""),
+    ("## Manual Testing\n\nNo manual testing needed - covered by automated tests.\n\n"
+     "- [x] **Row 1** — a\n- [ ] **Row 2** — b\n", ""),
+    ("## Manual Testing\n\n" + _E2E_SENTINEL, "bin/foo.sh"),
+    ("## Manual Testing\n\n" + _E2E_SENTINEL + "\n- [x] **Row 1** — run bin/test-foo\n", "bin/foo.sh"),
+    # Two `## Manual Testing` headings: the shell sed range reads both windows.
+    ("## Manual Testing\n\nRan it.\n\n## Notes\n\nx\n\n"
+     "## Manual Testing\n\n- [x] **Row 2** — run bin/test-foo\n", ""),
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n## Notes\n\nx\n\n"
+     "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
+    # Second heading right after the first: it opens its own window, so its
+    # unchecked row holds (PR #4701 review).
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n"
+     "## Manual Testing\n\n- [ ] **Row 2** — look\n", ""),
+] + [(b, "") for b in _WINDOW_EDGE_HELD] + [
+    # A longer closing run still closes a shorter fence.
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n```\nx\n````\n\n"
+     "## Notes\n\n- [ ] later idea\n", ""),
+    # An unfenced `## Notes` after a closed fence still closes the window.
+    ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n"
+     "## Notes\n\n- [ ] later idea\n", ""),
+    # Inline and closed comments around a ticked row leave it counted.
+    ("## Manual Testing\n- [x] **R1** a <!-- x --> done\n<!-- note -->\n", ""),
+]
+
+
+@pytest.mark.parametrize("body", _WINDOW_EDGE_HELD, ids=range(len(_WINDOW_EDGE_HELD)))
+def test_window_edges_hold(body):
+    """PR #4701 review: none of these hides an open box behind a ticked row."""
+    assert manual_testing_verdict(body) == "HELD"
+    assert all_rows_ticked(body) is False
+
+
+def test_plain_heading_after_fence_still_closes_window():
+    body = ("## Manual Testing\n\n- [x] **Row 1** — run bin/test-foo\n\n```\nx\n```\n\n"
+            "## Notes\n\n- [ ] later idea\n")
+    inp = manual_html.inputs_for(body)
+    assert "later idea" not in inp.section_text
+    # An open box after the window still holds: a heading cannot tell "Notes" from "Remaining".
+    assert inp.open_boxes == 0 and inp.open_after == 1
+    assert manual_testing_verdict(body) == "HELD"
+
+
+@pytest.mark.parametrize("body,files", _PARITY_CORPUS, ids=range(len(_PARITY_CORPUS)))
+def test_manual_testing_verdict_shell_parity(body, files):
+    """The Python condition (1) verdict equals the shell twin on every edge body."""
+    pr_armable = Path(__file__).resolve().parents[3] / "bin" / "lib" / "pr-armable.sh"
+    out = subprocess.run(
+        ["bash", "-c", 'source "$0"; pr_manual_testing_clearance "$1" "$2"',
+         str(pr_armable), body, files],
+        capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == manual_testing_verdict(body, files.split() if files else ())
 
 
 def test_feat_pr_with_clean_remediation_loop_still_holds():

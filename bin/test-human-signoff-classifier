@@ -547,6 +547,78 @@ awk 'index($0, "export UI_BASE_DIR=\"$GITHUB_WORKSPACE/.hs-base\"") {b=NR}
      END {exit !(b && h && v && b < v && h < v)}' "$REPO_ROOT/.github/workflows/human-signoff.yml"
 expect ui_composer_workflow_exports_dirs 0 "$?"
 chmod -R u+rwx "$CT" 2>/dev/null; rm -rf "$CT"
+# ---- PR #4689: a composer bump that also edits PHP tests and adds a dev library ----
+# Fixtures: that PR's merge-base and head ibl5/composer.lock, trimmed to the
+# changed and added packages plus one unchanged package per section.
+CXA='sebastian/version-requirement'
+CXU='colinodell/json5' # unchanged packages-dev entry
+CXT=(ibl5/tests/Cli/CliFlagGuardTest.php ibl5/tests/EventLog/EventLoggerTest.php
+     ibl5/tests/SimRecap/ParkPolicyTest.php ibl5/tests/Unit/BulkImport/ArchiveExtractorTest.php)
+# cx_mk4689 <name> [real|same]: cx_mk with the PR #4689 locks.
+cx_mk4689() {
+    cx_mk "$1"
+    cp "$CFX/pr4689-base-lock.json" "$CT/$1/b/ibl5/composer.lock"
+    if [ "${2:-same}" = real ]; then cp "$CFX/pr4689-head-lock.json" "$CT/$1/h/ibl5/composer.lock"
+    else cp "$CFX/pr4689-base-lock.json" "$CT/$1/h/ibl5/composer.lock"; fi
+}
+# cx_va <name> <filter>: edit the added package's entry in the head lock.
+cx_va() { cx_edit "$1" h lock --arg n "$CXA" "(.\"packages-dev\"[] | select(.name == \$n)) |= ($2)"; }
+# cx_run_re <name> <extra regex> <path>...: cx_run as Dependabot with
+# UI_PATH_RE extended, so the case does not depend on what UI_PATH_RE holds.
+cx_run_re() {
+    local n="$1" extra="$2"; shift 2
+    printf '%s\n' "$@" > "$CT/$n/paths"
+    # shellcheck disable=SC2016  # $1..$4 expand inside the child bash
+    LAST_OUT=$(UI_BASE_DIR="$CT/$n/b" UI_HEAD_DIR="$CT/$n/h" \
+        bash -c 'set -euo pipefail; source "$1"; UI_PATH_RE+="|$4"; ui_composer_exempt "$2" "$3"' \
+        _ "$UCC" "$CT/$n/paths" "$CXB" "$extra" 2>&1)
+}
+
+cx_mk4689 CD01 real; cx_run CD01 "$CXB" "$CXL" "${CXT[@]}"
+expect ui_composer_pr4689_replay_with_tests_passes 0 "$?"
+cx_mk4689 CD02 real; cx_run CD02 "$CXB" "$CXL"; expect ui_composer_pr4689_lock_only_passes 0 "$?"
+cx_mk4689 CD03 real; cx_run CD03 "$CXB" "$CXL" "${CXT[@]}" ibl5/classes/Foo.php
+expect ui_composer_tests_extra_nontest_path_holds 1 "$?"
+cx_mk4689 CD04 real; cx_run_re CD04 '^ibl5/tests/Zz/' "$CXL" ibl5/tests/Zz/ViewTest.php
+expect ui_composer_tests_ui_regex_path_holds 1 "$?"
+cx_mk4689 CD05 real; cx_run_re CD05 '^ibl5/tests/Zz/' "$CXL" ibl5/tests/Yy/ViewTest.php
+expect ui_composer_tests_ui_regex_control_passes 0 "$?"
+cx_mk4689 CD06 real; cx_run CD06 "$CXB" "$CXL" ibl5/tests/e2e/zz/new.php
+expect ui_composer_tests_e2e_php_holds 1 "$?"
+cx_mk4689 CD07 real; cx_run CD07 "$CXB" "$CXL" ibl5/tests/../classes/Foo.php
+expect ui_composer_tests_dotdot_path_holds 1 "$?"
+cx_mk4689 CD08 real; cx_run CD08 "$CXB" "$CXL" ibl5/tests/Foo.php.txt
+expect ui_composer_tests_php_suffix_nearmiss_holds 1 "$?"
+cx_mk4689 CD09 real
+cx_edit CD09 h lock --arg n "$CXA" '(."packages-dev"[] | select(.name == $n)) as $e
+    | .packages += [$e] | ."packages-dev" |= map(select(.name != $n))'
+cx_run CD09 "$CXB" "$CXL"; expect ui_composer_added_packages_entry_holds 1 "$?"
+cx_mk4689 CD10 real; cx_va CD10 '.type = "composer-plugin"'
+cx_run CD10 "$CXB" "$CXL"; expect ui_composer_added_dev_plugin_type_holds 1 "$?"
+cx_mk4689 CD11 real; cx_va CD11 '.dist.url = "https://evil.example/x.zip"'
+cx_run CD11 "$CXB" "$CXL"; expect ui_composer_added_dev_other_host_holds 1 "$?"
+cx_mk4689 CD12 real; cx_va CD12 '.name = "acme/unrequired"'
+cx_run CD12 "$CXB" "$CXL"; expect ui_composer_added_dev_unrequired_holds 1 "$?"
+cx_mk4689 CD13 real; cx_va CD13 '.version = "1.0.0-beta1"'
+cx_run CD13 "$CXB" "$CXL"; expect ui_composer_added_dev_prerelease_holds 1 "$?"
+cx_mk4689 CD14 real; cx_edit CD14 h lock --arg n "$CXU" '."packages-dev" |= map(select(.name != $n))'
+cx_run CD14 "$CXB" "$CXL"; expect ui_composer_removed_dev_package_holds 1 "$?"
+cx_mk4689 CD15 same
+cx_edit CD15 h lock --arg n "$CXA" --slurpfile H "$CFX/pr4689-head-lock.json" \
+    '."packages-dev" += [$H[0]."packages-dev"[] | select(.name == $n)]'
+cx_run CD15 "$CXB" "$CXL"; expect ui_composer_added_dev_without_bump_holds 1 "$?"
+cx_mk4689 CD16 same; cx_run CD16 "$CXB" "$CXL"; expect ui_composer_identical_locks_hold 1 "$?"
+cx_mk4689 CD17 real; cx_va CD17 'del(.type)'
+cx_run CD17 "$CXB" "$CXL"; expect ui_composer_added_dev_typeless_passes 0 "$?"
+cx_mk4689 CD18 real; cx_run CD18 someone "$CXL" "${CXT[@]}"
+expect ui_composer_pr4689_human_author_holds 1 "$?"
+cx_mk4689 CD19 real; cx_va CD19 '.source.url = "https://evil.example/x.git"'
+cx_run CD19 "$CXB" "$CXL"; expect ui_composer_added_dev_other_source_host_holds 1 "$?"
+cx_mk4689 CD20 real; cx_run CD20 "$CXB" "$CXL" ibl5/tests/./Foo.php
+expect ui_composer_tests_dot_segment_holds 1 "$?"
+cx_mk4689 CD21 real; cx_run CD21 "$CXB" "$CXL" ibl5/tests//Foo.php
+expect ui_composer_tests_empty_segment_holds 1 "$?"
+
 if [ "${HS_ONLY:-}" = composer ]; then h_done; fi
 
 # ---- pull_request entry gate (UI verdict from bin/lib/ui-change-classifier.sh) ----
@@ -1361,11 +1433,6 @@ run_hold() {
         mkdir -p "$d/w"; rc=0; hs_drop_hold "$@" hs_fx "$d/w" || rc=$?
         echo "HOLD_RC=$rc HOLD=${HS_DROP_HOLD:-} END"' "$LIB" "$@" 2>&1)
 }
-# run_stale <labels_csv> — prints STALE_RC=<rc> END.
-run_stale() {
-    # shellcheck disable=SC2016  # expands in the child bash
-    LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; rc=0; hs_automerge_label_stale "$1" || rc=$?; echo "STALE_RC=$rc END"' "$LIB" "$@" 2>&1)
-}
 DH_TITLE="feat: add widget"
 # dh_run_json <id> <status> <title> <created_at> — one REST-shaped workflow run.
 dh_run_json() { jq -n --argjson i "$1" --arg s "$2" --arg t "$3" --arg c "$4" '{id:$i,status:$s,display_title:$t,created_at:$c}'; }
@@ -1443,16 +1510,6 @@ dh_runs mark "$DH_INFLIGHT"
 run_hold "$T/dh-mark" missing "$A" 100 "$DH_TITLE"
 want "drop-hold: bot marker newer than the label never defers" "$LAST_OUT" "HOLD_RC=1 HOLD= END"
 
-run_stale auto-mergeable
-want "am-stale: (e) auto-mergeable without human-approved is stale" "$LAST_OUT" "STALE_RC=0 END"
-run_stale auto-mergeable,human-approved
-want "am-stale: (e) auto-mergeable with human-approved stays" "$LAST_OUT" "STALE_RC=1 END"
-run_stale human-approved
-want "am-stale: no auto-mergeable is not stale" "$LAST_OUT" "STALE_RC=1 END"
-run_stale auto-mergeable-x
-want "am-stale: near-miss auto-mergeable-x is not stale" "$LAST_OUT" "STALE_RC=1 END"
-run_stale ""
-want "am-stale: empty list is not stale" "$LAST_OUT" "STALE_RC=1 END"
 
 # ---- drop step runner and status wiring (backlog#2157) ----
 # The real write-step shell runs against a stub gh, so the hold point's
@@ -1491,12 +1548,9 @@ drop_name() {
     mv "$d/labels.tmp" "$d/labels.state"
 }
 case "$a" in
-    *"--method DELETE"*"/labels/auto-mergeable"*)
-        [ -f "$d/fail-am-delete" ] && exit 1
-        drop_name auto-mergeable ;;
     *"--method DELETE"*"/labels/"*)
         [ -f "$d/keep-labels" ] || drop_name "${a##*/labels/}" ;;
-    *"--method POST"*"/comments"*) exit 0 ;;
+    *"--method POST"*"/comments"*) [ -f "$d/fail-comment-post" ] && exit 1; exit 0 ;;
     *"/actions/workflows/human-signoff.yml/runs"*)
         [ -f "$d/runs.json" ] || exit 1
         printf '[{"workflow_runs": %s}]\n' "$(cat "$d/runs.json")" ;;
@@ -1513,7 +1567,7 @@ STUB
 
 # run_step <dir> <lib_mode> — runs the extracted write step (drop verdict) in <dir>/ws.
 # lib_mode: current | old (hold functions unset) | none (no lib file).
-# Overrides: DS_REASON (default missing, __unset__ omits it), DS_FP, DS_EVENT, DS_BODY.
+# Overrides: DS_REASON (default missing, __unset__ omits it), DS_FP, DS_EVENT, DS_BODY, DS_VERDICT, DS_BODY_TEXT.
 # Sets STEP_RC, STEP_OUT, STEP_LOG (gh calls), STEP_LABELS, STEP_GOUT ($GITHUB_OUTPUT).
 run_step() {
     local d="$1" mode="$2" body_file="${DS_BODY:-$DS_STEP}"
@@ -1528,7 +1582,7 @@ run_step() {
         current) cp "$LIB" "$d/ws/bin/lib/human-signoff-classifier.sh" ;;
         old)
             cp "$LIB" "$d/ws/bin/lib/human-signoff-classifier.sh"
-            printf '\nunset -f hs_drop_hold hs_automerge_label_stale\n' >> "$d/ws/bin/lib/human-signoff-classifier.sh" ;;
+            printf '\nunset -f hs_drop_hold\n' >> "$d/ws/bin/lib/human-signoff-classifier.sh" ;;
         *) ;;
     esac
     cp "$body_file" "$d/step.sh"
@@ -1536,7 +1590,7 @@ run_step() {
     STEP_RC=0
     # shellcheck disable=SC2016  # expands in the child bash
     STEP_OUT=$(cd "$d/ws" && env -i PATH="$d/bin:$PATH" HOME="$HOME" HS_STUB_DIR="$d" GH_TOKEN=x \
-        GH_REPO=a-jay85/IBL5 PR=7 VERDICT=drop BODY="$DS_BODY_TXT" APPROVED_AT="$LBL_AT" FP="${DS_FP-$A}" \
+        GH_REPO=a-jay85/IBL5 PR=7 VERDICT="${DS_VERDICT:-drop}" BODY="${DS_BODY_TEXT:-$DS_BODY_TXT}" APPROVED_AT="$LBL_AT" FP="${DS_FP-$A}" \
         GITHUB_RUN_ID=100 GITHUB_EVENT_NAME="${DS_EVENT:-workflow_run}" RUNNER_TEMP="$d/tmp" \
         GITHUB_OUTPUT="$d/out" "${renv[@]}" \
         bash -c 'set -euo pipefail; source "$0"' "$d/step.sh" 2>&1) || STEP_RC=$?
@@ -1544,6 +1598,8 @@ run_step() {
     STEP_LABELS=$(cat "$d/labels.state")
     STEP_GOUT=$(cat "$d/out")
 }
+MH_H1=1111111111111111111111111111111111111111
+MH_H2=2222222222222222222222222222222222222222
 # ds_mk <case> — the base fixture plus the self title. Prints the dir.
 ds_mk() {
     dh_mk "ds-$1"
@@ -1556,6 +1612,7 @@ ds_revoke_bad() {
     [[ "$STEP_LOG" == *"--method POST"*"/comments"* ]] || bad+=" no-comments-POST"
     [[ "$STEP_LOG" == *"--method DELETE"*"/labels/human-approved"* ]] || bad+=" no-human-approved-DELETE"
     [[ "$STEP_GOUT" != *"held="* ]] || bad+=" held-set"
+    [[ "$STEP_GOUT" != *"recorded="* ]] || bad+=" recorded-set"
     printf '%s' "$bad"
 }
 # ds_held_bad <value> — prints what is wrong with a held outcome (empty when it is one).
@@ -1565,6 +1622,7 @@ ds_held_bad() {
     [[ "$STEP_GOUT" == *"held=$1"* ]] || bad+=" no-held=$1"
     [[ "$STEP_LOG" != *"--method POST"* ]] || bad+=" POST-ran"
     [[ "$STEP_LOG" != *"--method DELETE"* ]] || bad+=" DELETE-ran"
+    [[ "$STEP_GOUT" != *"recorded="* ]] || bad+=" recorded-set"
     printf '%s' "$bad"
 }
 # ds_verdict <name> <bad> — pass when <bad> is empty.
@@ -1612,19 +1670,28 @@ ds_verdict "drop-step: missing lib revokes" "$bad"
 ds_mk e; printf 'human-approved\nauto-mergeable\n' > "$T/dh-ds-e/labels.state"
 run_step "$T/dh-ds-e" current
 bad=$(ds_revoke_bad)
-[ -z "$STEP_LABELS" ] || bad+=" labels-left[$STEP_LABELS]"
-[[ "$STEP_LOG" == *"--method DELETE"*"/labels/auto-mergeable"* ]] || bad+=" no-auto-mergeable-DELETE"
-ds_verdict "drop-step: (e) revoke removes auto-mergeable" "$bad"
-ds_mk ek; printf 'human-approved\nauto-mergeable\n' > "$T/dh-ds-ek/labels.state"; : > "$T/dh-ds-ek/keep-labels"
-run_step "$T/dh-ds-ek" current
-bad=$(ds_revoke_bad)
+[ "$STEP_LABELS" = "auto-mergeable" ] || bad+=" labels-not-only-auto-mergeable[$STEP_LABELS]"
 [[ "$STEP_LOG" != *"/labels/auto-mergeable"* ]] || bad+=" auto-mergeable-DELETE-ran"
-ds_verdict "drop-step: (e) re-added approval keeps auto-mergeable" "$bad"
-ds_mk ef; printf 'human-approved\nauto-mergeable\n' > "$T/dh-ds-ef/labels.state"; : > "$T/dh-ds-ef/fail-am-delete"
-run_step "$T/dh-ds-ef" current
-bad=$(ds_revoke_bad)
-[[ "$STEP_OUT" == *"Could not remove auto-mergeable"* ]] || bad+=" no-warning"
-ds_verdict "drop-step: auto-mergeable delete failure keeps the drop" "$bad"
+ds_verdict "drop-step: a revoke leaves auto-mergeable alone" "$bad"
+RS_BODY=$( source "$LIB"; hs_record_comment_body "$A" "$MH_H1" )
+ds_mk rs; dh_record ds-rs "$A"
+DS_VERDICT=record DS_BODY_TEXT="$RS_BODY" run_step "$T/dh-ds-rs" current
+bad=""; [ "$STEP_RC" = 0 ] || bad+=" rc=$STEP_RC"
+[[ "$STEP_LOG" == *"--method POST"*"/comments"* ]] || bad+=" no-comments-POST"
+[[ "$STEP_GOUT" == *"recorded=true"* ]] || bad+=" no-recorded"
+[[ "$STEP_LOG" != *"--method DELETE"* ]] || bad+=" DELETE-ran"
+ds_verdict "record-step: posted record sets recorded=true" "$bad"
+ds_mk rk; dh_record ds-rk "$A"; printf 'auto-mergeable\n' > "$T/dh-ds-rk/labels.state"
+DS_VERDICT=record DS_BODY_TEXT="$RS_BODY" run_step "$T/dh-ds-rk" current
+bad=""; [ "$STEP_RC" = 0 ] || bad+=" rc=$STEP_RC"
+[[ "$STEP_OUT" == *"Record skipped"* ]] || bad+=" not-skipped"
+[[ "$STEP_GOUT" != *"recorded="* ]] || bad+=" recorded-set"
+ds_verdict "record-step: skipped record sets no recorded" "$bad"
+ds_mk rf; dh_record ds-rf "$A"; : > "$T/dh-ds-rf/fail-comment-post"
+DS_VERDICT=record DS_BODY_TEXT="$RS_BODY" run_step "$T/dh-ds-rf" current
+bad=""; [ "$STEP_RC" != 0 ] || bad+=" rc-zero"
+[[ "$STEP_GOUT" != *"recorded="* ]] || bad+=" recorded-set"
+ds_verdict "record-step: failed record POST sets no recorded" "$bad"
 
 # The runner executes the real hold point: neutralise it and case (b) goes red.
 DS_MUT_WF="$T/drop-step-mut.yml"
@@ -1639,8 +1706,127 @@ else
     h_fail "drop-step: anchor mutant goes red" "the (b) checks still passed on a step that exits at the anchor"
 fi
 
+# hs_dispatch_step_body <workflow_file> — the run block of post-status's
+# newer-head dispatch step, de-indented. Anchored on the unique step name.
+hs_dispatch_step_body() {
+    awk '
+        $0 == "      - name: Dispatch the gate for a newer head after a record" { s = 1; next }
+        s && /^      - name: / { s = 0; r = 0 }
+        s && /^  [a-z]/ { s = 0; r = 0 }
+        s && $0 == "        run: |" { r = 1; next }
+        s && r { sub(/^          /, ""); print }
+    ' "$1"
+}
+DD_ANCHOR='# Newer-head dispatch point (backlog#2250).'
+DD_STEP="$T/dispatch-step-body.sh"
+hs_dispatch_step_body "$HS_WF" > "$DD_STEP"
+DD_ANCHOR_N=$(command grep -cxF "$DD_ANCHOR" "$DD_STEP" || true)
+if [ "$DD_ANCHOR_N" = 1 ]; then h_pass "dispatch-step: anchor comment is unique"; else h_fail "dispatch-step: anchor comment is unique" "found $DD_ANCHOR_N anchor lines"; fi
+
+# run_dispatch_step <dir> <lib_mode> — runs the extracted dispatch step in <dir>/ws.
+# <dir> files: live-head (the PR read prints it), fail-pr-read, fail-dispatch.
+# lib_mode: current | old (hs_moved_head unset) | none. Overrides: DD_PR, DD_BODY.
+# Sets DSTEP_RC, DSTEP_OUT, DSTEP_LOG.
+run_dispatch_step() {
+    local d="$1" mode="$2" body_file="${DD_BODY:-$DD_STEP}"
+    mkdir -p "$d/bin" "$d/ws/bin/lib"
+    cat > "$d/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+d="$HS_STUB_DIR"; a="$*"
+printf '%s\n' "$a" >> "$d/gh.log"
+case "$a" in
+    "workflow run"*) [ -f "$d/fail-dispatch" ] && exit 1; exit 0 ;;
+    *"/pulls/"*) [ -f "$d/fail-pr-read" ] && exit 1; cat "$d/live-head" ;;
+    *) exit 1 ;;
+esac
+STUB
+    chmod +x "$d/bin/gh"
+    : > "$d/gh.log"
+    rm -f "$d/ws/bin/lib/human-signoff-classifier.sh"
+    case "$mode" in
+        current) cp "$LIB" "$d/ws/bin/lib/human-signoff-classifier.sh" ;;
+        old) cp "$LIB" "$d/ws/bin/lib/human-signoff-classifier.sh"
+             printf '\nunset -f hs_moved_head\n' >> "$d/ws/bin/lib/human-signoff-classifier.sh" ;;
+        *) ;;
+    esac
+    cp "$body_file" "$d/step.sh"
+    DSTEP_RC=0
+    # shellcheck disable=SC2016  # expands in the child bash
+    DSTEP_OUT=$(cd "$d/ws" && env -i PATH="$d/bin:$PATH" HOME="$HOME" HS_STUB_DIR="$d" GH_TOKEN=x \
+        GH_REPO=a-jay85/IBL5 PR="${DD_PR-7}" HEAD_SHA="$MH_H1" \
+        bash -c 'set -euo pipefail; source "$0"' "$d/step.sh" 2>&1) || DSTEP_RC=$?
+    DSTEP_LOG=$(cat "$d/gh.log")
+}
+DD_WANT="workflow run human-signoff.yml --repo a-jay85/IBL5 --ref master -f pr_number=7 -f head_sha=$MH_H2"
+dd_mk() { mkdir -p "$T/dd-$1"; printf '%s\n' "$2" > "$T/dd-$1/live-head"; }
+dd_verdict() { if [ -z "$2" ]; then h_pass "$1"; else h_fail "$1" "bad:$2; rc=$DSTEP_RC out: $DSTEP_OUT; log: $DSTEP_LOG"; fi; }
+
+dd_mk mv "$MH_H2"; run_dispatch_step "$T/dd-mv" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" == *"$DD_WANT"* ]] || bad+=" no-H2-dispatch"
+dd_verdict "dispatch-step: two-head update-branch dispatches the newer head" "$bad"
+dd_mk same "$MH_H1"; run_dispatch_step "$T/dd-same" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" != *"workflow run"* ]] || bad+=" dispatched"
+dd_verdict "dispatch-step: unmoved head does not dispatch" "$bad"
+dd_mk rd "$MH_H2"; : > "$T/dd-rd/fail-pr-read"; run_dispatch_step "$T/dd-rd" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" != *"workflow run"* ]] || bad+=" dispatched"
+[[ "$DSTEP_OUT" == *"could not re-read PR #7"* ]] || bad+=" no-warning"
+dd_verdict "dispatch-step: failed PR read does not dispatch" "$bad"
+dd_mk fd "$MH_H2"; : > "$T/dd-fd/fail-dispatch"; run_dispatch_step "$T/dd-fd" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_OUT" == *"Could not dispatch human-signoff for $MH_H2"* ]] || bad+=" no-warning"
+dd_verdict "dispatch-step: failed dispatch warns and exits 0" "$bad"
+dd_mk np "$MH_H2"; DD_PR='' run_dispatch_step "$T/dd-np" current
+bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" != *"workflow run"* ]] || bad+=" dispatched"
+dd_verdict "dispatch-step: empty PR number does not dispatch" "$bad"
+for m in old none; do
+    dd_mk "$m" "$MH_H2"; run_dispatch_step "$T/dd-$m" "$m"
+    bad=""; [ "$DSTEP_RC" = 0 ] || bad+=" rc=$DSTEP_RC"; [[ "$DSTEP_LOG" != *"workflow run"* ]] || bad+=" dispatched"
+    [[ "$DSTEP_OUT" == *"base lib has no hs_moved_head"* ]] || bad+=" no-base-lib-warning"
+    dd_verdict "dispatch-step: $m lib warns and does not dispatch" "$bad"
+done
+# The runner executes the real step: an exit at the anchor makes the two-head dispatch case go red.
+DD_MUT_WF="$T/dispatch-step-mut.yml"
+awk -v a="          $DD_ANCHOR" '{ print } $0 == a { print "          exit 0" }' "$HS_WF" > "$DD_MUT_WF"
+DD_MUT_STEP="$T/dispatch-step-mut-body.sh"
+hs_dispatch_step_body "$DD_MUT_WF" > "$DD_MUT_STEP"
+dd_mk mut "$MH_H2"; DD_BODY="$DD_MUT_STEP" run_dispatch_step "$T/dd-mut" current
+if [[ "$DSTEP_LOG" != *"$DD_WANT"* ]] && ! cmp -s "$DD_STEP" "$DD_MUT_STEP"; then
+    h_pass "dispatch-step: anchor mutant goes red"
+else
+    h_fail "dispatch-step: anchor mutant goes red" "the two-head dispatch still ran on a step that exits at the anchor"
+fi
+
+# two-head chain (backlog#2250): H2's write step holds (rescued), the approving
+# run for H1 dispatches H2, and the dispatched run for H2 keeps.
+ds_mk th; dh_record ds-th "$A"
+run_step "$T/dh-ds-th" current
+bad=$(ds_held_bad rescued)
+dd_mk th "$MH_H2"; run_dispatch_step "$T/dd-th" current
+[[ "$DSTEP_LOG" == *"$DD_WANT"* ]] || bad+=" no-H2-dispatch"
+( source "$LIB"; hs_eval_approval dispatch "" "ui-paths" "human-approved" "$A" "$T/dh-ds-th/comments.json" >/dev/null; [ "$HS_VERDICT" = keep ] ) || bad+=" dispatch-eval-not-keep"
+ds_verdict "two-head: held drop on H2, approving run dispatches H2, dispatched run keeps" "$bad"
+
+# two-head (backlog#2250): the dispatched run for H2 reads the approving run's record and keeps.
+ds_mk thk; dh_record ds-thk "$A"
+if ( source "$LIB"; hs_eval_approval dispatch "" "ui-paths" "human-approved" "$A" "$T/dh-ds-thk/comments.json" >/dev/null; [ "$HS_VERDICT" = keep ] ); then
+    h_pass "two-head: dispatch evaluation of H2 with a matching record keeps"
+else
+    h_fail "two-head: dispatch evaluation of H2 with a matching record keeps" "hs_eval_approval dispatch did not keep on a matching record"
+fi
+
+mh_case() { # name expect_rc expect_out rec live
+    local out rc=0
+    out=$( source "$LIB"; hs_moved_head "$4" "$5" ) || rc=$?
+    if [ "$rc" = "$2" ] && [ "$out" = "$3" ]; then h_pass "$1"; else h_fail "$1" "rc=$rc out=[$out]"; fi
+}
+mh_case "moved-head: differing heads print the live head" 0 "$MH_H2" "$MH_H1" "$MH_H2"
+mh_case "moved-head: equal heads do not dispatch" 1 "" "$MH_H1" "$MH_H1"
+mh_case "moved-head: uppercase live head does not dispatch" 1 "" "$MH_H1" "ABCDEF0000000000000000000000000000000000"
+mh_case "moved-head: null literal live head does not dispatch" 1 "" "$MH_H1" "null"
+mh_case "moved-head: 39-char live head does not dispatch" 1 "" "$MH_H1" "222222222222222222222222222222222222222"
+mh_case "moved-head: empty live head does not dispatch" 1 "" "$MH_H1" ""
+
 # hs_status_wiring_ok <workflow_file> [part] — rc 0 when the write job's outputs
-# reach post-status and the needs-a-human label job. part: post-needs | post-held
+# reach post-status and the needs-a-human label job. part: post-needs | post-held | post-dispatch
 # | need-needs | need-held | write; none checks all.
 # shellcheck disable=SC2016  # literal workflow text
 hs_status_wiring_ok() {
@@ -1656,6 +1842,10 @@ hs_status_wiring_ok() {
         command grep -qF 'HELD: ${{ needs.human-approved-fingerprint.outputs.held }}' <<< "$post" || return 1
         command grep -qE 'if \[ -n "\$\{HELD:-\}" \]; then .*exit 0; fi$' <<< "$post" || return 1
     fi
+    if [ "$part" = all ] || [ "$part" = post-dispatch ]; then
+        command grep -qxF "        if: \${{ !cancelled() && github.event_name == 'workflow_run' && needs.human-approved-fingerprint.outputs.recorded == 'true' }}" <<< "$post" || return 1
+        command grep -qxF "        if: \${{ needs.human-signoff.outputs.verdict != 'superseded' || needs.human-approved-fingerprint.outputs.recorded == 'true' }}" <<< "$post" || return 1
+    fi
     if [ "$part" = all ] || [ "$part" = need-needs ]; then
         command grep -qxF '    needs: [human-signoff, human-approved-fingerprint]' <<< "$need" || return 1
         command grep -qE '^    if: .*!cancelled\(\)' <<< "$need" || return 1
@@ -1667,6 +1857,7 @@ hs_status_wiring_ok() {
     if [ "$part" = all ] || [ "$part" = write ]; then
         command grep -qxF '      actions: read' <<< "$write" || return 1
         command grep -qF 'held: ${{ steps.write.outputs.held }}' <<< "$write" || return 1
+        command grep -qF 'recorded: ${{ steps.write.outputs.recorded }}' <<< "$write" || return 1
         command grep -qE '^ +id: write$' <<< "$write" || return 1
     fi
     return 0
@@ -1676,9 +1867,10 @@ hs_wiring_case() { # name part
 }
 hs_wiring_case "wf: post-status waits for the write job" post-needs
 hs_wiring_case "wf: post-status posts nothing when held" post-held
+hs_wiring_case "wf: newer-head dispatch needs a posted record from a workflow_run run" post-dispatch
 hs_wiring_case "wf: needs-a-human label waits for the write job" need-needs
 hs_wiring_case "wf: needs-a-human label skips when held" need-held
-hs_wiring_case "wf: write job grants actions: read" write
+hs_wiring_case "wf: write job grants actions: read and publishes recorded" write
 
 # ds_wf_mut <old> <new> — a scratch copy with the first <old> replaced by <new>.
 # Prints the path; empty when <old> is absent.
@@ -1952,7 +2144,7 @@ HS_VARIANT_TITLES="feat(ui): x|FEAT: x|feat!: x"
 
 # check_fixture <action> <title> <label> <changes-title> <pr-labels>
 check_fixture() {
-    local action=$1 title=$2 label=$3 ch=$4 prl=$5 ev tag nonfilt
+    local action=$1 title=$2 label=$3 ch=$4 prl=$5 ev tag
     ev=$(mk_event "$action" "$title" "$label" "$ch" "$prl") || {
         h_fail "mk_event $action $title $label"
         return 0
@@ -1973,22 +2165,6 @@ check_fixture() {
             fi
             ;;
     esac
-
-    # Non-filterable events: payload cannot prove irrelevance.
-    nonfilt=0
-    case "$action" in
-        opened | reopened | synchronize | ready_for_review | auto_merge_enabled | auto_merge_disabled) nonfilt=1 ;;
-    esac
-    [ "$label" = "human-approved" ] && nonfilt=1
-    { [ "$action" = "edited" ] && [ "$ch" = "y" ]; } && nonfilt=1
-    if [ "$nonfilt" -eq 1 ] || [ "$label" = "auto-mergeable" ]; then
-        job_would_run "$WF_DIR/auto-mergeable-label.yml" sync-label "$ev"
-        if [ "$JOB_RESULT" = "run" ]; then
-            h_pass "nonfilterable auto-mergeable-label.yml sync-label $tag"
-        else
-            h_fail "nonfilterable auto-mergeable-label.yml sync-label $tag" "result $JOB_RESULT"
-        fi
-    fi
 }
 
 while IFS='|' read -r fx_action fx_label fx_ch fx_prl; do
@@ -2049,7 +2225,7 @@ hs_if_expect() {
         human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true'" ;;
         post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
-        human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop') && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         *) return 1 ;;
     esac
 }
@@ -2065,19 +2241,11 @@ else
 fi
 wf_job_if "$WF_DIR/human-signoff.yml" human-signoff > /dev/null 2>&1
 expect "wf_job_if human-signoff exit code (expected-rc variable)" "$HS_JOB_IF_RC_EXPECTED" "$?"
-# Negative path: a scratch copy of auto-mergeable-label.yml with the job `if:` deleted.
-sed '/^    if: /d' "$WF_DIR/auto-mergeable-label.yml" > "$EV_DIR/am-noif.yml"
-wf_job_if "$EV_DIR/am-noif.yml" sync-label > /dev/null 2>&1
-expect "wf_job_if sync-label without if: exits 1" 1 "$?"
+# auto-mergeable-label.yml carries no job-level `if:` (the label only mirrors armed state).
+wf_job_if "$WF_DIR/auto-mergeable-label.yml" sync-label > /dev/null 2>&1
+expect "wf_job_if sync-label has no job if (exits 1)" 1 "$?"
 wf_job_if "$WF_DIR/human-signoff.yml" no-such-job > /dev/null 2>&1
 expect "wf_job_if no-such-job exits 2" 2 "$?"
-out=$(wf_job_if "$WF_DIR/auto-mergeable-label.yml" sync-label)
-rc=$?
-if [ "$rc" -eq 0 ] && [ "${out#'github.event.pull_request.merged != true && !('}" != "$out" ]; then
-    h_pass "wf_job_if sync-label positive path"
-else
-    h_fail "wf_job_if sync-label positive path" "rc=$rc out=[$out]"
-fi
 # shellcheck disable=SC2016 # literal workflow expression text, not shell expansion
 printf 'jobs:\n  a:\n    if: |\n      x\n  b:\n    if: ${{ (x &&\n' > "$EV_DIR/multi.yml"
 wf_job_if "$EV_DIR/multi.yml" a > /dev/null 2>&1
@@ -2094,23 +2262,7 @@ fi
 
 # ---- workflow structure guards (Phase 4) ----
 # Every expectation below is a literal. Nothing is computed from workflow text
-# except the two `if:` / `group:` strings the identity rows compare to each other.
-
-# group_pred <workflow-file> <group-prefix> — sets GP to the predicate P of the
-# group shape `(P) && format('<prefix>-{0}-skip-{1}', ...) || format('<prefix>-{0}', ...)`.
-# Returns 1 (GP empty) when the group is absent or has another shape. Silent.
-GP=""
-group_pred() {
-    local grp re
-    GP=""
-    grp=$(wf_concurrency_group "$1") || return 1
-    re="^\\((.*)\\) && format\\('$2-\\{0\\}-skip-\\{1\\}', github\\.event\\.pull_request\\.number, github\\.run_id\\) \\|\\| format\\('$2-\\{0\\}', github\\.event\\.pull_request\\.number\\)\$"
-    if [[ "$grp" =~ $re ]]; then
-        GP="${BASH_REMATCH[1]}"
-        return 0
-    fi
-    return 1
-}
+# except the `if:` / `group:` strings the identity rows compare to each other.
 
 # hs_group_ok <workflow-file> — 0 when human-signoff's group is exactly
 # HS_GROUP_EXPECT: one group per PR and trigger file, plus a per-run suffix
@@ -2122,22 +2274,13 @@ hs_group_ok() {
 }
 
 # hs_no_skip_ok <workflow-file> — 0 when the human-signoff job carries exactly
-# its pinned `if:` and the group has no skip arm (4a). am_ident_ok <workflow-file> — 0 when the
-# sync-label `if:` equals the merged guard plus the negated group predicate.
-# Silent, so mutants can reuse them.
+# its pinned `if:` and the group has no skip arm (4a). Silent, so mutants can reuse it.
 hs_no_skip_ok() {
     local ifx
     hs_group_ok "$1" || return 1
     ifx=$(wf_job_if "$1" human-signoff 2> /dev/null) || return 1
     [ "$ifx" = "$(hs_if_expect human-signoff)" ]
 }
-am_ident_ok() {
-    local ifx
-    group_pred "$1" auto-mergeable-label || return 1
-    ifx=$(wf_job_if "$1" sync-label) || return 1
-    [ "$ifx" = "github.event.pull_request.merged != true && !($GP)" ]
-}
-
 # ---- 4a. predicate identity ----
 if hs_group_ok "$WF_DIR/human-signoff.yml"; then
     h_pass "group shape human-signoff.yml (approve + shared arms, no skip arm)"
@@ -2149,35 +2292,12 @@ if hs_no_skip_ok "$WF_DIR/human-signoff.yml"; then
 else
     h_fail "hs job never skips" "job has an if: or the group has a skip arm"
 fi
-if ! group_pred "$WF_DIR/auto-mergeable-label.yml" auto-mergeable-label; then
-    h_fail "group shape auto-mergeable-label.yml"
-fi
-if am_ident_ok "$WF_DIR/auto-mergeable-label.yml"; then
-    h_pass "am if == merged-guard && !(group predicate)"
-else
-    h_fail "am if == merged-guard && !(group predicate)" "job if and merged-guard + negated group predicate differ"
-fi
-AM_P=""
-group_pred "$WF_DIR/auto-mergeable-label.yml" auto-mergeable-label && AM_P=$GP
-
 # ---- 4b. guard contents ----
 HS_GROUP_TEXT=$(hs_wf_job_group "$WF_DIR/human-signoff.yml" human-signoff)
 case "$HS_GROUP_TEXT" in
     *"pull_request.title"* | *"-skip-"*) h_fail "hs group names no title and no skip arm" "[$HS_GROUP_TEXT]" ;;
     *) h_pass "hs group names no title and no skip arm" ;;
 esac
-am_bad=""
-case "$AM_P" in *"!= 'human-approved'"*) ;; *) am_bad="$am_bad missing human-approved;" ;; esac
-case "$AM_P" in *"!= 'auto-mergeable'"*) ;; *) am_bad="$am_bad missing auto-mergeable;" ;; esac
-case "$AM_P" in
-    *"contains(github.event.pull_request.title"*) am_bad="$am_bad title guard present: update Phase 3's reasoning in the ADR (the am title guard is deliberately absent);" ;;
-esac
-if [ -z "$am_bad" ]; then
-    h_pass "am predicate names both labels"
-else
-    h_fail "am predicate names both labels" "$am_bad"
-fi
-
 # ---- 4c. every job is guarded or explicitly exempt ----
 # wf_job_ids <workflow-file> — job ids under the top-level `jobs:` key.
 wf_job_ids() {
@@ -2218,13 +2338,6 @@ hs_job_ok() {
     done
     return 0
 }
-# am_job_ok <workflow-file> <job-id> — EXEMPT_AM is empty: every job must equal the 4a string.
-am_job_ok() {
-    local ifx
-    group_pred "$1" auto-mergeable-label || return 1
-    ifx=$(wf_job_if "$1" "$2") || return 1
-    [ "$ifx" = "github.event.pull_request.merged != true && !($GP)" ]
-}
 HS_IDS=$(wf_job_ids "$WF_DIR/human-signoff.yml")
 if [ -z "$HS_IDS" ]; then
     h_fail "hs job ids found" "wf_job_ids printed nothing"
@@ -2237,18 +2350,14 @@ while IFS= read -r job_id; do
         h_fail "hs job $job_id guarded-or-exempt" "if: differs from its pinned string, or the job has a second if:"
     fi
 done <<< "$HS_IDS"
-AM_IDS=$(wf_job_ids "$WF_DIR/auto-mergeable-label.yml")
-if [ -z "$AM_IDS" ]; then
-    h_fail "am job ids found" "wf_job_ids printed nothing"
+# auto-mergeable-label.yml carries no job-level `if:` and no skip group: the label
+# mirrors GitHub's armed state on every event it triggers on.
+AM_BLK_ALL=$(command grep -E '^    if: |^  group: .*skip' "$WF_DIR/auto-mergeable-label.yml" || true)
+if [ -z "$AM_BLK_ALL" ]; then
+    h_pass "am workflow has no job if and no skip group"
+else
+    h_fail "am workflow has no job if and no skip group" "[$AM_BLK_ALL]"
 fi
-while IFS= read -r job_id; do
-    [ -n "$job_id" ] || continue
-    if am_job_ok "$WF_DIR/auto-mergeable-label.yml" "$job_id"; then
-        h_pass "am job $job_id guarded-or-exempt"
-    else
-        h_fail "am job $job_id guarded-or-exempt" "job if differs from merged-guard && !(group predicate)"
-    fi
-done <<< "$AM_IDS"
 
 # pr-meta-checks stays unfiltered: one plain concurrency group (Phase 5 decision).
 # shellcheck disable=SC2016 # literal workflow expression text, not shell expansion
@@ -2261,7 +2370,6 @@ h_eq "pr-meta-checks has no skip group" "$PMC_GROUP_EXPECT" "$PMC_GROUP_ACTUAL"
 EXPECT=()
 tbl() { EXPECT+=("$1|$2|$3|$4|$5|$6|$7"); }
 HS_WF="human-signoff-trigger.yml|trigger"
-AM_WF="auto-mergeable-label.yml|sync-label"
 
 for t_act in opened reopened synchronize ready_for_review; do
     for t_title in "feat: x" "fix: x"; do
@@ -2286,32 +2394,11 @@ for t_title in "feat: x" "fix: x"; do
     tbl "$HS_WF" edited "$t_title" - r - run
 done
 
-for t_act in opened reopened synchronize ready_for_review auto_merge_enabled auto_merge_disabled; do
-    for t_title in "feat: x" "fix: x"; do
-        tbl "$AM_WF" "$t_act" "$t_title" - n - run
-    done
-done
-for t_title in "feat: x" "fix: x"; do
-    for t_lbl in human-approved auto-mergeable; do
-        tbl "$AM_WF" labeled "$t_title" "$t_lbl" n "$t_lbl" run
-        tbl "$AM_WF" unlabeled "$t_title" "$t_lbl" n - run
-    done
-    for t_lbl in needs-a-human mutation-test; do
-        tbl "$AM_WF" labeled "$t_title" "$t_lbl" n "$t_lbl" skip
-        tbl "$AM_WF" unlabeled "$t_title" "$t_lbl" n - skip
-    done
-    tbl "$AM_WF" edited "$t_title" - y - run
-    tbl "$AM_WF" edited "$t_title" - b - skip
-    tbl "$AM_WF" edited "$t_title" - r - run
-done
-tbl "$AM_WF" opened "fix: x" - m - skip
-
-# Vacuity guard: enough rows; human-signoff has run rows and no skip row;
-# sync-label has at least one run and one skip row.
-if [ "${#EXPECT[@]}" -ge 60 ]; then
-    h_pass "table vacuity guard: at least 60 rows"
+# Vacuity guard: enough rows; human-signoff has run rows and no skip row.
+if [ "${#EXPECT[@]}" -ge 50 ]; then
+    h_pass "table vacuity guard: at least 50 rows"
 else
-    h_fail "table vacuity guard: at least 60 rows" "only ${#EXPECT[@]} rows"
+    h_fail "table vacuity guard: at least 50 rows" "only ${#EXPECT[@]} rows"
 fi
 t_run=0
 t_skip=0
@@ -2326,21 +2413,6 @@ if [ "$t_run" -ge 30 ] && [ "$t_skip" -eq 0 ]; then
 else
     h_fail "table vacuity guard: human-signoff has only run rows" "run=$t_run skip=$t_skip"
 fi
-t_key="auto-mergeable-label.yml|sync-label"
-t_run=0
-t_skip=0
-for t_row in "${EXPECT[@]}"; do
-    case "$t_row" in
-        "$t_key|"*"|run") t_run=$((t_run + 1)) ;;
-        "$t_key|"*"|skip") t_skip=$((t_skip + 1)) ;;
-    esac
-done
-if [ "$t_run" -ge 1 ] && [ "$t_skip" -ge 1 ]; then
-    h_pass "table vacuity guard: $t_key has run and skip rows"
-else
-    h_fail "table vacuity guard: $t_key has run and skip rows" "run=$t_run skip=$t_skip"
-fi
-
 for t_row in "${EXPECT[@]}"; do
     IFS='|' read -r t_wf t_job t_action t_title t_label t_ch t_prl t_want <<< "$t_row"
     t_name="table $t_wf $t_job $t_action $t_title $t_label $t_ch"
@@ -2501,23 +2573,6 @@ elif hs_job_ok "$M2D" mark-pending; then
     h_fail "mutant hs-if-second per-job guard catches it" "accepted"
 else
     h_pass "mutant hs-if-second per-job guard catches it"
-fi
-
-# 4. am-if-drops-auto-mergeable: label clause removed from the sync-label `if:` only.
-M4="$EV_DIR/m-am-if-drops-auto-mergeable.yml"
-if mutate am-if-drops-auto-mergeable "$WF_DIR/auto-mergeable-label.yml" "$M4" -e "/^    if: /s/ && github.event.label.name != 'auto-mergeable'//"; then
-    EV_M4=$(mk_event unlabeled "fix: x" auto-mergeable n -)
-    job_would_run "$M4" sync-label "$EV_M4"
-    if [ "$JOB_RESULT" = "skip" ]; then
-        h_pass "mutant am-if-drops-auto-mergeable evaluator exposes the hole"
-    else
-        h_fail "mutant am-if-drops-auto-mergeable evaluator exposes the hole" "result $JOB_RESULT"
-    fi
-    if am_ident_ok "$M4"; then
-        h_fail "mutant am-if-drops-auto-mergeable identity guard catches it" "identity still equal"
-    else
-        h_pass "mutant am-if-drops-auto-mergeable identity guard catches it"
-    fi
 fi
 
 # 5. meta-checks-adds-if: a job `if:` inserted under `name: Meta checks`.
@@ -3159,6 +3214,9 @@ printf '%s\n' '{"renderedCells":4,"changedCells":[],"newCells":[],"comparerSelfT
 printf '%s\n' '{"renderedCells":4,"changedCells":[{"title":"x"}],"newCells":[],"comparerSelfTest":"pass"}' > "$UI_TMP/zip-dirty/vr-gallery.json"
 (cd "$UI_TMP/zip-clean" && zip -q ../clean.zip vr-gallery.json)
 (cd "$UI_TMP/zip-dirty" && zip -q ../dirty.zip vr-gallery.json)
+mkdir -p "$UI_TMP/zip-noselftest"
+printf '%s\n' '{"renderedCells":4,"changedCells":[],"newCells":[]}' > "$UI_TMP/zip-noselftest/vr-gallery.json"
+(cd "$UI_TMP/zip-noselftest" && zip -q ../vrneed-noselftest.zip vr-gallery.json)
 cat > "$UI_TMP/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -3385,6 +3443,72 @@ expect "ui_fetch_gallery_gh: an in-progress trusted run with no artifact keeps w
 expect "ui_fetch_gallery_gh: an untrusted completed run never stops the wait" 1 \
     "$(ui_fetch_rc "{\"workflow_runs\":[$(ui_run 5 "$UI_HEAD" "$UI_E2E" pull_request '[{"number":99}]' other o/r completed)]}" '{"artifacts":[]}')"
 
+# ---- E2E-side reuse decision (ui_vr_needed / --vr-needed) ----
+# The E2E workflow asks this on a memo hit. It must print false only when
+# human-signoff would accept a gallery without a new VR run on the head.
+printf 'README.md\n' >"$UI_TMP/vrneed-docs-paths.txt"
+printf 'ibl5/modules/Foo/index.php\n' >"$UI_TMP/vrneed-ui-paths.txt"
+{ cat "$RENDERABLE"; printf 'bin/ci-memo\n'; } >"$UI_TMP/vrneed-machinery-paths.txt"
+{ cat "$RENDERABLE"; printf 'bin/ci-memo-x\n'; } >"$UI_TMP/vrneed-machinery-near-miss-paths.txt"
+: >"$UI_TMP/vrneed-empty-paths.txt"
+# ui_vrneed_case <name> <want> <paths_file> <runs> <arts> <compare> [zip] [env...]
+ui_vrneed_case() {
+    local name="$1" want="$2" paths="$3" runs="$4" arts="$5" cmp="$6" zipf="${7:-$UI_TMP/clean.zip}" got a unset_list=""
+    local -a envargs=()
+    shift 7 2>/dev/null || shift $#
+    for a in "$@"; do
+        case "$a" in
+            -*) unset_list="$unset_list ${a#-}" ;;
+            *) envargs+=("$a") ;;
+        esac
+    done
+    # shellcheck disable=SC2016  # $1, $2 and $UI_UNSET expand inside the child bash
+    got=$(env PATH="$UI_TMP/fakebin:$PATH" GH_REPO=o/r HEAD_SHA="$UI_HEAD" PR=42 \
+        HEAD_REF=feat HEAD_REPO=o/r \
+        UI_MEMO_PATHS_FILE="$UI_TMP/e2e.paths" UI_UNSET="$unset_list" \
+        MOCK_RUNS="$runs" MOCK_ARTS="$arts" MOCK_ZIP="$zipf" MOCK_JOBS="$M_JOBS" MOCK_COMPARE="$cmp" \
+        ${envargs[@]+"${envargs[@]}"} \
+        bash -c 'for v in $UI_UNSET; do unset "$v"; done; exec bash "$1" --vr-needed "$2" someone' \
+        _ "$UI_LIB" "$paths" 2>/dev/null) || got="rc=$?"
+    same "$name" "$got" "$want"
+}
+# ui_vrneed_rc_case <name> <args...>: a malformed CLI call must exit 64.
+ui_vrneed_rc_case() {
+    local name="$1" rc=0
+    shift
+    env PATH="$UI_TMP/fakebin:$PATH" bash "$UI_LIB" "$@" >/dev/null 2>&1 </dev/null || rc=$?
+    same "$name" "$rc" 64
+}
+ui_vrneed_case "vrneed-diverged: #4717 shape, a rebased head with only a diverged same-PR gallery needs VR" true \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$(ui_compare diverged README.md)"
+ui_vrneed_case "vrneed-not-renderable: a non-UI memo hit keeps the VR skip" false \
+    "$UI_TMP/vrneed-docs-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-clean-reuse: an acceptable same-PR gallery keeps the VR skip" false \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-gating-reuse: a reused gallery with a changed cell still counts" false \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$M_CMP" "$UI_TMP/dirty.zip"
+ui_vrneed_case "vrneed-malformed-gallery: a gallery without the self-test marker needs VR" true \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$M_CMP" "$UI_TMP/vrneed-noselftest.zip"
+ui_vrneed_case "vrneed-no-source: no earlier same-PR run needs VR" true \
+    "$RENDERABLE" "{\"workflow_runs\":[$UI_RUN_HEAD]}" '{"artifacts":[]}' "$M_CMP"
+ui_vrneed_case "vrneed-src-expired: an expired source gallery needs VR" true \
+    "$RENDERABLE" "$M_RUNS" "$M_ART_EXPIRED" "$M_CMP"
+ui_vrneed_case "vrneed-other-pr: a gallery from another PR needs VR" true \
+    "$RENDERABLE" "$(m_runs_with_src "$(ui_run 800 "$UI_SRC" "$UI_E2E" pull_request '[{"number":43}]' other o/r completed success)")" \
+    "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-ui-path-no-source: a UI-path diff with no gallery needs VR" true \
+    "$UI_TMP/vrneed-ui-paths.txt" "$M_RUNS" '{"artifacts":[]}' "$M_CMP"
+ui_vrneed_case "vrneed-memo-machinery: a PR editing bin/ci-memo needs VR" true \
+    "$UI_TMP/vrneed-machinery-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-memo-machinery-near-miss: bin/ci-memo-x is not the memo machinery" false \
+    "$UI_TMP/vrneed-machinery-near-miss-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-empty-paths: an empty PR path list needs VR" true \
+    "$UI_TMP/vrneed-empty-paths.txt" "$M_RUNS" "$M_ART" "$M_CMP"
+ui_vrneed_case "vrneed-api-down: an unreadable runs API needs VR" true \
+    "$RENDERABLE" "$M_RUNS" "$M_ART" "$M_CMP" "$UI_TMP/clean.zip" -MOCK_RUNS
+ui_vrneed_rc_case "vrneed-one-arg: --vr-needed with one argument exits 64" --vr-needed "$RENDERABLE"
+ui_vrneed_rc_case "vrneed-near-miss-eq: --vr-needed=x exits 64" --vr-needed=x "$RENDERABLE" someone
+ui_vrneed_rc_case "vrneed-unknown-flag: a misspelled flag exits 64" --vr-neded "$RENDERABLE" someone
 rm -rf "$UI_TMP"
 
 # ---- human-signoff.yml wiring for the UI hold (static) ----
@@ -3427,6 +3551,41 @@ else
     h_fail "workflow_e2e_uploads_gallery_json" "e2e-tests.yml has no artifact named ${UI_PREFIX}..."
 fi
 
+# ---- E2E memo hit still runs VR when no gallery is reusable ----
+# The ci-memo-check job block; both anchors are unique job keys.
+MEMO_BLOCK=$(awk '/^  ci-memo-check:$/{f=1} /^  e2e:$/{f=0} f' "$E2E_YML")
+# shellcheck disable=SC2016  # the needles are literal workflow text
+if grep -qF "needs.ci-memo-check.outputs.hit == 'true' && needs.ci-memo-check.outputs.vr_needed != 'false'" "$E2E_YML"; then
+    h_pass "workflow_e2e_memo_hit_vr_arm"
+else
+    h_fail "workflow_e2e_memo_hit_vr_arm" "the e2e job if has no memo-hit VR arm"
+fi
+# shellcheck disable=SC2016  # the needles are literal workflow text
+if grep -qF 'bash bin/lib/ui-change-classifier.sh --vr-needed' <<<"$MEMO_BLOCK" \
+    && grep -qF '[ "$v" = false ] || v=true' <<<"$MEMO_BLOCK" \
+    && grep -qF 'continue-on-error: true' <<<"$(awk '/- name: Decide whether the memo hit/{f=1} f' <<<"$MEMO_BLOCK")"; then
+    h_pass "workflow_memo_check_vr_needed_fails_open"
+else
+    h_fail "workflow_memo_check_vr_needed_fails_open" "the decision step must call --vr-needed and fail open"
+fi
+if grep -qF 'actions: read' <<<"$MEMO_BLOCK" && grep -qF 'pull-requests: read' <<<"$MEMO_BLOCK"; then
+    h_pass "workflow_memo_check_permissions"
+else
+    h_fail "workflow_memo_check_permissions" "ci-memo-check needs actions: read and pull-requests: read"
+fi
+VR_PATHS_JQ='.filename, (.previous_filename // empty)'
+if grep -qF "$VR_PATHS_JQ" <<<"$MEMO_BLOCK" && grep -qF "$VR_PATHS_JQ" "$REPO_ROOT/.github/workflows/human-signoff.yml"; then  # wiring-match-ok: greps a jq expression
+    h_pass "workflow_memo_check_paths_jq_matches_signoff"
+else
+    h_fail "workflow_memo_check_paths_jq_matches_signoff" "both workflows must list PR files with the same jq"
+fi
+# shellcheck disable=SC2016  # the needle is literal workflow text
+if grep -qF 'HEAD_SHA: ${{ github.event.pull_request.head.sha }}' <<<"$MEMO_BLOCK"; then
+    h_pass "workflow_memo_check_head_sha"
+else
+    h_fail "workflow_memo_check_head_sha" "the decision step must take HEAD_SHA from the PR head"
+fi
+
 # ---- live PR re-read after the gallery wait (stale-event-payload) ----
 # The sync run can wait UI_VR_ATTEMPTS x UI_VR_SLEEP seconds. Its payload
 # labels and head SHA are frozen at trigger time, so the gate re-reads both.
@@ -3459,23 +3618,59 @@ same "live re-read: unparseable JSON is rc 1" "$LV_OUT" "RC=1"
 
 # hs_live_reread_ok <workflow-file> — 0 when the eval step re-reads the live PR
 # after ui_workflow_verdict and before the first hs_pr_cleared, takes the live
-# labels, posts superseded on a moved head, and the label job skips superseded.
+# labels, sets STALE_HEAD on a moved head before the first hs_pr_cleared, and
+# the label job skips superseded.
 hs_live_reread_ok() {
     local v l a s c
     v=$(command grep -n -F -m1 'UI_VERDICT=$(ui_workflow_verdict' "$1" | cut -d: -f1)
     l=$(command grep -n -F -m1 'LIVE_LABELS=$(ui_live_pr_state "$HEAD_SHA" ui_fetch_pr_gh) || LIVE_RC=$?' "$1" | cut -d: -f1)
     a=$(command grep -n -F -m1 '0) LABELS="$LIVE_LABELS" ;;' "$1" | cut -d: -f1)
-    s=$(command grep -n -F -m1 'echo "verdict=superseded" >> "$GITHUB_OUTPUT"' "$1" | cut -d: -f1)
+    s=$(command grep -n -F -m1 'STALE_HEAD=1 ;;' "$1" | cut -d: -f1)
     c=$(command grep -n -F -m1 'hs_pr_cleared "$UI_VERDICT" "$LABELS"' "$1" | cut -d: -f1)
     [ -n "$v" ] && [ -n "$l" ] && [ -n "$a" ] && [ -n "$s" ] && [ -n "$c" ] || return 1
     [ "$v" -lt "$l" ] && [ "$l" -lt "$a" ] && [ "$a" -lt "$c" ] && [ "$s" -lt "$c" ] || return 1
-    [ "$(sed -n "$((s + 1))p" "$1" | tr -d ' ')" = "exit0;;" ] || return 1
+    [ "$a" -lt "$s" ] || return 1
     wf_job_block "$1" needs-a-human-label | command grep -qF 'if [ "$VERDICT" = "superseded" ]; then' || return 1
 }
 if hs_live_reread_ok "$HS_YML"; then
     h_pass "live re-read: human-signoff.yml re-reads the PR between the wait and the verdict"
 else
     h_fail "live re-read: human-signoff.yml re-reads the PR between the wait and the verdict" "wiring not found or out of order"
+fi
+# hs_stale_record_ok <workflow-file> — 0 when a moved head (ADR-0062 Update
+# 2026-12-11) maps the run's verdict through hs_stale_head_verdict after
+# hs_eval_approval, exits superseded on every non-record verdict before the
+# await, keeps verdict=superseded for a stale record, and the write job runs
+# and records only on stale_record == 'true' with verdict superseded.
+hs_stale_record_ok() {
+    local e d x w g t blk lbl
+    e=$(command grep -n -F -m1 'hs_eval_approval "$ACTION" "$EVENT_LABEL" "$UI_VERDICT" "$LABELS" "$FP" "$COMMENTS" || true' "$1" | cut -d: -f1)
+    d=$(command grep -n -F -m1 'HS_VERDICT=$(hs_stale_head_verdict "$HS_VERDICT" "$FP")' "$1" | cut -d: -f1)
+    x=$(command grep -n -F -m1 'echo "verdict=superseded" >> "$GITHUB_OUTPUT"' "$1" | cut -d: -f1)
+    w=$(command grep -n -F -m1 'hs_await_record "$HS_AWAIT_ATTEMPTS"' "$1" | cut -d: -f1)
+    g=$(command grep -n -F -m1 'if [ "$HS_VERDICT" != record ]; then' "$1" | cut -d: -f1)
+    t=$(command grep -n -F 'STALE_RECORD=true' "$1" | cut -d: -f1)
+    [ -n "$e" ] && [ -n "$d" ] && [ -n "$x" ] && [ -n "$w" ] && [ -n "$g" ] || return 1
+    [ "$e" -lt "$d" ] && [ "$d" -lt "$x" ] && [ "$x" -lt "$w" ] || return 1
+    [ "$(sed -n "$((x + 1))p" "$1" | tr -d ' ')" = "exit0" ] || return 1
+    [ "$d" -lt "$g" ] && [ "$g" -lt "$x" ] || return 1
+    [ "$(command grep -cF 'STALE_RECORD=true' "$1")" = 1 ] || return 1
+    [ "$x" -lt "$t" ] && [ "$t" -lt "$w" ] || return 1
+    command grep -qF 'echo "verdict=$OUT_VERDICT"' "$1" || return 1
+    command grep -qF 'echo "stale_record=$STALE_RECORD"' "$1" || return 1
+    [ "$(command grep -cF 'echo "verdict=$HS_VERDICT"' "$1")" = 0 ] || return 1
+    command grep -qF 'if [ "$STALE_RECORD" = true ]; then OUT_VERDICT=superseded; fi' "$1" || return 1
+    command grep -qF 'stale_record: ${{ steps.eval.outputs.stale_record }}' "$1" || return 1
+    blk=$(wf_job_block "$1" human-approved-fingerprint)
+    command grep -qF "|| (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded'))" <<< "$blk" || return 1
+    command grep -qF "VERDICT: \${{ (needs.human-signoff.outputs.verdict == 'superseded' && needs.human-signoff.outputs.stale_record == 'true') && 'record' || needs.human-signoff.outputs.verdict }}" <<< "$blk" || return 1
+    lbl=$(wf_job_block "$1" needs-a-human-label)
+    command grep -qF 'if [ "$VERDICT" = "superseded" ]; then' <<< "$lbl" || return 1
+}
+if hs_stale_record_ok "$HS_YML"; then
+    h_pass "stale record: human-signoff.yml records a moved head's approval and posts nothing for it"
+else
+    h_fail "stale record: human-signoff.yml records a moved head's approval and posts nothing for it" "wiring not found or out of order"
 fi
 LV_M1="$LV_TMP/m-no-reread.yml"
 sed '/LIVE_LABELS=$(ui_live_pr_state/d' "$HS_YML" > "$LV_M1"
@@ -3496,10 +3691,10 @@ else
     h_pass "mutant stale-labels: guard catches the payload labels kept"
 fi
 LV_M3="$LV_TMP/m-superseded-falls-through.yml"
-awk 'p && /exit 0 ;;/ { sub(/exit 0 ;;/, ";;") } { p = index($0, "verdict=superseded") > 0; print }' "$HS_YML" > "$LV_M3"
+awk 'p && /^ *exit 0$/ { p = 0; next } { p = index($0, "verdict=superseded") > 0; print }' "$HS_YML" > "$LV_M3"
 if cmp -s "$HS_YML" "$LV_M3"; then
     h_fail "mutant identical: superseded-falls-through"
-elif hs_live_reread_ok "$LV_M3"; then
+elif hs_stale_record_ok "$LV_M3"; then
     h_fail "mutant superseded-falls-through: guard catches a moved head reaching the verdict" "guard still passed"
 else
     h_pass "mutant superseded-falls-through: guard catches a moved head reaching the verdict"
@@ -3513,7 +3708,171 @@ elif hs_live_reread_ok "$LV_M4"; then
 else
     h_pass "mutant label-job-writes: guard catches a label write on superseded"
 fi
+# lv_stale_mutant <name> <file> <what>: the mutant must differ and fail hs_stale_record_ok.
+lv_stale_mutant() {
+    if cmp -s "$HS_YML" "$2"; then
+        h_fail "mutant identical: $1"
+    elif hs_stale_record_ok "$2"; then
+        h_fail "mutant $1: guard catches $3" "guard still passed"
+    else
+        h_pass "mutant $1: guard catches $3"
+    fi
+}
+LV_S1="$LV_TMP/m-stale-if-any-superseded.yml"
+sed "s/(needs.human-signoff.outputs.stale_record == 'true' \&\& /(/" "$HS_YML" > "$LV_S1"
+lv_stale_mutant stale-if-any-superseded "$LV_S1" "a write job that runs on every superseded verdict"
+LV_S2="$LV_TMP/m-stale-verdict-env-unset-true.yml"
+sed "s/(needs.human-signoff.outputs.verdict == 'superseded' \&\& needs.human-signoff.outputs.stale_record == 'true')/needs.human-signoff.outputs.stale_record != 'false'/" "$HS_YML" > "$LV_S2"
+lv_stale_mutant stale-verdict-env-unset-true "$LV_S2" "an unset stale_record mapped to record"
+LV_S3="$LV_TMP/m-stale-status-posts.yml"
+# shellcheck disable=SC2016  # literal workflow text
+sed 's/echo "verdict=\$OUT_VERDICT"/echo "verdict=$HS_VERDICT"/' "$HS_YML" > "$LV_S3"
+lv_stale_mutant stale-status-posts "$LV_S3" "a stale record emitted as verdict=record"
+LV_S4="$LV_TMP/m-stale-record-always.yml"
+# shellcheck disable=SC2016  # literal workflow text
+sed 's/if \[ "\$HS_VERDICT" != record \]; then/if false; then/' "$HS_YML" > "$LV_S4"
+lv_stale_mutant stale-record-always "$LV_S4" "a stale drop falling through to the write"
+LV_S5="$LV_TMP/m-stale-label-job-writes.yml"
+sed '/if \[ "\$VERDICT" = "superseded" \]; then/d' "$HS_YML" > "$LV_S5"
+lv_stale_mutant stale-label-job-writes "$LV_S5" "a label write on a stale head"
 rm -rf "$LV_TMP"
+
+# ---- moved-head replay (ADR-0062 Update 2026-12-11) ----
+# PR #4689: the owner labels head A, an update-branch merge moves the head to B
+# before the approving run evaluates. Today the approving run exits superseded
+# with no record, so B's run drops `missing`. The fix records A's diff from the
+# approving run (hs_stale_head_verdict) and B keeps the label.
+h_tmp MH
+R_MH="$MH/r"
+h_git_repo "$R_MH"
+# fp_mh <base> <head> — real hs_diff_fingerprint inside $R_MH (a copy of fp30).
+fp_mh() { LAST_OUT=$(cd "$R_MH" && bash -c "set -euo pipefail; source '$LIB'; hs_diff_fingerprint \"\$1\" \"\$2\"" _ "$1" "$2" 2>&1); }
+# stale_v <hs_verdict> <fp> — the real hs_stale_head_verdict in a child bash.
+stale_v() {
+    # shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_stale_head_verdict "$@"' "$LIB" "$@" 2>&1)
+}
+# mh_a <l2> <l8> — write the ten-line a.txt in $R_MH.
+mh_a() {
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        case "$i" in
+            2) printf '%s\n' "$1" ;;
+            8) printf '%s\n' "$2" ;;
+            *) printf 'l%s\n' "$i" ;;
+        esac
+    done > "$R_MH/a.txt"
+}
+mh_commit() { git -C "$R_MH" add -A && git -C "$R_MH" commit -q -m "$1"; }
+# M0 on master and parent.
+mh_a l2 l8
+printf 'c0\n' > "$R_MH/c.txt"
+mh_commit M0
+git -C "$R_MH" branch -M master
+git -C "$R_MH" branch parent
+# Head A: the diff the owner approved.
+git -C "$R_MH" checkout -q -b feat master
+mh_a "l2 changed" l8
+mh_commit A
+SHA_A=$(git -C "$R_MH" rev-parse HEAD)
+# Master and parent advance with non-overlapping c.txt edits.
+git -C "$R_MH" checkout -q master
+printf 'c1 master\n' > "$R_MH/c.txt"
+mh_commit M1
+git -C "$R_MH" checkout -q parent
+printf 'c1 parent\n' > "$R_MH/c.txt"
+mh_commit P1
+# Head B: update-branch merge of master into A.
+git -C "$R_MH" checkout -q feat
+git -C "$R_MH" merge -q --no-edit master
+SHA_B=$(git -C "$R_MH" rev-parse HEAD)
+# Head B2: B plus an extra change the owner never saw.
+git -C "$R_MH" checkout -q -b feat2 "$SHA_B"
+mh_a "l2 changed" "l8 changed"
+mh_commit B2
+SHA_B2=$(git -C "$R_MH" rev-parse HEAD)
+fp_mh master "$SHA_A";  FP_A="$LAST_OUT"
+fp_mh master "$SHA_B";  FP_B="$LAST_OUT"
+fp_mh master "$SHA_B2"; FP_B2="$LAST_OUT"
+printf '[]' > "$MH/empty.json"
+MH_REC_AT="2026-11-02T22:59:55Z"
+
+same "moved-head replay: A and B share one fingerprint" "$FP_A" "$FP_B"
+
+run_approval synchronize "" ui-paths human-approved "$FP_B" "$MH/empty.json"
+want "moved-head replay: today a stale head records nothing, so B drops missing" "$LAST_OUT" "VERDICT=drop REASON=missing"
+
+run_approval labeled human-approved ui-paths human-approved "$FP_A" "$MH/empty.json"
+MH_APPROVE_OUT="$LAST_OUT"
+stale_v record "$FP_A"
+if [[ "$MH_APPROVE_OUT" == *"VERDICT=record"* ]] && [ "$LAST_OUT" = record ]; then
+    h_pass "moved-head replay: the approving run on stale head A yields a record"
+    MH_RECORD_OK=1
+else
+    h_fail "moved-head replay: the approving run on stale head A yields a record" "eval: $MH_APPROVE_OUT; stale: $LAST_OUT"
+    MH_RECORD_OK=0
+fi
+
+event_json labeled human-approved "$LBL_AT" | jq -s . > "$MH/events.json"
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_record_write_ok "$@"' "$LIB" "$LBL_AT" human-approved "$MH/events.json" "$MH/empty.json" 2>&1)
+rc=$?
+if [ "$MH_RECORD_OK" = 1 ] && [ "$rc" -eq 0 ]; then
+    h_pass "moved-head replay: the stale-head record passes the write guard"
+    MH_WRITE_OK=1
+else
+    h_fail "moved-head replay: the stale-head record passes the write guard" "record_ok=$MH_RECORD_OK rc=$rc out: $LAST_OUT"
+    MH_WRITE_OK=0
+fi
+
+comment_json "github-actions[bot]" Bot "$MH_REC_AT" "$(record_body "$FP_A")" | jq -s . > "$MH/record.json"
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+MH_RECORDED=$(bash -c 'set -euo pipefail; source "$0"; hs_recorded_fingerprint "$1"' "$LIB" "$MH/record.json" 2>&1)
+run_approval synchronize "" ui-paths human-approved "$FP_B" "$MH/record.json"
+if [ "$MH_WRITE_OK" = 1 ] && [ "$MH_RECORDED" = "$FP_A" ] && [[ "$LAST_OUT" == *"VERDICT=keep"* ]]; then
+    h_pass "moved-head replay: B keeps the label with A's record"
+else
+    h_fail "moved-head replay: B keeps the label with A's record" "write_ok=$MH_WRITE_OK recorded=[$MH_RECORDED] want [$FP_A]; eval: $LAST_OUT"
+fi
+
+differ "moved-head replay: B2's fingerprint differs from A's" "$FP_A" "$FP_B2"
+run_approval synchronize "" ui-paths human-approved "$FP_B2" "$MH/record.json"
+want "moved-head replay: a changed diff B2 drops mismatch with A's record" "$LAST_OUT" "VERDICT=drop REASON=mismatch"
+
+# Stacked base: a PR on `parent`, whose head merges the advanced parent.
+git -C "$R_MH" checkout -q -b feat-stack "$SHA_A"
+git -C "$R_MH" merge -q --no-edit parent
+SHA_STACK=$(git -C "$R_MH" rev-parse HEAD)
+fp_mh parent "$SHA_A"; MH_FP_PA="$LAST_OUT"
+fp_mh parent "$SHA_STACK"; MH_FP_PS="$LAST_OUT"
+same "moved-head replay: a stacked base keeps the label" "$MH_FP_PA" "$MH_FP_PS"
+
+# ---- stale-head verdict unit cases (ADR-0062 Update 2026-12-11) ----
+MH_HEX40=$(printf '%040d' 0 | tr 0 a)
+for mh_v in drop keep hold pass; do
+    stale_v "$mh_v" "$MH_HEX40"
+    hs_t_same "stale-head verdict: $mh_v -> superseded" "$LAST_OUT" superseded
+done
+stale_v "" "$MH_HEX40"
+hs_t_same "stale-head verdict: empty verdict -> superseded" "$LAST_OUT" superseded
+stale_v record ""
+hs_t_same "stale-head verdict: record with an empty fingerprint -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40:1}"
+hs_t_same "stale-head verdict: record with 39 hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40}a"
+hs_t_same "stale-head verdict: record with 41 hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "$(printf '%040d' 0 | tr 0 A)"
+hs_t_same "stale-head verdict: record with 40 uppercase hex chars -> superseded" "$LAST_OUT" superseded
+stale_v record "${MH_HEX40:1}g"
+hs_t_same "stale-head verdict: record with a non-hex g -> superseded" "$LAST_OUT" superseded
+stale_v record "$MH_HEX40"
+hs_t_same "stale-head verdict: record with 40 lowercase hex -> record" "$LAST_OUT" record
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_eval_approval "$@" || true; hs_stale_head_verdict "$HS_VERDICT" "$5"' "$LIB" synchronize "" ui-paths human-approved "$FP_A" "$MH/empty.json" 2>&1)
+hs_t_same "stale-head verdict: no label event writes nothing (synchronize)" "${LAST_OUT##*$'\n'}" superseded
+# shellcheck disable=SC2016  # $0/$@ expand inside the child bash, not here
+LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; hs_eval_approval "$@" || true; hs_stale_head_verdict "$HS_VERDICT" "$5"' "$LIB" labeled needs-a-human ui-paths human-approved "$FP_A" "$MH/empty.json" 2>&1)
+hs_t_same "stale-head verdict: no label event writes nothing (needs-a-human label)" "${LAST_OUT##*$'\n'}" superseded
 
 
 # ---- trusted-trigger helpers (ADR-0062 Update: the gate runs from workflow_run) ----
@@ -3580,6 +3939,68 @@ rp_run "a head SHA mismatch" 1 "" "$(rp_pr 41 open def456 master | jq -s .)"
 rp_run "an empty list" 1 "" "[]"
 rp_run "a failing fetcher" 1 "" FAIL
 rp_run "one open PR among others" 0 43 "$( { rp_pr 41 closed "$RP_SHA" master; rp_pr 43 open "$RP_SHA" master; rp_pr 44 open "$RP_SHA" develop; } | jq -s .)"
+
+# hs_resolve_moved_pr (ADR-0062 Update 2026-12-11): the approving run's PR after
+# its head moved. Same canned commits/<sha>/pulls bodies as rp_run.
+mp_run() { # name expected_rc expected_out json-or-FAIL
+    local out rc
+    out=$(RP_J="$4" bash -c 'set -euo pipefail; source "$1"; rp_fetch() { if [ "$RP_J" = FAIL ]; then return 1; fi; printf "%s" "$RP_J"; }; hs_resolve_moved_pr "$2" rp_fetch' _ "$LIB" "$RP_SHA" 2>/dev/null); rc=$?
+    expect "resolve-moved-pr: $1 rc" "$2" "$rc"
+    if [ "$out" = "$3" ]; then h_pass "resolve-moved-pr: $1 output"; else h_fail "resolve-moved-pr: $1 output" "[$out] != [$3]"; fi
+}
+mp_run "one open master PR whose head moved" 0 41 "$(rp_pr 41 open def456 master | jq -s .)"
+mp_run "the head did not move" 1 "" "$(rp_pr 41 open "$RP_SHA" master | jq -s .)"
+mp_run "two open master PRs" 1 "" "$( { rp_pr 41 open def456 master; rp_pr 42 open fed654 master; } | jq -s .)"
+mp_run "a closed PR" 1 "" "$(rp_pr 41 closed def456 master | jq -s .)"
+mp_run "a PR into another base" 1 "" "$(rp_pr 41 open def456 develop | jq -s .)"
+mp_run "an empty list" 1 "" "[]"
+mp_run "a body that is not a list" 1 "" '{"message":"Not Found"}'
+mp_run "a failing fetcher" 1 "" FAIL
+mp_run "one open master PR among others" 0 43 "$( { rp_pr 41 closed "$RP_SHA" master; rp_pr 43 open def456 master; rp_pr 44 open def456 develop; } | jq -s .)"
+
+# The eval step's PR lookup, run from the workflow text with a canned
+# commits/<sha>/pulls body: PR 4689's approving run saw head 1a3447b42 while
+# the PR head was already the update-branch merge 4cef51912. hs_resolve_pr
+# alone finds nothing (the bug: the run held with "No open PR into master").
+MV_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+MV_BLOCK=$(awk '/^ *else PR=\$\(hs_resolve_pr "\$HEAD_SHA" hs_fetch_commit_pulls\)/ { p = 1 } p && /echo "pr=\$PR" >> "\$GITHUB_OUTPUT"/ { exit } p { print }' "$MV_WF")
+MV_BLOCK="if false; then :; ${MV_BLOCK#"${MV_BLOCK%%[![:space:]]*}"}"
+# mv_lookup <block> <mode> <action> <label>: prints the PR the block resolves.
+mv_lookup() {
+    # shellcheck disable=SC2016  # $1..$5 expand inside the child bash
+    MV_J="$(rp_pr 4689 open 4cef51912 master | jq -s .)" bash -c 'set -euo pipefail; source "$1"; hs_fetch_commit_pulls() { printf "%s" "$MV_J"; }; MODE="$3"; HS_ACTION="$4"; HS_EVENT_LABEL="$5"; HEAD_SHA=1a3447b42; PR=""; eval "$2"; printf "%s" "$PR"' _ "$LIB" "$1" "$2" "$3" "$4"
+}
+hs_t_same "moved-head lookup: the old head alone resolves no PR" "$(MV_J="$(rp_pr 4689 open 4cef51912 master | jq -s .)" bash -c 'source "$1"; f() { printf "%s" "$MV_J"; }; hs_resolve_pr 1a3447b42 f || true' _ "$LIB")" ""
+hs_t_same "moved-head lookup: the approving run finds PR 4689 after the head moved" "$(mv_lookup "$MV_BLOCK" run labeled human-approved)" 4689
+hs_t_same "moved-head lookup: a sync run on a moved head still finds no PR" "$(mv_lookup "$MV_BLOCK" run synchronize '')" ""
+hs_t_same "moved-head lookup: another label's run finds no PR" "$(mv_lookup "$MV_BLOCK" run labeled other)" ""
+hs_t_same "moved-head lookup: an unlabel of human-approved finds no PR" "$(mv_lookup "$MV_BLOCK" run unlabeled human-approved)" ""
+hs_t_same "moved-head lookup: dispatch mode skips the fallback" "$(mv_lookup "$MV_BLOCK" dispatch labeled human-approved)" ""
+# Mutants on the workflow text: each must stop the approving run finding 4689,
+# or let a non-approving run find it.
+mv_mut() { # name sed-expr mode action label want
+    local blk
+    blk=$(sed "$2" <<< "$MV_BLOCK")
+    if [ "$blk" = "$MV_BLOCK" ]; then h_fail "mutant identical: moved-lookup $1"; return; fi
+    if [ "$(mv_lookup "$blk" "$3" "$4" "$5")" = "$6" ]; then
+        h_fail "mutant moved-lookup $1: caught" "lookup still gave [$6]"
+    else
+        h_pass "mutant moved-lookup $1: caught"
+    fi
+}
+mv_mut no-fallback '/hs_resolve_moved_pr/d' run labeled human-approved 4689
+mv_mut any-action 's/\[ "\${HS_ACTION:-}" = labeled \] && //' run unlabeled human-approved ""
+mv_mut any-label 's/ && \[ "\${HS_EVENT_LABEL:-}" = human-approved \]//' run labeled other ""
+mv_mut dispatch-too 's/ && \[ "\$MODE" = run \]//' dispatch labeled human-approved ""
+# The fallback sits after the first lookup and before the pr output and the hold exit.
+MV_R=$(command grep -n -F -m1 'else PR=$(hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""; fi' "$MV_WF" | cut -d: -f1)
+MV_F=$(command grep -n -F -m1 'PR=$(hs_resolve_moved_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""' "$MV_WF" | cut -d: -f1)
+MV_O=$(command grep -n -F -m1 'echo "pr=$PR" >> "$GITHUB_OUTPUT"' "$MV_WF" | cut -d: -f1)
+if [ -n "$MV_R" ] && [ -n "$MV_F" ] && [ -n "$MV_O" ] && [ "$MV_R" -lt "$MV_F" ] && [ "$MV_F" -lt "$MV_O" ]; then
+    h_pass "moved-head lookup: the fallback runs before the pr output"
+else
+    h_fail "moved-head lookup: the fallback runs before the pr output" "resolve=$MV_R fallback=$MV_F output=$MV_O"
+fi
 
 for v in pass keep record; do
     tt hs_status_state "$v" ""; same "status-state: $v is success" "$LAST_OUT" success

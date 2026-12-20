@@ -352,7 +352,11 @@ final class PrTriageCliTest extends TestCase
             . ' CRDIR=' . escapeshellarg($this->crDir)
             . ' CONTEXTS=' . escapeshellarg($this->contextsFixture)
             . ' MERGELOG=' . escapeshellarg($this->mergeLog)
-            . ' OUTCOME_VERDICT_BIN=' . escapeshellarg($this->shimDir . '/outcome-verdict');
+            . ' OUTCOME_VERDICT_BIN=' . escapeshellarg($this->shimDir . '/outcome-verdict')
+            // The Manual Testing reader renders the body through GitHub. Read the recorded
+            // render instead; IBL5_MANUAL_HTML_RECORD in the outer env still wins when set.
+            . ' IBL5_MANUAL_HTML_FIXTURES='
+            . escapeshellarg(dirname(__DIR__, 3) . '/tools/postplan-harness/tests/fixtures/manual_html');
 
         $argStr = '';
         foreach ($args as $arg) {
@@ -384,7 +388,7 @@ if [ "\$1" = "api" ]; then
       cat "\$CRDIR/\$sha.json" 2>/dev/null || echo '{"check_runs":[]}'
       exit 0 ;;
     *"/issues/"*"/comments"*)
-      echo '[{"author_association":"OWNER","body":"<!-- pr-ready-verdict -->\\n**READY** — 2026-11-03 01:00 UTC · auto-merge armed\\n"}]'
+      echo '[{"author_association":"OWNER","body":"**READY** — 2026-11-03 01:00 UTC · auto-merge armed\\n<!-- pr-ready-verdict -->\\n"}]'
       exit 0 ;;
     *"/pulls/"*"/files"*)
       # REST pulls/N/files in --paginate --slurp shape, built from the fixture's gh pr list files.

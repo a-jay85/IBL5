@@ -30,6 +30,9 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
     <?= HtmlSanitizer::trusted($this->renderFlashMessage($resultMessage, $resultSuccess)) ?>
     <?= HtmlSanitizer::trusted($this->renderLeagueSwitcher($leagueConfig, $currentLeague)) ?>
 
+<?php if ($currentLeague === 'ibl'): ?>
+    <div class="lcp-control-row"><a href="modules.php?name=LeagueControlPanel&amp;view=offseason">Offseason checklist</a></div>
+<?php endif; ?>
     <form action="modules.php?name=LeagueControlPanel" method="POST">
         <input type="hidden" name="current_phase" value="<?= HtmlSanitizer::e($panelData['phase']) ?>">
         <?= \Security\CsrfGuard::generateToken('lcp_update_all') ?>
@@ -93,7 +96,7 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
             . "    <meta charset=\"UTF-8\">\n"
             . "    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
             . "    <title>IBLv5 Control Panel</title>\n"
-            . '    ' . PageLayout::renderFontPreconnectLinks() . "\n"
+            . '    ' . PageLayout::renderFontPreloadLinks() . "\n"
             . "    <link rel=\"stylesheet\" href=\"/ibl5/themes/IBL/style/style.css\">\n"
             . '    <script src="/ibl5/jslib/ui-actions.js?v='
             . HtmlSanitizer::e(filemtime(__DIR__ . '/../../jslib/ui-actions.js'))
@@ -551,7 +554,8 @@ class LeagueControlPanelView implements LeagueControlPanelViewInterface
      */
     private function renderDraftClassUploadLink(): string
     {
-        return '<div class="lcp-control-row"><a href="/ibl5/uploadDraftClass.php">Draft Class CSV Uploader</a></div>';
+        return '<div class="lcp-control-row"><a href="/ibl5/uploadDraftClass.php">Draft Class CSV Uploader</a></div>'
+            . '<div class="lcp-control-row"><a href="/ibl5/collegeLookupReview.php">Review College Lookups</a></div>';
     }
 
     private function renderTriviaControls(): string

@@ -85,9 +85,9 @@ def fetch_history(gh_json, git, limit: int = HISTORY_LIMIT, exclude: int | None 
                 parents = git(["rev-list", "--parents", "-n", "1", oid]).split()
                 parent_count = max(len(parents) - 1, 0)
                 if parent_count == 1:
-                    names = git(["diff-tree", "--no-commit-id", "--name-only", "-r",
+                    names = git(["diff-tree", "-z", "--no-commit-id", "--name-only", "-r",
                                  oid + "^", oid])
-                    files = tuple(n for n in names.splitlines() if n)
+                    files = tuple(n for n in names.split("\0") if n)
             except subprocess.CalledProcessError:
                 parent_count = 0
         if bodies_out is not None:
@@ -696,6 +696,30 @@ def parse_name_status(text: str) -> list[tuple[str, str]]:
     return out
 
 
+def _parse_name_status_z(out: str) -> list[tuple[str, str, str | None]]:
+    """`git diff -z --name-status` to (status, path, new_path_or_None) tuples.
+
+    A rename or copy record is three NUL tokens (status, old, new); every other
+    record is two. The walk stops at an empty status token (the trailing NUL).
+    """
+    toks = out.split("\0")
+    res: list[tuple[str, str, str | None]] = []
+    i = 0
+    while i < len(toks) and toks[i]:
+        status = toks[i]
+        if status[:1] in ("R", "C"):
+            if i + 2 >= len(toks):
+                break
+            res.append((status, toks[i + 1], toks[i + 2]))
+            i += 3
+        else:
+            if i + 1 >= len(toks):
+                break
+            res.append((status, toks[i + 1], None))
+            i += 2
+    return res
+
+
 def _git_bytes(repo: str, argv: list[str]) -> bytes:
     return subprocess.run(["git", "-C", repo, *argv], capture_output=True, check=True).stdout
 
@@ -760,7 +784,7 @@ def _detect(repo: str, head: str, changes: list[tuple[str, str]], *,
 
     check_sources: dict[str, str] = {}
     if read and any(p.startswith("bin/lib/") for _, p in changes):
-        listing = make_git(repo)(["ls-tree", "-r", "--name-only", head, "--", "bin"]).splitlines()
+        listing = [p for p in make_git(repo)(["ls-tree", "-z", "-r", "--name-only", head, "--", "bin"]).split("\0") if p]
         for p in listing:
             if is_check_script(p):
                 text = read_candidate(p)
@@ -805,6 +829,20 @@ def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
                                            _file_mode(repo, head, path))
                 except subprocess.CalledProcessError:
                     pass
+        # A changed harness helper a changed gate runs by its repo path (bin/check-pr-manual-testing
+        # runs tools/postplan-harness/harness/manual_html.py) rides along, or an older PR's
+        # tree lacks it and every replay errors. Data files a gate reads stay out: the
+        # fixed-by-pr rerun owns those.
+        gate_texts = [data.decode("utf-8", "replace") for data, _ in overlay_files.values()]
+        for status, path in changed:
+            if (status != "D" and path not in overlay_files and path.endswith(".py")
+                    and path.startswith("tools/postplan-harness/harness/")
+                    and any(path in t for t in gate_texts)):
+                try:
+                    overlay_files[path] = (_git_bytes(repo, ["show", f"{head}:{path}"]),
+                                           _file_mode(repo, head, path))
+                except subprocess.CalledProcessError:
+                    pass
 
     results: list[ReplayResult] | None = []
     truth: dict = {}
@@ -844,8 +882,10 @@ def backtest_changes(repo: str, head: str, changes: list[tuple[str, str]], *,
 
 def backtest_from_refs(repo: str, base: str, head: str, **kw) -> BacktestOutcome:
     """CLI entry: the change list comes from `git diff --name-status <base>...<head>`."""
-    out = make_git(repo)(["diff", "--name-status", f"{base}...{head}"])
-    return backtest_changes(repo, head, parse_name_status(out), base=base, **kw)
+    out = make_git(repo)(["diff", "-z", "--name-status", f"{base}...{head}"])
+    changes = [(status[:1], new_path or path)
+               for status, path, new_path in _parse_name_status_z(out)]
+    return backtest_changes(repo, head, changes, base=base, **kw)
 
 
 def backtest_branch(repo: str, head: str, changes: list[tuple[str, str]], *,

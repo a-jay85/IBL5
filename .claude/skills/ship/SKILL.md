@@ -1,16 +1,16 @@
 ---
 name: ship
 description: "Commit, push, and open a PR via /post-plan, which decides whether auto-merge arms; /ship never arms directly."
-last_verified: 2026-12-03
+last_verified: 2026-12-14
 ---
 
 # /ship — Commit, push, PR via /post-plan
 
-`/ship` is an **interactive-only** wrapper that hands commit/push/PR work to `/post-plan`. There is **one path**: it fires `bin/post-plan-now`, and `/post-plan` opens the PR, runs code review + security audit + verification, and decides at Phase 6.5 whether auto-merge arms or the PR waits for a human. The user's invocation text is available as `$ARGUMENTS`.
+`/ship` is an **interactive-only** wrapper that hands commit/push/PR work to `/post-plan`. There is **one path**: it fires `bin/post-plan-now`, and `/post-plan` opens the PR, runs verification and one review seat (ADR-0328), and decides whether auto-merge arms or the PR waits for a human. The user's invocation text is available as `$ARGUMENTS`.
 
 > ## Core invariant — `/ship` ONLY delegates; it NEVER arms auto-merge itself.
 >
-> Arming is owned exclusively by `/post-plan` Phase 6.5, which runs the teeth a chat-context wrapper structurally cannot supply: code-review scoring (condition (2)), Phase-5 verification (condition (4)), planned-test / planned-file completeness (condition (3)), CI-green-required, the realized-diff safety verdict (condition (9)), the UI floor (condition (8) `ui-review-floor`), and the independent `human-signoff` required GitHub check. A **reviewed-but-held PR** (open, a human merges it) is the **automatic** outcome whenever any Phase 6.5 condition holds — there is no token to request it. A routing bug **fails safe**: the worst case is a delayed ship, never an unreviewed merge.
+> Arming is owned exclusively by `/post-plan`. The harness arms only when the plan-file guard, the slim review seat (ADR-0328), the review verdict, the `/pr-review` done marker and the outcome guard all pass. After that, the required GitHub checks (`human-signoff` among them) decide the merge. The other Phase 6.5 conditions on the sticky, such as (3), (4), (7), (8) and (18), are advisory and do not stop the arm (`.claude/rules/auto-commit.md` § Merging). A **reviewed-but-held PR** (open, a human merges it) comes from those arm checks; there is no token to request it. A routing bug **fails safe**: the worst case is a delayed ship, never an unreviewed merge.
 
 (`/ship` previously carried merge-intent tokens and a routing step; both were removed per ADR-0067 — the held-PR outcome already emerges automatically when work is not arming-safe, and a flag the user never reaches for is dead weight. `/ship` now has a single behavior.)
 
@@ -29,14 +29,13 @@ Evaluate all three before doing any work. On any hit, refuse with the one-line r
 First, a cheap **advisory prediction** — clearly label it *"advisory only; `/post-plan` Phase 6.5 makes the real call"*. Emit a warning for each that matches:
 
 - `git diff HEAD --name-only | bash bin/lib/ui-change-classifier.sh --paths` exits 0 → Phase 6.5 condition **(8)** (`ui-review-floor`) will **HOLD**. The PR title plays no part.
-- `git diff HEAD --name-only` includes `engine/internal/sim/testdata/golden.json` → condition **(5)** holds under headless (warns interactively). An in-lane JSB parity PR with no `hold_trigger:` token outside `trace-pinned`, `golden-snapshot` and `golden-new` is exempt (`engine/docs/jsb-trace-capture.md` § JSB parity lane).
-- A plan at `~/claude-plans/<branch-slug>.md` whose **line-1** frontmatter has `auto_merge: false` → condition **(7)** will **HOLD**. An in-lane JSB parity PR with at least one `hold_trigger:` token, all of them `trace-pinned`, `golden-snapshot` or `golden-new`, is the exception and arms with no owner step.
+- `git diff HEAD --name-only` includes `engine/internal/sim/testdata/golden.json` → the Meta checks job fails until the PR body has a `Golden-change: <reason>` line (ADR-0323).
 
 Then the actions:
 
 - **Do NOT commit.** Leave the worktree **dirty** — `/post-plan` Phase 2 commits the uncommitted tree and opens the PR; committing first would change what ships (see `.claude/rules/workflow-continuity.md`).
-- Fire **`bin/post-plan-now`** (bare, **not** `--auto`): a human invoking `/ship` IS the decision to ship; `--auto` only matters inside headless, which the Step 1 precondition already rejected. `/post-plan` Phase 2 reads `.claude/skills/post-plan/_pr-body-claims.md` and applies it when authoring the PR body.
-- Report: post-plan fired (detached, launchd-supervised; the compiled post-plan harness is the default engine, with the Sonnet 5.5 `/post-plan` skill as fallback); the PR / code review / CI / auto-merge progress all land on the PR; list any predicted holds from the advisory step.
+- Fire **`bin/post-plan-now`** (bare, **not** `--auto`): a human invoking `/ship` IS the decision to ship; `--auto` only matters inside headless, which the Step 1 precondition already rejected.
+- Report: post-plan fired (detached, launchd-supervised; the compiled post-plan harness is the only engine); the PR / code review / CI / auto-merge progress all land on the PR; list any predicted holds from the advisory step.
 
 ## Decision-table recap
 

@@ -15,7 +15,7 @@ TREE = "c" * 40
 TREE_2 = "d" * 40
 REMEDIATION_SHA = "009d537a1b2c"
 DIGEST = ["**What changed:** a thing", "**Why:** a reason", "**Watch:** a page",
-          "**Touches:** a file", "**Machine-authored fixes:** none"]
+          "**Machine-authored fixes:** none"]
 BLOCKING_TITLE = "Sticky banner and footer disagree"
 NOTE_TITLES = ("Note one", "Note two")
 

@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+# gate-backtest-argv: --since={base}
+# gate-backtest-reads: ibl5/classes/*.php ibl5/modules/*.php ibl5/blocks/*.php ibl5/themes/*.php ibl5/design/*.css ibl5/themes/*.css ibl5/*.js
+"""Check that the PHP view lines a diff adds use the one design kit (daisyUI).
+
+Rules: .claude/rules/css-architecture.md § One kit
+
+Only added or rewritten lines in PHP files under ibl5/{classes,modules,blocks,themes}
+are read. A line fails when it holds an old ibl- part that has a d- twin, a new
+ibl- part, or a class family the merge base does not know. A line moved unchanged
+passes.
+
+Escape: a comment on the same added line, `design-ok: <reason>`. A marker with no
+reason does not count.
+
+Names built from a PHP variable are skipped. A fixed name with a dynamic suffix
+glued on, such as `ibl-tab' . $active`, is read as that fixed name. A quoted name
+that a PHP expression inside the attribute yields, such as either side of
+`$on ? 'ibl-btn' : 'd-btn'`, is read too.
+
+Exit codes: 0 pass, 1 violation, 2 usage error or unreadable diff.
+"""
+import argparse
+import re
+import subprocess
+import sys
+from collections import Counter
+from pathlib import Path
+
+TWINS = {
+    "btn": "d-btn",
+    "card": "d-card",
+    "alert": "d-alert",
+    "badge": "d-badge",
+    "input": "d-input",
+    "select": "d-select",
+    "label": "d-label",
+    "switch": "d-toggle",
+    "tabs": "d-tabs",
+    "tab": "d-tab",
+    "form-group": "d-fieldset",
+    "field-group": "d-fieldset",
+}
+# Every Tailwind v4 utility root except `tab` (tab-size), which would let an invented
+# tab-* family pass.
+TAILWIND_ROOTS = frozenset("""absolute accent align animate antialiased appearance aspect auto
+backdrop backface basis bg block blur border bottom box break brightness capitalize caption caret clear col
+collapse columns contain container content contents contrast cursor decoration delay diagonal divide
+drop duration ease end field fill filter fixed flex float flow font forced from gap grayscale grid group
+grow h hidden hue hyphens indent inline inset invert invisible isolate isolation italic items
+justify leading left line lining list lowercase m mask max mb mbe mbs me min mix ml mr ms mt mx my no
+normal not object oldstyle opacity order ordinal origin outline overflow overline overscroll p
+pb pbe pbs pe peer perspective pl place placeholder pointer pr proportional ps pt px py relative resize right ring rotate
+rounded row saturate scale scheme scroll scrollbar select self sepia shadow shrink size skew slashed snap space
+sr stacked start static sticky stroke subpixel table tabular text to top touch tracking
+transform transition translate truncate underline uppercase via visible w whitespace will
+wrap z zoom""".split())
+SCOPE_RE = re.compile(r"^ibl5/(classes|modules|blocks|themes)/.*\.php$")
+CLASS_ATTR_RE = re.compile(r"""(?<![\w$-])class\s*=\s*(\\?["'])""")
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+# A fixed name, then glue to a dynamic suffix, which the attribute reader writes as `$`.
+GLUED_RE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\$.*$")
+ESCAPE_RE = re.compile(r"design-ok:(.*?)(?:-->|\*/|\?>|$)")
+SELECTOR_RE = re.compile(r"\.([A-Za-z][A-Za-z0-9_-]*)")
+JS_STRING_RE = re.compile(r"""(["'`])((?:(?!\1).)*)\1""")
+HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
+# A variable inside a PHP string.
+INTERPOLATED_RE = re.compile(r"\{\$[^}]*\}|\$\{[^}]*\}|\$[A-Za-z_]\w*(?:->\w+|\[[^\]]*\])?")
+PHP_OPEN_RE = re.compile(r"<\?(?:php\b|=)?")
+PHP_TOKEN_RE = re.compile(r"""\s*(?:
+    (?P<close>\?>)
+  | (?P<str>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")
+  | (?P<cast>\(\s*(?:string|int|bool|float)\s*\))
+  | (?P<link>\?->|->|::)
+  | (?P<op>=>|\?\?|\?:|[.+?:;,(){}\[\]])
+  | (?P<test>[!=]==?|<=>|[<>]=?|&&|\|\|)
+  | (?P<word>\$?[\w\\]+)
+  | (?P<other>\S)
+)""", re.X)
+# A quoted string right after one of these is a value the expression yields.
+YIELDS_AFTER = frozenset(("", "(", ".", "+", "?", ":", "??", "?:", "echo", "print", "return"))
+# Calls that hand their first argument back, so a name inside them is still the class.
+PASS_THROUGH = frozenset(("e", "safeHtmlOutput", "htmlspecialchars", "trim"))
+
+LIB = Path(__file__).resolve().parent / "lib" / "branch-base.sh"
+
+def fail_closed(msg):
+    print(f"check-design-kit: {msg}. Failing closed.", file=sys.stderr)
+    sys.exit(2)
+
+def family(tok):
+    return re.split(r"-|__", tok, maxsplit=1)[0]
+
+def ibl_block(tok):
+    return re.split(r"--|__", tok[4:], maxsplit=1)[0]
+
+def class_name(tok):
+    """Return the fixed class name a class= token holds, or None when it is dynamic (`$`)."""
+    if NAME_RE.match(tok):
+        return tok
+    glued = GLUED_RE.match(tok)
+    if not glued:
+        return None
+    name = glued.group(1)
+    # `team-` . $id is built from the variable. `ibl-btn--` . $v already names its part.
+    if name.endswith(("-", "_")) and not re.match(r"ibl-\w.*(--|__)$", name):
+        return None
+    return name
+
+
+class Level:
+    """One bracket depth of a PHP expression."""
+
+    def __init__(self, base, dead=False, brace=False, mark=0):
+        self.base = base    # the text before this level ends in part of a class name
+        self.glue = base    # the same, for the operand being read
+        self.tail = base    # the last operand ends in part of a class name
+        self.dead = dead    # strings here are call arguments, indexes or array parts
+        self.brace = brace
+        self.mark = mark    # where this level's current operand run starts in `found`
+
+    def restart(self, found):
+        self.glue = self.tail = self.base
+        self.mark = len(found)
+
+
+def unglue(found, start):
+    """Drop a last name that the text after it continues, such as `ibl` before `-btn`."""
+    found[start:] = [re.sub(r"\S+$", "", lit) for lit in found[start:]]
+
+
+def read_expr(line, i, glue, in_block, found):
+    """Read PHP code from i. Append each string it yields as class text to found.
+
+    In a <? ?> block, stop after `?>`. In a concatenation, stop at the next string
+    joined to the attribute, or where the expression ends. Return (position, reopened):
+    reopened is True when the position is the opening quote of such a joined string.
+    """
+    levels, prev = [Level(glue, mark=len(found))], ""
+    while True:
+        m = PHP_TOKEN_RE.match(line, i)
+        if not m:
+            return len(line), False
+        kind, tok, start, i = m.lastgroup, m.group(m.lastgroup), m.start(m.lastgroup), m.end()
+        here, joined = levels[-1], not in_block and len(levels) == 1
+        if kind == "close" and in_block:
+            return i, False
+        if joined:
+            if kind == "str" and prev in (".", "+"):
+                return start, True
+            if kind not in ("word", "link", "cast") and tok not in (".", "+", "(", "["):
+                return start, False
+        if kind == "str":
+            lit = INTERPOLATED_RE.sub("$", tok[1:-1]) if tok[0] == '"' else tok[1:-1]
+            if prev == "." and re.match(r"[\w-]", lit):
+                unglue(found, here.mark)
+            if not here.dead and (prev in YIELDS_AFTER or (prev == "=>" and here.brace)):
+                found.append(("$" if here.glue and lit else "") + lit + ("$" if lit else ""))
+            if lit:
+                here.tail = not lit[-1].isspace()
+        elif kind == "test" or tok in ("and", "or", "xor"):
+            del found[here.mark:]       # the strings so far were a condition
+            here.restart(found)
+        elif kind == "word":
+            here.tail = True
+        elif tok in ("(", "[", "{"):
+            call = bool(re.match(r"[\w$\\)\]]", prev)) and prev not in YIELDS_AFTER
+            dead = tok == "[" or (tok == "(" and call and prev not in PASS_THROUGH)
+            base = here.base if tok == "{" else here.glue
+            levels.append(Level(base, here.dead or dead, tok == "{", len(found)))
+        elif tok in (")", "]", "}"):
+            if len(levels) > 1:
+                levels.pop()
+            levels[-1].tail = True
+        elif tok in (".", "+"):
+            here.glue = here.tail
+        elif tok == "?":
+            del found[here.mark:]
+            here.restart(found)
+        elif tok in (":", "?:", "=>", ";", "??"):
+            mark = here.mark
+            here.restart(found)
+            if tok == "??":
+                here.mark = mark
+        elif tok == "," and levels[1:] and not here.brace:
+            here.dead = True            # only a first argument is handed back
+        if kind != "cast":
+            prev = '"' if kind == "str" else tok
+
+
+def read_class_value(line, i, quote):
+    """Read the class= value that starts at i. Return (its class names, end position).
+
+    The value runs across <? ?> blocks and PHP concatenation. The names are the fixed
+    ones in the markup plus those in the strings the PHP code yields.
+    """
+    text, found, q = "", [], quote[-1]
+    # The quote that ends the PHP string the attribute sits in.
+    outer = q if len(quote) == 2 else {'"': "'", "'": '"'}[q]
+    ends = (quote,)
+    while i < len(line):
+        block = PHP_OPEN_RE.match(line, i)
+        if block or line[i] == outer and not line.startswith(ends, i):
+            start, glue = len(found), bool(text) and not text[-1].isspace()
+            i, reopened = read_expr(line, block.end() if block else i + 1, glue, bool(block), found)
+            text += "$"
+            if not block and not reopened:
+                break
+            if reopened:
+                outer = line[i]
+                ends = ("\\" + q,) if outer == q else (q, "\\" + q)
+                i += 1
+            if re.match(r"[\w-]", line[i:]):
+                unglue(found, start)
+            continue
+        if line.startswith(ends, i):
+            break
+        dynamic = INTERPOLATED_RE.match(line, i)
+        text += "$" if dynamic else line[i]
+        i = dynamic.end() if dynamic else i + 1
+    tokens = text.split()
+    for lit in found:
+        tokens += lit.split()
+    return [name for name in map(class_name, tokens) if name], i
+
+
+def class_names(line):
+    """Yield every fixed class name the line's class= attributes hold."""
+    i = 0
+    while m := CLASS_ATTR_RE.search(line, i):
+        names, i = read_class_value(line, m.end(), m.group(1))
+        yield from names
+
+
+def check(added, removed, known):          # the per-line rules, in this order
+    known_families, known_ibl_blocks = known
+    problems, reported = [], set()
+    for path, lineno, line in added:
+        n = " ".join(line.split())
+        if removed[n] > 0:
+            removed[n] -= 1
+            continue
+        esc = ESCAPE_RE.search(line)
+        if esc and re.search(r"\w", esc.group(1)):
+            continue
+        for tok in class_names(line):
+            if tok.startswith("d-"):
+                continue
+            if tok.startswith("ibl-"):
+                block = ibl_block(tok)
+                if block in TWINS:
+                    label, why = "ibl-" + block, f"old part; use {TWINS[block]}"
+                elif block not in known_ibl_blocks:
+                    label, why = tok, f"new ibl- part 'ibl-{block}'"
+                else:
+                    continue
+            else:
+                fam = family(tok)
+                if fam not in known_families and fam not in TAILWIND_ROOTS:
+                    label, why = tok, f"new class family '{fam}'"
+                else:
+                    continue
+            key = (path, label)
+            if key in reported:
+                continue
+            reported.add(key)
+            problems.append(f"{path}:{lineno}: {label}: {why}")
+    return problems
+
+
+def git(root, *args):
+    return subprocess.run(
+        ["git", "-C", root, *args],
+        capture_output=True, encoding="utf-8", errors="replace",
+    )
+
+
+def resolve_base_ref(root):
+    """Return the base ref when --since is absent: the stacked base, else origin/master."""
+    branch = git(root, "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+    if not branch:
+        return "origin/master"
+    found = git(root, "config", "--get", f"branch.{branch}.iblBase")
+    if found.returncode == 1:
+        return "origin/master"
+    if found.returncode != 0:
+        fail_closed(f"cannot read branch.{branch}.iblBase")
+    key = found.stdout.strip()
+    resolved = subprocess.run(
+        ["bash", "-c", '. "$0" && branch_base_from_config "$1" "$2"', str(LIB), root, branch],
+        capture_output=True, encoding="utf-8", errors="replace",
+    )
+    if resolved.returncode != 0 or not resolved.stdout.strip():
+        fail_closed(f"stacked base '{key}' from branch.{branch}.iblBase does not resolve")
+    return resolved.stdout.strip()
+
+
+def parse_diff(text):
+    """Return (added, removed): added (path, lineno, text) rows and a Counter of removed lines."""
+    added, removed = [], Counter()
+    path, lineno, in_header = None, 0, False
+    for row in text.split("\n"):
+        if row.startswith("diff --git"):
+            path, in_header = None, True
+        elif row.startswith("@@"):
+            hunk = HUNK_RE.match(row)
+            if hunk:
+                lineno, in_header = int(hunk.group(1)), False
+        elif in_header:
+            if row.startswith("+++ "):
+                name = row[4:].rstrip("\t")
+                path = name[2:] if name.startswith("b/") else None
+        elif row.startswith("-"):
+            removed[" ".join(row[1:].split())] += 1
+        elif row.startswith("+"):
+            if path is not None:
+                added.append((path, lineno, row[1:]))
+            lineno += 1
+    return added, removed
+
+
+def untracked_lines(root):
+    listed = git(root, "ls-files", "-z",
+                 "--others",
+                 "--exclude-standard", "--", "ibl5/")
+    if listed.returncode != 0:
+        fail_closed(f"cannot read the diff: {listed.stderr.strip() or 'listing untracked files failed'}")
+    rows = []
+    for path in filter(None, listed.stdout.split("\0")):
+        if not SCOPE_RE.match(path):
+            continue
+        try:
+            text = (Path(root) / path).read_text(encoding="utf-8", errors="replace")
+        except OSError as err:
+            fail_closed(f"cannot read the diff: untracked file {path} ({err.strerror})")
+        rows.extend((path, i, line) for i, line in enumerate(text.split("\n"), 1))
+    return rows
+
+
+def grep_base(root, mb, pattern, pathspecs):
+    found = git(root, "grep", "-h", "-I", "-E", "-e", pattern, mb, "--", *pathspecs)
+    if found.returncode == 1:
+        return []
+    if found.returncode != 0:
+        fail_closed(f"cannot read the diff: git grep on the merge base failed ({found.stderr.strip()})")
+    return found.stdout.split("\n")
+
+
+def load_known(root, mb):
+    """Return (families, ibl_blocks) that the merge base already holds."""
+    tokens = set()
+    php = [f":(glob)ibl5/{d}/**/*.php" for d in ("classes", "modules", "blocks", "themes")]
+    for line in grep_base(root, mb, "class[[:space:]]*=", php):
+        tokens.update(class_names(line))
+    css = [":(glob)ibl5/design/**/*.css", ":(glob)ibl5/themes/**/*.css"]
+    for line in grep_base(root, mb, r"\.[A-Za-z]", css):
+        tokens.update(SELECTOR_RE.findall(line))
+    js = [
+        ":(glob)ibl5/**/*.js",
+        ":(exclude)ibl5/vendor",
+        ":(exclude,glob)ibl5/**/node_modules/**",
+        ":(exclude,glob)ibl5/**/*.min.js",
+    ]
+    for line in grep_base(root, mb, "[\"'`]", js):
+        names_classes = "classList" in line or "className" in line
+        for m in JS_STRING_RE.finditer(line):
+            tokens.update(SELECTOR_RE.findall(m.group(2)))
+            if names_classes:
+                tokens.update(t for t in m.group(2).split() if NAME_RE.match(t))
+    return (
+        {family(t) for t in tokens if not t.startswith("ibl-")},
+        {ibl_block(t) for t in tokens if t.startswith("ibl-")},
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="check-design-kit",
+        description="Fail on added PHP view lines that skip the daisyUI one kit.",
+    )
+    parser.add_argument("--since", default=None, help="base ref (default: stacked base, else origin/master)")
+    parser.add_argument("--root", default=".", help="git work tree to check")
+    args = parser.parse_args()
+    if args.since == "":
+        parser.error("--since needs a ref")
+
+    top = git(args.root, "rev-parse", "--show-toplevel")
+    if top.returncode != 0:
+        fail_closed(f"cannot read the diff: {args.root} is not a git work tree")
+    root = top.stdout.strip()
+
+    ref = args.since if args.since is not None else resolve_base_ref(root)
+    merge_base = git(root, "merge-base", ref, "HEAD")
+    if merge_base.returncode != 0:
+        fail_closed(f"cannot read the diff against '{ref}' ({merge_base.stderr.strip() or 'no merge base'})")
+    mb = merge_base.stdout.strip()
+
+    diff = git(root, "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+               "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "-M", mb, "--", "ibl5/")
+    if diff.returncode != 0:
+        fail_closed(f"cannot read the diff against '{ref}' ({diff.stderr.strip() or 'git diff failed'})")
+    added, removed = parse_diff(diff.stdout)
+    added.extend(untracked_lines(root))
+
+    added = [row for row in added if SCOPE_RE.match(row[0])]
+    if not added:
+        print("check-design-kit: no added markup lines")
+        sys.exit(0)
+
+    known = load_known(root, mb)
+    problems = check(added, removed, known)
+    if problems:
+        for problem in problems:
+            print(problem)
+        print(f"check-design-kit: {len(problems)} problem(s). Use the d- part named above, "
+              "or add design-ok: <reason> on the line. Rules: .claude/rules/css-architecture.md § One kit")
+        sys.exit(1)
+    print(f"check-design-kit: {len(added)} added markup line(s) pass")
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

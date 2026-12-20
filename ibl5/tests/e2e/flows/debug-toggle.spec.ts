@@ -13,8 +13,7 @@ async function clickToggle(page: Page): Promise<void> {
   await debugBtn.click();
   const toggleBtn = page.getByRole('button', { name: /View All Extensions/ });
   await expect(toggleBtn).toBeVisible();
-  await toggleBtn.click();
-  await page.waitForLoadState('load');
+  await Promise.all([page.waitForEvent('load'), toggleBtn.click()]);
 }
 
 async function getToggleLabel(page: Page): Promise<string> {

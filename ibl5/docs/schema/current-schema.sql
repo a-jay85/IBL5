@@ -1172,6 +1172,33 @@ CREATE TABLE `ibl_cash_considerations` (
   CONSTRAINT `fk_cash_considerations_team` FOREIGN KEY (`teamid`) REFERENCES `ibl_team_info` (`teamid`) ON UPDATE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `ibl_college_lookups`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `ibl_college_lookups` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `target_kind` enum('draft_class','plr') NOT NULL COMMENT 'draft_class = current class row matched by name; plr = ibl_plr row matched by pid.',
+  `pid` int(11) NOT NULL DEFAULT 0 COMMENT 'ibl_plr.pid for target_kind plr; 0 for draft_class (0, never NULL, so uniq_target dedups).',
+  `player_name` varchar(64) NOT NULL,
+  `pos` varchar(8) NOT NULL DEFAULT '',
+  `age` tinyint(3) unsigned DEFAULT NULL COMMENT 'Age at upload for draft_class rows; NULL for plr backfill rows.',
+  `draft_year` smallint(5) unsigned NOT NULL,
+  `status` enum('pending','generating','suggested','unresolved','approved','rejected') NOT NULL DEFAULT 'pending',
+  `claimed_at` datetime DEFAULT NULL,
+  `attempts` tinyint(3) unsigned NOT NULL DEFAULT 0 COMMENT 'Lookups claimed. auth and usage_limit parks refund one. A failed lookup at 5 ends as unresolved.',
+  `parked_run` bigint(20) unsigned DEFAULT NULL COMMENT 'Run token of the tick that last parked this row. That run skips it; the next run retries it.',
+  `last_cause` enum('flaky','usage_limit','auth','transport','prompt') DEFAULT NULL,
+  `suggested_college` varchar(40) DEFAULT NULL COMMENT 'Validated model output. Never written to a player table until approved.',
+  `confidence` enum('high','medium','low') DEFAULT NULL,
+  `source_url` varchar(255) DEFAULT NULL,
+  `approved_college` varchar(40) DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_target` (`target_kind`,`pid`,`player_name`,`draft_year`),
+  KEY `idx_claim` (`status`,`draft_year`,`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ibl_demands`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -1254,6 +1281,15 @@ CREATE TABLE `ibl_draft_class` (
   `drafted` int(11) DEFAULT 0 COMMENT '0=undrafted, 1=drafted',
   `stamina` int(11) DEFAULT 0 COMMENT 'Stamina rating',
   `id` int(11) NOT NULL AUTO_INCREMENT,
+  `height_in` tinyint(3) unsigned DEFAULT NULL COMMENT 'Height in inches; NULL = position average at export',
+  `weight_lb` smallint(5) unsigned DEFAULT NULL COMMENT 'Weight in pounds; NULL = position average at export',
+  `peak_age` tinyint(3) unsigned DEFAULT NULL COMMENT 'Peak age; NULL = age + 6 at export',
+  `clutch` tinyint(3) unsigned DEFAULT NULL COMMENT 'Clutch rating 0-9; NULL = 2 at export',
+  `consistency` tinyint(3) unsigned DEFAULT NULL COMMENT 'Consistency rating 0-9; NULL = 2 at export',
+  `games` tinyint(3) unsigned DEFAULT NULL COMMENT 'Games in the Calculate Stats line; NULL = 82 at export',
+  `avg_min` tinyint(3) unsigned DEFAULT NULL COMMENT 'Average minutes per game in the Calculate Stats line, 24-48; NULL = 34 at export',
+  `pf` smallint(5) unsigned DEFAULT NULL COMMENT 'Personal fouls in the Calculate Stats line; NULL = 74 per 1000 minutes at export',
+  `college` varchar(40) DEFAULT '' COMMENT 'Last college or club before the draft. CSV field 36 or an approved lookup writes it.',
   PRIMARY KEY (`id`),
   KEY `idx_drafted` (`drafted`),
   KEY `idx_pos` (`pos`)
@@ -1282,6 +1318,53 @@ CREATE TABLE `ibl_draft_picks` (
   KEY `idx_owner_tid_year` (`owner_teamid`,`year`),
   CONSTRAINT `fk_draftpick_owner_teamid` FOREIGN KEY (`owner_teamid`) REFERENCES `ibl_team_info` (`teamid`) ON DELETE CASCADE ON UPDATE CASCADE,
   CONSTRAINT `fk_draftpick_teampick_teamid` FOREIGN KEY (`teampick_teamid`) REFERENCES `ibl_team_info` (`teamid`) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `ibl_draft_picks_backup_237`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `ibl_draft_picks_backup_237` (
+  `pickid` int(11) NOT NULL AUTO_INCREMENT,
+  `ownerofpick` varchar(32) NOT NULL DEFAULT '' COMMENT 'Team currently owning pick (FK to ibl_team_info)',
+  `owner_teamid` int(11) NOT NULL DEFAULT 0 COMMENT 'Team that currently owns the pick',
+  `teampick` varchar(32) NOT NULL DEFAULT '' COMMENT 'Original team the pick belongs to (FK to ibl_team_info)',
+  `teampick_teamid` int(11) NOT NULL DEFAULT 0 COMMENT 'Team whose original pick this is',
+  `year` smallint(5) unsigned NOT NULL DEFAULT 0 COMMENT 'Draft year',
+  `round` tinyint(3) unsigned NOT NULL DEFAULT 0 COMMENT 'Draft round',
+  `notes` varchar(280) DEFAULT NULL COMMENT 'Trade/transaction notes',
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`pickid`),
+  KEY `idx_ownerofpick` (`ownerofpick`),
+  KEY `idx_year` (`year`),
+  KEY `idx_year_round` (`year`,`round`),
+  KEY `fk_draftpick_team` (`teampick`),
+  KEY `fk_draftpick_teampick_tid` (`teampick_teamid`),
+  KEY `idx_owner_tid_year` (`owner_teamid`,`year`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `ibl_draft_picks_history`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `ibl_draft_picks_history` (
+  `pickid` int(11) NOT NULL COMMENT 'Original ibl_draft_picks.pickid; ibl_trade_info.itemid joins on it',
+  `ownerofpick` varchar(32) NOT NULL DEFAULT '' COMMENT 'Team currently owning pick (FK to ibl_team_info)',
+  `owner_teamid` int(11) NOT NULL DEFAULT 0 COMMENT 'Team that currently owns the pick',
+  `teampick` varchar(32) NOT NULL DEFAULT '' COMMENT 'Original team the pick belongs to (FK to ibl_team_info)',
+  `teampick_teamid` int(11) NOT NULL DEFAULT 0 COMMENT 'Team whose original pick this is',
+  `year` smallint(5) unsigned NOT NULL DEFAULT 0 COMMENT 'Draft year',
+  `round` tinyint(3) unsigned NOT NULL DEFAULT 0 COMMENT 'Draft round',
+  `notes` varchar(280) DEFAULT NULL COMMENT 'Trade/transaction notes',
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  `archived_at` timestamp NOT NULL DEFAULT current_timestamp() COMMENT 'When the offseason rollover moved the row',
+  PRIMARY KEY (`pickid`),
+  KEY `idx_ownerofpick` (`ownerofpick`),
+  KEY `idx_year` (`year`),
+  KEY `idx_year_round` (`year`,`round`),
+  KEY `fk_draftpick_team` (`teampick`),
+  KEY `fk_draftpick_teampick_tid` (`teampick_teamid`),
+  KEY `idx_owner_tid_year` (`owner_teamid`,`year`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ibl_events`;
@@ -1885,6 +1968,20 @@ CREATE TABLE `ibl_league_config` (
   KEY `idx_season_year` (`season_ending_year`),
   KEY `idx_teamid` (`teamid`),
   CONSTRAINT `fk_league_config_teamid` FOREIGN KEY (`teamid`) REFERENCES `ibl_team_info` (`teamid`) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+DROP TABLE IF EXISTS `ibl_offseason_step_log`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `ibl_offseason_step_log` (
+  `id` int(11) NOT NULL AUTO_INCREMENT,
+  `step_key` varchar(64) NOT NULL COMMENT 'OffseasonStepRegistry key',
+  `season_year` smallint(5) unsigned NOT NULL COMMENT 'Current Season Ending Year when the step ran',
+  `ran_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `actor` varchar(64) DEFAULT NULL COMMENT 'Admin username from AuthService::getUsername()',
+  `summary` varchar(255) NOT NULL DEFAULT '' COMMENT 'What the run changed',
+  PRIMARY KEY (`id`),
+  KEY `idx_step_key_id` (`step_key`,`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ibl_olympics_box_scores`;
@@ -4952,7 +5049,7 @@ SET character_set_client = @saved_cs_client;
 /*!50001 SET collation_connection      = utf8mb4_general_ci */;
 /*!50001 CREATE ALGORITHM=UNDEFINED */
 /*!50013  SQL SECURITY DEFINER */
-/*!50001 VIEW `ibl_heat_win_loss` AS with unique_games as (select `ibl_box_scores_teams`.`game_date` AS `game_date`,`ibl_box_scores_teams`.`visitor_teamid` AS `visitor_teamid`,`ibl_box_scores_teams`.`home_teamid` AS `home_teamid`,`ibl_box_scores_teams`.`game_of_that_day` AS `game_of_that_day`,`ibl_box_scores_teams`.`visitor_q1_points` + `ibl_box_scores_teams`.`visitor_q2_points` + `ibl_box_scores_teams`.`visitor_q3_points` + `ibl_box_scores_teams`.`visitor_q4_points` + coalesce(`ibl_box_scores_teams`.`visitor_ot_points`,0) AS `visitor_total`,`ibl_box_scores_teams`.`home_q1_points` + `ibl_box_scores_teams`.`home_q2_points` + `ibl_box_scores_teams`.`home_q3_points` + `ibl_box_scores_teams`.`home_q4_points` + coalesce(`ibl_box_scores_teams`.`home_ot_points`,0) AS `home_total` from `ibl_box_scores_teams` where `ibl_box_scores_teams`.`game_type` = 3 and year(`ibl_box_scores_teams`.`game_date`) < 9000 group by `ibl_box_scores_teams`.`game_date`,`ibl_box_scores_teams`.`visitor_teamid`,`ibl_box_scores_teams`.`home_teamid`,`ibl_box_scores_teams`.`game_of_that_day`), team_games as (select `unique_games`.`visitor_teamid` AS `teamid`,`unique_games`.`game_date` AS `game_date`,if(`unique_games`.`visitor_total` > `unique_games`.`home_total`,1,0) AS `win`,if(`unique_games`.`visitor_total` < `unique_games`.`home_total`,1,0) AS `loss` from `unique_games` union all select `unique_games`.`home_teamid` AS `teamid`,`unique_games`.`game_date` AS `game_date`,if(`unique_games`.`home_total` > `unique_games`.`visitor_total`,1,0) AS `win`,if(`unique_games`.`home_total` < `unique_games`.`visitor_total`,1,0) AS `loss` from `unique_games`)select year(`tg`.`game_date`) AS `year`,`ti`.`team_name` AS `currentname`,coalesce(`fs`.`team_name`,`ti`.`team_name`) AS `namethatyear`,cast(sum(`tg`.`win`) as unsigned) AS `wins`,cast(sum(`tg`.`loss`) as unsigned) AS `losses` from ((`team_games` `tg` join `ibl_team_info` `ti` on(`ti`.`teamid` = `tg`.`teamid`)) left join `ibl_franchise_seasons` `fs` on(`fs`.`franchise_id` = `tg`.`teamid` and `fs`.`season_ending_year` = year(`tg`.`game_date`) + 1)) group by `tg`.`teamid`,year(`tg`.`game_date`),`ti`.`team_name`,coalesce(`fs`.`team_name`,`ti`.`team_name`) */;
+/*!50001 VIEW `ibl_heat_win_loss` AS with unique_games as (select `ibl_box_scores_teams`.`game_date` AS `game_date`,`ibl_box_scores_teams`.`visitor_teamid` AS `visitor_teamid`,`ibl_box_scores_teams`.`home_teamid` AS `home_teamid`,`ibl_box_scores_teams`.`game_of_that_day` AS `game_of_that_day`,min(`ibl_box_scores_teams`.`id`) AS `visitor_row_id`,max(`ibl_box_scores_teams`.`id`) AS `home_row_id` from `ibl_box_scores_teams` where `ibl_box_scores_teams`.`game_type` = 3 and year(`ibl_box_scores_teams`.`game_date`) < 9000 group by `ibl_box_scores_teams`.`game_date`,`ibl_box_scores_teams`.`visitor_teamid`,`ibl_box_scores_teams`.`home_teamid`,`ibl_box_scores_teams`.`game_of_that_day`), scored_games as (select `u`.`game_date` AS `game_date`,`u`.`visitor_teamid` AS `visitor_teamid`,`u`.`home_teamid` AS `home_teamid`,coalesce(`v`.`visitor_q1_points` + `v`.`visitor_q2_points` + `v`.`visitor_q3_points` + `v`.`visitor_q4_points` + coalesce(`v`.`visitor_ot_points`,0),`v`.`calc_points`) AS `visitor_total`,coalesce(`v`.`home_q1_points` + `v`.`home_q2_points` + `v`.`home_q3_points` + `v`.`home_q4_points` + coalesce(`v`.`home_ot_points`,0),`h`.`calc_points`) AS `home_total` from ((`unique_games` `u` join `ibl_box_scores_teams` `v` on(`v`.`id` = `u`.`visitor_row_id`)) join `ibl_box_scores_teams` `h` on(`h`.`id` = `u`.`home_row_id`))), team_games as (select `scored_games`.`visitor_teamid` AS `teamid`,`scored_games`.`game_date` AS `game_date`,if(`scored_games`.`visitor_total` > `scored_games`.`home_total`,1,0) AS `win`,if(`scored_games`.`visitor_total` < `scored_games`.`home_total`,1,0) AS `loss` from `scored_games` union all select `scored_games`.`home_teamid` AS `teamid`,`scored_games`.`game_date` AS `game_date`,if(`scored_games`.`home_total` > `scored_games`.`visitor_total`,1,0) AS `win`,if(`scored_games`.`home_total` < `scored_games`.`visitor_total`,1,0) AS `loss` from `scored_games`)select year(`tg`.`game_date`) AS `year`,`ti`.`team_name` AS `currentname`,coalesce(`fs`.`team_name`,`ti`.`team_name`) AS `namethatyear`,cast(sum(`tg`.`win`) as unsigned) AS `wins`,cast(sum(`tg`.`loss`) as unsigned) AS `losses` from ((`team_games` `tg` join `ibl_team_info` `ti` on(`ti`.`teamid` = `tg`.`teamid`)) left join `ibl_franchise_seasons` `fs` on(`fs`.`franchise_id` = `tg`.`teamid` and `fs`.`season_ending_year` = year(`tg`.`game_date`) + 1)) group by `tg`.`teamid`,year(`tg`.`game_date`),`ti`.`team_name`,coalesce(`fs`.`team_name`,`ti`.`team_name`) */;
 /*!50001 SET character_set_client      = @saved_cs_client */;
 /*!50001 SET character_set_results     = @saved_cs_results */;
 /*!50001 SET collation_connection      = @saved_col_connection */;
@@ -5238,7 +5335,7 @@ SET character_set_client = @saved_cs_client;
 /*!50001 SET collation_connection      = utf8mb4_general_ci */;
 /*!50001 CREATE ALGORITHM=UNDEFINED */
 /*!50013  SQL SECURITY DEFINER */
-/*!50001 VIEW `vw_team_total_score` AS select `ibl_box_scores_teams`.`game_date` AS `game_date`,`ibl_box_scores_teams`.`visitor_teamid` AS `visitor_teamid`,`ibl_box_scores_teams`.`home_teamid` AS `home_teamid`,`ibl_box_scores_teams`.`game_type` AS `game_type`,`ibl_box_scores_teams`.`visitor_q1_points` + `ibl_box_scores_teams`.`visitor_q2_points` + `ibl_box_scores_teams`.`visitor_q3_points` + `ibl_box_scores_teams`.`visitor_q4_points` + coalesce(`ibl_box_scores_teams`.`visitor_ot_points`,0) AS `visitorScore`,`ibl_box_scores_teams`.`home_q1_points` + `ibl_box_scores_teams`.`home_q2_points` + `ibl_box_scores_teams`.`home_q3_points` + `ibl_box_scores_teams`.`home_q4_points` + coalesce(`ibl_box_scores_teams`.`home_ot_points`,0) AS `homeScore` from `ibl_box_scores_teams` */;
+/*!50001 VIEW `vw_team_total_score` AS select `b`.`game_date` AS `game_date`,`b`.`visitor_teamid` AS `visitor_teamid`,`b`.`home_teamid` AS `home_teamid`,`b`.`game_type` AS `game_type`,coalesce(`b`.`visitor_q1_points` + `b`.`visitor_q2_points` + `b`.`visitor_q3_points` + `b`.`visitor_q4_points` + coalesce(`b`.`visitor_ot_points`,0),cast(case when `p`.`id` is null or `b`.`id` < `p`.`id` then `b`.`calc_points` else `p`.`calc_points` end as signed)) AS `visitorScore`,coalesce(`b`.`home_q1_points` + `b`.`home_q2_points` + `b`.`home_q3_points` + `b`.`home_q4_points` + coalesce(`b`.`home_ot_points`,0),cast(case when `b`.`id` > `p`.`id` then `b`.`calc_points` else `p`.`calc_points` end as signed)) AS `homeScore` from (`ibl_box_scores_teams` `b` left join `ibl_box_scores_teams` `p` on(`p`.`game_date` = `b`.`game_date` and `p`.`visitor_teamid` = `b`.`visitor_teamid` and `p`.`home_teamid` = `b`.`home_teamid` and `p`.`game_of_that_day` <=> `b`.`game_of_that_day` and `p`.`id` <> `b`.`id`)) */;
 /*!50001 SET character_set_client      = @saved_cs_client */;
 /*!50001 SET character_set_results     = @saved_cs_results */;
 /*!50001 SET collation_connection      = @saved_col_connection */;

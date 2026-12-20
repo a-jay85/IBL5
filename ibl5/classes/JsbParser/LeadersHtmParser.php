@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JsbParser;
 
 use JsbParser\Contracts\LeadersHtmParserInterface;
+use PlrParser\PlrFieldSerializer;
 
 /**
  * Parser for JSB Leaders.htm files.
@@ -46,6 +47,12 @@ class LeadersHtmParser implements LeadersHtmParserInterface
         'all rookie 3rd' => 'All-Rookie Team (3rd)',
     ];
 
+    /** Live location of Leaders.htm, beside Schedule.htm, under the ibl5 root. */
+    public static function sitePath(?string $ibl5Root = null): string
+    {
+        return ($ibl5Root ?? dirname(__DIR__, 2)) . '/ibl/IBL/Leaders.htm';
+    }
+
     /**
      * @see LeadersHtmParserInterface::parseFile()
      */
@@ -58,6 +65,11 @@ class LeadersHtmParser implements LeadersHtmParserInterface
         $content = file_get_contents($filePath);
         if ($content === false) {
             throw new \RuntimeException("Failed to read Leaders.htm file: {$filePath}");
+        }
+
+        // JSB writes Windows-1252; the DB rejects invalid UTF-8
+        if (!mb_check_encoding($content, 'UTF-8')) {
+            $content = PlrFieldSerializer::toUtf8($content);
         }
 
         $result = [

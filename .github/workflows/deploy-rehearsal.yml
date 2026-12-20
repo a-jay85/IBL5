@@ -17,6 +17,8 @@ on:
       - 'ibl5/classes/Migration/**'
       - '.github/workflows/deploy-rehearsal.yml'
       - '.github/workflows/main.yml'
+      - 'bin/rehearsal-prod-dump'
+      - 'bin/rehearsal-ssh-gate'
   push:
     branches: [master]
     paths:
@@ -33,6 +35,8 @@ on:
       - 'ibl5/classes/Migration/**'
       - '.github/workflows/deploy-rehearsal.yml'
       - '.github/workflows/main.yml'
+      - 'bin/rehearsal-prod-dump'
+      - 'bin/rehearsal-ssh-gate'
   workflow_call: {}
   workflow_dispatch:
     inputs:
@@ -131,10 +135,25 @@ jobs:
       # EXACTLY prod's pending set against real rows — a true dry-run of the imminent
       # deploy that surfaces content-dependent failures (FK/UNIQUE/NOT-NULL) on the PR.
       # See ADR-0059. Prod MySQL is not reachable from the runner, so we dump
-      # server-side over SSH (the db-backup.yml pattern), reusing the deploy key — no
-      # new secrets.
+      # server-side over SSH (the db-backup.yml pattern) with REHEARSAL_SSH_KEY. Prod's
+      # authorized_keys ties that key to bin/rehearsal-ssh-gate (ADR-0359), which runs
+      # prod's own bin/rehearsal-prod-dump. Until OPERATIONS_RUNBOOK deploy-key step 11
+      # removes it, an unset REHEARSAL_SSH_KEY falls back to the repo-wide PRIVATE_KEY.
       # Connection-class clone failures (MySQL or ssh connect) fall back to the encrypted cached dump
       # (bin/rehearsal-clone-fallback); see ADR-0224.
+      # Prints only true/false, never a value. OPERATIONS_RUNBOOK deploy-key step 10
+      # reads this line to prove a pull-request run cannot see the full key.
+      - name: Report whether this run can see the full deploy key
+        env:
+          FULL_KEY_VISIBLE: ${{ secrets.PRIVATE_KEY != '' }}
+        run: |
+          case "$FULL_KEY_VISIBLE" in
+            true|false) ;;
+            *) echo "::error::full-key probe expected true or false"; exit 1 ;;
+          esac
+          echo "full_key_visible=$FULL_KEY_VISIBLE"
+          echo "full_key_visible=$FULL_KEY_VISIBLE" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Setup SSH
         uses: ./.github/actions/setup-ssh
         with:
@@ -144,7 +163,7 @@ jobs:
           host: ${{ secrets.HOST }}
           port: ${{ secrets.PORT }}
           username: ${{ secrets.USERNAME }}
-          private-key: ${{ secrets.PRIVATE_KEY }}
+          private-key: ${{ secrets.REHEARSAL_SSH_KEY || secrets.PRIVATE_KEY }}
 
       - name: Dump filtered production data over SSH (classified on failure)
         id: dump
@@ -218,14 +237,14 @@ jobs:
         with:
           path: rehearsal-dump-cache
           # Never saved, so it never matches exactly; the prefix takes the newest entry.
-          key: rehearsal-prod-dump-v1-${{ steps.dump.outputs.cache_day }}-restore-probe
-          restore-keys: rehearsal-prod-dump-v1-
+          key: rehearsal-prod-dump-v2-${{ steps.dump.outputs.cache_day }}-restore-probe
+          restore-keys: rehearsal-prod-dump-v2-
 
       - name: Decrypt + age-check cached prod dump
         id: fallback
         if: steps.dump.outputs.source == 'fallback-needed'
         env:
-          REHEARSAL_KEY_SOURCE: ${{ secrets.PRIVATE_KEY }}
+          REHEARSAL_KEY_SOURCE: ${{ secrets.REHEARSAL_SSH_KEY || secrets.PRIVATE_KEY }}
           MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
           FALLBACK_CODE: ${{ steps.dump.outputs.fallback_code }}
         run: |
@@ -244,9 +263,11 @@ jobs:
             echo "::error::prod clone hit $reason; cached dump $MATCHED_KEY is older than 7 days or has bad metadata; failing as before"
             exit 1
           fi
-          bin/rehearsal-clone-fallback decrypt rehearsal-dump-cache/prod-clone.sql.enc prod-clone.sql.gz
-          gunzip -c prod-clone.sql.gz > prod-clone.sql
-          rm -f prod-clone.sql.gz
+          if ! restore_out="$(bin/rehearsal-clone-fallback restore rehearsal-dump-cache/prod-clone.sql.enc prod-clone.sql)"; then
+            echo "$restore_out"
+            echo "::error::prod clone hit $reason; cached dump $MATCHED_KEY does not decrypt with the current key, so it counts as no cached dump; failing as before"
+            exit 1
+          fi
           age_hours="$(sed -n 's/^age_hours=//p' <<< "$age_out")"
           src_url="$(sed -n 's/^source_run_url=//p' <<< "$age_out")"
           src_sha="$(sed -n 's/^source_sha=//p' <<< "$age_out")"
@@ -294,6 +315,19 @@ jobs:
           # touches bin/migrate or composer without adding a migration).
           php ibl5/bin/migrate --status
 
+      # Under REHEARSAL_SSH_KEY, prod runs its own deployed bin/rehearsal-prod-dump.
+      # This step runs the checked-out copy against the clone loaded above.
+      - name: Run this checkout's dump script against the CI clone
+        run: |
+          set -euo pipefail
+          bytes=$(docker exec -i -e MYSQL_PWD=root -e REMOTE_DATABASE=iblhoops_ibl5 \
+            "${{ job.services.mariadb.id }}" bash -s < bin/rehearsal-prod-dump | wc -c)
+          if [ "$bytes" -lt 1000000 ]; then
+            echo "::error::dump script wrote $bytes bytes against the CI clone, expected over 1000000"
+            exit 1
+          fi
+          echo "dump script ok: $bytes bytes"
+
       # Fallback cache: saved only from a fresh clone that just passed the bound check,
       # never from a fallback restore (that would reset the age clock), never on a PR.
       # On any failure the trap wipes the staging dir, so the upload step below can
@@ -302,7 +336,7 @@ jobs:
         if: steps.dump.outputs.source == 'fresh' && github.event_name != 'pull_request'
         continue-on-error: true
         env:
-          REHEARSAL_KEY_SOURCE: ${{ secrets.PRIVATE_KEY }}
+          REHEARSAL_KEY_SOURCE: ${{ secrets.REHEARSAL_SSH_KEY || secrets.PRIVATE_KEY }}
           CLONE_EPOCH: ${{ steps.dump.outputs.clone_epoch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -320,7 +354,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: rehearsal-dump-cache
-          key: rehearsal-prod-dump-v1-${{ steps.dump.outputs.cache_day }}
+          key: rehearsal-prod-dump-v2-${{ steps.dump.outputs.cache_day }}
 
       # Mirror main.yml "Run database migrations" exactly
       - name: php bin/migrate (mirrors main.yml)
@@ -331,7 +365,7 @@ jobs:
           set -euo pipefail
           OUT=$(php ibl5/bin/migrate --status)
           echo "$OUT"
-          echo "$OUT" | grep -q "Nothing to migrate." || { echo "::error::pending migrations remain after rehearsal"; exit 1; }
+          grep -q "Nothing to migrate." <<< "$OUT" || { echo "::error::pending migrations remain after rehearsal"; exit 1; }
 
       - name: Fake revert (apply a paired migration, delete its files, migrate again)
         run: |

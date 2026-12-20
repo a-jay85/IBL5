@@ -14,6 +14,13 @@ namespace Boxscore\Contracts;
 interface AllStarTeamRepositoryInterface
 {
     /**
+     * Returned by renameAllStarTeam() when the new name collides with the other
+     * team row of the same All-Star game (unique key uq_game_team, compared
+     * case-insensitively by the utf8mb4_unicode_ci collation).
+     */
+    public const RENAME_DUPLICATE_NAME = -1;
+
+    /**
      * Find All-Star Game team names from existing boxscore records
      *
      * Queries ibl_box_scores_teams for the All-Star Game (visitor_teamid=ALL_STAR_AWAY_TEAMID, home_teamid=ALL_STAR_HOME_TEAMID)
@@ -50,7 +57,9 @@ interface AllStarTeamRepositoryInterface
      *
      * @param int $recordId Primary key of the ibl_box_scores_teams row
      * @param string $newName New team name (max 16 chars)
-     * @return int Number of affected rows
+     * @return int 1 when the All-Star row was renamed, 0 when no All-Star (visitor 50 / home 51)
+     *             row has that id or the name is unchanged, or self::RENAME_DUPLICATE_NAME when the
+     *             other team in the same All-Star game already has that name
      */
     public function renameAllStarTeam(int $recordId, string $newName): int;
 }

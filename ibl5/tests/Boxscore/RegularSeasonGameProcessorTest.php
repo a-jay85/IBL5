@@ -148,7 +148,7 @@ class RegularSeasonGameProcessorTest extends TestCase
         self::assertSame(['action' => 'insert', 'linesProcessed' => 26, 'messages' => []], $result);
     }
 
-    public function testPassesNullNameWhenFranchiseNameExceedsColumn(): void
+    public function testPassesNullNameWhenFranchiseNameExceedsImportCap(): void
     {
         $resolver = self::createStub(GameUpsertResolver::class);
         $resolver->method('resolve')->willReturn('insert');

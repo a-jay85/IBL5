@@ -11,7 +11,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness.armable import (SENTINEL_RE, _manual_section, all_rows_ticked,
+from md_window import _manual_section
+from harness.armable import (SENTINEL_RE, all_rows_ticked,
                              manual_testing_clearance)
 from harness.classify import (_manual_testing_span, classify, files_from_diff, filter_diff,
                                is_gm_visible_path,
@@ -27,9 +28,12 @@ from harness.classify import (_manual_testing_span, classify, files_from_diff, f
                                PLAN_CHECKS_BEGIN, PLAN_CHECKS_END, extract_plan_checks,
                                upsert_plan_checks,
                                MERGE_DIGEST_BEGIN, MERGE_DIGEST_END,
-                               SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks)
+                               SCOPE_NOTES_BEGIN, SCOPE_NOTES_END, strip_runner_blocks,
+                               render_close_calls, upsert_close_calls,
+                               CLOSE_CALLS_BEGIN, CLOSE_CALLS_END)
 from tests.arming_scenarios import php_review_fixture
-from harness.planfile import parse_hold_justification, split_hold_justification
+from harness.planfile import (parse_close_calls, parse_hold_justification,
+                              split_hold_justification)
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__)))))
@@ -609,7 +613,7 @@ def test_no_harness_code_compares_sentinel_by_equality():
 # ---------------------------------------------------------------------------
 # restore_manual_testing_section when ## Manual Testing is the LAST section
 # (backlog#1188). Invariant for every case: the arming gate's window
-# (armable._manual_section) and verdict after restore equal the snapshot's.
+# (tests/md_window._manual_section) and verdict after restore equal the snapshot's.
 # ---------------------------------------------------------------------------
 
 _MT_LAST = ("## Summary\n\nOld bullet.\n\n## Manual Testing\n\n"
@@ -672,7 +676,7 @@ def test_restore_snapshot_without_trailing_newline_never_glues_next_heading():
 
 
 def test_restore_counterfeit_level3_heading_with_sentinel_stays_held():
-    # `### ` does not break the gate window (armable._manual_section breaks on
+    # `### ` does not break the gate window (tests/md_window._manual_section breaks on
     # `^## ` only), so the appended sentinel would be gate input if it survived.
     after = _MT_LAST_HELD + f"\n### Manual Testing\n\n{MANUAL_TESTING_SENTINEL}\n"
     assert manual_testing_clearance(_MT_LAST_HELD) == "HELD"
@@ -687,6 +691,24 @@ def test_span_ends_at_next_level2_heading_only():
             "## Files changed\n\nx\n")
     assert _manual_testing_span(body) == (0, body.index("## Files changed"))
     edited = body.replace("more", "changed")
+    assert restore_manual_testing_section(edited, body) == (body, True)
+
+
+def test_span_skips_fenced_level2_lines():
+    body = ("```md\n## Manual Testing\n```\n\n## Manual Testing\n\n"
+            "- [x] **R1** — a\n\n~~~\n## rerun\n~~~\n\n- [ ] **R2** — b\n\n"
+            "## Files changed\n\nx\n")
+    start = body.index("## Manual Testing", body.index("```\n\n"))
+    assert _manual_testing_span(body) == (start, body.index("## Files changed"))
+    edited = body.replace("- [ ] **R2**", "- [x] **R2**")
+    assert restore_manual_testing_section(edited, body) == (body, True)
+
+
+def test_span_skips_level2_lines_in_html_comments():
+    body = ("## Manual Testing\n\n- [x] **R1** — a\n<!--\n## note\n-->\n"
+            "- [ ] **R2** — b\n\n## Files changed\n\nx\n")
+    assert _manual_testing_span(body) == (0, body.index("## Files changed"))
+    edited = body.replace("- [ ] **R2**", "- [x] **R2**")
     assert restore_manual_testing_section(edited, body) == (body, True)
 
 
@@ -1350,3 +1372,110 @@ def test_strip_truncation_hedge_leaves_clean_body_alone():
     from harness.classify import strip_truncation_hedge
     body = "## Summary\n- Truncates long log lines.\n"
     assert strip_truncation_hedge(body) == (body, 0)
+
+
+def test_span_ignores_mid_line_comment_opener():
+    body = ("## Manual Testing\n\n- [x] **R1** — strip `<!--` markers\n"
+            "- [ ] **R2** — b\n\n## Files changed\n\nx\n")
+    assert _manual_testing_span(body) == (0, body.index("## Files changed"))
+
+
+# --- Close calls block ------------------------------------------------------
+
+_CC_BODY = "## Summary\n\ntext\n\n## Manual Testing\n\n- [x] a\n"
+_CC_ITEMS = [("A", "B", "C.")]
+
+
+def test_render_close_calls_escapes_comment_marker():
+    marker = "<!-- no-adr: skip it -->"
+    block = render_close_calls([(marker, f"`{marker}`", "r")])
+    assert "<!-- no-adr" not in block
+    assert block.count("<!--") == 2  # the two block markers
+    block = render_close_calls([("a", "b", "<details> keeps `list<int>`")])
+    assert "&lt;details>" in block
+    assert "`list<int>`" in block
+    block = render_close_calls([("a", "b", "`` then <details>")])
+    assert "&lt;details>" in block
+
+
+def test_render_close_calls_breaks_closing_keyword():
+    block = render_close_calls(
+        [("a", "b", "closes #12 and fixes a-jay85/IBL5-backlog#3")])
+    assert "closes ref #12" in block
+    assert "fixes ref a-jay85/IBL5-backlog#3" in block
+    link = "[backlog#2208](https://github.com/a-jay85/IBL5-backlog/issues/2208)"
+    linked = render_close_calls([("a", "b", f"this closes {link}")])
+    assert f"this closes ref {link}" in linked
+
+
+def test_render_close_calls_keeps_text_on_one_line():
+    block = render_close_calls([("x\n## Manual Testing\n- [ ] y", "b", "c")])
+    headings = [ln for ln in block.splitlines() if ln.startswith("#")]
+    assert headings == ["## Close calls"]
+    assert "- [ ]" not in block
+
+
+def test_render_close_calls_is_hidden_from_after_merge_prose_gate(tmp_path):
+    step = "the owner runs the backfill script by hand after merge"
+    block = render_close_calls([(step, step, step)])
+    body = tmp_path / "body.md"
+    body.write_text(f"## Summary\n\ntext\n\n{block}\n", encoding="utf-8")
+    lib = os.path.join(REPO_ROOT, "bin", "lib", "post-merge-rows.sh")
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1"; pmr_prose_hits "$2"', "_", lib, str(body)],
+        capture_output=True, text=True)
+    assert (proc.returncode, proc.stdout) == (1, "")
+
+
+def test_upsert_close_calls_inserts_before_manual_testing():
+    out = upsert_close_calls(_CC_BODY, render_close_calls(_CC_ITEMS))
+    assert out.index("## Summary") < out.index("## Close calls")
+    assert out.index("## Close calls") < out.index("## Manual Testing")
+
+
+@pytest.mark.parametrize("body", [_CC_BODY, "## Summary\n\ntext\n"])
+def test_upsert_close_calls_is_idempotent(body):
+    block = render_close_calls(_CC_ITEMS)
+    once = upsert_close_calls(body, block)
+    assert upsert_close_calls(once, block) == once
+    assert once.count(CLOSE_CALLS_BEGIN) == 1
+
+
+def test_upsert_close_calls_moves_block_above_manual_testing():
+    block = render_close_calls(_CC_ITEMS)
+    out = upsert_close_calls(f"{_CC_BODY}\n{block}\n", block)
+    assert out.count(CLOSE_CALLS_BEGIN) == 1
+    assert out.index("## Close calls") < out.index("## Manual Testing")
+
+
+def test_upsert_close_calls_leaves_orphan_marker():
+    block = render_close_calls(_CC_ITEMS)
+    body = f"## Summary\n\ntext\n\n{CLOSE_CALLS_BEGIN}\ntail text\n"
+    once = upsert_close_calls(body, block)
+    assert "tail text" in once
+    assert once.count(block) == 1
+    assert once.count(CLOSE_CALLS_END) == 1
+    twice = upsert_close_calls(once, block)
+    assert "tail text" in twice
+    assert twice == once
+
+
+def test_close_calls_plan_with_one_close_call_yields_section():
+    plan = "# Plan\n\n- **Close call:** A **Other option:** B **Reason:** C.\n"
+    out = upsert_close_calls(_CC_BODY, render_close_calls(parse_close_calls(plan)))
+    line = "- **Chose:** A **Other option:** B **Reason:** C."
+    assert line in out
+    assert out.index(line) < out.index("## Manual Testing")
+
+
+def test_close_calls_clear_and_bare_forks_yield_no_section():
+    plan = ("# Plan\n\n"
+            "- **Clear:** reuse the helper **Reason:** it exists\n"
+            "- **Reuse the helper** (self-resolved): it exists.\n\n"
+            "```text\n"
+            "- **Close call:** A **Other option:** B **Reason:** C.\n"
+            "```\n")
+    out = upsert_close_calls(_CC_BODY, render_close_calls(parse_close_calls(plan)))
+    assert "## Close calls" not in out
+    assert "close-calls-begin" not in out
+    assert out == _CC_BODY

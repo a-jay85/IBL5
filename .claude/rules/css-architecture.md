@@ -1,9 +1,9 @@
 ---
-description: CSS architecture: all styles live in ibl5/design/components/; inline CSS is banned; daisyUI (d- prefix) is the base layer on converted pages. Includes extraction gotchas, orphan-CSS audit, and mobile responsive hiding. Long-form sections live in css-architecture-detail.md (Read on demand).
+description: CSS architecture: all styles live in ibl5/design/components/; inline CSS is banned; daisyUI (d- prefix) is the base layer on converted pages. Includes extraction gotchas, orphan-CSS audit, and mobile responsive hiding. Long-form sections live in css-architecture-detail.md (Read on demand). daisyUI (d- prefix) is the one kit for new markup (§ One kit, checked by bin/check-design-kit).
 paths:
   - "**/design/**/*.css"
   - "**/*View.php"
-last_verified: 2026-11-16
+last_verified: 2026-12-09
 ---
 
 # CSS Architecture Reference
@@ -28,6 +28,31 @@ Tailwind 4 owns the layer order — only four layers exist: `@layer theme, base,
 ## daisyUI Components
 
 Moved to `.claude/rules/css-architecture-detail.md` § daisyUI Components. daisyUI 5 is the base layer for shared UI on converted pages, and every daisyUI class carries the `d-` prefix (never unprefix it).
+
+## One kit
+
+daisyUI is the one design kit for new markup. A PHP view line that a PR adds or rewrites uses the `d-` part for its need. The rest of an old page keeps its `ibl-*` classes until someone converts it. `bin/check-design-kit` reads the PR diff and fails on an old `ibl-` part that has a `d-` twin, a new `ibl-` part, or a new class family.
+
+| Need | Use |
+|------|-----|
+| Button, or a link styled as one | `d-btn`, with `d-btn-primary`, `d-btn-sm`, `d-btn-ghost` |
+| Text input | `d-input` |
+| Dropdown | `d-select` |
+| Field label | `d-label` |
+| Group of fields with a legend | `d-fieldset`, `d-fieldset-legend` |
+| On/off switch | `d-toggle` |
+| Card or panel | `d-card`, `d-card-body`, `d-card-title` |
+| Alert or flash message | `d-alert`, with `d-alert-success`, `d-alert-error`, `d-alert-warning`, `d-alert-info` |
+| Badge, pill or count | `d-badge` |
+| Tabs | `d-tabs`, `d-tab` |
+| Stat table | `.ibl-data-table` and its variants |
+| Layout, spacing, type size | Tailwind utilities |
+
+When no row fits, reuse an existing page class family. A new family needs a same-line comment with a reason: `<?php /* design-ok: <reason> */ ?>` in template HTML, or `/* design-ok: <reason> */` inside PHP code. A marker with no reason does not count. Class names built from a PHP variable are skipped. A fixed name with a dynamic suffix, such as `ibl-tab' . $active`, is still checked. So is a quoted name that PHP picks inside the attribute, such as `$on ? 'ibl-btn' : 'd-btn'`.
+
+The trade page scripts in `ibl5/jslib` select `.ibl-tab` and toggle `ibl-tab--active`. When you rewrite one of those tab lines, change the scripts in the same PR, or keep the class and mark the line `design-ok: trade tab script selects .ibl-tab`.
+
+The twin list and the convert-on-touch numbers live in `.claude/rules/css-architecture-detail.md` § daisyUI Components.
 
 ## Token Naming
 
@@ -62,7 +87,7 @@ Moved to `.claude/rules/css-architecture-detail.md` § Sticky Header Gotchas (re
 
 ## Inline Style Policy
 
-Enforced by `BanInlineCssRule` (`ibl.inlineCss`): allows `style="--..."` custom properties (dynamic per-element values like team colors), bans everything else. If no class exists, create one in `ibl5/design/components/` — never work around with a literal `style="color: ..."`.
+Enforced by `BanInlineCssRule` (`ibl.inlineCss`): allows `style="--..."` custom properties (dynamic per-element values like team colors), bans everything else. If no `d-` part or Tailwind utility fits (§ One kit), create a class in `ibl5/design/components/` and mark the markup line `design-ok: <reason>`. Never work around the rule with a literal `style="color: ..."`.
 
 **Card modifiers** (use instead of inline styles): `.team-card__body--flush` (zero padding), `--tight` (no bottom padding), `--bordered` (top border), `.team-card__section-label` (uppercase sub-heading), `.team-card__footer--bold` (bold totals).
 
@@ -85,7 +110,7 @@ Before writing CSS/HTML, read the relevant `ibl5/design/components/` file — th
 2. Trendy aesthetics — no grain overlays, glassmorphism, gradient borders, decorative elements.
 3. New table markup — always `.ibl-data-table` + variants (see Table Patterns).
 4. Wrapper divs when Tailwind utilities on existing elements suffice.
-5. Inventing CSS from scratch — read existing component files first.
+5. Inventing CSS from scratch. Use the `d-` part from § One kit first, then the existing component files.
 
 ## Extraction & Global-Selector Gotchas
 

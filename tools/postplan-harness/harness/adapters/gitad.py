@@ -10,7 +10,7 @@ import sys
 import time
 from dataclasses import dataclass, field, replace as _dc_replace
 from pathlib import Path
-from typing import Optional
+from typing import NoReturn, Optional
 
 from .. import netretry, usage_pause
 from ..mutations import JOURNAL_DIRNAME
@@ -280,6 +280,15 @@ class LiveGit:
                                  ("reset", "--hard", pre))
             if self._emergency_git(*args) is None
         ]
+        snap = getattr(self, "_untracked0", None)
+        if snap is not None:
+            proc = self._emergency_git("ls-files", "--others", "--exclude-standard", "-z")
+            if proc is not None and proc.returncode == 0:
+                for rel in {p for p in (proc.stdout or "").split("\0") if p} - snap:
+                    try:
+                        os.remove(os.path.join(self.worktree, rel))
+                    except OSError:  # signal handler: never raise
+                        pass
         import sys as _sys
         _sys.stderr.write(
             f"post-plan harness: SIGTERM — aborted merge/rebase in {self.worktree},"
@@ -969,15 +978,13 @@ class LiveGit:
         exempt paths (targets plus any sibling output the generator changed). Every
         failure calls abort_and_restore, which raises HarnessError."""
         from .. import conflict_ladder
-        from ..conflict import abort_and_restore
         untracked_before = {p for p in self._run("ls-files", "-z", "--others", "--exclude-standard").split("\0") if p}
         try:
             conflict_ladder.regenerate(
                 self._run, self._run_out, worktree=self.worktree,
                 master_sha=master_sha, candidates=targets)
         except (RuntimeError, subprocess.TimeoutExpired) as exc:
-            abort_and_restore(self._run, worktree=self.worktree,
-                              pre_rebase_sha=pre_rebase_sha,
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                               reason=f"resolver declined: {targets[0].path} "
                                      f"(regen failed: {str(exc)[:300]})")
         # Every auto-merged and LLM-resolved file is staged, so the worktree-vs-index
@@ -989,8 +996,7 @@ class LiveGit:
         allowed = conflict_ladder.command_outputs(targets)
         stray = sorted(changed - allowed)
         if stray:
-            abort_and_restore(self._run, worktree=self.worktree,
-                              pre_rebase_sha=pre_rebase_sha,
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                               reason=f"resolver declined: {targets[0].path} "
                                      f"(regen touched unexpected paths: {', '.join(stray)[:300]})")
         exempt = tuple(sorted({t.path for t in targets} | changed))
@@ -1002,7 +1008,6 @@ class LiveGit:
         and stage it. Returns the paths, which the proof then treats as derived. A failure
         restores the tree with the module's `lockfile: <path> (...)` reason."""
         from .. import lockfile_regen
-        from ..conflict import abort_and_restore
         done = []
         for path in paths:
             entry = lockfile_regen.regenerable(path)
@@ -1011,8 +1016,7 @@ class LiveGit:
                     entry, run=self._run, worktree=self.worktree, master_sha=master_sha,
                     other_locks=tuple(p for p in paths if p != path))
             except lockfile_regen.LockfileRegenError as exc:
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha, reason=str(exc))
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=str(exc))
             self.last_lockfile_regens += ((path, cmd),)
             done.append(path)
         return tuple(done)
@@ -1286,9 +1290,7 @@ class LiveGit:
         except (OSError, ValueError) as exc:
             if pre_rebase_sha is None:
                 raise
-            from ..conflict import abort_and_restore
-            abort_and_restore(self._run, worktree=self.worktree,
-                              pre_rebase_sha=pre_rebase_sha,
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                               reason=f"could not re-bind conflict flag: "
                                      f"{exc.__class__.__name__}: {exc}")
 
@@ -1306,19 +1308,15 @@ class LiveGit:
         return "sync left merge commits in master..HEAD" if merges else ""
 
     def _assert_no_sync_merges(self, master_sha: str, pre_rebase_sha: str) -> None:
-        from ..conflict import abort_and_restore
-
         reason = self._sync_merges_reason(master_sha)
         if reason:
-            abort_and_restore(self._run, worktree=self.worktree,
-                              pre_rebase_sha=pre_rebase_sha, reason=reason)
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=reason)
 
     def _replay_premerged(self, master_sha: str, pre_rebase_sha: str) -> None:
         """Replay a bin/postplan-fix head onto a master that moved after the fix. The
         head is already one linear commit on the old master, so no squash runs. A
         conflict never enters the ladder, whose review would cover only its own files:
         restore the pre-merged head and fail closed."""
-        from ..conflict import abort_and_restore
         upstream = self._replay_upstream(master_sha)
         proc = self._bounded(
             (*_NO_RERERE, "rebase", "--onto", master_sha, upstream), errors="replace")
@@ -1331,7 +1329,7 @@ class LiveGit:
                 f"rebase did not start: {(proc.stderr or proc.stdout).strip()[:400]}")
         reason = ("premerged head is stale: replaying it onto origin/master conflicted; "
                   "rerun bin/postplan-fix --headless")
-        abort_and_restore(self._run, worktree=self.worktree, pre_rebase_sha=pre_rebase_sha, reason=reason)
+        self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=reason)
 
     def _prove_premerged(self, premerged, master_sha: str, branch: str, key: str,
                          pre_rebase_sha: str) -> None:
@@ -1340,7 +1338,6 @@ class LiveGit:
         condition-(14) marker still name a commit in history. A passing replay rebinds
         both to the new HEAD before the conflict review runs."""
         from .. import premerge
-        from ..conflict import abort_and_restore
         replayed = self._run("rev-parse", "HEAD").strip() != pre_rebase_sha
         out = ""
         lostwork_path = self._load_lostwork(master_sha, key)
@@ -1351,7 +1348,7 @@ class LiveGit:
             detail = "" if ok else out
         if detail:
             if replayed:
-                abort_and_restore(self._run, worktree=self.worktree, pre_rebase_sha=pre_rebase_sha, reason=detail)
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=detail)
             raise HarnessError("rebase-conflict", detail)
         if replayed:
             try:
@@ -1360,8 +1357,7 @@ class LiveGit:
                 # A stacked base puts the replayed parent outside origin/master, which
                 # record() refuses. Restore the pre-merged head and fail closed.
                 rebind_reason = f"premerged replay could not rebind the manifest: {exc}"
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha, reason=rebind_reason)
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=rebind_reason)
         self._record_resolution(key, branch, master_sha, premerged.files, proof_out=out)
 
     def _is_ancestor(self, older: str, newer: str) -> bool:
@@ -1460,6 +1456,7 @@ class LiveGit:
         ok = False
         self._replay_target_sha = None
         branch, untracked0 = self.branch(), self._untracked()
+        self._untracked0 = untracked0  # rebase_onto: arm abort cleanup
         try:
             self._rebase_onto(base)
             ok = True
@@ -1470,6 +1467,7 @@ class LiveGit:
                 self._restore_pre_squash()
             self._squashed_from = None
             self._pre_rebase_sha = None
+            self._untracked0 = None  # rebase_onto: disarm abort cleanup
         self._record_onto(self._replay_target_sha or base)
 
     def _rebase_live(self) -> bool:
@@ -1481,8 +1479,17 @@ class LiveGit:
         return bool(self._run("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip())
 
     def _untracked(self) -> frozenset:
-        out = self._run("ls-files", "--others", "--exclude-standard", "-z", check=False)
+        out = self._run("ls-files", "--others", "--exclude-standard", "-z")  # strict: a failed listing raises
         return frozenset(p for p in out.split("\0") if p)
+
+    def _abort_restore(self, *, pre_rebase_sha: str, reason: str) -> NoReturn:
+        """Every LiveGit abort goes through here, so abort_and_restore receives the
+        untracked snapshot the public entry point took and removes resolver-made files
+        (backlog#2357). Outside an entry point the snapshot is None and nothing is removed."""
+        from ..conflict import abort_and_restore
+        abort_and_restore(self._run, worktree=self.worktree,
+                          pre_rebase_sha=pre_rebase_sha, reason=reason,
+                          untracked_before=getattr(self, "_untracked0", None))
 
     def _undo_paused_rebase(self, p: "usage_pause.UsagePause", branch: str,
                             untracked0: frozenset) -> BaseException:
@@ -1542,7 +1549,7 @@ class LiveGit:
         bin/post-plan-now stops there for a human."""
         from ..conflict import (
             DECLINE_RETRY_MODEL, MAX_DECLINE_RETRIES, SYNC_BRANCH_STAGE,
-            abort_and_restore, assert_text_only, inventory_conflicts,
+            assert_text_only, inventory_conflicts,
             purge_verdict_artifacts, resolve_all, restore_prior_verdict,
         )
         from ..conflict_ladder import RUNG_REGEN, ladder_failure_reason
@@ -1609,8 +1616,7 @@ class LiveGit:
         else:
             self._squashed_from = None
         if pre_squash_fatal:
-            abort_and_restore(self._run, worktree=self.worktree,
-                              pre_rebase_sha=pre_rebase_sha, reason=pre_squash_note)
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=pre_squash_note)
         proc = self._bounded(
             (*_NO_RERERE, "rebase", "--onto", master_sha, upstream), errors="replace")
         if proc.returncode != 0 and not self._rebase_in_progress():
@@ -1638,8 +1644,7 @@ class LiveGit:
         abort_proc = self._bounded(("rebase", "--abort"), errors="replace")
         if (abort_proc.returncode != 0
                 or self._run("rev-parse", "HEAD").strip() != replay_start):
-            abort_and_restore(self._run, worktree=self.worktree,
-                              pre_rebase_sha=pre_rebase_sha,
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                               reason=f"rebase --abort before squash failed: "
                                      f"{(abort_proc.stderr or abort_proc.stdout).strip()[:300]}")
         self._squashed_from = pre_rebase_sha  # armed BEFORE the ref moves
@@ -1649,8 +1654,7 @@ class LiveGit:
         if not squashed_head and replay_start == pre_rebase_sha:
             self._squashed_from = None
         if squash_fatal:
-            abort_and_restore(self._run, worktree=self.worktree,
-                              pre_rebase_sha=pre_rebase_sha, reason=squash_note)
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha, reason=squash_note)
         proc = self._bounded(
             (*_NO_RERERE, "rebase", "--onto", master_sha, upstream), errors="replace")
         if proc.returncode == 0:
@@ -1658,8 +1662,7 @@ class LiveGit:
             self._rebind_carried_flag(branch, pre_rebase_sha)
             return
         if not self._rebase_in_progress():
-            abort_and_restore(self._run, worktree=self.worktree,
-                              pre_rebase_sha=pre_rebase_sha,
+            self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                               reason=f"rebase did not start: "
                                      f"{(proc.stderr or proc.stdout).strip()[:400]}")
 
@@ -1668,8 +1671,7 @@ class LiveGit:
                 self._snapshot_conflicted_paths()
                 inventory = inventory_conflicts(self._run, regen_lockfiles=True)
                 if inventory.unresolvable_reason:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=inventory.unresolvable_reason)
 
                 llm_inventory, regen_targets = self._pre_resolve_generated(
@@ -1682,8 +1684,7 @@ class LiveGit:
                                             max_decline_retries=MAX_DECLINE_RETRIES - self._decline_retries_used)
                 self._decline_retries_used += resolve_result.decline_retries
                 if not resolve_result.success:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=resolve_result.reason)
 
                 regen_exempt = ()
@@ -1704,20 +1705,17 @@ class LiveGit:
                     errors="replace")
                 if hook_proc.returncode != 0:
                     hook_out = "\n".join(s for s in (hook_proc.stderr.strip(), hook_proc.stdout.strip()) if s)
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=f"pre-commit hook denied the resolution: {hook_out[:400]}")
                 env = {**os.environ, "GIT_EDITOR": "true"}
                 cont_proc = self._bounded((*_NO_RERERE, "rebase", "--continue"),
                                           errors="replace", env=env)
                 if cont_proc.returncode != 0:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=f"rebase --continue failed: {(cont_proc.stderr or cont_proc.stdout).strip()[:400]}")
                 merge_reason = self._sync_merges_reason(master_sha)
                 if merge_reason:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=merge_reason)
 
                 # Marker sweep (conflict_marker_sweep): open/close markers across the
@@ -1725,12 +1723,10 @@ class LiveGit:
                 # a match, 1 on no match, and >=2 on its own failure, so branch on rc.
                 sweep_rc, sweep_out = conflict_marker_sweep(self._run_out, [*inventory.files, *inventory.lockfiles])
                 if sweep_rc == 0:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=f"conflict markers survive after resolution: {sweep_out.strip()[:200]}")
                 if sweep_rc != 1:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=f"marker sweep failed rc={sweep_rc}: {sweep_out.strip()[:200]}")
 
                 # A copy-only target was taken from master byte-for-byte, never
@@ -1742,8 +1738,7 @@ class LiveGit:
                     [*(p for p in inventory.files if p not in binary_exempt),
                      *inventory.lockfiles])
                 if text_reason:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=text_reason)
 
                 if regen_exempt:
@@ -1752,8 +1747,7 @@ class LiveGit:
                         exempt=regen_exempt)
                 lostwork_path = self._load_lostwork(master_sha, key)
                 if lostwork_path is None:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason="lostwork.sh not found at pinned master SHA")
 
                 proof_ok, proof_out, adapted = self._prove_with_adaptations(
@@ -1782,8 +1776,7 @@ class LiveGit:
                         # The outer `except HarnessError: raise` does not restore, so a
                         # HarnessError escaping the ladder restores here.
                         self.last_conflict_rung = "exhausted"
-                        abort_and_restore(self._run, worktree=self.worktree,
-                                          pre_rebase_sha=pre_rebase_sha,
+                        self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                           reason=ladder_failure_reason(
                                               first_proof,
                                               adapt_trail + (f"ladder error: {exc.kind}: {exc.detail}",)))
@@ -1795,8 +1788,7 @@ class LiveGit:
                             (t for t in outcome.trail
                              if t == "sonnet-fix: proof still failed"
                              or t.startswith("sonnet-fix: partial (")), "")
-                        abort_and_restore(self._run, worktree=self.worktree,
-                                          pre_rebase_sha=pre_rebase_sha,
+                        self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                           reason=ladder_failure_reason(first_proof, adapt_trail + tuple(outcome.trail)))
                     self.last_conflict_rung = outcome.rung
                     self.last_conflict_rung_trail = "; ".join(outcome.trail)
@@ -1814,8 +1806,7 @@ class LiveGit:
                     # Phase 3c: a HarnessError from _record_resolution (empty post-resolution
                     # diff) must restore too — the outer `except HarnessError: raise` exists
                     # only so abort_and_restore's own raise is not re-restored.
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=exc.detail)
 
                 self.last_conflict_resolution = StackedRebaseResult(
@@ -1831,8 +1822,7 @@ class LiveGit:
             except HarnessError:
                 raise
             except Exception as exc:
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha,
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                   reason=f"unexpected error during auto-resolve: {exc}")
 
     def _squash_merge_range_for_replay(
@@ -1936,6 +1926,7 @@ class LiveGit:
         resolved = False
         self._replay_target_sha = None
         branch, untracked0 = self.branch(), self._untracked()
+        self._untracked0 = untracked0  # stacked: arm abort cleanup
         try:
             result = self._autoresolve_stacked_rebase()
             resolved = result.resolved
@@ -1949,6 +1940,7 @@ class LiveGit:
                 self._restore_pre_squash()
             self._squashed_from = None
             self._pre_rebase_sha = None
+            self._untracked0 = None  # stacked: disarm abort cleanup
 
     def _autoresolve_stacked_rebase(self) -> "StackedRebaseResult":
         """Resolve a squash-trap stacked-branch conflict via `git rebase --onto`.
@@ -2038,7 +2030,7 @@ class LiveGit:
         # Step 7: the --onto rebase (bounded via _bounded, same shape as rebase_onto)
         from ..conflict import (
             DECLINE_RETRY_MODEL, MAX_DECLINE_RETRIES, SYNC_BRANCH_STAGE,
-            abort_and_restore, assert_text_only, inventory_conflicts,
+            assert_text_only, inventory_conflicts,
             purge_verdict_artifacts, resolve_all,
         )
 
@@ -2072,8 +2064,7 @@ class LiveGit:
             abort_proc = self._bounded(("rebase", "--abort"), errors="replace")
             if (abort_proc.returncode != 0
                     or self._run("rev-parse", "HEAD").strip() != pre_rebase_sha):
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha,
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                   reason=f"rebase --abort before linear squash failed: "
                                          f"{(abort_proc.stderr or abort_proc.stdout).strip()[:300]}")
             self._squashed_from = pre_rebase_sha  # armed BEFORE the ref moves
@@ -2107,8 +2098,7 @@ class LiveGit:
                 # regen_lockfiles stays off: this path has no derived-file pre-patch rewrite (extend_pre_patch=None).
                 inventory = inventory_conflicts(self._run)
                 if inventory.unresolvable_reason:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=inventory.unresolvable_reason)
 
                 resolve_result = resolve_all(self.llm, self._run, worktree=self.worktree,
@@ -2120,16 +2110,14 @@ class LiveGit:
                                             max_decline_retries=MAX_DECLINE_RETRIES - self._decline_retries_used)
                 self._decline_retries_used += resolve_result.decline_retries
                 if not resolve_result.success:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=resolve_result.reason)
 
                 env = {**os.environ, "GIT_EDITOR": "true"}
                 cont_proc = self._bounded((*_NO_RERERE, "rebase", "--continue"),
                                           errors="replace", env=env)
                 if cont_proc.returncode != 0:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=f"rebase --continue failed: {(cont_proc.stderr or cont_proc.stdout).strip()[:400]}")
 
                 # Marker sweep (conflict_marker_sweep): open/close markers across the
@@ -2137,18 +2125,15 @@ class LiveGit:
                 # a match, 1 on no match, and >=2 on its own failure, so branch on rc.
                 sweep_rc, sweep_out = conflict_marker_sweep(self._run_out, inventory.files)
                 if sweep_rc == 0:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=f"conflict markers survive after resolution: {sweep_out.strip()[:200]}")
                 if sweep_rc != 1:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=f"marker sweep failed rc={sweep_rc}: {sweep_out.strip()[:200]}")
 
                 text_reason = assert_text_only(self.worktree, inventory.files)
                 if text_reason:
-                    abort_and_restore(self._run, worktree=self.worktree,
-                                      pre_rebase_sha=pre_rebase_sha,
+                    self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                       reason=text_reason)
 
                 auto_resolved_files = resolve_result.resolved_files
@@ -2156,8 +2141,7 @@ class LiveGit:
             except HarnessError:
                 raise
             except Exception as exc:
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha,
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                   reason=f"unexpected error during auto-resolve: {exc}")
 
         # Step 8: TREE-EQUIVALENT proof — gate is conjunctive (stdout contains
@@ -2183,15 +2167,13 @@ class LiveGit:
                     proof_out=first_proof)
             except HarnessError as exc:
                 self.last_conflict_rung = "exhausted"
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha,
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                   reason=ladder_failure_reason(
                                       first_proof,
                                       adapt_trail + (f"ladder error: {exc.kind}: {exc.detail}",)))
             if not outcome.rung:
                 self.last_conflict_rung = "exhausted"
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha,
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                   reason=ladder_failure_reason(first_proof, adapt_trail + tuple(outcome.trail)))
             self.last_conflict_rung = outcome.rung
             self.last_conflict_rung_trail = "; ".join(outcome.trail)
@@ -2208,14 +2190,12 @@ class LiveGit:
             )
         except HarnessError as exc:
             if auto_resolved_files:
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha,
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                   reason=exc.detail)
             raise
         except Exception as exc:
             if auto_resolved_files:
-                abort_and_restore(self._run, worktree=self.worktree,
-                                  pre_rebase_sha=pre_rebase_sha,
+                self._abort_restore(pre_rebase_sha=pre_rebase_sha,
                                   reason=str(exc))
             raise HarnessError("rebase-conflict", str(exc))
 

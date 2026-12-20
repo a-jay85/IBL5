@@ -4,14 +4,17 @@ Every test runs real git against a temp repo, never a run stub.
 """
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from harness.adapters.gitad import LiveGit
 from harness.conflict import _untracked_now, abort_and_restore
 from harness.state import HarnessError
 
@@ -128,3 +131,106 @@ def test_abort_fails_loudly_when_new_file_cannot_be_removed(repo, monkeypatch):
 
     assert detail.startswith("RESTORE-FAILED: new untracked files left after reset: ")
     assert "model-made.txt" in detail
+
+
+def test_gitad_abort_calls_route_through_helper():
+    source = Path(__file__).resolve().parents[1] / "harness" / "adapters" / "gitad.py"
+    direct: list[tuple] = []   # (enclosing function, call node)
+    routed: list[int] = []
+
+    def walk(node, stack):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack = stack + [node.name]
+        if isinstance(node, ast.Call):
+            callee = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if callee == "abort_and_restore":
+                direct.append((stack[-1] if stack else "", node))
+            elif callee == "_abort_restore":
+                routed.append(node.lineno)
+        for child in ast.iter_child_nodes(node):
+            walk(child, stack)
+
+    walk(ast.parse(source.read_text()), [])
+
+    assert [fn for fn, _ in direct] == ["_abort_restore"]
+    assert "untracked_before" in [kw.arg for kw in direct[0][1].keywords]
+    assert routed
+
+
+def test_abort_restore_helper_leaves_clean_tree_after_refused_merge(repo):
+    """LiveGit._abort_restore on a real refused merge leaves no resolver-made file."""
+    (repo / "pre-existing.txt").unlink()
+    g = LiveGit(str(repo))
+    g._untracked0 = g._untracked()
+    pre = _start_conflicting_merge(repo)
+    _write_model_files(repo)
+
+    with pytest.raises(HarnessError) as exc:
+        g._abort_restore(pre_rebase_sha=pre, reason="refused")
+
+    assert exc.value.detail == "refused"
+    assert not (repo / "model-made.txt").exists()
+    assert not (repo / "new dir" / "model made.txt").exists()
+    assert _git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False) == ""
+    assert g.is_dirty() is False
+
+
+@pytest.mark.parametrize("public, inner", [
+    ("rebase_onto", "_rebase_onto"),
+    ("autoresolve_stacked_rebase", "_autoresolve_stacked_rebase"),
+], ids=["rebase_onto", "stacked"])
+def test_entry_points_arm_and_clear_untracked_snapshot(repo, monkeypatch, public, inner):
+    """The entry snapshot is exposed as _untracked0 during the run and cleared after it."""
+    g = LiveGit(str(repo))
+    seen = []
+
+    def fake(*args, **kwargs):
+        seen.append(getattr(g, "_untracked0", None))
+        raise HarnessError("rebase-conflict", "x")
+
+    monkeypatch.setattr(g, inner, fake)
+
+    with pytest.raises(HarnessError):
+        getattr(g, public)()
+
+    assert seen == [frozenset({"pre-existing.txt"})]
+    assert getattr(g, "_untracked0", None) is None
+
+
+def test_untracked_snapshot_raises_when_git_cannot_list(repo):
+    """LiveGit._untracked must not turn a failed listing into an empty snapshot."""
+    g = LiveGit(str(repo))
+    (repo / ".git" / "index").write_bytes(b"garbage")
+
+    with pytest.raises(HarnessError):
+        g._untracked()
+
+
+def _sigterm_setup(repo, arm):
+    g = LiveGit(str(repo))
+    if arm:
+        g._untracked0 = g._untracked()
+    pre = _start_conflicting_merge(repo)
+    g._pre_rebase_sha = pre
+    (repo / "model-made.txt").write_text("new\n")
+    return g, pre
+
+
+def test_emergency_abort_removes_file_created_after_snapshot(repo):
+    g, pre = _sigterm_setup(repo, arm=True)
+
+    g.emergency_abort()
+
+    assert not (repo / "model-made.txt").exists()
+    assert (repo / "pre-existing.txt").exists()
+    assert (repo / "ignored.log").exists()
+    assert _git(repo, "rev-parse", "HEAD").strip() == pre
+
+
+def test_emergency_abort_without_snapshot_keeps_untracked_files(repo):
+    g, pre = _sigterm_setup(repo, arm=False)
+
+    g.emergency_abort()
+
+    assert (repo / "model-made.txt").exists()
+    assert _git(repo, "rev-parse", "HEAD").strip() == pre

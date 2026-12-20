@@ -91,7 +91,12 @@ FROM (
     SELECT 'hu-two' AS sess, 'https://iblhoops.net/ibl5/modules.php?name=Team' AS ref, '' AS ua, 2 AS d
     UNION ALL SELECT 'hu-two', 'https://iblhoops.net/ibl5/modules.php?name=Team', '', 3
     UNION ALL SELECT 'hu-one', 'https://www.iblhoops.net/ibl5/index.php', '', 2
-    UNION ALL SELECT 'hu-slash', 'https://iblhoops.net/', '', 2
+    UNION ALL SELECT 'lb-root-one', 'https://iblhoops.net/', '', 2
+    UNION ALL SELECT 'lb-root', 'HTTP://www.IBLHOOPS.net/', '', 2
+    UNION ALL SELECT 'lb-root', 'https://iblhoops.net/ibl5/index.php', '', 3
+    UNION ALL SELECT 'lb-root', 'https://iblhoops.net/', '', 3
+    UNION ALL SELECT 'hu-hop', 'https://iblhoops.net/ibl5/index.php', '', 2
+    UNION ALL SELECT 'hu-hop', 'https://iblhoops.net/', '', 3
     UNION ALL SELECT 'lb-none', NULL, '', 2
     UNION ALL SELECT 'lb-bare-www', 'https://www.iblhoops.net', '', 2
     UNION ALL SELECT 'lb-foreign', 'https://zeidconsulting.com/x', '', 2

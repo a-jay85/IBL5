@@ -65,7 +65,9 @@ The weekly digest splits `anonymous-human` events into three groups when it buil
   - its session has one event in the window and its Referer is absent, the bare site origin, or another site;
   - its Referer is the bare origin (`https://iblhoops.net` or `https://www.iblhoops.net`, either scheme, any case);
   - its user agent contains `MSIE` or `Trident`;
-  - its user agent carries a `+http` contact link and is not the Google Sheets agent.
+  - its user agent carries a `+http` contact link and is not the Google Sheets agent;
+  - its session has 1,000 or more events in the window;
+  - the first event of its session in the window has the site root with a trailing slash as its Referer (`https://iblhoops.net/`). The root only redirects and links to nothing. A root Referer later in a session does not count.
 - **Sheets import.** The `GoogleDocs; apps-spreadsheets` user agent. These are GMs pulling pages into their own spreadsheets with IMPORTHTML.
 - **Anonymous human.** Everything left over. The week-over-week line, routes, 4xx rows, sessions, Referer mix, and daily rows all use this group for both weeks.
 

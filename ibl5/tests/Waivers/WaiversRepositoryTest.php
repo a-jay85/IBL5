@@ -199,6 +199,35 @@ class WaiversRepositoryTest extends TestCase
         $this->assertSame(WaiverSignOutcome::DatabaseError, $result);
     }
 
+    public function testDropPlayerToWaiversLogsChannelErrorOnDbError(): void
+    {
+        $mockDb = new MockDatabase();
+        $mockDb->setReturnTrue(false); // make the UPDATE fail → RuntimeException → logger path
+
+        $logger = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $logger->expects($this->once())->method('error')
+            ->with('Failed to drop player to waivers', self::arrayHasKey('error'));
+
+        $repo = new WaiversRepository($mockDb, $logger);
+        $result = $repo->dropPlayerToWaivers(1, 1, $this->seasonStub(), 1700000000);
+
+        $this->assertFalse($result);
+    }
+
+    public function testDropPlayerToWaiversDoesNotLogOnSuccess(): void
+    {
+        $mockDb = new MockDatabase();
+        $mockDb->setReturnTrue(true);
+
+        $logger = $this->createMock(\Psr\Log\LoggerInterface::class);
+        $logger->expects($this->never())->method('error');
+
+        $repo = new WaiversRepository($mockDb, $logger);
+        $result = $repo->dropPlayerToWaivers(1, 1, $this->seasonStub(), 1700000000);
+
+        $this->assertTrue($result);
+    }
+
     public function testConstructsWithoutLoggerArgAndFallbackFires(): void
     {
         // no logger arg → fallback fires; prove the repo is usable (no TypeError)

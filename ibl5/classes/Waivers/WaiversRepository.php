@@ -100,6 +100,7 @@ class WaiversRepository extends BaseMysqliRepository implements WaiversRepositor
             $affectedRows = $this->execute($query, 'iii', $timestamp, $playerID, $teamID);
             return $affectedRows > 0;
         } catch (\RuntimeException $e) {
+            $this->channelLogger->error('Failed to drop player to waivers', ['error' => $e->getMessage()]);
             return false;
         }
     }

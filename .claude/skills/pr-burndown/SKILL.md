@@ -563,7 +563,8 @@ treat each PR in it as a group of 1.
   says the check also fails on master, hold the siblings and say on the lead's card that
   the fix belongs on master. Otherwise launch each sibling's own fix job.
 
-Each job is a full Opus session with its own worktree stack, and too many stacks starve
+Each job is a headless session (Sonnet with one Opus retry for a `--simple` job, otherwise
+Opus) with its own worktree stack, and too many stacks starve
 Docker of memory. Read the Docker memory cap first:
 `docker info --format '{{.MemTotal}}' | awk '{print int($1/1e9)}'` prints it in GB.
 Under 9 GB, run at most 4 jobs at once. From 9 GB, run at most 6. From 13 GB, run at
@@ -573,7 +574,7 @@ GB, and the main stack holds about 1 GB. Queue the rest in `$D/jobs/queue.txt` a
 the next when a `.result` lands.
 
 Run a read-only chore yourself when it is one command, such as a replay script or a query
-the review asks for. Post its output as a PR comment. A job costs a full Opus session.
+the review asks for. Post its output as a PR comment. A job costs a whole session.
 
 Never invent an owner pick for a fix job. If a chore needs a judgment the plan does not
 settle, the job stops and comments, and the PR becomes a design-fork card.
@@ -604,55 +605,45 @@ When the decision needs eyes:
 ## Step 6: Carry out the pick
 
 Sub-agents cannot push. Run each fix job, and each owner pick that changes code, as a
-headless session. Write the prompt to `$D/jobs/pN.txt` with the Write tool. Replace `$D`,
-`N`, and `pN` with literal values before you write it, because nothing expands them for the
-child session:
+headless session. You write only the chores. `bin/pr-fix-job-prompt` adds every fixed
+rule (the live-run check, the rebase, the checks, the result grammar) from
+`.claude/skills/pr-burndown/fix-job-template.txt`.
 
-```text
-Fix job on PR #N (branch <branch>), <date>. <What it covers, or the owner's words.>
-1. Get the PR worktree (bin/pr-wt-resolve N prints its path; bin/wt-new if none). Work only there.
-   First check for a live post-plan run: launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-N$)'.
-   Use the flattened branch slug for <branch>: `printf '%s' "<branch>" | tr -cs 'A-Za-z0-9._-' '-'`. A branch with `/` never matches raw.
-   If one is listed, do not touch the worktree. Write "blocked: post-plan run live" to $D/jobs/pN.result and stop.
-   Otherwise comment "pr-burndown fix round: <date> <what this job covers, in plain words>" on the PR now,
-   before any other step, so the round counts even when a later step stops the job.
-2. Rebase onto origin/master: `git fetch origin master && git rebase --onto origin/master "$(git merge-base HEAD origin/master)"`.
-   bin/pre-push-adr-hook refuses to push a branch that lacks origin/master, and ~/.claude/hooks/bash-guard.sh denies a local merge of master.
-   Expected conflicts: <files>. Keep both sides' intent.
-   If the rebase conflicts beyond that, run `git rebase --abort`, write "blocked: rebase conflict with master" to $D/jobs/pN.result, and stop.
-3. <The chores: review findings to fix, CI failures, snapshots to regenerate, each missing test with its matrix row and the mutation it must catch. A bug fix gets a test that fails without it.>
-   For each review thread you fix, also fix every site its "other instances" line names.
-   Resolve a thread only after a commit changes the code it points at, or after the owner
-   defers it: then reply "Deferred to a-jay85/IBL5-backlog#M" and resolve it.
-4. Run the checks for the touched files, in the worktree. Run composer run analyse in the
-   worktree's Docker when PHP changed, plus <any extra tests this change needs>. If Docker or the DB is down, run
-   `bin/wt-stack start <slug>` and retry. Leave it up for step 5. Fix what broke.
-   Do not push until every check passes. If a failure is outside this PR's diff and also fails on master,
-   write that in the .result and stop.
-5. When ~/claude-plans/<branch>.md exists, run
-   `bin/lib/prefire-verify --stage matrix --plan ~/claude-plans/<branch>.md`, and fix what it reports.
-   Without `--plan` it prints `SKIP matrix: no plan` and checks nothing.
-   Then commit and push (force-with-lease after a rebase). Leave the worktree stack up and its
-   DB as the plan's checks need it. A push can start a post-plan run on its own
-   (`bin/pr-cycle`), and that run's pre-fire checks call the worktree's pages and DB.
-6. Do NOT run post-plan or /pr-ready, and do not wait on a post-plan verdict. The waiter re-fires post-plan when this job passes.
-7. <One of:>
-   - Fix and arm: list the PR's open review threads and resolve each one you fixed. File each
-     finding the owner deferred to the backlog, reply "Deferred to a-jay85/IBL5-backlog#M",
-     and resolve the thread. Master refuses any merge while a review thread is open
-     (ci-gotchas.md § Conversation resolution). Then run the merge line from
-     .claude/skills/pr-burndown/SKILL.md § Unarmed PRs.
-     Name any thread still open in the .result.
-   - NOT READY verdict: resolve each thread you fixed and do NOT arm.
-   - Come back: save before/after screenshots at 1280 and 390 to $D/jobs/pN-*.png,
-     and do NOT arm.
-   If anything blocks, do not arm. Comment on the PR saying what blocks.
-Write a 5-line outcome to $D/jobs/pN.result. Line 1 must start with one status word:
-"pass:" when every step above is done and pushed, "blocked:" when something stops you,
-"fail:" when a check you could not fix still fails. The waiter re-fires post-plan only on
-"pass:". Then give the head SHA and CI, what changed, what blocks, live URLs.
-Then stop.
+Write the chores to `$D/jobs/pN.chores.txt` with the Write tool, with `$D` and `pN` as
+literal values. Name each finding, CI failure and snapshot to regenerate. Give each
+missing test its matrix row and the mutation it must catch. A bug fix gets a test that
+fails without it. A chore states the file, the exact change and the check that proves it
+when you know them. Then build the prompt from the main checkout (`<main checkout>` is
+defined below):
+
+```bash
+<main checkout>/bin/pr-fix-job-prompt N --dir <D>/jobs --covers "<plain words>" \
+  --chores <D>/jobs/pN.chores.txt --end arm|not-ready|look \
+  [--conflicts "<files>"] [--tests "<extra tests>"] [--plan <file>] [--simple]
 ```
+
+`--end` picks step 7. `arm` resolves the fixed threads and runs the merge line from
+"Unarmed PRs". `not-ready` resolves them and does not arm. `look` saves before and after
+screenshots at 1280 and 390 to `$D/jobs/pN-*.png` and does not arm. The script reads the
+branch, worktree and plan itself. Pass `--plan` when the plan's name differs from the
+branch. It writes `$D/jobs/pN.txt` and prints its size. Exit 2 means it refused and wrote
+nothing (a closed PR, bad chores or arguments). Exit 7 means `pN.pid` names a live job.
+
+### Which tier: `--simple` or Opus
+
+Pass `--simple` only when all of these hold:
+
+- The cause is known and each chore names the exact change.
+- A check run in the worktree proves each chore. No failure is CI-only.
+- No design choice or owner call is open.
+- No merge conflict is expected beyond a keep-both.
+
+Everything else runs on Opus: round 2 of any PR, a failure with an unknown cause, and
+jsb-native engine work. A `--simple` job runs Sonnet first and does not wait on CI. When
+Sonnet's `.result` does not start `pass:`, the same job reruns once on Opus in the same
+round. The waiter sees only the final result. Two blocks get no retry: `blocked: post-plan
+run live` and `blocked: rebase conflict with master`. Each simple job appends its outcome to
+`~/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv`.
 
 Launch it detached from the PR's worktree. Read the head SHA, start the job, then start
 its waiter with the pid the job wrote to `pN.pid`:
@@ -731,7 +722,7 @@ else bm_post "$n" complaint "$sha" "$text"; fi
 - Bring up the next card right away.
 - Before any git operation in a PR's worktree, check for a live run:
   `launchctl list | grep -E 'com\.ibl5\.(postplan-now-<branch>-[0-9]{8}-[0-9]{6}-|post-plan-fleet-<N>$)'`.
-  Use the flattened branch slug for `<branch>` as the prompt above shows.
+  Use the flattened branch slug for `<branch>`: `printf '%s' "<branch>" | tr -cs 'A-Za-z0-9._-' '-'`.
   If one is listed, don't touch the worktree. Wait for it to end.
 
 When a `.result` lands, read it and report it in one line at the top of the next reply. If

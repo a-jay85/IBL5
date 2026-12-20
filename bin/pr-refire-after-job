@@ -19,6 +19,20 @@
 #              output to <stem>.log and its exit code to <stem>.rc (<stem> = --result minus
 #              .result). Old .result/.rc/.pid files are removed first. Takes only --result.
 #              Start the waiter with a second call that reads <stem>.pid.
+#              Tier. A prompt with a line that is exactly "fix-job-tier: simple" is a simple job. Any
+#              other prompt runs as before: one claude-opus-5-5 call, no retry, no outcome line.
+#              A simple job runs claude-sonnet-5-5 --effort high first, with FORCE_PROMPT_CACHING_5M=1.
+#              When <stem>.result is then missing or its first line does not start with "pass:", the job
+#              moves it to <stem>.sonnet.result (the log to <stem>.sonnet.log) and reruns once on
+#              claude-opus-5-5 --effort high, without the 5-minute cache, with <stem>.retry.txt (a fixed
+#              preamble, then the prompt). A call stopped by the alarm (exit 142) counts as a miss.
+#              "blocked: post-plan run live" and "blocked: rebase conflict with master" get no retry.
+#              Never a second retry. PRRA_JOB_TIMEOUT caps each attempt. <stem>.rc is written once, after
+#              the last attempt. Each simple job appends one tab-separated line to
+#              $HOME/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv before it writes .rc: local time,
+#              #N, outcome (sonnet-pass, sonnet-blocked, sonnet-fail->opus-pass, sonnet-fail->opus-fail),
+#              exit code, result path. Launch also removes the old <stem>.sonnet.result, .sonnet.log and
+#              .retry.txt.
 #              Refuses with exit 8 while the PR's cooldown stamp
 #              ($HOME/Library/Caches/com.ibl5.pr-refire/prburndown-N.stamp, touched once the job
 #              writes its pid and again when it exits) is younger than PRRA_COOLDOWN seconds.
@@ -133,7 +147,7 @@ prra_launch_lock() {
 # T3 Code SIGKILLs every process a session started when it releases the idle session, 120s
 # after the turn ends. launchd is the parent of a submitted job, so T3 never tracks it.
 launch_job() {
-  local snap jlabel jdir jscript claude_bin jpid i stamp cool smt age
+  local snap jlabel jdir jscript claude_bin jpid i stamp cool smt age outdir
   prra_launch_lock
   snap=$(launchctl list 2>/dev/null) || { echo "pr-refire-after-job: launchctl list failed" >&2; exit 2; }
   if awk -F'\t' -v p="com.ibl5.prburndown-job-$N-" 'index($3, p) == 1 {f=1} END {exit !f}' <<< "$snap"; then
@@ -157,18 +171,50 @@ launch_job() {
   fi
   claude_bin=$(command -v claude) || { echo "pr-refire-after-job: claude is not on PATH. Nothing started." >&2; exit 2; }
   case "$claude_bin" in */claude) ;; *) echo "pr-refire-after-job: claude resolves to '$claude_bin', not a file path ending in /claude. Nothing started." >&2; exit 2 ;; esac
-  rm -f "$RESULT" "$STEM.rc" "$STEM.pid"
+  rm -f "$RESULT" "$STEM.rc" "$STEM.pid" "$STEM.sonnet.result" "$STEM.sonnet.log" "$STEM.retry.txt"
   jlabel="com.ibl5.prburndown-job-$N-$(date +%s)"
   jscript="$jdir/prburndown-job-$N-${jlabel##*-}.sh"
   mkdir -p "$jdir" || exit 2
   rm -rf "$jscript.once"
-  { printf '#!/usr/bin/env bash\ncd %s || exit 2\necho "$$" > %s\n' "$(shq "$PWD")" "$(shq "$STEM.pid")" &&
-    # The claude line has its own printf whose format does not start with #. check-claude-cli-invocation
-    # reads a format starting with # as one comment line and finds no call in it.
-    printf 'CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-5 > %s 2>&1\n' \
-      "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
-    printf 'rc=$?\necho "$rc" > %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' "$(shq "$STEM.rc")" "$(shq "$stamp")"
-  } > "$jscript" && chmod +x "$jscript" || exit 2
+  if [ "$SIMPLE" -eq 1 ]; then
+    outdir="$HOME/Library/Logs/com.ibl5.pr-refire"
+    mkdir -p "$outdir" || exit 2
+    { printf '%s\n' \
+        "RETRY on Opus. A Sonnet run of this same prompt already ran in this worktree and did not end with a pass: first line." \
+        "Its .result is now $STEM.sonnet.result and its log is $STEM.sonnet.log. Read both first." \
+        "The worktree may hold a half-done rebase or cherry-pick, uncommitted edits, or commits Sonnet already pushed." \
+        "Run git status and git log --oneline @{upstream}..HEAD before you change anything. Finish or abort any rebase or cherry-pick in progress yourself." \
+        "Repeat the live post-plan check in step 1 first: a push by Sonnet may have started a run." \
+        "Never run git reset --hard, git clean, git checkout -- . or git stash drop, and never force-push over a commit you have not read. Keep Sonnet's correct work and build on it." \
+        "If Sonnet already posted the \"pr-burndown fix round\" comment on the PR, do not post a second one." \
+        "Then carry out the prompt below from the step Sonnet reached." "---"
+      cat "$PROMPT"; } > "$STEM.retry.txt" || exit 2
+    { printf '#!/usr/bin/env bash\ncd %s || exit 2\necho "$$" > %s\n' "$(shq "$PWD")" "$(shq "$STEM.pid")" &&
+      # Each claude line has its own printf whose format does not start with #. check-claude-cli-invocation
+      # reads a format starting with # as one comment line and finds no call in it.
+      # 5-minute prompt cache for the Sonnet call only. Over 82 past fix jobs (Dec 2026) it cost about 11% less
+      # on the 56 jobs that never waited over 5 minutes between calls, and about 5% more across all 82: a long
+      # wait (mostly on CI) lets the cache lapse, and the next call re-writes the whole context. A simple job is
+      # told not to wait on CI. The Opus retry keeps the default cache, since it may wait. bin/jsb-port-local does the same.
+      printf 'FORCE_PROMPT_CACHING_5M=1 CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-sonnet-5-5 --effort high > %s 2>&1\n' \
+        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
+      # Retry gate: only a line 1 starting "pass:" passes. The two walls Opus would hit too get no retry. n caps it at one retry.
+      printf 'rc=$?\nn=1\ncase "$(head -n 1 %s 2>/dev/null)" in\n  pass:*) o=sonnet-pass ;;\n  "blocked: post-plan run live"*|"blocked: rebase conflict with master"*) o=sonnet-blocked ;;\n  *) o=retry ;;\nesac\nwhile [ "$o" = retry ] && [ "$n" -lt 2 ]; do\n  n=$((n + 1))\n  mv -f %s %s 2>/dev/null\n  mv -f %s %s 2>/dev/null\n' \
+        "$(shq "$RESULT")" "$(shq "$RESULT")" "$(shq "$STEM.sonnet.result")" "$(shq "$STEM.log")" "$(shq "$STEM.sonnet.log")" &&
+      printf '  CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-5 --effort high > %s 2>&1\n' \
+        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$STEM.retry.txt")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the one Opus retry of the same unattended prep job; perl alarm caps the run
+      printf '  rc=$?\n  case "$(head -n 1 %s 2>/dev/null)" in pass:*) o="sonnet-fail->opus-pass" ;; *) o=retry ;; esac\ndone\n[ "$o" = retry ] && o="sonnet-fail->opus-fail"\nprintf "%%s\\t#%%s\\t%%s\\t%%s\\t%%s\\n" "$(date +%%FT%%T)" %s "$o" "$rc" %s >> %s\necho "$rc" > %s\nrm -f %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' \
+        "$(shq "$RESULT")" "$N" "$(shq "$RESULT")" "$(shq "$outdir/prep-outcomes.tsv")" "$(shq "$STEM.rc")" "$(shq "$STEM.retry.txt")" "$(shq "$stamp")"
+    } > "$jscript" && chmod +x "$jscript" || exit 2
+  else
+    { printf '#!/usr/bin/env bash\ncd %s || exit 2\necho "$$" > %s\n' "$(shq "$PWD")" "$(shq "$STEM.pid")" &&
+      # The claude line has its own printf whose format does not start with #. check-claude-cli-invocation
+      # reads a format starting with # as one comment line and finds no call in it.
+      printf 'CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-5 > %s 2>&1\n' \
+        "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
+      printf 'rc=$?\necho "$rc" > %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' "$(shq "$STEM.rc")" "$(shq "$stamp")"
+    } > "$jscript" && chmod +x "$jscript" || exit 2
+  fi
   ljob_submit "$jlabel" "$STEM.launchd.log" "$jscript" || { echo "pr-refire-after-job: launchctl submit failed for $jlabel" >&2; exit 2; }
   i=0
   while [ "$i" -lt 30 ] && [ ! -s "$STEM.pid" ]; do sleep "${PRRA_POLL:-1}"; i=$((i + 1)); done
@@ -192,6 +238,8 @@ if [ -n "$PROMPT" ]; then
   STEM="${RESULT%.result}"
   # shellcheck source=bin/lib/launchd-job.sh
   . "$(dirname "$0")/lib/launchd-job.sh"
+  SIMPLE=0
+  if grep -qx 'fix-job-tier: simple' "$PROMPT"; then SIMPLE=1; fi
   launch_job; exit 0  # launch only: the caller starts the waiter
 fi
 case "$PID" in ''|*[!0-9]*) echo "pr-refire-after-job: --pid must be a number" >&2; exit 2 ;; esac

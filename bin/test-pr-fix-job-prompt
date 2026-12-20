@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# Harness for bin/pr-fix-job-prompt: the fix-job prompt a /pr-burndown run writes from
+# .claude/skills/pr-burndown/fix-job-template.txt. Fake gh, a throwaway git repo for the worktree
+# lookup, a fake plans dir. No network. One case runs bin/pr-refire-after-job --launch against the
+# prompt to prove the tier line the script writes is the line the launcher matches.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+unset CLAUDE_HEADLESS PRRA_CHILD PRRA_FOREGROUND PRRA_COOLDOWN PRRA_JOB_TIMEOUT PLAN_FILE PLAN_SLUG PLAN_OVERRIDE LAUNCHCTL_CMD GIT_DIR GIT_WORK_TREE
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO/bin/lib/usage-test-isolation.sh"
+usage_test_isolate "$TMP/usage" || exit 2
+mkdir -p "$TMP/shims"
+export PATH="$TMP/shims:$PATH"
+
+# Fake gh: `pr view` prints $FX/gh-pr (one "<branch><TAB><state>" line), or fails when $FX/gh-fail exists.
+cat > "$TMP/shims/gh" <<'SHIM'
+#!/usr/bin/env bash
+[ ! -e "$FX/gh-fail" ] || exit 1
+case "${1:-} ${2:-}" in
+  "pr view") cat "$FX/gh-pr" ;;
+  *) exit 1 ;;
+esac
+SHIM
+# Fake launchctl and claude for the agreement case: list is empty, submit is logged and never runs.
+cat > "$TMP/shims/launchctl" <<'SHIM'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list) printf 'PID\tStatus\tLabel\n'; exit 0 ;;
+  *) printf '%s\n' "$*" >> "$FX/launchctl.log"; exit 0 ;;
+esac
+SHIM
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/shims/claude"
+chmod +x "$TMP/shims/gh" "$TMP/shims/launchctl" "$TMP/shims/claude"
+
+# A throwaway repo with one linked worktree on branch wt/one (a branch with a slash).
+GR="$TMP/gitrepo"
+git init -q "$GR" && git -C "$GR" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$GR" worktree add -q -b wt/one "$TMP/wts/wt-one" >/dev/null 2>&1
+git -C "$GR" worktree add -q -b plain-branch "$TMP/wts/plain-branch" >/dev/null 2>&1
+export PFJ_GIT_DIR="$GR"
+
+PASS=0; FAIL=0; RC=0; CASE=""
+ok() { PASS=$((PASS + 1)); echo "  PASS: $CASE $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL: $CASE $1"; }
+check() {
+  local label="$1"; shift
+  if "$@"; then ok "$label"; else bad "$label"; fi
+}
+is_rc() { [ "$RC" -eq "$1" ]; }
+has_f() { grep -qF -- "$1" "$2"; }
+lacks_f() { ! grep -qF -- "$1" "$2" 2>/dev/null; }
+nothing_written() { [ -z "$(ls -A "$FX/jobs")" ]; }
+prompt() { echo "$FX/jobs/p$1.txt"; }
+
+setup_case() {
+  CASE="$1"
+  FX="$TMP/$1"; export FX
+  mkdir -p "$FX/jobs" "$FX/plans" "$FX/home"
+  printf 'plain-branch\tOPEN\n' > "$FX/gh-pr"
+  printf '1. fix the thing in bin/foo\n2. add a test\n' > "$FX/chores.txt"
+  export HOME="$FX/home" PLAN_DIR="$FX/plans"
+  echo "== $CASE"
+}
+# gen <pr> [args...]: run the script with the default required args; extra args come after.
+gen() {
+  local n="$1"; shift
+  "$REPO/bin/pr-fix-job-prompt" "$n" --dir "$FX/jobs" --covers "fixes the red check" --chores "$FX/chores.txt" --end arm "$@" >"$FX/out" 2>"$FX/err"
+  RC=$?
+}
+# gen_raw <args...>: no default args.
+gen_raw() {
+  "$REPO/bin/pr-fix-job-prompt" "$@" >"$FX/out" 2>"$FX/err"
+  RC=$?
+}
+
+# ---- refusals: exit 2 and nothing written ----
+setup_case refuse_closed_pr
+printf 'plain-branch\tCLOSED\n' > "$FX/gh-pr"
+gen 101
+check "closed PR exits 2" is_rc 2
+check "closed PR writes nothing" nothing_written
+check "closed PR is named" has_f 'CLOSED' "$FX/err"
+printf 'plain-branch\tMERGED\n' > "$FX/gh-pr"
+gen 101
+check "merged PR exits 2" is_rc 2
+check "merged PR writes nothing" nothing_written
+
+setup_case refuse_unreadable_pr
+touch "$FX/gh-fail"
+gen 101
+check "gh failure exits 2" is_rc 2
+check "gh failure writes nothing" nothing_written
+rm "$FX/gh-fail"; : > "$FX/gh-pr"
+gen 101
+check "empty gh answer exits 2" is_rc 2
+
+setup_case refuse_missing_chores
+gen_raw 101 --dir "$FX/jobs" --covers x --chores "$FX/nope.txt" --end arm
+check "missing chores exits 2" is_rc 2
+check "missing chores writes nothing" nothing_written
+: > "$FX/empty.txt"
+gen_raw 101 --dir "$FX/jobs" --covers x --chores "$FX/empty.txt" --end arm
+check "empty chores exits 2" is_rc 2
+check "empty chores writes nothing" nothing_written
+
+setup_case refuse_bad_end
+gen_raw 101 --dir "$FX/jobs" --covers x --chores "$FX/chores.txt" --end merge
+check "unknown --end exits 2" is_rc 2
+check "unknown --end is named" has_f 'unknown --end: merge' "$FX/err"
+gen_raw 101 --dir "$FX/jobs" --covers x --chores "$FX/chores.txt"
+check "missing --end exits 2" is_rc 2
+check "bad --end writes nothing" nothing_written
+
+setup_case refuse_missing_args
+gen_raw 101 --covers x --chores "$FX/chores.txt" --end arm
+check "missing --dir exits 2" is_rc 2
+gen_raw 101 --dir "$FX/jobs" --chores "$FX/chores.txt" --end arm
+check "missing --covers exits 2" is_rc 2
+gen_raw 101 --dir "$FX/jobs" --covers x --end arm
+check "missing --chores exits 2" is_rc 2
+gen_raw abc --dir "$FX/jobs" --covers x --chores "$FX/chores.txt" --end arm
+check "non-numeric PR exits 2" is_rc 2
+gen_raw 101 --dir "$FX/nodir" --covers x --chores "$FX/chores.txt" --end arm
+check "missing jobs dir exits 2" is_rc 2
+gen_raw 101 --dir "$FX/jobs" --covers x --chores "$FX/chores.txt" --end arm --bogus
+check "unknown flag exits 2" is_rc 2
+check "missing args write nothing" nothing_written
+
+# ---- the three endings ----
+setup_case ending_arm
+gen 101
+check "arm exits 0" is_rc 0
+P=$(prompt 101)
+check "arm has the real merge command" has_f 'gh pr merge 101 --squash --auto --match-head-commit <pushed head sha>' "$P"
+check "arm resolves fixed threads" has_f 'resolve each one you fixed' "$P"
+check "arm has no look text" lacks_f 'screenshots' "$P"
+check "output names the path and size" has_f "$P (" "$FX/out"
+check "output counts chars" grep -qE '\([0-9]+ chars\)$' "$FX/out"
+
+setup_case ending_not_ready
+gen 101 --end not-ready
+P=$(prompt 101)
+check "not-ready exits 0" is_rc 0
+check "not-ready says do NOT arm" has_f 'do NOT arm' "$P"
+check "not-ready has no merge command" lacks_f 'gh pr merge' "$P"
+check "not-ready has no screenshots" lacks_f 'screenshots' "$P"
+
+setup_case ending_look
+gen 101 --end look
+P=$(prompt 101)
+check "look exits 0" is_rc 0
+check "look names the screenshot files" has_f "$FX/jobs/p101-*.png" "$P"
+check "look has no merge command" lacks_f 'gh pr merge' "$P"
+check "look says do NOT arm" has_f 'do NOT arm' "$P"
+
+# ---- simple versus not ----
+setup_case simple_flag
+gen 101 --simple
+P=$(prompt 101)
+check "simple adds the no-wait rule" has_f 'Do not wait for CI. Give its state at push time in the .result.' "$P"
+check "simple ends with the tier line" test "$(tail -n 1 "$P")" = 'fix-job-tier: simple'
+gen 101
+check "plain has no no-wait rule" lacks_f 'Do not wait for CI' "$P"
+check "plain has no tier line" lacks_f 'fix-job-tier' "$P"
+check "plain still ends with 'Then stop.'" test "$(tail -n 1 "$P")" = 'Then stop.'
+
+# ---- shape of the prompt ----
+setup_case prompt_shape
+gen 101 --conflicts "ibl5/a.php, ibl5/b.php" --tests "bin/test-foo"
+P=$(prompt 101)
+check "first line starts as required" test "$(head -n 1 "$P" | cut -c1-44)" = 'Fix job on PR #101 (branch plain-branch), 20'
+check "date is today" has_f "$(date +%F)" "$P"
+check "covers appears in the fix-round comment" has_f 'pr-burndown fix round: ' "$P"
+check "conflicts line" has_f 'Expected conflicts: ibl5/a.php, ibl5/b.php. Keep both sides'"'"' intent.' "$P"
+check "extra tests" has_f 'when PHP changed, plus bin/test-foo.' "$P"
+check "result path" has_f "$FX/jobs/p101.result" "$P"
+check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
+check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"
+check "wt-stack uses the worktree name" has_f 'bin/wt-stack start plain-branch ' "$P"
+check "thread clause keeps the verified-commit exception" has_f 'you verified an existing commit on this branch already does' "$P"
+check "judgment line" has_f 'If a chore needs a judgment the plan does not settle' "$P"
+check "safety lines" has_f 'Never edit the main checkout /Users/ajaynicolas/GitHub/IBL5.' "$P"
+check "result grammar" has_f '"pass:" when every step above is done and pushed' "$P"
+check "no leftover token" lacks_f '@@' "$P"
+gen 101 --end arm
+check "no conflicts flag" has_f 'No conflicts are expected.' "$P"
+check "no tests flag" lacks_f ', plus ' "$P"
+check "no temp files left" test "$(ls -A "$FX/jobs" | wc -l | tr -d ' ')" = 1
+
+# ---- literal chores ----
+setup_case literal_chores
+cat > "$FX/chores.txt" <<'EOF'
+1. sed 's/a&b/c\1/' with $HOME and $(rm -rf x) and `tick` and "dq" and 'sq' and \n \\ and %s %d
+2. keep @@N@@ and @@BRANCH@@ and @@NOPE@@ as written
+EOF
+gen 101
+P=$(prompt 101)
+check "literal chores exit 0" is_rc 0
+check "line 1 is verbatim" has_f "sed 's/a&b/c\\1/' with \$HOME and \$(rm -rf x) and \`tick\` and \"dq\" and 'sq' and \\n \\\\ and %s %d" "$P"
+check "tokens in chores stay literal" has_f '2. keep @@N@@ and @@BRANCH@@ and @@NOPE@@ as written' "$P"
+check "template's own tokens are all filled" test "$(grep -c '@@' "$P")" = 1
+check "PR number not re-substituted in chores" lacks_f 'keep 101' "$P"
+
+# ---- live-run slug ----
+setup_case slug_with_slash
+printf 'wt/one\tOPEN\n' > "$FX/gh-pr"
+gen 101
+P=$(prompt 101)
+check "branch is named" has_f '(branch wt/one)' "$P"
+check "slug is flattened" has_f 'postplan-now-wt-one-[0-9]{8}' "$P"
+check "raw branch is not in the live check" lacks_f 'postplan-now-wt/one' "$P"
+check "worktree found for a slash branch" has_f "$TMP/wts/wt-one" "$P"
+
+# ---- no worktree ----
+setup_case no_worktree
+printf 'no-such-branch\tOPEN\n' > "$FX/gh-pr"
+gen 101
+P=$(prompt 101)
+check "no worktree exits 0" is_rc 0
+check "prompt says to create it" has_f 'Create it with bin/wt-new' "$P"
+check "no pgrep without a path" lacks_f 'pgrep' "$P"
+
+# ---- plans ----
+setup_case plan_found
+echo plan > "$FX/plans/plain-branch.md"
+gen 101
+P=$(prompt 101)
+check "plan path in the prompt" has_f "$FX/plans/plain-branch.md" "$P"
+check "step 5 runs the matrix check" has_f "bin/lib/prefire-verify --stage matrix --plan $FX/plans/plain-branch.md" "$P"
+check "no skip line" lacks_f 'skip the matrix check' "$P"
+
+setup_case no_plan
+gen 101
+P=$(prompt 101)
+check "no plan: step 5 skips the matrix check" has_f 'skip the matrix check' "$P"
+check "no plan: no prefire-verify call" lacks_f 'prefire-verify' "$P"
+check "no plan: stderr points at --plan" has_f 'rerun with --plan' "$FX/err"
+
+setup_case plan_drift
+echo plan > "$FX/plans/other-plain-branch.md"
+gen 101
+P=$(prompt 101)
+check "drifted name counts as no plan" has_f 'skip the matrix check' "$P"
+check "drift is named on stderr" has_f 'other-plain-branch.md' "$FX/err"
+
+setup_case plan_flag
+echo plan > "$FX/odd-name.md"
+gen 101 --plan "$FX/odd-name.md"
+P=$(prompt 101)
+check "--plan path is used" has_f "--plan $FX/odd-name.md" "$P"
+gen 101 --plan "$FX/missing.md"
+check "--plan with a missing file exits 2" is_rc 2
+
+# ---- overwrite and the live-pid guard ----
+setup_case overwrite_guard
+echo old > "$FX/jobs/p101.txt"
+gen 101
+check "old prompt with no pid file is overwritten" is_rc 0
+check "overwrite replaced the text" has_f 'Fix job on PR #101' "$(prompt 101)"
+echo old > "$FX/jobs/p101.txt"; echo 999999 > "$FX/jobs/p101.pid"
+gen 101
+check "dead pid is overwritten" is_rc 0
+sleep 30 & LP=$!
+echo old > "$FX/jobs/p101.txt"; echo "$LP" > "$FX/jobs/p101.pid"
+gen 101
+check "live pid exits 7" is_rc 7
+check "live pid leaves the prompt alone" test "$(cat "$FX/jobs/p101.txt")" = old
+check "live pid is named" has_f "live pid $LP" "$FX/err"
+kill "$LP" 2>/dev/null
+rm -f "$FX/jobs/p101.txt"
+echo "$$" > "$FX/jobs/p101.pid"
+gen 101
+check "live pid with no prompt file is not a conflict" is_rc 0
+
+# ---- the launcher matches the line the script writes ----
+setup_case launcher_agrees_on_tier
+export LAUNCHCTL_CMD="$TMP/shims/launchctl" PRRA_POLL=0.01 PRRA_COOLDOWN=0
+gen 101 --simple
+(cd "$FX" && "$REPO/bin/pr-refire-after-job" 101 --launch "$FX/jobs/p101.txt") >"$FX/l.out" 2>"$FX/l.err"
+JS=$(ls "$FX"/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-101-*.sh 2>/dev/null | head -n 1)
+check "launcher wrote a job script for the simple prompt" test -n "$JS"
+check "simple prompt runs Sonnet first" has_f 'claude-sonnet-5-5' "$JS"
+check "simple prompt has the 5-minute cache" has_f 'FORCE_PROMPT_CACHING_5M=1' "$JS"
+check "simple prompt has the Opus retry" has_f 'claude-opus-5-5 --effort high' "$JS"
+rm -f "$FX"/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-101-*.sh
+gen 101
+(cd "$FX" && "$REPO/bin/pr-refire-after-job" 101 --launch "$FX/jobs/p101.txt") >"$FX/l.out" 2>"$FX/l.err"
+JS=$(ls "$FX"/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-101-*.sh 2>/dev/null | head -n 1)
+check "launcher wrote a job script for the plain prompt" test -n "$JS"
+check "plain prompt stays on Opus alone" lacks_f 'claude-sonnet-5-5' "$JS"
+check "plain prompt has no cache env" lacks_f 'FORCE_PROMPT_CACHING_5M' "$JS"
+unset LAUNCHCTL_CMD PRRA_POLL PRRA_COOLDOWN
+
+echo "== $PASS passed, $FAIL failed =="
+exit $(( FAIL > 0 ? 1 : 0 ))

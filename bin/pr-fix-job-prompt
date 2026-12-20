@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# pr-fix-job-prompt: write the prompt for a /pr-burndown fix job from the shared template.
+# The parent session writes only the chores; this script adds every fixed rule, so each job
+# gets the same rules and the same result grammar (.claude/skills/pr-burndown/SKILL.md § Step 6).
+#
+# Usage: bin/pr-fix-job-prompt N --dir <jobs dir> --covers "<plain words>" --chores <file>
+#          --end arm|not-ready|look [--conflicts "<files>"] [--tests "<extra tests>"] [--plan <file>] [--simple]
+#
+#   N           PR number. The branch comes from gh pr view N -R a-jay85/IBL5.
+#   --dir       the jobs directory. The prompt goes to <dir>/pN.txt, the result to <dir>/pN.result.
+#   --covers    what the job covers, in plain words. It is also the fix-round comment text.
+#   --chores    a file holding the numbered chores (step 3). Missing or empty is refused.
+#   --end       step 7: arm (resolve threads, then gh pr merge N --squash --auto --match-head-commit
+#               <pushed head sha>), not-ready (resolve threads, do not arm) or look (screenshots, do not arm).
+#   --conflicts files that may conflict on the rebase (a keep-both is fine).
+#   --tests     extra tests for step 4.
+#   --plan      the plan file, when its name does not match the branch. It must exist.
+#   --simple    a Sonnet-first job: adds "Do not wait for CI" and the last line "fix-job-tier: simple".
+#               bin/pr-refire-after-job --launch reads that line (exact match) and runs Sonnet with one
+#               Opus retry. Without --simple the launcher runs one Opus call.
+#
+# The PR worktree comes from git worktree list (the prompt says to create it with bin/wt-new when there
+# is none). The plan comes from resolve_plan_file (bin/lib/plan-resolve.sh); a plan whose name drifted from
+# the branch counts as no plan and is named on stderr. With no plan, step 5 skips the matrix check.
+# Substitution is literal and single-pass, so chores may hold @@, &, \, $, quotes and backticks.
+#
+# Prints "<path> (<n> chars)" on success. Exit: 0 written, 2 bad input or a closed or unreadable PR
+# (nothing written), 7 pN.txt exists and pN.pid names a live process (nothing written).
+# Test seam: PFJ_GIT_DIR names the repo whose worktree list is read (default: this script's repo).
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  awk 'NR==1{next} /^#/{sub(/^# ?/,"");print;next} {exit}' "$0"
+  exit 0
+fi
+
+die() { echo "pr-fix-job-prompt: $1" >&2; exit 2; }
+
+N="${1:-}"; shift || true
+DIR=""; COVERS=""; CHORES=""; END=""; CONFLICTS=""; TESTS=""; SIMPLE=0; PLANARG=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) DIR="${2:-}"; shift 2 || die "--dir needs a value" ;;
+    --covers) COVERS="${2:-}"; shift 2 || die "--covers needs a value" ;;
+    --chores) CHORES="${2:-}"; shift 2 || die "--chores needs a value" ;;
+    --end) END="${2:-}"; shift 2 || die "--end needs a value" ;;
+    --conflicts) CONFLICTS="${2:-}"; shift 2 || die "--conflicts needs a value" ;;
+    --tests) TESTS="${2:-}"; shift 2 || die "--tests needs a value" ;;
+    --plan) PLANARG="${2:-}"; shift 2 || die "--plan needs a value" ;;
+    --simple) SIMPLE=1; shift ;;
+    *) die "unknown arg: $1" ;;
+  esac
+done
+case "$N" in ''|*[!0-9]*) die "first arg must be a PR number" ;; esac
+[ -n "$DIR" ] || die "--dir is required"
+[ -d "$DIR" ] || die "--dir is not a directory: $DIR"
+[ -n "$COVERS" ] || die "--covers is required"
+[ -n "$CHORES" ] || die "--chores is required"
+[ -s "$CHORES" ] || die "--chores file is missing or empty: $CHORES"
+case "$END" in arm|not-ready|look) ;; '') die "--end is required (arm, not-ready or look)" ;; *) die "unknown --end: $END (arm, not-ready or look)" ;; esac
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SELF_DIR/.." && pwd)"
+TEMPLATE="$ROOT/.claude/skills/pr-burndown/fix-job-template.txt"
+[ -s "$TEMPLATE" ] || die "template is missing: $TEMPLATE"
+DIR="$(cd "$DIR" && pwd)"
+OUT="$DIR/p$N.txt"
+
+info=$(gh pr view "$N" -R a-jay85/IBL5 --json headRefName,state --jq '[.headRefName, .state] | @tsv' 2>/dev/null) || info=""
+BRANCH="${info%%$'\t'*}"; STATE="${info#*$'\t'}"
+[ -n "$info" ] && [ -n "$BRANCH" ] && [ "$BRANCH" != "$info" ] || die "could not read PR #$N"
+[ "$STATE" = OPEN ] || die "PR #$N is $STATE, not OPEN"
+
+if [ -e "$OUT" ]; then
+  opid=$(head -n 1 "$DIR/p$N.pid" 2>/dev/null) || opid=""
+  case "$opid" in ''|*[!0-9]*) ;; *)
+    if kill -0 "$opid" 2>/dev/null; then
+      echo "pr-fix-job-prompt: $OUT is in use by live pid $opid. Nothing written." >&2
+      exit 7
+    fi ;;
+  esac
+fi
+
+# The PR worktree: the one that has the branch checked out.
+WT=$(git -C "${PFJ_GIT_DIR:-$ROOT}" worktree list --porcelain 2>/dev/null |
+  awk -v want="refs/heads/$BRANCH" '/^worktree /{p=substr($0,10)} $0=="branch " want && !f {print p; f=1}') || WT=""
+
+# The plan, resolved the way bin/pr-refire-after-job's owner_call resolves it.
+# shellcheck source=bin/lib/plan-resolve.sh
+. "$SELF_DIR/lib/plan-resolve.sh"
+# shellcheck disable=SC2034 # resolve_plan_file reads both
+PLAN_FILE="" PLAN_SLUG="$BRANCH"
+resolve_plan_file 2>/dev/null
+PLAN=""
+if [ -n "$PLANARG" ]; then
+  [ -f "$PLANARG" ] || die "--plan file does not exist: $PLANARG"
+  PLAN="$PLANARG"
+elif [ -n "${PLAN_SLUG_DRIFT:-}" ]; then
+  echo "pr-fix-job-prompt: only a plan with another name matches: $PLAN_SLUG_DRIFT. Treating #$N as having no plan." >&2
+elif [ -n "${PLAN_FILE:-}" ] && [ -f "$PLAN_FILE" ]; then
+  PLAN="$PLAN_FILE"
+else
+  echo "pr-fix-job-prompt: no plan found for #$N (branch $BRANCH). If it has one under another name, rerun with --plan <file>." >&2
+fi
+
+SLUG=$(printf '%s' "$BRANCH" | tr -cs 'A-Za-z0-9._-' '-')
+TODAY=$(date +%F)
+export PFJ_N="$N" PFJ_BRANCH="$BRANCH" PFJ_SLUG="$SLUG" PFJ_DATE="$TODAY" PFJ_COVERS="$COVERS"
+export PFJ_WT="$WT" PFJ_PLAN="$PLAN" PFJ_RESULT="$DIR/p$N.result" PFJ_JOBS="$DIR"
+export PFJ_CONFLICTS="$CONFLICTS" PFJ_TESTS="$TESTS" PFJ_END="$END" PFJ_SIMPLE="$SIMPLE"
+export PFJ_CHORES="$CHORES" PFJ_TEMPLATE="$TEMPLATE" PFJ_OUT="$OUT"
+
+PY='
+import os, re, sys, tempfile
+
+e = os.environ
+n = e["PFJ_N"]
+wt = e["PFJ_WT"]
+plan = e["PFJ_PLAN"]
+tmpl = open(e["PFJ_TEMPLATE"], encoding="utf-8").read()
+chores = open(e["PFJ_CHORES"], encoding="utf-8").read().rstrip("\n")
+chores = "\n".join(("   " + l if l.strip() else l) for l in chores.split("\n"))
+
+if wt:
+    worktree = "Work only in the PR worktree: %s ." % wt
+    pgrep = ", and pgrep -f %s for a process that is not yours" % wt
+    wtslug = os.path.basename(wt)
+else:
+    worktree = ("This branch has no worktree yet. Create it with bin/wt-new (slug %s) and work only there."
+                % e["PFJ_SLUG"])
+    pgrep = ""
+    wtslug = e["PFJ_SLUG"]
+
+if plan:
+    plan_line = ("Plan for this PR: %s (the branch name and the plan name differ on some PRs; "
+                 "use this path). Read it by range with bin/plan-index." % plan)
+    step5 = "5. Run bin/lib/prefire-verify --stage matrix --plan %s and fix what it reports." % plan
+else:
+    plan_line = "This PR has no plan."
+    step5 = "5. This PR has no plan, so skip the matrix check."
+
+if e["PFJ_CONFLICTS"]:
+    conflicts = "Expected conflicts: %s. Keep both sides\u0027 intent." % e["PFJ_CONFLICTS"]
+else:
+    conflicts = "No conflicts are expected."
+
+tests = (", plus " + e["PFJ_TESTS"]) if e["PFJ_TESTS"] else ""
+
+blocks = "If anything blocks, do not arm. Comment on the PR saying what blocks."
+endings = {
+    "arm": ("Fix and arm: list the PR\u0027s open review threads and resolve each one you fixed. "
+            "File each finding the owner deferred to the backlog, reply \"Deferred to a-jay85/IBL5-backlog#M\", "
+            "and resolve the thread. Master refuses any merge while a review thread is open "
+            "(ci-gotchas.md \u00a7 Conversation resolution). Then run: "
+            "gh pr merge %s --squash --auto --match-head-commit <pushed head sha>. "
+            "Name any thread still open in the .result.\n   %s" % (n, blocks)),
+    "not-ready": ("NOT READY verdict: resolve each thread you fixed and do NOT arm.\n   %s" % blocks),
+    "look": ("Come back: save before/after screenshots at 1280 and 390 to %s/p%s-*.png, and do NOT arm.\n   %s"
+             % (e["PFJ_JOBS"], n, blocks)),
+}
+simple = e["PFJ_SIMPLE"] == "1"
+
+vals = {
+    "N": n, "BRANCH": e["PFJ_BRANCH"], "DATE": e["PFJ_DATE"], "COVERS": e["PFJ_COVERS"],
+    "PLAN_LINE": plan_line, "WORKTREE": worktree, "SLUG": e["PFJ_SLUG"], "PGREP": pgrep,
+    "RESULT": e["PFJ_RESULT"], "CONFLICTS": conflicts, "CHORES": chores, "TESTS": tests,
+    "WTSLUG": wtslug, "STEP5": step5, "ENDING": endings[e["PFJ_END"]],
+    "SIMPLE_RULE": "   Do not wait for CI. Give its state at push time in the .result.\n" if simple else "",
+    "TIER_LINE": "fix-job-tier: simple" if simple else "",
+}
+tok = re.compile(r"@@([A-Z0-9_]+)@@")
+unknown = sorted(set(tok.findall(tmpl)) - set(vals))
+if unknown:
+    sys.exit("pr-fix-job-prompt: template has tokens with no value: " + ", ".join(unknown))
+# One pass over the template only: a value is never rescanned, so a chore that holds @@X@@ stays literal.
+text = tok.sub(lambda m: vals[m.group(1)], tmpl).rstrip("\n") + "\n"
+# Leftover check on the template side: every token must have been consumed.
+if "@@" in tok.sub("", tmpl):
+    sys.exit("pr-fix-job-prompt: template has a stray @@")
+first = "Fix job on PR #%s (branch %s)" % (n, e["PFJ_BRANCH"])
+if not text.startswith(first):
+    sys.exit("pr-fix-job-prompt: prompt does not start with: " + first)
+out = e["PFJ_OUT"]
+fd, tmp = tempfile.mkstemp(prefix=".p%s." % n, dir=os.path.dirname(out))
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(text)
+os.replace(tmp, out)
+print("%s (%d chars)" % (out, len(text)))
+'
+python3 -I -c "$PY"

@@ -358,6 +358,76 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertNotSame([], $this->offerRowsFor($offerId));
     }
 
+    // ── Scenario 8: stale offers cannot take an asset from a third team ──
+
+    public function testStalePickOfferCannotTakePickFromThirdTeam(): void
+    {
+        $pickId = $this->seedPick(1, 'Metros', 1, 'Metros', 2030, 1);
+        $offerB = $this->seedPendingTrade([
+            ['id' => $pickId, 'type' => TradeItemType::DraftPick->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        $offerC = $this->seedPendingTrade([
+            ['id' => $pickId, 'type' => TradeItemType::DraftPick->value, 'from' => 'Metros', 'to' => 'Cougars'],
+        ]);
+
+        self::assertTrue($this->processor->processTrade($offerC)['success']);
+        self::assertSame(3, $this->getPickOwnerTeamId($pickId));
+        $storiesAfterC = $this->countNewsStories();
+
+        $result = $this->processor->processTrade($offerB);
+
+        self::assertSame(3, $this->getPickOwnerTeamId($pickId));
+        self::assertFalse($result['success']);
+        self::assertNotSame([], $this->offerRowsFor($offerB));
+        self::assertSame($storiesAfterC, $this->countNewsStories());
+    }
+
+    public function testStalePlayerOfferCannotTakePlayerFromThirdTeam(): void
+    {
+        $pid = 200043501;
+        $this->seedPlayer($pid, 'Stale Test A', 1, 'PG');
+        $offerB = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+        $offerC = $this->seedPendingTrade([
+            ['id' => $pid, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Cougars'],
+        ]);
+
+        self::assertTrue($this->processor->processTrade($offerC)['success']);
+        self::assertSame(3, $this->getPlayerTeamId($pid));
+        $storiesAfterC = $this->countNewsStories();
+
+        $result = $this->processor->processTrade($offerB);
+
+        self::assertSame(3, $this->getPlayerTeamId($pid));
+        self::assertFalse($result['success']);
+        self::assertNotSame([], $this->offerRowsFor($offerB));
+        self::assertSame($storiesAfterC, $this->countNewsStories());
+    }
+
+    public function testStaleLegRollsBackEarlierLegsOfSameOffer(): void
+    {
+        $pidA = 200043501;
+        $pidB = 200043502;
+        $this->seedPlayer($pidA, 'Stale Test A', 1, 'PG');
+        $this->seedPlayer($pidB, 'Stale Test B', 2, 'SG');
+        $offerC = $this->seedPendingTrade([
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Cougars'],
+        ]);
+        $offerB = $this->seedPendingTrade([
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+        ]);
+
+        self::assertTrue($this->processor->processTrade($offerC)['success']);
+
+        $result = $this->processor->processTrade($offerB);
+
+        self::assertSame(2, $this->getPlayerTeamId($pidB));
+        self::assertSame(3, $this->getPlayerTeamId($pidA));
+        self::assertFalse($result['success']);
+    }
+
     // ── Helpers ─────────────────────────────────────────────────
 
     /** @return list<array<string, mixed>> */

@@ -31,6 +31,7 @@ case "\$*" in
   *"/jobs?"*) name="jobs-\$(pick "\$*" '.*/runs/([0-9]+)/jobs.*').json" ;;
   */pulls*) name="pulls-\$(pick "\$*" '.*/commits/([^/]+)/pulls.*').json" ;;
   */check-runs*) name="checks-\$(pick "\$*" '.*/commits/([^/]+)/check-runs.*').json" ;;
+  "api repos/a-jay85/IBL5/commits/"*) name="commit-\$(pick "\$*" '.*/commits/([^/]+)\$').json" ;;
   "pr list"*"--state merged"*) name=merged.json ;;
   "pr list"*"--state all"*) name=updated.json ;;
   */timeline*) name="timeline-\$(pick "\$*" '.*/issues/([0-9]+)/timeline.*').json" ;;
@@ -146,6 +147,75 @@ case_one_clash_no_trip() {
   has "Possible clash reds: 1 "
   has "Production lag: 2.00 h"
   has "Verdict: rollback rule not tripped"
+}
+
+# audit_overlay <jobs jq filter> <files jq expression> — turns red run 206 into an audit red.
+audit_overlay() {
+  rm -rf "$T/ovl-audit"
+  cp -R "$FIX/two-clash" "$T/ovl-audit"
+  jq "(.jobs[1]) |= {name: \"PHP Dependency Audit\", conclusion: \"failure\", steps: [{name: \"Audit PHP dependencies\", conclusion: \"failure\"}]} | $1" \
+    "$FIX/two-clash/jobs-206.json" > "$T/ovl-audit/jobs-206.json"
+  jq -n "{sha: \"g000007\", files: ($2)}" > "$T/ovl-audit/commit-g000007.json"
+  OVL="$T/ovl-audit"
+  FAIL=""
+  run_stats --dry-run
+}
+
+case_audit_new_advisory_excluded() {
+  audit_overlay '.' '[{filename: "ibl5/classes/Foo.php"}, {filename: "docs/composer.lock.md"}]'
+  rc_is 0
+  has "  run 206 PR #13 PHP Dependency Audit / Audit PHP dependencies: excluded: new advisory, no dependency change"
+  has "Possible clash reds: 1 (check by hand). Red master runs: 3."
+  has "1 also red on PR head, 1 new advisory."
+  has "Verdict: rollback rule not tripped"
+}
+
+case_audit_js_excluded() {
+  audit_overlay '.jobs[1].name = "JS Dependency Audit (bun)" | .jobs[1].steps[0].name = "Audit JS dependencies (bun)"' '[]'
+  rc_is 0
+  has "1 new advisory."
+}
+
+case_audit_input_changed_counts() {
+  local f
+  for f in ibl5/composer.lock ibl5/composer.json ibl5/bun.lock ibl5/package.json bin/bun-audit-triage \
+    .github/workflows/tests.yml .github/actions/setup-php-env/action.yml; do
+    audit_overlay '.' "[{filename: \"a.php\"}, {filename: \"$f\"}]"
+    rc_is 0
+    h_contains "$CUR: $f keeps the run counted" "$OUT" "Possible clash reds: 2 "
+  done
+  audit_overlay '.' '[{filename: "old.lock", previous_filename: "ibl5/bun.lock"}]'
+  has "Possible clash reds: 2 "
+}
+
+case_audit_plus_other_job_counts() {
+  audit_overlay '.jobs += [{name: "PHPUnit", conclusion: "failure", steps: [{name: "Run tests", conclusion: "failure"}]}]' '[]'
+  rc_is 0
+  has "Possible clash reds: 2 "
+}
+
+case_audit_setup_failure_counts() {
+  audit_overlay '.jobs[1].steps[0].name = "Setup PHP environment"' '[]'
+  rc_is 0
+  has "Possible clash reds: 2 "
+  audit_overlay '.jobs[1].steps = []' '[]'
+  has "Possible clash reds: 2 "
+}
+
+case_audit_full_file_page_counts() {
+  audit_overlay '.' '[range(300) | {filename: "f\(.).php"}]'
+  rc_is 0
+  has "Possible clash reds: 2 "
+}
+
+# The script matches the audit steps by name, so a rename in tests.yml must fail here.
+case_audit_step_names_live() {
+  local wf n
+  wf="$(<"$SCRIPT_DIR/../.github/workflows/tests.yml")"
+  for n in "Audit PHP dependencies" "Audit JS dependencies (bun)"; do
+    h_contains "$CUR: tests.yml has the step" "$wf" "- name: $n"$'\n'
+    h_contains "$CUR: script has the step" "$(<"$SCRIPT")" "\"$n\""
+  done
 }
 
 case_jobs_fetch_fails() {
@@ -274,7 +344,7 @@ case_dry_run_sends_nothing() {
   golden="$(cat <<'GOLDEN'
 Trunk trial week 2026-12-07..2026-12-13 (UTC), strict=true
 Verdict: rollback rule not tripped
-Possible clash reds: 1 (check by hand). Red master runs: 2. Excluded: 1 cancelled, 1 re-run green, 1 also red on PR head.
+Possible clash reds: 1 (check by hand). Red master runs: 2. Excluded: 1 cancelled, 1 re-run green, 1 also red on PR head, 0 new advisory.
   run 201 PR #11 Shell harness regression tests (leg 1) / Shell harnesses (parallel): possible clash, check by hand
   run 202: excluded: cancelled
   run 203: excluded: re-run green

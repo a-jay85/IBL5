@@ -7,8 +7,9 @@
 # ---
 # The four counts:
 #   1. Possible clash reds: red master "Tests and Analysis" runs. Only cancelled,
-#      re-run green and also-red-on-PR-head runs are excluded. The rest need a
-#      check by hand.
+#      re-run green and also-red-on-PR-head runs are excluded, plus runs where
+#      only a dependency audit failed and the commit left the audit's inputs
+#      alone (a newly published advisory). The rest need a check by hand.
 #   2. Production lag: the longest stretch where production trailed a green master
 #      commit. An any-colour lag prints beside it.
 #   3. human-approved label removals by a bot.
@@ -116,12 +117,21 @@ red_runs=0
 n_cancelled=0
 n_rerun=0
 n_head_red=0
+n_audit=0
 RUN_LINES=""
 
 # shellcheck disable=SC2016  # jq programs keep their own $ variables
 FAILING_DEF='def failing_jobs: [.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | select(.name != "Tests and Analysis")];'
 # shellcheck disable=SC2016
 HEAD_RED_DEF='def head_red($names; $checks): ($names | length) > 0 and all($names[]; . as $n | any($checks[]; .name == $n and .conclusion == "failure"));'
+# True when every failing job failed at its audit step and nowhere else. A setup or
+# install failure in an audit job stays a possible clash.
+# shellcheck disable=SC2016
+AUDIT_ONLY_DEF='def audit_only: [failing_jobs[] | [.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | .name]]
+  | length > 0 and all(.[]; length > 0 and all(.[]; IN("Audit PHP dependencies", "Audit JS dependencies (bun)")));'
+# What the audits read. A commit that touches one of these could have caused the red itself.
+AUDIT_INPUT_RE='(^|/)(composer\.(json|lock)|package\.json|bun\.lock)$|^bin/bun-audit-triage$|^\.github/workflows/tests\.yml$|^\.github/actions/'
+COMMIT_FILES_MAX=300   # the commits API lists at most 300 files on one page
 
 while IFS=$'\t' read -r id concl sha; do
   [ -n "$id" ] || continue
@@ -169,6 +179,17 @@ while IFS=$'\t' read -r id concl sha; do
 
     [ "$head_red_all" -eq 1 ] && reason="excluded: also red on PR head"
     if [ -z "$reason" ]; then
+      audit_only="$(jq -r "$FAILING_DEF $AUDIT_ONLY_DEF"' audit_only' <<<"$JOBS")" || fail_loud "jobs for run $id parse failed"
+      if [ "$audit_only" = "true" ]; then
+        gh_json COMMIT "files of $sha7" api "repos/$REPO/commits/$sha"
+        # A full page may hide a lockfile, so it counts as touched.
+        touched="$(jq -r --arg re "$AUDIT_INPUT_RE" --argjson max "$COMMIT_FILES_MAX" \
+          '.files | length >= $max or any(.[]; [.filename, .previous_filename // empty] | any(.[]; test($re)))' <<<"$COMMIT")" \
+          || fail_loud "files of $sha7 parse failed"
+        [ "$touched" = "true" ] || reason="excluded: new advisory, no dependency change"
+      fi
+    fi
+    if [ -z "$reason" ]; then
       reason="possible clash, check by hand"
       [ "$never_ran" -eq 0 ] || reason="$reason (head job never ran)"
       [ -n "$pr" ] || reason="$reason (no merged PR for $sha7)"
@@ -183,12 +204,13 @@ while IFS=$'\t' read -r id concl sha; do
     "excluded: cancelled") n_cancelled=$((n_cancelled + 1)) ;;
     "excluded: re-run green") n_rerun=$((n_rerun + 1)) ;;
     "excluded: also red on PR head") n_head_red=$((n_head_red + 1)) ;;
+    "excluded: new advisory"*) n_audit=$((n_audit + 1)) ;;
     *) possible=$((possible + 1)) ;;
   esac
   RUN_LINES+="  run $id${who:+ $who}: $reason"$'\n'
 done <<<"$candidates"
 
-COUNT_LINE="Possible clash reds: $possible (check by hand). Red master runs: $red_runs. Excluded: $n_cancelled cancelled, $n_rerun re-run green, $n_head_red also red on PR head."
+COUNT_LINE="Possible clash reds: $possible (check by hand). Red master runs: $red_runs. Excluded: $n_cancelled cancelled, $n_rerun re-run green, $n_head_red also red on PR head, $n_audit new advisory."
 
 # ------------------------------------------------- timelines: arm and labels ---
 UPDATE_RE="^Merge branch 'master' into "

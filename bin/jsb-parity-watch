@@ -1107,9 +1107,28 @@ route_drop_verdict() {
     return 0
 }
 
+# loop_route_run <kind> <name> <brief>: 0 when a found run is the loop's own route work:
+# a queued plan named in the route.py shape, or a plan-now job whose brief carries that
+# shape on its Branch slug line (route.py SLUG_RE reads the same line) or opens with the
+# loop's route header. route_foreign_hold adopts only these; other runs stay foreign.
+loop_route_run() {
+    local s
+    case "$1" in
+        queue) [[ $2 =~ $LOOP_ROUTE_NAME_RE ]] ;;
+        plan-now)
+            case "$(head -n 1 "$3" 2>/dev/null)" in
+                '/plan JSB parity loop: route '*) return 0 ;;
+            esac
+            s=$(grep -m 1 -oE 'Branch slug `[^`]*`' "$3" 2>/dev/null) || s=""
+            s="${s#*\`}"; s="${s%\`}"
+            [[ $s =~ $LOOP_ROUTE_NAME_RE ]] ;;
+        *) return 1 ;;
+    esac
+}
+
 # route_foreign_hold <row> <fired_at> <attempt>: 0 when fix work the record does not
 # name is in flight for <row>. It skips the wake, drops this attempt's verdict
-# file, writes one inbox note and adopts a plan-now run or a queued plan.
+# file, writes one inbox note and adopts a plan-now run or a queued plan when loop_route_run says it is loop route work.
 route_foreign_hold() {
     local row="$1" fired="$2" attempt="$3" ident rc kind name lf brief
     foreign_prs_load
@@ -1124,10 +1143,14 @@ route_foreign_hold() {
     echo "route: foreign $row $ident; wake suppressed"
     log "foreign work in flight for $row: $kind $name; no wake fired"
     route_drop_verdict "$row" "$fired"
-    case "$kind" in
-        plan-now) route_adopt "$row" "$attempt" "" "$lf" "$name" "$brief" ;;
-        queue) route_adopt "$row" "$attempt" "$name" "" "" "$lf" ;;
-    esac
+    if loop_route_run "$kind" "$name" "$brief"; then
+        case "$kind" in
+            plan-now) route_adopt "$row" "$attempt" "" "$lf" "$name" "$brief" ;;
+            queue) route_adopt "$row" "$attempt" "$name" "" "" "$lf" ;;
+        esac
+    elif [ "$kind" = plan-now ] || [ "$kind" = queue ]; then
+        log "$kind $name is not a loop route run; held without adopting"
+    fi
     wait_note "foreign:$row:$name" "JSB parity: $row already has fix work in flight ($kind $name). No model run fired; will retry by itself."
     return 0
 }

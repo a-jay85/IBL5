@@ -3043,6 +3043,52 @@ case_foreign_register_fails_stays_quiet() {
     h_contains "register fails: says so" "$(out)" "jsb-parity-watch: adopt failed for pl-0007; record unchanged, will retry next run"
 }
 
+case_foreign_planow_slug_line_adopted() {
+    retry_sandbox foreign_planow_slug_line
+    foreign_job T9 loaded "/plan Route parity row pl-0007 past the day 9 miss" \
+        'Branch slug `jsb-parity-route-pl-0007-202612070900`. Base: master.'
+    run_watch
+    h_eq "slug line: no webhook" 0 "$(cnt curl)"
+    h_contains "slug line: adopted" "$(out)" "adopted com.ibl5.plan-now-T9 into the route record for pl-0007"
+}
+
+case_foreign_planow_outside_not_adopted() {
+    retry_sandbox foreign_planow_outside
+    foreign_job T9 loaded "/plan fix pl-0007 foul rate in engine/sim/foul.go"
+    run_watch
+    h_eq "outside plan-now: no webhook" 0 "$(cnt curl)"
+    h_absent "outside plan-now: no register call" "$S/log/route-register.argv"
+    h_contains "outside plan-now: says it did not adopt" "$(out)" \
+        "jsb-parity-watch: plan-now com.ibl5.plan-now-T9 is not a loop route run; held without adopting"
+    reset_logs
+    run_watch
+    h_eq "outside plan-now, next run: still no webhook" 0 "$(cnt curl)"
+    h_contains "outside plan-now, next run: still foreign" "$(out)" \
+        "jsb-parity-watch: foreign work in flight for pl-0007: plan-now com.ibl5.plan-now-T9; no wake fired"
+    # Near miss: the route header without its colon is not the loop's.
+    retry_sandbox foreign_planow_header_near
+    foreign_job T9 loaded "/plan JSB parity loop route pl-0007 again"
+    run_watch
+    h_absent "header near miss: no register call" "$S/log/route-register.argv"
+    # Near miss: a Branch slug line with the prefix but not the route shape.
+    retry_sandbox foreign_planow_slug_near
+    foreign_job T9 loaded "/plan Route parity row pl-0007 by hand" \
+        'Branch slug `jsb-parity-route-pl-0007-hand`.'
+    run_watch
+    h_absent "slug near miss: no register call" "$S/log/route-register.argv"
+}
+
+case_foreign_queue_outside_not_adopted() {
+    local slug=jsb-parity-route-pl-0007-a
+    retry_sandbox foreign_queue_outside
+    foreign_queue queue "$slug"
+    run_watch
+    h_eq "outside queue: no webhook" 0 "$(cnt curl)"
+    h_absent "outside queue: no register call" "$S/log/route-register.argv"
+    h_contains "outside queue: says it did not adopt" "$(out)" \
+        "jsb-parity-watch: queue $slug is not a loop route run; held without adopting"
+}
+
 case_foreign_port_fire_partial() {
     sandbox foreign_port_partial
     port_lock dead

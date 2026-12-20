@@ -301,6 +301,10 @@ def test_real_pytest_dunder_test_false_refused(tmp_path: Path, capsys: pytest.Ca
 
 
 def test_cli_rejects_unknown_flag(tmp_path: Path) -> None:
+    """Every required flag is valid here, so only --bogus can cause the exit.
+
+    With parser.parse_known_args(argv)[0] the gate would run and return 0 instead.
+    """
     repo, _ = _repo(tmp_path, {SAMPLE: "# CASE a passed 1\n"}, {})
     argv = ["--worktree", str(repo), "--base", "HEAD", "--run-dir", str(tmp_path / "run"), "--bogus"]
 

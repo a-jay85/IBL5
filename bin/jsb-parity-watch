@@ -1262,10 +1262,15 @@ route_act() {
 # per head sha. This gh read is tooling only and drives no parity state, so any
 # failure of it is skipped.
 day_pr_failures() {
-    local ledger="$1" st view sha names busy
+    local ledger="$1" st view sha names busy pr_state
     st=$(jq -r "$DAY_PR_FILTER" "$ledger" 2>/dev/null) || return 0
     [ "$st" = open ] || return 0
-    view=$(gh pr view jsb-parity-integration --repo a-jay85/IBL5 --json statusCheckRollup,headRefOid,labels,commits 2>/dev/null) || return 0
+    view=$(gh pr view jsb-parity-integration --repo a-jay85/IBL5 --json state,statusCheckRollup,headRefOid,labels,commits 2>/dev/null) || return 0
+    # The ledger learns of a merge only on the next begin, and gh answers with the
+    # newest PR on the branch even when it is merged. A gate run that finishes after
+    # the merge can post a red status on the merged head, which no model run can fix.
+    pr_state=$(printf '%s' "$view" | jq -r '.state // "OPEN"' 2>/dev/null) || return 0
+    if [ "$pr_state" != OPEN ]; then echo "decision: skip day-PR check report (the PR is $pr_state)"; return 0; fi
     sha=$(printf '%s' "$view" | jq -r '.headRefOid // ""' 2>/dev/null) || return 0
     [ -n "$sha" ] || return 0
     names=$(printf '%s' "$view" | jq -r --argjson failed "$FAILED_CONCLUSIONS" --argjson skip "$UNFIXABLE_CHECKS" '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select(((.conclusion // .state // "") | ascii_upcase) as $c | any($failed[]; . == $c)) | (.name // .context // "check")] | unique | map(select(. as $n | $skip | index($n) | not)) | join(",")' 2>/dev/null) || return 0

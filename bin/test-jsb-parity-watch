@@ -982,6 +982,19 @@ case_watch_day_pr_owner_checks_skip() {
     h_not_contains "the webhook leaves human-signoff out" "$(slurp "$S/log/curl.argv")" "human-signoff"
 }
 
+case_watch_day_pr_merged_on_github_skips() {
+    sandbox day_pr_merged_gh
+    day_pr_open
+    gh_day_pr aaa "$ROLL_FAILED"
+    day_pr_busy 7200
+    jq '.state = "MERGED"' "$S/fix/gh-view.json" > "$S/view.tmp"
+    mv "$S/view.tmp" "$S/fix/gh-view.json"
+    run_watch
+    h_eq "PR merged on GitHub, ledger not caught up: no day-PR webhook" 0 "$(slurp "$S/log/curl.argv" | grep -c day-pr-checks-failed)"
+    h_contains "merged on GitHub: says why" "$(out)" "skip day-PR check report (the PR is MERGED)"
+    h_not_contains "merged on GitHub: the sha is not spent" "$(slurp "$S/home/.cache/jsb-parity-watch.fired-shas")" "day-pr:"
+}
+
 case_watch_day_pr_busy_waits() {
     local running pending_status
     running='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"a"},{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":"","name":"b"}]'

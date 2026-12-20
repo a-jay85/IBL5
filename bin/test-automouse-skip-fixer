@@ -930,6 +930,42 @@ test_fixer_plan_mutation_baseline_owner() {
     if grep -q 'WOULD-POST: .*needs you .*BASELINE-FAILED' <<< "$said"; then ok "the post names BASELINE-FAILED"; else bad "no BASELINE-FAILED post: $said"; fi
 }
 
+# VERDICT_FILE gives the session the run dir, so it can write its loosened plan over the
+# record the scope gate compares against. The wrapper rewrites that record afterwards.
+test_session_rewrites_plan_record() {
+    local row='| 5 | Bar rejects bad input | CLI-executable | post-impl | `bin/bar --y` |'
+    local FX_BASE_PLAN="$FX_MUTATION_PLAN
+## Verification Matrix
+
+| # | What to verify | Test type | Timing | Test file / location |
+|---|----------------|-----------|--------|----------------------|
+| 4 | Foo rejects bad input | CLI-executable | post-impl | \`bin/foo --x\` |
+$row
+"
+    fx_setup b-mutation-structured.txt
+    fx_mutation_session 'c=${c/"'"${row//\`/\\\`}"'"/}
+printf "%s\n" "$c" > "$(dirname "$VERDICT_FILE")/plan.before.md"'
+    fx_go
+    if grep -qF -- "$row" "$RDIR/work/$SLUG.md"; then bad "the session did not delete matrix row 5"; else ok "the session deleted matrix row 5"; fi
+    post_has "mutation scope" "rewritten plan record: post holds mutation scope"
+    no_call 'post-plan-now' "rewritten plan record: no ship"
+    check_eq "the plan record holds the original plan" "${FX_BASE_PLAN}x" "$(cat "$RDIR/plan.before.md"; printf x)"
+    plan_is_orig "rewritten plan record: live plan unchanged"
+}
+
+# A session that moves a stamp in the run dir past its own edit must not hide an edit
+# inside a folded ignored dir of MAIN.
+test_session_touches_main_stamp() {
+    fx_setup
+    echo 'vendor/' >> "$MAINR/.git/info/exclude"
+    mkdir -p "$MAINR/vendor/pkg"
+    echo old > "$MAINR/vendor/pkg/a.php"
+    fx_claude 'add_block; echo new > '"$MAINR"'/vendor/pkg/a.php; touch -t 203001010000 "$(dirname "$VERDICT_FILE")/main.stamp"; fixed'
+    fx_go
+    post_has "ignored file changed in $MAINR: " "touched stamp: post names the edited ignored file"
+    no_call 'post-plan-now' "touched stamp: no ship"
+}
+
 test_fixed_run_ships_unheld() {
     local rc=0 out
     fx_setup
@@ -1567,7 +1603,7 @@ EOF
 
 GROUP_classify="test_unrealised test_judge_hold test_env test_unknown test_canary test_near_miss test_usage test_test_gap test_slow test_rebase test_all_expected test_defect_anchor test_plan_mutation test_mutation_round_trip test_mutation_report_rows test_mutation_scope test_env_shapes"
 GROUP_fixer="test_class_a test_rebase_docs test_class_c test_judge test_no_worktree test_main_checkout test_ship test_unsure test_main_changed test_head_moved test_uncommitted test_conformance test_check_plan test_ship_fails test_death test_usage test_empty_env test_zone_pause test_ship_paused test_work_copy test_live_changed test_live_changed_unsure test_live_is_work_copy test_precheck test_no_change test_ignored_changed test_lock_held test_stamp_moved test_stamp_moved_failure test_ship_notice test_ship_env test_ship_check_could_not_run test_no_ship test_claim_files test_fixed_run_ships_unheld test_session_frontmatter_kept test_superseded_before_install_resets_fixer_commit test_superseded_after_install_resets_fixer_commit test_noship_resets_fixer_commit test_gate_file_branch_ships test_out_of_scope_edit_fails_fix test_rewritten_test_line_fails_fix test_ship_failure_stops_stack test_main_checkout_changes_fail_fix test_main_head_fast_forward_ships_local_commit_fails test_git_hook_edit_fails_fix test_killed_run_leaves_live_plan_original test_jsb_native_noise_ignored test_dry_run_prints_gates test_gates_move_state test_judge_manual_row_non_opus test_claude_exits_nonzero test_dirty_after_lock_wait test_precheck_row_moved test_dead_lock_reclaimed test_lock_ownerless_fresh_held test_lock_ownerless_aged_reclaimed"
-GROUP_fixer="$GROUP_fixer test_fixer_plan_mutation_ships test_fixer_plan_mutation_scope_reject test_fixer_plan_mutation_baseline_owner"
+GROUP_fixer="$GROUP_fixer test_fixer_plan_mutation_ships test_fixer_plan_mutation_scope_reject test_fixer_plan_mutation_baseline_owner test_session_rewrites_plan_record test_session_touches_main_stamp"
 GROUP_hook="test_scan test_env_switch test_runner_text test_account_guard test_cover_count test_cover_slug test_error_twin test_multi_report test_runner_args test_class_c_unowned test_attempt_cap test_class_c_claims_spend_no_attempt test_error_report_fallback test_launch_fail test_sweep"
 GROUP_launchd="test_smoke"
 GROUPS_ALL="classify fixer hook launchd"

@@ -78,6 +78,23 @@ check_uncommitted() {
     return 0
 }
 
+# owned_resources <volume|network> <compose key> <project>...: print the names owned
+# by exactly one of these compose projects: the project label equals it, or the name
+# is <project>_<key>. Never match a substring or a bare prefix: slug foo would take
+# the data of foo-v2 or foo_v2 (backlog#2392).
+owned_resources() {
+    local kind="$1" key="$2" name label project
+    shift 2
+    while read -r name label; do
+        for project in "$@"; do
+            if [ "$label" = "$project" ] || [ "$name" = "${project}_$key" ]; then
+                printf '%s\n' "$name"
+                break
+            fi
+        done
+    done < <(docker "$kind" ls --format '{{.Name}} {{.Label "com.docker.compose.project"}}' || true)
+}
+
 teardown_worktree() {
     local wt_path="$1"
     local wt_name
@@ -207,6 +224,11 @@ if [ ! -d "$WORKTREE_PATH" ]; then
             echo "Found orphaned containers for slug: $slug"
             # Get project name from container label
             project=$(wt_project_name "$slug")
+            # Without a php container, docker inspect prints an empty line before it
+            # fails, so the fallback arrives as "\nibl5-<slug>".
+            project="${project##*$'\n'}"
+            # "ibl5" is the main stack: its DB volume, network and ibl5-proxy carry that label.
+            [ "$project" != ibl5 ] || project="ibl5-$slug"
             # Stop containers (no compose file, so use docker rm directly)
             for c in "$php_container" "$db_container"; do
                 if docker inspect "$c" &>/dev/null; then
@@ -216,12 +238,13 @@ if [ ! -d "$WORKTREE_PATH" ]; then
                 fi
             done
             # Remove volumes
-            for vol in $(docker volume ls --format '{{.Name}}' | grep "$slug" || true); do
+            # Both names: the label project may differ from the ibl5-<slug> convention.
+            for vol in $(owned_resources volume db-data "$project" "ibl5-$slug"); do
                 echo "  Removing volume: $vol"
                 docker volume rm "$vol" 2>/dev/null || true
             done
             # Remove network
-            for net in $(docker network ls --format '{{.Name}}' | grep "$project" || true); do
+            for net in $(owned_resources network default "$project"); do
                 docker network rm "$net" 2>/dev/null || true
             done
             # Remove built images (php, browsersync) — mariadb is a pinned

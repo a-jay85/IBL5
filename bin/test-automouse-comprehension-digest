@@ -288,6 +288,21 @@ case_gm_data_order_and_rules() {
   assert_contains "rules: missing file noted" "(no league rules file found)" "$(cat "$T/claude.stdin")"
 }
 
+# Over the byte cap, tooling bodies shrink so the newest PR still reaches the model.
+case_over_cap_keeps_every_title() {
+  reset_case
+  jq -n '[range(1;361) | {number: (1000 + .), title: "chore: tool \(.)", body: ("<!-- merge-digest:begin -->\n## Merge digest\n\n" + ("W" * 400)),
+    files: [{path: "bin/x"}], autoMergeRequest: {enabledAt: "x"}, mergedAt: "2026-09-30T00:00:00Z", url: "u"}]
+    + [{number: 1, title: "fix(trade): y", body: ("G" * 900), files: [{path: "ibl5/classes/Y.php"}],
+    autoMergeRequest: null, mergedAt: "2026-09-30T00:00:00Z", url: "u"}]' > "$T/prs.json"
+  run_cdd --date 2026-10-03 >/dev/null 2>&1
+  local f="$T/claude.stdin"
+  assert_eq "over cap: every tooling title kept" 360 "$(grep -c '^#1[0-9]* \[auto-armed\]' "$f")"
+  assert_not_contains "over cap: no truncation note" "data truncated" "$(cat "$f")"
+  assert_eq "over cap: bodies shortened to 120" 360 "$(awk '/^  body: W+$/ && length($0) == 128' "$f" | wc -l | tr -d ' ')"
+  assert_eq "over cap: GM body keeps 600" 1 "$(awk '/^  body: G+$/ && length($0) == 608' "$f" | wc -l | tr -d ' ')"
+}
+
 case_degraded_no_gm_heading() {
   reset_case; mk_prs_mixed
   local rc=0
@@ -463,7 +478,8 @@ for c in case_classify_buckets case_window_edges case_rejected_flags case_dry_ru
          case_success_path case_degraded_gate_denied case_degraded_claude_missing \
          case_degraded_claude_fail case_degraded_empty case_degraded_malformed \
          case_default_gate_zone case_fence_integrity case_zero_prs case_gh_failure \
-         case_gm_visible_facts case_gm_data_order_and_rules case_degraded_no_gm_heading \
+         case_gm_visible_facts case_gm_data_order_and_rules case_over_cap_keeps_every_title \
+         case_degraded_no_gm_heading \
          case_limit_warning case_env_unset_vs_empty case_empty_env case_reviews_webhook case_at_reset case_help case_cron_setup; do
   "$c"
 done

@@ -18,7 +18,8 @@
 #   direct-merge   everything else (unattributed, counted as unseen)
 # A PR is GM-visible when it touches product code: any ibl5/ path outside ibl5/tests/,
 # ibl5/docs/, ibl5/bin/ and *.md. Those PRs go first in the model data (feat PRs too),
-# so the 100000-byte cap trims the tooling PRs first.
+# so the 100000-byte cap trims the tooling PRs first. Over the cap, the tooling PRs' bodies
+# shrink before any PR is dropped.
 # The posted brief shows only the week (human-readable dates) and the merge counts. The PR
 # lists (GM-visible, by type, governance surfaces) go to the model and --dry-run, never the post.
 # The brief leads with "What a GM would notice", grouped by area, and flags any PR that
@@ -280,22 +281,32 @@ case "$CLAUDE_PATH" in /*) ;; *) CLAUDE_PATH="$PWD/$CLAUDE_PATH" ;; esac
 # marker prefix first, strip the nonce, then cap the block.
 NONCE="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
 # GM-visible PRs (any bucket) come first with longer bodies; the rest follow, feat excluded.
-DATA="$(jq -r "$JQ_DEFS"'
-  def pr($n):
-    "#\(.number) [\(cdd_bucket)] \(.title | gsub("[\\r\\n]+"; " "))",
-    "  paths: \([.files[]?.path] | .[:10] | join(", "))",
-    "  body: \((.body // "")
-              | gsub("<!-- files-changed:begin -->(.|\n)*?<!-- files-changed:end -->"; "")
-              | gsub("\r"; "") | .[:$n])";
-  sort_by(.number) as $all
-  | "== GM-visible candidates ==",
-    ($all[] | select(gm_visible) | pr(600)),
-    "== Other PRs ==",
-    ($all[] | select((gm_visible | not) and cdd_bucket != "human-signoff") | pr(250))
-' <<<"$WINDOWED" \
-  | sed -e 's/BEGIN_UNTRUSTED_PR_DATA_/UNTRUSTED-PR-DATA-/g' \
-        -e 's/END_UNTRUSTED_PR_DATA_/UNTRUSTED-PR-DATA-/g' \
-        -e "s/${NONCE}//g")"
+# render_data <body chars for the other PRs>
+render_data() {
+  jq -r --argjson other "$1" "$JQ_DEFS"'
+    def pr($n):
+      "#\(.number) [\(cdd_bucket)] \(.title | gsub("[\\r\\n]+"; " "))",
+      "  paths: \([.files[]?.path] | .[:10] | join(", "))",
+      "  body: \((.body // "")
+                | gsub("<!-- files-changed:begin -->(.|\n)*?<!-- files-changed:end -->"; "")
+                | gsub("\r"; "")
+                | sub("^\\s*<!-- merge-digest:begin -->\\s*## Merge digest\\s*"; "") | .[:$n])";
+    sort_by(.number) as $all
+    | "== GM-visible candidates ==",
+      ($all[] | select(gm_visible) | pr(600)),
+      "== Other PRs ==",
+      ($all[] | select((gm_visible | not) and cdd_bucket != "human-signoff") | pr($other))
+  ' <<<"$WINDOWED" \
+    | sed -e 's/BEGIN_UNTRUSTED_PR_DATA_/UNTRUSTED-PR-DATA-/g' \
+          -e 's/END_UNTRUSTED_PR_DATA_/UNTRUSTED-PR-DATA-/g' \
+          -e "s/${NONCE}//g"
+}
+# A busy week overflows the cap, and the cut would drop the newest PRs whole (30 of them in the
+# 2026-12-20 brief). Shorten the other PRs' bodies first, so every title reaches the model.
+for OTHER_CHARS in 250 120 60 0; do
+  DATA="$(render_data "$OTHER_CHARS")"
+  [ "$(printf '%s' "$DATA" | wc -c)" -gt 100000 ] || break
+done
 # head -c closes the pipe early; `|| true` absorbs the SIGPIPE status pipefail reports.
 DATA_CAPPED="$(printf '%s' "$DATA" | head -c 100000 || true)"
 TRUNC_NOTE=""

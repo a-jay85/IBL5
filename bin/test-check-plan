@@ -5288,6 +5288,88 @@ $router->get('"'$NT_SL"'teams'"$NT_SL"'7'"'"', TeamController::class);
 unset CHECK_PLAN_MT_GIT_ROOT
 
 # ---------------------------------------------------------------------------
+# Gate JN: a jsb-native row with no cd the matrix-assertion helper can follow.
+# ---------------------------------------------------------------------------
+JN_REPO="$TMP/jn-repo"
+mkdir -p "$JN_REPO"
+git -C "$JN_REPO" init -q
+printf 'jn_tracked_tok\n' > "$JN_REPO/known.txt"
+git -C "$JN_REPO" add -A
+export CHECK_PLAN_MT_GIT_ROOT="$JN_REPO"
+# assert_jn <name> <fire|silent> <needle> <plan-body>
+# fire: one output line holds both [JN] and <needle>. silent: no line holds [JN].
+# The exit code is not compared, so a fixture that also trips an unrelated gate can
+# neither mask nor fake a [JN] verdict. Only a check-plan that broke (not 0 or 1) fails.
+assert_jn() {
+    name="$1"; want="$2"; needle="$3"; body="$4"
+    f="$TMP/$(printf '%s' "$name" | tr -d '[]').md"
+    printf '%s\n' "$body" > "$f"
+    h_shard_take || return 0
+    out="$("$GUARD" "$f" 2>&1)"; got=$?
+    jn_lines="$(grep -F '[JN]' <<< "$out" || true)"
+    if [ "$got" -ne 0 ] && [ "$got" -ne 1 ]; then
+        h_fail "$name" "check-plan did not finish (exit $got): $out"
+    elif [ "$want" = "fire" ] && ! grep -qF -e "$needle" <<< "$jn_lines"; then
+        h_fail "$name" "no [JN] line holding '$needle' (exit $got): $out"
+    elif [ "$want" = "silent" ] && [ -n "$jn_lines" ]; then
+        h_fail "$name" "wrongly fired: $jn_lines"
+    else
+        h_pass "$name ($want, exit $got)"
+    fi
+}
+assert_jn "gateJN-no-cd-fires" fire 'names jsb-native in its location' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `python3 jsb-native/tools/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-subdir-cd-fires" fire 'names jsb-native in its location' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `cd jsb-native/tools && python3 x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-message-says-cd" fire 'Open the location command with `cd jsb-native && ...`' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `python3 jsb-native/tools/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+# $JN_REPO/jsb-native does not exist, so the helper still reports this row UNREALISED and
+# only the usable cd keeps the gate quiet.
+assert_jn "gateJN-relative-cd-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `cd jsb-native && python3 tools/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-absolute-cd-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `cd /opt/jsb-native && python3 tools/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-what-cell-only-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_missing_tok` lives in jsb-native | CLI-executable | post-impl | `bin/test-x` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-word-near-miss-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `python3 tools/jsb-native-old/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-token-in-ibl5-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_tracked_tok` passes | CLI-executable | post-impl | `python3 jsb-native/tools/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+# Outside a git repo the helper would report every token missing, so the gate is skipped.
+mkdir -p "$TMP/jn-nogit"
+export CHECK_PLAN_MT_GIT_ROOT="$TMP/jn-nogit"
+assert_jn "gateJN-nogit-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `python3 jsb-native/tools/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+unset CHECK_PLAN_MT_GIT_ROOT
+
+# ---------------------------------------------------------------------------
 # Gate [MU] fixtures (22 cases)
 # ---------------------------------------------------------------------------
 # A throwaway repo: one tracked file under e2e/, one tracked PHPStan identifier,

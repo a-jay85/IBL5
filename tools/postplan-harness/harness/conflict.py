@@ -359,9 +359,25 @@ def _file_bytes(full_path: str) -> Optional[bytes]:
         return None
 
 
-def _status_path(sline: str) -> str:
-    """The path one `git status --porcelain` line names (the target of a rename)."""
-    return sline[3:].split(" -> ")[-1].strip().strip('"')
+def _status_entries(out: str) -> list[tuple[str, str, str]]:
+    """(XY, path, source) per entry of `git status --porcelain -z`. `source` is the old
+    path of a rename or copy, else "": git prints it as its own record after the new
+    path, with no `XY ` prefix."""
+    records = iter(out.split("\0"))
+    entries = []
+    for record in records:
+        if not record:
+            continue
+        xy = record[:2]
+        source = next(records, "") if "R" in xy or "C" in xy else ""
+        entries.append((xy, record[3:], source))
+    return entries
+
+
+def _status_line(entry: tuple[str, str, str]) -> str:
+    """One `_status_entries` item as a readable porcelain line."""
+    xy, path, source = entry
+    return f"{xy} {source} -> {path}" if source else f"{xy} {path}"
 
 
 def _nul_paths(out: str) -> list[str]:
@@ -393,14 +409,15 @@ def _other_path_digests(run, worktree: str, path: str) -> dict[str, Optional[str
 
 def _other_path_edits(run, worktree: str, path: str,
                       before: Mapping[str, Optional[str]], before_status: str) -> list[str]:
-    """Other paths whose bytes or porcelain line changed since `before` was taken."""
+    """Other paths whose bytes or porcelain entry changed since `before` was taken.
+    `before_status` is `git status --porcelain -z` output."""
     now = _other_path_digests(run, worktree, path)
     edited = {p for p in now if p not in before}
     edited |= {p for p, d in before.items()
                if _path_digest(os.path.join(worktree, p)) != d}
-    before_lines = set(before_status.splitlines())
-    now_status = run("status", "--porcelain")
-    changed = {_status_path(l) for l in now_status.splitlines() if l not in before_lines}
+    before_entries = set(_status_entries(before_status))
+    now_entries = _status_entries(run("status", "--porcelain", "-z"))
+    changed = {e[1] for e in now_entries if e not in before_entries}
     edited |= changed - {path}
     return sorted(edited)
 
@@ -464,7 +481,7 @@ def resolve_one(
         ("the branch", "master") if branch_stage == 2 else ("master", "the branch")
     )
 
-    pre_snapshot = run("status", "--porcelain")
+    pre_snapshot = run("status", "--porcelain", "-z")
     other_before = _other_path_digests(run, worktree, path)
     last_error = ""
     target = f"{worktree}/{path}"
@@ -663,11 +680,12 @@ def _restore_for_decline_retry(run, *, worktree: str, path: str,
         if found != stages:
             return f"index stages changed: expected {sorted(stages)}, found {sorted(found)}"
         # Backstop: resolve_one refuses other-path byte changes before any decline.
-        before = {l for l in status_before.splitlines() if _status_path(l) != path}
-        now = {l for l in run("status", "--porcelain").splitlines()
-               if _status_path(l) != path}
+        before = {e for e in _status_entries(status_before) if e[1] != path}
+        now = {e for e in _status_entries(run("status", "--porcelain", "-z"))
+               if e[1] != path}
         if before != now:
-            return f"first attempt touched other paths: {sorted(before ^ now)}"
+            differs = sorted(map(_status_line, before ^ now))
+            return f"first attempt touched other paths: {differs}"
         full_path = os.path.join(worktree, path)
         with open(full_path, "wb") as fh:
             fh.write(snapshot)
@@ -705,7 +723,7 @@ def resolve_all(
         stages = inventory.stage_sets.get(path, frozenset({1, 2, 3}))
         can_retry = bool(decline_retry_model) and retries < max_decline_retries
         snapshot = _file_bytes(os.path.join(worktree, path)) if can_retry else None
-        status_before = run("status", "--porcelain") if can_retry else ""
+        status_before = run("status", "--porcelain", "-z") if can_retry else ""
         success, reason = resolve_one(
             llm, run, worktree=worktree, key=key, path=path, stages=stages,
             branch_stage=branch_stage, master_sha=master_sha, pre_sha=pre_sha,
@@ -767,11 +785,10 @@ def abort_and_restore(
     run("reset", "--hard", pre_rebase_sha)
 
     head = run("rev-parse", "HEAD").strip()
-    porcelain = run("status", "--porcelain")
-    tracked_changes = [
-        l for l in porcelain.splitlines() if l.strip() and not l.startswith("?? ")
-    ]
+    entries = _status_entries(run("status", "--porcelain", "-z"))
+    tracked_changes = [e for e in entries if e[0] != "??"]
     if head != pre_rebase_sha or tracked_changes:
+        porcelain = "".join(f"{_status_line(e)}\n" for e in entries)
         raise HarnessError(
             "rebase-conflict",
             f"RESTORE-FAILED: HEAD={head!r} status={porcelain!r}; {reason}",

@@ -269,3 +269,44 @@ def test_runner_wires_sql_equivalence_evidence():
         value = kw["sql_equivalence_evidence"]
         assert isinstance(value, ast.Call)
         assert ast.unparse(value.func) == "sql_equivalence.arm_input_value"
+
+
+# ---- _changed_files ----
+
+def _run_git(root, *args):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                    "-c", "commit.gpgsign=false", *args],
+                   cwd=root, check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def status_repo(tmp_path):
+    root = tmp_path / "status-repo"
+    root.mkdir()
+    _run_git(root, "init", "-q")
+    _run_git(root, "config", "core.quotePath", "true")
+    (root / "old.txt").write_text("rename me\n")
+    (root / "kept.txt").write_text("kept\n")
+    _run_git(root, "add", "-A")
+    _run_git(root, "commit", "-qm", "base")
+    _run_git(root, "update-ref", "refs/remotes/origin/master", "HEAD")
+    return root
+
+
+def test_changed_files_keeps_non_ascii_name(status_repo):
+    (status_repo / "caf\u00e9.txt").write_text("new\n")
+    assert se._changed_files(status_repo) == ["caf\u00e9.txt"]
+
+
+def test_changed_files_rename_reports_only_the_new_name(status_repo):
+    _run_git(status_repo, "mv", "old.txt", "caf\u00e9.txt")
+    (status_repo / "kept.txt").write_text("edited\n")
+    assert se._changed_files(status_repo) == ["caf\u00e9.txt", "kept.txt"]
+
+
+def test_changed_files_ascii_names_unchanged(status_repo):
+    _run_git(status_repo, "mv", "old.txt", "new name.txt")
+    (status_repo / "kept.txt").write_text("edited\n")
+    (status_repo / "dir").mkdir()
+    (status_repo / "dir" / "untracked.txt").write_text("u\n")
+    assert se._changed_files(status_repo) == ["dir/untracked.txt", "kept.txt", "new name.txt"]

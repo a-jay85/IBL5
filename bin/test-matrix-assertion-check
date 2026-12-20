@@ -1763,9 +1763,111 @@ ext-repo-path-token)
     fi
     ;;
 
+rel-cd-token-realised)
+    # Relative `cd jsb-native &&`: the nested repo at <root>/jsb-native is searched.
+    ext_repo_fixture "$root/jsb-native" t.py 'FIXTURE_REL_TOKEN'
+    plan_fixture '| 7 | `FIXTURE_REL_TOKEN` passes | CLI-executable | post-impl | `cd jsb-native && python3 t.py` |' > "$root/plan.md"
+    printf '+unrelated line\n' > "$root/diff.txt"
+    out=$(MATRIX_ASSERT_ROOT="$root" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    rc=$?
+    if [ "$rc" -eq 0 ] && ! grep -qF 'UNREALISED-ASSERTION' <<< "$out" \
+        && grep -qE 'EXTERNAL-REPO: row 7 .* also checked in .*/jsb-native$' <<< "$out"; then
+        ok "rel-cd-token-realised"
+    else
+        fail "rel-cd-token-realised (rc=$rc, out=$out)"
+    fi
+    ;;
+
+rel-cd-token-missing-flags)
+    # The same relative row with a token found in neither repo still flags.
+    ext_repo_fixture "$root/jsb-native" t.py 'other'
+    plan_fixture '| 7 | `FIXTURE_REL_NOWHERE` passes | CLI-executable | post-impl | `cd jsb-native && python3 t.py` |' > "$root/plan.md"
+    printf '+unrelated line\n' > "$root/diff.txt"
+    out=$(MATRIX_ASSERT_ROOT="$root" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    if grep -qF 'UNREALISED-ASSERTION: row 7' <<< "$out"; then
+        ok "rel-cd-token-missing-flags"
+    else
+        fail "rel-cd-token-missing-flags (out=$out)"
+    fi
+    ;;
+
+rel-cd-no-dir-flags)
+    # No <root>/jsb-native at all: the row is checked as before.
+    plan_fixture '| 7 | `FIXTURE_REL_GONE` passes | CLI-executable | post-impl | `cd jsb-native && python3 t.py` |' > "$root/plan.md"
+    printf '+unrelated line\n' > "$root/diff.txt"
+    out=$(MATRIX_ASSERT_ROOT="$root" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    if grep -qF 'UNREALISED-ASSERTION: row 7' <<< "$out" && ! grep -qF 'EXTERNAL-REPO' <<< "$out"; then
+        ok "rel-cd-no-dir-flags"
+    else
+        fail "rel-cd-no-dir-flags (out=$out)"
+    fi
+    ;;
+
+rel-cd-not-repo-flags)
+    # Two runs on one root. Run A: plain dir. Run B: the same dir plus an empty, invalid
+    # .git directory, so git walks up to <root>; the row must still not count as external.
+    mkdir -p "$root/jsb-native"
+    printf 'FIXTURE_REL_PLAIN\n' > "$root/jsb-native/t.py"
+    plan_fixture '| 7 | `FIXTURE_REL_PLAIN` passes | CLI-executable | post-impl | `cd jsb-native && python3 t.py` |' > "$root/plan.md"
+    printf '+unrelated line\n' > "$root/diff.txt"
+    out=$(MATRIX_ASSERT_ROOT="$root" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    mkdir "$root/jsb-native/.git"
+    out_b=$(MATRIX_ASSERT_ROOT="$root" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    if grep -qF 'UNREALISED-ASSERTION: row 7' <<< "$out" && grep -qF 'UNREALISED-ASSERTION: row 7' <<< "$out_b" \
+        && ! grep -qF 'EXTERNAL-REPO' <<< "$out$out_b"; then
+        ok "rel-cd-not-repo-flags"
+    else
+        fail "rel-cd-not-repo-flags (out=$out, out_b=$out_b)"
+    fi
+    ;;
+
+rel-cd-dotdot-flags)
+    # ROOT is <root>/inner; the sibling <root>/jsb-native is a real repo holding the token,
+    # so a resolver that followed `..` would realise the row.
+    git init -q "$root/inner"
+    ext_repo_fixture "$root/jsb-native" t.py 'FIXTURE_REL_DOTDOT'
+    plan_fixture '| 7 | `FIXTURE_REL_DOTDOT` passes | CLI-executable | post-impl | `cd ../jsb-native && python3 t.py` |' > "$root/plan.md"
+    printf '+unrelated line\n' > "$root/diff.txt"
+    out=$(MATRIX_ASSERT_ROOT="$root/inner" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    if grep -qF 'UNREALISED-ASSERTION: row 7' <<< "$out" && ! grep -qF 'EXTERNAL-REPO' <<< "$out"; then
+        ok "rel-cd-dotdot-flags"
+    else
+        fail "rel-cd-dotdot-flags (out=$out)"
+    fi
+    ;;
+
+rel-cd-other-dir-flags)
+    # Only the literal name jsb-native resolves: another nested repo's token still flags.
+    ext_repo_fixture "$root/other" t.py 'FIXTURE_REL_OTHER'
+    plan_fixture '| 7 | `FIXTURE_REL_OTHER` passes | CLI-executable | post-impl | `cd other && python3 t.py` |' > "$root/plan.md"
+    printf '+unrelated line\n' > "$root/diff.txt"
+    out=$(MATRIX_ASSERT_ROOT="$root" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    if grep -qF 'UNREALISED-ASSERTION: row 7' <<< "$out" && ! grep -qF 'EXTERNAL-REPO' <<< "$out"; then
+        ok "rel-cd-other-dir-flags"
+    else
+        fail "rel-cd-other-dir-flags (out=$out)"
+    fi
+    ;;
+
+rel-cd-near-miss-flags)
+    # Near-miss spellings of the accepted form: ./ prefix, trailing slash, subdirectory.
+    ext_repo_fixture "$root/jsb-native" tools/t.py 'FIXTURE_REL_NEAR'
+    plan_fixture '| 7 | `FIXTURE_REL_NEAR` passes | CLI-executable | post-impl | `cd ./jsb-native && python3 tools/t.py` |' \
+        '| 8 | `FIXTURE_REL_NEAR` passes | CLI-executable | post-impl | `cd jsb-native/ && python3 tools/t.py` |' \
+        '| 9 | `FIXTURE_REL_NEAR` passes | CLI-executable | post-impl | `cd jsb-native/tools && python3 t.py` |' > "$root/plan.md"
+    printf '+unrelated line\n' > "$root/diff.txt"
+    out=$(MATRIX_ASSERT_ROOT="$root" "$HELPER" "$root/plan.md" "$root/diff.txt" 2>/dev/null)
+    if grep -qF 'UNREALISED-ASSERTION: row 7' <<< "$out" && grep -qF 'UNREALISED-ASSERTION: row 8' <<< "$out" \
+        && grep -qF 'UNREALISED-ASSERTION: row 9' <<< "$out" && ! grep -qF 'EXTERNAL-REPO' <<< "$out"; then
+        ok "rel-cd-near-miss-flags"
+    else
+        fail "rel-cd-near-miss-flags (out=$out)"
+    fi
+    ;;
+
 *)
     printf 'Unknown case: %s\n' "$case" >&2
-    printf 'Valid cases: absent-new-token present-in-plus no-single-word-tokens waived waived-exact fenced fenced-nested-width preexisting-tree-token context-line-token dup-guard-regression empty-env usage bad-flags empty-range multi-arg-call multi-arg-call-mutation shell-var-default shell-var-default-mutation glob-token-skipped glob-token-skipped-shapes glob-row-plain-token-still-flags deleted-file-exact-path deleted-file-basename deleted-file-dir-component deleted-file-leading-dir deleted-file-trailing-slash deleted-file-substring-not-aligned deleted-file-not-deleted deleted-file-space-path deleted-file-quoted-path-skipped plain-missing-canary glob-only-row-silent skip-equals-class4 skip-equals-class5 replay-2578-untagged replay-calibration-fp tag-skips-row tag-untagged-same-row-flags tag-malformed-checked tag-short-reason-checked tag-wrong-type-checked tag-line-prefix replay-2578-tagged step67-skipped-no-plan step67-unrealised step67-clean step67-uncommitted step67-unavailable step67-routing step67-plain-fences step67-no-plan-arg step67-no-origin-master prefire-rule-staged-new-file-realised prefire-rule-missing-token-unrealised removed-line-token diff-header-not-context plus-header-not-realised ctx-mixed-row path-token-tracked-exact path-token-tracked-suffix path-token-diff-header-binary path-token-absent-still-flags path-token-not-aligned-still-flags path-token-bare-word-not-path-shaped path-token-deletion-row-passes-if-tracked mutation-clause-token-excluded mutation-clause-no-arrow-sentence-end mutation-clause-token-both-sides-checked mutation-clause-after-arrow-checked mutation-clause-label-variants mutation-clause-dot-inside-backticks mutation-clause-plain-token-still-flags replay-false-stop-reports replay-false-stop-canary ext-repo-token-realised ext-repo-token-missing-flags ext-repo-untracked-token-flags ext-repo-missing-dir-flags ext-repo-same-repo-worktree-not-external ext-repo-scoped-to-row ext-repo-path-token step67 prefire all\n' >&2
+    printf 'Valid cases: absent-new-token present-in-plus no-single-word-tokens waived waived-exact fenced fenced-nested-width preexisting-tree-token context-line-token dup-guard-regression empty-env usage bad-flags empty-range multi-arg-call multi-arg-call-mutation shell-var-default shell-var-default-mutation glob-token-skipped glob-token-skipped-shapes glob-row-plain-token-still-flags deleted-file-exact-path deleted-file-basename deleted-file-dir-component deleted-file-leading-dir deleted-file-trailing-slash deleted-file-substring-not-aligned deleted-file-not-deleted deleted-file-space-path deleted-file-quoted-path-skipped plain-missing-canary glob-only-row-silent skip-equals-class4 skip-equals-class5 replay-2578-untagged replay-calibration-fp tag-skips-row tag-untagged-same-row-flags tag-malformed-checked tag-short-reason-checked tag-wrong-type-checked tag-line-prefix replay-2578-tagged step67-skipped-no-plan step67-unrealised step67-clean step67-uncommitted step67-unavailable step67-routing step67-plain-fences step67-no-plan-arg step67-no-origin-master prefire-rule-staged-new-file-realised prefire-rule-missing-token-unrealised removed-line-token diff-header-not-context plus-header-not-realised ctx-mixed-row path-token-tracked-exact path-token-tracked-suffix path-token-diff-header-binary path-token-absent-still-flags path-token-not-aligned-still-flags path-token-bare-word-not-path-shaped path-token-deletion-row-passes-if-tracked mutation-clause-token-excluded mutation-clause-no-arrow-sentence-end mutation-clause-token-both-sides-checked mutation-clause-after-arrow-checked mutation-clause-label-variants mutation-clause-dot-inside-backticks mutation-clause-plain-token-still-flags replay-false-stop-reports replay-false-stop-canary ext-repo-token-realised ext-repo-token-missing-flags ext-repo-untracked-token-flags ext-repo-missing-dir-flags ext-repo-same-repo-worktree-not-external ext-repo-scoped-to-row ext-repo-path-token rel-cd-token-realised rel-cd-token-missing-flags rel-cd-no-dir-flags rel-cd-not-repo-flags rel-cd-dotdot-flags rel-cd-other-dir-flags rel-cd-near-miss-flags step67 prefire all\n' >&2
     exit 2
     ;;
 esac
@@ -1777,7 +1879,7 @@ rm -rf "$root"
 
 ARG="${1:-all}"
 
-CASES="absent-new-token present-in-plus no-single-word-tokens waived waived-exact fenced fenced-nested-width preexisting-tree-token context-line-token dup-guard-regression empty-env usage bad-flags empty-range multi-arg-call multi-arg-call-mutation shell-var-default shell-var-default-mutation glob-token-skipped glob-token-skipped-shapes glob-row-plain-token-still-flags deleted-file-exact-path deleted-file-basename deleted-file-dir-component deleted-file-leading-dir deleted-file-trailing-slash deleted-file-substring-not-aligned deleted-file-not-deleted deleted-file-space-path deleted-file-quoted-path-skipped plain-missing-canary glob-only-row-silent skip-equals-class4 skip-equals-class5 replay-2578-untagged replay-calibration-fp tag-skips-row tag-untagged-same-row-flags tag-malformed-checked tag-short-reason-checked tag-wrong-type-checked tag-line-prefix replay-2578-tagged step67-skipped-no-plan step67-unrealised step67-clean step67-uncommitted step67-unavailable step67-routing step67-plain-fences step67-no-plan-arg step67-no-origin-master prefire-rule-staged-new-file-realised prefire-rule-missing-token-unrealised removed-line-token diff-header-not-context plus-header-not-realised ctx-mixed-row path-token-tracked-exact path-token-tracked-suffix path-token-diff-header-binary path-token-absent-still-flags path-token-not-aligned-still-flags path-token-bare-word-not-path-shaped path-token-deletion-row-passes-if-tracked mutation-clause-token-excluded mutation-clause-no-arrow-sentence-end mutation-clause-token-both-sides-checked mutation-clause-after-arrow-checked mutation-clause-label-variants mutation-clause-dot-inside-backticks mutation-clause-plain-token-still-flags replay-false-stop-reports replay-false-stop-canary ext-repo-token-realised ext-repo-token-missing-flags ext-repo-untracked-token-flags ext-repo-missing-dir-flags ext-repo-same-repo-worktree-not-external ext-repo-scoped-to-row ext-repo-path-token"
+CASES="absent-new-token present-in-plus no-single-word-tokens waived waived-exact fenced fenced-nested-width preexisting-tree-token context-line-token dup-guard-regression empty-env usage bad-flags empty-range multi-arg-call multi-arg-call-mutation shell-var-default shell-var-default-mutation glob-token-skipped glob-token-skipped-shapes glob-row-plain-token-still-flags deleted-file-exact-path deleted-file-basename deleted-file-dir-component deleted-file-leading-dir deleted-file-trailing-slash deleted-file-substring-not-aligned deleted-file-not-deleted deleted-file-space-path deleted-file-quoted-path-skipped plain-missing-canary glob-only-row-silent skip-equals-class4 skip-equals-class5 replay-2578-untagged replay-calibration-fp tag-skips-row tag-untagged-same-row-flags tag-malformed-checked tag-short-reason-checked tag-wrong-type-checked tag-line-prefix replay-2578-tagged step67-skipped-no-plan step67-unrealised step67-clean step67-uncommitted step67-unavailable step67-routing step67-plain-fences step67-no-plan-arg step67-no-origin-master prefire-rule-staged-new-file-realised prefire-rule-missing-token-unrealised removed-line-token diff-header-not-context plus-header-not-realised ctx-mixed-row path-token-tracked-exact path-token-tracked-suffix path-token-diff-header-binary path-token-absent-still-flags path-token-not-aligned-still-flags path-token-bare-word-not-path-shaped path-token-deletion-row-passes-if-tracked mutation-clause-token-excluded mutation-clause-no-arrow-sentence-end mutation-clause-token-both-sides-checked mutation-clause-after-arrow-checked mutation-clause-label-variants mutation-clause-dot-inside-backticks mutation-clause-plain-token-still-flags replay-false-stop-reports replay-false-stop-canary ext-repo-token-realised ext-repo-token-missing-flags ext-repo-untracked-token-flags ext-repo-missing-dir-flags ext-repo-same-repo-worktree-not-external ext-repo-scoped-to-row ext-repo-path-token rel-cd-token-realised rel-cd-token-missing-flags rel-cd-no-dir-flags rel-cd-not-repo-flags rel-cd-dotdot-flags rel-cd-other-dir-flags rel-cd-near-miss-flags"
 
 if [ "$ARG" = "all" ]; then
     for c in $CASES; do

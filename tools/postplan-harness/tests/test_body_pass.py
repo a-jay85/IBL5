@@ -298,3 +298,19 @@ def test_body_pass_corrects_numbers_before_annotating_test_counts():
     assert result["corrected_body"] == (
         f"- `{_TC_PATH}` adds 5 tests [harness: measured 3 added / 3 total in `{_TC_PATH}`]\n"
         "- 2 files changed\n")
+
+
+def test_body_pass_counts_from_passed_diff():
+    """diff= wins over git.diff_vs_base(): a stacked writer's counts come from its own diff."""
+    one = "diff --git a/bin/a b/bin/a\n+x\n"
+    three = one + "diff --git a/bin/b b/bin/b\n+x\ndiff --git a/bin/c b/bin/c\n+x\n"
+
+    class _Git:
+        def diff_vs_base(self):
+            return three
+
+    copy = {"summary_md": "## Summary\n- 7 files changed\n"}
+    check = runner._mechanical_body_pass(diff=one, git=_Git(), gh=None, copy=copy,
+                                         copy_degraded=False, log=[].append)
+    assert "- 1 files changed\n" in check["corrected_body"]
+    assert "3 files changed" not in check["corrected_body"]

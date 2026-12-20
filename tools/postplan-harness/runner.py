@@ -550,21 +550,25 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                                   live=live, state_dir=state_dir, plan=plan)
 
         phase2_merge_danger = None   # MergeDanger this run's Phase 2 injected; None on the clean-tree rerun
-        copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, cls, plan, log,
-                                       files=files, diff_body=diff)
+        # Writer-only inputs (backlog#2386). res.classification, scope notes, merge-danger
+        # and how-to-revert below keep the master cls / files / diff.
+        copy_rb, copy_cls, copy_files, copy_diff = _copy_inputs(git, cls, files, diff, log)
+        copy, copy_degraded = _pr_copy(llm, git, gh, fixture, slug, copy_cls, plan, log,
+                                       files=copy_files, diff_body=copy_diff)
         summary, stripped = strip_manual_testing_section(copy["summary_md"])
         if stripped:
             copy["summary_md"] = summary
             log("phase2: stripped model-authored Manual Testing section from PR copy")
-        if len(cls.filtered_diff) > llm_calls.PR_COPY_DIFF_CAP:
+        if len(copy_cls.filtered_diff) > llm_calls.PR_COPY_DIFF_CAP:
             copy["summary_md"], hedges = strip_truncation_hedge(copy["summary_md"])
             if hedges:
                 log(f"phase2: dropped {hedges} truncated-diff sentence(s) from PR copy")
         copy["summary_md"], qualified = qualify_backlog_refs(copy["summary_md"])
         if qualified:
             log(f"phase2: qualified {qualified} bare backlog ref(s) as {BACKLOG_REPO}#N")
-        copy["commit_subject"] = schemas.coerce_commit_subject(copy["commit_subject"], cls)
-        check = _mechanical_body_pass(git, gh, copy, copy_degraded, log, worktree=worktree)
+        copy["commit_subject"] = schemas.coerce_commit_subject(copy["commit_subject"], copy_cls)
+        check = _mechanical_body_pass(git, gh, copy, copy_degraded, log, worktree=worktree,
+                                      diff=None if copy_rb == MASTER_REVIEW_BASE else copy_diff)
         if copy["summary_md"] and check.get("corrected_body"):
             copy["summary_md"] = check["corrected_body"]
         _inject_residual_phases(copy, plan, conf_files, log)
@@ -3621,23 +3625,24 @@ def _pr_copy(llm, git, gh, fixture, slug, cls, plan, log, files=None,
 
     Re-run with an open PR and nothing to commit: the Sonnet call is skipped. Its title
     and body would reach neither a commit (commit_all returns "" on a clean index) nor
-    the PR (pr_create is skipped when the PR exists). Condition (8) reads the title from
-    gh.pr_meta(), never from this dict. The skip path still returns the live title so a
+    the PR (pr_create is skipped when the PR exists). No arming condition reads the title: condition
+    (8) holds on changed UI paths and labels (armable.ui_hold). The skip path still returns the live title so a
     later reader of copy["title"] cannot see a chore: title on a feat: PR. summary_md is
     "" there: the live body already carries the runner's Manual Testing section, and
     passing it back would log a false "stripped model-authored" line.
 
     Unparseable model output ("llm-invalid-output") falls back to the branch's own
     commit subject instead of failing the run, and returns degraded=True so the caller
-    holds arming: an unreviewed title is exactly the feat-vs-chore judgment condition
-    (8) depends on. Any other error kind still propagates.
+    holds arming: an unreviewed title is a feat-vs-chore call no model
+    made. Any other error kind still propagates.
 
     The model path returns schemas.coerce_pr_copy(copy, cls), so title, commit_subject and
     type agree and a diff with no GM-visible file (Classification.has_gm_visible False)
-    can never open a feat: PR. The degraded path calls schemas.coerce_copy_type on the
+    can never open a feat: PR. Phase 2 passes the writer classification from _copy_inputs as
+    cls. The degraded path calls schemas.coerce_copy_type on the
     single subject string (the degraded dict has no type key). The skip path is
     deliberately left alone: its title is the live one, and retyping only the dict would
-    let the pr_meta() fallback at the condition-(8) call site see chore: on a feat: PR.
+    let a later reader see chore: on a feat: PR.
     """
     if gh.pr_exists() and not git.has_changes_to_commit():
         head_subject = git.branch_head_subject()
@@ -3999,6 +4004,31 @@ def _review_base(git, log=None, label="slim-review"):
     return rb
 
 
+def _copy_inputs(git, cls, files, diff, log):
+    """Writer-only Phase 2 inputs (backlog#2386): (base, cls, files, diff) for the PR
+    copy, the commit message and the body-count pass. A stacked branch gets the diff
+    against its declared parent (LiveGit.copy_base). An unstacked branch, a double
+    without copy_base, an empty parent-scoped diff or a git error gets the master
+    objects back unchanged. res.classification, scope notes, merge-danger,
+    how-to-revert and every arming input keep the master diff."""
+    try:
+        fn = getattr(git, "copy_base", None)
+        rb = fn() if callable(fn) else MASTER_REVIEW_BASE
+        if rb == MASTER_REVIEW_BASE:
+            return rb, cls, files, diff
+        cdiff = git.diff_vs_base(rb.ref)
+        if not cdiff.strip():
+            log(f"phase2: pr-copy base {rb.describe()} has an empty diff; writer keeps the master diff")
+            return MASTER_REVIEW_BASE, cls, files, diff
+        cfiles = git.changed_files(rb.ref)
+        ccls = classify(cfiles, cdiff, git.modified_files(rb.ref))
+    except (HarnessError, OSError) as e:
+        log(f"phase2: pr-copy base failed ({e}); writer keeps the master diff")
+        return MASTER_REVIEW_BASE, cls, files, diff
+    log(f"phase2: pr-copy base: {rb.describe()} ({len(cfiles)} of {len(files)} files)")
+    return rb, ccls, cfiles, cdiff
+
+
 def _landed_later_review_inputs(git, rbase, log):
     """Review-base inputs for the planned-landed arming filter, or None on the master base.
 
@@ -4037,7 +4067,7 @@ def _inject_scope_notes(copy: dict, plan, files: list[str], diff_body: str, pr_b
     return notes
 
 
-def _mechanical_body_pass(git, gh, copy, copy_degraded, log, worktree=None) -> dict:
+def _mechanical_body_pass(git, gh, copy, copy_degraded, log, worktree=None, diff=None) -> dict:
     """Phase 2 mechanical body pass: {corrected_body, findings}, or {} when skipped.
 
     No model call. Skips when pr-copy was degraded (the fallback body is a one-line
@@ -4046,12 +4076,14 @@ def _mechanical_body_pass(git, gh, copy, copy_degraded, log, worktree=None) -> d
     gh.pr_body_fresh() so a body edited on GitHub is what gets checked. Order is fixed:
     body_numbers.correct_body_numbers first, body_numbers.annotate_test_count_mismatches
     second, so the test-count note sits on the corrected text.
+    diff, when given, is the writer's diff (Phase 2 on a stacked branch); every other
+    caller reads git.diff_vs_base().
     """
     if copy_degraded:
         log("phase2: body pass skipped (pr-copy degraded)")
         return {}
 
-    diff = git.diff_vs_base()
+    diff = git.diff_vs_base() if diff is None else diff
     ns = name_status_text(diff)
     nums = numstat_text(diff)
 

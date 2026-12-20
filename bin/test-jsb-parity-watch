@@ -1074,6 +1074,31 @@ case_loop_targets_reference_entries() {
         '- `jsb-native/tools/parity_loop/route.py` (reference: not edited)'
 }
 
+case_loop_targets_jsb_native_notes() {
+    sandbox targets_jsbn
+    targets "context colon note" 0 "loop target: tools/parity_loop/" '## Critical Files' \
+        '- `tools/parity_loop/a.py` (context: separate jsb-native repo, Phase 4)'
+    targets "context dash note" 0 "loop target: tools/parity_loop/" '## Critical Files' \
+        '- `tools/parity_loop/b.py` (context — jsb-native repo)'
+    targets "IBL5 repo note" 1 "loop target: none" '## Critical Files' \
+        '- `tools/parity_loop/c.py` (context — the IBL5 repo)'
+    targets "jsbnative near miss" 1 "loop target: none" '## Critical Files' \
+        '- `tools/parity_loop/d.py` (reference: jsbnative mirror)'
+}
+
+case_loop_targets_nested_paren_notes() {
+    sandbox targets_nested
+    targets "issue example" 0 "loop target: tools/parity_loop/" '## Critical Files' \
+        '- `tools/parity_loop/notify.py` (reference: notify() changes; jsb-native file outside the IBL5 diff)'
+    # The edit cue sits only after the nested paren: BASH_REMATCH[2] must be the whole note.
+    targets "whole note" 0 "loop target: engine/" '## Critical Files' \
+        '- `engine/sim/a.go` (reference: notify() changes; edited in place)'
+    targets "text after nested paren still scanned" 0 "loop target: engine/" '## Critical Files' \
+        '- `ibl5/x.php` (reference: notify() lives in engine/sim/x.go)'
+    targets "nested note, no edit cue" 1 "loop target: none" '## Critical Files' \
+        '- `engine/sim/b.go` (reference: run() is read here)'
+}
+
 case_loop_targets_brief_fallback() {
     sandbox targets_brief
     targets "brief" 0 "loop target: tools/parity_loop/" '## Exploration pointers' '- `$JW/tools/parity_loop/route.py`'
@@ -1301,6 +1326,54 @@ case_loop_hold_postplan_job() {
     held "post-plan job" "post-plan vm-retry tools/vm/"
 }
 
+# planless_wt <slug>: a git repo under the sandbox IBL5-worktrees root whose
+# origin/master is its first commit. Prints its path.
+planless_wt() {
+    local w="$S/IBL5-worktrees/$1"
+    mkdir -p "$w"
+    git -C "$w" init -q
+    git -C "$w" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+    git -C "$w" update-ref refs/remotes/origin/master HEAD
+    printf '%s' "$w"
+}
+postplan_job() { printf -- '-\t0\tcom.ibl5.postplan-now-%s-20261211-101500-1\n' "$1" >> "$S/fix/launchctl-list"; }
+run_wt_watch() { JSB_PARITY_INTEGRATION_WT="$S/IBL5-worktrees/jsb-parity-integration" run_watch; }
+
+case_loop_hold_postplan_planless_worktree() {
+    local w
+    hold_sandbox hold_planless_committed
+    w=$(planless_wt wt-fix)
+    mkdir -p "$w/engine/sim"
+    printf 'x\n' > "$w/engine/sim/x.go"
+    git -C "$w" add -A
+    git -C "$w" -c user.name=t -c user.email=t@example.invalid commit -q -m wt
+    postplan_job wt-fix
+    run_wt_watch
+    held "planless post-plan, committed" "post-plan wt-fix engine/"
+    hold_sandbox hold_planless_untracked
+    w=$(planless_wt wt-new)
+    mkdir -p "$w/bin"
+    printf 'x\n' > "$w/bin/jsb-new"
+    postplan_job wt-new
+    run_wt_watch
+    held "planless post-plan, untracked" "post-plan wt-new bin/jsb-"
+}
+
+case_loop_hold_postplan_planless_no_hold() {
+    local w
+    hold_sandbox hold_planless_near
+    w=$(planless_wt wt-page)
+    mkdir -p "$w/ibl5/engine"
+    printf 'x\n' > "$w/ibl5/engine/x.php"
+    postplan_job wt-page
+    run_wt_watch
+    fires "planless post-plan, IBL5-only path"
+    hold_sandbox hold_planless_gone
+    postplan_job wt-gone
+    run_wt_watch
+    fires "planless post-plan, no plan and no worktree"
+}
+
 case_loop_hold_open_pr() {
     hold_sandbox hold_pr
     loop_pr fix-foul 812 "Fix foul rate" "engine/sim/foul.go ibl5/a.php" 2
@@ -1476,6 +1549,18 @@ case_loop_hold_own_route_branch() {
     loop_pr jsb-parity-route-pl-0009-202612091602 9 "Route pl-0009" "engine/sim/x.go" 1
     run_watch
     fires "own route branch, record gone"
+}
+
+case_loop_hold_route_prefix_outside_holds() {
+    local name n=0
+    # Only new_slug's shape is the loop's own; other names with the prefix hold.
+    for name in jsb-parity-route-pl-0009-hand jsb-parity-route-pl-0009-20261209160 jsb-parity-route-pl-0009-202612091602-r2; do
+        n=$((n + 1))
+        hold_sandbox "hold_route_prefix-$n"
+        loop_pr "$name" 10 "Hand route" "engine/sim/x.go" 1
+        run_watch
+        held "route prefix $name" "pr #10:$name engine/"
+    done
 }
 
 case_loop_hold_day_pr_own() {
@@ -3004,6 +3089,52 @@ case_foreign_register_fails_stays_quiet() {
     run_watch
     h_eq "register fails: still no webhook" 0 "$(cnt curl)"
     h_contains "register fails: says so" "$(out)" "jsb-parity-watch: adopt failed for pl-0007; record unchanged, will retry next run"
+}
+
+case_foreign_planow_slug_line_adopted() {
+    retry_sandbox foreign_planow_slug_line
+    foreign_job T9 loaded "/plan Route parity row pl-0007 past the day 9 miss" \
+        'Branch slug `jsb-parity-route-pl-0007-202612070900`. Base: master.'
+    run_watch
+    h_eq "slug line: no webhook" 0 "$(cnt curl)"
+    h_contains "slug line: adopted" "$(out)" "adopted com.ibl5.plan-now-T9 into the route record for pl-0007"
+}
+
+case_foreign_planow_outside_not_adopted() {
+    retry_sandbox foreign_planow_outside
+    foreign_job T9 loaded "/plan fix pl-0007 foul rate in engine/sim/foul.go"
+    run_watch
+    h_eq "outside plan-now: no webhook" 0 "$(cnt curl)"
+    h_absent "outside plan-now: no register call" "$S/log/route-register.argv"
+    h_contains "outside plan-now: says it did not adopt" "$(out)" \
+        "jsb-parity-watch: plan-now com.ibl5.plan-now-T9 is not a loop route run; held without adopting"
+    reset_logs
+    run_watch
+    h_eq "outside plan-now, next run: still no webhook" 0 "$(cnt curl)"
+    h_contains "outside plan-now, next run: still foreign" "$(out)" \
+        "jsb-parity-watch: foreign work in flight for pl-0007: plan-now com.ibl5.plan-now-T9; no wake fired"
+    # Near miss: the route header without its colon is not the loop's.
+    retry_sandbox foreign_planow_header_near
+    foreign_job T9 loaded "/plan JSB parity loop route pl-0007 again"
+    run_watch
+    h_absent "header near miss: no register call" "$S/log/route-register.argv"
+    # Near miss: a Branch slug line with the prefix but not the route shape.
+    retry_sandbox foreign_planow_slug_near
+    foreign_job T9 loaded "/plan Route parity row pl-0007 by hand" \
+        'Branch slug `jsb-parity-route-pl-0007-hand`.'
+    run_watch
+    h_absent "slug near miss: no register call" "$S/log/route-register.argv"
+}
+
+case_foreign_queue_outside_not_adopted() {
+    local slug=jsb-parity-route-pl-0007-a
+    retry_sandbox foreign_queue_outside
+    foreign_queue queue "$slug"
+    run_watch
+    h_eq "outside queue: no webhook" 0 "$(cnt curl)"
+    h_absent "outside queue: no register call" "$S/log/route-register.argv"
+    h_contains "outside queue: says it did not adopt" "$(out)" \
+        "jsb-parity-watch: queue $slug is not a loop route run; held without adopting"
 }
 
 case_foreign_port_fire_partial() {

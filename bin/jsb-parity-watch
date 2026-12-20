@@ -217,20 +217,25 @@ FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 # paths, for an open PR's file list and the names its merge would change.
 LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
+# The loop's route runs, named by new_slug in jsb-native tools/parity_loop/route.py:
+# jsb-parity-route-<row>-<YYYYmmddHHMM>. Older or hand-made names with the prefix count
+# as the loop's own only when the ledger or the route record names them.
+LOOP_ROUTE_NAME_RE='^jsb-parity-route-pl-[0-9]{4}-[0-9]{12}$'
 # Critical Files entries the plan marks as not edited. A tag whose note says the file
-# is edited outside the IBL5 diff (a jsb-native edit) still counts: see LOOP_EDIT_NOTE_RE.
+# is edited outside the IBL5 diff, or any note that names jsb-native, still counts: see LOOP_EDIT_NOTE_RE.
 # It errs toward a match: a wrong match only holds the loop longer.
-LOOP_EDIT_NOTE_RE='outside (the IBL5|this) diff|not this diff|IBL5 diff stays empty|committed to |(^|[^A-Za-z-])([Ee]dit(ed)?|[Cc]reated?|[Mm]odif(y|ied)) in '
+LOOP_EDIT_NOTE_RE='outside (the IBL5|this) diff|not this diff|IBL5 diff stays empty|committed to |jsb-native|(^|[^A-Za-z-])([Ee]dit(ed)?|[Cc]reated?|[Mm]odif(y|ied)) in '
 # The tag words must end the note or be followed by punctuation: "(verify with make test)"
 # is an instruction, not a tag. Tag words may stack, and "only" may follow them:
 # "(read-only reference)" and "(reference only)" are tags.
 LOOP_REF_TAG='reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change'
-# Group 1 is the whole note inside the parens.
-LOOP_REF_RE="\\((($LOOP_REF_TAG)([[:space:]]+($LOOP_REF_TAG|only))*([[:space:]]*[^[:alnum:][:space:])][^)]*)?)\\)"
+# Group 1 is the whole note inside the parens, with one level of nested parens.
+LOOP_REF_RE="\\((($LOOP_REF_TAG)([[:space:]]+($LOOP_REF_TAG|only))*([[:space:]]*[^[:alnum:][:space:]()]([^()]|\\([^()]*\\))*)?)\\)"
 # One tagged entry: the last path word before the tag, the words between, and the tag.
 LOOP_REF_ENTRY_RE="[^[:space:]]*/[^[:space:]]*([[:space:]]+[^/[:space:]]+)*[[:space:]]*\`?$LOOP_REF_RE"
 LOOP_HOLD_FILE="$CACHE_DIR/jsb-parity-loop-hold"   # line 1: when the hold started; then each noted <kind>:<name>
 PLANS_DIR="$HOME/claude-plans"
+LOOP_WT_ROOT="${INTEGRATION_WT%/*}"   # IBL5-worktrees: read a post-plan job's worktree when its plan file is missing
 ROUTE_GH_ERR_MAX=3         # gh errors in a row before a timed-out run counts as exhausted
 BEGIN_LOCK="$CACHE_DIR/jsb-parity-begin.lock"   # one watcher pass at a time from begin to POST
 BEGIN_TSV="$CACHE_DIR/jsb-parity-begin.tsv"     # every begin, port and end status, one row each
@@ -671,11 +676,11 @@ foreign_is_own() { [ -n "$2" ] && grep -qixF -- "$2" <<< "$1"; }
 # A plan's ## Critical Files section decides when the file has one, minus entries
 # LOOP_REF_RE marks as not edited. A tag drops only the path just before it, so
 # other paths on the same line still count. A tag whose note matches LOOP_EDIT_NOTE_RE
-# keeps its path. A file with no such section (a plan-now
+# keeps its path. A note may hold one level of nested parens. A file with no such section (a plan-now
 # brief) is read whole.
 loop_target_hit() {
     trap - ERR
-    local f="$1" line hit entry tag scope=all
+    local f="$1" line hit entry note rest tag scope=all
     [ -f "$f" ] || return 1
     if grep -q '^## Critical [Ff]iles' "$f" 2>/dev/null; then scope=none; fi
     while IFS= read -r line || [ -n "$line" ]; do
@@ -687,12 +692,17 @@ loop_target_hit() {
         if [ "$scope" = cf ]; then
             while [[ $line =~ $LOOP_REF_ENTRY_RE ]]; do
                 entry="${BASH_REMATCH[0]}"
-                tag="(${BASH_REMATCH[2]})"
+                note="${BASH_REMATCH[2]}"
+                tag="($note)"
+                # Before nested notes parsed whole, a note ended at its first ")" and the
+                # text after it stayed on the line. Keep that text: the change only adds hits.
+                rest=""
+                case "$note" in *')'*) rest="${note#*)}" ;; esac
                 if [[ $tag =~ $LOOP_EDIT_NOTE_RE ]]; then
                     # Edited outside the IBL5 diff: drop the tag, keep the path.
-                    line=${line/"$entry"/"${entry%"$tag"} "}
+                    line=${line/"$entry"/"${entry%"$tag"} $rest "}
                 else
-                    line=${line/"$entry"/ }
+                    line=${line/"$entry"/" $rest "}
                 fi
             done
         fi
@@ -703,6 +713,19 @@ loop_target_hit() {
         fi
     done < "$f"
     return 1
+}
+
+# loop_worktree_hit <dir>: print the first loop path the worktree at <dir> changes,
+# committed, uncommitted or untracked, against its merge-base with origin/master.
+# 1 when none, or when <dir> is not a git worktree.
+loop_worktree_hit() {
+    trap - ERR
+    local wtdir="$1" base files
+    [ -d "$wtdir" ] || return 1
+    git -C "$wtdir" rev-parse --git-dir >/dev/null 2>&1 || return 1
+    base=$(git -C "$wtdir" merge-base HEAD origin/master 2>/dev/null) || base=HEAD
+    files=$({ git -C "$wtdir" diff --name-only -z "$base" 2>/dev/null; git -C "$wtdir" ls-files -z --others --exclude-standard 2>/dev/null; } | tr '\0' '\n' || true)
+    grep -m 1 -oE "$LOOP_PR_PATH_RE" <<< "$files"
 }
 
 # foreign_prs_load: one gh pr list per run, in the main shell. A gh failure counts as no PR.
@@ -785,14 +808,15 @@ foreign_inflight() {
 # loop_is_own <own-names> <name>: 0 when <name> is the loop's own work on any row.
 # Port and capture names carry a row id (bin/jsb-port-local enforces the port shape),
 # so outside work named jsb-port-local-... still holds the loop.
+# Route runs count only in the route.py name shape (LOOP_ROUTE_NAME_RE).
 loop_is_own() {
     [[ $2 =~ ^jsb-(port|capture)-pl-[0-9]{4}(-r[0-9]+)?$ ]] && return 0
-    case "$2" in jsb-parity-route-*) return 0 ;; esac
+    [[ $2 =~ $LOOP_ROUTE_NAME_RE ]] && return 0
     foreign_is_own "$1" "$2"
 }
 
 # loop_hold_scan: 0 and one line "<kind> <name> <path>" when work the loop did not
-# start changes the loop's own code: a live plan-now or post-plan-now job, a queued
+# start changes the loop's own code: a live plan-now or post-plan-now job (its plan, else its worktree diff), a queued
 # or running automouse plan, or an open IBL5 PR. 1: none. 2: launchctl failed, none.
 # 3: a capped PR's file list could not be read, none.
 loop_hold_scan() {
@@ -812,7 +836,8 @@ loop_hold_scan() {
                     slug=$(sed -En 's/^com\.ibl5\.postplan-now-(.+)-[0-9]{8}-[0-9]{6}-[0-9].*$/\1/p' <<< "$label")
                     [ -n "$slug" ] || continue
                     loop_is_own "$own" "$slug" && continue
-                    if hit=$(loop_target_hit "$PLANS_DIR/$slug.md"); then echo "post-plan $slug $hit"; return 0; fi ;;
+                    if hit=$(loop_target_hit "$PLANS_DIR/$slug.md") || hit=$(loop_worktree_hit "$LOOP_WT_ROOT/$slug"); then echo "post-plan $slug $hit"; return 0; fi
+                    [ -f "$PLANS_DIR/$slug.md" ] || [ -d "$LOOP_WT_ROOT/$slug" ] || log "post-plan $slug: no plan file and no worktree; not held" >&2 ;;
             esac
         done <<< "$out"
     else
@@ -1097,9 +1122,28 @@ route_drop_verdict() {
     return 0
 }
 
+# loop_route_run <kind> <name> <brief>: 0 when a found run is the loop's own route work:
+# a queued plan named in the route.py shape, or a plan-now job whose brief carries that
+# shape on its Branch slug line (route.py SLUG_RE reads the same line) or opens with the
+# loop's route header. route_foreign_hold adopts only these; other runs stay foreign.
+loop_route_run() {
+    local s
+    case "$1" in
+        queue) [[ $2 =~ $LOOP_ROUTE_NAME_RE ]] ;;
+        plan-now)
+            case "$(head -n 1 "$3" 2>/dev/null)" in
+                '/plan JSB parity loop: route '*) return 0 ;;
+            esac
+            s=$(grep -m 1 -oE 'Branch slug `[^`]*`' "$3" 2>/dev/null) || s=""
+            s="${s#*\`}"; s="${s%\`}"
+            [[ $s =~ $LOOP_ROUTE_NAME_RE ]] ;;
+        *) return 1 ;;
+    esac
+}
+
 # route_foreign_hold <row> <fired_at> <attempt>: 0 when fix work the record does not
 # name is in flight for <row>. It skips the wake, drops this attempt's verdict
-# file, writes one inbox note and adopts a plan-now run or a queued plan.
+# file, writes one inbox note and adopts a plan-now run or a queued plan when loop_route_run says it is loop route work.
 route_foreign_hold() {
     local row="$1" fired="$2" attempt="$3" ident rc kind name lf brief
     foreign_prs_load
@@ -1114,10 +1158,14 @@ route_foreign_hold() {
     echo "route: foreign $row $ident; wake suppressed"
     log "foreign work in flight for $row: $kind $name; no wake fired"
     route_drop_verdict "$row" "$fired"
-    case "$kind" in
-        plan-now) route_adopt "$row" "$attempt" "" "$lf" "$name" "$brief" ;;
-        queue) route_adopt "$row" "$attempt" "$name" "" "" "$lf" ;;
-    esac
+    if loop_route_run "$kind" "$name" "$brief"; then
+        case "$kind" in
+            plan-now) route_adopt "$row" "$attempt" "" "$lf" "$name" "$brief" ;;
+            queue) route_adopt "$row" "$attempt" "$name" "" "" "$lf" ;;
+        esac
+    elif [ "$kind" = plan-now ] || [ "$kind" = queue ]; then
+        log "$kind $name is not a loop route run; held without adopting"
+    fi
     wait_note "foreign:$row:$name" "JSB parity: $row already has fix work in flight ($kind $name). No model run fired; will retry by itself."
     return 0
 }

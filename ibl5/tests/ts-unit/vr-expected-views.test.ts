@@ -56,6 +56,8 @@ describe('vr-expected-views', () => {
       fakeTest('standings'),
       fakeTest('authenticate', { project: 'setup', file: '/x/auth.setup.ts' }),
       fakeTest('unrelated', { file: '/x/smoke/other.spec.ts' }),
+      // Right spec file, wrong project: only the project filter can drop it.
+      fakeTest('other-project', { project: 'setup' }),
     ]);
 
     expect(written()).toEqual(['standings']);

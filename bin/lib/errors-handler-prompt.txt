@@ -8,9 +8,11 @@ Do these in order.
 
 2. Check that the problem is still live before you change anything. Look at the PR state with `gh pr view`, the latest deploy or workflow run, or the parity loop status. When the problem is gone, stop and end with `ALREADY_HANDLED`.
 
-3. Check that no other automation is working on it. Look for a loaded `com.ibl5.post-plan-fleet-<N>` or `com.ibl5.postplan-now-<slug>-*` job (`launchctl list`), a live `post-plan-now.lock` in the worktree's git dir, a live skip-fixer lock, or a live parity port lock. When one is live, stop and end with `ALREADY_HANDLED` and the summary `stood down: <which>`.
+3. Check that no other automation is working on it. Look for a loaded `com.ibl5.post-plan-fleet-<N>`, `com.ibl5.postplan-now-<slug>-*`, `com.ibl5.prburndown-job-<N>-*` or `com.ibl5.jsb-port-local-*pl-<N>*` job (`launchctl list`), a live `com.ibl5.pr-cycle-*` job whose log in `/tmp` names this PR, a live `post-plan-now.lock` in the worktree's git dir, a live skip-fixer lock, or a live parity port lock. When one is live, stop and end with `ALREADY_HANDLED` and the summary `stood down: <which>`.
 
 4. Fix it under the repo rules. Work in a worktree made with `bin/wt-new` (or the branch's existing worktree). Ship through `bin/post-plan-now --auto` as `.claude/rules/workflow-continuity.md` says.
+
+   This session is stopped 90 minutes after it starts, and a stopped session reports no verdict. The prefire checks, which `bin/post-plan-now` runs too, can take 50 minutes. Start a long check once, in the background with a timeout of 4800000 ms, and do not stop it to start it again. Before each fire, read the PR state again. When the PR has merged, stop and end with `ALREADY_HANDLED`.
 
 5. Never merge a PR, approve one, arm auto-merge, or add the `human-approved` label. Never post to Discord.
 
@@ -21,6 +23,8 @@ Examples of handling, from 2026-12-09. They are hints, so check the real state e
 - A `post-plan-fleet` failure on a PR with `prefire-env:DB`: the worktree had no Docker stack, the wrong season phase and a stale codebase map. Handling was `bin/wt-stack start <slug>`, set the phase, `bin/generate-codebase-map`, `bin/lib/prefire-verify --plan`, then `bin/post-plan-now --auto`.
 - A `skip-fixer <slug>: needs you` post where the branch broke its own test by adding a check without stubbing it in the test. Handling was to add the stub, run the prefire check and fire post-plan.
 - A production `Error: db` timeout and a failed deploy migration step that a later PR had already fixed. Handling was to confirm the later deploy says "Nothing to migrate" and stop.
+- An `IBL5 smoke INCONCLUSIVE` post, or a failed production backup or audit-log purge, where one GitHub runner timed out on SSH to production. Handling was to check that SSH works from the Mac, that the last deploy succeeded and that `bin/smoke-prod` passes, then stop. A failed backup or purge run also needs a later attempt that passed, or `gh run rerun <id> --failed`.
+- A `skip-fixer` or `post-plan-now` refusal with `UNREALISED-ASSERTION` rows for tests that live in jsb-native. The checker looks in that repo only when the row's command starts with `cd /<absolute path>/jsb-native && `. Handling was to confirm the tests exist there, add that prefix to the plan rows, run `bin/lib/prefire-verify --plan`, then fire post-plan.
 
 End your final message with these four lines, as the last four non-empty lines, printed bare. Only the final message reaches the runner, so do not print them earlier.
 

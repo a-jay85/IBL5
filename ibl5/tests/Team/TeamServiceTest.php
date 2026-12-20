@@ -340,6 +340,39 @@ class TeamServiceTest extends TestCase
         $this->assertSame('Chicago Stags (2010-2012)', $result['fka']);
     }
 
+    public function testDefaultStandingsRepositoryReadsOlympicsTablesForOlympicsContext(): void
+    {
+        $mockDb = new MockDatabase();
+        $repo = self::createStub(TeamRepositoryInterface::class);
+        $repo->method('getTeamPowerData')->willReturn([
+            'teamid' => 1, 'team_name' => 'Bulls', 'league_record' => '2-2',
+            'wins' => 2, 'losses' => 2, 'pct' => 0.5,
+            'conference' => 'Group A', 'division' => '',
+            'conf_record' => '', 'div_record' => '', 'div_gb' => 0.0,
+            'home_record' => '', 'away_record' => '',
+            'games_unplayed' => 0, 'ranking' => 0.0,
+            'last_win' => 0, 'last_loss' => 0,
+            'streak_type' => '', 'streak' => 0,
+            'sos' => 0.0, 'remaining_sos' => 0.0,
+        ]);
+        $repo->method('getFranchiseSeasons')->willReturn([]);
+        $context = self::createStub(\League\LeagueContext::class);
+        $context->method('isOlympics')->willReturn(true);
+
+        $service = new TeamService(
+            $mockDb,
+            $repo,
+            $context,
+            self::createStub(TeamQueryRepositoryInterface::class),
+            self::createStub(League::class),
+        );
+        $preparer = (new \ReflectionProperty(TeamService::class, 'preparer'))->getValue($service);
+        self::assertInstanceOf(TeamPageDataPreparer::class, $preparer);
+        $preparer->prepareCurrentSeasonData(self::bullsTeam());
+
+        $this->assertStringContainsString('ibl_olympics_standings', implode("\n", $mockDb->getExecutedQueries()));
+    }
+
     public function testPrepareCurrentSeasonDataReturnsNullWhenNoPowerData(): void
     {
         $repo = self::createStub(TeamRepositoryInterface::class);

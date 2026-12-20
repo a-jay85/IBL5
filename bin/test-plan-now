@@ -2432,7 +2432,7 @@ STUB_PLAN="$P" STUB_TAIL="done" STUB_GATE_LIB="$REPO_ROOT_GATE/lib/usage-gate.sh
     && ok "$c: the executed runner saves --resume" || fail "$c: executed runner saved no --resume argv"
 [ "$(jq -r '.[1]' "$DFA_ARGV" 2>/dev/null)" = "$DFA_TS" ] \
     && ok "$c: the saved argv names the runner TS" || fail "$c: saved argv does not name TS $DFA_TS"
-rm -f "${DFA_RUNNER%.sh}".*
+[ -n "$DFA_RUNNER" ] && rm -f "${DFA_RUNNER%.sh}".*
 
 # case_dry_run_resume_paused_leaves_gate_state: --resume-paused under a dry run changes no
 # gate-state file; the runner it writes clears the marker.
@@ -2464,7 +2464,7 @@ STUB_PLAN="$P" STUB_TAIL="done" STUB_GATE_LIB="$REPO_ROOT_GATE/lib/usage-gate.sh
 [ ! -e "$GATE_DIR/markers/$DRP_SID.json" ] && ok "$c: the executed runner removes markers/<sid>.json" || fail "$c: executed runner left markers/<sid>.json"
 [ -e "$GATE_DIR/cleared/$DRP_SID" ] && ok "$c: the executed runner writes cleared/<sid>" || fail "$c: executed runner wrote no cleared/<sid>"
 preflight_cleanup "$RES_OUT"
-rm -f "${DRP_RUNNER%.sh}".*
+[ -n "$DRP_RUNNER" ] && rm -f "${DRP_RUNNER%.sh}".*
 
 # G-6 a coordinator-granted token names the launcher's (now dead) pid. The runner must
 # re-record its own pid before the model call, or usage_token_reclaim_dead drops it.

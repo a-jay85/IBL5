@@ -156,6 +156,10 @@ INFLIGHT_FILTER='.rows[] | select(.status == "porting" or .status == "ported") |
 CAPTURE_FILTER='.rows[] | select(.status == "captured") | .id'
 # Check conclusions (or status-context states) that count as a failed check.
 FAILED_CONCLUSIONS='["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","ERROR"]'
+# Failed checks no model run can fix: human-signoff waits on the owner's label, and
+# "All checks settled" only repeats the other checks. A day PR whose only failures are
+# these fires no webhook (steps/day-pr-fix.md would stop with nothing to do).
+UNFIXABLE_CHECKS='["human-signoff","All checks settled"]'
 # Day PR on the integration branch: set and not yet merged.
 DAY_PR_FILTER='(.day_pr // null) as $d | if $d != null and (($d.merged_at // null) == null) then "open" else "none" end'
 # Why a failed day PR is not ready for a fix run yet, or nothing when it is ready. The run
@@ -1264,7 +1268,7 @@ day_pr_failures() {
     view=$(gh pr view jsb-parity-integration --repo a-jay85/IBL5 --json statusCheckRollup,headRefOid,labels,commits 2>/dev/null) || return 0
     sha=$(printf '%s' "$view" | jq -r '.headRefOid // ""' 2>/dev/null) || return 0
     [ -n "$sha" ] || return 0
-    names=$(printf '%s' "$view" | jq -r --argjson failed "$FAILED_CONCLUSIONS" '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select(((.conclusion // .state // "") | ascii_upcase) as $c | any($failed[]; . == $c)) | (.name // .context // "check")] | unique | join(",")' 2>/dev/null) || return 0
+    names=$(printf '%s' "$view" | jq -r --argjson failed "$FAILED_CONCLUSIONS" --argjson skip "$UNFIXABLE_CHECKS" '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select(((.conclusion // .state // "") | ascii_upcase) as $c | any($failed[]; . == $c)) | (.name // .context // "check")] | unique | map(select(. as $n | $skip | index($n) | not)) | join(",")' 2>/dev/null) || return 0
     [ -n "$names" ] || return 0
     if grep -qxF -- "day-pr:$sha" "$FIRED_SHAS" 2>/dev/null; then return 0; fi
     busy=$(printf '%s' "$view" | jq -r --argjson now "$NOW" --argjson quiet "$DAY_PR_QUIET_S" --argjson label_max "$DAY_PR_LABEL_MAX_S" "$DAY_PR_BUSY_FILTER" 2>/dev/null) || busy=""

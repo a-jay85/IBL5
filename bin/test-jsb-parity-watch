@@ -963,6 +963,25 @@ case_watch_day_pr_failed_checks_reported() {
     h_eq "merged day PR: no webhook" 0 "$(cnt curl)"
 }
 
+case_watch_day_pr_owner_checks_skip() {
+    local owner mixed
+    owner='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"human-signoff"},{"__typename":"StatusContext","context":"All checks settled","state":"ERROR"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS","name":"unit"}]'
+    mixed='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"human-signoff"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"phpstan"}]'
+    sandbox day_pr_owner_only
+    day_pr_open
+    gh_day_pr aaa "$owner"
+    day_pr_busy 7200
+    run_watch
+    h_eq "only human-signoff and All checks settled failed: no day-PR webhook" 0 "$(slurp "$S/log/curl.argv" | grep -c day-pr-checks-failed)"
+    sandbox day_pr_owner_mixed
+    day_pr_open
+    gh_day_pr aaa "$mixed"
+    day_pr_busy 7200
+    run_watch
+    h_contains "a fixable failure still fires" "$(slurp "$S/log/curl.argv")" "day-pr-checks-failed:phpstan"
+    h_not_contains "the webhook leaves human-signoff out" "$(slurp "$S/log/curl.argv")" "human-signoff"
+}
+
 case_watch_day_pr_busy_waits() {
     local running pending_status
     running='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"a"},{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":"","name":"b"}]'

@@ -1,6 +1,6 @@
 ---
 description: Team page — roster, stats, history, and accomplishments — following Controller/Service/View/Repository pattern with multiple stat display modes.
-last_verified: 2026-10-22
+last_verified: 2026-12-20
 ---
 
 # Team Module
@@ -64,7 +64,6 @@ Handles all database operations for team-related data.
 
 **Key Methods:**
 - `getTeamPowerData()` - Get team power ranking information
-- `getDivisionStandings()` / `getConferenceStandings()` - Get standings by division or conference
 - `getFreeAgencyRoster()` / `getRosterUnderContract()` - Get team rosters filtered by contract status
 - `getChampionshipBanners()` / `getTeamAccomplishments()` - Get team historical achievements
 - `getRegularSeasonHistory()` / `getHEATHistory()` / `getPlayoffResults()` - Get historical results

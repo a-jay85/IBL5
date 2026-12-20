@@ -46,22 +46,6 @@ interface TeamRepositoryInterface
     public function getTeamPowerData(string $teamName): ?array;
 
     /**
-     * Get all teams in a specific division with standings
-     *
-     * @param string $division Division name (e.g., "Atlantic", "Central", "Pacific")
-     * @return list<PowerRow> Rows ordered by div_gb ASC, then win % DESC, clinch tier DESC, wins DESC, teamid ASC
-     */
-    public function getDivisionStandings(string $division): array;
-
-    /**
-     * Get all teams in a specific conference with standings
-     *
-     * @param string $conference Conference name (e.g., "Eastern", "Western")
-     * @return list<PowerRow> Rows ordered by conf_gb ASC, then win % DESC, clinch tier DESC, wins DESC, teamid ASC
-     */
-    public function getConferenceStandings(string $conference): array;
-
-    /**
      * Get championship banners (championships won) for a team
      *
      * @param string $teamName Team name to search for

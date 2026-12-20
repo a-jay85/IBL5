@@ -70,6 +70,18 @@ class HisFileParser implements HisFileParserInterface
     }
 
     /**
+     * Newest season ending year in a .his file, or null when no line parses.
+     * JSB adds a season's line when it closes that season, so this is the
+     * last season the save has closed.
+     */
+    public static function lastSeasonEndingYear(string $data): ?int
+    {
+        $years = array_column(self::parse($data), 'year');
+
+        return $years === [] ? null : max($years);
+    }
+
+    /**
      * @see HisFileParserInterface::parseFile()
      */
     public static function parseFile(string $filePath): array

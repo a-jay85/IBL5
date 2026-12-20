@@ -21,6 +21,7 @@ from harness.case_count import (
     parse_go_json,
     parse_junit,
     run_gate,
+    shadowed_tests,
 )
 
 SAMPLE = "tools/postplan-harness/tests/test_sample.py"
@@ -312,3 +313,38 @@ def test_cli_rejects_unknown_flag(tmp_path: Path) -> None:
         main(argv)
 
     assert excinfo.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "appended",
+    [
+        "\ndef test_one():\n    pass\n",
+        "\ntest_one = lambda: None\n",
+        "\nclass TestBox:\n    def test_in(self):\n        pass\n\n    def test_in(self):\n        pass\n",
+    ],
+)
+def test_python_redefined_test_refused(appended: str) -> None:
+    base = b"def test_one():\n    assert 1 + 1 == 2\n"
+
+    reasons = shadowed_tests("t.py", base, base + appended.encode())
+
+    assert len(reasons) == 1
+    assert "defined more than once" in reasons[0]
+
+
+def test_python_new_names_are_not_shadowing() -> None:
+    base = b"def test_one():\n    pass\n\nclass TestA:\n    def test_x(self):\n        pass\n"
+    added = b"\ndef test_two():\n    test_local = 1\n    test_local = 2\n\nclass TestB:\n    def test_x(self):\n        pass\n"
+
+    assert shadowed_tests("t.py", base, base + added) == []
+
+
+def test_real_pytest_redefined_test_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    target = "tools/postplan-harness/tests/test_sample.py"
+    original = "def test_one():\n    assert 1 + 1 == 2\n"
+    repo, base = _repo(tmp_path, {target: original}, {target: original + "\ndef test_one():\n    pass\n"})
+
+    rc = run_gate(repo, base, tmp_path / "run")
+
+    assert rc == 1
+    assert "defined more than once" in capsys.readouterr().out

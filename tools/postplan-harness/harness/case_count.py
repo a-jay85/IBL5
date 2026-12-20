@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import signal
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,6 +107,39 @@ def compare(kind: str, label: str, base_cases: dict[str, Case], fix_cases: dict[
         if kind == "php" and case.assertions == 0:
             reasons.append(f"{label}: new case {case_id} has 0 assertions")
     return reasons
+
+
+def _test_bindings(source: bytes) -> Counter[tuple[str, str]]:
+    """Count how often each scope binds each test name."""
+    counts: Counter[tuple[str, str]] = Counter()
+
+    def walk(node: ast.AST, scope: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            names: list[str] = []
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names = [child.name]
+            elif isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+                names = [child.id]
+            elif isinstance(child, ast.alias):
+                names = [child.asname or child.name]
+            counts.update((scope, name) for name in names if name.startswith(("test", "Test")))
+            if isinstance(child, ast.ClassDef):
+                walk(child, f"{scope}{child.name}.")
+            elif not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                walk(child, scope)
+
+    walk(ast.parse(source), "")
+    return counts
+
+
+def shadowed_tests(label: str, base_source: bytes, fix_source: bytes) -> list[str]:
+    """Python keeps only the last definition, so a second one silently replaces a test."""
+    base = _test_bindings(base_source)
+    return [
+        f"{label}: {scope}{name} is defined more than once, so one definition never runs"
+        for (scope, name), count in _test_bindings(fix_source).items()
+        if count > 1 and count > base[(scope, name)]
+    ]
 
 
 COMMANDS: dict[str, Callable[[Path, list[str]], list[str]]] = {
@@ -268,6 +303,9 @@ def run_gate(
     reasons: list[str] = []
     for index, unit in enumerate(units):
         base_cases, base_reason = base_sides.get(index, ({}, None))
+        if unit.kind == "py":
+            before = _git(worktree, "show", f"{base}:{unit.label}") if unit.on_base else b""
+            reasons.extend(shadowed_tests(unit.label, before, (worktree / unit.label).read_bytes()))
         if base_reason is not None:
             reasons.append(f"base run unusable: {base_reason}")
         fix_run = run_unit(unit, f"fix-{index}", worktree, run_dir, commands)

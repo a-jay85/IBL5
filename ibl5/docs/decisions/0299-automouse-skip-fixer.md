@@ -78,6 +78,7 @@ It refuses a fix when any of these happens:
 - A new case does not pass, or a new PHP case makes no assertions.
 - The fix run exits nonzero, writes no readable result file or times out.
 - A file runs 0 cases on both sides.
+- A Python file defines a test name twice in one scope. Python keeps only the last one, so the other never runs while its case still passes.
 
 The gate runs test code the session wrote, so the wrapper repeats its git-admin, MAIN and worktree integrity checks after the gate. It runs the gate with `PYTHONDONTWRITEBYTECODE=1`, because a new `.pyc` under MAIN's `harness/` would trip the MAIN ignored-file check.
 

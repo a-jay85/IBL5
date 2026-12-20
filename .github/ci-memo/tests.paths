@@ -3,7 +3,9 @@
 # memoized job, widened to whole directories so a new file inside one is
 # covered without a manifest edit. .github is in wholesale because the
 # harness tests read workflow files and .github/scripts.
-# It also lists every tracked path a PHPUnit test reads (CiMemoTestReadsCoverageTest).
+# It also lists the tracked paths PHPUnit tests read. CiMemoTestReadsCoverageTest
+# fails on a read it can trace that is missing here. Its docblock names the
+# path shapes it cannot trace, so add those reads by hand.
 .github
 bin
 ibl5/bin
@@ -32,8 +34,13 @@ ibl5/classes/SimRecap
 ibl5/design
 ibl5/images
 ibl5/jslib
-# Read by PageLayoutTest (preloaded fonts).
+# Read by PageLayoutTest (preloaded fonts) and InlineScriptGateTest.
 ibl5/themes
+# Read by InlineScriptGateTest (.php, .js, .html and .htm files).
+ibl5/includes
+ibl5/language
+# Linked into the sandbox by ValidateSchemaScriptTest.
+ibl5/config
 # Read by BlocksRenderCharacterizationTest.
 ibl5/blocks
 # Read by BugPipelineCliTest, CliScriptsBehaviorPinTest and the SimRecap guard tests.

@@ -11,12 +11,14 @@ use PHPUnit\Framework\TestCase;
  * The `test` job is skipped on a memo hit (ADR-0131), so an uncovered read never reruns its test.
  *
  * The scan follows paths built from `__DIR__`, `dirname()` of it, and variables, properties or
- * constants assigned from those. It does not see interpolated strings, `sprintf`, files that a
- * script run by a test reads on its own, or a base joined only to a computed value such as
- * `$root . substr($href, 1)`.
+ * constants assigned from those. A `foreach` variable over a literal list of strings is expanded,
+ * so `$root . '/' . $directory` checks each listed directory. It does not see interpolated strings,
+ * `sprintf`, files that a script run by a test reads on its own, or a repo or `ibl5` root joined
+ * to any other computed value, such as `$root . substr($href, 1)` or a function parameter.
  *
  * @phpstan-type Token array{int|string, string, int}
  * @phpstan-type Hit array{file: string, line: int, path: string, suffix: string}
+ * @phpstan-type StringList array{keys: list<string>, values: list<string>}
  */
 final class CiMemoTestReadsCoverageTest extends TestCase
 {
@@ -138,6 +140,87 @@ PHP;
             ],
             self::scanSource($source, self::TEST_FILE),
         );
+    }
+
+    public function testDetectorExpandsLoopOverConstantDirectoryList(): void
+    {
+        $source = <<<'PHP'
+<?php
+class BarTest
+{
+    private const SCAN_ROOTS = ['classes', 'themes'];
+
+    private static function scan(): void
+    {
+        $root = dirname(__DIR__, 2);
+        foreach (self::SCAN_ROOTS as $directory) {
+            new \RecursiveDirectoryIterator($root . '/' . $directory, \FilesystemIterator::SKIP_DOTS);
+        }
+    }
+}
+PHP;
+
+        $hits = self::scanSource($source, self::TEST_FILE);
+
+        self::assertSame([self::hit(10, 'ibl5/classes'), self::hit(10, 'ibl5/themes')], $hits);
+        self::assertSame(
+            ['UNCOVERED ibl5/themes/IBL/index.html <- ibl5/tests/Foo/BarTest.php:10'],
+            self::uncoveredHits(
+                $hits,
+                ['ibl5/classes/A.php' => true, 'ibl5/themes/IBL/index.html' => true],
+                ['ibl5/classes/A.php' => true],
+            ),
+        );
+    }
+
+    public function testDetectorExpandsInlineAndKeyedLoopLists(): void
+    {
+        $source = <<<'PHP'
+<?php
+$root = dirname(__DIR__, 3);
+foreach (['ibl5/language', 'ibl5/includes',] as $dir) {
+    $path = $root . '/' . $dir;
+    $readme = $root . '/' . $dir . '/README.md';
+    $any = $root . '/' . $dir . '/x-' . $id . '.json';
+}
+$sites = ['ibl5/a.txt' => 'needle', 'ibl5/b.txt' => ['nested']];
+foreach ($sites as $rel => $needle) {
+    file($root . '/' . $rel);
+}
+PHP;
+
+        self::assertSame(
+            [
+                self::hit(4, 'ibl5/language'),
+                self::hit(4, 'ibl5/includes'),
+                self::hit(5, 'ibl5/language/README.md'),
+                self::hit(5, 'ibl5/includes/README.md'),
+                self::hit(6, 'ibl5/language', '.json'),
+                self::hit(6, 'ibl5/includes', '.json'),
+                self::hit(10, 'ibl5/a.txt'),
+                self::hit(10, 'ibl5/b.txt'),
+            ],
+            self::scanSource($source, self::TEST_FILE),
+        );
+    }
+
+    public function testDetectorForgetsLoopListWhenTheVariableIsReused(): void
+    {
+        $source = <<<'PHP'
+<?php
+$root = dirname(__DIR__, 2);
+foreach (['themes'] as $dir) {
+}
+foreach (scandir($tmp) as $dir) {
+    file($root . '/' . $dir);
+}
+foreach (['themes'] as $dir) {
+    $dir = strtolower($name);
+    file($root . '/' . $dir);
+}
+PHP;
+
+        self::assertSame([], self::scanSource($source, self::TEST_FILE));
     }
 
     public function testDetectorIgnoresUnanchoredOutputLiteral(): void
@@ -306,14 +389,31 @@ PHP;
     {
         $toks = self::tokenize($source);
         $bases = [];
+        $lists = [];
+        $items = [];
         $hits = [];
         $count = count($toks);
         $i = 0;
 
         while ($i < $count) {
+            if ($toks[$i][0] === T_FOREACH) {
+                foreach (self::loopVariables($toks, $i, $lists) as $name => $strings) {
+                    $items[$name] = $strings;
+                }
+                $i++;
+                continue;
+            }
+
             $assignment = self::assignmentAt($toks, $i);
             if ($assignment !== null) {
                 $rhs = $assignment['rhs'];
+                $list = self::stringListAt($toks, $rhs);
+                foreach ($assignment['keys'] as $key) {
+                    unset($items[$key], $lists[$key]);
+                    if ($list !== null) {
+                        $lists[$key] = $list['list'];
+                    }
+                }
                 if (($toks[$rhs][0] ?? null) === T_STRING_CAST) {
                     $rhs++;
                 }
@@ -356,6 +456,9 @@ PHP;
                     'path' => $path,
                     'suffix' => $chain['suffix'],
                 ];
+            }
+            foreach (self::expandLoopVariable($toks, $chain, $items) as $expanded) {
+                $hits[] = ['file' => $testFileRel, 'line' => $toks[$i][2]] + $expanded;
             }
 
             $i = $chain['end'];
@@ -541,6 +644,113 @@ PHP;
     }
 
     /**
+     * A `[...]` literal at token $i. Elements that are not plain strings are left out.
+     *
+     * @param list<Token> $toks
+     * @return array{list: StringList, end: int}|null
+     */
+    private static function stringListAt(array $toks, int $i): ?array
+    {
+        if (($toks[$i][0] ?? null) !== '[') {
+            return null;
+        }
+        $keys = [];
+        $values = [];
+        $depth = 0;
+        for ($j = $i; isset($toks[$j]); $j++) {
+            $id = $toks[$j][0];
+            if ($id === '[' || $id === '(' || $id === '{') {
+                $depth++;
+            } elseif ($id === ']' || $id === ')' || $id === '}') {
+                $depth--;
+                if ($depth === 0) {
+                    return ['list' => ['keys' => $keys, 'values' => $values], 'end' => $j + 1];
+                }
+            } elseif ($depth === 1 && $id === T_CONSTANT_ENCAPSED_STRING) {
+                $before = $toks[$j - 1][0];
+                $after = $toks[$j + 1][0] ?? null;
+                if ($after === T_DOUBLE_ARROW) {
+                    $keys[] = substr($toks[$j][1], 1, -1);
+                } elseif (
+                    ($before === '[' || $before === ',' || $before === T_DOUBLE_ARROW)
+                    && ($after === ',' || $after === ']')
+                ) {
+                    $values[] = substr($toks[$j][1], 1, -1);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The variables a `foreach` at token $i binds, each with the strings it takes. A loop over
+     * anything but a known list binds its variables to no strings, which clears an older loop's.
+     *
+     * @param list<Token> $toks
+     * @param array<string, StringList> $lists
+     * @return array<string, list<string>>
+     */
+    private static function loopVariables(array $toks, int $i, array $lists): array
+    {
+        $as = $i + 1;
+        while (isset($toks[$as]) && $toks[$as][0] !== T_AS) {
+            $as++;
+        }
+
+        $list = ['keys' => [], 'values' => []];
+        $literal = self::stringListAt($toks, $i + 2);
+        $named = self::baseNameAt($toks, $i + 2);
+        if ($literal !== null && $literal['end'] === $as) {
+            $list = $literal['list'];
+        } elseif ($named !== null && $named['end'] === $as) {
+            $list = $lists[$named['name']] ?? $list;
+        }
+
+        $first = $toks[$as + 1] ?? null;
+        if ($first === null || $first[0] !== T_VARIABLE) {
+            return [];
+        }
+        if (($toks[$as + 2][0] ?? null) !== T_DOUBLE_ARROW) {
+            return [$first[1] => $list['values']];
+        }
+        $bound = [$first[1] => $list['keys']];
+        $second = $toks[$as + 3] ?? null;
+        if ($second !== null && $second[0] === T_VARIABLE) {
+            $bound[$second[1]] = $list['values'];
+        }
+
+        return $bound;
+    }
+
+    /**
+     * One path per string a loop variable takes, when the chain is joined to that variable.
+     * Without this, `$root . '/' . $directory` reads as the bare root and is never checked.
+     *
+     * @param list<Token> $toks
+     * @param array{path: string|null, end: int, prefix: bool, suffix: string, literals: int, joined: string} $chain
+     * @param array<string, list<string>> $items
+     * @return list<array{path: string, suffix: string}>
+     */
+    private static function expandLoopVariable(array $toks, array $chain, array $items): array
+    {
+        $variable = $toks[$chain['end'] + 1] ?? null;
+        if (!$chain['prefix'] || $variable === null || $variable[0] !== T_VARIABLE) {
+            return [];
+        }
+
+        $expanded = [];
+        foreach ($items[$variable[1]] ?? [] as $item) {
+            $resolved = self::joinLiterals($toks, $chain['end'] + 2, $chain['joined'] . $item);
+            if ($resolved['path'] !== null && !self::isAlwaysCovered($resolved['path'])) {
+                $expanded[] = ['path' => $resolved['path'], 'suffix' => $resolved['suffix']];
+            }
+        }
+
+        return $expanded;
+    }
+
+    /**
      * The path a base expression names, without any trailing concatenation.
      *
      * @param list<Token> $toks
@@ -631,7 +841,7 @@ PHP;
      *
      * @param list<Token> $toks
      * @param array<string, string> $bases
-     * @return array{path: string|null, end: int, prefix: bool, suffix: string, literals: int}|null
+     * @return array{path: string|null, end: int, prefix: bool, suffix: string, literals: int, joined: string}|null
      */
     private static function parseAnchor(array $toks, int $i, array $bases, string $testFileRel): ?array
     {
@@ -640,13 +850,26 @@ PHP;
             return null;
         }
 
-        $end = $base['end'];
-        $joined = '';
-        $last = '';
-        $literals = $base['literals'];
+        $chain = self::joinLiterals($toks, $base['end'], $base['path'] . '/');
+        $chain['literals'] += $base['literals'];
+        if ($chain['literals'] === 0) {
+            $chain['suffix'] = '';
+        }
+
+        return $chain;
+    }
+
+    /**
+     * Appends the `. 'literal'` pairs starting at token $end to $joined and resolves the result.
+     *
+     * @param list<Token> $toks
+     * @return array{path: string|null, end: int, prefix: bool, suffix: string, literals: int, joined: string}
+     */
+    private static function joinLiterals(array $toks, int $end, string $joined): array
+    {
+        $literals = 0;
         while (($toks[$end][0] ?? null) === '.' && ($toks[$end + 1][0] ?? null) === T_CONSTANT_ENCAPSED_STRING) {
-            $last = substr($toks[$end + 1][1], 1, -1);
-            $joined .= $last;
+            $joined .= substr($toks[$end + 1][1], 1, -1);
             $literals++;
             $end += 2;
         }
@@ -656,17 +879,24 @@ PHP;
             $prefix = true;
         }
 
-        $path = self::normalize($base['path'] . '/' . $joined);
-        if ($prefix && $path !== null && $path !== '' && !str_ends_with($last, '/')) {
+        $path = self::normalize($joined);
+        if ($prefix && $path !== null && $path !== '' && !str_ends_with($joined, '/')) {
             $path = self::parent($path);
         }
 
-        $suffix = $literals === 0 ? '' : self::suffixOf($toks, $end);
+        $suffix = $prefix ? self::suffixOf($toks, $end) : '';
         if ($path !== null && preg_match(self::WILDCARD, $path) === 1) {
             [$path, $suffix] = self::cutAtWildcard($path);
         }
 
-        return ['path' => $path, 'end' => $end, 'prefix' => $prefix, 'suffix' => $suffix, 'literals' => $literals];
+        return [
+            'path' => $path,
+            'end' => $end,
+            'prefix' => $prefix,
+            'suffix' => $suffix,
+            'literals' => $literals,
+            'joined' => $joined,
+        ];
     }
 
     /**

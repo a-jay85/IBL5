@@ -150,6 +150,7 @@ export default defineConfig({
       // draft-class-upload presses Import once, which replaces every
       // ibl_draft_class row that draft.spec and draft-history.spec read.
       // updater-season-rollover runs the updater, moves the season to the next year, then restores every table.
+      // It also plants saves in both season folders, which would change what any other updater press imports.
       // updater-preseason-heat-snapshot runs the updater and changes the season phase row.
       name: 'mutators',
       use: {

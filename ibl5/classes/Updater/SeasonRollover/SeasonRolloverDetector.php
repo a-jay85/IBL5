@@ -32,71 +32,108 @@ final class SeasonRolloverDetector
     /**
      * Detect whether a season rollover is required based on the latest backup archive.
      *
-     * The next-season backup folder is checked first; if it contains an archive, that
-     * archive wins — a freshly-uploaded new-season file lands in a folder the current
-     * season settings would never look at, so the dual-folder peek is the whole point.
+     * The next-season backup folder is checked first, because a freshly uploaded
+     * new-season file lands in a folder the current season settings never look at.
+     * Its archive wins only when it advances the season. Otherwise the run imports the
+     * current folder's save, so that save gets the same check.
+     *
+     * When that check finds a next-season save, it advances the season only if the next
+     * folder is empty and the site phase allows a rollover. Otherwise it stops the run.
      */
     public function detect(int $currentBeginningYear, int $currentEndingYear, string $sitePhase): SeasonRolloverDecisionResult
     {
-        $currentDir = $this->basePath . '/backups/' . BackupArchiveLocator::seasonLabel($currentBeginningYear, $currentEndingYear);
-        $nextDir    = $this->basePath . '/backups/' . BackupArchiveLocator::seasonLabel($currentEndingYear, $currentEndingYear + 1);
-
-        $archivePath = $this->locator->findLatestArchive($nextDir);
-        $fromNextDir = $archivePath !== null;
-        if ($archivePath === null) {
-            $archivePath = $this->locator->findLatestArchive($currentDir);
-        }
-
-        if ($archivePath === null) {
-            return SeasonRolloverDecisionResult::noOp(sprintf(
-                'No backup archive found in %s or %s; skipping rollover detection.',
-                $nextDir,
-                $currentDir,
-            ));
-        }
-
-        $decision = $this->decideForArchive($archivePath, $currentEndingYear, $sitePhase);
-        if ($decision === null) {
-            return SeasonRolloverDecisionResult::noOp(sprintf(
-                'Archive %s contains no %s.lge; skipping rollover detection.',
-                basename($archivePath),
-                $this->filePrefix,
-            ));
-        }
-
-        $decision = $decision->withArchive($archivePath);
-        if ($decision->outcome !== RolloverOutcome::Refused) {
-            return $decision;
-        }
-
-        $name = basename($archivePath);
         $currentLabel = BackupArchiveLocator::seasonLabel($currentBeginningYear, $currentEndingYear);
-        $nextLabel = BackupArchiveLocator::seasonLabel($currentEndingYear, $currentEndingYear + 1);
+        $nextLabel    = BackupArchiveLocator::seasonLabel($currentEndingYear, $currentEndingYear + 1);
+        $currentDir   = $this->basePath . '/backups/' . $currentLabel;
+        $nextDir      = $this->basePath . '/backups/' . $nextLabel;
 
-        if ($fromNextDir) {
-            // The run imports the current folder's save, so that one must pass the same check.
+        $nextPath = $this->locator->findLatestArchive($nextDir);
+
+        if ($nextPath === null) {
             $currentPath = $this->locator->findLatestArchive($currentDir);
-            $currentDecision = $currentPath === null
-                ? null
-                : $this->decideForArchive($currentPath, $currentEndingYear, $sitePhase);
-
-            if ($currentPath === null || $currentDecision?->outcome !== RolloverOutcome::Refused) {
-                return SeasonRolloverDecisionResult::refuse(sprintf(
-                    '%s Save %s in backups/%s/ was not imported, and this run used only the saves in backups/%s/.',
-                    $decision->reason,
-                    $name,
-                    $nextLabel,
-                    $currentLabel,
+            if ($currentPath === null) {
+                return SeasonRolloverDecisionResult::noOp(sprintf(
+                    'No backup archive found in %s or %s; skipping rollover detection.',
+                    $nextDir,
+                    $currentDir,
                 ));
             }
 
-            $name = basename($currentPath);
+            $decision = $this->decideForArchive($currentPath, $currentEndingYear, $sitePhase);
+            if ($decision === null) {
+                return $this->noLgeResult($currentPath);
+            }
+
+            if ($decision->outcome === RolloverOutcome::Refused) {
+                return $this->nextSeasonSaveInCurrentFolder($decision->reason, $currentPath, $currentLabel, $nextLabel);
+            }
+
+            return $decision;
+        }
+
+        $nextDecision = $this->decideForArchive($nextPath, $currentEndingYear, $sitePhase);
+        if ($nextDecision?->outcome === RolloverOutcome::Advance) {
+            return $nextDecision;
+        }
+
+        // The run imports the current folder's save unless the next folder's save advances
+        // the season, so that save must pass the same check.
+        $currentPath = $this->locator->findLatestArchive($currentDir);
+        if ($currentPath !== null) {
+            $currentDecision = $this->decideForArchive($currentPath, $currentEndingYear, $sitePhase);
+            if ($currentDecision !== null && $currentDecision->outcome === RolloverOutcome::Refused) {
+                return $this->nextSeasonSaveInCurrentFolder($currentDecision->reason, $currentPath, $currentLabel, $nextLabel);
+            }
+
+            if ($currentDecision !== null && $currentDecision->outcome === RolloverOutcome::Advance) {
+                return SeasonRolloverDecisionResult::refuse(sprintf(
+                    'Save %s in backups/%s/ is next season\'s data, but the newest save in backups/%s/, %s, cannot start the new season (%s). The run stopped before importing either save. Fix or remove %s, then move %s to backups/%s/.',
+                    basename($currentPath),
+                    $currentLabel,
+                    $nextLabel,
+                    basename($nextPath),
+                    $nextDecision === null ? sprintf('it holds no %s.lge', $this->filePrefix) : rtrim($nextDecision->reason, '.'),
+                    basename($nextPath),
+                    basename($currentPath),
+                    $nextLabel,
+                ), true);
+            }
+        }
+
+        if ($nextDecision === null) {
+            return $this->noLgeResult($nextPath);
+        }
+
+        if ($nextDecision->outcome !== RolloverOutcome::Refused) {
+            return $nextDecision;
         }
 
         return SeasonRolloverDecisionResult::refuse(sprintf(
+            $currentPath === null
+                ? '%s Save %s in backups/%s/ was not imported, and backups/%s/ holds no save, so this run used the files already in place.'
+                : '%s Save %s in backups/%s/ was not imported, and this run used only the saves in backups/%s/.',
+            $nextDecision->reason,
+            basename($nextPath),
+            $nextLabel,
+            $currentLabel,
+        ));
+    }
+
+    private function noLgeResult(string $archivePath): SeasonRolloverDecisionResult
+    {
+        return SeasonRolloverDecisionResult::noOp(sprintf(
+            'Archive %s contains no %s.lge; skipping rollover detection.',
+            basename($archivePath),
+            $this->filePrefix,
+        ));
+    }
+
+    private function nextSeasonSaveInCurrentFolder(string $reason, string $currentPath, string $currentLabel, string $nextLabel): SeasonRolloverDecisionResult
+    {
+        return SeasonRolloverDecisionResult::refuse(sprintf(
             '%s Save %s in backups/%s/ is next season\'s data, so the run stopped before importing it. Move it to backups/%s/ to keep running this season\'s saves.',
-            $decision->reason,
-            $name,
+            $reason,
+            basename($currentPath),
             $currentLabel,
             $nextLabel,
         ), true);
@@ -121,6 +158,7 @@ final class SeasonRolloverDetector
                 : self::DEFAULT_PHASE;
         }
 
-        return SeasonRolloverDecision::decide($currentEndingYear, $meta['season_ending_year'], $phase, $sitePhase);
+        return SeasonRolloverDecision::decide($currentEndingYear, $meta['season_ending_year'], $phase, $sitePhase)
+            ->withArchive($archivePath);
     }
 }

@@ -11,12 +11,15 @@ import {
 } from '../helpers/season-rollover';
 import { runUpdater } from '../helpers/updater';
 
-// Presses "Update All The Things" through a season rollover that works. The save
-// that starts it sits in the CURRENT season's backups folder.
+// Presses "Update All The Things" with made-up saves in the season folders:
+//   - a rollover that works, started by a save in the CURRENT season's folder;
+//   - a run that must stop, and one that must finish, while the NEXT season's folder
+//     holds an archive with no league file.
 //
 // The button renders only in Preseason, HEAT, Regular Season and Playoffs, and a
 // rollover is allowed only from Free Agency, Preseason and HEAT. Preseason is in
-// both lists, and a rollover from Preseason stays in Preseason.
+// both lists, and a rollover from Preseason stays in Preseason. Playoffs shows the
+// button and refuses a rollover.
 //
 // The updater reads ibl_settings straight from the DB, so this uses setState. The
 // cookie-based appState fixture would have no effect.
@@ -24,6 +27,8 @@ test.describe.configure({ mode: 'serial', timeout: 180_000 });
 
 const OLD_YEAR = 2026;
 const NEW_YEAR = OLD_YEAR + 1;
+const CURRENT_LABEL = '25-26';
+const NEXT_LABEL = '26-27';
 
 test.describe('Updater season rollover', () => {
   // afterEach also runs after a skip, so it must know whether setup began.
@@ -97,5 +102,89 @@ test.describe('Updater season rollover', () => {
     expect(after['Current Season Ending Year']).toBe(String(NEW_YEAR));
     const afterFiles = await getRolloverStatus(request, OLD_YEAR);
     expect(afterFiles.next_folder).toEqual([save]);
+  });
+
+  test('a next-season save in the current folder stops the run when the next folder holds an odd archive', async ({
+    page,
+    request,
+  }) => {
+    await setState(request, {
+      'Current Season Ending Year': String(OLD_YEAR),
+      'Current Season Phase': 'Playoffs',
+    });
+    const oddSave = await plantNextSeasonSave(request, OLD_YEAR, {
+      folder: 'next',
+      withLge: false,
+    });
+    const save = await plantNextSeasonSave(request, OLD_YEAR);
+    const planted = {
+      current_folder: [save],
+      next_folder: [oddSave],
+      next_season_config_teams: [],
+    };
+    expect(await getRolloverStatus(request, OLD_YEAR)).toEqual(planted);
+
+    await runUpdater(page);
+
+    const output = page.locator('body');
+    await expect(output).toContainText('Season rollover refused');
+    // Both planted files have the same name, so the folders tell them apart.
+    await expect(output).toContainText(
+      `Save ${save} in backups/${CURRENT_LABEL}/ is next season's data, so the run stopped before importing it. Move it to backups/${NEXT_LABEL}/`,
+    );
+    await expect(output).toContainText('0 succeeded');
+    await expect(output).not.toContainText('Season initialized');
+    await expect(output).not.toContainText('files from');
+    await assertNoPhpErrors(page);
+
+    const state = await getState(request);
+    expect(state['Current Season Ending Year']).toBe(String(OLD_YEAR));
+    expect(state['Current Season Phase']).toBe('Playoffs');
+    expect(await getRolloverStatus(request, OLD_YEAR)).toEqual(planted);
+  });
+
+  test("this season's save is imported when the next folder holds an odd archive", async ({
+    page,
+    request,
+  }) => {
+    await setState(request, {
+      'Current Season Ending Year': String(OLD_YEAR),
+      'Current Season Phase': 'Playoffs',
+    });
+    const oddSave = await plantNextSeasonSave(request, OLD_YEAR, {
+      folder: 'next',
+      withLge: false,
+    });
+    // The helpers count from the year before a rollover. Seen from last season, the
+    // "next" save, folder and league config are the ones for OLD_YEAR.
+    const save = await plantNextSeasonSave(request, OLD_YEAR - 1, {
+      folder: 'next',
+    });
+    const before = await getRolloverStatus(request, OLD_YEAR - 1);
+    expect(before.next_folder).toEqual([save]);
+    expect(before.next_season_config_teams).toEqual([]);
+
+    await runUpdater(page);
+
+    const output = page.locator('body');
+    await expect(output).toContainText(
+      `Archive ${oddSave} contains no IBL5.lge; skipping rollover detection.`,
+    );
+    await expect(output).not.toContainText('Season rollover refused');
+    await expect(output).toContainText(`files from ${save}`);
+    await expect(output).toContainText(/\d+ succeeded/);
+    await assertNoPhpErrors(page);
+
+    const state = await getState(request);
+    expect(state['Current Season Ending Year']).toBe(String(OLD_YEAR));
+    expect(state['Current Season Phase']).toBe('Playoffs');
+    const after = await getRolloverStatus(request, OLD_YEAR - 1);
+    expect(after.next_folder).toEqual([save]);
+    expect(after.next_season_config_teams).toEqual([PLANTED_TEAM]);
+    expect(await getRolloverStatus(request, OLD_YEAR)).toEqual({
+      current_folder: [save],
+      next_folder: [oddSave],
+      next_season_config_teams: [],
+    });
   });
 });

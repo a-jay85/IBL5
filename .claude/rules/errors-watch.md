@@ -31,6 +31,8 @@ State lives in `~/.claude/errors-watch` (`EW_STATE_DIR` overrides it).
 | `marks/<id>` | the status emoji a post should carry, whether Discord has it, and which ones it may still carry. Kept 7 days |
 | `react.last` | when the owner last heard that Discord refused an emoji |
 | `handler-sends.tsv` | messages a handler run sent through `bin/discord-dm` |
+| `held/<key>` | another job held the key, so its start checks the problem again |
+| `gone.log` | one line per close of posts whose problem ended while they waited |
 | `jobs/`, `logs/`, `tick.lock` | submitted job scripts, their logs, the tick lock |
 
 The first run only saves the cursor and starts nothing.
@@ -63,7 +65,7 @@ The bot keeps one emoji on each webhook post in #errors:
 |-------|---------|
 | 👀 | a session is working on it, or a live session caused it |
 | ⏳ | the watcher saw it and it waits: settling, behind another run, in a cooldown, or Claude is blocked |
-| ✅ | `FIXED` or `ALREADY_HANDLED` |
+| ✅ | `FIXED` or `ALREADY_HANDLED`, or the problem ended while the post waited |
 | 🙋 | it went to the owner: `NOT_FIXED`, `NEEDS_OWNER`, or no session read it |
 | ⚠️ | no verdict, the handler died, or its job did not start within 900 s |
 
@@ -87,7 +89,11 @@ The bot keeps one emoji on each webhook post in #errors:
 - A post waits 60 s after the newest post of its key, and at most 300 s in total.
 - A run stops 5400 s after it starts. At that point the handler stops `claude` and every process under it, tool shells in their own process groups included, and waits up to about 5 s for them to exit before it frees the slot. A process still alive after that wait can overlap the next run. A process that detached from the tree before the limit is out of its reach. 600 s after that, the reaper job or the next tick reports a run that never finished. Neither closes a run whose handler process is still alive.
 - Each finished run starts a cooldown for its key: 6 h, doubled for each earlier run in the last 24 h, up to 24 h. Posts that arrive during the cooldown go to the owner in one summary when it ends.
-- The watcher starts nothing while another automation works on the same key, or while usage is in the stop zone.
+- The watcher starts nothing while usage is in the stop zone, or while another job works on the same problem:
+  - `pr-N`: a loaded `com.ibl5.post-plan-fleet-N` or `com.ibl5.prburndown-job-N-<epoch>` job, or a running `com.ibl5.pr-cycle-*` job with `--only` listing N in its process tree. A pr-cycle job with no `--only` holds nothing.
+  - `pl-N`: the port lock, a loaded `com.ibl5.jsb-port-local-jsb-port-pl-N` job of any try, or a live parity loop run (`jsb-native/parity/state/loop.lock`) for at most 4 h after the post. The lock names no row, so it holds every `pl-*` post.
+  - `slug-*`: a post-plan-now job, the skip-fixer, or a live worktree lock.
+- A held post is checked once more right before its session starts. When the PR is merged or closed, or the parity run dir holds a later try of the row than the post names, the watcher closes the post with ✅, records it in `done/` and `gone.log`, and sends nothing. A failed `gh` call, an open PR, or any unclear answer starts the session.
 
 ## Turn on and pause
 

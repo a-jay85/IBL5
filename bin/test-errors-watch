@@ -458,6 +458,210 @@ stand_down_worktree_lock() {
     h_eq "stand_down_worktree_lock: lock gone, session starts" 1 "$(handles)"
 }
 
+pr_cycle_holds_its_pr() {
+    local pid
+    ONLY=4803 bash -c 'bash -c "sleep 120; :" bin/pr-cycle --worker --only "$ONLY" EWTEST; :' runner EWTEST > /dev/null 2>&1 &
+    pid=$!
+    printf '%s\n' "$pid" >> "$ROOT/bg.pids"
+    bg_wait_child "$pid" || h_fail "pr_cycle_holds_its_pr: the job has a child"
+    printf '%s\t0\tcom.ibl5.pr-cycle-20261214-104529-18276\n' "$pid" > "$FAKE_LABELS_FILE"
+    posts "$(plain "$((T0 - 100))" "PR #4803 failed")"
+    tick
+    h_eq "pr_cycle_holds_its_pr: no session, post kept" "0 1" "$(handles) $(spooled)"
+    bg_kill
+}
+
+pr_cycle_fleet_wide_starts() {
+    local job other
+    job=$(bg_proc bin/pr-cycle --worker)
+    other=$(bg_proc bin/pr-cycle --worker --only 4803)
+    bg_wait_child "$job" || h_fail "pr_cycle_fleet_wide_starts: the job is running"
+    bg_wait_child "$other" || h_fail "pr_cycle_fleet_wide_starts: the outside process is running"
+    printf '%s\t0\tcom.ibl5.pr-cycle-20261214-104529-18276\n' "$job" > "$FAKE_LABELS_FILE"
+    posts "$(plain "$((T0 - 100))" "PR #4803 failed")"
+    tick
+    h_eq "pr_cycle_fleet_wide_starts: a session starts" 1 "$(handles)"
+    bg_kill
+}
+
+pr_cycle_near_miss_starts() {
+    local job
+    job=$(bg_proc bin/pr-cycle --worker --only 48030,4900)
+    bg_wait_child "$job" || h_fail "pr_cycle_near_miss_starts: the job is running"
+    printf '%s\t0\tcom.ibl5.pr-cycle-20261214-104529-18276\n' "$job" > "$FAKE_LABELS_FILE"
+    posts "$(plain "$((T0 - 100))" "PR #4803 failed")"
+    tick
+    h_eq "pr_cycle_near_miss_starts: a session starts" 1 "$(handles)"
+    bg_kill
+}
+
+prburndown_holds_its_pr() {
+    printf -- '-\t0\tcom.ibl5.prburndown-job-4898-1797739661\n' > "$FAKE_LABELS_FILE"
+    posts "$(plain "$((T0 - 100))" "PR #4898 failed")"
+    tick
+    h_eq "prburndown_holds_its_pr: no session, post kept" "0 1" "$(handles) $(spooled)"
+    bg_kill
+}
+
+prburndown_near_miss_starts() {
+    printf -- '-\t0\tcom.ibl5.prburndown-job-48980-1797739661\n' > "$FAKE_LABELS_FILE"
+    posts "$(plain "$((T0 - 100))" "PR #4898 failed")"
+    tick
+    h_eq "prburndown_near_miss_starts: a session starts" 1 "$(handles)"
+    bg_kill
+}
+
+jsb_port_job_holds_row() {
+    printf -- '-\t0\tcom.ibl5.jsb-port-local-jsb-port-pl-0016-r2\n' > "$FAKE_LABELS_FILE"
+    posts "$(plain "$((T0 - 100))" "jsb-port-local: jsb-port-pl-0016-r1 failed at step: no commit")"
+    tick
+    h_eq "jsb_port_job_holds_row: no session, post kept" "0 1" "$(handles) $(spooled)"
+    bg_kill
+}
+
+port_lock_holds_row() {
+    git -C "$ROOT/main" init -q -b master || { h_fail "port_lock_holds_row: git setup"; return; }
+    mkdir "$ROOT/main/.git/jsb-parity-port.lock"
+    bg_proc port > "$ROOT/main/.git/jsb-parity-port.lock/pid"
+    posts "$(plain "$((T0 - 100))" "jsb-port-local: jsb-port-pl-0032 failed at step: tests")"
+    tick
+    h_eq "port_lock_holds_row: no session, post kept" "0 1" "$(handles) $(spooled)"
+    bg_kill
+}
+
+# loop_lock <pid> <epoch>: write the parity loop's lock pid file in the sandbox checkout.
+loop_lock() {
+    local lk="$ROOT/main/jsb-native/parity/state/loop.lock"
+    mkdir -p "$lk"
+    printf '%s %s host\n' "$1" "$2" > "$lk/pid"
+}
+
+# loop_post: one pl-0032 post, 100 s before T0.
+loop_post() { posts "$(plain "$((T0 - 100))" "jsb-port-local: jsb-port-pl-0032 failed at step: tests")"; }
+
+loop_lock_holds_pl() {
+    loop_lock 0 "$((T0 - 50))"
+    loop_post
+    tick
+    h_eq "loop_lock_holds_pl: no session, post kept" "0 1" "$(handles) $(spooled)"
+    bg_kill
+}
+
+# The lock is still fresh, so only the post's age ends the hold.
+loop_lock_hold_expires() {
+    loop_lock 0 "$((T0 + 14000))"
+    loop_post
+    export EW_NOW=$((T0 + 14300))
+    tick
+    h_eq "loop_lock_hold_expires: a session starts" 1 "$(handles)"
+    bg_kill
+}
+
+loop_lock_stale_starts() {
+    loop_lock 0 "$((T0 - 14401))"
+    loop_post
+    tick
+    h_eq "loop_lock_stale_starts: a session starts" 1 "$(handles)"
+    bg_kill
+}
+
+loop_lock_dead_pid_starts() {
+    local dead
+    sleep 0 &
+    dead=$!
+    wait "$dead"
+    loop_lock "$dead" "$((T0 - 50))"
+    loop_post
+    tick
+    h_eq "loop_lock_dead_pid_starts: a session starts" 1 "$(handles)"
+    bg_kill
+}
+
+# held_pr: a pr-4803 post held by a prburndown job on the first tick, then freed.
+held_pr() {
+    printf -- '-\t0\tcom.ibl5.prburndown-job-4803-1797739661\n' > "$FAKE_LABELS_FILE"
+    posts "$(plain "$((T0 - 100))" "PR #4803 failed")"
+    tick
+    h_exists "$CASE: the hold is marked" "$STATE/held/pr-4803"
+    rm -f "$FAKE_LABELS_FILE"
+    export EW_NOW=$((T0 + 200))
+    : > "$ROOT/calls.dm"
+}
+
+held_merged_pr_closed() {
+    held_pr
+    export FAKE_GH_STATE=MERGED
+    tick
+    h_eq "held_merged_pr_closed: no session, no post, no message" "0 0 0" "$(handles) $(spooled) $(dm_calls)"
+    h_eq "held_merged_pr_closed: the record says why" 1 "$(grep -l '"closed_gone"' "$STATE"/done/*.json | grep -c .)"
+    h_eq "held_merged_pr_closed: done emoji" "done" "$(cut -d' ' -f1 "$STATE"/marks/* | sort -u)"
+    h_eq "held_merged_pr_closed: gh asked once" 1 "$(count 'pr view 4803 --repo a-jay85/IBL5' "$ROOT/calls.gh")"
+    h_eq "held_merged_pr_closed: logged once" 1 "$(count $'\tpr-4803\tPR 4803 is MERGED\t' "$STATE/gone.log")"
+    h_absent "held_merged_pr_closed: marker gone" "$STATE/held/pr-4803"
+    bg_kill
+}
+
+# An open PR is not gone, whatever its checks say.
+held_open_pr_starts() {
+    held_pr
+    export FAKE_GH_STATE=OPEN
+    tick
+    h_eq "held_open_pr_starts: a session starts" 1 "$(handles)"
+    h_absent "held_open_pr_starts: marker gone" "$STATE/held/pr-4803"
+    bg_kill
+}
+
+# The stub prints MERGED and still fails, so only the exit status keeps the post.
+held_gh_fails_starts() {
+    held_pr
+    export FAKE_GH_STATE=MERGED FAKE_GH_EXIT=1
+    tick
+    h_eq "held_gh_fails_starts: a session starts" 1 "$(handles)"
+    bg_kill
+}
+
+# held_row <try>: a pl-0016 post of that try, held on the first tick, then freed. Leaves the
+# sandbox run dir ready for later tries.
+held_row() {
+    git -C "$ROOT/main" init -q -b master || { h_fail "$CASE: git setup"; return 1; }
+    printf -- '-\t0\tcom.ibl5.jsb-port-local-jsb-port-pl-0016-%s\n' "$1" > "$FAKE_LABELS_FILE"
+    posts "$(plain "$((T0 - 100))" "jsb-port-local: jsb-port-pl-0016-$1 failed at step: no commit")"
+    tick
+    h_exists "$CASE: the hold is marked" "$STATE/held/pl-0016"
+    rm -f "$FAKE_LABELS_FILE"
+    mkdir -p "$ROOT/main/.git/jsb-parity-run"
+    export EW_NOW=$((T0 + 200))
+}
+
+held_newer_try_closed() {
+    held_row r1 || return
+    : > "$ROOT/main/.git/jsb-parity-run/jsb-port-pl-0016-r2.log"
+    tick
+    h_eq "held_newer_try_closed: no session, no post, no message" "0 0 0" "$(handles) $(spooled) $(dm_calls)"
+    h_eq "held_newer_try_closed: logged once" 1 "$(count $'\tpl-0016\ta newer try of pl-0016 exists\t' "$STATE/gone.log")"
+    h_absent "held_newer_try_closed: no gh call" "$ROOT/calls.gh"
+    bg_kill
+}
+
+# r9 is older than r10, and row 00160 is another row.
+newer_try_compares_numbers() {
+    held_row r10 || return
+    : > "$ROOT/main/.git/jsb-parity-run/jsb-port-pl-0016-r9.sh"
+    : > "$ROOT/main/.git/jsb-parity-run/jsb-port-pl-00160-r11.log"
+    tick
+    h_eq "newer_try_compares_numbers: a session starts" 1 "$(handles)"
+    bg_kill
+}
+
+unheld_post_skips_recheck() {
+    posts "$(plain "$((T0 - 100))" "PR #4803 failed")"
+    tick
+    h_eq "unheld_post_skips_recheck: a session starts" 1 "$(handles)"
+    h_absent "unheld_post_skips_recheck: no gh call" "$ROOT/calls.gh"
+    h_absent "unheld_post_skips_recheck: no marker" "$STATE/held/pr-4803"
+    bg_kill
+}
+
 daily_cap() {
     local i day
     posts "$(plain "$((T0 - 100))" "PR #7 broke")"
@@ -1178,6 +1382,9 @@ cases=(author_filter php_injection_dropped php_truncated_context problem_key_edg
     first_run_seeds_cursor idle_zero_calls paging_over_100 spool_before_cursor token_never_logged
     unknown_flag_rejected env_empty_defaults burst_one_session burst_across_ticks cooldown_coalesced
     second_key_serialized steady_posts_still_start usage_gate_owner_direct claude_blocked_defers stand_down_defers stand_down_worktree_lock daily_cap
+    pr_cycle_holds_its_pr pr_cycle_fleet_wide_starts pr_cycle_near_miss_starts prburndown_holds_its_pr prburndown_near_miss_starts
+    jsb_port_job_holds_row port_lock_holds_row loop_lock_holds_pl loop_lock_hold_expires loop_lock_stale_starts loop_lock_dead_pid_starts
+    held_merged_pr_closed held_open_pr_starts held_gh_fails_starts held_newer_try_closed newer_try_compares_numbers unheld_post_skips_recheck
     daily_cap_skips_real_fixes daily_cap_counts_false daily_cap_counts_repeat daily_cap_counts_no_verdict
     new_post_one_session stray_part_to_owner hung_claude_killed prompt_fence cooldown_from_finish fixed_notice_only verdict_routing crash_reaches_owner crash_reports_caused_posts
     late_start_not_reaped lock_wait_moves_deadline live_handler_not_reaped dead_handler_reaped

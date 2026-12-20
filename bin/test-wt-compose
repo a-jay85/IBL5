@@ -415,6 +415,27 @@ chk_removed
 chk_log_absent '^ARGV (image inspect|rmi) ibl5-php$'
 case_end
 
+# A missing absolute path names a directory, not a branch: its basename must not be looked
+# up as a PR branch, which would take another worktree's pr-NNN stack (backlog#2395).
+new_fx
+STUB_PS_NAMES=$'ibl5-php-pr-12\nibl5-db-pr-12' STUB_PR=12
+run_down "$BASE/IBL5-worktrees/foo"
+case_begin "down: missing absolute path skips the PR lookup"
+chk_eq "exit code" 0 "$RC"
+chk_log_has "ARGV inspect ibl5-php-foo"
+chk_log_absent 'pr-12'
+case_end
+
+# Control: a bare name is a branch name, so the same setup reaches the PR stack.
+new_fx
+STUB_PS_NAMES=$'ibl5-php-pr-12\nibl5-db-pr-12' STUB_PR=12
+run_down foo
+case_begin "down: missing bare name still looks up the PR"
+chk_eq "exit code" 0 "$RC"
+chk_log_line "ARGV stop ibl5-php-pr-12"
+chk_log_line "ARGV stop ibl5-db-pr-12"
+case_end
+
 # run_stop <args...> — wt-down with the given args (no implicit --force); sets OUT and RC.
 run_stop() {
     OUT="$(cd "$ROOT" && "$ROOT/bin/wt-down" "$@" 2>&1)" && RC=$? || RC=$?

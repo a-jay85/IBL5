@@ -112,6 +112,7 @@ final class TrafficClassifierTest extends TestCase
             'libwww' => ['libwww-perl/6.72'],
             'headless' => ['Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/120.0.0.0 Safari/537.36'],
             'headless-generic' => ['SomeHeadless/1.0'],
+            'lightpanda' => ['Lightpanda/1.0'],
         ];
     }
 

@@ -456,7 +456,10 @@ WHERE traffic_class = 'authenticated'
   AND created_at >= @start AND created_at < @end
 GROUP BY 2, 3;
 WITH s AS (
-  SELECT session_id, IF(created_at >= @start, 'cur', 'prev') AS w, COUNT(*) AS hits
+  SELECT session_id, IF(created_at >= @start, 'cur', 'prev') AS w, COUNT(*) AS hits,
+    LEFT(GROUP_CONCAT(
+    CASE WHEN COALESCE(referer, '') REGEXP '(?i)^https?://(www[.])?iblhoops[.]net/$' THEN 1 ELSE 0 END
+    ORDER BY id SEPARATOR ''), 1) AS rootfirst
   FROM ibl_events
   WHERE traffic_class = 'anonymous-human' AND session_id IS NOT NULL AND session_id <> ''
     AND created_at >= @pstart AND created_at < @end
@@ -470,6 +473,7 @@ WITH s AS (
     WHEN COALESCE(e.referer, '') REGEXP '(?i)^https?://(www[.])?iblhoops[.]net$' THEN 'likely-bot'
     WHEN COALESCE(s.hits, 1) = 1 AND NOT (COALESCE(e.referer, '') REGEXP '(?i)^https?://(www[.])?iblhoops[.]net/') THEN 'likely-bot'
     WHEN COALESCE(s.hits, 1) >= 1000 THEN 'likely-bot'
+    WHEN s.rootfirst = '1' THEN 'likely-bot'
     ELSE 'anonymous-human' END AS k,
     CASE WHEN e.referer IS NULL OR e.referer = '' THEN 'none'
     WHEN e.referer REGEXP '(?i)^https?://(www[.])?iblhoops[.]net$' THEN 'bare-origin'

@@ -25,6 +25,7 @@ final class TrafficClassifier
         'wget',
         'python-requests',
         'headless',
+        'lightpanda',
         'go-http-client',
         'axios',
         'scrapy',

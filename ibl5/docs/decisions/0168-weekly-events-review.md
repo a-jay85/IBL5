@@ -95,3 +95,15 @@ The digest printed a page name only when a logged-in user opened that page in th
 The longer window gives a bad name more time to appear, so the 90-day list counts only rows with a `team_id`. A spam account that signs up and logs in has no team and cannot add a name to it. The name shape check still applies, and names that only visitors used still fold.
 
 Each Top routes list now ends with a count of events that have no route name, such as the home page. That was 22 of 48 logged-in events in the same week.
+
+## Addendum 2026-12-20: sessions that start from the site root
+
+This replaces the last paragraph of the 2026-12-06 addendum, which kept a trailing-slash root Referer as human. That paragraph was reasoned from browser behavior and not checked against traffic.
+
+The check matched the week of 2026-12-13 to the web server log. In that week 524 anonymous sessions began with a root Referer. They made 1,505 of the 2,442 events the digest called human. None of those visitors loaded a stylesheet, script or image within 10 minutes. The same test found page files for 36 of 48 logged-in GM events.
+
+`bin/events-review` now sets aside an anonymous session as likely bot when its first event in the window has the root Referer. Over 90 days only 3 of 1,602 logged-in sessions began that way, so few real people should match. A root Referer later in a session still counts as human.
+
+A rule for a first Referer equal to the requested URL was rejected. 119 of the same 1,602 logged-in sessions match it.
+
+`TrafficClassifier` now files the `Lightpanda` robot browser as `crawler`. Rows already stored keep their class. The one-event rule was already catching most of them in the digest.

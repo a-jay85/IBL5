@@ -181,6 +181,67 @@ class TradeProcessorTest extends TestCase
         $this->assertNotContains('COMMIT', $this->mockDb->getOperationLog());
     }
 
+    public function testUnknownSendingTeamRefusesPlayerLegWithoutUpdate(): void
+    {
+        $assetRepo = $this->createMock(TradeAssetRepositoryInterface::class);
+        $assetRepo->method('getPlayerById')->willReturn(['pid' => 7, 'pos' => 'PG', 'name' => 'Some Player']);
+        $assetRepo->expects($this->never())->method('updatePlayerTeam');
+
+        $result = $this->processLegFromUnknownSender($assetRepo, \Trading\TradeItemType::Player->value);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(TradeProcessor::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
+        $this->assertContains('ROLLBACK', $this->mockDb->getOperationLog());
+        $this->assertNotContains('COMMIT', $this->mockDb->getOperationLog());
+    }
+
+    public function testUnknownSendingTeamRefusesPickLegWithoutUpdate(): void
+    {
+        $assetRepo = $this->createMock(TradeAssetRepositoryInterface::class);
+        $assetRepo->method('getDraftPickById')->willReturn(['pickid' => 7, 'year' => 2030, 'teampick' => 'Team A', 'round' => 1]);
+        $assetRepo->expects($this->never())->method('updateDraftPickOwnerById');
+
+        $result = $this->processLegFromUnknownSender($assetRepo, \Trading\TradeItemType::DraftPick->value);
+
+        $this->assertFalse($result['success']);
+        $this->assertSame(TradeProcessor::ASSET_NOT_OWNED_ERROR, $result['error'] ?? null);
+        $this->assertContains('ROLLBACK', $this->mockDb->getOperationLog());
+        $this->assertNotContains('COMMIT', $this->mockDb->getOperationLog());
+    }
+
+    /**
+     * Accepts a one-leg offer whose sending team name resolves to no team ID.
+     *
+     * @return array{success: bool, error?: string, storytext?: string, storytitle?: string}
+     */
+    private function processLegFromUnknownSender(TradeAssetRepositoryInterface $assetRepo, string $itemType): array
+    {
+        $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $commonRepo->method('getTidFromTeamname')->willReturnCallback(
+            static fn (string $name): ?int => $name === 'Team B' ? 2 : null
+        );
+        $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferIdForUpdate')->willReturn([
+            ['itemid' => 7, 'itemtype' => $itemType, 'trade_from' => 'Ghost Team', 'trade_to' => 'Team B'],
+        ]);
+
+        $processor = new class(
+            $this->mockDb,
+            $commonRepo,
+            '',
+            $offerRepo,
+            $assetRepo,
+            self::createStub(TradeCashRepositoryInterface::class),
+            self::createStub(BuyoutLedgerRepositoryInterface::class),
+            self::createStub(Season::class),
+        ) extends TradeProcessor {
+            protected function createNewsStory(string $storytitle, string $storytext): void {}
+            protected function sendNotifications(array $parties, string $offeringTeamName, string $listeningTeamName, string $storytext): void {}
+        };
+
+        return $processor->processTrade(42);
+    }
+
     /**
      * Seam wiring: the trade channel logger is the injected spy, proven via reflection.
      * (The natural trade-channel log paths fire inside Discord's isPhpUnit() guard

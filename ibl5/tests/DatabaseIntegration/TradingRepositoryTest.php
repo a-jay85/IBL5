@@ -273,7 +273,7 @@ class TradingRepositoryTest extends DatabaseTestCase
     {
         $this->insertTestPlayer(200030109, 'Trade Update P', ['teamid' => 1]);
 
-        $affected = $this->assetRepo->updatePlayerTeam(200030109, 5);
+        $affected = $this->assetRepo->updatePlayerTeam(200030109, 5, 1);
         self::assertSame(1, $affected);
 
         $player = $this->assetRepo->getPlayerById(200030109);
@@ -286,8 +286,8 @@ class TradingRepositoryTest extends DatabaseTestCase
         $this->insertTestPlayer(200030150, 'Trade Round Trip P', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);
         $this->insertTestPlayer(200030151, 'Trade Bystander P', ['teamid' => 1, 'ordinal' => 5, 'dc_teamid' => 1]);
 
-        $this->assetRepo->updatePlayerTeam(200030150, 5);
-        $this->assetRepo->updatePlayerTeam(200030150, 1);
+        $this->assetRepo->updatePlayerTeam(200030150, 5, 1);
+        $this->assetRepo->updatePlayerTeam(200030150, 1, 5);
 
         $stmt = $this->db->prepare('SELECT teamid, dc_teamid FROM ibl_plr WHERE pid = ?');
         self::assertNotFalse($stmt);
@@ -317,7 +317,7 @@ class TradingRepositoryTest extends DatabaseTestCase
     {
         $pickId = $this->insertDraftPickRow(1, 1, 2031, 1);
 
-        $affected = $this->assetRepo->updateDraftPickOwnerById($pickId, 'Sharks', 2);
+        $affected = $this->assetRepo->updateDraftPickOwnerById($pickId, 'Sharks', 2, 1);
         self::assertSame(1, $affected);
 
         $pick = $this->assetRepo->getDraftPickById($pickId);
@@ -331,6 +331,49 @@ class TradingRepositoryTest extends DatabaseTestCase
         $stmt->close();
         self::assertNotNull($pickRow);
         self::assertSame(2, $pickRow['owner_teamid']);
+    }
+
+    public function testUpdatePlayerTeamChangesNothingWhenSenderDoesNotOwnPlayer(): void
+    {
+        $this->insertTestPlayer(200030152, 'Trade Guard P', ['teamid' => 1]);
+
+        self::assertSame(0, $this->assetRepo->updatePlayerTeam(200030152, 5, 2));
+        $unchanged = $this->assetRepo->getPlayerById(200030152);
+        self::assertNotNull($unchanged);
+        self::assertSame(1, $unchanged['teamid']);
+
+        self::assertSame(1, $this->assetRepo->updatePlayerTeam(200030152, 5, 1));
+        $moved = $this->assetRepo->getPlayerById(200030152);
+        self::assertNotNull($moved);
+        self::assertSame(5, $moved['teamid']);
+    }
+
+    public function testUpdateDraftPickOwnerByIdChangesNothingWhenSenderDoesNotOwnPick(): void
+    {
+        $pickId = $this->insertDraftPickRow(1, 1, 2031, 2);
+        $before = $this->assetRepo->getDraftPickById($pickId);
+        self::assertNotNull($before);
+
+        self::assertSame(0, $this->assetRepo->updateDraftPickOwnerById($pickId, 'Sharks', 2, 3));
+        $unchanged = $this->assetRepo->getDraftPickById($pickId);
+        self::assertNotNull($unchanged);
+        self::assertSame($before['ownerofpick'], $unchanged['ownerofpick']);
+        self::assertSame(1, $this->getDraftPickOwnerTeamId($pickId));
+
+        self::assertSame(1, $this->assetRepo->updateDraftPickOwnerById($pickId, 'Sharks', 2, 1));
+        self::assertSame(2, $this->getDraftPickOwnerTeamId($pickId));
+    }
+
+    private function getDraftPickOwnerTeamId(int $pickId): int
+    {
+        $stmt = $this->db->prepare('SELECT owner_teamid FROM ibl_draft_picks WHERE pickid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pickId);
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        self::assertNotNull($row);
+        return (int) $row['owner_teamid'];
     }
 
     // ── Single player/pick fetch ────────────────────────────────

@@ -34,6 +34,8 @@ class TradeWideUnitTest extends WideUnitTestCase
     {
         parent::setUp();
         $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        // An unknown sending team refuses the trade, so every name resolves here.
+        $commonRepo->method('getTidFromTeamname')->willReturn(1);
         $this->processor = new TradeProcessor($this->mockDb, $commonRepo);
         
         // Prevent Discord notifications during tests

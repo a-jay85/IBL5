@@ -54,9 +54,10 @@ interface TradeAssetRepositoryInterface
      *
      * @param int $playerId Player ID
      * @param int $newTeamId New team ID
-     * @return int Number of rows affected
+     * @param int $fromTeamId Team that must own the asset now; no row changes when it does not
+     * @return int Number of rows affected (0 when the sender no longer owns the asset)
      */
-    public function updatePlayerTeam(int $playerId, int $newTeamId): int;
+    public function updatePlayerTeam(int $playerId, int $newTeamId, int $fromTeamId): int;
 
     /**
      * Update draft pick owner
@@ -64,9 +65,10 @@ interface TradeAssetRepositoryInterface
      * @param int $pickId Pick ID
      * @param string $newOwner New owner team name
      * @param int $newOwnerId New owner team ID
-     * @return int Number of rows affected
+     * @param int $fromTeamId Team that must own the asset now; no row changes when it does not
+     * @return int Number of rows affected (0 when the sender no longer owns the asset)
      */
-    public function updateDraftPickOwnerById(int $pickId, string $newOwner, int $newOwnerId): int;
+    public function updateDraftPickOwnerById(int $pickId, string $newOwner, int $newOwnerId, int $fromTeamId): int;
 
     /**
      * Check if a player ID exists in the database

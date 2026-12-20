@@ -755,15 +755,28 @@ def resolve_all(
                                     decline_retries=retries)
 
 
+def _untracked_now(run: Callable[..., str]) -> frozenset:
+    """Untracked, non-ignored paths relative to the worktree root. -z keeps spaces and
+    quotes intact (the porcelain view quotes `"new dir/"`)."""
+    out = run("ls-files", "--others", "--exclude-standard", "-z")
+    return frozenset(_nul_paths(out))
+
+
 def abort_and_restore(
     run: Callable[..., str],
     *,
     worktree: str,
     pre_rebase_sha: str,
     reason: str,
+    untracked_before: Optional[frozenset] = None,
 ) -> NoReturn:
     """Abort any in-progress merge or rebase, hard-reset to pre_rebase_sha, then raise
-    HarnessError."""
+    HarnessError.
+
+    untracked_before is the untracked snapshot the run took before it started. When
+    given, untracked non-ignored files that appeared after it are removed after the
+    reset, and any that remain raise RESTORE-FAILED. None means no snapshot exists:
+    nothing is removed (backlog#2357)."""
     from .state import HarnessError
 
     run("merge", "--abort", check=False)
@@ -784,6 +797,15 @@ def abort_and_restore(
 
     run("reset", "--hard", pre_rebase_sha)
 
+    leftover: list[str] = []
+    if untracked_before is not None:
+        for rel in sorted(_untracked_now(run) - untracked_before):
+            try:
+                os.remove(os.path.join(worktree, rel))
+            except OSError:
+                pass
+        leftover = sorted(_untracked_now(run) - untracked_before)
+
     head = run("rev-parse", "HEAD").strip()
     entries = _status_entries(run("status", "--porcelain", "-z"))
     tracked_changes = [e for e in entries if e[0] != "??"]
@@ -792,6 +814,13 @@ def abort_and_restore(
         raise HarnessError(
             "rebase-conflict",
             f"RESTORE-FAILED: HEAD={head!r} status={porcelain!r}; {reason}",
+        )
+
+    if leftover:
+        raise HarnessError(
+            "rebase-conflict",
+            f"RESTORE-FAILED: new untracked files left after reset: "
+            f"{', '.join(leftover[:5])}; {reason}",
         )
 
     raise HarnessError("rebase-conflict", reason)

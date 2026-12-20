@@ -218,15 +218,15 @@ FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
 # Critical Files entries the plan marks as not edited. A tag whose note says the file
-# is edited outside the IBL5 diff (a jsb-native edit) still counts: see LOOP_EDIT_NOTE_RE.
+# is edited outside the IBL5 diff, or any note that names jsb-native, still counts: see LOOP_EDIT_NOTE_RE.
 # It errs toward a match: a wrong match only holds the loop longer.
-LOOP_EDIT_NOTE_RE='outside (the IBL5|this) diff|not this diff|IBL5 diff stays empty|committed to |(^|[^A-Za-z-])([Ee]dit(ed)?|[Cc]reated?|[Mm]odif(y|ied)) in '
+LOOP_EDIT_NOTE_RE='outside (the IBL5|this) diff|not this diff|IBL5 diff stays empty|committed to |jsb-native|(^|[^A-Za-z-])([Ee]dit(ed)?|[Cc]reated?|[Mm]odif(y|ied)) in '
 # The tag words must end the note or be followed by punctuation: "(verify with make test)"
 # is an instruction, not a tag. Tag words may stack, and "only" may follow them:
 # "(read-only reference)" and "(reference only)" are tags.
 LOOP_REF_TAG='reference|read-only|unchanged|context|verify|verification|template|no-edit|no-change'
-# Group 1 is the whole note inside the parens.
-LOOP_REF_RE="\\((($LOOP_REF_TAG)([[:space:]]+($LOOP_REF_TAG|only))*([[:space:]]*[^[:alnum:][:space:])][^)]*)?)\\)"
+# Group 1 is the whole note inside the parens, with one level of nested parens.
+LOOP_REF_RE="\\((($LOOP_REF_TAG)([[:space:]]+($LOOP_REF_TAG|only))*([[:space:]]*[^[:alnum:][:space:]()]([^()]|\\([^()]*\\))*)?)\\)"
 # One tagged entry: the last path word before the tag, the words between, and the tag.
 LOOP_REF_ENTRY_RE="[^[:space:]]*/[^[:space:]]*([[:space:]]+[^/[:space:]]+)*[[:space:]]*\`?$LOOP_REF_RE"
 LOOP_HOLD_FILE="$CACHE_DIR/jsb-parity-loop-hold"   # line 1: when the hold started; then each noted <kind>:<name>
@@ -671,11 +671,11 @@ foreign_is_own() { [ -n "$2" ] && grep -qixF -- "$2" <<< "$1"; }
 # A plan's ## Critical Files section decides when the file has one, minus entries
 # LOOP_REF_RE marks as not edited. A tag drops only the path just before it, so
 # other paths on the same line still count. A tag whose note matches LOOP_EDIT_NOTE_RE
-# keeps its path. A file with no such section (a plan-now
+# keeps its path. A note may hold one level of nested parens. A file with no such section (a plan-now
 # brief) is read whole.
 loop_target_hit() {
     trap - ERR
-    local f="$1" line hit entry tag scope=all
+    local f="$1" line hit entry note rest tag scope=all
     [ -f "$f" ] || return 1
     if grep -q '^## Critical [Ff]iles' "$f" 2>/dev/null; then scope=none; fi
     while IFS= read -r line || [ -n "$line" ]; do
@@ -687,12 +687,17 @@ loop_target_hit() {
         if [ "$scope" = cf ]; then
             while [[ $line =~ $LOOP_REF_ENTRY_RE ]]; do
                 entry="${BASH_REMATCH[0]}"
-                tag="(${BASH_REMATCH[2]})"
+                note="${BASH_REMATCH[2]}"
+                tag="($note)"
+                # Before nested notes parsed whole, a note ended at its first ")" and the
+                # text after it stayed on the line. Keep that text: the change only adds hits.
+                rest=""
+                case "$note" in *')'*) rest="${note#*)}" ;; esac
                 if [[ $tag =~ $LOOP_EDIT_NOTE_RE ]]; then
                     # Edited outside the IBL5 diff: drop the tag, keep the path.
-                    line=${line/"$entry"/"${entry%"$tag"} "}
+                    line=${line/"$entry"/"${entry%"$tag"} $rest "}
                 else
-                    line=${line/"$entry"/ }
+                    line=${line/"$entry"/" $rest "}
                 fi
             done
         fi

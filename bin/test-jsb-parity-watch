@@ -1074,6 +1074,31 @@ case_loop_targets_reference_entries() {
         '- `jsb-native/tools/parity_loop/route.py` (reference: not edited)'
 }
 
+case_loop_targets_jsb_native_notes() {
+    sandbox targets_jsbn
+    targets "context colon note" 0 "loop target: tools/parity_loop/" '## Critical Files' \
+        '- `tools/parity_loop/a.py` (context: separate jsb-native repo, Phase 4)'
+    targets "context dash note" 0 "loop target: tools/parity_loop/" '## Critical Files' \
+        '- `tools/parity_loop/b.py` (context — jsb-native repo)'
+    targets "IBL5 repo note" 1 "loop target: none" '## Critical Files' \
+        '- `tools/parity_loop/c.py` (context — the IBL5 repo)'
+    targets "jsbnative near miss" 1 "loop target: none" '## Critical Files' \
+        '- `tools/parity_loop/d.py` (reference: jsbnative mirror)'
+}
+
+case_loop_targets_nested_paren_notes() {
+    sandbox targets_nested
+    targets "issue example" 0 "loop target: tools/parity_loop/" '## Critical Files' \
+        '- `tools/parity_loop/notify.py` (reference: notify() changes; jsb-native file outside the IBL5 diff)'
+    # The edit cue sits only after the nested paren: BASH_REMATCH[2] must be the whole note.
+    targets "whole note" 0 "loop target: engine/" '## Critical Files' \
+        '- `engine/sim/a.go` (reference: notify() changes; edited in place)'
+    targets "text after nested paren still scanned" 0 "loop target: engine/" '## Critical Files' \
+        '- `ibl5/x.php` (reference: notify() lives in engine/sim/x.go)'
+    targets "nested note, no edit cue" 1 "loop target: none" '## Critical Files' \
+        '- `engine/sim/b.go` (reference: run() is read here)'
+}
+
 case_loop_targets_brief_fallback() {
     sandbox targets_brief
     targets "brief" 0 "loop target: tools/parity_loop/" '## Exploration pointers' '- `$JW/tools/parity_loop/route.py`'

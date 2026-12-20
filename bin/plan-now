@@ -708,6 +708,7 @@ DM_VERDICT=""   # the RESULT line, trimmed to what fits a phone notification
 DM_NEXT=""      # what happens next: queued, or waiting on you
 DM_PLAN=""      # the plan this run produced, when it is known
 DM_QUEUE_HINT=""  # "bin/automouse/queue <path>" on an unqueued outcome; set per outcome, never inherited
+DM_CLOSE_HINT=""  # "bin/backlog close <n> ..." when a no-plan run names its backlog issue, else empty
 DM_RESUME=""          # "bin/plan-now --resume <TS>" on a failed exit, else empty
 
 # Draft recovery. A run whose plan-architect was backgrounded and cut off leaves
@@ -741,6 +742,16 @@ draft_mtime() {
 run_slug() {
     grep -ioE 'branch slug[^`]{0,24}`[^`]+`' "$PROMPT" 2>/dev/null | head -1 \
         | grep -oE '`[^`]+`' | head -1 | tr -d '`'
+}
+# The backlog issue number on the prompt's `/plan` line, or nothing. Only that line
+# counts: the rest of a brief cites other issues as background. Two different
+# numbers also print nothing, because closing the wrong issue is worse than no hint.
+run_backlog_issue() {
+    local nums
+    nums=$(sed -n '/^\/plan /{p;q;}' "$PROMPT" 2>/dev/null \
+        | grep -oiE 'backlog#[0-9]+' | grep -oE '[0-9]+' | sort -u) || return 0
+    case "$nums" in *[!0-9]*) return 0 ;; esac
+    printf '%s\n' "$nums"
 }
 # Identity line: the first line of every plan-now log. bin/jsb-parity-watch links a
 # ledger row to its log by the slug= field. Keep the prefix and field order stable;
@@ -1063,6 +1074,11 @@ elif [ -n "$no_plan" ]; then
     DM_ICON="⏹️"; DM_VERDICT="no-plan — $no_plan"
     DM_NEXT="nothing queued — act on the reason above"
     DM_QUEUE_HINT=""
+    no_plan_issue=$(run_backlog_issue)
+    if [ -n "$no_plan_issue" ]; then
+        DM_CLOSE_HINT="bin/backlog close $no_plan_issue \"<what fixed it>\""
+        echo "plan-now: if the work is done, close its issue: $DM_CLOSE_HINT"
+    fi
 else
     # Recovery. Reached only when rc == 0 (the chain's first arm owns nonzero),
     # so "clean exit" — leg 1 of the queue gate — is already structural here.
@@ -1304,16 +1320,21 @@ resume: $DM_RESUME"
         msg="$msg
 queue after a fix: $DM_QUEUE_HINT"
     fi
+    if [ -n "${DM_CLOSE_HINT:-}" ]; then
+        msg="$msg
+if the work is done: $DM_CLOSE_HINT"
+    fi
     msg="$msg
 log: $LOG"
 
     # discord-dm spools an undeliverable DM and raises a macOS notification. The
     # verdict is in $LOG regardless, so ljob_dm_send only reports the failure.
-    # Only a clean ok and a usage pause stay in #dev. Every other verdict
-    # (no-plan, failed, degraded, unconfirmed, parked) needs the owner, so it
-    # goes to #errors.
+    # A clean ok, a usage pause and a no-plan halt go to #dev. A no-plan run ended
+    # correctly, and a post in #errors makes bin/errors-watch start a session that
+    # checks the same claim again (backlog#2576). Every other verdict (failed,
+    # degraded, unconfirmed, parked) goes to #errors.
     case "${DM_ICON:-}" in
-        "✅"|"⏸️") ljob_dm_send plan-now "$msg" ;;
+        "✅"|"⏸️"|"⏹️") ljob_dm_send plan-now "$msg" ;;
         *)         ljob_dm_send plan-now "$msg" --error ;;
     esac
 }

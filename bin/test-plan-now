@@ -714,7 +714,25 @@ want    "NO_PLAN DMs the halt icon"                   "$(dm)" "⏹️ plan-now:"
 want    "NO_PLAN DMs its verdict"                     "$(dm)" "RESULT no-plan — "
 want    "NO_PLAN DM carries the reason"               "$(dm)" "already merged as #1957 and #1958"
 want_no "NO_PLAN DM offers no review buttons"         "$(dm)" "--route"
-want    "NO_PLAN DM posts to #errors"                 "$(head -1 "$DM_LOG")" "ARGV: --error -"
+want    "NO_PLAN sends its DM"                        "$(head -1 "$DM_LOG")" "ARGV: "
+want_no "NO_PLAN DM posts to #dev, not #errors"       "$(head -1 "$DM_LOG")" "--error"
+want_no "NO_PLAN with no issue offers no close command" "$(dm)" "bin/backlog close"
+
+# backlog#2576: the DM names the close command for the issue on the /plan line, and
+# only that one. The brief's other issues are background.
+NPI_PROMPT="$TMP/npi-prompt.md"
+printf '/plan Resolve a-jay85/IBL5-backlog#2509 (a demo)\nBackground: backlog#1111.\n' > "$NPI_PROMPT"
+out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 run_case "$P" "NO_PLAN: already done")
+want    "NO_PLAN DM names the close command"      "$(dm)" "if the work is done: bin/backlog close 2509 "
+want    "NO_PLAN log names the close command"     "$out"  "bin/backlog close 2509 "
+want_no "NO_PLAN ignores issues in the brief body" "$(dm)" "1111"
+out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 STUB_RC=1 run_case "$P" "NO_PLAN: already done")
+want    "a failed run still posts to #errors"     "$(head -1 "$DM_LOG")" "ARGV: --error -"
+want_no "a failed run offers no close command"    "$(dm)" "bin/backlog close"
+printf '/plan Resolve backlog#2509 and backlog#2518\n' > "$NPI_PROMPT"
+out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 run_case "$P" "NO_PLAN: already done")
+want    "two issues on the /plan line still finish"     "$out"  "RESULT no-plan"
+want_no "two issues on the /plan line give no command"  "$(dm)" "bin/backlog close"
 
 # The real bug's guess named a PEER's plan that appeared mid-run. The slugless
 # prompt keeps both recovery legs out, so only the guess branch could name it.

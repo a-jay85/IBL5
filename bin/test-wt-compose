@@ -138,8 +138,18 @@ echo "ARGV $*" >> "$DOCKER_LOG"
 case "${1:-}" in
     compose)
         exit "${STUB_COMPOSE_RC:-0}" ;;
-    network)
-        if [ "${2:-}" = ls ] && [ -n "${STUB_NETWORKS-}" ]; then printf '%s\n' "$STUB_NETWORKS"; fi
+    network|volume)
+        # STUB_NETWORKS / STUB_VOLUMES lines are "<name> [<compose project label>]"; the
+        # label is printed only when the --format asks for it.
+        if [ "${2:-}" = ls ]; then
+            if [ "$1" = network ]; then rows="${STUB_NETWORKS-}"; else rows="${STUB_VOLUMES-}"; fi
+            if [ -n "$rows" ]; then
+                case " $* " in
+                    *.Label*) printf '%s\n' "$rows" ;;
+                    *)        printf '%s\n' "$rows" | cut -d' ' -f1 ;;
+                esac
+            fi
+        fi
         exit 0 ;;
     ps)
         if [ -n "${STUB_PS_NAMES-}" ]; then printf '%s\n' "$STUB_PS_NAMES"; fi
@@ -148,6 +158,12 @@ case "${1:-}" in
         case " $* " in
             *" --format "*)
                 if [ "${STUB_INSPECT_FAIL-}" = 1 ]; then exit 1; fi
+                # Like real docker: a missing container prints an empty line, then fails.
+                if [ "${STUB_INSPECT_MISSING-}" = 1 ] \
+                    && ! printf '%s\n' "${STUB_PS_NAMES-}" | grep -qxF -- "${2:-}"; then
+                    echo
+                    exit 1
+                fi
                 printf '%s\n' "${STUB_LABEL-}"
                 exit 0 ;;
         esac
@@ -208,7 +224,9 @@ new_fx() {
     : > "$DOCKER_LOG"
     export DOCKER_LOG
     STUB_PS_NAMES="" STUB_LABEL="" STUB_INSPECT_FAIL="" STUB_PR="" STUB_COMPOSE_RC="" STUB_NETWORKS=""
+    STUB_VOLUMES="" STUB_INSPECT_MISSING=""
     export STUB_PS_NAMES STUB_LABEL STUB_INSPECT_FAIL STUB_PR STUB_COMPOSE_RC STUB_NETWORKS
+    export STUB_VOLUMES STUB_INSPECT_MISSING
 }
 
 # new_unit — a scratch REPO_ROOT (UR) holding docker/worktree-compose.yml, for the lib's
@@ -223,7 +241,9 @@ new_unit() {
     : > "$DOCKER_LOG"
     export DOCKER_LOG
     STUB_PS_NAMES="" STUB_LABEL="" STUB_INSPECT_FAIL="" STUB_PR="" STUB_COMPOSE_RC="" STUB_NETWORKS=""
+    STUB_VOLUMES="" STUB_INSPECT_MISSING=""
     export STUB_PS_NAMES STUB_LABEL STUB_INSPECT_FAIL STUB_PR STUB_COMPOSE_RC STUB_NETWORKS
+    export STUB_VOLUMES STUB_INSPECT_MISSING
 }
 
 # mk_wt <name> — a worktree dir that wt-up's config safety nets skip.
@@ -319,6 +339,80 @@ chk_log_line "ARGV network rm ibl5-ghost_default"
 chk_log_absent '^ARGV network rm orphan-proj_default$'
 chk_log_line "ARGV image inspect ibl5-ghost-php"
 chk_log_line "ARGV image inspect ibl5-ghost-browsersync"
+case_end
+
+# chk_removed <line>...: the volume and network removals of this run are exactly these.
+chk_removed() {
+    chk_eq "removals" "$(printf '%s\n' "$@" | sort)" \
+        "$(grep -E '^ARGV (volume|network) rm ' "$DOCKER_LOG" | sed -E 's/^ARGV //' | sort)"
+}
+
+# Orphan cleanup must not reach another slug's stack, the main stack or the shared proxy.
+new_fx
+STUB_PS_NAMES=ibl5-php-foo STUB_LABEL=ibl5-foo
+STUB_VOLUMES='ibl5-foo_db-data ibl5-foo
+ibl5-foo_vendor-data ibl5-foo
+ibl5-foo-v2_db-data ibl5-foo-v2
+ibl5-foo_bar_db-data ibl5-foo_bar
+ibl5_ibl5-mariadb-data ibl5'
+STUB_NETWORKS='ibl5-foo_default ibl5-foo
+ibl5-foo-v2_default ibl5-foo-v2
+ibl5-foo_bar_default ibl5-foo_bar
+ibl5_default ibl5
+ibl5-proxy ibl5'
+run_down foo
+case_begin "down: orphan foo spares foo-v2 and foo_bar"
+chk_eq "exit code" 0 "$RC"
+chk_removed "volume rm ibl5-foo_db-data" "volume rm ibl5-foo_vendor-data" \
+    "network rm ibl5-foo_default"
+case_end
+
+# Unlabelled resources: only the exact <project>_<key> name counts.
+new_fx
+STUB_PS_NAMES=ibl5-php-pr-7 STUB_LABEL=ibl5-pr-7
+STUB_VOLUMES=$'ibl5-pr-7_db-data\nibl5-pr-70_db-data'
+STUB_NETWORKS=$'ibl5-pr-7_default\nibl5-pr-70_default'
+run_down pr-7
+case_begin "down: orphan pr-7 spares pr-70"
+chk_eq "exit code" 0 "$RC"
+chk_removed "volume rm ibl5-pr-7_db-data" "network rm ibl5-pr-7_default"
+case_end
+
+# A label project that differs from the convention: its volumes and the slug's
+# convention volume both go.
+new_fx
+STUB_PS_NAMES=ibl5-php-foo STUB_LABEL=custom-proj
+STUB_VOLUMES=$'custom-proj_db-data custom-proj\nibl5-foo_db-data ibl5-foo\nibl5-foo-v2_db-data ibl5-foo-v2'
+STUB_NETWORKS='custom-proj_default custom-proj'
+run_down foo
+case_begin "down: orphan custom project volumes"
+chk_eq "exit code" 0 "$RC"
+chk_removed "volume rm custom-proj_db-data" "volume rm ibl5-foo_db-data" \
+    "network rm custom-proj_default"
+case_end
+
+# Only the db container is left, so the php label read fails the way real docker does.
+new_fx
+STUB_PS_NAMES=ibl5-db-foo STUB_INSPECT_MISSING=1
+STUB_VOLUMES=$'ibl5-foo_db-data ibl5-foo\nibl5-foo-v2_db-data ibl5-foo-v2'
+STUB_NETWORKS=$'ibl5-foo_default ibl5-foo\nibl5-foo-v2_default ibl5-foo-v2\nibl5-proxy ibl5'
+run_down foo
+case_begin "down: orphan without php container"
+chk_eq "exit code" 0 "$RC"
+chk_removed "volume rm ibl5-foo_db-data" "network rm ibl5-foo_default"
+chk_log_line "ARGV image inspect ibl5-foo-php"
+case_end
+
+# A php container labelled with the main project must not take the shared stack with it.
+new_fx
+STUB_PS_NAMES=ibl5-php-foo STUB_LABEL=ibl5
+STUB_VOLUMES='ibl5_ibl5-mariadb-data ibl5'
+STUB_NETWORKS=$'ibl5_default ibl5\nibl5-proxy ibl5'
+run_down foo
+case_begin "down: orphan never removes the main project"
+chk_eq "exit code" 0 "$RC"
+chk_removed
+chk_log_absent '^ARGV (image inspect|rmi) ibl5-php$'
 case_end
 
 # run_stop <args...> — wt-down with the given args (no implicit --force); sets OUT and RC.

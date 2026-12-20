@@ -111,12 +111,13 @@ mk_recorder() {
         printf ': >%q\n' "$BASE_TMP/called"
         printf 'printf "%%s\\n" "$@" >%q\n' "$BASE_TMP/argv"
         printf 'pwd >%q\n' "$BASE_TMP/cwd"
+        printf 'printf "%%s\\n" "${FORCE_PROMPT_CACHING_5M:-unset}" >%q\n' "$BASE_TMP/cache5m"
         printf 'printf "%%s\\n" %q\n' "$(env_json "$(printf 'default\nrecorded')")"
     } >"$f"
     chmod +x "$f"
 }
 
-reset_recorder() { rm -f "$BASE_TMP/called" "$BASE_TMP/argv" "$BASE_TMP/cwd"; }
+reset_recorder() { rm -f "$BASE_TMP/called" "$BASE_TMP/argv" "$BASE_TMP/cwd" "$BASE_TMP/cache5m"; }
 
 # run_hint <judge-path> [hint args...] — sets RC; output in $OUT, stderr in $ERR.
 run_hint() {
@@ -638,6 +639,13 @@ printf 'STDIN-SENTINEL\n' | PLAN_TIER_HINT_CLAUDE="$BASE_TMP/judge-rec" \
     "$HINT" --brief "$J17_BRIEF" >"$OUT" 2>"$ERR"
 expect_eq "J24 prompt lacks the stdin text" "0" \
     "$(awk '/STDIN-SENTINEL/ { n++ } END { print n + 0 }' "$BASE_TMP/argv")"
+
+echo
+echo "== J25 the judge call uses the 5-minute prompt cache =="
+reset_recorder
+env -u FORCE_PROMPT_CACHING_5M PLAN_TIER_HINT_CLAUDE="$BASE_TMP/judge-rec" \
+    "$HINT" --desc 'some task' </dev/null >"$OUT" 2>"$ERR"
+expect_eq "J25 judge sees FORCE_PROMPT_CACHING_5M=1" "1" "$(cat "$BASE_TMP/cache5m" 2>/dev/null)"
 
 echo
 echo "== static drift assertions =="

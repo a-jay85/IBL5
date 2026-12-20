@@ -751,6 +751,12 @@ can do it, and stop any watcher this session started (`TaskStop`).
   turned that off on 2026-11-23.
 - **This session.** Use it only while the owner is still answering cards and the job will
   land inside the hour.
+- **A check that comes back to this session.** Run `date` and set the check for at most 50
+  minutes from now. The cache lasts one hour from this session's last request, so 50 minutes
+  leaves room for a late start. When the work needs longer than that, still book 50 minutes.
+  If it is not done at that check, move the same task another 50 minutes out and end the
+  turn. Put this limit in the task's prompt, because the prompt may be all a later wake
+  reads. Book one task that covers every PR still waiting.
 
 ### Adding the human-approved label
 

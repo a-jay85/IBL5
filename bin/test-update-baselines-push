@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Runs the real "Commit updated baselines" step from
+# .github/workflows/tests.yml against scratch git repos in one mktemp dir,
+# under both shells Actions could use (a-jay85/IBL5-backlog#2376).
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WF="$ROOT/.github/workflows/tests.yml"
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+PASS=0 FAIL=0
+
+command -v ruby >/dev/null 2>&1 || { echo "FAIL setup: ruby not found; it parses $WF"; exit 1; }
+STEP="$T/step.sh"
+ruby -ryaml -e '
+  f = ARGV[0]
+  wf = YAML.respond_to?(:unsafe_load_file) ? YAML.unsafe_load_file(f) : YAML.load_file(f)
+  abort "workflow sets defaults:; update this harness" if wf.key?("defaults")
+  job = wf.fetch("jobs").fetch("update-baselines")
+  abort "update-baselines sets defaults:; update this harness" if job.key?("defaults")
+  step = job.fetch("steps").find { |s| s["name"] == "Commit updated baselines" }
+  abort "step Commit updated baselines not found" if step.nil?
+  abort "step sets shell:; update this harness" if step.key?("shell")
+  abort "working-directory is not ibl5" unless step["working-directory"] == "ibl5"
+  File.write(ARGV[1], step.fetch("run"))
+' "$WF" "$STEP" || { echo "FAIL setup: could not extract the step"; exit 1; }
+
+export HOME="$T/home" GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GITHUB_SHA
+mkdir -p "$HOME"
+git config --global init.defaultBranch master
+git config --global user.name 'Fixture Setup'
+git config --global user.email setup@example.invalid
+git config --global commit.gpgsign false
+
+BOT='github-actions[bot]'
+SUBJ='ci: update coverage & PHPStan baseline snapshots [auto]'
+
+# commit_as lives in a file so the pre-push hook below can source it too.
+cat > "$T/lib.sh" <<'LIB'
+# commit_as <clone> <author> <path> <content> <subject>
+commit_as() {
+  git -C "$1" fetch -q origin master
+  git -C "$1" merge -q FETCH_HEAD
+  mkdir -p "$(dirname "$1/$3")"
+  printf '%s\n' "$4" > "$1/$3"
+  git -C "$1" add -A
+  git -C "$1" -c user.name="$2" -c user.email=fixture@example.invalid commit -qm "$5"
+  git -C "$1" push -q origin master
+}
+LIB
+# shellcheck source=/dev/null
+. "$T/lib.sh"
+
+# Seed master: human PR A merged, coverage 80.
+git init -q --bare "$T/seed.git"
+git clone -q "$T/seed.git" "$T/seedwork" 2>/dev/null
+mkdir -p "$T/seedwork/ibl5"
+printf '{"percentage": 80}\n' > "$T/seedwork/ibl5/coverage-baseline.json"
+printf '{"ibl.example": 1}\n' > "$T/seedwork/ibl5/phpstan-baseline-counts.json"
+printf 'seed\n' > "$T/seedwork/README"
+git -C "$T/seedwork" add -A
+git -C "$T/seedwork" -c user.name='Dev Human' commit -qm 'feat: PR A'
+git -C "$T/seedwork" push -q origin master
+
+# new_case <name> <shell>: origin copy, depth-1 run clone (actions/checkout
+# default) holding this run's synced coverage 81, and a full dev clone.
+new_case() {
+  C="$T/case-$1-$2"
+  mkdir -p "$C"
+  cp -R "$T/seed.git" "$C/origin.git"
+  git clone -q --depth=1 --branch master "file://$C/origin.git" "$C/run"
+  RUN_SHA=$(git -C "$C/run" rev-parse HEAD)
+  printf '{"percentage": 81}\n' > "$C/run/ibl5/coverage-baseline.json"
+  git clone -q "file://$C/origin.git" "$C/dev"
+}
+
+# reject_first_push <author> <path> <content> <subject>: the run clone's
+# pre-push hook lands one commit on origin from dev, then fails that push.
+reject_first_push() {
+  mkdir -p "$C/hooks"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf '[ -e %q ] && exit 0\n' "$C/hook-fired"
+    printf ': > %q\n' "$C/hook-fired"
+    printf 'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX\n'
+    printf '. %q\n' "$T/lib.sh"
+    printf 'commit_as %q %q %q %q %q >/dev/null 2>&1\n' "$C/dev" "$1" "$2" "$3" "$4"
+    printf 'exit 1\n'
+  } > "$C/hooks/pre-push"
+  chmod +x "$C/hooks/pre-push"
+  git -C "$C/run" config core.hooksPath "$C/hooks"
+}
+
+run_step() {
+  local -a sh
+  case "$1" in
+    e) sh=(bash -e) ;;
+    pipefail) sh=(bash --noprofile --norc -eo pipefail) ;;
+  esac
+  RC=0
+  (cd "$C/run/ibl5" && GITHUB_SHA="$RUN_SHA" "${sh[@]}" "$STEP") > "$C/out.txt" 2>&1 || RC=$?
+}
+
+# expect <case> <shell> <want-rc> <want-master-coverage> <want-output-substring>
+expect() {
+  local got
+  got=$(git -C "$C/origin.git" show master:ibl5/coverage-baseline.json)
+  if [ "$RC" = "$3" ] && [ "$got" = "{\"percentage\": $4}" ] \
+      && grep -q --fixed-strings -- "$5" "$C/out.txt"; then
+    echo "PASS $1 [$2]"; PASS=$((PASS + 1))
+  else
+    echo "FAIL $1 [$2]: rc=$RC want $3; master coverage=$got want $4; want output: $5"
+    sed 's/^/    | /' "$C/out.txt" | tail -n 15
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+for sh in e pipefail; do
+  new_case clean-human-newer "$sh"
+  commit_as "$C/dev" 'Dev Human' README b 'feat: PR B'
+  run_step "$sh"
+  expect clean-human-newer "$sh" 0 80 "skipping this run's commit"
+
+  new_case bot-only-newer "$sh"
+  commit_as "$C/dev" "$BOT" .claude/rules/codebase-map.md map 'ci: regenerate codebase-map [auto]'
+  run_step "$sh"
+  expect bot-only-newer "$sh" 0 81 'master -> master'
+
+  new_case nothing-newer "$sh"
+  run_step "$sh"
+  expect nothing-newer "$sh" 0 81 'master -> master'
+
+  new_case conflict-human-newer "$sh"
+  commit_as "$C/dev" 'Dev Human' ibl5/coverage-baseline.json '{"percentage": 79}' 'feat: PR B'
+  run_step "$sh"
+  expect conflict-human-newer "$sh" 0 79 "skipping this run's commit"
+
+  new_case conflict-bot-only "$sh"
+  commit_as "$C/dev" "$BOT" ibl5/coverage-baseline.json '{"percentage": 82}' "$SUBJ"
+  run_step "$sh"
+  expect conflict-bot-only "$sh" 0 81 'master -> master'
+
+  new_case reject-then-human "$sh"
+  reject_first_push 'Dev Human' README b 'feat: PR B'
+  run_step "$sh"
+  expect reject-then-human "$sh" 0 80 'Baseline push rejected (attempt 1/3)'
+
+  new_case reject-then-bot "$sh"
+  reject_first_push "$BOT" .claude/rules/codebase-map.md map 'ci: regenerate codebase-map [auto]'
+  run_step "$sh"
+  expect reject-then-bot "$sh" 0 81 'Baseline push rejected (attempt 1/3)'
+
+  new_case near-miss-author "$sh"
+  commit_as "$C/dev" 'github-actions[bot]-mirror' README b 'feat: PR B'
+  run_step "$sh"
+  expect near-miss-author "$sh" 0 80 "skipping this run's commit"
+
+  new_case pull-fails-before-rebase "$sh"
+  git -C "$C/run" remote set-url origin "file://$C/missing.git"
+  run_step "$sh"
+  expect pull-fails-before-rebase "$sh" 1 80 '::error::git pull --rebase failed before any rebase started.'
+done
+
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

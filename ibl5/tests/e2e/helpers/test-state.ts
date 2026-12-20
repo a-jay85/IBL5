@@ -155,6 +155,34 @@ export async function deleteAwardsAfter(
   }
 }
 
+export interface PlantedStatLeader {
+  /** The player's name in ibl_plr. */
+  full_name: string;
+  /** The same name as the .car file holds it: cut to 16 characters. */
+  car_name: string;
+}
+
+/**
+ * Plant (or remove) one made-up stat leader with the IBL5.awa and IBL5.car files the
+ * season-end import reads. The player is 1st in scoring and in rebounding, and the
+ * rebounding spot already holds their cut-off name. Fails if a real file is there.
+ */
+export async function setStatLeaderFiles(
+  request: APIRequestContext,
+  year: number,
+  present: boolean,
+): Promise<PlantedStatLeader> {
+  const response = await request.delete(
+    `test-state.php?action=set-stat-leader-files&year=${year}&present=${present ? 1 : 0}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php set-stat-leader-files failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return (await response.json()) as PlantedStatLeader;
+}
+
 export interface PlrSnapshots {
   /** Phases saved for this player, in alphabetical order. */
   phases: string[];

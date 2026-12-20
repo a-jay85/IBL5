@@ -1255,4 +1255,24 @@ class JsbImportRepositoryTest extends DatabaseTestCase
 
         self::assertSame($first, $second);
     }
+
+    public function testLeaderSpotHasPlayerMatchesEitherName(): void
+    {
+        $this->insertAwardRow('Hanamichi Sakura', 'Scoring Leader (1st)', 2091);
+        $this->insertAwardRow('Hanamichi Sakuragi', 'Assists Leader (2nd)', 2091);
+
+        self::assertTrue($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura'));
+        self::assertTrue($this->repo->leaderSpotHasPlayer(2091, 'Assists Leader (2nd)', 'Hanamichi Sakuragi', 'Hanamichi Sakura'));
+    }
+
+    public function testLeaderSpotHasPlayerIgnoresOtherSpotsAndPlayers(): void
+    {
+        $this->insertAwardRow('Hanamichi Sakura', 'Scoring Leader (1st)', 2091);
+        $injection = 'O"Brien\' OR \'1\'=\'1';
+
+        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (2nd)', 'Hanamichi Sakuragi', 'Hanamichi Sakura'));
+        self::assertFalse($this->repo->leaderSpotHasPlayer(2092, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura'));
+        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', 'Zebulon Quartermaine', 'Zebulon Quarterm'));
+        self::assertFalse($this->repo->leaderSpotHasPlayer(2091, 'Scoring Leader (1st)', $injection, $injection));
+    }
 }

@@ -54,8 +54,8 @@ class AwaImporter
 
             foreach ($season['stat_leaders'] as $category => $leaders) {
                 foreach ($leaders as $leader) {
-                    $playerName = $pidNameMap[$leader['pid']] ?? null;
-                    if ($playerName === null) {
+                    $carName = $pidNameMap[$leader['pid']] ?? null;
+                    if ($carName === null) {
                         $result->addSkipped();
                         continue;
                     }
@@ -67,8 +67,15 @@ class AwaImporter
                     }
 
                     $awardName = $category . ' ' . self::RANK_SUFFIXES[$rankIndex];
+                    $playerName = $carName;
 
                     try {
+                        // .car names are cut at 16 characters and drop "(I)"; ibl_plr.name is the canonical form.
+                        $playerName = $this->repository->getPlayerName($leader['pid']) ?? $carName;
+                        if ($this->repository->leaderSpotHasPlayer($season['year'], $awardName, $playerName, $carName)) {
+                            $result->addSkipped();
+                            continue;
+                        }
                         $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName);
                         $result->recordUpsert($affected);
                     } catch (\RuntimeException $e) {

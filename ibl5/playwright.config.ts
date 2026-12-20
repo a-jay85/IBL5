@@ -82,6 +82,7 @@ export default defineConfig({
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
+        /updater-retired-players\.spec\.ts$/,
       ],
     },
     {
@@ -152,6 +153,7 @@ export default defineConfig({
       // updater-season-rollover runs the updater, moves the season to the next year, then restores every table.
       // It also plants saves in both season folders, which would change what any other updater press imports.
       // updater-preseason-heat-snapshot runs the updater and changes the season phase row.
+      // updater-retired-players does too, and plants a loose save that any other updater press would import.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -179,6 +181,7 @@ export default defineConfig({
         /draft-class-upload\.spec\.ts$/,
         /updater-season-rollover\.spec\.ts$/,
         /updater-preseason-heat-snapshot\.spec\.ts$/,
+        /updater-retired-players\.spec\.ts$/,
       ],
     },
   ],

@@ -176,6 +176,7 @@ hs_t_same "trigger-wf: checkout, closed read, then pending post" "$(awk '/- name
 want "trigger-wf: mark-pending publishes closed" "$HS_T_MP" 'closed: ${{ steps.closed.outputs.closed }}'
 want "trigger-wf: evaluate skips a closed PR" "$(hs_wf_job "$HS_T_WF" human-signoff)" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' }}"
 want "trigger-wf: post-status skips a closed PR" "$HS_T_POST" "needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name"
+want "trigger-wf: post-status skips a merged-head verdict" "$HS_T_POST" "needs.human-signoff.outputs.verdict != 'skip-merged' }}"
 want "trigger-wf: needs-a-human-label needs an evaluate PR and state" "$HS_T_LABEL" "needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != ''"
 want "trigger-wf: fingerprint needs a finished evaluate" "$(hs_wf_job "$HS_T_WF" human-approved-fingerprint)" "(needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success')"
 
@@ -2223,7 +2224,7 @@ hs_if_expect() {
     case "$1" in
         mark-pending) printf '%s\n' "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/human-signoff-trigger.yml')" ;;
         human-signoff) printf '%s\n' "!cancelled() && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true'" ;;
-        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
+        post-status) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged'" ;;
         needs-a-human-label) printf '%s\n' "!cancelled() && needs.human-signoff.result != 'cancelled' && needs.human-signoff.outputs.pr != '' && needs.human-signoff.outputs.state != '' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         human-approved-fingerprint) printf '%s\n' "!cancelled() && (needs.human-signoff.result == 'failure' || needs.human-signoff.result == 'success') && (needs.human-signoff.outputs.verdict == 'record' || needs.human-signoff.outputs.verdict == 'drop' || (needs.human-signoff.outputs.stale_record == 'true' && needs.human-signoff.outputs.verdict == 'superseded')) && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')" ;;
         *) return 1 ;;
@@ -3924,6 +3925,8 @@ rm -rf "$TT"
 # hs_resolve_pr: the fetcher prints a canned commits/<sha>/pulls body, or fails on FAIL.
 RP_SHA=abc123
 rp_pr() { jq -n --argjson n "$1" --arg st "$2" --arg h "$3" --arg b "$4" '{number:$n,state:$st,head:{sha:$h},base:{ref:$b}}'; }
+hm_pr() { jq -n --argjson n "$1" --arg st "$2" --arg h "$3" --arg b "$4" --arg m "$5" '{number:$n,state:$st,head:{sha:$h},base:{ref:$b},merged_at:(if $m == "" then null else $m end)}'; }
+HM_MERGED_BODY="[$(hm_pr 7 closed aaa master 2026-12-20T19:56:00Z)]"
 rp_run() { # name expected_rc expected_out json-or-FAIL
     local out rc
     out=$(RP_J="$4" bash -c 'set -euo pipefail; source "$1"; rp_fetch() { if [ "$RP_J" = FAIL ]; then return 1; fi; printf "%s" "$RP_J"; }; hs_resolve_pr "$2" rp_fetch' _ "$LIB" "$RP_SHA" 2>&1); rc=$?
@@ -3957,6 +3960,104 @@ mp_run "an empty list" 1 "" "[]"
 mp_run "a body that is not a list" 1 "" '{"message":"Not Found"}'
 mp_run "a failing fetcher" 1 "" FAIL
 mp_run "one open master PR among others" 0 43 "$( { rp_pr 41 closed "$RP_SHA" master; rp_pr 43 open def456 master; rp_pr 44 open def456 develop; } | jq -s .)"
+
+# ---- hs_head_pr_merged (ADR-0062 Update 2026-12-20) ----
+# The fetcher prints a canned commits/<sha>/pulls body, fails on FAIL, or prints
+# a merged body and then fails on FAILMERGED.
+hm_run() { # name expected_rc json-or-FAIL-or-FAILMERGED
+    local rc=0
+    HM_BODY="$3" HM_MERGED_BODY="$HM_MERGED_BODY" bash -c 'set -euo pipefail; source "$1"; hm_fetch() { case "$HM_BODY" in FAIL) return 1 ;; FAILMERGED) printf "%s\n" "$HM_MERGED_BODY"; return 1 ;; *) printf "%s\n" "$HM_BODY" ;; esac; }; hs_head_pr_merged aaa hm_fetch' _ "$LIB" >/dev/null 2>&1 || rc=$?
+    expect "head-merged: $1" "$2" "$rc"
+}
+HM_M=2026-12-20T19:56:00Z
+hm_run "merged into master" 0 "[$(hm_pr 7 closed aaa master "$HM_M")]"
+hm_run "closed unmerged" 1 "[$(hm_pr 7 closed aaa master '')]"
+hm_run "open PR" 1 "[$(hm_pr 7 open aaa master '')]"
+hm_run "merged into a non-master base" 1 "[$(hm_pr 7 closed aaa develop "$HM_M")]"
+hm_run "merged PR with another head sha" 1 "[$(hm_pr 7 closed bbb master "$HM_M")]"
+hm_run "fetch fails" 1 FAIL
+hm_run "fetch fails after printing a merged body" 1 FAILMERGED
+hm_run "object body wrapping a merged PR" 1 "{\"x\":$(hm_pr 7 closed aaa master "$HM_M")}"
+hm_run "malformed body" 1 'not json'
+hm_run "empty array" 1 '[]'
+hm_run "two merged PRs into master" 0 "[$(hm_pr 7 closed aaa master "$HM_M"),$(hm_pr 8 closed aaa master "$HM_M")]"
+hm_run "open and merged on one sha" 0 "[$(hm_pr 9 open aaa master ''),$(hm_pr 7 closed aaa master "$HM_M")]"
+
+# ---- merged-head skip: replay the evaluate step's own text ----
+# Lift the skip-plus-hold range from the workflow and run it with canned API bodies.
+MS_WF="$REPO_ROOT/.github/workflows/human-signoff.yml"
+MS_ANCHORS=$(command grep -c '# Merged-head skip (ADR-0062 Update 2026-12-20)' "$MS_WF" || true)
+if [ "$MS_ANCHORS" = 1 ]; then h_pass "merged-skip replay: anchor is unique"; else h_fail "merged-skip replay: anchor is unique" "found $MS_ANCHORS"; fi
+ms_extract() { awk '/# Merged-head skip \(ADR-0062 Update 2026-12-20\)/ { p = 1 } p && /PR_AUTHOR=\$\(jq -r/ { exit } p { print }' "$1"; }
+MS_BLOCK=$(ms_extract "$MS_WF")
+if [[ "$MS_BLOCK" == *hs_head_pr_merged* && "$MS_BLOCK" == *verdict=skip-merged* && "$MS_BLOCK" == *verdict=hold* ]]; then
+    h_pass "merged-skip replay: block is on target"
+else
+    h_fail "merged-skip replay: block is on target" "block lacks hs_head_pr_merged, verdict=skip-merged or verdict=hold"
+fi
+MS_ADMIN_HEAD=$(awk '/if \[ -z "\$PR" \] \|\|/ { exit } { print }' <<< "$MS_BLOCK")
+MS_ADMIN_HOLD=$(awk '/if \[ -z "\$PR" \] \|\|/ { p = 1 } p { print }' <<< "$MS_BLOCK")
+MS_A1=$(command grep -c -- '--admin' <<< "$MS_ADMIN_HEAD" || true)
+MS_A2=$(command grep -c -- '--admin' <<< "$MS_ADMIN_HOLD" || true)
+if [ "$MS_A1" = 0 ] && [ "$MS_A2" = 1 ]; then h_pass "merged-skip replay: --admin only on the hold branch"; else h_fail "merged-skip replay: --admin only on the hold branch" "skip side $MS_A1, hold side $MS_A2"; fi
+# ms_eval <block> <mode> <trust_rc> <body|FAIL|FAILMERGED>: sets MS_VERDICT (joined verdict= values) and MS_OUT.
+ms_eval() {
+    # shellcheck disable=SC2016  # $1.. expand inside the child bash
+    MS_OUT=$(MS_B="$1" MS_MODE="$2" MS_TRUST="$3" HM_BODY="$4" HM_MERGED_BODY="$HM_MERGED_BODY" bash -c '
+        set -euo pipefail
+        source "$1"
+        HEAD_SHA=aaa GH_REPO=o/r
+        RUNNER_TEMP=$(mktemp -d); GITHUB_OUTPUT="$RUNNER_TEMP/out"; : > "$GITHUB_OUTPUT"
+        hs_fetch_commit_pulls() { case "$HM_BODY" in FAIL) return 1 ;; FAILMERGED) printf "%s\n" "$HM_MERGED_BODY"; return 1 ;; *) printf "%s\n" "$HM_BODY" ;; esac; }
+        gh() { echo "{}" > "$RUNNER_TEMP/hs-pr.json"; }
+        MODE="$MS_MODE"; TRUST_RC="$MS_TRUST"
+        if [ "$MODE" = dispatch ]; then PR=""; else PR=$(hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""; fi
+        trap '"'"'echo "VERDICT=$(sed -n "s/^verdict=//p" "$GITHUB_OUTPUT" | paste -sd, -)"'"'"' EXIT
+        eval "$MS_B"
+    ' _ "$LIB" 2>&1) || true
+    MS_VERDICT=$(sed -n 's/^VERDICT=//p' <<< "$MS_OUT")
+}
+ms_case() { # name mode trust_rc body want_verdict want_admin
+    ms_eval "$MS_BLOCK" "$2" "$3" "$4"
+    local admin=0
+    if [[ "$MS_OUT" == *--admin* ]]; then admin=1; fi
+    if [ "$MS_VERDICT" = "$5" ] && [ "$admin" = "$6" ]; then
+        h_pass "merged-skip replay: $1"
+    else
+        h_fail "merged-skip replay: $1" "verdict [$MS_VERDICT] want [$5], admin $admin want $6"
+    fi
+    if [ "$5" = skip-merged ]; then
+        if [[ "$MS_OUT" == *"::notice title=Human sign-off skipped::"* ]]; then h_pass "merged-skip replay: $1 prints the notice"; else h_fail "merged-skip replay: $1 prints the notice"; fi
+    fi
+}
+MS_MERGED="[$(hm_pr 7 closed aaa master "$HM_M")]"
+MS_OPEN="[$(hm_pr 7 open aaa master '')]"
+MS_BOTH="[$(hm_pr 9 open aaa master ''),$(hm_pr 7 closed aaa master "$HM_M")]"
+MS_TWO="[$(hm_pr 7 closed aaa master "$HM_M"),$(hm_pr 8 closed aaa master "$HM_M")]"
+ms_case "merged into master" run 0 "$MS_MERGED" skip-merged 0
+ms_case "open PR" run 0 "$MS_OPEN" "" 0
+ms_case "open and merged on one sha" run 0 "$MS_BOTH" "" 0
+ms_case "closed unmerged" run 0 "[$(hm_pr 7 closed aaa master '')]" hold 1
+ms_case "merged into a non-master base" run 0 "[$(hm_pr 7 closed aaa develop "$HM_M")]" hold 1
+ms_case "untrusted trigger with a merged PR" run 2 "$MS_MERGED" hold 1
+ms_case "lookup fetch fails" run 0 FAILMERGED hold 1
+ms_case "body is not an array" run 0 "{\"x\":$(hm_pr 7 closed aaa master "$HM_M")}" hold 1
+ms_case "merged PR with another head sha" run 0 "[$(hm_pr 7 closed bbb master "$HM_M")]" hold 1
+ms_case "two merged PRs into master" run 0 "$MS_TWO" skip-merged 0
+ms_case "dispatch with no PR and a merged head" dispatch 0 "$MS_MERGED" hold 1
+# Mutants on the workflow text: the named case must now disagree with its wanted verdict.
+ms_mut() { # name sed-expr mode trust_rc body want_verdict
+    local blk
+    blk=$(sed "$2" <<< "$MS_BLOCK")
+    if [ "$blk" = "$MS_BLOCK" ]; then h_fail "mutant identical: merged-skip $1"; return; fi
+    ms_eval "$blk" "$3" "$4" "$5"
+    if [ "$MS_VERDICT" = "$6" ]; then h_fail "mutant merged-skip $1: caught" "verdict still [$6]"; else h_pass "mutant merged-skip $1: caught"; fi
+}
+ms_mut "drop trust guard" 's/ \[ "\$TRUST_RC" = 0 \] &&//' run 2 "$MS_MERGED" hold
+ms_mut "drop run-mode guard" 's/ \[ "\$MODE" = run \] &&//' dispatch 0 "$MS_MERGED" hold
+ms_mut "drop open-PR guard" 's/if \[ -z "\$PR" \] && /if /' run 0 "$MS_BOTH" ""
+ms_mut "skip writes pass" 's/verdict=skip-merged/verdict=pass/' run 0 "$MS_MERGED" skip-merged
+ms_mut "skip falls through" '/# Merged-head skip/,/exit 0/{/exit 0/d;}' run 0 "$MS_MERGED" skip-merged
 
 # The eval step's PR lookup, run from the workflow text with a canned
 # commits/<sha>/pulls body: PR 4689's approving run saw head 1a3447b42 while
@@ -4019,7 +4120,7 @@ done
 
 # ---- trust boundary of the workflow_run gate (ADR-0062 Update) ----
 # hs_trust_boundary_ok <gate-file> <stub-file> <workflows-dir> — prints the first
-# failed rule (T1..T10) and returns 1; rc 0 and no output when every rule holds.
+# failed rule (T1..T11) and returns 1; rc 0 and no output when every rule holds.
 # Text checks only: they pin what GitHub runs from master and what the PR copy
 # of the stub can do. Reuses hs_job_block (via HS_WF) and wf_job_ids.
 hs_steps_with() { # <needle> — print each step (from `      - `) that holds the needle
@@ -4108,6 +4209,7 @@ hs_trust_boundary_ok() {
     command grep -E '^        if: ' <<< "$blk" | command grep -qF "$inner" || { echo T9; return 1; }
     command grep -qx '    needs: mark-pending' <<< "$(HS_WF="$gate" hs_job_block human-signoff)" || { echo T10; return 1; }
     command grep -qx '    needs: \[mark-pending, human-signoff, human-approved-fingerprint\]' <<< "$(HS_WF="$gate" hs_job_block post-status)" || { echo T10; return 1; }
+    command grep -qF "needs.human-signoff.outputs.verdict != 'skip-merged'" <<< "$(HS_WF="$gate" hs_job_block post-status)" || { echo T11; return 1; }
     return 0
 }
 
@@ -4167,7 +4269,8 @@ tb_mut other-file-posts-context T7 settle '' '# gh api statuses -f context=human
 tb_mut stub-drops-unlabeled T8 stub 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled, unlabeled]' 'types: [opened, reopened, synchronize, edited, ready_for_review, labeled]'
 tb_mut stub-uses-action T8 stub "run: 'true'" 'uses: actions/checkout@v7'
 tb_mut stub-gets-scope T8 stub 'permissions: {}' 'permissions: write-all'
-tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}" "needs.mark-pending.outputs.closed != 'true' }}"
+tb_mut post-status-any-ref T9 gate "needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' }}" "needs.mark-pending.outputs.closed != 'true' && needs.human-signoff.outputs.verdict != 'skip-merged' }}"
+tb_mut post-status-skip-merged-dropped T11 gate " && needs.human-signoff.outputs.verdict != 'skip-merged' }}" " }}"
 tb_mut pending-any-ref T9 gate "        if: steps.closed.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master')${NL}" "        if: steps.closed.outputs.closed != 'true'${NL}"
 tb_mut gate-skips-pending T10 gate 'needs: mark-pending' 'needs: []'
 tb_mut status-skips-pending T10 gate 'needs: [mark-pending, human-signoff, human-approved-fingerprint]' 'needs: [human-signoff, human-approved-fingerprint]'

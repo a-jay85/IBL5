@@ -323,6 +323,14 @@ jobs:
             PR=$(hs_resolve_moved_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""
           fi
           echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          # Merged-head skip (ADR-0062 Update 2026-12-20): a run queued before its PR
+          # merged can start after the merge and find no open PR. When the trigger is
+          # trusted and the API says this head merged into master, post nothing.
+          if [ -z "$PR" ] && [ "$TRUST_RC" = 0 ] && [ "$MODE" = run ] && hs_head_pr_merged "$HEAD_SHA" hs_fetch_commit_pulls; then
+            echo "::notice title=Human sign-off skipped::$HEAD_SHA belongs to a PR already merged into master; posting no status."
+            echo "verdict=skip-merged" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ -z "$PR" ] || [ "$TRUST_RC" != 0 ] || ! gh api "repos/$GH_REPO/pulls/$PR" > "$RUNNER_TEMP/hs-pr.json"; then
             echo "::error title=Human sign-off required::No open PR into master for $HEAD_SHA, or the PR changed the trigger stub (rc $TRUST_RC). Merge needs gh pr merge --admin."
             echo "verdict=hold" >> "$GITHUB_OUTPUT"
@@ -498,7 +506,7 @@ jobs:
   post-status:
     name: human-signoff status
     needs: [mark-pending, human-signoff, human-approved-fingerprint]
-    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') }}
+    if: ${{ !cancelled() && needs.human-signoff.result != 'cancelled' && needs.mark-pending.outputs.head_sha != '' && needs.mark-pending.outputs.closed != 'true' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/master') && needs.human-signoff.outputs.verdict != 'skip-merged' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     # A job-level block zeroes every scope it omits. The settle steps below read

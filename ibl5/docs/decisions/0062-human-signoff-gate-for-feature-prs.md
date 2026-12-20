@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-15
+last_verified: 2026-12-20
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -259,3 +259,11 @@ Dependabot PR [#4689](https://github.com/a-jay85/IBL5/pull/4689) bumped PHPUnit 
 - A removed package, a package added to `packages`, a package moved between sections, and an added `composer-*` package all still hold. A lock that only adds a package also holds, because at least one existing package must pass the bump check.
 
 The workflow still runs the base-ref classifier and reads the PR head as data. `bin/test-human-signoff-classifier` has a case for each hold above, and it replays PR #4689 from trimmed lock fixtures.
+
+## Update 2026-12-20: a head whose PR already merged posts no status
+
+A `human-signoff` run queued before its PR merged can start after the merge. It found no open PR and marked the merged head failed. Seven PRs hit this on 2026-12-20.
+
+The evaluate step now calls `hs_head_pr_merged` in `bin/lib/human-signoff-classifier.sh` when no open PR resolved, the trigger stub is trusted (rc 0) and the run came from the trigger. The helper asks `commits/<sha>/pulls` for a PR with this head that merged into master. On a match the step writes `verdict=skip-merged`, logs a notice and leaves `pr` empty. The `human-signoff status` job skips that verdict, so the head keeps its newest status. That may be the `pending` that `mark-pending` posted at queue time. The label and fingerprint jobs already skip it.
+
+A lookup failure, a closed unmerged PR, a PR merged into another base, a changed trigger stub and a manual dispatch still hold. The `gh pr merge --admin` text stays on that hold only.

@@ -2556,7 +2556,7 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_jn_word_re" "$PLAN_
             inm = 0; next
         }
         fence != "" { next }
-        /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }
+        /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }  # fence-aware: the fence walk two rules up skips ``` and ~~~ lines
         inm && /^[[:space:]]*\|/ {
             line = $0; gsub(/\\\|/, "\001", line)
             n = split(line, f, "|"); if (n < 3) next

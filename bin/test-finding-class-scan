@@ -683,6 +683,37 @@ case_known_closed_key_gets_a_comment_and_reopens() {
     expect_has "row 29: the class counts as unchanged" "$OUT" "unchanged=1"
 }
 
+# A new thread that says the check already fails the PR is the shipped check at
+# work. The run reads the thread body from gh, so this drives the whole path.
+red_thread_run() { # <body> <check_kind> [seed ids...]
+    local body="$1" kind="$2"
+    shift 2
+    new_fixture
+    set_payload '{"assignments":[{"thread_id":"M1","class_key":"closed-class"}],"classes":[]}'
+    use_backlog
+    many_threads_fixture
+    jq -c --arg b "$body" '.data.repository.pullRequests.nodes[0].reviewThreads.nodes |= (.[0:1] | .[0].comments.nodes[0].body = $b)' \
+        "$STUB_DIR/fx/pr-page-1.json" > "$STUB_DIR/fx/p.tmp" && mv "$STUB_DIR/fx/p.tmp" "$STUB_DIR/fx/pr-page-1.json"
+    seed_class closed-class "$kind" 50 "$@"
+    fcs
+}
+
+case_thread_the_check_already_fails_does_not_reopen() {
+    local red='`bin/check-docs --no-staleness` fails at this head, and the `Static guards` job is red.'
+    red_thread_run "$red" bin-check C1 C2
+    expect_eq "row 29b: the run exits 0" 0 "$RC"
+    expect_eq "row 29b: a check-already-fails thread still gets a comment" 1 "$(count_lines gh.calls 'issue comment 902')"
+    expect_eq "row 29b: a check-already-fails thread does not reopen" 0 "$(count_lines gh.calls 'issue reopen')"
+    red_thread_run '`bin/check-docs` passes this file, so the duplicate key ships.' bin-check C1 C2
+    expect_eq "row 29b: a thread the check missed reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
+    red_thread_run 'The unit test fails at this head.' bin-check C1 C2
+    expect_eq "row 29b: a red test with no bin/check- name reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
+    red_thread_run "$red" bin-check C1 C2 C3
+    expect_eq "row 29b: one missed thread beside a caught one reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
+    SEED_PATHS="ibl5/classes/Foo/Bar.php ibl5/classes/Foo/Bar.php" red_thread_run "$red" none C1 C2
+    expect_eq "row 29b: a hotspot still reopens 902" 1 "$(count_lines gh.calls 'issue reopen 902')"
+}
+
 case_last_marker_wins() {
     new_fixture
     set_payload "$EMPTY_PAYLOAD"

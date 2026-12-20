@@ -142,6 +142,44 @@ export async function deleteAwardsAfter(
   }
 }
 
+export interface PlrSnapshots {
+  /** Phases saved for this player, in alphabetical order. */
+  phases: string[];
+  /** Snapshot rows for every player in the year. */
+  year_total: number;
+}
+
+export async function getPlrSnapshots(
+  request: APIRequestContext,
+  pid: number,
+  year: number,
+): Promise<PlrSnapshots> {
+  const response = await request.get(
+    `test-state.php?action=get-plr-snapshots&pid=${pid}&year=${year}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php get-plr-snapshots failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return (await response.json()) as PlrSnapshots;
+}
+
+/** Deletes a player a spec planted. The endpoint accepts only pids 990000-999999. */
+export async function deletePlantedPlayer(
+  request: APIRequestContext,
+  pid: number,
+): Promise<void> {
+  const response = await request.delete(
+    `test-state.php?action=delete-planted-player&pid=${pid}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php delete-planted-player failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+}
+
 export async function setPlayerName(
   request: APIRequestContext,
   pid: number,

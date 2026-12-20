@@ -197,7 +197,6 @@ def _apply_extra_env(env: dict, extra_env) -> dict:
 def _tooled_argv(model, *, agent, allowed_tools, denied_tools, add_dirs,
                  append_system_prompt, setting_sources, max_turns,
                  max_budget_usd: float | None = None,
-                 advisor: bool = True,
                  minimal_context: bool = False,
                  builtin_tools=None) -> list[str]:
     """Pure argv builder so replay can record a live run's exact command line."""
@@ -225,11 +224,6 @@ def _tooled_argv(model, *, agent, allowed_tools, denied_tools, add_dirs,
         argv += ["--add-dir", d]
     if append_system_prompt:
         argv += ["--append-system-prompt", append_system_prompt]
-    if not advisor:
-        # 2026-10-25: 83 of 83 headless Phase 6 advisor calls came right before the
-        # verdict and none changed it. The reviewer is already Opus, and so is the advisor.
-        # (--disallowedTools advisor does not remove it; an empty advisorModel does.)
-        argv += ["--settings", json.dumps({"advisorModel": ""})]
     if minimal_context:
         # Verifier-only: no MCP servers, no skills listing. Hooks stay (setting sources unchanged).
         argv += ["--strict-mcp-config", "--disable-slash-commands"]
@@ -410,7 +404,6 @@ class ClaudeCli:
                     max_turns: int = TOOLED_MAX_TURNS,
                     max_retries: int = 1,
                     max_budget_usd: float | None = None,
-                    advisor: bool = True,
                     minimal_context: bool = False,
                     extra_env: Mapping[str, str | None] | None = None,
                     builtin_tools=None) -> str:
@@ -432,7 +425,7 @@ class ClaudeCli:
                             denied_tools=denied_tools, add_dirs=add_dirs,
                             append_system_prompt=append_system_prompt,
                             setting_sources=setting_sources, max_turns=max_turns,
-                            max_budget_usd=max_budget_usd, advisor=advisor,
+                            max_budget_usd=max_budget_usd,
                             minimal_context=minimal_context, builtin_tools=builtin_tools)
         rec = LlmCallRecord(purpose=purpose, model=MODEL_MAP[model])
         # A read-only call cannot edit the worktree, so its pause is never dirty.
@@ -591,7 +584,6 @@ class FixtureLlm:
                     max_turns: int = TOOLED_MAX_TURNS,
                     max_retries: int = 1,
                     max_budget_usd: float | None = None,
-                    advisor: bool = True,
                     minimal_context: bool = False,
                     extra_env: Mapping[str, str | None] | None = None,
                     builtin_tools=None) -> str:
@@ -601,7 +593,7 @@ class FixtureLlm:
             model, agent=agent, allowed_tools=allowed_tools, denied_tools=denied_tools,
             add_dirs=add_dirs, append_system_prompt=append_system_prompt,
             setting_sources=setting_sources, max_turns=max_turns,
-            max_budget_usd=max_budget_usd, advisor=advisor,
+            max_budget_usd=max_budget_usd,
             minimal_context=minimal_context, builtin_tools=builtin_tools)))
         self.tooled_extra_envs.append((purpose, dict(extra_env) if extra_env else None))
         if purpose not in self.canned:

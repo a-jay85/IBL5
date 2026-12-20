@@ -256,7 +256,7 @@ def test_under_cap_run_passes_no_add_dirs(tmp_path):
     slim_review.run(llm, str(tmp_path), _small_diff(), "", 1, "T", "B", "", None)
     kw = llm.calls[0][3]
     assert "add_dirs" not in kw
-    assert sorted(kw) == ['advisor', 'agent', 'allowed_tools', 'cwd', 'denied_tools'], sorted(kw)
+    assert sorted(kw) == ['agent', 'allowed_tools', 'cwd', 'denied_tools'], sorted(kw)
 
 
 def test_over_cap_prompt_names_diff_file_and_ranges():

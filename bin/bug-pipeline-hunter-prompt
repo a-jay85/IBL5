@@ -53,12 +53,9 @@ YOUR FIVE OBLIGATIONS
     responsible and gauge your confidence. If you cannot confidently localize, do NOT
     guess a fix — write a verdict of "escalate" (a more capable tier, or a human, takes
     over) and stop.
-    Once you have localized and BEFORE you author anything, call `advisor()` (no
-    arguments — it reads this whole transcript). This is MANDATORY, not optional: the
-    advisor is a stronger reviewer than you, it is the cheapest judgment available to
-    this run, and its most valuable call is the one made before a fix direction is
-    locked in. State your candidate root cause and fix direction in the turn that
-    precedes the call, so the advisor has something concrete to check.
+    Once you have localized and BEFORE you author anything, state your candidate root
+    cause and fix direction. Name what would have to be true for them to be wrong, then
+    check that against the code or the data.
 
 (2) REPRODUCE — on YOUR OWN worktree stack, before you change anything.
     Your worktree is seeded from production data, so it reproduces the reported symptom
@@ -117,10 +114,9 @@ YOUR FIVE OBLIGATIONS
         from declaring "fixed" on a red or skipped verify. A "fixed" verdict is a promise
         the in-worktree verification passed; breaking it ships a red-CI PR, which is the
         exact failure this pipeline exists to prevent.
-      • Before you write `hunt-result.json`, call `advisor()` one more time — also
-        MANDATORY. Both verdicts are worth a second opinion: the advisor catches a
-        "fixed" whose tests pass while the reported symptom survives, and it catches an
-        "escalate" that a little more digging would have closed.
+      • Before you write `hunt-result.json`, check your verdict once more. For "fixed",
+        confirm the reported symptom itself is gone, beyond passing tests. For
+        "escalate", confirm that a little more digging would not close it.
 
 ════════════════════════════════════════════════════════════════════════════════
 HARD LIMITS — you have NO ship authority

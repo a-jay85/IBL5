@@ -145,6 +145,7 @@ $knownActions = [
     'reset-vote',
     'reset-waiver-player',
     'revoke-api-key',
+    'rollover-backups-writable',
     'rollover-plant-save',
     'rollover-restore',
     'rollover-snapshot',
@@ -430,14 +431,15 @@ if ($method === 'POST' && $action === 'seed-confirm-user') {
 // Season rollover fixtures. Playwright calls them through
 // tests/e2e/helpers/season-rollover.ts. They run here because the updater runs as
 // this web user too: a folder the updater creates can only be removed by its owner.
+//   GET    ?action=rollover-backups-writable&year=2026   changes nothing
 //   DELETE ?action=rollover-snapshot   copy every table to a side database
 //   DELETE ?action=rollover-plant-save&year=2026&folder=current|next&lge=1|0
 //   GET    ?action=rollover-status&year=2026
 //   DELETE ?action=rollover-restore&year=2026
 // `year` is the season ending year before the rollover. The planted save is
 // always for the season after it and holds made-up data only.
-if (in_array($action, ['rollover-snapshot', 'rollover-plant-save', 'rollover-status', 'rollover-restore'], true)
-    && $method === ($action === 'rollover-status' ? 'GET' : 'DELETE')
+if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollover-plant-save', 'rollover-status', 'rollover-restore'], true)
+    && $method === (in_array($action, ['rollover-backups-writable', 'rollover-status'], true) ? 'GET' : 'DELETE')
 ) {
     $marker = 'ibl5-e2e-season-rollover';
     $teamName = 'E2E Rollover Team';
@@ -493,7 +495,15 @@ if (in_array($action, ['rollover-snapshot', 'rollover-plant-save', 'rollover-sta
         $db->query('SET FOREIGN_KEY_CHECKS = 0');
         $db->query("SET SESSION sql_mode = CONCAT(@@sql_mode, ',NO_AUTO_VALUE_ON_ZERO')");
 
-        if ($action === 'rollover-snapshot') {
+        if ($action === 'rollover-backups-writable') {
+            // A worktree stack mounts backups read-only. A missing folder counts as
+            // writable when its parent is, because rollover-plant-save creates it.
+            $writable = is_writable(is_dir($backups) ? $backups : __DIR__);
+            foreach ([$currentDir, $nextDir] as $dir) {
+                $writable = $writable && (!is_dir($dir) || is_writable($dir));
+            }
+            $response = ['writable' => $writable];
+        } elseif ($action === 'rollover-snapshot') {
             // `_complete` is created last. A side database without it is a
             // half-made copy and must not be restored from.
             if (in_array('_complete', $baseTables($snapshotDb), true)) {

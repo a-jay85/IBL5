@@ -4,7 +4,11 @@ import type { APIRequestContext } from '@playwright/test';
  * Setup and cleanup for specs that press "Update All The Things" across a season
  * change. Call them in this order:
  *
- *   restoreRollover -> snapshotRollover -> plantNextSeasonSave -> press -> restoreRollover
+ *   canWriteBackups -> restoreRollover -> snapshotRollover -> plantNextSeasonSave -> press
+ *     -> restoreRollover
+ *
+ * Stop before restoreRollover when canWriteBackups is false. A worktree stack mounts
+ * the main checkout's backups folder read-only, so no save can be planted there.
  *
  * Call restoreRollover in afterEach, and once more at the start of the test. CI
  * retries a failed test, and a killed worker never reaches afterEach.
@@ -34,13 +38,31 @@ async function callTestState<T>(
   method: 'get' | 'delete',
   query: string,
 ): Promise<T> {
-  const response = await request[method](`test-state.php?action=${query}`);
+  // On a stack with a full data copy, the snapshot takes about 30s and the restore
+  // about 80s. PHP keeps going after a client timeout, so a short one would start
+  // the restore while the snapshot still runs.
+  const response = await request[method](`test-state.php?action=${query}`, {
+    timeout: 150_000,
+  });
   if (!response.ok()) {
     throw new Error(
       `test-state.php ${query} failed: ${response.status()} ${await response.text()}`,
     );
   }
   return (await response.json()) as T;
+}
+
+/** True when the web user can plant and remove saves. Changes nothing. */
+export async function canWriteBackups(
+  request: APIRequestContext,
+  year: number,
+): Promise<boolean> {
+  const { writable } = await callTestState<{ writable: boolean }>(
+    request,
+    'get',
+    `rollover-backups-writable&year=${year}`,
+  );
+  return writable;
 }
 
 /** Copy every table aside. Fails if an earlier copy was never restored. */

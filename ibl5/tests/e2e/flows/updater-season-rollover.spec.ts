@@ -3,6 +3,7 @@ import { getState, setState } from '../helpers/test-state';
 import { assertNoPhpErrors } from '../helpers/php-errors';
 import {
   PLANTED_TEAM,
+  canWriteBackups,
   getRolloverStatus,
   plantNextSeasonSave,
   restoreRollover,
@@ -25,13 +26,29 @@ const OLD_YEAR = 2026;
 const NEW_YEAR = OLD_YEAR + 1;
 
 test.describe('Updater season rollover', () => {
-  test.beforeEach(async ({ request }) => {
+  // afterEach also runs after a skip, so it must know whether setup began.
+  let setupStarted = false;
+
+  test.beforeEach(async ({ request, baseURL }) => {
+    setupStarted = false;
+    const writable = await canWriteBackups(request, OLD_YEAR);
+    // Only a local *.localhost stack may skip. The CI job runs Playwright in a
+    // container that does not get the CI variable, so the host is checked too.
+    const maySkip =
+      !process.env.CI &&
+      new URL(baseURL ?? '').hostname.endsWith('.localhost');
+    const reason =
+      'ibl5/backups is not writable (worktree stacks mount it read-only), so no save can be planted';
+    test.skip(!writable && maySkip, reason); // e2e-hygiene-allow: local read-only backups mount only; CI fails on the next line
+    expect(writable, reason).toBe(true);
+
+    setupStarted = true;
     await restoreRollover(request, OLD_YEAR);
     await snapshotRollover(request);
   });
 
   test.afterEach(async ({ request }) => {
-    await restoreRollover(request, OLD_YEAR);
+    if (setupStarted) await restoreRollover(request, OLD_YEAR);
   });
 
   test('a next-season save in the current folder starts the new season', async ({

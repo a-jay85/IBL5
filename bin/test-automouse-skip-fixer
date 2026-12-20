@@ -535,7 +535,8 @@ $body"
         name: \"database\",
     )]
 $body"
-    group_case "aliased attribute" refused "adds test group database, $ex" "<?php use PHPUnit\\Framework\\Attributes\\Group as Slow;
+    # The cut-run check refuses a PHP import alias before the group check sees it.
+    group_case "aliased attribute" refused "can end or skip the test run early" "<?php use PHPUnit\\Framework\\Attributes\\Group as Slow;
 class FooTest { #[Slow('database')]
 $body"
     group_case "annotation" refused "adds test group database, $ex" "<?php class FooTest { /** @group database */
@@ -627,7 +628,7 @@ test_group_already_in_base_ships() {
     printf '%s\n' '<?php class FooTest {' "    #[Group('database')]" '    public function testA(): void {}' '}' > "$WTD/ibl5/tests/Foo/FooTest.php"
     git -C "$WTD" add -A
     git -C "$WTD" commit -q -m old
-    fx_claude 'add_block; echo "class B {}" >> "$WORKTREE/ibl5/tests/Foo/FooTest.php"; fixed'
+    fx_claude 'add_block; f="$WORKTREE/ibl5/tests/Foo/FooTest.php"; { sed '"'"'$d'"'"' "$f"; echo "    public function testB(): void {}"; echo "}"; } > "$f.new"; mv "$f.new" "$f"; fixed'
     fx_go
     want_call '^post-plan-now' "a group already on the base commit does not block"
 }

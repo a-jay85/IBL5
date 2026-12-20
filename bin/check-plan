@@ -1313,6 +1313,9 @@ fi
 # in $HOME/claude-plans/, which can sit inside an unrelated git repo.
 XM_ROOT="$REPO_ROOT"
 XM_REC="$(mktemp)"
+# Gate MU shape (e) reads these: one `row<TAB>text` line per mutation block.
+XM_REPLACES=""
+XM_MATCHES=""
 "$SCRIPT_DIR/lib/plan-exec-mutations" parse --root "$XM_ROOT" "$PLAN_FILE" > "$XM_REC"
 XM_RC=$?
 if [ "$XM_RC" -eq 1 ]; then
@@ -1323,6 +1326,8 @@ elif [ "$XM_RC" -eq 0 ]; then
         && IFS= read -r -d '' _xm_check && IFS= read -r -d '' _xm_match \
         && IFS= read -r _xm_replace; do
         XM_ROWS="${XM_ROWS}${_xm_row} "
+        XM_REPLACES="${XM_REPLACES}${_xm_row}"$'\t'"${_xm_replace}"$'\n'
+        XM_MATCHES="${XM_MATCHES}${_xm_row}"$'\t'"${_xm_match}"$'\n'
         _xm_cell=""
         while IFS= read -r row; do
             matrix_split "$row" || continue
@@ -2362,7 +2367,7 @@ done < "$GATEP_MATRIX"
 # ---------------------------------------------------------------------------
 # Gate MU: a What-to-verify backtick token that bin/lib/plan-matrix-assertions
 # reports missing against the current tree and that a correct diff never adds, so
-# Step 6.7 stops with UNREALISED-ASSERTION after implementation. Four shapes:
+# Step 6.7 stops with UNREALISED-ASSERTION after implementation. Five shapes:
 #  (a) a PHPStan error identifier (a category, a dot, then a name): the first
 #      segment is a PHPStan identifier category. It names tool output, lives in no
 #      tracked file, and only a baseline entry or an @phpstan-ignore line would ever
@@ -2381,13 +2386,18 @@ done < "$GATEP_MATRIX"
 #      A token that also sits inside a fenced code block of the plan stays silent too:
 #      the phases show the diff carrying the template literally (a route pattern, a
 #      docblock path, a format string), so the helper would find it on an added line.
+#  (e) a token the plan plants as the fault: it sits in the replace line of a mutation
+#      block for the same row, in no match line for that row, and nowhere else in the
+#      plan outside the matrix and the mutation blocks. The correct diff never holds
+#      the fault. The row must describe it after the `Mutation:` label, which the
+#      helper blanks. A clause that opens with other words is read as an assertion.
 # The tokens come from the helper itself: it runs on the plan with an EMPTY diff and
 # MATRIX_ASSERT_ROOT set to the toplevel, so fence skipping, duplicate-id skipping,
 # the one-time-check tag, Mutation-clause blanking and the name=value cut are the
 # helper's own; only the row pick below is a copy. Only tokens it prints after
 # `  missing:` are classified; every other token it reports is one the diff is
 # expected to carry and stays silent here. The helper runs only when the plan holds a
-# candidate token, so a plan without one pays nothing. Root: the git toplevel of CHECK_PLAN_MT_GIT_ROOT
+# candidate token or a mutation block, so a plan with neither pays nothing. Root: the git toplevel of CHECK_PLAN_MT_GIT_ROOT
 # (the gate MT seam) or $REPO_ROOT; outside a git repo the gate is skipped, because
 # the helper would then report every token missing. Example tokens are kept out of this
 # comment on purpose: a literal one in tracked text would count as present to the helper.
@@ -2403,7 +2413,8 @@ _mu_tmpl_re='(^|[^$])[{][A-Za-z_][A-Za-z0-9_]*([+][0-9]+)?[}]'
 _mu_cand_re='`(('"${_mu_cats}"')\.[a-z][A-Za-z.]*|[A-Za-z0-9_./-]+/|/(private/)?(tmp|var/folders)/[^`[:space:]]+|[^`[:space:]]*[{][A-Za-z_][A-Za-z0-9_]*([+][0-9]+)?[}][^`[:space:]]*)`'
 _mu_helper="$SCRIPT_DIR/lib/plan-matrix-assertions"
 _mu_root="$(git -C "${CHECK_PLAN_MT_GIT_ROOT:-$REPO_ROOT}" rev-parse --show-toplevel 2>/dev/null)" || _mu_root=""
-if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_mu_cand_re" "$PLAN_FILE"; then
+if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] \
+    && { [ -n "$XM_REPLACES" ] || grep -qE "$_mu_cand_re" "$PLAN_FILE"; }; then
     _mu_empty="$(mktemp)"
     _mu_out="$(MATRIX_ASSERT_ROOT="$_mu_root" "$_mu_helper" "$PLAN_FILE" "$_mu_empty" 2>&1)" || true
     rm -f "$_mu_empty"
@@ -2418,6 +2429,26 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_mu_cand_re" "$PLAN_
             next
         }
         fence != ""' "$PLAN_FILE")"
+    # The plan without its matrix rows and mutation blocks, for shape (e).
+    _mu_prose="$(awk '
+        match($0, /^[[:space:]]*(`{3,}|~{3,})/) {
+            fl = substr($0, RSTART, RLENGTH); rest = substr($0, RSTART + RLENGTH); gsub(/^[[:space:]]+/, "", fl)
+            if (fence == "") { fence = fl; mut = (rest ~ /^[[:space:]]*mutation[[:space:]]*$/) }
+            else if (substr(fl, 1, 1) == substr(fence, 1, 1) && length(fl) >= length(fence)) { fence = ""; mut = 0 }
+            inm = 0; next
+        }
+        mut { next }
+        fence == "" && /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }
+        inm && /^[[:space:]]*\|/ { next }
+        { inm = 0; print }' "$PLAN_FILE")"
+    # True when a `row<TAB>text` line of $1 for row $2 holds the literal text $3.
+    _mu_planted_in() {
+        local _mpi_row _mpi_text
+        while IFS=$'\t' read -r _mpi_row _mpi_text; do
+            [ "$_mpi_row" = "$2" ] && [[ "$_mpi_text" == *"$3"* ]] && return 0
+        done <<< "$1"
+        return 1
+    }
     _mu_exts="|$(sed -n 's/.*\.\([A-Za-z][A-Za-z]*\)$/\1/p' <<< "$_mu_files" | sort -u | tr '\n' '|')"
     _mu_is_file_name() {
         [[ "$1" =~ $_mu_ext_re ]] && return 0
@@ -2464,6 +2495,12 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_mu_cand_re" "$PLAN_
         [ -n "$_mu_hit" ] || continue
         read -ra _mu_toks <<< "$_mu_hit"
         for _mu_tok in "${_mu_toks[@]}"; do
+            if _mu_planted_in "$XM_REPLACES" "$MC_NUM" "$_mu_tok" \
+                && ! _mu_planted_in "$XM_MATCHES" "$MC_NUM" "$_mu_tok" \
+                && ! grep -qF -- "$_mu_tok" <<< "$_mu_prose"; then
+                viol "[MU] matrix token \`${_mu_tok}\` is the fault that row ${MC_NUM}'s mutation block plants: it is in the replace line and the correct diff never holds it, so bin/lib/plan-matrix-assertions reports the row UNREALISED and Step 6.7 stops. Start the clause that describes the fault with the label \`Mutation:\`, which the helper blanks: ${row}"
+                continue
+            fi
             if [[ "$_mu_tok" =~ $_mu_id_re ]] && ! _mu_is_file_name "$_mu_tok"; then
                 viol "[MU] matrix token \`${_mu_tok}\` is a PHPStan error identifier that appears only in tool output: it is in no tracked file and a correct diff never adds it, so bin/lib/plan-matrix-assertions reports the row UNREALISED and Step 6.7 stops. Put the identifier in prose outside backticks and backtick the test name or the file the diff carries instead (a baseline entry or @phpstan-ignore line the diff adds is cited by its file path): ${row}"
                 continue

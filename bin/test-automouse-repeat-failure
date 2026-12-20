@@ -171,7 +171,7 @@ printf 'some-log-line\n' > "$LOG"
 write_failure_report plan 0 claude-sonnet-5-5 1 "Bash | phpunit | fatal: x"
 GOT=$(read_failure_signature "$QUEUE_DIR/plan.failure")
 if [ "$GOT" = "Bash | phpunit | fatal: x" ] \
-    && head -n 1 "$QUEUE_DIR/plan.failure" | grep -q '^# Prior attempt 1/3'; then
+    && grep -q '^# Prior attempt 1/3' <<< "$(head -n 1 "$QUEUE_DIR/plan.failure")"; then
     pass "r4-signature-roundtrip"
 else
     fail "r4-signature-roundtrip" "got '$GOT'"
@@ -234,12 +234,36 @@ fi
 # p4: the plan-defect report names the attempt and carries the failing rows
 write_plan_defect_report plan-p.md "$PD" 1
 PREPORT="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-plan-p.md"
-if head -n 1 "$PREPORT" 2>/dev/null | grep -q 'stopped after attempt 1: its Verification Matrix could not be realised' \
+if grep -q 'stopped after attempt 1: its Verification Matrix could not be realised' \
+        <<< "$(head -n 1 "$PREPORT" 2>/dev/null)" \
     && grep -qF 'UNREALISED-ASSERTION: row 3 testFoo' "$PREPORT" \
     && grep -qF 'MISSING-FILE: bin/x' "$PREPORT"; then
     pass "p4-plan-defect-report-names-rows"
 else
     fail "p4-plan-defect-report-names-rows" "report missing or incomplete: $PREPORT"
+fi
+
+# p4b: the grep prompt-impl Step 6.7 tells the agent to run keeps the checker's
+# indented `  missing:` line, and the report shows it (backlog#2572). The real grep
+# runs on real checker output, so a change to either side is caught.
+PD_GREP=$(sed -nE "s/.*\"\\\$PD_DIFF\" 2>&1 \| grep -E '([^']+)'.*/\1/p" "$REPO/bin/automouse/prompt-impl")
+P4B_PLAN="$QUEUE_DIR/plan-p4b.md"
+P4B_TOK="zqMissing""Token"  # spliced: a tracked copy of the whole token would count as present
+printf '%s\n' '## Verification Matrix' '' \
+    '| # | What to verify | Test type | Timing | Test file / location |' '|---|---|---|---|---|' \
+    '| 7 | calls `'"$P4B_TOK"'` | PHPUnit | post-impl | `x` |' > "$P4B_PLAN"
+: > "$QUEUE_DIR/p4b.diff"
+{
+    printf 'automouse-plan-defect: v1\n'
+    "$REPO/bin/lib/plan-matrix-assertions" "$P4B_PLAN" "$QUEUE_DIR/p4b.diff" 2>&1 | grep -E "${PD_GREP:-no-grep-found}" || true
+} > "$QUEUE_DIR/p4b.plan-defect"
+write_plan_defect_report plan-p4b.md "$QUEUE_DIR/p4b.plan-defect" 1
+P4B_REPORT="$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-skipped-plan-p4b.md"
+if grep -q '^UNREALISED-ASSERTION: row 7 ' "$P4B_REPORT" 2>/dev/null \
+    && grep -qE "^ *missing: $P4B_TOK\$" "$P4B_REPORT"; then
+    pass "p4b-plan-defect-report-names-missing-token"
+else
+    fail "p4b-plan-defect-report-names-missing-token" "grep '$PD_GREP' lost a line: $(cat "$P4B_REPORT" 2>/dev/null)"
 fi
 
 # p5: the marker line itself is not copied into the report

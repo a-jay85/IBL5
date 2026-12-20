@@ -5479,6 +5479,37 @@ assert_viol "gateMU-tagged-row-silent" 0 '[MU]' "$FM$YHDR"'
 '"$YROW"'
 <!-- no-test-methods: fixture rows are gate MU props -->
 '
+# [MU] (e) the token a row's own mutation block plants, described without the
+# `Mutation:` label (the retire-team-standings-fallback-2341 shape, backlog#2571).
+# The fixture text sits in a variable so each case differs in one place only.
+_mu_block() {
+    printf '\n## Executable Mutations\n\n%smutation\nrow: %s\nfile: bin/check-docs\nmatch: %s\nreplace: %s\n%s\n' \
+        "$MT_FENCE" "$1" "$2" "$3" "$MT_FENCE"
+}
+_mu_plain='
+| 1 | analyse is clean; fails if it still calls `oldThing->fetchAll('"''"')` | CLI-executable | post-impl | `cd ibl5 && composer run analyse` |
+'
+_mu_note='
+<!-- no-test-methods: fixture rows are gate MU props -->
+'
+assert_viol "gateMU-planted-fault-fires" 1 '[MU] matrix token `oldThing->fetchAll('"''"')` is the fault that row 1' \
+    "$FM$YHDR$_mu_plain$YROW$_mu_note$(_mu_block 1 '$x = newThing();' '$x = oldThing->fetchAll('"''"');')"
+# The label blanks the clause, so the fix the message names passes.
+assert_viol "gateMU-planted-fault-labelled-silent" 0 '[MU]' \
+    "$FM$YHDR${_mu_plain/fails if/Mutation: fails if}$YROW$_mu_note$(_mu_block 1 '$x = newThing();' '$x = oldThing->fetchAll('"''"');')"
+# A token the match line also holds is kept by the correct diff: silent.
+assert_viol "gateMU-planted-token-in-match-silent" 0 '[MU]' \
+    "$FM$YHDR$_mu_plain$YROW$_mu_note$(_mu_block 1 '$x = oldThing->fetchAll('"''"');' '// $x = oldThing->fetchAll('"''"');')"
+# A phase that names the token may add it: silent.
+assert_viol "gateMU-planted-token-in-phase-silent" 0 '[MU]' \
+    "$FM"'
+Add `oldThing->fetchAll('"''"')` to the repository.
+'"$YHDR$_mu_plain$YROW$_mu_note$(_mu_block 1 '$x = newThing();' '$x = oldThing->fetchAll('"''"');')"
+# Another row's block says nothing about this row: silent.
+assert_viol "gateMU-planted-other-row-silent" 0 '[MU]' \
+    "$FM$YHDR$_mu_plain$YROW"'
+| 5 | docs are clean | CLI-executable | post-impl | `bin/check-docs` |
+'"$_mu_note$(_mu_block 1 '$a = 1;' '$a = 2;')$(_mu_block 5 '$x = newThing();' '$x = oldThing->fetchAll('"''"');')"
 # Not a git repo: the gate is skipped outright (the helper would call everything missing).
 mkdir -p "$TMP/mu-nogit"
 export CHECK_PLAN_MT_GIT_ROOT="$TMP/mu-nogit"

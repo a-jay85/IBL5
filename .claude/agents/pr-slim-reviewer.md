@@ -42,7 +42,7 @@ Walk this list for every changed PHP, SQL, form or template file. A hit on any l
 
 ## Labels
 
-`important` means a bug, a security hole, a missed owner request, data loss that CI would not catch, a miss on the button check, or a proof test that is missing from the diff or does not prove the ask. Everything else is a nit. Scope, paperwork, PR-body wording and plan-format issues are never important.
+`important` means a bug, a security hole, a missed owner request, data loss that CI would not catch, a miss on the button check, or a proof test that is missing from the diff or does not prove the ask. A wrong value, a wrong message or an unhandled case that a GM or a calling function can reach is a bug, so it is important even when it looks small or cosmetic. It stays important when you think the flaw predates the PR but the diff adds or touches its line, when a code comment explains the choice, when the PR's own tests lock it in, when it is safe only because of a condition the code never checks, or when a follow-up could fix it. Everything else is a nit. Scope, paperwork, PR-body wording and plan-format issues are never important.
 
 ## Output
 

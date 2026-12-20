@@ -12,6 +12,7 @@ namespace Standings;
  *
  * @phpstan-import-type StandingsRow from \Standings\Contracts\StandingsRepositoryInterface
  * @phpstan-import-type SeriesRecordRow from \Standings\Contracts\StandingsRepositoryInterface
+ * @phpstan-import-type BulkStandingsRow from Contracts\StandingsRepositoryInterface
  */
 final class StandingsTiebreakerResolver
 {
@@ -40,6 +41,43 @@ final class StandingsTiebreakerResolver
         }
 
         return $matrix;
+    }
+
+    /**
+     * One region's rows, ordered as TeamRepository's removed region queries ordered them:
+     * games back ASC, win % DESC, clinch tier DESC, wins DESC, teamid ASC. No head-to-head
+     * step. Serves regions outside League::CONFERENCE_NAMES / League::DIVISION_NAMES
+     * (Olympics groups). A NULL games back or win % sorts as 0.
+     *
+     * @param list<BulkStandingsRow> $rows
+     * @return list<BulkStandingsRow>
+     */
+    public function rankRegionWithoutHeadToHead(array $rows, string $region, bool $isConference): array
+    {
+        $regionColumn = $isConference ? 'conference' : 'division';
+        $gbColumn = $isConference ? 'conf_gb' : 'div_gb';
+        $regionRows = array_values(array_filter(
+            $rows,
+            static fn (array $row): bool => $row[$regionColumn] === $region,
+        ));
+        usort(
+            $regionRows,
+            static fn (array $a, array $b): int =>
+                [(float) $a[$gbColumn], (float) $b['pct'], self::clinchTier($b), $b['wins'], $a['teamid']]
+                <=> [(float) $b[$gbColumn], (float) $a['pct'], self::clinchTier($a), $a['wins'], $b['teamid']],
+        );
+        return $regionRows;
+    }
+
+    /**
+     * @param BulkStandingsRow $row
+     */
+    private static function clinchTier(array $row): int
+    {
+        return $row['clinched_league'] * 4
+            + $row['clinched_conference'] * 3
+            + $row['clinched_division'] * 2
+            + $row['clinched_playoffs'];
     }
 
     /**

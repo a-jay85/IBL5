@@ -1,0 +1,9 @@
+# Work landed on jsb-native main (filed in skipped/ only because folder cleanup failed)
+
+The work is done and live. Do not requeue this plan.
+
+jsb-native main: 1111111111111111111111111111111111111111
+
+The plan opens no IBL5 PR, so the IBL5 branch had no commits. The empty-diff step printed:
+
+    wt-remove: kept 'landed-wt': git could not remove it (not a tracked worktree?)

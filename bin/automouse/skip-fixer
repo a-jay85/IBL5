@@ -32,7 +32,7 @@ LIVE="$HOME/claude-plans/$slug.md"
 SKIPPED="$NIGHTLY_DIR/skipped/$slug.md"
 # PLAN is the plan the gates read: the live plan until the work copy exists.
 PLAN=$LIVE
-RUN_DIR=""; WT=""; BASE=""; CAUSE=""; WORK=""; PLAN_SHA=""; PLAN_ORIG=""; LOCKED=0; MOVED_NOTE=""; WORK_SHA=""; COMMITTED=""; SUPERSEDED=0; KEPT_NOTE=""
+RUN_DIR=""; WT=""; BRANCH=""; BASE=""; CAUSE=""; WORK=""; PLAN_SHA=""; PLAN_ORIG=""; LOCKED=0; MOVED_NOTE=""; WORK_SHA=""; COMMITTED=""; SUPERSEDED=0; KEPT_NOTE=""
 
 # --no-ship is a rehearsal, so it prints its posts.
 post() {
@@ -179,6 +179,107 @@ git_admin_check() {
     [ "$(git_admin_snapshot)" = "$git_admin_before" ] && return 0
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null
     fail_fix "main checkout changed" "git hooks or local git config changed in $MAIN; read them before any git command there"
+}
+
+# Fail the fix when it adds a PHPUnit group that ibl5/phpunit.xml excludes. PHPUnit never
+# runs such a test, so every later gate passes on code that did not run (backlog#2391).
+# The exclude list comes from $BASE, which the session cannot change. The check compares
+# group uses in the whole file before and after, so an attribute split over lines counts.
+# A group name that is not a plain string, or a config it cannot read, fails the fix.
+check_excluded_groups() {
+    local out rc=0
+    out=$(python3 -I - "$WT" "$BASE" 2>&1 <<'PY'
+import collections
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+wt, base = sys.argv[1:]
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", wt, *args], capture_output=True, check=True).stdout
+
+
+def attributes(src):
+    """Yield the text of each #[...] block, reading past brackets inside strings."""
+    for start in re.finditer(r"#\[", src):
+        depth, i = 1, start.end()
+        while i < len(src) and depth:
+            if src[i] in "'\"":
+                quote = src[i]
+                i += 1
+                while i < len(src) and src[i] != quote:
+                    i += 2 if src[i] == "\\" else 1
+            elif src[i] in "[]":
+                depth += 1 if src[i] == "[" else -1
+            i += 1
+        yield src[start.end():i]
+
+
+def groups(src):
+    """Count each group name in src. A name that is not a plain string counts as None."""
+    found = collections.Counter()
+    names = {"group", "ticket"}
+    names |= {m.group(1).lower() for m in re.finditer(r"\b(?:Group|Ticket)\s+as\s+(\w+)", src, re.I)}
+    for block in attributes(src):
+        for use in re.finditer(r"(\w+)\s*\(", block):
+            if use.group(1).lower() not in names:
+                continue
+            arg = re.match(r"""\s*(?:\w+\s*:\s*)?(['"])([^'"\\$]*)\1\s*,?\s*\)""", block[use.end():])
+            found[arg.group(2).strip().lower() if arg else None] += 1
+    for note in re.finditer(r"@(?:group|ticket)[ \t]+([^\s*]+)", src, re.I):
+        found[note.group(1).lower()] += 1
+    return found
+
+
+changed = [p.decode() for p in git("diff", "--cached", "--no-renames", "--name-only", "-z", base).split(b"\0") if p]
+changed = [p for p in changed if p.lower().endswith(".php")]
+if not changed:
+    sys.exit(0)
+root = ET.fromstring(git("show", base + ":ibl5/phpunit.xml"))
+excluded = {(g.text or "").strip().lower() for g in root.findall("./groups/exclude/group")}
+in_base = set(git("ls-tree", "-r", "-z", "--name-only", base).decode("utf-8", "replace").split("\0"))
+for path in changed:
+    old = git("show", base + ":" + path).decode("utf-8", "replace") if path in in_base else ""
+    added = groups(git("show", ":" + path).decode("utf-8", "replace")) - groups(old)
+    for name in added:
+        if name is None:
+            print(f"{path} adds a test group whose name is not a plain string")
+            sys.exit(3)
+        if name in excluded:
+            print(f"{path} adds test group {name}, which ibl5/phpunit.xml excludes, so the test never runs")
+            sys.exit(3)
+PY
+    ) || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        3) fail_fix "excluded test group" "$out" ;;
+        *) fail_fix "test groups unreadable" "${out##*$'\n'}" ;;
+    esac
+}
+
+# Print the branch this plan's run built on. bin/automouse/branch-slug records the plan on
+# the branch, whose name can differ from the plan's. A branch that another plan claimed is
+# never used. Prints nothing when the plan has no branch (backlog#2391).
+plan_branch() {
+    local claims rc=0 key owner found=""
+    claims=$(git -C "$MAIN" config --get-regexp '^branch\..*\.automouseplan$') || rc=$?
+    [ "$rc" -le 1 ] || return 1
+    while read -r key owner; do
+        [ "$owner" = "$slug" ] || continue
+        key=${key#branch.}
+        key=${key%.*}
+        # Two branches for one plan: stop, so the owner picks the right one.
+        [ -z "$found" ] || return 1
+        found=$key
+    done <<< "$claims"
+    if [ -z "$found" ]; then
+        owner=$(git -C "$MAIN" config --get "branch.$slug.automousePlan") || owner=""
+        [ -n "$owner" ] || found=$slug
+    fi
+    printf '%s\n' "$found"
 }
 
 # True when SCOPE allows test code in $1. Row lines come from the plan the session
@@ -482,7 +583,7 @@ restore() {
     if stamp_moved; then SUPERSEDED=1; fi
     if [ -n "$WORK" ]; then cp "$WORK" "$RUN_DIR/plan.rejected.md" 2>/dev/null || true; fi
     branch=$(git -C "$WT" symbolic-ref --short -q HEAD) || branch=""
-    if [ "$branch" = "$slug" ]; then
+    if [ -n "$branch" ] && [ "$branch" = "$BRANCH" ]; then
         git -C "$WT" add -A 2>/dev/null || true
         git -C "$WT" diff --cached "$BASE" > "$RUN_DIR/rejected.diff" 2>/dev/null || true
         head=$(git -C "$WT" rev-parse HEAD) || head=""
@@ -492,7 +593,7 @@ restore() {
             KEPT_NOTE=" $WT holds a commit the fixer did not make, so it was not reset."
         fi
     else
-        echo "restore: $WT is off branch $slug; left untouched"
+        echo "restore: $WT is off branch $BRANCH; left untouched"
     fi
     now=$(git hash-object -- "$LIVE" 2>/dev/null) || now=""
     if [ -n "$PLAN_SHA" ] && [ "$now" != "$PLAN_SHA" ]; then
@@ -536,6 +637,57 @@ fail_fix() {
 needs_owner() {
     post "skip-fixer $slug: needs you ($1). Cause: $CAUSE Owner step: fix by hand, then bin/automouse/queue $slug"
     outcome a
+    exit 0
+}
+# True when the plan's whole change is already on jsb-native main (backlog#2391). Such a plan
+# leaves its IBL5 branch empty, so bin/automouse/prompt-impl Step 6.5 calls it done, and it
+# reaches skipped/ only because bin/wt-remove could not delete the folder. The report's
+# words prove nothing: each commit it names must be on jsb-native main and at most a day
+# older than the report, and the branch must hold nothing. Any failed read returns 1, so
+# the plan goes to the owner.
+landed_in_jsb_native() {
+    local name shas sha ref stamp since until main_shas ahead trees
+    name=$(sed -nE "s/^[[:space:]]*wt-remove: kept '([A-Za-z0-9._-]+)': git could not remove it .*/\1/p" "$REPORT" | sort -u) || return 1
+    [ -n "$name" ] || return 1
+    [[ "$name" != *$'\n'* ]] || return 1
+    shas=$(grep -F 'jsb-native main' "$REPORT" | grep -oE '[0-9a-f]{40}' | sort -u) || return 1
+    trees=$(git -C "$MAIN" worktree list --porcelain) || return 1
+    ! grep -qxF "branch refs/heads/$name" <<< "$trees" || return 1
+    # A deleted branch holds nothing. A branch that is still here must have no commit of its own.
+    ref=$(git -C "$MAIN" for-each-ref --format='%(refname)' "refs/heads/$name") || return 1
+    if [ -n "$ref" ]; then
+        ahead=$(git -C "$MAIN" rev-list --count "refs/remotes/origin/master..refs/heads/$name") || return 1
+        [ "$ahead" = 0 ] || return 1
+    fi
+    stamp=$(stat -c %Y "$REPORT" 2>/dev/null || stat -f %m "$REPORT" 2>/dev/null) || return 1
+    since=$(date -u -d "@$((stamp - 86400))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$((stamp - 86400))" +%Y-%m-%dT%H:%M:%SZ) || return 1
+    until=$(date -u -d "@$stamp" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$stamp" +%Y-%m-%dT%H:%M:%SZ) || return 1
+    main_shas=$(gh api --paginate "repos/a-jay85/jsb-native/commits?sha=main&since=$since&until=$until&per_page=100" -q '.[].sha' 2>/dev/null) || return 1
+    while read -r sha; do
+        grep -qxF "$sha" <<< "$main_shas" || return 1
+    done <<< "$shas"
+    CAUSE="on jsb-native main: ${shas//$'\n'/ }"
+}
+# Move a landed plan from skipped/ to done/ and post nothing.
+file_done() {
+    local report
+    if [ "$DRY" = 1 ]; then printf 'WOULD-FILE-DONE: %s (%s)\n' "$slug" "$CAUSE"; exit 0; fi
+    if stamp_moved; then
+        echo "skip-fixer $slug: superseded; a newer skip or a requeue owns the plan"
+        outcome superseded
+        exit 0
+    fi
+    if [ "$NOSHIP" = 1 ]; then printf 'WOULD-FILE-DONE: %s (%s)\n' "$slug" "$CAUSE"; outcome "done"; exit 0; fi
+    mkdir -p "$NIGHTLY_DIR/done"
+    if [ -e "$SKIPPED" ] || [ -L "$SKIPPED" ]; then
+        mv -f "$SKIPPED" "$NIGHTLY_DIR/done/$slug.md" || needs_owner "landed, but the move to done/ failed"
+        # The morning digest picks done/ entries by the link's own time.
+        touch -h -- "$NIGHTLY_DIR/done/$slug.md" 2>/dev/null || true
+    fi
+    report="$NIGHTLY_DIR/reports/$(date +%F)-done-$slug.md"
+    [ -f "$report" ] || printf 'skip-fixer moved "%s" from skipped/ to done/. Its whole change is %s. IBL5 has no diff for it.\n\nSkipped report: %s\n' "$slug" "$CAUSE" "$REPORT" > "$report"
+    echo "skip-fixer $slug: filed as done, $CAUSE"
+    outcome "done"
     exit 0
 }
 # Same rule as plan_requires_judge in bin/automouse/run, failing toward "needed".
@@ -594,6 +746,9 @@ if [ "$class" = c ]; then
     outcome c
     exit 0
 fi
+if [ "$rule" = unknown ] && landed_in_jsb_native; then
+    file_done
+fi
 if [ "$class" = a ] || [ "$rule" = rebase-plan-only ]; then
     needs_owner "$rule"
 fi
@@ -604,7 +759,9 @@ fi
 if [ -n "$WT_OVERRIDE" ]; then
     WT=$WT_OVERRIDE
 else
-    WT=$(git -C "$MAIN" worktree list --porcelain | awk -v b="refs/heads/$slug" '/^worktree /{w=substr($0,10)} /^branch /{if($2==b) print w}') || WT=""
+    BRANCH=$(plan_branch) || fail_pre "branch claim unreadable or held by two branches"
+    [ -n "$BRANCH" ] || fail_pre "no worktree"
+    WT=$(git -C "$MAIN" worktree list --porcelain | awk -v b="refs/heads/$BRANCH" '/^worktree /{w=substr($0,10)} /^branch /{if($2==b) print w}') || WT=""
 fi
 [ -n "$WT" ] && [ -d "$WT" ] || fail_pre "no worktree"
 is_main_checkout "$WT" && fail_pre "worktree is the main checkout"
@@ -721,12 +878,13 @@ verdict=$(head -n 1 "$RUN_DIR/verdict" 2>/dev/null || true)
 live_now=$(git hash-object -- "$LIVE" 2>/dev/null) || live_now=""
 [ "$live_now" = "$PLAN_SHA" ] || fail_fix "live plan changed" "the session or another writer changed $LIVE; that copy is in $RUN_DIR/plan.moved.md"
 check_integrity
-[ "$(git -C "$WT" symbolic-ref --short -q HEAD || true)" = "$slug" ] || fail_fix "session left the branch" "the worktree is off branch $slug"
+[ "$(git -C "$WT" symbolic-ref --short -q HEAD || true)" = "$BRANCH" ] || fail_fix "session left the branch" "the worktree is off branch $BRANCH"
 [ "$(git -C "$WT" rev-parse HEAD)" = "$BASE" ] || fail_fix "session moved HEAD" "the session committed or reset"
 git -C "$WT" add -A
 # The ship runs the worktree's own bin/post-plan-now before the owner reads the diff, so
 # an edit outside the allowed test files must never reach the commit.
 check_edit_scope
+check_excluded_groups
 committed=0
 if ! git -C "$WT" diff --cached --quiet; then
     git -C "$WT" commit -q -m "test: skip fixer additions" || fail_fix "commit" "git commit failed"
@@ -806,7 +964,7 @@ fi
 
 # post-plan-now's pre-fire DB probe needs the worktree stack; the run-end reap stopped it.
 "$MAIN/bin/wt-stack" start "$(basename "$WT")" || true
-notify "skip-fixer $slug: a fix passed every gate and ships as a PR that merges on green CI. PR: https://github.com/a-jay85/IBL5/pulls?q=is%3Apr+head%3A$slug Diff: $RUN_DIR/fix.diff $(head -c 1200 "$RUN_DIR/fix.diff")"
+notify "skip-fixer $slug: a fix passed every gate and ships as a PR that merges on green CI. PR: https://github.com/a-jay85/IBL5/pulls?q=is%3Apr+head%3A$BRANCH Diff: $RUN_DIR/fix.diff $(head -c 1200 "$RUN_DIR/fix.diff")"
 export POSTPLAN_FIRED_BY=skip-fixer
 : > "$RUN_DIR/ship-started"
 # stderr goes to a file so exit 10 can be split by cause below. A file, because a pipe to tee

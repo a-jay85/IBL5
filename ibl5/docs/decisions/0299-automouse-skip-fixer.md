@@ -99,3 +99,17 @@ References for this addendum:
 
 - `tools/postplan-harness/harness/case_count.py`
 - `tools/postplan-harness/tests/test_case_count.py`
+
+## Addendum 2026-12-20: claimed branch, excluded groups, and work landed in jsb-native (backlog#2391)
+
+The fixer finds the plan's worktree through the `branch.<name>.automousePlan` record that `bin/automouse/branch-slug` writes. Before this change it looked for a branch with the plan's own name, so a plan whose branch had another name stopped with `no worktree`. It still uses the plan's name when no branch carries a record, and it never uses a branch that another plan claimed.
+
+The fixer also refuses a fix that adds a PHPUnit group listed under `<exclude>` in `ibl5/phpunit.xml`. PHPUnit never runs such a test. The case-count gate does not see the gap when other tests in the same file run. A group name that is not a plain string is refused too.
+
+A plan whose whole change is in jsb-native leaves its IBL5 branch empty. When `bin/wt-remove` cannot delete the empty worktree, the plan lands in `skipped/` although its work is finished. The fixer used to ask the owner to fix such a plan by hand. It now moves the plan to `done/` and posts nothing, but only when all three checks pass:
+
+- the report quotes the `wt-remove: kept` line for a failed delete,
+- the branch that line names has no worktree and no commit of its own,
+- each commit on the report's `jsb-native main` lines is on that branch and at most one day older than the report.
+
+A check that cannot run sends the plan to the owner, as before.

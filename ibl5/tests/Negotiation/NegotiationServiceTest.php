@@ -8,7 +8,12 @@ use PHPUnit\Framework\TestCase;
 use Negotiation\NegotiationService;
 use Negotiation\NegotiationRepository;
 use Negotiation\NegotiationValidator;
+use Player\Player;
 use Negotiation\ExtensionContractDemandCalculator;
+use Negotiation\Contracts\ExtensionContractDemandCalculatorInterface;
+use Negotiation\Contracts\NegotiationRepositoryInterface;
+use Negotiation\Contracts\NegotiationValidatorInterface;
+use Validation\ValidationResult;
 use Repositories\Contracts\SalaryCapRepositoryInterface;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Tests\WideUnit\Mocks\MockDatabase;
@@ -101,6 +106,84 @@ class NegotiationServiceTest extends TestCase
         $service->processNegotiation(1, 'Test Team', 'prefix');
     }
 
+    public function testProcessNegotiationRendersEligibilityErrorFromSharedCheck(): void
+    {
+        $validator = self::createStub(NegotiationValidatorInterface::class);
+        $validator->method('validateFreeAgencyNotActive')->willReturn(ValidationResult::success());
+        $validator->method('validateNegotiationEligibility')
+            ->willReturn(ValidationResult::failure('Shared eligibility refusal.'));
+
+        $calculator = $this->createMock(ExtensionContractDemandCalculatorInterface::class);
+        $calculator->expects(self::never())->method('calculateDemands');
+
+        $this->mockDb->setMockData([$this->getCompletePlayerData()]);
+
+        $service = $this->buildServiceWith(validator: $validator, calculator: $calculator);
+
+        self::assertStringContainsString(
+            'Shared eligibility refusal.',
+            $service->processNegotiation(1, 'Test Team', 'prefix'),
+        );
+    }
+
+    public function testResolveExtensionDemandsRefusesPlayerOnAnotherTeam(): void
+    {
+        $validator = self::createStub(NegotiationValidatorInterface::class);
+        $validator->method('validateFreeAgencyNotActive')->willReturn(ValidationResult::success());
+        $validator->method('validateNegotiationEligibility')
+            ->willReturn(ValidationResult::failure('Not on your team.'));
+
+        $calculator = $this->createMock(ExtensionContractDemandCalculatorInterface::class);
+        $calculator->expects(self::never())->method('calculateDemands');
+
+        $result = $this->buildServiceWith(validator: $validator, calculator: $calculator)
+            ->resolveExtensionDemands(self::createStub(Player::class), 'Metros');
+
+        self::assertFalse($result['valid']);
+        self::assertSame('Not on your team.', $result['error'] ?? null);
+    }
+
+    public function testResolveExtensionDemandsRefusesWhenFreeAgencyActive(): void
+    {
+        $validator = $this->createMock(NegotiationValidatorInterface::class);
+        $validator->method('validateFreeAgencyNotActive')
+            ->willReturn(ValidationResult::failure('Free agency is active.'));
+        $validator->expects(self::never())->method('validateNegotiationEligibility');
+
+        $result = $this->buildServiceWith(validator: $validator)
+            ->resolveExtensionDemands(self::createStub(Player::class), 'Metros');
+
+        self::assertFalse($result['valid']);
+        self::assertSame('Free agency is active.', $result['error'] ?? null);
+    }
+
+    public function testResolveExtensionDemandsUsesSessionTeamFactors(): void
+    {
+        $validator = self::createStub(NegotiationValidatorInterface::class);
+        $validator->method('validateFreeAgencyNotActive')->willReturn(ValidationResult::success());
+        $validator->method('validateNegotiationEligibility')->willReturn(ValidationResult::success());
+
+        $repository = $this->createMock(NegotiationRepositoryInterface::class);
+        $repository->expects(self::once())
+            ->method('getTeamPerformance')
+            ->with('Metros')
+            ->willReturn(['contract_wins' => 40, 'contract_losses' => 42, 'contract_avg_w' => 41, 'contract_avg_l' => 41]);
+        $repository->method('getPositionSalaryCommitment')->willReturn(0);
+
+        $demands = [
+            'year1' => 100, 'year2' => 110, 'year3' => 120, 'year4' => 0, 'year5' => 0,
+            'year6' => 0, 'years' => 3, 'total' => 330, 'modifier' => 1.0,
+        ];
+        $calculator = self::createStub(ExtensionContractDemandCalculatorInterface::class);
+        $calculator->method('calculateDemands')->willReturn($demands);
+
+        $result = $this->buildServiceWith(validator: $validator, calculator: $calculator, repository: $repository)
+            ->resolveExtensionDemands(self::createStub(Player::class), 'Metros');
+
+        self::assertTrue($result['valid']);
+        self::assertSame($demands, $result['demands'] ?? null);
+    }
+
     // ============================================
     // INTERFACE COMPLIANCE TESTS
     // ============================================
@@ -117,6 +200,20 @@ class NegotiationServiceTest extends TestCase
             new NegotiationRepository($this->mockDb, $commonRepo),
             new NegotiationValidator($this->mockDb, $season),
             new ExtensionContractDemandCalculator($this->mockDb, $commonRepo),
+            self::createStub(TeamIdentityRepositoryInterface::class),
+        );
+    }
+
+    private function buildServiceWith(
+        ?NegotiationValidatorInterface $validator = null,
+        ?ExtensionContractDemandCalculatorInterface $calculator = null,
+        ?NegotiationRepositoryInterface $repository = null,
+    ): NegotiationService {
+        return new NegotiationService(
+            $this->mockDb,
+            $repository ?? self::createStub(NegotiationRepositoryInterface::class),
+            $validator ?? self::createStub(NegotiationValidatorInterface::class),
+            $calculator ?? self::createStub(ExtensionContractDemandCalculatorInterface::class),
             self::createStub(TeamIdentityRepositoryInterface::class),
         );
     }

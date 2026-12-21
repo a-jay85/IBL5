@@ -12,6 +12,8 @@ namespace Negotiation\Contracts;
  * renegotiation demands breakdown when ownership is bypassed).
  *
  * @package Negotiation\Contracts
+ *
+ * @phpstan-import-type DemandResult from ExtensionContractDemandCalculatorInterface
  */
 interface NegotiationServiceInterface
 {
@@ -31,4 +33,12 @@ interface NegotiationServiceInterface
      *                negotiation form, or the renegotiation demands breakdown
      */
     public function processNegotiation(int $playerID, string $userTeamName, string $prefix, bool $bypassOwnership = false): string;
+
+    /**
+     * Run the negotiate page's eligibility checks for $userTeamName and compute the
+     * player's extension demands. The negotiate page and the extension submit both call this.
+     *
+     * @return array{valid: true, demands: DemandResult}|array{valid: false, error: string}
+     */
+    public function resolveExtensionDemands(\Player\Player $player, string $userTeamName): array;
 }

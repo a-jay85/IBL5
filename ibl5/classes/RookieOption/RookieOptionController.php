@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace RookieOption;
 
 use Player\Player;
+use Player\PlayerNotFoundException;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use BasketballStats\SalaryConverter;
 use RookieOption\Contracts\RookieOptionControllerInterface;
 use RookieOption\Contracts\RookieOptionRepositoryInterface;
+use RookieOption\Contracts\RookieOptionValidatorInterface;
 use League\League;
 use Season\Season;
 use Discord\Discord;
@@ -26,9 +28,11 @@ class RookieOptionController implements RookieOptionControllerInterface
     private const ROOKIE_EXTENSION_CATEGORY = 'Rookie Extension';
     private const OWNERSHIP_ERROR_MESSAGE = 'You can only exercise options for your own team.';
     private const MISSING_PARAMS_MESSAGE = 'Invalid request. Missing required parameters.';
+    private const PLAYER_NOT_FOUND_MESSAGE = 'Player not found.';
     private const CSRF_ERROR_MESSAGE = 'Invalid or expired form submission. Please reload and try again.';
 
     private \mysqli $db;
+    private RookieOptionValidatorInterface $validator;
     private RookieOptionRepositoryInterface $repository;
     private NewsRepositoryInterface $newsService;
     private TeamIdentityRepositoryInterface $commonRepository;
@@ -55,6 +59,7 @@ class RookieOptionController implements RookieOptionControllerInterface
         $this->repository = $repository;
         $this->newsService = $newsService;
         $this->commonRepository = $commonRepository;
+        $this->validator = new RookieOptionValidator();
         $this->appLogger = $appLogger ?? \Logging\LoggerFactory::getChannel('app');
         $this->auditLogger = $auditLogger ?? \Logging\LoggerFactory::getChannel('audit');
     }
@@ -76,13 +81,12 @@ class RookieOptionController implements RookieOptionControllerInterface
 
         $teamName = is_string($post['teamname'] ?? null) ? $post['teamname'] : '';
         $playerID = is_string($post['playerID'] ?? null) ? (int) $post['playerID'] : 0;
-        $extensionAmount = is_string($post['rookieOptionValue'] ?? null) ? (int) $post['rookieOptionValue'] : 0;
         $from = is_string($post['from'] ?? null) ? $post['from'] : '';
 
         $sessionTeam = $this->commonRepository->getTeamnameFromUsername($username);
         $sessionTeam = is_string($sessionTeam) ? $sessionTeam : null;
 
-        $result = $this->processRookieOption($teamName, $playerID, $extensionAmount, $sessionTeam);
+        $result = $this->processRookieOption($teamName, $playerID, $sessionTeam);
 
         if (!$result['success']) {
             return 'modules.php?name=Player&pa=rookieoption&pid=' . $playerID
@@ -101,7 +105,7 @@ class RookieOptionController implements RookieOptionControllerInterface
     /**
      * @see RookieOptionControllerInterface::processRookieOption()
      */
-    public function processRookieOption(string $teamName, int $playerID, int $extensionAmount, ?string $sessionTeam): array
+    public function processRookieOption(string $teamName, int $playerID, ?string $sessionTeam): array
     {
         // Ownership gate. Runs before any DB read so a teamless (null) or Free Agents
         // session, or a POSTed team that is not the caller's, never reaches a query.
@@ -113,19 +117,33 @@ class RookieOptionController implements RookieOptionControllerInterface
 
         // Input validation. Moved from the module; stays after the ownership gate to keep
         // the module's original precedence (ownership refusal wins on a malformed teamless POST).
-        if ($teamName === '' || $playerID === 0 || $extensionAmount === 0) {
+        if ($teamName === '' || $playerID === 0) {
             return ['success' => false, 'type' => 'validation_error', 'message' => self::MISSING_PARAMS_MESSAGE, 'playerID' => $playerID];
         }
 
         $season = $this->season ?? \Season\SharedSeason::get($this->db);
-        $player = Player::withPlayerID($this->db, $playerID);
+        try {
+            $player = Player::withPlayerID($this->db, $playerID);
+        } catch (PlayerNotFoundException) {
+            $this->appLogger->warning('RookieOption player not found', ['player_id' => $playerID]);
+            return ['success' => false, 'type' => 'validation_error', 'message' => self::PLAYER_NOT_FOUND_MESSAGE, 'playerID' => $playerID];
+        }
 
-        // Validate player eligibility
-        if (!$player->canRookieOption($season->phase)) {
+        // Ownership: the player must be on the session team (the posted team was already matched to it).
+        $ownership = $this->validator->validatePlayerOwnership($player, $sessionTeam);
+        if (!$ownership->isValid()) {
+            $this->auditLogger->warning('RookieOption refused: player not on session team', ['player_id' => $playerID, 'team' => $sessionTeam]);
+            return ['success' => false, 'type' => 'ownership_error', 'message' => self::OWNERSHIP_ERROR_MESSAGE, 'playerID' => $playerID];
+        }
+
+        // Eligibility and amount: same validator and value the rookie option page renders.
+        $eligibility = $this->validator->validateEligibilityAndGetSalary($player, $season->phase);
+        if (!$eligibility['valid']) {
             $errorMessage = "This player's experience doesn't match their rookie status; please let the commish know about this error.";
             $this->appLogger->warning('RookieOption validation error', ['player_id' => $playerID, 'error' => $errorMessage]);
             return ['success' => false, 'type' => 'validation_error', 'message' => $errorMessage, 'playerID' => $playerID];
         }
+        $extensionAmount = $eligibility['optionValue'] ?? 0;
 
         // Determine which contract year to update based on draft round
         if ($player->getDraftRound() !== 1 && $player->getDraftRound() !== 2) {

@@ -119,8 +119,8 @@ final class PlayerActionController
             return $this->renderErrorWithGoBack($eligibilityValidation['error'] ?? '');
         }
 
-        // Rookie option value (2x final year salary)
-        $rookieOptionValue = 2 * ($eligibilityValidation['finalYearSalary'] ?? 0);
+        // Rookie option value: owned by RookieOptionValidator (shared with the submit path)
+        $rookieOptionValue = $eligibilityValidation['optionValue'] ?? 0;
 
         // Trading card (mirrors PlayerPageController::renderPage assembly)
         $playerRepository = new PlayerRepository($this->mysqliDb);

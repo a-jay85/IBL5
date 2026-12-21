@@ -1,7 +1,7 @@
 ---
 description: Playwright E2E testing rules, Docker requirements, and actionability pitfalls.
 paths: ibl5/tests/e2e/**/*.ts
-last_verified: 2026-12-13
+last_verified: 2026-12-21
 ---
 
 # Playwright E2E Testing Rules
@@ -139,6 +139,10 @@ Tests depending on app state (season phase, trading open, trivia mode…) **set 
 `withPhases` (`ibl5/tests/e2e/fixtures/phase.ts`) makes one `describe` per phase, set in `beforeEach` via `appState` with `'Current Season Ending Year': '2026'`. Options: `{ test: publicTest }` for the public fixture, `{ extraState: {...} }` for extra settings. It multiplies its tests by `phases.length`; prefer `CONTRACT_BOUNDARY_PHASES` or single-phase blocks. Assert phase-sensitive content; module gates are unprovable here. Example: `ibl5/tests/e2e/smoke/phase-helper.spec.ts`.
 
 **Serial mode:** Prefer splitting a spec into read-only (`smoke/`/`flows/`) and submission (`flows/*-submission.spec.ts`) files over file-level `test.describe.configure({ mode: 'serial' })`. Use serial only within one `describe` where tests genuinely share state. Canonical: `voting.spec.ts` / `voting-submission.spec.ts`. When asserting AJAX-updated DOM values inside a serial suite, capture the pre-action value first and assert the *change*, not an absolute value — earlier specs in a serial suite mutate shared state, so an absolute expectation is order-dependent and will flake.
+
+## When a test fails: say which side is wrong first
+
+Before you edit a failing test, say in one line whether the test or the app is wrong, and name the evidence, such as a rule in `ibl5/docs/LEAGUE_RULES.md` or the change that moved the behavior. If the app is wrong, fix the app and leave the test alone. Change the test only when the behavior changed on purpose or the test checked the wrong thing. Never loosen a test to get a green run.
 
 ## DO
 

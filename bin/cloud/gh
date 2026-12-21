@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Cloud stand-in for gh. The cloud GitHub proxy refuses GraphQL, so `gh pr` fails there.
+Covers pr list, view and create through REST. See ibl5/docs/CLOUD_SESSIONS.md."""
+import argparse, json, os, re, subprocess, sys
+from urllib.parse import urlencode
+
+LAPTOP = ("gh (cloud stand-in): `gh %s` does not work in a cloud session. Do it on the laptop.\n"
+          "Works here: gh pr list, gh pr view, gh pr create, gh api <REST path>.")
+FIELDS = {
+    "number": lambda p: p["number"], "title": lambda p: p["title"], "body": lambda p: p["body"] or "",
+    "url": lambda p: p["html_url"], "isDraft": lambda p: p["draft"],
+    "state": lambda p: "MERGED" if p["merged_at"] else p["state"].upper(),
+    "headRefName": lambda p: p["head"]["ref"], "headRefOid": lambda p: p["head"]["sha"],
+    "baseRefName": lambda p: p["base"]["ref"], "author": lambda p: {"login": p["user"]["login"]},
+    "labels": lambda p: [{"name": x["name"]} for x in p["labels"]],
+    "createdAt": lambda p: p["created_at"], "updatedAt": lambda p: p["updated_at"],
+    "mergedAt": lambda p: p["merged_at"],
+}
+
+def die(message, code=2):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        die("%s\n(%s)" % (LAPTOP % self.prog, message))
+
+def real_gh():
+    me = os.path.realpath(__file__)
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        path = os.path.abspath(os.path.join(folder or ".", "gh"))
+        if os.path.isfile(path) and os.access(path, os.X_OK) and os.path.realpath(path) != me:
+            return path
+    die("gh (cloud stand-in): the real gh is not installed on this machine.", 127)
+
+def git(*args):
+    proc = subprocess.run(["git", *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        die("gh (cloud stand-in): git %s failed: %s" % (" ".join(args), proc.stderr.strip()), 1)
+    return proc.stdout.strip()
+
+def repo_name(flag):
+    spec = flag or os.environ.get("GH_REPO") or git("remote", "get-url", "origin")
+    parts = [x for x in re.split(r"[/:]", re.sub(r"\.git/?$", "", spec)) if x]
+    if len(parts) < 2:
+        die("gh (cloud stand-in): cannot read OWNER/REPO from %r" % spec)
+    return "/".join(parts[-2:])   # the cloud remote is a local proxy URL that ends /OWNER/REPO
+
+def branch(flag=None):
+    name = (flag or git("rev-parse", "--abbrev-ref", "HEAD")).split(":")[-1]
+    if name in ("HEAD", "master"):
+        die("gh (cloud stand-in): switch to a feature branch first, or name one.")
+    return name
+
+def api(path, payload=None):
+    cmd = [real_gh(), "api", path]
+    if payload is not None:
+        cmd += ["-X", "POST", "--input", "-"]
+    proc = subprocess.run(cmd, input=None if payload is None else json.dumps(payload), capture_output=True, text=True)
+    if proc.returncode != 0:
+        die(proc.stderr.strip() or proc.stdout.strip(), proc.returncode)
+    return json.loads(proc.stdout)
+
+def by_branch(repo, name, **extra):
+    return "repos/%s/pulls?%s" % (repo, urlencode({"head": "%s:%s" % (repo.split("/")[0], name), **extra}))
+
+def emit(args, data, text):
+    if not args.json:
+        if args.jq:
+            die("gh (cloud stand-in): --jq needs --json.")
+        print(text)
+        return
+    names = args.json.split(",")
+    bad = [n for n in names if n not in FIELDS]
+    if bad:
+        die("gh (cloud stand-in): --json field %s is not available here. Use `gh api` or the laptop." % ", ".join(bad))
+    pick = lambda pull: {n: FIELDS[n](pull) for n in names}
+    out = json.dumps([pick(p) for p in data] if isinstance(data, list) else pick(data))
+    if args.jq:
+        sys.exit(subprocess.run(["jq", "-r", args.jq], input=out, text=True).returncode)
+    print(out)
+
+def parser(name, output=True):
+    p = Parser(prog=name, allow_abbrev=False)
+    p.add_argument("-R", "--repo")
+    if output:
+        p.add_argument("--json"); p.add_argument("-q", "--jq")
+    return p
+
+def pr_list(argv):
+    p = parser("pr list")
+    p.add_argument("-H", "--head"); p.add_argument("-B", "--base")
+    p.add_argument("-s", "--state", choices=["open", "closed", "merged", "all"], default="open")
+    p.add_argument("-L", "--limit", type=int, default=30)
+    a = p.parse_args(argv)
+    if not 1 <= a.limit <= 100:
+        p.error("--limit must be 1 to 100")
+    repo, merged = repo_name(a.repo), a.state == "merged"
+    query = {"state": "closed" if merged else a.state, "per_page": 100 if merged else a.limit}
+    if a.head: query["head"] = "%s:%s" % (repo.split("/")[0], a.head)
+    if a.base: query["base"] = a.base
+    rows = api("repos/%s/pulls?%s" % (repo, urlencode(query)))
+    if merged:
+        if len(rows) == 100:
+            print("note: searched only the 100 newest closed PRs", file=sys.stderr)
+        rows = [r for r in rows if r["merged_at"]][:a.limit]
+    emit(a, rows, "\n".join("%s\t%s\t%s\t%s" % (r["number"], r["title"], r["head"]["ref"], FIELDS["state"](r)) for r in rows))
+
+def pr_view(argv):
+    p = parser("pr view")
+    p.add_argument("selector", nargs="?")
+    a = p.parse_args(argv)
+    repo, sel = repo_name(a.repo), a.selector or ""
+    url = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)/?", sel)
+    num = re.fullmatch(r"#?(\d+)", sel)
+    if url:
+        repo, number = url.groups()
+    elif num:
+        number = num.group(1)
+    else:
+        name = branch(sel)
+        rows = api(by_branch(repo, name, state="all", per_page=1))
+        if not rows:
+            die("no pull requests found for branch %r" % name, 1)
+        number = rows[0]["number"]
+    pull = api("repos/%s/pulls/%s" % (repo, number))
+    emit(a, pull, "%s #%s\n%s\n%s\n\n%s" % (pull["title"], pull["number"], FIELDS["state"](pull), pull["html_url"], pull["body"] or ""))
+
+def pr_create(argv):
+    p = parser("pr create", output=False)
+    p.add_argument("-t", "--title", required=True)
+    text = p.add_mutually_exclusive_group(required=True)
+    text.add_argument("-b", "--body"); text.add_argument("-F", "--body-file")
+    p.add_argument("-B", "--base", default="master"); p.add_argument("-H", "--head")
+    p.add_argument("-d", "--draft", action="store_true")
+    a = p.parse_args(argv)
+    body = a.body
+    if a.body_file == "-":
+        body = sys.stdin.read()
+    elif a.body_file:
+        try:
+            with open(a.body_file, encoding="utf-8") as handle:
+                body = handle.read()
+        except OSError as error:
+            die("gh (cloud stand-in): %s" % error, 1)
+    pull = api("repos/%s/pulls" % repo_name(a.repo), {"title": a.title, "body": body, "head": branch(a.head), "base": a.base, "draft": a.draft})
+    print(pull["html_url"])
+
+def main(argv):
+    if os.environ.get("CLAUDE_CODE_REMOTE") != "true":
+        path = real_gh()
+        os.execv(path, [path, *argv])
+    if argv[:1] == ["pr"] and argv[1:2]:
+        handler = {"list": pr_list, "ls": pr_list, "view": pr_view, "create": pr_create, "new": pr_create}.get(argv[1])
+        if handler:
+            return handler(argv[2:])
+    if (argv[:1] == ["api"] and "graphql" not in argv) or argv[:1] in ([], ["auth"], ["help"], ["version"], ["--version"]):
+        path = real_gh()
+        os.execv(path, [path, *argv])
+    die(LAPTOP % " ".join(argv[:2]))
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

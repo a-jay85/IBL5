@@ -104,7 +104,7 @@ export async function resetWaiverPlayer(
 /**
  * Restore the rookie-option player (pid=200000032) after an option-exercise test:
  * resets salary_yr3/salary_yr4 and deletes the news story. The endpoint
- * allowlists only pid=200000032.
+ * allowlists pid=200000032 and pid=200000034.
  */
 export async function resetRookieOption(
   request: APIRequestContext,
@@ -210,4 +210,38 @@ export async function resetFaSignings(
       `reset-fa-signings failed: ${response.status()} ${await response.text()}`,
     );
   }
+}
+
+export interface ContractState {
+  salary_yr1: number;
+  salary_yr2: number;
+  salary_yr3: number;
+  salary_yr4: number;
+  salary_yr5: number;
+  salary_yr6: number;
+  cy: number;
+  cyt: number;
+  used_extension_this_chunk: number;
+  used_extension_this_season: number;
+  stories: number;
+}
+
+/**
+ * Read a fixture player's contract columns, his team's extension flags and the
+ * count of news stories naming him. Allowlisted to pids 30, 111, 200000032 and
+ * 200000034.
+ */
+export async function getContractState(
+  request: APIRequestContext,
+  pid: number,
+): Promise<ContractState> {
+  const response = await request.get(
+    `test-state.php?action=contract-state&pid=${pid}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `contract-state failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return (await response.json()) as ContractState;
 }

@@ -12,7 +12,7 @@ use Player\Player;
  * Defines validation rules for rookie option exercises. Validates player
  * ownership and eligibility based on experience and contract status.
  *
- * @phpstan-type EligibilityResult array{valid: bool, error?: string|null, finalYearSalary?: int}
+ * @phpstan-type EligibilityResult array{valid: bool, error?: string|null, finalYearSalary?: int, optionValue?: int}
  *
  * @package RookieOption\Contracts
  */
@@ -34,7 +34,7 @@ interface RookieOptionValidatorInterface
      *
      * @param Player $player Player object
      * @param string $seasonPhase Current season phase (e.g., "Regular Season", "Free Agency")
-     * @return array{valid: bool, error?: string, finalYearSalary?: int} Validation result
+     * @return array{valid: true, finalYearSalary: int, optionValue: int}|array{valid: false, error: string} Validation result
      *
      * **Eligibility Requirements:**
      * - Must pass player's canRookieOption() check

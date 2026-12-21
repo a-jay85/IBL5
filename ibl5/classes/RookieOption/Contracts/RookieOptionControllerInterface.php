@@ -23,7 +23,6 @@ interface RookieOptionControllerInterface
      *
      * @param string $teamName Team name exercising the option
      * @param int $playerID Player ID of the rookie
-     * @param int $extensionAmount Rookie option salary amount in thousands
      * @param string|null $sessionTeam Team name resolved from the logged-in user's session
      *                                 (TeamIdentityRepositoryInterface::getTeamnameFromUsername()); null when unresolved
      * @return array{success: bool, type: string, message: string, playerID: int, teamid?: int, emailSuccess?: bool}
@@ -31,14 +30,16 @@ interface RookieOptionControllerInterface
      * **Validation:**
      * - Ownership: $sessionTeam must be non-null, must not be League::FREE_AGENTS_TEAM_NAME,
      *   and must equal $teamName; otherwise type=ownership_error, no DB access
-     * - $teamName, $playerID and $extensionAmount must be non-empty/non-zero; otherwise
+     * - $teamName and $playerID must be non-empty/non-zero; otherwise
      *   type=validation_error "Invalid request. Missing required parameters.", no DB access
-     * - Player must pass canRookieOption() check
+     * - Player must be on the session team
+     * - Player must pass canRookieOption() check and have a non-zero final-year salary
      * - Player must be a first or second round draft pick
      *
      * **Processing Steps:**
      * 1. Load player from database
-     * 2. Validate rookie option eligibility
+     * 2. Verify the player is on the session team and eligible (RookieOptionValidator)
+     *    The option amount is computed on the server; no posted amount is read.
      * 3. Update player's contract (salary_yr3 or salary_yr4 depending on draft round)
      * 4. Send Discord notification to #rookie-options
      * 5. Send email notification to commissioner
@@ -49,7 +50,7 @@ interface RookieOptionControllerInterface
      * - success=true: Option exercised, includes teamid and emailSuccess
      * - success=false: Validation or database error, includes error message
      */
-    public function processRookieOption(string $teamName, int $playerID, int $extensionAmount, ?string $sessionTeam): array;
+    public function processRookieOption(string $teamName, int $playerID, ?string $sessionTeam): array;
 
     /**
      * Run the rookie-option POST gates in order and return the PRG target.

@@ -58,8 +58,6 @@ final class ExtensionController implements ExtensionControllerInterface
         $teamName = $sessionTeam;
         $playerID = self::intField($post, 'playerID');
         $playerName = is_string($post['playerName'] ?? null) ? $post['playerName'] : '';
-        $demandsYears = self::intField($post, 'demandsYears');
-        $demandsTotal = self::intField($post, 'demandsTotal');
 
         // Build offer array
         $offer = [
@@ -70,19 +68,12 @@ final class ExtensionController implements ExtensionControllerInterface
             'year5' => self::intField($post, 'offerYear5'),
         ];
 
-        // Build demands array
-        $demands = [
-            'total' => $demandsTotal,
-            'years' => $demandsYears,
-        ];
-
         // Build extension data for processor
         $extensionData = [
             'teamName' => $teamName,
             'playerID' => $playerID,
             'playerName' => $playerName,
             'offer' => $offer,
-            'demands' => $demands,
         ];
 
         $result = $this->processor->processExtension($extensionData);

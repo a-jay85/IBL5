@@ -83,7 +83,6 @@ class RookieOptionView implements RookieOptionViewInterface
             <?= CsrfGuard::generateToken('rookie_option') ?>
             <input type="hidden" name="teamname" value="<?= HtmlSanitizer::e($teamName) ?>">
             <input type="hidden" name="playerID" value="<?= HtmlSanitizer::e($playerID) ?>">
-            <input type="hidden" name="rookieOptionValue" value="<?= HtmlSanitizer::e($rookieOptionValue) ?>">
             <input type="hidden" name="from" value="<?= HtmlSanitizer::e($from ?? '') ?>">
             <button type="submit" class="d-btn d-btn-error">Exercise Rookie Option</button>
         </form>

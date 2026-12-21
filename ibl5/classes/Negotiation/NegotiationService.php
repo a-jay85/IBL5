@@ -37,30 +37,26 @@ class NegotiationService implements NegotiationServiceInterface
 
         $output = NegotiationOfferView::renderHeader($player);
 
-        $freeAgencyValidation = $this->validator->validateFreeAgencyNotActive();
-        if (!$freeAgencyValidation->isValid()) {
-            return self::wrapInFormContainer($output . NegotiationOfferView::renderError($freeAgencyValidation->getError() ?? ''));
-        }
-
         if ($bypassOwnership) {
+            $freeAgencyValidation = $this->validator->validateFreeAgencyNotActive();
+            if (!$freeAgencyValidation->isValid()) {
+                return self::wrapInFormContainer($output . NegotiationOfferView::renderError($freeAgencyValidation->getError() ?? ''));
+            }
             $eligibilityValidation = $this->validator->validateRenegotiationEligibility($player);
-        } else {
-            $eligibilityValidation = $this->validator->validateNegotiationEligibility($player, $userTeamName);
-        }
-        if (!$eligibilityValidation->isValid()) {
-            return self::wrapInFormContainer($output . NegotiationOfferView::renderError($eligibilityValidation->getError() ?? ''));
-        }
-
-        $factorsTeamName = $bypassOwnership ? ($player->getTeamName() ?? '') : $userTeamName;
-        $teamFactors = $this->getTeamFactors($factorsTeamName, $player->getPosition() ?? '', $playerID);
-
-        if ($bypassOwnership) {
+            if (!$eligibilityValidation->isValid()) {
+                return self::wrapInFormContainer($output . NegotiationOfferView::renderError($eligibilityValidation->getError() ?? ''));
+            }
+            $teamFactors = $this->getTeamFactors($player->getTeamName() ?? '', $player->getPosition() ?? '', $playerID);
             $breakdown = $this->demandCalculator->calculateDemandsWithBreakdown($player, $teamFactors);
             $output .= DemandsBreakdownView::render($breakdown);
             return self::wrapInFormContainer($output);
         }
 
-        $demands = $this->demandCalculator->calculateDemands($player, $teamFactors);
+        $terms = $this->resolveExtensionDemands($player, $userTeamName);
+        if (!$terms['valid']) {
+            return self::wrapInFormContainer($output . NegotiationOfferView::renderError($terms['error']));
+        }
+        $demands = $terms['demands'];
         $capSpace = $this->repository->getTeamCapSpaceNextSeason($userTeamName);
         $maxYearOneSalary = \League\ContractRules::getMaxContractSalary($player->getYearsOfExperience() ?? 0);
 
@@ -98,6 +94,23 @@ class NegotiationService implements NegotiationServiceInterface
         return self::wrapInFormContainer($output)
             . \Player\Views\PlayerTradingCardFlipView::getFlipStyles()
             . '<script src="jslib/offer-salary-hints.js"></script>';
+    }
+
+    public function resolveExtensionDemands(Player $player, string $userTeamName): array
+    {
+        $freeAgencyCheck = $this->validator->validateFreeAgencyNotActive();
+        if (!$freeAgencyCheck->isValid()) {
+            return ['valid' => false, 'error' => $freeAgencyCheck->getError() ?? ''];
+        }
+
+        $eligibilityCheck = $this->validator->validateNegotiationEligibility($player, $userTeamName);
+        if (!$eligibilityCheck->isValid()) {
+            return ['valid' => false, 'error' => $eligibilityCheck->getError() ?? ''];
+        }
+
+        $teamFactors = $this->getTeamFactors($userTeamName, $player->getPosition() ?? '', $player->getPlayerID() ?? 0);
+
+        return ['valid' => true, 'demands' => $this->demandCalculator->calculateDemands($player, $teamFactors)];
     }
 
     /**

@@ -32,7 +32,8 @@ interface ExtensionRepositoryInterface
      * Marks that a team has used their extension attempt for this sim
      *
      * @param string $teamName Team name for lookup
-     * @return bool True if update succeeded, false on database error
+     * @return bool true only when this call changed the flag from 0 to 1; false when it was already set
+     *              (either flag), the team is unknown, or the query failed
      */
     public function markExtensionUsedThisSim(string $teamName): bool;
 
@@ -40,7 +41,8 @@ interface ExtensionRepositoryInterface
      * Marks that a team has used their extension for this season
      *
      * @param string $teamName Team name for lookup
-     * @return bool True if update succeeded, false on database error
+     * @return bool true only when this call changed the flag from 0 to 1; false when it was already set,
+     *              the team is unknown, or the query failed
      */
     public function markExtensionUsedThisSeason(string $teamName): bool;
 

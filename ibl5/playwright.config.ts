@@ -68,6 +68,7 @@ export default defineConfig({
         /admin-pages\.spec\.ts$/,
         /olympics-admin\.spec\.ts$/,
         /contract-extension-submission\.spec\.ts$/,
+        /rookie-option-submission\.spec\.ts$/,
         /api-v1-rest\.spec\.ts$/,
         /depth-chart-entry-mobile\.spec\.ts$/,
         /depth-chart-entry-submission\.spec\.ts$/,
@@ -158,6 +159,8 @@ export default defineConfig({
       // updater-retired-players does too, and plants a loose save that any other updater press would import.
       // jsb-offseason-export changes the season year row and swaps the loose IBL5 save files.
       // updater-stat-leaders runs the updater, and plants a champion, a player and award rows.
+      // rookie-option-submission exercises the option on pid 200000032, which
+      // player-subpages.spec and free-agency.spec read as still eligible.
       name: 'mutators',
       use: {
         ...devices['Desktop Chrome'],
@@ -171,6 +174,7 @@ export default defineConfig({
         /admin-pages\.spec\.ts$/,
         /olympics-admin\.spec\.ts$/,
         /contract-extension-submission\.spec\.ts$/,
+        /rookie-option-submission\.spec\.ts$/,
         /api-v1-rest\.spec\.ts$/,
         /depth-chart-entry-mobile\.spec\.ts$/,
         /depth-chart-entry-submission\.spec\.ts$/,

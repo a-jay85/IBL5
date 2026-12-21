@@ -63,7 +63,21 @@ final class PlayerFactory implements ModuleFactoryInterface
     {
         return new \Extension\ExtensionController(
             $this->services->teamIdentity(),
-            new \Extension\ExtensionService($this->services->db(), $serverName),
+            new \Extension\ExtensionService($this->services->db(), $serverName, negotiationService: $this->negotiationService()),
+        );
+    }
+
+    /** Same wiring as PlayerActionController::renderNegotiation(). */
+    private function negotiationService(): \Negotiation\NegotiationService
+    {
+        $db = $this->services->db();
+
+        return new \Negotiation\NegotiationService(
+            $db,
+            new \Negotiation\NegotiationRepository($db, $this->services->salaryCap()),
+            new \Negotiation\NegotiationValidator($db),
+            new \Negotiation\ExtensionContractDemandCalculator($db, $this->services->salaryCap()),
+            $this->services->teamIdentity(),
         );
     }
 }

@@ -33,8 +33,6 @@ interface NegotiationOfferViewInterface
      * **Form Fields:**
      * - offerYear1 through offerYear5: Contract offer amounts
      * - maxyr1: Hidden field with max year 1 salary
-     * - demandsTotal: Hidden field with total demands
-     * - demandsYears: Hidden field with years demanded
      * - teamName: Hidden field with team name
      * - playerName: Hidden field with player name
      * - playerID: Hidden field with player ID

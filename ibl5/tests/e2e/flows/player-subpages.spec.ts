@@ -74,8 +74,7 @@ test.describe('Player rookie option sub-page', () => {
     await assertNoPhpErrors(page, 'on Player rookie option page');
 
     // pid=1 is ineligible: the alert must render AND no rookie-option form may.
-    // RookieOptionView.php:50 renders the form action with processrookieoption,
-    // and the hidden rookieOptionValue input sits inside that form.
+    // RookieOptionView renders the form action with processrookieoption.
     await expect(page.locator('.d-alert-error')).toBeVisible();
     await expect(
       page.locator('form[action*="processrookieoption"]'),
@@ -132,7 +131,6 @@ test.describe('Player rookie option sub-page', () => {
           _csrf_token: token,
           teamname: 'Stars',
           playerID: '200000032',
-          rookieOptionValue: '1000',
           from: '',
         },
         maxRedirects: 0,
@@ -166,7 +164,6 @@ test.describe('Player rookie option sub-page', () => {
           _csrf_token: token,
           teamname: 'Metros',
           playerID: '25',
-          rookieOptionValue: '1000',
           from: '',
         },
         maxRedirects: 0,
@@ -195,7 +192,6 @@ test.describe('Player rookie option sub-page', () => {
           _csrf_token: token,
           teamname: 'Metros',
           playerID: '200000032',
-          rookieOptionValue: '1000',
           from: '',
         },
         maxRedirects: 0,

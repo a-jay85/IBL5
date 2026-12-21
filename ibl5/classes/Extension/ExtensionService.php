@@ -33,6 +33,10 @@ use Discord\Discord;
  */
 class ExtensionService implements ExtensionProcessorInterface
 {
+    private const DEMANDS_UNAVAILABLE_MESSAGE = 'Unable to calculate this player\'s demands. No changes were made.';
+    private const EXTENSION_ALREADY_USED_MESSAGE = 'Your team has already used its contract extension. No changes were made.';
+    private const EXTENSION_SAVE_FAILED_MESSAGE = 'The extension could not be saved. No changes were made.';
+
     private \mysqli $db;
     private ExtensionRepositoryInterface $repository;
     private ExtensionValidatorInterface $validator;
@@ -45,6 +49,8 @@ class ExtensionService implements ExtensionProcessorInterface
     private \Psr\Log\LoggerInterface $auditLogger;
     /** Optional PSR-3 logger. When null, falls back to LoggerFactory::getChannel('db'). */
     private \Psr\Log\LoggerInterface $dbLogger;
+    /** Computes the player's extension demands. When null, every extension is refused. */
+    private ?\Negotiation\Contracts\NegotiationServiceInterface $negotiationService;
 
     /**
      * @param \mysqli $db mysqli connection
@@ -53,6 +59,7 @@ class ExtensionService implements ExtensionProcessorInterface
      * @param ExtensionOfferEvaluatorInterface|null $evaluator Optional evaluator injection
      * @param TeamQueryRepositoryInterface|null $teamQueryRepo Optional team query repo injection
      * @param TeamCapCalculatorInterface|null $teamCapCalculator Optional team cap calculator injection
+     * @param \Negotiation\Contracts\NegotiationServiceInterface|null $negotiationService Demand source; required to accept a submit
      */
     public function __construct(
         \mysqli $db,
@@ -63,7 +70,8 @@ class ExtensionService implements ExtensionProcessorInterface
         ?TeamQueryRepositoryInterface $teamQueryRepo = null,
         ?TeamCapCalculatorInterface $teamCapCalculator = null,
         ?\Psr\Log\LoggerInterface $auditLogger = null,
-        ?\Psr\Log\LoggerInterface $dbLogger = null
+        ?\Psr\Log\LoggerInterface $dbLogger = null,
+        ?\Negotiation\Contracts\NegotiationServiceInterface $negotiationService = null
     ) {
         $this->db = $db;
         $this->serverName = $serverName;
@@ -75,6 +83,7 @@ class ExtensionService implements ExtensionProcessorInterface
         $this->teamCapCalculator = $teamCapCalculator ?? new \Team\TeamCapCalculator($db, $this->teamQueryRepo);
         $this->auditLogger = $auditLogger ?? \Logging\LoggerFactory::getChannel('audit');
         $this->dbLogger = $dbLogger ?? \Logging\LoggerFactory::getChannel('db');
+        $this->negotiationService = $negotiationService;
     }
 
     /**
@@ -87,15 +96,20 @@ class ExtensionService implements ExtensionProcessorInterface
     {
         // Phase 1: Resolve entities
         $offer = $extensionData['offer'];
-        $demands = $extensionData['demands'] ?? null;
         $player = $this->getPlayerObject($extensionData);
         if ($player === null) {
             return ['success' => false, 'error' => 'Player not found in database.'];
         }
 
-        $team = $this->getTeamObject($extensionData, $player);
+        $team = $this->getTeamObject($extensionData);
         if ($team === null) {
             return ['success' => false, 'error' => 'Team not found in database.'];
+        }
+
+        // Phase 1b: ownership, renegotiation eligibility and demands, computed on the server
+        $demandsResult = $this->resolveServerDemands($player, $team);
+        if (!$demandsResult['valid']) {
+            return ['success' => false, 'error' => $demandsResult['error']];
         }
 
         // Phase 2: Validate offer
@@ -104,8 +118,13 @@ class ExtensionService implements ExtensionProcessorInterface
             return $validationError;
         }
 
+        // Claim this sim's extension. The conditional UPDATE serializes concurrent submits.
+        if (!$this->repository->markExtensionUsedThisSim($team->name)) {
+            return ['success' => false, 'error' => self::EXTENSION_ALREADY_USED_MESSAGE];
+        }
+
         // Phase 3: Build evaluation context
-        $context = $this->buildEvaluationContext($team, $player, $demands, $offer);
+        $context = $this->buildEvaluationContext($team, $player, $demandsResult['demands']);
 
         // Phase 4: Evaluate offer and prepare result data
         $evaluation = $this->evaluator->evaluateOffer($offer, $context['demands'], $context['teamFactors'], $context['playerPreferences']);
@@ -121,10 +140,15 @@ class ExtensionService implements ExtensionProcessorInterface
 
         // Phase 5: Handle acceptance or rejection
         if ($evaluation['accepted']) {
-            return $this->handleAcceptedExtension(
-                $player, $team, $offer, $evaluation,
-                $offerTotal, $offerInMillions, $offerYears, $offerDetails
-            );
+            try {
+                return $this->handleAcceptedExtension(
+                    $player, $team, $offer, $evaluation,
+                    $offerTotal, $offerInMillions, $offerYears, $offerDetails
+                );
+            } catch (\RuntimeException $e) {
+                $this->dbLogger->error('saveAcceptedExtension failed', ['exception' => $e]);
+                return ['success' => false, 'error' => self::EXTENSION_SAVE_FAILED_MESSAGE];
+            }
         }
 
         return $this->handleRejectedExtension(
@@ -170,16 +194,39 @@ class ExtensionService implements ExtensionProcessorInterface
     }
 
     /**
-     * Build evaluation context: mark sim usage, calculate factors, normalize demands
+     * Ask the negotiate page's own method whether this team may extend this player,
+     * and for what amount. No posted value is read.
      *
-     * @param ExtensionOffer $offer
-     * @param array{total: int, years: int}|ExtensionOffer|null $demands
+     * @return array{valid: true, demands: array{total: int, years: int}}|array{valid: false, error: string}
+     */
+    private function resolveServerDemands(Player $player, Team $team): array
+    {
+        if ($this->negotiationService === null) {
+            $this->dbLogger->error('ExtensionService has no NegotiationService; refusing extension', ['team' => $team->name]);
+            return ['valid' => false, 'error' => self::DEMANDS_UNAVAILABLE_MESSAGE];
+        }
+        $result = $this->negotiationService->resolveExtensionDemands($player, $team->name);
+        if (!$result['valid']) {
+            return ['valid' => false, 'error' => $result['error']];
+        }
+        // Same (int) cast the submit path applied to the posted form values. The
+        // demand total can be a float; the year count is already an int.
+        $total = (int) $result['demands']['total'];
+        $years = $result['demands']['years'];
+        if ($total <= 0 || $years <= 0) {
+            return ['valid' => false, 'error' => self::DEMANDS_UNAVAILABLE_MESSAGE];
+        }
+        return ['valid' => true, 'demands' => ['total' => $total, 'years' => $years]];
+    }
+
+    /**
+     * Build evaluation context: calculate factors, normalize demands
+     *
+     * @param array{total: int, years: int} $demands
      * @return EvaluationContext
      */
-    private function buildEvaluationContext(Team $team, Player $player, array|null $demands, array $offer): array
+    private function buildEvaluationContext(Team $team, Player $player, array $demands): array
     {
-        $this->repository->markExtensionUsedThisSim($team->name);
-
         $posResult = $this->teamQueryRepo->getPlayersUnderContractByPosition($team->teamid, $player->getPosition() ?? '');
         $filteredResult = array_filter(
             $posResult,
@@ -204,31 +251,15 @@ class ExtensionService implements ExtensionProcessorInterface
             'playing_time' => $player->getFreeAgencyPlayingTime() ?? 3,
         ];
 
-        if ($demands === null) {
-            $offerData = $this->contractValidator->calculateOfferValue($offer);
-            $offerAvg = $offerData['averagePerYear'];
-            $demandAvg = $offerAvg * 0.85;
-            $demands = [
-                'year1' => (int) $demandAvg,
-                'year2' => (int) $demandAvg,
-                'year3' => (int) $demandAvg,
-                'year4' => $offerData['years'] > 3 ? (int) $demandAvg : 0,
-                'year5' => $offerData['years'] > 4 ? (int) $demandAvg : 0,
-            ];
-        } elseif (isset($demands['total']) && isset($demands['years'])) {
-            /** @var array{total: int, years: int} $totalYearsDemands */
-            $totalYearsDemands = $demands;
-            $demandAvg = $totalYearsDemands['total'] / $totalYearsDemands['years'];
-            $demands = [
-                'year1' => (int) $demandAvg,
-                'year2' => (int) $demandAvg,
-                'year3' => (int) $demandAvg,
-                'year4' => $totalYearsDemands['years'] > 3 ? (int) $demandAvg : 0,
-                'year5' => $totalYearsDemands['years'] > 4 ? (int) $demandAvg : 0,
-            ];
-        }
+        $demandAvg = $demands['total'] / $demands['years'];
+        $demands = [
+            'year1' => (int) $demandAvg,
+            'year2' => (int) $demandAvg,
+            'year3' => (int) $demandAvg,
+            'year4' => $demands['years'] > 3 ? (int) $demandAvg : 0,
+            'year5' => $demands['years'] > 4 ? (int) $demandAvg : 0,
+        ];
 
-        /** @var ExtensionOffer $demands */
         return [
             'teamFactors' => $teamFactors,
             'playerPreferences' => $playerPreferences,
@@ -383,17 +414,17 @@ class ExtensionService implements ExtensionProcessorInterface
 
     /**
      * @param ExtensionData $extensionData
-     * @param Player $player
      * @return Team|null
      */
-    private function getTeamObject(array $extensionData, Player $player): ?Team
+    private function getTeamObject(array $extensionData): ?Team
     {
         if (isset($extensionData['team']) && $extensionData['team'] instanceof Team) {
             return $extensionData['team'];
         }
 
-        $teamName = $extensionData['teamName'] ?? $player->getTeamName();
-        if ($teamName === null) {
+        // The team always comes from the caller's session value, never from the player row.
+        $teamName = $extensionData['teamName'] ?? null;
+        if ($teamName === null || $teamName === '') {
             return null;
         }
 

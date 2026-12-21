@@ -63,7 +63,7 @@ class RookieOptionControllerTest extends TestCase
         $repository = $this->createMock(RookieOptionRepositoryInterface::class);
         $repository->expects(self::never())->method('updatePlayerRookieOption');
 
-        $result = $this->makeController($repository)->processRookieOption('Test Team', 1, 500, 'Test Team');
+        $result = $this->makeController($repository)->processRookieOption('Test Team', 1, 'Test Team');
 
         self::assertFalse($result['success']);
         self::assertSame('validation_error', $result['type']);
@@ -82,7 +82,7 @@ class RookieOptionControllerTest extends TestCase
         $teams = $this->createMock(TeamIdentityRepositoryInterface::class);
         $teams->expects(self::never())->method('getTidFromTeamname');
 
-        $result = $this->makeController($repository, $teams)->processRookieOption('Test Team', 1, 500, null);
+        $result = $this->makeController($repository, $teams)->processRookieOption('Test Team', 1, null);
 
         self::assertFalse($result['success']);
         self::assertSame('ownership_error', $result['type']);
@@ -102,7 +102,6 @@ class RookieOptionControllerTest extends TestCase
         $result = $this->makeController($repository, $teams)->processRookieOption(
             League::FREE_AGENTS_TEAM_NAME,
             1,
-            500,
             League::FREE_AGENTS_TEAM_NAME,
         );
 
@@ -125,7 +124,7 @@ class RookieOptionControllerTest extends TestCase
         $teams = $this->createMock(TeamIdentityRepositoryInterface::class);
         $teams->expects(self::never())->method('getTidFromTeamname');
 
-        $result = $this->makeController($repository, $teams)->processRookieOption('', 1, 500, '');
+        $result = $this->makeController($repository, $teams)->processRookieOption('', 1, '');
 
         self::assertFalse($result['success']);
         self::assertSame('validation_error', $result['type']);
@@ -141,7 +140,7 @@ class RookieOptionControllerTest extends TestCase
         $teams = $this->createMock(TeamIdentityRepositoryInterface::class);
         $teams->expects(self::never())->method('getTidFromTeamname');
 
-        $result = $this->makeController($repository, $teams)->processRookieOption('Test Team', 1, 500, 'Other Team');
+        $result = $this->makeController($repository, $teams)->processRookieOption('Test Team', 1, 'Other Team');
 
         self::assertFalse($result['success']);
         self::assertSame('ownership_error', $result['type']);
@@ -158,7 +157,7 @@ class RookieOptionControllerTest extends TestCase
         $teams = $this->createMock(TeamIdentityRepositoryInterface::class);
         $teams->expects(self::never())->method('getTidFromTeamname');
 
-        $result = $this->makeController($repository, $teams)->processRookieOption('', 0, 0, null);
+        $result = $this->makeController($repository, $teams)->processRookieOption('', 0, null);
 
         self::assertFalse($result['success']);
         self::assertSame('ownership_error', $result['type']);
@@ -168,14 +167,13 @@ class RookieOptionControllerTest extends TestCase
     }
 
     /**
-     * @return array<string, array{string, int, int, string}>
+     * @return array<string, array{string, int, string}>
      */
     public static function missingParamsProvider(): array
     {
         return [
-            'zero playerID'         => ['Test Team', 0, 500, 'Test Team'],
-            'zero extensionAmount'  => ['Test Team', 1, 0, 'Test Team'],
-            'empty team name'       => ['', 1, 500, ''],
+            'zero playerID'   => ['Test Team', 0, 'Test Team'],
+            'empty team name' => ['', 1, ''],
         ];
     }
 
@@ -183,7 +181,6 @@ class RookieOptionControllerTest extends TestCase
     public function testOwnTeamWithMissingParamsReturnsInvalidRequestWithoutQuery(
         string $teamName,
         int $playerID,
-        int $extensionAmount,
         string $sessionTeam,
     ): void {
         $repository = $this->createMock(RookieOptionRepositoryInterface::class);
@@ -195,7 +192,6 @@ class RookieOptionControllerTest extends TestCase
         $result = $this->makeController($repository, $teams)->processRookieOption(
             $teamName,
             $playerID,
-            $extensionAmount,
             $sessionTeam,
         );
 
@@ -210,8 +206,8 @@ class RookieOptionControllerTest extends TestCase
     {
         foreach ([RookieOptionController::class, RookieOptionControllerInterface::class] as $class) {
             $params = (new \ReflectionMethod($class, 'processRookieOption'))->getParameters();
-            self::assertCount(4, $params);
-            $sessionTeam = $params[3];
+            self::assertCount(3, $params);
+            $sessionTeam = $params[2];
             self::assertSame('sessionTeam', $sessionTeam->getName());
             $type = $sessionTeam->getType();
             self::assertInstanceOf(\ReflectionNamedType::class, $type);
@@ -312,19 +308,19 @@ class RookieOptionControllerTest extends TestCase
         self::assertSame(['isUser', 'csrf'], $calls);
     }
 
-    public function testHandleSubmissionPassesSessionTeamNotPostedTeamAsFourthArgument(): void
+    public function testHandleSubmissionPassesSessionTeamNotPostedTeamAsThirdArgument(): void
     {
         $controller = $this->buildSubmissionController($this->teamsMapping('gm', 'Session Team'));
         $controller->expects(self::once())
             ->method('processRookieOption')
-            ->with('Posted Team', 5, 100, 'Session Team')
+            ->with('Posted Team', 5, 'Session Team')
             ->willReturn(['success' => false, 'type' => 'ownership_error', 'message' => 'x', 'playerID' => 5]);
 
         $controller->handleSubmission(
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Posted Team', 'playerID' => '5', 'rookieOptionValue' => '100'],
+            ['teamname' => 'Posted Team', 'playerID' => '5'],
         );
     }
 
@@ -333,14 +329,14 @@ class RookieOptionControllerTest extends TestCase
         $controller = $this->buildSubmissionController($this->teamsMapping('gm', null));
         $controller->expects(self::once())
             ->method('processRookieOption')
-            ->with('Posted Team', 5, 100, null)
+            ->with('Posted Team', 5, null)
             ->willReturn(['success' => false, 'type' => 'ownership_error', 'message' => 'x', 'playerID' => 5]);
 
         $controller->handleSubmission(
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Posted Team', 'playerID' => '5', 'rookieOptionValue' => '100'],
+            ['teamname' => 'Posted Team', 'playerID' => '5'],
         );
     }
 
@@ -355,7 +351,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100', 'from' => 'fa'],
+            ['teamname' => 'Heat', 'playerID' => '5', 'from' => 'fa'],
         );
 
         self::assertSame('modules.php?name=FreeAgency&result=rookie_option_success', $result);
@@ -372,7 +368,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100', 'from' => ''],
+            ['teamname' => 'Heat', 'playerID' => '5', 'from' => ''],
         );
 
         self::assertSame('modules.php?name=Player&pa=showpage&pid=5&result=rookie_option_success', $result);
@@ -389,7 +385,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100'],
+            ['teamname' => 'Heat', 'playerID' => '5'],
         );
 
         self::assertNotNull($result);
@@ -407,7 +403,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100', 'from' => 'a b'],
+            ['teamname' => 'Heat', 'playerID' => '5', 'from' => 'a b'],
         );
 
         self::assertSame(
@@ -427,11 +423,137 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100', 'from' => ['x']],
+            ['teamname' => 'Heat', 'playerID' => '5', 'from' => ['x']],
         );
 
         self::assertNotNull($result);
         self::assertStringContainsString('&from=&error=', $result);
+    }
+
+    // ============================================
+    // SERVER-SIDE OWNERSHIP, ELIGIBILITY AND AMOUNT (backlog#2585)
+    // ============================================
+
+    /**
+     * @param array<string, mixed>|null $row Player row the database returns; null for an unknown pid
+     */
+    private function makeControllerForPlayer(
+        ?array $row,
+        RookieOptionRepositoryInterface $repository,
+        ?TeamIdentityRepositoryInterface $teams = null,
+        ?LoggerInterface $appLogger = null,
+        ?LoggerInterface $auditLogger = null,
+    ): RookieOptionController {
+        $this->mockDb = new MockDatabase();
+        $rows = $row === null ? [] : [$row];
+        $this->mockDb->setMockData($rows);
+        $this->mockDb->onQuery('FROM ibl_plr', $rows);
+
+        $season = self::createStub(Season::class);
+        $season->phase = 'Free Agency';
+
+        return new RookieOptionController(
+            $this->mockDb,
+            $teams ?? self::createStub(TeamIdentityRepositoryInterface::class),
+            $repository,
+            self::createStub(NewsRepositoryInterface::class),
+            $appLogger ?? self::createStub(LoggerInterface::class),
+            $auditLogger ?? self::createStub(LoggerInterface::class),
+            $season,
+        );
+    }
+
+    /**
+     * Round 1 player in the second year, rookie option not yet exercised.
+     *
+     * @return array<string, mixed>
+     */
+    private function eligibleRookie(string $teamName, int $finalYearSalary = 500): array
+    {
+        return TestDataFactory::createPlayer([
+            'pid' => 1,
+            'exp' => 2,
+            'draftround' => 1,
+            'salary_yr3' => $finalYearSalary,
+            'salary_yr4' => 0,
+            'teamname' => $teamName,
+        ]);
+    }
+
+    private function repositoryExpectingNoWrite(): RookieOptionRepositoryInterface
+    {
+        $repository = $this->createMock(RookieOptionRepositoryInterface::class);
+        $repository->expects(self::never())->method('updatePlayerRookieOption');
+
+        return $repository;
+    }
+
+    public function testPlayerOnAnotherTeamIsRefusedWithoutWrite(): void
+    {
+        $auditLogger = $this->createMock(LoggerInterface::class);
+        $auditLogger->expects(self::once())
+            ->method('warning')
+            ->with('RookieOption refused: player not on session team', ['player_id' => 1, 'team' => 'Test Team']);
+
+        $result = $this->makeControllerForPlayer(
+            $this->eligibleRookie('Other Team'),
+            $this->repositoryExpectingNoWrite(),
+            auditLogger: $auditLogger,
+        )->processRookieOption('Test Team', 1, 'Test Team');
+
+        self::assertFalse($result['success']);
+        self::assertSame('ownership_error', $result['type']);
+        self::assertSame('You can only exercise options for your own team.', $result['message']);
+    }
+
+    public function testZeroFinalYearSalaryOnOwnTeamIsRefusedWithoutWrite(): void
+    {
+        $result = $this->makeControllerForPlayer($this->eligibleRookie('Test Team', 0), $this->repositoryExpectingNoWrite())
+            ->processRookieOption('Test Team', 1, 'Test Team');
+
+        self::assertFalse($result['success']);
+        self::assertSame('validation_error', $result['type']);
+        self::assertSame(self::ELIGIBILITY_MESSAGE, $result['message']);
+    }
+
+    public function testUnknownPlayerIsRefusedWithoutWrite(): void
+    {
+        $appLogger = $this->createMock(LoggerInterface::class);
+        $appLogger->expects(self::once())
+            ->method('warning')
+            ->with('RookieOption player not found', ['player_id' => 999999]);
+
+        $result = $this->makeControllerForPlayer(null, $this->repositoryExpectingNoWrite(), appLogger: $appLogger)
+            ->processRookieOption('Test Team', 999999, 'Test Team');
+
+        self::assertFalse($result['success']);
+        self::assertSame('validation_error', $result['type']);
+        self::assertSame('Player not found.', $result['message']);
+    }
+
+    public function testHandleSubmissionStoresServerOptionValueAndIgnoresPostedAmount(): void
+    {
+        $repository = $this->createMock(RookieOptionRepositoryInterface::class);
+        $repository->expects(self::once())
+            ->method('updatePlayerRookieOption')
+            ->with(1, 1, 1000)
+            ->willReturn(false); // stop at database_error, before Discord or email
+
+        $controller = $this->makeControllerForPlayer(
+            $this->eligibleRookie('Test Team'),
+            $repository,
+            $this->teamsMapping('gm', 'Test Team'),
+        );
+
+        $result = $controller->handleSubmission(
+            static fn (): bool => true,
+            static fn (): bool => true,
+            static fn (): string => 'gm',
+            ['teamname' => 'Test Team', 'playerID' => '1', 'rookieOptionValue' => '1'],
+        );
+
+        self::assertNotNull($result);
+        self::assertStringContainsString('Failed%20to%20update%20player%20contract', $result);
     }
 
 }

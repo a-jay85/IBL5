@@ -155,7 +155,6 @@ final class ExtensionControllerTest extends TestCase
                 'playerID' => 7,
                 'playerName' => 'Test Player',
                 'offer' => ['year1' => 5, 'year2' => 6, 'year3' => 7, 'year4' => 0, 'year5' => 0],
-                'demands' => ['total' => 1500, 'years' => 3],
             ])
             ->willReturn(['success' => false, 'error' => 'x']);
         $controller = new ExtensionController($this->teams('Boston'), $processor);
@@ -167,24 +166,44 @@ final class ExtensionControllerTest extends TestCase
             'offerYear1' => '5',
             'offerYear2' => '6',
             'offerYear3' => '7',
-            'demandsTotal' => '1500',
-            'demandsYears' => '3',
         ]);
     }
 
-    public function testArrayDemandsFieldsAreCoercedToZero(): void
+    public function testPostedDemandsAreNotForwardedToProcessor(): void
     {
         $processor = $this->createMock(ExtensionProcessorInterface::class);
         $processor->expects(self::once())
             ->method('processExtension')
-            ->with(self::callback(static function (array $data): bool {
-                return $data['demands'] === ['total' => 0, 'years' => 0];
+            ->with(self::callback(static function (array $d): bool {
+                return !array_key_exists('demands', $d);
             }))
             ->willReturn(['success' => false, 'error' => 'x']);
         $controller = new ExtensionController($this->teams('Boston'), $processor);
 
         $this->submit($controller, [
             'teamName' => 'Boston',
+            'demandsTotal' => '3',
+            'demandsYears' => '3',
+        ]);
+    }
+
+    public function testArrayShapedFieldsAreCoercedToZeroAndDemandsIgnored(): void
+    {
+        $processor = $this->createMock(ExtensionProcessorInterface::class);
+        $processor->expects(self::once())
+            ->method('processExtension')
+            ->with(self::callback(static function (array $data): bool {
+                return !array_key_exists('demands', $data)
+                    && $data['playerID'] === 0
+                    && $data['offer']['year1'] === 0;
+            }))
+            ->willReturn(['success' => false, 'error' => 'x']);
+        $controller = new ExtensionController($this->teams('Boston'), $processor);
+
+        $this->submit($controller, [
+            'teamName' => 'Boston',
+            'playerID' => ['z'],
+            'offerYear1' => ['w'],
             'demandsTotal' => ['x'],
             'demandsYears' => ['y'],
         ]);

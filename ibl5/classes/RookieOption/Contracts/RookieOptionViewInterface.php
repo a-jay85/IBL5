@@ -42,7 +42,6 @@ interface RookieOptionViewInterface
      * **Form Fields:**
      * - teamname: Team name
      * - playerID: Player ID
-     * - rookieOptionValue: Calculated option value
      * - from: Origin page for PRG redirect ('player' or 'fa')
      *
      * **Security:**

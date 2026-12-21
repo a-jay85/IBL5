@@ -80,12 +80,12 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
     public function markExtensionUsedThisSim(string $teamName): bool
     {
         try {
-            $this->execute(
-                "UPDATE `ibl_team_info` SET used_extension_this_chunk = 1 WHERE team_name = ?",
+            $claimedSim = $this->execute(
+                "UPDATE `ibl_team_info` SET used_extension_this_chunk = 1 WHERE team_name = ? AND used_extension_this_chunk = 0 AND COALESCE(used_extension_this_season, 0) = 0",
                 's',
                 $teamName
             );
-            return true;
+            return $claimedSim > 0;
         } catch (\RuntimeException $e) {
             $this->dbLogger->error('markExtensionUsedThisSim failed', [
                 'exception' => $e,
@@ -101,12 +101,12 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
     public function markExtensionUsedThisSeason(string $teamName): bool
     {
         try {
-            $this->execute(
-                "UPDATE `ibl_team_info` SET used_extension_this_season = 1 WHERE team_name = ?",
+            $claimedSeason = $this->execute(
+                "UPDATE `ibl_team_info` SET used_extension_this_season = 1 WHERE team_name = ? AND COALESCE(used_extension_this_season, 0) = 0",
                 's',
                 $teamName
             );
-            return true;
+            return $claimedSeason > 0;
         } catch (\RuntimeException $e) {
             $this->dbLogger->error('markExtensionUsedThisSeason failed', [
                 'exception' => $e,

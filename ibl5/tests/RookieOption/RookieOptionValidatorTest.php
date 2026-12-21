@@ -132,4 +132,17 @@ class RookieOptionValidatorTest extends TestCase
         $this->assertFalse($result['valid']);
         $this->assertArrayHasKey('error', $result);
     }
+
+    public function testEligibleRound1PlayerOptionValueIsTwiceFinalYearSalary(): void
+    {
+        $player = self::createStub(Player::class);
+        $player->method('canRookieOption')->willReturn(true);
+        $player->method('getFinalYearRookieContractSalary')->willReturn(500);
+
+        $result = $this->validator->validateEligibilityAndGetSalary($player, 'Regular Season');
+
+        self::assertTrue($result['valid']);
+        self::assertSame(1000, $result['optionValue'] ?? null);
+        self::assertSame(500, $result['finalYearSalary'] ?? null);
+    }
 }

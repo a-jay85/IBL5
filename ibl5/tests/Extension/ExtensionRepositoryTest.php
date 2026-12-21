@@ -40,6 +40,44 @@ class ExtensionRepositoryTest extends WideUnitTestCase
     // WRITE OPERATIONS
     // ============================================
 
+    public function testMarkExtensionUsedThisSimReturnsFalseWhenNoRowChanged(): void
+    {
+        $this->mockDb?->setAffectedRows(0);
+
+        $this->assertFalse($this->repo()->markExtensionUsedThisSim('Test Team'));
+        $this->assertQueryExecuted('used_extension_this_chunk = 0');
+    }
+
+    public function testMarkExtensionUsedThisSeasonReturnsFalseWhenNoRowChanged(): void
+    {
+        $this->mockDb?->setAffectedRows(0);
+
+        $this->assertFalse($this->repo()->markExtensionUsedThisSeason('Test Team'));
+    }
+
+    public function testSaveAcceptedExtensionThrowsWhenSeasonFlagAlreadySet(): void
+    {
+        $this->mockDb?->setAffectedRows(0);
+        $offer = ['year1' => 1000, 'year2' => 1100, 'year3' => 1200, 'year4' => 0, 'year5' => 0];
+        $news = $this->createMock(\Topics\News\Contracts\NewsRepositoryInterface::class);
+        $news->expects($this->never())->method('createNewsStory');
+        $db = $this->mockDb;
+        self::assertNotNull($db);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageIsOrContains('Failed to mark extension used this season');
+
+        (new ExtensionRepository($db, $news))->saveAcceptedExtension(
+            'Test Player',
+            'Test Team',
+            $offer,
+            800,
+            3.3,
+            3,
+            '1000 1100 1200',
+        );
+    }
+
     public function testUpdatesPlayerContractOnAcceptedExtension(): void
     {
         $offer = [

@@ -119,6 +119,7 @@ $knownActions = [
     'clear-fa-offers',
     'clear-throttle',
     'clear-trade-offers',
+    'contract-state',
     'count-demands',
     'count-fa-stories',
     'count-shadow-rows',
@@ -1666,12 +1667,13 @@ if ($method === 'DELETE' && $action === 'reset-waiver-player') {
 // contract after a successful option exercise. RookieOptionRepository writes
 // salary_yr4 (round 1) for this round-1 fixture; restore salary_yr3=500 (final
 // rookie year) and salary_yr4=0 (option year) and delete the news story the
-// controller inserts on success. Refuses any pid other than 200000032 (allowlist).
+// controller inserts on success. Refuses any pid other than 200000032 and
+// 200000034 (allowlist).
 if ($method === 'DELETE' && $action === 'reset-rookie-option') {
     $pid = (int)($_GET['pid'] ?? 0);
-    if ($pid !== 200000032) {
+    if (!in_array($pid, [200000032, 200000034], true)) {
         http_response_code(400);
-        echo json_encode(['error' => 'reset-rookie-option only supports pid=200000032 (Rookie Option Target seed)']);
+        echo json_encode(['error' => 'reset-rookie-option only supports pid=200000032 or 200000034 (rookie option seeds)']);
         $db->close();
         exit;
     }
@@ -1682,8 +1684,54 @@ if ($method === 'DELETE' && $action === 'reset-rookie-option') {
     $stmt->close();
     // RookieOptionController inserts a story titled "{playerName} extends their
     // contract with the {teamName}"; scope the delete to this fixture's title.
-    $db->query("DELETE FROM nuke_stories WHERE title LIKE 'Rookie Option Target extends their contract%'");
-    echo json_encode(['reset' => $reset, 'stories_deleted' => $db->affected_rows]);
+    $titlePattern = ($pid === 200000034 ? 'Rookie Option Rival Target' : 'Rookie Option Target')
+        . ' extends their contract%';
+    $stmt = $db->prepare('DELETE FROM nuke_stories WHERE title LIKE ?');
+    $stmt->bind_param('s', $titlePattern);
+    $stmt->execute();
+    $storiesDeleted = $stmt->affected_rows;
+    $stmt->close();
+    echo json_encode(['reset' => $reset, 'stories_deleted' => $storiesDeleted]);
+    $db->close();
+    exit;
+}
+
+// GET ?action=contract-state&pid=N: read-only contract columns, extension flags and
+// news story count for the fixtures of the rookie option and extension submit specs.
+if ($method === 'GET' && $action === 'contract-state') {
+    $pid = (int)($_GET['pid'] ?? 0);
+    if (!in_array($pid, [30, 111, 200000032, 200000034], true)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'contract-state only supports pid=30, 111, 200000032 or 200000034']);
+        $db->close();
+        exit;
+    }
+    $stmt = $db->prepare(
+        'SELECT p.name, p.salary_yr1, p.salary_yr2, p.salary_yr3, p.salary_yr4, p.salary_yr5, p.salary_yr6,
+                p.cy, p.cyt, t.used_extension_this_chunk, t.used_extension_this_season
+         FROM ibl_plr p JOIN ibl_team_info t ON t.teamid = p.teamid
+         WHERE p.pid = ?'
+    );
+    $stmt->bind_param('i', $pid);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row)) {
+        http_response_code(404);
+        echo json_encode(['error' => 'contract-state: player or team not found']);
+        $db->close();
+        exit;
+    }
+    $namePattern = '%' . (string)$row['name'] . '%';
+    $stmt = $db->prepare('SELECT COUNT(*) AS stories FROM nuke_stories WHERE title LIKE ?');
+    $stmt->bind_param('s', $namePattern);
+    $stmt->execute();
+    $stories = (int)($stmt->get_result()->fetch_assoc()['stories'] ?? 0);
+    $stmt->close();
+    unset($row['name']);
+    $state = array_map('intval', $row);
+    $state['stories'] = $stories;
+    echo json_encode($state);
     $db->close();
     exit;
 }

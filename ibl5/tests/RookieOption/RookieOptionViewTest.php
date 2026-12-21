@@ -55,7 +55,16 @@ class RookieOptionViewTest extends TestCase
         $this->assertStringContainsString('d-alert d-alert-warning', $output);
         $this->assertStringContainsString('name="teamname"', $output);
         $this->assertStringContainsString('name="playerID"', $output);
-        $this->assertStringContainsString('name="rookieOptionValue"', $output);
+    }
+
+    public function testFormHasNoRookieOptionValueHiddenInput(): void
+    {
+        $mockPlayer = $this->createPlayerMock();
+
+        $html = $this->view->renderForm($mockPlayer, 'Test Team', 500);
+
+        $this->assertStringContainsString('Rookie Option Value: 500', $html);
+        $this->assertStringNotContainsString('name="rookieOptionValue"', $html);
     }
 
     /**

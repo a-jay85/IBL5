@@ -150,6 +150,7 @@ case_up_then_up_changes_nothing() {
     build="$(count '^docker build')"; migrate="$(count '^db-migrate')"; update="$(count '^composer update')"
     h_eq "first up builds the image" 1 "$build"
     h_contains "the image installs zip" "$(grep 'docker-php-ext-install' "$SB/state/dockerfile")" " zip "
+    h_contains "the image installs git" "$(cat "$SB/state/dockerfile")" " git "
     h_eq "first up loads the schema" 1 "$migrate"
     h_eq "first up installs vendor" 1 "$update"
     run_cs true up
@@ -230,6 +231,9 @@ case_test_group_default() {
     run_cs true test
     h_eq "test with no args exits 0" 0 "$RC"
     h_contains "no args uses the database group" "$(last_run)" "--group database"
+    # Some unit tests read repo-root files, so the whole checkout is mounted.
+    h_contains "the repo root is mounted" "$(last_run)" "/repo:/app "
+    h_contains "PHPUnit runs from ibl5/" "$(last_run)" "-w /app/ibl5 "
     run_cs true test --group default
     h_contains "--group is passed through" "$(last_run)" "--group default"
     h_not_contains "--group replaces the default" "$(last_run)" "--group database"

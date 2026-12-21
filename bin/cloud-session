@@ -8,7 +8,7 @@ CLOUD_DIR="${IBL5_CLOUD_DIR:-/opt/ibl5-cloud}"
 STATUS="$CLOUD_DIR/status"; LOG="$CLOUD_DIR/up.log"
 MIGRATIONS="$REPO_ROOT/ibl5/migrations"
 SEED="$REPO_ROOT/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
-PHP_IMAGE="ibl5-phpunit:8.5.12"
+PHP_IMAGE="ibl5-phpunit:8.5.12-git" # change the tag when build_image changes, or a saved image is reused
 
 usage() {
     cat <<'EOF'
@@ -63,7 +63,7 @@ start_docker() {
 }
 build_image() {
     docker image inspect "$PHP_IMAGE" >/dev/null 2>&1 && return 0
-    printf 'FROM php:8.5.12-cli\nRUN apt-get update && apt-get install -y --no-install-recommends libzip-dev && docker-php-ext-install mysqli pdo_mysql zip && rm -rf /var/lib/apt/lists/*\n' | docker build -q -t "$PHP_IMAGE" -
+    printf 'FROM php:8.5.12-cli\nRUN apt-get update && apt-get install -y --no-install-recommends git libzip-dev &&docker-php-ext-install mysqli pdo_mysql zip && rm -rf /var/lib/apt/lists/*\n' | docker build -q -t "$PHP_IMAGE" -
 }
 load_schema() { # reloads only when a migration or the seed changed
     local want have
@@ -133,7 +133,7 @@ cmd_test() {
     local group=(--group database) arg
     ensure
     for arg in "$@"; do case "$arg" in --group|--group=*) group=() ;; esac; done
-    docker run --rm --network ibl5_default -v "$REPO_ROOT/ibl5:/app" -w /app \
+    docker run --rm --network ibl5_default -v "$REPO_ROOT:/app" -w /app/ibl5 \
         -e DB_HOST=mariadb -e DB_USER=root -e DB_PASS=root -e DB_NAME=ibl5_test \
         "$PHP_IMAGE" vendor/bin/phpunit --no-coverage "${group[@]}" "$@"
 }

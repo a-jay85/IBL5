@@ -5317,12 +5317,12 @@ assert_jn() {
         h_pass "$name ($want, exit $got)"
     fi
 }
-assert_jn "gateJN-no-cd-fires" fire 'names jsb-native in its location' "$FM$YHDR"'
+assert_jn "gateJN-no-cd-fires" fire 'runs in jsb-native' "$FM$YHDR"'
 | 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `python3 jsb-native/tools/x.py` |
 '"$YROW"'
 <!-- no-test-methods: fixture rows are gate JN props -->
 '
-assert_jn "gateJN-subdir-cd-fires" fire 'names jsb-native in its location' "$FM$YHDR"'
+assert_jn "gateJN-subdir-cd-fires" fire 'runs in jsb-native' "$FM$YHDR"'
 | 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `cd jsb-native/tools && python3 x.py` |
 '"$YROW"'
 <!-- no-test-methods: fixture rows are gate JN props -->
@@ -5351,6 +5351,31 @@ assert_jn "gateJN-what-cell-only-silent" silent '' "$FM$YHDR"'
 '
 assert_jn "gateJN-word-near-miss-silent" silent '' "$FM$YHDR"'
 | 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `python3 tools/jsb-native-old/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-engine-env-path-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `cd engine && JSB_TRACE_CAPTURE_DIR=/x/jsb-native/captures go test ./internal/sim/` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-engine-path-arg-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `cd engine && go run ./cmd/x ../jsb-native/captures` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-env-path-no-cd-silent" silent '' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `JSB_DIR=jsb-native/captures bin/test-x` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-var-cd-fires" fire 'runs in jsb-native' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `cd $ROOT/jsb-native && python3 tools/x.py` |
+'"$YROW"'
+<!-- no-test-methods: fixture rows are gate JN props -->
+'
+assert_jn "gateJN-git-C-fires" fire 'runs in jsb-native' "$FM$YHDR"'
+| 1 | `jn_missing_tok` passes | CLI-executable | post-impl | `git -C jsb-native grep x` |
 '"$YROW"'
 <!-- no-test-methods: fixture rows are gate JN props -->
 '

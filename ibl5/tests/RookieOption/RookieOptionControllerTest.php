@@ -448,7 +448,7 @@ class RookieOptionControllerTest extends TestCase
         $this->mockDb->onQuery('FROM ibl_plr', $rows);
 
         $season = self::createStub(Season::class);
-        $season->phase = 'Preseason';
+        $season->phase = 'Free Agency';
 
         return new RookieOptionController(
             $this->mockDb,

@@ -35,8 +35,10 @@
 # worktree (default $(dirname MAIN_WT)/IBL5-worktrees/jsb-parity-integration, override
 # JSB_PARITY_INTEGRATION_WT) replace it. One gh read remains, as tooling only: while
 # the ledger's day_pr is set without merged_at, `gh pr view jsb-parity-integration`
-# lists the failed checks, and one webhook names them per head sha. That webhook waits,
-# with the sha unspent, while the PR is busy (DAY_PR_BUSY_FILTER).
+# reads the PR's state and failed checks, and one webhook names those checks per head
+# sha. No webhook goes out when GitHub says the PR is merged or closed, or when the only
+# failed check is in REPEAT_CHECKS ("All checks settled"). The webhook waits, with the
+# sha unspent, while the PR is busy (DAY_PR_BUSY_FILTER).
 #
 # An unchanged fire refires after 6 hours. The ledger's engine_green field is left
 # out of "unchanged": the loop rewrites it on its own runs. While every active id in blockers.json

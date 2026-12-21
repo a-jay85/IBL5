@@ -355,6 +355,12 @@ case_hooks_sync() {
     h_contains "a missing source folder is reported" "$OUT" "SKIP:"
     OUT="$(HOME="$SB/home" "$sync" --bogus 2>&1)"; RC=$?
     h_eq "an unknown flag exits 2" 2 "$RC"
+    local flag
+    for flag in --help -h; do
+        OUT="$(HOME="$SB/home" "$sync" "$flag" 2>/dev/null)"; RC=$?
+        h_eq "$flag exits 0" 0 "$RC"
+        h_contains "$flag prints usage on stdout" "$OUT" "Usage: bin/cloud-hooks-sync"
+    done
 }
 
 wired() { jq -r "$1" "$SETTINGS"; }

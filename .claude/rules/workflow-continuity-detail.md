@@ -18,7 +18,7 @@ Background for `.claude/rules/workflow-continuity.md` § Worktree Setup.
 
 Skip creation only when this task's worktree already exists (or the plan names one).
 
-`stop` acts only on a stack that `start` brought up, so a stack the user started with `bin/wt-up` keeps running.
+`bin/wt-stack stop` acts only on a stack that `start` brought up, so a stack the user started with `bin/wt-up` keeps running.
 
 ## Engine
 

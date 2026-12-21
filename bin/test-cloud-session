@@ -234,6 +234,8 @@ case_test_group_default() {
     # Some unit tests read repo-root files, so the whole checkout is mounted.
     h_contains "the repo root is mounted" "$(last_run)" "/repo:/app "
     h_contains "PHPUnit runs from ibl5/" "$(last_run)" "-w /app/ibl5 "
+    h_contains "the PHPStan rule tests are skipped" "$(last_run)" "--exclude-testsuite PHPStan Rules Tests "
+    h_contains "that suite name is in phpunit.xml" "$(cat "$(dirname "${BASH_SOURCE[0]}")/../ibl5/phpunit.xml")" 'name="PHPStan Rules Tests"'
     run_cs true test --group default
     h_contains "--group is passed through" "$(last_run)" "--group default"
     h_not_contains "--group replaces the default" "$(last_run)" "--group database"

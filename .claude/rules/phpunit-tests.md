@@ -1,7 +1,7 @@
 ---
 description: PHPUnit testing rules: output parsing, behavior-focused patterns, PHPStan test-neon suppressions, integration test seeding. Long-form sections live in phpunit-tests-detail.md (Read on demand).
 paths: ibl5/tests/**/*.php
-last_verified: 2026-12-02
+last_verified: 2026-12-21
 ---
 
 # PHPUnit Testing Rules
@@ -60,6 +60,10 @@ class ModuleServiceTest extends TestCase
 
 - Test behaviors through public APIs only; one behavior per test; descriptive names.
 - Use data providers for similar cases; `@see` not `{@inheritdoc}`.
+
+## When a test fails
+
+Say whether the test or the app is wrong before you edit the test. The full rule is in `.claude/rules/playwright-tests.md` § When a test fails, and it applies to PHPUnit too.
 
 ## Source-text reads
 

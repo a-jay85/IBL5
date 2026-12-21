@@ -22,6 +22,10 @@ const REQUIRED_ACTIONS = [
   'Rookie and contract extensions',
   'Sim results',
   'Standings',
+  'Voting',
+  'Signing in, signing up and password reset',
+  'Team and player pages',
+  'Offseason files',
 ];
 
 interface Row {
@@ -164,7 +168,7 @@ const readRealSpec = (spec: string): string | null => {
 describe('critical site actions doc', () => {
   const markdown = readFileSync(DOC_PATH, 'utf-8');
 
-  it('names a row for each of the ten actions', () => {
+  it('names a row for each required action', () => {
     const { rows, problems } = parseTable(markdown);
     expect(problems).toEqual([]);
     for (const action of REQUIRED_ACTIONS) {
@@ -172,7 +176,7 @@ describe('critical site actions doc', () => {
     }
   });
 
-  it('lists only the ten actions', () => {
+  it('lists only the required actions', () => {
     const { rows } = parseTable(markdown);
     const extras = [...new Set(rows.map((r) => r.action))].filter(
       (a) => !REQUIRED_ACTIONS.includes(a),

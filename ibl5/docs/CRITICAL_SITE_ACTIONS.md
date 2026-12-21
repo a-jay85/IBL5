@@ -1,5 +1,5 @@
 ---
-description: The ten site actions the league owner says matter most, each with the E2E test that proves it works. A unit test fails when a named test disappears.
+description: The fourteen site actions the league owner says matter most, each with the E2E test that proves it works. A unit test fails when a named test disappears.
 last_verified: 2026-12-21
 ---
 
@@ -38,6 +38,21 @@ Spec paths are relative to `tests/e2e/`. If you rename or remove a listed test, 
 | Sim results | The next sim page lists opponent starters with team colors. | flows/next-sim.spec.ts | `opponent starters listed with team colors` |
 | Standings | The standings page shows the record columns for every team. | flows/standings.spec.ts | `standings tables have expected columns` |
 | Standings | Clinch markers show only valid values. | flows/standings.spec.ts | `clinch indicators are valid` |
+| Voting | A GM sends a full All-Star ballot and the vote is recorded. | flows/voting-submission.spec.ts | `submit valid ASG votes` |
+| Voting | A GM sends a full end-of-year ballot and the vote is recorded. | flows/voting-submission.spec.ts | `submit valid EOY votes` |
+| Signing in, signing up and password reset | A GM signs in with the right password. | flows/auth.spec.ts | `successful login redirects away from login page` |
+| Signing in, signing up and password reset | A wrong password is refused. | flows/auth.spec.ts | `invalid credentials show error` |
+| Signing in, signing up and password reset | A new user signs up and the account is saved. | flows/your-account.spec.ts | `valid registration creates an auth_users row and shows activation page` |
+| Signing in, signing up and password reset | The link in the activation email turns the account on. | flows/your-account.spec.ts | `confirm_email with valid token activates the account` |
+| Signing in, signing up and password reset | A user sets a new password from a reset link. | flows/password-reset.spec.ts | `do_reset_password with valid token sets the new password` |
+| Signing in, signing up and password reset | The new password signs the user in. | flows/password-reset.spec.ts | `new password logs in successfully` |
+| Team and player pages | The team page opens with its roster table. | flows/team.spec.ts | `default view loads with roster table` |
+| Team and player pages | The contracts view of the team page shows salaries. | flows/team.spec.ts | `switching to contracts shows salary columns` |
+| Team and player pages | A player link on the team page opens that player's page. | flows/player.spec.ts | `player links from team page resolve correctly` |
+| Team and player pages | The player page shows season totals. | flows/player.spec.ts | `RS Totals view has at least one data row with stats` |
+| Offseason files | The commissioner uploads a draft class and the players are imported. | flows/draft-class-upload.spec.ts | `importing a class queues each blank-college row on the review page` |
+| Offseason files | The commissioner uploads free agent demands and they replace the old ones. | flows/import-demands-submission.spec.ts | `uploading a 2-row CSV truncates and reloads ibl_demands` |
+| Offseason files | The JSB export saves an undrafted player as a free agent. | flows/jsb-offseason-export.spec.ts | `Run Offseason Export button: an undrafted player is saved as a free agent` |
 
 ## Known gaps
 
@@ -53,3 +68,7 @@ Each bullet is something the listed test does not prove. No test has been writte
 - Contract extension: the sim decides accept or reject, so the test accepts either result. It skips when the test user does not own Metros. It does not check the saved contract.
 - Sim results: no test checks that a sim run produces the boxscores and results pages from a fresh save. The boxscore test reads seeded rows.
 - Standings: no test checks real win-loss values or sort order. The tests check titles, columns and markers.
+- Voting: the tests check that a vote was recorded for the team. They do not check which players or GMs were picked.
+- Team and player pages: the tests check that tables, headings and some number show up. They do not check that a player's stats or salary match the database.
+- Offseason files, draft class: the test checks the import message and the college queue count. It does not read back the imported ratings.
+- Offseason files, demands: the test checks the number of saved rows. It does not check the saved amounts.

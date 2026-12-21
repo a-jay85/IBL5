@@ -1,0 +1,653 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# bin/test-flake-backlog-filer — harness for bin/flake-backlog-filer and its after-merge step.
+# Run: bin/test-flake-backlog-filer [case label]   (exit 0 = all passed, 1 = a case failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE STUB_FAIL FBF_TODAY
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+FILER="$SCRIPT_DIR/flake-backlog-filer"
+STEP="$SCRIPT_DIR/post-merge-steps/flake-backlog-filer-install"
+TMP="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$TMP"' EXIT
+STUB_DIR="$TMP/stub"
+ONLY="${1:-}"
+MATCHED=0
+FAILED=0
+CASE_OK=1
+RC=0
+
+GIT_STATUS_BEFORE="$(git -C "$SCRIPT_DIR" status --porcelain | grep -Ev '^[\?\!]' || true)"
+
+# ── stubs ─────────────────────────────────────────────────────────────────────
+
+mkdir -p "$TMP/bin" "$TMP/home" "$TMP/hb5-bash"
+ln -sf "$BASH" "$TMP/hb5-bash/bash"
+
+cat > "$TMP/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_DIR/calls.log"
+fail() { [ "${STUB_FAIL:-}" != "$1" ] || exit 1; }
+flag() { local want="$1"; shift; while [ "$#" -gt 0 ]; do if [ "$1" = "$want" ]; then printf '%s' "$2"; return; fi; shift; done; }
+case "$1 $2" in
+  "api repos/a-jay85/IBL5/actions/artifacts"*) fail api; cat "$STUB_DIR/artifacts.json" ;;
+  "run download") fail download; d="$(flag --dir "$@")"; mkdir -p "$d"; cp "$STUB_DIR/ledger.ndjson" "$d/flake-ledger.ndjson" ;;
+  "issue list") s="$(flag --state "$@")"; fail "list-$s"; cat "$STUB_DIR/$s.json" ;;
+  "issue view") fail view; cat "$STUB_DIR/view-$3.json" ;;
+  "issue create")
+    fail create
+    k=1; while [ -e "$STUB_DIR/created-$k.md" ]; do k=$((k + 1)); done
+    cp "$(flag --body-file "$@")" "$STUB_DIR/created-$k.md"
+    flag --title "$@" > "$STUB_DIR/created-$k.title"
+    echo "https://github.com/a-jay85/IBL5-backlog/issues/90$k" ;;
+  "issue comment") fail comment; cp "$(flag --body-file "$@")" "$STUB_DIR/comment-$3.md" ;;
+  *) exit 99 ;;
+esac
+STUB
+
+cat > "$TMP/bin/launchctl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_DIR/launchctl.log"
+STUB
+chmod +x "$TMP/bin/gh" "$TMP/bin/launchctl"
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+want() {
+    [ -z "$ONLY" ] || [ "$1" = "$ONLY" ] || return 1
+    MATCHED=1
+    CASE_OK=1
+}
+
+case_end() {
+    if [ "$CASE_OK" = 1 ]; then
+        echo "ok: $1"
+    else
+        echo "FAIL: $1"
+        sed 's/^/    stderr: /' "$TMP/err" 2>/dev/null | tail -n 10
+        FAILED=1
+    fi
+}
+
+setup() {
+    rm -rf "$STUB_DIR"
+    mkdir -p "$STUB_DIR"
+    cat > "$STUB_DIR/artifacts.json" <<'EOF'
+{"artifacts":[
+  {"id":1,"expired":true,"created_at":"2026-12-21T00:00:00Z","workflow_run":{"id":111}},
+  {"id":2,"expired":false,"created_at":"2026-12-20T00:00:00Z","workflow_run":{"id":222}}
+]}
+EOF
+    echo '[]' > "$STUB_DIR/open.json"
+    echo '[]' > "$STUB_DIR/closed.json"
+    : > "$STUB_DIR/calls.log"
+    : > "$STUB_DIR/ledger.ndjson"
+    : > "$TMP/out"
+    : > "$TMP/err"
+}
+
+# rec <spec> <title> <date> <run_id>
+rec() {
+    jq -nc --arg s "$1" --arg t "$2" --arg d "$3" --arg r "$4" \
+        '{spec: $s, title: $t, date: $d, run_id: $r, run_url: ""}' >> "$STUB_DIR/ledger.ndjson"
+}
+
+# recs <spec> <title> <run_id:MM-DD>...
+recs() {
+    local spec="$1" title="$2" pair
+    shift 2
+    for pair in "$@"; do rec "$spec" "$title" "2026-${pair#*:}" "${pair%:*}"; done
+}
+
+three() { recs "$1" "$2" 501:12-15 502:12-18 503:12-21; }
+
+marker() { printf '<!-- flake-backlog:key=%s|%s -->' "$1" "$2"; }
+
+run_links() {
+    local r
+    for r in "$@"; do printf -- '- https://github.com/a-jay85/IBL5/actions/runs/%s\n' "$r"; done
+}
+
+# add_issue <open|closed> <number> <body> [closedAt]
+add_issue() {
+    local state="$1" num="$2" body="$3" closed="${4:-}" upper
+    upper="$(printf '%s' "$state" | tr '[:lower:]' '[:upper:]')"
+    jq -c --argjson n "$num" --arg st "$upper" --arg b "$body" --arg c "$closed" \
+        '. + [{number: $n, state: $st, closedAt: (if $c == "" then null else $c end), body: $b}]' \
+        "$STUB_DIR/$state.json" > "$STUB_DIR/$state.tmp" && mv "$STUB_DIR/$state.tmp" "$STUB_DIR/$state.json"
+}
+
+# add_view <number> <body> [comment body]
+add_view() {
+    jq -nc --arg b "$2" --arg c "${3:-}" \
+        '{body: $b, comments: (if $c == "" then [] else [{body: $c}] end)}' > "$STUB_DIR/view-$1.json"
+}
+
+run_filer() {
+    PATH="$TMP/bin:$PATH" HOME="$TMP/home" FBF_TODAY="${TODAY_ENV-2026-12-21}" \
+        STUB_DIR="$STUB_DIR" STUB_FAIL="${STUB_FAIL:-}" "$FILER" "$@" > "$TMP/out" 2> "$TMP/err"
+    RC=$?
+}
+
+rc_is() { [ "$RC" -eq "$1" ] || { echo "    expected exit $1, got $RC"; CASE_OK=0; }; }
+has() { grep -qF -- "$2" "$1" || { echo "    ${1##*/} lacks: $2"; CASE_OK=0; }; }
+has_line() { grep -qxF -- "$2" "$1" || { echo "    ${1##*/} lacks line: $2"; CASE_OK=0; }; }
+lacks() { if grep -qF -- "$2" "$1" 2>/dev/null; then echo "    ${1##*/} holds: $2"; CASE_OK=0; fi; }
+count_calls() { grep -c -- "^$1" "$STUB_DIR/calls.log" || true; }
+calls_are() {  # <verb prefix> <count>
+    local got
+    got="$(count_calls "$1")"
+    [ "$got" = "$2" ] || { echo "    expected $2 '$1' calls, got $got"; CASE_OK=0; }
+}
+no_writes() { calls_are "issue create" 0; calls_are "issue comment" 0; }
+
+# ── selection cases ───────────────────────────────────────────────────────────
+
+if want 'three runs in window file one issue'; then
+    setup; three flows/a.spec.ts a
+    run_filer
+    rc_is 0
+    calls_are "issue create" 1
+    has "$STUB_DIR/calls.log" '--label e2e'
+    has "$STUB_DIR/calls.log" 'run download 222'
+    case_end 'three runs in window file one issue'
+fi
+
+if want 'two runs file none'; then
+    setup; recs flows/a.spec.ts a 501:12-18 502:12-21
+    run_filer
+    rc_is 0
+    no_writes
+    case_end 'two runs file none'
+fi
+
+if want 'runs outside the window file none'; then
+    setup
+    for i in $(seq 1 29); do
+        rec flows/a.spec.ts a "$(printf '2026-12-%02d' $(( (i - 1) % 13 + 1 )))" "$((600 + i))"
+    done
+    run_filer
+    rc_is 0
+    no_writes
+    case_end 'runs outside the window file none'
+fi
+
+if want 'window starts seven days before today'; then
+    setup; recs flows/a.spec.ts a 501:12-14 502:12-18 503:12-21
+    run_filer
+    rc_is 0
+    calls_are "issue create" 1
+    setup; recs flows/a.spec.ts a 501:12-13 502:12-18 503:12-21
+    run_filer
+    rc_is 0
+    no_writes
+    case_end 'window starts seven days before today'
+fi
+
+if want 'repeated run id counts once end to end'; then
+    setup; recs flows/a.spec.ts a 5:12-18 5:12-18 5:12-18 6:12-19
+    run_filer
+    rc_is 0
+    no_writes
+    case_end 'repeated run id counts once end to end'
+fi
+
+if want 'every write targets the private backlog'; then
+    setup; three flows/a.spec.ts a; three flows/b.spec.ts b
+    add_issue open 5 "$(marker flows/a.spec.ts a)"
+    add_view 5 "$(marker flows/a.spec.ts a)"
+    run_filer
+    rc_is 0
+    for verb in list view create comment; do
+        grep -q "^issue $verb " "$STUB_DIR/calls.log" || { echo "    no issue $verb call"; CASE_OK=0; }
+    done
+    if grep -E '^issue (list|create|comment|view) ' "$STUB_DIR/calls.log" | grep -qvF -- '--repo a-jay85/IBL5-backlog '; then
+        echo "    a backlog call names another repo"
+        CASE_OK=0
+    fi
+    case_end 'every write targets the private backlog'
+fi
+
+if want 'FBF_TODAY unset and empty both mean today UTC'; then
+    setup; recs flows/a.spec.ts a 501:12-21
+    D="$(date -u +%F)"
+    W="$(jq -rn --arg t "$D" '($t + "T00:00:00Z" | fromdateiso8601) - 7*86400 | strftime("%Y-%m-%d")')"
+    env -u FBF_TODAY PATH="$TMP/bin:$PATH" HOME="$TMP/home" STUB_DIR="$STUB_DIR" "$FILER" > "$TMP/out" 2> "$TMP/err"
+    RC=$?
+    rc_is 0
+    has "$TMP/out" "window $W..$D"
+    TODAY_ENV="" run_filer
+    rc_is 0
+    has "$TMP/out" "window $W..$D"
+    case_end 'FBF_TODAY unset and empty both mean today UTC'
+fi
+
+if want 'impossible FBF_TODAY exits 2'; then
+    setup; three flows/a.spec.ts a
+    for bad in 2026-02-30 2026-2-3; do
+        TODAY_ENV="$bad" run_filer
+        rc_is 2
+        has "$TMP/err" 'FBF_TODAY must be a real YYYY-MM-DD date'
+    done
+    case_end 'impossible FBF_TODAY exits 2'
+fi
+
+# ── fail-closed and flag cases ────────────────────────────────────────────────
+
+if want 'artifact lookup failure files nothing and exits 1'; then
+    setup; three flows/a.spec.ts a
+    STUB_FAIL=api run_filer
+    rc_is 1
+    has "$TMP/err" 'artifact lookup failed'
+    no_writes
+    case_end 'artifact lookup failure files nothing and exits 1'
+fi
+
+if want 'malformed ledger files nothing and exits 1'; then
+    for bad in 'this is not json' \
+        '{"spec":"flows/a.spec.ts","title":"a","date":"2026-12-20","run_id":"abc"}' \
+        '{"spec":"flows/a.spec.ts","title":"a","date":"2026-12-1","run_id":"9"}'; do
+        setup; three flows/a.spec.ts a
+        printf '%s\n' "$bad" >> "$STUB_DIR/ledger.ndjson"
+        run_filer
+        rc_is 1
+        has "$TMP/err" 'malformed ledger record'
+        no_writes
+    done
+    case_end 'malformed ledger files nothing and exits 1'
+fi
+
+if want 'empty ledger files nothing and exits 1'; then
+    setup
+    run_filer
+    rc_is 1
+    has "$TMP/err" 'ledger is empty or unreadable'
+    no_writes
+    case_end 'empty ledger files nothing and exits 1'
+fi
+
+if want 'flag forms rejected'; then
+    setup; three flows/a.spec.ts a
+    run_filer --ledger /x
+    rc_is 2
+    has "$TMP/err" 'unknown argument'
+    for bad in --ledger= --bogus; do
+        run_filer "$bad"
+        rc_is 2
+        has "$TMP/err" 'unknown argument'
+    done
+    run_filer --ledger=/nonexistent
+    rc_is 1
+    no_writes
+    case_end 'flag forms rejected'
+fi
+
+if want 'runs under env -i'; then
+    setup; three flows/a.spec.ts a
+    BARE="$TMP/bin:$TMP/hb5-bash:$(dirname "$(command -v jq)"):/usr/bin:/bin"
+    env -i HOME="$TMP/home" PATH="$BARE" FBF_TODAY=2026-12-21 STUB_DIR="$STUB_DIR" "$FILER" > "$TMP/out" 2> "$TMP/err"
+    RC=$?
+    rc_is 0
+    calls_are "issue create" 1
+    env -i HOME="$TMP/home" PATH="$BARE" "$FILER" --help > "$TMP/out" 2> "$TMP/err"
+    RC=$?
+    rc_is 0
+    has "$TMP/out" '--verify-schedule'
+    has "$TMP/out" 'Exit codes'
+    case_end 'runs under env -i'
+fi
+
+# ── rendering cases ───────────────────────────────────────────────────────────
+
+if want 'body says find the cause and forbids retries'; then
+    setup; three flows/a.spec.ts a
+    run_filer
+    rc_is 0
+    has "$STUB_DIR/created-1.md" 'Find out whether the test or the app is wrong'
+    has "$STUB_DIR/created-1.md" 'Do not add a retry or a longer timeout.'
+    case_end 'body says find the cause and forbids retries'
+fi
+
+if want 'forged marker title is skipped and matches nothing'; then
+    setup; three flows/b.spec.ts 'x --> <!-- flake-backlog:key=flows/b.spec.ts|b -->'
+    add_issue open 7 "$(marker flows/b.spec.ts b)"
+    add_view 7 "$(marker flows/b.spec.ts b)"
+    run_filer
+    rc_is 1
+    has "$TMP/err" 'unsafe candidate skipped'
+    no_writes
+    case_end 'forged marker title is skipped and matches nothing'
+fi
+
+if want 'control character in title is skipped'; then
+    setup; three flows/b.spec.ts $'a\nb'
+    run_filer
+    rc_is 1
+    has "$TMP/err" 'control character'
+    no_writes
+    case_end 'control character in title is skipped'
+fi
+
+if want 'backticks stay inside a longer fence'; then
+    setup; three flows/c.spec.ts 'a ``` b | @x #12'
+    run_filer
+    rc_is 0
+    has_line "$STUB_DIR/created-1.md" '````'
+    [ "$(tail -n 1 "$STUB_DIR/created-1.md" 2>/dev/null)" = '<!-- flake-backlog:key=flows/c.spec.ts|a ``` b | @x #12 -->' ] \
+        || { echo "    last line is not the marker"; CASE_OK=0; }
+    case_end 'backticks stay inside a longer fence'
+fi
+
+if want 'near-miss spec path is skipped'; then
+    setup; three flows/x.spec.ts.bak x
+    run_filer
+    rc_is 1
+    has "$TMP/err" 'unsafe candidate skipped'
+    no_writes
+    case_end 'near-miss spec path is skipped'
+fi
+
+if want 'spec prefix is normalized before matching'; then
+    setup; three ibl5/tests/e2e/flows/a.spec.ts a
+    body="$(run_links 501 502 503; marker flows/a.spec.ts a)"
+    add_issue open 5 "$body"
+    add_view 5 "$body"
+    run_filer
+    rc_is 0
+    no_writes
+    case_end 'spec prefix is normalized before matching'
+fi
+
+# ── matching cases ────────────────────────────────────────────────────────────
+
+if want 'issue 2586 body shape gets only new runs'; then
+    spec=flows/depth-chart-entry-mobile.spec.ts
+    title='submitting the live depth chart from mobile view succeeds'
+    setup; recs "$spec" "$title" 1001:12-15 1002:12-16 1003:12-17 1004:12-18 1005:12-19 1006:12-20
+    body="$(run_links 1001 1002 1003 1004 1005
+        printf 'run 1006 looked odd\n\n'
+        marker "$spec" "$title"
+        printf '\n<!-- claude-attribution --><sub>Written by Claude</sub>\n')"
+    add_issue open 2586 "$body"
+    add_view 2586 "$body"
+    run_filer
+    rc_is 0
+    calls_are "issue create" 0
+    calls_are "issue comment 2586" 1
+    has "$STUB_DIR/comment-2586.md" 'actions/runs/1006'
+    lacks "$STUB_DIR/comment-2586.md" 'actions/runs/1001'
+    case_end 'issue 2586 body shape gets only new runs'
+fi
+
+if want 'last marker wins over an earlier one'; then
+    setup; three flows/d.spec.ts d
+    body="$(marker flows/zzz.spec.ts other; printf '\ntext\n'; marker flows/d.spec.ts d)"
+    add_issue open 8 "$body"
+    add_view 8 "$body"
+    run_filer
+    rc_is 0
+    calls_are "issue create" 0
+    calls_are "issue comment 8" 1
+    case_end 'last marker wins over an earlier one'
+fi
+
+if want 'open match with every run listed posts nothing'; then
+    setup; three flows/a.spec.ts a
+    body="$(run_links 501 502 503; marker flows/a.spec.ts a)"
+    add_issue open 9 "$body"
+    add_view 9 "$body"
+    run_filer
+    rc_is 0
+    no_writes
+    has "$TMP/out" 'skipped=1'
+    case_end 'open match with every run listed posts nothing'
+fi
+
+if want 'run ids in earlier comments count as listed'; then
+    setup; three flows/a.spec.ts a
+    body="$(run_links 501; marker flows/a.spec.ts a)"
+    comment="$(printf 'Flaked again in 2 new CI run(s) not listed above:\n\n'; run_links 502 503; printf '\nPosted by bin/flake-backlog-filer.\n')"
+    add_issue open 10 "$body"
+    add_view 10 "$body" "$comment"
+    run_filer
+    rc_is 0
+    no_writes
+    case_end 'run ids in earlier comments count as listed'
+fi
+
+if want 'closed match needs three runs after the close day'; then
+    setup; recs flows/a.spec.ts a 1117:12-17 1118:12-18 1119:12-19
+    add_issue closed 11 "$(marker flows/a.spec.ts a)" 2026-12-17T10:00:00Z
+    run_filer
+    rc_is 0
+    no_writes
+    recs flows/a.spec.ts a 1120:12-20
+    run_filer
+    rc_is 0
+    calls_are "issue create" 1
+    has "$STUB_DIR/created-1.md" '#11'
+    for r in 1118 1119 1120; do has "$STUB_DIR/created-1.md" "actions/runs/$r"; done
+    lacks "$STUB_DIR/created-1.md" 'actions/runs/1117'
+    case_end 'closed match needs three runs after the close day'
+fi
+
+if want 'latest close among closed issues is used'; then
+    setup; recs flows/a.spec.ts a 701:12-15 702:12-16 703:12-17 704:12-19
+    add_issue closed 12 "$(marker flows/a.spec.ts a)" 2026-12-10T10:00:00Z
+    add_issue closed 13 "$(marker flows/a.spec.ts a)" 2026-12-18T10:00:00Z
+    run_filer
+    rc_is 0
+    no_writes
+    has "$TMP/out" 'closed as #13'
+    case_end 'latest close among closed issues is used'
+fi
+
+if want 'duplicate open issues get one comment on the oldest'; then
+    setup; recs flows/a.spec.ts a 3001:12-18 3002:12-19 3003:12-20
+    body30="$(run_links 3001; marker flows/a.spec.ts a)"
+    add_issue open 30 "$body30"
+    add_issue open 20 "$(marker flows/a.spec.ts a)"
+    add_view 20 "$(marker flows/a.spec.ts a)"
+    add_view 30 "$body30"
+    run_filer
+    rc_is 0
+    calls_are "issue comment 20" 1
+    calls_are "issue comment 30" 0
+    has "$TMP/err" 'duplicate open issues'
+    has "$STUB_DIR/comment-20.md" 'actions/runs/3002'
+    has "$STUB_DIR/comment-20.md" 'actions/runs/3003'
+    lacks "$STUB_DIR/comment-20.md" 'actions/runs/3001'
+    case_end 'duplicate open issues get one comment on the oldest'
+fi
+
+if want 'backlog list failure files nothing and exits 1'; then
+    setup; three flows/a.spec.ts a
+    STUB_FAIL=list-closed run_filer
+    rc_is 1
+    has "$TMP/err" 'backlog lookup failed (closed)'
+    no_writes
+    case_end 'backlog list failure files nothing and exits 1'
+fi
+
+if want 'dry run writes nothing'; then
+    setup; three flows/a.spec.ts a
+    run_filer --dry-run
+    rc_is 0
+    has "$TMP/out" '--- would file [e2e]'
+    no_writes
+    case_end 'dry run writes nothing'
+fi
+
+if want 'marker near-miss text does not match'; then
+    setup; three flows/e.spec.ts e
+    body='<!-- flake-backlog:keys=flows/e.spec.ts|e -->
+prose flake-backlog:key=flows/e.spec.ts|e'
+    add_issue open 40 "$body"
+    add_view 40 "$body"
+    run_filer
+    rc_is 0
+    calls_are "issue create" 1
+    calls_are "issue comment" 0
+    case_end 'marker near-miss text does not match'
+fi
+
+if want 'view failure exits 1 before any write'; then
+    setup; three flows/a.spec.ts a; three flows/b.spec.ts b
+    add_issue open 5 "$(marker flows/b.spec.ts b)"
+    STUB_FAIL=view run_filer
+    rc_is 1
+    has "$TMP/err" 'reading #5 failed'
+    no_writes
+    case_end 'view failure exits 1 before any write'
+fi
+
+if want 'truncated backlog list exits 1'; then
+    setup; three flows/a.spec.ts a
+    jq -nc '[range(5000) | {number: ., state: "OPEN", closedAt: null, body: ""}]' > "$STUB_DIR/open.json"
+    run_filer
+    rc_is 1
+    has "$TMP/err" 'may be truncated'
+    no_writes
+    case_end 'truncated backlog list exits 1'
+fi
+
+if want 'create failure reports the write count'; then
+    setup; three flows/a.spec.ts a
+    STUB_FAIL=create run_filer
+    rc_is 1
+    has "$TMP/err" 'create failed after 0 writes'
+    case_end 'create failure reports the write count'
+fi
+
+if want 'closed issue without closedAt exits 1'; then
+    setup; three flows/a.spec.ts a
+    add_issue closed 14 "$(marker flows/a.spec.ts a)"
+    run_filer
+    rc_is 1
+    has "$TMP/err" 'has no closedAt'
+    no_writes
+    case_end 'closed issue without closedAt exits 1'
+fi
+
+# ── schedule cases ────────────────────────────────────────────────────────────
+
+PLIST_REL="Library/LaunchAgents/com.ibl5.flake-backlog-filer.plist"
+
+if want 'plist has no unexpanded variable or empty string'; then
+    setup
+    HOME="$TMP/home" "$FILER" --print-schedule > "$TMP/out" 2> "$TMP/err"
+    RC=$?
+    rc_is 0
+    lacks "$TMP/out" '$'
+    lacks "$TMP/out" '<string></string>'
+    has "$TMP/out" "<string>$TMP/home</string>"
+    case_end 'plist has no unexpanded variable or empty string'
+fi
+
+# A throwaway main checkout plus one linked worktree, each holding a filer copy.
+make_checkouts() {
+    [ ! -d "$TMP/main" ] || return 0
+    local g=(git -c user.name=t -c user.email=t@t -c commit.gpgsign=false -c core.hooksPath=/dev/null)
+    "${g[@]}" init -q "$TMP/main"
+    "${g[@]}" -C "$TMP/main" commit -q --allow-empty -m init
+    "${g[@]}" -C "$TMP/main" worktree add -q "$TMP/wt" >/dev/null 2>&1
+    mkdir -p "$TMP/main/bin" "$TMP/wt/bin"
+    cp "$FILER" "$TMP/main/bin/"
+    cp "$FILER" "$TMP/wt/bin/"
+}
+
+# run_copy <tree> <flag>
+run_copy() {
+    PATH="$TMP/bin:$PATH" HOME="$TMP/home" STUB_DIR="$STUB_DIR" "$TMP/$1/bin/flake-backlog-filer" "$2" > "$TMP/out" 2> "$TMP/err"
+    RC=$?
+}
+
+if want 'install refused outside the main checkout'; then
+    setup; make_checkouts
+    rm -rf "$TMP/home/Library"
+    run_copy wt --install-schedule
+    rc_is 2
+    has "$TMP/err" 'must be run from the main checkout'
+    [ ! -e "$TMP/home/$PLIST_REL" ] || { echo "    a plist was written"; CASE_OK=0; }
+    case_end 'install refused outside the main checkout'
+fi
+
+if want 'install from the main checkout bootstraps the job'; then
+    setup; make_checkouts
+    rm -rf "$TMP/home/Library"
+    run_copy main --install-schedule
+    rc_is 0
+    [ -s "$TMP/home/$PLIST_REL" ] || { echo "    no plist written"; CASE_OK=0; }
+    has "$STUB_DIR/launchctl.log" 'bootstrap gui/'
+    run_copy main --uninstall-schedule
+    rc_is 0
+    run_copy main --uninstall-schedule
+    rc_is 0
+    case_end 'install from the main checkout bootstraps the job'
+fi
+
+# ── after-merge step cases ────────────────────────────────────────────────────
+
+# make_step <stub exit code>: a copy of the step beside a stub filer.
+make_step() {
+    rm -rf "$TMP/step"
+    mkdir -p "$TMP/step/bin/post-merge-steps"
+    cp "$STEP" "$TMP/step/bin/post-merge-steps/"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/filer.log"\nexit %s\n' "$TMP/step" "$1" > "$TMP/step/bin/flake-backlog-filer"
+    chmod +x "$TMP/step/bin/flake-backlog-filer"
+}
+
+run_step() {
+    "$TMP/step/bin/post-merge-steps/flake-backlog-filer-install" "$@" > "$TMP/out" 2> "$TMP/err"
+    RC=$?
+}
+
+if want 'install step runs --install-schedule by default'; then
+    setup; make_step 0
+    run_step
+    rc_is 0
+    has_line "$TMP/step/filer.log" '--install-schedule'
+    make_step 0
+    run_step --dry-run --pr 7
+    rc_is 0
+    has_line "$TMP/step/filer.log" '--print-schedule'
+    lacks "$TMP/step/filer.log" '--install-schedule'
+    make_step 1
+    run_step
+    rc_is 1
+    case_end 'install step runs --install-schedule by default'
+fi
+
+if want 'install step rejects an unknown argument'; then
+    setup; make_step 0
+    run_step --bogus
+    rc_is 2
+    has "$TMP/err" 'unknown argument'
+    run_step --pr
+    rc_is 2
+    [ ! -e "$TMP/step/filer.log" ] || { echo "    the filer was called"; CASE_OK=0; }
+    case_end 'install step rejects an unknown argument'
+fi
+
+# ── result ────────────────────────────────────────────────────────────────────
+
+if [ -n "$ONLY" ] && [ "$MATCHED" = 0 ]; then
+    echo "FAIL: no case matches $ONLY"
+    exit 1
+fi
+
+TREE_MODIFIED_AFTER="$(git -C "$SCRIPT_DIR" status --porcelain | grep -Ev '^[\?\!]' || true)"
+if [ "$TREE_MODIFIED_AFTER" = "$GIT_STATUS_BEFORE" ]; then
+    echo "ok: tree unchanged after harness"
+else
+    echo "FAIL: tree unchanged after harness — new modifications: $TREE_MODIFIED_AFTER"
+    FAILED=1
+fi
+
+if [ "$FAILED" -ne 0 ]; then
+    echo "FAILED: one or more cases failed above"
+    exit 1
+fi
+echo "All tests passed."

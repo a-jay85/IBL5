@@ -1,0 +1,415 @@
+#!/usr/bin/env bash
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+#
+# bin/flake-backlog-filer — weekly filer of backlog issues for flaky E2E tests.
+#
+# Downloads the newest flake-ledger CI artifact, counts the runs in the last
+# 7 days where each test passed only on retry, and files or comments on one
+# backlog issue per test that flaked in 3 or more distinct runs. Issues are
+# matched by the last flake-backlog key marker in the body. Every read happens
+# before the first write, so a failed read files nothing.
+# Decision record: ibl5/docs/decisions/0363-flake-backlog-filer.md.
+#
+# Usage: bin/flake-backlog-filer [flags]
+# ---
+# Flags (= form only; "--ledger path" is rejected):
+#   --help                  Print this help and exit 0.
+#   --dry-run               Read everything, file nothing. Prints what it would
+#                           file or comment.
+#   --ledger=<path>         Read this ledger file instead of the CI artifact.
+#   --print-schedule        Print the weekly launchd plist and exit (no side effect).
+#   --install-schedule      Write the plist and bootstrap it (main checkout only).
+#   --uninstall-schedule    Boot the job out and remove the plist (idempotent).
+#   --verify-schedule       Fire one throwaway launchd job (dry run) and wait for
+#                           its summary line. Works from any checkout.
+# ---
+# Environment:
+#   FBF_TODAY=YYYY-MM-DD    The day the 7-day window ends. Unset or empty means
+#                           today's UTC date; both are legal.
+# ---
+# Exit codes: 0 success, 1 run failure, 2 usage.
+#
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+REPO_SLUG="a-jay85/IBL5"
+BACKLOG_SLUG="a-jay85/IBL5-backlog"
+PLIST_LABEL="com.ibl5.flake-backlog-filer"
+REPORT="$REPO_ROOT/ibl5/bin/flake-ledger-report"
+STATE_DIR=""
+WORK=""
+VERIFY_TIMEOUT=900
+
+# log: fatal and config problems, on stderr. say: run results, on stdout.
+log() { echo "flake-backlog-filer: $*" >&2; }
+say() { echo "flake-backlog-filer: $*"; }
+die() { log "$*"; exit 1; }
+usage_die() { log "$*"; exit 2; }
+usage() { sed -n '/^# Usage:/,/^#$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+# ── launchd schedule (--print/--install/--uninstall/--verify-schedule) ────────
+# The weekly job MUST point at the main checkout: a worktree is torn down after
+# its PR merges. The common git dir sits inside the main checkout.
+main_wt() {
+    local common
+    common="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    if [ -n "$common" ]; then dirname "$common"; else printf '%s\n' "$REPO_ROOT"; fi
+}
+
+xml_esc() { sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+# build_plist <label> <program_root> <variant: weekly|verify> [log_path]
+# HOME is interpolated at generation time: launchd does not expand variables in
+# EnvironmentVariables. ProgramArguments runs the script itself, so its env
+# shebang finds Homebrew bash through the plist PATH.
+build_plist() {
+    local label="$1" root="$2" variant="$3" log_path="${4:-}" home root_x path_val extra="" when=""
+    home="$(printf '%s' "${HOME:-}" | xml_esc)"
+    root_x="$(printf '%s' "$root" | xml_esc)"
+    path_val="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:${home}/.local/bin"
+    if [ "$variant" = "weekly" ]; then
+        log_path="${STATE_DIR}/logs/run.log"
+        when="	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Weekday</key>
+		<integer>0</integer>
+		<key>Hour</key>
+		<integer>10</integer>
+		<key>Minute</key>
+		<integer>20</integer>
+	</dict>"
+    else
+        extra="		<string>--dry-run</string>"
+        when="	<key>RunAtLoad</key>
+	<true/>"
+    fi
+    log_path="$(printf '%s' "$log_path" | xml_esc)"
+    cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>${label}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/caffeinate</string>
+		<string>-s</string>
+		<string>${root_x}/bin/flake-backlog-filer</string>
+${extra:+${extra}
+}	</array>
+	<key>WorkingDirectory</key>
+	<string>${root_x}</string>
+${when}
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>${path_val}</string>
+		<key>HOME</key>
+		<string>${home}</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>${log_path}</string>
+	<key>StandardErrorPath</key>
+	<string>${log_path}</string>
+</dict>
+</plist>
+PLIST
+}
+
+VERIFY_LABEL=""
+VERIFY_PLIST=""
+verify_cleanup() {
+    launchctl bootout "gui/$(id -u)/$VERIFY_LABEL" 2>/dev/null || true
+    rm -f "$VERIFY_PLIST"
+}
+
+# One throwaway job through real launchd, always booted out. The plist lives in
+# the state dir, never in LaunchAgents, so it cannot survive a login.
+verify_schedule() {
+    local epoch vlog deadline line
+    mkdir -p "$STATE_DIR/logs"
+    epoch="$(date +%s)"
+    VERIFY_LABEL="${PLIST_LABEL}-verify-${epoch}"
+    VERIFY_PLIST="$STATE_DIR/verify-${epoch}.plist"
+    vlog="$STATE_DIR/logs/verify-${epoch}.log"
+    : > "$vlog"
+    build_plist "$VERIFY_LABEL" "$REPO_ROOT" verify "$vlog" > "$VERIFY_PLIST"
+    trap verify_cleanup EXIT
+    launchctl bootstrap "gui/$(id -u)" "$VERIFY_PLIST"
+    deadline=$((SECONDS + VERIFY_TIMEOUT))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if grep -q '^summary ' < "$vlog"; then
+            line="$(grep -m 1 '^summary ' "$vlog" || true)"
+            echo "verify-schedule: fired ok ($line)"
+            return 0
+        fi
+        if grep -q 'nothing filed' < "$vlog"; then break; fi
+        sleep 1
+    done
+    echo "verify-schedule: FAILED ($(tail -n 5 "$vlog" | tr '\n' ' '))"
+    exit 1
+}
+
+schedule_main() {
+    local mode="$1" home="${HOME:-}" plist_path uid wt
+    [ -n "$home" ] || usage_die "HOME is required for the schedule flags (unset or empty)"
+    STATE_DIR="$home/.local/state/ibl5-flake-backlog-filer"
+    plist_path="$home/Library/LaunchAgents/${PLIST_LABEL}.plist"
+    wt="$(cd "$(main_wt)" && pwd -P)"
+    case "$mode" in
+        print)
+            build_plist "$PLIST_LABEL" "$wt" weekly
+            ;;
+        install)
+            if [ "$REPO_ROOT" != "$wt" ]; then
+                usage_die "--install-schedule must be run from the main checkout ($wt); current: $REPO_ROOT"
+            fi
+            uid="$(id -u)"
+            mkdir -p "$STATE_DIR/logs" "$home/Library/LaunchAgents"
+            build_plist "$PLIST_LABEL" "$wt" weekly > "$plist_path"
+            launchctl bootout "gui/$uid/$PLIST_LABEL" 2>/dev/null || true
+            launchctl bootstrap "gui/$uid" "$plist_path"
+            echo "Installed $PLIST_LABEL (Sundays 10:20). Program: $wt/bin/flake-backlog-filer"
+            ;;
+        uninstall)
+            uid="$(id -u)"
+            launchctl bootout "gui/$uid/$PLIST_LABEL" 2>/dev/null || true
+            rm -f "$plist_path"
+            echo "Uninstalled $PLIST_LABEL."
+            ;;
+        verify)
+            verify_schedule
+            ;;
+    esac
+}
+
+# ── Ledger ────────────────────────────────────────────────────────────────────
+fetch_ledger() {
+    local arts run_id
+    arts="$(gh api "repos/$REPO_SLUG/actions/artifacts?name=flake-ledger&per_page=100" 2>"$WORK/gh.err")" || die "artifact lookup failed; nothing filed"
+    run_id="$(jq -r '[.artifacts[]? | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id // empty' <<< "$arts")" || die "artifact lookup returned bad JSON; nothing filed"
+    [ -n "$run_id" ] || die "no unexpired flake-ledger artifact; nothing filed"
+    gh run download "$run_id" --repo "$REPO_SLUG" --name flake-ledger --dir "$WORK/dl" >/dev/null 2>"$WORK/gh.err" || die "ledger download failed; nothing filed"
+    cp "$WORK/dl/flake-ledger.ndjson" "$WORK/ledger.ndjson" 2>/dev/null || die "artifact has no flake-ledger.ndjson; nothing filed"
+}
+
+# ── Text safety and rendering ─────────────────────────────────────────────────
+unsafe_reason() {  # <candidate json>; prints a reason, or nothing when safe
+    local spec title
+    spec="$(jq -r '.spec' <<< "$1")"
+    title="$(jq -r '.title' <<< "$1")"
+    # Tested on the raw JSON: $(...) would strip a trailing newline.
+    if jq -e '(.spec + .title) | test("[[:cntrl:]]")' <<< "$1" >/dev/null; then echo "spec or title holds a control character"; return 0; fi
+    if ! [[ "$spec" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*\.spec\.[jt]s$ ]]; then echo "spec is not a plain .spec.ts path"; return 0; fi
+    if [ -z "$title" ]; then echo "title is empty"; return 0; fi
+    case "$title" in *'-->'*|*'<!--'*|*'flake-backlog:'*) echo "title holds comment or marker text"; return 0 ;; esac
+}
+
+fence_for() {  # a backtick fence longer than any backtick run in $1
+    local s="$1" f='```'
+    while [[ "$s" == *"$f"* ]]; do f="$f"'`'; done
+    printf '%s' "$f"
+}
+
+run_lines() {  # <runs json>
+    jq -r --arg repo "$REPO_SLUG" '.[] | "- [\(.run_id)](https://github.com/\($repo)/actions/runs/\(.run_id)) (\(.date))"' <<< "$1"
+}
+
+render_issue_body() {  # <spec> <title> <runs json> <prior issue or empty> <close day or empty>
+    local spec="$1" title="$2" runs="$3" prior="$4" close_day="$5" fence n first last
+    fence="$(fence_for "$spec $title")"
+    n="$(jq 'length' <<< "$runs")"
+    first="$(jq -r 'map(.date) | min' <<< "$runs")"
+    last="$(jq -r 'map(.date) | max' <<< "$runs")"
+    printf '%s\nSpec: %s\nTest: %s\n%s\n\n' "$fence" "$spec" "$title" "$fence"
+    printf 'This E2E test passed only on retry in %s distinct CI runs dated %s to %s (window %s to %s, UTC dates).\n\n' "$n" "$first" "$last" "$SINCE" "$TODAY"
+    if [ -n "$prior" ]; then
+        printf 'An earlier issue with this key, #%s, was closed on %s. Every run below came after that day.\n\n' "$prior" "$close_day"
+    fi
+    printf 'Runs:\n\n'
+    run_lines "$runs"
+    printf '\nFind out whether the test or the app is wrong, and fix that one.\n'
+    printf 'Do not add a retry or a longer timeout.\n\n'
+    printf 'Filed by bin/flake-backlog-filer from the flake-ledger artifact.\n\n'
+    printf '<!-- flake-backlog:key=%s|%s -->\n' "$spec" "$title"
+}
+
+# A comment carries no marker, so only an issue body can name a key.
+render_comment_body() {  # <runs json>
+    printf 'Flaked again in %s new CI run(s) not listed above:\n\n' "$(jq 'length' <<< "$1")"
+    run_lines "$1"
+    printf '\nPosted by bin/flake-backlog-filer.\n'
+}
+
+# ── Backlog matching ──────────────────────────────────────────────────────────
+load_backlog() {
+    local st json
+    : > "$WORK/issues.jsonl"
+    for st in open closed; do
+        json="$(gh issue list --repo "$BACKLOG_SLUG" --state "$st" --limit 5000 --json number,state,closedAt,body 2>"$WORK/gh.err")" || die "backlog lookup failed ($st); nothing filed"
+        jq -e 'type == "array"' <<< "$json" >/dev/null 2>&1 || die "backlog lookup returned no array ($st); nothing filed"
+        [ "$(jq 'length' <<< "$json")" -lt 5000 ] || die "backlog lookup may be truncated ($st); nothing filed"
+        # The LAST key marker in a body decides its key.
+        # dry-run-ok: $WORK is this run's mktemp dir, removed on exit
+        jq -c --arg st "$st" '.[] | . as $i
+            | [($i.body // "") | match("<!-- flake-backlog:key=([^\n]*?) -->"; "g") | .captures[0].string] | last // empty
+            | {key: ., number: $i.number, state: $st, closed_day: (($i.closedAt // "") | .[0:10])}' <<< "$json" >> "$WORK/issues.jsonl" \
+            || die "backlog lookup returned bad JSON ($st); nothing filed"
+    done
+}
+
+listed_runs() {  # <issue number>: run ids linked in the body and in every comment
+    local json
+    json="$(gh issue view "$1" --repo "$BACKLOG_SLUG" --json body,comments 2>"$WORK/gh.err")" || die "reading #$1 failed; nothing filed"
+    jq -r '[.body // "", (.comments[]?.body // "")] | .[] | [match("actions/runs/([0-9]+)"; "g") | .captures[0].string] | .[]' <<< "$json" || die "reading #$1 returned bad JSON; nothing filed"
+}
+
+# Decides every candidate and writes actions.jsonl. Reads only.
+decide_all() {
+    local i cand reason spec title key open_nums target n close_day prior after runs
+    : > "$WORK/actions.jsonl"
+    for ((i = 0; i < N; i++)); do
+        cand="$(jq -c ".[$i]" "$WORK/candidates.json")"
+        reason="$(unsafe_reason "$cand")"
+        if [ -n "$reason" ]; then
+            log "unsafe candidate skipped ($reason): $(jq -c '{spec, title}' <<< "$cand")"
+            UNSAFE=$((UNSAFE + 1))
+            continue
+        fi
+        spec="$(jq -r '.spec' <<< "$cand")"
+        title="$(jq -r '.title' <<< "$cand")"
+        key="$spec|$title"
+        open_nums="$(jq -r --arg k "$key" 'select(.key == $k and .state == "open") | .number' "$WORK/issues.jsonl" | sort -n)" || die "matching $key failed; nothing filed"
+        if [ -n "$open_nums" ]; then
+            target="$(head -n 1 <<< "$open_nums")"
+            if [ "$target" != "$open_nums" ]; then
+                log "duplicate open issues for one key: ${open_nums//$'\n'/ }; commenting on #$target"
+            fi
+            : > "$WORK/listed.raw"
+            # dry-run-ok: $WORK is this run's mktemp dir, removed on exit
+            for n in $open_nums; do listed_runs "$n" >> "$WORK/listed.raw"; done
+            sort -u "$WORK/listed.raw" > "$WORK/listed.txt"
+            jq -r '.runs[].run_id' <<< "$cand" | grep -vxF -f "$WORK/listed.txt" > "$WORK/new.txt" || true
+            if [ ! -s "$WORK/new.txt" ]; then
+                say "no new runs for #$target"
+                SKIPPED=$((SKIPPED + 1))
+                continue
+            fi
+            runs="$(jq -c --rawfile new "$WORK/new.txt" '($new | split("\n")) as $ids | [.runs[] | select(.run_id | IN($ids[]))]' <<< "$cand")"
+            jq -nc --argjson issue "$target" --arg spec "$spec" --arg title "$title" --argjson runs "$runs" \
+                '{kind: "comment", issue: $issue, spec: $spec, title: $title, runs: $runs}' >> "$WORK/actions.jsonl"
+            continue
+        fi
+        if jq -e --arg k "$key" 'select(.key == $k and .state == "closed" and (.closed_day | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") | not))' "$WORK/issues.jsonl" >/dev/null; then
+            die "a closed issue for $key has no closedAt; nothing filed"
+        fi
+        close_day="$(jq -r --arg k "$key" 'select(.key == $k and .state == "closed") | .closed_day' "$WORK/issues.jsonl" | sort | tail -n 1)" || die "matching $key failed; nothing filed"
+        prior=""
+        runs="$(jq -c '.runs' <<< "$cand")"
+        if [ -n "$close_day" ]; then
+            prior="$(jq -r --arg k "$key" --arg d "$close_day" 'select(.key == $k and .state == "closed" and .closed_day == $d) | .number' "$WORK/issues.jsonl" | sort -n | tail -n 1)" || die "matching $key failed; nothing filed"
+            after="$(jq -c --arg d "$close_day" '[.runs[] | select(.date > $d)]' <<< "$cand")"
+            if [ "$(jq 'length' <<< "$after")" -lt 3 ]; then
+                say "closed as #$prior on $close_day; fewer than 3 runs after"
+                SKIPPED=$((SKIPPED + 1))
+                continue
+            fi
+            runs="$after"
+        fi
+        jq -nc --arg spec "$spec" --arg title "$title" --argjson runs "$runs" --arg prior "$prior" --arg day "$close_day" \
+            '{kind: "file", spec: $spec, title: $title, runs: $runs, prior: $prior, close_day: $day}' >> "$WORK/actions.jsonl"
+    done
+}
+
+count_action() {  # <kind>
+    if [ "$1" = "file" ]; then FILED=$((FILED + 1)); else COMMENTED=$((COMMENTED + 1)); fi
+}
+
+execute_actions() {
+    local action kind spec title runs prior close_day num title_line desc url bodyfile="$WORK/body.md" WRITES=0
+    while IFS= read -r action; do
+        kind="$(jq -r '.kind' <<< "$action")"
+        spec="$(jq -r '.spec' <<< "$action")"
+        title="$(jq -r '.title' <<< "$action")"
+        runs="$(jq -c '.runs' <<< "$action")"
+        if [ "$kind" = "file" ]; then
+            prior="$(jq -r '.prior' <<< "$action")"
+            close_day="$(jq -r '.close_day' <<< "$action")"
+            title_line="E2E flake: $spec > $title"
+            title_line="${title_line:0:240}"
+            # dry-run-ok: $WORK is this run's mktemp dir, removed on exit
+            render_issue_body "$spec" "$title" "$runs" "$prior" "$close_day" > "$bodyfile"
+            desc="file [e2e] $title_line"
+        else
+            num="$(jq -r '.issue' <<< "$action")"
+            # dry-run-ok: $WORK is this run's mktemp dir, removed on exit
+            render_comment_body "$runs" > "$bodyfile"
+            desc="comment #$num ($(jq 'length' <<< "$runs") new runs)"
+        fi
+        if [ "$DRY_RUN" -eq 1 ]; then printf -- '--- would %s\n' "$desc"; cat "$bodyfile"; count_action "$kind"; continue; fi
+        if [ "$kind" = "file" ]; then
+            url="$(gh issue create --repo "$BACKLOG_SLUG" --title "$title_line" --label e2e --body-file "$bodyfile" </dev/null 2>"$WORK/gh.err")" || die "create failed after $WRITES writes"
+            say "filed $url"
+        else
+            gh issue comment "$num" --repo "$BACKLOG_SLUG" --body-file "$bodyfile" </dev/null >/dev/null 2>"$WORK/gh.err" || die "comment failed after $WRITES writes"
+            say "commented on #$num"
+        fi
+        WRITES=$((WRITES + 1))
+        count_action "$kind"
+    done < "$WORK/actions.jsonl"
+}
+
+# ── Flags ─────────────────────────────────────────────────────────────────────
+DRY_RUN=0
+LEDGER_FILE=""
+MODE="run"
+for arg in "$@"; do
+    case "$arg" in
+    --help) usage; exit 0 ;;
+    --dry-run) DRY_RUN=1 ;;
+    --ledger=?*) LEDGER_FILE="${arg#--ledger=}" ;;
+    --print-schedule) MODE="print" ;;
+    --install-schedule) MODE="install" ;;
+    --uninstall-schedule) MODE="uninstall" ;;
+    --verify-schedule) MODE="verify" ;;
+    *) usage_die "unknown argument: $arg" ;;
+    esac
+done
+
+# Schedule modes never touch the ledger or gh.
+case "$MODE" in print|install|uninstall|verify) schedule_main "$MODE"; exit 0 ;; esac
+
+# ── Run ───────────────────────────────────────────────────────────────────────
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+TODAY="${FBF_TODAY:-$(date -u +%F)}"
+SINCE="$(jq -rn --arg t "$TODAY" '($t + "T00:00:00Z" | fromdateiso8601) as $e | if ($e | strftime("%Y-%m-%d")) == $t then ($e - 7*86400 | strftime("%Y-%m-%d")) else error("not a date") end' 2>/dev/null)" || usage_die "FBF_TODAY must be a real YYYY-MM-DD date (got: $TODAY)"
+say "window $SINCE..$TODAY (UTC dates, inclusive)"
+if [ -n "$LEDGER_FILE" ]; then
+    cp "$LEDGER_FILE" "$WORK/ledger.ndjson" 2>/dev/null || die "cannot read ledger $LEDGER_FILE; nothing filed"
+else
+    fetch_ledger
+fi
+[ -s "$WORK/ledger.ndjson" ] || die "ledger is empty or unreadable; nothing filed"
+LEDGER_CHECK='all(.[]; type == "object" and (.spec | type) == "string" and (.title | type) == "string" and ((.date // "") | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) and ((.run_id | tostring) | test("^[0-9]+$")))'
+jq -s -e "$LEDGER_CHECK" "$WORK/ledger.ndjson" >/dev/null 2>&1 || die "malformed ledger record; nothing filed"
+# dry-run-ok: $WORK is this run's mktemp dir, removed on exit
+jq -c '.spec |= sub("^(ibl5/)?tests/e2e/"; "")' "$WORK/ledger.ndjson" > "$WORK/ledger.norm.ndjson" || die "ledger normalize failed; nothing filed"
+# dry-run-ok: $WORK is this run's mktemp dir, removed on exit
+"$REPORT" --ledger "$WORK/ledger.norm.ndjson" --since "$SINCE" --threshold 3 --format json > "$WORK/candidates.json" || die "flake-ledger-report failed; nothing filed"
+
+N="$(jq 'length' "$WORK/candidates.json")"
+FILED=0
+COMMENTED=0
+SKIPPED=0
+UNSAFE=0
+if [ "$N" -gt 0 ]; then
+    load_backlog
+    decide_all
+    execute_actions
+fi
+echo "summary candidates=$N filed=$FILED commented=$COMMENTED skipped=$SKIPPED unsafe=$UNSAFE dry_run=$DRY_RUN"
+if [ "$UNSAFE" -gt 0 ]; then
+    die "$UNSAFE unsafe candidate(s) skipped"
+fi

@@ -2524,6 +2524,60 @@ if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] \
 fi
 
 # ---------------------------------------------------------------------------
+# Gate JN: a matrix row whose location cells name jsb-native but carry no cd that
+# bin/lib/plan-matrix-assertions can follow. jsb-native is a separate gitignored
+# repo, so the helper finds its files only through a backticked `cd /<abs dir> &&`
+# or `cd jsb-native &&` in the location cells. Without one, Step 6.7 reports the row
+# UNREALISED after implementation. Fires only when all three hold:
+#  (1) a location cell (every cell after What-to-verify) names jsb-native as a
+#      whole word;
+#  (2) those cells hold no usable cd;
+#  (3) the helper, run on the plan with an EMPTY diff, reports the row UNREALISED.
+# A What-to-verify mention alone never fires. A `cd jsb-native/<subdir> &&` row
+# fires, because the helper cannot resolve it. The helper's one-time-check tag
+# already silences a row. Root: the same as gate MU; outside a git repo the gate is
+# skipped, because the helper would then report every token missing. The helper
+# runs only when the plan names jsb-native somewhere.
+# ---------------------------------------------------------------------------
+_jn_word_re='(^|[^A-Za-z0-9_-])jsb-native(/|[^A-Za-z0-9_-]|$)'
+_jn_cd_re='`cd (/[^ `;&|]+|jsb-native) &&'
+if [ -n "$_mu_root" ] && [ -x "$_mu_helper" ] && grep -qE "$_jn_word_re" "$PLAN_FILE"; then
+    _jn_empty="$(mktemp)"
+    _jn_out="$(MATRIX_ASSERT_ROOT="$_mu_root" "$_mu_helper" "$PLAN_FILE" "$_jn_empty" 2>&1)" || true
+    rm -f "$_jn_empty"
+    _jn_unreal="$(sed -n 's/^UNREALISED-ASSERTION: row \([^ ]*\) .*/\1/p' <<< "$_jn_out")"
+    # Row pick: a copy of gate MU's awk (keep it in step with the helper), printing
+    # the row id and every cell after What-to-verify joined by |.
+    _jn_rows="$(awk -F'|' '
+        match($0, /^[[:space:]]*(`{3,}|~{3,})/) {
+            fl = substr($0, RSTART, RLENGTH); gsub(/^[[:space:]]+/, "", fl)
+            if (fence == "") fence = fl
+            else if (substr(fl, 1, 1) == substr(fence, 1, 1) && length(fl) >= length(fence)) fence = ""
+            inm = 0; next
+        }
+        fence != "" { next }
+        /\|[[:space:]]*[Ww]hat to verify[[:space:]]*\|/ { inm = 1; next }  # fence-aware: the fence walk two rules up skips ``` and ~~~ lines
+        inm && /^[[:space:]]*\|/ {
+            line = $0; gsub(/\\\|/, "\001", line)
+            n = split(line, f, "|"); if (n < 3) next
+            id = f[2]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", id)
+            cell = f[3]; gsub(/^[[:space:]]+|[[:space:]]+$/, "", cell)
+            if (cell ~ /^[[:space:]:-]*$/ || seen[id]) next
+            seen[id] = 1
+            loc = ""; for (j = 4; j <= n; j++) loc = loc "|" f[j]
+            gsub(/\001/, "|", loc)
+            print id "\t" loc
+        }' "$PLAN_FILE")"
+    while IFS=$'\t' read -r _jn_id _jn_loc; do
+        [ -n "$_jn_id" ] || continue
+        grep -qxF -e "$_jn_id" <<< "$_jn_unreal" || continue
+        grep -qE "$_jn_word_re" <<< "$_jn_loc" || continue
+        grep -qE "$_jn_cd_re" <<< "$_jn_loc" && continue
+        viol "[JN] matrix row ${_jn_id} names jsb-native in its location but has no cd that bin/lib/plan-matrix-assertions can follow, and the helper reports the row UNREALISED, so Step 6.7 would stop after implementation. Open the location command with \`cd jsb-native && ...\` (that literal directory only: no subdirectory, ./ or ../) and write file tokens relative to the jsb-native root, without a jsb-native/ prefix. A row checked only once at plan time can end its What-to-verify cell with (one-time-check: <reason>). Location:${_jn_loc}"
+    done <<< "$_jn_rows"
+fi
+
+# ---------------------------------------------------------------------------
 # Gate ND: a `**No diff:** <reason>` phase marker. The post-plan harness reads it only
 # from a `## Phase N:` / `## Step N:` body (planfile.parse_phases) and honors it only
 # with a reason of NO_DIFF_MIN_REASON (15) characters or more; anything else is a silent

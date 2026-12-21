@@ -311,6 +311,26 @@ case_output_guard_cloud() {
         if [ "$i" -lt 3 ]; then allowed "large Read $i is allowed"; else denied "large Read 3 is denied"; fi
     done
     rm -f "/tmp/output-fat-$pid.count"
+
+    # The hook remembers reads per session, keyed on md5 of the transcript path.
+    # Linux has no md5 command, so without the fallback every session shares one
+    # memory and a first read looks like a repeat.
+    : > "$SB/session-a.jsonl"; : > "$SB/session-b.jsonl"
+    for i in 1 2 3; do head -c 15000 /dev/zero | tr '\0' a > "$SB/mid$i.txt"; done
+    ledger_reads "$SB/session-a.jsonl" "$pid-a"
+    ledger_reads "$SB/session-b.jsonl" "$pid-b"
+    h_not_contains "a second session's first reads are not repeats" "$OUT" "ALREADY Read"
+    ledger_reads "$SB/session-b.jsonl" "$pid-c"
+    h_contains "the same session's repeat read is warned" "$OUT" "ALREADY Read"
+    rm -f "/tmp/output-fat-$pid-a.count" "/tmp/output-fat-$pid-b.count" "/tmp/output-fat-$pid-c.count"
+}
+
+ledger_reads() { # <transcript> <prompt id>: three mid-size Reads; OUT holds the last
+    local i
+    for i in 1 2 3; do
+        run_guard true "$HOOKS/output-guard.sh" "$(jq -cn --arg f "$SB/mid$i.txt" --arg p "$2" --arg t "$1" \
+            '{tool_name:"Read",tool_input:{file_path:$f},prompt_id:$p,transcript_path:$t}')"
+    done
 }
 
 case_hooks_sync() {

@@ -253,7 +253,6 @@ test.describe('Forged CSRF token is rejected', () => {
           _csrf_token: forgedToken(),
           teamname: 'Metros',
           playerID: '200000032',
-          rookieOptionValue: '1000',
           from: '',
         },
         maxRedirects: 0,

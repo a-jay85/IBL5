@@ -320,7 +320,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Posted Team', 'playerID' => '5', 'rookieOptionValue' => '100'],
+            ['teamname' => 'Posted Team', 'playerID' => '5'],
         );
     }
 
@@ -336,7 +336,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Posted Team', 'playerID' => '5', 'rookieOptionValue' => '100'],
+            ['teamname' => 'Posted Team', 'playerID' => '5'],
         );
     }
 
@@ -351,7 +351,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100', 'from' => 'fa'],
+            ['teamname' => 'Heat', 'playerID' => '5', 'from' => 'fa'],
         );
 
         self::assertSame('modules.php?name=FreeAgency&result=rookie_option_success', $result);
@@ -368,7 +368,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100', 'from' => ''],
+            ['teamname' => 'Heat', 'playerID' => '5', 'from' => ''],
         );
 
         self::assertSame('modules.php?name=Player&pa=showpage&pid=5&result=rookie_option_success', $result);
@@ -385,7 +385,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100'],
+            ['teamname' => 'Heat', 'playerID' => '5'],
         );
 
         self::assertNotNull($result);
@@ -403,7 +403,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100', 'from' => 'a b'],
+            ['teamname' => 'Heat', 'playerID' => '5', 'from' => 'a b'],
         );
 
         self::assertSame(
@@ -423,7 +423,7 @@ class RookieOptionControllerTest extends TestCase
             static fn (): bool => true,
             static fn (): bool => true,
             static fn (): string => 'gm',
-            ['teamname' => 'Heat', 'playerID' => '5', 'rookieOptionValue' => '100', 'from' => ['x']],
+            ['teamname' => 'Heat', 'playerID' => '5', 'from' => ['x']],
         );
 
         self::assertNotNull($result);

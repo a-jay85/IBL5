@@ -215,7 +215,7 @@ class PlayerActionControllerTest extends WideUnitTestCase
         $output = $controller->renderRookieOption(1, 'testgm', null, null, 'team-page');
 
         $this->assertStringContainsString('Rookie Option Value: 2400', $output);
-        $this->assertStringContainsString('<input type="hidden" name="rookieOptionValue" value="2400">', $output);
+        $this->assertStringNotContainsString('name="rookieOptionValue"', $output);
         $this->assertStringContainsString('<input type="hidden" name="from" value="team-page">', $output);
         $this->assertStringContainsString('card-flip-container', $output);
 

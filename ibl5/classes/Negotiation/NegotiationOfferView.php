@@ -84,8 +84,6 @@ class NegotiationOfferView implements NegotiationOfferViewInterface
             </div>
 
             <input type="hidden" name="maxyr1" value="<?= HtmlSanitizer::e($maxYearOneSalary) ?>">
-            <input type="hidden" name="demandsTotal" value="<?= HtmlSanitizer::e($demands['total']) ?>">
-            <input type="hidden" name="demandsYears" value="<?= HtmlSanitizer::e($demands['years']) ?>">
             <input type="hidden" name="teamName" value="<?= HtmlSanitizer::safeHtmlOutput($player->getTeamName() ?? '') ?>">
             <input type="hidden" name="playerName" value="<?= HtmlSanitizer::safeHtmlOutput($player->getName() ?? '') ?>">
             <input type="hidden" name="playerID" value="<?= HtmlSanitizer::e($playerID) ?>">

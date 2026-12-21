@@ -83,12 +83,25 @@ class NegotiationOfferViewTest extends TestCase
         // Assert
         $this->assertStringContainsString('name="maxyr1"', $html);
         $this->assertStringContainsString('value="1063"', $html);
-        $this->assertStringContainsString('name="demandsTotal"', $html);
-        $this->assertStringContainsString('name="demandsYears"', $html);
         $this->assertStringContainsString('name="teamName"', $html);
         $this->assertStringContainsString('name="playerName"', $html);
         $this->assertStringContainsString('name="playerID"', $html);
         $this->assertStringContainsString('value="123"', $html);
+    }
+
+    public function testFormHasNoDemandsHiddenInputs(): void
+    {
+        $player = $this->createTestPlayer(['pid' => 123, 'teamname' => 'Seattle Supersonics']);
+
+        $html = (new NegotiationOfferView())->renderNegotiationForm(
+            $player,
+            $this->getDefaultDemands(),
+            1000,
+            \League\ContractRules::getMaxContractSalary(0),
+        );
+
+        $this->assertStringNotContainsString('name="demandsTotal"', $html);
+        $this->assertStringNotContainsString('name="demandsYears"', $html);
     }
 
     /**

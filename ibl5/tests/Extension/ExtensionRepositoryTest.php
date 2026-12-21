@@ -65,7 +65,7 @@ class ExtensionRepositoryTest extends WideUnitTestCase
         self::assertNotNull($db);
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Failed to mark extension used this season');
+        $this->expectExceptionMessageIsOrContains('Failed to mark extension used this season');
 
         (new ExtensionRepository($db, $news))->saveAcceptedExtension(
             'Test Player',

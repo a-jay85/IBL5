@@ -58,7 +58,6 @@ test.describe('Anonymous mutation lockdown', () => {
         form: {
           teamname: 'Metros',
           playerID: '200000032',
-          rookieOptionValue: '1000',
           from: '',
         },
       },

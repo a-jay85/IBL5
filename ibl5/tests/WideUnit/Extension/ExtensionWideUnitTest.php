@@ -32,7 +32,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
      */
     private function processExtension(array $extensionData): array
     {
-        $years = count(array_filter($extensionData['offer']));
+        $years = count(array_filter($extensionData['offer'], static fn (int $salary): bool => $salary !== 0));
         $total = $years === 0 ? 0 : (int) round(array_sum($extensionData['offer']) * 0.85);
 
         $negotiation = self::createStub(NegotiationServiceInterface::class);

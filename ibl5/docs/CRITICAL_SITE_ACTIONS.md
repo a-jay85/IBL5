@@ -46,6 +46,7 @@ Each bullet is something the listed test does not prove. No test has been writte
 - Site updater, engine run: the test skips when the engine binary is missing, when `ENGINE_SHADOW_ENABLED` is off, when no games are left to sim, or when another run holds the lock. A skip proves nothing, so a stack without the engine never checks this action.
 - League Control Panel, Update Tradition: the test checks the success flash text only. It does not check that the tradition values changed.
 - Draft: the test checks the selection message and the absence of an error. It does not read back that the pick row holds the chosen player.
+- Trading, send: the test checks the `result=offer_sent` redirect, the success banner, and that some offer id above 0 is on the page. `ci-seed.sql` already seeds offers for Metros, so it would still pass if the submit saved nothing. It does not compare against the ids present before the submit.
 - Trading, accept: the test checks that the offer left the review list. It does not check that players, picks or cash moved between rosters.
 - Free agency, admin assign: the test checks the banner and a clean reload. It does not check that the signed players got their new team and contract.
 - Rookie option: the test checks the redirect target only. It does not check that the rookie's contract changed.

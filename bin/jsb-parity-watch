@@ -1269,6 +1269,7 @@ day_pr_failures() {
     # The ledger learns of a merge only on the next begin, and gh answers with the
     # newest PR on the branch even when it is merged. A gate run that finishes after
     # the merge can post a red status on the merged head, which no model run can fix.
+    # A missing state counts as OPEN on purpose, so a real failure still gets reported.
     pr_state=$(printf '%s' "$view" | jq -r '.state // "OPEN"' 2>/dev/null) || return 0
     if [ "$pr_state" != OPEN ]; then echo "decision: skip day-PR check report (the PR is $pr_state)"; return 0; fi
     sha=$(printf '%s' "$view" | jq -r '.headRefOid // ""' 2>/dev/null) || return 0

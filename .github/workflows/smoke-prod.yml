@@ -48,6 +48,9 @@ jobs:
       # Why: 'waf' (remote uniform WAF-class block) or 'ssh-unreachable'
       # (could not reach the production box). Selects the inconclusive DM text.
       ibl5_inconclusive_reason: ${{ steps.ibl5.outputs.inconclusive_reason }}
+      # 'true' when this runner hit SSH exit 255 twice. The smoke-fresh-runner
+      # job then retries once from a new runner IP (backlog#2574).
+      ibl5_ssh_retry: ${{ steps.ibl5.outputs.ssh_retry }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,6 +98,8 @@ jobs:
       - name: Run IBL5 smoke checks on-box via SSH (gates auto-rollback)
         id: ibl5
         if: steps.guard.outputs.stale != 'true'
+        env:
+          FRESH_RUNNER_TRY: 'false'
         run: |
           # Pipe bin/smoke-prod to `bash -s` on the production box (the script
           # isn't deployed) so it curls the public hostname from the box's OWN
@@ -109,7 +114,7 @@ jobs:
           #   0   pass            -> step succeeds
           #   1   real failure    -> propagate, gates auto-rollback
           #   3   WAF-uniform     -> INCONCLUSIVE (notify-only, no rollback)
-          #   255 box unreachable -> INCONCLUSIVE (reverting cannot fix an
+          #   255 box unreachable -> retry on a fresh runner, then INCONCLUSIVE (reverting cannot fix an
           #                          unreachable box, and a redeploy needs it too)
           # The `< bin/smoke-prod` redirect lives INSIDE run_smoke so the
           # 255-retry re-opens stdin; outside it, the retry would feed empty
@@ -134,7 +139,114 @@ jobs:
             { echo "inconclusive=true"; echo "inconclusive_reason=waf"; } >> "$GITHUB_OUTPUT"
             exit 0
           elif [ "$code" -eq 255 ]; then
-            { echo "inconclusive=true"; echo "inconclusive_reason=ssh-unreachable"; } >> "$GITHUB_OUTPUT"
+            if [ "$FRESH_RUNNER_TRY" = "true" ]; then
+              { echo "inconclusive=true"; echo "inconclusive_reason=ssh-unreachable"; } >> "$GITHUB_OUTPUT"
+            else
+              echo "ssh_retry=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::SSH unreachable from this runner; smoke-fresh-runner retries once"
+            fi
+            exit 0
+          fi
+          exit "$code"
+
+  smoke-fresh-runner:
+    name: Production Health Check (fresh runner)
+    # The prod firewall blocks one runner IP at a time, so a same-runner retry
+    # cannot help. A second job gets a new runner and a new egress IP. It stays
+    # in this run, so it keeps the production-deploy concurrency slot and no
+    # new pending run can replace a queued deploy. The implicit success() in
+    # if: means a real failure (exit 1) on the first try is never retried.
+    runs-on: ubuntu-26.04
+    environment: production-deploy
+    needs: smoke
+    if: needs.smoke.outputs.ibl5_ssh_retry == 'true'
+    timeout-minutes: 15
+    outputs:
+      ibl5_inconclusive: ${{ steps.ibl5.outputs.inconclusive }}
+      ibl5_inconclusive_reason: ${{ steps.ibl5.outputs.inconclusive_reason }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Skip if production tip has advanced past this SHA
+        id: guard
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ! ACTUAL=$(gh api "repos/${REPO}/commits/production" --jq .sha 2>&1); then
+            echo "::warning::Guard API call failed ($ACTUAL) — proceeding with smoke anyway"
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EXPECTED_SHA" != "$ACTUAL" ]; then
+            echo "::notice::Stale smoke run — workflow_run sha=$EXPECTED_SHA but production tip=$ACTUAL. Skipping."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Fresh — production tip matches workflow_run sha ($EXPECTED_SHA)"
+            echo "stale=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup SSH for on-box smoke
+        if: steps.guard.outputs.stale != 'true'
+        uses: ./.github/actions/setup-ssh
+        with:
+          host: ${{ secrets.HOST }}
+          port: ${{ secrets.PORT }}
+          private-key: ${{ secrets.PRIVATE_KEY }}
+
+      - name: Run IBL5 smoke checks on-box via SSH (gates auto-rollback)
+        id: ibl5
+        if: steps.guard.outputs.stale != 'true'
+        env:
+          FRESH_RUNNER_TRY: 'true'
+        run: |
+          # Pipe bin/smoke-prod to `bash -s` on the production box (the script
+          # isn't deployed) so it curls the public hostname from the box's OWN
+          # egress IP — exercising the real vhost+cert+PHP stack while bypassing
+          # the per-IP WAF that bans datacenter runners. (Loopback via
+          # --resolve 127.0.0.1 was rejected: the box serves a non-matching
+          # default-vhost cert there — see ADR-0039.) A real break (5xx / conn-
+          # refused) is still heterogeneous and gates auto-rollback as before.
+          #
+          # bin/smoke-prod only ever exits 0/1/2/3, so 255 is unambiguously an
+          # SSH-level failure (box/network unreachable):
+          #   0   pass            -> step succeeds
+          #   1   real failure    -> propagate, gates auto-rollback
+          #   3   WAF-uniform     -> INCONCLUSIVE (notify-only, no rollback)
+          #   255 box unreachable -> retry on a fresh runner, then INCONCLUSIVE (reverting cannot fix an
+          #                          unreachable box, and a redeploy needs it too)
+          # The `< bin/smoke-prod` redirect lives INSIDE run_smoke so the
+          # 255-retry re-opens stdin; outside it, the retry would feed empty
+          # stdin to `bash -s` and silently "pass".
+          run_smoke() {
+            ssh -o ConnectTimeout=10 -p ${{ secrets.PORT }} -i ~/.ssh/id_deploy \
+              ${{ secrets.USERNAME }}@${{ secrets.HOST }} \
+              "env SMOKE_INTERCHECK_DELAY=0 bash -s -- --scope=ibl5 $BASE_URL" \
+              < bin/smoke-prod
+          }
+          set +e
+          run_smoke
+          code=$?
+          if [ "$code" -eq 255 ]; then
+            echo "SSH unreachable (255) — retrying once after 5s"
+            sleep 5
+            run_smoke
+            code=$?
+          fi
+          set -e
+          if [ "$code" -eq 3 ]; then
+            { echo "inconclusive=true"; echo "inconclusive_reason=waf"; } >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$code" -eq 255 ]; then
+            if [ "$FRESH_RUNNER_TRY" = "true" ]; then
+              { echo "inconclusive=true"; echo "inconclusive_reason=ssh-unreachable"; } >> "$GITHUB_OUTPUT"
+            else
+              echo "ssh_retry=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::SSH unreachable from this runner; smoke-fresh-runner retries once"
+            fi
             exit 0
           fi
           exit "$code"
@@ -143,10 +255,10 @@ jobs:
     name: Auto-Rollback and Notify
     # notify-cancelled-ok: this job reverts and pushes production, so a cancelled smoke run must never start it; the notify job alerts on cancel.
     runs-on: ubuntu-26.04
-    needs: smoke
+    needs: [smoke, smoke-fresh-runner]
     if: >-
       always() &&
-      needs.smoke.result == 'failure' &&
+      (needs.smoke.result == 'failure' || needs.smoke-fresh-runner.result == 'failure') &&
       github.event_name == 'workflow_run'
     timeout-minutes: 5
 
@@ -243,7 +355,7 @@ jobs:
   notify:
     name: Notify Smoke Outcome
     runs-on: ubuntu-26.04
-    needs: smoke
+    needs: [smoke, smoke-fresh-runner]
     # Single notify-only job replacing notify-scheduled-failure,
     # and notify-inconclusive (ci-backlog 2.1).
     # Outer if: is the OR of the three original conditions; the message
@@ -256,8 +368,11 @@ jobs:
     if: >-
       always() && (
         needs.smoke.result == 'cancelled' ||
-        (needs.smoke.result == 'failure' && github.event_name != 'workflow_run') ||
-        (needs.smoke.outputs.ibl5_inconclusive == 'true' && needs.smoke.result == 'success')
+        needs.smoke-fresh-runner.result == 'cancelled' ||
+        ((needs.smoke.result == 'failure' || needs.smoke-fresh-runner.result == 'failure') && github.event_name != 'workflow_run') ||
+        (needs.smoke.outputs.ibl5_inconclusive == 'true' && needs.smoke.result == 'success') ||
+        (needs.smoke-fresh-runner.outputs.ibl5_inconclusive == 'true' && needs.smoke-fresh-runner.result == 'success') ||
+        (needs.smoke.outputs.ibl5_ssh_retry == 'true' && needs.smoke.result == 'success' && needs.smoke-fresh-runner.result == 'skipped')
       )
     timeout-minutes: 5
 
@@ -269,20 +384,30 @@ jobs:
           SMOKE_RESULT: ${{ needs.smoke.result }}
           IBL5_INCONCLUSIVE: ${{ needs.smoke.outputs.ibl5_inconclusive }}
           INCONCLUSIVE_REASON: ${{ needs.smoke.outputs.ibl5_inconclusive_reason }}
+          FRESH_RESULT: ${{ needs.smoke-fresh-runner.result }}
+          FRESH_INCONCLUSIVE: ${{ needs.smoke-fresh-runner.outputs.ibl5_inconclusive }}
+          FRESH_REASON: ${{ needs.smoke-fresh-runner.outputs.ibl5_inconclusive_reason }}
+          SSH_RETRY: ${{ needs.smoke.outputs.ibl5_ssh_retry }}
           TRIGGER: ${{ github.event_name }}
         run: |
           RUN_URL="https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           # Branches are mutually exclusive under the job-level if:. Order:
-          #  0. result==cancelled        → cancelled DM (any trigger)
-          #  1. result==failure          → scheduled-failure DM
-          #  2. ibl5_inconclusive==true  → inconclusive DM (ssh vs waf sub-branch)
-          if [ "$SMOKE_RESULT" = "cancelled" ]; then
-            MSG=$(printf 'Production smoke test CANCELLED (%s trigger): the run timed out or was cancelled, so it gave no verdict and no auto-rollback ran. Check production and the run: %s' "$TRIGGER" "$RUN_URL")
-          elif [ "$SMOKE_RESULT" = "failure" ]; then
-            MSG=$(printf 'Production smoke test FAILED (%s trigger — no auto-rollback).\n\nThis may be a transient issue. Check the run for details: %s' "$TRIGGER" "$RUN_URL")
-          elif [ "$IBL5_INCONCLUSIVE" = "true" ]; then
+          #  0. either try cancelled          → cancelled DM (any trigger)
+          #  1. either try failed             → scheduled-failure DM
+          #  2. retry owed but skipped        → unknown-verdict DM
+          #  3. otherwise (inconclusive)      → inconclusive DM (ssh vs waf sub-branch)
+          if [ "$SMOKE_RESULT" = "cancelled" ] || [ "$FRESH_RESULT" = "cancelled" ]; then
+            MSG=$(printf 'Production smoke test CANCELLED (%s trigger): a try timed out or was cancelled, so it gave no verdict and no auto-rollback ran. Check production and the run: %s' "$TRIGGER" "$RUN_URL")
+          elif [ "$SMOKE_RESULT" = "failure" ] || [ "$FRESH_RESULT" = "failure" ]; then
+            MSG=$(printf 'Production smoke test FAILED (%s trigger, no auto-rollback).\n\nThis may be a transient issue. Check the run for details: %s' "$TRIGGER" "$RUN_URL")
+          elif [ "$SSH_RETRY" = "true" ] && [ "$FRESH_RESULT" = "skipped" ]; then
+            MSG=$(printf 'IBL5 smoke: the first runner could not reach the production box over SSH and the fresh-runner retry did not run. Deploy verdict unknown; NO rollback ran. Run: %s' "$RUN_URL")
+          else
+            if [ "$FRESH_INCONCLUSIVE" = "true" ]; then
+              INCONCLUSIVE_REASON="$FRESH_REASON"
+            fi
             if [ "$INCONCLUSIVE_REASON" = "ssh-unreachable" ]; then
-              MSG=$(printf 'IBL5 smoke INCONCLUSIVE — could not reach the production box over SSH; deploy verdict unknown. NO rollback; production untouched — please check the host. Run: %s' "$RUN_URL")
+              MSG=$(printf 'IBL5 smoke INCONCLUSIVE: two runners could not reach the production box over SSH; deploy verdict unknown. NO rollback; production untouched. Please check the host. Run: %s' "$RUN_URL")
             else
               MSG=$(printf 'IBL5 smoke INCONCLUSIVE (on-box prober hit a uniform WAF-class block). NO rollback; production untouched. Run: %s' "$RUN_URL")
             fi

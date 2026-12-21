@@ -1905,6 +1905,79 @@ ar_case ar5_missing_fork_guard_rejected 1 AR5 's/^      github\.event\.workflow_
 ar_case ar6_missing_cache_mode_write_rejected 1 AR6 's/^    cache-mode: write\n//m'
 ar_case ar6_cache_mode_read_rejected 1 AR6 's/^    cache-mode: write$/    cache-mode: read/m'
 
+# ── smoke-prod fresh-runner retry (SR1-SR6) ──────────────────────────────────
+# sr_case <name> <want-exit> <tag|-> <perl-expr|->
+sr_case() {
+  local name="$1" want="$2" tag="$3" edit="$4" d_act d_wf out rc
+  should_run "$name" || return 0
+  d_act="$(fresh_actions)"
+  d_wf="$(fresh_workflows)"
+  cp "$AR_ROOT/.github/workflows/smoke-prod.yml" "$d_wf/smoke-prod.yml"
+  if [ "$edit" != - ]; then
+    cp "$d_wf/smoke-prod.yml" "$d_wf/before"
+    perl -0pi -e "$edit" "$d_wf/smoke-prod.yml"
+    cmp -s "$d_wf/before" "$d_wf/smoke-prod.yml" && h_fail "$name fixture edit" "the edit matched nothing"
+    rm -f "$d_wf/before"
+  fi
+  out="$("$CHECK" "$d_act" "$d_wf" 2>&1)"; rc=$?
+  expect "$name" "$want" "$rc"
+  if [ "$tag" = - ]; then
+    h_contains "$name ran SR1-SR6" "$out" '(SR1-SR6)'
+  else
+    h_contains "$name names $tag" "$out" "smoke-prod ($tag)"
+  fi
+}
+
+sr_case sr_clean_fixture_passes 0 - -
+sr_case sr1_fresh_runner_job_removed_rejected 1 SR1 's/\n  smoke-fresh-runner:.*?(?=\n  rollback-and-notify:)//s'
+sr_case sr1_fresh_runner_after_failure_rejected 1 SR1 "s/if: needs\.smoke\.outputs\.ibl5_ssh_retry == 'true'/if: always() \&\& needs.smoke.outputs.ibl5_ssh_retry == 'true'/"
+sr_case sr2_scripts_differ_rejected 1 SR2 's/(\n  smoke-fresh-runner:.*?)sleep 5/${1}sleep 6/s'
+sr_case sr2_step_id_near_miss_rejected 1 SR2 's/(\n  smoke-fresh-runner:.*?)id: ibl5\n/${1}id: ibl5_fresh\n/s'
+sr_case sr3_rollback_ignores_second_try_rejected 1 SR3 "s/(\n  rollback-and-notify:.*?)\(needs\.smoke\.result == 'failure' \|\| needs\.smoke-fresh-runner\.result == 'failure'\)/\${1}needs.smoke.result == 'failure'/s"
+sr_case sr4_first_try_posts_inconclusive_rejected 1 SR4 's/if \[ "\$FRESH_RUNNER_TRY" = "true" \]/if [ "\$FRESH_RUNNER_TRY" != "maybe" ]/g'
+sr_case sr5_notify_misses_skipped_retry_rejected 1 SR5 "s/ \|\|\n        \(needs\.smoke\.outputs\.ibl5_ssh_retry == 'true'[^\n]*'skipped'\)//"
+sr_case sr6_missing_stale_guard_rejected 1 SR6 's/(\n  smoke-fresh-runner:.*?)          EXPECTED_SHA: [^\n]*\n/$1/s'
+
+# ── db-backup fresh-runner retry (BR1-BR5) ───────────────────────────────────
+# br_case <name> <want-exit> <tag|-> <perl-expr|->
+br_case() {
+  local name="$1" want="$2" tag="$3" edit="$4" d_act d_wf out rc
+  should_run "$name" || return 0
+  d_act="$(fresh_actions)"
+  d_wf="$(fresh_workflows)"
+  cp "$AR_ROOT/.github/workflows/db-backup.yml" "$d_wf/db-backup.yml"
+  if [ "$edit" != - ]; then
+    cp "$d_wf/db-backup.yml" "$d_wf/before"
+    perl -0pi -e "$edit" "$d_wf/db-backup.yml"
+    cmp -s "$d_wf/before" "$d_wf/db-backup.yml" && h_fail "$name fixture edit" "the edit matched nothing"
+    rm -f "$d_wf/before"
+  fi
+  out="$("$CHECK" "$d_act" "$d_wf" 2>&1)"; rc=$?
+  expect "$name" "$want" "$rc"
+  if [ "$tag" = - ]; then
+    h_contains "$name ran BR1-BR5" "$out" '(BR1-BR5)'
+  else
+    h_contains "$name names $tag" "$out" "db-backup retry ($tag)"
+  fi
+}
+
+br_case br_clean_fixture_passes 0 - -
+br_case br1_backup_retry_removed_rejected 1 BR1 's/\n  backup-retry:.*?(?=\n  notify-backup-failure:)//s'
+br_case br1_purge_retry_removed_rejected 1 BR1 's/\n  purge-retry:.*?(?=\n  notify-purge-failure:)//s'
+br_case br2_alert_before_last_try_rejected 1 BR2 "s/\(needs\.backup\.result == 'failure' && needs\.backup-retry\.result != 'success'\)/needs.backup.result == 'failure'/"
+br_case br2_skipped_retry_silent_rejected 1 BR2 "s/\(needs\.purge-audit-log\.result == 'failure' && needs\.purge-retry\.result != 'success'\)/needs.purge-retry.result == 'failure'/"
+br_case br3_purge_without_dump_rejected 1 BR3 "s/\(needs\.backup\.result == 'success' \|\| needs\.backup-retry\.result == 'success'\)/(true)/"
+br_case br4_phase_snapshot_on_unreachable_rejected 1 BR4 "s/ && steps\.dump\.outputs\.ssh_unreachable != 'true' && steps\.pull\.outputs\.ssh_unreachable != 'true'//"
+br_case br5_pull_255_unclassified_rejected 1 BR5 's/(id: pull\n.*?)-eq 255/${1}-eq 254/s'
+
+# The cut scripts run a stub ssh that drains stdin. A line piped to the checker must
+# still be there afterwards; if it is gone, the checker hangs when run at a terminal.
+if should_run cc_exec_leaves_stdin_alone; then
+  cc_left="$(printf 'marker\n' | { "$CHECK" >/dev/null 2>&1; IFS= read -r l; printf '%s' "${l:-}"; })"
+  rc=0; [ "$cc_left" = marker ] || rc=1
+  expect "cc_exec_leaves_stdin_alone" 0 "$rc"
+fi
+
 if should_run a8_missing_master_red_step_rejected; then
   d_wf="$(fresh_workflows)"
   cp "$AR_ROOT/.github/workflows"/*.yml "$d_wf/"
@@ -1957,7 +2030,19 @@ if should_run k1-real-tree; then
   K1_OUT="$("$CHECK" "$K1_ROOT/.github/actions" "$K1_ROOT/.github/workflows" 2>&1)"; K1_RC=$?
   expect "k1-real-tree" 0 "$K1_RC"
   expect "k1-real-tree-warn-count" 3 "$(k1_warns)"
-  h_contains "k1-real-tree-ok-line" "$K1_OUT" 'K1 OK — 6 full-key jobs behind production-deploy'
+  h_contains "k1-real-tree-ok-line" "$K1_OUT" 'K1 OK — 9 full-key jobs behind production-deploy'
+fi
+
+# A job that reads the key only through a YAML alias is still a full-key job.
+if should_run k1-aliased-steps; then
+  k1_anchored="$(k1_job first "$K1_ENV" "$K1_PLAIN")"
+  k1_rep='    steps: &shared_steps'
+  k1_anchored="${k1_anchored/    steps:/"$k1_rep"}"  # quoted: bash 5.2 expands a bare & here
+  k1_alias_job=$'  second:\n    runs-on: ubuntu-26.04\n    steps: *shared_steps'
+  k1_one k1-aliased-steps-without-env 1 other.yml "$k1_anchored"$'\n'"$k1_alias_job"
+  h_contains "k1-aliased-steps-names-job" "$K1_OUT" "other.yml job 'second' reads the full deploy key"
+  k1_one k1-aliased-steps-with-env-passes 0 other.yml "$k1_anchored"$'\n'"$k1_alias_job"$'\n'"$K1_ENV"
+  h_contains "k1-aliased-steps-counted" "$K1_OUT" 'K1 OK — 2 full-key jobs'
 fi
 
 if should_run k1-job-without-env; then

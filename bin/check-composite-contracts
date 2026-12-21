@@ -234,6 +234,7 @@ protection_readback() {
 # k1_scan <workflow-file>
 # Splits the file into jobs and prints one tab-separated record per finding:
 #   JOB <id> <env 0|1> <reads 0|1> <deployment-false 0|1> <inherit 0|1> <callee|->
+# A job that aliases (*name) an anchored (&name) block which reads the key reads it too.
 #   WARN <line-number>        an allowlisted fallback read
 # Full-line comments count as neither a read nor an environment. The fallback
 # allowlist is exact trimmed lines, honored in deploy-rehearsal.yml only.
@@ -259,11 +260,25 @@ k1_scan() {
     /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ {
       flush()
       id = $1; sub(/:$/, "", id)
-      has_env = 0; reads = 0; depfalse = 0; inherit = 0; callee = ""; look = 0
+      has_env = 0; reads = 0; depfalse = 0; inherit = 0; callee = ""; look = 0; anchor = ""
       next
     }
     id == "" { next }
     {
+      match($0, /^ */); depth = RLENGTH
+      if (anchor != "" && $0 !~ /^[[:space:]]*$/ && depth <= anchor_depth) anchor = ""
+      if ($0 ~ /^ +[A-Za-z0-9_-]+:[[:space:]]+&[A-Za-z0-9_-]+[[:space:]]*(#.*)?$/) {
+        anchor = $0
+        sub(/^[^&]*&/, "", anchor)
+        sub(/[[:space:]#].*$/, "", anchor)
+        anchor_depth = depth
+      }
+      if ($0 ~ /^ +[A-Za-z0-9_-]+:[[:space:]]+\*[A-Za-z0-9_-]+[[:space:]]*(#.*)?$/) {
+        alias = $0
+        sub(/^[^*]*\*/, "", alias)
+        sub(/[[:space:]#].*$/, "", alias)
+        if (alias in anchor_reads) reads = 1
+      }
       if (look > 0) { if ($0 ~ name_re) has_env = 1; look-- }
       if ($0 ~ inline_re) has_env = 1
       if ($0 ~ /^    environment:[[:space:]]*(#.*)?$/) look = 3
@@ -280,7 +295,10 @@ k1_scan() {
         if (line == fb_key || line == fb_src) { printf "WARN\t%d\n", NR; next }
         if (line == probe) next
       }
-      if ($0 ~ /secrets\.PRIVATE_KEY([^A-Za-z0-9_]|$)/ || $0 ~ /secrets\[/ || tolower($0) ~ /tojson\([[:space:]]*secrets[[:space:]]*\)/) reads = 1
+      if ($0 ~ /secrets\.PRIVATE_KEY([^A-Za-z0-9_]|$)/ || $0 ~ /secrets\[/ || tolower($0) ~ /tojson\([[:space:]]*secrets[[:space:]]*\)/) {
+        reads = 1
+        if (anchor != "") anchor_reads[anchor] = 1
+      }
     }
     END { flush() }
   ' "$1"
@@ -1834,6 +1852,195 @@ else
     echo "composite-contracts: deploy-auto-retry hears the gating workflows and holds no push credential (AR1-AR6)"
   fi
 fi
+
+# Helpers for SR1-SR6 and BR1-BR5: cut one job or one step's run: script out of
+# a workflow and run that script against stub ssh/scp/sleep commands.
+_cc_tmp="$(mktemp -d)"
+mkdir -p "$_cc_tmp/stub" "$_cc_tmp/run/bin/lib"
+# The cut scripts redirect from and cat these repo paths; ssh is a stub, so empty files do.
+: > "$_cc_tmp/run/bin/smoke-prod"
+: > "$_cc_tmp/run/bin/lib/restore-rowcount-compare.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null 2>&1 || true' 'exit "${STUB_RC:?}"' > "$_cc_tmp/stub/ssh"
+printf '%s\n' '#!/usr/bin/env bash' 'exit "${STUB_RC:?}"' > "$_cc_tmp/stub/scp"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$_cc_tmp/stub/sleep"
+chmod +x "$_cc_tmp/stub/ssh" "$_cc_tmp/stub/scp" "$_cc_tmp/stub/sleep"
+_cc_job() { awk -v job="  $2:" '$0 == job {f=1; print; next} f && /^  [^ ]/ {f=0} f' "$1"; }
+_cc_run_block() { # file job step-id -> the step's run: script, ${{ }} replaced by X
+  awk -v job="  $2:" -v sid="        id: $3" '
+    function ind(s) { match(s, /^ */); return RLENGTH }
+    $0 == job { injob = 1; next }
+    injob && /^  [^ ]/ { injob = 0; instep = 0 }
+    injob && $0 == sid { instep = 1; next }
+    instep && /^        run: \|[[:space:]]*$/ { inrun = 1; next }
+    inrun && $0 !~ /^[[:space:]]*$/ && ind($0) <= 8 { exit }
+    inrun { sub(/^          /, ""); print }
+  ' "$1" | sed -E 's/\$\{\{[^}]*\}\}/X/g'
+}
+_cc_exec() { # script stub-rc fresh-flag -> "rc=<n>" then the GITHUB_OUTPUT lines
+  : > "$_cc_tmp/out"
+  local rc=0
+  ( cd "$_cc_tmp/run" && env STUB_RC="$2" FRESH_RUNNER_TRY="$3" BASE_URL=u BACKUP_HOST=h \
+      REMOTE_DATABASE=d ROWCOUNT_TABLES=t RUNNER_TEMP="$_cc_tmp" \
+      GITHUB_OUTPUT="$_cc_tmp/out" PATH="$_cc_tmp/stub:$PATH" bash -e "$1" ) \
+      </dev/null >/dev/null 2>&1 || rc=$?
+  printf 'rc=%s\n' "$rc"
+  cat "$_cc_tmp/out"
+}
+
+# SR1-SR6: an SSH-unreachable smoke run gets one more try on a fresh runner
+# before anything alerts, and a real failure of either try reaches rollback.
+sr_fail() { echo "composite-contracts: smoke-prod ($1) - $2" >&2; fail=1; sr_bad=1; }
+sr_bad=0
+sp="$WORKFLOWS/smoke-prod.yml"
+if [ ! -f "$sp" ]; then
+  echo "composite-contracts: smoke-prod.yml absent — SR1-SR6 SKIPPED"
+else
+  _sp_smoke="$(_cc_job "$sp" smoke)"
+  _sp_fresh="$(_cc_job "$sp" smoke-fresh-runner)"
+  _sp_rb="$(_cc_job "$sp" rollback-and-notify)"
+  _sp_nt="$(_cc_job "$sp" notify)"
+
+  if [ -z "$_sp_fresh" ]; then
+    sr_fail SR1 "the smoke-fresh-runner job is missing"
+  else
+    for _sr_line in '    needs: smoke' "    if: needs.smoke.outputs.ibl5_ssh_retry == 'true'" '    environment: production-deploy'; do
+      grep -qxF -- "$_sr_line" <<< "$_sp_fresh" || sr_fail SR1 "smoke-fresh-runner lacks the line: $_sr_line"
+    done
+  fi
+  grep -qxF -- '      ibl5_ssh_retry: ${{ steps.ibl5.outputs.ssh_retry }}' <<< "$_sp_smoke" \
+    || sr_fail SR1 "the smoke job does not output ibl5_ssh_retry"
+
+  _sr_first="$(_cc_run_block "$sp" smoke ibl5)"
+  _sr_second="$(_cc_run_block "$sp" smoke-fresh-runner ibl5)"
+  if [ -z "$_sr_first" ] || [ "$_sr_first" != "$_sr_second" ]; then
+    sr_fail SR2 "the two smoke tries must run the same ibl5 script"
+  fi
+  grep -qxF -- "          FRESH_RUNNER_TRY: 'false'" <<< "$_sp_smoke" \
+    || sr_fail SR2 "the first try must set FRESH_RUNNER_TRY: 'false'"
+  grep -qxF -- "          FRESH_RUNNER_TRY: 'true'" <<< "$_sp_fresh" \
+    || sr_fail SR2 "the fresh try must set FRESH_RUNNER_TRY: 'true'"
+
+  grep -qxF -- '    needs: [smoke, smoke-fresh-runner]' <<< "$_sp_rb" \
+    || sr_fail SR3 "rollback-and-notify must need both smoke tries"
+  grep -qF -- "needs.smoke-fresh-runner.result == 'failure'" <<< "$_sp_rb" \
+    || sr_fail SR3 "rollback-and-notify must start on a fresh-runner failure"
+
+  printf '%s\n' "$_sr_first" > "$_cc_tmp/smoke.sh"
+  _sr_out="$(_cc_exec "$_cc_tmp/smoke.sh" 255 false)"
+  if ! grep -qxF 'rc=0' <<< "$_sr_out" || ! grep -qxF 'ssh_retry=true' <<< "$_sr_out" \
+      || grep -qF 'inconclusive=' <<< "$_sr_out"; then
+    sr_fail SR4 "exit 255 on the first try must ask for a retry and post no inconclusive"
+  fi
+  _sr_out="$(_cc_exec "$_cc_tmp/smoke.sh" 255 true)"
+  if ! grep -qxF 'rc=0' <<< "$_sr_out" || ! grep -qxF 'inconclusive_reason=ssh-unreachable' <<< "$_sr_out" \
+      || grep -qF 'ssh_retry' <<< "$_sr_out"; then
+    sr_fail SR4 "exit 255 on the fresh try must report ssh-unreachable"
+  fi
+  _sr_out="$(_cc_exec "$_cc_tmp/smoke.sh" 1 false)"
+  if ! grep -qxF 'rc=1' <<< "$_sr_out" || grep -qF 'ssh_retry' <<< "$_sr_out" \
+      || grep -qF 'inconclusive' <<< "$_sr_out"; then
+    sr_fail SR4 "exit 1 must fail the step and never ask for a retry"
+  fi
+
+  grep -qxF -- '    needs: [smoke, smoke-fresh-runner]' <<< "$_sp_nt" \
+    || sr_fail SR5 "notify must need both smoke tries"
+  for _sr_need in "needs.smoke-fresh-runner.result == 'cancelled'" \
+      "needs.smoke-fresh-runner.outputs.ibl5_inconclusive == 'true'" \
+      "needs.smoke-fresh-runner.result == 'skipped'"; do
+    grep -qF -- "$_sr_need" <<< "$_sp_nt" || sr_fail SR5 "notify lacks the clause: $_sr_need"
+  done
+
+  _sr_guard() { awk '$0 == "      - name: Skip if production tip has advanced past this SHA" {f=1; print; next} f && /^      - / {f=0} f' <<< "$1"; }
+  _sr_g1="$(_sr_guard "$_sp_smoke")"
+  _sr_g2="$(_sr_guard "$_sp_fresh")"
+  if [ -z "$_sr_g1" ] || [ "$_sr_g1" != "$_sr_g2" ]; then
+    sr_fail SR6 "the fresh try must run the same stale-SHA guard step"
+  fi
+  _sr_gated="$(grep -cxF -- "        if: steps.guard.outputs.stale != 'true'" <<< "$_sp_fresh" || true)"
+  [ "$_sr_gated" = 2 ] || sr_fail SR6 "both fresh-runner steps after the guard must be gated on stale"
+
+  if [ "$sr_bad" -eq 0 ]; then
+    echo "composite-contracts: smoke-prod retries ssh-unreachable once on a fresh runner and gates rollback on both tries (SR1-SR6)"
+  fi
+fi
+
+# BR1-BR5: the nightly backup and the audit-log purge get the same one retry on
+# a fresh runner, alert only after the last try, and never purge without a dump.
+br_fail() { echo "composite-contracts: db-backup retry ($1) - $2" >&2; fail=1; br_bad=1; }
+br_need() { # tag job-name job-text line...
+  local tag="$1" job="$2" text="$3" line
+  shift 3
+  for line in "$@"; do
+    grep -qxF -- "$line" <<< "$text" || br_fail "$tag" "$job lacks the line: $line"
+  done
+}
+br_bad=0
+db="$WORKFLOWS/db-backup.yml"
+if [ ! -f "$db" ]; then
+  echo "composite-contracts: db-backup.yml absent — BR1-BR5 SKIPPED"
+else
+  _db_bk="$(_cc_job "$db" backup)"
+  _db_br="$(_cc_job "$db" backup-retry)"
+  _db_nb="$(_cc_job "$db" notify-backup-failure)"
+  _db_pg="$(_cc_job "$db" purge-audit-log)"
+  _db_pr="$(_cc_job "$db" purge-retry)"
+  _db_np="$(_cc_job "$db" notify-purge-failure)"
+
+  br_need BR1 backup "$_db_bk" \
+    '    steps: &backup_steps' \
+    '      ssh_unreachable: ${{ steps.dump.outputs.ssh_unreachable || steps.pull.outputs.ssh_unreachable }}'
+  br_need BR1 backup-retry "$_db_br" \
+    '    needs: [mirror-ready, backup]' \
+    "    if: \${{ !cancelled() && needs.backup.result == 'failure' && needs.backup.outputs.ssh_unreachable == 'true' && github.event.inputs.ssh_host_override == '' }}" \
+    '    environment: production-deploy' \
+    '    services: *backup_services' \
+    '    env: *backup_env' \
+    '    steps: *backup_steps'
+  br_need BR1 purge-audit-log "$_db_pg" \
+    '    steps: &purge_steps' \
+    '      ssh_unreachable: ${{ steps.purge.outputs.ssh_unreachable }}'
+  br_need BR1 purge-retry "$_db_pr" \
+    '    needs: [purge-audit-log]' \
+    "    if: \${{ !cancelled() && needs.purge-audit-log.result == 'failure' && needs.purge-audit-log.outputs.ssh_unreachable == 'true' }}" \
+    '    environment: production-deploy' \
+    '    steps: *purge_steps'
+
+  br_need BR2 notify-backup-failure "$_db_nb" \
+    '    needs: [mirror-ready, backup, backup-retry]' \
+    "    if: \${{ always() && (needs.mirror-ready.result == 'failure' || needs.mirror-ready.result == 'cancelled' || needs.backup.result == 'cancelled' || needs.backup-retry.result == 'cancelled' || needs.backup-retry.result == 'failure' || (needs.backup.result == 'failure' && needs.backup-retry.result != 'success')) }}"
+  br_need BR2 notify-purge-failure "$_db_np" \
+    '    needs: [purge-audit-log, purge-retry]' \
+    "    if: \${{ always() && (needs.purge-audit-log.result == 'cancelled' || needs.purge-retry.result == 'cancelled' || needs.purge-retry.result == 'failure' || (needs.purge-audit-log.result == 'failure' && needs.purge-retry.result != 'success')) }}"
+
+  br_need BR3 purge-audit-log "$_db_pg" \
+    '    needs: [backup, backup-retry]' \
+    "    if: \${{ !cancelled() && (needs.backup.result == 'success' || needs.backup-retry.result == 'success') && github.event.inputs.ssh_host_override == '' }}"
+
+  _br_skips="$(grep -cF "steps.dump.outputs.ssh_unreachable != 'true' && steps.pull.outputs.ssh_unreachable != 'true'" <<< "$_db_bk" || true)"
+  [ "$_br_skips" = 2 ] || br_fail BR4 "both phase-snapshot steps must skip an unreachable try"
+
+  for _br_step in 'backup dump' 'backup pull' 'purge-audit-log purge'; do
+    _cc_run_block "$db" "${_br_step% *}" "${_br_step#* }" > "$_cc_tmp/br-step.sh"
+    if [ ! -s "$_cc_tmp/br-step.sh" ]; then
+      br_fail BR5 "no run: script for $_br_step"
+      continue
+    fi
+    _br_out="$(_cc_exec "$_cc_tmp/br-step.sh" 255 false)"
+    if ! grep -qxF 'rc=1' <<< "$_br_out" || ! grep -qxF 'ssh_unreachable=true' <<< "$_br_out"; then
+      br_fail BR5 "$_br_step must exit 1 and report ssh_unreachable on exit 255"
+    fi
+    _br_out="$(_cc_exec "$_cc_tmp/br-step.sh" 1 false)"
+    if ! grep -qxF 'rc=1' <<< "$_br_out" || grep -q 'ssh_unreachable' <<< "$_br_out"; then
+      br_fail BR5 "$_br_step must exit 1 without ssh_unreachable on exit 1"
+    fi
+  done
+
+  if [ "$br_bad" -eq 0 ]; then
+    echo "composite-contracts: db-backup retries ssh-unreachable once on a fresh runner, alerts after the last try and never purges without a dump (BR1-BR5)"
+  fi
+fi
+
+rm -rf "$_cc_tmp"
 
 # D1: step-scoped DB_* env must equal the setup-php-env config.local.php
 # defaults. The composite's "Create config.php" step reads JOB-level env only,

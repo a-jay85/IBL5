@@ -1,6 +1,6 @@
 ---
 description: The production smoke test distinguishes an INCONCLUSIVE result (prober blocked by the WAF, or a docs-only deploy) from a real FAILURE, so transient prober-side issues no longer trigger an auto-rollback of healthy production.
-last_verified: 2026-11-15
+last_verified: 2026-12-20
 ---
 
 # ADR-0038: Smoke "Inconclusive" State Gates Auto-Rollback
@@ -71,3 +71,7 @@ byte-for-byte on 2026-09-02 and the current state moved here instead. See
 that job still exists in `.github/workflows/smoke-prod.yml`. Today that file has no
 `notify-ibl6-degradation` job. Its jobs are `smoke`, `rollback-and-notify`, and `notify`. The IBL6
 app was decommissioned (commit `2c9a8d080`), which removed the IBL6 check and its notifier.
+
+## Addendum 2026-12-20: fresh-runner retry before INCONCLUSIVE (backlog#2574)
+
+An SSH-unreachable smoke try (exit 255 after the same-runner retry) no longer posts INCONCLUSIVE at once. The `smoke-fresh-runner` job in `.github/workflows/smoke-prod.yml` repeats the check from a new runner IP in the same run, and INCONCLUSIVE posts only when that try is unreachable too. Exit 1 on either try still gates auto-rollback. Exit 3 (WAF) keeps its single-try path. The nightly backup and the audit-log purge get the same one retry through the `backup-retry` and `purge-retry` jobs in `.github/workflows/db-backup.yml`, which reuse the first job's steps through YAML anchors. `bin/check-composite-contracts` SR1-SR6 and BR1-BR5 pin the wiring.

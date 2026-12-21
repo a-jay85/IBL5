@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-cloud-gh: tests for bin/cloud/gh, the cloud stand-in for gh.
+#
+# Run: bin/test-cloud-gh          every case
+#      bin/test-cloud-gh <case>   one case
+#
+# A stub "real gh" sits behind the stand-in on PATH. It logs what it was asked
+# and prints fixture JSON, so no case talks to GitHub.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+STANDIN="$REPO_ROOT/bin/cloud"
+HOWTO="$REPO_ROOT/ibl5/docs/CLOUD_SESSIONS.md"
+GUARD="$REPO_ROOT/bin/lib/hand-pr-create-guard.py"
+PULLS="repos/a-jay85/IBL5/pulls"
+PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
+
+new_sandbox() { # sets SB, with a repo on branch feature-x
+    h_tmp SB
+    mkdir -p "$SB/repo" "$SB/real" "$SB/tools" "$SB/home"
+    local g=(git -C "$SB/repo" -c user.name=t -c user.email=t@example.com -c core.hooksPath=/dev/null)
+    { git init -q "$SB/repo" &&
+        "${g[@]}" symbolic-ref HEAD refs/heads/master &&
+        "${g[@]}" commit -q --allow-empty --no-gpg-sign -m init &&
+        "${g[@]}" checkout -q -b feature-x &&
+        "${g[@]}" remote add origin https://github.com/a-jay85/IBL5.git; } ||
+        { printf 'HARNESS-SETUP: cannot build sandbox repo\n' >&2; exit 2; }
+    ln -s "$PYTHON" "$SB/tools/python3"
+    ln -s "$(command -v git)" "$SB/tools/git"
+    printf '#!%s\n' "$PYTHON" > "$SB/real/gh"
+    cat >> "$SB/real/gh" <<'PY'
+import json, os, sys
+from urllib.parse import parse_qs, urlsplit
+sb = os.environ["SB"]
+args = sys.argv[1:]
+with open(sb + "/calls", "a") as log:
+    log.write("gh " + " ".join(args) + "\n")
+if os.path.exists(sb + "/fail_403"):
+    sys.exit("gh: Resource not accessible by integration (HTTP 403)")
+
+def pull(number, state, merged_at, ref):
+    return {"number": number, "title": "PR %d" % number, "body": "body %d" % number, "state": state,
+            "merged_at": merged_at, "draft": False,
+            "html_url": "https://github.com/a-jay85/IBL5/pull/%d" % number,
+            "head": {"ref": ref, "sha": "a" * 40}, "base": {"ref": "master"}, "user": {"login": "someone"},
+            "labels": [{"name": "x"}], "created_at": "2026-12-01", "updated_at": "2026-12-02"}
+
+pulls = [pull(12, "open", None, "feature-x"), pull(11, "closed", None, "dropped"),
+         pull(10, "closed", "2026-12-03", "done")]
+if args[:1] != ["api"]:
+    print("REAL " + " ".join(args))
+    sys.exit(0)
+url = urlsplit(args[1])
+parts = url.path.split("/")
+if "POST" in args:
+    with open(sb + "/post.json", "w") as out:
+        out.write(sys.stdin.read())
+    print(json.dumps({"html_url": "https://github.com/a-jay85/IBL5/pull/99"}))
+elif parts[-1] == "pulls":
+    query = {k: v[0] for k, v in parse_qs(url.query).items()}
+    rows = [p for p in pulls if query.get("state", "open") in ("all", p["state"])]
+    if "head" in query:
+        rows = [p for p in rows if "a-jay85:" + p["head"]["ref"] == query["head"]]
+    print(json.dumps(rows))
+else:
+    print(json.dumps(next(p for p in pulls if p["number"] == int(parts[-1]))))
+PY
+    chmod +x "$SB/real/gh"
+}
+
+# gh_run <mode: true|false|empty|unset> <args...>: runs `gh` through PATH from
+# the sandbox repo. Sets RC, OUT, ERR. GH_STDIN is fed to the call. GH_PATH
+# overrides the PATH.
+GH_STDIN=""
+GH_PATH=""
+gh_run() {
+    local mode="$1"; shift
+    local -a cmd=(env -u CLAUDE_CODE_REMOTE -u GH_REPO "SB=$SB" "HOME=$SB/home"
+        "PATH=${GH_PATH:-$STANDIN:$SB/real:$PATH}")
+    case "$mode" in
+        unset) ;;
+        empty) cmd+=("CLAUDE_CODE_REMOTE=") ;;
+        *) cmd+=("CLAUDE_CODE_REMOTE=$mode") ;;
+    esac
+    OUT="$(cd "$SB/repo" && printf '%s' "$GH_STDIN" | "${cmd[@]}" gh "$@" 2>"$SB/err")"
+    RC=$?
+    ERR="$(cat "$SB/err")"
+}
+gh_cloud() { rm -f "$SB/calls" "$SB/post.json"; gh_run true "$@"; }
+calls() { cat "$SB/calls" 2>/dev/null || true; }
+posted() { jq -r ".$1" "$SB/post.json" 2>/dev/null || true; }
+
+case_list_shapes() {
+    new_sandbox
+    gh_cloud pr list --head feature-x
+    h_eq "pr list exits 0" 0 "$RC"
+    h_contains "--head sends owner:branch" "$(calls)" "head=a-jay85%3Afeature-x"
+    h_contains "plain output names the branch" "$OUT" "feature-x"
+    gh_cloud pr list --state merged --json number
+    h_contains "--state merged asks for closed" "$(calls)" "state=closed"
+    h_eq "--state merged drops unmerged PRs" '[{"number": 10}]' "$OUT"
+    gh_cloud pr list --json number,state --jq '.[0].state'
+    h_eq "--jq prints the state" OPEN "$OUT"
+    gh_cloud pr list --head nobody --json number
+    h_eq "an empty result prints []" "[]" "$OUT"
+    gh_cloud pr ls --limit 1 --json number
+    h_contains "ls is list and --limit is sent" "$(calls)" "per_page=1"
+}
+
+case_view_selectors() {
+    new_sandbox
+    local sel
+    for sel in 12 '#12' https://github.com/a-jay85/IBL5/pull/12; do
+        gh_cloud pr view "$sel" --json number
+        h_eq "view $sel exits 0" 0 "$RC"
+        h_eq "view $sel reads pulls/12" "gh api $PULLS/12" "$(calls)"
+    done
+    gh_cloud pr view --json number,state
+    h_eq "view with no selector finds the current branch" '{"number": 12, "state": "OPEN"}' "$OUT"
+    gh_cloud pr view 12abc
+    h_contains "12abc is looked up as a branch" "$(calls)" "head=a-jay85%3A12abc"
+    h_eq "an unknown branch exits 1" 1 "$RC"
+    h_contains "an unknown branch is named" "$ERR" "no pull requests found for branch"
+}
+
+case_create_shape() {
+    new_sandbox
+    gh_cloud pr create --title "chore: t" --body "@not-a-file"
+    h_eq "create exits 0" 0 "$RC"
+    h_eq "create prints the PR URL" "https://github.com/a-jay85/IBL5/pull/99" "$OUT"
+    h_contains "create posts to pulls" "$(calls)" "gh api $PULLS -X POST"
+    h_eq "POST title" "chore: t" "$(posted title)"
+    h_eq "a body starting @ is sent unchanged" "@not-a-file" "$(posted body)"
+    h_eq "POST head is the current branch" feature-x "$(posted head)"
+    h_eq "POST base defaults to master" master "$(posted base)"
+    GH_STDIN="from stdin"
+    gh_cloud pr create --title t --body-file -
+    GH_STDIN=""
+    h_eq "--body-file - reads stdin" "from stdin" "$(posted body)"
+    gh_cloud pr create --body b
+    h_eq "no title exits 2" 2 "$RC"
+    h_absent "no title sends no POST" "$SB/post.json"
+    gh_cloud pr create --title t
+    h_eq "no body exits 2" 2 "$RC"
+    h_absent "no body sends no POST" "$SB/post.json"
+    gh_cloud pr create --title t --body-file "$SB/nope"
+    h_eq "a missing body file exits 1" 1 "$RC"
+    h_absent "a missing body file sends no POST" "$SB/post.json"
+    git -C "$SB/repo" checkout -q master
+    gh_cloud pr create --title t --body b
+    h_eq "create on master exits 2" 2 "$RC"
+    h_absent "create on master sends no POST" "$SB/post.json"
+}
+
+case_refused_calls() {
+    new_sandbox
+    local args
+    local -a argv
+    for args in "pr merge --auto" "pr checkout 1" "pr close 1" "api graphql -f query=x" "run list" "pr" \
+        "pr list --search x" "pr list --hea x" "pr list --limit 0" "pr list --limit 101"; do
+        read -ra argv <<< "$args"
+        gh_cloud "${argv[@]}"
+        h_eq "[$args] exits 2" 2 "$RC"
+        h_contains "[$args] sends you to the laptop" "$ERR" "Do it on the laptop"
+        h_absent "[$args] never calls the real gh" "$SB/calls"
+    done
+}
+
+case_unknown_json_field() {
+    new_sandbox
+    gh_cloud pr view 12 --json mergeStateStatus
+    h_eq "an unknown field exits 2" 2 "$RC"
+    h_contains "an unknown field is named" "$ERR" "mergeStateStatus"
+}
+
+case_repo_from_origin() {
+    new_sandbox
+    local url
+    for url in https://github.com/a-jay85/IBL5.git git@github.com:a-jay85/IBL5.git \
+        http://local_proxy@127.0.0.1:39011/git/a-jay85/IBL5; do
+        git -C "$SB/repo" remote set-url origin "$url"
+        gh_cloud pr view 12 --json number
+        h_eq "$url reads a-jay85/IBL5" "gh api $PULLS/12" "$(calls)"
+    done
+}
+
+case_rest_error_passes_through() {
+    new_sandbox
+    : > "$SB/fail_403"
+    gh_cloud pr view 12
+    h_contains "the 403 text is printed" "$ERR" "HTTP 403"
+    if [ "$RC" -ne 0 ]; then h_pass "a REST error exits non-zero"; else h_fail "a REST error exits non-zero"; fi
+}
+
+case_laptop_passthrough() {
+    new_sandbox
+    local mode
+    for mode in unset empty false; do
+        gh_run "$mode" pr merge 5 --auto
+        h_eq "the real gh gets the same argv ($mode)" "REAL pr merge 5 --auto" "$OUT"
+    done
+    GH_PATH="$STANDIN:$SB/tools"
+    # env looks the command up in the new PATH, so the stand-in is what runs.
+    gh_run unset pr list
+    GH_PATH=""
+    h_eq "no real gh exits 127" 127 "$RC"
+}
+
+guard() { # <command>: sets RC to the real PR guard's verdict for it
+    jq -cn --arg c "$1" --arg d "$SB/repo" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}' |
+        env -u IBL5_HAND_PR_OK HOME="$SB/home" python3 "$GUARD" >/dev/null 2>&1
+    RC=$?
+}
+
+case_typed_create_passes_real_guard() {
+    new_sandbox
+    local typed bare
+    typed="$(sed -n 's/^[[:space:]]*\(IBL5_HAND_PR_OK=.*\)$/\1/p' "$HOWTO" 2>/dev/null)"
+    h_contains "the how-to prints the create command" "$typed" "gh pr create"
+    h_contains "the how-to prints the override reason" "$typed" \
+        'IBL5_HAND_PR_OK="cloud session: post-plan runs on the laptop"'
+    bare="$(sed 's/^IBL5_HAND_PR_OK="[^"]*" //' <<< "$typed")"
+    guard "$typed"
+    h_eq "the guard allows the how-to command" 0 "$RC"
+    guard "$bare"
+    h_eq "the guard denies it without the reason" 2 "$RC"
+    guard "IBL5_HAND_PR_OK=\"cloud session: post-plan runs on the laptop\" gh api -X POST $PULLS -f title=x"
+    h_eq "the guard allows a gh api create with the reason" 0 "$RC"
+    guard "gh api -X POST $PULLS -f title=x"
+    h_eq "the guard denies a bare gh api create" 2 "$RC"
+}
+
+CASES=(list_shapes view_selectors create_shape refused_calls unknown_json_field repo_from_origin
+    rest_error_passes_through laptop_passthrough typed_create_passes_real_guard)
+
+if [ $# -gt 0 ]; then
+    if ! declare -F "case_$1" >/dev/null; then
+        printf 'unknown case: %s\n' "$1" >&2
+        exit 2
+    fi
+    "case_$1"
+else
+    for name in "${CASES[@]}"; do
+        printf -- '--- %s\n' "$name"
+        "case_$name"
+    done
+fi
+h_done

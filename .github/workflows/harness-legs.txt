@@ -185,3 +185,5 @@
 2 bin/test-long-job
 2 bin/test-automouse-impl-minutes
 2 bin/test-pr-sticky
+2 bin/test-cloud-session
+2 bin/test-cloud-gh

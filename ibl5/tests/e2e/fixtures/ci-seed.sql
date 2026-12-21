@@ -478,6 +478,34 @@ INSERT INTO ibl_plr (
    65, 22, 88,
    'a0000000-0000-0000-0000-000000200032');
 
+-- pid=200000034 "Rookie Option Rival Target": the other-team target for the rookie
+-- option ownership refusal test. Monarchs (tid=8) copy of pid=200000032, so he is
+-- eligible on his own team. Deactivated so the Monarchs 12-active depth chart
+-- baseline (depth-chart-entry-submission.spec.ts) is unchanged.
+INSERT INTO ibl_plr (
+  pid, name, age, peak, teamid, pos, ordinal,
+  stamina, oo, od, r_drive_off, dd, po, pd, r_trans_off, r_tvr,
+  cy, cyt, salary_yr1, salary_yr2, salary_yr3, salary_yr4,
+  retired, exp,
+  htft, htin, wt, college,
+  draftround, draftpickno, draftyear, draftedby, draftedbycurrentname,
+  stats_gm, stats_min, stats_fgm, stats_fga, stats_ftm, stats_fta,
+  stats_3gm, stats_3ga, stats_orb, stats_drb, stats_ast, stats_stl,
+  stats_tvr, stats_blk, stats_pf,
+  uuid
+) VALUES
+  (200000034, 'Rookie Option Rival Target', 23, 27, 8, 'PG', 21,
+   80, 74, 69, 64, 59, 71, 67, 69, 64,
+   1, 3, 1, 1, 500, 0,
+   0, 2,
+   6, 2, 190, 'Rookie College',
+   1, 15, 2024, 'Monarchs', 'Monarchs',
+   41, 1260, 190, 420, 95, 115,
+   45, 130, 45, 140, 160, 48,
+   65, 22, 88,
+   'a0000000-0000-0000-0000-000000200034');
+UPDATE ibl_plr SET dc_can_play_in_game = 0 WHERE pid = 200000034;
+
 -- pid=200000033 "Extension Card Target": Metros (tid=1) veteran in his final
 -- contract year (cy=2, cyt=2, salary_yr3=0 → next-year salary is 0), so
 -- canRenegotiateContract() returns true in a non-Free-Agency phase. Owned by the

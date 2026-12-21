@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/auth';
 import { test as isolatedTest, expect as isolatedExpect } from '../fixtures/auth-isolated';
 import { test as publicTest, expect as publicExpect } from '../fixtures/public';
-import { resetExtension } from '../helpers/cleanup';
+import { getContractState, resetExtension } from '../helpers/cleanup';
 import { submitFormAndAssertEffect } from '../helpers/submit-form';
 
 /**
@@ -9,28 +9,26 @@ import { submitFormAndAssertEffect } from '../helpers/submit-form';
  * modules/Player/extension.php instead of the read-only render checks in
  * contract-extension.spec.ts.
  *
- * Serial mode: only Block 1 (happy path) mutates pid=30's contract row.
- * Blocks 2-4 redirect at the CSRF/teamName guards or at the processor's
- * validation step before touching ibl_plr, so a single afterAll reset is
- * sufficient — running it between every test would just burn HTTP calls.
+ * Serial mode: the happy path writes pid=30's contract row and the Metros
+ * extension flags, and a rejected offer claims this sim's flag. afterEach resets
+ * both so every test starts from the seed and the negotiate form renders.
  */
 
 test.describe.configure({ mode: 'serial' });
 
 const EXTENSION_PID = 30;
 const METROS_TEAM_NAME = 'Metros';
+const MONARCHS_ELIGIBLE_PID = 111; // 'DC Utility B' (tid=8) — expiring deal in ci-seed
 const NEGOTIATE_URL = `modules.php?name=Player&pa=negotiate&pid=${EXTENSION_PID}`;
 const EXTENSION_ENDPOINT = '/ibl5/modules/Player/extension.php';
 
-test.afterAll(async ({ request }) => {
+test.afterEach(async ({ request }) => {
   await resetExtension(request, EXTENSION_PID);
 });
 
 interface ExtensionFormFields {
   csrf: string;
   maxyr1: string;
-  demandsYears: string;
-  demandsTotal: string;
   offerYear1: string;
   offerYear2: string;
   offerYear3: string;
@@ -61,14 +59,6 @@ async function readExtensionForm(
       '',
     maxyr1:
       (await form.locator('input[name="maxyr1"]').getAttribute('value')) ?? '0',
-    demandsYears:
-      (await form
-        .locator('input[name="demandsYears"]')
-        .getAttribute('value')) ?? '0',
-    demandsTotal:
-      (await form
-        .locator('input[name="demandsTotal"]')
-        .getAttribute('value')) ?? '0',
     offerYear1:
       (await form.locator('input[name="offerYear1"]').getAttribute('value')) ??
       '0',
@@ -96,8 +86,6 @@ function buildFormBody(
     teamName: METROS_TEAM_NAME,
     playerID: String(EXTENSION_PID),
     playerName: 'Extension Vet',
-    demandsYears: fields.demandsYears,
-    demandsTotal: fields.demandsTotal,
     maxyr1: fields.maxyr1,
     offerYear1: fields.offerYear1,
     offerYear2: fields.offerYear2,
@@ -113,6 +101,40 @@ function buildFormBody(
     }
   }
   return body;
+}
+
+/**
+ * The demand amounts the negotiate page shows the GM under "Player Demands:",
+ * one `<div class="offer-salary-cell__value">` per demanded year
+ * (NegotiationOfferView::buildDemandDisplay).
+ */
+async function readShownDemands(
+  page: import('@playwright/test').Page,
+): Promise<string[]> {
+  const cells = page.locator('.offer-salary-cell__value');
+  await expect(cells.first()).toBeVisible();
+  return (await cells.allTextContents()).map((text) => text.trim());
+}
+
+/** Offer years 1-5 equal to the shown demands; years with no demand are 0. */
+function offerFromDemands(demands: string[]): Record<string, string> {
+  return Object.fromEntries(
+    [0, 1, 2, 3, 4].map((i) => [`offerYear${i + 1}`, demands[i] ?? '0']),
+  );
+}
+
+/** Type an offer into the rendered form and press "Offer Extension". */
+async function submitOffer(
+  page: import('@playwright/test').Page,
+  offer: Record<string, string>,
+): Promise<URL> {
+  const form = page.locator('form[name="ExtensionOffer"]');
+  for (const [name, value] of Object.entries(offer)) {
+    await form.locator(`input[name="${name}"]`).fill(value);
+  }
+  await form.getByRole('button', { name: 'Offer Extension' }).click();
+  await page.waitForURL(/[?&]result=extension_/);
+  return new URL(page.url());
 }
 
 // ---------------------------------------------------------------------------
@@ -137,12 +159,15 @@ test.describe('Contract Extension submission: happy path', () => {
     test.skip(fields === null, 'IBL_TEST_USER does not own Metros — extension form not rendered');
     if (fields === null) return;
 
+    const offer = offerFromDemands(await readShownDemands(page));
     let location = '';
 
     await submitFormAndAssertEffect(page, {
       submit: async () => {
-        const response = await request.post(EXTENSION_ENDPOINT, {
-          form: buildFormBody(fields!),
+        // page.request carries the appState phase cookie; the server refuses
+        // a submit during free agency (the seed's stored phase).
+        const response = await page.request.post(EXTENSION_ENDPOINT, {
+          form: buildFormBody(fields!, offer),
           maxRedirects: 0,
         });
         expect([301, 302, 303]).toContain(response.status());
@@ -162,6 +187,84 @@ test.describe('Contract Extension submission: happy path', () => {
         }
       },
     });
+
+    // salary_yr1 keeps the current season's pay, so offer years 1-3 are saved
+    // to salary_yr2-4 (ExtensionRepository::updatePlayerContract).
+    const state = await getContractState(request, EXTENSION_PID);
+    expect(state.salary_yr2).toBe(Number(offer.offerYear1));
+    expect(state.salary_yr3).toBe(Number(offer.offerYear2));
+    expect(state.salary_yr4).toBe(Number(offer.offerYear3));
+    expect(state.used_extension_this_season).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Server-side checks, pressed through the real form as the default Metros GM.
+// ---------------------------------------------------------------------------
+
+test.describe('Contract Extension submission: server-side checks', () => {
+  test.beforeEach(async ({ appState, page }) => {
+    await appState({
+      'Current Season Phase': 'Regular Season',
+      'Current Season Ending Year': '2026',
+    });
+    await page.goto(NEGOTIATE_URL);
+  });
+
+  test('extension refuses another team player and writes nothing', async ({
+    page,
+    request,
+  }) => {
+    const offer = offerFromDemands(await readShownDemands(page));
+    const before = await getContractState(request, MONARCHS_ELIGIBLE_PID);
+
+    await page
+      .locator('form[name="ExtensionOffer"] input[name="playerID"]')
+      .evaluate((el, pid) => {
+        (el as HTMLInputElement).value = pid;
+      }, String(MONARCHS_ELIGIBLE_PID));
+    const url = await submitOffer(page, offer);
+
+    expect(url.searchParams.get('result')).toBe('extension_error');
+    // CommonValidator::validatePlayerOwnership's failure text for pid=111.
+    expect(url.searchParams.get('msg')).toBe(
+      'Sorry, SF DC Utility B is not on your team.',
+    );
+    expect(await getContractState(request, MONARCHS_ELIGIBLE_PID)).toEqual(before);
+    const metros = await getContractState(request, EXTENSION_PID);
+    expect(metros.used_extension_this_chunk).toBe(0);
+    expect(metros.used_extension_this_season).toBe(0);
+  });
+
+  test('extension ignores injected low demands', async ({ page, request }) => {
+    const demands = await readShownDemands(page);
+    const half = String(Math.floor(Number(demands[0]) / 2));
+
+    await page.locator('form[name="ExtensionOffer"]').evaluate((el) => {
+      for (const name of ['demandsTotal', 'demandsYears']) {
+        const forged = document.createElement('input');
+        forged.type = 'hidden';
+        forged.name = name;
+        forged.value = '3';
+        el.appendChild(forged);
+      }
+    });
+    const url = await submitOffer(page, {
+      offerYear1: half,
+      offerYear2: half,
+      offerYear3: half,
+      offerYear4: '',
+      offerYear5: '',
+    });
+
+    // Rejected (not refused): the offer passed validation and was weighed against
+    // the server's demands. With the injected demands it would be accepted.
+    expect(url.searchParams.get('result')).toBe('extension_rejected');
+    const state = await getContractState(request, EXTENSION_PID);
+    expect(state.salary_yr3).toBe(0);
+    expect(state.salary_yr4).toBe(0);
+    expect(state.salary_yr5).toBe(0);
+    expect(state.used_extension_this_season).toBe(0);
   });
 });
 
@@ -241,7 +344,6 @@ test.describe('Contract Extension submission: zero offer', () => {
   test('all-zero offer redirects with extension_error', async ({
     appState,
     page,
-    request,
   }) => {
     await appState({
       'Current Season Phase': 'Regular Season',
@@ -260,7 +362,7 @@ test.describe('Contract Extension submission: zero offer', () => {
       offerYear4: '0',
       offerYear5: '0',
     });
-    const response = await request.post(EXTENSION_ENDPOINT, {
+    const response = await page.request.post(EXTENSION_ENDPOINT, {
       form: body,
       maxRedirects: 0,
     });
@@ -288,7 +390,6 @@ test.describe('Contract Extension submission: zero offer', () => {
 // DepthChartSubmissionHandlerOwnershipTest / ExtensionRepository tests.
 // ---------------------------------------------------------------------------
 
-const MONARCHS_ELIGIBLE_PID = 111; // 'DC Utility B' (tid=8) — expiring deal in ci-seed
 const VICTIM_TEAM_NAME = 'Stars'; // tid=2 — a real team the Monarchs session does not own
 const VICTIM_PID = 4; // 'Stars Guard' (ci-seed.sql)
 
@@ -323,8 +424,6 @@ isolatedTest.describe('Contract Extension submission: IDOR ownership gate', () =
         teamName: VICTIM_TEAM_NAME,
         playerID: String(VICTIM_PID),
         playerName: 'Stars Guard',
-        demandsYears: '3',
-        demandsTotal: '3000',
         maxyr1: '1000',
         offerYear1: '1000',
         offerYear2: '1000',

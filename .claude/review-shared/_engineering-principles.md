@@ -1,11 +1,11 @@
 ---
 description: Seven named engineering principles that IBL5 planners, implementers and reviewers cite as "<principle>: <the decision it changed>". Read on demand.
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 ---
 
 # Engineering principles
 
-Planners and implementers name each principle that changed a decision, in the form `<principle>: <the decision it changed>`. A citation with no decision behind it counts as unapplied. Reviewers check those notes against the diff and only report. Read the index, then read only the sections whose trigger matches your task.
+Planners and implementers name each principle that changed a decision, in the form `<principle>: <the decision it changed>`. A citation with no decision behind it counts as unapplied. Read the index, then read only the sections whose trigger matches your task.
 
 PHPStan rules and the `bin/check-*` scripts already enforce raw SQL, superglobals, escaping, orphan CSS, column renames and schema compatibility. These principles cover what no gate checks.
 

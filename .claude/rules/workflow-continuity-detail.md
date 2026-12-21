@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-17
+last_verified: 2026-12-20
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -11,6 +11,14 @@ no-adr: lazy companion relocating existing workflow-continuity.md guidance behin
 # Workflow Continuity: Post-Plan Detail
 
 Internals behind `.claude/rules/workflow-continuity.md` § Post-Plan. Read before debugging or changing a post-plan run.
+
+## Worktree setup and stacks
+
+Background for `.claude/rules/workflow-continuity.md` § Worktree Setup.
+
+Skip creation only when this task's worktree already exists (or the plan names one).
+
+`bin/wt-stack stop` acts only on a stack that `start` brought up, so a stack the user started with `bin/wt-up` keeps running.
 
 ## Engine
 

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# bin/cloud-hooks-sync: compare the repo's cloud hook copies with ~/.claude/hooks.
+# No argument: exit 1 and name each file that differs. --update: copy laptop files in.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+usage="Usage: bin/cloud-hooks-sync [--update]"
+src="$HOME/.claude/hooks"
+dst="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.claude/hooks/cloud"
+case "${1:-}" in
+    "") update=0 ;;
+    --update) update=1 ;;
+    -h | --help)
+        printf '%s\n' "$usage" \
+            "Compare the repo's cloud hook copies with ~/.claude/hooks." \
+            "No argument: exit 1 and name each file that differs. --update: copy laptop files in."
+        exit 0 ;;
+    *) printf '%s\n' "$usage" >&2; exit 2 ;;
+esac
+drift=0
+for name in bash-guard.sh output-guard.sh; do
+    if [ ! -f "$src/$name" ]; then echo "SKIP: $src/$name is not on this machine."; continue; fi
+    cmp -s "$src/$name" "$dst/$name" && continue
+    if [ "$update" = 1 ]; then cp -p "$src/$name" "$dst/$name"; echo "updated $name"; continue; fi
+    echo "DRIFT: $name differs. The cloud runs the older rules. Run bin/cloud-hooks-sync --update."
+    drift=1
+done
+exit "$drift"

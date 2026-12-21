@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# bin/cloud-session: Docker, test database, PHP 8.5 and vendor/ for a Claude cloud session.
+# How to use it: ibl5/docs/CLOUD_SESSIONS.md. Does nothing unless CLAUDE_CODE_REMOTE=true.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CLOUD_DIR="${IBL5_CLOUD_DIR:-/opt/ibl5-cloud}"
+STATUS="$CLOUD_DIR/status"; LOG="$CLOUD_DIR/up.log"
+MIGRATIONS="$REPO_ROOT/ibl5/migrations"
+SEED="$REPO_ROOT/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
+PHP_IMAGE="ibl5-phpunit:8.5.12-git" # change the tag when build_image changes, or a saved image is reused
+
+usage() {
+    cat <<'EOF'
+Usage: bin/cloud-session <verb>
+
+  start                 SessionStart hook: begin setup in the background.
+  up                    Run all setup in the foreground.
+  status                Print where setup stands.
+  test [phpunit args]   Wait for setup, then run PHPUnit (default: --group database).
+  cache                 Owner's setup line: fetch the slow downloads only.
+
+Does nothing unless CLAUDE_CODE_REMOTE=true.
+EOF
+}
+
+verb="${1:-}"; [ $# -gt 0 ] && shift
+case "$verb" in
+    -h|--help) usage; exit 0 ;;
+    start|up|status|test|cache) ;;
+    *) usage >&2; exit 2 ;;
+esac
+if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
+    [ "$verb" = start ] && exit 0
+    echo "cloud-session: this only runs in a Claude cloud session. On the laptop use bin/db-test-up." >&2
+    exit 3
+fi
+source "$REPO_ROOT/bin/lib/db-helpers.sh"
+
+set_status() { printf '%s\n' "$1" > "$STATUS"; }
+fail() {
+    set_status "failed: $1 Code edits, pushes and PRs still work; database tests do not. Log: $LOG"
+    cat "$STATUS" >&2
+    exit 1
+}
+step() { # <label> <what is missing> <command...>
+    local label="$1" missing="$2"; shift 2
+    set_status "running: $label"
+    "$@" >>"$LOG" 2>&1 || fail "$missing"
+}
+sql() { db_exec ibl5-mariadb mariadb -u "$DB_ROOT_USER" -p"$DB_ROOT_PASS" "$@"; }
+compose() { DB_USER=ibl5_dev DB_PASS=ibl5_dev_pw timeout 180 docker compose -p ibl5 -f "$REPO_ROOT/docker-compose.yml" "$@"; }
+
+start_docker() {
+    docker info >/dev/null 2>&1 && return 0
+    if ! pgrep -x dockerd >/dev/null; then
+        rm -f /var/run/docker.pid 2>/dev/null   # left behind by the saved disk image
+        # 9>&-: dockerd outlives this script and must not keep the setup lock open.
+        nohup dockerd >"$CLOUD_DIR/dockerd.log" 2>&1 9>&- &
+    fi
+    for _ in $(seq 1 30); do docker info >/dev/null 2>&1 && return 0; sleep 2; done
+    return 1
+}
+build_image() {
+    docker image inspect "$PHP_IMAGE" >/dev/null 2>&1 && return 0
+    printf 'FROM php:8.5.12-cli\nRUN apt-get update && apt-get install -y --no-install-recommends git libzip-dev &&docker-php-ext-install mysqli pdo_mysql zip && rm -rf /var/lib/apt/lists/*\n' | docker build -q -t "$PHP_IMAGE" -
+}
+load_schema() { # reloads only when a migration or the seed changed
+    local want have
+    want=$(cat "$MIGRATIONS"/*.sql "$SEED" | git hash-object --stdin) || return 1
+    have=$(sql -N -e 'SELECT hash FROM ibl5_cloud.schema_stamp' 2>/dev/null || true)
+    [ "$want" = "$have" ] && return 0
+    sql -e 'DROP DATABASE IF EXISTS ibl5_cloud; DROP DATABASE IF EXISTS ibl5_test; CREATE DATABASE ibl5_test;' &&
+        "$REPO_ROOT/bin/db-migrate" ibl5-mariadb "$MIGRATIONS" ibl5_test &&
+        db_exec_stdin ibl5-mariadb mariadb -u "$DB_ROOT_USER" -p"$DB_ROOT_PASS" ibl5_test < "$SEED" &&
+        sql -e "CREATE DATABASE ibl5_cloud; CREATE TABLE ibl5_cloud.schema_stamp (hash CHAR(40) NOT NULL); INSERT INTO ibl5_cloud.schema_stamp VALUES ('$want');"
+}
+write_config() {
+    local dir="$REPO_ROOT/ibl5"
+    [ -f "$dir/config.php" ] || cp "$dir/config.php.example" "$dir/config.php" || return 1
+    [ -f "$dir/config.local.php" ] || printf "<?php\n\$dbhost = 'mariadb';\n\$dbuname = 'root';\n\$dbpass = 'root';\n\$dbname = 'ibl5_test';\n" > "$dir/config.local.php"
+}
+install_vendor() ( # subshell: the trap and the exports stay inside
+    cd "$REPO_ROOT/ibl5" || exit 1
+    want=$(cat composer.json composer.lock | git hash-object --stdin) || exit 1
+    [ -f vendor/autoload.php ] && [ "$(cat vendor/.cloud-lock 2>/dev/null)" = "$want" ] && exit 0
+    export COMPOSER_HOME="$CLOUD_DIR/composer" COMPOSER_CACHE_DIR="$CLOUD_DIR/composer/cache"
+    export COMPOSER=composer.cloud.json COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_PROCESS_TIMEOUT=600
+    # phpstan ships only as a zip, which the cloud GitHub proxy refuses. CI runs it.
+    phpstan=(phpstan/phpstan phpstan/extension-installer phpstan/phpstan-phpunit phpstan/phpstan-strict-rules phpstan/phpstan-deprecation-rules)
+    trap 'rm -f composer.cloud.json composer.cloud.lock' EXIT
+    mkdir -p "$COMPOSER_HOME" && printf '{"config":{"github-domains":[]}}\n' > "$COMPOSER_HOME/config.json" &&
+        cp composer.json composer.cloud.json && cp composer.lock composer.cloud.lock &&
+        composer remove --dev "${phpstan[@]}" --no-update -n &&
+        composer config --no-plugins allow-plugins.phpstan/extension-installer false &&
+        timeout 900 composer update "${phpstan[@]}" -n --ignore-platform-req=php --no-scripts --prefer-source &&
+        printf '%s\n' "$want" > vendor/.cloud-lock
+)
+ensure() {
+    mkdir -p "$CLOUD_DIR"
+    exec 9>"$CLOUD_DIR/lock"
+    flock -w 540 9 || { echo "cloud-session: setup is still running after 9 minutes. Run bin/cloud-session status, then try again." >&2; exit 1; }
+    step "Docker" "Docker did not start." start_docker
+    step "database" "The MariaDB container did not start." compose up -d --wait mariadb
+    step "PHP image" "The PHP 8.5 image did not build." build_image
+    step "config files" "The config files could not be written." write_config
+    step "schema" "The test schema did not load." load_schema
+    step "vendor" "Composer packages did not install." install_vendor
+    set_status "ready: run bin/cloud-session test <test file>"
+    exec 9>&-
+}
+cmd_start() {
+    local missing=() tool
+    if ! mkdir -p "$CLOUD_DIR" 2>/dev/null; then echo "Cloud setup skipped: cannot write $CLOUD_DIR."; exit 0; fi
+    set_status "running: starting"; : > "$LOG"   # a saved disk image can carry an old "ready"
+    for tool in jq python3 perl docker composer flock; do command -v "$tool" >/dev/null || missing+=("$tool"); done
+    if [ -n "${CLAUDE_ENV_FILE:-}" ] && ! grep -qF "$REPO_ROOT/bin/cloud:" "$CLAUDE_ENV_FILE" 2>/dev/null; then
+        printf 'export PATH="%s/bin/cloud:$PATH"\n' "$REPO_ROOT" >> "$CLAUDE_ENV_FILE"
+    fi
+    setsid nohup "$REPO_ROOT/bin/cloud-session" up >/dev/null 2>&1 </dev/null &
+    echo "IBL5 cloud session. Read ibl5/docs/CLOUD_SESSIONS.md first. Database setup is running in the background: check it with bin/cloud-session status. bin/cloud-session test waits for it."
+    [ "${#missing[@]}" -eq 0 ] || echo "Missing on this machine: ${missing[*]}. The safety hooks need jq, python3 and perl."
+    exit 0
+}
+cmd_cache() { # the slow downloads only; every failure is ignored, "start" repeats the work
+    mkdir -p "$CLOUD_DIR"
+    if start_docker; then compose pull -q mariadb; build_image; fi
+    pkill -x dockerd; for _ in $(seq 1 20); do pgrep -x dockerd >/dev/null || break; sleep 1; done
+    install_vendor
+    exit 0
+}
+cmd_test() {
+    local group=(--group database) arg
+    ensure
+    for arg in "$@"; do case "$arg" in --group|--group=*) group=() ;; esac; done
+    # The PHPStan rule tests extend a class from the phpstan package that install_vendor leaves out.
+    docker run --rm --network ibl5_default -v "$REPO_ROOT:/app" -w /app/ibl5 \
+        -e DB_HOST=mariadb -e DB_USER=root -e DB_PASS=root -e DB_NAME=ibl5_test \
+        "$PHP_IMAGE" vendor/bin/phpunit --no-coverage --exclude-testsuite "PHPStan Rules Tests" "${group[@]}" "$@"
+}
+case "$verb" in
+    start) cmd_start ;;
+    up) ensure; cat "$STATUS" ;;
+    status) cat "$STATUS" 2>/dev/null || echo "not started: run bin/cloud-session up" ;;
+    cache) cmd_cache ;;
+    test) cmd_test "$@" ;;
+esac

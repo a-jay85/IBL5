@@ -1,6 +1,6 @@
 ---
 description: All work happens in a worktree; where plans live (outside the repo); worktree setup; post-plan handoff triggers.
-last_verified: 2026-12-17
+last_verified: 2026-12-20
 ---
 
 # Workflow Continuity Rule
@@ -8,6 +8,8 @@ last_verified: 2026-12-17
 ## All work happens in a worktree
 
 Never edit the main checkout (`/Users/ajaynicolas/GitHub/IBL5`), with no size or category exception (ADR-0062). `plan-gate-edit.sh` Check 2 denies Edit/Write there; Bash writes are on you. Files outside the repo tree (`~/.claude/**`) are edited in place.
+
+**Cloud exception.** When `CLAUDE_CODE_REMOTE=true`, ignore this file's worktree and post-plan rules and follow `ibl5/docs/CLOUD_SESSIONS.md` § Rules for the cloud session.
 
 ## Planning
 
@@ -31,11 +33,11 @@ Before touching any repo file, be in a worktree. Create one unless it already ex
 bin/wt-new <slug>   # slug = kebab-case branch name derived from the plan
 ```
 
-When a task builds on an open, unmerged PR, stack on it (`--base <that-branch>`) and start now. Don't wait for it to land on master. Work in `IBL5-worktrees/<slug>/ibl5/` (ADR-0046). Skip creation only when this task's worktree already exists (or the plan names one). "This edit is small enough for master" is never a reason to skip.
+When a task builds on an open, unmerged PR, stack on it (`--base <that-branch>`) and start now. Don't wait for it to land on master. Work in `IBL5-worktrees/<slug>/ibl5/` (ADR-0046). "This edit is small enough for master" is never a reason to skip.
 
 Its Docker hostname is `<slug>.localhost` (slug = `basename "$(git rev-parse --show-toplevel)"`), never `main.localhost`; navigate `/ibl5/` paths only. Detail: `.claude/rules/worktree-hostname.md`.
 
-Worktree Docker stacks start on demand; only the main stack runs all the time. An agent that needs one runs `bin/wt-stack start <slug> [wt-up flags]` and runs `bin/wt-stack stop <slug>` when its step ends. `stop` acts only on a stack that `start` brought up, so a stack the user started with `bin/wt-up` keeps running. An implementation session leaves its stack up through `bin/post-plan-now`, because the pre-fire DB probe needs it; post-plan Phase 5 stops it.
+Worktree Docker stacks start on demand; only the main stack runs all the time. An agent that needs one runs `bin/wt-stack start <slug> [wt-up flags]` and runs `bin/wt-stack stop <slug>` when its step ends. An implementation session leaves its stack up through `bin/post-plan-now`, because the pre-fire DB probe needs it; post-plan Phase 5 stops it.
 
 `master` is squash/rebase-merge only, so a merged SHA absent from it is normal; confirm by content. Before rebasing a stacked branch whose parent merged: `.claude/rules/linear-history-squash-merge.md`.
 

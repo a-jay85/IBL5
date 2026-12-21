@@ -1,0 +1,511 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-cloud-session: tests for bin/cloud-session, the cloud hook copies,
+# bin/cloud-hooks-sync and their wiring in .claude/settings.json.
+#
+# Run: bin/test-cloud-session            every case except live
+#      bin/test-cloud-session <case>     one case
+#      bin/test-cloud-session live       in a real Claude cloud session only
+#
+# Every case runs the script in a sandbox repo with stub docker, dockerd and
+# composer. The real script against real Docker would hit the laptop's main DB.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SETTINGS="$REPO_ROOT/.claude/settings.json"
+HOOKS="$REPO_ROOT/.claude/hooks/cloud"
+HOWTO="$REPO_ROOT/ibl5/docs/CLOUD_SESSIONS.md"
+REAL_FLOCK="$(command -v flock || true)"
+# shellcheck disable=SC2016  # these commands must stay unexpanded
+C_PIPESTATUS='false | true; echo ${PIPESTATUS[0]}'
+C_SED="sed -i 's/a/b/' f"
+# shellcheck disable=SC2016
+C_SPLIT='X="ls -l"; $X'
+C_FORCE='git push --force origin feature'
+C_LOG='gh run view 1 --log'
+H_SKIP_OK=1
+
+stub() { # <name> <body>: an executable stub in the sandbox
+    printf '#!/usr/bin/env bash\n%s\n' "$2" > "$SB/stubs/$1"
+    chmod +x "$SB/stubs/$1"
+}
+
+new_sandbox() { # sets SB
+    h_tmp SB
+    local r="$SB/repo"
+    mkdir -p "$r/bin/lib" "$r/ibl5/migrations" "$r/ibl5/tests/DatabaseIntegration/Fixtures" \
+        "$r/.claude/hooks/cloud" "$SB/stubs" "$SB/state" "$SB/home"
+    git init -q "$r" || { printf 'HARNESS-SETUP: cannot build sandbox repo\n' >&2; exit 2; }
+    cp "$REPO_ROOT/bin/cloud-session" "$r/bin/"
+    cp "$REPO_ROOT"/bin/lib/*.sh "$r/bin/lib/"
+    cp "$HOOKS"/*.sh "$r/.claude/hooks/cloud/"
+    printf 'services: {}\n' > "$r/docker-compose.yml"
+    printf 'CREATE TABLE a (id INT);\n' > "$r/ibl5/migrations/000_a.sql"
+    printf 'CREATE TABLE b (id INT);\n' > "$r/ibl5/migrations/001_b.sql"
+    printf 'INSERT INTO a VALUES (1);\n' > "$r/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
+    printf '{}\n' > "$r/ibl5/composer.json"
+    printf '{"packages":[]}\n' > "$r/ibl5/composer.lock"
+    printf '<?php\n' > "$r/ibl5/config.php.example"
+    printf '#!/usr/bin/env bash\necho "db-migrate $*" >> "$CALLS"\n' > "$r/bin/db-migrate"
+    chmod +x "$r/bin/db-migrate"
+
+    # The stubs see CALLS and STATE from the environment run_cs builds.
+    stub docker 'echo "docker $*" >> "$CALLS"
+case "$1" in
+    info) [ -f "$STATE/dockerd.up" ] ;;
+    image) [ -f "$STATE/image" ] ;;
+    build) cat > "$STATE/dockerfile"; : > "$STATE/image" ;;
+    run) exit "$(cat "$STATE/phpunit_rc" 2>/dev/null || echo 0)" ;;
+    exec)
+        case "$*" in
+            *"SELECT hash FROM"*) cat "$STATE/stamp" 2>/dev/null || exit 1 ;;
+            *"INSERT INTO ibl5_cloud.schema_stamp"*)
+                grep -oE "[0-9a-f]{40}" <<< "$*" > "$STATE/stamp" ;;
+            *"DROP DATABASE"*) rm -f "$STATE/stamp" ;;
+            *)
+                if [ "$2" = -i ]; then
+                    cat >/dev/null
+                    if [ -f "$STATE/seed_fail" ]; then echo "ERROR 1064"; exit 1; fi
+                fi ;;
+        esac ;;
+esac'
+    stub dockerd 'echo "dockerd $*" >> "$CALLS"
+( : >&9 ) 2>/dev/null && echo leaked >> "$CALLS"
+[ -f "$STATE/no_docker" ] || : > "$STATE/dockerd.up"'
+    stub composer 'echo "composer $*" >> "$CALLS"
+if [ "$1" = update ]; then mkdir -p vendor && : > vendor/autoload.php; fi'
+    stub setsid 'echo "setsid $*" >> "$CALLS"'
+    stub timeout 'shift; exec "$@"'
+    stub pgrep 'exit 1'
+    stub pkill 'exit 0'
+    stub sleep 'exec /bin/sleep 0.1'
+    stub gh 'exit 1'
+    [ -n "$REAL_FLOCK" ] || stub flock 'exit 0'
+}
+
+# run_cs <mode: true|false|empty|unset> <args...>: sets RC, OUT, ERR.
+# ENV_EXTRA holds extra NAME=VALUE words for the call.
+ENV_EXTRA=()
+run_cs() {
+    local mode="$1"; shift
+    local -a cmd=(env -u CLAUDE_CODE_REMOTE -u CLAUDE_ENV_FILE
+        "PATH=$SB/stubs:$PATH" "CALLS=$SB/calls" "STATE=$SB/state" "IBL5_CLOUD_DIR=$SB/cloud")
+    case "$mode" in
+        unset) ;;
+        empty) cmd+=("CLAUDE_CODE_REMOTE=") ;;
+        *) cmd+=("CLAUDE_CODE_REMOTE=$mode") ;;
+    esac
+    [ "${#ENV_EXTRA[@]}" -eq 0 ] || cmd+=("${ENV_EXTRA[@]}")
+    OUT="$("${cmd[@]}" "$SB/repo/bin/cloud-session" "$@" 2>"$SB/err")"
+    RC=$?
+    ERR="$(cat "$SB/err")"
+}
+
+calls() { cat "$SB/calls" 2>/dev/null || true; }
+count() { grep -c -- "$1" "$SB/calls" 2>/dev/null || true; }
+status_line() { cat "$SB/cloud/status" 2>/dev/null || true; }
+wait_for_call() {
+    local _
+    for _ in $(seq 1 50); do
+        grep -q -- "$1" "$SB/calls" 2>/dev/null && return 0
+        /bin/sleep 0.1
+    done
+    return 1
+}
+
+case_start_returns_and_adds_path_once() {
+    new_sandbox
+    mkdir -p "$SB/cloud"; echo "ready: old" > "$SB/cloud/status"
+    : > "$SB/envfile"
+    ENV_EXTRA=("CLAUDE_ENV_FILE=$SB/envfile")
+    run_cs true start
+    h_eq "start exits 0" 0 "$RC"
+    h_contains "start names the how-to" "$OUT" "ibl5/docs/CLOUD_SESSIONS.md"
+    h_not_contains "stale ready status is replaced" "$(status_line)" "ready:"
+    wait_for_call "cloud-session up"
+    h_contains "start launches up through setsid" "$(calls)" "cloud-session up"
+    run_cs true start
+    h_eq "second start exits 0" 0 "$RC"
+    h_eq "PATH line added exactly once" 1 "$(grep -c '/bin/cloud:' "$SB/envfile")"
+    ENV_EXTRA=()
+    run_cs true start
+    h_eq "start with CLAUDE_ENV_FILE unset exits 0" 0 "$RC"
+    ENV_EXTRA=("CLAUDE_ENV_FILE=")
+    run_cs true start
+    h_eq "start with CLAUDE_ENV_FILE empty exits 0" 0 "$RC"
+    ENV_EXTRA=()
+}
+
+case_up_then_up_changes_nothing() {
+    new_sandbox
+    run_cs true up
+    h_eq "first up exits 0" 0 "$RC"
+    h_contains "first up ends ready" "$(status_line)" "ready:"
+    local build migrate update
+    build="$(count '^docker build')"; migrate="$(count '^db-migrate')"; update="$(count '^composer update')"
+    h_eq "first up builds the image" 1 "$build"
+    h_contains "the image installs zip" "$(grep 'docker-php-ext-install' "$SB/state/dockerfile")" " zip "
+    h_contains "the image installs git" "$(cat "$SB/state/dockerfile")" " git "
+    h_eq "first up loads the schema" 1 "$migrate"
+    h_eq "first up installs vendor" 1 "$update"
+    run_cs true up
+    h_eq "second up exits 0" 0 "$RC"
+    h_eq "second up builds nothing" "$build" "$(count '^docker build')"
+    h_eq "second up loads no schema" "$migrate" "$(count '^db-migrate')"
+    h_eq "second up installs nothing" "$update" "$(count '^composer update')"
+    h_contains "second up ends ready" "$(status_line)" "ready:"
+    h_absent "composer.cloud.json is removed" "$SB/repo/ibl5/composer.cloud.json"
+    h_absent "composer.cloud.lock is removed" "$SB/repo/ibl5/composer.cloud.lock"
+}
+
+case_changed_migration_reloads() {
+    new_sandbox
+    run_cs true up
+    h_eq "first up loads once" 1 "$(count '^db-migrate')"
+    echo 'ALTER TABLE b ADD c INT;' >> "$SB/repo/ibl5/migrations/001_b.sql"
+    run_cs true up
+    h_eq "up after a migration change exits 0" 0 "$RC"
+    h_eq "a changed migration reloads" 2 "$(count '^db-migrate')"
+}
+
+case_failed_seed_is_not_stamped() {
+    new_sandbox
+    : > "$SB/state/seed_fail"
+    run_cs true up
+    h_eq "a failed seed load exits 1" 1 "$RC"
+    h_contains "status names the schema" "$(status_line)" "failed: The test schema did not load."
+    h_absent "no stamp after a failed seed" "$SB/state/stamp"
+    rm -f "$SB/state/seed_fail"
+    run_cs true up
+    h_eq "the next up succeeds" 0 "$RC"
+    h_eq "the next up reloads" 2 "$(count '^db-migrate')"
+}
+
+case_docker_never_starts() {
+    new_sandbox
+    : > "$SB/state/no_docker"
+    run_cs true up
+    h_eq "up exits 1 when Docker never starts" 1 "$RC"
+    h_eq "status is one line" 1 "$(wc -l < "$SB/cloud/status" | tr -d ' ')"
+    case "$(status_line)" in
+        "failed: Docker did not start."*) h_pass "status starts with the Docker failure" ;;
+        *) h_fail "status starts with the Docker failure" "got [$(status_line)]" ;;
+    esac
+    run_cs true start
+    h_eq "start still exits 0" 0 "$RC"
+    wait_for_call "cloud-session up"
+}
+
+case_dockerd_has_no_lock_fd() {
+    new_sandbox
+    run_cs true up
+    h_eq "up exits 0" 0 "$RC"
+    h_contains "dockerd was started" "$(calls)" "dockerd"
+    h_not_contains "dockerd does not inherit the lock fd" "$(calls)" "leaked"
+}
+
+case_lock_waits() {
+    if [ -z "$REAL_FLOCK" ]; then
+        h_skip "SKIP: lock_waits needs a real flock; this machine has none (Linux CI runs it)"
+        return
+    fi
+    new_sandbox
+    mkdir -p "$SB/cloud"
+    "$REAL_FLOCK" "$SB/cloud/lock" sh -c ": > '$SB/held'; /bin/sleep 1; echo released >> '$SB/calls'" &
+    local holder=$! _
+    for _ in $(seq 1 50); do [ -f "$SB/held" ] && break; /bin/sleep 0.1; done
+    run_cs true up
+    wait "$holder"
+    h_eq "up exits 0 after the holder lets go" 0 "$RC"
+    h_eq "no setup step ran before the lock was free" released "$(sed -n 1p "$SB/calls")"
+}
+
+last_run() { grep '^docker run' "$SB/calls" | tail -n 1; }
+case_test_group_default() {
+    new_sandbox
+    run_cs true test
+    h_eq "test with no args exits 0" 0 "$RC"
+    h_contains "no args uses the database group" "$(last_run)" "--group database"
+    # Some unit tests read repo-root files, so the whole checkout is mounted.
+    h_contains "the repo root is mounted" "$(last_run)" "/repo:/app "
+    h_contains "PHPUnit runs from ibl5/" "$(last_run)" "-w /app/ibl5 "
+    h_contains "the PHPStan rule tests are skipped" "$(last_run)" "--exclude-testsuite PHPStan Rules Tests "
+    h_contains "that suite name is in phpunit.xml" "$(cat "$(dirname "${BASH_SOURCE[0]}")/../ibl5/phpunit.xml")" 'name="PHPStan Rules Tests"'
+    run_cs true test --group default
+    h_contains "--group is passed through" "$(last_run)" "--group default"
+    h_not_contains "--group replaces the default" "$(last_run)" "--group database"
+    run_cs true test --group=default
+    h_contains "--group=x is passed through" "$(last_run)" "--group=default"
+    h_not_contains "--group=x replaces the default" "$(last_run)" "--group database"
+    run_cs true test --groups x
+    h_contains "--groups keeps the default group" "$(last_run)" "--group database"
+    echo 7 > "$SB/state/phpunit_rc"
+    run_cs true test tests/FooTest.php
+    h_eq "PHPUnit's exit code passes through" 7 "$RC"
+}
+
+case_laptop_noop() {
+    local mode
+    for mode in unset empty false; do
+        new_sandbox
+        run_cs "$mode" start
+        h_eq "start exits 0 ($mode)" 0 "$RC"
+        h_eq "start prints nothing ($mode)" "" "$OUT$ERR"
+        h_absent "start calls no tool ($mode)" "$SB/calls"
+        h_absent "start makes no cloud dir ($mode)" "$SB/cloud"
+        run_cs "$mode" up
+        h_eq "up exits 3 ($mode)" 3 "$RC"
+        h_contains "up names bin/db-test-up ($mode)" "$ERR" "bin/db-test-up"
+    done
+    run_cs unset bogus
+    h_eq "an unknown verb exits 2" 2 "$RC"
+    run_cs true bogus
+    h_eq "an unknown verb exits 2 in the cloud" 2 "$RC"
+}
+
+payload() { # <command>
+    jq -cn --arg c "$1" --arg d "$SB/home" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}'
+}
+
+# run_guard <mode> <hook> <json>: sets OUT from one hook invocation.
+run_guard() {
+    local mode="$1" hook="$2"
+    local -a cmd=(env -u CLAUDE_CODE_REMOTE -u CLAUDE_HEADLESS "HOME=$SB/home" "PATH=$SB/stubs:$PATH")
+    case "$mode" in
+        unset) ;;
+        empty) cmd+=("CLAUDE_CODE_REMOTE=") ;;
+        *) cmd+=("CLAUDE_CODE_REMOTE=$mode") ;;
+    esac
+    OUT="$(printf '%s' "$3" | "${cmd[@]}" "$hook" 2>/dev/null)"
+}
+denied() { h_contains "$1" "$OUT" '"deny"'; }
+allowed() { h_not_contains "$1" "$OUT" '"deny"'; }
+
+case_bash_guard_cloud() {
+    new_sandbox
+    local mode c
+    for mode in unset empty; do
+        for c in "$C_PIPESTATUS" "$C_SED" "$C_SPLIT" "$C_FORCE"; do
+            run_guard "$mode" "$HOOKS/bash-guard.sh" "$(payload "$c")"
+            denied "bash-guard denies [$c] ($mode)"
+        done
+    done
+    for c in "$C_PIPESTATUS" "$C_SED" "$C_SPLIT"; do
+        run_guard true "$HOOKS/bash-guard.sh" "$(payload "$c")"
+        allowed "bash-guard allows [$c] in the cloud"
+    done
+    run_guard true "$HOOKS/bash-guard.sh" "$(payload "$C_FORCE")"
+    denied "bash-guard denies a bare force push in the cloud"
+}
+
+case_output_guard_cloud() {
+    new_sandbox
+    run_guard true "$HOOKS/output-guard.sh" "$(payload "$C_LOG")"
+    denied "output-guard denies a full CI log"
+    run_guard true "$HOOKS/output-guard.sh" "$(payload "$C_LOG | grep error")"
+    allowed "output-guard allows a filtered CI log"
+    local pid="cloudtest-$$-$RANDOM" i json
+    for i in 1 2 3; do
+        head -c 60000 /dev/zero | tr '\0' a > "$SB/big$i.txt"
+        json="$(jq -cn --arg f "$SB/big$i.txt" --arg p "$pid" \
+            '{tool_name:"Read",tool_input:{file_path:$f},prompt_id:$p}')"
+        run_guard true "$HOOKS/output-guard.sh" "$json"
+        if [ "$i" -lt 3 ]; then allowed "large Read $i is allowed"; else denied "large Read 3 is denied"; fi
+    done
+    rm -f "/tmp/output-fat-$pid.count"
+
+    # The hook remembers reads per session, keyed on md5 of the transcript path.
+    # Linux has no md5 command, so without the fallback every session shares one
+    # memory and a first read looks like a repeat.
+    : > "$SB/session-a.jsonl"; : > "$SB/session-b.jsonl"
+    for i in 1 2 3; do head -c 15000 /dev/zero | tr '\0' a > "$SB/mid$i.txt"; done
+    ledger_reads "$SB/session-a.jsonl" "$pid-a"
+    ledger_reads "$SB/session-b.jsonl" "$pid-b"
+    h_not_contains "a second session's first reads are not repeats" "$OUT" "ALREADY Read"
+    ledger_reads "$SB/session-b.jsonl" "$pid-c"
+    h_contains "the same session's repeat read is warned" "$OUT" "ALREADY Read"
+    rm -f "/tmp/output-fat-$pid-a.count" "/tmp/output-fat-$pid-b.count" "/tmp/output-fat-$pid-c.count"
+}
+
+ledger_reads() { # <transcript> <prompt id>: three mid-size Reads; OUT holds the last
+    local i
+    for i in 1 2 3; do
+        run_guard true "$HOOKS/output-guard.sh" "$(jq -cn --arg f "$SB/mid$i.txt" --arg p "$2" --arg t "$1" \
+            '{tool_name:"Read",tool_input:{file_path:$f},prompt_id:$p,transcript_path:$t}')"
+    done
+}
+
+case_hooks_sync() {
+    new_sandbox
+    local sync="$SB/repo/bin/cloud-hooks-sync"
+    cp "$REPO_ROOT/bin/cloud-hooks-sync" "$sync"
+    mkdir -p "$SB/home/.claude/hooks"
+    cp "$SB/repo/.claude/hooks/cloud/"*.sh "$SB/home/.claude/hooks/"
+    OUT="$(HOME="$SB/home" "$sync" 2>&1)"; RC=$?
+    h_eq "equal files exit 0" 0 "$RC"
+    echo '# laptop edit' >> "$SB/home/.claude/hooks/bash-guard.sh"
+    OUT="$(HOME="$SB/home" "$sync" 2>&1)"; RC=$?
+    h_eq "a changed file exits 1" 1 "$RC"
+    h_contains "a changed file is named" "$OUT" "DRIFT: bash-guard.sh"
+    OUT="$(HOME="$SB/home" "$sync" --update 2>&1)"; RC=$?
+    h_eq "--update exits 0" 0 "$RC"
+    OUT="$(HOME="$SB/home" "$sync" 2>&1)"; RC=$?
+    h_eq "files are equal after --update" 0 "$RC"
+    OUT="$(HOME="$SB/nowhere" "$sync" 2>&1)"; RC=$?
+    h_eq "a missing source folder exits 0" 0 "$RC"
+    h_contains "a missing source folder is reported" "$OUT" "SKIP:"
+    OUT="$(HOME="$SB/home" "$sync" --bogus 2>&1)"; RC=$?
+    h_eq "an unknown flag exits 2" 2 "$RC"
+    local flag
+    for flag in --help -h; do
+        OUT="$(HOME="$SB/home" "$sync" "$flag" 2>/dev/null)"; RC=$?
+        h_eq "$flag exits 0" 0 "$RC"
+        h_contains "$flag prints usage on stdout" "$OUT" "Usage: bin/cloud-hooks-sync"
+    done
+}
+
+wired() { jq -r "$1" "$SETTINGS"; }
+# run_wired <mode> <command> <stdin>: runs a settings command the way the harness does.
+run_wired() {
+    local mode="$1"
+    local -a cmd=(env -u CLAUDE_CODE_REMOTE -u CLAUDE_ENV_FILE -u CLAUDE_HEADLESS
+        "HOME=$SB/home" "PATH=$SB/stubs:$PATH" "CALLS=$SB/calls" "STATE=$SB/state"
+        "IBL5_CLOUD_DIR=$SB/cloud" "CLAUDE_PROJECT_DIR=$SB/repo")
+    case "$mode" in
+        unset) ;;
+        empty) cmd+=("CLAUDE_CODE_REMOTE=") ;;
+        *) cmd+=("CLAUDE_CODE_REMOTE=$mode") ;;
+    esac
+    OUT="$(printf '%s' "$3" | "${cmd[@]}" sh -c "$2" 2>&1)"
+    RC=$?
+}
+
+case_settings_commands() {
+    new_sandbox
+    local bg og ss mode
+    bg="$(wired '.hooks.PreToolUse[1].hooks[0].command')"
+    og="$(wired '.hooks.PreToolUse[2].hooks[0].command')"
+    ss="$(wired '.hooks.SessionStart[0].hooks[0].command')"
+    h_contains "bash-guard entry is wired" "$bg" "cloud/bash-guard.sh"
+    h_contains "output-guard entry is wired" "$og" "cloud/output-guard.sh"
+    h_contains "SessionStart entry is wired" "$ss" "bin/cloud-session"
+    for mode in unset empty false; do
+        run_wired "$mode" "$bg" "$(payload "$C_FORCE")"
+        h_eq "bash-guard command exits 0 ($mode)" 0 "$RC"
+        h_eq "bash-guard command is silent ($mode)" "" "$OUT"
+        run_wired "$mode" "$og" "$(payload "$C_LOG")"
+        h_eq "output-guard command exits 0 ($mode)" 0 "$RC"
+        h_eq "output-guard command is silent ($mode)" "" "$OUT"
+        run_wired "$mode" "$ss" ""
+        h_eq "start command exits 0 ($mode)" 0 "$RC"
+        h_eq "start command is silent ($mode)" "" "$OUT"
+        h_absent "no stub is called ($mode)" "$SB/calls"
+        h_absent "no cloud dir is made ($mode)" "$SB/cloud"
+    done
+    run_wired true "$bg" "$(payload "$C_FORCE")"
+    denied "wired bash-guard denies a bare force push in the cloud"
+    run_wired true "$og" "$(payload "$C_LOG")"
+    denied "wired output-guard denies a full CI log in the cloud"
+    run_wired true "$ss" ""
+    h_contains "wired start prints the how-to line" "$OUT" "ibl5/docs/CLOUD_SESSIONS.md"
+    wait_for_call "cloud-session up"
+
+    local f mode_bits
+    for f in bin/cloud-session .claude/hooks/cloud/bash-guard.sh .claude/hooks/cloud/output-guard.sh; do
+        mode_bits="$(git -C "$REPO_ROOT" ls-files -s -- "$f" | cut -d' ' -f1)"
+        if [ -z "$mode_bits" ]; then
+            printf 'note: %s is untracked, mode check skipped\n' "$f"
+        else
+            h_eq "$f is executable in git" 100755 "$mode_bits"
+        fi
+    done
+}
+
+case_outputs_ignored() {
+    local r path
+    h_tmp r
+    git init -q "$r" || { printf 'HARNESS-SETUP: cannot build sandbox repo\n' >&2; exit 2; }
+    mkdir -p "$r/ibl5/vendor"
+    cp "$REPO_ROOT/.gitignore" "$r/.gitignore"
+    [ ! -f "$REPO_ROOT/ibl5/.gitignore" ] || cp "$REPO_ROOT/ibl5/.gitignore" "$r/ibl5/.gitignore"
+    for path in ibl5/vendor/.cloud-lock ibl5/config.php ibl5/config.local.php ibl5/composer.cloud.json; do
+        : > "$r/$path"
+        if git -C "$r" -c core.excludesFile=/dev/null check-ignore -q "$path"; then
+            h_pass "$path is ignored"
+        else
+            h_fail "$path is ignored"
+        fi
+    done
+    : > "$r/ibl5/composer.json"
+    if git -C "$r" -c core.excludesFile=/dev/null check-ignore -q ibl5/composer.json; then
+        h_fail "ibl5/composer.json is not ignored"
+    else
+        h_pass "ibl5/composer.json is not ignored"
+    fi
+}
+
+case_rule_points_at_howto() {
+    local rule verb
+    rule="$(cat "$REPO_ROOT/.claude/rules/workflow-continuity.md")"
+    # shellcheck disable=SC2016  # literal backticks from the rule file
+    h_contains "the rule has the cloud exception" "$rule" '**Cloud exception.** When `CLAUDE_CODE_REMOTE=true`,'
+    # shellcheck disable=SC2016
+    h_contains "the rule names the how-to heading" "$rule" '`ibl5/docs/CLOUD_SESSIONS.md` § Rules for the cloud session'
+    if grep -qx '## Rules for the cloud session' "$HOWTO" 2>/dev/null; then
+        h_pass "the how-to has that heading"
+    else
+        h_fail "the how-to has that heading"
+    fi
+    verb="$(sed -n 's/.*timeout [0-9]* [^ ]*bin\/cloud-session \([a-z]*\);.*/\1/p' "$HOWTO" 2>/dev/null)"
+    h_eq "the setup line uses the cache verb" cache "$verb"
+    new_sandbox
+    run_cs unset "$verb"
+    h_eq "the script accepts the setup line's verb" 3 "$RC"
+}
+
+case_live() {
+    if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
+        h_skip "SKIP: needs a real cloud session"
+        return
+    fi
+    local out rc n
+    cd "$REPO_ROOT" || exit 2
+    out="$(bin/cloud-session test tests/DatabaseIntegration/ActivityTrackerRepositoryTest.php 2>&1)"
+    printf '%s\n' "$out"
+    h_contains "a database test passes" "$out" "OK ("
+    h_contains "status is ready" "$(bin/cloud-session status)" "ready:"
+    n="$(bin/cloud/gh pr list --limit 1 --json number --jq '.[0].number' 2>&1)"; rc=$?
+    h_eq "gh pr list works" 0 "$rc"
+    out="$(bin/cloud/gh pr view "$n" --json number 2>&1)"; rc=$?
+    h_eq "gh pr view works" 0 "$rc"
+    out="$(bin/cloud/gh pr merge --auto 2>&1)"; rc=$?
+    h_eq "gh pr merge is refused" 2 "$rc"
+    h_contains "the refusal names the laptop" "$out" "Do it on the laptop"
+    out="$(jq -cn --arg c "$C_FORCE" --arg d "$REPO_ROOT" '{tool_name:"Bash",tool_input:{command:$c},cwd:$d}' |
+        CLAUDE_PROJECT_DIR="$REPO_ROOT" sh -c "$(wired '.hooks.PreToolUse[1].hooks[0].command')" 2>&1)"
+    h_contains "the wired bash-guard denies a bare force push" "$out" '"deny"'
+}
+
+CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing changed_migration_reloads
+    failed_seed_is_not_stamped docker_never_starts dockerd_has_no_lock_fd lock_waits
+    test_group_default laptop_noop bash_guard_cloud output_guard_cloud hooks_sync
+    settings_commands outputs_ignored rule_points_at_howto)
+
+if [ $# -gt 0 ]; then
+    if ! declare -F "case_$1" >/dev/null; then
+        printf 'unknown case: %s\n' "$1" >&2
+        exit 2
+    fi
+    "case_$1"
+else
+    for name in "${CASES[@]}"; do
+        printf -- '--- %s\n' "$name"
+        "case_$name"
+    done
+fi
+h_done

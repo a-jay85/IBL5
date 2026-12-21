@@ -963,6 +963,46 @@ case_watch_day_pr_failed_checks_reported() {
     h_eq "merged day PR: no webhook" 0 "$(cnt curl)"
 }
 
+case_watch_day_pr_signoff_and_repeat_checks() {
+    local repeat signoff
+    repeat='[{"__typename":"StatusContext","context":"All checks settled","state":"ERROR"},{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS","name":"unit"}]'
+    signoff='[{"__typename":"StatusContext","context":"human-signoff","state":"FAILURE"},{"__typename":"StatusContext","context":"All checks settled","state":"ERROR"}]'
+    sandbox day_pr_repeat_only
+    day_pr_open
+    gh_day_pr aaa "$repeat"
+    day_pr_busy 7200
+    run_watch
+    h_eq "only All checks settled failed: no day-PR webhook" 0 "$(slurp "$S/log/curl.argv" | grep -c day-pr-checks-failed)"
+    sandbox day_pr_signoff_open
+    day_pr_open
+    gh_day_pr aaa "$signoff"
+    day_pr_busy 7200
+    run_watch
+    h_contains "human-signoff red on an open day PR wakes a run" "$(slurp "$S/log/curl.argv")" "day-pr-checks-failed:human-signoff"
+    h_not_contains "the webhook leaves All checks settled out" "$(slurp "$S/log/curl.argv")" "All checks settled"
+    sandbox day_pr_signoff_merged
+    day_pr_open
+    gh_day_pr aaa "$signoff"
+    day_pr_busy 7200
+    jq '.state = "MERGED"' "$S/fix/gh-view.json" > "$S/view.tmp"
+    mv "$S/view.tmp" "$S/fix/gh-view.json"
+    run_watch
+    h_eq "late human-signoff red on a merged day PR: no day-PR webhook" 0 "$(slurp "$S/log/curl.argv" | grep -c day-pr-checks-failed)"
+}
+
+case_watch_day_pr_merged_on_github_skips() {
+    sandbox day_pr_merged_gh
+    day_pr_open
+    gh_day_pr aaa "$ROLL_FAILED"
+    day_pr_busy 7200
+    jq '.state = "MERGED"' "$S/fix/gh-view.json" > "$S/view.tmp"
+    mv "$S/view.tmp" "$S/fix/gh-view.json"
+    run_watch
+    h_eq "PR merged on GitHub, ledger not caught up: no day-PR webhook" 0 "$(slurp "$S/log/curl.argv" | grep -c day-pr-checks-failed)"
+    h_contains "merged on GitHub: says why" "$(out)" "skip day-PR check report (the PR is MERGED)"
+    h_not_contains "merged on GitHub: the sha is not spent" "$(slurp "$S/home/.cache/jsb-parity-watch.fired-shas")" "day-pr:"
+}
+
 case_watch_day_pr_busy_waits() {
     local running pending_status
     running='[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE","name":"a"},{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":"","name":"b"}]'

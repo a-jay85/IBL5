@@ -156,6 +156,11 @@ INFLIGHT_FILTER='.rows[] | select(.status == "porting" or .status == "ported") |
 CAPTURE_FILTER='.rows[] | select(.status == "captured") | .id'
 # Check conclusions (or status-context states) that count as a failed check.
 FAILED_CONCLUSIONS='["FAILURE","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE","ERROR"]'
+# Failed checks that only repeat other checks. A day PR whose only failure is one of these
+# fires no webhook (steps/day-pr-fix.md would stop with nothing to do). human-signoff is not
+# here: a red one on an open day PR is a loop bug, and the woken run removes its cause, so
+# the PR never waits on the owner.
+REPEAT_CHECKS='["All checks settled"]'
 # Day PR on the integration branch: set and not yet merged.
 DAY_PR_FILTER='(.day_pr // null) as $d | if $d != null and (($d.merged_at // null) == null) then "open" else "none" end'
 # Why a failed day PR is not ready for a fix run yet, or nothing when it is ready. The run
@@ -1258,13 +1263,19 @@ route_act() {
 # per head sha. This gh read is tooling only and drives no parity state, so any
 # failure of it is skipped.
 day_pr_failures() {
-    local ledger="$1" st view sha names busy
+    local ledger="$1" st view sha names busy pr_state
     st=$(jq -r "$DAY_PR_FILTER" "$ledger" 2>/dev/null) || return 0
     [ "$st" = open ] || return 0
-    view=$(gh pr view jsb-parity-integration --repo a-jay85/IBL5 --json statusCheckRollup,headRefOid,labels,commits 2>/dev/null) || return 0
+    view=$(gh pr view jsb-parity-integration --repo a-jay85/IBL5 --json state,statusCheckRollup,headRefOid,labels,commits 2>/dev/null) || return 0
+    # The ledger learns of a merge only on the next begin, and gh answers with the
+    # newest PR on the branch even when it is merged. A gate run that finishes after
+    # the merge can post a red human-signoff on the merged head, which no model run can fix.
+    # A missing state counts as OPEN on purpose, so a real failure still gets reported.
+    pr_state=$(printf '%s' "$view" | jq -r '.state // "OPEN"' 2>/dev/null) || return 0
+    if [ "$pr_state" != OPEN ]; then echo "decision: skip day-PR check report (the PR is $pr_state)"; return 0; fi
     sha=$(printf '%s' "$view" | jq -r '.headRefOid // ""' 2>/dev/null) || return 0
     [ -n "$sha" ] || return 0
-    names=$(printf '%s' "$view" | jq -r --argjson failed "$FAILED_CONCLUSIONS" '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select(((.conclusion // .state // "") | ascii_upcase) as $c | any($failed[]; . == $c)) | (.name // .context // "check")] | unique | join(",")' 2>/dev/null) || return 0
+    names=$(printf '%s' "$view" | jq -r --argjson failed "$FAILED_CONCLUSIONS" --argjson skip "$REPEAT_CHECKS" '[.statusCheckRollup[]?] | group_by([(.workflowName // ""), (.name // .context // "")]) | map(max_by(.startedAt // .completedAt // "")) | [.[] | select(((.conclusion // .state // "") | ascii_upcase) as $c | any($failed[]; . == $c)) | (.name // .context // "check")] | unique | map(select(. as $n | $skip | index($n) | not)) | join(",")' 2>/dev/null) || return 0
     [ -n "$names" ] || return 0
     if grep -qxF -- "day-pr:$sha" "$FIRED_SHAS" 2>/dev/null; then return 0; fi
     busy=$(printf '%s' "$view" | jq -r --argjson now "$NOW" --argjson quiet "$DAY_PR_QUIET_S" --argjson label_max "$DAY_PR_LABEL_MAX_S" "$DAY_PR_BUSY_FILTER" 2>/dev/null) || busy=""

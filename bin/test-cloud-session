@@ -59,7 +59,7 @@ new_sandbox() { # sets SB
 case "$1" in
     info) [ -f "$STATE/dockerd.up" ] ;;
     image) [ -f "$STATE/image" ] ;;
-    build) cat >/dev/null; : > "$STATE/image" ;;
+    build) cat > "$STATE/dockerfile"; : > "$STATE/image" ;;
     run) exit "$(cat "$STATE/phpunit_rc" 2>/dev/null || echo 0)" ;;
     exec)
         case "$*" in
@@ -149,6 +149,7 @@ case_up_then_up_changes_nothing() {
     local build migrate update
     build="$(count '^docker build')"; migrate="$(count '^db-migrate')"; update="$(count '^composer update')"
     h_eq "first up builds the image" 1 "$build"
+    h_contains "the image installs zip" "$(grep 'docker-php-ext-install' "$SB/state/dockerfile")" " zip "
     h_eq "first up loads the schema" 1 "$migrate"
     h_eq "first up installs vendor" 1 "$update"
     run_cs true up

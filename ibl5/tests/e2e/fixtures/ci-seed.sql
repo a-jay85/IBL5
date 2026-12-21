@@ -479,9 +479,12 @@ INSERT INTO ibl_plr (
    'a0000000-0000-0000-0000-000000200032');
 
 -- pid=200000034 "Rookie Option Rival Target": the other-team target for the rookie
--- option ownership refusal test. Monarchs (tid=8) copy of pid=200000032, so he is
--- eligible on his own team. Deactivated so the Monarchs 12-active depth chart
--- baseline (depth-chart-entry-submission.spec.ts) is unchanged.
+-- option ownership refusal test. Monarchs (tid=8) copy of pid=200000032. The
+-- controller refuses a player on another team before it checks eligibility.
+-- Deactivated so the Monarchs 12-active depth chart baseline
+-- (depth-chart-entry-submission.spec.ts) is unchanged. retired=1 so the Contracts
+-- and Training Camp Ratings Diff pages (both filter retired = 0) and their visual
+-- regression baselines are unchanged.
 INSERT INTO ibl_plr (
   pid, name, age, peak, teamid, pos, ordinal,
   stamina, oo, od, r_drive_off, dd, po, pd, r_trans_off, r_tvr,
@@ -497,7 +500,7 @@ INSERT INTO ibl_plr (
   (200000034, 'Rookie Option Rival Target', 23, 27, 8, 'PG', 21,
    80, 74, 69, 64, 59, 71, 67, 69, 64,
    1, 3, 1, 1, 500, 0,
-   0, 2,
+   1, 2,
    6, 2, 190, 'Rookie College',
    1, 15, 2024, 'Monarchs', 'Monarchs',
    41, 1260, 190, 420, 95, 115,

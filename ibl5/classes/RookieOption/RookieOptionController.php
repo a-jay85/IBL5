@@ -143,7 +143,7 @@ class RookieOptionController implements RookieOptionControllerInterface
             $this->appLogger->warning('RookieOption validation error', ['player_id' => $playerID, 'error' => $errorMessage]);
             return ['success' => false, 'type' => 'validation_error', 'message' => $errorMessage, 'playerID' => $playerID];
         }
-        $extensionAmount = $eligibility['optionValue'] ?? 0;
+        $extensionAmount = $eligibility['optionValue'];
 
         // Determine which contract year to update based on draft round
         if ($player->getDraftRound() !== 1 && $player->getDraftRound() !== 2) {

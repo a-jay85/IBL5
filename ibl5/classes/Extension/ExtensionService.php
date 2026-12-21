@@ -209,9 +209,10 @@ class ExtensionService implements ExtensionProcessorInterface
         if (!$result['valid']) {
             return ['valid' => false, 'error' => $result['error']];
         }
-        // Same (int) cast the submit path applied to the posted form values.
+        // Same (int) cast the submit path applied to the posted form values. The
+        // demand total can be a float; the year count is already an int.
         $total = (int) $result['demands']['total'];
-        $years = (int) $result['demands']['years'];
+        $years = $result['demands']['years'];
         if ($total <= 0 || $years <= 0) {
             return ['valid' => false, 'error' => self::DEMANDS_UNAVAILABLE_MESSAGE];
         }

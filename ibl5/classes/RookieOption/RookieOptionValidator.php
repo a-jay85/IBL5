@@ -24,7 +24,7 @@ class RookieOptionValidator implements RookieOptionValidatorInterface
     /**
      * @see RookieOptionValidatorInterface::validateEligibilityAndGetSalary()
      *
-     * @return array{valid: bool, error?: string, finalYearSalary?: int, optionValue?: int}
+     * @return array{valid: true, finalYearSalary: int, optionValue: int}|array{valid: false, error: string}
      */
     public function validateEligibilityAndGetSalary(Player $player, string $seasonPhase): array
     {

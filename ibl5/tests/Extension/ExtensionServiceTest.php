@@ -15,6 +15,7 @@ use Team\Contracts\TeamQueryRepositoryInterface;
 use Tests\WideUnit\Mocks\MockDatabase;
 use Extension\ExtensionOfferEvaluator;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Psr\Log\LoggerInterface;
 use Season\Season;
 use Team\TeamCapCalculator;
 use Trading\Contracts\BuyoutLedgerRepositoryInterface;
@@ -419,8 +420,12 @@ class ExtensionServiceTest extends TestCase
     public function testRefusesWhenNegotiationServiceIsNotWired(): void
     {
         $this->mockDb->setMockData([$this->getFullMockData()]);
+        $dbLogger = $this->createMock(LoggerInterface::class);
+        $dbLogger->expects(self::once())
+            ->method('error')
+            ->with('ExtensionService has no NegotiationService; refusing extension', ['team' => 'Cyclones']);
 
-        $result = $this->refusingService(null)->processExtension($this->serverSideRequest());
+        $result = $this->refusingService(null, $dbLogger)->processExtension($this->serverSideRequest());
 
         self::assertFalse($result['success']);
         self::assertSame(self::DEMANDS_UNAVAILABLE, $result['error']);
@@ -434,6 +439,79 @@ class ExtensionServiceTest extends TestCase
 
         self::assertFalse($result['success']);
         self::assertSame(self::DEMANDS_UNAVAILABLE, $result['error']);
+    }
+
+    /**
+     * @return array<string, array{int|float}>
+     */
+    public static function nonPositiveTotalProvider(): array
+    {
+        return [
+            'zero total' => [0],
+            'fractional total below one' => [0.5],
+        ];
+    }
+
+    #[DataProvider('nonPositiveTotalProvider')]
+    public function testRefusesWhenServerDemandTotalIsBelowOne(int|float $total): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+
+        $result = $this->refusingService($this->negotiation($total, 3))->processExtension($this->serverSideRequest());
+
+        self::assertFalse($result['success']);
+        self::assertSame(self::DEMANDS_UNAVAILABLE, $result['error']);
+    }
+
+    /**
+     * @return array<string, array{int, int, array{year1: int, year2: int, year3: int, year4: int, year5: int}}>
+     */
+    public static function serverDemandsNormalizationProvider(): array
+    {
+        return [
+            'three years' => [6001, 3, ['year1' => 2000, 'year2' => 2000, 'year3' => 2000, 'year4' => 0, 'year5' => 0]],
+            'four years' => [8001, 4, ['year1' => 2000, 'year2' => 2000, 'year3' => 2000, 'year4' => 2000, 'year5' => 0]],
+            'five years' => [10002, 5, ['year1' => 2000, 'year2' => 2000, 'year3' => 2000, 'year4' => 2000, 'year5' => 2000]],
+        ];
+    }
+
+    /**
+     * @param array{year1: int, year2: int, year3: int, year4: int, year5: int} $expected
+     */
+    #[DataProvider('serverDemandsNormalizationProvider')]
+    public function testServerDemandsAreSpreadEvenlyOverTheDemandedYears(int $total, int $years, array $expected): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+        $repository = self::createStub(ExtensionRepositoryInterface::class);
+        $repository->method('markExtensionUsedThisSim')->willReturn(true);
+        $repository->method('getTeamTraditionData')->willReturn([
+            'currentSeasonWins' => 41,
+            'currentSeasonLosses' => 41,
+            'tradition_wins' => 41,
+            'tradition_losses' => 41,
+        ]);
+
+        $evaluator = new class extends ExtensionOfferEvaluator {
+            /** @var array<string, mixed>|null */
+            public ?array $capturedDemands = null;
+
+            public function evaluateOffer(array $offer, array $demands, array $teamFactors, array $playerPreferences): array
+            {
+                $this->capturedDemands = $demands;
+                return parent::evaluateOffer($offer, $demands, $teamFactors, $playerPreferences);
+            }
+        };
+
+        $service = new ExtensionService(
+            $this->mockDb,
+            'localhost',
+            $repository,
+            evaluator: $evaluator,
+            negotiationService: $this->negotiation($total, $years),
+        );
+        $service->processExtension($this->serverSideRequest());
+
+        self::assertSame($expected, $evaluator->capturedDemands);
     }
 
     public function testRefusesWhenTeamNameMissing(): void
@@ -500,7 +578,7 @@ class ExtensionServiceTest extends TestCase
         );
     }
 
-    private function negotiation(int $total, int $years): NegotiationServiceInterface
+    private function negotiation(int|float $total, int $years): NegotiationServiceInterface
     {
         $negotiation = self::createStub(NegotiationServiceInterface::class);
         $negotiation->method('resolveExtensionDemands')->willReturn([
@@ -515,14 +593,20 @@ class ExtensionServiceTest extends TestCase
     }
 
     /** A service whose repository fails the test on any write. */
-    private function refusingService(?NegotiationServiceInterface $negotiation): ExtensionService
+    private function refusingService(?NegotiationServiceInterface $negotiation, ?LoggerInterface $dbLogger = null): ExtensionService
     {
         $repository = $this->createMock(ExtensionRepositoryInterface::class);
         $repository->expects(self::never())->method('markExtensionUsedThisSim');
         $repository->expects(self::never())->method('saveAcceptedExtension');
         $repository->expects(self::never())->method('createRejectedExtensionStory');
 
-        return new ExtensionService($this->mockDb, 'localhost', $repository, negotiationService: $negotiation);
+        return new ExtensionService(
+            $this->mockDb,
+            'localhost',
+            $repository,
+            dbLogger: $dbLogger ?? self::createStub(LoggerInterface::class),
+            negotiationService: $negotiation,
+        );
     }
 
     /**

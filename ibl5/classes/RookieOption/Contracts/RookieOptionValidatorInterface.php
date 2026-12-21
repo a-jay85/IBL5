@@ -34,7 +34,7 @@ interface RookieOptionValidatorInterface
      *
      * @param Player $player Player object
      * @param string $seasonPhase Current season phase (e.g., "Regular Season", "Free Agency")
-     * @return array{valid: bool, error?: string, finalYearSalary?: int, optionValue?: int} Validation result
+     * @return array{valid: true, finalYearSalary: int, optionValue: int}|array{valid: false, error: string} Validation result
      *
      * **Eligibility Requirements:**
      * - Must pass player's canRookieOption() check

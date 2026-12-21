@@ -70,7 +70,11 @@ test('rookie option stores the server value when the amount is tampered', async 
   await form.locator('button[type="submit"]').click();
   await page.waitForURL(/[?&](error|result)=/);
 
-  expect(new URL(page.url()).searchParams.get('result')).toBe('rookie_option_success');
+  // CI has no mail server, so the controller reports email_failed after a
+  // successful save. Both results mean the option was exercised.
+  expect(['rookie_option_success', 'email_failed']).toContain(
+    new URL(page.url()).searchParams.get('result'),
+  );
   const state = await getContractState(request, OWN_PID);
   expect(state.salary_yr4).toBe(OPTION_VALUE);
 });

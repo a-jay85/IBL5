@@ -120,8 +120,9 @@ class NegotiationServiceTest extends TestCase
 
         $service = $this->buildServiceWith(validator: $validator, calculator: $calculator);
 
-        self::assertStringContainsString(
-            'Shared eligibility refusal.',
+        self::assertSame(
+            '<div class="ibl-form-container"><h1 class="ibl-title">Contract Extension</h1>'
+                . '<div role="alert" class="d-alert d-alert-error mb-4">Shared eligibility refusal.</div></div>',
             $service->processNegotiation(1, 'Test Team', 'prefix'),
         );
     }
@@ -182,6 +183,46 @@ class NegotiationServiceTest extends TestCase
 
         self::assertTrue($result['valid']);
         self::assertSame($demands, $result['demands'] ?? null);
+    }
+
+    /**
+     * @return array<string, array{?string, ?int, string, int}>
+     */
+    public static function positionSalaryCommitmentArgsProvider(): array
+    {
+        return [
+            'player position and id' => ['PG', 7, 'PG', 7],
+            'missing position and id' => [null, null, '', 0],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('positionSalaryCommitmentArgsProvider')]
+    public function testResolveExtensionDemandsPassesPlayerPositionAndIdToSalaryCommitment(
+        ?string $position,
+        ?int $playerID,
+        string $expectedPosition,
+        int $expectedPlayerID,
+    ): void {
+        $validator = self::createStub(NegotiationValidatorInterface::class);
+        $validator->method('validateFreeAgencyNotActive')->willReturn(ValidationResult::success());
+        $validator->method('validateNegotiationEligibility')->willReturn(ValidationResult::success());
+
+        $repository = $this->createMock(NegotiationRepositoryInterface::class);
+        $repository->method('getTeamPerformance')
+            ->willReturn(['contract_wins' => 40, 'contract_losses' => 42, 'contract_avg_w' => 41, 'contract_avg_l' => 41]);
+        $repository->expects(self::once())
+            ->method('getPositionSalaryCommitment')
+            ->with('Metros', $expectedPosition, $expectedPlayerID)
+            ->willReturn(0);
+
+        $player = self::createStub(Player::class);
+        $player->method('getPosition')->willReturn($position);
+        $player->method('getPlayerID')->willReturn($playerID);
+
+        $result = $this->buildServiceWith(validator: $validator, repository: $repository)
+            ->resolveExtensionDemands($player, 'Metros');
+
+        self::assertTrue($result['valid']);
     }
 
     // ============================================

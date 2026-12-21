@@ -441,6 +441,8 @@ class RookieOptionControllerTest extends TestCase
         ?array $row,
         RookieOptionRepositoryInterface $repository,
         ?TeamIdentityRepositoryInterface $teams = null,
+        ?LoggerInterface $appLogger = null,
+        ?LoggerInterface $auditLogger = null,
     ): RookieOptionController {
         $this->mockDb = new MockDatabase();
         $rows = $row === null ? [] : [$row];
@@ -455,8 +457,8 @@ class RookieOptionControllerTest extends TestCase
             $teams ?? self::createStub(TeamIdentityRepositoryInterface::class),
             $repository,
             self::createStub(NewsRepositoryInterface::class),
-            self::createStub(LoggerInterface::class),
-            self::createStub(LoggerInterface::class),
+            $appLogger ?? self::createStub(LoggerInterface::class),
+            $auditLogger ?? self::createStub(LoggerInterface::class),
             $season,
         );
     }
@@ -488,8 +490,16 @@ class RookieOptionControllerTest extends TestCase
 
     public function testPlayerOnAnotherTeamIsRefusedWithoutWrite(): void
     {
-        $result = $this->makeControllerForPlayer($this->eligibleRookie('Other Team'), $this->repositoryExpectingNoWrite())
-            ->processRookieOption('Test Team', 1, 'Test Team');
+        $auditLogger = $this->createMock(LoggerInterface::class);
+        $auditLogger->expects(self::once())
+            ->method('warning')
+            ->with('RookieOption refused: player not on session team', ['player_id' => 1, 'team' => 'Test Team']);
+
+        $result = $this->makeControllerForPlayer(
+            $this->eligibleRookie('Other Team'),
+            $this->repositoryExpectingNoWrite(),
+            auditLogger: $auditLogger,
+        )->processRookieOption('Test Team', 1, 'Test Team');
 
         self::assertFalse($result['success']);
         self::assertSame('ownership_error', $result['type']);
@@ -508,7 +518,12 @@ class RookieOptionControllerTest extends TestCase
 
     public function testUnknownPlayerIsRefusedWithoutWrite(): void
     {
-        $result = $this->makeControllerForPlayer(null, $this->repositoryExpectingNoWrite())
+        $appLogger = $this->createMock(LoggerInterface::class);
+        $appLogger->expects(self::once())
+            ->method('warning')
+            ->with('RookieOption player not found', ['player_id' => 999999]);
+
+        $result = $this->makeControllerForPlayer(null, $this->repositoryExpectingNoWrite(), appLogger: $appLogger)
             ->processRookieOption('Test Team', 999999, 'Test Team');
 
         self::assertFalse($result['success']);

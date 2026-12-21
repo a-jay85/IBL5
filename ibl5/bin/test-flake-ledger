@@ -288,6 +288,87 @@ RC=$?
 assert_exit "report rejects bad flags - unknown flag exit 2" 2 "$RC"
 assert_has "report rejects bad flags - unknown flag msg" 'Unknown option' "$TMP/err"
 
+case_end() { if [ "$CASE_OK" = 1 ]; then echo "ok: $1"; else echo "FAIL: $1"; FAILED=1; fi; }
+
+# 21: default text and count output are unchanged
+CASE_OK=1
+cat > "$TMP/ident_ledger.ndjson" <<'EOF_IDENT'
+{"spec":"a.spec.ts","title":"t one","date":"2026-12-01","run_id":"1","run_url":""}
+{"spec":"a.spec.ts","title":"t one","date":"2026-12-02","run_id":"2","run_url":""}
+{"spec":"a.spec.ts","title":"t one","date":"2026-12-03","run_id":"3","run_url":""}
+{"spec":"a.spec.ts","title":"t one","date":"2026-12-03","run_id":"3","run_url":""}
+{"spec":"b.spec.ts","title":"t two","date":"2026-12-04","run_id":"4","run_url":""}
+{"spec":"b.spec.ts","title":"t two","date":"2026-12-05","run_id":"5","run_url":""}
+{"spec":"c.spec.ts","title":"t three","date":"2026-12-06","run_id":"6","run_url":""}
+EOF_IDENT
+
+"$REPORTER" --ledger "$TMP/ident_ledger.ndjson" | tail -n +2 > "$TMP/out"
+cat > "$TMP/expected_text" <<'EOF_TEXT'
+Tracking 3 flaky spec(s) across 7 ledger record(s).
+
+Quarantine candidates (flaked in >= 3 distinct runs):
+  3x a.spec.ts > t one  (last 2026-12-03)
+
+Watchlist (2 runs):
+  2x b.spec.ts > t two  (last 2026-12-05)
+EOF_TEXT
+cmp -s "$TMP/out" "$TMP/expected_text" || CASE_OK=0
+"$REPORTER" --ledger "$TMP/ident_ledger.ndjson" --format count > "$TMP/out"
+cat > "$TMP/expected_count" <<'EOF_COUNT'
+1
+EOF_COUNT
+cmp -s "$TMP/out" "$TMP/expected_count" || CASE_OK=0
+case_end "report default text unchanged"
+
+# 22: json window keeps only runs since the date
+CASE_OK=1
+: > "$TMP/w.ndjson"
+for pair in 10:14 11:15 12:16 13:17; do
+    printf '{"spec":"w.spec.ts","title":"w","date":"2026-12-%s","run_id":"%s","run_url":""}\n' "${pair#*:}" "${pair%:*}" >> "$TMP/w.ndjson"
+done
+"$REPORTER" --ledger "$TMP/w.ndjson" --since 2026-12-15 --threshold 3 --format json > "$TMP/out" 2>"$TMP/err"
+jq -e 'length == 1 and .[0].count == 3 and ([.[0].runs[].run_id] == ["11","12","13"])' "$TMP/out" >/dev/null || CASE_OK=0
+"$REPORTER" --ledger "$TMP/w.ndjson" --since 2026-12-16 --threshold 3 --format json > "$TMP/out" 2>"$TMP/err"
+jq -e 'length == 0' "$TMP/out" >/dev/null || CASE_OK=0
+case_end "report json window keeps only runs since the date"
+
+# 23: a repeated run id counts once
+CASE_OK=1
+: > "$TMP/rep.ndjson"
+for r in 20 20 20 21; do
+    printf '{"spec":"r.spec.ts","title":"r","date":"2026-12-15","run_id":"%s","run_url":""}\n' "$r" >> "$TMP/rep.ndjson"
+done
+"$REPORTER" --ledger "$TMP/rep.ndjson" --threshold 2 --format json > "$TMP/out" 2>"$TMP/err"
+jq -e '.[0].count == 2' "$TMP/out" >/dev/null || CASE_OK=0
+"$REPORTER" --ledger "$TMP/rep.ndjson" --threshold 3 --format json > "$TMP/out" 2>"$TMP/err"
+jq -e '. == []' "$TMP/out" >/dev/null || CASE_OK=0
+case_end "report json repeated run id counts once"
+
+# 24: keys that join to the same string stay apart
+CASE_OK=1
+cat > "$TMP/pipe.ndjson" <<'EOF_PIPE'
+{"spec":"a|b","title":"c","date":"2026-12-15","run_id":"30","run_url":""}
+{"spec":"a|b","title":"c","date":"2026-12-15","run_id":"31","run_url":""}
+{"spec":"a|b","title":"c","date":"2026-12-15","run_id":"32","run_url":""}
+{"spec":"a","title":"b|c","date":"2026-12-15","run_id":"33","run_url":""}
+EOF_PIPE
+"$REPORTER" --ledger "$TMP/pipe.ndjson" --threshold 1 --format json > "$TMP/out" 2>"$TMP/err"
+jq -e 'length == 2 and (map(select(.spec == "a|b"))[0].count == 3)' "$TMP/out" >/dev/null || CASE_OK=0
+case_end "report keeps pipe-colliding keys apart"
+
+# 25: malformed --since is rejected
+CASE_OK=1
+for bad in 2026-13-01 2026-12-1; do
+    "$REPORTER" --ledger "$TMP/w.ndjson" --since "$bad" > "$TMP/out" 2>"$TMP/err"
+    [ "$?" -eq 2 ] || CASE_OK=0
+    grep -qF -- '--since must be a YYYY-MM-DD date' "$TMP/err" || CASE_OK=0
+done
+"$REPORTER" --ledger "$TMP/w.ndjson" --since > "$TMP/out" 2>"$TMP/err"
+[ "$?" -eq 2 ] || CASE_OK=0
+"$REPORTER" --ledger "$TMP/w.ndjson" --since 2026-12-15 > "$TMP/out" 2>"$TMP/err"
+[ "$?" -eq 0 ] || CASE_OK=0
+case_end "report rejects malformed since"
+
 # tree unchanged - verify scripts don't write tracked files in the repo
 TREE_MODIFIED_AFTER="$(git -C "$SCRIPT_DIR" status --porcelain | grep -Ev '^[\?\!]' || true)"
 if [ "$TREE_MODIFIED_AFTER" = "$GIT_STATUS_BEFORE" ]; then

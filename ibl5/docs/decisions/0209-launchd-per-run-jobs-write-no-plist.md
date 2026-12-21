@@ -1,6 +1,6 @@
 ---
 description: Per-run launchd jobs launch through ljob_submit (launchctl submit plus a once-guard) and write no file under ~/Library/LaunchAgents.
-last_verified: 2026-10-21
+last_verified: 2026-12-20
 ---
 
 # ADR-0209: Per-run launchd jobs write no LaunchAgents plist
@@ -67,7 +67,7 @@ SMOKE result=PASS
 - Positive: swapping the mechanism later edits only `_ljob_submit_argv` and `ljob_submit_wrapper_text`.
 - Negative: a loaded-idle label left by a killed pre-conversion run makes post-plan-now treat the slug as in flight (exit 6) until someone runs `launchctl remove`. `bin/launchd-health-check` reports such labels as `idle-oneshot`.
 - Negative: no test can observe the popup itself. The unchanged agents dir is the proxy.
-- Follow-up: units 2 and 3 convert the remaining one-shot launchers and append their prefixes to `LEJ_SUBMITTED_PREFIXES`.
+- Follow-up, as planned on 2026-10-21: units 2 and 3 would convert the remaining one-shot launchers and append their prefixes to `LEJ_SUBMITTED_PREFIXES`. As of 2026-12-20 that list holds 11 prefixes, including those added by [#3698](https://github.com/a-jay85/IBL5/pull/3698) and [#3746](https://github.com/a-jay85/IBL5/pull/3746).
 
 ## References
 

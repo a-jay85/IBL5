@@ -1,6 +1,6 @@
 ---
 description: Markdown docs whose only conflict is the frontmatter last_verified date merge through bin/lib/merge-last-verified, which keeps the newer date. Registration is per clone and its absence degrades to git's plain conflict.
-last_verified: 2026-10-21
+last_verified: 2026-12-20
 ---
 
 # ADR-0203: Merge driver for last_verified-only conflicts

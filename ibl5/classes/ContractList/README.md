@@ -1,6 +1,6 @@
 ---
 description: Displays current player contracts for a team.
-last_verified: 2026-10-21
+last_verified: 2026-12-20
 ---
 
 # ContractList

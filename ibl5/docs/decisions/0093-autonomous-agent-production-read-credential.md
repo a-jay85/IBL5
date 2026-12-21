@@ -1,6 +1,6 @@
 ---
 description: An unattended agent is given a production-reaching credential safely by starving it to one SELECT-only MySQL user over an SSH tunnel while every privileged write happens prod-side behind a CLI guard.
-last_verified: 2026-10-21
+last_verified: 2026-12-20
 ---
 
 # ADR-0093: An autonomous agent holding a production read-only credential
@@ -20,6 +20,10 @@ The agent is made **incapable by construction**, not trusted to behave. Four str
 2. **Every privileged action happens prod-side**, performed by CLI-guarded scripts the agent cannot invoke. `ibl5/scripts/simRecapQueue.php` drives the queue (claiming a row is an `UPDATE`, which the read-only user cannot perform at all) and `ibl5/scripts/storeSimRecap.php` writes the recap; each carries a `PHP_SAPI !== 'cli'` guard as its first executable statement and an `ibl5/scripts/.htaccess` file-scoped deny behind it. The Mac-side tick (`bin/sim-recap-tick`) reaches them only over `ssh`, composing no SQL of its own.
 3. **The Mac holds exactly one credential**, injected through launchd `EnvironmentVariables` by `bin/sim-recap-cron-setup` and **never written into the repository tree** — the repo ships the generator, never a `.plist`.
 4. **The agent's working directory is a per-run temp dir**, created and `trap`-cleaned each tick, so it cannot touch the checkout or persist state between runs.
+
+## Addendum — recap alerting and second host (2026-12-20)
+
+The Consequences section recorded zero alerting and a queue row that simply stays `pending` when the Mac sleeps or is offline. Today `.github/workflows/sim-recap.yml` is a second host that runs `bin/sim-recap-tick` on a 10-minute schedule, a failed run is parked with a cause that `SimRecap\ParkPolicy` routes to a retry, a hand-off, a wait, a backoff, or `failed`, and the tick reports park outcomes to `#admin-chat` or an ops alert channel.
 
 ## Alternatives Considered
 

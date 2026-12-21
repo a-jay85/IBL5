@@ -14,6 +14,7 @@
 #  24. DENY  running Infection (directly, via composer mutation, or in a script) -> use bin/mutation-diff
 #  25. DENY  silent-wrong zsh/macOS traps: PIPESTATUS, `sed -i 's/..'` (BSD), `VAR="a b"; $VAR` (no word-split)
 #  26. DENY  `gh pr checkout` or `git checkout/switch <non-master>` in the IBL5 main checkout -> use a worktree
+#  27. DENY  `ps | grep pogo|skills` in the PoGO repo or its worktrees -> use session.py busy
 #  29. DENY  typed `launchctl submit` of anything but a repo bin/ helper -> bin/pr-refire-after-job, or CronCreate / schedule_task (placed right before Check 25)
 #   3. WARN  (non-blocking) on `git add .` / `-A` / `--all`
 #   4. DENY  host-side `phpunit --group database` from a worktree -> use `bin/db-test-up <slug>`
@@ -39,7 +40,7 @@
 # Registered at USER level (~/.claude/settings.json) so it also fires in worktree-launched
 # sessions, which carry no project settings file. Checks 1 and 5 give IBL5-specific advice
 # and are therefore gated on $in_ibl5; 2/4/8/14/19 self-scope on $in_worktree; 15 self-scopes
-# on git common dir (same repo family only); the rest (3, 6, 7, 9-13, 20, 21) are machine-wide.
+# on git common dir (same repo family only); 27 is PoGO-only ($in_pogo); the rest (3, 6, 7, 9-13, 20, 21) are machine-wide.
 # IBL5 ships a cloud copy of this file. After an edit, run bin/cloud-hooks-sync --update in a worktree and commit it.
 
 input=$(cat)
@@ -447,11 +448,28 @@ fi
 # 2026-11-22 audit (last 40 PoGO sessions): 105 `ps`/`pgrep` phone checks printed 140.6k chars,
 # 10 of them over 4 KB, because `pogo|skills` matched every Claude process and shell wrapper.
 # `python3 skills/shared/session.py busy` reads the phone locks instead (~50 chars, no phone touched).
-# Fires on ps/pgrep whose own pattern or a piped grep names pogo/skills/a PoGO script. Heredoc bodies skipped.
-if [ -n "$cmd" ]; then
+# Only in the PoGO repo and its worktrees ($in_pogo). Heredoc bodies skipped.
+# Fires when one pipeline starts with `ps` and pipes into a grep whose own arguments name
+# pogo/skills/a PoGO script, or when a `pgrep` names one. Quotes are read whole, so a `;` or `|`
+# inside a pattern doesn't split it. `docker ps` and a grep in another command don't count
+# (2026-12-20: `grep x .claude/skills/f; docker ps; launchctl list | grep y` was denied).
+in_pogo=0
+[ -n "$common" ] && [ "$common" = "$HOME/PoGO-inventory-scripts/.git" ] && in_pogo=1
+if [ "$in_pogo" = 1 ] && [ -n "$cmd" ]; then
   _c27=$(_strip_heredocs <<<"$cmd" 2>/dev/null || printf '%s' "$cmd")
-  if printf '%s' "$_c27" | grep -Eq '(^|[;&|(`[:space:]])(ps|pgrep)[[:space:]]' \
-    && printf '%s' "$_c27" | grep -Eiq '(pgrep|grep)[^;&|]*(pogo|skills|caffeinate|watch\.py|run\.py|gift|pvpc|ivc|tradeable|dex\.py)' \
+  if printf '%s' "$_c27" | perl -0777 -ne '
+      my $word  = qr/pogo|skills|caffeinate|watch\\?\.py|run\\?\.py|gift|pvpc|ivc|tradeable|dex\\?\.py/i;
+      my $arg   = qr/(?:\x27[^\x27]*\x27|"(?:\\.|[^"\\])*"|\\.|[0-9]?>&[0-9]|&>|[^;&|\x27"\\\n])/s;
+      my $start = qr/(?:^|[;&|(`\n{!]|\b(?:do|then|else|if|while|until)\s)\s*(?:(?:\w+=\S*|sudo|command|env|time|exec)\s+)*(?:\/\S*\/)?/;
+      while (/${start}pgrep\s($arg*)/g) { exit 0 if $1 =~ $word }
+      while (/${start}ps\s$arg*((?:\|(?!\|)&?\s*$arg*)+)/g) {
+        my $rest = $1;
+        while ($rest =~ /\G\|&?\s*($arg*)/g) {
+          my $stage = $1;
+          exit 0 if $stage =~ /^(?:\w+=\S*\s+|command\s+)*(?:\/\S*\/)?[ef]?grep\s/ && $stage =~ $word;
+        }
+      }
+      exit 1' 2>/dev/null \
     && ! printf '%s' "$_c27" | grep -q 'session.py busy'; then
     jq -n '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:"Use `python3 ~/PoGO-inventory-scripts/skills/shared/session.py busy` to see what is using each phone (one line per phone plus any skill script running). A `ps | grep pogo|skills` matches every Claude process and printed 10-15 KB. For a process that is not a PoGO phone script, grep for its exact name (not pogo/skills)."}}'
     exit 0

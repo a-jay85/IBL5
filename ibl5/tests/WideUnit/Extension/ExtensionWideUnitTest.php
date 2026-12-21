@@ -6,6 +6,7 @@ namespace Tests\WideUnit\Extension;
 
 use Tests\WideUnit\WideUnitTestCase;
 use Extension\ExtensionService;
+use Negotiation\Contracts\NegotiationServiceInterface;
 
 /**
  * Integration tests for complete contract extension workflows
@@ -22,18 +23,29 @@ use Extension\ExtensionService;
  */
 class ExtensionWideUnitTest extends WideUnitTestCase
 {
-    private ExtensionService $extensionProcessor;
-
-    protected function setUp(): void
+    /**
+     * Run the real service with server demands set to 85% of the offer's average,
+     * the level these accept/reject scenarios were written against.
+     *
+     * @param array{teamName: string, playerID: int, offer: array{year1: int, year2: int, year3: int, year4: int, year5: int}} $extensionData
+     * @return array<string, mixed>
+     */
+    private function processExtension(array $extensionData): array
     {
-        parent::setUp();
-        $this->extensionProcessor = new ExtensionService($this->mockDb);
-    }
+        $years = count(array_filter($extensionData['offer']));
+        $total = $years === 0 ? 0 : (int) round(array_sum($extensionData['offer']) * 0.85);
 
-    protected function tearDown(): void
-    {
-        unset($this->extensionProcessor);
-        parent::tearDown();
+        $negotiation = self::createStub(NegotiationServiceInterface::class);
+        $negotiation->method('resolveExtensionDemands')->willReturn([
+            'valid' => true,
+            'demands' => [
+                'year1' => 0, 'year2' => 0, 'year3' => 0, 'year4' => 0, 'year5' => 0,
+                'year6' => 0, 'years' => max(1, $years), 'total' => max(1, $total), 'modifier' => 1.0,
+            ],
+        ]);
+
+        return (new ExtensionService($this->mockDb, negotiationService: $negotiation))
+            ->processExtension($extensionData);
     }
 
     /**
@@ -58,7 +70,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertTrue($result['success']);
@@ -103,7 +115,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertTrue($result['success']); // Extension attempt was legal
@@ -139,7 +151,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertFalse($result['success']);
@@ -172,7 +184,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertFalse($result['success']);
@@ -207,7 +219,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertFalse($result['success']);
@@ -236,7 +248,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertFalse($result['success']);
@@ -265,7 +277,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertTrue($result['success']);
@@ -294,7 +306,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertTrue($result['success']);
@@ -325,7 +337,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertTrue($result['success']);
@@ -354,7 +366,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertTrue($result['success']);
@@ -383,7 +395,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertTrue($result['success']);
@@ -412,7 +424,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert
         $this->assertTrue($result['success']);
@@ -442,7 +454,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert - 12.5% raise should be allowed at exactly the Bird Rights threshold
         $this->assertTrue($result['success']);
@@ -470,7 +482,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert - 12.5% raise should be rejected without Bird Rights (bird=2)
         $this->assertFalse($result['success']);
@@ -499,7 +511,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert - Legal offer but rejected due to low loyalty and losing team
         $this->assertTrue($result['success']);
@@ -528,7 +540,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert - High loyalty player accepts below-market offer
         $this->assertTrue($result['success']);
@@ -559,7 +571,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert - Blocked by per-chunk extension limit
         $this->assertFalse($result['success']);
@@ -591,7 +603,7 @@ class ExtensionWideUnitTest extends WideUnitTestCase
         ];
 
         // Act
-        $result = $this->extensionProcessor->processExtension($extensionData);
+        $result = $this->processExtension($extensionData);
 
         // Assert - Rejected because year1 exceeds max for experience level
         $this->assertFalse($result['success']);

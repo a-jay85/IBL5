@@ -6,6 +6,9 @@ namespace Tests\Extension;
 
 use PHPUnit\Framework\TestCase;
 use Extension\ExtensionService;
+use Extension\Contracts\ExtensionOfferEvaluatorInterface;
+use Extension\Contracts\ExtensionRepositoryInterface;
+use Negotiation\Contracts\NegotiationServiceInterface;
 use Player\Player;
 use Team\Contracts\TeamCapCalculatorInterface;
 use Team\Contracts\TeamQueryRepositoryInterface;
@@ -25,6 +28,8 @@ use Trading\Contracts\BuyoutLedgerRepositoryInterface;
  */
 class ExtensionServiceTest extends TestCase
 {
+    private const DEMANDS_UNAVAILABLE = "Unable to calculate this player's demands. No changes were made.";
+
     private MockDatabase $mockDb;
 
     protected function setUp(): void
@@ -74,7 +79,7 @@ class ExtensionServiceTest extends TestCase
     {
         $this->mockDb->setMockData([$this->getFullMockData()]);
 
-        $service = new ExtensionService($this->mockDb);
+        $service = new ExtensionService($this->mockDb, negotiationService: $this->negotiation(2805, 3));
         $extensionData = [
             'teamName' => 'Miami Cyclones',
             'playerID' => 1,
@@ -100,7 +105,7 @@ class ExtensionServiceTest extends TestCase
             'contract_losses' => 22,
         ])]);
 
-        $service = new ExtensionService($this->mockDb);
+        $service = new ExtensionService($this->mockDb, negotiationService: $this->negotiation(2805, 3));
         $extensionData = [
             'teamName' => 'Miami Cyclones',
             'playerID' => 1,
@@ -135,7 +140,7 @@ class ExtensionServiceTest extends TestCase
             'contract_avg_l' => 3800,
         ])]);
 
-        $service = new ExtensionService($this->mockDb);
+        $service = new ExtensionService($this->mockDb, negotiationService: $this->negotiation(2423, 3));
         $extensionData = [
             'teamName' => 'Miami Cyclones',
             'playerID' => 1,
@@ -182,7 +187,7 @@ class ExtensionServiceTest extends TestCase
     public function testDiscordNotificationSentIsTrueOnBothOutcomes(array $overrides, array $offer, bool $expectedAccepted): void
     {
         $this->mockDb->setMockData([$this->getFullMockData($overrides)]);
-        $service = new ExtensionService($this->mockDb);
+        $service = new ExtensionService($this->mockDb, negotiationService: $this->negotiation($expectedAccepted ? 2805 : 2423, 3));
         $result = $service->processExtension([
             'teamName' => 'Miami Cyclones',
             'playerID' => 1,
@@ -207,7 +212,7 @@ class ExtensionServiceTest extends TestCase
             'contract_losses' => 22,
         ])]);
 
-        $service = new ExtensionService($this->mockDb);
+        $service = new ExtensionService($this->mockDb, negotiationService: $this->negotiation(3549, 4));
         $extensionData = [
             'teamName' => 'Miami Cyclones',
             'playerID' => 1,
@@ -224,32 +229,6 @@ class ExtensionServiceTest extends TestCase
     // DEMAND NORMALIZATION
     // ============================================
 
-    public function testNullDemandsDefaultsTo85PercentOfOfferAvg(): void
-    {
-        $this->mockDb->setMockData([$this->getFullMockData([
-            'loyalty' => 5,
-            'contract_wins' => 60,
-            'contract_losses' => 22,
-        ])]);
-
-        $service = new ExtensionService($this->mockDb);
-        $extensionData = [
-            'teamName' => 'Miami Cyclones',
-            'playerID' => 1,
-            'offer' => ['year1' => 1000, 'year2' => 1100, 'year3' => 1200, 'year4' => 0, 'year5' => 0],
-            'demands' => null,
-        ];
-
-        $result = $service->processExtension($extensionData);
-
-        $this->assertTrue($result['success']);
-        $this->assertTrue($result['accepted']);
-        $this->assertIsFloat($result['demandValue']);
-        // Demand avg = 1100 * 0.85 = 935
-        $this->assertGreaterThan(900.0, $result['demandValue']);
-        $this->assertLessThan(970.0, $result['demandValue']);
-    }
-
     public function testTotalYearsDemandsFormatIsNormalized(): void
     {
         $this->mockDb->setMockData([$this->getFullMockData([
@@ -261,12 +240,11 @@ class ExtensionServiceTest extends TestCase
             'contract_avg_l' => 4000,
         ])]);
 
-        $service = new ExtensionService($this->mockDb);
+        $service = new ExtensionService($this->mockDb, negotiationService: $this->negotiation(6000, 3));
         $extensionData = [
             'teamName' => 'Miami Cyclones',
             'playerID' => 1,
             'offer' => ['year1' => 900, 'year2' => 950, 'year3' => 1000, 'year4' => 0, 'year5' => 0],
-            'demands' => ['total' => 6000, 'years' => 3],
         ];
 
         $result = $service->processExtension($extensionData);
@@ -324,14 +302,14 @@ class ExtensionServiceTest extends TestCase
             null,
             null,
             $stubTeamQueryRepo,
-            $stubTeamCapCalculator
+            $stubTeamCapCalculator,
+            negotiationService: $this->negotiation(2805, 3)
         );
 
         $result = $service->processExtension([
             'teamName' => 'Miami Cyclones',
             'playerID' => $extendedPlayerPid,
             'offer' => ['year1' => 1000, 'year2' => 1100, 'year3' => 1200, 'year4' => 0, 'year5' => 0],
-            'demands' => null,
         ]);
 
         $this->assertTrue($result['success']);
@@ -407,19 +385,156 @@ class ExtensionServiceTest extends TestCase
             null,
             $evaluator,
             $stubTeamQueryRepo,
-            $calculator
+            $calculator,
+            negotiationService: $this->negotiation(2805, 3)
         );
 
         $result = $service->processExtension([
             'teamName' => 'Miami Cyclones',
             'playerID' => 1,
             'offer' => ['year1' => 1000, 'year2' => 1100, 'year3' => 1200, 'year4' => 0, 'year5' => 0],
-            'demands' => null,
         ]);
 
         $this->assertTrue($result['success']);
         $this->assertIsArray($evaluator->captured);
         $this->assertSame($expected, $evaluator->captured['money_committed_at_position']);
+    }
+
+    // ============================================
+    // SERVER-SIDE OWNERSHIP, DEMANDS AND FLAG CLAIM (backlog#2585)
+    // ============================================
+
+    public function testRefusesIneligibleOrForeignPlayerAndWritesNothing(): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+        $negotiation = self::createStub(NegotiationServiceInterface::class);
+        $negotiation->method('resolveExtensionDemands')->willReturn(['valid' => false, 'error' => 'not yours']);
+
+        $result = $this->refusingService($negotiation)->processExtension($this->serverSideRequest());
+
+        self::assertFalse($result['success']);
+        self::assertSame('not yours', $result['error']);
+    }
+
+    public function testRefusesWhenNegotiationServiceIsNotWired(): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+
+        $result = $this->refusingService(null)->processExtension($this->serverSideRequest());
+
+        self::assertFalse($result['success']);
+        self::assertSame(self::DEMANDS_UNAVAILABLE, $result['error']);
+    }
+
+    public function testRefusesWhenServerDemandsAreNotPositive(): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+
+        $result = $this->refusingService($this->negotiation(6000, 0))->processExtension($this->serverSideRequest());
+
+        self::assertFalse($result['success']);
+        self::assertSame(self::DEMANDS_UNAVAILABLE, $result['error']);
+    }
+
+    public function testRefusesWhenTeamNameMissing(): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+        $request = $this->serverSideRequest();
+        unset($request['teamName']);
+
+        $result = $this->refusingService($this->negotiation(2805, 3))->processExtension($request);
+
+        self::assertFalse($result['success']);
+        self::assertSame('Team not found in database.', $result['error']);
+    }
+
+    public function testOfferBelowServerDemandsIsRejected(): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+        $repository = $this->createMock(ExtensionRepositoryInterface::class);
+        $repository->expects(self::once())->method('markExtensionUsedThisSim')->willReturn(true);
+        $repository->method('getTeamTraditionData')->willReturn([
+            'currentSeasonWins' => 41,
+            'currentSeasonLosses' => 41,
+            'tradition_wins' => 41,
+            'tradition_losses' => 41,
+        ]);
+        $repository->expects(self::never())->method('saveAcceptedExtension');
+
+        $service = new ExtensionService(
+            $this->mockDb,
+            'localhost',
+            $repository,
+            negotiationService: $this->negotiation(6000, 3),
+        );
+        $result = $service->processExtension($this->serverSideRequest());
+
+        self::assertTrue($result['success']);
+        self::assertFalse($result['accepted']);
+    }
+
+    public function testSecondSubmitRefusedWhenSimFlagAlreadyClaimed(): void
+    {
+        // The loaded Team still reads 0; only the write-time claim sees the other submit.
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+        $repository = $this->createMock(ExtensionRepositoryInterface::class);
+        $repository->expects(self::once())->method('markExtensionUsedThisSim')->willReturn(false);
+        $repository->expects(self::never())->method('saveAcceptedExtension');
+        $repository->expects(self::never())->method('createRejectedExtensionStory');
+        $evaluator = $this->createMock(ExtensionOfferEvaluatorInterface::class);
+        $evaluator->expects(self::never())->method('evaluateOffer');
+
+        $service = new ExtensionService(
+            $this->mockDb,
+            'localhost',
+            $repository,
+            evaluator: $evaluator,
+            negotiationService: $this->negotiation(2805, 3),
+        );
+        $result = $service->processExtension($this->serverSideRequest());
+
+        self::assertFalse($result['success']);
+        self::assertSame(
+            'Your team has already used its contract extension. No changes were made.',
+            $result['error'],
+        );
+    }
+
+    private function negotiation(int $total, int $years): NegotiationServiceInterface
+    {
+        $negotiation = self::createStub(NegotiationServiceInterface::class);
+        $negotiation->method('resolveExtensionDemands')->willReturn([
+            'valid' => true,
+            'demands' => [
+                'year1' => 0, 'year2' => 0, 'year3' => 0, 'year4' => 0, 'year5' => 0,
+                'year6' => 0, 'years' => $years, 'total' => $total, 'modifier' => 1.0,
+            ],
+        ]);
+
+        return $negotiation;
+    }
+
+    /** A service whose repository fails the test on any write. */
+    private function refusingService(?NegotiationServiceInterface $negotiation): ExtensionService
+    {
+        $repository = $this->createMock(ExtensionRepositoryInterface::class);
+        $repository->expects(self::never())->method('markExtensionUsedThisSim');
+        $repository->expects(self::never())->method('saveAcceptedExtension');
+        $repository->expects(self::never())->method('createRejectedExtensionStory');
+
+        return new ExtensionService($this->mockDb, 'localhost', $repository, negotiationService: $negotiation);
+    }
+
+    /**
+     * @return array{teamName: string, playerID: int, offer: array{year1: int, year2: int, year3: int, year4: int, year5: int}}
+     */
+    private function serverSideRequest(): array
+    {
+        return [
+            'teamName' => 'Miami Cyclones',
+            'playerID' => 1,
+            'offer' => ['year1' => 1000, 'year2' => 1000, 'year3' => 1000, 'year4' => 0, 'year5' => 0],
+        ];
     }
 
     /**

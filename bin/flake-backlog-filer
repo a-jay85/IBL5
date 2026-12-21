@@ -298,6 +298,7 @@ decide_all() {
                 continue
             fi
             runs="$(jq -c --rawfile new "$WORK/new.txt" '($new | split("\n")) as $ids | [.runs[] | select(.run_id | IN($ids[]))]' <<< "$cand")"
+            # dry-run-ok: $WORK is this run's mktemp dir, removed on exit
             jq -nc --argjson issue "$target" --arg spec "$spec" --arg title "$title" --argjson runs "$runs" \
                 '{kind: "comment", issue: $issue, spec: $spec, title: $title, runs: $runs}' >> "$WORK/actions.jsonl"
             continue
@@ -318,6 +319,7 @@ decide_all() {
             fi
             runs="$after"
         fi
+        # dry-run-ok: $WORK is this run's mktemp dir, removed on exit
         jq -nc --arg spec "$spec" --arg title "$title" --argjson runs "$runs" --arg prior "$prior" --arg day "$close_day" \
             '{kind: "file", spec: $spec, title: $title, runs: $runs, prior: $prior, close_day: $day}' >> "$WORK/actions.jsonl"
     done

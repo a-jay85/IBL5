@@ -1970,6 +1970,14 @@ br_case br3_purge_without_dump_rejected 1 BR3 "s/\(needs\.backup\.result == 'suc
 br_case br4_phase_snapshot_on_unreachable_rejected 1 BR4 "s/ && steps\.dump\.outputs\.ssh_unreachable != 'true' && steps\.pull\.outputs\.ssh_unreachable != 'true'//"
 br_case br5_pull_255_unclassified_rejected 1 BR5 's/(id: pull\n.*?)-eq 255/${1}-eq 254/s'
 
+# The cut scripts run a stub ssh that drains stdin. A line piped to the checker must
+# still be there afterwards; if it is gone, the checker hangs when run at a terminal.
+if should_run cc_exec_leaves_stdin_alone; then
+  cc_left="$(printf 'marker\n' | { "$CHECK" >/dev/null 2>&1; IFS= read -r l; printf '%s' "${l:-}"; })"
+  rc=0; [ "$cc_left" = marker ] || rc=1
+  expect "cc_exec_leaves_stdin_alone" 0 "$rc"
+fi
+
 if should_run a8_missing_master_red_step_rejected; then
   d_wf="$(fresh_workflows)"
   cp "$AR_ROOT/.github/workflows"/*.yml "$d_wf/"

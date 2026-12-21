@@ -1882,7 +1882,7 @@ _cc_exec() { # script stub-rc fresh-flag -> "rc=<n>" then the GITHUB_OUTPUT line
   ( cd "$_cc_tmp/run" && env STUB_RC="$2" FRESH_RUNNER_TRY="$3" BASE_URL=u BACKUP_HOST=h \
       REMOTE_DATABASE=d ROWCOUNT_TABLES=t RUNNER_TEMP="$_cc_tmp" \
       GITHUB_OUTPUT="$_cc_tmp/out" PATH="$_cc_tmp/stub:$PATH" bash -e "$1" ) \
-      >/dev/null 2>&1 || rc=$?
+      </dev/null >/dev/null 2>&1 || rc=$?
   printf 'rc=%s\n' "$rc"
   cat "$_cc_tmp/out"
 }

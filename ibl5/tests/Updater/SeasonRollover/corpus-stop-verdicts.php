@@ -12,11 +12,12 @@ declare(strict_types=1);
  * Output: <NN-NN>/<archive>\t<STOP|GO>\t<outcome name>
  */
 
-$classesArg = $argv[1] ?? null;
-$backupsArg = $argv[2] ?? null;
+$args       = is_array($_SERVER['argv'] ?? null) ? array_values($_SERVER['argv']) : [];
+$classesArg = $args[1] ?? null;
+$backupsArg = $args[2] ?? null;
 
 if (
-    count($argv) !== 3
+    count($args) !== 3
     || !is_string($classesArg)
     || !is_string($backupsArg)
     || !is_dir($classesArg)

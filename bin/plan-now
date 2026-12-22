@@ -749,7 +749,8 @@ run_slug() {
 # issue in one of two shapes:
 #   /plan Resolve a-jay85/IBL5-backlog#N (title). ...   (a verb right before the ref)
 #   /plan Do the thing (backlog #N)                     (a paren holding only the ref)
-# Any second number on the line prints nothing (`#N` after "PR" is not an issue).
+# A second `#N` on the line prints nothing (`#N` after "PR" is not an issue). Bare
+# numbers are not counted, so `(backlog#N) and issue M` still prints N.
 # So does a line that covers one piece of an issue, such as `backlog#N item 3`.
 run_backlog_issue() {
     local line n nums

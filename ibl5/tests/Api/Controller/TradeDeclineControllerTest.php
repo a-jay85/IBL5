@@ -12,15 +12,23 @@ use Tests\WideUnit\WideUnitTestCase;
 
 class TradeDeclineControllerTest extends WideUnitTestCase
 {
+    private string|false $savedE2eTesting = false;
+
     protected function setUp(): void
     {
         parent::setUp();
+        $this->savedE2eTesting = getenv('E2E_TESTING');
         $_SERVER['HTTP_X_API_KEY'] = 'test-bot-key';
     }
 
     protected function tearDown(): void
     {
         unset($_SERVER['HTTP_X_API_KEY'], $_GET['key']);
+        if ($this->savedE2eTesting === false) {
+            putenv('E2E_TESTING');
+        } else {
+            putenv('E2E_TESTING=' . $this->savedE2eTesting);
+        }
         parent::tearDown();
     }
 
@@ -157,6 +165,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
 
     public function testElevatedTierKeyLocalhostTradeStillDeclines(): void
     {
+        putenv('E2E_TESTING=1');
         $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $offerRepo = $this->createMock(\Trading\Contracts\TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn([['approval' => 'test', 'trade_from' => 'Metros']]);
@@ -164,6 +173,23 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         $responder = $this->createMock(JsonResponder::class);
         $responder->expects($this->never())->method('error');
         $responder->expects($this->once())->method('success');
+
+        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys('unlimited'));
+        $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789012345678']);
+    }
+
+    public function testTestApprovalDeclineRejectedWhenE2eTestingUnset(): void
+    {
+        putenv('E2E_TESTING');
+        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $offerRepo = $this->createMock(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['approval' => 'test', 'trade_from' => 'Metros']]);
+        $offerRepo->expects($this->never())->method('deleteTradeOffer');
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->once())
+            ->method('error')
+            ->with(403, 'forbidden', self::anything());
+        $responder->expects($this->never())->method('success');
 
         $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys('unlimited'));
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789012345678']);

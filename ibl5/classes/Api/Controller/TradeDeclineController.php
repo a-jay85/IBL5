@@ -10,6 +10,7 @@ use Api\Repository\ApiKeyRepository;
 use Api\Response\JsonResponder;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Discord\Discord;
+use Trading\TestApproval;
 
 class TradeDeclineController implements ControllerInterface
 {
@@ -79,14 +80,14 @@ class TradeDeclineController implements ControllerInterface
                 break;
             }
         }
-        // For self-trades (or localhost where approval='test'), fall back to first row's 'trade_from'
+        // For self-trades (or an approval='test' row), fall back to first row's 'trade_from'
         if ($offeringTeam === '') {
             $offeringTeam = $tradeRows[0]['trade_from'] ?? '';
         }
 
-        // On localhost, TradingRepository sets approval to 'test' — skip Discord ID verification
-        // and decline notification (no real GM to notify)
-        if ($approvalTeam !== 'test') {
+        // A stored 'test' approval skips the GM check and the decline notification only when
+        // the server sets E2E_TESTING=1 (no real GM to notify)
+        if (!TestApproval::isHonored($approvalTeam)) {
             // Verify the Discord user is the GM of the approval team
             $discord = new Discord($this->commonRepository);
             $gmDiscordId = $discord->getDiscordIDFromTeamname($approvalTeam);

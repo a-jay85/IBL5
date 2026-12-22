@@ -12,15 +12,23 @@ use Tests\WideUnit\WideUnitTestCase;
 
 class TradeAcceptControllerTest extends WideUnitTestCase
 {
+    private string|false $savedE2eTesting = false;
+
     protected function setUp(): void
     {
         parent::setUp();
+        $this->savedE2eTesting = getenv('E2E_TESTING');
         $_SERVER['HTTP_X_API_KEY'] = 'test-bot-key';
     }
 
     protected function tearDown(): void
     {
         unset($_SERVER['HTTP_X_API_KEY'], $_GET['key']);
+        if ($this->savedE2eTesting === false) {
+            putenv('E2E_TESTING');
+        } else {
+            putenv('E2E_TESTING=' . $this->savedE2eTesting);
+        }
         parent::tearDown();
     }
 
@@ -180,6 +188,7 @@ class TradeAcceptControllerTest extends WideUnitTestCase
 
     public function testElevatedTierKeyLocalhostTradeStillAccepts(): void
     {
+        putenv('E2E_TESTING=1');
         // An elevated key on a localhost 'test' trade must reach processTrade(7) exactly once.
         $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
@@ -194,6 +203,44 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         $responder->expects($this->once())
             ->method('success')
             ->with(['accepted' => true, 'story' => 'story']);
+
+        $controller = new TradeAcceptController($commonStub, $offerRepo, $processor, $this->apiKeys('unlimited'));
+        $controller->handle(['offerId' => '7'], [], $responder, ['discord_user_id' => '123456789012345678']);
+    }
+
+    public function testTestApprovalTradeRejectedWhenE2eTestingUnset(): void
+    {
+        putenv('E2E_TESTING');
+        // Without the env var a stored 'test' row is checked against the GM like any team.
+        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $processor = $this->createMock(\Trading\Contracts\TradeProcessorInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['approval' => 'test', 'trade_from' => 'Metros']]);
+        $processor->expects($this->never())->method('processTrade');
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->once())
+            ->method('error')
+            ->with(403, 'forbidden', self::anything());
+        $responder->expects($this->never())->method('success');
+
+        $controller = new TradeAcceptController($commonStub, $offerRepo, $processor, $this->apiKeys('unlimited'));
+        $controller->handle(['offerId' => '7'], [], $responder, ['discord_user_id' => '123456789012345678']);
+    }
+
+    public function testTestApprovalTradeRejectedWhenE2eTestingEmpty(): void
+    {
+        putenv('E2E_TESTING=');
+        // An empty env var means production.
+        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $processor = $this->createMock(\Trading\Contracts\TradeProcessorInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['approval' => 'test', 'trade_from' => 'Metros']]);
+        $processor->expects($this->never())->method('processTrade');
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->once())
+            ->method('error')
+            ->with(403, 'forbidden', self::anything());
+        $responder->expects($this->never())->method('success');
 
         $controller = new TradeAcceptController($commonStub, $offerRepo, $processor, $this->apiKeys('unlimited'));
         $controller->handle(['offerId' => '7'], [], $responder, ['discord_user_id' => '123456789012345678']);

@@ -124,6 +124,14 @@ jq '[.[] | select(.commit.author.date > .updated_at)] | length' <<< "$j"
 EOF
 run_case fixtures_dir_skipped 0 '' "$T/fixskip"
 
+# Corpus case: the real tree must stay clean with no marker. Its commit-date
+# sites are bin/pr-triage:792 (the rebase fallback; its $t comes from
+# hp_banner_utc), bin/jsb-parity-watch:168 and bin/trunk-trial-stats:232. The
+# plan named those two line numbers; on master they sit at :175 and :254 now.
+# Widening SOURCE_RE to `_?at` would taint reviewed_at and print
+# bin/pr-triage:792: here.
+run_case real_tree_clean 0 '' "$REPO_ROOT"
+
 run_case missing_bin 2 'no bin/ under' "$T/no-such-root"
 run_case extra_arg 2 'usage:' "$T/same_line" extra
 run_case flag_rejected 2 'usage:' --root=x

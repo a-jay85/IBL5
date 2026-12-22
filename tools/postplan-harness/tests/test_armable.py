@@ -1031,7 +1031,7 @@ def test_arms_without_fidelity_verdict():
     assert 12 not in {c.number for c in d.conditions}
 
 
-# --- Docs-refresh path allowlist and rules date-only helpers (kept after condition 7 retired) ---
+# --- Docs-refresh path allowlist and rules date-only helpers (shell twins run in bin/docfix-split) ---
 
 @pytest.mark.parametrize("path", [
     "ibl5/docs/decisions/0086-x.md",

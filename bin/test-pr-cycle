@@ -3045,6 +3045,16 @@ grep -qF 'waiting on: 1 manual-testing-clearance' "$(rundir)/stage1-skipped.txt"
     || fail "human-only-skip-1-alone: skip line lacks the condition name"
 hr_cleanup
 
+# Condition 7 is retired. An old result and hold record that name only 7 crash nothing and
+# hold nothing, so the fleet runs.
+hu_prep "7"
+HRHARNESS="$HRH" run --worker
+[[ $RC -eq 0 ]] || fail "retired-7-alone-runs: exit $RC, want 0"
+[[ "$(calls ready)" == "1" ]] || fail "retired-7-alone-runs: fleet ran $(calls ready) time(s), want 1"
+grep -qF 'held it for' "$(rundir)/stage1-skipped.txt" 2>/dev/null \
+    && fail "retired-7-alone-runs: skip line written for a {7} record"
+hr_cleanup
+
 # A new head (current patch-id differs from the sticky) is not skipped by Fix 4. The pre-fire
 # holdrepeat skip may still decline it at zero tokens, so these rows key on the Fix 4 skip line.
 hu_prep "1,7,8" "$DIFF_B"

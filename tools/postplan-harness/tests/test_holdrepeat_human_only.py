@@ -169,6 +169,19 @@ def test_retired_7_alone_never_declines_or_rebases(tmp_path):
     assert (old_r.returncode, old_r.stdout) == (ref_r.returncode, ref_r.stdout) == (0, "")
 
 
+@pytest.mark.parametrize("rows, declined", [
+    ([_OLD_7_ROW], False),
+    ([[3, "unresolved-MISSING-items", "MISSING: t.php"], _OLD_7_ROW], True),
+])
+def test_retired_7_alone_never_trips_the_repeat_decline(tmp_path, rows, declined):
+    d = str(tmp_path)
+    _old_record(d, "s", rows)
+    rec = holdrepeat.load_record(d, "s")
+    rec.update(structural_key="k", dm_sent_key="k", fingerprint="fp")
+    holdrepeat._save_record(d, "s", rec)
+    assert holdrepeat.should_decline(d, "s", "fp")[0] is declined
+
+
 def test_retired_7_beside_3_acts_like_3(tmp_path):
     d = str(tmp_path)
     three = [[3, "unresolved-MISSING-items", "MISSING: t.php"]]

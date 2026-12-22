@@ -2967,9 +2967,8 @@ def _golden_change_reason(inputs, branch: str) -> str | None:
     golden, jsb = _armable_mod._golden_flags(inputs)
     if not (golden or jsb):
         return None
-    reason = getattr(inputs, "golden_change", "") or ""
-    if reason:
-        return reason
+    if getattr(inputs, "golden_change", ""):
+        return inputs.golden_change
     if _armable_mod.trace_pinned_lifts(inputs):
         return f"trace-pinned evidence engine/trace-evidence/{branch}.json"
     if _armable_mod.parity_lane_lifts(inputs):

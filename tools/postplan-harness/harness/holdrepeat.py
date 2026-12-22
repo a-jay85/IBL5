@@ -581,6 +581,8 @@ def should_decline(state_dir, slug, current_fp: str):
         return False, ""
     if current_fp != record.get("fingerprint"):
         return False, ""
+    if _hold_numbers(record) == set():   # only retired numbers: nothing holds the PR any more
+        return False, ""
     return True, f"unchanged plan+diff+harness; held again on {key} (DM already sent)"
 
 

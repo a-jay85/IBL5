@@ -1582,7 +1582,7 @@ build_replay() {
     split_commit "$SB" "docs: refresh stale docs"
     printf '%s' "$SB"
 }
-# replay_failing <SB>: paths both condition (7) predicates reject, one per line.
+# replay_failing <SB>: paths both docs-refresh predicates reject, one per line.
 replay_failing() {
     ( . "$REPO_ROOT/bin/lib/pr-armable.sh"
       W="$1/wts/$SPLIT_SLUG"

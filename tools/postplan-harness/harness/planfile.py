@@ -60,7 +60,7 @@ def frontmatter_golden_change(content: str) -> str:
     for line in lines[1:]:
         if re.match(r"^---\s*$", line):
             return ""
-        m = re.match(r"^golden_change:(.*)$", line)
+        m = re.match(r"^golden_change:\s*(.+?)\s*$", line)
         if m:
             val = m.group(1).strip()
             if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":

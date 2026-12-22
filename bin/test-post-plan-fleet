@@ -1777,7 +1777,7 @@ _dm_result_case 51 'RESULT: terminal=shipped-held' <<'RJSON'
 {
   "terminal": "shipped-held",
   "arm": {"armed": false, "conditions": [
-    {"number": 1, "name": "plan-auto-merge-hold", "blocked": true, "reason": "plan declares auto_merge: false"},
+    {"number": 7, "name": "plan-auto-merge-hold", "blocked": true, "reason": "plan declares auto_merge: false"},
     {"number": 2, "name": "review-finding>=80", "blocked": false, "reason": ""},
     {"number": 3, "name": "manual-testing-clearance", "blocked": true, "reason": "state=HELD"}
   ]},
@@ -1791,8 +1791,9 @@ grep -q 'RESULT HELD' "$_DM_CAPTURE" \
     || fail "dm-held: HELD DM must not carry a paste line"
 grep -qx 'Fix:' "$_DM_CAPTURE" \
     || fail "dm-held-terminal-reports-held: HELD DM missing the Fix: header"
-grep -qF '• plan says auto_merge: false — review and merge by hand' "$_DM_CAPTURE" \
-    || fail "dm-held-terminal-reports-held: missing auto_merge hold hint"
+# Condition 7 is retired. An old result file that names it gets the general hold text.
+grep -qF '• plan-auto-merge-hold: plan declares auto_merge: false' "$_DM_CAPTURE" \
+    || fail "dm-held-terminal-reports-held: old condition 7 record lost its general hold text"
 grep -qF '• manual tests need you: Row 1' "$_DM_CAPTURE" \
     || fail "dm-held-terminal-reports-held: missing manual-testing hint naming Row 1"
 ! grep -qF 'review-finding' "$_DM_CAPTURE" \

@@ -134,5 +134,5 @@ golden_change: <why the baseline moved>
 ---
 ```
 
-`impl_model` is always present (see above; gate `[13]` requires it). `manual_judge: opus` appears only beside a Truly-manual row; gate `[13]` rejects it otherwise. `golden_change` appears only when gate 14(f) applies. Only the line-1 block is parsed, so a body that documents the syntax can't set a key. Old `auto_merge:` and `hold_trigger:` keys and an old `## Automouse Hold Justification` section are ignored.
+`impl_model` is always present (see above; gate `[13]` requires it). `manual_judge: opus` appears only beside a Truly-manual row; gate `[13]` rejects it otherwise. `golden_change` appears only when gate 14(f) applies. Only the line-1 block is parsed, so a body that documents the syntax can't set a key. Merge keys and hold sections left in older plans are ignored.
 

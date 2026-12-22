@@ -746,7 +746,7 @@ assert_viol "oc_placeholder_fails" 1 "[OC] outcome line too short or a placehold
 **Outcome:** TBD
 '
 # Proof line (ADR-0351): one **Proof:** line under ## Outcome names the proving
-# test in backticks, or says `no automated test: <reason>` with auto_merge: false.
+# test in backticks, or says `no automated test: <reason>`.
 assert_viol "oc_proof_missing" 1 "[OC] behavior plan needs one **Proof:** line" "$FM$CF_MATRIX"'
 ## Critical Files
 - `ibl5/classes/Trade/TradeService.php` (edit)
@@ -1919,10 +1919,8 @@ See ibl5/docs/decisions/NNNN-x.md for the decision.
 '
 fi # end gateH skip of the gate 8 cases
 
-# Gate H: the same hold WITH the justification section passes (exit 0).
-# Frontmatter carries impl_model: sonnet alongside auto_merge: false — without
-# it, gate 13 (0 manual rows, no impl_model marker) would fire rule (b) and
-# reattribute this fixture's exit code away from gate H.
+# Old keys with an old-style section pass (exit 0). The frontmatter carries
+# impl_model: sonnet, or gate 13 rule (b) would fail this fixture first.
 assert "gateH-hold-with-justification" 0 '---
 auto_merge: false
 hold_trigger: gate-weakening
@@ -1945,16 +1943,14 @@ impl_model: sonnet
 **Decision:** Merge if you accept the stricter plan bookkeeping.
 '
 
-# Gate H: no hold (frontmatter without `auto_merge: false`) — section absent is
-# fine, must NOT flag (exit 0).
+# No old key and no old section must NOT flag (exit 0).
 assert "gateH-no-hold-armed" 0 '---
 impl_model: sonnet
 ---'"$M"
 
 
-# Gate H (a): the crammed one-line form must flag (exit 1). This is the whole
-# point of the sub-check — WITHOUT it the fixture below is silently read as
-# "auto_merge absent" (= true) and every downstream consumer arms the merge.
+# Gate 13: two keys crammed on one line must flag (exit 1). Without this check
+# the frontmatter does not parse and impl_model is silently lost.
 assert "gateHa-crammed-frontmatter" 1 '---
 impl_model: sonnet, auto_merge: false
 ---'"$M"'
@@ -1963,7 +1959,7 @@ impl_model: sonnet, auto_merge: false
 Intrinsic: touched security surface.
 '
 
-# Gate H (a): reversed key order is the same defect, must flag (exit 1).
+# Gate 13: reversed key order is the same defect, must flag (exit 1).
 assert "gateHa-crammed-reversed" 1 '---
 auto_merge: false, impl_model: sonnet
 ---'"$M"'
@@ -1972,7 +1968,7 @@ auto_merge: false, impl_model: sonnet
 Intrinsic: touched security surface.
 '
 
-# Gate H (a) FP-guard: a `description:` line that name-drops auto_merge in prose
+# Gate 13 FP-guard: a `description:` line that name-drops auto_merge in prose
 # AFTER a comma must NOT flag (exit 0) — the check is anchored at line start on
 # the key itself. Real corpus plans do this (jsb-faithful-foul-pair.md).
 assert "gateHa-prose-mentions-not-crammed" 0 '---
@@ -1980,7 +1976,7 @@ description: "gates passed mechanically, auto_merge: true stands"
 impl_model: sonnet
 ---'"$M"
 
-# Gate H FP-guard: a plan that merely DOCUMENTS the `auto_merge: false` syntax in
+# FP-guard: a plan that merely DOCUMENTS the old key's syntax in
 # its body (not in line-1 frontmatter) must NOT flag (exit 0).
 assert "gateH-body-mentions-syntax-only" 0 "$FM$M"'
 Note: setting `auto_merge: false` in the line-1 frontmatter holds the merge.
@@ -3288,8 +3284,7 @@ Scheduling only: launchd firing on the prod box cannot be reproduced pre-prod.
 - \`bin/bug-pipeline-tick\`
 "
 
-# The marker is not a bare escape: without the justification section it FLAGS,
-# mirroring gate H's auto_merge: false <-> Automouse Hold Justification pairing.
+# The marker is not a bare escape: without the justification section it FLAGS.
 assert_viol "[P]-marker-without-justification-flags" 1 "[P]" "$FM_OPUS
 <!-- pre-prod-exception: launchd registration on the prod box -->
 | # | What to verify | Test type | Timing | Test file / location |
@@ -6134,15 +6129,14 @@ _corpus_guard_ok() {
     # Gate [CW] is the same: frozen plans shipped before prefire-verify ran their rows.
     # Gate [NC] is the same: frozen plans edit near-cap rules with no budget-cuts: line.
     # Gate [OC] is the same: frozen plans predate the Outcome section.
-    # The [H] missing-hold_trigger line is the same: frozen held plans predate the key.
     _cgo_other="$(printf '%s\n' "$_cgo_out" | awk '
         /^check-plan: violations in /{v=1; next}
         /^check-plan: /{v=0}
-        v && /^\[/ && !/^\[E\]/ && !/^\[AB\]/ && !/^\[CW\]/ && !/^\[NC\]/ && !/^\[OC\]/ && !/^\[V\].*unbalanced backtick after Phase 5\.0 strip/ && !/^\[V\].*does not parse as shell after Phase 5\.0 strip/ && !/^\[V\].*a bare bin\/fixtures\/ file path/ && !/^\[F\] ## Critical Files entry has an absolute path/ && !/^\[H\].*no non-empty hold_trigger:/ {print}')"
+        v && /^\[/ && !/^\[E\]/ && !/^\[AB\]/ && !/^\[CW\]/ && !/^\[NC\]/ && !/^\[OC\]/ && !/^\[V\].*unbalanced backtick after Phase 5\.0 strip/ && !/^\[V\].*does not parse as shell after Phase 5\.0 strip/ && !/^\[V\].*a bare bin\/fixtures\/ file path/ && !/^\[F\] ## Critical Files entry has an absolute path/ {print}')"
     _cgo_dvio="$(printf '%s\n' "$_cgo_out" | awk '
         /^check-plan: violations in /{v=1; next}
         /^check-plan: /{v=0}
-        v && (/^\[E\]/ || /^\[AB\]/ || /^\[CW\]/ || /^\[NC\]/ || /^\[V\].*unbalanced backtick after Phase 5\.0 strip/ || /^\[V\].*does not parse as shell after Phase 5\.0 strip/ || /^\[V\].*a bare bin\/fixtures\/ file path/ || /^\[F\] ## Critical Files entry has an absolute path/ || /^\[H\].*no non-empty hold_trigger:/) {print}' | head -1)"
+        v && (/^\[E\]/ || /^\[AB\]/ || /^\[CW\]/ || /^\[NC\]/ || /^\[V\].*unbalanced backtick after Phase 5\.0 strip/ || /^\[V\].*does not parse as shell after Phase 5\.0 strip/ || /^\[V\].*a bare bin\/fixtures\/ file path/ || /^\[F\] ## Critical Files entry has an absolute path/) {print}' | head -1)"
     # Downgrade ONLY when: non-zero exit, zero non-downgradeable lines, and at
     # least one downgradeable line actually explains the failure. A non-zero exit
     # with no visible violation line still fails loudly instead of passing silently.

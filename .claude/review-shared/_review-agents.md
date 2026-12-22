@@ -30,7 +30,7 @@ End every finding with one metadata line, exactly this shape:
 
 `severity: important|nit · pre-existing: yes|no · bug class: <kebab-case> · other instances: <path:line, path:line> | none`
 
-- `severity`: `nit` only for a real but low-impact issue (naming, a comment, a micro-clarity fix). The scorer decides the final label; a `nit` hint can never demote a finding the scorer rates at or above threshold.
+- `severity`: `nit` only for a real but low-impact issue (naming, a comment, a micro-clarity fix). The scorer decides the final label; a `nit` hint never demotes a `kind: behavior` finding the scorer rates at or above threshold. It does make a `kind: other` finding post as a nit.
 - `pre-existing: yes` when the defect was already on the line before this PR (the line is unchanged context in the diff and the diff did not introduce the bug). Report such defects; do not drop them. They post as a non-holding `Pre-existing` note so the author is not blamed and the bug is not lost.
 - `bug class`: a short name for the defect class (`unbounded-fetch`, `missing-null-guard`, `unescaped-output`). Reuse a class name from `ibl5/docs/retrospective-class-registry.md` when one fits.
 - `other instances`: every other place in the diff with the same bug class, plus any you can see in the diff's context windows of the touched files. One review round should fix all copies. Write `none` when there are none.

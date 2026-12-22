@@ -1,6 +1,6 @@
 ---
 description: Shared review rubric and false-positive filter used by /pr-review and /security-audit.
-last_verified: 2026-12-13
+last_verified: 2026-12-21
 ---
 
 # Review Rubric and False-Positive Filter (shared)
@@ -16,7 +16,7 @@ Source of truth for confidence scoring. Used by `/pr-review` Step 4, `/security-
 
 ## Scoring scale (0-100)
 
-When the parent command passes issues to the Haiku scoring agent, pass **this section and the Thresholds table above** — not the full Automatic Zero or false-positive lists below. Review agents have already filtered those categories; the scoring agent only needs the scale.
+Used by every caller except `/pr-review`, which has its own guide below. When the parent command passes issues to the Haiku scoring agent, pass **this section and the Thresholds table above**. Leave out the full Automatic Zero and false-positive lists below. Review agents have already filtered those categories; the scoring agent only needs the scale.
 
 Score each finding 0-100 using the rubric below:
 
@@ -30,17 +30,37 @@ For rule-cited issues: **verify the rule is actually stated in the cited `.claud
 
 Return ONLY valid JSON: `[{"n": 1, "score": 75, "preexisting": false}, {"n": 2, "score": 0, "preexisting": false}, ...]`
 
+## Code-review scoring guide
+
+`/pr-review` Step 4 only. Every other caller of this file uses the Scoring scale above. `/pr-review` passes the scorer this section and the Thresholds table, and never the Scoring scale.
+
+Judge each finding on two separate questions. Do not run tools.
+
+**score (0-100)**: how sure are you that the finding describes a real defect?
+
+- Give 80 or more when the finding names a concrete input or state, and the code as described would then do the wrong thing with nothing shown to stop it. The input may be rare.
+- How rare the input is, how small the harm is, and whether the defect is older than the PR do not lower the score.
+- Give 50 when it is unclear whether the bad state can occur or whether something else stops it.
+- Give 25 or less when the finding itself says something stops it, or no failing input is named.
+- For `kind: "other"`, score how sure you are that what the finding says is true. Give 80 or more when it quotes the wrong text and names the code, file or rule that proves it wrong.
+
+**kind**: `"behavior"` when a program, page, script, check or agent instruction does or causes the wrong thing. `"other"` for comments, docs, test wording, naming, code layout, type notes, and future risks where no input fails today.
+
+**preexisting**: `true` only when the defect clearly existed before the PR. Code the PR moved or copied unchanged counts as existing before.
+
+Return ONLY valid JSON: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting": false}, {"n": 2, "score": 50, "kind": "other", "preexisting": false}, ...]`
+
 ## Pre-existing defects and labels
 
 The scorer returns `[{"n": 1, "score": 75, "preexisting": false}, ...]`. `preexisting` is `true` only when the defect clearly existed before the PR (unchanged line, bug not introduced by the diff). A missing or non-boolean value reads as `false`.
 
-Every finding that survives gets exactly one label; the label can never lower a finding that cleared the threshold:
+Every finding that survives gets exactly one label. A `behavior` finding that cleared the threshold is never lowered to `Nit`. A missing or unknown `kind` reads as `behavior`, and a missing `severity` reads as `important`:
 
 | Label | Rule | Holds auto-merge |
 |---|---|---|
-| `Important` | score at or above the threshold, unless all three pre-existing conditions hold | yes, as before |
+| `Important` | score at or above the threshold, unless all three pre-existing conditions hold or the second `Nit` case applies | yes, as before |
 | `Pre-existing` | score at or above the threshold AND reviewer said `pre-existing: yes` AND scorer said `"preexisting": true` AND the anchor is not a `+` line of the PR diff and not in a file the PR adds (the posting helper enforces this; an off-diff or line-0 anchor on an existing file keeps the label) | no |
-| `Nit` | code review only; reviewer said `severity: nit` AND 60 <= score < 80 | no |
+| `Nit` | `/pr-review` only; reviewer said `severity: nit` AND either 60 <= score < 80, or score >= 80 with scorer `"kind": "other"` | no |
 
 Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), and posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes a `<!-- label: <label> -->` line on every finding. Arming condition (11) skips `nit` and `pre-existing`.
 

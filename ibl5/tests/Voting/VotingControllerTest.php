@@ -581,9 +581,11 @@ class VotingControllerTest extends ModuleEntryPointTestCase
         $this->stubCsrfToken($formName);
 
         $this->undefinedKeyWarnings = [];
-        set_error_handler(function (int $severity, string $message): bool {
+        $previousHandler = null;
+        $previousHandler = set_error_handler(function (int $severity, string $message, string $file = '', int $line = 0) use (&$previousHandler): bool {
             if (!str_starts_with($message, 'Undefined array key')) {
-                return false;
+                // Other warnings go on to PHPUnit's handler so failOnWarning still sees them.
+                return $previousHandler !== null && $previousHandler($severity, $message, $file, $line) !== false;
             }
             $this->undefinedKeyWarnings[] = $message;
             return true;

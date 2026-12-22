@@ -63,7 +63,7 @@ class TradeDecisionServiceTest extends TestCase
         $executionService->method('assertActingTeamIsParty')->willReturn(false);
 
         $service = $this->buildService(offerRepo: $offerRepo, executionService: $executionService);
-        $verdict = $service->reject(1, 'Non Party Team', 'Metros', 'Stars');
+        $verdict = $service->reject(1, 'Non Party Team');
 
         self::assertFalse($verdict['success']);
         self::assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=reject_error', $verdict['redirect']);
@@ -91,13 +91,13 @@ class TradeDecisionServiceTest extends TestCase
         );
 
         $service = $this->buildService(offerRepo: $offerRepo, executionService: $executionService);
-        $verdict = $service->reject(1, '', 'Metros', 'Stars');
+        $verdict = $service->reject(1, '');
 
         self::assertFalse($verdict['success']);
         self::assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=reject_error', $verdict['redirect']);
     }
 
-    public function testRejectIgnoresPostSuppliedTeamRejectingForAuthorization(): void
+    public function testRejectPassesTheActingTeamToThePartyGate(): void
     {
         $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 1]]);
@@ -110,7 +110,7 @@ class TradeDecisionServiceTest extends TestCase
             ->willReturn(false);
 
         $service = $this->buildService(offerRepo: $offerRepo, executionService: $executionService);
-        $verdict = $service->reject(1, 'Outsider Team', 'Metros', 'Stars');
+        $verdict = $service->reject(1, 'Outsider Team');
 
         self::assertFalse($verdict['success']);
     }
@@ -125,7 +125,7 @@ class TradeDecisionServiceTest extends TestCase
         $executionService->method('assertActingTeamIsParty')->willReturn(true);
 
         $service = $this->buildService(offerRepo: $offerRepo, executionService: $executionService);
-        $verdict = $service->reject(1, 'Metros', 'Metros', 'Stars');
+        $verdict = $service->reject(1, 'Metros');
 
         self::assertFalse($verdict['success']);
         self::assertStringContainsString('already_processed', $verdict['redirect']);
@@ -152,7 +152,7 @@ class TradeDecisionServiceTest extends TestCase
             executionService: $executionService,
             auditLogger: $auditLogger,
             teamIdentityRepo: $teamIdentityRepo,
-        )->reject(1, 'Metros', 'Metros', 'Stars');
+        )->reject(1, 'Metros');
 
         self::assertSame(
             ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed'],
@@ -171,7 +171,7 @@ class TradeDecisionServiceTest extends TestCase
         $executionService->expects(self::never())->method('assertActingTeamIsParty');
 
         $service = $this->buildService(offerRepo: $offerRepo, executionService: $executionService);
-        $verdict = $service->reject(99, 'Metros', 'Metros', 'Stars');
+        $verdict = $service->reject(99, 'Metros');
 
         self::assertFalse($verdict['success']);
         self::assertStringContainsString('already_processed', $verdict['redirect']);
@@ -180,14 +180,14 @@ class TradeDecisionServiceTest extends TestCase
     public function testRejectDeletesAndReturnsSuccessForParty(): void
     {
         $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);
-        $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 42]]);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 42, 'trade_from' => 'Metros', 'trade_to' => 'Stars']]);
         $offerRepo->expects(self::once())->method('deleteTradeOffer')->with(42)->willReturn(true);
 
         $executionService = self::createStub(TradeExecutionServiceInterface::class);
         $executionService->method('assertActingTeamIsParty')->willReturn(true);
 
         $service = $this->buildService(offerRepo: $offerRepo, executionService: $executionService);
-        $verdict = $service->reject(42, 'Metros', 'Metros', 'Stars');
+        $verdict = $service->reject(42, 'Metros');
 
         self::assertTrue($verdict['success']);
         self::assertSame('/ibl5/modules.php?name=Trading&op=reviewtrade&result=trade_rejected', $verdict['redirect']);
@@ -214,11 +214,11 @@ class TradeDecisionServiceTest extends TestCase
             auditLogger: $auditLogger,
             tradeLogger: $tradeLogger,
         );
-        $service->reject(7, 'Outsider', 'Metros', 'Stars');
+        $service->reject(7, 'Outsider');
 
         // Success case: audit entry, no warning
         $offerRepo2 = self::createStub(TradeOfferRepositoryInterface::class);
-        $offerRepo2->method('getTradesByOfferId')->willReturn([['tradeofferid' => 7]]);
+        $offerRepo2->method('getTradesByOfferId')->willReturn([['tradeofferid' => 7, 'trade_from' => 'Metros', 'trade_to' => 'Stars']]);
         $offerRepo2->method('deleteTradeOffer')->willReturn(true);
 
         $executionService2 = self::createStub(TradeExecutionServiceInterface::class);
@@ -236,20 +236,20 @@ class TradeDecisionServiceTest extends TestCase
             auditLogger: $auditLogger2,
             tradeLogger: $tradeLogger2,
         );
-        $service2->reject(7, 'Metros', 'Metros', 'Stars');
+        $service2->reject(7, 'Metros');
     }
 
     public function testRejectSuccessRecordsTradeOfferRejectedEvent(): void
     {
         $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
-        $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 42]]);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 42, 'trade_from' => 'Metros', 'trade_to' => 'Stars']]);
         $offerRepo->method('deleteTradeOffer')->willReturn(true);
         $executionService = self::createStub(TradeExecutionServiceInterface::class);
         $executionService->method('assertActingTeamIsParty')->willReturn(true);
 
         EventLogger::arm(PendingEventFactory::make(), self::createStub(\mysqli::class));
         $this->buildService(offerRepo: $offerRepo, executionService: $executionService)
-            ->reject(42, 'Metros', 'Metros', 'Stars');
+            ->reject(42, 'Metros');
 
         $this->flushedAction('trade_offer_rejected');
     }
@@ -263,8 +263,82 @@ class TradeDecisionServiceTest extends TestCase
 
         EventLogger::arm(PendingEventFactory::make(), self::createStub(\mysqli::class));
         $this->buildService(offerRepo: $offerRepo, executionService: $executionService)
-            ->reject(1, 'Non Party Team', 'Metros', 'Stars');
+            ->reject(1, 'Non Party Team');
 
         $this->flushedAction(null);
+    }
+
+    /**
+     * @param array<int, array{trade_from: string, trade_to: string, approval?: string}> $rows
+     * @param list<string> $lookups Team names looked up for the notice, decliner first
+     * @return array{success: bool, redirect: string}
+     */
+    private function rejectRecordingLookups(array $rows, array &$lookups): array
+    {
+        $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn($rows);
+        $offerRepo->method('deleteTradeOffer')->willReturn(true);
+        $executionService = self::createStub(TradeExecutionServiceInterface::class);
+        $executionService->method('assertActingTeamIsParty')->willReturn(true);
+        $teamIdentityRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teamIdentityRepo->method('getTeamDiscordID')->willReturnCallback(
+            static function (string $teamName) use (&$lookups): ?int {
+                $lookups[] = $teamName;
+
+                return null;
+            }
+        );
+
+        return $this->buildService(
+            offerRepo: $offerRepo,
+            executionService: $executionService,
+            teamIdentityRepo: $teamIdentityRepo,
+        )->reject(1, 'Metros');
+    }
+
+    public function testRejectAddressesTheNoticeToTheOtherPartyFromEitherSide(): void
+    {
+        foreach ([['Metros', 'Stars'], ['Stars', 'Metros']] as [$from, $to]) {
+            $lookups = [];
+            $this->rejectRecordingLookups([['trade_from' => $from, 'trade_to' => $to]], $lookups);
+
+            self::assertSame(['Metros', 'Stars'], $lookups);
+        }
+    }
+
+    public function testRejectReadsTheOtherPartyFromPendingRowsOnly(): void
+    {
+        $lookups = [];
+        $this->rejectRecordingLookups([
+            ['trade_from' => 'Metros', 'trade_to' => 'Cougars', 'approval' => 'completed'],
+            ['trade_from' => 'Phoenixes', 'trade_to' => 'Stars'],
+            ['trade_from' => 'Stars', 'trade_to' => 'Metros'],
+        ], $lookups);
+
+        self::assertSame(['Metros', 'Stars'], $lookups);
+    }
+
+    public function testRejectSkipsTheNoticeWhenNoPendingRowNamesTheActingTeam(): void
+    {
+        $lookups = [];
+        $verdict = $this->rejectRecordingLookups([
+            ['trade_from' => 'Metros', 'trade_to' => 'Stars', 'approval' => 'completed'],
+            ['trade_from' => 'Stars', 'trade_to' => 'Cougars'],
+        ], $lookups);
+
+        self::assertSame([], $lookups);
+        self::assertTrue($verdict['success']);
+    }
+
+    public function testRejectAcceptsOnlyTheOfferIdAndTheSessionTeam(): void
+    {
+        foreach ([\Trading\Contracts\TradeDecisionServiceInterface::class, TradeDecisionService::class] as $class) {
+            $names = array_map(
+                static fn (\ReflectionParameter $parameter): string => $parameter->getName(),
+                (new \ReflectionMethod($class, 'reject'))->getParameters()
+            );
+
+            self::assertSame(['offerId', 'actingTeam'], $names);
+        }
     }
 }

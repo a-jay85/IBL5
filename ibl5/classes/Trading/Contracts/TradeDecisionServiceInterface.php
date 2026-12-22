@@ -21,8 +21,8 @@ namespace Trading\Contracts;
  *
  * SECURITY — $actingTeam is ALWAYS resolved from the authenticated session via
  * TradingController::resolveActingTeam(). It must never be taken from POST.
- * $teamRejecting / $teamReceiving ARE POST-supplied display values and are used
- * ONLY to address the Discord DM — never as an authorization input.
+ * Both teams named in the Discord notice come from $actingTeam and the stored
+ * offer rows. The request supplies neither name.
  *
  * Accept is added by the stacked follow-up (unit 1d) as
  * `accept(int $offerId, string $actingTeam): array`.
@@ -34,14 +34,7 @@ interface TradeDecisionServiceInterface
      *
      * @param int    $offerId       Trade offer ID (already parsed by the caller)
      * @param string $actingTeam    Session-derived team name; '' when unresolved
-     * @param string $teamRejecting POST display value — Discord DM addressing only
-     * @param string $teamReceiving POST display value — Discord DM addressing only
      * @return array{success: bool, redirect: string}
      */
-    public function reject(
-        int $offerId,
-        string $actingTeam,
-        string $teamRejecting,
-        string $teamReceiving
-    ): array;
+    public function reject(int $offerId, string $actingTeam): array;
 }

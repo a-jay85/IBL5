@@ -105,11 +105,15 @@ class TradingControllerRejectOfferTest extends TestCase
         $teamIdentityRepo = self::createStub(TeamIdentityRepositoryInterface::class);
         $teamIdentityRepo->method('getTeamnameFromUsername')->willReturn('Metros');
 
+        $received = null;
         $decisionService = self::createMock(TradeDecisionServiceInterface::class);
         $decisionService->expects(self::once())
             ->method('reject')
-            ->with(5, 'Metros', 'Attacker Team', 'Stars')
-            ->willThrowException(new \RuntimeException('delegation_verified'));
+            ->willReturnCallback(static function (mixed ...$args) use (&$received): never {
+                $received = $args;
+
+                throw new \RuntimeException('delegation_verified');
+            });
 
         $nukeCompat = self::createStub(\Utilities\NukeCompat::class);
         $nukeCompat->method('isUser')->willReturn(true);
@@ -136,7 +140,10 @@ class TradingControllerRejectOfferTest extends TestCase
             );
             self::fail('Expected delegation exception was not thrown');
         } catch (\RuntimeException) {
-            // ->with() verified the session team reached the authz slot, not the attacker
+            // The callback captured the arguments; asserted below.
         }
+
+        // The whole argument list, so an extra forged argument fails too.
+        self::assertSame([5, 'Metros'], $received);
     }
 }

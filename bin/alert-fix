@@ -407,7 +407,7 @@ af_run() { # <attempt dir>
     sid=$(uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null || python3 -c 'import uuid; print(uuid.uuid4())')
     sid=$(printf '%s' "$sid" | tr 'A-Z' 'a-z')
     prompt=$(afr_prompt "$recipe" "$a")
-    perl -e 'alarm shift; exec @ARGV or exit 127' "$AF_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" --model claude-sonnet-5-5 --effort high --permission-mode dontAsk --session-id "$sid" --name "alert-fix-$recipe" --output-format text --setting-sources project --allowedTools "$allowed" --disallowedTools "${DENY[@]}" > "$a/claude.out" 2> "$a/claude.err"   # claude-perm-ok: allowlist built by afr_allowed and asserted per recipe by bin/test-alert-fix; DENY is a fixed array and deny wins
+    perl -e 'alarm shift; exec @ARGV or exit 127' "$AF_TIMEOUT" "$CLAUDE_BIN" -p "$prompt" --model claude-sonnet-5-6 --effort high --permission-mode dontAsk --session-id "$sid" --name "alert-fix-$recipe" --output-format text --setting-sources project --allowedTools "$allowed" --disallowedTools "${DENY[@]}" > "$a/claude.out" 2> "$a/claude.err"   # claude-perm-ok: allowlist built by afr_allowed and asserted per recipe by bin/test-alert-fix; DENY is a fixed array and deny wins
     crc=$?
 
     last=$(awk 'NF{l=$0} END{print l}' "$a/claude.out")

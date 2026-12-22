@@ -800,7 +800,7 @@ def overlay_probe(root: Path, corpus: dict) -> list[str]:
 # Phase 5: single-case worker, stream parse, leak sweep
 # ---------------------------------------------------------------------------
 
-DEFAULT_MODEL = "claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 DEFAULT_TIMEOUT = 10800
 GATE_TIMEOUT = 300
 CACHE_ROOT = "tools/postplan-harness/out/plan-eval/cache"

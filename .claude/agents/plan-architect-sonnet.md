@@ -1,7 +1,7 @@
 ---
 name: plan-architect-sonnet
 description: Sonnet planner for /plan, for a task that already carries a recipe and a named pattern to copy. Use only as the planning agent selected by /plan Step 3.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: high
 disallowedTools: Agent, ExitPlanMode, Edit, Write, NotebookEdit
 ---

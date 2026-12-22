@@ -39,7 +39,7 @@ set -euo pipefail
 #                                     holding the DB password (outside the repo)
 # Optional (empty means default):
 #   EVENTS_REVIEW_DB_HOST=127.0.0.1  EVENTS_REVIEW_DB_PORT=13306
-#   EVENTS_REVIEW_MODEL=claude-sonnet-5-5  EVENTS_REVIEW_MIN_ROWS=20
+#   EVENTS_REVIEW_MODEL=claude-sonnet-5-6  EVENTS_REVIEW_MIN_ROWS=20
 #   EVENTS_REVIEW_CLAUDE_TIMEOUT=600
 #   EVENTS_REVIEW_WEBHOOK_FILE=~/.iblbot-reviews-webhook-url  (the #reviews
 #   webhook the review and the skip line post to; failure notices stay on the
@@ -104,7 +104,7 @@ EVENTS_REVIEW_DB_HOST="${EVENTS_REVIEW_DB_HOST:-127.0.0.1}"
 # 13306 is the forward bin/sim-recap-tick already uses, so an existing
 # ControlMaster forward is shared, not duplicated.
 EVENTS_REVIEW_DB_PORT="${EVENTS_REVIEW_DB_PORT:-13306}"
-EVENTS_REVIEW_MODEL="${EVENTS_REVIEW_MODEL:-claude-sonnet-5-5}"
+EVENTS_REVIEW_MODEL="${EVENTS_REVIEW_MODEL:-claude-sonnet-5-6}"
 EVENTS_REVIEW_MIN_ROWS="${EVENTS_REVIEW_MIN_ROWS:-20}"
 EVENTS_REVIEW_CLAUDE_TIMEOUT="${EVENTS_REVIEW_CLAUDE_TIMEOUT:-600}"
 EVENTS_REVIEW_SSH_BIN="${EVENTS_REVIEW_SSH_BIN:-ssh}"

@@ -114,7 +114,7 @@ def test_is_worse_rule():
 # ---------------------------------------------------------------------------
 
 LLM_PY = ('import os\n\nMODEL_MAP = {\n    "haiku": "claude-haiku-5-5",\n'
-          '    "sonnet": "claude-sonnet-5-5",\n}\n\nOTHER = 1\n')
+          '    "sonnet": "claude-sonnet-5-6",\n}\n\nOTHER = 1\n')
 
 
 def _surface_tree(root):
@@ -148,7 +148,7 @@ def test_surface_hash_model_map_edit_changes(tmp_path):
     root = _surface_tree(tmp_path)
     before = re_.surface_hash_worktree(root)
     llm = root / re_.MODEL_MAP_SOURCE
-    llm.write_text(LLM_PY.replace('"claude-sonnet-5-5"', '"claude-opus-5-5"'))
+    llm.write_text(LLM_PY.replace('"claude-sonnet-5-6"', '"claude-opus-5-6"'))
     assert re_.surface_hash_worktree(root) != before
 
 

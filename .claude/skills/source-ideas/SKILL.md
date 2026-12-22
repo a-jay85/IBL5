@@ -1,7 +1,7 @@
 ---
 name: source-ideas
 description: "Pull improvement ideas for this repo out of a video transcript, talk, article, or post. Use whenever the owner pastes or links a source and asks what we can improve, learn, or copy from it."
-last_verified: 2026-11-20
+last_verified: 2026-12-21
 ---
 
 # /source-ideas: turn a talk or article into real gaps
@@ -76,7 +76,7 @@ For each idea:
 
 ## Step 5: have a fresh agent try to prove you wrong
 
-Spawn one `sonnet-5-5` agent (omit `model`). Give it only the "missing" and "weaker version" ideas, each as one plain line. Leave out your searches and your reasoning, so it isn't anchored on them. Tell it:
+Spawn one `sonnet-5-6` agent (omit `model`). Give it only the "missing" and "weaker version" ideas, each as one plain line. Leave out your searches and your reasoning, so it isn't anchored on them. Tell it:
 
 > For each item, try to prove this repo already does it, fully or in part. Search code, `bin/`, `~/.claude/hooks/`, skills, rules, workflows, `ibl5/docs/decisions/`, git history of removed files, and closed PRs. Use the repo's own words, not the item's. For each item, report FOUND with the path and line, PARTLY with the path and what is still missing, or NOT FOUND with the searches you ran.
 

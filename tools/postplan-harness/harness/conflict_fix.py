@@ -1,4 +1,4 @@
-"""Rung 4 of the conflict ladder: one headless Sonnet 5.5 fix session.
+"""Rung 4 of the conflict ladder: one headless Sonnet 5.6 fix session.
 
 Runs after the regen, Opus-retry and Opus-session rungs, on the already-committed merge
 HEAD. The session may edit the conflicted files, the branch's own files, generated files
@@ -33,7 +33,7 @@ from .conflict_ladder import (
 
 RUNG_FIX = "sonnet-fix"
 FIX_PURPOSE = "conflict-fix-session"
-FIX_MODEL = "sonnet"              # MODEL_MAP -> claude-sonnet-5-5; passes the TOOLED_MODELS check
+FIX_MODEL = "sonnet"              # MODEL_MAP -> claude-sonnet-5-6; passes the TOOLED_MODELS check
 FIX_BUDGET_USD = 5.0
 FIX_TIMEOUT = 1500
 FIX_MAX_TURNS = 100

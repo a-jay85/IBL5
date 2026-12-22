@@ -1642,7 +1642,7 @@ bd_cmd_fire() {
     return "$rc"
 }
 
-# bd_cmd_launch — exec the /burndown orchestrator pinned to Sonnet 5.5.
+# bd_cmd_launch — exec the /burndown orchestrator pinned to Sonnet 5.6.
 # A skill's frontmatter model: does not switch the model; --model does.
 bd_cmd_launch() {
     [ $# -eq 0 ] || bd_die 2 "burndown-launch takes no arguments"
@@ -1650,7 +1650,7 @@ bd_cmd_launch() {
     command -v "$cl" >/dev/null 2>&1 || bd_die 3 "$cl not found on PATH"
     # exec skips the EXIT trap bd_init set, so drop BD_TMP first
     rm -rf "$BD_TMP"; trap - EXIT
-    exec "$cl" --model claude-sonnet-5-5 "/burndown"
+    exec "$cl" --model claude-sonnet-5-6 "/burndown"
 }
 
 bd_cmd_refresh() {

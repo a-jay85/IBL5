@@ -59,8 +59,8 @@ def row(phase, model, tier, plan, session_id, cost, inp=0, out=0, cr=0, w5=0, w1
         "w1": w1,
     })
 
-# Sonnet per-message rate: $15/M out => cost = out * 15/1e6
-# Opus-5-5 per-message rate: $20/M out => cost = out * 20/1e6
+# Sonnet-5-6 per-message rate: $10/M out => cost = out * 10/1e6
+# Opus-5-6 per-message rate: $20/M out => cost = out * 20/1e6
 
 # ---------------------------------------------------------------------------
 # Fixture A -- main distribution, filters, redo, completed, dedup, archive
@@ -72,7 +72,7 @@ os.makedirs(f"{ROOT}/A/logs.archive", exist_ok=True)
 s_rows = []
 for k in range(1, 21):
     plan = "s-redo.md" if k <= 2 else f"s-{k}.md"
-    cost = round(100000 * k * 15 / 1e6, 4)
+    cost = round(100000 * k * 10 / 1e6, 4)
     s_rows.append(row("impl", "claude-sonnet-4-6", "Sonnet", plan, f"A-s{k}", cost,
                        inp=0, out=100000*k, cr=0, w5=0, w1=0))
 
@@ -115,52 +115,52 @@ with open(f"{ROOT}/A/logs.archive/2026-09-01.costs.jsonl", "w") as f:
         f.write(r + "\n")
 
 # ---------------------------------------------------------------------------
-# Fixture B -- gap exactly 0.05 (sonnet $15.00, opus $15.75)
+# Fixture B -- gap exactly 0.05 (sonnet $10.00, opus $10.50)
 # ---------------------------------------------------------------------------
 os.makedirs(f"{ROOT}/B/logs", exist_ok=True)
 with open(f"{ROOT}/B/logs/2026-09-20.costs.jsonl", "w") as f:
     for k in range(1, 21):
         f.write(row("impl", "claude-sonnet-4-6", "Sonnet", f"bs-{k}.md", f"B-s{k}",
-                    round(1000000 * 15 / 1e6, 4), out=1000000) + "\n")
+                    round(1000000 * 10 / 1e6, 4), out=1000000) + "\n")
     for k in range(1, 21):
         f.write(row("impl", "claude-opus-5", "Opus", f"bo-{k}.md", f"B-o{k}",
-                    round(787500 * 20 / 1e6, 4), out=787500) + "\n")
+                    round(525000 * 20 / 1e6, 4), out=525000) + "\n")
 
 # ---------------------------------------------------------------------------
-# Fixture C -- gap 0.050667 (sonnet $15.00, opus $15.76)
+# Fixture C -- gap 0.052 (sonnet $10.00, opus $10.52)
 # ---------------------------------------------------------------------------
 os.makedirs(f"{ROOT}/C/logs", exist_ok=True)
 with open(f"{ROOT}/C/logs/2026-09-20.costs.jsonl", "w") as f:
     for k in range(1, 21):
         f.write(row("impl", "claude-sonnet-4-6", "Sonnet", f"cs-{k}.md", f"C-s{k}",
-                    round(1000000 * 15 / 1e6, 4), out=1000000) + "\n")
+                    round(1000000 * 10 / 1e6, 4), out=1000000) + "\n")
     for k in range(1, 21):
         f.write(row("impl", "claude-opus-5", "Opus", f"co-{k}.md", f"C-o{k}",
-                    round(788000 * 20 / 1e6, 4), out=788000) + "\n")
+                    round(526000 * 20 / 1e6, 4), out=526000) + "\n")
 
 # ---------------------------------------------------------------------------
 # Fixture D -- per-field rate mapping
-# Sonnet: 3*1 + 15*2 + 0.3*3 + 3.75*4 + 6*5 = 78.9
-# Opus-5-5: 4*1 + 20*2 + 0.2*3 + 5*4 + 8*5 = 104.6
+# Sonnet-5-6: 2*1 + 10*2 + 0.1*3 + 2.5*4 + 4*5 = 52.3
+# Opus-5-6: 4*1 + 20*2 + 0.2*3 + 5*4 + 8*5 = 104.6
 # ---------------------------------------------------------------------------
 os.makedirs(f"{ROOT}/D/logs", exist_ok=True)
 with open(f"{ROOT}/D/logs/2026-09-20.costs.jsonl", "w") as f:
-    f.write(row("impl", "claude-sonnet-4-6", "Sonnet", "ds-1.md", "D-s1", 78.9,
+    f.write(row("impl", "claude-sonnet-4-6", "Sonnet", "ds-1.md", "D-s1", 52.3,
                 inp=1000000, out=2000000, cr=3000000, w5=4000000, w1=5000000) + "\n")
     f.write(row("impl", "claude-opus-5", "Opus", "do-1.md", "D-o1", 104.6,
                 inp=1000000, out=2000000, cr=3000000, w5=4000000, w1=5000000) + "\n")
 
 # ---------------------------------------------------------------------------
-# Fixture E -- opus-cheaper arm (sonnet $15, opus $14)
+# Fixture E -- opus-cheaper arm (sonnet $10, opus $9)
 # ---------------------------------------------------------------------------
 os.makedirs(f"{ROOT}/E/logs", exist_ok=True)
 with open(f"{ROOT}/E/logs/2026-09-20.costs.jsonl", "w") as f:
     for k in range(1, 21):
         f.write(row("impl", "claude-sonnet-4-6", "Sonnet", f"es-{k}.md", f"E-s{k}",
-                    round(1000000 * 15 / 1e6, 4), out=1000000) + "\n")
+                    round(1000000 * 10 / 1e6, 4), out=1000000) + "\n")
     for k in range(1, 21):
         f.write(row("impl", "claude-opus-5", "Opus", f"eo-{k}.md", f"E-o{k}",
-                    round(700000 * 20 / 1e6, 4), out=700000) + "\n")
+                    round(450000 * 20 / 1e6, 4), out=450000) + "\n")
 
 # ---------------------------------------------------------------------------
 # Fixture F -- n=19 sample floor (C with 19 Sonnet rows)
@@ -169,10 +169,10 @@ os.makedirs(f"{ROOT}/F/logs", exist_ok=True)
 with open(f"{ROOT}/F/logs/2026-09-20.costs.jsonl", "w") as f:
     for k in range(1, 20):  # 19 Sonnet rows
         f.write(row("impl", "claude-sonnet-4-6", "Sonnet", f"fs-{k}.md", f"F-s{k}",
-                    round(1000000 * 15 / 1e6, 4), out=1000000) + "\n")
+                    round(1000000 * 10 / 1e6, 4), out=1000000) + "\n")
     for k in range(1, 21):
         f.write(row("impl", "claude-opus-5", "Opus", f"fo-{k}.md", f"F-o{k}",
-                    round(788000 * 20 / 1e6, 4), out=788000) + "\n")
+                    round(526000 * 20 / 1e6, 4), out=526000) + "\n")
 
 print("Fixtures written OK")
 PY
@@ -187,16 +187,16 @@ assert_eq "$S_N" "20" "Sonnet n=20"
 assert_eq "$O_N" "20" "Opus n=20"
 S_MED=$(jget "$TMPROOT/A/out.json" "groups.Sonnet.median")
 O_MED=$(jget "$TMPROOT/A/out.json" "groups.Opus.median")
-assert_close "$S_MED" "15.75" "Sonnet median=15.75"
+assert_close "$S_MED" "10.5" "Sonnet median=10.5"
 assert_close "$O_MED" "21.0" "Opus median=21.0"
 S_MEAN=$(jget "$TMPROOT/A/out.json" "groups.Sonnet.mean")
-assert_close "$S_MEAN" "15.75" "Sonnet mean=15.75"
+assert_close "$S_MEAN" "10.5" "Sonnet mean=10.5"
 S_P25=$(jget "$TMPROOT/A/out.json" "groups.Sonnet.p25")
 S_P75=$(jget "$TMPROOT/A/out.json" "groups.Sonnet.p75")
 S_P90=$(jget "$TMPROOT/A/out.json" "groups.Sonnet.p90")
-assert_close "$S_P25" "8.625" "Sonnet p25=8.625"
-assert_close "$S_P75" "22.875" "Sonnet p75=22.875"
-assert_close "$S_P90" "27.15" "Sonnet p90=27.15"
+assert_close "$S_P25" "5.75" "Sonnet p25=5.75"
+assert_close "$S_P75" "15.25" "Sonnet p75=15.25"
+assert_close "$S_P90" "18.1" "Sonnet p90=18.1"
 O_P25=$(jget "$TMPROOT/A/out.json" "groups.Opus.p25")
 O_P75=$(jget "$TMPROOT/A/out.json" "groups.Opus.p75")
 O_P90=$(jget "$TMPROOT/A/out.json" "groups.Opus.p90")
@@ -224,7 +224,7 @@ assert_eq "$S_REDO" "1" "Sonnet redo_plans=1"
 assert_close "$S_RRATE" "0.0526" "Sonnet redo_rate=0.0526"
 assert_close "$S_SPP" "1.0526" "Sonnet sessions_per_plan=1.0526"
 assert_eq "$S_CPL" "9" "Sonnet completed_plans=9"
-assert_close "$S_CPPM" "9.0" "Sonnet cost_per_completed_plan_median=9.0"
+assert_close "$S_CPPM" "6.0" "Sonnet cost_per_completed_plan_median=6.0"
 O_PLANS=$(jget "$TMPROOT/A/out.json" "groups.Opus.plans")
 O_REDO=$(jget "$TMPROOT/A/out.json" "groups.Opus.redo_plans")
 O_RRATE=$(jget "$TMPROOT/A/out.json" "groups.Opus.redo_rate")
@@ -240,7 +240,7 @@ printf '\n=== case_verdict_sonnet_cheaper (Fixture A) ===\n'
 A_VERDICT=$(jget "$TMPROOT/A/out.json" "verdict")
 A_GAP=$(jget "$TMPROOT/A/out.json" "gap")
 assert_eq "$A_VERDICT" "sonnet-cheaper" "verdict=sonnet-cheaper"
-assert_close "$A_GAP" "0.333333" "gap=0.333333"
+assert_close "$A_GAP" "1.0" "gap=1.0"
 grep -qx 'verdict: sonnet-cheaper' "$TMPROOT/A/report.md" \
     && h_pass "report.md contains bare verdict line" \
     || h_fail "report.md missing bare verdict line"
@@ -256,7 +256,7 @@ printf '\n=== case_boundary_over_5pct (Fixture C) ===\n'
 "$SCRIPT" --nightly-dir "$TMPROOT/C" --out "$TMPROOT/C/report.md" --json > "$TMPROOT/C/out.json" 2>/dev/null
 C_GAP=$(jget "$TMPROOT/C/out.json" "gap")
 C_VERDICT=$(jget "$TMPROOT/C/out.json" "verdict")
-assert_close "$C_GAP" "0.050667" "C gap=0.050667"
+assert_close "$C_GAP" "0.052" "C gap=0.052"
 assert_eq "$C_VERDICT" "sonnet-cheaper" "C verdict=sonnet-cheaper"
 
 printf '\n=== case_rate_mapping (Fixture D) ===\n'
@@ -265,7 +265,7 @@ D_S_MED=$(jget "$TMPROOT/D/out.json" "groups.Sonnet.median")
 D_O_MED=$(jget "$TMPROOT/D/out.json" "groups.Opus.median")
 D_SELFCHK=$(jget "$TMPROOT/D/out.json" "sonnet_self_check_median_rel_err")
 D_VERDICT=$(jget "$TMPROOT/D/out.json" "verdict")
-assert_close "$D_S_MED" "78.9" "D Sonnet median=78.9"
+assert_close "$D_S_MED" "52.3" "D Sonnet median=52.3"
 assert_close "$D_O_MED" "104.6" "D Opus median=104.6"
 assert_close "$D_SELFCHK" "0.0" "D self_check=0.0"
 assert_eq "$D_VERDICT" "insufficient-sample" "D verdict=insufficient-sample (n=1 each)"
@@ -274,7 +274,7 @@ printf '\n=== case_opus_cheaper (Fixture E) ===\n'
 "$SCRIPT" --nightly-dir "$TMPROOT/E" --out "$TMPROOT/E/report.md" --json > "$TMPROOT/E/out.json" 2>/dev/null
 E_GAP=$(jget "$TMPROOT/E/out.json" "gap")
 E_VERDICT=$(jget "$TMPROOT/E/out.json" "verdict")
-assert_close "$E_GAP" "-0.066667" "E gap=-0.066667"
+assert_close "$E_GAP" "-0.1" "E gap=-0.1"
 assert_eq "$E_VERDICT" "opus-cheaper" "E verdict=opus-cheaper"
 
 printf '\n=== case_min_sample_19 (Fixture F) ===\n'

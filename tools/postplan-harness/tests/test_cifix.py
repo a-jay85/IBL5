@@ -64,7 +64,7 @@ class TestFailedJobRefs:
 
 class TestConstants:
     def test_ci_fix_model_is_opus_5_5(self):
-        assert cifix.CI_FIX_MODEL_ID == "claude-opus-5-5"
+        assert cifix.CI_FIX_MODEL_ID == "claude-opus-5-6"
         assert cifix.CI_FIX_MODEL != "sonnet"
 
 
@@ -237,7 +237,7 @@ class TestCiFixGatePathDeny:
 
         audit = _audit(out)
         assert "phase7 ci-fix: gate-path edit detected in fix commit replay-sha-" in audit
-        assert "phase7 ci-fix attempt 1: model=claude-opus-5-5 outcome=error:gate-path-edit" in audit
+        assert "phase7 ci-fix attempt 1: model=claude-opus-5-6 outcome=error:gate-path-edit" in audit
         # Loop stopped: no second attempt, no rewatch-driven "fixed".
         assert "ci-fix attempt 2:" not in audit
         assert "outcome=fixed" not in audit

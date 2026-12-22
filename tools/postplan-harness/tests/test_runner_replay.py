@@ -1483,7 +1483,7 @@ def test_phase7_incident_red_ci_is_fixed_and_rewatched(monkeypatch, tmp_path):
     assert res.ci_outcome == "green"
     assert res.ci_head == "replay-sha-2"
     audit = _audit(out)
-    assert "phase7 ci-fix attempt 1: model=claude-opus-5-5 outcome=fixed" in audit
+    assert "phase7 ci-fix attempt 1: model=claude-opus-5-6 outcome=fixed" in audit
     git = _TwoShaLiveGit.instances[-1]
     assert any(m.startswith("fix: address Phase 7 CI failures (attempt 1)")
                for m in git.commit_messages)
@@ -1601,7 +1601,7 @@ def test_phase7_no_change_probes_rerun_and_clears_flaky(monkeypatch, tmp_path):
         fixture=fx,
     )
     audit = _audit(out)
-    assert "attempt 1: model=claude-opus-5-5 outcome=no-change" in audit
+    assert "attempt 1: model=claude-opus-5-6 outcome=no-change" in audit
     assert "rerun probe: outcome=flaky-green" in audit
     acts = _actions(out)
     rerun_ids = {a.get("run_id") for a in acts if a.get("action") == "run_rerun_failed"}
@@ -1646,7 +1646,7 @@ def test_phase7_fix_call_uses_opus_5_5(monkeypatch, tmp_path):
     ci_fix_argvs = [argv for purpose, argv in llm_out.tooled_argvs if purpose == "ci-fix"]
     assert ci_fix_argvs, "no ci-fix call was made"
     for argv in ci_fix_argvs:
-        assert "claude-opus-5-5" in argv
+        assert "claude-opus-5-6" in argv
         assert all("claude-sonnet" not in a for a in argv)
 
 

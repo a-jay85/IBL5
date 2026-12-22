@@ -305,7 +305,7 @@ fx_setup() {
         '       fi ;;' \
         'esac'
     mkstub "$MAINR/bin/lib/plan-model-consistency" '[ -f "$FX_T/mode.judge" ] && cat "$FX_T/mode.judge" || echo MANUAL_COUNT=0'
-    mkstub "$MAINR/bin/lib/plan-impl-model" 'echo claude-opus-5-5'
+    mkstub "$MAINR/bin/lib/plan-impl-model" 'echo claude-opus-5-6'
     mkstub "$MAINR/bin/discord-dm" \
         'msg=$(cat)' \
         'echo "discord-dm $*" >> "$FX_T/calls"' \
@@ -1687,7 +1687,7 @@ EOF
 test_judge_manual_row_non_opus() {
     fx_setup
     printf 'MANUAL_COUNT=1\n' > "$T/mode.judge"
-    mkstub "$MAINR/bin/lib/plan-impl-model" 'echo claude-sonnet-5-5'
+    mkstub "$MAINR/bin/lib/plan-impl-model" 'echo claude-sonnet-5-6'
     fx_go
     post_has "judge-required" "a manual row on a non-Opus plan needs the judge"
     no_call '^claude' "no claude"

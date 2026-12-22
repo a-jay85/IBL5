@@ -1,6 +1,6 @@
 ---
 description: Rationale behind agent-tiering.md: direct tool calls vs. spawns, nested sub-agents, fan-out, Sonnet pins, Explore tiers, and the /plan orchestrator.
-last_verified: 2026-12-18
+last_verified: 2026-12-21
 paths:
   - ".claude/agents/*.md"
 ---
@@ -44,15 +44,15 @@ Read the two together: logically-distinct-but-dependent is still one agent; logi
 2. **Interactive main thread only.** Under `claude -p` (automouse) an async `Agent` delegate emits nothing on the parent stream for its whole runtime, which is why the automouse watchdog sits at 30 min rather than 10 (`automouse-workflow.md`). Wide concurrent fan-out there multiplies stall-kill exposure. Keep headless runs narrow.
 3. **Width, not depth.** Fanning wider at one level does not license *nesting* — flat fan-out below is unchanged. Same-tier Sonnet→Sonnet delegation also remains waste, concurrent or not.
 
-## Sonnet 5.5 pins, other surfaces
+## Sonnet 5.6 pins, other surfaces
 
-The resident file lists Explore and `sonnet-5-5`. The rest, each carrying its own pin in the def or skill frontmatter:
+The resident file lists Explore and `sonnet-5-6`. The rest, each carrying its own pin in the def or skill frontmatter:
 
 | Surface | Def / File | Spawn / invoke with |
 |---------|-----------|---------------------|
 | **Automouse impl delegates** | `.claude/agents/automouse-delegate.md` | `subagent_type: "automouse-delegate"`, omit `model`. Fired by `bin/automouse/prompt-impl` for each `### Delegate` packet. |
 | **Plan architect (Sonnet tier)** | `.claude/agents/plan-architect-sonnet.md` | `subagent_type: "plan-architect-sonnet"`, omit `model`. Selected by `/plan` Step 3 precedence. |
-| **`/pr-review` and `/security-audit` runners** | Their `SKILL.md` frontmatter | `model: claude-sonnet-5-5` in frontmatter; no spawn change. |
+| **`/pr-review` and `/security-audit` runners** | Their `SKILL.md` frontmatter | `model: claude-sonnet-5-6` in frontmatter; no spawn change. |
 
 ## Boundary keys on task type, not model capability
 
@@ -60,7 +60,7 @@ The Opus-only column (final code review, diff-triage, rule/ADR authoring, novel 
 
 ## Nested Sub-Agents — One Carve-Out, Otherwise Unused
 
-Sub-agents can spawn sub-agents. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is **3** in `~/.claude/settings.json`. We keep **flat fan-out**: the orchestrator session owns every fan-out and absorbs every agent's output. Do not nest in `/pr-review`, `/security-audit`, `/post-plan`, or automouse. **One carve-out, in `/plan` only:** `plan-architect` and `plan-architect-xhigh` may spawn at most **one** `Explore` for a question that surfaces mid-design (`.claude/skills/plan/_architect-contract.md` § Mid-design exploration). That subtree terminates. `Explore` denies `Agent`, adding a depth rather than a tree. Every other in-repo def (`plan-architect-sonnet`, `sonnet-5-5`, `automouse-delegate`) and `~/.claude/agents/Explore.md` denies `Agent` outright, which is what keeps the carve-out a carve-out rather than a general loosening. Budget: ≤1 `Explore` per architect invocation, on top of the `/plan` Step-2 cap of 2. Run-wide ceiling: **3**. The orchestrator owns triage: the pipelines keep review/triage **in the orchestrator session** by design, whatever tier it runs at, because a coordinator would blind the orchestrator to the findings it filtered and delegated judgment degrades (see § Boundary keys). `/post-plan` is a single-context state machine whose Phase 3/5/6.5 gates read from main-session context.
+Sub-agents can spawn sub-agents. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is **3** in `~/.claude/settings.json`. We keep **flat fan-out**: the orchestrator session owns every fan-out and absorbs every agent's output. Do not nest in `/pr-review`, `/security-audit`, `/post-plan`, or automouse. **One carve-out, in `/plan` only:** `plan-architect` and `plan-architect-xhigh` may spawn at most **one** `Explore` for a question that surfaces mid-design (`.claude/skills/plan/_architect-contract.md` § Mid-design exploration). That subtree terminates. `Explore` denies `Agent`, adding a depth rather than a tree. Every other in-repo def (`plan-architect-sonnet`, `sonnet-5-6`, `automouse-delegate`) and `~/.claude/agents/Explore.md` denies `Agent` outright, which is what keeps the carve-out a carve-out rather than a general loosening. Budget: ≤1 `Explore` per architect invocation, on top of the `/plan` Step-2 cap of 2. Run-wide ceiling: **3**. The orchestrator owns triage: the pipelines keep review/triage **in the orchestrator session** by design, whatever tier it runs at, because a coordinator would blind the orchestrator to the findings it filtered and delegated judgment degrades (see § Boundary keys). `/post-plan` is a single-context state machine whose Phase 3/5/6.5 gates read from main-session context.
 
 **Depth, not width.** This constrains *nesting*, not how many agents one level runs at once. § Fan out by independence governs width and leaves this untouched. Width is explicitly allowed; the load-bearing reason is orchestrator-owns-triage, which is width-independent.
 
@@ -106,11 +106,11 @@ Getting to a Sonnet orchestrator from an Opus session: the operative rule is in 
 
 ## Explore Agent Tiering
 
-Two actors spawn Explore in a `/plan` run: the orchestrator at Step 2 (≤2) and the Opus `plan-architect` defs mid-design (≤1 each). Tier per prompt. Explore is pinned to Sonnet 5.5; the choice below is Haiku vs Sonnet 5.5 for the task.
+Two actors spawn Explore in a `/plan` run: the orchestrator at Step 2 (≤2) and the Opus `plan-architect` defs mid-design (≤1 each). Tier per prompt. Explore is pinned to Sonnet 5.6; the choice below is Haiku vs Sonnet 5.6 for the task.
 
 | Tier | Model param | Use for Explore | Examples |
 |------|-------------|-----------------|---------|
 | **Haiku** | `model: "haiku"` | Enumeration, single-file lookups, grep-and-list | "find all callers of getTeamByName", "does column X exist in migration Y" |
-| **Sonnet 5.5** | *omit `model`* | Multi-hop traces, cross-module synthesis, open-ended investigation | "trace the encoding pipeline from .plr read to Team page" |
+| **Sonnet 5.6** | *omit `model`* | Multi-hop traces, cross-module synthesis, open-ended investigation | "trace the encoding pipeline from .plr read to Team page" |
 
-**Heuristic:** notice connections / judge relevance / trace data flow → omit `model` (Sonnet 5.5). Answerable by grep + format → `model: "haiku"`.
+**Heuristic:** notice connections / judge relevance / trace data flow → omit `model` (Sonnet 5.6). Answerable by grep + format → `model: "haiku"`.

@@ -1,7 +1,7 @@
 ---
 name: automouse-delegate
-description: Runs one `### Delegate` packet from a plan phase in an automouse run. Spawned by name from bin/automouse/prompt-impl and pinned to Sonnet 5.5, so omit the model param.
-model: claude-sonnet-5-5
+description: Runs one `### Delegate` packet from a plan phase in an automouse run. Spawned by name from bin/automouse/prompt-impl and pinned to Sonnet 5.6, so omit the model param.
+model: claude-sonnet-5-6
 disallowedTools: Agent, Artifact, ExitPlanMode
 ---
 

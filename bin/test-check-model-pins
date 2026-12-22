@@ -48,7 +48,7 @@ want_absent() { # label output token
 }
 
 OPUS=claude-opus; SONNET=claude-sonnet; HAIKU=claude-haiku
-CUR_SONNET="$SONNET-5-5"; CUR_OPUS="$OPUS-5-5"
+CUR_SONNET="$SONNET-5-6"; CUR_OPUS="$OPUS-5-6"
 STALE_SONNET="$SONNET-4-6"
 BARE_OPUS="$OPUS-5"
 DATED_HAIKU="$HAIKU-4-5-20251001"

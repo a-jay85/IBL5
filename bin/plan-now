@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# bin/plan-now — fire a detached headless Sonnet 5.5 session that RUNS a drafted
+# bin/plan-now — fire a detached headless Sonnet 5.6 session that RUNS a drafted
 # /plan handoff prompt, replacing the manual "paste this into a fresh session" step
 # at the end of the /plan-prompt skill.
 #
@@ -11,7 +11,7 @@
 #                                           #   bin/automouse/run plan <slug> right away)
 #   bin/plan-now --queue <prompt-file>      # accepted, no effect: every passing plan queues
 #   bin/plan-now --kick <prompt-file>       # queue at the front, then start bin/automouse/run plan <slug> at once
-#   bin/plan-now --model opus <prompt-file> # orchestrator model (default claude-sonnet-5-5)
+#   bin/plan-now --model opus <prompt-file> # orchestrator model (default claude-sonnet-5-6)
 #   bin/plan-now --no-dm <prompt-file>      # ... and skip the finish DM
 #   bin/plan-now --tier-ok "reason" ...     # suppress the tier mismatch gate with a reason
 #   bin/plan-now --resume <run-id>          # continue a FAILED run's own claude session
@@ -37,7 +37,7 @@
 #   Pre-flight tier gate: compares the declared tier in the prompt
 #   against bin/plan-tier-hint. Exits 4 when the declared and hinted tiers differ AND
 #   at least one is xhigh. Gate is advisory — always overridable with --tier-ok "reason".
-#   The hint is one Opus 5.5 judge call (bin/plan-tier-hint) fed the /plan task line
+#   The hint is one Opus 5.6 judge call (bin/plan-tier-hint) fed the /plan task line
 #   as --desc and the whole prompt file as --brief. The hint drops every MUST route to / plan-architect line from both
 #   before the judge reads them, so the declared tier never reaches the judge.
 #   The hint prints default on any judge failure, so a broken judge still runs the
@@ -71,7 +71,7 @@
 #     `nohup … &` fired from Claude Code's Bash tool shares the tool-shell's
 #     process group and dies with it, so launchd is load-bearing here too.
 #   - headless /plan: the invocation bin/bug-pipeline-tick drive_ready_for_plan()
-#     already runs in production (claude -p "/plan …" --model claude-sonnet-5-5
+#     already runs in production (claude -p "/plan …" --model claude-sonnet-5-6
 #     --dangerously-skip-permissions).
 #
 # The run IDENTIFIES ITS OWN PLAN: the coda tells it to end its FINAL message with
@@ -129,7 +129,7 @@ set -euo pipefail
 # value's rationale live at the timeout call site.
 RUN_TIMEOUT=10800
 
-MODEL="claude-sonnet-5-5"
+MODEL="claude-sonnet-5-6"
 NOTIFY=1
 PROMPT_SRC=""
 TIER_OK_REASON=""

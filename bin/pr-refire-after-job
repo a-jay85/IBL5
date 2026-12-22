@@ -20,11 +20,11 @@
 #              .result). Old .result/.rc/.pid files are removed first. Takes only --result.
 #              Start the waiter with a second call that reads <stem>.pid.
 #              Tier. A prompt with a line that is exactly "fix-job-tier: simple" is a simple job. Any
-#              other prompt runs as before: one claude-opus-5-5 call, no retry, no outcome line.
-#              A simple job runs claude-sonnet-5-5 --effort high first, with FORCE_PROMPT_CACHING_5M=1.
+#              other prompt runs as before: one claude-opus-5-6 call, no retry, no outcome line.
+#              A simple job runs claude-sonnet-5-6 --effort high first, with FORCE_PROMPT_CACHING_5M=1.
 #              When <stem>.result is then missing or its first line does not start with "pass:", the job
 #              moves it to <stem>.sonnet.result (the log to <stem>.sonnet.log) and reruns once on
-#              claude-opus-5-5 --effort high, without the 5-minute cache, with <stem>.retry.txt (a fixed
+#              claude-opus-5-6 --effort high, without the 5-minute cache, with <stem>.retry.txt (a fixed
 #              preamble, then the prompt). A call stopped by the alarm (exit 142) counts as a miss.
 #              "blocked: post-plan run live" and "blocked: rebase conflict with master" get no retry.
 #              Never a second retry. PRRA_JOB_TIMEOUT caps each attempt. <stem>.rc is written once, after
@@ -196,12 +196,12 @@ launch_job() {
       # on the 56 jobs that never waited over 5 minutes between calls, and about 5% more across all 82: a long
       # wait (mostly on CI) lets the cache lapse, and the next call re-writes the whole context. A simple job is
       # told not to wait on CI. The Opus retry keeps the default cache, since it may wait. bin/jsb-port-local does the same.
-      printf 'FORCE_PROMPT_CACHING_5M=1 CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-sonnet-5-5 --effort high > %s 2>&1\n' \
+      printf 'FORCE_PROMPT_CACHING_5M=1 CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-sonnet-5-6 --effort high > %s 2>&1\n' \
         "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
       # Retry gate: only a line 1 starting "pass:" passes. The two walls Opus would hit too get no retry. n caps it at one retry.
       printf 'rc=$?\nn=1\ncase "$(head -n 1 %s 2>/dev/null)" in\n  pass:*) o=sonnet-pass ;;\n  "blocked: post-plan run live"*|"blocked: rebase conflict with master"*) o=sonnet-blocked ;;\n  *) o=retry ;;\nesac\nwhile [ "$o" = retry ] && [ "$n" -lt 2 ]; do\n  n=$((n + 1))\n  mv -f %s %s 2>/dev/null\n  mv -f %s %s 2>/dev/null\n' \
         "$(shq "$RESULT")" "$(shq "$RESULT")" "$(shq "$STEM.sonnet.result")" "$(shq "$STEM.log")" "$(shq "$STEM.sonnet.log")" &&
-      printf '  CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-5 --effort high > %s 2>&1\n' \
+      printf '  CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-6 --effort high > %s 2>&1\n' \
         "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$STEM.retry.txt")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the one Opus retry of the same unattended prep job; perl alarm caps the run
       printf '  rc=$?\n  case "$(head -n 1 %s 2>/dev/null)" in pass:*) o="sonnet-fail->opus-pass" ;; *) o=retry ;; esac\ndone\n[ "$o" = retry ] && o="sonnet-fail->opus-fail"\nprintf "%%s\\t#%%s\\t%%s\\t%%s\\t%%s\\n" "$(date +%%FT%%T)" %s "$o" "$rc" %s >> %s\necho "$rc" > %s\nrm -f %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' \
         "$(shq "$RESULT")" "$N" "$(shq "$RESULT")" "$(shq "$outdir/prep-outcomes.tsv")" "$(shq "$STEM.rc")" "$(shq "$STEM.retry.txt")" "$(shq "$stamp")"
@@ -210,7 +210,7 @@ launch_job() {
     { printf '#!/usr/bin/env bash\ncd %s || exit 2\necho "$$" > %s\n' "$(shq "$PWD")" "$(shq "$STEM.pid")" &&
       # The claude line has its own printf whose format does not start with #. check-claude-cli-invocation
       # reads a format starting with # as one comment line and finds no call in it.
-      printf 'CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-5 > %s 2>&1\n' \
+      printf 'CLAUDE_HEADLESS=1 CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 perl -e "alarm shift; exec @ARGV or exit 127" %s %s/claude -p "$(cat %s)" --dangerously-skip-permissions --model claude-opus-5-6 > %s 2>&1\n' \
         "$jtimeout" "$(shq "${claude_bin%/*}")" "$(shq "$PROMPT")" "$(shq "$STEM.log")" &&  # claude-perm-ok: the unattended prep job edits, commits and pushes on the PR worktree; perl alarm caps the run
       printf 'rc=$?\necho "$rc" > %s\ntouch %s\nrm -f "$0"\nexit "$rc"\n' "$(shq "$STEM.rc")" "$(shq "$stamp")"
     } > "$jscript" && chmod +x "$jscript" || exit 2

@@ -64,7 +64,7 @@ source "$REPO_ROOT/bin/lib/bug-bot-dist.sh"
 PLANS_DIR="$(plans_dir BUG_PIPELINE_PLANS_DIR)"
 IDLE_SECS="${BUG_PIPELINE_IDLE_SECS:-3600}"
 BACKOFF_SECS="${BUG_PIPELINE_BACKOFF_SECS:-1800}"
-CLASSIFY_MODEL="${BUG_PIPELINE_CLASSIFY_MODEL:-claude-sonnet-5-5}"
+CLASSIFY_MODEL="${BUG_PIPELINE_CLASSIFY_MODEL:-claude-sonnet-5-6}"
 CLAUDE_TIMEOUT="${BUG_PIPELINE_CLAUDE_TIMEOUT:-120}"
 CLASSIFY_PROMPT_FILE="${BUG_PIPELINE_CLASSIFY_PROMPT:-$SCRIPT_DIR/bug-pipeline-classify-prompt}"
 STRUCTURED_THINK_LINE='Think the problem through before you answer.'
@@ -165,7 +165,7 @@ file_and_close_row() { # row_json
 HUNT_PROMPT_FILE="${BUG_PIPELINE_HUNT_PROMPT:-$SCRIPT_DIR/bug-pipeline-hunter-prompt}"
 # Opus only by default: a Sonnet tier that returns a plausible but incomplete "fixed" never
 # escalates, so Opus never sees it (bug 4 / PR #3628). An override may list several models cheap→dear.
-HUNT_MODELS="${BUG_PIPELINE_HUNT_MODELS:-claude-opus-5-5}"
+HUNT_MODELS="${BUG_PIPELINE_HUNT_MODELS:-claude-opus-5-6}"
 HUNTER_TIMEOUT_SECS="${BUG_PIPELINE_HUNTER_TIMEOUT:-1800}"
 HUNT_LOG="${BUG_PIPELINE_HUNT_LOG:-$HOME/.claude/logs/bug-pipeline-hunt.log}"
 # Liveness heartbeat: epoch of the last tick START (bin/bug-pipeline-check reads it).
@@ -341,9 +341,10 @@ run_structured_call() {
     local errf; errf="$(mktemp)"
     # NO --dangerously-skip-permissions; empty --allowedTools = deny-all (capability starvation).
     # --effort high is pinned so the call never inherits the interactive /effort setting.
-    # The appended think-first line follows Anthropic's Sonnet 5.5 guidance for
-    # schema-constrained answers that need a few steps of reasoning: at lower effort the
-    # model often answers with no thinking at all.
+    # The appended think-first line was added on Anthropic's Sonnet 5.5 guidance for
+    # schema-constrained answers that need a few steps of reasoning (at lower effort the
+    # model often answers with no thinking at all) and kept on 5.6, where the default
+    # effort is also medium.
     CJ_OUT="$(timeout "$CLAUDE_TIMEOUT" "$CLAUDE_BIN" -p "$1" \
         --model "$CLASSIFY_MODEL" \
         --effort high \

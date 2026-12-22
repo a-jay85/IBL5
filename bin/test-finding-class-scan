@@ -378,7 +378,7 @@ case_classifier_invocation() {
     local args env prompt open close
     args="$(cat "$STUB_DIR/claude.args")"
     env="$(cat "$STUB_DIR/claude.env")"
-    expect_has "row 16: argv holds the model" "$args" "claude-sonnet-5-5"
+    expect_has "row 16: argv holds the model" "$args" "claude-sonnet-5-6"
     expect_has "row 16: argv holds --json-schema" "$args" "--json-schema"
     expect_has "row 16: argv holds --max-budget-usd" "$args" "--max-budget-usd"
     expect_has "row 16: argv holds --output-format json" "$args" "--output-format"

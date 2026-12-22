@@ -19,7 +19,7 @@ usage() {
     cat <<'EOF'
 Usage: bin/check-model-pins
 
-CI gate: scans tracked files for Claude model ids (for example claude-opus-5-5)
+CI gate: scans tracked files for Claude model ids (for example claude-opus-5-6)
 and exits 1 if any id is not listed in bin/lib/current-models. Paths listed in
 bin/lib/model-pins-allowlist are skipped.
 

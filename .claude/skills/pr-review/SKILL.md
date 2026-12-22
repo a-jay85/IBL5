@@ -5,8 +5,8 @@ allowed-tools: Bash(gh pr diff:*), Bash(gh pr view:*), Bash(gh pr comment:*),
 name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
-model: claude-sonnet-5-5
-last_verified: 2026-12-20
+model: claude-sonnet-5-6
+last_verified: 2026-12-21
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -80,9 +80,9 @@ Launch applicable agents in parallel. Each agent receives:
 - Directory-specific CLAUDE.md content(s) from Step 2d (if any)
 
 **Model tiers** (see `agent-tiering.md` for rationale):
-- Agent A (Architecture + Bug detection + DB performance + Git history + Code comments): **Sonnet 5.5** (`subagent_type: "sonnet-5-5"`, omit `model`). Skip only when there are no code files and no code comments in the diff. Omit Sections 1 to 3 on an engine-only diff, the DB section if no PHP, the git-history section if there is no PHP or 50 or fewer PHP lines changed, and the code-comments section if the diff has no code comments.
+- Agent A (Architecture + Bug detection + DB performance + Git history + Code comments): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Skip only when there are no code files and no code comments in the diff. Omit Sections 1 to 3 on an engine-only diff, the DB section if no PHP, the git-history section if there is no PHP or 50 or fewer PHP lines changed, and the code-comments section if the diff has no code comments.
 - Agent C (Previous PRs): **Haiku**. Skip if no modified (non-added) files.
-- Agent E (Shell / Workflow / Agent-prose): **Sonnet 5.5** (`subagent_type: "sonnet-5-5"`, omit `model`). Skip unless the Step 2b file list contains a file under a `bin/` directory, a `*.sh`, a `.github/workflows/*.yml`, or a `.claude/**.md`.
+- Agent E (Shell / Workflow / Agent-prose): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Skip unless the Step 2b file list contains a file under a `bin/` directory, a `*.sh`, a `.github/workflows/*.yml`, or a `.claude/**.md`.
 
 Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 

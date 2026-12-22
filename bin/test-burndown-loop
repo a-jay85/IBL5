@@ -799,7 +799,7 @@ test_batch_env_and_prompt() {
     assert_contains env_prompt:optin "$line" "OPTIN=1"
     assert_contains env_prompt:sid "$line" "SID=$sid"
     assert_contains env_prompt:skip-perms "$line" "--dangerously-skip-permissions"
-    assert_contains env_prompt:model "$line" "--model claude-sonnet-5-5"
+    assert_contains env_prompt:model "$line" "--model claude-sonnet-5-6"
     assert_contains env_prompt:sentinel "$line" "BURNDOWN-LOOP: none-selected"
 }
 
@@ -1693,7 +1693,7 @@ test_unblock_chosen_at_ceiling() {
     assert_contains unblock:decision "$OUT" "decision=unblock open=15 ceiling=15 prs=3:conflict,5:red"
     assert_contains unblock:optin-unset "$calls_txt" "OPTIN=unset"
     assert_contains unblock:deny "$calls_txt" "--disallowedTools Bash(gh pr merge:*)"
-    assert_contains unblock:model "$calls_txt" "--model claude-sonnet-5-5"
+    assert_contains unblock:model "$calls_txt" "--model claude-sonnet-5-6"
     assert_contains unblock:name "$calls_txt" "--name burndown-unblock-"
     assert_contains unblock:prs-in-prompt "$calls_txt" "3:conflict,5:red"
     assert_contains unblock:cikey-in-prompt "$calls_txt" "/bin/pr-ci-key --log <n>"
@@ -1860,7 +1860,7 @@ test_scout_fires_when_empty() {
     local scout_call
     scout_call=$(grep -- '--name burndown-scout-' "$T/claude.calls" 2>/dev/null)
     assert_contains scout:decision "$OUT" "decision=scout launch"
-    assert_contains scout:model "$scout_call" "--model claude-opus-5-5"
+    assert_contains scout:model "$scout_call" "--model claude-opus-5-6"
     assert_contains scout:optin-unset "$scout_call" "OPTIN=unset"
     assert_contains scout:skill "$scout_call" "/reset-ready"
     assert_file scout:cooldown-file "$STATE/scout.last"

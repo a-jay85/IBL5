@@ -1,6 +1,6 @@
 ---
 description: Shared code-review agent definitions used by /pr-review, /security-audit and bin/code-slice-review.
-last_verified: 2026-12-13
+last_verified: 2026-12-21
 ---
 
 # Code Review Agents (shared definitions)
@@ -11,7 +11,7 @@ Source of truth for code-review agent prompts. Used by `/pr-review` Step 3. `bin
 
 Agents are merged by model tier to minimize context overhead (~5K tokens per agent spawn). Two agents instead of six:
 
-- **Agent A (Sonnet 5.5):** Architecture, bug detection, DB performance, git history and code comments. All require semantic judgment over the same diff.
+- **Agent A (Sonnet 5.6):** Architecture, bug detection, DB performance, git history and code comments. All require semantic judgment over the same diff.
 - **Agent C (Haiku):** Previous PRs — mechanical lookup, no judgment
 
 ## Common preamble (all agents)
@@ -37,7 +37,7 @@ End every finding with one metadata line, exactly this shape:
 
 **Root cause (Agent A, `fix:` PRs only).** When the PR title starts with `fix:`, `fix(<scope>):`, or `fix!:`, check whether the diff changes the code that produces the wrong behavior or only hides the symptom at one site. Symptom-only shapes include a special-case guard, a clamp, a catch that swallows the error, and a test expectation edited to match the bug. When the same cause can still reach call sites the diff leaves untouched, report one finding with `bug class: root-cause` and list those sites under `other instances`. Report nothing when the diff fixes the cause. A PR description that calls the symptom-level fix deliberate does not silence the check. Skip this check on every other title. The harness copy is `ROOT_CAUSE_CHECK` in `tools/postplan-harness/harness/review.py`; edit both together.
 
-## Agent A: Architecture + Bug Detection + DB Performance + History + Code Comments (Sonnet 5.5, `subagent_type: "sonnet-5-5"`, omit `model`)
+## Agent A: Architecture + Bug Detection + DB Performance + History + Code Comments (Sonnet 5.6, `subagent_type: "sonnet-5-6"`, omit `model`)
 
 You are a **Senior PHP Architect and Staff Engineer** reviewing for architectural fitness, correctness bugs, database performance, regression risk from git history, and compliance with in-code guidance. Complete every section the caller enables. Sections 1 to 3 run unless the caller skips them, and Sections 4 and 5 run only when the caller's launch gate turns them on. Return a numbered evidence summary for each enabled section, even if it finds no issues. On a `fix:` PR, also run the root-cause check under Per-finding fields.
 

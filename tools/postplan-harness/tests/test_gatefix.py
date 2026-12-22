@@ -437,7 +437,7 @@ def _fixed_record(**over):
 def test_render_gate_fix_block_contents():
     block = classify.render_gate_fix(_fixed_record())
     assert classify.GATE_FIX_BEGIN in block and classify.GATE_FIX_END in block
-    assert "claude-opus-5-5" in block and "$0.42" in block and "`byte-budget`" in block
+    assert "claude-opus-5-6" in block and "$0.42" in block and "`byte-budget`" in block
     assert "`ibl5/x.php`" in block and "`a.md`" in block
 
 

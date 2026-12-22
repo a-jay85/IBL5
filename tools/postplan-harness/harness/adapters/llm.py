@@ -61,8 +61,8 @@ def _is_auth_failure(text: str) -> bool:
 
 MODEL_MAP = {
     "haiku": "claude-haiku-5-5",
-    "sonnet": "claude-sonnet-5-5",
-    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-6",
+    "opus": "claude-opus-5-6",
 }
 
 # Explicit allowlist, NOT MODEL_MAP.get(model, model) pass-through: a typo or `fable`

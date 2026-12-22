@@ -312,7 +312,7 @@ PLAN="$(plan_of "$SB")"; R="$(runner_of "$SB")"
 { [ -n "$R" ] && grep -q "cd '$SB/wts/docs-stale-refresh-[^/']*' && CLAUDE_HEADLESS=1" "$R" \
     && grep -qF -- "'--issue=4242'" "$R" \
     && grep -q 'ibl5/docs/foo.md,README.md' "$R" \
-    && grep -q 'claude-sonnet-5-5' "$R"; } \
+    && grep -q 'claude-sonnet-5-6' "$R"; } \
   && ok "(1) runner carries cd-to-worktree + doc-fix prompt + SIG + the split's --issue=N" \
   || bad "(1) runner composition"
 { [ "$(submit_count "$SB")" = 1 ] && [ -n "$R" ] && [ -f "$R" ]; } \
@@ -1557,7 +1557,7 @@ RC20C=0; exec_runner "$R20C" "$SB/run20c" || RC20C=$?
   || bad "(20c) runner execution: prompt delivery"
 { [ "$(cat "$SB/run20c/cwd" 2>/dev/null)" = "$(cd "$WD20C" && pwd -P)" ] \
     && [ "$(cat "$SB/run20c/headless" 2>/dev/null)" = "1" ] \
-    && grep -qxF -- '--model' "$SB/run20c/args" && grep -qxF 'claude-sonnet-5-5' "$SB/run20c/args" \
+    && grep -qxF -- '--model' "$SB/run20c/args" && grep -qxF 'claude-sonnet-5-6' "$SB/run20c/args" \
     && grep -qxF -- '--session-id' "$SB/run20c/args" \
     && grep -qxF -- '--name' "$SB/run20c/args" && grep -qxF "$LABEL20C" "$SB/run20c/args"; } \
   && ok "(20c) runner execution: cwd = worktree, CLAUDE_HEADLESS=1, model/session-id/name flags" \

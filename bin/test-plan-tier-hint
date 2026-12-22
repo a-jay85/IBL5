@@ -387,7 +387,7 @@ echo
 echo "== J13 judge call contract =="
 reset_recorder
 run_hint "$BASE_TMP/judge-rec" --desc 'Drop the human signoff floor' --files 'bin/a,bin/b'
-expect_eq "J13 --model is claude-opus-5-5" "[claude-opus-5-5]" "$(arg_after --model)"
+expect_eq "J13 --model is claude-opus-5-6" "[claude-opus-5-6]" "$(arg_after --model)"
 expect_eq "J13 --effort is high" "[high]" "$(arg_after --effort)"
 expect_eq "J13 --output-format is json" "[json]" "$(arg_after --output-format)"
 expect_eq "J13 --allowedTools carries an empty value" "[]" "$(arg_after --allowedTools)"
@@ -402,7 +402,7 @@ if grep -qxF -- '--dangerously-skip-permissions' "$BASE_TMP/argv"; then
 else
     h_pass "J13 no --dangerously-skip-permissions"
 fi
-for t in 'would a wrong plan be expensive?' '2 times Opus 5.5 per token' \
+for t in 'would a wrong plan be expensive?' '2 times Opus 5.6 per token' \
     'plan-architect-sonnet' 'output format, answer default.' \
     'a design the brief already resolves' \
     'fix the bypasses the task lists' \

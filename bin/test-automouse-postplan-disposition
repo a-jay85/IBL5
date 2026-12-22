@@ -1702,16 +1702,16 @@ prj_case() {
         FAILED=1
     fi
 }
-prj_case prj-declared "$J_DIR/prj-declared.md" claude-opus-5-5 0
-prj_case prj-force-sonnet "$J_DIR/prj-force-sonnet.md" claude-sonnet-5-5 0
-prj_case prj-opus-manual "$J_DIR/prj-opus-manual.md" claude-opus-5-5 1
-prj_case prj-no-manual "$J_DIR/prj-no-manual.md" claude-sonnet-5-5 1
+prj_case prj-declared "$J_DIR/prj-declared.md" claude-opus-5-6 0
+prj_case prj-force-sonnet "$J_DIR/prj-force-sonnet.md" claude-sonnet-5-6 0
+prj_case prj-opus-manual "$J_DIR/prj-opus-manual.md" claude-opus-5-6 1
+prj_case prj-no-manual "$J_DIR/prj-no-manual.md" claude-sonnet-5-6 1
 # Fail closed: a consistency script that errors means the judge runs.
 mkdir -p "$J_DIR/stub/automouse" "$J_DIR/stub/lib"
 printf '#!/usr/bin/env bash\nexit 3\n' > "$J_DIR/stub/lib/plan-model-consistency"
 chmod +x "$J_DIR/stub/lib/plan-model-consistency"
 SELF_DIR="$J_DIR/stub/automouse"
-prj_case prj-script-error "$J_DIR/prj-opus-manual.md" claude-opus-5-5 0
+prj_case prj-script-error "$J_DIR/prj-opus-manual.md" claude-opus-5-6 0
 SELF_DIR="$SCRIPT_DIR/automouse"
 
 if grep -qF 'NEVER judge, tick, or record a verdict for a Truly-manual row' "$SCRIPT_DIR/automouse/prompt-impl"; then

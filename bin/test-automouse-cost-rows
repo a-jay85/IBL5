@@ -269,7 +269,7 @@ printf '\n-- pricer: price staleness is loud --\n'
 
 # 20/21. Past price_expiry the pricer must WARN on stderr and flag price_stale,
 #        so a silently-wrong price table cannot survive a release cycle.
-stale_err=$(AUTOMOUSE_PRICER_TODAY=2027-01-01 "$PRICER" --session-id "$POST_SID" \
+stale_err=$(AUTOMOUSE_PRICER_TODAY=2027-04-01 "$PRICER" --session-id "$POST_SID" \
     --proj-dir "$FIXPROJ" 2>&1 >"$TMPROOT/stale.json")
 assert_eq "$(printf '%s' "$stale_err" | grep -c '^WARN:')" 1 "stale price table warns on stderr"
 assert_eq "$(pj "$TMPROOT/stale.json" price_stale)" "True" "stale price table sets price_stale"
@@ -704,6 +704,30 @@ assert_near "$fable51_cost" 1.0000 0.0001 \
 assert_not_near "$fable51_cost" 4.0 0.0001 \
     "fable-5-1 is not priced as generic fable (\$1.00/M cache_read)"
 
+printf '\n-- pricer: sonnet-5-6 / sonnet-5-5 / opus-5-6 keys and cache-read rates --\n'
+
+# 4M cache_read tokens separate the rows: sonnet 5.5/5.6 read at $0.10/M = $0.40
+# (the generic sonnet-5 prefix row would give $0.80); opus-5-6 reads at $0.20/M
+# = $0.80 (generic opus would give $2.00).
+MDIR="$TMPROOT/cr56proj/proj"
+mkdir -p "$MDIR"
+for m in sonnet-5-6 sonnet-5-5 opus-5-6; do
+    cat > "$MDIR/cr-$m.jsonl" <<JSONL
+{"type":"assistant","timestamp":"2026-12-21T00:00:01.000Z","message":{"id":"msg_cr","model":"claude-$m","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":4000000,"cache_creation_input_tokens":0}}}
+JSONL
+    "$PRICER" --session-id "cr-$m" --proj-dir "$MDIR" > "$TMPROOT/cr-$m.json"
+done
+assert_near "$(pj "$TMPROOT/cr-sonnet-5-6.json" cost)" 0.4000 0.0001 \
+    "sonnet-5-6 cache_read at \$0.10/M"
+assert_not_near "$(pj "$TMPROOT/cr-sonnet-5-6.json" cost)" 0.8 0.0001 \
+    "sonnet-5-6 is not priced as the generic sonnet-5 row (\$0.20/M cache_read)"
+assert_near "$(pj "$TMPROOT/cr-sonnet-5-5.json" cost)" 0.4000 0.0001 \
+    "sonnet-5-5 cache_read at \$0.10/M"
+assert_near "$(pj "$TMPROOT/cr-opus-5-6.json" cost)" 0.8000 0.0001 \
+    "opus-5-6 cache_read at \$0.20/M"
+assert_not_near "$(pj "$TMPROOT/cr-opus-5-6.json" cost)" 2.0 0.0001 \
+    "opus-5-6 is not priced as generic opus (\$0.50/M cache_read)"
+
 # ---------------------------------------------------------------------------
 # Pre-start pause: a phase the usage gate paused before launch gets no row.
 # The pause literals are rendered from the source lines that print them, so a
@@ -752,10 +776,10 @@ assert_eq "$PP_MARKER" "post-plan-now: usage gate red; paused before start, auto
 # Case A: impl paused before start, then resumed and priced -> one priced row.
 before=$(wc -l < "$LOG")
 printf '%s\n' "$IMPL_MARKER" >> "$LOG"
-append_cost_row "stub-a.md" impl "$before" "claude-sonnet-5-5"
+append_cost_row "stub-a.md" impl "$before" "claude-sonnet-5-6"
 before=$(wc -l < "$LOG")
 printf '[00:05:00] stub-a/impl exit: cost=$1.6554 peak_ctx=90000\n' >> "$LOG"
-append_cost_row "stub-a.md" impl "$before" "claude-sonnet-5-5"
+append_cost_row "stub-a.md" impl "$before" "claude-sonnet-5-6"
 assert_eq "$(stub_rows stub-a.md impl)" 1 "pause-then-resume impl: one sidecar row"
 assert_eq "$(stub_field stub-a.md impl cost)" 1.6554 "pause-then-resume impl: the row is priced"
 assert_eq "$(grep -c '^| stub-a' "$STUB_REPORT")" 1 "pause-then-resume impl: one report row"
@@ -763,13 +787,13 @@ assert_eq "$(grep -c '^| stub-a' "$STUB_REPORT")" 1 "pause-then-resume impl: one
 # Case B: postplan paused before start (exit 75) -> no row at all.
 before=$(wc -l < "$LOG")
 printf '%s\n' "$PP_MARKER" '[00:06:00] post-plan-now exited code=75 (postplan phase)' >> "$LOG"
-append_cost_row "stub-a.md" postplan "$before" "claude-sonnet-5-5"
+append_cost_row "stub-a.md" postplan "$before" "claude-sonnet-5-6"
 assert_eq "$(stub_rows stub-a.md postplan)" 0 "postplan pre-start pause: no row"
 
 # Case C: postplan ran, paused mid-run, no cost data, no marker -> keeps its stub row.
 before=$(wc -l < "$LOG")
 printf '[00:07:00] RESULT: post-plan PAUSED at ci-fix\n' >> "$LOG"
-append_cost_row "stub-c.md" postplan "$before" "claude-sonnet-5-5"
+append_cost_row "stub-c.md" postplan "$before" "claude-sonnet-5-6"
 assert_eq "$(stub_rows stub-c.md postplan)" 1 "ran-without-cost postplan: row kept"
 assert_eq "$(stub_field stub-c.md postplan cost)" null "ran-without-cost postplan: cost is null"
 assert_eq "$(stub_field stub-c.md postplan provenance)" unknown "ran-without-cost postplan: provenance unknown"
@@ -777,13 +801,13 @@ assert_eq "$(stub_field stub-c.md postplan provenance)" unknown "ran-without-cos
 # Case D: marker present WITH a session_id= token -> fail-safe keeps the row.
 before=$(wc -l < "$LOG")
 printf '%s\n' "$PP_MARKER" '[00:08:00] stub-d session_id=00000000-dead-beef-0000-000000000000' >> "$LOG"
-append_cost_row "stub-d.md" postplan "$before" "claude-sonnet-5-5"
+append_cost_row "stub-d.md" postplan "$before" "claude-sonnet-5-6"
 assert_eq "$(stub_rows stub-d.md postplan)" 1 "marker plus session_id=: row kept"
 
 # Case E: marker present WITH a cost= token -> fail-safe keeps the priced row.
 before=$(wc -l < "$LOG")
 printf '%s\n' "$IMPL_MARKER" '[00:09:00] stub-e/impl exit: cost=$0.4200 peak_ctx=50000' >> "$LOG"
-append_cost_row "stub-e.md" impl "$before" "claude-sonnet-5-5"
+append_cost_row "stub-e.md" impl "$before" "claude-sonnet-5-6"
 assert_eq "$(stub_rows stub-e.md impl)" 1 "marker plus cost=: row kept"
 assert_near "$(stub_field stub-e.md impl cost)" 0.42 0.0001 "marker plus cost=: row is priced"
 

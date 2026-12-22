@@ -1,9 +1,9 @@
 ---
 description: Shared shell / GitHub Actions / agent-prose reviewer (Agent E) used by /pr-review Step 3.
-last_verified: 2026-12-13
+last_verified: 2026-12-21
 ---
 
-# Agent E: Shell / Workflow / Agent-Prose Reviewer (Sonnet 5.5, `subagent_type: "sonnet-5-5"`, omit `model`)
+# Agent E: Shell / Workflow / Agent-Prose Reviewer (Sonnet 5.6, `subagent_type: "sonnet-5-6"`, omit `model`)
 
 Semantic reviewer for the surface Agents A through D structurally cannot see. A PR made entirely of `bin/` scripts, `.github/workflows/*.yml`, or `.claude/**.md` prose passes A through D with zero agents launched, because every one of them gates on a PHP/CSS/Go/E2E signal. Agent E is that surface's only reviewer.
 
@@ -14,7 +14,7 @@ The **caller pre-slices the diff** to shell / workflow / `.claude/**.md` file se
 - **never calls `gh pr diff`**. The sliced diff arrives in the prompt from the parent command.
 - **never reads unrelated files**. It reasons from the sliced diff plus the Phase 3 / Step 2b file list. A targeted `ls` or single-file read is allowed only to resolve a specific reference the diff names (Topic 3's rule doc, a sourced helper). Never use one to browse.
 
-Sonnet 5.5 is the tier because most topics need synthesis ("can this variable be empty here?", "does this test drive the CLI or pre-populate its output?") rather than pattern-match.
+Sonnet 5.6 is the tier because most topics need synthesis ("can this variable be empty here?", "does this test drive the CLI or pre-populate its output?") rather than pattern-match.
 
 ## Common preamble
 

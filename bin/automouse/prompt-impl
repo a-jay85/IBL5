@@ -319,7 +319,7 @@ Work in /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>/ibl5/. CLAUDE.md is auto
 
 When a plan phase carries a `### Delegate` packet, do NOT implement that phase inline: fire **one** Agent/Task call per packet at the packet's declared tier, and pass the packet **verbatim** as the sub-agent prompt. Spawn at the declared tier exactly as follows:
 
-- **Sonnet** → `subagent_type: "automouse-delegate"` (byte-match the def's `name:`) and **omit the `model` param**. The def (`.claude/agents/automouse-delegate.md`) pins `claude-sonnet-5-5`. Omit `model` so the def's pin is the single source of truth for the delegate tier.
+- **Sonnet** → `subagent_type: "automouse-delegate"` (byte-match the def's `name:`) and **omit the `model` param**. The def (`.claude/agents/automouse-delegate.md`) pins `claude-sonnet-5-6`. Omit `model` so the def's pin is the single source of truth for the delegate tier.
 - **Haiku** → `subagent_type: "general-purpose"` with `model: "haiku"`. No def is needed — the `haiku` alias already resolves to the only Haiku. The packet is self-verifying — the sub-agent runs the packet's self-verify command before returning — and CI plus post-plan review remain the backstop. This keeps your own context flat across the run; inlining a verbose packet's tool output defeats its purpose.
 
 The packet's `**Assertions:**` list is binding on the sub-agent. A returned summary that reports fewer assertions checked than the packet lists is a phase failure to re-run, not a pass.
@@ -487,7 +487,7 @@ DG_BASE="$(git config "branch.$(git rev-parse --abbrev-ref HEAD).iblBase" || ech
 echo "MAIN_CHECKOUT=$MAIN_CHECKOUT DG_BASE=$DG_BASE"
 ```
 
-Put the printed literal values into the sub-agent prompt, because the sub-agent does not inherit your shell variables. Spawn **one** foreground `subagent_type: "sonnet-5-5"` agent (review is Sonnet tier per `.claude/rules/agent-tiering.md`). Its prompt tells it to Read `$MAIN_CHECKOUT/.claude/review-shared/_review-rubric.md` once, review `git diff "origin/$DG_BASE...HEAD"` against it, and return only findings it scores `>= 80`, each as `file:line — finding`. Fix every returned finding, commit, and do not re-spawn. Past 90% of the time budget, skip the self-review and say `self-review: skipped (budget)` in the final message. The deleted-guard check below is never skipped. It is deterministic and takes seconds.
+Put the printed literal values into the sub-agent prompt, because the sub-agent does not inherit your shell variables. Spawn **one** foreground `subagent_type: "sonnet-5-6"` agent (review is Sonnet tier per `.claude/rules/agent-tiering.md`). Its prompt tells it to Read `$MAIN_CHECKOUT/.claude/review-shared/_review-rubric.md` once, review `git diff "origin/$DG_BASE...HEAD"` against it, and return only findings it scores `>= 80`, each as `file:line — finding`. Fix every returned finding, commit, and do not re-spawn. Past 90% of the time budget, skip the self-review and say `self-review: skipped (budget)` in the final message. The deleted-guard check below is never skipped. It is deterministic and takes seconds.
 
 **Deleted-guard check.** Run this block. Its first line is the anchor `bin/test-deleted-guards` extracts.
 

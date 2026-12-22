@@ -1085,6 +1085,15 @@ perm_hit perm_glob_after_quoted_lparen_fail '"$(echo "(")"*' 'can carry'
 perm_hit perm_glob_after_dq_pid_paren_fail '"$$("*' 'can carry'
 perm_hit perm_glob_after_dq_backtick_quote_fail '"`echo '"'"'"'"'"'`"*' 'can carry'
 perm_pass perm_glob_dq_cmdsub_quoted_rparen_clean '"$(grep -c ")*" f)"'
+# A heredoc body or comment inside $(...) is text, so its quotes and parens never move the end.
+perm_pass perm_glob_dq_heredoc_quoted_clean $'"$(cat <<\'P\'\nDon\'t edit. Sad face :(\nP\n)"'
+perm_pass perm_glob_dq_heredoc_paren_clean $'"$(cat <<P\n1) Read the "*.md" files.\nP\n)"'
+perm_pass perm_glob_dq_heredoc_dash_clean $'"$(cat <<-E\n\tit\'s\n\tE\n)"'
+perm_pass perm_glob_dq_heredoc_two_clean $'"$(cat <<A <<B\nit\'s\nA\nit\'s\nB\n)"'
+perm_pass perm_glob_dq_comment_clean $'"$(echo x # don\'t :(\n)"'
+perm_pass perm_glob_dq_herestring_clean '"$(grep -c "a*b" <<< x)"'
+perm_hit perm_glob_after_dq_heredoc_fail $'"$(cat <<P\na) say "x\nP\n)"*' 'can carry'
+perm_hit perm_glob_after_dq_shift_fail $'"$((1<<n))\n"*' 'can carry'
 # Known to claude, off both permission lists: a permission finding, never unknown-flag.
 perm_hit perm_glob_account_switch_listed_fail '--allow-account-switch' 'permission: --allow-account-switch can widen'
 # --allow-account-switch (backlog 2378) is allowed but off both permission lists. These cases run in CI, where help_flags_allowlisted skips.

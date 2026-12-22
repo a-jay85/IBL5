@@ -543,12 +543,26 @@ function perm_unq_exp(w,    n, i, c, q, nx) {
     }
     return 0
 }
+# perm_doc_end: w at offset i is the newline before a heredoc body. Returns the offset of the
+# last character of the delimiter d that ends the body, or i when no line holds it.
+function perm_doc_end(w, i, d, dash,    n, j, e, next_j, line) {
+    n = length(w)
+    for (j = i + 1; j <= n; j = next_j) {
+        line = substr(w, j); e = index(line, "\n")
+        if (e) line = substr(line, 1, e - 1)
+        next_j = e ? j + e : n + 1
+        if (dash) while (substr(line, 1, 1) == "\t") { line = substr(line, 2); j++ }
+        if (line == d || index(line, d ")") == 1) return j + length(d) - 1
+    }
+    return i
+}
 # perm_sub_end: w at offset i holds the "(" or "{" of a $( or ${. Returns the offset of
-# its closer, reading quotes and nested substitutions on the way, or 0 when none closes it.
-function perm_sub_end(w, i,    sq, n, c, nx, q, op, cl, nest) {
+# its closer, reading quotes, nested substitutions and, inside $(, comments and heredoc
+# bodies on the way, or 0 when none closes it.
+function perm_sub_end(w, i,    sq, n, c, nx, q, op, cl, nest, d, k, nd, doc, dash) {
     sq = sprintf("%c", 39)
     op = substr(w, i, 1); cl = (op == "{") ? "}" : ")"
-    n = length(w); q = ""; nest = 0
+    n = length(w); q = ""; nest = 0; nd = 0
     for (; i <= n; i++) {
         c = substr(w, i, 1); nx = substr(w, i + 1, 1)
         if (q == sq) { if (c == sq) q = ""; continue }
@@ -562,6 +576,23 @@ function perm_sub_end(w, i,    sq, n, c, nx, q, op, cl, nest) {
         }
         if (c == "$" && nx == sq) { q = "a"; i++; continue }
         if (c == sq || c == "\"") { q = c; continue }
+        if (op == "(" && c == "#" && substr(w, i - 1, 1) ~ /[ \t\n;&|(]/) {   # quotes and parens in a comment are text
+            while (i < n && substr(w, i + 1, 1) != "\n") i++
+            continue
+        }
+        if (op == "(" && c == "<" && nx == "<") {
+            if (substr(w, i + 2, 1) == "<") { i += 2; continue }   # <<< is a here-string
+            d = substr(w, i + 2); sub(/\n.*/, "", d)
+            if (match(d, /^-?[ \t]*[\\"\047]?[A-Za-z_][A-Za-z0-9_]*/)) {
+                d = substr(d, 1, RLENGTH); dash[++nd] = (substr(d, 1, 1) == "-")
+                sub(/^-?[ \t]*[\\"\047]?/, "", d); doc[nd] = d
+            }
+            i++; continue
+        }
+        if (c == "\n" && nd) {
+            for (k = 1; k <= nd; k++) { if (k > 1) i++; i = perm_doc_end(w, i, doc[k], dash[k]) }
+            nd = 0; continue
+        }
         if (c == op) nest++
         else if (c == cl && --nest == 0) return i
     }

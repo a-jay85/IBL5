@@ -7,9 +7,10 @@ namespace Api\Cache;
 class ETagHandler
 {
     /**
-     * Generate an ETag from an updated_at timestamp string.
+     * Generate an ETag from a string that changes when the response changes. Most callers pass
+     * the row's updated_at. PlayerStatsController passes its serialized response data.
      *
-     * @param string $updatedAt  Timestamp string (e.g., "2026-01-15 12:00:00")
+     * @param string $updatedAt  Timestamp (e.g., "2026-01-15 12:00:00") or serialized response data
      */
     public function generate(string $updatedAt): string
     {

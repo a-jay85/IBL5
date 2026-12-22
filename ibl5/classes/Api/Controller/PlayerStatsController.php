@@ -35,14 +35,15 @@ class PlayerStatsController implements ControllerInterface
             return;
         }
 
-        $updatedAt = is_string($row['updated_at'] ?? null) ? $row['updated_at'] : '';
-        $tag = $etag->generate($updatedAt);
+        // The career numbers come from ibl_hist and the season setting, so they can change while the
+        // player row's updated_at stays the same. The tag hashes the data that is served instead.
+        $data = $transformer->transformCareer($row);
+        $tag = $etag->generate(serialize($data));
         if ($etag->matches($tag)) {
             $responder->notModified();
             return;
         }
 
-        $data = $transformer->transformCareer($row);
         $responder->success($data, [], 200, $etag->getHeaders($tag));
     }
 }

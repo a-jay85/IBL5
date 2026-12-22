@@ -32,6 +32,7 @@ trait CareerTotalsQuery
      * RefreshIblHistStep::SELECT_SQL, and PhaseRankOrderConsistencyTest pins them.
      *
      * @return CareerTotalsRow
+     * @throws \RuntimeException when the setting is missing or is not a four-digit year
      */
     private function fetchCareerTotals(int $pid): array
     {
@@ -65,7 +66,7 @@ trait CareerTotalsQuery
                         AND NOT (snap.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR snap.snapshot_phase LIKE 'preseason-%')
                         AND NOT (snap.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR snap.snapshot_phase LIKE 'heat-%')
                 )
-            WHERE s.setting_key = ? AND s.league = 'ibl'
+            WHERE s.setting_key = ? AND s.league = 'ibl' AND s.setting_value REGEXP '^[0-9]{4}$'
             GROUP BY s.setting_key, s.league",
             "is",
             $pid,
@@ -73,7 +74,7 @@ trait CareerTotalsQuery
         );
 
         if ($totals === null) {
-            throw new \RuntimeException('Current Season Ending Year setting not found; career totals not computed');
+            throw new \RuntimeException('Current Season Ending Year setting is missing or is not a four-digit year; career totals not computed');
         }
 
         return $totals;

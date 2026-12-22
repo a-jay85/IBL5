@@ -102,6 +102,8 @@ final class RefreshIblHistStep implements PipelineStepInterface
      * The two leading demotion keys (preseason/camp first, then HEAT) are copied verbatim
      * into the same two files. PhaseRankOrderConsistencyTest pins them with
      * testPreseasonDemotionKeyMatchesAcrossCopies and testHeatDemotionKeyMatchesAcrossCopies.
+     * Repositories\CareerTotalsQuery holds a third copy of their phase lists, plus this query's
+     * snapshot filter. testCareerTotalsExhibitionFilterMatchesDemotionKeys pins that one.
      */
     private const string SELECT_SQL = <<<'SQL'
 SELECT

@@ -98,7 +98,7 @@ interface ComparePlayersRepositoryInterface
      *    The stored `car_playoff_min` and `car_preseason_min` still come through unchanged
      *  - Returns null if player name doesn't exist
      *  - LIMIT 1 ensures single row returned
-     *  - Throws \RuntimeException when the Current Season Ending Year setting is missing
+     *  - Throws \RuntimeException when the Current Season Ending Year setting is missing or is not a four-digit year
      * 
      * SECURITY:
      *  - Player name is parameterized (prevents SQL injection)

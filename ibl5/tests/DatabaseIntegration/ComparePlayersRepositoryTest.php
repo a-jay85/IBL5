@@ -178,14 +178,39 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
     public function testGetPlayerByNameThrowsWhenSeasonEndingYearIsMissing(): void
     {
         $this->insertPlayerWithTwoSeasons(200090013, 'Compare NoSetting', []);
-        $this->db->query(
-            "DELETE FROM ibl_settings WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'"
-        );
+        $this->deleteSeasonEndingYear();
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessageIsOrContains('Current Season Ending Year');
 
         $this->repo->getPlayerByName('Compare NoSetting');
+    }
+
+    #[DataProvider('settingValuesThatAreNotAYear')]
+    public function testGetPlayerByNameThrowsWhenSeasonEndingYearIsNotAYear(string $value): void
+    {
+        $this->insertPlayerWithTwoSeasons(200090025, 'Compare BadSetting', []);
+        // trg_season_rollover rejects these values on UPDATE, so the row is deleted and inserted.
+        $this->deleteSeasonEndingYear();
+        $this->setSeasonEndingYearValue($value);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessageIsOrContains('Current Season Ending Year');
+
+        $this->repo->getPlayerByName('Compare BadSetting');
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function settingValuesThatAreNotAYear(): array
+    {
+        return [
+            'empty' => [''],
+            'text' => ['abc'],
+            'zero' => ['0'],
+            'year with text after it' => ['2009x'],
+        ];
     }
 
     #[DataProvider('exhibitionPhases')]
@@ -313,13 +338,24 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
 
     private function setSeasonEndingYear(int $year): void
     {
+        $this->setSeasonEndingYearValue((string) $year);
+    }
+
+    private function deleteSeasonEndingYear(): void
+    {
+        $this->db->query(
+            "DELETE FROM ibl_settings WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'"
+        );
+    }
+
+    private function setSeasonEndingYearValue(string $value): void
+    {
         $stmt = $this->db->prepare(
             "INSERT INTO ibl_settings (setting_key, setting_value, league)
             VALUES ('Current Season Ending Year', ?, 'ibl')
             ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)"
         );
         self::assertNotFalse($stmt);
-        $value = (string) $year;
         $stmt->bind_param('s', $value);
         $stmt->execute();
         $stmt->close();

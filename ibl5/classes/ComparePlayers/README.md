@@ -12,7 +12,7 @@ Modern refactored implementation of the player comparison feature using interfac
 Allows users to select two players via autocomplete search and compare their:
 - **Current Ratings**: 24 rating categories (2ga, 2g%, fta, ft%, 3ga, 3g%, orb, drb, ast, stl, tvr, blk, foul, oo, do, po, to, od, dd, pd, td)
 - **Current Season Stats**: Games, minutes, shooting, rebounds, assists, etc.
-- **Career Stats**: Totals of finished seasons, summed from `ibl_hist`. The season in progress is left out.
+- **Career Stats**: Totals of finished seasons, summed from `ibl_hist`. The season in progress is left out. During Draft and Free Agency the season that just ended is also left out, until the Current Season Ending Year setting moves to the next season.
 
 ## Architecture
 

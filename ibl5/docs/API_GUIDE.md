@@ -137,7 +137,7 @@ Retry-After: 60
 
 #### Conditional requests / ETag
 
-Responses from the 14 ETag-aware controllers carry an `ETag` response header derived from the record's `updated_at` timestamp (see `ibl5/classes/Api/Cache/ETagHandler.php`). Include the value in a subsequent request to receive `304 Not Modified` (empty body) when the resource has not changed:
+Responses from the 14 ETag-aware controllers carry an `ETag` response header derived from the record's `updated_at` timestamp (see `ibl5/classes/Api/Cache/ETagHandler.php`). `players/{uuid}/stats` is an exception: its tag hashes the served data. Include the value in a subsequent request to receive `304 Not Modified` (empty body) when the resource has not changed:
 
 ```
 If-None-Match: "<etag-value>"
@@ -256,8 +256,8 @@ GET /ibl5/api/v1/players/{uuid}/stats
 X-API-Key: <key>
 ```
 **Response `200`:** standard envelope; `data` is a player stats object. Fields: `uuid` (string), `pid` (int), `name` (string), `career_totals` (object: `games`, `minutes`, `points`, `rebounds`, `assists`, `steals`, `blocks`), `career_averages` (object: `points_per_game`, `rebounds_per_game`, `assists_per_game`), `career_percentages` (object: `fg_percentage`, `ft_percentage`, `three_pt_percentage`), `playoff_minutes` (int), `draft` (object: `year`, `round`, `pick`, `team`, `team_id`).
-**Source of the numbers:** `career_totals`, `career_averages` and `career_percentages` are summed from finished seasons in `ibl_hist`, with the same query as Compare Players (`Repositories\CareerTotalsQuery`). The season in progress and seasons with only HEAT or training-camp games do not count. A player with no finished season gets 0 totals and null averages and percentages. The other fields come from `vw_player_career_stats`.
-**Caching:** the `ETag` uses only the player row's `updated_at`. A change in `ibl_hist` or in the season setting does not change it.
+**Source of the numbers:** `career_totals`, `career_averages` and `career_percentages` are summed from finished seasons in `ibl_hist`, with the same query as Compare Players (`Repositories\CareerTotalsQuery`). The season in progress and seasons with only HEAT or training-camp games do not count. During Draft and Free Agency the season that just ended does not count yet either. It joins the totals when the Current Season Ending Year setting moves to the next season. A player with no finished season gets 0 totals and null averages and percentages. The other fields come from `vw_player_career_stats`.
+**Caching:** the `ETag` is a hash of the served `data`. It changes when any served value changes, such as after an `ibl_hist` refresh or a change of the season setting. A tag saved from the older `updated_at` version never matches, so that client gets a full `200`.
 **Errors:** `404 not_found` — no player with that UUID.
 
 ### GET /players/{uuid}/history
@@ -656,7 +656,7 @@ Content-Type: application/json
 
 - **Authentication:** API key validation via `ApiKeyAuthenticator` (the `health` route is public — no key required)
 - **Rate Limiting:** Per-key enforcement via `RateLimiter`
-- **Caching:** HTTP ETag support via `ETagHandler` using `updated_at` timestamps
+- **Caching:** HTTP ETag support via `ETagHandler` using `updated_at` timestamps (`players/{uuid}/stats` hashes its served data)
 - **Pagination:** Built into list controllers
 - **CSV Export:** `PlayerExportController` for bulk data
 
@@ -706,7 +706,7 @@ return json_encode(['player_id' => $player['pid']]);
 
 ### ETag Caching
 
-Use the `updated_at` timestamps for HTTP caching (see `ibl5/classes/Api/Cache/ETagHandler.php` for the canonical implementation).
+Use the `updated_at` timestamps for HTTP caching (see `ibl5/classes/Api/Cache/ETagHandler.php` for the canonical implementation). When a response also holds values from a table or setting that does not touch that `updated_at`, hash the served data instead, as `PlayerStatsController` does.
 
 ### Always Use Prepared Statements
 

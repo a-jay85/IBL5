@@ -163,7 +163,7 @@ class ComparePlayersView implements ComparePlayersViewInterface
         $headers = [
             'Pos', 'Player', 'Team',
             'g', 'gs', 'min', 'fgm', 'fga', 'ftm', 'fta',
-            '3gm', '3ga', 'orb', 'reb', 'ast', 'stl', 'to', 'blk', 'pf', 'pts',
+            '3gm', '3ga', 'orb', 'drb', 'ast', 'stl', 'to', 'blk', 'pf', 'pts',
         ];
 
         $output = '<h2 class="ibl-title">Current Season Stats</h2>';

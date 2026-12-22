@@ -5,10 +5,19 @@
 # Allow a safe site with `# inline-reclaim-ok: <reason of 15+ characters>` on the removal
 # line, on the mkdir line, or on the comment line directly above either one.
 # Exit: 0 clean, 1 hits, 2 usage error or nothing scanned.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/* ibl5/bin/* .claude/* .githooks/* .github/* tools/*
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
 usage() { echo "usage: check-inline-lock-reclaim [root]" >&2; }
-case "${1:-}" in -*) usage; exit 2 ;; esac
+case "${1:-}" in
+    -h|--help)
+        echo "Usage: check-inline-lock-reclaim [root]"
+        echo "Fails when a script reclaims a lock with an inline rm then mkdir."
+        exit 0 ;;
+    -*) usage; exit 2 ;;
+esac
 if [ "$#" -gt 1 ]; then usage; exit 2; fi
 root="${1:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}" || exit 2
 cd "$root" || exit 2

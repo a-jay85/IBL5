@@ -113,6 +113,19 @@ export async function setStaleTradeOffer(
   return response.json();
 }
 
+export async function setWaivedTradeOffer(
+  request: APIRequestContext,
+  present: boolean,
+): Promise<{ offer: string; teams: { waived: number | null; other: number | null } }> {
+  const response = await request.delete(
+    `test-state.php?action=waived-trade-offer&present=${present ? 1 : 0}`,
+  );
+  if (!response.ok()) {
+    throw new Error(`waived-trade-offer failed: ${response.status()} ${await response.text()}`);
+  }
+  return response.json();
+}
+
 export interface AwardRow {
   table_id: number;
   award: string;

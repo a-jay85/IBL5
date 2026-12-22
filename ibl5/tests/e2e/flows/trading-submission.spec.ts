@@ -10,7 +10,7 @@ import {
   rejectOfferSafe,
   type FormData,
 } from '../helpers/trading';
-import { setStaleTradeOffer } from '../helpers/test-state';
+import { setStaleTradeOffer, setWaivedTradeOffer } from '../helpers/test-state';
 
 // Serial: tests create and consume trade offers sequentially.
 test.describe.configure({ mode: 'serial' });
@@ -632,7 +632,7 @@ test.describe('Trade submission: accept and reject', () => {
     const acceptableCard = page.locator('.trade-offer-card').filter({
       has: page.locator('.ibl-btn--success'),
       hasNot: page.locator('[data-preview-offer="9101"]'),
-    });
+    }).filter({ hasNot: page.locator('[data-preview-offer="9102"]') });
 
     await expect.poll(() => acceptableCard.count(), { message: 'CI seed must provide offers with Accept button' }).toBeGreaterThan(0);
 
@@ -700,6 +700,36 @@ test.describe('Trade accept: stale offer is refused (UI)', () => {
 
     const after = await setStaleTradeOffer(request, false);
     expect(after.teamid, 'pid 24 must not move on a refused accept').toBe(before.teamid);
+  });
+});
+
+test.describe('Trade accept: waived player is refused (UI)', () => {
+  test.afterEach(async ({ request }) => {
+    await setWaivedTradeOffer(request, false);
+  });
+
+  test('accept offer with a waived player is refused and keeps the offer', async ({ appState, page, request }) => {
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    const before = await setWaivedTradeOffer(request, true);
+    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+
+    const card = page.locator('.trade-offer-card').filter({
+      has: page.locator('[data-preview-offer="9102"]'),
+    });
+    await expect(card).toHaveCount(1);
+
+    await Promise.all([
+      page.waitForURL(/result=accept_error/),
+      card.locator('.ibl-btn--success').click(),
+    ]);
+    await expect(page.locator('.ibl-alert--error')).toContainText('on waivers');
+    await assertNoPhpErrors(page, 'after waived accept');
+
+    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+    await expect(card, 'refused offer stays so the GM can reject it').toHaveCount(1);
+
+    const after = await setWaivedTradeOffer(request, false);
+    expect(after.teams, 'neither player moves on a refused accept').toEqual(before.teams);
   });
 });
 

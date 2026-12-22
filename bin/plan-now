@@ -755,7 +755,7 @@ run_slug() {
 run_backlog_issue() {
     local line n nums
     local ref='(a-jay85/)?(ibl5-)?backlog( issue)? ?#([0-9]+)'
-    local verb="^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?$ref(\$|[.:]|[.:]? +(.*)\$)"
+    local verb="^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?$ref(\$|[.:]\$|[.:]? +(.*)\$)"
     # The paren must end the line. Mid-line it cites background, and so does a follow-up.
     local paren="[(]$ref[)][.]?[[:space:]]*\$"
     local followup='(^|[^a-z])follow(s|ed|ing)?[ -]?ups?([^a-z]|$)'

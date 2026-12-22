@@ -141,10 +141,10 @@ pool_lock_acquire() {
     if mkdir "$lock" 2>/dev/null && _pool_lock_write_owner "$lock"; then
         return 0
     fi
+    # Keep this outer test: claim_reclaim also takes a dir that has vanished.
     if _pool_lock_is_stale "$lock"; then
-        rm -rf "$lock"
-        echo "wt-pool: recovered stale lock" >&2
-        if mkdir "$lock" 2>/dev/null && _pool_lock_write_owner "$lock"; then
+        if claim_reclaim "$lock" owner _pool_lock_is_stale printf '%s\n%s\n' "$$" "$(date +%s)"; then
+            echo "wt-pool: recovered stale lock" >&2
             return 0
         fi
     fi

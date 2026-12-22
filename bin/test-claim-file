@@ -358,6 +358,8 @@ bin/burndown-loop|claim_reclaim "$LOCK" pid bl_lock_stale
 bin/usage-gate-coordinator|claim_reclaim "$LOCK" at ugc_lock_stale
 bin/lib/launchd-job.sh|claim_reclaim "$lock" pid ljob_slot_empty
 bin/lib/launchd-job.sh|claim_reclaim "$lock" pid ljob_slot_dead
+bin/lib/wt-pool.sh|claim_reclaim "$lock" owner _pool_lock_is_stale
+bin/lib/usage-fetch.sh|claim_reclaim "$lock" owner _usage_rotate_lock_is_orphan
 SITES
 if [ -z "$ad_missing" ]; then
     ok claim_reclaim_sites_adopted

@@ -129,9 +129,9 @@ final class AwaImporterTest extends TestCase
         $repo->method('getPlayerName')->willReturnCallback(
             static fn (int $pid): ?string => $plrNames[$pid] ?? null
         );
-        $repo->method('leaderSpotHasPlayer')->willReturnCallback(
-            function (int $year, string $awardName, string $fullName, string $carName) use ($spotHasPlayer): bool {
-                $this->spotChecks[] = [$year, $awardName, $fullName, $carName];
+        $repo->method('leaderSpotIsFilled')->willReturnCallback(
+            function (int $year, string $awardName) use ($spotHasPlayer): bool {
+                $this->spotChecks[] = [$year, $awardName];
                 return $spotHasPlayer;
             }
         );
@@ -335,7 +335,7 @@ final class AwaImporterTest extends TestCase
     public function testHeldSpotDoesNotStopLaterSpotsInSameCategory(): void
     {
         $repo = self::createStub(JsbImportRepositoryInterface::class);
-        $repo->method('leaderSpotHasPlayer')->willReturnCallback(
+        $repo->method('leaderSpotIsFilled')->willReturnCallback(
             static fn (int $year, string $awardName): bool => $awardName === 'Scoring Leader (1st)'
         );
         $repo->method('upsertAward')->willReturnCallback(
@@ -352,14 +352,11 @@ final class AwaImporterTest extends TestCase
         $this->assertSame(1, $result->skipped);
     }
 
-    public function testSpotCheckReceivesPlayerTableAndCarNames(): void
+    public function testSpotCheckReceivesYearAndAward(): void
     {
         $this->importSakura([1 => 'Hanamichi Sakuragi']);
 
-        $this->assertSame(
-            [[2001, 'Scoring Leader (1st)', 'Hanamichi Sakuragi', 'Hanamichi Sakura']],
-            $this->spotChecks
-        );
+        $this->assertSame([[2001, 'Scoring Leader (1st)']], $this->spotChecks);
     }
 
     public function testSpotLookupFailureAddsErrorAndContinues(): void

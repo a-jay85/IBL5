@@ -1,7 +1,7 @@
 ---
 name: backlog
-description: "Backlog findings live as GitHub Issues in a-jay85/IBL5-backlog, not in repo markdown. Use when filing, searching, closing, or attaching a research report to a tracked finding — search before filing so a duplicate Issue is not opened."
-last_verified: 2026-12-03
+description: "Backlog findings live as GitHub Issues in a-jay85/IBL5-backlog, not in repo markdown. Use when filing, searching, closing (including the PR-body line that closes an Issue on merge), or attaching a research report to a tracked finding — search before filing so a duplicate Issue is not opened."
+last_verified: 2026-12-22
 ---
 
 # Backlog
@@ -32,9 +32,39 @@ before `bin/backlog search`.
 
 `bin/backlog new` caps each origin PR at 3 follow-up issues. The count reads GitHub with `--state all`, so closed follow-ups count too. The fourth filing converts the third issue into a roll-up checklist, and every later filing appends to it. Re-filing a title the PR already has prints that issue and files nothing. `bin/backlog --dry-run new` reads GitHub and prints the decision (`would-create`, `would-convert`, `would-append`, `would-exists`, or `would-create-rollup`) without filing.
 
-A plan-driven PR closes its issues on merge through a `Closes a-jay85/IBL5-backlog#N` line in the
-PR body, generated from the plan's `## Backlog issues` section. Use `bin/backlog close` for an
-issue resolved outside a plan-driven PR.
+## Close on merge
+
+GitHub closes a backlog issue when a PR merges into `master` with this line in the PR body:
+
+```
+Closes a-jay85/IBL5-backlog#N
+```
+
+- **Keywords.** `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`. Any case works, and a colon after the keyword is allowed.
+- **Full repo path.** `Closes #N` targets IBL5's own issue or PR N.
+- **One keyword per issue.** Write `Closes a-jay85/IBL5-backlog#1, closes a-jay85/IBL5-backlog#2`, or one line each. A second number with no keyword is only a mention.
+- **PR body only.** This repo squash-merges with the PR body as the commit message, so a keyword that sits only in a branch commit is lost.
+- **Base branch.** GitHub ignores the keyword while the PR targets a branch other than `master`. A stacked PR links once GitHub retargets it.
+- **Partial fix.** Write the plain `a-jay85/IBL5-backlog#N` with no keyword in front.
+
+**With a plan,** post-plan writes the line from each `- closes a-jay85/IBL5-backlog#N` bullet. Do not add it by hand.
+
+**With no plan,** nothing writes it. Once the PR is open, add the line to the end of the current body:
+
+```bash
+gh pr view <pr> -R a-jay85/IBL5 --json body --jq .body > /tmp/body-<pr>.md
+printf '\nCloses a-jay85/IBL5-backlog#%s\n' <n> >> /tmp/body-<pr>.md
+gh pr edit <pr> -R a-jay85/IBL5 --body-file /tmp/body-<pr>.md
+```
+
+**Check it.** This prints the issues GitHub will close. The link can take a minute to appear, so retry once before you call it missing.
+
+```bash
+gh pr view <pr> -R a-jay85/IBL5 --json closingIssuesReferences --jq '.closingIssuesReferences[].url'
+```
+
+Use `bin/backlog close` when no PR will close the issue, or when the PR merged without the line.
+GitHub's docs: <https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue>.
 
 Labels are the areas: `ci`, `dev-efficiency`, `e2e`, `maintenance`, `token-spend`,
 `a11y`, `a11y-contrast`, `jsb-native`, `security`, `loop-engineering`. Legacy markdown IDs survive as

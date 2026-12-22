@@ -110,14 +110,12 @@ interface JsbImportRepositoryInterface
     public function getPlayerName(int $pid): ?string;
 
     /**
-     * Check if one stat-leader spot already holds a player under either of two names.
+     * Check if a stat-leader spot already holds a name. One player holds each spot.
      *
      * @param int $year Season ending year
      * @param string $award Spot name, e.g. "Scoring Leader (1st)"
-     * @param string $fullName The player's ibl_plr name
-     * @param string $carName The player's .car name
      */
-    public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName): bool;
+    public function leaderSpotIsFilled(int $year, string $award): bool;
 
     /**
      * Upsert a depth chart snapshot from .plb data.

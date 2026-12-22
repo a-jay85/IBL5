@@ -49,17 +49,14 @@ class AwaRepository extends \Database\BaseMysqliRepository
         return is_int($cnt) && $cnt > 0;
     }
 
-    public function leaderSpotHasPlayer(int $year, string $award, string $fullName, string $carName): bool
+    /** One player holds each stat-leader spot, so any stored name fills it. */
+    public function leaderSpotIsFilled(int $year, string $award): bool
     {
-        $row = $this->fetchOne(
-            "SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? AND name IN (?, ?) LIMIT 1",
-            'isss',
+        return $this->fetchOne(
+            "SELECT 1 FROM `ibl_awards` WHERE year = ? AND award = ? LIMIT 1",
+            'is',
             $year,
             $award,
-            \JsbParser\PlayerNameNormalizer::normalize($fullName),
-            \JsbParser\PlayerNameNormalizer::normalize($carName),
-        );
-
-        return $row !== null;
+        ) !== null;
     }
 }

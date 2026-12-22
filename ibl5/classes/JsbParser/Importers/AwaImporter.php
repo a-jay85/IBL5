@@ -72,7 +72,7 @@ class AwaImporter
                     try {
                         // .car names are cut at 16 characters and drop "(I)"; ibl_plr.name is the canonical form.
                         $playerName = $this->repository->getPlayerName($leader['pid']) ?? $carName;
-                        if ($this->repository->leaderSpotHasPlayer($season['year'], $awardName, $playerName, $carName)) {
+                        if ($this->repository->leaderSpotIsFilled($season['year'], $awardName)) {
                             $result->addSkipped();
                             continue;
                         }

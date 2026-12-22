@@ -332,12 +332,13 @@ _gc_wt_parent() {
 }
 
 # _gc_wt_guard <tag> <name> <wt> — the predicates shared by the EMPTY and
-# dirty-merged reaps: pool, detached HEAD, protected branch, live work.
+# dirty-merged reaps: pool, detached HEAD, protected branch, live work, unsaved
+# work in a nested jsb-native checkout.
 # Sets GC_BRANCH and returns 0 when the worktree may proceed; logs
 # "<tag> keep <name>: <reason>" and returns 1 otherwise. (A global, not
 # stdout: log() writes to stdout.)
 _gc_wt_guard() {
-    local tag="$1" name="$2" wt="$3" branch lw=0
+    local tag="$1" name="$2" wt="$3" branch lw=0 nested
     GC_BRANCH=""
     case "$name" in
         _pool-*) log "$tag keep $name: pool worktree"; return 1 ;;
@@ -359,6 +360,11 @@ _gc_wt_guard() {
         1) ;;
         *) log "$tag keep $name: probe error"; return 1 ;;
     esac
+    nested="$(nested_jsb_native_keep_reason "$wt")"
+    if [ -n "$nested" ]; then
+        log "$tag keep $name: $nested"
+        return 1
+    fi
     GC_BRANCH="$branch"
 }
 

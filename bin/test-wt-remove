@@ -96,6 +96,75 @@ run_stub_down() {
     LOG="$(cat "$DOCKER_LOG")"
 }
 
+# Nested jsb-native cases (backlog#2599). JSB is a second repo; each case adds
+# a linked worktree of it at <worktree>/jsb-native, which .gitignore hides.
+nested_cases() {
+    local JSB="$TMP/jsb-main" d N1_IGN
+    git_q init -q --bare "$TMP/jsb-origin.git" >/dev/null 2>&1
+    git_q clone -q "$TMP/jsb-origin.git" "$JSB" >/dev/null 2>&1
+    echo go > "$JSB/main.go"
+    git_q -C "$JSB" add -A >/dev/null 2>&1
+    git_q -C "$JSB" commit -qm J1 >/dev/null 2>&1
+    git_q -C "$JSB" push -q origin HEAD:main >/dev/null 2>&1
+    git_q -C "$JSB" fetch -q origin >/dev/null 2>&1
+
+    # mknest <name>: IBL5 worktree with a nested jsb-native worktree, same branch.
+    mknest() {
+        mkwt "$1" "$1"
+        git_q -C "$JSB" worktree add -q -b "$1" "$WTS/$1/jsb-native" origin/main >/dev/null 2>&1 \
+            || h_fail "setup: jsb-native worktree add $1"
+    }
+    # nkept <case> <name> <reason>
+    nkept() {
+        run_rm "$2" --if-empty
+        h_eq "case $1: rc 0" 0 "$RC"
+        h_contains "case $1: kept with reason" "$OUT" "kept '$2': $3"
+        h_exists "case $1: dir present" "$WTS/$2"
+    }
+
+    echo "== case N1: an uncommitted new file in jsb-native keeps"
+    mknest n1; echo draft > "$WTS/n1/jsb-native/draft.go"
+    N1_IGN="$(git -C "$WTS/n1" status --porcelain)"
+    h_eq "case N1: IBL5's git sees nothing" "" "$N1_IGN"
+    nkept N1 n1 "uncommitted files in jsb-native"
+    h_exists "case N1: draft survives" "$WTS/n1/jsb-native/draft.go"
+
+    echo "== case N2: a tracked edit in jsb-native keeps"
+    mknest n2; echo edit >> "$WTS/n2/jsb-native/main.go"
+    nkept N2 n2 "uncommitted files in jsb-native"
+
+    echo "== case N3: an unreadable jsb-native keeps"
+    mknest n3; echo "gitdir: $TMP/nowhere" > "$WTS/n3/jsb-native/.git"
+    nkept N3 n3 "cannot verify emptiness (git status failed in jsb-native)"
+
+    echo "== case N4: a commit on no branch keeps"
+    mknest n4; d="$WTS/n4/jsb-native"
+    git_q -C "$d" checkout -q --detach >/dev/null 2>&1
+    git_q -C "$d" commit -q --allow-empty -m loose >/dev/null 2>&1
+    nkept N4 n4 "1 jsb-native commit(s) on no branch"
+
+    echo "== case N5: a standalone clone and a non-git dir with files keep"
+    mkwt n5 n5; git_q clone -q "$TMP/jsb-origin.git" "$WTS/n5/jsb-native" >/dev/null 2>&1
+    nkept N5 n5 "jsb-native is a standalone clone"
+    mkwt n5b n5b; mkdir "$WTS/n5b/jsb-native"; echo x > "$WTS/n5b/jsb-native/x"
+    nkept N5b n5b "jsb-native holds files but is not a git checkout"
+
+    echo "== case N6: a clean jsb-native branch ahead of origin/main is removed, its commit survives"
+    mknest n6; d="$WTS/n6/jsb-native"
+    git_q -C "$d" commit -q --allow-empty -m squashed >/dev/null 2>&1
+    run_rm n6 --if-empty
+    h_contains "case N6: removed" "$OUT" "Done. Worktree"
+    h_absent "case N6: dir gone" "$WTS/n6"
+    h_eq "case N6: commit still on its branch" squashed "$(git -C "$JSB" log -1 --format=%s n6)"
+
+    # Checked on the function: .gitignore's "/jsb-native/" does not match a symlink,
+    # so wt-remove already keeps such a worktree for its untracked link.
+    echo "== case N7: a symlinked jsb-native is a shared checkout, not this worktree's work"
+    mkwt n7 n7; ln -s "$JSB" "$WTS/n7/jsb-native"; echo wip > "$JSB/wip.go"
+    h_eq "case N7: no nested keep reason" "" \
+        "$(bash -c '. "$1/bin/lib/wt-guards.sh"; nested_jsb_native_keep_reason "$2"' _ "$MAIN" "$WTS/n7" 2>&1)"
+}
+
 stack_cases() {
     echo "== case S1: wt-remove <abs path> tears down that directory's stack (backlog#2366 case A)"
     mkstack s1-foo s1-bar; mkstack s1-other s1-foo
@@ -199,6 +268,7 @@ stack_cases() {
     h_contains "case S10: slug is the basename" "$LOG" "inspect ibl5-php-s10-gone"
     h_not_contains "case S10: no path reaches docker" "$LOG" "$WTS"
 }
+if [ "${WT_REMOVE_TEST_ONLY:-}" = nested ]; then nested_cases; echo "----"; h_done; exit $?; fi
 if [ "${WT_REMOVE_TEST_ONLY:-}" = stack ]; then stack_cases; echo "----"; h_done; exit $?; fi
 
 echo "== case 18a: an absolute path nested below a worktree is rejected (runs first: the mutation check trips here fast)"
@@ -638,6 +708,7 @@ else
 fi
 
 stack_cases
+nested_cases
 
 echo "----"
 h_done

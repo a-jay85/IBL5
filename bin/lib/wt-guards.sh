@@ -336,9 +336,53 @@ has_untracked_files() {
     [ -n "$out" ]
 }
 
+# Print why the nested jsb-native checkout of a worktree must be kept; print
+# nothing when removing it loses no work. IBL5 gitignores jsb-native/, so IBL5's
+# own git never reports work in there (backlog#2599). Always returns 0.
+# Commits on a branch are no reason to keep: the branch lives in the main
+# jsb-native repo and outlives this worktree, and a squash-merged branch stays
+# ahead of origin/main for good. Commits that no ref holds would be lost.
+# Fail-closed: anything git cannot read is a keep reason.
+nested_jsb_native_keep_reason() {
+    local nested="${1%/}/jsb-native" dirt loose entries
+    # A symlink is a shared checkout; removing the worktree removes only the link.
+    if [ -L "$nested" ] || [ ! -e "$nested" ]; then return 0; fi
+    if [ ! -e "$nested/.git" ]; then
+        if ! entries=$(ls -A "$nested" 2>/dev/null); then
+            echo "cannot verify emptiness (jsb-native is unreadable)"
+        elif [ -n "$entries" ]; then
+            echo "jsb-native holds files but is not a git checkout"
+        fi
+        return 0
+    fi
+    # A linked worktree has a .git file. A .git directory is a whole repo whose
+    # branches would go too; git may also skip a broken one and answer for IBL5.
+    if [ ! -f "$nested/.git" ]; then
+        echo "jsb-native is a standalone clone"
+        return 0
+    fi
+    if ! dirt=$(git -C "$nested" status --porcelain --untracked-files=all 2>/dev/null); then
+        echo "cannot verify emptiness (git status failed in jsb-native)"
+        return 0
+    fi
+    if [ -n "$dirt" ]; then
+        echo "uncommitted files in jsb-native"
+        return 0
+    fi
+    if ! loose=$(git -C "$nested" rev-list --count HEAD --not --branches --tags --remotes 2>/dev/null); then
+        echo "cannot verify emptiness (jsb-native HEAD unresolvable)"
+        return 0
+    fi
+    if [ "$loose" != "0" ]; then
+        echo "$loose jsb-native commit(s) on no branch"
+    fi
+    return 0
+}
+
 # Print the reason a worktree must be kept; print nothing when it is empty.
 # Empty = HEAD has 0 commits not on origin/master AND no tracked diff AND no
-# untracked non-ignored file. Fail-closed (shell-fail-open-probe.md): when
+# untracked non-ignored file AND no work in a nested jsb-native checkout
+# (nested_jsb_native_keep_reason). Fail-closed (shell-fail-open-probe.md): when
 # rev-list cannot run, that is a keep reason, never "0 ahead". The diff and
 # ls-files probes are inlined rather than reusing has_uncommitted_changes and
 # has_untracked_files: those treat a git failure (unreadable file, corrupt
@@ -379,4 +423,5 @@ worktree_keep_reason() {
         echo "untracked files"
         return 0
     fi
+    nested_jsb_native_keep_reason "$wt"
 }

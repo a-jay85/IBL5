@@ -293,6 +293,22 @@ out="$(run_cleanup "$e")"
 assert_match "defect1-untracked-skipped" 'SKIP feat: has untracked files' "$out"
 
 # ----------------------------------------------------------------------------
+# A merged worktree whose nested jsb-native checkout holds an uncommitted file
+# is SKIPPED, although IBL5's git ignores that directory (backlog#2599).
+# ----------------------------------------------------------------------------
+e="$(new_env)"
+add_merged_wt "$e" "feat"
+printf '/jsb-native/\n' >> "$e/.git/info/exclude"
+git init -q "$e/.git/jsb-main"
+git -C "$e/.git/jsb-main" -c user.name=t -c user.email=t@t commit -q --allow-empty -m J1
+git -C "$e/.git/jsb-main" worktree add -q -b feat "$e/worktrees/feat/jsb-native" 2>/dev/null
+out="$(run_cleanup "$e")"
+assert_match "nested-jsb-native-clean-still-cleaned" 'WOULD clean: feat' "$out"
+printf 'draft\n' > "$e/worktrees/feat/jsb-native/draft.go"
+out="$(run_cleanup "$e")"
+assert_match "nested-jsb-native-dirty-skipped" 'SKIP feat: uncommitted files in jsb-native' "$out"
+
+# ----------------------------------------------------------------------------
 # Defect 2: merged worktree with only an allowlisted CLAUDE.md diff is SKIPPED
 # WITHOUT --discard-generated, and cleaned WITH it. Same prepared env, two runs
 # (dry-run mutates nothing) — so the flag is the only difference.

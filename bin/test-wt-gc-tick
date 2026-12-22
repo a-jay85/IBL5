@@ -1363,6 +1363,24 @@ has_branch e-old || note_err "branch deleted"
 finish_case
 fi
 
+# E11 — work in a nested jsb-native checkout, which IBL5 gitignores, keeps an
+# old EMPTY worktree (backlog#2599).
+if should_run E11-nested-jsb-native-kept; then
+fx E11-nested-jsb-native-kept
+mk_wt e-old e-old age_days=10; row EMPTY e-old
+printf '/jsb-native/\n' >> "$(git -C "$(wt_dir e-old)" rev-parse --path-format=absolute --git-common-dir)/info/exclude"
+git init -q "$ROOT/e11-jsb"
+git -C "$ROOT/e11-jsb" -c user.name=t -c user.email=t@t commit -q --allow-empty -m J1
+git -C "$ROOT/e11-jsb" worktree add -q -b e-old "$(wt_dir e-old)/jsb-native" 2>/dev/null || note_err "nested setup failed"
+printf 'draft\n' > "$(wt_dir e-old)/jsb-native/new.go"
+touch -t "$(epoch_to_touch "$(epoch_ago 10)")" "$(wt_dir e-old)"
+rt "${E_ON[@]}" -- --force
+chk_rc E11 0
+log_has 'empty keep e-old: uncommitted files in jsb-native' || note_err "nested work not named as keep reason"
+[ -f "$(wt_dir e-old)/jsb-native/new.go" ] || note_err "nested file lost"
+finish_case
+fi
+
 # ── T3 scheduled-run worktree reap ────────────────────────────────────────────
 T_ON=(WT_GC_REAP_T3=1)
 # t3_dir <name> — where T3 Code puts a scheduled run's worktree.

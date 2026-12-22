@@ -34,11 +34,22 @@ if [ -z "$PATTERNS" ]; then
     echo "$DEST is ready with every recording"
     exit 0
 fi
-git -C "$SRC" worktree add -q --no-checkout -b "$BRANCH" "$DEST" origin/main
-# A half-made --no-checkout worktree has an empty index, so a commit there would delete every file.
-if ! { printf '%s\n' "$PATTERNS" | git -C "$DEST" sparse-checkout set --no-cone --stdin && git -C "$DEST" checkout -q; }; then
+# Removes what this run made, so call or trap it only after the worktree add below succeeds.
+remove_half_made() {
+    trap - EXIT
+    trap '' INT TERM HUP
     git -C "$SRC" worktree remove --force "$DEST"
     git -C "$SRC" branch -q -D "$BRANCH"
+}
+git -C "$SRC" worktree add -q --no-checkout -b "$BRANCH" "$DEST" origin/main
+trap remove_half_made EXIT
+trap 'remove_half_made; exit 129' HUP
+trap 'remove_half_made; exit 130' INT
+trap 'remove_half_made; exit 143' TERM
+# A half-made --no-checkout worktree has an empty index, so a commit there would delete every file.
+if ! { printf '%s\n' "$PATTERNS" | git -C "$DEST" sparse-checkout set --no-cone --stdin && git -C "$DEST" checkout -q; }; then
+    remove_half_made
     die "sparse checkout failed; removed the half-made $DEST"
 fi
+trap - EXIT INT TERM HUP
 echo "$DEST is ready without parity/recordings. To get them: git -C $DEST sparse-checkout disable"

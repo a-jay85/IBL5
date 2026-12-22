@@ -172,6 +172,35 @@ h_eq "half_made_is_removed: exit 1" 1 "$RC"
 h_contains "half_made_is_removed: says it removed the folder" "$OUT" "removed the half-made"
 nothing_made "half_made_is_removed" b-half
 
+# signal_is_cleaned_up: a git shim sends SIGTERM to the helper during sparse-checkout.
+# The shim then exits 0, so only the helper's signal handling can stop the run.
+mkwt sig
+mkdir -p "$TMP/sigshim"
+cat > "$TMP/sigshim/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+    [ "\$a" = sparse-checkout ] && { cat >/dev/null; kill -TERM "\$PPID"; exit 0; }
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$TMP/sigshim/git"
+RC=0
+OUT=$(PATH="$TMP/sigshim:$PATH" "$HELPER" "$WT" b-sig 2>&1) || RC=$?
+h_eq "signal_is_cleaned_up: exit 143" 143 "$RC"
+nothing_made "signal_is_cleaned_up" b-sig
+run_helper "$WT" b-sig
+h_eq "signal_is_cleaned_up: rerun exits 0" 0 "$RC"
+h_exists "signal_is_cleaned_up: rerun checks out code.txt" "$DEST/code.txt"
+
+# existing_branch_survives: the worktree add fails, so this run made nothing to remove.
+mkwt kept
+setup git_q -C "$JSB" branch b-kept main
+KEPT_SHA="$(git -C "$JSB" rev-parse b-kept)"
+run_helper "$WT" b-kept
+h_eq "existing_branch_survives: nonzero exit" yes "$([ "$RC" -ne 0 ] && echo yes || echo no)"
+h_absent "existing_branch_survives: no jsb-native folder" "$DEST"
+h_eq "existing_branch_survives: branch unchanged" "$KEPT_SHA" "$(git -C "$JSB" rev-parse b-kept)"
+
 # remove_is_safe
 mkwt remove
 run_helper "$WT" b-remove

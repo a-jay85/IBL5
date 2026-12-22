@@ -3299,7 +3299,7 @@ GH_EOF
 chmod +x "$ROD/bin/gh"
 # Real stickies end with the marker (_phase7-verdict.md); the gh path only counts that shape.
 ro_sticky_last() { printf '**Reviewed tree:** %s\n### Plan-fidelity verdict\nprose\n%s\nREADY\n<!-- pr-ready-verdict -->\n' "$1" "$2"; }
-ro_json() { jq -n --arg a "${1:-}" --arg b "${2:-}" '{comments: ([$a,$b] | map(select(. != "")) | map({body: .}))}' > "$ROD/gh.json"; }
+ro_json() { jq -n --arg a "${1:-}" --arg b "${2:-}" '{comments: ([$a,$b] | map(select(. != "")) | map({authorAssociation: "OWNER", body: .}))}' > "$ROD/gh.json"; }
 ro_gh() { PATH="$ROD/bin:$PATH" RO_GH_JSON="$ROD/gh.json" PRN_LOG="$ROD/fired.log" REVIEW_OWED_PR_REVIEW_NOW="$ROD/bin/prn" bash "$RO" 123 --current-tree "$T1" 2>/dev/null | tail -1; }
 ro_json "$(ro_sticky_last "$T1" 'REVIEW-COVERAGE: CURRENT')" "an unrelated comment"
 [ "$(ro_gh)" = "REVIEW-CURRENT $T1" ] || fail "review-owed gh path: one sticky should read current"

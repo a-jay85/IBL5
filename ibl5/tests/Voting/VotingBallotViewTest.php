@@ -23,9 +23,29 @@ class VotingBallotViewTest extends TestCase
 
     private const string PINNED_RESULTS_EXPANDER_HTML = '<div class="voting-category" data-ibl-action="voting-toggle" data-ibl-target-id="Results"><h2 class="ibl-title voting-category-title"><button type="button" class="voting-category-toggle" aria-expanded="false" aria-controls="Results">Voting Results</button></h2><p class="voting-category-instruction"><em>Tap/click to reveal/hide results.</em></p></div><div id="Results" class="voting-collapsed"><p>RESULTS</p></div>';
 
+    private string $photoDir;
+
     protected function setUp(): void
     {
         $this->view = new VotingBallotView();
+
+        // Own photo files, so each player gets a distinct thumbnail for the str_replace calls.
+        $this->photoDir = sys_get_temp_dir() . '/ibl-photo-vote-' . bin2hex(random_bytes(4)) . '/';
+        mkdir($this->photoDir);
+        foreach ([101, 202, 303] as $playerID) {
+            touch($this->photoDir . $playerID . '.jpg');
+        }
+        PlayerImageHelper::usePhotoDirectory($this->photoDir);
+    }
+
+    protected function tearDown(): void
+    {
+        PlayerImageHelper::usePhotoDirectory(null);
+
+        foreach ([101, 202, 303] as $playerID) {
+            unlink($this->photoDir . $playerID . '.jpg');
+        }
+        rmdir($this->photoDir);
     }
 
     /**

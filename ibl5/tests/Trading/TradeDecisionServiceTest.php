@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Trading;
 
+use Discord\Discord;
 use EventLog\EventLogger;
 use EventLog\EventLogRepository;
+use Logging\LoggerFactory;
+use Monolog\Handler\TestHandler;
 use Tests\EventLog\PendingEventFactory;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -25,6 +28,8 @@ class TradeDecisionServiceTest extends TestCase
     protected function tearDown(): void
     {
         EventLogger::reset();
+        Discord::init('');
+        LoggerFactory::reset();
     }
 
     private function flushedAction(?string $expected): void
@@ -304,6 +309,32 @@ class TradeDecisionServiceTest extends TestCase
 
             self::assertSame(['Metros', 'Stars'], $lookups);
         }
+    }
+
+    public function testRejectSendsTheNoticeToTheOtherPartyOnProduction(): void
+    {
+        // Only the other GM lacks a Discord ID, so sendDM() logs a skip and returns before any network call.
+        $handler = new TestHandler();
+        LoggerFactory::forTesting($handler);
+        Discord::init('iblhoops.net');
+        $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['trade_from' => 'Stars', 'trade_to' => 'Metros']]);
+        $offerRepo->method('deleteTradeOffer')->willReturn(true);
+        $executionService = self::createStub(TradeExecutionServiceInterface::class);
+        $executionService->method('assertActingTeamIsParty')->willReturn(true);
+        $teamIdentityRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teamIdentityRepo->method('getTeamDiscordID')->willReturnCallback(
+            static fn (string $teamName): ?int => $teamName === 'Stars' ? null : 123456789
+        );
+
+        $verdict = $this->buildService(
+            offerRepo: $offerRepo,
+            executionService: $executionService,
+            teamIdentityRepo: $teamIdentityRepo,
+        )->reject(1, 'Metros');
+
+        self::assertTrue($verdict['success']);
+        self::assertTrue($handler->hasWarningThatContains('sendDM skipped: recipient has no Discord ID'));
     }
 
     public function testRejectReadsTheOtherPartyFromPendingRowsOnly(): void

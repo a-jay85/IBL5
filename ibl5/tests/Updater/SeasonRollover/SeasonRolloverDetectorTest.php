@@ -466,6 +466,7 @@ final class SeasonRolloverDetectorTest extends TestCase
     {
         $result = $this->detectCurrentOnly($this->lgeBytes('2024', '   1'), '25-26_<img src=x>.zip', 'Free Agency');
 
+        // The updater script shows a stopping reason through UpdaterView::renderStepError.
         $html = (new \Updater\UpdaterView())->renderStepError('Season rollover', $result->reason);
 
         self::assertStringContainsString('&lt;img src=x&gt;', $html);

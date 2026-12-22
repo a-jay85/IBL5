@@ -282,22 +282,36 @@ is never recovered. Instead:
 
 ### Resume (worktree exists)
 
-The worktree may exist from a previous interrupted run. Check its state:
+The worktree may exist from a previous interrupted run. Classify it with this probe. The probe never removes the worktree and never deletes the branch, so uncommitted work, untracked files and unpushed commits always survive:
 
 ```bash
 cd /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>
-git log --oneline origin/master..HEAD
-git status --porcelain
+# Resume-route probe: classify the existing worktree without removing anything.
+if ! git fetch origin master; then
+    echo "RESUME: check-failed (git fetch)"
+elif [ -z "$(git rev-list origin/master..HEAD)" ] && [ -z "$(git status --porcelain)" ]; then
+    if git merge --ff-only origin/master; then
+        echo "RESUME: reuse"
+    else
+        echo "RESUME: check-failed (ff-only)"
+    fi
+elif ! MERGED=$(gh pr list --repo a-jay85/IBL5 --head <slug> --state merged --json number --jq 'map(.number)|join(" ")'); then
+    echo "RESUME: check-failed (gh)"
+elif [ -n "$MERGED" ]; then
+    echo "RESUME: merged-pr $MERGED"
+else
+    echo "RESUME: partial"
+fi
 ```
 
-- If `git log` shows nothing and `git status --porcelain` is empty, this is a stale worktree. Remove it with this block, run as one command:
-  ```bash
-  cd /Users/ajaynicolas/GitHub/IBL5-worktrees
-  /Users/ajaynicolas/GitHub/IBL5/bin/wt-remove --if-empty /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug>
-  ```
-  The `cd` must leave the worktree, because a shell inside it counts as "in use". Name the worktree by its directory, because `bin/wt-remove` looks a bare name up as a branch first and could remove a different worktree. Use the worktrees parent, because bash-guard Check 15 denies a persisting `cd` into the main checkout. If it prints `Done.`, run the Step 4 picker again and start fresh (run the "Fresh start" path above) with the slug it prints. If it prints `kept`, do not run the picker: `cd` back into /Users/ajaynicolas/GitHub/IBL5-worktrees/<slug> and start from Step 6.
-- If there are commits ahead of master, this is a partial implementation. Read the commit messages and the plan to determine what steps are already complete. Continue from where the previous session left off — do NOT redo completed work.
-- **If `git status --porcelain` is non-empty, this is a partial implementation too — even with zero commits ahead of master.** A previous attempt that was killed mid-run (harness background-task ceiling, watchdog stall-kill, `timeout`) leaves finished work staged-but-uncommitted, because Step 6's checkpoint commits are best-effort. Read the actual diff (`git diff HEAD`) against the plan's phases, determine which phases already landed, and implement **only** the remainder. Re-running a landed phase burns the attempt's budget and can conflict with its own prior edits.
+`bin/test-automouse-postplan-worktree` group f extracts this block from the `Resume-route probe:` comment line to the closing fence and runs it against sandbox repos. Keep that comment line unique in this file.
+
+Act on the `RESUME:` line the probe prints:
+
+- `RESUME: reuse`: no commits ahead of origin/master and a clean tree. The probe fast-forwarded the branch to origin/master. Start implementation from Step 6 in this worktree. Do not run `bin/wt-remove` or `bin/wt-new` here. The local branch `<slug>` still exists, so `bin/wt-new <slug>` would fail.
+- `RESUME: merged-pr <numbers>`: the tree has commits ahead or local changes, and a PR from head branch `<slug>` already merged. A slug can be queued again for new work, so the number alone does not prove this plan shipped. Read each listed PR (`gh pr view <number> --repo a-jay85/IBL5 --json title,body,files`) and judge it the way Step 2.6 does: does it clearly implement THIS plan's deliverables? If it does, take the already-merged disposition: set `NIGHTLY_DIR` and `PLAN_FILE` as in Step 2.6, run `/Users/ajaynicolas/GitHub/IBL5/bin/automouse/queue dispose "${PLAN_FILE%.md}" done`, then `touch -h "$NIGHTLY_DIR/done/$PLAN_FILE"`, then write an ALREADY-MERGED report to `$NIGHTLY_DIR/reports/$(date +%Y-%m-%d)-done-<plan-name>.md` that names the merged PR and pastes the `git status --porcelain` output. Leave the worktree and its branch in place, because the tree may hold uncommitted work. Do not run `bin/wt-remove`, do not write a handoff file, and STOP. If it does not, or you are unsure, do not dispose the plan; follow the `RESUME: partial` bullet.
+- `RESUME: partial`: commits ahead, local changes, or both, and no merged PR that implements this plan. This is a partial implementation. Read the commit messages and the plan to determine which steps are already complete, and continue from where the previous session left off. Do NOT redo completed work. When `git status --porcelain` is non-empty, a previous attempt was killed mid-run (harness background-task ceiling, watchdog stall-kill, `timeout`) and left finished work staged but uncommitted, because Step 6's checkpoint commits are best-effort. Read the actual diff (`git diff HEAD`) against the plan's phases, determine which phases already landed, and implement **only** the remainder. Re-running a landed phase burns the attempt's budget and can conflict with its own prior edits.
+- `RESUME: check-failed (...)`: a fetch, the fast-forward, or the `gh` call failed, so the probe could not classify the tree. Change nothing in the worktree. Write an error report to `$NIGHTLY_DIR/reports/YYYY-MM-DD-error-<plan-name>.md` with the full probe output, then follow steps 3 and 4 of the Fresh start failure list above: drop the `.wt-fail` sentinel and STOP. The loop retries the plan on a later run, and MAX_ATTEMPTS still retires a permanent failure.
 
 ## Step 6: Implement the Plan
 

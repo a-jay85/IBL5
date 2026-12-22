@@ -471,6 +471,7 @@ cat > "$J17_BRIEF" <<'J17_EOF'
 - Step 3 MUST route to `plan-architect-xhigh`.
 Do NOT escalate to plan-architect-sonnet.
 step 3 must route to plan-architect
+Step 3 must route to the Opus architect
 The architect writes the plan once.
 Route to the queue after review.
 J17_EOF
@@ -484,6 +485,8 @@ expect_eq "J17 no must-route-to line in the fence" "0" \
     "$(printf '%s\n' "$J17_DUMP" | awk 'tolower($0) ~ /must route to/ { n++ } END { print n + 0 }')"
 expect_eq "J17 no plan-architect line in the fence" "0" \
     "$(printf '%s\n' "$J17_DUMP" | awk '/plan-architect/ { n++ } END { print n + 0 }')"
+expect_eq "J17 a must-route-to line without plan-architect is dropped by the route-to filter alone" "0" \
+    "$(printf '%s\n' "$J17_DUMP" | awk '$0 == "Step 3 must route to the Opus architect" { n++ } END { print n + 0 }')"
 expect_eq "J17 the /plan line and both near-miss keepers survive" "111" \
     "$(printf '%s\n' "$J17_DUMP" | awk '
         $0 == "/plan Tighten the cache key." { a = 1 }
@@ -514,6 +517,13 @@ reset_recorder
 run_hint "$BASE_TMP/judge-rec" --files bin/a --brief "$J19_BRIEF"
 expect_eq "J19 Files are --files first, then brief paths, trimmed and deduped" \
     "bin/a,bin/plan-now,ibl5/classes/Foo.php" "$(fence_files)"
+
+# The file-list filter runs on its own here: a --files path naming
+# plan-architect is dropped from Files, the other paths stay.
+reset_recorder
+run_hint "$BASE_TMP/judge-rec" --files bin/a,.claude/agents/plan-architect.md,bin/b
+expect_eq "J19 a --files path naming plan-architect is filtered from Files" \
+    "bin/a,bin/b" "$(fence_files)"
 
 echo
 echo "== J20 human-review signals =="

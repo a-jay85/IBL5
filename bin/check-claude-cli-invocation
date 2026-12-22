@@ -37,8 +37,12 @@
 #                           unquoted $NAME, ${NAME} or $(...) anywhere in the word
 #                           (""$F, x$F, --model=$F), or a $@ inside a larger word even in
 #                           double quotes (x"$@", --model="$@", "${1+$@}")
+#                         - an unquoted backtick or glob character (* ? [) anywhere in an argv
+#                           word, flag words and --flag= values included (*.md, `cmd`,
+#                           --model=*.md, --add-di?, -[-]add-dir); quoted or escaped text
+#                           ("*.md", '*.md', \*.md) passes
 #                         Deny-list values are never read, but a word after a deny flag that
-#                         matches the argv expansion item is a finding.
+#                         matches the argv expansion or the backtick and glob item is a finding.
 #   printf-unparsed       a printf format that names claude before a flag decodes to text
 #                         shfmt cannot parse, so its runner cannot be checked. Write
 #                         the runner as a file.
@@ -83,7 +87,8 @@
 #   - a sourced function handed the claude path with no print word at the call site
 #   - one double-quoted expansion ("$X", "${X[*]}", "$(cmd)", "${!prefix@}") that
 #     carries a single flag word or splits into several
-#   - backtick substitutions in argv, and unquoted globs (* ? [) that match a file named like a flag
+#   - a backtick substitution inside double quotes ("`cmd`"), and extglob words such as
+#     @(--add-dir) or +(x) under shopt -s extglob
 #   - an empty expansion glued to the front of a flag, such as "$EMPTY"--add-dir
 #   - a name that neither spells claude nor is assigned from a claude value, such as
 #     X=$(which "$1"), and claude spelled by a command substitution such as $(echo claude)
@@ -147,7 +152,7 @@ Checks every `claude -p` call site under bin/, bin/lib/, bin/automouse/ and bin/
   stderr-merged-capture  send stderr to its own file inside $(...)
   prompt-after-variadic  put the prompt before the tool flags or on stdin
   unknown-flag           the flag is not in the committed claude flag list
-  permission             a grant beyond Read, Grep and Glob, a widening flag, or a splitting argv word; see the header
+  permission             a grant beyond Read, Grep and Glob, a widening flag, or a splitting, glob or backtick argv word; see the header
   printf-unparsed        a printf runner payload that is not parseable shell
   runner-unparsed        a runner heredoc that names claude and is not parseable shell
   unrecognized-call      claude runs in a form the gate cannot check
@@ -538,12 +543,69 @@ function perm_unq_exp(w,    n, i, c, q, nx) {
     }
     return 0
 }
+# perm_sub_end: w at offset i holds the "(" or "{" of a $( or ${. Returns the offset of
+# its closer, reading quotes and nested substitutions on the way, or 0 when none closes it.
+function perm_sub_end(w, i,    sq, n, c, nx, q, op, cl, nest) {
+    sq = sprintf("%c", 39)
+    op = substr(w, i, 1); cl = (op == "{") ? "}" : ")"
+    n = length(w); q = ""; nest = 0
+    for (; i <= n; i++) {
+        c = substr(w, i, 1); nx = substr(w, i + 1, 1)
+        if (q == sq) { if (c == sq) q = ""; continue }
+        if (q == "a") { if (c == "\\") i++; else if (c == sq) q = ""; continue }
+        if (c == "\\") { i++; continue }
+        if (q == "\"") {
+            if (c == "\"") q = ""
+            else if (c == "$" && nx == "$") i++
+            else if (c == "$" && (nx == "(" || nx == "{")) { i = perm_sub_end(w, i + 1); if (!i) return 0 }
+            continue
+        }
+        if (c == "$" && nx == sq) { q = "a"; i++; continue }
+        if (c == sq || c == "\"") { q = c; continue }
+        if (c == op) nest++
+        else if (c == cl && --nest == 0) return i
+    }
+    return 0
+}
+# perm_glob: 1 when word w holds an unquoted backtick or an unquoted glob character
+# (* ? [). Bash runs `cmd` and expands *.md to file names, so either can become a flag
+# word. ${...} and $(...) are skipped whole, inside double quotes too; $? $* $# $@ $!
+# $$ $- are parameters, never globs; quoted or escaped text never expands. A
+# substitution with no closer counts as a hit, so a misread fails closed.
+function perm_glob(w,    sq, n, i, c, nx, q) {
+    sq = sprintf("%c", 39)
+    n = length(w); q = ""
+    for (i = 1; i <= n; i++) {
+        c = substr(w, i, 1); nx = substr(w, i + 1, 1)
+        if (q == sq) { if (c == sq) q = ""; continue }
+        if (q == "a") { if (c == "\\") i++; else if (c == sq) q = ""; continue }
+        if (c == "\\") { i++; continue }   # glob: \* is a literal star
+        if (c == "$" && nx ~ /[?*#@!$-]/) { i++; continue }   # glob: $? $* $# $$ are parameters
+        if (c == "$" && (nx == "{" || nx == "(")) {
+            i = perm_sub_end(w, i + 1); if (!i) return 1   # glob: skip ${...} and $(...) whole
+            continue
+        }
+        if (q == "\"") {
+            if (c == "\"") q = ""
+            else if (c == "`") { for (i++; i <= n && substr(w, i, 1) != "`"; i++) if (substr(w, i, 1) == "\\") i++ }   # glob: skip "`...`"
+            continue
+        }
+        if (c == "$" && nx == sq) { q = "a"; i++; continue }
+        if (c == "$" && nx == "\"") { q = "\""; i++; continue }
+        if (c == sq) { q = sq; continue }   # glob: '...' opens
+        if (c == "\"") { q = "\""; continue }   # glob: "..." opens
+        if (c == "`") return 1   # glob: backtick substitution
+        if (c == "*" || c == "?" || c == "[") return 1   # glob: pathname expansion
+    }
+    return 0
+}
 # perm_splits: 1 when an argv word can expand to several words or to a flag: "$@", "$*",
-# "${@}", "${@:2}", an array NAME[@], or an unquoted expansion anywhere in the word:
-# $FLAGS, ""$FLAGS, x$FLAGS, ${FLAGS} or $(cmd).
+# "${@}", "${@:2}", an array NAME[@], an unquoted expansion anywhere in the word
+# ($FLAGS, ""$FLAGS, x$FLAGS, ${FLAGS} or $(cmd)), or an unquoted backtick or glob
+# (`cmd`, *.md, x?y, a[b]c).
 function perm_splits(v) {
     if (v ~ /^"?\$[@*]"?$/ || index(v, "[@]") > 0) return 1
-    return (perm_unq_exp(v) || v ~ /^"?\$\{[@*]/)
+    return (perm_unq_exp(v) || perm_glob(v) || v ~ /^"?\$\{[@*]/)
 }
 # perm_inner_at: 1 when word v holds $@ or ${@ that no backslash escapes, as in "x$@",
 # --model="$@" or "${1+$@}". Bash splits those into several words even inside double
@@ -601,6 +663,9 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             continue
         }
         nf = v; sub(/=.*$/, "", nf)
+        # A glob or backtick in a flag word or its --flag= value can expand to any flag
+        # (--add-di?, -[-]add-dir, --model=*.md). Pass 2 reads quoted words unquoted, so it skips this.
+        if (!perm_pass2 && perm_glob(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         if (v == "--setting-sources" && a < nav && (avx[a + 1] == "\"\"" || avx[a + 1] == sprintf("%c%c", 39, 39))) { a++; continue }
         if ((nf in allowed) && !(nf in neutral) && !(nf in byname)) perm_report(f, ln, nf, nf " can widen tool or permission access; it is off the permission-neutral flag list" sfx)
         fl = v; hasv = (index(fl, "=") > 0); val = ""; dval = ""

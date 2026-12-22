@@ -480,6 +480,35 @@ if should_run wtlock_stale_mutex_with_owner_cleared; then
     reset_lock
 fi
 
+# The stale lock vanishes once the reclaim mutex is held, and another run takes it before the
+# reclaimer's next rm or mkdir on it. The reclaimer must not delete that new lock.
+if should_run wtlock_vanished_lock_spares_new_taker; then
+    plant "$DEAD"
+    rm -f "$TMP/gone" "$TMP/taken"
+    RC=0
+    (
+        step() {
+            if [ "${!#}" = "$L" ] && [ -e "$TMP/gone" ] && [ ! -e "$TMP/taken" ]; then
+                : > "$TMP/taken"
+                command mkdir "$L"; printf '%s\n' "$LIVE" > "$L/pid"
+            fi
+        }
+        rm() { step "$@"; command rm "$@"; }
+        mkdir() {
+            step "$@"
+            command mkdir "$@" || return 1
+            if [ "${!#}" = "$L.reclaim" ]; then command rm -rf "$L"; : > "$TMP/gone"; fi
+        }
+        wtlock_acquire "$L" 99999 >/dev/null
+    ) || RC=$?
+    if [ "$RC" = 1 ] && [ -e "$TMP/taken" ] && [ "$(cat "$L/pid" 2>/dev/null || true)" = "$LIVE" ]; then
+        pass_row wtlock_vanished_lock_spares_new_taker
+    else
+        fail_row wtlock_vanished_lock_spares_new_taker "rc=$RC pid=$(cat "$L/pid" 2>/dev/null || true)"
+    fi
+    reset_lock
+fi
+
 # --- later phases add their cases above this line ---
 
 check_only_cases

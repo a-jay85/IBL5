@@ -114,17 +114,21 @@ wtlock_acquire() {
     # Stale or gone. A mutex older than the grace was left by a run killed mid-reclaim:
     # clear it and retry once.
     if ! { mkdir "$m" 2>/dev/null && claim_file "$m/owner" printf '%s\n' "$me"; }; then
+        # inline-reclaim-ok: orphan clear of the mutex that guards the reclaim; it has no outer mutex
         if wtlock_pidless_old "$m" && rm -rf "$m" && mkdir "$m" 2>/dev/null && claim_file "$m/owner" printf '%s\n' "$me"; then :
         else echo unknown; return 1
         fi
     fi
     # Under the mutex, re-check: another run may have taken the lock since the probe above.
-    if [ -e "$d" ] && ! wtlock_stale "$d"; then
-        rm -rf "$m"
-        h=$(wtlock_read_pid "$d") || h=unknown
-        printf '%s\n' "$h"; return 1
+    # A lock that is gone needs no removal, and a run may take it before wtlock_create does.
+    if [ -e "$d" ]; then
+        if ! wtlock_stale "$d"; then
+            rm -rf "$m"
+            h=$(wtlock_read_pid "$d") || h=unknown
+            printf '%s\n' "$h"; return 1
+        fi
+        rm -rf "$d"
     fi
-    rm -rf "$d"
     if wtlock_create "$d" "$me"; then rm -rf "$m"; return 0; fi
     rm -rf "$m"
     h=$(wtlock_read_pid "$d") || h=unknown

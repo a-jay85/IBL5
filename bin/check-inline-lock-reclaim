@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# check-inline-lock-reclaim [root]: fails when a script removes a path with `rm -r` or
+# `rmdir` and then runs `mkdir` (without -p) on the same path within 5 lines. Two racers
+# can both win that sequence. Use claim_reclaim from bin/lib/claim-file.sh.
+# Allow a safe site with `# inline-reclaim-ok: <reason of 15+ characters>` on the removal
+# line, on the mkdir line, or on the comment line directly above either one.
+# In a .md file only fenced code blocks are read, so prose may quote the pattern.
+# Exit: 0 clean, 1 hits, 2 usage error or nothing scanned.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/* ibl5/bin/* .claude/* .githooks/* .github/* tools/*
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+usage() { echo "usage: check-inline-lock-reclaim [root]" >&2; }
+case "${1:-}" in
+    -h|--help)
+        echo "Usage: check-inline-lock-reclaim [root]"
+        echo "Fails when a script reclaims a lock with an inline rm then mkdir."
+        exit 0 ;;
+    -*) usage; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then usage; exit 2; fi
+root="${1:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}" || exit 2
+cd "$root" || exit 2
+tmp="$(mktemp -d)" || exit 2
+trap 'rm -rf "$tmp"' EXIT
+# -co: an uncommitted new script is scanned too.
+git ls-files -co --exclude-standard -z -- bin ibl5/bin .claude .githooks .github tools \
+    > "$tmp/all" || exit 2
+count=0
+while IFS= read -r -d '' f; do
+    # Harnesses seed stale locks on purpose.
+    case "${f##*/}" in test-*) continue ;; esac
+    [ -f "$f" ] && [ -r "$f" ] || continue
+    printf './%s\0' "$f"
+    count=$((count + 1))
+done < "$tmp/all" > "$tmp/scan"
+if ! [ "$count" -gt 0 ]; then echo "check-inline-lock-reclaim: no files to scan in $root" >&2; exit 2; fi
+cat > "$tmp/scan.awk" <<'AWK'
+function marked(s,    r) {
+    if (!match(s, /#[ \t]*inline-reclaim-ok:/)) return 0
+    r = substr(s, RSTART + RLENGTH)
+    gsub(/^[ \t]+|[ \t]+$/, "", r)
+    return length(r) >= 15
+}
+# fold(s): replaces each $(...) and $((...)) with a token. The same text always gets the same
+# token, so an operand holding one stays whole and is compared by its full text.
+function fold(s,    t) {
+    while (match(s, /[$][(][^()]*[)]|[$][(][(][^()]*[)][)]/)) {
+        t = substr(s, RSTART + 1, RLENGTH - 1)
+        if (!(t in token)) { token[t] = ++tokens; body[tokens] = t }
+        s = substr(s, 1, RSTART) "\001" token[t] "\001" substr(s, RSTART + RLENGTH)
+    }
+    return s
+}
+# unfold(s): puts the text of each token back, for the message.
+function unfold(s,    t) {
+    while (match(s, /\001[0-9]+\001/)) {
+        t = body[substr(s, RSTART + 1, RLENGTH - 2)]
+        s = substr(s, 1, RSTART - 1) t substr(s, RSTART + RLENGTH)
+    }
+    return s
+}
+# unguard(s): turns ${name:?message} into $name. Both name one path.
+function unguard(s,    t) {
+    while (match(s, /[$][{][A-Za-z_][A-Za-z0-9_]*:?[?][^{}]*[}]/)) {
+        t = substr(s, RSTART + 2, RLENGTH - 3)
+        sub(/:?[?].*/, "", t)
+        s = substr(s, 1, RSTART) t substr(s, RSTART + RLENGTH)
+    }
+    return s
+}
+# plain(s): the text a path is compared and printed by, with no quote marks or braces.
+function plain(s) {
+    s = unfold(s)
+    gsub(/["\047{}\\]/, "", s)
+    return s
+}
+# close_quote(s, i): the index of the mark that closes the quote at i, or 0 when the line ends first.
+function close_quote(s, i,    q, j, c, n, depth) {
+    q = substr(s, i, 1)
+    if (q == "\047") { j = index(substr(s, i + 1), q); return j ? i + j : 0 }
+    n = length(s)
+    for (j = i + 1; j <= n; j++) {
+        c = substr(s, j, 1)
+        if (c == "\\") j++
+        else if (substr(s, j, 2) == "${") { depth++; j++ }
+        else if (c == "}" && depth) depth--
+        else if (c == q && !depth) return j
+    }
+    return 0
+}
+# close_brace(s, i): the index of the } that closes the ${ at i, or 0.
+function close_brace(s, i,    j, c, n, depth) {
+    n = length(s)
+    for (j = i + 2; j <= n; j++) {
+        c = substr(s, j, 1)
+        if (c == "\\") j++
+        else if (substr(s, j, 2) == "${") { depth++; j++ }
+        else if (c == "}" && !depth--) return j
+    }
+    return 0
+}
+# substitutions(s, line, ok): scans the commands inside each $(...) token of s.
+function substitutions(s, line, ok,    id) {
+    while (match(s, /\001[0-9]+\001/)) {
+        id = substr(s, RSTART + 1, RLENGTH - 2)
+        s = substr(s, RSTART + RLENGTH)
+        scan(body[id], line, ok)
+    }
+}
+# quoted(s, cmd, line, ok): reads quoted text s, an argument of cmd. Text that holds a
+# separator may be a script, as in bash -c "...". A trap handler runs at exit, and echo and
+# printf only print, so theirs is not read.
+function quoted(s, cmd, line, ok) {
+    if (s ~ /[;&|()`]/ && cmd !~ /^(trap|echo|printf)$/) scan(s, line, ok)
+    else substitutions(s, line, ok)
+}
+# lead(w, nw): the index of the command name, past keywords, wrappers and NAME=value words.
+function lead(w, nw,    j) {
+    j = 1
+    while (j <= nw && w[j] ~ /^([{}!-]|if|elif|while|until|then|else|do|command|sudo|run:|[A-Za-z_][A-Za-z0-9_]*[+]?=.*)$/) j++
+    return j
+}
+# scan(s, line, ok): walks s once with quote state, splits it into commands and words, and
+# reads each command. A quote with no partner on the line is dropped. Returns the text of the
+# last command when it is a removal or a mkdir and no comment follows it.
+function scan(s, line, ok,    n, i, c, e, j, w, nw, cur, has, bare, skip, redirect, start, comment, last) {
+    n = length(s); start = 1; bare = 1
+    for (i = 1; i <= n + 1; i++) {
+        c = (i > n) ? ";" : substr(s, i, 1)
+        if (c == "\\") { cur = cur substr(s, ++i, 1); has = 1; bare = 0; continue }
+        if (c == "\"" || c == "\047") {
+            if (!(e = close_quote(s, i))) continue
+            c = substr(s, i + 1, e - i - 1)
+            j = lead(w, nw)
+            quoted(c, (j <= nw) ? w[j] : "", line, ok)
+            cur = cur c; has = 1; bare = 0; i = e; continue
+        }
+        if (c == "$" && substr(s, i + 1, 1) == "{" && (e = close_brace(s, i))) {
+            c = substr(s, i, e - i + 1)
+            substitutions(c, line, ok)
+            cur = cur c; has = 1; i = e; continue
+        }
+        # A # is a comment only where a word would start, so $# and ${x#y} are not.
+        if (c == "#" && !has) { comment = 1; c = ";"; i = n + 1 }
+        if (c !~ /[ \t<>;&|()`]/) {
+            if (c == "\001") {
+                e = i + index(substr(s, i + 1), c)
+                c = substr(s, i, e - i + 1)
+                substitutions(c, line, ok)
+                i = e
+            }
+            cur = cur c; has = 1; continue
+        }
+        # The word ends here. A bare number in front of a redirect is its file descriptor.
+        redirect = (c ~ /[<>]/ || (c == "&" && substr(s, i + 1, 1) == ">"))
+        if (has && !(redirect && bare && cur ~ /^[0-9]+$/)) {
+            if (!skip) w[++nw] = cur
+            skip = 0
+        }
+        cur = ""; has = 0; bare = 1
+        if (redirect) {
+            while (substr(s, i + 1, 1) ~ /[<>&|]/) i++
+            skip = 1
+        } else if (c !~ /[ \t]/) {
+            last = command(w, nw, line, ok) ? substr(s, start, i - start) : ""
+            nw = 0; skip = 0; start = i + 1
+        }
+    }
+    return comment ? "" : last
+}
+function command(f, w, line, ok,    j, k, m, cmd, op, ops, recursive, parents, name) {
+    j = lead(f, w)
+    if (j > w) return 0
+    cmd = f[j]
+    sub(/^.*\//, "", cmd)
+    if (cmd != "rm" && cmd != "rmdir" && cmd != "mkdir") return 0
+    recursive = (cmd == "rmdir"); parents = 0; m = 0
+    for (k = j + 1; k <= w; k++) {
+        op = f[k]
+        if (op ~ /^-/) {
+            if (op == "--recursive" || op ~ /^-[A-Za-z]*[rR]/) recursive = 1
+            if (op == "--parents" || op ~ /^-[A-Za-z]*p/) parents = 1
+            continue
+        }
+        # A trailing $ is the start of a $(...) that ends on a later line: its path is unknown.
+        if (op ~ /[$]$/) continue
+        op = plain(op)
+        sub(/\/+$/, "", op)
+        if (op != "") ops[++m] = op
+    }
+    for (k = 1; k <= m; k++) {
+        op = ops[k]
+        if (cmd != "mkdir") { if (recursive && !ok) at[op] = line; continue }
+        if (parents || ok) continue
+        if ((op in at) && line - at[op] <= 5) {
+            name = FILENAME; sub(/^\.\//, "", name)
+            printf "%s:%d: removes %s, then mkdir on line %d\n", name, at[op], op, line
+            delete at[op]
+        }
+    }
+    return 1
+}
+FNR == 1 { split("", at); above = 0; held = ""; fence = ""; md = (FILENAME ~ /\.md$/) }
+# Markdown prose may quote the bad pattern, so only fenced blocks are read.
+md && match($0, /^[ \t]*(```+|~~~+)/) {
+    mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1)
+    gsub(/[ \t]/, "", mark)
+    if (fence == "") { fence = mark; split("", at); above = 0; held = ""; next }
+    if (index(mark, fence) == 1 && rest ~ /^[ \t]*$/) { fence = ""; next }
+}
+md && fence == "" { next }
+{
+    raw = $0
+    ok = marked(raw) || above
+    iscomment = (raw ~ /^[ \t]*#/)
+    above = iscomment && marked(raw)
+    if (iscomment) { held = ""; next }
+    # No removal and no mkdir on this line, so there is nothing to walk.
+    if (held == "" && raw !~ /rm|mkdir/) next
+    raw = unguard(raw)
+    line = FNR
+    # A command split by a trailing backslash is read whole, at the line it starts on.
+    if (held != "") { raw = held " " raw; line = heldline; ok = ok || heldok; held = "" }
+    more = sub(/\\$/, "", raw)
+    last = scan(fold(raw), line, ok)
+    if (more && last != "") { held = unfold(last); heldline = line; heldok = ok }
+}
+AWK
+LC_ALL=C xargs -0 awk -f "$tmp/scan.awk" < "$tmp/scan" > "$tmp/hits" || exit 2
+if [ -s "$tmp/hits" ]; then
+    cat "$tmp/hits"
+    echo "Two racers can both win an inline reclaim. Call claim_reclaim (bin/lib/claim-file.sh)," >&2
+    echo "or add '# inline-reclaim-ok: <reason, 15+ characters>' above a site that is safe." >&2
+    exit 1
+fi
+echo "check-inline-lock-reclaim: clean ($count files)"

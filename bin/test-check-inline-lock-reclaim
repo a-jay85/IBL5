@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-inline-lock-reclaim. Every fixture is inline. The scan skips
+# test-* files, so the planted reclaims here never trip the check on the real tree.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+# Git exports GIT_DIR to a hook run in a worktree, and `git init` below would then write to
+# the real repo. Same list as bin/lib/harness.sh.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GATE="$REPO_ROOT/bin/check-inline-lock-reclaim"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO_ROOT/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+
+fail=0
+cases=0
+
+# repo <case>: an empty git tree at $T/<case>.
+repo() {
+    mkdir -p "$T/$1/bin"
+    git init -q "$T/$1"
+}
+
+# sample <case> <line>...: a git tree whose bin/sample holds one argument per line.
+sample() {
+    local name="$1"
+    shift
+    repo "$name"
+    printf '%s\n' "$@" > "$T/$name/bin/sample"
+}
+
+# expect <case> <exit> [needle] [gate args...]: the check exits <exit> and prints <needle>.
+expect() {
+    local name="$1" want="$2" needle="${3:-}" out rc=0
+    shift 2
+    [ "$#" -eq 0 ] || shift
+    cases=$((cases + 1))
+    out="$("$GATE" "$@" "$T/$name" 2>&1)" || rc=$?
+    if [ "$rc" -ne "$want" ]; then
+        echo "FAIL $name: exit $rc want $want, output: $out"
+        fail=1
+    elif [ -n "$needle" ] && [[ "$out" != *"$needle"* ]]; then
+        echo "FAIL $name: missing $needle, output: $out"
+        fail=1
+    fi
+}
+
+RM='rm -rf "$lock"'
+MK='mkdir "$lock"'
+IFMK='if mkdir "$lock" 2>/dev/null; then'
+MARK='# inline-reclaim-ok: runs under an outer mutex'
+
+sample planted "$RM" 'echo stale' "$IFMK" 'fi'
+expect planted 1 'bin/sample:1:'
+
+sample variant_rmdir 'rmdir "$lock" && mkdir "$lock"'
+expect variant_rmdir 1 'bin/sample:1:'
+
+sample variant_fr 'rm -fr "${lock}"' "$MK"
+expect variant_fr 1 'bin/sample:1:'
+
+sample marked_above "$MARK" "$RM" 'echo stale' "$IFMK" 'fi'
+expect marked_above 0
+
+sample marked_rm_line "$RM $MARK" "$MK"
+expect marked_rm_line 0
+
+sample marked_mkdir_line "$RM" "$MK $MARK"
+expect marked_mkdir_line 0
+
+sample short_reason '# inline-reclaim-ok: safe' "$RM" 'echo stale' "$IFMK" 'fi'
+expect short_reason 1 'bin/sample:2:'
+
+sample mkdir_p "$RM" 'mkdir -p "$lock"'
+expect mkdir_p 0
+
+sample sibling_path 'rm -rf "$lock.reclaim.lock"' "$MK"
+expect sibling_path 0
+
+sample window_edge "$RM" ':' ':' ':' ':' "$MK"
+expect window_edge 1 'bin/sample:1:'
+
+sample past_window "$RM" ':' ':' ':' ':' ':' "$MK"
+expect past_window 0
+
+sample comment_prose '# rm -rf "$lock" then mkdir "$lock"' 'echo ok'
+expect comment_prose 0
+
+# The ';' inside the handler is what makes this a trap case (bin/mutation-diff).
+sample trap_handler "trap 'echo bye; rm -rf \"\$lock\"' EXIT" "$MK"
+expect trap_handler 0
+
+# A $(...) operand is compared by its whole text, so two commands never look like one path.
+sample subst_differs 'rm -rf "$(cache_dir)"' 'mkdir "$(out_dir)"'
+expect subst_differs 0
+
+sample subst_same 'rm -rf "$(lock_dir)"' 'mkdir "$(lock_dir)"'
+expect subst_same 1 'bin/sample:1: removes $(lock_dir), then mkdir on line 2'
+
+sample subst_nested_differs 'rm -rf "$(dirname "$(a)")/x"' 'mkdir "$(dirname "$(b)")/x"'
+expect subst_nested_differs 0
+
+sample subst_nested_same 'rm -rf "$(dirname "$(a)")/x"' 'mkdir "$(dirname "$(a)")/x"'
+expect subst_nested_same 1 'removes $(dirname $(a))/x,'
+
+sample arith_differs 'rm -rf "d$((i))"' 'mkdir "d$((j))"'
+expect arith_differs 0
+
+sample open_subst_differs 'rm -rf "$(cache_dir' ')"' 'mkdir "$(out_dir' ')"'
+expect open_subst_differs 0
+
+sample inside_subst 'out=$(rm -rf "$lock"; mkdir "$lock")'
+expect inside_subst 1 'bin/sample:1:'
+
+sample guarded_expansion 'rm -rf "${lock:?}"' "$MK"
+expect guarded_expansion 1 'bin/sample:1:'
+
+sample guarded_message 'rm -rf "${lock:?no lock dir}/d"' 'mkdir "$lock/d"'
+expect guarded_message 1 'bin/sample:1:'
+
+sample continued_rm 'rm -rf \' '    "$lock"' "$MK"
+expect continued_rm 1 'bin/sample:1: removes $lock, then mkdir on line 3'
+
+sample continued_mkdir "$RM" 'mkdir \' '    "$lock"'
+expect continued_mkdir 1 'bin/sample:1: removes $lock, then mkdir on line 2'
+
+sample continued_differs 'rm -rf \' '    "$cache"' 'mkdir \' '    "$out"'
+expect continued_differs 0
+
+sample continued_marked "$MARK" 'rm -rf \' '    "$lock"' "$MK"
+expect continued_marked 0
+
+# A comment is not code. Its words are neither flags nor paths.
+sample comment_flag "$RM" "$MK  # no -p: must fail if held"
+expect comment_flag 1 'bin/sample:1: removes $lock, then mkdir on line 2'
+
+sample comment_words 'rm -rf "$cache"  # drop the old one' 'mkdir "$out"  # make the new one'
+expect comment_words 0
+
+sample comment_recursive 'rm "$f"  # -r' 'mkdir "$f"'
+expect comment_recursive 0
+
+sample comment_code 'echo ok  # rm -rf "$lock"; mkdir "$lock"'
+expect comment_code 0
+
+sample comment_backslash 'rm -rf "$a"  # keep \' '"$lock"' "$MK"
+expect comment_backslash 0
+
+sample comment_apostrophe "$RM  # don't wait" "$MK  # it's ours"
+expect comment_apostrophe 1 'bin/sample:1:'
+
+# A # inside quotes, in "$#" or in ${x#y} starts no comment.
+sample hash_quoted 'echo "a # b"; rm -rf "$lock"' "$MK"
+expect hash_quoted 1 'bin/sample:1:'
+
+sample hash_in_path 'rm -rf "$d/ # a"' 'mkdir "$d/ # b"'
+expect hash_in_path 0
+
+sample hash_argc '[ "$#" -gt 0 ] && rm -rf "$lock"' '[ $# -gt 0 ] && mkdir "$lock"'
+expect hash_argc 1 'bin/sample:1:'
+
+sample hash_expansion 'rm -rf ${x#y} "$lock"' 'mkdir ${z# } "$lock"'
+expect hash_expansion 1 'removes $lock,'
+
+# A redirect ends a word, and its target is not a path the command makes.
+sample redirect_tight "$RM" 'mkdir "$lock">/dev/null'
+expect redirect_tight 1 'bin/sample:1:'
+
+sample redirect_first 'rm -rf 2>/dev/null "$lock"' 'mkdir &>/dev/null "$lock"'
+expect redirect_first 1 'bin/sample:1:'
+
+sample redirect_target 'rm -rf "$a" 2>/dev/null' 'mkdir "$b" 2>/dev/null'
+expect redirect_target 0
+
+sample assignment "$RM" 'LC_ALL=C mkdir "$lock"'
+expect assignment 1 'bin/sample:1:'
+
+sample assignment_quoted 'A="x y" B= rm -rf "$lock"' "$MK"
+expect assignment_quoted 1 'bin/sample:1:'
+
+sample quoted_space 'rm -rf "$d/old one"' 'mkdir "$d/new one"'
+expect quoted_space 0
+
+sample brace_group "{ $RM; }" "{ $MK; }"
+expect brace_group 1 'bin/sample:1:'
+
+sample shell_string "bash -c 'set -e; rm -rf \"\$lock\"; mkdir \"\$lock\"'"
+expect shell_string 1 'bin/sample:1: removes $lock,'
+
+sample printed_string 'echo "run: x; rm -rf $lock"' "$MK"
+expect printed_string 0
+
+sample trap_double_quoted 'trap "rm -rf \"$lock\"; exit 1" INT' "$MK"
+expect trap_double_quoted 0
+
+# Markdown: prose may quote the bad pattern. Only fenced blocks are read as shell.
+doc() {
+    local name="$1"
+    shift
+    repo "$name"
+    mkdir -p "$T/$name/.claude"
+    printf '%s\n' "$@" > "$T/$name/.claude/doc.md"
+}
+
+doc md_prose 'Never run `rm -rf "$lock"` and then `mkdir "$lock"` inline.'
+expect md_prose 0
+
+doc md_fenced 'Do this:' '```bash' "$RM" "$MK" '```'
+expect md_fenced 1 '.claude/doc.md:3:'
+
+doc md_after_fence '```bash' 'echo ok' '```' 'Never run `rm -rf "$lock"` then `mkdir "$lock"`.'
+expect md_after_fence 0
+
+doc md_nested_fence '````text' '```bash' '```' "$RM" "$MK" '````'
+expect md_nested_fence 1 '.claude/doc.md:4:'
+
+sample harness_skipped 'echo ok'
+printf '%s\n' "$RM" "$MK" > "$T/harness_skipped/bin/test-sample"
+expect harness_skipped 0
+
+repo empty_tree
+expect empty_tree 2 'no files to scan'
+
+sample bad_flag 'echo ok'
+expect bad_flag 2 'usage:' --bogus
+
+if [ "$fail" -eq 0 ]; then
+    echo "OK: $cases cases"
+else
+    echo "FAILED: see the lines above ($cases cases)"
+fi
+exit "$fail"

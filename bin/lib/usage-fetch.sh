@@ -87,6 +87,8 @@ _usage_log_size() {
 
 # shellcheck source=bin/lib/claim-file.sh
 . "$(dirname "${BASH_SOURCE[0]}")/claim-file.sh"
+# 0 when the rotate lock dir <dir> is over a minute old, so its rotator was killed.
+_usage_rotate_lock_is_orphan() { [ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]; }
 # _usage_log_rotate <state_dir>: moves usage-gate.log to usage-gate.log.1 once it reaches
 # USAGE_LOG_MAX_BYTES. Never waits and never fails. usage-log-rotate.lock.d serializes
 # rotators; a lock dir more than a minute old is an orphan from a killed rotator and is reclaimed.
@@ -94,10 +96,9 @@ _usage_log_rotate() {
     local lock="$1/usage-log-rotate.lock.d"
     [ "$(_usage_log_size "$1/usage-gate.log")" -ge "$USAGE_LOG_MAX_BYTES" ] || return 0
     if ! { mkdir "$lock" 2>/dev/null && claim_file "$lock/owner" printf '%s\n' "$$"; }; then
-        [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] || return 0
+        _usage_rotate_lock_is_orphan "$lock" || return 0
         _usage_lock_hook rotate-orphan-reclaim
-        rm -rf "$lock"
-        { mkdir "$lock" 2>/dev/null && claim_file "$lock/owner" printf '%s\n' "$$"; } || return 0
+        claim_reclaim "$lock" owner _usage_rotate_lock_is_orphan printf '%s\n' "$$" || return 0
     fi
     _usage_lock_hook rotate-lock-won
     _usage_log_rotate_locked "$1"
@@ -389,8 +390,9 @@ _usage_fetch_lock_acquire() {
     _usage_lock_hook fetch-reclaim-stale
     # One reclaimer at a time. Without this, a peer's mv can take the lock this reclaim just made.
     if ! { mkdir "$mutex" 2>/dev/null && claim_file "$mutex/owner" printf '%s\n' "$$"; }; then
-        # A reclaimer died holding the mutex: age it out the way _usage_log_rotate does.
+        # A reclaimer died holding the mutex: once it is over a minute old, remove it and retake it.
         [ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ] || return 1
+        # inline-reclaim-ok: the usage mutex keeps its own reclaim on purpose, per the #1855 plan
         rm -rf "$mutex"
         { mkdir "$mutex" 2>/dev/null && claim_file "$mutex/owner" printf '%s\n' "$$"; } || return 1
     fi

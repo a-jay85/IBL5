@@ -1,6 +1,6 @@
 ---
 description: Shell portability gotchas for bin/ scripts and skill inline bash. Covers the bash 4 floor (Homebrew bash on macOS, env-bash shebang, version guard), BSD vs GNU date and stat, SSH single-line commands, heredoc JSON, isolated bash blocks in skills, and shellcheck on only the scripts you changed.
-last_verified: 2026-12-03
+last_verified: 2026-12-22
 paths:
   - "bin/**"
   - ".claude/skills/**/*.md"
@@ -60,7 +60,7 @@ uutils mkdir, the default on Ubuntu 26.04, can report success to both of two rac
 - A launchd job string cannot source a repo file, so `ljob_submit_wrapper_text` claims its marker inline with `(set -C; : > "$marker")`.
 - Test a lock with `claim_file_lying_mkdir_stub`, which writes a `mkdir` that always exits 0. Put its dir first on PATH.
 
-No gate checks this. A text lint cannot tell a lock `mkdir` from a plain directory create, so review and each lock's harness case carry it.
+`bin/check-inline-lock-reclaim` runs in CI on every PR. It fails when a script removes a path with `rm -r` or `rmdir` and runs `mkdir` without `-p` on the same path within 5 lines. For a site that is safe, put `# inline-reclaim-ok: <reason>` (15 or more characters) on the removal line, on the `mkdir` line, or on a comment line directly above either one. The check skips `test-*` files. In a `.md` file it reads only fenced code blocks. It skips comments, redirects and leading `NAME=value` words. It does not read a `trap` handler or a string passed to `echo` or `printf`. It misses a reclaim that uses `mv`, a second variable name or a longer gap. It also misses one run through a wrapper such as `env`, `exec` or `xargs`, and a quoted script with only one command in it, such as `bash -c 'mkdir "$lock"'`. Review covers those.
 
 ## SSH commands must be single-line strings
 

@@ -344,7 +344,7 @@ has_untracked_files() {
 # ahead of origin/main for good. Commits that no ref holds would be lost.
 # Fail-closed: anything git cannot read is a keep reason.
 nested_jsb_native_keep_reason() {
-    local nested="${1%/}/jsb-native" dirt loose entries
+    local nested="${1%/}/jsb-native" dirt line loose entries
     # A symlink is a shared checkout; removing the worktree removes only the link.
     if [ -L "$nested" ] || [ ! -e "$nested" ]; then return 0; fi
     if [ ! -e "$nested/.git" ]; then
@@ -361,14 +361,23 @@ nested_jsb_native_keep_reason() {
         echo "jsb-native is a standalone clone"
         return 0
     fi
-    if ! dirt=$(git -C "$nested" status --porcelain --untracked-files=all 2>/dev/null); then
+    # --ignored: jsb-native's .gitignore is a whitelist (starts with "*"), so new
+    # work outside the listed paths is ignored. Only known caches are disposable.
+    if ! dirt=$(git -C "$nested" status --porcelain --untracked-files=all --ignored 2>/dev/null); then
         echo "cannot verify emptiness (git status failed in jsb-native)"
         return 0
     fi
-    if [ -n "$dirt" ]; then
-        echo "uncommitted files in jsb-native"
-        return 0
-    fi
+    while IFS= read -r line; do
+        case "$line" in
+            '') ;;
+            '!! '*__pycache__/* | '!! '*.pytest_cache/*) ;;
+            '!! .DS_Store' | '!! '*/.DS_Store) ;;
+            *)
+                echo "uncommitted files in jsb-native"
+                return 0
+                ;;
+        esac
+    done <<< "$dirt"
     if ! loose=$(git -C "$nested" rev-list --count HEAD --not --branches --tags --remotes 2>/dev/null); then
         echo "cannot verify emptiness (jsb-native HEAD unresolvable)"
         return 0

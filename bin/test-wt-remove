@@ -163,6 +163,23 @@ nested_cases() {
     mkwt n7 n7; ln -s "$JSB" "$WTS/n7/jsb-native"; echo wip > "$JSB/wip.go"
     h_eq "case N7: no nested keep reason" "" \
         "$(bash -c '. "$1/bin/lib/wt-guards.sh"; nested_jsb_native_keep_reason "$2"' _ "$MAIN" "$WTS/n7" 2>&1)"
+
+    # jsb-native's real .gitignore is a whitelist, so most new files are ignored.
+    echo "== case N8: an ignored file in jsb-native keeps"
+    mknest n8; printf '*\n' > "$(git -C "$JSB" rev-parse --absolute-git-dir)/info/exclude"
+    echo draft > "$WTS/n8/jsb-native/notes.txt"
+    nkept N8 n8 "uncommitted files in jsb-native"
+    h_exists "case N8: ignored file survives" "$WTS/n8/jsb-native/notes.txt"
+
+    echo "== case N9: ignored caches alone do not keep"
+    mknest n9; d="$WTS/n9/jsb-native"
+    mkdir -p "$d/tools/__pycache__" "$d/.pytest_cache"
+    echo c > "$d/tools/__pycache__/a.pyc"; echo c > "$d/.pytest_cache/x"
+    echo c > "$d/.DS_Store"; echo c > "$d/tools/.DS_Store"
+    run_rm n9 --if-empty
+    h_contains "case N9: removed" "$OUT" "Done. Worktree"
+    h_absent "case N9: dir gone" "$WTS/n9"
+    : > "$(git -C "$JSB" rev-parse --absolute-git-dir)/info/exclude"
 }
 
 stack_cases() {

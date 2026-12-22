@@ -757,7 +757,11 @@ run_backlog_issue() {
     local ref='(a-jay85/)?(ibl5-)?backlog( issue)? ?#([0-9]+)'
     local verb="^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?$ref(\$|[.:]|[.:]? +(.*)\$)"
     local paren="[(]$ref[)]"
-    local piece='(item|part|piece|step|phase|milestone|slice|bullet|task|section|half)s? +([0-9]|of )'
+    local noun='(item|part|piece|step|phase|milestone|slice|bullet|task|section|half)s?'
+    # A piece is named by a number, a letter or a number word, or by "only ... <noun>".
+    local label='([a-z]|one|two|three|four|five|six|seven|eight|nine|ten)([^a-z0-9_-]|$)'
+    local only="only( +[^ .]+){0,3} +$noun([^a-z]|\$)"
+    local piece="($noun +([0-9]|of |$label)|$only)"
     local starts_piece="^[(]?$piece" has_piece="(^|[^a-z])$piece"
     line=$(sed -n '/^\/plan /{p;q;}' "$PROMPT" 2>/dev/null | tr '[:upper:]' '[:lower:]') || return 0
     if [[ "$line" =~ $verb ]]; then

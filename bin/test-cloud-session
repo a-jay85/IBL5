@@ -75,7 +75,7 @@ new_sandbox() { # sets SB
     stub docker 'echo "docker $*" >> "$CALLS"
 case "$1" in
     info) [ -f "$STATE/dockerd.up" ] ;;
-    image) [ -f "$STATE/image" ] ;;
+    image) [[ "$*" == *ibl5-phpunit* ]] && [ -f "$STATE/image" ] ;;   # only the built image; the others always need a pull
     build) cat > "$STATE/dockerfile"; : > "$STATE/image" ;;
     pull) [ -f "$STATE/mirror_fail" ] && [[ "$*" == *mirror.gcr.io* ]] && exit 1; : ;;
     compose) [[ "$*" == *"config --images mariadb"* ]] && echo "${CS_TEST_DB_REF:-mariadb:10.11}"; : ;;

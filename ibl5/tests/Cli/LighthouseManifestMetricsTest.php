@@ -56,6 +56,26 @@ final class LighthouseManifestMetricsTest extends TestCase
         self::assertSame(['No readable Lighthouse report for ' . self::URL], $result['warnings']);
     }
 
+    public function testEmbedOmitsMetricsWhenReportIsNotJson(): void
+    {
+        $report = tempnam(sys_get_temp_dir(), 'lh');
+        self::assertNotFalse($report);
+
+        try {
+            file_put_contents($report, '{not json');
+
+            $result = (new LighthouseManifestMetrics())->embed(
+                [['url' => self::URL, 'jsonPath' => $report]],
+                dirname($report),
+            );
+
+            self::assertArrayNotHasKey('metrics', $result['manifest'][0]);
+            self::assertSame(['No readable Lighthouse report for ' . self::URL], $result['warnings']);
+        } finally {
+            unlink($report);
+        }
+    }
+
     public function testExtractSkipsNonNumericAuditValues(): void
     {
         $report = ['audits' => [

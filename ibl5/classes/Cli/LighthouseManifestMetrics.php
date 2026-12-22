@@ -75,7 +75,12 @@ final class LighthouseManifestMetrics
         if ($raw === false) {
             return null;
         }
-        $decoded = json_decode($raw, true);
+        try {
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            // A truncated report counts as unreadable: embed() warns and moves on.
+            return null;
+        }
 
         return is_array($decoded) ? $decoded : null;
     }

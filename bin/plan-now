@@ -763,7 +763,7 @@ run_backlog_issue() {
         n="${BASH_REMATCH[6]}"
         # After the ref: a title in parens, a new sentence, or nothing.
         case "${BASH_REMATCH[7]}" in
-            ''|.|:|.\ *|:\ *|\ *\(*) ;;
+            ''|.|:|.\ *|:\ *|\ \(*) ;;
             *) return 0 ;;
         esac
         [[ ! "${BASH_REMATCH[8]}" =~ $starts_piece ]] || return 0

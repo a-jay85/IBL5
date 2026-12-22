@@ -10,7 +10,7 @@
 # ---
 # State lives in ${EW_STATE_DIR:-~/.claude/errors-watch}. Rule: .claude/rules/errors-watch.md.
 # Test seams: CLAUDE_BIN, DISCORD_DM, EW_STATE_DIR, EW_ENV_FILE, EW_DISCORD_API, EW_NOW,
-# EW_REACT_GAP, EW_TIMEOUT, EW_MAIN_DIR, EW_PROMPT_FILE, EW_TEST_SUBMIT_DIR, EW_TEST_CRASH_AT.
+# EW_REACT_GAP, EW_TIMEOUT, EW_FETCH_BUDGET_S, EW_MAIN_DIR, EW_PROMPT_FILE, EW_TEST_SUBMIT_DIR, EW_TEST_CRASH_AT.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -Eeuo pipefail
@@ -27,6 +27,10 @@ EW_NOW_PINNED="${EW_NOW:-}"
 EW_NOW="${EW_NOW:-$(date +%s)}"
 EW_TIMEOUT="${EW_TIMEOUT:-5400}"
 EW_TOKEN=""
+# ew_fetch's results, and the time it must finish by.
+EW_PAGE=""
+EW_FETCH_CAUSE=""
+EW_FETCH_END=""
 EW_SEND_FAILED=0
 EW_COVERS=""
 EW_SENT_SID=""
@@ -84,6 +88,12 @@ for (1 .. 50) {
 }
 exit 142;
 '
+# Tries for one Discord read, and the seconds all reads of one tick share. Half of the 180 s
+# tick interval stays free for the rest of the tick.
+readonly EW_FETCH_TRIES=4
+readonly EW_FETCH_BUDGET_S="${EW_FETCH_BUDGET_S:-90}"
+# Failed ticks in a row before the owner hears about it, about 9 minutes.
+readonly EW_FETCH_FAIL_TICKS=3
 readonly EW_MAX_SESSIONS=1
 readonly EW_DAILY_CAP=8
 readonly EW_SETTLE_S=60
@@ -228,14 +238,16 @@ ew_flush_outbox() {
     return 0
 }
 
-ew_fail() { # <message>
-    local last
+# ew_fail <message> [kind]: log it, and page once an hour per kind. Each kind has its own
+# stamp, so a page about one problem cannot hide another.
+ew_fail() {
+    local last stamp="$EW_STATE/${2:-fail}.last"
     trap - ERR
     printf 'errors-watch: %s\n' "$1" >&2
     mkdir -p "$EW_STATE"
-    last=$(cat "$EW_STATE/fail.last" 2>/dev/null) || last=0
+    last=$(cat "$stamp" 2>/dev/null) || last=0
     if (( EW_NOW - last >= 3600 )); then
-        printf '%s\n' "$EW_NOW" > "$EW_STATE/fail.last"
+        printf '%s\n' "$EW_NOW" > "$stamp"
         ew_send "" "errors-watch: $1" >&2
     fi
 }
@@ -375,10 +387,66 @@ ew_token() {
     [[ -n "$EW_TOKEN" ]]
 }
 
-# ew_fetch <query>: the token goes to curl on stdin, never in argv.
+# ew_fetch <query>: put the page in EW_PAGE and return 0. When every try fails, put the reason
+# in EW_FETCH_CAUSE and return 1, or 2 when Discord refuses the token. The token goes to curl
+# on stdin, never in argv.
+# Call it directly with ||. Inside $(...) both variables and EW_FETCH_END would be lost.
 ew_fetch() {
+    local try left pause out rc status after n
     local url="${EW_DISCORD_API:-https://discord.com/api/v10}/channels/1557165432967012393/messages?$1"
-    printf 'Authorization: Bot %s\n' "$EW_TOKEN" | curl -sS --max-time 30 -H @- "$url"
+    [[ -n "$EW_FETCH_END" ]] || EW_FETCH_END=$((SECONDS + EW_FETCH_BUDGET_S))
+    EW_PAGE=""
+    EW_FETCH_CAUSE="no time left in this tick"
+    for ((try = 1; try <= EW_FETCH_TRIES; try++)); do
+        left=$((EW_FETCH_END - SECONDS))
+        (( left > 0 )) || return 1
+        rc=0
+        out=$(printf 'Authorization: Bot %s\n' "$EW_TOKEN" \
+            | curl -sS --max-time "$(( left < 30 ? left : 30 ))" -H @- \
+                -w '\n%{http_code} %header{retry-after}' "$url") || rc=$?
+        read -r status after <<< "${out##*$'\n'}" || true
+        pause=$((2 ** try))
+        if (( rc != 0 )); then
+            EW_FETCH_CAUSE="curl exit $rc"
+        elif [[ "$status" == 200 ]]; then
+            EW_PAGE="${out%$'\n'*}"
+            # jq prints nothing for an empty body and still exits 0.
+            n=$(ew_page_count "$EW_PAGE" 2>/dev/null) || n=""
+            [[ "$n" =~ ^[0-9]+$ ]] && return 0
+            EW_FETCH_CAUSE="HTTP 200 with a body that is not a JSON array"
+        else
+            EW_FETCH_CAUSE="HTTP $status"
+            [[ "$status" != 401 && "$status" != 403 ]] || return 2
+            # Discord can send a fraction, so round up.
+            if [[ "$status" == 429 && "$after" =~ ^[0-9]{1,6}(\.[0-9]+)?$ ]]; then
+                pause=$((10#${after%%.*} + 1))
+            fi
+        fi
+        # A pause past the budget would run into the next tick, so leave the read to that tick.
+        (( try < EW_FETCH_TRIES && SECONDS + pause < EW_FETCH_END )) || return 1
+        echo "errors-watch: Discord read failed ($EW_FETCH_CAUSE); try $((try + 1)) in ${pause}s" >&2
+        sleep "$pause"
+    done
+}
+
+# ew_fetch_failed <ew_fetch's return code>: count this tick as failed and end it. The cursor
+# has not moved, so the next tick reads the same posts.
+ew_fetch_failed() {
+    local n
+    n=$(cat "$EW_STATE/fetch.fails" 2>/dev/null) || n=0
+    [[ "$n" =~ ^[1-9][0-9]{0,8}$ ]] || n=0
+    n=$((n + 1))
+    ew_write "$EW_STATE/fetch.fails" "$n"
+    if [[ "$1" == 2 ]]; then
+        ew_fail "Discord refused to show #errors ($EW_FETCH_CAUSE). Check DISCORD_TOKEN and the bot's access to the channel." auth
+        exit 1
+    fi
+    if (( n < EW_FETCH_FAIL_TICKS )); then
+        echo "errors-watch: skipped this tick ($EW_FETCH_CAUSE), failed tick $n in a row" >&2
+        exit 0
+    fi
+    ew_fail "reading #errors from Discord failed $n ticks in a row ($EW_FETCH_CAUSE). New posts wait until a read works." fetch
+    exit 1
 }
 
 ew_page_count() { jq 'if type == "array" then length else error("not an array") end' <<< "$1"; }
@@ -387,13 +455,11 @@ ew_page_max() { jq -r '[.[].id] | sort_by([length, .]) | last // empty' <<< "$1"
 # ew_seed_cursor: with no cursor, remember the newest post and dispatch nothing.
 ew_seed_cursor() {
     [[ -s "$EW_STATE/cursor" ]] && return 1
-    local page newest
-    if ! page=$(ew_fetch "limit=1") || ! ew_page_count "$page" >/dev/null; then
-        ew_fail "could not seed the cursor from Discord"
-        exit 1
-    fi
-    newest=$(ew_page_max "$page")
+    local newest
+    ew_fetch "limit=1" || ew_fetch_failed $?
+    newest=$(ew_page_max "$EW_PAGE")
     ew_write "$EW_STATE/cursor" "${newest:-0}"
+    rm -f "$EW_STATE/fetch.fails" # the seed read worked
 }
 
 ew_spool_page() { # <page json>
@@ -409,18 +475,19 @@ ew_spool_page() { # <page json>
 
 # The records reach disk before the cursor moves, so a crash only refetches.
 ew_fetch_pages() {
-    local i page n max cursor
+    local i n max cursor
     for i in 1 2 3 4 5 6 7 8 9 10; do
         cursor=$(cat "$EW_STATE/cursor" 2>/dev/null) || cursor=0
-        page=$(ew_fetch "after=$cursor&limit=100")
-        n=$(ew_page_count "$page")
+        ew_fetch "after=$cursor&limit=100" || ew_fetch_failed $?
+        n=$(ew_page_count "$EW_PAGE")
         [[ "$n" -eq 0 ]] && break
-        ew_spool_page "$page"
+        ew_spool_page "$EW_PAGE"
         if [[ "${EW_TEST_CRASH_AT:-}" == after-spool ]]; then exit 70; fi
-        max=$(ew_page_max "$page")
+        max=$(ew_page_max "$EW_PAGE")
         ew_write "$EW_STATE/cursor" "$max"
         [[ "$n" -lt 100 ]] && break
     done
+    rm -f "$EW_STATE/fetch.fails" # every page was read
     return 0
 }
 
@@ -1176,12 +1243,12 @@ ew_tick() {
 }
 
 ew_dry_run() {
-    local page cursor query="limit=20"
+    local cursor query="limit=20"
     ew_token || { echo "errors-watch: no DISCORD_TOKEN in the env file" >&2; exit 1; }
     cursor=$(cat "$EW_STATE/cursor" 2>/dev/null) || cursor=""
     [[ -z "$cursor" ]] || query="after=$cursor&limit=100"
-    page=$(ew_fetch "$query")
-    python3 -I "$INTAKE" parse <<< "$page" | jq -r '"\(.id) \(.key) \(.shape) \(.owner_direct)"'
+    ew_fetch "$query" || { echo "errors-watch: reading #errors from Discord failed ($EW_FETCH_CAUSE)" >&2; exit 1; }
+    python3 -I "$INTAKE" parse <<< "$EW_PAGE" | jq -r '"\(.id) \(.key) \(.shape) \(.owner_direct)"'
 }
 
 ew_help() { sed -n '/^# Usage:/,/^$/p' "$SELF_DIR/errors-watch" | sed 's/^# \{0,1\}//'; }

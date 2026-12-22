@@ -1,6 +1,6 @@
 ---
 description: How to set up and run an IBL5 Claude cloud session, the rules that session follows, and what stays on the laptop.
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 ---
 
 # Cloud Sessions
@@ -9,20 +9,18 @@ A Claude cloud session writes code, runs tests and opens a PR. The laptop keeps 
 
 ## One-time setup
 
-In the cloud environment settings, add no secrets and no environment variables. Paste this optional setup line. It only makes later starts faster.
+In the cloud environment settings, add no secrets and no environment variables. Leave the setup script box empty. The cloud stops a slow setup script, and then the session never starts. The repo sets itself up in the background instead.
 
-```bash
-git clone -q --depth 1 https://github.com/a-jay85/IBL5.git /opt/ibl5-setup && CLAUDE_CODE_REMOTE=true timeout 280 /opt/ibl5-setup/bin/cloud-session cache; exit 0
-```
+That setup takes about 12 minutes in a new session. A test started early waits 9 minutes, then says setup is still running. Run it again a few minutes later.
 
 ## Start a session
 
-Pick the IBL5 repo. Paste the whole plan text, because the cloud cannot read `~/claude-plans`. End the message with "Follow this plan on branch `<plan slug>`".
+Pick the IBL5 repo. In T3 Code, ask Claude to start the cloud session instead. Paste the whole plan text, because the cloud cannot read `~/claude-plans`. End the message with "Follow this plan on branch `<plan slug>`".
 
 ## Rules for the cloud session
 
 - Edit the clone in place. Create the named branch with `git switch -c <slug>`. Never commit on master. If the push of that branch is refused, use the branch the session started on and say so.
-- Run `bin/cloud-session test <test file>` for database tests and add `--group default` for unit tests. PHPStan and E2E run in CI.
+- Run `bin/cloud-session test <test file>` for database tests and add `--group default` for unit tests. A test class with its own group tag needs that group, such as `--group cli` for `tests/Cli`. PHPStan and E2E run in CI.
 - Commit, then push, as two separate commands.
 - Open the PR with exactly this command, after writing the body to a file:
 
@@ -36,7 +34,7 @@ Pick the IBL5 repo. Paste the whole plan text, because the cloud cannot read `~/
 ## Finish on the laptop
 
 1. Keep the plan at `~/claude-plans/<slug>.md`.
-2. Run `bin/post-plan-now --pr <n>`.
+2. Run `bin/post-plan-now --pr <n>`. If the branch name is not the plan slug, add `--plan <absolute plan path>`.
 3. Delete the remote branch from the laptop after the merge.
 
 ## Check the first session

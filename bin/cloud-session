@@ -9,7 +9,9 @@ STATUS="$CLOUD_DIR/status"; LOG="$CLOUD_DIR/up.log"
 MIGRATIONS="$REPO_ROOT/ibl5/migrations"
 SEED="$REPO_ROOT/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
 PHP_BASE="php:8.5.12-cli"
-PHP_IMAGE="ibl5-phpunit:8.5.12-git" # change the tag when build_image changes, or a saved image is reused
+GIT_BASE="buildpack-deps:trixie-scm"
+ZIP_BASE="wordpress:php8.5-apache"
+PHP_IMAGE="ibl5-phpunit:8.5.12-noapt" # change the tag when build_image changes, or a saved image is reused
 
 usage() {
     cat <<'EOF'
@@ -19,7 +21,6 @@ Usage: bin/cloud-session <verb>
   up                    Run all setup in the foreground.
   status                Print where setup stands.
   test [phpunit args]   Wait for setup, then run PHPUnit (default: --group database).
-  cache                 Owner's setup line: fetch the slow downloads only.
 
 Does nothing unless CLAUDE_CODE_REMOTE=true.
 EOF
@@ -28,7 +29,7 @@ EOF
 verb="${1:-}"; [ $# -gt 0 ] && shift
 case "$verb" in
     -h|--help) usage; exit 0 ;;
-    start|up|status|test|cache) ;;
+    start|up|status|test) ;;
     *) usage >&2; exit 2 ;;
 esac
 if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
@@ -72,10 +73,23 @@ db_image() { # pulls the compose file's MariaDB image before compose would try D
     image=$(compose config --images mariadb) || return 1
     [ -z "$image" ] || hub_image "$image"
 }
-build_image() {
+build_image() { # the cloud network blocks deb.debian.org, so git and zip come from other images, not apt
+    # git in this image works on local repos only: libcurl is not copied, so an https:// remote fails. The host git fetches.
+    local image
     docker image inspect "$PHP_IMAGE" >/dev/null 2>&1 && return 0
-    hub_image "$PHP_BASE" || return 1
-    printf 'FROM %s\nRUN apt-get update && apt-get install -y --no-install-recommends git libzip-dev &&docker-php-ext-install mysqli pdo_mysql zip && rm -rf /var/lib/apt/lists/*\n' "$PHP_BASE" | docker build -q -t "$PHP_IMAGE" -
+    for image in "$PHP_BASE" "$GIT_BASE" "$ZIP_BASE"; do hub_image "$image" || return 1; done
+    docker build -q -t "$PHP_IMAGE" - <<EOF
+FROM $ZIP_BASE AS zip
+FROM $GIT_BASE AS git
+FROM $PHP_BASE
+COPY --from=git /usr/bin/git /usr/bin/git
+COPY --from=git /usr/lib/git-core /usr/lib/git-core
+COPY --from=git /usr/share/git-core /usr/share/git-core
+COPY --from=zip /usr/lib/x86_64-linux-gnu/libzip.so.5* /usr/lib/x86_64-linux-gnu/
+COPY --from=zip /usr/local/lib/php/extensions/no-debug-non-zts-20250925/zip.so /usr/local/lib/php/extensions/no-debug-non-zts-20250925/
+RUN ldconfig && docker-php-ext-enable zip && docker-php-ext-install mysqli pdo_mysql
+RUN git init -q /tmp/probe && rm -rf /tmp/probe && php -r 'exit(class_exists("ZipArchive") && extension_loaded("mysqli") && extension_loaded("pdo_mysql") ? 0 : 1);'
+EOF
 }
 load_schema() { # reloads only when a migration or the seed changed
     local want have
@@ -135,13 +149,6 @@ cmd_start() {
     [ "${#missing[@]}" -eq 0 ] || echo "Missing on this machine: ${missing[*]}. The safety hooks need jq, python3 and perl."
     exit 0
 }
-cmd_cache() { # the slow downloads only; every failure is ignored, "start" repeats the work
-    mkdir -p "$CLOUD_DIR"
-    if start_docker; then db_image; build_image; fi
-    pkill -x dockerd; for _ in $(seq 1 20); do pgrep -x dockerd >/dev/null || break; sleep 1; done
-    install_vendor
-    exit 0
-}
 cmd_test() {
     local group=(--group database) arg
     ensure
@@ -155,6 +162,5 @@ case "$verb" in
     start) cmd_start ;;
     up) ensure; cat "$STATUS" ;;
     status) cat "$STATUS" 2>/dev/null || echo "not started: run bin/cloud-session up" ;;
-    cache) cmd_cache ;;
     test) cmd_test "$@" ;;
 esac

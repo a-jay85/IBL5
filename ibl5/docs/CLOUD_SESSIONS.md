@@ -11,7 +11,7 @@ A Claude cloud session writes code, runs tests and opens a PR. The laptop keeps 
 
 In the cloud environment settings, add no secrets and no environment variables. Leave the setup script box empty. The cloud stops a slow setup script, and then the session never starts. The repo sets itself up in the background instead.
 
-That setup takes about 12 minutes in a new session. A test started early waits 9 minutes, then says setup is still running. Run it again a few minutes later.
+That setup takes about 3 minutes in a new session. A test started early waits for it.
 
 ## Start a session
 

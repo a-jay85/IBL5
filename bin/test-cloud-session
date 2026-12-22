@@ -38,6 +38,8 @@ stub() { # <name> <body>: an executable stub in the sandbox
     chmod +x "$SB/stubs/$1"
 }
 
+pkg_commit() { git -C "$SB/pkg" -c user.name=t -c user.email=t@example.invalid commit -q -m "$1"; }
+
 new_sandbox() { # sets SB
     h_tmp SB
     local r="$SB/repo"
@@ -51,8 +53,16 @@ new_sandbox() { # sets SB
     printf 'CREATE TABLE a (id INT);\n' > "$r/ibl5/migrations/000_a.sql"
     printf 'CREATE TABLE b (id INT);\n' > "$r/ibl5/migrations/001_b.sql"
     printf 'INSERT INTO a VALUES (1);\n' > "$r/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
-    printf '{}\n' > "$r/ibl5/composer.json"
-    printf '{"packages":[]}\n' > "$r/ibl5/composer.lock"
+    # One real package from a local git repo with two commits, plus phpstan, which has no git source.
+    git init -q "$SB/pkg" && printf 'old\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php &&
+        pkg_commit one && printf 'new\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php && pkg_commit two ||
+        { printf 'HARNESS-SETUP: cannot build sandbox package\n' >&2; exit 2; }
+    printf '{"require":{"acme/pkg":"*"},"require-dev":{"phpstan/phpstan":"*"}}\n' > "$r/ibl5/composer.json"
+    jq -n --arg url "file://$SB/pkg" --arg ref "$(git -C "$SB/pkg" rev-parse HEAD)" '{
+        packages: [{name: "acme/pkg", version: "1.0", source: {type: "git", url: $url, reference: $ref},
+            dist: {type: "zip", url: "https://api.github.com/zip", reference: $ref}}],
+        "packages-dev": [{name: "phpstan/phpstan", version: "2.0", dist: {type: "zip", url: "https://api.github.com/zip"}}]
+    }' > "$r/ibl5/composer.lock"
     printf '<?php\n' > "$r/ibl5/config.php.example"
     printf '#!/usr/bin/env bash\necho "db-migrate $*" >> "$CALLS"\n' > "$r/bin/db-migrate"
     chmod +x "$r/bin/db-migrate"
@@ -83,7 +93,11 @@ esac'
 ( : >&9 ) 2>/dev/null && echo leaked >> "$CALLS"
 [ -f "$STATE/no_docker" ] || : > "$STATE/dockerd.up"'
     stub composer 'echo "composer $*" >> "$CALLS"
-if [ "$1" = update ]; then mkdir -p vendor && : > vendor/autoload.php; fi'
+if [ "$1" = install ]; then
+    cp composer.cloud.json composer.cloud.lock "$STATE/"
+    tar -xOf "$(jq -r ".packages[0].dist.url" composer.cloud.lock)" a.php > "$STATE/pkg_file" || exit 1
+    mkdir -p vendor && : > vendor/autoload.php
+fi'
     stub setsid 'echo "setsid $*" >> "$CALLS"'
     stub timeout 'shift; exec "$@"'
     stub pgrep 'exit 1'
@@ -152,7 +166,7 @@ case_up_then_up_changes_nothing() {
     h_eq "first up exits 0" 0 "$RC"
     h_contains "first up ends ready" "$(status_line)" "ready:"
     local build migrate update
-    build="$(count '^docker build')"; migrate="$(count '^db-migrate')"; update="$(count '^composer update')"
+    build="$(count '^docker build')"; migrate="$(count '^db-migrate')"; update="$(count '^composer install')"
     h_eq "first up builds the image" 1 "$build"
     h_contains "the image enables zip" "$(cat "$SB/state/dockerfile")" "docker-php-ext-enable zip "
     h_contains "the image copies git" "$(cat "$SB/state/dockerfile")" "COPY --from=git /usr/bin/git "
@@ -164,10 +178,30 @@ case_up_then_up_changes_nothing() {
     h_eq "second up exits 0" 0 "$RC"
     h_eq "second up builds nothing" "$build" "$(count '^docker build')"
     h_eq "second up loads no schema" "$migrate" "$(count '^db-migrate')"
-    h_eq "second up installs nothing" "$update" "$(count '^composer update')"
+    h_eq "second up installs nothing" "$update" "$(count '^composer install')"
     h_contains "second up ends ready" "$(status_line)" "ready:"
     h_absent "composer.cloud.json is removed" "$SB/repo/ibl5/composer.cloud.json"
     h_absent "composer.cloud.lock is removed" "$SB/repo/ibl5/composer.cloud.lock"
+}
+
+case_vendor_skips_history() {
+    new_sandbox
+    run_cs true up
+    h_eq "up exits 0" 0 "$RC"
+    h_eq "Composer gets the locked commit as a tar" new "$(cat "$SB/state/pkg_file" 2>/dev/null)"
+    h_not_contains "Composer never clones full history" "$(calls)" "--prefer-source"
+    h_eq "the lock copy has no git source left" 0 "$(jq '[(.packages + ."packages-dev")[] | select(.source)] | length' "$SB/state/composer.cloud.lock")"
+    h_not_contains "the lock copy has no GitHub zip, which the cloud refuses" "$(cat "$SB/state/composer.cloud.lock")" "api.github.com"
+    h_not_contains "phpstan is left out of the lock copy" "$(cat "$SB/state/composer.cloud.lock")" "phpstan"
+    h_not_contains "phpstan is left out of the json copy" "$(cat "$SB/state/composer.cloud.json")" "phpstan"
+    h_absent "the fetched packages are removed" "$SB/cloud/packages"
+    new_sandbox
+    rm -rf "$SB/pkg"
+    run_cs true up
+    h_eq "a package that will not fetch exits 1" 1 "$RC"
+    h_contains "status names the packages" "$(status_line)" "failed: Composer packages did not install."
+    h_contains "the log names the package" "$(cat "$SB/cloud/up.log")" "could not fetch acme/pkg"
+    h_eq "Composer does not run without the package" 0 "$(count '^composer install')"
 }
 
 case_changed_migration_reloads() {
@@ -517,7 +551,7 @@ case_live() {
     h_contains "the wired bash-guard denies a bare force push" "$out" '"deny"'
 }
 
-CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing changed_migration_reloads
+CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing vendor_skips_history changed_migration_reloads
     failed_seed_is_not_stamped images_come_from_mirror docker_never_starts dockerd_has_no_lock_fd lock_waits
     test_group_default laptop_noop bash_guard_cloud output_guard_cloud hooks_sync
     settings_commands outputs_ignored rule_points_at_howto)

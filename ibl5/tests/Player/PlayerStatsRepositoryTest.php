@@ -133,27 +133,6 @@ class PlayerStatsRepositoryTest extends TestCase
         $this->assertIsArray($result);
     }
 
-    public function testGetSeasonCareerAveragesReturnsNullWhenNoData(): void
-    {
-        $this->mockResult->method('fetch_assoc')->willReturn(null);
-        
-        $result = $this->repository->getSeasonCareerAverages('Test Player');
-        
-        $this->assertNull($result);
-    }
-
-    public function testGetSeasonCareerAveragesReturnsArrayWhenDataExists(): void
-    {
-        $testData = ['games' => 500, 'pts' => 15.5, 'reb' => 6.5, 'ast' => 3.2];
-        
-        $this->mockResult->method('fetch_assoc')->willReturn($testData);
-        
-        $result = $this->repository->getSeasonCareerAverages('Test Player');
-        
-        $this->assertIsArray($result);
-        $this->assertSame(500, $result['games']);
-    }
-
     public function testGetPlayoffCareerAveragesReturnsNullWhenNoData(): void
     {
         $this->mockResult->method('fetch_assoc')->willReturn(null);

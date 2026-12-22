@@ -19,7 +19,6 @@ use Player\Stats\Contracts\PlayerStatsRepositoryInterface;
  *
  * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
  * @phpstan-import-type StatsRow from \Player\Stats\Contracts\PlayerStatsRepositoryInterface
- * @phpstan-import-type CareerTotalsRow from \Player\Stats\Contracts\PlayerStatsRepositoryInterface
  * @phpstan-import-type CareerAveragesRow from \Player\Stats\Contracts\PlayerStatsRepositoryInterface
  */
 class PlayerStatsRepository extends BaseMysqliRepository implements PlayerStatsRepositoryInterface
@@ -99,20 +98,6 @@ class PlayerStatsRepository extends BaseMysqliRepository implements PlayerStatsR
     }
 
     /**
-     * @see PlayerStatsRepositoryInterface::getPlayoffCareerTotals()
-     * @return CareerTotalsRow|null
-     */
-    public function getPlayoffCareerTotals(string $playerName): ?array
-    {
-        /** @var CareerTotalsRow|null */
-        return $this->fetchOne(
-            "SELECT * FROM `ibl_playoff_career_totals` WHERE name = ?",
-            "s",
-            $playerName
-        );
-    }
-
-    /**
      * @see PlayerStatsRepositoryInterface::getPlayoffCareerAverages()
      * @return CareerAveragesRow|null
      */
@@ -135,20 +120,6 @@ class PlayerStatsRepository extends BaseMysqliRepository implements PlayerStatsR
         /** @var list<array{year: int, pos: string, pid: int, name: string, team: string, games: int, minutes: int, fgm: int, fga: int, ftm: int, fta: int, tgm: int, tga: int, orb: int, reb: int, ast: int, stl: int, tvr: int, blk: int, pf: int, pts: int}> */
         return $this->fetchAll(
             $this->buildPerSeasonStatsQuery(3),
-            "s",
-            $playerName
-        );
-    }
-
-    /**
-     * @see PlayerStatsRepositoryInterface::getHeatCareerTotals()
-     * @return CareerTotalsRow|null
-     */
-    public function getHeatCareerTotals(string $playerName): ?array
-    {
-        /** @var CareerTotalsRow|null */
-        return $this->fetchOne(
-            "SELECT * FROM `ibl_heat_career_totals` WHERE name = ?",
             "s",
             $playerName
         );
@@ -183,20 +154,6 @@ class PlayerStatsRepository extends BaseMysqliRepository implements PlayerStatsR
     }
 
     /**
-     * @see PlayerStatsRepositoryInterface::getOlympicsCareerTotals()
-     * @return CareerTotalsRow|null
-     */
-    public function getOlympicsCareerTotals(int $playerID): ?array
-    {
-        /** @var CareerTotalsRow|null */
-        return $this->fetchOne(
-            "SELECT * FROM `ibl_olympics_career_totals` WHERE pid = ?",
-            "i",
-            $playerID
-        );
-    }
-
-    /**
      * @see PlayerStatsRepositoryInterface::getOlympicsCareerAverages()
      * @return CareerAveragesRow|null
      */
@@ -207,20 +164,6 @@ class PlayerStatsRepository extends BaseMysqliRepository implements PlayerStatsR
             "SELECT * FROM `ibl_olympics_career_avgs` WHERE pid = ?",
             "i",
             $playerID
-        );
-    }
-
-    /**
-     * @see PlayerStatsRepositoryInterface::getSeasonCareerAverages()
-     * @return CareerAveragesRow|null
-     */
-    public function getSeasonCareerAverages(string $playerName): ?array
-    {
-        /** @var CareerAveragesRow|null */
-        return $this->fetchOne(
-            self::buildHistCareerAveragesQuery('p.name = ?'),
-            "s",
-            $playerName
         );
     }
 

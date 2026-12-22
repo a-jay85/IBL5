@@ -249,6 +249,109 @@ final class EventLoggerTest extends TestCase
         self::assertSame('Query execution was interrupted', $records[0]->context['exception'] ?? null);
     }
 
+    public function testFailedFlushLogsClassCodeAndConnectionErrno(): void
+    {
+        $repo = self::createStub(EventLogRepository::class);
+        $repo->method('insert')->willThrowException(
+            new \mysqli_sql_exception("Commands out of sync; you can't run this command now", 2014)
+        );
+        $handler = new TestHandler();
+
+        EventLogger::arm(PendingEventFactory::make(), new \mysqli());
+        EventLogger::flush($repo, null, new Logger('perf', [$handler]));
+
+        $records = $handler->getRecords();
+        self::assertCount(1, $records);
+        self::assertSame('mysqli_sql_exception', $records[0]->context['exception_class'] ?? null);
+        self::assertSame(2014, $records[0]->context['exception_code'] ?? null);
+        self::assertSame(0, $records[0]->context['connection_errno'] ?? null);
+    }
+
+    public function testFailedFlushLogsNullErrnoWhenConnectionIsUnreadable(): void
+    {
+        // The stub's constructor never ran, so reading errno throws.
+        $repo = self::createStub(EventLogRepository::class);
+        $repo->method('insert')->willThrowException(new \RuntimeException('Connection closed'));
+        $handler = new TestHandler();
+
+        EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
+        EventLogger::flush($repo, null, new Logger('perf', [$handler]));
+
+        $records = $handler->getRecords();
+        self::assertCount(1, $records);
+        self::assertArrayHasKey('connection_errno', $records[0]->context);
+        self::assertNull($records[0]->context['connection_errno']);
+    }
+
+    public function testFailedFlushAfterResetLogsNullErrnoWithoutPhpWarning(): void
+    {
+        // reset() drops the connection mid-flush. Reading errno must not raise
+        // a PHP warning, because at shutdown it would land in the error log.
+        $repo = self::createStub(EventLogRepository::class);
+        $repo->method('insert')->willReturnCallback(static function (): never {
+            EventLogger::reset();
+            throw new \RuntimeException('Connection dropped');
+        });
+        $handler = new TestHandler();
+        /** @var list<string> $phpWarnings */
+        $phpWarnings = [];
+
+        EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
+        set_error_handler(static function (int $errno, string $errstr) use (&$phpWarnings): bool {
+            $phpWarnings[] = $errstr;
+
+            return true;
+        });
+        try {
+            EventLogger::flush($repo, null, new Logger('perf', [$handler]));
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertSame([], $phpWarnings);
+        $records = $handler->getRecords();
+        self::assertCount(1, $records);
+        self::assertArrayHasKey('connection_errno', $records[0]->context);
+        self::assertNull($records[0]->context['connection_errno']);
+    }
+
+    public function testFailedFlushLogsNoBoundValues(): void
+    {
+        $repo = self::createStub(EventLogRepository::class);
+        $repo->method('insert')->willThrowException(
+            new \mysqli_sql_exception("Duplicate entry 'gm-name-marker' for key 'PRIMARY'", 1062)
+        );
+        $handler = new TestHandler();
+
+        EventLogger::arm(
+            PendingEventFactory::make('/ibl5/index.php?probe=uri-marker', 'gm-name-marker'),
+            $this->fakeMysqli
+        );
+        EventLogger::flush($repo, null, new Logger('perf', [$handler]));
+
+        $records = $handler->getRecords();
+        self::assertCount(1, $records);
+        self::assertSame("Duplicate entry '?'", $records[0]->context['exception'] ?? null);
+        $context = json_encode($records[0]->context, JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('gm-name-marker', $context);
+        self::assertStringNotContainsString('uri-marker', $context);
+    }
+
+    public function testFailedFlushKeepsMessageWithSingleApostrophe(): void
+    {
+        $message = "Commands out of sync; you can't run this command now";
+        $repo = self::createStub(EventLogRepository::class);
+        $repo->method('insert')->willThrowException(new \mysqli_sql_exception($message, 2014));
+        $handler = new TestHandler();
+
+        EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
+        EventLogger::flush($repo, null, new Logger('perf', [$handler]));
+
+        $records = $handler->getRecords();
+        self::assertCount(1, $records);
+        self::assertSame($message, $records[0]->context['exception'] ?? null);
+    }
+
     public function testThrowingFinishRequestIsSwallowedAndLogged(): void
     {
         $repo = $this->createMock(EventLogRepository::class);

@@ -16,7 +16,7 @@ The caller gives you the diff, the file list and the PR metadata. Do not call `g
 3. When a value comes from somewhere else or goes somewhere else, open that other place. Check the type, the names, the order, the size and the full set of values against what this code expects. Check that the code or text that uses the result gets every field it needs.
 4. For a doc, a rule or an instruction, open the script or workflow it describes and check that following the text really works.
 
-Code that was moved or copied counts, even when the bug is older than the pull request. Report a rare case too. A later step decides what is worth posting, so do not drop a real bug because it is small, rare or old. Drop a suspicion once you have read the code that rules it out.
+Code that was moved or copied counts, even when the bug is older than the pull request. Report a rare case too. Do not drop a real bug because it is small, rare or old. Do not apply a false-positive list either. `/pr-review` Step 4 checks your findings against the Automatic Zero and IBL5-specific false positives lists in `_review-rubric.md` before it scores them. Drop a suspicion once you have read the code that rules it out.
 
 ## Output
 

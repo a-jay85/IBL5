@@ -92,7 +92,19 @@ Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
 **Read** `.claude/review-shared/_review-rubric.md` with `limit: 250` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.
 
-Collect all issues found in Step 3 into a numbered list. Agents A, B and E can report the same defect. When two findings name the same cause at the same place, keep one entry: the one with the clearest failing input. Set `severity: important` if either said `important`, and `pre-existing: no` if either said `no`. Note on each entry which agents reported it and the `severity` each one gave, because Step 5 needs both. Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md` (not the Scoring scale, the full Automatic Zero or false-positive lists, because review agents have already filtered those). Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
+**Filter Agent B first.** Agent B reports everything it finds and applies no false-positive list, so this step applies both. Drop each Agent B finding that matches the Automatic Zero list or the IBL5-specific false positives list in `_review-rubric.md`. An item matches only when its reason explains away the failing input the finding names. "Not production attack surface" clears only a security claim about a test file. A test that checks the wrong thing stays. "Likely intentional" needs the PR title, body or a code comment to state the behavior. When unsure, keep the finding and let the scorer judge it.
+
+**Then merge.** Collect the remaining Step 3 issues into a numbered list. Agents A, B and E can report the same defect. When two or more findings name the same cause at the same place, keep one entry: the one with the clearest failing input. Fill its fields from every merged report:
+
+- `severity: important` if any of them said `important`.
+- `pre-existing: no` if any of them said `no`.
+- `other instances`: the union of every merged report's list, without repeats. Write `none` only when all of them said `none`.
+- `bug class`: the kept report's, or another report's when the kept one has none.
+- File and line: when the reports name different lines, use one the PR added if any report names one. An `important` finding off the diff opens no review thread.
+- Description: add any rule citation or separate failing input that only another report gave.
+- Which agents reported it and the `severity` each one gave. Step 5 needs both.
+
+**Then score.** Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md`. Leave out the Scoring scale, the full Automatic Zero list and the false-positive list. The filter above already applied both lists to Agent B's findings, and the prompts for Agents A and E carry their own limits. Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
 
 Shape: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting": false}]`.
 
@@ -121,7 +133,7 @@ Each call block below sources the shared posting helper `bin/lib/post-review-fin
 - `line` is a single anchor line on the new-file (right) side.
 - `body` is the description in the format below, followed by the full-SHA link. Do NOT add the footer. The helper adds it.
 - `score` is the Haiku score from Step 4.
-- `label`, `bug_class`, `other_instances` come from Step 4 classification and the agent's metadata line; a missing label posts as Important.
+- `label`, `bug_class`, `other_instances` come from the Step 5 classification and the Step 4 entry (merged fields included); a missing label posts as Important.
 
 Then call:
 ```bash

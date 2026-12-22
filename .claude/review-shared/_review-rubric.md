@@ -68,6 +68,9 @@ A merged entry (one defect that two or more agents reported) never does worse th
 
 - `severity` is `important` if any of them said `important`. When that entry scores 60 to 79 and any of them said `nit`, label it `Nit`, because that agent's report alone would have posted.
 - `pre-existing` is `no` if any of them said `no`.
+- `other instances` is the union of every merged report's list. It is `none` only when all of them said `none`.
+
+`/pr-review` Step 4 lists how the remaining fields merge.
 
 Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), except that `/pr-review` posts every nit scored 80 or more (its Step 7 raises `PRF_NIT_CAP`). Posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes a `<!-- label: <label> -->` line on every finding. Arming condition (11) skips `nit` and `pre-existing`.
 
@@ -114,7 +117,7 @@ When Agent D reports a finding, the scoring agent should anchor on these named a
 
 ## IBL5-specific false positives (score 0-25)
 
-Apply after the Automatic Zero list.
+Apply after the Automatic Zero list. Agent B applies neither list itself. `/pr-review` Step 4 applies both to Agent B's findings before it merges and scores them.
 
 - `BaseMysqliRepository` variables — already parameterized via prepared statements
 - Test files (`tests/` directory) — not production attack surface

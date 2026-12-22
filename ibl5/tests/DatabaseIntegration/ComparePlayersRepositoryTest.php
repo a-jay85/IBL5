@@ -174,7 +174,7 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
         );
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('Current Season Ending Year');
+        $this->expectExceptionMessageIsOrContains('Current Season Ending Year');
 
         $this->repo->getPlayerByName('Compare NoSetting');
     }

@@ -42,9 +42,9 @@ def _kinds(rec):
     return sorted(rec.get("hold_kinds") or [])
 
 
-def test_eligible_for_7_and_8(tmp_path):
+def test_eligible_for_3_and_8(tmp_path):
     d = str(tmp_path)
-    _seed(d, [7, 8])
+    _seed(d, [3, 8])
     assert holdrepeat.rebase_only_eligible(d, SLUG) is True
 
 
@@ -58,7 +58,7 @@ def test_eligible_for_condition_3_only(tmp_path):
 
 def test_not_eligible_when_machine_fixable_condition_present(tmp_path):
     d = str(tmp_path)
-    _seed(d, [7, 15], slug="a")
+    _seed(d, [3, 15], slug="a")
     _seed(d, [3, 12], slug="b")
     assert holdrepeat.rebase_only_eligible(d, "a") is False
     assert holdrepeat.rebase_only_eligible(d, "b") is False
@@ -72,7 +72,7 @@ def test_eligible_for_merge_danger_kind(tmp_path, state):
                        fingerprint="fp", pr=1, now="t")
     assert holdrepeat.rebase_only_eligible(d, SLUG) is True
     holdrepeat.observe(d, SLUG, armed=False,
-                       conditions=[_cond(7), _cond(18, f"state={state}")],
+                       conditions=[_cond(3), _cond(18, f"state={state}")],
                        fingerprint="fp", pr=1, now="t")
     assert holdrepeat.rebase_only_eligible(d, SLUG) is True
 
@@ -81,7 +81,7 @@ def test_eligible_for_merge_danger_kind(tmp_path, state):
                                     "state=MALFORMED", "state=UNREADABLE"])
 def test_not_eligible_for_fixable_merge_danger_state(tmp_path, reason):
     d = str(tmp_path)
-    holdrepeat.observe(d, SLUG, armed=False, conditions=[_cond(7), _cond(18, reason)],
+    holdrepeat.observe(d, SLUG, armed=False, conditions=[_cond(3), _cond(18, reason)],
                        fingerprint="fp", pr=1, now="t")
     assert holdrepeat.rebase_only_eligible(d, SLUG) is False
 
@@ -121,7 +121,7 @@ def test_not_eligible_for_condition_13(tmp_path):
 def test_not_eligible_without_record(tmp_path):
     d = str(tmp_path)
     assert holdrepeat.rebase_only_eligible(d, "no-such-slug") is False
-    _seed(d, [7])
+    _seed(d, [3])
     rec = holdrepeat.load_record(d, SLUG)
     rec["schema_version"] = -1
     holdrepeat._save_record(d, SLUG, rec)
@@ -130,7 +130,7 @@ def test_not_eligible_without_record(tmp_path):
 
 def test_not_eligible_for_empty_hold_set(tmp_path):
     d = str(tmp_path)
-    _seed(d, [7])
+    _seed(d, [3])
     rec = holdrepeat.load_record(d, SLUG)
     rec["hold_set"] = []
     holdrepeat._save_record(d, SLUG, rec)
@@ -139,8 +139,8 @@ def test_not_eligible_for_empty_hold_set(tmp_path):
 
 def test_not_eligible_for_bare_12(tmp_path):
     d = str(tmp_path)
-    rec_a = _observe(d, [_cond(7), _cond(12)], slug="a")
-    rec_b = _observe(d, [_cond(7), _cond(12), _sg()], slug="b")
+    rec_a = _observe(d, [_cond(3), _cond(12)], slug="a")
+    rec_b = _observe(d, [_cond(3), _cond(12), _sg()], slug="b")
     assert _kinds(rec_a) == []
     assert _kinds(rec_b) == [holdrepeat.KIND_SELF_GOVERNING]
     assert holdrepeat.rebase_only_eligible(d, "a") is False
@@ -156,7 +156,7 @@ def test_eligible_for_self_governing_18(tmp_path):
 
 def test_not_eligible_for_18_without_self_governing_kind(tmp_path):
     d = str(tmp_path)
-    rec = _observe(d, [_cond(7), _cond(18)])
+    rec = _observe(d, [_cond(3), _cond(18)])
     assert _kinds(rec) == []
     assert holdrepeat.rebase_only_eligible(d, SLUG) is False
 
@@ -164,14 +164,14 @@ def test_not_eligible_for_18_without_self_governing_kind(tmp_path):
 def test_condition_1_stays_out_of_rebase_only(tmp_path):
     d = str(tmp_path)
     _observe(d, [_cond(1)], slug="a")
-    _observe(d, [_cond(1), _cond(7)], slug="b")
+    _observe(d, [_cond(1), _cond(3)], slug="b")
     assert holdrepeat.rebase_only_eligible(d, "a") is False
     assert holdrepeat.rebase_only_eligible(d, "b") is False
 
 
 def test_current_fp_must_equal_record_fingerprint(tmp_path):
     d = str(tmp_path)
-    _seed(d, [7, 8])
+    _seed(d, [3, 8])
     assert holdrepeat.rebase_only_eligible(d, SLUG, current_fp="fp") is True
     assert holdrepeat.rebase_only_eligible(d, SLUG, current_fp="other") is False
     assert holdrepeat.rebase_only_eligible(d, SLUG, current_fp=None) is True
@@ -179,9 +179,9 @@ def test_current_fp_must_equal_record_fingerprint(tmp_path):
 
 def test_record_without_fingerprint_not_eligible_with_current_fp(tmp_path):
     d = str(tmp_path)
-    _observe(d, [_cond(7)], slug="a", fp="")
+    _observe(d, [_cond(3)], slug="a", fp="")
     assert holdrepeat.rebase_only_eligible(d, "a", current_fp="") is False
-    _seed(d, [7], slug="b")
+    _seed(d, [3], slug="b")
     rec = holdrepeat.load_record(d, "b")
     del rec["fingerprint"]
     holdrepeat._save_record(d, "b", rec)
@@ -190,8 +190,8 @@ def test_record_without_fingerprint_not_eligible_with_current_fp(tmp_path):
 
 def test_cli_exit_codes(tmp_path):
     d = str(tmp_path)
-    _seed(d, [7, 8], slug="ok")
-    _seed(d, [7, 15], slug="bad")
+    _seed(d, [3, 8], slug="ok")
+    _seed(d, [3, 15], slug="bad")
     argv = ["rebase-eligible", "--state-dir", d, "--slug"]
     assert holdrepeat.main(argv + ["ok"]) == 10
     assert holdrepeat.main(argv + ["bad"]) == 0
@@ -200,13 +200,13 @@ def test_cli_exit_codes(tmp_path):
 
 def test_cli_rebase_eligible_accepts_owner_only_kinds(tmp_path):
     d = str(tmp_path)
-    _observe(d, [_cond(7), _sg()], slug="k")
+    _observe(d, [_cond(3), _sg()], slug="k")
     assert holdrepeat.main(["rebase-eligible", "--state-dir", d, "--slug", "k"]) == 10
 
 
 def test_cli_rebase_eligible_rejects_bare_12(tmp_path):
     d = str(tmp_path)
-    _observe(d, [_cond(7), _cond(12)], slug="bare")
+    _observe(d, [_cond(3), _cond(12)], slug="bare")
     assert holdrepeat.main(["rebase-eligible", "--state-dir", d, "--slug", "bare"]) == 0
 
 
@@ -228,7 +228,7 @@ def test_cli_rejects_missing_slug(tmp_path):
 
 def test_refresh_fingerprint_updates_only_fingerprint(tmp_path):
     d = str(tmp_path)
-    conds = [_cond(7), _cond(8)]
+    conds = [_cond(3), _cond(8)]
     holdrepeat.observe(d, SLUG, armed=False, conditions=conds, fingerprint="fp", pr=1, now="t")
     holdrepeat.mark_dm_sent(d, SLUG, holdrepeat.structural_key(conds))
     before = holdrepeat.load_record(d, SLUG)
@@ -248,7 +248,7 @@ def test_refresh_fingerprint_unknown_slug_writes_nothing(tmp_path):
 
 def test_refresh_fingerprint_empty_fp_is_noop(tmp_path):
     d = str(tmp_path)
-    _seed(d, [7])
+    _seed(d, [3])
     path = holdrepeat.record_path(d, SLUG)
     before = open(path, "rb").read()
     assert holdrepeat.refresh_fingerprint(d, SLUG, "", "t2") is False

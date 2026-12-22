@@ -60,7 +60,7 @@ def test_fix_ineligible_other_conditions(tmp_path, capsys):
 
 
 def test_fix_ineligible_without_condition3(tmp_path, capsys):
-    _seed(tmp_path, {7: "plan auto_merge: false"})
+    _seed(tmp_path, {8: "UI-touching PR awaiting human-signoff"})
     rc, out = _fix_eligible(tmp_path, capsys)
     assert rc == 0
     assert "reason=other-conditions" in out

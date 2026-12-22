@@ -30,7 +30,7 @@ use Validation\ValidationResultWithContext;
  * extracted `TradeCapCalculator`) had already merged, inverting the original
  * "net-before-refactor" sequencing. These goldens therefore characterize
  * POST-refactor behavior. A human must verify the frozen values against the
- * documented cap rules before relying on them (`auto_merge: false`).
+ * documented cap rules before relying on them.
  *
  * Side-effect containment:
  *  - The injected validator returns `valid => false` from `validateSalaryCaps()`,

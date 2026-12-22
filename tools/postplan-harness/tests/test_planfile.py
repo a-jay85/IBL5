@@ -14,7 +14,6 @@ from harness import conformance
 from harness.planfile import (EXEMPT_RE, _ABS_PREFIX_RE, _normalise_cf_path,
                               _strip_fenced,
                               count_executable_matrix_rows,
-                              frontmatter_auto_merge_false,
                               frontmatter_autonomy_contract, locate_plan,
                               parse_critical_files, parse_matrix,
                               parse_deferred_phase_numbers, parse_phases,
@@ -45,13 +44,6 @@ CSRF token on the new POST endpoint via `CsrfGuard::validateSubmittedToken`.
 - `ibl5/classes/EventLogger.php` — new logger class
 - `ibl5/schema.sql` (read-only reference) — do not edit
 """
-
-
-def test_frontmatter_gate():
-    assert frontmatter_auto_merge_false(PLAN)
-    assert not frontmatter_auto_merge_false(PLAN.replace("auto_merge: false", "auto_merge: true"))
-    # body mention without line-1 frontmatter must NOT self-select
-    assert not frontmatter_auto_merge_false("# doc\nuse `auto_merge: false` in plans\n")
 
 
 def test_matrix_and_critical_files():
@@ -245,7 +237,7 @@ echo hi
 def test_locate_plan_missing_and_override():
     assert not locate_plan("no-such-slug", plans_dir="/nonexistent").found
     info = locate_plan("x", content_override=PLAN)
-    assert info.found and info.auto_merge_false and info.has_matrix and info.has_security
+    assert info.found and info.has_matrix and info.has_security
 
 
 def test_conformance():
@@ -1941,3 +1933,62 @@ def test_close_call_doc_examples_parse():
         assert found, rel
         for line in found:
             assert CLOSE_CALL_RE.match(line.strip()), (rel, line)
+
+
+@pytest.mark.parametrize("text,want", [
+    ("---\ngolden_change: moved the baseline on purpose\n---\n# P\n", "moved the baseline on purpose"),
+    ('---\ngolden_change: "quoted reason, with comma"\n---\n# P\n', "quoted reason, with comma"),
+    ("---\ngolden_change: 'single quoted'\n---\n# P\n", "single quoted"),
+    ("---\ngolden_change:\n---\n# P\n", ""),
+    ("---\ngolden_change:   \n---\n# P\n", ""),
+    ("# P\n\ngolden_change: body only\n", ""),
+    ("---\nimpl_model: opus\n---\n# P\ngolden_change: body only\n", ""),
+    ("---\ngolden_changes: x\n---\n# P\n", ""),
+])
+def test_frontmatter_golden_change_forms(text, want):
+    from harness import planfile as pf
+    assert pf.frontmatter_golden_change(text) == want
+
+
+@pytest.mark.parametrize("text,want", [
+    ("---\nhold_trigger: golden-snapshot\n---\n", "golden-snapshot"),
+    ("---\nhold_trigger: golden-new\n---\n", "golden-new"),
+    ("---\nhold_trigger: trace-pinned\n---\n", "trace-pinned"),
+    ("---\nhold_trigger: ui, golden-new\n---\n", "golden-new"),
+    ("---\nhold_trigger: Golden-New\n---\n", "golden-new"),
+    ("---\nhold_trigger: golden-newish\n---\n", ""),
+    ("---\nhold_trigger: gate-weakening\n---\n", ""),
+    ("# P\nhold_trigger: golden-new\n", ""),
+    ("---\nimpl_model: opus\n---\nhold_trigger: golden-new\n", ""),
+])
+def test_legacy_golden_token_forms(text, want):
+    from harness import planfile as pf
+    assert pf.legacy_golden_token(text) == want
+
+
+def test_legacy_plan_with_old_keys_loads(tmp_path):
+    from harness import planfile as pf
+    text = ("---\nimpl_model: opus\nauto_merge: false\nhold_trigger: gate-weakening, made-up-token\n---\n"
+            "# Legacy plan\n\n## Automouse Hold Justification\n\n"
+            "**Decision:** Should the owner merge this?\n")
+    p = tmp_path / "legacy.md"
+    p.write_text(text)
+    info = pf.locate_plan("legacy", explicit_path=str(p))
+    assert info.found
+    assert info.golden_change == ""
+    assert info.legacy_golden_token == ""
+
+
+def test_legacy_plan_with_old_keys_and_section_loads(tmp_path):
+    from harness import planfile as pf
+    text = ("---\nauto_merge: false\nhold_trigger: gate-weakening, golden-new\n---\n"
+            "# Legacy plan\n\n## Automouse Hold Justification\n\n"
+            "Decision: should the owner approve this?\n\n"
+            "## Verification Matrix\n\n| Behavior | Test type | Test |\n|---|---|---|\n"
+            "| saves row | PHPUnit | `ibl5/tests/Unit/EventLoggerTest.php` |\n")
+    p = tmp_path / "legacy-old.md"
+    p.write_text(text)
+    info = pf.locate_plan("legacy-old", explicit_path=str(p))
+    assert info.found and not info.contract_error
+    assert info.legacy_golden_token == "golden-new"
+    assert not hasattr(info, "auto_merge_false")

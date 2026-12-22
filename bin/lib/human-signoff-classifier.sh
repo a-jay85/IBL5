@@ -133,8 +133,8 @@ hs_has_approval_label() {
 }
 
 # _hs_drop_rc <ui_verdict> — the gate colour of a drop. A UI PR stays red
-# (rc 1). A non-UI PR stays green (rc 0): the label and record are gone, so
-# post-plan condition (7) holds again, and the diff never needed sign-off.
+# (rc 1). A non-UI PR stays green (rc 0): the label and record are gone, and
+# the diff never needed sign-off.
 _hs_drop_rc() {
     if [ "${1:-}" = not-ui ]; then  # non-UI drop: gate stays green
         HS_GATE_RED=0
@@ -205,30 +205,6 @@ hs_stale_head_verdict() {
     else
         echo superseded
     fi
-}
-
-# hs_approval_state <base_ref> <head_ref> <comments_json_file> <labels_csv>
-# The post-plan view of an owner approval, for arming condition (7). Prints
-# one token and returns 0 only for `match`:
-#   match      label present, newest bot record equals the current fingerprint
-#   no-label   human-approved is not applied
-#   no-record  no bot record, or the newest one is `revoked`
-#   mismatch   the record is for a different diff
-#   error      the fingerprint or the comments could not be read
-# Every token except match keeps (7) held (fail closed).
-hs_approval_state() {
-    local current recorded rc=0
-    if ! hs_has_approval_label "${4:-}"; then echo no-label; return 1; fi
-    if ! current=$(hs_diff_fingerprint "$1" "$2"); then echo error; return 1; fi
-    recorded=$(hs_recorded_fingerprint "$3") || rc=$?
-    case "$rc" in
-        0) ;;
-        1) echo no-record; return 1 ;;
-        *) echo error; return 1 ;;
-    esac
-    if hs_fingerprint_matches "$current" "$recorded"; then echo match; return 0; fi
-    echo mismatch
-    return 1
 }
 
 # ---- Approval-record wait (ADR-0062 Update 2026-11-02) ----

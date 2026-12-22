@@ -1,13 +1,13 @@
-"""SQL-equivalence evidence for the `sql-equivalent` hold_trigger token.
+"""SQL-equivalence evidence for a pure SQL rewrite.
 
 A pure SQL rewrite plan runs the old and new query over the same input cases on the
 local DB, dumping one `HASH <case-id> <sha256 of the ordered rows>` line per case. The
 recorder compares the two dumps and writes a committed evidence file at
 `ibl5/tests/sql-equivalence/<branch>.json`. The seat sees that file in the diff.
 
-At arming time the runner calls `arm_input_value`. It re-checks the evidence file
-against the reviewed tree and returns exactly "ok" only when every check passes. Any
-other value keeps condition (7) with the owner (armable.plan_triggers_clearable).
+The `check` command re-checks the evidence file against the reviewed tree and returns
+exactly "ok" only when every check passes. `/plan` recipes run it before the fire.
+Arming reads no SQL-equivalence input.
 
 The evidence binds to the git blob SHA of each rewritten source file. A tree hash
 would be circular, since writing the file changes the tree, and post-plan's commit
@@ -151,13 +151,6 @@ def evaluate_evidence(root, branch, changed_files) -> str:
         return "ok"
     except Exception:
         return "error"
-
-
-def arm_input_value(plan_hold_triggers, root, branch, changed_files) -> str:
-    """The `ArmInputs.sql_equivalence_evidence` value. Reads nothing without the token."""
-    if TOKEN not in set(plan_hold_triggers or ()):
-        return "not-applicable"
-    return evaluate_evidence(root, branch, changed_files)
 
 
 def _git(args, cwd=None) -> str:

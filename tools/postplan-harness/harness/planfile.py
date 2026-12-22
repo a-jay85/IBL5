@@ -1,7 +1,6 @@
 """Phase 1 — plan location + parsing (frontmatter, matrix, critical files, backlog issues).
 
-Deterministic port of post-plan SKILL.md Phase 1, Phase 6.5 condition (7)'s
-frontmatter awk, and the retired post-plan skill Phase 5 text's (ported 2026-10-19) matrix/Critical-Files parsing.
+Deterministic port of post-plan SKILL.md Phase 1 and the retired post-plan skill Phase 5 text's (ported 2026-10-19) matrix/Critical-Files parsing.
 Single source of truth for Critical Files exemption: bin/lib/critical-files.sh
 (Python cannot source shell; this module mirrors it and is pinned by test_planfile.py).
 """
@@ -49,47 +48,48 @@ _LEGAL_STOP_CONDITIONS = ("tests-green", "evidence-present")
 _EVIDENCE_TOKEN = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 
-def frontmatter_auto_merge_value(content: str) -> Optional[str]:
-    """Raw `auto_merge:` value from the line-1 YAML frontmatter; None when the
-    file has no frontmatter or the key is absent. Line-1 frontmatter only (a body
-    documenting the syntax can't self-select). Whitespace-stripped, never lowercased:
-    `False` is an unknown value and condition (7) holds on it.
+def frontmatter_golden_change(content: str) -> str:
+    """The line-1 frontmatter `golden_change:` reason, or "" when absent or empty.
+
+    Whitespace-stripped, with one matching pair of surrounding quotes removed. A body
+    line never counts. Post-plan copies the reason into the PR body's `Golden-change:` line.
     """
     lines = content.splitlines()
     if not lines or not re.match(r"^---\s*$", lines[0]):
-        return None
+        return ""
     for line in lines[1:]:
         if re.match(r"^---\s*$", line):
-            return None
-        m = re.match(r"^auto_merge:\s*(.+?)\s*$", line)
+            return ""
+        m = re.match(r"^golden_change:\s*(.+?)\s*$", line)
         if m:
-            return m.group(1).strip()
-    return None
+            val = m.group(1).strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1].strip()
+            return val
+    return ""
 
 
-def frontmatter_auto_merge_false(content: str) -> bool:
-    """Kept for existing callers and tests: True only for the exact value `false`."""
-    return frontmatter_auto_merge_value(content) == "false"
+# Older and queued plans declare a golden change through a `hold_trigger:` token. New plans
+# use `golden_change:`. This reader feeds the PR body's `Golden-change:` line only.
+LEGACY_GOLDEN_TOKENS = ("golden-snapshot", "golden-new", "trace-pinned")
 
 
-def frontmatter_hold_triggers(content: str) -> tuple[str, ...]:
-    """Tokens from the `hold_trigger:` key of the line-1 YAML frontmatter.
-
-    Line-1 frontmatter only (a body documenting the syntax can't self-select).
-    Absent key returns (). Each token is stripped and lower-cased; an unknown
-    token stays as written so arming sees it and holds.
-    """
+def legacy_golden_token(content: str) -> str:
+    """The first LEGACY_GOLDEN_TOKENS entry named by line-1 `hold_trigger:`, else ""."""
     lines = content.splitlines()
     if not lines or not re.match(r"^---\s*$", lines[0]):
-        return ()
+        return ""
     for line in lines[1:]:
         if re.match(r"^---\s*$", line):
-            return ()
+            return ""
         m = re.match(r"^hold_trigger:\s*(.+?)\s*$", line)
         if m:
-            tokens = (t.strip().lower() for t in m.group(1).split(","))
-            return tuple(t for t in tokens if t)
-    return ()
+            tokens = {t.strip().lower() for t in m.group(1).split(",")}
+            for token in LEGACY_GOLDEN_TOKENS:
+                if token in tokens:
+                    return token
+            return ""
+    return ""
 
 
 def frontmatter_autonomy_contract(content: str) -> tuple[str, list[str], str]:
@@ -1226,19 +1226,6 @@ def parse_proof_line(plan_text: str) -> Optional[str]:
     return None
 
 
-def parse_hold_justification(content: str) -> str:
-    """Prose body of `## Automouse Hold Justification`, or "" when absent.
-
-    Fenced blocks are stripped before extraction (same reason as
-    parse_required_test_methods): a plan that *documents* the section format
-    inside a fence must not yield a phantom hold justification in the PR body.
-    Format is a level-2 heading over a prose paragraph — no per-entry bullet
-    structure — so the whole section body is returned verbatim.
-    """
-    return _section("\n".join(_strip_fenced(content)),
-                    r"Automouse Hold Justification")[:4000]
-
-
 CLOSE_CALL_RE = re.compile(
     r"^- \*\*Close call:\*\* (?P<choice>\S.*?)"
     r" \*\*Other option:\*\* (?P<other>\S.*?)"
@@ -1250,8 +1237,8 @@ def parse_close_calls(content: str) -> list[tuple[str, str, str]]:
     """(choice, other, reason) for every exact-shape close-call line, in plan order.
 
     Matches only `- **Close call:** <choice> **Other option:** <other> **Reason:** <reason>`
-    at column 0, outside fenced blocks (same reason as parse_hold_justification: a plan
-    that documents the shape inside a fence must not leak it into the PR body). Free-form
+    at column 0, outside fenced blocks (a fenced block may show the shape as an example,
+    and that example must not leak into the PR body). Free-form
     `self-resolved` tags and near-miss shapes never match, so a bare tag stays silent.
     Duplicates collapse and at most CLOSE_CALL_MAX entries return. Text comes back raw;
     classify.render_close_calls sanitizes it for the PR body.
@@ -1269,55 +1256,13 @@ def parse_close_calls(content: str) -> list[tuple[str, str, str]]:
 def parse_no_adr_markers(content: str) -> list[str]:
     """Every `<!-- no-adr: ... -->` HTML comment in the plan, verbatim, in order.
 
-    Fenced blocks are stripped first (same reason as parse_hold_justification):
+    Fenced blocks are stripped first, since a fence may show the syntax as an example:
     a plan that *documents* the marker syntax inside a fence must not yield a
     phantom marker that post-plan then carries into the PR body. The whole
     document is scanned, not just one section, because the marker may sit
     anywhere in the plan.
     """
     return _NO_ADR_RE.findall("\n".join(_strip_fenced(content)))
-
-
-_DECISION_RE = re.compile(r"^ *\*\*Decision:\*\*")
-
-
-def split_hold_justification(text: str) -> tuple[str, list[str]]:
-    """Return (decision_block, candidate_lines) from a hold justification body.
-
-    decision_block: all lines from each `**Decision:**` line through its
-                    following blank line, joined as a string.  Mirrors
-                    hold_check_section's (d) rule exactly: the anchor is
-                    leading-SPACES only (not tabs), and `in_decision` re-arms
-                    on every `**Decision:**` line, not just the first.
-    candidate_lines: every other non-blank body line, in order.  These are
-                     the sentences the classifier may discharge.
-
-    Python mirror of bin/lib/hold-check.sh::hold_check_section — the
-    **Decision:** exemption ends at the next blank line (same as the shell),
-    not at end-of-section.  Fenced blocks are stripped first via _strip_fenced
-    so illustrative fences are excluded, matching parse_hold_justification's
-    dialect.
-    """
-    lines = _strip_fenced(text)
-    decision_parts: list[str] = []
-    candidate_lines: list[str] = []
-    in_decision = False
-    for line in lines:
-        if _DECISION_RE.match(line):
-            in_decision = True
-            decision_parts.append(line)
-            continue
-        if in_decision:
-            if line == "":
-                in_decision = False
-                decision_parts.append(line)
-            else:
-                decision_parts.append(line)
-            continue
-        if line.strip():
-            candidate_lines.append(line)
-    decision_block = "\n".join(decision_parts)
-    return decision_block, candidate_lines
 
 
 def _resolve_drift(slug: str, base_dir: str, entries: list[str], bare: str,
@@ -1327,8 +1272,8 @@ def _resolve_drift(slug: str, base_dir: str, entries: list[str], bare: str,
     Observed shape: `/plan` named the file `plan-autonomy-contract-frontmatter.md`
     while `bin/wt-new` named the branch `autonomy-contract-frontmatter`, so the
     exact-name derivation missed and the run went plan-blind — which silently
-    zeroes condition (7), because `auto_merge: false` can only be read off a plan
-    that was found. The `-{slug}.md` suffix anchor keeps `{slug}-shared-context.md`
+    drops every plan-derived input (matrix, Critical Files, golden_change), which can
+    only be read off a plan that was found. The `-{slug}.md` suffix anchor keeps `{slug}-shared-context.md`
     shaped names out; a non-numeric suffix is never a variant.
 
     Exact match always wins. Two or more candidates is ambiguous and stays blind.
@@ -1446,9 +1391,8 @@ def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | No
         with open(path) as fh:
             content = fh.read()
     info.found = True
-    info.auto_merge_false = frontmatter_auto_merge_false(content)
-    info.auto_merge_value = frontmatter_auto_merge_value(content)
-    info.hold_triggers = frontmatter_hold_triggers(content)
+    info.golden_change = frontmatter_golden_change(content)
+    info.legacy_golden_token = legacy_golden_token(content)
     info.stop_condition, info.evidence, info.contract_error = frontmatter_autonomy_contract(content)
     info.has_matrix = any(_MATRIX_HEADER.match(l) for l in content.splitlines())
     info.has_security = any(_SECURITY_H.match(l) for l in content.splitlines())
@@ -1477,7 +1421,6 @@ def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | No
         info.security_section = _section(content, "Security")[:4000]
     if info.has_reuse:
         info.reuse_section = _section(content, r"Reuse[^#\n]*")[:2000]
-    info.hold_justification = parse_hold_justification(content)
     info.outcome_line = parse_outcome_line(content)
     info.proof_line = parse_proof_line(content)
     info.no_adr_markers = parse_no_adr_markers(content)

@@ -49,8 +49,8 @@
 # prints a WARN line and does not bypass. The marker lives in the PR body, not the
 # file, so it never exempts a later edit.
 #
-# docfix interaction: this gate also fails the same-line numeric ADR corrections
-# that bin/docfix-check-veronly arms. The rule forbids them. The docfix prompt
+# docfix interaction: this gate also fails same-line numeric ADR corrections.
+# The rule forbids them. The docfix prompt
 # already says to append an Addendum, so a red run only stops edits that ignored it.
 #
 # Usage: bin/check-adr-append-only --since=<base-ref> [--head=<rev>]

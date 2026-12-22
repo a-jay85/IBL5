@@ -5,7 +5,7 @@ last_verified: 2026-12-22
 
 # Review Rubric and False-Positive Filter (shared)
 
-Source of truth for confidence scoring. Used by `/pr-review` Step 4, `/security-audit` Step 4, and `bin/code-slice-review`. Do not edit without checking each caller.
+Source of truth for confidence scoring. Used by `/pr-review` Step 4, `/security-audit` Step 4, `bin/code-slice-review`, `bin/automouse/prompt-judge` and `bin/automouse/prompt-impl`. Do not edit without checking each caller.
 
 ## Thresholds
 
@@ -103,7 +103,7 @@ Catches type errors, loose comparisons (`==`/`!=`), unused imports, unreachable 
 
 ## E2E spec patterns to flag (Agent D)
 
-When Agent D reports a finding, the scoring agent should anchor on these named anti-patterns:
+No runner starts Agent D. A reviewer applies this list by hand, and anchors on these named anti-patterns when scoring an E2E finding:
 
 | Anti-pattern | Detection signal | Section |
 |---|---|---|

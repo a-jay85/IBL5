@@ -146,9 +146,8 @@ class PlanInfo:
     """Phase 1 output — located plan + parsed signals."""
     found: bool = False
     path: str = ""
-    auto_merge_false: bool = False       # line-1 frontmatter `auto_merge: false`
-    auto_merge_value: Optional[str] = None  # raw line-1 `auto_merge:` value; None = absent
-    hold_triggers: tuple = ()               # line-1 `hold_trigger:` tokens; () = none recorded
+    golden_change: str = ""                 # line-1 `golden_change:` reason for the PR body line
+    legacy_golden_token: str = ""           # golden token an older plan named in its frontmatter
     has_matrix: bool = False
     has_security: bool = False
     has_reuse: bool = False
@@ -172,7 +171,6 @@ class PlanInfo:
     executable_row_count: Optional[int] = None
     security_section: str = ""
     reuse_section: str = ""
-    hold_justification: str = ""
     outcome_line: Optional[str] = None   # `**Outcome:** ` text under `## Outcome` (ADR-0336)
     proof_line: Optional[str] = None     # `**Proof:** ` text under `## Outcome` (ADR-0351)
     no_adr_markers: list[str] = field(default_factory=list)  # raw `<!-- no-adr: ... -->` comments, in plan order

@@ -149,21 +149,12 @@ final class PrArmableLibCliTest extends TestCase
         self::assertSame('golden-changed', $this->runFn('pr_golden_hold', [$files])['output']);
     }
 
-    public function testDocsRefreshHoldCountsPreviousFilenameOfRename(): void
+    public function testDocsRefreshPathOkAcceptsAndRejectsPathFixtures(): void
     {
-        $files = '[{"filename":"ibl5/docs/guide.md","status":"renamed","previous_filename":"bin/x"}]';
-        self::assertSame(
-            'docs-refresh:paths:bin/x',
-            $this->runFn('pr_docs_refresh_hold', ['docs-stale-refresh-20261120', $files, 'TWO-WAY', 'READY'])['output']
-        );
-    }
-
-    public function testDocsRefreshHoldFailsClosedOnGhPrViewShape(): void
-    {
-        self::assertSame(
-            'docs-refresh:paths:bad-shape',
-            $this->runFn('pr_docs_refresh_hold', ['docs-stale-refresh-20261120', '[{"path":"ibl5/docs/guide.md"}]', 'TWO-WAY', 'READY'])['output']
-        );
+        // The path fixtures the removed docs-refresh hold cases used, now asserted on the path clause.
+        self::assertSame(0, $this->runFn('pr_docs_refresh_path_ok', ['ibl5/docs/guide.md'])['exit']);
+        self::assertSame(1, $this->runFn('pr_docs_refresh_path_ok', ['bin/x'])['exit']);
+        self::assertSame(1, $this->runFn('pr_docs_refresh_path_ok', ['ibl5/docs/guide.txt'])['exit']);
     }
 
     // --- (8) UI floor — path-keyed, label-aware ---

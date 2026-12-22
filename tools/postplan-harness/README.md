@@ -23,7 +23,7 @@ Without `--live`, every would-be side effect remains a typed intent record.
 | Phase 3 diff classification (all flags) | `review-agent-a/b/d`: code review judgment (sonnet) |
 | Phase 5 verify aggregation | `security-audit` (sonnet) for security judgment |
 | Phase 5.0 plan→test/file conformance | `score-findings`: rubric confidence scoring (haiku) |
-| All sixteen arming conditions that `evaluate` in armable.py emits (numbered 1-22; 2, 9, 12, 20, 21 and 22 are retired): 1 manual-testing clearance, 3 unresolved MISSING items, 4 Phase 5 verify, 5 golden-snapshot headless, 6 depends-on merge order, 7 plan auto-merge hold, 8 ui-review-floor, 10 pipeline-authored floor, 11 unresolved review threads, 13 plan-slug drift, 14 conflict auto-resolved, 15 red CI check, 16 meta-checks, 17 gate backtest, 18 merge danger, 19 executable mutations. The harness is the only arming authority; no other engine exists (ADR-0284). | none |
+| All fifteen arming conditions that `evaluate` in armable.py emits (numbered 1-22; 2, 7, 9, 12, 20, 21 and 22 are retired; 7 is never reused): 1 manual-testing clearance, 3 unresolved MISSING items, 4 Phase 5 verify, 5 golden-snapshot headless, 6 depends-on merge order, 8 ui-review-floor, 10 pipeline-authored floor, 11 unresolved review threads, 13 plan-slug drift, 14 conflict auto-resolved, 15 red CI check, 16 meta-checks, 17 gate backtest, 18 merge danger, 19 executable mutations. The harness is the only arming authority; no other engine exists (ADR-0284). | none |
 | CI-watch interpretation | `manual-classify`: plan-blind manual-step triage (haiku) |
 | Side-effect gating + audit log | (code only, no LLM call) |
 
@@ -55,7 +55,7 @@ over `harness/arming_replay_corpus.json`. Any replay failure keeps the segment, 
 records the record counts. The arm step re-checks a two-way body against the
 diff floor, so a stripped segment or a hand-lowered Door still holds.
 
-**Second-reviewer clear (ADR-0231).** A blind Opus seat may clear conditions 7, 10 and 17. It runs only when every blocked condition is one of those three, and a floor keeps one-way and merge-rule changes with the owner. The UI path floor covers all three conditions: a PR that changes a UI file gets no seat. Condition 7 also needs every `hold_trigger` token to be reviewer-clearable (`security-surface`, `gate-weakening`, `golden-snapshot`). The owner-held tokens include `bootstrap-hazard`, `security-irreducible` and `golden-new`, the must-ask shapes of gate 14. The verdict binds to the tree captured before the spawn, so any later push makes it stale. Each clear prints in the merge digest with the condition and the reviewer's reason.
+**Second-reviewer clear (ADR-0231).** A blind Opus seat may clear conditions 10 and 17. It runs only when every blocked condition is one of those two, and a floor keeps one-way and merge-rule changes with the owner. The UI path floor covers both conditions: a PR that changes a UI file gets no seat. The verdict binds to the tree captured before the spawn, so any later push makes it stale. Each clear prints in the merge digest with the condition and the reviewer's reason.
 
 ## Layout
 
@@ -119,10 +119,11 @@ intent log, without touching GitHub.
   fixed mutation commands its methods construct, and audits each execution.
 - **Fail-closed arming.** Indeterminate inputs (UNKNOWN dep state, missing
   clearance section, degraded fixtures) block arming.
-- **Human gates preserved.** UI-review floor, `auto_merge: false`, golden-file
+- **Human gates preserved.** UI-review floor, golden-file
   and manual-testing holds all land in `SHIPPED_HELD`. Those are exactly the PRs a
   human had to merge before.
-- **`auto_merge: docs-only-ready`.** Seeded only by `bin/docfix-run`. Condition (7) arms it when `docs_refresh_holds` (`harness/armable.py`) returns no clause for the realized PR; the shell twin is `pr_docs_refresh_hold` in `bin/lib/pr-armable.sh`, and `tests/test_armable_docs_refresh.py` pins parity. Any other value holds as unknown. `bin/docfix-split` opens one PR per non-empty pile. Only the auto pile carries `docs-only-ready`. The held review pile goes on a `docs-content-review-` branch with `auto_merge: false`, and the condition (7) branch clause rejects that prefix, so it never arms through `docs-only-ready`.
+- **Plan `golden_change:`.** A plan carries no merge verdict. Its optional line-1 `golden_change: <reason>` key (15+ characters) states why a golden snapshot or JSB capture changes, and the PR body's `Golden-change:` line quotes it.
+- **Legacy golden tokens.** A legacy reader maps the golden tokens an older plan named in its frontmatter (`golden-snapshot`, `golden-new`, `trace-pinned`) onto the PR body's `Golden-change:` line only. They arm or hold nothing.
 - **Degraded-review handling.** When a review agent's reply cannot be parsed, the harness records `degraded`, holds the PR, notes the failed agents on the PR body, and exits 0. The PR is open and held for manual merge.
 - **ADR auto-draft is one-shot and gated.** The arm fires before the Phase 2 commit. `_commit_with_adr_draft` runs `bin/adr-check --commit` with the branch's commit messages as the bypass body, and on a denial runs one bounded `claude-opus-5-6` call (Read, Grep, Glob, Write; no Bash) that fills a file allocated by `bin/next-adr`. The draft is staged, not separately committed, so it lands in the Phase 2 commit. The harness validates the file (frontmatter, harness attribution as the first body line, no `no-adr` text, no stray edits), renumbers a `bin/check-numbering` collision on the still-empty template, and runs `bin/check-numbering`, `bin/check-prose` and `bin/adr-check` locally; `bin/check-docs --since` is deferred at this site to the commit-gate doc-staleness remediation arm that runs immediately after. Any failure re-raises the original denial, so the run exits 3 with the draft named in the DM and no other session starts. Stale-base denials are a push-time concept and cannot arise before the commit, which is the same structural guarantee by a shorter argument. `result.json` records `adr_drafted`, `adr_path` and `adr_draft_model`. `bin/post-plan-now` pins the main-checkout copy (ADR-0092), so the arm is live only after merge. `_push_with_adr_draft` remains at the push site as a backstop for a trigger introduced after the Phase 2 commit, and the `res.adr_drafted` guard keeps the total at one `claude-opus-5-6` call per run.
 - **Pre-fire review carry (removed).** The multi-agent review fan-out is gone, so `runner.py --mode prefire-review` prints `prefire-review: review fan-out removed; no record` to stderr and exits 3 right after argument parsing. `bin/lib/prefire-verify --stage review` maps rc 3 to its die-3 path. `harness/prefire_review.py` and the record format remain for the readers that survive. Decision: `ibl5/docs/decisions/0316-prefire-code-review-carry.md`, superseded by ADR-0328.
@@ -196,7 +197,7 @@ When a rung above the first pass changed the resolution, the conflict report quo
 
 `bin/pr-cycle` Stage 1 skips a PR without calling the fleet when its
 newest harness run (ignoring `rebased-held`) ended `shipped-held` on conditions only a human
-clears, (1), (3), (7) or (8), the patch-id equals the sticky `**Reviewed diff:**`, and
+clears, (1), (3) or (8), the patch-id equals the sticky `**Reviewed diff:**`, and
 `python3 -m harness.holdrepeat human-only-eligible` exits **10**. That call reads the hold record
 through `load_record`, so a missing or unreadable record, a foreign condition or a stale
 fingerprint means the PR runs. `PR_CYCLE_SKIP_HELD_UNCHANGED=0` turns the skip off. A DIRTY or
@@ -220,7 +221,7 @@ diff changes its patch-id, and `bin/pr-cycle` re-runs full post-plan instead (AD
 ## Rebase-only mode
 
 `bin/pr-cycle` fires a DIRTY PR with `--rebase-only-prs=<N>` when the
-PR's last hold record names only conditions (3), (7) and (8), plus (18) when the record's
+PR's last hold record names only conditions (3) and (8), plus (18) when the record's
 `hold_kinds` carries the matching owner-only kind (`18:self-governing`, `18:one-way`),
 and its patch-id still equals the sticky `**Reviewed diff:**`. A bare (18) without its
 kind never qualifies, and neither does condition (1). `PR_CYCLE_REBASE_ONLY_HELD=0` turns this off. The flag reaches the

@@ -19,7 +19,7 @@ SLUG = "red-ci-slug"
 def _seed(state_dir, slug=SLUG):
     holdrepeat._save_record(state_dir, slug, {
         "schema_version": holdrepeat.SCHEMA_VERSION,
-        "hold_set": [[7, "plan-auto-merge-hold", "x"]],
+        "hold_set": [[8, "ui-review-floor", "x"]],
         "fingerprint": "fp1",
         "repeat_count": 2,
         "dm_sent_key": "k",
@@ -90,9 +90,9 @@ def _observe(state_dir, number, reason):
 
 @pytest.mark.parametrize("first, second", [
     ((1, "a"), (1, "a")),  # no structural condition: record is rewritten
-    ((7, "a"), (7, "b")),  # changed structural key: record is rewritten
-    ((7, "a"), (1, "a")),  # structural hold becomes non-structural
-    ((7, "a"), (7, "a")),  # repeat: record is updated in place
+    ((8, "a"), (8, "b")),  # changed structural key: record is rewritten
+    ((8, "a"), (1, "a")),  # structural hold becomes non-structural
+    ((8, "a"), (8, "a")),  # repeat: record is updated in place
 ])
 def test_observe_keeps_red_ci_marker(tmp_path, first, second):
     d = str(tmp_path)
@@ -110,4 +110,4 @@ def test_human_only_eligible_cli_without_worktree_exits_10(tmp_path):
          "--state-dir", d, "--slug", SLUG],
         cwd=HARNESS_ROOT, capture_output=True, text=True, timeout=60)
     assert proc.returncode == 10, proc.stderr
-    assert "7 plan-auto-merge-hold" in proc.stdout
+    assert "8 ui-review-floor" in proc.stdout

@@ -54,7 +54,7 @@ def test_triage_parser_clears_passing_builder_sticky(tmp_path):
 
 def test_triage_parser_holds_not_ready_builder_sticky(tmp_path):
     decision = types.SimpleNamespace(armed=False, holds=[types.SimpleNamespace(
-        number=7, name="plan-auto-merge-hold", reason="plan sets auto_merge: false")])
+        number=3, name="unresolved-MISSING-items", reason="MISSING: t.php")])
     body = _sticky(tmp_path, decision, "NOT READY")
     assert "· auto-merge held" in body
     assert "verdict:not-ready" in _verdict_holds(body)
@@ -62,7 +62,7 @@ def test_triage_parser_holds_not_ready_builder_sticky(tmp_path):
 
 def test_triage_parser_reads_banner_with_holds_listed(tmp_path):
     decision = types.SimpleNamespace(armed=False, holds=[types.SimpleNamespace(
-        number=7, name="plan-auto-merge-hold", reason="plan sets auto_merge: false")])
+        number=3, name="unresolved-MISSING-items", reason="MISSING: t.php")])
     body = _sticky(tmp_path, decision, "NOT READY")
     banner = _verdict_banner(body).strip()
     assert "· auto-merge held" in banner

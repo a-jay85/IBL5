@@ -2,10 +2,10 @@
 #
 # bin/docfix-run <issue-num> <sig> — Mac-side headless doc remediation launcher.
 # Fired by bin/docfix-poll (launchd, daily) when the nightly audit has flagged
-# stale docs or dead `paths:` globs. Creates a worktree, seeds an auto_merge:docs-only-ready
-# hold plan, and launches a detached headless Claude run that fixes the flagged docs
-# and commits. After Claude exits, the runner calls bin/docfix-split, which opens an
-# auto-merge PR and, for content edits, a held content-review PR.
+# stale docs or dead `paths:` globs. Creates a worktree, seeds a plan, and launches a
+# detached headless Claude run that fixes the flagged docs and commits. After Claude
+# exits, the runner calls bin/docfix-split, which opens one PR for files that pass the
+# docs-refresh path clause and one `docs-content-review-` PR for the rest.
 #
 # Detach mechanism cloned in structure from bin/post-plan-now:71-109 (launchd
 # RunAtLoad one-shot) — a plain `nohup … &` from the poll dies with it.
@@ -21,10 +21,10 @@ Usage: bin/docfix-run <issue-num> <sig>
 
 Mac-side headless doc remediation launcher. Fired by bin/docfix-poll
 (launchd, daily) when the nightly audit has flagged stale docs or dead
-paths: globs. Creates a worktree, seeds an auto_merge:docs-only-ready plan,
-and launches a detached headless Claude run that fixes flagged docs and
-commits. The runner then calls bin/docfix-split, which opens an auto-merge
-PR and, for content edits, a held content-review PR.
+paths: globs. Creates a worktree, seeds a plan, and launches a detached
+headless Claude run that fixes flagged docs and commits. The runner then
+calls bin/docfix-split, which opens one PR for files that pass the
+docs-refresh path clause and one `docs-content-review-` PR for the rest.
 
 Arguments:
   <issue-num>  GitHub issue number of the stale-docs audit issue.
@@ -169,20 +169,18 @@ trap docfix_abort_cleanup EXIT
 # The split reads this list after claude exits; the runner removes it.
 printf '%s\n' "$EXCL_JSON" > "$EXCL_FILE"
 
-# --- 5. Seed the auto_merge:docs-only-ready plan (resolved by slug at post-plan) ----
+# --- 5. Seed the plan for one PR of docs-refresh-path files and one docs-content-review- PR (resolved by slug at post-plan) ----
 # The matrix is what bin/lib/prefire-verify runs before bin/post-plan-now fires. Without
 # one the fire is refused, and only a human may bypass that, so this unattended run wedges.
 PLAN_FILE="$(plans_dir)/$SLUG.md"
 cat > "$PLAN_FILE" <<PLAN_EOF
 ---
-auto_merge: docs-only-ready
 ---
 
 # Stale-docs auto-refresh ($SLUG)
 
 Runtime-seeded plan for the autonomous doc-fix run. Refreshes the docs the
 nightly Doc Freshness Audit flagged (issue #$ISSUE_NUM).
-Held for human merge unless Phase 6.5 finds it docs-only, two-way and READY.
 
 ## Verification Matrix
 
@@ -190,20 +188,6 @@ Held for human merge unless Phase 6.5 finds it docs-only, two-way and READY.
 |---|------|------|--------|----------|
 | 1 | Every in-scope doc passes the freshness policy | CLI-executable | post-impl | bin/check-docs --no-staleness |
 | 2 | No stale doc or dead glob remains | CLI-executable | post-impl | bin/check-docs --staleness-report \| jq -e 'length == 0' |
-
-## Automouse Hold Justification
-
-auto_merge: docs-only-ready. This PR is opened autonomously by a launchd-scheduled
-Claude run with no human in the loop. /post-plan Phase 6.5 condition (7) reads this
-value and arms auto-merge only when the realized PR passes every docs-refresh
-clause: the branch is a docs-stale-refresh-* branch, every changed path is either
-a documentation file (ibl5/docs/**/*.md, ibl5/classes/*/README.md or README.md)
-or a .md file under .claude/rules/ or engine/.claude/rules/ that passes only when
-its diff is a lone, strictly advancing last_verified: bump inside the YAML
-frontmatter, in a single hunk starting at line 1 (every other .claude/ change, and
-any bin/, workflow, test, code or config path, holds), the body's merge danger
-line is two-way, and the Phase 5.5 verdict is exactly READY. A failed clause holds
-the PR for a human, with the clause named in the hold reason.
 PLAN_EOF
 
 # --- 6. Launch the detached headless doc-fix run ------------------------------
@@ -219,7 +203,7 @@ write_session_sidecar "$LOG" "$SESSION_ID" \
 # value reads as tomorrow and fails "last_verified in the future".
 TODAY="$(date +%Y-%m-%d)"
 
-PROMPT="You are fixing doc findings with NO human present — never ask questions or wait for input; make the safe choice and continue. The findings are the nightly Doc Freshness Audit set for issue #$ISSUE_NUM. Work ONLY on these paths (comma-separated): $SIG. First run \`bin/check-docs --staleness-report\` and split its JSON with jq into entries whose \`reason\` is \`stale\` and entries whose \`reason\` is \`dead-glob\`; that command is the authoritative finding list, and the body of issue #$ISSUE_NUM shows the same two tables for reference. For each \`stale\` entry: re-verify its content against the current reality of the codebase, correct drifted content, and bump its \`last_verified\` to today ($TODAY). TWO HARD CONSTRAINTS GOVERN EVERY CONTENT CORRECTION. (1) DECISION RECORDS ARE APPEND-ONLY. Files under \`ibl5/docs/decisions/\` record what was true and what was decided AT THE TIME the ADR was written, so 'current reality' is NOT the standard they are judged against. Inside their \`## Context\`, \`## Decision\`, any \`Rationale\` heading, and \`## Alternatives Considered\` sections you MUST NOT overwrite a name, version, count, size or any other figure in place, even when today's codebase plainly disagrees — an in-place rewrite makes the ADR assert a decision that was never taken. You may still repair a dead file path there, and you must still bump \`last_verified\`. When reality has moved away from a figure in one of those sections, LEAVE THE ORIGINAL SENTENCE BYTE-FOR-BYTE UNCHANGED and instead append a new section headed \`## Addendum — TOPIC ($TODAY)\` immediately before \`## Alternatives Considered\` (or before \`## Consequences\` when no such heading exists) stating the original figure, today's figure, and one clause on what changed. The ONE permitted in-place edit to a frozen sentence is appending a bracketed stamp (\`[CORRECTED $TODAY — see § Addendum]\`) and ONLY when \`bin/check-docs\` fails on that exact line because the figure is a retired one; the sentence's own words still never change, and the stamp is never added pre-emptively. (2) NEVER SWAP A FIGURE WITHOUT RE-READING ITS SENTENCE. This applies to every doc, ADR or not. Before replacing any value, re-read the WHOLE surrounding sentence with the new value substituted and confirm the entire sentence is still true: a swap that leaves a comparative or derived claim (\`one-third of\`, \`twice\`, \`the largest\`, \`across N files\`) bound to the old value manufactures a NEW false statement out of a merely stale one. If the sentence cannot survive the substitution, rewrite it as dated history rather than swapping the value. Confirm also that the figure you are about to write measures THE SAME QUANTITY as the one you are replacing — never substitute a file count for a call-site count, or a per-file figure for a total. If you cannot establish the new value with a command whose output you have actually read, leave the sentence alone and say so in the PR body. For each \`dead-glob\` entry: the named file declares a \`paths:\` frontmatter glob matching no tracked file, so that rule can never load — PREFER correcting the glob so it matches the tracked files it was meant to cover, and delete the \`paths:\` entry only when no correction is identifiable. IF you delete a glob you MUST disclose it: add one line per deletion to the commit message body AND to the PR body under a heading reading \`## Dead globs deleted\`, in exactly this form: \`Dead glob deleted: in FILE_PATH, removed paths: entry GLOB — REASON\`, substituting the real repo-relative path, the exact glob text, and one clause saying why no correction was possible, so the maintainer can review the deletion without opening the diff. Never delete a whole file, and never remove a \`paths:\` key that still carries a working glob. IF you change any doc content other than a \`last_verified\` date you MUST disclose it exactly as you would a deleted glob: add one entry per rewritten sentence to the commit message body AND to the PR body under a heading reading \`## Content rewritten\`, in exactly this form: \`Content rewritten: in FILE_PATH — BEFORE: 'OLD SENTENCE' — AFTER: 'NEW SENTENCE' — EVIDENCE\`, quoting both sentences in full and naming in EVIDENCE the file you read or the command you ran to establish the new value, so the maintainer can review every content change without opening the diff. An appended \`## Addendum\` section counts as a content change and is disclosed the same way, with BEFORE reading 'n/a (appended section)'. Before reporting any fix done, run a real check that exercises it: the \`bin/check-docs\` commands named below, reading their output. A check command that failed to start does not count. If a check cannot run here, say which one you did not run and why in the PR body instead of reporting the fix as done. Then run \`bin/check-docs --fix-dates --since=master\` to bump any in-scope doc you changed but did not hand-bump, and re-run \`bin/check-docs --staleness-report\` to confirm every finding you were given is gone. Do NOT touch any doc outside the list above. Commit all of your work, then stop. Leave no uncommitted change and no untracked file. Do not run bin/post-plan-now or bin/docfix-check-veronly, and never open a PR. After you exit, the runner splits your commits into an auto-merge PR and a held content-review PR and opens them. Wherever this prompt says PR body, write it in the commit message body. Issue #$ISSUE_NUM lives in THIS repo (a-jay85/IBL5), not in a-jay85/IBL5-backlog: cite it everywhere as bare \`#$ISSUE_NUM\` and never rewrite it as an IBL5-backlog link, which points at an unrelated issue and closes nothing."
+PROMPT="You are fixing doc findings with NO human present — never ask questions or wait for input; make the safe choice and continue. The findings are the nightly Doc Freshness Audit set for issue #$ISSUE_NUM. Work ONLY on these paths (comma-separated): $SIG. First run \`bin/check-docs --staleness-report\` and split its JSON with jq into entries whose \`reason\` is \`stale\` and entries whose \`reason\` is \`dead-glob\`; that command is the authoritative finding list, and the body of issue #$ISSUE_NUM shows the same two tables for reference. For each \`stale\` entry: re-verify its content against the current reality of the codebase, correct drifted content, and bump its \`last_verified\` to today ($TODAY). TWO HARD CONSTRAINTS GOVERN EVERY CONTENT CORRECTION. (1) DECISION RECORDS ARE APPEND-ONLY. Files under \`ibl5/docs/decisions/\` record what was true and what was decided AT THE TIME the ADR was written, so 'current reality' is NOT the standard they are judged against. Inside their \`## Context\`, \`## Decision\`, any \`Rationale\` heading, and \`## Alternatives Considered\` sections you MUST NOT overwrite a name, version, count, size or any other figure in place, even when today's codebase plainly disagrees — an in-place rewrite makes the ADR assert a decision that was never taken. You may still repair a dead file path there, and you must still bump \`last_verified\`. When reality has moved away from a figure in one of those sections, LEAVE THE ORIGINAL SENTENCE BYTE-FOR-BYTE UNCHANGED and instead append a new section headed \`## Addendum — TOPIC ($TODAY)\` immediately before \`## Alternatives Considered\` (or before \`## Consequences\` when no such heading exists) stating the original figure, today's figure, and one clause on what changed. The ONE permitted in-place edit to a frozen sentence is appending a bracketed stamp (\`[CORRECTED $TODAY — see § Addendum]\`) and ONLY when \`bin/check-docs\` fails on that exact line because the figure is a retired one; the sentence's own words still never change, and the stamp is never added pre-emptively. (2) NEVER SWAP A FIGURE WITHOUT RE-READING ITS SENTENCE. This applies to every doc, ADR or not. Before replacing any value, re-read the WHOLE surrounding sentence with the new value substituted and confirm the entire sentence is still true: a swap that leaves a comparative or derived claim (\`one-third of\`, \`twice\`, \`the largest\`, \`across N files\`) bound to the old value manufactures a NEW false statement out of a merely stale one. If the sentence cannot survive the substitution, rewrite it as dated history rather than swapping the value. Confirm also that the figure you are about to write measures THE SAME QUANTITY as the one you are replacing — never substitute a file count for a call-site count, or a per-file figure for a total. If you cannot establish the new value with a command whose output you have actually read, leave the sentence alone and say so in the PR body. For each \`dead-glob\` entry: the named file declares a \`paths:\` frontmatter glob matching no tracked file, so that rule can never load — PREFER correcting the glob so it matches the tracked files it was meant to cover, and delete the \`paths:\` entry only when no correction is identifiable. IF you delete a glob you MUST disclose it: add one line per deletion to the commit message body AND to the PR body under a heading reading \`## Dead globs deleted\`, in exactly this form: \`Dead glob deleted: in FILE_PATH, removed paths: entry GLOB — REASON\`, substituting the real repo-relative path, the exact glob text, and one clause saying why no correction was possible, so the maintainer can review the deletion without opening the diff. Never delete a whole file, and never remove a \`paths:\` key that still carries a working glob. IF you change any doc content other than a \`last_verified\` date you MUST disclose it exactly as you would a deleted glob: add one entry per rewritten sentence to the commit message body AND to the PR body under a heading reading \`## Content rewritten\`, in exactly this form: \`Content rewritten: in FILE_PATH — BEFORE: 'OLD SENTENCE' — AFTER: 'NEW SENTENCE' — EVIDENCE\`, quoting both sentences in full and naming in EVIDENCE the file you read or the command you ran to establish the new value, so the maintainer can review every content change without opening the diff. An appended \`## Addendum\` section counts as a content change and is disclosed the same way, with BEFORE reading 'n/a (appended section)'. Before reporting any fix done, run a real check that exercises it: the \`bin/check-docs\` commands named below, reading their output. A check command that failed to start does not count. If a check cannot run here, say which one you did not run and why in the PR body instead of reporting the fix as done. Then run \`bin/check-docs --fix-dates --since=master\` to bump any in-scope doc you changed but did not hand-bump, and re-run \`bin/check-docs --staleness-report\` to confirm every finding you were given is gone. Do NOT touch any doc outside the list above. Commit all of your work, then stop. Leave no uncommitted change and no untracked file. Do not run bin/post-plan-now, and never open a PR. After you exit, the runner splits your commits into one PR for files that pass the docs-refresh path clause and one \`docs-content-review-\` PR for the rest, and opens them. Wherever this prompt says PR body, write it in the commit message body. Issue #$ISSUE_NUM lives in THIS repo (a-jay85/IBL5), not in a-jay85/IBL5-backlog: cite it everywhere as bare \`#$ISSUE_NUM\` and never rewrite it as an IBL5-backlog link, which points at an unrelated issue and closes nothing."
 # The job's command lives in a generated runner script; ljob_submit's wrapper
 # only runs it. The runner is parsed once, by bash, so the prompt needs shq and
 # nothing else.

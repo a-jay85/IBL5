@@ -28,7 +28,8 @@ Options:
   --force     Remove even if the worktree is actively in use or has uncommitted changes.
   --volumes   Also remove Docker volumes when tearing down the environment.
   --if-empty  Remove only when the worktree is empty: 0 commits ahead of
-              origin/master, no tracked diff, no untracked non-ignored file.
+              origin/master, no tracked diff, no untracked non-ignored file,
+              no unsaved work in a nested jsb-native checkout.
               Never removes _pool-* slots or an in-use worktree. A refusal
               prints one "kept" line and exits 0. Also deletes the local
               branch when it has no origin/<branch> and sits on origin/master.

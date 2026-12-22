@@ -338,6 +338,14 @@ check_worktree() {
             return
         fi
 
+        # IBL5's git ignores jsb-native/, so none of the checks below see it.
+        local nested_reason
+        nested_reason="$(nested_jsb_native_keep_reason "$wt_path")"
+        if [ -n "$nested_reason" ]; then
+            skip_note "$wt_name" "$nested_reason"
+            return
+        fi
+
         # Untracked files are real work product the diff-based checks never see
         # (an untracked-only ADR draft, a new test file). NEVER discard or
         # remove a worktree carrying them — reset --hard is a no-op on untracked

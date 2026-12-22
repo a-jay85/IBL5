@@ -136,6 +136,107 @@ else
     fail reclaim_helper_race_one_owner "wins/ownerA=[$rr_helper], expected [1 1]"
 fi
 
+# ---- two-racer tests of the real stale-lock reclaim sites (wt-pool, usage rotate) ----
+# B stops at its first removal of the lock dir until A has finished trying.
+cat > "$T/racer" <<'RACER'
+#!/usr/bin/env bash
+# args: <root> <pool|rotate> <A|B> <work dir> <target>
+root="$1" site="$2" role="$3" w="$4" target="$5" lock=""
+wait_for() {
+    local i=0
+    while [ ! -e "$1" ]; do
+        i=$((i + 1))
+        if [ "$i" -gt 200 ]; then touch "$w/timeout.$role"; return 0; fi
+        sleep 0.05
+    done
+}
+# The winner keeps its process alive until the peer is finished. A dead owner pid
+# would make a second take legitimate and hide the bug.
+won() {
+    touch "$w/won.$role" "$w/$role.done"
+    if [ "$role" = A ]; then wait_for "$w/B.done"; fi
+}
+# Injected delay: B stops at its first removal of the lock dir until A has finished trying.
+rm() {
+    if [ "$role" = B ] && [ "${!#}" = "$lock" ] && [ ! -e "$w/B.at-rm" ]; then
+        touch "$w/B.at-rm"
+        wait_for "$w/A.done"
+    fi
+    command rm "$@"
+}
+case "$site" in
+    pool)
+        . "$root/bin/lib/wt-pool.sh"
+        lock="$(_pool_lock_dir "$target")"
+        if pool_lock_acquire "$target"; then won; fi
+        ;;
+    rotate)
+        . "$root/bin/lib/usage-fetch.sh"
+        USAGE_LOG_MAX_BYTES=1
+        lock="$target/usage-log-rotate.lock.d"
+        _usage_lock_hook() { if [ "$1" = rotate-lock-won ]; then won; fi; return 0; }
+        _usage_log_rotate "$target"
+        ;;
+esac
+touch "$w/$role.done"
+RACER
+
+# race_stale_site <pool|rotate> <target>: run racers A and B at a stale lock, set
+# RACE_DIR and RACE_WINNERS. Returns 1 when the two never actually raced.
+race_stale_site() {
+    local site=$1 target=$2 w="$T/site-race-$1" b_pid i=0
+    RACE_DIR="$w"
+    RACE_WINNERS=""
+    mkdir -p "$w"
+    "$BASH" "$T/racer" "$ROOT" "$site" B "$w" "$target" 2>"$w/B.err" & b_pid=$!
+    while [ ! -e "$w/B.at-rm" ] && [ "$i" -lt 200 ]; do i=$((i + 1)); sleep 0.05; done
+    if [ ! -e "$w/B.at-rm" ]; then
+        wait "$b_pid" 2>/dev/null
+        RACE_WHY="B never reached the lock removal"
+        return 1
+    fi
+    "$BASH" "$T/racer" "$ROOT" "$site" A "$w" "$target" 2>"$w/A.err"
+    wait "$b_pid" 2>/dev/null
+    if compgen -G "$w/timeout.*" >/dev/null; then
+        RACE_WHY="racer timed out"
+        return 1
+    fi
+    RACE_WINNERS=$(find "$w" -name 'won.*' | wc -l | tr -d ' ')
+}
+
+# pool_lock_race_one_owner: a stale pool lock goes to exactly one racer, and only that
+# racer reports the recovery.
+git init -q "$T/repo"
+pl_lock=$( . "$ROOT/bin/lib/wt-pool.sh" && _pool_lock_dir "$T/repo" )
+pl_dead=$(sh -c 'echo $$')
+mkdir -p "$pl_lock" && printf '%s\n1\n' "$pl_dead" > "$pl_lock/owner"
+if ! race_stale_site pool "$T/repo"; then
+    fail pool_lock_race_one_owner "$RACE_WHY"
+elif [ "$RACE_WINNERS" != 1 ]; then
+    fail pool_lock_race_one_owner "winners=$RACE_WINNERS, want 1"
+else
+    pl_lines=$(cat "$RACE_DIR/A.err" "$RACE_DIR/B.err" | grep -c 'wt-pool: recovered stale lock') || true
+    if [ "$pl_lines" = 1 ]; then
+        ok pool_lock_race_one_owner
+    else
+        fail pool_lock_race_one_owner "recovery lines=$pl_lines, want 1"
+    fi
+fi
+
+# usage_rotate_race_one_owner: an orphaned rotate lock goes to exactly one racer.
+ur_state="$T/rotate-state"
+mkdir -p "$ur_state/usage-log-rotate.lock.d"
+printf 'line one\nline two\nline three\n' > "$ur_state/usage-gate.log"
+printf '%s\n' 1 > "$ur_state/usage-log-rotate.lock.d/owner"
+touch -t 202001010000 "$ur_state/usage-log-rotate.lock.d"
+if ! race_stale_site rotate "$ur_state"; then
+    fail usage_rotate_race_one_owner "$RACE_WHY"
+elif [ "$RACE_WINNERS" != 1 ]; then
+    fail usage_rotate_race_one_owner "winners=$RACE_WINNERS, want 1"
+else
+    ok usage_rotate_race_one_owner
+fi
+
 # reclaim_absent_lock_claims
 L="$T/rc-absent"
 if claim_reclaim "$L" pid t_pid_dead printf '%s\n' "$$" \

@@ -18,6 +18,7 @@ use Tests\EventLog\PendingEventFactory;
  * it, which rolls the row back, so ibl_events is left as it was.
  */
 #[Group('database')]
+#[Group('mutation-unsafe')]
 class EventLoggerDesyncDbTest extends DatabaseTestCase
 {
     /** @var list<\mysqli> */

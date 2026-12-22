@@ -57,7 +57,11 @@ class TradeAcceptController implements ControllerInterface
         }
 
         $repository = $this->offerRepository;
-        $tradeRows = $repository->getTradesByOfferId($offerId);
+        // An accepted trade keeps its rows as 'completed' for the .trn export.
+        $tradeRows = array_values(array_filter(
+            $repository->getTradesByOfferId($offerId),
+            static fn (array $row): bool => ($row['approval'] ?? '') !== 'completed'
+        ));
 
         if ($tradeRows === []) {
             $responder->error(404, 'not_found', 'Trade offer not found or already processed.');

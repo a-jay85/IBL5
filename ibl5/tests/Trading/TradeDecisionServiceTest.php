@@ -114,6 +114,22 @@ class TradeDecisionServiceTest extends TestCase
         self::assertFalse($verdict['success']);
     }
 
+    public function testRejectLeavesAcceptedTradeRowsAlone(): void
+    {
+        $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 1, 'approval' => 'completed']]);
+        $offerRepo->expects(self::never())->method('deleteTradeOffer');
+
+        $executionService = self::createStub(TradeExecutionServiceInterface::class);
+        $executionService->method('assertActingTeamIsParty')->willReturn(true);
+
+        $service = $this->buildService(offerRepo: $offerRepo, executionService: $executionService);
+        $verdict = $service->reject(1, 'Metros', 'Metros', 'Stars');
+
+        self::assertFalse($verdict['success']);
+        self::assertStringContainsString('already_processed', $verdict['redirect']);
+    }
+
     public function testRejectShortCircuitsOnAlreadyProcessedOffer(): void
     {
         $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);

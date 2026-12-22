@@ -92,6 +92,28 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         );
     }
 
+    public function testReturns404WhenTradeAlreadyCompleted(): void
+    {
+        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $offerStub = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $offerStub->method('getTradesByOfferId')->willReturn([
+            ['approval' => 'completed', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
+        ]);
+        $controller = new TradeDeclineController($commonStub, $offerStub, $this->apiKeys());
+        $responder = $this->createMock(JsonResponder::class);
+
+        $responder->expects($this->once())
+            ->method('error')
+            ->with(404, 'not_found', self::stringContains('already processed'));
+
+        $controller->handle(
+            ['offerId' => '999'],
+            [],
+            $responder,
+            ['discord_user_id' => '123456789']
+        );
+    }
+
     public function testReturns403WhenDiscordIdDoesNotMatchGm(): void
     {
         $this->suppressErrorLog();

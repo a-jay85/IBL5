@@ -61,7 +61,7 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   `unknown (fetch failed)` or a line is missing, make no card for that PR and ask nothing
   about it. Name it in the reply as unread, and the next run tries again.
 - An answer the owner already gave stays given. Each card's `memory:` lines are the owner's earlier picks and complaints, read from marked PR comments, each with the commit it was given on. Also read this run's chat for an earlier pick.
-  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer. Two cases lift this. The owner asks in chat to see the PR again, or a fix job for the PR ended `blocked:` or `fail:` and its `.result` names the live head SHA, so no new commit landed. Then set `"ask_again": true` and `"ask_again_why"` on its entry, as the `ask_again` rule under the judgment fields says.
+  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer. Two cases lift this. The owner asks in chat to see the PR again, or a fix job for the PR ended `blocked:` or `fail:`, pushed nothing, and its `.result` names the live head SHA. Then set `"ask_again": true` and `"ask_again_why"` on its entry, as the `ask_again` rule under the judgment fields says.
   - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer.
   - A complaint stays open until the owner picks on a card from a later commit. Check that the new commits fix it before you show the card.
   - A held PR stays off the page until its head moves. Hide it with `{"number": N, "owner_call": false}` in `judgment.json`. Leaving it out of the judgment does not hide it, because the page still shows a row for every held PR. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat. A blocked or failed fix job does not lift a hold. Then give it `owner_call: true`, `"ask_again": true` and `"ask_again_why": "You asked to see it again."`.
@@ -153,7 +153,8 @@ For each PR with a pick, a `.result`, or pictures in an earlier run's `jobs/` fo
 - A pick that is done, such as an arm that landed: make no card and launch no job.
 - A pick still in progress: carry it out (Step 6). Do not ask the owner again.
 - A `.result` that names the PR's live head SHA: count it as this run's job for that PR.
-  Use its pictures on the card and do not start another job for the same chores.
+  Use its pictures on the card and do not start another job for the same chores. When it
+  starts `blocked:` or `fail:`, Step 4 § When a round ends says what lets a new round start.
 
 Read PR text through the digest. Name only the PRs you need:
 
@@ -185,9 +186,9 @@ Then put each PR in one pile:
   verdict is NOT READY. No chore needs
   an owner call. It goes to Step 4 now. Its card waits until the fix job lands, and goes
   out only if the PR then still needs the owner. When the job ended `blocked:` or `fail:`,
-  pushed nothing, and its `.result` names the live head SHA, the head still carries the
-  owner's earlier answer. Send the card with `ask_again`, and put the job's blocker in
-  `ask_again_why`. Ask once per result. A held PR stays held, as the Rules section says. A PR with a real red check goes here even
+  pushed nothing, and its `.result` names the live head SHA, follow Step 4 § When a round
+  ends. It says when to launch again, when to send a card, and when to name the PR and its
+  blocker in the reply. A held PR stays held, as the Rules section says. A PR with a real red check goes here even
   when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
   `fix-first (<checks>)`. Fix it first, and send its card after.
   A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a
@@ -384,7 +385,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 ]}
 ```
 
-- Set `"ask_again": true`, with `owner_call: true` and a one-line `"ask_again_why"`, in exactly two cases: the owner asked in chat to see a PR they already answered on this commit, or a fix job for the PR ended `blocked:` or `fail:` and its `.result` names the live head SHA. The card prints the reason after "Asking you again:". Ask once per result. When the owner already answered a card that showed that result, carry out the answer. A held PR stays held. The script exits 2 on `ask_again` without a reason, and on a reason without `ask_again`.
+- Set `"ask_again": true`, with `owner_call: true` and a one-line `"ask_again_why"`, in exactly two cases: the owner asked in chat to see a PR they already answered on this commit, or the owner already answered on this commit and a fix job for the PR then ended `blocked:` or `fail:`, pushed nothing, and its `.result` names the live head SHA. With no earlier owner answer on this commit, leave `ask_again` out and follow Step 4 § When a round ends. The card prints the reason after "Asking you again:". Ask once per result. When the owner already answered a card that showed that result, carry out the answer. A held PR stays held. The script exits 2 on `ask_again` without a reason, and on a reason without `ask_again`.
 - Set `owner_call` to true when the owner has a decision on the PR. Set it to false when
   the bot is handling the PR, such as a fix job in the fix pile.
 - The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. No field turns this off.
@@ -510,11 +511,40 @@ check, and updates only that one (ADR-0081).
 - **Arm order.** The merge line goes by the time each PR was armed, oldest first, with
   `hotfix` PRs ahead. Arm in the Step 2 rank order, so they merge in that order.
 
+### When a round ends
+
 There is no limit on fix rounds, and the owner is never asked whether to run another one. The
 owner settled that on 2026-12-22: the answer is always yes. A round is one fix job with its
-re-fire. When a round leaves a red check, a new review finding or a NOT READY verdict, launch
-the next round. Only a decision the Rules section gives to the owner, such as a design fork,
-stops the rounds and makes a card.
+re-fire. The re-fire has its own rule: on some PRs with a one-way door or `auto_merge: false`,
+you still ask before you fire post-plan (§ Re-fire post-plan on a NOT READY or out-of-date
+verdict).
+
+When a round leaves a red check, an open review thread, a new important finding or a NOT READY
+verdict, launch the next round. A nit alone on a READY, green PR does not start one. Two things
+stop the rounds: a job that got stuck, and a decision the Rules section gives to the owner,
+such as a design fork.
+
+A job got stuck when it ended `blocked:` or `fail:`, pushed nothing, and its `.result` names the
+live head SHA. Do not launch the same chores again, because the next job would stop at the same
+place. Launch a new round only when one of these is true:
+
+- The head moved.
+- The blocker cleared. For example, master is fixed, or the live post-plan run ended.
+- The new chores deal with the blocker itself.
+
+Until then, tell the owner once per result:
+
+- The blocker is a decision the Rules section gives to the owner. Make the card. When the
+  owner already answered a card on this commit, set `ask_again` and put the blocker in
+  `ask_again_why`.
+- Any other blocker, and the owner already answered a card on this commit. The job could
+  not carry out that answer. Send the card with `ask_again` and put the blocker in
+  `ask_again_why`.
+- Any other blocker, with no earlier owner answer. Make no card. Name the PR in the reply
+  with the job's blocker and what would clear it.
+
+A NOT READY PR never gets a card, so name it in the reply with its blocker in all three cases.
+A held PR stays held.
 
 Each fix job posts a `pr-burndown fix round` comment when it starts. Count them before you
 write the chores:
@@ -563,8 +593,10 @@ treat each PR in it as a group of 1.
   before you push." Two causes can print one key, so this re-run is what proves the shared
   fix applies. Each sibling job is an ordinary fix job and still arms its own PR, unless that PR is NOT READY.
 - **Lead did not fix it.** Its `.result` has no `fix-commit:` line or names a blocker. If it
-  says the check also fails on master, hold the siblings and say on the lead's card that
-  the fix belongs on master. Otherwise launch each sibling's own fix job.
+  says the check also fails on master, hold the siblings and report the lead as § When a
+  round ends says. Say that the fix belongs on master and name the siblings that wait on it.
+  Launch the lead and the siblings again once master is fixed. Otherwise launch each
+  sibling's own fix job. The lead gets a new round only when § When a round ends allows one.
 
 Each job is a headless session (Sonnet with one Opus retry for a `--simple` job, otherwise
 Opus) with its own worktree stack, and too many stacks starve
@@ -803,5 +835,6 @@ When the owner stops or the list ends, list:
 - PRs still running, with their `.result` and waiter log paths. They run under launchd,
   so closing this session does not stop them. The owner gets a DM for each one that
   ends without a re-fire.
+- PRs whose last job got stuck, each with its blocker and what would clear it
 - PRs waiting on the owner, and the decision each needs
 - PRs held, and why

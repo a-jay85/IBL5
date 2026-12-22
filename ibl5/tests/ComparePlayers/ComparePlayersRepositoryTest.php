@@ -86,6 +86,38 @@ class ComparePlayersRepositoryTest extends TestCase
         $this->assertNull($result);
     }
 
+    public function testCareerTotalsQueryBindsPidAndSettingName(): void
+    {
+        $this->mockDb->onQuery('ibl_hist', [['car_gm' => 1]]);
+        $this->mockDb->onQuery('Michael Jordan', [['pid' => 123, 'name' => 'Michael Jordan']]);
+
+        $this->repository->getPlayerByName('Michael Jordan');
+
+        $prepared = implode("\n", $this->mockDb->getPreparedQueries());
+        self::assertStringContainsString('h.pid = ?', $prepared);
+        self::assertStringContainsString('s.setting_key = ?', $prepared);
+        self::assertSame('is', $this->mockDb->getLastBoundTypes());
+        self::assertSame([123, 'Current Season Ending Year'], $this->mockDb->getLastBoundParams());
+    }
+
+    public function testGetPlayerByNameSkipsCareerQueryForUnknownPlayer(): void
+    {
+        $result = $this->repository->getPlayerByName('Nobody Here');
+
+        self::assertNull($result);
+        self::assertStringNotContainsString('ibl_hist', implode("\n", $this->mockDb->getExecutedQueries()));
+    }
+
+    public function testGetPlayerByNameThrowsWhenCareerTotalsRowIsMissing(): void
+    {
+        $this->mockDb->onQuery('ibl_hist', []);
+        $this->mockDb->onQuery('Michael Jordan', [['pid' => 123, 'name' => 'Michael Jordan']]);
+
+        $this->expectException(\RuntimeException::class);
+
+        $this->repository->getPlayerByName('Michael Jordan');
+    }
+
     private function createMockDatabase(): MockDatabase
     {
         return new MockDatabase();

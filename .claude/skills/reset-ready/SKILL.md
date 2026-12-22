@@ -137,8 +137,9 @@ While the scouts run, do Step 6. Do not poll them. Each one notifies when it fin
 ## Step 4: Pick
 
 First read `~/claude-plans/_scripts/reset-ready/FEEDBACK.md`, if it exists, and drop
-candidates whose shape the owner rejected there. Then read the reports in at
-most two Bash calls, since the fat-output gate denies a third. Drop candidates that
+candidates whose shape the owner rejected there. Then read each scout report with its
+own `Read` call. Do not `cat` them together in Bash, because the combined output gets
+cut to a short preview. Drop candidates that
 break a pick rule, that a report marks as covered, or that the reports could not confirm. Merge candidates with one shared fix shape into one
 plan. Put every non-feat pick first, ordered by throughput unlocked, then by GM-visible
 bug, then by code health. Feat picks fill only the slots left after that, in the same

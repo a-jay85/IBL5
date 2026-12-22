@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+# bin/test-disk-guard: tests for bin/disk-guard with stubbed df, docker and discord-dm.
+# Never talks to the real Docker, Discord or launchd. Each case gets its own folder.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=bin/lib/harness.sh
+. "$SCRIPT_DIR/lib/harness.sh"
+
+h_tmp T
+export HOME="$T/home"
+mkdir -p "$HOME" "$T/bin"
+
+cat > "$T/bin/df" <<'SH'
+#!/usr/bin/env bash
+free="$(cat "$D/free")"
+[ "$free" != "broken" ] || exit 1
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '/dev/disk3s5 900000000 1 %s 50%% /\n' "$((free * 1048576))"
+SH
+# $D/containers rows: id|autoremove|compose project|/name
+cat > "$T/bin/docker" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$D/docker.log"
+[ "$(cat "$D/docker-mode")" != "down" ] || exit 1
+# Like the real CLI, a hung call ignores SIGALRM. It answers after 8 s, so a limit
+# that does not work fails the case and does not hang the suite.
+if [ "$(cat "$D/docker-mode")" = "hang-$1" ]; then trap '' ALRM; sleep 8; fi
+case "$1" in
+  # "ps --filter" is the check after a failed stop. A "gone" container is not listed.
+  ps) case "$*:$(cat "$D/docker-mode")" in
+      *--filter*:gone) ;;
+      *--filter*:gone-ps-fails) exit 1 ;;
+      *) cut -d'|' -f1 "$D/containers" ;;
+    esac ;;
+  # $3 is the --format text. Docker prints "<no value>" for a label a container does
+  # not have, unless the format guards the lookup with "with".
+  inspect) awk -F'|' -v OFS='|' -v fmt="$3" '$3 == "" && fmt !~ /with index/ {$3 = "<no value>"} 1' "$D/containers"
+    [ "$(cat "$D/docker-mode")" != "partial" ] || exit 1 ;;
+  stop) case "$(cat "$D/docker-mode")" in stop-fails|gone|gone-ps-fails) exit 1 ;; esac ;;
+esac
+SH
+cat > "$T/bin/dm" <<'SH'
+#!/usr/bin/env bash
+echo try >> "$D/dm-tries"
+printf '%s\n' "${DISCORD_DM_CALLER:-unset}" > "$D/dm-caller"
+[ "$(cat "$D/dm-mode")" != "down" ] || exit 1
+# "second-fails": only the second try fails.
+[ "$(cat "$D/dm-mode")" != "second-fails" ] || [ "$(wc -l < "$D/dm-tries")" -ne 2 ] || exit 1
+if [ "$(cat "$D/dm-mode")" = "hang" ]; then trap '' ALRM; sleep 8; fi
+msg="${!#}"
+# Like the real discord-dm: without --chunk a long text is cut and still exits 0.
+case " $* " in *" --chunk "*) ;; *) msg="${msg:0:1900}" ;; esac
+printf '%s\n' "$msg" >> "$D/dm.log"
+SH
+chmod +x "$T/bin/df" "$T/bin/docker" "$T/bin/dm"
+
+CASE_NO=0
+# new_case <free GB> [docker mode] [dm mode]
+new_case() {
+  CASE_NO=$((CASE_NO + 1))
+  export D="$T/case$CASE_NO"
+  mkdir -p "$D"
+  printf '%s\n' "$1" > "$D/free"
+  printf '%s\n' "${2:-up}" > "$D/docker-mode"
+  printf '%s\n' "${3:-up}" > "$D/dm-mode"
+  : > "$D/dm.log"
+  : > "$D/docker.log"
+  : > "$D/dm-tries"
+  printf '%s\n' 'aaa|true||/eager_copy' 'bbb|false|ibl5|/ibl5-php' \
+    'ccc|false||/jsb-native-ci-runner' 'ddd|true|ibl5|/ibl5-run-oneoff' > "$D/containers"
+}
+guard() {
+  OUT="$(DISK_GUARD_STATE_DIR="$D/state" DISK_GUARD_DF="$T/bin/df" DISK_GUARD_DOCKER="$T/bin/docker" \
+    DISCORD_DM_BIN="$T/bin/dm" "$SCRIPT_DIR/disk-guard" "$@" 2>&1)"
+  RC=$?
+}
+stops() { awk '$1 == "stop" {print $NF}' "$D/docker.log" | sort | tr '\n' ' '; }
+dms() { wc -l < "$D/dm.log" | tr -d ' '; }
+tries() { wc -l < "$D/dm-tries" | tr -d ' '; }
+exists() { if [ -e "$1" ]; then echo yes; else echo no; fi; }
+has() { if grep -qF -- "$2" <<< "$3"; then h_pass "$1"; else h_fail "$1" "missing [$2] in [$3]"; fi; }
+
+new_case 20; guard
+h_eq "at the limit: exit 0" 0 "$RC"
+h_eq "at the limit: Docker is not asked" "" "$(cat "$D/docker.log")"
+h_eq "at the limit: no message" 0 "$(dms)"
+
+new_case 19; guard
+h_eq "low disk: exit 0" 0 "$RC"
+h_eq "low disk: only the --rm container outside Compose stops" "aaa " "$(stops)"
+has "low disk: message names the stopped job" "eager_copy" "$(cat "$D/dm.log")"
+h_eq "low disk: the message log names this job" disk-guard "$(cat "$D/dm-caller")"
+h_eq "low disk: lock is released" no "$(exists "$D/state/lock")"
+printf 'eee|true||/second_copy\n' > "$D/containers"; guard
+h_eq "a second stop inside the hour is still reported" 2 "$(dms)"
+
+new_case 19; printf 'bbb|false|ibl5|/ibl5-php\n' > "$D/containers"; guard; guard
+h_eq "nothing to stop: no container stops" "" "$(stops)"
+h_eq "nothing to stop: one message for two runs" 1 "$(dms)"
+printf '1\n' > "$D/state/last-message"; guard
+h_eq "nothing to stop: a new message after the wait" 2 "$(dms)"
+printf '99999999999\n' > "$D/state/last-message"; guard; guard
+h_eq "nothing to stop: a clock set back sends one message, then waits" 3 "$(dms)"
+
+new_case 19; : > "$D/containers"; guard
+h_eq "no containers at all: exit 0" 0 "$RC"
+has "no containers at all: message says something else fills it" "something else" "$(cat "$D/dm.log")"
+
+new_case 19 partial; guard
+h_eq "a container that ended mid-check does not block the stop" "aaa " "$(stops)"
+
+new_case 19 down; guard
+h_eq "Docker down: exit 1" 1 "$RC"
+has "Docker down: message says so" "Docker did not answer" "$(cat "$D/dm.log")"
+
+new_case 19 stop-fails; guard
+h_eq "failed stop: exit 1" 1 "$RC"
+has "failed stop: message says so" "could not stop: eager_copy" "$(cat "$D/dm.log")"
+
+new_case 19 gone; guard
+h_eq "job ended before the stop: exit 0" 0 "$RC"
+h_eq "job ended before the stop: not reported as a failed stop" no "$(exists "$D/state/last-message-failed-stop")"
+has "job ended before the stop: message says so" "ended on their own" "$(cat "$D/dm.log")"
+
+new_case 19 gone-ps-fails; guard
+has "failed stop with no answer from the check: still reported" "could not stop: eager_copy" "$(cat "$D/dm.log")"
+
+new_case 19 up down; guard
+h_eq "message failed: the stop still happened" "aaa " "$(stops)"
+printf '99\n' > "$D/free"; guard; guard
+h_eq "message failed: no new try during the wait" 1 "$(tries)"
+h_eq "message failed: first wait is 60 seconds" 60 "$(cut -d' ' -f2 "$D/state/retry-after")"
+printf '1 60\n' > "$D/state/retry-after"; guard
+h_eq "message failed: tried again after the wait" 2 "$(tries)"
+h_eq "message failed: the wait doubles" 120 "$(cut -d' ' -f2 "$D/state/retry-after")"
+printf '1 900\n' > "$D/state/retry-after"; guard
+h_eq "message failed: the wait stops at 15 minutes" 900 "$(cut -d' ' -f2 "$D/state/retry-after")"
+printf '99999999999 60\n' > "$D/state/retry-after"; guard
+h_eq "message failed: a clock set back does not block the retry" 4 "$(tries)"
+printf 'up\n' > "$D/dm-mode"; printf '1 60\n' > "$D/state/retry-after"; guard
+has "message failed: sent after the wait" "eager_copy" "$(cat "$D/dm.log")"
+h_eq "message failed: a delivery ends the wait" no "$(exists "$D/state/retry-after")"
+guard
+h_eq "message failed: sent once" 1 "$(dms)"
+
+# Every call that can hang: ps, inspect, stop and the message.
+for call in ps inspect; do
+  new_case 19 "hang-$call"; DISK_GUARD_CALL_SECS=1 guard
+  h_eq "hung docker $call: exit 1" 1 "$RC"
+  has "hung docker $call: message says so" "Docker did not answer" "$(cat "$D/dm.log")"
+done
+new_case 19 hang-stop; DISK_GUARD_CALL_SECS=1 guard
+h_eq "hung docker stop: exit 1" 1 "$RC"
+has "hung docker stop: message says so" "could not stop: eager_copy" "$(cat "$D/dm.log")"
+new_case 19 up hang; DISK_GUARD_CALL_SECS=1 guard
+h_eq "hung message: the stop still happened" "aaa " "$(stops)"
+h_eq "hung message: killed at the limit" 0 "$(dms)"
+has "hung message: kept for later" "eager_copy" "$(cat "$D/state/unsent-message")"
+
+# A folder where a file belongs makes the write fail, also when the tests run as root.
+new_case 19; mkdir -p "$D/state/lock"; guard
+h_eq "unwritable lock: the check still runs" "aaa " "$(stops)"
+has "unwritable lock: the stop is reported" "eager_copy" "$(cat "$D/dm.log")"
+
+new_case 19; mkdir -p "$D/state/unsent-message"; guard
+h_eq "unwritable message file: one message" 1 "$(dms)"
+has "unwritable message file: the stop is reported" "eager_copy" "$(cat "$D/dm.log")"
+
+new_case 19; : > "$D/state"; guard
+h_eq "no state folder: the stop still happens" "aaa " "$(stops)"
+has "no state folder: the stop is reported" "eager_copy" "$(cat "$D/dm.log")"
+
+# With no stamp to write, the clock decides. 600000 starts a 10-minute period.
+mkdir -p "$T/clock"
+cat > "$T/clock/date" <<'SH'
+#!/usr/bin/env bash
+if [ "$1" = "+%s" ]; then echo "$FAKE_NOW"; else echo now; fi
+SH
+chmod +x "$T/clock/date"
+new_case 19 stop-fails; : > "$D/state"
+FAKE_NOW=600030 PATH="$T/clock:$PATH" guard
+h_eq "no state folder: a failed stop does not send on every run" 0 "$(dms)"
+FAKE_NOW=600000 PATH="$T/clock:$PATH" guard
+h_eq "no state folder: a failed stop sends once in 10 minutes" 1 "$(dms)"
+
+new_case 99; mkdir -p "$D/state"
+{ printf 'old report %.0s\n' {1..250}; echo newest_report; } > "$D/state/unsent-message"; guard
+has "long backlog: the newest report is delivered" "newest_report" "$(cat "$D/dm.log")"
+h_eq "long backlog: cleared after delivery" "" "$(cat "$D/state/unsent-message")"
+
+new_case 99 up second-fails; mkdir -p "$D/state"
+{ printf 'first_report'; printf ' %.0s' {1..1500}; printf '\nsecond_report'; printf ' %.0s' {1..1500}; echo; } > "$D/state/unsent-message"; guard
+printf '1 60\n' > "$D/state/retry-after"; guard
+h_eq "partly sent backlog: the delivered line is not sent again" 1 "$(grep -c first_report "$D/dm.log")"
+h_eq "partly sent backlog: the failed line is delivered on retry" 1 "$(grep -c second_report "$D/dm.log")"
+h_eq "partly sent backlog: cleared after delivery" "" "$(cat "$D/state/unsent-message")"
+
+for mode in stop-fails down; do
+  new_case 19; : > "$D/containers"; guard
+  printf 'aaa|true||/late_copy\n' > "$D/containers"
+  printf '%s\n' "$mode" > "$D/docker-mode"; guard
+  h_eq "docker $mode after a nothing-to-stop message: still sent" 2 "$(dms)"
+  guard
+  h_eq "docker $mode twice in the hour: sent once" 2 "$(dms)"
+done
+
+# From a clean start: each rc=1 path sends one message, and the next run stays quiet.
+for mode in stop-fails down; do
+  new_case 19 "$mode"; guard
+  h_eq "docker $mode, first run: exit 1" 1 "$RC"
+  h_eq "docker $mode, first run: one message" 1 "$(dms)"
+  guard
+  h_eq "docker $mode, second run: still exit 1" 1 "$RC"
+  h_eq "docker $mode, second run: no new message" 1 "$(dms)"
+done
+
+new_case broken; guard
+h_eq "unreadable disk: exit 1" 1 "$RC"
+h_eq "unreadable disk: Docker is not asked" "" "$(cat "$D/docker.log")"
+
+new_case 19; mkdir -p "$D/state"; printf '%d\n' "$$" > "$D/state/lock"; guard
+h_eq "another run holds the lock: exit 0" 0 "$RC"
+h_eq "another run holds the lock: nothing stops" "" "$(stops)"
+touch -t 202601010000 "$D/state/lock"; guard
+h_eq "a lock left by a crash is ignored, even when its PID is in use" "aaa " "$(stops)"
+
+new_case 19; DISK_GUARD_ENABLED=0 guard
+h_eq "switched off: nothing stops" "" "$(stops)"
+
+new_case 19; DISK_GUARD_MIN_GB=lots guard
+h_eq "bad limit: exit 2" 2 "$RC"
+
+new_case 19; guard --dry-run
+has "dry run names the job" "would stop: aaa eager_copy" "$OUT"
+h_eq "dry run stops nothing" "" "$(stops)"
+h_eq "dry run sends nothing" 0 "$(dms)"
+h_eq "dry run writes no state" no "$(exists "$D/state")"
+
+guard --dry-run --install-schedule
+h_eq "dry run never installs: exit 2" 2 "$RC"
+has "dry run never installs: message says why" "works only with a check" "$OUT"
+out="$("$SCRIPT_DIR/post-merge-steps/disk-guard-install" --pr 1 --dry-run)"
+has "after-merge dry run prints the job" "<string>com.ibl5.disk-guard</string>" "$out"
+h_eq "nothing was installed" no "$(exists "$HOME/Library/LaunchAgents")"
+
+h_done

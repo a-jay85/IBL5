@@ -51,7 +51,8 @@ launchd-health-daily.plist|bin/launchd-health-cron-setup|--print-schedule daily|
 usage-gate-coordinator.plist|bin/usage-gate-cron-setup|--print|
 usage-gate-probe.plist|bin/usage-gate-cron-setup|--print-probe|
 finding-class-scan.plist|bin/finding-class-scan|--print-schedule|
-flake-backlog-filer.plist|bin/flake-backlog-filer|--print-schedule|"
+flake-backlog-filer.plist|bin/flake-backlog-filer|--print-schedule|
+disk-guard.plist|bin/disk-guard|--print-schedule|"
 
 # Scripts whose arg-parse failure branches are pinned in <name>.cli.txt.
 CLI_SCRIPTS="wt-gc|bin/wt-gc-cron-setup

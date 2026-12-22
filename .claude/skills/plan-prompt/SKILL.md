@@ -1,14 +1,14 @@
 ---
 name: plan-prompt
-description: "Draft a /plan prompt distilled from the current conversation — ground-truth pointers, already-measured evidence, scope, constraints, verification, and the Step-3 architect tier — then, unless the Step-1.5 size triage says the work clears the ad-hoc bar, fire it as a detached headless Sonnet 5.5 run via bin/plan-now. Use after a design discussion when the planning run should be offloaded off the expensive session."
-last_verified: 2026-12-14
+description: "Draft a /plan prompt distilled from the current conversation — ground-truth pointers, already-measured evidence, scope, constraints, verification, and the Step-3 architect tier — then, unless the Step-1.5 size triage says the work clears the ad-hoc bar, fire it as a detached headless Sonnet 5.6 run via bin/plan-now. Use after a design discussion when the planning run should be offloaded off the expensive session."
+last_verified: 2026-12-21
 ---
 
 # Draft a `/plan` handoff prompt and fire it headless
 
 Compose a prompt that a **fresh Sonnet session** runs as `/plan`, carrying everything
 this conversation figured out — then hand it to `bin/plan-now`, which runs it in a
-detached headless Sonnet 5.5 session (Step 5). The clipboard copy stays, as the
+detached headless Sonnet 5.6 session (Step 5). The clipboard copy stays, as the
 fallback for running it by hand.
 
 **Why this exists.** A `/plan` run costs mostly orchestration, not design: the design
@@ -67,7 +67,7 @@ triaging from *here*:
 
 **On an ad-hoc verdict: stop here.** Do not compose a block, do not fire, do not start
 implementing. Say what the work is, that it clears the bar, and which clause carried the
-call. Execution still routes per `work-triage.md` § Execution routing. A `sonnet-5-5`
+call. Execution still routes per `work-triage.md` § Execution routing. A `sonnet-5-6`
 delegate, not inline on this session. The verdict retracts the `/plan` run, never the
 offload; offloading is why you invoked this skill.
 
@@ -172,7 +172,7 @@ over an `xhigh` hint and pass --tier-ok with the reason. You may keep
 `plan-architect-xhigh` over a lower hint only when the owner approved Fable in chat;
 cite that approval in --tier-ok. `bin/plan-now`
 cross-checks the declared tier against this hint and exits 4 on a mismatch involving xhigh.
-The hint is one open Opus 5.5 judge call with no trigger list. When its reason starts with
+The hint is one open Opus 5.6 judge call with no trigger list. When its reason starts with
 judge-failsafe:, the judge failed and the hint printed default. Keep `plan-architect`
 unless the owner approves Fable.
 
@@ -243,7 +243,7 @@ step 3.
 
    Only this skill passes `--kick`, so its plan starts implementing as soon as it queues unless a kick guard skips it. Automated callers such as `/reset-ready`, `/burndown` and the parity loop must not pass it. JSB parity port plans still kick by slug name without the flag. A `--kick` plan starts even while another automouse runner is live. Each run claims a plan through its own lock, so two runs never take the same plan. Each `--kick` plan queues ahead of every waiting plan, so the last block to finish planning runs first among the waiting ones.
 
-   This runs `/plan` in a **detached headless Sonnet 5.5 session** (launchd; it
+   This runs `/plan` in a **detached headless Sonnet 5.6 session** (launchd; it
    survives closing Claude Code), then runs `bin/check-plan` on the produced plan and
    logs the verdict. Report the log path it prints; don't poll it.
 

@@ -54,9 +54,9 @@ def test_model_map_values_are_current_models() -> None:
     assert not offending, f"MODEL_MAP carries ids absent from current-models: {sorted(offending)}"
 
 
-def test_model_map_tier_ids_are_5_5() -> None:
+def test_model_map_tier_ids_are_current_generation() -> None:
     assert MODEL_MAP == {
         "haiku": "claude-haiku-5-5",
-        "sonnet": "claude-sonnet-5-5",
-        "opus": "claude-opus-5-5",
+        "sonnet": "claude-sonnet-5-6",
+        "opus": "claude-opus-5-6",
     }

@@ -18,7 +18,7 @@ _mod = importlib.util.module_from_spec(_spec)
 _loader.exec_module(_mod)
 PRICE = _mod.PRICE
 
-RATE_KEY = {"Opus": "opus-5-5", "Sonnet": "sonnet"}
+RATE_KEY = {"Opus": "opus-5-6", "Sonnet": "sonnet-5-6"}
 TOKEN_FIELDS = ("inp", "out", "cr", "w5", "w1")
 
 for _k in RATE_KEY.values():
@@ -197,7 +197,7 @@ def compute_verdict(s_stats, o_stats):
 def build_report(s_stats, o_stats, gap, verd, skipped_null,
                  skipped_malformed, duplicates_dropped, selfchk, generated):
     lines = [
-        "# Delegate cost: Sonnet vs Opus (re-priced at opus-5-5)",
+        "# Delegate cost: Sonnet vs Opus (both tiers re-priced at 5.6 rates)",
         "",
         f"Generated: {generated}",
         "",
@@ -223,7 +223,8 @@ def build_report(s_stats, o_stats, gap, verd, skipped_null,
         "",
         "## Caveats",
         "",
-        "- Opus-tier rows of every model (including `claude-opus-4-8`) are re-priced at opus-5-5 rates.",
+        "- Both tiers are re-priced at current 5.6 rates (opus-5-6, sonnet-5-6), whatever model the row recorded.",
+        "- Opus-tier rows of every model (including `claude-opus-4-8`) are re-priced at opus-5-6 rates.",
         "- Opus plans skew harder (Truly-manual rows and security surfaces force `impl_model: opus`),"
         " so this is an observational comparison and not an A/B test.",
         "- An Opus session's token totals include any Sonnet delegates it spawned.",
@@ -454,7 +455,7 @@ def main():
     )
 
     parser = argparse.ArgumentParser(
-        description="Measure Sonnet-delegate vs Opus-5.5 routing cost from the automouse ledger."
+        description="Measure Sonnet-delegate vs Opus-5.6 routing cost from the automouse ledger."
     )
     parser.add_argument(
         "--nightly-dir", default=default_dir,

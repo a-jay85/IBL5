@@ -214,8 +214,8 @@ def test_corrected_body_reaches_pr_create():
 
 
 def test_pr_copy_tier_is_sonnet_5_5():
-    """MODEL_MAP['sonnet'] resolves to claude-sonnet-5-5, and _pr_copy uses 'sonnet'."""
-    assert MODEL_MAP["sonnet"] == "claude-sonnet-5-5"
+    """MODEL_MAP['sonnet'] resolves to claude-sonnet-5-6, and _pr_copy uses 'sonnet'."""
+    assert MODEL_MAP["sonnet"] == "claude-sonnet-5-6"
     src = inspect.getsource(runner._pr_copy)
     assert 'llm.call(schemas.PR_COPY_PURPOSE, "sonnet"' in src
     assert 'llm.call(schemas.PR_COPY_PURPOSE, "haiku"' not in src

@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand companion to work-triage-detail.md with NO auto-attach trigger (its only paths entry is out-of-repo and never matches). Covers plan-gate-edit.sh Check 3, the gate that blocks editing a file in another worktree of this repo, plus which actions load a worktree's rules and how bash-guard.sh handles a `cd` into one.
-last_verified: 2026-12-16
+last_verified: 2026-12-21
 paths:
   - "~/.claude/hooks/plan-gate-edit.sh"
 ---
@@ -28,7 +28,7 @@ An edit in another worktree therefore runs without that branch's rules, and the 
 
 ## What to do on a deny
 
-1. **A few edits there.** Spawn `Agent(subagent_type: "sonnet-5-5")` and omit `model`. Sub-agents are exempt from the gate. Tell the agent to read the matching files in that worktree's `.claude/rules/` before it edits, because they do not load by themselves.
+1. **A few edits there.** Spawn `Agent(subagent_type: "sonnet-5-6")` and omit `model`. Sub-agents are exempt from the gate. Tell the agent to read the matching files in that worktree's `.claude/rules/` before it edits, because they do not load by themselves.
 2. **The rest of the session belongs there.** From the main checkout, use `EnterWorktree`. From inside a worktree, hand off to a fresh session rooted in the target and leave the tree dirty. `ExitWorktree` does nothing for a session *launched* in a worktree, and a direct worktree-to-worktree `EnterWorktree` is rejected. Never relocate into the main checkout: it is read-only reference (ADR-0062).
 3. **The override.** Read the matching rules there, say why you are overriding, then `touch /tmp/claude-tree-override-<session_id>` (example). It lasts for the session, where Check 1's override lasts for one turn.
 

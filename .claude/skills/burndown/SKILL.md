@@ -1,7 +1,7 @@
 ---
 name: burndown
 description: Run an automatic backlog burn-down: rank new issues, pick 5 units (backfilling freed units with further selection rounds), route each item to a plan or an ad-hoc worktree, and start it.
-last_verified: 2026-12-19
+last_verified: 2026-12-21
 ---
 
 # /burndown
@@ -23,9 +23,9 @@ candidate fits the last unit.
 
 ## Steps
 
-**Preflight (model).** This run belongs on Sonnet 5.5. A session on any other model,
+**Preflight (model).** This run belongs on Sonnet 5.6. A session on any other model,
 Opus included, stops here and tells the user to start the run with
-`bin/backlog burndown-launch`, which opens `claude --model claude-sonnet-5-5 "/burndown"`
+`bin/backlog burndown-launch`, which opens `claude --model claude-sonnet-5-6 "/burndown"`
 in the current directory. Continue on another model only when the user says to run it
 here anyway. A skill's frontmatter `model:` does not switch the session model, so the
 launcher is the pin.
@@ -209,7 +209,7 @@ A run that prints neither line stopped before firing. Record `status=skipped why
 
 **Ad-hoc route.** Never use it for an item with a non-empty `.fold_into`, `.depends_on` or `.also_closes`.
 `bin/wt-new <slug>` (base master). Spawn one
-`Agent(subagent_type: "sonnet-5-5")` per ad-hoc item with `model` omitted. Items with path refs hold
+`Agent(subagent_type: "sonnet-5-6")` per ad-hoc item with `model` omitted. Items with path refs hold
 disjoint paths, so spawn them in one message. The helper prompt carries: the absolute
 worktree path, the issue body, the liveness evidence, the paths it may touch, and these
 rules. Edit only inside the worktree. Run the relevant tests. Leave the tree dirty. Do

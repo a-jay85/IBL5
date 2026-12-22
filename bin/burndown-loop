@@ -576,12 +576,12 @@ bl_run_batch() {
     env CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0 CLAUDE_HEADLESS=1 IBL5_BURNDOWN_LOOP=1 \
         IBL5_BURNDOWN_EMPTY_SENTINEL="$BL_EMPTY_SENTINEL" \
         IBL5_USAGE_GATE=1 IBL5_USAGE_GATE_RUNNER=burndown-loop \
-        IBL5_USAGE_GATE_MODEL=claude-sonnet-5-5 \
+        IBL5_USAGE_GATE_MODEL=claude-sonnet-5-6 \
         IBL5_USAGE_GATE_RESUME_BIN="$ROOT/bin/burndown-loop" \
         IBL5_USAGE_GATE_SESSION_ID="$LOOP_SID" \
         perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$timeout_secs" \
         $caff claude -p "$BL_PROMPT" --dangerously-skip-permissions \
-        --model claude-sonnet-5-5 --effort high --name "burndown-loop-$ts" \
+        --model claude-sonnet-5-6 --effort high --name "burndown-loop-$ts" \
         >"$BLOG" 2>&1 || BATCH_RC=$? # claude-perm-ok: unattended headless burndown batch run with no human to answer a prompt; edits worktrees and ships PRs
     bl_ledgers > "$STATE/ledgers.after"
     NEW_LEDGERS=$(comm -13 "$STATE/ledgers.before" "$STATE/ledgers.after")
@@ -999,7 +999,7 @@ bl_on_unblock() {
     p=${BL_UNBLOCK_PROMPT//@PRS@/$prs}
     p=${p//@LOOP@/"$ROOT/bin/burndown-loop"}
     p=${p//@CIKEY@/"$ROOT/bin/pr-ci-key"}
-    bl_run_session unblock claude-sonnet-5-5 "$p" \
+    bl_run_session unblock claude-sonnet-5-6 "$p" \
         --disallowedTools "$BL_UNBLOCK_DENY"
     bl_unblock_arm_check "$prs"
     if usage_postrun_pause burndown-loop "$LOOP_SID" "$ROOT/bin/burndown-loop" "$SESSION_RC" "$SESSION_LOG"; then
@@ -1025,7 +1025,7 @@ bl_scout_gate() {
 bl_run_scout() {
     # Cooldown starts at launch, so a crash or timeout never retries at once.
     bl_now > "$STATE/scout.last"
-    bl_run_session scout claude-opus-5-5 "$BL_SCOUT_PROMPT"
+    bl_run_session scout claude-opus-5-6 "$BL_SCOUT_PROMPT"
     if usage_postrun_pause burndown-loop "$LOOP_SID" "$ROOT/bin/burndown-loop" "$SESSION_RC" "$SESSION_LOG"; then
         bl_log "RESULT paused (usage gate); auto-resumes after reset."
         bl_finish paused 75

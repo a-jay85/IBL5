@@ -1,7 +1,7 @@
 ---
 name: reset-ready
 description: "Refill the headless pipeline before a usage reset or when automouse runs dry: scout pipeline logs and stale docs, open PRs, prod logs, slow queries, Lighthouse a11y scores, code health (PHPStan baseline, mutation, orphan CSS), unshipped plans and branches, GM bug reports and #dev alerts on Discord, master CI failures and green-run warnings, deferred PR follow-ups, dangling doc pointers, session tool errors, ungated bug classes and parked picks whose blocker merged in parallel, plus weekly data-integrity, dead-code and slow-test sweeps, prefer chore, fix, refactor, test and docs picks over feat, fire each pick through bin/plan-now, and confirm automouse, the burndown loop and the usage-gate coordinator will restart after each limit reset."
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 ---
 
 # /reset-ready
@@ -85,7 +85,7 @@ Also list the slugs planned in earlier rounds from the newest
 
 ## Step 3: Fan out the scouts
 
-Spawn these in one message, each as `subagent_type: "sonnet-5-5"` with
+Spawn these in one message, each as `subagent_type: "sonnet-5-6"` with
 `run_in_background: true`. Each one is read-only and stays in the main checkout cwd. A
 session pinned to a worktree blocks Bash calls that resolve to the main checkout, so do
 not enter a worktree until the scouts finish. Each writes its report to

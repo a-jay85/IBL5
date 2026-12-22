@@ -402,7 +402,7 @@ def test_run_model_changes_cache_dir(tmp_path):
     default = _Launcher()
     _run(tmp_path, root, cpath, "--wait", "0", "--parallel", "1", launcher=default)
     other = _Launcher()
-    _run(tmp_path, root, cpath, "--wait", "0", "--parallel", "1", "--model", "claude-opus-5-5",
+    _run(tmp_path, root, cpath, "--wait", "0", "--parallel", "1", "--model", "claude-opus-5-6",
          launcher=other)
     assert Path(default.calls[0]["cache_dir"]).name != Path(other.calls[0]["cache_dir"]).name
 

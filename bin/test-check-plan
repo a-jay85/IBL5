@@ -2993,7 +2993,7 @@ _gT_body='
 Do the mechanical thing.
 '
 if h_shard_primary; then
-for _gT_pair in "opus:claude-opus-5-5" "sonnet:claude-sonnet-5-5" "haiku:claude-haiku-5-5" "haiku:claude-haiku-4-5"; do
+for _gT_pair in "opus:claude-opus-5-6" "opus:claude-opus-5-5" "sonnet:claude-sonnet-5-6" "sonnet:claude-sonnet-5-5" "haiku:claude-haiku-5-5" "haiku:claude-haiku-4-5"; do
     _gT_bare="${_gT_pair%%:*}"; _gT_full="${_gT_pair##*:}"
     _fb="$TMP/gateT-alias-${_gT_bare}.md"
     _ff="$TMP/gateT-alias-${_gT_full}.md"

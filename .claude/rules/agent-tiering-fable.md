@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand only (no auto-attach trigger) — when Fable is justified over Opus, and how to use it, effort per surface, how the /plan architect tier is judged. Ask the owner before any Fable spawn; state the justification in one line. Parent agent-tiering.md carries the resident one-line summary. Also holds the Haiku 5.5 measurement and price cliff.
-last_verified: 2026-12-14
+last_verified: 2026-12-21
 paths: ".claude/rules/agent-tiering-fable.md"
 ---
 
@@ -8,14 +8,14 @@ Read-on-demand companion to `agent-tiering.md` § Tiers (Fable row).
 
 ## When Fable is justified
 
-Default to Opus. Fable 5.2 costs 2× Opus 5.5 per token ($8/$40 vs $4/$20 per MTok, claude-api skill, checked 2026-11-10), so it must buy something Opus likely can't. Cache reads cost the same on both ($0.20 per MTok). Use Fable when **both** hold:
+Default to Opus. Fable 5.2 costs 2× Opus 5.6 per token ($8/$40 vs $4/$20 per MTok, claude-api skill, checked 2026-12-21), so it must buy something Opus likely can't. Cache reads cost the same on both ($0.20 per MTok). Use Fable when **both** hold:
 
 - **Opus is likely to get it wrong.** The task needs an exhaustive negative proof ("X never happens anywhere"), or a verdict where Opus has a track record of confident wrong answers. For a plan, that means closing every way around a guard, detector, allowlist, or fence. Opus tends to fix the bypasses a task lists and miss the ones it does not list. Opus 5.5 plans security, authorization, migration, gate, reverse-engineering, review, and rule-writing tasks well, so a task of that kind with no bypass hunt stays on Opus.
 - **A wrong answer is expensive.** It would ship, land in an ADR or backlog, or need a redo loop (revert, regen goldens, rebaseline tests) that costs more than the 2×. For a plan, a missed bypass must pass silently on a guard that protects what merges to master, access control, credentials, or league data. A stated owner sign-off before merge keeps the plan on Opus.
 
 If Opus stalled at medium effort, rerun it at high first. On the 2026-10 review-seat run one Opus 5.5 high call cost $0.36 (one toolless review seat). The 30-day ledger mean to 2026-10-25 is $0.79 per Opus 5.5 call at session-default effort. Both sit well under a Fable rerun at 2× the per-token price.
 
-If Opus at high still falls short, move to Fable at high. Do not raise Opus to `xhigh` or `max` first. Anthropic's model-choice guide (claude.dev, "Which Claude model should you build with") reports Fable 5.2 at `high` matching Opus 5.5 at `max` on FrontierCode 2.0 for about half the cost per task.
+If Opus at high still falls short, move to Fable at high. Do not raise Opus to `xhigh` or `max` first. Anthropic's model-choice guide (claude.dev, "Which Claude model should you build with") reports Fable 5.2 at `high` matching Opus 5.5 at `max` on FrontierCode 2.0 for about half the cost per task. We have not checked that comparison against Opus 5.6.
 
 When the test passes, ask the owner before you spawn Fable. Name the task in one line and say which trait makes Opus risky. A headless run cannot ask, so it stays on Opus unless the owner launched it with `bin/plan-now --tier-ok` on a Fable brief (`/plan` Step 3). Once the owner says yes, spawn with `model: "fable"`. Claude cannot switch its own session model, so Fable work is always a sub-agent.
 
@@ -25,12 +25,14 @@ When the test fails, stay on Opus (or a lower tier). Most tasks fail it.
 
 `high` on every surface that takes the flag. `max` vs `high` is unmeasured. On the 2026-10 review-seat run (§ Review-seat measurement table below) the Opus max cell hit the time cap after 3 calls, one of them a 280 s timeout. Opus high was conclusive: H 0.33, $0.356 per call, 47.6 s per call.
 
+Every measurement in this file ran on Opus 5.5, Sonnet 5.5 or Fable 5.1. Opus 5.6 and Sonnet 5.6 are unmeasured here. Anthropic's effort page (read 2026-12-21) says to start both 5.6 models at `medium` and then test other levels, because each level is calibrated differently from 5.5. The `high` pins stay until a run on 5.6 shows that `medium` loses nothing.
+
 - `bin/pr-review-now`: `EFFORT=high`, passed as `--effort`.
 - `bin/plan-now`: `--effort high` on the orchestrator.
 - `bin/post-plan-now`: no `--effort`. [PR #4241](https://github.com/a-jay85/IBL5/pull/4241) retired the Sonnet 5.5 skill engine, so there is nothing left to compare.
 - The three architect defs: `effort: high` frontmatter.
-- The post-plan slim review seat: runs at `medium`. The harness spawns it with `--agent pr-slim-reviewer` and passes no `--effort`, so the seat gets the CLI default for Opus 5.5, which is `medium`. The user `effortLevel` in `~/.claude/settings.json` did not change it. The `effort: high` frontmatter in `.claude/agents/pr-slim-reviewer.md` has no effect on this path. Stub-server captures on CLI 2.1.346 (review of PR #4791) showed `output_config.effort: "medium"` on that argv with `effortLevel` set to `low`, `high` and `xhigh`. The value changed only with `--effort high`, `--settings '{"effortLevel":"low"}'` or `CLAUDE_CODE_EFFORT_LEVEL=low`. Without `--agent`, Opus 5.5 and Sonnet 5.5 also ignored `low` and `high` in the file, while Opus 4.6 followed it. These were API-key runs; an OAuth login was not tested.
-- Other post-plan harness model calls: no flag. They take the CLI default for their model, which is `medium` for Opus 5.5 (not captured per call). The 2026-11-04 run found no loss from `medium` on agent A (§ Medium vs high below).
+- The post-plan slim review seat: runs at `medium`. The harness spawns it with `--agent pr-slim-reviewer` and passes no `--effort`, so the seat gets the CLI default for Opus 5.6, which is `medium` (it was also `medium` on Opus 5.5, where the captures below ran). The user `effortLevel` in `~/.claude/settings.json` did not change it. The `effort: high` frontmatter in `.claude/agents/pr-slim-reviewer.md` has no effect on this path. Stub-server captures on CLI 2.1.346 (review of PR #4791) showed `output_config.effort: "medium"` on that argv with `effortLevel` set to `low`, `high` and `xhigh`. The value changed only with `--effort high`, `--settings '{"effortLevel":"low"}'` or `CLAUDE_CODE_EFFORT_LEVEL=low`. Without `--agent`, Opus 5.5 and Sonnet 5.5 also ignored `low` and `high` in the file, while Opus 4.6 followed it. These were API-key runs; an OAuth login was not tested.
+- Other post-plan harness model calls: no flag. They take the CLI default for their model, which is `medium` for Opus 5.6 and Sonnet 5.6 (not captured per call). The 2026-11-04 run on the 5.5 models found no loss from `medium` on agent A (§ Medium vs high below).
 
 The measurement covers one toolless code-review seat. Planning surfaces (`bin/plan-now`, the architect defs) stay at `high` by judgment, because no planning corpus exists.
 

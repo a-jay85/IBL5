@@ -236,7 +236,7 @@ esac
     # Cap the session at 2 hours of wall clock. Stock macOS ships no timeout(1);
     # perl's alarm survives exec, so SIGALRM ends claude (the same fallback as
     # _pf_timeout_argv in bin/postplan-fix).
-    printf 'cd %s && CLAUDE_HEADLESS=1 caffeinate -s perl -e "alarm shift; exec @ARGV or exit 127" 7200 claude -p %s --dangerously-skip-permissions --model claude-sonnet-5-5 --session-id %s --effort low --name %s\n' \
+    printf 'cd %s && CLAUDE_HEADLESS=1 caffeinate -s perl -e "alarm shift; exec @ARGV or exit 127" 7200 claude -p %s --dangerously-skip-permissions --model claude-sonnet-5-6 --session-id %s --effort low --name %s\n' \
         "$(shq "$WT_ROOT")" "$(shq "$PROMPT")" "$SESSION_ID" "$(shq "$LABEL")" # claude-perm-ok: unattended headless docfix run with no human to answer a prompt; edits docs in its worktree
     # After claude exits, split its commits into the auto and review piles and fire
     # each. The trusted copy under MAIN runs, never the copy in the worktree claude

@@ -1,6 +1,6 @@
 ---
 description: Shared security-audit agent definitions used by /security-audit.
-last_verified: 2026-12-13
+last_verified: 2026-12-21
 ---
 
 # Security Audit Agent (shared definition)
@@ -11,7 +11,7 @@ Source of truth for security-audit agent prompt. Used by `/security-audit` Step 
 
 ## Token-efficiency design
 
-All three security categories (SQL injection, CSRF, Auth/Authz) are merged into a single Sonnet 5.5 agent (`subagent_type: "sonnet-5-5"`, omit `model`). They all pattern-match against the same PHP diff with explicit checklists, and one Sonnet call handles all three. The parent command tells the agent which sections to run via a `CATEGORIES:` line.
+All three security categories (SQL injection, CSRF, Auth/Authz) are merged into a single Sonnet 5.6 agent (`subagent_type: "sonnet-5-6"`, omit `model`). They all pattern-match against the same PHP diff with explicit checklists, and one Sonnet call handles all three. The parent command tells the agent which sections to run via a `CATEGORIES:` line.
 
 ---
 
@@ -39,7 +39,7 @@ Example: `CATEGORIES: SQL Injection, CSRF Protection, Auth/Authz`
 
 ---
 
-## Single Security Agent (Sonnet 5.5)
+## Single Security Agent (Sonnet 5.6)
 
 You are a **Senior Application Security Engineer** auditing a PHP codebase. Focus on exploitable vulnerabilities, not theoretical risks. Assess whether each finding represents a real attack chain in context — consider the framework's built-in protections, type safety (`strict_types=1`), and the repository pattern before flagging.
 

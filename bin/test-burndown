@@ -4005,11 +4005,11 @@ rm -f "$BL_LOG"
 ( cd "$T/launch/cwd" && HOME="$T/home" LAUNCH_LOG="$BL_LOG" TMPDIR="$T/launch/tmp" \
     BURNDOWN_CLAUDE="$T/launch/bin/claude" "$SCRIPT" burndown-launch ) >/dev/null 2>&1
 RC=$?
-printf '%s\n' "$(cd "$T/launch/cwd" && pwd -P)" --model claude-sonnet-5-5 /burndown > "$T/launch/want.log"
+printf '%s\n' "$(cd "$T/launch/cwd" && pwd -P)" --model claude-sonnet-5-6 /burndown > "$T/launch/want.log"
 BL_GOT="$(cd "$T/launch/cwd" && pwd -P)"
 { printf '%s\n' "$BL_GOT"; sed -n '2,$p' "$BL_LOG" 2>/dev/null; } > "$T/launch/got.log"
 diff "$T/launch/want.log" "$T/launch/got.log" >/dev/null 2>&1 \
-    && ok "BL1: argv is --model claude-sonnet-5-5 /burndown" || fail "BL1: argv is --model claude-sonnet-5-5 /burndown"
+    && ok "BL1: argv is --model claude-sonnet-5-6 /burndown" || fail "BL1: argv is --model claude-sonnet-5-6 /burndown"
 [ "$(wc -l < "$BL_LOG" | tr -d ' ')" = "4" ] && ok "BL1: stub saw exactly four lines" || fail "BL1: stub saw exactly four lines"
 [ "$(cd "$(head -1 "$BL_LOG")" && pwd -P)" = "$BL_GOT" ] && ok "BL1: stub ran in the caller's cwd" || fail "BL1: stub ran in the caller's cwd"
 [ "$RC" -eq 7 ] && ok "BL2: exit code is the stub's 7 (exec)" || fail "BL2: exit code is the stub's 7 (got $RC)"

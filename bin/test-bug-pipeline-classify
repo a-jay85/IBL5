@@ -364,7 +364,7 @@ else
     live_probe() { # expected report
         local expect="$1" report="$2" p out res got
         p="$(_render_classify "$report" '(no replies yet)' '')"
-        out="$(timeout 120 "$CLASSIFY_CLAUDE" -p "$p" --model claude-sonnet-5-5 \
+        out="$(timeout 120 "$CLASSIFY_CLAUDE" -p "$p" --model claude-sonnet-5-6 \
             --effort high --append-system-prompt "$_THINK" \
             --output-format json --json-schema "$_SCHEMA" --allowedTools '' 2>/dev/null)"
         # The exact two-step extraction bin/bug-pipeline-tick uses (envelope_result + .class).

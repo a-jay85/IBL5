@@ -116,8 +116,8 @@
 #   C  Context budget        — a marathon-sized plan (>= 500 lines OR >= 12
 #                              numbered Step/Phase headings) predicts an
 #                              implementation session that breaches the ~150K
-#                              context dumb-zone (degradation unmeasured on Opus 5.5
-#                              as of 2026-10-08; method: dz-extract.py drops
+#                              context dumb-zone (degradation unmeasured on Opus 5.6;
+#                              the 2026-10-08 try on Opus 5.5 was inconclusive; method: dz-extract.py drops
 #                              isSidechain lines, dz-score.py bands the rest).
 #                              Measured 2026-07-07 on the
 #                              automouse corpus: Opus implementation runs that

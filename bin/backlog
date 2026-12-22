@@ -35,7 +35,7 @@
 #   bin/backlog burndown-prompt <ledger> <issue> <slug> [--after <ledger>]... [--evidence <file>]
 #                                        print the bin/plan-now prompt for one ledger item
 #   bin/backlog burndown-fire <ledger> <issue> <slug> <prompt-file>  fire via bin/plan-now; one plan-architect refire on exit 4; records the item
-#   bin/backlog burndown-launch                   exec claude --model claude-sonnet-5-5 "/burndown" (BURNDOWN_CLAUDE overrides the binary)
+#   bin/backlog burndown-launch                   exec claude --model claude-sonnet-5-6 "/burndown" (BURNDOWN_CLAUDE overrides the binary)
 #
 # Flags (must precede subcommand):
 #   --help, -h       Show this help and exit 0
@@ -129,7 +129,7 @@ Usage: bin/backlog [--dry-run] <subcommand> [args...]
                         Print the finished bin/plan-now prompt for ledger item <n>
   burndown-fire <ledger> <n> <slug> <prompt>
                         Fire bin/plan-now; on exit 4 refire once on plan-architect with --tier-ok; record queued or skipped
-  burndown-launch       Start /burndown in claude pinned to Sonnet 5.5 (claude-sonnet-5-5)
+  burndown-launch       Start /burndown in claude pinned to Sonnet 5.6 (claude-sonnet-5-6)
 
 Flags:
   --help, -h    Show this help

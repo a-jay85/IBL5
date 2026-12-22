@@ -647,8 +647,8 @@ no_arming_token() { ! grep -qE 'gh pr merge|--add-label|owner-approve|THEN_FINIS
 check "the script holds no arming token" no_arming_token
 
 # Two tiers. A prompt with the line "fix-job-tier: simple" runs Sonnet first with one Opus retry. Any other prompt is one Opus call.
-SONNET='claude-sonnet-5-5|high|1'
-OPUS_RETRY='claude-opus-5-5|high|unset'
+SONNET='claude-sonnet-5-6|high|1'
+OPUS_RETRY='claude-opus-5-6|high|unset'
 outlog() { echo "$HOME/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv"; }
 models_are() { [ "$(paste -sd, "$FX/models.log" 2>/dev/null)" = "$1" ]; }
 outcome_is() { [ "$(cut -f3 "$(outlog)" 2>/dev/null)" = "$1" ]; }
@@ -658,7 +658,7 @@ simple_prompt() { printf '%s\n' x 'fix-job-tier: simple' > "$FX/p.txt"; }
 setup_case plain_prompt_is_one_opus_call
 echo 'fail: red' > "$FX/result.1"
 launch 101; wait_for "$FX/p.rc"
-check "one Opus call, no effort flag, no cache env" models_are 'claude-opus-5-5|-|unset'
+check "one Opus call, no effort flag, no cache env" models_are 'claude-opus-5-6|-|unset'
 check "no outcome line" test ! -e "$(outlog)"
 check "no retry file" test ! -e "$FX/p.retry.txt"
 
@@ -667,7 +667,7 @@ for t in 'fix-job-tier: simple ' 'Fix-job-tier: simple' 'x fix-job-tier: simple'
   setup_case "tier_near_miss_${t//[^a-zA-Z]/_}"
   printf '%s\n' x "$t" > "$FX/p.txt"
   launch 101; wait_for "$FX/p.rc"
-  check "near miss is one Opus call" models_are 'claude-opus-5-5|-|unset'
+  check "near miss is one Opus call" models_are 'claude-opus-5-6|-|unset'
 done
 
 # sonnet_pass_no_retry

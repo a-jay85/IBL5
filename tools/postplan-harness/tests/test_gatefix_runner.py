@@ -277,7 +277,7 @@ def test_push_adr_denial_after_draft_skips_fixer(repo, tmp_path, monkeypatch):
     def fake_draft(*a, **k):
         drafts.append(1)
         return adr_draft.AdrDraftResult("ibl5/docs/decisions/0134-x.md", "0134",
-                                        "claude-opus-5-5", "b" * 40)
+                                        "claude-opus-5-6", "b" * 40)
 
     monkeypatch.setattr(runner.adr_draft, "draft", fake_draft)
     git = FakeGit(push_errors=[_denial(ADR_TEXT, "git push"), _denial(ADR_TEXT, "git push")])

@@ -10,7 +10,7 @@ from .fidelity import (GATE_EDIT_DENY_TEXT, REMEDIATION_ALLOWED_TOOLS, REMEDIATI
 from .rules_budget_carveout import carveout_prompt_text
 
 CI_FIX_MODEL = "opus"                       # alias; call_tooled allowlists it
-CI_FIX_MODEL_ID = MODEL_MAP[CI_FIX_MODEL]   # "claude-opus-5-5", used in the audit line
+CI_FIX_MODEL_ID = MODEL_MAP[CI_FIX_MODEL]   # "claude-opus-5-6", used in the audit line
 MAX_CI_FIX_ATTEMPTS = 3
 PLAN_READONLY_NOTE = (
     "\n\nPlan files under ~/claude-plans/ are read-only for you. Never edit, move or "

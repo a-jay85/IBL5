@@ -29,3 +29,13 @@ bin/test-automouse-single            # historical ids in fixtures
 bin/test-check-plan                  # legacy impl_model inputs
 bin/test-check-test-case-conventions  # fixtures quote a historical test case verbatim
 bin/test-plan-now                    # historical ids in fixtures
+.claude/rules/agent-tiering-fable.md  # dated 5.5 and Fable 5.1 measurement tables
+ibl5/docs/decisions/0079-stale-docs-auto-remediation.md  # immutable ADR
+ibl5/docs/decisions/0167-pr-cycle-watch-tick.md          # immutable ADR
+ibl5/docs/decisions/0198-post-merge-manual-rows-after-merge-section.md  # immutable ADR
+ibl5/docs/decisions/0221-runner-opus-judge-for-manual-rows.md  # immutable ADR
+ibl5/docs/decisions/0222-plan-tier-hint-opus-judge.md    # immutable ADR
+ibl5/docs/decisions/0341-college-lookup-offsite-queue.md # immutable ADR
+ibl5/docs/decisions/README.md  # ADR index quotes immutable ADR titles
+tools/postplan-harness/tests/fixtures/reviewcache/sample-ledger.json  # recorded ledger rows from a 5.5 run
+tools/postplan-harness/tests/test_plan_eval.py  # modelUsage block recorded from a 5.5 run

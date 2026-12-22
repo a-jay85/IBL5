@@ -283,15 +283,15 @@ gen 101 --simple
 (cd "$FX" && "$REPO/bin/pr-refire-after-job" 101 --launch "$FX/jobs/p101.txt") >"$FX/l.out" 2>"$FX/l.err"
 JS=$(ls "$FX"/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-101-*.sh 2>/dev/null | head -n 1)
 check "launcher wrote a job script for the simple prompt" test -n "$JS"
-check "simple prompt runs Sonnet first" has_f 'claude-sonnet-5-5' "$JS"
+check "simple prompt runs Sonnet first" has_f 'claude-sonnet-5-6' "$JS"
 check "simple prompt has the 5-minute cache" has_f 'FORCE_PROMPT_CACHING_5M=1' "$JS"
-check "simple prompt has the Opus retry" has_f 'claude-opus-5-5 --effort high' "$JS"
+check "simple prompt has the Opus retry" has_f 'claude-opus-5-6 --effort high' "$JS"
 rm -f "$FX"/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-101-*.sh
 gen 101
 (cd "$FX" && "$REPO/bin/pr-refire-after-job" 101 --launch "$FX/jobs/p101.txt") >"$FX/l.out" 2>"$FX/l.err"
 JS=$(ls "$FX"/home/Library/Caches/com.ibl5.pr-refire/prburndown-job-101-*.sh 2>/dev/null | head -n 1)
 check "launcher wrote a job script for the plain prompt" test -n "$JS"
-check "plain prompt stays on Opus alone" lacks_f 'claude-sonnet-5-5' "$JS"
+check "plain prompt stays on Opus alone" lacks_f 'claude-sonnet-5-6' "$JS"
 check "plain prompt has no cache env" lacks_f 'FORCE_PROMPT_CACHING_5M' "$JS"
 unset LAUNCHCTL_CMD PRRA_POLL PRRA_COOLDOWN
 

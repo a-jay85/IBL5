@@ -1,6 +1,6 @@
 ---
 description: Steps 4 and 5 of plan/SKILL.md (the matrix-validation gates and the plan-file write), Read on demand by the /plan orchestrator once at the start of Step 4 and never preloaded.
-last_verified: 2026-12-13
+last_verified: 2026-12-21
 ---
 
 This file is Read-on-demand only. The Step 4 and Step 5 stubs in `.claude/skills/plan/SKILL.md` cite it by name. Read it once, when the architect's last section has returned. You then hold it through Step 5.
@@ -125,7 +125,7 @@ impl_model: sonnet
 ---
 ```
 
-The implementation then runs at Sonnet (cheaper, verified-equivalent quality on uniformly-mechanical plans). The `impl_model:` marker is parsed by `bin/lib/plan-impl-model`. For a plan carrying a `Truly-manual` row, declare `impl_model: sonnet` plus `manual_judge: opus` when the design is resolved, or an explicit `impl_model: opus` with a reason from gate 13's closed list. The full model ids `claude-opus-5-5`, `claude-sonnet-5-5` (or legacy `claude-sonnet-4-6`) and `claude-haiku-5-5` (or legacy `claude-haiku-4-5`) are equally accepted alongside the bare `opus`/`sonnet`/`haiku` aliases. Only the first frontmatter block is parsed, so documenting this syntax inside a plan body never mis-selects a model. Failure modes are bounded: a garbled marker → gate `[13]` rejects it at plan time, and if one somehow reaches the runner the resolver exits nonzero and the plan is disposed to `skipped/` rather than guessed at, and gate `[13]` catches absence before the plan ships; a wrongly-applied `sonnet` marker → the plan's objective matrix goes red under Sonnet → caught by CI / post-plan.
+The implementation then runs at Sonnet (cheaper, verified-equivalent quality on uniformly-mechanical plans). The `impl_model:` marker is parsed by `bin/lib/plan-impl-model`. For a plan carrying a `Truly-manual` row, declare `impl_model: sonnet` plus `manual_judge: opus` when the design is resolved, or an explicit `impl_model: opus` with a reason from gate 13's closed list. The full model ids `claude-opus-5-6` (or legacy `claude-opus-5-5`), `claude-sonnet-5-6` (or legacy `claude-sonnet-5-5`, `claude-sonnet-4-6`) and `claude-haiku-5-5` (or legacy `claude-haiku-4-5`) are equally accepted alongside the bare `opus`/`sonnet`/`haiku` aliases. Only the first frontmatter block is parsed, so documenting this syntax inside a plan body never mis-selects a model. Failure modes are bounded: a garbled marker → gate `[13]` rejects it at plan time, and if one somehow reaches the runner the resolver exits nonzero and the plan is disposed to `skipped/` rather than guessed at, and gate `[13]` catches absence before the plan ships; a wrongly-applied `sonnet` marker → the plan's objective matrix goes red under Sonnet → caught by CI / post-plan.
 
 ### Holding auto-merge (optional)
 

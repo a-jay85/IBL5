@@ -4,8 +4,8 @@ allowed-tools: Bash(gh pr diff:*), Bash(gh pr view:*), Bash(gh pr comment:*),
 name: security-audit
 description: Token-efficient security audit for pull requests
 disable-model-invocation: true
-model: claude-sonnet-5-5
-last_verified: 2026-12-17
+model: claude-sonnet-5-6
+last_verified: 2026-12-21
 ---
 
 Perform a security audit on the given pull request. This command optimizes token usage by fetching the diff once and passing it to a single merged security agent.
@@ -52,7 +52,7 @@ Store all of these results. You pass them as context to the agents below.
 
 **Read** `.claude/review-shared/_security-agents.md` for the canonical pattern-detection bash block and agent definition. Findings close with the metadata line from `.claude/review-shared/_review-agents.md` § Per-finding fields (pre-existing, bug class, other instances; severity is always important for security).
 
-Run the pattern-detection block from that file to get SQL and Forms category counts. Build the `CATEGORIES:` line (always include Auth/Authz; add SQL Injection if SQL > 0; add CSRF Protection if Forms > 0). Launch a **single Sonnet 5.5 agent** (`subagent_type: "sonnet-5-5"`, omit `model`) with the categories line and the PHP-only diff from Step 2c. Do not forward CLAUDE.md content (auto-loaded).
+Run the pattern-detection block from that file to get SQL and Forms category counts. Build the `CATEGORIES:` line (always include Auth/Authz; add SQL Injection if SQL > 0; add CSRF Protection if Forms > 0). Launch a **single Sonnet 5.6 agent** (`subagent_type: "sonnet-5-6"`, omit `model`) with the categories line and the PHP-only diff from Step 2c. Do not forward CLAUDE.md content (auto-loaded).
 
 XSS and Input Validation are NOT audited here. `RequireEscapedOutputRule` and `BanRawSuperglobalsRule` enforce them deterministically. Any finding those rules would catch is out of scope.
 

@@ -1,6 +1,6 @@
 ---
-description: Which tier to pick for each sub-agent, plus the Sonnet 5.5 def-pins and the effort setting per surface.
-last_verified: 2026-11-20
+description: Which tier to pick for each sub-agent, plus the Sonnet 5.6 def-pins and the effort setting per surface.
+last_verified: 2026-12-21
 ---
 
 # Agent Tiering
@@ -12,10 +12,10 @@ Tier every sub-agent (and every agent a plan spawns) by the reasoning the task a
 | Tier | Model param | Use for |
 |------|-------------|---------|
 | **Haiku** | `model: "haiku"` | Command output, grep-and-format, mechanical lookups — answerable by running commands and reporting, without judging relevance. |
-| **Sonnet** | `subagent_type: "sonnet-5-5"`, omit `model` (the def pins 5.5 and has no `Agent` tool, so it cannot spawn). | Synthesis: "is this finding relevant?", cross-file traces, semantic compliance checks, rename sweeps needing call-site judgment, review agents, manual-test classification. |
+| **Sonnet** | `subagent_type: "sonnet-5-6"`, omit `model` (the def pins 5.6 and has no `Agent` tool, so it cannot spawn). | Synthesis: "is this finding relevant?", cross-file traces, semantic compliance checks, rename sweeps needing call-site judgment, review agents, manual-test classification. |
 | **Opus** | self (no delegation) | Novel reasoning, FK ordering, rule authoring, ADR writing, ambiguous test failures, final code review, open-ended diff-triage (Phase 6.5 bounded checklist: `agent-tiering-bounded-checklist.md`). Never delegate understanding. |
 | **Opus (delegated)** | `subagent_type: "plan-architect"` | Implementation **planning** only. `/plan` Step 3 picks between the three architect defs (`.claude/skills/plan/SKILL.md`). Do **not** pass inline `model`. |
-| **Fable** | `model: "fable"` | Rung above Opus (Fable 5.2 is 2× Opus 5.5 per token). Default to Opus; raise Opus effort to `high` before moving up. Past `high`, try Fable at `high` before Opus at `xhigh` or `max`. Ask the owner before a Fable spawn (`skill-gate.sh` denies it until they OK it). Full test: `agent-tiering-fable.md`. |
+| **Fable** | `model: "fable"` | Rung above Opus (Fable 5.2 is 2× Opus 5.6 per token). Default to Opus; raise Opus effort to `high` before moving up. Past `high`, try Fable at `high` before Opus at `xhigh` or `max`. Ask the owner before a Fable spawn (`skill-gate.sh` denies it until they OK it). Full test: `agent-tiering-fable.md`. |
 | **Effort** | `--effort` flag or `effort:` frontmatter | `high` on every surface that takes the flag. Per-surface detail and measurements: `agent-tiering-fable.md` § Effort. |
 
 > **The boundary keys on task *type* (judgment vs. mechanical), not raw model capability** — a stronger Sonnet moves nothing across the line. Why: `agent-tiering-detail.md`.
@@ -32,9 +32,9 @@ Tier every sub-agent (and every agent a plan spawns) by the reasoning the task a
 
 Single backlog item → **Sonnet** orchestrator; multiple items → **Opus**. Default: offload via **`/plan-prompt`** → `bin/plan-now`. Stay inline only when the user must weigh in mid-run. Detail: `agent-tiering-detail.md` § `/plan` orchestrator model.
 
-## Sonnet 5.5 pins
+## Sonnet 5.6 pins
 
-Sonnet surfaces are pinned to 5.5 via an agent def or skill frontmatter. The def-based pin wins only when `model` is omitted. General Sonnet tasks use `sonnet-5-5` (tier table above). Explore uses `subagent_type: "Explore"` with `model` omitted (def: `~/.claude/agents/Explore.md`, machine-local). Other pinned surfaces: `agent-tiering-detail.md` § Sonnet 5.5 pins, other surfaces.
+Sonnet surfaces are pinned to 5.6 via an agent def or skill frontmatter. The def-based pin wins only when `model` is omitted. General Sonnet tasks use `sonnet-5-6` (tier table above). Explore uses `subagent_type: "Explore"` with `model` omitted (def: `~/.claude/agents/Explore.md`, machine-local). Other pinned surfaces: `agent-tiering-detail.md` § Sonnet 5.6 pins, other surfaces.
 
 ## Explore Agents
 

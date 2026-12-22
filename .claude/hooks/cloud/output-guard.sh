@@ -12,7 +12,7 @@
 #   C  find without a limit — 1.19 MB / 925 calls. Suggest -maxdepth / | head.
 #   D  playwright test full run — 2.09 MB / 2159 calls. Suggest --reporter=line / spec path (never --grep: it skips the setup project).
 #   F  fat-call per-turn tally — DENY the 3rd fat call (Read >= 50 KB, or any A-D Bash
-#      form) within one prompt_id, routing the rest to one batched sonnet-5-5 spawn.
+#      form) within one prompt_id, routing the rest to one batched sonnet-5-6 spawn.
 # Deliberately NOT guarded: grep/rg (IS the bounded form), phpunit (already ~5 lines),
 # git diff (frequently needed whole). See ~/claude-plans/output-guard-hook.md.
 #
@@ -160,12 +160,12 @@ if [ -z "${CLAUDE_HEADLESS:-}" ] && [ -n "$tp" ] && [ -f "$tp" ]; then
     touch "$state"
     if [ "$ctx" -ge 125000 ] && ! grep -q "125k" "$state"; then
       printf '100k\n125k\n' >> "$state"
-      jq -n '{systemMessage:"⚠ Context ≥125K tokens: in the dumb-zone (degradation unmeasured on Opus 5.5 as of 2026-10-08; every further call still pays for the whole context). Delegate remaining mechanical work to a Sonnet sub-agent or split/hand off the session — work-triage § execution routing."}'
+      jq -n '{systemMessage:"⚠ Context ≥125K tokens: in the dumb-zone (degradation unmeasured on Opus 5.6; every further call still pays for the whole context). Delegate remaining mechanical work to a Sonnet sub-agent or split/hand off the session — work-triage § execution routing."}'
       exit 0
     fi
     if [ "$ctx" -ge 100000 ] && ! grep -q "100k" "$state"; then
       printf '100k\n' >> "$state"
-      jq -n '{systemMessage:"⚠ Context ≥100K tokens: approaching the dumb-zone (unmeasured on Opus 5.5 as of 2026-10-08). Delegate mechanical work to a Sonnet sub-agent — work-triage § execution routing."}'
+      jq -n '{systemMessage:"⚠ Context ≥100K tokens: approaching the dumb-zone (unmeasured on Opus 5.6). Delegate mechanical work to a Sonnet sub-agent — work-triage § execution routing."}'
       exit 0
     fi
   fi
@@ -177,7 +177,7 @@ fi
 # 43.6% of total residue. A sub-agent spawn costs 17-23K tok, so delegating a median
 # call is a large net loss and only the fat tail amortises a spawn. Two fat calls per
 # user turn pass; the 3rd is denied and routed into ONE batched Agent(model: "haiku")
-# digest spawn (sonnet-5-5 when the batch may pass ~100K tokens).
+# digest spawn (sonnet-5-6 when the batch may pass ~100K tokens).
 #
 # Read threshold raised 8 KB -> 50 KB on 2026-12-18. Over 14 days, 64 denied Reads could be
 # sized: under 50 KB, 27 of 36 files were then read >= 90% anyway (~49K tokens skipped in
@@ -250,7 +250,7 @@ if [ -n "$_pid" ]; then
         elif [ -n "${CLAUDE_HEADLESS:-}" ]; then
           jq -n --arg o "$_override" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:("BLOCKED (fat-tail delegation gate): this is the 3rd fat Read call in this harness turn — a Read of >= 50 KB without a limit parameter. Use offset and limit parameters to narrow the span: Read(file_path=\"...\", offset=N, limit=M). Reads with a limit parameter are exempt from this gate and do not count toward the tally. If this really is a one-off large Read that must run inline: touch \($o) and retry — the override lasts for this turn only.")}}'
         else
-          jq -n --arg o "$_override" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:("BLOCKED (fat-tail delegation gate): this is the 3rd fat verbose-output tool call in this user turn — a Read of >= 50 KB, or a cat of 8 KB or more / unbounded git log / unbounded find / full Playwright run. Batch this call and the remaining fat ones into ONE sub-agent: an Agent(model: \"haiku\") digest spawn, or Agent(subagent_type: \"sonnet-5-5\") with the model param omitted when the batch may pass ~100K tokens, and have it return a thin summary. Why: the p95 tool result is ~2K tokens while a spawn costs 17-23K, so one spawn amortises several fat results and none of their output enters this session. Sub-agent tool calls are exempt from this gate. See .claude/rules/agent-tiering.md section Fat-tail delegation. If this really is a one-off fat call that must run inline: touch \($o) and retry — the override lasts for this turn only.")}}'
+          jq -n --arg o "$_override" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:("BLOCKED (fat-tail delegation gate): this is the 3rd fat verbose-output tool call in this user turn — a Read of >= 50 KB, or a cat of 8 KB or more / unbounded git log / unbounded find / full Playwright run. Batch this call and the remaining fat ones into ONE sub-agent: an Agent(model: \"haiku\") digest spawn, or Agent(subagent_type: \"sonnet-5-6\"; a checkout from before the rename has sonnet-5-5) with the model param omitted when the batch may pass ~100K tokens, and have it return a thin summary. Why: the p95 tool result is ~2K tokens while a spawn costs 17-23K, so one spawn amortises several fat results and none of their output enters this session. Sub-agent tool calls are exempt from this gate. See .claude/rules/agent-tiering.md section Fat-tail delegation. If this really is a one-off fat call that must run inline: touch \($o) and retry — the override lasts for this turn only.")}}'
         fi
         exit 0
       fi

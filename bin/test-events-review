@@ -478,7 +478,7 @@ group_claude() {
     expect_file_has "row15: -p" "$argv" "[-p]"
     expect_file_has "row15: --strict-mcp-config" "$argv" "[--strict-mcp-config]"
     expect_file_has "row15: pinned model flag" "$argv" "[--model]"
-    expect_file_has "row15: pinned model value" "$argv" "[claude-sonnet-5-5]"
+    expect_file_has "row15: pinned model value" "$argv" "[claude-sonnet-5-6]"
     local after
     after="$(awk '/^\[--tools\]$/{getline; print; exit}' "$argv")"
     expect_eq "row15: --tools is followed by an empty argument" "[]" "$after"
@@ -525,11 +525,11 @@ group_claude() {
     new_case claude-defaults2
     tsv_env; ER_ENV+=("EVENTS_REVIEW_MODEL=")
     run_er "--from-tsv=$t20"
-    expect_file_has "row18: empty MODEL takes the default" "$SD/claude.argv" "[claude-sonnet-5-5]"
+    expect_file_has "row18: empty MODEL takes the default" "$SD/claude.argv" "[claude-sonnet-5-6]"
     new_case claude-defaults3
     tsv_env
     run_er "--from-tsv=$t20"
-    expect_file_has "row18: unset MODEL takes the default" "$SD/claude.argv" "[claude-sonnet-5-5]"
+    expect_file_has "row18: unset MODEL takes the default" "$SD/claude.argv" "[claude-sonnet-5-6]"
     new_case claude-minrows
     tsv_env; ER_ENV+=("EVENTS_REVIEW_MIN_ROWS=19")
     run_er "--from-tsv=$t19"

@@ -536,7 +536,7 @@ case_seam_run_argv() {
     local argv env
     argv=$(cat "$TMP/claude.argv"); env=$(cat "$TMP/claude.env")
     h_contains "run_argv: permission mode" "$argv" "=dontAsk"
-    h_contains "run_argv: pinned model" "$argv" "=claude-sonnet-5-5"
+    h_contains "run_argv: pinned model" "$argv" "=claude-sonnet-5-6"
     h_contains "run_argv: session name" "$argv" "=alert-fix-wt-gc-unpushed"
     h_contains "run_argv: deny list present" "$argv" "Bash(gh pr merge:*)"
     h_contains "run_argv: allowlist present" "$argv" "Bash(bin/alert-fix step wt-gc-unpushed:*)"

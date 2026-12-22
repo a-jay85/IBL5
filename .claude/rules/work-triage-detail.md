@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand detail for work-triage — NO auto-attach trigger (its `paths:` entries are all out-of-repo and never match); Read it when work-triage.md cites it. Covers measurement context for the inline-Opus leak, ADR-0067 gateway framing, the numeric hard-trigger rule and gate properties (sub-agent exemption, per-turn scoping, escape hatch, self-test), the /plan-verdict routing rationale and gate properties, a pointer to the cross-worktree edit gate (in a Read-on-demand companion), inline-vs-delegated criteria, safety-mirror backstop, and repeat-polling spend rationale.
-last_verified: 2026-12-16
+last_verified: 2026-12-21
 paths:
   - "~/.claude/hooks/plan-gate-edit.sh"
   - "~/.claude/hooks/skill-gate.sh"
@@ -14,13 +14,13 @@ Read-on-demand companion to `work-triage.md` (always-loaded).
 
 ## Execution routing context
 
-The measured leak (2026-07-07): ~90% of Opus main-thread calls were mechanical; 44% of sessions breached 150K context. The dumb-zone delegation rules exist to prevent this (degradation unmeasured on Opus 5.5 as of 2026-10-08; the spend argument stands). An ad-hoc verdict silently defaulting to "the Opus session implements inline" is exactly what the Sonnet-execution-routing rule guards against.
+The measured leak (2026-07-07): ~90% of Opus main-thread calls were mechanical; 44% of sessions breached 150K context. The dumb-zone delegation rules exist to prevent this (degradation unmeasured on Opus 5.6; a 2026-10-08 try on Opus 5.5 was inconclusive; the spend argument stands). An ad-hoc verdict silently defaulting to "the Opus session implements inline" is exactly what the Sonnet-execution-routing rule guards against.
 
 The user should never have to ask "is this big enough for a `/plan`?" — that judgment is yours to volunteer. This is the **gateway** of the deployment funnel (ADR-0067): everything downstream flows from this call.
 
 ## Hard trigger
 
-**The numeric rule:** the fifth distinct repo file you edit on the main thread within one user turn is the handoff point. Four files is a change; five is a sweep. Route the remainder to one `subagent_type: "sonnet-5-5"` sub-agent (omit `model`) before making that fifth edit. Don't wait to be stopped.
+**The numeric rule:** the fifth distinct repo file you edit on the main thread within one user turn is the handoff point. Four files is a change; five is a sweep. Route the remainder to one `subagent_type: "sonnet-5-6"` sub-agent (omit `model`) before making that fifth edit. Don't wait to be stopped.
 
 ### Why a numeric rule
 
@@ -85,7 +85,7 @@ The ≥5-file hard trigger in `work-triage.md` still names **one** sub-agent, an
 
 ## /plan verdict routing
 
-**The routing rule:** never execute a `/plan` verdict as inline `Skill(plan)`. It burns the whole orchestrator through every `/plan` phase. Route via `/plan-prompt` → `bin/plan-now` (detached Sonnet 5.5); `~/.claude/hooks/skill-gate.sh` denies it.
+**The routing rule:** never execute a `/plan` verdict as inline `Skill(plan)`. It burns the whole orchestrator through every `/plan` phase. Route via `/plan-prompt` → `bin/plan-now` (detached Sonnet 5.6); `~/.claude/hooks/skill-gate.sh` denies it.
 
 Why prose alone fails and a hook is required: on 2026-07-28, with `work-triage.md` fully resident, a `/plan` verdict on the `bin/wt-rebase` task was executed as an inline `Skill(plan)` call on Opus. It burned the orchestrator through all of Step 3 (one `plan-architect` spawn + section append) before being killed. A warning you can read past is not a control.
 

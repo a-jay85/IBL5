@@ -356,7 +356,7 @@ case_argv_pins() {
     h_eq "argv_pins: exit 0" 0 "$RC"
     local argv want got e
     argv=$'\n'"$(cat "$T/claude.argv" 2>/dev/null)"$'\n'
-    for e in claude-opus-5-5 bypassPermissions --safe-mode --strict-mcp-config 15.00; do
+    for e in claude-opus-5-6 bypassPermissions --safe-mode --strict-mcp-config 15.00; do
         h_contains "argv_pins: has $e" "$argv" $'\n'"$e"$'\n'
     done
     h_eq "argv_pins: --add-dir is the scratch HOME" "$T/home" "$(argv_after --add-dir)"

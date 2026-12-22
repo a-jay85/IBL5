@@ -699,7 +699,7 @@ judge_needed() {
     [[ "$count" =~ ^[0-9]+$ ]] || return 0
     [ "$count" -ge 1 ] || return 1
     model=$("$MAIN/bin/lib/plan-impl-model" "$PLAN" 2>/dev/null) || return 0
-    [ "$model" != claude-opus-5-5 ]
+    [ "$model" != claude-opus-5-6 ]
 }
 is_main_checkout() {
     local first real

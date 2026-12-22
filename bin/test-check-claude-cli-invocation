@@ -118,7 +118,7 @@ _pf_timeout_argv() {  # <secs>
     elif command -v perl >/dev/null 2>&1; then TMO=(perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$1")
     else echo "postplan-fix: warning: no timeout, gtimeout or perl on PATH; the session has no wall-clock cap" >&2; fi
 }
-    HR_ARGV=(claude -p --model claude-sonnet-5-5 --max-turns "$HR_MAX_TURNS"
+    HR_ARGV=(claude -p --model claude-sonnet-5-6 --max-turns "$HR_MAX_TURNS"
         --max-budget-usd "$HR_MAX_BUDGET_USD"
         --permission-prompts none --allowedTools "$ALLOWED" --tools "$ALLOWED"
         --disallowedTools "$DENIED") # claude-perm-ok: shape fixture; the grant is a variable
@@ -136,7 +136,7 @@ _pf_timeout_argv() {  # <secs>
     elif command -v perl >/dev/null 2>&1; then TMO=(perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$1")
     fi
 }
-    ARGV=(claude -p --model claude-sonnet-5-5 --max-turns 100 --max-budget-usd 5
+    ARGV=(claude -p --model claude-sonnet-5-6 --max-turns 100 --max-budget-usd 5
         --permission-prompts none --allowedTools "$ALLOWED" --tools "$ALLOWED"
         --disallowedTools "$DENIED") # claude-perm-ok: shape fixture; the grant is a variable
     FIX_TIMEOUT=1500
@@ -179,7 +179,7 @@ expect "[good_splat]" "$T/good_splat.sh" 0
 cat > "$T/good_perl_alarm.sh" <<'FIX'
 #!/bin/bash
 {
-    printf 'cd %s && CLAUDE_HEADLESS=1 caffeinate -s perl -e "alarm shift; exec @ARGV or exit 127" 7200 claude -p %s --dangerously-skip-permissions --model claude-sonnet-5-5 --session-id %s --effort low --name %s\n' \
+    printf 'cd %s && CLAUDE_HEADLESS=1 caffeinate -s perl -e "alarm shift; exec @ARGV or exit 127" 7200 claude -p %s --dangerously-skip-permissions --model claude-sonnet-5-6 --session-id %s --effort low --name %s\n' \
         "$(shq "$WT_ROOT")" "$(shq "$PROMPT")" "$SESSION_ID" "$(shq "$LABEL")" # claude-perm-ok: shape fixture; unattended runner
 } > "$RUNNER"
 FIX
@@ -237,7 +237,7 @@ expect_class "[bad_no_timeout]" "$T/bad_no_timeout.sh" no-timeout 2
 cat > "$T/bad_docfix_old_printf.sh" <<'FIX'
 #!/bin/bash
 {
-    printf 'cd %s && CLAUDE_HEADLESS=1 caffeinate -s claude -p %s --dangerously-skip-permissions --model claude-sonnet-5-5 --session-id %s --effort low --name %s\n' \
+    printf 'cd %s && CLAUDE_HEADLESS=1 caffeinate -s claude -p %s --dangerously-skip-permissions --model claude-sonnet-5-6 --session-id %s --effort low --name %s\n' \
         "$(shq "$WT_ROOT")" "$(shq "$PROMPT")" "$SESSION_ID" "$(shq "$LABEL")"
 } > "$RUNNER"
 FIX

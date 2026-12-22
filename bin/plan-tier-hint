@@ -2,7 +2,7 @@
 # plan-tier-hint: architect-tier pick for the /plan Step 3 routing decision.
 # Prints one of: xhigh | default | sonnet, and exits 0.
 #
-# The verdict is one open Opus 5.5 judgment. The prompt states the facts
+# The verdict is one open Opus 5.6 judgment. The prompt states the facts
 # (what each architect def is for, what Fable costs) and asks the Fable test
 # from .claude/rules/agent-tiering-fable.md as an open question. It carries
 # no trigger list. The one pre-filter drops tier-routing lines (any line
@@ -142,7 +142,7 @@ fi
 
 # --- judge pipeline ---------------------------------------------------------
 
-JUDGE_MODEL=claude-opus-5-5
+JUDGE_MODEL=claude-opus-5-6
 JUDGE_BIN="${PLAN_TIER_HINT_CLAUDE:-}"
 TIMEOUT="${PLAN_TIER_HINT_TIMEOUT:-180}"
 case "$TIMEOUT" in
@@ -267,12 +267,12 @@ You pick the architect tier for one /plan task in the IBL5 repo. The
 architect writes the implementation plan. A separate agent builds it later.
 
 The three tiers:
-- default: plan-architect on Opus 5.5 at high effort. Opus 5.5 is the
+- default: plan-architect on Opus 5.6 at high effort. Opus 5.6 is the
   default planner. It plans almost every task here, including security,
   gate, and migration work. Answer default whenever you are unsure.
 - xhigh: plan-architect-xhigh on Fable at high effort. Fable costs about
-  2 times Opus 5.5 per token.
-- sonnet: plan-architect-sonnet on Sonnet 5.5. Answer sonnet only when the
+  2 times Opus 5.6 per token.
+- sonnet: plan-architect-sonnet on Sonnet 5.6. Answer sonnet only when the
   task itself carries an explicit recipe plus a named existing pattern to
   copy, so writing the plan is mechanical composition.
 
@@ -280,7 +280,7 @@ Decide xhigh with one open question. Is Opus likely to get this plan
 wrong, and would a wrong plan be expensive? Answer xhigh only when both
 halves hold.
 
-Opus 5.5 plans these tasks well: security, authorization, migrations,
+Opus 5.6 plans these tasks well: security, authorization, migrations,
 destructive data changes, gate changes, reverse engineering, reviews, and
 rule writing. Opus has one known weak spot. When a plan must close every
 way around a guard, Opus tends to fix the bypasses the task lists and miss

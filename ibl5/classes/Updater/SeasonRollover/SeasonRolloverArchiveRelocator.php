@@ -51,10 +51,9 @@ final class SeasonRolloverArchiveRelocator
         }
 
         $siblings = $this->nextSeasonSaves($currentDir, $source, $targetYear);
+        // An empty list means the chosen save already sits in the target folder,
+        // so every check below passes and the method returns null.
         $moves = $chosenMoves ? [$source, ...$siblings] : $siblings;
-        if ($moves === []) {
-            return null;
-        }
 
         if (file_exists($targetDir) && !is_dir($targetDir)) {
             throw new \RuntimeException(sprintf('%s is not a folder, so rollover save %s was not moved into it.', $targetDir, basename($source)));
@@ -66,9 +65,9 @@ final class SeasonRolloverArchiveRelocator
             }
         }
 
-        $chosenMtime = (int) filemtime($source);
+        $chosenMtime = filemtime($source);
         foreach ($siblings as $sibling) {
-            if ((int) filemtime($sibling) > $chosenMtime) {
+            if (filemtime($sibling) > $chosenMtime) {
                 throw new \RuntimeException(sprintf('%s is newer than rollover save %s, so neither was moved to %s. Move it out of %s and run the update again.', basename($sibling), basename($source), $targetDir, $currentDir));
             }
         }

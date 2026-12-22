@@ -184,6 +184,45 @@ final class SeasonRolloverArchiveRelocatorTest extends TestCase
         self::assertFileDoesNotExist($this->tmp . '/backups/26-27/no-lge.zip');
     }
 
+    public function testSweepsEveryNextSeasonSibling(): void
+    {
+        $source = $this->writeSave('backups/25-26/' . self::NAME, 'chosen');
+        $first = $this->writeSave('backups/25-26/a-new-season.zip', 'a');
+        $second = $this->writeSave('backups/25-26/b-new-season.zip', 'b');
+        touch($source, 2000);
+        touch($first, 1000);
+        touch($second, 1000);
+
+        $this->relocate($source, [
+            'a-new-season.zip' => self::lgeFor(2027),
+            'b-new-season.zip' => self::lgeFor(2027),
+        ]);
+
+        self::assertFileExists($this->tmp . '/backups/26-27/a-new-season.zip');
+        self::assertFileExists($this->tmp . '/backups/26-27/b-new-season.zip');
+        self::assertFileDoesNotExist($first);
+        self::assertFileDoesNotExist($second);
+    }
+
+    /**
+     * A save with no .lge sorts first, so the scan must keep going past it.
+     */
+    public function testSweepsSiblingListedAfterSaveWithoutLge(): void
+    {
+        $source = $this->writeSave('backups/25-26/' . self::NAME, 'chosen');
+        $noLge = $this->writeSave('backups/25-26/a-no-lge.zip', 'x');
+        $sibling = $this->writeSave('backups/25-26/b-new-season.zip', 'b');
+        touch($source, 2000);
+        touch($noLge, 1000);
+        touch($sibling, 1000);
+
+        $this->relocate($source, ['b-new-season.zip' => self::lgeFor(2027)]);
+
+        self::assertFileExists($noLge);
+        self::assertFileExists($this->tmp . '/backups/26-27/b-new-season.zip');
+        self::assertFileDoesNotExist($sibling);
+    }
+
     public function testSiblingCollisionMovesNothing(): void
     {
         $source = $this->writeSave('backups/25-26/' . self::NAME, 'chosen');

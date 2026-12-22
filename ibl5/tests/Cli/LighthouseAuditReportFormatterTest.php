@@ -22,34 +22,57 @@ final class LighthouseAuditReportFormatterTest extends TestCase
         . "- All pages audited in anonymous context (no authenticated user).\n\n"
         . "---\n\n";
 
-    private const TABLE_HEADER = "| URL | Performance | Accessibility | Best Practices | Composite |\n"
-        . "|-----|------------|---------------|----------------|----------|\n";
+    private const TABLE_HEADER = "| URL | Performance | Accessibility | Best Practices | LCP | TBT | Page Weight | Composite |\n"
+        . "|-----|------------|---------------|----------------|-----|-----|-------------|----------|\n";
+
+    private const NO_METRICS_TAIL = " pages carry no LCP, TBT or page-weight value, so those limits were not checked for them."
+        . " A baseline made before metric capture is the usual cause; the next baseline run fills them in.\n\n";
 
     private const ALL_PASS_BODY = "## Summary\n\n"
         . "- **URLs audited:** 2\n"
         . "- \u{2705} **Pass:** 2\n"
         . "- \u{1F7E1} **Warn:** 0\n"
-        . "- \u{1F534} **Error:** 0\n\n"
+        . "- \u{1F534} **Error:** 0\n"
+        . "- \u{26A0}\u{FE0F} **No metrics:** 2 of 2" . self::NO_METRICS_TAIL
         . "## Full Results\n\n"
         . self::TABLE_HEADER
-        . "| `/modules.php?name=Standings` | 0.85 | 0.93 | 0.92 | 0.90 |\n"
-        . "| `/index.php` | 0.92 | 0.96 | 0.91 | 0.93 |\n\n"
+        . "| `/modules.php?name=Standings` | 0.85 | 0.93 | 0.92 | n/a | n/a | n/a | 0.90 |\n"
+        . "| `/index.php` | 0.92 | 0.96 | 0.91 | n/a | n/a | n/a | 0.93 |\n\n"
         . self::CAVEATS_THROUGH_RULE;
 
     private const MIXED_BODY = "## Summary\n\n"
         . "- **URLs audited:** 3\n"
         . "- \u{2705} **Pass:** 1\n"
         . "- \u{1F7E1} **Warn:** 1\n"
-        . "- \u{1F534} **Error:** 1\n\n"
+        . "- \u{1F534} **Error:** 1\n"
+        . "- \u{26A0}\u{FE0F} **No metrics:** 3 of 3" . self::NO_METRICS_TAIL
         . "## Flagged Pages\n\n"
         . self::TABLE_HEADER
-        . "| `/modules.php?name=Player&pa=showpage&pid=1` | 0.70 | \u{1F534} 0.75 | 0.92 | 0.79 |\n"
-        . "| `/modules.php?name=Standings` | \u{1F7E1} 0.55 | 0.95 | 0.92 | 0.81 |\n\n"
+        . "| `/modules.php?name=Player&pa=showpage&pid=1` | 0.70 | \u{1F534} 0.75 | 0.92 | n/a | n/a | n/a | 0.79 |\n"
+        . "| `/modules.php?name=Standings` | \u{1F7E1} 0.55 | 0.95 | 0.92 | n/a | n/a | n/a | 0.81 |\n\n"
         . "## Full Results\n\n"
         . self::TABLE_HEADER
-        . "| `/modules.php?name=Player&pa=showpage&pid=1` | 0.70 | \u{1F534} 0.75 | 0.92 | 0.79 |\n"
-        . "| `/modules.php?name=Standings` | \u{1F7E1} 0.55 | 0.95 | 0.92 | 0.81 |\n"
-        . "| `/index.php` | 0.92 | 0.96 | 0.91 | 0.93 |\n\n"
+        . "| `/modules.php?name=Player&pa=showpage&pid=1` | 0.70 | \u{1F534} 0.75 | 0.92 | n/a | n/a | n/a | 0.79 |\n"
+        . "| `/modules.php?name=Standings` | \u{1F7E1} 0.55 | 0.95 | 0.92 | n/a | n/a | n/a | 0.81 |\n"
+        . "| `/index.php` | 0.92 | 0.96 | 0.91 | n/a | n/a | n/a | 0.93 |\n\n"
+        . self::CAVEATS_THROUGH_RULE;
+
+    private const METRICS_BODY = "## Summary\n\n"
+        . "- **URLs audited:** 4\n"
+        . "- \u{2705} **Pass:** 2\n"
+        . "- \u{1F7E1} **Warn:** 2\n"
+        . "- \u{1F534} **Error:** 0\n"
+        . "- \u{26A0}\u{FE0F} **No metrics:** 1 of 4" . self::NO_METRICS_TAIL
+        . "## Flagged Pages\n\n"
+        . self::TABLE_HEADER
+        . "| `/modules.php?name=LeagueStarters` | 0.74 | 1.00 | 1.00 | \u{1F7E1} 9830 ms | 0 ms | 2.03 MB | 0.91 |\n"
+        . "| `/modules.php?name=Schedule` | 0.80 | 1.00 | 1.00 | 1404 ms | \u{1F7E1} 1011 ms | 2.48 MB | 0.93 |\n\n"
+        . "## Full Results\n\n"
+        . self::TABLE_HEADER
+        . "| `/modules.php?name=LeagueStarters` | 0.74 | 1.00 | 1.00 | \u{1F7E1} 9830 ms | 0 ms | 2.03 MB | 0.91 |\n"
+        . "| `/modules.php?name=Schedule` | 0.80 | 1.00 | 1.00 | 1404 ms | \u{1F7E1} 1011 ms | 2.48 MB | 0.93 |\n"
+        . "| `/modules.php?name=DraftHistory` | 0.90 | 1.00 | 1.00 | 1053 ms | 45 ms | 3.31 MB | 0.97 |\n"
+        . "| `/index.php` | 0.95 | 1.00 | 1.00 | n/a | n/a | n/a | 0.98 |\n\n"
         . self::CAVEATS_THROUGH_RULE;
 
     protected function setUp(): void
@@ -189,6 +212,75 @@ final class LighthouseAuditReportFormatterTest extends TestCase
         $result = $formatter->format($this->loadJson('audit-manifest-mixed.json'));
 
         self::assertSame(self::MIXED_BODY, $result['body']);
+    }
+
+    public function testMetricsBodyMatchesExactly(): void
+    {
+        $formatter = new LighthouseAuditReportFormatter(new FixedClock(1791549296));
+
+        $result = $formatter->format($this->loadJson('audit-manifest-metrics.json'));
+
+        self::assertSame(self::METRICS_BODY, $result['body']);
+    }
+
+    public function testFlagsMetricOverLimit(): void
+    {
+        $result = $this->formatter->format([$this->scoredEntry(4001.0, 0.0, 1000000.0)]);
+
+        self::assertStringContainsString("\u{1F7E1} 4001 ms", $result['body']);
+        self::assertStringContainsString('## Flagged Pages', $result['body']);
+        self::assertStringContainsString('**Warn:** 1', $result['body']);
+    }
+
+    public function testMetricAtLimitPasses(): void
+    {
+        $result = $this->formatter->format([$this->scoredEntry(4000.0, 600.0, 3500000.0)]);
+
+        self::assertStringNotContainsString('## Flagged Pages', $result['body']);
+        self::assertStringContainsString('**Pass:** 1', $result['body']);
+        self::assertStringNotContainsString('No metrics', $result['body']);
+    }
+
+    public function testFlagsTotalBlockingTimeAndByteWeightOverLimit(): void
+    {
+        $result = $this->formatter->format([$this->scoredEntry(1000.0, 601.0, 3500001.0)]);
+
+        self::assertStringContainsString("\u{1F7E1} 601 ms", $result['body']);
+        self::assertStringContainsString("\u{1F7E1} 3.50 MB", $result['body']);
+    }
+
+    public function testMissingMetricsRenderNaWithNote(): void
+    {
+        $full = $this->scoredEntry(1000.0, 0.0, 1000000.0);
+        $none = $this->scoredEntry(1000.0, 0.0, 1000000.0);
+        unset($none['metrics']);
+        $none['url'] = 'http://localhost:8080/ibl5/none.php';
+        $partial = $this->scoredEntry(1000.0, 0.0, 1000000.0);
+        $partial['metrics'] = ['largest-contentful-paint' => 1000.0];
+
+        $result = $this->formatter->format([$full, $none, $partial]);
+
+        self::assertStringContainsString('**No metrics:** 2 of 3 pages', $result['body']);
+        self::assertStringContainsString('| `/none.php` | 1.00 | 1.00 | 1.00 | n/a | n/a | n/a | 1.00 |', $result['body']);
+        self::assertStringContainsString('**Pass:** 3', $result['body']);
+    }
+
+    /**
+     * A page with every score at 1.0 and the given metric values.
+     *
+     * @return array{url: string, summary: array<string, float>, metrics?: array<string, float>}
+     */
+    private function scoredEntry(float $lcp, float $tbt, float $bytes): array
+    {
+        return [
+            'url' => 'http://localhost:8080/ibl5/index.php',
+            'summary' => ['performance' => 1.0, 'accessibility' => 1.0, 'best-practices' => 1.0],
+            'metrics' => [
+                'largest-contentful-paint' => $lcp,
+                'total-blocking-time' => $tbt,
+                'total-byte-weight' => $bytes,
+            ],
+        ];
     }
 
     /**

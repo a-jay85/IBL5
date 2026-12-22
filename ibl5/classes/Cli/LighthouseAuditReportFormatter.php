@@ -14,7 +14,7 @@ final class LighthouseAuditReportFormatter
     }
 
     /**
-     * @param list<array{url: string, summary: array<string, float>}> $manifest
+     * @param list<array{url: string, summary: array<string, float>, metrics?: array<string, float>}> $manifest
      * @return array{title: string, body: string}
      */
     public function format(
@@ -36,7 +36,7 @@ final class LighthouseAuditReportFormatter
         $ranked = $this->rankByComposite($manifest);
         $flagged = $this->filterFlagged($ranked);
 
-        $body = $this->renderSummary(count($manifest), $this->tallyStatuses($ranked));
+        $body = $this->renderSummary(count($manifest), $this->tallyStatuses($ranked), $this->countMissingMetrics($ranked));
 
         if ($flagged !== []) {
             $body .= "## Flagged Pages\n\n";
@@ -58,7 +58,7 @@ final class LighthouseAuditReportFormatter
     }
 
     /**
-     * @param list<array{url: string, summary: array<string, float>, composite: float}> $ranked
+     * @param list<array{url: string, summary: array<string, float>, metrics: array<string, float>, composite: float}> $ranked
      * @return array{pass: int, warn: int, error: int}
      */
     private function tallyStatuses(array $ranked): array
@@ -66,7 +66,7 @@ final class LighthouseAuditReportFormatter
         $tally = ['pass' => 0, 'warn' => 0, 'error' => 0];
 
         foreach ($ranked as $entry) {
-            $status = self::classifyEntry($entry['summary']);
+            $status = self::classifyEntry($entry['summary'], $entry['metrics']);
             if ($status === 'error') {
                 $tally['error']++;
             } elseif ($status === 'warn') {
@@ -82,13 +82,19 @@ final class LighthouseAuditReportFormatter
     /**
      * @param array{pass: int, warn: int, error: int} $tally
      */
-    private function renderSummary(int $totalUrls, array $tally): string
+    private function renderSummary(int $totalUrls, array $tally, int $missingMetrics): string
     {
         $body = "## Summary\n\n";
         $body .= "- **URLs audited:** $totalUrls\n";
         $body .= "- \u{2705} **Pass:** {$tally['pass']}\n";
         $body .= "- \u{1F7E1} **Warn:** {$tally['warn']}\n";
-        $body .= "- \u{1F534} **Error:** {$tally['error']}\n\n";
+        $body .= "- \u{1F534} **Error:** {$tally['error']}\n";
+        if ($missingMetrics > 0) {
+            $body .= "- \u{26A0}\u{FE0F} **No metrics:** $missingMetrics of $totalUrls pages carry no LCP, TBT or page-weight value, "
+                . "so those limits were not checked for them. A baseline made before metric capture is the usual cause; "
+                . "the next baseline run fills them in.\n";
+        }
+        $body .= "\n";
 
         return $body;
     }
@@ -125,8 +131,8 @@ final class LighthouseAuditReportFormatter
     }
 
     /**
-     * @param list<array{url: string, summary: array<string, float>}> $manifest
-     * @return list<array{url: string, summary: array<string, float>, composite: float}>
+     * @param list<array{url: string, summary: array<string, float>, metrics?: array<string, float>}> $manifest
+     * @return list<array{url: string, summary: array<string, float>, metrics: array<string, float>, composite: float}>
      */
     private function rankByComposite(array $manifest): array
     {
@@ -142,6 +148,7 @@ final class LighthouseAuditReportFormatter
             $ranked[] = [
                 'url' => $entry['url'],
                 'summary' => $entry['summary'],
+                'metrics' => $entry['metrics'] ?? [],
                 'composite' => $composite,
             ];
         }
@@ -152,22 +159,31 @@ final class LighthouseAuditReportFormatter
     }
 
     /**
-     * @param list<array{url: string, summary: array<string, float>, composite: float}> $ranked
-     * @return list<array{url: string, summary: array<string, float>, composite: float}>
+     * @param list<array{url: string, summary: array<string, float>, metrics: array<string, float>, composite: float}> $ranked
+     * @return list<array{url: string, summary: array<string, float>, metrics: array<string, float>, composite: float}>
      */
     private function filterFlagged(array $ranked): array
     {
         return array_values(array_filter(
             $ranked,
-            static fn(array $entry): bool => self::classifyEntry($entry['summary']) !== 'pass'
+            static fn(array $entry): bool => self::classifyEntry($entry['summary'], $entry['metrics']) !== 'pass'
         ));
     }
 
     /**
      * @param array<string, float> $summary
+     * @param array<string, float> $metrics
      */
-    private static function classifyEntry(array $summary): string
+    private static function classifyEntry(array $summary, array $metrics): string
     {
+        $metricStatuses = [];
+        foreach (LighthouseThresholds::METRIC_LIMITS as $auditId => $limit) {
+            $value = $metrics[$auditId] ?? null;
+            if ($value !== null) {
+                $metricStatuses[] = self::overLimitStatus($limit['level'], $value, $limit['maxNumericValue']);
+            }
+        }
+
         foreach (LighthouseThresholds::THRESHOLDS as $category => $threshold) {
             $score = $summary[$category] ?? null;
             if ($score === null) {
@@ -176,6 +192,10 @@ final class LighthouseAuditReportFormatter
             if ($threshold['level'] === 'error' && $score < $threshold['minScore']) {
                 return 'error';
             }
+        }
+
+        if (in_array('error', $metricStatuses, true)) {
+            return 'error';
         }
 
         foreach (LighthouseThresholds::THRESHOLDS as $category => $threshold) {
@@ -188,16 +208,16 @@ final class LighthouseAuditReportFormatter
             }
         }
 
-        return 'pass';
+        return in_array('warn', $metricStatuses, true) ? 'warn' : 'pass';
     }
 
     /**
-     * @param list<array{url: string, summary: array<string, float>, composite: float}> $entries
+     * @param list<array{url: string, summary: array<string, float>, metrics: array<string, float>, composite: float}> $entries
      */
     private function renderTable(array $entries): string
     {
-        $header = "| URL | Performance | Accessibility | Best Practices | Composite |\n";
-        $header .= "|-----|------------|---------------|----------------|----------|\n";
+        $header = "| URL | Performance | Accessibility | Best Practices | LCP | TBT | Page Weight | Composite |\n";
+        $header .= "|-----|------------|---------------|----------------|-----|-----|-------------|----------|\n";
 
         $rows = '';
         foreach ($entries as $entry) {
@@ -210,6 +230,10 @@ final class LighthouseAuditReportFormatter
                     continue;
                 }
                 $cells[] = $this->formatCell($category, $score);
+            }
+            foreach (LighthouseThresholds::METRIC_LIMITS as $auditId => $limit) {
+                $value = $entry['metrics'][$auditId] ?? null;
+                $cells[] = $value === null ? 'n/a' : $this->formatMetricCell($auditId, $value, $limit);
             }
             $compositeStr = sprintf('%.2f', $entry['composite']);
             $rows .= "| `$shortUrl` | " . implode(' | ', $cells) . " | $compositeStr |\n";
@@ -239,6 +263,52 @@ final class LighthouseAuditReportFormatter
         }
 
         return $scoreStr;
+    }
+
+    /**
+     * @param array{level: string, maxNumericValue: float} $limit
+     */
+    private function formatMetricCell(string $auditId, float $value, array $limit): string
+    {
+        $text = $auditId === 'total-byte-weight'
+            ? sprintf('%.2f MB', $value / 1_000_000)
+            : sprintf('%d ms', (int) round($value));
+        $status = self::overLimitStatus($limit['level'], $value, $limit['maxNumericValue']);
+        if ($status === 'error') {
+            return "\u{1F534} " . $text;
+        }
+        if ($status === 'warn') {
+            return "\u{1F7E1} " . $text;
+        }
+
+        return $text;
+    }
+
+    /**
+     * Over means strictly above the limit, as lhci's maxNumericValue reads it.
+     */
+    private static function overLimitStatus(string $level, float $value, float $max): string
+    {
+        if ($value <= $max) {
+            return 'pass';
+        }
+
+        return $level === 'error' ? 'error' : 'warn';
+    }
+
+    /**
+     * @param list<array{url: string, summary: array<string, float>, metrics: array<string, float>, composite: float}> $ranked
+     */
+    private function countMissingMetrics(array $ranked): int
+    {
+        $missing = 0;
+        foreach ($ranked as $entry) {
+            if (array_diff_key(LighthouseThresholds::METRIC_LIMITS, $entry['metrics']) !== []) {
+                $missing++;
+            }
+        }
+
+        return $missing;
     }
 
     private function shortenUrl(string $url): string

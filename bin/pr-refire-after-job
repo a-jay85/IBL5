@@ -57,9 +57,8 @@
 #      missing or empty, that DM says "prep job exited with no result" and gives the exit code from
 #      <FILE minus .result>.rc ("exit code unknown" when absent);
 #   3. skips with no DM if a post-plan run is already live (that run DMs at its end);
-#   4. skips and DMs the owner when the owner decides the merge: the plan (PLAN_OVERRIDE, else
-#      <plans dir>/<branch>.md) says auto_merge: false or cannot be read, or the PR body lacks exactly one
-#      readable Merge danger line, or that line says Door: one-way or Self-governing: yes. Two live
+#   4. skips and DMs the owner when the PR body lacks exactly one readable Merge danger line, or that
+#      line says Door: one-way or Self-governing: yes. Two live
 #      states override each of those reasons and fire: the PR has auto-merge on, or the human-signoff
 #      commit status ends failure on the live head after a wait of up to PRRA_SIGNOFF_WAIT seconds
 #      (default 1800) for it to leave pending or missing, with the head unchanged after the wait.
@@ -79,7 +78,6 @@
 # and the wait after a rate-limited PR head read when GitHub gives no future reset time (default 60).
 # PRRA_COOLDOWN (default 300; unset or empty means 300; 0 disables; anything but whole seconds exits 2)
 # sets --launch's cooldown. Set PRRA_COOLDOWN=0 to relaunch on purpose inside the window.
-# PLAN_OVERRIDE (unset or empty means <plans dir>/<branch>.md) names the plan the waiter reads.
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -u
 
@@ -377,34 +375,15 @@ if run_live; then
   exit 0
 fi
 # Owner-decision skip. A READY verdict could arm a PR the owner has to decide, so the waiter
-# fires nothing and DMs instead. The auto_merge awk is po_plan_hold's frontmatter test
-# (bin/lib/plan-overlap.sh) without its UI-file hold. The Merge danger grammar belongs to
+# fires nothing and DMs instead. The Merge danger grammar belongs to
 # tools/postplan-harness/harness/merge_danger.py.
-# shellcheck source=bin/lib/plan-resolve.sh
-. "$(dirname "$SELF")/lib/plan-resolve.sh"
 HARNESS_DIR="$(dirname "$SELF")/../tools/postplan-harness"
 MD_PY='import sys
 sys.path.insert(0, sys.argv[1])
 from harness.merge_danger import classify_body
 print(classify_body(sys.stdin.read()))'
 owner_call() { # prints why the owner must decide, or nothing when post-plan may fire
-  local plan branch fm body v
-  plan="${PLAN_OVERRIDE:-}"
-  branch=$(git -C "$WT" symbolic-ref --short -q HEAD 2>/dev/null)
-  if [ -z "$plan" ] && [ -n "$branch" ]; then
-    # post-plan's own lookup, so a -N variant or a drifted name is read too.
-    # shellcheck disable=SC2034 # resolve_plan_file reads both
-    PLAN_FILE="" PLAN_SLUG="$branch"
-    resolve_plan_file 2>/dev/null
-    [ -z "$PLAN_SLUG_DRIFT" ] || { echo "only a plan with another name matches: $PLAN_SLUG_DRIFT"; return; }
-    plan="${PLAN_FILE:-$(plans_dir PLAN_DIR)/$branch.md}"
-  fi
-  fm=$(awk 'NR==1 && $0!="---"{exit} NR>1 && $0=="---"{exit} /^auto_merge:[[:space:]]*false/{f=1} END{print (f?"held":"auto")}' "${plan:-/nonexistent}" 2>/dev/null) || fm=""
-  case "$fm" in
-    held) echo "plan has auto_merge: false"; return ;;
-    auto) ;;
-    *) echo "could not read the plan at ${plan:-<no branch>}"; return ;;
-  esac
+  local body v
   # -R is required: under launchd the working directory is not a repo.
   body=$(gh pr view "$N" -R a-jay85/IBL5 --json body --jq .body 2>/dev/null) || { echo "could not read the PR body"; return; }
   v=$(printf '%s\n' "$body" | python3 -I -c "$MD_PY" "$HARNESS_DIR" 2>/dev/null) || v=""

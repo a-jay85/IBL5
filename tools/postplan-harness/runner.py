@@ -76,7 +76,7 @@ from harness.classify import (BACKLOG_REPO,
                               strip_change_blocks,
                               strip_manual_testing_section, strip_truncation_hedge,
                               upsert_plan_checks, extract_plan_checks, upsert_gate_fix,
-                              upsert_hold_notice, upsert_merge_digest,
+                              upsert_merge_digest,
                               upsert_outcome_line, upsert_residual_phases,
                               upsert_scope_notes,
                               render_close_calls, upsert_close_calls)
@@ -761,12 +761,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 log("phase6: render failed — Manual Testing section written, state kept HELD")
         else:
             log(f"phase6: PR body already carries clearance state {clearance}")
-        # Hold notice: carries only the plan's Decision paragraph(s) and is
-        # positioned ahead of `## Manual Testing` — appending it after would
-        # truncate manual_testing_clearance's scan window. The order of upserts
-        # that follows (strip_change_blocks, gate_backtest) and the
-        # single pr_edit_body call are unchanged.
-        body = upsert_hold_notice(body, plan.hold_justification)
+        # The upserts that follow (strip_change_blocks, gate_backtest) share one
+        # pr_edit_body call.
         body = upsert_outcome_line(body, plan.outcome_line if plan.found else None,
                                    plan.proof_line if plan.found else None,
                                    jsb_proof.marker_lines(_slim_plan_text(plan))

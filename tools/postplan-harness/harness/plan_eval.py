@@ -65,8 +65,6 @@ PLAN_SURFACE_ENTRIES = (
     "bin/lib/plan-",
     "bin/lib/critical-files.sh",
     "bin/lib/deleted-guards",
-    "bin/lib/hold-check.sh",
-    "bin/lib/hold-check-patterns.txt",
 )
 
 
@@ -628,9 +626,7 @@ conflicting default in the skill):**
   hard constraints.
 - If you hit a genuine `needs-user-input` fork that the constraints above do not
   settle: pick the safest option, **record the fork and your choice explicitly in
-  the plan's Approach section**, and set `auto_merge: false` in the line-1
-  frontmatter. `auto_merge: false` requires an `## Automouse Hold Justification`
-  section naming the unresolved fork, or `bin/check-plan` gate [H] fails.
+    the plan's Approach section**.
 - Before finishing, run `bin/check-plan {plans_dir}/{slug}.md` and then
   `bin/check-plan-staleness` on the same file, and fix everything they report.
   This job re-runs both after you exit and logs the verdict. Step 5 of the skill

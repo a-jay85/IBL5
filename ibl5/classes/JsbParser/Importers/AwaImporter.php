@@ -71,12 +71,13 @@ class AwaImporter
 
                     try {
                         // .car names are cut at 16 characters and drop "(I)"; ibl_plr.name is the canonical form.
-                        $playerName = $this->repository->getPlayerName($leader['pid']) ?? $carName;
+                        $canonicalName = $this->repository->getPlayerName($leader['pid']);
+                        $playerName = $canonicalName ?? $carName;
                         if ($this->repository->leaderSpotHasPlayer($season['year'], $awardName, $playerName, $carName)) {
                             $result->addSkipped();
                             continue;
                         }
-                        $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName);
+                        $affected = $this->repository->upsertAward($season['year'], $awardName, $playerName, $canonicalName !== null ? $leader['pid'] : null);
                         $result->recordUpsert($affected);
                     } catch (\RuntimeException $e) {
                         $result->addError('Award upsert failed for ' . $playerName . ': ' . $e->getMessage());

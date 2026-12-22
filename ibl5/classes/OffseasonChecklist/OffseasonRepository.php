@@ -399,8 +399,8 @@ class OffseasonRepository extends \Database\BaseMysqliRepository
         $lastTeamOrdinal = \PlrParser\PlrOffseasonContractPolicy::LAST_TEAM_ORDINAL;
 
         return $this->execute(
-            "INSERT INTO `ibl_awards` (year, award, name)
-             SELECT ?, ?, s.name FROM `ibl_plr_snapshots` s
+            "INSERT INTO `ibl_awards` (year, award, name, pid)
+             SELECT ?, ?, s.name, s.pid FROM `ibl_plr_snapshots` s
              WHERE s.season_year = ? AND s.teamid = ? AND s.snapshot_phase = ? AND s.ordinal <= ?
              ON DUPLICATE KEY UPDATE table_id = table_id",
             "isiisi",

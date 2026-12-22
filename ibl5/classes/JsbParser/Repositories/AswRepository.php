@@ -8,6 +8,8 @@ use League\LeagueContext;
 
 class AswRepository extends \Database\BaseMysqliRepository
 {
+    use ResolvesAwardPid;
+
     public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null)
     {
         parent::__construct($db, $leagueContext);
@@ -124,21 +126,22 @@ class AswRepository extends \Database\BaseMysqliRepository
     }
 
     /** Insert (year, award, name) unless that row or its family sibling exists. Returns 1 inserted, 0 skipped. */
-    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward): int
+    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward, ?int $pid = null): int
     {
         $storedName = \JsbParser\PlayerNameNormalizer::normalize($name);
 
         return $this->execute(
-            'INSERT INTO `ibl_awards` (year, award, name)
-             SELECT ?, ?, ? FROM DUAL
+            'INSERT INTO `ibl_awards` (year, award, name, pid)
+             SELECT ?, ?, ?, ? FROM DUAL
               WHERE NOT EXISTS (
                   SELECT 1 FROM `ibl_awards`
                    WHERE year = ? AND name = ? AND award IN (?, ?)
               )',
-            'ississs',
+            'issiisss',
             $year,
             $award,
             $storedName,
+            $pid ?? $this->resolveAwardPid($year, $storedName),
             $year,
             $storedName,
             $award,

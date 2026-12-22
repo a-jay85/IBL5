@@ -8,21 +8,26 @@ use League\LeagueContext;
 
 class AwaRepository extends \Database\BaseMysqliRepository
 {
+    use ResolvesAwardPid;
+
     public function __construct(\mysqli $db, ?LeagueContext $leagueContext = null)
     {
         parent::__construct($db, $leagueContext);
     }
 
-    public function upsertAward(int $year, string $award, string $name): int
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
     {
+        $storedName = \JsbParser\PlayerNameNormalizer::normalize($name);
+
         return $this->execute(
-            "INSERT INTO `ibl_awards` (year, award, name)
-            VALUES (?, ?, ?)
-            ON DUPLICATE KEY UPDATE name = VALUES(name)",
-            'iss',
+            "INSERT INTO `ibl_awards` (year, award, name, pid)
+            VALUES (?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE name = VALUES(name), pid = COALESCE(VALUES(pid), pid)",
+            'issi',
             $year,
             $award,
-            \JsbParser\PlayerNameNormalizer::normalize($name)
+            $storedName,
+            $pid ?? $this->resolveAwardPid($year, $storedName)
         );
     }
 

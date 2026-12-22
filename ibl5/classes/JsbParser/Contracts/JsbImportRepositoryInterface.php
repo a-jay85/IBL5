@@ -58,7 +58,7 @@ interface JsbImportRepositoryInterface
      *
      * @return int 1 inserted, 0 skipped
      */
-    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward): int;
+    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward, ?int $pid = null): int;
 
     /**
      * Upsert an award row into `ibl_awards` from bulk import.
@@ -68,7 +68,7 @@ interface JsbImportRepositoryInterface
      * @param string $name Player name
      * @return int Affected rows (1=inserted, 2=updated, 0=unchanged)
      */
-    public function upsertAward(int $year, string $award, string $name): int;
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int;
 
     /**
      * Resolve a team name to a database teamid.

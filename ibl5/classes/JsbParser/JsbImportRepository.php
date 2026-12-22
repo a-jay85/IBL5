@@ -71,14 +71,14 @@ class JsbImportRepository extends \Database\BaseMysqliRepository implements JsbI
         return $this->asw->findAllStarConference($pid, $seasonYear);
     }
 
-    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward): int
+    public function insertAwardUnlessFamilyExists(int $year, string $award, string $name, string $siblingAward, ?int $pid = null): int
     {
-        return $this->asw->insertAwardUnlessFamilyExists($year, $award, $name, $siblingAward);
+        return $this->asw->insertAwardUnlessFamilyExists($year, $award, $name, $siblingAward, $pid);
     }
 
-    public function upsertAward(int $year, string $award, string $name): int
+    public function upsertAward(int $year, string $award, string $name, ?int $pid = null): int
     {
-        return $this->awa->upsertAward($year, $award, $name);
+        return $this->awa->upsertAward($year, $award, $name, $pid);
     }
 
     public function resolveTeamIdByName(string $teamName): ?int

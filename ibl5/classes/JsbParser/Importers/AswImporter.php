@@ -122,7 +122,7 @@ class AswImporter
                         continue;
                     }
                     $result->recordUpsert(
-                        $this->repository->insertAwardUnlessFamilyExists($seasonYear, $award, $name, $sibling)
+                        $this->repository->insertAwardUnlessFamilyExists($seasonYear, $award, $name, $sibling, $pid)
                     );
                 } catch (\RuntimeException $e) {
                     $result->addError('All-Star award insert failed: ' . $e->getMessage());

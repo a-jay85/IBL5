@@ -1,6 +1,6 @@
 ---
 description: Index of IBL5 Architecture Decision Records (ADRs). Source of truth for every load-bearing decision and its rationale.
-last_verified: 2026-12-17
+last_verified: 2026-12-21
 ---
 
 # IBL5 Architecture Decision Records
@@ -167,6 +167,7 @@ Every load-bearing decision in IBL5 is captured here as a numbered ADR so that f
 | [0356](0356-jsb-offseason-moves.md) | JSB offseason moves file and apply tool | Accepted | A jsb-native moves file records the 07-08 to 08-09 roster changes, and two functions write them into a save folder before training camp and on opening day. |
 | [0357](0357-jsb-native-tests-before-merge.md) | jsb-native tests before merge | Accepted | The jsb-native repo runs its parity loop tests as a CI job. Post-plan holds an IBL5 PR with jsb-native work until the commit its plan names passed that job with the proof test run. |
 | [0359](0359-production-deploy-environment.md) | Production deploy key behind a `production-deploy` environment | Accepted | Only `master` and `production` can read the full deploy key, and the rehearsal logs in with its own key that prod ties to one forced command. |
+| [0367](0367-nested-jsb-native-worktrees-skip-recordings.md) | Nested jsb-native worktrees skip recordings | Accepted | New nested jsb-native worktrees leave `parity/recordings` off disk through a sparse checkout; `bin/jsb-native-wt` makes them with the pattern file T3 also reads, and `--with-recordings` gives a full copy. |
 
 ## When an ADR is Required
 

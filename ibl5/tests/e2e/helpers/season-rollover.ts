@@ -80,14 +80,14 @@ export async function snapshotRollover(
 export async function plantNextSeasonSave(
   request: APIRequestContext,
   year: number,
-  options: { folder?: 'current' | 'next'; withLge?: boolean } = {},
+  options: { folder?: 'current' | 'next'; withLge?: boolean; oddOlder?: boolean } = {},
 ): Promise<string> {
   const folder = options.folder ?? 'current';
   const lge = (options.withLge ?? true) ? 1 : 0;
   const planted = await callTestState<{ file: string }>(
     request,
     'delete',
-    `rollover-plant-save&year=${year}&folder=${folder}&lge=${lge}`,
+    `rollover-plant-save&year=${year}&folder=${folder}&lge=${lge}&odd=${options.oddOlder ? 1 : 0}`,
   );
   return planted.file;
 }

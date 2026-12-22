@@ -1,6 +1,6 @@
 ---
 description: Diff-scoped gate bin/check-exit-code-handling with three rules (git-procsub, git-capture-unchecked, teardown-then-rm) and a CI split between the harness and the PR-diff run.
-last_verified: 2026-11-16
+last_verified: 2026-12-21
 ---
 
 # ADR-0258: Exit-code handling gate
@@ -40,7 +40,7 @@ I added a new gate instead of extending `bin/check-pipefail-grep-q`, and all fou
 
 The `--all` run lists 15 live hits. This PR leaves them unedited, and each is a known follow-up the gate does not block:
 
-- `bin/docfix-check-veronly` lines 200, 279, 344 and 367 (process-substitution loop inputs).
+- `bin/docfix-check-veronly` (example) lines 200, 279, 344 and 367 (process-substitution loop inputs).
 - `bin/postplan-fix` lines 413 (inside a heredoc prompt that a model runs), 603, 668, 672, 1032 and 1037 (process-substitution loop inputs).
 - `bin/wt-status` lines 101 and 109 (process-substitution loop inputs).
 - `bin/test-wt-gc-tick` lines 524, 529 and 534 (git show into a file in a harness that sets only `set -u`).

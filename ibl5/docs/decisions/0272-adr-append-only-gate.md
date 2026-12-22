@@ -1,6 +1,6 @@
 ---
 description: Diff-scoped gate bin/check-adr-append-only fails a PR that rewrites or removes frozen ADR text (Context, Decision, Rationale, Alternatives, frontmatter description), with a PR-body bypass marker and a CI split between the harness and the PR-diff run.
-last_verified: 2026-11-22
+last_verified: 2026-12-21
 ---
 
 # ADR-0272: ADR append-only gate
@@ -25,7 +25,7 @@ A new ADR passes, a deleted ADR fails, a pure rename passes, and a rename with e
 
 The bypass is `<!-- adr-edit-ok: NNNN <reason of 15+ chars> -->` in the PR body, one marker per ADR number, read from the `PR_BODY` env var. It mirrors the `no-adr:` marker, and `pr-meta-checks.yml` already re-runs on `edited`. A marker kept in the file was rejected because it would exempt every later edit of that ADR.
 
-The gate fails the same-line numeric ADR corrections that `bin/docfix-check-veronly` arms. The rule forbids them, and the docfix prompt already says to append an Addendum, so a red check only stops an edit that ignored it. `bin/docfix-check-veronly` is unchanged.
+The gate fails the same-line numeric ADR corrections that `bin/docfix-check-veronly` (example) arms. The rule forbids them, and the docfix prompt already says to append an Addendum, so a red check only stops an edit that ignored it. `bin/docfix-check-veronly` (example) is unchanged.
 
 The harness `bin/test-check-adr-append-only` runs in the `static-guards` job of `tests.yml`. The PR-diff run is a step of `pr-meta-checks.yml`, with `PR_BODY` passed through `env` and never through `${{ }}` inside `run:`. This is the split ADR-0258 set. No new job and no branch-protection change.
 

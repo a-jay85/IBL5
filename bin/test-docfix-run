@@ -20,7 +20,6 @@ REAL_POLL="$REPO_ROOT/bin/docfix-poll"
 WORKFLOW="$REPO_ROOT/.github/workflows/doc-freshness-audit.yml"
 NOTIFY_WORKFLOW="$REPO_ROOT/.github/workflows/docs-refreshed-notify.yml"
 HEALTH_WORKFLOW="$REPO_ROOT/.github/workflows/docfix-health.yml"
-REAL_VERONLY="${REAL_VERONLY:-$REPO_ROOT/bin/docfix-check-veronly}"
 ok()   { h_pass "$1"; }
 bad()  { h_fail "$@"; }
 
@@ -359,11 +358,11 @@ R1C="$(runner_of "$SB")"
   || bad "(1c) [docfix_submit_fail_cleans] rc=$RC1C submits=$(submit_count "$SB") runner='$R1C' stderr: $ERR1C"
 SB="$SB1"
 { [ -n "$PLAN" ] && head -1 "$PLAN" | grep -q '^---$' \
-    && grep -q '^auto_merge: docs-only-ready$' "$PLAN" \
-    && ! grep -q '^auto_merge: false$' "$PLAN" \
-    && grep -q '## Automouse Hold Justification' "$PLAN"; } \
-  && ok "(2) plan seeded with auto_merge:docs-only-ready + hold section" \
-  || bad "(2) hold plan seeding"
+    && ! grep -qE '^(auto_merge|hold_trigger):' "$PLAN" \
+    && grep -q '^# Stale-docs auto-refresh' "$PLAN" \
+    && grep -q '^## Verification Matrix' "$PLAN"; } \
+  && ok "(2) plan seeded with a title and a matrix, no merge-decision keys" \
+  || bad "(2) plan seeding"
 # Case 2b: the seeded plan must carry rows bin/lib/prefire-verify can run, parsed by the
 # real parser. No matrix means post-plan-now exits 9 and the unattended run wedges.
 # Row 1 is pinned as a whole line (grep -qxF), so a bare or extended row 1 fails.
@@ -373,18 +372,6 @@ PLAN_ROWS="$(. "$(dirname "$REAL_DOCFIX")/lib/plan-matrix-rows.sh"; plan_matrix_
     && grep -qF "$(printf "2\tbin/check-docs --staleness-report | jq -e 'length == 0'")" <<< "$PLAN_ROWS"; } \
   && ok "(2b) [docfix_plan_has_runnable_matrix] seeded plan yields both post-impl matrix rows" \
   || bad "(2b) [docfix_plan_has_runnable_matrix] rc=$PLAN_ROWS_RC rows: $PLAN_ROWS"
-# Case 2c: the fidelity reviewer reads this plan text, so it must name the one .claude/ change
-# the docs-refresh path clause accepts (a rules-file date bump). Asserted on the seeded plan,
-# joined to one line, because the heredoc is unquoted and the sentence is hard-wrapped.
-PLAN_FLAT="$(tr '\n' ' ' < "$PLAN")"
-{ grep -qF '.md file under .claude/rules/ or engine/.claude/rules/' <<< "$PLAN_FLAT" \
-    && grep -qF 'lone, strictly advancing last_verified: bump inside the YAML frontmatter' <<< "$PLAN_FLAT" \
-    && grep -qF 'in a single hunk starting at line 1' <<< "$PLAN_FLAT" \
-    && grep -qF 'every other .claude/ change' <<< "$PLAN_FLAT" \
-    && ! grep -qF 'any .claude/, bin/' <<< "$PLAN_FLAT"; } \
-  && ok "(2c) [docfix_plan_rules_date_only_exception] seeded plan names the rules date-bump exception; no blanket .claude/ hold" \
-  || bad "(2c) [docfix_plan_rules_date_only_exception] plan text: $PLAN_FLAT"
-
 SB="$(build_sandbox)"
 run_docfix "$SB" "docs-stale-refresh-$(date +%Y%m%d)" "" "1" "a.md" >/dev/null
 [ "$(submit_count "$SB")" = 0 ] && ok "(3a) [docfix_no_submit_on_dedupe] dedupe-skip on existing branch (no submit)" \
@@ -442,12 +429,13 @@ H10_BAD="$(grep -vE '^[0-9]+: +[A-Z_]+: \$\{\{ *inputs\.[a-z_]+ *\}\}$' <<<"$H10
   && ok "(H10) docfix-health.yml: every inputs.* reference is an env: entry (no run: interpolation)" \
   || bad "(H10) docfix-health.yml: inputs interpolated outside env: [$H10_BAD]"
 
-# --- Case 8: carry-forward — bin/docfix-run seeds auto_merge:docs-only-ready --
-{ grep -q '^auto_merge: docs-only-ready$' "$REAL_DOCFIX" \
-    && ! grep -q '^auto_merge: false$' "$REAL_DOCFIX" \
-    && grep -q '## Automouse Hold Justification' "$REAL_DOCFIX"; } \
-  && ok "(8) bin/docfix-run: auto_merge:docs-only-ready and hold section preserved" \
-  || bad "(8) carry-forward check"
+# --- Case 8: bin/docfix-run's seeded heredoc carries no merge-decision text ----
+{ ! grep -qE '^(auto_merge|hold_trigger):' "$REAL_DOCFIX" \
+    && ! grep -q 'Automouse Hold Justification' "$REAL_DOCFIX" \
+    && ! grep -q 'Held for human merge unless' "$REAL_DOCFIX" \
+    && grep -q '^# Stale-docs auto-refresh' "$REAL_DOCFIX"; } \
+  && ok "(8) bin/docfix-run: seeded plan keeps its title and drops the merge-decision text" \
+  || bad "(8) seeded heredoc check"
 
 # --- Case 9: --print-schedule -------------------------------------------------
 SB="$(build_sandbox)"
@@ -869,135 +857,14 @@ run_dm_compose() {
     )
 }
 
-# --- Helper: build_veronly_repo ---------------------------------------------
-# Creates a throwaway git repo seeded with:
-#   master branch: ibl5/docs/x.md (last_verified: 2026-01-01), one commit
-#   feature branch: docs-stale-refresh-veronly-test (no extra commits)
-#   plan file: $SB2/home/claude-plans/docs-stale-refresh-veronly-test.md
-#              seeded with auto_merge:false + hold section
-# Prints the sandbox root (SB2). No gh/git shims — veronly cases need real git.
-# Use: R="$SB2/repo"  SLUG="docs-stale-refresh-veronly-test"
-#      PLAN_V="$SB2/home/claude-plans/$SLUG.md"
-build_veronly_repo() {
-    local SB2 R SLUG PLAN_DIR
-    SB2="$(mktemp -d)"
-    R="$SB2/repo"
-    SLUG="docs-stale-refresh-veronly-test"
-    PLAN_DIR="$SB2/home/claude-plans"
-    mkdir -p "$R" "$PLAN_DIR"
-    h_git_repo "$R" --no-commit
-    mkdir -p "$R/ibl5/docs"
-    printf 'last_verified: 2026-01-01\n' > "$R/ibl5/docs/x.md"
-    git -C "$R" add ibl5/docs/x.md
-    git -C "$R" commit -m "initial" >/dev/null 2>&1
-    git -C "$R" checkout -b "$SLUG" >/dev/null 2>&1
-    printf '%s\n' '---' 'auto_merge: false' '---' '' '# Stale-docs auto-refresh' \
-        '' '## Automouse Hold Justification' '' 'auto_merge: false — hold.' \
-        > "$PLAN_DIR/$SLUG.md"
-    printf '%s' "$SB2"
-}
-
-VR_SLUG="docs-stale-refresh-veronly-test"
-
-# --- Helper: veronly_reseed_base --------------------------------------------
-# Rewrites ibl5/docs/x.md on master with the given lines and re-points the feature
-# branch at the new tip, so merge-base..worktree still sees ONLY the case's own
-# edit. For cases whose fixture needs a multi-line base file.
-# Use: veronly_reseed_base "$R" 'line1' 'line2' ...
-veronly_reseed_base() {
-    local R="$1"; shift
-    git -C "$R" checkout -q master
-    printf '%s\n' "$@" > "$R/ibl5/docs/x.md"
-    git -C "$R" commit -qam "reseed base" >/dev/null 2>&1
-    git -C "$R" branch -f "$VR_SLUG" master
-    git -C "$R" checkout -q "$VR_SLUG"
-}
-
-# --- Cases 21-26: bin/docfix-check-veronly predicate -------------------------
-
-# Case 21: valid date bump (only) → rc 0; plan armed; hold section removed
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf 'last_verified: 2026-08-13\n' > "$R/ibl5/docs/x.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 0 ] \
-    && grep -q '^auto_merge: true$' "$PLAN_V" \
-    && ! grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-  && ok "(21) veronly: date-only bump arms the plan (rc 0)" \
-  || bad "(21) veronly: date-only bump"
-
-# Case 22: date bump + extra prose line → rc 1; plan unchanged
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf 'last_verified: 2026-08-13\nextra prose\n' > "$R/ibl5/docs/x.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] \
-    && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-  && ok "(22) veronly: prose change holds plan (rc 1)" \
-  || bad "(22) veronly: prose change"
-
-# Case 23: date bump + new file git-added → rc 1 (non-M status in name-status)
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf 'last_verified: 2026-08-13\n' > "$R/ibl5/docs/x.md"
-printf 'new doc\n' > "$R/ibl5/docs/new.md"
-git -C "$R" add ibl5/docs/new.md
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V"; } \
-  && ok "(23) veronly: staged new file holds (rc 1)" \
-  || bad "(23) veronly: staged new file"
-
-# Case 24: date bump + untracked file → rc 1 (untracked guard fires first)
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf 'last_verified: 2026-08-13\n' > "$R/ibl5/docs/x.md"
-printf 'untracked\n' > "$R/ibl5/docs/untracked.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V"; } \
-  && ok "(24) veronly: untracked file holds (rc 1)" \
-  || bad "(24) veronly: untracked file"
-
-# Case 25: backwards date (2025-12-31 < 2026-01-01) → rc 1
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf 'last_verified: 2025-12-31\n' > "$R/ibl5/docs/x.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V"; } \
-  && ok "(25) veronly: backwards date holds (rc 1)" \
-  || bad "(25) veronly: backwards date"
-
-# Case 26: empty diff (branch identical to base) → rc 1
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V"; } \
-  && ok "(26) veronly: empty diff holds (rc 1)" \
-  || bad "(26) veronly: empty diff"
-
-# --- Case 27: static — bin/docfix-split calls veronly; the prompt never runs it -
-# The prompt names bin/post-plan-now and bin/docfix-check-veronly only in the one
-# sentence that forbids running them; the old instructions to run them are gone.
+# --- Case 27: static — neither the split nor the prompt names the retired check script --
 PROMPT27="$(grep '^PROMPT=' "$REAL_DOCFIX")"
-PROMPT27_REST="${PROMPT27/Do not run bin\/post-plan-now or bin\/docfix-check-veronly/}"
-{ grep -qF 'docfix-check-veronly' "$REPO_ROOT/bin/docfix-split" \
-    && grep -qF 'Do not run bin/post-plan-now or bin/docfix-check-veronly' <<< "$PROMPT27" \
-    && ! grep -qF 'post-plan-now' <<< "$PROMPT27_REST" \
-    && ! grep -qF 'docfix-check-veronly' <<< "$PROMPT27_REST"; } \
-  && ok "(27) veronly: bin/docfix-split calls veronly; the prompt names neither bin/post-plan-now nor docfix-check-veronly outside its prohibition" \
-  || bad "(27) veronly: split lacks the veronly call, or the prompt still tells claude to run post-plan-now or veronly"
+{ ! grep -qF 'docfix-check-veronly' "$REPO_ROOT/bin/docfix-split" \
+    && ! grep -qF 'docfix-check-veronly' <<< "$PROMPT27" \
+    && grep -qF 'Do not run bin/post-plan-now, and never open a PR' <<< "$PROMPT27" \
+    && [ ! -e "$REPO_ROOT/bin/docfix-check-veronly" ]; } \
+  && ok "(27) bin/docfix-split and the prompt no longer name the retired check script" \
+  || bad "(27) the retired check script is still named or present"
 
 # --- Cases 28-31: bin/docfix-run dedupe and fail-closed gates ----------------
 
@@ -1005,29 +872,29 @@ PROMPT27_REST="${PROMPT27/Do not run bin\/post-plan-now or bin\/docfix-check-ver
 SB="$(build_sandbox)"
 SHIM_PR_UNARMED="docs-stale-refresh-20260703" run_docfix "$SB" "" "" "1" "a.md" >/dev/null
 [ "$(submit_count "$SB")" = 0 ] \
-  && ok "(28) [docfix_no_submit_on_dedupe] veronly: unarmed-PR dedupe skips (no submit)" \
-  || bad "(28) veronly: unarmed-PR dedupe"
+  && ok "(28) [docfix_no_submit_on_dedupe] unarmed-PR dedupe skips (no submit)" \
+  || bad "(28) unarmed-PR dedupe"
 
 # Case 29: prior-day SHIM_BRANCH_OUT + empty SHIM_PR_UNARMED → one submit
 SB="$(build_sandbox)"
 SHIM_PR_UNARMED="" run_docfix "$SB" "docs-stale-refresh-20260703" "" "1" "a.md" >/dev/null
 [ "$(submit_count "$SB")" = 1 ] \
-  && ok "(29) [docfix_submit_on_launch] veronly: prior-day branch allows today's run (one submit)" \
-  || bad "(29) veronly: prior-day branch blocked today's run"
+  && ok "(29) [docfix_submit_on_launch] prior-day branch allows today's run (one submit)" \
+  || bad "(29) prior-day branch blocked today's run"
 
 # Case 30: today's SHIM_BRANCH_OUT → branch dedupe skips (no submit)
 SB="$(build_sandbox)"
 run_docfix "$SB" "docs-stale-refresh-$(date +%Y%m%d)" "" "1" "a.md" >/dev/null
 [ "$(submit_count "$SB")" = 0 ] \
-  && ok "(30) [docfix_no_submit_on_dedupe] veronly: today's branch dedupe skips (no submit)" \
-  || bad "(30) veronly: today's branch dedupe"
+  && ok "(30) [docfix_no_submit_on_dedupe] today's branch dedupe skips (no submit)" \
+  || bad "(30) today's branch dedupe"
 
 # Case 31: SHIM_GH_FAIL=1 → fail-closed skip (no submit)
 SB="$(build_sandbox)"
 SHIM_GH_FAIL=1 run_docfix "$SB" "" "" "1" "a.md" >/dev/null
 [ "$(submit_count "$SB")" = 0 ] \
-  && ok "(31) [docfix_no_submit_on_dedupe] veronly: gh-fail skips fail-closed (no submit)" \
-  || bad "(31) veronly: gh-fail should skip"
+  && ok "(31) [docfix_no_submit_on_dedupe] gh-fail skips fail-closed (no submit)" \
+  || bad "(31) gh-fail should skip"
 
 # Case 31b: only `gh api .../pulls/N/files` fails → fail-closed skip, exit 75, no submit.
 SB="$(build_sandbox)"
@@ -1298,107 +1165,6 @@ V8="$(env -i IBL5_USAGE_GATE_STATE_DIR="$IBL5_USAGE_GATE_STATE_DIR" IBL5_USAGE_C
   || bad "(H8) health lib: empty-env got [$V8]"
 rm -rf "$SBH"
 
-# --- Cases 41-47: bin/docfix-check-veronly boundaries ------------------------
-# Verification Matrix rows 11-14, 18, 19: the fail-open holes the predicate is
-# the sole defense against. Each asserts the verdict LINE, not just the exit
-# code, so a case cannot pass by holding for an unrelated reason.
-
-# Case 41: renamed file → rc 1 (name-status is R/D+A, never M)
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-git -C "$R" mv ibl5/docs/x.md ibl5/docs/y.md
-printf 'last_verified: 2026-08-13\n' > "$R/ibl5/docs/y.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'non-M change in diff'; } \
-  && ok "(41) veronly: renamed file holds (rc 1, non-M status)" \
-  || bad "(41) veronly: renamed file"
-
-# Case 42: deleted file → rc 1 (status D)
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-git -C "$R" rm -q ibl5/docs/x.md
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF "status 'D'"; } \
-  && ok "(42) veronly: deleted file holds (rc 1, status D)" \
-  || bad "(42) veronly: deleted file"
-
-# Case 43: equal date → rc 1. The pair is realized by MOVING the date line, the
-# only way a diff carries a -/+ last_verified pair whose dates are identical.
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'body'
-printf '%s\n' 'body' 'last_verified: 2026-01-01' > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'not strictly advancing'; } \
-  && ok "(43) veronly: equal date holds (rc 1, not strictly advancing)" \
-  || bad "(43) veronly: equal date"
-
-# Case 44: malformed date (2026-8-9) → rc 1 on the anchored regex
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf 'last_verified: 2026-8-9\n' > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'non-date change line'; } \
-  && ok "(44) veronly: malformed date holds (rc 1)" \
-  || bad "(44) veronly: malformed date"
-
-# Case 45: two last_verified pairs in one file (fenced example + real
-# frontmatter) → rc 1. Both dates advance, so only the pair count catches it.
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' '' 'example:' 'last_verified: 2026-01-01'
-printf '%s\n' 'last_verified: 2026-08-13' '' 'example:' 'last_verified: 2026-08-13' \
-    > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'more than 1 last_verified pair'; } \
-  && ok "(45) veronly: two date pairs in one file hold (rc 1)" \
-  || bad "(45) veronly: two date pairs"
-
-# Case 46: the base has '---' / last_verified / '---' (3 lines); the new file
-# has only the advanced date (1 line).  The hunk is 3 removed / 1 added, so
-# pair_hunk() fires "unpaired change lines".  This discriminating power depends
-# on the trailing space in "--- " — dropping it would let the --- delimiters be
-# skipped as header lines, leaving a 1/1 pair that would PASS instead of HOLD.
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" '---' 'last_verified: 2026-01-01' '---'
-printf '%s\n' 'last_verified: 2026-08-13' > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'unpaired change lines'; } \
-  && ok "(46) veronly: removed --- delimiter holds (rc 1, unpaired hunk)" \
-  || bad "(46) veronly: removed --- delimiter"
-
-# Case 47: valid date bump but the plan file is gone → rc 2, no silent grant
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf 'last_verified: 2026-08-13\n' > "$R/ibl5/docs/x.md"
-rm -f "$PLAN_V"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 2 ] && [ ! -f "$PLAN_V" ] \
-    && printf '%s' "$VOUT" | grep -qF 'plan file not found'; } \
-  && ok "(47) veronly: missing plan file is rc 2, not a grant" \
-  || bad "(47) veronly: missing plan file"
-
 # --- Cases 20a-23 (plan matrix #13-16): prompt-safety + fail-closed guard --------
 
 # Case 20a (plan #13): injection chars in SIG — not executed, written literally to the runner.
@@ -1453,9 +1219,8 @@ RC23=$?
     && grep -qF 'NEVER SWAP A FIGURE WITHOUT RE-READING ITS SENTENCE' "$REAL_DOCFIX" \
     && grep -qF '## Addendum' "$REAL_DOCFIX" \
     && grep -qF '## Content rewritten' "$REAL_DOCFIX" \
-    && grep -qF 'ibl5/classes/*/README.md' "$REAL_DOCFIX" \
     && grep -qF 'Commit all of your work, then stop.' "$REAL_DOCFIX"; } \
-  && ok "(48) prompt: ADR append-only + figure-resubstitution + content-rewrite disclosure + allowlist + stop-at-commit clauses present" \
+  && ok "(48) prompt: ADR append-only + figure-resubstitution + content-rewrite disclosure + stop-at-commit clauses present" \
   || bad "(48) prompt: an append-only/disclosure clause was dropped from \$PROMPT"
 
 # --- Case 48b: static — launch keeps --effort low and the prompt demands a real check
@@ -1654,644 +1419,6 @@ else
       && ok "(48g) contract rejects all 5 command/flag mutations"
 fi
 
-# --- Cases 49-64: bin/docfix-check-veronly numeric-pass + boundary cases ------
-
-# Helper: seed a file in master, re-point the feature branch, check it out.
-# veronly_add_master "$R" "rel/path" "line1" "line2" ...
-veronly_add_master() {
-    local R="$1" RELPATH="$2"; shift 2
-    git -C "$R" checkout -q master
-    mkdir -p "$R/$(dirname "$RELPATH")"
-    printf '%s\n' "$@" > "$R/$RELPATH"
-    git -C "$R" add "$RELPATH"
-    git -C "$R" commit -qm "add $RELPATH" >/dev/null 2>&1
-    git -C "$R" branch -f "$VR_SLUG" master
-    git -C "$R" checkout -q "$VR_SLUG"
-}
-
-# Frontmatter fixture: line 1 ---, 2 description, 3 paths, 4 last_verified, 5 ---, body from 6.
-veronly_seed_fm() {   # veronly_seed_fm "$R" relpath date body...   (commits to master, re-points branch)
-    local R="$1" RELPATH="$2" D="$3"; shift 3
-    veronly_add_master "$R" "$RELPATH" '---' 'description: fixture' 'paths: "ibl5/**"' "last_verified: $D" '---' "$@"
-}
-write_fm() {          # write_fm "$R" relpath date body...           (working-tree edit only)
-    local R="$1" RELPATH="$2" D="$3"; shift 3
-    printf '%s\n' '---' 'description: fixture' 'paths: "ibl5/**"' "last_verified: $D" '---' "$@" > "$R/$RELPATH"
-}
-veronly_run() {       # veronly_run "$R" "$SB2" → sets VOUT, VRC
-    VOUT="$( cd "$1" && HOME="$2/home" DOCFIX_BASE_REF=master "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-}
-
-# Case 49: date-only bump in ibl5/docs/decisions/0002.md (PR #2059 shape) → PASS
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_add_master "$R" "ibl5/docs/decisions/0002.md" "last_verified: 2026-01-01"
-printf 'last_verified: 2026-09-02\n' > "$R/ibl5/docs/decisions/0002.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 0 ] \
-    && grep -q '^auto_merge: true$' "$PLAN_V" \
-    && ! grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-  && ok "(49) veronly: date-only bump in decisions/0002.md arms the plan (rc 0, PR #2059 shape)" \
-  || bad "(49) veronly: PR #2059 shape date-only bump"
-
-# Case 50: date bump + 1R/3A prose expansion (0026 shape) → HOLD unpaired
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'one prose line'
-printf '%s\n' 'last_verified: 2026-09-02' 'prose line a' 'prose line b' 'prose line c' \
-    > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'unpaired change lines'; } \
-  && ok "(50) veronly: date + 1R/3A prose expansion holds (rc 1, 0026 shape)" \
-  || bad "(50) veronly: 0026 shape (date + prose expansion)"
-
-# Case 51: date bump + pure 10-line addendum insertion (0034 shape) → HOLD unpaired.
-# 8 body lines separate the date hunk from the insertion hunk (>6 lines needed to
-# prevent context overlap with -U3 default).
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8'
-printf '%s\n' 'last_verified: 2026-09-02' 'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' \
-    '## Addendum' 'a1' 'a2' 'a3' 'a4' 'a5' 'a6' 'a7' 'a8' 'a9' 'a10' \
-    > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'unpaired change lines'; } \
-  && ok "(51) veronly: date + pure 10-line addendum insertion holds (rc 1, 0034 shape)" \
-  || bad "(51) veronly: 0034 shape (date + 10-line addendum insertion)"
-
-# Case 52: date bump + pure 8-line addendum insertion (0077 shape) → HOLD unpaired
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8'
-printf '%s\n' 'last_verified: 2026-09-02' 'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' \
-    '## Addendum' 'a1' 'a2' 'a3' 'a4' 'a5' 'a6' 'a7' 'a8' \
-    > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'unpaired change lines'; } \
-  && ok "(52) veronly: date + pure 8-line addendum insertion holds (rc 1, 0077 shape)" \
-  || bad "(52) veronly: 0077 shape (date + 8-line addendum insertion)"
-
-# Case 53: all six 0002/0026/0034/0068/0077/0078 shapes in one branch → HOLD.
-# 0002 alone would PASS; 0026/0034/0068/0077/0078 each hold; fail-closed fires
-# on the first HOLD file encountered.
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-git -C "$R" checkout -q master
-mkdir -p "$R/ibl5/docs/decisions"
-printf '%s\n' 'last_verified: 2026-01-01' > "$R/ibl5/docs/decisions/0002.md"
-printf '%s\n' 'last_verified: 2026-01-01' 'old prose' > "$R/ibl5/docs/decisions/0026.md"
-printf '%s\n' 'last_verified: 2026-01-01' \
-    'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' > "$R/ibl5/docs/decisions/0034.md"
-printf '%s\n' 'last_verified: 2026-01-01' 'old prose' > "$R/ibl5/docs/decisions/0068.md"
-printf '%s\n' 'last_verified: 2026-01-01' \
-    'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' > "$R/ibl5/docs/decisions/0077.md"
-printf '%s\n' 'last_verified: 2026-01-01' 'old prose' > "$R/ibl5/docs/decisions/0078.md"
-git -C "$R" add ibl5/docs/decisions/
-git -C "$R" commit -qm "add six shapes" >/dev/null 2>&1
-git -C "$R" branch -f "$VR_SLUG" master
-git -C "$R" checkout -q "$VR_SLUG"
-printf '%s\n' 'last_verified: 2026-09-02' > "$R/ibl5/docs/decisions/0002.md"
-printf '%s\n' 'last_verified: 2026-09-02' 'new prose a' 'new prose b' 'new prose c' \
-    > "$R/ibl5/docs/decisions/0026.md"
-printf '%s\n' 'last_verified: 2026-09-02' \
-    'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' \
-    '## Addendum' 'a1' 'a2' 'a3' 'a4' 'a5' 'a6' 'a7' 'a8' 'a9' 'a10' \
-    > "$R/ibl5/docs/decisions/0034.md"
-printf '%s\n' 'last_verified: 2026-09-02' 'new prose d' 'new prose e' \
-    > "$R/ibl5/docs/decisions/0068.md"
-printf '%s\n' 'last_verified: 2026-09-02' \
-    'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' \
-    '## Addendum' 'a1' 'a2' 'a3' 'a4' 'a5' 'a6' 'a7' 'a8' \
-    > "$R/ibl5/docs/decisions/0077.md"
-printf '%s\n' 'last_verified: 2026-09-02' 'new prose f' 'new prose g' \
-    > "$R/ibl5/docs/decisions/0078.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V"; } \
-  && ok "(53) veronly: all six PR shapes in one branch holds (rc 1, fail-closed)" \
-  || bad "(53) veronly: all six shapes in one branch"
-
-# Case 54: gitleaks @v2→@v3 numeric edit + advancing date in decisions/0034x.md → PASS
-SB2_54="$(build_veronly_repo)"
-R54="$SB2_54/repo"
-PLAN_V54="$SB2_54/home/claude-plans/$VR_SLUG.md"
-veronly_add_master "$R54" "ibl5/docs/decisions/0034x.md" \
-    "last_verified: 2026-01-01" \
-    "uses: gitleaks/gitleaks-action@v2"
-printf '%s\n' 'last_verified: 2026-09-02' 'uses: gitleaks/gitleaks-action@v3' \
-    > "$R54/ibl5/docs/decisions/0034x.md"
-VOUT="$( cd "$R54" && HOME="$SB2_54/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 0 ] \
-    && grep -q '^auto_merge: true$' "$PLAN_V54" \
-    && ! grep -q '## Automouse Hold Justification' "$PLAN_V54"; } \
-  && ok "(54) veronly: gitleaks @v2→@v3 + advancing date arms the plan (rc 0)" \
-  || bad "(54) veronly: numeric @v2→@v3 + date should PASS"
-
-# Case 55: 147→17 call-sites numeric edit + advancing date → PASS
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' '147 call sites across 16 files'
-printf '%s\n' 'last_verified: 2026-09-02' '17 call sites across 16 files' \
-    > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 0 ] \
-    && grep -q '^auto_merge: true$' "$PLAN_V" \
-    && ! grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-  && ok "(55) veronly: 147→17 call-sites numeric edit + advancing date arms the plan (rc 0)" \
-  || bad "(55) veronly: call-site count numeric edit + date should PASS"
-
-# Case 56: same call-site numeric edit, no date change → HOLD numeric without date
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' '147 call sites across 16 files'
-printf '%s\n' 'last_verified: 2026-01-01' '17 call sites across 16 files' \
-    > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'numeric change without a last_verified bump'; } \
-  && ok "(56) veronly: numeric edit without date change holds (rc 1)" \
-  || bad "(56) veronly: numeric edit without date should HOLD"
-
-# Case 57: same call-site numeric edit, date present but equal → HOLD not advancing
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' '147 call sites across 16 files'
-printf '%s\n' 'last_verified: 2026-01-01' '17 call sites across 16 files' \
-    > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'numeric change without a last_verified bump'; } \
-  && ok "(57) veronly: numeric edit with equal date holds (rc 1)" \
-  || bad "(57) veronly: numeric edit with equal date should HOLD"
-
-# Case 58: M change to .github/workflows/gitleaks.yml (@v2→@v3) → HOLD, path outside docfix allowlist
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-git -C "$R" checkout -q master
-mkdir -p "$R/.github/workflows"
-printf '%s\n' 'uses: gitleaks/gitleaks-action@v2' > "$R/.github/workflows/gitleaks.yml"
-git -C "$R" add .github/workflows/gitleaks.yml
-git -C "$R" commit -qm "add gitleaks workflow" >/dev/null 2>&1
-git -C "$R" branch -f "$VR_SLUG" master
-git -C "$R" checkout -q "$VR_SLUG"
-printf '%s\n' 'uses: gitleaks/gitleaks-action@v3' > "$R/.github/workflows/gitleaks.yml"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-VR_NAMES_GITLEAKS=1
-grep -qF '.github/workflows/gitleaks.yml' <<< "$VOUT" && VR_NAMES_GITLEAKS=0  # wiring-match-ok: reads the run output for the held path
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'path outside docfix allowlist' \
-    && [ "$VR_NAMES_GITLEAKS" -eq 0 ]; } \
-  && ok "(58) veronly: M change outside the docfix allowlist holds (rc 1, path guard fires)" \
-  || bad "(58) veronly: path outside docfix allowlist should HOLD"
-
-# Case 59: 2R/1A hunk (two removed, one added) → HOLD unpaired change lines
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'line a' 'line b'
-printf '%s\n' 'last_verified: 2026-09-02' 'line c' > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'unpaired change lines'; } \
-  && ok "(59) veronly: 2R/1A hunk holds (rc 1, unpaired change lines)" \
-  || bad "(59) veronly: 2R/1A hunk should HOLD"
-
-# Case 60: 0R/1A pure insertion alongside an advancing date → HOLD unpaired.
-# The insertion is far enough from the date to be in a separate 0/1 hunk.
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8'
-printf '%s\n' 'last_verified: 2026-09-02' 'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' \
-    'new line' > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'unpaired change lines'; } \
-  && ok "(60) veronly: 0R/1A pure insertion alongside advancing date holds (rc 1)" \
-  || bad "(60) veronly: 0R/1A insertion should HOLD"
-
-# Case 61: word-only edit (no digits) + advancing date → HOLD non-numeric change line
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'the cache is warm'
-printf '%s\n' 'last_verified: 2026-09-02' 'the cache is cold' > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'non-numeric change line'; } \
-  && ok "(61) veronly: word-only edit holds (rc 1, non-numeric change line)" \
-  || bad "(61) veronly: word-only edit should HOLD"
-
-# Case 62: line moved within the file (identical text, no digit changed) → HOLD no numeric difference
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' 'moved line'
-printf '%s\n' 'moved line' 'last_verified: 2026-09-02' 'b1' 'b2' 'b3' 'b4' 'b5' 'b6' 'b7' 'b8' \
-    > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && ( printf '%s' "$VOUT" | grep -qF 'change line with no numeric difference' \
-      || printf '%s' "$VOUT" | grep -qF 'unpaired change lines' ); } \
-  && ok "(62) veronly: moved line holds (rc 1, no numeric difference or unpaired)" \
-  || bad "(62) veronly: moved line should HOLD"
-
-# Case 63: change line whose text already contains __NUM__ → HOLD mask placeholder
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_reseed_base "$R" 'last_verified: 2026-01-01' 'count: __NUM__ items'
-printf '%s\n' 'last_verified: 2026-09-02' 'count: __NUM__ things' > "$R/ibl5/docs/x.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF 'mask placeholder'; } \
-  && ok "(63) veronly: __NUM__ literal in change line holds (rc 1, mask placeholder)" \
-  || bad "(63) veronly: __NUM__ literal in change line should HOLD"
-
-# Case 64: case 54's PASSing repo re-run → rc 0, plan byte-identical (idempotent)
-BEFORE64="$(cat "$PLAN_V54")"
-VOUT="$( cd "$R54" && HOME="$SB2_54/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-AFTER64="$(cat "$PLAN_V54")"
-{ [ "$VRC" -eq 0 ] \
-    && [ "$BEFORE64" = "$AFTER64" ] \
-    && grep -q '^auto_merge: true$' "$PLAN_V54"; } \
-  && ok "(64) veronly: re-run on armed plan is rc 0 and plan is byte-identical (idempotent)" \
-  || bad "(64) veronly: idempotency re-run"
-
-# Case 65: hold section with hold-check sub-lines and verification matrix heading → matrix survives
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf '%s\n' 'last_verified: 2026-01-01' > "$R/ibl5/docs/x.md"
-git -C "$R" commit -qam "reseed base" >/dev/null 2>&1
-git -C "$R" branch -f "$VR_SLUG" master
-git -C "$R" checkout -q "$VR_SLUG"
-printf '%s\n' '---' 'auto_merge: false' '---' '' '# Stale-docs auto-refresh' \
-    '' '## Automouse Hold Justification' '' '**Category:** test' \
-    '**Decision:** verifying range' '**Discharged by matrix rows:** 39, 43' \
-    '' '## Verification Matrix' \
-    > "$PLAN_V"
-printf '%s\n' 'last_verified: 2026-09-16' > "$R/ibl5/docs/x.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 0 ] \
-    && grep -q '## Verification Matrix' "$PLAN_V" \
-    && ! grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-  && ok "(65) veronly: hold section with hold-check sub-lines deletes correctly, matrix survives (rc 0)" \
-  || bad "(65) veronly: hold-check sub-lines and matrix range"
-
-# --- Cases 66-70: docfix allowlist widened to ibl5/classes/*/README.md --------
-
-# Case 66: ibl5/classes/EventLog/README.md date bump + 157→159 same-line swap → PASS, plan armed
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_add_master "$R" "ibl5/classes/EventLog/README.md" \
-    'last_verified: 2026-01-01' 'Logged from 157 call sites.'
-printf '%s\n' 'last_verified: 2026-09-24' 'Logged from 159 call sites.' \
-    > "$R/ibl5/classes/EventLog/README.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 0 ] \
-    && printf '%s' "$VOUT" | grep -qF 'PASS — armed' \
-    && grep -q '^auto_merge: true$' "$PLAN_V" \
-    && ! grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-  && ok "(66) veronly: class README date bump + numeric swap arms the plan (rc 0)" \
-  || bad "(66) veronly: ibl5/classes/*/README.md should PASS and arm"
-
-# Assertion helpers for the tier-2 cases (read VRC, VOUT, PLAN_V from the caller).
-# expect_pass "label"            → rc 0, 'PASS — armed', auto_merge: true, no hold section
-# expect_hold "label" "token"    → rc 1, auto_merge: false, hold section present, token in VOUT
-expect_pass() {
-    { [ "$VRC" -eq 0 ] \
-        && grep -qF -- 'PASS — armed' <<< "$VOUT" \
-        && grep -q '^auto_merge: true$' "$PLAN_V" \
-        && ! grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-      && ok "$1" || bad "$1 (rc=$VRC: $VOUT)"
-}
-expect_hold() {
-    { [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-        && grep -q '## Automouse Hold Justification' "$PLAN_V" \
-        && grep -qF -- "$2" <<< "$VOUT"; } \
-      && ok "$1" || bad "$1 (rc=$VRC: $VOUT)"
-}
-
-# Case 67: .claude/rules/x.md frontmatter date-bump-only → PASS (tier 2: agent-steering markdown)
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 'body'
-write_fm "$R" .claude/rules/x.md 2026-09-30 'body'
-veronly_run "$R" "$SB2"
-expect_pass "(67) veronly: .claude/rules date-only bump arms the plan (tier 2)"
-
-# Case 68a: mixed diff — allowed class README + .claude/rules/x.md (PR #2383 shape) → PASS.
-# Row-order note: every tier-2 path (.claude/, AGENTS.md, CLAUDE.md) sorts before ibl5/ in
-# git's byte order, so a tier-1-first mixed diff cannot be fabricated; both failing-row
-# positions are instead covered by 78a/78b below.
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 'body'
-veronly_add_master "$R" "ibl5/classes/EventLog/README.md" 'last_verified: 2026-01-01'
-write_fm "$R" .claude/rules/x.md 2026-09-30 'body'
-printf 'last_verified: 2026-09-30\n' > "$R/ibl5/classes/EventLog/README.md"
-veronly_run "$R" "$SB2"
-expect_pass "(68a) veronly: mixed .claude/rules + class README date bumps arm the plan"
-
-# Case 68b: same mixed shape but the second path is ibl5/classes/EventLog/notes.md
-# (not README.md, outside the allowlist) → HOLD
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 'body'
-veronly_add_master "$R" "ibl5/classes/EventLog/notes.md" 'last_verified: 2026-01-01'
-write_fm "$R" .claude/rules/x.md 2026-09-30 'body'
-printf 'last_verified: 2026-09-30\n' > "$R/ibl5/classes/EventLog/notes.md"
-veronly_run "$R" "$SB2"
-expect_hold "(68b) veronly: tier-2 date bump plus notes.md holds (rc 1)" \
-    "path outside docfix allowlist: 'ibl5/classes/EventLog/notes.md'"
-
-# Case 69: repo-root CLAUDE.md frontmatter date-bump-only → PASS
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" CLAUDE.md 2026-01-01 'body'
-write_fm "$R" CLAUDE.md 2026-09-30 'body'
-veronly_run "$R" "$SB2"
-expect_pass "(69) veronly: CLAUDE.md date-only bump arms the plan"
-
-# Case 70: ibl5/foo/README.md date-bump-only (README outside the allowlist) → HOLD
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_add_master "$R" "ibl5/foo/README.md" 'last_verified: 2026-01-01'
-printf 'last_verified: 2026-09-24\n' > "$R/ibl5/foo/README.md"
-VOUT="$( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" 2>&1 )" && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] && grep -q '^auto_merge: false$' "$PLAN_V" \
-    && printf '%s' "$VOUT" | grep -qF "path outside docfix allowlist: 'ibl5/foo/README.md'"; } \
-  && ok "(70) veronly: README outside ibl5/classes/*/ holds (rc 1)" \
-  || bad "(70) veronly: ibl5/foo/README.md should HOLD"
-
-# --- Cases 71-80: tier-2 (agent-steering markdown) frontmatter date-bump guard ---
-BODY157='Logged from 157 call sites.'
-
-# Case 71: date bump + body numeric swap → 2 hunks → HOLD (steering files take the date-only path)
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 "$BODY157"
-write_fm "$R" .claude/rules/x.md 2026-09-30 'Logged from 159 call sites.'
-veronly_run "$R" "$SB2"
-expect_hold "(71) veronly: steering date + body numeric swap holds (2 hunks)" \
-    "steering file '.claude/rules/x.md': expected exactly 1 hunk, found 2"
-
-# Case 72: date bump + adjacent paths: edit → 1 hunk, 2 pairs → HOLD. The -U0 header
-# '@@ -3,2 +3,2 @@' trips the one-line-replacement guard before the -/+ pair-count check runs
-# (that count check is defensive; a 1-line header can only carry one pair).
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 "$BODY157"
-printf '%s\n' '---' 'description: fixture' 'paths: "bin/**"' 'last_verified: 2026-09-30' '---' "$BODY157" \
-    > "$R/.claude/rules/x.md"
-veronly_run "$R" "$SB2"
-expect_hold "(72) veronly: steering date + adjacent paths edit holds (2 pairs)" \
-    "steering file '.claude/rules/x.md': hunk is not a one-line replacement: @@ -3,2 +3,2 @@"
-
-# Case 72b: the -/+ pair-count guard in check_steering_date_only. Case 72 stops at the
-# hunk-header check, and a one-line '@@ -N +N @@' header from real git output always
-# carries 1 removed / 1 added, so the guard is only reachable when the line counter
-# drops a row: a removed body line '-- old' renders as '--- old', which the
-# diff-header skip pattern ("--- "*) swallows. Result: 1 hunk, 0 removed / 1 added.
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 '-- old'
-write_fm "$R" .claude/rules/x.md 2026-01-01 'new'
-veronly_run "$R" "$SB2"
-expect_hold "(72b) veronly: steering unpaired -/+ count holds (0 removed / 1 added)" \
-    "steering file '.claude/rules/x.md': expected exactly one -/+ line pair, found 0 removed / 1 added"
-
-# Case 73b: backwards date → HOLD
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 "$BODY157"
-write_fm "$R" .claude/rules/x.md 2025-12-31 "$BODY157"
-veronly_run "$R" "$SB2"
-expect_hold "(73b) veronly: steering backwards date holds" \
-    "date not strictly advancing '2026-01-01' → '2025-12-31'"
-
-# Case 73c: CRLF on the date line → new line fails DATE_RE → HOLD
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 "$BODY157"
-{ printf '%s\n' '---' 'description: fixture' 'paths: "ibl5/**"'
-  printf 'last_verified: 2026-01-01\r\n'
-  printf '%s\n' '---' "$BODY157"; } > "$R/.claude/rules/x.md"
-veronly_run "$R" "$SB2"
-expect_hold "(73c) veronly: steering CRLF date line holds" "change line is not a last_verified date"
-
-# Case 74a: fenced last_verified on line 7 (inside body) bumped → HOLD outside frontmatter
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 '```yaml' 'last_verified: 2026-01-01' '```'
-write_fm "$R" .claude/rules/x.md 2026-01-01 '```yaml' 'last_verified: 2026-09-30' '```'
-veronly_run "$R" "$SB2"
-expect_hold "(74a) veronly: steering fenced last_verified outside frontmatter holds" \
-    "last_verified line 7 is outside the frontmatter (closing --- at line 5)"
-
-# Case 74b: base blob has no frontmatter → HOLD
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_add_master "$R" .claude/rules/x.md 'last_verified: 2026-01-01'
-printf 'last_verified: 2026-09-30\n' > "$R/.claude/rules/x.md"
-veronly_run "$R" "$SB2"
-expect_hold "(74b) veronly: steering file without frontmatter holds" \
-    "base blob has no closed YAML frontmatter"
-
-# Case 75: .claude/hooks/x.sh (not markdown) → HOLD outside allowlist
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_add_master "$R" .claude/hooks/x.sh 'last_verified: 2026-01-01'
-printf 'last_verified: 2026-09-30\n' > "$R/.claude/hooks/x.sh"
-veronly_run "$R" "$SB2"
-expect_hold "(75) veronly: .claude/hooks/x.sh holds (only .claude/*.md is tier 2)" \
-    "path outside docfix allowlist: '.claude/hooks/x.sh'"
-
-# Case 76a: AGENTS.md date-only → PASS
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" AGENTS.md 2026-01-01 'body'
-write_fm "$R" AGENTS.md 2026-09-30 'body'
-veronly_run "$R" "$SB2"
-expect_pass "(76a) veronly: AGENTS.md date-only bump arms the plan"
-
-# Case 76b: AGENTS.md date bump + body edit → HOLD 2 hunks
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" AGENTS.md 2026-01-01 'body'
-write_fm "$R" AGENTS.md 2026-09-30 'body two'
-veronly_run "$R" "$SB2"
-expect_hold "(76b) veronly: AGENTS.md date + body edit holds" \
-    "steering file 'AGENTS.md': expected exactly 1 hunk, found 2"
-
-# Case 76c: ibl5/CLAUDE.md (not repo-root) → HOLD outside allowlist
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" ibl5/CLAUDE.md 2026-01-01 'body'
-write_fm "$R" ibl5/CLAUDE.md 2026-09-30 'body'
-veronly_run "$R" "$SB2"
-expect_hold "(76c) veronly: ibl5/CLAUDE.md holds (only repo-root CLAUDE.md is tier 2)" \
-    "path outside docfix allowlist: 'ibl5/CLAUDE.md'"
-
-# Case 77a: mode change 100644 → 100755 with unchanged content → HOLD
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 'body'
-git -C "$R" config core.fileMode true
-chmod 755 "$R/.claude/rules/x.md"
-veronly_run "$R" "$SB2"
-expect_hold "(77a) veronly: steering mode change holds" \
-    "mode/type is not a regular 100644 file on both sides (100644 → 100755)"
-
-# Case 77b: symlink retarget (120000 → 120000) → HOLD
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-git -C "$R" checkout -q master
-mkdir -p "$R/.claude/rules"
-printf 'last_verified: 2026-01-01\n' > "$R/.claude/rules/y.md"
-printf 'last_verified: 2026-01-01\n' > "$R/.claude/rules/y2.md"
-ln -s y.md "$R/.claude/rules/x.md"
-git -C "$R" add .claude/rules
-git -C "$R" commit -qm "add symlink fixture" >/dev/null 2>&1
-git -C "$R" branch -f "$VR_SLUG" master
-git -C "$R" checkout -q "$VR_SLUG"
-ln -sfn y2.md "$R/.claude/rules/x.md"
-veronly_run "$R" "$SB2"
-expect_hold "(77b) veronly: steering symlink retarget holds" "(120000 → 120000)"
-
-# Case 78a: tier-2 body-only edit + a tier-1 date bump → HOLD on the steering file
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 "$BODY157"
-veronly_add_master "$R" ibl5/docs/x.md 'last_verified: 2026-01-01'
-write_fm "$R" .claude/rules/x.md 2026-01-01 'Logged from 157 sites now.'
-printf 'last_verified: 2026-09-30\n' > "$R/ibl5/docs/x.md"
-veronly_run "$R" "$SB2"
-expect_hold "(78a) veronly: steering body edit holds even beside a clean tier-1 bump" \
-    "steering file '.claude/rules/x.md'"
-
-# Case 78b: clean tier-2 date bump + a tier-1 file with an unpaired line → HOLD on the tier-1 file
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/rules/x.md 2026-01-01 "$BODY157"
-veronly_add_master "$R" ibl5/docs/x.md 'last_verified: 2026-01-01'
-write_fm "$R" .claude/rules/x.md 2026-09-30 "$BODY157"
-printf '%s\n' 'last_verified: 2026-09-30' 'new prose' > "$R/ibl5/docs/x.md"
-veronly_run "$R" "$SB2"
-expect_hold "(78b) veronly: clean steering bump does not mask a later unpaired tier-1 file" \
-    "unpaired change lines in 'ibl5/docs/x.md'"
-
-# Case 79: PR #2559 replay — environment.md (list-style paths) + ADR date bumps → PASS
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_add_master "$R" .claude/rules/environment.md '---' 'description: env' 'paths:' \
-    '  - "ibl5/**"' 'last_verified: 2026-07-31' '---' '# Environment' 'body'
-veronly_add_master "$R" ibl5/docs/decisions/0036-x.md 'last_verified: 2026-01-01'
-printf '%s\n' '---' 'description: env' 'paths:' '  - "ibl5/**"' 'last_verified: 2026-09-30' '---' \
-    '# Environment' 'body' > "$R/.claude/rules/environment.md"
-printf 'last_verified: 2026-09-30\n' > "$R/ibl5/docs/decisions/0036-x.md"
-veronly_run "$R" "$SB2"
-expect_pass "(79) veronly: PR #2559 replay (environment.md + ADR date bumps) arms the plan"
-
-# Case 80: .claude/skills/plan/SKILL.md (nested) date-only → PASS
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_fm "$R" .claude/skills/plan/SKILL.md 2026-01-01 'body'
-write_fm "$R" .claude/skills/plan/SKILL.md 2026-09-30 'body'
-veronly_run "$R" "$SB2"
-expect_pass "(80) veronly: nested .claude/skills/plan/SKILL.md date-only bump arms the plan"
-
-# Case 81: arming strips the stale " Held for human merge." sentence, keeps the
-# rest of the line, and a second run is a no-op
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-printf '%s\n' '---' 'auto_merge: false' '---' '' \
-    'Refreshes flagged docs (issue #965). Held for human merge.' \
-    '' '## Automouse Hold Justification' '' 'auto_merge: false — hold.' > "$PLAN_V"
-printf 'last_verified: 2026-08-13\n' > "$R/ibl5/docs/x.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-cp "$PLAN_V" "$SB2/after1.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC2=0 || VRC2=$?
-{ [ "$VRC" -eq 0 ] && [ "$VRC2" -eq 0 ] \
-    && ! grep -q 'Held for human merge' "$PLAN_V" \
-    && grep -qF 'flagged docs (issue #965).' "$PLAN_V" \
-    && cmp -s "$PLAN_V" "$SB2/after1.md"; } \
-  && ok "(81) veronly: arming strips 'Held for human merge', second run is a no-op" \
-  || bad "(81) veronly: stale 'Held for human merge' sentence"
-
-# docs-only-ready fixture: the plan shape bin/docfix-run now seeds.
-# Usage: veronly_seed_ready_plan "$PLAN_V"
-veronly_seed_ready_plan() {
-    printf '%s\n' '---' 'auto_merge: docs-only-ready' '---' '' '# Stale-docs auto-refresh' '' \
-        'Runtime-seeded plan for the autonomous doc-fix run. Refreshes the docs the' \
-        'nightly Doc Freshness Audit flagged (issue #965).' \
-        'Held for human merge unless Phase 6.5 finds it docs-only, two-way and READY.' \
-        '' '## Automouse Hold Justification' '' 'auto_merge: docs-only-ready. hold.' > "$1"
-}
-
-# Case 82: a verification-only diff on a docs-only-ready plan arms it to
-# unconditional auto_merge: true, drops the hold section and the seeded sentence
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_ready_plan "$PLAN_V"
-printf 'last_verified: 2026-08-13\n' > "$R/ibl5/docs/x.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 0 ] \
-    && grep -q '^auto_merge: true$' "$PLAN_V" \
-    && ! grep -q 'auto_merge: docs-only-ready' "$PLAN_V" \
-    && ! grep -q '## Automouse Hold Justification' "$PLAN_V" \
-    && ! grep -q 'Held for human merge' "$PLAN_V"; } \
-  && ok "(82) veronly: docs-only-ready plan armed to auto_merge:true on a date-only bump" \
-  || bad "(82) veronly: docs-only-ready plan not armed"
-
-# Case 83: a non-verification diff leaves a docs-only-ready plan untouched (rc 1)
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_ready_plan "$PLAN_V"
-printf 'last_verified: 2026-08-13\nextra prose\n' > "$R/ibl5/docs/x.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 1 ] \
-    && grep -q '^auto_merge: docs-only-ready$' "$PLAN_V" \
-    && grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-  && ok "(83) veronly: prose change leaves the docs-only-ready plan held (rc 1)" \
-  || bad "(83) veronly: docs-only-ready plan hold"
-
-# Case 84: arming a docs-only-ready plan twice is idempotent (byte-identical)
-SB2="$(build_veronly_repo)"; R="$SB2/repo"; PLAN_V="$SB2/home/claude-plans/$VR_SLUG.md"
-veronly_seed_ready_plan "$PLAN_V"
-printf 'last_verified: 2026-08-13\n' > "$R/ibl5/docs/x.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-cp "$PLAN_V" "$SB2/after1.md"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$VR_SLUG" >/dev/null 2>&1 ) && VRC2=0 || VRC2=$?
-{ [ "$VRC" -eq 0 ] && [ "$VRC2" -eq 0 ] \
-    && grep -q '^auto_merge: true$' "$PLAN_V" \
-    && cmp -s "$PLAN_V" "$SB2/after1.md"; } \
-  && ok "(84) veronly: second run on an armed docs-only-ready plan is a byte-identical no-op" \
-  || bad "(84) veronly: docs-only-ready idempotency"
-
 # Cases 21a-21e: docfix-run's EXIT trap hands an aborted run's worktree to the
 # real bin/wt-remove --if-empty, until launchctl submit succeeds.
 DS="docs-stale-refresh-$(date +%Y%m%d)"
@@ -2359,7 +1486,7 @@ fi
 # --- Characterization cases (Phase 1) --------------------------------------
 # Split fixture. $SB/main is the main checkout with a bare origin, and
 # $SB/wts/$SPLIT_SLUG is the auto worktree. $SB/tool/bin holds a copy of
-# bin/docfix-split, its libs and stubs for wt-new, wt-remove and veronly.
+# bin/docfix-split, its libs and stubs for wt-new and wt-remove.
 # master carries a bin/post-plan-now stub, so both pile worktrees stay clean.
 SPLIT_SLUG="docs-stale-refresh-20990101"
 SPLIT_REV="docs-content-review-20990101"
@@ -2397,8 +1524,7 @@ if [ -z "\$(git -C "\$wt" status --porcelain)" ] && [ -z "\$(git -C "\$wt" rev-l
     git worktree remove --force "\$wt" && git branch -q -D "\$br"
 fi
 WTR
-    printf '#!/usr/bin/env bash\necho "$1" >> "%s/veronly-calls"\nexit 0\n' "$SB" > "$T/docfix-check-veronly"
-    chmod +x "$T/docfix-split" "$T/wt-new" "$T/wt-remove" "$T/docfix-check-veronly"
+    chmod +x "$T/docfix-split" "$T/wt-new" "$T/wt-remove"
     printf '%s' "$SB"
 }
 # split_doc <SB> <relpath> [extra frontmatter lines...]: a doc on master (uncommitted).
@@ -2456,7 +1582,7 @@ build_replay() {
     split_commit "$SB" "docs: refresh stale docs"
     printf '%s' "$SB"
 }
-# replay_failing <SB>: paths both condition (7) predicates reject, one per line.
+# replay_failing <SB>: paths both docs-refresh predicates reject, one per line.
 replay_failing() {
     ( . "$REPO_ROOT/bin/lib/pr-armable.sh"
       W="$1/wts/$SPLIT_SLUG"
@@ -2480,27 +1606,6 @@ RF="$(replay_failing "$SB")"
   && ok "replay-4257-rules-date-only-passes: no failing paths" \
   || bad "replay-4257-rules-date-only-passes: failing paths were [$RF]"
 
-# veronly-flips-claude-md-date-only (row 2): today veronly arms a date-only root CLAUDE.md
-SB2="$(build_veronly_repo)"; R="$SB2/repo"
-veronly_add_master "$R" "CLAUDE.md" '---' 'description: fixture' 'last_verified: 2026-01-01' '---' 'Body.'
-git -C "$R" branch -q -m "$VR_SLUG" docs-stale-refresh-20990101
-PLAN_V="$SB2/home/claude-plans/docs-stale-refresh-20990101.md"
-veronly_seed_ready_plan "$PLAN_V"
-sed -E 's/^last_verified: .*/last_verified: 2026-11-27/' "$R/CLAUDE.md" > "$R/CLAUDE.md.tmp" && mv "$R/CLAUDE.md.tmp" "$R/CLAUDE.md"
-git -C "$R" commit -qam "date bump" >/dev/null 2>&1
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" docs-stale-refresh-20990101 >/dev/null 2>&1 ) && VRC=0 || VRC=$?
-{ [ "$VRC" -eq 0 ] && grep -q '^auto_merge: true$' "$PLAN_V" \
-    && ! grep -q '## Automouse Hold Justification' "$PLAN_V"; } \
-  && ok "veronly-flips-claude-md-date-only: plan flipped to auto_merge: true" \
-  || bad "veronly-flips-claude-md-date-only: rc=$VRC plan=$(head -3 "$PLAN_V" | tr '\n' ' ')"
-
-# hold-twin-review-branch (row 4): the shell twin names only the branch clause
-HT="$( . "$REPO_ROOT/bin/lib/pr-armable.sh"; pr_docs_refresh_hold docs-content-review-20990101 \
-    '[{"filename":"ibl5/docs/x.md","status":"modified"}]' TWO-WAY READY )"
-[ "$HT" = "docs-refresh:branch:docs-content-review-20990101" ] \
-  && ok "hold-twin-review-branch: only the branch reason" \
-  || bad "hold-twin-review-branch: got [$HT]"
 # PHASE1-CASES-END
 
 # --- docfix-split cases (Phases 2, 3, 5) ------------------------------------
@@ -2647,17 +1752,13 @@ AP="$(AP_OF "$SB")"; RP="$(RP_OF "$SB")"
   || bad "split-mixed-two-piles: review diff [$(git -C "$SB/main" diff --name-only origin/master "$SPLIT_REV" 2>&1)]"
 { [ -z "$(git -C "$SB/wts/$SPLIT_SLUG" status --porcelain)" ] && [ -z "$(git -C "$SB/wts/$SPLIT_REV" status --porcelain)" ]; } \
   && ok "split-mixed-two-piles: both worktrees clean" || bad "split-mixed-two-piles: a worktree is dirty"
-{ grep -qx 'auto_merge: docs-only-ready' "$AP" && grep -qx '<!-- tracking-issue: refs #7 -->' "$AP"; } \
-  && ok "split-mixed-two-piles: auto plan stays docs-only-ready with a refs marker" \
+{ grep -qx '<!-- tracking-issue: refs #7 -->' "$AP" && [ -z "$(grep -E '^(auto_merge|hold_trigger):' "$AP")" ]; } \
+  && ok "split-mixed-two-piles: auto plan carries a refs marker and no merge keys" \
   || bad "split-mixed-two-piles: auto plan [$(head -5 "$AP" | tr '\n' ' ')]"
-{ grep -qx 'auto_merge: false' "$RP" && ! grep -q '^hold_trigger:' "$RP" \
-    && ! grep -q 'docs-only-ready' "$RP" \
-    && grep -qx '<!-- tracking-issue: closes #7 -->' "$RP" \
-    && grep -qxF 'Held for human merge: this pile carries the content edits the docs-refresh arming path would hold.' "$RP" \
-    && grep -qxF '**Decision:** Merge if the doc content in this pile is accurate.' "$RP" \
-    && [ "$(tail -1 "$RP")" = '**Decision:** Merge if the doc content in this pile is accurate.' ] \
-    && ! grep -q 'Phase 6.5 condition (7) reads this' "$RP"; } \
-  && ok "split-mixed-two-piles: review plan reads auto_merge: false, no hold_trigger, closes marker, new hold text" \
+{ grep -qx '<!-- tracking-issue: closes #7 -->' "$RP" \
+    && [ -z "$(grep -E '^(auto_merge|hold_trigger):' "$RP")" ] \
+    && grep -q '^# Stale-docs auto-refresh' "$RP"; } \
+  && ok "split-mixed-two-piles: review plan carries a closes marker, the title and no merge keys" \
   || bad "split-mixed-two-piles: review plan [$(cat "$RP" 2>/dev/null)]"
 [ "$(row2_rc "$AP" '[{"path":".claude/rules/held.md"}]')" = 0 ] \
   && ok "split-mixed-two-piles: auto row 2 green when only the review pile is stale" \
@@ -2673,6 +1774,38 @@ AP="$(AP_OF "$SB")"; RP="$(RP_OF "$SB")"
   || bad "split-mixed-two-piles: review row 2 green on an outside path"
 [ "$(fire_count "$SB")" -eq 2 ] && [ "$(head -1 "$SB/fires" | cut -d'|' -f1)" = "$SPLIT_SLUG" ] \
   && ok "split-mixed-two-piles: two fires, auto first" || bad "split-mixed-two-piles: fires [$(cat "$SB/fires" 2>/dev/null)]"
+
+# seeded-plan-has-no-merge-keys: the heredoc as bin/docfix-run seeds it
+SB="$(build_split_repo)"; split_doc "$SB" ibl5/docs/a.md; split_start "$SB"
+{ [ -z "$(grep -E '^(auto_merge|hold_trigger):' "$(AP_OF "$SB")")" ] \
+    && ! grep -q 'Hold Justification\|Held for human merge' "$(AP_OF "$SB")" \
+    && grep -q '^## Verification Matrix' "$(AP_OF "$SB")"; } \
+  && ok "seeded-plan-has-no-merge-keys: the seeded plan has no merge keys and keeps its matrix" \
+  || bad "seeded-plan-has-no-merge-keys: plan [$(cat "$(AP_OF "$SB")")]"
+
+# split-plans-have-no-merge-keys: both plans written by the split, all-auto and mixed nights
+SB="$(build_mixed)"; run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
+{ [ "$SRC" -eq 0 ] && ! grep -qE '^(auto_merge|hold_trigger):|Hold Justification|Held for human merge' "$(AP_OF "$SB")" "$(RP_OF "$SB")"; } \
+  && ok "split-plans-have-no-merge-keys: mixed night, neither plan has merge keys or hold text" \
+  || bad "split-plans-have-no-merge-keys: mixed rc=$SRC"
+SB="$(build_all_auto)"; run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
+{ [ "$SRC" -eq 0 ] && ! grep -qE '^(auto_merge|hold_trigger):|Hold Justification|Held for human merge' "$(AP_OF "$SB")"; } \
+  && ok "split-plans-have-no-merge-keys: all-auto night, the plan has no merge keys or hold text" \
+  || bad "split-plans-have-no-merge-keys: all-auto rc=$SRC"
+
+# split-accepts-legacy-seeded-plan: a plan seeded by the old script (a run in flight at merge time) splits without an abort
+legacy_plan() { # legacy_plan <plan>: rewrite a seeded plan into the old shape
+    local tmp="$1.legacy"
+    { printf "%s\n" "---" "auto_merge: docs-only-ready" "---"; sed "1,2d" "$1"
+      printf "\n%s\n\n%s\n" "## Automouse Hold Justification" "auto_merge: docs-only-ready. Legacy hold text."; } > "$tmp"
+    mv "$tmp" "$1"
+}
+SB="$(build_mixed)"; legacy_plan "$(AP_OF "$SB")"
+grep -q '^auto_merge: docs-only-ready$' "$(AP_OF "$SB")" || bad "split-accepts-legacy-seeded-plan: legacy fixture not built"
+run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
+{ [ "$SRC" -eq 0 ] && [ "$(fire_count "$SB")" -eq 2 ] && [ -f "$(RP_OF "$SB")" ]; } \
+  && ok "split-accepts-legacy-seeded-plan: a legacy plan splits without an abort, two fires" \
+  || bad "split-accepts-legacy-seeded-plan: rc=$SRC fires=$(fire_count "$SB") out=[$SOUT]"
 SB="$(build_mixed)"
 grep -v -- '--staleness-report' "$(AP_OF "$SB")" > "$SB/p.tmp" && mv "$SB/p.tmp" "$(AP_OF "$SB")"
 run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
@@ -2796,12 +1929,6 @@ run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
     && cmp -s "$SB/ap.before" "$(AP_OF "$SB")" && grep -q 'held file .claude/skills/s/SKILL.md is in the auto range' <<< "$SOUT"; } \
   && ok "split-recheck-blocks-leak: a leaked held file exits 3, zero fires, head restored" \
   || bad "split-recheck-blocks-leak: leak rc=$SRC fires=$(fire_count "$SB") out=[$SOUT]"
-SB="$(build_all_auto)"
-sed 's/^auto_merge: docs-only-ready$/auto_merge: true/' "$(AP_OF "$SB")" > "$SB/p.tmp" && mv "$SB/p.tmp" "$(AP_OF "$SB")"
-run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
-{ [ "$SRC" -eq 3 ] && [ "$(fire_count "$SB")" -eq 0 ]; } \
-  && ok "split-recheck-blocks-leak: an auto plan reading true exits 3, zero fires" \
-  || bad "split-recheck-blocks-leak: plan true rc=$SRC fires=$(fire_count "$SB")"
 SB="$(build_all_auto)"; rm -f "$(AP_OF "$SB")"
 run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
 { [ "$SRC" -eq 3 ] && [ "$(fire_count "$SB")" -eq 0 ]; } \
@@ -2826,16 +1953,6 @@ SB="$(build_all_auto)"; echo 'new' > "$SB/wts/$SPLIT_SLUG/ibl5/docs/untracked.md
 run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
 { [ "$SRC" -eq 3 ] && [ "$(fire_count "$SB")" -eq 0 ]; } \
   && ok "split-refuses-dirty-tree: an untracked file exits 3" || bad "split-refuses-dirty-tree: untracked rc=$SRC"
-
-# split-veronly-gate (row 19): veronly runs once with the auto slug on all-auto, never on mixed
-SB="$(build_all_auto)"; run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
-[ "$(cat "$SB/veronly-calls" 2>/dev/null)" = "$SPLIT_SLUG" ] \
-  && ok "split-veronly-gate: one veronly call with the auto slug on all-auto" \
-  || bad "split-veronly-gate: all-auto calls [$(cat "$SB/veronly-calls" 2>/dev/null)]"
-SB="$(build_mixed)"; run_split "$SB" --slug="$SPLIT_SLUG" --issue=7
-[ ! -e "$SB/veronly-calls" ] && [ "$SRC" -eq 0 ] \
-  && ok "split-veronly-gate: no veronly call on a mixed night" \
-  || bad "split-veronly-gate: mixed calls [$(cat "$SB/veronly-calls" 2>/dev/null)] rc=$SRC"
 
 # split-git-diff-fails-closed: a failing name diff exits 3 with zero fires.
 # split_git_fail_shim <SB> <flag>: a git on PATH that exits 128 on a diff carrying <flag>.
@@ -2916,32 +2033,6 @@ fi
 [ "$CHK21" = ok ] \
   && ok "(runner-calls-split-after-claude) claude rc 0 runs the MAIN split once with slug, issue and exclude file; rc 1 skips it; exclude file removed" \
   || bad "(runner-calls-split-after-claude) $CHK21"
-
-# Case veronly-refuses-review-slug (row 20): a date-only root CLAUDE.md bump that veronly
-# would arm on a docs-stale-refresh- branch holds on a docs-content-review- slug, and the
-# review plan's bytes stay unchanged.
-SB2="$(build_veronly_repo)"
-R="$SB2/repo"
-RV20="docs-content-review-20990101"
-PLAN_RV20="$SB2/home/claude-plans/$RV20.md"
-git -C "$R" checkout -q master
-printf '%s\n' '---' 'last_verified: 2026-01-01' '---' '' '# CLAUDE' > "$R/CLAUDE.md"
-git -C "$R" add CLAUDE.md >/dev/null 2>&1
-git -C "$R" -c user.email=t@t -c user.name=t commit -qm claude >/dev/null 2>&1
-git -C "$R" checkout -q -b "$RV20"
-printf '%s\n' '---' 'last_verified: 2026-08-13' '---' '' '# CLAUDE' > "$R/CLAUDE.md"
-printf '%s\n' '---' 'auto_merge: false' '---' '' '# Content review' \
-    '' '## Automouse Hold Justification' '' 'auto_merge: false — hold.' > "$PLAN_RV20"
-SUM20_BEFORE="$(shasum < "$PLAN_RV20")"
-ERR20F="$(mktemp)"
-( cd "$R" && HOME="$SB2/home" DOCFIX_BASE_REF=master \
-    "$REAL_VERONLY" "$RV20" >/dev/null 2>"$ERR20F" ) && VRC20=0 || VRC20=$?
-ERR20="$(cat "$ERR20F")"; rm -f "$ERR20F"
-{ [ "$VRC20" -eq 1 ] \
-    && grep -qF "HOLD: $RV20 is not a docs-stale-refresh- branch; plan left unchanged" <<< "$ERR20" \
-    && [ "$(shasum < "$PLAN_RV20")" = "$SUM20_BEFORE" ]; } \
-  && ok "(veronly-refuses-review-slug) review slug: exit 1, HOLD on stderr, plan bytes unchanged" \
-  || bad "(veronly-refuses-review-slug) rc=$VRC20 stderr: $ERR20"
 
 # Case skip-guard-review-pr (row 22, raw gh mode): an open unarmed review PR does not block
 # the run; its files and a rename's old path leave the worklist and land in the exclude

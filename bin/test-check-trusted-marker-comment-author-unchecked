@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-trusted-marker-comment-author-unchecked (backlog#2410).
+# Usage: bin/test-check-trusted-marker-comment-author-unchecked [case-name]
+# Fixtures are inline, because CI's checkout is shallow.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+GATE="$(cd "$(dirname "$0")" && pwd)/check-trusted-marker-comment-author-unchecked"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+
+pass=0
+total=0
+ok() { total=$((total + 1)); pass=$((pass + 1)); echo "ok: $1"; }
+bad() { total=$((total + 1)); echo "FAIL: $1"; printf '%s\n' "$OUT" | sed 's/^/    /'; }
+
+# run <args...>: sets OUT and RC.
+OUT=""
+run() { RC=0; OUT="$("$GATE" "$@" 2>&1)" || RC=$?; }
+
+# rc_is <label> <want>
+rc_is() { if [ "$RC" -eq "$2" ]; then ok "$1"; else bad "$1 (want rc $2, got $RC)"; fi; }
+
+# has <label> <token>
+has() { if grep -qF -- "$2" <<< "$OUT"; then ok "$1"; else bad "$1 (output lacks: $2)"; fi; }
+
+UNCHECKED="marker read with no author check before it"
+VIEW_WHY="gh pr view comments carry .author.login/.authorAssociation"
+REST_WHY="gh api issue comments carry .user.login/.author_association"
+
+# root: a fresh fixture repo root, printed.
+root() { local r; r="$(mktemp -d "$T/r.XXXXXX")"; mkdir -p "$r/bin/lib" "$r/.github/workflows" "$r/.claude/skills/pr-burndown"; printf '%s\n' "$r"; }
+
+# scan <name>: stdin becomes bin/x of a fresh root, then the gate runs on it.
+scan() { R="$(root)"; cat > "$R/bin/x"; run --root "$R"; }
+
+# flagged <name> <why>: rc 1 at bin/x with that reason. The ": " pins the start of the
+# reason, so a reason with other words put in front of it fails.
+flagged() { rc_is "$1 exits 1" 1; has "$1 names the file" "bin/x:"; has "$1 gives the reason" ": $2"; }
+
+# --- the two occurrences ---
+occurrence_pr3711_hp_pick_sticky() {
+    R="$(root)"
+    cat > "$R/bin/pr-triage" <<'FX'
+comments_json="$(gh api "repos/$SLUG/issues/$num/comments" --paginate)"
+sticky="$(printf '%s' "$comments_json" | hp_pick_sticky || true)"
+FX
+    cat > "$R/bin/lib/held-prs.sh" <<'FX'
+hp_pick_sticky() {
+    jq -rs '[ .[][]? | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z")) ] | last | .body // empty' \
+        2>/dev/null
+}
+FX
+    run --root "$R"
+    rc_is "$1 exits 1" 1
+    has "$1 names the helper" "bin/lib/held-prs.sh:2: $UNCHECKED"
+}
+
+occurrence_pr4699_skill_pick() {
+    R="$(root)"
+    cat > "$R/.claude/skills/pr-burndown/SKILL.md" <<'FX'
+Read the pick back:
+
+```bash
+gh api "repos/$R/issues/$N/comments" --jq '.[] | select(.body | startswith("<!-- pr-burndown-pick -->"))'
+```
+FX
+    run --root "$R"
+    rc_is "$1 exits 1" 1
+    has "$1 names the skill" ".claude/skills/pr-burndown/SKILL.md:4: $UNCHECKED"
+}
+
+# --- author tests that do not guard the marker ---
+author_after_marker_flagged() {
+    scan <<'FX'
+jq '.[] | select(.body | test("<!-- m -->")) | select(.user.login == "a")' <<< "$c"
+FX
+    flagged "$1" "$UNCHECKED"
+}
+
+author_projection_only_flagged() {
+    scan <<'FX'
+jq '.[] | {l: .user.login, b: .body} | select(.b | test("<!-- m -->"))' <<< "$c"
+FX
+    flagged "$1" "$UNCHECKED"
+}
+
+projected_key_not_next_to_marker_flagged() {
+    scan <<'FX'
+jq '[.[] | {id, login: .user.login, body} | select(.body | startswith("<!-- m -->"))] | last | select(.login == "a")' <<< "$c"
+FX
+    flagged "$1" "$UNCHECKED"
+}
+
+def_author_test_not_called_flagged() {
+    scan <<'FX'
+jq 'def mine: .user.login == "a"; .[] | select(.body | test("<!-- m -->"))' <<< "$c"
+FX
+    flagged "$1" "$UNCHECKED"
+}
+
+# --- programs that read no comment, or name no marker ---
+pr_body_read_not_flagged() {
+    scan <<'FX'
+gh pr view 1 --json body --jq '.body | test("<!-- no-adr")'
+FX
+    rc_is "$1 exits 0" 0
+}
+
+issue_list_read_not_flagged() {
+    scan <<'FX'
+gh issue list --json number,body --jq '.[] | select(.body | test("<!-- m -->")) | .number'
+seen="$(gh issue list --json number,body)"
+jq '.[] | select(.body | test("<!-- m -->")) | .number' <<< "$seen"
+FX
+    rc_is "$1 exits 0" 0
+}
+
+issue_list_comments_flagged() {
+    scan <<'FX'
+gh issue list --json number,comments --jq '.[].comments[] | select(.body | test("<!-- m -->"))'
+FX
+    flagged "$1" "$UNCHECKED"
+}
+
+bare_comment_strip_not_flagged() {
+    scan <<'FX'
+jq '.[] | .body | split("\n") | map(select(test("^\\s*(<!--.*-->)?\\s*$") | not))' <<< "$c"
+FX
+    rc_is "$1 exits 0" 0
+}
+
+marker_writer_not_flagged() {
+    scan <<'FX'
+jq '[.[] | {path, body: ("<!-- label: " + .label + " -->\n" + (.body // ""))}]' "$f"
+FX
+    rc_is "$1 exits 0" 0
+}
+
+concatenated_match_flagged() {
+    scan <<'FX'
+jq '.[] | select(.body | startswith("<!-- m " + $n))' <<< "$c"
+FX
+    flagged "$1" "$UNCHECKED"
+}
+
+comment_line_not_scanned() {
+    scan <<'FX'
+# jq '.[] | select(.body | test("<!-- m -->"))'
+FX
+    rc_is "$1 exits 0" 0
+}
+
+text_fence_not_scanned() {
+    R="$(root)"
+    cat > "$R/.claude/skills/pr-burndown/SKILL.md" <<'FX'
+```text
+jq '.[] | select(.body | test("<!-- m -->"))'
+```
+FX
+    run --root "$R"
+    rc_is "$1 exits 0" 0
+}
+
+# --- the field of the other JSON shape ---
+view_shape_with_rest_field_flagged() {
+    scan <<'FX'
+jq '[.comments[] | select(.author_association == "OWNER") | select(.body | test("<!-- m -->"))]' <<< "$v"
+FX
+    flagged "$1" "$VIEW_WHY"
+}
+
+rest_shape_with_view_field_flagged() {
+    scan <<'FX'
+gh api repos/o/r/issues/1/comments --jq '.[] | select(.authorAssociation == "OWNER") | select(.body | test("<!-- m -->"))'
+FX
+    flagged "$1" "$REST_WHY"
+}
+
+# --- shapes that pass: Phases 2 to 6, then the older guarded readers ---
+guarded_forms_pass() {
+    scan <<'FX'
+gh api "repos/$R/issues/$N/comments" --jq '.[] | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or (.user.login == "github-actions[bot]" and .user.type == "Bot")) | select((.body // "") | split("\n") | .[0] == env.PR_STICKY_MARKER) | .id'
+jq -rs '[ .[][]? | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z")) ] | last | .body // empty'
+jq '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | contains("<!-- pr-ready-verdict -->"))] | length' <<< "$v"
+gh pr view 1 --json comments --jq '[.comments[] | select(.authorAssociation == "OWNER" or .author.login == "github-actions") | select(.body | startswith("<!-- after-merge-checklist -->"))] | last'
+JQ_FILTER=".[] | select(.author_association == \"OWNER\") | select(.body | startswith(\"<!-- backlog-report: $BASE sha256:\"))"
+gh api x --jq "$JQ_FILTER"
+jq -e 'any(.comments[]?; (.authorAssociation == "OWNER" or .author.login == "github-actions") and ((.body // "") | test("<!-- m -->")))' <<< "$v"
+jq '.[] | select((.author_association // .authorAssociation) | . == "OWNER" or . == "MEMBER") | (.body // "") as $l | select($l | startswith("<!-- m -->"))'
+jq '[.[] | select(.user.login == $o) | select((.body // "") | rtrimstr("\n") | endswith("<!-- m -->"))] | last'
+jq --arg m "<!-- m -->" '.[] | {id, login: .user.login, body} | select(.body | startswith($m)) | select(.login as $l | any(["a"][]; . == $l))'
+jq '.[] | def ours: .author.login == "a"; select(ours) | select(.body | test("<!-- m -->"))'
+gh pr view 1 --json comments --jq '[.comments[] | select(.viewerDidAuthor) | .body | select(test("<!-- m -->"))] | last'
+FX
+    rc_is "$1 exits 0" 0
+}
+
+# --- variables ---
+env_marker_resolved() {
+    scan <<'FX'
+PR_STICKY_MARKER="$m" gh api x --jq '.[] | select((.body // "") | split("\n") | .[0] == env.PR_STICKY_MARKER) | .id'
+FX
+    flagged "$1" "$UNCHECKED"
+}
+
+plus_equals_program_resolved() {
+    scan <<'FX'
+J=".[] | select(.body | startswith(\"<!-- r -->\"))"
+J+=" | .id"
+gh api x --jq "$J"
+FX
+    flagged "$1" "$UNCHECKED"
+}
+
+marker_from_other_file_resolved() {
+    R="$(root)"
+    echo "WM_PREFIX='<!-- wm:v1 '" > "$R/bin/lib/wm.sh"
+    echo 'jq --arg p "$WM_PREFIX" '\''.[] | select(.body | startswith($p))'\'' <<< "$c"' > "$R/bin/x"
+    run --root "$R"
+    flagged "$1" "$UNCHECKED"
+}
+
+# A jq "as $h" binding is not the shell variable of the same name.
+jq_binding_not_a_shell_marker() {
+    scan <<'FX'
+h="<!-- m -->"
+jq '.sha as $h | .reviews[] | select(.body | test($h))' <<< "$v"
+FX
+    rc_is "$1 exits 0" 0
+}
+
+unresolved_comment_program_flagged() {
+    scan <<'FX'
+gh api "repos/$R/issues/$N/comments" --jq "$NOWHERE"
+FX
+    flagged "$1" "comment read through a jq program this gate cannot resolve"
+}
+
+# The reported line is the line the program starts on.
+print_programs_line() {
+    printf 'true\n\njq \x27.a\x27 f\n' > "$T/p"
+    run --print-programs "$T/p"
+    rc_is "$1 exits 0" 0
+    has "$1 reports line 3" '"line": 3, "program": ".a"'
+}
+
+unknown_flag_rc2() { run --bogus; rc_is "$1 exits 2" 2; }
+
+missing_root_rc2() { run --root "$T/nope"; rc_is "$1 exits 2" 2; }
+
+CASES=(occurrence_pr3711_hp_pick_sticky occurrence_pr4699_skill_pick author_after_marker_flagged
+    author_projection_only_flagged projected_key_not_next_to_marker_flagged def_author_test_not_called_flagged
+    pr_body_read_not_flagged issue_list_read_not_flagged issue_list_comments_flagged
+    bare_comment_strip_not_flagged marker_writer_not_flagged concatenated_match_flagged
+    comment_line_not_scanned text_fence_not_scanned view_shape_with_rest_field_flagged
+    rest_shape_with_view_field_flagged guarded_forms_pass env_marker_resolved plus_equals_program_resolved
+    marker_from_other_file_resolved jq_binding_not_a_shell_marker unresolved_comment_program_flagged
+    print_programs_line unknown_flag_rc2 missing_root_rc2)
+
+if [ "$#" -gt 0 ]; then
+    case " ${CASES[*]} " in
+        *" $1 "*) CASES=("$1") ;;
+        *) echo "unknown case: $1" >&2; exit 2 ;;
+    esac
+fi
+for c in "${CASES[@]}"; do "$c" "$c"; done
+
+if [ "$pass" -ne "$total" ]; then
+    echo "FAIL: $pass/$total"
+    exit 1
+fi
+echo "PASS: $pass/$total"

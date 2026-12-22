@@ -352,7 +352,7 @@ LIST_OUT="$BASE_TMP/list.tsv"
 list_open_review_findings 42 > "$LIST_OUT"
 
 assert_contains     "case9: unresolved 111 listed"  "$LIST_OUT" "111"
-if awk -F'\t' '$1==111 && $2=="85"' "$LIST_OUT" | grep -q .; then
+if grep -q . <<< "$(awk -F'\t' '$1==111 && $2=="85"' "$LIST_OUT")"; then
     ok "case9: scored thread renders score 85"
 else
     fail "case9: thread 111 should carry score 85, got: $(awk -F'\t' '$1==111{print $2}' "$LIST_OUT")"
@@ -361,7 +361,7 @@ assert_contains     "case9: path:line"              "$LIST_OUT" "classes/Foo.php
 assert_contains     "case9: first body line only"   "$LIST_OUT" "Bug X — first line"
 assert_not_contains "case9: resolved 222 omitted"   "$LIST_OUT" "222"
 assert_contains     "case9: human thread 333 listed" "$LIST_OUT" "333"
-if awk -F'\t' '$1==333 && $2=="-"' "$LIST_OUT" | grep -q .; then
+if grep -q . <<< "$(awk -F'\t' '$1==333 && $2=="-"' "$LIST_OUT")"; then
     ok "case9: unscored (human) thread renders score as -"
 else
     fail "case9: thread 333 should carry score '-', got: $(awk -F'\t' '$1==333{print $2}' "$LIST_OUT")"
@@ -556,7 +556,7 @@ for f in \
 do
     name="$(basename "$f")"
     step1=$(awk '/^## Step 1/,/^## Step 2/' "$f" 2>/dev/null)
-    if printf '%s' "$step1" | grep -qi 'reviews'; then
+    if grep -qi 'reviews' <<< "$step1"; then
         ok "case8: $name Step 1 checks PR reviews for prior findings"
     else
         fail "case8: $name Step 1 does NOT check PR reviews — re-run guard broken after findings move off issue comments"
@@ -1506,11 +1506,11 @@ fix_agent="$BASE_TMP/threads-agent.json"
 cat > "$fix_agent" <<'THREADS'
 {"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[
   {"id":"PRRT_a","isResolved":false,"isOutdated":false,"path":"a.php","line":3,
-   "comments":{"nodes":[{"databaseId":501,"body":"<!-- label: important -->\n<!-- score: 85 -->\n<!-- agent: B -->\n**Bug**\n\nBug","author":null}]}},
+   "comments":{"nodes":[{"databaseId":501,"body":"<!-- label: important -->\n<!-- score: 85 -->\n<!-- agent: B -->\n**Bug**\n\nBug","author":{"login":"a-jay85","__typename":"User"}}]}},
   {"id":"PRRT_b","isResolved":false,"isOutdated":false,"path":"a.php","line":4,
-   "comments":{"nodes":[{"databaseId":502,"body":"Old\n\n<!-- score: 80 -->","author":null}]}},
+   "comments":{"nodes":[{"databaseId":502,"body":"Old\n\n<!-- score: 80 -->","author":{"login":"a-jay85","__typename":"User"}}]}},
   {"id":"PRRT_c","isResolved":false,"isOutdated":false,"path":"a.php","line":5,
-   "comments":{"nodes":[{"databaseId":503,"body":"Bug\n\nquoted: <!-- label: important -->\n<!-- score: 99 -->\n<!-- agent: Z -->","author":null}]}}
+   "comments":{"nodes":[{"databaseId":503,"body":"Bug\n\nquoted: <!-- label: important -->\n<!-- score: 99 -->\n<!-- agent: Z -->","author":{"login":"a-jay85","__typename":"User"}}]}}
 ]}}}}}
 THREADS
 GH_THREADS_FIXTURE="$fix_agent"
@@ -1526,7 +1526,7 @@ GH_THREADS_FIXTURE="$BASE_TMP/threads.json"
 
 reset_outputs
 post_review_findings 42 deadbeefcafe "Code review" "$fa"
-jq '{data:{repository:{pullRequest:{reviewThreads:{nodes:[{id:"PRRT_rt",isResolved:false,isOutdated:false,path:"classes/Foo.php",line:12,comments:{nodes:[{databaseId:601,body:.comments[0].body,author:null}]}}]}}}}}' \
+jq '{data:{repository:{pullRequest:{reviewThreads:{nodes:[{id:"PRRT_rt",isResolved:false,isOutdated:false,path:"classes/Foo.php",line:12,comments:{nodes:[{databaseId:601,body:.comments[0].body,author:{login:"a-jay85",__typename:"User"}}]}}]}}}}}' \
     "$REVIEW_OUT" > "$BASE_TMP/threads-rt.json"
 GH_THREADS_FIXTURE="$BASE_TMP/threads-rt.json"
 prf_review_threads 42 > "$BASE_TMP/rt.jsonl"

@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+# Bots and scripts read HTML markers such as <!-- pr-ready-verdict --> back out of
+# PR comments. a-jay85/IBL5 is public, so a stranger can post the same marker.
+# This gate fails any jq program that iterates, reads .body and names a marker
+# without first selecting on the comment author (backlog#2410, PR #3711, PR #4699).
+#
+# It reads every jq and gh --jq program under bin/, .github/workflows and
+# .claude/review-shared/scripts, plus the shell fences of .claude/skills/**/*.md.
+# An author field counts only inside select(), any() or all(), ahead of the marker.
+# Two more shapes count: a select() on a projected author key directly after the
+# marker select, and a call to a jq def whose body tests the author.
+# A second check fails a program that names the author field of the other JSON
+# shape, because that field is always null and drops every real marker:
+#   REST  gh api .../issues/N/comments   .user.login, .author_association
+#   VIEW  gh pr view --json comments     .author.login, .authorAssociation
+#
+# Limits: it judges each program alone, so filter inside the program. It does not
+# read Python or TypeScript, and it does not judge which authors are trusted.
+# The shape check needs .comments in the program or the gh api call in the same
+# statement; a wrong field on comments held in a variable or a file passes.
+# Bodies from `gh issue list` and `gh pr list`, and a single top-level .body, are not
+# comments and are skipped. So is a marker string joined with + to write a marker.
+# There is no escape marker. Lines whose first non-blank character is # are skipped.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/* .github/* .claude/*
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error or a root that is not a directory.
+import argparse
+import io
+import json
+import pathlib
+import re
+import shlex
+import sys
+
+SCAN_DIRS = ("bin/lib", "bin/post-merge-steps", ".github/workflows", ".claude/review-shared/scripts")
+SKILL_DIR = ".claude/skills"
+SHELL_FENCES = ("bash", "sh", "shell", "")
+EXCLUDE = ()
+
+AUTHOR_TOKENS = (".user.login", ".user.type", ".author_association", ".author.login", ".authorAssociation", "viewerDidAuthor")
+AUTHOR_FRAMES = ("select", "any", "all")
+
+UNCHECKED_WHY = "marker read with no author check before it; a stranger can post the marker on this public repo"
+UNRESOLVED_WHY = "comment read through a jq program this gate cannot resolve; write the program inline"
+VIEW_SHAPE_WHY = "gh pr view comments carry .author.login/.authorAssociation; this field is always null here"
+REST_SHAPE_WHY = "gh api issue comments carry .user.login/.author_association; this field is always null here"
+
+JQ_WORD = re.compile(r"(?<![\w-])(jq|--jq|-q)(?:=|\s+)")
+ASSIGN_RE = re.compile(r"""(?<![\w$.-])(\w+)(\+?)=(?=['"])""")
+ARG_RE = re.compile(r"""--arg\s+(\w+)\s+(?=['"$])""")
+YAML_ENV_RE = re.compile(r"""(?m)^[ \t]+(\w+):[ \t]*(?=['"])""")
+PURE_VAR = re.compile(r"^\$(?:\{(\w+)\}|(\w+))$")
+LEADING_VAR = re.compile(r"""^"?\$(?:\{(\w+)\}|(\w+))""")
+VAR_REF = re.compile(r"\$ENV\.(\w+)|(?<![\w.])env\.(\w+)|\$\{(\w+)\}|\$(\w+)")
+MARKER_NAME = re.compile(r"marker", re.I)
+ITERATES = re.compile(r"\[\]|\b(?:map|any|all)\(")
+# A marker has a name. A bare "<!--" (strip every HTML comment) names none.
+MARKER_LITERAL = re.compile(r"""<!--(?=\s*(?:[\w$\\]|"\s*\+))""")
+ITEM_LIST = re.compile(r"""(?:\bgh|GH\w*\}?"?)\s+(?:issue|pr)\s+list\b""")
+READ_FRAMES = ("test", "match", "capture", "scan", "splits", "split", "sub", "gsub", "startswith", "endswith",
+               "contains", "inside", "index", "rindex", "indices", "ltrimstr", "rtrimstr", "IN")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})\s*(\S*)")
+DEF_RE = re.compile(r"\bdef\s+(\w+)\s*(?:\([^)]*\))?\s*:")
+PROJECTED = re.compile(r"\b(\w+)\s*:\s*(?:" + "|".join(re.escape(t) for t in AUTHOR_TOKENS) + r")\b")
+TWO_ARG_FLAGS = ("--arg", "--argjson", "--slurpfile", "--rawfile")
+ONE_ARG_FLAGS = ("--indent", "-L")
+WORD_END = " \t\r\n)|;&<>`"
+MAX_WORD = 20000
+
+
+# ---- shell words ------------------------------------------------------------
+def read_word(text, pos):
+    """(word, start, end) of the shell word at or after pos, or None on an open quote or no word."""
+    while pos < len(text) and text[pos] in " \t\r\n":
+        pos += 1
+    if pos >= len(text) or text[pos] in WORD_END:
+        return None
+    stream = io.StringIO(text[pos:pos + MAX_WORD])
+    lex = shlex.shlex(stream, posix=True)
+    lex.whitespace_split = True
+    lex.whitespace = WORD_END
+    lex.commenters = ""
+    try:
+        word = lex.get_token()
+    except ValueError:
+        return None
+    if word is None:
+        return None
+    end = pos + stream.tell()
+    if end > pos and text[end - 1:end] and text[end - 1] in WORD_END:
+        end -= 1  # the terminator is read but is not part of the word
+    return word, pos, end
+
+
+def program_word(text, pos, kind):
+    """The program word of the jq call whose arguments start at pos, or None."""
+    while True:
+        got = read_word(text, pos)
+        if got is None or kind != "jq":
+            return got
+        word, start, end = got
+        if text[start] != "-":
+            return got
+        if word == "--from-file" or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", word):
+            return None
+        pos = end
+        for _ in range(2 if word in TWO_ARG_FLAGS else 1 if word in ONE_ARG_FLAGS else 0):
+            skipped = read_word(text, pos)
+            if skipped is None:
+                return None
+            pos = skipped[2]
+
+
+def clean(raw, is_markdown):
+    """Same-length text: skipped lines blanked, backslash continuations joined."""
+    out, fence, keep = [], None, not is_markdown
+    for line in raw.split("\n"):
+        blank = line.lstrip().startswith("#")
+        if is_markdown:
+            m = FENCE.match(line)
+            if m and fence is None:
+                fence, keep, blank = m.group(1), m.group(2).lower() in SHELL_FENCES, True
+            elif m and m.group(1).startswith(fence) and not m.group(2):
+                fence, keep, blank = None, False, True
+        out.append(" " * len(line) if blank or not keep else line)
+    return "\n".join(out).replace("\\\n", "  ")
+
+
+def statement(text, start, end):
+    """The logical line around a program, widened over pipes that cross lines."""
+    a = text.rfind("\n", 0, start) + 1
+    while a > 0:
+        prev = text.rfind("\n", 0, a - 1) + 1
+        if not (text[prev:a].rstrip().endswith("|") or text[a:start].lstrip().startswith("|")):
+            break
+        a = prev
+    b = text.find("\n", end)
+    return text[a:b if b >= 0 else len(text)]
+
+
+# ---- variables --------------------------------------------------------------
+def build_var_map(text):
+    """{name: [[offset, value]]} for quoted shell assignments, --arg bindings and YAML env entries."""
+    vm = {}
+    for rx in (ASSIGN_RE, ARG_RE, YAML_ENV_RE):
+        for m in rx.finditer(text):
+            got = read_word(text, m.end())
+            if got is None:
+                continue
+            vals = vm.setdefault(m.group(1), [])
+            if rx is ASSIGN_RE and m.group(2) and vals:
+                vals[-1][1] += got[0]
+            else:
+                vals.append([m.start(), got[0]])
+    return vm
+
+
+def values(name, maps):
+    for vm in maps:
+        if vm.get(name):
+            return [v for _, v in vm[name]]
+    return []
+
+
+def program_values(name, file_vm, tree_vm, pos):
+    """Every program a variable may hold at pos: its earlier assignments, else any in the file, else the tree."""
+    mine = file_vm.get(name, [])
+    return [v for a, v in mine if a < pos] or values(name, (file_vm, tree_vm))
+
+
+def names_marker(name, maps, hops=3):
+    """True when a variable is called a marker or resolves to text holding one."""
+    if MARKER_NAME.search(name):
+        return True
+    for v in values(name, maps):
+        if MARKER_LITERAL.search(v):
+            return True
+        pm = PURE_VAR.match(v.strip())
+        if pm and hops and names_marker(pm.group(1) or pm.group(2), maps, hops - 1):
+            return True
+    return False
+
+
+# ---- jq programs ------------------------------------------------------------
+def mask_strings(prog):
+    """Same-length program with string contents and jq comments blanked."""
+    out, i, quoted = [], 0, False
+    while i < len(prog):
+        c = prog[i]
+        if quoted and c == "\\":
+            out.append("  "[:len(prog[i:i + 2])])
+            i += 2
+            continue
+        if c == '"':
+            quoted = not quoted
+            out.append(c)
+        elif not quoted and c == "#":
+            stop = prog.find("\n", i)
+            stop = len(prog) if stop < 0 else stop
+            out.append(" " * (stop - i))
+            i = stop
+            continue
+        else:
+            out.append(" " if quoted else c)
+        i += 1
+    return "".join(out)
+
+
+def frames(masked):
+    """[(call name, open offset, close offset)] for every paren in the program."""
+    done, stack = [], []
+    for i, c in enumerate(masked):
+        if c == "(":
+            m = re.search(r"(\w+)$", masked[:i])
+            stack.append((m.group(1) if m else "", i))
+        elif c == ")" and stack:
+            name, start = stack.pop()
+            done.append((name, start, i))
+    return done + [(name, start, len(masked)) for name, start in stack]
+
+
+def split_defs(masked):
+    """[(name, start, end)] of each top-level jq def, end past its closing semicolon."""
+    out, pos = [], 0
+    while True:
+        m = DEF_RE.search(masked, pos)
+        if not m:
+            return out
+        depth, i = 0, m.end()
+        while i < len(masked) and not (masked[i] == ";" and depth == 0):
+            depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(masked[i], 0)
+            i += 1
+        out.append((m.group(1), m.start(), i + 1))
+        pos = i + 1
+
+
+def token_offsets(text, tokens):
+    return [m.start() for t in tokens for m in re.finditer(re.escape(t) + r"(?!\w)", text)]
+
+
+def builds_marker(masked, calls, offset):
+    """True for a literal joined with + outside every filter and match call: it writes a marker."""
+    if any(name in AUTHOR_FRAMES + READ_FRAMES and a < offset < b for name, a, b in calls):
+        return False
+    a, b = masked.rfind('"', 0, offset), masked.find('"', offset)
+    return a >= 0 and b >= 0 and bool(re.search(r"\+\s*$", masked[:a]) or re.match(r"\s*\+", masked[b + 1:]))
+
+
+def marker_offsets(prog, maps):
+    """[(start, end)] of each marker literal or marker variable the program reads."""
+    masked = mask_strings(prog)
+    calls = frames(masked)
+    out = [(m.start(), m.end()) for m in MARKER_LITERAL.finditer(prog)
+           if not builds_marker(masked, calls, m.start())]
+    bound = set(re.findall(r"\bas\s+\$(\w+)", prog))  # a jq binding is not the shell variable of that name
+    for m in VAR_REF.finditer(prog):
+        name = next(g for g in m.groups() if g)
+        if names_marker(name, () if name in bound else maps):
+            out.append((m.start(), m.end()))
+    return sorted(out)
+
+
+def author_checked(prog, maps):
+    """True when an author test guards the first marker read."""
+    masked = mask_strings(prog)
+    calls = [f for f in frames(masked) if f[0] in AUTHOR_FRAMES]
+    markers = marker_offsets(prog, maps)
+    authors = token_offsets(masked, AUTHOR_TOKENS)
+    # A def acts where it is called: move its marker and author tokens to its call sites.
+    for name, a, b in split_defs(masked):
+        uses = [m.start() for m in re.finditer(r"(?<![\w.$])" + name + r"\b", masked)
+                if not a <= m.start() < b]
+        if any(a <= x < b for x in authors):
+            authors += uses
+        elif any(a <= s < b for s, _ in markers):
+            markers += [(u, u + len(name)) for u in uses]
+        markers = [m for m in markers if not a <= m[0] < b]
+        authors = [x for x in authors if not a <= x < b]
+    if not markers:
+        return True
+    first = min(markers)[0]
+
+    def guarded(offset):
+        return any(start < offset < end for _, start, end in calls)
+
+    if any(x < first and guarded(x) for x in authors):
+        return True
+    # {login: .user.login, body} | select(.body | startswith($m)) | select(.login ...)
+    keys = ["." + k for k in PROJECTED.findall(masked[:first])]
+    ends = [end for name, start, end in calls if name == "select" and start < first < end]
+    for name, start, end in calls:
+        if name != "select" or not any(start < x < end for x in token_offsets(masked, keys)):
+            continue
+        if any(e < start and re.fullmatch(r"\)\s*\|\s*select", masked[e:start]) for e in ends):
+            return True
+    return False
+
+
+def reads_item_list(prog, stmt, before):
+    """True when the input is `gh issue list` or `gh pr list`: those bodies are not comments."""
+    if ".comments" in prog:
+        return False
+    source = stmt
+    m = re.search(r"""<<<\s*"?\$\{?(\w+)""", stmt)
+    if m:
+        a = max(before.rfind(m.group(1) + '="$('), before.rfind(m.group(1) + "=$("))
+        source = before[a:].split("\n", 1)[0] if a >= 0 else ""
+    return bool(ITEM_LIST.search(source))
+
+
+def judge(prog, stmt, maps, before):
+    """The reasons this program is a finding."""
+    if reads_item_list(prog, stmt, before):
+        return []
+    if not (ITERATES.search(prog) and re.search(r"\.body\b", prog) and marker_offsets(prog, maps)):
+        return []
+    out = [] if author_checked(prog, maps) else [UNCHECKED_WHY]
+    masked = mask_strings(prog)
+    if re.search(r"\.comments\b", masked) and re.search(r"\.author_association\b|\.user\.", masked):
+        out.append(VIEW_SHAPE_WHY)
+    if re.search(r"issues/.*?/comments", stmt, re.S) and re.search(r"\.authorAssociation\b|\.author\.login\b", masked):
+        out.append(REST_SHAPE_WHY)
+    return out
+
+
+def expand_defs(prog, maps):
+    """The program with a leading "$DEFS" variable replaced by the jq defs it holds."""
+    m = re.match(r"\$(?:\{(\w+)\}|([A-Z_0-9]+))", prog)
+    for v in values(m.group(1) or m.group(2), maps) if m else ():
+        if v.lstrip().startswith("def "):
+            return v + prog[m.end():]
+    return prog
+
+
+def programs(text, tree_vm):
+    """Yield (offset, program or None, statement, var maps) per jq call; None = unresolved variable."""
+    file_vm = build_var_map(text)
+    for m in JQ_WORD.finditer(text):
+        got = program_word(text, m.end(), m.group(1))
+        if got is None:
+            continue
+        word, start, end = got
+        stmt = statement(text, m.start(), end)
+        if m.group(1) == "-q" and not re.search(r"(?<![\w-])gh\b|GH", stmt):
+            continue
+        maps = (build_var_map(text[m.start():end]), file_vm, tree_vm)
+        lead = LEADING_VAR.match(text[start:end])
+        if not lead:
+            yield start, word, stmt, maps
+            continue
+        name = lead.group(1) or lead.group(2)
+        rest = LEADING_VAR.sub("", word)
+        found = [v for v in program_values(name, file_vm, tree_vm, start) if not PURE_VAR.match(v.strip())]
+        for v in found:
+            yield start, expand_defs(v, maps[1:]) + rest, stmt, maps
+        if not found:
+            yield start, None, stmt, maps
+
+
+def scan_files(root):
+    files = sorted(p for p in (root / "bin").glob("*") if p.is_file() and not p.name.startswith("test-"))
+    for d in SCAN_DIRS:
+        files += sorted(p for p in (root / d).rglob("*") if p.is_file())
+    files += sorted(p for p in (root / SKILL_DIR).rglob("*.md") if p.is_file())
+    return [f for f in files if str(f.relative_to(root)) not in EXCLUDE]
+
+
+def load(files):
+    """{path: (raw text, cleaned text)}; a file that is not UTF-8 is skipped."""
+    out = {}
+    for f in files:
+        try:
+            raw = f.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        out[f] = (raw, clean(raw, f.suffix == ".md"))
+    return out
+
+
+def merged_var_map(texts):
+    vm = {}
+    for _, text in texts.values():
+        for name, vals in build_var_map(text).items():
+            vm.setdefault(name, []).extend(vals)
+    return vm
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        prog="bin/check-trusted-marker-comment-author-unchecked",
+        description="Flag jq reads of a comment marker that never check the comment author (backlog#2410).")
+    ap.add_argument("--root", default=".", help="repo root to scan (default: the current directory)")
+    ap.add_argument("--print-programs", nargs="+", metavar="FILE",
+                    help="print each extracted jq program of these files as one JSON line, then exit 0")
+    args = ap.parse_args()
+    if args.print_programs:
+        texts = load([pathlib.Path(p) for p in args.print_programs])
+        vm = merged_var_map(texts)
+        for f, (raw, text) in texts.items():
+            for start, prog, _, _ in programs(text, vm):
+                if prog is not None:
+                    print(json.dumps({"file": str(f), "line": raw.count("\n", 0, start) + 1, "program": prog}))
+        return 0
+    root = pathlib.Path(args.root)
+    if not (root / "bin").is_dir() and not (root / ".claude").is_dir():
+        print(f"no bin/ or .claude/ directory under {root}", file=sys.stderr)
+        return 2
+    texts = load(scan_files(root))
+    vm = merged_var_map(texts)
+    findings, checked = [], 0
+    for f, (raw, text) in texts.items():
+        for start, prog, stmt, maps in programs(text, vm):
+            checked += 1
+            if prog is None:
+                whys = [UNRESOLVED_WHY] if re.search(r"/comments\b|--json[ =]\S*\bcomments\b", stmt) else []
+                shown = stmt
+            else:
+                whys, shown = judge(prog, stmt, maps, text[:start]), prog
+            line = raw.count("\n", 0, start) + 1
+            for why in whys:
+                findings.append(f"{f.relative_to(root)}:{line}: {why}: {' '.join(shown.split())[:120]}")
+    if findings:
+        print("\n".join(findings))
+        print(f"{len(findings)} marker read(s) trust any commenter. Select on the author first; "
+              "the four predicates are in the trusted-marker ADR (backlog#2410).", file=sys.stderr)
+        return 1
+    print(f"check-trusted-marker-comment-author-unchecked: ok ({checked} programs checked)", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -435,7 +435,7 @@ install_verdict() {
     local n="$1" rtree="$2" htree="${3:-$2}" line="${4:-**READY**}" body oid
     oid="deadbeefcafe$(printf '%028d' "$n")"
     body="$(verdict_comment "$rtree" "$line")"
-    printf '{"comments":[{"body":%s}],"headRefOid":"%s"}' \
+    printf '{"comments":[{"authorAssociation":"OWNER","body":%s}],"headRefOid":"%s"}' \
         "$(printf '%s' "$body" | jq -Rs .)" "$oid" > "$SCRATCH/verdictview-$n.json"
     printf '%s\n' "$htree" > "$SCRATCH/tree-$oid"
 }
@@ -2307,7 +2307,7 @@ triage_report "101 ARMABLE armed" > "$SCRATCH/triage-out"
 # A sticky verdict comment with NO `**Reviewed tree:**` contract line on line 1. Inlined
 # here because this is the last case that needs such a body; the shared digest fixture it
 # used to borrow now lives in bin/test-digest-dm-build.
-printf '{"comments":[{"body":%s}],"headRefOid":"%s"}' \
+printf '{"comments":[{"authorAssociation":"OWNER","body":%s}],"headRefOid":"%s"}' \
     "$(printf '%s\n' 'Verdict: green.' '<!-- pr-ready-verdict -->' | jq -Rs .)" \
     "deadbeefcafe$(printf '%028d' 101)" \
     > "$SCRATCH/verdictview-101.json"
@@ -2705,7 +2705,7 @@ install_harness_verdict() {
     local n="$1" cdiff="$2" adiff="${3:-$2}" line="${4:-**READY**}" shape="${5:-legacy}" body oid
     oid="deadbeefcafe$(printf '%028d' "$n")"
     if [[ "$shape" == details ]]; then body="$(harness_verdict_comment_details "$cdiff" "$line")"; else body="$(harness_verdict_comment "$cdiff" "$line")"; fi
-    printf '{"comments":[{"body":%s}],"headRefOid":"%s"}' \
+    printf '{"comments":[{"authorAssociation":"OWNER","body":%s}],"headRefOid":"%s"}' \
         "$(printf '%s' "$body" | jq -Rs .)" "$oid" > "$SCRATCH/verdictview-$n.json"
     # patchid fixture
     printf '%s\n' "$adiff" > "$SCRATCH/patchid-$n.txt"
@@ -4522,7 +4522,7 @@ PR3267_FIX_DIR="$SCRIPT_DIR/fixtures/review-shared"
 install_fixture_verdict() {  # $1 = PR number, $2 = body, $3 = patch-id
     local n="$1" body="$2" adiff="$3" oid
     oid="deadbeefcafe$(printf '%028d' "$n")"
-    printf '{"comments":[{"body":%s}],"headRefOid":"%s"}' \
+    printf '{"comments":[{"authorAssociation":"OWNER","body":%s}],"headRefOid":"%s"}' \
         "$(printf '%s' "$body" | jq -Rs .)" "$oid" > "$SCRATCH/verdictview-$n.json"
     printf '%s\n' "$adiff" > "$SCRATCH/patchid-$n.txt"
     printf '%s\n' "$TREE_A" > "$SCRATCH/tree-$oid"

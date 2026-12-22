@@ -47,7 +47,7 @@ M='<!-- pr-ready-verdict -->'
 # fixture <body>...: one comment per body, ids 101, 102, ...
 fixture() {
     export PS_FIXTURE="$TMP/comments.json"
-    jq -n '[$ARGS.positional | to_entries[] | {id: (101 + .key), body: .value}]' --args "$@" > "$PS_FIXTURE"
+    jq -n '[$ARGS.positional | to_entries[] | {id: (101 + .key), author_association: "OWNER", body: .value}]' --args "$@" > "$PS_FIXTURE"
     : > "$PS_LOG"
 }
 

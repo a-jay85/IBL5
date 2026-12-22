@@ -711,7 +711,7 @@ _sticky_body() {
     set -e
     [ "$_sbrc" -ne 0 ] && return 1
     _sbody="$(jq -r \
-        '[.comments[]? | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | last | .body // ""' \
+        '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | last | .body // ""' \
         "$RUNDIR/verdict-$_sb_n.json" 2>/dev/null || true)"
     [ -n "$_sbody" ] || return 1
     printf '%s\n' "$_sbody" | tr -d '\r' > "$RUNDIR/verdict-body-$_sb_n.md"

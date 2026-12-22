@@ -765,6 +765,7 @@ class LiveGh(RecordingGh):
         Fail-closed on every degraded shape — a gh failure, unparseable JSON, zero
         marked comments, or more than one. Returning None declines carry-forward and
         the full Opus review runs, which is the pre-change behaviour.
+        Only OWNER/MEMBER/COLLABORATOR comments count (backlog#2410).
         """
         try:
             data = json.loads(self._gh("pr", "view", str(pr), "--json", "comments"))
@@ -774,7 +775,8 @@ class LiveGh(RecordingGh):
         self._code_review_seen[pr] = _last_code_review(data)
         try:
             bodies = [c.get("body") or "" for c in (data.get("comments") or [])
-                      if _is_verdict_sticky(c.get("body"))]
+                      if _is_verdict_sticky(c.get("body"))
+                      and c.get("authorAssociation") in review_done.TRUSTED_ASSOCIATIONS]
         except (AttributeError, TypeError):
             return None
         return bodies[0] if len(bodies) == 1 else None

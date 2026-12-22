@@ -130,7 +130,7 @@ def _pick_sticky(body):
     """Run the real reader in bin/lib/held-prs.sh over one comment."""
     return subprocess.run(
         ["bash", "-c", "source bin/lib/held-prs.sh; hp_pick_sticky"],
-        cwd=REPO_ROOT, input=json.dumps([{"body": body}]),
+        cwd=REPO_ROOT, input=json.dumps([{"author_association": "OWNER", "body": body}]),
         capture_output=True, text=True, check=True).stdout
 
 

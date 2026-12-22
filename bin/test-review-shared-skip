@@ -194,7 +194,7 @@ _mk_delta_fixture() {
     local body_json
     body_json="$(printf '**Reviewed tree:** %s\n<!-- pr-ready-verdict -->' "$recorded_tree" \
         | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
-    printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$body_json" > "$out_file"
+    printf '{"comments": [{"authorAssociation": "OWNER", "body": %s}], "headRefName": "pr-branch"}\n' "$body_json" > "$out_file"
 }
 
 # --- case 1: no-verdict-comment ----------------------------------------------------------
@@ -220,7 +220,7 @@ end_case no-verdict-comment
 begin_case
 fixture2="$SCRATCH/fix2.json"
 cat > "$fixture2" << 'JSON'
-{"comments": [{"body": "Some body without tree line\n### Merge digest\n**What changed:** x\n**Why:** y\n**Watch:** z\n**Machine-authored fixes:** b\nREADY\n<!-- pr-ready-verdict -->"}], "headRefName": "pr-branch"}
+{"comments": [{"authorAssociation": "OWNER", "body": "Some body without tree line\n### Merge digest\n**What changed:** x\n**Why:** y\n**Watch:** z\n**Machine-authored fixes:** b\nREADY\n<!-- pr-ready-verdict -->"}], "headRefName": "pr-branch"}
 JSON
 OUT2="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture2" bash "$SKIP_SCRIPT" 9999 "")"
 STATUS2=$?
@@ -249,7 +249,7 @@ BODY3="$(printf '%s\n' \
     "<!-- pr-ready-verdict -->")"
 # Encode newlines as \n for JSON string value.
 BODY3_JSON="$(printf '%s' "$BODY3" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
-printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$BODY3_JSON" > "$fixture3"
+printf '{"comments": [{"authorAssociation": "OWNER", "body": %s}], "headRefName": "pr-branch"}\n' "$BODY3_JSON" > "$fixture3"
 OUT3="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture3" bash "$SKIP_SCRIPT" 9999 "")"
 STATUS3=$?
 FIRST3="$(printf '%s\n' "$OUT3" | head -1)"
@@ -281,7 +281,7 @@ BODY4="$(printf '%s\n' \
     "READY" \
     "<!-- pr-ready-verdict -->")"
 BODY4_JSON="$(printf '%s' "$BODY4" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
-printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$BODY4_JSON" > "$fixture4"
+printf '{"comments": [{"authorAssociation": "OWNER", "body": %s}], "headRefName": "pr-branch"}\n' "$BODY4_JSON" > "$fixture4"
 OUT4="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture4" bash "$SKIP_SCRIPT" 9999 "")"
 STATUS4=$?
 FIRST4="$(printf '%s\n' "$OUT4" | head -1)"
@@ -348,7 +348,7 @@ done
 begin_case
 fixture6="$SCRATCH/fix6.json"
 cat > "$fixture6" << JSON
-{"comments": [{"body": "**Reviewed tree:** $TREE\n<!-- pr-ready-verdict -->"},{"body": "**Reviewed tree:** $TREE\n<!-- pr-ready-verdict -->"}], "headRefName": "pr-branch"}
+{"comments": [{"authorAssociation": "OWNER", "body": "**Reviewed tree:** $TREE\n<!-- pr-ready-verdict -->"},{"authorAssociation": "OWNER", "body": "**Reviewed tree:** $TREE\n<!-- pr-ready-verdict -->"}], "headRefName": "pr-branch"}
 JSON
 OUT6="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture6" bash "$SKIP_SCRIPT" 9999 "")"
 STATUS6=$?
@@ -379,7 +379,7 @@ end_case missing-args
 begin_case
 fixture8="$SCRATCH/fix8.json"
 cat > "$fixture8" << JSON
-{"comments": [{"body": "**Reviewed tree:** $TREE\n<!-- pr-ready-verdict -->"}], "headRefName": "different-branch"}
+{"comments": [{"authorAssociation": "OWNER", "body": "**Reviewed tree:** $TREE\n<!-- pr-ready-verdict -->"}], "headRefName": "different-branch"}
 JSON
 OUT8="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture8" bash "$SKIP_SCRIPT" 9999 "")"
 STATUS8=$?
@@ -399,7 +399,7 @@ for BAD_TREE in "abc123" "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" "unavailable
         "**Reviewed tree:** $BAD_TREE" \
         "<!-- pr-ready-verdict -->")"
     BAD_BODY9_JSON="$(printf '%s' "$BAD_BODY9" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
-    printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$BAD_BODY9_JSON" > "$fixture9"
+    printf '{"comments": [{"authorAssociation": "OWNER", "body": %s}], "headRefName": "pr-branch"}\n' "$BAD_BODY9_JSON" > "$fixture9"
     OUT9="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture9" bash "$SKIP_SCRIPT" 9999 "")"
     LAST9="$(printf '%s\n' "$OUT9" | tail -1)"
     grep -qF "SKIP-REVIEW" <<< "$LAST9" \
@@ -418,7 +418,7 @@ BODY10a="$(printf '%s\n' \
     "<!-- pr-ready-verdict -->")"
 BODY10a_JSON="$(printf '%s' "$BODY10a" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
 fixture10a="$SCRATCH/fix10a.json"
-printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$BODY10a_JSON" > "$fixture10a"
+printf '{"comments": [{"authorAssociation": "OWNER", "body": %s}], "headRefName": "pr-branch"}\n' "$BODY10a_JSON" > "$fixture10a"
 OUT10a="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture10a" bash "$SKIP_SCRIPT" 9999 "")"
 LAST10a="$(printf '%s\n' "$OUT10a" | tail -1)"
 want "no-digest-block" "$LAST10a" "RUN-REVIEW prior-digest-unparseable"
@@ -433,7 +433,7 @@ BODY10b="$(printf '%s\n' \
     "<!-- pr-ready-verdict -->")"
 BODY10b_JSON="$(printf '%s' "$BODY10b" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
 fixture10b="$SCRATCH/fix10b.json"
-printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$BODY10b_JSON" > "$fixture10b"
+printf '{"comments": [{"authorAssociation": "OWNER", "body": %s}], "headRefName": "pr-branch"}\n' "$BODY10b_JSON" > "$fixture10b"
 OUT10b="$(cd "$GIT_REPO" && GH_FIXTURE="$fixture10b" bash "$SKIP_SCRIPT" 9999 "")"
 LAST10b="$(printf '%s\n' "$OUT10b" | tail -1)"
 want "wrong-label-count" "$LAST10b" "RUN-REVIEW prior-digest-unparseable"
@@ -684,9 +684,9 @@ _real_case real-sticky-marker-not-last "$TREE" "RUN-REVIEW no-verdict-comment" \
 export QUOTED_INLINE='Reviewer note: the bot writes `<!-- pr-ready-verdict -->` at the end.'
 export QUOTED_BLOCK=$'> **Reviewed tree:** '"$TREE"$'\n> <!-- pr-ready-verdict -->\n\nquoted above'
 _real_case quoted-copy-only "$TREE" "RUN-REVIEW no-verdict-comment" "" \
-    "[{'body': os.environ['QUOTED_INLINE']}, {'body': os.environ['QUOTED_BLOCK']}]"
+    "[{'authorAssociation': 'OWNER', 'body': os.environ['QUOTED_INLINE']}, {'authorAssociation': 'OWNER', 'body': os.environ['QUOTED_BLOCK']}]"
 _real_case sticky-plus-quoted-copy "$TREE" "SKIP-REVIEW $TREE" "" \
-    "[{'body': os.environ['QUOTED_BLOCK']}] + comments + [{'body': os.environ['QUOTED_INLINE']}]"
+    "[{'authorAssociation': 'OWNER', 'body': os.environ['QUOTED_BLOCK']}] + comments + [{'authorAssociation': 'OWNER', 'body': os.environ['QUOTED_INLINE']}]"
 _real_case first-line-marker-only "$TREE" "RUN-REVIEW no-verdict-comment" \
     "'<!-- pr-ready-verdict -->\n' + body.replace('\n<!-- pr-ready-verdict -->', '')"
 _real_case crlf-sticky-tail "$TREE" "SKIP-REVIEW $TREE" \
@@ -731,7 +731,7 @@ BODY_L1NR="$(printf '%s\n' \
     "NOT READY" \
     "<!-- pr-ready-verdict -->")"
 BODY_L1NR_JSON="$(printf '%s' "$BODY_L1NR" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
-printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$BODY_L1NR_JSON" > "$SCRATCH/l1nr.json"
+printf '{"comments": [{"authorAssociation": "OWNER", "body": %s}], "headRefName": "pr-branch"}\n' "$BODY_L1NR_JSON" > "$SCRATCH/l1nr.json"
 _run_skip "$SCRATCH/l1nr.json"
 [ "$RS_STATUS" -eq 0 ] || fail "line1-not-ready-still-skips: exit status was $RS_STATUS, want 0"
 [ "$RS_LAST" = "SKIP-REVIEW $TREE" ] || fail "line1-not-ready-still-skips: got '$RS_LAST'"
@@ -819,7 +819,7 @@ _ro_run() {  # $1 = python list expr over g (real sticky), qi, qb (quoted copies
     python3 -c '
 import json, os, sys
 g, qi, qb = os.environ["RO_GOOD"], os.environ["QUOTED_INLINE"], os.environ["QUOTED_BLOCK"]
-print(json.dumps({"comments": [{"body": b} for b in eval(sys.argv[1])], "headRefName": "pr-branch"}))' "$1" \
+print(json.dumps({"comments": [{"authorAssociation": "OWNER", "body": b} for b in eval(sys.argv[1])], "headRefName": "pr-branch"}))' "$1" \
         > "$SCRATCH/ro-quoted.json"
     RO_LAST="$(GH_FIXTURE="$SCRATCH/ro-quoted.json" REVIEW_OWED_PR_REVIEW_NOW="$SCRATCH/prn" \
         bash "$RO_SCRIPT" 9999 --current-tree "$TREE" 2>/dev/null | tail -1)"
@@ -870,7 +870,7 @@ _mk_postplan_body() {
 _mk_postplan_fixture() {  # $1 = out path, $2 = optional fifth-label line
     local bj
     bj="$(_mk_postplan_body "${2:-}" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')"
-    printf '{"comments": [{"body": %s}], "headRefName": "pr-branch"}\n' "$bj" > "$1"
+    printf '{"comments": [{"authorAssociation": "OWNER", "body": %s}], "headRefName": "pr-branch"}\n' "$bj" > "$1"
 }
 
 begin_case

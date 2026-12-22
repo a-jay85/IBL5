@@ -43,7 +43,10 @@ def _finding(**kw):
     return Finding(**base)
 
 
-def _read_row(tmp_path, body, *, resolved=False, author=None):
+OWNER = {"login": "a-jay85", "__typename": "User"}
+
+
+def _read_row(tmp_path, body, *, resolved=False, author=OWNER):
     assert PRF_LIB.exists(), PRF_LIB
     fixture = tmp_path / "threads.json"
     fixture.write_text(json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{

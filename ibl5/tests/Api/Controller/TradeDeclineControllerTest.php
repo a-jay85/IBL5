@@ -114,6 +114,25 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         );
     }
 
+    public function testReadsApprovalFromFirstPendingRowWhenACompletedRowComesFirst(): void
+    {
+        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $offerRepo = $this->createMock(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([
+            ['approval' => 'completed', 'trade_from' => 'Stars', 'trade_to' => 'Metros'],
+            ['approval' => 'test', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
+        ]);
+        $offerRepo->expects($this->once())->method('deleteTradeOffer')->with(8);
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->never())->method('error');
+        $responder->expects($this->once())
+            ->method('success')
+            ->with(['declined' => true, 'offering_team' => 'Metros', 'offering_gm_discord_id' => '']);
+
+        $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys());
+        $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
+    }
+
     public function testReturns403WhenDiscordIdDoesNotMatchGm(): void
     {
         $this->suppressErrorLog();

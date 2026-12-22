@@ -134,6 +134,29 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         );
     }
 
+    public function testReadsApprovalFromFirstPendingRowWhenACompletedRowComesFirst(): void
+    {
+        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([
+            ['approval' => 'completed', 'trade_from' => 'Stars', 'trade_to' => 'Metros'],
+            ['approval' => 'test', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
+        ]);
+        $processor = $this->createMock(\Trading\Contracts\TradeProcessorInterface::class);
+        $processor->expects($this->once())
+            ->method('processTrade')
+            ->with(7)
+            ->willReturn(['success' => true, 'storytext' => 'story']);
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->never())->method('error');
+        $responder->expects($this->once())
+            ->method('success')
+            ->with(['accepted' => true, 'story' => 'story']);
+
+        $controller = new TradeAcceptController($commonStub, $offerRepo, $processor, $this->apiKeys());
+        $controller->handle(['offerId' => '7'], [], $responder, ['discord_user_id' => '123456789']);
+    }
+
     public function testReturns403WhenDiscordIdDoesNotMatchGm(): void
     {
         $this->suppressErrorLog();

@@ -125,10 +125,10 @@ class TradeExecutionService implements TradeExecutionServiceInterface
      */
     private function approvalAllowsActingTeam(array $rows, string $actingTeam): bool
     {
-        $approvals = array_values(array_unique(array_map(
+        $approvals = array_unique(array_map(
             static fn (array $row): string => $row['approval'],
             $rows
-        )));
+        ));
 
         return $approvals === [$actingTeam] || $approvals === [self::TEST_APPROVAL];
     }

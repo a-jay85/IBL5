@@ -142,6 +142,31 @@ class TradeExecutionServiceTest extends TestCase
     }
 
     /**
+     * 'test' approval lets any party accept, so the party gate is the only check
+     * that stops a non-party here.
+     */
+    public function testValidateAndExecuteRejectsNonPartyOnTestApprovalOffer(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects($this->never())->method('processTrade');
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        $rows = array_map(
+            static fn (array $row): array => ['approval' => 'test'] + $row,
+            $this->threeTeamRows()
+        );
+
+        $service = $this->buildService($rows, processor: $processor, validator: $validator);
+
+        $result = $service->validateAndExecute(1, 'Heat');
+
+        self::assertSame(['success' => false, 'error' => 'You are not authorized to act on this trade.'], $result);
+    }
+
+    /**
      * Matrix #7 — when validation fails, validateAndExecute short-circuits and
      * processTrade is NEVER called.
      */

@@ -743,15 +743,40 @@ run_slug() {
     grep -ioE 'branch slug[^`]{0,24}`[^`]+`' "$PROMPT" 2>/dev/null | head -1 \
         | grep -oE '`[^`]+`' | head -1 | tr -d '`'
 }
-# The backlog issue number on the prompt's `/plan` line, or nothing. Only that line
-# counts: the rest of a brief cites other issues as background. Two different
-# numbers also print nothing, because closing the wrong issue is worse than no hint.
+# The backlog issue this run was sent to finish, or nothing. Only the prompt's
+# `/plan` line counts: the rest of a brief cites other issues as background.
+# Closing the wrong issue is worse than no hint, so the line must name one whole
+# issue in one of two shapes:
+#   /plan Resolve a-jay85/IBL5-backlog#N (title). ...   (a verb right before the ref)
+#   /plan Do the thing (backlog #N)                     (a paren holding only the ref)
+# Any second number on the line prints nothing (`#N` after "PR" is not an issue).
+# So does a line that covers one piece of an issue, such as `backlog#N item 3`.
 run_backlog_issue() {
-    local nums
-    nums=$(sed -n '/^\/plan /{p;q;}' "$PROMPT" 2>/dev/null \
-        | grep -oiE 'backlog#[0-9]+' | grep -oE '[0-9]+' | sort -u) || return 0
-    case "$nums" in *[!0-9]*) return 0 ;; esac
-    printf '%s\n' "$nums"
+    local line n nums
+    local ref='(a-jay85/)?(ibl5-)?backlog( issue)? ?#([0-9]+)'
+    local verb="^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?$ref(\$|[.:]|[.:]? +(.*)\$)"
+    local paren="[(]$ref[)]"
+    local piece='(item|part|piece|step|phase|milestone|slice|bullet|task|section|half)s? +([0-9]|of )'
+    local starts_piece="^[(]?$piece" has_piece="(^|[^a-z])$piece"
+    line=$(sed -n '/^\/plan /{p;q;}' "$PROMPT" 2>/dev/null | tr '[:upper:]' '[:lower:]') || return 0
+    if [[ "$line" =~ $verb ]]; then
+        n="${BASH_REMATCH[6]}"
+        # After the ref: a title in parens, a new sentence, or nothing.
+        case "${BASH_REMATCH[7]}" in
+            ''|.|:|.\ *|:\ *|\ *\(*) ;;
+            *) return 0 ;;
+        esac
+        [[ ! "${BASH_REMATCH[8]}" =~ $starts_piece ]] || return 0
+    elif [[ "$line" =~ $paren ]]; then
+        n="${BASH_REMATCH[4]}"
+        [[ ! "$line" =~ $has_piece ]] || return 0
+    else
+        return 0
+    fi
+    nums=$(printf '%s\n' "$line" | sed -E 's/(^|[^a-z])(pr|pull request) ?#[0-9]+/\1/g' \
+        | grep -oE '#[0-9]+' | sort -u) || return 0
+    [ "$nums" = "#$n" ] || return 0
+    printf '%s\n' "$n"
 }
 # Identity line: the first line of every plan-now log. bin/jsb-parity-watch links a
 # ledger row to its log by the slug= field. Keep the prefix and field order stable;

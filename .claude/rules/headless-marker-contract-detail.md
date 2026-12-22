@@ -1,6 +1,6 @@
 ---
 description: Companion to headless-marker-contract.md — attaches only when bin/plan-now or bin/test-plan-now is touched, never on a general bin/ edit. Contains the historical rationale for the headless marker rule and bin/plan-now draft-recovery fallback internals (Leg A and Leg B). Read when debugging a missing-marker failure or modifying bin/plan-now recovery logic.
-last_verified: 2026-12-20
+last_verified: 2026-12-22
 paths:
   - "bin/plan-now"
   - "bin/test-plan-now"
@@ -103,6 +103,7 @@ same tolerant decoration parse as `PLAN_FILE:`. A valid `PLAN_FILE:` wins when b
 appear. The `RESULT no-plan` branch sits before recovery in the verdict chain, so a
 halted run never has a draft adopted or queued, and it never runs `check-plan`.
 Its DM goes to #dev, because a post in #errors makes `bin/errors-watch` start a session
-that checks the same claim again. When the `/plan` line names one backlog issue, the DM
-also prints the `bin/backlog close` command for it.
+that checks the same claim again. When the `/plan` line covers one whole backlog issue, the DM
+also prints the `bin/backlog close` command for it. A line that names two issues, or one piece of
+an issue (`backlog#N item 3`), prints no command (`run_backlog_issue`).
 `bin/test-plan-now` pins it in its `NO_PLAN:` section.

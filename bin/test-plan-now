@@ -734,6 +734,33 @@ out=$(PROMPT="$NPI_PROMPT" STUB_NO_PLAN=1 run_case "$P" "NO_PLAN: already done")
 want    "two issues on the /plan line still finish"     "$out"  "RESULT no-plan"
 want_no "two issues on the /plan line give no command"  "$(dm)" "bin/backlog close"
 
+# backlog#2577: the hint names an issue only when the /plan line covers all of it.
+# The function is lifted from the script, so each wording costs no planner run.
+eval "$(sed -n '/^run_backlog_issue() {$/,/^}$/p' "$ROOT/bin/plan-now")"
+hint_case() {   # <expected number or empty> <text after "/plan ">
+    local PROMPT="$TMP/hint-prompt.md" got
+    printf '/plan %s\nBackground: backlog#1111.\n' "$2" > "$PROMPT"
+    got=$(run_backlog_issue)
+    want "close hint for '$2' is '${1:-none}'" "[$got]" "[$1]"
+}
+hint_case 2509 'Resolve a-jay85/IBL5-backlog#2509 (Checklist step 1 names a save). Read the issue first with `gh issue view 2509 -R a-jay85/IBL5-backlog`.'
+hint_case 2579 'Resolve a-jay85/IBL5-backlog#2579 (Unfixed review findings from PR #4947). Read the issue first.'
+hint_case 2495 'Fix backlog #2495'
+hint_case 2495 'Fix backlog issue #2495.'
+hint_case 2495 'Stop the double post (backlog #2495)'
+hint_case 2495 'Stop the double post (a-jay85/IBL5-backlog#2495).'
+hint_case ''   'Stop the double post (backlog#2518 and #2509)'
+hint_case ''   'Resolve backlog#2518 and #2509'
+hint_case ''   'Resolve backlog#2518 (one title), #2509 (another title)'
+hint_case ''   'Port the draft (backlog#2337 item 3)'
+hint_case ''   'Port the draft (parity milestone 3, backlog#2351)'
+hint_case ''   'Port item 3 of the list (backlog#2337)'
+hint_case ''   'Resolve backlog#2337 item 3'
+hint_case ''   'Resolve backlog#2337 (item 3)'
+hint_case ''   'Resolve item 3 of backlog#2337'
+hint_case ''   'Follow up on backlog#2337'
+hint_case ''   'Fix #2495'
+
 # The real bug's guess named a PEER's plan that appeared mid-run. The slugless
 # prompt keeps both recovery legs out, so only the guess branch could name it.
 out=$(run_case "$PLANS/peer-plan.md" "NO_PLAN: already done")

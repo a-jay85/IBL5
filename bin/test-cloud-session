@@ -69,8 +69,7 @@ new_sandbox() { # sets SB
                 | map({name: "phpstan/\(.)", version: "2.0", dist: {type: "zip", url: "https://api.github.com/zip"}})))
     }' > "$r/ibl5/composer.lock"
     printf '<?php\n' > "$r/ibl5/config.php.example"
-    printf '#!/usr/bin/env bash\necho "db-migrate $*" >> "$CALLS"\n' > "$r/bin/db-migrate"
-    chmod +x "$r/bin/db-migrate"
+    printf 'DROP TABLE a;\n' > "$r/ibl5/migrations/001_b.down.sql"
 
     # The stubs see CALLS and STATE from the environment run_cs builds.
     stub docker 'echo "docker $*" >> "$CALLS"
@@ -87,6 +86,8 @@ case "$1" in
             *"INSERT INTO ibl5_cloud.schema_stamp"*)
                 grep -oE "[0-9a-f]{40}" <<< "$*" > "$STATE/stamp" ;;
             *"DROP DATABASE"*) rm -f "$STATE/stamp" ;;
+            "exec -i ibl5-mariadb bash -c "*)   # run the in-container script for real, against the mariadb stub
+                echo load-migrations >> "$CALLS"; shift 3; exec "$@" ;;
             *)
                 if [ "$2" = -i ]; then
                     cat >/dev/null
@@ -94,6 +95,9 @@ case "$1" in
                 fi ;;
         esac ;;
 esac'
+    stub mariadb 'cat > "$STATE/sql_in"
+grep -q BROKEN "$STATE/sql_in" && { echo "ERROR 1064"; exit 1; }
+cat "$STATE/sql_in" >> "$STATE/sql"'
     stub dockerd 'echo "dockerd $*" >> "$CALLS"
 ( : >&9 ) 2>/dev/null && echo leaked >> "$CALLS"
 [ -f "$STATE/no_docker" ] || : > "$STATE/dockerd.up"'
@@ -173,20 +177,22 @@ case_up_then_up_changes_nothing() {
     run_cs true up
     h_eq "first up exits 0" 0 "$RC"
     h_contains "first up ends ready" "$(status_line)" "ready:"
-    local build migrate update
-    build="$(count '^docker build')"; migrate="$(count '^db-migrate')"; update="$(count '^composer install')"
+    local build migrate install
+    build="$(count '^docker build')"; migrate="$(count '^load-migrations')"; install="$(count '^composer install')"
     h_eq "first up builds the image" 1 "$build"
-    h_contains "the image enables zip" "$(cat "$SB/state/dockerfile")" "docker-php-ext-enable zip "
+    h_contains "the image enables zip and mysqli" "$(cat "$SB/state/dockerfile")" "docker-php-ext-enable zip mysqli "
+    h_contains "the image checks mysqli loads" "$(cat "$SB/state/dockerfile")" 'extension_loaded("mysqli")'
     h_contains "the image copies git" "$(cat "$SB/state/dockerfile")" "COPY --from=git /usr/bin/git "
     h_contains "the image copies the git helpers" "$(cat "$SB/state/dockerfile")" "COPY --from=git /usr/lib/git-core "
-    h_contains "the image copies zip" "$(grep '^COPY --from=zip ' "$SB/state/dockerfile")" "/zip.so "
+    h_contains "the image copies zip" "$(grep '^COPY --from=wp ' "$SB/state/dockerfile")" "/zip.so "
+    h_contains "the image copies mysqli" "$(grep '^COPY --from=wp ' "$SB/state/dockerfile")" "/mysqli.so "
     h_eq "first up loads the schema" 1 "$migrate"
-    h_eq "first up installs vendor" 1 "$update"
+    h_eq "first up installs vendor" 1 "$install"
     run_cs true up
     h_eq "second up exits 0" 0 "$RC"
     h_eq "second up builds nothing" "$build" "$(count '^docker build')"
-    h_eq "second up loads no schema" "$migrate" "$(count '^db-migrate')"
-    h_eq "second up installs nothing" "$update" "$(count '^composer install')"
+    h_eq "second up loads no schema" "$migrate" "$(count '^load-migrations')"
+    h_eq "second up installs nothing" "$install" "$(count '^composer install')"
     h_contains "second up ends ready" "$(status_line)" "ready:"
     h_absent "composer.cloud.json is removed" "$SB/repo/ibl5/composer.cloud.json"
     h_absent "composer.cloud.lock is removed" "$SB/repo/ibl5/composer.cloud.lock"
@@ -217,11 +223,56 @@ case_vendor_skips_history() {
 case_changed_migration_reloads() {
     new_sandbox
     run_cs true up
-    h_eq "first up loads once" 1 "$(count '^db-migrate')"
+    h_eq "first up loads once" 1 "$(count '^load-migrations')"
     echo 'ALTER TABLE b ADD c INT;' >> "$SB/repo/ibl5/migrations/001_b.sql"
     run_cs true up
     h_eq "up after a migration change exits 0" 0 "$RC"
-    h_eq "a changed migration reloads" 2 "$(count '^db-migrate')"
+    h_eq "a changed migration reloads" 2 "$(count '^load-migrations')"
+}
+
+case_migrations_run_in_order() {
+    new_sandbox
+    run_cs true up
+    h_eq "up exits 0" 0 "$RC"
+    h_eq "every migration runs in name order, then all are recorded, and no down file runs" \
+'CREATE TABLE schema_migrations (version VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE a (id INT);
+CREATE TABLE b (id INT);
+INSERT INTO schema_migrations (version) VALUES ("000_a.sql");
+INSERT INTO schema_migrations (version) VALUES ("001_b.sql");' "$(cat "$SB/state/sql")"
+    new_sandbox
+    echo 'BROKEN;' > "$SB/repo/ibl5/migrations/000_a.sql"
+    run_cs true up
+    h_eq "a broken migration exits 1" 1 "$RC"
+    h_contains "status names the schema" "$(status_line)" "failed: The test schema did not load."
+    h_contains "the log names the migration" "$(cat "$SB/cloud/up.log")" "FAILED: 000_a.sql"
+    h_not_contains "later migrations do not run" "$(cat "$SB/state/sql")" "CREATE TABLE b"
+    h_absent "no stamp after a broken migration" "$SB/state/stamp"
+}
+
+case_side_by_side_jobs() {
+    new_sandbox
+    # Each job waits for the other two to start, so running them one after another would time out.
+    stub_wait='for _ in $(seq 1 100); do [ -f "$STATE/job.db" ] && [ -f "$STATE/job.php" ] && [ -f "$STATE/job.vendor" ] && break; /bin/sleep 0.1; done; [ -f "$STATE/job.db" ] && [ -f "$STATE/job.php" ] && [ -f "$STATE/job.vendor" ] || exit 1'
+    mv "$SB/stubs/docker" "$SB/stubs/docker.real"; mv "$SB/stubs/composer" "$SB/stubs/composer.real"
+    stub docker 'case "$*" in
+    compose*up*) : > "$STATE/job.db"; '"$stub_wait"' ;;
+    build*) : > "$STATE/job.php"; '"$stub_wait"' ;;
+esac
+exec "$(dirname "$0")/docker.real" "$@"'
+    stub composer ': > "$STATE/job.vendor"; '"$stub_wait"'
+exec "$(dirname "$0")/composer.real" "$@"'
+    run_cs true up
+    h_eq "the database, PHP image and packages run side by side" 0 "$RC"
+    h_contains "status ends ready" "$(status_line)" "ready:"
+    new_sandbox
+    : > "$SB/state/seed_fail"; rm -rf "$SB/pkg"
+    run_cs true up
+    h_eq "two failed jobs exit 1" 1 "$RC"
+    h_contains "status names the first failure" "$(status_line)" "The test schema did not load."
+    h_contains "status names the second failure" "$(status_line)" "Composer packages did not install."
+    h_eq "status is one line" 1 "$(wc -l < "$SB/cloud/status" | tr -d ' ')"
+    h_eq "the third job still finishes" 1 "$(count '^docker build')"
 }
 
 case_failed_seed_is_not_stamped() {
@@ -234,7 +285,7 @@ case_failed_seed_is_not_stamped() {
     rm -f "$SB/state/seed_fail"
     run_cs true up
     h_eq "the next up succeeds" 0 "$RC"
-    h_eq "the next up reloads" 2 "$(count '^db-migrate')"
+    h_eq "the next up reloads" 2 "$(count '^load-migrations')"
 }
 
 case_images_come_from_mirror() {
@@ -562,7 +613,7 @@ case_live() {
 }
 
 CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing vendor_skips_history changed_migration_reloads
-    failed_seed_is_not_stamped images_come_from_mirror docker_never_starts dockerd_has_no_lock_fd lock_waits
+    migrations_run_in_order side_by_side_jobs failed_seed_is_not_stamped images_come_from_mirror docker_never_starts dockerd_has_no_lock_fd lock_waits
     test_group_default laptop_noop bash_guard_cloud output_guard_cloud hooks_sync
     settings_commands outputs_ignored rule_points_at_howto)
 

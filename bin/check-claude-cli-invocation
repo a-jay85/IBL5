@@ -639,7 +639,8 @@ function perm_word(st, s,    t) {
 # its closer, or 0 when none closes it or bash would reject the text. Quotes, backticks and
 # nested substitutions are stepped over whole. Inside ${ a bare "{" is text. Inside $( the
 # reader also follows comments, heredoc bodies and case patterns. ar is 1 for the inner "("
-# of $((, where only parens count.
+# of $((, where only parens count. ar is 2 for the "(" of <( or >(, where a second "(" opens
+# a subshell and never arithmetic.
 function perm_sub_end(w, i, ar,    sq, n, c, nx, pr, q, op, t, k, nd, doc, dash, lit, r, st, ws, sv, fun) {
     sq = sprintf("%c", 39)
     op = substr(w, i, 1); nx = substr(w, i + 1, 1)
@@ -666,7 +667,7 @@ function perm_sub_end(w, i, ar,    sq, n, c, nx, pr, q, op, t, k, nd, doc, dash,
         if (c == "$" && nx == sq) { q = "a"; i++; continue }
         if (c == sq || c == "\"") { q = c; continue }
         if (op == "{" && !fun) { if (c == "}") return i; continue }
-        if (ar) {
+        if (ar == 1) {
             if (c == "(") st["d"]++
             else if (c == ")" && --st["d"] == 0) return i
             continue
@@ -727,7 +728,8 @@ function perm_sub_end(w, i, ar,    sq, n, c, nx, pr, q, op, t, k, nd, doc, dash,
 # perm_glob: 1 when word w holds an unquoted backtick or an unquoted glob character
 # (* ? [). Bash runs `cmd` and expands *.md to file names, so either can become a flag
 # word. ${...} and $(...) are skipped whole, inside double quotes too; $? $* $# $@ $!
-# $$ $- are parameters, never globs; quoted or escaped text never expands. A
+# $$ $- are parameters, never globs; quoted or escaped text never expands. An unquoted
+# <(...) or >(...) is skipped whole too: bash passes it on as one /dev/fd/N path. A
 # substitution with no closer counts as a hit, so a misread fails closed.
 function perm_glob(w,    sq, n, i, c, nx, q) {
     sq = sprintf("%c", 39)
@@ -751,6 +753,10 @@ function perm_glob(w,    sq, n, i, c, nx, q) {
         if (c == "$" && nx == "\"") { q = "\""; i++; continue }
         if (c == sq) { q = sq; continue }   # glob: '...' opens
         if (c == "\"") { q = "\""; continue }   # glob: "..." opens
+        if ((c == "<" || c == ">") && nx == "(") {
+            i = perm_sub_end(w, i + 1, 2); if (!i) return 1   # glob: step over <(...) and >(...)
+            continue
+        }
         if (c == "`") return 1   # glob: backtick substitution
         if (c == "*" || c == "?" || c == "[") return 1   # glob: pathname expansion
     }

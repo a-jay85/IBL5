@@ -1084,6 +1084,7 @@ perm_hit perm_glob_after_quoted_rparen_fail '"$(echo ")")"*' 'can carry'
 perm_hit perm_glob_after_quoted_lparen_fail '"$(echo "(")"*' 'can carry'
 perm_hit perm_glob_after_dq_pid_paren_fail '"$$("*' 'can carry'
 perm_hit perm_glob_after_dq_backtick_quote_fail '"`echo '"'"'"'"'"'`"*' 'can carry'
+perm_hit perm_glob_between_dq_backtick_quotes_fail $'"`echo \'"\'`"*"`echo \'"\'`"' 'can carry'
 perm_pass perm_glob_dq_cmdsub_quoted_rparen_clean '"$(grep -c ")*" f)"'
 # A heredoc body or comment inside $(...) is text, so its quotes and parens never move the end.
 perm_pass perm_glob_dq_heredoc_quoted_clean $'"$(cat <<\'P\'\nDon\'t edit. Sad face :(\nP\n)"'
@@ -1157,13 +1158,35 @@ perm_hit perm_glob_after_procsub_quoted_rparen_fail '<(echo ")")*' 'can carry'
 perm_hit perm_glob_after_procsub_subshell_heredoc_fail $'<((cat <<\'E\'\nit\'s\nE\n))*"\'"\'"))\'' 'can carry'
 perm_hit perm_glob_after_dq_procsub_text_fail '"<("*")"' 'can carry'
 perm_hit perm_glob_after_escaped_lt_fail '\<"("*")"' 'can carry'
+# Review round 3 (PR 4995): perm_sub_end returns 0 on a form it does not model, so the word is
+# reported. In each _hidden_ case an older reader skipped past the unquoted glob.
+perm_hit perm_glob_hidden_arith_cmd_shift_fail $'"$( ((1<<true))\n)"--add-di?"$(\ntrue\n)"' 'can carry'
+perm_hit perm_glob_hidden_for_arith_shift_fail $'"$(for ((i=0;i<1<<true;i++)); do :; done\n)"--add-di?"$(\ntrue\n)"' 'can carry'
+perm_hit perm_glob_hidden_subscript_shift_fail $'"$(a[1<<true]=1\n)"--add-di?"$(\ntrue]=1\n)"' 'can carry'
+perm_hit perm_glob_hidden_array_subscript_shift_fail $'"$(a=([1<<true]=1)\n)"--add-di?"$(\ntrue]=1\n)"' 'can carry'
+perm_hit perm_glob_hidden_old_arith_quote_fail $'"$[ "\'" ]"*"$[ "\'" ]"' 'can carry'
+perm_hit perm_glob_hidden_dq_param_ansi_fail $'"${x:-$\'}"*"${y:-\'}"' 'can carry'
+perm_hit perm_glob_hidden_dq_param_squote_fail $'"${x:-\'}"*"${y:-\'}"' 'can carry'
+# Close neighbors of those forms stay clean.
+perm_pass perm_glob_dq_param_escaped_squote_clean $'"${x//\\\'/}"'
+perm_pass perm_glob_dq_param_ansi_newline_clean $'"${x%%$\'\\n\'*}"'
+perm_pass perm_glob_dq_param_plain_squote_clean $'"${x:+a \'b {\' c}"'
+perm_pass perm_glob_sub_unquoted_param_squote_clean $'"$(echo ${x%\'}\'})"'
+perm_pass perm_glob_sub_continuation_clean $'"$(echo a \\\n  "*")"'
+perm_pass perm_glob_sub_test_command_clean $'"$([ -n a ] && echo "*")"'
+perm_pass perm_glob_sub_cond_clean $'"$([[ -n $x && $y == [a-z] ]] && echo "*")"'
+perm_pass perm_glob_sub_cond_regex_clean $'"$([[ $x =~ ^[[:space:]]+$ ]] && echo "*")"'
+# Not modeled, on purpose: a fully quoted word is reported, and the argv marker clears it.
+perm_hit perm_glob_unmodeled_cond_regex_hash_fail $'"$([[ $x =~ ^(#+) ]] && echo y)"' 'can carry'
+perm_hit perm_glob_unmodeled_function_fail $'"$(f() { echo y; }; f)"' 'can carry'
+perm_hit perm_glob_unmodeled_funsub_fail $'"${ echo y; }"' 'can carry'
+perm_hit perm_glob_unmodeled_doc_multiline_word_fail $'"$(cat <<E "a\nb"\nx\nE\n)"' 'can carry'
+perm_pass perm_glob_unmodeled_marker_pass $'"$([[ $x =~ ^(#+) ]] && echo y)" # claude-perm-ok(argv): quoted whole'
 # One word gets one finding, whichever check sees it first.
 for perm_dup in 'var:$F*' 'at:"$@"*' 'cmd:$(echo m)*'; do
     printf '#!/bin/bash\ntimeout 600 claude -p "$p" --model=%s\n' "${perm_dup#*:}" > "$T/perm_dup.sh"
     expect_stats "perm_glob_model_eq_one_hit_${perm_dup%%:*}" "$T/perm_dup.sh" ', 1 hits'
 done
-# Known to claude, off both permission lists: a permission finding, never unknown-flag.
-perm_hit perm_glob_account_switch_listed_fail '--allow-account-switch' 'permission: --allow-account-switch can widen'
 # --allow-account-switch (backlog 2378) is allowed but off both permission lists. These cases run in CI, where help_flags_allowlisted skips.
 perm_hit perm_allow_account_switch_fail '--allow-account-switch' 'permission: --allow-account-switch can widen'
 perm_pass perm_allow_account_switch_marker_pass '--allow-account-switch # claude-perm-ok: resume a session started under another account'

@@ -94,6 +94,7 @@ esac'
 [ -f "$STATE/no_docker" ] || : > "$STATE/dockerd.up"'
     stub composer 'echo "composer $*" >> "$CALLS"
 if [ "$1" = install ]; then
+    printf "%s\n" "${COMPOSER_CACHE_DIR:-unset}" > "$STATE/composer_cache"
     cp composer.cloud.json composer.cloud.lock "$STATE/"
     tar -xOf "$(jq -r ".packages[0].dist.url" composer.cloud.lock)" a.php > "$STATE/pkg_file" || exit 1
     mkdir -p vendor && : > vendor/autoload.php
@@ -189,6 +190,7 @@ case_vendor_skips_history() {
     run_cs true up
     h_eq "up exits 0" 0 "$RC"
     h_eq "Composer gets the locked commit as a tar" new "$(cat "$SB/state/pkg_file" 2>/dev/null)"
+    h_eq "Composer keeps no cache, so a new version never installs an old tar" /dev/null "$(cat "$SB/state/composer_cache" 2>/dev/null)"
     h_not_contains "Composer never clones full history" "$(calls)" "--prefer-source"
     h_eq "the lock copy has no git source left" 0 "$(jq '[(.packages + ."packages-dev")[] | select(.source)] | length' "$SB/state/composer.cloud.lock")"
     h_not_contains "the lock copy has no GitHub zip, which the cloud refuses" "$(cat "$SB/state/composer.cloud.lock")" "api.github.com"

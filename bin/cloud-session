@@ -122,6 +122,8 @@ install_vendor() ( # subshell: the trap and the exports stay inside
     want=$(cat composer.json composer.lock | git hash-object --stdin) || exit 1
     [ -f vendor/autoload.php ] && [ "$(cat vendor/.cloud-lock 2>/dev/null)" = "$want" ] && exit 0
     export COMPOSER_HOME="$CLOUD_DIR/composer" COMPOSER=composer.cloud.json COMPOSER_ALLOW_SUPERUSER=1
+    # No cache: a package's tar has the same path at every version, so a cached one would install old code.
+    export COMPOSER_CACHE_DIR=/dev/null
     src="$CLOUD_DIR/packages"
     trap 'rm -rf composer.cloud.json composer.cloud.lock "$src"' EXIT
     rm -rf "$src" && mkdir -p "$COMPOSER_HOME" "$src" || exit 1

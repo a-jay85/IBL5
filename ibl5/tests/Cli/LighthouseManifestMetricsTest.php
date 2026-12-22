@@ -56,6 +56,27 @@ final class LighthouseManifestMetricsTest extends TestCase
         self::assertSame(['No readable Lighthouse report for ' . self::URL], $result['warnings']);
     }
 
+    public function testEmbedKeepsGoingAfterEntriesWithoutReport(): void
+    {
+        $noPath = ['url' => self::URL];
+        $emptyPath = ['jsonPath' => ''];
+        $good = ['url' => self::URL, 'jsonPath' => '/ci/lhr-index.report.json'];
+
+        $result = (new LighthouseManifestMetrics())->embed([$noPath, $emptyPath, $good], $this->fixtureDir);
+
+        self::assertCount(3, $result['manifest']);
+        self::assertSame($noPath, $result['manifest'][0]);
+        self::assertSame($emptyPath, $result['manifest'][1]);
+        self::assertArrayHasKey('metrics', $result['manifest'][2]);
+        self::assertSame(
+            [
+                'No readable Lighthouse report for ' . self::URL,
+                'No readable Lighthouse report for (entry without url)',
+            ],
+            $result['warnings']
+        );
+    }
+
     public function testEmbedOmitsMetricsWhenReportIsNotJson(): void
     {
         $report = tempnam(sys_get_temp_dir(), 'lh');
@@ -71,6 +92,27 @@ final class LighthouseManifestMetricsTest extends TestCase
 
             self::assertArrayNotHasKey('metrics', $result['manifest'][0]);
             self::assertSame(['No readable Lighthouse report for ' . self::URL], $result['warnings']);
+        } finally {
+            unlink($report);
+        }
+    }
+
+    public function testEmbedRejectsReportsNestedPastTheDepthLimit(): void
+    {
+        $report = tempnam(sys_get_temp_dir(), 'lh');
+        self::assertNotFalse($report);
+        $manifest = [['url' => self::URL, 'jsonPath' => $report]];
+        // json_decode counts the innermost value as a level, so depth 512 allows 511 nested arrays.
+
+        try {
+            file_put_contents($report, str_repeat('[', 511) . str_repeat(']', 511));
+            $atLimit = (new LighthouseManifestMetrics())->embed($manifest, dirname($report));
+
+            file_put_contents($report, str_repeat('[', 512) . str_repeat(']', 512));
+            $overLimit = (new LighthouseManifestMetrics())->embed($manifest, dirname($report));
+
+            self::assertSame([], $atLimit['warnings']);
+            self::assertSame(['No readable Lighthouse report for ' . self::URL], $overLimit['warnings']);
         } finally {
             unlink($report);
         }

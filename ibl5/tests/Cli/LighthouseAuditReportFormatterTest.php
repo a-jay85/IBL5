@@ -249,6 +249,17 @@ final class LighthouseAuditReportFormatterTest extends TestCase
         self::assertStringContainsString("\u{1F7E1} 3.50 MB", $result['body']);
     }
 
+    public function testMetricCellsRoundToNearestUnit(): void
+    {
+        $result = $this->formatter->format([
+            $this->scoredEntry(1000.4, 100.6, 3004999.0),
+            $this->scoredEntry(1000.6, 100.4, 3005001.0),
+        ]);
+
+        self::assertStringContainsString('| 1000 ms | 101 ms | 3.00 MB |', $result['body']);
+        self::assertStringContainsString('| 1001 ms | 100 ms | 3.01 MB |', $result['body']);
+    }
+
     public function testMissingMetricsRenderNaWithNote(): void
     {
         $full = $this->scoredEntry(1000.0, 0.0, 1000000.0);

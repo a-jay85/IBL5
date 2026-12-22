@@ -47,9 +47,7 @@ final class LighthouseManifestMetrics
     public static function extract(array $report): array
     {
         $audits = $report['audits'] ?? null;
-        if (!is_array($audits)) {
-            return [];
-        }
+        $audits = is_array($audits) ? $audits : [];
         $metrics = [];
         foreach (array_keys(LighthouseThresholds::METRIC_LIMITS) as $auditId) {
             $audit = $audits[$auditId] ?? null;

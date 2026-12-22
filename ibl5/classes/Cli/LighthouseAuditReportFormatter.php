@@ -164,10 +164,14 @@ final class LighthouseAuditReportFormatter
      */
     private function filterFlagged(array $ranked): array
     {
-        return array_values(array_filter(
-            $ranked,
-            static fn(array $entry): bool => self::classifyEntry($entry['summary'], $entry['metrics']) !== 'pass'
-        ));
+        $flagged = [];
+        foreach ($ranked as $entry) {
+            if (self::classifyEntry($entry['summary'], $entry['metrics']) !== 'pass') {
+                $flagged[] = $entry;
+            }
+        }
+
+        return $flagged;
     }
 
     /**

@@ -136,8 +136,8 @@ jobs:
         env:
           MAX_WALKBACK: '0'
           SKIP_CHECKS: Promote master to production,Auto-promotion paused
-          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow
-          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow
+          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy
+          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy
         run: |
           git push origin "$SHA:refs/heads/production"
   paused:
@@ -221,6 +221,14 @@ PPEOF
     p10-recap-near-miss)
       tmp="$(mktemp)"
       sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recheck,recap-foo/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+    p10-no-deploy)
+      # Old pin: the four names without deploy (pre-backlog#2418).
+      tmp="$(mktemp)"
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recheck,recap,reviewer-eval-grow/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
+    p10-deploy-near-miss)
+      # Capital-D Deploy is not the Pages check name; the compare is exact.
+      tmp="$(mktemp)"
+      sed 's/^\( *IGNORE_FAILED_CHECKS: \).*$/\1Aggregate check status,recheck,recap,reviewer-eval-grow,Deploy/' "$f" > "$tmp" && mv "$tmp" "$f" ;;
     p11-unlisted)        # block branches list after paths (cache-dependencies.yml shape)
       printf 'name: Doc Freshness Audit\non:\n  push:\n    paths: [%s]\n    branches:\n      - master\n' "'**.md'" > "$1/p11-docs-stub.yml" ;;
     p11-dangling)        # listed name with no workflow (Auto-Rebase rename drift)
@@ -245,7 +253,7 @@ PPEOF
 # Writes a minimal merge-script stub whose SKIP_CHECKS matches <skip-list>.
 put_merge() {
   # shellcheck disable=SC2016
-  printf 'SKIP_CHECKS="%s" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow" \\\n    bin/check-master-ci-green "$SHA"\n' "$2" > "$1"
+  printf 'SKIP_CHECKS="%s" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy" \\\n    bin/check-master-ci-green "$SHA"\n' "$2" > "$1"
 }
 
 # put_mutation_pr <wf-dir> <variant>
@@ -481,7 +489,7 @@ fi  # unfiltered
 
 # Permanent fixtures reused across promote-to-production cases
 CLEAN_PROMOTE="$TMP/promote-clean"
-printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow}" \\\nGATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \\\nGATING_RANGE_BASE="$PROD_SHA" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
+printf '#!/bin/bash\nIGNORE_PENDING_CHECKS="${IGNORE_PENDING_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy}" \\\nIGNORE_FAILED_CHECKS="${IGNORE_FAILED_CHECKS:-Aggregate check status,recheck,recap,reviewer-eval-grow,deploy}" \\\nGATING_WORKFLOWS="Tests and Analysis,E2E Tests,PR meta checks" \\\nGATING_RANGE_BASE="$PROD_SHA" \\\n    bin/check-master-ci-green "$SHA"\ngit push origin production\n' > "$CLEAN_PROMOTE"
 chmod +x "$CLEAN_PROMOTE"
 FORCE_PROMOTE="$TMP/promote-force"
 printf '#!/bin/bash\ngit push --force origin production\n' > "$FORCE_PROMOTE"
@@ -698,7 +706,7 @@ fi
 d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
 merge_no_recap="$TMP/merge-no-recap"
 # shellcheck disable=SC2016
-printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recheck" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_recap"
+printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recheck" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_recap"
 out="$("$CHECK" "$d_a" "$d_wf" "$merge_no_recap" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
 expect "P10 rejects a merge script whose failed list lacks recap" 1 "$rc"
 if grep -qF 'merge:IGNORE_FAILED_CHECKS' <<< "$out"; then
@@ -714,6 +722,39 @@ if grep -qF '(P10) —' <<< "$out"; then
   h_pass "P10 rejects a near-miss recap-foo value names P10"
 else
   h_fail "P10 rejects a near-miss recap-foo value names P10" "output: $out"
+fi
+
+# P10: workflow failed list without deploy (old pin) -> exit 1, names workflow:IGNORE_FAILED_CHECKS
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" p10-no-deploy
+out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+expect "P10 rejects a workflow failed list that lacks deploy" 1 "$rc"
+if grep -qF 'workflow:IGNORE_FAILED_CHECKS' <<< "$out"; then
+  h_pass "P10 names workflow:IGNORE_FAILED_CHECKS when the workflow list lacks deploy"
+else
+  h_fail "P10 names workflow:IGNORE_FAILED_CHECKS when the workflow list lacks deploy" "output: $out"
+fi
+
+# P10: merge script whose failed list lacks deploy -> exit 1, names merge:IGNORE_FAILED_CHECKS
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" good
+merge_no_deploy="$TMP/merge-no-deploy"
+# shellcheck disable=SC2016
+printf 'SKIP_CHECKS="Promote master to production,Auto-promotion paused" \\\nIGNORE_PENDING_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow,deploy" \\\nIGNORE_FAILED_CHECKS="Aggregate check status,recheck,recap,reviewer-eval-grow" \\\n    bin/check-master-ci-green "$SHA"\n' > "$merge_no_deploy"
+out="$("$CHECK" "$d_a" "$d_wf" "$merge_no_deploy" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+expect "P10 rejects a merge script whose failed list lacks deploy" 1 "$rc"
+if grep -qF 'merge:IGNORE_FAILED_CHECKS' <<< "$out"; then
+  h_pass "P10 names merge:IGNORE_FAILED_CHECKS when the merge script lacks deploy"
+else
+  h_fail "P10 names merge:IGNORE_FAILED_CHECKS when the merge script lacks deploy" "output: $out"
+fi
+
+# P10: near-miss capital-D Deploy -> exit 1, names P10
+d_a="$(fresh_actions)"; d_wf="$(fresh_workflows)"; put_promote "$d_wf" p10-deploy-near-miss
+out="$("$CHECK" "$d_a" "$d_wf" "$CLEAN_MERGE" "$CLEAN_PROMOTE" 2>&1)"; rc=$?
+expect "P10 rejects a near-miss Deploy value" 1 "$rc"
+if grep -qF '(P10) —' <<< "$out"; then
+  h_pass "P10 rejects a near-miss Deploy value names P10"
+else
+  h_fail "P10 rejects a near-miss Deploy value names P10" "output: $out"
 fi
 
 # P11: an unlisted push-to-master workflow, a listed name with no workflow, an

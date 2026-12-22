@@ -108,8 +108,11 @@ jobs:
           # timeout fails it, and it is not in the workflow_run list either.
           # `reviewer-eval-grow` (reviewer-eval-grow.yml) is the same case: its
           # Sunday cron and its push run land on master HEAD and test no code.
-          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow
-          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow
+          # `deploy` (pages-deploy.yml) is the same case: e2e-tests.yml and
+          # vr-refresh.yml dispatch it with --ref master, so its check-run
+          # lands on master HEAD, and it publishes reports and tests no code.
+          IGNORE_PENDING_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy
+          IGNORE_FAILED_CHECKS: Aggregate check status,recheck,recap,reviewer-eval-grow,deploy
         shell: bash
         run: bin/promote-master-to-production "$PROMOTE_SHA" | tee -a "$GITHUB_OUTPUT"
 

@@ -21,12 +21,14 @@ interface ExtensionRepositoryInterface
     /**
      * Updates a player's contract with the new extension terms
      *
-     * @param string $playerName Player name for lookup
+     * The contract row is found by player id.
+     *
+     * @param int $playerID Player id for lookup
      * @param ExtensionOffer $offer Offer array with yearly salary amounts in thousands
      * @param int $currentSalary Player's current year salary (becomes salary_yr1)
      * @return bool True if update succeeded, false on database error
      */
-    public function updatePlayerContract(string $playerName, array $offer, int $currentSalary): bool;
+    public function updatePlayerContract(int $playerID, array $offer, int $currentSalary): bool;
 
     /**
      * Marks that a team has used their extension attempt for this sim
@@ -84,9 +86,11 @@ interface ExtensionRepositoryInterface
      * Saves an accepted extension in a single transaction
      *
      * Wraps updatePlayerContract + markExtensionUsedThisSeason +
-     * createAcceptedExtensionStory in a transaction.
+     * createAcceptedExtensionStory in a transaction. The contract row is found
+     * by player id; the name is used only for the news story.
      *
-     * @param string $playerName Player name
+     * @param int $playerID Player id for the contract update
+     * @param string $playerName Player name for the news story
      * @param string $teamName Team name
      * @param ExtensionOffer $offer Offer array
      * @param int $currentSalary Current salary
@@ -95,6 +99,7 @@ interface ExtensionRepositoryInterface
      * @param string $offerDetails Year-by-year breakdown for news story
      */
     public function saveAcceptedExtension(
+        int $playerID,
         string $playerName,
         string $teamName,
         array $offer,

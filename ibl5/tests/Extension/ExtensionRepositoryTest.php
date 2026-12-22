@@ -68,6 +68,7 @@ class ExtensionRepositoryTest extends WideUnitTestCase
         $this->expectExceptionMessageIsOrContains('Failed to mark extension used this season');
 
         (new ExtensionRepository($db, $news))->saveAcceptedExtension(
+            1,
             'Test Player',
             'Test Team',
             $offer,
@@ -85,7 +86,7 @@ class ExtensionRepositoryTest extends WideUnitTestCase
             'year4' => 1300, 'year5' => 1400,
         ];
 
-        $result = $this->repo()->updatePlayerContract('Test Player', $offer, 800);
+        $result = $this->repo()->updatePlayerContract(1, $offer, 800);
 
         $this->assertTrue($result);
         $this->assertQueryExecuted('UPDATE ibl_plr');
@@ -98,7 +99,7 @@ class ExtensionRepositoryTest extends WideUnitTestCase
             'year4' => 0, 'year5' => 0,
         ];
 
-        $result = $this->repo()->updatePlayerContract('Test Player', $offer, 800);
+        $result = $this->repo()->updatePlayerContract(1, $offer, 800);
 
         $this->assertTrue($result);
     }
@@ -209,6 +210,7 @@ class ExtensionRepositoryTest extends WideUnitTestCase
         ];
 
         $this->repo()->saveAcceptedExtension(
+            1,
             'Test Player',
             'Test Team',
             $offer,
@@ -241,10 +243,11 @@ class ExtensionRepositoryTest extends WideUnitTestCase
         };
 
         $offer = ['year1' => 100, 'year2' => 110, 'year3' => 120, 'year4' => 0, 'year5' => 0];
-        $result = $repo->updatePlayerContract('Test Player', $offer, 80);
+        $result = $repo->updatePlayerContract(42, $offer, 80);
 
         $this->assertFalse($result);
         $this->assertTrue($handler->hasErrorThatContains('updatePlayerContract failed'));
+        $this->assertSame(['playerID' => 42], $handler->getRecords()[0]->context['context']);
     }
 
     public function testMarkExtensionUsedThisSimLogsOnFailure(): void
@@ -309,7 +312,7 @@ class ExtensionRepositoryTest extends WideUnitTestCase
         };
 
         $offer = ['year1' => 100, 'year2' => 110, 'year3' => 120, 'year4' => 0, 'year5' => 0];
-        $result = $repo->updatePlayerContract('Test Player', $offer, 80);
+        $result = $repo->updatePlayerContract(1, $offer, 80);
 
         $this->assertFalse($result);
     }

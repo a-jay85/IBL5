@@ -46,15 +46,15 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
     /**
      * @see ExtensionRepositoryInterface::updatePlayerContract()
      */
-    public function updatePlayerContract(string $playerName, array $offer, int $currentSalary): bool
+    public function updatePlayerContract(int $playerID, array $offer, int $currentSalary): bool
     {
         $offerYears = $this->calculateOfferYears($offer);
         $totalYears = 1 + $offerYears;
 
         try {
             $this->execute(
-                "UPDATE `ibl_plr` SET cy = 1, cyt = ?, salary_yr1 = ?, salary_yr2 = ?, salary_yr3 = ?, salary_yr4 = ?, salary_yr5 = ?, salary_yr6 = ? WHERE name = ?",
-                'iiiiiiis',
+                "UPDATE `ibl_plr` SET cy = 1, cyt = ?, salary_yr1 = ?, salary_yr2 = ?, salary_yr3 = ?, salary_yr4 = ?, salary_yr5 = ?, salary_yr6 = ? WHERE pid = ?",
+                'iiiiiiii',
                 $totalYears,
                 $currentSalary,
                 $offer['year1'],
@@ -62,13 +62,13 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
                 $offer['year3'],
                 $offer['year4'],
                 $offer['year5'],
-                $playerName
+                $playerID
             );
             return true;
         } catch (\RuntimeException $e) {
             $this->dbLogger->error('updatePlayerContract failed', [
                 'exception' => $e,
-                'context' => ['playerName' => $playerName],
+                'context' => ['playerID' => $playerID],
             ]);
             return false;
         }
@@ -205,6 +205,7 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
      * @see ExtensionRepositoryInterface::saveAcceptedExtension()
      */
     public function saveAcceptedExtension(
+        int $playerID,
         string $playerName,
         string $teamName,
         array $offer,
@@ -213,8 +214,8 @@ class ExtensionRepository extends \Database\BaseMysqliRepository implements Exte
         int $offerYears,
         string $offerDetails
     ): void {
-        $this->transactional(function () use ($playerName, $teamName, $offer, $currentSalary, $offerInMillions, $offerYears, $offerDetails): void {
-            if (!$this->updatePlayerContract($playerName, $offer, $currentSalary)) {
+        $this->transactional(function () use ($playerID, $playerName, $teamName, $offer, $currentSalary, $offerInMillions, $offerYears, $offerDetails): void {
+            if (!$this->updatePlayerContract($playerID, $offer, $currentSalary)) {
                 throw new \RuntimeException('Failed to update player contract');
             }
             if (!$this->markExtensionUsedThisSeason($teamName)) {

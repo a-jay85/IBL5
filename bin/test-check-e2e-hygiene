@@ -37,6 +37,14 @@ mk_repo() {
     echo "$d"
 }
 
+# lib_list <repo> [base] — pr-mode changed files from bin/lib/scan-scope.sh
+lib_list() {
+    ( cd "$1" && . "$SCRIPT_DIR/lib/scan-scope.sh" \
+      && SCAN_SCOPE_MODE="pr" && SCAN_SCOPE_CLI_BASE="${2:-}" \
+      && scan_scope_resolve_base X "" 1 "$1" \
+      && scan_scope_changed_files "$1" . )
+}
+
 # run_case <name> <want-exit> <want-regex|-> <relpath> <body>
 # One fixture under the repo, gate run in full mode with no args.
 run_case() {
@@ -453,6 +461,110 @@ else
     failcase "base-flag-ignored-in-full-mode — exit $rc"
     printf '%s\n' "$out" | sed 's/^/    /'
 fi
+
+# --- pr mode: base narrows to the merge-base (backlog#2396) ---
+# commit_file <repo> <relpath> <content> <msg>: write one file and commit it.
+commit_file() {
+    mkdir -p "$1/$(dirname "$2")"
+    printf '%s\n' "$3" > "$1/$2"
+    git -C "$1" add -A >/dev/null 2>&1
+    git -C "$1" commit -q -m "$4" >/dev/null 2>&1
+}
+
+# mk_fork <relpath> <content>: repo whose master holds one fork commit, with
+# branch feat checked out at it; echo its path.
+mk_fork() {
+    local d
+    d="$(mk_repo)"
+    git -C "$d" checkout -q -B master >/dev/null 2>&1
+    commit_file "$d" "$1" "$2" fork
+    git -C "$d" checkout -q -b feat >/dev/null 2>&1
+    echo "$d"
+}
+
+# master_moves <repo> <relpath> <content>: advance master after the fork, point
+# origin/master at it, and return to feat.
+master_moves() {
+    git -C "$1" checkout -q master >/dev/null 2>&1
+    commit_file "$1" "$2" "$3" master-moves
+    git -C "$1" update-ref refs/remotes/origin/master master
+    git -C "$1" checkout -q feat >/dev/null 2>&1
+}
+
+# lib_case <name> <want-whole-output> <repo> [base]
+lib_case() {
+    local name="$1" want="$2" out rc
+    out="$(lib_list "$3" "${4:-}" 2>&1)"
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ "$out" = "$want" ]; then
+        pass "$name"
+    else
+        failcase "$name — exit $rc, got:"
+        printf '%s\n' "$out" | sed 's/^/    /'
+    fi
+}
+
+d="$(mk_fork base.txt base)"
+commit_file "$d" mine.txt mine mine
+master_moves "$d" theirs.spec.ts theirs
+lib_case pr-list-excludes-master-only-paths 'mine.txt' "$d"
+
+# Same history plus an orphan branch: no merge-base, so the given ref is kept
+# and the unnarrowed diff is the only one that lists o.txt.
+git -C "$d" checkout -q --orphan orphan >/dev/null 2>&1
+git -C "$d" rm -rfq . >/dev/null 2>&1
+commit_file "$d" o.txt o orphan
+git -C "$d" checkout -q feat >/dev/null 2>&1
+out="$(lib_list "$d" orphan 2>&1)"
+rc=$?
+if [ "$rc" -eq 0 ] && grep -qxF -- 'o.txt' <<< "$out"; then
+    pass "pr-base-unrelated-history-falls-back"
+else
+    failcase "pr-base-unrelated-history-falls-back — exit $rc, got:"
+    printf '%s\n' "$out" | sed 's/^/    /'
+fi
+
+d="$(mk_fork ibl5/tests/e2e/sub/shared.spec.ts "test.skip('pending', async () => {});")"
+commit_file "$d" mine.txt mine mine
+master_moves "$d" ibl5/tests/e2e/sub/shared.spec.ts '// fixed'
+out="$( ( cd "$d" && "$GATE" --pr ) 2>&1 )"
+rc=$?
+if [ "$rc" -eq 0 ] && grep -qF -- 'PASS: no E2E files to scan.' <<< "$out" \
+    && ! grep -qF -- 'shared.spec.ts' <<< "$out"; then
+    pass "pr-gate-skips-spec-only-master-changed (exit $rc)"
+else
+    failcase "pr-gate-skips-spec-only-master-changed — exit $rc"
+    printf '%s\n' "$out" | sed 's/^/    /'
+fi
+
+d="$(mk_fork ibl5/classes/X.php "$(seq 400)")"
+commit_file "$d" ibl5/classes/X.php "$(seq 600)" grow
+master_moves "$d" ibl5/classes/X.php "$(seq 700)"
+out="$( ( cd "$d" && HOT_FILE_BASE_REF='' "$SCRIPT_DIR/check-hot-files" --pr ) 2>&1 )"
+rc=$?
+if [ "$rc" -eq 0 ] && grep -qE -- 'CROSSED: .*classes/X\.php \(now 600 LOC, was 400 at base\)' <<< "$out"; then
+    pass "hot-files-base-loc-reads-merge-base (exit $rc)"
+else
+    failcase "hot-files-base-loc-reads-merge-base — exit $rc"
+    printf '%s\n' "$out" | sed 's/^/    /'
+fi
+
+# CI boundary (ADR-0349): HEAD^1 is already an ancestor of HEAD.
+d="$(mk_fork base.txt base)"
+commit_file "$d" mine.txt mine mine
+commit_file "$d" mine2.txt mine2 mine2
+master_moves "$d" theirs.spec.ts theirs
+lib_case pr-base-head-parent-unchanged 'mine2.txt' "$d" 'HEAD^1'
+
+d="$(mk_fork base.txt base)"
+git -C "$d" checkout -q -b parent master >/dev/null 2>&1
+commit_file "$d" p1.txt p1 p1
+git -C "$d" checkout -q -b child >/dev/null 2>&1
+commit_file "$d" c1.txt c1 c1
+git -C "$d" checkout -q parent >/dev/null 2>&1
+commit_file "$d" p2.txt p2 p2
+git -C "$d" checkout -q child >/dev/null 2>&1
+lib_case pr-base-stacked-parent-advanced 'c1.txt' "$d" parent
 
 # --- Response-less waits: failing shapes, then near-miss passes ---
 # Shapes reconstructed from the PR #3494 intermediate commits.

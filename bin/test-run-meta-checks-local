@@ -655,6 +655,51 @@ want "case stk-1: META-BASE is the declared parent" "$OUT" "META-BASE: $PARENT_S
 absent "case stk-1: META-BASE is not origin/master" "$OUT" "META-BASE: $MASTER_SHA"
 [ "$RC" -eq 0 ] && pass "case stk-1: exit 0" || fail "case stk-1: exit 0 (got $RC)"
 
+# ─── Cases: the runner passes its merge-base to the scan-scope gates ────────
+# master and parent both advance after child forks, so the merge-base differs
+# from the base tip. The recording stubs capture each gate's argv (backlog#2396).
+for decl in none parent; do
+    REPO=$(make_stacked_repo)
+    ARGV=$(mktemp -d)
+    for br in master parent; do
+        git -C "$REPO" checkout -q "$br"
+        printf '%s\n' "$br" > "$REPO/$br-moved.txt"
+        git -C "$REPO" add "$br-moved.txt"
+        git -C "$REPO" commit -q -m "$br moves"
+        git -C "$REPO" push -q origin "$br"
+    done
+    git -C "$REPO" checkout -q child
+    git -C "$REPO" fetch -q origin
+    tip=origin/master
+    if [ "$decl" = parent ]; then
+        git -C "$REPO" config branch.child.iblBase parent
+        tip=origin/parent
+    fi
+    for g in check-e2e-hygiene check-hot-files; do
+        printf '#!/bin/sh\necho "$*" >> "%s"\n' "$ARGV/$g" > "$REPO/bin/$g"
+    done
+    want_sha=$(git -C "$REPO" merge-base "$tip" HEAD)
+    master_fork=$(git -C "$REPO" merge-base origin/master HEAD)
+    stk_run
+    E2E_ARGV=$(cat "$ARGV/check-e2e-hygiene" 2>/dev/null)
+    HOT_ARGV=$(cat "$ARGV/check-hot-files" 2>/dev/null)
+    rm -rf "$REPO" "$REPO.origin" "$ARGV"
+    want_argv="--pr --base $want_sha"
+    if [ "$decl" = none ]; then
+        [ "$E2E_ARGV" = "$want_argv" ] \
+            && pass "runner-passes-merge-base-to-e2e-hygiene" \
+            || fail "runner-passes-merge-base-to-e2e-hygiene (got '$E2E_ARGV')"
+        [ "$HOT_ARGV" = "$want_argv" ] \
+            && pass "runner-passes-merge-base-to-hot-files" \
+            || fail "runner-passes-merge-base-to-hot-files (got '$HOT_ARGV')"
+    else
+        [ "$E2E_ARGV" = "$want_argv" ] && [ "$HOT_ARGV" = "$want_argv" ] \
+            && [ "$want_sha" != "$master_fork" ] \
+            && pass "runner-stacked-iblbase-passes-parent-fork" \
+            || fail "runner-stacked-iblbase-passes-parent-fork (got '$E2E_ARGV' / '$HOT_ARGV')"
+    fi
+done
+
 # ─── Case stk-2: recorded parent gone from origin → origin/master ───────────
 REPO=$(make_stacked_repo)
 git -C "$REPO" config branch.child.iblBase parent

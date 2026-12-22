@@ -393,7 +393,7 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
                 new BuyoutLedgerRepository($this->db),
                 new LeagueControlPanelRepository($this->db, null),
             ),
-            new SeasonRolloverArchiveRelocator($this->tmpDir),
+            new SeasonRolloverArchiveRelocator($this->tmpDir, new ArchiveExtractor(), 'IBL5'),
         );
     }
 

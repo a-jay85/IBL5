@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Updater\SeasonRollover;
 
+use BulkImport\Contracts\ArchiveExtractorInterface;
+use LeagueConfig\LgeFileParser;
 use PHPUnit\Framework\TestCase;
 use Updater\SeasonRollover\RolloverOutcome;
 use Updater\SeasonRollover\SeasonRolloverArchiveRelocator;
@@ -106,10 +108,134 @@ final class SeasonRolloverArchiveRelocatorTest extends TestCase
         self::assertStringEqualsFile($source, 'save-bytes');
     }
 
+    public function testSweepsOlderNextSeasonSiblingIntoTargetFolder(): void
+    {
+        $source = $this->writeSave('backups/25-26/' . self::NAME, 'chosen');
+        $sibling = $this->writeSave('backups/25-26/older-new-season.zip', 'older');
+        touch($source, 2000);
+        touch($sibling, 1000);
+
+        $moved = $this->relocate($source, [
+            self::NAME => self::lgeFor(2027),
+            'older-new-season.zip' => self::lgeFor(2027),
+        ]);
+
+        self::assertSame($this->tmp . '/backups/26-27/' . self::NAME, $moved);
+        self::assertFileExists($this->tmp . '/backups/26-27/' . self::NAME);
+        self::assertFileExists($this->tmp . '/backups/26-27/older-new-season.zip');
+        self::assertFileDoesNotExist($source);
+        self::assertFileDoesNotExist($sibling);
+    }
+
+    public function testSweepsCurrentFolderWhenChosenSaveIsInTargetFolder(): void
+    {
+        $source = $this->writeSave('backups/26-27/' . self::NAME, 'chosen');
+        $sibling = $this->writeSave('backups/25-26/older-new-season.zip', 'older');
+        touch($source, 2000);
+        touch($sibling, 1000);
+
+        $moved = $this->relocate($source, ['older-new-season.zip' => self::lgeFor(2027)]);
+
+        self::assertNull($moved);
+        self::assertFileExists($this->tmp . '/backups/26-27/older-new-season.zip');
+        self::assertFileDoesNotExist($sibling);
+        self::assertFileExists($source);
+    }
+
+    public function testLeavesPriorSeasonSaveInCurrentFolder(): void
+    {
+        $source = $this->writeSave('backups/25-26/' . self::NAME, 'chosen');
+        $finals = $this->writeSave('backups/25-26/IBL5-2026-Finals.zip', 'finals');
+        touch($source, 2000);
+        touch($finals, 1000);
+
+        $this->relocate($source, [
+            self::NAME => self::lgeFor(2027),
+            'IBL5-2026-Finals.zip' => self::lgeFor(2026),
+        ]);
+
+        self::assertFileExists($finals);
+        self::assertFileDoesNotExist($this->tmp . '/backups/26-27/IBL5-2026-Finals.zip');
+    }
+
+    public function testLeavesSaveTwoSeasonsAheadInPlace(): void
+    {
+        $source = $this->writeSave('backups/25-26/' . self::NAME, 'chosen');
+        $ahead = $this->writeSave('backups/25-26/far-ahead.zip', 'ahead');
+        touch($source, 2000);
+        touch($ahead, 1000);
+
+        $this->relocate($source, ['far-ahead.zip' => self::lgeFor(2028)]);
+
+        self::assertFileExists($ahead);
+        self::assertFileDoesNotExist($this->tmp . '/backups/26-27/far-ahead.zip');
+    }
+
+    public function testLeavesSaveWithoutLgeInPlace(): void
+    {
+        $source = $this->writeSave('backups/25-26/' . self::NAME, 'chosen');
+        $noLge = $this->writeSave('backups/25-26/no-lge.zip', 'x');
+        touch($source, 2000);
+        touch($noLge, 1000);
+
+        $this->relocate($source);
+
+        self::assertFileExists($noLge);
+        self::assertFileDoesNotExist($this->tmp . '/backups/26-27/no-lge.zip');
+    }
+
+    public function testSiblingCollisionMovesNothing(): void
+    {
+        $source = $this->writeSave('backups/25-26/' . self::NAME, 'chosen');
+        $sibling = $this->writeSave('backups/25-26/older-new-season.zip', 'older');
+        $this->writeSave('backups/26-27/older-new-season.zip', 'already-there');
+        touch($source, 2000);
+        touch($sibling, 1000);
+
+        try {
+            $this->relocate($source, ['older-new-season.zip' => self::lgeFor(2027)]);
+            self::fail('expected RuntimeException');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('already holds older-new-season.zip', $e->getMessage());
+        }
+        self::assertFileExists($source);
+        self::assertFileExists($sibling);
+        self::assertFileDoesNotExist($this->tmp . '/backups/26-27/' . self::NAME);
+    }
+
+    public function testThrowsWhenSiblingIsNewerThanChosenSave(): void
+    {
+        $source = $this->writeSave('backups/26-27/' . self::NAME, 'chosen');
+        $sibling = $this->writeSave('backups/25-26/newer.zip', 'newer');
+        touch($source, 1000);
+        touch($sibling, 2000);
+
+        try {
+            $this->relocate($source, ['newer.zip' => self::lgeFor(2027)]);
+            self::fail('expected RuntimeException');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('is newer than rollover save', $e->getMessage());
+        }
+        self::assertFileExists($sibling);
+    }
+
+    public function testMovesSiblingWithSameModifiedTimeAsChosen(): void
+    {
+        $source = $this->writeSave('backups/26-27/' . self::NAME, 'chosen');
+        $sibling = $this->writeSave('backups/25-26/tie.zip', 'tie');
+        touch($source, 1500);
+        touch($sibling, 1500);
+
+        $this->relocate($source, ['tie.zip' => self::lgeFor(2027)]);
+
+        self::assertFileExists($this->tmp . '/backups/26-27/tie.zip');
+        self::assertFileDoesNotExist($sibling);
+    }
+
     public function testIgnoresNonAdvanceDecision(): void
     {
         $source = $this->writeSave('backups/25-26/' . self::NAME, 'save-bytes');
-        $relocator = new SeasonRolloverArchiveRelocator($this->tmp);
+        $relocator = new SeasonRolloverArchiveRelocator($this->tmp, $this->extractor([]), 'IBL5');
 
         self::assertNull($relocator->relocate(SeasonRolloverDecisionResult::refuse('r')->withArchive($source)));
         self::assertNull($relocator->relocate(SeasonRolloverDecisionResult::noOp('r')->withArchive($source)));
@@ -125,7 +251,7 @@ final class SeasonRolloverArchiveRelocatorTest extends TestCase
 
     public function testIgnoresAdvanceWithoutArchivePath(): void
     {
-        $relocator = new SeasonRolloverArchiveRelocator($this->tmp);
+        $relocator = new SeasonRolloverArchiveRelocator($this->tmp, $this->extractor([]), 'IBL5');
 
         self::assertNull($relocator->relocate(SeasonRolloverDecisionResult::advance(2027, 'Preseason', 'r')));
         self::assertDirectoryDoesNotExist($this->tmp . '/backups/26-27');
@@ -201,11 +327,30 @@ final class SeasonRolloverArchiveRelocatorTest extends TestCase
         self::assertStringContainsString('.gitignore:', implode("\n", $output));
     }
 
-    private function relocate(string $source): ?string
+    /**
+     * @param array<string, string> $lgeByName basename => .lge bytes
+     */
+    private function relocate(string $source, array $lgeByName = []): ?string
     {
-        return (new SeasonRolloverArchiveRelocator($this->tmp))->relocate(
+        return (new SeasonRolloverArchiveRelocator($this->tmp, $this->extractor($lgeByName), 'IBL5'))->relocate(
             SeasonRolloverDecisionResult::advance(2027, 'Preseason', 'r')->withArchive($source),
         );
+    }
+
+    /** @param array<string, string> $lgeByName basename => .lge bytes; an unlisted save has no .lge */
+    private function extractor(array $lgeByName): ArchiveExtractorInterface
+    {
+        $stub = self::createStub(ArchiveExtractorInterface::class);
+        $stub->method('extractToString')->willReturnCallback(
+            static fn (string $path, string $file): string|false => $lgeByName[basename($path)] ?? false,
+        );
+
+        return $stub;
+    }
+
+    private static function lgeFor(int $endingYear): string
+    {
+        return str_pad('', LgeFileParser::SEASON_INFO_OFFSET) . ($endingYear - 1) . '   1' . '  ' . '16';
     }
 
     private function writeSave(string $relativePath, string $bytes): string

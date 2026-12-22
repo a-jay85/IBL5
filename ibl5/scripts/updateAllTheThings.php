@@ -167,7 +167,7 @@ try {
                 new Trading\BuyoutLedgerRepository($mysqli_db),
                 new LeagueControlPanel\LeagueControlPanelRepository($mysqli_db, $leagueContext),
             ),
-            new Updater\SeasonRollover\SeasonRolloverArchiveRelocator($basePath),
+            new Updater\SeasonRollover\SeasonRolloverArchiveRelocator($basePath, $archiveExtractor, $filePrefix),
         );
         $rolloverRun = $rolloverRunner->run($season->beginningYear, $season->endingYear, $season->phase);
 

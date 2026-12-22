@@ -1,0 +1,23 @@
+            fi
+            head_tree="$($GH_API_CMD "repos/$SLUG/git/commits/$sha" 2>/dev/null | jq -r '.tree.sha // empty' 2>/dev/null)" || tree_ok=0
+            if [ "$tree_ok" != 1 ] || [ -z "$head_tree" ]; then
+                card_unknown verdict
+            else
+                rv="${reviewed:0:7}"
+                # A rebase changes the tree but keeps each commit's author date, so comparing
+                # trees would flag every rebase. Count the PR's own commits written after the
+                # verdict instead. A commit with two parents is a merge of master.
+                newer=0
+                reviewed_at="$(hp_sticky_updated_at <<< "$trusted" || true)"
+                if [ -n "$reviewed_at" ] && [ "$reviewed" != "$head_tree" ]; then
+                    newer="$($GH_API_CMD "repos/$SLUG/pulls/$n/commits?per_page=100" --paginate 2>/dev/null \
+                        | jq -r -s --arg t "$reviewed_at" '[.[] | arrays | .[]
+                            | select((.parents | length) < 2 and .commit.author.date > $t)] | length' 2>/dev/null)" || newer=""
+                fi
+                case "$newer" in
+                    0) echo "verdict: $banner (reviewed tree ${rv:-unrecorded})" ;;
+                    ''|*[!0-9]*) card_unknown verdict ;;
+                    *) echo "verdict: $banner (reviewed tree ${rv:-unrecorded}; $newer newer commits)" ;;
+                esac
+            fi
+        fi

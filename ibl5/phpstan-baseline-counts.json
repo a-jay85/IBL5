@@ -3,7 +3,7 @@
         "booleanNot.exprNotBoolean": 2,
         "ibl.bannedNukeGlobal": 3,
         "ibl.directHeader": 1,
-        "ibl.hardcodedEnvString": 8,
+        "ibl.hardcodedEnvString": 7,
         "variable.undefined": 1
     },
     "phpstan-tests-baseline.neon": {

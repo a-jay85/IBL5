@@ -53,17 +53,20 @@ new_sandbox() { # sets SB
     printf 'CREATE TABLE a (id INT);\n' > "$r/ibl5/migrations/000_a.sql"
     printf 'CREATE TABLE b (id INT);\n' > "$r/ibl5/migrations/001_b.sql"
     printf 'INSERT INTO a VALUES (1);\n' > "$r/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
-    # One real package from a local git repo with three commits, plus phpstan, which has no git source.
+    # One real package from a local git repo with three commits, plus phpstan and its add-ons, which install_vendor skips.
+    # phpstan/phpdoc-parser shares the phpstan/ prefix but works alone, so it must stay.
     # The lock pins the middle one: it is not the branch tip, and it has history a full fetch would bring along.
     git init -q "$SB/pkg" && printf 'first\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php && pkg_commit one &&
         printf 'locked\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php && pkg_commit two &&
         printf 'tip\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php && pkg_commit three ||
         { printf 'HARNESS-SETUP: cannot build sandbox package\n' >&2; exit 2; }
-    printf '{"require":{"acme/pkg":"*"},"require-dev":{"phpstan/phpstan":"*"}}\n' > "$r/ibl5/composer.json"
+    printf '{"require":{"acme/pkg":"*"},"require-dev":{"phpstan/phpstan":"*","phpstan/extension-installer":"*","phpstan/phpstan-phpunit":"*","phpstan/phpstan-strict-rules":"*","phpstan/phpstan-deprecation-rules":"*","phpstan/phpdoc-parser":"*"}}\n' > "$r/ibl5/composer.json"
     jq -n --arg url "file://$SB/pkg" --arg ref "$(git -C "$SB/pkg" rev-parse HEAD~1)" '{
         packages: [{name: "acme/pkg", version: "1.0", source: {type: "git", url: $url, reference: $ref},
             dist: {type: "zip", url: "https://api.github.com/zip", reference: $ref}}],
-        "packages-dev": [{name: "phpstan/phpstan", version: "2.0", dist: {type: "zip", url: "https://api.github.com/zip"}}]
+        "packages-dev": ([{name: "phpstan/phpdoc-parser", version: "2.0", source: {type: "git", url: $url, reference: $ref}}]
+            + (["phpstan", "extension-installer", "phpstan-phpunit", "phpstan-strict-rules", "phpstan-deprecation-rules"]
+                | map({name: "phpstan/\(.)", version: "2.0", dist: {type: "zip", url: "https://api.github.com/zip"}})))
     }' > "$r/ibl5/composer.lock"
     printf '<?php\n' > "$r/ibl5/config.php.example"
     printf '#!/usr/bin/env bash\necho "db-migrate $*" >> "$CALLS"\n' > "$r/bin/db-migrate"
@@ -199,8 +202,8 @@ case_vendor_skips_history() {
     h_not_contains "Composer never clones packages itself" "$(calls)" "--prefer-source"
     h_eq "the lock copy has no git source left" 0 "$(jq '[(.packages + ."packages-dev")[] | select(.source)] | length' "$SB/state/composer.cloud.lock")"
     h_not_contains "the lock copy has no GitHub zip, which the cloud refuses" "$(cat "$SB/state/composer.cloud.lock")" "api.github.com"
-    h_not_contains "phpstan is left out of the lock copy" "$(cat "$SB/state/composer.cloud.lock")" "phpstan"
-    h_not_contains "phpstan is left out of the json copy" "$(cat "$SB/state/composer.cloud.json")" "phpstan"
+    h_eq "the lock copy skips phpstan and its add-ons, and keeps phpstan/phpdoc-parser" phpstan/phpdoc-parser "$(jq -r '."packages-dev"[].name' "$SB/state/composer.cloud.lock")"
+    h_eq "the json copy skips phpstan and its add-ons, and keeps phpstan/phpdoc-parser" phpstan/phpdoc-parser "$(jq -r '."require-dev" | keys[]' "$SB/state/composer.cloud.json")"
     h_absent "the fetched packages are removed" "$SB/cloud/packages"
     new_sandbox
     rm -rf "$SB/pkg"

@@ -129,9 +129,11 @@ install_vendor() ( # subshell: the trap and the exports stay inside
     rm -rf "$src" && mkdir -p "$COMPOSER_HOME" "$src" || exit 1
     # The cloud refuses GitHub zips, and Composer's git route clones full history (8 GB, 11 minutes).
     # So fetch only the locked commit of each package and point a copy of the lock file at the tars.
-    # phpstan ships only as a zip, so it is left out. CI runs it.
-    jq '."require-dev" |= with_entries(select(.key | startswith("phpstan/") | not))' composer.json > composer.cloud.json &&
-        jq --arg src "$src" '(.packages, ."packages-dev") |= map(select(.name | startswith("phpstan/") | not)
+    # phpstan ships only as a zip, so it and its add-ons are left out. CI runs them. A library such as
+    # phpstan/phpdoc-parser works without phpstan, so the list names each package.
+    skip='["phpstan/phpstan", "phpstan/extension-installer", "phpstan/phpstan-phpunit", "phpstan/phpstan-strict-rules", "phpstan/phpstan-deprecation-rules"]'
+    jq --argjson skip "$skip" '."require-dev" |= with_entries(select(.key | IN($skip[]) | not))' composer.json > composer.cloud.json &&
+        jq --arg src "$src" --argjson skip "$skip" '(.packages, ."packages-dev") |= map(select(.name | IN($skip[]) | not)
             | .dist = {type: "tar", url: "\($src)/\(.name | gsub("/"; "_")).tar", reference: .source.reference, shasum: ""})' \
             composer.lock > composer.cloud.lock || exit 1
     export -f fetch_package

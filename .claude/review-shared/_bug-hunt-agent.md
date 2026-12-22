@@ -1,6 +1,6 @@
 ---
 description: Shared bug-hunt reviewer (Agent B) used by /pr-review Step 3.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # Agent B: Bug Hunter (Sonnet 5.6, `subagent_type: "sonnet-5-6"`, omit `model`)
@@ -24,7 +24,7 @@ Return numbered findings, most certain first, at most 12. For each one give `fil
 
 `severity: important|nit · pre-existing: yes|no · bug class: <kebab-case> · other instances: <path:line, path:line> | none`
 
-- `severity`: `important` holds the merge, so use it when the owner would want the bug fixed first. Use `nit` for a real bug with little harm. A `nit` still posts, and it does not hold the merge.
+- `severity`: `important` holds the merge, so use it when the owner would want the bug fixed first. Use `nit` for a real bug with little harm. A `nit` never holds the merge. One that scores 80 or more always posts. One that scores 60 to 79 posts only if it is among the PR's 5 highest-scored nits.
 - `pre-existing`: `yes` when the defect was there before this PR, including in code the PR only moved or copied.
 - `bug class`: a short name such as `missing-null-guard`.
 - `other instances`: every other place you saw with the same defect.

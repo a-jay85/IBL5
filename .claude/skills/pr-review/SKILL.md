@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -92,7 +92,7 @@ Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
 **Read** `.claude/review-shared/_review-rubric.md` with `limit: 250` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.
 
-Collect all issues found in Step 3 into a numbered list. Agents A, B and E can report the same defect. When two findings name the same cause at the same place, keep one entry: the one with the clearest failing input, with `severity: important` if either said so. Note on each entry which agents reported it, because Step 5 needs that. Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md` (not the Scoring scale, the full Automatic Zero or false-positive lists, because review agents have already filtered those). Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
+Collect all issues found in Step 3 into a numbered list. Agents A, B and E can report the same defect. When two findings name the same cause at the same place, keep one entry: the one with the clearest failing input. Set `severity: important` if either said `important`, and `pre-existing: no` if either said `no`. Note on each entry which agents reported it and the `severity` each one gave, because Step 5 needs both. Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md` (not the Scoring scale, the full Automatic Zero or false-positive lists, because review agents have already filtered those). Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
 
 Shape: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting": false}]`.
 
@@ -100,7 +100,7 @@ Parse the JSON response and assign scores back to each issue.
 
 ## Step 5: Filter
 
-Classify per `_review-rubric.md` § Pre-existing defects and labels (Important at `>= 80`; Pre-existing only when reviewer, scorer, and a context-line anchor all agree; Nit when the reviewer said `nit` and either 60 <= score < 80, or score >= 80 with `kind: other`, or score >= 80 when only Agent B reported it). If nothing remains, skip to Step 7 with "no issues found".
+Classify per `_review-rubric.md` § Pre-existing defects and labels (Important at `>= 80`; Pre-existing only when reviewer, scorer, and a context-line anchor all agree; Nit when the reviewer said `nit` and either 60 <= score < 80, or score >= 80 with `kind: other`, or score >= 80 when only Agent B reported it). A merged entry never does worse than its best single report: when it is `important`, scores 60 to 79, and one agent called it `nit`, post it as Nit. If nothing remains, skip to Step 7 with "no issues found".
 
 ## Step 6: Re-check eligibility
 
@@ -127,6 +127,8 @@ Then call:
 ```bash
 source bin/lib/post-review-findings.sh
 HEAD_SHA="<headRefOid from Step 2a>"
+# The helper keeps 5 nits. Raise the cap so no nit scored 80 or more is dropped.
+PRF_NIT_CAP=$(jq '[.[] | select(.label == "nit" and .score >= 80)] | [length, 5] | max' "<findings file>")
 post_review_findings "<PR_NUMBER>" "$HEAD_SHA" "Code review" "<findings file>"
 ```
 

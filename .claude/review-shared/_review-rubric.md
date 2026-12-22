@@ -1,6 +1,6 @@
 ---
 description: Shared review rubric and false-positive filter used by /pr-review and /security-audit.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # Review Rubric and False-Positive Filter (shared)
@@ -64,7 +64,12 @@ Every finding that survives gets exactly one label. A `behavior` finding that cl
 
 Agent B's own `nit` is trusted because its job is to report small bugs too. In a replay of 13 past PRs, none of the 22 `behavior` findings it called `nit` was worth holding a merge. A finding that Agent A or E also reported follows the rule for theirs.
 
-Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), and posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes a `<!-- label: <label> -->` line on every finding. Arming condition (11) skips `nit` and `pre-existing`.
+A merged entry (one defect that two or more agents reported) never does worse than its best single report:
+
+- `severity` is `important` if any of them said `important`. When that entry scores 60 to 79 and any of them said `nit`, label it `Nit`, because that agent's report alone would have posted.
+- `pre-existing` is `no` if any of them said `no`.
+
+Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), except that `/pr-review` posts every nit scored 80 or more (its Step 7 raises `PRF_NIT_CAP`). Posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes a `<!-- label: <label> -->` line on every finding. Arming condition (11) skips `nit` and `pre-existing`.
 
 ---
 

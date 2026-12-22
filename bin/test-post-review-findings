@@ -352,7 +352,7 @@ LIST_OUT="$BASE_TMP/list.tsv"
 list_open_review_findings 42 > "$LIST_OUT"
 
 assert_contains     "case9: unresolved 111 listed"  "$LIST_OUT" "111"
-if awk -F'\t' '$1==111 && $2=="85"' "$LIST_OUT" | grep -q .; then
+if grep -q . <<< "$(awk -F'\t' '$1==111 && $2=="85"' "$LIST_OUT")"; then
     ok "case9: scored thread renders score 85"
 else
     fail "case9: thread 111 should carry score 85, got: $(awk -F'\t' '$1==111{print $2}' "$LIST_OUT")"
@@ -361,7 +361,7 @@ assert_contains     "case9: path:line"              "$LIST_OUT" "classes/Foo.php
 assert_contains     "case9: first body line only"   "$LIST_OUT" "Bug X — first line"
 assert_not_contains "case9: resolved 222 omitted"   "$LIST_OUT" "222"
 assert_contains     "case9: human thread 333 listed" "$LIST_OUT" "333"
-if awk -F'\t' '$1==333 && $2=="-"' "$LIST_OUT" | grep -q .; then
+if grep -q . <<< "$(awk -F'\t' '$1==333 && $2=="-"' "$LIST_OUT")"; then
     ok "case9: unscored (human) thread renders score as -"
 else
     fail "case9: thread 333 should carry score '-', got: $(awk -F'\t' '$1==333{print $2}' "$LIST_OUT")"
@@ -556,7 +556,7 @@ for f in \
 do
     name="$(basename "$f")"
     step1=$(awk '/^## Step 1/,/^## Step 2/' "$f" 2>/dev/null)
-    if printf '%s' "$step1" | grep -qi 'reviews'; then
+    if grep -qi 'reviews' <<< "$step1"; then
         ok "case8: $name Step 1 checks PR reviews for prior findings"
     else
         fail "case8: $name Step 1 does NOT check PR reviews — re-run guard broken after findings move off issue comments"
@@ -982,6 +982,34 @@ assert_absent   "case39b: nits open no review" "$REVIEW_OUT"
 assert_contains "case39b: nit 72 kept under PRF_NIT_CAP=2" "$COMMENT_OUT" "<!-- score: 72 -->"
 assert_contains "case39b: nit 71 kept under PRF_NIT_CAP=2" "$COMMENT_OUT" "<!-- score: 71 -->"
 assert_not_contains "case39b: nit 70 capped" "$COMMENT_OUT" "<!-- score: 70 -->"
+
+# case 39c: /pr-review Step 7 raises the cap, so no nit scored 80+ is dropped.
+# Runs the cap line taken from SKILL.md itself: deleting or breaking it fails here.
+PR_REVIEW_SKILL="$REPO_ROOT/.claude/skills/pr-review/SKILL.md"
+cap_line="$(grep '^PRF_NIT_CAP=' "$PR_REVIEW_SKILL" || true)"
+f39c="$BASE_TMP/f39c.json"
+for spec in "80 87 7" "76 83 5"; do
+    read -r lo hi want <<< "$spec"
+    reset_outputs
+    jq -n --argjson lo "$lo" --argjson hi "$hi" \
+        '[range($lo;$hi) | {path:"classes/Foo.php",line:12,body:"n",score:.,label:"nit"}]' > "$f39c"
+    SAVED_NIT_CAP="$PRF_NIT_CAP"
+    eval "${cap_line//<findings file>/$f39c}"
+    post_review_findings 42 deadbeefcafe "Code review" "$f39c"
+    PRF_NIT_CAP="$SAVED_NIT_CAP"
+    assert_contains "case39c: nits $lo to $((hi - 1)) post $want" "$COMMENT_OUT" "Found $want issue(s)"
+    assert_contains "case39c: nit 80 kept from $lo to $((hi - 1))" "$COMMENT_OUT" "<!-- score: 80 -->"
+done
+
+# case 39d: the merge rules for one defect that two agents reported
+RUBRIC_MD="$REPO_ROOT/.claude/review-shared/_review-rubric.md"
+# shellcheck disable=SC2016 # literal backticks in the prompt text
+assert_contains "case39d: SKILL merges pre-existing to no" "$PR_REVIEW_SKILL" '`pre-existing: no` if either said `no`'
+# shellcheck disable=SC2016
+assert_contains "case39d: rubric merges pre-existing to no" "$RUBRIC_MD" '`pre-existing` is `no` if any of them said `no`'
+for f in "$PR_REVIEW_SKILL" "$RUBRIC_MD"; do
+    assert_contains "case39d: $(basename "$f") keeps a merged entry at its best single report" "$f" "never does worse than its best single report"
+done
 
 # ── cases NP1-NP7: nit and pre-existing findings go to the plain comment ──
 # NP3, NP4 and NP7 sit after case 2095, which builds the reader stub they replay.

@@ -72,6 +72,9 @@ hs_tokens() { # <file>; prints each raw repo-path token the file names, one per 
             alt = alt (alt == "" ? "" : "|") r
         }
         re = "(" alt ")/[A-Za-z0-9_./@{}$*?[-]*"
+        # Each per-root regex below holds one of these openers followed by a root, so a
+        # line that fails this test cannot match any of them.
+        pre = "(cd[[:space:]]+|=|[\"" q "])(" alt ")"
     }
     /^[[:space:]]*#/ { next }
     n == 0 { next }
@@ -85,11 +88,13 @@ hs_tokens() { # <file>; prints each raw repo-path token the file names, one per 
             if (b != "" && b ~ /[A-Za-z0-9_.-]/) { pos = st + 1; continue }
             emit(substr(L, st, RLENGTH)); pos = st + RLENGTH
         }
+        if (L !~ pre) next
         for (i = 1; i <= n; i++) {
             if (match(L, "(^|[^A-Za-z0-9_.-])cd[[:space:]]+" E[i] "([^A-Za-z0-9_./-]|$)") ||
                 match(L, "=" E[i] "([^A-Za-z0-9_./-]|$)") ||
                 match(L, "[\"" q "]" E[i] "[\"" q "]")) {
-                if (system("test -d \"" R[i] "\"") == 0) print R[i]
+                if (!(i in D)) D[i] = (system("test -d \"" R[i] "\"") == 0)
+                if (D[i]) print R[i]
             }
         }
     }' "$1"
@@ -265,14 +270,19 @@ hs_build_table() { # writes <harness> TAB <kind> TAB <value> rows for every harn
 
 harness_select() { # <changed-file> <event> <out-file>; sets the selection state
     local changed="$1" event="$2" p h claimed reason
-    HS_TABLE="$HS_CACHE/table.tsv"
-    : >"$HS_TABLE" || { hs_all "cannot write the coverage table"; return 0; }
-    hs_build_table || { hs_all "cannot scan ${HS_SCANFAIL:-the harnesses}"; return 0; }
     [ "$event" = pull_request ] || { hs_all "event $event is not pull_request"; return 0; }
     grep -q . "$changed" 2>/dev/null || { hs_all "empty or unreadable changed-file list"; return 0; }
+    # A path that forces every harness settles the answer, so look for one before the
+    # table scan, which reads every harness closure.
     while IFS= read -r p || [ -n "$p" ]; do
         [ -n "$p" ] || continue
         if reason="$(hs_force_all "$p")"; then hs_all "$reason"; return 0; fi
+    done <"$changed"
+    HS_TABLE="$HS_CACHE/table.tsv"
+    : >"$HS_TABLE" || { hs_all "cannot write the coverage table"; return 0; }
+    hs_build_table || { hs_all "cannot scan ${HS_SCANFAIL:-the harnesses}"; return 0; }
+    while IFS= read -r p || [ -n "$p" ]; do
+        [ -n "$p" ] || continue
         claimed=0
         case "$p" in
             bin/test-*|ibl5/bin/test-*) hs_claim_from_table "$p" && claimed=1

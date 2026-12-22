@@ -60,7 +60,7 @@ Decision item 2 and the References list originally named the post-plan skill's P
 
 Decision item 3 names a realized-diff LLM check as condition (9). PR #4617 removed condition (9) from `evaluate` in `tools/postplan-harness/harness/armable.py`, both the LLM verdict and the deterministic holds. PR #4793 then deleted the unused LLM call. Condition (18), merge danger, runs the same `DESTRUCTIVE_SQL` scan and flags a destructive up migration on the sticky. Under ADR-0323 that flag is advisory and holds nothing.
 
-## Addendum — veronly script removed (2026-12-21)
+## Addendum 2026-12-21: veronly script removed
 
 The plan-level `auto_merge` flag was removed, so `bin/docfix-check-veronly` (example) was deleted. The two docfix piles stay.
 
@@ -85,8 +85,12 @@ The plan-level `auto_merge` flag was removed, so `bin/docfix-check-veronly` (exa
 
 ## References
 
-- `bin/docfix-check-veronly` (example) — the predicate and the plan-arming rewrite.
+- `bin/docfix-check-veronly` (example): the predicate and the plan-arming rewrite.
 - `bin/docfix-run` — seeds the hold plan and invokes the predicate before the PR opener.
 - `bin/docfix-poll` — the nightly launchd poll that fires the pipeline.
 - `tools/postplan-harness/harness/armable.py`: condition (7) reads the plan frontmatter this ADR releases; unmodified.
 - `bin/test-docfix-run` — per-branch coverage for the predicate, the dedupe, and the notification path.
+
+## Addendum 2026-12-21: plan merge flag removed
+
+Plans no longer carry `auto_merge:` or `hold_trigger:`, and arming condition number 7 is retired. See [ADR-0364](0364-remove-plan-auto-merge-decision.md).

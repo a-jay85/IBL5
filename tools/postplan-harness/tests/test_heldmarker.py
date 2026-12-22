@@ -81,7 +81,7 @@ def test_plan_variant_path_change_reenables(env, tmp_path):
 def test_record_structural_key_change_reenables(env):
     state, plan = env
     _write(state, plan)
-    _observe(state, extra=[{"number": 7, "name": "auto-merge", "blocked": True, "reason": "held"}])
+    _observe(state, extra=[{"number": 8, "name": "ui-review-floor", "blocked": True, "reason": "held"}])
     assert hm.active(str(state), SLUG, str(plan)) == (False, "")
 
 

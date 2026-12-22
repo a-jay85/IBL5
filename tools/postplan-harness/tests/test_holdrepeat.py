@@ -89,19 +89,19 @@ def test_structural_key_stable_across_env_flips():
     r3 = "MISSING-PHASE: 8; MISSING-PHASE: 2"
     r7 = "plan hold"
     seq = [
-        {3: r3, 7: r7},
-        {1: "manual", 3: "MISSING-PHASE: 2; MISSING-PHASE: 8", 7: r7, 16: "meta at 12:00:01"},
-        {3: r3, 7: r7, 12: "fidelity abc1234", 15: "ci"},
+        {3: r3, 8: r7},
+        {1: "manual", 3: "MISSING-PHASE: 2; MISSING-PHASE: 8", 8: r7, 16: "meta at 12:00:01"},
+        {3: r3, 8: r7, 12: "fidelity abc1234", 15: "ci"},
     ]
     keys = {hr.structural_key(_conds(s)) for s in seq}
     assert len(keys) == 1
     key = keys.pop()
-    assert key.startswith("3:") and "|7:plan hold" in key
+    assert key.startswith("3:") and "|8:plan hold" in key
     # dict-shaped conditions (result.json replay) give the same key
     assert hr.structural_key(_conds(seq[0], as_dict=True)) == key
     # hold_set carries every blocked condition, sorted by number
     hs = hr.hold_set(_conds(seq[2]))
-    assert [h[0] for h in hs] == [3, 7, 12, 15]
+    assert [h[0] for h in hs] == [3, 8, 12, 15]
 
 
 # --------------------------------------------------------------------------- observe
@@ -113,29 +113,29 @@ def _observe(tmp_path, conds, *, armed=False, fp="fp", pr=1, now="2026-10-02T12:
 
 
 def test_observe_first_hold_records(tmp_path):
-    obs = _observe(tmp_path, _conds({3: "m", 7: "p", 12: "f"}))
+    obs = _observe(tmp_path, _conds({3: "m", 8: "p", 12: "f"}))
     assert obs.action == "recorded" and obs.repeat_count == 1
-    assert obs.key == "3:m|7:p"
-    assert [r[0] for r in obs.reasons] == [3, 7]
+    assert obs.key == "3:m|8:p"
+    assert [r[0] for r in obs.reasons] == [3, 8]
     rec = json.load(open(hr.record_path(str(tmp_path), "slug")))
     assert rec["schema_version"] == 1 and rec["slug"] == "slug"
-    assert rec["structural_key"] == "3:m|7:p"
+    assert rec["structural_key"] == "3:m|8:p"
     assert rec["repeat_count"] == 1 and rec["dm_sent_key"] is None
     assert rec["fingerprint"] == "fp" and rec["pr"] == 1
-    assert [h[0] for h in rec["hold_set"]] == [3, 7, 12]
-    assert [h[0] for h in rec["structural"]] == [3, 7]
+    assert [h[0] for h in rec["hold_set"]] == [3, 8, 12]
+    assert [h[0] for h in rec["structural"]] == [3, 8]
     assert rec["updated_at"] == "2026-10-02T12:00:00Z"
     assert hr.record_path(str(tmp_path), "slug").endswith("slug.holdrepeat.json")
 
 
 def test_observe_identical_second_hold_dm_due(tmp_path):
-    _observe(tmp_path, _conds({3: "m", 7: "p"}))
-    obs = _observe(tmp_path, _conds({1: "x", 3: "m", 7: "p"}), fp="fp2", pr=2, now="later")
+    _observe(tmp_path, _conds({3: "m", 8: "p"}))
+    obs = _observe(tmp_path, _conds({1: "x", 3: "m", 8: "p"}), fp="fp2", pr=2, now="later")
     assert obs.action == "repeat-dm" and obs.repeat_count == 2
     rec = hr.load_record(str(tmp_path), "slug")
     assert rec["repeat_count"] == 2 and rec["fingerprint"] == "fp2"
     assert rec["pr"] == 2 and rec["updated_at"] == "later"
-    assert [h[0] for h in rec["hold_set"]] == [1, 3, 7]
+    assert [h[0] for h in rec["hold_set"]] == [1, 3, 8]
 
 
 def test_observe_after_dm_sent_is_silent(tmp_path):

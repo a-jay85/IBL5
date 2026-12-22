@@ -174,9 +174,9 @@ def _result(out):
     return json.loads((out / "result.json").read_text())
 
 
-def test_prior_hold_7_8_rebases_without_review(tmp_path, dm, push, sentinel):
+def test_prior_hold_3_8_rebases_without_review(tmp_path, dm, push, sentinel):
     wt = _real_repo(tmp_path)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8])
     res, ledger, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
     assert sentinel == []
@@ -187,7 +187,7 @@ def test_prior_hold_7_8_rebases_without_review(tmp_path, dm, push, sentinel):
     for verb in ("pr_sticky_verdict", "pr_merge_auto", "pr_create"):
         assert verb not in acts
     ro = _result(out)["rebase_only"]
-    assert ro["pushed"] is True and ro["noop"] is False and ro["hold"] == "7,8"
+    assert ro["pushed"] is True and ro["noop"] is False and ro["hold"] == "3,8"
     _git(wt, "merge-base", "--is-ancestor", "origin/master", "HEAD")
     assert runner.exit_code_for(res) == 0
 
@@ -212,7 +212,7 @@ def test_condition_3_rebases_before_declining(tmp_path, dm, push, sentinel, monk
 
 
 def test_machine_fixable_condition_runs_full_path(tmp_path, dm, push, sentinel):
-    _seed(tmp_path / "state", [7, 15])
+    _seed(tmp_path / "state", [8, 15])
     wt = _real_repo(tmp_path)
     res, _, _ = _run(tmp_path, wt)
     assert sentinel == [1]
@@ -228,7 +228,7 @@ def test_absent_record_runs_full_path(tmp_path, dm, push, sentinel):
 
 
 def test_flag_off_runs_full_path(tmp_path, dm, push, sentinel):
-    _seed(tmp_path / "state", [7, 8])
+    _seed(tmp_path / "state", [3, 8])
     wt = _real_repo(tmp_path)
     res, _, _ = _run(tmp_path, wt, rebase_only=False)
     assert sentinel == [1]
@@ -237,7 +237,7 @@ def test_flag_off_runs_full_path(tmp_path, dm, push, sentinel):
 
 def test_already_up_to_date_is_noop(tmp_path, dm, push, sentinel):
     wt = _real_repo(tmp_path, master_moves=False)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8])
     res, _, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
     assert push.calls == []
@@ -251,7 +251,7 @@ def test_proof_failure_does_not_push(tmp_path, dm, push, sentinel, monkeypatch):
         raise HarnessError("lostwork-unproved", "LOST hunk")
     monkeypatch.setattr(LiveGit, "rebase_onto", boom)
     wt = _real_repo(tmp_path)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8])
     res, ledger, _ = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.FAILED
     assert res.error_kind == "lostwork-unproved"
@@ -261,7 +261,7 @@ def test_proof_failure_does_not_push(tmp_path, dm, push, sentinel, monkeypatch):
 
 
 def test_staged_changes_runs_full_path(tmp_path, dm, push, sentinel):
-    _seed(tmp_path / "state", [7, 8])
+    _seed(tmp_path / "state", [3, 8])
     wt = _real_repo(tmp_path)
     _write(wt, "feature/uncommitted.txt", "not committed\n")
     res, _, _ = _run(tmp_path, wt)
@@ -287,7 +287,7 @@ def _gate(tmp_path, gh, *, live=True):
 
 def test_gate_requires_open_pr_when_live(tmp_path, monkeypatch):
     wt = _real_repo(tmp_path, master_moves=False)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8])
     gh = types.SimpleNamespace(pr_exists=lambda: False, pr_number=lambda: 4242)
     lines = []
     ok, why, pr, _ = runner._rebase_only_gate(
@@ -299,7 +299,7 @@ def test_gate_requires_open_pr_when_live(tmp_path, monkeypatch):
     ok, _, pr, hold = runner._rebase_only_gate(
         _StubGit(), gh_open, SLUG, str(wt), str(tmp_path / "out"), True,
         str(tmp_path / "state"), "live", lines.append, plan=plan)
-    assert ok is True and pr == 4242 and hold == "7,8"
+    assert ok is True and pr == 4242 and hold == "3,8"
 
 
 def test_gate_fails_closed_on_error(tmp_path, monkeypatch):
@@ -329,7 +329,7 @@ def test_cli_rejects_rebase_only_without_live(tmp_path, monkeypatch):
 def test_unchanged_patch_id_refreshes_record(tmp_path, dm, push, sentinel):
     state = tmp_path / "state"
     wt = _real_repo(tmp_path)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8], dm_sent=True)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8], dm_sent=True)
     before = holdrepeat.load_record(str(state), SLUG)
     res, _, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
@@ -348,7 +348,7 @@ def test_changed_patch_id_skips_refresh_and_sticky(tmp_path, dm, push, sentinel,
     monkeypatch.setattr(runner.fidelity, "diff_patch_id", lambda _d: next(ids))
     state = tmp_path / "state"
     wt = _real_repo(tmp_path)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8], dm_sent=True)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8], dm_sent=True)
     before = holdrepeat.load_record(str(state), SLUG)
     res, _, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
@@ -361,7 +361,7 @@ def test_push_failure_skips_refresh(tmp_path, dm, push, sentinel):
     push.behaviour["raise"] = HarnessError("push-retry-cap", "stale")
     state = tmp_path / "state"
     wt = _real_repo(tmp_path)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8], dm_sent=True)
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8], dm_sent=True)
     before = holdrepeat.load_record(str(state), SLUG)
     res, _, _ = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.FAILED
@@ -399,7 +399,7 @@ def test_rebase_only_merges_stacked_base(tmp_path, dm, push, sentinel, monkeypat
     monkeypatch.setattr(LiveGit, "rebase_onto",
                         lambda self, base="origin/master": seen["rebase"].append(base))
     wt = _real_repo(tmp_path)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8])
     res, _, _ = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD
     assert seen["rebase"] == ["origin/stackparent"]
@@ -418,7 +418,7 @@ def test_rebase_only_stacked_conflict_skips_onto_fallback(tmp_path, dm, push, se
     monkeypatch.setattr(LiveGit, "autoresolve_stacked_rebase",
                         lambda self: onto_calls.append(1))
     wt = _real_repo(tmp_path)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8])
     res, _, _ = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.FAILED
     assert res.error_kind == "rebase-conflict"
@@ -441,7 +441,7 @@ def _assert_full_path(res, push, sentinel, decline):
 
 def test_plan_edited_after_hold_runs_full_path(tmp_path, dm, push, sentinel):
     wt = _real_repo(tmp_path)
-    plans, plan, _ = _seed_live(tmp_path, wt, [7, 8])
+    plans, plan, _ = _seed_live(tmp_path, wt, [3, 8])
     with open(plan.path, "a") as f:
         f.write("\n## Phase 2: added after the hold\n")
     res, _, _ = _run(tmp_path, wt, plans=plans)
@@ -450,7 +450,7 @@ def test_plan_edited_after_hold_runs_full_path(tmp_path, dm, push, sentinel):
 
 def test_gate_code_changed_runs_full_path(tmp_path, dm, push, sentinel):
     wt = _real_repo(tmp_path)
-    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [7, 8])
+    plans, plan, seeded_fp = _seed_live(tmp_path, wt, [3, 8])
     fake = tmp_path / "oldrepo" / "tools" / "postplan-harness"
     _write(fake, "harness/gate.py", "# old gate\n")
     _write(fake, "runner.py", "# old runner\n")
@@ -467,7 +467,7 @@ def test_gate_code_changed_runs_full_path(tmp_path, dm, push, sentinel):
 
 def test_record_with_empty_fingerprint_runs_full_path(tmp_path, dm, push, sentinel):
     wt = _real_repo(tmp_path)
-    plans, _, _ = _seed_live(tmp_path, wt, [7, 8])
+    plans, _, _ = _seed_live(tmp_path, wt, [3, 8])
     state = str(tmp_path / "state")
     rec = holdrepeat.load_record(state, SLUG)
     rec["fingerprint"] = ""
@@ -478,7 +478,7 @@ def test_record_with_empty_fingerprint_runs_full_path(tmp_path, dm, push, sentin
 
 def test_plan_blind_pr_runs_full_path(tmp_path, dm, push, sentinel):
     wt = _real_repo(tmp_path)
-    _seed(tmp_path / "state", [7, 8])
+    _seed(tmp_path / "state", [3, 8])
     res, _, _ = _run(tmp_path, wt)
     _assert_full_path(res, push, sentinel,
                       "no hold fingerprint (plan not found or fingerprint failed)")
@@ -486,7 +486,7 @@ def test_plan_blind_pr_runs_full_path(tmp_path, dm, push, sentinel):
 
 def test_gate_fails_closed_when_fingerprint_raises(tmp_path, monkeypatch):
     wt = _real_repo(tmp_path, master_moves=False)
-    _, plan, _ = _seed_live(tmp_path, wt, [7, 8])
+    _, plan, _ = _seed_live(tmp_path, wt, [3, 8])
 
     def boom(*a, **k):
         raise RuntimeError("boom")
@@ -519,8 +519,8 @@ def _run_rescue(tmp_path, wt, monkeypatch):
 
 
 def test_red_ci_rescue_flag_dispatches_to_rescue(tmp_path, dm, push, sentinel, monkeypatch):
-    """runner.run(red_ci_rescue=True) with an eligible {7,8} hold ends in the rescue, never the full path."""
-    _seed(tmp_path / "state", [7, 8])
+    """runner.run(red_ci_rescue=True) with an eligible {3,8} hold ends in the rescue, never the full path."""
+    _seed(tmp_path / "state", [3, 8])
     wt = _real_repo(tmp_path)
     res, ledger, out = _run_rescue(tmp_path, wt, monkeypatch)
     assert res.terminal == TerminalState.REBASED_HELD
@@ -590,7 +590,7 @@ def ro_arm(monkeypatch):
 
 def _ro_run(tmp_path, ro_arm, sticky):
     wt = _real_repo(tmp_path)
-    plans, _plan, _fp = _seed_live(tmp_path, wt, [7, 8])
+    plans, _plan, _fp = _seed_live(tmp_path, wt, [3, 8])
     ro_arm.sticky = sticky
     res, _ledger, out = _run(tmp_path, wt, plans=plans)
     assert res.terminal == TerminalState.REBASED_HELD

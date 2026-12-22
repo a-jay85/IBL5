@@ -1,6 +1,6 @@
 """Replay JSB parity PRs 4229 and 4252 against arming, before and after the parity lane.
 
-PR #4229 (jsb-port-pl-0028) held on (5), (7) and (12) NOT READY. PR #4252
+PR #4229 (jsb-port-pl-0028) held on (5), the plan-time hold (retired) and (12) NOT READY. PR #4252
 (jsb-capture-pl-0009-sites) held on (5) alone. Each file list is pasted from
 `gh pr view N --json files` on 2026-11-29. The input template is the engine-golden-3908
 corpus record, with its file list and branch replaced."""
@@ -100,33 +100,28 @@ def build_inputs(files, branch, **over) -> ArmInputs:
     raw["headless"] = True
     raw["failed_checks"] = []
     for key, value in over.items():
-        if key in ("plan_hold_triggers",) and value is not None:
-            value = list(value)
         raw[key] = value
     return _decode(record)
 
 
 def inputs_4229(files=PR_4229_FILES, branch="jsb-port-pl-0028", **over) -> ArmInputs:
-    kw = dict(plan_auto_merge_false=True, plan_auto_merge_value="false",
-              plan_hold_triggers=("trace-pinned",),
-              trace_pinned_evidence="replay-unavailable:row-unparsed",
+    kw = dict(trace_pinned_evidence="replay-unavailable:row-unparsed",
               review_terminal="NOT READY")
     kw.update(over)
     return build_inputs(files, branch, **kw)
 
 
 def inputs_4252(files=PR_4252_FILES, branch="jsb-capture-pl-0009-sites", **over) -> ArmInputs:
-    kw = dict(plan_auto_merge_false=False, plan_auto_merge_value=None,
-              plan_hold_triggers=(), trace_pinned_evidence="not-applicable",
+    kw = dict(trace_pinned_evidence="not-applicable",
               review_terminal="READY WITH NOTES")
     kw.update(over)
     return build_inputs(files, branch, **kw)
 
 
 def test_recorded_inputs_reproduce_recorded_holds():
-    assert _blocked(evaluate(inputs_4229())) == {5, 7}
-    # parity_lane unset: plan-blind parity branch takes the (7) fallback hold (ADR-0292)
-    assert _blocked(evaluate(inputs_4252())) == {5, 7}
+    assert _blocked(evaluate(inputs_4229())) == {5}
+    # parity_lane unset: the lane does not lift (5)
+    assert _blocked(evaluate(inputs_4252())) == {5}
 
 
 # ---- Phase 4: replay on the lane (rows 17 and 18) ----
@@ -140,7 +135,7 @@ from harness import parity_lane  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_lane_replay_4229_lifts_5_and_7():
+def test_lane_replay_4229_lifts_5():
     v = parity_lane.verdict(REPO_ROOT, "jsb-port-pl-0028", PR_4229_FILES)
     assert v == "ok"
     assert _blocked(evaluate(inputs_4229(parity_lane=v))) == set()

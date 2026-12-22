@@ -857,7 +857,6 @@ def _phases_main(args: list[str]) -> int:
     try:
         tracked = _git_names(["ls-files"], repo_root)  # git-names-ok: _git_names inserts -z
         items = phase_omission_items(plan, _changed_files(repo_root), tracked_files=tracked, notes=notes)
-        reminder = _hold_trigger_reminder(plan)
     except Exception as exc:  # noqa: BLE001 - any failure means the seam cannot evaluate
         print(f"conformance --phases: could not evaluate: {exc}", file=sys.stderr)
         return 2  # phases could not evaluate
@@ -865,32 +864,12 @@ def _phases_main(args: list[str]) -> int:
         print(item)
     if items:
         print(PHASES_HINT)
-    if reminder:
-        print(reminder)
     return 1 if items else 0  # phases mode
 
 
 def _phase_marked(ph: PhaseInfo, deferred: set) -> bool:
     """True when the phase carries an honoured `**No diff:**` marker or is listed deferred."""
     return bool(ph.no_diff_reason) or ph.number in deferred
-
-
-def _hold_trigger_reminder(plan: PlanInfo) -> str | None:
-    """Non-failing reminder to re-derive hold_trigger when a held plan marks phases landed."""
-    from .planfile import frontmatter_hold_triggers  # local import keeps module-level cycle-free
-
-    with open(plan.path, encoding="utf-8") as fh:
-        triggers = frontmatter_hold_triggers(fh.read())
-    if not triggers:
-        return None
-    deferred = set(plan.deferred_phase_numbers)
-    marked = [str(ph.number) for ph in plan.phases if _phase_marked(ph, deferred)]
-    if not marked:
-        return None
-    return (f"REMINDER: this held plan marks phase(s) {', '.join(marked)} as landed or "
-            f"deferred; re-derive hold_trigger: ({', '.join(triggers)}) from what the final "
-            "diff touches (.claude/skills/plan/_validate-and-write.md). This line never "
-            "fails the check.")
 
 
 def _parse_seam_args(args: list[str], usage: str) -> tuple[PlanInfo, str] | int:

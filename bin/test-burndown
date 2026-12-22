@@ -1178,19 +1178,13 @@ cat > "$T/fx/issues.json" <<JSON
 [$(grp_issue 80 bin/f1 bin/f2)]
 JSON
 ln -s "$T/home/claude-plans/q-alpha.md" "$FOLD_Q/010-q-alpha.md"
-for _case in cap hold; do
-    if [ "$_case" = cap ]; then
-        printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#77\n- closes a-jay85/IBL5-backlog#78\n- closes a-jay85/IBL5-backlog#79\n\n' > "$T/home/claude-plans/q-alpha.md"
-    else
-        printf -- '---\nauto_merge: false\n---\n\n# Queued alpha\n\n' > "$T/home/claude-plans/q-alpha.md"
-    fi
-    printf '## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' >> "$T/home/claude-plans/q-alpha.md"
-    OUT="$(bd_b 2>&1)"; RC=$?
-    grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD9 $_case: pick depends on q-alpha" || fail "FOLD9 $_case: pick depends on q-alpha (got: $OUT)"
-    FOLD9_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
-    [ "$(jq -r '.items[0] | "\(.fold_into)|\(.depends_on)"' "$FOLD9_LEDGER" 2>/dev/null)" = "|q-alpha" ] \
-        && ok "FOLD9 $_case: ledger records depends_on only" || fail "FOLD9 $_case: ledger records depends_on only"
-done
+printf '# Queued alpha\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#77\n- closes a-jay85/IBL5-backlog#78\n- closes a-jay85/IBL5-backlog#79\n\n' > "$T/home/claude-plans/q-alpha.md"
+printf '## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' >> "$T/home/claude-plans/q-alpha.md"
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*depends-on q-alpha' <<< "$OUT" && ok "FOLD9 cap: pick depends on q-alpha" || fail "FOLD9 cap: pick depends on q-alpha (got: $OUT)"
+FOLD9_LEDGER="$(grep '^LEDGER:' <<< "$OUT" | tail -1 | sed 's/^LEDGER: //')"
+[ "$(jq -r '.items[0] | "\(.fold_into)|\(.depends_on)"' "$FOLD9_LEDGER" 2>/dev/null)" = "|q-alpha" ] \
+    && ok "FOLD9 cap: ledger records depends_on only" || fail "FOLD9 cap: ledger records depends_on only"
 rm -rf "$FOLD_Q" "$T/home/claude-plans/q-alpha.md"
 
 # FOLD8: every overlapping queued plan is checked, in either queue order.
@@ -1294,6 +1288,19 @@ JSON
 OUT="$(bd_b 2>&1)"; RC=$?
 grep -qE '^PICK +#80 .*fold-into q-ui' <<< "$OUT" && ok "FOLD12: UI issue folds into a UI plan" || fail "FOLD12: #80 fold (got: $OUT)"
 rm -rf "$FOLD_Q" "$T/home/claude-plans/q-ui.md"
+
+# flag-only-plan-folds-with-non-ui-issue: an old auto_merge: false line holds nothing, so a non-UI issue folds into a plan with no UI path.
+mkdir -p "$FOLD_Q"
+printf -- '---\nimpl_model: sonnet\nauto_merge: false\n---\n\n# Queued flag\n\n## Backlog issues\n\n- closes a-jay85/IBL5-backlog#77\n\n## Critical Files\n\n- `bin/f1` (edit)\n- `bin/f2` (edit)\n\n## Next\n' > "$T/home/claude-plans/q-flag.md"
+ln -s "$T/home/claude-plans/q-flag.md" "$FOLD_Q/010-q-flag.md"
+printf '# GRP triage\n\n## P2 (1)\n\n- [#80](u80) Fold one — ref\n' > "$GRP_REPORT"
+touch -t 202609300000 "$GRP_REPORT"
+cat > "$T/fx/issues.json" <<JSON
+[$(grp_issue 80 bin/f1 bin/f2)]
+JSON
+OUT="$(bd_b 2>&1)"; RC=$?
+grep -qE '^PICK +#80 .*fold-into q-flag' <<< "$OUT" && ok "flag-only-plan-folds-with-non-ui-issue" || fail "flag-only-plan-folds-with-non-ui-issue (got: $OUT)"
+rm -rf "$FOLD_Q" "$T/home/claude-plans/q-flag.md"
 
 rm -f "$GRP_REPORT"
 # Restore C22's fixture: the RS section below reads issues #50 and #51.

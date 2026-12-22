@@ -28,7 +28,7 @@ The headless Claude run in `bin/docfix-run` stops at commit. The generated runne
 - **Skip guard.** An open review PR no longer blocks the next run. `bin/docfix-run` reads the files of each open review PR, old and new paths, and drops them from the next night's worklist. It skips the run when every worklist file is held, or when either `gh` call fails.
 - **Fail closed.** The split asserts both plans and rechecks every auto file before any fire, and exits 3 with zero fires on any miss. An abort before the first fire restores the auto branch and removes the review worktree and plan.
 
-## Addendum — veronly script removed (2026-12-21)
+## Addendum 2026-12-21: veronly script removed
 
 The plan-level `auto_merge` flag was removed, so `bin/docfix-check-veronly` (example) was deleted. The two docfix piles stay.
 
@@ -56,3 +56,7 @@ The plan-level `auto_merge` flag was removed, so `bin/docfix-check-veronly` (exa
 - `tools/postplan-harness/runner.py`
 - `ibl5/docs/decisions/0086-runnerless-mac-poll-for-stale-docs-remediation.md`
 - `ibl5/docs/decisions/0104-verification-only-doc-refresh-auto-merge.md`
+
+## Addendum 2026-12-21: plan merge flag removed
+
+Plans no longer carry `auto_merge:` or `hold_trigger:`, and arming condition number 7 is retired. See [ADR-0364](0364-remove-plan-auto-merge-decision.md).

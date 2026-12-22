@@ -36,9 +36,9 @@ def _set_hold_set(state_dir, hold_set):
 
 def test_subset_is_eligible(tmp_path):
     d = str(tmp_path)
-    _seed(d, [1, 7, 8])
+    _seed(d, [1, 3, 8])
     assert holdrepeat.human_only_names(d, SLUG) == (
-        "1 manual-testing-clearance, 7 plan-auto-merge-hold, 8 ui-review-floor")
+        "1 manual-testing-clearance, 3 unresolved-MISSING-items, 8 ui-review-floor")
 
 
 def test_single_condition_each(tmp_path):
@@ -46,7 +46,6 @@ def test_single_condition_each(tmp_path):
     expected = {
         1: "1 manual-testing-clearance",
         3: "3 unresolved-MISSING-items",
-        7: "7 plan-auto-merge-hold",
         8: "8 ui-review-floor",
     }
     for n, text in expected.items():
@@ -56,21 +55,21 @@ def test_single_condition_each(tmp_path):
 
 def test_foreign_condition_not_eligible(tmp_path):
     d = str(tmp_path)
-    _seed(d, [1, 7, 2])
+    _seed(d, [1, 8, 2])
     assert holdrepeat.human_only_names(d, SLUG) is None
 
 
 def test_empty_hold_set_not_eligible(tmp_path):
     d = str(tmp_path)
-    _seed(d, [7])
+    _seed(d, [8])
     _set_hold_set(d, [])
     assert holdrepeat.human_only_names(d, SLUG) is None
 
 
-@pytest.mark.parametrize("bad", [[7], [[]], [["7"]], [[True]]])
+@pytest.mark.parametrize("bad", [[8], [[]], [["8"]], [[True]]])
 def test_malformed_entries_not_eligible(tmp_path, bad):
     d = str(tmp_path)
-    _seed(d, [7])
+    _seed(d, [8])
     _set_hold_set(d, bad)
     assert holdrepeat.human_only_names(d, SLUG) is None
 
@@ -78,11 +77,11 @@ def test_malformed_entries_not_eligible(tmp_path, bad):
 def test_missing_and_unreadable_record(tmp_path):
     d = str(tmp_path)
     assert holdrepeat.human_only_names(d, "no-such-slug") is None
-    _seed(d, [7])
+    _seed(d, [8])
     with open(holdrepeat.record_path(d, SLUG), "w") as fh:
         fh.write("{not json")
     assert holdrepeat.human_only_names(d, SLUG) is None
-    _seed(d, [7], slug="wrong-schema")
+    _seed(d, [8], slug="wrong-schema")
     rec = holdrepeat.load_record(d, "wrong-schema")
     rec["schema_version"] = -1
     holdrepeat._save_record(d, "wrong-schema", rec)
@@ -91,8 +90,8 @@ def test_missing_and_unreadable_record(tmp_path):
 
 def test_fingerprint_match_and_mismatch(tmp_path):
     d = str(tmp_path)
-    _seed(d, [1, 7], fp="fp-a")
-    names = "1 manual-testing-clearance, 7 plan-auto-merge-hold"
+    _seed(d, [1, 8], fp="fp-a")
+    names = "1 manual-testing-clearance, 8 ui-review-floor"
     assert holdrepeat.human_only_names(d, SLUG, current_fp="fp-a") == names
     assert holdrepeat.human_only_names(d, SLUG, current_fp="fp-b") is None
     assert holdrepeat.human_only_names(d, SLUG, current_fp=None) == names
@@ -101,9 +100,9 @@ def test_fingerprint_match_and_mismatch(tmp_path):
 def test_empty_fingerprint_never_matches(tmp_path):
     # `fingerprint()` returns "" on failure; "" == "" must not count as unchanged.
     d = str(tmp_path)
-    _seed(d, [1, 7], fp="")
+    _seed(d, [1, 8], fp="")
     assert holdrepeat.human_only_names(d, SLUG, current_fp="") is None
-    _seed(d, [1, 7], fp="fp-a")
+    _seed(d, [1, 8], fp="fp-a")
     assert holdrepeat.human_only_names(d, SLUG, current_fp="") is None
 
 
@@ -117,11 +116,11 @@ def _run_cli(d, slug):
 
 def test_cli_exit_codes(tmp_path):
     d = str(tmp_path)
-    _seed(d, [1, 7], slug="ok")
-    _seed(d, [1, 7, 2], slug="bad")
+    _seed(d, [1, 8], slug="ok")
+    _seed(d, [1, 8, 2], slug="bad")
     ok = _run_cli(d, "ok")
     assert ok.returncode == 10
-    assert ok.stdout.strip() == "1 manual-testing-clearance, 7 plan-auto-merge-hold"
+    assert ok.stdout.strip() == "1 manual-testing-clearance, 8 ui-review-floor"
     bad = _run_cli(d, "bad")
     assert bad.returncode == 0
     assert bad.stdout == ""
@@ -133,3 +132,52 @@ def test_cli_exit_codes(tmp_path):
     broken = _run_cli(d, "broken")
     assert broken.returncode == 0
     assert broken.stdout == ""
+
+
+# Condition 7 is retired. An old record may still carry its row; it must read as absent.
+
+_OLD_7_ROW = [7, "plan-auto-merge-hold", "plan sets auto_merge: false"]
+
+
+def _rebase_cli(d, slug):
+    env = dict(os.environ, PYTHONPATH=HARNESS_ROOT)
+    return subprocess.run(
+        [sys.executable, "-m", "harness.holdrepeat", "rebase-eligible",
+         "--state-dir", d, "--slug", slug],
+        capture_output=True, text=True, env=env, cwd=HARNESS_ROOT, timeout=60)
+
+
+def _old_record(d, slug, rows):
+    _seed(d, [8], slug=slug)
+    rec = holdrepeat.load_record(d, slug)
+    rec["hold_set"] = rows
+    holdrepeat._save_record(d, slug, rec)
+
+
+def test_retired_7_alone_never_declines_or_rebases(tmp_path):
+    d = str(tmp_path)
+    _old_record(d, "old7", [_OLD_7_ROW])
+    _old_record(d, "empty", [])
+    for slug in ("old7", "empty"):
+        assert holdrepeat.human_only_names(d, slug) is None, slug
+        assert holdrepeat.rebase_only_eligible(d, slug) is False, slug
+    old = _run_cli(d, "old7")
+    ref = _run_cli(d, "empty")
+    assert (old.returncode, old.stdout) == (ref.returncode, ref.stdout) == (0, "")
+    old_r = _rebase_cli(d, "old7")
+    ref_r = _rebase_cli(d, "empty")
+    assert (old_r.returncode, old_r.stdout) == (ref_r.returncode, ref_r.stdout) == (0, "")
+
+
+def test_retired_7_beside_3_acts_like_3(tmp_path):
+    d = str(tmp_path)
+    three = [[3, "unresolved-MISSING-items", "MISSING: t.php"]]
+    _old_record(d, "both", three + [_OLD_7_ROW])
+    _old_record(d, "three", three)
+    for slug in ("both", "three"):
+        assert holdrepeat.human_only_names(d, slug) == "3 unresolved-MISSING-items", slug
+        assert holdrepeat.rebase_only_eligible(d, slug) is True, slug
+    both = _run_cli(d, "both")
+    only = _run_cli(d, "three")
+    assert (both.returncode, both.stdout) == (only.returncode, only.stdout) == (10, "3 unresolved-MISSING-items\n")
+    assert _rebase_cli(d, "both").returncode == _rebase_cli(d, "three").returncode == 10

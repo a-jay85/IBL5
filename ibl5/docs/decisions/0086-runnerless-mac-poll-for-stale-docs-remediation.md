@@ -245,3 +245,7 @@ clause. `bin/docfix-check-veronly` (example) keeps its stricter tier: a verifica
 diff is still rewritten to `auto_merge: true` before Phase 6.5 runs. Every other
 plan's `auto_merge: false` keeps its meaning, and an unknown value now holds in
 both engines where it used to arm silently.
+
+## Addendum 2026-12-21: plan merge flag removed
+
+Plans no longer carry `auto_merge:` or `hold_trigger:`, and arming condition number 7 is retired. See [ADR-0364](0364-remove-plan-auto-merge-decision.md).

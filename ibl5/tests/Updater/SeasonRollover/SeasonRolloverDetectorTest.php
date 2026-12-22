@@ -405,19 +405,83 @@ final class SeasonRolloverDetectorTest extends TestCase
         self::assertSame(RolloverOutcome::NoOp, $result->outcome);
     }
 
-    public function testHaltWhenLgeEndingYearIsSettingsYearPlusTwo(): void
+    public function testCurrentFolderSaveTwoSeasonsAheadStopsRun(): void
     {
-        // beginning_year '2027' -> ending_year 2028 = currentEndingYear + 2 -> Halt
-        $lge         = $this->lgeBytes('2027', '   1');
-        $archivePath = self::CURRENT_DIR . '/25-26_01_preseason.zip';
+        // beginning_year '2027' -> ending_year 2028 = currentEndingYear + 2 -> Halt, which now stops the run
+        $result = $this->detectCurrentOnly($this->lgeBytes('2027', '   1'), '25-26_01_preseason.zip', 'Free Agency');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertFalse($result->shouldWrite());
+        self::assertStringContainsString('25-26_01_preseason.zip', $result->reason);
+        self::assertStringContainsString('stopped before importing it', $result->reason);
+    }
+
+    public function testCurrentFolderSaveOneSeasonBehindStopsRun(): void
+    {
+        $result = $this->detectCurrentOnly($this->lgeBytes('2024', '   1'), '25-26_20_playoffs.zip', 'Free Agency');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertStringContainsString('not exactly one ahead', $result->reason);
+    }
+
+    public function testCurrentFolderImplausibleYearStopsRun(): void
+    {
+        $result = $this->detectCurrentOnly($this->lgeBytes('1066', '   1'), '25-26_20_playoffs.zip', 'Free Agency');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertStringContainsString('outside the plausible range', $result->reason);
+    }
+
+    public function testCurrentFolderHaltStopsRunWhenNextFolderRefuses(): void
+    {
+        $result = $this->detectWithFolders($this->lgeBytes('2026', '   1'), $this->lgeBytes('2024', '   1'), 'Playoffs');
+
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
+        self::assertStringContainsString('25-26_20_playoffs.zip', $result->reason);
+        self::assertStringNotContainsString('this run used only the saves', $result->reason);
+    }
+
+    public function testCurrentFolderHaltReasonDropsSettingsTailAndNamesFix(): void
+    {
+        $result = $this->detectCurrentOnly($this->lgeBytes('2024', '   1'), '25-26_20_playoffs.zip', 'Free Agency');
+
+        self::assertStringNotContainsString('leaving settings unchanged', $result->reason);
+        self::assertStringContainsString('Remove it from backups/25-26/', $result->reason);
+        self::assertStringContainsString('then run the updater again', $result->reason);
+    }
+
+    public function testCurrentFolderSameSeasonSaveDoesNotStopRun(): void
+    {
+        $result = $this->detectCurrentOnly($this->lgeBytes('2025', '   1'), '25-26_05_reg-sim05.zip', 'Regular Season');
+
+        self::assertSame(RolloverOutcome::NoOp, $result->outcome);
+        self::assertFalse($result->stopsRun);
+    }
+
+    public function testCurrentFolderHaltReasonRendersEscaped(): void
+    {
+        $result = $this->detectCurrentOnly($this->lgeBytes('2024', '   1'), '25-26_<img src=x>.zip', 'Free Agency');
+
+        $html = (new \Updater\UpdaterView())->renderStepError('Season rollover', $result->reason);
+
+        self::assertStringContainsString('&lt;img src=x&gt;', $html);
+        self::assertStringNotContainsString('<img', $html);
+    }
+
+    /** Current folder holds one save, next folder is empty. */
+    private function detectCurrentOnly(string $lge, string $archiveName, string $sitePhase): SeasonRolloverDecisionResult
+    {
+        $archivePath = self::CURRENT_DIR . '/' . $archiveName;
 
         $locator   = $this->stubLocator([self::CURRENT_DIR => $archivePath]);
         $extractor = $this->stubExtractor($lge, ['season' => '25-26', 'seq' => 1, 'phase' => 'preseason', 'ending_year' => 2026]);
-        $detector  = $this->buildDetector($locator, $extractor);
 
-        $result = $detector->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, 'Free Agency');
-
-        self::assertSame(RolloverOutcome::Halt, $result->outcome);
+        return $this->buildDetector($locator, $extractor)
+            ->detect(self::CURRENT_BEGINNING_YEAR, self::CURRENT_ENDING_YEAR, $sitePhase);
     }
 
     public function testRefusedFromCurrentFolderStopsRunAndNamesFile(): void

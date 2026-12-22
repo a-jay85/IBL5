@@ -96,6 +96,11 @@ class TradeAcceptController implements ControllerInterface
         }
 
         if ($result['success'] !== true) {
+            // Another accept or a reject committed after the pending-rows read above.
+            if (($result['error'] ?? null) === \Trading\Contracts\TradeProcessorInterface::NO_TRADE_DATA_ERROR) {
+                $responder->error(404, 'not_found', 'Trade offer not found or already processed.');
+                return;
+            }
             $responder->error(500, 'processing_error', $result['error'] ?? 'Failed to process trade.');
             return;
         }

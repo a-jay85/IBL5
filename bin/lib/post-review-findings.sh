@@ -407,7 +407,8 @@ _prf_done_maybe() {
 #   `authorLogin` / `authorType` describe the FIRST comment's author (the thread
 #   root): GraphQL `author.login` and `author.__typename` (`User`, `Bot`, ...).
 #   Both are "" when the root comment or its author is gone. list_trusted_open_threads
-#   is the only consumer that keys on them; the trust rule lives there, not here.
+#   is the only consumer that keys on them. The trust rule is written three times:
+#   there, and in the `score` and `agent` filters below. Change all three together.
 #   `lastBody` / `lastAuthorLogin` / `lastAuthorType` describe the thread's LATEST
 #   comment (GraphQL `comments(last:1)`), which is the root on a single-comment
 #   thread. All three are "" when absent. The post-plan harness reads them to

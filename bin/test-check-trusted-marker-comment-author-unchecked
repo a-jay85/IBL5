@@ -36,8 +36,9 @@ root() { local r; r="$(mktemp -d "$T/r.XXXXXX")"; mkdir -p "$r/bin/lib" "$r/.git
 # scan <name>: stdin becomes bin/x of a fresh root, then the gate runs on it.
 scan() { R="$(root)"; cat > "$R/bin/x"; run --root "$R"; }
 
-# flagged <name> <why>: rc 1 at bin/x with that reason.
-flagged() { rc_is "$1 exits 1" 1; has "$1 names the file" "bin/x:"; has "$1 gives the reason" "$2"; }
+# flagged <name> <why>: rc 1 at bin/x with that reason. The ": " pins the start of the
+# reason, so a reason with other words put in front of it fails.
+flagged() { rc_is "$1 exits 1" 1; has "$1 names the file" "bin/x:"; has "$1 gives the reason" ": $2"; }
 
 # --- the two occurrences ---
 occurrence_pr3711_hp_pick_sticky() {
@@ -235,7 +236,7 @@ unresolved_comment_program_flagged() {
     scan <<'FX'
 gh api "repos/$R/issues/$N/comments" --jq "$NOWHERE"
 FX
-    flagged "$1" "this gate cannot resolve"
+    flagged "$1" "comment read through a jq program this gate cannot resolve"
 }
 
 # The reported line is the line the program starts on.

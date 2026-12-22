@@ -41,7 +41,7 @@ The gate has no escape marker. `pr_sticky_body` in `tools/postplan-harness/harne
 
 - Positive: a stranger's comment can no longer set or clear a verdict, capture a sticky update, or add a second sticky that forces a full review.
 - Negative: a marker writer outside the trusted set is ignored without a message. A new bot that writes markers must be added to each predicate that reads them.
-- Negative: the gate cannot see Python or TypeScript readers. `bin/vr-refresh-targets` reads comment bodies in TypeScript and is filed as follow-up work.
+- Negative: the gate cannot see Python or TypeScript readers. `bin/vr-refresh-targets` reads comment bodies in TypeScript and is filed as [backlog#2598](https://github.com/a-jay85/IBL5-backlog/issues/2598).
 - Negative: the gate judges each program alone, so a caller that filters first does not satisfy it.
 
 ## References

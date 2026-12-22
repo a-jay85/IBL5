@@ -1912,6 +1912,23 @@ hs_wiring_case "wf: write job grants actions: read and publishes recorded" write
 # not parse proves nothing: the run fails on a syntax error (backlog#2353).
 mut_parses() { bash -n <<< "$1" 2>/dev/null; }
 
+# lb_mut <name> <old> <new> <good_rc_and_time> <args>... — plant a bug in a copy
+# of the lib and require the bounded-lookup answer to change.
+lb_mut() {
+    local name="$1" old="$2" new="$3" good="$4" c mut got
+    shift 4
+    c=$(< "$LIB")
+    if [[ "$c" != *"$old"* ]]; then h_fail "mutant identical: label-at $name"; return; fi
+    mut="${c%%"$old"*}$new${c#*"$old"}"
+    if ! mut_parses "$mut"; then h_fail "mutant label-at $name: does not parse" "the edit broke the lib's syntax"; return; fi
+    printf '%s\n' "$mut" > "$T/lb/mut.sh"
+    got=$(bash -c 'source "$0"; rc=0; v=$(hs_newest_label_at "$@") || rc=$?; echo "$rc $v"' "$T/lb/mut.sh" "$@" 2>/dev/null) || true
+    if [ "$got" = "$good" ]; then h_fail "mutant label-at $name: caught" "still gave [$good]"; else h_pass "mutant label-at $name: caught"; fi
+}
+# shellcheck disable=SC2016  # literal jq text
+lb_mut swallowed-bound-error '($max | fromdateiso8601)' '(($max | fromdateiso8601?) // null)' "2 " "$T/lb/one.json" "not-a-date"
+lb_mut default-bound 'local val max_at=""' 'local val max_at="1970-01-01T00:00:00Z"' "0 $LB_T3" "$T/lb/re.json"
+
 # ds_wf_mut <old> <new> — a scratch copy with the first <old> replaced by <new>.
 # Prints the path; empty when <old> is absent.
 DS_WF_MUT_N=0

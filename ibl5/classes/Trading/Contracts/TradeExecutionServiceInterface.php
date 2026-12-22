@@ -51,4 +51,18 @@ interface TradeExecutionServiceInterface
      * @return array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string}
      */
     public function validateAndExecute(int $offerId, string $actingTeam): array;
+
+    /**
+     * Run N-party cap + roster validation, then execute the trade atomically.
+     *
+     * Does NO authorization. The caller must already have proved that the acting
+     * user may accept this offer (TradeAcceptController does so by Discord ID).
+     * Session-based callers use validateAndExecute() instead.
+     *
+     * A cap or roster refusal returns `errors`; every other failure returns `error`.
+     *
+     * @param int $offerId Trade offer ID
+     * @return array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string}
+     */
+    public function executeAuthorizedOffer(int $offerId): array;
 }

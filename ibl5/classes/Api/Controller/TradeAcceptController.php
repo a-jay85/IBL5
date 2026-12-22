@@ -16,19 +16,19 @@ class TradeAcceptController implements ControllerInterface
 {
     private TeamIdentityRepositoryInterface $commonRepository;
     private \Trading\Contracts\TradeOfferRepositoryInterface $offerRepository;
-    private \Trading\Contracts\TradeProcessorInterface $processor;
+    private \Trading\Contracts\TradeExecutionServiceInterface $executionService;
 
     private ServiceKeyGuard $serviceKeys;
 
     public function __construct(
         TeamIdentityRepositoryInterface $commonRepository,
         \Trading\Contracts\TradeOfferRepositoryInterface $offerRepository,
-        \Trading\Contracts\TradeProcessorInterface $processor,
+        \Trading\Contracts\TradeExecutionServiceInterface $executionService,
         ApiKeyRepository $apiKeys
     ) {
         $this->commonRepository = $commonRepository;
         $this->offerRepository = $offerRepository;
-        $this->processor = $processor;
+        $this->executionService = $executionService;
         $this->serviceKeys = new ServiceKeyGuard($apiKeys);
     }
 
@@ -85,8 +85,15 @@ class TradeAcceptController implements ControllerInterface
             }
         }
 
-        $processor = $this->processor;
-        $result = $processor->processTrade($offerId);
+        // The checks above proved this Discord user may accept. The service re-checks cap
+        // and roster limits, because a signing after the offer was sent can make it illegal.
+        $result = $this->executionService->executeAuthorizedOffer($offerId);
+
+        $refusals = $result['errors'] ?? [];
+        if ($result['success'] !== true && $refusals !== []) {
+            $responder->error(409, 'trade_illegal', implode("\n", $refusals));
+            return;
+        }
 
         if ($result['success'] !== true) {
             $responder->error(500, 'processing_error', $result['error'] ?? 'Failed to process trade.');

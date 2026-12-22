@@ -717,6 +717,111 @@ class TradeExecutionServiceTest extends TestCase
         }
     }
 
+    public function testExecuteAuthorizedOfferRefusesOverCapWithoutProcessing(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::never())->method('processTrade');
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::fromErrors([new ValidationError('salary_cap', 'CAP')], []));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        $service = $this->buildService($this->threeTeamRows(), processor: $processor, validator: $validator);
+
+        self::assertSame(['success' => false, 'errors' => ['CAP']], $service->executeAuthorizedOffer(1));
+    }
+
+    public function testExecuteAuthorizedOfferRefusesOverRosterWithoutProcessing(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::never())->method('processTrade');
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::fromErrors([new ValidationError('roster_limit', 'ROSTER')], []));
+
+        $service = $this->buildService($this->threeTeamRows(), processor: $processor, validator: $validator);
+
+        self::assertSame(['success' => false, 'errors' => ['ROSTER']], $service->executeAuthorizedOffer(1));
+    }
+
+    /**
+     * One player goes from Metros to Stars. Offsets are relative to League::HARD_CAP_MAX.
+     */
+    #[DataProvider('salaryBasisProvider')]
+    public function testExecuteAuthorizedOfferUsesSalaryBasisOfSeasonPhase(
+        bool $advancesContractYears,
+        int $teamCurrentUnderCap,
+        int $teamNextUnderCap,
+        int $playerCurrent,
+        int $playerNext,
+        bool $expectedSuccess,
+    ): void {
+        $salaryCap = self::createStub(SalaryCapRepositoryInterface::class);
+        $salaryCap->method('getTeamTotalSalary')->willReturn(League::HARD_CAP_MAX - $teamCurrentUnderCap);
+        $salaryCap->method('getTeamNextYearSalary')->willReturn(League::HARD_CAP_MAX - $teamNextUnderCap);
+        $salaryCap->method('getPlayerCurrentSalary')->willReturn($playerCurrent);
+        $salaryCap->method('getPlayerNextYearSalary')->willReturn($playerNext);
+
+        $season = self::createStub(Season::class);
+        $season->method('advancesContractYears')->willReturn($advancesContractYears);
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturnCallback(
+            static function (array $deltas): ValidationResultWithContext {
+                foreach ($deltas as $delta) {
+                    if ($delta['currentSeasonCapTotal'] - $delta['capSent'] + $delta['capReceived'] > League::HARD_CAP_MAX) {
+                        return ValidationResultWithContext::fromErrors([new ValidationError('salary_cap', 'CAP')], []);
+                    }
+                }
+
+                return ValidationResultWithContext::success([]);
+            }
+        );
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects($expectedSuccess ? self::once() : self::never())
+            ->method('processTrade')
+            ->willReturn(['success' => true]);
+
+        $service = $this->buildService(
+            [$this->playerRow(4835, 'Metros', 'Stars')],
+            processor: $processor,
+            validator: $validator,
+            salaryCap: $salaryCap,
+            season: $season,
+        );
+
+        self::assertSame($expectedSuccess, $service->executeAuthorizedOffer(1)['success']);
+    }
+
+    /** @return array<string, array{bool, int, int, int, int, bool}> */
+    public static function salaryBasisProvider(): array
+    {
+        return [
+            'current basis over, in season' => [false, 100, 1000, 200, 50, false],
+            'current basis over, offseason' => [true, 100, 1000, 200, 50, true],
+            'next basis over, in season' => [false, 1000, 100, 50, 200, true],
+            'next basis over, offseason' => [true, 1000, 100, 50, 200, false],
+        ];
+    }
+
+    public function testExecuteAuthorizedOfferReturnsNoTradeDataWhenAllRowsCompleted(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::never())->method('processTrade');
+
+        $rows = array_map(
+            static fn (array $row): array => ['approval' => 'completed'] + $row,
+            $this->threeTeamRows()
+        );
+
+        $result = $this->buildService($rows, processor: $processor)->executeAuthorizedOffer(1);
+
+        self::assertSame(['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR], $result);
+    }
+
     /**
      * Matrix #9 (security) — the service holds no \mysqli handle; every DB touch
      * goes through an injected repository interface (prepared statements), so the
@@ -732,5 +837,81 @@ class TradeExecutionServiceTest extends TestCase
             $typeName = $type instanceof \ReflectionNamedType ? $type->getName() : '';
             $this->assertNotSame(\mysqli::class, ltrim($typeName, '\\'), 'Service must not depend on a raw mysqli handle');
         }
+    }
+
+    /** Only the service may reach the write, so every accept passes the cap and roster checks. */
+    public function testOnlyTheExecutionServiceCallsProcessTrade(): void
+    {
+        self::assertSame(['classes/Trading/TradeExecutionService.php'], $this->filesCalling('processTrade'));
+    }
+
+    /** executeAuthorizedOffer() does no authorization, so only the Discord controller may call it. */
+    public function testOnlyTheDiscordControllerCallsExecuteAuthorizedOffer(): void
+    {
+        self::assertSame(['classes/Api/Controller/TradeAcceptController.php'], $this->filesCalling('executeAuthorizedOffer'));
+    }
+
+    public function testExecuteAuthorizedOfferTakesNoActorIdentity(): void
+    {
+        self::assertSame([], $this->actorParameters('executeAuthorizedOffer'));
+    }
+
+    public function testAcceptPathGuardsFlagForbiddenShapes(): void
+    {
+        self::assertTrue($this->callsMethod('$p->processTrade($id);', 'processTrade'));
+        self::assertFalse($this->callsMethod('TradeProcessorInterface::processTrade()', 'processTrade'));
+        self::assertFalse($this->callsMethod('$p->processTradeOffer($id)', 'processTrade'));
+        self::assertSame(['actingTeam'], $this->actorParameters('validateAndExecute'));
+    }
+
+    private function callsMethod(string $source, string $method): bool
+    {
+        return preg_match('/->\s*' . preg_quote($method, '/') . '\s*\(/', $source) === 1;
+    }
+
+    /**
+     * The property is which production files hold the call, and no runtime seam shows that.
+     *
+     * @return list<string> paths relative to ibl5/, sorted
+     */
+    private function filesCalling(string $method): array
+    {
+        $root = dirname(__DIR__, 2);
+        $paths = [$root . '/api.php'];
+        foreach (['classes', 'modules', 'scripts'] as $directory) {
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($root . '/' . $directory, \FilesystemIterator::SKIP_DOTS)
+            );
+            foreach ($iterator as $file) {
+                if ($file instanceof \SplFileInfo && $file->getExtension() === 'php') {
+                    $paths[] = $file->getPathname();
+                }
+            }
+        }
+
+        $calling = [];
+        foreach ($paths as $path) {
+            // phpunit-hygiene-allow: the guard asserts which files contain a call, a source-shape property
+            $source = (string) file_get_contents($path);
+            if ($this->callsMethod($source, $method)) {
+                $calling[] = substr($path, strlen($root) + 1);
+            }
+        }
+        sort($calling);
+
+        return $calling;
+    }
+
+    /** @return list<string> parameter names of the service method other than offerId */
+    private function actorParameters(string $method): array
+    {
+        $names = [];
+        foreach ((new \ReflectionMethod(TradeExecutionService::class, $method))->getParameters() as $parameter) {
+            if ($parameter->getName() !== 'offerId') {
+                $names[] = $parameter->getName();
+            }
+        }
+
+        return $names;
     }
 }

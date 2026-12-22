@@ -83,13 +83,7 @@ class TradeExecutionService implements TradeExecutionServiceInterface
             return ['success' => false, 'error' => self::NOT_AUTHORIZED_ERROR];
         }
 
-        // Completed rows are preserved for TRN export, so an unfiltered read is non-empty
-        // for an already-accepted offer. Drop them to match processTrade()'s pending-only
-        // lock query; otherwise cap/roster checks run against players who already moved.
-        $rows = array_values(array_filter(
-            $this->offerRepository->getTradesByOfferId($offerId),
-            static fn (array $row): bool => $row['approval'] !== 'completed'
-        ));
+        $rows = $this->pendingRows($offerId);
         if ($rows === []) {
             return ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR];
         }
@@ -101,14 +95,54 @@ class TradeExecutionService implements TradeExecutionServiceInterface
             return ['success' => false, 'error' => self::NOT_AUTHORIZED_ERROR];
         }
 
+        return $this->validateThenProcess($offerId, $rows);
+    }
+
+    /**
+     * @see TradeExecutionServiceInterface::executeAuthorizedOffer()
+     */
+    public function executeAuthorizedOffer(int $offerId): array
+    {
+        $rows = $this->pendingRows($offerId);
+        if ($rows === []) {
+            return ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR];
+        }
+
+        return $this->validateThenProcess($offerId, $rows);
+    }
+
+    /**
+     * Completed rows are preserved for TRN export, so an unfiltered read is non-empty
+     * for an already-accepted offer. Drop them to match processTrade()'s pending-only
+     * lock query; otherwise cap/roster checks run against players who already moved.
+     *
+     * @return list<TradeInfoRow>
+     */
+    private function pendingRows(int $offerId): array
+    {
+        return array_values(array_filter(
+            $this->offerRepository->getTradesByOfferId($offerId),
+            static fn (array $row): bool => $row['approval'] !== 'completed'
+        ));
+    }
+
+    /**
+     * The only route to processTrade(): both accept entry points pass through here,
+     * so neither can execute a trade that breaks a cap or roster limit.
+     *
+     * processTrade() owns the begin_transaction/commit/rollback boundary; this
+     * service never opens its own transaction (its reads are read-only).
+     *
+     * @param list<TradeInfoRow> $rows pending rows only, non-empty
+     * @return array{success: bool, error?: string, errors?: list<string>, storytext?: string, storytitle?: string}
+     */
+    private function validateThenProcess(int $offerId, array $rows): array
+    {
         $capValidation = $this->validateParties($offerId, $rows);
         if ($capValidation['valid'] !== true) {
             return ['success' => false, 'errors' => $capValidation['errors']];
         }
 
-        // Validation passed — delegate the atomic write. processTrade() owns the
-        // begin_transaction/commit/rollback boundary; this service never opens its
-        // own transaction (its reads above are read-only).
         return $this->processor->processTrade($offerId);
     }
 

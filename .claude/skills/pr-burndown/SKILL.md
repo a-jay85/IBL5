@@ -568,9 +568,15 @@ and then a check fails in CI on the new head.
 | A job, a waiter or a post-plan run is live | Wait for it to end, then read this table again |
 | The owner holds the PR | Launch nothing and fire nothing. It stays held |
 | A problem is left that a new round may work on | Launch the next round |
+| A problem is left, every one needs the owner or has a stuck job, and the verdict is out of date | Re-fire post-plan first (§ Re-fire post-plan on a NOT READY or out-of-date verdict), then read this table again. A card needs a current verdict |
 | A problem is left, and every one needs the owner or has a stuck job | Tell the owner, as the end of this section says |
 | No problem is left, and the verdict is out of date | Re-fire post-plan (§ Re-fire post-plan on a NOT READY or out-of-date verdict) |
 | No problem is left, and the verdict covers the head | No job and no re-fire. Step 2 routes whatever still holds the merge |
+
+A re-fire with a problem still open follows the same died-run, hold and ask-first rules as any
+other. A READY verdict can arm the PR, so ask before you fire when the open problem is an owner's
+pick that is not carried out. When those rules stop the fire, tell the owner as the end of this
+section says.
 
 `launchctl list | grep 'com.ibl5.pr-refire-N$'` finds a live waiter. Step 6 has the check for a
 live post-plan run.
@@ -649,8 +655,8 @@ When no new round can start, tell the owner once per blocker:
 - Any other blocker. Make no card. Name the PR in the reply with the blocker and what would
   clear it.
 
-A PR that is NOT READY or has an out-of-date verdict never gets a card, so name it in the reply
-with its blocker in both cases.
+A PR that is NOT READY or still has an out-of-date verdict never gets a card, so name it in the
+reply with its blocker in both cases.
 
 Each fix job posts a `pr-burndown fix round` comment when it starts. Count them before you
 write the chores:

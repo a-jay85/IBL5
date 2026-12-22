@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Updater\SeasonRollover;
 
 /**
- * Runs one season-rollover pass: detect from the uploaded archive, move a
- * current-folder save into the new season's folder, then advance
+ * Runs one season-rollover pass: detect from the uploaded archive, move the
+ * current folder's new-season saves into the new season's folder, then advance
  * cash-consideration contract years, then write the new season.
  *
  * State-free by design: holds only its four collaborators, reads no request
@@ -30,9 +30,10 @@ final class SeasonRolloverRunner
             return new SeasonRolloverRunResult($decision, null);
         }
 
-        // Move a save found in the current season's folder into the target
-        // season's folder before anything is written. A failed move throws
-        // here. After a later failure the next run finds the save in the
+        // Before anything is written, move the triggering save (if it sits in
+        // the current season's folder) and every other save there that declares
+        // the target season into the target season's folder. A failed move
+        // throws here. After a later failure the next run finds the save in the
         // target folder, detects Advance again, and relocate() returns null.
         $this->relocator->relocate($decision);
 

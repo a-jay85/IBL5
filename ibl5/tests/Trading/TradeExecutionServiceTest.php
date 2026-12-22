@@ -81,7 +81,7 @@ class TradeExecutionServiceTest extends TestCase
             'itemtype' => TradeItemType::Player->value,
             'trade_from' => $from,
             'trade_to' => $to,
-            'approval' => '',
+            'approval' => 'Metros',
             'created_at' => '',
             'updated_at' => '',
         ];
@@ -200,6 +200,66 @@ class TradeExecutionServiceTest extends TestCase
         $result = $service->validateAndExecute(1, 'Metros');
 
         $this->assertTrue($result['success']);
+    }
+
+    /**
+     * Only the approval team may accept. Metros is a party in every case, so the
+     * party gate passes and the refusal comes from the approval check.
+     */
+    #[DataProvider('approvalRefusalProvider')]
+    public function testValidateAndExecuteRefusesUnlessApprovalIsActingTeam(string $approvalA, string $approvalB): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::never())->method('processTrade');
+
+        $rows = [
+            ['approval' => $approvalA] + $this->playerRow(1, 'Metros', 'Stars'),
+            ['approval' => $approvalB] + $this->playerRow(2, 'Stars', 'Metros'),
+        ];
+
+        $service = $this->buildService($rows, processor: $processor);
+
+        $result = $service->validateAndExecute(1, 'Metros');
+
+        self::assertSame(['success' => false, 'error' => 'You are not authorized to act on this trade.'], $result);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function approvalRefusalProvider(): array
+    {
+        return [
+            'offering team self-accept' => ['Stars', 'Stars'],
+            'empty approval' => ['', ''],
+            'actor mixed with other party' => ['Metros', 'Stars'],
+            'test mixed with actor' => ['test', 'Metros'],
+        ];
+    }
+
+    /**
+     * Localhost offers store 'test' on every row; any party may accept them.
+     */
+    public function testValidateAndExecuteAcceptsWhenEveryRowIsTestApproval(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects($this->once())
+            ->method('processTrade')
+            ->with(1)
+            ->willReturn(['success' => true, 'storytext' => 'x', 'storytitle' => 'y']);
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        $rows = [
+            ['approval' => 'test'] + $this->playerRow(1, 'Metros', 'Stars'),
+            ['approval' => 'test'] + $this->playerRow(2, 'Stars', 'Metros'),
+        ];
+
+        $service = $this->buildService($rows, processor: $processor, validator: $validator);
+
+        $result = $service->validateAndExecute(1, 'Metros');
+
+        self::assertSame(['success' => true, 'storytext' => 'x', 'storytitle' => 'y'], $result);
     }
 
     /**
@@ -342,7 +402,7 @@ class TradeExecutionServiceTest extends TestCase
         $processor->method('processTrade')->willReturn(['success' => true]);
 
         $service = $this->buildService(
-            $rows,
+            array_map(static fn (array $row): array => ['approval' => $actingTeam] + $row, $rows),
             processor: $processor,
             validator: $validator,
             salaryCap: $salaryCap,
@@ -419,7 +479,7 @@ class TradeExecutionServiceTest extends TestCase
             'itemtype' => TradeItemType::Cash->value,
             'trade_from' => $from,
             'trade_to' => $to,
-            'approval' => '',
+            'approval' => 'Metros',
             'created_at' => '',
             'updated_at' => '',
         ];

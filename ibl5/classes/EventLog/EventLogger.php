@@ -26,6 +26,10 @@ namespace EventLog;
  * timeout does not also post a db-channel ERROR to Discord. If the PHP process is hard-killed before shutdown, no row
  * is written.
  *
+ * Home page flushes sometimes fail with 'Commands out of sync' (2014). The
+ * cause was not reproduced locally. The class, code and errno in the warning
+ * are there to name it.
+ *
  * flush() is public so it can be driven in unit tests without a real HTTP
  * response.
  */

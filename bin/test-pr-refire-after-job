@@ -721,7 +721,9 @@ for r in none 'blocked: cherry-pick conflict on abc1234' 'blocked: rebase confli
 done
 
 # no_retry_on_*: the two walls Opus would hit too.
-for r in 'blocked: post-plan run live' 'blocked: rebase conflict with master'; do
+# The fix-job template puts the head SHA after the words, so both forms must match.
+for r in 'blocked: post-plan run live' 'blocked: rebase conflict with master' \
+  'blocked: post-plan run live, head abc1234' 'blocked: rebase conflict with master, head abc1234'; do
   setup_case "no_retry_on_${r//[^a-zA-Z]/_}"
   simple_prompt
   echo "$r" > "$FX/result.1"

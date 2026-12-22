@@ -26,7 +26,8 @@
 #              moves it to <stem>.sonnet.result (the log to <stem>.sonnet.log) and reruns once on
 #              claude-opus-5-6 --effort high, without the 5-minute cache, with <stem>.retry.txt (a fixed
 #              preamble, then the prompt). A call stopped by the alarm (exit 142) counts as a miss.
-#              "blocked: post-plan run live" and "blocked: rebase conflict with master" get no retry.
+#              A first line that starts "blocked: post-plan run live" or "blocked: rebase conflict with
+#              master" gets no retry. The job writes the head SHA after those words.
 #              Never a second retry. PRRA_JOB_TIMEOUT caps each attempt. <stem>.rc is written once, after
 #              the last attempt. Each simple job appends one tab-separated line to
 #              $HOME/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv before it writes .rc: local time,

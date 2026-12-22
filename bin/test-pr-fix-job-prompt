@@ -178,6 +178,9 @@ check "covers appears in the fix-round comment" has_f 'pr-burndown fix round: ' 
 check "conflicts line" has_f 'Expected conflicts: ibl5/a.php, ibl5/b.php. Keep both sides'"'"' intent.' "$P"
 check "extra tests" has_f 'when PHP changed, plus bin/test-foo.' "$P"
 check "result path" has_f "$FX/jobs/p101.result" "$P"
+# bin/pr-refire-after-job matches the words before the comma; /pr-burndown reads the SHA after it.
+check "live-run stop names the head" has_f '"blocked: post-plan run live, head <PR head sha>"' "$P"
+check "rebase stop names the head" has_f '"blocked: rebase conflict with master, head <PR head sha>"' "$P"
 check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
 check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"
 check "wt-stack uses the worktree name" has_f 'bin/wt-stack start plain-branch ' "$P"

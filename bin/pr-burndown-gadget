@@ -350,7 +350,7 @@ def check_entry_fields(entry: dict, where: str) -> None:
     why = entry.get("ask_again_why")
     if entry.get("ask_again") and not (isinstance(why, str) and why.strip()):
         bad(f"{where}.ask_again_why", "say in one line why you ask again: the owner asked in "
-            "chat, or the fix job ended blocked or failed on this commit")
+            "chat, or the fix job got stuck on this commit")
     if why is not None and not entry.get("ask_again"):
         bad(f"{where}.ask_again_why", "needs ask_again: true")
     if isinstance(why, str) and (len(why) > 200 or "\n" in why or "\r" in why):
@@ -710,8 +710,8 @@ def needs_bot_fix(row) -> bool:
 def check_entry_against_memory(entry: dict, card: dict, where: str,
                                memory: Optional[List[Memory]] = None) -> None:
     """Refuse a question the owner already answered on this commit."""
-    # ask_again: the owner asked in chat to see this PR again, or its fix job ended blocked
-    # or failed with no push, so an earlier answer on this commit does not stop the question.
+    # ask_again: the owner asked in chat to see this PR again, or its fix job got stuck
+    # on this commit, so an earlier answer on this commit does not stop the question.
     asked = bool(entry.get("owner_call")) and not entry.get("ask_again")
     last_pick, complaints = open_memory(memory or [])
     if asked:

@@ -85,6 +85,15 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $this->assertQueryExecuted('UPDATE ibl_trade_info');
     }
 
+    public function testMarkTradeInfoCompletedStampsTheSeasonEndingYear(): void
+    {
+        $repo = new TradeOfferRepository($this->mockDb);
+
+        $repo->markTradeInfoCompleted(3);
+
+        $this->assertQueryExecuted('season_ending_year = (SELECT setting_value');
+    }
+
     public function testInsertTradeItemStoresCallerApprovalTeam(): void
     {
         $captured = [];

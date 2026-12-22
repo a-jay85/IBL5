@@ -110,8 +110,12 @@ class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRep
     public function markTradeInfoCompleted(int $offerId): int
     {
         return $this->execute(
-            "UPDATE `ibl_trade_info` SET approval = 'completed' WHERE tradeofferid = ?",
-            "i",
+            "UPDATE `ibl_trade_info` SET approval = 'completed',
+                season_ending_year = (SELECT setting_value FROM `ibl_settings` WHERE setting_key = ? AND league = ?)
+             WHERE tradeofferid = ?",
+            "ssi",
+            \Settings\SettingName::CurrentSeasonEndingYear->value,
+            \League\LeagueContext::LEAGUE_IBL,
             $offerId
         );
     }

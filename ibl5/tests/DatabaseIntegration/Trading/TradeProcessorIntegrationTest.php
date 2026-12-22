@@ -256,12 +256,17 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertTrue($this->processor->processTrade($offerId)['success']);
 
         // The .trn export reads these rows. Deleting the parent offer cascades to them.
-        $result = $this->db->query("SELECT approval FROM ibl_trade_info WHERE tradeofferid = $offerId");
+        $setting = $this->db->query("SELECT setting_value FROM ibl_settings WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertInstanceOf(\mysqli_result::class, $setting);
+        $settingRow = $setting->fetch_assoc();
+        self::assertIsArray($settingRow);
+        $year = (int) $settingRow['setting_value'];
+        self::assertGreaterThan(0, $year);
+
+        $result = $this->db->query("SELECT approval, season_ending_year FROM ibl_trade_info WHERE tradeofferid = $offerId");
         self::assertInstanceOf(\mysqli_result::class, $result);
-        self::assertSame(
-            [['approval' => 'completed'], ['approval' => 'completed']],
-            $result->fetch_all(MYSQLI_ASSOC),
-        );
+        $row = ['approval' => 'completed', 'season_ending_year' => $year];
+        self::assertSame([$row, $row], $result->fetch_all(MYSQLI_ASSOC));
     }
 
     // ── Scenario 5: Multi-asset trade ──────────────────────────

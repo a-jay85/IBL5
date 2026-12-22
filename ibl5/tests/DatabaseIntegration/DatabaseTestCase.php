@@ -626,7 +626,7 @@ abstract class DatabaseTestCase extends TestCase
     /**
      * Insert a row into ibl_trade_info.
      */
-    protected function insertTradeInfoRow(int $offerId, int $itemId, string $itemType, string $from, string $to, string $approval = ''): void
+    protected function insertTradeInfoRow(int $offerId, int $itemId, string $itemType, string $from, string $to, string $approval = '', ?int $seasonEndingYear = null): void
     {
         $this->insertRow('ibl_trade_info', [
             'tradeofferid' => $offerId,
@@ -635,6 +635,7 @@ abstract class DatabaseTestCase extends TestCase
             'trade_from' => $from,
             'trade_to' => $to,
             'approval' => $approval,
+            ...($seasonEndingYear === null ? [] : ['season_ending_year' => $seasonEndingYear]),
         ]);
     }
 

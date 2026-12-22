@@ -352,8 +352,8 @@ class JsbExportRealSaveTest extends TestCase
             file_put_contents($tmp . '/sim08.trn', $sim08);
             file_put_contents($tmp . '/sim09.trn', $sim09);
             $jan5 = new \DateTimeImmutable('2009-01-05');
-            $fromSim08 = $service->exportTrnFile($tmp . '/sim08.trn', $tmp . '/out08.trn', '2008-07-01', 2008, $jan5);
-            $fromSim09 = $service->exportTrnFile($tmp . '/sim09.trn', $tmp . '/out09.trn', '2008-07-01', 2008, $jan5);
+            $fromSim08 = $service->exportTrnFile($tmp . '/sim08.trn', $tmp . '/out08.trn', 2008, $jan5);
+            $fromSim09 = $service->exportTrnFile($tmp . '/sim09.trn', $tmp . '/out09.trn', 2008, $jan5);
             $out08 = file_get_contents($tmp . '/out08.trn');
             $out09 = file_get_contents($tmp . '/out09.trn');
         } finally {

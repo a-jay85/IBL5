@@ -72,7 +72,6 @@ class JsbExportService implements JsbExportServiceInterface
     public function exportTrnFile(
         string $inputPath,
         string $outputPath,
-        string $seasonStartDate,
         int $seasonBeginningYear,
         \DateTimeImmutable $jsbDate,
     ): PlrWriteResult {
@@ -99,7 +98,7 @@ class JsbExportService implements JsbExportServiceInterface
         /** @var array<string, int> $siteSeen */
         $siteSeen = [];
 
-        $tradeItems = $this->repository->getCompletedTradeItems($seasonStartDate);
+        $tradeItems = $this->repository->getCompletedTradeItems($seasonBeginningYear + 1);
         $result->addMessage('Found ' . count($tradeItems) . ' trade items in database');
 
         $month = (int) $jsbDate->format('n');

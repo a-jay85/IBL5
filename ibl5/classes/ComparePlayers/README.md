@@ -1,6 +1,6 @@
 ---
 description: Side-by-side comparison of two players' ratings, current season stats, and career stats with jQuery UI autocomplete search.
-last_verified: 2026-12-02
+last_verified: 2026-12-22
 ---
 
 # ComparePlayers Module
@@ -12,7 +12,7 @@ Modern refactored implementation of the player comparison feature using interfac
 Allows users to select two players via autocomplete search and compare their:
 - **Current Ratings**: 24 rating categories (2ga, 2g%, fta, ft%, 3ga, 3g%, orb, drb, ast, stl, tvr, blk, foul, oo, do, po, to, od, dd, pd, td)
 - **Current Season Stats**: Games, minutes, shooting, rebounds, assists, etc.
-- **Career Stats**: Lifetime totals across entire career
+- **Career Stats**: Totals of finished seasons, summed from `ibl_hist`. The season in progress is left out.
 
 ## Architecture
 
@@ -203,7 +203,7 @@ if (isset($_POST['Player1']) && isset($_POST['Player2'])) {
 - **Ratings (r_*)**: r_fga, r_fgp, r_fta, r_ftp, r_tga, r_tgp, r_orb, r_drb, r_ast, r_stl, r_to, r_blk, r_foul
 - **Skills**: oo, do, po, to, od, dd, pd, td
 - **Current Stats (stats_*)**: stats_gm, stats_gs, stats_min, stats_fgm, stats_fga, stats_ftm, stats_fta, stats_3gm, stats_3ga, stats_orb, stats_drb, stats_ast, stats_stl, stats_to, stats_blk, stats_pf
-- **Career Stats (car_*)**: car_gm, car_min, car_fgm, car_fga, car_ftm, car_fta, car_tgm, car_tga, car_orb, car_drb, car_reb, car_ast, car_stl, car_to, car_blk, car_pf, car_pts
+- **Career Stats (car_*)**: car_gm, car_min, car_fgm, car_fga, car_ftm, car_fta, car_3gm, car_3ga, car_orb, car_drb, car_reb, car_ast, car_stl, car_tvr, car_blk, car_pf, car_pts. Computed from `ibl_hist`; the stored `ibl_plr` columns are not shown.
 
 ## Validation
 

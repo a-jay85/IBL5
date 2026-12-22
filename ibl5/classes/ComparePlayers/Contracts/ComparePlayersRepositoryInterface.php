@@ -45,7 +45,7 @@ interface ComparePlayersRepositoryInterface
     /**
      * Get complete player data by exact name match
      * 
-     * Retrieves all columns from `ibl_plr` table for a single player.
+     * Retrieves all columns from `ibl_plr` for a single player, with the car_* values replaced by totals from `ibl_hist`.
      * Uses exact name matching (case-sensitive).
      * Returns a single row or null if player not found.
      * 
@@ -80,7 +80,7 @@ interface ComparePlayersRepositoryInterface
      *   - stats_orb, stats_drb: Offensive/defensive rebounds (int)
      *   - stats_ast, stats_stl, stats_tvr, stats_blk, stats_pf: Other stats (int)
      * 
-     *  Career Stats (car_* prefix):
+     *  Career Stats (car_* prefix, summed from finished seasons in `ibl_hist`, 0 when the player has none):
      *   - car_gm: Career games (int)
      *   - car_min: Career minutes (int)
      *   - car_fgm, car_fga: Career field goals (int)
@@ -93,10 +93,10 @@ interface ComparePlayersRepositoryInterface
      * IMPORTANT BEHAVIORS:
      *  - Uses prepared statements (SQL injection safe)
      *  - Exact name match required (case-sensitive)
-     *  - Returns ALL columns from `ibl_plr` table
+     *  - Returns ALL columns from `ibl_plr`; the stored car_* values are never returned
      *  - Returns null if player name doesn't exist
      *  - LIMIT 1 ensures single row returned
-     *  - NEVER throws exceptions
+     *  - Throws \RuntimeException when the Current Season Ending Year setting is missing
      * 
      * SECURITY:
      *  - Player name is parameterized (prevents SQL injection)

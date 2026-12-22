@@ -19,6 +19,8 @@ The ComparePlayers module has been designed with security-first principles, impl
 - **Query:** `SELECT name FROM ibl_plr WHERE ordinal != 0 ORDER BY name ASC`
 
 **Method:** `getPlayerByName(string $playerName)`
+
+The method runs a second prepared query for career totals. It binds the player id and the setting name.
 - **Risk Level:** ✅ Protected
 - **Protection:** Dual-implementation with secure handling
   - **Legacy Path:** Uses `\Services\DatabaseService::escapeString()` to escape user input

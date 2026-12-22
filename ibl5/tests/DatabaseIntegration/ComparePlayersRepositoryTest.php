@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 
 use ComparePlayers\ComparePlayersRepository;
 use ComparePlayers\ComparePlayersService;
 use ComparePlayers\ComparePlayersView;
+use Database\BaseMysqliRepository;
+use League\LeagueContext;
 
 /**
  * Tests ComparePlayersRepository against real MariaDB — player name listings
@@ -44,6 +47,12 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
     {
         parent::setUp();
         $this->repo = new ComparePlayersRepository($this->db);
+    }
+
+    protected function tearDown(): void
+    {
+        BaseMysqliRepository::clearSharedLeagueContext();
+        parent::tearDown();
     }
 
     // ── getAllPlayerNames ────────────────────────────────────────
@@ -113,7 +122,7 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
         $this->setSeasonEndingYear(2009);
         $this->insertPlayerWithTwoSeasons(200090007, 'Compare Corrupt', self::CORRUPT_CAREER);
         $this->insertTestPlayer(200090008, 'Compare Other');
-        $this->insertHistRow(200090008, 'Compare Other', 2008);
+        $this->insertPlayedSeason(200090008, 'Compare Other', 2008);
 
         $result = $this->repo->getPlayerByName('Compare Corrupt');
 
@@ -134,8 +143,8 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
     {
         $this->setSeasonEndingYear(2009);
         $this->insertTestPlayer(200090010, 'Compare Traded', ['teamid' => 3]);
-        $this->insertHistRow(200090010, 'Compare Traded', 2007, [...self::SEASON_2007, 'teamid' => 1]);
-        $this->insertHistRow(200090010, 'Compare Traded', 2008, [...self::SEASON_2008, 'teamid' => 2]);
+        $this->insertPlayedSeason(200090010, 'Compare Traded', 2007, [...self::SEASON_2007, 'teamid' => 1]);
+        $this->insertPlayedSeason(200090010, 'Compare Traded', 2008, [...self::SEASON_2008, 'teamid' => 2]);
 
         $result = $this->repo->getPlayerByName('Compare Traded');
 
@@ -146,7 +155,7 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
     {
         $this->setSeasonEndingYear(2009);
         $this->insertPlayerWithTwoSeasons(200090011, 'Compare Current', []);
-        $this->insertHistRow(200090011, 'Compare Current', 2009, ['games' => 20]);
+        $this->insertPlayedSeason(200090011, 'Compare Current', 2009, ['games' => 20]);
 
         $result = $this->repo->getPlayerByName('Compare Current');
 
@@ -157,7 +166,7 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
     {
         $this->setSeasonEndingYear(2010);
         $this->insertPlayerWithTwoSeasons(200090012, 'Compare Advance', []);
-        $this->insertHistRow(200090012, 'Compare Advance', 2009, ['games' => 20]);
+        $this->insertPlayedSeason(200090012, 'Compare Advance', 2009, ['games' => 20]);
 
         $result = $this->repo->getPlayerByName('Compare Advance');
 
@@ -177,6 +186,80 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
         $this->expectExceptionMessageIsOrContains('Current Season Ending Year');
 
         $this->repo->getPlayerByName('Compare NoSetting');
+    }
+
+    #[DataProvider('exhibitionPhases')]
+    public function testGetPlayerByNameLeavesOutSeasonWithOnlyExhibitionGames(string $phase): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200090016, 'Compare Exhibition');
+        $this->insertHistRow(200090016, 'Compare Exhibition', 2008, ['games' => 11]);
+        $this->insertSnapshot(200090016, 'Compare Exhibition', 2008, $phase, 11);
+
+        $result = $this->repo->getPlayerByName('Compare Exhibition');
+
+        $this->assertCareerTotals(array_fill_keys(array_keys(self::TWO_SEASON_TOTALS), 0), $result);
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function exhibitionPhases(): array
+    {
+        return [
+            'HEAT' => ['heat'],
+            'after HEAT' => ['post-heat'],
+            'HEAT round' => ['heat-finals'],
+            'camp' => ['pre-training-camp'],
+            'after preseason' => ['post-preseason'],
+            'preseason day' => ['preseason-1'],
+            'preseason' => ['preseason'],
+            'offseason' => ['offseason-postdraft'],
+        ];
+    }
+
+    public function testGetPlayerByNameKeepsRealSeasonBesideHeatOnlySeason(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertPlayerWithTwoSeasons(200090017, 'Compare HeatFirst', []);
+        $this->insertSnapshot(200090017, 'Compare HeatFirst', 2008, 'post-heat', 9);
+        $this->insertHistRow(200090017, 'Compare HeatFirst', 2006, ['games' => 9]);
+        $this->insertSnapshot(200090017, 'Compare HeatFirst', 2006, 'post-heat', 9);
+
+        $result = $this->repo->getPlayerByName('Compare HeatFirst');
+
+        $this->assertCareerTotals(self::TWO_SEASON_TOTALS, $result);
+    }
+
+    public function testGetPlayerByNameLeavesOutSeasonWhoseRealRowHasNoGames(): void
+    {
+        $this->setSeasonEndingYear(2009);
+        $this->insertTestPlayer(200090018, 'Compare Benched');
+        $this->insertHistRow(200090018, 'Compare Benched', 2008, ['games' => 5]);
+        $this->insertSnapshot(200090018, 'Compare Benched', 2008, 'post-heat', 5);
+        $this->insertSnapshot(200090018, 'Compare Benched', 2008, 'finals', 0);
+
+        $result = $this->repo->getPlayerByName('Compare Benched');
+
+        self::assertNotNull($result);
+        self::assertSame(0, $result['car_gm']);
+    }
+
+    public function testGetPlayerByNameKeepsStoredCareerTotalsInOlympics(): void
+    {
+        $this->insertRow('ibl_olympics_plr', [
+            'pid' => 200090019,
+            'name' => 'Compare Olympian',
+            'uuid' => 'test-200090019-0000-000000000001',
+            ...self::TWO_SEASON_TOTALS,
+        ]);
+        $context = self::createStub(LeagueContext::class);
+        $context->method('isOlympics')->willReturn(true);
+        BaseMysqliRepository::setSharedLeagueContext($context);
+
+        $result = $this->repo->getPlayerByName('Compare Olympian');
+
+        $this->assertCareerTotals(self::TWO_SEASON_TOTALS, $result);
     }
 
     public function testComparisonRendersHistoryTotalsForCorruptCareerRow(): void
@@ -200,8 +283,32 @@ class ComparePlayersRepositoryTest extends DatabaseTestCase
     private function insertPlayerWithTwoSeasons(int $pid, string $name, array $careerColumns): void
     {
         $this->insertTestPlayer($pid, $name, $careerColumns);
-        $this->insertHistRow($pid, $name, 2007, self::SEASON_2007);
-        $this->insertHistRow($pid, $name, 2008, self::SEASON_2008);
+        $this->insertPlayedSeason($pid, $name, 2007, self::SEASON_2007);
+        $this->insertPlayedSeason($pid, $name, 2008, self::SEASON_2008);
+    }
+
+    /**
+     * A history season backed by the regular-season snapshot the refresh would have read.
+     *
+     * @param array<string, int> $overrides ibl_hist column overrides
+     */
+    private function insertPlayedSeason(int $pid, string $name, int $year, array $overrides = []): void
+    {
+        $this->insertHistRow($pid, $name, $year, $overrides);
+        $this->insertSnapshot($pid, $name, $year, 'reg-sim20', $overrides['games'] ?? 50);
+    }
+
+    private function insertSnapshot(int $pid, string $name, int $year, string $phase, int $games): void
+    {
+        $this->insertRow('ibl_plr_snapshots', [
+            'pid' => $pid,
+            'name' => $name,
+            'season_year' => $year,
+            'snapshot_phase' => $phase,
+            'source_archive' => 'test',
+            'teamid' => 1,
+            'stats_gm' => $games,
+        ]);
     }
 
     private function setSeasonEndingYear(int $year): void

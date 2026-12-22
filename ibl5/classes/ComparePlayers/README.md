@@ -202,8 +202,8 @@ if (isset($_POST['Player1']) && isset($_POST['Player2'])) {
 - **Basic**: pid, name, pos, age, teamname
 - **Ratings (r_*)**: r_fga, r_fgp, r_fta, r_ftp, r_tga, r_tgp, r_orb, r_drb, r_ast, r_stl, r_to, r_blk, r_foul
 - **Skills**: oo, do, po, to, od, dd, pd, td
-- **Current Stats (stats_*)**: stats_gm, stats_gs, stats_min, stats_fgm, stats_fga, stats_ftm, stats_fta, stats_3gm, stats_3ga, stats_orb, stats_drb, stats_ast, stats_stl, stats_to, stats_blk, stats_pf
-- **Career Stats (car_*)**: car_gm, car_min, car_fgm, car_fga, car_ftm, car_fta, car_3gm, car_3ga, car_orb, car_drb, car_reb, car_ast, car_stl, car_tvr, car_blk, car_pf, car_pts. Computed from `ibl_hist`; the stored `ibl_plr` columns are not shown.
+- **Current Stats (stats_*)**: stats_gm, stats_gs, stats_min, stats_fgm, stats_fga, stats_ftm, stats_fta, stats_3gm, stats_3ga, stats_orb, stats_drb, stats_ast, stats_stl, stats_tvr, stats_blk, stats_pf
+- **Career Stats (car_*)**: car_gm, car_min, car_fgm, car_fga, car_ftm, car_fta, car_3gm, car_3ga, car_orb, car_drb, car_reb, car_ast, car_stl, car_tvr, car_blk, car_pf, car_pts. Computed from `ibl_hist`; the stored `ibl_plr` columns are not shown. Seasons with only HEAT or training-camp games do not count. The Olympics page shows the stored columns, because nothing fills `ibl_olympics_hist`.
 
 ## Validation
 

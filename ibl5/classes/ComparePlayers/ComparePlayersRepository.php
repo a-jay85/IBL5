@@ -62,14 +62,28 @@ class ComparePlayersRepository extends \Database\BaseMysqliRepository implements
             return null;
         }
 
+        // Nothing fills ibl_olympics_hist, so the Olympics page keeps the stored car_* values.
+        if ($this->isOlympicsContext()) {
+            return $player;
+        }
+
         return [...$player, ...$this->fetchCareerTotals($player['pid'])];
     }
 
     /**
      * Career totals from finished seasons in `ibl_hist`.
      *
-     * The stored `ibl_plr.car_*` columns are corrupt for some players, so they are never shown.
-     * The season in progress is left out, which matches what `car_*` means.
+     * The stored `ibl_plr.car_*` columns are corrupt for some players, so the IBL page never shows these 17.
+     *
+     * Only seasons before `Current Season Ending Year` count. That setting moves on at the rollover
+     * to the next season, not when the last game ends. So the row leaves out the season in progress,
+     * and it still leaves out the just-finished season during Draft and Free Agency. That season
+     * joins the row when the setting advances.
+     *
+     * RefreshIblHistStep puts a HEAT or training-camp line in `ibl_hist` when a player-season has no
+     * other row. Those are not career games, so a season counts only when `ibl_plr_snapshots` holds
+     * a regular-season or playoff row with games. The phase lists are copied from
+     * RefreshIblHistStep::SELECT_SQL, and PhaseRankOrderConsistencyTest pins them.
      *
      * @return CareerTotalsRow
      */
@@ -98,6 +112,13 @@ class ComparePlayersRepository extends \Database\BaseMysqliRepository implements
             FROM `ibl_settings` s
             LEFT JOIN `ibl_hist` h
                 ON h.pid = ? AND h.year < CAST(s.setting_value AS SIGNED)
+                AND EXISTS (
+                    SELECT 1 FROM `ibl_plr_snapshots` snap
+                    WHERE snap.pid = h.pid AND snap.season_year = h.year
+                        AND snap.stats_gm > 0 AND snap.snapshot_phase <> 'preseason' AND snap.snapshot_phase NOT LIKE 'offseason%'
+                        AND NOT (snap.snapshot_phase IN ('post-preseason', 'pre-preseason', 'training-camp', 'pre-training-camp', 'post-training-camp') OR snap.snapshot_phase LIKE 'preseason-%')
+                        AND NOT (snap.snapshot_phase IN ('heat', 'pre-heat', 'post-heat') OR snap.snapshot_phase LIKE 'heat-%')
+                )
             WHERE s.setting_key = ? AND s.league = 'ibl'
             GROUP BY s.setting_key, s.league",
             "is",

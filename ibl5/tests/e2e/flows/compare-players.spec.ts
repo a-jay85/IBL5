@@ -65,6 +65,31 @@ test.describe('Compare Players flow', () => {
     }
   });
 
+  // ci-seed.sql leaves the stored car_* columns at 0 for both players, so a page that reads them shows zeros.
+  test('Compare shows career totals summed from season history', async ({ page }) => {
+    await page.locator('#Player1').fill('Stars Guard');
+    await page.locator('#Player2').fill('Retired Legend');
+    await page.locator('form[action*="ComparePlayers"]').getByRole('button', { name: 'Compare', exact: true }).click();
+
+    const careerRows = page.getByRole('region', { name: 'Career stats comparison' }).locator('tbody tr');
+    await expect(careerRows).toHaveCount(2);
+
+    // Cells after Pos, Player, Team: g min fgm fga ftm fta 3gm 3ga orb drb reb ast stl to blk pf pts
+    const careerStats = async (row: number): Promise<string[]> =>
+      (await careerRows.nth(row).locator('td').allTextContents()).slice(-17).map((text) => text.trim());
+
+    // Stars Guard: his 2025 season only. 2026 is the current season, so it does not count yet.
+    await expect(careerRows.nth(0)).toContainText('Stars Guard');
+    expect(await careerStats(0)).toEqual([
+      '41', '1280', '200', '440', '100', '120', '60', '150', '30', '110', '140', '190', '50', '70', '12', '78', '620',
+    ]);
+    // Retired Legend: 2024 plus 2025.
+    await expect(careerRows.nth(1)).toContainText('Retired Legend');
+    expect(await careerStats(1)).toEqual([
+      '96', '3100', '570', '1150', '350', '420', '70', '230', '180', '320', '500', '230', '90', '130', '110', '220', '1630',
+    ]);
+  });
+
   test('invalid player name shows error', async ({ page }) => {
     await page.locator('#Player1').fill('Nonexistent Player XYZ123');
     await page.locator('#Player2').fill('Another Fake Player ABC456');

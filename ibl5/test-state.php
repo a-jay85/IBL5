@@ -446,7 +446,8 @@ if ($method === 'POST' && $action === 'seed-confirm-user') {
 //   GET    ?action=rollover-status&year=2026
 //   DELETE ?action=rollover-restore&year=2026
 // `year` is the season ending year before the rollover. The planted save is
-// always for the season after it and holds made-up data only.
+// for the season after it and holds made-up data only. Adding `&ahead=2` to
+// rollover-plant-save makes the save two seasons ahead of `year` instead of one.
 if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollover-plant-save', 'rollover-status', 'rollover-restore'], true)
     && $method === (in_array($action, ['rollover-backups-writable', 'rollover-status'], true) ? 'GET' : 'DELETE')
 ) {
@@ -531,6 +532,8 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
         } elseif ($action === 'rollover-plant-save') {
             $dir = ($_GET['folder'] ?? '') === 'next' ? $nextDir : $currentDir;
             $withLge = ($_GET['lge'] ?? '1') === '1';
+            // The .lge stores the season's beginning year.
+            $lgeBeginningYear = ($_GET['ahead'] ?? '1') === '2' ? $year + 1 : $year;
             foreach ($listFiles($dir) as $file) {
                 if (!$isPlanted($dir . '/' . $file)) {
                     throw new RuntimeException(basename($dir) . ' already holds files this fixture did not plant');
@@ -557,7 +560,7 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
             $put($team + 32, 'Human');
             $put($team + 40, 'Eastern');
             $put($team + 56, 'Atlantic');
-            $put(\LeagueConfig\LgeFileParser::SEASON_INFO_OFFSET, (string) $year . '0');
+            $put(\LeagueConfig\LgeFileParser::SEASON_INFO_OFFSET, (string) $lgeBeginningYear . '0');
             $put(\LeagueConfig\LgeFileParser::SEASON_INFO_OFFSET + 10, ' 1');
 
             $name = basename($nextDir) . '_01_preseason.zip';

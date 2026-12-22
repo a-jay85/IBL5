@@ -20,6 +20,124 @@ final class OneOnOneGameViewTest extends TestCase
         $this->view = new OneOnOneGameView();
     }
 
+    // ========== Pinned markup ==========
+
+    public function testPlayerSelectionFormIsPinnedWithSelections(): void
+    {
+        $players = [
+            ['pid' => 3, 'name' => "Pat O'Brien"],
+            ['pid' => 7, 'name' => 'Jane Roe'],
+        ];
+
+        $html = $this->view->renderPlayerSelectionForm($players, 3, 7);
+        $html = (string) preg_replace('/<input type="hidden" name="_csrf_token" value="[^"]*">/', '<CSRF>', $html);
+
+        $this->assertSame(
+            "<form name=\"OneOnOneGame\" method=\"post\" action=\"modules.php?name=OneOnOneGame\" class=\"d-card d-card-border bg-base-200 p-4 mb-6\">\n"
+            . "<CSRF>\n"
+            . "<div class=\"flex flex-wrap items-center justify-center gap-4\">\n"
+            . "<div class=\"flex items-center gap-2\">\n"
+            . "<label class=\"d-label\" for=\"pid1\">Player One</label>\n"
+            . "<select name=\"pid1\" id=\"pid1\" class=\"d-select w-auto\">\n"
+            . "<option value=\"3\" selected>Pat O&apos;Brien</option>\n"
+            . "<option value=\"7\">Jane Roe</option>\n"
+            . "</select>\n"
+            . "</div>\n"
+            . "<div class=\"flex items-center gap-2\">\n"
+            . "<label class=\"d-label\" for=\"pid2\">Player Two</label>\n"
+            . "<select name=\"pid2\" id=\"pid2\" class=\"d-select w-auto\">\n"
+            . "<option value=\"3\">Pat O&apos;Brien</option>\n"
+            . "<option value=\"7\" selected>Jane Roe</option>\n"
+            . "</select>\n"
+            . "</div>\n"
+            . "<button type=\"submit\" class=\"d-btn d-btn-primary\">Begin One-on-One Match</button>\n"
+            . "</div>\n"
+            . "</form>\n",
+            $html
+        );
+    }
+
+    public function testPlayerSelectionFormIsPinnedWithNoPlayers(): void
+    {
+        $html = $this->view->renderPlayerSelectionForm([], null, null);
+        $html = (string) preg_replace('/<input type="hidden" name="_csrf_token" value="[^"]*">/', '<CSRF>', $html);
+
+        $this->assertSame(
+            "<form name=\"OneOnOneGame\" method=\"post\" action=\"modules.php?name=OneOnOneGame\" class=\"d-card d-card-border bg-base-200 p-4 mb-6\">\n"
+            . "<CSRF>\n"
+            . "<div class=\"flex flex-wrap items-center justify-center gap-4\">\n"
+            . "<div class=\"flex items-center gap-2\">\n"
+            . "<label class=\"d-label\" for=\"pid1\">Player One</label>\n"
+            . "<select name=\"pid1\" id=\"pid1\" class=\"d-select w-auto\">\n"
+            . "</select>\n"
+            . "</div>\n"
+            . "<div class=\"flex items-center gap-2\">\n"
+            . "<label class=\"d-label\" for=\"pid2\">Player Two</label>\n"
+            . "<select name=\"pid2\" id=\"pid2\" class=\"d-select w-auto\">\n"
+            . "</select>\n"
+            . "</div>\n"
+            . "<button type=\"submit\" class=\"d-btn d-btn-primary\">Begin One-on-One Match</button>\n"
+            . "</div>\n"
+            . "</form>\n",
+            $html
+        );
+    }
+
+    public function testGameReplayHtmlIsPinned(): void
+    {
+        $gameData = [
+            'gameid' => 789,
+            'playbyplay' => '<p>Play</p>',
+            'winner' => "Winner O'Neal",
+            'loser' => 'Loser & Co',
+            'winscore' => 21,
+            'lossscore' => 18,
+            'owner' => 'Game <Owner>',
+        ];
+
+        $html = $this->view->renderGameReplay($gameData);
+
+        $this->assertSame(
+            '<div class="ibl-card"><div class="ibl-card__header"><h2 class="ibl-card__title">Replay of Game Number 789</h2></div><div class="ibl-card__body"><div class="text-center mb-4"><strong>Winner O&apos;Neal 21, Loser &amp; Co 18</strong><br><small>(Game played by Game &lt;Owner&gt;)</small></div><p>Play</p></div></div>',
+            $html
+        );
+    }
+
+    public function testRenderHeaderIsPinned(): void
+    {
+        $html = $this->view->renderHeader();
+
+        $this->assertSame(
+            '<h1 class="ibl-title">One-on-One Match</h1>',
+            $html
+        );
+    }
+
+    public function testRenderErrorsIsPinned(): void
+    {
+        $html = $this->view->renderErrors(['First error', 'Second <b> error']);
+
+        $this->assertSame(
+            "<div class=\"ibl-alert ibl-alert--error\">First error<br>\n"
+            . "Second &lt;b&gt; error<br>\n"
+            . "</div>",
+            $html
+        );
+    }
+
+    public function testRenderGameResultIsPinned(): void
+    {
+        $result = new OneOnOneGameResult();
+        $result->playByPlay = '<p>Play</p>';
+
+        $html = $this->view->renderGameResult($result, 456);
+
+        $this->assertSame(
+            '<div class="ibl-card"><div class="ibl-card__body"><p>Play</p><strong>GAME ID: 456</strong></div></div>',
+            $html
+        );
+    }
+
     // ========== renderHeader Tests ==========
 
     public function testRenderHeaderReturnsHtmlString(): void

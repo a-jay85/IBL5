@@ -55,6 +55,10 @@ final class TestApprovalTest extends TestCase
         self::assertFalse(TestApproval::isHonored('test'));
     }
 
+    /**
+     * Only the exact stored literal counts. These cases go red if the compare is
+     * loosened to strtolower(trim($approval)).
+     */
     public function testNearMissApprovalNeverHonored(): void
     {
         putenv('E2E_TESTING=1');

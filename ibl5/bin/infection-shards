@@ -87,6 +87,11 @@ if [ "$sub" = "aggregate" ]; then
     rows='[]'
     for name in "${names[@]}"; do
         log="$dir/mutation-shard-$name/infection-summary.log"
+        # download-artifact drops the per-artifact folder when only one artifact
+        # matches, so a single-shard (module) run lands directly in $dir.
+        if [ ! -f "$log" ] && [ "${#names[@]}" -eq 1 ]; then
+            log="$dir/infection-summary.log" # single-shard-flat
+        fi
         if [ ! -f "$log" ]; then
             printf 'infection-shards: shard %s reported no results\n' "$name" >&2
             exit 3 # shard-missing

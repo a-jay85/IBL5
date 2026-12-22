@@ -100,8 +100,8 @@ class ExtensionService implements ExtensionProcessorInterface
         if ($player === null) {
             return ['success' => false, 'error' => 'Player not found in database.'];
         }
-        $contractPlayerID = $player->getPlayerID() ?? 0;
-        if ($contractPlayerID <= 0) {
+        $contractPlayerID = $player->getPlayerID();
+        if ($contractPlayerID === null || $contractPlayerID <= 0) {
             return ['success' => false, 'error' => 'Player not found in database.'];
         }
 

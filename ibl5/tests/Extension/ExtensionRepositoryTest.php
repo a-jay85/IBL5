@@ -243,10 +243,11 @@ class ExtensionRepositoryTest extends WideUnitTestCase
         };
 
         $offer = ['year1' => 100, 'year2' => 110, 'year3' => 120, 'year4' => 0, 'year5' => 0];
-        $result = $repo->updatePlayerContract(1, $offer, 80);
+        $result = $repo->updatePlayerContract(42, $offer, 80);
 
         $this->assertFalse($result);
         $this->assertTrue($handler->hasErrorThatContains('updatePlayerContract failed'));
+        $this->assertSame(['playerID' => 42], $handler->getRecords()[0]->context['context']);
     }
 
     public function testMarkExtensionUsedThisSimLogsOnFailure(): void

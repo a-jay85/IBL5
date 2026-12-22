@@ -204,6 +204,29 @@ FX
 run --root "$N"
 rc_is "near-root exits 0 (burndown_shape_passes, test_end_anchor_exact_shape_passes, per_line_whitespace_filter_passes, php_str_contains_passes, python_split_passes, awk_index_passes, unrelated_var_contains_passes, jq_as_binding_passes, contains_with_anchored_test_passes)" 0
 
+# --- real sticky readers: dropping `\\A` from the anchor is caught ---
+# Each file below reads the pr-ready-verdict sticky with `(\\A|\\n)`. A copy passes,
+# and the same copy with `(\\n)` fails. A marker on the first line would be missed.
+REPO="$(cd "$(dirname "$GATE")/.." && pwd)"
+for src in bin/lib/held-prs.sh bin/pr-cycle .github/workflows/merge-digest-notify.yml \
+    .claude/review-shared/scripts/review-owed.sh .claude/review-shared/scripts/skip-review.sh; do
+    A="$T/anchor-${src##*/}"
+    mkdir -p "$A/bin/lib" "$A/.github/workflows" "$A/.claude/review-shared/scripts"
+    cp "$REPO/$src" "$A/$src"
+    run --root "$A"
+    rc_is "sticky_anchor_intact_passes $src" 0
+    python3 - "$A/$src" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+if r"(\\A|\\n)" not in text:
+    sys.exit(f"{path}: no sticky anchor to mutate")
+open(path, "w", encoding="utf-8").write(text.replace(r"(\\A|\\n)", r"(\\n)"))
+PY
+    run --root "$A"
+    rc_is "sticky_anchor_without_start_fails $src" 1
+done
+
 # --- usage errors ---
 run --bogus
 rc_is "--bogus exits 2" 2

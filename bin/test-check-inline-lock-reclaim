@@ -134,6 +134,69 @@ expect continued_differs 0
 sample continued_marked "$MARK" 'rm -rf \' '    "$lock"' "$MK"
 expect continued_marked 0
 
+# A comment is not code. Its words are neither flags nor paths.
+sample comment_flag "$RM" "$MK  # no -p: must fail if held"
+expect comment_flag 1 'bin/sample:1: removes $lock, then mkdir on line 2'
+
+sample comment_words 'rm -rf "$cache"  # drop the old one' 'mkdir "$out"  # make the new one'
+expect comment_words 0
+
+sample comment_recursive 'rm "$f"  # -r' 'mkdir "$f"'
+expect comment_recursive 0
+
+sample comment_code 'echo ok  # rm -rf "$lock"; mkdir "$lock"'
+expect comment_code 0
+
+sample comment_backslash 'rm -rf "$a"  # keep \' '"$lock"' "$MK"
+expect comment_backslash 0
+
+sample comment_apostrophe "$RM  # don't wait" "$MK  # it's ours"
+expect comment_apostrophe 1 'bin/sample:1:'
+
+# A # inside quotes, in "$#" or in ${x#y} starts no comment.
+sample hash_quoted 'echo "a # b"; rm -rf "$lock"' "$MK"
+expect hash_quoted 1 'bin/sample:1:'
+
+sample hash_in_path 'rm -rf "$d/ # a"' 'mkdir "$d/ # b"'
+expect hash_in_path 0
+
+sample hash_argc '[ "$#" -gt 0 ] && rm -rf "$lock"' '[ $# -gt 0 ] && mkdir "$lock"'
+expect hash_argc 1 'bin/sample:1:'
+
+sample hash_expansion 'rm -rf ${x#y} "$lock"' 'mkdir ${z# } "$lock"'
+expect hash_expansion 1 'removes $lock,'
+
+# A redirect ends a word, and its target is not a path the command makes.
+sample redirect_tight "$RM" 'mkdir "$lock">/dev/null'
+expect redirect_tight 1 'bin/sample:1:'
+
+sample redirect_first 'rm -rf 2>/dev/null "$lock"' 'mkdir &>/dev/null "$lock"'
+expect redirect_first 1 'bin/sample:1:'
+
+sample redirect_target 'rm -rf "$a" 2>/dev/null' 'mkdir "$b" 2>/dev/null'
+expect redirect_target 0
+
+sample assignment "$RM" 'LC_ALL=C mkdir "$lock"'
+expect assignment 1 'bin/sample:1:'
+
+sample assignment_quoted 'A="x y" B= rm -rf "$lock"' "$MK"
+expect assignment_quoted 1 'bin/sample:1:'
+
+sample quoted_space 'rm -rf "$d/old one"' 'mkdir "$d/new one"'
+expect quoted_space 0
+
+sample brace_group "{ $RM; }" "{ $MK; }"
+expect brace_group 1 'bin/sample:1:'
+
+sample shell_string "bash -c 'set -e; rm -rf \"\$lock\"; mkdir \"\$lock\"'"
+expect shell_string 1 'bin/sample:1: removes $lock,'
+
+sample printed_string 'echo "run: x; rm -rf $lock"' "$MK"
+expect printed_string 0
+
+sample trap_double_quoted 'trap "rm -rf \"$lock\"; exit 1" INT' "$MK"
+expect trap_double_quoted 0
+
 # Markdown: prose may quote the bad pattern. Only fenced blocks are read as shell.
 doc() {
     local name="$1"

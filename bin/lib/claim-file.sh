@@ -64,7 +64,7 @@ _claim_reclaim_orphaned() {
 }
 
 claim_reclaim() {
-    local d="$1" name="$2" stale="$3" m="$1.reclaim.lock" rc=1
+    local d="$1" name="$2" stale="$3" m="$1.reclaim.lock" rc=1 take=0
     shift 3
     if ! { mkdir "$m" 2>/dev/null && claim_file "$m/owner" printf '%s\n' "$$"; }; then
         _claim_reclaim_orphaned "$m" || return 1
@@ -74,11 +74,15 @@ claim_reclaim() {
     fi
     # Under the mutex, re-judge: another caller may have re-taken the lock since the
     # caller's own probe.
-    if [ ! -e "$d" ] || "$stale" "$d"; then
+    if [ ! -e "$d" ]; then
+        # Gone: remove nothing. A caller that skips the mutex may take it before the mkdir below.
+        take=1
+    elif "$stale" "$d"; then
         # inline-reclaim-ok: runs under the .reclaim.lock mutex after a second stale check
         rm -rf "$d"
-        if mkdir "$d" 2>/dev/null && claim_file "$d/$name" "$@"; then rc=0; fi
+        take=1
     fi
+    if [ "$take" = 1 ] && mkdir "$d" 2>/dev/null && claim_file "$d/$name" "$@"; then rc=0; fi
     rm -rf "$m"
     return "$rc"
 }

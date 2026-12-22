@@ -249,6 +249,26 @@ else
     fail reclaim_absent_lock_claims "pid=[$(cat "$L/pid" 2>/dev/null)] mutex=$([ -e "$L.reclaim.lock" ] && echo present || echo absent)"
 fi
 
+# reclaim_vanished_lock_spares_new_taker: the lock is gone when claim_reclaim looks, and a
+# caller that skips the mutex takes it before claim_reclaim's first rm or mkdir on it.
+L="$T/rc-vanished"
+rc=0
+(
+    take() {
+        [ "${!#}" = "$L" ] && [ ! -e "$T/rc-taken" ] || return 0
+        : > "$T/rc-taken"
+        command mkdir "$L" && printf '%s\n' taker > "$L/pid"
+    }
+    rm() { take "$@"; command rm "$@"; }
+    mkdir() { take "$@"; command mkdir "$@"; }
+    claim_reclaim "$L" pid t_pid_dead printf '%s\n' "$$"
+) || rc=$?
+if [ "$rc" = 1 ] && [ -e "$T/rc-taken" ] && [ "$(cat "$L/pid" 2>/dev/null)" = taker ]; then
+    ok reclaim_vanished_lock_spares_new_taker
+else
+    fail reclaim_vanished_lock_spares_new_taker "rc=$rc pid=[$(cat "$L/pid" 2>/dev/null)], want rc=1 pid=[taker]"
+fi
+
 # reclaim_live_lock_refused
 L="$T/rc-live"
 mkdir "$L" && printf '%s\n' "$$" > "$L/pid"

@@ -70,26 +70,108 @@ function unguard(s,    t) {
     }
     return s
 }
-# scan(s, line, ok): reads each command in s, and first the commands inside its $(...) tokens.
-# Returns the last command when it is a removal or a mkdir.
-function scan(s, line, ok,    n, seg, i, rest, last) {
-    gsub(/[;&|()`]/, "\n", s)
-    n = split(s, seg, "\n")
-    for (i = 1; i <= n; i++) {
-        rest = seg[i]
-        while (match(rest, /\001[0-9]+\001/)) {
-            last = substr(rest, RSTART + 1, RLENGTH - 2)
-            rest = substr(rest, RSTART + RLENGTH)
-            scan(body[last], line, ok)
-        }
-        last = command(seg[i], line, ok) ? seg[i] : ""
-    }
-    return last
+# plain(s): the text a path is compared and printed by, with no quote marks or braces.
+function plain(s) {
+    s = unfold(s)
+    gsub(/["\047{}\\]/, "", s)
+    return s
 }
-function command(s, line, ok,    f, w, j, k, m, cmd, op, ops, recursive, parents, name) {
-    w = split(s, f, " ")
+# close_quote(s, i): the index of the mark that closes the quote at i, or 0 when the line ends first.
+function close_quote(s, i,    q, j, c, n, depth) {
+    q = substr(s, i, 1)
+    if (q == "\047") { j = index(substr(s, i + 1), q); return j ? i + j : 0 }
+    n = length(s)
+    for (j = i + 1; j <= n; j++) {
+        c = substr(s, j, 1)
+        if (c == "\\") j++
+        else if (substr(s, j, 2) == "${") { depth++; j++ }
+        else if (c == "}" && depth) depth--
+        else if (c == q && !depth) return j
+    }
+    return 0
+}
+# close_brace(s, i): the index of the } that closes the ${ at i, or 0.
+function close_brace(s, i,    j, c, n, depth) {
+    n = length(s)
+    for (j = i + 2; j <= n; j++) {
+        c = substr(s, j, 1)
+        if (c == "\\") j++
+        else if (substr(s, j, 2) == "${") { depth++; j++ }
+        else if (c == "}" && !depth--) return j
+    }
+    return 0
+}
+# substitutions(s, line, ok): scans the commands inside each $(...) token of s.
+function substitutions(s, line, ok,    id) {
+    while (match(s, /\001[0-9]+\001/)) {
+        id = substr(s, RSTART + 1, RLENGTH - 2)
+        s = substr(s, RSTART + RLENGTH)
+        scan(body[id], line, ok)
+    }
+}
+# quoted(s, cmd, line, ok): reads quoted text s, an argument of cmd. Text that holds a
+# separator may be a script, as in bash -c "...". A trap handler runs at exit, and echo and
+# printf only print, so theirs is not read.
+function quoted(s, cmd, line, ok) {
+    if (s ~ /[;&|()`]/ && cmd !~ /^(trap|echo|printf)$/) scan(s, line, ok)
+    else substitutions(s, line, ok)
+}
+# lead(w, nw): the index of the command name, past keywords, wrappers and NAME=value words.
+function lead(w, nw,    j) {
     j = 1
-    while (j <= w && f[j] ~ /^(if|elif|while|until|then|else|do|!|command|sudo|run:|-)$/) j++
+    while (j <= nw && w[j] ~ /^([{}!-]|if|elif|while|until|then|else|do|command|sudo|run:|[A-Za-z_][A-Za-z0-9_]*[+]?=.*)$/) j++
+    return j
+}
+# scan(s, line, ok): walks s once with quote state, splits it into commands and words, and
+# reads each command. A quote with no partner on the line is dropped. Returns the text of the
+# last command when it is a removal or a mkdir and no comment follows it.
+function scan(s, line, ok,    n, i, c, e, j, w, nw, cur, has, bare, skip, redirect, start, comment, last) {
+    n = length(s); start = 1; bare = 1
+    for (i = 1; i <= n + 1; i++) {
+        c = (i > n) ? ";" : substr(s, i, 1)
+        if (c == "\\") { cur = cur substr(s, ++i, 1); has = 1; bare = 0; continue }
+        if (c == "\"" || c == "\047") {
+            if (!(e = close_quote(s, i))) continue
+            c = substr(s, i + 1, e - i - 1)
+            j = lead(w, nw)
+            quoted(c, (j <= nw) ? w[j] : "", line, ok)
+            cur = cur c; has = 1; bare = 0; i = e; continue
+        }
+        if (c == "$" && substr(s, i + 1, 1) == "{" && (e = close_brace(s, i))) {
+            c = substr(s, i, e - i + 1)
+            substitutions(c, line, ok)
+            cur = cur c; has = 1; i = e; continue
+        }
+        # A # is a comment only where a word would start, so $# and ${x#y} are not.
+        if (c == "#" && !has) { comment = 1; c = ";"; i = n + 1 }
+        if (c !~ /[ \t<>;&|()`]/) {
+            if (c == "\001") {
+                e = i + index(substr(s, i + 1), c)
+                c = substr(s, i, e - i + 1)
+                substitutions(c, line, ok)
+                i = e
+            }
+            cur = cur c; has = 1; continue
+        }
+        # The word ends here. A bare number in front of a redirect is its file descriptor.
+        redirect = (c ~ /[<>]/ || (c == "&" && substr(s, i + 1, 1) == ">"))
+        if (has && !(redirect && bare && cur ~ /^[0-9]+$/)) {
+            if (!skip) w[++nw] = cur
+            skip = 0
+        }
+        cur = ""; has = 0; bare = 1
+        if (redirect) {
+            while (substr(s, i + 1, 1) ~ /[<>&|]/) i++
+            skip = 1
+        } else if (c !~ /[ \t]/) {
+            last = command(w, nw, line, ok) ? substr(s, start, i - start) : ""
+            nw = 0; skip = 0; start = i + 1
+        }
+    }
+    return comment ? "" : last
+}
+function command(f, w, line, ok,    j, k, m, cmd, op, ops, recursive, parents, name) {
+    j = lead(f, w)
     if (j > w) return 0
     cmd = f[j]
     sub(/^.*\//, "", cmd)
@@ -97,7 +179,6 @@ function command(s, line, ok,    f, w, j, k, m, cmd, op, ops, recursive, parents
     recursive = (cmd == "rmdir"); parents = 0; m = 0
     for (k = j + 1; k <= w; k++) {
         op = f[k]
-        if (op ~ /[<>]/) break
         if (op ~ /^-/) {
             if (op == "--recursive" || op ~ /^-[A-Za-z]*[rR]/) recursive = 1
             if (op == "--parents" || op ~ /^-[A-Za-z]*p/) parents = 1
@@ -105,6 +186,7 @@ function command(s, line, ok,    f, w, j, k, m, cmd, op, ops, recursive, parents
         }
         # A trailing $ is the start of a $(...) that ends on a later line: its path is unknown.
         if (op ~ /[$]$/) continue
+        op = plain(op)
         sub(/\/+$/, "", op)
         if (op != "") ops[++m] = op
     }
@@ -114,7 +196,7 @@ function command(s, line, ok,    f, w, j, k, m, cmd, op, ops, recursive, parents
         if (parents || ok) continue
         if ((op in at) && line - at[op] <= 5) {
             name = FILENAME; sub(/^\.\//, "", name)
-            printf "%s:%d: removes %s, then mkdir on line %d\n", name, at[op], unfold(op), line
+            printf "%s:%d: removes %s, then mkdir on line %d\n", name, at[op], op, line
             delete at[op]
         }
     }
@@ -135,11 +217,9 @@ md && fence == "" { next }
     iscomment = (raw ~ /^[ \t]*#/)
     above = iscomment && marked(raw)
     if (iscomment) { held = ""; next }
-    sub(/#[ \t]*inline-reclaim-ok:.*/, "", raw)
-    # A trap handler runs at exit, so its rm is no part of a reclaim on this line.
-    sub(/trap[ \t]+\047[^\047]*\047/, "trap", raw)
+    # No removal and no mkdir on this line, so there is nothing to walk.
+    if (held == "" && raw !~ /rm|mkdir/) next
     raw = unguard(raw)
-    gsub(/["\047{}]/, "", raw)
     line = FNR
     # A command split by a trailing backslash is read whole, at the line it starts on.
     if (held != "") { raw = held " " raw; line = heldline; ok = ok || heldok; held = "" }

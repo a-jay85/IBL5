@@ -21,8 +21,9 @@ namespace EventLog;
  * client. Shutdown functions run in registration order.
  *
  * A failed write logs exactly one perf-channel warning and never throws. The
- * repository's own logger is muted so a timeout does not also post a db-channel
- * ERROR to Discord. If the PHP process is hard-killed before shutdown, no row
+ * warning carries the exception class, its code and the connection errno, and
+ * masks quoted text in the message. The repository's own logger is muted so a
+ * timeout does not also post a db-channel ERROR to Discord. If the PHP process is hard-killed before shutdown, no row
  * is written.
  *
  * flush() is public so it can be driven in unit tests without a real HTTP
@@ -119,7 +120,12 @@ final class EventLogger
             try {
                 ($logger ?? \Logging\LoggerFactory::getChannel('perf'))->warning(
                     'Request event logging failed',
-                    ['exception' => $e->getMessage()]
+                    [
+                        'exception' => self::withoutQuotedValues($e->getMessage()),
+                        'exception_class' => $e::class,
+                        'exception_code' => $e->getCode(),
+                        'connection_errno' => self::connectionErrno(self::$pendingDb),
+                    ]
                 );
             } catch (\Throwable) {
                 // Nothing may escape at shutdown.
@@ -127,6 +133,29 @@ final class EventLogger
         } finally {
             self::reset();
         }
+    }
+
+    /**
+     * Read the connection's last error number. An uninitialised or closed
+     * mysqli throws on property access, and that must not cost us the warning.
+     */
+    private static function connectionErrno(?\mysqli $db): ?int
+    {
+        try {
+            return $db?->errno;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * MariaDB quotes row data in some errors ("Duplicate entry 'x' for key 'y'").
+     * Mask from the first quote to the last, so a value holding a quote is
+     * masked whole. A single apostrophe ("you can't run") has no pair and stays.
+     */
+    private static function withoutQuotedValues(string $message): string
+    {
+        return preg_replace("/'.*'/s", "'?'", $message) ?? 'message withheld';
     }
 
     /**

@@ -21,6 +21,9 @@ SETTINGS="$REPO_ROOT/.claude/settings.json"
 HOOKS="$REPO_ROOT/.claude/hooks/cloud"
 HOWTO="$REPO_ROOT/ibl5/docs/CLOUD_SESSIONS.md"
 REAL_FLOCK="$(command -v flock || true)"
+# The compose MariaDB ref the docker stub reports. Written as a ${VAR:-ref}
+# default so bin/check-ci-image-registry accepts it.
+DB_REF="${CS_TEST_DB_REF:-mariadb:10.11}"
 # shellcheck disable=SC2016  # these commands must stay unexpanded
 C_PIPESTATUS='false | true; echo ${PIPESTATUS[0]}'
 C_SED="sed -i 's/a/b/' f"
@@ -61,7 +64,7 @@ case "$1" in
     image) [ -f "$STATE/image" ] ;;
     build) cat > "$STATE/dockerfile"; : > "$STATE/image" ;;
     pull) [ -f "$STATE/mirror_fail" ] && [[ "$*" == *mirror.gcr.io* ]] && exit 1; : ;;
-    compose) [[ "$*" == *"config --images mariadb"* ]] && echo "mariadb:10.11"; : ;;
+    compose) [[ "$*" == *"config --images mariadb"* ]] && echo "${CS_TEST_DB_REF:-mariadb:10.11}"; : ;;
     run) exit "$(cat "$STATE/phpunit_rc" 2>/dev/null || echo 0)" ;;
     exec)
         case "$*" in
@@ -192,17 +195,17 @@ case_images_come_from_mirror() {
     new_sandbox
     run_cs true up
     h_eq "up exits 0" 0 "$RC"
-    h_contains "MariaDB comes from Google's copy" "$(calls)" "docker pull -q mirror.gcr.io/library/mariadb:10.11"
-    h_contains "MariaDB gets its compose name" "$(calls)" "docker tag mirror.gcr.io/library/mariadb:10.11 mariadb:10.11"
+    h_contains "MariaDB comes from Google's copy" "$(calls)" "docker pull -q mirror.gcr.io/library/$DB_REF"
+    h_contains "MariaDB gets its compose name" "$(calls)" "docker tag mirror.gcr.io/library/$DB_REF $DB_REF"
     h_contains "PHP comes from Google's copy" "$(calls)" "docker pull -q mirror.gcr.io/library/php:8.5.12-cli"
     h_contains "PHP gets its Docker Hub name" "$(calls)" "docker tag mirror.gcr.io/library/php:8.5.12-cli php:8.5.12-cli"
-    h_not_contains "Docker Hub is not asked" "$(calls)" "docker pull -q mariadb:10.11"
+    h_not_contains "Docker Hub is not asked" "$(calls)" "docker pull -q $DB_REF"
     h_contains "the build starts from the tagged image" "$(cat "$SB/state/dockerfile")" "FROM php:8.5.12-cli"
     new_sandbox
     : > "$SB/state/mirror_fail"
     run_cs true up
     h_eq "up exits 0 when the mirror fails" 0 "$RC"
-    h_contains "MariaDB falls back to Docker Hub" "$(calls)" "docker pull -q mariadb:10.11"
+    h_contains "MariaDB falls back to Docker Hub" "$(calls)" "docker pull -q $DB_REF"
     h_contains "PHP falls back to Docker Hub" "$(calls)" "docker pull -q php:8.5.12-cli"
     h_contains "status ends ready" "$(status_line)" "ready:"
 }

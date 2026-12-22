@@ -9,9 +9,9 @@ Semantic reviewer for the surface Agents A through D structurally cannot see. A 
 
 ## Token-efficiency design
 
-The **caller pre-slices the diff** to shell / workflow / `.claude/**.md` file sections only, so a mixed PHP+shell PR sheds the PHP bulk before Agent E ever sees it. Agent E therefore:
+Agent E **filters the diff itself** to shell / workflow / `.claude/**.md` file sections, unless its prompt already holds a sliced diff. No caller slices today. A mixed PHP+shell PR sheds the PHP bulk at that filter. Agent E therefore:
 
-- **never calls `gh pr diff`**. The sliced diff arrives in the prompt from the parent command.
+- **never calls `gh pr diff`**. The diff arrives in the prompt from the parent command.
 - **never reads unrelated files**. It reasons from the sliced diff plus the Phase 3 / Step 2b file list. A targeted `ls` or single-file read is allowed only to resolve a specific reference the diff names (Topic 3's rule doc, a sourced helper). Never use one to browse.
 
 Sonnet 5.6 is the tier because most topics need synthesis ("can this variable be empty here?", "does this test drive the CLI or pre-populate its output?") rather than pattern-match.

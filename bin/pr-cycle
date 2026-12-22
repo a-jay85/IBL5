@@ -62,8 +62,8 @@
 #   PR_CYCLE_SKIP_HELD_UNCHANGED
 #                            0 disables the held-unchanged skip. When 1, a PR whose last
 #                            post-plan run held only for conditions a human clears (1
-#                            manual-testing-clearance, 3 unresolved-MISSING-items, 7
-#                            plan-auto-merge-hold, 8 ui-review-floor), whose hold
+#                            manual-testing-clearance, 3 unresolved-MISSING-items, 8
+#                            ui-review-floor), whose hold
 #                            record is readable and current, and whose diff matches the
 #                            sticky **Reviewed diff:** is skipped until the head or the
 #                            plan changes. Skipped PRs are listed in the your-turn DM
@@ -735,7 +735,7 @@ _sticky_diff_matches() {
     [ -n "$_sd_pid" ] && [ "$_sd_pid" = "$_sd_diff" ]
 }
 
-# _human_only_names N — echo the condition names (e.g. "1 manual-testing-clearance, 7 plan-auto-merge-hold")
+# _human_only_names N — echo the condition names (e.g. "1 manual-testing-clearance, 8 ui-review-floor")
 # and return 0 only when `harness.holdrepeat human-only-eligible` exits 10 for PR N's head
 # branch. Passes --worktree when the PR's worktree exists at the PR head, so a plan or
 # harness edit (a changed fingerprint) re-enters the PR; without a usable worktree the

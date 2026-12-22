@@ -89,13 +89,13 @@ def _gate(tmp_path, gh=None, *, live=False):
 
 
 def test_gate_accepts_owner_only_self_governing_kind(tmp_path, gate_env):
-    _record(tmp_path / "state", [7, 18], kinds=[holdrepeat.KIND_SELF_GOVERNING])
+    _record(tmp_path / "state", [8, 18], kinds=[holdrepeat.KIND_SELF_GOVERNING])
     (ok, why, _pr, hold, fp), _ = _gate(tmp_path)
     assert ok is True and why == "eligible"
-    assert hold == "7,18" and fp == "fp1"
+    assert hold == "8,18" and fp == "fp1"
 
 
-@pytest.mark.parametrize("nums", [[7], [1, 7], [3, 8]])
+@pytest.mark.parametrize("nums", [[8], [1, 8], [3, 8]])
 def test_gate_accepts_human_only_sets(tmp_path, gate_env, nums):
     _record(tmp_path / "state", nums)
     (ok, _why, _pr, hold, _fp), _ = _gate(tmp_path)
@@ -113,7 +113,7 @@ def test_gate_rejects_18_without_kind(tmp_path, gate_env, reason):
 
 
 def test_gate_rejects_mixed_machine_condition(tmp_path, gate_env):
-    _record(tmp_path / "state", [7, 15])
+    _record(tmp_path / "state", [8, 15])
     (ok, _why, *_), _ = _gate(tmp_path)
     assert ok is False
 
@@ -124,20 +124,20 @@ def test_gate_rejects_absent_record(tmp_path, gate_env):
 
 
 def test_gate_rejects_malformed_record(tmp_path, gate_env):
-    _record(tmp_path / "state", [7], extra={"hold_set": [["x"]]})
+    _record(tmp_path / "state", [8], extra={"hold_set": [["x"]]})
     (ok, _why, *_), _ = _gate(tmp_path)
     assert ok is False
 
 
 def test_gate_rejects_stale_fingerprint(tmp_path, gate_env):
-    _record(tmp_path / "state", [7, 8], fp="fp0")
+    _record(tmp_path / "state", [3, 8], fp="fp0")
     (ok, why, *_), _ = _gate(tmp_path)
     assert ok is False
     assert "stale" in why
 
 
 def test_gate_rejects_after_prior_attempt_marker(tmp_path, gate_env):
-    _record(tmp_path / "state", [7, 8],
+    _record(tmp_path / "state", [3, 8],
             extra={holdrepeat.RED_CI_ATTEMPT_KEY: "fp1"})
     (ok, why, *_), _ = _gate(tmp_path)
     assert ok is False
@@ -145,7 +145,7 @@ def test_gate_rejects_after_prior_attempt_marker(tmp_path, gate_env):
 
 
 def test_gate_rejects_armed_pr(tmp_path, gate_env):
-    _record(tmp_path / "state", [7, 8])
+    _record(tmp_path / "state", [3, 8])
     armed = types.SimpleNamespace(pr_exists=lambda: True, pr_number=lambda: 7,
                                   pr_auto_merge_armed=lambda pr: True)
     (ok, why, pr, *_), _ = _gate(tmp_path, armed, live=True)
@@ -158,7 +158,7 @@ def test_gate_rejects_armed_pr(tmp_path, gate_env):
 
 
 def test_gate_fails_closed_on_error(tmp_path, gate_env, monkeypatch):
-    _record(tmp_path / "state", [7, 8])
+    _record(tmp_path / "state", [3, 8])
 
     def boom(*a, **k):
         raise RuntimeError("boom")

@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -84,7 +84,7 @@ gate denial, so a hook message nobody enumerated in `_LOCAL_GATE_MARKERS` is sti
 It refuses a second supervised run while the slug's launchd job is loaded. `--force` bypasses it.
 It also exits **7** when run from the main checkout (ADR-0062). Nothing was fired.
 `cd` into the target worktree and re-run.
-Post-plan arms auto-merge unless the slim review seat (ADR-0328) holds the PR. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
+Post-plan arms auto-merge only when the slim review seat passes (ADR-0328), the /pr-review done marker exists (ADR-0332) and the outcome verdict does not hold (ADR-0336). An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
 Post-plan also leaves the PR unarmed until /pr-review writes its `pr-review-done` marker for the PR's current tree (ADR-0332). Post-plan does not start that review. `bin/review-late-push-starter` starts it once CI is green and the run has ended (ADR-0332 addendum 2026-12-16). The tail of the `bin/pr-review-now` runner then calls `runner.py --review-done-settle`, which arms the PR through the same gate. A marker with an important finding that no diff line carries, or with a degraded review, holds the PR. A PR with no post-plan sticky is left alone, so Dependabot, hand and hotfix PRs merge as before.
 
@@ -102,7 +102,7 @@ hand IS the decision to ship. The gate: **skip** when already inside a headless/
 run. The automouse runner fires post-plan itself.
 
 It does **not** hold post-plan for a "risky" plan. Post-plan **always** runs and opens
-the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR unless the slim review seat holds it. An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, the required CI checks and, for UI diffs, human-signoff decide the merge.
+the PR. `/post-plan` Phase 6.5 then arms auto-merge on the PR only when the slim review seat passes (ADR-0328), the /pr-review done marker exists (ADR-0332) and the outcome verdict does not hold (ADR-0336). An important finding or a degraded seat leaves the PR unarmed and held for the owner. Once armed, the required CI checks and, for UI diffs, human-signoff decide the merge.
 `bin/docfix-split` opens one PR per non-empty pile. Post-plan arms each pile unless the slim review seat holds that PR. Once armed, the required checks decide each merge.
 
 ## Ad-hoc branches

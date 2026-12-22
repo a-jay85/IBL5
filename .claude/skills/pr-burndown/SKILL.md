@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # /pr-burndown
@@ -266,8 +266,7 @@ Do not arm a PR this run did not fix.
 
 Some open PRs are unarmed on purpose, because the owner or a plan holds them. Every other
 open unarmed PR gets one hold or close card with three choices: arm it, keep it held, or
-close it. Say on the card why the PR looks unarmed (the PR body, the plan's
-`auto_merge: false`, or a comment). Run the merge line below only on the owner's "arm it" answer.
+close it. Say on the card why the PR looks unarmed (the PR body or a comment). Run the merge line below only on the owner's "arm it" answer.
 
 ```bash
 gh pr merge <N> --squash --auto --match-head-commit <head sha>
@@ -398,7 +397,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
   - For a hover, put the mouse on the element before the shot.
   - For anything that moves, such as loading, an animation or a popup, make a side-by-side video. Use the same slow network for both sides. Playwright's own recording skips the blank start, so save the `Page.startScreencast` frames with their times and join them with `ffmpeg`.
   - Look at each file before you write its caption. When the numbers you measure disagree with the PR body, put the measured ones on the card.
-- Write no hold codes such as "(7)". The script refuses them and strips any SHA.
+- Write no hold codes such as "(8)". The script refuses them and strips any SHA.
 
 Run `bin/pr-burndown-gadget --judgment=FILE --out=FILE` in one block:
 
@@ -471,14 +470,13 @@ live-run check first:
 
 A finding the latest commits already fixed needs no job. Fire post-plan for it by hand.
 
-A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
-door as advisory notes, so neither stops the arm. The waiter reads the plan, the Merge
-danger line, auto-merge and `human-signoff`, but no PR comment.
+A READY verdict can arm the PR. Post-plan treats a one-way door as an advisory note, so it does not stop the arm. The waiter reads the Merge
+danger line, auto-merge and `human-signoff`, but no plan and no PR comment.
 
 - When a PR comment or the PR body asks to hold the merge, don't fire. Name the PR in the
   reply as held by the owner. Step 6 records an owner's hold as a PR comment, so read the
   comments first.
-- When the PR has `auto_merge: false` or a one-way door, or its `Merge danger:` line says
+- When the PR has a one-way door, or its `Merge danger:` line says
   `Self-governing: yes`, read two live states on the head you see now:
   `gh pr view N --json autoMergeRequest --jq '.autoMergeRequest != null'` and
   `gh api 'repos/a-jay85/IBL5/commits/<head SHA>/status' --jq '[.statuses[] | select(.context == "human-signoff") | .state][0] // "missing"'`.
@@ -675,8 +673,8 @@ The job logs to `pN.log` and writes its exit code to `pN.rc`. The waiter prints 
 log path. When the job ends with a result that starts `pass:`, the waiter runs
 `bin/post-plan-now --auto --allow-test-only` on the PR for a fresh verdict. On any other
 result, or none, it DMs the owner and fires nothing. It does the same when the head did not
-move, or when the owner decides the merge: the plan says `auto_merge: false`, or the PR's Merge danger line says
-`Door: one-way` or `Self-governing: yes`. A plan or PR body it cannot read counts as a
+move, or when the owner decides the merge: the PR's Merge danger line says
+`Door: one-way` or `Self-governing: yes`. A PR body it cannot read counts as a
 skip. Two live states override each of those skips and fire: the PR has auto-merge on, or
 `human-signoff` ends `failure` on the new head after the waiter waits up to 30 minutes for
 it to settle. A failed read counts as neither. It fires nothing and sends no DM when a

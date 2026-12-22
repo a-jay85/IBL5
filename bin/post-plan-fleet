@@ -1208,9 +1208,7 @@ for c in (d.get("arm") or {}).get("conditions") or []:
     if not c.get("blocked"):
         continue
     name, reason = c.get("name") or "", (c.get("reason") or "")[:150]
-    if name == "plan-auto-merge-hold":
-        h = "plan says auto_merge: false — review and merge by hand"
-    elif name == "ui-review-floor":
+    if name == "ui-review-floor":
         h = "UI-touching PR — check it, then add the `human-approved` label"
     elif name == "manual-testing-clearance":
         rows = [r.get("id", "") for r in (d.get("manual_testing") or {}).get("rows") or []

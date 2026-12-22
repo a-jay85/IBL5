@@ -1,6 +1,6 @@
 ---
 description: Plans carry no merge verdict. The auto_merge and hold_trigger keys and the hold-justification section are retired, and arming condition number 7 is never reused.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # ADR-0364: Remove the plan-level auto-merge decision
@@ -37,4 +37,5 @@ This ADR retires the plan-flag parts of [ADR-0323](0323-ci-decides-merges.md), [
 - `tools/postplan-harness/harness/armable.py`
 - `tools/postplan-harness/harness/holdrepeat.py`
 - `tools/postplan-harness/harness/planfile.py`
+- `tools/postplan-harness/tests/test_plan_merge_flag_retired.py`
 - `bin/check-plan`

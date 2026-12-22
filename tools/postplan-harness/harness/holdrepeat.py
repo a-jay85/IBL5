@@ -25,7 +25,6 @@ SCHEMA_VERSION = 1
 DECLINE_EXIT = 10
 
 # 3  unresolved-MISSING-items  (conformance of plan vs diff)
-# 7  plan-auto-merge-hold      (plan frontmatter)
 # 8  ui-review-floor    (PR files)
 # 13 plan-slug-drift           (plan path vs branch)
 # Excluded: 1 manual-testing state, 2/11 review state, 4 phase-5 verify,
@@ -33,17 +32,20 @@ DECLINE_EXIT = 10
 # (retired), 10 pipeline-authored floor (bug-pipeline
 # PRs are held by design and fired once), 12 fidelity verdict (LLM),
 # 15 red CI, 16 meta-checks, 21 reviewer arming hold (LLM). All of these can clear on a re-run.
-STRUCTURAL_CONDITIONS = frozenset({3, 7, 8, 13})
-# Conditions only a human can clear (3 = plan files missing, 7 = plan
-# auto_merge: false, 8 = UI signoff floor). A DIRTY PR whose last hold is a
+STRUCTURAL_CONDITIONS = frozenset({3, 8, 13})
+# Conditions only a human can clear (3 = plan files missing, 8 = UI signoff floor). A DIRTY PR whose last hold is a
 # non-empty subset of these, plus 12 or 18 when the record carries the matching
 # owner-only kind (_rebase_only_numbers), only needs a rebase, never a fresh
 # review, as long as the hold fingerprint is unchanged. Condition 1 never joins.
-REBASE_ONLY_CONDITIONS = frozenset({3, 7, 8})
+REBASE_ONLY_CONDITIONS = frozenset({3, 8})
 # Conditions only a human can clear, as the Stage 1 held-unchanged skip sees them
-# (1 manual-testing-clearance, 3 unresolved-MISSING-items, 7 plan-auto-merge-hold,
-# 8 ui-review-floor). A re-run cannot change any of them.
-HUMAN_ONLY_CONDITIONS = frozenset({1, 3, 7, 8})
+# (1 manual-testing-clearance, 3 unresolved-MISSING-items, 8 ui-review-floor).
+# A re-run cannot change any of them.
+HUMAN_ONLY_CONDITIONS = frozenset({1, 3, 8})
+# Retired condition numbers (7 was the plan-time hold). A stored record keeps its old
+# rows, but hold_set and _hold_numbers skip these, so a record naming only 7 reads as
+# an empty set: it never declines a run and never takes the rebase-only path.
+RETIRED_CONDITIONS = frozenset({7})
 # Record key: fingerprint of the tree a red-CI rescue last ran ci-fix on. A rescue
 # whose current fingerprint equals it falls back to the full path (one ci-fix-only
 # loop per tree).
@@ -51,7 +53,6 @@ RED_CI_ATTEMPT_KEY = "red_ci_attempt_fp"
 CONDITION_NAMES = {
     1: "manual-testing-clearance",
     3: "unresolved-MISSING-items",
-    7: "plan-auto-merge-hold",
     8: "ui-review-floor",
 }
 # Owner-only hold kinds. Kind tokens stay out of `structural_key`, so they never
@@ -135,8 +136,10 @@ def _triple(c) -> list:
 
 
 def hold_set(conditions) -> list:
-    """Every blocked condition as [number, name, normalized reason], sorted by number."""
-    return [_triple(c) for c in _blocked(conditions)]
+    """Every blocked condition as [number, name, normalized reason], sorted by number.
+
+    Retired numbers (RETIRED_CONDITIONS) are skipped."""
+    return [t for t in (_triple(c) for c in _blocked(conditions)) if t[0] not in RETIRED_CONDITIONS]
 
 
 def owner_only_kinds(conditions, fidelity=None) -> list:
@@ -161,7 +164,7 @@ def _allowed_numbers(kinds) -> frozenset:
 
 
 def _rebase_only_numbers(kinds) -> frozenset:
-    """Rebase-only allowed set: {3,7,8} plus 12 or 18 for each owner-only kind. Never 1."""
+    """Rebase-only allowed set: {3,8} plus 12 or 18 for each owner-only kind. Never 1."""
     return REBASE_ONLY_CONDITIONS | {_KIND_NUMBERS[k] for k in kinds}
 
 
@@ -578,6 +581,8 @@ def should_decline(state_dir, slug, current_fp: str):
         return False, ""
     if current_fp != record.get("fingerprint"):
         return False, ""
+    if _hold_numbers(record) == set():   # only retired numbers: nothing holds the PR any more
+        return False, ""
     return True, f"unchanged plan+diff+harness; held again on {key} (DM already sent)"
 
 
@@ -608,6 +613,7 @@ def _hold_numbers(rec):
     None means a missing, empty or malformed `hold_set`: a non-list entry, an
     empty entry, or a first element that is not an int. A bool first element is
     rejected too, since `True == 1` would otherwise pass as condition 1.
+    Retired numbers are skipped, so a record naming only 7 returns an empty set.
     """
     entries = rec.get("hold_set")
     if not isinstance(entries, list) or not entries:
@@ -617,12 +623,13 @@ def _hold_numbers(rec):
         if (not isinstance(e, list) or not e
                 or not isinstance(e[0], int) or isinstance(e[0], bool)):
             return None
-        nums.add(e[0])
+        if e[0] not in RETIRED_CONDITIONS:
+            nums.add(e[0])
     return nums
 
 
 def rebase_only_eligible(state_dir, slug, current_fp=None) -> bool:
-    """True when the stored hold set is non-empty and every number is in {3,7,8},
+    """True when the stored hold set is non-empty and every number is in {3,8},
     plus 18 when the record's `hold_kinds` carries the matching owner-only kind
     (18:self-governing, 18:one-way). A bare 12 or 18 (no kind) and
     condition 1 are never eligible.
@@ -648,8 +655,8 @@ def rebase_only_eligible(state_dir, slug, current_fp=None) -> bool:
 
 
 def human_only_names(state_dir, slug, current_fp=None):
-    """Return "1 manual-testing-clearance, 7 plan-auto-merge-hold" style text when the
-    stored hold set is a non-empty subset of {1,3,7,8}, plus 12 or 18 when the record
+    """Return "1 manual-testing-clearance, 8 ui-review-floor" style text when the
+    stored hold set is a non-empty subset of {1,3,8}, plus 12 or 18 when the record
     carries the matching owner-only kind (then "owner approval" is appended), else
     None. When current_fp is
     given it must equal the record's fingerprint (plan, diff and harness unchanged).
@@ -697,6 +704,9 @@ def fix_eligibility(state_dir, slug) -> tuple[str, str, list[str]]:
     if rec is None:
         return "no-record", "", []
     entries = rec.get("hold_set")
+    if isinstance(entries, list):
+        entries = [e for e in entries
+                   if not (isinstance(e, list) and e and e[0] in RETIRED_CONDITIONS)]
     if not isinstance(entries, list) or not entries:
         return "other-conditions", "", []
     for e in entries:
@@ -811,12 +821,12 @@ def _build_parser() -> argparse.ArgumentParser:
     chk.add_argument("--plan", default="")  # explicit override path only; "" = resolve via locate_plan
     chk.add_argument("--worktree", required=True)
     elig = sub.add_parser("rebase-eligible",
-                          help="exit 10 when the last hold is a subset of {3,7,8}, "
+                          help="exit 10 when the last hold is a subset of {3,8}, "
                                "plus 12 or 18 with their owner-only kind")
     elig.add_argument("--state-dir", required=True)
     elig.add_argument("--slug", required=True)
     ho = sub.add_parser("human-only-eligible",
-                        help="exit 10 and print names when the last hold is a subset of {1,3,7,8}")
+                        help="exit 10 and print names when the last hold is a subset of {1,3,8}")
     ho.add_argument("--state-dir", required=True)
     ho.add_argument("--slug", required=True)
     ho.add_argument("--plan", default="")  # explicit override path only; "" = resolve via locate_plan

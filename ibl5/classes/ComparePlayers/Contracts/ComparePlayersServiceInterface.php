@@ -57,7 +57,7 @@ interface ComparePlayersServiceInterface
      *  - Returns null if either player doesn't exist in database
      *  - Both players must be found for comparison to proceed
      *  - Returns complete player data (all ibl_plr columns)
-     *  - NEVER throws exceptions - returns null on error
+     *  - Throws \RuntimeException when the Current Season Ending Year setting is missing or is not a four-digit year
      * 
      * VALIDATION RULES:
      *  - Player names trimmed of whitespace

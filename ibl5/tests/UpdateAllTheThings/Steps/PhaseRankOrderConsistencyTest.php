@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\UpdateAllTheThings\Steps;
 
 use PHPUnit\Framework\TestCase;
+use Repositories\CareerTotalsQuery;
 use TrainingCampRatingsDiff\TrainingCampRatingsDiffRepository;
 use Updater\Steps\RefreshIblHistStep;
 
@@ -226,6 +227,38 @@ SQL;
             self::assertSame($live['in'], $copy['in'], "{$name} preseason demotion IN-list drifted from SELECT_SQL.");
             self::assertSame($live['like'], $copy['like'], "{$name} preseason demotion LIKE pattern drifted from SELECT_SQL.");
         }
+    }
+
+    /**
+     * CareerTotalsQuery drops exhibition-only seasons with the same phase lists.
+     * Mutation: delete 'post-heat' from its query and this fails.
+     */
+    public function testCareerTotalsExhibitionFilterMatchesDemotionKeys(): void
+    {
+        $file = (new \ReflectionClass(CareerTotalsQuery::class))->getFileName();
+        self::assertIsString($file);
+        $source = file_get_contents($file);
+        self::assertNotFalse($source);
+
+        $live = self::liveSelectSql();
+        $keys = [
+            'preseason' => self::extractPreseasonDemotionKey($live, 'live SELECT_SQL'),
+            'HEAT' => self::extractHeatDemotionKey($live, 'live SELECT_SQL'),
+        ];
+        foreach ($keys as $name => $key) {
+            self::assertStringContainsString(
+                "AND NOT (snap.snapshot_phase IN ({$key['in']}) OR snap.snapshot_phase LIKE '{$key['like']}')",
+                $source,
+                "CareerTotalsQuery {$name} phase list drifted from RefreshIblHistStep::SELECT_SQL.",
+            );
+        }
+
+        self::assertSame(1, preg_match('/WHERE (s\.stats_gm > 0 [^\n]*)/', $live, $m));
+        self::assertStringContainsString(
+            str_replace('s.s', 'snap.s', $m[1]),
+            $source,
+            'CareerTotalsQuery snapshot filter drifted from RefreshIblHistStep::SELECT_SQL.',
+        );
     }
 
     /**

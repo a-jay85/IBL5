@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ComparePlayers;
 
 use ComparePlayers\Contracts\ComparePlayersRepositoryInterface;
+use Repositories\CareerTotalsQuery;
 use Repositories\PlayerTeamJoinQuery;
 
 /**
@@ -14,6 +15,7 @@ use Repositories\PlayerTeamJoinQuery;
  */
 class ComparePlayersRepository extends \Database\BaseMysqliRepository implements ComparePlayersRepositoryInterface
 {
+    use CareerTotalsQuery;
     use PlayerTeamJoinQuery;
 
     public function __construct(\mysqli $db)
@@ -46,8 +48,8 @@ class ComparePlayersRepository extends \Database\BaseMysqliRepository implements
      */
     public function getPlayerByName(string $playerName): ?array
     {
-        /** @var PlayerRow|null */
-        return $this->fetchOne(
+        /** @var PlayerRow|null $player */
+        $player = $this->fetchOne(
             "SELECT p.*, t.team_city, t.color1, t.color2
             FROM `ibl_plr` p
             " . $this->playerTeamLeftJoin() . "
@@ -55,5 +57,16 @@ class ComparePlayersRepository extends \Database\BaseMysqliRepository implements
             "s",
             $playerName
         );
+
+        if ($player === null) {
+            return null;
+        }
+
+        // Nothing fills ibl_olympics_hist, so the Olympics page keeps the stored car_* values.
+        if ($this->isOlympicsContext()) {
+            return $player;
+        }
+
+        return [...$player, ...$this->fetchCareerTotals($player['pid'])];
     }
 }

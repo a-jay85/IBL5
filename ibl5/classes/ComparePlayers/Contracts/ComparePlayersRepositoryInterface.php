@@ -45,8 +45,8 @@ interface ComparePlayersRepositoryInterface
     /**
      * Get complete player data by exact name match
      * 
-     * Retrieves all columns from `ibl_plr` table for a single player.
-     * Uses exact name matching (case-sensitive).
+     * Retrieves all columns from `ibl_plr` for a single player, with the car_* values listed below replaced by totals from `ibl_hist`.
+     * Matches the full name. Case is ignored, because `ibl_plr.name` uses a case-insensitive collation.
      * Returns a single row or null if player not found.
      * 
      * @param string $playerName Exact player name to search for
@@ -80,7 +80,8 @@ interface ComparePlayersRepositoryInterface
      *   - stats_orb, stats_drb: Offensive/defensive rebounds (int)
      *   - stats_ast, stats_stl, stats_tvr, stats_blk, stats_pf: Other stats (int)
      * 
-     *  Career Stats (car_* prefix):
+     *  Career Stats (car_* prefix, summed from seasons in `ibl_hist` before Current Season Ending Year, 0 when the player has none).
+     *  Seasons with only HEAT or training-camp games do not count. In the Olympics these are the stored `car_*` values:
      *   - car_gm: Career games (int)
      *   - car_min: Career minutes (int)
      *   - car_fgm, car_fga: Career field goals (int)
@@ -92,11 +93,12 @@ interface ComparePlayersRepositoryInterface
      * 
      * IMPORTANT BEHAVIORS:
      *  - Uses prepared statements (SQL injection safe)
-     *  - Exact name match required (case-sensitive)
-     *  - Returns ALL columns from `ibl_plr` table
+     *  - Full name match required (case-insensitive)
+     *  - Returns ALL columns from `ibl_plr`; the 17 stored car_* values above are replaced.
+     *    The stored `car_playoff_min` and `car_preseason_min` still come through unchanged
      *  - Returns null if player name doesn't exist
      *  - LIMIT 1 ensures single row returned
-     *  - NEVER throws exceptions
+     *  - Throws \RuntimeException when the Current Season Ending Year setting is missing or is not a four-digit year
      * 
      * SECURITY:
      *  - Player name is parameterized (prevents SQL injection)

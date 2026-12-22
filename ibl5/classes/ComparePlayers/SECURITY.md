@@ -25,6 +25,8 @@ The ComparePlayers module has been designed with security-first principles, impl
   - **Modern Path:** Uses prepared statements with parameter binding
 - **Test Coverage:** SQL injection attempts tested with apostrophes, quotes, and malicious input
 
+The method runs a second prepared query for career totals. It binds the player id and the setting name.
+
 ### Module Entry Point (index.php)
 
 **Function:** `userinfo()`

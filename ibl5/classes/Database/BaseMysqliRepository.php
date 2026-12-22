@@ -159,6 +159,16 @@ abstract class BaseMysqliRepository
     }
 
     /**
+     * True when queries from this repository are rewritten to the Olympics tables.
+     */
+    protected function isOlympicsContext(): bool
+    {
+        $ctx = $this->leagueContext ?? self::$sharedLeagueContext;
+
+        return $ctx !== null && $ctx->isOlympics();
+    }
+
+    /**
      * Rewrite IBL table names to their Olympics equivalents when the active
      * league context is Olympics.
      *
@@ -183,8 +193,7 @@ abstract class BaseMysqliRepository
      */
     protected function rewriteTableNames(string $query): string
     {
-        $ctx = $this->leagueContext ?? self::$sharedLeagueContext;
-        if ($ctx === null || !$ctx->isOlympics()) {
+        if (!$this->isOlympicsContext()) {
             return $query;
         }
 

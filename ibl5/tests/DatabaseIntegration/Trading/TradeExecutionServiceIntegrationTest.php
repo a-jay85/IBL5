@@ -4,7 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration\Trading;
 
+use Api\Controller\TradeAcceptController;
+use Api\Repository\ApiKeyRepository;
+use Api\Response\JsonResponder;
+use League\League;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Tests\DatabaseIntegration\DatabaseTestCase;
 use Trading\TradeCashRepository;
 use Trading\TradeExecutionService;
@@ -28,6 +34,8 @@ use Season\Season;
 #[Group('mutation-unsafe')]
 class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
 {
+    private const GM_DISCORD_ID = '123456789012345678';
+
     private TradeExecutionService $service;
 
     /** @var list<int> */
@@ -78,7 +86,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $this->db->query("DELETE FROM ibl_plr WHERE pid = $pid");
         }
 
-        unset($_SERVER['SERVER_NAME']);
+        unset($_SERVER['SERVER_NAME'], $_SERVER['HTTP_X_API_KEY']);
 
         try {
             $this->db->close();
@@ -111,6 +119,88 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         self::assertTrue($result['success'], 'cap/roster-neutral 1-for-1 swap must pass accept-time validation');
         self::assertSame(2, $this->getPlayerTeamId($pidA));
         self::assertSame(1, $this->getPlayerTeamId($pidB));
+    }
+
+    /**
+     * The offer is legal when sent. A later signing fills the receiving team's cap,
+     * so the Discord accept must refuse it on the salary basis of the season phase.
+     */
+    #[DataProvider('salaryBasisProvider')]
+    public function testDiscordAcceptRefusesTradeThatALaterSigningPutsOverCap(bool $offseason): void
+    {
+        $pidA = 200040061;
+        $pidB = 200040062;
+        $pidC = 200040063;
+        $salaryCap = new SalaryCapRepository($this->db);
+        $this->seedEqualSalaryPlayer($pidA, 'Cap A', 1, 'PG');
+        $this->seedEqualSalaryPlayer($pidB, 'Cap B', 2, 'SG');
+
+        $playerSalary = static fn (int $pid): int => $offseason
+            ? $salaryCap->getPlayerNextYearSalary($pid)
+            : $salaryCap->getPlayerCurrentSalary($pid);
+        $salaryB = $playerSalary($pidB);
+        $this->setSalaryInEveryYear($pidA, 2 * $salaryB);
+        self::assertSame(2 * $salaryB, $playerSalary($pidA), 'seeding A failed');
+
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+        ], 'Stars');
+
+        $starsTotal = $offseason
+            ? $salaryCap->getTeamNextYearSalary('Stars')
+            : $salaryCap->getTeamTotalSalary('Stars');
+        $room = League::HARD_CAP_MAX - $starsTotal;
+        self::assertGreaterThanOrEqual($salaryB, $room, 'the offer must be legal when sent');
+
+        $this->seedEqualSalaryPlayer($pidC, 'Cap C', 2, 'C');
+        $this->setSalaryInEveryYear($pidC, $room);
+
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects(self::once())
+            ->method('error')
+            ->with(409, 'trade_illegal', self::stringContains('over the hard cap'));
+        $responder->expects(self::never())->method('success');
+
+        $this->discordAcceptController($offseason)
+            ->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => self::GM_DISCORD_ID]);
+
+        self::assertSame(1, $this->getPlayerTeamId($pidA), 'no player may move on a refused accept');
+        self::assertSame(2, $this->getPlayerTeamId($pidB));
+        $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
+        self::assertSame(['Stars', 'Stars'], array_column($rows, 'approval'), 'the offer must stay pending');
+    }
+
+    #[DataProvider('salaryBasisProvider')]
+    public function testDiscordAcceptExecutesLegalTrade(bool $offseason): void
+    {
+        $pidA = 200040064;
+        $pidB = 200040065;
+        $this->seedEqualSalaryPlayer($pidA, 'Legal A', 1, 'PG');
+        $this->seedEqualSalaryPlayer($pidB, 'Legal B', 2, 'SG');
+
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+        ], 'Stars');
+
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects(self::never())->method('error');
+        $responder->expects(self::once())
+            ->method('success')
+            ->with(self::callback(static fn (array $data): bool => $data['accepted'] === true));
+
+        $this->discordAcceptController($offseason)
+            ->handle(['offerId' => (string) $offerId], [], $responder, ['discord_user_id' => self::GM_DISCORD_ID]);
+
+        self::assertSame(2, $this->getPlayerTeamId($pidA));
+        self::assertSame(1, $this->getPlayerTeamId($pidB));
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function salaryBasisProvider(): array
+    {
+        return ['in season' => [false], 'offseason' => [true]];
     }
 
     /**
@@ -268,6 +358,49 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $cashRepo,
             $season,
         );
+    }
+
+    /** The Discord accept controller over the real service, with the season phase forced. */
+    private function discordAcceptController(bool $offseason): TradeAcceptController
+    {
+        $teamIdentity = new TeamIdentityRepository($this->db);
+        $offerRepo = new TradeOfferRepository($this->db);
+        $season = self::createStub(Season::class);
+        $season->method('advancesContractYears')->willReturn($offseason);
+
+        $service = new TradeExecutionService(
+            $offerRepo,
+            new TradeProcessor($this->db, $teamIdentity),
+            new TradeValidator($this->db),
+            new SalaryCapRepository($this->db),
+            $teamIdentity,
+            new TradeCashRepository($this->db),
+            $season,
+        );
+
+        $gmLookup = self::createStub(TeamIdentityRepositoryInterface::class);
+        $gmLookup->method('getTeamDiscordID')->willReturn((int) self::GM_DISCORD_ID);
+
+        $apiKeys = self::createStub(ApiKeyRepository::class);
+        $apiKeys->method('findByHash')->willReturn([
+            'key_hash'         => hash('sha256', 'test-bot-key'),
+            'key_prefix'       => 'test-bot',
+            'owner_name'       => 'x',
+            'permission_level' => 'public',
+            'rate_limit_tier'  => 'unlimited',
+        ]);
+        $_SERVER['HTTP_X_API_KEY'] = 'test-bot-key';
+
+        return new TradeAcceptController($gmLookup, $offerRepo, $service, $apiKeys);
+    }
+
+    private function setSalaryInEveryYear(int $pid, int $salary): void
+    {
+        $stmt = $this->db->prepare("UPDATE ibl_plr SET salary_yr1 = ?, salary_yr2 = ? WHERE pid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('iii', $salary, $salary, $pid);
+        $stmt->execute();
+        $stmt->close();
     }
 
     private function seedEqualSalaryPlayer(int $pid, string $name, int $teamId, string $pos): void

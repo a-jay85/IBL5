@@ -74,6 +74,7 @@ db_image() { # pulls the compose file's MariaDB image before compose would try D
     [ -z "$image" ] || hub_image "$image"
 }
 build_image() { # the cloud network blocks deb.debian.org, so git and zip come from other images, not apt
+    # git in this image works on local repos only: libcurl is not copied, so an https:// remote fails. The host git fetches.
     local image
     docker image inspect "$PHP_IMAGE" >/dev/null 2>&1 && return 0
     for image in "$PHP_BASE" "$GIT_BASE" "$ZIP_BASE"; do hub_image "$image" || return 1; done

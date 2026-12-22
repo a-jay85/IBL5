@@ -133,6 +133,9 @@ jobs:
           jq '[.[] | select(.isRepresentativeRun == true)]' \
             .lighthouseci/manifest.json > .lighthouseci/manifest.tmp.json
           mv .lighthouseci/manifest.tmp.json .lighthouseci/manifest.json
+          # Only manifest.json is uploaded, so copy LCP, TBT and page weight
+          # out of each per-page report into its entry (backlog#2389).
+          ../bin/lighthouse-audit-report --manifest=.lighthouseci/manifest.json --embed-metrics
 
       - name: Upload baseline manifest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -67,4 +67,30 @@ final class LighthouseManifestMetricsTest extends TestCase
         self::assertSame(['total-byte-weight' => 0.0], LighthouseManifestMetrics::extract($report));
         self::assertSame([], LighthouseManifestMetrics::extract(['audits' => 'x']));
     }
+
+    public function testWorkflowsEmbedMetricsAfterRepresentativeFilter(): void
+    {
+        $workflows = [
+            'lighthouse-baseline.yml' => '--manifest=.lighthouseci/manifest.json --embed-metrics',
+            'lighthouse-audit.yml' => '--manifest=.lighthouseci/manifest-filtered.json --embed-metrics',
+        ];
+
+        foreach ($workflows as $name => $arguments) {
+            $path = realpath(__DIR__ . '/../../../.github/workflows/' . $name);
+            self::assertNotFalse($path, $name . ' must exist');
+            $yaml = (string) file_get_contents($path);
+
+            $embed = strpos($yaml, '../bin/lighthouse-audit-report ' . $arguments);
+            $filter = strpos($yaml, 'select(.isRepresentativeRun == true)');
+            self::assertIsInt($embed, $name . ' must run the embed step');
+            self::assertIsInt($filter, $name . ' must filter representative runs');
+            self::assertGreaterThan($filter, $embed, $name . ' must embed after the filter');
+
+            if ($name === 'lighthouse-baseline.yml') {
+                $upload = strpos($yaml, 'name: Upload baseline manifest');
+                self::assertIsInt($upload);
+                self::assertLessThan($upload, $embed, $name . ' must embed before the upload');
+            }
+        }
+    }
 }

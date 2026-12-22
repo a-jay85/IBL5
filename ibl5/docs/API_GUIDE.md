@@ -1,6 +1,6 @@
 ---
 description: REST API architectural overview — auth, rate limiting, ETag caching, controller inventory, route table, and full per-endpoint reference.
-last_verified: 2026-12-06
+last_verified: 2026-12-22
 ---
 
 # API Guide
@@ -214,7 +214,7 @@ The following failures apply to every authenticated endpoint and are **not** rep
 - `429 Too Many Requests` — rate limit exceeded (raised by `RateLimiter`)
 - Router-level `404` — no route matches the path (no error envelope)
 
-Per-endpoint entries list only the error codes that the controller itself raises. The full closed set is: `400 bad_request` · `403 forbidden` · `404 no_boxscore` · `404 not_found` · `500 processing_error`. See [HTTP Status Codes](#http-status-codes) for the complete status-code table.
+Per-endpoint entries list only the error codes that the controller itself raises. The full closed set is: `400 bad_request` · `403 forbidden` · `404 no_boxscore` · `404 not_found` · `409 trade_illegal` · `500 processing_error`. See [HTTP Status Codes](#http-status-codes) for the complete status-code table.
 
 ### GET /health
 Returns API liveness and database reachability status; does not use the standard envelope.
@@ -472,7 +472,7 @@ Content-Type: application/json
 ```
 **Response `200`:** standard envelope; `data` fields: `accepted` (bool, always `true`), `story` (string — trade story text).
 **Conditional requests:** not supported.
-**Errors:** `400 bad_request` — missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden` — caller's Discord ID does not match the receiving team's GM. `404 not_found` — offer not found or already processed. `500 processing_error` — trade processing failed.
+**Errors:** `400 bad_request` — missing or invalid `offerId`, or missing `discord_user_id`. `403 forbidden` — caller's Discord ID does not match the receiving team's GM. `404 not_found` — offer not found or already processed. `409 trade_illegal` — the trade now breaks a salary cap or roster limit; the message lists every reason, one per line, and the offer stays pending. `500 processing_error` — trade processing failed.
 **Service key.** A missing or standard-tier key gets `403 forbidden` with the message `Only the IBLbot service key can accept trades.` This check runs before the offer ID or body is read.
 
 ### POST /trades/{offerId}/decline
@@ -722,6 +722,7 @@ $stmt->execute();
 - **400** Bad Request — Invalid parameters
 - **401** Unauthorized — Missing/invalid authentication
 - **404** Not Found — Resource not found
+- **409** Conflict — The request is valid but a league rule refuses it (`trade_illegal`)
 - **429** Too Many Requests — Rate limit exceeded
 - **500** Internal Server Error
 

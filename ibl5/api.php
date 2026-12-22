@@ -84,10 +84,19 @@ $app->getContainer()->set('api.controllerFactory', static function (): \Closure 
         // Group C — TradeAcceptController
         if ($controllerClass === \Api\Controller\TradeAcceptController::class) {
             $commonRepo = new \Repositories\TeamIdentityRepository($db);
+            $offerRepo = new \Trading\TradeOfferRepository($db);
             return new \Api\Controller\TradeAcceptController(
                 $commonRepo,
-                new \Trading\TradeOfferRepository($db),
-                new \Trading\TradeProcessor($db, $commonRepo),
+                $offerRepo,
+                new \Trading\TradeExecutionService(
+                    $offerRepo,
+                    new \Trading\TradeProcessor($db, $commonRepo),
+                    new \Trading\TradeValidator($db),
+                    new \Repositories\SalaryCapRepository($db),
+                    $commonRepo,
+                    new \Trading\TradeCashRepository($db),
+                    \Season\SharedSeason::get($db)
+                ),
                 new \Api\Repository\ApiKeyRepository($db)
             );
         }

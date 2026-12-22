@@ -838,4 +838,80 @@ class TradeExecutionServiceTest extends TestCase
             $this->assertNotSame(\mysqli::class, ltrim($typeName, '\\'), 'Service must not depend on a raw mysqli handle');
         }
     }
+
+    /** Only the service may reach the write, so every accept passes the cap and roster checks. */
+    public function testOnlyTheExecutionServiceCallsProcessTrade(): void
+    {
+        self::assertSame(['classes/Trading/TradeExecutionService.php'], $this->filesCalling('processTrade'));
+    }
+
+    /** executeAuthorizedOffer() does no authorization, so only the Discord controller may call it. */
+    public function testOnlyTheDiscordControllerCallsExecuteAuthorizedOffer(): void
+    {
+        self::assertSame(['classes/Api/Controller/TradeAcceptController.php'], $this->filesCalling('executeAuthorizedOffer'));
+    }
+
+    public function testExecuteAuthorizedOfferTakesNoActorIdentity(): void
+    {
+        self::assertSame([], $this->actorParameters('executeAuthorizedOffer'));
+    }
+
+    public function testAcceptPathGuardsFlagForbiddenShapes(): void
+    {
+        self::assertTrue($this->callsMethod('$p->processTrade($id);', 'processTrade'));
+        self::assertFalse($this->callsMethod('TradeProcessorInterface::processTrade()', 'processTrade'));
+        self::assertFalse($this->callsMethod('$p->processTradeOffer($id)', 'processTrade'));
+        self::assertSame(['actingTeam'], $this->actorParameters('validateAndExecute'));
+    }
+
+    private function callsMethod(string $source, string $method): bool
+    {
+        return preg_match('/->\s*' . preg_quote($method, '/') . '\s*\(/', $source) === 1;
+    }
+
+    /**
+     * The property is which production files hold the call, and no runtime seam shows that.
+     *
+     * @return list<string> paths relative to ibl5/, sorted
+     */
+    private function filesCalling(string $method): array
+    {
+        $root = dirname(__DIR__, 2);
+        $paths = [$root . '/api.php'];
+        foreach (['classes', 'modules', 'scripts'] as $directory) {
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($root . '/' . $directory, \FilesystemIterator::SKIP_DOTS)
+            );
+            foreach ($iterator as $file) {
+                if ($file instanceof \SplFileInfo && $file->getExtension() === 'php') {
+                    $paths[] = $file->getPathname();
+                }
+            }
+        }
+
+        $calling = [];
+        foreach ($paths as $path) {
+            // phpunit-hygiene-allow: the guard asserts which files contain a call, a source-shape property
+            $source = (string) file_get_contents($path);
+            if ($this->callsMethod($source, $method)) {
+                $calling[] = substr($path, strlen($root) + 1);
+            }
+        }
+        sort($calling);
+
+        return $calling;
+    }
+
+    /** @return list<string> parameter names of the service method other than offerId */
+    private function actorParameters(string $method): array
+    {
+        $names = [];
+        foreach ((new \ReflectionMethod(TradeExecutionService::class, $method))->getParameters() as $parameter) {
+            if ($parameter->getName() !== 'offerId') {
+                $names[] = $parameter->getName();
+            }
+        }
+
+        return $names;
+    }
 }

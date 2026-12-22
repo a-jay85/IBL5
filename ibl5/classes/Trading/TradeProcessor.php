@@ -144,11 +144,10 @@ class TradeProcessor implements TradeProcessorInterface
             $this->createNewsStory($storytitle, $storytext);
             $this->sendNotifications($parties, $offeringTeamName, $listeningTeamName, $storytext);
 
-            // Preserve trade_info rows for TRN export by marking them completed,
-            // then clean up only the parent offer and cash rows.
+            // Preserve trade_info rows for TRN export by marking them completed.
+            // The parent offer row stays: deleting it cascades to those rows.
             $this->offerRepository->markTradeInfoCompleted($offerId);
             $this->cashRepository->deleteTradeCashByOfferId($offerId);
-            $this->offerRepository->deleteTradeOfferById($offerId);
 
             $this->db->commit();
 

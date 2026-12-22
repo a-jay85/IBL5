@@ -241,6 +241,29 @@ class TradeProcessorIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->getPlayerTeamId($pidB));
     }
 
+    public function testAcceptedTradeKeepsItsRowsMarkedCompleted(): void
+    {
+        $pidA = 200040093;
+        $pidB = 200040094;
+        $this->seedPlayer($pidA, 'Keep Rows Test A', 1, 'PG');
+        $this->seedPlayer($pidB, 'Keep Rows Test B', 2, 'SF');
+
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+        ]);
+
+        self::assertTrue($this->processor->processTrade($offerId)['success']);
+
+        // The .trn export reads these rows. Deleting the parent offer cascades to them.
+        $result = $this->db->query("SELECT approval FROM ibl_trade_info WHERE tradeofferid = $offerId");
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        self::assertSame(
+            [['approval' => 'completed'], ['approval' => 'completed']],
+            $result->fetch_all(MYSQLI_ASSOC),
+        );
+    }
+
     // ── Scenario 5: Multi-asset trade ──────────────────────────
 
     public function testMultiAssetTradeTransfersAllAssets(): void

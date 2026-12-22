@@ -14,7 +14,6 @@ namespace Player\Stats\Contracts;
  * @phpstan-import-type PlayerRow from \Repositories\Contracts\PlayerLookupRepositoryInterface
  *
  * @phpstan-type StatsRow array{pid: int, name: string, year: int, team: string, teamid: int, games: int, minutes: int, fgm: int, fga: int, ftm: int, fta: int, tgm: int, tga: int, orb: int, reb: int, ast: int, stl: int, blk: int, tvr: int, pf: int, pts: int, ...<string, mixed>}
- * @phpstan-type CareerTotalsRow array{pid: int, name: string, games: int, minutes: int, fgm: int, fga: int, ftm: int, fta: int, tgm: int, tga: int, orb: int, reb: int, ast: int, stl: int, tvr: int, blk: int, pf: int, pts: int, retired: int, ...<string, mixed>}
  * @phpstan-type CareerAveragesRow array{pid: int, name: string, games: int, minutes: float, fgm: float, fga: float, fgpct: float, ftm: float, fta: float, ftpct: float, tgm: float, tga: float, tpct: float, orb: float, reb: float, ast: float, stl: float, tvr: float, blk: float, pf: float, pts: float, retired: int, ...<string, mixed>}
  */
 interface PlayerStatsRepositoryInterface
@@ -78,16 +77,6 @@ interface PlayerStatsRepositoryInterface
     public function getPlayoffStats(string $playerName): array;
 
     /**
-     * Get playoff career totals for a player
-     *
-     * Queries ibl_playoff_career_totals table for aggregated career totals.
-     *
-     * @param string $playerName Player name (exact match)
-     * @return CareerTotalsRow|null Career totals row or null if not found
-     */
-    public function getPlayoffCareerTotals(string $playerName): ?array;
-
-    /**
      * Get playoff career averages for a player
      *
      * Queries ibl_playoff_career_avgs table for aggregated career averages.
@@ -110,16 +99,6 @@ interface PlayerStatsRepositoryInterface
     public function getHeatStats(string $playerName): array;
 
     /**
-     * Get HEAT career totals for a player
-     *
-     * Queries ibl_heat_career_totals table for aggregated career totals.
-     *
-     * @param string $playerName Player name (exact match)
-     * @return CareerTotalsRow|null Career totals row or null if not found
-     */
-    public function getHeatCareerTotals(string $playerName): ?array;
-
-    /**
      * Get HEAT career averages for a player
      *
      * Queries ibl_heat_career_avgs table for aggregated career averages.
@@ -140,16 +119,6 @@ interface PlayerStatsRepositoryInterface
     public function getOlympicsStats(int $playerID): array;
 
     /**
-     * Get Olympics career totals for a player
-     *
-     * Queries ibl_olympics_career_totals table for aggregated career totals.
-     *
-     * @param int $playerID Player ID
-     * @return CareerTotalsRow|null Career totals row or null if not found
-     */
-    public function getOlympicsCareerTotals(int $playerID): ?array;
-
-    /**
      * Get Olympics career averages for a player
      *
      * Queries ibl_olympics_career_avgs table for aggregated career averages.
@@ -158,17 +127,6 @@ interface PlayerStatsRepositoryInterface
      * @return CareerAveragesRow|null Career averages row or null if not found
      */
     public function getOlympicsCareerAverages(int $playerID): ?array;
-
-    /**
-     * Get regular season career averages for a player
-     *
-     * Queries ibl_hist (materialized per-season totals, refreshed every sim from
-     * ibl_plr_snapshots) for aggregated career averages.
-     *
-     * @param string $playerName Player name (exact match)
-     * @return CareerAveragesRow|null Career averages row or null if not found
-     */
-    public function getSeasonCareerAverages(string $playerName): ?array;
 
     /**
      * Get regular season career averages for a player by ID

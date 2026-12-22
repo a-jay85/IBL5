@@ -1,6 +1,6 @@
 ---
 description: Player data facade with specialized classes for contract calculation, validation, name decoration, injury dates, and stats repositories.
-last_verified: 2026-11-28
+last_verified: 2026-12-22
 ---
 
 # Player Module
@@ -355,13 +355,13 @@ $history = $statsRepository->getHistoricalStats($playerID);
 $playoffs = $statsRepository->getPlayoffStats($playerName);
 
 // Get career averages
-$careerAvg = $statsRepository->getSeasonCareerAverages($playerName);
+$careerAvg = $statsRepository->getSeasonCareerAveragesById($playerID);
 ```
 
 ### Test Coverage
 
 The view architecture includes comprehensive unit tests:
 - `PlayerViewFactoryTest.php` - 15 tests for factory pattern
-- `PlayerStatsRepositoryTest.php` - 13 tests for stats repository
+- `PlayerStatsRepositoryTest.php` - 11 tests for stats repository
 
 **Total Player Module Tests**: 647 tests, 1840 assertions (run 2026-11-28)

@@ -568,9 +568,12 @@ change. Compare the change itself. Run this from the main checkout. `<base>` is 
 
 ```bash
 git fetch -q origin <base> <pre SHA> <live head SHA> || exit 1
+f="$(mktemp)" || exit 1
 for s in <pre SHA> <live head SHA>; do
-  git diff -U0 --full-index "origin/<base>...$s" | git patch-id --verbatim | cut -d' ' -f1
+  git diff -U0 --full-index "origin/<base>...$s" > "$f" || exit 1
+  git patch-id --verbatim < "$f" | cut -d' ' -f1
 done
+rm -f "$f"
 ```
 
 Two equal ids mean the change is the same. Two different ids mean someone changed the PR, so

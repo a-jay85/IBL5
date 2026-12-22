@@ -199,6 +199,9 @@ case_images_come_from_mirror() {
     h_contains "MariaDB gets its compose name" "$(calls)" "docker tag mirror.gcr.io/library/$DB_REF $DB_REF"
     h_contains "PHP comes from Google's copy" "$(calls)" "docker pull -q mirror.gcr.io/library/php:8.5.12-cli"
     h_contains "PHP gets its Docker Hub name" "$(calls)" "docker tag mirror.gcr.io/library/php:8.5.12-cli php:8.5.12-cli"
+    h_contains "git comes from Google's copy" "$(calls)" "docker pull -q mirror.gcr.io/library/buildpack-deps:trixie-scm"
+    h_contains "zip comes from Google's copy" "$(calls)" "docker pull -q mirror.gcr.io/library/wordpress:php8.5-apache"
+    h_not_contains "the build never uses apt, which the cloud network blocks" "$(cat "$SB/state/dockerfile")" "apt-get"
     h_not_contains "Docker Hub is not asked" "$(calls)" "docker pull -q $DB_REF"
     h_contains "the build starts from the tagged image" "$(cat "$SB/state/dockerfile")" "FROM php:8.5.12-cli"
     new_sandbox
@@ -474,7 +477,7 @@ case_outputs_ignored() {
 }
 
 case_rule_points_at_howto() {
-    local rule verb
+    local rule
     rule="$(cat "$REPO_ROOT/.claude/rules/workflow-continuity.md")"
     # shellcheck disable=SC2016  # literal backticks from the rule file
     h_contains "the rule has the cloud exception" "$rule" '**Cloud exception.** When `CLAUDE_CODE_REMOTE=true`,'
@@ -485,11 +488,8 @@ case_rule_points_at_howto() {
     else
         h_fail "the how-to has that heading"
     fi
-    verb="$(sed -n 's/.*timeout [0-9]* [^ ]*bin\/cloud-session \([a-z]*\);.*/\1/p' "$HOWTO" 2>/dev/null)"
-    h_eq "the setup line uses the cache verb" cache "$verb"
-    new_sandbox
-    run_cs unset "$verb"
-    h_eq "the script accepts the setup line's verb" 3 "$RC"
+    # The cloud stops a slow setup script and the session never starts, so the how-to asks for none.
+    h_not_contains "the how-to gives no setup script line" "$(cat "$HOWTO")" "/opt/ibl5-setup"
 }
 
 case_live() {

@@ -45,8 +45,9 @@ if $DELETE && [ "$DIRECTION" = "push" ]; then
 fi
 
 # Assert destination is gitignored — converts a future .gitignore regression into
-# an immediate failure rather than a 1.5 GB accidental commit.
-if ! git -C "$REPO_ROOT" check-ignore -q "$DEST" 2>/dev/null; then
+# an immediate failure rather than a 1.5 GB accidental commit. Ask about backups
+# itself: it can be a link, and git refuses any path beyond a symbolic link.
+if ! git -C "$REPO_ROOT" check-ignore -q "${REPO_ROOT}/ibl5/backups" 2>/dev/null; then
   echo "ERROR: $DEST is not gitignored — add ibl5/backups/ to .gitignore first." >&2
   exit 1
 fi

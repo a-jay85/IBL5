@@ -7,6 +7,9 @@ namespace Tests\Api\Controller;
 use Api\Controller\TradeDeclineController;
 use Api\Repository\ApiKeyRepository;
 use Api\Response\JsonResponder;
+use Discord\Discord;
+use Logging\LoggerFactory;
+use Monolog\Handler\TestHandler;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Tests\WideUnit\WideUnitTestCase;
 
@@ -29,6 +32,8 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         } else {
             putenv('E2E_TESTING=' . $this->savedE2eTesting);
         }
+        Discord::init('');
+        LoggerFactory::reset();
         parent::tearDown();
     }
 
@@ -184,6 +189,32 @@ class TradeDeclineControllerTest extends WideUnitTestCase
 
         // Stars: authorization. First Metros: the notice. Second Metros: the response body.
         self::assertSame(['lookup Stars', 'delete 8', 'lookup Metros', 'lookup Metros'], $events);
+    }
+
+    public function testDeclineSendsTheNoticeOnProduction(): void
+    {
+        // The offering GM has no Discord ID, so sendDM() logs a skip and returns before any network call.
+        $handler = new TestHandler();
+        LoggerFactory::forTesting($handler);
+        Discord::init('iblhoops.net');
+        $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $commonRepo->method('getTeamDiscordID')->willReturnCallback(
+            static fn (string $team): ?int => $team === 'Stars' ? 123456789 : null
+        );
+        $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([
+            ['approval' => 'Stars', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
+        ]);
+        $offerRepo->method('deleteTradeOffer')->willReturn(true);
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->once())
+            ->method('success')
+            ->with(['declined' => true, 'offering_team' => 'Metros', 'offering_gm_discord_id' => '']);
+
+        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys());
+        $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
+
+        self::assertTrue($handler->hasWarningThatContains('sendDM skipped: recipient has no Discord ID'));
     }
 
     public function testReturns403WhenDiscordIdDoesNotMatchGm(): void

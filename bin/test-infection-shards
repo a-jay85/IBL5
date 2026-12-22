@@ -224,6 +224,31 @@ case_aggregate_missing_shard() {
     if grep -qF -- "unreadable summary" <<< "$ERR"; then note "fell through to the unreadable-summary branch"; fi
 }
 
+# download-artifact extracts a lone matching artifact straight into the folder.
+case_aggregate_single_shard_flat() {
+    local d; d=$(agg_dir)
+    sum_p2 > "$d/infection-summary.log"
+    agg "$d" module-Trading --report-only
+    want_rc 0
+    want_out "100 mutants, aggregate MSI 75%"
+}
+
+# A flat file never stands in for a shard when several are expected.
+case_aggregate_flat_rejected_for_many() {
+    local d; d=$(agg_dir)
+    sum_p2 > "$d/infection-summary.log"
+    agg "$d" s01,s02
+    want_rc 3
+    want_err "shard s01 reported no results"
+}
+
+case_aggregate_single_shard_missing() {
+    local d; d=$(agg_dir)
+    agg "$d" module-Trading --report-only
+    want_rc 3
+    want_err "shard module-Trading reported no results"
+}
+
 case_aggregate_zero_mutants() {
     local d; d=$(agg_dir)
     printf 'Total: 0\n' | put_summary "$d" s01
@@ -468,7 +493,9 @@ ALL_CASES="case_check_clean case_check_missing_entry case_check_duplicate_entry
 case_check_stale_member case_check_excluded_not_in_config case_check_real_tree
 case_matrix_full case_matrix_module case_matrix_module_rejects
 case_aggregate_pass case_aggregate_fail_below_bar case_aggregate_covered_bar
-case_aggregate_missing_shard case_aggregate_zero_mutants case_aggregate_total_drift
+case_aggregate_missing_shard case_aggregate_single_shard_flat
+case_aggregate_flat_rejected_for_many case_aggregate_single_shard_missing
+case_aggregate_zero_mutants case_aggregate_total_drift
 case_aggregate_unknown_label case_aggregate_near_miss_total case_aggregate_report_only
 case_aggregate_skipped_ignored case_flags_space_form case_flags_unknown
 case_workflow_matrix case_workflow_shard_step case_workflow_aggregate case_workflow_module_name

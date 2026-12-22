@@ -480,8 +480,10 @@ It does not matter whether a job ran, or whether the last waiter fired, skipped 
 
 First find out whether the last post-plan run died. A refused run and a run whose slim review did
 not complete count as died. Read the waiter log (`wN.out`), the newest
-`/tmp/post-plan-now-<branch>-*.log` and the PR's newest failure comment. When it died, deal with
-what stopped it, or the next run dies the same way:
+`/tmp/post-plan-now-<slug>-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*.log`
+and the PR's newest failure comment. `<slug>` is the branch name with each `/` written as `-`. The
+date and time digits keep a `<branch>-followup` log out. When it died, deal with what stopped it,
+or the next run dies the same way:
 
 - The log says `RESULT: post-plan PAUSED`. The run resumes on its own, so it counts as live.
   Wait for it.

@@ -122,7 +122,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
             ['approval' => 'completed', 'trade_from' => 'Stars', 'trade_to' => 'Metros'],
             ['approval' => 'test', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
         ]);
-        $offerRepo->expects($this->once())->method('deleteTradeOffer')->with(8);
+        $offerRepo->expects($this->once())->method('deleteTradeOffer')->with(8)->willReturn(true);
         $responder = $this->createMock(JsonResponder::class);
         $responder->expects($this->never())->method('error');
         $responder->expects($this->once())
@@ -130,6 +130,26 @@ class TradeDeclineControllerTest extends WideUnitTestCase
             ->with(['declined' => true, 'offering_team' => 'Metros', 'offering_gm_discord_id' => '']);
 
         $controller = new TradeDeclineController($commonStub, $offerRepo, $this->apiKeys());
+        $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
+    }
+
+    public function testReturns404AndSendsNoNoticeWhenTheOfferIsAcceptedBeforeTheDelete(): void
+    {
+        $commonRepo = $this->createMock(TeamIdentityRepositoryInterface::class);
+        // Only the authorization lookup runs. The notice would look up the Metros GM.
+        $commonRepo->expects($this->once())->method('getTeamDiscordID')->with('Stars')->willReturn(123456789);
+        $offerRepo = $this->createMock(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([
+            ['approval' => 'Stars', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
+        ]);
+        $offerRepo->expects($this->once())->method('deleteTradeOffer')->with(8)->willReturn(false);
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->never())->method('success');
+        $responder->expects($this->once())
+            ->method('error')
+            ->with(404, 'not_found', 'Trade offer not found or already processed.');
+
+        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys());
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
     }
 
@@ -210,7 +230,7 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $offerRepo = $this->createMock(\Trading\Contracts\TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn([['approval' => 'test', 'trade_from' => 'Metros']]);
-        $offerRepo->expects($this->once())->method('deleteTradeOffer')->with(8);
+        $offerRepo->expects($this->once())->method('deleteTradeOffer')->with(8)->willReturn(true);
         $responder = $this->createMock(JsonResponder::class);
         $responder->expects($this->never())->method('error');
         $responder->expects($this->once())->method('success');

@@ -45,7 +45,10 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
             return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=reject_error'];
         }
 
-        $this->offerRepository->deleteTradeOffer($offerId);
+        // Another team may have accepted since the read above.
+        if (!$this->offerRepository->deleteTradeOffer($offerId)) {
+            return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed'];
+        }
 
         $this->auditLogger->info('trade_offer_rejected', [
             'offer_id' => $offerId,

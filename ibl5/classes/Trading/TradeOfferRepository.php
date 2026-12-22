@@ -143,12 +143,19 @@ class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRep
     /**
      * @see TradeOfferRepositoryInterface::deleteTradeOffer()
      */
-    public function deleteTradeOffer(int $offerId): void
+    public function deleteTradeOffer(int $offerId): bool
     {
-        $this->transactional(function () use ($offerId): void {
+        return $this->transactional(function () use ($offerId): bool {
+            // Waits for an accept in progress, then sees the rows it completed.
+            if ($this->getTradesByOfferIdForUpdate($offerId) === []) {
+                return false;
+            }
+
             $this->deleteTradeInfoByOfferId($offerId);
             $this->cashRepository->deleteTradeCashByOfferId($offerId);
             $this->deleteTradeOfferById($offerId);
+
+            return true;
         });
     }
 }

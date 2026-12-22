@@ -42,11 +42,12 @@ class TradeDecisionServiceTest extends TestCase
         ?TradeExecutionServiceInterface $executionService = null,
         ?LoggerInterface $auditLogger = null,
         ?LoggerInterface $tradeLogger = null,
+        ?TeamIdentityRepositoryInterface $teamIdentityRepo = null,
     ): TradeDecisionService {
         return new TradeDecisionService(
             $offerRepo ?? self::createStub(TradeOfferRepositoryInterface::class),
             $executionService ?? self::createStub(TradeExecutionServiceInterface::class),
-            self::createStub(TeamIdentityRepositoryInterface::class),
+            $teamIdentityRepo ?? self::createStub(TeamIdentityRepositoryInterface::class),
             $auditLogger ?? self::createStub(LoggerInterface::class),
             $tradeLogger ?? self::createStub(LoggerInterface::class),
         );
@@ -130,6 +131,36 @@ class TradeDecisionServiceTest extends TestCase
         self::assertStringContainsString('already_processed', $verdict['redirect']);
     }
 
+    public function testRejectReportsAlreadyProcessedWhenTheOfferIsAcceptedBeforeTheDelete(): void
+    {
+        $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 1, 'approval' => 'Stars']]);
+        $offerRepo->expects(self::once())->method('deleteTradeOffer')->with(1)->willReturn(false);
+
+        $executionService = self::createStub(TradeExecutionServiceInterface::class);
+        $executionService->method('assertActingTeamIsParty')->willReturn(true);
+
+        $auditLogger = self::createMock(LoggerInterface::class);
+        $auditLogger->expects(self::never())->method('info');
+        // The reject notice looks up both GMs, so no lookup means no notice.
+        $teamIdentityRepo = self::createMock(TeamIdentityRepositoryInterface::class);
+        $teamIdentityRepo->expects(self::never())->method('getTeamDiscordID');
+
+        EventLogger::arm(PendingEventFactory::make(), self::createStub(\mysqli::class));
+        $verdict = $this->buildService(
+            offerRepo: $offerRepo,
+            executionService: $executionService,
+            auditLogger: $auditLogger,
+            teamIdentityRepo: $teamIdentityRepo,
+        )->reject(1, 'Metros', 'Metros', 'Stars');
+
+        self::assertSame(
+            ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed'],
+            $verdict
+        );
+        $this->flushedAction(null);
+    }
+
     public function testRejectShortCircuitsOnAlreadyProcessedOffer(): void
     {
         $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);
@@ -150,7 +181,7 @@ class TradeDecisionServiceTest extends TestCase
     {
         $offerRepo = self::createMock(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 42]]);
-        $offerRepo->expects(self::once())->method('deleteTradeOffer')->with(42);
+        $offerRepo->expects(self::once())->method('deleteTradeOffer')->with(42)->willReturn(true);
 
         $executionService = self::createStub(TradeExecutionServiceInterface::class);
         $executionService->method('assertActingTeamIsParty')->willReturn(true);
@@ -188,6 +219,7 @@ class TradeDecisionServiceTest extends TestCase
         // Success case: audit entry, no warning
         $offerRepo2 = self::createStub(TradeOfferRepositoryInterface::class);
         $offerRepo2->method('getTradesByOfferId')->willReturn([['tradeofferid' => 7]]);
+        $offerRepo2->method('deleteTradeOffer')->willReturn(true);
 
         $executionService2 = self::createStub(TradeExecutionServiceInterface::class);
         $executionService2->method('assertActingTeamIsParty')->willReturn(true);
@@ -211,6 +243,7 @@ class TradeDecisionServiceTest extends TestCase
     {
         $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn([['tradeofferid' => 42]]);
+        $offerRepo->method('deleteTradeOffer')->willReturn(true);
         $executionService = self::createStub(TradeExecutionServiceInterface::class);
         $executionService->method('assertActingTeamIsParty')->willReturn(true);
 

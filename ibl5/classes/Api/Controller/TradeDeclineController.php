@@ -91,6 +91,8 @@ class TradeDeclineController implements ControllerInterface
 
         // A stored 'test' approval skips the GM check and the decline notification only when
         // the server sets E2E_TESTING=1 (no real GM to notify)
+        $discord = null;
+        $gmDiscordId = '';
         if (!TestApproval::isHonored($approvalTeam)) {
             // Verify the Discord user is the GM of the approval team
             $discord = new Discord($this->commonRepository);
@@ -100,22 +102,25 @@ class TradeDeclineController implements ControllerInterface
                 $responder->error(403, 'forbidden', 'You are not authorized to decline this trade.');
                 return;
             }
-
-            // Send decline notification to the offering team's GM
-            if ($offeringTeam !== '') {
-                try {
-                    $offeringGmDiscordId = $discord->getDiscordIDFromTeamname($offeringTeam);
-                    $declineMessage = \Trading\TradingService::buildDeclineMessage($gmDiscordId, $approvalTeam);
-                    Discord::sendDM($offeringGmDiscordId, $declineMessage);
-                } catch (\Exception $e) {
-                    // Log but don't fail the decline
-                    $this->logger->error('Discord decline notification failed', ['error' => $e->getMessage()]);
-                }
-            }
         }
 
-        // Delete the trade offer
-        $repository->deleteTradeOffer($offerId);
+        // Another request may have accepted the offer since the read above.
+        if (!$repository->deleteTradeOffer($offerId)) {
+            $responder->error(404, 'not_found', 'Trade offer not found or already processed.');
+            return;
+        }
+
+        // Send decline notification to the offering team's GM
+        if ($discord !== null && $offeringTeam !== '') {
+            try {
+                $offeringGmDiscordId = $discord->getDiscordIDFromTeamname($offeringTeam);
+                $declineMessage = \Trading\TradingService::buildDeclineMessage($gmDiscordId, $approvalTeam);
+                Discord::sendDM($offeringGmDiscordId, $declineMessage);
+            } catch (\Exception $e) {
+                // Log but don't fail the decline
+                $this->logger->error('Discord decline notification failed', ['error' => $e->getMessage()]);
+            }
+        }
 
         // Look up offering team's GM Discord ID from `ibl_team_info`
         $offeringTeamDiscordId = '';

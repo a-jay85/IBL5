@@ -74,7 +74,7 @@ PlrParser -> League Season Updater
 ProjectedDraftOrder -> League Season Security UI
 RecordHolders -> Cache Discord League Player Security UI Utilities
 Records -> UI
-Repositories -> League
+Repositories -> League Settings
 Rivalries -> Cache HeadToHeadRecords League Player Repositories Security UI Utilities
 RookieOption -> BasketballStats Discord League Player Repositories Season Security Topics Validation
 Schedule -> LeagueSchedule Repositories Standings TeamSchedule

@@ -5,7 +5,8 @@
 --   later, as an exact set. This moves each set back one season and deletes seven
 --   1989 rows whose pid names a different person.
 -- Trace:
---   * Closed 1990 and 1992 retired nobody, so 1991 and 1993 stay empty.
+--   * Closed 1990 and 1992 retired nobody, so 1990 and 1992 are empty after the
+--     repair.
 --   * For closed 2007 the migration keeps the seven names that 40 of the 41
 --     post-close saves hold. The one other save (06-07_36_finals) adds Granger,
 --     removed by migration 164.
@@ -20,7 +21,7 @@
 --   name. Any other state (the CI seed, an already-repaired table, a drifted
 --   copy) is a silent no-op.
 -- Order: deletes the 1989 rows first, then moves the oldest year first, so a
---   target year is always empty when rows land in it. pids 614 and 632 sit in two
+--   target year is always empty when rows land in it. pid 632 sits in two
 --   adjacent years, so moving 2006 before 2005 would hit uk_jsb_pid_year.
 -- Idempotent: after the repair the range holds 125 rows, so the guard is false on
 --   any later run.

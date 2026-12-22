@@ -72,6 +72,9 @@ hs_tokens() { # <file>; prints each raw repo-path token the file names, one per 
             alt = alt (alt == "" ? "" : "|") r
         }
         re = "(" alt ")/[A-Za-z0-9_./@{}$*?[-]*"
+        # Each per-root regex below holds one of these openers followed by a root, so a
+        # line that fails this test cannot match any of them.
+        pre = "(cd[[:space:]]+|=|[\"" q "])(" alt ")"
     }
     /^[[:space:]]*#/ { next }
     n == 0 { next }
@@ -85,11 +88,13 @@ hs_tokens() { # <file>; prints each raw repo-path token the file names, one per 
             if (b != "" && b ~ /[A-Za-z0-9_.-]/) { pos = st + 1; continue }
             emit(substr(L, st, RLENGTH)); pos = st + RLENGTH
         }
+        if (L !~ pre) next
         for (i = 1; i <= n; i++) {
             if (match(L, "(^|[^A-Za-z0-9_.-])cd[[:space:]]+" E[i] "([^A-Za-z0-9_./-]|$)") ||
                 match(L, "=" E[i] "([^A-Za-z0-9_./-]|$)") ||
                 match(L, "[\"" q "]" E[i] "[\"" q "]")) {
-                if (system("test -d \"" R[i] "\"") == 0) print R[i]
+                if (!(i in D)) D[i] = (system("test -d \"" R[i] "\"") == 0)
+                if (D[i]) print R[i]
             }
         }
     }' "$1"
@@ -265,14 +270,19 @@ hs_build_table() { # writes <harness> TAB <kind> TAB <value> rows for every harn
 
 harness_select() { # <changed-file> <event> <out-file>; sets the selection state
     local changed="$1" event="$2" p h claimed reason
-    HS_TABLE="$HS_CACHE/table.tsv"
-    : >"$HS_TABLE" || { hs_all "cannot write the coverage table"; return 0; }
-    hs_build_table || { hs_all "cannot scan ${HS_SCANFAIL:-the harnesses}"; return 0; }
     [ "$event" = pull_request ] || { hs_all "event $event is not pull_request"; return 0; }
     grep -q . "$changed" 2>/dev/null || { hs_all "empty or unreadable changed-file list"; return 0; }
+    # A path that forces every harness settles the answer, so look for one before the
+    # table scan, which reads every harness closure.
     while IFS= read -r p || [ -n "$p" ]; do
         [ -n "$p" ] || continue
         if reason="$(hs_force_all "$p")"; then hs_all "$reason"; return 0; fi
+    done <"$changed"
+    HS_TABLE="$HS_CACHE/table.tsv"
+    : >"$HS_TABLE" || { hs_all "cannot write the coverage table"; return 0; }
+    hs_build_table || { hs_all "cannot scan ${HS_SCANFAIL:-the harnesses}"; return 0; }
+    while IFS= read -r p || [ -n "$p" ]; do
+        [ -n "$p" ] || continue
         claimed=0
         case "$p" in
             bin/test-*|ibl5/bin/test-*) hs_claim_from_table "$p" && claimed=1
@@ -611,6 +621,69 @@ hs_st_only_cases() {
     else hs_st_expect st_only_failure_red 1 'FAILED:' 'bin/test-fail (rc=1)'; fi
 }
 
+hs_st_scan_stub() { # puts an awk wrapper in HS_ST_STUB that logs the file of each hs_tokens call
+    # hs_tokens is the only selector awk call whose first variable is q.
+    HS_ST_STUB="$HS_ST_TMP/scan-stub"
+    mkdir -p "$HS_ST_STUB" || return 1
+    printf '%s\n' '#!/usr/bin/env bash' \
+        'case "${2:-}" in q=*) printf "%s\n" "${*: -1}" >>"${0%/*}/log"; [ -z "${HS_ST_SCAN_FAIL:-}" ] || exit 3 ;; esac' \
+        "exec \"$(command -v awk)\" \"\$@\"" >"$HS_ST_STUB/awk" || return 1
+    chmod +x "$HS_ST_STUB/awk"
+}
+
+hs_st_scan_select() { # <dir> <1 to fail each scan, else empty> <event> <changed path> ...
+    local d="$1" fail="$2" event="$3" list="$HS_ST_TMP/scan.changed"
+    shift 3
+    printf '%s\n' "$@" >"$list"
+    : >"$HS_ST_STUB/log"
+    PATH="$HS_ST_STUB:$PATH" HS_ST_SCAN_FAIL="$fail" hs_st_run "$d" --select "$list" --event "$event"
+}
+
+hs_st_no_scan() { # <case> <dir> <event> <reason> <changed path> ...; wants ALL and an empty log
+    local name="$1" d="$2" event="$3" reason="$4"
+    shift 4
+    hs_st_scan_select "$d" "" "$event" "$@"
+    if [ -s "$HS_ST_STUB/log" ]; then hs_st_fail "$name" "scanned $(tr '\n' ' ' <"$HS_ST_STUB/log")"
+    else hs_st_expect "$name" 0 'SELECTED: ALL' "$reason"; fi
+}
+
+hs_st_scan_cases() {
+    local d got want
+    if ! d="$(hs_st_fixture st_scan)" || ! hs_st_scan_stub; then
+        hs_st_fail st_scan_cases "fixture setup failed"
+        return 0
+    fi
+    # Control: the stub must see an ordinary scan, or the empty-log cases prove nothing.
+    hs_st_scan_select "$d" "" pull_request data/alpha.txt
+    if grep -qxF bin/test-alpha "$HS_ST_STUB/log"; then hs_st_expect st_scan_seen 0 'SELECTED: bin/test-alpha'
+    else hs_st_fail st_scan_seen "the awk stub logged no scan of bin/test-alpha: $(hs_st_tail)"; fi
+    hs_st_no_scan st_no_scan_shared "$d" pull_request 'shared path bin/lib/util.sh' bin/lib/util.sh
+    hs_st_no_scan st_no_scan_toplevel "$d" pull_request 'top-level file README.md' README.md
+    hs_st_no_scan st_no_scan_push "$d" push 'event push is not pull_request' data/alpha.txt
+    hs_st_no_scan st_no_scan_empty "$d" pull_request 'empty or unreadable changed-file list'
+    # An inert path selects NONE when the scan works, so a swallowed failure shows here.
+    hs_st_scan_select "$d" 1 pull_request ibl5/classes/Foo.php
+    hs_st_expect st_scan_fail_all 0 'SELECTED: ALL' 'cannot scan bin/test-alpha'
+
+    # With a harness.sh present, a path that is not shared costs a scan of that one file.
+    hs_st_write "$d/bin/lib/harness.sh" 'cat data/helper.txt'
+    hs_st_scan_select "$d" "" pull_request other/x.txt README.md
+    got="$(cat "$HS_ST_STUB/log")"
+    if [ "$got" = bin/lib/harness.sh ]; then hs_st_expect st_late_shared_one_file 0 'SELECTED: ALL' 'top-level file README.md'
+    else hs_st_fail st_late_shared_one_file "scanned [$got], want only bin/lib/harness.sh"; fi
+    hs_st_scan_select "$d" 1 pull_request ibl5/classes/Foo.php
+    hs_st_expect st_helper_scan_fail_all 0 'SELECTED: ALL' 'ibl5/classes/Foo.php is named by bin/lib/harness.sh'
+
+    # The first five lines and the last two name a root. The rest are near misses.
+    hs_st_write "$HS_ST_TMP/tokens.txt" 'cd data' $'cd\t conf && ls' 'x=data' "for f in \"data\" 'conf'; do" \
+        'ROOT=.claude' 'abcd data' 'cd database' 'x=data-old' '"data more"' '"README.md"' 'x=README.md' \
+        'the data dir' 'x=Xclaude' 'cat data/alpha.txt' 'cat conf/beta.cfg; cd data'
+    want='data conf data conf data .claude data/alpha.txt conf/beta.cfg data '
+    got="$(cd "$d" && HS_ROOTS='.claude README.md conf data' hs_tokens "$HS_ST_TMP/tokens.txt" | tr '\n' ' ')" || got="hs_tokens failed"
+    if [ "$got" = "$want" ]; then hs_st_ok st_prefilter_tokens
+    else hs_st_fail st_prefilter_tokens "got [$got], want [$want]"; fi
+}
+
 hs_self_test() { # <runner>; runs every fixture case; returns 1 if any failed
     local d here
     here="$(cd "$(dirname "$1")" && pwd)"
@@ -657,6 +730,7 @@ hs_self_test() { # <runner>; runs every fixture case; returns 1 if any failed
     hs_st_flag_cases
     hs_st_guard_cases
     hs_st_only_cases
+    hs_st_scan_cases # no scan, scan failure, token parity
     hs_st_wf_wiring "$here/../.github/workflows/tests.yml"
 
     rm -rf "$HS_ST_TMP"

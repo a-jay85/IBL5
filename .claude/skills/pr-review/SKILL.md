@@ -6,7 +6,7 @@ name: pr-review
 description: Token-efficient code review for pull requests
 disable-model-invocation: true
 model: claude-sonnet-5-6
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 Provide a code review for the given pull request. This command optimizes token usage by fetching the diff once and distributing only what each agent needs.
@@ -66,12 +66,13 @@ Do not Read the agent definition files yourself. Each agent reads its own, so a 
 | Agent | First line of its prompt |
 |---|---|
 | A | `Read <root>/.claude/review-shared/_review-agents.md first. You are Agent A. Follow § Common preamble, § Per-finding fields and § Agent A.` Then name the sections to run and the sections to skip. |
+| B | `Read <root>/.claude/review-shared/_bug-hunt-agent.md first. You are Agent B. Follow the whole file.` |
 | C | `You are Agent C. First run: sed -n '/^## Agent C/,$p' <root>/.claude/review-shared/_review-agents.md. Follow what it prints and do not Read the whole file.` |
 | E | `Read <root>/.claude/review-shared/_shell-workflow-agent.md first. You are Agent E. Follow the whole file. Your diff is not pre-sliced, so skip sections outside your scope.` |
 
 Do not restate or summarize the definitions in the prompt. If an agent reports that it could not read its file, Read that file and launch the agent again with the text in its prompt.
 
-Agents A and E close each finding with one metadata line: `severity`, `pre-existing`, `bug class`, `other instances`. Carry those fields into Step 4 and Step 6.
+Agents A, B and E close each finding with one metadata line: `severity`, `pre-existing`, `bug class`, `other instances`. Carry those fields into Step 4 and Step 6.
 
 Launch applicable agents in parallel. Each agent receives:
 - Its first line from the table above
@@ -81,6 +82,7 @@ Launch applicable agents in parallel. Each agent receives:
 
 **Model tiers** (see `agent-tiering.md` for rationale):
 - Agent A (Architecture + Bug detection + DB performance + Git history + Code comments): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Skip only when there are no code files and no code comments in the diff. Omit Sections 1 to 3 on an engine-only diff, the DB section if no PHP, the git-history section if there is no PHP or 50 or fewer PHP lines changed, and the code-comments section if the diff has no code comments.
+- Agent B (Bug hunter): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Always launch it, on a docs-only PR too.
 - Agent C (Previous PRs): **Haiku**. Skip if no modified (non-added) files.
 - Agent E (Shell / Workflow / Agent-prose): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Skip unless the Step 2b file list contains a file under a `bin/` directory, a `*.sh`, a `.github/workflows/*.yml`, or a `.claude/**.md`.
 
@@ -90,7 +92,19 @@ Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
 **Read** `.claude/review-shared/_review-rubric.md` with `limit: 250` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.
 
-Collect all issues found in Step 3 into a numbered list. Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md` (not the Scoring scale, the full Automatic Zero or false-positive lists, because review agents have already filtered those). Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
+**Filter Agent B first.** Agent B reports everything it finds and applies no false-positive list, so this step applies both. Drop each Agent B finding that matches the Automatic Zero list or the IBL5-specific false positives list in `_review-rubric.md`. An item matches only when its reason explains away the failing input the finding names. "Not production attack surface" clears only a security claim about a test file. A test that checks the wrong thing stays. "Likely intentional" needs the PR title, body or a code comment to state the behavior. When unsure, keep the finding and let the scorer judge it.
+
+**Then merge.** Collect the remaining Step 3 issues into a numbered list. Agents A, B and E can report the same defect. When two or more findings name the same cause at the same place, keep one entry: the one with the clearest failing input. Fill its fields from every merged report:
+
+- `severity: important` if any of them said `important`.
+- `pre-existing: no` if any of them said `no`.
+- `other instances`: the union of every merged report's list, without repeats. Write `none` only when all of them said `none`.
+- `bug class`: the kept report's, or another report's when the kept one has none.
+- File and line: when the reports name different lines, use one the PR added if any report names one. An `important` finding off the diff opens no review thread.
+- Description: add any rule citation or separate failing input that only another report gave.
+- Which agents reported it and the `severity` each one gave. Step 5 needs both.
+
+**Then score.** Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md`. Leave out the Scoring scale, the full Automatic Zero list and the false-positive list. The filter above already applied both lists to Agent B's findings, and the prompts for Agents A and E carry their own limits. Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
 
 Shape: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting": false}]`.
 
@@ -98,7 +112,7 @@ Parse the JSON response and assign scores back to each issue.
 
 ## Step 5: Filter
 
-Classify per `_review-rubric.md` § Pre-existing defects and labels (Important at `>= 80`; Pre-existing only when reviewer, scorer, and a context-line anchor all agree; Nit when the reviewer said `nit` and either 60 <= score < 80, or score >= 80 with `kind: other`). If nothing remains, skip to Step 7 with "no issues found".
+Classify per `_review-rubric.md` § Pre-existing defects and labels (Important at `>= 80`; Pre-existing only when reviewer, scorer, and a context-line anchor all agree; Nit when the reviewer said `nit` and either 60 <= score < 80, or score >= 80 with `kind: other`, or score >= 80 when only Agent B reported it). A merged entry never does worse than its best single report: when it is `important`, scores 60 to 79, and one agent called it `nit`, post it as Nit. If nothing remains, skip to Step 7 with "no issues found".
 
 ## Step 6: Re-check eligibility
 
@@ -119,12 +133,14 @@ Each call block below sources the shared posting helper `bin/lib/post-review-fin
 - `line` is a single anchor line on the new-file (right) side.
 - `body` is the description in the format below, followed by the full-SHA link. Do NOT add the footer. The helper adds it.
 - `score` is the Haiku score from Step 4.
-- `label`, `bug_class`, `other_instances` come from Step 4 classification and the agent's metadata line; a missing label posts as Important.
+- `label`, `bug_class`, `other_instances` come from the Step 5 classification and the Step 4 entry (merged fields included); a missing label posts as Important.
 
 Then call:
 ```bash
 source bin/lib/post-review-findings.sh
 HEAD_SHA="<headRefOid from Step 2a>"
+# The helper keeps 5 nits. Raise the cap so no nit scored 80 or more is dropped.
+PRF_NIT_CAP=$(jq '[.[] | select(.label == "nit" and .score >= 80)] | [length, 5] | max' "<findings file>")
 post_review_findings "<PR_NUMBER>" "$HEAD_SHA" "Code review" "<findings file>"
 ```
 

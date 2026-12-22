@@ -983,6 +983,70 @@ assert_contains "case39b: nit 72 kept under PRF_NIT_CAP=2" "$COMMENT_OUT" "<!-- 
 assert_contains "case39b: nit 71 kept under PRF_NIT_CAP=2" "$COMMENT_OUT" "<!-- score: 71 -->"
 assert_not_contains "case39b: nit 70 capped" "$COMMENT_OUT" "<!-- score: 70 -->"
 
+# case 39c: /pr-review Step 7 raises the cap, so no nit scored 80+ is dropped.
+# Runs the cap line taken from SKILL.md itself: deleting or breaking it fails here.
+PR_REVIEW_SKILL="$REPO_ROOT/.claude/skills/pr-review/SKILL.md"
+cap_line="$(grep '^PRF_NIT_CAP=' "$PR_REVIEW_SKILL" || true)"
+f39c="$BASE_TMP/f39c.json"
+for spec in "80 87 7" "76 83 5"; do
+    read -r lo hi want <<< "$spec"
+    reset_outputs
+    jq -n --argjson lo "$lo" --argjson hi "$hi" \
+        '[range($lo;$hi) | {path:"classes/Foo.php",line:12,body:"n",score:.,label:"nit"}]' > "$f39c"
+    SAVED_NIT_CAP="$PRF_NIT_CAP"
+    eval "${cap_line//<findings file>/$f39c}"
+    post_review_findings 42 deadbeefcafe "Code review" "$f39c"
+    PRF_NIT_CAP="$SAVED_NIT_CAP"
+    assert_contains "case39c: nits $lo to $((hi - 1)) post $want" "$COMMENT_OUT" "Found $want issue(s)"
+    assert_contains "case39c: nit 80 kept from $lo to $((hi - 1))" "$COMMENT_OUT" "<!-- score: 80 -->"
+done
+
+# case 39d: the merge rules for one defect that two agents reported
+RUBRIC_MD="$REPO_ROOT/.claude/review-shared/_review-rubric.md"
+# shellcheck disable=SC2016 # literal backticks in the prompt text
+assert_contains "case39d: SKILL merges pre-existing to no" "$PR_REVIEW_SKILL" '`pre-existing: no` if any of them said `no`'
+# shellcheck disable=SC2016
+assert_contains "case39d: rubric merges pre-existing to no" "$RUBRIC_MD" '`pre-existing` is `no` if any of them said `no`'
+for f in "$PR_REVIEW_SKILL" "$RUBRIC_MD"; do
+    assert_contains "case39d: $(basename "$f") keeps a merged entry at its best single report" "$f" "never does worse than its best single report"
+done
+# Every field a merged entry carries has a merge rule in Step 4.
+step4="$BASE_TMP/pr-review-step4.md"
+awk '/^## Step 4/{on=1} /^## Step 5/{on=0} on' "$PR_REVIEW_SKILL" > "$step4"
+# shellcheck disable=SC2016
+assert_contains "case39d: SKILL merges severity to important" "$step4" '`severity: important` if any of them said `important`'
+# shellcheck disable=SC2016
+assert_contains "case39d: SKILL unions other instances" "$step4" "\`other instances\`: the union of every merged report's list"
+# shellcheck disable=SC2016
+assert_contains "case39d: SKILL writes none only when all say none" "$step4" '`none` only when all of them said `none`'
+# shellcheck disable=SC2016
+assert_contains "case39d: rubric unions other instances" "$RUBRIC_MD" "\`other instances\` is the union of every merged report's list"
+# shellcheck disable=SC2016
+assert_contains "case39d: rubric writes none only when all say none" "$RUBRIC_MD" '`none` only when all of them said `none`'
+# shellcheck disable=SC2016
+assert_contains "case39d: SKILL merges bug class" "$step4" '`bug class`: the kept report'
+assert_contains "case39d: SKILL merges the anchor line" "$step4" "use one the PR added if any report names one"
+assert_contains "case39d: SKILL merges the description" "$step4" "add any rule citation or separate failing input"
+
+# case 39e: Step 4 is the one place that applies the false-positive lists to
+# Agent B, before the merge and the scorer. All three files must say so.
+BUG_HUNT_MD="$REPO_ROOT/.claude/review-shared/_bug-hunt-agent.md"
+assert_contains "case39e: Step 4 filters Agent B by both lists" "$step4" "Drop each Agent B finding that matches the Automatic Zero list or the IBL5-specific false positives list"
+assert_contains "case39e: an unsure match is kept" "$step4" "When unsure, keep the finding"
+assert_not_contains "case39e: Step 4 no longer says the agents filtered" "$step4" "review agents have already filtered those"
+# shellcheck disable=SC2016
+assert_contains "case39e: Agent B's prompt names Step 4 and both lists" "$BUG_HUNT_MD" '`/pr-review` Step 4 checks your findings against the Automatic Zero and IBL5-specific false positives lists'
+assert_contains "case39e: Agent B applies no list itself" "$BUG_HUNT_MD" "Do not apply a false-positive list either"
+# shellcheck disable=SC2016
+assert_contains "case39e: rubric names Step 4 as the place" "$RUBRIC_MD" "\`/pr-review\` Step 4 applies both to Agent B's findings"
+assert_contains "case39e: the rubric list Step 4 names exists" "$RUBRIC_MD" "## IBL5-specific false positives"
+order="$(grep -oE '^\*\*(Filter Agent B first|Then merge|Then score)' "$step4" | tr -d '*' | paste -sd, -)"
+if [ "$order" = "Filter Agent B first,Then merge,Then score" ]; then
+    ok "case39e: Step 4 filters, then merges, then scores"
+else
+    fail "case39e: Step 4 order wrong, got: $order"
+fi
+
 # ── cases NP1-NP7: nit and pre-existing findings go to the plain comment ──
 # NP3, NP4 and NP7 sit after case 2095, which builds the reader stub they replay.
 HNP=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

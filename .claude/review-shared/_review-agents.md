@@ -9,10 +9,12 @@ Source of truth for code-review agent prompts. Used by `/pr-review` Step 3. `bin
 
 ## Token-efficiency design
 
-Agents are merged by model tier to minimize context overhead (~5K tokens per agent spawn). Two agents instead of six:
+Agents are merged by model tier to minimize context overhead (~5K tokens per agent spawn). This file defines two of them:
 
 - **Agent A (Sonnet 5.6):** Architecture, bug detection, DB performance, git history and code comments. All require semantic judgment over the same diff.
 - **Agent C (Haiku):** Previous PRs — mechanical lookup, no judgment
+
+Two more live in their own files: Agent B, the bug hunter (`_bug-hunt-agent.md`), and Agent E (`_shell-workflow-agent.md`). Agent B has one job because Agent A, with five, missed most known bugs in a replay of past PRs.
 
 ## Common preamble (all agents)
 
@@ -30,7 +32,7 @@ End every finding with one metadata line, exactly this shape:
 
 `severity: important|nit · pre-existing: yes|no · bug class: <kebab-case> · other instances: <path:line, path:line> | none`
 
-- `severity`: `nit` only for a real but low-impact issue (naming, a comment, a micro-clarity fix). The scorer decides the final label; a `nit` hint never demotes a `kind: behavior` finding the scorer rates at or above threshold. It does make a `kind: other` finding post as a nit.
+- `severity`: `nit` only for a real but low-impact issue (naming, a comment, a micro-clarity fix). The scorer decides the final label; a `nit` hint from Agent A or E never demotes a `kind: behavior` finding the scorer rates at or above threshold. Agent B's does. It does make a `kind: other` finding post as a nit.
 - `pre-existing: yes` when the defect was already on the line before this PR (the line is unchanged context in the diff and the diff did not introduce the bug). Report such defects; do not drop them. They post as a non-holding `Pre-existing` note so the author is not blamed and the bug is not lost.
 - `bug class`: a short name for the defect class (`unbounded-fetch`, `missing-null-guard`, `unescaped-output`). Reuse a class name from `ibl5/docs/retrospective-class-registry.md` when one fits.
 - `other instances`: every other place in the diff with the same bug class, plus any you can see in the diff's context windows of the touched files. One review round should fix all copies. Write `none` when there are none.

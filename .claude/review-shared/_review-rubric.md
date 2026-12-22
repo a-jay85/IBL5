@@ -1,6 +1,6 @@
 ---
 description: Shared review rubric and false-positive filter used by /pr-review and /security-audit.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # Review Rubric and False-Positive Filter (shared)
@@ -54,15 +54,25 @@ Return ONLY valid JSON: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting
 
 The scorer returns `[{"n": 1, "score": 75, "preexisting": false}, ...]`. `preexisting` is `true` only when the defect clearly existed before the PR (unchanged line, bug not introduced by the diff). A missing or non-boolean value reads as `false`.
 
-Every finding that survives gets exactly one label. A `behavior` finding that cleared the threshold is never lowered to `Nit`. A missing or unknown `kind` reads as `behavior`, and a missing `severity` reads as `important`:
+Every finding that survives gets exactly one label. A `behavior` finding that cleared the threshold is never lowered to `Nit`, except one that only Agent B reported and called `nit`. A missing or unknown `kind` reads as `behavior`, and a missing `severity` reads as `important`:
 
 | Label | Rule | Holds auto-merge |
 |---|---|---|
-| `Important` | score at or above the threshold, unless all three pre-existing conditions hold or the second `Nit` case applies | yes, as before |
+| `Important` | score at or above the threshold, unless all three pre-existing conditions hold or the second or third `Nit` case applies | yes, as before |
 | `Pre-existing` | score at or above the threshold AND reviewer said `pre-existing: yes` AND scorer said `"preexisting": true` AND the anchor is not a `+` line of the PR diff and not in a file the PR adds (the posting helper enforces this; an off-diff or line-0 anchor on an existing file keeps the label) | no |
-| `Nit` | `/pr-review` only; reviewer said `severity: nit` AND either 60 <= score < 80, or score >= 80 with scorer `"kind": "other"` | no |
+| `Nit` | `/pr-review` only; reviewer said `severity: nit` AND either 60 <= score < 80, or score >= 80 with scorer `"kind": "other"`, or score >= 80 and only Agent B reported it | no |
 
-Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), and posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes a `<!-- label: <label> -->` line on every finding. Arming condition (11) skips `nit` and `pre-existing`.
+Agent B's own `nit` is trusted because its job is to report small bugs too. In a replay of 13 past PRs, none of the 22 `behavior` findings it called `nit` was worth holding a merge. A finding that Agent A or E also reported follows the rule for theirs.
+
+A merged entry (one defect that two or more agents reported) never does worse than its best single report:
+
+- `severity` is `important` if any of them said `important`. When that entry scores 60 to 79 and any of them said `nit`, label it `Nit`, because that agent's report alone would have posted.
+- `pre-existing` is `no` if any of them said `no`.
+- `other instances` is the union of every merged report's list. It is `none` only when all of them said `none`.
+
+`/pr-review` Step 4 lists how the remaining fields merge.
+
+Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), except that `/pr-review` posts every nit scored 80 or more (its Step 7 raises `PRF_NIT_CAP`). Posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes a `<!-- label: <label> -->` line on every finding. Arming condition (11) skips `nit` and `pre-existing`.
 
 ---
 
@@ -107,7 +117,7 @@ When Agent D reports a finding, the scoring agent should anchor on these named a
 
 ## IBL5-specific false positives (score 0-25)
 
-Apply after the Automatic Zero list.
+Apply after the Automatic Zero list. Agent B applies neither list itself. `/pr-review` Step 4 applies both to Agent B's findings before it merges and scores them.
 
 - `BaseMysqliRepository` variables — already parameterized via prepared statements
 - Test files (`tests/` directory) — not production attack surface

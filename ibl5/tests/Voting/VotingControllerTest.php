@@ -412,6 +412,108 @@ class VotingControllerTest extends ModuleEntryPointTestCase
         $this->assertSame(['Test Team', $ballot, $raw], $captured);
     }
 
+    public function testSubmitEoyVoteSavesEachPickInItsOwnSlot(): void
+    {
+        $captured = $this->captureSubmission('eoy_vote', [
+            'MVP' => [1 => 'mvp-1', 2 => 'mvp-2', 3 => 'mvp-3'],
+            'Six' => [1 => 'six-1', 2 => 'six-2', 3 => 'six-3'],
+            'ROY' => [1 => 'roy-1', 2 => 'roy-2', 3 => 'roy-3'],
+            'GM' => [1 => 'gm-1', 2 => 'gm-2', 3 => 'gm-3'],
+        ]);
+
+        $ballot = [
+            'mvp_1' => 'mvp-1', 'mvp_2' => 'mvp-2', 'mvp_3' => 'mvp-3',
+            'six_1' => 'six-1', 'six_2' => 'six-2', 'six_3' => 'six-3',
+            'roy_1' => 'roy-1', 'roy_2' => 'roy-2', 'roy_3' => 'roy-3',
+            'gm_1' => 'gm-1', 'gm_2' => 'gm-2', 'gm_3' => 'gm-3',
+        ];
+        $this->assertSame(['Test Team', $ballot], $captured);
+    }
+
+    /** @return array<string, array{array<int, mixed>, list<string>}> posted group, three saved slots */
+    public static function eoyMixedSlotProvider(): array
+    {
+        return [
+            'strings in picks 1 and 3' => [[1 => 'first', 2 => ['nested'], 3 => 'third'], ['first', '', 'third']],
+            'string in pick 2' => [[1 => 42, 2 => 'second', 3 => ['nested']], ['', 'second', '']],
+        ];
+    }
+
+    /**
+     * @param array<int, mixed> $group
+     * @param list<string> $slots
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('eoyMixedSlotProvider')]
+    public function testSubmitEoyVoteSavesOnlyStringPicksInTheirSlots(array $group, array $slots): void
+    {
+        $captured = $this->captureSubmission('eoy_vote', ['MVP' => $group, 'Six' => $group, 'ROY' => $group, 'GM' => $group]);
+
+        $ballot = [];
+        foreach (['mvp_', 'six_', 'roy_', 'gm_'] as $prefix) {
+            foreach ($slots as $index => $value) {
+                $ballot[$prefix . ($index + 1)] = $value;
+            }
+        }
+        $this->assertSame(['Test Team', $ballot], $captured);
+    }
+
+    /** @return array<string, array{array<string, string>}> posted data with no usable end-of-year group */
+    public static function eoyUnusableGroupProvider(): array
+    {
+        return [
+            'no group posted' => [[]],
+            'every group is a string' => [['MVP' => 'x', 'Six' => 'x', 'ROY' => 'x', 'GM' => 'x']],
+        ];
+    }
+
+    /** @param array<string, string> $post */
+    #[\PHPUnit\Framework\Attributes\DataProvider('eoyUnusableGroupProvider')]
+    public function testSubmitEoyVoteWithNoUsableGroupsSavesEmptySlots(array $post): void
+    {
+        $captured = $this->captureSubmission('eoy_vote', $post);
+
+        $ballot = [
+            'mvp_1' => '', 'mvp_2' => '', 'mvp_3' => '',
+            'six_1' => '', 'six_2' => '', 'six_3' => '',
+            'roy_1' => '', 'roy_2' => '', 'roy_3' => '',
+            'gm_1' => '', 'gm_2' => '', 'gm_3' => '',
+        ];
+        $this->assertSame(['Test Team', $ballot], $captured);
+        $this->assertSame([], $this->undefinedKeyWarnings);
+    }
+
+    public function testSubmitEoyVoteOnFailureRedisplaysEachPickInItsOwnSlot(): void
+    {
+        $this->arrangeSeason();
+
+        /** @var array<string, array<int, string>> $redisplayed */
+        $redisplayed = [];
+        $ballotView = self::createMock(\Voting\Contracts\VotingBallotViewInterface::class);
+        $ballotView->expects($this->once())->method('renderBallotForm')->willReturnCallback(
+            static function (string $formAction, string $voterTeamName, int $teamid, string $phase, array $categories, array $selections = []) use (&$redisplayed): string {
+                $redisplayed = $selections;
+                return '';
+            },
+        );
+
+        $svc = self::createStub(\Voting\Contracts\VotingSubmissionServiceInterface::class);
+        $svc->method('submitEoyVote')->willReturn(\Voting\SubmissionResult::withErrors(['Rejected.']));
+
+        $picks = [
+            'MVP' => [1 => 'mvp-1', 2 => 'mvp-2', 3 => 'mvp-3'],
+            'Six' => [1 => 'six-1', 2 => 'six-2', 3 => 'six-3'],
+            'ROY' => [1 => 'roy-1', 2 => 'roy-2', 3 => 'roy-3'],
+            'GM' => [1 => 'gm-1', 2 => 'gm-2', 3 => 'gm-3'],
+        ];
+        $controller = $this->makeController($ballotView, isAdmin: false, results: null, submissionService: $svc);
+        $_POST = $picks;
+        $this->stubCsrfToken('eoy_vote');
+
+        $this->runAction($controller, static fn (\Voting\VotingController $c) => $c->submitEoyVote('testgm'));
+
+        $this->assertSame($picks, $redisplayed);
+    }
+
     private function runMain(\Voting\VotingController $controller, string $user): string
     {
         return $this->runAction($controller, static fn (\Voting\VotingController $c) => $c->main($user));

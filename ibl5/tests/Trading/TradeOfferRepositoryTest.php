@@ -58,7 +58,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $cash->expects($this->never())->method('deleteTradeCashByOfferId');
         $this->mockDb->setMockTradeInfo([]);
 
-        $repo = new TradeOfferRepository($this->mockDb, 'iblhoops.net', $cash);
+        $repo = new TradeOfferRepository($this->mockDb, $cash);
 
         $this->assertFalse($repo->deleteTradeOffer(5));
         $this->assertQueryNotExecuted('DELETE FROM');

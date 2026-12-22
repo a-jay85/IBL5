@@ -25,6 +25,25 @@ use Validation\ValidationResultWithContext;
  */
 class TradeExecutionServiceTest extends TestCase
 {
+    private string|false $savedE2eTesting = false;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->savedE2eTesting = getenv('E2E_TESTING');
+        putenv('E2E_TESTING');
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->savedE2eTesting === false) {
+            putenv('E2E_TESTING');
+        } else {
+            putenv('E2E_TESTING=' . $this->savedE2eTesting);
+        }
+        parent::tearDown();
+    }
+
     /**
      * @param list<array<string, mixed>> $tradeRows
      */
@@ -142,11 +161,12 @@ class TradeExecutionServiceTest extends TestCase
     }
 
     /**
-     * 'test' approval lets any party accept, so the party gate is the only check
-     * that stops a non-party here.
+     * An honored 'test' approval lets any party accept, so the party gate is the
+     * only check that stops a non-party here.
      */
     public function testValidateAndExecuteRejectsNonPartyOnTestApprovalOffer(): void
     {
+        putenv('E2E_TESTING=1');
         $processor = $this->createMock(TradeProcessorInterface::class);
         $processor->expects($this->never())->method('processTrade');
 
@@ -229,11 +249,13 @@ class TradeExecutionServiceTest extends TestCase
 
     /**
      * Only the approval team may accept. Metros is a party in every case, so the
-     * party gate passes and the refusal comes from the approval check.
+     * party gate passes and the refusal comes from the approval check. E2E mode is
+     * on, so a 'test' row mixed with another value must still refuse.
      */
     #[DataProvider('approvalRefusalProvider')]
     public function testValidateAndExecuteRefusesUnlessApprovalIsActingTeam(string $approvalA, string $approvalB): void
     {
+        putenv('E2E_TESTING=1');
         $processor = $this->createMock(TradeProcessorInterface::class);
         $processor->expects(self::never())->method('processTrade');
 
@@ -260,11 +282,28 @@ class TradeExecutionServiceTest extends TestCase
         ];
     }
 
+    /** Production leaves E2E_TESTING unset, so a stored 'test' approval opens nothing. */
+    public function testValidateAndExecuteRefusesTestApprovalOutsideE2eRun(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::never())->method('processTrade');
+
+        $rows = [
+            ['approval' => 'test'] + $this->playerRow(1, 'Metros', 'Stars'),
+            ['approval' => 'test'] + $this->playerRow(2, 'Stars', 'Metros'),
+        ];
+
+        $result = $this->buildService($rows, processor: $processor)->validateAndExecute(1, 'Metros');
+
+        self::assertSame(['success' => false, 'error' => 'You are not authorized to act on this trade.'], $result);
+    }
+
     /**
-     * Localhost offers store 'test' on every row; any party may accept them.
+     * In an E2E run (E2E_TESTING=1), any party may accept an offer with 'test' on every row.
      */
     public function testValidateAndExecuteAcceptsWhenEveryRowIsTestApproval(): void
     {
+        putenv('E2E_TESTING=1');
         $processor = $this->createMock(TradeProcessorInterface::class);
         $processor->expects($this->once())
             ->method('processTrade')

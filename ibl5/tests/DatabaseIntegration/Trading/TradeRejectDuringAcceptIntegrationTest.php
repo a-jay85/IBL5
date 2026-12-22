@@ -140,7 +140,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
         $this->acceptConnection = $conn;
 
         $conn->begin_transaction();
-        $marked = (new TradeOfferRepository($conn, 'iblhoops.net'))->markTradeInfoCompleted($this->offerId);
+        $marked = (new TradeOfferRepository($conn))->markTradeInfoCompleted($this->offerId);
         self::assertSame(2, $marked);
         $conn->query(
             'BEGIN NOT ATOMIC DO SLEEP(' . self::COMMIT_DELAY_SECONDS . '); COMMIT; END',
@@ -171,7 +171,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
         $executionService->method('assertActingTeamIsParty')->willReturn(true);
 
         return new TradeDecisionService(
-            new TradeOfferRepository($this->db, 'iblhoops.net'),
+            new TradeOfferRepository($this->db),
             $executionService,
             self::createStub(TeamIdentityRepositoryInterface::class),
             $auditLogger,
@@ -194,7 +194,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
 
         $controller = new TradeDeclineController(
             $teams,
-            new TradeOfferRepository($this->db, 'iblhoops.net'),
+            new TradeOfferRepository($this->db),
             $keys,
             self::createStub(LoggerInterface::class)
         );
@@ -210,7 +210,7 @@ class TradeRejectDuringAcceptIntegrationTest extends DatabaseTestCase
     private function approvals(): array
     {
         return array_column(
-            (new TradeOfferRepository($this->db, 'iblhoops.net'))->getTradesByOfferId($this->offerId),
+            (new TradeOfferRepository($this->db))->getTradesByOfferId($this->offerId),
             'approval'
         );
     }

@@ -136,6 +136,7 @@ class TradeAcceptControllerTest extends WideUnitTestCase
 
     public function testReadsApprovalFromFirstPendingRowWhenACompletedRowComesFirst(): void
     {
+        putenv('E2E_TESTING=1');
         $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
         $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn([

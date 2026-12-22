@@ -31,9 +31,6 @@ class TradeExecutionService implements TradeExecutionServiceInterface
 {
     private const NOT_AUTHORIZED_ERROR = 'You are not authorized to act on this trade.';
 
-    /** Approval value TradeOfferRepository::insertTradeItem() stores when serverName is localhost. */
-    private const TEST_APPROVAL = 'test';
-
     public function __construct(
         private readonly TradeOfferRepositoryInterface $offerRepository,
         private readonly TradeProcessorInterface $processor,
@@ -117,9 +114,9 @@ class TradeExecutionService implements TradeExecutionServiceInterface
 
     /**
      * TradeOffer writes the listening team into `approval` on every row, so the
-     * acting team must equal that single value. Localhost offers store 'test' on
-     * every row and stay acceptable by any party. Fails closed: an empty value or
-     * mixed values refuse.
+     * acting team must equal that single value. An offer with 'test' on every row
+     * is open to any party only when TestApproval honors it (E2E runs). Fails
+     * closed: an empty value or mixed values refuse.
      *
      * @param list<TradeInfoRow> $rows pending rows only, non-empty
      */
@@ -130,7 +127,7 @@ class TradeExecutionService implements TradeExecutionServiceInterface
             $rows
         ));
 
-        return $approvals === [$actingTeam] || $approvals === [self::TEST_APPROVAL];
+        return $approvals === [$actingTeam] || (count($approvals) === 1 && TestApproval::isHonored($approvals[0]));
     }
 
     /**

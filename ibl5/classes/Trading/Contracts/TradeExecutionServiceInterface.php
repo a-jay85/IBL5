@@ -40,7 +40,8 @@ interface TradeExecutionServiceInterface
     /**
      * Run authz + N-party validation, then execute the trade atomically.
      *
-     * Sequence: authz gate -> build per-party cap/roster deltas from the offer's
+     * Sequence: authz gate -> approval gate (only the team in the pending rows'
+     * `approval` column may accept) -> build per-party cap/roster deltas from the offer's
      * trade_info rows -> validate every party's resulting cap and roster -> on
      * success call processTrade() (which owns the write transaction). On any
      * failure processTrade() is never entered.

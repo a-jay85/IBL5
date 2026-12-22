@@ -163,7 +163,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->getPlayerTeamId($pidA), 'no player may move on a self-accept');
         self::assertSame(2, $this->getPlayerTeamId($pidB));
 
-        $rows = (new TradeOfferRepository($this->db, 'localhost'))->getTradesByOfferId($offerId);
+        $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
         self::assertSame(['Stars', 'Stars'], array_column($rows, 'approval'));
 
         $accepted = $this->service->validateAndExecute($offerId, 'Stars');

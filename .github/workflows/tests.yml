@@ -850,6 +850,15 @@ jobs:
         run: |
           bin/test-check-gh-list-limit
           bin/check-gh-list-limit
+      # review-freshness-anchor: a review counted current because a commit date
+      # beats a time read from a comment's updated_at; an amend, a late push or
+      # a comment edit fools it (backlog#2406). Whole-tree over bin/. The harness
+      # runs first in the same step, so it never goes unwired.
+      - name: Check review freshness compares the reviewed head SHA
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-review-freshness-anchor
+          bin/check-review-freshness-anchor
       # relative-path-used-after-cd: a path argument or dirname "$0" read after a
       # repo-root cd resolves against the wrong directory (PRs #3702 and #3857).
       # The harness runs first in the same step, so it never goes unwired.

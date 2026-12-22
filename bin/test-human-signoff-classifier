@@ -1298,6 +1298,9 @@ want "wf: eval step reads issue events" "$GATE_BLOCK" '"repos/$GH_REPO/issues/$P
 want "wf: write job guards the record" "$WRITE_BLOCK" 'hs_record_write_ok "$APPROVED_AT" "$LABELS_NOW"'
 want "wf: gate publishes approved_at" "$GATE_BLOCK" 'approved_at: ${{ steps.eval.outputs.approved_at }}'
 # shellcheck disable=SC2016  # literal workflow text
+want "wf: approving label is bounded by the stub run" "$GATE_BLOCK" 'APPROVED_AT=$(hs_newest_label_at "$RUNNER_TEMP/hs-events.json" "${HS_STUB_CREATED_AT:-}")'
+want "wf: stub run created_at feeds the bound" "$GATE_BLOCK" 'HS_STUB_CREATED_AT: ${{ github.event.workflow_run.created_at }}'
+# shellcheck disable=SC2016  # literal workflow text
 want "wf: drop still deletes the label" "$WRITE_BLOCK" 'gh api --method DELETE "repos/$GH_REPO/issues/$PR/labels/human-approved"'
 
 # ---- trusted lib: both jobs load the classifier from master ----
@@ -1362,11 +1365,43 @@ run_write() {
     # shellcheck disable=SC2016  # expands in the child bash
     LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; rc=0; hs_record_write_ok "$@" || rc=$?; echo "WRITE_RC=$rc"' "$LIB" "$@" 2>&1)
 }
-# run_label_at <events_file> — prints LABEL_AT=<ts> LABEL_RC=<rc>.
+# run_label_at <events_file> [max_at] — prints LABEL_AT=<ts> LABEL_RC=<rc>.
 run_label_at() {
     # shellcheck disable=SC2016  # expands in the child bash
-    LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; rc=0; v=$(hs_newest_label_at "$1") || rc=$?; echo "LABEL_AT=$v LABEL_RC=$rc"' "$LIB" "$@" 2>&1)
+    LAST_OUT=$(bash -c 'set -euo pipefail; source "$0"; rc=0; v=$(hs_newest_label_at "$@") || rc=$?; echo "LABEL_AT=$v LABEL_RC=$rc"' "$LIB" "$@" 2>&1)
 }
+# B1-B8: the bounded label lookup (backlog#2353). T1 add, T2 remove, T3 re-add.
+LB_T1="2026-12-11T21:06:02Z"; LB_SA="2026-12-11T21:06:05Z"
+LB_T2="2026-12-11T21:08:00Z"; LB_T3="2026-12-11T21:10:00Z"; LB_SB="2026-12-11T21:10:03Z"
+mkdir -p "$T/lb"
+{ event_json labeled human-approved "$LB_T1"; event_json unlabeled human-approved "$LB_T2"
+  event_json labeled human-approved "$LB_T3"; } | jq -s . > "$T/lb/re.json"
+event_json labeled human-approved "$LB_T1" | jq -s . > "$T/lb/one.json"
+comment_json "$BOT" Bot "2026-12-11T21:11:00Z" "$(record_body "$A")" | jq -s . > "$T/lb/c.json"
+lb_at() { bash -c 'source "$0"; hs_newest_label_at "$@"' "$LIB" "$@" 2>/dev/null || true; }
+run_label_at "$T/lb/re.json" "$LB_SA"
+want "label-at bound: late run of the first add picks its own label" "$LAST_OUT" "LABEL_AT=$LB_T1 LABEL_RC=0"
+run_write "$(lb_at "$T/lb/re.json" "$LB_SA")" human-approved "$T/lb/re.json" "$T/lb/c.json"
+want "label-at bound: late run of the first add skips its write" "$LAST_OUT" "Record write: skip (newer-label)"
+want "label-at bound: late run of the first add write rc 1" "$LAST_OUT" "WRITE_RC=1"
+run_label_at "$T/lb/re.json" "$LB_SB"
+want "label-at bound: re-add run picks the re-add" "$LAST_OUT" "LABEL_AT=$LB_T3 LABEL_RC=0"
+run_write "$(lb_at "$T/lb/re.json" "$LB_SB")" human-approved "$T/lb/re.json" "$T/lb/c.json"
+want "label-at bound: re-add run writes" "$LAST_OUT" "WRITE_RC=0"
+run_label_at "$T/lb/one.json" "$LB_SA"
+want "label-at bound: single label is the run's own" "$LAST_OUT" "LABEL_AT=$LB_T1 LABEL_RC=0"
+run_write "$(lb_at "$T/lb/one.json" "$LB_SA")" human-approved "$T/lb/one.json" "$T/lb/c.json"
+want "label-at bound: single label writes" "$LAST_OUT" "WRITE_RC=0"
+run_label_at "$T/lb/one.json" "$LB_T1"
+want "label-at bound: a label at the bound counts" "$LAST_OUT" "LABEL_AT=$LB_T1 LABEL_RC=0"
+run_label_at "$T/lb/one.json" "2026-12-11T21:06:01Z"
+want "label-at bound: no label at or before the bound" "$LAST_OUT" "LABEL_AT= LABEL_RC=1"
+run_label_at "$T/lb/one.json" ""
+want "label-at bound: empty bound fails closed" "$LAST_OUT" "LABEL_RC=2"
+run_label_at "$T/lb/one.json" "not-a-date"
+want "label-at bound: bad bound fails closed" "$LAST_OUT" "LABEL_RC=2"
+run_label_at "$T/lb/re.json"
+want "label-at bound: one argument keeps the newest label" "$LAST_OUT" "LABEL_AT=$LB_T3 LABEL_RC=0"
 
 # R1-R11: the write-time guard. Approval time is the PR #3685 label event.
 wr_mk() { mkdir -p "$T/wr-$1"; printf '[]' > "$T/wr-$1/c.json"; event_json labeled human-approved "$LBL_AT" | jq -s . > "$T/wr-$1/e.json"; }
@@ -1872,6 +1907,27 @@ hs_wiring_case "wf: newer-head dispatch needs a posted record from a workflow_ru
 hs_wiring_case "wf: needs-a-human label waits for the write job" need-needs
 hs_wiring_case "wf: needs-a-human label skips when held" need-held
 hs_wiring_case "wf: write job grants actions: read and publishes recorded" write
+
+# mut_parses <text> — rc 0 when the text parses as bash. A mutant that does
+# not parse proves nothing: the run fails on a syntax error (backlog#2353).
+mut_parses() { bash -n <<< "$1" 2>/dev/null; }
+
+# lb_mut <name> <old> <new> <good_rc_and_time> <args>... — plant a bug in a copy
+# of the lib and require the bounded-lookup answer to change.
+lb_mut() {
+    local name="$1" old="$2" new="$3" good="$4" c mut got
+    shift 4
+    c=$(< "$LIB")
+    if [[ "$c" != *"$old"* ]]; then h_fail "mutant identical: label-at $name"; return; fi
+    mut="${c%%"$old"*}$new${c#*"$old"}"
+    if ! mut_parses "$mut"; then h_fail "mutant label-at $name: does not parse" "the edit broke the lib's syntax"; return; fi
+    printf '%s\n' "$mut" > "$T/lb/mut.sh"
+    got=$(bash -c 'source "$0"; rc=0; v=$(hs_newest_label_at "$@") || rc=$?; echo "$rc $v"' "$T/lb/mut.sh" "$@" 2>/dev/null) || true
+    if [ "$got" = "$good" ]; then h_fail "mutant label-at $name: caught" "still gave [$good]"; else h_pass "mutant label-at $name: caught"; fi
+}
+# shellcheck disable=SC2016  # literal jq text
+lb_mut swallowed-bound-error '($max | fromdateiso8601)' '(($max | fromdateiso8601?) // null)' "2 " "$T/lb/one.json" "not-a-date"
+lb_mut default-bound 'local val max_at=""' 'local val max_at="1970-01-01T00:00:00Z"' "0 $LB_T3" "$T/lb/re.json"
 
 # ds_wf_mut <old> <new> — a scratch copy with the first <old> replaced by <new>.
 # Prints the path; empty when <old> is absent.
@@ -4050,6 +4106,7 @@ ms_mut() { # name sed-expr mode trust_rc body want_verdict
     local blk
     blk=$(sed "$2" <<< "$MS_BLOCK")
     if [ "$blk" = "$MS_BLOCK" ]; then h_fail "mutant identical: merged-skip $1"; return; fi
+    if ! mut_parses "$blk"; then h_fail "mutant merged-skip $1: does not parse" "the sed edit broke the block's syntax"; return; fi
     ms_eval "$blk" "$3" "$4" "$5"
     if [ "$MS_VERDICT" = "$6" ]; then h_fail "mutant merged-skip $1: caught" "verdict still [$6]"; else h_pass "mutant merged-skip $1: caught"; fi
 }
@@ -4083,16 +4140,19 @@ mv_mut() { # name sed-expr mode action label want
     local blk
     blk=$(sed "$2" <<< "$MV_BLOCK")
     if [ "$blk" = "$MV_BLOCK" ]; then h_fail "mutant identical: moved-lookup $1"; return; fi
+    if ! mut_parses "$blk"; then h_fail "mutant moved-lookup $1: does not parse" "the sed edit broke the block's syntax"; return; fi
     if [ "$(mv_lookup "$blk" "$3" "$4" "$5")" = "$6" ]; then
         h_fail "mutant moved-lookup $1: caught" "lookup still gave [$6]"
     else
         h_pass "mutant moved-lookup $1: caught"
     fi
 }
-mv_mut no-fallback '/hs_resolve_moved_pr/d' run labeled human-approved 4689
+mv_mut no-fallback 's/PR=\$(hs_resolve_moved_pr .*$/:/' run labeled human-approved 4689
 mv_mut any-action 's/\[ "\${HS_ACTION:-}" = labeled \] && //' run unlabeled human-approved ""
 mv_mut any-label 's/ && \[ "\${HS_EVENT_LABEL:-}" = human-approved \]//' run labeled other ""
 mv_mut dispatch-too 's/ && \[ "\$MODE" = run \]//' dispatch labeled human-approved ""
+if mut_parses "$MV_BLOCK"; then h_pass "moved-lookup block parses"; else h_fail "moved-lookup block parses" "the unmutated block has a syntax error"; fi
+if mut_parses $'if true; then\nfi'; then h_fail "mut-parses: an empty if body does not parse"; else h_pass "mut-parses: an empty if body does not parse"; fi
 # The fallback sits after the first lookup and before the pr output and the hold exit.
 MV_R=$(command grep -n -F -m1 'else PR=$(hs_resolve_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""; fi' "$MV_WF" | cut -d: -f1)
 MV_F=$(command grep -n -F -m1 'PR=$(hs_resolve_moved_pr "$HEAD_SHA" hs_fetch_commit_pulls) || PR=""' "$MV_WF" | cut -d: -f1)

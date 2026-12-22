@@ -288,6 +288,7 @@ jobs:
           HS_EVENT_LABEL: ${{ needs.mark-pending.outputs.event_label }}
           HEAD_SHA: ${{ needs.mark-pending.outputs.head_sha }}
           PR_INPUT: ${{ needs.mark-pending.outputs.pr_input }}
+          HS_STUB_CREATED_AT: ${{ github.event.workflow_run.created_at }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           # Bounded wait for an in-flight approving run's record (ADR-0062 Update 2026-11-02).
@@ -450,13 +451,14 @@ jobs:
               "$ACTION" "$EVENT_LABEL" "$UI_VERDICT" "$LABELS" "$FP" "$COMMENTS" "$EVENTS" || true
           fi
 
-          # The approving run records its own label event time, so the write
-          # job can skip a record that a newer approval or revoke supersedes.
+          # The approving run records its own label event time: the newest
+          # human-approved label at or before its stub run started. A late run
+          # of an older add then loses to a re-add in the write job (backlog#2353).
           APPROVED_AT=""
           if [ "$HS_VERDICT" = "record" ]; then
             if { gh api --paginate --slurp "repos/$GH_REPO/issues/$PR/events" > "$RUNNER_TEMP/hs-event-pages.json" \
                  && jq 'add // []' "$RUNNER_TEMP/hs-event-pages.json" > "$RUNNER_TEMP/hs-events.json"; } \
-               && APPROVED_AT=$(hs_newest_label_at "$RUNNER_TEMP/hs-events.json"); then
+               && APPROVED_AT=$(hs_newest_label_at "$RUNNER_TEMP/hs-events.json" "${HS_STUB_CREATED_AT:-}"); then
               echo "Approving label event: $APPROVED_AT"
             else
               APPROVED_AT=""

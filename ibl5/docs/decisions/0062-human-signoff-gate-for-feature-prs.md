@@ -1,6 +1,6 @@
 ---
 description: Feature PRs (conventional-commit `feat:`) cannot merge until a human applies the `human-approved` label — a required CI check, not a convention, blocks auto-merge.
-last_verified: 2026-12-20
+last_verified: 2026-12-22
 ---
 
 # ADR-0062: Human sign-off gate for feature PRs
@@ -267,3 +267,9 @@ A `human-signoff` run queued before its PR merged can start after the merge. It 
 The evaluate step now calls `hs_head_pr_merged` in `bin/lib/human-signoff-classifier.sh` when no open PR resolved, the trigger stub is trusted (rc 0) and the run came from the trigger. The helper asks `commits/<sha>/pulls` for a PR with this head that merged into master. On a match the step writes `verdict=skip-merged`, logs a notice and leaves `pr` empty. The `human-signoff status` job skips that verdict, so the head keeps its newest status. That may be the `pending` that `mark-pending` posted at queue time. The label and fingerprint jobs already skip it.
 
 A lookup failure, a closed unmerged PR, a PR merged into another base, a changed trigger stub and a manual dispatch still hold. The `gh pr merge --admin` text stays on that hold only.
+
+## Update 2026-12-22: the approving run records the time of its own label event
+
+The evaluate job set `approved_at` from the newest `human-approved` labeled event on the PR. A run from an earlier add that finished after the re-add's run (its head already stale) then carried the re-add's time, passed the write-time `newer-label` check, and overwrote the re-add run's record.
+
+The evaluate step now passes the stub run's `created_at` (`github.event.workflow_run.created_at`) to `hs_newest_label_at`, which returns the newest labeled event at or before it. The late run gets its own label time, the existing `newer-label` check sees the re-add, and the late write is skipped. An empty or bad bound fails closed with an empty `approved_at`. `hs_drop_hold` still calls the helper with one argument. Backlog#2353.

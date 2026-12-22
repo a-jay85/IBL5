@@ -331,15 +331,24 @@ hs_await_record() {
     return 1
 }
 
-# hs_newest_label_at <events_json_file> — print created_at of the newest
-# `labeled` event for human-approved. The approving run captures it at eval
-# time as its own label event. rc 1: none. rc 2: unreadable, not an array,
-# or a bad timestamp.
+# hs_newest_label_at <events_json_file> [max_at] — print created_at of the
+# newest `labeled` event for human-approved. With max_at, only events at or
+# before max_at count: the approving run passes its stub run's created_at, so
+# it gets its own label event and never a later re-add (backlog#2353).
+# With one argument the newest event of all wins (hs_drop_hold).
+# rc 1: none. rc 2: unreadable, not an array, a bad timestamp, or an empty
+# or unparseable max_at.
 hs_newest_label_at() {
-    local val
-    if ! val=$(jq -r '
+    local val max_at=""
+    if [ "$#" -ge 2 ]; then
+        max_at="$2"
+        [ -n "$max_at" ] || { echo "hs_newest_label_at: empty bound" >&2; return 2; }
+    fi
+    if ! val=$(jq -r --arg max "$max_at" '
             if type != "array" then error("events payload is not an array") else . end
-            | [ .[] | select(.event == "labeled" and .label.name == "human-approved") ]
+            | (if $max == "" then null else ($max | fromdateiso8601) end) as $m
+            | [ .[] | select(.event == "labeled" and .label.name == "human-approved")
+                    | select($m == null or (.created_at | fromdateiso8601) <= $m) ]
             | sort_by(.created_at | fromdateiso8601) | last | .created_at // ""' "$1" 2>&1); then
         echo "hs_newest_label_at: cannot read $1: $val" >&2
         return 2

@@ -17,7 +17,7 @@ class CurrentSeasonViewTest extends TestCase
     }
 
     /**
-     * @return array{teamName: string, fka: ?string, wins: int, losses: int, arena: string, capacity: int, conference: string, conferencePosition: int, division: string, divisionPosition: int, divisionGB: float, home_record: string, away_record: string, lastWin: int, lastLoss: int}
+     * @return array{teamName: string, fka: ?string, wins: int, losses: int, arena: string, capacity: int, conference: string, conferencePosition: ?int, division: string, divisionPosition: ?int, divisionGB: float, home_record: string, away_record: string, lastWin: int, lastLoss: int}
      */
     private function buildData(
         string $teamName = 'Miami Heat',
@@ -27,9 +27,9 @@ class CurrentSeasonViewTest extends TestCase
         string $arena = 'American Airlines Arena',
         int $capacity = 19600,
         string $conference = 'Eastern',
-        int $conferencePosition = 3,
+        ?int $conferencePosition = 3,
         string $division = 'Atlantic',
-        int $divisionPosition = 1,
+        ?int $divisionPosition = 1,
         float $divisionGB = 0.0,
         string $home_record = '25-5',
         string $away_record = '15-15',
@@ -118,5 +118,37 @@ class CurrentSeasonViewTest extends TestCase
         // 11th (special case)
         $html = $this->view->render($this->buildData(conferencePosition: 11));
         $this->assertStringContainsString('(11th)', $html);
+    }
+
+    public function testRenderShowsConferenceNameWithoutOrdinalWhenPositionUnknown(): void
+    {
+        $html = $this->view->render($this->buildData(conferencePosition: null));
+
+        $this->assertStringContainsString('>Eastern</span>', $html);
+        $this->assertStringNotContainsString('Eastern (', $html);
+    }
+
+    public function testRenderShowsDivisionNameWithoutOrdinalWhenPositionUnknown(): void
+    {
+        $html = $this->view->render($this->buildData(divisionPosition: null));
+
+        $this->assertStringContainsString('>Atlantic</span>', $html);
+        $this->assertStringNotContainsString('Atlantic (', $html);
+    }
+
+    public function testRenderOmitsDivisionRowForBlankDivision(): void
+    {
+        $html = $this->view->render($this->buildData(division: '', divisionPosition: null));
+
+        $this->assertStringNotContainsString('>Division</span>', $html);
+        $this->assertStringContainsString('>Conference</span>', $html);
+    }
+
+    public function testRenderEscapesConferenceAndDivisionNames(): void
+    {
+        $html = $this->view->render($this->buildData(conference: '<b>c</b>', division: '<i>d</i>'));
+
+        $this->assertStringNotContainsString('<b>c</b>', $html);
+        $this->assertStringNotContainsString('<i>d</i>', $html);
     }
 }

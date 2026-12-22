@@ -68,66 +68,6 @@ class TeamRepository extends \Database\BaseMysqliRepository implements TeamRepos
     }
 
     /**
-     * @see TeamRepositoryInterface::getDivisionStandings()
-     * Tie order matches StandingsRepository::getStandingsByRegion(): games back, win %, clinch tier, wins, teamid. Head-to-head is not applied.
-     * @return list<PowerRow>
-     */
-    public function getDivisionStandings(string $division): array
-    {
-        /** @var list<PowerRow> */
-        return $this->fetchAll(
-            "SELECT s.teamid, s.team_name, s.league_record, s.wins, s.losses, s.pct,
-                s.conference, s.division, s.conf_record, s.div_record, s.div_gb,
-                s.home_record, s.away_record, s.games_unplayed,
-                p.ranking, p.last_win, p.last_loss, p.streak_type, p.streak,
-                p.sos, p.remaining_sos
-            FROM `ibl_standings` s
-            JOIN `ibl_power` p ON s.teamid = p.teamid
-            WHERE s.division = ?
-            ORDER BY s.div_gb ASC,
-                s.pct DESC,
-                (COALESCE(s.clinched_league, 0) * 4
-                 + COALESCE(s.clinched_conference, 0) * 3
-                 + COALESCE(s.clinched_division, 0) * 2
-                 + COALESCE(s.clinched_playoffs, 0)) DESC,
-                s.wins DESC,
-                s.teamid ASC",
-            "s",
-            $division
-        );
-    }
-
-    /**
-     * @see TeamRepositoryInterface::getConferenceStandings()
-     * Tie order matches StandingsRepository::getStandingsByRegion(): games back, win %, clinch tier, wins, teamid. Head-to-head is not applied.
-     * @return list<PowerRow>
-     */
-    public function getConferenceStandings(string $conference): array
-    {
-        /** @var list<PowerRow> */
-        return $this->fetchAll(
-            "SELECT s.teamid, s.team_name, s.league_record, s.wins, s.losses, s.pct,
-                s.conference, s.division, s.conf_record, s.div_record, s.div_gb,
-                s.home_record, s.away_record, s.games_unplayed,
-                p.ranking, p.last_win, p.last_loss, p.streak_type, p.streak,
-                p.sos, p.remaining_sos
-            FROM `ibl_standings` s
-            JOIN `ibl_power` p ON s.teamid = p.teamid
-            WHERE s.conference = ?
-            ORDER BY s.conf_gb ASC,
-                s.pct DESC,
-                (COALESCE(s.clinched_league, 0) * 4
-                 + COALESCE(s.clinched_conference, 0) * 3
-                 + COALESCE(s.clinched_division, 0) * 2
-                 + COALESCE(s.clinched_playoffs, 0)) DESC,
-                s.wins DESC,
-                s.teamid ASC",
-            "s",
-            $conference
-        );
-    }
-
-    /**
      * @see TeamRepositoryInterface::getChampionshipBanners()
      * @return list<BannerRow>
      */

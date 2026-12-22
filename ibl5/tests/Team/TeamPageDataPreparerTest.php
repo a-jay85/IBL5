@@ -58,6 +58,23 @@ class TeamPageDataPreparerTest extends TestCase
         );
     }
 
+    /**
+     * @return array<string, mixed> full getAllStandings() row (BulkStandingsRow)
+     */
+    private static function bulkRow(int $teamid, string $name, string $conference, string $division, string $pct, int $wins): array
+    {
+        return [
+            'teamid' => $teamid, 'team_name' => $name, 'league_record' => '', 'pct' => $pct,
+            'conf_gb' => '0.0', 'div_gb' => '0.0', 'conf_record' => '', 'div_record' => '',
+            'home_record' => '', 'away_record' => '', 'games_unplayed' => 0,
+            'conf_magic_number' => 0, 'div_magic_number' => 0,
+            'clinched_conference' => 0, 'clinched_division' => 0,
+            'clinched_playoffs' => 0, 'clinched_league' => 0,
+            'wins' => $wins, 'homeGames' => 0, 'awayGames' => 0,
+            'conference' => $conference, 'division' => $division, 'color1' => '', 'color2' => '',
+        ];
+    }
+
     /** @return array<string, mixed> one ibl_banners-shaped row (BannerRow) */
     private static function bannerRow(int $year, int $type, string $bannerName = 'Bulls'): array
     {
@@ -396,9 +413,9 @@ class TeamPageDataPreparerTest extends TestCase
     // prepareCurrentSeasonData: standings and power data
     // -------------------------------------------------------------------------
 
-    public function testPrepareCurrentSeasonDataDefaultsPositionsToOneWhenTeamAbsentFromStandings(): void
+    public function testPrepareCurrentSeasonDataPositionsAreOneWhenTeamLeadsStandings(): void
     {
-        $standings = [self::standingRow('Nets', 2), self::standingRow('Celtics', 3)];
+        $standings = [self::standingRow('Bulls', 1), self::standingRow('Nets', 2), self::standingRow('Celtics', 3)];
         $preparer = $this->buildPreparer($this->currentSeasonRepo(), standingsRepo: $this->standingsRepo($standings, $standings));
 
         $result = $preparer->prepareCurrentSeasonData(self::bullsTeam());
@@ -463,12 +480,11 @@ class TeamPageDataPreparerTest extends TestCase
     {
         $repo = self::createMock(TeamRepositoryInterface::class);
         $repo->method('getTeamPowerData')->willReturn(self::powerRow());
-        $repo->expects($this->never())->method('getDivisionStandings');
-        $repo->expects($this->never())->method('getConferenceStandings');
         $repo->expects($this->once())->method('getFranchiseSeasons')->with(1)->willReturn([]);
 
         $regions = [];
         $standingsRepo = $this->createMock(StandingsRepositoryInterface::class);
+        $standingsRepo->expects($this->never())->method('getAllStandings');
         $standingsRepo->expects($this->exactly(2))
             ->method('getStandingsByRegion')
             ->willReturnCallback(static function (string $region) use (&$regions): array {
@@ -501,49 +517,71 @@ class TeamPageDataPreparerTest extends TestCase
         $this->assertSame(1, $result['conferencePosition']);
     }
 
-    public function testCurrentSeasonPositionFallsBackToTeamRepositoryForUnknownRegion(): void
+    public function testCurrentSeasonPositionRanksUnlistedRegionFromAllStandings(): void
     {
-        $repo = self::createStub(TeamRepositoryInterface::class);
-        $repo->method('getTeamPowerData')->willReturn(self::powerRow(['division' => 'Group A', 'conference' => 'Olympic']));
-        $repo->method('getDivisionStandings')->willReturn([
-            self::standingRow('Nets', 2),
-            self::standingRow('Celtics', 3),
-            self::standingRow('Bulls', 1),
-        ]);
-        $repo->method('getFranchiseSeasons')->willReturn([]);
-
         $standingsRepo = $this->createMock(StandingsRepositoryInterface::class);
+        $standingsRepo->expects($this->once())->method('getAllStandings')->willReturn([
+            self::bulkRow(2, 'Eagles', 'Group A', '', '0.750', 3),
+            self::bulkRow(1, 'Bulls', 'Group A', '', '0.500', 2),
+            self::bulkRow(4, 'Coqs', 'Group B', '', '0.900', 9),
+        ]);
         $standingsRepo->expects($this->never())->method('getStandingsByRegion');
         $standingsRepo->expects($this->never())->method('getSeriesRecords');
+        $repo = $this->currentSeasonRepo([], ['conference' => 'Group A', 'division' => '']);
 
         $result = $this->buildPreparer($repo, standingsRepo: $standingsRepo)->prepareCurrentSeasonData(self::bullsTeam());
 
         $this->assertNotNull($result);
-        $this->assertSame(3, $result['divisionPosition']);
+        $this->assertSame(2, $result['conferencePosition']);
     }
 
-    public function testCurrentSeasonPositionDefaultsToOneWhenTeamMissingFromUnknownRegion(): void
+    public function testCurrentSeasonPositionIsNullForBlankRegion(): void
     {
-        $repo = self::createStub(TeamRepositoryInterface::class);
-        $repo->method('getTeamPowerData')->willReturn(self::powerRow(['division' => 'Group A', 'conference' => 'Olympic']));
-        $repo->method('getDivisionStandings')->willReturn([
-            self::standingRow('Nets', 2),
-            self::standingRow('Celtics', 3),
+        $standingsRepo = $this->createMock(StandingsRepositoryInterface::class);
+        $standingsRepo->expects($this->once())->method('getAllStandings')->willReturn([
+            self::bulkRow(2, 'Eagles', 'Group A', '', '0.750', 3),
+            self::bulkRow(1, 'Bulls', 'Group A', '', '0.500', 2),
         ]);
-        $repo->method('getConferenceStandings')->willReturn([
-            self::standingRow('Knicks', 4),
-        ]);
-        $repo->method('getFranchiseSeasons')->willReturn([]);
+        $repo = $this->currentSeasonRepo([], ['conference' => 'Group A', 'division' => '']);
 
-        $result = $this->buildPreparer($repo, standingsRepo: self::createStub(StandingsRepositoryInterface::class))
-            ->prepareCurrentSeasonData(self::bullsTeam());
+        $result = $this->buildPreparer($repo, standingsRepo: $standingsRepo)->prepareCurrentSeasonData(self::bullsTeam());
+
+        $this->assertNotNull($result);
+        $this->assertNull($result['divisionPosition']);
+    }
+
+    public function testAllStandingsLoadedOncePerPreparer(): void
+    {
+        $standingsRepo = $this->createMock(StandingsRepositoryInterface::class);
+        $standingsRepo->expects($this->once())->method('getAllStandings')->willReturn([
+            self::bulkRow(1, 'Bulls', 'Group A', 'Pool 1', '0.500', 2),
+        ]);
+        $repo = $this->currentSeasonRepo([], ['conference' => 'Group A', 'division' => 'Pool 1']);
+
+        $result = $this->buildPreparer($repo, standingsRepo: $standingsRepo)->prepareCurrentSeasonData(self::bullsTeam());
 
         $this->assertNotNull($result);
         $this->assertSame(1, $result['divisionPosition']);
         $this->assertSame(1, $result['conferencePosition']);
     }
 
-    public function testCurrentSeasonPositionDefaultsToOneWhenTeamMissingFromRegion(): void
+    public function testCurrentSeasonPositionIsNullWhenTeamMissingFromUnlistedRegion(): void
+    {
+        $standingsRepo = $this->createMock(StandingsRepositoryInterface::class);
+        $standingsRepo->expects($this->once())->method('getAllStandings')->willReturn([
+            self::bulkRow(2, 'Eagles', 'Group A', 'Pool 1', '0.750', 3),
+            self::bulkRow(4, 'Coqs', 'Group A', 'Pool 1', '0.250', 1),
+        ]);
+        $repo = $this->currentSeasonRepo([], ['conference' => 'Group A', 'division' => 'Pool 1']);
+
+        $result = $this->buildPreparer($repo, standingsRepo: $standingsRepo)->prepareCurrentSeasonData(self::bullsTeam());
+
+        $this->assertNotNull($result);
+        $this->assertNull($result['divisionPosition']);
+        $this->assertNull($result['conferencePosition']);
+    }
+
+    public function testCurrentSeasonPositionIsNullWhenTeamMissingFromRegion(): void
     {
         $rows = [self::standingRow('Nets', 2), self::standingRow('Celtics', 3)];
         $standingsRepo = self::createStub(StandingsRepositoryInterface::class);
@@ -553,8 +591,8 @@ class TeamPageDataPreparerTest extends TestCase
         $result = $preparer->prepareCurrentSeasonData(self::bullsTeam());
 
         $this->assertNotNull($result);
-        $this->assertSame(1, $result['divisionPosition']);
-        $this->assertSame(1, $result['conferencePosition']);
+        $this->assertNull($result['divisionPosition']);
+        $this->assertNull($result['conferencePosition']);
     }
 
     public function testSeriesRecordsLoadedOncePerPreparer(): void

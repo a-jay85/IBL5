@@ -842,10 +842,10 @@ R_SHA="$DSHA"
 R_PENDING="$(sed -n 's/^IGNORE_PENDING_CHECKS="\${IGNORE_PENDING_CHECKS:-\([^}]*\)}".*/\1/p' "$PROMOTE_SCRIPT")"
 R_FAILED="$(sed -n 's/^IGNORE_FAILED_CHECKS="\${IGNORE_FAILED_CHECKS:-\([^}]*\)}".*/\1/p' "$PROMOTE_SCRIPT")"
 # expect() compares exit codes with -eq, so the string defaults use a plain test.
-if [ "$R_PENDING" = "Aggregate check status,recheck,recap,reviewer-eval-grow" ]; then h_pass "R0-promote-pending-default"
-else h_fail "R0-promote-pending-default" "want [Aggregate check status,recheck,recap,reviewer-eval-grow], got [$R_PENDING]"; fi
-if [ "$R_FAILED" = "Aggregate check status,recheck,recap,reviewer-eval-grow" ]; then h_pass "R0-promote-failed-default"
-else h_fail "R0-promote-failed-default" "want [Aggregate check status,recheck,recap,reviewer-eval-grow], got [$R_FAILED]"; fi
+if [ "$R_PENDING" = "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy" ]; then h_pass "R0-promote-pending-default"
+else h_fail "R0-promote-pending-default" "want [Aggregate check status,recheck,recap,reviewer-eval-grow,deploy], got [$R_PENDING]"; fi
+if [ "$R_FAILED" = "Aggregate check status,recheck,recap,reviewer-eval-grow,deploy" ]; then h_pass "R0-promote-failed-default"
+else h_fail "R0-promote-failed-default" "want [Aggregate check status,recheck,recap,reviewer-eval-grow,deploy], got [$R_FAILED]"; fi
 
 r_run() { # <fixture-file>; sets r_out and r_rc
   r_rc=0
@@ -907,6 +907,36 @@ printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion
 r_run "$TMP/R-recap-near-miss.json"
 expect     "R9-recap-near-miss-blocks"        1 "$r_rc"
 expect_out "R9-recap-near-miss-detail"        "checks failed: recap-foo (failure)" "$r_out"
+
+# R10. Pages deploy failed (tests no code), real tests green -> passes
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"deploy","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-deploy-failed.json"
+r_run "$TMP/R-deploy-failed.json"
+expect     "R10-deploy-failed-passes"         0 "$r_rc"
+expect_out "R10-deploy-failed-logs-ignore"    "ignoring failed: deploy (failure)" "$r_out"
+
+# R11. Pages deploy pending, real tests green -> passes
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"deploy","status":"in_progress","conclusion":null,"completed_at":null,"started_at":"2026-11-16T10:02:00Z"}]}' > "$TMP/R-deploy-pending.json"
+r_run "$TMP/R-deploy-pending.json"
+expect     "R11-deploy-pending-passes"        0 "$r_rc"
+expect_out "R11-deploy-pending-logs-ignore"   "ignoring while pending: deploy" "$r_out"
+
+# R12. deploy failed AND phpunit failure -> the real red still blocks
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"deploy","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-deploy-real-red.json"
+r_run "$TMP/R-deploy-real-red.json"
+expect     "R12-deploy-plus-real-red-blocks"  1 "$r_rc"
+expect_out "R12-deploy-plus-real-red-detail"  "checks failed: phpunit (failure)" "$r_out"
+
+# R13. the real prod deploy check is "Build and Deploy"; failed, it still blocks
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"deploy","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"},{"name":"Build and Deploy","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:03:00Z","started_at":"2026-11-16T10:01:00Z"}]}' > "$TMP/R-build-and-deploy-failed.json"
+r_run "$TMP/R-build-and-deploy-failed.json"
+expect     "R13-build-and-deploy-blocks"      1 "$r_rc"
+expect_out "R13-build-and-deploy-detail"      "checks failed: Build and Deploy (failure)" "$r_out"
+
+# R14. near-miss case: a failed capital-D Deploy is not ignored
+printf '%s\n' '{"check_runs":[{"name":"phpunit","status":"completed","conclusion":"success","completed_at":"2026-11-16T10:00:00Z","started_at":"2026-11-16T09:00:00Z"},{"name":"Deploy","status":"completed","conclusion":"failure","completed_at":"2026-11-16T10:02:00Z","started_at":"2026-11-16T10:01:30Z"}]}' > "$TMP/R-deploy-near-miss-case.json"
+r_run "$TMP/R-deploy-near-miss-case.json"
+expect     "R14-deploy-near-miss-case-blocks" 1 "$r_rc"
+expect_out "R14-deploy-near-miss-case-detail" "checks failed: Deploy (failure)" "$r_out"
 
 # ============================================================
 # Part C — gate-level range rule and paged check-runs

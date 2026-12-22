@@ -986,7 +986,7 @@ INSERT INTO ibl_rcb_alltime_records (scope, teamid, record_type, stat_category, 
 -- ============================================================
 -- award History (ibl_awards — searched by AwardHistory module)
 -- award names must contain 'MVP' for test search, and player
--- names must match ibl_plr.name for pid JOIN.
+-- pid is set by an UPDATE further down; non-player names keep a NULL pid.
 -- ============================================================
 
 INSERT INTO ibl_awards (year, award, name) VALUES
@@ -2265,11 +2265,17 @@ ON DUPLICATE KEY UPDATE winner = VALUES(winner);
 -- AwardHistory deterministic name-vs-year sort (award-history.spec.ts).
 -- Unique award token "E2E Sort Award" isolates exactly two rows so a
 -- name-sort (Alpha before Zeta) is observably distinct from a year-sort
--- (2024 Zeta before 2025 Alpha). LEFT JOIN to ibl_plr means non-player
+-- (2024 Zeta before 2025 Alpha). The pid UPDATE below means non-player
 -- names still render (pid NULL), so no ibl_plr rows are required.
 INSERT INTO ibl_awards (year, award, name) VALUES
   (2024, 'E2E Sort Award', 'Zeta Award Winner'),
   (2025, 'E2E Sort Award', 'Alpha Award Winner');
+
+-- The seed loads after migrations, so the pid backfill never sees these rows. Set pid here.
+UPDATE ibl_awards a
+  JOIN (SELECT name, MIN(pid) AS pid FROM ibl_plr GROUP BY name HAVING COUNT(*) = 1) p ON p.name = a.name
+   SET a.pid = p.pid
+ WHERE a.pid IS NULL;
 
 -- SeasonHighs playoff-window box score (season-highs.spec.ts seasonPhase=Playoffs).
 -- Playoff window is {endingYear}-06-01..-06-30 (Season::IBL_PLAYOFF_MONTH=6).

@@ -320,6 +320,7 @@ return [
     // Awards tables (8 columns across 5 tables).
     new SchemaAssertion('ibl_awards', 'award'),
     new SchemaAssertion('ibl_awards', 'table_id'),
+    new SchemaAssertion('ibl_awards', 'pid'),
     new SchemaAssertion('ibl_gm_awards', 'award'),
     new SchemaAssertion('ibl_gm_awards', 'table_id'),
     new SchemaAssertion('ibl_gm_history', 'award'),

@@ -158,6 +158,64 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         $controller->handle(['offerId' => '7'], [], $responder, ['discord_user_id' => '123456789']);
     }
 
+    /**
+     * Runs an accept whose pending rows exist at the first read and whose processTrade() then fails.
+     *
+     * @param array{success: bool, error?: string} $processorResult
+     */
+    private function assertProcessorFailureMapsTo(array $processorResult, int $status, string $code, string $message): void
+    {
+        putenv('E2E_TESTING=1');
+        $commonStub = self::createStub(TeamIdentityRepositoryInterface::class);
+        $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([
+            ['approval' => 'test', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
+        ]);
+        $processor = $this->createMock(\Trading\Contracts\TradeProcessorInterface::class);
+        $processor->expects($this->once())
+            ->method('processTrade')
+            ->with(7)
+            ->willReturn($processorResult);
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->never())->method('success');
+        $responder->expects($this->once())
+            ->method('error')
+            ->with($status, $code, $message);
+
+        $controller = new TradeAcceptController($commonStub, $offerRepo, $processor, $this->apiKeys());
+        $controller->handle(['offerId' => '7'], [], $responder, ['discord_user_id' => '123456789']);
+    }
+
+    public function testReturns404WhenOfferIsProcessedDuringAccept(): void
+    {
+        $this->assertProcessorFailureMapsTo(
+            ['success' => false, 'error' => \Trading\Contracts\TradeProcessorInterface::NO_TRADE_DATA_ERROR],
+            404,
+            'not_found',
+            'Trade offer not found or already processed.'
+        );
+    }
+
+    public function testReturns500WhenProcessorFailsForAnotherReason(): void
+    {
+        $this->assertProcessorFailureMapsTo(
+            ['success' => false, 'error' => 'A traded player changed teams.'],
+            500,
+            'processing_error',
+            'A traded player changed teams.'
+        );
+    }
+
+    public function testReturns500WithDefaultMessageWhenProcessorGivesNoError(): void
+    {
+        $this->assertProcessorFailureMapsTo(
+            ['success' => false],
+            500,
+            'processing_error',
+            'Failed to process trade.'
+        );
+    }
+
     public function testReturns403WhenDiscordIdDoesNotMatchGm(): void
     {
         $this->suppressErrorLog();

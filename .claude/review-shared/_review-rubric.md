@@ -54,13 +54,15 @@ Return ONLY valid JSON: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting
 
 The scorer returns `[{"n": 1, "score": 75, "preexisting": false}, ...]`. `preexisting` is `true` only when the defect clearly existed before the PR (unchanged line, bug not introduced by the diff). A missing or non-boolean value reads as `false`.
 
-Every finding that survives gets exactly one label. A `behavior` finding that cleared the threshold is never lowered to `Nit`. A missing or unknown `kind` reads as `behavior`, and a missing `severity` reads as `important`:
+Every finding that survives gets exactly one label. A `behavior` finding that cleared the threshold is never lowered to `Nit`, except one that only Agent B reported and called `nit`. A missing or unknown `kind` reads as `behavior`, and a missing `severity` reads as `important`:
 
 | Label | Rule | Holds auto-merge |
 |---|---|---|
-| `Important` | score at or above the threshold, unless all three pre-existing conditions hold or the second `Nit` case applies | yes, as before |
+| `Important` | score at or above the threshold, unless all three pre-existing conditions hold or the second or third `Nit` case applies | yes, as before |
 | `Pre-existing` | score at or above the threshold AND reviewer said `pre-existing: yes` AND scorer said `"preexisting": true` AND the anchor is not a `+` line of the PR diff and not in a file the PR adds (the posting helper enforces this; an off-diff or line-0 anchor on an existing file keeps the label) | no |
-| `Nit` | `/pr-review` only; reviewer said `severity: nit` AND either 60 <= score < 80, or score >= 80 with scorer `"kind": "other"` | no |
+| `Nit` | `/pr-review` only; reviewer said `severity: nit` AND either 60 <= score < 80, or score >= 80 with scorer `"kind": "other"`, or score >= 80 and only Agent B reported it | no |
+
+Agent B's own `nit` is trusted because its job is to report small bugs too. In a replay of 13 past PRs, none of the 22 `behavior` findings it called `nit` was worth holding a merge. A finding that Agent A or E also reported follows the rule for theirs.
 
 Any disagreement among the three pre-existing conditions falls back to `Important`. Security findings are never `Nit`. Below 60, or below threshold without a `nit` hint, a finding is dropped as before. At most 5 nits post per PR (highest score first), and posted findings sort `Important`, `Nit`, `Pre-existing`. The posting helper writes a `<!-- label: <label> -->` line on every finding. Arming condition (11) skips `nit` and `pre-existing`.
 

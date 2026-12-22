@@ -277,8 +277,6 @@ PINNED_EXPECTED = {
         ("ibl5/classes/Updater/Steps/RefreshIblHistStep.php", 132, 137)],
     "player-articles-like-double-escaped": [
         ("ibl5/modules/Player/articles.php", 11, 12)],
-    "playoff-series-invalid-group-by": [
-        ("ibl5/classes/Updater/Steps/RefreshPlayoffSeriesResultsStep.php", 78, 78)],
     "ratings-diff-label-ignores-baseline-fallback": [
         ("ibl5/classes/TrainingCampRatingsDiff/TrainingCampRatingsDiffView.php", 90, 90)],
     "saved-dc-sum-is-int": [
@@ -294,18 +292,15 @@ PINNED_EXPECTED = {
         ("bin/check-plan", 1535, 1536), ("bin/check-plan", 1548, 1548)],
     "migrations-readme-timestamp-names": [
         ("ibl5/migrations/README.md", 89, 89)],
-    "plan-prompt-prints-block": [
-        (".claude/skills/plan-prompt/SKILL.md", 52, 53),
-        (".claude/skills/plan-prompt/SKILL.md", 113, 113)],
 }
 
 
-# The 13 cases that seeded the corpus. The weekly growth job adds cases beside them.
+# The seed cases that are still confirmed. The weekly growth job adds cases beside them.
 SEED_CONFIRMED_IDS = frozenset({
     'backlog-file-line-matches-hosts-and-times', 'check-plan-read-only-marker-position',
     'depth-chart-log-after-commit', 'ibl-hist-conf-finals-ranked-below-early-rounds',
-    'migrations-readme-timestamp-names', 'plan-prompt-prints-block',
-    'player-articles-like-double-escaped', 'playoff-series-invalid-group-by',
+    'migrations-readme-timestamp-names',
+    'player-articles-like-double-escaped',
     'ratings-diff-label-ignores-baseline-fallback', 'saved-dc-sum-is-int',
     'table-dropdown-unencoded-param', 'team-page-missing-pick-team',
     'trade-preview-unbounded-cash-years'})
@@ -316,6 +311,17 @@ def test_seed_cases_stay_confirmed():
     confirmed_ids = {c["id"] for c in confirmed}
     assert SEED_CONFIRMED_IDS <= confirmed_ids, sorted(SEED_CONFIRMED_IDS - confirmed_ids)
     assert len(confirmed) >= len(SEED_CONFIRMED_IDS)
+
+
+# Rows a hand check found are not bugs of their PR. They stay in the file as unconfirmed,
+# because the growth job skips a pair it already holds and would add a deleted row again.
+NOT_BUGS = frozenset({
+    'bug-pr3727-simrecapcontextrepository', 'plan-prompt-prints-block',
+    'playoff-series-invalid-group-by'})
+
+
+def test_rows_that_are_not_bugs_stay_unconfirmed():
+    assert {cid: _real_case(cid)["status"] for cid in NOT_BUGS} == dict.fromkeys(NOT_BUGS, "unconfirmed")
 
 
 def test_real_corpus_expected_ranges_pinned():

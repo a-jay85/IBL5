@@ -66,12 +66,13 @@ Do not Read the agent definition files yourself. Each agent reads its own, so a 
 | Agent | First line of its prompt |
 |---|---|
 | A | `Read <root>/.claude/review-shared/_review-agents.md first. You are Agent A. Follow § Common preamble, § Per-finding fields and § Agent A.` Then name the sections to run and the sections to skip. |
+| B | `Read <root>/.claude/review-shared/_bug-hunt-agent.md first. You are Agent B. Follow the whole file.` |
 | C | `You are Agent C. First run: sed -n '/^## Agent C/,$p' <root>/.claude/review-shared/_review-agents.md. Follow what it prints and do not Read the whole file.` |
 | E | `Read <root>/.claude/review-shared/_shell-workflow-agent.md first. You are Agent E. Follow the whole file. Your diff is not pre-sliced, so skip sections outside your scope.` |
 
 Do not restate or summarize the definitions in the prompt. If an agent reports that it could not read its file, Read that file and launch the agent again with the text in its prompt.
 
-Agents A and E close each finding with one metadata line: `severity`, `pre-existing`, `bug class`, `other instances`. Carry those fields into Step 4 and Step 6.
+Agents A, B and E close each finding with one metadata line: `severity`, `pre-existing`, `bug class`, `other instances`. Carry those fields into Step 4 and Step 6.
 
 Launch applicable agents in parallel. Each agent receives:
 - Its first line from the table above
@@ -81,6 +82,7 @@ Launch applicable agents in parallel. Each agent receives:
 
 **Model tiers** (see `agent-tiering.md` for rationale):
 - Agent A (Architecture + Bug detection + DB performance + Git history + Code comments): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Skip only when there are no code files and no code comments in the diff. Omit Sections 1 to 3 on an engine-only diff, the DB section if no PHP, the git-history section if there is no PHP or 50 or fewer PHP lines changed, and the code-comments section if the diff has no code comments.
+- Agent B (Bug hunter): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Always launch it, on a docs-only PR too.
 - Agent C (Previous PRs): **Haiku**. Skip if no modified (non-added) files.
 - Agent E (Shell / Workflow / Agent-prose): **Sonnet 5.6** (`subagent_type: "sonnet-5-6"`, omit `model`). Skip unless the Step 2b file list contains a file under a `bin/` directory, a `*.sh`, a `.github/workflows/*.yml`, or a `.claude/**.md`.
 
@@ -90,7 +92,7 @@ Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
 **Read** `.claude/review-shared/_review-rubric.md` with `limit: 250` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.
 
-Collect all issues found in Step 3 into a numbered list. Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md` (not the Scoring scale, the full Automatic Zero or false-positive lists, because review agents have already filtered those). Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
+Collect all issues found in Step 3 into a numbered list. Agents A, B and E can report the same defect. When two findings name the same cause at the same place, keep one entry: the one with the clearest failing input, with `severity: important` if either said so. Note on each entry which agents reported it, because Step 5 needs that. Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md` (not the Scoring scale, the full Automatic Zero or false-positive lists, because review agents have already filtered those). Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
 
 Shape: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting": false}]`.
 
@@ -98,7 +100,7 @@ Parse the JSON response and assign scores back to each issue.
 
 ## Step 5: Filter
 
-Classify per `_review-rubric.md` § Pre-existing defects and labels (Important at `>= 80`; Pre-existing only when reviewer, scorer, and a context-line anchor all agree; Nit when the reviewer said `nit` and either 60 <= score < 80, or score >= 80 with `kind: other`). If nothing remains, skip to Step 7 with "no issues found".
+Classify per `_review-rubric.md` § Pre-existing defects and labels (Important at `>= 80`; Pre-existing only when reviewer, scorer, and a context-line anchor all agree; Nit when the reviewer said `nit` and either 60 <= score < 80, or score >= 80 with `kind: other`, or score >= 80 when only Agent B reported it). If nothing remains, skip to Step 7 with "no issues found".
 
 ## Step 6: Re-check eligibility
 

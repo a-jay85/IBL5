@@ -647,6 +647,11 @@ job got. Then launch a new round with chores that deal with what stopped it. For
 the chores of a job that ran out of time, and start from the work it left. When nothing shows
 what stopped it, make finding that out the first chore.
 
+Launch that find-the-cause round only once. When it also ends stuck and nothing shows why,
+launch no more rounds for that problem, even though the new chores name the blocker. Tell the
+owner about it as any other blocker, below. This puts no limit on rounds that change the PR or
+have a known cause to deal with.
+
 When no new round can start, tell the owner once per blocker:
 
 - The blocker is a decision the Rules section gives to the owner, or the job could not carry

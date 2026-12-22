@@ -130,13 +130,13 @@ def test_repeat_run_arms_and_records_no_hold(monkeypatch, tmp_path):
     monkeypatch.setenv("HOLDREPEAT_DM_CMD", str(script))
     monkeypatch.setattr(holdrepeat, "fingerprint", lambda *a, **k: "fp-const")
     state = tmp_path / "state"
-    cond7 = [types.SimpleNamespace(number=7, name="plan_auto_merge_false", blocked=True,
-                                   reason="plan sets auto_merge: false")]
+    cond3 = [types.SimpleNamespace(number=3, name="unresolved-MISSING-items", blocked=True,
+                                   reason="MISSING: t.php")]
     # The state a prior held run (two observations, DM already sent) leaves behind.
     for n in (1, 2):
-        holdrepeat.observe(str(state), slug, armed=False, conditions=cond7,
+        holdrepeat.observe(str(state), slug, armed=False, conditions=cond3,
                            fingerprint="fp-const", pr=1, now=f"2026-10-02T00:00:0{n}Z")
-    holdrepeat.mark_dm_sent(str(state), slug, holdrepeat.structural_key(cond7))
+    holdrepeat.mark_dm_sent(str(state), slug, holdrepeat.structural_key(cond3))
     before = holdrepeat.load_record(str(state), slug)
     assert before is not None
 
@@ -151,7 +151,7 @@ def test_repeat_run_arms_and_records_no_hold(monkeypatch, tmp_path):
         "labels": [], "final_state": "OPEN",
         "checks_outcome": {"exit": 0, "failed": []},
         "verify": {"phpunit": "OK (1 test)", "phpstan": "[OK] No errors"},
-        "plan_content": "---\nauto_merge: false\n---\n# Synthetic plan\n\nBody.\n",
+        "plan_content": "---\nstatus: ready\n---\n# Synthetic plan\n\n## Verification Matrix\n\n| Behavior | Test type | Test |\n|---|---|---|\n| saves | PHPUnit | `ibl5/tests/Unit/MissingTest.php` |\n",
     }
     from harness.adapters.llm import FixtureLlm
     from harness.state import UsageLedger
@@ -159,7 +159,7 @@ def test_repeat_run_arms_and_records_no_hold(monkeypatch, tmp_path):
     out = str(tmp_path / "out")
     res = runner.run(fx, out, llm, mode="replay", live=False, state_dir=str(state))
     names = _acts(out)
-    assert res.arm.armed is False and any(c.number == 7 for c in res.arm.holds)
+    assert res.arm.armed is False and any(c.number == 3 for c in res.arm.holds)
     assert names.count("pr_merge_auto") == 1
     assert res.terminal != TerminalState.HOLD_REPEAT_DECLINED, res.terminal
     assert getattr(res, "hold_repeat", None) in (None, {}), res.hold_repeat
@@ -356,7 +356,7 @@ def _rescue_ends_armed(monkeypatch, base):
 def test_sticky_says_armed_with_advisory_notes(tmp_path):
     inputs = sticky_shapes.pr3267_inputs(tmp_path, v1="READY", v2=None)
     held = types.SimpleNamespace(armed=False, holds=[types.SimpleNamespace(
-        number=7, name="plan-auto-merge-hold", reason="plan sets auto_merge: false")])
+        number=3, name="unresolved-MISSING-items", reason="MISSING: t.php")])
     inputs["decision"] = held
     body = sticky_shapes.render_sticky(inputs)
     assert "auto-merge armed" in body

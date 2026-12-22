@@ -28,7 +28,7 @@ from pathlib import Path
 
 # --- codec ------------------------------------------------------------------------------------
 
-_TUPLE_FIELDS = ("exec_mutations_holding", "plan_hold_triggers", "plan_checks_holding")
+_TUPLE_FIELDS = ("exec_mutations_holding", "plan_checks_holding")
 
 
 def encode_inputs(inp) -> dict:

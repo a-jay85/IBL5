@@ -700,7 +700,7 @@ def _counting_git():
 
 
 def _plan():
-    return types.SimpleNamespace(found=False, path="", auto_merge_false=False)
+    return types.SimpleNamespace(found=False, path="")
 
 
 class _Res:

@@ -251,7 +251,6 @@ def test_row21_flag_blocks_even_with_clean_post_pr(tmp_path):
         classification=cls,
         unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
         phase5_status="pass",
-        plan_auto_merge_false=False,
         headless=False,
         dep_state_lookup=lambda n: "MERGED",
         review_terminal="READY",

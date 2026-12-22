@@ -1,6 +1,6 @@
-"""Trace-pinned evidence for the `trace-pinned` hold_trigger token.
+"""Trace-pinned evidence for engine port PRs.
 
-An engine port PR that changes the golden snapshot may clear arming conditions (5) and (7)
+An engine port PR that changes the golden snapshot may clear arming condition (5)
 without the owner when a Go test pins the ported routine to a raw JSB capture. The capture
 is a per-call (input, output) dump taken by a hook on the original JSB binary
 (`engine/docs/jsb-trace-capture.md`). The PR commits an evidence file (schema 2) at
@@ -672,13 +672,17 @@ def _default_progress(root, branch, base, jsbn_dir):
     return replay_progress.verdict(root, branch, base, jsbn_dir)
 
 
-def arm_input_value(plan_hold_triggers, root, branch, changed_files, progress=None) -> str:
-    """The `ArmInputs.trace_pinned_evidence` value. Reads nothing without the token.
+def arm_input_value(root, branch, changed_files, progress=None) -> str:
+    """The `ArmInputs.trace_pinned_evidence` value. Reads nothing when the branch has no
+    evidence record at `engine/trace-evidence/<branch>.json`.
 
     A jsb-port-* branch also needs replay progress over base (replay_progress.verdict).
     """
-    if TOKEN not in set(plan_hold_triggers or ()):
-        return "not-applicable"
+    try:
+        if not evidence_path(root, branch).is_file():
+            return "unchecked"
+    except Exception as exc:  # noqa: BLE001 — fail closed, never raise into arming
+        return f"error: {type(exc).__name__}"
     try:
         base = resolve_base(root, branch)
         note = evaluate_evidence(root, branch, base, changed_files)

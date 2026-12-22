@@ -92,6 +92,50 @@ def frontmatter_hold_triggers(content: str) -> tuple[str, ...]:
     return ()
 
 
+def frontmatter_golden_change(content: str) -> str:
+    """The line-1 frontmatter `golden_change:` reason, or "" when absent or empty.
+
+    Whitespace-stripped, with one matching pair of surrounding quotes removed. A body
+    line never counts. Post-plan copies the reason into the PR body's `Golden-change:` line.
+    """
+    lines = content.splitlines()
+    if not lines or not re.match(r"^---\s*$", lines[0]):
+        return ""
+    for line in lines[1:]:
+        if re.match(r"^---\s*$", line):
+            return ""
+        m = re.match(r"^golden_change:\s*(.+?)\s*$", line)
+        if m:
+            val = m.group(1).strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                val = val[1:-1].strip()
+            return val
+    return ""
+
+
+# Older and queued plans declare a golden change through a `hold_trigger:` token. New plans
+# use `golden_change:`. This reader feeds the PR body's `Golden-change:` line only.
+LEGACY_GOLDEN_TOKENS = ("golden-snapshot", "golden-new", "trace-pinned")
+
+
+def legacy_golden_token(content: str) -> str:
+    """The first LEGACY_GOLDEN_TOKENS entry named by line-1 `hold_trigger:`, else ""."""
+    lines = content.splitlines()
+    if not lines or not re.match(r"^---\s*$", lines[0]):
+        return ""
+    for line in lines[1:]:
+        if re.match(r"^---\s*$", line):
+            return ""
+        m = re.match(r"^hold_trigger:\s*(.+?)\s*$", line)
+        if m:
+            tokens = {t.strip().lower() for t in m.group(1).split(",")}
+            for token in LEGACY_GOLDEN_TOKENS:
+                if token in tokens:
+                    return token
+            return ""
+    return ""
+
+
 def frontmatter_autonomy_contract(content: str) -> tuple[str, list[str], str]:
     """(stop_condition, evidence_tokens, error) from line-1 YAML frontmatter only
     (a body documenting the syntax can't self-select).
@@ -1449,6 +1493,8 @@ def locate_plan(slug: str, plans_dir: str | None = None, explicit_path: str | No
     info.auto_merge_false = frontmatter_auto_merge_false(content)
     info.auto_merge_value = frontmatter_auto_merge_value(content)
     info.hold_triggers = frontmatter_hold_triggers(content)
+    info.golden_change = frontmatter_golden_change(content)
+    info.legacy_golden_token = legacy_golden_token(content)
     info.stop_condition, info.evidence, info.contract_error = frontmatter_autonomy_contract(content)
     info.has_matrix = any(_MATRIX_HEADER.match(l) for l in content.splitlines())
     info.has_security = any(_SECURITY_H.match(l) for l in content.splitlines())

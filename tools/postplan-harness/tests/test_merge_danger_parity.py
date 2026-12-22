@@ -164,16 +164,6 @@ def test_shell_python_state_parity():
     assert _shell_state(PROSE_ONLY_BODY) == merge_danger.classify_body(PROSE_ONLY_BODY) == "TWO-WAY"
 
 
-def test_shell_docs_refresh_self_governing():
-    body = _new_body(*DIFF_FIXTURES[1][1:])
-    state = _shell_state(body)
-    out = subprocess.run(
-        ["bash", "-c", 'source "$1/bin/lib/pr-armable.sh" && pr_docs_refresh_hold "$2" "$3" "$4" "$5"',
-         "_", str(REPO), "docs-stale-refresh-20261015", '[{"filename": "ibl5/docs/guide.md", "status": "modified"}]', state, "READY"],
-        capture_output=True, text=True, check=True).stdout.strip().splitlines()
-    assert out == ["docs-refresh:merge-danger:SELF-GOVERNING"]
-
-
 _SG_FIX = Path(__file__).parent / "fixtures" / "merge_danger"
 _SG_LINES = ("pr3829-merge-danger-line.txt", "pr3832-merge-danger-line.txt")
 

@@ -1,6 +1,6 @@
 ---
 description: CI alone decides merges. Post-plan arms every PR it opens, review and one fix round stay advisory, and the owner's approval scripts, approval carry, plan-hold label and armed-push recheck are deleted. The depends-on and golden-change guards move into the Meta checks job.
-last_verified: 2026-12-15
+last_verified: 2026-12-21
 ---
 
 # ADR-0323: CI decides merges
@@ -86,3 +86,7 @@ The 2026-12-06 addendum above made post-plan arm only on a READY or READY WITH N
 ## Addendum 2026-12-15: CI carries the post-plan hold
 
 CI's `All checks settled` status now carries the post-plan review's hold. The sticky stops being advisory for its slim hold line, and CI still decides every merge. The other sticky hold conditions stay advisory. See [ADR-0332](0332-arm-waits-for-pr-review.md) addendum 2026-12-15.
+
+## Addendum 2026-12-21: plan merge flag removed
+
+Plans no longer carry `auto_merge:` or `hold_trigger:`, and arming condition number 7 is retired. See [ADR-0364](0364-remove-plan-auto-merge-decision.md).

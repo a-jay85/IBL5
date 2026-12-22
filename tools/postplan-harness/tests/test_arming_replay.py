@@ -49,8 +49,8 @@ def _decode(record):
 def test_codec_round_trip_preserves_decision():
     cases = [
         inputs(dep_state_lookup=lambda n: "OPEN", pr_body=BODY_CLEARED + "\nDepends-on: #1400\n"),
-        inputs(exec_mutations_holding=("m",), plan_hold_triggers=("gate-weakening",)),
-        inputs(plan_auto_merge_false=True, current_tree="t", plan_hold_triggers=("gate-weakening",)),
+        inputs(exec_mutations_holding=("m",)),
+        inputs(current_tree="t", unresolved_conformance=["MISSING: t.php"]),
         inputs(),
         inputs(classification=Classification(files=["ibl5/design/input.css"])),
     ]

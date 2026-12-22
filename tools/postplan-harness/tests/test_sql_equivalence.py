@@ -2,7 +2,6 @@
 
 Each test builds a throwaway git repo, records evidence for one rewritten source
 file, then checks the verdict `arm_input_value` would hand to armable."""
-import ast
 import json
 import subprocess
 from pathlib import Path
@@ -222,21 +221,6 @@ def test_evaluate_crash_fails_closed(repo, tmp_path, monkeypatch):
     assert se.evaluate_evidence(repo, BRANCH, CHANGED) == "error"
 
 
-# ---- arm_input_value ----
-
-def test_arm_input_value_not_applicable_without_token(tmp_path):
-    missing_root = tmp_path / "no-such-repo"
-    assert se.arm_input_value(("gate-weakening",), missing_root, BRANCH, []) == "not-applicable"
-    assert se.arm_input_value((), missing_root, BRANCH, []) == "not-applicable"
-    assert not missing_root.exists()
-
-
-def test_arm_input_value_evaluates_with_token(repo, tmp_path):
-    assert se.arm_input_value(("sql-equivalent",), repo, BRANCH, CHANGED) == "absent"
-    _record(repo, tmp_path)
-    assert se.arm_input_value(("security-surface", "sql-equivalent"), repo, BRANCH, CHANGED) == "ok"
-
-
 # ---- CLI and wiring ----
 
 def test_main_rejects_unknown_flag():
@@ -255,20 +239,6 @@ def test_evidence_dir_is_not_gitignored():
     proc = subprocess.run(["git", "check-ignore", "-q", "ibl5/tests/sql-equivalence/probe.json"],
                           cwd=_repo_root())
     assert proc.returncode == 1
-
-
-def test_runner_wires_sql_equivalence_evidence():
-    runner = Path(__file__).resolve().parents[1] / "runner.py"
-    tree = ast.parse(runner.read_text())
-    calls = [n for n in ast.walk(tree)
-             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "ArmInputs"]
-    assert calls, "runner.py builds no ArmInputs"
-    for call in calls:
-        kw = {k.arg: k.value for k in call.keywords}
-        assert "sql_equivalence_evidence" in kw, f"ArmInputs at line {call.lineno} drops the evidence"
-        value = kw["sql_equivalence_evidence"]
-        assert isinstance(value, ast.Call)
-        assert ast.unparse(value.func) == "sql_equivalence.arm_input_value"
 
 
 # ---- _changed_files ----

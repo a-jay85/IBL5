@@ -29,9 +29,7 @@ def test_port_and_capture_paths_in_lane(tmp_path):
     assert pl.verdict(tmp_path, PORT, PR_4229_FILES) == "ok"
     _write(tmp_path, CAPTURE_FILE)
     assert pl.verdict(tmp_path, CAPTURE, [CAPTURE_FILE]) == "ok"
-    for t in ((), ("trace-pinned",), ("golden-snapshot",), ("golden-new",)):
-        assert armable.parity_lane_lifts(
-            SimpleNamespace(branch=PORT, parity_lane="ok", plan_hold_triggers=t)) is True
+    assert armable.parity_lane_lifts(SimpleNamespace(branch=PORT, parity_lane="ok")) is True
 
 
 # ---- row 8 ----
@@ -129,7 +127,7 @@ import ast  # noqa: E402
 import dataclasses  # noqa: E402
 
 from harness import hold_text  # noqa: E402
-from harness.armable import PARITY_FALLBACK_REASON, ConditionResult, evaluate  # noqa: E402
+from harness.armable import ConditionResult, evaluate  # noqa: E402
 from tests.test_parity_lane_replay import PR_4252_FILES, _blocked, inputs_4229, inputs_4252  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -157,44 +155,23 @@ def test_out_of_fence_path_keeps_todays_holds(extra):
     lane = _blocked(evaluate(inputs_4229(files=files, parity_lane=v)))
     today = _blocked(evaluate(inputs_4229(files=files, parity_lane="unchecked")))
     assert lane == today
-    assert {5, 7} <= lane
+    assert 5 in lane
     files = PR_4252_FILES + [extra]
     v = pl.verdict(REPO_ROOT, CAPTURE_4252, files)
     assert v != "ok"
-    assert {5, 7} <= _blocked(evaluate(inputs_4252(files=files, parity_lane=v)))
+    assert 5 in _blocked(evaluate(inputs_4252(files=files, parity_lane=v)))
 
 
 def test_non_parity_branch_gets_no_lane():
     branch = "engine-foul-rates"
     v = pl.verdict(REPO_ROOT, branch, PR_4229_FILES)
     assert v == "not-parity-branch"
-    assert {5, 7} <= _blocked(evaluate(inputs_4229(branch=branch, parity_lane=v)))
+    assert 5 in _blocked(evaluate(inputs_4229(branch=branch, parity_lane=v)))
 
 
 def test_lane_keeps_red_ci_hold():
     blocked = _blocked(evaluate(inputs_4229(parity_lane="ok", failed_checks=["Engine"])))
     assert 15 in blocked
-
-
-def test_parity_branch_off_lane_held_by_condition_7():
-    files = [f for f in PR_4229_FILES if f not in GOLDEN_FILES] + ["engine/cmd/sim/main.go"]
-    v = pl.verdict(REPO_ROOT, PORT_4229, files)
-    assert v == "outside-lane: engine/cmd/sim/main.go"
-    port = inputs_4229(files=files, plan_auto_merge_false=False,
-                       plan_auto_merge_value="true", plan_hold_triggers=(), parity_lane=v)
-    files = PR_4252_FILES + ["bin/jsb-parity-watch"]
-    v = pl.verdict(REPO_ROOT, CAPTURE_4252, files)
-    capture = inputs_4252(files=files, parity_lane=v)
-    for inp in (port, capture):
-        decision = evaluate(inp)
-        c7 = _by_number(decision)[7]
-        assert c7.blocked
-        assert c7.reason.startswith(PARITY_FALLBACK_REASON)
-
-
-def test_owner_held_token_keeps_condition_7():
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=("trace-pinned", "unresolved-fork"))
-    assert 7 in _blocked(evaluate(inp))
 
 
 def _call_name(node):
@@ -231,72 +208,5 @@ def test_dataclass_default_fails_closed():
     assert field.default == "unchecked"
 
 
-# ---- empty hold_trigger set under auto_merge: false keeps condition (7) ----
-
-from harness.planfile import frontmatter_hold_triggers  # noqa: E402
-
-_EMPTY_TOKEN_PLANS = {
-    "no-hold-trigger-key": "---\nauto_merge: false\n---\n# plan\n",
-    "unparseable-line": "---\nauto_merge: false\nhold_triggers: one-way\nhold_trigger:\n---\n",
-    "yaml-block-list": "---\nauto_merge: false\nhold_trigger:\n  - unresolved-fork\n---\n",
-}
-
-
-@pytest.mark.parametrize("shape", sorted(_EMPTY_TOKEN_PLANS))
-def test_lane_empty_token_set_keeps_condition_7(shape):
-    tokens = frontmatter_hold_triggers(_EMPTY_TOKEN_PLANS[shape])
-    assert tokens == ()
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, review_terminal="READY")
-    decision = evaluate(inp)
-    c7 = _by_number(decision)[7]
-    assert c7.blocked
-    assert c7.reason.startswith("plan declares auto_merge: false")
-
-
-@pytest.mark.parametrize("tokens", [("trace-pinned",), ("golden-snapshot", "golden-new"),
-                                    ("golden-new",)])
-def test_lane_non_empty_subset_lifts_condition_7(tokens):
-    inp = inputs_4229(parity_lane="ok", plan_hold_triggers=tokens, review_terminal="READY")
-    assert not _by_number(evaluate(inp))[7].blocked
-
-
-def test_plan_blind_lane_capture_still_lifts_condition_7():
-    assert 7 not in _blocked(evaluate(inputs_4252(parity_lane="ok")))
-
-
-def test_fallback_hold_text_plain_bullet():
-    assert hold_text.PARITY_FALLBACK_PREFIX == PARITY_FALLBACK_REASON
-    off = ConditionResult(7, "plan-auto-merge-hold", True,
-                          f"{PARITY_FALLBACK_REASON}: outside-lane: bin/jsb-parity-watch")
-    text = hold_text.plain_hold(off)
-    assert "bin/jsb-parity-watch" in text and "outside the JSB parity lane" in text
-    assert "not one the harness knows" not in text
-    err = ConditionResult(7, "plan-auto-merge-hold", True, f"{PARITY_FALLBACK_REASON}: unchecked")
-    text = hold_text.plain_hold(err)
-    assert "could not be checked against the JSB parity lane (unchecked)" in text
-    assert "not one the harness knows" not in text
-
-
-def test_resolver_leaves_unapproved_parity_branch_unchecked():
-    """No label on a parity branch keeps 'unchecked', so the carry
-    path sees the same value it saw before the lane."""
-    class Raising:
-        def __getattr__(self, name):
-            raise AssertionError(f"{name} must not be called")
-    assert armable.resolve_owner_approval(Raising(), Raising(), 1, [], ".",
-                                          plan_false=False, branch="jsb-port-pl-0001") == "unchecked"
-    assert armable.resolve_owner_approval(Raising(), Raising(), 1, ["human-approved"], ".",
-                                          plan_false=False, branch="engine-foul") == "unchecked"
-
-
-def test_fallback_token_detail_names_token():
-    assert hold_text.PARITY_TOKEN_PREFIX == armable.PARITY_TOKEN_DETAIL
-    inp = inputs_4229(branch="jsb-port-x", parity_lane="ok", plan_auto_merge_false=False,
-                      plan_auto_merge_value=None, plan_hold_triggers=("gate-weakening",))
-    c7 = _by_number(evaluate(inp))[7]
-    assert c7.blocked
-    assert not c7.reason.endswith(": ok")
-    assert "gate-weakening" in c7.reason
-    text = hold_text.plain_hold(c7)
-    assert "(ok)" not in text and "gate-weakening" in text
-    assert "not one the harness knows" not in text
+def test_plan_blind_lane_capture_lifts_condition_5():
+    assert _blocked(evaluate(inputs_4252(parity_lane="ok"))) == set()

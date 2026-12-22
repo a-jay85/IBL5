@@ -206,6 +206,16 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
     }
 
     /**
+     * The other party on a trade row, seen from $team.
+     *
+     * The offer grouper and the reject notice both use this rule.
+     */
+    public static function oppositeTeam(string $from, string $to, string $team): string
+    {
+        return ($from === $team) ? $to : $from;
+    }
+
+    /**
      * Build the header of a new offer group from its first involved row
      *
      * The `@return` shape must keep `previewData`; dropping it makes PHPStan report `return.type`.
@@ -223,7 +233,7 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
             'from' => $from,
             'to' => $to,
             'approval' => $approval,
-            'oppositeTeam' => ($from === $userTeam) ? $to : $from,
+            'oppositeTeam' => self::oppositeTeam($from, $to, $userTeam),
             'hasHammer' => ($approval === $userTeam || TestApproval::isHonored($approval)),
             'items' => [],
             'previewData' => ['fromPids' => [], 'toPids' => []],

@@ -32,6 +32,12 @@
 # bin/automouse/prompt-impl, not copied, so editing or deleting the Step 7 check
 # fails e0. PROMPT_IMPL may be overridden to point at another copy (A/B check).
 #
+# Group f locks the Resume route of prompt-impl (backlog#2371). The old route ran
+# `bin/wt-remove <slug> --if-empty`, which keeps the local branch when origin has
+# the branch, so every retry of `bin/wt-new <slug>` failed. The probe block is
+# EXTRACTED from prompt-impl (anchor `# Resume-route probe:` to the closing fence)
+# and run against throwaway git repos with a stub `gh` first on PATH.
+#
 # Run: bin/test-automouse-postplan-worktree (exit 0 = all pass, 1 = a case failed)
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
@@ -290,6 +296,202 @@ expect_reject "e6 non-string plan_file is rejected" \
 # e7: syntactically invalid JSON (jq parse error exits non-zero).
 expect_reject "e7 unparseable handoff is rejected" \
     '{ this is not json'
+
+# ==========================================================================
+# Group f — prompt-impl Resume route never removes a worktree or deletes a branch
+# ==========================================================================
+
+RESUME_BLOCK=""
+RESUME_ANCHORS=0
+if [ -r "$PROMPT_IMPL" ]; then
+    RESUME_BLOCK="$(perl -0777 -ne 'print $1 if /(# Resume-route probe:.*?)\n```/s' "$PROMPT_IMPL")"
+    RESUME_ANCHORS="$(grep -c '# Resume-route probe:' "$PROMPT_IMPL")"
+fi
+
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+STUB_BIN="$TMP/resume-stub-bin"
+GH_STUB_LOG="$TMP/resume-gh.log"
+mkdir -p "$STUB_BIN"
+cat > "$STUB_BIN/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_STUB_LOG"
+if [ "${GH_STUB_FAIL:-0}" = 1 ]; then echo "gh: stub failure" >&2; exit 1; fi
+if [[ " $* " == *" --head $GH_STUB_SLUG "* && " $* " == *" --state merged "* && "${GH_STUB_MERGED:-0}" = 1 ]]; then
+    echo 41
+fi
+STUB
+chmod +x "$STUB_BIN/gh"
+export GH_STUB_LOG
+
+S=""
+OUT=""
+
+# sbx_setup <slug>: bare origin, a main clone, a linked worktree on <slug>, and a second clone
+sbx_setup() {
+    S="$TMP/sbx-$1"
+    rm -rf "$S"
+    mkdir -p "$S"
+    git -c init.defaultBranch=master init -q --bare "$S/origin.git"
+    git clone -q "$S/origin.git" "$S/main" 2>/dev/null
+    git -C "$S/main" checkout -q -b master 2>/dev/null || true
+    printf 'base\n' > "$S/main/base.txt"
+    git -C "$S/main" add base.txt
+    git -C "$S/main" commit -q -m base
+    git -C "$S/main" push --quiet origin master 2>/dev/null
+    git -C "$S/main" worktree add -q -b "$1" "$S/wt" origin/master 2>/dev/null
+    git clone -q "$S/origin.git" "$S/other" 2>/dev/null
+}
+
+# sbx_upstream <file> [content]: move origin/master forward from the second clone
+sbx_upstream() {
+    git -C "$S/other" pull -q 2>/dev/null
+    printf '%s\n' "${2:-upstream}" > "$S/other/$1"
+    git -C "$S/other" add "$1"
+    git -C "$S/other" commit -q -m "upstream $1"
+    git -C "$S/other" push --quiet origin master 2>/dev/null
+}
+
+# sbx_run <slug> [env assignments...]: run the extracted probe inside the sandbox worktree
+sbx_run() {
+    : > "$GH_STUB_LOG"
+    local pat='<slug>'
+    local block="${RESUME_BLOCK//"$pat"/$1}"
+    OUT="$(cd "$S/wt" && env PATH="$STUB_BIN:$PATH" GH_STUB_SLUG="$1" "${@:2}" bash -c "$block" 2>&1)"
+}
+
+sbx_has() {
+    if grep -qF -- "$2" <<< "$OUT"; then
+        h_pass "$1"
+    else
+        h_fail "$1" "out: $OUT"
+    fi
+}
+
+sbx_lacks() {
+    if grep -qF -- "$2" <<< "$OUT"; then
+        h_fail "$1" "out: $OUT"
+    else
+        h_pass "$1"
+    fi
+}
+
+# sbx_two_commits: two commits in the worktree, squash-merged upstream in one commit
+sbx_two_commits() {
+    printf 'a\n' > "$S/wt/a.txt"
+    git -C "$S/wt" add a.txt
+    git -C "$S/wt" commit -q -m a
+    printf 'b\n' > "$S/wt/b.txt"
+    git -C "$S/wt" add b.txt
+    git -C "$S/wt" commit -q -m b
+    git -C "$S/other" pull -q 2>/dev/null
+    printf 'a\n' > "$S/other/a.txt"
+    printf 'b\n' > "$S/other/b.txt"
+    git -C "$S/other" add a.txt b.txt
+    git -C "$S/other" commit -q -m squash
+    git -C "$S/other" push --quiet origin master 2>/dev/null
+}
+
+# sbx_dirty: an untracked file and an unstaged edit
+sbx_dirty() {
+    printf 'keep me\n' > "$S/wt/work.txt"
+    printf 'edited\n' > "$S/wt/base.txt"
+}
+
+h_eq "f0 extracted the Resume-route probe from prompt-impl" "yes" "$([ -n "$RESUME_BLOCK" ] && echo yes || echo no)"
+h_eq "f0 Resume-route anchor is unique" "1" "$RESUME_ANCHORS"
+if grep -qF 'wt-remove' <<< "$RESUME_BLOCK"; then
+    h_fail "f0 probe never calls wt-remove"
+else
+    h_pass "f0 probe never calls wt-remove"
+fi
+if grep -qE 'branch -[dD]' <<< "$RESUME_BLOCK"; then
+    h_fail "f0 probe never deletes a branch"
+else
+    h_pass "f0 probe never deletes a branch"
+fi
+
+if [ -z "$RESUME_BLOCK" ]; then
+    h_fail "f1-f8 skipped: no block extracted (see f0)"
+else
+    # f1, state (a): clean, 0 ahead, no remote ref
+    sbx_setup case-a
+    sbx_upstream new.txt
+    sbx_run case-a GH_STUB_MERGED=0
+    sbx_has "f1 clean empty tree prints RESUME: reuse" "RESUME: reuse"
+    h_eq "f1 reuse fast-forwards to origin/master" "$(git -C "$S/other" rev-parse HEAD)" "$(git -C "$S/wt" rev-parse HEAD)"
+    h_eq "f1 worktree dir survives" "yes" "$([ -d "$S/wt" ] && echo yes || echo no)"
+    h_eq "f1 local branch survives" "yes" "$(git -C "$S/main" show-ref --verify -q refs/heads/case-a && echo yes || echo no)"
+    h_eq "f1 reuse never calls gh" "yes" "$([ ! -s "$GH_STUB_LOG" ] && echo yes || echo no)"
+
+    # f2, state (b): the branch is already on the remote
+    sbx_setup case-b
+    git -C "$S/wt" push --quiet origin case-b 2>/dev/null
+    sbx_upstream new.txt
+    sbx_run case-b GH_STUB_MERGED=0
+    sbx_has "f2 remote ref present still prints RESUME: reuse" "RESUME: reuse"
+    h_eq "f2 reuse fast-forwards past a pushed branch" "$(git -C "$S/other" rev-parse HEAD)" "$(git -C "$S/wt" rev-parse HEAD)"
+    h_eq "f2 local branch survives" "yes" "$(git -C "$S/main" show-ref --verify -q refs/heads/case-b && echo yes || echo no)"
+    h_eq "f2 remote branch untouched" "yes" "$(git --git-dir="$S/origin.git" show-ref --verify -q refs/heads/case-b && echo yes || echo no)"
+
+    # f3, state (c) shipped
+    sbx_setup case-c
+    sbx_two_commits
+    BEFORE="$(git -C "$S/wt" rev-parse HEAD)"
+    sbx_run case-c GH_STUB_MERGED=1
+    sbx_has "f3 squash-merged branch with a merged PR prints RESUME: merged-pr 41" "RESUME: merged-pr 41"
+    h_eq "f3 merged-pr leaves HEAD unchanged" "$BEFORE" "$(git -C "$S/wt" rev-parse HEAD)"
+    h_eq "f3 local branch survives" "yes" "$(git -C "$S/main" show-ref --verify -q refs/heads/case-c && echo yes || echo no)"
+    h_eq "f3 gh queried by head branch" "yes" "$(grep -qF -- '--head case-c' "$GH_STUB_LOG" && echo yes || echo no)"
+    h_eq "f3 gh queried for merged PRs" "yes" "$(grep -qF -- '--state merged' "$GH_STUB_LOG" && echo yes || echo no)"
+
+    # f4, state (c) unshipped
+    sbx_setup case-c2
+    sbx_two_commits
+    BEFORE="$(git -C "$S/wt" rev-parse HEAD)"
+    sbx_run case-c2 GH_STUB_MERGED=0
+    sbx_has "f4 commits ahead with no merged PR print RESUME: partial" "RESUME: partial"
+    h_eq "f4 partial leaves HEAD unchanged" "$BEFORE" "$(git -C "$S/wt" rev-parse HEAD)"
+    h_eq "f4 both commits survive" "2" "$(git -C "$S/wt" rev-list --count origin/master..HEAD)"
+
+    # f5, state (d) unshipped
+    sbx_setup case-d
+    sbx_upstream new.txt
+    sbx_dirty
+    BEFORE="$(git -C "$S/wt" rev-parse HEAD)"
+    sbx_run case-d GH_STUB_MERGED=0
+    sbx_has "f5 dirty tree prints RESUME: partial" "RESUME: partial"
+    h_eq "f5 untracked file survives" "keep me" "$(cat "$S/wt/work.txt")"
+    h_eq "f5 unstaged edit survives" "edited" "$(cat "$S/wt/base.txt")"
+    h_eq "f5 dirty tree is not fast-forwarded" "$BEFORE" "$(git -C "$S/wt" rev-parse HEAD)"
+
+    # f6, state (d) shipped
+    sbx_setup case-d2
+    sbx_upstream new.txt
+    sbx_dirty
+    sbx_run case-d2 GH_STUB_MERGED=1
+    sbx_has "f6 dirty tree with a merged PR prints RESUME: merged-pr 41" "RESUME: merged-pr 41"
+    h_eq "f6 untracked file survives" "keep me" "$(cat "$S/wt/work.txt")"
+    h_eq "f6 unstaged edit survives" "edited" "$(cat "$S/wt/base.txt")"
+
+    # f7, gh failure
+    sbx_setup case-g
+    sbx_upstream new.txt
+    sbx_dirty
+    sbx_run case-g GH_STUB_FAIL=1
+    sbx_has "f7 gh failure prints RESUME: check-failed (gh)" "RESUME: check-failed (gh)"
+    h_eq "f7 untracked file survives" "keep me" "$(cat "$S/wt/work.txt")"
+    sbx_lacks "f7 gh failure never prints RESUME: partial" "RESUME: partial"
+
+    # f8, fetch failure (boundary)
+    sbx_setup case-h
+    sbx_upstream new.txt
+    git -C "$S/main" remote set-url origin "$S/missing.git"
+    BEFORE="$(git -C "$S/wt" rev-parse HEAD)"
+    sbx_run case-h GH_STUB_MERGED=0
+    sbx_has "f8 fetch failure prints RESUME: check-failed (git fetch)" "RESUME: check-failed (git fetch)"
+    sbx_lacks "f8 fetch failure never prints RESUME: reuse" "RESUME: reuse"
+    h_eq "f8 fetch failure leaves HEAD unchanged" "$BEFORE" "$(git -C "$S/wt" rev-parse HEAD)"
+fi
 
 # ==========================================================================
 h_done

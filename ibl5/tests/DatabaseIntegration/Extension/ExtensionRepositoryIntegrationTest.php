@@ -56,6 +56,7 @@ class ExtensionRepositoryIntegrationTest extends DatabaseTestCase
         $currentSalary = 700;
 
         $this->repository->saveAcceptedExtension(
+            $pid,
             $playerName,
             'Metros',
             $offer,
@@ -77,6 +78,90 @@ class ExtensionRepositoryIntegrationTest extends DatabaseTestCase
         $this->assertSame(0, $player['salary_yr6']);
     }
 
+    public function testSaveAcceptedExtensionChangesOnlyTheTargetOfTwoSameNamedPlayers(): void
+    {
+        $targetPid = self::TEST_PID_BASE + 4;
+        $namesakePid = self::TEST_PID_BASE + 5;
+        $playerName = 'Extension Namesake';
+        $overrides = [
+            'teamid' => 1,
+            'cy' => 2,
+            'cyt' => 3,
+            'salary_yr1' => 500,
+            'salary_yr2' => 600,
+            'salary_yr3' => 700,
+            'salary_yr4' => 0,
+            'salary_yr5' => 0,
+            'salary_yr6' => 0,
+            'exp' => 5,
+            'bird' => 3,
+        ];
+        $this->insertTestPlayer($targetPid, $playerName, $overrides);
+        $this->insertTestPlayer($namesakePid, $playerName, $overrides + ['retired' => 1]);
+
+        $offer = [
+            'year1' => 800,
+            'year2' => 850,
+            'year3' => 900,
+            'year4' => 0,
+            'year5' => 0,
+        ];
+        $currentSalary = 700;
+
+        $targetBefore = $this->readContract($targetPid);
+        $namesakeBefore = $this->readContract($namesakePid);
+
+        $this->repository->saveAcceptedExtension(
+            $targetPid,
+            $playerName,
+            'Metros',
+            $offer,
+            $currentSalary,
+            2.55,
+            4,
+            '800 850 900'
+        );
+
+        $targetAfter = $this->readContract($targetPid);
+        $namesakeAfter = $this->readContract($namesakePid);
+
+        $this->assertSame($namesakeBefore, $namesakeAfter);
+        $this->assertNotSame($targetBefore, $targetAfter);
+        $this->assertSame(
+            [
+                'cy' => 1,
+                'cyt' => 4,
+                'salary_yr1' => $currentSalary,
+                'salary_yr2' => 800,
+                'salary_yr3' => 850,
+                'salary_yr4' => 900,
+                'salary_yr5' => 0,
+                'salary_yr6' => 0,
+            ],
+            $targetAfter
+        );
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private function readContract(int $pid): array
+    {
+        $player = $this->playerRepo->getPlayerByID($pid);
+        $this->assertNotNull($player);
+
+        return [
+            'cy' => $player['cy'],
+            'cyt' => $player['cyt'],
+            'salary_yr1' => $player['salary_yr1'],
+            'salary_yr2' => $player['salary_yr2'],
+            'salary_yr3' => $player['salary_yr3'],
+            'salary_yr4' => $player['salary_yr4'],
+            'salary_yr5' => $player['salary_yr5'],
+            'salary_yr6' => $player['salary_yr6'],
+        ];
+    }
+
     public function testSaveAcceptedExtensionMarksTeamFlags(): void
     {
         $pid = self::TEST_PID_BASE + 2;
@@ -92,6 +177,7 @@ class ExtensionRepositoryIntegrationTest extends DatabaseTestCase
         ];
 
         $this->repository->saveAcceptedExtension(
+            $pid,
             $playerName,
             'Metros',
             $offer,
@@ -144,7 +230,7 @@ class ExtensionRepositoryIntegrationTest extends DatabaseTestCase
             'year5' => 700,
         ];
 
-        $this->repository->updatePlayerContract($playerName, $offer, 400);
+        $this->repository->updatePlayerContract($pid, $offer, 400);
 
         $player = $this->playerRepo->getPlayerByID($pid);
         $this->assertNotNull($player);

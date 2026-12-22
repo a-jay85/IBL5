@@ -578,6 +578,75 @@ class ExtensionServiceTest extends TestCase
         );
     }
 
+    /**
+     * @return array<string, array{int|null}>
+     */
+    public static function missingPlayerIdProvider(): array
+    {
+        return [
+            'null id' => [null],
+            'zero id' => [0],
+        ];
+    }
+
+    #[DataProvider('missingPlayerIdProvider')]
+    public function testMissingPlayerIdIsRefusedBeforeAnyClaimOrSave(?int $playerID): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData()]);
+        $player = self::createStub(Player::class);
+        $player->method('getPlayerID')->willReturn($playerID);
+
+        $repository = $this->createMock(ExtensionRepositoryInterface::class);
+        $repository->expects(self::never())->method('markExtensionUsedThisSim');
+        $repository->expects(self::never())->method('markExtensionUsedThisSeason');
+        $repository->expects(self::never())->method('saveAcceptedExtension');
+
+        $service = new ExtensionService(
+            $this->mockDb,
+            'localhost',
+            $repository,
+            negotiationService: $this->negotiation(2805, 3),
+        );
+        $result = $service->processExtension($this->serverSideRequest() + ['player' => $player]);
+
+        self::assertFalse($result['success']);
+        self::assertSame('Player not found in database.', $result['error']);
+    }
+
+    public function testSaveReceivesTheLoadedPlayersId(): void
+    {
+        $this->mockDb->setMockData([$this->getFullMockData(['pid' => 7])]);
+        $player = Player::withPlayerID($this->mockDb, 7);
+
+        $repository = $this->createMock(ExtensionRepositoryInterface::class);
+        $repository->method('markExtensionUsedThisSim')->willReturn(true);
+        $repository->method('getTeamTraditionData')->willReturn([
+            'currentSeasonWins' => 60,
+            'currentSeasonLosses' => 22,
+            'tradition_wins' => 2500,
+            'tradition_losses' => 2000,
+        ]);
+        $repository->expects(self::once())
+            ->method('saveAcceptedExtension')
+            ->with(7, 'Test Player');
+
+        $service = new ExtensionService(
+            $this->mockDb,
+            'localhost',
+            $repository,
+            negotiationService: $this->negotiation(2805, 3),
+        );
+        $result = $service->processExtension([
+            'teamName' => 'Miami Cyclones',
+            'player' => $player,
+            'playerID' => 99,
+            'offer' => ['year1' => 1000, 'year2' => 1100, 'year3' => 1200, 'year4' => 0, 'year5' => 0],
+        ]);
+
+        self::assertTrue($result['success']);
+        self::assertTrue($result['accepted']);
+    }
+
     private function negotiation(int|float $total, int $years): NegotiationServiceInterface
     {
         $negotiation = self::createStub(NegotiationServiceInterface::class);

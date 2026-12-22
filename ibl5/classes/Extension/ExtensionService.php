@@ -100,6 +100,10 @@ class ExtensionService implements ExtensionProcessorInterface
         if ($player === null) {
             return ['success' => false, 'error' => 'Player not found in database.'];
         }
+        $contractPlayerID = $player->getPlayerID() ?? 0;
+        if ($contractPlayerID <= 0) {
+            return ['success' => false, 'error' => 'Player not found in database.'];
+        }
 
         $team = $this->getTeamObject($extensionData);
         if ($team === null) {
@@ -142,7 +146,7 @@ class ExtensionService implements ExtensionProcessorInterface
         if ($evaluation['accepted']) {
             try {
                 return $this->handleAcceptedExtension(
-                    $player, $team, $offer, $evaluation,
+                    $contractPlayerID, $player, $team, $offer, $evaluation,
                     $offerTotal, $offerInMillions, $offerYears, $offerDetails
                 );
             } catch (\RuntimeException $e) {
@@ -275,6 +279,7 @@ class ExtensionService implements ExtensionProcessorInterface
      * @return array{success: true, accepted: true, message: string, offerValue: float, demandValue: float, modifier: float, extensionYears: int, offerInMillions: float, offerDetails: string, discordNotificationSent: bool, discordChannel: string}
      */
     private function handleAcceptedExtension(
+        int $playerID,
         Player $player,
         Team $team,
         array $offer,
@@ -289,6 +294,7 @@ class ExtensionService implements ExtensionProcessorInterface
         $currentSalary = $player->getCurrentSeasonSalary();
 
         $this->repository->saveAcceptedExtension(
+            $playerID,
             $playerName,
             $teamName,
             $offer,

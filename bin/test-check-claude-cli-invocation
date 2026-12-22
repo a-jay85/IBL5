@@ -1094,6 +1094,50 @@ perm_pass perm_glob_dq_comment_clean $'"$(echo x # don\'t :(\n)"'
 perm_pass perm_glob_dq_herestring_clean '"$(grep -c "a*b" <<< x)"'
 perm_hit perm_glob_after_dq_heredoc_fail $'"$(cat <<P\na) say "x\nP\n)"*' 'can carry'
 perm_hit perm_glob_after_dq_shift_fail $'"$((1<<n))\n"*' 'can carry'
+# Review round 2 (PR 4995): shapes that moved the end of a $(...) or ${...}. Real bash agrees with each verdict.
+# A heredoc delimiter is a whole shell word, quotes removed.
+perm_pass perm_glob_doc_delim_dash_clean $'"$(cat <<\'END-P\'\nDon\'t (edit\nEND-P\n)"'
+perm_pass perm_glob_doc_delim_digit_clean $'"$(cat <<\'1P\'\nDon\'t (edit\n1P\n)"'
+perm_pass perm_glob_doc_delim_space_clean $'"$(cat <<\'END P\'\nDon\'t (edit\nEND P\n)"'
+perm_pass perm_glob_doc_delim_dot_clean $'"$(cat <<E.x\nDon\'t (edit\nE.x\n)"'
+perm_pass perm_glob_doc_delim_mixed_clean $'"$(cat <<"A"\\B\nDon\'t (edit\nAB\n)"'
+perm_pass perm_glob_doc_delim_empty_clean $'"$(cat <<\'\'\nDon\'t (edit\n\n)"'
+perm_pass perm_glob_doc_joined_line_clean $'"$(cat <<E\nfoo\\\nE\nDon\'t (edit\nE\n)"'
+perm_pass perm_glob_doc_quoted_no_join_clean $'"$(cat <<\'E\'\nDon\'t (edit \\\nE\n)"'
+perm_hit perm_glob_after_doc_delim_dash_fail $'"$(cat <<\'END-P\'\nsay "x\nEND-P\n)"*' 'can carry'
+# The ) of a case pattern does not end the $(.
+perm_hit perm_glob_after_case_fail '"$(case a in a) : '"'\"'"';; esac)"*' 'can carry'
+perm_pass perm_glob_case_clean '"$(case $1 in a) echo "*.md";; esac)"'
+perm_pass perm_glob_case_paren_clean '"$(case $1 in (a) echo "*.md";; esac)"'
+perm_pass perm_glob_case_arms_clean $'"$(case $1 in\n a|b) echo "*.md";;\n c) case x in x) echo ")";; esac ;&\n *) (echo "*") ;;\nesac)"'
+perm_pass perm_glob_case_after_kw_clean '"$(if x; then case $1 in a) echo "*.md";; esac; fi)"'
+perm_pass perm_glob_case_in_for_do_clean '"$(for x do case $x in a) echo "*.md";; esac; done)"'
+perm_pass perm_glob_case_word_esac_clean '"$(case esac in (esac) echo "*.md";; esac)"'
+perm_pass perm_glob_case_as_argument_clean '"$(echo case in esac "*.md")"'
+perm_pass perm_glob_case_in_array_clean '"$(a=(case in x); echo "*.md")"'
+perm_hit perm_glob_after_case_argument_fail '"$(echo case in x)"*' 'can carry'
+perm_hit perm_glob_after_nested_case_fail '"$(echo "$(case a in a) : '"'\"'"';; esac)")"*' 'can carry'
+# Inside ${...} only ${ nests; a bare { is text.
+perm_pass perm_glob_param_bare_brace_clean '"${PROMPT:-Reply {ok}"'
+perm_hit perm_glob_after_param_bare_brace_fail '"${x+{}"*"$x}"' 'can carry'
+perm_pass perm_glob_param_nested_clean '"${x:-${y:-"}"}}"'
+perm_pass perm_glob_param_escaped_brace_clean '"${x:-\}"a"}"'
+perm_pass perm_glob_param_backtick_clean '"${x:-`echo "}"`}"'
+# An unquoted ${...}, $((...)) or `...` inside $( is stepped over whole.
+perm_pass perm_glob_param_hash_in_sub_clean '"$(printf %s ${v// #/})"'
+perm_pass perm_glob_param_paren_in_sub_clean '"$(printf %s ${v//)/"*"})"'
+perm_pass perm_glob_sub_in_param_in_sub_clean '"$(echo ${v:-$(echo ${w// #/} "*")})"'
+perm_pass perm_glob_backtick_in_sub_clean '"$(echo `echo \) \# "*"`)"'
+perm_hit perm_glob_after_backtick_in_dq_sub_fail '"$(echo "`echo '"'\"'"'`")"*' 'can carry'
+perm_pass perm_glob_backtick_quote_in_sub_clean '"$(echo "`echo '"'\"'"'`")"'
+perm_hit perm_glob_after_param_backtick_fail '"${x%`echo }`}"*"$x}"' 'can carry'
+perm_pass perm_glob_hash_after_quote_clean '"$(echo a\ #b "*")"'
+perm_pass perm_glob_hash_after_rparen_clean $'"$(case a in a)# don\'t\n echo "*";; esac)"'
+# One word gets one finding, whichever check sees it first.
+for perm_dup in 'var:$F*' 'at:"$@"*' 'cmd:$(echo m)*'; do
+    printf '#!/bin/bash\ntimeout 600 claude -p "$p" --model=%s\n' "${perm_dup#*:}" > "$T/perm_dup.sh"
+    expect_stats "perm_glob_model_eq_one_hit_${perm_dup%%:*}" "$T/perm_dup.sh" ', 1 hits'
+done
 # Known to claude, off both permission lists: a permission finding, never unknown-flag.
 perm_hit perm_glob_account_switch_listed_fail '--allow-account-switch' 'permission: --allow-account-switch can widen'
 # --allow-account-switch (backlog 2378) is allowed but off both permission lists. These cases run in CI, where help_flags_allowlisted skips.

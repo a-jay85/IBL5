@@ -543,58 +543,184 @@ function perm_unq_exp(w,    n, i, c, q, nx) {
     }
     return 0
 }
-# perm_doc_end: w at offset i is the newline before a heredoc body. Returns the offset of the
-# last character of the delimiter d that ends the body, or i when no line holds it.
-function perm_doc_end(w, i, d, dash,    n, j, e, next_j, line) {
+# perm_bt_end: w at offset i holds a "`". Returns the offset of the backtick that closes it, or 0.
+function perm_bt_end(w, i,    n, c) {
     n = length(w)
+    for (i++; i <= n; i++) {
+        c = substr(w, i, 1)
+        if (c == "\\") i++
+        else if (c == "`") return i
+    }
+    return 0
+}
+# perm_delim: reads the heredoc delimiter after a "<<" whose last "<" is at offset i. Sets
+# r["d"] (the shell word with its quotes removed), r["dash"] (1 for <<-) and r["lit"] (1 when
+# any part is quoted), and returns the offset of its last character, or 0 when no word follows.
+function perm_delim(w, i, r,    sq, n, c, nx, k, st) {
+    sq = sprintf("%c", 39)
+    n = length(w); r["d"] = ""; r["lit"] = 0; r["dash"] = (substr(w, i + 1, 1) == "-")
+    if (r["dash"]) i++
+    while (substr(w, i + 1, 1) ~ /[ \t]/ && i < n) i++
+    st = i
+    for (i++; i <= n; i++) {
+        c = substr(w, i, 1); nx = substr(w, i + 1, 1)
+        if (c ~ /[ \t\n;&|<>()]/) break
+        if (c == "\\") { if (nx != "\n") { r["d"] = r["d"] nx; r["lit"] = 1 }; i++; continue }
+        if (c == "$" && (nx == sq || nx == "\"")) continue
+        if (c == "$" && (nx == "(" || nx == "{")) {
+            k = perm_sub_end(w, i + 1); if (!k) return 0
+            r["d"] = r["d"] substr(w, i, k - i + 1); i = k; continue
+        }
+        if (c == sq || c == "\"") {
+            r["lit"] = 1
+            for (i++; i <= n && substr(w, i, 1) != c; i++) {
+                if (c == "\"" && substr(w, i, 1) == "\\" && substr(w, i + 1, 1) ~ /["\\$`]/) i++
+                r["d"] = r["d"] substr(w, i, 1)
+            }
+            if (i > n) return 0
+            continue
+        }
+        r["d"] = r["d"] c
+    }
+    return (i - 1 > st) ? i - 1 : 0
+}
+# perm_doc_end: w at offset i is the newline before a heredoc body. Returns the offset of the
+# last character of the delimiter d that ends the body, or 0 when no line holds it. With an
+# unquoted delimiter (lit 0) a line that ends in a backslash joins the next one.
+function perm_doc_end(w, i, d, dash, lit,    n, j, e, next_j, line, head, cont) {
+    n = length(w); head = ""; cont = 0
     for (j = i + 1; j <= n; j = next_j) {
         line = substr(w, j); e = index(line, "\n")
         if (e) line = substr(line, 1, e - 1)
         next_j = e ? j + e : n + 1
-        if (dash) while (substr(line, 1, 1) == "\t") { line = substr(line, 2); j++ }
-        if (line == d || index(line, d ")") == 1) return j + length(d) - 1
+        if (dash && !cont) while (substr(line, 1, 1) == "\t") { line = substr(line, 2); j++ }
+        if (!lit && e && match(line, /\\+$/) && RLENGTH % 2) { head = head substr(line, 1, length(line) - 1); cont = 1; continue }
+        if (head line == d) return j + length(line) - 1
+        if (!cont && index(line, d ")") == 1) return j + length(d) - 1
+        head = ""; cont = 0
     }
-    return i
+    return 0
+}
+# perm_word: the reader state st takes in the finished word s of a command list, so
+# perm_sub_end knows which ")" ends a case pattern. st["d"] is the depth and st[depth] what is
+# open there: "(" a list, "{" a brace group, "P" <( or >(, "A" an array or a pattern group,
+# "c" a case before its "in", "p" a case pattern, "b" a case body. st["c"] is 1 where bash
+# reads a reserved word. st["bad"] is set on text bash would reject.
+function perm_word(st, s,    t) {
+    gsub(/\\\n/, "", s); t = st[st["d"]]
+    if (t == "A") return
+    if (st["t"]) { if (s == "]]") { st["t"] = 0; st["c"] = 1 }; return }
+    if (t == "c") {
+        if (++st["w"] < 2) return
+        if (s == "in") { st[st["d"]] = "p"; st["c"] = 1 } else st["bad"] = 1
+        return
+    }
+    if (t == "p") { if (st["c"] && s == "esac") st["d"]--; else st["c"] = 0; return }
+    if (!st["c"]) {   # "for x do": do is a reserved word there
+        if (st["f"] == 1 && s == "do") st["c"] = 1
+        if (st["f"]) st["f"]--
+        return
+    }
+    st["f"] = 0
+    if (st["n"] == "function") { st["n"] = ""; return }   # the function name; a command follows
+    if (s == "case") { st[++st["d"]] = "c"; st["w"] = 0; st["n"] = ""; return }
+    if (s == "esac" && t == "b") { st["d"]--; return }
+    if (s == "{") { st[++st["d"]] = "{"; return }
+    if (s == "}") { if (t == "{") st["d"]--; return }
+    if (s == "[[") { st["t"] = 1; return }
+    if (s ~ /^(function|coproc|time)$/) { st["n"] = s; return }
+    if (s ~ /^(if|then|elif|else|fi|while|until|do|done|esac|!)$/) return
+    if (st["n"] == "time" && (s == "-p" || s == "--")) return
+    if (st["n"] == "coproc") { st["n"] = ""; return }   # maybe a name; a compound command can follow
+    st["n"] = ""; st["c"] = 0
+    if (s == "for" || s == "select") st["f"] = 2
 }
 # perm_sub_end: w at offset i holds the "(" or "{" of a $( or ${. Returns the offset of
-# its closer, reading quotes, nested substitutions and, inside $(, comments and heredoc
-# bodies on the way, or 0 when none closes it.
-function perm_sub_end(w, i,    sq, n, c, nx, q, op, cl, nest, d, k, nd, doc, dash) {
+# its closer, or 0 when none closes it or bash would reject the text. Quotes, backticks and
+# nested substitutions are stepped over whole. Inside ${ a bare "{" is text. Inside $( the
+# reader also follows comments, heredoc bodies and case patterns. ar is 1 for the inner "("
+# of $((, where only parens count.
+function perm_sub_end(w, i, ar,    sq, n, c, nx, pr, q, op, t, k, nd, doc, dash, lit, r, st, ws, sv, fun) {
     sq = sprintf("%c", 39)
-    op = substr(w, i, 1); cl = (op == "{") ? "}" : ")"
-    n = length(w); q = ""; nest = 0; nd = 0
-    for (; i <= n; i++) {
+    op = substr(w, i, 1); nx = substr(w, i + 1, 1)
+    if (op == "(" && nx == "(" && !ar) {   # $(( is arithmetic when its two closers touch
+        k = perm_sub_end(w, i + 1, 1)
+        if (k && substr(w, k + 1, 1) == ")") return k + 1
+    }
+    fun = (op == "{" && nx ~ /[ \t\n|]/)   # ${ cmd; } runs a command list, as $( does
+    if (fun && nx == "|") i++
+    n = length(w); q = ""; nd = 0; ws = 0
+    st["d"] = 1; st[1] = op; st["c"] = 1; st["f"] = 0; st["t"] = 0; st["n"] = ""; st["bad"] = 0
+    for (i++; i <= n; i++) {
         c = substr(w, i, 1); nx = substr(w, i + 1, 1)
         if (q == sq) { if (c == sq) q = ""; continue }
         if (q == "a") { if (c == "\\") i++; else if (c == sq) q = ""; continue }
+        if (c == "\\" && nx == "\n") { i++; continue }
+        if (q == "" && fun && c == "}" && !ws && st["c"] && st["d"] == 1) return i
+        if (q == "" && !ws && c !~ /[ \t\n;&|<>()#]/) ws = i   # ws: where the current word starts
         if (c == "\\") { i++; continue }
-        if (q == "\"") {
-            if (c == "\"") q = ""
-            else if (c == "$" && nx == "$") i++
-            else if (c == "$" && (nx == "(" || nx == "{")) { i = perm_sub_end(w, i + 1); if (!i) return 0 }
-            continue
-        }
+        if (c == "$" && nx ~ /[?*#@!$-]/) { i++; continue }
+        if (c == "$" && (nx == "(" || nx == "{")) { i = perm_sub_end(w, i + 1); if (!i) return 0; continue }
+        if (c == "`") { i = perm_bt_end(w, i); if (!i) return 0; continue }
+        if (q == "\"") { if (c == "\"") q = ""; continue }
         if (c == "$" && nx == sq) { q = "a"; i++; continue }
         if (c == sq || c == "\"") { q = c; continue }
-        if (op == "(" && c == "#" && substr(w, i - 1, 1) ~ /[ \t\n;&|(]/) {   # quotes and parens in a comment are text
+        if (op == "{" && !fun) { if (c == "}") return i; continue }
+        if (ar) {
+            if (c == "(") st["d"]++
+            else if (c == ")" && --st["d"] == 0) return i
+            continue
+        }
+        if (c !~ /[ \t\n;&|<>()#]/ || (c == "#" && ws)) continue
+        if (c == "#") {   # quotes and parens in a comment are text
             while (i < n && substr(w, i + 1, 1) != "\n") i++
             continue
         }
-        if (op == "(" && c == "<" && nx == "<") {
+        pr = substr(w, i - 1, 1); t = st[st["d"]]
+        if (c == "(" && (st["t"] || t ~ /^[Ac]$/ || (t == "p" && (ws || !st["c"])) || (ws && pr ~ /[=@+*?]/))) {
+            st[++st["d"]] = "A"; sv[st["d"]] = ws ? ws : i; ws = 0; continue
+        }
+        if (ws) { perm_word(st, substr(w, ws, i - ws)); ws = 0; if (st["bad"]) return 0; t = st[st["d"]] }
+        if (c == " " || c == "\t") continue
+        if (c == "(") {
+            if (t == "p") { st["c"] = 0; continue }   # the optional "(" of a case pattern
+            st[++st["d"]] = (pr ~ /[<>]/) ? "P" : "("; sv[st["d"]] = i
+            st["c"] = 1; st["n"] = ""; continue
+        }
+        if (c == ")") {
+            if (t == "p") { st[st["d"]] = "b"; st["c"] = 1; continue }
+            if (t !~ /^[(AP]$/) return 0
+            if (t != "(") ws = sv[st["d"]]
+            if (--st["d"] == 0) return i
+            st["c"] = (t == "("); continue
+        }
+        if (c == "<" && nx == "<" && !st["t"]) {
+            st["c"] = 0
             if (substr(w, i + 2, 1) == "<") { i += 2; continue }   # <<< is a here-string
-            d = substr(w, i + 2); sub(/\n.*/, "", d)
-            if (match(d, /^-?[ \t]*[\\"\047]?[A-Za-z_][A-Za-z0-9_]*/)) {
-                d = substr(d, 1, RLENGTH); dash[++nd] = (substr(d, 1, 1) == "-")
-                sub(/^-?[ \t]*[\\"\047]?/, "", d); doc[nd] = d
-            }
-            i++; continue
+            i++; k = perm_delim(w, i, r)
+            if (k) { doc[++nd] = r["d"]; dash[nd] = r["dash"]; lit[nd] = r["lit"]; i = k }
+            continue
+        }
+        if (c == "<" || c == ">") {
+            if (!st["t"]) st["c"] = 0
+            if (nx ~ /[&|>]/) i++
+            continue
         }
         if (c == "\n" && nd) {
-            for (k = 1; k <= nd; k++) { if (k > 1) i++; i = perm_doc_end(w, i, doc[k], dash[k]) }
-            nd = 0; continue
+            for (k = 1; k <= nd; k++) {
+                t = perm_doc_end(w, i, doc[k], dash[k], lit[k])
+                if (t) i = (k < nd) ? t + 1 : t
+            }
+            nd = 0; t = st[st["d"]]
         }
-        if (c == op) nest++
-        else if (c == cl && --nest == 0) return i
+        if (st["t"] || t == "A" || (c == "\n" && t ~ /^[cp]$/)) continue
+        if (t == "c" || (t == "p" && c != "|")) return 0
+        if (t == "p") continue
+        if (t == "b" && c == ";" && nx ~ /[;&]/) {   # ;; ;& ;;& end an arm; a pattern or esac follows
+            i++; if (nx == ";" && substr(w, i + 1, 1) == "&") i++
+            st[st["d"]] = "p"
+        }
+        st["c"] = 1; st["n"] = ""; st["f"] = 0
     }
     return 0
 }
@@ -694,15 +820,16 @@ function perm_check(f, ln, sfx,    a, fl, v, val, dval, hasv, mode, nf) {
             continue
         }
         nf = v; sub(/=.*$/, "", nf)
-        # A glob or backtick in a flag word or its --flag= value can expand to any flag
-        # (--add-di?, -[-]add-dir, --model=*.md). Pass 2 reads quoted words unquoted, so it skips this.
-        if (!perm_pass2 && perm_glob(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         if (v == "--setting-sources" && a < nav && (avx[a + 1] == "\"\"" || avx[a + 1] == sprintf("%c%c", 39, 39))) { a++; continue }
         if ((nf in allowed) && !(nf in neutral) && !(nf in byname)) perm_report(f, ln, nf, nf " can widen tool or permission access; it is off the permission-neutral flag list" sfx)
         fl = v; hasv = (index(fl, "=") > 0); val = ""; dval = ""
         if (hasv) { val = substr(fl, index(fl, "=") + 1); sub(/=.*/, "", fl); dval = substr(avv[a], index(avv[a], "=") + 1) }
+        # One finding per word: the first check that sees it reports. The last one covers a glob or
+        # backtick in a flag word or its --flag= value, which can expand to any flag (--add-di?,
+        # -[-]add-dir, --model=*.md). Pass 2 reads quoted words unquoted, so it skips all three.
         if (hasv && !perm_pass2 && perm_unq_exp(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
-        if (hasv && !perm_pass2 && !perm_unq_exp(val) && perm_inner_at(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        else if (hasv && !perm_pass2 && perm_inner_at(val)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
+        else if (!perm_pass2 && perm_glob(v)) perm_report(f, ln, "argv", "argv expansion " v " can carry permission flags" sfx)
         if (fl == "--dangerously-skip-permissions") { perm_report(f, ln, "--dangerously-skip-permissions", "--dangerously-skip-permissions skips every permission check" sfx); continue }
         if (fl == "--allow-dangerously-skip-permissions") { perm_report(f, ln, "--allow-dangerously-skip-permissions", "--allow-dangerously-skip-permissions lets the session turn permission checks off" sfx); continue }
         if (fl == "--settings") { perm_report(f, ln, "--settings", "--settings loads a file that can grant permissions" sfx); continue }

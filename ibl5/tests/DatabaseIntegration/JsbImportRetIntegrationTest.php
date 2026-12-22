@@ -102,6 +102,59 @@ class JsbImportRetIntegrationTest extends DatabaseTestCase
         self::assertSame(1, (int) $countRow['cnt']);
     }
 
+    public function testRetImportSkipsFalseGranger2007AndKeepsLaterRetirement(): void
+    {
+        $pid = 5645;
+        if ($this->fetchRetiredFlag($pid) === null) {
+            $this->insertTestPlayer($pid, 'Danny Granger');
+        }
+        self::assertSame(0, $this->fetchRetiredFlag($pid));
+
+        $skipped = $this->service->processRetData("Danny Granger 5645\n", 2007);
+
+        self::assertSame(0, $skipped->errors);
+        self::assertSame(1, $skipped->skipped);
+        self::assertSame(0, $this->countRetirements($pid, 2007));
+        self::assertSame(0, $this->fetchRetiredFlag($pid));
+
+        $imported = $this->service->processRetData("Danny Granger 5645\n", 2030);
+
+        self::assertSame(0, $imported->errors);
+        self::assertSame(1, $this->countRetirements($pid, 2030));
+        self::assertSame(1, $this->fetchRetiredFlag($pid));
+    }
+
+    private function fetchRetiredFlag(int $pid): ?int
+    {
+        $stmt = $this->db->prepare('SELECT retired FROM ibl_plr WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+
+        return is_array($row) ? (int) $row['retired'] : null;
+    }
+
+    private function countRetirements(int $pid, int $year): int
+    {
+        $stmt = $this->db->prepare(
+            'SELECT COUNT(*) AS cnt FROM ibl_jsb_retired_players WHERE jsb_pid = ? AND retirement_year = ?'
+        );
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('ii', $pid, $year);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertNotFalse($result);
+        $row = $result->fetch_assoc();
+        $stmt->close();
+        self::assertIsArray($row);
+
+        return (int) $row['cnt'];
+    }
+
     public function testRetImportSkipsUnmatchedJsbPid(): void
     {
         $this->insertTestPlayer(200000202, 'Present Player');

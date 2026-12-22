@@ -717,6 +717,111 @@ class TradeExecutionServiceTest extends TestCase
         }
     }
 
+    public function testExecuteAuthorizedOfferRefusesOverCapWithoutProcessing(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::never())->method('processTrade');
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::fromErrors([new ValidationError('salary_cap', 'CAP')], []));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        $service = $this->buildService($this->threeTeamRows(), processor: $processor, validator: $validator);
+
+        self::assertSame(['success' => false, 'errors' => ['CAP']], $service->executeAuthorizedOffer(1));
+    }
+
+    public function testExecuteAuthorizedOfferRefusesOverRosterWithoutProcessing(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::never())->method('processTrade');
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::fromErrors([new ValidationError('roster_limit', 'ROSTER')], []));
+
+        $service = $this->buildService($this->threeTeamRows(), processor: $processor, validator: $validator);
+
+        self::assertSame(['success' => false, 'errors' => ['ROSTER']], $service->executeAuthorizedOffer(1));
+    }
+
+    /**
+     * One player goes from Metros to Stars. Offsets are relative to League::HARD_CAP_MAX.
+     */
+    #[DataProvider('salaryBasisProvider')]
+    public function testExecuteAuthorizedOfferUsesSalaryBasisOfSeasonPhase(
+        bool $advancesContractYears,
+        int $teamCurrentUnderCap,
+        int $teamNextUnderCap,
+        int $playerCurrent,
+        int $playerNext,
+        bool $expectedSuccess,
+    ): void {
+        $salaryCap = self::createStub(SalaryCapRepositoryInterface::class);
+        $salaryCap->method('getTeamTotalSalary')->willReturn(League::HARD_CAP_MAX - $teamCurrentUnderCap);
+        $salaryCap->method('getTeamNextYearSalary')->willReturn(League::HARD_CAP_MAX - $teamNextUnderCap);
+        $salaryCap->method('getPlayerCurrentSalary')->willReturn($playerCurrent);
+        $salaryCap->method('getPlayerNextYearSalary')->willReturn($playerNext);
+
+        $season = self::createStub(Season::class);
+        $season->method('advancesContractYears')->willReturn($advancesContractYears);
+
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturnCallback(
+            static function (array $deltas): ValidationResultWithContext {
+                foreach ($deltas as $delta) {
+                    if ($delta['currentSeasonCapTotal'] - $delta['capSent'] + $delta['capReceived'] > League::HARD_CAP_MAX) {
+                        return ValidationResultWithContext::fromErrors([new ValidationError('salary_cap', 'CAP')], []);
+                    }
+                }
+
+                return ValidationResultWithContext::success([]);
+            }
+        );
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects($expectedSuccess ? self::once() : self::never())
+            ->method('processTrade')
+            ->willReturn(['success' => true]);
+
+        $service = $this->buildService(
+            [$this->playerRow(4835, 'Metros', 'Stars')],
+            processor: $processor,
+            validator: $validator,
+            salaryCap: $salaryCap,
+            season: $season,
+        );
+
+        self::assertSame($expectedSuccess, $service->executeAuthorizedOffer(1)['success']);
+    }
+
+    /** @return array<string, array{bool, int, int, int, int, bool}> */
+    public static function salaryBasisProvider(): array
+    {
+        return [
+            'current basis over, in season' => [false, 100, 1000, 200, 50, false],
+            'current basis over, offseason' => [true, 100, 1000, 200, 50, true],
+            'next basis over, in season' => [false, 1000, 100, 50, 200, true],
+            'next basis over, offseason' => [true, 1000, 100, 50, 200, false],
+        ];
+    }
+
+    public function testExecuteAuthorizedOfferReturnsNoTradeDataWhenAllRowsCompleted(): void
+    {
+        $processor = $this->createMock(TradeProcessorInterface::class);
+        $processor->expects(self::never())->method('processTrade');
+
+        $rows = array_map(
+            static fn (array $row): array => ['approval' => 'completed'] + $row,
+            $this->threeTeamRows()
+        );
+
+        $result = $this->buildService($rows, processor: $processor)->executeAuthorizedOffer(1);
+
+        self::assertSame(['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR], $result);
+    }
+
     /**
      * Matrix #9 (security) — the service holds no \mysqli handle; every DB touch
      * goes through an injected repository interface (prepared statements), so the

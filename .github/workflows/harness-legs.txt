@@ -103,6 +103,7 @@
 1 bin/test-check-relative-path-used-after-cd
 1 bin/test-check-prompt-hardcoded-main-checkout
 1 bin/test-wt-stack
+1 bin/test-jsb-native-wt
 1 bin/test-deleted-guards
 1 bin/test-sim-recap-ssh-gate
 1 bin/test-post-plan-now-untracked-only

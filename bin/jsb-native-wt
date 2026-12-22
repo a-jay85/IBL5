@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Make the nested jsb-native worktree of an IBL5 worktree, without parity/recordings.
+# Usage: bin/jsb-native-wt <ibl5-worktree> <branch> [--with-recordings]
+# The left-out paths come from t3.json on jsb-native origin/main, the file T3 reads.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+usage() { echo "Usage: bin/jsb-native-wt <ibl5-worktree> <branch> [--with-recordings]" >&2; exit 2; }
+die() { echo "jsb-native-wt: $*" >&2; exit 1; }
+SCRIPT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$SCRIPT_ROOT/bin/lib/git-helpers.sh"
+WT="" BRANCH="" FULL=0
+for arg in "$@"; do
+    case "$arg" in
+        --with-recordings) FULL=1 ;;
+        -*) usage ;;
+        *) if [ -z "$WT" ]; then WT="$arg"; elif [ -z "$BRANCH" ]; then BRANCH="$arg"; else usage; fi ;;
+    esac
+done
+{ [ -n "$WT" ] && [ -n "$BRANCH" ]; } || usage
+[ -d "$WT" ] || die "no such worktree: $WT"
+SRC="$(resolve_canonical_root "$SCRIPT_ROOT")/jsb-native"
+DEST="$(cd "$WT" && pwd -P)/jsb-native"
+[ -e "$SRC/.git" ] || die "no jsb-native checkout at $SRC"
+[ ! -e "$DEST" ] || die "$DEST already exists"
+git -C "$SRC" fetch -q origin main
+PATTERNS=""
+if [ "$FULL" -eq 0 ] && T3="$(git -C "$SRC" show origin/main:t3.json 2>/dev/null)"; then
+    REL="$(jq -r '.worktreeSparsePatternsPath // empty' <<<"$T3")"
+    [ -z "$REL" ] || PATTERNS="$(git -C "$SRC" show "origin/main:$REL")"
+fi
+if [ -z "$PATTERNS" ]; then
+    git -C "$SRC" worktree add -q -b "$BRANCH" "$DEST" origin/main
+    echo "$DEST is ready with every recording"
+    exit 0
+fi
+git -C "$SRC" worktree add -q --no-checkout -b "$BRANCH" "$DEST" origin/main
+# A half-made --no-checkout worktree has an empty index, so a commit there would delete every file.
+if ! { printf '%s\n' "$PATTERNS" | git -C "$DEST" sparse-checkout set --no-cone --stdin && git -C "$DEST" checkout -q; }; then
+    git -C "$SRC" worktree remove --force "$DEST"
+    git -C "$SRC" branch -q -D "$BRANCH"
+    die "sparse checkout failed; removed the half-made $DEST"
+fi
+echo "$DEST is ready without parity/recordings. To get them: git -C $DEST sparse-checkout disable"

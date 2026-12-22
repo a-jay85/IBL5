@@ -170,6 +170,19 @@ interface LeagueControlPanelRepositoryInterface
     public function upsertAward(int $year, string $award, string $name): int;
 
     /**
+     * Check if a stat-leader spot already holds a name. One player holds each spot.
+     */
+    public function leaderSpotIsFilled(int $year, string $award): bool;
+
+    /**
+     * Find the ibl_plr spelling of a name that JSB may have written without its apostrophe.
+     *
+     * @param string $jsbName Name as Leaders.htm spells it, e.g. "Jermaine ONeal"
+     * @return string|null The ibl_plr name, or null when no name or several different names match
+     */
+    public function findPlayerName(string $jsbName): ?string;
+
+    /**
      * Upsert a GM award row into `ibl_gm_awards`.
      *
      * @param int $year Season ending year

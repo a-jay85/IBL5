@@ -154,13 +154,21 @@ class LeagueControlPanelAwardGenerationService implements LeagueControlPanelAwar
         $inserted = 0;
         $skipped = 0;
         foreach ($statLeaders as $category => $leaders) {
-            $names = array_map(
-                static fn (array $leader): string => $leader['name'],
-                $leaders
-            );
-            [$i, $s] = $this->insertRankedAwards($year, $category, $names);
-            $inserted += $i;
-            $skipped += $s;
+            $maxRanks = min(count($leaders), 5);
+            for ($i = 0; $i < $maxRanks; $i++) {
+                $awardName = $category . ' ' . self::RANK_SUFFIXES[$i];
+                // The .awa importer may have filled this spot under another spelling of the name.
+                if ($this->repository->leaderSpotIsFilled($year, $awardName)) {
+                    $skipped++;
+                    continue;
+                }
+                $name = $this->repository->findPlayerName($leaders[$i]['name']) ?? $leaders[$i]['name'];
+                if ($this->repository->upsertAward($year, $awardName, $name) === 1) {
+                    $inserted++;
+                } else {
+                    $skipped++;
+                }
+            }
         }
         return [$inserted, $skipped];
     }

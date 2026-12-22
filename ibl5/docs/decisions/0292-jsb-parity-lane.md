@@ -1,6 +1,6 @@
 ---
 description: ADR-0292. A jsb-port-* or jsb-capture-* PR arms on green CI with no owner step when every changed path is on its branch kind's allowlist, and the parity loop parks rows whose replay result blocks them.
-last_verified: 2026-12-01
+last_verified: 2026-12-21
 ---
 
 # ADR-0292: JSB parity lane
@@ -59,3 +59,7 @@ This ADR replaces two rules. ADR-0266 held every capture PR for the owner's OK. 
 ## Addendum 2026-12-01: superseded in part by ADR-0300
 
 [ADR-0300](0300-jsb-parity-local-mode.md) supersedes the loop-driving parts of this ADR. The loop no longer opens a PR per row. It commits to one local branch and opens one owner-held PR per sim day. The lane code in `armable.py`, `trace_pinned.py` and `parity_lane.py` stays in place.
+
+## Addendum 2026-12-21: plan merge flag removed
+
+Plans no longer carry `auto_merge:` or `hold_trigger:`, and arming condition number 7 is retired. See [ADR-0364](0364-remove-plan-auto-merge-decision.md).

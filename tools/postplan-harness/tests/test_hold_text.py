@@ -23,7 +23,7 @@ def _all_blocked():
         classification=Classification(golden_changed=True),
         unresolved_conformance=["MISSING: tests/example", "MISSING-FILE: bin/x",
                                 "UNREALISED-ASSERTION: row 4"],
-        phase5_status="fail", plan_auto_merge_false=True, headless=True,
+        phase5_status="fail", headless=True,
         dep_state_lookup=lambda n: "OPEN" if n == 12 else "UNKNOWN",
         exec_mutations_holding=None, review_terminal="NOT READY",
         plan_slug_drift="other-slug", unresolved_findings=["unresolved-finding:85"],
@@ -40,7 +40,7 @@ def _held_sticky(decision):
 
 def test_every_condition_has_a_plain_line_with_no_condition_name():
     decision = _all_blocked()
-    assert sorted(c.number for c in decision.holds) == [n for n in range(1, 20) if n not in (2, 9, 12)]
+    assert sorted(c.number for c in decision.holds) == [n for n in range(1, 20) if n not in (2, 7, 9, 12)]
     body = _held_sticky(decision)
     lines = body.splitlines()
     start = lines.index("Advisory review notes (these do not hold the merge):")
@@ -61,7 +61,6 @@ def test_plain_lines_keep_the_detail_a_person_needs():
                      "file bin/x; the test for matrix row 4")
     assert by[6] == ("This PR has to merge after other PRs that have not merged yet: "
                      "#12 (open), #13")
-    assert by[7] == "The plan says a person must review and merge this PR."
     assert by[15] == "These CI checks failed: PHPUnit."
     assert by[18] == "This change is hard to undo, so a person should merge it."
 
@@ -105,21 +104,6 @@ def test_raw_reasons_move_to_the_audit_trail():
                      "MISSING: bin/y (plan Critical File never appeared in the diff)"),
      "The plan asks for things this PR does not have yet: Phase 1: Add the thing; "
      "tests/t.py; bin/y"),
-    (ConditionResult(7, "plan-auto-merge-hold", True,
-                     "auto_merge: docs-only-ready failed: "
-                     "docs-refresh:paths:.claude/skills/update-cc/SKILL.md, "
-                     "docs-refresh:verdict:NOT READY (verdict source: verdict-2)"),
-     "The plan lets this PR merge on its own only if it is a clean docs-only refresh, "
-     "and this PR does not qualify: .claude/skills/update-cc/SKILL.md is not a docs "
-     "file; the plan check said NOT READY"),
-    (ConditionResult(7, "plan-auto-merge-hold", True,
-                     "auto_merge: docs-only-ready failed: docs-refresh:branch:<empty>, "
-                     "docs-refresh:paths:empty, docs-refresh:merge-danger:MISSING, "
-                     "docs-refresh:verdict:<none> (verdict source: verdict-1)"),
-     "The plan lets this PR merge on its own only if it is a clean docs-only refresh, "
-     "and this PR does not qualify: the branch name is missing; it changes no files; "
-     "its Merge danger line does not say it is easy to undo; the plan check gave no "
-     "verdict"),
     (ConditionResult(19, "exec-mutations", True,
                      "tree not verified clean after mutation; row 2 NOT-APPLIED — match "
                      "occurs 0 times in bin/x (need exactly 1); row 3 BASELINE-FAILED — "

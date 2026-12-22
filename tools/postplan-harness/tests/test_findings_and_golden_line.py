@@ -184,7 +184,7 @@ def test_golden_line_written_on_lift(monkeypatch):
 
 def test_golden_line_from_trace_pinned_token_without_lift(monkeypatch):
     inputs = _golden_inputs(monkeypatch, golden=True, lift=False)
-    inputs.plan_hold_triggers = ("trace-pinned",)
+    inputs.legacy_golden_token = "trace-pinned"
     gh = _BodyGh("PR body\n")
     assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is True
     assert gh.edits == [(5, "PR body\n\nGolden-change: plan declares hold_trigger trace-pinned\n")]
@@ -192,6 +192,73 @@ def test_golden_line_from_trace_pinned_token_without_lift(monkeypatch):
 
 def test_golden_line_absent_without_evidence(monkeypatch):
     inputs = _golden_inputs(monkeypatch, golden=True, lift=False)
+    gh = _BodyGh("PR body\n")
+    assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is False
+    assert gh.edits == []
+
+
+def _plan_inputs(monkeypatch, plan_text, *, golden=True, lift=False, parity=False):
+    """Inputs built from plan text the way runner.run builds them, read with getattr so the
+    same body works before and after the old `hold_trigger` reader left the harness."""
+    from harness import planfile
+    monkeypatch.setattr(runner._armable_mod, "_golden_flags", lambda inp: (golden, False))
+    monkeypatch.setattr(runner._armable_mod, "trace_pinned_lifts", lambda inp: lift)
+    monkeypatch.setattr(runner._armable_mod, "parity_lane_lifts", lambda inp: parity)
+    info = planfile.locate_plan("my-branch", content_override=plan_text)
+    return SimpleNamespace(
+        plan_hold_triggers=getattr(info, "hold_triggers", ()),
+        golden_change=getattr(info, "golden_change", ""),
+        legacy_golden_token=getattr(info, "legacy_golden_token", ""),
+    )
+
+
+@pytest.mark.parametrize("token", ["golden-snapshot", "golden-new", "trace-pinned"])
+def test_golden_line_from_each_legacy_token_in_plan_text(monkeypatch, token):
+    plan = f"---\nimpl_model: opus\nhold_trigger: {token}\n---\n# Plan\n"
+    inputs = _plan_inputs(monkeypatch, plan)
+    gh = _BodyGh("PR body\n")
+    assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is True
+    assert gh.edits == [(5, f"PR body\n\nGolden-change: plan declares hold_trigger {token}\n")]
+
+
+def test_golden_line_absent_without_any_declaration(monkeypatch):
+    inputs = _plan_inputs(monkeypatch, "---\nimpl_model: opus\n---\n# Plan\n")
+    gh = _BodyGh("PR body\n")
+    assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is False
+    assert gh.edits == []
+
+
+GC_REASON = "regenerated the box-score golden after the rounding fix"
+
+
+def test_golden_line_copies_golden_change_reason(monkeypatch):
+    plan = f"---\nimpl_model: opus\ngolden_change: {GC_REASON}\n---\n# Plan\n"
+    inputs = _plan_inputs(monkeypatch, plan)
+    gh = _BodyGh("PR body\n")
+    assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is True
+    assert gh.edits == [(5, f"PR body\n\nGolden-change: {GC_REASON}\n")]
+    # The plan's reason wins over a parity-lane lift.
+    inputs = _plan_inputs(monkeypatch, plan, parity=True)
+    gh = _BodyGh("PR body\n")
+    assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is True
+    assert gh.edits == [(5, f"PR body\n\nGolden-change: {GC_REASON}\n")]
+
+
+def test_golden_change_key_without_golden_diff_writes_nothing(monkeypatch):
+    plan = f"---\ngolden_change: {GC_REASON}\n---\n# Plan\n"
+    inputs = _plan_inputs(monkeypatch, plan, golden=False)
+    gh = _BodyGh("PR body\n")
+    assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is False
+    assert gh.edits == []
+
+
+def test_empty_golden_change_falls_back_then_writes_nothing(monkeypatch):
+    plan = "---\ngolden_change:\n---\n# Plan\n"
+    inputs = _plan_inputs(monkeypatch, plan, parity=True)
+    gh = _BodyGh("PR body\n")
+    assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is True
+    assert gh.edits == [(5, "PR body\n\nGolden-change: JSB parity lane branch my-branch\n")]
+    inputs = _plan_inputs(monkeypatch, plan)
     gh = _BodyGh("PR body\n")
     assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is False
     assert gh.edits == []

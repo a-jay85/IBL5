@@ -189,20 +189,6 @@ def test_rearm_held16_post_fix_rc1_stays_held_flag_kept(monkeypatch, tmp_path):
     assert "phase7 re-arm: HELD — (16)" in _audit(out)
 
 
-def test_rearm_held16_cleared_but_plan_auto_merge_false_holds_on_7(monkeypatch, tmp_path):
-    from test_runner_replay import _INLINE_FIXTURE
-    plan = "---\nauto_merge: false\n---\n" + _INLINE_FIXTURE["plan_content"]
-    res, out, fx, flag, state_dir = _scenario(
-        monkeypatch, tmp_path, meta_checks_post_rc_after_fix=0, plan_content=plan)
-    audit = _audit(out)
-    assert res.arm.armed is False
-    assert res.rearm["holds"] == [7]
-    assert not os.path.exists(flag)
-    _ends_armed_after_disarm(out)
-    assert "phase7 re-arm: HELD — (7)" in audit
-    assert "re-arm: HELD — (16)" not in audit
-
-
 def test_rearm_held16_post_fix_rc2_unknown_stays_held(monkeypatch, tmp_path):
     res, out, fx, flag, _ = _scenario(monkeypatch, tmp_path, meta_checks_post_rc_after_fix=2)
     assert res.arm.armed is False

@@ -32,26 +32,6 @@ _PHP_DIFF = ("diff --git a/ibl5/classes/Trade/TradeService.php b/ibl5/classes/Tr
              "diff --git a/ibl5/tests/Trade/TradeServiceTest.php b/ibl5/tests/Trade/TradeServiceTest.php\n"
              "+    public function testTotalIsSummed(): void {}\n")
 
-# Holds condition (7) through `auto_merge: false`. The matrix's only test token is in
-# _PHP_DIFF, so condition (3) finds no MISSING item. Built line by line so no source
-# line looks like a markdown heading or table row.
-_PHP_PLAN = "\n".join([
-    "---",
-    "auto_merge: false",
-    "---",
-    "# Arming scenario plan",
-    "",
-    "## Work: sum the trade total",
-    "",
-    "## Verification Matrix",
-    "",
-    "| # | What to verify | Test type | Timing | Test file / location |",
-    "|---|---------------|-----------|--------|---------------------|",
-    "| 1 | Trade total is summed | PHPUnit | post-impl | `ibl5/tests/Trade/TradeServiceTest.php` |",
-    "",
-])
-
-
 def _body(manual_section=MANUAL_TESTING_SECTION, merge_danger=True):
     # The merge-danger line goes first so it never sits inside the manual-testing section.
     parts = [MERGE_DANGER_LINE] if merge_danger else []
@@ -78,14 +58,6 @@ def docs_only_fixture(*, manual_section=MANUAL_TESTING_SECTION, merge_danger=Tru
     """Docs-only diff, no plan. With the default body, every condition clears."""
     return _base("arming-docs-only", _DOCS_DIFF, _body(manual_section, merge_danger),
                  {"phpunit": None, "phpstan": None, "go": None})
-
-
-def php_auto_merge_false_fixture():
-    """PHP diff whose plan says auto_merge: false. Only condition (7) should hold."""
-    fx = _base("arming-php-auto-merge-false", _PHP_DIFF, _body(),
-               {"phpunit": "OK (1 test)", "phpstan": "[OK] No errors", "go": None})
-    fx["plan_content"] = _PHP_PLAN
-    return fx
 
 
 _PHP_REVIEW_PATHS = [
@@ -121,11 +93,8 @@ _PHP_REVIEW_DIFF = "".join([
     _file_diff(_PHP_REVIEW_PATHS[7], ["    public function testMigrationCreatesTable(): void {}"]),
 ])
 
-# Holds condition (7). The only matrix token is in _PHP_REVIEW_DIFF, so (3) finds no MISSING item.
+# The only matrix token is in _PHP_REVIEW_DIFF, so (3) finds no MISSING item.
 _PHP_REVIEW_PLAN = "\n".join([
-    "---",
-    "auto_merge: false",
-    "---",
     "# Arming scenario plan: record arming events",
     "",
     "## Work: add the arming event table and bootstrap",
@@ -144,9 +113,6 @@ _VISUAL_DIFF = (
                  ["  await expect(page.locator('.arming')).toBeVisible();"]))
 
 _VISUAL_PLAN = "\n".join([
-    "---",
-    "auto_merge: false",
-    "---",
     "# Arming scenario plan: larger tap targets",
     "",
     "## Verification Matrix",
@@ -160,7 +126,7 @@ _VISUAL_PLAN = "\n".join([
 
 def php_review_fixture():
     """Planned PHP feature diff: 3 classes, 1 migration, 4 tests, 1 modified file.
-    Fires review agent A and the security audit; `auto_merge: false` holds (7)."""
+    Fires review agent A and the security audit."""
     fx = _base("arming-php-review", _PHP_REVIEW_DIFF, _body(),
                {"phpunit": "OK (4 tests)", "phpstan": "[OK] No errors", "go": None})
     fx["files"] = list(_PHP_REVIEW_PATHS)
@@ -170,8 +136,8 @@ def php_review_fixture():
 
 
 def visual_manual_fixture():
-    """CSS plus smoke-spec diff with an unticked manual row and an auto_merge: false plan.
-    Holds (1) and (7)."""
+    """CSS plus smoke-spec diff with an unticked manual row.
+    Holds (1)."""
     fx = _base("arming-visual-manual", _VISUAL_DIFF,
                _body(manual_section=UNTICKED_MANUAL_SECTION),
                {"phpunit": None, "phpstan": None, "go": None})

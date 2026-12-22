@@ -47,10 +47,10 @@ def test_as_merged_engine_prs_stay_held(pr):
     decision = evaluate(inp)
     blocked = _blocked(decision)
     assert not decision.armed
-    assert {5, 7} <= blocked
+    assert 5 in blocked
     by_number = {c.number: c for c in decision.conditions}
     assert by_number[5].name == "golden-snapshot-headless"
-    assert by_number[7].name == "plan-auto-merge-hold"
+    assert 7 not in by_number
 
 
 # ---- synthetic trace-pinned replay ----
@@ -124,8 +124,7 @@ def _changed(files, *, extra=()):
 
 def _arm(inp, evidence, *, capture_changed=False):
     cls = dataclasses.replace(inp.classification, jsb_capture_changed=capture_changed)
-    return dataclasses.replace(inp, classification=cls, trace_pinned_evidence=evidence,
-                               plan_hold_triggers=("trace-pinned",))
+    return dataclasses.replace(inp, classification=cls, trace_pinned_evidence=evidence)
 
 
 @pytest.mark.parametrize("pr", CLEARING_PRS)
@@ -136,7 +135,7 @@ def test_synthetic_trace_pinned_clears_engine_prs(tmp_path, pr):
     verdict = tp.evaluate_evidence(root, BRANCH, base, _changed(paths), run_go=_syn_go(paths))
     assert verdict == "ok"
     decision = evaluate(_arm(_decode(record), verdict))
-    assert not _blocked(decision) & {5, 7}
+    assert 5 not in _blocked(decision)
 
 
 def test_synthetic_trace_pinned_holds_cmd_change_4040(tmp_path):
@@ -145,7 +144,7 @@ def test_synthetic_trace_pinned_holds_cmd_change_4040(tmp_path):
     root, base = _replay_repo(tmp_path, paths)
     verdict = tp.evaluate_evidence(root, BRANCH, base, _changed(paths), run_go=_syn_go(paths))
     assert verdict == "unexercised-change: engine/cmd/reallife-fixture/main.go"
-    assert {5, 7} <= _blocked(evaluate(_arm(_decode(record), verdict)))
+    assert 5 in _blocked(evaluate(_arm(_decode(record), verdict)))
 
 
 @pytest.mark.parametrize("pr", ENGINE_PRS)
@@ -196,9 +195,7 @@ def test_replay_negative_cases_stay_held(tmp_path, case):
     inp = _arm(_decode(record), forced, capture_changed=capture_changed)
     decision = evaluate(inp)
     blocked = _blocked(decision)
-    assert 7 in blocked
-    if case in ("seeds-only", "capture-added-by-same-pr"):
-        assert 5 in blocked
+    assert 5 in blocked
 
 
 def print_replay_verdicts():

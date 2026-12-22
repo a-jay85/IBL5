@@ -19,11 +19,9 @@ merge; a false ARM ships unreviewed code).
 from __future__ import annotations
 
 import dataclasses
-import json
 import os
 import re
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,12 +33,6 @@ from .sql_comments import migration_sections, strip_added_sql_comments
 from .state import ArmDecision, Classification, ConditionResult
 
 
-# Condition (7), conditional form. A plan whose line-1 frontmatter reads
-# `auto_merge: docs-only-ready` (seeded only by bin/docfix-run) arms when every
-# docs-refresh clause passes on the REALIZED PR. Shell twin: pr_docs_refresh_hold
-# in bin/lib/pr-armable.sh; tests/test_armable_docs_refresh.py pins parity.
-DOCS_REFRESH_TOKEN = "docs-only-ready"
-DOCS_REFRESH_BRANCH_PREFIX = "docs-stale-refresh-"
 _DOCS_REFRESH_CLASS_README = re.compile(r"ibl5/classes/.*/README\.md")
 
 # Required aggregator context (ADR-0149). bin/check-composite-contracts A2 pins this
@@ -197,33 +189,6 @@ def dep_numbers(body: str) -> list[int]:
 
 UI_CLASSIFIER = Path(__file__).resolve().parents[3] / "bin" / "lib" / "ui-change-classifier.sh"
 HS_CLASSIFIER = Path(__file__).resolve().parents[3] / "bin" / "lib" / "human-signoff-classifier.sh"
-OWNER_APPROVAL_STATES = frozenset({"match", "no-label", "no-record", "mismatch", "error"})
-
-
-def owner_approval_state(labels, comments, base_ref, head_ref, cwd) -> str:
-    """Owner-approval half of condition (7): the hs_approval_state token. Fail closed."""
-    if "human-approved" not in labels:
-        return "no-label"
-    if not isinstance(comments, list):
-        return "error"
-    path = None
-    try:
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
-            path = fh.name
-            json.dump(comments, fh)
-        proc = subprocess.run(
-            ["bash", "-c", 'source "$1" && hs_approval_state "$2" "$3" "$4" "$5"', "_",
-             str(HS_CLASSIFIER), base_ref, head_ref, path, ",".join(labels)],
-            cwd=cwd, capture_output=True, text=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError, TypeError, ValueError):
-        return "error"
-    finally:
-        if path:
-            Path(path).unlink(missing_ok=True)
-    state = proc.stdout.strip()
-    return state if state in OWNER_APPROVAL_STATES else "error"
-
-
 DIFF_FP_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -238,24 +203,6 @@ def current_diff_fingerprint(base_ref: str, head_ref: str, cwd: str) -> Optional
         return None
     fp = out.stdout.strip()
     return fp if out.returncode == 0 and DIFF_FP_RE.fullmatch(fp) else None
-
-
-def resolve_owner_approval(gh, git, pr, labels, cwd, plan_false: bool, branch=None) -> str:
-    """Runner entry for (7): 'unchecked' unless the plan says auto_merge: false, or the
-    branch is a JSB parity branch carrying `human-approved`. The parity case lets an owner
-    OK clear the off-lane fallback hold (ADR-0292). Without the label it stays 'unchecked',
-    so an unapproved parity PR resolves exactly as before."""
-    if not plan_false and not (is_parity_branch(branch) and "human-approved" in labels):
-        return "unchecked"
-    if "human-approved" not in labels:
-        return "no-label"
-    try:
-        base_ref = f"origin/{gh.pr_base_ref()}"
-        git.fetch_base(base_ref)
-        comments = gh.pr_comments_json(pr)
-    except Exception:  # any read failure keeps (7) held
-        return "error"
-    return owner_approval_state(labels, comments, base_ref, "HEAD", cwd)
 
 
 def ui_hold(files: list[str], labels: list[str]) -> str:
@@ -278,25 +225,6 @@ def ui_hold(files: list[str], labels: list[str]) -> str:
     return "ui classifier error"
 
 
-# Plan triggers a sql-equivalence verdict of "ok" may vouch for.
-CLEARABLE_PLAN_TRIGGERS = frozenset({"security-surface", "gate-weakening", "golden-snapshot", "sql-equivalent"})
-# Tokens the seat may rule on only after a harness-checked evidence verdict is "ok".
-# A missing, failed or stale verdict keeps the owner hold (fail closed).
-EVIDENCE_GATED_PLAN_TRIGGERS = frozenset({"sql-equivalent"})
-# The owner-held tokens. Arming holds these the same way it holds an unknown token. They are
-# listed so the vocabulary is explicit and a test can pin that the two sets never overlap.
-# bootstrap-hazard, security-irreducible and golden-new are the must-ask shapes of gate 14(e),
-# 14(b) and 14(f); their dischargeable siblings keep the clearable tokens above. On a
-# jsb-port-*/jsb-capture-* branch inside the parity lane, golden-new is lifted (ADR-0292).
-OWNER_HELD_PLAN_TRIGGERS = frozenset({
-    "ui", "truly-manual", "schema", "merge-rule", "gate-removal", "one-way", "unresolved-fork",
-    "other", "bootstrap-hazard", "security-irreducible", "golden-new",
-})
-# The self-cleared tokens never reach the seat. trace-pinned lifts conditions (5) and (7)
-# only when harness.trace_pinned returns "ok" and it is the plan's only token. The JSB
-# parity lane (ADR-0292) also lifts trace-pinned, golden-snapshot and golden-new; see
-# LANE_PLAN_TOKENS below.
-SELF_CLEARED_PLAN_TRIGGERS = frozenset({"trace-pinned"})
 UI_PATH_PREFIXES = ("ibl5/design/", "ibl5/themes/", "ibl5/templates/", "ibl5/jslib/", "ibl5/modules/", "ibl5/images/")
 UI_PATH_SUFFIXES = (".css", ".js", ".html", ".twig", "View.php")
 
@@ -322,61 +250,21 @@ def _golden_flags(inp) -> tuple[bool, bool]:
     return golden, jsb
 
 
-def plan_triggers_clearable(triggers, sql_equivalence_evidence: str) -> bool:
-    """True when condition (7)'s plan tokens may go to the seat. Fails closed."""
-    tokens = set(triggers or ())
-    if not tokens or not tokens <= CLEARABLE_PLAN_TRIGGERS:
-        return False
-    if tokens & EVIDENCE_GATED_PLAN_TRIGGERS and sql_equivalence_evidence != "ok":
-        return False
-    return True
-
-
 def trace_pinned_lifts(inp) -> bool:
-    """True only when the plan names exactly trace-pinned, its evidence is "ok",
-    and no raw JSB capture changed. Fails closed."""
-    return (set(inp.plan_hold_triggers or ()) == SELF_CLEARED_PLAN_TRIGGERS
-            and inp.trace_pinned_evidence == "ok"
-            and not _golden_flags(inp)[1])
+    """True only when the branch's trace evidence record checks "ok" and no raw
+    JSB capture changed. Lifts condition (5) and feeds the Golden-change line. Fails closed."""
+    return inp.trace_pinned_evidence == "ok" and not _golden_flags(inp)[1]
 
 
 PARITY_BRANCH_PREFIXES = ("jsb-port-", "jsb-capture-")
-# hold_trigger tokens a parity-lane PR may carry; any other token keeps condition (7) as today.
-# golden-new is here because gate 14(f) assigns it to captures and to uncaptured golden ports.
-LANE_PLAN_TOKENS = frozenset({"trace-pinned", "golden-snapshot", "golden-new"})
-PARITY_FALLBACK_REASON = "JSB parity branch outside the parity lane"
-
-
 def is_parity_branch(branch) -> bool:
     return isinstance(branch, str) and branch.startswith(PARITY_BRANCH_PREFIXES)
 
 
 def parity_lane_lifts(inp) -> bool:
-    """True only on a parity branch whose path fence said "ok" and whose plan carries no
-    hold token outside LANE_PLAN_TOKENS (ADR-0292). An empty token set passes here so a
-    plan-blind or auto_merge: true parity PR arms; condition (7)'s auto_merge: false branch
-    also requires a non-empty token set. Fails closed."""
-    return (is_parity_branch(inp.branch) and inp.parity_lane == "ok"
-            and set(inp.plan_hold_triggers or ()) <= LANE_PLAN_TOKENS)
-
-
-def parity_lane_fallback_holds(inp) -> bool:
-    """A parity PR off the lane keeps the owner hold every port plan carried before the lane
-    (ADR-0292). A trace-pinned lift still clears it. Fails closed."""
-    return (is_parity_branch(inp.branch) and not parity_lane_lifts(inp)
-            and not trace_pinned_lifts(inp))
-
-
-PARITY_TOKEN_DETAIL = "hold_trigger outside the lane"
-
-
-def parity_fallback_detail(inp) -> str:
-    """Why the fallback hold fired. A path verdict of "ok" means the plan carried a hold
-    token outside LANE_PLAN_TOKENS, so name the token, never the bare word "ok"."""
-    if inp.parity_lane != "ok":
-        return str(inp.parity_lane)
-    extra = sorted(set(inp.plan_hold_triggers or ()) - LANE_PLAN_TOKENS)
-    return f"{PARITY_TOKEN_DETAIL}: {', '.join(extra) or 'unknown'}"
+    """True only on a jsb-port-*/jsb-capture-* branch whose path fence said "ok"
+    (ADR-0292). Lifts condition (5). Fails closed."""
+    return is_parity_branch(inp.branch) and inp.parity_lane == "ok"
 
 
 def deterministic_safety_holds(cls: Classification, title: str, *,
@@ -405,7 +293,6 @@ class ArmInputs:
     classification: Classification
     unresolved_conformance: list[str]
     phase5_status: Optional[str]              # "pass"|"fail"|"skipped"|None(=indeterminate)
-    plan_auto_merge_false: bool
     headless: bool
     dep_state_lookup: Callable[[int], str]    # pr number -> state ("MERGED"/"OPEN"/"UNKNOWN")
     # Condition (19) — executable mutation claims (ADR-0199); first defaulted fields, since
@@ -416,7 +303,6 @@ class ArmInputs:
     # default) means the step did not run and holds, so a forgotten field fails closed.
     plan_checks_holding: Optional[tuple[str, ...]] = None
     ui_paths: Optional[list[str]] = None  # git.conformance_files(): lists a rename's source too; None = classification.files
-    docs_refresh_rules_diffs: Optional[dict[str, str]] = None  # split_docs_refresh_rules_diffs(); None = never captured -> rules paths hold
     plan_slug_drift: str = ""                 # plan adopted by slug drift -> hold
     unresolved_findings: Optional[list[str]] = None   # None = never consulted -> BLOCKS
     review_terminal: Optional[str] = None             # slim seat terminal word (READY / NOT READY); None or "" = seat did not run
@@ -429,24 +315,13 @@ class ArmInputs:
     gate_backtest_status: str = "NOT-APPLICABLE"      # gate replay verdict; "HELD"/"UNKNOWN"/other blocks
     gate_backtest_reason: str = ""                    # verdict reason, surfaced in the hold line
     merge_danger_state: str = "MISSING"   # runner._arm_merge_danger_state: classify_body re-checked against the diff floor; only "TWO-WAY" arms (fail-closed default)
-    plan_auto_merge_value: Optional[str] = None   # raw line-1 `auto_merge:` value; None = absent
-    owner_approval: str = "unchecked"   # (7) token from resolve_owner_approval
-    plan_hold_triggers: tuple = ()                # line-1 `hold_trigger:` tokens; under auto_merge: false, () keeps condition (7) with the owner, even inside the JSB parity lane
-    sql_equivalence_evidence: str = "unchecked"   # sql_equivalence.arm_input_value(); only "ok" lets `sql-equivalent` reach the seat
-    trace_pinned_evidence: str = "unchecked"   # trace_pinned.arm_input_value(); only "ok" with hold_trigger exactly trace-pinned lifts (5) and (7)
-    parity_lane: str = "unchecked"   # parity_lane.arm_input_value(); only "ok" on a jsb-port-*/jsb-capture-* branch lifts (5) and (7) (ADR-0292)
-    branch: str = ""                              # git.branch(); "" fails the docs-refresh branch clause (fail-closed)
+    golden_change: str = ""                      # plan's `golden_change:` reason; evaluate() never reads it
+    legacy_golden_token: str = ""                # older plan's golden `hold_trigger:` token; evaluate() never reads it
+    trace_pinned_evidence: str = "unchecked"   # trace_pinned.arm_input_value(); only "ok" lifts (5)
+    parity_lane: str = "unchecked"   # parity_lane.arm_input_value(); only "ok" on a jsb-port-*/jsb-capture-* branch lifts (5) (ADR-0292)
+    branch: str = ""                              # git.branch()
     retried_stages: list[str] = field(default_factory=list)   # RunResult.retries keys; only decorates a no-verdict hold reason, never clears one
     conformance_fix_note: str = ""   # Phase 5.0-pre fixer summary appended to the condition-(3) hold line; "" = fixer did not run
-
-
-def docs_refresh_verdict(inputs: "ArmInputs") -> Optional[str]:
-    """Condition (7)'s docs-refresh review word: the slim seat's terminal word.
-
-    `docs_refresh_holds` holds on anything but exactly READY, so a seat that did not
-    run (None or "") still records the hold.
-    """
-    return inputs.review_terminal
 
 
 DOCS_REFRESH_RULES_PREFIXES = (".claude/rules/", "engine/.claude/rules/")
@@ -458,32 +333,6 @@ _RULES_HUNK_RE = re.compile(r"@@ -1(,[0-9]+)? \+1(,[0-9]+)? @@")
 def docs_refresh_rules_path(path: str) -> bool:
     """A `.md` file under .claude/rules/ or engine/.claude/rules/, any depth."""
     return path.endswith(".md") and path.startswith(DOCS_REFRESH_RULES_PREFIXES)
-
-
-def split_docs_refresh_rules_diffs(diff: Optional[str],
-                                   files: Sequence[str]) -> Optional[dict[str, str]]:
-    """Per-path sections of a unified diff, for rules paths in `files` only.
-
-    None in means the diff was never captured, and None comes back out (every
-    rules path then holds). A section starts at the exact line
-    `diff --git a/<p> b/<p>`; a quoted or renamed header matches nothing, so
-    that path has no section and holds. A path appearing twice gets both
-    sections joined, and the second `diff --git` line fails the predicate.
-    """
-    if diff is None:
-        return None
-    lines = diff.split("\n")
-    if lines and lines[-1] == "":  # a diff ends in a newline
-        lines.pop()
-    wanted = {f"diff --git a/{p} b/{p}": p for p in files if docs_refresh_rules_path(p)}
-    out: dict[str, list[str]] = {}
-    cur: Optional[str] = None
-    for ln in lines:
-        if ln.startswith("diff --git "):
-            cur = wanted.get(ln)
-        if cur is not None:
-            out.setdefault(cur, []).append(ln)
-    return {p: "\n".join(ls) for p, ls in out.items()}
 
 
 def docs_refresh_rules_date_only(path: str, section: Optional[str]) -> bool:
@@ -559,37 +408,6 @@ def docs_refresh_path_ok(path: str) -> bool:
     return (path.startswith("ibl5/docs/")
             or _DOCS_REFRESH_CLASS_README.fullmatch(path) is not None
             or path == "README.md")
-
-
-def docs_refresh_holds(head_ref: Optional[str], files: Sequence[str],
-                       merge_danger_state: Optional[str], verdict: Optional[str],
-                       rules_diffs: Optional[dict[str, str]] = None) -> list[str]:
-    """Shell twin: pr_docs_refresh_hold. One `docs-refresh:<clause>` string per
-    FAILED clause, in the shell's fixed order; empty list = every clause passed.
-    A rules path passes only when `docs_refresh_rules_date_only` accepts its
-    section from `rules_diffs`; None or a missing entry holds with the same
-    `docs-refresh:paths:<path>` token.
-    """
-    holds: list[str] = []
-    ref = head_ref or ""
-    if not ref.startswith(DOCS_REFRESH_BRANCH_PREFIX):
-        holds.append(f"docs-refresh:branch:{ref or '<empty>'}")
-    paths = [p for p in files if p]
-    if not paths:
-        holds.append("docs-refresh:paths:empty")
-    else:
-        def _ok(p: str) -> bool:
-            return docs_refresh_path_ok(p) or docs_refresh_rules_date_only(p, (rules_diffs or {}).get(p))
-        bad = next((p for p in paths if not _ok(p)), None)
-        if bad is not None:
-            holds.append(f"docs-refresh:paths:{bad}")
-    md = merge_danger_state or "MISSING"
-    if md != "TWO-WAY":
-        holds.append(f"docs-refresh:merge-danger:{md}")
-    word = (verdict or "").strip()
-    if word != "READY":
-        holds.append(f"docs-refresh:verdict:{word or '<none>'}")
-    return holds
 
 
 def conflict_flag_path(branch: str, tmp_dir: str = "/tmp") -> str:
@@ -741,41 +559,7 @@ def evaluate(inp: ArmInputs) -> ArmDecision:
             unmerged.append(f"#{n}({state})")
     cs.append(ConditionResult(6, "depends-on-merge-order", bool(unmerged), ", ".join(unmerged)))
 
-    # Condition (7), plan-time hold, four-way on the raw frontmatter value:
-    #   absent / "true"     -> no hold, except a jsb-port-*/jsb-capture-* branch off the
-    #                          JSB parity lane holds (PARITY_FALLBACK_REASON, ADR-0292)
-    #   "false"             -> hold (the bool stays authoritative
-    #                          so callers that only set it keep their meaning)
-    #                          "false" clears on a
-    #                          trace-pinned lift, or on a parity-lane lift whose plan names
-    #                          a non-empty hold_trigger set inside LANE_PLAN_TOKENS
-    #   DOCS_REFRESH_TOKEN  -> hold iff any docs-refresh clause fails on the REALIZED PR
-    #   anything else       -> hold (unknown value, fail-closed; it armed silently before)
-    val = inp.plan_auto_merge_value
-    if inp.plan_auto_merge_false or val == "false":
-        if trace_pinned_lifts(inp) or (parity_lane_lifts(inp) and inp.plan_hold_triggers):
-            # An empty token set keeps the owner hold: a held plan whose hold_trigger
-            # line is missing or did not parse may hold for a reason written only in prose.
-            c7_blocked, c7_reason = False, ""
-        else:
-            c7_blocked, c7_reason = True, "plan declares auto_merge: false"
-    elif val is None or val == "true":
-        if parity_lane_fallback_holds(inp):
-            c7_blocked, c7_reason = True, f"{PARITY_FALLBACK_REASON}: {parity_fallback_detail(inp)}"
-        else:
-            c7_blocked, c7_reason = False, ""
-    elif val == DOCS_REFRESH_TOKEN:
-        holds7 = docs_refresh_holds(inp.branch, inp.ui_paths if inp.ui_paths is not None else inp.classification.files,
-                                    inp.merge_danger_state, docs_refresh_verdict(inp),
-                                    rules_diffs=inp.docs_refresh_rules_diffs)
-        c7_blocked = bool(holds7)
-        c7_reason = (f"auto_merge: {DOCS_REFRESH_TOKEN} failed: " + ", ".join(holds7)
-                     + " (verdict source: slim-review)") if holds7 else ""
-    else:
-        c7_blocked = True
-        c7_reason = (f"unknown auto_merge value {val!r}; only true, false or "
-                     f"{DOCS_REFRESH_TOKEN} are recognized")
-    cs.append(ConditionResult(7, "plan-auto-merge-hold", c7_blocked, c7_reason))
+    # Number 7 is retired (it was the plan-time hold) and is never reused.
 
     u_hold = ui_hold(_ui_paths(inp), inp.pr_labels)
     cs.append(ConditionResult(8, "ui-review-floor", bool(u_hold), u_hold))

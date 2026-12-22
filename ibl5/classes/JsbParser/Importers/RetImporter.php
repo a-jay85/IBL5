@@ -10,6 +10,19 @@ use JsbParser\RetFileParser;
 
 class RetImporter
 {
+    /**
+     * Retirements a save lists that did not happen: retirement year => jsb_pid => reason.
+     * import() writes no row and sets no retired flag for a listed pair. The same player
+     * still imports at any other year.
+     *
+     * @var array<int, array<int, string>>
+     */
+    private const KNOWN_FALSE_RETIREMENTS = [
+        2007 => [
+            5645 => 'The 06-07_36_finals save lists him, but the next save of the same closed season (07-08_01_preseason) does not. Migration 164 deleted the row.',
+        ],
+    ];
+
     private JsbImportRepositoryInterface $repository;
 
     public function __construct(JsbImportRepositoryInterface $repository)
@@ -29,6 +42,19 @@ class RetImporter
         }
 
         foreach ($parsed as $entry) {
+            $falseReason = self::KNOWN_FALSE_RETIREMENTS[$retirementYear][$entry['jsb_pid']] ?? null;
+            if ($falseReason !== null) {
+                $result->addSkipped();
+                $result->addMessage(sprintf(
+                    'Skipped retiree %s (%d) at %d: %s',
+                    $entry['player_name'],
+                    $entry['jsb_pid'],
+                    $retirementYear,
+                    $falseReason,
+                ));
+                continue;
+            }
+
             $pid = $this->repository->getPlayerName($entry['jsb_pid']) !== null
                 ? $entry['jsb_pid']
                 : null;

@@ -205,4 +205,62 @@ final class RetImporterTest extends TestCase
         $this->assertSame(2031, $this->upserts[0]['retirement_year']);
         $this->assertSame([101], $this->marked);
     }
+
+    public function testImportSkipsKnownFalseRetirementPair(): void
+    {
+        $repository = $this->createMock(\JsbParser\Contracts\JsbImportRepositoryInterface::class);
+        $repository->method('getPlayerName')->willReturn('Danny Granger');
+        $repository->expects(self::never())->method('upsertRetiredPlayer');
+        $repository->expects(self::never())->method('markPlayerRetired');
+
+        $result = (new \JsbParser\Importers\RetImporter($repository))->import("Danny Granger 5645\r\n", 2007);
+
+        self::assertSame(1, $result->skipped);
+        self::assertSame(0, $result->inserted);
+        self::assertSame(0, $result->errors);
+        self::assertCount(1, $result->messages);
+        self::assertStringStartsWith('Skipped retiree Danny Granger (5645) at 2007: ', $result->messages[0]);
+    }
+
+    public function testImportKeepsOtherRetireesOfTheSameSave(): void
+    {
+        $repository = $this->createMock(\JsbParser\Contracts\JsbImportRepositoryInterface::class);
+        $repository->method('getPlayerName')->willReturn('Known Player');
+        $repository->expects(self::once())->method('upsertRetiredPlayer')
+            ->with([
+                'jsb_pid' => 327,
+                'retirement_year' => 2007,
+                'player_name' => 'Arvydas Sabonis',
+                'pid' => 327,
+            ])
+            ->willReturn(1);
+        $repository->expects(self::once())->method('markPlayerRetired')->with(327)->willReturn(1);
+
+        $result = (new \JsbParser\Importers\RetImporter($repository))
+            ->import("Danny Granger 5645\r\nArvydas Sabonis 327\r\n", 2007);
+
+        self::assertSame(1, $result->inserted);
+        self::assertSame(1, $result->skipped);
+    }
+
+    public function testImportKeepsKnownFalsePlayerAtLaterSeason(): void
+    {
+        $repository = $this->createMock(\JsbParser\Contracts\JsbImportRepositoryInterface::class);
+        $repository->method('getPlayerName')->willReturn('Danny Granger');
+        $repository->expects(self::once())->method('upsertRetiredPlayer')
+            ->with([
+                'jsb_pid' => 5645,
+                'retirement_year' => 2008,
+                'player_name' => 'Danny Granger',
+                'pid' => 5645,
+            ])
+            ->willReturn(1);
+        $repository->expects(self::once())->method('markPlayerRetired')->with(5645)->willReturn(1);
+
+        $result = (new \JsbParser\Importers\RetImporter($repository))->import("Danny Granger 5645\r\n", 2008);
+
+        self::assertSame(1, $result->inserted);
+        self::assertSame(0, $result->skipped);
+        self::assertSame([], $result->messages);
+    }
 }

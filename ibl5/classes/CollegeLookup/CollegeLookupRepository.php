@@ -41,11 +41,14 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
     /**
      * Re-apply earlier approvals to a freshly uploaded class, then queue every
      * class row that still has no college. Returns the number of rows queued.
+     * A name on two class rows gets no re-applied college.
      */
     public function enqueueDraftClassMissingCollege(int $draftYear): int
     {
         $this->execute(
             "UPDATE `ibl_draft_class` dc
+             JOIN (SELECT MIN(`id`) AS `id` FROM `ibl_draft_class`
+                   GROUP BY `name` HAVING COUNT(*) = 1) solo ON solo.`id` = dc.`id`
              JOIN `ibl_college_lookups` l
                ON l.`target_kind` = 'draft_class' AND l.`player_name` = dc.`name`
               AND l.`draft_year` = ? AND l.`status` = 'approved'
@@ -291,8 +294,9 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
      * - approved: a player row or draft class row got the college.
      * - approved_later: a draft_class row was approved but no player row changed
      *   yet; the college is kept for the next .plr import or class upload.
-     * - unmatched: the player is gone (plr rows) or already has a college;
-     *   nothing was written and the lookup stays reviewable.
+     * - unmatched: the player is gone (plr rows), already has a college, or two
+     *   or more draft class rows share the name; nothing was written and the
+     *   lookup stays reviewable.
      * - invalid: $college failed validation; nothing was written.
      * - stale: the row is not suggested or unresolved; nothing was written.
      */
@@ -326,38 +330,44 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
                     return 'unmatched';
                 }
             } else {
-                $changed = $this->execute(
-                    "UPDATE `ibl_draft_class` SET `college` = ? WHERE `name` = ? AND COALESCE(`college`, '') = ''",
-                    'ss',
-                    $college,
-                    $name
-                );
-                // Approving a second college for a class row that has one would leave
-                // two that disagree, and FillCollegeStep then skips the player.
-                if ($changed === 0 && $this->fetchOne(
-                    "SELECT 1 FROM `ibl_draft_class` WHERE `name` = ? LIMIT 1",
+                $changed = 0;
+                // The queue holds a name because a class re-upload renumbers every
+                // row. Two rows with the name cannot be told apart, so write neither.
+                $classRows = $this->fetchAll(
+                    "SELECT `id` FROM `ibl_draft_class` WHERE `name` = ? LIMIT 2",
                     's',
                     $name
-                ) !== null) {
+                );
+                if (count($classRows) > 1) {
                     return 'unmatched';
                 }
-                // The draft year keeps an older player with the same name out.
-                $draftYear = self::scalarToInt($row['draft_year']);
-                $match = $this->fetchOne(
-                    "SELECT COUNT(*) AS `n` FROM `ibl_plr`
-                     WHERE `name` = ? AND `draftyear` = ? AND COALESCE(`college`, '') = ''",
+                if ($classRows !== []) {
+                    $changed = $this->execute(
+                        "UPDATE `ibl_draft_class` SET `college` = ? WHERE `id` = ? AND COALESCE(`college`, '') = ''",
+                        'si',
+                        $college,
+                        self::scalarToInt($classRows[0]['id'])
+                    );
+                    // Approving a second college for a class row that has one would leave
+                    // two that disagree, and FillCollegeStep then skips the player.
+                    if ($changed === 0) {
+                        return 'unmatched';
+                    }
+                }
+                // The draft year keeps an older player with the same name out. Count
+                // every namesake of that year, including one that has a college.
+                $players = $this->fetchAll(
+                    "SELECT `pid` FROM `ibl_plr` WHERE `name` = ? AND `draftyear` = ? LIMIT 2",
                     'si',
                     $name,
-                    $draftYear
+                    self::scalarToInt($row['draft_year'])
                 );
-                if ($match !== null && self::scalarToInt($match['n']) === 1) {
+                if (count($players) === 1) {
                     $changed += $this->execute(
-                        "UPDATE `ibl_plr` SET `college` = ?
-                         WHERE `name` = ? AND `draftyear` = ? AND COALESCE(`college`, '') = ''",
-                        'ssi',
+                        "UPDATE `ibl_plr` SET `college` = ? WHERE `pid` = ? AND COALESCE(`college`, '') = ''",
+                        'si',
                         $college,
-                        $name,
-                        $draftYear
+                        self::scalarToInt($players[0]['pid'])
                     );
                 }
             }

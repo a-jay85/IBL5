@@ -1,6 +1,6 @@
 ---
 description: Annual IBL draft process — repository, validator, processor, view, service, and controller with interface-driven architecture.
-last_verified: 2026-12-08
+last_verified: 2026-12-22
 ---
 
 # Draft Module Architecture
@@ -56,9 +56,9 @@ Draft Module (Interface-Driven Architecture)
 ```php
 getCurrentDraftSelection(int $draftYear, int $draftRound, int $draftPick): ?string
 updateDraftTable(string $playerName, string $date, int $draftYear, int $draftRound, int $draftPick): bool  // writes only when the slot's player is ''
-updateRookieTable(string $playerName, string $teamName): bool
-createPlayerFromDraftClass(string $playerName, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool
-isPlayerAlreadyDrafted(string $playerName): bool
+updateRookieTable(int $draftClassId, string $teamName): bool
+createPlayerFromDraftClass(int $draftClassId, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool
+getDraftClassPlayerById(int $draftClassId): ?array
 getAllDraftClassPlayers(): array
 getCurrentDraftPick(): ?array
 ```
@@ -140,13 +140,13 @@ hasUndraftedPlayers(array $players): bool
 main(mixed $user): void
 displayDraftBoard(string $username): void
 submitSelection(array $post, mixed $user): string
-handleDraftSelection(string $teamName, ?string $playerName, int $draftRound, int $draftPick): string
+handleDraftSelection(string $teamName, ?int $draftClassId, int $draftRound, int $draftPick): string
 ```
 
 **Workflow (write path):**
 1. `submitSelection()` enforces five guards in order: logged in, CSRF token, POST team equals session team, session team owns the posted slot, posted slot is the first empty slot for the year (`getCurrentDraftPick()`). It narrows POST values, then delegates to `handleDraftSelection()`.
 2. Get current draft selection (if any)
-3. Check if player already drafted
+3. Look up the prospect by the posted `ibl_draft_class` id and check it is not already drafted
 4. Validate selection (player, pick, status)
 5. If valid: update all three database tables
 6. The `ibl_draft` UPDATE carries `AND player = ''`. Zero affected rows means another submit filled the slot first, and the transaction rolls back.

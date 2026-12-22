@@ -46,10 +46,10 @@ interface DraftControllerInterface
      * 4. Returns HTML response message
      *
      * @param string $teamName The name of the drafting team
-     * @param string|null $playerName The name of the player to draft (null = not selected)
+     * @param int|null $draftClassId The ibl_draft_class.id of the prospect (null = not selected)
      * @param int $draftRound The draft round
      * @param int $draftPick The pick number
      * @return string HTML response message (either success or error)
      */
-    public function handleDraftSelection(string $teamName, ?string $playerName, int $draftRound, int $draftPick): string;
+    public function handleDraftSelection(string $teamName, ?int $draftClassId, int $draftRound, int $draftPick): string;
 }

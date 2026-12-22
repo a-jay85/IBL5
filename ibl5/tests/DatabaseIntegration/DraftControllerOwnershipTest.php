@@ -121,7 +121,7 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
     }
 
     /**
-     * A repository whose isPlayerAlreadyDrafted() (the last read before the transaction
+     * A repository whose getDraftClassPlayerById() (the last read before the transaction
      * opens) commits a rival pick into the same slot, reproducing a concurrent GM's
      * submit landing between this request's validation and its UPDATE.
      */
@@ -140,7 +140,7 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
                 parent::__construct($db, $teams);
             }
 
-            public function isPlayerAlreadyDrafted(string $playerName): bool
+            public function getDraftClassPlayerById(int $draftClassId): ?array
             {
                 $this->execute(
                     "UPDATE `ibl_draft` SET `player` = ? WHERE `year` = ? AND `round` = ? AND `pick` = ?",
@@ -151,18 +151,18 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
                     $this->racePick
                 );
 
-                return parent::isPlayerAlreadyDrafted($playerName);
+                return parent::getDraftClassPlayerById($draftClassId);
             }
         };
     }
 
     public function testOwnerSubmittingOwnSlotLandsThePick(): void
     {
-        $this->insertDraftClassRow('OwnershipTest Own', 'PG');
+        $classId = $this->insertDraftClassRow('OwnershipTest Own', 'PG');
         $this->insertDraftRow(self::YEAR, 1, 1, 1, '');
         $this->insertDraftPickRow(1, 1, self::YEAR, 1);   // ownerofpick defaults to Metros
 
-        $result = $this->submit(1, 1, 'OwnershipTest Own');
+        $result = $this->submit(1, 1, (string) $classId);
 
         self::assertStringNotContainsString('You do not own this draft pick.', $result);
         self::assertSame('OwnershipTest Own', $this->draftedPlayerInSlot(1, 1));
@@ -171,11 +171,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
 
     public function testSecondWriteToFilledSlotAffectsNoRowsAndRollsBack(): void
     {
-        $this->insertDraftClassRow('OwnershipTest Second', 'SG');
+        $classId = $this->insertDraftClassRow('OwnershipTest Second', 'SG');
         $this->insertDraftRow(self::YEAR, 1, 1, 1, '');
         $this->insertDraftPickRow(1, 1, self::YEAR, 1);
 
-        $result = $this->submit(1, 1, 'OwnershipTest Second', null, $this->raceRepository(1, 1, 'OwnershipTest Rival'));
+        $result = $this->submit(1, 1, (string) $classId, null, $this->raceRepository(1, 1, 'OwnershipTest Rival'));
 
         self::assertStringContainsString((new DraftProcessor())->getDatabaseErrorMessage(), $result);
         self::assertSame('OwnershipTest Rival', $this->draftedPlayerInSlot(1, 1));
@@ -195,11 +195,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
 
     public function testSubmittedPickStoresWellFormedDateTime(): void
     {
-        $this->insertDraftClassRow('OwnershipTest Stamp', 'C');
+        $classId = $this->insertDraftClassRow('OwnershipTest Stamp', 'C');
         $this->insertDraftRow(self::YEAR, 1, 1, 1, '');
         $this->insertDraftPickRow(1, 1, self::YEAR, 1);
 
-        $this->submit(1, 1, 'OwnershipTest Stamp');
+        $this->submit(1, 1, (string) $classId);
 
         $result = $this->db->query(
             'SELECT `date` FROM `ibl_draft` WHERE `year` = ' . self::YEAR
@@ -216,12 +216,12 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
 
     public function testPriorYearDraftedSlotDoesNotBlockCurrentYearPick(): void
     {
-        $this->insertDraftClassRow('OwnershipTest Current', 'SF');
+        $classId = $this->insertDraftClassRow('OwnershipTest Current', 'SF');
         $this->insertDraftRow(self::YEAR - 1, 1, 1, 1, 'OwnershipTest Prior');
         $this->insertDraftRow(self::YEAR, 1, 1, 1, '');
         $this->insertDraftPickRow(1, 1, self::YEAR, 1);
 
-        $result = $this->submit(1, 1, 'OwnershipTest Current');
+        $result = $this->submit(1, 1, (string) $classId);
 
         self::assertStringNotContainsString('You do not own this draft pick.', $result);
         self::assertSame('OwnershipTest Current', $this->draftedPlayerInSlot(1, 1));
@@ -236,11 +236,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
 
     public function testSlotPresentOnlyInPriorYearIsRejected(): void
     {
-        $this->insertDraftClassRow('OwnershipTest Ghost', 'PF');
+        $classId = $this->insertDraftClassRow('OwnershipTest Ghost', 'PF');
         $this->insertDraftRow(self::YEAR - 1, 1, 2, 1, '');
         $this->insertDraftPickRow(1, 1, self::YEAR, 1);
 
-        $result = $this->submit(1, 2, 'OwnershipTest Ghost');
+        $result = $this->submit(1, 2, (string) $classId);
 
         self::assertStringContainsString('That draft slot does not exist.', $result);
         self::assertSame(0, $this->playerRowCount('OwnershipTest Ghost'));
@@ -248,11 +248,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
 
     public function testSubmittedPickStoresTwentyFourHourTimestamp(): void
     {
-        $this->insertDraftClassRow('OwnershipTest Clock', 'C');
+        $classId = $this->insertDraftClassRow('OwnershipTest Clock', 'C');
         $this->insertDraftRow(self::YEAR, 1, 3, 1, '');
         $this->insertDraftPickRow(1, 1, self::YEAR, 1);
         $clock = new FixedClock((int) mktime(15, 30, 45, 6, 15, self::YEAR));
-        $this->submit(1, 3, 'OwnershipTest Clock', $clock);
+        $this->submit(1, 3, (string) $classId, $clock);
 
         $result = $this->db->query(
             'SELECT `date` FROM `ibl_draft` WHERE `year` = ' . self::YEAR
@@ -266,11 +266,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
 
     public function testSubmittedPickStoresMidnightHourAsZeroZero(): void
     {
-        $this->insertDraftClassRow('OwnershipTest Midnight', 'PF');
+        $classId = $this->insertDraftClassRow('OwnershipTest Midnight', 'PF');
         $this->insertDraftRow(self::YEAR, 1, 4, 1, '');
         $this->insertDraftPickRow(1, 1, self::YEAR, 1);
         $clock = new FixedClock((int) mktime(0, 5, 7, 6, 15, self::YEAR));
-        $this->submit(1, 4, 'OwnershipTest Midnight', $clock);
+        $this->submit(1, 4, (string) $classId, $clock);
 
         $result = $this->db->query(
             'SELECT `date` FROM `ibl_draft` WHERE `year` = ' . self::YEAR
@@ -284,11 +284,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
 
     public function testGmSubmittingAnotherTeamsSlotIsRejectedWithNoPlayerInsert(): void
     {
-        $this->insertDraftClassRow('OwnershipTest Other', 'SG');
+        $classId = $this->insertDraftClassRow('OwnershipTest Other', 'SG');
         $this->insertDraftRow(self::YEAR, 1, 2, 2, '', ['team' => 'Enforcers']);
         $this->insertDraftPickRow(2, 2, self::YEAR, 1, ['ownerofpick' => 'Enforcers', 'teampick' => 'Enforcers']);
 
-        $result = $this->submit(1, 2, 'OwnershipTest Other');
+        $result = $this->submit(1, 2, (string) $classId);
 
         self::assertStringContainsString('You do not own this draft pick.', $result);
         self::assertSame('', $this->draftedPlayerInSlot(1, 2));
@@ -298,11 +298,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
     public function testTradedPickCurrentOwnerLandsThePick(): void
     {
         // Slot originated with team 2; ownership row says Metros holds it now.
-        $this->insertDraftClassRow('OwnershipTest Traded', 'SF');
+        $classId = $this->insertDraftClassRow('OwnershipTest Traded', 'SF');
         $this->insertDraftRow(self::YEAR, 1, 3, 2, '', ['team' => 'Enforcers']);
         $this->insertDraftPickRow(1, 2, self::YEAR, 1, ['ownerofpick' => 'Metros', 'teampick' => 'Enforcers']);
 
-        $result = $this->submit(1, 3, 'OwnershipTest Traded');
+        $result = $this->submit(1, 3, (string) $classId);
 
         self::assertStringNotContainsString('You do not own this draft pick.', $result);
         self::assertSame('OwnershipTest Traded', $this->draftedPlayerInSlot(1, 3));
@@ -312,11 +312,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
     public function testTradedPickOriginalTeamIsRejectedWithNoPlayerInsert(): void
     {
         // Slot originated with Metros (teamid 1) but Metros traded it away.
-        $this->insertDraftClassRow('OwnershipTest Gone', 'PF');
+        $classId = $this->insertDraftClassRow('OwnershipTest Gone', 'PF');
         $this->insertDraftRow(self::YEAR, 1, 4, 1, '');
         $this->insertDraftPickRow(2, 1, self::YEAR, 1, ['ownerofpick' => 'Enforcers', 'teampick' => 'Metros']);
 
-        $result = $this->submit(1, 4, 'OwnershipTest Gone');
+        $result = $this->submit(1, 4, (string) $classId);
 
         self::assertStringContainsString('You do not own this draft pick.', $result);
         self::assertSame('', $this->draftedPlayerInSlot(1, 4));
@@ -326,11 +326,11 @@ class DraftControllerOwnershipTest extends DatabaseTestCase
     public function testOwnerRowForAnotherYearOnlyIsRejected(): void
     {
         // Ownership row exists for the previous draft year only: no owner for endingYear.
-        $this->insertDraftClassRow('OwnershipTest Stale', 'C');
+        $classId = $this->insertDraftClassRow('OwnershipTest Stale', 'C');
         $this->insertDraftRow(self::YEAR, 1, 5, 1, '');
         $this->insertDraftPickRow(1, 1, self::YEAR - 1, 1);
 
-        $result = $this->submit(1, 5, 'OwnershipTest Stale');
+        $result = $this->submit(1, 5, (string) $classId);
 
         self::assertStringContainsString('You do not own this draft pick.', $result);
         self::assertSame(0, $this->playerRowCount('OwnershipTest Stale'));

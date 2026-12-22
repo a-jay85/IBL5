@@ -66,13 +66,13 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
     /**
      * @see DraftRepositoryInterface::updateRookieTable()
      */
-    public function updateRookieTable(string $playerName, string $teamName): bool
+    public function updateRookieTable(int $draftClassId, string $teamName): bool
     {
         $affected = $this->execute(
-            "UPDATE `ibl_draft_class` SET `team` = ?, `drafted` = '1' WHERE `name` = ?",
-            "ss",
+            "UPDATE `ibl_draft_class` SET `team` = ?, `drafted` = '1' WHERE `id` = ?",
+            "si",
             $teamName,
-            $playerName
+            $draftClassId
         );
         
         return $affected > 0;
@@ -102,7 +102,7 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
     /**
      * @see DraftRepositoryInterface::createPlayerFromDraftClass()
      */
-    public function createPlayerFromDraftClass(string $playerName, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool
+    public function createPlayerFromDraftClass(int $draftClassId, string $teamName, int $draftYear, int $draftRound, int $draftPick): bool
     {
         $teamId = $this->commonRepository->getTidFromTeamname($teamName);
         if ($teamId === null) {
@@ -111,9 +111,9 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
 
         /** @var DraftClassPlayerRow|null $draftClassPlayer */
         $draftClassPlayer = $this->fetchOne(
-            "SELECT * FROM `ibl_draft_class` WHERE name = ? LIMIT 1",
-            "s",
-            $playerName
+            "SELECT * FROM `ibl_draft_class` WHERE `id` = ?",
+            "i",
+            $draftClassId
         );
 
         if ($draftClassPlayer === null) {
@@ -121,7 +121,7 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
         }
 
         $pid = $this->getNextAvailablePid();
-        $name = substr($playerName, 0, self::IBL_PLR_NAME_MAX_LENGTH);
+        $name = substr($draftClassPlayer['name'], 0, self::IBL_PLR_NAME_MAX_LENGTH);
         $pos = $draftClassPlayer['pos'];
         $oo = $draftClassPlayer['oo'];
         $od = $draftClassPlayer['od'];
@@ -165,21 +165,26 @@ class DraftRepository extends \Database\BaseMysqliRepository implements DraftRep
     }
 
     /**
-     * @see DraftRepositoryInterface::isPlayerAlreadyDrafted()
+     * @see DraftRepositoryInterface::getDraftClassPlayerById()
      */
-    public function isPlayerAlreadyDrafted(string $playerName): bool
+    public function getDraftClassPlayerById(int $draftClassId): ?array
     {
+        /** @var array{id: int, name: string, drafted: int|null}|null $row */
         $row = $this->fetchOne(
-            "SELECT drafted FROM `ibl_draft_class` WHERE name = ? LIMIT 1",
-            "s",
-            $playerName
+            "SELECT `id`, `name`, `drafted` FROM `ibl_draft_class` WHERE `id` = ?",
+            "i",
+            $draftClassId
         );
-        
-        if ($row !== null) {
-            return $row['drafted'] === 1;
+
+        if ($row === null) {
+            return null;
         }
 
-        return false;
+        return [
+            'id' => $row['id'],
+            'name' => $row['name'],
+            'drafted' => $row['drafted'] === 1,
+        ];
     }
 
     /**

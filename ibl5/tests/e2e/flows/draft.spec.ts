@@ -101,8 +101,43 @@ test.describe('Draft board: renders', () => {
 
 test.describe('Draft selection: submission', () => {
   withPhases(['Draft'], () => {
+  // Class row id the success press drafts. Null until that test reads it.
+  let pickedClassId: string | null = null;
+
   test.afterAll(async ({ request }) => {
-    await resetDraftPick(request, 1, 1, 2026);
+    if (pickedClassId !== null) {
+      await resetDraftPick(request, 1, 1, 2026, pickedClassId);
+    }
+  });
+
+  test('stale prospect id is rejected without a pick', async ({ page }) => {
+    await page.goto('modules.php?name=Draft');
+
+    const firstRadio = page.locator('input[type="radio"][name="player"]').first();
+    await expect(firstRadio).toBeVisible();
+    const playerName = (
+      await firstRadio.locator('xpath=ancestor::tr[1]').locator('td.sticky-col-2').innerText()
+    ).trim();
+    expect(playerName).not.toBe('');
+
+    // Simulate a page left open across a class re-import: the id it posts is gone.
+    await firstRadio.evaluate((el) => {
+      (el as HTMLInputElement).value = '999999999';
+    });
+    await firstRadio.check();
+    await page
+      .locator('form[name="draft_form"] button[type="submit"]')
+      .filter({ hasText: /draft player/i })
+      .first()
+      .click();
+
+    await expect(page.locator('body')).toContainText('That prospect is no longer in the draft class', {
+      timeout: 10000,
+    });
+
+    await page.goto('modules.php?name=Draft');
+    await expect(page.locator('table.draft-table')).toBeVisible();
+    await expect(page.locator('tr.drafted').filter({ hasText: playerName })).toHaveCount(0);
   });
 
   test('successful draft selection', async ({ page }) => {
@@ -113,8 +148,13 @@ test.describe('Draft selection: submission', () => {
       .locator('input[type="radio"][name="player"]')
       .first();
     await expect(firstRadio).toBeVisible();
-    const playerName = await firstRadio.getAttribute('value');
-    expect(playerName, 'Radio must carry the player name as its value').toBeTruthy();
+    const prospectId = await firstRadio.getAttribute('value');
+    expect(prospectId, 'Radio must carry the draft class row id').toMatch(/^[1-9]\d*$/);
+    const playerName = (
+      await firstRadio.locator('xpath=ancestor::tr[1]').locator('td.sticky-col-2').innerText()
+    ).trim();
+    expect(playerName).not.toBe('');
+    pickedClassId = prospectId;
     await firstRadio.check();
 
     // Submit the form — HTMX hx-boost intercepts the POST so waitForNavigation
@@ -125,12 +165,16 @@ test.describe('Draft selection: submission', () => {
     });
     await submitBtn.first().click();
 
-    const escapedName = playerName!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedName = playerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     await expect(page.locator('body')).toContainText(
       new RegExp(`select\\s*\\*\\*${escapedName}!\\*\\*`),
       { timeout: 10000 },
     );
     await expect(page.locator('.draft-error')).toHaveCount(0);
+
+    // The saved class row must show as drafted on a fresh load.
+    await page.goto('modules.php?name=Draft');
+    await expect(page.locator('tr.drafted').filter({ hasText: playerName })).toHaveCount(1);
   });
 
   test('validation: no player selected', async ({ page }) => {

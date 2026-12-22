@@ -190,7 +190,7 @@ class DraftViewTest extends TestCase
         $html = $this->view->renderPlayerTable([$this->makePlayer(['drafted' => 0])], 'Boston', 'Boston');
 
         $this->assertSame($this->expectedOwnPickZero(), $html);
-        $this->assertStringContainsString('<input type="radio" name="player" value="Test Player" aria-label="Test Player">', $html);
+        $this->assertStringContainsString('<input type="radio" name="player" value="1" aria-label="Test Player">', $html);
         $this->assertStringContainsString('<tr>', $html);
     }
 
@@ -263,10 +263,10 @@ class DraftViewTest extends TestCase
         $this->assertSame($this->expectedEscaping(), $html);
         $this->assertStringNotContainsString('<script>', $html);
         $this->assertStringNotContainsString('value="<script>', $html);
-        // value=, aria-label, and the name cell
-        $this->assertSame(3, substr_count($html, '&lt;script&gt;'));
-        $this->assertSame(6, substr_count($html, '&quot;'));
-        $this->assertSame(3, substr_count($html, 'O&apos;Neil'));
+        // aria-label and the name cell; value= holds the row id
+        $this->assertSame(2, substr_count($html, '&lt;script&gt;'));
+        $this->assertSame(4, substr_count($html, '&quot;'));
+        $this->assertSame(2, substr_count($html, 'O&apos;Neil'));
     }
 
     public function testRenderPlayerTableDraftedOneAndOtherNonNullDraftedRenderIdentically(): void
@@ -284,7 +284,7 @@ class DraftViewTest extends TestCase
         $html = $this->view->renderPlayerTable(
             [
                 $this->makePlayer(['name' => 'First', 'drafted' => 1]),
-                $this->makePlayer(['name' => 'Second', 'drafted' => 0]),
+                $this->makePlayer(['id' => 2, 'name' => 'Second', 'drafted' => 0]),
             ],
             'Boston',
             'Boston'
@@ -496,7 +496,7 @@ class DraftViewTest extends TestCase
                 </tr>
             </thead>
             <tbody><tr>
-                    <td class="sticky-col"><input type="radio" name="player" value="Test Player" aria-label="Test Player"></td>
+                    <td class="sticky-col"><input type="radio" name="player" value="1" aria-label="Test Player"></td>
                     <td class="sticky-col-2">Test Player</td>
             <td>PG</td><td class="ibl-team-cell--colored" style="--team-cell-bg: #008348; --team-cell-color: #ffffff; --team-cell-shadow: #BB9753;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=5" class="ibl-team-cell__name"><img src="images/logo/new5.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Boston</span></a></td>
             <td>22</td>
@@ -632,7 +632,7 @@ class DraftViewTest extends TestCase
                 </tr>
             </thead>
             <tbody><tr>
-                    <td class="sticky-col"><input type="radio" name="player" value="Test Player" aria-label="Test Player"></td>
+                    <td class="sticky-col"><input type="radio" name="player" value="1" aria-label="Test Player"></td>
                     <td class="sticky-col-2">Test Player</td>
             <td>PG</td><td>FA &amp; Co</td>
             <td>22</td>
@@ -700,7 +700,7 @@ class DraftViewTest extends TestCase
                 </tr>
             </thead>
             <tbody><tr>
-                    <td class="sticky-col"><input type="radio" name="player" value="Test Player" aria-label="Test Player"></td>
+                    <td class="sticky-col"><input type="radio" name="player" value="1" aria-label="Test Player"></td>
                     <td class="sticky-col-2">Test Player</td>
             <td>PG</td><td class="ibl-team-cell--colored" style="--team-cell-bg: #FFFFFF; --team-cell-color: #000000; --team-cell-shadow: #000000;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=5" class="ibl-team-cell__name"><img src="images/logo/new5.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Boston</span></a></td>
             <td>22</td>
@@ -768,7 +768,7 @@ class DraftViewTest extends TestCase
                 </tr>
             </thead>
             <tbody><tr>
-                    <td class="sticky-col"><input type="radio" name="player" value="&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; O&apos;Neil" aria-label="&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; O&apos;Neil"></td>
+                    <td class="sticky-col"><input type="radio" name="player" value="1" aria-label="&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; O&apos;Neil"></td>
                     <td class="sticky-col-2">&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; O&apos;Neil</td>
             <td>PG</td><td class="ibl-team-cell--colored" style="--team-cell-bg: #008348; --team-cell-color: #ffffff; --team-cell-shadow: #BB9753;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=5" class="ibl-team-cell__name"><img src="images/logo/new5.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Boston</span></a></td>
             <td>22</td>
@@ -864,7 +864,7 @@ class DraftViewTest extends TestCase
             <td>71</td>
             <td>72</td>
             </tr><tr>
-                    <td class="sticky-col"><input type="radio" name="player" value="Second" aria-label="Second"></td>
+                    <td class="sticky-col"><input type="radio" name="player" value="2" aria-label="Second"></td>
                     <td class="sticky-col-2">Second</td>
             <td>PG</td><td class="ibl-team-cell--colored" style="--team-cell-bg: #008348; --team-cell-color: #ffffff; --team-cell-shadow: #BB9753;"><a href="modules.php?name=Team&amp;op=team&amp;teamid=5" class="ibl-team-cell__name"><img src="images/logo/new5.png" alt="" class="ibl-team-cell__logo" width="24" height="24" loading="lazy"><span class="ibl-team-cell__text">Boston</span></a></td>
             <td>22</td>

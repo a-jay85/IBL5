@@ -124,6 +124,7 @@ $knownActions = [
     'count-fa-stories',
     'count-shadow-rows',
     'delete-awards-after',
+    'delete-college-lookup',
     'delete-google-sheet-connection',
     'delete-planted-player',
     'delete-test-user',
@@ -131,6 +132,7 @@ $knownActions = [
     'get-allstar-ids',
     'get-allstar-name',
     'get-awards',
+    'get-college-lookup',
     'get-google-sheet-connection',
     'get-plr-snapshots',
     'get-retirees',
@@ -158,6 +160,7 @@ $knownActions = [
     'rollover-snapshot',
     'rollover-status',
     'seed-api-key',
+    'seed-college-lookup',
     'seed-confirm-user',
     'seed-google-sheet-connection',
     'seed-reset-user',
@@ -1312,6 +1315,72 @@ if ($method === 'DELETE' && $action === 'delete-awards-after') {
     exit;
 }
 
+// College lookup fixtures for the Approve button on collegeLookupReview.php. Every
+// name must start with 'E2E Approve ', so no call can touch another row.
+//   POST   ?action=seed-college-lookup&name=NAME&prospects=1|2: one suggested
+//          lookup plus that many draft class rows with the name and no college.
+//   GET    ?action=get-college-lookup&name=NAME: the lookup status and the saved
+//          college of each draft class row, in id order.
+//   DELETE ?action=delete-college-lookup&name=NAME: remove all of those rows.
+// The class rows are seeded as drafted, so draft.spec never picks one from the
+// shared draft board. approve() does not read that flag.
+if (
+    ($method === 'POST' && $action === 'seed-college-lookup')
+    || ($method === 'GET' && $action === 'get-college-lookup')
+    || ($method === 'DELETE' && $action === 'delete-college-lookup')
+) {
+    $name = $_GET['name'] ?? '';
+    $prospects = (int)($_GET['prospects'] ?? 0);
+    if (
+        !is_string($name) || preg_match('/\AE2E Approve [A-Za-z]{1,20}\z/', $name) !== 1
+        || ($action === 'seed-college-lookup' && $prospects !== 1 && $prospects !== 2)
+    ) {
+        http_response_code(400);
+        echo json_encode(['error' => $action . " requires a name like 'E2E Approve Word', and prospects=1|2 to seed"]);
+        $db->close();
+        exit;
+    }
+
+    if ($action === 'get-college-lookup') {
+        $stmt = $db->prepare("SELECT status FROM ibl_college_lookups WHERE target_kind = 'draft_class' AND player_name = ?");
+        $stmt->bind_param('s', $name);
+        $stmt->execute();
+        $status = $stmt->get_result()->fetch_assoc()['status'] ?? null;
+        $stmt->close();
+        $stmt = $db->prepare('SELECT college FROM ibl_draft_class WHERE name = ? ORDER BY id');
+        $stmt->bind_param('s', $name);
+        $stmt->execute();
+        $colleges = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'college');
+        $stmt->close();
+        echo json_encode(['status' => $status, 'colleges' => $colleges]);
+        $db->close();
+        exit;
+    }
+
+    // Seeding clears first, so rows left by a killed run cannot add a namesake.
+    foreach (['ibl_college_lookups' => 'player_name', 'ibl_draft_class' => 'name'] as $table => $column) {
+        $stmt = $db->prepare("DELETE FROM {$table} WHERE {$column} = ?");
+        $stmt->bind_param('s', $name);
+        $stmt->execute();
+        $stmt->close();
+    }
+    if ($action === 'seed-college-lookup') {
+        $stmt = $db->prepare("INSERT INTO ibl_draft_class (name, pos, age, drafted, college) VALUES (?, 'PG', 20, 1, '')");
+        $stmt->bind_param('s', $name);
+        for ($i = 0; $i < $prospects; $i++) {
+            $stmt->execute();
+        }
+        $stmt->close();
+        $stmt = $db->prepare("INSERT INTO ibl_college_lookups (target_kind, pid, player_name, pos, age, draft_year, status, suggested_college, confidence) VALUES ('draft_class', 0, ?, 'PG', 20, 2026, 'suggested', 'Duke', 'high')");
+        $stmt->bind_param('s', $name);
+        $stmt->execute();
+        $stmt->close();
+    }
+    echo json_encode(['name' => $name, 'prospects' => $prospects]);
+    $db->close();
+    exit;
+}
+
 // GET ?action=get-plr-snapshots&pid=N&year=Y — list the snapshot phases saved for
 // one player in a year, plus the row count for every player in that year. The
 // updater snapshot E2E reads both before and after it presses the button.
@@ -1832,12 +1901,12 @@ if ($method === 'GET' && $action === 'contract-state') {
     exit;
 }
 
-// DELETE ?action=reset-draft-pick&round=N&pick=N&year=N — make the draft-selection
+// DELETE ?action=reset-draft-pick&round=N&pick=N&year=N&class_id=N — make the draft-selection
 // submission test idempotent. A successful op=select writes UPDATE ibl_draft SET
 // player=?,date=? WHERE round=? AND pick=?, sets ibl_draft_class.drafted='1' for
-// the picked prospect (by name), and INSERTs a new ibl_plr row (dynamic pid). This
-// reads the slot's stored player name, un-drafts that prospect, deletes the created
-// ibl_plr row(s), and clears the slot. Distinct scope from reset-draft-order (which
+// the picked prospect (by row id), and INSERTs a new ibl_plr row (dynamic pid). This
+// reads the slot's stored player name, un-drafts the class row class_id if it has
+// that name, deletes the created ibl_plr row(s), and clears the slot. Distinct scope from reset-draft-order (which
 // does DELETE FROM ibl_draft WHERE year=? for the ProjectedDraftOrder save flow):
 // this targets a single (round,pick) row. draft.spec.ts and
 // projected-draft-order-submission.spec.ts are separate serial files.
@@ -1845,9 +1914,10 @@ if ($method === 'DELETE' && $action === 'reset-draft-pick') {
     $round = (int)($_GET['round'] ?? 0);
     $pick = (int)($_GET['pick'] ?? 0);
     $year = (int)($_GET['year'] ?? 0);
-    if ($round < 1 || $round > 12 || $pick < 1 || $pick > 60 || $year < 1900 || $year > 2200) {
+    $classId = (int)($_GET['class_id'] ?? 0);
+    if ($round < 1 || $round > 12 || $pick < 1 || $pick > 60 || $year < 1900 || $year > 2200 || $classId < 1) {
         http_response_code(400);
-        echo json_encode(['error' => 'reset-draft-pick requires valid round (1-12), pick (1-60), year (1900-2200)']);
+        echo json_encode(['error' => 'reset-draft-pick requires valid round (1-12), pick (1-60), year (1900-2200), class_id']);
         $db->close();
         exit;
     }
@@ -1863,8 +1933,8 @@ if ($method === 'DELETE' && $action === 'reset-draft-pick') {
     $playersDeleted = 0;
     if ($draftedName !== '') {
         // Reset the draft-class prospect so it is selectable again.
-        $u = $db->prepare("UPDATE ibl_draft_class SET drafted = '0' WHERE name = ?");
-        $u->bind_param('s', $draftedName);
+        $u = $db->prepare("UPDATE ibl_draft_class SET drafted = '0' WHERE id = ? AND name = ?");
+        $u->bind_param('is', $classId, $draftedName);
         $u->execute();
         $undrafted = $u->affected_rows;
         $u->close();

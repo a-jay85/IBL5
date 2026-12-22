@@ -187,7 +187,7 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
     }
 
     /**
-     * A .plr import can fill the player between approve()'s count and its
+     * A .plr import can fill the player between approve()'s read and its
      * UPDATE. The class row still got the college, so the result is approved.
      */
     public function testApproveDraftClassStaysApprovedWhenThePlayerIsFilledMidway(): void
@@ -197,14 +197,14 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         $id = $this->insertLookup('draft_class', 0, 'Zz Filled Midway', 8888, 'suggested');
 
         $repo = new class ($this->db) extends CollegeLookupRepository {
-            protected function fetchOne(string $query, string $types = '', mixed ...$params): ?array
+            protected function fetchAll(string $query, string $types = '', mixed ...$params): array
             {
-                $row = parent::fetchOne($query, $types, ...$params);
-                if (str_contains($query, 'COUNT(*)')) {
+                $rows = parent::fetchAll($query, $types, ...$params);
+                if (str_contains($query, 'FROM `ibl_plr` ')) {
                     $this->execute("UPDATE `ibl_plr` SET `college` = 'Kansas' WHERE `name` = 'Zz Filled Midway'");
                 }
 
-                return $row;
+                return $rows;
             }
         };
 
@@ -314,6 +314,83 @@ final class CollegeLookupRepositoryTest extends DatabaseTestCase
         $row = $this->one("SELECT `college` FROM `ibl_draft_class` WHERE `name` = 'Zz Test Prospect'");
         self::assertSame('Gonzaga', $row['college']);
         self::assertSame(0, $this->countLookups("`player_name` = 'Zz Test Prospect' AND `status` = 'pending'"));
+    }
+
+    // ── same-name prospects ────────────────────────────────────────────────────
+
+    /**
+     * @return list<string> the college of every class row with $name, in id order
+     */
+    private function classColleges(string $name): array
+    {
+        $stmt = $this->db->prepare('SELECT `college` FROM `ibl_draft_class` WHERE `name` = ? ORDER BY `id`');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('s', $name);
+        $stmt->execute();
+        $result = $stmt->get_result();
+        self::assertInstanceOf(\mysqli_result::class, $result);
+        $colleges = [];
+        while (($row = $result->fetch_assoc()) !== null && $row !== false) {
+            $college = $row['college'] ?? '';
+            $colleges[] = is_string($college) ? $college : '';
+        }
+        $stmt->close();
+
+        return $colleges;
+    }
+
+    public function testReapplyFillsSingleClassRow(): void
+    {
+        $this->insertDraftClassRow('Zz Solo Prospect', 'PG', ['college' => '']);
+        $this->insertLookup('draft_class', 0, 'Zz Solo Prospect', 8888, 'approved', ['approved_college' => 'Gonzaga']);
+
+        $this->repo->enqueueDraftClassMissingCollege(8888);
+
+        self::assertSame(['Gonzaga'], $this->classColleges('Zz Solo Prospect'));
+    }
+
+    public function testApproveRefusesTwoClassRowsWithSameName(): void
+    {
+        $this->insertDraftClassRow('Zz Class Twin', 'PG', ['college' => '']);
+        $this->insertDraftClassRow('Zz Class Twin', 'C', ['college' => '']);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Class Twin', 8888, 'suggested');
+
+        self::assertSame('unmatched', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame(['', ''], $this->classColleges('Zz Class Twin'));
+        self::assertSame('suggested', $this->lookup($id)['status']);
+    }
+
+    public function testApproveRefusesWhenOneClassTwinHasCollege(): void
+    {
+        $this->insertDraftClassRow('Zz Class Twin', 'PG', ['college' => 'Kansas']);
+        $this->insertDraftClassRow('Zz Class Twin', 'C', ['college' => '']);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Class Twin', 8888, 'suggested');
+
+        self::assertSame('unmatched', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame(['Kansas', ''], $this->classColleges('Zz Class Twin'));
+        self::assertSame('suggested', $this->lookup($id)['status']);
+    }
+
+    public function testApproveSkipsPlayerWhenNamesakeHasCollege(): void
+    {
+        $this->insertTestPlayer(self::PID, 'Zz Plr Twin', ['college' => 'Kansas', 'draftyear' => 8888]);
+        $this->insertTestPlayer(self::PID_B, 'Zz Plr Twin', ['college' => '', 'draftyear' => 8888]);
+        $id = $this->insertLookup('draft_class', 0, 'Zz Plr Twin', 8888, 'suggested');
+
+        self::assertSame('approved_later', $this->repo->approve($id, 'Gonzaga'));
+        self::assertSame('Kansas', $this->plrCollege(self::PID));
+        self::assertSame('', $this->plrCollege(self::PID_B));
+    }
+
+    public function testReapplySkipsSameNameClassRows(): void
+    {
+        $this->insertDraftClassRow('Zz Class Twin', 'PG', ['college' => '']);
+        $this->insertDraftClassRow('Zz Class Twin', 'C', ['college' => '']);
+        $this->insertLookup('draft_class', 0, 'Zz Class Twin', 8888, 'approved', ['approved_college' => 'Gonzaga']);
+
+        $this->repo->enqueueDraftClassMissingCollege(8888);
+
+        self::assertSame(['', ''], $this->classColleges('Zz Class Twin'));
     }
 
     // ── claim / park ───────────────────────────────────────────────────────────

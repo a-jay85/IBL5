@@ -183,6 +183,64 @@ export async function deleteAwardsAfter(
   }
 }
 
+export interface CollegeLookupState {
+  /** ibl_college_lookups.status, or null when the row is gone. */
+  status: string | null;
+  /** The saved college of each draft class row with the name, in id order. */
+  colleges: string[];
+}
+
+async function collegeLookupCall(
+  request: APIRequestContext,
+  method: 'POST' | 'GET' | 'DELETE',
+  query: string,
+): Promise<unknown> {
+  const response = await request.fetch(`test-state.php?action=${query}`, {
+    method,
+  });
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php ${query} failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+  return response.json();
+}
+
+/** Seed one 'Duke' suggestion and 1 or 2 blank-college prospects, all named `name`. */
+export async function seedCollegeLookup(
+  request: APIRequestContext,
+  name: string,
+  prospects: 1 | 2,
+): Promise<void> {
+  await collegeLookupCall(
+    request,
+    'POST',
+    `seed-college-lookup&name=${encodeURIComponent(name)}&prospects=${prospects}`,
+  );
+}
+
+export async function getCollegeLookup(
+  request: APIRequestContext,
+  name: string,
+): Promise<CollegeLookupState> {
+  return (await collegeLookupCall(
+    request,
+    'GET',
+    `get-college-lookup&name=${encodeURIComponent(name)}`,
+  )) as CollegeLookupState;
+}
+
+export async function deleteCollegeLookup(
+  request: APIRequestContext,
+  name: string,
+): Promise<void> {
+  await collegeLookupCall(
+    request,
+    'DELETE',
+    `delete-college-lookup&name=${encodeURIComponent(name)}`,
+  );
+}
+
 export interface PlantedStatLeader {
   /** The player's name in ibl_plr. */
   full_name: string;

@@ -57,7 +57,10 @@ scan_scope_parse_args() {
 # Sets SCAN_SCOPE_BASE_REF. Precedence: --base > env value > origin/master
 # (an EMPTY env value also falls back). A --base ref is always checked in pr
 # mode. The env value is checked only when validate=1, mode is pr and the
-# value is non-empty. The origin/master default is never checked.
+# value is non-empty. The origin/master default is never checked. In pr mode
+# the chosen ref is then narrowed to its merge-base with HEAD
+# (scan_scope_narrow_base), so a branch behind its base lists only its own
+# changes (backlog#2396).
 scan_scope_resolve_base() {
     local var_name="$1" var_value="$2" validate="$3" root="$4"
     if [ -n "${SCAN_SCOPE_CLI_BASE:-}" ]; then
@@ -67,14 +70,29 @@ scan_scope_resolve_base() {
             echo "--base ${SCAN_SCOPE_BASE_REF} does not resolve to a commit" >&2
             exit 2
         fi
-        return 0
+    else
+        SCAN_SCOPE_BASE_REF="${var_value:-origin/master}"
+        if [ "$validate" = "1" ] && [ "${SCAN_SCOPE_MODE:-all}" = "pr" ] && [ -n "$var_value" ] \
+          && ! git -C "$root" rev-parse --verify --quiet "${SCAN_SCOPE_BASE_REF}^{commit}" >/dev/null; then
+            echo "${var_name}=${var_value} does not resolve to a commit" >&2
+            exit 2
+        fi
     fi
-    SCAN_SCOPE_BASE_REF="${var_value:-origin/master}"
-    if [ "$validate" = "1" ] && [ "${SCAN_SCOPE_MODE:-all}" = "pr" ] && [ -n "$var_value" ] \
-      && ! git -C "$root" rev-parse --verify --quiet "${SCAN_SCOPE_BASE_REF}^{commit}" >/dev/null; then
-        echo "${var_name}=${var_value} does not resolve to a commit" >&2
-        exit 2
-    fi
+    scan_scope_narrow_base "$root"
+    return 0
+}
+
+# scan_scope_narrow_base <root>
+# pr mode only. Replaces SCAN_SCOPE_BASE_REF with merge-base(ref, HEAD), the
+# commit the branch forked from. A no-op when the ref is already an ancestor
+# of HEAD (CI's HEAD^1). When merge-base fails (unresolvable ref, unrelated
+# history, shallow clone) the ref stays as given; the diff then over-reports,
+# which fails closed.
+scan_scope_narrow_base() {
+    local mb
+    [ "${SCAN_SCOPE_MODE:-all}" = "pr" ] || return 0
+    mb=$(git -C "$1" merge-base "$SCAN_SCOPE_BASE_REF" HEAD 2>/dev/null) || return 0
+    [ -n "$mb" ] && SCAN_SCOPE_BASE_REF="$mb"
     return 0
 }
 

@@ -270,6 +270,6 @@ A lookup failure, a closed unmerged PR, a PR merged into another base, a changed
 
 ## Update 2026-12-22: the approving run records the time of its own label event
 
-The evaluate job set `approved_at` from the newest `human-approved` labeled event on the PR. A run from an earlier add that finished late (a stale head waiting on the gallery) then carried the re-add's time, passed the write-time `newer-label` check, and overwrote the re-add run's record.
+The evaluate job set `approved_at` from the newest `human-approved` labeled event on the PR. A run from an earlier add that finished after the re-add's run (its head already stale) then carried the re-add's time, passed the write-time `newer-label` check, and overwrote the re-add run's record.
 
 The evaluate step now passes the stub run's `created_at` (`github.event.workflow_run.created_at`) to `hs_newest_label_at`, which returns the newest labeled event at or before it. The late run gets its own label time, the existing `newer-label` check sees the re-add, and the late write is skipped. An empty or bad bound fails closed with an empty `approved_at`. `hs_drop_hold` still calls the helper with one argument. Backlog#2353.

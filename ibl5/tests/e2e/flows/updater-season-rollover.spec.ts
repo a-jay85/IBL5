@@ -14,7 +14,8 @@ import { runUpdater } from '../helpers/updater';
 // Presses "Update All The Things" with made-up saves in the season folders:
 //   - a rollover that works, started by a save in the CURRENT season's folder;
 //   - a run that must stop, and one that must finish, while the NEXT season's folder
-//     holds an archive with no league file.
+//     holds an archive with no league file;
+//   - a run that must stop because the current folder's save is two seasons ahead.
 //
 // The button renders only in Preseason, HEAT, Regular Season and Playoffs, and a
 // rollover is allowed only from Free Agency, Preseason and HEAT. Preseason is in
@@ -140,6 +141,51 @@ test.describe('Updater season rollover', () => {
     const state = await getState(request);
     expect(state['Current Season Ending Year']).toBe(String(OLD_YEAR));
     expect(state['Current Season Phase']).toBe('Playoffs');
+    expect(await getRolloverStatus(request, OLD_YEAR)).toEqual(planted);
+  });
+
+  test('a save two seasons ahead in the current folder stops the run', async ({
+    page,
+    request,
+  }) => {
+    // Preseason allows a rollover, so only the save's season can stop this run.
+    await setState(request, {
+      'Current Season Ending Year': String(OLD_YEAR),
+      'Current Season Phase': 'Preseason',
+    });
+    // Called here because plantNextSeasonSave only plants the season right after a year.
+    const response = await request.delete(
+      `test-state.php?action=rollover-plant-save&year=${OLD_YEAR}&folder=current&lge=1&ahead=2`,
+    );
+    expect(response.ok(), await response.text()).toBe(true);
+    const { file: save } = (await response.json()) as { file: string };
+    const planted = {
+      current_folder: [save],
+      next_folder: [],
+      next_season_config_teams: [],
+    };
+    expect(await getRolloverStatus(request, OLD_YEAR)).toEqual(planted);
+
+    await runUpdater(page);
+
+    const output = page.locator('body');
+    const refusal = page.locator('.updater-step--error');
+    await expect(refusal).toHaveCount(1);
+    await expect(refusal).toContainText('Season rollover refused');
+    await expect(refusal).toContainText(
+      `Archive season ${OLD_YEAR + 2} is not exactly one ahead of the current season ${OLD_YEAR}.`,
+    );
+    await expect(refusal).toContainText(
+      `Save ${save} in backups/${CURRENT_LABEL}/ is not this season's data, so the run stopped before importing it and changed no settings. Remove it from backups/${CURRENT_LABEL}/`,
+    );
+    await expect(output).toContainText('0 succeeded');
+    await expect(output).not.toContainText('Season initialized');
+    await expect(output).not.toContainText('files from');
+    await assertNoPhpErrors(page);
+
+    const state = await getState(request);
+    expect(state['Current Season Ending Year']).toBe(String(OLD_YEAR));
+    expect(state['Current Season Phase']).toBe('Preseason');
     expect(await getRolloverStatus(request, OLD_YEAR)).toEqual(planted);
   });
 

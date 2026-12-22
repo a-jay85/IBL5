@@ -21,6 +21,9 @@ final class SeasonRolloverDetector
     /** Phase name used when the .lge season_number and archive filename both fail to identify the phase. */
     public const DEFAULT_PHASE = 'Preseason';
 
+    /** Tail every SeasonRolloverDecision halt reason ends with; wrong once the run stops. */
+    private const HALT_REASON_TAIL = '; leaving settings unchanged.';
+
     public function __construct(
         private readonly BackupArchiveLocatorInterface $locator,
         private readonly ArchiveExtractorInterface $extractor,
@@ -39,6 +42,7 @@ final class SeasonRolloverDetector
      *
      * When that check finds a next-season save, it advances the season only if the next
      * folder is empty and the site phase allows a rollover. Otherwise it stops the run.
+     * A current-folder save from any other season (a Halt decision) stops the run too.
      */
     public function detect(int $currentBeginningYear, int $currentEndingYear, string $sitePhase): SeasonRolloverDecisionResult
     {
@@ -68,6 +72,10 @@ final class SeasonRolloverDetector
                 return $this->nextSeasonSaveInCurrentFolder($decision->reason, $currentPath, $currentLabel, $nextLabel);
             }
 
+            if ($decision->outcome === RolloverOutcome::Halt) {
+                return $this->currentFolderHalt($decision->reason, $currentPath, $currentLabel);
+            }
+
             return $decision;
         }
 
@@ -83,6 +91,10 @@ final class SeasonRolloverDetector
             $currentDecision = $this->decideForArchive($currentPath, $currentEndingYear, $sitePhase);
             if ($currentDecision !== null && $currentDecision->outcome === RolloverOutcome::Refused) {
                 return $this->nextSeasonSaveInCurrentFolder($currentDecision->reason, $currentPath, $currentLabel, $nextLabel);
+            }
+
+            if ($currentDecision !== null && $currentDecision->outcome === RolloverOutcome::Halt) {
+                return $this->currentFolderHalt($currentDecision->reason, $currentPath, $currentLabel);
             }
 
             if ($currentDecision !== null && $currentDecision->outcome === RolloverOutcome::Advance) {
@@ -137,6 +149,23 @@ final class SeasonRolloverDetector
             $currentLabel,
             $nextLabel,
         ), true);
+    }
+
+    private function currentFolderHalt(string $reason, string $currentPath, string $currentLabel): SeasonRolloverDecisionResult
+    {
+        $cause = str_ends_with($reason, self::HALT_REASON_TAIL)
+            ? substr($reason, 0, -strlen(self::HALT_REASON_TAIL))
+            : rtrim($reason, '.');
+
+        $message = sprintf(
+            '%s. Save %s in backups/%s/ is not this season\'s data, so the run stopped before importing it and changed no settings. Remove it from backups/%s/ or replace it with this season\'s newest save, then run the updater again.',
+            $cause,
+            basename($currentPath),
+            $currentLabel,
+            $currentLabel,
+        );
+
+        return SeasonRolloverDecisionResult::refuse($message, true);
     }
 
     /** Returns null when the archive holds no .lge file. */

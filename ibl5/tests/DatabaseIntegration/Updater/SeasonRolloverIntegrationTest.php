@@ -167,7 +167,8 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
 
     /**
      * Archive declares endingYear=2025 while settings hold 2026 — a backwards advance.
-     * Decision must be Halt, and both ibl_settings rows must be unchanged.
+     * The current-folder save is the wrong season, so the run stops (Refused, stopsRun),
+     * and both ibl_settings rows must be unchanged.
      */
     public function testBackwardsArchiveLeavesSettingsUntouched(): void
     {
@@ -181,7 +182,8 @@ class SeasonRolloverIntegrationTest extends DatabaseTestCase
 
         $result = $this->buildDetector()->detect(2025, 2026, 'Free Agency');
 
-        self::assertSame(RolloverOutcome::Halt, $result->outcome);
+        self::assertSame(RolloverOutcome::Refused, $result->outcome);
+        self::assertTrue($result->stopsRun);
         self::assertSame($beforeYear,  $this->readSetting('Current Season Ending Year'));
         self::assertSame($beforePhase, $this->readSetting('Current Season Phase'));
     }

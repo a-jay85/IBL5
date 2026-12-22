@@ -127,14 +127,14 @@ class TradingEndpointMutationCharacterizationTest extends DatabaseTestCase
         self::assertSame('1',      $byItem[$metrosPid]['itemtype']);
         self::assertSame('Metros', $byItem[$metrosPid]['trade_from']);
         self::assertSame('Stars',  $byItem[$metrosPid]['trade_to']);
-        self::assertSame('test',   $byItem[$metrosPid]['approval']); // guard #1: localhost rewrite
+        self::assertSame('Stars',  $byItem[$metrosPid]['approval']); // guard #1: listening team approves, even on localhost
 
         // Stars player row
         self::assertArrayHasKey($starsPid, $byItem, 'Stars player ibl_trade_info row missing');
         self::assertSame('1',      $byItem[$starsPid]['itemtype']);
         self::assertSame('Stars',  $byItem[$starsPid]['trade_from']);
         self::assertSame('Metros', $byItem[$starsPid]['trade_to']);
-        self::assertSame('test',   $byItem[$starsPid]['approval']); // guard #1
+        self::assertSame('Stars',  $byItem[$starsPid]['approval']); // guard #1
 
         // Negative boundary: no cash rows (cash branch not triggered)
         $stmt2 = $this->db->prepare("SELECT COUNT(*) AS cnt FROM ibl_trade_cash WHERE trade_offer_id = ?");
@@ -202,7 +202,7 @@ class TradingEndpointMutationCharacterizationTest extends DatabaseTestCase
         self::assertSame($expectedCashItemId, (int) $cashInfoRows[0]['itemid']);
         self::assertSame('cash',              $cashInfoRows[0]['itemtype']);
 
-        // Player row still carries approval='test' (guard #1)
+        // Player row carries the listening team as approval (guard #1)
         $stmt3 = $this->db->prepare(
             "SELECT approval FROM ibl_trade_info WHERE tradeofferid = ? AND itemid = ?"
         );
@@ -213,7 +213,7 @@ class TradingEndpointMutationCharacterizationTest extends DatabaseTestCase
         $stmt3->close();
 
         self::assertNotNull($playerRow, 'Player ibl_trade_info row missing');
-        self::assertSame('test', $playerRow['approval']); // guard #1
+        self::assertSame('Stars', $playerRow['approval']); // guard #1
     }
 
     // ── Pin 1c: Negative — illegal cash amount ───────────────────

@@ -122,8 +122,8 @@ class TradingRepositoryTest extends DatabaseTestCase
         self::assertSame('1', $trades[0]['itemtype']);
         self::assertSame('Metros', $trades[0]['trade_from']);
         self::assertSame('Sharks', $trades[0]['trade_to']);
-        // SERVER_NAME=localhost causes approval to be set to 'test'
-        self::assertSame('test', $trades[0]['approval']);
+        // The caller's approval team is stored unchanged
+        self::assertSame('Metros', $trades[0]['approval']);
     }
 
     public function testGetTradesByOfferIdForUpdateReturnsRows(): void

@@ -258,6 +258,45 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
         self::assertSame('IBL5-2026-Preseason.zip', $source->name);
     }
 
+    public function testRolloverMovesOlderNextSeasonSaveAndResolverReadsPriorSave(): void
+    {
+        [$priorSave, $trigger] = $this->stageCurrentFolderRollover();
+        $older = $this->stageCurrentSeasonArchive('older-new-season', 2026, time() - 5400);
+        file_put_contents($this->tmpDir . '/IBL5.lge', $this->buildLgeBuffer(2020));
+
+        $result = $this->runOnce();
+
+        self::assertTrue($result->rolledOver());
+        self::assertFileExists($this->tmpDir . '/backups/26-27/IBL5-2026-Preseason.zip');
+        self::assertFileExists($this->tmpDir . '/backups/26-27/older-new-season.zip');
+        self::assertFileDoesNotExist($trigger);
+        self::assertFileDoesNotExist($older);
+        self::assertFileExists($priorSave);
+
+        $locator = new BackupArchiveLocator(new ArchiveExtractor());
+        self::assertSame($priorSave, $locator->findLatestArchive($this->tmpDir . '/backups/25-26'));
+    }
+
+    public function testNewerCurrentFolderSiblingBlocksRolloverAndMovesNothing(): void
+    {
+        $this->seedLedgerRows();
+        $this->setMarker('2026');
+        $this->stageNextSeasonArchive();
+        $chosen = $this->tmpDir . '/backups/26-27/26-27_01_preseason.zip';
+        touch($chosen, time() - 7200);
+        $sibling = $this->stageCurrentSeasonArchive('newer-sibling', 2026, time());
+
+        try {
+            $this->runOnce();
+            self::fail('expected RuntimeException');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString('is newer than rollover save', $e->getMessage());
+        }
+        self::assertSame('2026', $this->readSetting('Current Season Ending Year'));
+        self::assertFileExists($chosen);
+        self::assertFileExists($sibling);
+    }
+
     public function testPriorSeasonFolderLatestSaveIsItsOwnAfterRollover(): void
     {
         [$priorSave] = $this->stageCurrentFolderRollover();

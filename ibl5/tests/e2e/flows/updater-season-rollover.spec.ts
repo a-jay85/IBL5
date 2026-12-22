@@ -56,6 +56,33 @@ test.describe('Updater season rollover', () => {
     if (setupStarted) await restoreRollover(request, OLD_YEAR);
   });
 
+  test('an older odd-named next-season save moves with the one that starts the season', async ({
+    page,
+    request,
+  }) => {
+    await setState(request, {
+      'Current Season Ending Year': String(OLD_YEAR),
+      'Current Season Phase': 'Preseason',
+    });
+    const older = await plantNextSeasonSave(request, OLD_YEAR, { oddOlder: true });
+    const save = await plantNextSeasonSave(request, OLD_YEAR);
+
+    await runUpdater(page);
+
+    const output = page.locator('body');
+    await expect(output).toContainText(
+      `Archive season ${NEW_YEAR} is one ahead of ${OLD_YEAR}; advancing to ${NEW_YEAR} / Preseason.`,
+    );
+    await expect(output).toContainText(`files from ${save}`);
+    await assertNoPhpErrors(page);
+
+    const state = await getState(request);
+    expect(state['Current Season Ending Year']).toBe(String(NEW_YEAR));
+    const status = await getRolloverStatus(request, OLD_YEAR);
+    expect(status.current_folder).toEqual([]);
+    expect([...status.next_folder].sort()).toEqual([save, older].sort());
+  });
+
   test('a next-season save in the current folder starts the new season', async ({
     page,
     request,

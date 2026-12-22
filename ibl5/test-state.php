@@ -442,7 +442,7 @@ if ($method === 'POST' && $action === 'seed-confirm-user') {
 // this web user too: a folder the updater creates can only be removed by its owner.
 //   GET    ?action=rollover-backups-writable&year=2026   changes nothing
 //   DELETE ?action=rollover-snapshot   copy every table to a side database
-//   DELETE ?action=rollover-plant-save&year=2026&folder=current|next&lge=1|0
+//   DELETE ?action=rollover-plant-save&year=2026&folder=current|next&lge=1|0&odd=1
 //   GET    ?action=rollover-status&year=2026
 //   DELETE ?action=rollover-restore&year=2026
 // `year` is the season ending year before the rollover. The planted save is
@@ -560,7 +560,8 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
             $put(\LeagueConfig\LgeFileParser::SEASON_INFO_OFFSET, (string) $year . '0');
             $put(\LeagueConfig\LgeFileParser::SEASON_INFO_OFFSET + 10, ' 1');
 
-            $name = basename($nextDir) . '_01_preseason.zip';
+            $odd = ($_GET['odd'] ?? '0') === '1';
+            $name = $odd ? 'older-new-season.zip' : basename($nextDir) . '_01_preseason.zip';
             $zip = new ZipArchive();
             if ($zip->open($dir . '/' . $name, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true
                 || !$zip->addFromString($withLge ? 'IBL5.lge' : 'readme.txt', $withLge ? $lge : $marker)
@@ -569,6 +570,9 @@ if (in_array($action, ['rollover-backups-writable', 'rollover-snapshot', 'rollov
                 || !chmod($dir . '/' . $name, 0666)
             ) {
                 throw new RuntimeException('could not write ' . $name);
+            }
+            if ($odd && !touch($dir . '/' . $name, time() - 3600)) {
+                throw new RuntimeException('could not date ' . $name);
             }
             $response = ['file' => $name, 'folder' => basename($dir)];
         } elseif ($action === 'rollover-status') {

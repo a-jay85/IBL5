@@ -470,8 +470,8 @@ live-run check first:
 
 A finding the latest commits already fixed needs no job. Fire post-plan for it by hand.
 
-A READY verdict can arm the PR. Post-plan treats a one-way door as an advisory note, so it does not stop the arm. The waiter reads the plan, the Merge
-danger line, auto-merge and `human-signoff`, but no PR comment.
+A READY verdict can arm the PR. Post-plan treats a one-way door as an advisory note, so it does not stop the arm. The waiter reads the Merge
+danger line, auto-merge and `human-signoff`, but no plan and no PR comment.
 
 - When a PR comment or the PR body asks to hold the merge, don't fire. Name the PR in the
   reply as held by the owner. Step 6 records an owner's hold as a PR comment, so read the
@@ -674,7 +674,7 @@ log path. When the job ends with a result that starts `pass:`, the waiter runs
 `bin/post-plan-now --auto --allow-test-only` on the PR for a fresh verdict. On any other
 result, or none, it DMs the owner and fires nothing. It does the same when the head did not
 move, or when the owner decides the merge: the PR's Merge danger line says
-`Door: one-way` or `Self-governing: yes`. A plan or PR body it cannot read counts as a
+`Door: one-way` or `Self-governing: yes`. A PR body it cannot read counts as a
 skip. Two live states override each of those skips and fire: the PR has auto-merge on, or
 `human-signoff` ends `failure` on the new head after the waiter waits up to 30 minutes for
 it to settle. A failed read counts as neither. It fires nothing and sends no DM when a

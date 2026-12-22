@@ -82,8 +82,10 @@ class TradingServicePageDataTest extends TestCase
     /** Each team's salary total covers its players and its cash rows, in one flat list. */
     public function testFutureSalaryIsBuiltFromPlayersThenCashRows(): void
     {
+        $partnerCashRow = ['cy' => 2] + self::CASH_ROW;
         $db = new MockDatabase();
-        $db->onQuery('ibl_cash_considerations', [self::CASH_ROW]);
+        $db->onQuery('(?s)ibl_cash_considerations.*teamid = 14$', [self::CASH_ROW]);
+        $db->onQuery('(?s)ibl_cash_considerations.*teamid = 3$', [$partnerCashRow]);
         $calculator = $this->createMock(FutureSalaryCalculatorInterface::class);
         $seen = [];
         $calculator->expects($this->exactly(2))->method('calculateFutureSalaries')->willReturnCallback(
@@ -97,7 +99,7 @@ class TradingServicePageDataTest extends TestCase
 
         $this->assertSame([
             [['pid' => 1014], self::CASH_ROW],
-            [['pid' => 1003], self::CASH_ROW],
+            [['pid' => 1003], $partnerCashRow],
         ], $seen);
     }
 

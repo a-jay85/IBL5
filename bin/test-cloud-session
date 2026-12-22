@@ -53,12 +53,14 @@ new_sandbox() { # sets SB
     printf 'CREATE TABLE a (id INT);\n' > "$r/ibl5/migrations/000_a.sql"
     printf 'CREATE TABLE b (id INT);\n' > "$r/ibl5/migrations/001_b.sql"
     printf 'INSERT INTO a VALUES (1);\n' > "$r/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
-    # One real package from a local git repo with two commits, plus phpstan, which has no git source.
-    git init -q "$SB/pkg" && printf 'old\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php &&
-        pkg_commit one && printf 'new\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php && pkg_commit two ||
+    # One real package from a local git repo with three commits, plus phpstan, which has no git source.
+    # The lock pins the middle one: it is not the branch tip, and it has history a full fetch would bring along.
+    git init -q "$SB/pkg" && printf 'first\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php && pkg_commit one &&
+        printf 'locked\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php && pkg_commit two &&
+        printf 'tip\n' > "$SB/pkg/a.php" && git -C "$SB/pkg" add a.php && pkg_commit three ||
         { printf 'HARNESS-SETUP: cannot build sandbox package\n' >&2; exit 2; }
     printf '{"require":{"acme/pkg":"*"},"require-dev":{"phpstan/phpstan":"*"}}\n' > "$r/ibl5/composer.json"
-    jq -n --arg url "file://$SB/pkg" --arg ref "$(git -C "$SB/pkg" rev-parse HEAD)" '{
+    jq -n --arg url "file://$SB/pkg" --arg ref "$(git -C "$SB/pkg" rev-parse HEAD~1)" '{
         packages: [{name: "acme/pkg", version: "1.0", source: {type: "git", url: $url, reference: $ref},
             dist: {type: "zip", url: "https://api.github.com/zip", reference: $ref}}],
         "packages-dev": [{name: "phpstan/phpstan", version: "2.0", dist: {type: "zip", url: "https://api.github.com/zip"}}]
@@ -96,7 +98,9 @@ esac'
 if [ "$1" = install ]; then
     printf "%s\n" "${COMPOSER_CACHE_DIR:-unset}" > "$STATE/composer_cache"
     cp composer.cloud.json composer.cloud.lock "$STATE/"
-    tar -xOf "$(jq -r ".packages[0].dist.url" composer.cloud.lock)" a.php > "$STATE/pkg_file" || exit 1
+    tar="$(jq -r ".packages[0].dist.url" composer.cloud.lock)"
+    tar -xOf "$tar" a.php > "$STATE/pkg_file" || exit 1
+    git --git-dir="${tar%.tar}.git" rev-list --count FETCH_HEAD > "$STATE/pkg_commits"
     mkdir -p vendor && : > vendor/autoload.php
 fi'
     stub setsid 'echo "setsid $*" >> "$CALLS"'
@@ -189,9 +193,10 @@ case_vendor_skips_history() {
     new_sandbox
     run_cs true up
     h_eq "up exits 0" 0 "$RC"
-    h_eq "Composer gets the locked commit as a tar" new "$(cat "$SB/state/pkg_file" 2>/dev/null)"
+    h_eq "Composer gets the locked commit as a tar, not the branch tip" locked "$(cat "$SB/state/pkg_file" 2>/dev/null)"
     h_eq "Composer keeps no cache, so a new version never installs an old tar" /dev/null "$(cat "$SB/state/composer_cache" 2>/dev/null)"
-    h_not_contains "Composer never clones full history" "$(calls)" "--prefer-source"
+    h_eq "only the locked commit is fetched, without its history" 1 "$(cat "$SB/state/pkg_commits" 2>/dev/null)"
+    h_not_contains "Composer never clones packages itself" "$(calls)" "--prefer-source"
     h_eq "the lock copy has no git source left" 0 "$(jq '[(.packages + ."packages-dev")[] | select(.source)] | length' "$SB/state/composer.cloud.lock")"
     h_not_contains "the lock copy has no GitHub zip, which the cloud refuses" "$(cat "$SB/state/composer.cloud.lock")" "api.github.com"
     h_not_contains "phpstan is left out of the lock copy" "$(cat "$SB/state/composer.cloud.lock")" "phpstan"

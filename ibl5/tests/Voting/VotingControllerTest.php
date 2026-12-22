@@ -462,7 +462,7 @@ class VotingControllerTest extends ModuleEntryPointTestCase
     {
         return [
             'no group posted' => [[]],
-            'every group is a string' => [['MVP' => 'x', 'Six' => 'x', 'ROY' => 'x', 'GM' => 'x']],
+            'every group is a string' => [['MVP' => 'abcd', 'Six' => 'abcd', 'ROY' => 'abcd', 'GM' => 'abcd']],
         ];
     }
 

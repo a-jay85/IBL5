@@ -90,15 +90,15 @@ Agents do not call `gh pr diff`, because Step 2 already fetched the diff.
 
 **Read** `.claude/review-shared/_review-rubric.md` with `limit: 250` for the canonical rubric, thresholds, Automatic-Zero rule list, and IBL5 false-positive list.
 
-Collect all issues found in Step 3 into a numbered list. Launch a **single Haiku agent**, pass it the issues list plus the **Scoring scale and Thresholds sections** from `_review-rubric.md` (not the full Automatic Zero or false-positive lists, because review agents have already filtered those). Instruct it to return JSON scores per the rubric.
+Collect all issues found in Step 3 into a numbered list. Launch a **single Haiku agent**, pass it the issues list plus the **Code-review scoring guide and Thresholds sections** from `_review-rubric.md` (not the Scoring scale, the full Automatic Zero or false-positive lists, because review agents have already filtered those). Give each issue in full: the file and line, the input or state that fails, what goes wrong, and the reviewer's `severity` and `pre-existing` fields. The scorer sees only this list. Instruct it to return JSON scores per the guide.
 
-Shape: `[{"n": 1, "score": 75, "preexisting": false}]`.
+Shape: `[{"n": 1, "score": 85, "kind": "behavior", "preexisting": false}]`.
 
 Parse the JSON response and assign scores back to each issue.
 
 ## Step 5: Filter
 
-Classify per `_review-rubric.md` § Pre-existing defects and labels (Important at `>= 80`; Pre-existing only when reviewer, scorer, and a context-line anchor all agree; Nit when 60 <= score < 80 with a `nit` hint). If nothing remains, skip to Step 7 with "no issues found".
+Classify per `_review-rubric.md` § Pre-existing defects and labels (Important at `>= 80`; Pre-existing only when reviewer, scorer, and a context-line anchor all agree; Nit when the reviewer said `nit` and either 60 <= score < 80, or score >= 80 with `kind: other`). If nothing remains, skip to Step 7 with "no issues found".
 
 ## Step 6: Re-check eligibility
 

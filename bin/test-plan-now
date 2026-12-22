@@ -768,6 +768,9 @@ hint_case ''   'Resolve backlog#2337 (phase two)'
 hint_case ''   'Resolve backlog#2337. Only the login half.'
 hint_case ''   'Port phase B of the list (backlog#2337)'
 hint_case ''   'Follow up on backlog#2337'
+hint_case ''   'Follow up on the close hint fix (backlog#2337)'
+hint_case ''   'Ship the follow-ups to the close hint (backlog#2337)'
+hint_case ''   'Add the same guard that fixed the merge race (backlog#2278) to the other runner'
 hint_case ''   'Fix #2495'
 
 # The real bug's guess named a PEER's plan that appeared mid-run. The slugless

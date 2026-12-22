@@ -748,7 +748,7 @@ run_slug() {
 # Closing the wrong issue is worse than no hint, so the line must name one whole
 # issue in one of two shapes:
 #   /plan Resolve a-jay85/IBL5-backlog#N (title). ...   (a verb right before the ref)
-#   /plan Do the thing (backlog #N)                     (a paren holding only the ref)
+#   /plan Do the thing (backlog #N)                     (a line-ending paren holding only the ref)
 # A second `#N` on the line prints nothing (`#N` after "PR" is not an issue). Bare
 # numbers are not counted, so `(backlog#N) and issue M` still prints N.
 # So does a line that covers one piece of an issue, such as `backlog#N item 3`.
@@ -756,7 +756,9 @@ run_backlog_issue() {
     local line n nums
     local ref='(a-jay85/)?(ibl5-)?backlog( issue)? ?#([0-9]+)'
     local verb="^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?$ref(\$|[.:]|[.:]? +(.*)\$)"
-    local paren="[(]$ref[)]"
+    # The paren must end the line. Mid-line it cites background, and so does a follow-up.
+    local paren="[(]$ref[)][.]?[[:space:]]*\$"
+    local followup='(^|[^a-z])follow(s|ed|ing)?[ -]?ups?([^a-z]|$)'
     local noun='(item|part|piece|step|phase|milestone|slice|bullet|task|section|half)s?'
     # A piece is named by a number, a letter or a number word, or by "only ... <noun>".
     local label='([a-z]|one|two|three|four|five|six|seven|eight|nine|ten)([^a-z0-9_-]|$)'
@@ -778,7 +780,7 @@ run_backlog_issue() {
         [[ ! "$after" =~ $has_piece ]] || return 0
     elif [[ "$line" =~ $paren ]]; then
         n="${BASH_REMATCH[4]}"
-        [[ ! "$line" =~ $has_piece ]] || return 0
+        [[ ! "$line" =~ $has_piece && ! "$line" =~ $followup ]] || return 0
     else
         return 0
     fi

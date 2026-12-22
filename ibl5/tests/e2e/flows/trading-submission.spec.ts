@@ -592,6 +592,35 @@ test.describe('Trade submission: accept and reject', () => {
     ).toBeVisible();
   });
 
+  test('offering team cannot accept its own offer', async ({ appState, page, request }) => {
+    expect(setupDone, 'Setup test must have created offers').toBe(true);
+
+    await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
+    // The token comes from a seeded incoming offer's accept form. Offer A has
+    // no accept button for its own author, so the request is crafted by hand.
+    const token = await getAcceptCsrfToken(page);
+    expect(token, 'CI seed must provide offers with accept forms on review page').toBeTruthy();
+
+    const response = await request.post(
+      '/ibl5/modules/Trading/accepttradeoffer.php',
+      {
+        form: { offer: String(offerAId), _csrf_token: token },
+        maxRedirects: 0,
+      },
+    );
+    const location = response.headers()['location'] ?? '';
+    expect(location).toContain('result=accept_error');
+    expect(decodeURIComponent(location.replace(/\+/g, ' '))).toContain(
+      'You are not authorized to act on this trade.',
+    );
+
+    await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');
+    const offerACard = page.locator('.trade-offer-card').filter({
+      has: page.locator(`[data-preview-offer="${offerAId}"]`),
+    });
+    await expect(offerACard, 'refused offer must stay pending').toBeVisible();
+  });
+
   test('accept offer via UI', async ({ appState, page, request }) => {
     await appState({ 'Allow Trades': 'Yes', 'Current Season Ending Year': '2026' });
     await gotoWithRetry(page, 'modules.php?name=Trading&op=reviewtrade');

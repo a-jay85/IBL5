@@ -390,6 +390,123 @@ final class LighthouseAuditReportFormatterTest extends TestCase
         self::assertStringContainsString('--baseline-artifacts=PATH', $result['output']);
     }
 
+    public function testCliEmbedMetricsRewritesManifest(): void
+    {
+        $this->withEmbedDir(true, function (string $dir, array $entry): void {
+            $result = $this->runScript(['--manifest=' . $dir . '/manifest.json', '--embed-metrics']);
+
+            self::assertSame(0, $result['exit'], $result['output']);
+            $written = json_decode((string) file_get_contents($dir . '/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame(
+                [$entry + ['metrics' => [
+                    'largest-contentful-paint' => 1404.6,
+                    'total-blocking-time' => 12.5,
+                    'total-byte-weight' => 2091034,
+                ]]],
+                $written
+            );
+        });
+    }
+
+    public function testCliEmbedMetricsWarnsOnMissingReport(): void
+    {
+        $this->withEmbedDir(false, function (string $dir, array $entry): void {
+            $result = $this->runScript(['--manifest=' . $dir . '/manifest.json', '--embed-metrics']);
+
+            self::assertSame(0, $result['exit'], $result['output']);
+            self::assertStringContainsString(
+                '::warning::No readable Lighthouse report for http://localhost:8080/ibl5/index.php',
+                $result['output'],
+            );
+            $written = json_decode((string) file_get_contents($dir . '/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame([$entry], $written);
+        });
+    }
+
+    public function testCliRejectsEmbedMetricsWithReportFlags(): void
+    {
+        $this->withEmbedDir(true, function (string $dir): void {
+            $before = file_get_contents($dir . '/manifest.json');
+
+            $result = $this->runScript([
+                '--manifest=' . $dir . '/manifest.json',
+                '--embed-metrics',
+                '--out-body=' . $dir . '/b.md',
+            ]);
+
+            self::assertSame(2, $result['exit']);
+            self::assertStringContainsString('--embed-metrics takes only --manifest', $result['output']);
+            self::assertSame($before, file_get_contents($dir . '/manifest.json'));
+        });
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function embedMetricsNearMissProvider(): array
+    {
+        return [
+            'with a value' => ['--embed-metrics=1'],
+            'singular' => ['--embed-metric'],
+        ];
+    }
+
+    #[DataProvider('embedMetricsNearMissProvider')]
+    public function testCliRejectsEmbedMetricsNearMissFlags(string $flag): void
+    {
+        $result = $this->runScript([
+            '--manifest=' . $this->fixtureDir . '/audit-manifest-all-pass.json',
+            $flag,
+        ]);
+
+        self::assertSame(2, $result['exit']);
+        self::assertStringContainsString('Unknown argument: ' . $flag, $result['output']);
+    }
+
+    public function testCliHelpListsEmbedMetricsFlag(): void
+    {
+        $result = $this->runScript(['--help']);
+
+        self::assertSame(0, $result['exit']);
+        self::assertStringContainsString('--manifest=PATH --embed-metrics', $result['output']);
+        self::assertStringContainsString('--baseline-artifacts=PATH', $result['output']);
+    }
+
+    /**
+     * Builds a temp dir holding a one-entry manifest and, when asked, the
+     * report its jsonPath names.
+     *
+     * @param \Closure(string, array<string, mixed>): void $test
+     */
+    private function withEmbedDir(bool $withReport, \Closure $test): void
+    {
+        $dir = sys_get_temp_dir() . '/lh-embed-' . bin2hex(random_bytes(8));
+        self::assertTrue(mkdir($dir));
+        $report = 'localhost-ibl5_index_php.report.json';
+        $entry = [
+            'url' => 'http://localhost:8080/ibl5/index.php',
+            'isRepresentativeRun' => true,
+            'summary' => ['performance' => 0.9],
+            'jsonPath' => '/home/runner/work/IBL5/IBL5/ibl5/.lighthouseci/' . $report,
+        ];
+
+        try {
+            file_put_contents($dir . '/manifest.json', json_encode([$entry], JSON_THROW_ON_ERROR));
+            if ($withReport) {
+                self::assertTrue(copy($this->fixtureDir . '/lhr-index.report.json', $dir . '/' . $report));
+            }
+
+            $test($dir, $entry);
+        } finally {
+            foreach (['manifest.json', $report, 'b.md'] as $file) {
+                if (is_file($dir . '/' . $file)) {
+                    unlink($dir . '/' . $file);
+                }
+            }
+            rmdir($dir);
+        }
+    }
+
     /**
      * @return array{output: string, exit: int}
      */

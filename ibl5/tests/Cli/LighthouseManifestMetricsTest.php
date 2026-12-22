@@ -79,7 +79,7 @@ final class LighthouseManifestMetricsTest extends TestCase
     public function testExtractSkipsNonNumericAuditValues(): void
     {
         $report = ['audits' => [
-            'largest-contentful-paint' => ['numericValue' => '1404'],
+            'largest-contentful-paint' => ['numericValue' => "1404"],
             'total-blocking-time' => ['numericUnit' => 'millisecond'],
             'total-byte-weight' => ['numericValue' => 0],
         ]];

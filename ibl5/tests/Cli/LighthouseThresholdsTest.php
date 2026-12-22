@@ -70,6 +70,11 @@ final class LighthouseThresholdsTest extends TestCase
             ],
             self::unfoldedConstant(LighthouseThresholds::METRIC_LIMITS)
         );
+        // 2500.0 is Lighthouse's "good" LCP cutoff. ADR-0345 picks the looser "poor" one.
+        self::assertGreaterThan(
+            2500.0,
+            self::unfoldedConstant(LighthouseThresholds::METRIC_LIMITS['largest-contentful-paint']['maxNumericValue'])
+        );
     }
 
     /**

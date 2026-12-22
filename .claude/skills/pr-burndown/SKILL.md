@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # /pr-burndown
@@ -193,8 +193,7 @@ Then put each PR in one pile:
   A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a
   new verdict (Step 4 § Re-fire post-plan on a NOT READY or out-of-date verdict).
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
-  kinds: UI sign-off, manual-test boxes, design fork, or hold or close. A PR that hit the
-  round cap in Step 4 gets no card while its review says NOT READY. Name it in the reply as stuck.
+  kinds: UI sign-off, manual-test boxes, design fork, or hold or close.
 
 Find the stacked PRs before you launch any job. A PR whose `baseRefName` in
 `$D/pr/N.json` is not `master` sits on top of another PR's branch:
@@ -511,13 +510,17 @@ check, and updates only that one (ADR-0081).
 - **Arm order.** The merge line goes by the time each PR was armed, oldest first, with
   `hotfix` PRs ahead. Arm in the Step 2 rank order, so they merge in that order.
 
-Count rounds per PR across runs. A round is one fix job with its re-fire. Each fix job posts a
-`pr-burndown fix round` comment when it starts, so a job that fails still counts. Start from
-`gh pr view N --json comments --jq '[.comments[] | select(.authorAssociation == "OWNER") | .body | select(startswith("pr-burndown fix round"))] | length'`. Stop after 2 rounds that still
-leave a red check, a new review finding or a NOT READY verdict. Don't start a third. A card
-shows only when the review says READY, and then offers: close it, redesign the approach,
-or arm it with the open findings filed to the backlog. Otherwise name the PR in the reply as stuck. Count rounds by job. The reviewer gives each new edge case
-its own class name, so a count of bug classes never repeats.
+There is no limit on fix rounds, and the owner is never asked whether to run another one. The
+owner settled that on 2026-12-22: the answer is always yes. A round is one fix job with its
+re-fire. When a round leaves a red check, a new review finding or a NOT READY verdict, launch
+the next round. Only a decision the Rules section gives to the owner, such as a design fork,
+stops the rounds and makes a card.
+
+Each fix job posts a `pr-burndown fix round` comment when it starts. Count them before you
+write the chores:
+`gh pr view N --json comments --jq '[.comments[] | select(.authorAssociation == "OWNER") | .body | select(startswith("pr-burndown fix round"))] | length'`.
+From the third round on, list what each earlier round fixed and what came back in the chores,
+and tell the job to fix the shared cause of those findings.
 
 ### Fix a shared CI failure once
 
@@ -638,7 +641,7 @@ Pass `--simple` only when all of these hold:
 - No design choice or owner call is open.
 - No merge conflict is expected beyond a keep-both.
 
-Everything else runs on Opus: round 2 of any PR, a failure with an unknown cause, and
+Everything else runs on Opus: round 2 or later of any PR, a failure with an unknown cause, and
 jsb-native engine work. A `--simple` job runs Sonnet first and does not wait on CI. When
 Sonnet's `.result` does not start `pass:`, the same job reruns once on Opus in the same
 round. The waiter sees only the final result. Two blocks get no retry: `blocked: post-plan

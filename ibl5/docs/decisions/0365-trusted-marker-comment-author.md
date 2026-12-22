@@ -23,7 +23,7 @@ GitHub returns comments in two JSON shapes, and each has its own author fields. 
 | REST, from `gh api .../comments` | `.author_association` is `OWNER`, `MEMBER` or `COLLABORATOR` | the same, or `.user.login == "github-actions[bot]" and .user.type == "Bot"` |
 | VIEW, from `gh pr view --json comments` | `.authorAssociation` is `OWNER`, `MEMBER` or `COLLABORATOR` | the same, or `.author.login == "github-actions"` |
 
-A field name from the other shape is always null and silently drops every real marker, so the gate fails that too.
+A field name from the other shape is always null and silently drops every real marker, so the gate fails that too. It knows the shape only when the program reads `.comments`, or when the `gh api .../comments` call sits in the same statement. A wrong field on comments held in a variable or a file passes, so test each reader on a fixture in its own shape.
 
 The author test counts only inside `select()`, `any()` or `all()` and ahead of the marker. The gate also accepts a `select()` on a projected author key that directly follows the marker select, and a call to a jq `def` that tests the author. It skips a top-level PR `.body`, the bodies from `gh issue list` and `gh pr list`, a bare `<!--` with no marker name, and a marker string that the program builds with `+`.
 

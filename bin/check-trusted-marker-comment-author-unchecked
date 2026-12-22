@@ -16,6 +16,8 @@
 #
 # Limits: it judges each program alone, so filter inside the program. It does not
 # read Python or TypeScript, and it does not judge which authors are trusted.
+# The shape check needs .comments in the program or the gh api call in the same
+# statement; a wrong field on comments held in a variable or a file passes.
 # Bodies from `gh issue list` and `gh pr list`, and a single top-level .body, are not
 # comments and are skipped. So is a marker string joined with + to write a marker.
 # There is no escape marker. Lines whose first non-blank character is # are skipped.

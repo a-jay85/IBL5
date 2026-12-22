@@ -395,7 +395,6 @@ class VotingControllerTest extends ModuleEntryPointTestCase
             'west_b1' => '', 'west_b2' => '', 'west_b3' => '', 'west_b4' => '',
         ];
         $this->assertSame(['Test Team', $ballot, ['ECF' => [], 'ECB' => [], 'WCF' => [], 'WCB' => []]], $captured);
-        $this->assertSame([], $this->undefinedKeyWarnings);
     }
 
     public function testSubmitAsgVoteKeepsFifthPickOutOfSlotsButInRawList(): void
@@ -479,7 +478,6 @@ class VotingControllerTest extends ModuleEntryPointTestCase
             'gm_1' => '', 'gm_2' => '', 'gm_3' => '',
         ];
         $this->assertSame(['Test Team', $ballot], $captured);
-        $this->assertSame([], $this->undefinedKeyWarnings);
     }
 
     public function testSubmitEoyVoteOnFailureRedisplaysEachPickInItsOwnSlot(): void
@@ -600,6 +598,8 @@ class VotingControllerTest extends ModuleEntryPointTestCase
         } finally {
             restore_error_handler();
         }
+
+        $this->assertSame([], $this->undefinedKeyWarnings);
 
         return $captured;
     }

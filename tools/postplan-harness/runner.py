@@ -89,7 +89,7 @@ from harness import review_done
 from harness import slim_review
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
-from harness.planfile import locate_plan
+from harness.planfile import golden_reason_usable, locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import baseline_guard
@@ -2966,12 +2966,13 @@ def _golden_change_reason(inputs, branch: str) -> str | None:
     """The `Golden-change:` reason post-plan can vouch for, or None without one.
 
     Order: the plan's `golden_change:` reason word for word, then a trace-pinned lift, then a
-    parity-lane lift, then a golden token an older plan named in `hold_trigger:`.
+    parity-lane lift, then a golden token an older plan named in `hold_trigger:`. A plan reason
+    the Meta checks guard would reject (`golden_reason_usable`) falls through to the next one.
     """
     golden, jsb = _armable_mod._golden_flags(inputs)
     if not (golden or jsb):
         return None
-    if getattr(inputs, "golden_change", ""):
+    if golden_reason_usable(getattr(inputs, "golden_change", "")):
         return inputs.golden_change
     if _armable_mod.trace_pinned_lifts(inputs):
         return f"trace-pinned evidence engine/trace-evidence/{branch}.json"

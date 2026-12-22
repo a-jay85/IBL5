@@ -1,6 +1,6 @@
 ---
 description: Plans carry no merge verdict. The auto_merge and hold_trigger keys and the hold-justification section are retired, and arming condition number 7 is never reused.
-last_verified: 2026-12-21
+last_verified: 2026-12-22
 ---
 
 # ADR-0364: Remove the plan-level auto-merge decision
@@ -14,7 +14,23 @@ last_verified: 2026-12-21
 
 ## Decision
 
+This section describes the end state of five slices. The Rollout section says which slice makes each part true.
+
 A plan carries no merge verdict. A plan that moves a golden baseline declares it with a line-1 `golden_change: <reason>` key, and `bin/check-plan` requires a reason of 15 or more characters. Old `auto_merge:` and `hold_trigger:` keys and old hold sections are ignored. One legacy reader in `tools/postplan-harness/harness/planfile.py` still turns an old golden token into the PR body's `Golden-change:` line. Arming condition number 7 is retired and never reused, and `tools/postplan-harness/harness/holdrepeat.py` drops 7 from stored hold records. Gate `[H]` and the `[OC]` coupling are gone from `bin/check-plan`. The refire waiter reads no plan. `tools/postplan-harness/tests/test_plan_merge_flag_retired.py` fails when a tracked file outside its allowlist names the retired flag.
+
+## Rollout
+
+Each slice is its own PR, split from #4983. A slice's part holds only once that slice merges.
+
+| Slice | Branch | What it makes true |
+|---|---|---|
+| 1 | `plan-merge-flag-arming` (#5015) | Arming reads no plan flag and condition number 7 is retired. The harness reads `golden_change:` and skips a reason under 10 characters. The legacy golden reader exists. |
+| 2 | `plan-merge-flag-scripts` | `bin/check-plan` loses gate `[H]` and the `[OC]` coupling and gains the 15-character `golden_change:` rule. The refire waiter stops reading the plan. |
+| 3 | `plan-merge-flag-docfix` | The docfix scripts seed and split plans without the merge keys. |
+| 4 | `plan-merge-flag-planner` | The `/plan` skill stops asking for a merge verdict. |
+| 5 | `plan-merge-flag-sweep` | `holdrepeat.py` skips a stored 7, and the scan test for the retired flag lands. |
+
+Until slice 2 merges, `bin/check-plan` still requires `hold_trigger:` and a hold section on a plan with `auto_merge: false`, and `bin/pr-refire-after-job` still leaves such a plan to the owner.
 
 ## Alternatives Considered
 
@@ -24,7 +40,7 @@ A plan carries no merge verdict. A plan that moves a golden baseline declares it
 ## Consequences
 
 - Positive: merges depend on the slim review seat, the /pr-review done marker, required checks and `human-signoff`, all unchanged.
-- Positive: planners no longer write or review a merge verdict.
+- Positive: once slice 4 merges, planners no longer write or review a merge verdict.
 - Negative: an off-lane parity branch loses its advisory note. Condition (5) still flags golden and capture changes.
 - Negative: the legacy golden reader stays until no queued or open plan uses a golden token. It can be deleted then.
 

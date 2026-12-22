@@ -14,18 +14,16 @@
 #   (10) pipeline-authored floor   -> pr_pipeline_authored_hold <labels_json> [head_ref]
 #   (11) unresolved review thread  -> pr_unresolved_findings_hold <pr_number>
 #   (15) already-red CI checks     -> pr_red_check_hold <pr_number>
-#   (7, docs-only-ready) docs-refresh  -> pr_docs_refresh_hold <head_ref> <files_json> <md_state> <verdict>
+#   (7, retired) docs-refresh clauses  -> pr_docs_refresh_hold <head_ref> <files_json> <md_state> <verdict>
 #        demoted to a warning when  -> pr_aggregator_required  (reads master protection)
 #
-# Conditions (2) review>=80, (3) MISSING-tests, (4) Phase-5 local verify, (7)
-# frontmatter read (the clause evaluation behind `auto_merge: docs-only-ready`
-# lives here as pr_docs_refresh_hold), (9) realized-diff verdict are
+# Conditions (2) review>=80, (3) MISSING-tests, (4) Phase-5 local verify, (9)
+# realized-diff verdict are
 # deliberately NOT here:
 # they are knowable only from a post-plan run's local state (/tmp, the local plan
 # file, the realized diff) and cannot be evaluated for an arbitrary PR. Callers
 # fail CLOSED on them — a PR is only ARMABLE with a POSITIVE clearance signal
 # (pr_manual_testing_clearance == CLEARED), never the mere absence of holds.
-# The frontmatter read of (7) stays run-local.
 # (11) is NOT a duplicate of (2): (2) scores findings produced by the current
 # post-plan run; (11) reads live GitHub thread state, catching findings left
 # unresolved by an earlier run or by a standalone /pr-review or /security-audit.
@@ -329,8 +327,8 @@ pr_docs_refresh_rules_date_only() {
 }
 
 # pr_docs_refresh_hold <head_ref> <files_json> <merge_danger_state> <verdict_word>
-#   Phase 6.5 condition (7) when the plan's frontmatter reads
-#   `auto_merge: docs-only-ready`. Mirrors harness/armable.py docs_refresh_holds.
+#   The docs-refresh clauses. They served arming condition (7), which ADR-0364
+#   retired, so arming no longer runs them and this function has no Python twin.
 #   Prints nothing when every clause passes. Otherwise prints one line per
 #   FAILED clause, in this fixed order (fail-closed; the caller holds on any line):
 #     docs-refresh:branch:<head_ref>       head ref lacks the docs-stale-refresh- prefix

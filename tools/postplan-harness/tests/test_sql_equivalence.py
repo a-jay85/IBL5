@@ -1,7 +1,7 @@
 """The SQL-equivalence evidence recorder and the arming-time validator.
 
 Each test builds a throwaway git repo, records evidence for one rewritten source
-file, then checks the verdict `arm_input_value` would hand to armable."""
+file, then checks the verdict `evaluate_evidence` returns."""
 import json
 import subprocess
 from pathlib import Path

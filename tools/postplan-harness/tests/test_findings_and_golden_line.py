@@ -1,7 +1,9 @@
 """Findings post as one comment; unfixed findings upsert one issue; golden-change line."""
 import json
 import os
+import subprocess
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -9,11 +11,12 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import runner
-from harness import followcap
+from harness import followcap, planfile
 from harness.adapters.ghad import LiveGh, RecordingGh
 from harness.state import Finding
 
 SHA = "1" * 40
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 class _Recorder(LiveGh):
@@ -200,7 +203,6 @@ def test_golden_line_absent_without_evidence(monkeypatch):
 def _plan_inputs(monkeypatch, plan_text, *, golden=True, lift=False, parity=False):
     """Inputs built from plan text the way runner.run builds them, read with getattr so the
     same body works before and after the old `hold_trigger` reader left the harness."""
-    from harness import planfile
     monkeypatch.setattr(runner._armable_mod, "_golden_flags", lambda inp: (golden, False))
     monkeypatch.setattr(runner._armable_mod, "trace_pinned_lifts", lambda inp: lift)
     monkeypatch.setattr(runner._armable_mod, "parity_lane_lifts", lambda inp: parity)
@@ -262,3 +264,67 @@ def test_empty_golden_change_falls_back_then_writes_nothing(monkeypatch):
     gh = _BodyGh("PR body\n")
     assert runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None) is False
     assert gh.edits == []
+
+
+def _shell_guard(body):
+    """The Meta checks Golden-change guard's own verdict on a PR body: "" means it passes."""
+    files = json.dumps([{"filename": "engine/internal/sim/testdata/golden.json", "status": "modified"}])
+    return subprocess.run(
+        ["bash", "-c", 'source "$1"; pr_golden_reason_hold "$2" "$3"', "_",
+         str(REPO_ROOT / "bin" / "lib" / "pr-armable.sh"), files, body],
+        capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _written(monkeypatch, value, **kw):
+    """The body written for a plan whose `golden_change:` is `value`, or None when none was."""
+    inputs = _plan_inputs(monkeypatch, f"---\ngolden_change: {value}\n---\n# Plan\n", **kw)
+    gh = _BodyGh("PR body\n")
+    wrote = runner._write_golden_change_line(gh, _Git(), inputs, 5, lambda m: None)
+    assert wrote is bool(gh.edits)
+    if not wrote:
+        assert runner._golden_change_reason(inputs, "my-branch") is None
+        return None
+    return gh.edits[0][1]
+
+
+TRACE_LINE = "Golden-change: trace-pinned evidence engine/trace-evidence/my-branch.json"
+PARITY_LINE = "Golden-change: JSB parity lane branch my-branch"
+
+
+def test_short_golden_change_falls_back_to_trace_evidence(monkeypatch):
+    body = _written(monkeypatch, "port fix", lift=True, parity=True)
+    assert body == f"PR body\n\n{TRACE_LINE}\n"
+    assert _shell_guard(body) == ""
+
+
+@pytest.mark.parametrize("marker", [">", "|", ">-", "|-", ">+", "|+", "|2-", ">  # why it moved"])
+def test_block_marker_golden_change_falls_back_to_parity_lane(monkeypatch, marker):
+    body = _written(monkeypatch, marker, parity=True)
+    assert body == f"PR body\n\n{PARITY_LINE}\n"
+    assert _shell_guard(body) == ""
+
+
+def test_short_golden_change_falls_back_to_legacy_token(monkeypatch):
+    body = _written(monkeypatch, "port fix\nhold_trigger: golden-new")
+    assert body == "PR body\n\nGolden-change: plan declares hold_trigger golden-new\n"
+    assert _shell_guard(body) == ""
+
+
+@pytest.mark.parametrize("value", ["port fix", ">", "|-"])
+def test_unusable_golden_change_with_no_fallback_writes_nothing(monkeypatch, value):
+    assert _written(monkeypatch, value) is None
+
+
+def test_good_golden_change_beats_every_fallback(monkeypatch):
+    body = _written(monkeypatch, GC_REASON, lift=True, parity=True)
+    assert body == f"PR body\n\nGolden-change: {GC_REASON}\n"
+    assert _shell_guard(body) == ""
+
+
+def test_golden_reason_minimum_equals_the_shell_guard(monkeypatch):
+    """The Python minimum and the bash guard flip at the same length."""
+    at_min = "x" * planfile.GOLDEN_REASON_MIN_CHARS
+    assert _shell_guard(f"Golden-change: {at_min}") == ""
+    assert _shell_guard(f"Golden-change: {at_min[1:]}") == "golden-change-reason-missing"
+    assert _written(monkeypatch, at_min) == f"PR body\n\nGolden-change: {at_min}\n"
+    assert _written(monkeypatch, at_min[1:]) is None

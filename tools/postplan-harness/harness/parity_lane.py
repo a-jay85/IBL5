@@ -1,6 +1,6 @@
 """JSB parity lane path fence (ADR-0292). Read the ADR before editing.
 
-armable.py lifts arming conditions (5) and (7) for a jsb-port-* or jsb-capture-* PR only
+armable.py lifts arming condition (5) for a jsb-port-* or jsb-capture-* PR only
 when this module returns "ok": every changed path is on its branch kind's allowlist. This
 file sits under tools/postplan-harness/, which no allowlist entry covers, so a lane PR
 cannot edit its own fence. Every unexpected input returns a reason string (fail closed)."""

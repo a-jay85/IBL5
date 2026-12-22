@@ -1,9 +1,9 @@
 # Hold-trigger vocabulary for the line-1 `hold_trigger:` frontmatter key.
-# bin/check-plan gate [H] rejects any token not listed here. Each set must equal
-# its frozenset in tools/postplan-harness/harness/armable.py; the pin test is
+# bin/check-plan gate [H] rejects any token not listed here. The test that pins
+# each set is
 # tools/postplan-harness/tests/test_hold_trigger_vocabulary.py.
 # <set> <token>
-# self-cleared: lifts conditions (5) and (7) itself when harness.trace_pinned returns ok; no seat.
+# self-cleared: lifts condition (5) itself when harness.trace_pinned returns ok; no seat.
 clearable security-surface
 clearable gate-weakening
 clearable golden-snapshot

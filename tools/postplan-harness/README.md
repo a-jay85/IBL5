@@ -55,7 +55,7 @@ over `harness/arming_replay_corpus.json`. Any replay failure keeps the segment, 
 records the record counts. The arm step re-checks a two-way body against the
 diff floor, so a stripped segment or a hand-lowered Door still holds.
 
-**Second-reviewer clear (ADR-0231).** A blind Opus seat may clear conditions 10 and 17. It runs only when every blocked condition is one of those two, and a floor keeps one-way and merge-rule changes with the owner. The UI path floor covers both conditions: a PR that changes a UI file gets no seat. The verdict binds to the tree captured before the spawn, so any later push makes it stale. Each clear prints in the merge digest with the condition and the reviewer's reason.
+**Second-reviewer clear (removed).** No seat clears a condition any more. ADR-0231 added the blind second reviewer, and ADR-0328 replaced it with the slim review seat (`harness/slim_review.py`).
 
 ## Layout
 
@@ -70,8 +70,7 @@ harness/
   conformance.py          Phase 5.0 MISSING/MISSING-FILE/MISSING-METHOD/MISSING-PHASE detection (resolver: a trailing `:NNN`, `:NNN-MMM` or `:41,47` line suffix is dropped first; a glob token resolves by fnmatch against the changed paths; an exact path wins outright, then unique suffix, then unique basename; phase omission = any-hit resolver over the phase's **Files:** paths when it has a Files line, else over every cited path). MISSING-METHOD scans the diff hunks and, when the runner passes `read_file=git.read_worktree_file`, falls back to the PR working tree for files in the changed set only, so a method declared untouched elsewhere still holds. A plan token written with the literal `NNNN` placeholder (the form the architect contract prescribes) resolves like a renumbered ADR, a migration token written with the literal `NNN` placeholder (`ibl5/migrations/NNN_<slug>.sql`) resolves like a renumbered migration when exactly one changed migration carries the same suffix, and a full repo-relative directory token (`ibl5/classes/TradeSuggestions/`) resolves when any changed path sits under it while a short or bare directory token keeps the unique-basename rule, and the check reads `conformance_files()`, which adds a rename's old path to `changed_files()` so a renamed Critical File is not reported missing. A phase citation written with a leading / is kept only on an exact, path-suffix, or directory-prefix match, so /post-plan and /proc/self/fd/1 drop with a NON-REPO-CITATION: note while /ibl5/modules.php stays. A ~/ citation always drops. A phase that would hold is cleared with a HEADING-NAMED-PHASE: note when a bare word in its heading names a tracked file whose basename is unique in git ls-files and that file is in the diff (Dockerfile, workflow-continuity.md, never README.md). A phase that cites a contract number placeholder (`ibl5/migrations/NNN_<slug>.sql`, `ibl5/docs/decisions/NNNN-<slug>.md`) is cleared with a PLACEHOLDER-MATCHED-PHASE: note when a changed file in that directory carries the same suffix under any number. A hyphenated Required Test Methods bullet is one whole label checked by literal presence in the diff or a changed file. A Label: bullet followed only by a comma-separated list of backticked names requires each name. bench/replay_phase_omission.py replays these checks over out/live-* runs: compare classes 3 and 4 file the new notes, and `--methods RUN[,RUN...]|all` replays MISSING-METHOD with the diff from `gh pr diff <pr_number>`, cached under out/.pr-diffs/ bench/replay_missing_file.py replays condition (3) MISSING / MISSING-FILE over the same runs with two harness roots (`--before-root`, `--after-root`) and reports cleared, kept and regression items.
   conformance_fix.py      Phase 5.0-pre bounded fixer for MISSING-METHOD / test-path MISSING / MISSING-FILE / UNREALISED-ASSERTION; never MISSING-PHASE; post-checks revert anything outside plan-cited paths; result.json key conformance_fix; POSTPLAN_CONFORMANCE_FIX=0 disables
   scope_conformance.py    shells out to bin/lib/plan-scope-conformance and drops a new ADR plus its decisions README edit as expected; classify.render_scope_notes renders the PR-body `## Unplanned changes` block riskiest first with +added/-deleted counts, folds edits of 4 lines or fewer, collapses the list when more than half the changed paths (and at least 5) are unplanned, and inlines each path's reason from the pr-copy `## Unplanned change reasons` section; holds on none
-  armable.py              sixteen arming conditions (numbered 1-22, see the table above)
-  second_review.py        blind second-reviewer seat: prompt, verdict file, tree binding
+  armable.py              fifteen arming conditions (numbered 1-22, see the table above)
   reviewer_eval.py        reviewer eval: corpus validate, run, score line, surface hash, mine, compare, check-claim
   ciwatch.py              Phase 7 outcome interpretation
   llm_calls.py            prompt builders for the non-review retained calls
@@ -122,7 +121,7 @@ intent log, without touching GitHub.
 - **Human gates preserved.** UI-review floor, golden-file
   and manual-testing holds all land in `SHIPPED_HELD`. Those are exactly the PRs a
   human had to merge before.
-- **Plan `golden_change:`.** A plan carries no merge verdict. Its optional line-1 `golden_change: <reason>` key (15+ characters) states why a golden snapshot or JSB capture changes, and the PR body's `Golden-change:` line quotes it.
+- **Plan `golden_change:`.** Arming reads no merge verdict from a plan. The optional line-1 `golden_change: <reason>` key states why a golden snapshot or JSB capture changes, and the PR body's `Golden-change:` line quotes it. A value under 10 characters, or a bare YAML block marker such as `>`, would fail the Meta checks guard, so the harness skips it and tries trace evidence, then the parity lane, then a legacy token.
 - **Legacy golden tokens.** A legacy reader maps the golden tokens an older plan named in its frontmatter (`golden-snapshot`, `golden-new`, `trace-pinned`) onto the PR body's `Golden-change:` line only. They arm or hold nothing.
 - **Degraded-review handling.** When a review agent's reply cannot be parsed, the harness records `degraded`, holds the PR, notes the failed agents on the PR body, and exits 0. The PR is open and held for manual merge.
 - **ADR auto-draft is one-shot and gated.** The arm fires before the Phase 2 commit. `_commit_with_adr_draft` runs `bin/adr-check --commit` with the branch's commit messages as the bypass body, and on a denial runs one bounded `claude-opus-5-6` call (Read, Grep, Glob, Write; no Bash) that fills a file allocated by `bin/next-adr`. The draft is staged, not separately committed, so it lands in the Phase 2 commit. The harness validates the file (frontmatter, harness attribution as the first body line, no `no-adr` text, no stray edits), renumbers a `bin/check-numbering` collision on the still-empty template, and runs `bin/check-numbering`, `bin/check-prose` and `bin/adr-check` locally; `bin/check-docs --since` is deferred at this site to the commit-gate doc-staleness remediation arm that runs immediately after. Any failure re-raises the original denial, so the run exits 3 with the draft named in the DM and no other session starts. Stale-base denials are a push-time concept and cannot arise before the commit, which is the same structural guarantee by a shorter argument. `result.json` records `adr_drafted`, `adr_path` and `adr_draft_model`. `bin/post-plan-now` pins the main-checkout copy (ADR-0092), so the arm is live only after merge. `_push_with_adr_draft` remains at the push site as a backstop for a trigger introduced after the Phase 2 commit, and the `res.adr_drafted` guard keeps the total at one `claude-opus-5-6` call per run.
@@ -197,13 +196,15 @@ When a rung above the first pass changed the resolution, the conflict report quo
 
 `bin/pr-cycle` Stage 1 skips a PR without calling the fleet when its
 newest harness run (ignoring `rebased-held`) ended `shipped-held` on conditions only a human
-clears, (1), (3) or (8), the patch-id equals the sticky `**Reviewed diff:**`, and
+clears, (1), (3), (8) or a stored (7), the patch-id equals the sticky `**Reviewed diff:**`, and
 `python3 -m harness.holdrepeat human-only-eligible` exits **10**. That call reads the hold record
 through `load_record`, so a missing or unreadable record, a foreign condition or a stale
 fingerprint means the PR runs. `PR_CYCLE_SKIP_HELD_UNCHANGED=0` turns the skip off. A DIRTY or
 BLOCKED-CHECK PR is exempt, so `bin/pr-cycle-tick` needs no filter: its retry cap already stops
 a second rescue on an unchanged patch-id. A skipped PR stays in the your-turn DM under
 `**Skipped (K)**` with the condition names after `waiting on:`. The skip never arms a PR.
+New runs never record (7), which ADR-0364 retired. `harness/holdrepeat.py` still accepts it from
+older hold records until slice 5 of that ADR.
 
 Post-plan arms auto-merge only when the slim review seat ran on the head and does not hold the PR (ADR-0328). The other hold conditions on the sticky are advisory and do not stop the arm. An important finding or a degraded seat leaves the PR unarmed and held for the owner. A hold also turns off auto-merge on a PR that was armed. Once armed, the required CI checks, plus the `human-approved` label on a UI diff, decide the merge.
 
@@ -221,7 +222,7 @@ diff changes its patch-id, and `bin/pr-cycle` re-runs full post-plan instead (AD
 ## Rebase-only mode
 
 `bin/pr-cycle` fires a DIRTY PR with `--rebase-only-prs=<N>` when the
-PR's last hold record names only conditions (3) and (8), plus (18) when the record's
+PR's last hold record names only conditions (3), (8) or a stored (7), plus (18) when the record's
 `hold_kinds` carries the matching owner-only kind (`18:self-governing`, `18:one-way`),
 and its patch-id still equals the sticky `**Reviewed diff:**`. A bare (18) without its
 kind never qualifies, and neither does condition (1). `PR_CYCLE_REBASE_ONLY_HELD=0` turns this off. The flag reaches the

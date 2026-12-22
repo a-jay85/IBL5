@@ -1,7 +1,7 @@
 """Phase 1 — plan location + parsing (frontmatter, matrix, critical files, backlog issues).
 
-Deterministic port of post-plan SKILL.md Phase 1, Phase 6.5 condition (7)'s
-frontmatter awk, and the retired post-plan skill Phase 5 text's (ported 2026-10-19) matrix/Critical-Files parsing.
+Deterministic port of post-plan SKILL.md Phase 1, the line-1
+frontmatter keys, and the retired post-plan skill Phase 5 text's (ported 2026-10-19) matrix/Critical-Files parsing.
 Single source of truth for Critical Files exemption: bin/lib/critical-files.sh
 (Python cannot source shell; this module mirrors it and is pinned by test_planfile.py).
 """
@@ -52,8 +52,8 @@ _EVIDENCE_TOKEN = re.compile(r"^[A-Za-z0-9._/-]+$")
 def frontmatter_auto_merge_value(content: str) -> Optional[str]:
     """Raw `auto_merge:` value from the line-1 YAML frontmatter; None when the
     file has no frontmatter or the key is absent. Line-1 frontmatter only (a body
-    documenting the syntax can't self-select). Whitespace-stripped, never lowercased:
-    `False` is an unknown value and condition (7) holds on it.
+    documenting the syntax can't self-select). Whitespace-stripped, never lowercased,
+    so `False` stays `False`. Arming does not read it (ADR-0364).
     """
     lines = content.splitlines()
     if not lines or not re.match(r"^---\s*$", lines[0]):
@@ -77,7 +77,7 @@ def frontmatter_hold_triggers(content: str) -> tuple[str, ...]:
 
     Line-1 frontmatter only (a body documenting the syntax can't self-select).
     Absent key returns (). Each token is stripped and lower-cased; an unknown
-    token stays as written so arming sees it and holds.
+    token stays as written. Arming does not read them (ADR-0364).
     """
     lines = content.splitlines()
     if not lines or not re.match(r"^---\s*$", lines[0]):
@@ -111,6 +111,23 @@ def frontmatter_golden_change(content: str) -> str:
                 val = val[1:-1].strip()
             return val
     return ""
+
+
+# The Meta checks Golden-change guard (`pr_golden_reason_hold` in bin/lib/pr-armable.sh)
+# rejects a shorter reason. Bash cannot import this, so
+# tests/test_findings_and_golden_line.py runs the guard at both sides of the limit.
+GOLDEN_REASON_MIN_CHARS = 10
+_YAML_BLOCK_MARKER_RE = re.compile(r"[|>][-+0-9]*(?:\s+#.*)?")
+
+
+def golden_reason_usable(reason: str) -> bool:
+    """True when `reason` can stand as the PR body's `Golden-change:` reason.
+
+    False for a value under GOLDEN_REASON_MIN_CHARS, and for a bare YAML block marker
+    (`>`, `|-`): this reader takes one line, so the block's text below it is never read.
+    """
+    text = (reason or "").strip()
+    return len(text) >= GOLDEN_REASON_MIN_CHARS and not _YAML_BLOCK_MARKER_RE.fullmatch(text)
 
 
 # Older and queued plans declare a golden change through a `hold_trigger:` token. New plans
@@ -1371,8 +1388,8 @@ def _resolve_drift(slug: str, base_dir: str, entries: list[str], bare: str,
     Observed shape: `/plan` named the file `plan-autonomy-contract-frontmatter.md`
     while `bin/wt-new` named the branch `autonomy-contract-frontmatter`, so the
     exact-name derivation missed and the run went plan-blind — which silently
-    zeroes condition (7), because `auto_merge: false` can only be read off a plan
-    that was found. The `-{slug}.md` suffix anchor keeps `{slug}-shared-context.md`
+    drops every plan-derived input (matrix, Critical Files, golden_change), which can
+    only be read off a plan that was found. The `-{slug}.md` suffix anchor keeps `{slug}-shared-context.md`
     shaped names out; a non-numeric suffix is never a variant.
 
     Exact match always wins. Two or more candidates is ambiguous and stays blind.

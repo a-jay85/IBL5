@@ -83,21 +83,6 @@ def _depends_on(reason: str) -> str:
         f": {deps}" if deps else ".")
 
 
-def _docs_refresh_clause(tok: str) -> str:
-    kind, _, val = tok[len("docs-refresh:"):].partition(":")
-    if kind == "paths":
-        return "it changes no files" if val == "empty" else f"{val} is not a docs file"
-    if kind == "branch":
-        return (f"branch {val} is not a docs-refresh branch" if val != "<empty>"
-                else "the branch name is missing")
-    if kind == "merge-danger":
-        return "its Merge danger line does not say it is easy to undo"
-    if kind == "verdict":
-        return (f"the plan check said {val}" if val != "<none>"
-                else "the plan check gave no verdict")
-    return tok
-
-
 def _safety(reason: str) -> str:
     parts = []
     for p in (reason or "").split(";"):

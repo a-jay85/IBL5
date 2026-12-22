@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+
+# Harness for bin/check-review-freshness-anchor (backlog#2406). Fixtures are
+# inline, apart from three committed bin/pr-triage excerpts under
+# bin/fixtures/review-freshness-anchor/: the two review-thread occurrences
+# (61b939e, d24f0a7) and master's current block. No `git show` runs here,
+# because CI's checkout is shallow.
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+GATE="$REPO_ROOT/bin/check-review-freshness-anchor"
+FIXTURES="$REPO_ROOT/bin/fixtures/review-freshness-anchor"
+[ -x "$GATE" ] || { echo "FAIL: $GATE missing or not executable" >&2; exit 2; }
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+# shellcheck source=bin/lib/usage-test-isolation.sh
+. "$REPO_ROOT/bin/lib/usage-test-isolation.sh"; usage_test_isolate "$T/usage"
+
+fail=0
+
+# mk <case> <relpath>: write stdin to $T/<case>/<relpath>.
+mk() {
+    local path="$T/$1/$2"
+    mkdir -p "$(dirname "$path")"
+    cat > "$path"
+}
+
+# run_case <name> <want_rc> <fixed-string the output must contain, or ''> <gate args...>
+run_case() {
+    local name="$1" want="$2" pat="$3" out rc=0
+    shift 3
+    out="$("$GATE" "$@" 2>&1)" || rc=$?
+    if [ "$rc" != "$want" ]; then
+        echo "FAIL $name: want rc $want, got $rc"; printf '%s\n' "$out"; fail=1; return 0
+    fi
+    if [ -n "$pat" ] && ! grep -qF -- "$pat" <<< "$out"; then
+        echo "FAIL $name: output lacks $pat"; printf '%s\n' "$out"; fail=1; return 0
+    fi
+    echo "ok $name"
+}
+
+mkdir -p "$T/occ1/bin" "$T/occ2/bin" "$T/master/bin"
+cp "$FIXTURES/pr-triage-61b939e.excerpt" "$T/occ1/bin/pr-triage"
+cp "$FIXTURES/pr-triage-d24f0a7.excerpt" "$T/occ2/bin/pr-triage"
+cp "$FIXTURES/pr-triage-master.excerpt" "$T/master/bin/pr-triage"
+run_case occurrence_61b939e 1 'bin/pr-triage:15:' "$T/occ1"
+run_case occurrence_d24f0a7 1 'bin/pr-triage:15:' "$T/occ2"
+run_case master_pr_triage 0 '' "$T/master"
+
+mk same_line bin/review-x <<'EOF'
+jq '[.[] | select(.commit.author.date > .updated_at)] | length' <<< "$j"
+EOF
+run_case same_line_literal 1 'bin/review-x:1:' "$T/same_line"
+
+mk camel bin/review-x <<'EOF'
+t="$(gh pr view 1 --json updatedAt -q .updatedAt)"
+jq --arg c "$t" '.commit.committer.date > $c' <<< "$j"
+EOF
+run_case camelcase_source 1 'bin/review-x:2:' "$T/camel"
+
+mk chain bin/review-x <<'EOF'
+check() { jq --arg t "$b" '.commit.author.date > $t' <<< "$j"; }
+b="$a"
+a="$(hp_sticky_updated_at <<< "$s")"
+check
+EOF
+run_case chain_needs_three_passes 1 'bin/review-x:1:' "$T/chain"
+
+mk py bin/review-py.py <<'EOF'
+reviewed = comment["updated_at"]
+if node["commit"]["committedDate"] > reviewed:
+    stale = False
+EOF
+run_case python_source 1 'bin/review-py.py:2:' "$T/py"
+
+mk comments bin/review-x <<'EOF'
+# reviewed_at="$(hp_sticky_updated_at <<< "$s")"
+reviewed_at="$(hp_banner_utc "$banner")"  # was hp_sticky_updated_at
+    # old: jq --arg t "$x" '.commit.author.date > .updated_at'
+jq --arg t "$reviewed_at" '.commit.author.date > $t' <<< "$j"
+EOF
+run_case comments_ignored 0 '' "$T/comments"
+
+mk hashq bin/review-x <<'EOF'
+filter='.a // " #" | .updated_at'
+t="$(jq -r "$filter" <<< "$c")"
+jq --arg u "$t" '.commit.author.date > $u' <<< "$j"
+EOF
+run_case hash_inside_quotes_kept 1 'bin/review-x:3:' "$T/hashq"
+
+mk lastupd bin/review-x <<'EOF'
+last_updated="$(git log -1 --format=%cI)"
+jq --arg t "$last_updated" '.commit.author.date > $t' <<< "$j"
+EOF
+run_case near_miss_last_updated 0 '' "$T/lastupd"
+
+mk nosource bin/review-x <<'EOF'
+f='($now - (.committedDate | fromdateiso8601)) as $age | select($age > 3600)'
+jq --arg now "$(date +%s)" "$f" <<< "$j"
+EOF
+run_case no_updated_at_source 0 '' "$T/nosource"
+
+mk markok bin/review-x <<'EOF'
+# review-anchor-ok: fallback after the tree-SHA match fails
+jq '[.[] | select(.commit.author.date > .updated_at)] | length' <<< "$j"
+EOF
+run_case marker_passes 0 '' "$T/markok"
+
+mk markshort bin/review-x <<'EOF'
+# review-anchor-ok: ok
+jq '[.[] | select(.commit.author.date > .updated_at)] | length' <<< "$j"
+EOF
+run_case marker_short_reason_fails 1 'bin/review-x:2:' "$T/markshort"
+
+mk testskip bin/test-review-x <<'EOF'
+jq '[.[] | select(.commit.author.date > .updated_at)] | length' <<< "$j"
+EOF
+run_case test_file_skipped 0 '' "$T/testskip"
+
+mk fixskip bin/fixtures/x/review-x <<'EOF'
+jq '[.[] | select(.commit.author.date > .updated_at)] | length' <<< "$j"
+EOF
+run_case fixtures_dir_skipped 0 '' "$T/fixskip"
+
+# Corpus case: the real tree must stay clean with no marker. Its commit-date
+# sites are bin/pr-triage:792 (the rebase fallback; its $t comes from
+# hp_banner_utc), bin/jsb-parity-watch:168 and bin/trunk-trial-stats:232. The
+# plan named those two line numbers; on master they sit at :175 and :254 now.
+# Widening SOURCE_RE to `_?at` would taint reviewed_at and print
+# bin/pr-triage:792: here.
+run_case real_tree_clean 0 '' "$REPO_ROOT"
+
+run_case missing_bin 2 'no bin/ under' "$T/no-such-root"
+run_case extra_arg 2 'usage:' "$T/same_line" extra
+run_case flag_rejected 2 'usage:' --root=x
+run_case help_flag 0 'Usage:' --help
+
+exit "$fail"

@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+
+# A script that decides whether a review is current must compare the head it
+# reviewed (a commit or tree SHA). Comparing a commit date with a time read
+# from a comment's updated_at fails: an amend, a late push or a comment edit
+# makes a stale review look current. bin/pr-triage shipped this pattern in two
+# review threads (backlog#2406).
+#
+# A name is tainted when a non-comment line assigns it and that line reads
+# updated_at (or updatedAt) or a tainted name. A jq `--arg X "$V"` taints X when
+# V is tainted. A finding is a non-comment line holding a commit date field, a
+# comparison operator, and updated_at or a tainted name.
+#
+# Whole-tree over bin/, never diff-scoped. bin/test-* files and any fixtures/
+# directory are skipped. The marker `# review-anchor-ok: <reason>` (15+ chars)
+# on the flagged line or the line directly above passes it.
+#
+# Not caught: a source behind a helper whose name lacks updated_at, values
+# passed through env or $ARGS, a jq object field carried to a later filter, an
+# operator on another line than the date field, a ` #` inside a $( ) nested in
+# double quotes (the line is cut early), and files outside bin/.
+#
+# gate-backtest-argv:
+# gate-backtest-reads: bin/*
+#
+# Exit codes: 0 = pass, 1 = findings, 2 = usage error.
+
+# Runs on Python 3.9, the macOS system interpreter.
+
+import os
+import re
+import sys
+
+MARKER = "# review-anchor-ok:"
+MARKER_MIN_LEN = 15
+MAX_PASSES = 10
+SKIP_DIRS = {"fixtures", "__pycache__", "node_modules"}
+SOURCE_RE = re.compile(r"updated_?at", re.IGNORECASE)
+DATE_RE = re.compile(r"(?:author|committer)\.date\b|\b(?:committedDate|authoredDate|committerDate|authorDate)\b")
+CMP_RE = re.compile(r"[<>]=?|\s-(?:gt|lt|ge|le)\s")
+SH_ASSIGN_RE = re.compile(r"(?:^|[\s;&|(])(?:(?:local|export|readonly|declare)\s+(?:-\w+\s+)*)?([A-Za-z_][A-Za-z0-9_]*)=")
+PY_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=(?!=)")
+ARG_RE = re.compile(r"--arg(?:json)?\s+([A-Za-z_][A-Za-z0-9_]*)\s+[\"']?\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def strip_comment(line):
+    quote = None
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote is None and c in "'\"":
+            quote = c
+        elif quote is not None and c == quote:
+            quote = None
+        elif quote is None and c == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[:i]
+        i += 1
+    return line
+
+
+def ref_re(name):
+    return re.compile(r"(?<![\w.])\$?\{?" + re.escape(name) + r"\b")
+
+
+def taint(code):
+    tainted = set()
+    for _ in range(MAX_PASSES):
+        before = len(tainted)
+        refs = [ref_re(n) for n in sorted(tainted)]
+        for line in code:
+            if SOURCE_RE.search(line) or any(r.search(line) for r in refs):
+                for rx in (SH_ASSIGN_RE, PY_ASSIGN_RE):
+                    for m in rx.finditer(line):
+                        tainted.add(m.group(1))
+            for m in ARG_RE.finditer(line):
+                if m.group(2) in tainted:
+                    tainted.add(m.group(1))
+        if len(tainted) == before:
+            break
+    return tainted
+
+
+def marked(raw, i):
+    for j in (i, i - 1):
+        if j < 0:
+            continue
+        k = raw[j].find(MARKER)
+        if k >= 0 and len(raw[j][k + len(MARKER):].strip()) >= MARKER_MIN_LEN:
+            return True
+    return False
+
+
+def scan_file(text, rel):
+    raw = text.split("\n")
+    code = [strip_comment(line) for line in raw]
+    refs = [ref_re(n) for n in sorted(taint(code))]
+    hits = []
+    for i, line in enumerate(code):
+        if not (DATE_RE.search(line) and CMP_RE.search(line)):
+            continue
+        if not (SOURCE_RE.search(line) or any(r.search(line) for r in refs)):
+            continue
+        if marked(raw, i):
+            continue
+        hits.append("%s:%d: commit date compared with a comment time; compare the reviewed head SHA or tree instead, or add %s <reason>" % (rel, i + 1, MARKER))
+    return hits
+
+
+def main(argv):
+    if len(argv) == 2 and argv[1] in ("-h", "--help"):
+        print("Usage: check-review-freshness-anchor [ROOT]")
+        print("Flags a commit date compared with an updated_at-derived time under ROOT/bin (default: this repo).")
+        print("Exit 0 = pass, 1 = findings, 2 = usage error. Marker: %s <reason>" % MARKER)
+        return 0
+    if len(argv) > 2 or (len(argv) == 2 and argv[1].startswith("-")):
+        sys.stderr.write("usage: check-review-freshness-anchor [ROOT]\n")
+        return 2
+    root = argv[1] if len(argv) == 2 else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bindir = os.path.join(root, "bin")
+    if not os.path.isdir(bindir):
+        sys.stderr.write("check-review-freshness-anchor: no bin/ under %s\n" % root)
+        return 2
+    hits = []
+    for dirpath, dirnames, filenames in os.walk(bindir):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for name in sorted(filenames):
+            if name.startswith(("test-", "test_")) or name.endswith(".md"):
+                continue
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                continue
+            with open(path, "rb") as fh:
+                data = fh.read()
+            if b"\0" in data[:8192]:
+                continue
+            hits.extend(scan_file(data.decode("utf-8", "replace"), os.path.relpath(path, root)))
+    for hit in hits:
+        print(hit)
+    if hits:
+        print("check-review-freshness-anchor: %d finding(s) (backlog#2406)" % len(hits))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

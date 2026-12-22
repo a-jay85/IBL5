@@ -1,0 +1,31 @@
+            else
+                rv="${reviewed:0:7}"
+                # Count the PR's own commits after the reviewed one. A commit with two
+                # parents is a merge of master and never counts. When a PR commit carries
+                # the reviewed tree, count the commits listed after the last such commit.
+                # That covers a commit written before the verdict but pushed after it.
+                # After a rebase no commit carries that tree, and a rebase keeps author
+                # dates, so count commits written after the banner time. The banner time
+                # stays put when the harness edits the sticky later; updated_at does not.
+                # Known gap in that fallback: an amend or squash, or a commit written before
+                # the verdict and pushed after a rebase, also counts 0. The sticky's
+                # **Reviewed diff:** patch-id cannot close it: on 2026-12-12 it did not
+                # reproduce through pdf_pr_fingerprint on 2 of 7 open PRs whose head tree
+                # equalled the reviewed tree, so a mismatch rule would hide good cards.
+                newer=0
+                if [ "$reviewed" != "$head_tree" ]; then
+                    reviewed_at="$(hp_banner_utc "$banner")"
+                    newer="$($GH_API_CMD "repos/$SLUG/pulls/$n/commits?per_page=100" --paginate 2>/dev/null \
+                        | jq -r -s --arg r "$reviewed" --arg t "$reviewed_at" '[.[] | arrays | .[]] as $c
+                            | ([range(0; $c | length) | select($r != "" and $c[.].commit.tree.sha == $r)] | last) as $i
+                            | if $i != null then [$c[$i + 1:][] | select((.parents | length) < 2)] | length
+                              elif $t == "" then "unknown"
+                              else [$c[] | select((.parents | length) < 2 and .commit.author.date > $t)] | length
+                              end' 2>/dev/null)" || newer=""
+                fi
+                case "$newer" in
+                    0) echo "verdict: $banner (reviewed tree ${rv:-unrecorded})" ;;
+                    ''|*[!0-9]*) card_unknown verdict ;;
+                    *) echo "verdict: $banner (reviewed tree ${rv:-unrecorded}; $newer newer commits)" ;;
+                esac
+            fi

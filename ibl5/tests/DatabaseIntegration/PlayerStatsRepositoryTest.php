@@ -135,7 +135,7 @@ class PlayerStatsRepositoryTest extends DatabaseTestCase
         self::assertSame('Metros', $result[0]['team']);
     }
 
-    public function testGetPlayoffCareerTotalsAggregates(): void
+    public function testPlayoffCareerTotalsViewAggregatesAcrossSeasons(): void
     {
         $pid = 200000074;
         $this->insertTestPlayer($pid, 'DB PO Career');
@@ -153,45 +153,36 @@ class PlayerStatsRepositoryTest extends DatabaseTestCase
             points2m: 8, ftm: 5, points3m: 3
         );
 
-        $result = $this->repo->getPlayoffCareerTotals('DB PO Career');
+        $stmt = $this->db->prepare('SELECT games, fgm FROM ibl_playoff_career_totals WHERE pid = ?');
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('i', $pid);
+        $stmt->execute();
+        $rows = $stmt->get_result();
+        self::assertNotFalse($rows);
+        $result = $rows->fetch_assoc();
+        $stmt->close();
 
-        self::assertNotNull($result);
+        self::assertIsArray($result);
         self::assertSame(2, $result['games']);
         // FGM = calc_fg_made = game_2gm + game_3gm
         self::assertSame(6 + 2 + 8 + 3, $result['fgm']); // 19
     }
 
-    public function testGetSeasonCareerAveragesReturnsRow(): void
+    public function testGetSeasonCareerAveragesByIdReturnsRow(): void
     {
         $pid = 200000075;
         $this->insertTestPlayer($pid, 'DB Szn Avg');
 
         $this->insertHistRow($pid, 'DB Szn Avg', 2098);
 
-        $result = $this->repo->getSeasonCareerAverages('DB Szn Avg');
+        $result = $this->repo->getSeasonCareerAveragesById($pid);
 
         self::assertNotNull($result);
         self::assertSame($pid, $result['pid']);
         self::assertSame(50, $result['games']); // insertHistRow default
     }
 
-    public function testGetSeasonCareerAveragesByIdMatchesByName(): void
-    {
-        $pid = 200000076;
-        $this->insertTestPlayer($pid, 'DB Match');
-
-        $this->insertHistRow($pid, 'DB Match', 2098);
-
-        $byName = $this->repo->getSeasonCareerAverages('DB Match');
-        $byId = $this->repo->getSeasonCareerAveragesById($pid);
-
-        self::assertNotNull($byName);
-        self::assertNotNull($byId);
-        self::assertSame($byName['pid'], $byId['pid']);
-        self::assertSame($byName['games'], $byId['games']);
-    }
-
-    public function testGetSeasonCareerAveragesUsesHistDirectly(): void
+    public function testGetSeasonCareerAveragesByIdUsesHistDirectly(): void
     {
         // Player with ONLY ibl_hist rows (no box_scores) — career averages still returned
         $pid = 200000079;
@@ -199,7 +190,7 @@ class PlayerStatsRepositoryTest extends DatabaseTestCase
         $this->insertHistRow($pid, 'DB Hist Direct', 2097, ['games' => 40, 'pts' => 600]);
         $this->insertHistRow($pid, 'DB Hist Direct', 2098, ['games' => 50, 'pts' => 750]);
 
-        $result = $this->repo->getSeasonCareerAverages('DB Hist Direct');
+        $result = $this->repo->getSeasonCareerAveragesById($pid);
 
         self::assertNotNull($result);
         self::assertSame($pid, $result['pid']);
@@ -275,11 +266,6 @@ class PlayerStatsRepositoryTest extends DatabaseTestCase
         self::assertSame(2098, $result[0]['year']);
     }
 
-    public function testGetHeatCareerTotalsReturnsNullForNoData(): void
-    {
-        self::assertNull($this->repo->getHeatCareerTotals('DB No Heat Tot'));
-    }
-
     public function testGetHeatCareerAveragesReturnsNullForNoData(): void
     {
         self::assertNull($this->repo->getHeatCareerAverages('DB No Heat Avg'));
@@ -303,11 +289,6 @@ class PlayerStatsRepositoryTest extends DatabaseTestCase
 
         // The 2095 row has the highest id yet leads, so year stays primary
         self::assertSame([$idC, $idA, $idB], array_map('intval', array_column($rows, 'id')));
-    }
-
-    public function testGetOlympicsCareerTotalsReturnsNullForNoData(): void
-    {
-        self::assertNull($this->repo->getOlympicsCareerTotals(999999999));
     }
 
     public function testGetOlympicsCareerAveragesReturnsNullForNoData(): void

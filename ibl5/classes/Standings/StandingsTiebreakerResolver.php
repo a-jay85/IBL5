@@ -56,28 +56,22 @@ final class StandingsTiebreakerResolver
     {
         $regionColumn = $isConference ? 'conference' : 'division';
         $gbColumn = $isConference ? 'conf_gb' : 'div_gb';
-        $regionRows = array_values(array_filter(
+        $regionRows = array_filter(
             $rows,
             static fn (array $row): bool => $row[$regionColumn] === $region,
-        ));
+        );
+        /** @param BulkStandingsRow $row */
+        $gamesBack = static fn (array $row): float => (float) $row[$gbColumn];
+        /** @param BulkStandingsRow $row */
+        $winPct = static fn (array $row): float => (float) $row['pct'];
+        $clinchTier = StandingsRowView::getClinchTierScore(...);
         usort(
             $regionRows,
             static fn (array $a, array $b): int =>
-                [(float) $a[$gbColumn], (float) $b['pct'], self::clinchTier($b), $b['wins'], $a['teamid']]
-                <=> [(float) $b[$gbColumn], (float) $a['pct'], self::clinchTier($a), $a['wins'], $b['teamid']],
+                [$gamesBack($a), $winPct($b), $clinchTier($b), $b['wins'], $a['teamid']]
+                <=> [$gamesBack($b), $winPct($a), $clinchTier($a), $a['wins'], $b['teamid']],
         );
         return $regionRows;
-    }
-
-    /**
-     * @param BulkStandingsRow $row
-     */
-    private static function clinchTier(array $row): int
-    {
-        return $row['clinched_league'] * 4
-            + $row['clinched_conference'] * 3
-            + $row['clinched_division'] * 2
-            + $row['clinched_playoffs'];
     }
 
     /**

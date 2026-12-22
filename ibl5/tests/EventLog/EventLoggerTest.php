@@ -283,6 +283,38 @@ final class EventLoggerTest extends TestCase
         self::assertNull($records[0]->context['connection_errno']);
     }
 
+    public function testFailedFlushAfterResetLogsNullErrnoWithoutPhpWarning(): void
+    {
+        // reset() drops the connection mid-flush. Reading errno must not raise
+        // a PHP warning, because at shutdown it would land in the error log.
+        $repo = self::createStub(EventLogRepository::class);
+        $repo->method('insert')->willReturnCallback(static function (): never {
+            EventLogger::reset();
+            throw new \RuntimeException('Connection dropped');
+        });
+        $handler = new TestHandler();
+        /** @var list<string> $phpWarnings */
+        $phpWarnings = [];
+
+        EventLogger::arm(PendingEventFactory::make(), $this->fakeMysqli);
+        set_error_handler(static function (int $errno, string $errstr) use (&$phpWarnings): bool {
+            $phpWarnings[] = $errstr;
+
+            return true;
+        });
+        try {
+            EventLogger::flush($repo, null, new Logger('perf', [$handler]));
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertSame([], $phpWarnings);
+        $records = $handler->getRecords();
+        self::assertCount(1, $records);
+        self::assertArrayHasKey('connection_errno', $records[0]->context);
+        self::assertNull($records[0]->context['connection_errno']);
+    }
+
     public function testFailedFlushLogsNoBoundValues(): void
     {
         $repo = self::createStub(EventLogRepository::class);

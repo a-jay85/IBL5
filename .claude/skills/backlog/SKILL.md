@@ -49,7 +49,7 @@ Closes a-jay85/IBL5-backlog#N
 
 **With a plan,** post-plan writes the line from each `- closes a-jay85/IBL5-backlog#N` bullet. Do not add it by hand.
 
-**With no plan,** nothing writes it. Once the PR is open, add the line to the end of the current body:
+**With no plan,** nothing writes it. Wait until the PR is open and any post-plan run on it has finished. A run that is still going can write its older copy of the body over your edit and delete the line. Then add the line to the end of the current body:
 
 ```bash
 gh pr view <pr> -R a-jay85/IBL5 --json body --jq .body > /tmp/body-<pr>.md

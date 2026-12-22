@@ -110,6 +110,11 @@ def scan_file(text, rel):
 
 
 def main(argv):
+    if len(argv) == 2 and argv[1] in ("-h", "--help"):
+        print("Usage: check-review-freshness-anchor [ROOT]")
+        print("Flags a commit date compared with an updated_at-derived time under ROOT/bin (default: this repo).")
+        print("Exit 0 = pass, 1 = findings, 2 = usage error. Marker: %s <reason>" % MARKER)
+        return 0
     if len(argv) > 2 or (len(argv) == 2 and argv[1].startswith("-")):
         sys.stderr.write("usage: check-review-freshness-anchor [ROOT]\n")
         return 2

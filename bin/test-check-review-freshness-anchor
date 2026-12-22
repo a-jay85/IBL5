@@ -135,5 +135,6 @@ run_case real_tree_clean 0 '' "$REPO_ROOT"
 run_case missing_bin 2 'no bin/ under' "$T/no-such-root"
 run_case extra_arg 2 'usage:' "$T/same_line" extra
 run_case flag_rejected 2 'usage:' --root=x
+run_case help_flag 0 'Usage:' --help
 
 exit "$fail"

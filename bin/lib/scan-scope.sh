@@ -85,9 +85,10 @@ scan_scope_resolve_base() {
 # scan_scope_narrow_base <root>
 # pr mode only. Replaces SCAN_SCOPE_BASE_REF with merge-base(ref, HEAD), the
 # commit the branch forked from. A no-op when the ref is already an ancestor
-# of HEAD (CI's HEAD^1). When merge-base fails (unresolvable ref, unrelated
-# history, shallow clone) the ref stays as given; the diff then over-reports,
-# which fails closed.
+# of HEAD (CI's HEAD^1). When merge-base fails the ref stays as given. For
+# unrelated history (or a shallow clone) the diff then over-reports. For a ref
+# that does not resolve, and that scan_scope_resolve_base did not reject, git
+# diff fails and the callers scan no files, so the gate passes.
 scan_scope_narrow_base() {
     local mb
     [ "${SCAN_SCOPE_MODE:-all}" = "pr" ] || return 0

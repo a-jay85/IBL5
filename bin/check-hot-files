@@ -28,7 +28,8 @@ Lists PHP class files in classes/ over THRESHOLD lines.
 
 Env vars:
   HOT_FILE_THRESHOLD   line threshold (default: 500)
-  HOT_FILE_BASE_REF    base commit ref for --pr mode (default: origin/master)
+  HOT_FILE_BASE_REF    base ref for --pr mode (default: origin/master).
+                       --pr compares with the merge-base of this ref and HEAD
 
 Exit codes (--pr mode): 0 = at least one crossing, 1 = no crossing,
                         2 = a non-empty HOT_FILE_BASE_REF or --base value

@@ -110,8 +110,12 @@ class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRep
     public function markTradeInfoCompleted(int $offerId): int
     {
         return $this->execute(
-            "UPDATE `ibl_trade_info` SET approval = 'completed' WHERE tradeofferid = ?",
-            "i",
+            "UPDATE `ibl_trade_info` SET approval = 'completed',
+                season_ending_year = (SELECT setting_value FROM `ibl_settings` WHERE setting_key = ? AND league = ?)
+             WHERE tradeofferid = ?",
+            "ssi",
+            \Settings\SettingName::CurrentSeasonEndingYear->value,
+            \League\LeagueContext::LEAGUE_IBL,
             $offerId
         );
     }
@@ -143,12 +147,19 @@ class TradeOfferRepository extends BaseMysqliRepository implements TradeOfferRep
     /**
      * @see TradeOfferRepositoryInterface::deleteTradeOffer()
      */
-    public function deleteTradeOffer(int $offerId): void
+    public function deleteTradeOffer(int $offerId): bool
     {
-        $this->transactional(function () use ($offerId): void {
+        return $this->transactional(function () use ($offerId): bool {
+            // Waits for an accept in progress, then sees the rows it completed.
+            if ($this->getTradesByOfferIdForUpdate($offerId) === []) {
+                return false;
+            }
+
             $this->deleteTradeInfoByOfferId($offerId);
             $this->cashRepository->deleteTradeCashByOfferId($offerId);
             $this->deleteTradeOfferById($offerId);
+
+            return true;
         });
     }
 }

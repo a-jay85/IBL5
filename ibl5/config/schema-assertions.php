@@ -28,6 +28,7 @@ return [
     // Migration 059: reserved-word renames (from → trade_from, to → trade_to)
     new SchemaAssertion('ibl_trade_info', 'trade_from'),
     new SchemaAssertion('ibl_trade_info', 'trade_to'),
+    new SchemaAssertion('ibl_trade_info', 'season_ending_year'),
 
     // High-usage baseline columns (referenced by many repositories)
     new SchemaAssertion('ibl_plr', 'pid'),

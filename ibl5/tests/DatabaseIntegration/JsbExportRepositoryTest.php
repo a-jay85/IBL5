@@ -155,9 +155,9 @@ class JsbExportRepositoryTest extends DatabaseTestCase
     {
         $offerId = $this->insertTradeOfferRow();
 
-        $this->insertTradeInfoRow($offerId, 200000060, 'player', 'Team A', 'Team B', 'completed');
+        $this->insertTradeInfoRow($offerId, 200000060, 'player', 'Team A', 'Team B', 'completed', 2008);
 
-        $result = $this->repo->getCompletedTradeItems('2020-01-01');
+        $result = $this->repo->getCompletedTradeItems(2008);
 
         $matching = array_filter(
             $result,
@@ -176,9 +176,9 @@ class JsbExportRepositoryTest extends DatabaseTestCase
     public function testGetCompletedTradeItemsExcludesNonCompleted(): void
     {
         $offerId = $this->insertTradeOfferRow();
-        $this->insertTradeInfoRow($offerId, 200000063, 'player', 'Team C', 'Team D', 'pending');
+        $this->insertTradeInfoRow($offerId, 200000063, 'player', 'Team C', 'Team D', 'pending', 2008);
 
-        $result = $this->repo->getCompletedTradeItems('2020-01-01');
+        $result = $this->repo->getCompletedTradeItems(2008);
 
         $matching = array_filter(
             $result,
@@ -188,20 +188,44 @@ class JsbExportRepositoryTest extends DatabaseTestCase
         self::assertSame([], $matching);
     }
 
-    public function testGetCompletedTradeItemsFiltersByDate(): void
+    public function testGetCompletedTradeItemsFiltersBySeasonEndingYear(): void
     {
         $offerId = $this->insertTradeOfferRow();
-        $this->insertTradeInfoRow($offerId, 200000064, 'player', 'Team E', 'Team F', 'completed');
+        $this->insertTradeInfoRow($offerId, 200000064, 'player', 'Team E', 'Team F', 'completed', 2008);
 
-        // Use future date filter — the trade was just inserted with NOW(), should be excluded by a far-future date
-        $result = $this->repo->getCompletedTradeItems('2099-01-01');
+        self::assertNotContains($offerId, array_column($this->repo->getCompletedTradeItems(2009), 'tradeofferid'));
+        self::assertContains($offerId, array_column($this->repo->getCompletedTradeItems(2008), 'tradeofferid'));
+    }
 
-        $matching = array_filter(
-            $result,
-            static fn (array $row): bool => $row['tradeofferid'] === $offerId,
-        );
+    public function testGetCompletedTradeItemsExcludesRowsWithNoSeason(): void
+    {
+        $offerId = $this->insertTradeOfferRow();
+        $this->insertTradeInfoRow($offerId, 200000068, 'player', 'Team E', 'Team F', 'completed');
 
-        self::assertSame([], $matching);
+        self::assertNotContains($offerId, array_column($this->repo->getCompletedTradeItems(2008), 'tradeofferid'));
+    }
+
+    public function testTradeAcceptedLastSeasonIsNotExportedNextSeason(): void
+    {
+        $setting = $this->db->query("SELECT setting_value FROM `ibl_settings` WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertInstanceOf(\mysqli_result::class, $setting);
+        $settingRow = $setting->fetch_assoc();
+        self::assertIsArray($settingRow);
+        $year = (int) $settingRow['setting_value'];
+
+        $offerId = $this->insertTradeOfferRow();
+        $this->insertTradeInfoRow($offerId, 200000069, 'player', 'Team E', 'Team F', 'Team F');
+        self::assertSame(1, (new \Trading\TradeOfferRepository($this->db))->markTradeInfoCompleted($offerId));
+
+        $nextYear = (string) ($year + 1);
+        $stmt = $this->db->prepare("UPDATE `ibl_settings` SET setting_value = ? WHERE setting_key = 'Current Season Ending Year' AND league = 'ibl'");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('s', $nextYear);
+        $stmt->execute();
+        $stmt->close();
+
+        self::assertNotContains($offerId, array_column($this->repo->getCompletedTradeItems($year + 1), 'tradeofferid'));
+        self::assertContains($offerId, array_column($this->repo->getCompletedTradeItems($year), 'tradeofferid'));
     }
 
     public function testGetCompletedTradeItemsOrdersByOfferAndId(): void
@@ -209,11 +233,11 @@ class JsbExportRepositoryTest extends DatabaseTestCase
         $offerId1 = $this->insertTradeOfferRow();
         $offerId2 = $this->insertTradeOfferRow();
 
-        $this->insertTradeInfoRow($offerId2, 200000065, 'player', 'Team G', 'Team H', 'completed');
-        $this->insertTradeInfoRow($offerId1, 200000066, 'player', 'Team I', 'Team J', 'completed');
-        $this->insertTradeInfoRow($offerId1, 200000067, 'draftpick', 'Team J', 'Team I', 'completed');
+        $this->insertTradeInfoRow($offerId2, 200000065, 'player', 'Team G', 'Team H', 'completed', 2008);
+        $this->insertTradeInfoRow($offerId1, 200000066, 'player', 'Team I', 'Team J', 'completed', 2008);
+        $this->insertTradeInfoRow($offerId1, 200000067, 'draftpick', 'Team J', 'Team I', 'completed', 2008);
 
-        $result = $this->repo->getCompletedTradeItems('2020-01-01');
+        $result = $this->repo->getCompletedTradeItems(2008);
 
         $offerIds = [];
         foreach ($result as $row) {
@@ -234,11 +258,11 @@ class JsbExportRepositoryTest extends DatabaseTestCase
     {
         $pickId = $this->insertDraftPickRow(2, 1, 2031, 2);
         $offerId = $this->insertTradeOfferRow();
-        $this->insertTradeInfoRow($offerId, $pickId, \Trading\TradeItemType::DraftPick->value, 'Team K', 'Team L', 'completed');
-        $this->insertTradeInfoRow($offerId, $pickId, \Trading\TradeItemType::Player->value, 'Team L', 'Team K', 'completed');
+        $this->insertTradeInfoRow($offerId, $pickId, \Trading\TradeItemType::DraftPick->value, 'Team K', 'Team L', 'completed', 2008);
+        $this->insertTradeInfoRow($offerId, $pickId, \Trading\TradeItemType::Player->value, 'Team L', 'Team K', 'completed', 2008);
 
         $rows = array_values(array_filter(
-            $this->repo->getCompletedTradeItems('2020-01-01'),
+            $this->repo->getCompletedTradeItems(2008),
             static fn (array $row): bool => $row['tradeofferid'] === $offerId,
         ));
 
@@ -265,10 +289,10 @@ class JsbExportRepositoryTest extends DatabaseTestCase
             'round' => 2,
         ]);
         $offerId = $this->insertTradeOfferRow();
-        $this->insertTradeInfoRow($offerId, $historyPickId, \Trading\TradeItemType::DraftPick->value, 'Team K', 'Team L', 'completed');
+        $this->insertTradeInfoRow($offerId, $historyPickId, \Trading\TradeItemType::DraftPick->value, 'Team K', 'Team L', 'completed', 2008);
 
         $rows = array_values(array_filter(
-            $this->repo->getCompletedTradeItems('2020-01-01'),
+            $this->repo->getCompletedTradeItems(2008),
             static fn (array $row): bool => $row['tradeofferid'] === $offerId,
         ));
 
@@ -282,10 +306,10 @@ class JsbExportRepositoryTest extends DatabaseTestCase
     {
         $missingPickId = 990000002;
         $offerId = $this->insertTradeOfferRow();
-        $this->insertTradeInfoRow($offerId, $missingPickId, \Trading\TradeItemType::DraftPick->value, 'Team K', 'Team L', 'completed');
+        $this->insertTradeInfoRow($offerId, $missingPickId, \Trading\TradeItemType::DraftPick->value, 'Team K', 'Team L', 'completed', 2008);
 
         $rows = array_values(array_filter(
-            $this->repo->getCompletedTradeItems('2020-01-01'),
+            $this->repo->getCompletedTradeItems(2008),
             static fn (array $row): bool => $row['tradeofferid'] === $offerId,
         ));
 

@@ -4346,6 +4346,7 @@ CREATE TABLE `ibl_trade_info` (
   `trade_from` varchar(128) NOT NULL DEFAULT '' COMMENT 'Sending team name',
   `trade_to` varchar(128) NOT NULL DEFAULT '' COMMENT 'Receiving team name',
   `approval` varchar(128) NOT NULL DEFAULT '' COMMENT 'Team approval status',
+  `season_ending_year` smallint(5) unsigned DEFAULT NULL COMMENT 'League season ending year when the trade was accepted; NULL while pending',
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
   PRIMARY KEY (`id`),

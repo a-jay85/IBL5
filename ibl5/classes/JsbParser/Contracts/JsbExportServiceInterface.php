@@ -25,8 +25,7 @@ interface JsbExportServiceInterface
      *
      * @param string $inputPath JSB's current IBL5.trn
      * @param string $outputPath Path for IBL5_export.trn
-     * @param string $seasonStartDate ISO date string (e.g., '2025-07-01') for season filtering
-     * @param int $seasonBeginningYear Season beginning year, which JSB stores in every record
+     * @param int $seasonBeginningYear Season beginning year, which JSB stores in every record; the site trades read are those of the season ending the year after
      * @param \DateTimeImmutable $jsbDate League date stamped on new records (the day after the last sim)
      * @return PlrWriteResult Messages, warnings and errors; nothing is written on an error
      * @throws \RuntimeException If the output file cannot be written
@@ -34,7 +33,6 @@ interface JsbExportServiceInterface
     public function exportTrnFile(
         string $inputPath,
         string $outputPath,
-        string $seasonStartDate,
         int $seasonBeginningYear,
         \DateTimeImmutable $jsbDate,
     ): PlrWriteResult;

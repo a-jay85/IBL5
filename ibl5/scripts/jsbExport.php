@@ -276,7 +276,6 @@ try {
         $renderResult($service->exportTrnFile(
             $trnInput,
             $trnOutput,
-            $season->beginningYear . '-07-01',
             $season->beginningYear,
             $lastSimEnd->modify('+1 day'),
         ));

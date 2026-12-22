@@ -62,7 +62,8 @@ interface TradeProcessorInterface
      *  - Creates news story with category ID 2, topic ID 31
      *  - Sends email to ibldepthcharts@gmail.com (production only)
      *  - Posts to Discord #trades and #general-chat channels
-     *  - Deletes trade data from `ibl_trade_info` and ibl_trade_cash
+     *  - Marks the offer's `ibl_trade_info` rows 'completed' (the .trn export reads them)
+     *    and deletes its `ibl_trade_cash` rows
      */
     public function processTrade(int $offerId): array;
 }

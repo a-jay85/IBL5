@@ -328,7 +328,8 @@ class TradeWideUnitTest extends WideUnitTestCase
         $this->assertTrue($result['success']);
         $this->assertQueryExecuted('UPDATE ibl_trade_info');
         $this->assertQueryExecuted('DELETE FROM ibl_trade_cash');
-        $this->assertQueryExecuted('DELETE FROM ibl_trade_offers');
+        // Deleting the parent offer would cascade-delete the completed trade_info rows
+        $this->assertQueryNotExecuted('DELETE FROM ibl_trade_offers');
     }
 
     // ========== SALARY CAP VALIDATION ==========
@@ -609,8 +610,8 @@ class TradeWideUnitTest extends WideUnitTestCase
 
         // Trade info rows are marked completed (not deleted) for TRN export
         $this->assertQueryExecuted('UPDATE ibl_trade_info');
-        // Cash and offer parent rows are still deleted
+        // Cash rows are deleted; the parent offer stays, or the cascade would drop the rows above
         $this->assertQueryExecuted('DELETE FROM ibl_trade_cash');
-        $this->assertQueryExecuted('DELETE FROM ibl_trade_offers');
+        $this->assertQueryNotExecuted('DELETE FROM ibl_trade_offers');
     }
 }

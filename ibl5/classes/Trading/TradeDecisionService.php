@@ -25,7 +25,12 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
      */
     public function reject(int $offerId, string $actingTeam, string $teamRejecting, string $teamReceiving): array
     {
-        if ($this->offerRepository->getTradesByOfferId($offerId) === []) {
+        // An accepted trade keeps its rows as 'completed' for the .trn export.
+        $pendingRows = array_filter(
+            $this->offerRepository->getTradesByOfferId($offerId),
+            static fn (array $row): bool => ($row['approval'] ?? '') !== 'completed'
+        );
+        if ($pendingRows === []) {
             return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed'];
         }
 
@@ -40,7 +45,10 @@ class TradeDecisionService implements Contracts\TradeDecisionServiceInterface
             return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=reject_error'];
         }
 
-        $this->offerRepository->deleteTradeOffer($offerId);
+        // Another team may have accepted since the read above.
+        if (!$this->offerRepository->deleteTradeOffer($offerId)) {
+            return ['success' => false, 'redirect' => '/ibl5/modules.php?name=Trading&op=reviewtrade&result=already_processed'];
+        }
 
         $this->auditLogger->info('trade_offer_rejected', [
             'offer_id' => $offerId,

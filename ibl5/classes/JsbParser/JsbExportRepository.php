@@ -182,7 +182,7 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
     /**
      * @see JsbExportRepositoryInterface::getCompletedTradeItems()
      */
-    public function getCompletedTradeItems(string $seasonStartDate): array
+    public function getCompletedTradeItems(int $seasonEndingYear): array
     {
         $rows = $this->fetchAll(
             'SELECT t.tradeofferid, t.itemid, t.itemtype,
@@ -193,13 +193,13 @@ class JsbExportRepository extends \Database\BaseMysqliRepository implements JsbE
              FROM `ibl_trade_info` t
              LEFT JOIN `ibl_draft_picks` dp ON t.itemtype = ? AND dp.pickid = t.itemid
              LEFT JOIN `ibl_draft_picks_history` dph ON t.itemtype = ? AND dp.pickid IS NULL AND dph.pickid = t.itemid
-             WHERE t.approval = ? AND t.created_at >= ?
+             WHERE t.approval = ? AND t.season_ending_year = ?
              ORDER BY t.tradeofferid, t.id',
-            'ssss',
+            'sssi',
             \Trading\TradeItemType::DraftPick->value,
             \Trading\TradeItemType::DraftPick->value,
             'completed',
-            $seasonStartDate,
+            $seasonEndingYear,
         );
 
         $result = [];

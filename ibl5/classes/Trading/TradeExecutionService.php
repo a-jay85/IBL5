@@ -29,6 +29,8 @@ use Season\Season;
  */
 class TradeExecutionService implements TradeExecutionServiceInterface
 {
+    private const NOT_AUTHORIZED_ERROR = 'You are not authorized to act on this trade.';
+
     public function __construct(
         private readonly TradeOfferRepositoryInterface $offerRepository,
         private readonly TradeProcessorInterface $processor,
@@ -78,7 +80,7 @@ class TradeExecutionService implements TradeExecutionServiceInterface
     {
         // Authz / IDOR gate FIRST — the acting GM's team must be a party.
         if (!$this->assertActingTeamIsParty($offerId, $actingTeam)) {
-            return ['success' => false, 'error' => 'You are not authorized to act on this trade.'];
+            return ['success' => false, 'error' => self::NOT_AUTHORIZED_ERROR];
         }
 
         // Completed rows are preserved for TRN export, so an unfiltered read is non-empty
@@ -92,6 +94,13 @@ class TradeExecutionService implements TradeExecutionServiceInterface
             return ['success' => false, 'error' => TradeProcessorInterface::NO_TRADE_DATA_ERROR];
         }
 
+        // Approval gate: only the team named in the pending rows' `approval` column
+        // (the listening team) may accept. The offering GM is a party, so the party
+        // gate above lets them through; this check refuses them.
+        if (!$this->approvalAllowsActingTeam($rows, $actingTeam)) {
+            return ['success' => false, 'error' => self::NOT_AUTHORIZED_ERROR];
+        }
+
         $capValidation = $this->validateParties($offerId, $rows);
         if ($capValidation['valid'] !== true) {
             return ['success' => false, 'errors' => $capValidation['errors']];
@@ -101,6 +110,24 @@ class TradeExecutionService implements TradeExecutionServiceInterface
         // begin_transaction/commit/rollback boundary; this service never opens its
         // own transaction (its reads above are read-only).
         return $this->processor->processTrade($offerId);
+    }
+
+    /**
+     * TradeOffer writes the listening team into `approval` on every row, so the
+     * acting team must equal that single value. An offer with 'test' on every row
+     * is open to any party only when TestApproval honors it (E2E runs). Fails
+     * closed: an empty value or mixed values refuse.
+     *
+     * @param list<TradeInfoRow> $rows pending rows only, non-empty
+     */
+    private function approvalAllowsActingTeam(array $rows, string $actingTeam): bool
+    {
+        $approvals = array_unique(array_map(
+            static fn (array $row): string => $row['approval'],
+            $rows
+        ));
+
+        return $approvals === [$actingTeam] || (count($approvals) === 1 && TestApproval::isHonored($approvals[0]));
     }
 
     /**

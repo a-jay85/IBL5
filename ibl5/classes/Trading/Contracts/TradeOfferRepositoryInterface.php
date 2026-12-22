@@ -10,7 +10,7 @@ namespace Trading\Contracts;
  * Handles creation, retrieval, and deletion of trade offers and their items.
  * Extracted from TradingRepositoryInterface to follow single-responsibility principle.
  *
- * @phpstan-type TradeInfoRow array{tradeofferid: int, itemid: int, itemtype: string, trade_from: string, trade_to: string, approval: string, created_at: string, updated_at: string}
+ * @phpstan-type TradeInfoRow array{tradeofferid: int, itemid: int, itemtype: string, trade_from: string, trade_to: string, approval: string, season_ending_year?: int|null, created_at: string, updated_at: string}
  */
 interface TradeOfferRepositoryInterface
 {
@@ -78,7 +78,9 @@ interface TradeOfferRepositoryInterface
      * Mark trade info rows as completed for a given offer ID.
      *
      * Sets the approval column to 'completed' so the rows are preserved
-     * for TRN export while no longer appearing as pending trades.
+     * for TRN export while no longer appearing as pending trades. Also stamps
+     * season_ending_year with the current league season, which the TRN export
+     * filters on.
      *
      * @param int $offerId Trade offer ID
      * @return int Number of rows affected
@@ -105,13 +107,14 @@ interface TradeOfferRepositoryInterface
     public function deleteTradeOfferById(int $offerId): int;
 
     /**
-     * Delete a complete trade offer (info rows + cash rows + parent row)
+     * Delete a pending trade offer (info rows + cash rows + parent row)
      *
-     * Removes all trade_info, trade_cash, and trade_offers records for a given offer ID.
-     * Used when rejecting a trade offer.
+     * Locks the offer's pending rows and deletes in the same transaction. When no
+     * pending row remains (another request accepted or rejected the offer first),
+     * deletes nothing, so an accepted trade keeps its rows for the TRN export.
      *
      * @param int $offerId Trade offer ID
-     * @return void
+     * @return bool True when the offer was deleted, false when it was already processed
      */
-    public function deleteTradeOffer(int $offerId): void;
+    public function deleteTradeOffer(int $offerId): bool;
 }

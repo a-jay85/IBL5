@@ -56,6 +56,25 @@ class JsbExportServiceTest extends TestCase
 
     // ── exportTrnFile ────────────────────────────────────────────
 
+    public function testRepositoryIsAskedForTheSeasonEndingYear(): void
+    {
+        $inputFile = $this->tmpPath();
+        file_put_contents($inputFile, $this->sim08Source());
+        $outputFile = $this->tmpPath();
+        unlink($outputFile);
+        $repo = $this->createMock(\JsbParser\Contracts\JsbExportRepositoryInterface::class);
+        $repo->expects(self::once())->method('getCompletedTradeItems')->with(2009)->willReturn([]);
+
+        $result = (new JsbExportService($repo))->exportTrnFile(
+            $inputFile,
+            $outputFile,
+            2008,
+            new \DateTimeImmutable('2009-01-05'),
+        );
+
+        $this->assertSame(0, $result->errors);
+    }
+
     public function testExistingRecordsStayByteIdenticalWhenATradeIsAppended(): void
     {
         $existing = $this->sim08Source();
@@ -252,7 +271,6 @@ class JsbExportServiceTest extends TestCase
         $result = (new JsbExportService($this->stubRepo))->exportTrnFile(
             '/nonexistent/IBL5.trn',
             $outputFile,
-            '2008-07-01',
             2008,
             new \DateTimeImmutable('2009-01-05'),
         );
@@ -428,7 +446,6 @@ class JsbExportServiceTest extends TestCase
         $result = (new JsbExportService($this->stubRepo))->exportTrnFile(
             $inputFile,
             $outputFile,
-            '2008-07-01',
             (int) substr($jsbDate, 0, 4) - ((int) substr($jsbDate, 5, 2) >= 7 ? 0 : 1),
             new \DateTimeImmutable($jsbDate),
         );

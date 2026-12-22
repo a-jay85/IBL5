@@ -37,8 +37,9 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $cash = $this->createMock(TradeCashRepositoryInterface::class);
         $cash->expects($this->once())->method('deleteTradeCashByOfferId')->with(5);
 
+        $this->mockDb->setMockTradeInfo([['tradeofferid' => 5, 'approval' => 'Stars']]);
         $repo = new TradeOfferRepository($this->mockDb, $cash);
-        $repo->deleteTradeOffer(5);
+        $this->assertTrue($repo->deleteTradeOffer(5));
 
         $log = $this->mockDb->getOperationLog();
         $beginIdx = array_search('BEGIN', $log, true);
@@ -49,6 +50,18 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
 
         $this->assertQueryExecuted('DELETE FROM ibl_trade_info');
         $this->assertQueryExecuted('DELETE FROM ibl_trade_offers');
+    }
+
+    public function testDeleteTradeOfferDeletesNothingWhenNoPendingRowRemains(): void
+    {
+        $cash = $this->createMock(TradeCashRepositoryInterface::class);
+        $cash->expects($this->never())->method('deleteTradeCashByOfferId');
+        $this->mockDb->setMockTradeInfo([]);
+
+        $repo = new TradeOfferRepository($this->mockDb, $cash);
+
+        $this->assertFalse($repo->deleteTradeOffer(5));
+        $this->assertQueryNotExecuted('DELETE FROM');
     }
 
     public function testGetAllTradeOffersExcludesCompleted(): void
@@ -70,6 +83,15 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
 
         $this->assertIsInt($result);
         $this->assertQueryExecuted('UPDATE ibl_trade_info');
+    }
+
+    public function testMarkTradeInfoCompletedStampsTheSeasonEndingYear(): void
+    {
+        $repo = new TradeOfferRepository($this->mockDb);
+
+        $repo->markTradeInfoCompleted(3);
+
+        $this->assertQueryExecuted('season_ending_year = (SELECT setting_value');
     }
 
     public function testInsertTradeItemStoresCallerApprovalTeam(): void

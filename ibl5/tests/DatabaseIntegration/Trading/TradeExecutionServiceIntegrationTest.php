@@ -139,6 +139,40 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         self::assertNotSame([], (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId));
     }
 
+    /**
+     * The offering GM (Metros) is a party but not the approval team (Stars), so
+     * their accept is refused. The same offer then executes for Stars, which
+     * shows the refusal keys on identity alone.
+     */
+    public function testOfferingGmCannotAcceptOwnOfferAndNothingMoves(): void
+    {
+        $pidA = 200040059;
+        $pidB = 200040060;
+        $this->seedEqualSalaryPlayer($pidA, 'Self A', 1, 'PG');
+        $this->seedEqualSalaryPlayer($pidB, 'Self B', 2, 'SG');
+
+        $offerId = $this->seedPendingTrade([
+            ['id' => $pidA, 'type' => TradeItemType::Player->value, 'from' => 'Metros', 'to' => 'Stars'],
+            ['id' => $pidB, 'type' => TradeItemType::Player->value, 'from' => 'Stars', 'to' => 'Metros'],
+        ], 'Stars');
+
+        $refused = $this->service->validateAndExecute($offerId, 'Metros');
+
+        self::assertFalse($refused['success']);
+        self::assertSame('You are not authorized to act on this trade.', $refused['error'] ?? null);
+        self::assertSame(1, $this->getPlayerTeamId($pidA), 'no player may move on a self-accept');
+        self::assertSame(2, $this->getPlayerTeamId($pidB));
+
+        $rows = (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId);
+        self::assertSame(['Stars', 'Stars'], array_column($rows, 'approval'));
+
+        $accepted = $this->service->validateAndExecute($offerId, 'Stars');
+
+        self::assertTrue($accepted['success'], 'the approval team must be able to accept the same offer');
+        self::assertSame(2, $this->getPlayerTeamId($pidA));
+        self::assertSame(1, $this->getPlayerTeamId($pidB));
+    }
+
     public function testDerivePartiesReadsRealRows(): void
     {
         $pidA = 200040054;
@@ -202,6 +236,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
             $result['success'],
             'offseason cash leg must be validated on salary_yr2 (over the hard cap), not salary_yr1'
         );
+        self::assertArrayHasKey('errors', $result, 'must fail on the cap path, before the approval gate is in question');
         self::assertSame(1, $this->getPlayerTeamId($pidA), 'no player may move when validation fails');
         self::assertSame(2, $this->getPlayerTeamId($pidB));
     }
@@ -252,7 +287,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
     }
 
     /** @param list<array{id: int, type: string, from: string, to: string}> $items */
-    private function seedPendingTrade(array $items): int
+    private function seedPendingTrade(array $items, string $approval = 'Metros'): int
     {
         $offerId = $this->insertTradeOfferRow();
         $this->createdOfferIds[] = $offerId;
@@ -260,6 +295,12 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         foreach ($items as $item) {
             $this->insertTradeInfoRow($offerId, $item['id'], $item['type'], $item['from'], $item['to']);
         }
+
+        $stmt = $this->db->prepare("UPDATE ibl_trade_info SET approval = ? WHERE tradeofferid = ?");
+        self::assertNotFalse($stmt);
+        $stmt->bind_param('si', $approval, $offerId);
+        $stmt->execute();
+        $stmt->close();
 
         return $offerId;
     }

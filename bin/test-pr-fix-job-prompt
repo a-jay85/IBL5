@@ -181,6 +181,12 @@ check "result path" has_f "$FX/jobs/p101.result" "$P"
 # bin/pr-refire-after-job matches the words before the comma; /pr-burndown reads the SHA after it.
 check "live-run stop names the head" has_f '"blocked: post-plan run live, head <PR head sha>"' "$P"
 check "rebase stop names the head" has_f '"blocked: rebase conflict with master, head <PR head sha>"' "$P"
+# The stuck test in SKILL.md must diff against the branch the job rebases onto, or a rebase of a
+# stacked PR looks like a change to the PR.
+SKILL="$REPO/.claude/skills/pr-burndown/SKILL.md"
+check "job rebases onto origin/master" has_f 'git rebase --onto origin/master ' "$P"
+check "stuck test diffs against origin/master" has_f 'git diff -U0 --full-index "origin/master...$s"' "$SKILL"
+check "stuck test fetches master" has_f 'git fetch -q origin master <pre SHA> <live head SHA>' "$SKILL"
 check "worktree found" has_f "$TMP/wts/plain-branch" "$P"
 check "pgrep names the worktree" has_f "pgrep -f $(cd "$TMP/wts/plain-branch" && pwd -P)" "$P"
 check "wt-stack uses the worktree name" has_f 'bin/wt-stack start plain-branch ' "$P"

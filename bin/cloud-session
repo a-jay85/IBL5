@@ -10,8 +10,8 @@ MIGRATIONS="$REPO_ROOT/ibl5/migrations"
 SEED="$REPO_ROOT/ibl5/tests/DatabaseIntegration/Fixtures/db-seed.sql"
 PHP_BASE="php:8.5.12-cli"
 GIT_BASE="buildpack-deps:trixie-scm"
-ZIP_BASE="wordpress:php8.5-apache"
-PHP_IMAGE="ibl5-phpunit:8.5.12-noapt" # change the tag when build_image changes, or a saved image is reused
+WP_BASE="wordpress:php8.5-apache"
+PHP_IMAGE="ibl5-phpunit:8.5.12-copied" # change the tag when build_image changes, or a saved image is reused
 
 usage() {
     cat <<'EOF'
@@ -45,10 +45,15 @@ fail() {
     cat "$STATUS" >&2
     exit 1
 }
-step() { # <label> <what is missing> <command...>
-    local label="$1" missing="$2"; shift 2
-    set_status "running: $label"
+step() { # <what is missing> <command...>
+    local missing="$1"; shift
     "$@" >>"$LOG" 2>&1 || fail "$missing"
+}
+part() { # <what is missing> <command...>: a step in a side-by-side job. It notes a failure for ensure to report.
+    local missing="$1"; shift
+    "$@" >>"$LOG" 2>&1 && return 0
+    printf '%s ' "$missing" >> "$CLOUD_DIR/missing"
+    return 1
 }
 sql() { db_exec ibl5-mariadb mariadb -u "$DB_ROOT_USER" -p"$DB_ROOT_PASS" "$@"; }
 compose() { DB_USER=ibl5_dev DB_PASS=ibl5_dev_pw timeout 180 docker compose -p ibl5 -f "$REPO_ROOT/docker-compose.yml" "$@"; }
@@ -73,23 +78,42 @@ db_image() { # pulls the compose file's MariaDB image before compose would try D
     image=$(compose config --images mariadb) || return 1
     [ -z "$image" ] || hub_image "$image"
 }
-build_image() { # the cloud network blocks deb.debian.org, so git and zip come from other images, not apt
+build_image() { # the cloud network blocks deb.debian.org, so git, zip and mysqli come from other images, not apt
     # git in this image works on local repos only: libcurl is not copied, so an https:// remote fails. The host git fetches.
-    local image
+    local image pid pids=() failed=0
     docker image inspect "$PHP_IMAGE" >/dev/null 2>&1 && return 0
-    for image in "$PHP_BASE" "$GIT_BASE" "$ZIP_BASE"; do hub_image "$image" || return 1; done
+    for image in "$PHP_BASE" "$GIT_BASE" "$WP_BASE"; do hub_image "$image" & pids+=("$!"); done
+    # Wait for every pull, even after one fails: a pull left running keeps the setup lock.
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    [ "$failed" = 0 ] || return 1
     docker build -q -t "$PHP_IMAGE" - <<EOF
-FROM $ZIP_BASE AS zip
+FROM $WP_BASE AS wp
 FROM $GIT_BASE AS git
 FROM $PHP_BASE
 COPY --from=git /usr/bin/git /usr/bin/git
 COPY --from=git /usr/lib/git-core /usr/lib/git-core
 COPY --from=git /usr/share/git-core /usr/share/git-core
-COPY --from=zip /usr/lib/x86_64-linux-gnu/libzip.so.5* /usr/lib/x86_64-linux-gnu/
-COPY --from=zip /usr/local/lib/php/extensions/no-debug-non-zts-20250925/zip.so /usr/local/lib/php/extensions/no-debug-non-zts-20250925/
-RUN ldconfig && docker-php-ext-enable zip && docker-php-ext-install mysqli pdo_mysql
+COPY --from=wp /usr/lib/x86_64-linux-gnu/libzip.so.5* /usr/lib/x86_64-linux-gnu/
+COPY --from=wp /usr/local/lib/php/extensions/no-debug-non-zts-20250925/zip.so /usr/local/lib/php/extensions/no-debug-non-zts-20250925/mysqli.so /usr/local/lib/php/extensions/no-debug-non-zts-20250925/
+RUN ldconfig && docker-php-ext-enable zip mysqli && docker-php-ext-install -j4 pdo_mysql
 RUN git init -q /tmp/probe && rm -rf /tmp/probe && php -r 'exit(class_exists("ZipArchive") && extension_loaded("mysqli") && extension_loaded("pdo_mysql") ? 0 : 1);'
 EOF
+}
+load_migrations() { # same result as bin/db-migrate on an empty database, with one docker exec instead of three per file
+    # shellcheck disable=SC2016  # the script expands inside the container
+    tar -C "$MIGRATIONS" -cf - . | db_exec_stdin ibl5-mariadb bash -c '
+        set -e
+        q() { mariadb -u "$1" -p"$2" ibl5_test; }
+        dir=$(mktemp -d); trap "rm -rf $dir" EXIT
+        tar -xf - -C "$dir"
+        echo "CREATE TABLE schema_migrations (version VARCHAR(255) PRIMARY KEY, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);" | q "$@"
+        for file in "$dir"/*.sql; do
+            case "$file" in *.down.sql) continue ;; esac
+            q "$@" < "$file" || { echo "FAILED: ${file##*/}" >&2; exit 1; }
+            echo "INSERT INTO schema_migrations (version) VALUES (\"${file##*/}\");" >> "$dir/applied"
+        done
+        q "$@" < "$dir/applied"
+    ' _ "$DB_ROOT_USER" "$DB_ROOT_PASS"
 }
 load_schema() { # reloads only when a migration or the seed changed
     local want have
@@ -97,7 +121,7 @@ load_schema() { # reloads only when a migration or the seed changed
     have=$(sql -N -e 'SELECT hash FROM ibl5_cloud.schema_stamp' 2>/dev/null || true)
     [ "$want" = "$have" ] && return 0
     sql -e 'DROP DATABASE IF EXISTS ibl5_cloud; DROP DATABASE IF EXISTS ibl5_test; CREATE DATABASE ibl5_test;' &&
-        "$REPO_ROOT/bin/db-migrate" ibl5-mariadb "$MIGRATIONS" ibl5_test &&
+        load_migrations &&
         db_exec_stdin ibl5-mariadb mariadb -u "$DB_ROOT_USER" -p"$DB_ROOT_PASS" ibl5_test < "$SEED" &&
         sql -e "CREATE DATABASE ibl5_cloud; CREATE TABLE ibl5_cloud.schema_stamp (hash CHAR(40) NOT NULL); INSERT INTO ibl5_cloud.schema_stamp VALUES ('$want');"
 }
@@ -144,16 +168,22 @@ install_vendor() ( # subshell: the trap and the exports stay inside
         printf '%s\n' "$want" > vendor/.cloud-lock
 )
 ensure() {
+    local pid pids=() failed=0
     mkdir -p "$CLOUD_DIR"
     exec 9>"$CLOUD_DIR/lock"
     flock -w 540 9 || { echo "cloud-session: setup is still running after 9 minutes. Run bin/cloud-session status, then try again." >&2; exit 1; }
-    step "Docker" "Docker did not start." start_docker
-    step "MariaDB image" "The MariaDB image did not download." db_image
-    step "database" "The MariaDB container did not start." compose up -d --wait mariadb
-    step "PHP image" "The PHP 8.5 image did not build." build_image
-    step "config files" "The config files could not be written." write_config
-    step "schema" "The test schema did not load." load_schema
-    step "vendor" "Composer packages did not install." install_vendor
+    rm -f "$CLOUD_DIR/missing"
+    set_status "running: Docker"
+    step "Docker did not start." start_docker
+    step "The config files could not be written." write_config
+    set_status "running: database, PHP image and Composer packages, side by side"
+    { part "The MariaDB image did not download." db_image &&
+        part "The MariaDB container did not start." compose up -d --wait mariadb &&
+        part "The test schema did not load." load_schema; } & pids+=("$!")
+    part "The PHP 8.5 image did not build." build_image & pids+=("$!")
+    part "Composer packages did not install." install_vendor & pids+=("$!")
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    [ "$failed" = 0 ] || fail "$(sed 's/ $//' "$CLOUD_DIR/missing" 2>/dev/null || echo 'Setup stopped early.')"
     set_status "ready: run bin/cloud-session test <test file>"
     exec 9>&-
 }

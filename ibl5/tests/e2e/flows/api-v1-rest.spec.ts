@@ -111,6 +111,11 @@ test.describe('api/v1 REST contract', () => {
     expect(body).toMatchObject({ status: 'success' });
     expect(typeof body.data).toBe('object');
     expect(body.data).not.toBeNull();
+    // SUM() is DECIMAL in MariaDB and reaches JSON as a string unless the query casts it.
+    for (const key of ['games', 'minutes', 'points', 'rebounds', 'assists', 'steals', 'blocks']) {
+      expect(Number.isInteger(body.data.career_totals[key]), `career_totals.${key}`).toBe(true);
+    }
+    expect(Number.isInteger(body.data.playoff_minutes), 'playoff_minutes').toBe(true);
   });
 
   test('GET api/v1/players/{uuid}/history returns 200', async ({ request }) => {

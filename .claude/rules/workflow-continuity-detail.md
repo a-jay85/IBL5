@@ -1,6 +1,6 @@
 ---
 description: Post-plan engine internals — compiled harness only (a crash posts the failure comment and DM, then stops), what `--auto`'s skip gate does, and how a PR merges (armed only when the slim review seat is clean, then CI and human-signoff decide).
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 paths:
   - ".claude/skills/post-plan/SKILL.md"
   - ".claude/skills/ship/SKILL.md"
@@ -145,7 +145,7 @@ plan-blind.
 
 A plan with work in the private jsb-native repo lands that half first (ADR-0357).
 
-1. Branch in a nested jsb-native worktree off fresh `origin/main`. Run `git -C <main checkout>/jsb-native fetch origin main`, then `git -C <main checkout>/jsb-native worktree add -b <slug> <IBL5 worktree>/jsb-native origin/main`.
+1. Branch in a nested jsb-native worktree off fresh `origin/main`. Run `bin/jsb-native-wt <IBL5 worktree> <slug>`. It fetches first and leaves out `parity/recordings` (about 2.7 GB), using the pattern file that jsb-native's `t3.json` names. T3 reads the same file for the worktrees it makes. The recordings stay in git, and a commit from such a worktree keeps them. When the work reads or adds recordings, pass `--with-recordings`, or run `git -C <IBL5 worktree>/jsb-native sparse-checkout disable` later. The parity loop does that for itself. Tests that need recordings skip with that command in the reason.
 2. Push the branch. The `parity-tests` job runs on the `jsb-native-docker` runner. It must be green, with every skip listed on `skip_allowlist.txt`.
 3. Open a PR into jsb-native main. Wait for green, then squash-merge it.
 4. Wait for `parity-tests` to go green on the main merge commit.

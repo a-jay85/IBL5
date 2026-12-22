@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# shellcheck shell=bash
+#
+# bin/test-jsb-native-wt — scratch-repo harness for bin/jsb-native-wt, which
+# makes the nested jsb-native worktree without parity/recordings.
+#
+# Each case runs a copy of the real helper against a throwaway IBL5 repo, a
+# linked worktree of it, and a fake jsb-native clone with its own bare origin.
+# It never touches the real jsb-native.
+#
+# The test never sets or reads HOME or USER, so the empty-environment run
+# (env -i PATH=/opt/homebrew/bin:/usr/bin:/bin bin/test-jsb-native-wt) exercises
+# the helper's own set -u handling.
+#
+# Run: bin/test-jsb-native-wt  (exit 0 = all pass, 1 = a case failed)
+
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -u
+
+# shellcheck source=bin/lib/harness.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/harness.sh"
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+TMP="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$TMP" 2>/dev/null; h_cleanup' EXIT
+
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+
+git_q() { git -c user.email=t@t -c user.name=t -c init.defaultBranch=main "$@"; }
+setup() { "$@" >/dev/null 2>&1 || { echo "HARNESS-SETUP: $*" >&2; exit 2; }; }
+
+MAIN="$TMP/IBL5"
+ORIGIN="$TMP/jsb-origin.git"
+JSB="$MAIN/jsb-native"
+HELPER="$MAIN/bin/jsb-native-wt"
+OLD=(parity/recordings/index.json parity/recordings/rec-a/day1.gz)
+NEW=parity/recordings/rec-b/day1.gz
+
+setup git_q init -q "$MAIN"
+mkdir -p "$MAIN/bin/lib"
+cp "$SCRIPT_DIR/jsb-native-wt" "$MAIN/bin/"
+cp "$SCRIPT_DIR"/lib/*.sh "$MAIN/bin/lib/"
+chmod +x "$HELPER"
+printf 'jsb-native\n' > "$MAIN/.gitignore"
+setup git_q -C "$MAIN" add -A
+setup git_q -C "$MAIN" commit -qm C1
+
+setup git_q init -q --bare "$ORIGIN"
+setup git_q -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
+setup git_q clone -q "$ORIGIN" "$JSB"
+setup git_q -C "$JSB" symbolic-ref HEAD refs/heads/main
+mkdir -p "$JSB/parity/recordings/rec-a"
+echo code > "$JSB/code.txt"
+echo '{}' > "$JSB/${OLD[0]}"
+echo day > "$JSB/${OLD[1]}"
+setup git_q -C "$JSB" add -A
+setup git_q -C "$JSB" commit -qm C1
+setup git_q -C "$JSB" push -q -u origin main
+
+# mkwt <name> — a linked IBL5 worktree; sets WT and DEST.
+mkwt() {
+    WT="$TMP/wts/$1"
+    DEST="$WT/jsb-native"
+    setup git_q -C "$MAIN" worktree add -q -b "ibl5-$1" "$WT"
+}
+# run_helper <args...> — sets RC and OUT.
+run_helper() { RC=0; OUT=$("$HELPER" "$@" 2>&1) || RC=$?; }
+# push_config <pattern-path-named-in-t3.json>
+push_config() {
+    printf '{"worktreeSparsePatternsPath": "%s"}\n' "$1" > "$JSB/t3.json"
+    printf '/*\n!/parity/recordings/\n' > "$JSB/patterns.txt"
+    setup git_q -C "$JSB" add -A
+    setup git_q -C "$JSB" commit -qm "config $1"
+    setup git_q -C "$JSB" push -q origin main
+}
+on_disk() {
+    local f
+    for f in "${OLD[@]}"; do [ -f "$1/$f" ] || { echo "missing $f"; return; }; done
+    echo all
+}
+in_tree() { git -C "$1" ls-tree -r --name-only HEAD parity/recordings | tr '\n' ' '; }
+branch_of() { git -C "$JSB" branch --list "$1" --format='%(refname:short)'; }
+# nothing_made <label> <branch> — no nested folder and no jsb-native branch.
+nothing_made() {
+    h_absent "$1: no jsb-native folder" "$DEST"
+    h_eq "$1: no branch" "" "$(branch_of "$2")"
+}
+
+# no_config_full_checkout: origin/main has no t3.json.
+mkwt nocfg
+run_helper "$WT" b-nocfg
+h_eq "no_config_full_checkout: exit 0" 0 "$RC"
+h_eq "no_config_full_checkout: both recordings on disk" all "$(on_disk "$DEST")"
+
+# sparse_by_default
+push_config patterns.txt
+mkwt sparse
+run_helper "$WT" b-sparse
+SPARSE="$DEST"
+h_eq "sparse_by_default: exit 0" 0 "$RC"
+h_contains "sparse_by_default: prints the opt-in command" "$OUT" "sparse-checkout disable"
+h_absent "sparse_by_default: recordings absent" "$SPARSE/parity/recordings"
+h_exists "sparse_by_default: code.txt present" "$SPARSE/code.txt"
+h_eq "sparse_by_default: clean status" "" "$(git -C "$SPARSE" status --porcelain)"
+
+# main_untouched
+h_eq "main_untouched: keeps both recordings" all "$(on_disk "$JSB")"
+h_eq "main_untouched: clean status" "" "$(git -C "$JSB" status --porcelain)"
+h_eq "main_untouched: no sparse setting" "" "$(git -C "$JSB" config --get core.sparseCheckout)"
+
+# commit_keeps_recordings
+echo changed > "$SPARSE/code.txt"
+setup git_q -C "$SPARSE" add -A
+setup git_q -C "$SPARSE" commit -qm code
+h_eq "commit_keeps_recordings: HEAD keeps both" "${OLD[*]} " "$(in_tree "$SPARSE")"
+
+# new_recording_refused
+mkdir -p "$SPARSE/$(dirname "$NEW")"
+echo new > "$SPARSE/$NEW"
+git -C "$SPARSE" add "$NEW" >/dev/null 2>&1
+h_eq "new_recording_refused: nothing staged" "" "$(git -C "$SPARSE" diff --cached --name-only)"
+
+# opt_in_restores
+setup git -C "$SPARSE" sparse-checkout disable
+h_eq "opt_in_restores: both recordings back" all "$(on_disk "$SPARSE")"
+setup git_q -C "$SPARSE" add "$NEW"
+setup git_q -C "$SPARSE" commit -qm rec
+h_eq "opt_in_restores: new recording committed beside them" "${OLD[*]} $NEW " "$(in_tree "$SPARSE")"
+
+# with_recordings_flag
+mkwt full
+run_helper "$WT" b-full --with-recordings
+h_eq "with_recordings_flag: exit 0" 0 "$RC"
+h_eq "with_recordings_flag: both recordings on disk" all "$(on_disk "$DEST")"
+
+# usage_errors
+mkwt usage
+run_helper "$WT" b-usage --nope
+h_eq "usage_errors: unknown flag exits 2" 2 "$RC"
+nothing_made "usage_errors: unknown flag" b-usage
+run_helper "$WT"
+h_eq "usage_errors: missing branch exits 2" 2 "$RC"
+run_helper "$WT" b-usage extra
+h_eq "usage_errors: third positional exits 2" 2 "$RC"
+nothing_made "usage_errors: third positional" b-usage
+run_helper --help
+h_eq "usage_errors: --help exits 0" 0 "$RC"
+h_eq "usage_errors: --help prints the usage line" 1 "$(grep -c '^Usage: bin/jsb-native-wt ' <<<"$OUT")"
+
+# existing_dest_refused
+mkwt exists
+mkdir -p "$DEST"
+echo mine > "$DEST/keep.txt"
+run_helper "$WT" b-exists
+h_eq "existing_dest_refused: exit 1" 1 "$RC"
+h_eq "existing_dest_refused: file unchanged" mine "$(cat "$DEST/keep.txt")"
+
+# half_made_is_removed: a git shim fails sparse-checkout.
+mkwt half
+REAL_GIT="$(command -v git)"
+mkdir -p "$TMP/shim"
+cat > "$TMP/shim/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do [ "\$a" = sparse-checkout ] && exit 1; done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$TMP/shim/git"
+RC=0
+OUT=$(PATH="$TMP/shim:$PATH" "$HELPER" "$WT" b-half 2>&1) || RC=$?
+h_eq "half_made_is_removed: exit 1" 1 "$RC"
+h_contains "half_made_is_removed: says it removed the folder" "$OUT" "removed the half-made"
+nothing_made "half_made_is_removed" b-half
+
+# signal_is_cleaned_up: a git shim sends SIGTERM to the helper during sparse-checkout.
+# The shim then exits 0, so only the helper's signal handling can stop the run.
+mkwt sig
+mkdir -p "$TMP/sigshim"
+cat > "$TMP/sigshim/git" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+    [ "\$a" = sparse-checkout ] && { cat >/dev/null; kill -TERM "\$PPID"; exit 0; }
+done
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$TMP/sigshim/git"
+RC=0
+OUT=$(PATH="$TMP/sigshim:$PATH" "$HELPER" "$WT" b-sig 2>&1) || RC=$?
+h_eq "signal_is_cleaned_up: exit 143" 143 "$RC"
+nothing_made "signal_is_cleaned_up" b-sig
+run_helper "$WT" b-sig
+h_eq "signal_is_cleaned_up: rerun exits 0" 0 "$RC"
+h_exists "signal_is_cleaned_up: rerun checks out code.txt" "$DEST/code.txt"
+
+# existing_branch_survives: the worktree add fails, so this run made nothing to remove.
+mkwt kept
+setup git_q -C "$JSB" branch b-kept main
+KEPT_SHA="$(git -C "$JSB" rev-parse b-kept)"
+run_helper "$WT" b-kept
+h_eq "existing_branch_survives: nonzero exit" yes "$([ "$RC" -ne 0 ] && echo yes || echo no)"
+h_absent "existing_branch_survives: no jsb-native folder" "$DEST"
+h_eq "existing_branch_survives: branch unchanged" "$KEPT_SHA" "$(git -C "$JSB" rev-parse b-kept)"
+
+# remove_is_safe
+mkwt remove
+run_helper "$WT" b-remove
+echo unpushed > "$DEST/code.txt"
+setup git_q -C "$DEST" commit -qam unpushed
+HEAD_SHA="$(git -C "$DEST" rev-parse HEAD)"
+echo scratch > "$DEST/scratch.txt"
+RC=0
+git -C "$JSB" worktree remove "$DEST" >/dev/null 2>&1 || RC=$?
+h_eq "remove_is_safe: refuses an untracked file" yes "$([ "$RC" -ne 0 ] && [ -f "$DEST/scratch.txt" ] && echo yes || echo no)"
+rm "$DEST/scratch.txt"
+setup git -C "$JSB" worktree remove "$DEST"
+h_absent "remove_is_safe: removed when clean" "$DEST"
+h_eq "remove_is_safe: branch keeps the unpushed commit" "$HEAD_SHA" "$(git -C "$JSB" rev-parse b-remove)"
+
+# missing_pattern_blob: t3.json names a file origin/main does not hold.
+push_config absent.txt
+mkwt blob
+run_helper "$WT" b-blob
+h_eq "missing_pattern_blob: nonzero exit" yes "$([ "$RC" -ne 0 ] && echo yes || echo no)"
+nothing_made "missing_pattern_blob" b-blob
+
+h_done

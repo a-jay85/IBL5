@@ -13,6 +13,12 @@ interface TradeApiResponse {
     };
 }
 
+interface TradeApiError {
+    error?: { message?: string };
+}
+
+const REFUSAL_FALLBACK = 'This trade would break the salary cap or a roster limit.';
+
 export async function handleTradeButton(interaction: ButtonInteraction): Promise<void> {
     const customId = interaction.customId;
 
@@ -78,6 +84,17 @@ export async function handleTradeButton(interaction: ButtonInteraction): Promise
                 .setTimestamp();
 
             await interaction.editReply({ embeds: [embed], components: [] });
+        } else if (response.status === 409) {
+            // Refused on cap or roster limits. The offer is still pending, so send the
+            // reason as a new message and leave the offer and its buttons as they are.
+            const body = (await response.json().catch(() => null)) as TradeApiError | null;
+            const embed = new EmbedBuilder()
+                .setTitle('Trade Not Allowed')
+                .setDescription(body?.error?.message || REFUSAL_FALLBACK)
+                .setColor(0xfee75c)
+                .setTimestamp();
+
+            await interaction.followUp({ embeds: [embed] });
         } else {
             const embed = new EmbedBuilder()
                 .setTitle('Error')

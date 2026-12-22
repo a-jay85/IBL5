@@ -61,8 +61,8 @@ This skill moves existing PRs. To find and queue new work, run `/reset-ready` fi
   `unknown (fetch failed)` or a line is missing, make no card for that PR and ask nothing
   about it. Name it in the reply as unread, and the next run tries again.
 - An answer the owner already gave stays given. Each card's `memory:` lines are the owner's earlier picks and complaints, read from marked PR comments, each with the commit it was given on. Also read this run's chat for an earlier pick.
-  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer. Two cases lift this. The owner asks in chat to see the PR again, or a fix job for the PR got stuck on this commit (Step 4 § When a round ends says what stuck means and when to ask). Then set `"ask_again": true` and `"ask_again_why"` on its entry, as the `ask_again` rule under the judgment fields says.
-  - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer.
+  - Same commit: do not ask again. Carry out the pick. `bin/pr-burndown-gadget` refuses an owner question on a commit that already has an answer. Two cases lift this. The owner asks in chat to see the PR again, or Step 4 § When a round ends says to ask again after a stuck fix job. Then set `"ask_again": true` and `"ask_again_why"` on its entry, as the `ask_again` rule under the judgment fields says.
+  - Newer commit: the page shows "You picked ... on an older commit". Ask only if the new commits change the answer, or if Step 4 § When a round ends says to ask again.
   - A complaint stays open until the owner picks on a card from a later commit. Check that the new commits fix it before you show the card.
   - A held PR stays off the page until its head moves. Hide it with `{"number": N, "owner_call": false}` in `judgment.json`. Leaving it out of the judgment does not hide it, because the page still shows a row for every held PR. List it in the status line as `#N: held on your earlier pick`. Ask about it again only when the owner asks in chat. A stuck fix job does not lift a hold. Then give it `owner_call: true`, `"ask_again": true` and `"ask_again_why": "You asked to see it again."`.
 - Ask about a PR only through a card on the page. Never list a PR in the reply as "still
@@ -152,15 +152,19 @@ For each PR with a pick, a `.result`, or pictures in an earlier run's `jobs/` fo
 
 - A pick that is done, such as an arm that landed: make no card and launch no job.
 - A pick still in progress: carry it out (Step 6). Do not ask the owner again.
-- A `.result` that names the PR's live head SHA: count it as this run's job for that PR.
-  Use its pictures on the card. While nothing new is wrong, do not start another job for the
-  same chores. A red check, an open review thread, a new important finding or a NOT READY
-  verdict that is there after the job ended means Step 4 § When a round ends decides, whatever
-  word the `.result` starts with.
+- A `.result` that names the PR's live head SHA: use its pictures on the card.
 
-For a PR that `--results` prints as `no earlier job result`, run
-`ls /tmp/pr-burndown/*/jobs/pN.txt`. A prompt there with no `pN.result` beside it is a job that
-is still running or that ended without a result. Step 4 § When a round ends covers both.
+Then find the newest fix job of every PR that still has a problem. Do this for a PR with a
+printed result too, because a later job may have ended without writing one:
+
+```bash
+bash -c 'ls -t /tmp/pr-burndown/*/jobs/pN.{pid,rc,result} 2>/dev/null | head -n 1'
+```
+
+The folder of the file it prints holds the newest job, and that job counts as this run's job
+for the PR. Ignore an older `.result`. A `pN.txt` with none of those files beside it is a
+prompt that no job ran, so it does not count. Step 4 § When a round ends says whether to
+launch another job. When the command prints nothing, the PR has had no job.
 
 Read PR text through the digest. Name only the PRs you need:
 
@@ -191,13 +195,13 @@ Then put each PR in one pile:
 - **Fix pile.** The PR is red, conflicted, has unresolved review threads, or its last
   verdict is NOT READY. No chore needs
   an owner call. It goes to Step 4 now. Its card waits until the fix job lands, and goes
-  out only if the PR then still needs the owner. When the job ended and
-  something is still wrong, follow Step 4 § When a round ends. It says when to launch again,
-  when to send a card, and when to name the PR and its blocker in the reply. A held PR stays held, as the Rules section says. A PR with a real red check goes here even
+  out only if the PR then still needs the owner. When the PR already had a job, Step 4
+  § When a round ends says whether to launch another. A held PR stays held, as the Rules section says. A PR with a real red check goes here even
   when it also waits on `human-signoff`. `bin/pr-triage --stuck` marks it
   `fix-first (<checks>)`. Fix it first, and send its card after.
   A NOT READY PR gets no card. Fix what the verdict names, then re-fire post-plan for a
-  new verdict (Step 4 § Re-fire post-plan on a NOT READY or out-of-date verdict).
+  new verdict. An out-of-date verdict needs only the re-fire
+  (Step 4 § Re-fire post-plan on a NOT READY or out-of-date verdict).
 - **Owner cards.** The PR needs a decision only the owner can make. A card is one of four
   kinds: UI sign-off, manual-test boxes, design fork, or hold or close.
 
@@ -390,7 +394,7 @@ Write the judgment as JSON with one entry per PR you looked at this run, in rank
 ]}
 ```
 
-- Set `"ask_again": true`, with `owner_call: true` and a one-line `"ask_again_why"`, in exactly two cases: the owner asked in chat to see a PR they already answered on this commit, or the owner already answered on this commit and a fix job for the PR then got stuck on it, and Step 4 § When a round ends says to send the card. With no earlier owner answer on this commit, leave `ask_again` out and follow Step 4 § When a round ends. The card prints the reason after "Asking you again:". Ask once per stuck job. When the owner already answered a card that showed that job's blocker, carry out the answer. A held PR stays held. The script exits 2 on `ask_again` without a reason, and on a reason without `ask_again`.
+- Set `"ask_again": true`, with `owner_call: true` and a one-line `"ask_again_why"`, in exactly two cases: the owner asked in chat to see a PR they already answered on this commit, or Step 4 § When a round ends says to ask again after a stuck fix job. The card prints the reason after "Asking you again:". A held PR stays held. The script exits 2 on `ask_again` without a reason, and on a reason without `ask_again`.
 - Set `owner_call` to true when the owner has a decision on the PR. Set it to false when
   the bot is handling the PR, such as a fix job in the fix pile.
 - The page hides a PR whose verdict is NOT READY and names it under the table, because the bot fixes it first. No field turns this off.
@@ -464,17 +468,24 @@ no newer commits.
 
 The fix changes the code, but the old NOT READY comment stays until post-plan runs again.
 `bin/pr-cycle-tick` won't: it skips a PR whose checks are green. The Step 6 waiter fires it
-when the job's result starts with `pass:`. This session fires it by hand only when no waiter
-will: after a waiter's DM says it could not read a plan, or when no job ran. Do the Step 6
-live-run check first:
+when the job's result starts with `pass:` and the PR head moved. This session fires it by
+hand only when no waiter will:
+
+- A waiter's DM says it could not read a plan.
+- No job ran.
+- The job ran without a waiter, and the owner has since said yes.
+- The verdict is out of date (§ When a round ends), no job or waiter is running, and the
+  last waiter fired nothing. A waiter does that when the head did not move, or when the owner
+  decides the merge.
+
+The hold and ask-first rules below apply to a re-fire by hand too. Do the Step 6 live-run
+check first:
 
 ```bash
 (cd <abs worktree path> && bin/post-plan-now --auto --allow-test-only)
 ```
 
 `--allow-test-only` keeps the command from refusing a PR that only touches tests.
-
-A finding the latest commits already fixed needs no job. Fire post-plan for it by hand.
 
 A READY verdict can arm the PR. Post-plan treats a plan's `auto_merge: false` and a one-way
 door as advisory notes, so neither stops the arm. The waiter reads the plan, the Merge
@@ -524,32 +535,60 @@ re-fire. The re-fire has its own rule: on some PRs with a one-way door or `auto_
 you still ask before you fire post-plan (§ Re-fire post-plan on a NOT READY or out-of-date
 verdict).
 
-When a round leaves a red check, an open review thread, a new important finding or a NOT READY
-verdict, launch the next round. This holds after a `pass:` too: a job can pass and push, and
-then a check fails in CI on the new head. A nit alone on a READY, green PR does not start a
-round. Two things stop the rounds: a job that got stuck, and a decision the Rules section gives
-to the owner, such as a design fork.
+A problem is one of these:
 
-A job got stuck when it has ended and the PR's head is still the SHA from before the job
-started. The `.result` does not matter: it can start `pass:`, `blocked:` or `fail:`, name no
-SHA, or be missing. The SHA from before is the head SHA you read just before the launch. Step 6
-saves it in `pN.pre-sha` and gives it to the waiter as `--pre-sha`. For an older job with no
-`pN.pre-sha`, a `.result` that says the job pushed nothing and names the live head means the head
-did not move. A running job is not stuck. A job has ended when `pN.rc` is not empty or the pid in
-`pN.pid` is gone.
+- A failed check. Wait for one that is still running. `human-signoff` does not count, because it
+  waits on the owner.
+- A merge conflict with master.
+- An open review thread.
+- An important finding in the newest review that no later commit fixed.
+- A NOT READY verdict that is not out of date.
+- An owner's pick that is not carried out yet.
 
-One job with an unmoved head is fine. It ended `pass:`, and the check it was sent to fix is now
-green or the thread is now resolved. Read that live, and wait for a check that is still running.
-When nothing is left, the PR needs no new round. When an old NOT READY verdict is all that is
-left, fire post-plan by hand (§ Re-fire post-plan on a NOT READY or out-of-date verdict), because
-the waiter skips an unmoved head.
+A NOT READY verdict is out of date when its line ends in `N newer commits`, or when every
+check, thread and finding it names is now green, resolved or fixed. It needs only a re-fire
+(§ Re-fire post-plan on a NOT READY or out-of-date verdict). An out-of-date verdict or a nit
+alone does not start a round.
+
+When a job has ended and a problem is left, launch the next round. The first word of the
+`.result` does not matter: a job can pass and push, and then a check fails in CI on the new
+head. Two things stop the rounds: a stuck job, and a decision the Rules section gives to the
+owner, such as a design fork.
+
+A job is stuck when all three of these are true:
+
+1. It ended. `pN.rc` is not empty, or the pid in `pN.pid` is gone.
+2. A problem it was sent to fix is still there. Read that live.
+3. The PR's own change is the same now as before the job started.
+
+The head SHA cannot answer the third test, because a rebase makes a new SHA with the same
+change. Compare the change itself. Run this from the main checkout. `<base>` is the PR's
+`baseRefName`, and `<pre SHA>` is the head from before the job, which Step 6 saves in
+`pN.pre-sha`:
+
+```bash
+git fetch -q origin <base> <pre SHA> <live head SHA> || exit 1
+for s in <pre SHA> <live head SHA>; do
+  git diff -U0 --full-index "origin/<base>...$s" | git patch-id --verbatim | cut -d' ' -f1
+done
+```
+
+Two equal ids mean the change is the same. Two different ids mean someone changed the PR, so
+the job is not stuck. Fewer than two ids means a read failed or a PR has an empty diff, so
+look at the diff before you decide. Keep `-U0` and `--verbatim`. Without them an edit on master
+near the PR's lines looks like a change to the PR, and a fix that only changes spaces looks
+like no change.
+
+An older job may have no `pN.pre-sha`. Then use the head SHA its `.result` names, if the
+`.result` says the job pushed nothing. When the `.result` names a commit the job pushed, the
+job is not stuck. With neither, treat the job as stuck.
 
 After a stuck job, do not launch the same chores again, because the next job would stop at the
 same place. Launch a new round only when one of these is true:
 
-- The head moved since the job ended.
 - The blocker cleared. For example, master is fixed, or the live post-plan run ended.
 - The new chores deal with the blocker itself.
+- The PR has another problem that the job was not sent to fix. Leave the stuck chores out.
 
 A job that crashed, ran out of time, or ended `pass:` with the problem still there names no
 blocker. Find it before you launch anything, because a launch into the same `$D` overwrites the
@@ -561,16 +600,15 @@ what stopped it, make finding that out the first chore.
 
 When none of these lets a new round start, tell the owner once per stuck job:
 
-- The blocker is a decision the Rules section gives to the owner. Make the card. When the
-  owner already answered a card on this commit, set `ask_again` and put the blocker in
-  `ask_again_why`.
-- Any other blocker, and the owner already answered a card on this commit. The job could
-  not carry out that answer. Send the card with `ask_again` and put the blocker in
-  `ask_again_why`.
-- Any other blocker, with no earlier owner answer. Make no card. Name the PR in the reply
-  with the job's blocker and what would clear it.
+- The blocker is a decision the Rules section gives to the owner, or the job could not carry
+  out an answer the owner already gave. Send the card. When the owner already answered a card
+  for this same change, set `ask_again` and put the blocker in `ask_again_why`. A rebase since
+  that answer does not matter. When the owner already answered a card that showed this blocker,
+  carry out that answer.
+- Any other blocker. Make no card. Name the PR in the reply with the blocker and what would
+  clear it.
 
-A NOT READY PR never gets a card, so name it in the reply with its blocker in all three cases.
+A NOT READY PR never gets a card, so name it in the reply with its blocker in both cases.
 A held PR stays held.
 
 Each fix job posts a `pr-burndown fix round` comment when it starts. Count them before you
@@ -623,8 +661,7 @@ treat each PR in it as a group of 1.
   line or names a blocker. If it says the check also fails on master, hold the siblings and
   report the lead as § When a round ends says. Say that the fix belongs on master and name the siblings that wait on it.
   Launch the lead and the siblings again once master is fixed. Otherwise launch each
-  sibling's own fix job. § When a round ends decides whether the lead gets a new round,
-  whatever word its `.result` starts with.
+  sibling's own fix job. § When a round ends decides whether the lead gets a new round.
 
 Each job is a headless session (Sonnet with one Opus retry for a `--simple` job, otherwise
 Opus) with its own worktree stack, and too many stacks starve
@@ -709,27 +746,35 @@ run live` and `blocked: rebase conflict with master`, each followed by the
 head SHA. Each simple job appends its outcome to
 `~/Library/Logs/com.ibl5.pr-refire/prep-outcomes.tsv`.
 
-Launch it detached from the PR's worktree. Read the head SHA, start the job, then start
-its waiter with the pid the job wrote to `pN.pid`. The first call also saves the SHA, so a later
-run can tell whether the job got stuck:
+Launch it detached from the PR's worktree. The first call reads the head SHA, starts the job,
+and prints the SHA. It saves the SHA in `pN.pre-sha` only after the launch worked, because a
+refused launch leaves the last job's files in place. When it cannot read the SHA, it launches
+nothing:
 
 ```bash
-(cd <abs worktree path> && gh pr view N --json headRefOid --jq .headRefOid | tee <D>/jobs/pN.pre-sha)
+(
+  cd <abs worktree path> || exit 1
+  pre=<D>/jobs/pN.pre-sha
+  gh pr view N --json headRefOid --jq .headRefOid > "$pre.new"
+  if ! grep -qxE '[0-9a-f]{40}' "$pre.new"; then
+    rm -f "$pre.new"; echo "cannot read the head of #N; nothing launched" >&2; exit 1
+  fi
+  <main checkout>/bin/pr-refire-after-job N --launch <D>/jobs/pN.txt
+  rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$pre.new"; exit "$rc"; fi
+  mv -f "$pre.new" "$pre" && cat "$pre"
+)
 ```
 
-```bash
-(cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --launch <D>/jobs/pN.txt)
-```
-
-Exit 7 means a job or another run's launch lock already holds #N. Start nothing, skip #N this run, and copy the holder line from stderr into the status line.
+Exit 7 means a job or another run's launch lock already holds #N. Start nothing, skip #N this run, and copy the holder line from stderr into the status line. After exit 0, start the waiter with the pid the job wrote to `pN.pid`:
 
 ```bash
 (cd <abs worktree path> && <main checkout>/bin/pr-refire-after-job N --pid <pid in pN.pid> \
-  --result <D>/jobs/pN.result --pre-sha <head SHA from the first call> \
+  --result <D>/jobs/pN.result --pre-sha <SHA in pN.pre-sha> \
   --wt <abs worktree path>)
 ```
 
-Skip the third call when Step 4 says to launch without a waiter, and on a "Come back"
+Skip the second call when Step 4 says to launch without a waiter, and on a "Come back"
 job: the waiter's re-fire could arm a PR the owner asked to see again first.
 
 `<main checkout>` is the first path `git worktree list` prints. Call its copy of the

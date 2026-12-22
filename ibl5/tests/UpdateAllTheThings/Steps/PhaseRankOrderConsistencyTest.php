@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\UpdateAllTheThings\Steps;
 
-use ComparePlayers\ComparePlayersRepository;
 use PHPUnit\Framework\TestCase;
+use Repositories\CareerTotalsQuery;
 use TrainingCampRatingsDiff\TrainingCampRatingsDiffRepository;
 use Updater\Steps\RefreshIblHistStep;
 
@@ -230,12 +230,12 @@ SQL;
     }
 
     /**
-     * ComparePlayersRepository drops exhibition-only seasons with the same phase lists.
+     * CareerTotalsQuery drops exhibition-only seasons with the same phase lists.
      * Mutation: delete 'post-heat' from its query and this fails.
      */
-    public function testComparePlayersExhibitionFilterMatchesDemotionKeys(): void
+    public function testCareerTotalsExhibitionFilterMatchesDemotionKeys(): void
     {
-        $file = (new \ReflectionClass(ComparePlayersRepository::class))->getFileName();
+        $file = (new \ReflectionClass(CareerTotalsQuery::class))->getFileName();
         self::assertIsString($file);
         $source = file_get_contents($file);
         self::assertNotFalse($source);
@@ -249,7 +249,7 @@ SQL;
             self::assertStringContainsString(
                 "AND NOT (snap.snapshot_phase IN ({$key['in']}) OR snap.snapshot_phase LIKE '{$key['like']}')",
                 $source,
-                "ComparePlayersRepository {$name} phase list drifted from RefreshIblHistStep::SELECT_SQL.",
+                "CareerTotalsQuery {$name} phase list drifted from RefreshIblHistStep::SELECT_SQL.",
             );
         }
 
@@ -257,7 +257,7 @@ SQL;
         self::assertStringContainsString(
             str_replace('s.s', 'snap.s', $m[1]),
             $source,
-            'ComparePlayersRepository snapshot filter drifted from RefreshIblHistStep::SELECT_SQL.',
+            'CareerTotalsQuery snapshot filter drifted from RefreshIblHistStep::SELECT_SQL.',
         );
     }
 

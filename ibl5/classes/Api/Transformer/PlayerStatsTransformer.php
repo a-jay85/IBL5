@@ -14,7 +14,7 @@ use BasketballStats\StatsFormatter;
 class PlayerStatsTransformer implements PlayerStatsTransformerInterface
 {
     /**
-     * Transform a career stats row from vw_player_career_stats.
+     * Transform a career stats row from ApiPlayerStatsRepository::getCareerStats().
      *
      * @param CareerStatsRow $row
      * @return array<string, mixed>

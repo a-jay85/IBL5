@@ -56,6 +56,13 @@ class PlayerStatsControllerTest extends WideUnitTestCase
             ],
         ]);
 
+        $this->mockDb->onQuery('ibl_hist', [[
+            'car_gm' => 400, 'car_min' => 14000, 'car_fgm' => 3500, 'car_fga' => 7000, 'car_ftm' => 1500,
+            'car_fta' => 2000, 'car_3gm' => 500, 'car_3ga' => 1250, 'car_orb' => 600, 'car_drb' => 1800,
+            'car_reb' => 2400, 'car_ast' => 2000, 'car_stl' => 640, 'car_tvr' => 900, 'car_blk' => 160,
+            'car_pf' => 800, 'car_pts' => 9000,
+        ]]);
+
         $controller = new PlayerStatsController(new ApiPlayerStatsRepository($this->mockDb));
         $responder = $this->createMock(JsonResponder::class);
 
@@ -64,8 +71,8 @@ class PlayerStatsControllerTest extends WideUnitTestCase
             ->with(
                 self::callback(function (array $data): bool {
                     return $data['uuid'] === 'player-uuid-123'
-                        && $data['career_totals']['games'] === 500
-                        && $data['career_averages']['points_per_game'] === 24.0
+                        && $data['career_totals']['games'] === 400
+                        && $data['career_averages']['points_per_game'] === '22.5'
                         && $data['draft']['year'] === 2010;
                 }),
                 self::isArray(),

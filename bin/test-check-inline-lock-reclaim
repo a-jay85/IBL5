@@ -5,6 +5,9 @@
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
+# Git exports GIT_DIR to a hook run in a worktree, and `git init` below would then write to
+# the real repo. Same list as bin/lib/harness.sh.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GATE="$REPO_ROOT/bin/check-inline-lock-reclaim"
@@ -90,6 +93,67 @@ expect comment_prose 0
 # The ';' inside the handler is what makes this a trap case (bin/mutation-diff).
 sample trap_handler "trap 'echo bye; rm -rf \"\$lock\"' EXIT" "$MK"
 expect trap_handler 0
+
+# A $(...) operand is compared by its whole text, so two commands never look like one path.
+sample subst_differs 'rm -rf "$(cache_dir)"' 'mkdir "$(out_dir)"'
+expect subst_differs 0
+
+sample subst_same 'rm -rf "$(lock_dir)"' 'mkdir "$(lock_dir)"'
+expect subst_same 1 'bin/sample:1: removes $(lock_dir), then mkdir on line 2'
+
+sample subst_nested_differs 'rm -rf "$(dirname "$(a)")/x"' 'mkdir "$(dirname "$(b)")/x"'
+expect subst_nested_differs 0
+
+sample subst_nested_same 'rm -rf "$(dirname "$(a)")/x"' 'mkdir "$(dirname "$(a)")/x"'
+expect subst_nested_same 1 'removes $(dirname $(a))/x,'
+
+sample arith_differs 'rm -rf "d$((i))"' 'mkdir "d$((j))"'
+expect arith_differs 0
+
+sample open_subst_differs 'rm -rf "$(cache_dir' ')"' 'mkdir "$(out_dir' ')"'
+expect open_subst_differs 0
+
+sample inside_subst 'out=$(rm -rf "$lock"; mkdir "$lock")'
+expect inside_subst 1 'bin/sample:1:'
+
+sample guarded_expansion 'rm -rf "${lock:?}"' "$MK"
+expect guarded_expansion 1 'bin/sample:1:'
+
+sample guarded_message 'rm -rf "${lock:?no lock dir}/d"' 'mkdir "$lock/d"'
+expect guarded_message 1 'bin/sample:1:'
+
+sample continued_rm 'rm -rf \' '    "$lock"' "$MK"
+expect continued_rm 1 'bin/sample:1: removes $lock, then mkdir on line 3'
+
+sample continued_mkdir "$RM" 'mkdir \' '    "$lock"'
+expect continued_mkdir 1 'bin/sample:1: removes $lock, then mkdir on line 2'
+
+sample continued_differs 'rm -rf \' '    "$cache"' 'mkdir \' '    "$out"'
+expect continued_differs 0
+
+sample continued_marked "$MARK" 'rm -rf \' '    "$lock"' "$MK"
+expect continued_marked 0
+
+# Markdown: prose may quote the bad pattern. Only fenced blocks are read as shell.
+doc() {
+    local name="$1"
+    shift
+    repo "$name"
+    mkdir -p "$T/$name/.claude"
+    printf '%s\n' "$@" > "$T/$name/.claude/doc.md"
+}
+
+doc md_prose 'Never run `rm -rf "$lock"` and then `mkdir "$lock"` inline.'
+expect md_prose 0
+
+doc md_fenced 'Do this:' '```bash' "$RM" "$MK" '```'
+expect md_fenced 1 '.claude/doc.md:3:'
+
+doc md_after_fence '```bash' 'echo ok' '```' 'Never run `rm -rf "$lock"` then `mkdir "$lock"`.'
+expect md_after_fence 0
+
+doc md_nested_fence '````text' '```bash' '```' "$RM" "$MK" '````'
+expect md_nested_fence 1 '.claude/doc.md:4:'
 
 sample harness_skipped 'echo ok'
 printf '%s\n' "$RM" "$MK" > "$T/harness_skipped/bin/test-sample"

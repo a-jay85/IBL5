@@ -60,7 +60,7 @@ uutils mkdir, the default on Ubuntu 26.04, can report success to both of two rac
 - A launchd job string cannot source a repo file, so `ljob_submit_wrapper_text` claims its marker inline with `(set -C; : > "$marker")`.
 - Test a lock with `claim_file_lying_mkdir_stub`, which writes a `mkdir` that always exits 0. Put its dir first on PATH.
 
-`bin/check-inline-lock-reclaim` runs in CI on every PR. It fails when a script removes a path with `rm -r` or `rmdir` and runs `mkdir` without `-p` on the same path within 5 lines. For a site that is safe, put `# inline-reclaim-ok: <reason>` (15 or more characters) directly above the removal. The check skips `test-*` files. It misses a reclaim that uses `mv`, a second variable name or a longer gap, so review covers those.
+`bin/check-inline-lock-reclaim` runs in CI on every PR. It fails when a script removes a path with `rm -r` or `rmdir` and runs `mkdir` without `-p` on the same path within 5 lines. For a site that is safe, put `# inline-reclaim-ok: <reason>` (15 or more characters) directly above the removal. The check skips `test-*` files. In a `.md` file it reads only fenced code blocks. It misses a reclaim that uses `mv`, a second variable name or a longer gap, so review covers those.
 
 ## SSH commands must be single-line strings
 

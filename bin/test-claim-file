@@ -2,6 +2,9 @@
 # Harness for bin/lib/claim-file.sh (exclusive file claims for directory locks).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -uo pipefail
+# Git exports GIT_DIR to a hook run in a worktree, and `git init` below would then write to
+# the real repo. Same list as bin/lib/harness.sh.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=lib/claim-file.sh

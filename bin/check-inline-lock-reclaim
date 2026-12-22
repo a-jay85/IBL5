@@ -4,6 +4,7 @@
 # can both win that sequence. Use claim_reclaim from bin/lib/claim-file.sh.
 # Allow a safe site with `# inline-reclaim-ok: <reason of 15+ characters>` on the removal
 # line, on the mkdir line, or on the comment line directly above either one.
+# In a .md file only fenced code blocks are read, so prose may quote the pattern.
 # Exit: 0 clean, 1 hits, 2 usage error or nothing scanned.
 #
 # gate-backtest-argv:
@@ -42,50 +43,109 @@ function marked(s,    r) {
     gsub(/^[ \t]+|[ \t]+$/, "", r)
     return length(r) >= 15
 }
-FNR == 1 { split("", at); above = 0 }
+# fold(s): replaces each $(...) and $((...)) with a token. The same text always gets the same
+# token, so an operand holding one stays whole and is compared by its full text.
+function fold(s,    t) {
+    while (match(s, /[$][(][^()]*[)]|[$][(][(][^()]*[)][)]/)) {
+        t = substr(s, RSTART + 1, RLENGTH - 1)
+        if (!(t in token)) { token[t] = ++tokens; body[tokens] = t }
+        s = substr(s, 1, RSTART) "\001" token[t] "\001" substr(s, RSTART + RLENGTH)
+    }
+    return s
+}
+# unfold(s): puts the text of each token back, for the message.
+function unfold(s,    t) {
+    while (match(s, /\001[0-9]+\001/)) {
+        t = body[substr(s, RSTART + 1, RLENGTH - 2)]
+        s = substr(s, 1, RSTART - 1) t substr(s, RSTART + RLENGTH)
+    }
+    return s
+}
+# unguard(s): turns ${name:?message} into $name. Both name one path.
+function unguard(s,    t) {
+    while (match(s, /[$][{][A-Za-z_][A-Za-z0-9_]*:?[?][^{}]*[}]/)) {
+        t = substr(s, RSTART + 2, RLENGTH - 3)
+        sub(/:?[?].*/, "", t)
+        s = substr(s, 1, RSTART) t substr(s, RSTART + RLENGTH)
+    }
+    return s
+}
+# scan(s, line, ok): reads each command in s, and first the commands inside its $(...) tokens.
+# Returns the last command when it is a removal or a mkdir.
+function scan(s, line, ok,    n, seg, i, rest, last) {
+    gsub(/[;&|()`]/, "\n", s)
+    n = split(s, seg, "\n")
+    for (i = 1; i <= n; i++) {
+        rest = seg[i]
+        while (match(rest, /\001[0-9]+\001/)) {
+            last = substr(rest, RSTART + 1, RLENGTH - 2)
+            rest = substr(rest, RSTART + RLENGTH)
+            scan(body[last], line, ok)
+        }
+        last = command(seg[i], line, ok) ? seg[i] : ""
+    }
+    return last
+}
+function command(s, line, ok,    f, w, j, k, m, cmd, op, ops, recursive, parents, name) {
+    w = split(s, f, " ")
+    j = 1
+    while (j <= w && f[j] ~ /^(if|elif|while|until|then|else|do|!|command|sudo|run:|-)$/) j++
+    if (j > w) return 0
+    cmd = f[j]
+    sub(/^.*\//, "", cmd)
+    if (cmd != "rm" && cmd != "rmdir" && cmd != "mkdir") return 0
+    recursive = (cmd == "rmdir"); parents = 0; m = 0
+    for (k = j + 1; k <= w; k++) {
+        op = f[k]
+        if (op ~ /[<>]/) break
+        if (op ~ /^-/) {
+            if (op == "--recursive" || op ~ /^-[A-Za-z]*[rR]/) recursive = 1
+            if (op == "--parents" || op ~ /^-[A-Za-z]*p/) parents = 1
+            continue
+        }
+        # A trailing $ is the start of a $(...) that ends on a later line: its path is unknown.
+        if (op ~ /[$]$/) continue
+        sub(/\/+$/, "", op)
+        if (op != "") ops[++m] = op
+    }
+    for (k = 1; k <= m; k++) {
+        op = ops[k]
+        if (cmd != "mkdir") { if (recursive && !ok) at[op] = line; continue }
+        if (parents || ok) continue
+        if ((op in at) && line - at[op] <= 5) {
+            name = FILENAME; sub(/^\.\//, "", name)
+            printf "%s:%d: removes %s, then mkdir on line %d\n", name, at[op], unfold(op), line
+            delete at[op]
+        }
+    }
+    return 1
+}
+FNR == 1 { split("", at); above = 0; held = ""; fence = ""; md = (FILENAME ~ /\.md$/) }
+# Markdown prose may quote the bad pattern, so only fenced blocks are read.
+md && match($0, /^[ \t]*(```+|~~~+)/) {
+    mark = substr($0, 1, RLENGTH); rest = substr($0, RLENGTH + 1)
+    gsub(/[ \t]/, "", mark)
+    if (fence == "") { fence = mark; split("", at); above = 0; held = ""; next }
+    if (index(mark, fence) == 1 && rest ~ /^[ \t]*$/) { fence = ""; next }
+}
+md && fence == "" { next }
 {
     raw = $0
     ok = marked(raw) || above
     iscomment = (raw ~ /^[ \t]*#/)
     above = iscomment && marked(raw)
-    if (iscomment) next
+    if (iscomment) { held = ""; next }
     sub(/#[ \t]*inline-reclaim-ok:.*/, "", raw)
     # A trap handler runs at exit, so its rm is no part of a reclaim on this line.
     sub(/trap[ \t]+\047[^\047]*\047/, "trap", raw)
+    raw = unguard(raw)
     gsub(/["\047{}]/, "", raw)
-    gsub(/[;&|()`]/, "\n", raw)
-    n = split(raw, seg, "\n")
-    for (i = 1; i <= n; i++) {
-        w = split(seg[i], f, " ")
-        j = 1
-        while (j <= w && f[j] ~ /^(if|elif|while|until|then|else|do|!|command|sudo|run:|-)$/) j++
-        if (j > w) continue
-        cmd = f[j]
-        sub(/^.*\//, "", cmd)
-        if (cmd != "rm" && cmd != "rmdir" && cmd != "mkdir") continue
-        recursive = (cmd == "rmdir"); parents = 0; m = 0
-        for (k = j + 1; k <= w; k++) {
-            op = f[k]
-            if (op ~ /[<>]/) break
-            if (op ~ /^-/) {
-                if (op == "--recursive" || op ~ /^-[A-Za-z]*[rR]/) recursive = 1
-                if (op == "--parents" || op ~ /^-[A-Za-z]*p/) parents = 1
-                continue
-            }
-            sub(/\/+$/, "", op)
-            if (op != "") ops[++m] = op
-        }
-        for (k = 1; k <= m; k++) {
-            op = ops[k]
-            if (cmd != "mkdir") { if (recursive && !ok) at[op] = FNR; continue }
-            if (parents || ok) continue
-            if ((op in at) && FNR - at[op] <= 5) {
-                name = FILENAME; sub(/^\.\//, "", name)
-                printf "%s:%d: removes %s, then mkdir on line %d\n", name, at[op], op, FNR
-                delete at[op]
-            }
-        }
-    }
+    line = FNR
+    # A command split by a trailing backslash is read whole, at the line it starts on.
+    if (held != "") { raw = held " " raw; line = heldline; ok = ok || heldok; held = "" }
+    more = sub(/\\$/, "", raw)
+    last = scan(fold(raw), line, ok)
+    if (more && last != "") { held = unfold(last); heldline = line; heldok = ok }
 }
 AWK
 LC_ALL=C xargs -0 awk -f "$tmp/scan.awk" < "$tmp/scan" > "$tmp/hits" || exit 2

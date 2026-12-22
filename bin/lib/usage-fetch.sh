@@ -390,7 +390,7 @@ _usage_fetch_lock_acquire() {
     _usage_lock_hook fetch-reclaim-stale
     # One reclaimer at a time. Without this, a peer's mv can take the lock this reclaim just made.
     if ! { mkdir "$mutex" 2>/dev/null && claim_file "$mutex/owner" printf '%s\n' "$$"; }; then
-        # A reclaimer died holding the mutex: age it out the way _usage_log_rotate does.
+        # A reclaimer died holding the mutex: once it is over a minute old, remove it and retake it.
         [ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ] || return 1
         # inline-reclaim-ok: the usage mutex keeps its own reclaim on purpose, per the #1855 plan
         rm -rf "$mutex"

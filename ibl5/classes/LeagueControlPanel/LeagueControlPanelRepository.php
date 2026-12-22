@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LeagueControlPanel;
 
+use JsbParser\PlayerNameNormalizer;
 use JsbParser\Repositories\AwaRepository;
 use League\League;
 use League\LeagueContext;
@@ -356,6 +357,33 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
     public function upsertAward(int $year, string $award, string $name): int
     {
         return $this->awaRepository->upsertAward($year, $award, $name);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::leaderSpotIsFilled()
+     */
+    public function leaderSpotIsFilled(int $year, string $award): bool
+    {
+        return $this->awaRepository->leaderSpotIsFilled($year, $award);
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::findPlayerName()
+     */
+    public function findPlayerName(string $jsbName): ?string
+    {
+        $jsbName = PlayerNameNormalizer::normalize($jsbName);
+        /** @var list<array{name: string}> $rows */
+        $rows = $this->fetchAll(
+            "SELECT DISTINCT name FROM `ibl_plr` WHERE REPLACE(name, '''', '') = ?",
+            's',
+            str_replace("'", '', $jsbName),
+        );
+        $names = array_column($rows, 'name');
+        if (in_array($jsbName, $names, true)) {
+            return $jsbName;
+        }
+        return count($names) === 1 ? $names[0] : null;
     }
 
     /**

@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\DatabaseIntegration;
 
+use JsbParser\AwaFileParser;
+use JsbParser\CarFileParser;
+use JsbParser\Importers\AwaImporter;
+use JsbParser\JsbImportRepository;
+use JsbParser\JsbImportResult;
 use LeagueControlPanel\LeagueControlPanelAwardGenerationService;
 use LeagueControlPanel\LeagueControlPanelRepository;
 use PHPUnit\Framework\Attributes\Group;
@@ -177,6 +182,122 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
         $this->assertCount(15, $allLeague, 'Expected 15 All-League awards (3 teams × 5)');
     }
 
+    public function testStatLeaderWithoutApostropheIsStoredUnderPlayerTableName(): void
+    {
+        $this->insertTestPlayer(9002, "Zeb O'Quarter");
+        $this->stubVotingEmpty();
+
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+
+        $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
+    }
+
+    public function testGenerationAddsNoSecondNameAfterImporter(): void
+    {
+        $this->insertTestPlayer(9002, "Zeb O'Quarter");
+        $this->importScoringLeader(9002, 'Zeb OQuarter');
+        $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
+        $this->stubVotingEmpty();
+
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+
+        $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
+    }
+
+    public function testImporterAddsNoSecondNameAfterGeneration(): void
+    {
+        $this->insertTestPlayer(9002, "Zeb O'Quarter");
+        $this->stubVotingEmpty();
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+
+        $result = $this->importScoringLeader(9002, 'Zeb OQuarter');
+
+        $this->assertSame(0, $result->errors);
+        $this->assertSame(["Zeb O'Quarter"], $this->scoringLeaderNames());
+    }
+
+    public function testImporterAddsNoSecondNameWhenGenerationWroteRawName(): void
+    {
+        $this->stubVotingEmpty();
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntScorer1' => 'Zeb OQuarter']));
+        $this->insertTestPlayer(9002, "Zeb O'Quarter");
+
+        $result = $this->importScoringLeader(9002, 'Zeb OQuarter');
+
+        $this->assertSame(0, $result->errors);
+        $this->assertSame(['Zeb OQuarter'], $this->scoringLeaderNames());
+    }
+
+    public function testDpoyNameStaysAsLeadersHtmSpellsIt(): void
+    {
+        $this->insertTestPlayer(9002, "Zeb O'Quarter");
+        $this->stubVotingEmpty();
+
+        $this->service->generateSeasonAwards(2091, $this->writeLeadersHtm(['IntDPOY1' => 'Zeb OQuarter']));
+
+        $rows = $this->queryAwards(2091, 'Defensive Player of the Year (1st)');
+        $this->assertSame(['Zeb OQuarter'], array_column($rows, 'name'));
+    }
+
+    public function testFindPlayerNamePrefersExactName(): void
+    {
+        $this->insertTestPlayer(9002, 'Zeb OQuarter');
+        $this->insertTestPlayer(9003, "Zeb O'Quarter");
+        $repository = new LeagueControlPanelRepository($this->db);
+
+        $this->assertSame('Zeb OQuarter', $repository->findPlayerName('Zeb OQuarter'));
+        $this->assertSame("Zeb O'Quarter", $repository->findPlayerName("Zeb O'Quarter"));
+    }
+
+    public function testFindPlayerNameReturnsNullWhenTwoVariantsMatch(): void
+    {
+        $this->insertTestPlayer(9002, "Zeb O'Quarter");
+        $this->insertTestPlayer(9003, "Ze'b OQuarter");
+
+        $this->assertNull((new LeagueControlPanelRepository($this->db))->findPlayerName('Zeb OQuarter'));
+    }
+
+    public function testFindPlayerNameRejectsNearMisses(): void
+    {
+        $this->insertTestPlayer(9002, 'Zeb Quarter (I)');
+        $repository = new LeagueControlPanelRepository($this->db);
+
+        $this->assertNull($repository->findPlayerName('Zeb Quarter'));
+        $this->assertNull($repository->findPlayerName('Zeb Quarte'));
+        $this->assertNull($repository->findPlayerName("' OR '1'='1"));
+    }
+
+    public function testFindPlayerNameReadsDoubleQuoteAsApostrophe(): void
+    {
+        $this->insertTestPlayer(9002, "Zeb O'Quarter");
+
+        $this->assertSame(
+            "Zeb O'Quarter",
+            (new LeagueControlPanelRepository($this->db))->findPlayerName('Zeb O"Quarter')
+        );
+    }
+
+    // --- Importer helpers ---
+
+    /** Run the real .awa importer for one player at 1st in scoring for season 2091. */
+    private function importScoringLeader(int $pid, string $carName): JsbImportResult
+    {
+        $awa = str_repeat(' ', AwaFileParser::BLOCK_SIZE * 2);
+        $awa = substr_replace($awa, '2090', 0, 4);
+        $awa = substr_replace($awa, (string) $pid, AwaFileParser::BLOCK_SIZE + 32, 4);
+        $car = substr_replace(str_repeat(' ', CarFileParser::BLOCK_SIZE), '   1', 0, 4)
+            . str_repeat(' ', CarFileParser::BLOCK_SIZE * ($pid - 1))
+            . str_pad('  1' . sprintf('%5d', $pid) . str_pad($carName, 16) . '2090', CarFileParser::BLOCK_SIZE);
+
+        return (new AwaImporter(new JsbImportRepository($this->db)))->import($awa, $car, 2091);
+    }
+
+    /** @return list<string> */
+    private function scoringLeaderNames(): array
+    {
+        return array_column($this->queryAwards(2091, 'Scoring Leader (1st)'), 'name');
+    }
+
     // --- Voting stubs ---
 
     private function stubVotingEmpty(): void
@@ -215,7 +336,8 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
 
     // --- Leaders.htm fixture ---
 
-    private function writeLeadersHtm(): string
+    /** @param array<string, string> $renames */
+    private function writeLeadersHtm(array $renames = []): string
     {
         $html = '<html><body><pre><table>';
 
@@ -256,6 +378,7 @@ class LeagueControlPanelAwardGenerationServiceIntegrationTest extends DatabaseTe
 
         $html .= '</table></pre></body></html>';
         $path = $this->tempDir . '/Leaders.htm';
+        $html = strtr($html, $renames);
         file_put_contents($path, $html);
         return $path;
     }

@@ -11,7 +11,8 @@
 # fail-closed probe, S1 dump stdout/stderr separation, L1-L4 db_cmd unit cases,
 # M1-M3 DB_CMD composition in db-migrate/db-test-up/wt-up, E1 e2e-wt pin, P1 keep-list
 # covers every ibl_bug_* table the migrations create, P2 keep-list order, P3-P4 no inline
-# list or source, K1-K12 fail-closed keep-list, R1-R9 preserved-table replay.
+# list or source, K1-K12 fail-closed keep-list, R1-R9 preserved-table replay,
+# T1-T4 SSH tunnel helper (ssh stubbed; python3 plays the forwarded port).
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
 # shellcheck source=bin/lib/harness.sh
@@ -398,5 +399,65 @@ if [ "$RC" -ne 0 ]; then pass "R9 exits non-zero"; else failcase "R9 exits non-z
 assert_match "R9 names the bad name" "unexpected migration name 199_Bad Name.sql" "$ERR"
 assert_eq "R9 no DELETE" "0" "$(count_in 'DELETE FROM schema_migrations' "$LOG")"
 r_teardown
+
+# T1-T3: db_ssh_tunnel_open / db_ssh_tunnel_close with ssh stubbed on PATH. The
+# stub records its argv and, unless STUB_SSH_FAIL is set, becomes a listener on
+# the -L local port, which is what the helper waits for.
+T_BIN="$TMP/tunnel-bin"
+mkdir -p "$T_BIN"
+export STUB_SSH_LOG="$TMP/ssh-argv"
+cat > "$T_BIN/ssh" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$STUB_SSH_LOG"
+if [ -n "${STUB_SSH_FAIL:-}" ]; then echo "$STUB_SSH_FAIL" >&2; exit 255; fi
+for a in "$@"; do case "$a" in 127.0.0.1:*:127.0.0.1:*) spec="$a" ;; esac; done
+port="${spec#127.0.0.1:}"; port="${port%%:*}"
+exec python3 -c 'import socket,sys,time
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(8); time.sleep(120)' "$port"
+STUB
+chmod +x "$T_BIN/ssh"
+
+t_run() {  # <base-port> [VAR=val...] — runs the helper in a child shell, prints "rc port pid-alive-after-close"
+    local base="$1"; shift
+    env "$@" PATH="$T_BIN:$PATH" DB_TUNNEL_BASE_PORT="$base" DB_TUNNEL_WAIT_TICKS=25 \
+        bash -c '. "$1/bin/lib/db-helpers.sh"
+            rc=0; db_ssh_tunnel_open prod.example 3306 || rc=$?
+            pid="$DB_TUNNEL_PID"; db_ssh_tunnel_close
+            alive=no; [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && alive=yes
+            printf "%s %s %s\n" "$rc" "${DB_TUNNEL_PORT:-none}" "$alive"' _ "$REPO_ROOT"
+}
+
+T_BASE=$((40000 + RANDOM % 20000))
+: > "$STUB_SSH_LOG"
+OUT="$(t_run "$T_BASE")"
+assert_eq "T1 opens on the base port and close stops it" "0 $T_BASE no" "$OUT"
+SLOG="$(cat "$STUB_SSH_LOG")"
+assert_match "T1 forwards loopback to the remote MySQL port" "-L 127.0.0.1:$T_BASE:127.0.0.1:3306 prod.example" "$SLOG"
+assert_match "T1 owns its connection (no shared ControlMaster)" "ControlMaster=no" "$SLOG"
+assert_match "T1 exits when the bind fails" "ExitOnForwardFailure=yes" "$SLOG"
+assert_match "T1 never prompts" "BatchMode=yes" "$SLOG"
+
+: > "$STUB_SSH_LOG"
+OUT="$(t_run "$T_BASE" STUB_SSH_FAIL='ssh: connect to host prod.example port 22: Operation timed out' 2>/dev/null)"
+assert_eq "T2 a connect failure returns 1 with no port" "1 none no" "$OUT"
+assert_eq "T2 a connect failure is tried once" "1" "$(grep -c . "$STUB_SSH_LOG" || true)"
+
+# T4: a local bind failure moves on to the next port, up to 5 ssh tries.
+: > "$STUB_SSH_LOG"
+OUT="$(t_run "$T_BASE" STUB_SSH_FAIL='bind [127.0.0.1]:1: Address already in use' 2>/dev/null)"
+assert_eq "T4 bind failures return 1 with no port" "1 none no" "$OUT"
+assert_eq "T4 bind failures try 5 ports" "5" "$(grep -c . "$STUB_SSH_LOG" || true)"
+
+# T3: a port that already has a listener is skipped.
+python3 -c 'import socket,sys,time
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(8); time.sleep(60)' "$T_BASE" &
+T_BUSY=$!
+for _ in $(seq 50); do (: <>"/dev/tcp/127.0.0.1/$T_BASE") 2>/dev/null && break; sleep 0.1; done
+: > "$STUB_SSH_LOG"
+OUT="$(t_run "$T_BASE")"
+kill "$T_BUSY" 2>/dev/null || true; wait "$T_BUSY" 2>/dev/null || true
+assert_eq "T3 skips a busy port" "0 $((T_BASE + 1)) no" "$OUT"
 
 h_done

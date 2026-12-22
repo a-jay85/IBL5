@@ -1,6 +1,6 @@
 ---
 description: Docker Compose setup for local PHP-Apache + MariaDB stack.
-last_verified: 2026-11-13
+last_verified: 2026-12-21
 ---
 
 # Docker Development Setup
@@ -155,6 +155,14 @@ it runs `bin/wt-up`.
 
 > **Vendor updates:** If `composer.lock` changes, run `cd ibl5 && composer install` on the host.
 > Docker picks up updated packages automatically via bind mount.
+
+### How the prod sync connects
+
+`bin/db-sync-prod` reaches prod MySQL through an SSH tunnel to `REMOTE_HOST`. SSH
+encrypts the dump, and the tunnel works when port 3306 is firewalled. So
+`ssh <REMOTE_HOST> true` must work without a password prompt. Set
+`REMOTE_SSH_HOST` in `.env` to tunnel through a different SSH host, or to `none`
+to connect to `REMOTE_HOST:REMOTE_PORT` directly.
 
 ### Without prod credentials
 

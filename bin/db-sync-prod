@@ -20,6 +20,8 @@
 # worktrees_parent_dir helper.
 #
 # Prereqs: .env with REMOTE_* creds; target container already running.
+# Prod MySQL goes through an SSH tunnel to REMOTE_SSH_HOST (default REMOTE_HOST;
+# "none" connects directly). See db_ssh_tunnel_open in bin/lib/db-helpers.sh.
 
 [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
 set -euo pipefail
@@ -47,6 +49,10 @@ Target resolution order:
   3. Main ibl5-mariadb container
 
 Prereqs: .env with REMOTE_* credentials; target container already running.
+
+Prod MySQL is reached through an SSH tunnel to REMOTE_SSH_HOST (default:
+REMOTE_HOST), so `ssh <host> true` must work without a password prompt.
+Set REMOTE_SSH_HOST=none in .env to connect to REMOTE_HOST:REMOTE_PORT directly.
 EOF
     exit 0
 fi
@@ -201,6 +207,13 @@ fi
 
 REMOTE_PORT="${REMOTE_PORT:-3306}"
 REMOTE_DATABASE="${REMOTE_DATABASE:-iblhoops_ibl5}"
+# Prod MySQL is reached through an SSH tunnel by default: SSH encrypts what
+# --skip-ssl would send in the clear, and it works when port 3306 is firewalled.
+# REMOTE_SSH_HOST names the SSH host (default: REMOTE_HOST). Set it to "none" to
+# connect to REMOTE_HOST:REMOTE_PORT directly.
+REMOTE_SSH_HOST="${REMOTE_SSH_HOST:-${REMOTE_HOST:-}}"
+DB_CONN_HOST="${REMOTE_HOST:-}"
+DB_CONN_PORT="$REMOTE_PORT"
 
 # Resolve target slug + worktree path
 SLUG=""
@@ -242,7 +255,8 @@ else
     DB_CONTAINER="ibl5-mariadb"
 fi
 
-if ! docker ps --format '{{.Names}}' | grep -q "^${DB_CONTAINER}$"; then
+if ! RUNNING_CONTAINERS="$(docker ps --format '{{.Names}}')" \
+    || ! grep -q "^${DB_CONTAINER}$" <<< "$RUNNING_CONTAINERS"; then
     echo "Error: Container $DB_CONTAINER is not running." >&2
     if [ -n "$SLUG" ]; then
         echo "Start it: bin/wt-up <worktree-name>" >&2
@@ -260,17 +274,32 @@ else
 fi
 echo "  Target: $DB_CONTAINER"
 [ -n "$WORKTREE_PATH" ] && echo "  Worktree: $WORKTREE_PATH"
+
+# Fail closed: no tunnel means no prod contact, and the script exits before any
+# local table is dropped.
+if [ -z "$SNAPSHOT" ] && [ "$REMOTE_SSH_HOST" != "none" ]; then
+    trap db_ssh_tunnel_close EXIT
+    if ! db_ssh_tunnel_open "$REMOTE_SSH_HOST" "$REMOTE_PORT"; then
+        echo "ERROR: could not open an SSH tunnel to $REMOTE_SSH_HOST for MySQL port $REMOTE_PORT. Nothing was synced." >&2
+        echo "  Check: ssh $REMOTE_SSH_HOST true" >&2
+        echo "  To connect without SSH, set REMOTE_SSH_HOST=none in .env." >&2
+        exit 1
+    fi
+    DB_CONN_HOST=127.0.0.1
+    DB_CONN_PORT="$DB_TUNNEL_PORT"
+    echo "  Via: SSH tunnel through $REMOTE_SSH_HOST (local port $DB_TUNNEL_PORT)"
+fi
 echo ""
 
 remote_query() {
     MYSQL_PWD="$REMOTE_PASSWORD" mariadb \
-        -h "$REMOTE_HOST" -P "$REMOTE_PORT" --skip-ssl --compress \
+        -h "$DB_CONN_HOST" -P "$DB_CONN_PORT" --skip-ssl --compress \
         -u "$REMOTE_USER" "$REMOTE_DATABASE" -N -B -e "$1"
 }
 
 remote_dump() {
     MYSQL_PWD="$REMOTE_PASSWORD" mariadb-dump \
-        -h "$REMOTE_HOST" -P "$REMOTE_PORT" \
+        -h "$DB_CONN_HOST" -P "$DB_CONN_PORT" \
         -u "$REMOTE_USER" \
         --skip-ssl --compress --single-transaction --skip-lock-tables \
         "$@"

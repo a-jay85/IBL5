@@ -21,6 +21,9 @@ SETTINGS="$REPO_ROOT/.claude/settings.json"
 HOOKS="$REPO_ROOT/.claude/hooks/cloud"
 HOWTO="$REPO_ROOT/ibl5/docs/CLOUD_SESSIONS.md"
 REAL_FLOCK="$(command -v flock || true)"
+# The compose MariaDB ref the docker stub reports. Written as a ${VAR:-ref}
+# default so bin/check-ci-image-registry accepts it.
+DB_REF="${CS_TEST_DB_REF:-mariadb:10.11}"
 # shellcheck disable=SC2016  # these commands must stay unexpanded
 C_PIPESTATUS='false | true; echo ${PIPESTATUS[0]}'
 C_SED="sed -i 's/a/b/' f"
@@ -60,6 +63,8 @@ case "$1" in
     info) [ -f "$STATE/dockerd.up" ] ;;
     image) [ -f "$STATE/image" ] ;;
     build) cat > "$STATE/dockerfile"; : > "$STATE/image" ;;
+    pull) [ -f "$STATE/mirror_fail" ] && [[ "$*" == *mirror.gcr.io* ]] && exit 1; : ;;
+    compose) [[ "$*" == *"config --images mariadb"* ]] && echo "${CS_TEST_DB_REF:-mariadb:10.11}"; : ;;
     run) exit "$(cat "$STATE/phpunit_rc" 2>/dev/null || echo 0)" ;;
     exec)
         case "$*" in
@@ -184,6 +189,25 @@ case_failed_seed_is_not_stamped() {
     run_cs true up
     h_eq "the next up succeeds" 0 "$RC"
     h_eq "the next up reloads" 2 "$(count '^db-migrate')"
+}
+
+case_images_come_from_mirror() {
+    new_sandbox
+    run_cs true up
+    h_eq "up exits 0" 0 "$RC"
+    h_contains "MariaDB comes from Google's copy" "$(calls)" "docker pull -q mirror.gcr.io/library/$DB_REF"
+    h_contains "MariaDB gets its compose name" "$(calls)" "docker tag mirror.gcr.io/library/$DB_REF $DB_REF"
+    h_contains "PHP comes from Google's copy" "$(calls)" "docker pull -q mirror.gcr.io/library/php:8.5.12-cli"
+    h_contains "PHP gets its Docker Hub name" "$(calls)" "docker tag mirror.gcr.io/library/php:8.5.12-cli php:8.5.12-cli"
+    h_not_contains "Docker Hub is not asked" "$(calls)" "docker pull -q $DB_REF"
+    h_contains "the build starts from the tagged image" "$(cat "$SB/state/dockerfile")" "FROM php:8.5.12-cli"
+    new_sandbox
+    : > "$SB/state/mirror_fail"
+    run_cs true up
+    h_eq "up exits 0 when the mirror fails" 0 "$RC"
+    h_contains "MariaDB falls back to Docker Hub" "$(calls)" "docker pull -q $DB_REF"
+    h_contains "PHP falls back to Docker Hub" "$(calls)" "docker pull -q php:8.5.12-cli"
+    h_contains "status ends ready" "$(status_line)" "ready:"
 }
 
 case_docker_never_starts() {
@@ -492,7 +516,7 @@ case_live() {
 }
 
 CASES=(start_returns_and_adds_path_once up_then_up_changes_nothing changed_migration_reloads
-    failed_seed_is_not_stamped docker_never_starts dockerd_has_no_lock_fd lock_waits
+    failed_seed_is_not_stamped images_come_from_mirror docker_never_starts dockerd_has_no_lock_fd lock_waits
     test_group_default laptop_noop bash_guard_cloud output_guard_cloud hooks_sync
     settings_commands outputs_ignored rule_points_at_howto)
 

@@ -132,8 +132,10 @@ run_cs() {
         *) cmd+=("CLAUDE_CODE_REMOTE=$mode") ;;
     esac
     [ "${#ENV_EXTRA[@]}" -eq 0 ] || cmd+=("${ENV_EXTRA[@]}")
-    OUT="$("${cmd[@]}" "$SB/repo/bin/cloud-session" "$@" 2>"$SB/err")"
+    # A file, not $(...): $(...) would wait for a job the script left running and hide it.
+    "${cmd[@]}" "$SB/repo/bin/cloud-session" "$@" >"$SB/out" 2>"$SB/err"
     RC=$?
+    OUT="$(cat "$SB/out")"
     ERR="$(cat "$SB/err")"
 }
 
@@ -267,12 +269,28 @@ exec "$(dirname "$0")/composer.real" "$@"'
     h_contains "status ends ready" "$(status_line)" "ready:"
     new_sandbox
     : > "$SB/state/seed_fail"; rm -rf "$SB/pkg"
+    mv "$SB/stubs/docker" "$SB/stubs/docker.real"
+    stub docker '[ "$1" = build ] && /bin/sleep 2
+exec "$(dirname "$0")/docker.real" "$@"'
     run_cs true up
+    h_eq "the third job still finishes" yes "$([ -f "$SB/state/image" ] && echo yes || echo no)"
     h_eq "two failed jobs exit 1" 1 "$RC"
     h_contains "status names the first failure" "$(status_line)" "The test schema did not load."
     h_contains "status names the second failure" "$(status_line)" "Composer packages did not install."
     h_eq "status is one line" 1 "$(wc -l < "$SB/cloud/status" | tr -d ' ')"
-    h_eq "the third job still finishes" 1 "$(count '^docker build')"
+    new_sandbox
+    # The PHP pull fails at once while the WordPress pull is still going.
+    mv "$SB/stubs/docker" "$SB/stubs/docker.real"
+    stub docker 'case "$*" in
+    pull*php:8.5.12-cli) exit 1 ;;
+    pull*wordpress*) /bin/sleep 2; : > "$STATE/wp_pulled" ;;
+esac
+exec "$(dirname "$0")/docker.real" "$@"'
+    run_cs true up
+    h_eq "no pull is left running after a failed one" yes "$([ -f "$SB/state/wp_pulled" ] && echo yes || echo no)"
+    h_eq "a failed image pull exits 1" 1 "$RC"
+    h_contains "status names the PHP image" "$(status_line)" "The PHP 8.5 image did not build."
+    h_eq "nothing is built from missing images" 0 "$(count '^docker build')"
 }
 
 case_failed_seed_is_not_stamped() {

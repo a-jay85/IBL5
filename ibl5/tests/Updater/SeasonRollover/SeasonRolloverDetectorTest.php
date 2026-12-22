@@ -450,6 +450,7 @@ final class SeasonRolloverDetectorTest extends TestCase
         $result = $this->detectCurrentOnly($this->lgeBytes('2024', '   1'), '25-26_20_playoffs.zip', 'Free Agency');
 
         self::assertStringNotContainsString('leaving settings unchanged', $result->reason);
+        self::assertStringStartsWith('Archive season 2025 is not exactly one ahead of the current season 2026. Save ', $result->reason);
         self::assertStringContainsString('Remove it from backups/25-26/', $result->reason);
         self::assertStringContainsString('then run the updater again', $result->reason);
     }

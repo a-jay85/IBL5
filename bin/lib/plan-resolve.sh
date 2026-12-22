@@ -1,6 +1,6 @@
 # bin/lib/plan-resolve.sh — shared plan-file resolver for /post-plan
 #
-# Sourced by /post-plan Phase 1, condition (7), and condition (13) blocks so the
+# Sourced by /post-plan Phase 1 and condition (13) blocks so the
 # plan-resolution logic has exactly one executable home and cannot drift between them.
 #
 # Usage:

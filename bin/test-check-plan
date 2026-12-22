@@ -1981,6 +1981,18 @@ impl_model: sonnet
 Intrinsic (gate 14b): touched security surface — per-site authz verdicts are distributed across the diff.
 '
 
+# Old merge keys plus the old section: a legacy plan still passes once the plan
+# carries no merge verdict.
+assert "legacy-keys-and-section-pass" 0 '---
+auto_merge: false
+hold_trigger: gate-weakening
+impl_model: sonnet
+---'"$M"'
+## Automouse Hold Justification
+
+**Decision:** Merge if you accept the stricter plan bookkeeping.
+'
+
 # Gate H: no hold (frontmatter without `auto_merge: false`) — section absent is
 # fine, must NOT flag (exit 0).
 assert "gateH-no-hold-armed" 0 '---

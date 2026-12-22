@@ -26,8 +26,8 @@ set -euo pipefail
 MARKER_MIN_LEN=15
 LIB_REL="bin/lib/pr-armable.sh"
 # Hold predicate and the 1-based position of its file-list argument.
-HOLD_FNS="pr_golden_hold:1 pr_ui_hold:1 pr_docs_refresh_hold:2 pr_manual_testing_clearance:2"
-BODY_FNS="pr_golden_hold pr_ui_hold pr_docs_refresh_hold"
+HOLD_FNS="pr_golden_hold:1 pr_ui_hold:1 pr_manual_testing_clearance:2"
+BODY_FNS="pr_golden_hold pr_ui_hold"
 
 usage() { echo "usage: bin/check-gh-pr-files-rename-old-path [--root DIR]" >&2; exit 2; }
 root="."

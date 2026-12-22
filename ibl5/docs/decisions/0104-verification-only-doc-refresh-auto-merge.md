@@ -1,6 +1,6 @@
 ---
-description: A nightly doc-refresh PR may self-ship only when `bin/docfix-check-veronly` proves its realized diff is exclusively date bumps and same-line numeric corrections on tracked files under `ibl5/docs/` or at `ibl5/classes/*/README.md` (addendum 2026-09-24); every other docfix PR keeps ADR-0086's human-merge hold.
-last_verified: 2026-12-14
+description: A nightly doc-refresh PR may self-ship only when `bin/docfix-check-veronly` (example) proves its realized diff is exclusively date bumps and same-line numeric corrections on tracked files under `ibl5/docs/` or at `ibl5/classes/*/README.md` (addendum 2026-09-24); every other docfix PR keeps ADR-0086's human-merge hold.
+last_verified: 2026-12-21
 ---
 
 # ADR-0104: Verification-only doc refreshes may self-ship
@@ -19,11 +19,11 @@ What makes that tax hard to justify is the shape of the overwhelmingly common do
 
 **A docfix PR may be released to auto-merge only when a mechanical predicate proves its realized diff carries no reviewable content. Every other docfix PR keeps ADR-0086's human-merge posture.** Four clauses, all load-bearing:
 
-1. **The grant is predicate-gated, not class-wide.** `bin/docfix-check-veronly` inspects the realized diff (merge-base against the *working tree*, so an uncommitted edit cannot hide from it) and passes only when every changed file is status `M` and under `ibl5/docs/` (no add, delete, rename, untracked file, or path outside the docs tree); at least one file changed; within each hunk the removed and added line counts are equal and paired positionally; each pair is either a `last_verified:` date pair (at most one per file, strictly advancing by ISO-8601 string compare, classified by prefix not full regex) or a pair whose digit-runs are the only difference (both sides mask to the same skeleton under `sed 's/[0-9][0-9]*/__NUM__/g'`, raw texts differ); and any file carrying a non-date numeric pair must also carry that file's one advancing date pair. A single prose line anywhere leaves the hold in place. The predicate is **fail-closed**: any parse ambiguity, unpaired hunk, unexpected shape, or environment error exits non-zero and the plan keeps `auto_merge: false`.
+1. **The grant is predicate-gated, not class-wide.** `bin/docfix-check-veronly` (example) inspects the realized diff (merge-base against the *working tree*, so an uncommitted edit cannot hide from it) and passes only when every changed file is status `M` and under `ibl5/docs/` (no add, delete, rename, untracked file, or path outside the docs tree); at least one file changed; within each hunk the removed and added line counts are equal and paired positionally; each pair is either a `last_verified:` date pair (at most one per file, strictly advancing by ISO-8601 string compare, classified by prefix not full regex) or a pair whose digit-runs are the only difference (both sides mask to the same skeleton under `sed 's/[0-9][0-9]*/__NUM__/g'`, raw texts differ); and any file carrying a non-date numeric pair must also carry that file's one advancing date pair. A single prose line anywhere leaves the hold in place. The predicate is **fail-closed**: any parse ambiguity, unpaired hunk, unexpected shape, or environment error exits non-zero and the plan keeps `auto_merge: false`.
 
    **Mechanism.** Digit-run masking uses the BRE `[0-9][0-9]*` applied by `sed`; the masked form is called the *skeleton*. Skeleton equality means every non-digit byte is identical at the same position and the digit-runs sit at the same offsets, so the two raw texts differ if and only if at least one digit-run differs — comparing raw texts after a skeleton match *is* the number-vector comparison with no separate extractor. Numbers may move in either direction; `@v2`→`@v3` and `147`→`17` are both acceptable provided the same file also carries a strictly-advancing `last_verified:` date bump.
 
-2. **Release happens at the plan seed, not in the merge gate.** <!-- slop-ok --> On PASS, `bin/docfix-check-veronly` rewrites the seeded plan's frontmatter `auto_merge: false` → `true` and deletes its `## Automouse Hold Justification` section. `tools/postplan-harness/harness/armable.py` is **not** modified. The merge gate stays one generic mechanism with no docfix-shaped special case, and the grant stays auditable in a plan file a human can read.
+2. **Release happens at the plan seed, not in the merge gate.** <!-- slop-ok --> On PASS, `bin/docfix-check-veronly` (example) rewrites the seeded plan's frontmatter `auto_merge: false` → `true` and deletes its `## Automouse Hold Justification` section. `tools/postplan-harness/harness/armable.py` is **not** modified. The merge gate stays one generic mechanism with no docfix-shaped special case, and the grant stays auditable in a plan file a human can read.
 
 3. **The flip is necessary, not sufficient.** Frontmatter only releases Phase 6.5 condition (7). Conditions (1)–(6), (8), the (9) realized-diff LLM safety verdict, and the (11) unresolved-scored-finding floor all still gate the arm independently. Nothing in this ADR can make a PR merge that Phase 6.5 otherwise refuses.
 
@@ -40,7 +40,7 @@ This ADR narrows one clause of one prior decision; it supersedes nothing.
 
 ## Addendum 2026-09-24: allowlist widened to class READMEs
 
-Clause 1 of the Decision restricts the grant to changed files under `ibl5/docs/`. As of this addendum the path allowlist in `bin/docfix-check-veronly` has two arms: `ibl5/docs/*` and `ibl5/classes/*/README.md`. The second arm is the same depth-one class README set that `bin/check-docs` audits through `IN_SCOPE_GLOBS`, so a nightly refresh whose only change to one of those READMEs is a verification-only bump can now self-ship. The content predicate is unchanged: status `M` only, no untracked files, exactly one strictly-advancing `last_verified:` pair per file, and same-skeleton numeric pairs only when that file also carries its date bump.
+Clause 1 of the Decision restricts the grant to changed files under `ibl5/docs/`. As of this addendum the path allowlist in `bin/docfix-check-veronly` (example) has two arms: `ibl5/docs/*` and `ibl5/classes/*/README.md`. The second arm is the same depth-one class README set that `bin/check-docs` audits through `IN_SCOPE_GLOBS`, so a nightly refresh whose only change to one of those READMEs is a verification-only bump can now self-ship. The content predicate is unchanged: status `M` only, no untracked files, exactly one strictly-advancing `last_verified:` pair per file, and same-skeleton numeric pairs only when that file also carries its date bump.
 
 What stays held. Agent-steering files (`.claude/**`, any `CLAUDE.md`, `AGENTS.md`), the repo-root `README.md`, and every other path fall to the catch-all arm and hold with the reason `path outside docfix allowlist`. A mixed diff that pairs one allowed file with one held path holds as a whole, because the name-status loop stops at the first non-allowlisted row. PR #2383 is the motivating case: a nightly run bumped `ibl5/classes/EventLog/README.md` and a `.claude/rules` file together and stayed held. Under the widened allowlist a run touching only the README self-ships, and the same run touching the `.claude/rules` file still holds.
 
@@ -50,7 +50,7 @@ Coverage: `bin/test-docfix-run` Cases 66-70 (PASS on the README shape; HOLD on `
 
 ## Addendum 2026-09-30: agent-steering markdown passes on a lone frontmatter date bump
 
-Original figure: the 2026-09-24 addendum's "What stays held" paragraph held every `.claude/**`, `CLAUDE.md`, and `AGENTS.md` change under `path outside docfix allowlist`. Today's figure: `bin/docfix-check-veronly` classifies `.claude/**/*.md`, root `CLAUDE.md`, and root `AGENTS.md` as a second, stricter tier. A tier-2 file passes only when its whole diff against the merge-base is one hunk replacing the frontmatter `last_verified:` line with a strictly later date, on a regular 100644 file with no mode change. A numeric swap, a `paths:` edit, a body change, a bump to a `last_verified:` line outside the frontmatter, or a file with no closed frontmatter still holds, and the tier-1 allowlist (`ibl5/docs/**`, `ibl5/classes/*/README.md`) keeps its date-plus-numeric rule unchanged. What changed: the nightly audit kept flagging `.claude/rules/*` for a date-only refresh (PR #2559), and a date-only bump changes no agent behavior, so each such PR was costing a human merge for nothing. Phase 6.5 conditions still gate arming independently (clause 3). The "What stays held" sentence above is superseded for date-only tier-2 diffs; it remains accurate for every other `.claude/**`, `CLAUDE.md`, `AGENTS.md` change and for the repo-root `README.md`.
+Original figure: the 2026-09-24 addendum's "What stays held" paragraph held every `.claude/**`, `CLAUDE.md`, and `AGENTS.md` change under `path outside docfix allowlist`. Today's figure: `bin/docfix-check-veronly` (example) classifies `.claude/**/*.md`, root `CLAUDE.md`, and root `AGENTS.md` as a second, stricter tier. A tier-2 file passes only when its whole diff against the merge-base is one hunk replacing the frontmatter `last_verified:` line with a strictly later date, on a regular 100644 file with no mode change. A numeric swap, a `paths:` edit, a body change, a bump to a `last_verified:` line outside the frontmatter, or a file with no closed frontmatter still holds, and the tier-1 allowlist (`ibl5/docs/**`, `ibl5/classes/*/README.md`) keeps its date-plus-numeric rule unchanged. What changed: the nightly audit kept flagging `.claude/rules/*` for a date-only refresh (PR #2559), and a date-only bump changes no agent behavior, so each such PR was costing a human merge for nothing. Phase 6.5 conditions still gate arming independently (clause 3). The "What stays held" sentence above is superseded for date-only tier-2 diffs; it remains accurate for every other `.claude/**`, `CLAUDE.md`, `AGENTS.md` change and for the repo-root `README.md`.
 
 ## Addendum 2026-10-21: arming moved into the harness
 
@@ -59,6 +59,10 @@ Decision item 2 and the References list originally named the post-plan skill's P
 ## Addendum 2026-12-13: condition (9) no longer exists
 
 Decision item 3 names a realized-diff LLM check as condition (9). PR #4617 removed condition (9) from `evaluate` in `tools/postplan-harness/harness/armable.py`, both the LLM verdict and the deterministic holds. PR #4793 then deleted the unused LLM call. Condition (18), merge danger, runs the same `DESTRUCTIVE_SQL` scan and flags a destructive up migration on the sticky. Under ADR-0323 that flag is advisory and holds nothing.
+
+## Addendum — veronly script removed (2026-12-21)
+
+The plan-level `auto_merge` flag was removed, so `bin/docfix-check-veronly` (example) was deleted. The two docfix piles stay.
 
 ## Alternatives Considered
 
@@ -81,7 +85,7 @@ Decision item 3 names a realized-diff LLM check as condition (9). PR #4617 remov
 
 ## References
 
-- `bin/docfix-check-veronly` — the predicate and the plan-arming rewrite.
+- `bin/docfix-check-veronly` (example) — the predicate and the plan-arming rewrite.
 - `bin/docfix-run` — seeds the hold plan and invokes the predicate before the PR opener.
 - `bin/docfix-poll` — the nightly launchd poll that fires the pipeline.
 - `tools/postplan-harness/harness/armable.py`: condition (7) reads the plan frontmatter this ADR releases; unmodified.

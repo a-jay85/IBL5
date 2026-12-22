@@ -1,6 +1,6 @@
 ---
 description: The written-voice contract for machine-authored merge-digest lines and PR-body prose — five rules, the sentence-tokenizing definition bin/check-digest-prose implements, and two annotated failure samples.
-last_verified: 2026-12-13
+last_verified: 2026-12-21
 ---
 
 # Prose Voice Contract
@@ -106,6 +106,6 @@ Rewrite: `bin/post-plan-fleet` pins the main-checkout copy, so this branch never
 
 1. **`bin/check-digest-prose` reports; it never blocks.** It exits `0` on every input, including inputs with violations. A reported violation never changes a run's exit status.
 
-2. **Rewrite once, then ship.** The author (agent def or orchestrator) runs the linter on the prose it just wrote. On violations it rewrites **once**, using the reported rule names, and ships whatever that rewrite produces. There is no second loop and no abort. A second rewrite risks churning the prose worse than the first pass.
+2. **Rewrite once, then ship.** The author (agent def or orchestrator) runs the linter on the prose it just wrote. On violations it rewrites **once**, using the reported rule names, and ships whatever that rewrite produces. The slim reviewer has no Bash tool, so it cannot run the linter and skips this step. There is no second loop and no abort. A second rewrite risks churning the prose worse than the first pass.
 
 3. **Out of bounds by design.** This linter must never become a Phase 6.5 arming condition, a required status check, or a `bin/check-*` blocking gate. It is advisory-only. A future reader must not "fix" it by wiring it in.

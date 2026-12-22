@@ -1,6 +1,6 @@
 ---
 description: ADR-0289. bin/docfix-split splits each nightly docfix commit into an auto-merge docs-stale-refresh- PR and a held docs-content-review- PR, file by file, so one held file no longer blocks the mergeable docs.
-last_verified: 2026-11-27
+last_verified: 2026-12-21
 ---
 
 # ADR-0289: Split the nightly docfix run into an auto-merge PR and a held review PR
@@ -12,7 +12,7 @@ last_verified: 2026-11-27
 
 ## Context
 
-ADR-0086 runs the nightly stale-docs remediation from the Mac poller, and `bin/docfix-run` opens one PR per night on `docs-stale-refresh-YYYYMMDD`. ADR-0104 lets a verification-only refresh arm auto-merge through `bin/docfix-check-veronly`, and the seeded plan reads `auto_merge: docs-only-ready` so condition (7) can arm a docs-only refresh.
+ADR-0086 runs the nightly stale-docs remediation from the Mac poller, and `bin/docfix-run` opens one PR per night on `docs-stale-refresh-YYYYMMDD`. ADR-0104 lets a verification-only refresh arm auto-merge through `bin/docfix-check-veronly` (example), and the seeded plan reads `auto_merge: docs-only-ready` so condition (7) can arm a docs-only refresh.
 
 Condition (7) judges the whole PR. PR #4257 changed ten files. Nine were docs that condition (7) accepts. One was a body edit to `.claude/rules/headless-marker-contract-detail.md`, which its path clause holds. That one file held the whole PR, so the nine mergeable docs waited for the owner too.
 
@@ -24,9 +24,13 @@ The headless Claude run in `bin/docfix-run` stops at commit. The generated runne
 - **Branches.** The auto pile stays on `docs-stale-refresh-YYYYMMDD` with the seeded `auto_merge: docs-only-ready` plan. The review pile goes on `docs-content-review-YYYYMMDD` with a plan reading `auto_merge: false` and no `hold_trigger`, so it waits for the owner. `DOCFIX_REVIEW_BRANCH_PREFIX` in `bin/lib/docfix-dm.sh` owns the prefix. The condition (7) branch clause rejects it, which is the guard this design relies on.
 - **Commits.** With an empty review pile, no git history changes. Otherwise the split moves the review paths by patch onto a fresh worktree off master and recommits the auto branch without them. An empty pile opens no PR.
 - **Issue marker.** Each seeded plan carries one `<!-- tracking-issue: closes #N -->` or `<!-- tracking-issue: refs #N -->` line. `tools/postplan-harness/runner.py` writes `Closes #N` or `Refs #N` into the PR body from it. The review PR closes the issue when one exists. Otherwise the auto PR closes it. The auto PR says `Refs` when a review PR exists from this run or is still open from an earlier one.
-- **veronly.** `bin/docfix-split` runs `bin/docfix-check-veronly` only when the review pile is empty. On a mixed night the auto plan stays `docs-only-ready`, so the merge-danger and READY clauses still apply. veronly refuses any slug outside `docs-stale-refresh-`.
+- **veronly.** `bin/docfix-split` runs `bin/docfix-check-veronly` (example) only when the review pile is empty. On a mixed night the auto plan stays `docs-only-ready`, so the merge-danger and READY clauses still apply. veronly refuses any slug outside `docs-stale-refresh-`.
 - **Skip guard.** An open review PR no longer blocks the next run. `bin/docfix-run` reads the files of each open review PR, old and new paths, and drops them from the next night's worklist. It skips the run when every worklist file is held, or when either `gh` call fails.
 - **Fail closed.** The split asserts both plans and rechecks every auto file before any fire, and exits 3 with zero fires on any miss. An abort before the first fire restores the auto branch and removes the review worktree and plan.
+
+## Addendum — veronly script removed (2026-12-21)
+
+The plan-level `auto_merge` flag was removed, so `bin/docfix-check-veronly` (example) was deleted. The two docfix piles stay.
 
 ## Alternatives Considered
 
@@ -47,7 +51,7 @@ The headless Claude run in `bin/docfix-run` stops at commit. The generated runne
 
 - `bin/docfix-split`
 - `bin/docfix-run`
-- `bin/docfix-check-veronly`
+- `bin/docfix-check-veronly` (example)
 - `bin/lib/docfix-dm.sh`
 - `tools/postplan-harness/runner.py`
 - `ibl5/docs/decisions/0086-runnerless-mac-poll-for-stale-docs-remediation.md`

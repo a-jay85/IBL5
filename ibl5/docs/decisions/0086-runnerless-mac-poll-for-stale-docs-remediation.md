@@ -1,6 +1,6 @@
 ---
 description: Replace ADR-0079's self-hosted macOS runner with a launchd-scheduled Mac poll — the repo is public, so a runner label is addressable by any workflow including a fork's; the Mac pulls work from GitHub instead of GitHub pushing work onto the Mac.
-last_verified: 2026-12-15
+last_verified: 2026-12-21
 ---
 
 # ADR-0086: Runnerless Mac poll for stale-docs remediation
@@ -10,7 +10,7 @@ last_verified: 2026-12-15
 **Supersedes:** ADR-0079 *Autonomous stale-docs remediation via a self-hosted macOS runner*
 (`0079-stale-docs-auto-remediation.md`) — transport only; its human-merge posture is carried forward
 deliberately.
-**Narrowed by:** [ADR-0104](0104-verification-only-doc-refresh-auto-merge.md). Decision 2's human-merge posture still governs, except for verification-only diffs proven by `bin/docfix-check-veronly`: date bumps and same-line numeric corrections on tracked files under `ibl5/docs/` or at `ibl5/classes/*/README.md` (ADR-0104's 2026-09-24 addendum), and lone frontmatter date bumps on `.claude/**/*.md`, root `CLAUDE.md`, or root `AGENTS.md` (ADR-0104's 2026-09-30 addendum).
+**Narrowed by:** [ADR-0104](0104-verification-only-doc-refresh-auto-merge.md). Decision 2's human-merge posture still governs, except for verification-only diffs proven by `bin/docfix-check-veronly` (example): date bumps and same-line numeric corrections on tracked files under `ibl5/docs/` or at `ibl5/classes/*/README.md` (ADR-0104's 2026-09-24 addendum), and lone frontmatter date bumps on `.claude/**/*.md`, root `CLAUDE.md`, or root `AGENTS.md` (ADR-0104's 2026-09-30 addendum).
 
 > **Numbering note.** The number 0079 is **duplicated on master**: this ADR supersedes
 > `0079-stale-docs-auto-remediation.md` (2026-07-04), **not** `0079-sha-pin-github-actions.md`
@@ -241,7 +241,7 @@ is a `docs-stale-refresh-*` branch, every changed path is a documentation file
 path, `bin/`, workflow, test, code or config path holds), the merge-danger line
 is two-way, and the verdict is exactly READY. READY WITH NOTES holds, because the
 notes are what a human should read. A failed clause holds the PR and names the
-clause. `bin/docfix-check-veronly` keeps its stricter tier: a verification-only
+clause. `bin/docfix-check-veronly` (example) keeps its stricter tier: a verification-only
 diff is still rewritten to `auto_merge: true` before Phase 6.5 runs. Every other
 plan's `auto_merge: false` keeps its meaning, and an unknown value now holds in
 both engines where it used to arm silently.

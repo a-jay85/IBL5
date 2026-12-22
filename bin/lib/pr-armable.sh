@@ -14,12 +14,11 @@
 #   (10) pipeline-authored floor   -> pr_pipeline_authored_hold <labels_json> [head_ref]
 #   (11) unresolved review thread  -> pr_unresolved_findings_hold <pr_number>
 #   (15) already-red CI checks     -> pr_red_check_hold <pr_number>
-#   (7, docs-only-ready) docs-refresh  -> pr_docs_refresh_hold <head_ref> <files_json> <md_state> <verdict>
+#   docs-refresh path clause   -> pr_docs_refresh_path_ok / pr_docs_refresh_rules_date_only (bin/docfix-split)
 #        demoted to a warning when  -> pr_aggregator_required  (reads master protection)
 #
-# Conditions (2) review>=80, (3) MISSING-tests, (4) Phase-5 local verify, (7)
-# frontmatter read (the clause evaluation behind `auto_merge: docs-only-ready`
-# lives here as pr_docs_refresh_hold), (9) realized-diff verdict are
+# Conditions (2) review>=80, (3) MISSING-tests, (4) Phase-5 local verify, (9)
+# realized-diff verdict are
 # deliberately NOT here:
 # they are knowable only from a post-plan run's local state (/tmp, the local plan
 # file, the realized diff) and cannot be evaluated for an arbitrary PR. Callers
@@ -259,8 +258,8 @@ pr_docs_refresh_path_ok() {
 #   rc 0 only when <path> is a .md under .claude/rules/ or engine/.claude/rules/
 #   AND its section of the unified diff in <diff_file> is one strictly advancing
 #   `last_verified:` bump inside the YAML frontmatter. Mirrors harness/armable.py
-#   docs_refresh_rules_date_only; checks adapted from bin/docfix-check-veronly
-#   check_steering_date_only. Fail-closed (rc 1): empty or unreadable
+#   docs_refresh_rules_date_only.
+#   Fail-closed (rc 1): empty or unreadable
 #   <diff_file>, no section, duplicate section, any header other than
 #   `index X..Y 100644` / `--- a/<p>` / `+++ b/<p>`, a hunk not starting at line 1,
 #   a second hunk, any non-` `/-/+ body line, a second changed line, a date line
@@ -325,59 +324,6 @@ pr_docs_refresh_rules_date_only() {
     { [[ "$old_line" =~ $date_re ]] && [[ "$new_line" =~ $date_re ]]; } || return 1
     old_date="${old_line#last_verified: }"; new_date="${new_line#last_verified: }"
     if [[ ! "$new_date" > "$old_date" ]]; then return 1; fi
-    return 0
-}
-
-# pr_docs_refresh_hold <head_ref> <files_json> <merge_danger_state> <verdict_word>
-#   Phase 6.5 condition (7) when the plan's frontmatter reads
-#   `auto_merge: docs-only-ready`. Mirrors harness/armable.py docs_refresh_holds.
-#   Prints nothing when every clause passes. Otherwise prints one line per
-#   FAILED clause, in this fixed order (fail-closed; the caller holds on any line):
-#     docs-refresh:branch:<head_ref>       head ref lacks the docs-stale-refresh- prefix
-#     docs-refresh:paths:empty             the PR changed no files at all
-#     docs-refresh:paths:<path>            first changed path pr_docs_refresh_path_ok rejects
-#     docs-refresh:merge-danger:<STATE>    state is anything other than TWO-WAY
-#     docs-refresh:verdict:<word>          selected verdict is anything other than READY
-#   <files_json> is the REST pulls/N/files list (same shape pr_golden_hold reads).
-#     docs-refresh:paths:bad-shape         the list is not the REST shape (fail closed)
-#   <diff_file> (optional 5th arg) is a path to the PR's unified diff (any context
-#   width, e.g. `gh pr diff` output). A rules path passes the paths clause only
-#   when pr_docs_refresh_rules_date_only accepts it; absent, empty, or unreadable
-#   <diff_file> holds every rules path with the same docs-refresh:paths:<path>.
-#   <merge_danger_state> is TWO-WAY, or the suffix of pr_merge_danger_hold's
-#   output (ONE-WAY | MISSING | MALFORMED); an empty argument reads as MISSING.
-#   <verdict_word> is the slim seat's terminal word (READY or NOT READY; run-local
-#   state the caller supplies). Only READY qualifies. Empty reads as <none>.
-pr_docs_refresh_hold() {
-    local head_ref="$1" files_json="$2" md_state="$3" verdict="$4" diff_file="${5:-}" paths p bad=""
-    case "$head_ref" in
-        docs-stale-refresh-*) ;;
-        *) echo "docs-refresh:branch:${head_ref:-<empty>}" ;;
-    esac
-    # `|| true`: jq exits non-zero on malformed JSON; an empty path list holds below.
-    # Wrong shape fails closed (same check as pr_golden_hold): gh's .path objects
-    # carry no rename old path, so a rename away from a non-docs path would pass.
-    local shape_ok=1
-    jq -e 'type == "array" and length < 3000 and all(.[]; (.filename | type) == "string" and (.status != "renamed" or ((.previous_filename // "") != "")))' \
-        <<< "$files_json" >/dev/null 2>&1 || shape_ok=0
-    paths=$(printf '%s' "$files_json" | jq -r '.[]? | (.filename // empty), (.previous_filename // empty)' 2>/dev/null || true)
-    if [ "$shape_ok" -eq 0 ]; then
-        echo "docs-refresh:paths:bad-shape"
-    elif [ -z "$paths" ]; then
-        echo "docs-refresh:paths:empty"
-    else
-        while IFS= read -r p; do
-            [ -z "$p" ] && continue
-            if ! pr_docs_refresh_path_ok "$p" && ! pr_docs_refresh_rules_date_only "$p" "$diff_file"; then bad="$p"; break; fi
-        done <<< "$paths"
-        [ -n "$bad" ] && echo "docs-refresh:paths:$bad"
-    fi
-    [ "$md_state" != "TWO-WAY" ] && echo "docs-refresh:merge-danger:${md_state:-MISSING}"
-    verdict=$(printf '%s' "$verdict" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
-    [ "$verdict" != "READY" ] && echo "docs-refresh:verdict:${verdict:-<none>}"
-    # REQUIRED for the same reason pr_dep_holds documents: the `[ ... ] && echo`
-    # above is the last command, so a passing verdict leaves rc 1 and a
-    # `set -euo pipefail` caller would abort on the qualifying PR.
     return 0
 }
 

@@ -1,6 +1,6 @@
 ---
 description: Read-on-demand detail for _plan-verification.md — why each forced trigger exists, the incidents behind them, the worked pre-prod exercise-path catalogue, and the non-compliant counter-examples. Read only when editing the verification rules; the plan-architect never reads it.
-last_verified: 2026-12-09
+last_verified: 2026-12-21
 ---
 
 # _plan-verification Detail
@@ -36,7 +36,7 @@ Post-plan Phase 6 is a safety net for a missed row and does not replace plan-tim
 
 A truly-manual row must be performable on the *open PR*, before it merges (orthogonal to the Timing column — pre-/post-impl is when a test is *written*, not when it can be *performed*). The test is *"can a reviewer render this row's judgment now, against the worktree/local stack?"* — never "does a command exit 0."
 
-A UI/UX taste judgment **always** qualifies (bring the worktree up and look), so **never** cite "can't do it pre-merge" to drop a forced UI/UX row — that would defeat the § Forced manual-verification trigger + `/plan` Step 4 gate 14a.
+A UI/UX taste judgment **always** qualifies (bring the worktree up and look), so **never** cite "can't do it pre-merge" to drop a forced UI/UX row, because that would defeat the § Forced manual-verification trigger.
 
 When a judgment *appears* to depend on **this PR's own artifact being live on prod** — a file CI deploys on merge, a migration having run on prod, a registered daemon/cron (e.g. a recap whose quality can't be judged until the queue script this PR adds is deployed and reachable) — that is **not** a licence to move the row out of the merge gate. It is the trigger for § Pre-prod exercise paths: design an exercise path on one of the three reachable pre-prod environments, and keep the row.
 
@@ -68,7 +68,7 @@ Only an *intrinsic* deploy-dependency that survives that challenge may be record
 
 **A CI-run check must be run by a job THIS PR's own diff actually triggers.** Naming a `bin/check-*` / `bin/test-*` script in a matrix row proves the script exists, not that CI runs it: `.github/workflows/tests.yml`'s `changes` job path-filters split producer from consumer — `harness-tests` is gated on `shell` (`bin/**`), `db-integration` on `src` (`**.php`) — so a PHP-only PR runs zero harness tests and a `bin/`-only PR runs zero DB tests. When a plan's matrix cites a CI-run check, the plan must confirm its own changed-file set matches the `changes:` filter of the job that runs it, and otherwise add a phase that adds the path to that filter or moves the check to an always-run job. This is `/plan` Step 4 gate 16 failure shape (d): Opus judgment, deliberately not mechanized, because `bin/check-plan` parses no workflow YAML.
 
-**The anti-abuse guard takes precedence over all of the above.** A subjective UI/UX judgment is *always* exercisable on environment 1 — bring the worktree up and look. It therefore can never qualify as intrinsic, and "can't do it pre-merge" is never a route out of a forced UI/UX row under § Forced manual-verification trigger and `/plan` Step 4 gate 14a/14d.
+The anti-abuse guard takes precedence over all of the above. A subjective UI/UX judgment is *always* exercisable on environment 1: bring the worktree up and look. It therefore can never qualify as intrinsic, and "can't do it pre-merge" is never a route out of a forced UI/UX row under § Forced manual-verification trigger.
 
 ### Counter-examples
 
@@ -105,7 +105,7 @@ A `CLI-executable` row whose evidence is a single run at plan time (a corpus dif
 
 ### Test rows that run an existing test without changing it
 
-A row that only runs a test file already on master (a smoke suite as a regression check, a characterization run) is also read as a file the diff must touch, and holds arming condition (3) with `MISSING:` after implementation (PR #2515). Mark it `(run-only)` right after the token's closing backtick:
+A row that only runs a test file already on master (a smoke suite as a regression check, a characterization run) is also read as a file the diff must touch, and shows as `MISSING:` in the conformance report on every run after implementation (PR #2515). Mark it `(run-only)` right after the token's closing backtick:
 
 ```
 | 5 | nav smoke suite still passes after the CSS split | E2E | post-impl | `ibl5/tests/e2e/smoke/navigation.spec.ts` (run-only) |
@@ -125,7 +125,7 @@ A row that is physically impossible before the merge used to have two outcomes. 
 
 The marker `post-merge: <reason>` lives in the Test-file/location cell. That mirrors `no-vr:` and `pre-prod-exception:`, and it leaves the What cell a plain sentence that reads well in the checklist comment. Hover is shootable with the vr: cell's hover=<selector> clause, so a no-vr: reason citing hover fails gate [Q].
 
-The row stays `Truly-manual`. Gate 13 and `bin/lib/plan-model-consistency` keep forcing `impl_model: opus` because a human still performs it, and `/plan` gate 14(a) still sets `auto_merge: false`.
+The row stays `Truly-manual`. Gate 13 and `bin/lib/plan-model-consistency` keep forcing `impl_model: opus` because a human still performs it.
 
 The tag bypasses condition (1) of Phase 6.5, so gate `[PM]` checks the reason for gate-16 vocabulary (scheduling, reachability, credential, live host). A reviewer can falsify a named dependency. A vague reason such as "easier after it ships" gives them nothing to check.
 

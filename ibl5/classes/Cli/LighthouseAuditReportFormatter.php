@@ -90,9 +90,8 @@ final class LighthouseAuditReportFormatter
         $body .= "- \u{1F7E1} **Warn:** {$tally['warn']}\n";
         $body .= "- \u{1F534} **Error:** {$tally['error']}\n";
         if ($missingMetrics > 0) {
-            $body .= "- \u{26A0}\u{FE0F} **No metrics:** $missingMetrics of $totalUrls pages carry no LCP, TBT or page-weight value, "
-                . "so those limits were not checked for them. A baseline made before metric capture is the usual cause; "
-                . "the next baseline run fills them in.\n";
+            $body .= "- \u{26A0}\u{FE0F} **No metrics:** $missingMetrics of $totalUrls pages are missing at least one of LCP, TBT or page weight, "
+                . "and the missing limits were not checked. An old baseline or a failed Lighthouse audit can cause it.\n";
         }
         $body .= "\n";
 

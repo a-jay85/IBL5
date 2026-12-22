@@ -25,8 +25,8 @@ final class LighthouseAuditReportFormatterTest extends TestCase
     private const TABLE_HEADER = "| URL | Performance | Accessibility | Best Practices | LCP | TBT | Page Weight | Composite |\n"
         . "|-----|------------|---------------|----------------|-----|-----|-------------|----------|\n";
 
-    private const NO_METRICS_TAIL = " pages carry no LCP, TBT or page-weight value, so those limits were not checked for them."
-        . " A baseline made before metric capture is the usual cause; the next baseline run fills them in.\n\n";
+    private const NO_METRICS_TAIL = " pages are missing at least one of LCP, TBT or page weight, and the missing limits were not checked."
+        . " An old baseline or a failed Lighthouse audit can cause it.\n\n";
 
     private const ALL_PASS_BODY = "## Summary\n\n"
         . "- **URLs audited:** 2\n"
@@ -274,6 +274,16 @@ final class LighthouseAuditReportFormatterTest extends TestCase
         self::assertStringContainsString('**No metrics:** 2 of 3 pages', $result['body']);
         self::assertStringContainsString('| `/none.php` | 1.00 | 1.00 | 1.00 | n/a | n/a | n/a | 1.00 |', $result['body']);
         self::assertStringContainsString('**Pass:** 3', $result['body']);
+    }
+
+    public function testPageMissingOnlyLcpGetsNoMetricsLine(): void
+    {
+        $entry = $this->scoredEntry(1000.0, 0.0, 1000000.0);
+        $entry['metrics'] = ['total-blocking-time' => 0.0, 'total-byte-weight' => 1000000.0];
+
+        $result = $this->formatter->format([$entry]);
+
+        self::assertStringContainsString("**No metrics:** 1 of 1" . self::NO_METRICS_TAIL, $result['body']);
     }
 
     /**

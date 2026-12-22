@@ -266,7 +266,8 @@ db_import_sql() {
 # connection (ControlMaster=no), so killing DB_TUNNEL_PID closes exactly it and
 # never a shared master another session uses. Each candidate port is checked
 # free first, and ExitOnForwardFailure makes ssh exit when the bind still
-# races. Only a local bind failure moves the loop to the next port. Any other
+# races. Success means this ssh ran its LocalCommand, which it does only after
+# its own bind worked. A listening port alone may belong to another sync. Only a local bind failure moves the loop to the next port. Any other
 # failure (connect timeout, auth) returns at once: a new local port cannot fix
 # it, and repeated connects can trip the host firewall.
 #
@@ -275,24 +276,25 @@ db_import_sql() {
 # Env: DB_TUNNEL_BASE_PORT (default 33061), DB_TUNNEL_WAIT_TICKS (0.2 s ticks, default 100).
 db_ssh_tunnel_open() {
     local host="$1" rport="$2" base="${DB_TUNNEL_BASE_PORT:-33061}"
-    local ticks="${DB_TUNNEL_WAIT_TICKS:-100}" port pid i try=0 errf
+    local ticks="${DB_TUNNEL_WAIT_TICKS:-100}" port pid i try=0 tmpd errf up
     DB_TUNNEL_PORT=""; DB_TUNNEL_PID=""
-    errf="$(mktemp)"
+    tmpd="$(mktemp -d)"; errf="$tmpd/err"; up="$tmpd/up"
     for ((port = base; port < base + 30 && try < 5; port++)); do
         # A connect that succeeds means something already listens here.
         if (: <>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then continue; fi
         try=$((try + 1))
-        : > "$errf"
+        : > "$errf"; rm -f "$up"
         ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes \
             -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=15 \
             -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            -o PermitLocalCommand=yes -o LocalCommand="touch '$up'" \
             -L "127.0.0.1:$port:127.0.0.1:$rport" "$host" </dev/null 2>"$errf" &
         pid=$!
         for ((i = 0; i < ticks; i++)); do
             kill -0 "$pid" 2>/dev/null || break
-            if (: <>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+            if [ -e "$up" ]; then
                 DB_TUNNEL_PORT="$port"; DB_TUNNEL_PID="$pid"
-                rm -f "$errf"
+                rm -rf "$tmpd"
                 return 0
             fi
             sleep 0.2
@@ -302,7 +304,7 @@ db_ssh_tunnel_open() {
         cat "$errf" >&2
         grep -qiE 'cannot listen|address already in use|bind' "$errf" || break
     done
-    rm -f "$errf"
+    rm -rf "$tmpd"
     return 1
 }
 

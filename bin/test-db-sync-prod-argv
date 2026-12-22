@@ -402,7 +402,8 @@ r_teardown
 
 # T1-T3: db_ssh_tunnel_open / db_ssh_tunnel_close with ssh stubbed on PATH. The
 # stub records its argv and, unless STUB_SSH_FAIL is set, becomes a listener on
-# the -L local port, which is what the helper waits for.
+# the -L local port and then runs the LocalCommand, as ssh does after its bind.
+# STUB_SSH_RIVAL=<port> makes another process take that port and this ssh fail late.
 T_BIN="$TMP/tunnel-bin"
 mkdir -p "$T_BIN"
 export STUB_SSH_LOG="$TMP/ssh-argv"
@@ -410,11 +411,24 @@ cat > "$T_BIN/ssh" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$STUB_SSH_LOG"
 if [ -n "${STUB_SSH_FAIL:-}" ]; then echo "$STUB_SSH_FAIL" >&2; exit 255; fi
-for a in "$@"; do case "$a" in 127.0.0.1:*:127.0.0.1:*) spec="$a" ;; esac; done
+for a in "$@"; do case "$a" in
+    127.0.0.1:*:127.0.0.1:*) spec="$a" ;;
+    LocalCommand=*) local_cmd="${a#LocalCommand=}" ;;
+esac; done
 port="${spec#127.0.0.1:}"; port="${port%%:*}"
-exec python3 -c 'import socket,sys,time
+listen='import os,socket,sys,time
 s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(8); time.sleep(120)' "$port"
+s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(8)
+if len(sys.argv) > 2: os.system(sys.argv[2])
+time.sleep(60)'
+if [ "${STUB_SSH_RIVAL:-}" = "$port" ]; then
+    python3 -c "$listen" "$port" >/dev/null 2>&1 &
+    echo "$!" > "$STUB_SSH_LOG.rival"
+    sleep 1
+    echo "bind [127.0.0.1]:$port: Address already in use" >&2
+    exit 255
+fi
+exec python3 -c "$listen" "$port" "$local_cmd"
 STUB
 chmod +x "$T_BIN/ssh"
 
@@ -459,5 +473,12 @@ for _ in $(seq 50); do (: <>"/dev/tcp/127.0.0.1/$T_BASE") 2>/dev/null && break; 
 OUT="$(t_run "$T_BASE")"
 kill "$T_BUSY" 2>/dev/null || true; wait "$T_BUSY" 2>/dev/null || true
 assert_eq "T3 skips a busy port" "0 $((T_BASE + 1)) no" "$OUT"
+
+# T5: another process binds the port while our ssh is still connecting. Its
+# listener must not count as our tunnel.
+: > "$STUB_SSH_LOG"
+OUT="$(t_run "$T_BASE" STUB_SSH_RIVAL="$T_BASE" 2>/dev/null)"
+kill "$(cat "$STUB_SSH_LOG.rival")" 2>/dev/null || true
+assert_eq "T5 never adopts another process's listener" "0 $((T_BASE + 1)) no" "$OUT"
 
 h_done

@@ -30,7 +30,7 @@ class TradingRepositoryTest extends DatabaseTestCase
     {
         parent::setUp();
         $cashRepo = new TradeCashRepository($this->db);
-        $this->offerRepo = new TradeOfferRepository($this->db, 'localhost', $cashRepo);
+        $this->offerRepo = new TradeOfferRepository($this->db, $cashRepo);
         $this->assetRepo = new TradeAssetRepository($this->db);
         $this->formRepo = new TradeFormRepository($this->db);
     }
@@ -122,8 +122,8 @@ class TradingRepositoryTest extends DatabaseTestCase
         self::assertSame('1', $trades[0]['itemtype']);
         self::assertSame('Metros', $trades[0]['trade_from']);
         self::assertSame('Sharks', $trades[0]['trade_to']);
-        // SERVER_NAME=localhost causes approval to be set to 'test'
-        self::assertSame('test', $trades[0]['approval']);
+        // The caller's approval team is stored unchanged
+        self::assertSame('Metros', $trades[0]['approval']);
     }
 
     public function testGetTradesByOfferIdForUpdateReturnsRows(): void

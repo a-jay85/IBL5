@@ -11,6 +11,22 @@ use Trading\Contracts\TradeCashRepositoryInterface;
 
 class TradeOfferGrouperTest extends TestCase
 {
+    private string|false $savedE2eTesting = false;
+
+    protected function setUp(): void
+    {
+        $this->savedE2eTesting = getenv('E2E_TESTING');
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->savedE2eTesting === false) {
+            putenv('E2E_TESTING');
+        } else {
+            putenv('E2E_TESTING=' . $this->savedE2eTesting);
+        }
+    }
+
     /**
      * @return array{tradeofferid: int, itemid: int, itemtype: string, trade_from: string, trade_to: string, approval: string, created_at: string, updated_at: string}
      */
@@ -404,6 +420,7 @@ class TradeOfferGrouperTest extends TestCase
 
     public function testHasHammerIsTrueWhenApprovalIsTestAccount(): void
     {
+        putenv('E2E_TESTING=1');
         $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
         $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
         $assetRepo->method('getPlayersByIds')->willReturn([]);
@@ -412,6 +429,36 @@ class TradeOfferGrouperTest extends TestCase
         $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
 
         $result = $grouper->groupOffers([$this->makeRow(1, 100, '1', 'Lakers', 'Celtics', 'test')], 'Lakers', 2025);
+
+        self::assertTrue($result[1]['hasHammer']);
+    }
+
+    public function testHasHammerIsFalseForTestApprovalWhenE2eTestingUnset(): void
+    {
+        putenv('E2E_TESTING');
+        $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $assetRepo->method('getPlayersByIds')->willReturn([]);
+        $assetRepo->method('getDraftPicksByIds')->willReturn([]);
+        $cashRepo->method('getCashTransactionsByOfferIds')->willReturn([]);
+        $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
+
+        $result = $grouper->groupOffers([$this->makeRow(1, 100, '1', 'Lakers', 'Celtics', 'test')], 'Lakers', 2025);
+
+        self::assertFalse($result[1]['hasHammer']);
+    }
+
+    public function testHasHammerIsTrueForApprovalTeamWhenE2eTestingUnset(): void
+    {
+        putenv('E2E_TESTING');
+        $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $assetRepo->method('getPlayersByIds')->willReturn([]);
+        $assetRepo->method('getDraftPicksByIds')->willReturn([]);
+        $cashRepo->method('getCashTransactionsByOfferIds')->willReturn([]);
+        $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
+
+        $result = $grouper->groupOffers([$this->makeRow(1, 100, '1', 'Lakers', 'Celtics', 'Lakers')], 'Lakers', 2025);
 
         self::assertTrue($result[1]['hasHammer']);
     }

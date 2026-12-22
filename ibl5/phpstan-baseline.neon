@@ -31,12 +31,6 @@ parameters:
 			path: classes/PageLayout/PageLayout.php
 
 		-
-			rawMessage: Hardcoded environment string "localhost" is banned. Inject an environment/config flag instead of branching on a literal host name.
-			identifier: ibl.hardcodedEnvString
-			count: 1
-			path: classes/Trading/TradeOfferRepository.php
-
-		-
 			rawMessage: Hardcoded environment string "127.0.0.1" is banned. Inject an environment/config flag instead of branching on a literal host name.
 			identifier: ibl.hardcodedEnvString
 			count: 1

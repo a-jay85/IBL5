@@ -120,7 +120,7 @@ final class OrderByTiebreakerSqlPinTest extends TestCase
     {
         $db = new MockDatabase();
         $db->setMockData([]);
-        $repository = new \Trading\TradeOfferRepository($db, 'localhost');
+        $repository = new \Trading\TradeOfferRepository($db);
 
         $repository->getAllTradeOffers();
 

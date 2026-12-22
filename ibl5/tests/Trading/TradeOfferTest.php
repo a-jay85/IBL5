@@ -463,7 +463,6 @@ class TradeOfferTest extends TestCase
         $offer = new TradeOffer(
             new MockDatabase(),
             $commonRepo,
-            '',
             $offerRepository,
             $assetRepository,
             $cashRepository,

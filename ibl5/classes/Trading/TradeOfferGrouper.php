@@ -224,7 +224,7 @@ final class TradeOfferGrouper implements TradeOfferGrouperInterface
             'to' => $to,
             'approval' => $approval,
             'oppositeTeam' => ($from === $userTeam) ? $to : $from,
-            'hasHammer' => ($approval === $userTeam || $approval === 'test'),
+            'hasHammer' => ($approval === $userTeam || TestApproval::isHonored($approval)),
             'items' => [],
             'previewData' => ['fromPids' => [], 'toPids' => []],
         ];

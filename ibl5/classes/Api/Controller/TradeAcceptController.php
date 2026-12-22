@@ -10,6 +10,7 @@ use Api\Repository\ApiKeyRepository;
 use Api\Response\JsonResponder;
 use Repositories\Contracts\TeamIdentityRepositoryInterface;
 use Discord\Discord;
+use Trading\TestApproval;
 
 class TradeAcceptController implements ControllerInterface
 {
@@ -66,10 +67,10 @@ class TradeAcceptController implements ControllerInterface
         // The approval team is the team that needs to accept (stored in the trade rows)
         $approvalTeam = $tradeRows[0]['approval'] ?? '';
 
-        // On localhost, TradingRepository sets approval to 'test' — skip Discord ID verification
-        $isLocalhostTestTrade = $approvalTeam === 'test';
+        // A stored 'test' approval skips the GM check only when the server sets E2E_TESTING=1
+        $isHonoredTestTrade = TestApproval::isHonored($approvalTeam);
 
-        if (!$isLocalhostTestTrade) {
+        if (!$isHonoredTestTrade) {
             // Verify the Discord user is the GM of the approval team
             $discord = new Discord($this->commonRepository);
             $gmDiscordId = $discord->getDiscordIDFromTeamname($approvalTeam);

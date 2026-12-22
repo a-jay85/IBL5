@@ -69,6 +69,21 @@ export async function setLeadersHtm(
   }
 }
 
+/** Plant a Leaders.htm with stat leader rows, their player, and one filled spot. */
+export async function setLeadersHtmWithStatLeader(
+  request: APIRequestContext,
+  year: number,
+): Promise<void> {
+  const response = await request.delete(
+    `test-state.php?action=set-leaders-htm&present=1&stat_leader=1&year=${year}`,
+  );
+  if (!response.ok()) {
+    throw new Error(
+      `test-state.php set-leaders-htm failed: ${response.status()} ${await response.text()}`,
+    );
+  }
+}
+
 export async function setChampion(
   request: APIRequestContext,
   year: number,

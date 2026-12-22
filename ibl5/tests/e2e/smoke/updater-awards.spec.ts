@@ -4,6 +4,7 @@ import {
   setState,
   setEoyVotes,
   setLeadersHtm,
+  setLeadersHtmWithStatLeader,
   setChampion,
   setAward,
   getAwards,
@@ -197,6 +198,45 @@ test.describe('Updater awards — GenerateSeasonAwardsStep', () => {
         /^(Most Valuable Player|6th Man Award|Rookie of the Year) \(|^All-League |^All-Rookie /,
       );
     }
+  });
+
+  test('Generate Season Awards button: one name per stat leader spot', async ({
+    page,
+    request,
+  }) => {
+    await setState(request, { 'Current Season Phase': 'Playoffs' });
+    await setEoyVotes(request, 21);
+    await setLeadersHtmWithStatLeader(request, SEASON_YEAR);
+
+    const before = await getAwards(request, SEASON_YEAR);
+    snapshotAwardId = Math.max(0, ...before.awards.map((r) => r.table_id));
+    snapshotGmId = Math.max(0, ...before.gm_awards.map((r) => r.table_id));
+    expect(
+      before.awards.filter((r) => r.award === 'Scoring Leader (1st)'),
+    ).toHaveLength(0);
+    expect(
+      before.awards.filter((r) => r.award === 'Rebounding Leader (1st)'),
+    ).toHaveLength(1);
+
+    await runUpdater(page);
+
+    const card = page.locator('.ibl-card', { hasText: 'Season Awards' });
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await clickAndLand(
+      page,
+      card.getByRole('button', { name: 'Generate Season Awards' }),
+    );
+
+    // The one skip is the planted rebounding spot.
+    await expect(page.locator('.ibl-alert--success')).toHaveText(
+      /Season awards generated: \d+ inserted, 1 already existed\./,
+    );
+
+    const after = await getAwards(request, SEASON_YEAR);
+    const namesFor = (award: string): string[] =>
+      after.awards.filter((r) => r.award === award).map((r) => r.name);
+    expect(namesFor('Scoring Leader (1st)')).toEqual(["E2E O'Leader"]);
+    expect(namesFor('Rebounding Leader (1st)')).toEqual(['E2E Prior Holder']);
   });
 
   test('awards already generated: shows success message, no card', async ({

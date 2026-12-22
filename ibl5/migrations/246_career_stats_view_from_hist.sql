@@ -17,6 +17,8 @@
 --
 -- Column names and order are unchanged. Counts are cast to SIGNED because SUM() returns DECIMAL,
 -- which mysqli hands to PHP as a string.
+--
+-- rollback-incompatible: only the production branch ApiPlayerStatsRepository database tests expect this view to echo stored ibl_plr.car_* values; production PHP reads the same columns and types and runs unchanged on this schema
 
 CREATE OR REPLACE VIEW `vw_player_career_stats` AS
 SELECT

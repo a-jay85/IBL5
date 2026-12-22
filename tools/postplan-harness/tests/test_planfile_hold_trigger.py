@@ -1,5 +1,5 @@
-"""`hold_trigger:` frontmatter parsing. Arming reads it to decide whether a
-plan-time hold is reviewer-clearable, so a miss must never yield a token."""
+"""`hold_trigger:` frontmatter parsing. The conformance reminder names these tokens
+(`_hold_trigger_reminder`), so a miss must never yield a token."""
 from harness.planfile import frontmatter_hold_triggers
 
 

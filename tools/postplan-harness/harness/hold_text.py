@@ -83,54 +83,6 @@ def _depends_on(reason: str) -> str:
         f": {deps}" if deps else ".")
 
 
-# Mirrors armable.PARITY_FALLBACK_REASON (this module imports nothing from armable);
-# test_fallback_hold_text_plain_bullet pins the two equal.
-PARITY_FALLBACK_PREFIX = "JSB parity branch outside the parity lane"
-# Mirrors armable.PARITY_TOKEN_DETAIL; test_fallback_token_detail_names_token pins the two equal.
-PARITY_TOKEN_PREFIX = "hold_trigger outside the lane"
-
-
-def _plan_auto_merge(reason: str) -> str:
-    r = reason or ""
-    if r.startswith("plan declares auto_merge: false"):
-        return "The plan says a person must review and merge this PR."
-    if r.startswith(PARITY_FALLBACK_PREFIX):
-        detail = r[len(PARITY_FALLBACK_PREFIX):].lstrip(": ").strip()
-        if detail.startswith("outside-lane:"):
-            path = detail[len("outside-lane:"):].strip()
-            return (f"This JSB parity PR changes {path}, which is outside the JSB parity lane, "
-                    "so it needs your OK.")
-        if detail.startswith(PARITY_TOKEN_PREFIX):
-            tokens = detail[len(PARITY_TOKEN_PREFIX):].lstrip(": ").strip()
-            return (f"This JSB parity PR's plan names a hold reason the JSB parity lane cannot "
-                    f"lift ({tokens}), so it needs your OK.")
-        return ("This JSB parity PR could not be checked against the JSB parity lane"
-                + (f" ({detail})" if detail else "") + ", so it needs your OK.")
-    if "failed:" in r:
-        body = re.sub(r"\s*\(verdict source:[^)]*\)\s*$", "", r.split("failed:", 1)[1])
-        why = _unique(_docs_refresh_clause(t.strip())
-                      for t in re.split(r",\s*(?=docs-refresh:)", body)
-                      if t.strip().startswith("docs-refresh:"))
-        return ("The plan lets this PR merge on its own only if it is a clean docs-only "
-                "refresh, and this PR does not qualify" + (": " + "; ".join(why) if why else "."))
-    return "The plan's auto-merge setting is not one the harness knows, so it waits for a person."
-
-
-def _docs_refresh_clause(tok: str) -> str:
-    kind, _, val = tok[len("docs-refresh:"):].partition(":")
-    if kind == "paths":
-        return "it changes no files" if val == "empty" else f"{val} is not a docs file"
-    if kind == "branch":
-        return (f"branch {val} is not a docs-refresh branch" if val != "<empty>"
-                else "the branch name is missing")
-    if kind == "merge-danger":
-        return "its Merge danger line does not say it is easy to undo"
-    if kind == "verdict":
-        return (f"the plan check said {val}" if val != "<none>"
-                else "the plan check gave no verdict")
-    return tok
-
-
 def _safety(reason: str) -> str:
     parts = []
     for p in (reason or "").split(";"):
@@ -344,7 +296,6 @@ _BY_NUMBER = {
     4: _phase5,
     5: _golden_or_capture,
     6: _depends_on,
-    7: _plan_auto_merge,
     8: _ui_review_floor,
     9: _safety,
     10: lambda r: "An automated pipeline wrote this PR, so a person has to merge it.",

@@ -1,8 +1,9 @@
-"""Phase 6.5 condition (7), `auto_merge: docs-only-ready`: the docs-refresh clauses.
+"""The docs-refresh shell helpers in `bin/lib/pr-armable.sh`.
 
-The shell twin is `pr_docs_refresh_hold` in `bin/lib/pr-armable.sh`; the parity test
-below runs it through `bash` over the same case table the Python port is checked
-against, so the two ports cannot drift."""
+`bin/docfix-split` calls `pr_docs_refresh_rules_date_only` to pick a changed rules file's
+pile, so every reject case runs through `bash`, next to its Python twin in armable.py.
+`pr_docs_refresh_hold` has no Python twin since ADR-0364 retired arming condition (7); its
+clause tests run the shell only. The path allowlist tests live in test_armable.py."""
 import json
 import os
 import shutil
@@ -14,12 +15,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from harness.armable import (ArmInputs, DOCS_REFRESH_TOKEN, docs_refresh_holds,
-                             docs_refresh_path_ok, docs_refresh_rules_date_only, evaluate,
-                             split_docs_refresh_rules_diffs)
+from harness.armable import docs_refresh_rules_date_only
 from harness.planfile import frontmatter_auto_merge_false, frontmatter_auto_merge_value
-from harness.state import Classification
-from tests.test_armable import BODY_CLEARED
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PR_ARMABLE = REPO_ROOT / "bin" / "lib" / "pr-armable.sh"
@@ -86,6 +83,23 @@ CASES = [
 CASE_IDS = [c[0] for c in CASES]
 
 
+def _shell_date_only(path, diff_file):
+    """True when the shell helper bin/docfix-split calls accepts `path` in `diff_file`."""
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$1"; pr_docs_refresh_rules_date_only "$2" "$3"', "_",
+         str(PR_ARMABLE), path, str(diff_file)], capture_output=True, text=True)
+    assert proc.returncode in (0, 1) and not proc.stderr, proc.stderr
+    return proc.returncode == 0
+
+
+def _section(diff, path):
+    """`path`'s section of a unified diff, or None."""
+    for part in ("\n" + diff).split("\ndiff --git ")[1:]:
+        if part.startswith(f"a/{path} b/{path}\n"):
+            return "diff --git " + part.removesuffix("\n")
+    return None
+
+
 def _shell(head_ref, files, md_state, verdict, diff_file=None):
     if shutil.which("jq") is None:
         raise RuntimeError("jq is required: pr_docs_refresh_hold is dead without it")
@@ -100,68 +114,9 @@ def _shell(head_ref, files, md_state, verdict, diff_file=None):
     return proc.stdout.splitlines()
 
 
-@pytest.mark.parametrize("path", [
-    "ibl5/docs/decisions/0086-x.md",
-    "ibl5/docs/guide.md",
-    "ibl5/classes/Foo/README.md",
-    "ibl5/classes/A/B/README.md",
-    "ibl5/classes//README.md",
-    "README.md",
-])
-def test_docs_refresh_path_allowlist_accepts(path):
-    assert docs_refresh_path_ok(path)
-
-
-@pytest.mark.parametrize("path", [
-    ".claude/rules/x.md",
-    ".claude/skills/post-plan/SKILL.md",
-    "CLAUDE.md",
-    "AGENTS.md",
-    "bin/docfix-run",
-    "bin/x.md",
-    ".github/workflows/doc-freshness-audit.yml",
-    "ibl5/docs/schema/current-schema.sql",
-    "ibl5/docs/x.MD",
-    "ibl5/tests/Foo/BarTest.php",
-    "tools/postplan-harness/README.md",
-    "ibl5/modules/x/README.md",
-    "ibl5/classes/Foo/Other.md",
-    "docs/README.md",
-])
-def test_docs_refresh_path_allowlist_rejects(path):
-    assert not docs_refresh_path_ok(path)
-
-
-def test_docs_refresh_path_allowlist_matches_shell():
-    """The shell allowlist agrees with the Python one on a mixed path set."""
-    if shutil.which("jq") is None:
-        raise RuntimeError("jq is required")
-    paths = [
-        "ibl5/docs/guide.md", "ibl5/classes//README.md", "README.md",
-        "ibl5/docs/schema/current-schema.sql", ".claude/rules/x.md", "ibl5/docs/x.MD",
-    ]
-    for p in paths:
-        rc = subprocess.run(
-            ["bash", "-c", 'source "$1"; pr_docs_refresh_path_ok "$2"', "_", str(PR_ARMABLE), p],
-        ).returncode
-        assert (rc == 0) == docs_refresh_path_ok(p), p
-
-
-def test_docs_refresh_holds_qualifying_is_empty():
-    _, head, files, md, verdict, _ = CASES[0]
-    assert docs_refresh_holds(head, files, md, verdict) == []
-
-
 @pytest.mark.parametrize("name,head,files,md,verdict,expected", CASES, ids=CASE_IDS)
-def test_docs_refresh_holds_each_clause(name, head, files, md, verdict, expected):
-    assert docs_refresh_holds(head, files, md, verdict) == expected
-
-
-@pytest.mark.parametrize("name,head,files,md,verdict,expected", CASES, ids=CASE_IDS)
-def test_docs_refresh_shell_parity(name, head, files, md, verdict, expected):
-    shell = _shell(head, files, md, verdict)
-    assert shell == expected
-    assert shell == docs_refresh_holds(head, files, md, verdict)
+def test_docs_refresh_shell_each_clause(name, head, files, md, verdict, expected):
+    assert _shell(head, files, md, verdict) == expected
 
 
 # --- Rules files: a date-only `last_verified:` bump passes ----------------------------------
@@ -239,45 +194,34 @@ RULES_CASE_IDS = [c[0] for c in RULES_CASES]
 
 
 @pytest.mark.parametrize("name,files,diff,expected", RULES_CASES, ids=RULES_CASE_IDS)
-def test_rules_case_python(name, files, diff, expected):
-    got = docs_refresh_holds(REFRESH_BRANCH, files, "TWO-WAY", "READY",
-                             rules_diffs=split_docs_refresh_rules_diffs(diff, files))
-    assert got == expected
+def test_rules_case_shell_parity(name, files, diff, expected, tmp_path):
+    """files[0] is the rules file: the shell and the Python helper give the same answer."""
+    diff_file = tmp_path / "pr.diff"
+    diff_file.write_text(diff)
+    assert _shell_date_only(files[0], diff_file) is (expected == [])
+    assert docs_refresh_rules_date_only(files[0], _section(diff, files[0])) is (expected == [])
 
 
 @pytest.mark.parametrize("name,files,diff,expected", RULES_CASES, ids=RULES_CASE_IDS)
-def test_rules_case_shell_parity(name, files, diff, expected, tmp_path):
-    diff_file = None
-    if diff is not None:
-        diff_file = tmp_path / "pr.diff"
-        diff_file.write_text(diff)
-    shell = _shell(REFRESH_BRANCH, files, "TWO-WAY", "READY", diff_file=diff_file)
-    assert shell == expected
-    assert shell == docs_refresh_holds(REFRESH_BRANCH, files, "TWO-WAY", "READY",
-                                       rules_diffs=split_docs_refresh_rules_diffs(diff, files))
+def test_rules_case_shell_hold(name, files, diff, expected, tmp_path):
+    diff_file = tmp_path / "pr.diff"
+    diff_file.write_text(diff)
+    assert _shell(REFRESH_BRANCH, files, "TWO-WAY", "READY", diff_file=diff_file) == expected
 
 
 def test_shell_unreadable_diff_file_holds(tmp_path):
-    expected = _hold(RULES_X)
-    assert _shell(REFRESH_BRANCH, [RULES_X], "TWO-WAY", "READY",
-                  diff_file=tmp_path / "absent.diff") == expected
     empty = tmp_path / "empty.diff"
     empty.write_text("")
-    assert _shell(REFRESH_BRANCH, [RULES_X], "TWO-WAY", "READY", diff_file=empty) == expected
+    for diff_file in (tmp_path / "absent.diff", empty, ""):
+        assert not _shell_date_only(RULES_X, diff_file)
 
 
-def test_split_rules_diffs_none_and_trailing_newline():
-    files = [RULES_X, DOCS_FILE]
-    assert split_docs_refresh_rules_diffs(None, files) is None
-    diff = _rules_diff(RULES_X, BUMP_BODY) + DOCS_SECTION
-    assert diff.endswith("\n")
-    sections = split_docs_refresh_rules_diffs(diff, files)
-    assert list(sections) == [RULES_X]
-    assert docs_refresh_rules_date_only(RULES_X, sections[RULES_X])
-    # A rules section that ends the diff must not keep the trailing empty element.
-    last = split_docs_refresh_rules_diffs(_rules_diff(RULES_X, BUMP_BODY), [RULES_X])
-    assert not last[RULES_X].endswith("\n")
-    assert docs_refresh_rules_date_only(RULES_X, last[RULES_X])
+def test_shell_hold_unreadable_diff_file(tmp_path):
+    empty = tmp_path / "empty.diff"
+    empty.write_text("")
+    for diff_file in (tmp_path / "absent.diff", empty, None):
+        assert _shell(REFRESH_BRANCH, [RULES_X], "TWO-WAY", "READY",
+                      diff_file=diff_file) == _hold(RULES_X)
 
 
 # --- PR 3991 replay: five rules files with date-only bumps, three docs files ---------------
@@ -300,47 +244,26 @@ def _pr3991_files(text):
     return out
 
 
-def test_pr3991_fixture_python():
-    text = PR3991.read_text()
-    files = _pr3991_files(text)
-    assert set(PR3991_RULES) <= set(files)
-    got = docs_refresh_holds(REFRESH_BRANCH, files, "TWO-WAY", "READY",
-                             rules_diffs=split_docs_refresh_rules_diffs(text, files))
-    assert got == []
-
-
 def test_pr3991_fixture_shell():
+    text = PR3991.read_text()
+    assert set(PR3991_RULES) <= set(_pr3991_files(text))
+    for path in PR3991_RULES:
+        assert _shell_date_only(path, PR3991), path
+        assert docs_refresh_rules_date_only(path, _section(text, path)), path
+
+
+def test_pr3991_fixture_shell_hold():
     files = _pr3991_files(PR3991.read_text())
-    assert set(PR3991_RULES) <= set(files)
     assert _shell(REFRESH_BRANCH, files, "TWO-WAY", "READY", diff_file=PR3991) == []
 
 
-# --- Condition (7) through evaluate() ---------------------------------------------------
-
-def _inputs(**overrides):
-    """Fully-arming baseline (conditions 1-18 pass), copied from tests/test_armable.py."""
-    base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
-                classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
-                phase5_status="pass", plan_auto_merge_false=False, headless=True,
-                dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
-                unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
-    base.update(overrides)
-    return ArmInputs(**base)
+def test_review_branch_with_allowlisted_paths_holds_on_branch_clause():
+    """bin/docfix-split's review pile: only allowlisted paths, held by the branch clause alone."""
+    assert _shell(REVIEW_BRANCH, ["ibl5/docs/x.md"], "TWO-WAY", "READY") == [
+        f"docs-refresh:branch:{REVIEW_BRANCH}"]
 
 
-def _qualifying(**overrides):
-    """Token plus a PR that satisfies every docs-refresh clause."""
-    kw = dict(plan_auto_merge_value=DOCS_REFRESH_TOKEN, branch=REFRESH_BRANCH,
-              classification=Classification(files=list(QUALIFYING_FILES)),
-              merge_danger_state="TWO-WAY", review_terminal="READY")
-    kw.update(overrides)
-    return _inputs(**kw)
-
-
-def _cond7(decision):
-    (c,) = [c for c in decision.conditions if c.name == "plan-auto-merge-hold"]
-    return c
-
+# --- `auto_merge:` frontmatter reader ------------------------------------------------------
 
 def test_frontmatter_auto_merge_value_absent_false_true_token():
     assert frontmatter_auto_merge_value("# no frontmatter\n") is None
@@ -349,7 +272,7 @@ def test_frontmatter_auto_merge_value_absent_false_true_token():
     assert frontmatter_auto_merge_value("---\nauto_merge: false\n---\n") == "false"
     assert frontmatter_auto_merge_value("---\nauto_merge: true\n---\n") == "true"
     assert frontmatter_auto_merge_value(
-        f"---\nauto_merge: {DOCS_REFRESH_TOKEN}\n---\n") == "docs-only-ready"
+        "---\nauto_merge: docs-only-ready\n---\n") == "docs-only-ready"
     assert frontmatter_auto_merge_value("---\nauto_merge:   docs-only-ready  \n---\n") \
         == "docs-only-ready"
     # never lowercased: `False` is an unknown value
@@ -362,111 +285,3 @@ def test_frontmatter_auto_merge_value_absent_false_true_token():
     assert frontmatter_auto_merge_false("---\nauto_merge: False\n---\n") is False
     assert frontmatter_auto_merge_false("---\nauto_merge: docs-only-ready\n---\n") is False
     assert frontmatter_auto_merge_false("no frontmatter") is False
-
-
-@pytest.mark.parametrize("value", [None, "true"])
-def test_cond7_value_absent_or_true_no_hold(value):
-    d = evaluate(_inputs(plan_auto_merge_value=value, plan_auto_merge_false=False))
-    c = _cond7(d)
-    assert not c.blocked
-    assert c.reason == ""
-
-
-def test_cond7_false_holds_regardless_of_diff():
-    d = evaluate(_qualifying(plan_auto_merge_value="false"))
-    c = _cond7(d)
-    assert c.blocked
-    assert c.reason == "plan declares auto_merge: false"
-    assert not d.armed
-
-
-def test_cond7_bool_only_false_holds():
-    d = evaluate(_inputs(plan_auto_merge_false=True, plan_auto_merge_value=None))
-    c = _cond7(d)
-    assert c.blocked
-    assert c.reason == "plan declares auto_merge: false"
-
-
-@pytest.mark.parametrize("value", ["False", "yes", "docs-only", "docs-only-ready-later"])
-def test_cond7_unknown_value_holds(value):
-    d = evaluate(_qualifying(plan_auto_merge_value=value))
-    c = _cond7(d)
-    assert c.blocked
-    assert c.reason.startswith("unknown auto_merge value")
-    assert not d.armed
-
-
-def test_cond7_token_qualifying_does_not_hold():
-    d = evaluate(_qualifying())
-    c = _cond7(d)
-    assert not c.blocked
-    assert c.reason == ""
-    assert d.armed
-
-
-@pytest.mark.parametrize("overrides,expected", [
-    pytest.param(dict(branch="feature-x"), "docs-refresh:branch:feature-x", id="branch"),
-    pytest.param(dict(branch=""), "docs-refresh:branch:<empty>", id="branch-empty"),
-    pytest.param(dict(classification=Classification(
-        files=["ibl5/docs/a.md", ".claude/rules/x.md"])),
-        "docs-refresh:paths:.claude/rules/x.md", id="paths-bad"),
-    pytest.param(dict(classification=Classification(files=[])),
-                 "docs-refresh:paths:empty", id="paths-empty"),
-    pytest.param(dict(merge_danger_state="ONE-WAY"),
-                 "docs-refresh:merge-danger:ONE-WAY", id="merge-danger-one-way"),
-    pytest.param(dict(merge_danger_state="MISSING"),
-                 "docs-refresh:merge-danger:MISSING", id="merge-danger-missing"),
-    pytest.param(dict(review_terminal="READY WITH NOTES"),
-                 "docs-refresh:verdict:READY WITH NOTES", id="verdict-notes"),
-    pytest.param(dict(review_terminal=None), "docs-refresh:verdict:<none>",
-                 id="verdict-none"),
-])
-def test_cond7_token_each_failed_clause_names_it(overrides, expected):
-    c = _cond7(evaluate(_qualifying(**overrides)))
-    assert c.blocked
-    assert expected in c.reason
-    assert c.reason.startswith(f"auto_merge: {DOCS_REFRESH_TOKEN} failed: ")
-
-
-def test_docs_refresh_evaluate_holds_rename_source():
-    """A rename out of a non-docs path lists its source in ui_paths; the docs-refresh paths clause holds."""
-    d = evaluate(_qualifying(
-        classification=Classification(files=["ibl5/docs/guide.md"]),
-        ui_paths=["ibl5/docs/guide.md", "bin/x"]))
-    c = _cond7(d)
-    assert c.blocked
-    assert "docs-refresh:paths:bin/x" in c.reason
-    assert not d.armed
-
-
-def test_cond7_token_never_releases_other_conditions():
-    d = evaluate(_qualifying(unresolved_findings=None))
-    assert not _cond7(d).blocked
-    assert not d.armed
-    assert 11 in {c.number for c in d.holds}
-
-
-def test_docs_refresh_holds_on_self_governing():
-    assert docs_refresh_holds(REFRESH_BRANCH, QUALIFYING_FILES, "SELF-GOVERNING", "READY") == \
-        ["docs-refresh:merge-danger:SELF-GOVERNING"]
-
-
-def test_evaluate_docs_only_ready_rules_date_bump():
-    """Condition (7) reads ArmInputs.docs_refresh_rules_diffs: a bump passes, None holds."""
-    files = [RULES_X]
-    diffs = split_docs_refresh_rules_diffs(_rules_diff(RULES_X, BUMP_BODY), files)
-    ok = _cond7(evaluate(_qualifying(classification=Classification(files=files),
-                                     docs_refresh_rules_diffs=diffs)))
-    assert not ok.blocked
-    assert "docs-refresh:paths" not in ok.reason
-    held = _cond7(evaluate(_qualifying(classification=Classification(files=files),
-                                       docs_refresh_rules_diffs=None)))
-    assert held.blocked
-    assert "docs-refresh:paths:.claude/rules/x.md" in held.reason
-
-
-def test_review_branch_with_allowlisted_paths_holds_on_branch_clause():
-    """bin/docfix-split's held review pile: only allowlisted paths, but the branch
-    clause alone keeps condition (7) from arming it."""
-    assert docs_refresh_holds(REVIEW_BRANCH, ["ibl5/docs/x.md"], "TWO-WAY", "READY") == [
-        f"docs-refresh:branch:{REVIEW_BRANCH}"]

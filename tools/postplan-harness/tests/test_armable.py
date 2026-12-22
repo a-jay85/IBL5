@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from harness.adapters.gitad import LiveGit
 from harness import manual_html
 from harness.armable import (ArmInputs, SENTINEL_RE, dep_numbers, evaluate, ui_hold,
+                             docs_refresh_path_ok, docs_refresh_rules_date_only,
                              manual_testing_clearance, all_rows_ticked,
                              manual_testing_verdict)
 from harness.classify import _neutralize_checkboxes
@@ -25,7 +26,7 @@ BODY_HELD = "## Summary\nx\n\n## Manual Testing\n\n- [ ] eyeball the layout\n"
 def inputs(**kw):
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
                 classification=Classification(files=["ibl5/classes/Trade/TradeService.php"]), unresolved_conformance=[], exec_mutations_holding=(), exec_mutations_tree_suspect=False, plan_checks_holding=(),
-                phase5_status="pass", plan_auto_merge_false=False, headless=True,
+                phase5_status="pass", headless=True,
                 dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
                 unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
     base.update(kw)
@@ -51,7 +52,6 @@ def test_each_condition_blocks():
         (5, inputs(classification=Classification(golden_changed=True, files=["ibl5/classes/Trade/TradeService.php"]))),  # headless
         (6, inputs(dep_state_lookup=lambda n: "OPEN",
                    pr_body=BODY_CLEARED + "\nDepends-on: #1400\n")),
-        (7, inputs(plan_auto_merge_false=True)),
         (8, inputs(classification=Classification(files=["ibl5/design/input.css"]))),
         (10, inputs(pr_labels=["pipeline-authored"])),
     ]
@@ -152,7 +152,6 @@ def test_trace_pinned_not_lifted_when_jsb_capture_renamed_away():
     files = [CLS_GOLDEN_PATH, JSB_NEW]
     d = evaluate(inputs(classification=classify(files, ""),
                         ui_paths=[CLS_GOLDEN_PATH, JSB_OLD, JSB_NEW],
-                        plan_hold_triggers=("trace-pinned",),
                         trace_pinned_evidence="ok"))
     assert _c5(d).blocked
 
@@ -219,9 +218,9 @@ def test_condition_set_is_skill_numbered():
     local meta-check gate. (17) holds when the gate backtest flagged clean PRs or could
     not run. (18) holds unless the body's Merge danger line is well-formed and two-way.
     (19) holds unless every executable mutation tripped and the tree verified clean.
-    Conditions 2, 9, 12, 20, 21 and 22 are retired."""
+    Conditions 2, 7, 9, 12, 20, 21 and 22 are retired."""
     nums = sorted(c.number for c in evaluate(inputs()).conditions)
-    assert nums == [n for n in range(1, 22) if n not in (2, 9, 12, 20, 21)]   # retired, not renumbered
+    assert nums == [n for n in range(1, 22) if n not in (2, 7, 9, 12, 20, 21)]   # retired, not renumbered
 
 
 @pytest.mark.parametrize("status,expected", [
@@ -279,7 +278,6 @@ _CHARACTERIZATION_FIXTURES = [
     ("golden-headless", dict(classification=Classification(golden_changed=True, files=["ibl5/classes/Trade/TradeService.php"])), False, {5}),
     ("dep-open", dict(dep_state_lookup=lambda n: "OPEN",
                       pr_body=BODY_CLEARED + "\nDepends-on: #1400\n"), False, {6}),
-    ("plan-auto-merge-false", dict(plan_auto_merge_false=True), False, {7}),
     ("ui-css-files", dict(classification=Classification(files=["ibl5/design/input.css"])), False, {8}),
     ("pipeline-authored", dict(pr_labels=["pipeline-authored"]), False, {10}),
     ("unresolved-findings-none", dict(unresolved_findings=None), False, {11}),
@@ -774,21 +772,11 @@ def test_feat_pr_with_clean_remediation_loop_still_holds():
     """
     d = evaluate(inputs(classification=Classification(files=["ibl5/design/input.css"]),
                         pr_title="chore: add thing", review_terminal="READY",
-                        unresolved_conformance=[],
-                        plan_auto_merge_false=False))
+                        unresolved_conformance=[]))
     assert d.armed is False
     c8 = next(c for c in d.holds if c.number == 8)
     assert c8.blocked is True
     assert c8.reason == "UI-touching PR awaiting human-signoff: ibl5/design/input.css"
-
-
-def test_auto_merge_false_plan_with_clean_loop_still_holds():
-    """Same clean loop, and a plan that asked not to auto-merge still holds on (7)."""
-    d = evaluate(inputs(pr_title="fix: x", review_terminal="READY",
-                        unresolved_conformance=[],
-                        plan_auto_merge_false=True))
-    assert d.armed is False
-    assert any(c.number == 7 for c in d.holds)
 
 
 def _sentinel_body(tail: str) -> str:
@@ -884,7 +872,7 @@ def test_condition_19_holds_on_held_row():
 def test_condition_19_holds_when_step_did_not_run():
     base = dict(pr_body=BODY_CLEARED, pr_title="chore: x", pr_labels=[],
                 classification=Classification(), unresolved_conformance=[],
-                phase5_status="pass", plan_auto_merge_false=False, headless=True,
+                phase5_status="pass", headless=True,
                 dep_state_lookup=lambda n: "MERGED", review_terminal="READY",
                 unresolved_findings=[], conflict_resolved=False, merge_danger_state="TWO-WAY")
     d = evaluate(ArmInputs(**base))   # exec_mutations_* deliberately omitted
@@ -1043,22 +1031,86 @@ def test_arms_without_fidelity_verdict():
     assert 12 not in {c.number for c in d.conditions}
 
 
-def test_docs_refresh_holds_on_slim_not_ready():
-    """Condition (7) docs-refresh reads the slim seat's terminal word."""
-    from harness.armable import DOCS_REFRESH_TOKEN
+# --- Docs-refresh path allowlist and rules date-only helpers (shell twins run in bin/docfix-split) ---
 
-    def c7(word):
-        d = evaluate(inputs(plan_auto_merge_value=DOCS_REFRESH_TOKEN,
-                            branch="docs-stale-refresh-2026-12-07",
-                            classification=Classification(files=["ibl5/docs/a.md"]),
-                            review_terminal=word))
-        return next(c for c in d.conditions if c.number == 7)
+@pytest.mark.parametrize("path", [
+    "ibl5/docs/decisions/0086-x.md",
+    "ibl5/docs/guide.md",
+    "ibl5/classes/Foo/README.md",
+    "ibl5/classes/A/B/README.md",
+    "ibl5/classes//README.md",
+    "README.md",
+])
+def test_docs_refresh_path_allowlist_accepts(path):
+    assert docs_refresh_path_ok(path)
 
-    held = c7("NOT READY")
-    assert held.blocked
-    assert "docs-refresh:verdict:NOT READY" in held.reason
-    none = c7(None)
-    assert none.blocked
-    assert "docs-refresh:verdict:<none>" in none.reason
-    ok = c7("READY")
-    assert not ok.blocked, ok.reason
+
+@pytest.mark.parametrize("path", [
+    ".claude/rules/x.md",
+    ".claude/skills/post-plan/SKILL.md",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "bin/docfix-run",
+    "bin/x.md",
+    ".github/workflows/doc-freshness-audit.yml",
+    "ibl5/docs/schema/current-schema.sql",
+    "ibl5/docs/x.MD",
+    "ibl5/tests/Foo/BarTest.php",
+    "tools/postplan-harness/README.md",
+    "ibl5/modules/x/README.md",
+    "ibl5/classes/Foo/Other.md",
+    "docs/README.md",
+])
+def test_docs_refresh_path_allowlist_rejects(path):
+    assert not docs_refresh_path_ok(path)
+
+
+def test_docs_refresh_path_allowlist_matches_shell():
+    """The shell allowlist agrees with the Python one on a mixed path set."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    if shutil.which("jq") is None:
+        raise RuntimeError("jq is required")
+    pr_armable = Path(__file__).resolve().parents[3] / "bin" / "lib" / "pr-armable.sh"
+    paths = [
+        "ibl5/docs/guide.md", "ibl5/classes//README.md", "README.md",
+        "ibl5/docs/schema/current-schema.sql", ".claude/rules/x.md", "ibl5/docs/x.MD",
+    ]
+    for p in paths:
+        rc = subprocess.run(
+            ["bash", "-c", 'source "$1"; pr_docs_refresh_path_ok "$2"', "_", str(pr_armable), p],
+        ).returncode
+        assert (rc == 0) == docs_refresh_path_ok(p), p
+
+
+_RULES_X = ".claude/rules/x.md"
+
+
+def _rules_section(body):
+    lines = [f"diff --git a/{_RULES_X} b/{_RULES_X}", "index 1111111..2222222 100644",
+             f"--- a/{_RULES_X}", f"+++ b/{_RULES_X}", "@@ -1,6 +1,6 @@", *body]
+    return "\n".join(lines)
+
+
+def test_docs_refresh_rules_date_only_accepts_forward_bump():
+    section = _rules_section([" ---", " description: X.", "-last_verified: 2026-09-16",
+                              "+last_verified: 2026-11-15", " ---", " ", " # X"])
+    assert docs_refresh_rules_date_only(_RULES_X, section)
+
+
+@pytest.mark.parametrize("body", [
+    [" ---", "-description: Alpha.", "+description: Beta.", " last_verified: 2026-11-15",
+     " ---", " ", " # X"],
+    [" ---", " description: X.", "-last_verified: 2026-11-15", "+last_verified: 2026-09-16",
+     " ---", " ", " # X"],
+    [" ---", " description: X.", "-last_verified: 2026-09-16", "+last_verified: 2026-11-15",
+     "+owner: someone", " ---", " ", " # X"],
+])
+def test_docs_refresh_rules_date_only_rejects_other_edits(body):
+    assert not docs_refresh_rules_date_only(_RULES_X, _rules_section(body))
+
+
+def test_docs_refresh_rules_date_only_rejects_missing_section_and_non_rules_path():
+    assert not docs_refresh_rules_date_only(_RULES_X, None)
+    assert not docs_refresh_rules_date_only("ibl5/docs/a.md", "x")

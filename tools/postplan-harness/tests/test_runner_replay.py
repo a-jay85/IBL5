@@ -20,8 +20,7 @@ from harness.state import HarnessError, TerminalState, UsageLedger
 from harness import cifix, ciwatch, schemas
 from harness.armable import manual_testing_clearance
 from harness.classify import MANUAL_TESTING_SENTINEL, MANUAL_TESTING_SENTINEL_STATIC, classify
-from tests.arming_scenarios import (docs_only_fixture, php_review_fixture, run_scenario,
-                                    visual_manual_fixture)
+from tests.arming_scenarios import (docs_only_fixture, run_scenario, visual_manual_fixture)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -59,18 +58,10 @@ def test_docs_only_arms_no_review_calls():
     assert "pr_merge_auto" in actions
 
 
-def test_plan_auto_merge_false_holds():
-    res, out = run_scenario(php_review_fixture(), CANNED)
-    assert res.terminal == TerminalState.SHIPPED_ARMED
-    assert any(c.number == 7 for c in res.arm.holds)
-    assert "pr_merge_auto" in [a["action"] for a in _actions(out)]
-    assert res.phase5 == "pass"    # recorded phpunit+phpstan outputs judged
-
-
 def test_manual_held_visual_pr():
     res, _ = run_scenario(visual_manual_fixture(), CANNED)
     assert res.terminal == TerminalState.SHIPPED_ARMED
-    assert {c.number for c in res.arm.holds} >= {1, 7}
+    assert {c.number for c in res.arm.holds} >= {1}
 
 
 def test_replay_helpers_leave_canned_replies_untouched():

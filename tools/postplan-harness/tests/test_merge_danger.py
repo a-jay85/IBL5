@@ -411,7 +411,6 @@ def _runner_diff(*changed):
 
 
 @pytest.mark.parametrize("line", [
-    '+                plan_hold_triggers=("gate-weakening",),',
     '+        if _slim_hold(gh, pr, res, log):',
     '-    res.slim_review = slim_review.run(llm, worktree, plan, diff, pr, log)',
 ])

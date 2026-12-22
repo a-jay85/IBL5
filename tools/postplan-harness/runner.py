@@ -49,14 +49,12 @@ from harness.labels import NON_HOLDING_LABELS
 from harness import conflict_report
 from harness import manual_html
 from harness import armable as _armable_mod
-from harness import sql_equivalence
 from harness import trace_pinned
 from harness import parity_lane
 from harness import plan_reanchor
 from harness.armable import (AGGREGATOR_CONTEXT, ArmInputs, conflict_flag_path, conflict_verdict_for, evaluate,
                              manual_testing_clearance, manual_testing_state, meta_checks_clearance,
-                             meta_checks_flag_path,
-                             resolve_owner_approval, split_docs_refresh_rules_diffs)
+                             meta_checks_flag_path)
 
 # Directory of the pre-push meta-checks flag. Module-level so tests monkeypatch it
 # (`monkeypatch.setattr(runner, "META_CHECKS_TMP_DIR", str(tmp_path))`) and never
@@ -91,7 +89,7 @@ from harness import review_done
 from harness import slim_review
 from harness import jsb_proof
 from harness.gate_backtest_replay import gate_backtest_result
-from harness.planfile import locate_plan
+from harness.planfile import golden_reason_usable, locate_plan
 from harness.adaptations import audit_lines_for_adaptations
 from harness import snapshot_regen
 from harness import baseline_guard
@@ -459,8 +457,8 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
     res.fired_by = _fired_by()
     log(f"postplan: fired-by={res.fired_by}")
     state = statefile.StateFile(os.path.join(_state_dir(out_dir, live, state_dir), statefile.safe_slug(slug) + ".json"), slug, git, out_dir, log)
-    log(f"phase1 plan: found={plan.found} auto_merge_false={plan.auto_merge_false} "
-        f"auto_merge_value={getattr(plan, 'auto_merge_value', None)!r} "
+    log(f"phase1 plan: found={plan.found} "
+        f"golden_change={getattr(plan, 'golden_change', '')!r} "
         f"matrix={plan.has_matrix} critical_files={len(plan.critical_files)} "
         f"slug_drift={plan.slug_drift or '-'} plan_source={plan.plan_source or '-'}")
 
@@ -913,36 +911,24 @@ def _run_pass(fixture: dict | None, out_dir: str, llm, *, mode: str = "replay",
                 _arm_body = _retry_merge_danger(gh, pr, _arm_body, phase2_merge_danger, worktree,
                                                 git.diff_vs_base(), log, res,
                                                 state_dir=_md_sd, slug=slug)
-            _owner_approval = resolve_owner_approval(
-                gh, git, pr, gh.pr_labels(), worktree,
-                bool(plan.auto_merge_false
-                     or getattr(plan, "auto_merge_value", None) == "false"),
-                branch=git.branch())
             inputs = ArmInputs(
                 pr_body=_arm_body, pr_title=meta.get("title", copy["title"]),
                 pr_labels=gh.pr_labels(), classification=cls,
                 ui_paths=git.conformance_files(),
-                docs_refresh_rules_diffs=split_docs_refresh_rules_diffs(git.diff_vs_base(), cls.files),
                 unresolved_conformance=unresolved, phase5_status=phase5,
                 exec_mutations_holding=(),
                 exec_mutations_tree_suspect=False,
                 plan_checks_holding=plan_checks_holding,
                 conformance_fix_note=conformance_fix.hold_note(res.conformance_fix),
-                plan_auto_merge_false=plan.auto_merge_false, headless=headless,
-                plan_auto_merge_value=getattr(plan, "auto_merge_value", None),
-                owner_approval=_owner_approval,
-                plan_hold_triggers=getattr(plan, "hold_triggers", ()),
-                sql_equivalence_evidence=sql_equivalence.arm_input_value(
-                    getattr(plan, "hold_triggers", ()), worktree, git.branch(), cls.files),
+                headless=headless,
+                golden_change=getattr(plan, "golden_change", ""),
+                legacy_golden_token=getattr(plan, "legacy_golden_token", ""),
                 # conformance_files() lists both sides of a rename, so each must pass the allowlist.
-                trace_pinned_evidence=trace_pinned.arm_input_value(
-                    getattr(plan, "hold_triggers", ()), worktree, git.branch(),
-                    git.conformance_files()),
+                trace_pinned_evidence=trace_pinned.arm_input_value(worktree, git.branch(), git.conformance_files()),
                 parity_lane=parity_lane.arm_input_value(worktree, git.branch(), git.conformance_files),
                 branch=git.branch(),
                 dep_state_lookup=lambda n: gh.pr_state(n),
-                # The slim seat's terminal word feeds condition (7)'s docs-refresh check.
-                # "" (the seat did not run) holds there.
+                # The slim seat's terminal word; "" means the seat did not run.
                 review_terminal=_slim_terminal(res),
                 current_tree=git.head_tree(),   # read here, after every commit this run makes
                 unresolved_findings=gh.unresolved_findings(pr) if live else [],
@@ -2802,7 +2788,6 @@ def _should_resolve_behind(live: bool, pr, decision, outcome) -> bool:
 UNFIXED_FINDINGS_LABEL = "maintenance"
 PR_URL_PREFIX = "https://github.com/a-jay85/IBL5/pull/"
 GOLDEN_LINE_RE = re.compile(r"^[ \t]*golden-change:", re.IGNORECASE | re.MULTILINE)
-GOLDEN_PLAN_TOKENS = ("golden-snapshot", "golden-new", "trace-pinned")
 
 
 def _unfixed_finding_items(res: RunResult, inputs) -> list[str]:
@@ -2978,23 +2963,24 @@ def _slim_state(git, gh, llm, worktree, plan, res, pr, log) -> dict:
 
 
 def _golden_change_reason(inputs, branch: str) -> str | None:
-    """The `Golden-change:` reason post-plan can vouch for, or None without evidence.
+    """The `Golden-change:` reason post-plan can vouch for, or None without one.
 
-    Evidence is a trace-pinned lift, a parity-lane lift, or a plan `hold_trigger` in
-    GOLDEN_PLAN_TOKENS. A plan token counts on its own, as the plan's declared intent:
-    `trace-pinned` yields a reason even when its trace evidence is not "ok".
+    Order: the plan's `golden_change:` reason word for word, then a trace-pinned lift, then a
+    parity-lane lift, then a golden token an older plan named in `hold_trigger:`. A plan reason
+    the Meta checks guard would reject (`golden_reason_usable`) falls through to the next one.
     """
     golden, jsb = _armable_mod._golden_flags(inputs)
     if not (golden or jsb):
         return None
+    if golden_reason_usable(getattr(inputs, "golden_change", "")):
+        return inputs.golden_change
     if _armable_mod.trace_pinned_lifts(inputs):
         return f"trace-pinned evidence engine/trace-evidence/{branch}.json"
     if _armable_mod.parity_lane_lifts(inputs):
         return f"JSB parity lane branch {branch}"
-    tokens = set(inputs.plan_hold_triggers or ())
-    for token in GOLDEN_PLAN_TOKENS:
-        if token in tokens:
-            return f"plan declares hold_trigger {token}"
+    token = getattr(inputs, "legacy_golden_token", "") or ""
+    if token:
+        return f"plan declares hold_trigger {token}"
     return None
 
 

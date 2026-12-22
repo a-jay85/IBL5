@@ -175,14 +175,20 @@ def test_evaluate_holds_on_golden_replay_verdict(repo, monkeypatch):
 def test_arm_input_value_ok_on_full_evidence(repo, monkeypatch):
     root, _ = repo
     monkeypatch.setattr(tp, "run_go_test", _fake_go())
-    assert tp.arm_input_value(("trace-pinned",), root, BRANCH, CHANGED) == "ok"
+    assert tp.arm_input_value(root, BRANCH, CHANGED) == "ok"
 
 
-def test_arm_input_value_not_applicable_without_token(repo, monkeypatch):
+def test_arm_input_value_without_record_is_unchecked(tmp_path):
+    assert not tp.evidence_path(tmp_path, BRANCH).exists()
+    assert tp.arm_input_value(tmp_path, BRANCH, CHANGED) == "unchecked"
+
+
+def test_arm_input_value_bad_record_is_not_ok(repo, monkeypatch):
     root, _ = repo
     monkeypatch.setattr(tp, "run_go_test", _fake_go())
-    assert tp.arm_input_value(("golden-new",), root, BRANCH, CHANGED) == "not-applicable"
-    assert tp.arm_input_value((), root, BRANCH, CHANGED) == "not-applicable"
+    assert tp.arm_input_value(root, BRANCH, CHANGED) == "ok"
+    tp.evidence_path(root, BRANCH).write_text("{not json")
+    assert tp.arm_input_value(root, BRANCH, CHANGED) != "ok"
 
 
 def test_arm_input_value_never_raises(repo, monkeypatch):
@@ -191,7 +197,7 @@ def test_arm_input_value_never_raises(repo, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("x")
     monkeypatch.setattr(tp, "resolve_base", boom)
-    assert tp.arm_input_value(("trace-pinned",), root, BRANCH, CHANGED) == "error: RuntimeError"
+    assert tp.arm_input_value(root, BRANCH, CHANGED) == "error: RuntimeError"
 
 
 # ---- evidence file ----
@@ -1079,7 +1085,6 @@ def test_repo_entry_without_host_unchanged(repo):
 PORT_BRANCH = "jsb-port-pl-0027-r1"
 PORT_EVIDENCE = f"engine/trace-evidence/{PORT_BRANCH}.json"
 PORT_CHANGED = [ENGINE_FILE, TEST_FILE, GOLDEN, PORT_EVIDENCE]
-TRIGGERS = ("trace-pinned",)
 
 
 def _port_repo(tmp_path):
@@ -1127,9 +1132,9 @@ def test_arm_port_branch_holds_when_replay_unchanged(tmp_path, monkeypatch):
     root, _ = _port_repo(tmp_path)
     monkeypatch.setattr(tp, "run_go_test", _fake_go())
     seam = _progress_seam(tmp_path, _first(), _first())
-    value = tp.arm_input_value(TRIGGERS, root, PORT_BRANCH, PORT_CHANGED, progress=seam)
+    value = tp.arm_input_value(root, PORT_BRANCH, PORT_CHANGED, progress=seam)
     assert value == "replay-no-progress:pl-0027:day1:game0:draw0:matched0"
-    inp = inputs(classification=classify([ENGINE_FILE, GOLDEN], ""), plan_hold_triggers=TRIGGERS,
+    inp = inputs(classification=classify([ENGINE_FILE, GOLDEN], ""),
                  trace_pinned_evidence=value)
     assert trace_pinned_lifts(inp) is False
 
@@ -1138,28 +1143,38 @@ def test_arm_port_branch_clears_when_replay_advances(tmp_path, monkeypatch):
     root, _ = _port_repo(tmp_path)
     monkeypatch.setattr(tp, "run_go_test", _fake_go())
     seam = _progress_seam(tmp_path, _first(), _first(gi=12))
-    assert tp.arm_input_value(TRIGGERS, root, PORT_BRANCH, PORT_CHANGED, progress=seam) == "ok"
+    assert tp.arm_input_value(root, PORT_BRANCH, PORT_CHANGED, progress=seam) == "ok"
 
 
 def test_arm_port_branch_holds_when_replay_cannot_run(tmp_path, monkeypatch):
     root, _ = _port_repo(tmp_path)
     monkeypatch.setattr(tp, "run_go_test", _fake_go())
-    assert tp.arm_input_value(TRIGGERS, root, PORT_BRANCH, PORT_CHANGED) \
+    assert tp.arm_input_value(root, PORT_BRANCH, PORT_CHANGED) \
         == "replay-unavailable:no-jsb-native"
 
 
 def test_arm_port_branch_skips_replay_when_pin_fails(tmp_path, monkeypatch):
     root, _ = _make_repo(tmp_path)
     monkeypatch.setattr(tp, "run_go_test", _fake_go())
-    value = tp.arm_input_value(TRIGGERS, root, PORT_BRANCH, PORT_CHANGED, progress=_raising_seam)
-    assert value == "evidence-missing"
+    value = tp.arm_input_value(root, PORT_BRANCH, PORT_CHANGED, progress=_raising_seam)
+    assert value == "unchecked"
+
+
+def test_arm_port_branch_skips_replay_when_record_is_bad(tmp_path, monkeypatch):
+    root, _ = _make_repo(tmp_path)
+    monkeypatch.setattr(tp, "run_go_test", _fake_go())
+    path = tp.evidence_path(root, PORT_BRANCH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    value = tp.arm_input_value(root, PORT_BRANCH, PORT_CHANGED, progress=_raising_seam)
+    assert value != "ok" and not value.startswith("error:")
 
 
 def test_arm_non_port_branch_never_runs_replay(repo, monkeypatch):
     root, _ = repo
     assert not BRANCH.startswith(tp.PORT_PREFIX)
     monkeypatch.setattr(tp, "run_go_test", _fake_go())
-    assert tp.arm_input_value(TRIGGERS, root, BRANCH, CHANGED, progress=_raising_seam) == "ok"
+    assert tp.arm_input_value(root, BRANCH, CHANGED, progress=_raising_seam) == "ok"
 
 
 def test_arm_progress_exception_fails_closed(tmp_path, monkeypatch):
@@ -1168,5 +1183,5 @@ def test_arm_progress_exception_fails_closed(tmp_path, monkeypatch):
 
     def boom(*args):
         raise RuntimeError("x")
-    assert tp.arm_input_value(TRIGGERS, root, PORT_BRANCH, PORT_CHANGED, progress=boom) \
+    assert tp.arm_input_value(root, PORT_BRANCH, PORT_CHANGED, progress=boom) \
         == "error: RuntimeError"

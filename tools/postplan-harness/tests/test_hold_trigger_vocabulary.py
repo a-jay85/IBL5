@@ -1,15 +1,18 @@
-"""Pin bin/lib/hold-trigger-tokens.txt to armable.py and to bin/check-plan gate [H].
+"""Pin bin/lib/hold-trigger-tokens.txt and bin/check-plan gate [H].
 
-The token file is the list bash reads; armable.py keeps its frozensets. These tests
-turn drift between the two (or the plan-skill paragraph) into a red test.
+The token file is the list bash reads. These tests turn drift between it, the sets
+below and the plan-skill paragraph into a red test. Arming reads no token (ADR-0364).
 """
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from harness.armable import (CLEARABLE_PLAN_TRIGGERS, OWNER_HELD_PLAN_TRIGGERS,
-                             SELF_CLEARED_PLAN_TRIGGERS)
+CLEARABLE = {"security-surface", "gate-weakening", "golden-snapshot", "sql-equivalent"}
+OWNER_HELD = {"ui", "truly-manual", "schema", "merge-rule", "gate-removal", "one-way",
+              "unresolved-fork", "other", "bootstrap-hazard", "security-irreducible",
+              "golden-new"}
+SELF_CLEARED = {"trace-pinned"}
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 TOKEN_FILE = REPO_ROOT / "bin" / "lib" / "hold-trigger-tokens.txt"
@@ -35,13 +38,12 @@ def _token_file_sets():
 
 
 def _all_tokens():
-    return sorted(CLEARABLE_PLAN_TRIGGERS | OWNER_HELD_PLAN_TRIGGERS)
+    return sorted(CLEARABLE | OWNER_HELD)
 
 
-def test_token_file_matches_armable_sets():
-    sets = _token_file_sets()
-    assert sets["clearable"] == set(CLEARABLE_PLAN_TRIGGERS)
-    assert sets["owner-held"] == set(OWNER_HELD_PLAN_TRIGGERS)
+def test_token_file_matches_expected_sets():
+    assert _token_file_sets() == {"clearable": CLEARABLE, "owner-held": OWNER_HELD,
+                                  "self-cleared": SELF_CLEARED}
 
 
 def test_token_file_sets_are_disjoint():
@@ -49,15 +51,9 @@ def test_token_file_sets_are_disjoint():
     assert not (sets["clearable"] & sets["owner-held"])
 
 
-def test_self_cleared_tokens_match_vocabulary_file():
-    assert _token_file_sets()["self-cleared"] == set(SELF_CLEARED_PLAN_TRIGGERS)
-    assert SELF_CLEARED_PLAN_TRIGGERS == frozenset({"trace-pinned"})
-
-
 def test_self_cleared_disjoint_from_other_sets():
     sets = _token_file_sets()
     assert not (sets["self-cleared"] & (sets["clearable"] | sets["owner-held"]))
-    assert not (SELF_CLEARED_PLAN_TRIGGERS & (CLEARABLE_PLAN_TRIGGERS | OWNER_HELD_PLAN_TRIGGERS))
 
 
 def test_validate_and_write_lists_every_token():
@@ -116,6 +112,7 @@ def test_check_plan_rejects_near_miss_hold_trigger_forms(tmp_path, frontmatter_e
 @pytest.mark.parametrize("line", [
     pytest.param("hold_trigger: Gate-Weakening", id="upper"),
     pytest.param("hold_trigger: gate-weakening,", id="trailing_comma"),
+    pytest.param("hold_trigger: gate-weakening,, other", id="empty_middle_token"),
 ])
 def test_check_plan_accepts_case_and_trailing_comma_variants(tmp_path, line):
     out = _run_check_plan(tmp_path, EVENTS_REVIEW_FRONTMATTER + [line])

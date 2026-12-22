@@ -92,7 +92,7 @@ def git_shim(tmp_path, monkeypatch):
 
 
 def _plan():
-    return types.SimpleNamespace(found=False, path="", auto_merge_false=False)
+    return types.SimpleNamespace(found=False, path="")
 
 
 def _cleanup_verdicts(*suffixes):

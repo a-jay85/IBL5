@@ -1,4 +1,4 @@
-"""A run with an advisory hold (condition 7, plan_auto_merge_false) still arms its PR.
+"""A run with an advisory hold (condition 3, unresolved MISSING items) still arms its PR.
 
 Replay runs drive runner.run() to SHIPPED_ARMED, then read the Fake gh action log. The
 sticky builder test pins the advisory-notes wording.
@@ -31,11 +31,11 @@ CANNED = {
     "manual-classify": [],
 }
 
-HOLD_7_PLAN = "---\nauto_merge: false\n---\n# Synthetic plan\n\nBody with no matrix.\n"
+HOLD_3_PLAN = "---\nstatus: ready\n---\n# Synthetic plan\n\n## Verification Matrix\n\n| Behavior | Test type | Test |\n|---|---|---|\n| saves | PHPUnit | `ibl5/tests/Unit/MissingTest.php` |\n"
 CLEAN_PLAN = "# Synthetic plan\n\nBody with no matrix and no frontmatter.\n"
 
 
-def _fixture(plan=HOLD_7_PLAN, **over):
+def _fixture(plan=HOLD_3_PLAN, **over):
     fx = {
         "slug": SLUG,
         "diff": "diff --git a/ibl5/classes/Trade/TradeService.php b/ibl5/classes/Trade/TradeService.php\n+<?php echo 1;\n",
@@ -81,8 +81,8 @@ def _names(out):
 
 
 def test_held_run_still_arms_and_never_disarms(tmp_path):
-    """Condition 7 (plan sets auto_merge: false) is advisory now: the run arms."""
-    res, out = _run(tmp_path, HOLD_7_PLAN)
+    """Condition 3 (a planned test missing from the diff) is advisory now: the run arms."""
+    res, out = _run(tmp_path, HOLD_3_PLAN)
     assert res.terminal == TerminalState.SHIPPED_ARMED
     names = _names(out)
     assert names.count("pr_disable_auto_merge") == 0
@@ -105,9 +105,9 @@ def _sticky(tmp_path, decision):
 
 def test_held_sticky_says_armed_and_lists_advisory_holds(tmp_path):
     held = types.SimpleNamespace(armed=False, holds=[types.SimpleNamespace(
-        number=7, name="plan-auto-merge-hold", reason="plan sets auto_merge: false")])
+        number=3, name="unresolved-MISSING-items", reason="MISSING: t.php")])
     body = _sticky(tmp_path, held)
     assert "auto-merge armed" in body
     assert "Advisory review notes (these do not hold the merge):" in body
-    assert "plan-auto-merge-hold" in body
+    assert "unresolved-MISSING-items" in body
     assert DISARM_LINE not in body

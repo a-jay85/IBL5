@@ -22,6 +22,9 @@ class VotingControllerTest extends ModuleEntryPointTestCase
     /** Number of buffers PageLayout::footer() popped during the last runAction(). */
     private int $footerCount = 0;
 
+    /** @var list<string> Undefined-array-key warnings raised by the last captureSubmission(). */
+    private array $undefinedKeyWarnings = [];
+
     public function testMainRendersResultsExpanderForAdmin(): void
     {
         $this->arrangeSeason();
@@ -318,6 +321,197 @@ class VotingControllerTest extends ModuleEntryPointTestCase
         $this->assertStringNotContainsString('voting-submission-error', $out);
     }
 
+    public function testSubmitAsgVoteSavesEachPickInItsOwnSlot(): void
+    {
+        $captured = $this->captureSubmission('asg_vote', [
+            'ECF' => ['ecf-0', 'ecf-1', 'ecf-2', 'ecf-3'],
+            'ECB' => ['ecb-0', 'ecb-1', 'ecb-2', 'ecb-3'],
+            'WCF' => ['wcf-0', 'wcf-1', 'wcf-2', 'wcf-3'],
+            'WCB' => ['wcb-0', 'wcb-1', 'wcb-2', 'wcb-3'],
+        ]);
+
+        $ballot = [
+            'east_f1' => 'ecf-0', 'east_f2' => 'ecf-1', 'east_f3' => 'ecf-2', 'east_f4' => 'ecf-3',
+            'east_b1' => 'ecb-0', 'east_b2' => 'ecb-1', 'east_b3' => 'ecb-2', 'east_b4' => 'ecb-3',
+            'west_f1' => 'wcf-0', 'west_f2' => 'wcf-1', 'west_f3' => 'wcf-2', 'west_f4' => 'wcf-3',
+            'west_b1' => 'wcb-0', 'west_b2' => 'wcb-1', 'west_b3' => 'wcb-2', 'west_b4' => 'wcb-3',
+        ];
+        $raw = [
+            'ECF' => ['ecf-0', 'ecf-1', 'ecf-2', 'ecf-3'],
+            'ECB' => ['ecb-0', 'ecb-1', 'ecb-2', 'ecb-3'],
+            'WCF' => ['wcf-0', 'wcf-1', 'wcf-2', 'wcf-3'],
+            'WCB' => ['wcb-0', 'wcb-1', 'wcb-2', 'wcb-3'],
+        ];
+        $this->assertSame(['Test Team', $ballot, $raw], $captured);
+    }
+
+    /** @return array<string, array{array<int, mixed>, list<string>, list<string>}> posted group, four saved slots, raw list */
+    public static function asgMixedSlotProvider(): array
+    {
+        return [
+            'strings in slots 1 and 3' => [['first', ['nested'], 'third', 42], ['first', '', 'third', ''], ['first', 'third']],
+            'strings in slots 2 and 4' => [[42, 'second', ['nested'], 'fourth'], ['', 'second', '', 'fourth'], ['second', 'fourth']],
+        ];
+    }
+
+    /**
+     * @param array<int, mixed> $group
+     * @param list<string> $slots
+     * @param list<string> $rawList
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('asgMixedSlotProvider')]
+    public function testSubmitAsgVoteSavesOnlyStringPicksInTheirSlots(array $group, array $slots, array $rawList): void
+    {
+        $captured = $this->captureSubmission('asg_vote', ['ECF' => $group, 'ECB' => $group, 'WCF' => $group, 'WCB' => $group]);
+
+        $ballot = [];
+        foreach (['east_f', 'east_b', 'west_f', 'west_b'] as $prefix) {
+            foreach ($slots as $index => $value) {
+                $ballot[$prefix . ($index + 1)] = $value;
+            }
+        }
+        $this->assertSame(['Test Team', $ballot, ['ECF' => $rawList, 'ECB' => $rawList, 'WCF' => $rawList, 'WCB' => $rawList]], $captured);
+    }
+
+    /** @return array<string, array{array<string, string>}> posted data with no usable All-Star group */
+    public static function asgUnusableGroupProvider(): array
+    {
+        return [
+            'no group posted' => [[]],
+            'every group is a string' => [['ECF' => 'x', 'ECB' => 'x', 'WCF' => 'x', 'WCB' => 'x']],
+        ];
+    }
+
+    /** @param array<string, string> $post */
+    #[\PHPUnit\Framework\Attributes\DataProvider('asgUnusableGroupProvider')]
+    public function testSubmitAsgVoteWithNoUsableGroupsSavesEmptySlots(array $post): void
+    {
+        $captured = $this->captureSubmission('asg_vote', $post);
+
+        $ballot = [
+            'east_f1' => '', 'east_f2' => '', 'east_f3' => '', 'east_f4' => '',
+            'east_b1' => '', 'east_b2' => '', 'east_b3' => '', 'east_b4' => '',
+            'west_f1' => '', 'west_f2' => '', 'west_f3' => '', 'west_f4' => '',
+            'west_b1' => '', 'west_b2' => '', 'west_b3' => '', 'west_b4' => '',
+        ];
+        $this->assertSame(['Test Team', $ballot, ['ECF' => [], 'ECB' => [], 'WCF' => [], 'WCB' => []]], $captured);
+    }
+
+    public function testSubmitAsgVoteKeepsFifthPickOutOfSlotsButInRawList(): void
+    {
+        $captured = $this->captureSubmission('asg_vote', ['ECF' => ['ecf-0', 'ecf-1', 'ecf-2', 'ecf-3', 'ecf-4']]);
+
+        $ballot = [
+            'east_f1' => 'ecf-0', 'east_f2' => 'ecf-1', 'east_f3' => 'ecf-2', 'east_f4' => 'ecf-3',
+            'east_b1' => '', 'east_b2' => '', 'east_b3' => '', 'east_b4' => '',
+            'west_f1' => '', 'west_f2' => '', 'west_f3' => '', 'west_f4' => '',
+            'west_b1' => '', 'west_b2' => '', 'west_b3' => '', 'west_b4' => '',
+        ];
+        $raw = ['ECF' => ['ecf-0', 'ecf-1', 'ecf-2', 'ecf-3', 'ecf-4'], 'ECB' => [], 'WCF' => [], 'WCB' => []];
+        $this->assertSame(['Test Team', $ballot, $raw], $captured);
+    }
+
+    public function testSubmitEoyVoteSavesEachPickInItsOwnSlot(): void
+    {
+        $captured = $this->captureSubmission('eoy_vote', [
+            'MVP' => [1 => 'mvp-1', 2 => 'mvp-2', 3 => 'mvp-3'],
+            'Six' => [1 => 'six-1', 2 => 'six-2', 3 => 'six-3'],
+            'ROY' => [1 => 'roy-1', 2 => 'roy-2', 3 => 'roy-3'],
+            'GM' => [1 => 'gm-1', 2 => 'gm-2', 3 => 'gm-3'],
+        ]);
+
+        $ballot = [
+            'mvp_1' => 'mvp-1', 'mvp_2' => 'mvp-2', 'mvp_3' => 'mvp-3',
+            'six_1' => 'six-1', 'six_2' => 'six-2', 'six_3' => 'six-3',
+            'roy_1' => 'roy-1', 'roy_2' => 'roy-2', 'roy_3' => 'roy-3',
+            'gm_1' => 'gm-1', 'gm_2' => 'gm-2', 'gm_3' => 'gm-3',
+        ];
+        $this->assertSame(['Test Team', $ballot], $captured);
+    }
+
+    /** @return array<string, array{array<int, mixed>, list<string>}> posted group, three saved slots */
+    public static function eoyMixedSlotProvider(): array
+    {
+        return [
+            'strings in picks 1 and 3' => [[1 => 'first', 2 => ['nested'], 3 => 'third'], ['first', '', 'third']],
+            'string in pick 2' => [[1 => 42, 2 => 'second', 3 => ['nested']], ['', 'second', '']],
+        ];
+    }
+
+    /**
+     * @param array<int, mixed> $group
+     * @param list<string> $slots
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('eoyMixedSlotProvider')]
+    public function testSubmitEoyVoteSavesOnlyStringPicksInTheirSlots(array $group, array $slots): void
+    {
+        $captured = $this->captureSubmission('eoy_vote', ['MVP' => $group, 'Six' => $group, 'ROY' => $group, 'GM' => $group]);
+
+        $ballot = [];
+        foreach (['mvp_', 'six_', 'roy_', 'gm_'] as $prefix) {
+            foreach ($slots as $index => $value) {
+                $ballot[$prefix . ($index + 1)] = $value;
+            }
+        }
+        $this->assertSame(['Test Team', $ballot], $captured);
+    }
+
+    /** @return array<string, array{array<string, string>}> posted data with no usable end-of-year group */
+    public static function eoyUnusableGroupProvider(): array
+    {
+        return [
+            'no group posted' => [[]],
+            'every group is a string' => [['MVP' => 'abcd', 'Six' => 'abcd', 'ROY' => 'abcd', 'GM' => 'abcd']],
+        ];
+    }
+
+    /** @param array<string, string> $post */
+    #[\PHPUnit\Framework\Attributes\DataProvider('eoyUnusableGroupProvider')]
+    public function testSubmitEoyVoteWithNoUsableGroupsSavesEmptySlots(array $post): void
+    {
+        $captured = $this->captureSubmission('eoy_vote', $post);
+
+        $ballot = [
+            'mvp_1' => '', 'mvp_2' => '', 'mvp_3' => '',
+            'six_1' => '', 'six_2' => '', 'six_3' => '',
+            'roy_1' => '', 'roy_2' => '', 'roy_3' => '',
+            'gm_1' => '', 'gm_2' => '', 'gm_3' => '',
+        ];
+        $this->assertSame(['Test Team', $ballot], $captured);
+    }
+
+    public function testSubmitEoyVoteOnFailureRedisplaysEachPickInItsOwnSlot(): void
+    {
+        $this->arrangeSeason();
+
+        /** @var array<string, array<int, string>> $redisplayed */
+        $redisplayed = [];
+        $ballotView = self::createMock(\Voting\Contracts\VotingBallotViewInterface::class);
+        $ballotView->expects($this->once())->method('renderBallotForm')->willReturnCallback(
+            static function (string $formAction, string $voterTeamName, int $teamid, string $phase, array $categories, array $selections = []) use (&$redisplayed): string {
+                $redisplayed = $selections;
+                return '';
+            },
+        );
+
+        $svc = self::createStub(\Voting\Contracts\VotingSubmissionServiceInterface::class);
+        $svc->method('submitEoyVote')->willReturn(\Voting\SubmissionResult::withErrors(['Rejected.']));
+
+        $picks = [
+            'MVP' => [1 => 'mvp-1', 2 => 'mvp-2', 3 => 'mvp-3'],
+            'Six' => [1 => 'six-1', 2 => 'six-2', 3 => 'six-3'],
+            'ROY' => [1 => 'roy-1', 2 => 'roy-2', 3 => 'roy-3'],
+            'GM' => [1 => 'gm-1', 2 => 'gm-2', 3 => 'gm-3'],
+        ];
+        $controller = $this->makeController($ballotView, isAdmin: false, results: null, submissionService: $svc);
+        $_POST = $picks;
+        $this->stubCsrfToken('eoy_vote');
+
+        $this->runAction($controller, static fn (\Voting\VotingController $c) => $c->submitEoyVote('testgm'));
+
+        $this->assertSame($picks, $redisplayed);
+    }
+
     private function runMain(\Voting\VotingController $controller, string $user): string
     {
         return $this->runAction($controller, static fn (\Voting\VotingController $c) => $c->main($user));
@@ -348,6 +542,66 @@ class VotingControllerTest extends ModuleEntryPointTestCase
         }
 
         return (string) ob_get_clean();
+    }
+
+    /**
+     * Posts one ballot and returns the arguments the submission service received.
+     * The warning recorder catches a slot read that skips its `?? null` guard,
+     * which changes no saved value and shows up only as a PHP warning.
+     *
+     * @param 'asg_vote'|'eoy_vote' $formName
+     * @param array<string, mixed> $post
+     * @return list<mixed>
+     */
+    private function captureSubmission(string $formName, array $post): array
+    {
+        $this->arrangeSeason();
+
+        /** @var list<mixed> $captured */
+        $captured = [];
+        $record = static function (mixed ...$args) use (&$captured): \Voting\SubmissionResult {
+            $captured = array_values($args);
+            return \Voting\SubmissionResult::success();
+        };
+
+        $svc = self::createMock(\Voting\Contracts\VotingSubmissionServiceInterface::class);
+        $svc->expects($this->once())
+            ->method($formName === 'asg_vote' ? 'submitAsgVote' : 'submitEoyVote')
+            ->willReturnCallback($record);
+
+        $controller = $this->makeController(
+            self::createStub(\Voting\Contracts\VotingBallotViewInterface::class),
+            isAdmin: false,
+            results: null,
+            submissionService: $svc,
+        );
+        $_POST = $post;
+        $this->stubCsrfToken($formName);
+
+        $this->undefinedKeyWarnings = [];
+        $previousHandler = null;
+        $previousHandler = set_error_handler(function (int $severity, string $message, string $file = '', int $line = 0) use (&$previousHandler): bool {
+            if (!str_starts_with($message, 'Undefined array key')) {
+                // Other warnings go on to PHPUnit's handler so failOnWarning still sees them.
+                return $previousHandler !== null && $previousHandler($severity, $message, $file, $line) !== false;
+            }
+            $this->undefinedKeyWarnings[] = $message;
+            return true;
+        }, E_WARNING);
+        try {
+            $this->runAction(
+                $controller,
+                static fn (\Voting\VotingController $c) => $formName === 'asg_vote'
+                    ? $c->submitAsgVote('testgm')
+                    : $c->submitEoyVote('testgm'),
+            );
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertSame([], $this->undefinedKeyWarnings);
+
+        return $captured;
     }
 
     private function stubCsrfToken(string $formName): void

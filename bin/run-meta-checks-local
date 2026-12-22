@@ -650,12 +650,12 @@ if [ "$STAGE" = "pre-push" ]; then
 
     # Filtered hard gates (rows 8-11)
     run_filtered_step "check-numbering"            hard "numbering" "$BIN/check-numbering" "--since=$BASE"
-    run_filtered_step "check-e2e-hygiene"          hard "e2ehygiene" "$BIN/check-e2e-hygiene" --pr
+    run_filtered_step "check-e2e-hygiene"          hard "e2ehygiene" "$BIN/check-e2e-hygiene" --pr --base "$BASE"
     run_filtered_step "check-e2e-fa-offers-owner"  hard "e2ehygiene" "$BIN/check-e2e-fa-offers-owner"
     run_filtered_step "check-e2e-mutator-isolation" hard "e2ehygiene" "$BIN/check-e2e-mutator-isolation"
 
     # Advisory path-gated (rows 12-13)
-    run_filtered_step "check-hot-files"  advisory "hotfiles" "$BIN/check-hot-files" --pr
+    run_filtered_step "check-hot-files"  advisory "hotfiles" "$BIN/check-hot-files" --pr --base "$BASE"
     run_filtered_step "test-check-missing-style" advisory "missingstyle" "$BIN/test-check-missing-style"
 
     # Reviewer eval: corpus blame check (hard) and the score-owed note

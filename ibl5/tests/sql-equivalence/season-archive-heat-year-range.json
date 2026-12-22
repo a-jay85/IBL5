@@ -1,0 +1,13 @@
+{
+  "after_digest": "a956d4ae643db78026ecaba5e367031a2161fa88b38f55fda84f298711af04d4",
+  "before_digest": "a956d4ae643db78026ecaba5e367031a2161fa88b38f55fda84f298711af04d4",
+  "bind_tests": [
+    "ibl5/tests/SeasonArchive/SeasonArchiveTeamAwardsSqlPinTest.php::teamAwardsByYearBindsTypedParametersInOrder"
+  ],
+  "cases": 24,
+  "schema": 1,
+  "sources": {
+    "ibl5/classes/SeasonArchive/SeasonArchiveRepository.php": "5951ccfb48cff68a36a1b6c4f8f42dfb7bc86402"
+  },
+  "status": "pass"
+}

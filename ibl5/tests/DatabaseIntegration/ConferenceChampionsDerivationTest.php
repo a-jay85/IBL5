@@ -182,13 +182,14 @@ final class ConferenceChampionsDerivationTest extends DatabaseTestCase
     /**
      * Bind-order lock for the Phase 5 SeasonArchiveRepository conference branch.
      *
-     * getTeamAwardsByYear(int $year, int $heatYear) binds four parameters:
-     *   1. $year     → ibl_team_awards WHERE year = ?
-     *   2. $year     → Champions branch WHERE psr.year = ?
-     *   3. $year     → Conference branch WHERE psr.year = ?  ← the new bind
-     *   4. $heatYear → HEAT branch WHERE YEAR(game_date) = ?
+     * getTeamAwardsByYear(int $year, int $heatYear) binds five parameters:
+     *   1. $year                → ibl_team_awards WHERE year = ?
+     *   2. $year                → Champions branch WHERE psr.year = ?
+     *   3. $year                → Conference branch WHERE psr.year = ?  ← the new bind
+     *   4. Jan 1, $heatYear     → HEAT branch WHERE game_date >= ?
+     *   5. Jan 1, $heatYear + 1 → HEAT branch WHERE game_date < ?
      *
-     * If bind 3 and 4 are swapped (the defect), the conference branch receives
+     * If the conference branch receives the HEAT year (the defect), it gets
      * $heatYear = 2098 and returns 2098 winners (Cougars, Diesels) instead of
      * 2099 winners (Metros, Stars). The defect is silent: query compiles, binds,
      * and returns a full plausible award list for the wrong season.

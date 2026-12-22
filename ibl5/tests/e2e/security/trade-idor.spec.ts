@@ -237,8 +237,7 @@ authTest.describe('Trade reject IDOR: a non-party cannot delete an offer (D-05)'
       // --- Flip the ACTING team to the non-party via _test_team. The CSRF token is
       // session-bound so it stays valid (same technique as the D-03 guard test);
       // resolveActingTeam() now returns the non-party, so assertActingTeamIsParty()
-      // must fail and short-circuit BEFORE deleteTradeOffer() runs. teamRejecting is
-      // attacker-controlled and used only for the Discord DM — the gate ignores it. ---
+      // must fail and short-circuit BEFORE deleteTradeOffer() runs. ---
       const host = new URL(page.url()).hostname;
       await context.addCookies([{ name: '_test_team', value: nonParty!, domain: host, path: '/' }]);
 
@@ -246,8 +245,6 @@ authTest.describe('Trade reject IDOR: a non-party cannot delete an offer (D-05)'
         form: {
           _csrf_token: rejectToken,
           offer: String(targetOfferId),
-          teamRejecting: nonParty!,
-          teamReceiving: offerPartner,
         },
         maxRedirects: 0,
       });

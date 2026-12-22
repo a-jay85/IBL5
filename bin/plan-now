@@ -766,7 +766,11 @@ run_backlog_issue() {
             ''|.|:|.\ *|:\ *|\ \(*) ;;
             *) return 0 ;;
         esac
-        [[ ! "${BASH_REMATCH[8]}" =~ $starts_piece ]] || return 0
+        local after="${BASH_REMATCH[8]}" title='^[(]([^()]|[(][^()]*[)])*[)]'
+        [[ ! "$after" =~ $starts_piece ]] || return 0
+        # A title may name a step. Text after the title may not.
+        [[ ! "$after" =~ $title ]] || after="${after:${#BASH_REMATCH[0]}}"
+        [[ ! "$after" =~ $has_piece ]] || return 0
     elif [[ "$line" =~ $paren ]]; then
         n="${BASH_REMATCH[4]}"
         [[ ! "$line" =~ $has_piece ]] || return 0

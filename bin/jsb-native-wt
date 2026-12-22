@@ -11,6 +11,7 @@ source "$SCRIPT_ROOT/bin/lib/git-helpers.sh"
 WT="" BRANCH="" FULL=0
 for arg in "$@"; do
     case "$arg" in
+        -h|--help) sed -n '2,4s/^# //p' "$0"; exit 0 ;;
         --with-recordings) FULL=1 ;;
         -*) usage ;;
         *) if [ -z "$WT" ]; then WT="$arg"; elif [ -z "$BRANCH" ]; then BRANCH="$arg"; else usage; fi ;;

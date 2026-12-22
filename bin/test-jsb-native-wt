@@ -144,6 +144,9 @@ h_eq "usage_errors: missing branch exits 2" 2 "$RC"
 run_helper "$WT" b-usage extra
 h_eq "usage_errors: third positional exits 2" 2 "$RC"
 nothing_made "usage_errors: third positional" b-usage
+run_helper --help
+h_eq "usage_errors: --help exits 0" 0 "$RC"
+h_eq "usage_errors: --help prints the usage line" 1 "$(grep -c '^Usage: bin/jsb-native-wt ' <<<"$OUT")"
 
 # existing_dest_refused
 mkwt exists

@@ -13,7 +13,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
 {
     public function testGenerateNextTradeOfferIdReturnsNewId(): void
     {
-        $repo = new TradeOfferRepository($this->mockDb, 'iblhoops.net');
+        $repo = new TradeOfferRepository($this->mockDb);
         $this->mockDb->onQuery('LAST_INSERT_ID', [['id' => 7]]);
 
         $result = $repo->generateNextTradeOfferId();
@@ -23,7 +23,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
 
     public function testGenerateNextTradeOfferIdThrowsWhenIdZero(): void
     {
-        $repo = new TradeOfferRepository($this->mockDb, 'iblhoops.net');
+        $repo = new TradeOfferRepository($this->mockDb);
         $this->mockDb->onQuery('LAST_INSERT_ID', [['id' => 0]]);
 
         $this->expectException(\RuntimeException::class);
@@ -37,7 +37,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $cash = $this->createMock(TradeCashRepositoryInterface::class);
         $cash->expects($this->once())->method('deleteTradeCashByOfferId')->with(5);
 
-        $repo = new TradeOfferRepository($this->mockDb, 'iblhoops.net', $cash);
+        $repo = new TradeOfferRepository($this->mockDb, $cash);
         $repo->deleteTradeOffer(5);
 
         $log = $this->mockDb->getOperationLog();
@@ -54,7 +54,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
     public function testGetAllTradeOffersExcludesCompleted(): void
     {
         $this->mockDb->setMockTradeInfo([['tradeofferid' => 1, 'approval' => 'pending']]);
-        $repo = new TradeOfferRepository($this->mockDb, 'iblhoops.net');
+        $repo = new TradeOfferRepository($this->mockDb);
 
         $result = $repo->getAllTradeOffers();
 
@@ -64,7 +64,7 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
 
     public function testMarkTradeInfoCompletedIssuesUpdate(): void
     {
-        $repo = new TradeOfferRepository($this->mockDb, 'iblhoops.net');
+        $repo = new TradeOfferRepository($this->mockDb);
 
         $result = $repo->markTradeInfoCompleted(3);
 
@@ -72,12 +72,30 @@ class TradeOfferRepositoryTest extends WideUnitTestCase
         $this->assertQueryExecuted('UPDATE ibl_trade_info');
     }
 
-    public function testInsertTradeItemUsesTestApprovalOnLocalhost(): void
+    public function testInsertTradeItemStoresCallerApprovalTeam(): void
     {
-        $repo = new TradeOfferRepository($this->mockDb, 'localhost');
+        $captured = [];
+        $repo = $this->getMockBuilder(TradeOfferRepository::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods(['execute'])
+            ->getMock();
+        $repo->expects(self::once())
+            ->method('execute')
+            ->willReturnCallback(static function () use (&$captured): int {
+                $captured = func_get_args();
+                return 1;
+            });
 
-        $repo->insertTradeItem(1, 99, TradeItemType::Player, 'Boston', 'Denver', 'approval_value');
+        $repo->insertTradeItem(1, 99, TradeItemType::Player, 'Boston', 'Denver', 'Denver');
 
-        $this->assertQueryExecuted('INSERT INTO ibl_trade_info');
+        self::assertSame('Denver', $captured[array_key_last($captured)]);
+    }
+
+    public function testConstructorHasNoHostParameter(): void
+    {
+        $ctor = new \ReflectionMethod(TradeOfferRepository::class, '__construct');
+        $names = array_map(static fn (\ReflectionParameter $p): string => $p->getName(), $ctor->getParameters());
+        self::assertSame(['db', 'cashRepository'], $names);
+        self::assertFalse((new \ReflectionClass(TradeOfferRepository::class))->hasProperty('serverName'));
     }
 }

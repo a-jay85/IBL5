@@ -42,7 +42,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         $_SERVER['SERVER_NAME'] = 'localhost';
 
         $teamIdentity = new TeamIdentityRepository($this->db);
-        $offerRepo = new TradeOfferRepository($this->db, 'localhost');
+        $offerRepo = new TradeOfferRepository($this->db);
         $processor = new TradeProcessor($this->db, $teamIdentity);
         $validator = new TradeValidator($this->db);
         $salaryCap = new SalaryCapRepository($this->db);
@@ -136,7 +136,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->getPlayerTeamId($pidA), 'no player may move on an unauthorized accept');
         self::assertSame(2, $this->getPlayerTeamId($pidB));
         // The offer itself survives (was never processed).
-        self::assertNotSame([], (new TradeOfferRepository($this->db, 'localhost'))->getTradesByOfferId($offerId));
+        self::assertNotSame([], (new TradeOfferRepository($this->db))->getTradesByOfferId($offerId));
     }
 
     public function testDerivePartiesReadsRealRows(): void
@@ -216,7 +216,7 @@ class TradeExecutionServiceIntegrationTest extends DatabaseTestCase
     private function buildServiceWithPhase(string $phase): TradeExecutionService
     {
         $teamIdentity = new TeamIdentityRepository($this->db);
-        $offerRepo = new TradeOfferRepository($this->db, 'localhost');
+        $offerRepo = new TradeOfferRepository($this->db);
         $processor = new TradeProcessor($this->db, $teamIdentity);
         $validator = new TradeValidator($this->db);
         $salaryCap = new SalaryCapRepository($this->db);

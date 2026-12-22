@@ -121,7 +121,6 @@ class TradeOfferCapDataIntegrationTest extends DatabaseTestCase
         $offer = new TradeOffer(
             $this->db,
             new \Repositories\TeamIdentityRepository($this->db),
-            'localhost',
             null, // offerRepository  (real)
             null, // assetRepository  (real)
             null, // cashRepository   (real)

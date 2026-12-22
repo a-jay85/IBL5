@@ -58,7 +58,7 @@ class TradeProcessor implements TradeProcessorInterface
         $this->db = $db;
         $this->commonRepository = $commonRepository;
         $this->serverName = $serverName;
-        $this->offerRepository = $offerRepository ?? new TradeOfferRepository($db, $serverName);
+        $this->offerRepository = $offerRepository ?? new TradeOfferRepository($db);
         $this->assetRepository = $assetRepository ?? new TradeAssetRepository($db);
         $this->cashRepository = $cashRepository ?? new TradeCashRepository($db);
         $this->cashConsiderationRepository = $cashConsiderationRepository ?? new BuyoutLedgerRepository($db);

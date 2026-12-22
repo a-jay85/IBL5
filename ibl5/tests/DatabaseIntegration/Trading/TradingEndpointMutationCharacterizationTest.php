@@ -33,7 +33,7 @@ class TradingEndpointMutationCharacterizationTest extends DatabaseTestCase
         $this->db->commit();  // release outer tx — createTradeOffer() inserts autocommit
         $_SERVER['SERVER_NAME'] = 'localhost';
         $teamIdentityRepo = new \Repositories\TeamIdentityRepository($this->db);
-        $this->tradeOffer = new TradeOffer($this->db, $teamIdentityRepo, 'localhost');
+        $this->tradeOffer = new TradeOffer($this->db, $teamIdentityRepo);
     }
 
     protected function tearDown(): void

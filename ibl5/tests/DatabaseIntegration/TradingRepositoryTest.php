@@ -30,7 +30,7 @@ class TradingRepositoryTest extends DatabaseTestCase
     {
         parent::setUp();
         $cashRepo = new TradeCashRepository($this->db);
-        $this->offerRepo = new TradeOfferRepository($this->db, 'localhost', $cashRepo);
+        $this->offerRepo = new TradeOfferRepository($this->db, $cashRepo);
         $this->assetRepo = new TradeAssetRepository($this->db);
         $this->formRepo = new TradeFormRepository($this->db);
     }

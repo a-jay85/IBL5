@@ -153,6 +153,39 @@ class TradeDeclineControllerTest extends WideUnitTestCase
         $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
     }
 
+    public function testNotifiesTheOfferingGmAfterTheDelete(): void
+    {
+        $events = [];
+        $commonRepo = self::createStub(TeamIdentityRepositoryInterface::class);
+        $commonRepo->method('getTeamDiscordID')->willReturnCallback(
+            static function (string $team) use (&$events): int {
+                $events[] = 'lookup ' . $team;
+                return $team === 'Stars' ? 123456789 : 987654321;
+            }
+        );
+        $offerRepo = self::createStub(\Trading\Contracts\TradeOfferRepositoryInterface::class);
+        $offerRepo->method('getTradesByOfferId')->willReturn([
+            ['approval' => 'Stars', 'trade_from' => 'Metros', 'trade_to' => 'Stars'],
+        ]);
+        $offerRepo->method('deleteTradeOffer')->willReturnCallback(
+            static function (int $offerId) use (&$events): bool {
+                $events[] = 'delete ' . $offerId;
+                return true;
+            }
+        );
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->never())->method('error');
+        $responder->expects($this->once())
+            ->method('success')
+            ->with(['declined' => true, 'offering_team' => 'Metros', 'offering_gm_discord_id' => '987654321']);
+
+        $controller = new TradeDeclineController($commonRepo, $offerRepo, $this->apiKeys());
+        $controller->handle(['offerId' => '8'], [], $responder, ['discord_user_id' => '123456789']);
+
+        // Stars: authorization. First Metros: the notice. Second Metros: the response body.
+        self::assertSame(['lookup Stars', 'delete 8', 'lookup Metros', 'lookup Metros'], $events);
+    }
+
     public function testReturns403WhenDiscordIdDoesNotMatchGm(): void
     {
         $this->suppressErrorLog();

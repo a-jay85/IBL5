@@ -1,7 +1,7 @@
 ---
 name: pr-burndown
 description: "Burn down the open PRs that are stuck. A background fix job per PR rebases, fixes review findings and CI failures, and arms auto-merge unless the slim review seat holds the PR. The owner sees only the decisions that are theirs (UI sign-off, manual-test boxes, a design fork, a hold or a close) on one scoreboard page, with a full card per row and a recommended option. The owner answers in a batch."
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 ---
 
 # /pr-burndown
@@ -513,7 +513,7 @@ check, and updates only that one (ADR-0081).
 
 Count rounds per PR across runs. A round is one fix job with its re-fire. Each fix job posts a
 `pr-burndown fix round` comment when it starts, so a job that fails still counts. Start from
-`gh pr view N --json comments --jq '[.comments[].body | select(startswith("pr-burndown fix round"))] | length'`. Stop after 2 rounds that still
+`gh pr view N --json comments --jq '[.comments[] | select(.authorAssociation == "OWNER") | .body | select(startswith("pr-burndown fix round"))] | length'`. Stop after 2 rounds that still
 leave a red check, a new review finding or a NOT READY verdict. Don't start a third. A card
 shows only when the review says READY, and then offers: close it, redesign the approach,
 or arm it with the open findings filed to the backlog. Otherwise name the PR in the reply as stuck. Count rounds by job. The reviewer gives each new edge case

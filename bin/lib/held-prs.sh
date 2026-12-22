@@ -21,8 +21,9 @@ hp_is_held() {
 # hp_pick_sticky: stdin = comments JSON, one or more arrays (gh api --paginate
 # concatenates pages). Prints the body of the LAST sticky: a comment whose last line is
 # the verdict marker, so a comment quoting the marker is never picked.
+# Only an OWNER/MEMBER/COLLABORATOR comment counts; a stranger's sticky is ignored (backlog#2410).
 hp_pick_sticky() {
-    jq -rs '[ .[][]? | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z")) ] | last | .body // empty' \
+    jq -rs '[ .[][]? | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR") | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z")) ] | last | .body // empty' \
         2>/dev/null || true
 }
 

@@ -801,6 +801,15 @@ jobs:
           bin/test-check-unanchored-marker-regex
           bin/check-unanchored-marker-regex
 
+      # A marker read on a public repo must check the comment author before the
+      # body match, or a stranger's forged marker passes (backlog#2410).
+      - name: Check marker reads check the comment author
+        if: ${{ !cancelled() }}
+        run: |
+          bin/test-check-trusted-marker-comment-author-unchecked
+          bin/test-trusted-marker-readers
+          bin/check-trusted-marker-comment-author-unchecked
+
       # jq-multi-file-glob: one jq call over a glob or an array of files stops at
       # the first bad file, and 2>/dev/null or || true hides it (backlog#1719).
       # Whole-tree, no path filter.

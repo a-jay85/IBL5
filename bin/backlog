@@ -260,7 +260,7 @@ case "$CMD" in
         # Each report comment prints as "<id> <true|false>": true when its tag
         # carries the current hash. The tag must start the body, so a comment that only
         # quotes it is never matched. Fail closed: a failed lookup must not post a second copy.
-        JQ_FILTER=".[] | select(.body | startswith(\"<!-- backlog-report: $BASE sha256:\"))"
+        JQ_FILTER=".[] | select(.author_association == \"OWNER\" or .author_association == \"MEMBER\" or .author_association == \"COLLABORATOR\" or (.user.login == \"github-actions[bot]\" and .user.type == \"Bot\")) | select(.body | startswith(\"<!-- backlog-report: $BASE sha256:\"))"
         JQ_FILTER+=" | \"\\(.id) \\(.body | startswith(\"<!-- $TAG -->\"))\""
         if ! EXISTING="$("$GH" api "repos/$REPO/issues/$NUM/comments" --paginate --jq "$JQ_FILTER")"; then
             printf 'attach: could not read the comments on #%s\n' "$NUM" >&2; exit 3

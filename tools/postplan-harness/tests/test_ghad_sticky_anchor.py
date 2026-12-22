@@ -46,9 +46,9 @@ def test_none_body_is_not_sticky():
 def test_arm_body_ignores_quoted_copy(tmp_path):
     quoted = f"> READY\n> {PR_STICKY_MARKER}\n\nquoted above"
     payload = json.dumps({"comments": [
-        {"body": quoted, "viewerDidAuthor": True},
-        {"body": REAL, "viewerDidAuthor": True},
-        {"body": f"note: `{PR_STICKY_MARKER}`", "viewerDidAuthor": True},
+        {"body": quoted, "viewerDidAuthor": True, "authorAssociation": "OWNER"},
+        {"body": REAL, "viewerDidAuthor": True, "authorAssociation": "OWNER"},
+        {"body": f"note: `{PR_STICKY_MARKER}`", "viewerDidAuthor": True, "authorAssociation": "OWNER"},
     ]})
     gh = LiveGh(str(tmp_path / "out"), str(tmp_path), "my-branch")
     gh._gh = lambda *a, **k: payload

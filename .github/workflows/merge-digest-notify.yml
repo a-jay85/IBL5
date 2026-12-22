@@ -116,10 +116,11 @@ jobs:
           # edits its comment in place, but a re-opened or re-run PR can leave an older one
           # above it, so `last` is the contract, not `first`.
           # A sticky is a comment whose last line is the marker, so a quoted copy is never picked.
+          # Only an OWNER/MEMBER/COLLABORATOR sticky counts: the repo is public (backlog#2410).
           # `// ""` makes "no sticky comment at all" an empty body rather than a jq error --
           # the builder turns an empty body into the fallback message and still exits 0.
           jq -r \
-             '[.comments[] | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | last | .body // ""' \
+             '[.comments[] | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | last | .body // ""' \
              /tmp/pr-comments.json > /tmp/verdict-body.md
 
           # The Merge danger line (post-plan _pr-body-claims.md § Merge danger rule) lives in

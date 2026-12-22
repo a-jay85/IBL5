@@ -415,7 +415,8 @@ _prf_done_maybe() {
 #   `commentId` is the REST databaseId of the thread's FIRST comment — the id the
 #   replies endpoint keys on.  `score` is read from header line 2
 #   (`<!-- score: N -->`) and `agent` from header line 3 (`<!-- agent: X -->`),
-#   the header post_review_findings writes. Both are null for a human thread,
+#   the header post_review_findings writes. Both are null for a human thread, and
+#   for a root author list_trusted_open_threads does not trust (backlog#2410),
 #   and a legacy footer marker reads as null.
 #   CAP: the first 100 threads only — no pagination.  A PR with more than 100
 #   review threads silently truncates here; every caller inherits that cap.
@@ -443,12 +444,12 @@ prf_review_threads() {
         --jq '.data.repository.pullRequest.reviewThreads.nodes[]
               | {id, isResolved, isOutdated, path, line,
                  commentId: .comments.nodes[0].databaseId,
-                 score: ((.comments.nodes[0].body // "")
-                         | capture("\\A<!-- label: [a-z-]+ -->\\r?\\n<!-- score: (?<s>[0-9]+) -->") // null
-                         | if . == null then null else (.s|tonumber) end),
-                 agent: ((.comments.nodes[0].body // "")
-                         | capture("\\A<!-- label: [a-z-]+ -->\\r?\\n<!-- score: [0-9.]+ -->\\r?\\n<!-- agent: (?<a>[A-Za-z0-9_-]{1,32}) -->") // null
-                         | if . == null then null else .a end),
+                 score: ([.comments.nodes[0] | select(.author.login == "a-jay85" or .author.__typename == "Bot" or (.author.login // "" | endswith("[bot]")))
+                          | (.body // "")
+                          | capture("\\A<!-- label: [a-z-]+ -->\\r?\\n<!-- score: (?<s>[0-9]+) -->") | .s | tonumber] | first),
+                 agent: ([.comments.nodes[0] | select(.author.login == "a-jay85" or .author.__typename == "Bot" or (.author.login // "" | endswith("[bot]")))
+                          | (.body // "")
+                          | capture("\\A<!-- label: [a-z-]+ -->\\r?\\n<!-- score: [0-9.]+ -->\\r?\\n<!-- agent: (?<a>[A-Za-z0-9_-]{1,32}) -->") | .a] | first),
                  body: (.comments.nodes[0].body // ""),
                  authorLogin: (.comments.nodes[0].author.login // ""),
                  authorType: (.comments.nodes[0].author.__typename // ""),

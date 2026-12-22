@@ -270,7 +270,7 @@ wantnot "other auto:mac row has no box" "$(cat "$SCRATCH/posted.md")" "- [ ] **R
 # ---------------------------------------------------------------------------
 begin_case "redelivered_event_is_noop"
 reset
-printf '{"comments":[{"body":"hello","url":"https://example.com/other"},{"body":"%s\\n## After merge checklist for #42","url":"https://github.com/o/r/pull/42#issuecomment-999"}]}\n' "$MARKER" > "$GH_VIEW_FIXTURE"
+printf '{"comments":[{"author":{"login":"github-actions"},"authorAssociation":"NONE","body":"hello","url":"https://example.com/other"},{"author":{"login":"github-actions"},"authorAssociation":"NONE","body":"%s\\n## After merge checklist for #42","url":"https://github.com/o/r/pull/42#issuecomment-999"}]}\n' "$MARKER" > "$GH_VIEW_FIXTURE"
 run "$TWO_ROWS"
 eq "exit 0" "$RC" "0"
 eq "stdout status" "$(last_line "$OUT")" "status=skipped"
@@ -283,7 +283,7 @@ wantnot "rerun does not report the other comment" "$OUT" "https://example.com/ot
 
 begin_case "skipped-no-url"
 reset
-printf '{"comments":[{"body":"%s\\n## After merge checklist for #42"}]}\n' "$MARKER" > "$GH_VIEW_FIXTURE"
+printf '{"comments":[{"author":{"login":"github-actions"},"authorAssociation":"NONE","body":"%s\\n## After merge checklist for #42"}]}\n' "$MARKER" > "$GH_VIEW_FIXTURE"
 run "$TWO_ROWS"
 eq "exit 0" "$RC" "0"
 eq "status skipped" "$(last_line "$OUT")" "status=skipped"
@@ -291,7 +291,7 @@ want "missing url falls back to the PR URL" "$OUT" "comment_url=$PR_URL_ARG"
 
 begin_case "quoted-marker-is-not-the-checklist"
 reset
-printf '{"comments":[{"body":"Why no %s here?","url":"https://github.com/o/r/pull/42#issuecomment-5"}]}\n' "$MARKER" > "$GH_VIEW_FIXTURE"
+printf '{"comments":[{"author":{"login":"github-actions"},"authorAssociation":"NONE","body":"Why no %s here?","url":"https://github.com/o/r/pull/42#issuecomment-5"}]}\n' "$MARKER" > "$GH_VIEW_FIXTURE"
 run "$TWO_ROWS"
 eq "exit 0" "$RC" "0"
 eq "status posted" "$(last_line "$OUT")" "status=posted"

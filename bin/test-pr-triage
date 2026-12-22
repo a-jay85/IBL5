@@ -530,8 +530,8 @@ ST=0; hp_is_held '{"author":{"login":""},"isDraft":false,"autoMergeRequest":null
 assert_status "H5 empty login left out"              1 "$ST"
 
 OUT="$(printf '%s\n%s\n' \
-    '[{"body":"plain"},{"body":"old\n<!-- pr-ready-verdict -->"}]' \
-    '[{"body":"new\n<!-- pr-ready-verdict -->"}]' | hp_pick_sticky)"
+    '[{"author_association":"OWNER","body":"plain"},{"author_association":"OWNER","body":"old\n<!-- pr-ready-verdict -->"}]' \
+    '[{"author_association":"OWNER","body":"new\n<!-- pr-ready-verdict -->"}]' | hp_pick_sticky)"
 assert_match  "H8 last marker comment wins"          '^new$' "$OUT"
 assert_absent "H8 older marker comment dropped"      'old'   "$OUT"
 ST=0; OUT="$(printf '[]' | hp_pick_sticky)" || ST=$?
@@ -539,7 +539,7 @@ assert_status "H8 empty page exits 0"                0 "$ST"
 assert_status "H8 empty page prints nothing"         0 "${#OUT}"
 # H25: a later comment that quotes the marker is no sticky, so the real one is still picked.
 OUT="$(printf '%s\n' \
-    '[{"body":"READY\n<!-- pr-ready-verdict -->"},{"body":"> READY\n> <!-- pr-ready-verdict -->\n\nquoted"},{"body":"see `<!-- pr-ready-verdict -->` here"}]' \
+    '[{"author_association":"OWNER","body":"READY\n<!-- pr-ready-verdict -->"},{"author_association":"OWNER","body":"> READY\n> <!-- pr-ready-verdict -->\n\nquoted"},{"author_association":"OWNER","body":"see `<!-- pr-ready-verdict -->` here"}]' \
     | hp_pick_sticky)"
 assert_match  "H25 quoted copy of the sticky is not picked" '^READY$' "$OUT"
 assert_absent "H25 quoted copy body dropped"                'quoted|see'  "$OUT"
@@ -2104,13 +2104,13 @@ if [ ! -e "$TMP/bmgh/argv" ]; then pass "M-L5 refused post never calls gh"; else
 
 # --- M-L6..M-L8: an empty, null or blank-first-line body never blanks the other markers ---
 ML_PICK_BODY="$(bm_body pick "$MS" "Merge it: arms auto-merge")"
-ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: ""}, {body: $b}]' | bm_card_lines 2>&1)" || ml_rc=$?
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{author_association: "OWNER", body: ""}, {author_association: "OWNER", body: $b}]' | bm_card_lines 2>&1)" || ml_rc=$?
 assert_match "M-L6 empty body before a pick exits 0" '^0$' "$ml_rc"
 assert_match "M-L6 pick line kept" "^  pick $MS Merge it: arms auto-merge\$" "$OUT"
-ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: $b}, {body: null}]' | bm_card_lines 2>&1)" || ml_rc=$?
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{author_association: "OWNER", body: $b}, {author_association: "OWNER", body: null}]' | bm_card_lines 2>&1)" || ml_rc=$?
 assert_match "M-L7 null body after a pick exits 0" '^0$' "$ml_rc"
 assert_match "M-L7 pick line kept" "^  pick $MS Merge it: arms auto-merge\$" "$OUT"
-ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{body: ("\n" + $b)}]' | bm_card_lines 2>&1)" || ml_rc=$?
+ml_rc=0; OUT="$(jq -n --arg b "$ML_PICK_BODY" '[{author_association: "OWNER", body: ("\n" + $b)}]' | bm_card_lines 2>&1)" || ml_rc=$?
 assert_match "M-L8 marker under an empty first line exits 0" '^0$' "$ml_rc"
 assert_match "M-L8 marker on line 2 ignored" '^$' "$OUT"
 

@@ -29,7 +29,7 @@ case "$1 $2" in
       case "$*" in
         *"-q .state"*) echo "MERGED" ;;
         *"--jq .headRefOid"*) echo "0123456789abcdef0123456789abcdef01234567" ;;
-        *"--json comments"*) echo '{"comments":[{"body":"<!-- pr-ready-verdict -->"}]}' ;;
+        *"--json comments"*) echo '{"comments":[{"authorAssociation":"OWNER","body":"<!-- pr-ready-verdict -->"}]}' ;;
         *) echo '{"number":123,"title":"chore: t","body":"b","headRefOid":"abc","labels":[{"name":"x"}],"state":"OPEN"}' ;;
       esac
     fi ;;

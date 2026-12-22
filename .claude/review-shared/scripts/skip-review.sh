@@ -79,12 +79,12 @@ REMOTE_BRANCH="$(printf '%s' "$GH_OUT" | jq -r '.headRefName' 2>/dev/null)" || r
 [ "$REMOTE_BRANCH" = "$LOCAL_BRANCH" ] || run "wrong-worktree"
 
 # Step 6: sticky comment count. A sticky is a comment whose last line is the marker, so a quoted copy of the marker never counts (backlog#2249).
-STICKY_COUNT="$(printf '%s' "$GH_OUT" | jq '[.comments[]? | select((.body // "") | contains("<!-- pr-ready-verdict -->")) | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | length' 2>/dev/null)" || run "jq-failed"
+STICKY_COUNT="$(printf '%s' "$GH_OUT" | jq '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | contains("<!-- pr-ready-verdict -->")) | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))] | length' 2>/dev/null)" || run "jq-failed"
 [ "$STICKY_COUNT" -gt 1 ] 2>/dev/null && run "multiple-sticky-comments"
 [ "$STICKY_COUNT" -eq 0 ] 2>/dev/null && run "no-verdict-comment"
 
 # Step 7: extract first sticky comment body, strip CR.
-BODY="$(printf '%s' "$GH_OUT" | jq -r '[.comments[]? | select((.body // "") | contains("<!-- pr-ready-verdict -->")) | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))][0].body' 2>/dev/null | tr -d '\r')" || run "jq-failed"
+BODY="$(printf '%s' "$GH_OUT" | jq -r '[.comments[]? | select(.authorAssociation == "OWNER" or .authorAssociation == "MEMBER" or .authorAssociation == "COLLABORATOR") | select((.body // "") | contains("<!-- pr-ready-verdict -->")) | select((.body // "") | test("(\\A|\\n)<!-- pr-ready-verdict -->\\s*\\z"))][0].body' 2>/dev/null | tr -d '\r')" || run "jq-failed"
 [ -n "$BODY" ] || run "no-verdict-comment"
 
 # Step 8: tree contract line. Two layouts are accepted, nothing else:

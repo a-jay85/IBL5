@@ -31,12 +31,14 @@ bm_post() {
     gh pr comment "$1" -R a-jay85/IBL5 --body "$body"
 }
 
-# bm_card_lines: stdin is a JSON array of comments already filtered to trusted authors.
+# bm_card_lines: stdin is a JSON array of comments, from `gh api` or from `gh pr view --json`.
+# Only an OWNER/MEMBER/COLLABORATOR comment counts; a stranger's marker is ignored (backlog#2410).
 # Prints "  <kind> <sha> <text>" per valid marker, oldest first. Only the whole first line
 # of a body counts. A comment that fails any check is skipped and never blanks the rest.
 # An empty or null body reads as an empty first line and is skipped.
 bm_card_lines() {
-    jq -r --arg p "$BM_PREFIX" '.[] | (.body // "" | split("\n")[0] // "" | rtrimstr("\r")) as $l
+    jq -r --arg p "$BM_PREFIX" '.[] | select((.author_association // .authorAssociation) | . == "OWNER" or . == "MEMBER" or . == "COLLABORATOR")
+        | (.body // "" | split("\n")[0] // "" | rtrimstr("\r")) as $l
         | select(($l | startswith($p)) and ($l | endswith(" -->")))
         | ($l | ltrimstr($p) | rtrimstr(" -->")) as $b
         | select($b | test("^[A-Za-z0-9+/]+={0,2}$"))

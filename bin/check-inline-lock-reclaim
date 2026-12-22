@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# check-inline-lock-reclaim [root]: fails when a script removes a path with `rm -r` or
+# `rmdir` and then runs `mkdir` (without -p) on the same path within 5 lines. Two racers
+# can both win that sequence. Use claim_reclaim from bin/lib/claim-file.sh.
+# Allow a safe site with `# inline-reclaim-ok: <reason of 15+ characters>` on the removal
+# line, on the mkdir line, or on the comment line directly above either one.
+# Exit: 0 clean, 1 hits, 2 usage error or nothing scanned.
+[ "${BASH_VERSINFO[0]:-0}" -ge 4 ] || { printf '%s: bash 4+ required (this is bash %s). Run: brew install bash\n' "${0##*/}" "${BASH_VERSION:-?}" >&2; exit 2; }
+set -uo pipefail
+usage() { echo "usage: check-inline-lock-reclaim [root]" >&2; }
+case "${1:-}" in -*) usage; exit 2 ;; esac
+if [ "$#" -gt 1 ]; then usage; exit 2; fi
+root="${1:-$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)}" || exit 2
+cd "$root" || exit 2
+tmp="$(mktemp -d)" || exit 2
+trap 'rm -rf "$tmp"' EXIT
+# -co: an uncommitted new script is scanned too.
+git ls-files -co --exclude-standard -z -- bin ibl5/bin .claude .githooks .github tools \
+    > "$tmp/all" || exit 2
+count=0
+while IFS= read -r -d '' f; do
+    # Harnesses seed stale locks on purpose.
+    case "${f##*/}" in test-*) continue ;; esac
+    [ -f "$f" ] && [ -r "$f" ] || continue
+    printf './%s\0' "$f"
+    count=$((count + 1))
+done < "$tmp/all" > "$tmp/scan"
+if ! [ "$count" -gt 0 ]; then echo "check-inline-lock-reclaim: no files to scan in $root" >&2; exit 2; fi
+cat > "$tmp/scan.awk" <<'AWK'
+function marked(s,    r) {
+    if (!match(s, /#[ \t]*inline-reclaim-ok:/)) return 0
+    r = substr(s, RSTART + RLENGTH)
+    gsub(/^[ \t]+|[ \t]+$/, "", r)
+    return length(r) >= 15
+}
+FNR == 1 { split("", at); above = 0 }
+{
+    raw = $0
+    ok = marked(raw) || above
+    iscomment = (raw ~ /^[ \t]*#/)
+    above = iscomment && marked(raw)
+    if (iscomment) next
+    sub(/#[ \t]*inline-reclaim-ok:.*/, "", raw)
+    # A trap handler runs at exit, so its rm is no part of a reclaim on this line.
+    sub(/trap[ \t]+\047[^\047]*\047/, "trap", raw)
+    gsub(/["\047{}]/, "", raw)
+    gsub(/[;&|()`]/, "\n", raw)
+    n = split(raw, seg, "\n")
+    for (i = 1; i <= n; i++) {
+        w = split(seg[i], f, " ")
+        j = 1
+        while (j <= w && f[j] ~ /^(if|elif|while|until|then|else|do|!|command|sudo|run:|-)$/) j++
+        if (j > w) continue
+        cmd = f[j]
+        sub(/^.*\//, "", cmd)
+        if (cmd != "rm" && cmd != "rmdir" && cmd != "mkdir") continue
+        recursive = (cmd == "rmdir"); parents = 0; m = 0
+        for (k = j + 1; k <= w; k++) {
+            op = f[k]
+            if (op ~ /[<>]/) break
+            if (op ~ /^-/) {
+                if (op == "--recursive" || op ~ /^-[A-Za-z]*[rR]/) recursive = 1
+                if (op == "--parents" || op ~ /^-[A-Za-z]*p/) parents = 1
+                continue
+            }
+            sub(/\/+$/, "", op)
+            if (op != "") ops[++m] = op
+        }
+        for (k = 1; k <= m; k++) {
+            op = ops[k]
+            if (cmd != "mkdir") { if (recursive && !ok) at[op] = FNR; continue }
+            if (parents || ok) continue
+            if ((op in at) && FNR - at[op] <= 5) {
+                name = FILENAME; sub(/^\.\//, "", name)
+                printf "%s:%d: removes %s, then mkdir on line %d\n", name, at[op], op, FNR
+                delete at[op]
+            }
+        }
+    }
+}
+AWK
+LC_ALL=C xargs -0 awk -f "$tmp/scan.awk" < "$tmp/scan" > "$tmp/hits" || exit 2
+if [ -s "$tmp/hits" ]; then
+    cat "$tmp/hits"
+    echo "Two racers can both win an inline reclaim. Call claim_reclaim (bin/lib/claim-file.sh)," >&2
+    echo "or add '# inline-reclaim-ok: <reason, 15+ characters>' above a site that is safe." >&2
+    exit 1
+fi
+echo "check-inline-lock-reclaim: clean ($count files)"

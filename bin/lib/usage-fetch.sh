@@ -392,6 +392,7 @@ _usage_fetch_lock_acquire() {
     if ! { mkdir "$mutex" 2>/dev/null && claim_file "$mutex/owner" printf '%s\n' "$$"; }; then
         # A reclaimer died holding the mutex: age it out the way _usage_log_rotate does.
         [ -n "$(find "$mutex" -maxdepth 0 -mmin +1 2>/dev/null)" ] || return 1
+        # inline-reclaim-ok: the usage mutex keeps its own reclaim on purpose, per the #1855 plan
         rm -rf "$mutex"
         { mkdir "$mutex" 2>/dev/null && claim_file "$mutex/owner" printf '%s\n' "$$"; } || return 1
     fi

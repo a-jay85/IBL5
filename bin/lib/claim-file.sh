@@ -68,12 +68,14 @@ claim_reclaim() {
     shift 3
     if ! { mkdir "$m" 2>/dev/null && claim_file "$m/owner" printf '%s\n' "$$"; }; then
         _claim_reclaim_orphaned "$m" || return 1
+        # inline-reclaim-ok: orphan clear of the reclaim mutex itself; two clearers can still race here
         rm -rf "$m"
         { mkdir "$m" 2>/dev/null && claim_file "$m/owner" printf '%s\n' "$$"; } || return 1
     fi
     # Under the mutex, re-judge: another caller may have re-taken the lock since the
     # caller's own probe.
     if [ ! -e "$d" ] || "$stale" "$d"; then
+        # inline-reclaim-ok: runs under the .reclaim.lock mutex after a second stale check
         rm -rf "$d"
         if mkdir "$d" 2>/dev/null && claim_file "$d/$name" "$@"; then rc=0; fi
     fi

@@ -463,6 +463,30 @@ test_pull_destination_is_gitignored() {
     fi
 }
 
+# ibl5/backups can be a link to a folder outside the repo. The gitignore check must
+# still pass through the link, and must still refuse when the ignore line is gone.
+test_pull_gitignore_check_with_linked_backups() {
+    local repo="$TMP/linked-repo" stubdir="$TMP/linked-stub" rc=0 out
+    mkdir -p "$repo/bin/lib" "$repo/ibl5" "$TMP/linked-real/phase-snapshots" "$stubdir"
+    cp "$SCRIPT_DIR/phase-snapshot-pull" "$repo/bin/"
+    cp "$SCRIPT_DIR/lib/git-helpers.sh" "$repo/bin/lib/"
+    git init -q "$repo"
+    ln -s "$TMP/linked-real" "$repo/ibl5/backups"
+    printf '#!/bin/sh\nexit 0\n' > "$stubdir/rsync"
+    printf '#!/bin/sh\nexit 0\n' > "$stubdir/ssh"
+    chmod +x "$stubdir/rsync" "$stubdir/ssh"
+
+    printf 'backups\n' > "$repo/.gitignore"
+    out="$(PATH="$stubdir:$PATH" PROD_SSH_HOST=dummy.example "$repo/bin/phase-snapshot-pull" --dry-run 2>&1)" || rc="$?"
+    h_eq "linked backups, ignored: pull runs ($out)" 0 "$rc"
+
+    rc=0
+    printf 'other\n' > "$repo/.gitignore"
+    out="$(PATH="$stubdir:$PATH" PROD_SSH_HOST=dummy.example "$repo/bin/phase-snapshot-pull" --dry-run 2>&1)" || rc="$?"
+    h_eq "linked backups, not ignored: pull refuses" 1 "$rc"
+    h_contains "linked backups, not ignored: message names the cause" "$out" "is not gitignored"
+}
+
 # ---------------------------------------------------------------------------
 # Phase 5: bin/db-sync-prod --snapshot cases
 # ---------------------------------------------------------------------------
@@ -767,6 +791,7 @@ test_pull_dry_run_exits_zero
 test_pull_push_delete_rejected
 test_pull_bad_host_fails_loudly
 test_pull_destination_is_gitignored
+test_pull_gitignore_check_with_linked_backups
 test_db_sync_prod_rejects_missing_snapshot
 test_db_sync_prod_rejects_snapshot_without_value
 test_db_sync_prod_rejects_unknown_option

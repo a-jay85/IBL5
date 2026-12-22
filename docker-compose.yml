@@ -57,6 +57,9 @@ services:
       MAIL_SMTP_ENCRYPTION: ""
     volumes:
       - ./ibl5:/var/www/html/ibl5
+      # backups can be a link to a folder outside the repo. The link target does
+      # not exist inside a container, so the main site needs its own mount.
+      - ./ibl5/backups:/var/www/html/ibl5/backups
     depends_on:
       mariadb:
         condition: service_healthy

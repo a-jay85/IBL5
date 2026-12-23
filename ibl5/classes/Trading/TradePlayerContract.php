@@ -23,8 +23,8 @@ final class TradePlayerContract
             $year++;
         }
 
-        return match (max($year, 1)) {
-            1 => $player['salary_yr1'] ?? 0,
+        return match ($year) {
+            0, 1 => $player['salary_yr1'] ?? 0,
             2 => $player['salary_yr2'] ?? 0,
             3 => $player['salary_yr3'] ?? 0,
             4 => $player['salary_yr4'] ?? 0,

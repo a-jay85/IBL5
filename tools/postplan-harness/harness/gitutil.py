@@ -444,6 +444,18 @@ def local_has_nothing_unpushed(local_sha, expected_sha, worktree, *, run_git=Non
         return False
 
 
+def tracked_tree_is_clean(worktree, *, run_git=None) -> bool:
+    """True iff no tracked file has a staged or unstaged edit, so `reset --hard`
+    discards nothing uncommitted. Untracked files are ignored. Any git error,
+    timeout or OSError returns False (assume edits exist)."""
+    _run = run_git or _default_run_git
+    try:
+        r = _run(["status", "--porcelain", "--untracked-files=no"], worktree)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return r.returncode == 0 and not r.stdout.strip()
+
+
 def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
                           gh_cmd=None, run_git=None, sleep=None,
                           allow_stacked_child=False) -> Reconcile:
@@ -452,7 +464,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     match   — remote head equals expected_sha; no mutation.
     synced  — remote moved but is tree-equivalent to both expected_sha and local, is the same patch series as both rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
-    diverged — remote head has different content; caller must fail closed.
+    diverged — remote head has different content, or an adopt was declined because tracked files have uncommitted edits (or `git status` failed); caller must fail closed.
     Callers pass the worktree's real HEAD as local_sha (ciwatch._local_head); passing expected_sha there makes local_has_nothing_unpushed true without reading the worktree (backlog#2161).
     """
     ok, remote = remote_head_matches(pr, expected_sha, gh_cmd=gh_cmd, sleep=sleep)
@@ -481,7 +493,15 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         except (subprocess.TimeoutExpired, OSError):
             pass
 
+    def _decline() -> Reconcile:
+        why = (f"remote head moved {expected_sha[:8]} -> {remote[:8]}; not synced: tracked "
+               "files have uncommitted edits, or git status failed")
+        log.error("reconcile_remote_head: %s", why)
+        return Reconcile("diverged", remote, why)
+
     def _adopt(kind: str) -> Reconcile:
+        if not tracked_tree_is_clean(worktree, run_git=run_git):
+            return _decline()
         _b = _branch or _run(["rev-parse", "--abbrev-ref", "HEAD"], worktree).stdout.strip()
         new_sha = sync_to_remote(_b, worktree, run_git=run_git)
         return Reconcile(
@@ -515,6 +535,8 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
         child_prs = stacked_child_merge_equivalent(expected_sha, local_sha, remote, _branch,
                                                    worktree, run_git=run_git, gh_cmd=gh_cmd)
         if child_prs:
+            if not tracked_tree_is_clean(worktree, run_git=run_git):
+                return _decline()
             child_sha = sync_to_remote(_branch, worktree, run_git=run_git)
             if child_sha == remote:
                 names = ", ".join(f"#{n}" for n in child_prs)

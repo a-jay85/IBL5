@@ -721,3 +721,52 @@ def test_pre_push_with_local_commit_ahead_still_refuses_foreign_push(tmp_path):
                                       gh_cmd=_fake_gh(tmp_path, [foreign]))
     assert ei.value.kind == "remote-head-diverged"
     assert _sh("ls-remote", "origin", "refs/heads/feat", cwd=s["wt"]).split()[0] == foreign
+
+
+# ---------------------------------------------------------------------------
+# backlog#2674: the adopt resets --hard, so uncommitted tracked edits block it.
+# ---------------------------------------------------------------------------
+
+# Mutation: drop the tracked_tree_is_clean check in _adopt.
+@pytest.mark.parametrize("staged", [False, True])
+def test_dirty_tracked_edit_declines_adopt(tmp_path, staged):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    edited = pathlib.Path(s["wt"]) / "a.txt"
+    edited.write_text("uncommitted edit\n")
+    if staged:
+        _sh("add", "a.txt", cwd=s["wt"])
+    r = _reconcile(s, remote, tmp_path)
+    assert r.action == "diverged"
+    assert r.remote_sha == remote
+    assert "uncommitted" in r.evidence
+    assert edited.read_text() == "uncommitted edit\n"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
+def test_untracked_file_does_not_block_adopt(tmp_path):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+    (pathlib.Path(s["wt"]) / "scratch.txt").write_text("untracked\n")
+    assert _reconcile(s, remote, tmp_path).action == "synced"
+
+
+# Mutation: treat a failed `git status` as a clean tree.
+@pytest.mark.parametrize("failure", ["rc", "timeout", "oserror"])
+def test_git_status_failure_declines_adopt(tmp_path, failure):
+    s = _build_scenario(tmp_path)
+    remote = _update_branch_merge(s)
+
+    def run_git(args, cwd):
+        if args[0] == "status":
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(args, 1)
+            if failure == "oserror":
+                raise OSError("boom")
+            return subprocess.CompletedProcess(args, 128, "", "fatal")
+        return gitutil._default_run_git(args, cwd)
+
+    r = gitutil.reconcile_remote_head(42, s["old_head"], s["old_head"], "feat", s["wt"],
+                                      gh_cmd=_fake_gh(tmp_path, [remote]), run_git=run_git)
+    assert r.action == "diverged"
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]

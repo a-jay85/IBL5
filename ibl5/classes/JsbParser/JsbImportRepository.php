@@ -126,6 +126,22 @@ class JsbImportRepository extends \Database\BaseMysqliRepository implements JsbI
         return $this->ret->markPlayerRetired($pid);
     }
 
+    /**
+     * @see JsbImportRepositoryInterface::getRetiredPlayersForYear()
+     */
+    public function getRetiredPlayersForYear(int $retirementYear): array
+    {
+        return $this->ret->getRetiredPlayersForYear($retirementYear);
+    }
+
+    /**
+     * @see JsbImportRepositoryInterface::removeRetiredPlayer()
+     */
+    public function removeRetiredPlayer(int $jsbPid, int $retirementYear): int
+    {
+        return $this->ret->removeRetiredPlayer($jsbPid, $retirementYear);
+    }
+
     public function upsertHofInductee(array $record): int
     {
         return $this->hof->upsertHofInductee($record);

@@ -180,6 +180,24 @@ interface JsbImportRepositoryInterface
     public function markPlayerRetired(int $pid): int;
 
     /**
+     * List the retirees stored for one retirement year.
+     *
+     * @param int $retirementYear Season ending year the retirements belong to (e.g. 2025)
+     * @return array<int, string> jsb_pid => player name
+     */
+    public function getRetiredPlayersForYear(int $retirementYear): array;
+
+    /**
+     * Delete one stored retirement and clear the player's retired flag, in one transaction.
+     *
+     * The flag stays set while the player still has a retirement row for another year.
+     * When no row matches, nothing changes.
+     *
+     * @return int Deleted retirement rows (0 or 1)
+     */
+    public function removeRetiredPlayer(int $jsbPid, int $retirementYear): int;
+
+    /**
      * Upsert a Hall of Fame inductee from .hof data.
      *
      * @param array{jsb_pid: int, player_name: string, pos: string, induction_year: int, pid: int|null} $record

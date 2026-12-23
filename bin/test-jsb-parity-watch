@@ -73,7 +73,9 @@ if [ "$1 $2 $4" = "api --paginate -q" ]; then
     [ -e "$JSB_STUB_DIR/fix/gh-pr-files-fail" ] && exit 1
     num="${3#repos/a-jay85/IBL5/pulls/}"; num="${num%%/*}"
     [ -f "$JSB_STUB_DIR/fix/gh-pr-files-$num.json" ] || exit 0
-    exec jq -r "$5" "$JSB_STUB_DIR/fix/gh-pr-files-$num.json"
+    jq -r "$5" "$JSB_STUB_DIR/fix/gh-pr-files-$num.json" || exit 1
+    [ ! -e "$JSB_STUB_DIR/fix/gh-pr-files-partial" ]
+    exit
 fi
 exit 1
 STUB
@@ -1091,6 +1093,72 @@ case_loop_targets_engine_docs() {
         '- edit engine/docs/a.md.go and engine/docs/a.md'
     targets "sentence-ending doc" 1 "loop target: none" '- read engine/docs/a.md. Then stop.'
     targets "docs dir" 0 "loop target: engine/" '- `engine/docs/`'
+    # A glob or a brace list may cover a doc that is read, so it holds.
+    targets "docs glob" 0 "loop target: engine/" '- `engine/docs/**`'
+    targets "docs brace list" 0 "loop target: engine/" '- `engine/docs/{a,b}.md`'
+}
+
+# READ_DOCS: engine docs that a Go test, bin/check-docs or a loop prompt reads.
+READ_DOCS="engine/docs/j27-live-outcome-map-port.md engine/docs/j27-foul-volume-port.md engine/docs/jsb-trace-capture.md"
+
+case_loop_targets_read_docs() {
+    local d
+    sandbox targets_read
+    for d in $READ_DOCS; do
+        targets "$d in a plan" 0 "loop target: engine/" '## Critical Files' "- \`$d\`"
+        targets "$d ends a sentence" 0 "loop target: engine/" "- edit $d."
+    done
+    targets "unread doc, then a read doc" 0 "loop target: engine/" \
+        '- engine/docs/a.md, engine/docs/jsb-trace-capture.md'
+    targets "watcher, then a read doc" 0 "loop target: bin/jsb-" \
+        '- `bin/jsb-x`, `engine/docs/jsb-trace-capture.md`'
+    targets "read doc as reference" 1 "loop target: none" '## Critical Files' \
+        '- `engine/docs/jsb-trace-capture.md` (reference)'
+    targets "name that only ends like a read doc" 1 "loop target: none" '- `engine/docs/old-jsb-trace-capture.md`'
+}
+
+# go_doc_reads <engine dir>: print each docs/*.md name that a Go file under <engine dir>
+# loads, one per line. A read is a string that ends in the name of a file in its docs/,
+# outside a // comment. A file that names the docs dir but no such doc prints
+# "UNRESOLVED <file>", since it may list the directory or build the name. A string with a
+# space in it is a sentence that cites the doc, so it does not count as naming the dir.
+go_doc_reads() {
+    local f code names name found
+    names=$(cd "$1/docs" && find . -name '*.md' | sed 's|.*/||')
+    while IFS= read -r f; do
+        code=$(sed -E 's,(^|[[:space:]])//.*$,,' "$f")
+        found=0
+        while IFS= read -r name; do
+            case "$code" in
+                *"\"$name\""*|*"/$name\""*|*"\`$name\`"*|*"/$name\`"*) printf '%s\n' "$name"; found=1 ;;
+            esac
+        done <<< "$names"
+        if [ "$found" = 0 ] && grep -qE '["`]([^"` ]*/)?docs(/[^"` ]*)?["`]' <<< "$code"; then echo "UNRESOLVED $f"; fi
+    done < <(grep -rlE --include='*.go' 'docs|\.md' "$1")
+}
+
+case_loop_read_docs_cover_go_reads() {
+    local e reads name
+    sandbox read_docs_go
+    # The scan itself: a comment is no read, a path is one, a bare dir is unresolved.
+    e="$S/eng"
+    mkdir -p "$e/docs" "$e/x"
+    touch "$e/docs/cited.md" "$e/docs/joined.md" "$e/docs/slashed.md"
+    printf '// see engine/docs/cited.md\nvar a = 1 // "cited.md"\n' > "$e/x/a.go"
+    printf 'os.ReadFile(filepath.Join("..", "docs", "joined.md"))\n' > "$e/x/b_test.go"
+    printf 'os.ReadFile("../docs/slashed.md")\n' > "$e/x/c_test.go"
+    printf 'os.ReadDir("../docs")\n' > "$e/x/d_test.go"
+    h_eq "scan finds the reads and nothing else" \
+        "UNRESOLVED $e/x/d_test.go joined.md slashed.md" "$(go_doc_reads "$e" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    # The real tree: the watcher must hold for every doc the engine's Go code reads.
+    reads=$(go_doc_reads "$REPO/engine" | LC_ALL=C sort -u)
+    h_contains "real tree: the walk-table doc is found" "$reads" "j27-live-outcome-map-port.md"
+    while IFS= read -r name; do
+        case "$name" in
+            UNRESOLVED*) h_fail "$name names engine/docs but no doc in it; name the doc, or teach go_doc_reads the form"; continue ;;
+        esac
+        targets "Go code reads $name; add it to LOOP_READ_DOC_RE" 0 "loop target: engine/" "- \`engine/docs/$name\`"
+    done <<< "$reads"
 }
 
 case_loop_targets_reference_entries() {
@@ -1485,7 +1553,7 @@ case_loop_hold_pr_engine_docs() {
     touch "$S/fix/gh-pr-files-fail"
     run_watch
     h_contains "old-path read fails: says so" "$(slurp "$S/err")" \
-        "gh api pulls/812/files failed; #812's files past gh's first 100 and its renames' old paths count as none"
+        "gh api pulls/812/files failed; any file or old path of #812 it did not return counts as none"
     fires "old-path read fails"
     hold_sandbox hold_pr_doc_code
     loop_pr doc-fix 812 "Fix a doc" "engine/docs/a.md engine/sim/foul.go"
@@ -1502,6 +1570,53 @@ case_loop_hold_pr_engine_docs() {
     pr_files 900 engine/sim/x.go
     run_watch
     held "capped PR with a listed doc" "pr #900:big engine/"
+}
+
+# A doc that a test or a loop prompt reads holds the loop by itself.
+case_loop_hold_pr_read_docs() {
+    local d n=0 w sha
+    for d in $READ_DOCS; do
+        n=$((n + 1))
+        hold_sandbox "hold_pr_read_$n"
+        loop_pr doc-fix 812 "Fix a doc" "$d"
+        pr_files 812 "$d"
+        run_watch
+        held "PR with only $d" "pr #812:doc-fix engine/"
+    done
+    hold_sandbox hold_pr_unread
+    loop_pr doc-fix 812 "Fix a doc" "engine/docs/team-scoring-coupling-trace.md"
+    pr_files 812 engine/docs/team-scoring-coupling-trace.md
+    run_watch
+    fires "PR with only a doc nothing reads"
+    hold_sandbox hold_wt_read
+    w=$(planless_wt wt-doc)
+    mkdir -p "$w/engine/docs"
+    printf 'x\n' > "$w/engine/docs/jsb-trace-capture.md"
+    postplan_job wt-doc
+    run_wt_watch
+    held "planless post-plan, read doc only" "post-plan wt-doc engine/"
+    # The code is already on master; the read doc left in the merge still holds.
+    hold_sandbox hold_pr_read_left
+    pr_equal_fixture >/dev/null
+    pr_git "$S/pw" checkout -q pr
+    mkdir -p "$S/pw/engine/docs"
+    pr_commit engine/docs/jsb-trace-capture.md d "read doc on branch"
+    sha=$(pr_publish 812)
+    loop_pr_head fix-foul 812 "Fix foul rate" "engine/a.go engine/docs/jsb-trace-capture.md" "$sha"
+    JSB_WATCH_PR_REPO="$S/prrepo" run_watch
+    held "only a read doc is left in the merge" "pr #812:fix-foul engine/"
+}
+
+# A paged read that dies midway still counts the pages it returned.
+case_loop_hold_pr_partial_pages() {
+    hold_sandbox hold_pr_partial
+    loop_pr big 900 Refactor "ibl5/a.php"
+    pr_files 900 ibl5/a.php
+    pr_files 900 engine/sim/x.go
+    touch "$S/fix/gh-pr-files-partial"
+    run_watch
+    h_contains "partial read: says so" "$(slurp "$S/err")" "gh api pulls/900/files failed"
+    held "loop file on a page read before the failure" "pr #900:big engine/"
 }
 
 # The scan reads the old path of every rename, whatever the new path is.
@@ -1988,7 +2103,7 @@ case_loop_hold_pr_file_cap() {
     touch "$S/fix/gh-pr-files-fail"
     run_watch
     h_contains "files read fails: says so" "$(slurp "$S/err")" \
-        "gh api pulls/900/files failed; #900's files past gh's first 100 and its renames' old paths count as none"
+        "gh api pulls/900/files failed; any file or old path of #900 it did not return counts as none"
     fires "files read fails"
     hold_sandbox hold_cap_fail_listed
     loop_pr big 900 Refactor "ibl5/a.php engine/sim/x.go"

@@ -80,7 +80,7 @@
 # work the loop did not start changes its own code (LOOP_PATH_RE): a queued or
 # running automouse plan, a live plan-now or post-plan-now job, or an open IBL5 PR
 # whose merge into origin/master changes a path matching LOOP_PR_PATH_RE (Markdown
-# under engine/docs/ does not count, there or in a plan): the file
+# under engine/docs/ counts, there and in a plan, only when LOOP_READ_DOC_RE names it): the file
 # list hits first, then a git merge-tree check in the main checkout confirms it, and a
 # failed check keeps the hold. It logs each held run, sends one inbox note per
 # item, DMs once after the loop has been held 24 h by any items, and resumes by itself.
@@ -224,9 +224,20 @@ FOREIGN_SUPPRESSED=""     # rows whose port fire this run skipped, comma-joined
 # paths, for an open PR's file list and the names its merge would change.
 LOOP_PATH_RE='tools/(parity_loop|vm|jsb-parity)/|(^|[^A-Za-z0-9_])engine/|bin/(test-)?jsb-|bin/lib/jsb'
 LOOP_PR_PATH_RE='^(engine/|bin/(test-)?jsb-|bin/lib/jsb)'
-# Markdown under engine/docs/ never holds the loop: it cannot change the engine or the
-# loop code. Other Markdown under engine/ still counts, since engine/.claude/ steers runs.
-# The first form matches a whole repo path, the second one path inside a plan line.
+# Markdown under engine/docs/ holds the loop only when something reads it. Every other
+# doc there is a write-up that no code, test or loop prompt opens, so it is skipped.
+# LOOP_READ_DOC_RE is the one list of docs that are read. Both forms below obey it:
+#   j27-*.md               engine/internal/calibrate/walktable_test.go loads
+#                          j27-live-outcome-map-port.md; bin/check-docs reads every j27-*.md
+#   jsb-trace-capture.md   jsb-native tools/parity_loop prompt-steps/stuck-row.md tells a
+#                          run to read it, and site_capture.py cites it in the port brief
+# Add a doc here when new code or a prompt reads it. bin/test-jsb-parity-watch fails when
+# Go code under engine/ reads a doc this list lacks; it cannot see jsb-native.
+# Other Markdown under engine/ still counts, since engine/.claude/ steers runs.
+LOOP_READ_DOC_RE='^engine/docs/(j27-[^/]*|jsb-trace-capture)\.md'
+# LOOP_DOC_PATH_RE matches a whole repo path, LOOP_DOC_TOKEN_RE one path inside a plan
+# line. A glob or brace list in a plan (engine/docs/**, engine/docs/{a,b}.md) matches
+# neither, so it holds: it may cover a doc that is read.
 LOOP_DOC_PATH_RE='^engine/docs/.*\.md$'
 LOOP_DOC_TOKEN_RE='engine/docs/[A-Za-z0-9_./-]*\.md\.*([^A-Za-z0-9_./-]|$)'
 # The loop's route runs, named by new_slug in jsb-native tools/parity_loop/route.py:
@@ -689,10 +700,10 @@ foreign_is_own() { [ -n "$2" ] && grep -qixF -- "$2" <<< "$1"; }
 # LOOP_REF_RE marks as not edited. A tag drops only the path just before it, so
 # other paths on the same line still count. A tag whose note matches LOOP_EDIT_NOTE_RE
 # keeps its path. A note may hold one level of nested parens. A file with no such section (a plan-now
-# brief) is read whole. Markdown under engine/docs/ is no target.
+# brief) is read whole. Markdown under engine/docs/ is a target only when LOOP_READ_DOC_RE names it.
 loop_target_hit() {
     trap - ERR
-    local f="$1" line hit entry note rest tag scope=all
+    local f="$1" line hit entry note rest tag doc scope=all
     [ -f "$f" ] || return 1
     if grep -q '^## Critical [Ff]iles' "$f" 2>/dev/null; then scope=none; fi
     while IFS= read -r line || [ -n "$line" ]; do
@@ -721,7 +732,11 @@ loop_target_hit() {
         # The added space ends a doc path at end of line. Without it, the bare match
         # could replace the start of an earlier, longer path such as a.md.go.
         line="$line "
-        while [[ $line =~ $LOOP_DOC_TOKEN_RE ]]; do line=${line/"${BASH_REMATCH[0]}"/ }; done
+        while [[ $line =~ $LOOP_DOC_TOKEN_RE ]]; do
+            doc="${BASH_REMATCH[0]}"
+            # A doc that is read leaves "engine/" behind, which LOOP_PATH_RE matches below.
+            if [[ $doc =~ $LOOP_READ_DOC_RE ]]; then line=${line/"$doc"/engine/ }; else line=${line/"$doc"/ }; fi
+        done
         if [[ $line =~ $LOOP_PATH_RE ]]; then
             hit="${BASH_REMATCH[0]}"
             printf '%s\n' "${hit#[!A-Za-z]}"
@@ -732,11 +747,17 @@ loop_target_hit() {
 }
 
 # loop_paths_hit <paths>: print the first loop path in a newline list of repo paths; 1
-# when none. The filter fills a variable first: in a pipe, grep -m 1 could end it early.
+# when none. A doc under engine/docs/ counts only when LOOP_READ_DOC_RE names it.
 loop_paths_hit() {
-    local paths
-    paths=$(grep -vE "$LOOP_DOC_PATH_RE" <<< "$1") || return 1
-    grep -m 1 -oE "$LOOP_PR_PATH_RE" <<< "$paths"
+    local path hit
+    while IFS= read -r path; do
+        [[ $path =~ $LOOP_PR_PATH_RE ]] || continue
+        hit="${BASH_REMATCH[0]}"
+        if [[ $path =~ $LOOP_DOC_PATH_RE ]] && ! [[ $path =~ $LOOP_READ_DOC_RE ]]; then continue; fi
+        printf '%s\n' "$hit"
+        return 0
+    done <<< "$1"
+    return 1
 }
 
 # loop_worktree_hit <dir>: print the first loop path the worktree at <dir> changes,
@@ -843,13 +864,14 @@ loop_is_own() {
 # space-joined <listed> paths from gh pr list, then the new and old path of each file in
 # the paged files list. gh pr list alone stops at 100 files and never names the old path
 # of a rename. No path filter runs here, so callers filter one complete list. 1 when the
-# paged read failed; the listed paths are still printed. GitHub ends that list at 3000 files.
+# paged read failed; the listed paths and any pages it did read are still printed. GitHub
+# ends that list at 3000 files.
 pr_paths() {
     local all rc=0
     all=$(gh api --paginate "repos/a-jay85/IBL5/pulls/$1/files?per_page=100" \
         -q '.[] | .filename, (.previous_filename // empty)' 2>/dev/null </dev/null) || rc=1
     tr ' ' '\n' <<< "$2"
-    if [ "$rc" = 0 ]; then printf '%s\n' "$all"; fi
+    printf '%s\n' "$all"
     return "$rc"
 }
 
@@ -899,7 +921,7 @@ loop_hold_scan() {
         [ -n "$slug" ] || continue
         loop_is_own "$own" "$slug" && continue
         if ! files=$(pr_paths "$num" "$files"); then
-            log "gh api pulls/$num/files failed; #$num's files past gh's first 100 and its renames' old paths count as none" >&2
+            log "gh api pulls/$num/files failed; any file or old path of #$num it did not return counts as none" >&2
             [ -n "$err" ] || err="gh api pulls/files"
         fi
         if hit=$(loop_paths_hit "$files"); then
@@ -927,7 +949,7 @@ pr_git_fetch() {
 
 # pr_content_same <num> <sha>: 0 when merging PR head <sha> into origin/master changes
 # no loop path, as loop_paths_hit judges it. It does not mean the merge is empty: files
-# outside the loop paths and Markdown under engine/docs/ may still change. A bad <num>
+# outside the loop paths and engine docs that nothing reads may still change. A bad <num>
 # or <sha>, a failed git step or a merge conflict logs why to stderr and returns 1, so
 # the caller keeps the hold. Dry-run fetches nothing and returns 1.
 # Every git call reads /dev/null: the caller's while loop reads FOREIGN_PRS on stdin.

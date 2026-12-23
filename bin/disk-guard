@@ -4,7 +4,7 @@
 #
 # launchd runs it every 30 seconds (com.ibl5.disk-guard). When free space drops
 # below DISK_GUARD_MIN_GB it stops every running container that was started with
-# --rm and has no Docker Compose project, then sends the owner one message.
+# --rm and was not created by Docker Compose, then sends the owner one message.
 # Compose sites and long-lived containers such as the CI runner are never stopped.
 # With nothing to stop it only sends the message, at most once per
 # DISK_GUARD_DM_SECS. A failed stop and a silent Docker each have their own such
@@ -145,15 +145,17 @@ save() { { printf '%s\n' "$2" > "$1"; } 2>/dev/null; }
 # empty answer counts as a failure there. It reads through pipes because bash may
 # put a here-string in a temp file, which fails on a full disk.
 throwaway_containers() {
-  local list out id auto project name
+  local list out id auto compose name
   local -a ids
   list="$(limited 10 "$DOCKER" ps -q --no-trunc 2>/dev/null)" || return 1
   [ -n "$list" ] || return 0
   mapfile -t ids < <(printf '%s\n' "$list")
   # "with" prints nothing for a missing label. A bare "index" prints "<no value>".
-  out="$(limited 10 "$DOCKER" inspect --format '{{.Id}}|{{.HostConfig.AutoRemove}}|{{with .Config.Labels}}{{with index . "com.docker.compose.project"}}{{.}}{{end}}{{end}}|{{.Name}}' "${ids[@]}" 2>/dev/null)" || [ -n "$out" ] || return 1
-  while IFS='|' read -r id auto project name; do
-    if [ "$auto" = "true" ] && [ -z "$project" ]; then printf '%s %s\n' "$id" "${name#/}"; fi
+  # Compose puts its project label on the images it builds, and "docker run" copies
+  # it from the image. Only a container Compose created has a container number.
+  out="$(limited 10 "$DOCKER" inspect --format '{{.Id}}|{{.HostConfig.AutoRemove}}|{{with .Config.Labels}}{{with index . "com.docker.compose.container-number"}}{{.}}{{end}}{{end}}|{{.Name}}' "${ids[@]}" 2>/dev/null)" || [ -n "$out" ] || return 1
+  while IFS='|' read -r id auto compose name; do
+    if [ "$auto" = "true" ] && [ -z "$compose" ]; then printf '%s %s\n' "$id" "${name#/}"; fi
   done < <(printf '%s\n' "$out")
   return 0
 }

@@ -20,7 +20,8 @@ free="$(cat "$D/free")"
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
 printf '/dev/disk3s5 900000000 1 %s 50%% /\n' "$((free * 1048576))"
 SH
-# $D/containers rows: id|autoremove|compose project|/name
+# $D/containers rows: id|autoremove|compose|/name. A non-empty third field means
+# Compose created the container. "image" means only the image carries a project label.
 cat > "$T/bin/docker" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$D/docker.log"
@@ -37,7 +38,8 @@ case "$1" in
     esac ;;
   # $3 is the --format text. Docker prints "<no value>" for a label a container does
   # not have, unless the format guards the lookup with "with".
-  inspect) awk -F'|' -v OFS='|' -v fmt="$3" '$3 == "" && fmt !~ /with index/ {$3 = "<no value>"} 1' "$D/containers"
+  inspect) awk -F'|' -v OFS='|' -v fmt="$3" '$3 == "image" {$3 = fmt ~ /compose\.project"/ ? "ibl5" : ""}
+      $3 == "" && fmt !~ /with index/ {$3 = "<no value>"} 1' "$D/containers"
     [ "$(cat "$D/docker-mode")" != "partial" ] || exit 1 ;;
   stop) case "$(cat "$D/docker-mode")" in stop-fails|gone|gone-ps-fails) exit 1 ;; esac ;;
 esac
@@ -96,6 +98,9 @@ h_eq "low disk: the message log names this job" disk-guard "$(cat "$D/dm-caller"
 h_eq "low disk: lock is released" no "$(exists "$D/state/lock")"
 printf 'eee|true||/second_copy\n' > "$D/containers"; guard
 h_eq "a second stop inside the hour is still reported" 2 "$(dms)"
+
+new_case 19; printf 'eee|true|image|/built_image_job\n' > "$D/containers"; guard
+h_eq "a --rm job from a Compose-built image stops" "eee " "$(stops)"
 
 new_case 19; printf 'bbb|false|ibl5|/ibl5-php\n' > "$D/containers"; guard; guard
 h_eq "nothing to stop: no container stops" "" "$(stops)"

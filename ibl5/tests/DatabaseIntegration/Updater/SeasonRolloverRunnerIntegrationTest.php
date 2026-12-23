@@ -391,6 +391,44 @@ class SeasonRolloverRunnerIntegrationTest extends DatabaseTestCase
         self::assertFileExists($save);
     }
 
+    public function testRunAfterFailedPhaseWriteDetectsAdvanceAgain(): void
+    {
+        $this->seedLedgerRows();
+        $this->setMarker('2026');
+        $this->stageNextSeasonArchive();
+
+        $failingRepository = new class ($this->db) extends LeagueControlPanelRepository {
+            public function setSeasonPhase(string $phase): never
+            {
+                throw new \RuntimeException('forced phase write failure');
+            }
+        };
+        $failingRunner = new SeasonRolloverRunner(
+            $this->buildDetector(),
+            new SeasonRolloverApplier($failingRepository),
+            new CashConsiderationsYearAdvancer(
+                new BuyoutLedgerRepository($this->db),
+                new LeagueControlPanelRepository($this->db, null),
+            ),
+            new SeasonRolloverArchiveRelocator($this->tmpDir, new ArchiveExtractor(), 'IBL5'),
+        );
+
+        try {
+            $failingRunner->run(2025, 2026, 'Free Agency');
+            self::fail('expected RuntimeException');
+        } catch (\RuntimeException $e) {
+            self::assertSame('forced phase write failure', $e->getMessage());
+        }
+
+        $retry = $this->runOnce();
+
+        self::assertTrue($retry->rolledOver());
+        self::assertSame('2027', $this->readSetting('Current Season Ending Year'));
+        self::assertSame('Preseason', $this->readSetting('Current Season Phase'));
+        self::assertSame(2, $this->readCy('CY-ROLLOVER-TEST-A'));
+        self::assertSame(4, $this->readCy('CY-ROLLOVER-TEST-B'));
+    }
+
     // ==================== Helpers ====================
 
     private function seedLedgerRows(): void

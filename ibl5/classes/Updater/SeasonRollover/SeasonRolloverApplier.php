@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace Updater\SeasonRollover;
 
 use LeagueControlPanel\Contracts\LeagueControlPanelRepositoryInterface;
-use Settings\SettingName;
 
 /**
  * Writes an Advance decision to ibl_settings.
  *
- * Year goes through updateSetting(); phase goes through setSeasonPhase() so the
- * Show Draft Link side effect for Preseason/HEAT is preserved. Any outcome other
- * than Advance writes nothing at all.
+ * Year and phase go through advanceSeason(), which commits both or neither, so
+ * a failed write leaves the old season in place for the next run to detect.
+ * It keeps setSeasonPhase()'s Show Draft Link side effect for Preseason/HEAT.
+ * Any outcome other than Advance writes nothing at all.
  */
 final class SeasonRolloverApplier
 {
@@ -34,8 +34,7 @@ final class SeasonRolloverApplier
         $year = (int) $result->targetYear;
         $phase = (string) $result->targetPhase;
 
-        $this->repository->updateSetting(SettingName::CurrentSeasonEndingYear->value, (string) $year);
-        $this->repository->setSeasonPhase($phase);
+        $this->repository->advanceSeason($year, $phase);
 
         return true;
     }

@@ -50,6 +50,14 @@ interface LeagueControlPanelRepositoryInterface
     public function setSeasonPhase(string $phase): bool;
 
     /**
+     * Write the season's ending year and phase as one unit.
+     *
+     * Both writes commit together. If either one throws, neither is stored
+     * and the exception reaches the caller.
+     */
+    public function advanceSeason(int $endingYear, string $phase): void;
+
+    /**
      * Set the sim length in days
      *
      * @param int $days Number of days

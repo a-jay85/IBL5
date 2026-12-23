@@ -390,4 +390,18 @@ final class RetImporterTest extends TestCase
         $this->assertSame(1, $result->removed);
         $this->assertSame('1 removed', $result->summary());
     }
+
+    public function testRemovedCountsAddUpAcrossCallsAndMerges(): void
+    {
+        $result = new \JsbParser\JsbImportResult();
+        $result->addRemoved();
+        $result->addRemoved(2);
+        $this->assertSame(3, $result->removed);
+
+        $other = new \JsbParser\JsbImportResult();
+        $other->addRemoved(4);
+        $result->merge($other);
+
+        $this->assertSame(7, $result->removed);
+    }
 }

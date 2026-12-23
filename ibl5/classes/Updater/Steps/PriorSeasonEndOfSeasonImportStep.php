@@ -154,10 +154,6 @@ final class PriorSeasonEndOfSeasonImportStep implements PipelineStepInterface
      */
     private function reimportRetFromCurrentSave(JsbImportResult $result, array &$messages): bool
     {
-        if ($this->currentSourceResolver->getContents('ret') === null) {
-            return true;
-        }
-
         $data = ClosedSeasonCheck::read($this->currentSourceResolver, 'ret', $this->priorYear)['contents'];
         if ($data === null) {
             return true;

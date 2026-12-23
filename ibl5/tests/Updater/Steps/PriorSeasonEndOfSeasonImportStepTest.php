@@ -631,6 +631,7 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
         )->execute();
 
         self::assertFalse($result->skipped);
+        self::assertContains('RET: 1 updated, 1 removed', $result->messages);
         self::assertContains(
             'Removed retiree Dropped Ret (200000302) at 2008: this save no longer lists him',
             $result->messages,
@@ -671,6 +672,45 @@ final class PriorSeasonEndOfSeasonImportStepTest extends TestCase
 
         self::assertTrue($result->skipped);
         self::assertSame('Prior-season imports already ran for 2008', $result->detail);
+    }
+
+    public function testEqualInsertAndRemovalCountsStillReportTheRun(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->method('upsertRetiredPlayer')->willReturnCallback(
+            static fn (array $record): int => $record['jsb_pid'] === 200000303 ? 1 : 0,
+        );
+        $repo->expects(self::once())->method('removeRetiredPlayer')->with(200000302, 2008)->willReturn(1);
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::RET_DATA . "New Ret 200000303\n"]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertContains('RET: 1 inserted, 1 updated, 1 removed', $result->messages);
+    }
+
+    public function testEqualInsertAndErrorCountsStillReportTheRun(): void
+    {
+        $repo = $this->storedRetireesRepo();
+        $repo->method('upsertRetiredPlayer')->willReturnCallback(
+            static fn (array $record): int => $record['jsb_pid'] === 200000303 ? 1 : 0,
+        );
+        $repo->expects(self::once())->method('removeRetiredPlayer')->willThrowException(new \RuntimeException('delete boom'));
+
+        $result = $this->buildStep(
+            repo: $repo,
+            service: $this->realService($repo),
+            resolver: $this->fileResolver($this->realFiles()),
+            currentResolver: $this->fileResolver(['ret' => self::RET_DATA . "New Ret 200000303\n"]),
+        )->execute();
+
+        self::assertFalse($result->skipped);
+        self::assertSame(1, $result->messageErrorCount);
+        self::assertContains('ERROR: Retired player removal failed for Dropped Ret: delete boom', $result->messages);
     }
 
     public function testRefusedCurrentSaveListReportsError(): void

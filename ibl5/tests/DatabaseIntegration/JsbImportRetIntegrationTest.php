@@ -291,6 +291,22 @@ class JsbImportRetIntegrationTest extends DatabaseTestCase
         self::assertSame(1, $this->fetchRetiredFlag(200000304));
     }
 
+    public function testStoredRetireeListSkipsRowsWithWrongColumnTypes(): void
+    {
+        $repository = new class ($this->db) extends RetRepository {
+            protected function fetchAll(string $query, string $types = '', mixed ...$params): array
+            {
+                return [
+                    ['jsb_pid' => 101, 'player_name' => 'Good Row'],
+                    ['jsb_pid' => 102, 'player_name' => null],
+                    ['jsb_pid' => '103', 'player_name' => 'Text Pid'],
+                ];
+            }
+        };
+
+        self::assertSame([101 => 'Good Row'], $repository->getRetiredPlayersForYear(2031));
+    }
+
     public function testLaterSaveThatDropsRetireeRemovesRowAndFlag(): void
     {
         $this->insertThreeRetireesAt2031();

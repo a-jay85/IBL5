@@ -54,12 +54,15 @@ class TradeExecutionServiceTest extends TestCase
         ?SalaryCapRepositoryInterface $salaryCap = null,
         ?TradeCashRepositoryInterface $cashRepo = null,
         ?Season $season = null,
+        ?TeamIdentityRepositoryInterface $teamIdentity = null,
     ): TradeExecutionService {
         $offerRepo = self::createStub(TradeOfferRepositoryInterface::class);
         $offerRepo->method('getTradesByOfferId')->willReturn($tradeRows);
 
-        $teamIdentity = self::createStub(TeamIdentityRepositoryInterface::class);
-        $teamIdentity->method('getTidFromTeamname')->willReturn(1);
+        if ($teamIdentity === null) {
+            $teamIdentity = self::createStub(TeamIdentityRepositoryInterface::class);
+            $teamIdentity->method('getTidFromTeamname')->willReturn(1);
+        }
 
         if ($cashRepo === null) {
             $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
@@ -547,6 +550,118 @@ class TradeExecutionServiceTest extends TestCase
             'created_at' => '',
             'updated_at' => '',
         ];
+    }
+
+    public function testEmptyActingTeamIsNeverAPartyEvenWhenARowNamesNoTeam(): void
+    {
+        $service = $this->buildService([$this->playerRow(1, '', 'Stars')]);
+
+        self::assertFalse($service->assertActingTeamIsParty(1, ''));
+    }
+
+    public function testEachPartyGetsSummedSalaryCashAndPlayerCounts(): void
+    {
+        $salaries = [1 => 100, 2 => 200, 3 => 400, 4 => 800, 5 => 1600];
+        $salaryCap = self::createStub(SalaryCapRepositoryInterface::class);
+        $salaryCap->method('getPlayerCurrentSalary')->willReturnCallback(static fn (int $pid): int => $salaries[$pid]);
+        $salaryCap->method('getTeamTotalSalary')->willReturnMap([['Metros', 5000], ['Stars', 6000]]);
+
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $cashRepo->method('getCashTransactionByOffer')->willReturnCallback(
+            static fn (int $offerId, string $team): array => ['salary_yr1' => $team === 'Metros' ? 300 : 50]
+        );
+
+        $teamIdentity = self::createStub(TeamIdentityRepositoryInterface::class);
+        $teamIdentity->method('getTidFromTeamname')->willReturnMap([['Metros', 7], ['Stars', null]]);
+
+        $rows = [
+            array_replace($this->playerRow(1, 'Metros', 'Stars'), ['itemid' => '1']),
+            $this->playerRow(2, 'Metros', 'Stars'),
+            $this->playerRow(3, 'Stars', 'Metros'),
+            $this->playerRow(4, 'Stars', 'Metros'),
+            $this->playerRow(5, 'Stars', 'Metros'),
+            $this->cashRow('Metros', 'Stars'),
+            $this->cashRow('Stars', 'Metros'),
+        ];
+
+        $capDeltas = null;
+        $rosterDeltas = null;
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturnCallback(
+            static function (array $deltas) use (&$capDeltas): ValidationResultWithContext {
+                $capDeltas = $deltas;
+
+                return ValidationResultWithContext::success([]);
+            }
+        );
+        $validator->method('validateRosterLimitsForParties')->willReturnCallback(
+            static function (array $deltas) use (&$rosterDeltas): ValidationResultWithContext {
+                $rosterDeltas = $deltas;
+
+                return ValidationResultWithContext::success([]);
+            }
+        );
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => true]);
+
+        $service = $this->buildService(
+            $rows,
+            processor: $processor,
+            validator: $validator,
+            salaryCap: $salaryCap,
+            cashRepo: $cashRepo,
+            teamIdentity: $teamIdentity,
+        );
+
+        self::assertSame(['success' => true], $service->executeAuthorizedOffer(1));
+        self::assertSame(
+            [
+                ['teamName' => 'Metros', 'currentSeasonCapTotal' => 5000, 'capSent' => 350, 'capReceived' => 3100],
+                ['teamName' => 'Stars', 'currentSeasonCapTotal' => 6000, 'capSent' => 3100, 'capReceived' => 350],
+            ],
+            $capDeltas
+        );
+        self::assertSame(
+            [
+                ['teamId' => 7, 'teamName' => 'Metros', 'playersSent' => 2, 'playersReceived' => 3],
+                ['teamId' => 0, 'teamName' => 'Stars', 'playersSent' => 3, 'playersReceived' => 2],
+            ],
+            $rosterDeltas
+        );
+    }
+
+    public function testCashRowWithoutASalaryForTheCurrentYearAddsNothing(): void
+    {
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $cashRepo->method('getCashTransactionByOffer')->willReturn(['salary_yr1' => null, 'salary_yr2' => 900]);
+
+        $capDeltas = null;
+        $validator = self::createStub(TradeValidatorInterface::class);
+        $validator->method('validateSalaryCapsForParties')->willReturnCallback(
+            static function (array $deltas) use (&$capDeltas): ValidationResultWithContext {
+                $capDeltas = $deltas;
+
+                return ValidationResultWithContext::success([]);
+            }
+        );
+        $validator->method('validateRosterLimitsForParties')->willReturn(ValidationResultWithContext::success([]));
+        $processor = self::createStub(TradeProcessorInterface::class);
+        $processor->method('processTrade')->willReturn(['success' => true]);
+
+        $this->buildService(
+            [$this->cashRow('Metros', 'Stars')],
+            processor: $processor,
+            validator: $validator,
+            cashRepo: $cashRepo,
+        )->executeAuthorizedOffer(1);
+
+        self::assertSame(
+            [
+                ['teamName' => 'Metros', 'currentSeasonCapTotal' => 0, 'capSent' => 0, 'capReceived' => 0],
+                ['teamName' => 'Stars', 'currentSeasonCapTotal' => 0, 'capSent' => 0, 'capReceived' => 0],
+            ],
+            $capDeltas
+        );
     }
 
     /**

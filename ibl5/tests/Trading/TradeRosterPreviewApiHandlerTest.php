@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Trading;
 
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\GoldenSnapshotTrait;
 use Tests\WideUnit\Mocks\MockDatabase;
@@ -591,6 +594,166 @@ class TradeRosterPreviewApiHandlerTest extends TestCase
         $this->assertSame('{"html":""}', $output);
         $this->assertSame($level, ob_get_level());
         $this->assertStringContainsString('ibl_team_info', implode("\n", $this->mockDb->getExecutedQueries()));
+    }
+
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function testHandleSendsUtf8JsonContentTypeHeader(): void
+    {
+        require_once __DIR__ . '/fixtures/header-spy.php';
+        $GLOBALS['tradePreviewHeaders'] = [];
+        $_GET = [];
+
+        $handler = $this->buildHandler();
+        $this->captureOutput(fn () => $handler->handle());
+
+        $this->assertSame(['Content-Type: application/json; charset=utf-8'], $GLOBALS['tradePreviewHeaders']);
+    }
+
+    public function testHandleUsesTheInjectedSeasonForContractYearHeaders(): void
+    {
+        $_GET = ['teamid' => '1', 'display' => 'contracts'];
+        $this->seedSuccessPath(self::rosterRows());
+        $season = new \Season\Season($this->mockDb);
+        $season->endingYear = 2031;
+
+        $handler = new TradeRosterPreviewApiHandler($this->mockDb, $this->stubTradeAssetRepo, 0, $season);
+        $html = $this->decodeHtml($this->captureOutput(fn () => $handler->handle()));
+
+        $this->assertStringContainsString('<th class="col-salary">30-31</th>', $html);
+        $this->assertStringNotContainsString('<th class="col-salary">23-24</th>', $html);
+    }
+
+    public function testHandleContractsViewOfAnotherTeamHasNoExtensionLink(): void
+    {
+        $this->seedExpiringContract();
+
+        $handler = $this->buildHandler(loggedInTeamID: 2);
+        $html = $this->decodeHtml($this->captureOutput(fn () => $handler->handle()));
+
+        $this->assertStringContainsString('Final Year', $html);
+        $this->assertStringNotContainsString('pa=negotiate', $html);
+    }
+
+    public function testHandleContractsViewWithoutALoggedInTeamHasNoExtensionLink(): void
+    {
+        $this->seedExpiringContract();
+
+        $handler = new TradeRosterPreviewApiHandler($this->mockDb, $this->stubTradeAssetRepo);
+        $html = $this->decodeHtml($this->captureOutput(fn () => $handler->handle()));
+
+        $this->assertStringContainsString('Final Year', $html);
+        $this->assertStringNotContainsString('pa=negotiate', $html);
+    }
+
+    public function testHandleDiscardsPartialOutputWhenRenderingThrowsInsideOpenBuffers(): void
+    {
+        $_GET = ['teamid' => '1', 'display' => 'contracts'];
+        $this->seedSuccessPath(self::rosterRows());
+        $builder = self::createStub(TradeRosterPreviewCashRowBuilderInterface::class);
+        $builder->method('buildCashRows')->willReturnCallback(static function (): array {
+            ob_start();
+            echo 'outer partial';
+            ob_start();
+            echo 'inner partial';
+            throw new \RuntimeException('render failed');
+        });
+        $level = ob_get_level();
+
+        $handler = $this->buildHandler(cashRowBuilder: $builder);
+        $output = $this->captureOutput(fn () => $handler->handle());
+
+        $this->assertSame('{"html":""}', $output);
+        $this->assertSame($level, ob_get_level());
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function periodDisplayProvider(): array
+    {
+        return [
+            'last sim' => ['chunk'],
+            'playoffs' => ['playoffs'],
+        ];
+    }
+
+    #[DataProvider('periodDisplayProvider')]
+    public function testHandlePeriodViewsQueryOnlyPositiveIntegerRosterPids(string $display): void
+    {
+        $_GET = ['teamid' => '1', 'display' => $display, 'addPids' => '201'];
+        $this->seedSuccessPath(self::rosterRows());
+        $repo = self::createStub(TradeAssetRepositoryInterface::class);
+        $repo->method('getPlayersByIds')->willReturn([
+            ['pid' => 0],
+            ['pid' => -5],
+            ['pid' => '7'],
+            ['pid' => null],
+            ['pid' => 201],
+        ]);
+
+        $handler = $this->buildHandler($repo);
+        $this->captureOutput(fn () => $handler->handle());
+
+        $expected = 'bs.pid IN (101,102,201' . str_repeat(',-1', 61) . ')';
+        $this->assertStringContainsString($expected, implode("\n", $this->mockDb->getExecutedQueries()));
+    }
+
+    public function testHandleSplitViewMarksTheSplitAsSelectedAndShowsOnlyRosterPlayers(): void
+    {
+        $_GET = ['teamid' => '1', 'display' => 'split', 'split' => 'road'];
+        $this->mockDb->onQuery('FROM ibl_box_scores bs', [
+            self::splitRow(999, 'Stranger Probe'),
+            self::splitRow(101, 'Alpha Split'),
+            self::splitRow(0, 'Placeholder Probe'),
+            self::splitRow(102, 'Beta Split'),
+        ]);
+        $this->seedSuccessPath(self::rosterRows());
+
+        $handler = $this->buildHandler();
+        $html = $this->decodeHtml($this->captureOutput(fn () => $handler->handle()));
+
+        $this->assertStringContainsString('<option value="split:road" selected>Road</option>', $html);
+        $this->assertStringContainsString('Alpha Split', $html);
+        $this->assertStringContainsString('Beta Split', $html);
+        $this->assertStringNotContainsString('Stranger Probe', $html);
+        $this->assertStringNotContainsString('Placeholder Probe', $html);
+    }
+
+    public function testHandleSplitViewNamesTheRequestedSplitWhenNoRosterPlayerHasGames(): void
+    {
+        $_GET = ['teamid' => '1', 'display' => 'split', 'split' => 'road'];
+        $this->mockDb->onQuery('FROM ibl_box_scores bs', [self::splitRow(999, 'Stranger Probe')]);
+        $this->seedSuccessPath(self::rosterRows());
+
+        $handler = $this->buildHandler();
+        $html = $this->decodeHtml($this->captureOutput(fn () => $handler->handle()));
+
+        $this->assertStringContainsString('No games found for <strong>Road</strong> split.', $html);
+        $this->assertStringNotContainsString('Stranger Probe', $html);
+    }
+
+    private function seedExpiringContract(): void
+    {
+        $_GET = ['teamid' => '1', 'display' => 'contracts'];
+        $this->seedSuccessPath([
+            TestDataFactory::createPlayer(['pid' => 103, 'name' => 'Final Year', 'teamid' => 1, 'ordinal' => 1, 'cy' => 6, 'cyt' => 6]),
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function splitRow(int $pid, string $name): array
+    {
+        return [
+            'pid' => $pid, 'name' => $name, 'pos' => 'PG', 'games' => 3,
+            'gameMINavg' => '30.0', 'gameFGMavg' => '5.00', 'gameFGAavg' => '10.00', 'gameFGPavg' => '0.500',
+            'gameFTMavg' => '2.00', 'gameFTAavg' => '2.00', 'gameFTPavg' => '1.000',
+            'game3GMavg' => '1.00', 'game3GAavg' => '2.00', 'game3GPavg' => '0.500',
+            'gameORBavg' => '1.0', 'gameREBavg' => '4.0', 'gameASTavg' => '6.0', 'gameSTLavg' => '1.0',
+            'gameTOVavg' => '2.0', 'gameBLKavg' => '0.0', 'gamePFavg' => '2.0', 'gamePTSavg' => '13.0',
+        ];
     }
 
     public function testExtractedRosterMethodsCarryNoActorIdentityOrRequestState(): void

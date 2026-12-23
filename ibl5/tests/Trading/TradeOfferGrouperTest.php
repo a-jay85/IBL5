@@ -603,6 +603,98 @@ class TradeOfferGrouperTest extends TestCase
         $this->assertSame('000000', $preview['toColor1']);
     }
 
+    public function testUninvolvedRowAheadOfAnInvolvedRowIsSkippedNotStoppedAt(): void
+    {
+        $assetRepo = self::createMock(TradeAssetRepositoryInterface::class);
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $assetRepo->expects(self::once())
+            ->method('getPlayersByIds')
+            ->with(self::identicalTo([100]))
+            ->willReturn([]);
+        $assetRepo->method('getDraftPicksByIds')->willReturn([]);
+        $cashRepo->method('getCashTransactionsByOfferIds')->willReturn([]);
+        $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
+
+        $result = $grouper->groupOffers([
+            $this->makeRow(9, 300, '1', 'Heat', 'Bulls', 'Bulls'),
+            $this->makeRow(1, 100, '1', 'Lakers', 'Celtics'),
+        ], 'Lakers', 2025);
+
+        self::assertSame([1], array_keys($result));
+        self::assertSame(['fromPids' => [100], 'toPids' => []], $result[1]['previewData']);
+    }
+
+    public function testCashOwedOnlyInTheSixthYearIsListed(): void
+    {
+        $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $assetRepo->method('getPlayersByIds')->willReturn([]);
+        $assetRepo->method('getDraftPicksByIds')->willReturn([]);
+        $cashRow = $this->makeCashRow(1, 'Lakers', 'Celtics', null);
+        $cashRow['salary_yr6'] = 600;
+        $cashRepo->method('getCashTransactionsByOfferIds')->willReturn(['1:Lakers' => $cashRow]);
+        $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
+
+        $result = $grouper->groupOffers([$this->makeRow(1, 0, 'cash', 'Lakers', 'Celtics')], 'Lakers', 2025);
+
+        self::assertSame(
+            [['type' => 'cash', 'description' => 'The Lakers send 600 in cash to the Celtics for 2029-2030.', 'notes' => null, 'from' => 'Lakers', 'to' => 'Celtics']],
+            $result[1]['items']
+        );
+    }
+
+    public function testPreviewCarriesEachSidesCashForAllSixYears(): void
+    {
+        $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $toRow = $this->makeCashRow(1, 'Celtics', 'Lakers', 110);
+        $toRow['salary_yr3'] = 330;
+        $toRow['salary_yr6'] = 660;
+        $cashRepo->method('getCashTransactionsByOfferIds')->willReturn(['1:Celtics' => $toRow]);
+        $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
+        $season = self::createStub(\Season\Season::class);
+        $season->method('advancesContractYears')->willReturn(false);
+        $season->endingYear = 2025;
+
+        $result = $grouper->enrichWithPreviewData([1 => $this->makeOfferGroup('Lakers', 'Celtics')], [], $season);
+
+        self::assertSame([1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0, 6 => 0], $result[1]['previewData']['fromCash']);
+        self::assertSame([1 => 110, 2 => 0, 3 => 330, 4 => 0, 5 => 0, 6 => 660], $result[1]['previewData']['toCash']);
+        self::assertSame(1, $result[1]['previewData']['cashStartYear']);
+    }
+
+    public function testPreviewUsesTeamZeroAndBlackForAnUnknownSendingTeam(): void
+    {
+        $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);
+        $cashRepo = self::createStub(TradeCashRepositoryInterface::class);
+        $cashRepo->method('getCashTransactionsByOfferIds')->willReturn([]);
+        $grouper = new TradeOfferGrouper($assetRepo, $cashRepo);
+        $season = self::createStub(\Season\Season::class);
+        $season->method('advancesContractYears')->willReturn(false);
+        $season->endingYear = 2025;
+
+        $result = $grouper->enrichWithPreviewData([1 => $this->makeOfferGroup('UnknownTeam', 'Celtics')], [], $season);
+
+        self::assertSame(0, $result[1]['previewData']['fromTeamId']);
+        self::assertSame('000000', $result[1]['previewData']['fromColor1']);
+    }
+
+    /**
+     * @return array{from: string, to: string, approval: string, oppositeTeam: string, hasHammer: bool, items: list<array{type: string, description: string, notes: string|null, from: string, to: string}>, previewData: array{fromPids: list<int>, toPids: list<int>}}
+     */
+    private function makeOfferGroup(string $from, string $to): array
+    {
+        return [
+            'from' => $from,
+            'to' => $to,
+            'approval' => $to,
+            'oppositeTeam' => $to,
+            'hasHammer' => false,
+            'items' => [],
+            'previewData' => ['fromPids' => [], 'toPids' => []],
+        ];
+    }
+
     public function testEnrichWithPreviewDataAddsTeamIds(): void
     {
         $assetRepo = self::createStub(TradeAssetRepositoryInterface::class);

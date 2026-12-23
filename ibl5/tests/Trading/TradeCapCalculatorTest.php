@@ -263,4 +263,72 @@ class TradeCapCalculatorTest extends TestCase
             $calculator->calculateSalaryCapData($this->makeTradeData())
         );
     }
+
+    /**
+     * Calculator with both teams resolved by name and cash records held only by the given team IDs.
+     *
+     * @param array<int, int> $cashByTeamId salary_yr1 amount keyed by team ID
+     */
+    private function makeInSeasonCalculator(array $cashByTeamId = []): TradeCapCalculator
+    {
+        $commonRepo = self::createStub(\Repositories\Contracts\TeamIdentityRepositoryInterface::class);
+        $commonRepo->method('getTidFromTeamname')->willReturnMap([['Lakers', 7], ['Celtics', 9]]);
+        $row = $this->makeDiscriminatorRow();
+        $cashConsiderationRepo = self::createStub(BuyoutLedgerRepositoryInterface::class);
+        $cashConsiderationRepo->method('getTeamCashForSalary')->willReturnCallback(
+            static fn (int $tid): array => isset($cashByTeamId[$tid])
+                ? [array_replace($row, ['salary_yr1' => $cashByTeamId[$tid]])]
+                : []
+        );
+        $season = self::createStub(Season::class);
+        $season->method('advancesContractYears')->willReturn(false);
+        $validator = self::createStub(TradeValidator::class);
+        $validator->method('getCurrentSeasonCashConsiderations')->willReturn(['cashSentToThem' => 0, 'cashSentToMe' => 0]);
+
+        return new TradeCapCalculator($commonRepo, $cashConsiderationRepo, $season, $validator);
+    }
+
+    public function testEveryCheckedRowAddsToTheSalarySentByItsSide(): void
+    {
+        $tradeData = $this->makeTradeData(2, 4);
+        $tradeData['check'] = [0 => 'on', 1 => 'on', 2 => 'on', 3 => 'on'];
+        $tradeData['contract'] = [0 => '100', 1 => '200', 2 => '400', 3 => '800'];
+
+        $this->assertSame(
+            ['userCurrentSeasonCapTotal' => 300, 'partnerCurrentSeasonCapTotal' => 1200, 'userCapSentToPartner' => 300, 'partnerCapSentToUser' => 1200],
+            $this->makeInSeasonCalculator()->calculateSalaryCapData($tradeData)
+        );
+    }
+
+    public function testBlankContractFieldsCountAsZeroSalary(): void
+    {
+        $tradeData = $this->makeTradeData(1, 2);
+        $tradeData['check'] = [0 => 'on', 1 => 'on'];
+        $tradeData['contract'] = [0 => '', 1 => ''];
+
+        $this->assertSame(
+            ['userCurrentSeasonCapTotal' => 0, 'partnerCurrentSeasonCapTotal' => 0, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
+            $this->makeInSeasonCalculator()->calculateSalaryCapData($tradeData)
+        );
+    }
+
+    public function testRowBeforeTheFirstFormIndexIsIgnored(): void
+    {
+        $tradeData = $this->makeTradeData(1, 1);
+        $tradeData['check'] = [-1 => 'on', 0 => 'on'];
+        $tradeData['contract'] = [-1 => '9999', 0 => '100'];
+
+        $this->assertSame(
+            ['userCurrentSeasonCapTotal' => 100, 'partnerCurrentSeasonCapTotal' => 0, 'userCapSentToPartner' => 100, 'partnerCapSentToUser' => 0],
+            $this->makeInSeasonCalculator()->calculateSalaryCapData($tradeData)
+        );
+    }
+
+    public function testListeningTeamCashRecordsAreLookedUpByItsOwnTeamId(): void
+    {
+        $this->assertSame(
+            ['userCurrentSeasonCapTotal' => 0, 'partnerCurrentSeasonCapTotal' => 300, 'userCapSentToPartner' => 0, 'partnerCapSentToUser' => 0],
+            $this->makeInSeasonCalculator([9 => 300])->calculateSalaryCapData($this->makeTradeData())
+        );
+    }
 }

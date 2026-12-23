@@ -181,6 +181,69 @@ class TradeOfferFormViewTest extends TestCase
         }
     }
 
+    /** @return array<string, array{string}> */
+    public static function offseasonPhases(): array
+    {
+        return ['playoffs' => ['Playoffs'], 'draft' => ['Draft'], 'free agency' => ['Free Agency']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('offseasonPhases')]
+    public function testOffseasonPhasesOfferNextYearsSalary(string $phase): void
+    {
+        $row = array_merge($this->playerRow(100, 'One'), ['salary_yr2' => 750]);
+
+        $this->assertContractCell(750, true, $row, $phase);
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, list<string>, string, int, bool}>
+     */
+    public static function contractCells(): array
+    {
+        $salaries = ['salary_yr1' => 500, 'salary_yr2' => 750];
+
+        return [
+            'no contract year recorded' => [$salaries, ['cy'], 'Regular Season', 500, true],
+            'no contract year recorded in the offseason' => [$salaries, ['cy'], 'Playoffs', 500, true],
+            'contract year zero counts as year one' => [['cy' => 0] + $salaries, [], 'Regular Season', 500, true],
+            'year seven is past the contract' => [['cy' => 7, 'salary_yr7' => 900], [], 'Regular Season', 0, false],
+            'no salary stored for the year' => [$salaries, ['salary_yr1'], 'Regular Season', 0, false],
+            'last ordinal before waivers' => [['ordinal' => \League\JsbConstants::WAIVERS_ORDINAL], [], 'Regular Season', 500, true],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $overrides
+     * @param list<string> $missing
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('contractCells')]
+    public function testContractCellShowsTheSalaryForTheContractYear(
+        array $overrides,
+        array $missing,
+        string $phase,
+        int $salary,
+        bool $tradable,
+    ): void {
+        $row = array_merge($this->playerRow(100, 'One'), $overrides);
+        $row = array_diff_key($row, array_flip($missing));
+
+        $this->assertContractCell($salary, $tradable, $row, $phase);
+    }
+
+    /** @param array<string, mixed> $row */
+    private function assertContractCell(int $salary, bool $tradable, array $row, string $phase): void
+    {
+        $pageData = $this->createTradeOfferPageData();
+        $pageData['seasonPhase'] = $phase;
+        $pageData['userPlayers'] = [$row];
+
+        $html = $this->view->renderTradeOfferForm($pageData);
+
+        $this->assertStringContainsString('name="contract0" value="' . $salary . '"', $html);
+        $checkType = $tradable ? 'checkbox' : 'hidden';
+        $this->assertStringContainsString('<input type="' . $checkType . '" name="check0"', $html);
+    }
+
     /**
      * @return array<string, mixed>
      */

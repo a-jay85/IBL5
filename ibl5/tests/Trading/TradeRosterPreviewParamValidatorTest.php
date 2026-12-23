@@ -292,4 +292,28 @@ class TradeRosterPreviewParamValidatorTest extends TestCase
         $_GET = ['cashStartYear' => '6', 'cashEndYear' => '6'];
         $this->assertSame([6, 6], $this->validator->validateCashYearRange(6));
     }
+
+    public function testValidateTeamIDRejectsDigitsFollowedByLetters(): void
+    {
+        $_GET = ['teamid' => '5abc'];
+        $this->assertSame(0, $this->validator->validateTeamID());
+    }
+
+    public function testValidateCashAmountRejectsDigitsFollowedByLetters(): void
+    {
+        $_GET = ['myCash' => '500abc'];
+        $this->assertSame(0, $this->validator->validateCashAmount('myCash'));
+    }
+
+    public function testValidateCashYearRangeRejectsMissingStartYear(): void
+    {
+        $_GET = ['cashEndYear' => '3'];
+        $this->assertSame([0, 0], $this->validator->validateCashYearRange(6));
+    }
+
+    public function testValidateCashYearRangeRejectsZeroStartYear(): void
+    {
+        $_GET = ['cashStartYear' => '0', 'cashEndYear' => '3'];
+        $this->assertSame([0, 0], $this->validator->validateCashYearRange(6));
+    }
 }

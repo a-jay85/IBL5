@@ -1058,4 +1058,61 @@ class TradeValidatorTest extends TestCase
         $this->assertSame(10, $result['cashSentToThem']);
         $this->assertSame(30, $result['cashSentToMe']);
     }
+
+    public function testOverCapPartyIsNamedInTheErrorAndContext(): void
+    {
+        $result = $this->validator->validateSalaryCapsForParties([
+            ['teamName' => 'Metros', 'currentSeasonCapTotal' => League::HARD_CAP_MAX, 'capSent' => 0, 'capReceived' => 1],
+        ]);
+
+        $this->assertSame(['This trade is illegal since it puts the Metros over the hard cap.'], $result->getErrorMessages());
+        $this->assertSame(
+            [['teamName' => 'Metros', 'postTradeCapTotal' => League::HARD_CAP_MAX + 1, 'overCap' => true]],
+            $result->getContext()
+        );
+    }
+
+    public function testOverRosterPartyIsNamedInTheErrorAndContext(): void
+    {
+        $this->mockDb->setMockData([['cnt' => \Team\Team::ROSTER_SPOTS_MAX]]);
+
+        $result = $this->validator->validateRosterLimitsForParties([
+            ['teamId' => 3, 'teamName' => 'Metros', 'playersSent' => 0, 'playersReceived' => 1],
+        ]);
+
+        $this->assertSame(
+            ['This trade is illegal since it puts the Metros over the ' . \Team\Team::ROSTER_SPOTS_MAX . '-player roster limit.'],
+            $result->getErrorMessages()
+        );
+        $this->assertSame(
+            [['teamName' => 'Metros', 'postTradeRoster' => \Team\Team::ROSTER_SPOTS_MAX + 1, 'overLimit' => true]],
+            $result->getContext()
+        );
+    }
+
+    public function testTwoTeamRosterErrorsStateTheFullMessageForEachSide(): void
+    {
+        $this->mockDb->setMockData([['cnt' => \Team\Team::ROSTER_SPOTS_MAX + 1]]);
+
+        $result = $this->validator->validateRosterLimits(1, 2, 0, 0);
+
+        $this->assertSame(
+            [
+                'This trade is illegal since it puts your team over the ' . \Team\Team::ROSTER_SPOTS_MAX . '-player roster limit.',
+                'This trade is illegal since it puts the other team over the ' . \Team\Team::ROSTER_SPOTS_MAX . '-player roster limit.',
+            ],
+            $result->getErrors()
+        );
+    }
+
+    public function testOffseasonCashIsZeroWhenNoSecondYearAmountIsGiven(): void
+    {
+        $season = self::createStub(Season::class);
+        $season->method('advancesContractYears')->willReturn(true);
+        $validator = new \Trading\TradeValidator($this->mockDb, $season);
+
+        $result = $validator->getCurrentSeasonCashConsiderations([1 => 500], [1 => 700]);
+
+        $this->assertSame(['cashSentToThem' => 0, 'cashSentToMe' => 0], $result);
+    }
 }

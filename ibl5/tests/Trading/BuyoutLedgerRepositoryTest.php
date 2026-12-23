@@ -158,4 +158,34 @@ class BuyoutLedgerRepositoryTest extends TestCase
 
         $this->assertSame(175, BuyoutLedgerRepository::sumCurrentSeasonSalaryFromRows($rows, false));
     }
+
+    public function testSalaryForContractYearTreatsMissingSecondYearAsZero(): void
+    {
+        $this->assertSame(0, BuyoutLedgerRepository::salaryForContractYear([], 2));
+    }
+
+    /**
+     * @return array<string, array{array<string, mixed>, bool, int}>
+     */
+    public static function unusualContractYearProvider(): array
+    {
+        $slots = ['salary_yr1' => 100, 'salary_yr2' => 200, 'salary_yr3' => 300];
+
+        return [
+            'missing cy, offseason reads year 2' => [$slots, true, 200],
+            'non-numeric cy, in season reads year 1' => [['cy' => 'abc'] + $slots, false, 100],
+            'non-numeric cy, offseason reads year 2' => [['cy' => 'abc'] + $slots, true, 200],
+            'string cy, in season reads that year' => [['cy' => '2'] + $slots, false, 200],
+            'string cy, offseason reads the year after' => [['cy' => '2'] + $slots, true, 300],
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     */
+    #[DataProvider('unusualContractYearProvider')]
+    public function testSumReadsTheExpectedSlotForUnusualContractYears(array $row, bool $isOffseason, int $expected): void
+    {
+        $this->assertSame($expected, BuyoutLedgerRepository::sumCurrentSeasonSalaryFromRows([$row], $isOffseason));
+    }
 }

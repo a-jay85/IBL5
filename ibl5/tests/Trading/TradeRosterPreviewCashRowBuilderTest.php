@@ -460,4 +460,29 @@ class TradeRosterPreviewCashRowBuilderTest extends TestCase
 
         $this->assertSame([], $sut->buildCashRows(1, self::MAX_YEAR));
     }
+
+    /**
+     * @return array<string, array{int, int}>
+     */
+    public static function zeroBoundYearRangeProvider(): array
+    {
+        return [
+            'zero start year' => [0, 3],
+            'zero end year' => [3, 0],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('zeroBoundYearRangeProvider')]
+    public function testBuildCashRowsReturnsEmptyWhenEitherYearBoundIsZeroDespiteCash(int $start, int $end): void
+    {
+        $validator = self::createStub(TradeRosterPreviewParamValidatorInterface::class);
+        $validator->method('validateStringParam')->willReturn('Miami');
+        $validator->method('validateIntParam')->willReturn(1);
+        $validator->method('validateCashYearRange')->willReturn([$start, $end]);
+        $validator->method('validateCashAmount')->willReturn(500);
+
+        $sut = new TradeRosterPreviewCashRowBuilder($validator);
+
+        $this->assertSame([], $sut->buildCashRows(1, self::MAX_YEAR));
+    }
 }

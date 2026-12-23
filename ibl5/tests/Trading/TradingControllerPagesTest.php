@@ -259,6 +259,7 @@ class TradingControllerPagesTest extends ModuleEntryPointTestCase
         ob_start(); // popped by footer()
         ob_start(); // spare, so a doubled footer() is countable
 
+        $output = '';
         try {
             $action();
         } finally {
@@ -266,8 +267,9 @@ class TradingControllerPagesTest extends ModuleEntryPointTestCase
             while (ob_get_level() > $baseLevel + 1) {
                 ob_end_flush();
             }
+            $output = (string) ob_get_clean(); // here so a throwing action leaks no buffer
         }
 
-        return (string) ob_get_clean();
+        return $output;
     }
 }

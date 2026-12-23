@@ -592,6 +592,7 @@ CONTINUE_MSG="Your previous turn ended before the plan was finished (a usage lim
     printf 'KICK_LAUNCHD_LIB=%q\n' "$PLAN_NOW_LIB_DIR/launchd-job.sh"
     printf 'DISCORD_DM=%q\n' "$(dm_bin "$ROOT/bin" PLAN_NOW_DISCORD_DM)"
     printf 'CLAUDE_BIN=%q\n' "${PLAN_NOW_CLAUDE:-claude}"
+    printf 'GH_BIN=%q\n' "${PLAN_NOW_GH:-gh}"
     printf 'USAGE_GATE_LIB=%q\n' "$PLAN_NOW_LIB_DIR/usage-gate.sh"
     printf 'LOGIN_PREFLIGHT_LIB=%q\n' "$PLAN_NOW_LIB_DIR/login-preflight.sh"
     printf 'LOGIN_NIGHTLY_DIR=%q\n' "${NIGHTLY_DIR:-$HOME/.claude/projects/-Users-ajaynicolas-GitHub-IBL5/automouse}"
@@ -743,51 +744,35 @@ run_slug() {
     grep -ioE 'branch slug[^`]{0,24}`[^`]+`' "$PROMPT" 2>/dev/null | head -1 \
         | grep -oE '`[^`]+`' | head -1 | tr -d '`'
 }
-# The backlog issue this run was sent to finish, or nothing. Only the prompt's
-# `/plan` line counts: the rest of a brief cites other issues as background.
-# Closing the wrong issue is worse than no hint, so the line must name one whole
-# issue in one of two shapes:
-#   /plan Resolve a-jay85/IBL5-backlog#N (title). ...   (a verb right before the ref)
-#   /plan Do the thing (backlog #N)                     (a line-ending paren holding only the ref)
-# A second `#N` on the line prints nothing (`#N` after "PR" is not an issue). Bare
-# numbers are not counted, so `(backlog#N) and issue M` still prints N.
-# So does a line that covers one piece of an issue, such as `backlog#N item 3`.
+# The backlog issue this run was sent to finish, or nothing. Closing the wrong issue is
+# worse than no hint, so the prompt's `/plan` line must be exactly one of these:
+#   /plan Resolve a-jay85/IBL5-backlog#N                 (or `Fix the backlog issue #N.`)
+#   /plan Resolve a-jay85/IBL5-backlog#N (<live title>)  (then nothing, or "Read it."/"Read the issue first ...")
+# The paren text must equal the issue's title on GitHub. A failed lookup prints nothing.
+# bin/lib/burndown.sh (bd_cmd_prompt) writes the second form. Do not add word lists here.
 run_backlog_issue() {
-    local line n nums
-    local ref='(a-jay85/)?(ibl5-)?backlog( issue)? ?#([0-9]+)'
-    local verb="^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?$ref(\$|[.:]\$|[.:]? +(.*)\$)"
-    # The paren must end the line. Mid-line it cites background, and so does a follow-up.
-    local paren="[(]$ref[)][.]?[[:space:]]*\$"
-    local followup='(^|[^a-z])follow(s|ed|ing)?[ -]?ups?([^a-z]|$)'
-    local noun='(item|part|piece|step|phase|milestone|slice|bullet|task|section|half)s?'
-    # A piece is named by a number, a letter or a number word, or by "only ... <noun>".
-    local label='([a-z]|one|two|three|four|five|six|seven|eight|nine|ten)([^a-z0-9_-]|$)'
-    local only="only( +[^ .]+){0,3} +$noun([^a-z]|\$)"
-    local piece="($noun +([0-9]|of |$label)|$only)"
-    local starts_piece="^[(]?$piece" has_piece="(^|[^a-z])$piece"
-    line=$(sed -n '/^\/plan /{p;q;}' "$PROMPT" 2>/dev/null | tr '[:upper:]' '[:lower:]') || return 0
-    if [[ "$line" =~ $verb ]]; then
-        n="${BASH_REMATCH[6]}"
-        # After the ref: a title in parens, a new sentence, or nothing.
-        case "${BASH_REMATCH[7]}" in
-            ''|.|:|.\ *|:\ *|\ \(*) ;;
-            *) return 0 ;;
-        esac
-        local after="${BASH_REMATCH[8]}" title='^[(]([^()]|[(][^()]*[)])*[)]'
-        [[ ! "$after" =~ $starts_piece ]] || return 0
-        # A title may name a step. Text after the title may not.
-        [[ ! "$after" =~ $title ]] || after="${after:${#BASH_REMATCH[0]}}"
-        [[ ! "$after" =~ $has_piece ]] || return 0
-    elif [[ "$line" =~ $paren ]]; then
-        n="${BASH_REMATCH[4]}"
-        [[ ! "$line" =~ $has_piece && ! "$line" =~ $followup ]] || return 0
-    else
-        return 0
-    fi
-    nums=$(printf '%s\n' "$line" | sed -E 's/(^|[^a-z])(pr|pull request) ?#[0-9]+/\1/g' \
-        | grep -oE '#[0-9]+' | sort -u) || return 0
-    [ "$nums" = "#$n" ] || return 0
-    printf '%s\n' "$n"
+    local line lower n rest title repo='a-jay85/IBL5-backlog'
+    local form='^/plan +(resolve|fix|close|implement|address|finish|ship) +(the )?((a-jay85/)?ibl5-)?backlog( issue)? ?#([0-9]+)'
+    line=$(sed -n '/^\/plan /{p;q;}' "$PROMPT" 2>/dev/null) || return 0
+    line="${line%"${line##*[![:space:]]}"}"
+    lower=$(printf '%s\n' "$line" | tr '[:upper:]' '[:lower:]') || return 0
+    [[ "$lower" =~ $form ]] || return 0
+    n="${BASH_REMATCH[6]}"
+    rest="${line:${#BASH_REMATCH[0]}}"
+    case "$rest" in
+        ''|.) printf '%s\n' "$n"; return 0 ;;
+        ' ('*) ;;
+        *) return 0 ;;
+    esac
+    title=$(GH_PROMPT_DISABLED=1 timeout -k 2 10 "$GH_BIN" issue view "$n" --repo "$repo" \
+        --json title --jq .title </dev/null 2>/dev/null) || return 0
+    [ -n "$title" ] || return 0
+    case "$rest" in
+        " ($title)" | " ($title)." | " ($title). Read it." | " ($title). Read the issue first." \
+            | " ($title). Read the issue first with \`gh issue view $n -R $repo\`.")
+            printf '%s\n' "$n" ;;
+    esac
+    return 0
 }
 # Identity line: the first line of every plan-now log. bin/jsb-parity-watch links a
 # ledger row to its log by the slug= field. Keep the prefix and field order stable;

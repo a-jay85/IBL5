@@ -103,7 +103,8 @@ same tolerant decoration parse as `PLAN_FILE:`. A valid `PLAN_FILE:` wins when b
 appear. The `RESULT no-plan` branch sits before recovery in the verdict chain, so a
 halted run never has a draft adopted or queued, and it never runs `check-plan`.
 Its DM goes to #dev, because a post in #errors makes `bin/errors-watch` start a session
-that checks the same claim again. When the `/plan` line covers one whole backlog issue, the DM
-also prints the `bin/backlog close` command for it. A line that names two issues, or one piece of
-an issue (`backlog#N item 3`), prints no command (`run_backlog_issue`).
+that checks the same claim again. The DM also prints a `bin/backlog close` command
+when the `/plan` line is exactly `Resolve backlog#N`, or that plus the issue's live GitHub title
+in parentheses and an optional "Read the issue first" sentence. Any other wording, or a failed
+title lookup, prints no command (`run_backlog_issue`).
 `bin/test-plan-now` pins it in its `NO_PLAN:` section.

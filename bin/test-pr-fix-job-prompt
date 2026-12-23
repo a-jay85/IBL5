@@ -175,6 +175,25 @@ gen_raw 101 --dir "$FX/jobs" --covers $'one\ntwo [for: check:a]' --chores "$FX/c
 check "a second line exits 2" is_rc 2
 check "a second line writes nothing" nothing_written
 
+# ---- the same-cause search: every job gets it, in both tiers ----
+setup_case same_cause_search
+# Each part must sit in step 3, so a job reads it before it edits.
+step3_has() { grep -qF -- "$1" <<< "$(awk '/^3\. Chores:/{on=1} /^4\. /{on=0} on' "$P")"; }
+for tier in plain simple; do
+  if [ "$tier" = simple ]; then gen 101 --simple; else gen 101; fi
+  P=$(prompt 101)
+  check "$tier: applies to each finding in every round" step3_has 'for each review finding, in every round'
+  check "$tier: names the cause before editing" step3_has 'Before you edit, name the cause behind the finding in one sentence.'
+  check "$tier: searches every place" step3_has 'every place the same cause can bite: other readers, writers, callers, input shapes and end states.'
+  check "$tier: the reviewer's list may be incomplete" step3_has '"other instances" line is a starting point and may be incomplete.'
+  check "$tier: fixes all of them in this round" step3_has 'Fix every place that this PR causes, makes reachable or makes worse, in this same round.'
+  check "$tier: tests each case and sees it fail" step3_has 'add a test for each distinct case and see it fail without the fix.'
+  check "$tier: an older bug goes to the backlog" step3_has 'Run bin/backlog search for it, and file it with bin/backlog new if it is not there.'
+  check "$tier: the result lists the places" step3_has 'the cause, the places checked, and what happened to each.'
+  check "$tier: the status word stays on line 1" has_f 'Line 1 must start with one status word:' "$P"
+  check "$tier: the list goes after the 5 lines" has_f 'The lines from step 3e go after these.' "$P"
+done
+
 # ---- shape of the prompt ----
 setup_case prompt_shape
 gen 101 --conflicts "ibl5/a.php: take the rename from master; ibl5/b.php" --tests "bin/test-foo"

@@ -40,11 +40,13 @@ final class OffseasonStepRegistry
                 null,
                 static fn (OffseasonRepository $repo, int $year): bool => $repo->hasFinalsResult($year)
             ),
-            // Not tracked: the save from before End Season still lists last season's retirees, and the
-            // import stores them under this season, so a stored row does not prove this season's list is in.
+            // Not tracked: this season's updater runs cannot store the retirees. EndOfSeasonImportStep waits
+            // until the newest save's .his ends at this season, and only a save made after End Season does.
+            // The last step uploads that save without running the updater, so
+            // PriorSeasonEndOfSeasonImportStep stores the list when the updater first runs next season.
             new OffseasonStep(
                 'end_of_season_import',
-                'End-of-season import: retirements (sim updater)',
+                'End-of-season import: retirements (stored by the first sim updater run of next season, from the save uploaded in the last step)',
                 'automatic',
                 null,
                 null

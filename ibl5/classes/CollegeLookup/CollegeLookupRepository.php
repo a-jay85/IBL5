@@ -383,7 +383,7 @@ class CollegeLookupRepository extends \Database\BaseMysqliRepository
 
         $prospect = $this->fetchOne(
             "SELECT `id`, COALESCE(`college`, '') AS `college` FROM `ibl_draft_class` WHERE LEFT(`name`, 32) = ?
-             AND ? = " . ProspectName::CLASS_YEAR_SQL . ' LIMIT 1',
+             AND ? = " . ProspectName::CLASS_YEAR_SQL,
             'si',
             $name,
             $draftYear

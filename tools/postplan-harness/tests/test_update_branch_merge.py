@@ -615,9 +615,10 @@ def test_watch_or_reuse_commit_pushed_during_watch_stays_diverged(tmp_path, reba
 
 
 # runner.py starts the background watch, then calls watch_or_reuse with the same old sha.
-# The first call already moved the worktree to the update-branch merge. Mutation: drop
-# local_sha == remote from the update-branch arm, and a clean master merge ends diverged.
-def test_background_then_watch_or_reuse_keeps_update_branch_merge(tmp_path):
+# The first call already moved the worktree to the update-branch merge. Mutation: the
+# update-branch arm compares local with expected_sha, and a clean master merge ends diverged.
+@pytest.mark.parametrize("second_merge", [False, True], ids=["one-merge", "two-merges"])
+def test_background_then_watch_or_reuse_keeps_update_branch_merge(tmp_path, second_merge):
     s = _build_scenario(tmp_path)
     merge_sha = _update_branch_merge(s)
     out = str(tmp_path / "out"); os.makedirs(out)
@@ -629,6 +630,10 @@ def test_background_then_watch_or_reuse_keeps_update_branch_merge(tmp_path):
     assert bg is not None and bg.sha == merge_sha
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == merge_sha
     bg.done.wait(timeout=10)
+    if second_merge:                       # another click lands between the two calls
+        _advance_master(s, "m2")
+        merge_sha = _update_branch_merge(s)
+        gh_cmd = _fake_gh(tmp_path, [merge_sha])
     _seed_outcome(out, merge_sha)
     outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
                                      timeout=30, verify_head=True, gh_cmd=gh_cmd)

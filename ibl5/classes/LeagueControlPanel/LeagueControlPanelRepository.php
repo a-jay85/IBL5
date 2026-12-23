@@ -8,6 +8,7 @@ use JsbParser\Repositories\AwaRepository;
 use League\League;
 use League\LeagueContext;
 use LeagueControlPanel\Contracts\LeagueControlPanelRepositoryInterface;
+use Settings\SettingName;
 use Trading\BuyoutLedgerRepository;
 
 /**
@@ -128,6 +129,17 @@ class LeagueControlPanelRepository extends \Database\BaseMysqliRepository implem
 
         \Season\SharedSeason::reset();
         return true;
+    }
+
+    /**
+     * @see LeagueControlPanelRepositoryInterface::advanceSeason()
+     */
+    public function advanceSeason(int $endingYear, string $phase): void
+    {
+        $this->transactional(function () use ($endingYear, $phase): void {
+            $this->updateSetting(SettingName::CurrentSeasonEndingYear->value, (string) $endingYear);
+            $this->setSeasonPhase($phase);
+        });
     }
 
     /**

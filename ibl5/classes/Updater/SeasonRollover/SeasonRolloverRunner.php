@@ -33,8 +33,10 @@ final class SeasonRolloverRunner
         // Before anything is written, move the triggering save (if it sits in
         // the current season's folder) and every other save there that declares
         // the target season into the target season's folder. A failed move
-        // throws here. After a later failure the next run finds the save in the
-        // target folder, detects Advance again, and relocate() returns null.
+        // throws here. The applier commits year and phase together, so after a
+        // later failure the old year is still stored: the next run finds the
+        // save in the target folder, detects Advance again, and relocate()
+        // returns null.
         $this->relocator->relocate($decision);
 
         // Advance cash first. A missing or bad marker throws here, before the

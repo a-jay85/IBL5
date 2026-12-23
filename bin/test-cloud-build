@@ -1235,6 +1235,12 @@ case_stack_blocked() {
     stack_blocked_case 'Run `php /tmp/rows.php`.' 'dumps or compares data'
     stack_blocked_case 'Read the table with `bin/db-query`.' 'reads the local database'
     stack_blocked_case 'Run `docker exec demo php x.php`.' 'reads the local database'
+    # Matrix rows and mutation checks keep the refusal, even with a database test beside the start.
+    local start_cmd
+    for start_cmd in 'bin/wt-up demo' 'bin/wt-stack start demo && bin/wt-db-test demo'; do
+        stack_blocked_case $'\n\n'"$(matrix_body "$start_cmd")" 'a matrix row or mutation check starts it'
+        stack_blocked_case $'\n\n## Executable Mutations\n\n- check: '"$start_cmd" 'a matrix row or mutation check starts it'
+    done
     # The stack refusal is gone here, so the later rule decides by itself.
     rule_case 'later rule: button' "${STACK_DB_STEP}Press it by hand." 'presses a button on real data'
     rule_case 'later rule: home file' "${STACK_DB_STEP}"'Read `~/.claude/x.json`.' 'names a file only the laptop has'
@@ -1257,6 +1263,8 @@ case_stack_e2e_refused() {
         'npx playwright test tests/e2e/smoke/visual-regression.spec.ts'; do
         e2e_refused_case "Run \`$cmd\`." 'runs Playwright in a way CI does not'
     done
+    e2e_refused_case $'Run these:\n```bash\nbunx playwright test a.spec.ts \\\n  --config=playwright.visual.config.ts\n```' 'runs Playwright in a way CI does not'
+    e2e_refused_case $'Run these:\n```bash\nbin/e2e-wt demo \\\n  --update-snapshots\n```' 'runs Playwright in a way CI does not'
     e2e_refused_case 'On the old code `bunx playwright test a.spec.ts` must fail.' 'needs a local E2E run to go red'
     e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\nApply the spec mutations by hand.' 'needs a local E2E run to go red'
     e2e_refused_case $'Run `bunx playwright test a.spec.ts`.\n\n## Phase 2\n\n**Negative check (mutation, then restore).** Change the view and re-run the league spec.' 'needs a local E2E run to go red'

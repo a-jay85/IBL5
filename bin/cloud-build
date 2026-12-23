@@ -310,7 +310,7 @@ plan_units() {  # "<section>\t<m for a matrix row, else p>\t<text>" per paragrap
         function flush() { if (u != "") print (s + 0) "\tp\t" u; u = "" }
         { gsub(/\t/, " ") }
         /^ *(```|~~~)/ { fence = !fence; u = u " ; "; blank = 0; next }
-        fence { u = u " " $0 " ;"; next }
+        fence { if (sub(/\\ *$/, "")) u = u " " $0; else u = u " " $0 " ;"; next }  # a trailing \ continues the command
         /^ *$/ { blank = 1; next }
         /^## / { m = ($0 ~ /^## Verification Matrix/) }
         /^#+ / { flush(); s++; print s "\tp\t" $0; blank = 0; next }
@@ -372,6 +372,10 @@ stack_is_for_tests() {  # rc 0 when tests are the only use; else sets STACK_WHY 
         STACK_WHY="needs a local E2E run to go red: ${BASH_REMATCH[0]}"
         return 1
     fi
+    # check_matrix and check_mutations miss these start commands, so a row or check keeps the refusal.
+    hit=$(awk '/^## / { m = ($0 ~ /^## Verification Matrix/); x = ($0 ~ /^## Executable Mutations/) }
+        (m && /^\|/) || (x && /^[ \t-]*check:/)' "$PLAN" | grep -E -- "$STACK_START_RE" | sed -n 1p) || true
+    [ -z "$hit" ] || { STACK_WHY="a matrix row or mutation check starts it"; return 1; }
     while IFS=$'\t' read -r sec kind unit; do
         secs+=("$sec"); kinds+=("$kind"); units+=("$unit")
     done < <(plan_units)

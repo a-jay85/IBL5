@@ -14,6 +14,7 @@ final class UploadDraftClassGuardOrderTest extends TestCase
 {
     public function testCommitChecksTheDraftInsideTheTransactionBeforeTheWipe(): void
     {
+        // phpunit-hygiene-allow: the page requires mainfile.php and runs at top level, so the lock-before-wipe order can only be pinned as text
         $source = file_get_contents(dirname(__DIR__, 2) . '/uploadDraftClass.php');
         self::assertNotFalse($source, 'uploadDraftClass.php could not be read');
 

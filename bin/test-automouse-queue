@@ -1812,6 +1812,16 @@ out=$(run_queue status 2>&1); rc=$?
 st_check "row-status-skipped-report" "$rc" "$out" 'read reports/2026-02-01-skipped-plan-s2\.md, fix the cause, then bin/automouse/queue plan-s2$'
 
 setup
+mkplan plan-c1.md
+ln -s "$PDIR/plan-c1.md" "$NDIR/skipped/plan-c1.md"
+touch "$NDIR/skipped/plan-c1.md.cloud"
+out=$(run_queue status 2>&1); rc=$?
+st_check "row-status-cloud-waiting" "$rc" "$out" '^skipped +plan-c1 +next: wait for the PR from its cloud session'
+touch "$NDIR/skipped/plan-c1.md.cloud-shipped"
+out=$(run_queue status 2>&1); rc=$?
+st_check "row-status-cloud-shipped" "$rc" "$out" '^skipped +plan-c1 +next: nothing; a cloud session built it'
+
+setup
 mkplan plan-s3.md
 ln -s "$PDIR/plan-s3.md" "$NDIR/skipped/plan-s3.md"
 out=$(run_queue status 2>&1); rc=$?

@@ -204,7 +204,10 @@ setup
 ln -s "$PDIR/plan-deleted.md" "$NDIR/skipped/plan-deleted.md"   # target never created
 touch "$NDIR/skipped/plan-deleted.md.staleness"
 touch "$NDIR/skipped/plan-deleted.md.attempts"
+touch "$NDIR/skipped/plan-deleted.md.cloud" "$NDIR/skipped/plan-deleted.md.cloud-shipped"
 out=$(run_heal 2>&1)
+assert_gone "row7 .cloud reaped" "$NDIR/skipped/plan-deleted.md.cloud"
+assert_gone "row7 .cloud-shipped reaped" "$NDIR/skipped/plan-deleted.md.cloud-shipped"
 assert_gone "row7 dangling symlink reaped" "$NDIR/skipped/plan-deleted.md"
 assert_gone "row7 staleness reaped"        "$NDIR/skipped/plan-deleted.md.staleness"
 assert_gone "row7 attempts reaped"         "$NDIR/skipped/plan-deleted.md.attempts"
@@ -284,7 +287,10 @@ setup
 mkplan plan-merged.md
 ln -s "$PDIR/plan-merged.md" "$NDIR/skipped/plan-merged.md"
 touch "$NDIR/skipped/plan-merged.md.attempts" "$NDIR/skipped/plan-merged.md.failure"
+touch "$NDIR/skipped/plan-merged.md.cloud" "$NDIR/skipped/plan-merged.md.cloud-shipped"
 out=$(run_heal 2>&1)
+assert_gone "row10 .cloud gone" "$NDIR/skipped/plan-merged.md.cloud"
+assert_gone "row10 .cloud-shipped gone" "$NDIR/skipped/plan-merged.md.cloud-shipped"
 assert_gone "row10 left skipped/" "$NDIR/skipped/plan-merged.md"
 assert_present "row10 in done/" "$NDIR/done/plan-merged.md"
 assert_gone "row10 .attempts gone" "$NDIR/skipped/plan-merged.md.attempts"

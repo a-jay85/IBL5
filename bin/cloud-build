@@ -140,9 +140,9 @@ check_text() {
     # Phrases wrap across lines in real plans, so the rules read one long line.
     FLAT=$(tr -s '[:space:]' ' ' < "$PLAN")
 
-    check_rule 'starts a local stack' 'bin/wt-stack start|bin/wt-up [a-z0-9<$"]'
+    check_rule 'starts a local stack' 'bin/wt-stack start|bin/wt-up (-{0,2}[a-z0-9]|[<$"])'
     check_rule 'presses a button on real data' '[Pp]ress[^.|]{0,60}(on real data|by hand)'
-    check_rule 'reads the local database' 'bin/db-query "|docker (ps|exec) [^|]{0,80}ibl5-'
+    check_rule 'reads the local database' 'bin/db-query ["'"'"']|docker (ps|exec) [^|]{0,80}ibl5-'
     check_rule 'needs the JSB machine' 'jsb-native|[Ff]rida|x32dbg|(JSB|UTM|Windows) VM'
     check_rule 'counts over past PRs' '[Oo]ver (the last )?[0-9]+ (real |recent )?(merged |closed )?PRs'
     check_rule 'touches production' '(ssh|scp|rsync|curl) [^|`]{0,120}iblhoops\.net|[Rr]un `?bin/(db-sync-prod|merge-master-to-prod|db-backups-pull)'
@@ -310,6 +310,8 @@ put_back() {  # return the parked plan to its old queue slot; rc 1 when it could
 
 park() {
     ENTRY=$(queue_entry_for_slug "$QUEUE_DIR" "$SLUG.md") || refuse_now 'not in the automouse queue'
+    # The first check is a few gh calls old by now, so ask again.
+    ! queue_entry_started "$QUEUE_DIR" "$SLUG.md" || refuse_now 'automouse just claimed it'
     # The same lock an automouse run takes, so only one of the two gets the plan.
     PLAN_LOCK="$QUEUE_DIR/$SLUG.md.lock"
     if ! { mkdir "$PLAN_LOCK" 2>/dev/null && claim_file "$PLAN_LOCK/pid" printf '%s\n' "$$"; }; then
@@ -327,6 +329,8 @@ park() {
         echo 'cloud-build: could not take the plan out of the queue. Nothing was sent.' >&2
         exit 4
     fi
+    # The archive sweep in bin/automouse/run goes by the link's own age, so date it from today.
+    touch -h -- "$SKIPPED_DIR/$SLUG.md" 2>/dev/null || true
     release_plan_lock
 }
 
@@ -461,25 +465,40 @@ wait_timed_out() {
     exit 7
 }
 
+stop_if_replaced() {  # <marker text at the start>: end the wait when the send was undone
+    [ "$(cat "$MARKER" 2>/dev/null)" = "$1" ] && return 0
+    echo "the plan was queued, sent or cleared again since this wait began. Nothing was run."
+    exit 0
+}
+
 poll_and_ship() {
-    local deadline json prs rc=0
+    local deadline json prs sent late_fails=0 rc=0
+    sent=$(cat "$MARKER")
     deadline=$(( $(date +%s) + WAIT_SECS ))
     while :; do
+        stop_if_replaced "$sent"
         if json=$(gh pr list --repo a-jay85/IBL5 --head "$SLUG" --state open --limit 20 \
                     --json number,headRefName,isCrossRepository); then
             prs=$(jq -r --arg s "$SLUG" \
                 '.[] | select(.headRefName == $s and .isCrossRepository == false) | .number' <<<"$json")
             if [ -n "$prs" ]; then break; fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then wait_timed_out; fi
         else
             echo "gh failed, will try again"
+            # A Mac that slept past the limit wakes with no network, so one failed
+            # look proves nothing. Five in a row past the limit end the wait.
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                late_fails=$((late_fails + 1))
+                if [ "$late_fails" -ge 5 ]; then wait_timed_out; fi
+            fi
         fi
-        if [ "$(date +%s)" -ge "$deadline" ]; then wait_timed_out; fi
         sleep "$POLL_SECS"
     done
     if [[ "$prs" == *$'\n'* ]]; then
         notify "cloud-build: more than one open PR for $SLUG: ${prs//$'\n'/, }. Nothing was run."
         exit 8
     fi
+    stop_if_replaced "$sent"
     claim_file "$SHIPPED" printf 'pr=%s\n' "$prs" || { echo "already shipped"; exit 0; }
     echo "PR $prs found. Running post-plan."
     ( cd "$MAIN_ROOT" && env -u CLAUDE_HEADLESS "$MAIN_ROOT/bin/post-plan-now" --auto --pr "$prs" ) || rc=$?

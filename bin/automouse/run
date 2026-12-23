@@ -2834,6 +2834,9 @@ claim_next_plan() {
         lock="$QUEUE_DIR/${plan_name}.lock"
         # Fast path: unlocked plan — claim atomically.
         if mkdir "$lock" 2>/dev/null && claim_file "$lock/pid" printf '%s\n' "$$"; then
+            # bin/cloud-build or a sibling can take the plan out of queue/ after the
+            # list was read, so look again now that the lock is ours.
+            if [ ! -e "$plan" ] && [ ! -L "$plan" ]; then rm -rf "$lock"; continue; fi
             printf '%s\n' "$plan"
             return 0
         fi
@@ -2862,6 +2865,7 @@ claim_next_plan() {
             # Reclaim under the <lock>.reclaim.lock mutex. _plan_lock_stale re-judges
             # there, so a second stealer sees this runner's fresh pid and falls through.
             if claim_reclaim "$lock" pid _plan_lock_stale printf '%s\n' "$$"; then
+                if [ ! -e "$plan" ] && [ ! -L "$plan" ]; then rm -rf "$lock"; continue; fi
                 printf '[%s] stole stale lock for %s (dead/expired owner=%s)\n' \
                     "$(date +%H:%M:%S)" "$plan_name" "${owner:-?}" >> "$LOG"
                 printf '%s\n' "$plan"

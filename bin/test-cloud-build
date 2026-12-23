@@ -183,6 +183,8 @@ rule_case() {  # <label> <body> <reason>
 case_rules() {
     rule_case 'stack wt-stack' $'Run bin/wt-stack\nstart demo first.' 'starts a local stack'
     rule_case 'stack wt-up' $'Then bin/wt-up\ndemo now.' 'starts a local stack'
+    rule_case 'stack wt-up flag' 'Run bin/wt-up --seed first.' 'starts a local stack'
+    rule_case 'db-query single quotes' "Check with bin/db-query 'SELECT 1'." 'reads the local database'
     rule_case 'button' $'Press the Save button\non real data.' 'presses a button on real data'
     rule_case 'db-query' $'Check with bin/db-query\n"SELECT 1".' 'reads the local database'
     rule_case 'docker' $'Look at docker exec -i\nibl5-mariadb ls.' 'reads the local database'
@@ -517,6 +519,12 @@ case_race() {
     h_absent "race lock taken: no marker" "$N/skipped/demo.md.cloud"
 
     ready_env
+    printf ': > "%s/queue/demo.md.attempts"\n' "$N" > "$T/gh.hook"
+    run_cb demo
+    assert_refused 'race attempt made' 'automouse just claimed it'
+    h_eq "race attempt made: no send" 0 "$(calls curl.argv)"
+
+    ready_env
     : > "$T/gh.barrier"
     cb_env -- "$CB" demo > "$T/out1" 2>&1 &
     p1=$!
@@ -681,6 +689,53 @@ case_poll_timeout() {
     h_eq "poll-timeout: shipped once" 1 "$(calls postplan.log)"
 }
 
+case_poll_offline() {
+    # The limit passes while gh fails: a later look that finds the PR still ships.
+    mk_sent fired
+    printf 'FAIL' > "$T/gh.seq/1"
+    printf 'FAIL' > "$T/gh.seq/2"
+    pr_json 77 false > "$T/gh.json"
+    poll_cb CLOUD_BUILD_WAIT_SECS=1 CLOUD_BUILD_POLL_SECS=2
+    h_eq "poll-offline: exit 0" 0 "$RC"
+    h_eq "poll-offline: ships after the failed look" 1 "$(calls postplan.log)"
+
+    mk_sent fired
+    printf 'FAIL' > "$T/gh.json"
+    poll_cb CLOUD_BUILD_WAIT_SECS=1
+    h_eq "poll-offline: gh never works, exit 7" 7 "$RC"
+    h_eq "poll-offline: gh never works, one DM" 1 "$(calls dm.argv)"
+}
+
+case_poll_replaced() {
+    # The owner queues the plan again while the wait job looks for the PR.
+    mk_sent fired
+    pr_json 77 false > "$T/gh.json"
+    printf 'rm -f "%s/skipped/demo.md.cloud"\n' "$N" > "$T/gh.hook"
+    poll_cb
+    h_eq "poll-replaced: exit 0" 0 "$RC"
+    h_contains "poll-replaced: says why" "$OUT" "Nothing was run."
+    h_eq "poll-replaced: no post-plan" 0 "$(calls postplan.log)"
+    h_absent "poll-replaced: no shipped mark" "$N/skipped/demo.md.cloud-shipped"
+
+    # Queued again and sent again: a new marker is not this job's send.
+    mk_sent fired
+    printf '[]' > "$T/gh.seq/1"
+    pr_json 77 false > "$T/gh.json"
+    printf 'printf "state=fired\\ntime=2026-02-02T00:00:00Z\\n" > "%s/skipped/demo.md.cloud"\n' "$N" > "$T/gh.hook"
+    poll_cb
+    h_eq "poll-replaced: second send, no post-plan" 0 "$(calls postplan.log)"
+    h_eq "poll-replaced: second send, one look" 1 "$(calls gh.argv)"
+}
+
+case_park_date() {
+    ready_env
+    touch -h -t 202001010000 "$N/queue/010-demo.md"
+    run_cb demo
+    h_eq "park-date: exit 0" 0 "$RC"
+    h_eq "park-date: the archive sweep would leave it" "" "$(find "$N/skipped" -name demo.md -mtime +7)"
+    if [ -L "$N/skipped/demo.md" ]; then h_pass "park-date: parked"; else h_fail "park-date: parked"; fi
+}
+
 case_poll_fail() {
     mk_sent fired
     pr_json 77 false > "$T/gh.json"
@@ -811,7 +866,8 @@ case_launchd_real() {
 }
 
 ALL_CASES=(usage rules near-miss all-reasons model state state-gh dry-run creds payload fire secret
-    reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-fail poll-paused
+    reject unknown race interrupt submit poll-ship poll-race poll-fork poll-timeout poll-offline poll-replaced
+    park-date poll-fail poll-paused
     poll-env wait-cmd docs bare-env)
 
 [ $# -gt 0 ] || set -- "${ALL_CASES[@]}"

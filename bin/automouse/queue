@@ -464,6 +464,10 @@ if [ "$1" = "status" ]; then
         name=$(basename "$f"); slug="${name%.md}"
         if [ ! -e "$f" ]; then
             status_line skipped "$slug" "plan file is gone; bin/automouse/self-heal reaps it"
+        elif [ -e "$SKIPPED_DIR/${name}.cloud-shipped" ]; then
+            status_line skipped "$slug" "nothing; a cloud session built it and post-plan has its PR"
+        elif [ -e "$SKIPPED_DIR/${name}.cloud" ]; then
+            status_line skipped "$slug" "wait for the PR from its cloud session, see skipped/${name}.cloud"
         elif [ -e "$SKIPPED_DIR/${name}.staleness" ]; then
             status_line skipped "$slug" "fix the stale path in the plan, then bin/automouse/self-heal"
         else

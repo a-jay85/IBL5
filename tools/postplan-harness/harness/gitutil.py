@@ -453,6 +453,7 @@ def reconcile_remote_head(pr, expected_sha, local_sha, branch, worktree, *,
     synced  — remote moved but is tree-equivalent, is the same patch series rebased onto newer master, or is a GitHub "Update branch" merge of master onto expected_sha while local holds nothing unpushed; worktree reset to remote head.
     stacked-child — opt-in (allow_stacked_child=True): remote is expected_sha plus merged stacked child PR commits; worktree reset to remote head; the caller must restart review before arming.
     diverged — remote head has different content; caller must fail closed.
+    Callers pass the worktree's real HEAD as local_sha (ciwatch._local_head); passing expected_sha there makes local_has_nothing_unpushed true without reading the worktree (backlog#2161).
     """
     ok, remote = remote_head_matches(pr, expected_sha, gh_cmd=gh_cmd, sleep=sleep)
     if ok:

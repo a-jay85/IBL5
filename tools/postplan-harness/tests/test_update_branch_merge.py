@@ -534,6 +534,61 @@ def test_update_branch_merge_with_local_commit_ahead_stays_diverged(tmp_path):
     assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
 
 
+# backlog#2161: a ciwatch reconcile must read the worktree HEAD. Mutation: watch_or_reuse
+# passes sha as local_sha again, the update-branch arm adopts merge_sha, and
+# sync_to_remote resets the unpushed local commit away.
+def test_watch_or_reuse_keeps_unpushed_local_commit(tmp_path):
+    s = _build_scenario(tmp_path)
+    local = _local_commit_past_old_head(s)
+    merge_sha = _update_branch_merge(s)
+    out = str(tmp_path / "out"); os.makedirs(out)
+    _seed_outcome(out, merge_sha)          # a green merge CI must not be adopted
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
+                                     timeout=30, verify_head=True, gh_cmd=gh_cmd)
+    assert outcome.diverged is True
+    assert outcome.head_sha == merge_sha
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
+
+
+# Mutation: start_background_watch passes sha as local_sha again, so the watch
+# re-keys to merge_sha and the worktree HEAD moves to the merge commit.
+def test_start_background_watch_keeps_unpushed_local_commit(tmp_path):
+    s = _build_scenario(tmp_path)
+    local = _local_commit_past_old_head(s)
+    merge_sha = _update_branch_merge(s)
+    out = str(tmp_path / "out"); os.makedirs(out)
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    bg = ciwatch.start_background_watch(s["wt"], 42, s["old_head"], out, timeout=5,
+                                        settle_tries=1, settle_wait=0,
+                                        verify_head=True, gh_cmd=gh_cmd)
+    try:
+        assert bg is not None
+        assert bg.sha == s["old_head"]      # not re-keyed to the merge commit
+        assert bg.remote_sha == merge_sha
+        assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == local
+    finally:
+        thread = getattr(bg, "thread", None) if bg is not None else None
+        if thread is not None:
+            bg.done.wait(timeout=10)       # the pre-fix RED run starts a watch thread
+
+
+# "" from a git error must fail closed through the real reconcile. Mutation:
+# watch_or_reuse passes sha as local_sha, so the helper's "" is ignored and the
+# update-branch arm adopts merge_sha.
+def test_watch_or_reuse_empty_local_head_stays_diverged(tmp_path, monkeypatch):
+    s = _build_scenario(tmp_path)
+    merge_sha = _update_branch_merge(s)
+    out = str(tmp_path / "out"); os.makedirs(out)
+    _seed_outcome(out, merge_sha)
+    gh_cmd = _fake_gh(tmp_path, [merge_sha])
+    monkeypatch.setattr(ciwatch, "_local_head", lambda wt, run_git=None: "")
+    outcome = ciwatch.watch_or_reuse(s["wt"], 42, s["old_head"], out, None,
+                                     timeout=30, verify_head=True, gh_cmd=gh_cmd)
+    assert outcome.diverged is True
+    assert _sh("rev-parse", "HEAD", cwd=s["wt"]) == s["old_head"]
+
+
 def test_local_has_nothing_unpushed(tmp_path):
     s = _build_scenario(tmp_path)
     wt, old = s["wt"], s["old_head"]

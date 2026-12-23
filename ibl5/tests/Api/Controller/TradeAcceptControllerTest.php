@@ -393,6 +393,22 @@ class TradeAcceptControllerTest extends WideUnitTestCase
         $this->handleAsGm($execution, $responder, self::GM_DISCORD_ID);
     }
 
+    public function testUnavailablePickReplyTellsGmToRejectTheOffer(): void
+    {
+        $execution = self::createStub(\Trading\Contracts\TradeExecutionServiceInterface::class);
+        $execution->method('executeAuthorizedOffer')->willReturn([
+            'success' => false,
+            'error' => \Trading\Contracts\TradeProcessorInterface::DRAFT_PICK_UNAVAILABLE_ERROR,
+        ]);
+        $responder = $this->createMock(JsonResponder::class);
+        $responder->expects($this->once())
+            ->method('error')
+            ->with(409, 'trade_illegal', self::stringContains('Reject this offer to clear it.'));
+        $responder->expects($this->never())->method('success');
+
+        $this->handleAsGm($execution, $responder, self::GM_DISCORD_ID);
+    }
+
     public function testReturns500WhenProcessingFailsWithoutLimitErrors(): void
     {
         $execution = self::createStub(\Trading\Contracts\TradeExecutionServiceInterface::class);

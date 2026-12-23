@@ -26,7 +26,7 @@ interface TradeProcessorInterface
      * owner, most often because the offseason rollover already drafted and archived
      * it. Nothing in the trade moves.
      */
-    public const DRAFT_PICK_UNAVAILABLE_ERROR = 'A draft pick in this trade is no longer available, so the trade was not processed.';
+    public const DRAFT_PICK_UNAVAILABLE_ERROR = 'A draft pick in this trade is no longer available, so the trade was not processed. Reject this offer to clear it.';
 
     /**
      * Error returned by processTrade() when a player or draft pick in the offer no

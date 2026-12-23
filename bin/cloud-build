@@ -29,6 +29,17 @@ set -uo pipefail
 
 SETUP_POINTER='Setup: ibl5/docs/CLOUD_SESSIONS.md, section "Send a queued plan".'
 MAX_PAYLOAD=65536
+# Goes into the payload when TESTS_ONLY=1. The plan names laptop commands for its tests.
+CLOUD_TEST_NOTES=$(cat <<'EOF'
+===== RUNNING THESE TESTS IN THE CLOUD =====
+This plan starts a local stack only to run tests. There is no local stack here.
+- Skip each step that starts, seeds or stops one (`bin/wt-stack`, `bin/wt-up`).
+- Where the plan runs `bin/db-test-up`, `bin/wt-db-test`, `bin/test db` or `composer test:db`, run `bin/cloud-session test --filter <name> tests/DatabaseIntegration/<File>.php`. With no arguments it runs the whole database group. It takes several files and any PHPUnit flag. Write paths from `ibl5/`, so drop a leading `ibl5/`. A run that reports zero tests is not a pass.
+- A step that needs a database test to fail first works the same way. Run it and record the failure.
+- Do not run Playwright, `bin/e2e-wt` or `bin/test e2e`. CI runs those specs on the PR.
+- List every step you skipped under "Skipped steps" in the PR body.
+EOF
+)
 # What bin/cloud/gh accepts, per verb. bin/test-cloud-build fails when the two drift apart.
 CLOUD_FLAGS_VIEW='-R --repo --json -q --jq'
 CLOUD_FLAGS_LIST="$CLOUD_FLAGS_VIEW -H --head -B --base -s --state -L --limit"
@@ -514,10 +525,12 @@ gather_context() {  # writes $WORK/context
 }
 
 build_payload() {
+    local notes=""
     WORK=$(mktemp -d "${TMPDIR:-/tmp}/cloud-build.XXXXXX") || usage_error "cannot make a temp dir"
     gather_context
-    jq -n --arg slug "$SLUG" --rawfile plan "$PLAN" --rawfile ctx "$WORK/context" \
-        '{text: ("Plan slug: " + $slug + "\n\n===== PLAN =====\n" + $plan + "\n\n===== SHARED CONTEXT =====\n" + $ctx)}' \
+    [ "$TESTS_ONLY" -eq 0 ] || notes=$CLOUD_TEST_NOTES
+    jq -n --arg slug "$SLUG" --arg notes "$notes" --rawfile plan "$PLAN" --rawfile ctx "$WORK/context" \
+        '{text: ("Plan slug: " + $slug + "\n\n" + (if $notes == "" then "" else $notes + "\n\n" end) + "===== PLAN =====\n" + $plan + "\n\n===== SHARED CONTEXT =====\n" + $ctx)}' \
         > "$WORK/payload.json" || usage_error "jq could not build the payload"
     PAYLOAD_BYTES=$(jq '.text | utf8bytelength' "$WORK/payload.json") || usage_error "jq could not size the payload"
     if (( PAYLOAD_BYTES > MAX_PAYLOAD )); then

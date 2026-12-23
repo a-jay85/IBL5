@@ -1277,7 +1277,34 @@ case_stack_unexplained() {
         'starts a local stack: bin/wt-stack start (uses the stack for a step that names no test'
 }
 
-ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-unexplained
+case_cloud_notes() {
+    local text head count rules
+    new_env
+    mk_creds
+    mk_plan 'Start it with `bin/wt-stack start demo`, then run `bin/wt-db-test demo`.'
+    run_cb demo
+    h_eq "cloud-notes: exit 0" 0 "$RC"
+    text=$(jq -j '.text' "$L/curl.payload")
+    count=$(grep -c 'RUNNING THESE TESTS IN THE CLOUD' <<<"$text")
+    h_eq "cloud-notes: one header" 1 "$count"
+    head=${text%%'===== PLAN ====='*}
+    h_contains "cloud-notes: header before the plan" "$head" 'RUNNING THESE TESTS IN THE CLOUD'
+    h_contains "cloud-notes: names the test command" "$head" 'bin/cloud-session test'
+    h_contains "cloud-notes: names the skip list" "$head" 'Skipped steps'
+
+    new_env
+    mk_creds
+    mk_plan 'Add one test.'
+    run_cb demo
+    h_eq "cloud-notes plain plan: exit 0" 0 "$RC"
+    h_not_contains "cloud-notes plain plan: no header" "$(jq -j '.text' "$L/curl.payload")" 'RUNNING THESE TESTS IN THE CLOUD'
+
+    rules=$(awk '/^## / { on = ($0 == "## Rules for the cloud session") } on' "$REPO/ibl5/docs/CLOUD_SESSIONS.md")
+    h_contains "cloud-notes: rules name the laptop command" "$rules" 'bin/db-test-up'
+    h_contains "cloud-notes: rules name the cloud command" "$rules" 'bin/cloud-session test'
+}
+
+ALL_CASES=(usage rules gh-flags matrix near-miss all-reasons ci-projects stack-db-tests stack-e2e stack-blocked stack-e2e-refused stack-unexplained cloud-notes
     model state state-gh dry-run creds payload fire secret
     reject unknown race interrupt submit poll-ship poll-merged wait-reused-pid job-files poll-race poll-fork poll-timeout poll-offline poll-replaced
     wait-twice park-date poll-fail poll-killed poll-paused

@@ -240,6 +240,7 @@ case_rules() {
     rule_case 'stack up by wt-up' 'With the worktree Docker stack up (`bin/wt-up`), compare.' 'starts a local stack'
     rule_case 'run wt-up' 'Run `bin/wt-up`.' 'starts a local stack'
     rule_case 'test db in a phase' 'Then `bin/test db` passes.' 'runs a local-stack test: bin/test db'
+    rule_case 'composer test db in a phase' 'Then `composer run test:db` passes.' 'runs a local-stack test: composer run test:db'
     rule_case 'mutation check bare host' $'## Executable Mutations\n\n- file: a.php\n  check: curl -sf demo.localhost/x' 'a mutation check needs a local stack: curl -sf demo.localhost/x'
     rule_case 'test e2e in a phase' 'Then `bin/test e2e` passes.' 'runs a local-stack test: bin/test e2e'
     rule_case 'playwright in a phase' '**Self-verify:** cd ibl5 && npx playwright test a.spec.ts' 'runs a local-stack test: npx playwright test'
@@ -289,7 +290,8 @@ case_matrix() {
     for cmd in 'bin/e2e-wt demo tests/e2e/x.spec.ts' 'bin/test e2e -- x.spec.ts' \
         'bin/db-test-up && ls' 'bin/db-query "$(cat q.sql)"' 'cd ibl5 && bunx playwright test x' \
         'wget -q http://demo.localhost/ibl5/index.php' 'curl -sf demo.localhost/ibl5/index.php' \
-        'curl -sf localhost:8080' 'bin/test db' 'bin/test db --filter X'; do
+        'curl -sf localhost:8080' 'bin/test db' 'bin/test db --filter X' \
+        'cd ibl5 && composer run test:db' 'composer -d ibl5 test:all'; do
         new_env
         mk_plan "$(matrix_body "$cmd")"
         run_cb demo --dry-run
@@ -672,14 +674,17 @@ case_race() {
     printf ': > "%s/queue/demo.md.attempts"\n' "$N" > "$T/gh.hook"
     run_cb demo
     assert_refused 'race attempt made' 'automouse already started it'
+    h_exists "race attempt made: still queued" "$N/queue/010-demo.md"
+    h_absent "race attempt made: lock released" "$N/queue/demo.md.lock"
+    h_eq "race attempt made: no send" 0 "$(calls curl.argv)"
+
     ready_env
     printf ': > "%s/queue/demo.md.cap-refunds"\n' "$N" > "$T/gh.hook"
     run_cb demo
     assert_refused 'race refunded try' 'automouse already started it'
     h_exists "race refunded try: still queued" "$N/queue/010-demo.md"
     h_absent "race refunded try: lock released" "$N/queue/demo.md.lock"
-    h_absent "race attempt made: lock released" "$N/queue/demo.md.lock"
-    h_eq "race attempt made: no send" 0 "$(calls curl.argv)"
+    h_eq "race refunded try: no send" 0 "$(calls curl.argv)"
 
     ready_env
     : > "$T/gh.barrier"

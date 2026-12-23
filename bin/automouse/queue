@@ -950,7 +950,12 @@ _sq=$(supersedes_target "$SOURCE")
 # Append first: append_entry can fail (queue full, lock held, ln -s error), and
 # a failed add must leave the skipped/ or done/ link and its sidecars intact.
 append_entry "$SOURCE" "$FILENAME" "$FRONT" "$_sq" || exit 1
-case "$(sed -n 's/^state=//p' "$SKIPPED_DIR/$FILENAME.cloud" 2>/dev/null)" in
+CLOUD_STATE=$(sed -n 's/^state=//p' "$SKIPPED_DIR/$FILENAME.cloud" 2>/dev/null) || CLOUD_STATE=""
+# The claim outranks the state, which stays at fired once post-plan has the PR.
+[ ! -e "$SKIPPED_DIR/$FILENAME.cloud-shipped" ] || CLOUD_STATE=shipped
+case "$CLOUD_STATE" in
+    shipped)
+        echo "Warning: a cloud session already built ${FILENAME%.md}, and post-plan has its PR. To keep that PR, run bin/automouse/queue remove ${FILENAME%.md}." >&2 ;;
     fired|sending|no-pr)
         echo "Warning: a cloud session may still be building ${FILENAME%.md}. Stop it at https://claude.ai/code, or both will build this plan." >&2 ;;
     failed)

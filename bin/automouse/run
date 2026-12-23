@@ -2502,9 +2502,9 @@ write_repeat_failure_report() {
 # prompt-impl Step 6.7 when the plan's Verification Matrix cannot be realised, the
 # stop is not the time-budget wall, and no test or lint run this attempt was red.
 # Line 1 is the fixed marker; lines 2.. are the UNREALISED-ASSERTION: lines, each
-# with its indented `missing:` token line, and the MISSING-FILE: lines, verbatim. Exit 0 iff <file> exists and line 1 is exactly
-# the marker. A garbled or absent line 1 returns 1, so the attempt keeps the
-# normal retry ladder.
+# with its indented `missing:` token line, and the MISSING-FILE: lines, verbatim.
+# Exit 0 iff <file> exists and line 1 is exactly the marker. A garbled or absent
+# line 1 returns 1, so the attempt keeps the normal retry ladder.
 # Args: <sentinel_file>
 plan_defect_marker_present() {
     local _pdm_line=""

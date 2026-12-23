@@ -374,6 +374,11 @@ try {
         $updaterService->addStep(new Updater\Steps\QueueGoogleSheetRefreshStep(
             new GoogleSheets\GoogleSheetConnectionRepository($mysqli_db)
         ));
+        // After the .plr import, which can move or waive players that sit in pending offers.
+        $updaterService->addStep(Updater\Steps\RejectDeadTradeOffersStep::fromDb(
+            $mysqli_db,
+            new Repositories\TeamIdentityRepository($mysqli_db),
+        ));
         $updaterService->addStep(Updater\Steps\RebuildOnThisDayMomentsStep::fromDb($mysqli_db, $updaterClock, $updaterStartedAt));
         $updaterService->addStep(\OnThisDay\OnThisDayFactory::createRecordShownStep($mysqli_db));
         $updaterService->addStep(\OnThisDay\OnThisDayFactory::createPostStep($mysqli_db));

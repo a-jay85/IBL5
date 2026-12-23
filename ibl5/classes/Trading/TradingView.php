@@ -48,10 +48,12 @@ class TradingView implements TradingViewInterface
 
     /**
      * @see TradingViewInterface::renderTradesClosed()
+     *
+     * @param array<int, string> $tradeNotes Note text keyed by trade offer ID
      */
-    public function renderTradesClosed(Season $season): string
+    public function renderTradesClosed(Season $season, array $tradeNotes = [], ?string $result = null, ?string $error = null): string
     {
-        return $this->closedView->renderTradesClosed($season);
+        return $this->closedView->renderTradesClosed($season, $tradeNotes, $result, $error);
     }
 
     /**
